@@ -76,6 +76,8 @@ pub struct Vers {
     pub osversion: &'static str,
     /// `version`: the two lines printed at boot.
     pub version: &'static str,
+    /// The release's code name, which only the boot prints.
+    pub codename: &'static str,
     /// `MACHINE`: the machine's name.
     pub machine: &'static str,
 }
@@ -86,6 +88,7 @@ static UNSET: Vers = Vers {
     osrelease: "",
     osversion: "",
     version: "",
+    codename: "",
     machine: "",
 };
 
@@ -114,6 +117,7 @@ pub(crate) mod tests {
         osrelease: "8.0",
         osversion: "GENERIC#0",
         version: "EmiBSD 8.0 (GENERIC) #0: Thu Jan  1 00:00:00 UTC 1970\n    a@b:/sys\n",
+        codename: "Test",
         machine: "host",
     };
 
@@ -124,6 +128,7 @@ pub(crate) mod tests {
             osrelease: "",
             osversion: "",
             version: "",
+            codename: "",
             machine: "",
         };
         let _ = set(&TEST);

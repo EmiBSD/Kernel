@@ -57,12 +57,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
+use bsd::arch::host::consinit;
 use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::machine::cons::consinit;
 use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::param::PAGE_SIZE;
 use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
-use bsd::sys::systm::PHYSMEM;
 use hal::cpu::clock::ClockFrame;
 use kernel::base::malloc::kmeminit;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
@@ -71,6 +70,7 @@ use kernel::time::clockintr::{
     clockintr_schedule, clockintr_unbind, clockqueue_init, clockrequest_advance_random,
 };
 use kernel::time::tc;
+use kernel::vm::page::PHYSMEM;
 use sysdefs::proc::sched::CP_USER;
 
 /// Ops per measurement.

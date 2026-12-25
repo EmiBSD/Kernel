@@ -17,24 +17,17 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host test double for the machine interface. Not an OpenBSD architecture.
+//! The machine of `bsd`'s host tests and benches: a console. Not an OpenBSD architecture.
 //!
-//! Compiled whenever `target_os != "none"` so that `cargo test` runs on macOS/Linux and the
-//! compiler proves the `machine` contract is complete. It prints to stdout. It must not grow logic: behaviour belongs in `kern/`.
-//!
-//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and
-//! reads nothing, so what a test prints shows up with `--nocapture`.
+//! Compiled whenever `target_os != "none"`. The console is a `ConsDev` entry of the kernel's
+//! console table that writes to stdout and reads nothing, so what a test prints shows up with
+//! `--nocapture`. It goes with the tests (N9.15).
 
 use std::io::Write;
 
-use crate::machine::proc::MachineProc;
-use crate::machine::{BootInfo, Console, Cpu};
-use hal::boot::LoaderArgs;
+use kernel::dev::cons::{CN_LOWPRI, ConsDev, ConsReg, cn_register, cn_select};
 
 use crate::sys::types::Dev;
-
-/// The host implementation of the machine interface.
-pub struct Machine;
 
 /// The host console device: writes to stdout, reads nothing.
 struct HostCons;
@@ -43,9 +36,9 @@ struct HostCons;
 static HOSTCONS: HostCons = HostCons;
 
 /// The host console's entry in the console table.
-static HOSTCN: kernel::dev::cons::ConsReg = kernel::dev::cons::ConsReg::new();
+static HOSTCN: ConsReg = ConsReg::new();
 
-impl kernel::dev::cons::ConsDev for HostCons {
+impl ConsDev for HostCons {
     fn getc(&self, _dev: Dev) -> i32 {
         0
     }
@@ -56,33 +49,8 @@ impl kernel::dev::cons::ConsDev for HostCons {
     }
 }
 
-/// The host's `struct pcb`: nothing.
-#[derive(Default)]
-pub struct HostPcb;
-
-impl MachineProc for Machine {
-    type Pcb = HostPcb;
-    const PCB_INIT: HostPcb = HostPcb;
+/// `consinit()` of the host: attaches its console.
+pub fn consinit() {
+    cn_select(cn_register(&HOSTCN, &HOSTCONS, CN_LOWPRI));
 }
-
-impl Cpu for Machine {
-    fn early_init(_args: &LoaderArgs, _boot: &BootInfo) -> Result<(), &'static str> {
-        Ok(())
-    }
-
-    /// The host is not booted.
-    fn getbootinfo(_args: &LoaderArgs) -> Result<BootInfo, &'static str> {
-        Err("getbootinfo: the host is not booted")
-    }
-
-    fn cpu_startup() {}
-}
-
-impl Console for Machine {
-    fn consinit() {
-        use kernel::dev::cons::{CN_LOWPRI, cn_register, cn_select};
-        cn_select(cn_register(&HOSTCN, &HOSTCONS, CN_LOWPRI));
-    }
-}
-
 /* </CODE> */

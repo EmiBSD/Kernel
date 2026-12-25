@@ -59,7 +59,7 @@
 //! LZ: sys/arch/arm64/include/efivar.rs@e8249449d905
 //!
 //! The firmware's memory map is a boot record ([`set_boot_memory_map`], decision 30's kind):
-//! `initarm` hands its relocated copy over once, as it found it in `/chosen`. Then
+//! `initarm` has it copied here once, as it found it in `/chosen`. Then
 //! [`EfiRuntime::install`] runs once per machine (its first call closes the door whatever its
 //! result): it makes the runtime services' pmap (the EFI pmap of
 //! `hal::vm::pmap::create_efi`), fills it from that map with the C's policy (`efi_map_runtime`: only the `EFI_MEMORY_RUNTIME` descriptors, identity-mapped when
@@ -108,6 +108,10 @@
 //!   executable or not, into a pmap the trampoline runs with interrupts masked.
 //! - `struct efi_softc`'s `sc_pm`, `sc_rs` and `sc_psw` (LZ: `Cell`s of raw pointers) ->
 //!   [`EfiRuntime`]'s pmap handle and table address, and the transaction's interrupt guard.
+//! - N9.12: the C keeps `mmap`, stolen pages with the relocated map, and LZ a buffer of its
+//!   `machdep.rs` that it wrote through a raw pointer and lent for ever ->
+//!   [`BOOT_MAP`], filled in place under its lock by the boot ([`set_boot_memory_map`]), so
+//!   what `install` reads has one owner and no `&'static` view of it is needed.
 //! - `efi_enter_check(sc)`, the call and `efi_leave(sc)` (LZ's `efi_call(sc, slot, a0, a1)`:
 //!   any slot, any two integers) -> the typed methods above, each one transaction.
 
@@ -122,7 +126,7 @@ use sysdefs::dev::efi::{
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
 use crate::arch::current::efi as machine;
-use crate::cpu::intr::IPL_HIGH;
+use crate::cpu::intr::{IPL_HIGH, IPL_NONE};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
 use crate::sync::once::OnceStatic;
 use crate::user::pod_from_bytes;
@@ -175,9 +179,35 @@ pub struct RuntimeMapping {
     pub npages: u64,
 }
 
-/// The boot record of the firmware's memory map: `mmap` and `mmap_desc_size` as `initarm`
-/// handed them over.
-static BOOT_MAP: OnceStatic<(&'static [u8], u32)> = OnceStatic::new();
+/// Room for the firmware's memory map (QEMU's has about 60 descriptors of 48 bytes).
+pub const BOOT_MAP_MAX: usize = 16 * 1024;
+
+/// The boot record of the firmware's memory map: `mmap`, `mmap_size` and `mmap_desc_size`.
+struct BootMap {
+    /// The descriptors, in the first `len` bytes.
+    bytes: [u8; BOOT_MAP_MAX],
+    /// The map's length, 0 for none.
+    len: usize,
+    /// The distance between two descriptors.
+    desc_size: u32,
+}
+
+impl BootMap {
+    /// The descriptors' bytes.
+    fn map(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// The one record.
+static BOOT_MAP: Mutexed<BootMap> = Mutexed::new(
+    IPL_NONE,
+    BootMap {
+        bytes: [0; BOOT_MAP_MAX],
+        len: 0,
+        desc_size: 0,
+    },
+);
 
 /// Set by the first [`EfiRuntime::install`], whatever its result: the door closes there.
 static INSTALL_TRIED: OnceStatic<()> = OnceStatic::new();
@@ -188,12 +218,25 @@ static INSTALL_TRIED: OnceStatic<()> = OnceStatic::new();
 /// thread's own fake firmware through it.
 static RUNTIME: OnceStatic<EfiRuntime> = OnceStatic::new();
 
-/// The firmware's memory map as the boot path found it (`mmap`, `mmap_size` bytes, entries
-/// `mmap_desc_size` apart), recorded once by `initarm` for [`EfiRuntime::install`]; a second
-/// call keeps the first and answers `false`. The boot record's trust is the boot path's
-/// (decision 30): what it hands over is the firmware's, untouched.
-pub fn set_boot_memory_map(map: &'static [u8], desc_size: u32) -> bool {
-    BOOT_MAP.set((map, desc_size)).is_ok()
+/// Records the firmware's memory map as the boot path found it, `len` bytes with entries
+/// `desc_size` apart, for [`EfiRuntime::install`]: `fill` copies it into the record's own
+/// memory, and its error leaves the record empty. `false`, with nothing copied, for a map longer
+/// than [`BOOT_MAP_MAX`], for an empty one and for a second one: the first stays. The boot
+/// record's trust is the boot path's (decision 30): what it hands over is the firmware's,
+/// untouched.
+pub fn set_boot_memory_map<E>(
+    len: usize,
+    desc_size: u32,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<bool, E> {
+    let mut rec = BOOT_MAP.lock();
+    if len == 0 || len > BOOT_MAP_MAX || rec.len != 0 {
+        return Ok(false);
+    }
+    fill(&mut rec.bytes[..len])?;
+    rec.len = len;
+    rec.desc_size = desc_size;
+    Ok(true)
 }
 
 /// The frames a runtime region may not hold: RAM the page system was loaded with, a page it
@@ -213,12 +256,17 @@ pub(crate) fn below(va: u64, len: usize, limit: u64) -> bool {
 /// The descriptors of the memory map `map`, `desc_size` bytes apart (`NextMemoryDescriptor`);
 /// none when `desc_size` is 0, and a short last entry is not read.
 pub fn descriptors(map: &[u8], desc_size: u32) -> impl Iterator<Item = EfiMemoryDescriptor> + '_ {
+    (0..).map_while(move |i| descriptor(map, desc_size, i))
+}
+
+/// Descriptor `i` of the memory map `map` ([`descriptors`]); `None` past the last.
+fn descriptor(map: &[u8], desc_size: u32, i: usize) -> Option<EfiMemoryDescriptor> {
     let step = desc_size as usize;
-    let n = map.len().checked_div(step).unwrap_or(0);
-    (0..n).map_while(move |i| {
-        map.get(i * step..i * step + size_of::<EfiMemoryDescriptor>())
-            .and_then(pod_from_bytes::<EfiMemoryDescriptor>)
-    })
+    if i >= map.len().checked_div(step).unwrap_or(0) {
+        return None;
+    }
+    map.get(i * step..i * step + size_of::<EfiMemoryDescriptor>())
+        .and_then(pod_from_bytes::<EfiMemoryDescriptor>)
 }
 
 /// `efi_map_runtime`'s decision for one descriptor: `None` unless it is runtime memory
@@ -309,11 +357,19 @@ impl EfiRuntime {
         if INSTALL_TRIED.set(()).is_err() {
             return Err(Errno::EBUSY);
         }
-        let (map, desc_size) = BOOT_MAP.get().copied().unwrap_or((&[], 0));
         let pm = crate::vm::pmap::create_efi().ok_or(Errno::ENOMEM)?;
         let limit = pm.va_limit().as_usize() as u64;
-        check_map(map, desc_size, limit, kernel_memory)?;
-        for m in descriptors(map, desc_size).filter_map(|d| runtime_mapping(&d)) {
+        {
+            let rec = BOOT_MAP.lock();
+            check_map(rec.map(), rec.desc_size, limit, kernel_memory)?;
+        }
+        // One descriptor at a time: the record's lock is not held into the pmap. Nothing
+        // changes a filled record, and an empty one is only filled while the system boots.
+        let nth = |i| {
+            let rec = BOOT_MAP.lock();
+            descriptor(rec.map(), rec.desc_size, i)
+        };
+        for m in (0..).map_while(nth).filter_map(|d| runtime_mapping(&d)) {
             let flag = if m.device { machine::PMAP_DEVICE } else { 0 };
             for (va, pa) in pages(&m).flatten() {
                 // A wired mapping without PMAP_CANFAIL: the pmap panics rather than fail.
@@ -588,13 +644,27 @@ mod tests {
         assert_eq!(check_map(&m, 48, LIMIT, super::kernel_memory), Ok(()));
     }
 
+    /// Records `m` as the boot does.
+    fn record(m: &[u8]) -> Result<bool, ()> {
+        set_boot_memory_map(m.len(), 48, |b| {
+            b.copy_from_slice(m);
+            Ok(())
+        })
+    }
+
     /// The process's runtime (installed once), over the host's EFI pmap: one runtime code page
     /// at `CODE_PA`, a conventional page beside it.
     fn runtime() -> &'static EfiRuntime {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let _ = testutil::pmap_boot();
-            let m: &'static [u8] = map(&[
+            // A copy that fails, and a map with no room, leave no record.
+            assert_eq!(set_boot_memory_map(48, 48, |_| Err(())), Err(()));
+            assert_eq!(
+                set_boot_memory_map(BOOT_MAP_MAX + 1, 48, |_| Err(())),
+                Ok(false)
+            );
+            let m = map(&[
                 desc(
                     EfiRuntimeServicesCode,
                     CODE_PA,
@@ -603,9 +673,8 @@ mod tests {
                     EFI_MEMORY_RUNTIME | EFI_MEMORY_WB,
                 ),
                 desc(EfiConventionalMemory, CODE_PA + 0x1000, 0, 1, EFI_MEMORY_WB),
-            ])
-            .leak();
-            assert!(set_boot_memory_map(m, 48));
+            ]);
+            assert_eq!(record(&m), Ok(true));
             assert!(EfiRuntime::install(RS).is_ok());
         });
         EfiRuntime::get().expect("installed")
@@ -630,15 +699,14 @@ mod tests {
         assert_eq!(rt.extract(CODE_PA + 0x1000), None, "not runtime memory");
         // The boot record is set once, and a second install maps nothing: the pmap stays as
         // the first left it.
-        let more: &'static [u8] = map(&[desc(
+        let more = map(&[desc(
             EfiRuntimeServicesCode,
             0x7e00_0000,
             0,
             1,
             EFI_MEMORY_RUNTIME | EFI_MEMORY_WB,
-        )])
-        .leak();
-        assert!(!set_boot_memory_map(more, 48));
+        )]);
+        assert_eq!(record(&more), Ok(false));
         assert_eq!(EfiRuntime::install(RS).err(), Some(Errno::EBUSY));
         assert_eq!(rt.extract(0x7e00_0000), None);
         assert!(core::ptr::eq(rt, runtime()));

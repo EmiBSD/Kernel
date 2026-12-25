@@ -159,7 +159,7 @@ pub const NODEV: Dev = -1;
 
 // Machine type dependent parameters: <machine/param.h>.
 pub use hal::arch::current::param::{
-    KERNBASE, MSGBUFSIZE, NMBCLUSTERS, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE, UPAGES, USPACE,
+    KERNBASE, MSGBUFSIZE, NMBCLUSTERS, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE,
 };
 
 /// Byte offset into page.
@@ -305,8 +305,6 @@ mod tests {
             ("PAGE_SIZE", PAGE_SIZE as i64),
             ("PAGE_MASK", PAGE_MASK as i64),
             ("KERNBASE", KERNBASE as i64),
-            ("UPAGES", UPAGES as i64),
-            ("USPACE", USPACE as i64),
             ("NMBCLUSTERS", NMBCLUSTERS as i64),
             ("MSGBUFSIZE", MSGBUFSIZE as i64),
         ];

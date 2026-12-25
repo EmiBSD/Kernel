@@ -305,8 +305,8 @@
 //! (`super::page`: `uvm_pglistalloc`, `uvm_pglistfree`, `uvm_pagefree`, since N3.3). The kernel pmap
 //! changes only through `hal::vm::pmap::KernelMapper`, the token `pmap_bootstrap` hands out once:
 //! it is kept here ([`adopt_mapper`]), the owner of the fact it stands for (the caller owns the
-//! kernel virtual addresses it maps), and lent once, to the holder of the one [`LegacyLend`] ([`legacy_mapper`]):
-//! the smokes' self-test of the kernel pmap, and this crate's tests.
+//! kernel virtual addresses it maps), and lent once, to the holder of the one [`LegacyLend`]
+//! ([`legacy_mapper`]): the smokes' self-test of the kernel pmap, and this crate's tests.
 //!
 //! No lock of its own, as the C with `__HAVE_PMAP_DIRECT`: the map's lock is the map's
 //! (`super::map::VmMap`), the free pages' inside the page system; the callers raise the interrupt level

@@ -205,40 +205,35 @@ C file has no licence text (or is generated, `license = "none"` in `lineage.toml
 helpers other modules share (`mod testutil;`, `fn foo_reset()` under `#[cfg(test)]`)
 stay in CODE, since they are code for other files' tests. `init/` (a stand-in) is outside.
 
-## The `machine` contract
+## The machine
 
-`sys/machine/<header>.rs` holds the traits standing in for `<machine/*.h>` and `cpufunc.h`, one
-module per OpenBSD header (`param.rs`, `cpu.rs` with `boot(9)`, `delay(9)` and, since M5, `curcpu()` with the
-`cpu_info` accessors the clock code needs, `cons.rs` for
-`consinit()`, `bus.rs` for `bus_space(9)`, `pmap.rs`, `intr.rs`, `copy.rs`, `proc.rs`, `tcb.rs`;
-`autoconf.rs` is the machine's `diskconf`). The rest of the machine's half of the devices is the
-kernel's, in `sys/kernel/dev/arm64/`: `conf.rs` holds the device switch of `conf.c`, `ioconf.rs`
-the tables of config(8), `autoconf.rs` what `autoconf.c` gives `subr_autoconf.c`,
-`pci_machdep.rs`, `acpi_machdep.rs` and `bus_dma.rs` their files' (`readdisklabel` and
-`writedisklabel` are `kernel::dev::disksubr`'s); amd64's `isa_machdep.rs`, `pci_machdep.rs`,
-`acpi_machdep.rs` and `x86.rs` are frozen in `sys/frozen/machine/` until N10. The modules are
-re-exported from `sys/machine/mod.rs`, which also re-exports
-`crate::arch::current::Machine` and asserts at compile time that it implements every trait. Generic
-code names only `crate::machine`. `bus.rs` also carries the C names as free functions
-(`bus_space_read_1(t, h, o)`, `bus_dmamap_load(t, map, ...)`), so a driver reads like its
-original; the tag and handle types are the architecture's (`X86BusSpace`/`BusSpaceHandle` on
-amd64, `&'static BusSpace` on arm64), and so are the DMA tag, map and segment types (each arch's
-`include/bus.rs`; the tag is a table of functions, as in C). MI code reads a map's public
-members by their C names (`dm_nsegs`, `dm_segs()`, `ds_addr`, ...), which every arch must
-define (`bus_dma_public_members` checks it at compile time).
+Until N9.12 generic code reached the architecture through `crate::machine`, one trait per
+`<machine/*.h>` header that each machine and the host's double implemented. The contract went with
+its last implementation in `bsd`. A caller now names the function, as the C does, and there are two
+places for it:
 
-`param.rs`, `vmparam.rs` and `exec.rs` (the traits `MachineParam`, `VmParam`, `MachineExec`) live
-in `sys/hal/machine/` since N2.2, and `sys/machine/mod.rs` re-exports them under their old names.
+- `hal`: what touches the hardware or needs `unsafe`. `sys/hal/arch/<arch>/` is reached inside
+  `hal` alone, through its own modules (`hal::cpu`, `hal::vm::pmap`, `hal::cpu::intr`,
+  `hal::dev::mmio`, ...), whose functions are the same on every machine, or, for the constants of
+  `<machine/param.h>` and `<machine/vmparam.h>`, as `hal::arch::current::{param, vmparam}`. The
+  host's half is `sys/hal/arch/host/`.
+- `kernel::base::arm64::machdep`: `machdep.c`, safe code: `initarm`, `cpu_startup`, `consinit`,
+  `cpu_sysctl` and the numbers of the virtual memory system, `VM_MACHINE`. Beside it is boot(9),
+  `kernel::base::boot`. They are not device services (rule D2 of `hal-check`), so they may name
+  `hal::boot` and `hal::vm`.
+- `kernel::dev::arm64`: the machine's half of the devices: `conf` holds the device switch of
+  `conf.c`, `ioconf` the tables of config(8), `autoconf` what `autoconf.c` gives
+  `subr_autoconf.c` with `cpu_configure` and `diskconf`; `cpu`, `intr`, `mainbus`, `pci_machdep`,
+  `acpi_machdep`, `bus_dma` and the rest are their files' (`readdisklabel` and `writedisklabel` are
+  `kernel::dev::disksubr`'s).
 
-`pmap.rs` is an adapter over `hal::vm::pmap` since N3.1 (docs/ZERO_UNSAFE.md 0.10): the `Pmap`
-trait's methods call the safe API of `hal`, whose two backends (`sys/hal/arch/amd64/pmap/`,
-`sys/hal/arch/arm64/pmap/`) replaced the LZ pmaps, and the host double's pmap is `hal`'s host
-backend (`sys/hal/arch/host/pmap.rs`). The adapter has no `unsafe` block: it holds the
-`LegacyLend` of the kernel map's token (`kernel::vm::km`), and its three legacy `unsafe fn`
-signatures (`pmap_kenter_pa`, `pmap_kremove` and arm64's `pmap_kenter_cache`) stay until
-their last caller moves. The page provider `bootstrap` takes as a value (decision 39) is the
-kernel's since N3.3 (`kernel::vm::page`, `sys/kernel/vm/page.rs`); `bsd`'s `BsdPages` went
-with `sys/uvm/`.
+Both are compiled for the host on an arm64 Mac too, so their tests run there.
+
+A second machine (amd64, N10) writes the same names in `kernel::base::amd64` and
+`kernel::dev::amd64`, and the few callers (`main`, `sysctl(2)`'s dispatcher, the image's first
+function, `vm::init::machine`) choose by `target_arch`: a missing one does not compile. Nothing is
+registered at run time for it. Its device tables, tag types and boot argument list are its own: no
+trait asks for them. The halves of the contract only it used are in `sys/frozen/machine/`.
 
 Since N3, memory is the kernel's (docs/ZERO_UNSAFE.md 0.10): `sys/kernel/vm/` holds the page
 array and its free ranges, the owners (anon, amap, object, aobj, pager, vnode), the fault
@@ -252,19 +247,6 @@ safe API: `hal::vm::pmap` (the kernel pmap through the `KernelMapper` token, hel
 copies, the intrusive lists and trees of the page system and the map. What they reach of `bsd`
 is a bridge of `bridges.toml` (`VmProc` and `VmSysctl` until N4's `Proc`, `VnodeOps` until N5).
 
-Constants travel the same way as functions: `MachineParam` (M1) carries `<machine/param.h>` and
-the alignment rules of `<machine/_types.h>` as associated consts, each arch defines them in
-`arch/<arch>/include/{param,_types}.rs`, and `sys/sys/param.rs` re-exports them, so generic code
-imports `PAGE_SIZE` from `sys::param` exactly as C includes `<sys/param.h>`.
-
-Three implementors:
-
-- `sys/arch/amd64`: `cfg(all(target_os = "none", target_arch = "x86_64"))`
-- `sys/arch/arm64`: `cfg(all(target_os = "none", target_arch = "aarch64"))`
-- `sys/arch/host`: `cfg(not(target_os = "none"))`, a std-backed double. It makes `cargo test` work
-  on macOS and proves mechanically that the contract is complete (a missing method fails to compile
-  for the host too). It must not grow logic.
-
 ## Boot flow
 
 OpenBSD's `boot(8)` on every medium; on arm64 (the only arch built until N10, decision 44)
@@ -275,14 +257,11 @@ identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s land
 `sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
 (`hal::boot::LoaderArgs`, the only way to it above `hal`) -> the first registrations
 (`hal_bridges_first`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
-`machine::BootInfo` (memory map, direct map offset, kernel load addresses, DTB/RSDP pointers,
-the UEFI system table and memory map (efiboot's `openbsd,uefi-*` properties), command line; it
-lives in `sys/bsd/machine/bootinfo.rs` so the machine traits can name it), filled by
-`Cpu::getbootinfo` -> `stand::start_kernel` -> `boothowto` and the boot DUID (`BootInfo::boothowto`,
-the `boot(8)` letters `-a -c -d -s` as `initarm` parses them) ->
-`machine::Machine::early_init(&LoaderArgs, &BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
-ported: `consinit()`, and `db_enter()` for `boot -d`; `getbootinfo` set up the message buffer) -> the
-`bsd: booted on` banner -> the other registrations (`hal_bridges_register`) and the ABI's boot line -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
+`kernel::base::arm64::machdep::initarm` (OpenBSD's: the message buffer, softraid's boot key taken and
+wiped, the device tree adopted, `/chosen` (the kernel's arguments, `boothowto`, the boot DUID, the UEFI memory map:
+efiboot's `openbsd,*` properties), the memory gathered and given to uvm, `pmap_bootstrap`, `consinit`,
+`db_enter()` for `boot -d`, the `bsd: booted on` banner; it consumes the `LoaderArgs`) -> the other registrations
+(`hal_bridges_register`) and the ABI's boot line -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
 exit where proc0 would go to sleep. The root is the boot disk's, found by the DUID efiboot
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
@@ -295,9 +274,9 @@ claims `panicstr`, keeps the CPU's first message (`ci_panicbuf`), and gives the 
 the registered `hal::prf::Printf::panic`. It stops the machine itself before that is
 registered, and at the third nested panic of a CPU, which is `panic(9)` or ddb failing: that one's
 text goes to the polled console and the firmware (PSCI) resets the machine. The kernel's part prints
-`panic: <message>` through `db_printf`, a frame-pointer stack trace (`db_stack_dump` ->
-`machine::DbMachdep::db_stack_trace_print`, addresses only; `cargo xtask symbolize --arch A` names
-them offline from the ELF symbol table) and reaches `reboot` -> `machine::Cpu::boot`, which, cold,
+`panic: <message>` through `db_printf`, a frame-pointer stack trace (`db_stack_dump`,
+addresses only; `cargo xtask symbolize --arch A` names
+them offline from the ELF symbol table) and reaches `reboot` -> `kernel::base::boot`, which, cold,
 halts; under feature `qemu` the "press any key" wait is the failure exit (status 35).
 
 Leaving the machine goes through `machine::Exit`: under feature `qemu`, amd64 uses the

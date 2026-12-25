@@ -64,22 +64,16 @@
 //! kernel lock macros (`KERNEL_LOCK_INIT` .. `KERNEL_ASSERT_UNLOCKED`) as functions. The
 //! hostname and boot-time globals, the `panic`/`printf` prototypes (they are
 //! `kernel::base::prf`'s) and the rest arrive with their files. `tsleep`/`wakeup` are in
-//! `kern/kern_synch.rs`; the `copyin`/`copyout` family is `machine::copy`.
+//! `kern/kern_synch.rs`; the `copyin`/`copyout` family is `hal::user`'s.
 //!
 //! ## Deviations
-//! - `physmem`, `cold` and `safepri` are defined here (the C defines each in every
-//!   `machdep.c`/`autoconf.c` and declares them here), so generic code names them without an
-//!   architecture path; the `machdep`s and `cpu_configure` fill them.
+//! - `safepri` is defined here (the C defines it in every `machdep.c` and declares it here).
 //! - `NET_LOCK()` and friends are functions (`net_lock()`); the assertions take the caller's
 //!   name, which the C's macros take from `__func__`. `netlock` itself is defined in
 //!   `net/if_.rs`, where `net/if.c` defines it.
 //! - `mountroot` is the kernel's (`kernel::dev::disk`), with `rootdev` and `dumpdev`.
 
 use core::sync::atomic::AtomicI32;
-
-/// `physmem`: the kernel's since N9.6 (its `hw.physmem`, `hw.usermem`), under its `bsd` path
-/// for the machine that counts it and `bsd`'s readers (scaffolding until N9.12).
-pub use kernel::vm::page::PHYSMEM;
 
 /// `cold`: cold start flag, set in locore, cleared by `cpu_configure` once the devices are
 /// attached and interrupts can be taken: the kernel's since N7.boot9 (its `boot(9)` sets it

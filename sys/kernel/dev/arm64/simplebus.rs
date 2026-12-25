@@ -60,8 +60,7 @@
 //! - `simplebus_bs_map`, `simplebus_bs_mmap`, `simplebus_dmamap_load_buffer` and
 //!   `simplebus_dmamap_load_raw` (the tag entries that read `bus_private`/`_cookie` back as the
 //!   softc) -> [`FdtBus::step`], [`FdtBus::mmap_step`] and [`FdtBus::dma_step`]: no cookie, no
-//!   cast. A legacy child below this bus gets tags that call them from `bsd`'s presenter
-//!   (`sys/bsd/arch/arm64/include/fdt.rs`; scaffolding).
+//!   cast.
 //! - `simplebus_submatch` and `simplebus_print` -> closures of [`simplebus_attach_node`] over
 //!   the node and the pass under way.
 //! - N7.2b1b: `bsd`'s `simplebus.rs` and `simplebusvar.rs` stayed whole beside this module

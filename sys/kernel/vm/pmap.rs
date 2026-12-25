@@ -120,6 +120,13 @@ pub fn pmap_init() {
     hal::arch::arm64::pmap::init_lower_half();
 }
 
+/// `pmap_postinit`: what the pmap sets up once the virtual memory system runs, before the first
+/// return to user mode: arm64's trampoline tables. The machine's `cpu_startup` calls it once.
+pub fn pmap_postinit() {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    hal::arch::arm64::pmap::postinit();
+}
+
 /// `pmap_virtual_space`: the kernel's virtual space the pmap has not used, once the page
 /// system has stolen its memory; it is uvm's from this call on.
 pub fn pmap_virtual_space() -> (Vaddr, Vaddr) {

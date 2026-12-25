@@ -1762,11 +1762,11 @@ status = "redesigned"
 notes = "N9.10 c3: the boot CPU's landing, the first Rust code after _start: getbootinfo's and initarm's first steps (the vectors, struct arm64_bootparams, the tree mapped and named to fdtblob, the 64 MB block, the script's labels as KernelImage, esym) into a BootRecord that hal::boot::LoaderArgs lends to kernel_start; read_phys, the one read of loader memory (the EFI memory map), is a checked copy"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::getbootinfo"
-native = ["sys/bsd/arch/arm64/arm64/machdep.rs::getbootinfo", "boot_landing", "tree", "BootRecord::image", "BootRecord::load_block", "BootRecord::symbols_end"]
+native = ["sys/kernel/base/arm64/machdep.rs::initarm", "boot_landing", "tree", "BootRecord::image", "BootRecord::load_block", "BootRecord::symbols_end"]
 kind = "split"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::initarm"
-native = ["sys/bsd/arch/arm64/arm64/machdep.rs::initarm", "boot_landing", "BootRecord::image"]
+native = ["sys/kernel/base/arm64/machdep.rs::initarm", "boot_landing", "BootRecord::image"]
 kind = "split"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_direct_map"
@@ -1921,172 +1921,6 @@ notes = "N9.11b: db_stack_trace_print from a frame or from the debugger register
 lz = "sys/arch/arm64/arm64/db_trace.rs::db_get_value"
 native = ["sys/kernel/ddb/command.rs::db_get_value"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/arch/arm64/arm64/machdep.rs"
-lz = ["sys/arch/arm64/arm64/machdep.rs"]
-status = "redesigned"
-notes = "N9.8: CpuInfoTable gives cpu(4) its cpu_info; N9.6: cpu_sysctl over kernel::base::sysctl's helpers; N9.10 c3: getbootinfo and initarm are safe functions of hal's LoaderArgs; the bootparams, the labels, the direct map, the tree's naming and the vectors went to sys/hal/arch/arm64/boot.rs, the EFI memory map is copied once in getbootinfo; N9.5: need_resched, clear_resched, signotify, aston, setsoftast, need_proftick and the idle loop's three gone with their Machine methods (kernel::sched, kernel::sig, the kernel's cpu(4)); N8.9b: setregs gone with bsd's kern_exec.rs, exec calls hal::cpu::trap::set_exec_regs; N8.9b (U7b): setregs is one call, hal::cpu::trap::set_exec_regs(pm, sp, entry, btcfi): the pmap's guard and the FP state's reset (one unsafe) are hal's; N7.9ac0 (debugger, 2026-12-11): the bootstrap device map deleted (bootstrap_device_map, its tables and constants, BOOTSTRAP_DEVICE_MAP_SIZE; the dropped rows below), unused since bus_space.rs maps in the kernel half from pmap_bootstrap on. M2: initarm (the 1 GiB TTBR0 Device-nGnRnE identity block for devices until pmap, message buffer, consinit, boot -d -> db_enter), boot (cold path; under feature qemu the key wait is the failure exit; vfs_shutdown/resettodr/if_downall/uvm_shutdown/dumpsys/config_suspend_all reported unported), cold, waittime, cpuresetfn, powerdownfn; the bootargs parsing is BootInfo::boothowto; M3: the memory setup and pmap_bootstrap; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, (M8: cn_rx_intr_establish is gone; pluart_fdt_attach establishes the console's interrupt); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M4: cpu_info_primary, SP_EL1/tpidr_el1/VBAR_EL1 first thing, fdt_init of the bootloader DTB, consinit = pluart_init_cons (the other *_init_cons are deferred drivers), stdout_node/stdout_speed, fdt_find_cons, cn_rx_intr_establish (the console receive interrupt pluart_fdt_attach would establish, until autoconf M5); cpu_info[], dumpsys, sendsig/setregs, sysctl are M5 to M6; cpu_startup prints version (conf/vers.rs) since kern_sysctl.c; M5: need_resched (aston reported, M5-b); M5-b1: proc0paddr and proc0tf statics, cpu_startup sets proc0.p_addr and curpcb (pcb_flags, pcb_tf); M5-b2: proc0 gets a full u-area (PROC0_UAREA, proc0paddr), cpu_idle_enter/cycle/leave (cpu_wfi), cpu_switchto (fpu_drop then cpuswitch.S), aston, clear_resched, cpu_unidle (UP); cold moved to sys/systm.rs; M6-b2: setregs (pm_guarded from EXEC_NOBTCFI, the FPU state dropped, the EL0 trap frame with PSR_M_EL0t|PSR_DIT; pmap_setpauthkeys M7); vfs stage 2: cpu_startup calls bufinit before avail mem, as the C does; M8: cpu_startup makes exec_map (uvm_km_suballoc of 16 * NCARGS, VM_MAP_PAGEABLE); efi(4): mmap/mmap_size/mmap_desc_size/mmap_desc_ver (the UEFI memory map from the boot protocol, relocated into a static buffer, efi_mmap) and system_table (SYSTEM_TABLE, an initarm local in C) instead of efiboot's openbsd,uefi-* properties; M10a: cpu_startup makes phys_map (uvm_km_suballoc of VM_PHYS_SIZE, flags 0) and stores it in uvm_extern's PHYS_MAP, as it does exec_map; M11a: cpu_info[MAXCPUS] (CiPtr, cpu_info_primary first), cpu_info_list() (cpu.c's), cpu_idle_cycle_fcn (StaticCell, cpu_wfi), need_resched's cpu_kick, the MULTIPROCESSOR signotify (aston + cpu_unidle(p->p_cpu)), ci_want_resched atomic; initarm keeps BootInfo.mp in BOOT_MP for cpu_start_secondary; cpu_unidle moved to cpu.rs; M13: cpu_sysctl (through machine::cpu::cpu_sysctl, called by sys_sysctl for CTL_MACHDEP) is ported: compatible (the root node's property through OF_getprop), the id_aa64* quads (smfr0 is 0 as in C), led_blink (the C then calls blink_led_timeout, which returns at once with no blink_led registered: blink_led_register and the LED drivers are not ported) and the sysctl_bounded_arr table (lidaction, lid_action is a static in machdep.rs, nothing reads it until aplsmc); the CPU_* names and CTL_MACHDEP_NAMES are in include/cpu.rs; M13: cpuresetfn/powerdownfn are set by psci(4) (dev/fdt/psci.c) through machine::fdt::set_cpuresetfn/set_powerdownfn, so boot() powers off (halt -p: SYSTEM_OFF) and resets (reboot: SYSTEM_RESET) through PSCI; cpu_reset is boot()'s doreset path; M14 (A3): boot(8)'s entry: getbootinfo (the /chosen half of initarm: bootargs via collect_kernel_args/process_kernel_args, openbsd,boothowto/bootduid/bootmac/sr-bootuuid/sr-bootkey (explicit_bzero of the props)/uefi-mmap-*/uefi-system-table/dma-constraint), the memory (EFI map Conventional/BootServices, /memory fallback, /reserved-memory no-map, the 64 MB block, its part after esym usable; memreg_add/memreg_remove), FDT and EFI map read in place through locore0.S's direct map (bootarg_direct_map, not in the C, maps the RAM gigabytes); dma_constraint stays constant, a narrower one is reported by initarm; BootMp from /cpus with PSCI CPU_ON through dev/fdt/psci.rs's psci_cpu_on (psci attaches before the processors); M14: boot() calls vfs_shutdown(curproc) (skipped with no thread on the CPU), so a halt or reboot syncs the disks; M13 (wsdisplay): consinit calls simplefb_init_cons(&arm64_bs_tag) after pluart_init_cons, as the C does (the frame buffer is the console only when stdout-path names it); M16d: etext() (kernel.ld now provides etext), machine::Cpu::etext; initarm records the kernel image's range and physical offset for pmap_extract; N7.boot9: boot and waittime went to kernel::base::boot (with the qemu exit's import and the boot deviation); Machine::boot forwards there; N7.2c c1: the processors start through hal::cpu::start (cpu.rs); the boot protocol's record keeps /cpus's count and the boot CPU's affinity for the banner's 'bsd: N processors' line (bootarg_mp; bootarg_mp_cpu walks the tree; bootarg_mp_start refuses, it made CPU_ON with bsd's own smc and hvc), BOOT_MP, BOOTARG_CPUS, BOOTARG_NCPUS and KERN_DELTA go; N7.2c c2: cpu_info_alloc (cpu.c:1645-1652's malloc of an AP's cpu_info, moved here from cpu.rs for ProcGlue::cpu_info_alloc), cpu_idle_cycle over the kernel's cpu(4) (CPU_IDLE_CYCLE_FCN moved there as IdleCycle), the machdep.id_aa64* views and cpu_kick/cpu_unidle the kernel's, ArmCpuHooks over the kernel's cpu(4) (cpu_serror_apple moved here until hal's SError entry tests the implementer), ci_self gone; N7.2c c2 (commit 9): ArmCpuHooks and its install go; fault, the trap code's fault() for Machine::fault; N7.3c: consinit right after pmap_bootstrap, before kmeminit_nkmempages and pmap_growkernel (the C's place), the three early lines printed after it; N7.9ac4: consinit's simplefb_init_cons is this file's (the C's caller half: fdt_find_cons of simple-framebuffer, fdt_get_reg, then the kernel's simplefb_cnattach and, when it drew, ukbd_cnattach); N7.10b: consinit calls the kernel's ukbd_cnattach; N7.7f part D: getbootinfo hands openbsd,sr-bootuuid and openbsd,sr-bootkey to the kernel's softraid (sr_set_bootuuid, sr_set_bootkey; the key's stack copy wiped with explicit_bzero), bsd's SR_BOOTUUID/SR_BOOTKEY StaticCells and their two unsafe blocks gone; N7.12b: LID_ACTION moved to kernel::base::sysctl (read by the kernel's gpiokeys(4)), re-exported here for machdep.lidaction"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::setregs"
-native = ["sys/hal/cpu/trap.rs::set_exec_regs"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::etext"
-native = []
-kind = "dropped"
-reason = "the end of the text is the linker's _etext in the bootstrap's KernelImage::text_end, the pmap's record that hal::mem::randomdata::text_sample reads for random_start (N7.13); rnd.c was its one reader"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::LID_ACTION"
-native = ["sys/kernel/base/sysctl.rs::LID_ACTION"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BOOTSTRAP_DEVICE_MAP_SIZE"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::DESC_TABLE"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_AF"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_ATTR_INDEX_2"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_PXN"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_UXN"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::MAIR_ATTR2_MASK"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::MAIR_ATTR2_DEVICE_NGNRNE"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::TCR_T0SZ_MASK"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::T0SZ_4LEVEL"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::PageTable"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BootstrapTables"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::TABLES"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::bootstrap_device_map"
-native = []
-kind = "dropped"
-reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BOOT_MP"
-native = []
-kind = "dropped"
-reason = "initarm kept the boot protocol's record (no C counterpart) for cpu_start_secondary; the processors start through hal::cpu::start from cpu_attach's /cpus nodes, as the C's, and the record goes only to the boot banner"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BOOTARG_CPUS"
-native = []
-kind = "dropped"
-reason = "the /cpus list: bootarg_mp_cpu walks the tree for a processor (nothing on arm64 asks for one; the banner reads the count), cpu_attach reads each node's reg"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::BOOTARG_NCPUS"
-native = []
-kind = "dropped"
-reason = "as BOOTARG_CPUS"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::KERN_DELTA"
-native = []
-kind = "dropped"
-reason = "only bootarg_mp_start read it, for the entry's physical address, which hal's start takes from the kernel pmap (pmap_extract, as the C)"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::SYSTEM_TABLE"
-native = []
-kind = "dropped"
-reason = "system_table is a local of initarm in the C; efi(4) (sys/kernel/dev/arm64/efi_machdep.rs) and mainbus read the address from /chosen's openbsd,uefi-system-table, so nothing read the static"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::CPURESETFN"
-native = ["sys/kernel/base/reboot.rs::CPURESETFN"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::POWERDOWNFN"
-native = ["sys/kernel/base/reboot.rs::POWERDOWNFN"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_bzero"
-native = ["sys/kernel/dev/ofw/fdt.rs::fdt_take_property"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::CPU_IDLE_CYCLE_FCN"
-native = ["sys/kernel/dev/arm64/cpu.rs::CPU_IDLE_CYCLE_FCN"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::need_resched"
-native = ["sys/hal/cpu/thread.rs::need_resched", "sys/hal/cpu/thread.rs::need_resched_here", "sys/kernel/sched/mod.rs::need_resched"]
-kind = "split"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::aston"
-native = ["sys/hal/cpu/thread.rs::MachineSlot::aston"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::setsoftast"
-native = []
-kind = "dropped"
-reason = "the uniprocessor signotify's (the kernel is MP only, decision 40), which nothing called; need_resched_here is what asks the running CPU"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::signotify"
-native = ["sys/kernel/sig/mod.rs::signotify"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::clear_resched"
-native = ["sys/hal/cpu/curcpu.rs::CpuCore::set_want_resched"]
-kind = "merged"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_enter"
-native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_enter"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_cycle"
-native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_cycle"]
-kind = "moved"
-[[module.fn]]
-lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_leave"
-native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_leave"]
-kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/acpiiort.rs"
@@ -2277,13 +2111,6 @@ lz = ["sys/arch/arm64/include/_types.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/armreg.rs"
-lz = ["sys/arch/arm64/include/armreg.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/arch/arm64/trap.rs"]
-notes = "N9.11b: WRITE_SPECIALREG goes with its last user, ddb's MDSCR_EL1 write, which hal's trap return makes; M4: INSN_SIZE, READ_SPECIALREG/WRITE_SPECIALREG (macros taking the register name as a literal), the ESR_ELx exception classes and the ISS bits the trap handler reads, ISS_BRK_COMMENT_MASK, DBG_MDSCR_*, PSR_*; the ID registers, SCTLR/TCR/CPACR/MAIR fields, the cache, timer and GIC system registers come with CPU identification (M4-b) and their subsystems; M5: CNTKCTL_EL0VCTEN, CNTV_CTL_*, CURRENTEL_EL_*; M5-b2: the CPACR_EL1 fields; M6-b: PSR_M_EL0t, PSR_DIT; M7b: MPIDR_AFF0..3 and MPIDR_AFF (mainbus_match_primary); kern_sig.c: PSR_BTYPE; efi(4): TCR_T0SZ_SHIFT, TCR_T0SZ (tcr_t0sz); M11a: CCSIDR (both formats), CLIDR, CSSELR, CTR_IL1P, every ID_AA64* field constant (the NAME(x) accessors are NAME_MASK masks at the use), ISS_MSR_* (iss_msr_field for the accessors), SCTLR_*, TCR_A1, DBG_MDSCR_TDCC; CNTKCTL_EVNTEN/EVNTDIR/EVNTI_SHIFT/EVNTI_MASK are not in the C header (CNTKCTL_EL1's event stream fields, for agtimer_evtstrm_enable).; M14 (A3): TCR_AS, TCR_IPS_SHIFT, TCR_TG1_4K, TCR_SH1_IS, TCR_ORGN1_WBWA, TCR_IRGN1_WBWA, TCR_TG0_4K, TCR_SH0_IS, TCR_ORGN0_WBWA, TCR_IRGN0_WBWA, TCR_CACHE_ATTRS, TCR_SMP_ATTRS, TCR_T1SZ (tcr_t1sz), CNTHCTL_EL1PCEN/EL1PCTEN, ICC_SRE_EL2_SRE/EN (locore.S)"
-
-[[module]]
 rust = "sys/kernel/ddb/arm64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/include/db_machdep.rs"]
@@ -2334,13 +2161,6 @@ lz = ["sys/arch/arm64/include/elf.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/arch/arm64/include/frame.rs"
-lz = ["sys/arch/arm64/include/frame.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/arch/arm64/include/frame.rs"]
-notes = "M2: struct callframe; M4: struct trapframe (trapframe_t), TF_SIZE; switchframe is M5; M5-b2: struct switchframe, SWITCHFRAME_SZ; kern_sig.c: struct sigframe (the hole after sf_signum as _pad; AbiPod); N4.5a: callframe, trapframe, switchframe and the sizes are hal's (re-exported), sigframe stays until N4.5b; N4.8b: sigframe is hal's too (hal::cpu::sig's sendsig builds it), re-exported; its unsafe impl AbiPod is gone (hal::abi_pod! in hal's header)"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/frame.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/frame.rs"]
@@ -2352,13 +2172,1363 @@ rust = "sys/hal/arch/arm64/include/armreg.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/armreg.rs", "sys/arch/arm64/include/hypervisor.rs"]
 status = "redesigned"
-notes = "N4.8b: the part of <machine/armreg.h> the trap code reads (INSN_SIZE, ESR_ELx and the exception classes, the data, brk and msr syndrome bits, DBG_MDSCR_SS, the PSR bits), with trap.c's accesstype beside the bits it decodes (host-tested through sys/hal/arch/host/mod.rs); bsd's include/armreg.rs keeps the whole header and its register macros for the CPU, timer and GIC code (N7); N7.2c c1: the SCTLR, TCR, CNTHCTL, ICC_SRE_EL2, CPACR, MPIDR_AFF and ID_AA64PFR0_GIC bits and hypervisor.h's CPTR_RES1 and HCR words start_mmu and drop_to_el1 need; N7.2c c2: the SCTLR PAN/EPAN, pointer authentication and BTI bits, TCR_A1, the CPACR trap values, CSSELR_EL1's fields, DBG_MDSCR_TDCC and the ID_AA64* fields hal::cpu::ident checks itself (RNDR, APA/API/APA3, PAN, SVE, DIT, BT); N7.2c c2 (review): the identification fields the kernel's cpu(4) reads (272 more constants and the CCSIDR decoders from LZ's header; the kernel's own copy goes), re-exported as hal::cpu::ident::armreg and compiled on the host too (arch/host's armreg, which arm64_headers re-exports)"
+notes = "N4.8b: the part of <machine/armreg.h> the trap code reads (INSN_SIZE, ESR_ELx and the exception classes, the data, brk and msr syndrome bits, DBG_MDSCR_SS, the PSR bits), with trap.c's accesstype beside the bits it decodes (host-tested through sys/hal/arch/host/mod.rs); N9.12: the last of the header, bsd's include/armreg.rs, is gone, and a constant has its row here: moved to the driver that reads it, or dropped; N7.2c c1: the SCTLR, TCR, CNTHCTL, ICC_SRE_EL2, CPACR, MPIDR_AFF and ID_AA64PFR0_GIC bits and hypervisor.h's CPTR_RES1 and HCR words start_mmu and drop_to_el1 need; N7.2c c2: the SCTLR PAN/EPAN, pointer authentication and BTI bits, TCR_A1, the CPACR trap values, CSSELR_EL1's fields, DBG_MDSCR_TDCC and the ID_AA64* fields hal::cpu::ident checks itself (RNDR, APA/API/APA3, PAN, SVE, DIT, BT); N7.2c c2 (review): the identification fields the kernel's cpu(4) reads (272 more constants and the CCSIDR decoders from LZ's header; the kernel's own copy goes), re-exported as hal::cpu::ident::armreg and compiled on the host too (arch/host's armreg, which arm64_headers re-exports)"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/armreg.rs::write_specialreg"
 native = []
 kind = "dropped"
 reason = "WRITE_SPECIALREG: each register's write is its own msr in hal, with its proof; the last user, ddb's of MDSCR_EL1, is single_step (sys/hal/arch/arm64/trap.rs)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::read_specialreg"
+native = []
+kind = "dropped"
+reason = "the macro that read a register named by a literal: each read is a function of hal's of its own"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::TCR_IPS_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_CTLR_EL1_EOIMODE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_CTLR_EL1_PRIBITS_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_CTLR_EL1_PRIBITS_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::icc_ctlr_el1_pribits"
+native = ["sys/kernel/dev/arm64/agintc.rs::icc_ctlr_el1_pribits"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_IAR1_EL1_SPUR"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_IGRPEN0_EL1_EN"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_PMR_EL1_PRIO_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_TL_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_AFF1_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_SGIID_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_AFF2_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_AFF3_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_SGIID_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SGI1R_EL1_IRM"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ICC_SRE_EL1_SRE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CPACR_ZEN_TRAP_ALL2"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CPACR_ZEN_TRAP_NONE"
+native = ["sys/hal/arch/arm64/fpu.rs::CPACR_ZEN_TRAP_NONE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CPACR_FPEN_TRAP_ALL1"
+native = ["sys/hal/arch/arm64/fpu.rs::CPACR_FPEN_TRAP_ALL1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CPACR_FPEN_TRAP_ALL2"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CPACR_FPEN_TRAP_NONE"
+native = ["sys/hal/arch/arm64/fpu.rs::CPACR_FPEN_TRAP_NONE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CPACR_TTA"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTKCTL_EL0VCTEN"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CNTKCTL_EL0VCTEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTKCTL_EVNTEN"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CNTKCTL_EVNTEN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTKCTL_EVNTDIR"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CNTKCTL_EVNTDIR"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTKCTL_EVNTI_SHIFT"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CNTKCTL_EVNTI_SHIFT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTKCTL_EVNTI_MASK"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CNTKCTL_EVNTI_MASK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTV_CTL_ENABLE"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CNTV_CTL_ENABLE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CNTV_CTL_ISTATUS"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CURRENTEL_EL_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CURRENTEL_EL_MASK"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CURRENTEL_EL_MASK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CURRENTEL_EL_EL0"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CURRENTEL_EL_EL1"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CURRENTEL_EL_EL2"
+native = ["sys/kernel/dev/arm64/agtimer.rs::CURRENTEL_EL_EL2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::CURRENTEL_EL_EL3"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_INSN_FNV"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_INSN_EA"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_INSN_S1PTW"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_INSN_IFSC_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_ISV"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_SAS_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_SSE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_SRT_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_SF"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_AR"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_FNV"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_EA"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_S1PTW"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_DFSC_TF_L0"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_DFSC_TF_L3"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_DFSC_AFF_L1"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_DFSC_PF_L1"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ISS_DATA_DFSC_PF_L3"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::EXCP_ILL_STATE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::EXCP_SERROR"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::DBG_MDSCR_MDE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_M_EL0T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_M_EL1T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_M_EL2T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_M_EL2H"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_V"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_Z"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::PSR_N"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_DEBUG_VER_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_DEBUG_VER_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_DEBUG_VER_8"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_DEBUG_VER_8_VHE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_TRACE_VER_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_TRACE_VER_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_TRACE_VER_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_TRACE_VER_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_PMU_VER_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_PMU_VER_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_PMU_VER_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_PMU_VER_3"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_PMU_VER_3_1"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_PMU_VER_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_BRPS_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_BRPS_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_WRPS_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_WRPS_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_CTX_CMPS_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64DFR0_CTX_CMPS_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_AES_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_SHA1_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_SHA2_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_CRC32_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_ATOMIC_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_RDM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_SHA3_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_SM3_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_SM4_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_DP_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_FHM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_TS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_TLB_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR0_RNDR_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_DPB_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_APA_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_API_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_JSCVT_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_FCMA_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_LRCPC_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_GPA_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_GPI_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_FRINTTS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_SB_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_SPECRES_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_BF16_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_DGH_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_I8MM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_XS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR1_LS64_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_WFXT_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_RPRES_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_GPA3_WIDTH"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_GPA3_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_APA3_WIDTH"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_APA3_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_MOPS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_BC_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_CLRBHB_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_RPRFM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ISAR2_CSSC_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_4G"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_64G"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_1T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_4T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_16T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_PA_RANGE_256T"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_ASID_BITS_8"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_FIXED"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_MIXED"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_S_NS_MEM_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_S_NS_MEM_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_S_NS_MEM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_S_NS_MEM_DISTINCT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_EL0_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_EL0_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_EL0_FIXED"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_BIGEND_EL0_MIXED"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN16_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN16_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN16_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN16_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN64_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN64_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN64_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN64_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN4_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN4_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN4_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_TGRAN4_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR0_ECV_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_HAFDBS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_VMIDBITS_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_VMIDBITS_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_VMIDBITS_8"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_VMIDBITS_16"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_VH_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_HPDS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_LO_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_PAN_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_SPECSEI_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_XNX_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_XNX_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_XNX_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_XNX_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_AFP_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR1_ECBHB_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR2_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR2_AT_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64MMFR2_IDS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL0_64"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL0_64_32"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL1_64"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL1_64_32"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL2_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL2_64"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL2_64_32"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL3_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL3_64"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_EL3_64_32"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_FP_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_ADV_SIMD_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_GIC_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_GIC_CPUIF_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_RAS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_SVE_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_SEL2_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_SEL2_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_SEL2_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_SEL2_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_MPAM_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_MPAM_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_MPAM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_MPAM_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_AMU_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_DIT_UNKNOWN"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_CSV2_UNKNOWN"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR0_CSV3_UNKNOWN"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_BT_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_SSBS_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_MTE_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_RAS_FRAC_SHIFT"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_RAS_FRAC_MASK"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_RAS_FRAC_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64PFR1_RAS_FRAC_IMPL"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_SVEVER_SVE1"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_AES_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_BITPERM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_BF16_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_SHA3_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_SM4_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_I8MM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_F32MM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/armreg.rs::ID_AA64ZFR0_F64MM_NONE"
+native = []
+kind = "dropped"
+reason = "a field of a system register that no code reads; the names in use are here"
 
 [[module]]
 rust = "sys/hal/arch/arm64/include/mplock.rs"
@@ -12300,8 +13470,8 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::Proc::vmspace"
-native = ["sys/bsd/sys/proc.rs::Proc::with_space", "sys/kernel/proc/mod.rs::Thread::with_vmspace"]
-kind = "split"
+native = ["sys/kernel/proc/mod.rs::Thread::with_vmspace"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::Proc::ucred"
@@ -25826,11 +26996,6 @@ status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
-rust = "sys/bsd/sys/user.rs"
-lz = ["sys/sys/user.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/lib/sysdefs/base/uuid.rs"
 lz = ["sys/sys/uuid.rs"]
 status = "redesigned"
@@ -29790,6 +30955,43 @@ lz = "sys/sys/proc.rs::ZERO_TIMEVAL"
 native = []
 kind = "dropped"
 reason = "an initialiser of LZ's struct proc statics: the thread's times are cells whose new() is zero"
+
+[[module.fn]]
+lz = "sys/sys/user.rs::User"
+native = ["sys/hal/arch/arm64/include/pcb.rs::Pcb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/user.rs::User::new"
+native = ["sys/hal/arch/arm64/include/pcb.rs::Pcb::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/user.rs::User::default"
+native = []
+kind = "dropped"
+reason = "Pcb::new makes the zero pcb"
+
+[[module.fn]]
+lz = "sys/sys/user.rs::Uarea"
+native = ["sys/hal/arch/arm64/switch.rs::BootUarea"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/sys/user.rs::Uarea::new"
+native = ["sys/hal/arch/arm64/switch.rs::PROC0_UAREA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/sys/user.rs::Uarea::default"
+native = []
+kind = "dropped"
+reason = "the one u-area of the kind is hal's static, zero bytes"
+
+[[module.fn]]
+lz = "sys/sys/proc.rs::Proc::pcb"
+native = ["sys/hal/arch/arm64/switch.rs::with_curpcb"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/proc/fork.rs"
@@ -40862,7 +42064,7 @@ rust = "sys/kernel/base/arm64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs", "sys/arch/arm64/include/vmparam.rs", "sys/arch/arm64/include/exec.rs"]
 status = "redesigned"
-notes = "N9.12: VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
+notes = "N9.12: initarm over hal's LoaderArgs (LZ's getbootinfo and early_init in one, the BootInfo record gone), consinit, cpu_startup, the memory gathered by PhysMemory::gather over Memreg and the firmware's map; VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CTL_MACHDEP_NAMES"
 native = []
@@ -41073,6 +42275,301 @@ kind = "merged"
 lz = "sys/arch/arm64/include/exec.rs::ELF_TARG_MACH"
 native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_MACH"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::setregs"
+native = ["sys/hal/cpu/trap.rs::set_exec_regs"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::etext"
+native = []
+kind = "dropped"
+reason = "the end of the text is the linker's _etext in the bootstrap's KernelImage::text_end, the pmap's record that hal::mem::randomdata::text_sample reads for random_start (N7.13); rnd.c was its one reader"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::LID_ACTION"
+native = ["sys/kernel/base/sysctl.rs::LID_ACTION"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BOOTSTRAP_DEVICE_MAP_SIZE"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::DESC_TABLE"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_AF"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_ATTR_INDEX_2"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_PXN"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BLOCK_UXN"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MAIR_ATTR2_MASK"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MAIR_ATTR2_DEVICE_NGNRNE"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::TCR_T0SZ_MASK"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::T0SZ_4LEVEL"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::PageTable"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BootstrapTables"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::TABLES"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::bootstrap_device_map"
+native = []
+kind = "dropped"
+reason = "the bootstrap device map (a 1 GiB Device-nGnRnE identity block in TTBR0_EL1, no C counterpart) went with its last user in N7.9ac0: bus_space maps every device in the kernel half from pmap_bootstrap on (kernel::vm::km::map_device, the C's pmap_bootstrap_bs_map), and TTBR0_EL1 keeps locore0.S's identity table until pmap_init, as the C's"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BOOT_MP"
+native = []
+kind = "dropped"
+reason = "initarm kept the boot protocol's record (no C counterpart) for cpu_start_secondary; the processors start through hal::cpu::start from cpu_attach's /cpus nodes, as the C's, and the record goes only to the boot banner"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BOOTARG_CPUS"
+native = []
+kind = "dropped"
+reason = "the /cpus list: bootarg_mp_cpu walks the tree for a processor (nothing on arm64 asks for one; the banner reads the count), cpu_attach reads each node's reg"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BOOTARG_NCPUS"
+native = []
+kind = "dropped"
+reason = "as BOOTARG_CPUS"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::KERN_DELTA"
+native = []
+kind = "dropped"
+reason = "only bootarg_mp_start read it, for the entry's physical address, which hal's start takes from the kernel pmap (pmap_extract, as the C)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::SYSTEM_TABLE"
+native = []
+kind = "dropped"
+reason = "system_table is a local of initarm in the C; efi(4) (sys/kernel/dev/arm64/efi_machdep.rs) and mainbus read the address from /chosen's openbsd,uefi-system-table, so nothing read the static"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::CPURESETFN"
+native = ["sys/kernel/base/reboot.rs::CPURESETFN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::POWERDOWNFN"
+native = ["sys/kernel/base/reboot.rs::POWERDOWNFN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_bzero"
+native = ["sys/kernel/dev/ofw/fdt.rs::fdt_take_property"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::CPU_IDLE_CYCLE_FCN"
+native = ["sys/kernel/dev/arm64/cpu.rs::CPU_IDLE_CYCLE_FCN"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::need_resched"
+native = ["sys/hal/cpu/thread.rs::need_resched", "sys/hal/cpu/thread.rs::need_resched_here", "sys/kernel/sched/mod.rs::need_resched"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::aston"
+native = ["sys/hal/cpu/thread.rs::MachineSlot::aston"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::setsoftast"
+native = []
+kind = "dropped"
+reason = "the uniprocessor signotify's (the kernel is MP only, decision 40), which nothing called; need_resched_here is what asks the running CPU"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::signotify"
+native = ["sys/kernel/sig/mod.rs::signotify"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::clear_resched"
+native = ["sys/hal/cpu/curcpu.rs::CpuCore::set_want_resched"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_enter"
+native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_enter"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_cycle"
+native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_cycle"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::cpu_idle_leave"
+native = ["sys/kernel/dev/arm64/cpu.rs::cpu_idle_leave"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::PROC0TF"
+native = ["sys/hal/arch/arm64/switch.rs::set_boot_pcb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MMAP_MAX"
+native = ["sys/hal/cpu/efi.rs::set_boot_memory_map"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MMAP"
+native = ["sys/hal/cpu/efi.rs::BOOT_MAP"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MMAP_SIZE"
+native = ["Chosen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MMAP_DESC_SIZE"
+native = ["Chosen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::MMAP_DESC_VER"
+native = ["Chosen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::efi_mmap"
+native = ["sys/hal/cpu/efi.rs::EfiRuntime::install"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::NMEMREG"
+native = ["Memreg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BOOTARGS"
+native = ["Chosen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::BOOT_DMA_CONSTRAINT"
+native = ["Chosen"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_mp"
+native = ["processors"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_mp_cpu"
+native = []
+kind = "dropped"
+reason = "the boot record's processor by index (no C counterpart): mainbus(4) attaches the /cpus nodes itself, and the banner only counts them (processors)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::bootarg_mp_start"
+native = []
+kind = "dropped"
+reason = "the boot record's way to start a processor (no C counterpart): cpu(4) starts it through hal::cpu::start"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::collect_kernel_args"
+native = ["kernel_args"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::process_kernel_args"
+native = ["kernel_args", "boot_flags"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::memreg_add"
+native = ["Memreg::add"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::memreg_remove"
+native = ["Memreg::remove"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::STDOUT_NODE"
+native = ["fdt_find_cons"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::STDOUT_SPEED"
+native = []
+kind = "dropped"
+reason = "nothing reads it: the console drivers there are (pluart, simplefb) take the speed the firmware set (the module's Deviations)"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/machdep.rs::atoi"
+native = []
+kind = "dropped"
+reason = "its one use read STDOUT_SPEED's digits"
 
 [[module]]
 rust = "sys/kernel/dev/arm64/ioconf.rs"
@@ -43137,7 +44634,7 @@ native = ["SimplefbDisplay::burn_screen", "simplefb_burn"]
 kind = "split"
 [[module.fn]]
 lz = "sys/dev/fdt/simplefb.rs::simplefb_init_cons"
-native = ["simplefb_cnattach", "sys/bsd/arch/arm64/arm64/machdep.rs::simplefb_init_cons"]
+native = ["simplefb_cnattach", "sys/kernel/base/arm64/machdep.rs::simplefb_init_cons"]
 kind = "split"
 
 [[module]]

@@ -142,8 +142,7 @@
 //! - A window is entered only where nothing is mapped (each page `pmap_extract`ed first), so
 //!   no live window is overlaid by another.
 //! - Both constructors are methods of the [`KernelMapper`], the kernel map's token: only its
-//!   holders (the kernel's `vm::km`, and those it lends the token to: `bsd`'s
-//!   `machine::pmap`, the pager) can make a view, not any kernel code. The window's
+//!   holders (the kernel's `vm::km`, and those it lends the token to, as the pager) can make a view, not any kernel code. The window's
 //!   addresses are the holder's (a pager segment it took).
 //! - A buffer's window ([`KernelMapper::kenter_frames`]) is entered with `kenter`: unmanaged,
 //!   on no pv chain, so neither `pmap_page_protect` nor the reference and modify emulation

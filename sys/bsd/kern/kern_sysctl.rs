@@ -63,7 +63,7 @@
 //! - N4.6b: the dispatch is `kernel::base::sysctl`'s, and since N9.12 it names every tree
 //!   itself, the machine's too: nothing is registered with it any more.
 
-use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
+use crate::conf::vers::{CODENAME, OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use kernel::base::vers::Vers;
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
@@ -73,6 +73,7 @@ static VERS: Vers = Vers {
     osrelease: OSRELEASE,
     osversion: OSVERSION,
     version: VERSION,
+    codename: CODENAME,
     machine: hal::arch::current::param::MACHINE,
 };
 
@@ -125,7 +126,7 @@ mod tests {
 
     fn setup() -> MutexGuard<'static, ()> {
         let guard = setup_real_memory();
-        crate::machine::cons::consinit();
+        crate::arch::host::consinit();
         procinit();
         guard
     }

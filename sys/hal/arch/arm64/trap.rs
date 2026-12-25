@@ -295,17 +295,14 @@ impl UserFrame {
         // `make_current` stores an EL0 entry's frame (an entry from user mode starts on an
         // empty kernel stack, so its frame is always at the top), `cpu_fork`
         // (`hal::cpu::thread::thread_setup`) the frame it built at the top of the child's u-area,
-        // `bsd`'s `cpu_startup` `proc0`'s static one; the u-area is alive while its thread runs
+        // `set_boot_pcb` the same place of `proc0`'s; the u-area is alive while its thread runs
         // (`hal::cpu::thread` E2, E4) and the kernel stack below never grows into the frame.
         // Unique: no reference to that storage is kept anywhere else: every EL0 entry (the
         // synchronous one, the IRQ and FIQ ones and the error) gives it to `hal` as an
         // `Arrival`, which `entry` cannot open, and every access in `hal` goes through this
         // function; the kernel's AST loop reaches it only through `hal`'s functions; the kernel-mode
         // handlers' `&mut Trapframe` are their own frames, below it on the stack; `exec`'s
-        // `setregs` writes it through `set_exec_regs`, here (decision 56's U8: `bsd` wrote
-        // through the raw pointer before); `bsd`'s arm64 `Machine::proc_pc` and `proc_stack`
-        // still read another thread's `pcb_tf` raw (`sys/bsd/arch/arm64/mod.rs`), but only
-        // amd64's files call them (N10), so on arm64 no such read happens; the ABI's handler (another crate's code) never gets this
+        // `setregs` writes it through `set_exec_regs`, here (decision 56's U8); the ABI's handler (another crate's code) never gets this
         // function or a closure over the frame, only `syscall::UserRegs`, whose three
         // methods each borrow the frame here for a closure of `hal`'s own that indexes,
         // reads and writes the frame and calls nothing; the assembly reads it only after the

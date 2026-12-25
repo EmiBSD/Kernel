@@ -47,7 +47,7 @@ pub(crate) fn setup_real_memory() -> MutexGuard<'static, ()> {
     let guard = kernel::testutil::pages_install(BLOCK_BYTES);
     // physmem, as the machine's bootstrap records it: nkmempages sizes kmem_map
     // and, under KMEMSTATS, every type's ks_limit from it.
-    crate::sys::systm::PHYSMEM.store(BLOCK_BYTES / PAGE_SIZE, Ordering::Relaxed);
+    kernel::vm::page::PHYSMEM.store(BLOCK_BYTES / PAGE_SIZE, Ordering::Relaxed);
     // The pool of the user pmaps, once for the process: its items are the kernel's doubles',
     // never this memory's.
     static PMAPS: std::sync::Once = std::sync::Once::new();

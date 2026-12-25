@@ -97,11 +97,10 @@ pub use sysdefs::base::types;
 
 #[forbid(unsafe_code)]
 pub mod uio;
+#[forbid(unsafe_code)]
+pub use sysdefs::base::uuid;
 pub use sysdefs::net::un;
 pub use sysdefs::proc::unistd;
-#[forbid(unsafe_code)]
-pub mod user;
-pub use sysdefs::base::uuid;
 pub use sysdefs::vm::vmmeter;
 pub mod vnode;
 pub use sysdefs::proc::wait;
