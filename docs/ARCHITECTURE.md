@@ -167,7 +167,7 @@ called by `stand::start_kernel` before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
-`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9). N3 paid
+`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `Printf` paid by N9.11). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
 implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
@@ -175,7 +175,7 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
 | OpenBSD | Here |
 |---|---|
-| `sys/kern/subr_prf.c` | `sys/bsd/kern/subr_prf.rs` |
+| `sys/kern/subr_prf.c` | `sys/hal/panic.rs` (`panicstr`, the messages), `sys/kernel/base/prf.rs` (`printf`, `log`), `sys/kernel/base/panic.rs` (the rest of `panic`), `sys/kernel/assert.rs` |
 | `sys/sys/proc.h` (`struct proc`) | `sys/bsd/sys/proc.rs` (`pub struct Proc`) |
 | `sys/kern/kern_fork.c` (`fork1()`) | `sys/bsd/kern/kern_fork.rs` (`impl Proc { pub fn fork1 }` or `pub fn fork1`) |
 | `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |

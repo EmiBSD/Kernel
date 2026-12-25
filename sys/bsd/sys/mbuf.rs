@@ -164,7 +164,7 @@ pub fn park<T: Parkable>(b: PoolBox<T>) -> &'static T {
 pub fn unpark<T: Parkable>(m: &T) -> PoolBox<T> {
     match PoolBox::unpark(lend(m)) {
         Some(b) => b,
-        None => crate::kern::subr_prf::panic(format_args!(
+        None => kernel::assert::kpanic(format_args!(
             "mbuf: an item freed or linked that bsd does not hold (not parked)"
         )),
     }
@@ -192,7 +192,7 @@ pub fn m_set_data(m: &Mbuf, p: *mut u8) {
     let base = m.storage_raw().addr();
     match p.addr().checked_sub(base) {
         Some(off) => m.set_data_off(off),
-        None => crate::kern::subr_prf::panic(format_args!("m_data: an address before the storage")),
+        None => kernel::assert::kpanic(format_args!("m_data: an address before the storage")),
     }
 }
 

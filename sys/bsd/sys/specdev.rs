@@ -887,7 +887,7 @@ mod tests {
         (6, 'i', 0, OWN),    // ptyioctl
         (6, 'k', 0, OWN),    // 745
         (6, 'c', 1, OWN),    // 425
-        // log (kern/subr_log.c).
+        // log (kernel::base::log).
         (7, 'o', 1, OK),     // 209-218
         (7, 'r', 0, OWN),    // 245-255: EWOULDBLOCK when the buffer is empty
         (7, 'i', 0, ENOTTY), // 472-473

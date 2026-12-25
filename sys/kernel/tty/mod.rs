@@ -4632,7 +4632,7 @@ const _: () = assert!(size_of::<Ptmget>() == 40);
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The line discipline over the kernel's test glue: canonical input (erase, kill, word
     // erase, end of file), signals, raw input, output processing, the termios and job
     // control ioctls with real sessions and groups, the driver's hooks, pending input, the
@@ -4658,7 +4658,7 @@ mod tests {
     const TTY_MAJOR: u32 = 12;
 
     /// The ttys' row of the device switch: the `d_stop` calls it saw.
-    struct StopRow {
+    pub(crate) struct StopRow {
         stops: Mutex<Vec<(Dev, i32)>>,
     }
 
@@ -4680,7 +4680,7 @@ mod tests {
 
     /// The test thread's world: a process `pid` (its thread the `curproc`), the device
     /// switch double registered.
-    fn world(pid: i32) -> (T, &'static StopRow) {
+    pub(crate) fn world(pid: i32) -> (T, &'static StopRow) {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         crate::sig::siginit(p.process());
@@ -4701,7 +4701,7 @@ mod tests {
     }
 
     /// A tty set up as a driver's open would: default termios, open, carrier on.
-    fn test_tty() -> TtyRef<Kg> {
+    pub(crate) fn test_tty() -> TtyRef<Kg> {
         let tp = ttymalloc::<Kg>(9600);
         tp.t_dev.set(sysdefs::base::types::makedev(TTY_MAJOR, 0));
         ttychars(&tp);
@@ -4722,7 +4722,13 @@ mod tests {
         }
     }
 
-    fn drain(q: &Clist) -> Vec<u8> {
+    /// `f` while this CPU holds `tp`'s state, as the tty's own code does.
+    pub(crate) fn while_held<R>(tp: &Tty<Kg>, f: impl FnOnce() -> R) -> R {
+        let _held = tp.st.lock();
+        f()
+    }
+
+    pub(crate) fn drain(q: &Clist) -> Vec<u8> {
         let mut out = Vec::new();
         loop {
             let c = q.getc();
@@ -4797,7 +4803,7 @@ mod tests {
     }
 
     /// `setsid()` for `p`'s process: a new session and group it leads.
-    fn setsid(p: T) {
+    pub(crate) fn setsid(p: T) {
         enternewpgrp(
             p.process_ref(),
             pgrp_alloc::<Kg>(()),

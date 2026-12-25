@@ -70,16 +70,16 @@ pub use kernel::net::socket::{
 pub use crate::sys::socketvar::sorele;
 
 use crate::kern::proc_glue::BsdProcGlue as G;
-use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::socketvar::{Socket, as_static};
+use kernel::assert::kpanic;
 
 /// `curproc`, which the calls below act for.
 fn curproc_or_panic(func: &str) -> &'static Proc {
     match crate::machine::cpu::curproc() {
         Some(p) => p,
-        None => panic(format_args!("{func}: no curproc")),
+        None => kpanic(format_args!("{func}: no curproc")),
     }
 }
 
@@ -134,7 +134,7 @@ pub fn soclose(so: &Socket, flags: i32) -> Result<(), Errno> {
     let error = kernel::net::socket::soclose(so, flags);
     match hal::mem::pool::PoolArc::adopt(so) {
         Some(r) => drop(r),
-        None => panic(format_args!("soclose: socket {so:p} not socreate'd")),
+        None => kpanic(format_args!("soclose: socket {so:p} not socreate'd")),
     }
     error
 }

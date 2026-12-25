@@ -152,8 +152,7 @@ use sysdefs::dev::usb::usb::{
 };
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::autoconf::{config_detach, config_found};
 use crate::dev::device::{Aux, DETACH_FORCE, DevRef, QUIET, UNCONF};
 use crate::dev::usb::usb::USBPALOCK;

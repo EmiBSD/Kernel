@@ -134,7 +134,7 @@ pub fn assertwaitok() {
     hal::sync::smr::assert_noncritical(); // SMR_ASSERT_NONCRITICAL()
     #[cfg(feature = "diagnostic")]
     if Machine::curcpu_mutex_level() != 0 {
-        crate::kern::subr_prf::panic(format_args!(
+        kernel::assert::kpanic(format_args!(
             "assertwaitok: non-zero mutex count: {}",
             Machine::curcpu_mutex_level()
         ));

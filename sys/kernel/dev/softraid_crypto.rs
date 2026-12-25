@@ -221,8 +221,7 @@ use sysdefs::dev::softraidvar::{
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::crypto::criov::Ciov;
 use crate::crypto::crypto::{crypto_freesession, crypto_getreq, crypto_invoke, crypto_newsession};
 use crate::crypto::cryptodev::{

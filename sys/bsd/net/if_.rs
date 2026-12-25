@@ -149,7 +149,6 @@ use core::ffi::c_void;
 use core::slice;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::{Str, panic, printf};
 use crate::net::if_var::IfnetHead;
 use crate::sys::errno::Errno;
 use crate::sys::ioccom::iocparm_len;
@@ -158,6 +157,8 @@ use crate::sys::proc::Proc;
 use crate::sys::socket::Sockaddr;
 use crate::sys::socketvar::Socket;
 use crate::unported;
+use kernel::assert::kpanic;
+use kernel::base::prf::{Str, printf};
 #[cfg(feature = "inet6")]
 use kernel::netinet6::nd6::In6Ntop;
 
@@ -233,7 +234,7 @@ unsafe fn sa_bytes<'a>(sa: *const Sockaddr) -> &'a [u8] {
 pub(crate) fn net_held(what: &str) -> hal::sync::netlock::NetLend {
     match crate::net::if_var::sa_token().lend_net() {
         Some(lend) => lend,
-        None => panic(format_args!("{what}: the net lock is not held")),
+        None => kpanic(format_args!("{what}: the net lock is not held")),
     }
 }
 

@@ -130,7 +130,6 @@ use crate::sys::timeout::Timeout;
 use crate::sys::tree::RbtEntry;
 #[cfg(feature = "diagnostic")]
 use crate::unported;
-use crate::{kassert, queue_adapter, tree_adapter};
 #[cfg(feature = "multiprocessor")]
 use crate::{
     kern::kern_malloc::{free, mallocarray},
@@ -140,6 +139,8 @@ use crate::{
     sys::percpu::{CACHELINESIZE, CpumemPtr, cpumem_enter, cpumem_foreach, cpumem_leave},
     sys::pool::{KinfoPoolCache, KinfoPoolCacheCpu},
 };
+use crate::{queue_adapter, tree_adapter};
+use kernel::kassert;
 use kernel::time::tc::getnsecuptime;
 use kernel::vm::km::{KMEM_DYN_INITIALIZER, KmemPaMode, KmemVaMode};
 use kernel::vm::km::{KP_DIRTY, KV_ANY, KV_INTRSAFE, KV_PAGE};
@@ -840,7 +841,7 @@ pub fn pool_get(pp: &Pool, flags: i32) -> Option<NonNull<u8>> {
                         .is_none_or(|p| ptr::eq(p, &crate::kern::init_main::PROC0)))
             {
                 #[cfg(feature = "diagnostic")]
-                crate::kern::subr_prf::panic(format_args!(
+                kernel::assert::kpanic(format_args!(
                     "pool_get: cannot sleep for memory during boot"
                 ));
                 #[cfg(not(feature = "diagnostic"))]
@@ -1925,7 +1926,7 @@ fn pool_cache_item_magic_check(pp: &Pool, ci: &PoolCacheItem) {
     for (i, val) in vals.into_iter().enumerate() {
         if entry[i].get() != val {
             let off = ptr::from_ref(&entry[i]) as usize - ptr::from_ref(ci) as usize;
-            crate::kern::subr_prf::panic(format_args!(
+            kernel::assert::kpanic(format_args!(
                 "pool_cache_item_magic_check: {} cpu free list modified: item addr {:p}+{} {:#x}!={:#x}",
                 pp.pr_wchan.get(),
                 ci,

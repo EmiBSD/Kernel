@@ -81,11 +81,8 @@ pub mod socket_glue;
 pub mod subr_autoconf;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
-#[forbid(unsafe_code)]
-pub mod subr_log;
 pub mod subr_percpu;
 pub mod subr_pool;
-pub mod subr_prf;
 pub mod subr_tree;
 #[forbid(unsafe_code)]
 pub mod subr_xxx;

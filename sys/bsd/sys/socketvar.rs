@@ -111,7 +111,7 @@ pub fn soref(so: Option<&'static Socket>) -> Option<&'static Socket> {
 pub fn sorele(so: &Socket) {
     match PoolArc::adopt(so) {
         Some(r) => drop(r),
-        None => crate::kern::subr_prf::panic(format_args!("sorele: socket {so:p} not soref'd")),
+        None => kernel::assert::kpanic(format_args!("sorele: socket {so:p} not soref'd")),
     }
 }
 

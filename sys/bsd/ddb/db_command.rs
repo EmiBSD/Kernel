@@ -178,10 +178,8 @@ use crate::ddb::db_run::{
 };
 use crate::ddb::db_variables::{DB_MAXOFF, db_read_variable, db_set_cmd};
 use crate::kern::init_main::PROC0;
-use crate::kern::kern_xxx::reboot;
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::proc_glue::tfind;
-use crate::kern::subr_log::Buf;
-use crate::kern::subr_prf::{Str, db_printf};
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
@@ -198,7 +196,10 @@ use crate::sys::reboot::{
 use crate::sys::socket::{AF_INET, AF_INET6};
 use crate::sys::socketvar::Socket;
 use crate::unported;
+use kernel::base::log::Buf;
 use kernel::base::log::{msgbuf_header, msgbuf_read};
+use kernel::base::prf::{Str, db_printf};
+use kernel::base::reboot::reboot;
 use kernel::netinet::ip_ipsp::db_show_tdb;
 use kernel::vm::meter::uvmexp_print;
 
@@ -995,7 +996,7 @@ pub(crate) fn take_token<T: Sync + 'static>(
         }
         core::hint::spin_loop();
     }
-    crate::kern::subr_prf::panic(format_args!(
+    kernel::assert::kpanic(format_args!(
         "{what}: hal's token was taken outside bsd's boot"
     ));
 }
@@ -1013,7 +1014,7 @@ fn held_token<T: Sync + 'static>(
     take_token(slot, take, what);
     match slot.get() {
         Some(t) => t,
-        None => crate::kern::subr_prf::panic(format_args!("{what}: no token")),
+        None => kernel::assert::kpanic(format_args!("{what}: no token")),
     }
 }
 
@@ -1102,7 +1103,7 @@ fn db_reboot(howto: i32) -> ! {
     if curproc().is_none() {
         Machine::set_curproc(curcpu(), Some(&PROC0));
     }
-    reboot(howto)
+    reboot::<BsdProcGlue>(howto)
 }
 
 /// `db_boot_sync_cmd`: `boot sync`.

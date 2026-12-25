@@ -252,7 +252,7 @@ pub trait Cpu {
     /// kernel's (arm64, N7.2c c2) has one; the default panics (amd64's `cpu.c` is `bsd`'s
     /// until N10).
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
-        crate::kern::subr_prf::panic(format_args!(
+        kernel::assert::kpanic(format_args!(
             "cpu_info_alloc: cpu{unit}: the machine's cpu(4) is not the kernel's"
         ))
     }

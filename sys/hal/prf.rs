@@ -17,20 +17,19 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `printf(9)` for the crates above `bsd`: the kernel's lines go where the C's `printf` puts
-//! them, the console and the message buffer (`dmesg`).
+//! `printf(9)` for `hal` and for the kernel's code that names no glue: the lines go where the
+//! C's `printf` puts them, the console and the message buffer (`dmesg`).
 //!
-//! Not an OpenBSD file. `printf(9)`, its lock and the message buffer stay in `bsd`
-//! (`sys/kern/subr_prf.rs`, deleted at N9), so they arrive through the [`Printf`] bridge
-//! (bridges.toml; paid by N9), registered by `bsd`'s boot path before the machine's early init
-//! (`hal_bridges_first`). [`crate::cons::Cons`] is the console primitive and skips the
+//! Not an OpenBSD file. `printf(9)`, its lock and the message buffer are the kernel's
+//! (`kernel::base::prf`, above this crate), so they arrive through the [`Printf`] slot, which the
+//! boot path fills once, before the machine's early init (`hal_bridges_first`). [`crate::cons::Cons`] is the console primitive and skips the
 //! message buffer; a line the C prints with `printf` goes through [`printf`] instead.
 //!
 //! **Before registration** (the host tests that register none) a line is dropped and
 //! counted ([`dropped`]), as the console drops a character before `consinit()`.
 //!
 //! ## Redesign
-//! - Not a port: `printf(9)` is `bsd`'s, reached through one trait object that takes the
+//! - Not a port: `printf(9)` is the kernel's, reached through one trait object that takes the
 //!   formatted arguments (`format_args!`), so nothing is formatted twice and no buffer is
 //!   needed here.
 
@@ -43,7 +42,7 @@ use crate::panic::PanicMsg;
 /// The lines printed before `printf(9)` was registered.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// `printf(9)`, as `bsd` registers it (`printf` of `sys/kern/subr_prf.rs`: the console and
+/// `printf(9)`, as the kernel implements it (`kernel::base::prf::KernPrintf`: the console and
 /// the message buffer, under `printf`'s lock).
 pub trait Printf: Sync {
     /// `printf(fmt, ...)`: `args` formatted onto the console and into the message buffer.

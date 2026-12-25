@@ -87,21 +87,6 @@ trait = "ConsDev"
 for = ["sys/kernel/dev/cons.rs"]
 paid_by = "N9"
 
-# bsd: printf of sys/kern/subr_prf.rs (the console and the message buffer, under printf's lock),
-# and its log(9) (N4.7b: kernel::tty::pty's tablefull; N4.8a: kernel::time::tc's clock-step line),
-# implemented by sys/kern/hal_bridges.rs (BsdPrintf) and registered before main(); the kernel
-# crate's lines (kernel::base::prf: unported!, vm::page, vm::pmemrange, vm::km) go through it.
-# N7.2a2: splassert_fail (hal::cpu::intr::splassert_check's report, under bsd's
-# splassert_ctl), so the kernel's GICs check splassert as LZ's table did (both since N7.2a3).
-# N9.11: fault and panic, what the trap code's fault() and the panic handler (hal::panic) print and
-# do once panicstr is claimed and the CPU's message kept; defaults: the line, and the machine stopped.
-# subr_prf goes with the bsd crate.
-# hal::prf::Printf
-[[bridge]]
-trait = "Printf"
-for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N9"
-
 # bsd: what a file is open on and the calls the descriptors make into the subsystems still in
 # bsd (sys/kern/kern_descrip.rs, BsdFileGlue, the glue kernel::file and kernel::file::descrip are
 # instantiated with: the objects (vnode, socket, pipe, kqueue), struct fileops, the vnode

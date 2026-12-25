@@ -62,12 +62,13 @@ use core::sync::atomic::Ordering;
 
 pub use kernel::net::sockbuf::{SB_MAX_VAR, sbchecklowmem, sbcheckreserve};
 
-use crate::kassert;
-use crate::kern::subr_prf::{SPLASSERT_CTL, splassert_fail};
 use crate::sys::rwlock::{RW_READ, RW_WRITE};
 use crate::sys::socket::{PF_INET, PF_INET6};
 use crate::sys::socketvar::Socket;
 use crate::sys::systm::{net_assert_locked, net_assert_locked_exclusive, net_lock, net_unlock};
+use hal::prf::splassert_fail;
+use kernel::base::panic::SPLASSERT_CTL;
+use kernel::kassert;
 
 /// Whether `so` belongs to an internet domain, which the net lock serialises.
 fn is_inet(so: &Socket) -> bool {

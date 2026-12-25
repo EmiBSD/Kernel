@@ -142,8 +142,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::printf;
+use crate::base::prf::{printf, snprintf};
 use crate::dev::autoconf::{config_detach, config_found};
 use crate::dev::bus_dma::DmaTag;
 use crate::dev::device::{

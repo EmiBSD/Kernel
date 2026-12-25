@@ -19,7 +19,7 @@
 /* <CODE> */
 //! Device drivers: OpenBSD `sys/dev/`.
 //!
-//! What is left of them in `bsd`: `cons` (`constty` on `bsd`'s glue), `ic/` (com(4), lpt(4)), `i2c/`
+//! What is left of them in `bsd`: `ic/` (com(4), lpt(4)), `i2c/`
 //! (iic(4), M16e), `gpio/`, `midi`, `rd`, `rnd`, the names of `cfdata[]` (`cfdrivers`, `ipmi`)
 //! and register headers. Every other driver arm64 configures is the kernel's (`kernel::dev`);
 //! the drivers only amd64 configures (`ata/`, `isa/`, `pckbc/`, `puc/` and files of `acpi/`,
@@ -28,8 +28,6 @@
 
 #[forbid(unsafe_code)]
 pub mod cfdrivers;
-#[forbid(unsafe_code)]
-pub mod cons;
 pub mod gpio;
 pub mod i2c;
 pub mod ic;

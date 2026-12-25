@@ -78,7 +78,7 @@
 //!   deviations). The memory is loaded before
 //!   `pmap_bootstrap` (after it in the C) because `pmap_bootstrap` steals its tables from
 //!   `vm_physmem[]`.
-//! - The message buffer is a static area (`kern/subr_log.rs`, `init_static_msgbuf`) instead of
+//! - The message buffer is a static area (`kernel::base::log`, `initmsgbuf`) instead of
 //!   reserved physical pages, until M3.
 //! - `cpu_startup` prints the memory sizes, makes the exec and physio maps and sets up the
 //!   buffer cache (`bufinit`); `cpu_init_extents` and `cpu_init_idt` are not there yet.
@@ -206,9 +206,7 @@ use crate::dev::cfdrivers::pluart_init_cons;
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
 use crate::kern::kern_malloc::{kmeminit_nkmempages, nkmempages};
 use crate::kern::kern_sysctl::{sysctl_bounded_arr, sysctl_int, sysctl_rdquad, sysctl_rdstring};
-use crate::kern::subr_log::init_static_msgbuf;
 use crate::kern::vm_bsd::uvm_page_physload;
-use crate::kprintf;
 use crate::machine::bootinfo::{BootCpu, BootMp};
 use crate::machine::bootinfo::{BootInfo, EfiMemmap, MemKind, MemMap, MemRegion};
 use crate::machine::db_machdep::{db_enter, db_machine_init};
@@ -229,6 +227,8 @@ use hal::user::pod_from_bytes;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::log::initmsgbuf;
+use kernel::base::prf::printf;
 use kernel::dev::arm64::cpu;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{
@@ -287,10 +287,10 @@ pub fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
         crate::sys::malloc::M_DEVBUF,
         crate::sys::malloc::M_WAITOK | crate::sys::malloc::M_ZERO,
     ) else {
-        crate::kern::subr_prf::panic(format_args!("cpu_attach: no memory for cpu_info"));
+        kernel::assert::kpanic(format_args!("cpu_attach: no memory for cpu_info"));
     };
     let ci = p.cast::<CpuInfo>();
-    crate::kassert!(ci.as_ptr().is_aligned());
+    kernel::kassert!(ci.as_ptr().is_aligned());
     // SAFETY: a fresh allocation of the right size and alignment, written once before use
     // and never freed (the C's `cpu_info`s live forever).
     let ci: &'static CpuInfo = unsafe {
@@ -434,15 +434,18 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     // `pmap_growkernel`, so nothing is printed before here but into the message buffer.
     consinit();
     if hal::boot::zone(hal::boot::Zone::Console) {
-        crate::kern::subr_prf::panic(format_args!("boot-die 8: the console"));
+        kernel::assert::kpanic(format_args!("boot-die 8: the console"));
     }
 
     let len = MMAP_UNRELOCATED.load(Ordering::Relaxed);
     if len != 0 {
-        kprintf!("initarm: EFI memory map of {} bytes not relocated\n", len);
+        printf(format_args!(
+            "initarm: EFI memory map of {} bytes not relocated\n",
+            len
+        ));
     }
     for _ in 0..too_small {
-        kprintf!(" skipped - too small\n");
+        printf(format_args!(" skipped - too small\n"));
     }
     // `openbsd,dma-constraint`: `dma_constraint` is a constant here (every address, what
     // efiboot passes on QEMU); a narrower one is reported (see the module's deviations).
@@ -450,11 +453,10 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     if let Some((low, high)) = unsafe { BOOT_DMA_CONSTRAINT.read() }
         && (low != 0 || high != u64::MAX)
     {
-        kprintf!(
+        printf(format_args!(
             "initarm: dma constraint {:#x}-{:#x} not applied\n",
-            low,
-            high
-        );
+            low, high
+        ));
         let _ = unported!("dma_constraint from openbsd,dma-constraint");
     }
 
@@ -524,7 +526,7 @@ pub fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
     hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
     // The message buffer, a static here (the C's waits for its stolen pages): what is printed
     // from now on is in `dmesg`. Its lock raises the level, which asks `curcpu()`.
-    init_static_msgbuf();
+    initmsgbuf();
     // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
     // itself (the kernel's ampintc or agintc; N7.2a2, N7.2a3).
 
@@ -885,7 +887,7 @@ fn bootarg_mp_cpu(i: usize) -> BootCpu {
 /// `hal::cpu::start` (the kernel's `cpu(4)`, N7.2c c1, c2), which owns the entry
 /// point, the context and the stack; the record's start is amd64's (N10).
 fn bootarg_mp_start(i: usize, _arg: usize) {
-    crate::kern::subr_prf::panic(format_args!(
+    kernel::assert::kpanic(format_args!(
         "bootarg_mp_start: cpu {i}: arm64 starts its processors through hal"
     ));
 }
@@ -995,16 +997,16 @@ pub fn cpu_startup() {
     // The message buffer mapping and initmsgbuf: the message buffer is static (M2).
 
     // Identify ourselves for the msgbuf (everything printed earlier will not be buffered).
-    kprintf!("{}", VERSION);
+    printf(format_args!("{}", VERSION));
     // The release's code name on a line of its own (N6.8; `conf/vers.rs`, Redesign).
-    kprintf!("{}\n", CODENAME);
+    printf(format_args!("{}\n", CODENAME));
 
     let physmem = PHYSMEM.load(Ordering::Relaxed);
-    kprintf!(
+    printf(format_args!(
         "real mem  = {} ({}MB)\n",
         ptoa(physmem),
         ptoa(physmem) / 1024 / 1024
-    );
+    ));
 
     // Allocate a submap for exec arguments. This map effectively limits the number of
     // processes exec'ing at any time.
@@ -1037,11 +1039,11 @@ pub fn cpu_startup() {
     bufinit();
 
     let free = UVMEXP.free.load(Ordering::Relaxed).max(0) as usize;
-    kprintf!(
+    printf(format_args!(
         "avail mem = {} ({}MB)\n",
         ptoa(free),
         ptoa(free) / 1024 / 1024
-    );
+    ));
 
     // curpcb = &proc0paddr->u_pcb (hal::cpu::thread::boot_uarea, above).
     let curpcb = PROC0.pcb();
@@ -1056,7 +1058,7 @@ pub fn cpu_startup() {
         #[cfg(feature = "boot_config")]
         crate::machine::autoconf::user_config();
         #[cfg(not(feature = "boot_config"))]
-        kprintf!("kernel does not support -c; continuing..\n");
+        printf(format_args!("kernel does not support -c; continuing..\n"));
     }
     // HIBERNATE: not configured.
 }

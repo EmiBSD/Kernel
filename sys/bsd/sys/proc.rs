@@ -84,10 +84,10 @@ use core::ptr;
 use kernel::proc::Placed;
 use kernel::vm::map::Vmspace;
 
-use crate::kassert;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::proc::Pcb;
 use crate::sys::user::User;
+use kernel::kassert;
 
 pub use crate::kern::proc_glue::{
     BsdPgrpG, BsdThreadG, PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash,
@@ -188,9 +188,7 @@ impl ProcExt for Proc {
     fn as_static(&self) -> &'static Proc {
         match self.p_self.get() {
             Some(s) if ptr::eq(s, self) => s,
-            _ => {
-                crate::kern::subr_prf::panic(format_args!("thread {} not placed", self.p_tid.get()))
-            }
+            _ => kernel::assert::kpanic(format_args!("thread {} not placed", self.p_tid.get())),
         }
     }
 }

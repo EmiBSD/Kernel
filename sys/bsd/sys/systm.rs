@@ -61,8 +61,8 @@
 //! limits `INFSLP`/`MAXTSLP`; M6 `struct sysent`, `sy_call_t`, `SY_NOLOCK` and `SCARG`; M7b
 //! the net lock macros (`NET_LOCK` .. `NET_ASSERT_LOCKED_EXCLUSIVE`) over `netlock`; M11a the
 //! kernel lock macros (`KERNEL_LOCK_INIT` .. `KERNEL_ASSERT_UNLOCKED`) as functions. The
-//! hostname and boot-time globals, the `panic`/`printf` prototypes (already in
-//! `kern/subr_prf.rs`) and the rest arrive with their files. `tsleep`/`wakeup` are in
+//! hostname and boot-time globals, the `panic`/`printf` prototypes (they are
+//! `kernel::base::prf`'s) and the rest arrive with their files. `tsleep`/`wakeup` are in
 //! `kern/kern_synch.rs`; the `copyin`/`copyout` family is `machine::copy`.
 //!
 //! ## Deviations
@@ -180,7 +180,7 @@ pub fn kernel_unlock() {
 #[inline]
 pub fn kernel_assert_locked() {
     #[cfg(feature = "multiprocessor")]
-    crate::kassert!(crate::kern::kern_lock::_kernel_lock_held());
+    kernel::kassert!(crate::kern::kern_lock::_kernel_lock_held());
 }
 
 /// `NET_LOCK()`: network stack data structures are, unless stated otherwise, protected by the
@@ -215,11 +215,11 @@ pub fn net_assert_locked(func: &str) {
     {
         use crate::sys::rwlock::{RW_READ, RW_WRITE};
         let s = hal::sync::netlock::status();
-        if crate::kern::subr_prf::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0
+        if kernel::base::panic::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0
             && s != RW_WRITE
             && s != RW_READ
         {
-            crate::kern::subr_prf::splassert_fail(RW_READ, s, func);
+            hal::prf::splassert_fail(RW_READ, s, func);
         }
     }
     #[cfg(not(feature = "diagnostic"))]
@@ -232,10 +232,10 @@ pub fn net_assert_locked_exclusive(func: &str) {
     {
         use crate::sys::rwlock::RW_WRITE;
         let s = hal::sync::netlock::status();
-        if crate::kern::subr_prf::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0
+        if kernel::base::panic::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0
             && s != RW_WRITE
         {
-            crate::kern::subr_prf::splassert_fail(RW_WRITE, s, func);
+            hal::prf::splassert_fail(RW_WRITE, s, func);
         }
     }
     #[cfg(not(feature = "diagnostic"))]

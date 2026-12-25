@@ -160,8 +160,8 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_scope_embed};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_ERR, snprintf};
-use crate::base::prf::Str;
+use crate::base::log::LOG_ERR;
+use crate::base::prf::{Str, snprintf};
 use crate::base::task::Task;
 use crate::net::if_::{if_addrhook_add, if_addrhook_del, with_net_held};
 use crate::net::if_var::{AtomicCell, IfaddrRef, IfgGroup, IfgRef, IfgSet, Ifnet};

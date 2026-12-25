@@ -17,7 +17,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The kernel crate's `KASSERT(9)` and `panic(9)`.
+//! `KASSERT(9)` and `panic(9)`, for this crate and those above it.
 //!
 //! Every kernel image has one panic handler, `hal::panic`'s, which is `panic(9)` with the message it
 //! was given. So [`kpanic`] is `core::panic!`: in the kernel the message reaches `panic(9)`
@@ -26,19 +26,22 @@
 //! [`kassert`] is `KASSERT(9)`: active under feature `diagnostic` (OpenBSD's `option
 //! DIAGNOSTIC`, which `bsd`'s feature of the same name turns on here), with the message
 //! `__assert` prints (`kernel diagnostic assertion "e" failed: file "f", line n`); without the
-//! feature the expression is type-checked and not evaluated, as the C's empty macro. Every
-//! module of the crate uses these two (`pipe`, `vm::km`).
+//! feature the expression is type-checked and not evaluated, as the C's empty macro. The
+//! macros are exported for `bsd`, whose own went with its `printf(9)` (N9.11); the feature asked
+//! is that of the crate that asserts.
 
 use core::fmt;
 
 /// `KASSERT(e)`: under feature `diagnostic`, panics with `__assert`'s message when `e` is
 /// false; otherwise `e` is checked by the compiler and never evaluated.
+#[macro_export]
 macro_rules! kassert {
     ($e:expr) => {
         #[cfg(feature = "diagnostic")]
         {
             if !$e {
-                $crate::assert::assert_failed(
+                $crate::assert::__assert(
+                    "diagnostic ",
                     ::core::file!(),
                     ::core::line!(),
                     ::core::stringify!($e),
@@ -55,17 +58,18 @@ pub(crate) use kassert;
 
 /// `KDASSERT(e)`: as [`kassert`] under feature `debug` (OpenBSD's `option DEBUG`); otherwise
 /// `e` is checked by the compiler and never evaluated.
+#[macro_export]
 macro_rules! kdassert {
     ($e:expr) => {
         #[cfg(feature = "debug")]
         {
             if !$e {
-                $crate::assert::kpanic(::core::format_args!(
-                    "kernel debugging assertion \"{}\" failed: file \"{}\", line {}",
-                    ::core::stringify!($e),
+                $crate::assert::__assert(
+                    "debugging ",
                     ::core::file!(),
-                    ::core::line!()
-                ));
+                    ::core::line!(),
+                    ::core::stringify!($e),
+                );
             }
         }
         #[cfg(not(feature = "debug"))]
@@ -76,22 +80,21 @@ macro_rules! kdassert {
 }
 pub(crate) use kdassert;
 
-/// `__assert("diagnostic ", file, line, expr)`: the failed assertion's `panic(9)`.
-#[cfg(feature = "diagnostic")]
+/// `__assert(t, f, l, e)`: the failed assertion's `panic(9)`.
 #[cold]
 #[inline(never)]
-pub(crate) fn assert_failed(file: &str, line: u32, expr: &str) -> ! {
+pub fn __assert(t: &str, f: &str, l: u32, e: &str) -> ! {
     kpanic(format_args!(
-        "kernel diagnostic assertion \"{expr}\" failed: file \"{file}\", line {line}"
+        "kernel {t}assertion \"{e}\" failed: file \"{f}\", line {l}"
     ))
 }
 
-/// `panic(9)` from the kernel crate: a broken precondition the C panics on. The message is
+/// `panic(9)`: a broken precondition the C panics on. The message is
 /// what the C prints, formatted by the caller.
 #[cold]
 #[inline(never)]
 #[allow(clippy::panic, reason = "panic(9), through the image's panic handler")]
-pub(crate) fn kpanic(args: fmt::Arguments<'_>) -> ! {
+pub fn kpanic(args: fmt::Arguments<'_>) -> ! {
     core::panic!("{args}")
 }
 /* </CODE> */

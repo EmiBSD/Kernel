@@ -105,8 +105,7 @@ use sysdefs::dev::biovar::{
     BIOCLOCATE, BIOCPATROL, BIOCSETSTATE, BIOCVOL, Bio, BioLocate, BioStatus,
 };
 
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::conf::CharDevice;
 use crate::dev::device::{DevRef, Device};
 use crate::file::event::Knote;

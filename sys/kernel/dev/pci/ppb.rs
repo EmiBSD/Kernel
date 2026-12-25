@@ -169,8 +169,7 @@ use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::extent::{EX_CONFLICTOK, EX_FILLED, EX_NOWAIT, Extent, ExtentHandle};
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add, task_del, taskq_barrier};
 #[cfg(target_arch = "aarch64")]

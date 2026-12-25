@@ -75,12 +75,12 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::ddb::db_command::{DB_CMD_LOOP_DONE, DbResult, db_get_value, db_print_loc_and_inst};
-use crate::kern::subr_prf::db_printf;
 use crate::machine::db_machdep::{
     DbExpr, db_clear_single_step, db_set_single_step, fixup_pc_after_break, inst_call, inst_return,
     inst_trap_return, pc_regs, set_pc_regs,
 };
 use crate::unported;
+use kernel::base::prf::db_printf;
 
 /// `STEP_NONE`.
 const STEP_NONE: i32 = 0;

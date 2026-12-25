@@ -151,9 +151,9 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Rwlocked;
 
 use crate::conf::param::{HZ, TICK, TICK_NSEC};
-use crate::kassert;
-use crate::kern::subr_prf::panic;
 use crate::sys::time::Timespec;
+use kernel::assert::kpanic;
+use kernel::kassert;
 
 /*
  * flags in the to_flags field.
@@ -296,7 +296,7 @@ impl Timeout {
                         entry: TreeEntry::new(),
                         to: kernel::time::timeout::Timeout::unset(),
                     }) else {
-                        panic(format_args!("timeout_set: no node for a legacy timeout"));
+                        kpanic(format_args!("timeout_set: no node for a legacy timeout"));
                     };
                     new = Some(made);
                     continue;
@@ -365,7 +365,7 @@ fn timeout_pool() -> &'static TypedPool<Node> {
         let _w = POOL_INIT.write();
         if !POOL_MADE.load(Ordering::Relaxed) {
             if TIMEOUT_POOL.init(IPL_HIGH, PR_WAITOK, "timeoutpl").is_err() {
-                panic(format_args!("timeout_set: cannot make timeoutpl"));
+                kpanic(format_args!("timeout_set: cannot make timeoutpl"));
             }
             POOL_MADE.store(true, Ordering::Release);
         }

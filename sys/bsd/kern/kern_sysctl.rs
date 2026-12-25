@@ -133,7 +133,6 @@ use crate::kern::kern_prot::suser;
 use crate::kern::proc_glue::{BsdProcGlue, proc_tables, process_ref};
 use crate::kern::subr_autoconf::AUTOCONF_SERIAL;
 use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
-use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
 use crate::kern::uipc_socket2::soassertlocked;
 use crate::kern::vfs_vops::VOP_GETATTR;
 use crate::machine::Machine;
@@ -163,6 +162,8 @@ use crate::sys::vnode::{Vattr, Vnode, makeimode};
 use crate::unported;
 use hal::sync::klock;
 use hal::user::UserPtr;
+use kernel::assert::kpanic;
+use kernel::base::panic::SPLASSERT_CTL;
 use kernel::base::sysctl::{RdString, SysctlNode, SysctlReq};
 use kernel::file::{FileData, NUMFILES};
 use kernel::fs::lockf::MAXLOCKSPERUID;
@@ -221,7 +222,7 @@ static HW_VARS: [SysctlBoundedArgs; 3] = [
 /// `PR_MPSYSCTL`): the kernel's [`kernel::base::sysctl::VsLock`], whose drop is `sysctl_vsunlock`.
 pub fn sysctl_vslock(addr: usize, len: usize) -> Result<kernel::base::sysctl::VsLock, Errno> {
     let Some(p) = curproc() else {
-        panic(format_args!("sysctl_vslock: no curproc"));
+        kpanic(format_args!("sysctl_vslock: no curproc"));
     };
     kernel::base::sysctl::sysctl_vslock(p, addr, len)
 }
@@ -679,7 +680,7 @@ fn file_object<'a, T>(
     match fp.data() {
         None => None, // not set up yet
         Some(d) => match get(d) {
-            None => panic(format_args!(
+            None => kpanic(format_args!(
                 "file {:#x}: type {} without its object",
                 fp.addr(),
                 fp.f_type()
@@ -1193,7 +1194,7 @@ struct ProcNode(Sysctlfn);
 impl SysctlNode for ProcNode {
     fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
         let Some(p) = curproc() else {
-            panic(format_args!("sysctl: no curproc"));
+            kpanic(format_args!("sysctl: no curproc"));
         };
         (self.0)(name, req.oldp, req.oldlenp, req.newp, req.newlen, p)
     }

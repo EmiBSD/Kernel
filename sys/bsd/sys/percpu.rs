@@ -63,8 +63,8 @@ use core::ptr::NonNull;
 use core::sync::atomic::fence;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
-use crate::kassert;
 use crate::kern::subr_percpu::{cpumem_first, cpumem_next};
+use kernel::kassert;
 
 /// `CACHELINESIZE`: neither amd64 nor arm64 `<machine/param.h>` defines it, so the header's
 /// default.
@@ -144,9 +144,7 @@ impl CpumemPtr {
             let mem = self.slots()[cpu].mem.load(Ordering::Relaxed);
             match NonNull::new(mem) {
                 Some(mem) => mem,
-                None => {
-                    crate::kern::subr_prf::panic(format_args!("cpumem: cpu{cpu} has no memory"))
-                }
+                None => kernel::assert::kpanic(format_args!("cpumem: cpu{cpu} has no memory")),
             }
         }
         #[cfg(not(feature = "multiprocessor"))]

@@ -67,10 +67,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::ddb::db_command::{DB_DOT, db_command_loop, db_print_loc_and_inst, db_show_all_procs};
 use crate::ddb::db_output::db_print_position;
 use crate::ddb::db_run::{DB_INST_COUNT, db_restart_at_pc, db_stop_at_pc};
-use crate::kern::subr_prf::db_printf;
 use crate::machine::db_machdep::{
     db_stack_trace_print, is_breakpoint_trap, is_watchpoint_trap, pc_regs,
 };
+use kernel::base::prf::db_printf;
 
 /// `ddb_msg_shown`: the thread list (and, in OpenBSD, the bug-report notice) was printed
 /// after a panic.

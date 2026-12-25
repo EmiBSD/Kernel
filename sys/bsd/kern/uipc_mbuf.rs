@@ -112,10 +112,10 @@ use core::fmt;
 
 use kernel::net::mbuf as k;
 
-use crate::kern::subr_prf::printf;
 use crate::machine::db_machdep::PrFn;
 use crate::sys::errno::Errno;
 use crate::sys::mbuf::{Mbuf, mut_of, park, unpark};
+use kernel::base::prf::printf;
 
 pub use kernel::net::mbuf::{
     M_TYPES, MAX_HDR, MAX_LINKHDR, MAX_PROTOHDR, MBS_NCOUNTERS, MBUF_MEM_ALLOC, MBUF_MEM_LIMIT,
@@ -210,7 +210,7 @@ pub fn mbuf_dma_64bit_enable() {
         if ifp.if_xflags.get() & crate::net::if_::IFXF_MBUF_64BIT == 0 {
             printf(format_args!(
                 "{}: restrict all mbufs to low memory\n",
-                crate::kern::subr_prf::Str(&ifp.if_xname.get())
+                kernel::base::prf::Str(&ifp.if_xname.get())
             ));
             return;
         }

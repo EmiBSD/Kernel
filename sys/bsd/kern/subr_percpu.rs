@@ -57,12 +57,10 @@ use core::sync::atomic::Ordering;
 #[cfg(feature = "multiprocessor")]
 use core::sync::atomic::{AtomicU64, fence};
 
-use crate::kassert;
 use crate::kern::init_main::NCPUSFOUND;
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_malloc::mallocarray;
 use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::subr_prf::panic;
 #[cfg(feature = "multiprocessor")]
 use crate::sys::malloc::M_TEMP;
 use crate::sys::malloc::{M_COUNTERS, M_WAITOK, M_ZERO};
@@ -83,6 +81,8 @@ use crate::{
     machine::intr::{splhigh, splx},
     sys::pool::{PR_WAITOK, PR_ZERO},
 };
+use kernel::assert::kpanic;
+use kernel::kassert;
 
 /// `cpumem_pl`: the slot arrays, `ncpusfound` `struct cpumem` each.
 #[cfg(feature = "multiprocessor")]
@@ -97,7 +97,7 @@ pub fn ncpusfound() -> usize {
 fn malloc_waitok(sz: usize, type_: i32) -> NonNull<u8> {
     match malloc(sz, type_, M_WAITOK | M_ZERO) {
         Some(p) => p,
-        None => panic(format_args!("cpumem: out of memory ({sz} bytes)")),
+        None => kpanic(format_args!("cpumem: out of memory ({sz} bytes)")),
     }
 }
 
@@ -105,7 +105,7 @@ fn malloc_waitok(sz: usize, type_: i32) -> NonNull<u8> {
 fn pool_get_waitok(pp: &Pool, flags: i32) -> NonNull<u8> {
     match pool_get(pp, PR_WAITOK | flags) {
         Some(p) => p,
-        None => panic(format_args!("cpumem: {}: no item", pp.pr_wchan.get())),
+        None => kpanic(format_args!("cpumem: {}: no item", pp.pr_wchan.get())),
     }
 }
 
@@ -351,7 +351,7 @@ pub fn counters_read(cm: CpumemPtr, output: &mut [u64], n: usize, scratch: Optio
             Some(s) => &mut s[..n],
             None => {
                 let Some(t) = mallocarray(n, size_of::<u64>(), M_TEMP, M_WAITOK) else {
-                    panic(format_args!("counters_read: out of memory"));
+                    kpanic(format_args!("counters_read: out of memory"));
                 };
                 own = Some(t);
                 // SAFETY: `n` u64s just allocated, aligned (malloc's blocks are), ours until

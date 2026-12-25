@@ -88,12 +88,10 @@ use core::cell::Cell;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, Ordering, fence};
 
-use crate::kassert;
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_lock::_kernel_lock_held;
 use crate::kern::kern_synch::{sleep_finish, sleep_setup, wakeup, wakeup_one};
 use crate::kern::subr_pool::{pool_get, pool_init, pool_put};
-use crate::kern::subr_prf::panic;
 use crate::machine::cpu::curproc;
 use crate::machine::intr::IPL_MPFLOOR;
 use crate::sys::errno::Errno;
@@ -104,6 +102,8 @@ use crate::sys::rwlock::{
     RW_WRITE, RW_WRITE_OTHER, RWLOCK_MASK, RWLOCK_READ_INCR, RWLOCK_WRLOCK, Rrwlock, Rwlock,
 };
 use crate::sys::systm::INFSLP;
+use kernel::assert::kpanic;
+use kernel::kassert;
 
 /// `RW_SLEEP_TMO`: how long a waiter sleeps before the `RWDIAG` complaint; forever without it.
 const RW_SLEEP_TMO: u64 = INFSLP;
@@ -174,7 +174,7 @@ fn rw_do_exit_read(rwl: &Rwlock, owner: usize) {
         }
 
         if nowner & RWLOCK_WRLOCK != 0 {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: exit read on write locked lock (owner {:#x})",
                 rwl.name(),
                 rwl,
@@ -182,7 +182,7 @@ fn rw_do_exit_read(rwl: &Rwlock, owner: usize) {
             ));
         }
         if nowner == 0 {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: exit read on unlocked lock",
                 rwl.name(),
                 rwl
@@ -209,7 +209,7 @@ pub fn rw_exit_write(rwl: &Rwlock) {
     fence(Ordering::Release); // membar_exit_before_atomic()
     let owner = rw_cas(&rwl.rwl_owner, this, 0);
     if owner != this {
-        panic(format_args!(
+        kpanic(format_args!(
             "{} rwlock {:p}: exit write when lock not held (owner {:#x}, self {:#x})",
             rwl.name(),
             rwl,
@@ -258,7 +258,7 @@ pub fn rw_enter(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
         RW_READ => rw_do_enter_read(rwl, flags),
         RW_DOWNGRADE => rw_downgrade(rwl, flags),
         RW_UPGRADE => rw_upgrade(rwl, flags),
-        _ => panic(format_args!(
+        _ => kpanic(format_args!(
             "{} rwlock {:p}: rw_enter unexpected op {:#x}",
             rwl.name(),
             rwl,
@@ -279,7 +279,7 @@ fn rw_do_enter_write(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
         return Ok(());
     }
     if owner == this {
-        panic(format_args!(
+        kpanic(format_args!(
             "{} rwlock {:p}: enter write deadlock",
             rwl.name(),
             rwl
@@ -381,7 +381,7 @@ fn rw_do_enter_read(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
 
     if owner & RWLOCK_WRLOCK != 0 {
         if owner == rw_self() {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: enter read deadlock",
                 rwl.name(),
                 rwl
@@ -439,7 +439,7 @@ fn rw_downgrade(rwl: &Rwlock, _flags: i32) -> Result<(), Errno> {
     fence(Ordering::Release); // membar_exit_before_atomic()
     let owner = rw_cas(&rwl.rwl_owner, this, RWLOCK_READ_INCR);
     if owner != this {
-        panic(format_args!(
+        kpanic(format_args!(
             "{} rwlock {:p}: downgrade when lock not held (owner {:#x}, self {:#x})",
             rwl.name(),
             rwl,
@@ -467,14 +467,14 @@ fn rw_upgrade(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
     let owner = rw_cas(&rwl.rwl_owner, RWLOCK_READ_INCR, this);
     if owner != RWLOCK_READ_INCR {
         if owner == 0 {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: upgrade on unowned lock",
                 rwl.name(),
                 rwl
             ));
         }
         if owner & RWLOCK_WRLOCK != 0 {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: upgrade on write locked lock(owner {:#x}, self {:#x})",
                 rwl.name(),
                 rwl,
@@ -494,7 +494,7 @@ fn rw_upgrade(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
 pub fn rw_exit(rwl: &Rwlock) {
     let owner = rwl.rwl_owner.load(Ordering::SeqCst);
     if owner == 0 {
-        panic(format_args!(
+        kpanic(format_args!(
             "{} rwlock {:p}: exit on unlocked lock",
             rwl.name(),
             rwl
@@ -547,7 +547,7 @@ pub fn rw_assert_wrlock(rwl: &Rwlock) {
             return;
         }
         if rwl.rwl_owner.load(Ordering::SeqCst) != rw_self() {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: lock not held by this process",
                 rwl.name(),
                 rwl
@@ -566,7 +566,7 @@ pub fn rw_assert_rdlock(rwl: &Rwlock) {
             return;
         }
         if rw_status(rwl) != RW_READ {
-            panic(format_args!(
+            kpanic(format_args!(
                 "{} rwlock {:p}: lock not shared",
                 rwl.name(),
                 rwl
@@ -585,14 +585,14 @@ pub fn rw_assert_anylock(rwl: &Rwlock) {
             return;
         }
         match rw_status(rwl) {
-            RW_WRITE_OTHER => panic(format_args!(
+            RW_WRITE_OTHER => kpanic(format_args!(
                 "{} rwlock {:p}: lock held by different process (self {:#x}, owner {:#x})",
                 rwl.name(),
                 rwl,
                 rw_self(),
                 rwl.rwl_owner.load(Ordering::SeqCst)
             )),
-            0 => panic(format_args!(
+            0 => kpanic(format_args!(
                 "{} rwlock {:p}: lock not held",
                 rwl.name(),
                 rwl
@@ -612,7 +612,7 @@ pub fn rw_assert_unlocked(rwl: &Rwlock) {
             return;
         }
         if rwl.rwl_owner.load(Ordering::SeqCst) == rw_self() {
-            panic(format_args!("{} rwlock {:p}: lock held", rwl.name(), rwl));
+            kpanic(format_args!("{} rwlock {:p}: lock held", rwl.name(), rwl));
         }
     }
     #[cfg(not(feature = "diagnostic"))]
@@ -700,7 +700,7 @@ pub fn rw_obj_init() {
 /// `rw_obj_alloc_flags(lock, name, flags)`: allocate a single lock object.
 pub fn rw_obj_alloc_flags(name: &'static str, flags: i32) -> &'static Rwlock {
     let Some(mem) = pool_get(&RWLOCK_OBJ_POOL, PR_WAITOK) else {
-        panic(format_args!("rw_obj_alloc: rwlock_obj_pool is empty"));
+        kpanic(format_args!("rw_obj_alloc: rwlock_obj_pool is empty"));
     };
     let mo = mem.cast::<RwlockObj>();
     // SAFETY: a fresh, suitably aligned pool item of `size_of::<RwlockObj>()` bytes,

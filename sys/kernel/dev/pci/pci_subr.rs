@@ -68,10 +68,9 @@
 //!
 //! ## Redesign
 //! - N7.5a: moved from `bsd` into the kernel unchanged, with pci's types (N7.5);
-//!   `bsd`'s `dev::pci` re-exports it under its old path. Its printing helpers are the kernel's (`base::prf::Str`, `base::log::snprintf`).
+//!   `bsd`'s `dev::pci` re-exports it under its old path. Its printing helpers are the kernel's (`base::prf::{Str, snprintf}`).
 
-use crate::base::log::snprintf;
-use crate::base::prf::Str;
+use crate::base::prf::{Str, snprintf};
 #[allow(
     clippy::wildcard_imports,
     reason = "pcireg.h's registers and accessors, named as the C names them"

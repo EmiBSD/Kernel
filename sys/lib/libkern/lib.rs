@@ -62,7 +62,7 @@
 //!
 //! `libkern.h`'s prototypes are the re-exports below; its `imax`/`min`/`abs` family is
 //! `Ord::max`, `Ord::min` and `i32::abs`; `KASSERT`/`KDASSERT` are `kassert!`/`kdassert!` in
-//! `sys/kern/subr_prf.rs`, next to the `__assert` they call (this crate cannot call into `bsd`).
+//! `sys/kernel/assert.rs`, next to the `__assert` they call (this crate cannot call the kernel).
 //!
 //! Decision 55 (the user, 2026-11-26): this crate holds no `unsafe` and says so (`forbid` below).
 //! `explicit_bzero` is `hal::mem::explicit_bzero`, and `StaticCell`, the one project helper

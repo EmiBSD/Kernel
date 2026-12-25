@@ -105,7 +105,8 @@
 
 use crate::arch::arm64::include::cpu::{CpuInfo, curcpu};
 use crate::arch::arm64::include::intr::IPL_NONE;
-use crate::kern::subr_prf::{panic, splassert_fail};
+use hal::prf::splassert_fail;
+use kernel::assert::kpanic;
 use kernel::dev::arm64::intr as core_intr;
 
 /// `arm_smask[level]` (`hal::cpu::intr::smask`, the table's owner since N4.5c).
@@ -199,6 +200,6 @@ pub fn arm_send_ipi(ci: &CpuInfo, id: i32) {
 /// `arm_no_send_ipi`: the controller sends no IPIs.
 #[cfg(feature = "multiprocessor")]
 pub fn arm_no_send_ipi(_ci: &CpuInfo, _id: i32) {
-    panic(format_args!("arm_send_ipi() called: no ipi function"));
+    kpanic(format_args!("arm_send_ipi() called: no ipi function"));
 }
 /* </CODE> */

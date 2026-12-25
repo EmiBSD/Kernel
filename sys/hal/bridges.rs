@@ -128,9 +128,10 @@ bridge!(
 );
 
 bridge!(
-    /// Registers `printf(9)` (`sys/kern/subr_prf.rs`: the console and the message buffer),
-    /// for the kernel crate's lines (`hal::prf`). Paid by N9 (`subr_prf` goes with the `bsd`
-    /// crate).
+    /// Registers `printf(9)` (`kernel::base::prf::KernPrintf`: the console and the message
+    /// buffer) for the lines of `hal` and of the kernel's code that names no glue
+    /// (`hal::prf`); registered by `bsd` until N9 (no `bsd` code behind it: not a row of
+    /// `bridges.toml`).
     PRINTF: Printf,
     register_printf,
     printf

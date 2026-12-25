@@ -279,7 +279,7 @@ impl ProcGlue for BsdProcGlue {
     }
 
     fn cold() -> bool {
-        crate::sys::systm::COLD.load(Ordering::Relaxed) || crate::kern::subr_prf::panicstr()
+        crate::sys::systm::COLD.load(Ordering::Relaxed) || hal::cpu::panicking()
     }
 
     /// `splhigh`, `splx(safepri)`, the kernel lock's bounce, `splx` back.
@@ -341,7 +341,7 @@ impl ProcGlue for BsdProcGlue {
     }
 
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
-        crate::kern::subr_prf::log(level, args);
+        kernel::base::prf::log(level, args);
     }
 
     /// The thread's `&'static`, which `bsd`'s run, sleep and signal adapters lend.
@@ -385,7 +385,9 @@ impl ProcGlue for BsdProcGlue {
     fn init_exited(xexit: i32, xsig: i32) -> ! {
         #[cfg(feature = "qemu")]
         {
-            crate::kprintf!("init exited with status {xexit} (signal {xsig})\n");
+            kernel::base::prf::printf(format_args!(
+                "init exited with status {xexit} (signal {xsig})\n"
+            ));
             <crate::machine::Machine as crate::machine::Exit>::exit(if xexit == 0 && xsig == 0 {
                 crate::machine::ExitStatus::Success
             } else {
@@ -393,7 +395,7 @@ impl ProcGlue for BsdProcGlue {
             });
         }
         #[cfg(not(feature = "qemu"))]
-        crate::kern::subr_prf::panic(format_args!("init died (signal {xsig}, exit {xexit})"));
+        kernel::assert::kpanic(format_args!("init died (signal {xsig}, exit {xexit})"));
     }
 }
 
@@ -421,7 +423,7 @@ pub fn process_ref(pr: &Process) -> ProcessRef {
     }
     match PoolArc::from_ref(pr) {
         Some(a) => StaticOrPooled::Pooled(a),
-        None => crate::kern::subr_prf::panic(format_args!("process_ref: not a process")),
+        None => kernel::assert::kpanic(format_args!("process_ref: not a process")),
     }
 }
 
@@ -439,7 +441,7 @@ pub fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
     }
     match PoolArc::from_ref(pg) {
         Some(a) => StaticOrPooled::Pooled(a),
-        None => crate::kern::subr_prf::panic(format_args!("pgrp_ref: not a group")),
+        None => kernel::assert::kpanic(format_args!("pgrp_ref: not a group")),
     }
 }
 
@@ -598,7 +600,7 @@ pub(crate) fn test_setsid(pr: &'static Process) -> (PgrpRef, crate::sys::proc::S
 #[cfg(test)]
 pub(crate) fn proc_test_reset() {
     if kernel::testutil::memory_is_the_doubles() == Some(false) {
-        crate::kern::subr_prf::panic(format_args!(
+        kernel::assert::kpanic(format_args!(
             "proc_test_reset: the kernel's pools are not the heap doubles"
         ));
     }

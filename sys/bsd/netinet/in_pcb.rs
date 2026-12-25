@@ -176,7 +176,6 @@ use hal::sync::once::OnceStatic;
 use kernel::netinet::in_pcb as k;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panic;
 use crate::net::if_::net_held;
 #[cfg(feature = "inet6")]
 use crate::sys::errno::Errno;
@@ -184,6 +183,7 @@ use crate::sys::socket::AF_INET;
 #[cfg(feature = "inet6")]
 use crate::sys::socket::AF_INET6;
 use crate::sys::socketvar::Socket;
+use kernel::assert::kpanic;
 
 pub use kernel::netinet::in_pcb::{
     Addr6, BADDYNAMICPORTS, Baddynamicports, DEFBADDYNAMICPORTS_TCP, DEFBADDYNAMICPORTS_UDP,
@@ -225,7 +225,7 @@ pub(crate) fn legacy_key() -> &'static LegacyKey {
         }
         core::hint::spin_loop();
     }
-    panic(format_args!(
+    kpanic(format_args!(
         "in_pcb: the kernel's legacy key was taken outside bsd"
     ))
 }
@@ -264,7 +264,7 @@ pub fn sotoinpcb(so: &Socket) -> Option<&'static Inpcb> {
     #[cfg(not(feature = "inet6"))]
     let inet6 = false;
     if family != i32::from(AF_INET) && !inet6 {
-        panic(format_args!(
+        kpanic(format_args!(
             "sotoinpcb: socket {:p} of family {}",
             so,
             so.dom_family()
@@ -296,7 +296,7 @@ pub fn in_pcballoc(
 /// reference.
 pub fn in_pcbdetach(inp: &'static Inpcb) {
     let Some(h) = hal::mem::pool::PoolArc::from_ref(inp) else {
-        panic(format_args!("in_pcbdetach: inpcb {inp:p} not a pool item"));
+        kpanic(format_args!("in_pcbdetach: inpcb {inp:p} not a pool item"));
     };
     k::in_pcbdetach(h, net_held("in_pcbdetach").net());
 }

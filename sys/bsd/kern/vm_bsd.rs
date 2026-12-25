@@ -524,7 +524,6 @@ use kernel::vm::page::{
 
 use kernel::vm::types::Voff;
 
-use crate::kern::subr_prf::panic;
 use crate::machine::exec::MachineExec;
 use crate::machine::param::MachineParam;
 use crate::machine::{Machine, Pmap, VmParam};
@@ -541,7 +540,9 @@ use crate::sys::syscallargs::{
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Vaddr;
 use crate::sys::types::{Register, Rlim};
-use crate::{kassert, kprintf};
+use kernel::assert::kpanic;
+use kernel::base::prf::printf;
+use kernel::kassert;
 use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 
 /// The machine's constants `kernel::vm` reads (`kernel::vm::init::VmMachine`), handed down
@@ -707,7 +708,7 @@ pub fn sys_obreak(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
 pub fn uvm_init() {
     // Ensure that the hardware set the page size.
     if UVMEXP.pagesize.load(Ordering::Relaxed) == 0 {
-        panic(format_args!("uvm_init: page size not set"));
+        kpanic(format_args!("uvm_init: page size not set"));
     }
 
     // averunnable.fscale = FSCALE: M5.
@@ -834,18 +835,20 @@ pub fn uvm_page_physload(
     {
         Ok(()) => {}
         Err(PhysloadError::Full { max }) => {
-            kprintf!("uvm_page_physload: unable to load physical memory segment\n");
-            kprintf!(
+            printf(format_args!(
+                "uvm_page_physload: unable to load physical memory segment\n"
+            ));
+            printf(format_args!(
                 "\t{} segments allocated, ignoring {:#x} -> {:#x}\n",
-                max,
-                start,
-                end
-            );
-            kprintf!("\tincrease VM_PHYSSEG_MAX\n");
+                max, start, end
+            ));
+            printf(format_args!("\tincrease VM_PHYSSEG_MAX\n"));
         }
         Err(PhysloadError::AfterInit) => {
-            kprintf!("uvm_page_physload: can not malloc vm_page structs for segment\n");
-            kprintf!("\tignoring {:#x} -> {:#x}\n", start, end);
+            printf(format_args!(
+                "uvm_page_physload: can not malloc vm_page structs for segment\n"
+            ));
+            printf(format_args!("\tignoring {:#x} -> {:#x}\n", start, end));
         }
     }
 }
@@ -860,26 +863,23 @@ pub fn uvm_page_physdump() {
         let n = boot_segments(&mut boot);
         &boot[..n]
     };
-    kprintf!(
+    printf(format_args!(
         "uvm_page_physdump: physical memory config [segs={} of {}]:\n",
         segs.len(),
         VM_PHYSSEG_MAX
-    );
+    ));
     for seg in segs {
-        kprintf!(
+        printf(format_args!(
             "{:#x}->{:#x} [{:#x}->{:#x}]\n",
-            seg.start,
-            seg.end,
-            seg.avail_start,
-            seg.avail_end
-        );
+            seg.start, seg.end, seg.avail_start, seg.avail_end
+        ));
     }
-    kprintf!("STRATEGY = ");
+    printf(format_args!("STRATEGY = "));
     match VM_PHYSSEG_STRAT {
-        VM_PSTRAT_RANDOM => kprintf!("RANDOM\n"),
-        VM_PSTRAT_BSEARCH => kprintf!("BSEARCH\n"),
-        VM_PSTRAT_BIGFIRST => kprintf!("BIGFIRST\n"),
-        _ => kprintf!("<<UNKNOWN>>!!!!\n"),
+        VM_PSTRAT_RANDOM => printf(format_args!("RANDOM\n")),
+        VM_PSTRAT_BSEARCH => printf(format_args!("BSEARCH\n")),
+        VM_PSTRAT_BIGFIRST => printf(format_args!("BIGFIRST\n")),
+        _ => printf(format_args!("<<UNKNOWN>>!!!!\n")),
     };
 }
 

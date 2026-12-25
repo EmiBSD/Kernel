@@ -179,10 +179,10 @@ use crate::ddb::db_trap::db_trap;
 use crate::ddb::db_variables::DbVariable;
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_lock::{db_mtx_enter, db_mtx_leave};
-use crate::kern::subr_prf::db_printf;
 use crate::machine::intr::{splhigh, splx};
 #[cfg(feature = "multiprocessor")]
 use crate::sys::mutex::DbMutex;
+use kernel::base::prf::db_printf;
 use kernel::dev::cons::cnpollc;
 
 /// `ddb_regs`: register state. Written by `db_ktrap` on the one CPU that is in the
@@ -704,14 +704,14 @@ impl hal::cpu::trap::Debugger for DdbDebugger {
 
     /// `if (db_console) db_enter()` of the kernel's pluart(4) on a BREAK (N7.3c).
     fn console_break(&self) {
-        if crate::kern::subr_prf::DB_CONSOLE.load(Ordering::Relaxed) != 0 {
+        if kernel::base::panic::DB_CONSOLE.load(Ordering::Relaxed) != 0 {
             db_enter();
         }
     }
 
     /// `db_console` of the kernel's `wskbd_debugger` (N7.9b4a).
     fn console_enabled(&self) -> bool {
-        crate::kern::subr_prf::DB_CONSOLE.load(Ordering::Relaxed) != 0
+        kernel::base::panic::DB_CONSOLE.load(Ordering::Relaxed) != 0
     }
 
     /// `db_resize(cols, rows)` of the kernel's `wsdisplay_cnattach` (N7.9b3).
