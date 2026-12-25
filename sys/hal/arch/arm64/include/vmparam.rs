@@ -66,7 +66,7 @@
 //!   for the kernel's map (`uvm_map_hint`, the brk area) and its limits. LZ gives them to
 //!   generic code through a trait (`VmParam`); they are plain constants.
 //! - The physical segment policy (`VM_PHYSSEG_*`) and the physio map's size are the kernel's
-//!   (`kernel::dev::arm64::machdep`), which alone reads them.
+//!   (`kernel::base::arm64::machdep`), which alone reads them.
 
 use super::param::PAGE_SIZE;
 

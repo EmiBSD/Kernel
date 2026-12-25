@@ -159,7 +159,7 @@
 //!   with the kernel map's token there (`pmap_bootstrap_bs_map`'s place) and nothing
 //!   remaps it at `pmap_init` (LZ's `pluartcn_remap` is gone). A `panic` before it reaches
 //!   the message buffer only, as in the C.
-//! - N9.12: `cpu_sysctl` is `kernel::dev::arm64::machdep`'s.
+//! - N9.12: `cpu_sysctl` is `kernel::base::arm64::machdep`'s.
 //! - N7.14a: the device tree is read through the kernel's reader directly
 //!   (`kernel::dev::ofw::fdt`): a node is `Option<FdtNode>`, `fdt_get_reg` answers the
 //!   `FdtReg`, and `fdt_find_cons` returns the kernel's node (`None` for the C's NULL).
@@ -207,10 +207,10 @@ use hal::user::pod_from_bytes;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::arm64::machdep::{VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use kernel::base::log::initmsgbuf;
 use kernel::base::prf::printf;
 use kernel::dev::arm64::cpu;
-use kernel::dev::arm64::machdep::{VM_PHYS_SIZE, VM_PHYSSEG_MAX};
 use kernel::dev::fdt::pluart_fdt::pluart_init_cons;
 use kernel::dev::fdt::simplefb::simplefb_cnattach;
 use kernel::dev::ofw::fdt::{

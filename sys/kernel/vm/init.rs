@@ -118,7 +118,7 @@ pub struct VmMachine {
 }
 
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-static MACHINE: VmMachine = crate::dev::arm64::machdep::VM_MACHINE;
+static MACHINE: VmMachine = crate::base::arm64::machdep::VM_MACHINE;
 
 /// The host's, for the tests: amd64's numbers, no DMA constraint.
 #[cfg(not(target_os = "none"))]

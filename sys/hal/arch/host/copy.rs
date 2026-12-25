@@ -41,7 +41,7 @@
 //!     `0x2_c000..0x2_c020` is `uiomove`'s (`kernel::file::uio`),
 //!     `0x2_c020..0x2_c080` the pipe's file operations' (`kernel::file::pipe`),
 //!     `0x2_c100..0x2_d100` `kern.malloc`'s answers (`kernel::base::malloc`) and
-//!     `0x2_d100..0x2_d200` `machdep.*`'s (`kernel::dev::arm64::machdep`).
+//!     `0x2_d100..0x2_d200` `machdep.*`'s (`kernel::base::arm64::machdep`).
 //!   - `0x3_0000..0x4_0000`: the end of the memory, for the copies that must fault past it:
 //!     `kern.msgbuf`'s copy (`kernel::base::log`'s tests: the 40-byte header and 256-byte chunks
 //!     from `0x3_0000`, so its last whole chunk ends 216 bytes before the end and the next

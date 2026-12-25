@@ -43,7 +43,6 @@ pub mod efi_machdep;
 pub mod fdt;
 pub mod intr;
 pub mod ioconf;
-pub mod machdep;
 pub mod mainbus;
 pub mod mem;
 pub mod pci_machdep;

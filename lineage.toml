@@ -2418,17 +2418,17 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::USPACE_ALIGN"
-native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+native = ["sys/kernel/base/arm64/machdep.rs::VM_MACHINE"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::USPACE_ALIGN"
-native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+native = ["sys/kernel/base/arm64/machdep.rs::VM_MACHINE"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::HAVE_USPACE_GUARD"
-native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+native = ["sys/kernel/base/arm64/machdep.rs::VM_MACHINE"]
 kind = "merged"
 
 [[module.fn]]
@@ -21608,7 +21608,7 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::USPACE_ALIGN"
-native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+native = ["sys/kernel/base/arm64/machdep.rs::VM_MACHINE"]
 kind = "merged"
 
 [[module]]
@@ -36977,12 +36977,12 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/uvm/uvm_page.rs::VM_PHYSSEG_MAX"
-native = ["sys/kernel/dev/arm64/machdep.rs::VM_PHYSSEG_MAX"]
+native = ["sys/kernel/base/arm64/machdep.rs::VM_PHYSSEG_MAX"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/uvm/uvm_page.rs::VM_PHYSSEG_STRAT"
-native = ["sys/kernel/dev/arm64/machdep.rs::VM_MACHINE"]
+native = ["sys/kernel/base/arm64/machdep.rs::VM_MACHINE"]
 kind = "merged"
 
 [[module]]
@@ -40883,7 +40883,7 @@ native = ["sys/kernel/dev/arm64/ioconf.rs::NAM2BLK"]
 kind = "moved"
 
 [[module]]
-rust = "sys/kernel/dev/arm64/machdep.rs"
+rust = "sys/kernel/base/arm64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs", "sys/arch/arm64/include/vmparam.rs", "sys/arch/arm64/include/exec.rs"]
 status = "redesigned"

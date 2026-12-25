@@ -138,8 +138,8 @@ use sysdefs::base::types::Paddr;
 use sysdefs::proc::machdep::arm64::{CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1};
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
-use super::cpu;
 use crate::base::sysctl::{LID_ACTION, SysctlReq, bounded_arr, int, rdquad, rdstring};
+use crate::dev::arm64::cpu;
 use crate::dev::ofw::fdt::{OF_finddevice, OF_getprop, OF_getproplen};
 use crate::vm::init::VmMachine;
 use crate::vm::page::{SegPolicy, SegStrat};
