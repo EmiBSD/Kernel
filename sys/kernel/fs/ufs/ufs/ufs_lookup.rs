@@ -81,6 +81,9 @@
 //!   lookup checks them only with `dirchk`) it answers the same and changes nothing
 //!   (`ufs_contradiction`, docs/OPENBSD_BUGS.md, row 1070). A directory that could not be written
 //!   or shortened as asked loses its hash.
+//! - [`ufs_direnter`] answers success once the entry is written, also when the directory cannot be
+//!   shortened to its last one then: the C answers that error, and its callers take back the inode
+//!   or the link of a name that is there (docs/OPENBSD_BUGS.md, row 1285).
 //! - [`ufs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk) is
 //!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
 //!   (docs/OPENBSD_BUGS.md, row 1019).
@@ -146,7 +149,7 @@ use crate::file::uio::UioRw;
 use crate::fs::bio::{bdwrite, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
-use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled, rename_is_written};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
@@ -287,6 +290,7 @@ fn lookup_round<G: ProcGlue>(
     if flags & ISLASTCN != 0
         && vmount(vdp).flag() & MNT_RDONLY != 0
         && (nameiop == DELETE || nameiop == RENAME)
+        && !rename_is_written(vdp, cnp)
     {
         return Err(Errno::EROFS);
     }
@@ -595,7 +599,9 @@ fn lookup_round<G: ProcGlue>(
     // ndp->ni_dvp), otherwise we go on and lock the inode, being careful with ".".
     if nameiop == DELETE && flags & ISLASTCN != 0 {
         // Write access to directory required to delete files.
-        vop_access(vdp, VWRITE, cred, p)?;
+        if !rename_is_written(vdp, cnp) {
+            vop_access(vdp, VWRITE, cred, p)?;
+        }
         // Return pointer to current entry in dp->i_offset, and distance past previous entry
         // (if there is a previous entry in this block) in dp->i_count. Save directory inode
         // pointer in ndp->ni_dvp for dirremove().
@@ -972,7 +978,7 @@ pub fn ufs_direnter<G: ProcGlue>(
         }
     }
 
-    let mut error = vop_bwrite::<G>(IoBuf::Token(bp));
+    let error = vop_bwrite::<G>(IoBuf::Token(bp));
     dp.set_flag(IN_CHANGE | IN_UPDATE);
     // The hash has what the disk has not: it is made again.
     #[cfg(feature = "ufs_dirhash")]
@@ -984,15 +990,20 @@ pub fn ufs_direnter<G: ProcGlue>(
     // Note that we have to unlock the inode for the entry that we just entered, as the
     // truncation may need to lock other inodes which can lead to deadlock if we also hold a
     // lock on the newly entered node.
+    //
+    // The name is there, whatever the truncation answers: a directory that is longer than it
+    // needs to be is no error of the call (docs/OPENBSD_BUGS.md, row 1285).
     if error.is_ok() && dp.i_endoff.get() != 0 && (dp.i_endoff.get() as u64) < dp.dip_size() {
         if let Some(tvp) = tvp {
             let _ = vop_unlock(tvp);
         }
-        error = dp
+        let cut = dp
             .vtbl()
             .truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cr);
+        #[cfg(not(feature = "ufs_dirhash"))]
+        let _ = cut;
         #[cfg(feature = "ufs_dirhash")]
-        match error {
+        match cut {
             Ok(()) if dp.i_dirhash.read().is_some() => {
                 ufsdirhash_dirtrunc(&dp, dp.i_endoff.get());
             }

@@ -2474,11 +2474,24 @@ mod tests {
     /// A disk whose map says that the block 1 of `/old` is free.
     fn old_block_free() -> Vec<u8> {
         let mut d = crafted::prepare(KIND, newfs::mkfs(128));
-        let old = crafted::entry_ino(&d[block_at(&d, 128, 2, 0)..], b"old");
-        let bit = block_at(&d, 128, old, 1) / B - 1;
+        free_a_block(&mut d, b"old", 1);
+        d
+    }
+
+    /// `d`, of inodes of 128 bytes, with the block `lbn` of the root directory's file `name`
+    /// free in the map.
+    fn free_a_block(d: &mut [u8], name: &[u8], lbn: usize) {
+        let ino = crafted::entry_ino(&d[block_at(d, 128, 2, 0)..], name);
+        let bit = block_at(d, 128, ino, lbn) / B - 1;
         assert_ne!(d[BBITMAP * B + bit / 8] & 1 << (bit % 8), 0, "in use");
         d[BBITMAP * B + bit / 8] &= !(1 << (bit % 8));
-        d
+    }
+
+    #[test]
+    fn a_rename_ends_on_a_file_system_that_it_found_damaged() {
+        // docs/OPENBSD_BUGS.md, 1285.
+        let d = crafted::prepare(KIND, newfs::mkfs(128));
+        crafted::rename_into_a_damaged_directory(KIND, d, &|d| free_a_block(d, b"dir", 1));
     }
 
     #[test]

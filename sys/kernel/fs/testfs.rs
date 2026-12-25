@@ -2206,7 +2206,7 @@ pub(crate) mod races {
     use sysdefs::base::errno::Errno;
     use sysdefs::base::types::Daddr;
     use sysdefs::file::fcntl::{O_CREAT, O_EXCL, O_WRONLY};
-    use sysdefs::file::stat::{SF_APPEND, SF_IMMUTABLE};
+    use sysdefs::file::stat::{S_IFCHR, SF_APPEND, SF_IMMUTABLE};
     use sysdefs::fs::mount::{VB_WAIT, VB_WRITE};
 
     use super::{
@@ -2224,8 +2224,8 @@ pub(crate) mod races {
     };
     use crate::fs::subr::{insmntque, vput, vref, vrele};
     use crate::fs::syscalls::{
-        dounmount, sys_chflags, sys_chmod, sys_link, sys_mkdir, sys_open, sys_rename, sys_rmdir,
-        sys_unlink,
+        dounmount, sys_chflags, sys_chmod, sys_link, sys_mkdir, sys_mknod, sys_open, sys_rename,
+        sys_rmdir, sys_symlink, sys_unlink,
     };
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vnode::{IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VDIR, Vattr, Vnode, vn_lock};
@@ -2254,6 +2254,10 @@ pub(crate) mod races {
         Create(&'static str),
         /// `link(file, name)`.
         Link(&'static str, &'static str),
+        /// `symlink(text, name)`.
+        Symlink(&'static str, &'static str),
+        /// `mknod(path, S_IFCHR | 0644, `[`DEV`]`)`.
+        Mknod(&'static str),
         /// `chmod(path, mode)`.
         Chmod(&'static str, u32),
         /// `chflags(path, schg)`: from then on not even root writes to it.
@@ -2263,7 +2267,12 @@ pub(crate) mod races {
         Busy(&'static str),
     }
 
-    use Call::{Busy, Chmod, Create, Immutable, Link, Mkdir, Rename, Rmdir, Unlink};
+    use Call::{
+        Busy, Chmod, Create, Immutable, Link, Mkdir, Mknod, Rename, Rmdir, Symlink, Unlink,
+    };
+
+    /// The device of [`Mknod`]: no driver has it.
+    const DEV: i32 = 0x7b05;
 
     impl Call {
         /// Makes the call, its paths in the user slots `slot` and `slot + 1`.
@@ -2275,6 +2284,8 @@ pub(crate) mod races {
                 Rmdir(s) => sys_rmdir(p, path(0, s)),
                 Unlink(s) => sys_unlink(p, path(0, s)),
                 Link(file, name) => sys_link(p, path(0, file), path(1, name)),
+                Symlink(text, name) => sys_symlink(p, path(0, text), path(1, name)),
+                Mknod(s) => sys_mknod(p, path(0, s), S_IFCHR | 0o644, DEV),
                 Create(s) => sys_open(p, path(0, s), O_CREAT | O_EXCL | O_WRONLY, 0o644)
                     .and_then(|fd| sys_close(p, fd)),
                 Chmod(s, mode) => sys_chmod(p, path(0, s), mode),
@@ -2293,7 +2304,9 @@ pub(crate) mod races {
             let up = |s: &str| s.split('/').any(|c| c == "..");
             match self {
                 Rename(a, b) | Link(a, b) => up(a) || up(b),
-                Mkdir(s)
+                Symlink(_, s)
+                | Mknod(s)
+                | Mkdir(s)
                 | Rmdir(s)
                 | Unlink(s)
                 | Create(s)
@@ -2360,7 +2373,9 @@ pub(crate) mod races {
                 let reclen = usize::from(u16::from_ne_bytes([buf[at + 16], buf[at + 17]]));
                 let len = usize::from(buf[at + 19]);
                 let name = std::str::from_utf8(&buf[at + 24..at + 24 + len]).unwrap();
-                if name != "." && name != ".." {
+                // An entry of no file is what a removed name leaves at the start of its block.
+                let ino = u64::from_ne_bytes(buf[at..at + 8].try_into().unwrap());
+                if ino != 0 && name != "." && name != ".." {
                     out.push(name.to_string());
                 }
                 at += reclen;
@@ -3304,9 +3319,15 @@ pub(crate) mod races {
     /// The directory that a rename replaces cannot be emptied, by which time its name is the
     /// source's: the rename is finished all the same, with one name and its links, and ends with
     /// that error (row 1058). `broken` has the next truncate fail with `error`.
-    pub(crate) fn check_not_emptied(w: &World, error: Errno, broken: impl Fn()) {
+    /// With damage found then, the file system is read-only, and that is the end of the check.
+    pub(crate) fn check_not_emptied(
+        w: &World,
+        error: Errno,
+        targets: &[&'static str],
+        broken: impl Fn(),
+    ) {
         let p = w.p;
-        for to in ["/d/b", "/e/b"] {
+        for &to in targets {
             for c in ["/d", "/d/a", "/d/a/x", "/e", to].map(Mkdir) {
                 assert_eq!(c.run(p, 0), Ok(()));
             }
@@ -3325,6 +3346,9 @@ pub(crate) mod races {
                 vrele(vp);
             }
             w.tree();
+            if w.mp.is_damaged() {
+                return;
+            }
             let x: &'static str = std::boxed::Box::leak(format!("{to}/x").into_boxed_str());
             for path in [x, to, "/e", "/d"] {
                 assert_eq!(Rmdir(path).run(p, 0), Ok(()), "{path}");
@@ -3382,6 +3406,109 @@ pub(crate) mod races {
             assert_eq!(Rmdir(path).run(p, 0), Ok(()), "{path}");
         }
         w.tree();
+    }
+
+    /// The calls that write a name in `/d`, `/d/new`, for [`check_not_cut`].
+    pub(crate) const CUTS: [Call; 10] = [
+        Create("/d/new"),
+        Mkdir("/d/new"),
+        Mknod("/d/new"),
+        Symlink("text", "/d/new"),
+        Link("/e/f", "/d/new"),
+        Link("/d/f", "/d/new"),
+        Rename("/e/f", "/d/new"),
+        Rename("/d/f", "/d/new"),
+        Rename("/e/s", "/d/new"),
+        Rename("/d/s", "/d/new"),
+    ];
+
+    /// A `call` of [`CUTS`] whose name is written, and whose directory is then not shortened to
+    /// its last one, is done, to its last step (row 1285). `broken` has the next truncate fail,
+    /// and `damage` says that it finds the file system damaged, which is read-only then.
+    pub(crate) fn check_not_cut(w: &World, call: Call, broken: impl Fn(), damage: bool) {
+        let p = w.p;
+        for c in ["/d", "/e", "/d/s", "/e/s"].map(Mkdir) {
+            assert_eq!(c.run(p, 0), Ok(()));
+        }
+        // More than a block of names, the first ones kept.
+        let long: Vec<&'static str> = (0..80).map(|i| &*format!("/d/{i:0>60}").leak()).collect();
+        for c in ["/d/f", "/e/f"].map(Create) {
+            assert_eq!(c.run(p, 0), Ok(()));
+        }
+        for path in &long {
+            assert_eq!(Link("/e/f", path).run(p, 0), Ok(()));
+        }
+        for path in &long[2..] {
+            assert_eq!(Unlink(path).run(p, 0), Ok(()));
+        }
+        let d = node(p, "/d", NOFOLLOW).unwrap();
+        let attr = |vp: &'static Vnode<TestGlue>| {
+            let mut va = Vattr::default();
+            vn_lock(vp, LK_EXCLUSIVE).unwrap();
+            vop_getattr(vp, &mut va, Cred::real(p.ucred()), p).unwrap();
+            let _ = vop_unlock(vp);
+            va
+        };
+        let size = attr(d).va_size;
+        assert!(size > 4096);
+        let from = match call {
+            Rename(from, _) | Link(from, _) => Some((from, node(p, from, NOFOLLOW).unwrap())),
+            _ => None,
+        };
+
+        broken();
+        let r = call.run(p, 0);
+        assert_eq!(w.mp.is_damaged(), damage, "{call:?}");
+        assert_eq!(r, Ok(()), "{call:?}");
+        assert_eq!(attr(d).va_size, size, "{call:?}: it was not cut");
+        for cold in [false, true] {
+            if cold {
+                cache_purge(d);
+            }
+            // The names, the links and each `..`.
+            let t = w.tree();
+            let there = |name: &str| t.paths.iter().any(|(s, _)| s == name);
+            assert!(there("/d/new"), "{call:?}");
+            for path in ["/d/f", "/e/f", "/d/s", "/e/s", long[0], long[1]] {
+                let gone = matches!(call, Rename(from, _) if from == path);
+                assert_eq!(there(path), !gone, "{call:?}: {path}");
+            }
+            assert!(node(p, "/d/none", NOFOLLOW).is_none());
+        }
+        let new = node(p, "/d/new", NOFOLLOW).unwrap();
+        if let Some((_, vp)) = from {
+            assert_eq!(vp.addr(), new.addr(), "{call:?}");
+            vrele(vp);
+        }
+        if matches!(call, Mknod(_)) {
+            assert_eq!(attr(new).va_rdev, DEV);
+        }
+        vrele(new);
+        // The next name: refused, or it shortens the directory.
+        let next = Create("/d/next").run(p, 0);
+        if damage {
+            assert_eq!(next, Err(Errno::EROFS), "{call:?}");
+            vrele(d);
+            return;
+        }
+        assert_eq!(next, Ok(()), "{call:?}");
+        assert!(attr(d).va_size < size, "{call:?}");
+        vrele(d);
+        w.tree();
+        for path in ["/d/new", "/d/next", "/d/f", "/e/f", long[0], long[1]] {
+            if Unlink(path).run(p, 0).is_err() {
+                let isdir = Rmdir(path).run(p, 0).is_ok();
+                assert!(
+                    isdir || node(p, path, NOFOLLOW).is_none(),
+                    "{call:?}: {path}"
+                );
+            }
+        }
+        for path in ["/d/s", "/e/s", "/d", "/e"] {
+            if node(p, path, NOFOLLOW).map(vrele).is_some() {
+                assert_eq!(Rmdir(path).run(p, 0), Ok(()), "{call:?}: {path}");
+            }
+        }
     }
 
     /// A target whose `..` entries go round for ever, as a damaged disk's may, is `EINVAL`

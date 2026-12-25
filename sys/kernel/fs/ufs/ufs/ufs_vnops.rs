@@ -97,7 +97,9 @@
 //!     ([`rename_target`]): a chmod(2) or a chflags(2) of that directory is the call's error
 //!     with nothing done, or waits for the call. The C asks when both names are on the disk,
 //!     and leaves both. What can still end step 3 is an I/O error, a mount(2) that makes the
-//!     file system read-only, or root's chown(2) of a plain file in a sticky directory;
+//!     file system read-only, or root's chown(2) of a plain file in a sticky directory: a file
+//!     system that is found damaged when the new name is written, and is read-only from then on,
+//!     does not (`rename_is_written`, row 1285);
 //!   - the root of a file system mounted in the source's directory is `EINVAL`, after what the C
 //!     asks of the target and of the source;
 //!   - a directory that was replaced and cannot be emptied is the call's error, as in the C,
@@ -223,7 +225,7 @@ use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
-use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, SAVESTART};
+use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, RENAMED, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
 use crate::fs::subr::{vaccess, vgone, vnoperm, vput, vref, vrele};
 #[cfg(feature = "ext2fs")]
@@ -1441,6 +1443,7 @@ fn rename_unlink<G: ProcGlue>(
     newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
     let doingdirectory = ip.dip_mode() & IFMT == IFDIR;
+    fcnp.cn_flags |= RENAMED;
     let done = match vfs_rename_source(fdvp, fvp, fcnp) {
         Ok(()) => {
             // If the source is a directory with a new parent, the link count of the old
@@ -2767,11 +2770,44 @@ mod tests {
         races::check_mount_point(&w, Errno::EINVAL);
         races::check_rmdir_dotdot(&w);
         races::check_cycle(&w, races::ufs_dotdot);
-        races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
+        races::check_not_emptied(&w, Errno::EIO, &["/d/b", "/e/b"], || {
+            testffs::fail_truncate(Errno::EIO)
+        });
         races::check_entry_not_written(&w, 40, testffs::fail_block);
         w.end();
         testffs::unmount_root(p, mp);
         newfs::check(&testffs::disk(), false);
+    }
+
+    #[test]
+    fn a_name_that_is_written_is_no_error_when_its_directory_is_not_cut() {
+        // docs/OPENBSD_BUGS.md, 1285.
+        use crate::fs::testfs::races;
+        use crate::fs::ufs::ffs::testffs::{self, newfs};
+        for call in races::CUTS {
+            for damage in [false, true] {
+                let (_g, p) = testffs::attach(newfs::Image::new(newfs::FFS1_4M).finish());
+                let mp = testffs::mount_root(p, 0);
+                let w = races::World::new(p, mp);
+                let broken = || match damage {
+                    true => testffs::damage_truncate(),
+                    false => testffs::fail_truncate(Errno::EIO),
+                };
+                races::check_not_cut(&w, call, broken, damage);
+                w.end();
+                testffs::unmount_root(p, mp);
+                newfs::check(&testffs::disk(), false);
+            }
+        }
+        // Nor does the rename end before its last step when a replaced directory is not emptied.
+        for to in ["/d/b", "/e/b"] {
+            let (_g, p) = testffs::attach(newfs::Image::new(newfs::FFS1_4M).finish());
+            let mp = testffs::mount_root(p, 0);
+            let w = races::World::new(p, mp);
+            races::check_not_emptied(&w, Errno::EIO, &[to], testffs::damage_truncate);
+            w.end();
+            testffs::unmount_root(p, mp);
+        }
     }
 
     #[test]

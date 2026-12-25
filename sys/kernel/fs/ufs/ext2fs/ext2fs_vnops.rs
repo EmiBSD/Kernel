@@ -85,7 +85,8 @@
 //!   references are balanced on every return; the C's are not when a lookup fails. The new
 //!   parent's link count is taken back when its write fails, as `ufs_rename` does and the C
 //!   here does not. A directory that was replaced and cannot be emptied is the call's error,
-//!   with the rename done; the C forgets it (row 1069).
+//!   with the rename done; the C forgets it (row 1069). So is it done on a file system that is
+//!   found damaged, and read-only, once the new name is written (`rename_is_written`, row 1285).
 //! - A directory that is moved, replaced or removed is purged from the name cache itself with the
 //!   directory that it leaves still locked, for a lookup of its `..` that waits for that one; the
 //!   C purges a removed one alone, and after it let go (docs/OPENBSD_BUGS.md, row 1060).
@@ -167,7 +168,7 @@ use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
-use crate::fs::namei::{ISDOTDOT, SAVESTART};
+use crate::fs::namei::{ISDOTDOT, RENAMED, SAVESTART};
 use crate::fs::subr::{vaccess, vflushbuf, vgone, vput, vref, vrele};
 use crate::fs::ufs::ufs::dinode::{IFDIR, IFLNK, IFMT, IFREG, ISGID, ISUID, Ufsino};
 use crate::fs::ufs::ufs::inode::vtoi;
@@ -1093,6 +1094,7 @@ fn rename_unlink<G: ProcGlue>(
     let doingdirectory = e2mode(ip) & IFMT == IFDIR;
     // The rename goes on to the end without it: the new name is on the disk.
     let mut dotdot = Ok(());
+    fcnp.cn_flags |= RENAMED;
     let done = match vfs_rename_source(fdvp, fvp, fcnp) {
         Ok(()) => {
             // If the source is a directory with a new parent, the link count of the old
@@ -2618,11 +2620,42 @@ mod tests {
             races::check_mount_point(&w, Errno::EINVAL);
             races::check_rmdir_dotdot(&w);
             races::check_cycle(&w, races::ufs_dotdot);
-            races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
+            races::check_not_emptied(&w, Errno::EIO, &["/d/b", "/e/b"], || {
+                testffs::fail_truncate(Errno::EIO)
+            });
             races::check_entry_not_written(&w, 0, testffs::fail_block);
             w.end();
             unmount_root(p, mp);
             fsck();
+        }
+
+        #[test]
+        fn a_name_that_is_written_is_no_error_when_its_directory_is_not_cut() {
+            // docs/OPENBSD_BUGS.md, 1285.
+            use crate::fs::testfs::races;
+            for call in races::CUTS {
+                for damage in [false, true] {
+                    let (_g, p, mp) = setup_root(256);
+                    let w = races::World::new(p, mp);
+                    let broken = || match damage {
+                        true => testffs::damage_truncate(),
+                        false => testffs::fail_truncate(Errno::EIO),
+                    };
+                    races::check_not_cut(&w, call, broken, damage);
+                    w.end();
+                    unmount_root(p, mp);
+                    if !damage {
+                        fsck();
+                    }
+                }
+            }
+            for to in ["/d/b", "/e/b"] {
+                let (_g, p, mp) = setup_root(256);
+                let w = races::World::new(p, mp);
+                races::check_not_emptied(&w, Errno::EIO, &[to], testffs::damage_truncate);
+                w.end();
+                unmount_root(p, mp);
+            }
         }
 
         #[test]

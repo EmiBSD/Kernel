@@ -1914,7 +1914,7 @@ impl<G: ProcGlue> InodeOps<G> for Ffs<G> {
     /// `iv_truncate`: `ffs_truncate`.
     fn truncate(&self, ip: &Inode<G>, off: Off, flags: i32, cred: Cred<'_>) -> Result<(), Errno> {
         #[cfg(test)]
-        super::testffs::truncate_fails()?;
+        super::testffs::truncate_fails(ip)?;
         ffs_truncate(ip, off, flags, cred)
     }
 
@@ -2724,7 +2724,7 @@ mod tests {
     #[test]
     #[cfg(feature = "ufs_dirhash")]
     fn a_directory_that_was_not_cut_as_asked_is_hashed_again() {
-        // docs/OPENBSD_BUGS.md, 1070.
+        // docs/OPENBSD_BUGS.md, 1070 and 1285.
         with_a_hash(|p, _, hashed| {
             for i in 10..40 {
                 let name = std::format!("/dir/{i:060}");
@@ -2732,13 +2732,22 @@ mod tests {
             }
             assert!(hashed());
             super::super::testffs::fail_truncate(Errno::EIO);
-            let made = sys_mkdir(p, up(0, b"/dir/new"), 0o755);
-            assert_eq!(made, Err(Errno::EIO));
+            assert_eq!(sys_mkdir(p, up(0, b"/dir/new"), 0o755), Ok(()));
             assert!(!hashed());
             let name = std::format!("/dir/{:060}", 9);
             assert_eq!(sys_unlink(p, up(0, name.as_bytes())), Ok(()));
             assert!(hashed());
         });
+    }
+
+    #[test]
+    fn a_rename_ends_on_a_file_system_that_it_found_damaged() {
+        // docs/OPENBSD_BUGS.md, 1285.
+        for &params in FORMATS {
+            crafted::rename_into_a_damaged_directory(KIND, full(params), &|d| {
+                free_a_block(d, params.ufs2, b"dir", 1);
+            });
+        }
     }
 
     #[test]

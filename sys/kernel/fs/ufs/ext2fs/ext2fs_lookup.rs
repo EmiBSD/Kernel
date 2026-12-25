@@ -115,6 +115,8 @@
 //!   same `EIO`, and nothing is changed. The C writes past the block or loops there, and panics
 //!   with `DIAGNOSTIC` ("compact1", "compact2"), since the lookup checks them only with
 //!   `dirchk` (row 1070). An entry of no file takes no room, whatever its name's length says.
+//! - `ext2fs_direnter` answers success once the entry is written, also when the directory cannot be
+//!   shortened then, as `ufs_direnter` (row 1285).
 //! - `dirchk` is `ufs_lookup.rs`'s [`DIRCHK`], the C's `extern int dirchk`.
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
@@ -167,7 +169,7 @@ use crate::fs::bio::brelse;
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
 use crate::fs::getcwd::M_TEMP;
-use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled, rename_is_written};
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
     RENAME, SAVENAME, WANTPARENT,
@@ -395,6 +397,7 @@ fn lookup_round<G: ProcGlue>(
     if flags & ISLASTCN != 0
         && vmount(vdp).flag() & MNT_RDONLY != 0
         && (nameiop == DELETE || nameiop == RENAME)
+        && !rename_is_written(vdp, cnp)
     {
         return Err(Errno::EROFS);
     }
@@ -589,7 +592,9 @@ fn lookup_round<G: ProcGlue>(
     // ndp->ni_dvp), otherwise we go on and lock the inode, being careful with ".".
     if nameiop == DELETE && flags & ISLASTCN != 0 {
         // Write access to directory required to delete files.
-        vop_access(vdp, VWRITE, cred, cnp.proc())?;
+        if !rename_is_written(vdp, cnp) {
+            vop_access(vdp, VWRITE, cred, cnp.proc())?;
+        }
         // Return pointer to current entry in dp->i_offset, and distance past previous entry
         // (if there is a previous entry in this block) in dp->i_count. Save directory inode
         // pointer in ndp->ni_dvp for dirremove().
@@ -934,10 +939,12 @@ pub fn ext2fs_direnter<G: ProcGlue>(
         newdir.e2d_reclen = spacefree as u16;
         newdir.write_to(dirbuf, ep, newentrysize);
     }
-    let mut error = vop_bwrite::<G>(IoBuf::Token(bp));
+    let error = vop_bwrite::<G>(IoBuf::Token(bp));
     dp.set_flag(IN_CHANGE | IN_UPDATE);
+    // The name is there, whatever the truncation answers: a directory that is longer than it
+    // needs to be is no error of the call (docs/OPENBSD_BUGS.md, row 1285).
     if error.is_ok() && dp.i_endoff.get() != 0 && (dp.i_endoff.get() as u64) < ext2fs_size(&dp) {
-        error = ext2fs_truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cnp.cn_cred);
+        let _ = ext2fs_truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cnp.cn_cred);
     }
     error
 }

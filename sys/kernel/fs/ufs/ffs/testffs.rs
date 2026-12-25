@@ -822,8 +822,9 @@ std::thread_local! {
 
 #[cfg(test)]
 std::thread_local! {
-    /// What the next truncate answers instead of its work ([`fail_truncate`]).
-    static TRUNCATE: Cell<Option<Errno>> = const { Cell::new(None) };
+    /// What the next truncate answers instead of its work ([`fail_truncate`]), or, `None`, that
+    /// it finds the file system damaged ([`damage_truncate`]).
+    static TRUNCATE: Cell<Option<Option<Errno>>> = const { Cell::new(None) };
 }
 
 /// The fixture's configuration entry: the kernel's ffs as `vfsconflist[]` has it (`"ffs"`,
@@ -1031,13 +1032,28 @@ pub fn root(mp: &'static Mount<TestGlue>) -> &'static Vnode<TestGlue> {
 /// be read.
 #[cfg(test)]
 pub fn fail_truncate(e: Errno) {
-    TRUNCATE.set(Some(e));
+    TRUNCATE.set(Some(Some(e)));
 }
 
-/// [`fail_truncate`]'s error, once.
+/// The next truncate of an inode finds the file system damaged, and does nothing more.
 #[cfg(test)]
-pub(in crate::fs::ufs) fn truncate_fails() -> Result<(), Errno> {
-    TRUNCATE.take().map_or(Ok(()), Err)
+pub fn damage_truncate() {
+    TRUNCATE.set(Some(None));
+}
+
+/// The error of [`fail_truncate`] or [`damage_truncate`], once, for the truncate of `ip`.
+#[cfg(test)]
+pub(in crate::fs::ufs) fn truncate_fails<G: ProcGlue>(
+    ip: &crate::fs::ufs::ufs::inode::Inode<G>,
+) -> Result<(), Errno> {
+    match TRUNCATE.take() {
+        None => Ok(()),
+        Some(Some(e)) => Err(e),
+        Some(None) => Err(crate::fs::ufs::ufs::ufsmount::ufs_contradiction(
+            ip,
+            format_args!("a test's"),
+        )),
+    }
 }
 
 /// From now on every read and write of the disk block `blkno` answers `EIO` and does nothing;
@@ -1130,8 +1146,8 @@ pub mod crafted {
     use crate::fs::subr::{vattr_null, vfs_stall, vinvalbuf, vput};
     use crate::fs::sync::vfs_allocate_syncvnode;
     use crate::fs::syscalls::{
-        sys_fsync, sys_getdents, sys_mkdir, sys_mount, sys_open, sys_readlink, sys_rename,
-        sys_rmdir, sys_stat, sys_symlink, sys_sync, sys_truncate, sys_unlink,
+        sys_fsync, sys_getdents, sys_link, sys_mkdir, sys_mount, sys_open, sys_readlink,
+        sys_rename, sys_rmdir, sys_stat, sys_symlink, sys_sync, sys_truncate, sys_unlink,
     };
     use crate::fs::testfs::{UBUF, UBUF_LEN, up};
     use crate::fs::ufs::ufs::ufs_lookup::DIRCHK;
@@ -1371,6 +1387,68 @@ pub mod crafted {
             assert_eq!(update(p, mp, 0), Err(Errno::EROFS));
             sys_close(p, fd).unwrap();
         })
+    }
+
+    /// The inode, links and size of the file at `name`.
+    fn stat_of(p: &Thread<TestGlue>, name: &str) -> Result<(u64, u32, i64), Errno> {
+        sys_stat(p, up(0, name.as_bytes()), UserPtr::new(UBUF))?;
+        let mut st = [0u8; size_of::<Stat>()];
+        UserPtr::<u8>::new(UBUF).copyin_slice(&mut st).unwrap();
+        let links = offset_of!(Stat, st_nlink);
+        let word = |at: usize| u64::from_ne_bytes(st[at..at + 8].try_into().unwrap());
+        Ok((
+            word(offset_of!(Stat, st_ino)),
+            u32::from_ne_bytes(st[links..links + 4].try_into().unwrap()),
+            word(offset_of!(Stat, st_size)) as i64,
+        ))
+    }
+
+    /// A rename of a directory into `/dir` of `disk` cuts `/dir`, whose second block `free`
+    /// makes free in the maps: the rename is done, to its last step, on a file system that is
+    /// read-only from the middle of it (docs/OPENBSD_BUGS.md, row 1285).
+    pub fn rename_into_a_damaged_directory(kind: Kind, disk: Vec<u8>, free: &dyn Fn(&mut Vec<u8>)) {
+        const NAMES: usize = 240;
+        let name = |i: usize| format!("/dir/{i:060}");
+        let mut disk = with_mounted(kind, disk, &|p, _| {
+            for i in 0..NAMES {
+                sys_link(p, up(0, b"/dir/old"), up(1, name(i).as_bytes())).unwrap();
+            }
+            for d in ["/from", "/from/sub"] {
+                sys_mkdir(p, up(0, d.as_bytes()), 0o755).unwrap();
+            }
+        });
+        free(&mut disk);
+        let done = |p: &Thread<TestGlue>| {
+            let stat = |name: &str| stat_of(p, name);
+            assert_eq!(stat("/from/sub"), Err(Errno::ENOENT));
+            assert_eq!(stat("/from").unwrap().1, 2);
+            let (dir, links, size) = stat("/dir").unwrap();
+            assert_eq!(links, 3);
+            assert!(size <= 1024, "{size}");
+            assert_eq!(stat("/dir/new").unwrap().1, 2);
+            assert_eq!(stat("/dir/new/..").unwrap().0, dir);
+            assert_eq!(stat("/dir/none"), Err(Errno::ENOENT));
+            assert!(stat(&name(0)).is_ok());
+            assert_eq!(stat(&name(1)), Err(Errno::ENOENT));
+        };
+        let left = with_mounted(kind, disk, &|p, mp| {
+            for i in 1..NAMES {
+                sys_unlink(p, up(0, name(i).as_bytes())).unwrap();
+            }
+            assert!(!mp.is_damaged());
+            let r = sys_rename(p, up(0, b"/from/sub"), up(1, b"/dir/new"));
+            assert!(mp.is_damaged());
+            assert_eq!(r, Ok(()));
+            done(p);
+            assert_eq!(write(p, b"/dir/more", 0), Err(Errno::EROFS));
+        });
+        // And so it is on the disk.
+        let _clock = clock();
+        let (_g, p) = (kind.attach)(left);
+        let mp = (kind.mount)(p, MNT_RDONLY).unwrap();
+        make_root(p, mp);
+        done(p);
+        unmount_root(p, mp);
     }
 
     /// The first bytes of `/old`.

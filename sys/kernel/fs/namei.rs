@@ -62,6 +62,7 @@
 //!   instead of filling one (LZ's).
 //! - The prototypes are their functions in `fs::lookup`, `fs::cache` and (the `unveil_*`
 //!   ones) `fs::unveil`.
+//! - [`RENAMED`] is not in the C ([`super::lookup::rename_is_written`]).
 //!
 //! ## Redesign
 //! - LZ's `cn_pnbuf`, `cn_rpbuf`, `cn_nameptr` and `ni_next` as raw pointers walked with
@@ -437,6 +438,9 @@ pub const KERNELPATH: u64 = 0x800000;
 pub const BPU_ZONEINFO: u64 = 0x1000000;
 /// `EXECPATH`: like `REALPATH`, but can give up.
 pub const EXECPATH: u64 = 0x2000000;
+/// The name to delete is the old one of a rename whose new name is written (ours, not the C's:
+/// `lookup::rename_is_written`).
+pub const RENAMED: u64 = 0x4000000;
 
 /// `NAMECACHE_MAXLEN`: maximum name segment length we bother with.
 pub const NAMECACHE_MAXLEN: usize = 31;

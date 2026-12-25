@@ -61,7 +61,8 @@
 //!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
 //! - A file of a type that nobody writes to, which only a damaged inode has, answers `EIO`
 //!   where the C panics ("ext2fs_write: type"), and nothing is written to a file system that was
-//!   found damaged ([`ufs_contradiction`], docs/OPENBSD_BUGS.md, row 1070).
+//!   found damaged ([`ufs_contradiction`], docs/OPENBSD_BUGS.md, row 1070), but the `..` of a
+//!   directory that a rename has moved by then (row 1285).
 //! - `ext4_ext_read` looks each block up with a fresh path, and releases the leaf buffer
 //!   `ext4_ext_find_extent` may hold also when no extent covers the block (the C returns
 //!   `EIO` with the buffer still busy). The C's path is reused across iterations, and only
@@ -330,7 +331,11 @@ pub fn ext2fs_write<G: ProcGlue>(
         return Ok(());
     }
 
-    ufs_undamaged(&ip)?;
+    // What a directory has may still change: the `..` of one that a rename has moved.
+    let end = (uio.uio_offset as u64).saturating_add(uio.uio_resid as u64);
+    if vp.vtype() != VDIR || end > ext2fs_size(&ip) {
+        ufs_undamaged(&ip)?;
+    }
 
     match vp.vtype() {
         VREG => {
