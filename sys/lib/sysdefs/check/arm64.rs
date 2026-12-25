@@ -585,6 +585,1340 @@ const _: () = {
     } }
 };
 
+// dev/ataio.rs: sys/ataio.h
+const _: () = {
+    use crate::dev::ataio::*;
+
+    c_value! {
+        ATACMD_READ = 1;
+        ATACMD_WRITE = 2;
+        ATACMD_READREG = 4;
+        ATACMD_OK = 0;
+        ATACMD_TIMEOUT = 1;
+        ATACMD_ERROR = 2;
+        ATACMD_DF = 3;
+        ATAIOCCOMMAND = 0xc0285108;
+        ATAIOGETTRACE = 0xc018511b;
+    }
+    // struct atareq
+    c_layout! { Atareq: 40, 8 {
+        flags: 0, 8;
+        command: 8, 1;
+        features: 9, 1;
+        sec_count: 10, 1;
+        sec_num: 11, 1;
+        head: 12, 1;
+        cylinder: 14, 2;
+        databuf: 16, 8;
+        datalen: 24, 8;
+        timeout: 32, 4;
+        retsts: 36, 1;
+        error: 37, 1;
+    } }
+    // struct atagettrace
+    c_layout! { Atagettrace: 24, 8 {
+        buf_size: 0, 4;
+        buf: 8, 8;
+        bytes_copied: 16, 4;
+        bytes_left: 20, 4;
+    } }
+};
+
+// dev/biovar.rs: dev/biovar.h
+const _: () = {
+    use crate::dev::biovar::*;
+
+    c_value! {
+        BIO_MSG_COUNT = 5;
+        BIO_MSG_LEN = 128;
+        BIO_MSG_INFO = 1;
+        BIO_MSG_WARN = 2;
+        BIO_MSG_ERROR = 3;
+        BIO_STATUS_UNKNOWN = 0;
+        BIO_STATUS_SUCCESS = 1;
+        BIO_STATUS_ERROR = 2;
+        BIOCLOCATE = 0xc2c04200;
+        BIOCINQ = 0xc2d04220;
+        BIOCDISK = 0xc3304221;
+        BIOC_SDONLINE = 0;
+        BIOC_SDOFFLINE = 1;
+        BIOC_SDFAILED = 2;
+        BIOC_SDREBUILD = 3;
+        BIOC_SDHOTSPARE = 4;
+        BIOC_SDUNUSED = 5;
+        BIOC_SDSCRUB = 6;
+        BIOC_SDINVALID = 255;
+        BIOCVOL = 0xc3104222;
+        BIOC_SVONLINE = 0;
+        BIOC_SVOFFLINE = 1;
+        BIOC_SVDEGRADED = 2;
+        BIOC_SVBUILDING = 3;
+        BIOC_SVSCRUB = 4;
+        BIOC_SVREBUILD = 5;
+        BIOC_SVINVALID = 255;
+        BIOC_CVUNKNOWN = 0;
+        BIOC_CVWRITEBACK = 1;
+        BIOC_CVWRITETHROUGH = 2;
+        BIOCALARM = 0xc2c04223;
+        BIOC_SADISABLE = 0;
+        BIOC_SAENABLE = 1;
+        BIOC_SASILENCE = 2;
+        BIOC_GASTATUS = 3;
+        BIOC_SATEST = 4;
+        BIOCBLINK = 0xc2c04224;
+        BIOC_SBUNBLINK = 0;
+        BIOC_SBBLINK = 1;
+        BIOC_SBALARM = 2;
+        BIOCSETSTATE = 0xc2d04225;
+        BIOC_SSOTHER_UNUSED = 0;
+        BIOC_SSOTHER_DEVT = 1;
+        BIOC_SSONLINE = 0;
+        BIOC_SSOFFLINE = 1;
+        BIOC_SSHOTSPARE = 2;
+        BIOC_SSREBUILD = 3;
+        BIOCCREATERAID = 0xc2e84226;
+        BIOC_CRMAXLEN = 1024;
+        BIOC_SCFORCE = 1;
+        BIOC_SCDEVT = 2;
+        BIOC_SCNOAUTOASSEMBLE = 4;
+        BIOC_SCBOOTABLE = 8;
+        BIOC_SOINVALID = 0;
+        BIOC_SOIN = 1;
+        BIOC_SOOUT = 2;
+        BIOC_SOINOUT_FAILED = 0;
+        BIOC_SOINOUT_OK = 1;
+        BIOCDELETERAID = 0xc2d04227;
+        BIOC_SDCLEARMETA = 1;
+        BIOCDISCIPLINE = 0xc2d84228;
+        BIOCINSTALLBOOT = 0xc2e04229;
+        BIOCPATROL = 0xc2d0422a;
+        BIOC_SPSTOP = 0;
+        BIOC_SPSTART = 1;
+        BIOC_GPSTATUS = 2;
+        BIOC_SPDISABLE = 3;
+        BIOC_SPAUTO = 4;
+        BIOC_SPMANUAL = 5;
+        BIOC_SPMAUTO = 0;
+        BIOC_SPMMANUAL = 1;
+        BIOC_SPMDISABLED = 2;
+        BIOC_SPSSTOPPED = 0;
+        BIOC_SPSREADY = 1;
+        BIOC_SPSACTIVE = 2;
+        BIOC_SPSABORTED = 255;
+        BIOC_INQ = 1;
+        BIOC_DISK = 2;
+        BIOC_VOL = 4;
+        BIOC_ALARM = 8;
+        BIOC_BLINK = 16;
+        BIOC_SETSTATE = 32;
+        BIOC_CREATERAID = 64;
+        BIOC_DELETERAID = 128;
+        BIOC_DISCIPLINE = 256;
+        BIOC_INSTALLBOOT = 512;
+        BIOC_PATROL = 1024;
+        BIOC_DEVLIST = 0x10000;
+    }
+    c_string! {
+        BIOC_SDONLINE_S.as_bytes() => b"Online";
+        BIOC_SDOFFLINE_S.as_bytes() => b"Offline";
+        BIOC_SDFAILED_S.as_bytes() => b"Failed";
+        BIOC_SDREBUILD_S.as_bytes() => b"Rebuild";
+        BIOC_SDHOTSPARE_S.as_bytes() => b"Hot spare";
+        BIOC_SDUNUSED_S.as_bytes() => b"Unused";
+        BIOC_SDSCRUB_S.as_bytes() => b"Scrubbing";
+        BIOC_SDINVALID_S.as_bytes() => b"Invalid";
+        BIOC_SVONLINE_S.as_bytes() => b"Online";
+        BIOC_SVOFFLINE_S.as_bytes() => b"Offline";
+        BIOC_SVDEGRADED_S.as_bytes() => b"Degraded";
+        BIOC_SVBUILDING_S.as_bytes() => b"Building";
+        BIOC_SVSCRUB_S.as_bytes() => b"Scrubbing";
+        BIOC_SVREBUILD_S.as_bytes() => b"Rebuild";
+        BIOC_SVINVALID_S.as_bytes() => b"Invalid";
+        BIOC_CVUNKNOWN_S.as_bytes() => b"";
+        BIOC_CVWRITEBACK_S.as_bytes() => b"WB";
+        BIOC_CVWRITETHROUGH_S.as_bytes() => b"WT";
+    }
+    // struct bio_msg
+    c_layout! { BioMsg: 132, 4 {
+        bm_type: 0, 4;
+        bm_msg: 4, 128;
+    } }
+    // struct bio_status
+    c_layout! { BioStatus: 684, 4 {
+        bs_controller: 0, 16;
+        bs_status: 16, 4;
+        bs_msg_count: 20, 4;
+        bs_msgs: 24, 660;
+    } }
+    // struct bio
+    c_layout! { Bio: 696, 8 {
+        bio_cookie: 0, 8;
+        bio_status: 8, 684;
+    } }
+    // struct bio_locate
+    c_layout! { BioLocate: 704, 8 {
+        bl_bio: 0, 696;
+        bl_name: 696, 8;
+    } }
+    // struct bioc_inq
+    c_layout! { BiocInq: 720, 8 {
+        bi_bio: 0, 696;
+        bi_dev: 696, 16;
+        bi_novol: 712, 4;
+        bi_nodisk: 716, 4;
+    } }
+    // struct bioc_disk.bd_patrol
+    c_layout! { BiocDiskPatrol: 8, 4 {
+        bdp_percent: 0, 4;
+        bdp_seconds: 4, 4;
+    } }
+    // struct bioc_disk
+    c_layout! { BiocDisk: 816, 8 {
+        bd_bio: 0, 696;
+        bd_channel: 696, 2;
+        bd_target: 698, 2;
+        bd_lun: 700, 2;
+        bd_other_id: 702, 2;
+        bd_volid: 704, 4;
+        bd_diskid: 708, 4;
+        bd_status: 712, 4;
+        bd_size: 720, 8;
+        bd_vendor: 728, 32;
+        bd_serial: 760, 32;
+        bd_procdev: 792, 16;
+        bd_patrol: 808, 8;
+    } }
+    // struct bioc_vol
+    c_layout! { BiocVol: 784, 8 {
+        bv_bio: 0, 696;
+        bv_volid: 696, 4;
+        bv_percent: 700, 2;
+        bv_seconds: 702, 2;
+        bv_status: 704, 4;
+        bv_size: 712, 8;
+        bv_level: 720, 4;
+        bv_nodisk: 724, 4;
+        bv_cache: 728, 4;
+        bv_dev: 732, 16;
+        bv_vendor: 748, 32;
+    } }
+    // struct bioc_alarm
+    c_layout! { BiocAlarm: 704, 8 {
+        ba_bio: 0, 696;
+        ba_opcode: 696, 4;
+        ba_status: 700, 4;
+    } }
+    // struct bioc_blink
+    c_layout! { BiocBlink: 704, 8 {
+        bb_bio: 0, 696;
+        bb_channel: 696, 2;
+        bb_target: 698, 2;
+        bb_status: 700, 4;
+    } }
+    // struct bioc_setstate
+    c_layout! { BiocSetstate: 720, 8 {
+        bs_bio: 0, 696;
+        bs_channel: 696, 2;
+        bs_target: 698, 2;
+        bs_lun: 700, 2;
+        bs_other_id_type: 702, 2;
+        bs_other_id: 704, 4;
+        bs_status: 708, 4;
+        bs_volid: 712, 4;
+    } }
+    // struct bioc_createraid
+    c_layout! { BiocCreateraid: 744, 8 {
+        bc_bio: 0, 696;
+        bc_dev_list: 696, 8;
+        bc_dev_list_len: 704, 2;
+        bc_key_disk: 708, 4;
+        bc_level: 712, 2;
+        bc_flags: 716, 4;
+        bc_opaque_size: 720, 4;
+        bc_opaque_flags: 724, 4;
+        bc_opaque_status: 728, 4;
+        bc_opaque: 736, 8;
+    } }
+    // struct bioc_deleteraid
+    c_layout! { BiocDeleteraid: 720, 8 {
+        bd_bio: 0, 696;
+        bd_flags: 696, 4;
+        bd_dev: 700, 16;
+    } }
+    // struct bioc_discipline
+    c_layout! { BiocDiscipline: 728, 8 {
+        bd_bio: 0, 696;
+        bd_dev: 696, 16;
+        bd_cmd: 712, 4;
+        bd_size: 716, 4;
+        bd_data: 720, 8;
+    } }
+    // struct bioc_installboot
+    c_layout! { BiocInstallboot: 736, 8 {
+        bb_bio: 0, 696;
+        bb_dev: 696, 16;
+        bb_bootblk: 712, 8;
+        bb_bootldr: 720, 8;
+        bb_bootblk_size: 728, 4;
+        bb_bootldr_size: 732, 4;
+    } }
+    // struct bioc_patrol
+    c_layout! { BiocPatrol: 720, 8 {
+        bp_bio: 0, 696;
+        bp_opcode: 696, 4;
+        bp_mode: 700, 4;
+        bp_status: 704, 4;
+        bp_autoival: 708, 4;
+        bp_autonext: 712, 4;
+        bp_autonow: 716, 4;
+    } }
+};
+
+// dev/disk.rs: sys/disk.h
+const _: () = {
+    use crate::dev::disk::*;
+
+    c_value! {
+        DS_DISKNAMELEN = 16;
+        DKF_CONSTRUCTED = 1;
+        DKF_OPENED = 2;
+        DKF_NOLABELREAD = 4;
+        DK_CLOSED = 0;
+        DK_WANTOPEN = 1;
+        DK_WANTOPENRAW = 2;
+        DK_RDLABEL = 3;
+        DK_OPEN = 4;
+        DK_OPENRAW = 5;
+        DM_OPENPART = 1;
+        DM_OPENBLCK = 2;
+    }
+    // struct diskstats
+    c_layout! { Diskstats: 112, 8 {
+        ds_name: 0, 16;
+        ds_busy: 16, 4;
+        ds_rxfer: 24, 8;
+        ds_wxfer: 32, 8;
+        ds_seek: 40, 8;
+        ds_rbytes: 48, 8;
+        ds_wbytes: 56, 8;
+        ds_attachtime: 64, 16;
+        ds_timestamp: 80, 16;
+        ds_time: 96, 16;
+    } }
+};
+
+// dev/disklabel.rs: sys/disklabel.h
+const _: () = {
+    use crate::dev::disklabel::*;
+
+    c_value! {
+        LABELSECTOR = 1;
+        LABELOFFSET = 0;
+        MAXPARTITIONS = 16;
+        MAXPARTITIONSUNIT = 64;
+        MAXPARTITIONS16 = 16;
+        RAW_PART = 2;
+        DISKMAGIC = 0x82564557;
+        MAXDISKSIZE = 0x7fffffffffff;
+        NDDATA = 5;
+        NSPARE = 4;
+        DTYPE_SMD = 1;
+        DTYPE_MSCP = 2;
+        DTYPE_DEC = 3;
+        DTYPE_SCSI = 4;
+        DTYPE_ESDI = 5;
+        DTYPE_ST506 = 6;
+        DTYPE_HPIB = 7;
+        DTYPE_HPFL = 8;
+        DTYPE_FLOPPY = 10;
+        DTYPE_CCD = 11;
+        DTYPE_VND = 12;
+        DTYPE_ATAPI = 13;
+        DTYPE_RAID = 14;
+        DTYPE_RDROOT = 15;
+        DKMAXTYPES = 16;
+        FS_UNUSED = 0;
+        FS_SWAP = 1;
+        FS_V6 = 2;
+        FS_V7 = 3;
+        FS_SYSV = 4;
+        FS_V71K = 5;
+        FS_V8 = 6;
+        FS_BSDFFS = 7;
+        FS_MSDOS = 8;
+        FS_BSDLFS = 9;
+        FS_OTHER = 10;
+        FS_HPFS = 11;
+        FS_ISO9660 = 12;
+        FS_BOOT = 13;
+        FS_ADOS = 14;
+        FS_HFS = 15;
+        FS_ADFS = 16;
+        FS_EXT2FS = 17;
+        FS_CCD = 18;
+        FS_RAID = 19;
+        FS_NTFS = 20;
+        FS_UDF = 21;
+        FSMAXTYPES = 22;
+        D_VENDOR = 8;
+        GPTSECTOR = 1;
+        GPTSIGNATURE = 0x5452415020494645;
+        GPTREVISION = 0x10000;
+        NGPTPARTITIONS = 128;
+        GPTPARTATTR_REQUIRED = 1;
+        GPTPARTATTR_IGNORE = 2;
+        GPTPARTATTR_BOOTABLE = 4;
+        GPTPARTATTR_MS_READONLY = 0x1000000000000000;
+        GPTPARTATTR_MS_SHADOW = 0x2000000000000000;
+        GPTPARTATTR_MS_HIDDEN = 0x4000000000000000;
+        GPTPARTATTR_MS_NOAUTOMOUNT = 0x8000000000000000;
+        GPTMINHDRSIZE = 92;
+        GPTMINPARTSIZE = 128;
+        GPTPARTNAMESIZE = 36;
+        DOS_LABELSECTOR = 1;
+        DOSBBSECTOR = 0;
+        DOSPARTOFF = 446;
+        DOSDISKOFF = 444;
+        NDOSPART = 4;
+        DOSACTIVE = 128;
+        DOSMBR_SIGNATURE = 43605;
+        DOSMBR_SIGNATURE_OFF = 510;
+        DOS_MAXEBR = 256;
+        DOSPTYP_UNUSED = 0;
+        DOSPTYP_FAT12 = 1;
+        DOSPTYP_FAT16S = 4;
+        DOSPTYP_EXTEND = 5;
+        DOSPTYP_FAT16B = 6;
+        DOSPTYP_NTFS = 7;
+        DOSPTYP_FAT32 = 11;
+        DOSPTYP_FAT32L = 12;
+        DOSPTYP_FAT16L = 14;
+        DOSPTYP_EXTENDL = 15;
+        DOSPTYP_ONTRACK = 84;
+        DOSPTYP_LINUX = 131;
+        DOSPTYP_FREEBSD = 165;
+        DOSPTYP_OPENBSD = 166;
+        DOSPTYP_NETBSD = 169;
+        DOSPTYP_EFI = 238;
+        DOSPTYP_EFISYS = 239;
+    }
+    c_string! {
+        _PATH_DISKTAB.as_bytes() => b"/etc/disktab";
+        DISKTAB.as_bytes() => b"/etc/disktab";
+        &GPT_UUID_EFI_SYSTEM => b"\xc1*s(\xf8\x1f\x11\xd2\xbaK\x00\xa0\xc9>\xc9;";
+        &GPT_UUID_OPENBSD => b"\x82L\xc7\xa06\xa8\x11\xe3\x89\n\x95%\x19\xad?a";
+    }
+    // struct partition
+    c_layout! { Partition: 16, 4 {
+        p_size: 0, 4;
+        p_offset: 4, 4;
+        p_offseth: 8, 2;
+        p_sizeh: 10, 2;
+        p_fstype: 12, 1;
+        p_fragblock: 13, 1;
+        p_cpg: 14, 2;
+    } }
+    // struct disklabel
+    c_layout! { Disklabel: 1172, 4 {
+        d_magic: 0, 4;
+        d_type: 4, 2;
+        d_subtype: 6, 2;
+        d_typename: 8, 16;
+        d_packname: 24, 16;
+        d_secsize: 40, 4;
+        d_nsectors: 44, 4;
+        d_ntracks: 48, 4;
+        d_ncylinders: 52, 4;
+        d_secpercyl: 56, 4;
+        d_secperunit: 60, 4;
+        d_uid: 64, 8;
+        d_acylinders: 72, 4;
+        d_bstarth: 76, 2;
+        d_bendh: 78, 2;
+        d_bstart: 80, 4;
+        d_bend: 84, 4;
+        d_flags: 88, 4;
+        d_spare4: 92, 20;
+        d_secperunith: 112, 2;
+        d_version: 114, 2;
+        d_spare: 116, 16;
+        d_magic2: 132, 4;
+        d_checksum: 136, 2;
+        d_npartitions: 138, 2;
+        d_spare2: 140, 4;
+        d_spare3: 144, 4;
+        d_partitions: 148, 1024;
+    } }
+    // struct gpt_header
+    c_layout! { GptHeader: 96, 8 {
+        gh_sig: 0, 8;
+        gh_rev: 8, 4;
+        gh_size: 12, 4;
+        gh_csum: 16, 4;
+        gh_rsvd: 20, 4;
+        gh_lba_self: 24, 8;
+        gh_lba_alt: 32, 8;
+        gh_lba_start: 40, 8;
+        gh_lba_end: 48, 8;
+        gh_guid: 56, 16;
+        gh_part_lba: 72, 8;
+        gh_part_num: 80, 4;
+        gh_part_size: 84, 4;
+        gh_part_csum: 88, 4;
+    } }
+    // struct gpt_partition
+    c_layout! { GptPartition: 128, 8 {
+        gp_type: 0, 16;
+        gp_guid: 16, 16;
+        gp_lba_start: 32, 8;
+        gp_lba_end: 40, 8;
+        gp_attrs: 48, 8;
+        gp_name: 56, 72;
+    } }
+    // struct dos_partition
+    c_layout! { DosPartition: 16, 4 {
+        dp_flag: 0, 1;
+        dp_shd: 1, 1;
+        dp_ssect: 2, 1;
+        dp_scyl: 3, 1;
+        dp_typ: 4, 1;
+        dp_ehd: 5, 1;
+        dp_esect: 6, 1;
+        dp_ecyl: 7, 1;
+        dp_start: 8, 4;
+        dp_size: 12, 4;
+    } }
+    // struct dos_mbr
+    c_layout! { DosMbr: 512, 1 {
+        dmbr_boot: 0, 446;
+        dmbr_parts: 446, 64;
+        dmbr_sign: 510, 2;
+    } }
+};
+
+// dev/dkio.rs: sys/dkio.h
+const _: () = {
+    use crate::dev::dkio::*;
+
+    c_value! {
+        DIOCGDINFO = 0x44946465;
+        DIOCSDINFO = 0x84946466;
+        DIOCWDINFO = 0x84946467;
+        DIOCGPART = 0x80106468;
+        DIOCEJECT = 0x20006470;
+        DIOCLOCK = 0x80046471;
+        DIOCGPDINFO = 0x44946472;
+        DIOCRLDINFO = 0x20006473;
+        DIOCINQ = 0x41406474;
+        DIOCGCACHE = 0x40086475;
+        DIOCSCACHE = 0x80086476;
+        DIOCMAP = 0xc0106477;
+        DIOCCACHESYNC = 0x80046478;
+    }
+    // struct partinfo
+    c_layout! { Partinfo: 16, 8 {
+        disklab: 0, 8;
+        part: 8, 8;
+    } }
+    // struct dk_inquiry
+    c_layout! { DkInquiry: 320, 1 {
+        vendor: 0, 64;
+        product: 64, 128;
+        revision: 192, 64;
+        serial: 256, 64;
+    } }
+    // struct dk_cache
+    c_layout! { DkCache: 8, 4 {
+        wrcache: 0, 4;
+        rdcache: 4, 4;
+    } }
+    // struct dk_diskmap
+    c_layout! { DkDiskmap: 16, 8 {
+        device: 0, 8;
+        fd: 8, 4;
+        flags: 12, 4;
+    } }
+};
+
+// dev/efi.rs: dev/efi/efi.h
+const _: () = {
+    use crate::dev::efi::*;
+
+    c_value! {
+        EfiReservedMemoryType = 0;
+        EfiLoaderCode = 1;
+        EfiLoaderData = 2;
+        EfiBootServicesCode = 3;
+        EfiBootServicesData = 4;
+        EfiRuntimeServicesCode = 5;
+        EfiRuntimeServicesData = 6;
+        EfiConventionalMemory = 7;
+        EfiUnusableMemory = 8;
+        EfiACPIReclaimMemory = 9;
+        EfiACPIMemoryNVS = 10;
+        EfiMemoryMappedIO = 11;
+        EfiMemoryMappedIOPortSpace = 12;
+        EfiPalCode = 13;
+        EfiPersistentMemory = 14;
+        EfiMaxMemoryType = 15;
+        EFI_MEMORY_UC = 1;
+        EFI_MEMORY_WC = 2;
+        EFI_MEMORY_WT = 4;
+        EFI_MEMORY_WB = 8;
+        EFI_MEMORY_UCE = 16;
+        EFI_MEMORY_WP = 4096;
+        EFI_MEMORY_RP = 8192;
+        EFI_MEMORY_XP = 16384;
+        EFI_MEMORY_NV = 32768;
+        EFI_MEMORY_MORE_RELIABLE = 0x10000;
+        EFI_MEMORY_RO = 0x20000;
+        EFI_MEMORY_RUNTIME = 0x8000000000000000;
+        EFI_MEMORY_DESCRIPTOR_VERSION = 1;
+        EfiResetCold = 0;
+        EfiResetWarm = 1;
+        EfiResetShutdown = 2;
+        EfiResetPlatformSpecific = 3;
+        EFI_SUCCESS = 0;
+        EFI_INVALID_PARAMETER = 0x8000000000000002;
+        EFI_UNSUPPORTED = 0x8000000000000003;
+        EFI_BUFFER_TOO_SMALL = 0x8000000000000005;
+        EFI_DEVICE_ERROR = 0x8000000000000007;
+        EFI_WRITE_PROTECTED = 0x8000000000000008;
+        EFI_OUT_OF_RESOURCES = 0x8000000000000009;
+        EFI_NOT_FOUND = 0x800000000000000e;
+        EFI_SECURITY_VIOLATION = 0x800000000000001a;
+    }
+    c_sign! {
+        Uintn: unsigned;
+        EfiPhysicalAddress: unsigned;
+        EfiVirtualAddress: unsigned;
+        EfiStatus: unsigned;
+    }
+    // UINTN
+    c_layout! { Uintn: 8, 8 {} }
+    // EFI_PHYSICAL_ADDRESS
+    c_layout! { EfiPhysicalAddress: 8, 8 {} }
+    // EFI_VIRTUAL_ADDRESS
+    c_layout! { EfiVirtualAddress: 8, 8 {} }
+    // EFI_STATUS
+    c_layout! { EfiStatus: 8, 8 {} }
+    // EFI_GUID
+    c_layout! { EfiGuid: 16, 4 {
+        Data1: 0, 4;
+        Data2: 4, 2;
+        Data3: 6, 2;
+        Data4: 8, 8;
+    } }
+    // EFI_MEMORY_DESCRIPTOR
+    c_layout! { EfiMemoryDescriptor: 40, 8 {
+        Type: 0, 4;
+        Pad: 4, 4;
+        PhysicalStart: 8, 8;
+        VirtualStart: 16, 8;
+        NumberOfPages: 24, 8;
+        Attribute: 32, 8;
+    } }
+    // EFI_TABLE_HEADER
+    c_layout! { EfiTableHeader: 24, 8 {
+        Signature: 0, 8;
+        Revision: 8, 4;
+        HeaderSize: 12, 4;
+        CRC32: 16, 4;
+        Reserved: 20, 4;
+    } }
+    // EFI_TIME
+    c_layout! { EfiTime: 16, 4 {
+        Year: 0, 2;
+        Month: 2, 1;
+        Day: 3, 1;
+        Hour: 4, 1;
+        Minute: 5, 1;
+        Second: 6, 1;
+        Pad1: 7, 1;
+        Nanosecond: 8, 4;
+        TimeZone: 12, 2;
+        Daylight: 14, 1;
+        Pad2: 15, 1;
+    } }
+    // EFI_RUNTIME_SERVICES
+    c_layout! { EfiRuntimeServices: 112, 8 {
+        Hdr: 0, 24;
+        GetTime: 24, 8;
+        SetTime: 32, 8;
+        GetWakeupTime: 40, 8;
+        SetWakeupTime: 48, 8;
+        SetVirtualAddressMap: 56, 8;
+        ConvertPointer: 64, 8;
+        GetVariable: 72, 8;
+        GetNextVariableName: 80, 8;
+        SetVariable: 88, 8;
+        GetNextHighMonotonicCount: 96, 8;
+        ResetSystem: 104, 8;
+    } }
+    // EFI_CONFIGURATION_TABLE
+    c_layout! { EfiConfigurationTable: 24, 8 {
+        VendorGuid: 0, 16;
+        VendorTable: 16, 8;
+    } }
+    // EFI_SYSTEM_TABLE
+    c_layout! { EfiSystemTable: 120, 8 {
+        Hdr: 0, 24;
+        FirmwareVendor: 24, 8;
+        FirmwareRevision: 32, 4;
+        ConsoleInHandle: 40, 8;
+        ConIn: 48, 8;
+        ConsoleOutHandle: 56, 8;
+        ConOut: 64, 8;
+        StandardErrorHandle: 72, 8;
+        StdErr: 80, 8;
+        RuntimeServices: 88, 8;
+        BootServices: 96, 8;
+        NumberOfTableEntries: 104, 8;
+        ConfigurationTable: 112, 8;
+    } }
+    // EFI_SYSTEM_RESOURCE_ENTRY
+    c_layout! { EfiSystemResourceEntry: 40, 4 {
+        FwClass: 0, 16;
+        FwType: 16, 4;
+        FwVersion: 20, 4;
+        LowestSupportedFwVersion: 24, 4;
+        CapsuleFlags: 28, 4;
+        LastAttemptVersion: 32, 4;
+        LastAttemptStatus: 36, 4;
+    } }
+    // EFI_SYSTEM_RESOURCE_TABLE
+    c_layout! { EfiSystemResourceTable: 16, 8 {
+        FwResourceCount: 0, 4;
+        FwResourceCountMax: 4, 4;
+        FwResourceVersion: 8, 8;
+        Entries: 16, 0;
+    } }
+};
+
+// dev/gpio.rs: sys/gpio.h
+const _: () = {
+    use crate::dev::gpio::*;
+
+    c_value! {
+        GPIO_PIN_LOW = 0;
+        GPIO_PIN_HIGH = 1;
+        GPIOPINMAXNAME = 64;
+        GPIO_PIN_INPUT = 1;
+        GPIO_PIN_OUTPUT = 2;
+        GPIO_PIN_INOUT = 4;
+        GPIO_PIN_OPENDRAIN = 8;
+        GPIO_PIN_PUSHPULL = 16;
+        GPIO_PIN_TRISTATE = 32;
+        GPIO_PIN_PULLUP = 64;
+        GPIO_PIN_PULLDOWN = 128;
+        GPIO_PIN_INVIN = 256;
+        GPIO_PIN_INVOUT = 512;
+        GPIO_PIN_USER = 1024;
+        GPIO_PIN_SET = 32768;
+        GPIOINFO = 0x40044700;
+        GPIOPINREAD = 0xc0484701;
+        GPIOPINWRITE = 0xc0484702;
+        GPIOPINTOGGLE = 0xc0484703;
+        GPIOPINSET = 0xc08c4704;
+        GPIOPINUNSET = 0xc08c4705;
+        GPIOATTACH = 0xc01c4706;
+        GPIODETACH = 0xc01c4707;
+    }
+    // struct gpio_info
+    c_layout! { GpioInfo: 4, 4 {
+        gpio_npins: 0, 4;
+    } }
+    // struct gpio_pin_op
+    c_layout! { GpioPinOp: 72, 4 {
+        gp_name: 0, 64;
+        gp_pin: 64, 4;
+        gp_value: 68, 4;
+    } }
+    // struct gpio_pin_set
+    c_layout! { GpioPinSet: 140, 4 {
+        gp_name: 0, 64;
+        gp_pin: 64, 4;
+        gp_caps: 68, 4;
+        gp_flags: 72, 4;
+        gp_name2: 76, 64;
+    } }
+    // struct gpio_attach
+    c_layout! { GpioAttach: 28, 4 {
+        ga_dvname: 0, 16;
+        ga_offset: 16, 4;
+        ga_mask: 20, 4;
+        ga_flags: 24, 4;
+    } }
+};
+
+// dev/intrmap.rs: sys/intrmap.h
+const _: () = {
+    use crate::dev::intrmap::*;
+
+    c_value! {
+        INTRMAP_POWEROF2 = 1;
+    }
+};
+
+// dev/ipmi.rs: dev/ipmi.h
+const _: () = {
+    use crate::dev::ipmi::*;
+
+    c_value! {
+        IPMI_MAX_ADDR_SIZE = 32;
+        IPMI_MAX_RX = 1024;
+        IPMI_BMC_SLAVE_ADDR = 32;
+        IPMI_BMC_CHANNEL = 15;
+        IPMI_BMC_SMS_LUN = 2;
+        IPMI_SYSTEM_INTERFACE_ADDR_TYPE = 12;
+        IPMI_IPMB_ADDR_TYPE = 1;
+        IPMI_IPMB_BROADCAST_ADDR_TYPE = 65;
+        IPMI_IOC_MAGIC = 105;
+        IPMICTL_RECEIVE_MSG_TRUNC = 0xc030690b;
+        IPMICTL_RECEIVE_MSG = 0xc030690c;
+        IPMICTL_SEND_COMMAND = 0x8028690d;
+        IPMICTL_REGISTER_FOR_CMD = 0x8002690e;
+        IPMICTL_UNREGISTER_FOR_CMD = 0x8002690f;
+        IPMICTL_SET_GETS_EVENTS_CMD = 0x80046910;
+        IPMICTL_SET_MY_ADDRESS_CMD = 0x80046911;
+        IPMICTL_GET_MY_ADDRESS_CMD = 0x40046912;
+        IPMICTL_SET_MY_LUN_CMD = 0x80046913;
+        IPMICTL_GET_MY_LUN_CMD = 0x40046914;
+        IPMI_RESPONSE_RECV_TYPE = 1;
+        IPMI_ASYNC_EVENT_RECV_TYPE = 2;
+        IPMI_CMD_RECV_TYPE = 3;
+        IPMI_APP_REQUEST = 6;
+        IPMI_GET_DEVICE_ID = 1;
+        IPMI_CLEAR_FLAGS = 48;
+        IPMI_GET_MSG_FLAGS = 49;
+        IPMI_MSG_AVAILABLE = 1;
+        IPMI_MSG_BUFFER_FULL = 2;
+        IPMI_WDT_PRE_TIMEOUT = 8;
+        IPMI_GET_MSG = 51;
+        IPMI_SEND_MSG = 52;
+        IPMI_GET_CHANNEL_INFO = 66;
+        IPMI_RESET_WDOG = 34;
+        IPMI_SET_WDOG = 36;
+        IPMI_GET_WDOG = 37;
+        IPMI_SET_WD_TIMER_SMS_OS = 4;
+        IPMI_SET_WD_TIMER_DONT_STOP = 64;
+        IPMI_SET_WD_ACTION_RESET = 1;
+    }
+    // struct ipmi_msg
+    c_layout! { IpmiMsg: 16, 8 {
+        netfn: 0, 1;
+        cmd: 1, 1;
+        data_len: 2, 2;
+        data: 8, 8;
+    } }
+    // struct ipmi_req
+    c_layout! { IpmiReq: 40, 8 {
+        addr: 0, 8;
+        addr_len: 8, 4;
+        msgid: 16, 8;
+        msg: 24, 16;
+    } }
+    // struct ipmi_recv
+    c_layout! { IpmiRecv: 48, 8 {
+        recv_type: 0, 4;
+        addr: 8, 8;
+        addr_len: 16, 4;
+        msgid: 24, 8;
+        msg: 32, 16;
+    } }
+    // struct ipmi_cmdspec
+    c_layout! { IpmiCmdspec: 2, 1 {
+        netfn: 0, 1;
+        cmd: 1, 1;
+    } }
+    // struct ipmi_addr
+    c_layout! { IpmiAddr: 40, 4 {
+        addr_type: 0, 4;
+        channel: 4, 2;
+        data: 6, 32;
+    } }
+    // struct ipmi_system_interface_addr
+    c_layout! { IpmiSystemInterfaceAddr: 8, 4 {
+        addr_type: 0, 4;
+        channel: 4, 2;
+        lun: 6, 1;
+    } }
+    // struct ipmi_ipmb_addr
+    c_layout! { IpmiIpmbAddr: 8, 4 {
+        addr_type: 0, 4;
+        channel: 4, 2;
+        slave_addr: 6, 1;
+        lun: 7, 1;
+    } }
+};
+
+// dev/mtio.rs: sys/mtio.h
+const _: () = {
+    use crate::dev::mtio::*;
+
+    c_value! {
+        MTWEOF = 0;
+        MTFSF = 1;
+        MTBSF = 2;
+        MTFSR = 3;
+        MTBSR = 4;
+        MTREW = 5;
+        MTOFFL = 6;
+        MTNOP = 7;
+        MTRETEN = 8;
+        MTERASE = 9;
+        MTEOM = 10;
+        MTNBSF = 11;
+        MTCACHE = 12;
+        MTNOCACHE = 13;
+        MTSETBSIZ = 14;
+        MTSETDNSTY = 15;
+        MT_ISTS = 1;
+        MT_ISHT = 2;
+        MT_ISTM = 3;
+        MT_ISMT = 4;
+        MT_ISUT = 5;
+        MT_ISCPC = 6;
+        MT_ISAR = 7;
+        MT_ISTMSCP = 8;
+        MT_ISCY = 9;
+        MT_ISCT = 10;
+        MT_ISFHP = 11;
+        MT_ISEXABYTE = 12;
+        MT_ISEXA8200 = 12;
+        MT_ISEXA8500 = 13;
+        MT_ISVIPER1 = 14;
+        MT_ISPYTHON = 15;
+        MT_ISHPDAT = 16;
+        MT_ISWANGTEK = 17;
+        MT_ISCALIPER = 18;
+        MT_ISWTEK5099 = 19;
+        MT_ISVIPER2525 = 20;
+        MT_ISMFOUR = 17;
+        MT_ISTK50 = 18;
+        MT_ISMT02 = 19;
+        MT_DS_RDONLY = 16;
+        MT_DS_MOUNTED = 3;
+        MTIOCTOP = 0x80086d01;
+        MTIOCGET = 0x40206d02;
+        MTIOCIEOT = 0x20006d03;
+        MTIOCEEOT = 0x20006d04;
+        MTIOCRDSPOS = 0x40046d05;
+        MTIOCRDHPOS = 0x40046d06;
+        MTIOCSLOCATE = 0x80046d05;
+        MTIOCHLOCATE = 0x80046d06;
+        T_UNIT = 3;
+        T_NOREWIND = 4;
+        T_DENSEL = 24;
+        T_800BPI = 0;
+        T_1600BPI = 8;
+        T_6250BPI = 16;
+        T_BADBPI = 24;
+    }
+    // struct mtop
+    c_layout! { Mtop: 8, 4 {
+        mt_op: 0, 2;
+        mt_count: 4, 4;
+    } }
+    // struct mtget
+    c_layout! { Mtget: 32, 4 {
+        mt_type: 0, 2;
+        mt_dsreg: 2, 2;
+        mt_erreg: 4, 2;
+        mt_resid: 6, 2;
+        mt_fileno: 8, 4;
+        mt_blkno: 12, 4;
+        mt_blksiz: 16, 4;
+        mt_density: 20, 4;
+        mt_mblksiz: 24, 4;
+        mt_mdensity: 28, 4;
+    } }
+};
+
+// dev/nvmeio.rs: dev/ic/nvmeio.h
+const _: () = {
+    use crate::dev::nvmeio::*;
+
+    c_value! {
+        NVME_PASSTHROUGH_CMD = 0xc2f86e00;
+    }
+    // struct nvme_pt_status
+    c_layout! { NvmePtStatus: 20, 4 {
+        ps_dv_unit: 0, 4;
+        ps_nsid: 4, 4;
+        ps_flags: 8, 4;
+        ps_csts: 12, 4;
+        ps_cc: 16, 4;
+    } }
+    // struct nvme_pt_cmd
+    c_layout! { NvmePtCmd: 760, 8 {
+        pt_bio: 0, 696;
+        pt_opcode: 696, 1;
+        pt_nsid: 700, 4;
+        pt_cdw10: 704, 4;
+        pt_cdw11: 708, 4;
+        pt_cdw12: 712, 4;
+        pt_cdw13: 716, 4;
+        pt_cdw14: 720, 4;
+        pt_cdw15: 724, 4;
+        pt_status: 728, 8;
+        pt_statuslen: 736, 4;
+        pt_databuf: 744, 8;
+        pt_databuflen: 752, 4;
+    } }
+};
+
+// dev/scsiio.rs: sys/scsiio.h
+const _: () = {
+    use crate::dev::scsiio::*;
+
+    c_value! {
+        SENSEBUFLEN = 48;
+        CMDBUFLEN = 16;
+        SCCMD_READ = 1;
+        SCCMD_WRITE = 2;
+        SCCMD_IOV = 4;
+        SCCMD_ESCAPE = 16;
+        SCCMD_TARGET = 32;
+        SCCMD_OK = 0;
+        SCCMD_TIMEOUT = 1;
+        SCCMD_BUSY = 2;
+        SCCMD_SENSE = 3;
+        SCCMD_UNKNOWN = 4;
+        SCIOCCOMMAND = 0xc0785101;
+        SC_DB_CMDS = 1;
+        SC_DB_FLOW = 2;
+        SC_DB_FLOW2 = 4;
+        SC_DB_DMA = 8;
+        SCIOCDEBUG = 0x80045102;
+        TYPE_SCSI = 0;
+        TYPE_ATAPI = 1;
+        SCIOCRESET = 0x20005107;
+        SCIOCIDENTIFY = 0x40105109;
+        SBIOCPROBE = 0xc010517f;
+        SBIOCDETACH = 0xc0105180;
+    }
+    // struct scsireq
+    c_layout! { Scsireq: 120, 8 {
+        flags: 0, 8;
+        timeout: 8, 8;
+        cmd: 16, 16;
+        cmdlen: 32, 1;
+        databuf: 40, 8;
+        datalen: 48, 8;
+        datalen_used: 56, 8;
+        sense: 64, 48;
+        senselen: 112, 1;
+        senselen_used: 113, 1;
+        status: 114, 1;
+        retsts: 115, 1;
+        error: 116, 4;
+    } }
+    // struct scsi_addr
+    c_layout! { ScsiAddr: 16, 4 {
+        r#type: 0, 4;
+        scbus: 4, 4;
+        target: 8, 4;
+        lun: 12, 4;
+    } }
+    // struct sbioc_device
+    c_layout! { SbiocDevice: 16, 8 {
+        sd_cookie: 0, 8;
+        sd_target: 8, 4;
+        sd_lun: 12, 4;
+    } }
+};
+
+// dev/sensors.rs: sys/sensors.h
+const _: () = {
+    use crate::dev::sensors::*;
+
+    c_value! {
+        SENSOR_MAX_TYPES = 23;
+        SENSOR_DRIVE_EMPTY = 1;
+        SENSOR_DRIVE_READY = 2;
+        SENSOR_DRIVE_POWERUP = 3;
+        SENSOR_DRIVE_ONLINE = 4;
+        SENSOR_DRIVE_IDLE = 5;
+        SENSOR_DRIVE_ACTIVE = 6;
+        SENSOR_DRIVE_REBUILD = 7;
+        SENSOR_DRIVE_POWERDOWN = 8;
+        SENSOR_DRIVE_FAIL = 9;
+        SENSOR_DRIVE_PFAIL = 10;
+        SENSOR_FINVALID = 1;
+        SENSOR_FUNKNOWN = 2;
+        SensorType::SENSOR_TEMP = 0;
+        SensorType::SENSOR_FANRPM = 1;
+        SensorType::SENSOR_VOLTS_DC = 2;
+        SensorType::SENSOR_VOLTS_AC = 3;
+        SensorType::SENSOR_OHMS = 4;
+        SensorType::SENSOR_WATTS = 5;
+        SensorType::SENSOR_AMPS = 6;
+        SensorType::SENSOR_WATTHOUR = 7;
+        SensorType::SENSOR_AMPHOUR = 8;
+        SensorType::SENSOR_INDICATOR = 9;
+        SensorType::SENSOR_INTEGER = 10;
+        SensorType::SENSOR_PERCENT = 11;
+        SensorType::SENSOR_LUX = 12;
+        SensorType::SENSOR_DRIVE = 13;
+        SensorType::SENSOR_TIMEDELTA = 14;
+        SensorType::SENSOR_HUMIDITY = 15;
+        SensorType::SENSOR_FREQ = 16;
+        SensorType::SENSOR_ANGLE = 17;
+        SensorType::SENSOR_DISTANCE = 18;
+        SensorType::SENSOR_PRESSURE = 19;
+        SensorType::SENSOR_ACCEL = 20;
+        SensorType::SENSOR_VELOCITY = 21;
+        SensorType::SENSOR_ENERGY = 22;
+        SensorStatus::SENSOR_S_UNSPEC = 0;
+        SensorStatus::SENSOR_S_OK = 1;
+        SensorStatus::SENSOR_S_WARN = 2;
+        SensorStatus::SENSOR_S_CRIT = 3;
+        SensorStatus::SENSOR_S_UNKNOWN = 4;
+    }
+    // enum sensor_type
+    c_layout! { SensorType: 4, _ {} }
+    // enum sensor_status
+    c_layout! { SensorStatus: 4, _ {} }
+    // struct sensor
+    c_layout! { Sensor: 72, 8 {
+        desc: 0, 32;
+        tv: 32, 16;
+        value: 48, 8;
+        r#type: 56, 4;
+        status: 60, 4;
+        numt: 64, 4;
+        flags: 68, 4;
+    } }
+    // struct sensordev
+    c_layout! { Sensordev: 116, 4 {
+        num: 0, 4;
+        xname: 4, 16;
+        maxnumt: 20, 92;
+        sensors_count: 112, 4;
+    } }
+};
+
+// dev/softintr.rs: sys/softintr.h
+const _: () = {
+    use crate::dev::softintr::*;
+
+    c_value! {
+        SOFTINTR_CLOCK = 0;
+        SOFTINTR_NET = 1;
+        SOFTINTR_TTY = 2;
+        NSOFTINTR = 3;
+    }
+};
+
+// dev/softraidvar.rs: dev/softraidvar.h
+const _: () = {
+    use crate::dev::softraidvar::*;
+
+    c_value! {
+        MD5_DIGEST_LENGTH = 16;
+        SR_META_VERSION = 6;
+        SR_META_SIZE = 64;
+        SR_META_OFFSET = 16;
+        SR_BOOT_OFFSET = 80;
+        SR_BOOT_LOADER_SIZE = 320;
+        SR_BOOT_LOADER_OFFSET = 80;
+        SR_BOOT_BLOCKS_SIZE = 128;
+        SR_BOOT_BLOCKS_OFFSET = 400;
+        SR_BOOT_SIZE = 448;
+        SR_CRYPTO_MAXKEYBYTES = 32;
+        SR_CRYPTO_MAXKEYS = 32;
+        SR_CRYPTO_KEYBITS = 512;
+        SR_CRYPTO_KEYBYTES = 64;
+        SR_CRYPTO_KDFHINTBYTES = 256;
+        SR_CRYPTO_CHECKBYTES = 64;
+        SR_CRYPTO_KEY_BLKSHIFT = 30;
+        SR_CRYPTO_KEY_BLKSIZE = 0x40000000;
+        SR_CRYPTO_MAXSIZE = 0x800000000;
+        SR_CRYPTOKDFT_INVALID = 0;
+        SR_CRYPTOKDFT_PKCS5_PBKDF2 = 1;
+        SR_CRYPTOKDFT_KEYDISK = 2;
+        SR_CRYPTOKDFT_BCRYPT_PBKDF = 3;
+        SR_CRYPTOKDF_INVALID = 0;
+        SR_CRYPTOKDF_KEY = 1;
+        SR_CRYPTOKDF_HINT = 2;
+        SR_IOCTL_GET_KDFHINT = 1;
+        SR_IOCTL_CHANGE_PASSPHRASE = 2;
+        SR_META_V3_SIZE = 64;
+        SR_META_V3_OFFSET = 16;
+        SR_META_V3_DATA_OFFSET = 80;
+        SR_META_F_NATIVE = 0;
+        SR_META_F_INVALID = -1;
+        SR_HEADER_SIZE = 512;
+        SR_DATA_OFFSET = 528;
+        SR_HOTSPARE_LEVEL = 0xffffffff;
+        SR_HOTSPARE_VOLID = 0xffffffff;
+        SR_KEYDISK_LEVEL = 0xfffffffe;
+        SR_KEYDISK_VOLID = 0xfffffffe;
+        SR_UUID_MAX = 16;
+        SR_MAGIC = 0x4d4152436372616d;
+        SR_META_DIRTY = 1;
+        SR_OPT_INVALID = 0;
+        SR_OPT_CRYPTO = 1;
+        SR_OPT_BOOT = 2;
+        SR_OPT_KEYDISK = 3;
+        SR_CRYPTOA_AES_XTS_128 = 1;
+        SR_CRYPTOA_AES_XTS_256 = 2;
+        SR_CRYPTOF_INVALID = 0;
+        SR_CRYPTOF_KEY = 1;
+        SR_CRYPTOF_KDFHINT = 2;
+        SR_CRYPTOM_AES_ECB_256 = 1;
+        SR_CRYPTOC_HMAC_SHA1 = 1;
+        SR_MAX_BOOT_DISKS = 16;
+        SR_OLD_META_OPT_SIZE = 2480;
+        SR_OLD_META_OPT_OFFSET = 8;
+        SR_OLD_META_OPT_MD5 = 2464;
+    }
+    c_differs! {
+        align SrMetaInvariant: not 8;
+        align SrMetaChunkInvariant: not 8;
+    }
+    // struct sr_crypto_genkdf
+    c_layout! { SrCryptoGenkdf: 8, 4 {
+        len: 0, 4;
+        r#type: 4, 4;
+    } }
+    // struct sr_crypto_pbkdf
+    c_layout! { SrCryptoPbkdf: 140, 4 {
+        generic: 0, 8;
+        rounds: 8, 4;
+        salt: 12, 128;
+    } }
+    // struct sr_crypto_kdfinfo
+    c_layout! { SrCryptoKdfinfo: 180, 4 {
+        len: 0, 4;
+        flags: 4, 4;
+        maskkey: 8, 32;
+        _kdfhint: 40, 140;
+    } }
+    // struct sr_crypto_kdfpair
+    c_layout! { SrCryptoKdfpair: 32, 8 {
+        kdfinfo1: 0, 8;
+        kdfsize1: 8, 4;
+        kdfinfo2: 16, 8;
+        kdfsize2: 24, 4;
+    } }
+    // struct sr_uuid
+    c_layout! { SrUuid: 16, 1 {
+        sui_id: 0, 16;
+    } }
+    // struct sr_meta_invariant
+    c_layout! { SrMetaInvariant: 96, _ {
+        ssd_magic: 0, 8;
+        ssd_version: 8, 4;
+        ssd_vol_flags: 12, 4;
+        ssd_uuid: 16, 16;
+        ssd_chunk_no: 32, 4;
+        ssd_chunk_id: 36, 4;
+        ssd_opt_no: 40, 4;
+        ssd_secsize: 44, 4;
+        ssd_volid: 48, 4;
+        ssd_level: 52, 4;
+        ssd_size: 56, 8;
+        ssd_vendor: 64, 8;
+        ssd_product: 72, 16;
+        ssd_revision: 88, 4;
+        ssd_strip_size: 92, 4;
+    } }
+    // struct sr_metadata
+    c_layout! { SrMetadata: 168, 1 {
+        _sdd_invariant: 0, 96;
+        ssd_checksum: 96, 16;
+        ssd_devname: 112, 32;
+        ssd_meta_flags: 144, 4;
+        ssd_data_blkno: 148, 4;
+        ssd_ondisk: 152, 8;
+        ssd_rebuild: 160, 8;
+    } }
+    // struct sr_meta_chunk_invariant
+    c_layout! { SrMetaChunkInvariant: 72, _ {
+        scm_volid: 0, 4;
+        scm_chunk_id: 4, 4;
+        scm_devname: 8, 32;
+        scm_size: 40, 8;
+        scm_coerced_size: 48, 8;
+        scm_uuid: 56, 16;
+    } }
+    // struct sr_meta_chunk
+    c_layout! { SrMetaChunk: 92, 1 {
+        _scm_invariant: 0, 72;
+        scm_checksum: 72, 16;
+        scm_status: 88, 4;
+    } }
+    // struct sr_crypto_chk_hmac_sha1
+    c_layout! { SrCryptoChkHmacSha1: 20, 1 {
+        sch_mac: 0, 20;
+    } }
+    // struct sr_meta_opt_hdr
+    c_layout! { SrMetaOptHdr: 24, 1 {
+        som_type: 0, 4;
+        som_length: 4, 4;
+        som_checksum: 8, 16;
+    } }
+    // struct sr_meta_crypto
+    c_layout! { SrMetaCrypto: 2480, 1 {
+        scm_hdr: 0, 24;
+        scm_alg: 24, 4;
+        scm_flags: 28, 4;
+        scm_mask_alg: 32, 4;
+        scm_pad1: 36, 4;
+        scm_reserved: 40, 64;
+        scm_key: 104, 2048;
+        scm_kdfhint: 2152, 256;
+        scm_check_alg: 2408, 4;
+        scm_pad2: 2412, 4;
+        _scm_chk: 2416, 64;
+    } }
+    // struct sr_meta_boot
+    c_layout! { SrMetaBoot: 168, 1 {
+        sbm_hdr: 0, 24;
+        sbm_bootblk_size: 24, 4;
+        sbm_bootldr_size: 28, 4;
+        sbm_root_duid: 32, 8;
+        sbm_boot_duid: 40, 128;
+    } }
+    // struct sr_meta_keydisk
+    c_layout! { SrMetaKeydisk: 56, 1 {
+        skm_hdr: 0, 24;
+        skm_maskkey: 24, 32;
+    } }
+};
+
+// dev/vndioctl.rs: dev/vndioctl.h
+const _: () = {
+    use crate::dev::vndioctl::*;
+
+    c_value! {
+        VNDNLEN = 1024;
+        VNDIOCSET = 0xc0384600;
+        VNDIOCCLR = 0x80384601;
+        VNDIOCGET = 0xc4104603;
+    }
+    // struct vnd_ioctl
+    c_layout! { VndIoctl: 56, 8 {
+        vnd_file: 0, 8;
+        vnd_secsize: 8, 8;
+        vnd_nsectors: 16, 8;
+        vnd_ntracks: 24, 8;
+        vnd_size: 32, 8;
+        vnd_key: 40, 8;
+        vnd_keylen: 48, 4;
+        vnd_type: 52, 2;
+    } }
+    // struct vnd_user
+    c_layout! { VndUser: 1040, 8 {
+        vnu_file: 0, 1024;
+        vnu_unit: 1024, 4;
+        vnu_dev: 1028, 4;
+        vnu_ino: 1032, 8;
+    } }
+};
+
 // file/dirent.rs: sys/dirent.h
 const _: () = {
     use crate::file::dirent::*;

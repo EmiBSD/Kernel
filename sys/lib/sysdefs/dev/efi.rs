@@ -48,9 +48,33 @@
 //!   `AbiPod` (`crate::abi_pod!`): read whole from the bytes of a map or a table. LZ's
 //!   `EfiMemoryDescriptor::read_at` (one `unsafe` `read_unaligned`) goes.
 //! - `efi_guidcmp(a, b) == 0`, LZ's `bool` function, is the GUIDs' `==` (derived).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 #![allow(non_upper_case_globals)] // the C enumerators are CamelCase constants
 #![allow(non_snake_case)] // the C field names
+
+crate::c_abi! {
+    after "sys/types.h";
+    typedef UINTN = Uintn;
+    typedef EFI_PHYSICAL_ADDRESS = EfiPhysicalAddress;
+    typedef EFI_VIRTUAL_ADDRESS = EfiVirtualAddress;
+    typedef EFI_STATUS = EfiStatus;
+    typedef EFI_GUID = EfiGuid;
+    typedef EFI_MEMORY_DESCRIPTOR = EfiMemoryDescriptor;
+    typedef EFI_TABLE_HEADER = EfiTableHeader;
+    typedef EFI_TIME = EfiTime;
+    typedef EFI_RUNTIME_SERVICES = EfiRuntimeServices;
+    typedef EFI_CONFIGURATION_TABLE = EfiConfigurationTable;
+    typedef EFI_SYSTEM_TABLE = EfiSystemTable;
+    typedef EFI_SYSTEM_RESOURCE_ENTRY = EfiSystemResourceEntry;
+    typedef EFI_SYSTEM_RESOURCE_TABLE = EfiSystemResourceTable { Entries: flex "Entries" };
+    unchecked EFI_ACPI_20_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
+    unchecked SMBIOS_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
+    unchecked SMBIOS3_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
+    unchecked EFI_SYSTEM_RESOURCE_TABLE_GUID "a struct initializer, no integer; the layout of EFI_GUID is compared";
+    unchecked EFI_GLOBAL_VARIABLE "a struct initializer, no integer; the layout of EFI_GUID is compared";
+}
 
 /// `UINTN`: the native unsigned integer, 64 bits on amd64 and arm64.
 pub type Uintn = u64;

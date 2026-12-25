@@ -66,6 +66,8 @@
 //! - N7.12b: the header is `sysdefs`' (decision 54), the data under `bsd`'s vnd(4) and the
 //!   kernel's; `bsd`'s `dev/vndioctl.rs` re-exports it. The layouts are as the C compiler's for
 //!   LP64, checked at compile time by [`crate::abi_pod!`] and by table tests.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 //!
 //! ## Deviations
 //! - The structures are `#[repr(C)]` ABI types with LP64 sizes and offsets checked at
@@ -80,6 +82,12 @@ use core::mem::{offset_of, size_of};
 
 use crate::base::ioccom::{_iow, _iowr};
 use crate::base::types::{Dev, Ino, Off};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    struct vnd_ioctl = VndIoctl;
+    struct vnd_user = VndUser;
+}
 
 /// `VNDNLEN`: the longest path a unit records (`PATH_MAX`).
 pub const VNDNLEN: usize = 1024;

@@ -40,8 +40,16 @@
 //!   `*mut c_void`): the bio(4) cookie is compared as an address, never dereferenced through
 //!   this structure. Sizes, alignments, member offsets and the ioctl numbers are pinned by
 //!   table tests against the C compiler's values for arm64 (LP64).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
+
+crate::c_abi! {
+    struct scsireq = Scsireq;
+    struct scsi_addr = ScsiAddr;
+    struct sbioc_device = SbiocDevice;
+}
 
 /// `SENSEBUFLEN`: bytes of sense data a [`Scsireq`] returns.
 pub const SENSEBUFLEN: usize = 48;

@@ -36,8 +36,15 @@
 //!   SCSI flip deletes it. `atareq_t` and `struct atagettrace` are `AbiPod` through
 //!   [`crate::abi_pod!`] (LZ: two `unsafe impl AbiPod`); sizes, alignments, member offsets and
 //!   the ioctl numbers are pinned by table tests against the C compiler's values for arm64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::_iowr;
+
+crate::c_abi! {
+    struct atareq = Atareq;
+    struct atagettrace = Atagettrace;
+}
 
 /// `atareq_t` (`struct atareq`): a raw ATA command from user space (`ATAIOCCOMMAND`).
 #[repr(C)]

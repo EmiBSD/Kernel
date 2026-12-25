@@ -74,8 +74,30 @@
 //!   address is compared and handed to `copyin`/`copyout`, never dereferenced here. Sizes,
 //!   alignments, offsets and the ioctl numbers are pinned by table tests against the C
 //!   compiler's values for arm64 (LP64).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::_iowr;
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    struct bio_msg = BioMsg;
+    struct bio_status = BioStatus;
+    struct bio = Bio;
+    struct bio_locate = BioLocate;
+    struct bioc_inq = BiocInq;
+    struct bioc_disk = BiocDisk;
+    struct bioc_vol = BiocVol;
+    struct bioc_alarm = BiocAlarm;
+    struct bioc_blink = BiocBlink;
+    struct bioc_setstate = BiocSetstate;
+    struct bioc_createraid = BiocCreateraid;
+    struct bioc_deleteraid = BiocDeleteraid;
+    struct bioc_discipline = BiocDiscipline;
+    struct bioc_installboot = BiocInstallboot;
+    struct bioc_patrol = BiocPatrol;
+    struct bioc_disk.bd_patrol = BiocDiskPatrol;
+}
 
 /// `BIO_MSG_COUNT`: messages in a [`BioStatus`].
 pub const BIO_MSG_COUNT: usize = 5;

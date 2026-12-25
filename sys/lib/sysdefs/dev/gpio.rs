@@ -46,8 +46,18 @@
 //! - N7.12b: the header is `sysdefs`' (decision 54), the data under `bsd`'s gpio(4) and the
 //!   kernel's GPIO controllers; `bsd`'s `sys/gpio.rs` re-exports it. Sizes, offsets and the
 //!   `GPIO*` numbers are pinned by table tests against the C compiler's values (LP64).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_ior, _iowr};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    struct gpio_info = GpioInfo;
+    struct gpio_pin_op = GpioPinOp;
+    struct gpio_pin_set = GpioPinSet;
+    struct gpio_attach = GpioAttach;
+}
 
 /* GPIO pin states */
 /// `GPIO_PIN_LOW`: low level (logical 0).

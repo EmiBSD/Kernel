@@ -37,6 +37,13 @@
 //! functions and the opaque `struct intrmap` live in the kernel (`kernel::dev::intrmap`, N7.3b).
 //!
 //! Upstream: sys/sys/intrmap.h @ 3ce1f3f79392
+//! LZ: sys/sys/intrmap.rs@e8249449d905
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {}
 
 /// `INTRMAP_POWEROF2`: round the number of interrupts down to a power of two.
 pub const INTRMAP_POWEROF2: u32 = 1 << 0;
