@@ -730,8 +730,9 @@ pub(crate) fn set_int_arg(data: &mut [u8], v: i32) {
 pub trait FileGlue: Send + Sync + Sized + 'static {
     /// The threads whose tables these are.
     type Proc: ProcGlue<FileGlue = Self>;
-    /// `f_data`: the object of a file (a vnode, a socket, a pipe, a kqueue).
-    type Data: Send + Sync + 'static;
+    /// `f_data`: the object of a file (a vnode, a socket, a pipe, a kqueue); `Default` is a
+    /// file's with none (`kernel::dev::consfile`'s).
+    type Data: Default + Send + Sync + 'static;
     /// `f_list`: `filehead`'s adapter ([`file_glue_links!`](crate::file_glue_links)).
     type FileList: PinAdapter<Elem = File<Self>>;
     /// `i_hash`: the inode hash's adapter ([`ufs_glue_links!`](crate::ufs_glue_links)).

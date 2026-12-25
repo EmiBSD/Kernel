@@ -412,7 +412,7 @@ fn thread_start<G: ProcGlue>(hold: SchedHold, start: usize, arg: usize) -> UserE
         Start::Idle(n) => crate::sched::sched_idle::<G>(n),
         Start::Kernel(t) => crate::proc::thread::run(t),
         Start::Init => G::with_curproc(|p| match p {
-            Some(p) => G::start_init(p),
+            Some(p) => crate::base::init::start_init(p),
             None => kpanic(format_args!("start_init: no curproc")),
         }),
         Start::Reaper => crate::proc::exit::reaper::<G>(),

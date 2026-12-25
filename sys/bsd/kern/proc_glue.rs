@@ -349,10 +349,6 @@ impl ProcGlue for BsdProcGlue {
         crate::machine::pmap::pmap_purge(p);
     }
 
-    fn start_init(p: &Proc) {
-        crate::kern::init_main::start_init(p);
-    }
-
     fn pgrp_ref(pg: &Pgrp) -> PgrpRef {
         pgrp_ref(pg)
     }

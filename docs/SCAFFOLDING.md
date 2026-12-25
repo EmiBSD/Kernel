@@ -484,7 +484,7 @@ does.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `execve(2)`'s row function `sys_execve(p, v, retval)`, which reads `SysExecveArgs` for the kernel's `sys_execve(p, path, argp, envp)`, and `start_init`'s call of it | `sys/bsd/kern/proc_glue.rs` (`sys_execve`), `sys/bsd/kern/init_main.rs` (`start_init`) | the system call's row is `bsd`'s `sysent[]` (the `LegacySyscalls` hop; its number is `Native` in `abi` since N8.9b, `kernel::api::proc::execve`); `main`'s first thread is `bsd`'s | N9.1 |
+| `execve(2)`'s row function `sys_execve(p, v, retval)`, which reads `SysExecveArgs` for the kernel's `sys_execve(p, path, argp, envp)` | `sys/bsd/kern/proc_glue.rs` (`sys_execve`) | the system call's row is `bsd`'s `sysent[]` (the `LegacySyscalls` hop; its number is `Native` in `abi` since N8.9b, `kernel::api::proc::execve`) | N9.1 |
 | `MachineExec`'s members but `LDPGSZ` (`ELF_TARG_*`, `HAVE_CPU_HWCAP*`, `ARCH_ELFSIZE`), which nothing reads since the loader has its own (`kernel::proc::exec_elf`) | `sys/hal/machine/exec.rs`, the machines' `mod.rs` | amd64's frozen `mod.rs` implements the trait | N9, with `bsd`'s `Machine` |
 | amd64's paths into `bsd`'s exec, deleted at N8.9b: `crate::sys::exec::{ExecPackage, PsStrings}` and `Machine::setregs` (`hal::cpu::trap::set_exec_regs` has the arguments its body needs), `MachineSignal`'s `sigcode`, `sigcoderet`, `sigcodecall` and `sigfill` (`hal::cpu::sig`'s four accessors) | `sys/frozen/arch/amd64/mod.rs:56`, `sys/frozen/arch/amd64/amd64/machdep.rs:291` | decision 44: nothing of amd64 is touched before N10; the frozen tree is not built | N10 (as arm64's) |
 

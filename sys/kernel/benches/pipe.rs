@@ -330,7 +330,11 @@ impl ProcGlue for BenchGlue {
 }
 
 /// The object of one of the bench's files (`f_data`): a pipe's end or a kqueue.
+#[derive(Default)]
 pub enum BenchData {
+    /// None (`FileGlue::Data`'s default; no row opens such a file).
+    #[default]
+    None,
     /// A pipe file's pipe (`bsd`'s `BsdFileData::Pipe`).
     Pipe(PipeEnd<BenchGlue>),
     /// A kqueue file's kqueue.
@@ -375,13 +379,17 @@ impl FileGlue for BenchFiles {
     fn kqueue_of(d: &Self::Data) -> Option<&KqRef<BenchGlue>> {
         match d {
             BenchData::Kqueue(kq) => Some(kq),
-            BenchData::Pipe(_) | BenchData::Vnode(_) | BenchData::Socket(_) => None,
+            BenchData::None | BenchData::Pipe(_) | BenchData::Vnode(_) | BenchData::Socket(_) => {
+                None
+            }
         }
     }
     fn pipe_of(d: &Self::Data) -> Option<&PipeEnd<BenchGlue>> {
         match d {
             BenchData::Pipe(end) => Some(end),
-            BenchData::Kqueue(_) | BenchData::Vnode(_) | BenchData::Socket(_) => None,
+            BenchData::None | BenchData::Kqueue(_) | BenchData::Vnode(_) | BenchData::Socket(_) => {
+                None
+            }
         }
     }
     fn vnode_file(
@@ -410,7 +418,9 @@ impl FileGlue for BenchFiles {
     fn socket_of(d: &Self::Data) -> Option<&kernel::net::socket::SocketRef<BenchGlue>> {
         match d {
             BenchData::Socket(so) => Some(so),
-            BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Vnode(_) => None,
+            BenchData::None | BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Vnode(_) => {
+                None
+            }
         }
     }
     fn socket_file(
@@ -421,7 +431,9 @@ impl FileGlue for BenchFiles {
     fn vnode_of(d: &Self::Data) -> Option<&'static kernel::fs::vnode::Vnode<BenchGlue>> {
         match d {
             BenchData::Vnode(vp) => Some(vp),
-            BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Socket(_) => None,
+            BenchData::None | BenchData::Pipe(_) | BenchData::Kqueue(_) | BenchData::Socket(_) => {
+                None
+            }
         }
     }
 }

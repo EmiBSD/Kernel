@@ -26,6 +26,7 @@ pub mod boot;
 pub mod dma_alloc;
 pub mod extent;
 pub mod idxq;
+pub mod init;
 pub mod log;
 pub mod pool;
 pub mod prf;
