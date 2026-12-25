@@ -314,7 +314,7 @@ use crate::net::proto::SockaddrView;
 use crate::net::rtable::{
     M_RTABLE, RTMAP_LIMIT, SA_COPY_MAX, SaCopy, rt_dom, rtable_delete, rtable_exists,
     rtable_insert, rtable_iterate, rtable_l2, rtable_lookup, rtable_match, rtable_mpath_capable,
-    rtable_mpath_reprio, rtable_satoplen, rtable_walk,
+    rtable_mpath_reprio, rtable_satoplen, rtable_walk, rtable_walk_stopped,
 };
 use crate::net::rtsock;
 use crate::netinet::if_ether::LlinfoArp;
@@ -3041,7 +3041,9 @@ pub fn db_show_rtentry(w: &mut dyn fmt::Write, p: &Peek<'_>, rt: usize) -> Resul
     Ok(())
 }
 
-/// `db_show_rtable(af, rtableid)`: every route of a table, the net lock held.
+/// `db_show_rtable(af, rtableid)`: every route of a table, the net lock held. With the table's
+/// lock held or waited for it says so: the C waits for it, asleep, in ddb
+/// (docs/OPENBSD_BUGS.md, row 1169).
 pub fn db_show_rtable(
     w: &mut dyn fmt::Write,
     p: &Peek<'_>,
@@ -3049,14 +3051,13 @@ pub fn db_show_rtable(
     rtableid: u32,
 ) -> Result<(), Stopped> {
     writeln!(w, "Route tree for af {af}, rtableid {rtableid}")?;
-    let mut out = Ok(());
-    let _ = rtable_walk(rtableid, af, None, |rt, _| {
-        if out.is_ok() {
-            out = db_show_rtentry(w, p, core::ptr::from_ref(rt).expose_provenance());
-        }
-        Ok(())
+    let walked = rtable_walk_stopped(rtableid, af, |rt| {
+        db_show_rtentry(w, p, core::ptr::from_ref(rt).expose_provenance())
     });
-    out
+    match walked {
+        Some(done) => done,
+        None => Ok(writeln!(w, "rtable {rtableid}: locked")?),
+    }
 }
 
 const _: () = {
@@ -3086,7 +3087,7 @@ pub(crate) mod tests {
     use crate::ddb::peek::tests::peek_host;
     use crate::net::if_var::NetDriver;
     use crate::net::if_var::{IfaddrLinked, LinkedIfa};
-    use crate::net::rtable::{RtDom, rtable_get, rtable_init_doms, rtable_test_reset};
+    use crate::net::rtable::{RtDom, rtable_get, rtable_init_doms, rtable_read, rtable_test_reset};
     use crate::netinet6::in6_var::in6_ifaddr_alloc;
 
     /// The routing domains of the tests: inet and inet6, as `domains[]` gives them.
@@ -3992,6 +3993,35 @@ pub(crate) mod tests {
         assert_eq!(n, "[NULL]");
         drop(net);
         drop(w);
+        rt.rt_flags.clear(RTF_UP);
+    }
+
+    /// `show all routes`: a table's routes, or that its lock is held, which ddb never waits for.
+    #[test]
+    fn ddb_prints_a_table() {
+        let _g = testroutes_setup();
+        let view = |b| SockaddrView::new(b).expect("a view");
+        let (dst, mask) = (sin([10, 0, 2, 0]), sin([255, 255, 255, 0]));
+        let rt = entry(&dst, 24, Some(&sin([10, 0, 2, 1])), RTF_UP, 8);
+        rtable_insert(0, view(&dst), Some(view(&mask)), None, 8, &rt).expect("inserted");
+        let table = |af| {
+            let mut s = std::string::String::new();
+            peek_host(|p| db_show_rtable(&mut s, p, af, 0)).expect("printed");
+            s
+        };
+        let s = table(AF_INET);
+        let at = std::format!("Route tree for af 2, rtableid 0\nrtentry={:p} flags=", &*rt);
+        assert!(s.starts_with(&at), "{s}");
+        assert_eq!(s.matches("rtentry=").count(), 1);
+        assert_eq!(table(AF_INET6), "Route tree for af 24, rtableid 0\n");
+        // The walk that ddb stopped holds the lock.
+        rtable_read(0, AF_INET, |_, _| {
+            let said = "Route tree for af 2, rtableid 0\nrtable 0: locked\n";
+            assert_eq!(table(AF_INET), said);
+            Ok(())
+        })
+        .expect("read");
+        rtable_delete(0, view(&dst), Some(view(&mask)), &rt).expect("deleted");
         rt.rt_flags.clear(RTF_UP);
     }
 

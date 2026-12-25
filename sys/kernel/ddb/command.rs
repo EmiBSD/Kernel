@@ -107,7 +107,10 @@
 //! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock not held" when ddb was
 //!   entered on a CPU that does not hold the kernel lock (the tid hash opens only through
 //!   the lock's reader).
-//! - `show route` and `show all routes` say "the net lock is not held" when nobody holds it.
+//! - `show route` and `show all routes` say "the net lock is not held" when nobody holds it, and
+//!   the latter "locked" of a table whose lock somebody holds or waits for: the C sleeps for that
+//!   lock (docs/OPENBSD_BUGS.md, row 1169). No command waits for a lock: those that need one say
+//!   that it is held.
 //! - `db_error` does not `longjmp` to `db_recover`: it returns a [`DbError`], which every
 //!   function that can reach it propagates as the `Err` of a [`DbResult`] up to
 //!   `db_command_loop`, where the C's `setjmp` was (`docs/C_TO_RUST.md`). Commands return a
