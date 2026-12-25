@@ -352,6 +352,7 @@ use hal::sync::slot::{LoanSlot, ReadMostly, SlotLoan};
 use hal::user::bytes_of;
 use libkern::hash::siphash::AtomicSiphashKey;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_PCB;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::if_::IFF_UP;
 use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
@@ -536,9 +537,6 @@ pub const IN_PCBLOCK_GRAB: i32 = 2;
 const fn inpcbhash_loadfactor(x: i32) -> i32 {
     (x * 3) / 4
 }
-
-/// `M_PCB`: protocol control blocks (`malloc.h`; `hashinit`'s type here).
-const M_PCB: i32 = 4;
 
 /// `inp_upcall` (`in_pcb.h`) with `inp_upcall_arg` as the receiver (decision 46, N8.4b): who
 /// sees a UDP datagram before the socket buffer, wg(4)'s interface (`wg_input`), set on its
@@ -3496,6 +3494,7 @@ pub(crate) mod testinet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sysdefs::base::malloc::M_IPMOPTS;
 
     /// The "inpcb" item's size, field by field (D-3: `vmstat -m` shows it under the C's pool
     /// name; the hand-off and the commit record the three columns).
@@ -4103,8 +4102,7 @@ mod tests {
         let (_g, _p) = testinet::setup();
         let (so, inp) = testinet::pcb(testinet::table(16));
         let w = NETLOCK.write();
-        let imo =
-            MBox::new(M_IPMOPTS_TEST, M_WAITOK, IpMoptions::output(3, 7, 1)).expect("the options");
+        let imo = MBox::new(M_IPMOPTS, M_WAITOK, IpMoptions::output(3, 7, 1)).expect("the options");
         let before = inp.moptions().is_none();
         *inp.moptions() = Some(imo);
         let out = inp.moptions_out();
@@ -4124,16 +4122,13 @@ mod tests {
         testinet::release(so, inp);
     }
 
-    /// `M_IPMOPTS` (`malloc.h`), the multicast options' type.
-    const M_IPMOPTS_TEST: i32 = 53;
-
     #[test]
     #[should_panic(expected = "inp_moptions6: the multicast options of a pcb of the other family")]
     fn an_ipv4_pcbs_options_are_not_lent_as_ipv6_ones() {
         let (_g, _p) = testinet::setup();
         let (_so, inp) = testinet::pcb(testinet::table(16));
         let w = NETLOCK.write();
-        *inp.moptions() = MBox::new(M_IPMOPTS_TEST, M_WAITOK, IpMoptions::output(1, 1, 0));
+        *inp.moptions() = MBox::new(M_IPMOPTS, M_WAITOK, IpMoptions::output(1, 1, 0));
         // The C's union read as the other member: refused (the net lock is a RAII witness,
         // let go by the unwind).
         let _ = inp.moptions6();

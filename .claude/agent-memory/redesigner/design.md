@@ -766,3 +766,5 @@ metadata:
 - (N9.7) An object every caller pairs with one operations table (`f_ops`, `f_data`) gets constructors that return both (`FileData::pipe_file`): no caller can pair them wrongly.
 - When a trait method's last caller moves, trim the contract (trait, arm64, host double) in a commit before deleting the adapter file: the file's last importers are usually those dead methods. (N9.5)
 - (N9.6) A legacy `sysctlfn` over `oldp`/`oldlenp`/`newp`/`newlen` moves onto the kernel's helpers by building one `SysctlReq` at its top: the signature, its callers and the machine contract stay for the slice that owns them.
+- (N9.3) When a handle loses a field (`MBox`/`MArray` no longer hold their allocator), every size pinned in a test or a `const _` assertion moves: run the kernel's whole suite once before the commit, the pins are spread over scsi, ufs, inpcb and the pool-size notes.
+- (N9.3) A test double kept inside a handle must not cost the handle its niche or its size on the target: one `#[cfg(not(target_os = "none"))]` byte that fits the padding beside the malloc type keeps `Option<MBox<T>>` the size of `MBox<T>` in both builds.

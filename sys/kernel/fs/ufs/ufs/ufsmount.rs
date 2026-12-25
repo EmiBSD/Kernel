@@ -274,7 +274,7 @@ impl<G: ProcGlue> Default for Ufsmount<G> {
 
 /// `M_UFSMNT`: the malloc type of the UFS mount structures and the inode hash table
 /// (`<sys/malloc.h>`; `vmstat -m`'s `UFS mount`).
-pub const M_UFSMNT: i32 = 28;
+pub use sysdefs::base::malloc::M_UFSMNT;
 
 /// Bytes that every UFS mount's super-block, summaries and group descriptors hold together
 /// ([`UfsmntHold`]).

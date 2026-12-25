@@ -936,3 +936,7 @@ metadata:
 - (N9.0.6) `#ifdef X` does not see an enumerator: to ask that a header has no `X`, declare `enum { X };` in the `#else`.
 - needless_pass_by_value on a by-value "token" struct whose fields are all Copy: a `let` that takes it apart does not count as consuming it; take it apart in the parameter, `fn p_free(&self, Retired { page, hdr }: Retired)` (N9.2).
 - A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.
+- (N9.3) `git -C reference/emibsd-lz show` and a `sed '/pat/,/pat/p'` on `reference/` are refused in a worktree: an inherited file's LZ text is `git show <base>:sys/bsd/<x>`, and `sed -n 'a,bp'` with literal numbers or Read serves the C.
+- (N9.3) arm64's type check of the image without the lock: `just cargo check -p bsd --features qemu --target aarch64-emibsd-none-softfloat` (not `aarch64-unknown-none-softfloat`).
+- (N9.3) A script that swaps a private `const` for a `use` must place the `use` at the module's level: a regex for the last `use` finds one inside a `fn`, which compiles for that function only.
+- (N9.3) `adapted_by` takes a `[[module]]` that is redesigned: `hal/mem/malloc.rs` is an extra, `hal/mem/kmem.rs` is the row to name; a `pub use` in place of a `pub const` keeps the item's coverage except where a fn row targets that file (point the row at the new home).

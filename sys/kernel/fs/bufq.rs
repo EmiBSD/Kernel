@@ -97,6 +97,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::sleep::{INFSLP, PRIBIO, wakeup};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 
 use super::bio::{BCSTATS, biodone, note_done, note_queued};
 use super::buf::{
@@ -104,9 +105,6 @@ use super::buf::{
     ByBufhead, ByBufq,
 };
 use crate::assert::{kassert, kpanic};
-
-/// `M_DEVBUF` (`<sys/malloc.h>`): the queue's block (the C's discipline heads).
-const M_DEVBUF: i32 = 2;
 
 /// `struct bufq`: a disk's queue of buffers, in the counted block [`bufq_init`] makes.
 pub struct Bufq {

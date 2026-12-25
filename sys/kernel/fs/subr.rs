@@ -196,7 +196,7 @@ use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::link::Link;
 use hal::ds::list::{List, ListEntry};
 use hal::ds::pinlist::{PinAdapter, PinList};
-use hal::mem::malloc::{MArray, MBox};
+use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox, TypedPool};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
@@ -243,9 +243,7 @@ use crate::vm::types::Voff;
 use crate::vm::vnode::{Uvn, VType, VnodeOps};
 
 /// `M_VNODE`: the malloc type of `struct specinfo` (`<sys/malloc.h>`).
-pub const M_VNODE: i32 = 25;
-/// `M_WAITOK` (`<sys/malloc.h>`).
-const M_WAITOK: i32 = 0x0001;
+pub use sysdefs::base::malloc::M_VNODE;
 
 /// `v_freelist`'s adapter: the free list and the hold list.
 pub struct ByFreelist<G: ProcGlue>(core::marker::PhantomData<G>);

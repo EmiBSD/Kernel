@@ -295,9 +295,8 @@ use crate::net::mbuf::{
 use crate::net::proto::SockaddrView;
 use crate::net::route::Rtentry;
 
-/// `M_IFMADDR`: the `malloc(9)` type of the multicast records (`<sys/malloc.h>`, `bsd`'s; a
-/// copy).
-pub(crate) const M_IFMADDR: i32 = 55;
+/// `M_IFMADDR`: the `malloc(9)` type of the multicast records (`<sys/malloc.h>`).
+pub(crate) use sysdefs::base::malloc::M_IFMADDR;
 
 /// `ETHER_CRC_POLY_LE` as the table generator uses it.
 const CRC_POLY_LE: u32 = 0xedb8_8320;

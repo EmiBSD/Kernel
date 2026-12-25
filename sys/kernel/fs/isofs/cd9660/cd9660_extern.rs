@@ -100,9 +100,8 @@ use crate::fs::mount::Mount;
 use crate::fs::vnode::Vnode;
 use crate::proc::ProcGlue;
 
-/// `M_ISOFSMNT`: ISOFS mount structures (`<sys/malloc.h>`; `bsd`'s `sys/malloc.rs` until N7
-/// moves the header).
-pub const M_ISOFSMNT: i32 = 57;
+/// `M_ISOFSMNT`: ISOFS mount structures (`<sys/malloc.h>`).
+pub use sysdefs::base::malloc::M_ISOFSMNT;
 
 /// `enum ISO_FTYPE`: CD-ROM format type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

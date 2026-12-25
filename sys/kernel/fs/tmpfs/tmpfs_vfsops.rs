@@ -114,6 +114,7 @@ use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
+use sysdefs::base::malloc::M_MISCFSMNT;
 use sysdefs::base::types::{Gid, Ino, Mode, Uid};
 use sysdefs::file::stat::ALLPERMS;
 use sysdefs::fs::mount::{
@@ -142,9 +143,6 @@ use crate::fs::vnode::{
 use crate::fs::vops::{Cred, Nd, Vfs, vop_unlock};
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
-
-/// `M_MISCFSMNT`: the malloc type of `struct tmpfs_mount` (`vmstat -m`'s "miscfs mount").
-const M_MISCFSMNT: i32 = 64;
 
 /// tmpfs's globals of the glue `G`: `VfsTables::tmpfs` (feature `tmpfs`).
 pub struct TmpfsTables<G: ProcGlue> {

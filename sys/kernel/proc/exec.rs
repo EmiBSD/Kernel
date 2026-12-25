@@ -221,9 +221,9 @@ use crate::vm::object::ObjRef;
 use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
 
 /// `M_EXEC` (`<sys/malloc.h>`): argument lists and other memory used by exec.
-pub const M_EXEC: i32 = 63;
+pub use sysdefs::base::malloc::M_EXEC;
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
-pub const M_TEMP: i32 = 127;
+pub use sysdefs::base::malloc::M_TEMP;
 
 /// `ELF_RANDOMIZE_LIMIT` (`<sys/exec_elf.h>`): the most bytes `PT_OPENBSD_RANDOMIZE` segments
 /// may ask for.

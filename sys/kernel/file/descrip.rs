@@ -282,9 +282,9 @@ pub const UF_PLEDGEOPEN: u8 = 0x08;
 pub const FD_ADVLOCK: i32 = 0x01;
 
 /// `M_FILEDESC`: open file descriptor tables.
-pub const M_FILEDESC: i32 = 39;
+pub use sysdefs::base::malloc::M_FILEDESC;
 /// `M_IOCTLOPS`: ioctl data buffers.
-pub const M_IOCTLOPS: i32 = 14;
+pub use sysdefs::base::malloc::M_IOCTLOPS;
 
 /// `S_IWGRP | S_IWOTH`: a new table's `fd_cmask`.
 const CMASK_DEFAULT: u32 = 0o020 | 0o002;

@@ -148,6 +148,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
@@ -194,8 +195,6 @@ pub const NFDBITS: usize = 32;
 /// `nfds_t`.
 pub type Nfds = u32;
 
-/// `M_TEMP`: the `malloc(9)` type of the fd sets and the pollfd array.
-const M_TEMP: i32 = 127;
 /// `PSOCK`: the priority of the sleep for nothing.
 const PSOCK: i32 = 24;
 /// `MAXTSLP`: the longest sleep that is not `INFSLP`.

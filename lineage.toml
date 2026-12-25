@@ -17275,7 +17275,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/net/pf_if.rs::PFI_MTYPE"
-native = ["sys/kernel/net/pf/pfvar.rs::M_PF"]
+native = ["sys/lib/sysdefs/base/malloc.rs::M_PF"]
 kind = "merged"
 
 [[module.fn]]

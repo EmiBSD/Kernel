@@ -186,7 +186,7 @@ pub const IPV6_REDIRECT: i32 = 0x08;
 pub const IPV6_FORWARDING_IPSEC: i32 = 0x10;
 
 /// `M_IP6OPT`: IPv6 options (`malloc.h`).
-pub const M_IP6OPT: i32 = 123;
+pub use sysdefs::base::malloc::M_IP6OPT;
 
 /// `struct ip6_moptions`: attached to `inpcb.inp_moptions6` and passed to `ip6_output` when
 /// IPv6 multicast options are in use (the module's redesign).

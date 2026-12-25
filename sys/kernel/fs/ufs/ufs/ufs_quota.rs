@@ -150,7 +150,7 @@ use crate::time::tc::gettime;
 
 /// `M_DQUOT`: the malloc type of the dquots and their hash table (`<sys/malloc.h>`;
 /// `vmstat -m`'s "UFS quota").
-pub const M_DQUOT: i32 = 27;
+pub use sysdefs::base::malloc::M_DQUOT;
 
 /// `DQ_LOCK`: this quota locked (no MODS).
 pub const DQ_LOCK: u16 = 0x01;

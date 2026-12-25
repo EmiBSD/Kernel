@@ -67,6 +67,7 @@
 
 use hal::mem::malloc::{M_NOWAIT, MArray};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::proc::pledge::PLEDGE_RPATH;
 
 use crate::dev::device::{FIRMWARE_MAX, M_DEVBUF};
@@ -78,9 +79,6 @@ use crate::fs::subr::{vcount, vput};
 use crate::fs::vnode::{VREG, Vattr, Vnode, Vtype};
 use crate::fs::vops::{Cred, vop_getattr, vop_read};
 use crate::proc::{ProcGlue, Thread};
-
-/// `M_TEMP` (`<sys/malloc.h>`): the path's block.
-const M_TEMP: i32 = 127;
 
 /// The directory firmware files live in.
 const FIRMWARE_DIR: &[u8] = b"/etc/firmware/";

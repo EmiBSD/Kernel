@@ -755,9 +755,7 @@ mod tests {
 
     use super::*;
     use crate::testutil;
-
-    /// `M_KEVENT`, a type of the C's table.
-    const M_KEVENT: i32 = 137;
+    use sysdefs::base::malloc::{M_KEVENT, M_UFSMNT, M_UVMAMAP};
 
     struct Timer {
         ticks: u64,
@@ -817,9 +815,6 @@ mod tests {
         drop(t);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
-
-    /// `M_UVMAMAP`, a type of the C's table (`<sys/malloc.h>`: 98).
-    const M_UVMAMAP: i32 = 98;
 
     #[test]
     fn an_array_holds_its_elements_under_its_type_and_drops_each() {
@@ -953,10 +948,6 @@ mod tests {
         assert!(core::ptr::eq(p.get_ref(), &*b));
         assert_eq!(p.v, 9);
     }
-
-    /// `M_UFSMNT`, a type of the C's table no other test of this crate uses (the tests run in
-    /// parallel and compare a type's bytes out).
-    const M_UFSMNT: i32 = 28;
 
     /// The bytes an `MArc<Timer>` takes: the timer and the 16-byte header.
     const ARC_BYTES: isize = (size_of::<Timer>() + 16) as isize;

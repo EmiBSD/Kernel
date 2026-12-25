@@ -218,6 +218,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::net::if_::{Ifmediareq, Ifreq};
 use sysdefs::net::if_media::{
     IFM_AUTO, IFM_INST_ANY, IFM_NMASK, IFM_NONE, IFM_TMASK, IFMEDIA_BAUDRATE_DESCRIPTIONS,
@@ -229,9 +230,6 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::net::if_::M_IFADDR;
 use crate::net::if_var::{AtomicCell, Ifnet};
-
-/// `M_TEMP` (`<sys/malloc.h>`, `bsd`'s): `SIOCGIFMEDIA`'s copy of the media words.
-const M_TEMP: i32 = 127;
 
 /// `struct ifmedia_entry`: in-kernel representation of a single supported media type, as
 /// the media's readers get it (a copy; the list keeps the entry).

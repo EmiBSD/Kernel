@@ -1608,6 +1608,7 @@ pub(crate) mod testpar {
     use hal::mem::malloc::{M_WAITOK, MArray};
     use hal::user::zeroed;
     use sysdefs::base::errno::Errno;
+    use sysdefs::base::malloc::M_DEVBUF;
 
     use super::Guard;
     use crate::base::task::{SYSTQ, task_del};
@@ -1626,8 +1627,6 @@ pub(crate) mod testpar {
     };
     use crate::fs::buf::B_ERROR;
 
-    /// `M_DEVBUF`.
-    const M_DEVBUF: i32 = 2;
     /// The chunks' first data block (`ssd_data_blkno` of the volumes `disc` makes).
     const DATA: i64 = 16;
 

@@ -444,7 +444,7 @@ pub const KQ_DYING: i32 = 0x04;
 pub const KQ_TASK: i32 = 0x08;
 
 /// `M_KEVENT`: the `malloc(9)` type of kqueue's data structures.
-pub const M_KEVENT: i32 = 137;
+pub use sysdefs::base::malloc::M_KEVENT;
 
 /// `PSOCK`: the priority of a sleep for events.
 const PSOCK: i32 = 24;

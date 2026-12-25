@@ -195,6 +195,7 @@ use hal::mem::randomdata::{self, POOL_SEED_WORDS, RS_SEED_BYTES};
 use hal::sync::mutex::Mutexed;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::syslimits::GETENTROPY_MAX;
 use sysdefs::base::types::Dev;
 use sysdefs::file::filio::FIOASYNC;
@@ -266,9 +267,6 @@ const TWIST_TABLE: [u32; 8] = [
 /// `RND_MAIN_MAX_BYTES`: the most bytes a read takes from the main ChaCha20 generator;
 /// larger reads are served by a ChaCha20 instance of their own, keyed from it.
 pub const RND_MAIN_MAX_BYTES: usize = 2048;
-
-/// `malloc(9)`'s `M_TEMP`: the read and write buffer's type.
-const M_TEMP: i32 = 127;
 
 /// `struct rand_event`: one slot of the entropy input ring.
 struct RandEvent {

@@ -64,6 +64,7 @@ use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::user::{UserPtr, pod_from_bytes};
+use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::syslimits::PATH_MAX;
 use sysdefs::base::types::Dev;
 use sysdefs::dev::dkio::{DIOCMAP, DkDiskmap};
@@ -82,9 +83,6 @@ use crate::fs::vnops::{vn_close, vn_open};
 use crate::fs::vops::{Cred, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
 use sysdefs::base::errno::Errno;
-
-/// `M_DEVBUF` (`<sys/malloc.h>`): the device name buffers.
-const M_DEVBUF: i32 = 2;
 
 /// diskmap(4)'s row of the device switch, `cdev_disk_init(1,diskmap)`: the character row alone
 /// (`/dev/diskmap` has no block side).

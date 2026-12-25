@@ -102,7 +102,7 @@ use crate::file::uio::{Iovec, Uio};
 use crate::proc::{ProcGlue, Thread};
 
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
-pub(super) const M_TEMP: i32 = 127;
+pub(super) use sysdefs::base::malloc::M_TEMP;
 
 /// `DIRBLKSIZ` (`ufs/ufs/dir.h`, `DEV_BSIZE`): only for the smallest directory buffer.
 const DIRBLKSIZ: usize = 512;

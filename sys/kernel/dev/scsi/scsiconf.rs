@@ -277,6 +277,7 @@ use hal::sync::sleep::cold;
 use hal::sync::slot::LoanSlot;
 use hal::user::{XsKcopyToken, bytes_of, bytes_of_mut};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::dev::scsiio::{SBIOCDETACH, SBIOCPROBE, SbiocDevice};
 
@@ -1455,9 +1456,6 @@ impl Driver for ScsibusDriver {
         Some(scsibusactivate(dev, act))
     }
 }
-
-/// `M_TEMP`: `malloc(9)`'s type of a short-lived buffer (`vmstat -m`).
-const M_TEMP: i32 = 127;
 
 /// `scsi_autoconf`: the flags of the probe's commands, `SCSI_AUTOCONF` while the machine is
 /// cold, 0 once a bus attaches later (a hot-plugged adapter may sleep).

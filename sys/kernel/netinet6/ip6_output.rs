@@ -218,6 +218,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htonl, htons, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_IPMOPTS;
 use sysdefs::net::if_::{
     IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv6, IFCAP_TSOv6, IFF_LOOPBACK, IFF_MULTICAST,
 };
@@ -306,8 +307,6 @@ const IP6_HDR_LEN: usize = size_of::<Ip6Hdr>();
 const SIN6_LEN: usize = size_of::<SockaddrIn6>();
 /// `sizeof(struct ip6_frag)`.
 const FRAG_LEN: usize = size_of::<Ip6Frag>();
-/// `M_IPMOPTS`: internet multicast options (`malloc.h`).
-const M_IPMOPTS: i32 = 53;
 /// `offsetof(struct tcphdr, th_sum)`.
 const TH_SUM_OFFSET: i32 = offset_of!(Tcphdr, th_sum) as i32;
 /// `offsetof(struct udphdr, uh_sum)`.

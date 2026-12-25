@@ -263,7 +263,7 @@ const NFSV3_WCCCHK: i32 = 1;
 const NFS_COMMITBVECSIZ: usize = 20;
 
 /// `M_NFSREQ` (`<sys/malloc.h>`): NFS request header, the silly rename record's type.
-pub const M_NFSREQ: i32 = 22;
+pub use sysdefs::base::malloc::M_NFSREQ;
 
 /// `NFS_DIRENT_OVERHEAD` (`offsetof(struct nfs_dirent, dirent)`): the NFS cookie's two raw
 /// XDR words before each packed `struct dirent`.

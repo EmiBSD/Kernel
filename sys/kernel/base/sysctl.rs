@@ -552,10 +552,10 @@ const VMMAP_MAXLEN: usize = MAXPHYS;
 const MAXPATHLEN: usize = PATH_MAX;
 /// `NODEV` (`<sys/param.h>`): a non-existent device.
 const NODEV: Dev = -1;
-/// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
-pub(crate) const M_TEMP: i32 = 127;
 /// `M_SYSCTL` (`<sys/malloc.h>`): sysctl buffers (persistent storage).
-pub(crate) const M_SYSCTL: i32 = 11;
+pub(crate) use sysdefs::base::malloc::M_SYSCTL;
+/// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
+pub(crate) use sysdefs::base::malloc::M_TEMP;
 /// `sizeof(struct diskstats)` (`<sys/disk.h>`): the bytes of one `hw.diskstats` entry.
 pub const DISKSTATS_SIZE: usize = 112;
 /// `BYTE_ORDER` (`<machine/endian.h>`): `LITTLE_ENDIAN` (1234) or `BIG_ENDIAN` (4321).

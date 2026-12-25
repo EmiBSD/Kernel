@@ -111,6 +111,7 @@ use hal::sync::rwlock::Rwlocked;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::endian::ntohs;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::{Pid, SaFamily, Uid};
 use sysdefs::net::if_::IFQ_MAXPRIO;
 use sysdefs::net::pfvar::{
@@ -148,8 +149,6 @@ use crate::net::pf::tag::{pf_qname2qid, pf_tag_unref, pf_tagname2tag};
 use crate::net::route::{rtlabel_id2name, rtlabel_name2id};
 use crate::net::rtable::rtable_exists;
 
-/// `M_TEMP` (`<sys/malloc.h>`): a new rule's image.
-const M_TEMP: i32 = 127;
 /// `PF_ANCHOR_STACK_MAX * 8`: the transactions one opener may have.
 const PF_TRANS_MAX: u32 = PF_ANCHOR_STACK_MAX as u32 * 8;
 

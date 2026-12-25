@@ -96,7 +96,7 @@ use crate::assert::kpanic;
 use crate::dev::device::DevRef;
 
 /// `M_ACPI` (`<sys/malloc.h>`): the type the interpreter's values are counted under.
-pub const M_ACPI: i32 = 33;
+pub use sysdefs::base::malloc::M_ACPI;
 
 /// `AMLOP_ZERO`.
 pub const AMLOP_ZERO: i32 = 0x00;

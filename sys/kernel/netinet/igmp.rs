@@ -218,7 +218,7 @@ const IP_MULTICASTOPTS: i32 = 0;
 
 /// `M_MRTABLE`: the `malloc(9)` type of the router records and the pending reports
 /// (`<sys/malloc.h>`'s `mrt`).
-pub const M_MRTABLE: i32 = 56;
+pub use sysdefs::base::malloc::M_MRTABLE;
 
 /// `sizeof(struct ip)`.
 const IP_HDR_LEN: usize = size_of::<Ip>();

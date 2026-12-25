@@ -148,6 +148,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{ReadGuard, Rwlocked};
 use hal::sync::slot::{LoanSlot, ReadMostly};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::dev::usb::usb::{
     UE_DIR_IN, UE_DIR_OUT, UE_INTERRUPT, UICLASS_HID, UICLASS_VENDOR, USB_GET_REPORT,
     USB_GET_REPORT_DESC, USB_GET_REPORT_ID, USB_SET_REPORT, USBD_SHORT_XFER_OK,
@@ -192,9 +193,6 @@ use crate::dev::usb::usbdi::{
 };
 use crate::dev::usb::usbdi_util::{usbd_get_hid_descriptor, usbd_get_report_descriptor};
 use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef, M_USBDEV, PipeRef, XFER_FREE, XferRef};
-
-/// `M_TEMP`.
-const M_TEMP: i32 = 127;
 
 /// `UISUBCLASS_XBOX360_CONTROLLER`.
 const UISUBCLASS_XBOX360_CONTROLLER: u8 = 0x5d;

@@ -135,6 +135,7 @@ use core::marker::PhantomData;
 
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::syslimits::NAME_MAX;
 use sysdefs::base::types::{Daddr, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, MAXNAMLEN, dirent_size};
@@ -174,10 +175,6 @@ use crate::fs::vnode::{
 };
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_bmap, vop_strategy};
 use crate::proc::{ProcGlue, Thread};
-
-/// `M_TEMP`: miscellaneous temporary data buffers (`<sys/malloc.h>`; `bsd`'s `sys/malloc.rs`
-/// until N7 moves the header).
-const M_TEMP: i32 = 127;
 
 /// `MAX_RA`: the most read-ahead blocks of `cd9660_read`.
 const MAX_RA: usize = 32;

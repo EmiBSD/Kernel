@@ -193,9 +193,8 @@ use crate::fs::word::{I64Word, U32Word, U64Word};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::Timespec;
 
-/// `M_ISOFSNODE`: ISOFS vnode private part (`<sys/malloc.h>`; `bsd`'s `sys/malloc.rs` until N7
-/// moves the header).
-pub const M_ISOFSNODE: i32 = 58;
+/// `M_ISOFSNODE`: ISOFS vnode private part (`<sys/malloc.h>`).
+pub use sysdefs::base::malloc::M_ISOFSNODE;
 
 /// `doff_t`.
 pub type Doff = u64;
