@@ -2689,7 +2689,7 @@ mod tests {
     use super::*;
     use crate::file::descrip::{sys_close, sys_read, sys_write};
     use crate::file::event::{EV_ADD, Kevent, NOTE_DELETE, kqueue_init, sys_kevent, sys_kqueue};
-    use crate::file::uio::Iovec;
+    use crate::file::uio::{Iovec, UioRw};
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
     use crate::fs::subr::{vfs, vops_id};

@@ -36,7 +36,7 @@ name = "legacy_sched"
 path = "benches/legacy_sched.rs"
 harness = false
 
-# Host microbenchmarks of bsd's pool(9), malloc(9) and statclock, N9's "before"
+# Host microbenchmarks of bsd's malloc(9) and statclock, N9's "before"
 # (decision 43; benches/legacy_mem.rs), over host memory loaded as the physical memory, never
 # a kernel image: `cargo bench -p bsd --bench legacy_mem [--profile dev]`.
 [[bench]]
@@ -52,7 +52,7 @@ boot_config = ["alloc", "kernel/boot_config"] # OpenBSD `option BOOT_CONFIG` -> 
 diagnostic = ["hal/diagnostic", "kernel/diagnostic", "crypto/diagnostic"]   # OpenBSD `option DIAGNOSTIC` -> kassert! active (and hal's, the kernel crate's and the crypto primitives')
 debug = ["kernel/debug"] # OpenBSD `option DEBUG` -> kdassert! active (and the kernel crate's)
 kmemstats = []    # OpenBSD `option KMEMSTATS`  -> malloc(9) statistics; default (GENERIC has it)
-pool_debug = []   # OpenBSD `option POOL_DEBUG` -> pool_debug = 1
+pool_debug = ["hal/pool_debug"] # OpenBSD `option POOL_DEBUG` -> pool_debug = 1 (hal's pool(9))
 vmmap_debug = []  # OpenBSD `option VMMAP_DEBUG` -> uvm_tree_sanity, uvm_tree_size_chk, vmspace_validate
 ffs = []          # OpenBSD `option FFS`  -> the fast file system (sys/ufs), in vfsconflist[]
 ffs2 = ["ffs", "kernel/ffs2"]    # OpenBSD `option FFS2` -> FFS2 (UFS2 dinodes) support in ffs

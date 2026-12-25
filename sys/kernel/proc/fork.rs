@@ -65,8 +65,8 @@
 //!
 //! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the machine's
 //! pmap (N10), the session's
-//! terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), the limits
-//! `maxprocess`/`maxthread` (`conf/param.rs`), `log(9)`.
+//! terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), `log(9)`. The
+//! limits `maxprocess` and `maxthread` are [`MAXPROCESS`] and [`MAXTHREAD`] (N9.6).
 //!
 //! ## Deviations
 //! - `ptrace(2)` is not ported (`sys_process.c`): no process asks for fork reports
@@ -180,10 +180,11 @@ use crate::proc::pledge::pledge_fork;
 use crate::proc::resource::{PlimitRef, RLIMIT_NPROC, lim_fork};
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
-    FORK_SYSTEM, FORK_VFORK, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PID_MAX,
-    PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT,
-    PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL, PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM,
-    PS_TRACED, PinTable, ProcGlue, Process, ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
+    FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM,
+    P_THREAD, PID_MAX, PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE,
+    PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL,
+    PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, PinTable, ProcGlue, Process,
+    ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
 };
 use crate::time::clock::{self, Timespec};
 use crate::vm::map::Vmspace;
@@ -787,7 +788,7 @@ fn tablefull<G: ProcGlue>(tab: &str) {
 /// `fork_check_maxthread`: one more thread for user `uid`, within `maxthread` (the last five
 /// are root's); `EAGAIN` otherwise (and a "table is full" log, at most once per 10 seconds).
 pub fn fork_check_maxthread<G: ProcGlue>(uid: Uid) -> Result<(), Errno> {
-    let maxthread_local = G::maxthread();
+    let maxthread_local = MAXTHREAD.load(Ordering::Relaxed);
     let val = NTHREADS.fetch_add(1, Ordering::Relaxed) + 1;
     if (val > maxthread_local - 5 && uid != 0) || val > maxthread_local {
         if ratecheck(&mut LASTTFM_THREAD.lock(), &FORK_TFMRATE) {
@@ -856,7 +857,7 @@ pub fn fork1_with<G: ProcGlue>(
 
     fork_check_maxthread::<G>(uid)?;
 
-    let maxprocess_local = G::maxprocess();
+    let maxprocess_local = MAXPROCESS.load(Ordering::Relaxed);
     let nprocesses = NPROCESSES.load(Ordering::Relaxed);
     if (nprocesses >= maxprocess_local - 5 && uid != 0) || nprocesses >= maxprocess_local {
         if ratecheck(&mut LASTTFM_PROCESS.lock(), &FORK_TFMRATE) {

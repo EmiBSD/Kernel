@@ -18,17 +18,17 @@
 
 /* <CODE> */
 //! Host microbenchmarks of what N9 replaces in `bsd` (decision 43; slice N9.0.2, G5 of N9's
-//! plan): pool(9) (`sys/kern/subr_pool.rs`), malloc(9) (`sys/kern/kern_malloc.rs`) and the
-//! statistics clock (`kernel::time::clock` since N9.5), the
-//! "before" of N9.2, N9.3 and N9.5. Never part of a kernel image; it measures and changes
-//! nothing.
+//! plan): malloc(9) (`sys/kern/kern_malloc.rs`) and the statistics clock
+//! (`kernel::time::clock` since N9.5), the "before" of N9.3 and N9.5. Its rows of pool(9) went
+//! with `bsd`'s at N9.2; the native pool's are `sys/kernel/benches/mem.rs`. Never part of a
+//! kernel image; it measures and changes nothing.
 //!
 //! `cargo bench -p bsd --bench legacy_mem` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
 //!
-//! The pools and malloc(9) run on `bsd`'s own code over the kernel's page system, on a block of
+//! malloc(9) runs on `bsd`'s own code over the kernel's page system, on a block of
 //! host memory loaded as the physical memory, in the boot's order (`uvm_page_physload`,
-//! `uvm_page_init`, `kmeminit`, `percpu_init`): no recycling double. `kernel::testutil`'s
+//! `uvm_page_init`, `kmeminit`): no recycling double. `kernel::testutil`'s
 //! doubles serve what no timed loop allocates from (`hal`'s typed pools, for the clock row's
 //! address space) and the dummy timecounter.
 //!
@@ -38,24 +38,10 @@
 //! and a `kenter` per page) is in no row, and of these rows only `malloc.large` takes pages
 //! inside its loop. `mutex(9)` and spl are the host's doubles.
 //!
-//! The loops (`get_put`, `get_put_at_limit`, `fill_drain`) take the two operations as closures
-//! and name nothing of `bsd`: the "after" of N9.2 and N9.3 (`sys/hal/benches/mem.rs`) and spike
-//! S3 copy them as they are, with the sizes below.
+//! The loop (`get_put`) takes the two operations as closures and names nothing of `bsd`: the
+//! "after" of N9.3 copies it as it is, with the sizes below.
 //!
 //! What an op is:
-//! - `pool.get-put`: `pool_get(PR_NOWAIT)` of a 128-byte item and its `pool_put`. Another item
-//!   of the page stays out, so the page never changes list and no clock is read.
-//! - `pool.get-put.dyn`: the same through `&'static dyn RawPool`, the bridge every pool of the
-//!   kernel crosses today (`hal::mem::pool`, whose check and write of the value are not here).
-//! - `pool.get-put.offpage`: the same with 1 KiB items, whose page header is off the page: the
-//!   put finds it in the tree of a pool of 64 pages, 63 of them full.
-//! - `pool.get-put.cached`: the same with 128-byte items through the CPU's cache
-//!   (`pool_cache_init`), never reaching the pool's lock or its lists of lists.
-//! - `pool.get-put.hardlimit`: a pool one item under its hard limit: the get that reaches it,
-//!   a second get refused there (`PR_NOWAIT`), and the put. Three lock pairs, not two.
-//! - `pool.fill-drain-64`: one item's share of 64 gets and their 64 puts, in the same order, of
-//!   128-byte items, 31 or 32 to a page: three pages go from empty to partial and back, two of
-//!   them through full. The pool keeps its pages: none is allocated or freed.
 //! - `malloc.small`: `malloc(64, M_TEMP, M_NOWAIT)` and its `free`, from a bucket with blocks.
 //! - `malloc.page`: the same of `PAGE_SIZE` bytes: a bucket too, of one block a page.
 //! - `malloc.large`: the same of three pages, over `MAXALLOCSAVE`: the pages are taken from the
@@ -72,8 +58,7 @@
 //! before `kmeminit`). It is `rust_alloc.rs`'s ignored test `alloc_box_bench`.
 //!
 //! Each row proves what it ran, or the run stops: the allocator's own counters rise by the ops
-//! it timed (`pr_nget`, `pr_nfail`, the caches' counts through `pool_cache_pool_info`,
-//! `kern.malloc.bucket`), no op takes a page but `malloc.large`'s, and every page is back at the
+//! it timed (`kern.malloc.bucket`), no op takes a page but `malloc.large`'s, and every page is back at the
 //! row's end.
 //!
 //! The rows that exist already and are N9's baseline too, in `sys/kernel/benches/`: `syscall`
@@ -95,27 +80,20 @@ use std::vec::Vec;
 
 use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
 use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
-use bsd::kern::subr_percpu::percpu_init;
-use bsd::kern::subr_pool::{
-    pool_cache_destroy, pool_cache_init, pool_cache_pool_info, pool_destroy, pool_get, pool_init,
-    pool_put, pool_reclaim_all, pool_sethardlimit,
-};
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
 use bsd::machine::cpu::curcpu;
-use bsd::machine::intr::{IPL_VM, splclock, splx};
+use bsd::machine::intr::{splclock, splx};
 use bsd::machine::pmap::Pmap;
 use bsd::machine::{Cpu, Machine};
 use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::malloc::{KERN_MALLOC_BUCKET, M_NOWAIT, M_TEMP};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
-use bsd::sys::pool::{KinfoPool, PR_NOWAIT, Pool};
 use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
 use hal::arch::host::copy::{USER_BASE, user_bytes};
 use hal::cpu::clock::ClockFrame;
-use hal::mem::pool::RawPool;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
@@ -138,30 +116,8 @@ const REPS: usize = 7;
 /// The host memory loaded as the physical memory.
 const BLOCK_BYTES: usize = 32 << 20;
 
-/// The item of every pool but `pool.get-put.offpage`'s: its page header is in the page.
-const ITEM: usize = 128;
-
-/// The item of `pool.get-put.offpage`: eight fill a page of 8 KiB, so the header is off it.
-const ITEM_OFFPAGE: usize = 1024;
-
-/// The pages of `pool.get-put.offpage`'s pool.
-const PAGES_OFFPAGE: usize = 64;
-
-/// The items of `pool.fill-drain-64`.
-const FILL: usize = 64;
-
-/// The items `pool.get-put.hardlimit`'s pool may have out.
-const LIMIT: u32 = 8;
-
 /// What `malloc.small` asks for.
 const SMALL: usize = 64;
-
-static PLAIN: Pool = Pool::new();
-static DYN: Pool = Pool::new();
-static OFFPAGE: Pool = Pool::new();
-static CACHED: Pool = Pool::new();
-static LIMITED: Pool = Pool::new();
-static FILLED: Pool = Pool::new();
 
 /// Stops the run with `why`.
 fn fail(why: &str) -> ! {
@@ -184,7 +140,7 @@ fn got(v: Option<NonNull<u8>>) -> NonNull<u8> {
     }
 }
 
-// The loops, for the "after" to copy.
+// The loop, for the "after" to copy.
 
 /// `ops` gets, each followed by its put.
 fn get_put(
@@ -195,43 +151,6 @@ fn get_put(
     let t = Instant::now();
     for _ in 0..ops {
         put(black_box(got(get())));
-    }
-    t.elapsed()
-}
-
-/// `ops` rounds at a hard limit one item away: the get that reaches it, one that is refused,
-/// the put.
-fn get_put_at_limit(
-    ops: usize,
-    get: impl Fn() -> Option<NonNull<u8>>,
-    put: impl Fn(NonNull<u8>),
-) -> Duration {
-    let t = Instant::now();
-    for _ in 0..ops {
-        let v = black_box(got(get()));
-        if black_box(get()).is_some() {
-            fail("a get past the hard limit");
-        }
-        put(v);
-    }
-    t.elapsed()
-}
-
-/// `rounds` of 64 gets and then their 64 puts, first to last.
-fn fill_drain(
-    rounds: usize,
-    get: impl Fn() -> Option<NonNull<u8>>,
-    put: impl Fn(NonNull<u8>),
-) -> Duration {
-    let mut items = [NonNull::<u8>::dangling(); FILL];
-    let t = Instant::now();
-    for _ in 0..rounds {
-        for v in &mut items {
-            *v = got(get());
-        }
-        for v in black_box(&items) {
-            put(*v);
-        }
     }
     t.elapsed()
 }
@@ -267,8 +186,7 @@ fn report(name: &str, (min, med, max): (f64, f64, f64)) {
 // Set-up.
 
 /// A block of host memory as the physical memory, the page system and `kmeminit`, as bsd's
-/// host tests bring them up (`setup_real_memory`), once for the process; then the per-CPU
-/// memory, for the pools' caches.
+/// host tests bring them up (`setup_real_memory`), once for the process.
 fn host_memory() {
     kernel::testutil::install();
     UVMEXP.pagesize.store(PAGE_SIZE as i32, Ordering::Relaxed);
@@ -283,7 +201,6 @@ fn host_memory() {
     <Machine as Pmap>::pmap_bootstrap_lazy();
     kmeminit();
     consinit();
-    percpu_init();
 }
 
 /// The free pages, the per-CPU page caches' among them.
@@ -292,207 +209,7 @@ fn free_pages() -> i64 {
         + i64::from(UVMEXP.percpucaches.load(Ordering::Relaxed))
 }
 
-/// Runs a pool's row `f` between `pool_init` of `pp` with items of `size` bytes and its
-/// `pool_destroy`, and checks that every page came back (`pool_reclaim_all`: the page headers'
-/// pool and the caches' keep theirs otherwise).
-fn with_pool(pp: &'static Pool, size: usize, name: &'static str, f: impl FnOnce(&'static Pool)) {
-    pool_reclaim_all();
-    let before = free_pages();
-    pool_init(pp, size, 0, IPL_VM, 0, name, None);
-    f(pp);
-    check(
-        "idle pages at the end",
-        pp.pr_nidle.get(),
-        pp.pr_npages.get().into(),
-    );
-    pool_destroy(pp);
-    pool_reclaim_all();
-    if free_pages() != before {
-        fail(&std::format!(
-            "{name}: {} pages, {before} before",
-            free_pages()
-        ));
-    }
-}
-
-/// `f`'s row, during which `pp` gave `gets` items from its pages, refused `fails` and took no
-/// page.
-fn counted(
-    pp: &Pool,
-    gets: u64,
-    fails: u64,
-    f: impl FnOnce() -> (f64, f64, f64),
-) -> (f64, f64, f64) {
-    let of = |pp: &Pool| (pp.pr_nget.get(), pp.pr_nput.get(), pp.pr_nfail.get());
-    let (nget, nput, nfail) = of(pp);
-    let (npages, nalloc) = (pp.pr_npages.get(), pp.pr_npagealloc.get());
-    let r = f();
-    let (nget1, nput1, nfail1) = of(pp);
-    check("pr_nget", nget1 - nget, gets);
-    check("pr_nput", nput1 - nput, gets);
-    check("pr_nfail", nfail1 - nfail, fails);
-    check("pr_npages", pp.pr_npages.get().into(), npages.into());
-    check("pr_npagealloc", pp.pr_npagealloc.get(), nalloc);
-    r
-}
-
 // The rows.
-
-fn pool_get_put(name: &str) {
-    with_pool(&PLAIN, ITEM, "bplain", |pp| {
-        let held = got(pool_get(pp, PR_NOWAIT));
-        check(
-            "header in the page",
-            u64::from(pp.pr_phoffset.get() != 0),
-            1,
-        );
-        let r = counted(pp, run_ops(OPS), 0, || {
-            measure(OPS, || {
-                get_put(
-                    OPS,
-                    || pool_get(black_box(pp), PR_NOWAIT),
-                    |v| pool_put(black_box(pp), v),
-                )
-            })
-        });
-        pool_put(pp, held);
-        report(name, r);
-    });
-}
-
-fn pool_get_put_dyn(name: &str) {
-    with_pool(&DYN, ITEM, "bdyn", |pp| {
-        let held = got(pool_get(pp, PR_NOWAIT));
-        let raw: &'static dyn RawPool = pp;
-        let r = counted(pp, run_ops(OPS), 0, || {
-            measure(OPS, || {
-                get_put(
-                    OPS,
-                    || black_box(raw).get(PR_NOWAIT).map(|(v, _)| v),
-                    |v| black_box(raw).put(v),
-                )
-            })
-        });
-        pool_put(pp, held);
-        report(name, r);
-    });
-}
-
-fn pool_get_put_offpage(name: &str) {
-    with_pool(&OFFPAGE, ITEM_OFFPAGE, "boffpage", |pp| {
-        check(
-            "header off the page",
-            u64::from(pp.pr_phoffset.get() == 0),
-            1,
-        );
-        let per = pp.pr_itemsperpage.get() as usize;
-        // Every page full but the last, which has two items left.
-        let held: Vec<NonNull<u8>> = (0..PAGES_OFFPAGE * per - 2)
-            .map(|_| got(pool_get(pp, PR_NOWAIT)))
-            .collect();
-        check("pages", pp.pr_npages.get().into(), PAGES_OFFPAGE as u64);
-        check(
-            "headers in the tree",
-            pp.pr_phtree.iter().count() as u64,
-            PAGES_OFFPAGE as u64,
-        );
-        let r = counted(pp, run_ops(OPS), 0, || {
-            measure(OPS, || {
-                get_put(
-                    OPS,
-                    || pool_get(black_box(pp), PR_NOWAIT),
-                    |v| pool_put(black_box(pp), v),
-                )
-            })
-        });
-        for v in held {
-            pool_put(pp, v);
-        }
-        report(name, r);
-    });
-}
-
-/// The gets and puts the CPUs' caches of `pp` served, and the items `vmstat -m` shows out: the
-/// pages' count and the caches', which a put to the cache of a page's item takes under zero.
-fn cache_counts(pp: &Pool) -> (u64, u64, u32) {
-    let mut pi = KinfoPool {
-        pr_nout: pp.pr_nout.get(),
-        ..KinfoPool::default()
-    };
-    pool_cache_pool_info(pp, &mut pi);
-    (pi.pr_nget, pi.pr_nput, pi.pr_nout)
-}
-
-fn pool_get_put_cached(name: &str) {
-    with_pool(&CACHED, ITEM, "bcached", |pp| {
-        pool_cache_init(pp);
-        // The first get finds the cache empty and takes a page's item; its put leaves it on the
-        // CPU's list, which every get and put after it uses.
-        pool_put(pp, got(pool_get(pp, PR_NOWAIT)));
-        let (nget, nput, _) = cache_counts(pp);
-        // Nothing of the pages: no pr_nget, no pr_nput.
-        let r = counted(pp, 0, 0, || {
-            measure(OPS, || {
-                get_put(
-                    OPS,
-                    || pool_get(black_box(pp), PR_NOWAIT),
-                    |v| pool_put(black_box(pp), v),
-                )
-            })
-        });
-        let (nget1, nput1, nout) = cache_counts(pp);
-        check("the caches' gets", nget1 - nget, run_ops(OPS));
-        check("the caches' puts", nput1 - nput, run_ops(OPS));
-        check("items out", nout.into(), 0);
-        pool_cache_destroy(pp);
-        report(name, r);
-    });
-}
-
-fn pool_get_put_hardlimit(name: &str) {
-    with_pool(&LIMITED, ITEM, "blimit", |pp| {
-        if pool_sethardlimit(pp, LIMIT).is_err() {
-            fail("pool_sethardlimit");
-        }
-        let held: Vec<NonNull<u8>> = (1..LIMIT).map(|_| got(pool_get(pp, PR_NOWAIT))).collect();
-        let r = counted(pp, run_ops(OPS), run_ops(OPS), || {
-            measure(OPS, || {
-                get_put_at_limit(
-                    OPS,
-                    || pool_get(black_box(pp), PR_NOWAIT),
-                    |v| pool_put(black_box(pp), v),
-                )
-            })
-        });
-        check("items out", pp.pr_nout.get().into(), (LIMIT - 1).into());
-        for v in held {
-            pool_put(pp, v);
-        }
-        report(name, r);
-    });
-}
-
-fn pool_fill_drain(name: &str) {
-    with_pool(&FILLED, ITEM, "bfill", |pp| {
-        check(
-            "header in the page",
-            u64::from(pp.pr_phoffset.get() != 0),
-            1,
-        );
-        // One round takes the pages the timed ones reuse.
-        let get = || pool_get(black_box(pp), PR_NOWAIT);
-        let put = |v| pool_put(black_box(pp), v);
-        fill_drain(1, get, put);
-        check("pages", pp.pr_npages.get().into(), 3);
-        check("idle pages", pp.pr_nidle.get(), 3);
-        let rounds = OPS / FILL;
-        let ops = rounds * FILL;
-        let r = counted(pp, run_ops(ops), 0, || {
-            measure(ops, || fill_drain(rounds, get, put))
-        });
-        report(name, r);
-    });
-}
 
 /// `kb_calls` of the bucket of `size` bytes, as `vmstat -m` reads it (`kern.malloc.bucket`),
 /// through the host's user memory.
@@ -648,12 +365,6 @@ fn main() {
         .filter(|a| a != "--bench")
         .collect();
     let names = [
-        "pool.get-put",
-        "pool.get-put.dyn",
-        "pool.get-put.offpage",
-        "pool.get-put.cached",
-        "pool.get-put.hardlimit",
-        "pool.fill-drain-64",
         "malloc.small",
         "malloc.page",
         "malloc.large",
@@ -673,31 +384,18 @@ fn main() {
     host_memory();
 
     println!("# bench min median max ns/op, spread (max-min)/median, reps {REPS}");
-    let pools: [fn(&str); 6] = [
-        pool_get_put,
-        pool_get_put_dyn,
-        pool_get_put_offpage,
-        pool_get_put_cached,
-        pool_get_put_hardlimit,
-        pool_fill_drain,
-    ];
-    for (name, row) in names.iter().zip(pools) {
-        if wanted(name) {
-            row(name);
-        }
-    }
     let mallocs = [
-        (names[6], SMALL),
-        (names[7], PAGE_SIZE),
-        (names[8], 3 * PAGE_SIZE),
+        (names[0], SMALL),
+        (names[1], PAGE_SIZE),
+        (names[2], 3 * PAGE_SIZE),
     ];
     for (name, size) in mallocs {
         if wanted(name) {
             malloc_free(name, size);
         }
     }
-    if wanted(names[9]) || wanted(names[10]) {
-        clock_rows([names[9], names[10]], wanted);
+    if wanted(names[3]) || wanted(names[4]) {
+        clock_rows([names[3], names[4]], wanted);
     }
 }
 /* </CODE> */

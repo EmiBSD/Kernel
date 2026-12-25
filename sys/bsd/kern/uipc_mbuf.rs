@@ -258,7 +258,7 @@ pub(crate) mod tests {
     use std::sync::MutexGuard;
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
 
     /// Real memory, the console (so that a kernel panic in a test says why) and `mbinit`.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {

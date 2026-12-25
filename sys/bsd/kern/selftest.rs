@@ -55,10 +55,6 @@ use crate::kern::kern_task::{
     task_add, task_del, task_set, taskq_barrier, taskq_create, taskq_destroy,
 };
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_set};
-use crate::kern::subr_pool::{
-    pool_cache_init, pool_cache_pool_info, pool_destroy, pool_get, pool_init, pool_put,
-    pool_reclaim,
-};
 use crate::kern::subr_prf::Str;
 use crate::kern::uipc_mbuf::{
     MBUF_MEM_ALLOC, MBUF_MEM_LIMIT, MBUFPL, MTAGPL, m_adj, m_copyback, m_copydata, m_copym,
@@ -100,7 +96,6 @@ use crate::sys::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA, PACKET_TAG_GRE};
 use crate::sys::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{NODEV, PAGE_SIZE, PWAIT};
-use crate::sys::pool::{KinfoPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PR_ZERO, Pool};
 use crate::sys::proc::{Proc, ProcExt};
 use crate::sys::sockio::SIOCSIFFLAGS;
 use crate::sys::stat::S_IFCHR;
@@ -112,6 +107,8 @@ use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::sys::vnode::IO_NDELAY;
 #[cfg(machine_x86)]
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
+use hal::mem::pool::{self, BoxPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PoolBox};
+use hal::sync::mutex::Mutexed;
 use hal::vm::pmap::PMAP_WIRED;
 use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
@@ -132,6 +129,7 @@ use kernel::vm::types::{
     PROT_MASK, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_PGA_ZERO, UVM_PLA_NOWAIT, UVM_PLA_WAITOK,
     UVM_PLA_ZERO, uvm_mapflag,
 };
+use sysdefs::base::pool::KinfoPoolCacheCpu;
 use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 
 /// A value that is neither all zeros nor all ones.
@@ -482,7 +480,7 @@ pub fn pmap_reuse() {
 }
 
 /// The pool the stress test allocates from.
-static STRESS_POOL: Pool = Pool::new();
+static STRESS_POOL: BoxPool<[u8; 48]> = BoxPool::new();
 
 /// Fills a block with a byte pattern derived from its index and checks it back.
 fn fill_and_check(p: NonNull<u8>, len: usize, seed: u8) -> bool {
@@ -553,43 +551,43 @@ pub fn malloc_pool_stress() {
     drop(v);
 
     // A pool of 48-byte items: take 300 (more than a page's worth), check, return, repeat.
-    pool_init(&STRESS_POOL, 48, 0, IPL_NONE, 0, "stress", None);
-    let mut pool_ok = true;
+    let mut pool_ok = STRESS_POOL.init(IPL_NONE, 0, "stress").is_ok();
+    let pattern = |seed: u8| -> [u8; 48] { core::array::from_fn(|k| seed.wrapping_add(k as u8)) };
     for round in 0..3u8 {
-        let mut items: Vec<NonNull<u8>> = Vec::with_capacity(300);
+        let mut items: Vec<PoolBox<[u8; 48]>> = Vec::with_capacity(300);
         for i in 0..300u32 {
-            let flags = if round == 2 {
-                PR_NOWAIT | PR_ZERO
+            let item = if round == 2 {
+                // PR_ZERO: the item another round wrote comes back as zeroes.
+                STRESS_POOL.get_zeroed(PR_NOWAIT).map(|mut b| {
+                    pool_ok &= *b == [0; 48];
+                    *b = pattern(i as u8);
+                    b
+                })
             } else {
-                PR_NOWAIT
+                STRESS_POOL.get(PR_NOWAIT, || pattern(i as u8))
             };
-            let Some(p) = pool_get(&STRESS_POOL, flags) else {
+            let Some(item) = item else {
                 pool_ok = false;
                 break;
             };
-            if flags & PR_ZERO != 0 {
-                // SAFETY: a 48-byte item of the pool, this test's.
-                pool_ok &= (0..48).all(|k| (unsafe { ptr::read_volatile(p.as_ptr().add(k)) }) == 0);
-            }
-            pool_ok &= fill_and_check(p, 48, i as u8);
-            items.push(p);
+            items.push(item);
         }
         pool_ok &= items.len() == 300;
-        let mut seen = items.clone();
+        let mut seen: Vec<usize> = items.iter().map(|b| PoolBox::as_ptr(b).addr()).collect();
         seen.sort_unstable();
-        pool_ok &= seen
-            .windows(2)
-            .all(|w| w[1].as_ptr() as usize - w[0].as_ptr() as usize >= 48);
-        for (i, p) in items.iter().enumerate() {
-            pool_ok &= fill_and_check(*p, 48, (i as u8).wrapping_add(round));
-        }
-        for p in items {
-            pool_put(&STRESS_POOL, p);
+        pool_ok &= seen.windows(2).all(|w| w[1] - w[0] >= 48);
+        for (i, item) in items.iter_mut().enumerate() {
+            pool_ok &= **item == pattern(i as u8);
+            let seed = (i as u8).wrapping_add(round);
+            **item = pattern(seed);
+            pool_ok &= core::hint::black_box(&**item) == &pattern(seed);
         }
     }
-    let reclaimed = pool_reclaim(&STRESS_POOL);
-    pool_ok &= STRESS_POOL.pr_nout.get() == 0;
-    pool_destroy(&STRESS_POOL);
+    let reclaimed = STRESS_POOL.reclaim();
+    pool_ok &= STRESS_POOL.nout() == 0;
+    if pool_ok {
+        STRESS_POOL.destroy();
+    }
     ok &= pool_ok;
 
     let free_after = UVMEXP.free.load(Ordering::Relaxed);
@@ -1998,17 +1996,21 @@ const MPSTRESS_UVM_ROUNDS: u32 = 1000;
 const MPSTRESS_UVM_PAGES: usize = 4;
 /// Exchange slots per pool, through which items cross CPUs.
 const MPSTRESS_XCHG: usize = 32;
-/// The item sizes of the stress pools: a cache item's minimum, a mid size, and one that
-/// needs the multi-page allocator.
-const MPSTRESS_SIZES: [usize; 3] = [32, 256, 2048];
+/// A stress pool, its items of `W` 64-bit words, with those in transit between CPUs.
+struct MpstressPool<const W: usize> {
+    pool: BoxPool<[AtomicU64; W]>,
+    xchg: [Mutexed<Option<PoolBox<[AtomicU64; W]>>>; MPSTRESS_XCHG],
+}
 
-/// The stress pools: 32 bytes at `IPL_VM` (mutex), 256 bytes `PR_RWLOCK` (rwlock, only
-/// `PR_WAITOK` gets), 2048 bytes `PR_WAITOK` (`pool_allocator_multi_ni`, which takes the
-/// kernel lock).
-static MPSTRESS_POOLS: [Pool; 3] = [const { Pool::new() }; 3];
-/// Items in transit between CPUs, per pool.
-static MPSTRESS_SLOTS: [[AtomicPtr<u8>; MPSTRESS_XCHG]; 3] =
-    [const { [const { AtomicPtr::new(ptr::null_mut()) }; MPSTRESS_XCHG] }; 3];
+/// What a thread holds of one pool in a round.
+type MpstressHeld<const W: usize> = [Option<PoolBox<[AtomicU64; W]>>; MPSTRESS_POOL_ITEMS];
+
+/// 32 bytes, a cache item's minimum, at `IPL_VM` (mutex), cached.
+static MPSTRESS_32: MpstressPool<4> = MpstressPool::new();
+/// 256 bytes `PR_RWLOCK` (rwlock, only `PR_WAITOK` gets), which has no per-CPU caches.
+static MPSTRESS_256: MpstressPool<32> = MpstressPool::new();
+/// 2048 bytes `PR_WAITOK` (`pool_allocator_multi_ni`, which takes the kernel lock), cached.
+static MPSTRESS_2K: MpstressPool<256> = MpstressPool::new();
 /// The barrier's interlock.
 static MPSTRESS_MTX: Mutex = Mutex::new(IPL_NONE);
 /// The phase the threads may run: 0 wait, 1 pool, 2 pmemrange, 3 uvm, 4 exit.
@@ -2074,27 +2076,112 @@ fn mpstress_rand(state: &mut u64) -> u64 {
     x
 }
 
-/// The words of a pool item of `size` bytes.
-fn mpstress_words(p: NonNull<u8>, size: usize) -> &'static [AtomicU64] {
-    // SAFETY: `size` bytes of an item this test holds, 8-byte aligned (pool items are).
-    unsafe { core::slice::from_raw_parts(p.as_ptr().cast::<AtomicU64>(), size / 8) }
-}
-
-/// Fills an item with `tag`: word `k` holds `tag ^ k`.
-fn mpstress_fill(p: NonNull<u8>, size: usize, tag: u64) {
-    for (k, w) in mpstress_words(p, size).iter().enumerate() {
-        w.store(tag ^ k as u64, Ordering::Relaxed);
+impl<const W: usize> MpstressPool<W> {
+    const fn new() -> Self {
+        Self {
+            pool: BoxPool::new(),
+            xchg: [const { Mutexed::new(IPL_NONE, None) }; MPSTRESS_XCHG],
+        }
     }
-}
 
-/// Whether an item still holds the tag in its first word everywhere.
-fn mpstress_check(p: NonNull<u8>, size: usize) -> bool {
-    let words = mpstress_words(p, size);
-    let tag = words[0].load(Ordering::Relaxed);
-    words
-        .iter()
-        .enumerate()
-        .all(|(k, w)| w.load(Ordering::Relaxed) == tag ^ k as u64)
+    /// Whether an item still holds the tag of its first word everywhere: word `k` is `tag ^ k`.
+    fn intact(item: &[AtomicU64; W]) -> bool {
+        let tag = item[0].load(Ordering::Relaxed);
+        item.iter()
+            .zip(0..)
+            .all(|(w, k)| w.load(Ordering::Relaxed) == tag ^ k)
+    }
+
+    /// Gives `item` back, checked.
+    fn put(item: PoolBox<[AtomicU64; W]>) {
+        if !Self::intact(&item) {
+            mpstress_fail(1);
+        }
+    }
+
+    /// Fills `held` with items (`PR_WAITOK` always, or by turns with `PR_NOWAIT`), each with a
+    /// tag of its own from `tag` on.
+    fn take(
+        &'static self,
+        held: &mut MpstressHeld<W>,
+        always_wait: bool,
+        tag: u64,
+        rand: &mut u64,
+    ) {
+        for (h, i) in held.iter_mut().zip(0..) {
+            let waitok = always_wait || mpstress_rand(rand) & 1 == 0;
+            let flags = if waitok { PR_WAITOK } else { PR_NOWAIT };
+            let item = self
+                .pool
+                .get(flags, || [const { AtomicU64::new(0) }; W])
+                .inspect(|item| {
+                    MPSTRESS_STATS[0].fetch_add(1, Ordering::Relaxed);
+                    for (w, k) in item.iter().zip(0..) {
+                        w.store((tag + i) ^ k, Ordering::Relaxed);
+                    }
+                });
+            if item.is_none() {
+                if waitok {
+                    mpstress_fail(0);
+                } else {
+                    MPSTRESS_STATS[1].fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            *h = item;
+        }
+    }
+
+    /// Hands some items to the other CPUs and takes theirs.
+    fn exchange(&'static self, held: &mut MpstressHeld<W>, rand: &mut u64) {
+        for h in held.iter_mut().take(4) {
+            let slot = &self.xchg[(mpstress_rand(rand) as usize) % MPSTRESS_XCHG];
+            let ours = h.take();
+            *h = core::mem::replace(&mut *slot.lock(), ours);
+            if h.is_some() {
+                MPSTRESS_STATS[2].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Checks everything and gives it back, in a shuffled order.
+    fn give(held: &mut MpstressHeld<W>, rand: &mut u64) {
+        let start = (mpstress_rand(rand) as usize) % MPSTRESS_POOL_ITEMS;
+        held.rotate_left(start);
+        held.iter_mut().filter_map(Option::take).for_each(Self::put);
+    }
+
+    /// The items left in transit go back.
+    fn drain(&'static self) {
+        for slot in &self.xchg {
+            let item = slot.lock().take();
+            if let Some(item) = item {
+                Self::put(item);
+            }
+        }
+    }
+
+    /// Every item is back, the threads' caches are flushed: every page can be given back and the
+    /// pool can go. Whether so, the gets its caches served and the pages it had.
+    fn finish(&'static self, ncpus: usize) -> (bool, u64, u64) {
+        let Some(serial) = self.pool.serial() else {
+            return (false, 0, 0);
+        };
+        let mut cpus = vec![KinfoPoolCacheCpu::default(); ncpus];
+        let cached = pool::cache_cpus(serial, &mut cpus).flatten().is_some();
+        let gets = if cached {
+            cpus.iter().map(|c| c.pr_nget).sum()
+        } else {
+            0
+        };
+        let pages = self.pool.npages();
+        let mut ok = self.pool.nout() == 0;
+        self.pool.reclaim();
+        ok &= pool::info(serial).is_some_and(|pi| pi.pr_npages == 0 && pi.pr_nitems == 0);
+        if ok {
+            self.pool.destroy();
+        }
+        (ok, gets, pages)
+    }
 }
 
 /// Waits at barrier `b` until `PHASE` reaches `next`; the last thread to arrive runs `last`
@@ -2122,16 +2209,9 @@ fn mpstress_barrier(b: usize, next: u32, last: fn()) {
 /// The end of the pool phase, on the last thread to finish it: the items left in transit go
 /// back, and the pmemrange phase starts from the free page count read now.
 fn mpstress_pool_done() {
-    for (pi, pp) in MPSTRESS_POOLS.iter().enumerate() {
-        for slot in &MPSTRESS_SLOTS[pi] {
-            if let Some(p) = NonNull::new(slot.swap(ptr::null_mut(), Ordering::AcqRel)) {
-                if !mpstress_check(p, MPSTRESS_SIZES[pi]) {
-                    mpstress_fail(1);
-                }
-                pool_put(pp, p);
-            }
-        }
-    }
+    MPSTRESS_32.drain();
+    MPSTRESS_256.drain();
+    MPSTRESS_2K.drain();
     MPSTRESS_FREE[0].store(UVMEXP.free.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
@@ -2158,62 +2238,20 @@ fn mpstress_nothing() {}
 /// and `PR_NOWAIT`), tags them, passes some to other CPUs through the exchange slots and
 /// takes theirs, checks every item and gives them all back.
 fn mpstress_pool_phase(me: usize, rand: &mut u64) {
-    let mut held: [[Option<NonNull<u8>>; MPSTRESS_POOL_ITEMS]; 3] =
-        [[None; MPSTRESS_POOL_ITEMS]; 3];
+    let mut small: MpstressHeld<4> = [const { None }; MPSTRESS_POOL_ITEMS];
+    let mut mid: MpstressHeld<32> = [const { None }; MPSTRESS_POOL_ITEMS];
+    let mut big: MpstressHeld<256> = [const { None }; MPSTRESS_POOL_ITEMS];
     for round in 0..MPSTRESS_POOL_ROUNDS {
-        for (pi, pp) in MPSTRESS_POOLS.iter().enumerate() {
-            let size = MPSTRESS_SIZES[pi];
-            for (i, h) in held[pi].iter_mut().enumerate() {
-                let waitok = pi == 1 || mpstress_rand(rand) & 1 == 0;
-                let flags = if waitok { PR_WAITOK } else { PR_NOWAIT };
-                let flags = if i % 5 == 0 { flags | PR_ZERO } else { flags };
-                let Some(p) = pool_get(pp, flags) else {
-                    if waitok {
-                        mpstress_fail(0);
-                    } else {
-                        MPSTRESS_STATS[1].fetch_add(1, Ordering::Relaxed);
-                    }
-                    continue;
-                };
-                MPSTRESS_STATS[0].fetch_add(1, Ordering::Relaxed);
-                if flags & PR_ZERO != 0
-                    && mpstress_words(p, size)
-                        .iter()
-                        .any(|w| w.load(Ordering::Relaxed) != 0)
-                {
-                    mpstress_fail(1);
-                }
-                let tag = ((me as u64) << 56) | (u64::from(round) << 32) | ((pi * 64 + i) as u64);
-                mpstress_fill(p, size, tag);
-                *h = Some(p);
-            }
-        }
-
-        // Hand some items to the other CPUs and take theirs.
-        for (pi, items) in held.iter_mut().enumerate() {
-            for h in items.iter_mut().take(4) {
-                let slot = &MPSTRESS_SLOTS[pi][(mpstress_rand(rand) as usize) % MPSTRESS_XCHG];
-                let theirs =
-                    slot.swap(h.map_or(ptr::null_mut(), NonNull::as_ptr), Ordering::AcqRel);
-                if NonNull::new(theirs).is_some() {
-                    MPSTRESS_STATS[2].fetch_add(1, Ordering::Relaxed);
-                }
-                *h = NonNull::new(theirs);
-            }
-        }
-
-        // Check everything and give it back, in a shuffled order.
-        for (pi, items) in held.iter_mut().enumerate() {
-            let start = (mpstress_rand(rand) as usize) % MPSTRESS_POOL_ITEMS;
-            for k in 0..MPSTRESS_POOL_ITEMS {
-                if let Some(p) = items[(start + k) % MPSTRESS_POOL_ITEMS].take() {
-                    if !mpstress_check(p, MPSTRESS_SIZES[pi]) {
-                        mpstress_fail(1);
-                    }
-                    pool_put(&MPSTRESS_POOLS[pi], p);
-                }
-            }
-        }
+        let tag = ((me as u64) << 56) | (u64::from(round) << 32);
+        MPSTRESS_32.take(&mut small, false, tag, rand);
+        MPSTRESS_256.take(&mut mid, true, tag + 64, rand);
+        MPSTRESS_2K.take(&mut big, false, tag + 128, rand);
+        MPSTRESS_32.exchange(&mut small, rand);
+        MPSTRESS_256.exchange(&mut mid, rand);
+        MPSTRESS_2K.exchange(&mut big, rand);
+        MpstressPool::give(&mut small, rand);
+        MpstressPool::give(&mut mid, rand);
+        MpstressPool::give(&mut big, rand);
     }
 }
 
@@ -2481,6 +2519,9 @@ fn mpstress_thread(arg: *mut core::ffi::c_void) {
     if MPSTRESS_RAN_ON[me].load(Ordering::Relaxed) != cpu_number() {
         mpstress_fail(5);
     }
+    // This CPU's caches go back to the pools, which mpstress() then destroys.
+    MPSTRESS_32.pool.cache_flush();
+    MPSTRESS_2K.pool.cache_flush();
 
     crate::sys::systm::kernel_lock();
     mtx_enter(&MPSTRESS_MTX);
@@ -2491,7 +2532,7 @@ fn mpstress_thread(arg: *mut core::ffi::c_void) {
 }
 
 /// `selftest=mpstress` (M11a's exit test): one kernel thread per running CPU, each pegged to
-/// its CPU and started together, hammers three shared pools with per-CPU caches
+/// its CPU and started together, hammers three shared pools, two with per-CPU caches
 /// (`pool_cache_init`), then `uvm_pglistalloc`/`uvm_pglistfree`, then uvm's fault path
 /// (M11e: pageable kernel memory faulted in through the trap, and a shared anonymous map);
 /// prints `selftest: mpstress pool ok (<N> cpus, ...)`, `selftest: mpstress pmemrange ok
@@ -2516,36 +2557,21 @@ pub fn mpstress() -> bool {
     MPSTRESS_NTHREADS.store(ncpus as u32, Ordering::Relaxed);
     mtx_init(&MPSTRESS_MTX, IPL_NONE);
 
-    pool_init(
-        &MPSTRESS_POOLS[0],
-        MPSTRESS_SIZES[0],
-        0,
-        IPL_VM,
-        0,
-        "mpstress32",
-        None,
-    );
-    pool_init(
-        &MPSTRESS_POOLS[1],
-        MPSTRESS_SIZES[1],
-        0,
-        IPL_NONE,
-        PR_WAITOK | PR_RWLOCK,
-        "mpstress256",
-        None,
-    );
-    pool_init(
-        &MPSTRESS_POOLS[2],
-        MPSTRESS_SIZES[2],
-        0,
-        IPL_NONE,
-        PR_WAITOK,
-        "mpstress2k",
-        None,
-    );
-    for pp in &MPSTRESS_POOLS {
-        pool_cache_init(pp);
+    if MPSTRESS_32.pool.init(IPL_VM, 0, "mpstress32").is_err()
+        || MPSTRESS_256
+            .pool
+            .init(IPL_NONE, PR_WAITOK | PR_RWLOCK, "mpstress256")
+            .is_err()
+        || MPSTRESS_2K
+            .pool
+            .init(IPL_NONE, PR_WAITOK, "mpstress2k")
+            .is_err()
+    {
+        kprintf!("selftest: mpstress pool FAILED (pool_init)\n");
+        return false;
     }
+    MPSTRESS_32.pool.cache_init();
+    MPSTRESS_2K.pool.cache_init();
     // The uvm phase's shared anonymous map: one slice of MPSTRESS_UVM_PAGES pages per thread.
     let vm = uvmspace_alloc(
         <Machine as VmParam>::VM_MIN_ADDRESS,
@@ -2596,25 +2622,14 @@ pub fn mpstress() -> bool {
     mtx_leave(&MPSTRESS_MTX);
     let elapsed_ms = nsecuptime().wrapping_sub(start_ns) / 1_000_000;
 
-    // Every item is back: the pools' own count plus the caches' must be zero; then the caches
-    // go and every page of the three pools must be reclaimable.
-    let mut pool_ok = true;
-    let mut cache_gets = 0u64;
-    let mut pages_reclaimed = 0u32;
-    for pp in &MPSTRESS_POOLS {
-        let mut pi = KinfoPool {
-            pr_nout: pp.pr_nout.get(),
-            ..KinfoPool::default()
-        };
-        pool_cache_pool_info(pp, &mut pi);
-        cache_gets += pi.pr_nget;
-        pool_ok &= pi.pr_nout == 0;
-        #[cfg(feature = "multiprocessor")]
-        crate::kern::subr_pool::pool_cache_destroy(pp);
-        pages_reclaimed += pp.pr_npages.get();
-        pool_reclaim(pp);
-        pool_ok &= pp.pr_npages.get() == 0 && pp.pr_nitems.get() == 0;
-    }
+    let ends = [
+        MPSTRESS_32.finish(ncpus),
+        MPSTRESS_256.finish(ncpus),
+        MPSTRESS_2K.finish(ncpus),
+    ];
+    let pool_ok = ends.iter().all(|e| e.0);
+    let cache_gets: u64 = ends.iter().map(|e| e.1).sum();
+    let pages_reclaimed: u64 = ends.iter().map(|e| e.2).sum();
 
     MPSTRESS_VM.store(ptr::null_mut(), Ordering::Relaxed);
     uvmspace_free(vm);

@@ -40,6 +40,9 @@
 //!   page-aligned allocations of the host's allocator, the bytes out counted per thread.
 //! - `PoolBackend`: each pool a host allocation layout and an atomic `pr_nout`; its
 //!   `set_hiwat` and `cache_init` recorded by the pool's name ([`pool_knobs`]).
+//! - `MemHost`: pages of the host's allocator, a clock per test thread that moves only when the
+//!   test says so ([`clock_advance`]), whether a get may wait ([`set_may_wait`]) and the
+//!   `yield()`s counted ([`yields`]).
 //! - `Malloc`: host blocks aligned to `MALLOC_ALIGN`, the bytes out counted per thread and
 //!   malloc type.
 //! - The user copy is no bridge (N4.8b): `hal::arch::host::copy`, the host machine's, whose
@@ -65,6 +68,7 @@ use crate::cons::Console;
 use crate::cpu::intr::IntrHardware;
 use crate::mem::kmbuf::{PageKind, PageMemory};
 use crate::mem::malloc::{MALLOC_ALIGN, Malloc};
+use crate::mem::memhost::{MemHost, PoolPages};
 use crate::mem::pool::{PR_WAITOK, PageSource, PoolBackend, RawPool};
 use crate::prf::Printf;
 use crate::sync::sleep::{INFSLP, Sleep};
@@ -479,6 +483,99 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+std::thread_local! {
+    /// This test thread's `getnsecuptime()`.
+    static CLOCK: Cell<u64> = const { Cell::new(0) };
+    /// Whether a `PR_WAITOK` get of this test thread may sleep.
+    static MAY_WAIT: Cell<bool> = const { Cell::new(true) };
+    /// The `yield()`s of this test thread.
+    static YIELDS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A page source over the host's allocator: pages of any power of two from `PAGE_SIZE` to
+/// 1 MB, aligned to their size.
+pub(crate) struct HostPages {
+    /// The bytes out.
+    pub(crate) out: AtomicUsize,
+    /// How many more pages it gives before it refuses.
+    pub(crate) left: AtomicUsize,
+}
+
+impl HostPages {
+    /// A source that gives `left` pages.
+    pub(crate) const fn new(left: usize) -> Self {
+        Self {
+            out: AtomicUsize::new(0),
+            left: AtomicUsize::new(left),
+        }
+    }
+
+    /// The host's layout of a page of `len` bytes.
+    fn layout(len: usize) -> Layout {
+        Layout::from_size_align(len, len).expect("a page's layout")
+    }
+}
+
+impl PageSource for HostPages {
+    fn alloc(&self, len: usize, _aligned: bool, _wait: bool) -> Option<NonNull<u8>> {
+        self.left
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .ok()?;
+        self.out.fetch_add(len, Ordering::Relaxed);
+        // SAFETY: the layout is not of size zero.
+        NonNull::new(unsafe { alloc(Self::layout(len)) })
+    }
+
+    fn free(&self, page: NonNull<u8>, len: usize, _aligned: bool) {
+        self.out.fetch_sub(len, Ordering::Relaxed);
+        self.left.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: a page of `alloc`, with the same length.
+        unsafe { dealloc(page.as_ptr(), Self::layout(len)) }
+    }
+
+    fn sizes(&self) -> usize {
+        ((1 << 21) - 1) & !(crate::arch::current::param::PAGE_SIZE - 1) | 1
+    }
+}
+
+/// `MemHost`'s double.
+struct TestHost;
+
+impl MemHost for TestHost {
+    fn pool_pages(&self, _which: PoolPages) -> &'static dyn PageSource {
+        static PAGES: HostPages = HostPages::new(usize::MAX / 2);
+        &PAGES
+    }
+
+    fn uptime_nsec(&self) -> u64 {
+        CLOCK.get()
+    }
+
+    fn yield_now(&self) {
+        YIELDS.set(YIELDS.get() + 1);
+    }
+
+    fn may_wait(&self) -> bool {
+        MAY_WAIT.get()
+    }
+}
+
+/// Moves this test thread's clock on by `ns`.
+pub(crate) fn clock_advance(ns: u64) {
+    CLOCK.set(CLOCK.get() + ns);
+}
+
+/// Whether a `PR_WAITOK` get of this test thread may sleep (it may, from the start).
+pub(crate) fn set_may_wait(may: bool) {
+    MAY_WAIT.set(may);
+}
+
+/// The `yield()`s of this test thread so far.
+pub(crate) fn yields() -> u32 {
+    YIELDS.get()
+}
+
+static TEST_HOST: TestHost = TestHost;
 static TEST_INTR: TestIntr = TestIntr;
 static TEST_SLEEP: TestSleep = TestSleep;
 static TEST_PAGES: TestPages = TestPages;
@@ -495,6 +592,7 @@ pub(crate) fn install() {
         let _ = crate::cpu::intr::install(&TEST_INTR);
         let _ = bridges::register_sleep(&TEST_SLEEP);
         let _ = bridges::register_pool_backend(&TEST_POOLS);
+        let _ = bridges::register_mem_host(&TEST_HOST);
         let _ = bridges::register_malloc(&TEST_MALLOC);
         let _ = bridges::register_console(&TEST_CONS);
         let _ = bridges::register_printf(&TEST_PRINTF);

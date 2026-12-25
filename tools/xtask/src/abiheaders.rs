@@ -1,0 +1,2415 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! `cargo xtask abi-headers --arch arm64 [--check]`: the kernel's definitions of the ABI held to
+//! OpenBSD's headers with a C compiler (N9.0.6, decision 74).
+//!
+//! Every fact of the user-visible ABI has two texts: the header in the release's `include/`,
+//! which userland compiles, and a module of `sysdefs` (`sys/lib/sysdefs/`), which the kernel
+//! compiles. The header is the specification. This command reads what each module defines and
+//! its `c_abi!` block (`sys/lib/sysdefs/base/cabi.rs` describes the rows), asks DevTools' clang
+//! for the value of each constant and the layout of each type, and writes the answers as the
+//! `const` assertions of `sys/lib/sysdefs/check/arm64.rs`, a tracked file that every build of
+//! `sysdefs` evaluates. So a slip on the Rust side stops the next `just build`, with no C
+//! compiler at hand, and a change of the headers (a pin move) or of the file by hand stops
+//! `--check`, which writes nothing.
+//!
+//! Four steps:
+//! - [`scan`]: a line scanner over rustfmt's text (no parser crate): the public `const`s and
+//!   `static`s, `struct`s with their fields, `enum`s with their variants, `type`s, and the
+//!   `c_abi!` rows. A public item of a bound module that neither has a C name by default nor a
+//!   row is an error; a module with no `c_abi!` block is not bound, and is counted and named in
+//!   every run's output until it is.
+//! - [`probe`]: one C file per module (two when it has `kernel` rows, the second compiled with
+//!   `-D_KERNEL`), a `const` object per question. It is compiled and never run.
+//! - [`read_ir`]: the objects' values out of clang's LLVM text (`-S -emit-llvm`).
+//! - [`expectations`]: the assertions.
+//!
+//! The headers are the ones the release ships: `manual::copy_headers`, the function behind
+//! `cargo xtask include`, copies them to `target/abi-headers/<arch>/include`; `<limits.h>` and
+//! the like come from the pin's own `include/`, and a `-D_KERNEL` probe also sees the pin's
+//! `sys/`. The reference tree must be at its pin with no local change under those two
+//! directories, since the release's headers are copied from that working tree.
+//!
+//! No side is taken at its word. A hole of ours, or a field called ours, that lies where the C
+//! has a member is an error (clang's list of each type's members says so, [`cover`]); so is a
+//! `rust` name the headers define, and a public item the scanner does not read. Every run prints
+//! each row that leaves something out, with its reason. What is not proved: a function-like macro
+//! against its `const fn` (their unit tests are), a field's C type beyond its offset and size,
+//! and the order of the bit-fields within the integer that holds them here.
+//!
+//! arm64 only (decision 44): amd64's run is N10's, over the same rows.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::Result;
+
+/// The crate whose definitions are checked.
+const SYSDEFS: &str = "sys/lib/sysdefs";
+
+/// The generated file.
+const EXPECTATIONS: &str = "sys/lib/sysdefs/check/arm64.rs";
+
+/// clang's name of the architecture's OpenBSD.
+const TARGET: &str = "aarch64-unknown-openbsd";
+
+/// Rust's keywords that are fine names in C: a field `type_` is the C's `type`.
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "box", "crate", "dyn", "final", "fn", "gen", "impl", "in", "let",
+    "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "self",
+    "super", "trait", "try", "type", "unsafe", "use", "virtual", "where", "yield",
+];
+
+/// Where a name of ours stands against the C's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Class {
+    /// In the headers as userland compiles them.
+    C,
+    /// In the headers under `_KERNEL`.
+    Kernel,
+    /// Ours: no such C name.
+    Rust,
+    /// The C has it, asked, in a form that cannot be compared; the reason.
+    Unchecked(String),
+    /// Deliberately not the header's value; the reason.
+    Differs(String),
+}
+
+/// How a constant's value is compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// As an integer.
+    Value,
+    /// As bytes: a `&[u8]`, a `&str`, a `[u8; N]`.
+    Bytes,
+    Str,
+    Array,
+    /// Neither: a table, a tuple.
+    Other,
+}
+
+/// A public constant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Const {
+    name: String,
+    c: String,
+    form: Form,
+    class: Class,
+}
+
+/// What a `c_abi!` row binds a type to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tag {
+    Struct,
+    Union,
+    Typedef,
+    Enum,
+}
+
+/// What a field of ours (or a variant) is in the C.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bound {
+    /// The member (`u.b` for one inside another) or the enumerator of this name.
+    To(String),
+    /// These bit-fields, in one integer.
+    Bits(String),
+    /// A named hole: no member, which the C's own list of members confirms.
+    Hole,
+    /// No member of the C's; the reason.
+    Ours(String),
+}
+
+/// A type bound to a C one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Type {
+    rust: String,
+    tag: Tag,
+    /// The C name: `ifreq`, or `pf_rule.divert` for the anonymous type of a member.
+    c: String,
+    kernel: bool,
+    /// A Rust `type`, whose sign is checked when the C's is an integer.
+    alias: bool,
+    /// Made by a macro of the module: its fields are the row's.
+    made: bool,
+    fields: Vec<(String, Bound)>,
+    /// The reasons of its `differs size`, `differs align` and `differs sign` rows.
+    differs: BTreeMap<String, String>,
+    /// The reason of an `unchecked` row: nothing but the C type's existence is asked.
+    unchecked: Option<String>,
+}
+
+/// A module of `sysdefs` with a `c_abi!` block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Module {
+    /// Relative to the crate: `net/if_.rs`.
+    path: String,
+    headers: Vec<String>,
+    after: Vec<String>,
+    kernel_after: Vec<String>,
+    consts: Vec<Const>,
+    types: Vec<Type>,
+    /// The types of `rust` rows.
+    our_types: Vec<String>,
+    /// Public constants a macro makes, out of the scanner's sight.
+    hidden: Vec<String>,
+}
+
+/// A module without one: its path and how many public items it defines.
+type Unbound = (String, usize);
+
+/// A public type as the scanner sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Item {
+    name: String,
+    kind: ItemKind,
+    /// The attributes above it, joined.
+    attrs: String,
+    /// The fields of a struct (and whether each is public) or the variants of an enum.
+    fields: Vec<(String, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKind {
+    Struct,
+    Enum,
+    Alias,
+}
+
+/// What one file defines, before its rows are applied.
+#[derive(Debug, Default)]
+struct Source {
+    headers: Vec<String>,
+    /// Name (`aux_id::AUX_null` in an inline module) and type.
+    consts: Vec<(String, String)>,
+    types: Vec<Item>,
+    /// How many types the module's own macros make, and which constants.
+    made: usize,
+    hidden: Vec<String>,
+    /// An `Upstream:` line, of a header or not.
+    upstream: bool,
+    /// The text inside `c_abi! { .. }`.
+    rows: Option<String>,
+}
+
+/// The identifier `s` starts with.
+fn ident(s: &str) -> &str {
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    &s[..end]
+}
+
+/// The item a line declares after `prefix` (`pub struct `): its name and the rest of the line.
+fn decl<'a>(line: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+    let rest = line.strip_prefix(prefix)?;
+    let rest = rest.strip_prefix("r#").unwrap_or(rest);
+    let name = ident(rest);
+    (!name.is_empty()).then(|| (name, &rest[name.len()..]))
+}
+
+/// The constant a line declares, and its type: `pub const X: T = ..` or `pub static X: T`.
+fn const_decl(line: &str) -> Option<(&str, &str)> {
+    let (name, rest) = decl(line, "pub const ").or_else(|| decl(line, "pub static "))?;
+    let ty = rest.strip_prefix(':')?;
+    Some((name, ty.split(" =").next().unwrap_or(ty).trim()))
+}
+
+/// The headers an `//! Upstream: <path> @ <commit>[, <path> @ <commit>]` line names, as C
+/// includes them. A `.c` file and a header outside `sys/` are none.
+fn upstream_headers(line: &str) -> Vec<String> {
+    let files = line.strip_prefix("//! Upstream: ").unwrap_or("").split(',');
+    files
+        .filter_map(|f| f.split(" @").next()?.trim().strip_prefix("sys/"))
+        .filter(|p| p.ends_with(".h"))
+        .map(|p| match p.strip_prefix("arch/arm64/include/") {
+            Some(machine) => format!("machine/{machine}"),
+            None => p.to_string(),
+        })
+        .collect()
+}
+
+/// Whether a line declares a public constant or type, at any depth.
+fn declares(line: &str) -> bool {
+    let l = line.trim_start();
+    let types = [
+        "pub static ",
+        "pub struct ",
+        "pub enum ",
+        "pub union ",
+        "pub type ",
+    ];
+    const_decl(l).is_some() || types.iter().any(|p| l.starts_with(p))
+}
+
+/// The public items of one file of rustfmt's text, its headers and its `c_abi!` rows.
+fn read_source(text: &str) -> Result<Source> {
+    let mut src = Source::default();
+    let mut attrs = String::new();
+    let mut in_code = false;
+    let mut macros: BTreeMap<String, usize> = BTreeMap::new();
+    // Every declaration has to be read below, or the file is refused: none is skipped unseen.
+    let zone = text.lines().skip_while(|l| *l != "/* <CODE> */");
+    let zone = zone.take_while(|l| *l != "/* </CODE> */");
+    let declared = zone.filter(|l| declares(l)).count();
+    // Those that are read and are no item of the module: in a macro's text, in a private `mod`.
+    let mut aside = 0;
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        match line {
+            "/* <CODE> */" => in_code = true,
+            "/* </CODE> */" => in_code = false,
+            _ => {}
+        }
+        if !in_code {
+            continue;
+        }
+        src.upstream |= line.starts_with("//! Upstream: ");
+        src.headers.extend(upstream_headers(line));
+        if line.starts_with("//") {
+            continue;
+        }
+        if line.starts_with("#[") {
+            // An attribute may span lines; its end is the first `]` that ends one.
+            attrs.push_str(line);
+            let mut last = line;
+            while !(last.contains(")]") || last.ends_with(']') || last.contains("] //")) {
+                last = lines.next().ok_or("an attribute without its end")?;
+                attrs.push_str(last.trim());
+            }
+            continue;
+        }
+        let attrs = std::mem::take(&mut attrs);
+        // The lines up to the closing brace in column 0.
+        let mut body = || {
+            lines
+                .by_ref()
+                .take_while(|l| *l != "}")
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        if let Some((name, ty)) = const_decl(line) {
+            src.consts.push((name.to_string(), ty.to_string()));
+        } else if let Some((name, rest)) = decl(line, "pub struct ") {
+            let mut fields = Vec::new();
+            if rest.trim_start().starts_with('(') {
+                fields.push(("0".to_string(), rest.contains("(pub ")));
+            } else if rest.ends_with('{') {
+                fields = body().iter().filter_map(|l| field(l)).collect();
+            }
+            src.types.push(Item {
+                name: name.to_string(),
+                kind: ItemKind::Struct,
+                attrs,
+                fields,
+            });
+        } else if let Some((name, _)) = decl(line, "pub enum ") {
+            let variants = body();
+            src.types.push(Item {
+                name: name.to_string(),
+                kind: ItemKind::Enum,
+                attrs,
+                fields: variants
+                    .iter()
+                    .filter_map(|l| l.strip_prefix("    "))
+                    .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+                    .map(|l| (ident(l).to_string(), true))
+                    .collect(),
+            });
+        } else if let Some((name, _)) = decl(line, "pub type ") {
+            src.types.push(Item {
+                name: name.to_string(),
+                kind: ItemKind::Alias,
+                attrs,
+                fields: Vec::new(),
+            });
+        } else if let Some((name, "{" | " {")) =
+            decl(line, "pub mod ").or_else(|| decl(line, "impl "))
+        {
+            // `aux_id::AUX_null`, `Errno::ELAST`.
+            for l in body() {
+                if let Some((c, ty)) = l.strip_prefix("    ").and_then(const_decl) {
+                    src.consts.push((format!("{name}::{c}"), ty.to_string()));
+                }
+            }
+        } else if line.starts_with("mod ") && line.ends_with('{') {
+            aside += body().iter().filter(|l| declares(l)).count();
+        } else if let Some((name, _)) = decl(line, "macro_rules! ") {
+            let body = body();
+            let (consts, types): (Vec<&String>, Vec<&String>) = body
+                .iter()
+                .filter(|l| declares(l))
+                .partition(|l| const_decl(l.trim_start()).is_some());
+            let made = consts.len() + types.len();
+            if made > 0 && attrs.contains("macro_export") {
+                return Err(format!(
+                    "{name}! is exported and makes public items, unseen where another module \
+                     uses it"
+                )
+                .into());
+            }
+            aside += made;
+            for c in consts {
+                src.hidden.push(format!("`{}` of {name}!", c.trim()));
+            }
+            macros.insert(name.to_string(), types.len());
+        } else if line.starts_with("crate::c_abi! {") {
+            // `{}`: every item by its default, and no type.
+            let rows = if line.ends_with("{}") {
+                String::new()
+            } else {
+                body().join("\n")
+            };
+            if src.rows.replace(rows).is_some() {
+                return Err("two `c_abi!` blocks: a module has one".into());
+            }
+        } else if let Some((name, _)) = line.split_once('!')
+            && let Some(made) = macros.get(name)
+        {
+            src.made += made;
+        }
+    }
+    let read = src.consts.len() + src.types.len() + aside;
+    if read != declared {
+        return Err(format!(
+            "{declared} public constants and types are declared and {read} were read: one is \
+             written where this scanner does not look"
+        )
+        .into());
+    }
+    Ok(src)
+}
+
+/// The field a line of a struct's body declares, and whether it is public.
+fn field(line: &str) -> Option<(String, bool)> {
+    let l = line.strip_prefix("    ")?;
+    let (l, public) = match l.strip_prefix("pub ") {
+        Some(rest) => (rest, true),
+        None => match l.strip_prefix("pub(") {
+            Some(rest) => (rest.split_once(") ")?.1, false),
+            None => (l, false),
+        },
+    };
+    let l = l.strip_prefix("r#").unwrap_or(l);
+    let name = ident(l);
+    (!name.is_empty() && l[name.len()..].starts_with(':')).then(|| (name.to_string(), public))
+}
+
+/// How a constant of type `ty` is compared.
+fn form(ty: &str) -> Form {
+    match ty {
+        "&[u8]" | "&'static [u8]" => Form::Bytes,
+        "&str" | "&'static str" => Form::Str,
+        _ if ty.starts_with("[u8;") => Form::Array,
+        _ if ident(ty).len() == ty.len() => Form::Value,
+        _ => Form::Other,
+    }
+}
+
+/// A word of a `c_abi!` block. A name keeps its path, `aux_id::AUX_null` or `pf_rule.divert`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tok {
+    Name(String),
+    Text(String),
+    Mark(char),
+}
+
+/// The words of a `c_abi!` block, comments dropped.
+fn tokens(rows: &str) -> Result<Vec<Tok>> {
+    let mut out = Vec::new();
+    for line in rows.lines() {
+        let mut s = line.trim_start();
+        while let Some(c) = s.chars().next() {
+            if s.starts_with("//") {
+                break;
+            }
+            if c == '"' {
+                let end = s[1..]
+                    .find('"')
+                    .ok_or_else(|| format!("c_abi!: a string without its end: {line}"))?;
+                out.push(Tok::Text(s[1..=end].to_string()));
+                s = &s[end + 2..];
+            } else if c.is_ascii_alphabetic() || c == '_' {
+                let mut len = ident(s).len();
+                for sep in ["::", "."] {
+                    while let Some(next) = s[len..].strip_prefix(sep)
+                        && !ident(next).is_empty()
+                    {
+                        len += sep.len() + ident(next).len();
+                    }
+                }
+                out.push(Tok::Name(s[..len].to_string()));
+                s = &s[len..];
+            } else {
+                out.push(Tok::Mark(c));
+                s = &s[c.len_utf8()..];
+            }
+            s = s.trim_start();
+        }
+    }
+    Ok(out)
+}
+
+/// The C name of a field named as in C: a keyword of Rust's has `_` behind it here.
+fn c_field(name: &str) -> String {
+    match name.strip_suffix('_') {
+        Some(k) if KEYWORDS.contains(&k) => k.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// What a field with no row is: `_pad`, `_pad0`, ... a hole, any other the C's member.
+fn default_field(name: &str) -> Bound {
+    match name.strip_prefix("_pad") {
+        Some(n) if n.chars().all(|c| c.is_ascii_digit()) => Bound::Hole,
+        _ => Bound::To(c_field(name)),
+    }
+}
+
+/// The C enumerator of a variant of ours, by default.
+fn default_enumerator(name: &str) -> String {
+    if name.contains('_') || !name.contains(|c: char| c.is_ascii_lowercase()) {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// The rows of a `c_abi!` block.
+#[derive(Debug, Default)]
+struct Rows {
+    after: Vec<String>,
+    kernel_after: Vec<String>,
+    /// The `const C = RUST` rows, by our name.
+    renamed: BTreeMap<String, String>,
+    /// The names of `kernel`, `rust`, `unchecked` and `differs` rows.
+    names: Vec<(String, Class)>,
+    /// `differs size T "why"`: the type, the aspect, the reason.
+    type_differs: Vec<(String, String, String)>,
+    types: Vec<TypeRow>,
+}
+
+/// A `struct`, `union`, `typedef` or `enum` row.
+#[derive(Debug, PartialEq, Eq)]
+struct TypeRow {
+    tag: Tag,
+    c: String,
+    rust: String,
+    kernel: bool,
+    /// `None`: named as in C, whatever the default would be.
+    fields: Vec<(String, Option<Bound>)>,
+    unchecked: Option<String>,
+}
+
+/// The rows of a block's text.
+fn read_rows(text: &str) -> Result<Rows> {
+    let toks = tokens(text)?;
+    if toks
+        .iter()
+        .any(|t| matches!(t, Tok::Text(s) if s.trim().is_empty()))
+    {
+        return Err("c_abi!: an empty reason or name".into());
+    }
+    let mut rows = Rows::default();
+    for row in toks.split(|t| *t == Tok::Mark(';')) {
+        if row.is_empty() {
+            continue;
+        }
+        read_row(row, &mut rows).ok_or_else(|| {
+            let words: Vec<String> = row
+                .iter()
+                .map(|t| match t {
+                    Tok::Name(n) => n.clone(),
+                    Tok::Text(s) => format!("{s:?}"),
+                    Tok::Mark(c) => c.to_string(),
+                })
+                .collect();
+            format!("c_abi!: not a row: {}", words.join(" "))
+        })?;
+    }
+    if toks.last().is_some_and(|t| *t != Tok::Mark(';')) {
+        return Err("c_abi!: the last row has no `;`".into());
+    }
+    Ok(rows)
+}
+
+/// Reads one row into `rows`; `None` when it is not one.
+fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
+    let word = |t: Option<&Tok>| match t {
+        Some(Tok::Name(n)) => Some(n.clone()),
+        _ => None,
+    };
+    let texts = |list: &[Tok]| -> Option<Vec<String>> {
+        comma_list(list)
+            .iter()
+            .map(|one| match one {
+                [Tok::Text(s)] => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = word(row.first())?;
+    let (kernel, row) = match first.as_str() {
+        "kernel" => (true, &row[1..]),
+        _ => (false, row),
+    };
+    let (unchecked, row) = match row {
+        [Tok::Name(u), type_row @ .., Tok::Text(why)] if u == "unchecked" && type_row.len() > 1 => {
+            (Some(why.clone()), type_row)
+        }
+        _ => (None, row),
+    };
+    let tag = match word(row.first())?.as_str() {
+        "struct" => Some(Tag::Struct),
+        "union" => Some(Tag::Union),
+        "typedef" => Some(Tag::Typedef),
+        "enum" => Some(Tag::Enum),
+        _ => None,
+    };
+    if let Some(tag) = tag {
+        let [_, Tok::Name(c), Tok::Mark('='), Tok::Name(rust), rest @ ..] = row else {
+            return None;
+        };
+        let fields = match rest {
+            [] => Vec::new(),
+            [Tok::Mark('{'), list @ .., Tok::Mark('}')] => comma_list(list)
+                .iter()
+                .map(|one| match one {
+                    [Tok::Name(f)] => Some((f.clone(), None)),
+                    [Tok::Name(f), Tok::Mark('='), Tok::Text(c)] => {
+                        Some((f.clone(), Some(Bound::To(c.clone()))))
+                    }
+                    [Tok::Name(f), Tok::Mark(':'), Tok::Name(m), Tok::Text(s)] => {
+                        match m.as_str() {
+                            "bits" => Some((f.clone(), Some(Bound::Bits(s.clone())))),
+                            "rust" => Some((f.clone(), Some(Bound::Ours(s.clone())))),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect::<Option<_>>()?,
+            _ => return None,
+        };
+        rows.types.push(TypeRow {
+            tag,
+            c: c.clone(),
+            rust: rust.clone(),
+            kernel,
+            fields,
+            unchecked,
+        });
+        return Some(());
+    }
+    if let [Tok::Name(k), Tok::Name(c), Tok::Mark('='), Tok::Name(rust)] = row
+        && k == "const"
+    {
+        if kernel {
+            rows.names.push((rust.clone(), Class::Kernel));
+        }
+        return rows
+            .renamed
+            .insert(rust.clone(), c.clone())
+            .is_none()
+            .then_some(());
+    }
+    match (first.as_str(), row) {
+        ("kernel", [Tok::Name(a), list @ ..])
+            if a == "after" && matches!(list.first(), Some(Tok::Text(_))) =>
+        {
+            rows.kernel_after.extend(texts(list)?);
+        }
+        ("after", [_, list @ ..]) => rows.after.extend(texts(list)?),
+        ("kernel", list) | ("rust", [_, list @ ..]) => {
+            let class = if kernel { Class::Kernel } else { Class::Rust };
+            for one in comma_list(list) {
+                let [Tok::Name(n)] = one else { return None };
+                rows.names.push((n.clone(), class.clone()));
+            }
+        }
+        ("differs", [_, Tok::Name(a), Tok::Name(t), Tok::Text(why)])
+            if ["size", "align", "sign"].contains(&a.as_str()) =>
+        {
+            let row = (t.clone(), a.clone(), why.clone());
+            rows.type_differs.push(row);
+        }
+        ("differs", [_, Tok::Name(n), Tok::Text(why)]) => {
+            rows.names.push((n.clone(), Class::Differs(why.clone())));
+        }
+        ("unchecked", [_, Tok::Name(n), Tok::Text(why)]) => {
+            rows.names.push((n.clone(), Class::Unchecked(why.clone())));
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// The parts of a comma-separated list, a trailing comma allowed.
+fn comma_list(list: &[Tok]) -> Vec<&[Tok]> {
+    let mut parts: Vec<&[Tok]> = list.split(|t| *t == Tok::Mark(',')).collect();
+    if parts.last().is_some_and(|p| p.is_empty()) {
+        parts.pop();
+    }
+    parts
+}
+
+/// Applies the rows of a bound module to what it defines. Every slip is reported, not the
+/// first alone.
+fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module, Vec<String>> {
+    let mut errors = Vec::new();
+    let mut names: BTreeMap<String, Class> = BTreeMap::new();
+    for (n, class) in rows.names {
+        if names.insert(n.clone(), class).is_some() {
+            errors.push(format!("`{n}` has two rows"));
+        }
+    }
+    let mut differs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (t, aspect, why) in rows.type_differs {
+        differs.entry(t).or_default().insert(aspect, why);
+    }
+    let mut m = Module {
+        path: path.to_string(),
+        headers: src.headers.clone(),
+        after: rows.after,
+        kernel_after: rows.kernel_after,
+        hidden: src.hidden.clone(),
+        ..Module::default()
+    };
+    if m.headers.is_empty() {
+        errors.push("no `//! Upstream: sys/...h` line names a header".to_string());
+    }
+    // A `cfg`-split constant is defined once per architecture under one name.
+    let mut seen = BTreeSet::new();
+    for (name, ty) in &src.consts {
+        if !seen.insert(name) {
+            continue;
+        }
+        let class = names.remove(name).unwrap_or(Class::C);
+        let form = form(ty);
+        let compared = matches!(class, Class::C | Class::Kernel | Class::Differs(_));
+        if compared && form == Form::Other {
+            errors.push(format!(
+                "`{name}`: a `{ty}` cannot be compared: `unchecked {name} \"why\";`"
+            ));
+        }
+        if matches!(class, Class::Differs(_)) && form != Form::Value {
+            errors.push(format!(
+                "`{name}`: only an integer can have a `differs` row"
+            ));
+        }
+        // An inline module is ours, not the C's.
+        let c = rows
+            .renamed
+            .remove(name)
+            .unwrap_or_else(|| name.rsplit("::").next().unwrap_or(name).to_string());
+        m.consts.push(Const {
+            name: name.clone(),
+            c,
+            form,
+            class,
+        });
+    }
+    let mut type_rows: BTreeMap<String, TypeRow> = BTreeMap::new();
+    for r in rows.types {
+        if let Some(old) = type_rows.insert(r.rust.clone(), r) {
+            errors.push(format!("`{}` has two rows", old.rust));
+        }
+    }
+    for item in &src.types {
+        let name = &item.name;
+        if let Some(class) = names.remove(name) {
+            if class == Class::Rust {
+                m.our_types.push(name.clone());
+            } else {
+                errors.push(format!(
+                    "`{name}` is a type: its row says which C type it is (`unchecked struct x = \
+                     {name} \"why\";`)"
+                ));
+            }
+            continue;
+        }
+        let Some(row) = type_rows.remove(name) else {
+            errors.push(format!(
+                "the type `{name}` is not bound: `struct x = {name};`, or a `rust` or \
+                 `unchecked` row"
+            ));
+            continue;
+        };
+        if item.kind == ItemKind::Struct
+            && row.unchecked.is_none()
+            && !["repr(C", "repr(transparent)"]
+                .iter()
+                .any(|r| item.attrs.contains(r))
+        {
+            errors.push(format!("`{name}` is bound and has no `#[repr(C)]`"));
+        }
+        if (item.kind == ItemKind::Enum) != (row.tag == Tag::Enum) && item.kind != ItemKind::Alias {
+            errors.push(format!(
+                "`{name}`: an `enum` row binds a Rust `enum` or `type`"
+            ));
+        }
+        let mut given: BTreeMap<String, Option<Bound>> = BTreeMap::new();
+        for (f, r) in row.fields {
+            if given.insert(f.clone(), r).is_some() {
+                errors.push(format!("`{name}.{f}` is named twice"));
+            }
+        }
+        let mut fields = Vec::new();
+        for (f, public) in &item.fields {
+            let bound = match given.remove(f) {
+                Some(Some(b)) => b,
+                Some(None) | None if item.kind == ItemKind::Enum => {
+                    Bound::To(default_enumerator(f))
+                }
+                // A tuple structure is its one field: the size and the alignment say it.
+                Some(None) | None if f == "0" => Bound::Hole,
+                Some(None) => Bound::To(c_field(f)),
+                None => default_field(f),
+            };
+            if matches!(bound, Bound::To(_) | Bound::Bits(_)) && !public && row.unchecked.is_none()
+            {
+                errors.push(format!(
+                    "`{name}.{f}` is private, out of the check's reach: make it `pub`, or \
+                     `{f}: rust \"why\"` when the C has no such member"
+                ));
+            }
+            fields.push((f.clone(), bound));
+        }
+        for f in given.keys() {
+            errors.push(format!("`{name}` has no field `{f}`"));
+        }
+        m.types.push(Type {
+            rust: name.clone(),
+            tag: row.tag,
+            c: row.c,
+            kernel: row.kernel,
+            alias: item.kind == ItemKind::Alias,
+            made: false,
+            fields,
+            differs: differs.remove(name).unwrap_or_default(),
+            unchecked: row.unchecked,
+        });
+    }
+    // The rows left name types the scanner did not see: the module's macros make them, and the
+    // compiler refuses the row of one that does not exist.
+    if type_rows.len() != src.made {
+        errors.push(format!(
+            "the module's macros make {} types and {} rows name one not written out ({}): each \
+             needs its row, with the fields to check",
+            src.made,
+            type_rows.len(),
+            type_rows.keys().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    for (name, row) in type_rows {
+        m.types.push(Type {
+            fields: row
+                .fields
+                .into_iter()
+                .map(|(f, b)| {
+                    let b = b.unwrap_or_else(|| match row.tag {
+                        Tag::Enum => Bound::To(default_enumerator(&f)),
+                        _ => Bound::To(c_field(&f)),
+                    });
+                    (f, b)
+                })
+                .collect(),
+            tag: row.tag,
+            c: row.c,
+            kernel: row.kernel,
+            alias: false,
+            made: true,
+            differs: differs.remove(&name).unwrap_or_default(),
+            unchecked: row.unchecked,
+            rust: name,
+        });
+    }
+    for n in names
+        .keys()
+        .chain(differs.keys())
+        .chain(rows.renamed.keys())
+    {
+        errors.push(format!(
+            "a row names `{n}`, which the module does not define"
+        ));
+    }
+    if errors.is_empty() {
+        Ok(m)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Every module of the crate at `dir`: those bound, and those not yet.
+fn scan(dir: &Path) -> Result<(Vec<Module>, Vec<Unbound>)> {
+    let mut files = Vec::new();
+    crate::walk_rs(dir, &mut files)?;
+    files.sort();
+    let (mut bound, mut unbound, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+    for file in files {
+        let path = file.strip_prefix(dir)?.to_string_lossy().into_owned();
+        let src = read_source(&fs::read_to_string(&file)?).map_err(|e| format!("{path}: {e}"))?;
+        let items = src.consts.len() + src.types.len() + src.made + src.hidden.len();
+        match &src.rows {
+            Some(text) => {
+                let rows = read_rows(text).map_err(|e| format!("{path}: {e}"))?;
+                match bind(&path, &src, rows) {
+                    Ok(m) => bound.push(m),
+                    Err(es) => errors.extend(es.into_iter().map(|e| format!("{path}: {e}"))),
+                }
+            }
+            // A port of the C's in which nothing is recognised is named too.
+            None if items > 0 || src.upstream => unbound.push((path, items)),
+            None => {}
+        }
+    }
+    if errors.is_empty() {
+        Ok((bound, unbound))
+    } else {
+        Err(format!(
+            "{} slips in the bindings:\n  {}",
+            errors.len(),
+            errors.join("\n  ")
+        )
+        .into())
+    }
+}
+
+/// A name as part of a C identifier.
+fn flat(name: &str) -> String {
+    name.replace("::", "__")
+}
+
+/// The C declaration of a bound type.
+fn c_type(t: &Type) -> String {
+    let word = match t.tag {
+        Tag::Struct => "struct ",
+        Tag::Union => "union ",
+        Tag::Enum => "enum ",
+        Tag::Typedef => "",
+    };
+    match t.c.split_once('.') {
+        Some((outer, member)) => format!("__typeof__((({word}{outer} *)0)->{member})"),
+        None => format!("{word}{}", t.c),
+    }
+}
+
+/// Asks that the headers have no `name`: a `rust` name they define is not ours, a `kernel` one
+/// userland sees is not the kernel's alone. A macro answers through `emi_d_`; an enumerator, a
+/// function, an object or a type is a redefinition, which clang refuses by its name.
+fn absent(id: &str, name: &str) -> String {
+    format!("#ifdef {name}\nconst __int128 emi_d_{id} = 1;\n#else\nenum {{ {name} }};\n#endif\n")
+}
+
+/// The C file that asks the headers of `m` for what is bound: a `const` object per question.
+/// `kernel` picks the questions, those of the `kernel` rows or all the others.
+fn probe(m: &Module, kernel: bool) -> String {
+    let mut c = String::new();
+    let after = if kernel && !m.kernel_after.is_empty() {
+        &m.kernel_after
+    } else {
+        &m.after
+    };
+    for h in after.iter().chain(&m.headers) {
+        let _ = writeln!(c, "#include <{h}>");
+    }
+    for k in &m.consts {
+        let (id, name) = (flat(&k.name), &k.c);
+        let asked = match k.class {
+            Class::C | Class::Differs(_) => !kernel,
+            Class::Kernel => kernel,
+            Class::Rust | Class::Unchecked(_) => false,
+        };
+        if asked && k.form == Form::Value {
+            // `| 0` is an error for what is no integer (a cast would cut `1.5` to 1).
+            let _ = writeln!(c, "const __int128 emi_c_{id} = (__int128)(({name}) | 0);");
+        } else if asked {
+            let _ = writeln!(c, "const unsigned char emi_t_{id}[] = {name};");
+        }
+        // The C has it, as a macro or as anything `sizeof` takes.
+        if matches!(k.class, Class::Unchecked(_)) && !kernel {
+            let _ = writeln!(
+                c,
+                "#ifndef {name}\nconst __int128 emi_e_{id} = sizeof({name});\n#endif"
+            );
+        }
+        if k.class == Class::Rust || (k.class == Class::Kernel && !kernel) {
+            c.push_str(&absent(&id, name));
+        }
+    }
+    for t in &m.our_types {
+        c.push_str(&absent(t, t));
+    }
+    for t in m.types.iter().filter(|t| t.kernel == kernel) {
+        let r = &t.rust;
+        // `enum _`: the enumerators of an unnamed C `enum`, or macros.
+        if t.c != "_" {
+            let _ = writeln!(c, "typedef {} emi_{r};", c_type(t));
+            let _ = writeln!(c, "const __int128 emi_s_{r} = sizeof(emi_{r});");
+        }
+        if t.unchecked.is_some() {
+            continue;
+        }
+        if t.alias && t.c != "_" {
+            // 1 for a signed integer type, 2 for an unsigned one, 0 for any other.
+            let _ = writeln!(
+                c,
+                "const __int128 emi_g_{r} = _Generic((emi_{r} *)0, \
+                 char *: (char)-1 < 0 ? 1 : 2, signed char *: 1, short *: 1, int *: 1, \
+                 long *: 1, long long *: 1, unsigned char *: 2, unsigned short *: 2, \
+                 unsigned int *: 2, unsigned long *: 2, unsigned long long *: 2, default: 0);"
+            );
+        }
+        if t.tag == Tag::Enum {
+            for (f, e) in &t.fields {
+                if let Bound::To(e) = e {
+                    let _ = writeln!(c, "const __int128 emi_c_{r}__{f} = ({e}) | 0;");
+                }
+            }
+            continue;
+        }
+        let _ = writeln!(c, "const __int128 emi_a_{r} = _Alignof(emi_{r});");
+        // One name for the dump of any type's members, unnamed ones included (`read_members`).
+        let _ = writeln!(c, "struct emi_w_{r} {{ emi_{r} w; }};");
+        let _ = writeln!(c, "const __int128 emi_x_{r} = sizeof(struct emi_w_{r});");
+        for (f, member) in &t.fields {
+            if let Bound::To(member) = member {
+                let _ = writeln!(
+                    c,
+                    "const __int128 emi_o_{r}__{f} = __builtin_offsetof(emi_{r}, {member}), \
+                     emi_z_{r}__{f} = sizeof(((emi_{r} *)0)->{member});"
+                );
+            }
+        }
+    }
+    c
+}
+
+/// The value of a probe's object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Value {
+    Int(i128),
+    /// A string's bytes, without the NUL that ends it.
+    Bytes(Vec<u8>),
+}
+
+/// The probe's objects in clang's LLVM text: `@emi_c_X = dso_local constant i128 16, align 16`
+/// and `@emi_t_X = dso_local constant [4 x i8] c"all\00", align 1`.
+fn read_ir(ir: &str) -> Result<BTreeMap<String, Value>> {
+    let mut out = BTreeMap::new();
+    for line in ir.lines().filter(|l| l.starts_with("@emi_")) {
+        let unread = || format!("clang's text not understood: {line}");
+        let (name, rest) = line[1..].split_once(" = ").ok_or_else(unread)?;
+        let (_, value) = rest.split_once("constant ").ok_or_else(unread)?;
+        let value = if let Some(n) = value.strip_prefix("i128 ") {
+            let n = n.split(',').next().unwrap_or(n);
+            Value::Int(n.trim().parse().map_err(|_| unread())?)
+        } else {
+            let (_, text) = value.split_once(" x i8] ").ok_or_else(unread)?;
+            if text.starts_with("zeroinitializer") {
+                Value::Bytes(Vec::new())
+            } else {
+                let text = text.strip_prefix("c\"").ok_or_else(unread)?;
+                Value::Bytes(ir_bytes(text).ok_or_else(unread)?)
+            }
+        };
+        out.insert(name.to_string(), value);
+    }
+    Ok(out)
+}
+
+/// The bytes of an LLVM string up to its closing quote (`\` and two hex digits escape), the
+/// NUL that ends a C string dropped.
+fn ir_bytes(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut b = text.bytes();
+    loop {
+        match b.next()? {
+            b'"' => break,
+            b'\\' => {
+                let (hi, lo) = (b.next()?, b.next()?);
+                let hex = |d: u8| (d as char).to_digit(16);
+                out.push(u8::try_from(hex(hi)? * 16 + hex(lo)?).ok()?);
+            }
+            c => out.push(c),
+        }
+    }
+    if out.last() == Some(&0) {
+        out.pop();
+    }
+    Some(out)
+}
+
+/// A member of a C type, one inside another member included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Member {
+    name: String,
+    ty: String,
+    /// How deep it is; a member followed by a deeper one is made of those.
+    depth: usize,
+    /// The bits it starts and ends at; the end only of a bit-field.
+    start: i128,
+    bit_end: Option<i128>,
+}
+
+/// The members of each bound type, by our name of it, out of clang's `-fdump-record-layouts`:
+/// the lines below the one member `w` of its `struct emi_w_T`, `8 |     long l` or, for a
+/// bit-field (byte, first and last bit), `0:4-7 |     u_char vh`.
+fn read_members(dump: &str) -> Result<BTreeMap<String, Vec<Member>>> {
+    let mut out: BTreeMap<String, Vec<Member>> = BTreeMap::new();
+    let mut ours: Option<String> = None;
+    for line in dump.lines() {
+        let Some((at, what)) = line.split_once(" | ") else {
+            ours = None;
+            continue;
+        };
+        if let Some(t) = what.strip_prefix("struct emi_w_") {
+            ours = Some(t.to_string());
+            out.insert(t.to_string(), Vec::new());
+        }
+        let member = what.trim_start();
+        let depth = what.len() - member.len();
+        let Some(t) = ours.as_ref().filter(|_| depth >= 4) else {
+            continue;
+        };
+        let unread = || format!("clang's layout not understood: {line}");
+        let number = |s: &str| s.parse::<i128>().map_err(|_| unread());
+        let (start, bit_end) = match at.trim().split_once(':') {
+            None => (number(at.trim())? * 8, None),
+            Some((byte, bits)) => {
+                let (first, last) = bits.split_once('-').ok_or_else(unread)?;
+                let byte = number(byte)? * 8;
+                (byte + number(first)?, Some(byte + number(last)? + 1))
+            }
+        };
+        let (ty, name) = member.rsplit_once(' ').ok_or_else(unread)?;
+        let member = Member {
+            name: name.to_string(),
+            ty: ty.to_string(),
+            depth,
+            start,
+            bit_end,
+        };
+        out.entry(t.clone()).or_default().push(member);
+    }
+    Ok(out)
+}
+
+/// The members of `all` that are made of no others, each with its number.
+fn leaves(all: &[Member]) -> impl Iterator<Item = (usize, &Member)> {
+    let deeper = |i: usize| all.get(i + 1).is_some_and(|n| n.depth > all[i].depth);
+    all.iter().enumerate().filter(move |(i, _)| !deeper(*i))
+}
+
+/// Asks the size of each of those members, which the layouts do not give. A flexible array has
+/// none: no byte of the type is its own.
+fn member_sizes(members: &BTreeMap<String, Vec<Member>>) -> String {
+    let mut c = String::new();
+    for (t, all) in members {
+        for (i, m) in leaves(all) {
+            if m.bit_end.is_none() && !m.ty.ends_with("[]") {
+                let _ = writeln!(c, "const __int128 emi_m_{t}__{i} = sizeof({});", m.ty);
+            }
+        }
+    }
+    c
+}
+
+/// Places the `bits` fields of `t` among the C's `members`, as `emi_o_` and `emi_z_` in
+/// `values` like the others', then finds each member with a byte that no field of ours covers: a
+/// hole or a `rust` field is not taken at its word.
+fn cover(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) -> Vec<String> {
+    let r = &t.rust;
+    let mut errors = Vec::new();
+    let mut named = BTreeSet::new();
+    for (f, b) in &t.fields {
+        let Bound::Bits(list) = b else { continue };
+        let mut span: Option<(i128, i128)> = None;
+        for bit in list.split_whitespace() {
+            let found = members.iter().find(|m| m.name == bit);
+            let Some((start, end)) = found.and_then(|m| Some((m.start, m.bit_end?))) else {
+                errors.push(format!("`{r}.{f}`: the C type has no bit-field `{bit}`"));
+                continue;
+            };
+            named.insert(bit);
+            let (a, z) = span.unwrap_or((start, end));
+            span = Some((a.min(start), z.max(end)));
+        }
+        if let Some((a, z)) = span {
+            let bytes = (z + 7) / 8 - a / 8;
+            values.insert(format!("emi_o_{r}__{f}"), Value::Int(a / 8));
+            values.insert(format!("emi_z_{r}__{f}"), Value::Int(bytes));
+        }
+    }
+    let int = |key: String| match values.get(&key) {
+        Some(Value::Int(n)) => *n * 8,
+        _ => 0,
+    };
+    let checked: Vec<(i128, i128)> = t
+        .fields
+        .iter()
+        .filter(|(_, b)| matches!(b, Bound::To(_)))
+        .map(|(f, _)| {
+            let start = int(format!("emi_o_{r}__{f}"));
+            (start, start + int(format!("emi_z_{r}__{f}")))
+        })
+        .collect();
+    // A tuple structure is its one field.
+    if t.fields.iter().any(|(f, _)| f == "0") {
+        return errors;
+    }
+    for (i, m) in leaves(members) {
+        let end = m
+            .bit_end
+            .unwrap_or_else(|| m.start + int(format!("emi_m_{r}__{i}")));
+        let inside = |bit: i128| checked.iter().any(|(a, z)| (*a..*z).contains(&bit));
+        let missed = (m.start / 8..(end + 7) / 8).find(|byte| !inside(byte * 8));
+        if let Some(byte) = missed
+            && !named.contains(m.name.as_str())
+        {
+            errors.push(format!(
+                "`{r}`: no field covers byte {byte}, of the C member `{}`",
+                m.name
+            ));
+        }
+    }
+    errors
+}
+
+/// The compiler and where it finds the headers.
+struct Clang {
+    program: PathBuf,
+    include: PathBuf,
+    /// The pin's own `include/` and `sys/`.
+    libc: PathBuf,
+    sys: PathBuf,
+}
+
+/// clang's arguments for its LLVM text and for the records' layouts.
+const IR: &[&str] = &["-S", "-emit-llvm", "-O0", "-o", "-"];
+const LAYOUTS: &[&str] = &["-fsyntax-only", "-Xclang", "-fdump-record-layouts"];
+
+impl Clang {
+    /// What clang writes for the C file `c`: `what` is `IR` or `LAYOUTS`.
+    fn emit(&self, c: &str, kernel: bool, what: &[&str]) -> Result<String> {
+        let mut cmd = Command::new(&self.program);
+        cmd.arg(format!("--target={TARGET}"))
+            .args(["-x", "c", "-"])
+            .args(what)
+            .args([
+                "-w",
+                "-ffreestanding",
+                "-fno-caret-diagnostics",
+                "-nostdinc",
+            ])
+            .arg("-isystem")
+            .arg(&self.include);
+        if kernel {
+            cmd.arg("-D_KERNEL").arg("-isystem").arg(&self.sys);
+        } else {
+            cmd.arg("-isystem").arg(&self.libc);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.program.display()))?;
+        // clang reads its whole input before it writes: no deadlock on the pipes.
+        let fed = child
+            .stdin
+            .take()
+            .ok_or("clang: no stdin")?
+            .write_all(c.as_bytes());
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let errors: Vec<&str> = said.lines().filter(|l| l.contains("error")).collect();
+            return Err(format!("  {}", errors.join("\n  ")).into());
+        }
+        fed?;
+        Ok(String::from_utf8(out.stdout)?)
+    }
+
+    /// Everything asked of the headers of `m`.
+    fn ask(&self, m: &Module) -> Result<BTreeMap<String, Value>> {
+        let mut values = BTreeMap::new();
+        let mut members = BTreeMap::new();
+        let ours = |k: &Const| matches!(k.class, Class::Kernel | Class::Rust);
+        let has_kernel = m.types.iter().any(|t| t.kernel)
+            || m.consts.iter().any(ours)
+            || !m.our_types.is_empty();
+        for kernel in [false, true] {
+            if kernel && !has_kernel {
+                continue;
+            }
+            let c = probe(m, kernel);
+            let ask = |c: &str, what| {
+                self.emit(c, kernel, what).map_err(|e| {
+                    format!(
+                        "{}{}: the headers do not answer:\n{e}",
+                        m.path,
+                        if kernel { " (-D_KERNEL)" } else { "" }
+                    )
+                })
+            };
+            let found = read_members(&ask(&c, LAYOUTS)?)?;
+            values.extend(read_ir(&ask(&(c + &member_sizes(&found)), IR)?)?);
+            members.extend(found);
+        }
+        let mut errors = Vec::new();
+        for t in &m.types {
+            if let Some(c) = members.get(&t.rust) {
+                errors.extend(cover(t, c, &mut values));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(format!("{}: {}", m.path, errors.join(&format!("\n{}: ", m.path))).into());
+        }
+        let consts = m.consts.iter().map(|k| k.name.as_str());
+        let public: Vec<&str> = consts
+            .chain(m.our_types.iter().map(String::as_str))
+            .filter(|n| values.contains_key(&format!("emi_d_{}", flat(n))))
+            .collect();
+        if public.is_empty() {
+            Ok(values)
+        } else {
+            Err(format!(
+                "{}: a `rust` or `kernel` row names what the header defines: {}",
+                m.path,
+                public.join(", ")
+            )
+            .into())
+        }
+    }
+}
+
+/// A number as the generated file writes it: hexadecimal when long (an ioctl, a mask).
+fn number(n: i128) -> String {
+    if n >= 0x10000 {
+        format!("{n:#x}")
+    } else {
+        n.to_string()
+    }
+}
+
+/// The assertions of one module, as a `const` block.
+fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
+    let int = |key: String| match values.get(&key) {
+        Some(Value::Int(n)) => Ok(number(*n)),
+        _ => Err(format!("{}: clang gave no number for {key}", m.path)),
+    };
+    let (mut vals, mut texts, mut signs) = (String::new(), String::new(), String::new());
+    let (mut differs, mut layouts) = (String::new(), String::new());
+    for k in &m.consts {
+        let (name, id) = (&k.name, flat(&k.name));
+        match (&k.class, k.form) {
+            (Class::Rust | Class::Unchecked(_), _) => {}
+            (Class::Differs(_), _) => {
+                let _ = writeln!(
+                    differs,
+                    "        {name}: not {};",
+                    int(format!("emi_c_{id}"))?
+                );
+            }
+            (_, Form::Value) => {
+                let _ = writeln!(vals, "        {name} = {};", int(format!("emi_c_{id}"))?);
+            }
+            (_, form) => {
+                let Some(Value::Bytes(b)) = values.get(&format!("emi_t_{id}")) else {
+                    return Err(format!("{}: clang gave no string for {name}", m.path).into());
+                };
+                let expr = match form {
+                    Form::Str => format!("{name}.as_bytes()"),
+                    Form::Array => format!("&{name}"),
+                    _ => name.clone(),
+                };
+                let _ = writeln!(texts, "        {expr} => b\"{}\";", b.escape_ascii());
+            }
+        }
+    }
+    for t in m.types.iter().filter(|t| t.unchecked.is_none()) {
+        let r = &t.rust;
+        let mut compared = BTreeSet::new();
+        // What a `differs` row names is asserted to differ, and `_` in the layout.
+        let mut aspect = |name: &str, value: String| {
+            compared.insert(name.to_string());
+            if t.differs.contains_key(name) {
+                let _ = writeln!(differs, "        {name} {r}: not {value};");
+                "_".to_string()
+            } else {
+                value
+            }
+        };
+        if t.alias && t.c != "_" {
+            let sign = match int(format!("emi_g_{r}"))?.as_str() {
+                "1" => "signed",
+                "2" => "unsigned",
+                _ => "_",
+            };
+            if sign != "_" && aspect("sign", sign.to_string()) != "_" {
+                let _ = writeln!(signs, "        {r}: {sign};");
+            }
+        }
+        let size = match t.c.as_str() {
+            "_" => "_".to_string(),
+            _ => aspect("size", int(format!("emi_s_{r}"))?),
+        };
+        let align = match t.tag {
+            Tag::Enum => "_".to_string(),
+            _ => aspect("align", int(format!("emi_a_{r}"))?),
+        };
+        if t.tag == Tag::Enum {
+            for (f, e) in &t.fields {
+                if matches!(e, Bound::To(_)) {
+                    let v = int(format!("emi_c_{r}__{f}"))?;
+                    let _ = writeln!(vals, "        {r}::{f} = {v};");
+                }
+            }
+        }
+        if let Some(a) = t.differs.keys().find(|a| !compared.contains(*a)) {
+            return Err(format!("{}: `differs {a} {r}`: its {a} is not compared", m.path).into());
+        }
+        if size == "_" && align == "_" && t.tag == Tag::Enum {
+            continue;
+        }
+        let label = c_label(t);
+        let _ = write!(
+            layouts,
+            "    // {label}\n    c_layout! {{ {r}: {size}, {align} {{"
+        );
+        let mut empty = true;
+        for (f, b) in &t.fields {
+            if t.tag != Tag::Enum && matches!(b, Bound::To(_) | Bound::Bits(_)) {
+                let off = int(format!("emi_o_{r}__{f}"))?;
+                let size = int(format!("emi_z_{r}__{f}"))?;
+                let _ = write!(layouts, "\n        {f}: {off}, {size};");
+                empty = false;
+            }
+        }
+        layouts.push_str(if empty { "} }\n" } else { "\n    } }\n" });
+    }
+    let mut out = format!(
+        "// {}: {}\nconst _: () = {{\n    use crate::{}::*;\n\n",
+        m.path,
+        m.headers.join(", "),
+        m.path.trim_end_matches(".rs").replace('/', "::")
+    );
+    for (mac, body) in [
+        ("c_value", vals),
+        ("c_string", texts),
+        ("c_differs", differs),
+        ("c_sign", signs),
+    ] {
+        if !body.is_empty() {
+            let _ = write!(out, "    {mac}! {{\n{body}    }}\n");
+        }
+    }
+    out.push_str(&layouts);
+    out.push_str("};\n");
+    Ok(out)
+}
+
+/// A bound type's C name, for the reader of the generated file.
+fn c_label(t: &Type) -> String {
+    match t.tag {
+        Tag::Struct => format!("struct {}", t.c),
+        Tag::Union => format!("union {}", t.c),
+        Tag::Enum => format!("enum {}", t.c),
+        Tag::Typedef => t.c.clone(),
+    }
+}
+
+/// The whole generated file: the zones of `layout.rs`, the author's block alone, since the
+/// numbers are clang's and no header's text is here.
+fn expectations(modules: &[(&Module, BTreeMap<String, Value>)]) -> Result<String> {
+    let mut code = String::from(
+        "//! The C headers' values and layouts for arm64, asserted of the modules of this crate.\n\
+         //!\n\
+         //! DO NOT EDIT: this file is generated by `cargo xtask abi-headers --arch arm64`\n\
+         //! (`tools/xtask/src/abiheaders.rs`) from the pin's headers, with DevTools' clang, and\n\
+         //! from the `c_abi!` rows. An assertion that fails here says that a definition of this\n\
+         //! crate is not the header's: fix the definition, never this file.\n\n\
+         #![allow(\n    clippy::wildcard_imports,\n    \
+         reason = \"generated: each block names all of one module\"\n)]\n",
+    );
+    for (m, values) in modules {
+        code.push('\n');
+        code.push_str(&module_text(m, values)?);
+    }
+    Ok(format!(
+        "{}\n{}\n{}\n\n{}\n{code}{}\n",
+        "/* <LICENSES> */",
+        crate::layout::AUTHOR_BLOCK.trim_end(),
+        "/* </LICENSES> */",
+        "/* <CODE> */",
+        "/* </CODE> */"
+    ))
+}
+
+/// Refuses a reference tree that is not its pin's: the release's headers are copied from it.
+fn reference_is_the_pins(root: &Path) -> Result<()> {
+    let repo = root.join(crate::REFERENCE_DIR);
+    let pinned = fs::read_to_string(root.join("reference/PINNED.md"))?;
+    let pin = pinned
+        .lines()
+        .find_map(|l| l.strip_prefix("Commit:"))
+        .ok_or("reference/PINNED.md: no `Commit:` line")?
+        .trim();
+    let head = crate::git(&repo, &["rev-parse", "HEAD"])?;
+    if head != pin {
+        return Err(format!("{}: at {head}, not at the pin {pin}", crate::REFERENCE_DIR).into());
+    }
+    let status = ["--no-optional-locks", "status", "--porcelain", "--"];
+    let changed = crate::git(&repo, &[&status[..], &["sys", "include"]].concat())?;
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}: changed from its pin:\n{changed}", crate::REFERENCE_DIR).into())
+    }
+}
+
+/// Asks clang for every module, a few at a time, in the modules' order.
+fn ask_all<'a>(
+    clang: &Clang,
+    modules: &'a [Module],
+) -> Result<Vec<(&'a Module, BTreeMap<String, Value>)>> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let answers = std::sync::Mutex::new(BTreeMap::new());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(m) = modules.get(i) else { break };
+                    let answer = clang.ask(m).map_err(|e| e.to_string());
+                    if let Ok(mut a) = answers.lock() {
+                        a.insert(i, answer);
+                    }
+                }
+            });
+        }
+    });
+    let answers = answers.into_inner().map_err(|_| "a worker panicked")?;
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for (m, answer) in modules.iter().zip(answers.into_values()) {
+        match answer {
+            Ok(v) => out.push((m, v)),
+            Err(e) => errors.push(e),
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+
+/// The run's report: what is bound, everything a binding leaves out of the comparison with its
+/// reason, and what is not bound yet.
+fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
+    let consts = || bound.iter().flat_map(|m| &m.consts);
+    let types = || {
+        let all = bound.iter().flat_map(|m| &m.types);
+        all.filter(|t| t.unchecked.is_none())
+    };
+    let is = |k: &&Const| matches!(k.class, Class::C | Class::Kernel);
+    let fields = types().flat_map(|t| &t.fields);
+    let mut out = format!(
+        "abi-headers: arm64: {} modules bound: {} constants and {} types ({} fields and \
+         enumerators) held to the C headers, {} constants and {} types of them under _KERNEL\n",
+        bound.len(),
+        consts().filter(is).count(),
+        types().count(),
+        fields
+            .filter(|f| matches!(f.1, Bound::To(_) | Bound::Bits(_)))
+            .count(),
+        consts().filter(|k| k.class == Class::Kernel).count(),
+        types().filter(|t| t.kernel).count(),
+    );
+    for m in bound {
+        let mut note = |s: String| {
+            let _ = writeln!(out, "  {}: {s}", m.path);
+        };
+        let mut ours: Vec<&str> = m.our_types.iter().map(String::as_str).collect();
+        for k in &m.consts {
+            match &k.class {
+                Class::Differs(why) => note(format!("differs: {}: {why}", k.name)),
+                Class::Unchecked(why) => note(format!("unchecked: {}: {why}", k.name)),
+                Class::Rust => ours.push(&k.name),
+                Class::C | Class::Kernel => {}
+            }
+        }
+        for t in &m.types {
+            let r = &t.rust;
+            for (aspect, why) in &t.differs {
+                note(format!("differs: {aspect} of {r}: {why}"));
+            }
+            if let Some(why) = &t.unchecked {
+                note(format!("unchecked: {r}: {why}"));
+            }
+            for (f, b) in &t.fields {
+                match b {
+                    Bound::Bits(l) => {
+                        note(format!("bits: {r}.{f}: their order is not checked: {l}"))
+                    }
+                    Bound::Ours(why) => note(format!("no member of the C's: {r}.{f}: {why}")),
+                    Bound::To(_) | Bound::Hole => {}
+                }
+            }
+            if t.made {
+                let fields: Vec<&str> = t.fields.iter().map(|f| f.0.as_str()).collect();
+                note(format!("made by a macro: {r}: {}", fields.join(", ")));
+            }
+        }
+        if !ours.is_empty() {
+            note(format!("ours, not the C's: {}", ours.join(", ")));
+        }
+        for h in &m.hidden {
+            note(format!("NOT CHECKED: {h}: a macro makes it"));
+        }
+    }
+    if unbound.is_empty() {
+        out.push_str("abi-headers: every module of sysdefs is bound\n");
+    } else {
+        let _ = writeln!(
+            out,
+            "abi-headers: NOT BOUND, so not checked: {} modules, {} public constants and types:",
+            unbound.len(),
+            unbound.iter().map(|u| u.1).sum::<usize>()
+        );
+        for (path, items) in unbound {
+            let _ = writeln!(out, "  {path} ({items})");
+        }
+    }
+    out
+}
+
+/// The lines of `new` that are not in `old` and the reverse, the first few.
+fn difference(old: &str, new: &str) -> String {
+    let (olds, news): (BTreeSet<&str>, BTreeSet<&str>) =
+        (old.lines().collect(), new.lines().collect());
+    let gone = old.lines().filter(|l| !news.contains(l));
+    let come = new.lines().filter(|l| !olds.contains(l));
+    gone.map(|l| format!("  tracked: {}", l.trim()))
+        .take(10)
+        .chain(come.map(|l| format!("  headers: {}", l.trim())).take(10))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `cargo xtask abi-headers --arch arm64 [--check]`.
+pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
+    // A slip in `--check` must not write the file it was to compare.
+    let check = match args {
+        ["--arch", _] => false,
+        ["--arch", _, "--check"] | ["--check", "--arch", _] => true,
+        _ => {
+            let args = args.join(" ");
+            return Err(format!("abi-headers {args}: usage: --arch arm64 [--check]").into());
+        }
+    };
+    crate::manual::arch_arm64(args)?;
+    let bin = std::env::var_os("EMIBSD_LLVM_BIN").ok_or(
+        "$EMIBSD_LLVM_BIN is not set: the bin/ of DevTools' LLVM (the justfile sets it: `just \
+         abi-headers`)",
+    )?;
+    reference_is_the_pins(root)?;
+    let (bound, unbound) = scan(&root.join(SYSDEFS))?;
+    let include = root.join("target/abi-headers/arm64/include");
+    crate::manual::copy_headers(root, &include)?;
+    let reference = root.join(crate::REFERENCE_DIR);
+    let clang = Clang {
+        program: PathBuf::from(bin).join("clang"),
+        include,
+        libc: reference.join("include"),
+        sys: reference.join("sys"),
+    };
+    let text = expectations(&ask_all(&clang, &bound)?)?;
+    print!("{}", summary(&bound, &unbound));
+    let path = root.join(EXPECTATIONS);
+    let tracked = fs::read_to_string(&path).unwrap_or_default();
+    if tracked == text {
+        println!("abi-headers: {EXPECTATIONS} is up to date");
+    } else if check {
+        return Err(format!(
+            "{EXPECTATIONS} is not what the headers say:\n{}\nrun `just abi-headers` and `just \
+             build`: a definition that fails is the one to look at",
+            difference(&tracked, &text)
+        )
+        .into());
+    } else {
+        fs::write(&path, text)?;
+        println!("abi-headers: wrote {EXPECTATIONS}; a build of sysdefs evaluates it");
+    }
+    Ok(())
+}
+/* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module as `sysdefs` has them. `@CODE@` keeps the zone marker off a line of this file.
+    const FIXTURE: &str = r#"@CODE@
+//! `<sys/fix.h>`.
+//!
+//! Upstream: sys/sys/fix.h @ 3ce1f3f79392
+//! Upstream: sys/kern/kern_fix.c @ 3ce1f3f79392
+
+crate::c_abi! {
+    after "sys/types.h"; // for u_int
+    kernel after "sys/param.h";
+    struct fix = Fix { f_vhl: bits "vl vh", f_data = "f_un.data" };
+    struct fix.f_rate = FixRate;
+    typedef fix_t = FixT;
+    enum fix_kind = FixKind;
+    enum fix_side = FixSide;
+    enum fix_wide = FixWide;
+    differs size FixWide "wider here";
+    differs sign FixWide "signed here";
+    struct fix_head = FixHead { _pad };
+    kernel FIX_KERNEL, aux_id::FIX_AUX;
+    rust FIX_OURS, FixOurs;
+    unchecked FIX_TABLE "a table";
+    differs FIX_LESS "fewer here";
+    differs align FixTag "byte aligned";
+    struct fix_tag = FixTag;
+    const _FIX_OLD = FIX_OLD;
+}
+
+/// The size.
+pub const FIX_MAX: usize = 0x20_0000;
+pub const FIX_NEG: i32 = -2;
+pub const FIX_NAME: &[u8] = b"fix\0";
+pub const FIX_WORD: &str = "a\"b";
+pub const FIX_KERNEL: u32 = 3;
+pub const FIX_OURS: u32 = 4;
+pub const FIX_TABLE: [&str; 2] = ["a", "b"];
+pub const FIX_LESS: usize = 8;
+pub const FIX_OLD: u8 = 1;
+const FIX_PRIVATE: u32 = 9;
+
+pub mod aux_id {
+    pub const FIX_AUX: u64 = 6;
+}
+
+mod private {
+    pub const FIX_UNSEEN: u64 = 6;
+}
+
+pub type FixT = i32;
+pub type FixSide = u32;
+pub type FixWide = i64;
+
+#[repr(C)]
+#[derive(
+    Clone, Copy,
+)]
+pub struct Fix {
+    /// Two nibbles.
+    pub f_vhl: u8,
+    pub _pad: [u8; 3],
+    pub type_: u32,
+    pub f_data: u64,
+    pub f_rate: FixRate,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FixRate {
+    pub limit: u32,
+    pub seconds: u32,
+}
+
+#[repr(C)]
+pub struct FixTag {
+    pub tag: [u8; 4],
+}
+
+#[repr(C)]
+pub struct FixHead {
+    pub tag: u32,
+    pub _pad: u32,
+}
+
+pub struct FixOurs {
+    private: u32,
+}
+
+#[repr(u32)]
+pub enum FixKind {
+    FixNone = 0,
+    FIX_LAST = 7,
+}
+
+impl FixKind {
+    pub const FIX_LIMIT: usize = 12;
+}
+
+pub const fn fix_round(x: usize) -> usize {
+    x + FIX_PRIVATE as usize
+}
+@END@
+"#;
+
+    /// Its header; `<sys/types.h>` and `<sys/param.h>` have `u_int` and `u_char`.
+    const HEADER: &str = r#"
+#define FIX_MAX 0x200000
+#define FIX_NEG -2
+#define FIX_NAME "fix"
+#define FIX_WORD "a\"b"
+#define FIX_TABLE { "a", "b" }
+#define FIX_LESS 9
+#define FIX_LIMIT 12
+#define _FIX_OLD 1
+#ifdef _KERNEL
+#define FIX_KERNEL 3
+#define FIX_AUX 6
+#endif
+typedef int fix_t;
+enum fix_wide { FW_ONE };
+enum fix_kind { fix_none, FIX_LAST = 7 };
+enum fix_side { FS_LEFT, FS_RIGHT };
+struct fix {
+	u_char vl:4, vh:4;
+	int type;
+	union { long l; void *data; } f_un;
+	struct { u_int limit; u_int seconds; } f_rate;
+};
+struct fix_tag { u_int tag; };
+struct fix_head { u_int tag; u_int _pad; };
+"#;
+
+    fn fixture() -> String {
+        FIXTURE
+            .replace("@CODE@", "/* <CODE> */")
+            .replace("@END@", "/* </CODE> */")
+    }
+
+    fn module(text: &str) -> std::result::Result<Module, Vec<String>> {
+        let src = read_source(text).map_err(|e| vec![e.to_string()])?;
+        let rows =
+            read_rows(src.rows.as_deref().unwrap_or_default()).map_err(|e| vec![e.to_string()])?;
+        bind("net/fix.rs", &src, rows)
+    }
+
+    /// The generated file of the fixture `text` over the header `header`, or what stopped it.
+    /// It asks DevTools' clang, so it needs `$EMIBSD_LLVM_BIN` (`just cargo test`).
+    fn ask(name: &str, text: &str, header: &str) -> std::result::Result<String, String> {
+        let m = module(text).map_err(|e| e.join("\n"))?;
+        let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
+        let dir = std::env::temp_dir().join(format!("emi-hdr-{}-{name}", std::process::id()));
+        fs::create_dir_all(dir.join("sys")).unwrap();
+        let types = "typedef unsigned int u_int; typedef unsigned char u_char;\n";
+        for (file, text) in [("types.h", types), ("param.h", types), ("fix.h", header)] {
+            fs::write(dir.join("sys").join(file), text).unwrap();
+        }
+        let clang = Clang {
+            program: PathBuf::from(bin).join("clang"),
+            include: dir.clone(),
+            libc: dir.clone(),
+            sys: dir.clone(),
+        };
+        let answer = clang.ask(&m);
+        fs::remove_dir_all(&dir).unwrap();
+        let answer = answer.map_err(|e| e.to_string())?;
+        expectations(&[(&m, answer)]).map_err(|e| e.to_string())
+    }
+
+    /// The generated file for the fixture `text`, over its header as it is.
+    fn generated(name: &str, text: &str) -> String {
+        ask(name, text, HEADER).unwrap()
+    }
+
+    /// What rustc says of a crate made of `sysdefs`' macros, the fixture `text` as `net::fix`
+    /// and the generated file `check`: nothing when every assertion holds.
+    fn build(name: &str, text: &str, check: &str) -> std::result::Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("emi-abi-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let sysdefs = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(SYSDEFS);
+        let path = |p: PathBuf| format!("#[path = {:?}]", p.display().to_string());
+        let lib = format!(
+            "#![no_std]\n#![forbid(unsafe_code)]\n#![allow(warnings)]\n\
+             pub(crate) use cabi::c_abi;\n{}\nmod cabi;\n\
+             mod net {{\n{}\npub mod fix;\n}}\n\
+             mod check {{\n#[macro_use]\n{}\nmod assert;\n{}\nmod arm64;\n}}\n",
+            path(sysdefs.join("base/cabi.rs")),
+            path(dir.join("fix.rs")),
+            path(sysdefs.join("check/assert.rs")),
+            path(dir.join("arm64.rs")),
+        );
+        fs::write(dir.join("lib.rs"), lib).unwrap();
+        fs::write(dir.join("fix.rs"), text).unwrap();
+        fs::write(dir.join("arm64.rs"), check).unwrap();
+        let out = Command::new("rustc")
+            .args(["--edition=2024", "--crate-type=lib", "--emit=metadata"])
+            .arg("--out-dir")
+            .arg(&dir)
+            .arg(dir.join("lib.rs"))
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
+    /// Replaces the one `from` of `text`.
+    fn with(text: &str, from: &str, to: &str) -> String {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    }
+
+    #[test]
+    fn the_scanner_reads_a_modules_items_and_rows() {
+        let m = module(&fixture()).unwrap();
+        assert_eq!(m.headers, ["sys/fix.h"], "the .c file is no header");
+        assert_eq!(m.after, ["sys/types.h"]);
+        assert_eq!(m.kernel_after, ["sys/param.h"]);
+        let consts: Vec<(&str, &str, Form, &Class)> = m
+            .consts
+            .iter()
+            .map(|k| (k.name.as_str(), k.c.as_str(), k.form, &k.class))
+            .collect();
+        let (table, less) = (
+            Class::Unchecked("a table".into()),
+            Class::Differs("fewer here".into()),
+        );
+        assert_eq!(
+            consts,
+            [
+                ("FIX_MAX", "FIX_MAX", Form::Value, &Class::C),
+                ("FIX_NEG", "FIX_NEG", Form::Value, &Class::C),
+                ("FIX_NAME", "FIX_NAME", Form::Bytes, &Class::C),
+                ("FIX_WORD", "FIX_WORD", Form::Str, &Class::C),
+                ("FIX_KERNEL", "FIX_KERNEL", Form::Value, &Class::Kernel),
+                ("FIX_OURS", "FIX_OURS", Form::Value, &Class::Rust),
+                ("FIX_TABLE", "FIX_TABLE", Form::Other, &table),
+                ("FIX_LESS", "FIX_LESS", Form::Value, &less),
+                ("FIX_OLD", "_FIX_OLD", Form::Value, &Class::C),
+                ("aux_id::FIX_AUX", "FIX_AUX", Form::Value, &Class::Kernel),
+                ("FixKind::FIX_LIMIT", "FIX_LIMIT", Form::Value, &Class::C),
+            ]
+        );
+        let fix = m.types.iter().find(|t| t.rust == "Fix").unwrap();
+        let to = |c: &str| Bound::To(c.to_string());
+        assert_eq!(
+            fix.fields,
+            [
+                ("f_vhl".to_string(), Bound::Bits("vl vh".to_string())),
+                ("_pad".to_string(), Bound::Hole),
+                ("type_".to_string(), to("type")),
+                ("f_data".to_string(), to("f_un.data")),
+                ("f_rate".to_string(), to("f_rate")),
+            ]
+        );
+        assert_eq!(m.our_types, ["FixOurs"]);
+    }
+
+    #[test]
+    fn what_has_no_binding_is_an_error() {
+        let f = fixture();
+        for (from, to, says) in [
+            // A type, a field or a constant that appears with no row.
+            (
+                "    struct fix_tag = FixTag;\n",
+                "",
+                "the type `FixTag` is not bound",
+            ),
+            ("    pub limit: u32,", "    limit: u32,", "is private"),
+            (
+                "    unchecked FIX_TABLE \"a table\";\n",
+                "",
+                "cannot be compared",
+            ),
+            // A row that outlives what it names.
+            (
+                "pub const FIX_LESS: usize = 8;\n",
+                "",
+                "names `FIX_LESS`, which the module does not define",
+            ),
+            (
+                "pub const FIX_OLD: u8 = 1;\n",
+                "",
+                "names `FIX_OLD`, which the module does not define",
+            ),
+            ("f_vhl: bits \"", "f_gone: bits \"", "has no field `f_gone`"),
+            (
+                "typedef fix_t = FixT;",
+                "typedef fix_t = FixT; typedef fix_t = Gone;",
+                "1 rows name one not written out (Gone)",
+            ),
+            (
+                "rust FIX_OURS, FixOurs;",
+                "rust FIX_OURS, FIX_OURS, FixOurs;",
+                "two rows",
+            ),
+            (
+                "#[repr(C)]\npub struct FixTag",
+                "pub struct FixTag",
+                "no `#[repr(C)]`",
+            ),
+            ("struct fix = Fix {", "struct fix Fix {", "not a row"),
+            (
+                "    const _FIX_OLD = FIX_OLD;",
+                "    const _FIX_OLD = FIX_OLD",
+                "no `;`",
+            ),
+            (
+                "//! Upstream: sys/sys/fix.h",
+                "//! From: sys/sys/fix.h",
+                "names a header",
+            ),
+            // A row that leaves something out says why.
+            (
+                "unchecked FIX_TABLE \"a table\"",
+                "unchecked FIX_TABLE \"\"",
+                "an empty reason or name",
+            ),
+            ("f_vhl: bits \"vl vh\"", "f_vhl: bits", "not a row"),
+            // An item the scanner does not read.
+            (
+                "    pub const FIX_AUX: u64 = 6;\n",
+                "    pub const FIX_AUX: u64 = 6;\n    pub mod deep {\n        \
+                 pub const FIX_DEEP: u64 = 6;\n    }\n",
+                "written where this scanner does not look",
+            ),
+            (
+                "pub type FixT = i32;\n",
+                "pub type FixT = i32;\n\n#[macro_export]\nmacro_rules! fix_max {\n    \
+                 ($n:ident) => {\n        pub const $n: u32 = 1;\n        \
+                 pub const FIX_M: u32 = 1;\n    };\n}\n",
+                "fix_max! is exported and makes public items",
+            ),
+        ] {
+            let errors = module(&with(&f, from, to)).unwrap_err().join("\n");
+            assert!(errors.contains(says), "{from:?} -> {to:?}: {errors}");
+        }
+    }
+
+    #[test]
+    fn a_macros_types_need_their_rows_with_their_fields() {
+        let f = with(
+            &fixture(),
+            "pub type FixT = i32;\n",
+            "pub type FixT = i32;\n\n\
+             macro_rules! pair {\n    ($n:ident) => {\n        #[repr(C)]\n        \
+             pub struct $n {\n            pub a: u32,\n        }\n    };\n}\n\n\
+             pair!(One);\npair!(Two);\n",
+        );
+        let said = module(&f).unwrap_err().join("\n");
+        assert!(
+            said.contains("make 2 types and 0 rows name one not written out"),
+            "{said}"
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    struct one = One { a };\n    struct two = Two { a };\n",
+        );
+        let m = module(&f).unwrap();
+        let two = m.types.iter().find(|t| t.rust == "Two").unwrap();
+        assert_eq!(two.fields, [("a".to_string(), Bound::To("a".to_string()))]);
+        let said = summary(&[m], &[]);
+        assert!(
+            said.contains("net/fix.rs: made by a macro: Two: a"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn what_the_headers_contradict_is_an_error() {
+        let f = fixture();
+        // A row, or a hole, that says of the C what is not so.
+        for (i, (from, to, says)) in [
+            (
+                "{ _pad }",
+                "",
+                "`FixHead`: no field covers byte 4, of the C member `_pad`",
+            ),
+            (
+                "f_data = \"f_un.data\"",
+                "f_data = \"f_un.data\", f_rate: rust \"no such thing\"",
+                "`Fix`: no field covers byte 16, of the C member `limit`",
+            ),
+            (
+                "bits \"vl vh\"",
+                "bits \"vl\"",
+                "`Fix`: no field covers byte 0, of the C member `vh`",
+            ),
+            (
+                "bits \"vl vh\"",
+                "bits \"vl vh type\"",
+                "`Fix.f_vhl`: the C type has no bit-field `type`",
+            ),
+            (
+                "differs align FixTag",
+                "differs sign Fix \"what\"; differs align FixTag",
+                "`differs sign Fix`: its sign is not compared",
+            ),
+            (
+                "typedef fix_t = FixT;",
+                "unchecked struct fix_gone = FixT \"gone\";",
+                "incomplete type 'emi_FixT'",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = ask(&format!("row{i}"), &with(&f, from, to), HEADER).unwrap_err();
+            assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+        // The same of a header that has more, or less, than the rows say.
+        let limit = "#define FIX_LIMIT 12\n";
+        for (i, (from, to, says)) in [
+            (limit, "#define FIX_LIMIT 12.5\n", "invalid operands"),
+            (
+                limit,
+                "#define FIX_LIMIT 12\n#define FIX_OURS 4\n",
+                "names what the header defines: FIX_OURS",
+            ),
+            (
+                limit,
+                "#define FIX_LIMIT 12\nenum { FIX_OURS };\n",
+                "redefinition of enumerator 'FIX_OURS'",
+            ),
+            (
+                "#define FIX_AUX 6\n",
+                "#define FIX_AUX 6\nenum { FIX_OURS };\n",
+                "(-D_KERNEL): the headers do not answer:\n  <stdin>",
+            ),
+            (
+                "#ifdef _KERNEL\n#define FIX_KERNEL 3\n",
+                "enum { FIX_KERNEL = 3 };\n#ifdef _KERNEL\n",
+                "redefinition of enumerator 'FIX_KERNEL'",
+            ),
+            (
+                "#define FIX_TABLE { \"a\", \"b\" }\n",
+                "",
+                "undeclared identifier 'FIX_TABLE'",
+            ),
+            // A longer arm of the union reaches into what follows it.
+            (
+                "u_int _pad; }",
+                "union { u_int _pad; char more[8]; }; }",
+                "`FixHead`: no field covers byte 8, of the C member `more`",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = ask(&format!("hdr{i}"), &f, &with(HEADER, from, to)).unwrap_err();
+            assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn the_command_takes_no_argument_it_does_not_know() {
+        for args in [
+            &["--arch", "arm64", "--chek"][..],
+            &["--arch", "arm64", "--check", "x"],
+            &["--check"],
+            &[],
+        ] {
+            let said = abi_headers(Path::new("/nonexistent"), args).unwrap_err();
+            assert!(said.to_string().contains("usage: "), "{args:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_port_in_which_nothing_is_recognised_is_named() {
+        let dir = std::env::temp_dir().join(format!("emi-scan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |doc: &str| format!("/* <CODE> */\n//! {doc}\n/* </CODE> */\n");
+        fs::write(
+            dir.join("a.rs"),
+            file("Upstream: sys/sys/a.h @ 3ce1f3f79392"),
+        )
+        .unwrap();
+        fs::write(dir.join("b.rs"), file("Ours.")).unwrap();
+        let found = scan(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        let (bound, unbound) = found.unwrap();
+        assert_eq!(unbound, [("a.rs".to_string(), 0)]);
+        assert!(summary(&bound, &unbound).contains("  a.rs (0)\n"));
+    }
+
+    #[test]
+    fn clangs_text_gives_numbers_with_their_sign_and_strings_without_their_nul() {
+        let more = "@emi_c_A = dso_local constant i128 18446744073709551615, align 16\n\
+                    @emi_c_B = dso_local constant i128 -9223372036854775808, align 16\n\
+                    @emi_t_C = dso_local constant [1 x i8] zeroinitializer, align 1\n\
+                    @emi_t_D = dso_local constant [4 x i8] c\"\\5C\\FF\\00\\00\", align 1\n\
+                    @other = global i32 0\n";
+        let v = read_ir(more).unwrap();
+        assert_eq!(v["emi_c_A"], Value::Int(i128::from(u64::MAX)));
+        assert_eq!(v["emi_c_B"], Value::Int(i128::from(i64::MIN)));
+        assert_eq!(v["emi_t_C"], Value::Bytes(Vec::new()));
+        assert_eq!(v["emi_t_D"], Value::Bytes(b"\\\xff\0".to_vec()));
+        assert_eq!(v.len(), 4);
+        for bad in [
+            "@emi_c_A = dso_local global i128 1",
+            "@emi_c_A = dso_local constant i128 undef",
+            "@emi_c_A = dso_local constant i64 1",
+            "@emi_t_A = dso_local constant [2 x i8] c\"a",
+        ] {
+            assert!(read_ir(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_probe_asks_each_question_of_the_headers_that_have_the_answer() {
+        let m = module(&fixture()).unwrap();
+        let (user, kernel) = (probe(&m, false), probe(&m, true));
+        assert!(user.starts_with("#include <sys/types.h>\n#include <sys/fix.h>\n"));
+        assert!(kernel.starts_with("#include <sys/param.h>\n#include <sys/fix.h>\n"));
+        for (text, line, there) in [
+            (&user, "emi_c_FIX_OLD = (__int128)((_FIX_OLD) | 0);", true),
+            (&user, "emi_c_FIX_KERNEL", false),
+            (
+                &kernel,
+                "emi_c_FIX_KERNEL = (__int128)((FIX_KERNEL) | 0);",
+                true,
+            ),
+            // Userland must not see a `kernel` name, nor anyone a `rust` one.
+            (
+                &user,
+                "#ifdef FIX_KERNEL\nconst __int128 emi_d_FIX_KERNEL",
+                true,
+            ),
+            (&kernel, "emi_d_FIX_KERNEL", false),
+            (
+                &kernel,
+                "#ifdef FIX_OURS\nconst __int128 emi_d_FIX_OURS",
+                true,
+            ),
+            (&kernel, "emi_Fix;", false),
+        ] {
+            assert_eq!(text.contains(line), there, "{line}\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_module_that_agrees_with_its_header_builds() {
+        let f = fixture();
+        build("good", &f, &generated("good", &f)).unwrap();
+    }
+
+    #[test]
+    fn a_definition_that_is_not_the_headers_does_not_build() {
+        let f = fixture();
+        // The header's answers stay; the definition slips.
+        let check = generated("bad", &f);
+        for (i, (from, to, says)) in [
+            (
+                "FIX_MAX: usize = 0x20_0000",
+                "FIX_MAX: usize = 0x20_0001",
+                "the C header has FIX_MAX = 0x200000",
+            ),
+            (
+                "FIX_NEG: i32 = -2",
+                "FIX_NEG: u32 = 0xffff_fffe",
+                "the C header has FIX_NEG = -2",
+            ),
+            ("b\"fix\\0\"", "b\"fxi\\0\"", "the C header has FIX_NAME"),
+            (
+                "FIX_AUX: u64 = 6",
+                "FIX_AUX: u64 = 7",
+                "the C header has aux_id::FIX_AUX = 6",
+            ),
+            (
+                "FIX_LAST = 7",
+                "FIX_LAST = 8",
+                "the C header has FixKind::FIX_LAST = 7",
+            ),
+            (
+                "    pub limit: u32,\n    pub seconds: u32,",
+                "    pub seconds: u32,\n    pub limit: u32,",
+                "the C member of FixRate.limit is at offset 0",
+            ),
+            (
+                "    pub f_vhl: u8,\n    pub _pad: [u8; 3],\n    pub type_: u32,",
+                "    pub f_vhl: u8,\n    pub type_: u8,\n    pub _pad: [u8; 6],",
+                "the C member of Fix.type_ is at offset 4",
+            ),
+            (
+                "    pub type_: u32,",
+                "    pub type_: u16,\n    pub _pad1: [u8; 2],",
+                "the C member of Fix.type_ has size 4",
+            ),
+            (
+                "    pub f_rate: FixRate,",
+                "    pub f_rate: FixRate,\n    pub _pad2: u64,",
+                "the C type of Fix has size 24",
+            ),
+            (
+                "type FixT = i32",
+                "type FixT = u32",
+                "the C typedef of FixT is signed",
+            ),
+            // An `enum` has a width, and a Rust `type` for one its sign too.
+            (
+                "#[repr(u32)]",
+                "#[repr(usize)]",
+                "the C type of FixKind has size 4",
+            ),
+            (
+                "type FixSide = u32",
+                "type FixSide = usize",
+                "the C type of FixSide has size 4",
+            ),
+            (
+                "type FixSide = u32",
+                "type FixSide = i32",
+                "the C typedef of FixSide is unsigned",
+            ),
+            (
+                "FIX_LIMIT: usize = 12",
+                "FIX_LIMIT: usize = 13",
+                "the C header has FixKind::FIX_LIMIT = 12",
+            ),
+            (
+                "    pub f_vhl: u8,\n    pub _pad: [u8; 3],",
+                "    pub f_vhl: u16,\n    pub _pad: [u8; 2],",
+                "the C member of Fix.f_vhl has size 1",
+            ),
+            // A `differs` row that is no longer true.
+            (
+                "FIX_LESS: usize = 8",
+                "FIX_LESS: usize = 9",
+                "its `differs` row is stale",
+            ),
+            (
+                "    pub tag: [u8; 4],",
+                "    pub tag: u32,",
+                "its `differs align` row is stale",
+            ),
+            (
+                "type FixWide = i64",
+                "type FixWide = i32",
+                "its `differs size` row is stale",
+            ),
+            (
+                "type FixWide = i64",
+                "type FixWide = u64",
+                "its `differs sign` row is stale",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = build(&format!("bad{i}"), &with(&f, from, to), &check).unwrap_err();
+            assert!(said.contains(says), "{from:?} -> {to:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_row_that_names_nothing_does_not_build() {
+        let f = fixture();
+        let check = generated("gone", &f);
+        for (i, name) in ["FIX_OLD", "FixTag"].into_iter().enumerate() {
+            let bad = with(
+                &f,
+                "    rust FIX_OURS, FixOurs;",
+                &format!("    rust FIX_OURS, FixOurs, {name}Gone;"),
+            );
+            let said = build(&format!("gone{i}"), &bad, &check).unwrap_err();
+            assert!(said.contains(&format!("{name}Gone")), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_modules_with_no_binding_are_named_in_every_report() {
+        let bound = [module(&fixture()).unwrap()];
+        let said = summary(&bound, &[("net/other.rs".to_string(), 12)]);
+        for line in [
+            "1 modules bound: 8 constants and 8 types (11 fields and enumerators)",
+            "NOT BOUND, so not checked: 1 modules, 12 public constants and types",
+            "  net/other.rs (12)",
+            "  net/fix.rs: unchecked: FIX_TABLE: a table\n",
+            "  net/fix.rs: differs: FIX_LESS: fewer here\n",
+            "  net/fix.rs: differs: align of FixTag: byte aligned\n",
+            "  net/fix.rs: differs: size of FixWide: wider here\n",
+            "  net/fix.rs: bits: Fix.f_vhl: their order is not checked: vl vh\n",
+            "  net/fix.rs: ours, not the C's: FixOurs, FIX_OURS\n",
+        ] {
+            assert!(said.contains(line), "{line}\n{said}");
+        }
+        assert!(summary(&bound, &[]).contains("every module of sysdefs is bound"));
+    }
+
+    #[test]
+    fn default_names() {
+        for (ours, c) in [
+            ("ifr_name", Some("ifr_name")),
+            ("type_", Some("type")),
+            ("__st_birthtim", Some("__st_birthtim")),
+            ("pad", Some("pad")),
+            ("_pad", None),
+            ("_pad12", None),
+            ("_padding", Some("_padding")),
+        ] {
+            let bound = c.map_or(Bound::Hole, |c| Bound::To(c.to_string()));
+            assert_eq!(default_field(ours), bound, "{ours}");
+        }
+        for (ours, c) in [
+            ("AhsHdrops", "ahs_hdrops"),
+            ("IPS_TOTAL", "IPS_TOTAL"),
+            ("EPERM", "EPERM"),
+        ] {
+            assert_eq!(default_enumerator(ours), c);
+        }
+        for (line, headers) in [
+            (
+                "//! Upstream: sys/net/if.h @ 3ce1f3f79392",
+                &["net/if.h"][..],
+            ),
+            (
+                "//! Upstream: sys/arch/arm64/include/param.h @ 3ce1f3f79392",
+                &["machine/param.h"],
+            ),
+            (
+                "//! Upstream: sys/net/if.c @ 3ce1f3f79392, sys/net/if.h @ 3ce1f3f79392",
+                &["net/if.h"],
+            ),
+            ("//! LZ: sys/net/if_.rs@3c62ede68802", &[]),
+        ] {
+            assert_eq!(upstream_headers(line), headers, "{line}");
+        }
+    }
+}
+/* </TESTS> */

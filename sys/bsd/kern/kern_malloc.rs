@@ -81,7 +81,6 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::dev::rnd::arc4random_buf;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
-use crate::kern::kern_sysctl::{sysctl_rdstring, sysctl_rdstruct};
 #[cfg(any(feature = "kmemstats", feature = "diagnostic"))]
 use crate::kern::subr_prf::snprintf;
 use crate::kern::vm_bsd::{km_alloc, km_free};
@@ -113,6 +112,7 @@ use crate::{kassert, kprintf, queue_adapter};
 use hal::sync::mutex::Mutexed;
 use hal::vm::param::{atop, ptoa, round_page};
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::sysctl::{SysctlReq, rdstring, rdstruct};
 use kernel::time::ratecheck;
 use kernel::vm::km::VM_KERNEL_SPACE_SIZE;
 use kernel::vm::km::{
@@ -303,7 +303,7 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
     #[cfg(feature = "diagnostic")]
     if flags & M_NOWAIT == 0 {
         crate::kern::subr_xxx::assertwaitok();
-        if crate::kern::subr_pool::POOL_DEBUG.load(Ordering::Relaxed) == 2 {
+        if hal::mem::pool::POOL_DEBUG.load(Ordering::Relaxed) == 2 {
             kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
         }
     }
@@ -857,8 +857,14 @@ pub fn sysctl_malloc(
     oldp: usize,
     oldlenp: &mut usize,
     newp: usize,
-    _newlen: usize,
+    newlen: usize,
 ) -> Result<(), Errno> {
+    let req = &mut SysctlReq {
+        oldp,
+        oldlenp,
+        newp,
+        newlen,
+    };
     let Some(&what) = name.first() else {
         return Err(Errno::ENOTDIR);
     };
@@ -870,7 +876,7 @@ pub fn sysctl_malloc(
         KERN_MALLOC_BUCKETS => {
             // SAFETY: `[I]`: written only by kmeminit, before any sysctl.
             let buckstring = unsafe { BUCKSTRING.get() };
-            sysctl_rdstring(oldp, oldlenp, newp, buckstring)
+            rdstring(req, buckstring)
         }
         KERN_MALLOC_BUCKET => {
             // BUCKETINDX of an int: a negative size compares below every bucket.
@@ -879,7 +885,7 @@ pub fn sysctl_malloc(
             mtx_enter(&MALLOC_MTX);
             let kb = BUCKET[bucketindx(sz)].image();
             mtx_leave(&MALLOC_MTX);
-            sysctl_rdstruct(oldp, oldlenp, newp, kb.as_bytes())
+            rdstruct(req, kb.as_bytes())
         }
         KERN_MALLOC_KMEMSTATS => {
             #[cfg(feature = "kmemstats")]
@@ -890,7 +896,7 @@ pub fn sysctl_malloc(
                 mtx_enter(&MALLOC_MTX);
                 let km = KMEMSTATS[name[1] as usize].image();
                 mtx_leave(&MALLOC_MTX);
-                sysctl_rdstruct(oldp, oldlenp, newp, km.as_bytes())
+                rdstruct(req, km.as_bytes())
             }
             #[cfg(not(feature = "kmemstats"))]
             Err(Errno::EOPNOTSUPP)
@@ -899,13 +905,13 @@ pub fn sysctl_malloc(
         KERN_MALLOC_KMEMNAMES => {
             let p = MEMALL.load(Ordering::Acquire);
             if p.is_null() {
-                return sysctl_rdstring(oldp, oldlenp, newp, b"");
+                return rdstring(req, b"");
             }
             // SAFETY: published by kmeminit once filled, `MEMALL_LEN` bytes, never freed
             // nor written again.
             let memall =
                 unsafe { core::slice::from_raw_parts(p, MEMALL_LEN.load(Ordering::Relaxed)) };
-            sysctl_rdstring(oldp, oldlenp, newp, memall)
+            rdstring(req, memall)
         }
         _ => Err(Errno::EOPNOTSUPP),
     }
@@ -931,7 +937,7 @@ pub fn mallocarray(nmemb: usize, size: usize, type_: i32, flags: i32) -> Option<
     malloc(size * nmemb, type_, flags)
 }
 
-/// Host tests: forget every type's usage. `setup_real_memory` (`subr_pool.rs`) replaces
+/// Host tests: forget every type's usage. `setup_real_memory` (`testmem.rs`) replaces
 /// the memory the counted allocations lived in, which nobody frees, so the counts start over
 /// with it; otherwise each test that sets the vfs up again (`ufs_ihashinit`'s table, ...)
 /// leaves its usage behind until a type passes its `ks_limit`.
@@ -948,7 +954,7 @@ pub(crate) fn kmemstats_test_reset() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `malloc(9)` over real memory (see `subr_pool.rs` for the setup).
+    // Host tests for `malloc(9)` over real memory (see `testmem.rs` for the setup).
 
     use std::vec::Vec;
     use std::{assert, assert_eq};
@@ -956,7 +962,7 @@ mod tests {
     use kernel::time::tc::getmicrouptime;
 
     use super::*;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
     use crate::sys::malloc::{M_DEVBUF, M_TEMP};
 
     #[test]
@@ -1064,6 +1070,63 @@ mod tests {
         assert!(says_too_large(&last));
         *last.lock() = getmicrouptime().add(far);
         assert!(!says_too_large(&last));
+    }
+
+    /// `kern.malloc`: the names' lengths, the type's bounds, and what is copied out.
+    #[test]
+    fn kern_malloc_bounds_its_names() {
+        const OUT: usize = kernel::testutil::USER_BASE + 0x5100;
+        let _g = setup_real_memory();
+        let ask = |name: &[i32], oldp: usize, len: &mut usize, newp: usize| {
+            sysctl_malloc(name, oldp, len, newp, 0)
+        };
+        let mut len = 0;
+        assert_eq!(ask(&[], 0, &mut len, 0), Err(Errno::ENOTDIR));
+        assert_eq!(
+            ask(&[KERN_MALLOC_BUCKET], 0, &mut len, 0),
+            Err(Errno::ENOTDIR)
+        );
+        assert_eq!(
+            ask(&[KERN_MALLOC_BUCKET, 16, 0], 0, &mut len, 0),
+            Err(Errno::ENOTDIR)
+        );
+        assert_eq!(ask(&[99, 0], 0, &mut len, 0), Err(Errno::EOPNOTSUPP));
+
+        // The bucket names: the length alone, then the string, then no room, then a new value.
+        assert_eq!(ask(&[KERN_MALLOC_BUCKETS], 0, &mut len, 0), Ok(()));
+        let want = len;
+        assert_eq!(ask(&[KERN_MALLOC_BUCKETS], OUT, &mut len, 0), Ok(()));
+        let names = kernel::testutil::user_bytes(OUT, want).expect("the test's user memory");
+        assert!(names.starts_with(b"16,32,64,") && names.ends_with(b"\0"));
+        let mut short = want - 1;
+        assert_eq!(
+            ask(&[KERN_MALLOC_BUCKETS], OUT, &mut short, 0),
+            Err(Errno::ENOMEM)
+        );
+        assert_eq!(
+            ask(&[KERN_MALLOC_BUCKETS], 0, &mut len, OUT),
+            Err(Errno::EPERM)
+        );
+
+        // A bucket of any size, a negative one included, is one of the array's.
+        for size in [i32::MIN, -1, 0, 16, i32::MAX] {
+            let mut len = 0;
+            assert_eq!(ask(&[KERN_MALLOC_BUCKET, size], 0, &mut len, 0), Ok(()));
+            assert_eq!(len, 72);
+        }
+        #[cfg(feature = "kmemstats")]
+        {
+            for bad in [i32::MIN, -1, M_LAST, i32::MAX] {
+                assert_eq!(
+                    ask(&[KERN_MALLOC_KMEMSTATS, bad], 0, &mut len, 0),
+                    Err(Errno::EINVAL)
+                );
+            }
+            assert_eq!(
+                ask(&[KERN_MALLOC_KMEMSTATS, M_LAST - 1], 0, &mut len, 0),
+                Ok(())
+            );
+        }
     }
 }
 /* </TESTS> */

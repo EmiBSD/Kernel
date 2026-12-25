@@ -94,6 +94,8 @@ smp := if ncpu == "2" { "--smp 2" } else if ncpu == "4" { "--smp 4" } else { \
     error("EMIBSD_NCPU (ncpu) must be 2 or 4, not '" + ncpu + "'") }
 smp4 := "--smp 4"
 aps := if ncpu == "4" { "3" } else { "1" }
+# An item of the pool "percpumem": a pointer for each processor (`smoke-diag`'s `vmstat -m`).
+percpumem := if ncpu == "4" { "32" } else { "16" }
 # The boot's marks (`--expect-marks`) when no application processor reports (`smoke-bootdie-ap1`)
 # and when the first one let go stops (`-ap2`).
 ap1_marks := if ncpu == "4" { "12345678abcdabcdabcd" } else { "12345678abcd" }
@@ -667,6 +669,8 @@ smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --expect "interrupt                       total     rate" --expect "/pluart0" \
         --expect "bytes per page" --expect "Memory statistics by bucket size" \
         --expect "Memory resource pool statistics" --expect "/dev/sd1a       " \
+        --expect "phpool       112" --expect "mbufpl       256" \
+        --expect "percpumem     {{percpumem}}" --expect "plcache      128" \
         --expect "/dev/sd1a on / type ffs (local)" --expect "diag-42" --expect "rc=143" \
         --expect "ctty-42" --expect "/dev/ttyp" --expect "Script done, output file is /dev/null" \
         --expect "terminal device" --expect "  tty00 " \
@@ -5457,6 +5461,17 @@ gen-syscalls:
 check-syscalls:
     {{xtask}} gen-syscalls --check
 
+# Regenerate sys/lib/sysdefs/check/arm64.rs: the pin's C headers' values and layouts, asked of
+# DevTools' clang for every name a `c_abi!` block of sysdefs binds, asserted in every build
+# (docs/ARCHITECTURE.md, "sysdefs against the C headers"). Rerun after changing a binding, a bound
+# module's items or the OpenBSD pin; then `just build` evaluates it.
+abi-headers:
+    {{xtask}} abi-headers --arch arm64
+
+# the same, writing nothing: that file is what the headers say; names the modules not bound yet
+check-headers:
+    {{xtask}} abi-headers --arch arm64 --check
+
 # the LandingZone commits after the pin and the native modules they touch (no fetch)
 drift:
     {{xtask}} lz drift --security --functions
@@ -5594,9 +5609,9 @@ smoke-cd80:
 # The gate of every commit and every slice merge: no QEMU, minutes. The smokes, `check-drift`
 # and `diff-openbsd` run in `ci` at the milestone close (the user's decision of 2026-10-16:
 # tests at the end of the milestone, not of each slice; .claude/rules/testing.md).
-check: fmt clippy test build check-lineage check-unsafe check-hal check-abi check-entry check-syscalls
+check: fmt clippy test build check-lineage check-unsafe check-hal check-abi check-entry check-syscalls check-headers
 
-ci: fmt clippy test build smoke check-lineage check-drift check-unsafe check-hal check-abi check-entry check-syscalls
+ci: fmt clippy test build smoke check-lineage check-drift check-unsafe check-hal check-abi check-entry check-syscalls check-headers
 
 # `ci` with every `{{smp}}` recipe on four processors (`EMIBSD_NCPU=4`), not only the `smp4`
 # group: four CPUs make the MP races likelier. Then the installer end to end on both archs, also

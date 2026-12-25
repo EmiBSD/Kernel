@@ -17,14 +17,17 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The trust boundary of the memory bridges: the checks `hal` makes on every block the
+//! The trust boundary of the memory providers: the checks `hal` makes on every block the
 //! kernel's allocators hand it, before it trusts the block.
 //!
-//! The memory bridges (`PoolBackend`/`RawPool`, `Malloc`) and the kernel map's page provider
-//! (`PageMemory`) are safe traits (decision 30): their implementations (the bridges registered
-//! once by the kernel's boot path with the kernel's own `pool(9)` and `malloc(9)`; the
-//! provider the kernel's own `km` is and passes down as a value, N3.2) build nothing unsafe;
-//! they return a pointer and the size they granted. That the block is the kernel's memory,
+//! What gives `hal` memory from outside is a safe trait (decision 30): the `Malloc` bridge,
+//! registered once by the kernel's boot path with the kernel's own `malloc(9)` (until N9.3); a
+//! pool's pages (`PageSource`: the kernel's `KmPages`, and the mbufs' own) and the kernel map's
+//! page provider (`PageMemory`), which the kernel's own `km` is and passes down as a value
+//! (N3.2). They build nothing unsafe; they return a pointer and the size they granted.
+//! `pool(9)` was a bridge too (`PoolBackend`) until N9.2: it is `hal::mem::poolcore` now, so
+//! a pool's items are argued there and only its pages cross the boundary. What is left of
+//! `RawPool` here is the static arena, and off the target the doubles tests register. That the block is the kernel's memory,
 //! exclusively the caller's until it is freed through the same implementation, is the
 //! **registration contract** (`sys/hal/bridges.rs`; for the page provider, the contract of
 //! `crate::mem::kmbuf::PageMemory`), on which the `// SAFETY:` of every site that makes a
@@ -125,10 +128,10 @@
 //! A pool's page source (`hal::mem::pool::PageSource`, N6.0) is a value the kernel passes when it
 //! makes the pool (`BoxPool::init_with_source`, `TypedPool::init_with_source`): its pages
 //! are kernel memory the pool may write its items into, nothing else's until `free` takes them
-//! back. `bsd`'s pool backend asks for them through `hal::mem::pool::source_page`, which runs
-//! every page through [`check_block`] (the length asked for, aligned to it when the pool
-//! wants it aligned) before `pool(9)` writes a header into it. The one production source is
-//! the kernel's (N6.1's mbuf pages over `km_alloc`).
+//! back. `pool(9)` (`hal::mem::poolcore`) asks for them through `hal::mem::pool::source_page`,
+//! which runs every page through [`check_block`] (the length asked for, aligned to it when the
+//! page's header goes in it, else to the pool's items) before it writes into the page. The
+//! production sources are the kernel's: the default ones (`kernel::base::pool`) and the mbufs'.
 //!
 //! The SMR CPU walk (`hal::sync::smr::CpuWalk`, N6.0) is a value the SMR thread passes to
 //! `hal::sync::smr::Batch::run`: the kernel's scheduler (`kernel::base::smr::SchedCpus`), the one

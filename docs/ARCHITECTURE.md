@@ -159,7 +159,7 @@ write guard sleeps with `rwsleep` and runs a closure unlocked), `hal::sync::perc
 `hal::sync::refcnt::Refcnt`, `hal::cpu::intr::splraise` (a guard that restores only a level it raised),
 `hal::cpu` (the CPU's identity), `hal::mem::kmbuf::KmBuf` (pageable kernel memory it owns),
 `hal::mem::pool::TypedPool<T>` with `PoolArc<T>` (one `pool(9)` per type, so `vmstat -m` and
-`systat pool` name it), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type),
+`systat pool` name it; `pool(9)` itself is `hal::mem::poolcore` and `poolcache` since N9.2), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type),
 `hal::user::UserPtr<T>` with `abi_pod!` (typed user copies), `hal::sync::sleep` (`wakeup`) and
 `hal::cons` (the console primitive). What still lives in `bsd` is reached through
 `hal::bridges`, a registry of safe traits `bsd` fills at boot (`sys/kern/hal_bridges.rs`,
@@ -167,7 +167,7 @@ called by `stand::start_kernel` before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
-`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9). N3 paid
+`NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
 implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 
@@ -442,7 +442,39 @@ missing; decision 47 records what went with it. The pieces now:
   `smoke-abi` also runs a pipeline through the handler (`abi-pipe-43`).
 - **The media.** Nothing but the kernel: the boot loaders, the images, install80, cd80, the
   base set and the release tarball carry no ABI file (decision 47).
-- **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log) and `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text until N9.0 generates them); both are covered by the tarball's `SHA256`.
+- **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log) and `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text, which `sysdefs` is held to, below); both are covered by the tarball's `SHA256`.
+
+### sysdefs against the C headers (N9.0.6)
+
+Userland compiles the C headers of the release's `include/`; the kernel compiles `sysdefs`. The
+header text is OpenBSD's own, kept, and each definition here is proved equal to it:
+
+- a module of `sysdefs` has one `c_abi!` block (`sys/lib/sysdefs/base/cabi.rs`, which describes
+  the rows): the C name of each type, and of whatever else is not spelled as in C;
+- `cargo xtask abi-headers --arch arm64` (`just abi-headers`) copies the headers as
+  `cargo xtask include` does, writes one C file per module, a `const` object per question, has
+  DevTools' clang compile it for `aarch64-unknown-openbsd` to LLVM's text (nothing is run), and
+  writes the answers to `sys/lib/sysdefs/check/arm64.rs`;
+- that file is tracked, and its `const` assertions are part of `sysdefs`: a wrong value, size,
+  alignment, offset or sign stops every build for an AArch64 target, the unit tests' on an Apple
+  silicon host included, with no C compiler needed;
+- `just check-headers` (in `check` and `ci`) asks clang again and fails when the file is not what
+  the headers say. A public item with no binding, one the command does not read, or a row that
+  names nothing, stops both.
+
+What our side says it leaves out is asked of the C too. clang's own list of each type's members
+(`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
+bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
+headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
+asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
+the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
+what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
+function-like macro against its `const fn`, a field's C type beyond its size, the order of the
+bit-fields within their integer, and that `sysdefs` has every name of a header. The answers are
+arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
+compiler, instead of generating them from Rust, keeps their comments, their visibility macros and
+their text, which other programs are compiled with; the compiler's text output is read, instead
+of a program's, because the headers are for a machine this one is not.
 
 ## The user door (`entry`)
 
@@ -479,7 +511,7 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 | `diagnostic` | `option DIAGNOSTIC` | `kassert!` active |
 | `debug` | `option DEBUG` | `kdassert!` active |
 | `kmemstats` | `option KMEMSTATS` | `malloc(9)` statistics and per-type limits |
-| `pool_debug` | `option POOL_DEBUG` | `pool_debug = 1` (poisoning, once `subr_poison.c` is here) |
+| `pool_debug` | `option POOL_DEBUG` | `pool_debug = 1` (with `diagnostic`, free pool items are filled with a known text and checked, `hal::mem::poison`, N9.2) |
 | `ffs` | `option FFS` | the fast file system (`sys/ufs`) and its `vfsconflist[]` entry; default |
 | `ffs2` | `option FFS2` | FFS2 (UFS2 dinodes, the 64 KB super-block) in ffs; default |
 | `qemu` | — | QEMU-only exits (`isa-debug-exit`, semihosting), the boot self-tests, the TSC under TCG and the `uptime went backwards` check |
@@ -1322,7 +1354,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   pool cache is commented out in the C too) and
   `pool_gc_pages` runs every second; `evcount` and `mbstat` have per-CPU counters. A
   `PR_WAITOK` `pool_get` with no memory sleeps for a request as in C, except while cold or on
-  proc0, where it fails (the C panics under `DIAGNOSTIC`). M11e: `uvm.pageqlock` is the C's
+  proc0, where it fails (the C panics under `DIAGNOSTIC`). N9.2: `pool(9)` is `hal`'s
+  (`sys/hal/mem/poolcore.rs`, `poolcache.rs`), `kern.pool` and the GC the kernel's
+  (`sys/kernel/base/pool.rs`). M11e: `uvm.pageqlock` is the C's
   mutex at `IPL_VM`; the pmaps take their `pm_mtx` where the C does (amd64's
   `pmap_map_ptes`/`pmap_unmap_ptes` only lock: the page tables are walked through the direct
   map, with no `%cr3` borrow); pmap and `uvm_object` reference counts are atomics. The per-CPU
@@ -1769,7 +1803,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   release one, empty; the configuration name is always `GENERIC`), `osversion` is
   `GENERIC#<commits>`. `kern.ostype`/`kern.osrelease`/`kern.version`/`kern.osversion`
   (`kern_sysctl.c`) and the line each `cpu_startup` prints after the copyright, as OpenBSD's
-  do, come from there; `kern.osrevision` stays the `OpenBSD` API date of `<sys/param.h>`
+  do, come from there, the sysctl nodes through `kernel::base::vers`, which `bsd` tells the
+  strings once at boot (`vers::set`, N9.6: the kernel crate does not compile again at each
+  build number); `kern.osrevision` stays the `OpenBSD` API date of `<sys/param.h>`
   that programs test, and the copyright notice stays OpenBSD's text (it is the licence
   notice, not the identity). The stand-in `init` checks the identity through `sysctl(2)`
   (`init: EmiBSD 8.0` in `smoke`).
@@ -2099,7 +2135,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `kmemusage` has one entry per loaded page frame. `pool(9)` and `malloc(9)` are ported on top
   with their locks reduced to assertion flags (M5), no sleeping (`PR_WAITOK`/`M_WAITOK` fail
   where the C would wait), no idle-page timestamps (`getnsecuptime` is in `kern_tc.c`, whose
-  beerware licence needs the user's decision) and the freelist poison (`subr_poison.c`) reported.
+  beerware licence needs the user's decision) and the freelist poison (`subr_poison.c`) reported
+  (what M3 had; `pool(9)`'s state today is "Memory allocators under MP" above).
   `dev/rnd.rs` was a placeholder stream (SplitMix64, constant seed, NOT random) behind
   `arc4random`, which pools and `XSIMPLEQ` need for their cookies, until M16d ported `rnd.c`
   whole (the entropy pool, ChaCha20, `random_start`, `/dev/random`). `kern/rust_alloc.rs` is the Rust `GlobalAlloc` over `malloc(9)`
