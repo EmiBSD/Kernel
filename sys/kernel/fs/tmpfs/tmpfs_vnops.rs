@@ -735,8 +735,7 @@ pub fn tmpfs_write<G: ProcGlue>(
     }
 
     // do the filesize rlimit check
-    let p = uio.uio_procp.and_then(G::thread_pin);
-    let overrun = vn_fsizechk(vp, uio, ioflag, p)?;
+    let overrun = vn_fsizechk(vp, uio, ioflag)?;
 
     let extended = uio.uio_offset + uio.uio_resid as Off > node.tn_size.get();
     let error: Result<(), Errno> = 'out: {

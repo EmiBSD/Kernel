@@ -86,7 +86,7 @@
 //! - The `MAP_STACK` check is made (LZ reported it `unported!` and went on: gap 1 of the
 //!   brief, the user's decision 5 of N4.8): a system call whose stack pointer is not in a
 //!   `MAP_STACK` mapping gets `SIGSEGV` (from `uvm_map_inentry`) and fails with `EPERM`, as
-//!   in the C; a thread whose glue names no address space ([`ProcGlue::user_vmspace`],
+//!   in the C; a thread whose glue names no address space ([`ProcGlue::with_user_vmspace`],
 //!   `None`) fails the check, so a glue cannot skip it by forgetting it.
 //! - `pin_check` reads the pin tables through `hal::sync::slot::ReadMostly` (N4.6a) and the
 //!   machine's facts (`PROC_PC`, the `sigcode` offsets) from `hal`; the tables' guards
@@ -385,10 +385,7 @@ fn sp_in_map_stack<G: ProcGlue>(p: Pin<&Thread<G>>, vm: &Vmspace, sp: usize) -> 
 /// The system call prologue's `MAP_STACK` check of `p`, whose `PROC_STACK(p)` is `sp`: a
 /// thread without an address space fails it (the glue cannot skip the check by naming none).
 fn stack_in_map_stack<G: ProcGlue>(p: Pin<&Thread<G>>, sp: usize) -> bool {
-    match G::user_vmspace(&p) {
-        Some(vm) => sp_in_map_stack(p, vm, sp),
-        None => false,
-    }
+    G::with_user_vmspace(&p, |vm| vm.is_some_and(|vm| sp_in_map_stack(p, vm, sp)))
 }
 
 /// `udata_abort`'s fault for `p`, whose `PROC_STACK(p)` is `sp`: the `MAP_STACK` check first
@@ -401,14 +398,16 @@ pub(crate) fn user_page_fault<G: ProcGlue>(
     sp: usize,
     fault: impl FnOnce(&Vmspace) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let Some(vm) = G::user_vmspace(&p) else {
-        kpanic(format_args!("trap: a user fault with no address space"));
-    };
-    // SP must be within MAP_STACK space
-    if !sp_in_map_stack(p, vm, sp) {
-        return Ok(());
-    }
-    fault(vm)
+    G::with_user_vmspace(&p, |vm| {
+        let Some(vm) = vm else {
+            kpanic(format_args!("trap: a user fault with no address space"));
+        };
+        // SP must be within MAP_STACK space
+        if !sp_in_map_stack(p, vm, sp) {
+            return Ok(());
+        }
+        fault(vm)
+    })
 }
 
 /// `udata_abort`'s and `kdata_abort`'s fault on a process's map for `p`, in its address space
@@ -712,8 +711,11 @@ mod tests {
 
         crate::test_file_glue!(Vf, Vg);
         crate::test_proc_glue!(Vg, Vf, {
-            fn user_vmspace(_p: &crate::proc::Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
-                VG_VM.with(core::cell::Cell::get)
+            fn with_user_vmspace<R>(
+                _p: &crate::proc::Thread<Self>,
+                f: impl FnOnce(Option<&crate::vm::map::Vmspace>) -> R,
+            ) -> R {
+                f(VG_VM.with(core::cell::Cell::get))
             }
         });
     }

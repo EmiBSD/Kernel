@@ -65,9 +65,6 @@
 //! - `ffs_fsync`'s `LIST_FOREACH_SAFE` that restarts from the head after each write is a
 //!   scan of the cache's dirty list from its head each time (`vnode_dirty_scan`); the
 //!   `B_SCANNED` marks keep it from visiting a buffer twice, as in C (LZ's).
-//! - `ffs_write`'s file size limit check (`vn_fsizechk`) signals the uio's thread pinned by
-//!   the glue (`ProcGlue::thread_pin`); a thread the glue cannot pin (the host tests') is
-//!   checked as the C checks a NULL `uio_procp`, not at all.
 //! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
 //!   row 1004) is made again, and until then, or for good if the process is killed, the file
 //!   is read as `ffs_write` leaves it. So a block that had data never holds the zeros that the C
@@ -304,8 +301,7 @@ pub fn ffs_write<G: ProcGlue>(
     }
 
     // do the filesize rlimit check
-    let p = uio.uio_procp.and_then(G::thread_pin);
-    let overrun = vn_fsizechk(vp, uio, ioflag, p)?;
+    let overrun = vn_fsizechk(vp, uio, ioflag)?;
 
     let resid = uio.uio_resid;
     let osize = ip.dip_size() as i64;

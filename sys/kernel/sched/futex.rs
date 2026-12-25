@@ -296,11 +296,11 @@ fn futex_addrs<G: ProcGlue>(p: &Thread<G>, uaddr: usize, flags: i32) -> FutexKey
             off: uaddr as Voff,
         };
     }
-    match p.vmspace_share() {
+    G::with_user_vmspace(p, |vm| match vm {
         Some(vm) => futex_shared_key(&vm.vm_map, uaddr),
         // The C follows `p->p_vmspace` unchecked; a thread in a system call has one.
         None => kpanic(format_args!("futex: a thread without an address space")),
-    }
+    })
 }
 
 /// `futex_addrs`' shared half: under the map's read lock, the object and offset of the entry

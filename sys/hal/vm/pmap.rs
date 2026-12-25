@@ -507,7 +507,7 @@ impl Pmap {
     /// `pmap_asid_mtx`, then `TTBR0_EL1` to the empty table and `cpu_setttb(asid, pt0pa)`).
     /// The process half (`pcb_pmap`, `ci_proc_pmap`, `ci_flush_bp`) is the caller's. arm64's
     /// switch loads the new thread's by itself, without the token
-    /// (`hal::arch::arm64::switch`, the handle that `hal::cpu::thread::set_pmap` put in its slot); the token
+    /// (`hal::arch::arm64::switch`, the handle that `hal::cpu::thread::set_space` put in its slot); the token
     /// is `pmap_activate`'s, for the running thread.
     ///
     /// The [`Switcher`] is the proof that the caller is the context switch (its token, handed

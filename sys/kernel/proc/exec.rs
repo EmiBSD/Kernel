@@ -908,9 +908,11 @@ fn commit<P: ProcGlue>(
         Ok(stack) => stack,
         Err(error) => {
             // exec_abort: get rid of the (new) address space we have created, if any.
-            if let Some(vm) = P::user_vmspace(p) {
-                uvm_unmap(&vm.vm_map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
-            }
+            P::with_user_vmspace(p, |vm| {
+                if let Some(vm) = vm {
+                    uvm_unmap(&vm.vm_map, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS);
+                }
+            });
             return Err(error.into());
         }
     };
@@ -937,8 +939,8 @@ fn commit<P: ProcGlue>(
 
     // setup new registers and do misc. setup.
     exec_elf_fixup(p, pack)?;
-    let vm = P::user_vmspace(p).ok_or(Dead)?;
-    {
+    P::with_user_vmspace(p, |vm| {
+        let vm = vm.ok_or(Dead)?;
         // the machine's secret of the new image (arm64: its pointer authentication keys),
         // wiped here once the pmap has it
         let mut seed = ExecSeed::new();
@@ -950,7 +952,8 @@ fn commit<P: ProcGlue>(
             pack.ep_flags & EXEC_NOBTCFI == 0,
             &seed,
         );
-    }
+        Ok::<(), Dead>(())
+    })?;
 
     // map the process's signal trampoline code
     exec_sigcode_map(p)?;
@@ -970,15 +973,17 @@ fn commit<P: ProcGlue>(
 /// `uvmspace_exec(p, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS)`: `p`'s process gets an empty address
 /// space, its own one emptied, or a new one when another process shares it.
 fn fresh_vmspace<P: ProcGlue>(p: &Thread<P>) {
-    let nvm =
-        P::user_vmspace(p).and_then(|vm| uvmspace_exec(vm, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS));
+    // The loan of the old one ends here, before it is replaced.
+    let nvm = P::with_user_vmspace(p, |vm| {
+        uvmspace_exec(vm?, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS)
+    });
     if let Some(nvm) = nvm {
         // install new vmspace and drop our ref to the old one.
         P::pmap_deactivate(p);
         let oldp = p.set_vmspace(Some(nvm.clone()));
         let ovm = p.process().set_vmspace(Some(nvm));
         drop(oldp);
-        P::pmap_activate(p);
+        P::with_user_vmspace(p, |vm| P::pmap_activate(p, vm));
         if let Some(ovm) = ovm {
             uvmspace_free(ovm);
         }
@@ -1027,8 +1032,20 @@ fn replace_image<P: ProcGlue>(
     nid: &Nameidata<'_, P>,
     prep: &Prepared,
 ) -> Result<usize, Errno> {
+    P::with_user_vmspace(p, |vm| {
+        replace_image_in(p, vm.ok_or(Errno::EFAULT)?, pack, nid, prep)
+    })
+}
+
+/// [`replace_image`] in `vm`, `p`'s address space.
+fn replace_image_in<P: ProcGlue>(
+    p: &Thread<P>,
+    vm: &Vmspace,
+    pack: &mut ExecPackage<'_, P>,
+    nid: &Nameidata<'_, P>,
+    prep: &Prepared,
+) -> Result<usize, Errno> {
     let pr = p.process();
-    let vm = P::user_vmspace(p).ok_or(Errno::EFAULT)?;
 
     map_image(p, vm, pack)?;
 
@@ -1395,16 +1412,18 @@ fn map_shared<P: ProcGlue>(
     sz: usize,
     flags: u32,
 ) -> Result<usize, Errno> {
-    let vm = P::user_vmspace(p).ok_or(Errno::ENOMEM)?;
-    let mut addr = 0; // no hint
-    object.reference();
-    let uobj = Some(object.clone());
-    if uvm_map(&vm.vm_map, &mut addr, sz, uobj, 0, 0, flags).is_err() {
-        object.detach();
-        return Err(Errno::ENOMEM);
-    }
-    let _ = uvm_map_immutable(&vm.vm_map, addr, addr + sz, true);
-    Ok(addr)
+    P::with_user_vmspace(p, |vm| {
+        let vm = vm.ok_or(Errno::ENOMEM)?;
+        let mut addr = 0; // no hint
+        object.reference();
+        let uobj = Some(object.clone());
+        if uvm_map(&vm.vm_map, &mut addr, sz, uobj, 0, 0, flags).is_err() {
+            object.detach();
+            return Err(Errno::ENOMEM);
+        }
+        let _ = uvm_map_immutable(&vm.vm_map, addr, addr + sz, true);
+        Ok(addr)
+    })
 }
 
 /// `stackgap_random` (`kern.stackgap_random`).
@@ -1483,7 +1502,7 @@ pub(crate) mod testexec {
 
         /// The process's address space.
         pub(crate) fn vm(&self) -> &crate::vm::map::Vmspace {
-            TestGlue::user_vmspace(self.p).unwrap()
+            testfs::user_vmspace().unwrap()
         }
 
         /// How many descriptors the process has open.

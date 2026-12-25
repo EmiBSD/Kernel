@@ -131,7 +131,7 @@
 //! ## Redesign
 //! - N9.10: `pmap_setttb(p)` was a symbol of `bsd`'s that turned the thread's exposed
 //!   address space into a reference; [`switch_pmap`] loads the pmap whose handle the thread's
-//!   slot keeps (`hal::cpu::thread::set_pmap`, E7), whose address comes with the `Next`, so
+//!   slot keeps (`hal::cpu::thread::set_space`, E7), whose address comes with the `Next`, so
 //!   the assembly has it as an argument (`x3`; the old switch frame's pointer moved to `x6`). `ci_curpm` is the backend's record alone.
 //! - LZ's `cpu_switchto_asm(oldproc, newproc)` read the thread's slot members at
 //!   `offset_of!(Proc, machine.*)` and wrote `ci_curproc` from the same register; here the
