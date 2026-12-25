@@ -157,6 +157,30 @@ macro_rules! c_layout {
     };
 }
 
+/// Holds the element of a flexible array member, ours `[T; 0]`, to the C's size:
+/// `Type.field = size;`.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_element {
+    ($($t:ident . $f:ident = $n:literal;)*) => {
+        $(const _: () = assert!(
+            $crate::check::assert::element_size(|v: &$t| &raw const v.$f) == $n,
+            concat!(
+                "the C element of ", stringify!($t), ".", stringify!($f), " has size ",
+                stringify!($n)
+            )
+        );)*
+    };
+}
+
+/// The size of one element of the array `f` projects to.
+#[allow(
+    dead_code,
+    reason = "a set of headers may have no flexible array member"
+)]
+pub(super) const fn element_size<T, E, const N: usize>(_f: fn(&T) -> *const [E; N]) -> usize {
+    size_of::<E>()
+}
+
 /// The size of the field `f` projects to. Only its type is read: a raw pointer to a member of a
 /// packed structure is fine, and nothing is ever called.
 pub(super) const fn field_size<T, F>(_f: fn(&T) -> *const F) -> usize {

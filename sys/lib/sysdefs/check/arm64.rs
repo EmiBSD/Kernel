@@ -1784,6 +1784,9 @@ const _: () = {
         FwResourceVersion: 8, 8;
         Entries: 16, 0;
     } }
+    c_element! {
+        EfiSystemResourceTable.Entries = 40;
+    }
 };
 
 // dev/gpio.rs: sys/gpio.h

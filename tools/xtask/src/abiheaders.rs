@@ -1074,12 +1074,11 @@ fn probe(m: &Module, kernel: bool) -> String {
         for (f, member) in &t.fields {
             if let Bound::To(member) = member {
                 let at = format!("((emi_{r} *)0)->{member}");
-                // A flexible array has no size: ours is 0, and 1 says the C's is not one.
+                // A flexible array has no bytes of its own: its element is measured. A member
+                // that does have bytes is left uncovered by the 0 here (`cover`).
                 let size = if t.flex.contains(f) {
-                    format!(
-                        "__builtin_types_compatible_p(__typeof__({at}), \
-                         __typeof__({at}[0])[]) ? 0 : 1"
-                    )
+                    let _ = writeln!(c, "const __int128 emi_q_{r}__{f} = sizeof(({at})[0]);");
+                    "0".to_string()
                 } else {
                     format!("sizeof({at})")
                 };
@@ -1302,12 +1301,19 @@ fn cover(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) -> 
             .unwrap_or_else(|| m.start + int(format!("emi_m_{r}__{i}")));
         let inside = |bit: i128| checked.iter().any(|(a, z)| (*a..*z).contains(&bit));
         let missed = (m.start / 8..(end + 7) / 8).find(|byte| !inside(byte * 8));
-        let flexible = t
-            .fields
-            .iter()
-            .any(|(f, b)| t.flex.contains(f) && matches!(b, Bound::To(c) if *c == m.name));
+        // A flexible array member has no bytes to miss: it has to be named.
+        if m.ty.ends_with("[]") {
+            let at = path(members, i);
+            let flex = |(f, b): &(String, Bound)| {
+                t.flex.contains(f) && matches!(b, Bound::To(c) if *c == at)
+            };
+            if !t.fields.iter().any(flex) {
+                errors.push(format!(
+                    "`{r}`: the C member `{at}` is a flexible array member: a `flex` row names it"
+                ));
+            }
+        }
         if let Some(byte) = missed
-            && !flexible
             && !named.contains(m.name.as_str())
         {
             errors.push(format!(
@@ -1481,7 +1487,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
     };
     let (mut vals, mut texts, mut signs) = (String::new(), String::new(), String::new());
     let (mut differs, mut layouts) = (String::new(), String::new());
-    let mut same = String::new();
+    let (mut same, mut elements) = (String::new(), String::new());
     for k in &m.consts {
         let (name, id) = (&k.name, flat(&k.name));
         match (&k.class, k.form) {
@@ -1567,6 +1573,10 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
             if t.tag != Tag::Enum && matches!(b, Bound::To(_) | Bound::Bits(_)) {
                 let off = int(format!("emi_o_{r}__{f}"))?;
                 let size = int(format!("emi_z_{r}__{f}"))?;
+                if t.flex.contains(f) {
+                    let each = int(format!("emi_q_{r}__{f}"))?;
+                    let _ = writeln!(elements, "        {r}.{} = {each};", written(f));
+                }
                 let f = written(f);
                 let _ = write!(layouts, "\n        {f}: {off}, {size};");
                 empty = false;
@@ -1592,6 +1602,9 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
         }
     }
     out.push_str(&layouts);
+    if !elements.is_empty() {
+        let _ = write!(out, "    c_element! {{\n{elements}    }}\n");
+    }
     for t in m.types.iter().filter(|t| t.made) {
         out.push_str(&whole(t));
     }
@@ -2710,13 +2723,34 @@ struct fix_head { u_int tag; u_int _pad; };
             )
         };
         assert!(ask("noflex", &row(""), &header).is_err());
-        let f = row(" { e: flex \"e\" }");
-        let check = ask("flex", &f, &header).unwrap();
-        build("flex", &f, &check).unwrap();
-        // An array of one has a size.
+        let flex = row(" { e: flex \"e\" }");
+        let check = ask("flex", &flex, &header).unwrap();
+        build("flex", &flex, &check).unwrap();
+        // The element is compared.
+        let short = with(&flex, "pub e: [u32; 0],", "pub e: [u16; 0],");
+        let said = build("element-size", &short, &check).unwrap_err();
+        assert!(
+            said.contains("the C element of FixFlex.e has size 4"),
+            "{said}"
+        );
+        // An array with bytes is not flexible, whether or not the type's size says so.
         let one = with(&header, "u_int e[];", "u_int e[1];");
-        let check = ask("one", &f, &one).unwrap();
-        assert!(build("one", &f, &check).is_err());
+        let padded = with(
+            &flex,
+            "pub e: [u32; 0],",
+            "pub e: [u32; 0],\n    pub _pad: [u32; 1],",
+        );
+        for (name, text) in [("one", &flex), ("padded", &padded)] {
+            let said = ask(name, text, &one).unwrap_err();
+            assert!(said.contains("of the C member `e`"), "{name}: {said}");
+        }
+        // And one that ours leaves out is named.
+        let without = with(&row(""), "    pub e: [u32; 0],\n", "");
+        let said = ask("leftout", &without, &header).unwrap_err();
+        assert!(
+            said.contains("`FixFlex`: the C member `e` is a flexible array member"),
+            "{said}"
+        );
     }
 
     #[test]
