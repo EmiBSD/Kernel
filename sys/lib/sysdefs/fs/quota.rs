@@ -58,6 +58,10 @@
 //! Upstream: sys/ufs/ufs/quota.h @ 3ce1f3f79392
 //! LZ: sys/ufs/ufs/quota.rs@3c62ede68802
 //!
+//! ## Deviations
+//! - `c_abi!` leaves `INITQFNAMES` unchecked: it is a table of strings, which the compiler
+//!   is not asked about; a reference-backed test compares its names.
+//!
 //! ## Redesign
 //! - N9.0.10a: moved from `kernel::fs::ufs::ufs::quota` into `sysdefs` (decision 54);
 //!   `c_abi!` binds every public item and `crate::check` holds it to the header's.

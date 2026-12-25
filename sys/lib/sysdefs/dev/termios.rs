@@ -144,7 +144,9 @@
 //! - The `tcsetattr` family of prototypes is userland and not here; the `TCIFLUSH`..`TCION`
 //!   constants of the same `#ifndef _KERNEL` block are, so the header is complete for the
 //!   userland that is built against it.
-//! - `ttydefchars[]` (behind `TTYDEFCHARS` in C) is always defined, as [`TTYDEFCHARS`].
+//! - `ttydefchars[]` (behind `TTYDEFCHARS` in C) is always defined, as [`TTYDEFCHARS`]. The C
+//!   array is `static`, so `c_abi!` does not compare it (`rust`); a reference-backed test
+//!   compares its entries.
 //!
 //! ## Redesign
 //! - LZ's three modules (`sys/sys/termios.rs`, `ttycom.rs`, `ttydefaults.rs`) are one here:

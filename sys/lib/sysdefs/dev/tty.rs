@@ -64,6 +64,8 @@
 //! - `struct tty`, `struct clist`, `struct speedtab`, the `_KERNEL` water marks and every
 //!   prototype are the kernel's (`kernel::tty`): the header shows the first two to userland
 //!   too, but they describe this kernel's insides, not OpenBSD's layout.
+//! - `TTY_ERRORMASK` is an `i32`, the `int` that `ttyinput` takes; the C's literal is
+//!   unsigned, so `c_abi!` compares its bits (`samebits`).
 //!
 //! ## Redesign
 //! - N9.0.10a: moved from `kernel::tty` into `sysdefs` (decision 54); `c_abi!` binds every
