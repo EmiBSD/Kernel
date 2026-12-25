@@ -5453,8 +5453,8 @@ check-entry:
     {{xtask}} entry-check
 
 # Regenerate the system call tables from reference/.../syscalls.master (sys/lib/sysdefs/proc/syscall.rs,
-# sys/bsd/sys/syscallargs.rs, sys/bsd/kern/init_sysent.rs, sys/bsd/kern/syscalls.rs). Rerun after porting a sys_*
-# function.
+# sys/kernel/syscall/{flags,names}.rs, sys/bsd/sys/syscallargs.rs, sys/bsd/kern/init_sysent.rs). Rerun
+# after porting a sys_* function.
 gen-syscalls:
     {{xtask}} gen-syscalls
 

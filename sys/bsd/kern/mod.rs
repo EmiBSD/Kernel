@@ -88,8 +88,6 @@ pub mod subr_xxx;
 pub mod sys_futex;
 #[forbid(unsafe_code)]
 pub mod sys_generic;
-#[forbid(unsafe_code)]
-pub mod syscalls;
 #[cfg(test)]
 pub(crate) mod testmem;
 #[forbid(unsafe_code)]

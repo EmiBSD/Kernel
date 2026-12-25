@@ -65,7 +65,7 @@ impl LegacySyscalls for BsdLegacySyscalls {
         let c = usize::try_from(code).ok()?;
         let e = SYSENT.get(c)?;
         Some(kernel::syscall::SyscallRow {
-            name: crate::kern::syscalls::SYSCALLNAMES[c],
+            name: kernel::syscall::names::SYSCALLNAMES[c],
             argsize: e.sy_argsize as usize,
             nosys: e.sy_call as *const () == crate::kern::kern_sig::sys_nosys as *const (),
         })

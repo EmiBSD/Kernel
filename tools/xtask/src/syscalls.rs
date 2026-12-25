@@ -23,7 +23,8 @@
 //! - `sys/lib/sysdefs/proc/syscall.rs` (the `SYS_*` numbers, `syscall.h`; in `hal` since N2.2),
 //! - `sys/sys/syscallargs.rs` (the argument structs, `syscallargs.h`),
 //! - `sys/kern/init_sysent.rs` (the switch table, `init_sysent.c`),
-//! - `sys/kern/syscalls.rs` (the names, `syscalls.c`).
+//! - `sys/kernel/syscall/flags.rs` (what the kernel's prologue asks of a number, `sy_flags`),
+//! - `sys/kernel/syscall/names.rs` (the names and argument counts, `syscalls.c`).
 //!
 //! The switch table points every entry at `sys_nosys` unless a `pub fn sys_<name>(` exists
 //! in a file directly under `sys/kern/` or `sys/dev/` (`getentropy(2)` lives in `dev/rnd.c`;
@@ -82,6 +83,10 @@ const GATED: &[(&str, &str)] = &[(
     "sys_nfssvc",
     "any(feature = \"nfsclient\", feature = \"nfsserver\")",
 )];
+
+/// Syscalls the master file has and the kernel does not: their numbers answer as unimplemented
+/// ones (`SY_NOSYS`).
+const NOT_PORTED: &[&str] = &["sys_swapctl"];
 
 /// The C types the master file uses, mapped to Rust. Scalars keep their `sys/types.rs`
 /// alias; pointers to kernel structures the tree does not have yet are opaque.
@@ -415,7 +420,7 @@ fn ported_syscalls(root: &Path) -> Result<BTreeMap<String, String>> {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_string();
-            if stem == "init_sysent" || stem == "syscalls" {
+            if stem == "init_sysent" {
                 continue;
             }
             let text = fs::read_to_string(&path)?;
@@ -446,7 +451,7 @@ fn pin(root: &Path) -> Result<String> {
         .ok_or_else(|| "reference/PINNED.md: no Commit: line".into())
 }
 
-/// The four generated files, as (path, contents).
+/// The generated files, as (path, contents).
 pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
     let master = fs::read_to_string(root.join("reference/openbsd-src/sys/kern/syscalls.master"))?;
     let (created_from, entries) = parse(&master)?;
@@ -454,6 +459,8 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
     let created_from = created_from.replace('\t', " ");
     let ported = ported_syscalls(root)?;
     let pin = pin(root)?;
+    let lz = crate::lz::commit_line(root, "lz/PINNED.md")?;
+    let lz = lz.get(..12).ok_or("lz/PINNED.md: a short commit")?;
     let maxsyscall = entries.len();
     let banner = |what: &str| {
         format!(
@@ -470,14 +477,13 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
     let mut numbers = String::new();
     numbers.push_str("//! `<sys/syscall.h>`: system call numbers.\n//!\n");
     numbers.push_str(&banner("sys/sys/syscall.h"));
-    let lz = crate::lz::commit_line(root, "lz/PINNED.md")?;
     numbers.push_str(&format!(
         "//! LZ: sys/sys/syscall.rs@{}\n\
          //!\n\
          //! ## Redesign\n\
          //! - N9.0.7: `c_abi!` binds every number to its C name, and `crate::check` holds its value\n\
          //!   to the header's in every build.\n",
-        lz.get(..12).ok_or("lz/PINNED.md: a short commit")?
+        lz
     ));
     numbers.push_str("\n#![allow(non_upper_case_globals)] // the C names: SYS_write\n\n");
     numbers.push_str("crate::c_abi! {}\n\n");
@@ -689,13 +695,22 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
     sysent.push_str(&rows);
     sysent.push_str("];\n");
 
-    // --- sys/kern/syscalls.rs ------------------------------------------------------------
+    // --- sys/kernel/syscall/names.rs -------------------------------------------------------
     let mut names = String::new();
-    names.push_str("//! System call names.\n//!\n");
+    names.push_str(
+        "//! `syscallnames[]`: the system calls' names, and how many arguments each takes.\n//!\n",
+    );
     names.push_str(&banner("sys/kern/syscalls.c"));
-    names.push_str("\nuse crate::sys::syscall::SYS_MAXSYSCALL;\n\n");
-    names.push_str("/// `syscallnames[]`: the name of every system call number.\n");
-    names.push_str("pub static SYSCALLNAMES: [&str; SYS_MAXSYSCALL] = [\n");
+    names.push_str(&format!("//! LZ: sys/kern/syscalls.rs@{lz}\n"));
+    names.push_str(
+        "//!\n//! ## Redesign\n\
+         //! - N9.9: the kernel's, for `SYSCALL_DEBUG`'s `scdebug_call`; [`NARGS`] is `sysent[]`'s\n\
+         //!   `sy_narg`, which nothing else reads: a call's arguments are its `kernel::api`\n\
+         //!   function's parameters.\n\n\
+         use sysdefs::proc::syscall::SYS_MAXSYSCALL;\n\n\
+         /// `syscallnames[]`: the name of every system call number.\n\
+         pub static SYSCALLNAMES: [&str; SYS_MAXSYSCALL] = [\n",
+    );
     for e in &entries {
         match e.kind {
             Kind::Obsol | Kind::Unimpl => names.push_str(&format!(
@@ -708,7 +723,63 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
             )),
         }
     }
+    names.push_str(
+        "];\n\n/// `sy_narg`: how many arguments every system call number takes.\n\
+         pub static NARGS: [u8; SYS_MAXSYSCALL] = [\n",
+    );
+    for e in &entries {
+        let narg = if e.kind == Kind::NoArgs {
+            0
+        } else {
+            e.args.len()
+        };
+        names.push_str(&format!("    {narg}, // {} = {}\n", e.number, label(e)));
+    }
     names.push_str("];\n");
+
+    // --- sys/kernel/syscall/flags.rs -------------------------------------------------------
+    let mut flags = String::new();
+    flags.push_str("//! `sysent[]`'s flags, by system call number.\n//!\n");
+    flags.push_str(&banner("sys/kern/init_sysent.c"));
+    flags.push_str(&format!("//! LZ: sys/kern/init_sysent.rs@{lz}\n"));
+    flags.push_str(
+        "//!\n//! ## Redesign\n\
+         //! - N9.9: of the switch table only the flags are left. The function of a call is what its\n\
+         //!   `kernel::api` function runs, and the table by number is the ABI's\n\
+         //!   (`abi::sysent::SYSENT`). `SY_NOSYS` marks the numbers whose entry was `sys_nosys`: the\n\
+         //!   master file's `OBSOL` and `UNIMPL` lines, and `swapctl(2)`.\n\
+         //!\n//! ## Deviations\n\
+         //! - `swapctl(2)` is not ported: its number answers as an unimplemented one's.\n\
+         //! - `nfssvc(2)` exists with `NFSCLIENT` or `NFSSERVER` (the cargo features `nfsclient`,\n\
+         //!   `nfsserver`); without them its number is the master file's `#else` branch.\n\n\
+         use sysdefs::proc::syscall::SYS_MAXSYSCALL;\n\n\
+         use super::{SY_NOLOCK, SY_NOSYS};\n\n\
+         /// `sy_flags` of every system call number: `SY_NOLOCK` for the master file's `NOLOCK`,\n\
+         /// `SY_NOSYS` for a number no system call has. A `const`, so that a call's own flags are\n\
+         /// known when its `kernel::api` function is compiled.\n\
+         pub const FLAGS: [u8; SYS_MAXSYSCALL] = [\n",
+    );
+    for e in &entries {
+        let flag = if matches!(e.kind, Kind::Obsol | Kind::Unimpl)
+            || NOT_PORTED.contains(&e.func.as_str())
+        {
+            "SY_NOSYS"
+        } else if e.nolock {
+            "SY_NOLOCK"
+        } else {
+            "0"
+        };
+        let row = format!("{flag}, // {} = {}", e.number, label(e));
+        match GATED.iter().find(|(func, _)| *func == e.func) {
+            Some((_, cfg)) => flags.push_str(&format!(
+                "    #[cfg({cfg})]\n    {row}\n    #[cfg(not({cfg}))]\n    SY_NOSYS, // {} = {} without {cfg}\n",
+                e.number,
+                label(e)
+            )),
+            None => flags.push_str(&format!("    {row}\n")),
+        }
+    }
+    flags.push_str("];\n");
 
     Ok(vec![
         (
@@ -720,7 +791,14 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
             "sys/bsd/kern/init_sysent.rs",
             rustfmt(root, &zoned(&sysent))?,
         ),
-        ("sys/bsd/kern/syscalls.rs", rustfmt(root, &zoned(&names))?),
+        (
+            "sys/kernel/syscall/names.rs",
+            rustfmt(root, &zoned(&names))?,
+        ),
+        (
+            "sys/kernel/syscall/flags.rs",
+            rustfmt(root, &zoned(&flags))?,
+        ),
     ])
 }
 
@@ -734,6 +812,14 @@ fn zoned(src: &str) -> String {
         crate::layout::AUTHOR_BLOCK,
         src.trim()
     )
+}
+
+/// A number's name in a generated row's comment.
+fn label(e: &Entry) -> &str {
+    match e.kind {
+        Kind::Obsol | Kind::Unimpl => &e.comment,
+        _ => &e.alias,
+    }
 }
 
 /// Formats generated source with the workspace's `rustfmt.toml`, so `just fmt` and
