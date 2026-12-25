@@ -96,7 +96,11 @@ pub fn cpu_fork(
     func: fn(*mut c_void),
     arg: *mut c_void,
 ) {
-    pmap_activate(p2);
+    // The child's space is its process's: nobody but the child reads its own handle.
+    match p2.process().vmspace_share() {
+        Some(vm) => pmap_activate(p2, vm.vm_map.pmap()),
+        None => crate::kern::subr_prf::panic(format_args!("cpu_fork: no address space")),
+    }
 
     // Both words of the start: a NULL `arg` is the new thread itself (`words` puts `p2`'s
     // address in the second), as `kernel::proc::fork`'s own `cpu_fork` passes them.

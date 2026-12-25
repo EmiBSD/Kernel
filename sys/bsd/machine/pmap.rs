@@ -41,7 +41,7 @@
 //! - Loading a pmap's root takes `hal::vm::pmap::Switcher`, the other token: private here too,
 //!   used only by [`pmap_activate`], which makes the machine's record of the switch
 //!   (`ci_proc_pmap`) through the hooks of [`Pmap`]. The context switch loads the new thread's
-//!   pmap inside `hal` (N9.10: `hal::cpu::thread::set_pmap`).
+//!   pmap inside `hal` (N9.10: `hal::cpu::thread::set_space`).
 //! - The page allocator the pmap needs (`uvm_pagealloc`, `uvm_pagefree`, `PHYS_TO_VM_PAGE`,
 //!   `uvm_page_physsteal`, `uvm.page_init_done`) is the kernel's page system's
 //!   `hal::vm::pmap::PhysPages`, `kernel::vm::page::PHYS_PAGES` (N3.3), given to
@@ -248,10 +248,10 @@ fn switch_to(pm: &MachinePmap) {
     Machine::pmap_switched_md(pm);
 }
 
-/// `pmap_activate(p)`: `p`'s address space is in use by one more thread; switched in now
-/// when `p` is the running thread.
-pub fn pmap_activate(p: &Proc) {
-    let pm = p.vmspace().vm_map.pmap();
+/// `pmap_activate(p)`: `pm`, the pmap of the address space `p` was just given, is in use by
+/// one more thread; switched in now when `p` is the running thread. The caller names the pmap:
+/// `p` may be a child being made, whose `p_vmspace` nobody but the child reads.
+pub fn pmap_activate(p: &Proc, pm: &MachinePmap) {
     if Machine::pmap_activate_md(p, pm) {
         switch_to(pm);
     }
@@ -259,14 +259,14 @@ pub fn pmap_activate(p: &Proc) {
 
 /// `pmap_deactivate(p)`: the inverse, at exit.
 pub fn pmap_deactivate(p: &Proc) {
-    Machine::pmap_deactivate_md(p, p.vmspace().vm_map.pmap());
+    p.with_space(|vm| Machine::pmap_deactivate_md(p, vm.vm_map.pmap()));
 }
 
 /// `pmap_purge(p)` (`__HAVE_PMAP_PURGE`): the last thread of a dying process is about to
 /// tear its address space down (`uvm_purge`). arm64 drops the process's ASID first; a
 /// machine without `__HAVE_PMAP_PURGE` (amd64, host) does nothing.
 pub fn pmap_purge(p: &Proc) {
-    Machine::pmap_purge_md(p, p.vmspace().vm_map.pmap());
+    p.with_space(|vm| Machine::pmap_purge_md(p, vm.vm_map.pmap()));
 }
 
 /// `pmap_growkernel`: grows the kernel page tables to cover `maxkvaddr`; returns how far

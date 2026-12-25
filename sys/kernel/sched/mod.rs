@@ -1476,7 +1476,6 @@ pub fn sched_choosecpu_fork<G: ProcGlue>() -> usize {
 /// `sched_choosecpu(p)`: the CPU to run `p` on.
 pub fn sched_choosecpu<G: ProcGlue>(h: &SchedHold, p: &Thread<G>) -> usize {
     let t = tables::<G>();
-    let _ = h;
 
     // If pegged to a cpu, don't allow it to move.
     if p.p_flag.load(Ordering::Relaxed) & P_CPUPEG != 0
@@ -1517,7 +1516,7 @@ pub fn sched_choosecpu<G: ProcGlue>(h: &SchedHold, p: &Thread<G>) -> usize {
     let mut choice: Option<usize> = None;
     let mut last_cost = i32::MAX;
     while let Some(n) = set.first() {
-        let cost = sched_proc_to_cpu_cost(n, p);
+        let cost = sched_proc_to_cpu_cost(h, n, p);
         if choice.is_none() || cost < last_cost {
             choice = Some(n);
             last_cost = cost;
@@ -1566,7 +1565,7 @@ fn sched_steal_proc<G: ProcGlue>(h: &mut SchedHold, me: &SchedCpu<G>) -> Option<
             if p.p_flag.load(Ordering::Relaxed) & P_CPUPEG != 0 {
                 continue;
             }
-            let cost = sched_proc_to_cpu_cost(me.number, p.get_ref());
+            let cost = sched_proc_to_cpu_cost(h, me.number, p.get_ref());
             if best.is_none() || cost < bestcost {
                 best = Some((n, queue, addr_of(p.get_ref())));
                 next = Some(Next::of(h, p));
@@ -1674,14 +1673,15 @@ fn cpu_cost(c: CpuCostInputs) -> i32 {
     cost
 }
 
-/// `sched_proc_to_cpu_cost(ci, p)`: calculate the cost of moving the proc to CPU `n`.
-fn sched_proc_to_cpu_cost<G: ProcGlue>(n: usize, p: &Thread<G>) -> i32 {
+/// `sched_proc_to_cpu_cost(ci, p)`: calculate the cost of moving the proc to CPU `n`, under the
+/// scheduler's hold `h`: `p` may be any thread, and its resident pages are read of the pmap its
+/// machine slot keeps under that lock, never of its address space, which is its own.
+fn sched_proc_to_cpu_cost<G: ProcGlue>(h: &SchedHold, n: usize, p: &Thread<G>) -> i32 {
     let t = tables::<G>();
     let (curpriority, nrun) = t.cpu(n).map_or((0, 0), |c| (c.curpriority(), c.nrun()));
     let resident = (thread_cpu(p) == Some(n) && p.p_slptime.get() == 0)
-        .then(|| G::user_vmspace(p))
-        .flatten()
-        .map(|vm| vm.vm_map.pmap().resident_count());
+        .then(|| hal::cpu::thread::resident_count(h, p))
+        .flatten();
     cpu_cost(CpuCostInputs {
         idle: t.idle_cpus.isset(n),
         queued: t.queued_cpus.isset(n),
@@ -2906,6 +2906,13 @@ pub(crate) mod tests {
             hal::cpu::thread::try_with_current::<Thread<Self>, R>(|p| f(p.map(Pin::get_ref)))
         }
 
+        fn with_user_vmspace<R>(
+            p: &Thread<Self>,
+            f: impl FnOnce(Option<&crate::vm::map::Vmspace>) -> R,
+        ) -> R {
+            p.with_vmspace(f)
+        }
+
         fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
             std::panic!("exit1 of a test thread (signal {xsig})")
         }
@@ -3845,6 +3852,119 @@ pub(crate) mod tests {
         assert_eq!(seen, Some(addr_of(me.get_ref())));
         hal::cpu::thread::set_current_static::<T>(None);
         assert_eq!(SchedGlue::with_curproc(|p| p.map(addr_of)), None);
+    }
+
+    /// The running thread's space is lent by its own slot, as often as it asks and under a loan
+    /// already; the slot does not change under one, and another thread's is not lent.
+    #[test]
+    fn the_glue_lends_the_running_thread_its_own_space() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let _g = setup();
+        let _pages = crate::vm::map::tests::setup();
+        let (me, other) = (thread(96, 50), thread(97, 50));
+        run_as(VCPUS[0], me);
+        let vm = crate::vm::map::tests::user_vmspace();
+        let lent = |p: &T| SchedGlue::with_user_vmspace(p, |vm| vm.map(ptr::from_ref));
+        assert_eq!(lent(&me), None);
+        assert!(me.set_vmspace(Some(vm.clone())).is_none());
+        let at = Some(ptr::from_ref(&*vm));
+        assert_eq!(lent(&me), at);
+        SchedGlue::with_user_vmspace(&me, |_| {
+            assert_eq!(lent(&me), at);
+            assert!(catch_unwind(AssertUnwindSafe(|| me.set_vmspace(None))).is_err());
+        });
+        assert!(other.set_vmspace(Some(vm.clone())).is_none());
+        assert!(catch_unwind(AssertUnwindSafe(|| lent(&other))).is_err());
+        assert_eq!(lent(&me), at);
+        assert!(me.set_vmspace(None).is_some() && other.set_vmspace(None).is_some());
+        assert_eq!(lent(&me), None);
+        hal::cpu::thread::set_current_static::<T>(None);
+        crate::vm::map::uvmspace_free(vm);
+    }
+
+    /// The pages a thread has resident keep it on the CPU it last ran on: with no space, and
+    /// with one of few pages, it goes to the other, whose thread matters less; with four pages
+    /// or more it stays. It waits for a CPU and another thread asks, so nobody could lend its space.
+    #[test]
+    fn a_thread_s_resident_pages_keep_it_on_its_cpu() {
+        use crate::vm::fault::{VM_FAULT_INVALID, uvm_fault};
+        use crate::vm::map::uvm_mapanon;
+        use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
+        use sysdefs::base::param::PAGE_SIZE;
+        use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
+
+        const VA: usize = 0x5000_0000;
+        let _g = setup();
+        let _pages = crate::vm::map::tests::setup();
+        let [a, b] = VCPUS;
+        run_as(b, thread(94, 50));
+        // Both CPUs busy, with nothing queued; `b` runs somebody two priorities worse.
+        let was = [a, b].map(|n| {
+            let idle = SCHED.idle_cpus.isset(n);
+            SCHED.idle_cpus.del(n);
+            assert!(!SCHED.queued_cpus.isset(n));
+            (n, idle, cpu_of::<SchedGlue>(n).curpriority())
+        });
+        cpu_of::<SchedGlue>(a).set_curpriority(50);
+        cpu_of::<SchedGlue>(b).set_curpriority(52);
+
+        let rw = PROT_READ | PROT_WRITE;
+        let vm = crate::vm::map::tests::user_vmspace();
+        let mut at = VA;
+        let flags = uvm_mapflag(
+            rw,
+            rw,
+            MAP_INHERIT_COPY,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
+        );
+        uvm_mapanon(&vm.vm_map, &mut at, 8 * PAGE_SIZE, 0, flags).expect("mapanon");
+        let waiting = |tid: i32, space: bool| {
+            let x = thread(tid, 50);
+            set_thread_cpu(&x, a);
+            if space {
+                assert!(x.set_vmspace(Some(vm.clone())).is_none());
+            }
+            // Ready to run, not running: its slot is closed to everybody.
+            hal::cpu::thread::thread_restart(&sched_lock(), x, START_IDLE, 0);
+            x
+        };
+        let (none, some) = (waiting(95, false), waiting(98, true));
+        let chosen = |x: Pin<&'static T>| {
+            let h = sched_lock();
+            (
+                sched_proc_to_cpu_cost(&h, a, &x),
+                sched_proc_to_cpu_cost(&h, b, &x),
+                sched_choosecpu(&h, &x),
+            )
+        };
+        assert_eq!(chosen(none), (3, 1, b));
+        let mut seen = Vec::new();
+        for page in 0..8 {
+            uvm_fault(
+                &vm.vm_map,
+                VA + page * PAGE_SIZE,
+                VM_FAULT_INVALID,
+                rw,
+                None,
+            )
+            .expect("a page");
+            seen.push(chosen(some));
+        }
+        // `log2` of the count off the cost; `a` is asked first, so it wins a draw.
+        let want = [3, 2, 2, 1, 1, 1, 1, 0].map(|cost| (cost, 1, if cost <= 1 { a } else { b }));
+        assert_eq!(seen, want);
+        // Asleep for a second, its pages are no reason to stay.
+        some.p_slptime.set(1);
+        assert_eq!(chosen(some), (3, 1, b));
+
+        for (n, idle, prio) in was {
+            cpu_of::<SchedGlue>(n).set_curpriority(prio);
+            if idle {
+                SCHED.idle_cpus.add(n);
+            }
+        }
+        hal::cpu::thread::set_current_static::<T>(None);
     }
 
     /// `sched_barrier` waits only for another CPU (kern_sched.c:731-732), and not past caring

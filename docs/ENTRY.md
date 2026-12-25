@@ -657,7 +657,7 @@ functions over a table the kernel owns and `bsd` fills until N9 (`UserTraps`, a 
 | `CpuHooks` (branch predictor flush, SError) | gone (N7.2c c2): the flush is the kernel `cpu(4)`'s direct call, `entry -> kernel` | N7 (paid) |
 | The interrupt dispatch | stays: `entry -> hal -> bsd` on an interrupt from userland | N7.2a2/a3; the drivers' handlers are permanent |
 | The debugger, the thread start | unchanged: not the way in from userland | N9, permanent |
-| `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch called) | gone (N9.10): the thread's slot keeps its pmap (`hal::cpu::thread::set_pmap`), which `hal`'s `switch_pmap` loads | N9.10 (paid) |
+| `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch called) | gone (N9.10): the thread's slot keeps its pmap (`hal::cpu::thread::set_space`), which `hal`'s `switch_pmap` loads | N9.10 (paid) |
 | new: `entry`'s one symbol | a link-time call from `hal`'s assembly; no registration | permanent |
 
 Stated plainly, as built and while `bsd` exists. Rule 1's "nothing is registered at run

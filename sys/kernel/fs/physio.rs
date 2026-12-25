@@ -94,6 +94,8 @@
 //!   before the pages may be (the C's `vunmapbuf`, then `uvm_vsunlock_device`); the
 //!   window is shared with user space by design, so it gives `b_data`'s address, never a
 //!   slice.
+//! - N9.8a: the thread's address space is lent by its own slot for the whole transfer
+//!   (`ProcGlue::with_user_vmspace`): no reference of it is taken.
 
 use core::ptr;
 
@@ -112,6 +114,7 @@ use crate::assert::{kassert, kpanic};
 use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::glue::{uvm_vslock_device, uvm_vsunlock_device};
+use crate::vm::map::Vmspace;
 
 /// `DEV_BSIZE`: the block size `b_blkno` counts in.
 const DEV_BSIZE: Off = 1 << DEV_BSHIFT;
@@ -135,8 +138,30 @@ pub fn physio<G: ProcGlue>(
     if uio.uio_offset % DEV_BSIZE != 0 {
         return Err(Errno::EINVAL);
     }
-    let flags = flags & (B_READ | B_WRITE);
+    G::with_user_vmspace(p, |vm| {
+        physio_in(
+            strategy,
+            dev,
+            flags & (B_READ | B_WRITE),
+            minphys,
+            uio,
+            p,
+            vm,
+        )
+    })
+}
 
+/// [`physio`] in `vm`, the address space of `p`: lent until the last piece is done, since the
+/// lock of the buffer's pages is a part of it.
+fn physio_in<G: ProcGlue>(
+    strategy: &mut dyn FnMut(BufRef),
+    dev: Dev,
+    flags: i64,
+    minphys: fn(&Buf),
+    uio: &mut Uio<'_, G>,
+    p: &Thread<G>,
+    vm: Option<&Vmspace>,
+) -> Result<(), Errno> {
     // Create a buffer: a bufpl item of physio's own, its token held here.
     let mut own: OwnedList<ByBufhead> = OwnedList::new();
     let Some(b) = BUFPL.get(PR_WAITOK, Buf::new) else {
@@ -156,7 +181,6 @@ pub fn physio<G: ProcGlue>(
         bp.set_proc_addr(ptr::from_ref(p).expose_provenance());
         bp.set_flags(B_BUSY);
     }
-    let vm = p.vmspace_share();
 
     let mut error = Ok(());
 
@@ -189,7 +213,7 @@ pub fn physio<G: ProcGlue>(
             } else {
                 PROT_READ
             };
-            let locked = match &vm {
+            let locked = match vm {
                 Some(vm) => uvm_vslock_device(&vm.vm_map, iov_base, todo, access, Some(&p.p_ru)),
                 None => Err(Errno::EFAULT),
             };
@@ -438,7 +462,7 @@ mod tests {
             UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
         );
         uvm_mapanon(&vm.vm_map, &mut a, len, 0, flags).expect("mapanon");
-        drop(p.set_vmspace(Some(vm)));
+        drop(p.process().set_vmspace(Some(vm)));
         let _ = BUFPL.init(IPL_BIO, 0, "bufpl");
         p
     }

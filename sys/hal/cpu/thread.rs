@@ -71,7 +71,7 @@
 //!   (`kernel::trap::user_exit`, a thread's first exit) is generic. `cpu_fork`'s `stack`, `tcb` and the
 //!   child's return travel as a [`UserStart`]; the host's slot keeps an `md_astpending` (in
 //!   its padding) so the kernel's loop runs in its tests.
-//! - N9.10: the slot has a handle of the thread's pmap ([`set_pmap`]), where the C's switch
+//! - N9.10: the slot has a handle of the thread's pmap ([`set_space`]), where the C's switch
 //!   follows `p->p_vmspace->vm_map.pmap` and the thread's own handle of its address space is
 //!   under its process's lock, which a switch cannot take. [`Next::of`] reads it and the switch
 //!   is given the address, with no call out of `hal`; a fork, an exec and an exit pay for it
@@ -80,7 +80,10 @@
 //!   lock (`p_vmspace`, which the C reads at every system call and user fault with one load),
 //!   and [`current_pin_of`], the running thread pinned from a plain borrow of it.
 //!   [`set_current_static`] takes the scheduler's lock for the thread it makes current, so
-//!   that no writer of a thread not running yet ([`set_space`]) can cross it.
+//!   that no writer of a thread not running yet ([`set_space`]) can cross it. Nobody else reads
+//!   the slot: the scheduler, which weighs threads that wait for a CPU by their resident pages,
+//!   asks the machine slot's pmap under its own lock ([`resident_count`]). N9.10's `set_pmap`
+//!   is part of [`set_space`], the one writer of both.
 //! - N8.9d: [`read_regs`], `process_read_regs` and `process_read_fpregs` of
 //!   `process_machdep.c` in one answer, and [`PACMASK`], for the core dumps' register notes.
 //!   The C's comment ("the process is stopped at the time read_regs is called") is a check:
@@ -144,11 +147,11 @@
 //!   never returns; the C's `exit1` holds nothing either), as the C frees the u-area only in
 //!   the reaper after `exit2` (kern_exit.c:494) and runs `cpu_fork` on an `SIDL` child alone.
 //! - E7: a slot's `pmap` is the thread's counted handle, reached only through a hold of
-//!   [`SCHED_LOCK`] and written by [`set_pmap`] alone, and a slot is dropped only with its
+//!   [`SCHED_LOCK`] and written by [`set_space`] alone, and a slot is dropped only with its
 //!   thread (E2, E3). A [`Next`]'s address comes from that handle under the hold the switch is
 //!   made under (the generation, compared), so the handle is still there when the switch
 //!   loads the pmap: whoever replaces it needs the lock. While the
-//!   thread runs on the pmap nobody else takes the handle away (`set_pmap` refuses a thread
+//!   thread runs on the pmap nobody else takes the handle away (`set_space` refuses a thread
 //!   that is queued, asleep or running elsewhere); and when the thread itself changes it, the
 //!   old pmap is still the CPU's until the new one is loaded: its last handle's drop before
 //!   that is `panic(9)` (the arm64 backend's `release` asks every CPU's record), whatever the
@@ -244,7 +247,7 @@ pub struct MachineSlot {
     /// `p_md`.
     pub md: Mdproc,
     /// The slot's handle of the pmap the switch to the thread loads (`p_vmspace->vm_map.pmap`),
-    /// under the scheduler's lock, written by [`set_pmap`] alone (E7). After `p_md`, so the
+    /// under the scheduler's lock, written by [`set_space`] alone (E7). After `p_md`, so the
     /// offsets the assembly reads are the C's order's.
     pmap: Guarded<Option<PmapRef>, SchedKey>,
 }
@@ -1155,33 +1158,27 @@ pub fn child_return_of<T: ThreadLayout>(t: &T) -> Option<crate::syscall::ChildRe
     crate::arch::current::switch::child_return_of(slot_of(t))
 }
 
-/// `t`'s address space, for every switch to it (`p->p_vmspace`'s pmap, which the C's
-/// `pmap_setttb` follows from the thread): the slot keeps `pm`'s handle and gives the old one
-/// back, for the caller to drop with no lock held (it may be the last). It loads nothing: the
-/// running thread's caller does, as `pmap_activate`.
+/// `pmap_resident_count(p->p_vmspace->vm_map.pmap)` of any thread, for the scheduler, which
+/// weighs under its lock threads that run elsewhere or wait for a CPU and may not read their
+/// address space: the count of the pmap whose handle `t`'s machine slot keeps (E7), `None` for
+/// a thread that has none. The count alone: neither the pmap nor its handle leaves.
 ///
-/// Panics (E7) unless `t` runs here, or has no context yet ([`CTX_NONE`], a child being
-/// made), or is dead ([`CTX_DEAD`], the reaper's): the C changes `p_vmspace` in those three
-/// alone (`fork1` and `thread_fork`, exec's `uvmspace_exec`, the reaper). A thread that waits
-/// for a CPU could be switched to with the old one.
-pub fn set_pmap<T: ThreadLayout>(t: &T, pm: Option<PmapRef>) -> Option<PmapRef> {
-    let slot = slot_of(t);
-    let runs = crate::cpu::curcpu().curproc() == core::ptr::from_ref(t).cast();
-    let mut h = sched_lock();
-    if !runs && !matches!(slot.ctx(), CTX_NONE | CTX_DEAD) {
-        hal_panic(format_args!(
-            "p_vmspace: the thread neither runs here nor is new or dead"
-        ));
-    }
-    let old = core::mem::replace(slot.pmap.get_mut(&mut h), pm);
-    drop(h);
-    old
+/// The hold `h` is what makes it sound: [`set_space`], the one writer of the handle, needs the
+/// same lock, so a thread that changes its space meanwhile (an exec on another CPU), a child
+/// whose space is being given to it or a dead thread the reaper empties is found before or
+/// after, with a pmap that its handle keeps alive, never one already freed. The number may be
+/// the old space's or the new one's, and it moves while it is read: an estimate, as in the C.
+pub fn resident_count<T: ThreadLayout>(h: &SchedHold, t: &T) -> Option<i64> {
+    let pm = slot_of(t).pmap.get(h).as_ref()?;
+    Some(pm.resident_count())
 }
 
 /// `p->p_vmspace = space`, with the pmap `pm` the switch loads for it, in one: `slot`, the
 /// thread's own ([`OwnSlot`]), and its machine slot's handle (E7) change under one hold of the
-/// scheduler's lock, so nobody finds one without the other. The old value and the old handle,
-/// for the caller to drop with no lock held (each may be the last). It loads nothing: the
+/// scheduler's lock, so nobody finds one without the other: the handle's readers (the switch,
+/// [`resident_count`]) hold that lock, and the slot's one reader is `t`, which is here or does
+/// not run. The old value and the old handle, for the caller to drop with no lock held (each
+/// may be the last). It loads nothing: the
 /// running thread's caller does, as `pmap_activate`.
 ///
 /// Panics (E7, E8) unless `t` runs here, or has no context yet ([`CTX_NONE`], a child being
@@ -1416,6 +1413,29 @@ pub(crate) mod tests {
         let next = Next::of(&sched_lock(), t.as_ref());
         let h = sched_lock();
         next.check(&h);
+    }
+
+    /// `t`'s machine slot given `pm`, with no space: the old handle.
+    fn set_pmap(t: &TestThread, pm: Option<PmapRef>) -> Option<PmapRef> {
+        set_space(t, &t.own, None, pm).1
+    }
+
+    /// The scheduler is told the pages of any thread that has a pmap, whoever runs, and
+    /// follows each change of the space.
+    #[test]
+    fn the_scheduler_weighs_a_thread_that_does_not_run_here() {
+        crate::testutil::install();
+        let t = test_thread();
+        let count = || resident_count(&sched_lock(), t);
+        assert_eq!(count(), None);
+        assert!(set_pmap(t, Some(PmapRef::Kernel)).is_none());
+        for ctx in [CTX_NONE, CTX_FRESH, CTX_LIVE, CTX_DEAD] {
+            t.machine.ctx.store(ctx, AtomicOrdering::Release);
+            assert_eq!(count(), Some(PmapRef::Kernel.resident_count()), "{ctx}");
+        }
+        assert!(matches!(set_pmap(t, None), Some(PmapRef::Kernel)));
+        assert_eq!(count(), None);
+        assert!(!sched_locked());
     }
 
     /// A thread's `Next` names no pmap until one is set, then the one whose handle the slot

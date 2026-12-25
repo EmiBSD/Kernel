@@ -184,6 +184,7 @@ use crate::proc::{
 use crate::syscall::uvm_user_fault;
 use crate::tty::termios::TIOCSCTTY;
 use crate::vm::fault::uvm_fault_pause;
+use crate::vm::map::Vmspace;
 
 /// The file operations of a `DTYPE_VNODE` file ([`VNOPS`]).
 pub struct VnodeFileOps {
@@ -509,9 +510,15 @@ pub const VN_FAULTIN_MAX: usize = 64 * 1024;
 /// be had: the copy, done again, finds it and answers its own `EFAULT`.
 pub fn vn_fault_in<G: ProcGlue>(p: &Thread<G>, iov: &[Iovec], rw: UioRw, max: usize) {
     kassert!(p.p_copyfault.get() == COPYFAULT_OFF);
-    let Some(vm) = G::user_vmspace(p) else {
-        return;
-    };
+    G::with_user_vmspace(p, |vm| {
+        if let Some(vm) = vm {
+            fault_in(p, vm, iov, rw, max);
+        }
+    });
+}
+
+/// [`vn_fault_in`] in `vm`, `p`'s address space.
+fn fault_in<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, iov: &[Iovec], rw: UioRw, max: usize) {
     let access = if rw == UioRw::UIO_READ {
         PROT_WRITE
     } else {

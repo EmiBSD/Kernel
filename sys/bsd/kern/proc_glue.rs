@@ -306,13 +306,10 @@ impl ProcGlue for BsdProcGlue {
         process_ref(pr)
     }
 
-    /// The thread's address space, through its word (`ProcExt::vmspace`); `None` once the
-    /// reaper took it (no system call or fault runs then).
-    fn user_vmspace(p: &Proc) -> Option<&kernel::vm::map::Vmspace> {
-        if p.vmspace_word() == 0 {
-            return None;
-        }
-        Some(crate::sys::proc::ProcExt::vmspace(p))
+    /// The thread's own slot, which the running thread alone reads.
+    #[inline]
+    fn with_user_vmspace<R>(p: &Proc, f: impl FnOnce(Option<&kernel::vm::map::Vmspace>) -> R) -> R {
+        p.with_vmspace(f)
     }
 
     /// `scdebug_call` under the feature `syscall_debug` (`SYSCALL_DEBUG`), the kernel lock
@@ -360,8 +357,14 @@ impl ProcGlue for BsdProcGlue {
         <crate::machine::Machine as crate::machine::Cpu>::cpu_info_alloc(unit)
     }
 
-    fn pmap_activate(p: &Proc) {
-        crate::machine::pmap::pmap_activate(p);
+    fn pmap_activate(p: &Proc, vm: Option<&kernel::vm::map::Vmspace>) {
+        match vm {
+            Some(vm) => crate::machine::pmap::pmap_activate(p, vm.vm_map.pmap()),
+            None => crate::kern::subr_prf::panic(format_args!(
+                "pmap_activate: thread {} has no address space",
+                p.p_tid.get()
+            )),
+        }
     }
 
     fn pmap_deactivate(p: &Proc) {
@@ -695,6 +698,8 @@ mod tests {
         // N9.10 (the switch loads the pmap whose handle the thread's machine slot keeps): procpl
         // 1176 -> 1192, the counted handle (a tag and a pointer, 16) in hal's MachineSlot, on
         // arm64 too (`sys::proc` asserts it there); its cell is keyed to the scheduler's lock by its type, no word.
+        // N9.8a (p_vmspace is the thread's own slot): procpl 1192 -> 1176, no lock's cell around
+        // the handle and no word beside it for the readers without the lock.
         // N9.5 (the interval timers into the kernel): processpl 1560 -> 1664, ps_realit_to the
         // kernel's Timeout itself (120) where bsd's was a 32-byte name of one, kept in
         // timeoutpl (+88), and the key of the cell of the virtual and profiling timers (+16).
@@ -736,7 +741,7 @@ mod tests {
             ),
         ];
         std::println!("procpl {proc}, {sizes:?}");
-        assert!(proc <= 1192, "procpl {proc}");
+        assert!(proc <= 1176, "procpl {proc}");
         assert_eq!(
             sizes,
             [

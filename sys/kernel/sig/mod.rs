@@ -929,13 +929,12 @@ pub fn sigaltstack<G: ProcGlue>(
         return Err(Errno::ENOMEM);
     }
 
-    let Some(vm) = p.vmspace_share() else {
-        kpanic(format_args!(
+    G::with_user_vmspace(p, |vm| match vm {
+        Some(vm) => crate::vm::map::uvm_map_remap_as_stack(&vm.vm_map, ss.ss_sp, ss.ss_size),
+        None => kpanic(format_args!(
             "sigaltstack: a thread without an address space"
-        ));
-    };
-    crate::vm::map::uvm_map_remap_as_stack(&vm.vm_map, ss.ss_sp, ss.ss_size)?;
-    drop(vm);
+        )),
+    })?;
 
     p.p_sigstk.set(ss);
     Ok(())

@@ -766,26 +766,27 @@ pub fn start_init(p: &Proc) {
     // Need just enough stack to hold the faked-up "execve()" arguments.
     // MACHINE_STACK_GROWS_UP: neither amd64 nor arm64.
     let mut addr = <Machine as VmParam>::USRSTACK - PAGE_SIZE;
-    let vm = p.vmspace();
-    vm.vm_maxsaddr.store(addr, Ordering::Relaxed);
-    vm.vm_minsaddr.store(addr + PAGE_SIZE, Ordering::Relaxed);
-    if uvm_map(
-        &vm.vm_map,
-        &mut addr,
-        PAGE_SIZE,
-        None,
-        UVM_UNKNOWN_OFFSET,
-        0,
-        uvm_mapflag(
-            PROT_READ | PROT_WRITE,
-            PROT_MASK,
-            MAP_INHERIT_COPY,
-            MADV_NORMAL,
-            UVM_FLAG_FIXED | UVM_FLAG_OVERLAY | UVM_FLAG_COPYONW | UVM_FLAG_STACK,
-        ),
-    )
-    .is_err()
-    {
+    // The space is lent for this alone: execve(2) replaces it.
+    let mapped = p.with_space(|vm| {
+        vm.vm_maxsaddr.store(addr, Ordering::Relaxed);
+        vm.vm_minsaddr.store(addr + PAGE_SIZE, Ordering::Relaxed);
+        uvm_map(
+            &vm.vm_map,
+            &mut addr,
+            PAGE_SIZE,
+            None,
+            UVM_UNKNOWN_OFFSET,
+            0,
+            uvm_mapflag(
+                PROT_READ | PROT_WRITE,
+                PROT_MASK,
+                MAP_INHERIT_COPY,
+                MADV_NORMAL,
+                UVM_FLAG_FIXED | UVM_FLAG_OVERLAY | UVM_FLAG_COPYONW | UVM_FLAG_STACK,
+            ),
+        )
+    });
+    if mapped.is_err() {
         panic(format_args!("init: couldn't allocate argument space"));
     }
 

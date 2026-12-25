@@ -494,7 +494,7 @@
 //!   (`Process::ps_vmspace`, a `Cell<Option<VmspaceRef>>` of a pointer's size: the
 //!   `processpl` item does not grow); `fork1` sets it, `exec`
 //!   replaces it (`kernel::proc::exec`), the reaper takes it; the threads' copy
-//!   `p_vmspace` stays the raw pointer until N4.2. A reader that keeps the vmspace while it
+//!   `p_vmspace` is a handle of the thread's own, which the thread alone reads (N9.8a). A reader that keeps the vmspace while it
 //!   reads it (`fill_kproc`, `kern.proc_args`) holds a handle of its own
 //!   (`Process::vmspace_share`) and a reference (the C's `uvmspace_addref`), given back by
 //!   `uvmspace_free`.
@@ -554,11 +554,6 @@ pub static VM_MACHINE: VmMachine = VmMachine {
     dma_constraint: <Machine as Pmap>::DMA_CONSTRAINT,
 };
 
-/// `p->p_vmspace`, the kernel's address space.
-fn vmspace_of(p: &Proc) -> &'static KVmspace {
-    p.vmspace()
-}
-
 /// `sysent[]`'s `mquery(2)`.
 pub fn sys_mquery(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMqueryArgs = sysargs(v);
@@ -570,7 +565,7 @@ pub fn sys_mquery(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(
         fd: uap.fd.get(),
         pos: uap.pos.get(),
     };
-    retval[0] = kernel::vm::mmap::sys_mquery(p, vmspace_of(p), a)? as Register;
+    retval[0] = p.with_space(|vm| kernel::vm::mmap::sys_mquery(p, vm, a))? as Register;
     Ok(())
 }
 
@@ -585,119 +580,121 @@ pub fn sys_mmap(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(),
         fd: uap.fd.get(),
         pos: uap.pos.get(),
     };
-    retval[0] = kernel::vm::mmap::sys_mmap(p, vmspace_of(p), a)? as Register;
+    retval[0] = p.with_space(|vm| kernel::vm::mmap::sys_mmap(p, vm, a))? as Register;
     Ok(())
 }
 
 /// `sysent[]`'s `msync(2)`.
 pub fn sys_msync(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMsyncArgs = sysargs(v);
-    kernel::vm::mmap::sys_msync(
-        vmspace_of(p),
-        uap.addr.get() as usize,
-        uap.len.get(),
-        uap.flags.get(),
-    )
+    p.with_space(|vm| {
+        kernel::vm::mmap::sys_msync(vm, uap.addr.get() as usize, uap.len.get(), uap.flags.get())
+    })
 }
 
 /// `sysent[]`'s `munmap(2)`.
 pub fn sys_munmap(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMunmapArgs = sysargs(v);
-    kernel::vm::mmap::sys_munmap(vmspace_of(p), uap.addr.get() as usize, uap.len.get())
+    p.with_space(|vm| kernel::vm::mmap::sys_munmap(vm, uap.addr.get() as usize, uap.len.get()))
 }
 
 /// `sysent[]`'s `mprotect(2)`.
 pub fn sys_mprotect(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMprotectArgs = sysargs(v);
-    kernel::vm::mmap::sys_mprotect(
-        p,
-        vmspace_of(p),
-        uap.addr.get() as usize,
-        uap.len.get(),
-        uap.prot.get(),
-    )
+    p.with_space(|vm| {
+        kernel::vm::mmap::sys_mprotect(
+            p,
+            vm,
+            uap.addr.get() as usize,
+            uap.len.get(),
+            uap.prot.get(),
+        )
+    })
 }
 
 /// `sysent[]`'s `pinsyscalls(2)`.
 pub fn sys_pinsyscalls(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysPinsyscallsArgs = sysargs(v);
-    kernel::vm::mmap::sys_pinsyscalls(
-        p,
-        vmspace_of(p),
-        uap.base.get() as usize,
-        uap.len.get(),
-        UserPtr::new(uap.pins.get() as usize),
-        uap.npins.get(),
-    )
+    p.with_space(|vm| {
+        kernel::vm::mmap::sys_pinsyscalls(
+            p,
+            vm,
+            uap.base.get() as usize,
+            uap.len.get(),
+            UserPtr::new(uap.pins.get() as usize),
+            uap.npins.get(),
+        )
+    })
 }
 
 /// `sysent[]`'s `mimmutable(2)`.
 pub fn sys_mimmutable(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMimmutableArgs = sysargs(v);
-    kernel::vm::mmap::sys_mimmutable(vmspace_of(p), uap.addr.get() as usize, uap.len.get())
+    p.with_space(|vm| kernel::vm::mmap::sys_mimmutable(vm, uap.addr.get() as usize, uap.len.get()))
 }
 
 /// `sysent[]`'s `minherit(2)`.
 pub fn sys_minherit(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMinheritArgs = sysargs(v);
-    kernel::vm::mmap::sys_minherit(
-        vmspace_of(p),
-        uap.addr.get() as usize,
-        uap.len.get(),
-        uap.inherit.get(),
-    )
+    p.with_space(|vm| {
+        kernel::vm::mmap::sys_minherit(
+            vm,
+            uap.addr.get() as usize,
+            uap.len.get(),
+            uap.inherit.get(),
+        )
+    })
 }
 
 /// `sysent[]`'s `madvise(2)`.
 pub fn sys_madvise(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMadviseArgs = sysargs(v);
-    kernel::vm::mmap::sys_madvise(
-        vmspace_of(p),
-        uap.addr.get() as usize,
-        uap.len.get(),
-        uap.behav.get(),
-    )
+    p.with_space(|vm| {
+        kernel::vm::mmap::sys_madvise(vm, uap.addr.get() as usize, uap.len.get(), uap.behav.get())
+    })
 }
 
 /// `sysent[]`'s `mlock(2)`.
 pub fn sys_mlock(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMlockArgs = sysargs(v);
-    kernel::vm::mmap::sys_mlock(p, vmspace_of(p), uap.addr.get() as usize, uap.len.get())
+    p.with_space(|vm| kernel::vm::mmap::sys_mlock(p, vm, uap.addr.get() as usize, uap.len.get()))
 }
 
 /// `sysent[]`'s `munlock(2)`.
 pub fn sys_munlock(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMunlockArgs = sysargs(v);
-    kernel::vm::mmap::sys_munlock(vmspace_of(p), uap.addr.get() as usize, uap.len.get())
+    p.with_space(|vm| kernel::vm::mmap::sys_munlock(vm, uap.addr.get() as usize, uap.len.get()))
 }
 
 /// `sysent[]`'s `mlockall(2)`.
 pub fn sys_mlockall(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysMlockallArgs = sysargs(v);
-    kernel::vm::mmap::sys_mlockall(p, vmspace_of(p), uap.flags.get())
+    p.with_space(|vm| kernel::vm::mmap::sys_mlockall(p, vm, uap.flags.get()))
 }
 
 /// `sysent[]`'s `munlockall(2)`.
 pub fn sys_munlockall(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    kernel::vm::mmap::sys_munlockall(vmspace_of(p))
+    p.with_space(|vm| kernel::vm::mmap::sys_munlockall(vm))
 }
 
 /// `sysent[]`'s `kbind(2)`.
 pub fn sys_kbind(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysKbindArgs = sysargs(v);
-    kernel::vm::mmap::sys_kbind(
-        p,
-        vmspace_of(p),
-        UserPtr::new(uap.param.get() as usize),
-        uap.psize.get(),
-        uap.proc_cookie.get() as u64,
-    )
+    p.with_space(|vm| {
+        kernel::vm::mmap::sys_kbind(
+            p,
+            vm,
+            UserPtr::new(uap.param.get() as usize),
+            uap.psize.get(),
+            uap.proc_cookie.get() as u64,
+        )
+    })
 }
 
 /// `sysent[]`'s `break` (`sys_obreak`).
 pub fn sys_obreak(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysObreakArgs = sysargs(v);
-    kernel::vm::unix::sys_obreak(p, vmspace_of(p), uap.nsize.get() as usize)
+    p.with_space(|vm| kernel::vm::unix::sys_obreak(p, vm, uap.nsize.get() as usize))
 }
 
 /// `uvm_init`: init the VM system. Called from `kern/init_main.c`: the bridges and the

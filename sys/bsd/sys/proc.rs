@@ -69,9 +69,10 @@
 //! `EXIT_*`, `SINGLE_*` constants) instantiated with `bsd`'s glue (`kern/proc_glue.rs`,
 //! whose members a thread or process dereferences to); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
-//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the two reads of a thread's
-//! words that `bsd` still turns into references (`vmspace()`, `pcb()`), each LZ's
-//! `unsafe` deref, until N4.5's `current()` retires them with `curproc()`'s.
+//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the one read of a thread's
+//! words that `bsd` still turns into a reference (`pcb()`), LZ's `unsafe` deref, and the
+//! thread's address space for the callers that cannot do without one (`with_space()`: its
+//! own slot since N9.8a, no deref).
 //!
 //! ## Deviations
 //! - `SESSHOLD`/`SESSRELE` are the kernel's counted `SessionRef`s (a clone, a drop); a
@@ -130,11 +131,12 @@ pub type PgrpRef = kernel::proc::PgrpRef<BsdProcGlue>;
 /// A counted reference to a session (`SESSHOLD`).
 pub type SessionRef = kernel::proc::SessionRef<BsdProcGlue>;
 
-/// What `bsd` reads of a thread through its words: LZ's accessors that turn an address the
-/// thread holds into a reference, each one `unsafe` deref until N4.5's `current()`.
+/// What `bsd` reads of a thread beside what the kernel's `Thread` gives it: `pcb()` turns an
+/// address the thread holds into a reference, LZ's `unsafe` deref.
 pub trait ProcExt {
-    /// `p->p_vmspace`: the thread's copy of its process's address space.
-    fn vmspace(&self) -> &'static Vmspace;
+    /// `p->p_vmspace` of the running thread, lent to `f` (`Thread::with_vmspace`); `panic(9)`
+    /// for a thread without one, whose null the C would follow.
+    fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R;
     /// `p->p_addr->u_pcb`: the thread's process control block.
     fn pcb(&self) -> &Pcb;
     /// Records the thread's own `&'static` (`p_self`), once, where it is placed:
@@ -146,27 +148,14 @@ pub trait ProcExt {
 }
 
 impl ProcExt for Proc {
-    fn vmspace(&self) -> &'static Vmspace {
-        let vm = ptr::with_exposed_provenance::<Vmspace>(self.vmspace_word());
-        kassert!(!vm.is_null());
-        // SAFETY: this is called on a live thread (`curproc` in a system call, a fault, a
-        // selftest or the statistics clock's interrupt, which `ps_mtx`'s `IPL_HIGH` keeps out
-        // of `set_vmspace`), whose word is the address of the vmspace its handle holds
-        // (`Thread::set_vmspace` stores the handle and its exposed address together, under
-        // the process's `ps_mtx`): `fork1` and `main` give it its process's, `uvmspace_exec`
-        // sets the exec'ing thread's before it replaces the process's (its other threads are
-        // dead by then); so the vmspace lives while the thread holds the handle, until the
-        // reaper's `set_vmspace(None)`, which runs on a dead thread nothing calls this on.
-        // The scheduler asks for another thread's too (`sched_proc_to_cpu_cost`, through
-        // `ProcGlue::user_vmspace`, for `sched_choosecpu` and `sched_steal_proc`), and drops
-        // the borrow under the scheduler's lock it holds: that thread is on a run queue, or
-        // asleep or stopped off every CPU, so it runs no `uvmspace_exec`, which only a thread
-        // on a CPU does for itself, and it cannot get on one without that lock; it is not dead,
-        // so the reaper has not taken it; and its last `set_vmspace` came before the switch
-        // that took it off its CPU, or before `fork1` queued it, both under the same lock.
-        // The selftests that lend a thread another vmspace keep that handle until they set
-        // the copy back. `'static` is the handle's lifetime, the thread's to keep.
-        unsafe { &*vm }
+    fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R {
+        self.with_vmspace(|vm| match vm {
+            Some(vm) => f(vm),
+            None => crate::kern::subr_prf::panic(format_args!(
+                "thread {} has no address space",
+                self.p_tid.get()
+            )),
+        })
     }
 
     fn pcb(&self) -> &Pcb {
@@ -253,7 +242,7 @@ const _: () = assert!(
     "the machine's slot is the thread's first member: ci_curproc names both (hal::cpu::thread)"
 );
 /// `procpl`'s item is a [`Proc`] and nothing else: its size on the machine (the host's, which
-/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192.
+/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 -> 1176.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-const _: () = assert!(size_of::<Proc>() == 1192, "procpl's item changed size");
+const _: () = assert!(size_of::<Proc>() == 1176, "procpl's item changed size");
 /* </CODE> */

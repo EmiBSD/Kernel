@@ -101,7 +101,7 @@ use crate::sys::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{NODEV, PAGE_SIZE, PWAIT};
 use crate::sys::pool::{KinfoPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PR_ZERO, Pool};
-use crate::sys::proc::Proc;
+use crate::sys::proc::{Proc, ProcExt};
 use crate::sys::sockio::SIOCSIFFLAGS;
 use crate::sys::stat::S_IFCHR;
 use crate::sys::systm::INFSLP;
@@ -462,13 +462,13 @@ pub fn pmap_reuse() {
     );
     pmap_deactivate(p);
     let ovm = p.set_vmspace(Some(vm.clone()));
-    pmap_activate(p);
+    pmap_activate(p, vm.vm_map.pmap());
 
     let result = pmap_reuse_kernel().and_then(|()| pmap_reuse_user(vm.vm_map.pmap()));
 
     pmap_deactivate(p);
     drop(p.set_vmspace(ovm));
-    pmap_activate(p);
+    p.with_space(|vm| pmap_activate(p, vm.vm_map.pmap()));
     uvmspace_free(vm);
 
     match result {

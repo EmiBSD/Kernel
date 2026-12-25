@@ -327,7 +327,14 @@ pub fn coredump<G: ProcGlue>(p: &Thread<G>) -> Result<(), Errno> {
     pr.ps_flags.fetch_or(PS_COREDUMP, Ordering::Relaxed);
 
     // A thread that runs user code has an address space.
-    let vm = G::user_vmspace(p).ok_or(Errno::EINVAL)?;
+    G::with_user_vmspace(p, |vm| {
+        coredump_of(p, vm.ok_or(Errno::EINVAL)?, nosuidcoredump)
+    })
+}
+
+/// [`coredump`] of `vm`, `p`'s address space, with `kern.nosuidcoredump` as it was.
+fn coredump_of<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, nosuidcoredump: i32) -> Result<(), Errno> {
+    let pr = p.process();
 
     // A limit of 0 is no core, whatever its size would be: the map is not walked for it.
     let limit = p.lim_cur(RLIMIT_CORE);

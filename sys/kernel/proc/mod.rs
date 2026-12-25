@@ -214,6 +214,12 @@
 //!   [`verauth_clear`]): no lookup of the session by address at the fire, and `SESSRELE`'s
 //!   `timeout_del` has nothing left to do. The hang-up of the session's terminal is
 //!   [`killjobc`]'s own work (the glue's `session_hangup` is gone).
+//! - N9.8a: `p_vmspace` is a counted handle in a slot that its thread alone reads
+//!   (`hal::cpu::thread::OwnSlot`, [`Thread::with_vmspace`]), with no lock, where the C reads it
+//!   with a plain load; a handle under `ps_mtx` with its address in a word beside it before.
+//!   Everybody else asks the process's `ps_vmspace` ([`Process::vmspace_share`]), as the C's
+//!   `fill_kproc` and `ttyinfo` do, but for the scheduler, which wants the resident pages alone
+//!   and has them of `hal` under its own lock (`hal::cpu::thread::resident_count`).
 
 pub mod acct;
 pub mod coredump;
@@ -240,7 +246,7 @@ use core::sync::atomic::{
 };
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
-use hal::cpu::thread::MachineSlot;
+use hal::cpu::thread::{MachineSlot, OwnSlot};
 use hal::ds::owned::{OwnedAdapter, OwnedEntry, OwnedTree};
 use hal::ds::pin::{pin_static, project};
 use hal::ds::pinlist::{PinAdapter, PinEntry, PinList};
@@ -253,7 +259,6 @@ use hal::sync::refcnt::Refcnt;
 use hal::sync::rwlock::{Guarded, RawRwlock, Witness};
 use hal::sync::seqlock::StrSlot;
 use hal::sync::slot::ReadMostly;
-use hal::vm::pmap::PmapRef;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Pid, Uid};
 
@@ -269,7 +274,7 @@ use crate::proc::pledge::PledgeWord;
 use crate::proc::resource::{LimitCache, PlimitRef, Rusage, TimespecWord, Tusage};
 use crate::sig::{Sigacts, SigactsRef, SigaltstackWord, SigvalWord};
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
-use crate::vm::map::{InentryCache, VmspaceRef};
+use crate::vm::map::{InentryCache, Vmspace, VmspaceRef};
 
 /// `_MAXCOMLEN`: the command and thread names, NUL included.
 pub const _MAXCOMLEN: usize = 24;
@@ -905,11 +910,17 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
 
     // The system call prologue's calls into what is still `bsd`'s (`kernel::syscall`, N4.8b).
 
-    /// `p->p_vmspace`: the address space of `p`, which `mi_syscall`'s `MAP_STACK` check and
-    /// the trap handler's faults use; `None` for a thread without one, which fails the check
-    /// (so a glue cannot skip it by forgetting this member).
-    fn user_vmspace(_p: &Thread<Self>) -> Option<&crate::vm::map::Vmspace> {
-        None
+    /// `p->p_vmspace` for the running thread `p`, lent to `f`: what `mi_syscall`'s `MAP_STACK`
+    /// check, the faults, exec and the memory system calls work on; `None` for a thread
+    /// without one, which fails the check. `f` may sleep, fault and ask again.
+    ///
+    /// The kernel's glue answers with the thread's own slot, [`Thread::with_vmspace`]. This
+    /// default is for the glues of the tests, whose threads are not the ones `hal` runs, so
+    /// they cannot read their slots: it asks the process, whose space it is (the C's
+    /// `p_vmspace` is a copy of `ps_vmspace`), and the check is never skipped by forgetting
+    /// this member.
+    fn with_user_vmspace<R>(p: &Thread<Self>, f: impl FnOnce(Option<&Vmspace>) -> R) -> R {
+        f(p.process().vmspace_share().as_deref())
     }
     /// `scdebug_call(p, code, args)` (`SYSCALL_DEBUG`, `bsd`'s feature `syscall_debug`).
     fn scdebug_call(
@@ -959,8 +970,10 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     fn session_ttydev(sess: &Session<Self>) -> Option<sysdefs::base::types::Dev> {
         crate::tty::session_tty(sess).map(|tp| tp.t_dev.get())
     }
-    /// `pmap_activate(p)` of the machine (`cpu_fork`'s, for the child).
-    fn pmap_activate(_p: &Thread<Self>) {}
+    /// `pmap_activate(p)` of the machine (`cpu_fork`'s, for the child; exec's, for the running
+    /// thread), whose `p_vmspace` is `vm`: the caller has just set it, and nobody but the
+    /// child may read a child's.
+    fn pmap_activate(_p: &Thread<Self>, _vm: Option<&Vmspace>) {}
     /// `pmap_deactivate(p)` of the machine (`exit1`'s, on the running thread).
     fn pmap_deactivate(_p: &Thread<Self>) {}
     /// `pmap_purge(p)` of the machine (`uvm_purge`'s, `__HAVE_PMAP_PURGE`).
@@ -1948,19 +1961,15 @@ impl<G: ProcGlue> Process<G> {
         self.ps_mtx.lock().vmspace.clone()
     }
 
-    /// `pr->ps_vmspace = vm`: the previous handle. The word keeps the address exposed
-    /// (`bsd`'s readers of `p_vmspace` until N4.5).
+    /// `pr->ps_vmspace = vm`: the previous handle.
     pub fn set_vmspace(&self, vm: Option<VmspaceRef>) -> Option<VmspaceRef> {
-        let addr = vm
-            .as_ref()
-            .map_or(0, |v| PoolArc::as_ptr(v).expose_provenance());
+        let addr = vm.as_ref().map_or(0, |v| PoolArc::as_ptr(v).addr());
         let old = core::mem::replace(&mut self.ps_mtx.lock().vmspace, vm);
         self.vmspace_word.store(addr, Ordering::Release);
         old
     }
 
-    /// The address of the address space (`kinfo_proc`'s `p_vmspace`, a thread's copy), 0 for
-    /// none.
+    /// The address of the address space (`kinfo_proc`'s `p_vmspace`), 0 for none.
     pub fn vmspace_word(&self) -> usize {
         self.vmspace_word.load(Ordering::Acquire)
     }
@@ -2331,10 +2340,9 @@ pub struct Thread<G: ProcGlue> {
     cred_from: AtomicUsize,
     /// \[m\] The reference the copy came from (`crhold(p->p_ucred)` takes it).
     cred_ref: Guarded<Option<CredRef>>,
-    /// \[m\] `p_vmspace`'s handle.
-    vmspace: Guarded<Option<VmspaceRef>>,
-    /// The address of `vmspace` (`p->p_vmspace`), read without the lock.
-    vmspace_word: AtomicUsize,
+    /// \[o\] `p_vmspace`: the thread's own handle of its process's address space, read by the
+    /// thread alone ([`Thread::with_vmspace`]).
+    vmspace: OwnSlot<Thread<G>, VmspaceRef>,
     /// A secondary thread's own box, from its `exit1`, where its process gives it back,
     /// until the reaper takes it (`proc_free`): the C's pool item, alive until `pool_put`.
     /// Not the C's.
@@ -2349,18 +2357,12 @@ impl<G: ProcGlue> Thread<G> {
         Self::make(
             StaticOrPooled::Static(pr),
             Guarded::new_static_mutexed(&pr.ps_mtx, None),
-            Guarded::new_static_mutexed(&pr.ps_mtx, None),
             g,
         )
     }
 
     /// The members, keyed to `pr`'s `ps_mtx` by the caller.
-    const fn make(
-        p_p: ProcessRef<G>,
-        cred_ref: Guarded<Option<CredRef>>,
-        vmspace: Guarded<Option<VmspaceRef>>,
-        g: G::ThreadG,
-    ) -> Self {
+    const fn make(p_p: ProcessRef<G>, cred_ref: Guarded<Option<CredRef>>, g: G::ThreadG) -> Self {
         Self {
             machine: MachineSlot::new(),
             p_cpuno: I32Word::new(-1),
@@ -2412,8 +2414,7 @@ impl<G: ProcGlue> Thread<G> {
             cred: Ucred::new(),
             cred_from: AtomicUsize::new(0),
             cred_ref,
-            vmspace,
-            vmspace_word: AtomicUsize::new(0),
+            vmspace: OwnSlot::empty(),
             exited: Mutexed::new(IPL_NONE, None),
             g,
         }
@@ -2548,50 +2549,28 @@ impl<G: ProcGlue> Thread<G> {
         self.cred_ref.get_mut(g).replace(cr)
     }
 
-    /// `p->p_vmspace`'s handle (`None` after the reaper took it).
-    pub fn vmspace_share(&self) -> Option<VmspaceRef> {
-        let g = self.p_p.ps_mtx.lock();
-        self.vmspace.get(&g).clone()
-    }
-
-    /// `p->p_vmspace = vm` (`fork1`'s copy of the process's, exec's, the reaper's `NULL`): the
-    /// old handle. The word keeps the address exposed: `bsd`'s `vmspace()` turns it back into
-    /// a reference until N4.5. The switch to the thread loads `vm`'s pmap from now on
-    /// (`hal::cpu::thread::set_pmap`, which takes only the running thread, a new one or a dead
-    /// one); the running thread's caller loads it here (`pmap_activate`).
-    pub fn set_vmspace(&self, vm: Option<VmspaceRef>) -> Option<VmspaceRef> {
-        let addr = vm
-            .as_ref()
-            .map_or(0, |v| PoolArc::as_ptr(v).expose_provenance());
-        let pmap = vm.as_ref().map(|v| v.vm_map.pmap().clone());
-        let old = {
-            let mut g = self.p_p.ps_mtx.lock();
-            let old = core::mem::replace(self.vmspace.get_mut(&mut g), vm);
-            self.vmspace_word.store(addr, Ordering::Release);
-            old
-        };
-        // Never the pmap's last handle: `old` has one, and the caller drops it.
-        drop(hal::cpu::thread::set_pmap(self, pmap));
-        old
-    }
-
-    /// `p->p_vmspace = None` under the caller's guard of its process's `ps_mtx` (the reaper's
-    /// zap of a dead main thread's copy, which its process keeps): the old handle and the
-    /// switch's of its pmap, which the caller drops outside the lock, in this order.
-    pub fn take_vmspace_locked(
-        &self,
-        g: &mut hal::sync::mutex::MutexedGuard<'_, PsMtx<G>>,
-    ) -> (Option<PmapRef>, Option<VmspaceRef>) {
-        let old = self.vmspace.get_mut(g).take();
-        self.vmspace_word.store(0, Ordering::Release);
-        (hal::cpu::thread::set_pmap(self, None), old)
-    }
-
-    /// `p->p_vmspace` as an address, read without the lock (the fault and syscall paths' read
-    /// through `bsd`'s `vmspace()` until N4.5), 0 for none.
+    /// `p->p_vmspace` of the running thread, lent to `f` with no lock and nothing counted that
+    /// another CPU sees (`None` for a thread given none). `f` may sleep, fault and ask again;
+    /// it cannot change the thread's space ([`Thread::set_vmspace`]). `panic(9)` for a thread
+    /// that does not run here: its space is its process's to give
+    /// ([`Process::vmspace_share`]).
     #[inline]
-    pub fn vmspace_word(&self) -> usize {
-        self.vmspace_word.load(Ordering::Acquire)
+    pub fn with_vmspace<R>(&self, f: impl FnOnce(Option<&Vmspace>) -> R) -> R {
+        self.vmspace.with(self, |vm| f(vm.map(|vm| &**vm)))
+    }
+
+    /// `p->p_vmspace = vm` (`fork1`'s and `thread_fork`'s copy of the process's for the child
+    /// they make, exec's for itself, the reaper's `NULL` for a dead thread): the old handle.
+    /// The switch to the thread loads `vm`'s pmap from now on, and the scheduler weighs its
+    /// pages: `hal::cpu::thread::set_space` changes the slot and the pmap's handle together, and
+    /// refuses any thread but the running one, with nothing lent, one being made or a dead one.
+    /// The running thread's caller loads the pmap ([`ProcGlue::pmap_activate`]).
+    pub fn set_vmspace(&self, vm: Option<VmspaceRef>) -> Option<VmspaceRef> {
+        let pmap = vm.as_ref().map(|v| v.vm_map.pmap().clone());
+        let (old, old_pmap) = hal::cpu::thread::set_space(self, &self.vmspace, vm, pmap);
+        // Never the pmap's last handle: `old` has one, and the caller drops it.
+        drop(old_pmap);
+        old
     }
 
     /// `P_HASSIBLING(p)`.
@@ -2654,14 +2633,7 @@ impl<'a, G: ProcGlue> Placed<'a, G> {
 /// `thread_new`'s `pool_get(&proc_pool, PR_WAITOK)`: a thread of `pr`, its box (the caller
 /// gives it to the process: [`Process::set_main_locked`] or [`Process::insert_box_locked`]).
 pub fn thread_alloc<G: ProcGlue>(pr: &ProcessRef<G>, g: G::ThreadG) -> PoolBox<Thread<G>> {
-    let make = || {
-        Thread::make(
-            pr.clone(),
-            Guarded::new_mutexed(&pr.ps_mtx, None),
-            Guarded::new_mutexed(&pr.ps_mtx, None),
-            g,
-        )
-    };
+    let make = || Thread::make(pr.clone(), Guarded::new_mutexed(&pr.ps_mtx, None), g);
     match G::tables().procpl.get(PR_WAITOK, make) {
         Some(t) => t,
         None => kpanic(format_args!("thread_new: proc_pool is empty")),
