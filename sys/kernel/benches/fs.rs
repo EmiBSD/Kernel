@@ -686,7 +686,7 @@ fn names_root() -> &'static Thread<TestGlue> {
     kernel::proc::procinit::<TestGlue>(64, 64);
     let _ = kernel::file::descrip::filedesc_init::<kernel::fs::testfs::TestFiles>();
     kernel::testutil::set_test_maxfiles(4096);
-    let pr = kernel::proc::process_alloc::<TestGlue>(1, ());
+    let pr = kernel::proc::process_alloc::<TestGlue>(1);
     drop(pr.set_ucred(kernel::proc::cred::CredRef::new(
         kernel::proc::cred::Ucred::new(),
     )));

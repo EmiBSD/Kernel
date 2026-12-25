@@ -89,10 +89,8 @@
 //!
 //! The ten system calls (`clock_gettime(2)` .. `setitimer(2)`) are here since N4.8's a6,
 //! generic over the process glue as the other process system calls, and `bsd`'s `sysent[]`
-//! rows (the prologue: pledge, the pinned syscalls, the kernel lock) call them. What they
-//! reach of `bsd`'s goes through [`ProcGlue`]: `setitimer` itself (the interval timers,
-//! `ps_timer` and `ps_realit_to`, are still `bsd`'s members of `struct process`, with
-//! `realitexpire` and `itimer_update` over them) and the running CPU's `spc_runtime`.
+//! rows (the prologue: pledge, the pinned syscalls, the kernel lock) call them. The interval
+//! timers are [`itimer`]'s (N9.5), and when the running thread's slice began the scheduler's.
 //! `pledge_adjtime` is [`crate::proc::pledge`]'s (N8.9c).
 //!
 //! ## Deviations
@@ -134,6 +132,8 @@
 
 pub mod clock;
 pub mod clockintr;
+pub mod itimer;
+pub mod prof;
 pub mod tc;
 pub mod timeout;
 
@@ -389,13 +389,13 @@ pub fn clock_gettime<G: ProcGlue>(p: &Thread<G>, clock_id: i32) -> Result<Timesp
             let tu = Tusage::new();
             let tp = nanouptime();
             tuagg_get_process(&tu, p.process());
-            Ok(tp.sub(G::spc_runtime()).add(tu.tu_runtime.get()))
+            Ok(crate::sched::slice_so_far::<G>(tp).add(tu.tu_runtime.get()))
         }
         CLOCK_THREAD_CPUTIME_ID => {
             let tu = Tusage::new();
             let tp = nanouptime();
             tuagg_get_proc(&tu, p);
-            Ok(tp.sub(G::spc_runtime()).add(tu.tu_runtime.get()))
+            Ok(crate::sched::slice_so_far::<G>(tp).add(tu.tu_runtime.get()))
         }
         // check for clock from pthread_getcpuclockid()
         _ if clock_type(clock_id) == CLOCK_THREAD_CPUTIME_ID => {
@@ -724,7 +724,7 @@ pub fn sys_adjtime<G: ProcGlue>(
 /// `getitimer(2)`: the calling process's interval timer `which` (`EINVAL` outside
 /// `ITIMER_REAL..=ITIMER_PROF`) copied out to `itv`.
 pub fn sys_getitimer<G: ProcGlue>(
-    _p: &Thread<G>,
+    p: &Thread<G>,
     which: i32,
     itv: UserPtr<Itimerval>,
 ) -> Result<(), Errno> {
@@ -734,7 +734,7 @@ pub fn sys_getitimer<G: ProcGlue>(
 
     let mut aitv = Itimerval::default();
 
-    G::setitimer(which, None, Some(&mut aitv));
+    itimer::setitimer(p, which, None, Some(&mut aitv));
 
     itv.copyout(&aitv)
     // KTRACE: not configured.
@@ -745,7 +745,7 @@ pub fn sys_getitimer<G: ProcGlue>(
 /// [`itimerfix`] first), its old value copied out to `oitv` (when not `NULL`); nothing to
 /// do with both `NULL`.
 pub fn sys_setitimer<G: ProcGlue>(
-    _p: &Thread<G>,
+    p: &Thread<G>,
     which: i32,
     itv: UserPtr<Itimerval>,
     oitv: UserPtr<Itimerval>,
@@ -767,7 +767,8 @@ pub fn sys_setitimer<G: ProcGlue>(
     }
 
     let mut olditv = Itimerval::default();
-    G::setitimer(
+    itimer::setitimer(
+        p,
         which,
         newitv.as_ref(),
         (!oitv.is_null()).then_some(&mut olditv),
@@ -1315,7 +1316,7 @@ mod tests {
         if !MADE.with(|m| m.replace(true)) {
             crate::proc::procinit::<Procs>(64, 64);
         }
-        let pr = crate::proc::process_alloc::<Procs>(pid, ());
+        let pr = crate::proc::process_alloc::<Procs>(pid);
         let mut ids = crate::proc::cred::Ucred::new();
         ids.cr_ruid.set(uid);
         ids.cr_uid.set(uid);

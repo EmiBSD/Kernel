@@ -678,7 +678,7 @@ mod tests {
         testutil::install();
         hal::sync::klock::kernel_lock();
         procinit::<Yg>(64, 64);
-        let pr = process_alloc::<Yg>(4242, ());
+        let pr = process_alloc::<Yg>(4242);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         let t = thread_alloc::<Yg>(&pr, ());
         drop(t.set_cred(pr.ucred()));
@@ -779,7 +779,7 @@ mod tests {
 
         hal::sync::klock::kernel_lock();
         procinit::<Vg>(64, 64);
-        let pr = process_alloc::<Vg>(pid, ());
+        let pr = process_alloc::<Vg>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         crate::sig::test_sigacts(&pr);
         let t = thread_alloc::<Vg>(&pr, ());
@@ -1290,7 +1290,7 @@ mod tests {
         testutil::install();
         hal::sync::klock::kernel_lock();
         procinit::<Yg>(64, 64);
-        let pr = process_alloc::<Yg>(4244, ());
+        let pr = process_alloc::<Yg>(4244);
         let t = thread_alloc::<Yg>(&pr, ());
         hal::sync::klock::kernel_unlock();
         core::mem::forget(pr);

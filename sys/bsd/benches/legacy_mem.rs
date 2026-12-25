@@ -19,7 +19,7 @@
 /* <CODE> */
 //! Host microbenchmarks of what N9 replaces in `bsd` (decision 43; slice N9.0.2, G5 of N9's
 //! plan): malloc(9) (`sys/kern/kern_malloc.rs`), the
-//! statistics clock (`sys/kern/kern_clock.rs`) and `uiomove` (`sys/kern/kern_subr.rs`), the
+//! statistics clock (`kernel::time::clock` since N9.5) and `uiomove` (`sys/kern/kern_subr.rs`), the
 //! "before" of N9.3, N9.5 and N9.7. Its rows of pool(9) went with `bsd`'s at N9.2; the native
 //! pool's are `sys/kernel/benches/mem.rs`. Never part of a kernel image; it measures and changes
 //! nothing.
@@ -82,10 +82,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::kern_clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
 use bsd::kern::kern_subr::uiomove;
-use bsd::kern::proc_glue::{BsdProcGlue, BsdProcessG, BsdThreadG};
+use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
 use bsd::machine::cpu::curcpu;
@@ -96,7 +95,6 @@ use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::malloc::{KERN_MALLOC_BUCKET, M_NOWAIT, M_TEMP};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
-use bsd::sys::sched::CP_USER;
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
 use bsd::sys::uio::{Iovec, Uio, UioRw, UioSeg};
@@ -104,11 +102,13 @@ use hal::arch::host::copy::{USER_BASE, user_bytes};
 use hal::cpu::clock::ClockFrame;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
     Clockintr, ClockintrFn, Slot, clockintr_bind, clockintr_cancel, clockintr_dispatch,
     clockintr_schedule, clockintr_unbind, clockqueue_init, clockrequest_advance_random,
 };
 use kernel::time::tc;
+use sysdefs::proc::sched::CP_USER;
 
 /// Ops per measurement.
 const OPS: usize = 2_000_000;
@@ -280,7 +280,7 @@ fn advance_only(cr: &Clockrequest, _frame: &ClockFrame) {
 fn running_thread() -> &'static Proc {
     hal::vm::pmap::init();
     kernel::vm::map::uvm_map_init();
-    let pr: &'static Process = Box::leak(Box::new(Process::new(1, BsdProcessG::new())));
+    let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
     p.place();
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(
@@ -335,7 +335,7 @@ fn clock_row(func: ClockintrFn) -> (f64, f64, f64) {
 
 fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let n = hal::cpu::cpu_number();
-    kernel::sched::sched_init_cpu::<BsdProcGlue>(n);
+    kernel::sched::sched_cpu_join::<BsdProcGlue>(n);
     clockqueue_init(n, false);
     STATCLOCK_IS_RANDOMIZED.store(true, Ordering::Relaxed);
     STATCLOCK_MIN.store(1996, Ordering::Relaxed);
@@ -343,21 +343,21 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let p = running_thread();
 
     if wanted(names[0]) {
-        let spc = Machine::ci_schedstate(curcpu());
+        let spc = <BsdProcGlue as kernel::proc::ProcGlue>::sched().curcpu();
         let of = || {
             (
-                spc.spc_cp_time[CP_USER].load(Ordering::Relaxed),
+                spc.cp_time()[CP_USER],
                 p.p_tu.tu_ticks[TU_UTICKS].get(),
-                u64::from(spc.spc_schedticks.get()),
+                u64::from(p.p_cpticks.get()),
             )
         };
         let before = of();
-        let r = clock_row(statclock);
+        let r = clock_row(statclock::<BsdProcGlue>);
         let after = of();
         // One tick a dispatch: a second would raise the count over the ops.
         check("cp_time[CP_USER]", after.0 - before.0, run_ops(OPS));
         check("tu_ticks[TU_UTICKS]", after.1 - before.1, run_ops(OPS));
-        check("spc_schedticks", after.2 - before.2, run_ops(OPS));
+        check("p_cpticks", after.2 - before.2, run_ops(OPS));
         if p.p_estcpu.get() == 0 {
             fail("schedclock never ran");
         }

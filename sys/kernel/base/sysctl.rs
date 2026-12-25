@@ -112,6 +112,9 @@
 //!   process's main-thread slot.
 //! - `kern.ttycount` is the kernel's (`kernel::tty::tty_count`, N4.7b) and `kern.tty` is
 //!   `kernel::tty::TtyNode`, which `bsd` registers over its glue.
+//! - `kern.cp_time`, `kern.cp_time2`, `kern.cpustats`, `kern.clockrate`, `hw.smt` and
+//!   `hw.blockcpu` are the kernel's own since N9.5 (`bsd`'s registered nodes until then): each
+//!   CPU's times are its `kernel::sched::SchedCpu`'s, found by its number, which is its unit.
 //! - `kern.timecounter` is `kernel::time::tc::TcNode` and `kern.clockintr`
 //!   `kernel::time::clockintr::ClockintrNode` (N4.8a), which `bsd` registers; N4.8a's helpers
 //!   (`rdint`, `int_bounded`, `string`, `rdstring`) are this module's.
@@ -145,7 +148,7 @@
 //!   most the bytes allocated; `sysctl_diskinit` fills at most as many entries as it
 //!   allocated (the C trusts `disk_count` to match the list).
 //! - `KERN_CPTIME` with no CPU online (which only a host double can produce) leaves the sums
-//!   at zero instead of dividing by zero (`bsd`'s node); an empty name (never from
+//!   at zero instead of dividing by zero; an empty name (never from
 //!   `sys_sysctl`, which wants two components) is `EINVAL`.
 //! - N7.12b: `lid_action` ([`LID_ACTION`], arm64's `machdep.c` variable, LZ's static of
 //!   `bsd`'s arm64 `machdep.rs`, which re-exports it for its `machdep.lidaction` row) is
@@ -171,6 +174,7 @@ use sysdefs::base::limits::SHRT_MAX;
 use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX, PATH_MAX};
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
+use sysdefs::proc::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use sysdefs::proc::sysctl::{
     CTL_DDB, CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_MAXID, CTL_MAXNAME, CTL_NET, CTL_VFS, CTL_VM,
     EPROC_CTTY, EPROC_LKUNVEIL, EPROC_UNVEIL, HW_ALLOWPOWERDOWN, HW_BATTERY, HW_BATTERY_CHARGEMODE,
@@ -208,6 +212,7 @@ use crate::proc::{
     PS_ZOMBIE, ProcGlue, Process, PsMtx, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP,
     THREAD_PID_OFFSET, Thread, prfind, suser,
 };
+use crate::sched::SchedCpu;
 use crate::vm::map::{VmMap, VmspaceRef};
 
 /// The user side of a sysctl request (`oldp`, `oldlenp`, `newp`, `newlen`).
@@ -1108,15 +1113,13 @@ fn top_sysctl<G: ProcGlue>(
 
 /// The `kern` leaves `kern_sysctl` serves without the vslock whose subsystem registers them
 /// (the C's first `switch`; the kernel's own are matched by [`kern_sysctl`] itself).
-const KERN_LEAVES_UNLOCKED: [i32; 9] = [
+const KERN_LEAVES_UNLOCKED: [i32; 7] = [
     KERN_OSTYPE,
     KERN_OSRELEASE,
     KERN_OSVERSION,
     KERN_VERSION,
-    KERN_CLOCKRATE,
     KERN_NUMVNODES,
     KERN_BOOTTIME,
-    KERN_CPTIME,
     KERN_POOL_DEBUG,
 ];
 
@@ -1164,15 +1167,9 @@ const KERN_LEAVES_LOCKED: [i32; 6] = [
     KERN_UTC_OFFSET,
 ];
 
-/// The `kern` directories `kern_sysctl_dirs` serves without the vslock (all registered).
-const KERN_DIRS_UNLOCKED: [i32; 6] = [
-    KERN_FILE,
-    KERN_MALLOCSTATS,
-    KERN_CPTIME2,
-    KERN_POOL,
-    KERN_CPUSTATS,
-    KERN_AUDIO,
-];
+/// The `kern` directories `kern_sysctl_dirs` serves without the vslock whose subsystem
+/// registers them (`kern.cp_time2` and `kern.cpustats` are the kernel's).
+const KERN_DIRS_UNLOCKED: [i32; 4] = [KERN_FILE, KERN_MALLOCSTATS, KERN_POOL, KERN_AUDIO];
 
 /// The `kern` directories `kern_sysctl_dirs_locked` serves whose subsystem registers them
 /// (`kern.proc`, `proc_args`, `proc_cwd`, `proc_nobroadcastkill` and `proc_vmmap` are the
@@ -1187,8 +1184,8 @@ const KERN_DIRS_LOCKED: [i32; 6] = [
 ];
 
 /// The `hw` nodes whose subsystem registers them: `machine` and `sensors` served without the
-/// vslock, `ucomnames`, `smt` and `blockcpu` inside it.
-const HW_REGISTERED: [i32; 5] = [HW_MACHINE_ID, HW_SENSORS, HW_UCOMNAMES, HW_SMT, HW_BLOCKCPU];
+/// vslock, `ucomnames` inside it.
+const HW_REGISTERED: [i32; 3] = [HW_MACHINE_ID, HW_SENSORS, HW_UCOMNAMES];
 
 /// `HW_MACHINE`.
 const HW_MACHINE_ID: i32 = sysdefs::proc::sysctl::HW_MACHINE;
@@ -1293,6 +1290,8 @@ fn kern_leaf_unlocked<G: ProcGlue>(
         KERN_HOSTID => int(req, &HOSTID),
         KERN_ALLOWKMEM => securelevel_int(req, &ALLOWKMEM),
         KERN_TIMEOUT_STATS => timeout_stats(req),
+        KERN_CLOCKRATE => crate::time::clock::sysctl_clockrate(req),
+        KERN_CPTIME => cptime::<G>(req),
         KERN_MAXCLUSTERS => maxclusters(req),
         KERN_MBSTAT => mbstat(req),
         KERN_TTYCOUNT => {
@@ -1315,6 +1314,63 @@ fn timeout_stats(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
         *b = v.to_ne_bytes();
     }
     rdstruct(req, status.as_flattened())
+}
+
+/// `kern.cp_time`: the online CPUs' `spc_cp_time`, averaged.
+fn cptime<G: ProcGlue>(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let mut cp_time = [0i64; CPUSTATES];
+    let mut n = 0;
+
+    for (cpu, spc) in G::sched().cpus() {
+        if !crate::sched::cpu_is_online::<G>(cpu) {
+            continue;
+        }
+
+        n += 1;
+        for (sum, t) in cp_time.iter_mut().zip(spc.cp_time()) {
+            *sum += t as i64;
+        }
+    }
+
+    if n > 0 {
+        for t in &mut cp_time {
+            *t /= n;
+        }
+    }
+
+    rdstruct(req, bytes_of(&cp_time))
+}
+
+/// The CPU a `kern.cp_time2` or `kern.cpustats` name asks for, by its unit number: `ENOTDIR`
+/// for a longer name, `ENOENT` for no such CPU.
+fn cpu_named<G: ProcGlue>(name: &[i32]) -> Result<(usize, &'static SchedCpu<G>), Errno> {
+    let [unit] = *name else {
+        return Err(Errno::ENOTDIR);
+    };
+    usize::try_from(unit)
+        .ok()
+        .and_then(|n| Some((n, G::sched().cpu(n)?)))
+        .ok_or(Errno::ENOENT)
+}
+
+/// `sysctl_cptime2`: `kern.cp_time2.<cpu>`.
+fn sysctl_cptime2<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let (_, spc) = cpu_named::<G>(name)?;
+    rdstruct(req, bytes_of(&spc.cp_time()))
+}
+
+/// `sysctl_cpustats`: `kern.cpustats.<cpu>`, a `struct cpustats`.
+fn sysctl_cpustats<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let (n, spc) = cpu_named::<G>(name)?;
+    let cs = Cpustats {
+        cs_time: spc.cp_time(),
+        cs_flags: if crate::sched::cpu_is_online::<G>(n) {
+            CPUSTATS_ONLINE
+        } else {
+            0
+        },
+    };
+    rdstruct(req, bytes_of(core::slice::from_ref(&cs)))
 }
 
 /// `kern.maxclusters`: `nmbclust`, the mbuf clusters' limit; a change is `nmbclust_update`'s,
@@ -1407,6 +1463,11 @@ fn kern_sysctl_dirs<G: ProcGlue>(
     name: &[i32],
     req: &mut SysctlReq<'_>,
 ) -> Result<(), Errno> {
+    match top_name {
+        KERN_CPTIME2 => return sysctl_cptime2::<G>(name, req),
+        KERN_CPUSTATS => return sysctl_cpustats::<G>(name, req),
+        _ => {}
+    }
     if KERN_DIRS_UNLOCKED.contains(&top_name)
         && let Some(n) = node(&KERN, top_name)
     {
@@ -1482,7 +1543,7 @@ pub fn hw_sysctl<G: ProcGlue>(
         HW_DISKNAMES | HW_DISKSTATS | HW_CPUSPEED | HW_SETPERF | HW_PERFPOLICY | HW_BATTERY
         | HW_ALLOWPOWERDOWN | HW_UCOMNAMES | HW_SMT | HW_BLOCKCPU => {
             let _vs = sysctl_vslock(p, req.oldp, *req.oldlenp)?;
-            hw_sysctl_locked(name, req)
+            hw_sysctl_locked::<G>(name, req)
         }
         HW_VENDOR => hw_string(&hw_vendor, req),
         HW_PRODUCT => hw_string(&hw_prod, req),
@@ -1505,7 +1566,7 @@ fn hw_string(var: &HwString, req: &mut SysctlReq<'_>) -> Result<(), Errno> {
 }
 
 /// `hw_sysctl_locked`: the `hw` nodes served under `sysctl_lock`.
-fn hw_sysctl_locked(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+fn hw_sysctl_locked<G: ProcGlue>(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     match name[0] {
         HW_DISKNAMES => {
             sysctl_diskinit(false)?;
@@ -1540,10 +1601,8 @@ fn hw_sysctl_locked(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> 
             Some(n) => n.sysctl(&[], req),
             None => rdstring(req, b""),
         },
-        id @ (HW_SMT | HW_BLOCKCPU) => match node(&HW, id) {
-            Some(n) => n.sysctl(&[], req),
-            None => Err(Errno::EOPNOTSUPP),
-        },
+        HW_SMT => crate::sched::sysctl_hwsmt::<G>(req),
+        HW_BLOCKCPU => crate::sched::sysctl_hwblockcpu::<G>(req),
         HW_BATTERY => sysctl_hwbattery(&name[1..], req),
         _ => Err(Errno::EOPNOTSUPP),
     }
@@ -2107,7 +2166,7 @@ pub fn fill_kproc<G: ProcGlue>(
         {
             ki.p_vm_rssize = vm.vm_map.pmap().resident_count() as i32;
         }
-        let (ut, st, _) = crate::proc::resource::calctsru(&tu, G::stathz());
+        let (ut, st, _) = crate::proc::resource::calctsru(&tu, crate::time::clock::stathz());
         ki.p_uutime_sec = ut.tv_sec as u32;
         ki.p_uutime_usec = (ut.tv_nsec / 1000) as u32;
         ki.p_ustime_sec = st.tv_sec as u32;
@@ -2118,9 +2177,10 @@ pub fn fill_kproc<G: ProcGlue>(
         ki.p_ustart_sec = utc.tv_sec as u64;
         ki.p_ustart_usec = (utc.tv_nsec / 1000) as u32;
 
-        // if (p->p_cpu != NULL) ki->p_cpuid = CPU_INFO_UNIT(p->p_cpu)
-        if let Some(unit) = crate::sched::thread_cpu(p).and_then(G::cpu_unit) {
-            ki.p_cpuid = unit;
+        // if (p->p_cpu != NULL) ki->p_cpuid = CPU_INFO_UNIT(p->p_cpu), its device's unit:
+        // the CPU's number (`cpu_attach`)
+        if let Some(n) = crate::sched::thread_cpu(p) {
+            ki.p_cpuid = n as u64;
         }
     }
 
@@ -3004,7 +3064,7 @@ mod tests {
     /// A caller of `sysctl(2)`: a thread of a process `pid` of user `uid` (not on the lists).
     fn caller(pid: Pid, uid: Uid) -> (ProcessRef<Procs>, PoolBox<Thread<Procs>>) {
         setup();
-        let pr = crate::proc::process_alloc::<Procs>(pid, ());
+        let pr = crate::proc::process_alloc::<Procs>(pid);
         let mut ids = Ucred::new();
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);
@@ -3702,7 +3762,7 @@ mod tests {
         // The names: the DUID of a disk whose label has one, none for the other.
         let mut len = 64;
         assert_eq!(
-            hw_sysctl_locked(&[HW_DISKNAMES], &mut req(out, &mut len, 0, 0)),
+            hw_sysctl_locked::<Procs>(&[HW_DISKNAMES], &mut req(out, &mut len, 0, 0)),
             Ok(())
         );
         assert_eq!(get(out, len), b"sd0:0123456789abcdef,cd0:\0".to_vec());
@@ -3711,7 +3771,7 @@ mod tests {
         // path).
         let mut len = 2 * DISKSTATS_SIZE;
         assert_eq!(
-            hw_sysctl_locked(&[HW_DISKSTATS], &mut req(out, &mut len, 0, 0)),
+            hw_sysctl_locked::<Procs>(&[HW_DISKSTATS], &mut req(out, &mut len, 0, 0)),
             Ok(())
         );
         assert_eq!(len, 2 * DISKSTATS_SIZE);
@@ -3722,7 +3782,7 @@ mod tests {
         disk_busy(&cd0);
         disk_unbusy(&cd0, 512, 0, false);
         assert_eq!(
-            hw_sysctl_locked(&[HW_DISKSTATS], &mut req(out, &mut len, 0, 0)),
+            hw_sysctl_locked::<Procs>(&[HW_DISKSTATS], &mut req(out, &mut len, 0, 0)),
             Ok(())
         );
         assert_eq!(
@@ -3734,11 +3794,110 @@ mod tests {
         disk_detach(&cd0);
         let mut len = 64;
         assert_eq!(
-            hw_sysctl_locked(&[HW_DISKNAMES], &mut req(out, &mut len, 0, 0)),
+            hw_sysctl_locked::<Procs>(&[HW_DISKNAMES], &mut req(out, &mut len, 0, 0)),
             Ok(())
         );
         assert_eq!(get(out, len), b"sd0:0123456789abcdef\0".to_vec());
         disk_detach(&sd0);
+    }
+
+    /// The CPUs' times: `kern.cp_time` averages the online CPUs, rounded down;
+    /// `kern.cp_time2` and `kern.cpustats` answer the CPU of a number, online or not, `ENOENT`
+    /// for a number that is no CPU's and `ENOTDIR` for a longer name. All are read-only.
+    #[test]
+    fn the_cpus_times_are_asked_by_number() {
+        const CPUS: [(usize, [u64; CPUSTATES], bool); 3] = [
+            (3, [10, 1, 20, 2, 30, 3], true),
+            (4, [5, 0, 9, 1, 8, 4], true),
+            (7, [1000, 1000, 1000, 1000, 1000, 1000], false),
+        ];
+        let (_pr, p) = caller(5102, 0);
+        let out = testutil::USER_BASE + 0x5e80;
+        let tables = Procs::sched();
+        for (n, times, online) in CPUS {
+            crate::sched::sched_cpu_join::<Procs>(n);
+            for (state, t) in times.into_iter().enumerate() {
+                tables.cpu(n).unwrap().charge_state(state, t);
+            }
+            if online {
+                tables.all_cpus.add(n);
+            }
+        }
+        // The answer to `name` in a buffer of 64 bytes, as `uint64_t`s.
+        let ask = |name: &[i32]| -> Result<Vec<u64>, Errno> {
+            let mut len = 64;
+            kern_sysctl(&p, name, &mut req(out, &mut len, 0, 0))?;
+            let words = get(out, len);
+            let (words, rest) = words.as_chunks::<8>();
+            assert!(rest.is_empty());
+            Ok(words.iter().map(|b| u64::from_ne_bytes(*b)).collect())
+        };
+
+        assert_eq!(ask(&[KERN_CPTIME]), Ok([7, 0, 14, 1, 19, 3].to_vec()));
+        for (n, times, online) in CPUS {
+            assert_eq!(ask(&[KERN_CPTIME2, n as i32]), Ok(times.to_vec()));
+            let mut stats = times.to_vec();
+            stats.push(u64::from(online)); // CPUSTATS_ONLINE
+            assert_eq!(ask(&[KERN_CPUSTATS, n as i32]), Ok(stats));
+        }
+        for id in [KERN_CPTIME2, KERN_CPUSTATS] {
+            for unit in [0, 5, 8, -1, i32::MAX] {
+                assert_eq!(ask(&[id, unit]), Err(Errno::ENOENT), "{id}.{unit}");
+            }
+            assert_eq!(ask(&[id, 3, 0]), Err(Errno::ENOTDIR), "{id}");
+        }
+
+        put(out, &[0; 8]);
+        for name in [&[KERN_CPTIME][..], &[KERN_CPTIME2, 3], &[KERN_CPUSTATS, 3]] {
+            let mut len = 0;
+            assert_eq!(
+                kern_sysctl(&p, name, &mut req(0, &mut len, out, 8)),
+                Err(Errno::EPERM)
+            );
+            let mut len = 47;
+            assert_eq!(
+                kern_sysctl(&p, name, &mut req(out, &mut len, 0, 0)),
+                Err(Errno::ENOMEM)
+            );
+        }
+        tables.all_cpus.del(3);
+        tables.all_cpus.del(4);
+    }
+
+    /// `hw.smt` and `hw.blockcpu` are two views of `sched_blockcpu`: the first its `S`, told
+    /// the other way round; a letter that is no type's changes nothing.
+    #[test]
+    fn hw_smt_and_hw_blockcpu_are_one_setting() {
+        setup();
+        let (out, new) = (testutil::USER_BASE + 0x5fc0, testutil::USER_BASE + 0x5fd0);
+        let read = || {
+            let mut len = 4;
+            let smt = hw_sysctl_locked::<Procs>(&[HW_SMT], &mut req(out, &mut len, 0, 0));
+            assert_eq!((smt, len), (Ok(()), 4));
+            let smt = get_int(out);
+            let mut len = 8;
+            let blocked = hw_sysctl_locked::<Procs>(&[HW_BLOCKCPU], &mut req(out, &mut len, 0, 0));
+            assert_eq!(blocked, Ok(()));
+            (smt, get(out, len))
+        };
+        let set = |id: i32, value: &[u8]| {
+            put(new, value);
+            let mut len = 0;
+            hw_sysctl_locked::<Procs>(&[id], &mut req(0, &mut len, new, value.len()))
+        };
+
+        assert_eq!(read(), (1, b"\0".to_vec()));
+        assert_eq!(set(HW_BLOCKCPU, b"EP"), Ok(()));
+        assert_eq!(read(), (1, b"PE\0".to_vec()));
+        assert_eq!(set(HW_SMT, &0i32.to_ne_bytes()), Ok(()));
+        assert_eq!(read(), (0, b"SPE\0".to_vec()));
+        assert_eq!(set(HW_SMT, &2i32.to_ne_bytes()), Err(Errno::EINVAL));
+        assert_eq!(set(HW_BLOCKCPU, b"LX"), Err(Errno::EINVAL));
+        assert_eq!(read(), (0, b"SPE\0".to_vec()));
+        assert_eq!(set(HW_SMT, &1i32.to_ne_bytes()), Ok(()));
+        assert_eq!(read(), (1, b"PE\0".to_vec()));
+        assert_eq!(set(HW_BLOCKCPU, b"\0"), Ok(()));
+        assert_eq!(read(), (1, b"\0".to_vec()));
     }
 
     #[test]
@@ -3768,7 +3927,7 @@ mod tests {
             Err(Errno::EOPNOTSUPP)
         );
         assert_eq!(
-            hw_sysctl_locked(&[HW_CPUSPEED], &mut req(out, &mut len, 0, 0)),
+            hw_sysctl_locked::<Procs>(&[HW_CPUSPEED], &mut req(out, &mut len, 0, 0)),
             Err(Errno::EOPNOTSUPP)
         );
         // No battery driver: every knob EOPNOTSUPP, before the room is looked at.
@@ -3784,7 +3943,7 @@ mod tests {
         // ucomnames without a ucom: the empty string.
         let mut len = 4;
         assert_eq!(
-            hw_sysctl_locked(&[HW_UCOMNAMES], &mut req(out, &mut len, 0, 0)),
+            hw_sysctl_locked::<Procs>(&[HW_UCOMNAMES], &mut req(out, &mut len, 0, 0)),
             Ok(())
         );
         assert_eq!(len, 1);

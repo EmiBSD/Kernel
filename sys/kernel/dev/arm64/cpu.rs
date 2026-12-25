@@ -132,11 +132,10 @@
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
 //!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
-//!   (`ci_schedstate`, `ci_curpm`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
+//!   (`ci_curpm`, `ci_ddb_paused`, the panic buffer, ...) until N9; an
 //!   application processor's is `bsd`'s `malloc`, reached through
-//!   `ProcGlue::cpu_info_alloc`, and its scheduler's clocks and idle thread through
-//!   `ProcGlue::md_sched_init_cpu`, so the driver is generic over the glue
-//!   ([`CpuDriver<G>`], scaffolding until N8/N9).
+//!   `ProcGlue::cpu_info_alloc`, so the driver is generic over the glue
+//!   ([`CpuDriver<G>`], scaffolding until N9).
 //! - `ci_flush_bp` (a per-CPU function pointer the identification assigns, PSCI's
 //!   `psci_flush_bp` rewrites on its first call, and every trap from user mode calls) ->
 //!   [`FlushBp`], one byte of the record and a `match` ([`flush_bp`], called by the kernel's
@@ -2178,7 +2177,9 @@ pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
         c.set_flags(CPUF_RUNNING | CPUF_PRESENT | CPUF_PRIMARY);
         // `cpu_info_primary`, whose `ci_cpuid` stays 0 (`bsd`'s): the boot CPU is unit 0
         // because mainbus attaches it first (`mainbus.c:135`, `mainbus_attach_cpus` with the
-        // primary's pass before the others'), so its unit and its number agree.
+        // primary's pass before the others'), so its unit and its number agree. The scheduler
+        // asks for the boot CPU by that number.
+        kassert!(crate::sched::cpu_is_primary(n));
         hal::cpu::curcpu()
     } else {
         // `malloc(sizeof(*ci))`, `cpu_info[dev->dv_unit] = ci`, `cpu_info_list`'s tail.
@@ -2276,7 +2277,7 @@ fn cpu_attach_secondary<G: ProcGlue>(
 
     crate::time::clockintr::clockqueue_init(n, false);
     // sched_init_cpu(ci): the CPU's run queues, clock interrupts and idle thread.
-    G::md_sched_init_cpu(n);
+    crate::sched::sched_init_cpu::<G>(n);
     if cpu_start_secondary::<G>(core, spinup_method, spinup_data, kstack) {
         c.set_flags(CPUF_IDENTIFY);
         event_publish();
@@ -2531,7 +2532,7 @@ pub fn cpu_init_secondary<G: ProcGlue>(n: usize) -> ! {
 
     // Re-create the switchframe for this CPUs idle process: `sched_kthreads_create` forked
     // it before the boot CPU set CPUF_GO, and it never exits. The frames are
-    // `hal::cpu::thread`'s (N4.5a): `sched_idle` with the CPU's word (`idle_arg`, never 0).
+    // `hal::cpu::thread`'s (N4.5a): `sched_idle` with the CPU's number.
     let (start, arg) = crate::proc::fork::Start::Idle(n).words(0);
     let restarted = crate::sched::with_idleproc::<G, _>(n, |h, p| {
         hal::cpu::thread::thread_restart(h, p, start, arg);
@@ -2998,14 +2999,28 @@ pub fn cpu_psci_init(n: usize) {
     );
 }
 
+/// `cpu_idle_enter()`: the idle thread looks at its run queues with interrupts masked, so that
+/// one between the look and the `wfi` wakes the `wfi`.
+pub fn cpu_idle_enter() {
+    core::mem::forget(hal::cpu::intr_disable()); // until cpu_idle_leave
+}
+
 /// `cpu_idle_cycle()`: `(*cpu_idle_cycle_fcn)()`, `cpu_wfi` or [`cpu_psci_idle_cycle`]
-/// (`machdep.c`'s pointer, which `cpu_psci_init` sets); the caller lets the interrupt in.
+/// (`machdep.c`'s pointer, which `cpu_psci_init` sets); then the interrupt that ended the wait
+/// is let in, and they are masked again for the next look.
 pub fn cpu_idle_cycle() {
     if CPU_IDLE_CYCLE_FCN.load(Ordering::Relaxed) == IdleCycle::Psci as u8 {
         cpu_psci_idle_cycle();
     } else {
         hal::cpu::cpu_wfi();
     }
+    hal::cpu::intr_enable();
+    core::mem::forget(hal::cpu::intr_disable());
+}
+
+/// `cpu_idle_leave()`: the idle thread found work.
+pub fn cpu_idle_leave() {
+    hal::cpu::intr_enable();
 }
 
 /// `cpu_psci_idle_cycle`'s update of the running CPU's sleep estimate after an idle period

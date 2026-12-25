@@ -1295,7 +1295,7 @@ mod tests {
         assert_eq!(unveil(p, b"/a/b", b"w"), Ok(()));
         assert_eq!(unveil_lock(p), Ok(()));
 
-        let child: ProcessRef<G> = process_alloc(2, ());
+        let child: ProcessRef<G> = process_alloc(2);
         unveil_copy(pr, &child);
         assert!(child.ps_uvdone.get());
         assert!(child.ps_uvactive.get());
@@ -1312,8 +1312,8 @@ mod tests {
         assert_eq!(unveil_namelookup(slot, b"b"), Some(UNVEIL_USERSET | W));
 
         // A process with nothing unveiled copies nothing but the lock.
-        let empty: ProcessRef<G> = process_alloc(3, ());
-        let grandchild: ProcessRef<G> = process_alloc(4, ());
+        let empty: ProcessRef<G> = process_alloc(3);
+        let grandchild: ProcessRef<G> = process_alloc(4);
         empty.ps_uvdone.set(true);
         unveil_copy(&empty, &grandchild);
         assert!(grandchild.ps_uvdone.get());
@@ -1370,7 +1370,7 @@ mod tests {
         assert_eq!(unveil(p, b"/a", b"r"), Ok(()));
         assert_eq!(slots(pr).len(), 3);
 
-        let child: ProcessRef<G> = process_alloc(3, ());
+        let child: ProcessRef<G> = process_alloc(3);
         unveil_copy_names(pr, &child);
         assert_eq!(sys_unmount(umount, up(2, b"/dev"), 0), Ok(()));
         assert!(!mp.is_listed());
@@ -1987,7 +1987,7 @@ mod tests {
                         vrele(p.fd().replace_cdir(Some(vp)).unwrap());
                     }
                     6 if children.len() < 2 => {
-                        let child: ProcessRef<G> = process_alloc(100, ());
+                        let child: ProcessRef<G> = process_alloc(100);
                         unveil_copy(pr, &child);
                         children.push((child, model.clone()));
                     }

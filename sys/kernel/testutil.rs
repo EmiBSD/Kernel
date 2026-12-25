@@ -2553,7 +2553,6 @@ macro_rules! test_proc_glue {
         }
 
         impl $crate::proc::ProcGlue for $name {
-            type ProcessG = ();
             type ThreadG = ();
             type PgrpG = ();
             type FileGlue = $files;
@@ -2571,17 +2570,6 @@ macro_rules! test_proc_glue {
             }
             fn exit1(_p: &$crate::proc::Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
                 std::panic!("exit1 of a test thread (signal {xsig})")
-            }
-            /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
-            fn setitimer(
-                _which: i32,
-                _itv: Option<&$crate::time::Itimerval>,
-                _olditv: Option<&mut $crate::time::Itimerval>,
-            ) {
-            }
-            /// No per-CPU slice start: the uptime itself (no running part).
-            fn spc_runtime() -> $crate::time::clock::Timespec {
-                $crate::time::tc::nanouptime()
             }
             fn process_ref(pr: &$crate::proc::Process<Self>) -> $crate::proc::ProcessRef<Self> {
                 match hal::mem::pool::PoolArc::from_ref(pr) {

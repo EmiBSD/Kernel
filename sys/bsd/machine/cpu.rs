@@ -22,20 +22,21 @@
 //! Milestone M0 needs only the earliest setup, a way to park the CPU and a way to leave the
 //! machine; M2 adds `boot(9)` (the end of `panic`) and `delay(9)` (the polled console); M4 adds
 //! interrupt masking (`spl(9)`); M5 adds `curcpu()` and the `struct cpu_info` members the
-//! clock and scheduler code reach (`ci_queue`, `ci_schedstate`, `ci_randseed`, `ci_curproc`),
-//! the `CLKF_*` macros over the architecture's `struct clockframe`, `need_resched` and the
+//! clock and scheduler code reach (`ci_randseed`, `ci_curproc`) and the
 //! clock entry points `cpu_initclocks`/`cpu_startclock`/`setstatclockrate`; M5-b adds
 //! `curproc` (`ci_curproc`, `set_curproc`), `proc0paddr`, the context switch
-//! (`cpu_switchto`, `cpu_fork`), `clear_resched`, `cpu_unidle`, the idle loop hooks
-//! (`cpu_idle_enter`/`cpu_idle_cycle`/`cpu_idle_leave`), `CPU_INFO_FOREACH` and the mutex
-//! nesting counter. M10a added physio's `vmapbuf`/`vunmapbuf` (`vm_machdep.c`, declared in
+//! (`cpu_switchto`, `cpu_fork`), `CPU_INFO_FOREACH` and the mutex
+//! nesting counter. What only the clock and the scheduler asked (`ci_schedstate`, the `CLKF_*`
+//! macros, `need_resched`, `clear_resched`, `cpu_unidle`, the idle loop's three, `signotify`,
+//! `need_proftick`, `ci_cputype`) left the contract at N9.5 with them: `kernel::sched` asks
+//! `hal::cpu` and the kernel's `cpu(4)`; amd64's go at N10 (decision 44). M10a added physio's `vmapbuf`/`vunmapbuf` (`vm_machdep.c`, declared in
 //! `<uvm/uvm_extern.h>`), which left the contract at N5.1 (`kernel::vm::km::PhysWindow`, the
 //! same algorithm on every machine; amd64's implementation goes at N10, decision 44). M11a
 //! adds the `MULTIPROCESSOR` contract: `cpu_number`,
 //! `ci_cpuid`, `CPU_IS_RUNNING`, `intr_disable`/`intr_restore` (the kernel lock and the
 //! mutex's parking lots), `cpu_boot_secondary_processors` and the application processor's
-//! entry from the boot glue, `cpu_hatch`; and `ci_cputype`, `ci_smt_id`
-//! (`__HAVE_CPU_TOPOLOGY`, with defaults for machines without a topology probe). M16d added
+//! entry from the boot glue, `cpu_hatch`; and `ci_smt_id`
+//! (`__HAVE_CPU_TOPOLOGY`, with a default for machines without a topology probe). M16d added
 //! `cpu_rnd_messybits` and the linker script's `etext`, both read by `dev/rnd.c`, which left
 //! the contract at N7.13 (the kernel's rnd(4) reads `hal::cpu::timer::readcnt64` and
 //! `hal::mem::randomdata::text_sample`; amd64's implementations go at N10, decision 44).
@@ -49,7 +50,6 @@ use crate::machine::bootinfo::BootInfo;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::sched::SchedstatePercpu;
 
 /// Outcome reported through [`Exit::exit`]: `hal`'s since N7.boot9 (`hal::cpu::qemu`, which
 /// the kernel's `boot(9)` names), under its `bsd` path for `bsd`'s readers (scaffolding until
@@ -61,10 +61,6 @@ pub trait Cpu {
     /// `struct cpu_info`: the architecture's per-CPU state. Generic code holds `&'static`
     /// references to it and reaches the members through the accessors below.
     type CpuInfo: 'static;
-
-    /// `struct clockframe`: what the clock interrupt handlers get (`intrframe` on amd64,
-    /// `trapframe` on arm64).
-    type ClockFrame;
 
     /// `MAXCPUS`: the most CPUs this kernel supports.
     const MAXCPUS: u32;
@@ -135,9 +131,6 @@ pub trait Cpu {
     /// `CPU_INFO_UNIT(ci)`: the CPU's device unit number.
     fn cpu_info_unit(ci: &Self::CpuInfo) -> u32;
 
-    /// `ci->ci_schedstate`: the CPU's scheduler state.
-    fn ci_schedstate(ci: &Self::CpuInfo) -> &SchedstatePercpu;
-
     /// `ci->ci_randseed`: the seed of `random()` (`lib/libkern/random.c`).
     fn ci_randseed(ci: &Self::CpuInfo) -> &Cell<u32>;
 
@@ -152,15 +145,6 @@ pub trait Cpu {
     /// `ci->ci_idepth`: the interrupt nesting depth.
     fn ci_idepth(ci: &Self::CpuInfo) -> u32;
 
-    /// `CLKF_USERMODE(frame)`: whether the clock interrupt came from user mode.
-    fn clkf_usermode(frame: &Self::ClockFrame) -> bool;
-
-    /// `CLKF_PC(frame)`: the interrupted program counter.
-    fn clkf_pc(frame: &Self::ClockFrame) -> usize;
-
-    /// `CLKF_INTR(frame)`: whether the clock interrupt interrupted another interrupt handler.
-    fn clkf_intr(frame: &Self::ClockFrame) -> bool;
-
     /// `cpu_sysctl(name, namelen, oldp, oldlenp, newp, newlen, p)` (`machdep.c`): the
     /// `CTL_MACHDEP` tree. `name` is the rest of the name after `CTL_MACHDEP` (the C's `name`
     /// and `namelen`); `oldp` and `newp` are user addresses, 0 for the C's NULL.
@@ -172,25 +156,6 @@ pub trait Cpu {
         newlen: usize,
         p: &Proc,
     ) -> Result<(), Errno>;
-
-    /// `need_resched(ci)`: asks `ci` to reschedule at the next opportunity.
-    fn need_resched(ci: &Self::CpuInfo);
-
-    /// `clear_resched(ci)`: `ci->ci_want_resched = 0`, once a switch happened.
-    fn clear_resched(ci: &Self::CpuInfo);
-
-    /// `cpu_unidle(ci)`: kicks an idle CPU that just got work (an IPI with
-    /// `MULTIPROCESSOR`; nothing on one CPU, whose idle loop sees the run queue itself).
-    fn cpu_unidle(ci: &Self::CpuInfo);
-
-    /// `cpu_idle_enter()`: what the idle thread does before checking the run queues.
-    fn cpu_idle_enter();
-
-    /// `cpu_idle_cycle()`: waits for an interrupt (`hlt`, `wfi`) with nothing to run.
-    fn cpu_idle_cycle();
-
-    /// `cpu_idle_leave()`: the idle thread found work.
-    fn cpu_idle_leave();
 
     /// `cpu_exit(p)` (`vm_machdep.c`): the machine-dependent part of a thread's exit, before
     /// its address space goes (nothing on amd64 and arm64).
@@ -210,14 +175,6 @@ pub trait Cpu {
         func: fn(*mut c_void),
         arg: *mut c_void,
     );
-
-    /// `need_proftick(p)`: an interval timer of the thread `p` expired; it handles that on
-    /// its way back to user mode (an AST).
-    fn need_proftick(p: &Proc);
-
-    /// `signotify(p)`: notify the thread `p` that it has a signal pending, to be processed
-    /// as soon as possible (an AST on its way back to user mode).
-    fn signotify(p: &Proc);
 
     /// `PROC_PC(p)`: the user program counter of `p` (its trap frame's).
     fn proc_pc(p: &Proc) -> usize;
@@ -276,14 +233,6 @@ pub trait Cpu {
     ///
     /// The interrupt controller is set up and the caller's code may be interrupted here.
     unsafe fn intr_enable();
-
-    /// `ci->ci_cputype` (`__HAVE_CPU_TOPOLOGY`): the `CPUTYP_*` bits (`<sys/sched.h>`) of
-    /// `ci`, which `sched_blockcpu` (`hw.smt`, `hw.blockcpu`) matches. The default, 0, is a
-    /// CPU of no known type: what a machine reports until it ports its topology probe
-    /// (amd64 `cpu_topology`, arm64 `cpu_identify`).
-    fn ci_cputype(_ci: &Self::CpuInfo) -> i32 {
-        0
-    }
 
     /// `ci->ci_smt_id` (`__HAVE_CPU_TOPOLOGY`): the hardware thread of `ci` within its core,
     /// 0 for the first; `kern_intrmap.c` gives interrupts only to thread 0 of each core. The
@@ -371,11 +320,6 @@ pub fn cpu_sysctl(
     p: &Proc,
 ) -> Result<(), Errno> {
     Machine::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
-}
-
-/// `need_resched` on the selected machine.
-pub fn need_resched(ci: &CpuInfo) {
-    Machine::need_resched(ci)
 }
 
 /// `CPU_INFO_FOREACH` on the selected machine.

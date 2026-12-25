@@ -550,7 +550,7 @@ mod tests {
             let n = hal::cpu::cpu_number();
             let t = <Procs as crate::proc::ProcGlue>::sched();
             if t.cpu(n).is_none() {
-                crate::sched::sched_init_cpu::<Procs>(n);
+                crate::sched::sched_cpu_join::<Procs>(n);
             }
             t.cpu(n)
                 .unwrap()

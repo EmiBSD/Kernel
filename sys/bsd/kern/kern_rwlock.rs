@@ -91,11 +91,6 @@ use crate::kern::kern_lock::_kernel_lock_held;
 use crate::kern::kern_synch::{sleep_finish, sleep_setup, wakeup, wakeup_one};
 use crate::kern::subr_prf::panic;
 use crate::machine::cpu::curproc;
-#[cfg(feature = "multiprocessor")]
-use crate::machine::{
-    Machine,
-    cpu::{Cpu, curcpu},
-};
 use crate::sys::errno::Errno;
 use crate::sys::param::{PCATCH, PLOCK};
 use crate::sys::rwlock::{
@@ -290,10 +285,8 @@ fn rw_do_enter_write(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
     // hold the kernel lock.
     #[cfg(feature = "multiprocessor")]
     if !_kernel_lock_held() {
-        let spc = Machine::ci_schedstate(curcpu());
-
         // It makes sense to try to spin just in case the lock is acquired by writer.
-        spc.spc_spinning.fetch_add(1, Ordering::Relaxed);
+        hal::cpu::spinning(1);
         for _ in 0..RW_SPINS {
             core::hint::spin_loop(); // CPU_BUSY_CYCLE()
             owner = rwl.rwl_owner.load(Ordering::Relaxed);
@@ -303,13 +296,13 @@ fn rw_do_enter_write(rwl: &Rwlock, flags: i32) -> Result<(), Errno> {
 
             owner = rw_cas(&rwl.rwl_owner, 0, this);
             if owner == 0 {
-                spc.spc_spinning.fetch_sub(1, Ordering::Relaxed);
+                hal::cpu::spinning(-1);
                 // ok, we won now.
                 fence(Ordering::Acquire); // locked: membar_enter_after_atomic()
                 return Ok(());
             }
         }
-        spc.spc_spinning.fetch_sub(1, Ordering::Relaxed);
+        hal::cpu::spinning(-1);
     }
 
     if flags & RW_NOSLEEP != 0 {

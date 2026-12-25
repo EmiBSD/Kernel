@@ -42,15 +42,12 @@
 //!
 //! The kernel lock (`kernel_lock`, the ticket lock `__mp_lock`) is `hal::sync::klock`'s, the
 //! mutexes (`struct mutex` with its parking lots, `struct db_mutex`) `hal::sync::mutex`'s since
-//! N4.5c; this module keeps the C's functions for `bsd` (`mtx_enter(&m)` in 128 files) and
-//! the producer/consumer generation lock (`pc_lock_init`, `pc_sprod_*`, `pc_mprod_*`,
-//! `pc_cons_*`), which stays here. `mtx_print_parks` (a debugging printer of the parking
+//! N4.5c; this module keeps the C's functions for `bsd` (`mtx_enter(&m)` in 128 files). The
+//! producer/consumer generation lock (`pc_sprod_*`, `pc_cons_*`) is
+//! `kernel::proc::resource`'s since N9.5. `mtx_print_parks` (a debugging printer of the parking
 //! lots that nothing calls) is not here; `WITNESS` and `MP_LOCKDEBUG` are not configured.
 //!
 //! ## Deviations
-//! - `membar_producer`/`membar_consumer`/`membar_exit` are `fence`s of the matching
-//!   ordering; `membar_enter_after_atomic` is an `Acquire` fence and `membar_enter` a
-//!   `SeqCst` one.
 //! - `KERNEL_LOCK()`/`KERNEL_UNLOCK()` are `sys::systm::kernel_lock()`/`kernel_unlock()`.
 //! - On the host the kernel lock is `hal::sync::klock`'s per-thread double (every test thread is a
 //!   CPU of its own there): `__mp_release_all`/`__mp_acquire_count` of `kernel_lock` reach
@@ -65,10 +62,7 @@
 //!   lock. The functions below forward to their methods; the uniprocessor branches LZ kept
 //!   unbuilt are gone (decision 40); the release checks of N4.2 are `hal::sync::klock`'s.
 
-use core::sync::atomic::{Ordering, fence};
-
 use crate::sys::mutex::{DbMutex, Mutex, mutex_ipl};
-use crate::sys::pclock::PcLock;
 
 /// The name `kernel_lock` the C's `__mp_*(&kernel_lock)` calls pass: the lock itself is
 /// `hal::sync::klock`'s, reached only through its functions (which refuse a release by a CPU that
@@ -172,96 +166,6 @@ pub fn db_mtx_enter(mtx: &DbMutex) {
 pub fn db_mtx_leave(mtx: &DbMutex) {
     mtx.leave();
 }
-
-/// `pc_lock_init`.
-pub fn pc_lock_init(pcl: &PcLock) {
-    pcl.pcl_gen.store(0, Ordering::Relaxed);
-}
-
-/// `pc_sprod_enter`: a single (non-interlocking) producer enters; returns the generation.
-pub fn pc_sprod_enter(pcl: &PcLock) -> u32 {
-    let generation = pcl.pcl_gen.load(Ordering::Relaxed).wrapping_add(1);
-    pcl.pcl_gen.store(generation, Ordering::Relaxed);
-    fence(Ordering::Release); // membar_producer()
-
-    generation
-}
-
-/// `pc_sprod_leave`.
-pub fn pc_sprod_leave(pcl: &PcLock, generation: u32) {
-    fence(Ordering::Release); // membar_producer()
-    pcl.pcl_gen
-        .store(generation.wrapping_add(1), Ordering::Relaxed);
-}
-
-/// `pc_mprod_enter`: multiple (interlocking) producers: waits for an even generation and
-/// makes it odd with a compare-and-swap; returns the generation entered.
-pub fn pc_mprod_enter(pcl: &PcLock) -> u32 {
-    let mut generation = pcl.pcl_gen.load(Ordering::Relaxed);
-    let next = loop {
-        while generation & 1 != 0 {
-            core::hint::spin_loop(); // CPU_BUSY_CYCLE()
-            generation = pcl.pcl_gen.load(Ordering::Relaxed);
-        }
-
-        let next = generation.wrapping_add(1);
-        match pcl
-            .pcl_gen
-            .compare_exchange(generation, next, Ordering::Relaxed, Ordering::Relaxed)
-        {
-            Ok(_) => break next,
-            Err(found) => {
-                core::hint::spin_loop(); // CPU_BUSY_CYCLE()
-                generation = found;
-            }
-        }
-    };
-
-    fence(Ordering::Acquire); // membar_enter_after_atomic()
-    next
-}
-
-/// `pc_mprod_leave`.
-pub fn pc_mprod_leave(pcl: &PcLock, generation: u32) {
-    fence(Ordering::Release); // membar_exit()
-    pcl.pcl_gen
-        .store(generation.wrapping_add(1), Ordering::Relaxed);
-}
-
-/// `pc_cons_enter`: a consumer waits for a quiescent generation and records it in `genp`.
-pub fn pc_cons_enter(pcl: &PcLock, genp: &mut u32) {
-    let mut generation = pcl.pcl_gen.load(Ordering::Relaxed);
-    while generation & 1 != 0 {
-        core::hint::spin_loop(); // CPU_BUSY_CYCLE()
-        generation = pcl.pcl_gen.load(Ordering::Relaxed);
-    }
-
-    fence(Ordering::Acquire); // membar_consumer()
-    *genp = generation;
-}
-
-/// `pc_cons_leave`: `false` if the read was consistent; `true` (with `genp` updated) if a
-/// producer intervened and the consumer must retry.
-#[must_use]
-pub fn pc_cons_leave(pcl: &PcLock, genp: &mut u32) -> bool {
-    fence(Ordering::Acquire); // membar_consumer()
-
-    let mut generation = pcl.pcl_gen.load(Ordering::Relaxed);
-    if generation & 1 != 0 {
-        loop {
-            core::hint::spin_loop(); // CPU_BUSY_CYCLE()
-            generation = pcl.pcl_gen.load(Ordering::Relaxed);
-            if generation & 1 == 0 {
-                break;
-            }
-        }
-    } else if generation == *genp {
-        return false;
-    }
-
-    *genp = generation;
-    true
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -270,25 +174,6 @@ mod tests {
     use super::*;
     use crate::machine::intr::IPL_HIGH;
     use crate::sys::mutex::{mtx_curcpu, mtx_owner};
-
-    #[test]
-    fn pc_lock_generations() {
-        let pcl = PcLock::new();
-        let mut g = 0;
-        pc_cons_enter(&pcl, &mut g);
-        assert_eq!(g, 0);
-        assert!(!pc_cons_leave(&pcl, &mut g), "nothing changed");
-        let generation = pc_sprod_enter(&pcl);
-        assert_eq!(generation, 1);
-        pc_sprod_leave(&pcl, generation);
-        assert_eq!(pcl.pcl_gen.load(Ordering::Relaxed), 2);
-        assert!(pc_cons_leave(&pcl, &mut g), "a producer intervened");
-        assert_eq!(g, 2);
-        let generation = pc_mprod_enter(&pcl);
-        pc_mprod_leave(&pcl, generation);
-        pc_lock_init(&pcl);
-        assert_eq!(pcl.pcl_gen.load(Ordering::Relaxed), 0);
-    }
 
     #[test]
     fn enter_and_leave_track_the_owner() {

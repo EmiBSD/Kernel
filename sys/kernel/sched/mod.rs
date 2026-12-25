@@ -286,10 +286,10 @@
 //! ([`exit2`]) once the switch away is over; both queues are kept by `DEAD_LOCK`
 //! (`deadproc_mutex`), which the reaper sleeps on ([`reaper_next`]).
 //!
-//! What is still `bsd`'s reaches the scheduler through the process glue (`ProcGlue`'s
-//! scheduler hooks: the signal checks of a sleep, the clock interrupts and the CPU time
-//! accounting, the machine's idle cycle and inter-processor kicks), until each moves
-//! (N4.5b-c, N4.8). `smr_idle` is `hal::sync::smr::idle` since N6.0, called directly (the glue's
+//! What is still `bsd`'s reaches the scheduler through the process glue (`ProcGlue`'s `cold`,
+//! `cold_yield`, `assertwaitok`, `spl0`); a CPU is asked by its number, and the machine's part
+//! (the kick, the idle loop's masking, the topology) is `kernel::dev::arm64::cpu`'s, called
+//! by name. `smr_idle` is `hal::sync::smr::idle` since N6.0, called directly (the glue's
 //! `smr_idle` hook is gone), and the idle thread each CPU gets is named to `hal::sync::smr` for
 //! `smr_cpu_is_idle` (`hal::sync::smr::set_idle_thread`).
 //!
@@ -314,11 +314,14 @@
 //!   before the debugger lets the CPU go, which the way down never does; after a panic the
 //!   system runs no handler of the device again before the reset `boot(9)` ends in.
 //! - The CPU sets are kept by CPU number (`hal::cpu`'s), not by `struct cpu_info`.
+//! - `cpu_setperf` and what sets a CPU's performance (`perflevel`, `perfpolicy_*`,
+//!   `setperf_auto`, `sysctl_hwsetperf`, `sysctl_hwperfpolicy`) are not here, as in LZ:
+//!   `hw.setperf` and `hw.perfpolicy` report themselves unported (`kernel::base::sysctl`).
 //! - dt(4) is not configured: the `TRACEPOINT`s are comments, as in LZ.
 //! - The CPUs' `spc_deadproc` lists share `deadproc_mutex` (`DEAD_LOCK`) with the reaper's
 //!   `deadproc` (the C's per-CPU list is the CPU's own, touched without a lock), so the
 //!   queues are bound to one lock; and `exit2`'s accounting of a dead thread
-//!   (`tuagg_add_process` under `ps_mtx`, the glue's `exit_account`) runs while
+//!   (`tuagg_add_process` under `ps_mtx`) runs while
 //!   `deadproc_mutex` is held, where the C takes `ps_mtx` before it: the lock order is
 //!   `deadproc_mutex` -> `ps_mtx`, and nothing takes them the other way (`sched_exit` inserts
 //!   after `exit1` left `ps_mtx`; the reaper holds neither when it takes `deadproc_mutex`).
@@ -330,9 +333,26 @@
 //!   different frames (`mi_switch`'s caller locks, `mi_switch` or the new thread's
 //!   `proc_trampoline_mi` unlocks). Here the queues are `PinList`s bound to `SCHED_LOCK`,
 //!   changed only through its hold, and the per-CPU state is a [`SchedCpu`] the scheduler
-//!   allocates when a CPU joins ([`sched_init_cpu`]), reached by the CPU's number; the
-//!   clock-interrupt handles, the CPU time and `spc_runtime` stay with the clock (`bsd`'s
-//!   `schedstate_percpu` until N4.8).
+//!   allocates when a CPU joins ([`sched_init_cpu`]), reached by the CPU's number.
+//! - `spc_cp_time` with its `pc_lock` and `spc_schedticks` are the CPU's [`SchedCpu`]'s too
+//!   (N9.5; `bsd`'s `schedstate_percpu` until then), written by `kernel::time::clock::statclock`
+//!   on that CPU and read by the `kern.cp_time` family through [`SchedCpu::cp_time`].
+//!   `spc_spinning` is the core's one count (`hal::cpu::spinning`), as the C has one.
+//! - `hw.smt` and `hw.blockcpu` ([`sysctl_hwsmt`], [`sysctl_hwblockcpu`]) are here (N9.5), and
+//!   `kernel::base::sysctl` calls them by name.
+//! - `spc_runtime` is one word of uptime in nanoseconds in the CPU's [`SchedCpu`] (N9.5; the C's
+//!   and LZ's is a `struct timespec`), read and written by the thread that runs on that CPU
+//!   alone, as the C's is: a slice is one load and one store of it, with the one reading of the
+//!   clock the C makes.
+//! - `need_resched(ci)` of a queued thread's CPU takes the hold (N9.5): the lock keeps the thread
+//!   that CPU runs from leaving it while it is given its AST (`hal::cpu::thread::need_resched`;
+//!   LZ: a raw `ci_curproc` in `bsd`'s `machdep.rs`). The clock's handlers and the interval
+//!   timers, which ask their own CPU, need none (`need_resched_here`).
+//! - A CPU's start is whole here (N9.5; `bsd`'s `kern_sched.rs` bound the clock interrupts and
+//!   forked the idle thread, over a table from the CPU's number back to its `cpu_info`):
+//!   [`sched_init_cpu`], for `main` and `cpu_attach` alike. The idle thread's argument is the
+//!   CPU's number, which [`Start::Idle`] carries, and it is put in its CPU's place inside
+//!   `fork1`, where the C writes `spc->spc_idleproc`.
 //! - The idle thread of a CPU is the one element of the CPU's idle queue, so the scheduler
 //!   reaches it pinned under the hold like any queued thread (the C's `spc_idleproc`
 //!   pointer); its address is kept apart for the unlocked compares (`schedclock`, SMR).
@@ -346,22 +366,41 @@ use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use hal::cpu::MAXCPUS;
+use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::thread::{Next, SchedHold, sched_lock};
+use hal::cpu::{CpuCore, MAXCPUS};
 use hal::ds::pinlist::PinList;
 use hal::sync::mutex::{Mutexed, SharedMutex};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PCATCH, PRIMASK, PWAIT};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::sched::CPUSTATES;
+use sysdefs::time::pclock::PcLock;
 
 use crate::assert::{kassert, kpanic};
+use crate::base::log::snprintf;
+use crate::base::sysctl::{self, SysctlReq};
+use crate::proc::fork::{Start, fork1_with};
+use crate::proc::resource::{cons_enter, cons_leave, sprod_enter, sprod_leave, tuagg_add_process};
+use crate::proc::thread::kthread_create_deferred;
 use crate::proc::{
-    P_CPUPEG, P_INSCHED, P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER,
-    PS_PROFIL, PS_STOPPING, ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
+    _MAXCOMLEN, FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, P_CPUPEG,
+    P_INSCHED, P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER, PS_PROFIL,
+    PS_STOPPING, ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
 };
 use crate::sig::{self, Sigctx};
+use crate::time::clock::{
+    Timespec, TimespecExt, hardclock_period, profclock_period, statclock, stathz,
+};
+use crate::time::clockintr::{
+    Clockintr, Clockrequest, Slot, clockintr_advance, clockintr_bind, clockintr_cancel,
+    clockrequest_advance,
+};
+use crate::time::itimer::itimer_update;
+use crate::time::prof::profclock;
+use crate::time::tc::nsecuptime;
 use crate::time::timeout::{TIMEOUT_PROC, Timeout};
 
 /// `TABLESIZE`: we're only looking at 7 bits of the address; everything is aligned to 4,
@@ -525,6 +564,14 @@ pub struct SchedCpu<G: ProcGlue> {
     curpriority: AtomicU8,
     /// `spc_schedflags` (volatile): `SPCF_*`.
     schedflags: AtomicI32,
+    /// \[o\] `spc_runtime`: when curproc's slice began, in nanoseconds of uptime.
+    runtime: AtomicU64,
+    /// \[o\] `spc_schedticks`: ticks for `schedclock()`.
+    schedticks: AtomicU32,
+    /// `spc_cp_time_lock`.
+    cp_time_lock: PcLock,
+    /// `spc_cp_time`: CPU state statistics, written by this CPU under `cp_time_lock`.
+    cp_time: [AtomicU64; CPUSTATES],
 }
 
 impl<G: ProcGlue> SchedCpu<G> {
@@ -540,6 +587,10 @@ impl<G: ProcGlue> SchedCpu<G> {
             nrun: AtomicU32::new(0),
             curpriority: AtomicU8::new(0),
             schedflags: AtomicI32::new(0),
+            runtime: AtomicU64::new(0),
+            schedticks: AtomicU32::new(0),
+            cp_time_lock: PcLock::new(),
+            cp_time: [const { AtomicU64::new(0) }; CPUSTATES],
         }
     }
 
@@ -576,6 +627,51 @@ impl<G: ProcGlue> SchedCpu<G> {
     /// `spc_curpriority`.
     pub fn curpriority(&self) -> u8 {
         self.curpriority.load(Ordering::Relaxed)
+    }
+
+    /// The time `p`, which runs on this CPU, has run since its slice began is added to its
+    /// total, and a new slice begins (`tuagg_add_runtime`).
+    fn charge_slice(&self, p: &Thread<G>) {
+        let now = nsecuptime();
+        let ran = now.saturating_sub(self.runtime.load(Ordering::Relaxed));
+        self.runtime.store(now, Ordering::Relaxed);
+        p.p_tu.add_runtime(Timespec::from_nsec(ran));
+    }
+
+    /// `count` ticks of the statistics clock go to the state `state` (`CP_*`): by this CPU's
+    /// `statclock` alone.
+    pub(crate) fn charge_state(&self, state: usize, count: u64) {
+        let g = sprod_enter(&self.cp_time_lock);
+        let t = &self.cp_time[state]; // this CPU is the only writer
+        t.store(
+            t.load(Ordering::Relaxed).wrapping_add(count),
+            Ordering::Relaxed,
+        );
+        sprod_leave(&self.cp_time_lock, g);
+    }
+
+    /// A consistent copy of `spc_cp_time` (`sysctl_ci_cp_time`).
+    pub fn cp_time(&self) -> [u64; CPUSTATES] {
+        let mut g = cons_enter(&self.cp_time_lock);
+        loop {
+            let t = self.cp_time.each_ref().map(|t| t.load(Ordering::Relaxed));
+            if !cons_leave(&self.cp_time_lock, &mut g) {
+                return t;
+            }
+        }
+    }
+
+    /// `(++spc->spc_schedticks & 3) == 0`: [`schedclock`] runs every fourth tick of this CPU's
+    /// `statclock`.
+    pub(crate) fn schedtick(&self) -> bool {
+        let ticks = self.schedticks.load(Ordering::Relaxed).wrapping_add(1);
+        self.schedticks.store(ticks, Ordering::Relaxed);
+        ticks.is_multiple_of(4)
+    }
+
+    /// `p == spc->spc_idleproc`.
+    pub(crate) fn idles_in(&self, p: &Thread<G>) -> bool {
+        self.idle_addr() == addr_of(p)
     }
 
     /// `spc_curpriority = prio`.
@@ -629,6 +725,14 @@ impl<G: ProcGlue> SchedTables<G> {
     /// CPU `n`'s state, if it joined.
     pub fn cpu(&self, n: usize) -> Option<&'static SchedCpu<G>> {
         self.cpus.get(n).and_then(|c| c.get().copied())
+    }
+
+    /// The CPUs that joined, with their numbers, in that order (`CPU_INFO_FOREACH`).
+    pub fn cpus(&self) -> impl Iterator<Item = (usize, &'static SchedCpu<G>)> {
+        self.cpus
+            .iter()
+            .enumerate()
+            .filter_map(|(n, c)| Some((n, *c.get()?)))
     }
 
     /// The running CPU's state: `panic(9)` before [`sched_init_cpu`] made it.
@@ -749,8 +853,7 @@ pub fn thread_cpu<G: ProcGlue>(p: &Thread<G>) -> Option<usize> {
     usize::try_from(p.p_cpuno.get()).ok()
 }
 
-/// `p->p_cpu = ci` for CPU `n`: the word of CPU `n`'s core, an attached one or the running
-/// CPU's (a host thread's core is its own, never attached), and its number beside it
+/// `p->p_cpu = ci` for CPU `n`: the word of CPU `n`'s core and its number beside it
 /// ([`thread_cpu`]). A number that names no CPU is a scheduler bug (`kassert`).
 #[inline]
 pub fn set_thread_cpu<G: ProcGlue>(p: &Thread<G>, n: usize) {
@@ -758,15 +861,84 @@ pub fn set_thread_cpu<G: ProcGlue>(p: &Thread<G>, n: usize) {
     if usize::try_from(p.p_cpuno.get()) == Ok(n) {
         return;
     }
-    let core = hal::cpu::by_number(n).or_else(|| {
-        let c = hal::cpu::curcpu();
-        (c.number() == n).then_some(c)
-    });
+    let core = core_of(n);
     kassert!(core.is_some());
     if let Some(core) = core {
         p.set_cpu_word(core.word());
         p.p_cpuno.set(n as i32);
     }
+}
+
+/// The core of CPU `n`: an attached one, or the running CPU's own (the boot CPU's before its
+/// attach; a host thread's, never attached).
+#[inline]
+fn core_of(n: usize) -> Option<&'static CpuCore> {
+    hal::cpu::by_number(n).or_else(|| {
+        let c = hal::cpu::curcpu();
+        (c.number() == n).then_some(c)
+    })
+}
+
+/// `CPU_IS_PRIMARY(ci)`: the boot CPU, which every machine numbers 0.
+#[inline]
+pub fn cpu_is_primary(n: usize) -> bool {
+    n == 0
+}
+
+/// `CPU_IS_RUNNING(ci)`: CPU `n` took part in the system and has not halted (every CPU of a
+/// host test).
+#[inline]
+pub fn cpu_is_running(n: usize) -> bool {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    let running = crate::dev::arm64::cpu::is_running(n);
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let running = n < MAXCPUS;
+    running
+}
+
+/// `ci->ci_cputype` (`CPUTYP_*`), 0 where no topology is known.
+#[inline]
+fn cputype(n: usize) -> i32 {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    let t = crate::dev::arm64::cpu::cputype(n);
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let (_, t) = (n, 0);
+    t
+}
+
+/// `cpu_unidle(ci)`: CPU `n` leaves its wait for an interrupt.
+#[inline]
+pub(crate) fn cpu_unidle(n: usize) {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::dev::arm64::cpu::cpu_unidle(n);
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let _ = n; // a host CPU sleeps for a moment and looks again
+}
+
+/// `need_resched(ci)`: CPU `n` reschedules at its next chance: the thread it runs, if any, is
+/// owed an AST and the CPU is made to enter the kernel (`cpu_kick`).
+fn need_resched(h: &SchedHold, n: usize) {
+    let runs = core_of(n).is_some_and(|c| hal::cpu::thread::need_resched(h, c));
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    if runs {
+        crate::dev::arm64::cpu::cpu_kick(n);
+    }
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    let _ = runs;
+}
+
+/// `cpu_idle_enter()`.
+#[inline]
+fn cpu_idle_enter() {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::dev::arm64::cpu::cpu_idle_enter();
+}
+
+/// `cpu_idle_leave()`.
+#[inline]
+fn cpu_idle_leave() {
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    crate::dev::arm64::cpu::cpu_idle_leave();
 }
 
 /// The address of `p`, compared, never followed.
@@ -800,14 +972,53 @@ pub fn sched_init<G: ProcGlue>() {
     let _ = SCHED_BARRIER.set(sched_barrier::<G> as fn(Option<usize>));
 }
 
-/// `sched_init_cpu(ci)`'s scheduler part: CPU `n`'s run queues (empty) made and published;
-/// its clock interrupts and idle thread are its caller's (`bsd`'s `kern_sched.rs`). Panics
-/// when `n` joined already.
+/// `sched_init_cpu(ci)` of CPU `n`, called from `main()` for the boot CPU and by `cpu_attach`
+/// for every other: the CPU joins the scheduler ([`sched_cpu_join`]), its four clock interrupts
+/// are bound and its idle thread is created through the deferred kernel threads (at once when
+/// those have run). Its SMR queue is `hal::sync::smr`'s, a static.
 pub fn sched_init_cpu<G: ProcGlue>(n: usize) {
+    sched_cpu_join::<G>(n);
+
+    clockintr_bind(Clockintr::of(n, Slot::Itimer), itimer_update::<G>);
+    clockintr_bind(Clockintr::of(n, Slot::Profclock), profclock);
+    clockintr_bind(Clockintr::of(n, Slot::Roundrobin), roundrobin::<G>);
+    clockintr_bind(Clockintr::of(n, Slot::Statclock), statclock::<G>);
+
+    // The word is the CPU's number, 0 for the boot CPU: a deferred creation hands it over as it
+    // is (it is fork1 that gives a kernel thread its own address for a NULL argument).
+    kthread_create_deferred(sched_kthreads_create::<G>, ptr::without_provenance_mut(n));
+}
+
+/// `sched_init_cpu(ci)`'s run queues: CPU `n`'s, empty, made and published. The whole of it is
+/// [`sched_init_cpu`]; this alone is a test's CPU, which has no clock and whose idle thread, if
+/// any, the test makes. Panics when `n` joined already.
+pub fn sched_cpu_join<G: ProcGlue>(n: usize) {
     let c: &'static SchedCpu<G> = alloc::boxed::Box::leak(alloc::boxed::Box::new(SchedCpu::new(n)));
     if tables::<G>().cpus[n].set(c).is_err() {
         kpanic(format_args!("sched_init_cpu: cpu{n} twice"));
     }
+}
+
+/// `sched_kthreads_create`: creates the idle thread of the CPU whose number `v` is, which is
+/// the CPU's from the moment it is linked (`fork1`'s `rnewprocp` is `&spc->spc_idleproc`).
+fn sched_kthreads_create<G: ProcGlue>(v: *mut c_void) {
+    static NUM: AtomicI32 = AtomicI32::new(0);
+
+    let n = v.addr();
+    let Ok(child) = fork1_with(
+        G::tables().proc0(),
+        FORK_SHAREVM | FORK_SHAREFILES | FORK_NOZOMBIE | FORK_SYSTEM | FORK_IDLE,
+        Start::Idle(n),
+        &mut |p| set_idleproc::<G>(n, p),
+    ) else {
+        kpanic(format_args!("fork idle"));
+    };
+
+    // Name it as specified.
+    let num = NUM.fetch_add(1, Ordering::Relaxed);
+    let mut comm = [0u8; _MAXCOMLEN];
+    let len = snprintf(&mut comm, format_args!("idle{num}")).min(_MAXCOMLEN - 1);
+    child.process.set_comm(&comm[..len]);
 }
 
 /// `spc->spc_idleproc = p` (`sched_kthreads_create`): `p` is CPU `n`'s idle thread from now
@@ -862,7 +1073,7 @@ pub fn sched_idle<G: ProcGlue>(n: usize) -> ! {
     // time. The CPU is now ready to take work and so add it to sched_all_cpus when
     // appropriate. After that just go away and properly reenter once idle.
     let t = tables::<G>();
-    if G::cputype(n) & SCHED_BLOCKCPU.load(Ordering::Relaxed) == 0 {
+    if cputype(n) & SCHED_BLOCKCPU.load(Ordering::Relaxed) == 0 {
         t.all_cpus.add(n);
     }
     let spc = cpu_of::<G>(n);
@@ -891,7 +1102,7 @@ pub fn sched_idle<G: ProcGlue>(n: usize) -> ! {
             hal::sync::smr::idle();
 
             t.idle_cpus.add(n);
-            G::idle_enter();
+            cpu_idle_enter();
             while spc.whichqs() == 0 {
                 let flags = spc.schedflags();
                 if flags & SPCF_SHOULDHALT != 0 && flags & SPCF_HALTED == 0 {
@@ -904,14 +1115,14 @@ pub fn sched_idle<G: ProcGlue>(n: usize) -> ! {
                 }
                 G::idle_cycle();
             }
-            G::idle_leave();
+            cpu_idle_leave();
             t.idle_cpus.del(n);
         }
     })
 }
 
 /// `exit2(p)` of every dead thread of `spc`, which only its idle thread drains: each moved
-/// to the reaper's queue (its time accounted first, `G::exit_account`), and the reaper woken.
+/// to the reaper's queue (its time accounted first), and the reaper woken.
 fn exit2<G: ProcGlue>(spc: &SchedCpu<G>) {
     let t = tables::<G>();
     let mut moved = false;
@@ -921,7 +1132,8 @@ fn exit2<G: ProcGlue>(spc: &SchedCpu<G>) {
             break;
         };
         // account the remainder of time spent in exit1()
-        G::exit_account(p);
+        let pr = p.process();
+        tuagg_add_process(pr, p, &pr.ps_mtx.lock());
         spc.deadproc.move_first_to(&mut g, &t.deadproc);
         moved = true;
     }
@@ -966,7 +1178,7 @@ pub fn sched_exit<G: ProcGlue>(p: Pin<&Thread<G>>) -> ! {
         spc.deadproc.insert_tail(&mut g, p);
     }
 
-    G::tuagg_add_runtime();
+    spc.charge_slice(p.get_ref());
 
     hal::sync::klock::kernel_assert_locked();
     toidle(Some(p))
@@ -1008,7 +1220,12 @@ fn stop_clocks<G: ProcGlue>(spc: &SchedCpu<G>) {
     let profclock = flags & SPCF_PROFCLOCK != 0;
     if itimer || profclock {
         spc.clear_schedflags(SPCF_ITIMER | SPCF_PROFCLOCK);
-        G::clocks_stop(itimer, profclock);
+    }
+    if itimer {
+        clockintr_cancel(Clockintr::of(spc.number, Slot::Itimer));
+    }
+    if profclock {
+        clockintr_cancel(Clockintr::of(spc.number, Slot::Profclock));
     }
 }
 
@@ -1020,11 +1237,33 @@ fn start_clocks<G: ProcGlue>(spc: &SchedCpu<G>, p: &Thread<G>) {
     let profclock = ps_flags & PS_PROFIL != 0;
     if itimer {
         spc.set_schedflags(SPCF_ITIMER);
+        clockintr_advance(Clockintr::of(spc.number, Slot::Itimer), hardclock_period());
     }
     if profclock {
         spc.set_schedflags(SPCF_PROFCLOCK);
+        clockintr_advance(
+            Clockintr::of(spc.number, Slot::Profclock),
+            profclock_period(),
+        );
     }
-    G::clocks_start(itimer, profclock);
+    spc.runtime.store(nsecuptime(), Ordering::Relaxed);
+}
+
+/// `tuagg_add_runtime()` of `p`, the running thread: the time since its slice began is added to
+/// its total, and a new slice begins. Nothing on a CPU that has no scheduler state.
+pub fn tuagg_add_runtime<G: ProcGlue>(p: &Thread<G>) {
+    if let Some(spc) = tables::<G>().cpu(hal::cpu::cpu_number()) {
+        spc.charge_slice(p);
+    }
+}
+
+/// How long the running thread's slice has lasted at the uptime `now`, which its total does not
+/// have yet (`now - curcpu()->ci_schedstate.spc_runtime`).
+pub fn slice_so_far<G: ProcGlue>(now: Timespec) -> Timespec {
+    match tables::<G>().cpu(hal::cpu::cpu_number()) {
+        Some(spc) => now.sub(Timespec::from_nsec(spc.runtime.load(Ordering::Relaxed))),
+        None => Timespec::ZERO,
+    }
 }
 
 /// `setrunqueue(ci, p, prio)`: puts `p` on the run queue for `prio` of CPU `cpu` (`None`:
@@ -1037,7 +1276,7 @@ pub fn setrunqueue<G: ProcGlue>(
 ) {
     let spc = queue_place(h, cpu, p.get_ref(), prio);
     spc.qs[usize::from(prio >> 2)].insert_tail(h, p);
-    queued(spc, prio);
+    queued(h, spc, prio);
 }
 
 /// `setrunqueue`'s look at `p` before it is linked: the CPU chosen, `p`'s `p_cpu`, `p_stat`
@@ -1069,16 +1308,16 @@ fn queue_place<G: ProcGlue>(
 
 /// `setrunqueue`'s bookkeeping once `p` is linked on `spc`'s queue for `prio`: the queue
 /// flagged, the CPU queued, an idle CPU kicked or a busy one asked to reschedule.
-fn queued<G: ProcGlue>(spc: &SchedCpu<G>, prio: u8) {
+fn queued<G: ProcGlue>(h: &SchedHold, spc: &SchedCpu<G>, prio: u8) {
     let t = tables::<G>();
     let queue = usize::from(prio >> 2);
     spc.whichqs.fetch_or(1 << queue, Ordering::Relaxed);
     t.queued_cpus.add(spc.number);
 
     if t.idle_cpus.isset(spc.number) {
-        G::cpu_unidle(spc.number);
+        cpu_unidle(spc.number);
     } else if prio < spc.curpriority() {
-        G::need_resched(spc.number);
+        need_resched(h, spc.number);
     }
 }
 
@@ -1143,7 +1382,7 @@ fn requeue_first<G: ProcGlue>(h: &mut SchedHold, spc: &SchedCpu<G>, queue: usize
         spc.qs[queue].move_first_to(h, dstq);
     }
     dequeued(h, spc, queue);
-    queued(dst, prio);
+    queued(h, dst, prio);
     Some(n)
 }
 
@@ -1436,12 +1675,13 @@ fn sched_proc_to_cpu_cost<G: ProcGlue>(n: usize, p: &Thread<G>) -> i32 {
     let t = tables::<G>();
     let (curpriority, nrun) = t.cpu(n).map_or((0, 0), |c| (c.curpriority(), c.nrun()));
     let resident = (thread_cpu(p) == Some(n) && p.p_slptime.get() == 0)
-        .then(|| G::resident_count(p))
-        .flatten();
+        .then(|| G::user_vmspace(p))
+        .flatten()
+        .map(|vm| vm.vm_map.pmap().resident_count());
     cpu_cost(CpuCostInputs {
         idle: t.idle_cpus.isset(n),
         queued: t.queued_cpus.isset(n),
-        primary: G::cpu_is_primary(n),
+        primary: cpu_is_primary(n),
         usrpri: p.p_usrpri.get(),
         curpriority,
         nrun,
@@ -1476,11 +1716,11 @@ pub fn sched_start_secondary_cpus<G: ProcGlue>() {
         let Some(spc) = t.cpu(n) else {
             continue;
         };
-        if G::cpu_is_primary(n) || !G::cpu_is_running(n) {
+        if cpu_is_primary(n) || !cpu_is_running(n) {
             continue;
         }
         spc.clear_schedflags(SPCF_SHOULDHALT | SPCF_HALTED);
-        if G::cputype(n) & SCHED_BLOCKCPU.load(Ordering::Relaxed) != 0 {
+        if cputype(n) & SCHED_BLOCKCPU.load(Ordering::Relaxed) != 0 {
             continue;
         }
         t.all_cpus.add(n);
@@ -1497,7 +1737,7 @@ pub fn sched_stop_secondary_cpus<G: ProcGlue>() {
         let Some(spc) = t.cpu(n) else {
             continue;
         };
-        if G::cpu_is_primary(n) || !G::cpu_is_running(n) {
+        if cpu_is_primary(n) || !cpu_is_running(n) {
             continue;
         }
         t.all_cpus.del(n);
@@ -1508,7 +1748,7 @@ pub fn sched_stop_secondary_cpus<G: ProcGlue>() {
         let Some(spc) = t.cpu(n) else {
             continue;
         };
-        if G::cpu_is_primary(n) || !G::cpu_is_running(n) {
+        if cpu_is_primary(n) || !cpu_is_running(n) {
             continue;
         }
         let halted = || spc.schedflags() & SPCF_HALTED != 0;
@@ -1560,7 +1800,7 @@ pub fn sched_barrier<G: ProcGlue>(n: Option<usize>) {
         Some(n) => n,
         None => match hal::cpu::cores()
             .map(hal::cpu::CpuCore::number)
-            .find(|&n| G::cpu_is_primary(n))
+            .find(|&n| cpu_is_primary(n))
         {
             Some(n) => n,
             None => kpanic(format_args!("sched_barrier: no primary cpu")),
@@ -1602,6 +1842,68 @@ pub fn cpu_is_online<G: ProcGlue>(n: usize) -> bool {
     tables::<G>().all_cpus.isset(n)
 }
 
+/// `sysctl_hwsmt`: `hw.smt`, whether SMT CPUs are scheduled on, emulated over
+/// `sched_blockcpu`.
+pub fn sysctl_hwsmt<G: ProcGlue>(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let blocked = SCHED_BLOCKCPU.load(Ordering::Relaxed) & CPUTYP_SMT != 0;
+    let newsmt = AtomicI32::new(i32::from(!blocked));
+
+    sysctl::int_bounded(req, &newsmt, 0, 1)?;
+    if req.newp == 0 {
+        return Ok(());
+    }
+    let blockcpu = SCHED_BLOCKCPU.load(Ordering::Relaxed);
+    sched_cpuadjust::<G>(if newsmt.into_inner() != 0 {
+        blockcpu & !CPUTYP_SMT
+    } else {
+        blockcpu | CPUTYP_SMT
+    });
+    Ok(())
+}
+
+/// The `hw.blockcpu` letters, in the C's order.
+const BLOCKCPU_LETTERS: [(u8, i32); 4] = [
+    (b'S', CPUTYP_SMT),
+    (b'P', CPUTYP_P),
+    (b'E', CPUTYP_E),
+    (b'L', CPUTYP_L),
+];
+
+/// The letters of the types in `blockcpu`, NUL-filled.
+fn blockcpu_letters(blockcpu: i32) -> [u8; 8] {
+    let mut letters = [0u8; 8];
+    let set = BLOCKCPU_LETTERS.iter().filter(|(_, t)| blockcpu & t != 0);
+    for (l, (letter, _)) in letters.iter_mut().zip(set) {
+        *l = *letter;
+    }
+    letters
+}
+
+/// The types `letters` names, up to its NUL; `EINVAL` for a letter that is no type's.
+fn blockcpu_types(letters: &[u8]) -> Result<i32, Errno> {
+    let mut blockcpu = 0;
+    for &c in letters.iter().take_while(|&&c| c != 0) {
+        let Some(&(_, typ)) = BLOCKCPU_LETTERS.iter().find(|(l, _)| *l == c) else {
+            return Err(Errno::EINVAL);
+        };
+        blockcpu |= typ;
+    }
+    Ok(blockcpu)
+}
+
+/// `sysctl_hwblockcpu`: `hw.blockcpu`, the CPU types not to schedule on, as letters (`S`,
+/// `P`, `E`, `L`).
+pub fn sysctl_hwblockcpu<G: ProcGlue>(req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    let mut letters = blockcpu_letters(SCHED_BLOCKCPU.load(Ordering::Relaxed));
+    if req.newp == 0 {
+        return sysctl::rdstring(req, &letters);
+    }
+
+    sysctl::string(req, &mut letters)?;
+    sched_cpuadjust::<G>(blockcpu_types(&letters)?);
+    Ok(())
+}
+
 /// `sched_cpuadjust(newblockcpu)` (`__HAVE_CPU_TOPOLOGY`): blocks the secondary CPUs whose
 /// type is in `newblockcpu` and lets the others schedule again.
 pub fn sched_cpuadjust<G: ProcGlue>(newblockcpu: i32) {
@@ -1612,11 +1914,11 @@ pub fn sched_cpuadjust<G: ProcGlue>(newblockcpu: i32) {
     let t = tables::<G>();
     for core in hal::cpu::cores() {
         let n = core.number();
-        if G::cpu_is_primary(n) || !G::cpu_is_running(n) {
+        if cpu_is_primary(n) || !cpu_is_running(n) {
             continue;
         }
         let inset = t.all_cpus.isset(n);
-        if G::cputype(n) & newblockcpu != 0 {
+        if cputype(n) & newblockcpu != 0 {
             if inset {
                 t.all_cpus.del(n);
             }
@@ -1626,9 +1928,11 @@ pub fn sched_cpuadjust<G: ProcGlue>(newblockcpu: i32) {
     }
 }
 
-/// `roundrobin(cr, cf, arg)`'s work on the running CPU (its clock interrupt advanced `count`
-/// periods): force switch among equal priority processes every 100ms.
-pub fn roundrobin<G: ProcGlue>(count: u64) {
+/// `roundrobin(cr, cf, arg)`, a clock interrupt of each CPU: force switch among equal priority
+/// processes every 100ms.
+pub fn roundrobin<G: ProcGlue>(cr: &Clockrequest, _frame: &ClockFrame) {
+    let count = clockrequest_advance(cr, ROUNDROBIN_PERIOD.load(Ordering::Relaxed));
+
     let n = hal::cpu::cpu_number();
     let Some(spc) = tables::<G>().cpu(n) else {
         return;
@@ -1645,7 +1949,7 @@ pub fn roundrobin<G: ProcGlue>(count: u64) {
     }
 
     if spc.nrun() != 0 || spc.schedflags() & SPCF_SHOULDYIELD != 0 {
-        G::need_resched(n);
+        hal::cpu::thread::need_resched_here();
     }
 }
 
@@ -1686,7 +1990,7 @@ const fn decay_cpu(loadfac: u32, cpu: u32) -> u32 {
 /// `TIMEOUT_MPSAFE`, so under the kernel lock, which walks `allproc`).
 fn schedcpu<G: ProcGlue>(_unused: *mut c_void) {
     let loadfac = loadfactor(AVERUNNABLE[0].load(Ordering::Relaxed));
-    let stathz = G::stathz().max(1) as u32;
+    let stathz = stathz().max(1) as u32;
 
     let r = hal::sync::klock::reader();
     for p in G::tables().allproc.iter_pinned(&r) {
@@ -1867,7 +2171,7 @@ pub fn mi_switch<G: ProcGlue>(p: Pin<&Thread<G>>, mut h: SchedHold) {
     };
 
     // Update thread runtime
-    G::tuagg_add_runtime();
+    spc.charge_slice(p.get_ref());
 
     // Stop any optional clock interrupts.
     stop_clocks(spc);
@@ -2009,13 +2313,11 @@ pub fn setpriority<G: ProcGlue>(h: &SchedHold, p: &Thread<G>, newcpu: u32, nice:
 /// will 90% forget that the process used a lot of CPU time in 5 * loadav seconds. This
 /// causes the system to favor processes which haven't run much recently, and to round-robin
 /// among other processes.
-pub fn schedclock<G: ProcGlue>(p: &Thread<G>, spinning: bool) {
-    let n = hal::cpu::cpu_number();
-    let Some(spc) = tables::<G>().cpu(n) else {
-        return;
-    };
-
-    if addr_of(p) == spc.idle_addr() || spinning {
+///
+/// `spc` is the running CPU's state, which its caller, `statclock`, has at hand; a thread
+/// whose CPU spins for a lock is not charged.
+pub(crate) fn schedclock<G: ProcGlue>(spc: &SchedCpu<G>, p: &Thread<G>) {
+    if spc.idles_in(p) || hal::cpu::curcpu().spinning() != 0 {
         return;
     }
 
@@ -2452,7 +2754,7 @@ pub fn wakeup_n_locked<G: ProcGlue>(h: &mut SchedHold, ident: usize, n: i32) {
         match place {
             Some((spc, prio)) => {
                 wakeq.move_first_to(&mut *h, &spc.qs[usize::from(prio >> 2)]);
-                queued(spc, prio);
+                queued(&*h, spc, prio);
             }
             None => {
                 wakeq.remove_first(&mut *h);
@@ -2571,7 +2873,6 @@ pub(crate) mod tests {
     static SCHED: SchedTables<SchedGlue> = SchedTables::new();
 
     impl ProcGlue for SchedGlue {
-        type ProcessG = ();
         type ThreadG = ();
         type PgrpG = ();
         type FileGlue = SchedFiles;
@@ -2591,18 +2892,6 @@ pub(crate) mod tests {
 
         fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
             std::panic!("exit1 of a test thread (signal {xsig})")
-        }
-
-        /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
-        fn setitimer(
-            _which: i32,
-            _itv: Option<&crate::time::Itimerval>,
-            _olditv: Option<&mut crate::time::Itimerval>,
-        ) {
-        }
-        /// No per-CPU slice start: the uptime itself (no running part).
-        fn spc_runtime() -> crate::time::clock::Timespec {
-            crate::time::tc::nanouptime()
         }
 
         fn process_ref(pr: &Process<Self>) -> crate::proc::ProcessRef<Self> {
@@ -2640,7 +2929,7 @@ pub(crate) mod tests {
     }
 
     /// The tests' process (process 1 of the glue).
-    static PR: Process<SchedGlue> = Process::new(1, ());
+    static PR: Process<SchedGlue> = Process::new(1);
 
     /// The virtual CPUs' numbers (high, away from the test threads' own cores' numbers).
     pub(crate) const VCPUS: [usize; 2] = [250, 251];
@@ -2708,7 +2997,7 @@ pub(crate) mod tests {
                 let core: &'static hal::cpu::CpuCore =
                     Box::leak(Box::new(hal::cpu::CpuCore::new()));
                 hal::cpu::attach(core, n);
-                sched_init_cpu::<SchedGlue>(n);
+                sched_cpu_join::<SchedGlue>(n);
                 let idle = thread(900 + i as i32, 127);
                 set_idleproc(n, idle);
                 let h = sched_lock();
@@ -2885,6 +3174,181 @@ pub(crate) mod tests {
         assert!(!me.p_runq.is_linked());
         assert_eq!(me.p_wchan.get(), 0);
         hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// A slice's time is added to the thread's total whole, the next slice begins where it
+    /// ended, and a start later than the clock (none is) takes nothing back.
+    #[test]
+    fn a_slice_is_charged_once_and_never_backwards() {
+        let _g = setup();
+        let n = VCPUS[0];
+        let me = thread(35, 50);
+        run_as(n, me);
+        let spc = cpu_of::<SchedGlue>(n);
+        let total = || me.p_tu.tu_runtime.get();
+
+        spc.runtime.store(0, Ordering::Relaxed);
+        tuagg_add_runtime(me.get_ref());
+        let first = spc.runtime.load(Ordering::Relaxed);
+        assert_eq!(total(), Timespec::from_nsec(first));
+        tuagg_add_runtime(me.get_ref());
+        let second = spc.runtime.load(Ordering::Relaxed);
+        assert!(second >= first);
+        assert_eq!(total(), Timespec::from_nsec(second));
+
+        spc.runtime.store(u64::MAX, Ordering::Relaxed);
+        tuagg_add_runtime(me.get_ref());
+        assert_eq!(total(), Timespec::from_nsec(second));
+
+        spc.runtime.store(3_250_000_000, Ordering::Relaxed);
+        let now = Timespec::new(5, 500_000_000);
+        assert_eq!(
+            slice_so_far::<SchedGlue>(now),
+            Timespec::new(2, 250_000_000)
+        );
+        hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// `roundrobin` as the clock interrupt it is: a thread it finds running once has seen it,
+    /// one it finds a second time without a switch between, or late, is to yield, and its CPU
+    /// is asked to reschedule; it always asks to run again.
+    #[test]
+    fn roundrobin_asks_the_thread_it_finds_twice_to_yield() {
+        use crate::time::clockintr::tests::interrupt;
+
+        // No other test sets the time back between the clock's arming and its interrupt.
+        let _clock = lock(&crate::time::tc::tests::LOCK);
+        let _g = setup();
+        let n = VCPUS[0];
+        let me = thread(36, 50);
+        run_as(n, me);
+        let spc = cpu_of::<SchedGlue>(n);
+        // What initclocks() computes, for a run where its own test has not called it yet.
+        let _ = ROUNDROBIN_PERIOD.compare_exchange(
+            0,
+            100_000_000,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        let fires = || {
+            let frame = ClockFrame::default();
+            interrupt(211, Slot::Roundrobin, roundrobin::<SchedGlue>, &frame)
+        };
+
+        // The host may run the interrupt more than a period late, which counts as two.
+        let on_time = (0..20).any(|_| {
+            spc.clear_schedflags(SPCF_SWITCHCLEAR);
+            vcpu(n).set_want_resched(0);
+            assert!(fires());
+            spc.schedflags() == SPCF_SEENRR
+        });
+        assert!(on_time);
+        assert_eq!(vcpu(n).want_resched(), 0, "nothing else is queued");
+
+        assert!(fires());
+        assert_eq!(spc.schedflags(), SPCF_SEENRR | SPCF_SHOULDYIELD);
+        assert_eq!(vcpu(n).want_resched(), 1);
+
+        spc.clear_schedflags(SPCF_SWITCHCLEAR);
+        vcpu(n).set_want_resched(0);
+        hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// `schedclock` runs on every fourth tick of `statclock`, however many ticks an interrupt
+    /// that came late stands for, and not for a thread whose CPU spins.
+    #[test]
+    fn schedclock_runs_on_every_fourth_statistics_tick() {
+        use crate::time::clock::{statclock, tests::statclock_periods};
+        use crate::time::clockintr::tests::interrupt;
+
+        let _clock = lock(&crate::time::tc::tests::LOCK);
+        let _g = setup();
+        statclock_periods();
+        let n = VCPUS[0];
+        let me = thread(37, 50);
+        run_as(n, me);
+        let spc = cpu_of::<SchedGlue>(n);
+        spc.schedticks.store(0, Ordering::Relaxed);
+        let tick = || {
+            let frame = ClockFrame::default();
+            assert!(interrupt(
+                213,
+                Slot::Statclock,
+                statclock::<SchedGlue>,
+                &frame
+            ));
+            (me.p_cpticks.get(), me.p_estcpu.get())
+        };
+
+        let mut single = 0;
+        for _ in 0..40 {
+            let before = me.p_cpticks.get();
+            let (ticks, estcpu) = tick();
+            assert_eq!(estcpu, estcpulim(ticks / 4), "after {ticks} ticks");
+            single += u32::from(ticks == before + 1);
+        }
+        assert!(single > 0, "no interrupt came on time");
+        // The tests' process has `ps_nice` 0.
+        let prio = PUSER + estcpulim(me.p_cpticks.get() / 4) - NICE_WEIGHT * NZERO;
+        assert_eq!(u32::from(me.p_usrpri.get()), prio);
+
+        me.p_estcpu.set(0);
+        hal::cpu::spinning(1);
+        let spun: Vec<u32> = (0..8).map(|_| tick().1).collect();
+        hal::cpu::spinning(-1);
+        assert_eq!(spun, [0; 8]);
+        hal::cpu::thread::set_current_static::<T>(None);
+    }
+
+    /// A reader of a CPU's times that finds a charge half made waits for the rest of it.
+    #[test]
+    fn a_cpu_s_times_are_read_between_two_charges() {
+        use std::sync::mpsc::channel;
+
+        let spc = SchedCpu::<SchedGlue>::new(0);
+        spc.charge_state(2, 5);
+        spc.charge_state(5, 1);
+        assert_eq!(spc.cp_time(), [0, 0, 5, 0, 0, 1]);
+
+        let (done, is_done) = channel();
+        std::thread::scope(|s| {
+            let odd = sprod_enter(&spc.cp_time_lock);
+            s.spawn(|| done.send(spc.cp_time()).unwrap());
+            let early = is_done.recv_timeout(Duration::from_millis(30));
+            spc.cp_time[2].store(6, Ordering::Relaxed);
+            sprod_leave(&spc.cp_time_lock, odd);
+            assert!(early.is_err(), "read in the middle of a charge: {early:?}");
+            assert_eq!(is_done.recv(), Ok([0, 0, 6, 0, 0, 1]));
+        });
+    }
+
+    /// `hw.blockcpu`'s letters: told in the C's order, `S`, `P`, `E`, `L`; taken in any, up to
+    /// the NUL, one that is no type's refused.
+    #[test]
+    fn blockcpu_letters_keep_the_c_order() {
+        let table: [(i32, &[u8; 8]); 6] = [
+            (0, b"\0\0\0\0\0\0\0\0"),
+            (CPUTYP_SMT, b"S\0\0\0\0\0\0\0"),
+            (CPUTYP_P | CPUTYP_L, b"PL\0\0\0\0\0\0"),
+            (CPUTYP_SMT | CPUTYP_E, b"SE\0\0\0\0\0\0"),
+            (CPUTYP_P | CPUTYP_E, b"PE\0\0\0\0\0\0"),
+            (CPUTYP_SMT | CPUTYP_P | CPUTYP_E | CPUTYP_L, b"SPEL\0\0\0\0"),
+        ];
+        for (types, letters) in table {
+            assert_eq!(&blockcpu_letters(types), letters);
+            assert_eq!(blockcpu_types(letters), Ok(types));
+        }
+        assert_eq!(blockcpu_types(b"LSL\0X"), Ok(CPUTYP_SMT | CPUTYP_L));
+        assert_eq!(blockcpu_types(b"SXP\0"), Err(Errno::EINVAL));
+        assert_eq!(blockcpu_types(b"s\0"), Err(Errno::EINVAL));
+    }
+
+    /// A CPU joins the scheduler once.
+    #[test]
+    #[should_panic(expected = "sched_init_cpu: cpu250 twice")]
+    fn a_cpu_joins_once() {
+        drop(setup());
+        sched_cpu_join::<SchedGlue>(VCPUS[0]);
     }
 
     /// `wakeup_n(1)` wakes one of three sleepers, `wakeup` the others; each goes to a run

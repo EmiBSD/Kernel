@@ -161,7 +161,8 @@
 //!   ([`Word`], [`TimevalWord`], [`TimespecWord`]), so the counters the owning thread bumps and
 //!   `sysctl` reads from another CPU are never a data race and the 20 files that bump them keep
 //!   their calls. `tu_enter`/`tu_leave` and `tuagg_sumup`'s consumer loop keep the C's
-//!   `pc_lock` generation protocol over hal's `PcLock`.
+//!   `pc_lock` generation protocol over `sysdefs`' `PcLock`; its functions ([`sprod_enter`] and
+//!   the others, `kern_lock.c`'s) also serve a CPU's `spc_cp_time` (`kernel::sched`, N9.5).
 
 use crate::time::clock::TimespecExt;
 use core::ffi::c_void;
@@ -704,18 +705,12 @@ impl Tusage {
     /// `tu_enter(tu)` (`pc_sprod_enter`): the one producer starts a change; the generation
     /// goes odd.
     pub fn enter(&self) -> u32 {
-        let g = self.tu_pcl.pcl_gen.load(Ordering::Relaxed).wrapping_add(1);
-        self.tu_pcl.pcl_gen.store(g, Ordering::Relaxed);
-        fence(Ordering::Release); // membar_producer()
-        g
+        sprod_enter(&self.tu_pcl)
     }
 
     /// `tu_leave(tu, gen)` (`pc_sprod_leave`): the change is done; the generation goes even.
     pub fn leave(&self, generation: u32) {
-        fence(Ordering::Release); // membar_producer()
-        self.tu_pcl
-            .pcl_gen
-            .store(generation.wrapping_add(1), Ordering::Relaxed);
+        sprod_leave(&self.tu_pcl, generation);
     }
 
     /// `tuagg_clear`: every counter to zero (the lock is left alone).
@@ -748,8 +743,24 @@ struct TuSnapshot {
     runtime: Timespec,
 }
 
+/// `pc_sprod_enter`: the one producer of what `pcl` covers starts a change; the generation,
+/// now odd, is returned.
+pub(crate) fn sprod_enter(pcl: &PcLock) -> u32 {
+    let g = pcl.pcl_gen.load(Ordering::Relaxed).wrapping_add(1);
+    pcl.pcl_gen.store(g, Ordering::Relaxed);
+    fence(Ordering::Release); // membar_producer()
+    g
+}
+
+/// `pc_sprod_leave`: the change is done; the generation goes even.
+pub(crate) fn sprod_leave(pcl: &PcLock, generation: u32) {
+    fence(Ordering::Release); // membar_producer()
+    pcl.pcl_gen
+        .store(generation.wrapping_add(1), Ordering::Relaxed);
+}
+
 /// `pc_cons_enter`: waits for an even generation of `pcl`; returns it.
-fn cons_enter(pcl: &PcLock) -> u32 {
+pub(crate) fn cons_enter(pcl: &PcLock) -> u32 {
     let mut g = pcl.pcl_gen.load(Ordering::Relaxed);
     while g & 1 != 0 {
         core::hint::spin_loop(); // CPU_BUSY_CYCLE()
@@ -761,7 +772,7 @@ fn cons_enter(pcl: &PcLock) -> u32 {
 
 /// `pc_cons_leave`: `false` when the read since `*g` was consistent; `true`, `*g` the new
 /// even generation, when a producer intervened and the consumer must read again.
-fn cons_leave(pcl: &PcLock, g: &mut u32) -> bool {
+pub(crate) fn cons_leave(pcl: &PcLock, g: &mut u32) -> bool {
     fence(Ordering::Acquire); // membar_consumer()
     let mut now = pcl.pcl_gen.load(Ordering::Relaxed);
     while now & 1 != 0 {
@@ -1341,7 +1352,7 @@ pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result
             }
             drop(g);
 
-            let (ut, st, _) = calcru(&tu, G::stathz());
+            let (ut, st, _) = calcru(&tu, crate::time::clock::stathz());
             rup.ru_utime.set(ut);
             rup.ru_stime.set(st);
 
@@ -1351,7 +1362,7 @@ pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result
         }
         RUSAGE_THREAD => {
             rup.copy_from(&p.p_ru);
-            let (ut, st, _) = calcru(&p.p_tu, G::stathz());
+            let (ut, st, _) = calcru(&p.p_tu, crate::time::clock::stathz());
             rup.ru_utime.set(ut);
             rup.ru_stime.set(st);
         }
@@ -1510,6 +1521,116 @@ mod tests {
         let c = Rusage::new();
         c.copy_from(&a);
         assert_eq!(c.to_bytes(), bytes);
+    }
+
+    /// How long a reader that must wait is watched for.
+    const WATCHED: std::time::Duration = std::time::Duration::from_millis(30);
+
+    /// `pc_lock`'s generations: odd while its producer changes what it covers; a consumer's read
+    /// is good when the generation it began at is still there.
+    #[test]
+    fn pc_lock_generations() {
+        let pcl = PcLock::new();
+        let mut g = cons_enter(&pcl);
+        assert_eq!(g, 0);
+        assert!(!cons_leave(&pcl, &mut g), "nothing changed");
+
+        let odd = sprod_enter(&pcl);
+        assert_eq!((odd, pcl.pcl_gen.load(Ordering::Relaxed)), (1, 1));
+        sprod_leave(&pcl, odd);
+        assert_eq!(pcl.pcl_gen.load(Ordering::Relaxed), 2);
+
+        assert!(cons_leave(&pcl, &mut g), "a producer intervened");
+        assert_eq!(g, 2, "read again from here");
+        assert!(!cons_leave(&pcl, &mut g));
+
+        // The count wraps round, even to even.
+        pcl.pcl_gen.store(u32::MAX - 1, Ordering::Relaxed);
+        let mut g = cons_enter(&pcl);
+        let odd = sprod_enter(&pcl);
+        assert_eq!(odd, u32::MAX);
+        sprod_leave(&pcl, odd);
+        assert!(cons_leave(&pcl, &mut g));
+        assert_eq!(g, 0);
+    }
+
+    /// A consumer whose read a producer cuts waits for it to finish, then reads again.
+    #[test]
+    fn a_consumer_waits_for_the_producer_that_cut_its_read() {
+        use std::sync::mpsc::channel;
+
+        let pcl = &PcLock::new();
+        let (began, has_begun) = channel();
+        let (go, may_leave) = channel();
+        let (left, has_left) = channel();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let mut g = cons_enter(pcl);
+                began.send(g).unwrap();
+                may_leave.recv().unwrap();
+                let again = cons_leave(pcl, &mut g);
+                left.send((again, g)).unwrap();
+            });
+            assert_eq!(has_begun.recv(), Ok(0));
+            let odd = sprod_enter(pcl);
+            go.send(()).unwrap();
+            let early = has_left.recv_timeout(WATCHED);
+            sprod_leave(pcl, odd);
+            assert!(
+                early.is_err(),
+                "it left in the middle of the change: {early:?}"
+            );
+            assert_eq!(has_left.recv(), Ok((true, 2)));
+        });
+    }
+
+    /// A reader of a thread's times has a whole change or none of it: one that finds a change
+    /// half made waits for the rest, and none of many read beside a producer is torn.
+    #[test]
+    fn a_reader_of_times_never_takes_half_a_tick() {
+        use core::sync::atomic::AtomicBool;
+        use std::sync::mpsc::channel;
+
+        let t = Tusage::new();
+        let read = || {
+            let sum = Tusage::new();
+            tuagg_sumup(&sum, &t);
+            (sum.tu_ticks[TU_STICKS].get(), sum.tu_isrss.get())
+        };
+
+        let (done, is_done) = channel();
+        std::thread::scope(|s| {
+            let odd = t.enter();
+            t.tu_ticks[TU_STICKS].set(1);
+            s.spawn(|| done.send(read()).unwrap());
+            let early = is_done.recv_timeout(WATCHED);
+            t.tu_isrss.set(1);
+            t.leave(odd);
+            assert!(early.is_err(), "half a tick was read: {early:?}");
+            assert_eq!(is_done.recv(), Ok((1, 1)));
+        });
+
+        let stop = AtomicBool::new(false);
+        let torn = std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut n = 1;
+                while !stop.load(Ordering::Relaxed) {
+                    n += 1;
+                    let odd = t.enter();
+                    t.tu_ticks[TU_STICKS].set(n);
+                    core::hint::spin_loop();
+                    t.tu_isrss.set(n);
+                    t.leave(odd);
+                    for _ in 0..32 {
+                        core::hint::spin_loop();
+                    }
+                }
+            });
+            let torn = (0..20_000).map(|_| read()).find(|(a, b)| a != b);
+            stop.store(true, Ordering::Relaxed);
+            torn
+        });
+        assert_eq!(torn, None);
     }
 
     #[test]

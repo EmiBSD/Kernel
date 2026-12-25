@@ -901,6 +901,9 @@ metadata:
 - The session's scratchpad may be shared with the coordinator and other agents: make a directory of your own in it first and write only there. (N9.2)
 - `cargo test -p bsd -p kernel` unifies their features: a kernel test that asserts a feature is off fails there and not in `just test`, which runs each crate alone. (N9.2)
 - arm64's target is `aarch64-emibsd-none-softfloat` (the justfile's `arm64`), for a bare `just cargo check -p bsd --target ...`. (N9.2)
+- `just cargo check -p bsd` is the host only: whatever sits under `cfg(target_os = "none")` or in `arch/arm64` is unchecked until `--target aarch64-emibsd-none-softfloat` (about a minute, no lock needed); add `--features qemu` or `selftest.rs` is not compiled either. (N9.5)
+- `lineage.toml`: an `adapted` module cannot carry `[[module.fn]]` rows: put the row of what left it under a redesigned module whose `lz` list names the same LZ file. (N9.5)
+- Do not wrap a cargo run in `timeout` to fit the tool's limit: it kills rustc and reads as a failure; run it in the background. (N9.5)
 - (N9.0.5) Dead `pub` items of a crate: rustc is silent on them. In a clone, make every `pub mod` of lib.rs private (`mod`), check for arm64 and for the host with the tests, cut what `dead_code` names, repeat to a fixpoint. Files you may not touch must be roots there (`#![allow(dead_code)]` in the clone), or what they alone call is cut too.
 - (N9.0.5) An `inherited` module cannot lose one dead item without becoming `redesigned`: leave it whole for the slice that deletes it, and restore it byte for byte after a cutting script.
 - (N9.0.5) A `cut item` script must take the item's doc lines, its attributes and an attribute with a trailing `// comment`; else orphan docs stick to the next item.
@@ -908,3 +911,5 @@ metadata:
 - (N9.0.5) `git diff --name-only HEAD | xargs git add` fails WHOLE when one listed path is already staged as deleted, and a commit after it takes only what was staged before: chain with `&&` and read `git show --stat` before the next step.
 - (N9.0.5) A big deletion splits well by tree objects: `git write-tree` over a temporary index saves the end state, `git restore --source=<tree> --staged --worktree -- sys/bsd` goes back to an intermediate one and then to the end.
 - (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.
+- `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
+- To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).

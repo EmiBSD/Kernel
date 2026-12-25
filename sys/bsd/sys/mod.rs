@@ -73,7 +73,6 @@ pub use sysdefs::proc::reboot;
 pub mod refcnt;
 pub mod resourcevar;
 pub mod rwlock;
-pub mod sched;
 pub use ::sysdefs::dev::scsiio;
 pub use sysdefs::file::select;
 pub use sysdefs::sig::siginfo;

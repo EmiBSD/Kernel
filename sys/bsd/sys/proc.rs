@@ -69,8 +69,8 @@
 //! `EXIT_*`, `SINGLE_*` constants) instantiated with `bsd`'s glue (`kern/proc_glue.rs`,
 //! whose members a thread or process dereferences to); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
-//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the three reads of a thread's
-//! words that `bsd` still turns into references (`vmspace()`, `cpu()`, `pcb()`), each LZ's
+//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the two reads of a thread's
+//! words that `bsd` still turns into references (`vmspace()`, `pcb()`), each LZ's
 //! `unsafe` deref, until N4.5's `current()` retires them with `curproc()`'s.
 //!
 //! ## Deviations
@@ -86,12 +86,11 @@ use kernel::vm::map::Vmspace;
 
 use crate::kassert;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::cpu::CpuInfo;
 use crate::machine::proc::Pcb;
 use crate::sys::user::User;
 
 pub use crate::kern::proc_glue::{
-    BsdPgrpG, BsdProcessG, BsdThreadG, PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash,
+    BsdPgrpG, BsdThreadG, PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash,
     ProcessListLink as ProcessList, ProcessOrphanLink as ProcessOrphan,
     ProcessPglistLink as ProcessPglist, ProcessSiblingLink as ProcessSibling,
     ThreadHashLink as ProcHash, ThreadListLink as ProcList, ThreadThrLink as ProcThrLink,
@@ -136,9 +135,6 @@ pub type SessionRef = kernel::proc::SessionRef<BsdProcGlue>;
 pub trait ProcExt {
     /// `p->p_vmspace`: the thread's copy of its process's address space.
     fn vmspace(&self) -> &'static Vmspace;
-    /// `p->p_cpu`: the `cpu_info` of the CPU the thread runs or last ran on (its number in
-    /// the slot's word, `kernel::sched::thread_cpu`).
-    fn cpu(&self) -> Option<&'static CpuInfo>;
     /// `p->p_addr->u_pcb`: the thread's process control block.
     fn pcb(&self) -> &Pcb;
     /// Records the thread's own `&'static` (`p_self`), once, where it is placed:
@@ -153,20 +149,24 @@ impl ProcExt for Proc {
     fn vmspace(&self) -> &'static Vmspace {
         let vm = ptr::with_exposed_provenance::<Vmspace>(self.vmspace_word());
         kassert!(!vm.is_null());
-        // SAFETY: this is called on a live thread (`curproc` in a system call, a fault or a
-        // selftest), whose word is the address of the vmspace its handle holds
+        // SAFETY: this is called on a live thread (`curproc` in a system call, a fault, a
+        // selftest or the statistics clock's interrupt, which `ps_mtx`'s `IPL_HIGH` keeps out
+        // of `set_vmspace`), whose word is the address of the vmspace its handle holds
         // (`Thread::set_vmspace` stores the handle and its exposed address together, under
         // the process's `ps_mtx`): `fork1` and `main` give it its process's, `uvmspace_exec`
         // sets the exec'ing thread's before it replaces the process's (its other threads are
         // dead by then); so the vmspace lives while the thread holds the handle, until the
         // reaper's `set_vmspace(None)`, which runs on a dead thread nothing calls this on.
+        // The scheduler asks for another thread's too (`sched_proc_to_cpu_cost`, through
+        // `ProcGlue::user_vmspace`, for `sched_choosecpu` and `sched_steal_proc`), and drops
+        // the borrow under the scheduler's lock it holds: that thread is on a run queue, or
+        // asleep or stopped off every CPU, so it runs no `uvmspace_exec`, which only a thread
+        // on a CPU does for itself, and it cannot get on one without that lock; it is not dead,
+        // so the reaper has not taken it; and its last `set_vmspace` came before the switch
+        // that took it off its CPU, or before `fork1` queued it, both under the same lock.
         // The selftests that lend a thread another vmspace keep that handle until they set
         // the copy back. `'static` is the handle's lifetime, the thread's to keep.
         unsafe { &*vm }
-    }
-
-    fn cpu(&self) -> Option<&'static CpuInfo> {
-        kernel::sched::thread_cpu(self).and_then(crate::kern::kern_sched::cpu_info_by_number)
     }
 
     fn pcb(&self) -> &Pcb {
