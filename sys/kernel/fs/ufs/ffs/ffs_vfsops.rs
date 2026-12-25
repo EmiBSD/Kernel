@@ -64,6 +64,11 @@
 //!   copy in core as the C restores its pointers.
 //! - An update to read-only finds the files that are mapped to be written too, and frees those
 //!   with no name that it closes by force (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//! - An update to read-only takes the super-block for written (`fs_fmod`) when it sets
+//!   `fs_ronly`, before the write that ends it, and a sync that slept meanwhile leaves both as
+//!   the update set them: the C has a read-only file system with a changed super-block for as
+//!   long as that write sleeps, or for good if it fails, and ffs_sync's panic is for one
+//!   (docs/OPENBSD_BUGS.md, row 1287).
 //! - A reload throws the hashes of the directories away with the inodes that it reads again: the
 //!   C keeps those of the directories as they were (docs/OPENBSD_BUGS.md, row 1284).
 //! - `ffs_mount` looks the device name up in a `Nameidata` of its own (`ndinit` around the
@@ -590,6 +595,7 @@ pub fn ffs_mount<G: ProcGlue>(
                 fs.set_fs_ronly(ronly);
                 fs.set_fs_clean(i8::from(ronly != 0 && fs.fs_flags() & FS_UNCLEAN == 0));
                 if ronly != 0 {
+                    fs.set_fs_fmod(0);
                     fs.contigdirs_free();
                 }
             }
@@ -1515,8 +1521,10 @@ pub fn ffs_sync<G: ProcGlue>(
     {
         allerror = Err(e);
     }
-    fs.set_fs_clean(clean);
-    fs.set_fs_fmod(fmod);
+    if fs.fs_ronly() == 0 {
+        fs.set_fs_clean(clean);
+        fs.set_fs_fmod(fmod);
+    }
 
     allerror
 }
@@ -2502,6 +2510,7 @@ mod tests {
         attach,
         mount: |p, flags| {
             // Until the next `attach`.
+            #[cfg(feature = "ufs_dirhash")]
             crate::fs::ufs::ufs::ufs_dirhash::UFS_MINDIRHASHSIZE.store(512, Ordering::Relaxed);
             mount(p, flags)
         },
@@ -2566,6 +2575,91 @@ mod tests {
     fn a_suspend_syncs_a_read_only_one_too() {
         for &params in FORMATS {
             crafted::stall_read_only(KIND, full(params));
+        }
+    }
+
+    #[test]
+    fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1283.
+        for &params in FORMATS {
+            crafted::sync_read_only(KIND, full(params));
+        }
+    }
+
+    #[test]
+    fn an_update_that_is_refused_changes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1286: sound in the C.
+        for &params in FORMATS {
+            let left = crafted::update_refused(KIND, full(params));
+            assert_eq!(super_block(&left, params.ufs2).fs_clean, 1);
+        }
+    }
+
+    std::thread_local! {
+        /// What [`beside`] does, once, at the next write that it is for.
+        static BESIDE: core::cell::Cell<Option<fn(&'static Mount<TestGlue>) -> bool>> =
+            const { core::cell::Cell::new(None) };
+        /// The mount of [`beside`].
+        static MOUNT: core::cell::Cell<Option<&'static Mount<TestGlue>>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    /// The disk's strategy, with another process that runs while the transfer's sleeps.
+    fn beside(t: crate::fs::buf::BufRef) {
+        if !t.buf().isset(crate::fs::buf::B_READ)
+            && let (Some(f), Some(mp)) = (BESIDE.get(), MOUNT.get())
+            && f(mp)
+        {
+            BESIDE.set(None);
+        }
+        crate::fs::ufs::ffs::testffs::disk_strategy(t);
+    }
+
+    #[test]
+    fn a_sync_beside_an_update_to_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1287.
+        for &params in FORMATS {
+            crafted::with_mounted(KIND, full(params), &|p, mp| {
+                let ump = vfstoufs(mp);
+                let fs = ump.um_fs();
+                let cred = Cred::real(p.ucred());
+                MOUNT.set(Some(mp));
+                crate::fs::testfs::set_bdev_strategy(Some(beside));
+                // The syncer, while the update writes the super-block.
+                BESIDE.set(Some(|mp| {
+                    let ronly = vfstoufs(mp).um_fs().fs_ronly() != 0;
+                    if ronly {
+                        TestGlue::with_curproc(|p| {
+                            let p = p.unwrap();
+                            ffs_sync(mp, MNT_LAZY, 0, Cred::real(p.ucred()), p).unwrap();
+                        });
+                    }
+                    ronly
+                }));
+                // As an allocation has it.
+                fs.set_fs_fmod(1);
+                assert_eq!(crafted::update(p, mp, MNT_RDONLY), Ok(()));
+                assert!(BESIDE.get().is_none(), "synced");
+                assert_eq!((fs.fs_ronly(), fs.fs_fmod(), fs.fs_clean()), (1, 0, 1));
+                assert_eq!(crafted::update(p, mp, 0), Ok(()));
+
+                // The update, while a sync writes the super-block.
+                fs.set_fs_fmod(1);
+                assert_eq!(fs.fs_clean(), 0);
+                BESIDE.set(Some(|mp| {
+                    let ump = vfstoufs(mp);
+                    let fs = ump.um_fs();
+                    fs.set_fs_ronly(1);
+                    fs.set_fs_clean(1);
+                    fs.set_fs_fmod(0);
+                    true
+                }));
+                ffs_sync(mp, MNT_LAZY, 0, cred, p).unwrap();
+                assert!(BESIDE.get().is_none(), "updated");
+                assert_eq!((fs.fs_ronly(), fs.fs_fmod(), fs.fs_clean()), (1, 0, 1));
+                fs.set_fs_ronly(0);
+                MOUNT.set(None);
+            });
         }
     }
 

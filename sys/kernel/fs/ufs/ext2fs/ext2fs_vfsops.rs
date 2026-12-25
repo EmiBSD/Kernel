@@ -111,7 +111,11 @@
 //!   (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
 //! - [`ext2fs_sync`] of a read-only file system panics only when its super block was changed, as
 //!   ffs_sync: the C does always, and a suspend syncs every mount (docs/OPENBSD_BUGS.md, row
-//!   1283).
+//!   1283). One that became read-only while a sync slept keeps what its update left in core
+//!   (row 1287).
+//! - `mount -u` makes the file system read-only, or writable again, only when nothing can fail
+//!   any more ([`ext2fs_updated`]), as ffs_mount: the C has done it before it looks at the
+//!   device's name, and leaves it so when that is refused (docs/OPENBSD_BUGS.md, row 1286).
 //! - It refuses, in the same way, a super block of no group, or whose group descriptors do not
 //!   fit in its first group, where they lie (docs/OPENBSD_BUGS.md, row 1046): the C allocates
 //!   them by the number of groups the super block gives, so that a crafted image panics
@@ -349,6 +353,32 @@ pub fn ext2fs_mountroot<G: ProcGlue>(rootdev: Dev, swapdev: Dev) -> Result<(), E
     })
 }
 
+/// What an update that nothing can refuse any more makes of the file system: read-only
+/// (`ronly`), the group descriptors written and the super block, clean unless it has errors; or
+/// writable again. Nothing, if it is that already.
+fn ext2fs_updated<G: ProcGlue>(ump: &Ufsmount<G>, ronly: i8) {
+    let fs = ump.um_e2fs();
+    if ronly == fs.e2fs_ronly.get() {
+        return;
+    }
+    if ronly != 0 {
+        if ext2fs_cgupdate(ump, MNT_WAIT).is_ok() && fs.e2fs_state() & E2FS_ERRORS == 0 {
+            fs.set_e2fs_state(E2FS_ISCLEAN);
+            let _ = ext2fs_sbupdate(ump, MNT_WAIT);
+        }
+        fs.e2fs_ronly.set(1);
+        fs.e2fs_fmod.set(0);
+    } else {
+        fs.e2fs_ronly.set(0);
+        if fs.e2fs_state() == E2FS_ISCLEAN {
+            fs.set_e2fs_state(0);
+        } else {
+            fs.set_e2fs_state(E2FS_ERRORS);
+        }
+        fs.e2fs_fmod.set(1);
+    }
+}
+
 /// `ext2fs_mount` (`vfs_mount`): mount system call. `data` is the kernel copy of the user's
 /// `struct ufs_args` (empty for the C's NULL).
 pub fn ext2fs_mount<G: ProcGlue>(
@@ -360,6 +390,7 @@ pub fn ext2fs_mount<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let args = hal::user::pod_from_bytes::<UfsArgs>(data);
     let mut ump: Option<UfsmountRef<G>> = None;
+    let mut ronly = 0;
     let mut fname = [0u8; MNAMELEN];
     let mut fspec = [0u8; MNAMELEN];
 
@@ -384,23 +415,16 @@ pub fn ext2fs_mount<G: ProcGlue>(
         if mp.flag() & MNT_RELOAD == 0 {
             mended()?;
         }
-        if fs.e2fs_ronly.get() == 0 && mp.flag() & MNT_RDONLY != 0 {
-            let error = vfs_end_writes(mp, p, |flags| ext2fs_flushfiles(mp, flags, p));
-            if error.is_ok()
-                && ext2fs_cgupdate(u, MNT_WAIT).is_ok()
-                && fs.e2fs_state() & E2FS_ERRORS == 0
-            {
-                fs.set_e2fs_state(E2FS_ISCLEAN);
-                let _ = ext2fs_sbupdate(u, MNT_WAIT);
-            }
-            error?;
-            fs.e2fs_ronly.set(1);
+        ronly = fs.e2fs_ronly.get();
+        if ronly == 0 && mp.flag() & MNT_RDONLY != 0 {
+            vfs_end_writes(mp, p, |flags| ext2fs_flushfiles(mp, flags, p))?;
+            ronly = 1;
         }
         if mp.flag() & MNT_RELOAD != 0 {
             ext2fs_reload(mp, ndp.ni_cnd.cn_cred, p)?;
             mended()?;
         }
-        if fs.e2fs_ronly.get() != 0 && mp.flag() & MNT_WANTRDWR != 0 {
+        if ronly != 0 && mp.flag() & MNT_WANTRDWR != 0 {
             // Not in the C (docs/OPENBSD_BUGS.md, row 65): the upgrade is refused for what a
             // read-write mount refuses, `e2fs_sbcheck`'s write checks over the super block in
             // core (a revision 0 one has no features to check, as there).
@@ -414,21 +438,19 @@ pub fn ext2fs_mount<G: ProcGlue>(
             let mut sb = [0u8; SBSIZE];
             e2fs_sbsave(fs, &mut sb);
             e2fs_sbcheck_maps(&sb)?;
-            fs.e2fs_ronly.set(0);
-            if fs.e2fs_state() == E2FS_ISCLEAN {
-                fs.set_e2fs_state(0);
-            } else {
-                fs.set_e2fs_state(E2FS_ERRORS);
-            }
-            fs.e2fs_fmod.set(1);
+            ronly = 0;
         }
         match &args {
-            // Process export requests.
-            Some(a) if a.fspec == 0 => {
-                return vfs_export(mp, mp.export(), &a.export_info);
+            Some(a) if a.fspec != 0 => {}
+            // No device named.
+            _ => {
+                if let Some(a) = &args {
+                    // Process export requests.
+                    vfs_export(mp, mp.export(), &a.export_info)?;
+                }
+                ext2fs_updated(u, ronly);
+                return Ok(()); // success
             }
-            None => return Ok(()), // success
-            Some(_) => {}
         }
     }
 
@@ -469,6 +491,7 @@ pub fn ext2fs_mount<G: ProcGlue>(
                 break 'error_devvp Errno::EINVAL; // XXX needs translation
             }
             vrele(devvp);
+            ext2fs_updated(u, ronly);
         }
         let u = vfstoufs(mp);
         let fs = u.um_e2fs();
@@ -1064,10 +1087,12 @@ pub fn ext2fs_sync<G: ProcGlue>(
             allerror = Err(e);
         }
     }
-    // The state as it was, but for a damage found while this slept (`ufs_contradiction`).
-    let found = if mp.is_damaged() { E2FS_ERRORS } else { 0 };
-    fs.set_e2fs_state(state | found);
-    fs.e2fs_fmod.set(fmod);
+    if fs.e2fs_ronly.get() == 0 {
+        // The state as it was, but for a damage found while this slept (`ufs_contradiction`).
+        let found = if mp.is_damaged() { E2FS_ERRORS } else { 0 };
+        fs.set_e2fs_state(state | found);
+        fs.e2fs_fmod.set(fmod);
+    }
     allerror
 }
 
@@ -2379,6 +2404,65 @@ mod tests {
     fn a_suspend_syncs_a_read_only_one_too() {
         // docs/OPENBSD_BUGS.md, 1283.
         crafted::stall_read_only(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
+    }
+
+    #[test]
+    fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1283.
+        crafted::sync_read_only(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
+    }
+
+    #[test]
+    fn an_update_that_is_refused_changes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1286.
+        let at = SB + offset_of!(Ext2fs, e2fs_state);
+        let left = crafted::update_refused(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
+        assert_eq!(left[at..at + 2], E2FS_ISCLEAN.to_le_bytes());
+        // And one found damaged after that is one that writes: fsck(8) runs.
+        let left = crafted::with_mounted(KIND, old_block_free(), &|p, mp| {
+            let nowhere = Some(&b"/nowhere"[..]);
+            let r = crafted::update_from(p, mp, MNT_RDONLY, nowhere);
+            assert_eq!(r, Err(Errno::ENOENT));
+            assert_eq!(disk_u16(at), 0, "not clean while it is written");
+            crafted::cut_old(p);
+            assert!(mp.is_damaged());
+        });
+        assert_ne!(left[at] & E2FS_ERRORS as u8, 0);
+    }
+
+    #[test]
+    fn a_sync_leaves_what_an_update_beside_it_set() {
+        // docs/OPENBSD_BUGS.md, 1287: read-only by the time the sync's super block is written.
+        std::thread_local! {
+            static MOUNT: core::cell::Cell<Option<&'static Mount<TestGlue>>> =
+                const { core::cell::Cell::new(None) };
+        }
+        fn beside(t: crate::fs::buf::BufRef) {
+            if t.buf().blkno() == SBLOCK
+                && let Some(mp) = MOUNT.take()
+            {
+                let ump = vfstoufs(mp);
+                let fs = ump.um_e2fs();
+                fs.set_e2fs_state(E2FS_ISCLEAN);
+                fs.e2fs_ronly.set(1);
+                fs.e2fs_fmod.set(0);
+            }
+            crate::fs::ufs::ffs::testffs::disk_strategy(t);
+        }
+        let (_g, p) = attach(newfs::image(false));
+        let mp = try_mount(p, 0).unwrap();
+        let cred = Cred::real(p.ucred());
+        let ump = vfstoufs(mp);
+        let fs = ump.um_e2fs();
+        assert_eq!((fs.e2fs_state(), fs.e2fs_fmod.get()), (0, 1));
+        MOUNT.set(Some(mp));
+        crate::fs::testfs::set_bdev_strategy(Some(beside));
+        ext2fs_sync(mp, MNT_WAIT, 0, cred, p).unwrap();
+        assert!(MOUNT.get().is_none(), "beside");
+        assert_eq!((fs.e2fs_state(), fs.e2fs_fmod.get()), (E2FS_ISCLEAN, 0));
+        ext2fs_sync(mp, MNT_WAIT, 1, cred, p).unwrap();
+        drop(ump);
+        ext2fs_unmount(mp, 0, p).unwrap();
     }
 
     #[test]

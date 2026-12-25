@@ -79,7 +79,12 @@
 //!   update and has no arguments (the C would dereference NULL) answers `EINVAL`.
 //! - An update to read-only finds the files that are mapped to be written too, and writes the
 //!   entries and the FATs of those that it closes by force, which the C loses, its flag being
-//!   set (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//!   set (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281). The FATs are written by then:
+//!   `pm_fmod` goes with it, which the C never clears, so that a sync of the file system, which
+//!   the syncer or a suspend makes, is its panic (row 1283).
+//! - `mount -u` makes the file system read-only, or writable again, only when nothing can fail
+//!   any more ([`msdosfs_updated`]), as ffs_mount: the C has done it before it looks at the
+//!   device's name, and leaves it so when that is refused (docs/OPENBSD_BUGS.md, row 1286).
 //! - `nblkdev`'s device switch is reached through `fs::spec::devsw` and `rootvp` is
 //!   `kernel::fs::init`'s (N9.7; `disk_map` is the kernel's since N7.1d), as ffs's and
 //!   ext2fs's. The export list (`pm_export`) is the mount's (`Mount::export`, N6.7b0), which
@@ -245,6 +250,31 @@ pub struct MsdosfsSyncArgs<'a, G: ProcGlue> {
     pub waitfor: i32,
 }
 
+/// What an update that nothing can refuse any more makes of the file system: read-only
+/// (`ronly`), with nothing left to be written, or writable again. Nothing, if it is that already.
+fn msdosfs_updated<G: ProcGlue>(pmp: &Msdosfsmount<G>, ronly: bool, p: &Thread<G>) {
+    let flags = pmp.pm_flags.get();
+    if ronly == (flags & MSDOSFSMNT_RONLY != 0) {
+        return;
+    }
+    if !ronly {
+        pmp.pm_flags.set(flags & !MSDOSFSMNT_RONLY);
+        return;
+    }
+    pmp.pm_flags.set(flags | MSDOSFSMNT_RONLY);
+    pmp.pm_fmod.set(0);
+    // may be not supported, ignore error
+    let mut force = 0i32.to_ne_bytes();
+    let _ = vop_ioctl(
+        pmp.pm_devvp,
+        DIOCCACHESYNC,
+        &mut force,
+        FWRITE,
+        Cred::FSCRED,
+        p,
+    );
+}
+
 /// `msdosfs_mount` (`vfs_mount`): mount a msdos file system at `path`. `data` is the kernel
 /// copy of the user's `struct msdosfs_args` (empty for the C's NULL), whose `fspec` names
 /// the block special file to treat as a filesystem.
@@ -259,14 +289,15 @@ pub fn msdosfs_mount<G: ProcGlue>(
     let mut fname = [0u8; MNAMELEN];
     let mut fspec = [0u8; MNAMELEN];
     let mut updpmp = None;
+    let mut ronly = false;
 
     // If updating, check whether changing from read-only to read/write; if there is no
     // device name, that's all we do.
     if mp.flag() & MNT_UPDATE != 0 {
         let pmp = updpmp.insert(vfstomsdosfs(mp));
-        let mut error = Ok(());
-        if pmp.pm_flags.get() & MSDOSFSMNT_RONLY == 0 && mp.flag() & MNT_RDONLY != 0 {
-            error = vfs_end_writes(mp, p, |flags| {
+        ronly = pmp.pm_flags.get() & MSDOSFSMNT_RONLY != 0;
+        if !ronly && mp.flag() & MNT_RDONLY != 0 {
+            vfs_end_writes(mp, p, |flags| {
                 vflush(mp, None, flags)?;
                 // The entries and the FATs of what was closed by force.
                 let devvp = pmp.pm_devvp;
@@ -274,38 +305,28 @@ pub fn msdosfs_mount<G: ProcGlue>(
                 let _ = vop_fsync(devvp, Cred::real(p.ucred()), MNT_WAIT, p);
                 let _ = vop_unlock(devvp);
                 Ok(())
-            });
-            if error.is_ok() {
-                let mut force = 0i32.to_ne_bytes();
-
-                pmp.pm_flags.set(pmp.pm_flags.get() | MSDOSFSMNT_RONLY);
-                // may be not supported, ignore error
-                let _ = vop_ioctl(
-                    pmp.pm_devvp,
-                    DIOCCACHESYNC,
-                    &mut force,
-                    FWRITE,
-                    Cred::FSCRED,
-                    p,
-                );
-            }
+            })?;
+            ronly = true;
         }
-        if error.is_ok() && mp.flag() & MNT_RELOAD != 0 {
+        if mp.flag() & MNT_RELOAD != 0 {
             // not yet implemented
-            error = Err(Errno::EOPNOTSUPP);
+            return Err(Errno::EOPNOTSUPP);
         }
-        error?;
-        if pmp.pm_flags.get() & MSDOSFSMNT_RONLY != 0 && mp.flag() & MNT_WANTRDWR != 0 {
-            pmp.pm_flags.set(pmp.pm_flags.get() & !MSDOSFSMNT_RONLY);
+        if ronly && mp.flag() & MNT_WANTRDWR != 0 {
+            ronly = false;
         }
 
         match &args {
-            // Process export requests.
-            Some(a) if a.fspec == 0 => {
-                return vfs_export(mp, mp.export(), &a.export_info);
+            Some(a) if a.fspec != 0 => {}
+            // No device named.
+            _ => {
+                if let Some(a) = &args {
+                    // Process export requests.
+                    vfs_export(mp, mp.export(), &a.export_info)?;
+                }
+                msdosfs_updated(pmp, ronly, p);
+                return Ok(());
             }
-            None => return Ok(()),
-            Some(_) => {}
         }
     }
 
@@ -346,6 +367,7 @@ pub fn msdosfs_mount<G: ProcGlue>(
                     break 'error_devvp Errno::EINVAL; // XXX needs translation
                 }
                 vrele(devvp);
+                msdosfs_updated(pmp, ronly, p);
             }
         }
 
@@ -1735,6 +1757,22 @@ mod tests {
         for params in SMALL {
             let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
             crafted::update_mapped(KIND, d);
+        }
+    }
+
+    #[test]
+    fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1283.
+        for params in SMALL {
+            crafted::sync_read_only(KIND, crafted_disk(params, b"some").0);
+        }
+    }
+
+    #[test]
+    fn an_update_that_is_refused_changes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1286.
+        for params in SMALL {
+            crafted::update_refused(KIND, crafted_disk(params, b"some").0);
         }
     }
 

@@ -1115,7 +1115,7 @@ pub mod crafted {
 
     use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
     use sysdefs::file::stat::Stat;
-    use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE, MNT_RDONLY, MNT_UPDATE};
+    use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE, MNT_LAZY, MNT_RDONLY, MNT_UPDATE};
     use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
     use hal::sync::sleep::INFSLP;
@@ -1136,7 +1136,7 @@ pub mod crafted {
     use crate::fs::testfs::{UBUF, UBUF_LEN, up};
     use crate::fs::ufs::ufs::ufs_lookup::DIRCHK;
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, VLNK, Vattr, vn_lock};
-    use crate::fs::vops::{vop_read, vop_setattr};
+    use crate::fs::vops::{VFS_SYNC, vop_read, vop_setattr};
     use crate::time::clock::Timespec;
     use crate::vm::vnode::tests::{gone, store};
     use crate::vm::vnode::{uvn_attach, uvn_init};
@@ -1474,6 +1474,57 @@ pub mod crafted {
         assert!(super::disk() == disk, "nothing is written");
     }
 
+    /// The syncer's sync of `mp`, whatever its flags are, and a suspend's.
+    fn sync_all(p: &Thread<TestGlue>, mp: &'static Mount<TestGlue>) {
+        assert_eq!(VFS_SYNC(mp, MNT_LAZY, 0, Cred::real(p.ucred()), p), Ok(()));
+        assert_eq!(vfs_stall(p, true), Ok(()));
+        assert_eq!(vfs_stall(p, false), Ok(()));
+    }
+
+    /// Syncs of `disk`, which has a `/dir/old`, once it was written and is read-only.
+    pub fn sync_read_only(kind: Kind, disk: Vec<u8>) {
+        with_mounted(kind, disk, &|p, mp| {
+            for _ in 0..2 {
+                assert_eq!(write(p, b"/dir/old", 200), Ok(()));
+                assert_eq!(update(p, mp, MNT_RDONLY), Ok(()));
+                sync_all(p, mp);
+                assert_eq!(update(p, mp, 0), Ok(()));
+            }
+        });
+    }
+
+    /// `mount -u` of `disk`, which has a `/old`, to read-only and to read-write by a name
+    /// that is not its device's, which is refused when everything else is done: it is mounted
+    /// as before, and used. The disk that leaves.
+    pub fn update_refused(kind: Kind, disk: Vec<u8>) -> Vec<u8> {
+        with_mounted(kind, disk, &|p, mp| {
+            let names: [(&[u8], _); 2] = [(b"/nowhere", Errno::ENOENT), (b"/old", Errno::ENOTBLK)];
+            for (from, e) in names {
+                // A new block, a new inode, and both given back.
+                let writes = || {
+                    write(p, b"/more", 200)?;
+                    sys_unlink(p, up(0, b"/more"))
+                };
+                assert_eq!(writes(), Ok(()));
+                assert_eq!(update_from(p, mp, MNT_RDONLY, Some(from)), Err(e));
+                assert_eq!(mp.flag() & MNT_RDONLY, 0);
+                assert_eq!(writes(), Ok(()));
+                sync_all(p, mp);
+                assert_eq!(update(p, mp, MNT_RDONLY), Ok(()));
+                assert_eq!(update_from(p, mp, 0, Some(from)), Err(e));
+                assert_eq!(writes(), Err(Errno::EROFS));
+                sync_all(p, mp);
+                assert_eq!(update(p, mp, 0), Ok(()));
+            }
+        })
+    }
+
+    /// `/old`, which has a block that the maps say is free, cut.
+    pub fn cut_old(p: &'static Thread<TestGlue>) {
+        let r = sys_truncate(Pin::static_ref(p), up(0, b"/old"), 0);
+        assert_eq!(r, Err(Errno::EIO));
+    }
+
     /// The size that a client of nfsd(8) gives a symbolic link of `disk`.
     pub fn size_a_link(kind: Kind, disk: Vec<u8>) {
         with_mounted(kind, disk, &|p, _| {
@@ -1500,7 +1551,20 @@ pub mod crafted {
         mp: &'static Mount<TestGlue>,
         flags: i32,
     ) -> Result<(), Errno> {
-        let args = vec![0; mp.vfc().vfc_datasize];
+        update_from(p, mp, flags, None)
+    }
+
+    /// [`update`], with the device named `from`.
+    pub fn update_from(
+        p: &Thread<TestGlue>,
+        mp: &'static Mount<TestGlue>,
+        flags: i32,
+        from: Option<&[u8]>,
+    ) -> Result<(), Errno> {
+        // `fspec`, the first member of every file system's.
+        let mut args = vec![0; mp.vfc().vfc_datasize];
+        let fspec = from.map_or(0, |s| up(2, s).addr());
+        args[..size_of::<usize>()].copy_from_slice(&fspec.to_ne_bytes());
         UserPtr::<u8>::new(UBUF).copyout_slice(&args).unwrap();
         // As every mount that writes has, once it is mounted by mount(2).
         if mp.takes_updates() && mp.syncer().is_none() {
