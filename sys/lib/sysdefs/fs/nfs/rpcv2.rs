@@ -67,6 +67,10 @@
 //! - LZ's `bsd` module `sys/nfs/rpcv2.rs` -> `sysdefs::fs::nfs::rpcv2`, unchanged constants, so
 //!   that the kernel's nfs client (`kernel::fs::nfs`) and `bsd`'s server name one copy; `bsd`'s
 //!   `nfs::rpcv2` re-exports this module.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {}
 
 /// `RPC_VER2`: version number.
 pub const RPC_VER2: u32 = 2;

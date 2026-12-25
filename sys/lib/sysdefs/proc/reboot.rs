@@ -51,11 +51,18 @@
 //! Arguments to `reboot(2)`, `boot(9)` and the boot loader: `<sys/reboot.h>`.
 //!
 //! Upstream: sys/sys/reboot.h @ 3ce1f3f79392
+//! LZ: sys/sys/reboot.rs@e8249449d905
 //!
 //! `reboot()` lives in `kern/kern_xxx.rs`, `boot()` in each architecture's `machdep.rs`.
 //!
 //! ## Deviations
 //! - The `B_*` and `MAKEBOOTDEV` macros are `const fn`s.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {}
 
 /// Flags for system auto-booting itself.
 pub const RB_AUTOBOOT: i32 = 0;

@@ -253,7 +253,7 @@ fn load_sync(root: &Path) -> Result<Sync> {
 }
 
 /// The `Commit:` line of a PINNED.md.
-fn commit_line(root: &Path, rel: &str) -> Result<String> {
+pub(crate) fn commit_line(root: &Path, rel: &str) -> Result<String> {
     let path = root.join(rel);
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     text.lines()

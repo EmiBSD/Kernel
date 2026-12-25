@@ -59,8 +59,12 @@
 //! ## Redesign
 //! - N9.0.1: moved out of `bsd` before it is deleted, unchanged: `__CLOCK_ENCODE` is a
 //!   lower-case `const fn`.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::types::Clockid;
+
+crate::c_abi! {}
 
 /// `CLOCKS_PER_SEC`.
 pub const CLOCKS_PER_SEC: i32 = 100;

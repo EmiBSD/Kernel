@@ -54,8 +54,46 @@
 //!   `hal::mem::pod::view_mut` of the bytes, which the alignment allows.
 //! - Sizes, alignments, member offsets and every ioctl number are pinned by table tests
 //!   against the C compiler's values for arm64; LZ's tests are kept.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
+
+crate::c_abi! {
+    union msf_lba = MsfLba { addr };
+    struct cd_toc_entry = CdTocEntry { ac: bits "control addr_type" };
+    struct cd_sub_channel_header = CdSubChannelHeader;
+    struct cd_sub_channel_q_data = CdSubChannelQData { ac: bits "control addr_type", mc_flags: bits "mc_valid", ti_flags: bits "ti_valid" };
+    struct cd_sub_channel_position_data = CdSubChannelPositionData { ac: bits "control addr_type" };
+    struct cd_sub_channel_media_catalog = CdSubChannelMediaCatalog { mc_flags: bits "mc_valid" };
+    struct cd_sub_channel_track_info = CdSubChannelTrackInfo { ti_flags: bits "ti_valid" };
+    struct cd_sub_channel_info = CdSubChannelInfo;
+    struct ioc_play_track = IocPlayTrack;
+    struct ioc_play_blocks = IocPlayBlocks;
+    struct ioc_read_subchannel = IocReadSubchannel;
+    struct ioc_toc_header = IocTocHeader;
+    struct ioc_read_toc_entry = IocReadTocEntry;
+    struct ioc_patch = IocPatch;
+    struct ioc_vol = IocVol;
+    struct ioc_play_msf = IocPlayMsf;
+    struct ioc_load_unload = IocLoadUnload;
+    struct dvd_layer = DvdLayer;
+    struct dvd_physical = DvdPhysical;
+    struct dvd_copyright = DvdCopyright;
+    struct dvd_disckey = DvdDisckey;
+    struct dvd_bca = DvdBca;
+    struct dvd_manufact = DvdManufact;
+    union dvd_struct = DvdStruct { bytes = "manufact" };
+    struct dvd_lu_send_agid = DvdLuSendAgid;
+    struct dvd_host_send_challenge = DvdHostSendChallenge;
+    struct dvd_send_key = DvdSendKey;
+    struct dvd_lu_send_challenge = DvdLuSendChallenge;
+    struct dvd_lu_send_title_key = DvdLuSendTitleKey;
+    struct dvd_lu_send_asf = DvdLuSendAsf;
+    struct dvd_host_send_rpcstate = DvdHostSendRpcstate;
+    struct dvd_lu_send_rpcstate = DvdLuSendRpcstate;
+    union dvd_authinfo = DvdAuthinfo { bytes = "lstk" };
+}
 
 /// Implements [`Image`] for a union member: each listed field read from and written to its
 /// offset in the structure (the fields as `abi_pod!` lists them, so the image is the whole

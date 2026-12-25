@@ -82,8 +82,15 @@
 //!   `hw.diskstats` (`kernel::base::sysctl`) and `bsd`'s drivers name one copy; `struct disk`
 //!   moved into the kernel as a counted block (`kernel::dev::disk::Disk`) and `bsd`'s
 //!   `sys/sys/disk.rs` is the drivers' shim over it.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::net::if_::IfTimeval;
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct diskstats = Diskstats { ds_pad0: rust "the compiler's hole, named here" };
+}
 
 /// `DS_DISKNAMELEN`.
 pub const DS_DISKNAMELEN: usize = 16;

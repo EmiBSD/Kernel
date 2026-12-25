@@ -52,10 +52,21 @@
 //! blocks of `__tfork(2)` and `kbind(2)`.
 //!
 //! Upstream: sys/sys/unistd.h @ 3ce1f3f79392
+//! LZ: sys/sys/unistd.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `struct __tfork` and `struct __kbind` are `#[repr(C)]` with their pointers as `usize`
 //!   (user addresses the kernel never dereferences directly).
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct __tfork = Tfork;
+    struct __kbind = Kbind;
+}
 
 /// `_POSIX_VDISABLE`.
 pub const _POSIX_VDISABLE: u8 = 0o377;

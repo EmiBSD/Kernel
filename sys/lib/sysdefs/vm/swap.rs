@@ -47,12 +47,23 @@
 //! `<sys/swap.h>`: the `swapctl(2)` commands and the `struct swapent` it fills.
 //!
 //! Upstream: sys/sys/swap.h @ 3ce1f3f79392
+//! LZ: sys/sys/swap.rs@e8249449d905
 //!
 //! `kern_pledge.c`'s `pledge_swapctl` reads the commands; `sys_swapctl` (`uvm_swap.c`) is
 //! not ported yet.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::sys::syslimits::PATH_MAX;
 use crate::sys::types::Dev;
+
+crate::c_abi! {
+    kernel NETDEV;
+    after "sys/types.h";
+    struct swapent = Swapent;
+}
 
 /// `NETDEV`: network device (for nfs swap).
 pub const NETDEV: Dev = -2;

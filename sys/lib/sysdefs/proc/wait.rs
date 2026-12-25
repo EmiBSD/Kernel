@@ -51,11 +51,27 @@
 //! `<sys/wait.h>`: the status words and options of `wait4(2)` and `waitid(2)`.
 //!
 //! Upstream: sys/sys/wait.h @ 3ce1f3f79392
+//! LZ: sys/sys/wait.rs@e8249449d905
 //!
 //! Status: `ported`. The status macros are `const fn`s with the C's names in lower case
 //! (`_WSTATUS` is `wstatus`), the options and `WAIT_*` tokens constants, `idtype_t` an
 //! `i32` with the `P_*` values (the system call passes it as an `int`). The user-space
 //! prototypes (`wait`, `waitpid`, ...) are libc's.
+//!
+//! ## Deviations
+//! - [`Idtype`] is signed and userland's `idtype_t`, an `enum` with no negative value, is
+//!   unsigned to the compiler. Both are four bytes, and the kernel's `sys_waitid_args` has it
+//!   as an `int` in the C too.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    typedef idtype_t = Idtype;
+    differs sign Idtype "the system call takes an int (`sys_waitid_args`); the enum is unsigned";
+}
 
 /// `idtype_t`: what `waitid(2)`'s `id` names.
 pub type Idtype = i32;

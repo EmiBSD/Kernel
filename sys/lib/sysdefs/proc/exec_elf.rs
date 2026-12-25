@@ -66,7 +66,44 @@
 //!   operands come from the file (LZ's plain `-` and `+` panicked a kernel built with
 //!   overflow checks for `p_align == 0` or an address near the end of the space).
 //! - N8.9d: `struct elfcore_procinfo`'s `cpi_name` is bytes (the C's `int8_t`): it holds the
-//!   process's name, which the kernel keeps as bytes; the layout is the same.
+//!   process's name, which the kernel keeps as bytes; the layout is the same, the sign is not.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    kernel after "sys/types.h", "machine/exec.h";
+    kernel PF_ISVNODE, ELF_AUX_ENTRIES, ELF_AUX_WORDS, ELFROUNDSIZE,
+        aux_id::AUX_null, aux_id::AUX_ignore, aux_id::AUX_execfd, aux_id::AUX_phdr,
+        aux_id::AUX_phent, aux_id::AUX_phnum, aux_id::AUX_pagesz, aux_id::AUX_base,
+        aux_id::AUX_flags, aux_id::AUX_entry, aux_id::AUX_hwcap, aux_id::AUX_hwcap2,
+        aux_id::AUX_sun_uid, aux_id::AUX_sun_ruid, aux_id::AUX_sun_gid, aux_id::AUX_sun_rgid,
+        aux_id::AUX_openbsd_timekeep, aux_id::AUX_openbsd_execpath;
+    // `ELF_NO_ADDR` is `ELF64_NO_ADDR` on LP64, a `_KERNEL` value behind a public macro.
+    kernel const ELF64_NO_ADDR = ELF_NO_ADDR;
+    // `ELF_MAX_VALID_PHDR` is `kern/exec_elf.c`'s, no header's.
+    rust ELF_MAX_VALID_PHDR;
+    typedef Elf64_Addr = Elf64Addr;
+    typedef Elf64_Off = Elf64Off;
+    typedef Elf64_Word = Elf64Word;
+    typedef Elf64_Xword = Elf64Xword;
+    typedef Elf64_Half = Elf64Half;
+    typedef Elf64_Shalf = Elf64Shalf;
+    typedef Elf64_Ehdr = Elf64Ehdr;
+    typedef Elf64_Shdr = Elf64Shdr;
+    typedef Elf64_Phdr = Elf64Phdr;
+    typedef Elf64_Note = Elf64Note;
+    typedef Elf64_Dyn = Elf64Dyn;
+    struct elfcore_procinfo = ElfcoreProcinfo;
+    differs sign ElfcoreProcinfo.cpi_name "the C's is int8_t, ours the bytes of a name";
+    kernel typedef Aux64Info = Aux64Info;
+    typedef Elf64_Shdr = ElfShdr;
+    typedef Elf64_Ehdr = ElfEhdr;
+    typedef Elf64_Phdr = ElfPhdr;
+    typedef Elf64_Note = ElfNote;
+    typedef Elf64_Dyn = ElfDyn;
+    kernel typedef Aux64Info = AuxInfo;
+}
 
 /// `Elf64_Addr`.
 pub type Elf64Addr = u64;

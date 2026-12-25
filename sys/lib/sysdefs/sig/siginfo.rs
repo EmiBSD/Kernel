@@ -64,6 +64,14 @@
 //! - N4.5b: the header is `hal`'s, so that `kernel::sig` and `bsd` name one `siginfo_t`. The
 //!   `unsafe impl AbiPod for Siginfo` is a [`crate::abi_pod!`] declaration, which proves at
 //!   compile time that the fields (the hole included) tile the structure.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+//! - N9.0.7: `data` is `pub`, plain storage of the C's `_data`, so the check compares it.
+
+crate::c_abi! {
+    union sigval = Sigval;
+    typedef siginfo_t = Siginfo { hole: rust "the hole the C compiler leaves before the union", data = "_data" };
+}
 
 /// `union sigval`: an integer or a pointer value (see the module's deviations).
 #[repr(transparent)]
@@ -229,7 +237,7 @@ pub struct Siginfo {
     /// The C compiler's alignment hole before the pointer-aligned union.
     hole: i32,
     /// `_data`: the union of `_pad[SI_PAD]`, `_proc` and `_fault`.
-    data: [u64; SI_DATA_WORDS],
+    pub data: [u64; SI_DATA_WORDS],
 }
 
 impl Siginfo {

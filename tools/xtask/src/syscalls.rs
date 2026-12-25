@@ -470,7 +470,17 @@ pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>> {
     let mut numbers = String::new();
     numbers.push_str("//! `<sys/syscall.h>`: system call numbers.\n//!\n");
     numbers.push_str(&banner("sys/sys/syscall.h"));
+    let lz = crate::lz::commit_line(root, "lz/PINNED.md")?;
+    numbers.push_str(&format!(
+        "//! LZ: sys/sys/syscall.rs@{}\n\
+         //!\n\
+         //! ## Redesign\n\
+         //! - N9.0.7: `c_abi!` binds every number to its C name, and `crate::check` holds its value\n\
+         //!   to the header's in every build.\n",
+        lz.get(..12).ok_or("lz/PINNED.md: a short commit")?
+    ));
     numbers.push_str("\n#![allow(non_upper_case_globals)] // the C names: SYS_write\n\n");
+    numbers.push_str("crate::c_abi! {}\n\n");
     for e in &entries {
         match e.kind {
             Kind::Std | Kind::NoArgs => {

@@ -13323,13 +13323,13 @@ notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the
 rust = "sys/lib/sysdefs/fs/nfs/nfs.rs"
 lz = ["sys/nfs/nfs.rs"]
 status = "redesigned"
-notes = "N6.7a0 (D-10): nfs.h's userland part: the tunables, the nfssvc(2) flags, the vfs.nfs ids and FS_NFS_NAMES, struct nfsstats as a plain abi_pod! image (78 u64, 624 bytes; LZ's atomics-as-words cast, two unsafe, gone: the counters are the kernel's NfsCounters); bsd's nfs.rs re-exports them. N6.7b2 (D-8): struct nfsd_args and struct nfsd_srvargs, nfssvc(2)'s arguments, as abi_pod! images (24 and 144 bytes, the LP64 holes named; LZ's hand-written unsafe AbiPod impl of NfsdArgs gone)"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.7a0 (D-10): nfs.h's userland part: the tunables, the nfssvc(2) flags, the vfs.nfs ids and FS_NFS_NAMES, struct nfsstats as a plain abi_pod! image (78 u64, 624 bytes; LZ's atomics-as-words cast, two unsafe, gone: the counters are the kernel's NfsCounters); bsd's nfs.rs re-exports them. N6.7b2 (D-8): struct nfsd_args and struct nfsd_srvargs, nfssvc(2)'s arguments, as abi_pod! images (24 and 144 bytes, the LP64 holes named; LZ's hand-written unsafe AbiPod impl of NfsdArgs gone)"
 
 [[module]]
 rust = "sys/lib/sysdefs/fs/nfs/nfsproto.rs"
 lz = ["sys/nfs/nfsproto.rs"]
 status = "redesigned"
-notes = "N6.7a0 (D-10): nfsproto.h's constants and wire structures, LZ's eleven unsafe impl AbiPod as abi_pod!, Nfsfh's fhandle_t member through hal::user's pod_from_bytes/pod_to_bytes; the conversions are kernel::fs::nfs::nfsproto's; bsd's nfs::nfsproto is the kernel's module, which re-exports this one"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.7a0 (D-10): nfsproto.h's constants and wire structures, LZ's eleven unsafe impl AbiPod as abi_pod!, Nfsfh's fhandle_t member through hal::user's pod_from_bytes/pod_to_bytes; the conversions are kernel::fs::nfs::nfsproto's; bsd's nfs::nfsproto is the kernel's module, which re-exports this one"
 
 [[module.fn]]
 lz = "sys/nfs/nfsproto.rs::Nfsfh::fh_generic"
@@ -13345,7 +13345,7 @@ kind = "moved"
 rust = "sys/lib/sysdefs/fs/nfs/rpcv2.rs"
 lz = ["sys/nfs/rpcv2.rs"]
 status = "redesigned"
-notes = "N6.7a0 (D-10): rpcv2.h's constants, unchanged; bsd's nfs::rpcv2 re-exports this module"
+notes = "N9.0.7: c_abi! binds it to its C header. N6.7a0 (D-10): rpcv2.h's constants, unchanged; bsd's nfs::rpcv2 re-exports this module"
 
 [[module]]
 rust = "sys/kernel/fs/nfs/krpc_subr.rs"
@@ -14604,7 +14604,7 @@ license = "Intel's EFI notice"
 rust = "sys/lib/sysdefs/time/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::clock_type"
@@ -14698,7 +14698,8 @@ notes = "N7.1a: the legacy driver interface over kernel::dev::device: the consta
 [[module]]
 rust = "sys/lib/sysdefs/file/dirent.rs"
 lz = ["sys/sys/dirent.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/disk.rs"
@@ -14717,12 +14718,14 @@ notes = "N7.1d: hal::sys::disklabel re-exported; keeps struct partinfo (DIOCGPAR
 [[module]]
 rust = "sys/lib/sysdefs/base/endian.rs"
 lz = ["sys/sys/endian.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/errno.rs"
 lz = ["sys/sys/errno.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/event.rs"
@@ -14740,7 +14743,7 @@ notes = "N4.4: eventvar.h's struct kqueue is sys/kernel/file/event.rs's Kqueue<G
 rust = "sys/lib/sysdefs/proc/exec_elf.rs"
 lz = ["sys/sys/exec_elf.rs"]
 status = "redesigned"
-notes = "N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
 [[module.fn]]
 lz = "sys/sys/exec_elf.rs::Aux64Info::to_bytes"
 native = []
@@ -14751,7 +14754,7 @@ reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole aft
 rust = "sys/lib/sysdefs/proc/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
 [[module.fn]]
 lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []
@@ -14761,7 +14764,8 @@ reason = "PsStrings is AbiPod: hal::user::bytes_of gives its bytes, the holes ze
 [[module]]
 rust = "sys/lib/sysdefs/file/fcntl.rs"
 lz = ["sys/sys/fcntl.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/file.rs"
@@ -14779,17 +14783,19 @@ notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over
 rust = "sys/lib/sysdefs/file/filedesc.rs"
 lz = ["sys/sys/filedesc.rs"]
 status = "redesigned"
-notes = "N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
 lz = ["sys/sys/filio.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/futex.rs"
 lz = ["sys/sys/futex.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/gpio.rs"
@@ -14801,13 +14807,14 @@ notes = "N7.12b A: a re-export of sysdefs::dev::gpio"
 [[module]]
 rust = "sys/lib/sysdefs/dev/intrmap.rs"
 lz = ["sys/sys/intrmap.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/dev/intrmap.rs"]
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/ioccom.rs"
 lz = ["sys/sys/ioccom.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/ioctl.rs"
@@ -14818,8 +14825,8 @@ adapted_by = ["sys/kernel/tty/termios.rs"]
 [[module]]
 rust = "sys/lib/sysdefs/base/kernel.rs"
 lz = ["sys/sys/kernel.rs"]
-status = "inherited"
-notes = "M2: HZ only; hostname/hostnamelen/domainname/domainnamelen/hostid are defined in kern_sysctl.rs (where the C defines them), the extern ints live where they are defined (conf/param.c, kern_clock.c)"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header. M2: HZ only; hostname/hostnamelen/domainname/domainnamelen/hostid are defined in kern_sysctl.rs (where the C defines them), the extern ints live where they are defined (conf/param.c, kern_clock.c)"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/limits.rs"
@@ -14838,7 +14845,7 @@ notes = "M_* flags and types with INITKMEMNAMES, MINBUCKET/MINALLOCSIZE/MAXALLOC
 rust = "sys/lib/sysdefs/base/malloc.rs"
 lz = ["sys/sys/malloc.rs"]
 status = "redesigned"
-notes = "N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: what kern.malloc serves (KERN_MALLOC_*, M_LAST, MINBUCKET, struct kmemstats and kmembuckets as abi_pod! images), moved out of bsd, whose sys/malloc.rs re-exports the constants and fills the images from its live counters (Kmemstats::image, Kmembuckets::image)"
 [[module.fn]]
 lz = "sys/sys/malloc.rs::Kmemstats::to_bytes"
 native = ["sys/bsd/sys/malloc.rs::Kmemstats::image"]
@@ -21159,8 +21166,8 @@ notes = "N6.1: mbuf.h's userland part moved into hal so kernel::net::mbuf, kerne
 [[module]]
 rust = "sys/lib/sysdefs/vm/mman.rs"
 lz = ["sys/sys/mman.rs"]
-status = "inherited"
-notes = "PROT_*, MAP_PRIVATE/MAP_ANON, MADV_*, MAP_INHERIT_* and MCL_CURRENT/MCL_FUTURE only; the mmap(2) family prototypes and the remaining MAP_* flags come with uvm_mmap.c (M7a-3); M7a-3b: MAP_SHARED/FIXED/__MAP_NOREPLACE/__MAP_NOFAULT/STACK/CONCEAL, MAP_FLAGMASK, the deprecated MAP_* aliases, MS_*"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header. PROT_*, MAP_PRIVATE/MAP_ANON, MADV_*, MAP_INHERIT_* and MCL_CURRENT/MCL_FUTURE only; the mmap(2) family prototypes and the remaining MAP_* flags come with uvm_mmap.c (M7a-3); M7a-3b: MAP_SHARED/FIXED/__MAP_NOREPLACE/__MAP_NOFAULT/STACK/CONCEAL, MAP_FLAGMASK, the deprecated MAP_* aliases, MS_*"
 
 [[module]]
 rust = "sys/bsd/sys/mount.rs"
@@ -21192,7 +21199,7 @@ adapted_by = ["sys/lib/sysdefs/base/param.rs"]
 rust = "sys/lib/sysdefs/base/param.rs"
 lz = ["sys/sys/param.rs"]
 status = "redesigned"
-notes = "N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::BLKDEV_IOSIZE"
@@ -21266,13 +21273,14 @@ reason = "unit conversions between clicks, bytes and disk blocks with no caller 
 [[module]]
 rust = "sys/lib/sysdefs/time/pclock.rs"
 lz = ["sys/sys/pclock.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/machdep.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "redesigned"
-notes = "N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
+notes = "N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR0"
 native = ["arm64::CPU_ID_AA64ISAR0"]
@@ -21285,13 +21293,14 @@ kind = "moved"
 [[module]]
 rust = "sys/lib/sysdefs/proc/pledge.rs"
 lz = ["sys/sys/pledge.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/pool.rs"
 lz = ["sys/sys/pool.rs"]
 status = "redesigned"
-notes = "N9.0.1: pool.h outside _KERNEL (KERN_POOL_*, struct kinfo_pool, kinfo_pool_cache and kinfo_pool_cache_cpu), moved out of bsd, whose sys/pool.rs re-exports it; the three records are abi_pod! images, their to_bytes gone"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: pool.h outside _KERNEL (KERN_POOL_*, struct kinfo_pool, kinfo_pool_cache and kinfo_pool_cache_cpu), moved out of bsd, whose sys/pool.rs re-exports it; the three records are abi_pod! images, their to_bytes gone"
 [[module.fn]]
 lz = "sys/sys/pool.rs::KinfoPool::to_bytes"
 native = ["KinfoPool"]
@@ -21324,7 +21333,8 @@ status = "redesigned"
 [[module]]
 rust = "sys/lib/sysdefs/proc/reboot.rs"
 lz = ["sys/sys/reboot.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/refcnt.rs"
@@ -21335,7 +21345,7 @@ status = "inherited"
 rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
-notes = "N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
 rust = "sys/bsd/sys/resourcevar.rs"
@@ -21353,30 +21363,31 @@ status = "inherited"
 rust = "sys/lib/sysdefs/proc/sched.rs"
 lz = ["sys/sys/sched.rs"]
 status = "redesigned"
-notes = "N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_ONLINE, struct cpustats AbiPod), moved out of bsd, whose sys/sched.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: sched.h outside _KERNEL (the CP_* states, CPUSTATES, CPUSTATS_ONLINE, struct cpustats AbiPod), moved out of bsd, whose sys/sched.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/select.rs"
 lz = ["sys/sys/select.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/time/timetc.rs"
 lz = ["sys/sys/timetc.rs"]
 status = "redesigned"
-notes = "N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/siginfo.rs"
 lz = ["sys/sys/siginfo.rs"]
 status = "redesigned"
-notes = "N4.5b: moved into hal so kernel::sig and bsd share siginfo_t; the AbiPod impl is hal::abi_pod!'s (LZ 1 unsafe impl); bsd's crate::sys::siginfo is a pub use"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.5b: moved into hal so kernel::sig and bsd share siginfo_t; the AbiPod impl is hal::abi_pod!'s (LZ 1 unsafe impl); bsd's crate::sys::siginfo is a pub use"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/signal.rs"
 lz = ["sys/sys/signal.rs"]
 status = "redesigned"
-notes = "N4.5b: moved into hal so kernel::sig and bsd share the signal numbers, sigset_t and struct sigaction; the two AbiPod impls are hal::abi_pod!'s (LZ 2 unsafe impl); MINSIGSTKSZ from MAX_PAGE_SHIFT (12); bsd's crate::sys::signal is a pub use"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.5b: moved into hal so kernel::sig and bsd share the signal numbers, sigset_t and struct sigaction; the two AbiPod impls are hal::abi_pod!'s (LZ 2 unsafe impl); MINSIGSTKSZ from MAX_PAGE_SHIFT (12); bsd's crate::sys::signal is a pub use"
 [[module.fn]]
 lz = "sys/sys/signal.rs::Ucontext"
 native = []
@@ -21413,7 +21424,7 @@ notes = "M7b: the 106 socket and interface ioctls whose argument structures are 
 rust = "sys/lib/sysdefs/dev/wscons/io.rs"
 lz = ["sys/dev/wscons/wsconsio.rs"]
 status = "redesigned"
-notes = "N7.9b1: <dev/wscons/wsconsio.h>; 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept. N7.9b3: struct wsdisplay_font (its pointers usizes, the padding named) and WSDISPLAYIO_LDFONT, LSFONT, DELFONT, USEFONT for the kernel's wsdisplay; bsd's copy stays until N7.9a/c"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsconsio.h>; 23 argument structures AbiPod through abi_pod!; size checks and ioctl tests kept. N7.9b3: struct wsdisplay_font (its pointers usizes, the padding named) and WSDISPLAYIO_LDFONT, LSFONT, DELFONT, USEFONT for the kernel's wsdisplay; bsd's copy stays until N7.9a/c"
 
 [[module.fn]]
 lz = "sys/dev/wscons/wsconsio.rs::WsdisplayFont::zeroed"
@@ -21429,7 +21440,7 @@ kind = "moved"
 rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
 lz = ["sys/dev/wscons/wsksymdef.rs", "sys/dev/wscons/wsksymvar.rs"]
 status = "redesigned"
-notes = "N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsksymdef.h> and wsksymvar.h in one module; items unchanged"
 
 [[module.fn]]
 lz = "sys/dev/wscons/wsksymvar.rs::WskbdMapdata"
@@ -21459,12 +21470,13 @@ rust = "sys/lib/sysdefs/dev/wscons/usl.rs"
 lz = ["sys/dev/wscons/wsdisplay_usl_io.rs"]
 status = "redesigned"
 license = "none"
-notes = "N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/softintr.rs"
 lz = ["sys/sys/softintr.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/specdev.rs"
@@ -21482,12 +21494,14 @@ notes = "N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so
 [[module]]
 rust = "sys/lib/sysdefs/vm/swap.rs"
 lz = ["sys/sys/swap.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/syscall.rs"
 lz = ["sys/sys/syscall.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header (the block comes from gen-syscalls)"
 license = "none"
 
 [[module]]
@@ -21512,7 +21526,7 @@ notes = "N4.6b: an adapter over hal::sys::sysctl (the header re-exported), the s
 rust = "sys/lib/sysdefs/proc/sysctl.rs"
 lz = ["sys/sys/sysctl.rs"]
 status = "redesigned"
-notes = "N4.6b: sysctl.h's ids, name tables and structures moved into hal so kernel::base::sysctl and bsd share one copy; kinfo_proc and kinfo_file AbiPod through hal::abi_pod! (LZ: two MaybeUninit::zeroed and bsd's SysctlPlain impls); bsd's sys/sys/sysctl.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.6b: sysctl.h's ids, name tables and structures moved into hal so kernel::base::sysctl and bsd share one copy; kinfo_proc and kinfo_file AbiPod through hal::abi_pod! (LZ: two MaybeUninit::zeroed and bsd's SysctlPlain impls); bsd's sys/sys/sysctl.rs re-exports it"
 
 [[module.fn]]
 lz = "sys/sys/sysctl.rs::KinfoProc::zeroed"
@@ -21528,7 +21542,7 @@ kind = "merged"
 rust = "sys/lib/sysdefs/fs/mount.rs"
 lz = ["sys/sys/mount.rs", "sys/kern/vfs_subr.rs"]
 status = "redesigned"
-notes = "N5.1: struct bcachestats moved into hal so kernel::fs::bio (bcstats' owner) and bsd (vfs.generic.bcachestat) share one copy, AbiPod through hal::abi_pod! (LZ declared it in vfs_bio.rs); bsd's sys/sys/mount.rs re-exports it; N5.2: the ABI half of mount.h (struct statfs, fsid_t, struct fid, fhandle_t, MountInfo, the MOUNT_*, MNT_*, VB_*, VFS_* constants) and vfs.generic.conf's VfsconfAbi (LZ's private struct of vfs_subr.rs) moved here, Statfs, Fhandle, Fsid, Fid and MountInfo AbiPod through abi_pod! (LZ's two unsafe impl AbiPod go); N5.4 (D-N5.4-3): the mount arguments moved here, ExportArgs, UfsArgs, MfsArgs, IsoArgs, NfsArgs, MsdosfsArgs, NtfsArgs, UdfArgs, TmpfsArgs and FusefsArgs with their constants, and <sys/ucred.h>'s struct xucred (Xucred, which export_args embeds; ucred.h's licence block and Upstream/LZ lines with it), each AbiPod through abi_pod! with its holes named and from_bytes over hal::user::pod_from_bytes; bsd's sys/sys/mount.rs and sys/sys/ucred.rs re-export them"
+notes = "N9.0.7: c_abi! binds it to its C header. N5.1: struct bcachestats moved into hal so kernel::fs::bio (bcstats' owner) and bsd (vfs.generic.bcachestat) share one copy, AbiPod through hal::abi_pod! (LZ declared it in vfs_bio.rs); bsd's sys/sys/mount.rs re-exports it; N5.2: the ABI half of mount.h (struct statfs, fsid_t, struct fid, fhandle_t, MountInfo, the MOUNT_*, MNT_*, VB_*, VFS_* constants) and vfs.generic.conf's VfsconfAbi (LZ's private struct of vfs_subr.rs) moved here, Statfs, Fhandle, Fsid, Fid and MountInfo AbiPod through abi_pod! (LZ's two unsafe impl AbiPod go); N5.4 (D-N5.4-3): the mount arguments moved here, ExportArgs, UfsArgs, MfsArgs, IsoArgs, NfsArgs, MsdosfsArgs, NtfsArgs, UdfArgs, TmpfsArgs and FusefsArgs with their constants, and <sys/ucred.h>'s struct xucred (Xucred, which export_args embeds; ucred.h's licence block and Upstream/LZ lines with it), each AbiPod through abi_pod! with its holes named and from_bytes over hal::user::pod_from_bytes; bsd's sys/sys/mount.rs and sys/sys/ucred.rs re-export them"
 
 [[module.fn]]
 lz = "sys/sys/mount.rs::UfsArgs::from_bytes"
@@ -21549,13 +21563,13 @@ kind = "renamed"
 rust = "sys/lib/sysdefs/dev/disk.rs"
 lz = ["sys/sys/disk.rs"]
 status = "redesigned"
-notes = "N7.1d: <sys/disk.h>'s constants (DS_DISKNAMELEN, DKF_*, DK_*, DM_*) and struct diskstats, AbiPod through abi_pod! here (it was in bsd's sys/sys/sysctl.rs), its timevals hal's IfTimeval; struct disk is the kernel's (kernel::dev::disk)"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disk.h>'s constants (DS_DISKNAMELEN, DKF_*, DK_*, DM_*) and struct diskstats, AbiPod through abi_pod! here (it was in bsd's sys/sys/sysctl.rs), its timevals hal's IfTimeval; struct disk is the kernel's (kernel::dev::disk)"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/disklabel.rs"
 lz = ["sys/sys/disklabel.rs"]
 status = "redesigned"
-notes = "N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
 
 [[module.fn]]
 lz = "sys/sys/disklabel.rs::Disklabel::as_bytes"
@@ -21598,7 +21612,7 @@ reason = "DIOCGPART's structure through a raw ioctl pointer: the kernel's driver
 rust = "sys/lib/sysdefs/dev/efi.rs"
 lz = ["sys/dev/efi/efi.rs"]
 status = "redesigned"
-notes = "N7.2b2a: <dev/efi/efi.h> as data: every pointer of the firmware's tables a u64 word, EFI_RUNTIME_SERVICES' entries u64 slots called by offset through hal::cpu::efi (LZ's seven unsafe extern \"efiapi\" function types go), EfiGuid, EfiMemoryDescriptor, EfiTime and EfiConfigurationTable AbiPod through abi_pod! (read_at's read_unaligned goes: pod_from_bytes), UINTN 64 bits, efi_guidcmp the derived =="
+notes = "N9.0.7: c_abi! binds it to its C header. N7.2b2a: <dev/efi/efi.h> as data: every pointer of the firmware's tables a u64 word, EFI_RUNTIME_SERVICES' entries u64 slots called by offset through hal::cpu::efi (LZ's seven unsafe extern \"efiapi\" function types go), EfiGuid, EfiMemoryDescriptor, EfiTime and EfiConfigurationTable AbiPod through abi_pod! (read_at's read_unaligned goes: pod_from_bytes), UINTN 64 bits, efi_guidcmp the derived =="
 [[module.fn]]
 lz = "sys/dev/efi/efi.rs::EfiHandle"
 native = []
@@ -21674,7 +21688,7 @@ reason = "the GUIDs' derived ==, which is what the C's callers test (efi_guidcmp
 rust = "sys/lib/sysdefs/dev/gpio.rs"
 lz = ["sys/sys/gpio.rs"]
 status = "redesigned"
-notes = "N7.12b A: <sys/gpio.h> in sysdefs; the four ioctl structures AbiPod through abi_pod!, sizes and offsets pinned against the C; bsd's sys/gpio.rs re-exports it"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <sys/gpio.h> in sysdefs; the four ioctl structures AbiPod through abi_pod!, sizes and offsets pinned against the C; bsd's sys/gpio.rs re-exports it"
 [[module.fn]]
 lz = "sys/sys/gpio.rs::_"
 native = []
@@ -21685,7 +21699,7 @@ reason = "LZ's compile-time asserts of the structures' sizes: sysdefs::dev::gpio
 rust = "sys/lib/sysdefs/dev/vndioctl.rs"
 lz = ["sys/dev/vndioctl.rs"]
 status = "redesigned"
-notes = "N7.12b A: <dev/vndioctl.h> in sysdefs; vnd_ioctl and vnd_user AbiPod through abi_pod! (the tail hole a named _pad0, the user pointers usize); bsd's dev/vndioctl.rs re-exports it until vnd(4) moves"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <dev/vndioctl.h> in sysdefs; vnd_ioctl and vnd_user AbiPod through abi_pod! (the tail hole a named _pad0, the user pointers usize); bsd's dev/vndioctl.rs re-exports it until vnd(4) moves"
 [[module.fn]]
 lz = "sys/dev/vndioctl.rs::_"
 native = []
@@ -21696,20 +21710,20 @@ reason = "LZ's compile-time asserts of the structures' sizes and offsets: sysdef
 rust = "sys/lib/sysdefs/dev/ipmi.rs"
 lz = ["sys/dev/ipmi.rs"]
 status = "redesigned"
-notes = "N7.12b A: <dev/ipmi.h> in sysdefs (LZ keeps it at the top of ipmi.rs); the seven structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers usize, the IPMICTL_* numbers and IPMI_* constants; the rest of ipmi.c stays bsd's until part B"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <dev/ipmi.h> in sysdefs (LZ keeps it at the top of ipmi.rs); the seven structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers usize, the IPMICTL_* numbers and IPMI_* constants; the rest of ipmi.c stays bsd's until part B"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/dkio.rs"
 lz = ["sys/sys/dkio.rs"]
 status = "redesigned"
-notes = "N7.1d: <sys/dkio.h>; dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address). N7.4d: DIOCGPART and struct partinfo (two words, the addresses as numbers) joined"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/dkio.h>; dk_inquiry, dk_cache and dk_diskmap AbiPod through abi_pod!, dk_diskmap's device a usize (a user address). N7.4d: DIOCGPART and struct partinfo (two words, the addresses as numbers) joined"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/scsiio.rs"
 lz = ["sys/sys/scsiio.rs"]
 status = "redesigned"
 license = "none"
-notes = "N7.4d: <sys/scsiio.h> in sysdefs; scsireq_t, scsi_addr, sbioc_device AbiPod through abi_pod! (sd_cookie a usize); sizes, alignments, offsets and ioctl numbers pinned against the C"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/scsiio.h> in sysdefs; scsireq_t, scsi_addr, sbioc_device AbiPod through abi_pod! (sd_cookie a usize); sizes, alignments, offsets and ioctl numbers pinned against the C"
 
 [[module.fn]]
 lz = "sys/sys/scsiio.rs::SbiocDevice::default"
@@ -21727,7 +21741,7 @@ rust = "sys/lib/sysdefs/dev/ataio.rs"
 lz = ["sys/sys/ataio.rs"]
 status = "redesigned"
 license = "none"
-notes = "N7.4d: <sys/ataio.h> in sysdefs; atareq_t, atagettrace AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/ataio.h> in sysdefs; atareq_t, atagettrace AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
 
 [[module.fn]]
 lz = "sys/sys/ataio.rs::_"
@@ -21739,7 +21753,7 @@ reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and 
 rust = "sys/lib/sysdefs/dev/nvmeio.rs"
 lz = ["sys/dev/ic/nvmeio.rs"]
 status = "redesigned"
-notes = "N7.7a: <dev/ic/nvmeio.h> in sysdefs for the kernel's nvme(4); struct nvme_pt_cmd and struct nvme_pt_status AbiPod through abi_pod!; sizes and member offsets pinned against the C compiler's values"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.7a: <dev/ic/nvmeio.h> in sysdefs for the kernel's nvme(4); struct nvme_pt_cmd and struct nvme_pt_status AbiPod through abi_pod!; sizes and member offsets pinned against the C compiler's values"
 
 [[module.fn]]
 lz = "sys/dev/ic/nvmeio.rs::NvmePtStatus::to_bytes"
@@ -21757,7 +21771,7 @@ reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and 
 rust = "sys/lib/sysdefs/dev/mtio.rs"
 lz = ["sys/sys/mtio.rs"]
 status = "redesigned"
-notes = "N7.4d: <sys/mtio.h> in sysdefs; mtop (its hole named) and mtget AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/mtio.h> in sysdefs; mtop (its hole named) and mtget AbiPod through abi_pod!; sizes, alignments, offsets and ioctl numbers pinned against the C"
 
 [[module.fn]]
 lz = "sys/sys/mtio.rs::_"
@@ -21770,7 +21784,7 @@ rust = "sys/lib/sysdefs/dev/cdio.rs"
 lz = ["sys/sys/cdio.rs"]
 status = "redesigned"
 license = "none"
-notes = "N7.4d: <sys/cdio.h> in sysdefs beside bsd's copy (bsd's cd keeps it until N7.4f); every structure AbiPod through abi_pod! with the C's alignment; the three unions (cd_sub_channel_info.what, dvd_struct, dvd_authinfo) are align(4) byte images with one accessor pair per member"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/cdio.h> in sysdefs beside bsd's copy (bsd's cd keeps it until N7.4f); every structure AbiPod through abi_pod! with the C's alignment; the three unions (cd_sub_channel_info.what, dvd_struct, dvd_authinfo) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/cdio.rs::CdSubChannelWhat"
 native = ["CdSubChannelInfo"]
@@ -21831,7 +21845,7 @@ reason = "LZ's compile-time size assertions are the module's layout test, layout
 rust = "sys/lib/sysdefs/dev/audioio.rs"
 lz = ["sys/sys/audioio.rs"]
 status = "redesigned"
-notes = "N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.12a: <sys/audioio.h> in sysdefs beside bsd's copy, which went at N7.12c with azalia (uaudio at N7.10d; x86's auich, eap and ac97 name it until N10); every structure AbiPod through abi_pod!; the two unions (mixer_devinfo.un, mixer_ctrl.un) are align(4) byte images with one accessor pair per member"
 [[module.fn]]
 lz = "sys/sys/audioio.rs::MixerDevinfoUn::e_mut"
 native = ["MixerDevinfoUn::set_e"]
@@ -21865,7 +21879,7 @@ kind = "merged"
 rust = "sys/lib/sysdefs/dev/biovar.rs"
 lz = ["sys/dev/biovar.rs"]
 status = "redesigned"
-notes = "N7.7f A1: <dev/biovar.h> in sysdefs beside bsd's copy; the 16 structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers (bio_cookie, bl_name, bc_dev_list, bc_opaque, bd_data, bb_bootblk, bb_bootldr) usize; sizes, offsets and the BIOC* numbers pinned against the C"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.7f A1: <dev/biovar.h> in sysdefs beside bsd's copy; the 16 structures AbiPod through abi_pod! with the C compiler's holes named (_padN) and the user pointers (bio_cookie, bl_name, bc_dev_list, bc_opaque, bd_data, bb_bootblk, bb_bootldr) usize; sizes, offsets and the BIOC* numbers pinned against the C"
 [[module.fn]]
 lz = "sys/dev/biovar.rs::_"
 native = []
@@ -21876,7 +21890,7 @@ reason = "LZ's compile-time asserts of the LP64 sizes and offsets of its structu
 rust = "sys/lib/sysdefs/dev/softraidvar.rs"
 lz = ["sys/dev/softraidvar.rs"]
 status = "redesigned"
-notes = "N7.7f A1: <dev/softraidvar.h>'s on-disk metadata (sr_metadata 168, sr_meta_chunk 92, sr_meta_opt_hdr 24, sr_meta_crypto 2480, sr_meta_boot, sr_meta_keydisk; repr(C, packed), alignment 1, AbiPod) and the crypto discipline's key-derivation structures (kdfinfo 180, kdfpair 32 with usize user pointers) with the SR_META_*/SR_BOOT_*/SR_CRYPTO*/SR_OPT_* constants, in sysdefs beside bsd's copy (LZ's PackedCell structures stay bsd's until part B); sizes and offsets pinned against the C"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.7f A1: <dev/softraidvar.h>'s on-disk metadata (sr_metadata 168, sr_meta_chunk 92, sr_meta_opt_hdr 24, sr_meta_crypto 2480, sr_meta_boot, sr_meta_keydisk; repr(C, packed), alignment 1, AbiPod) and the crypto discipline's key-derivation structures (kdfinfo 180, kdfpair 32 with usize user pointers) with the SR_META_*/SR_BOOT_*/SR_CRYPTO*/SR_OPT_* constants, in sysdefs beside bsd's copy (LZ's PackedCell structures stay bsd's until part B); sizes and offsets pinned against the C"
 
 [[module]]
 rust = "sys/kernel/fs/buf.rs"
@@ -25366,7 +25380,8 @@ kind = "merged"
 [[module]]
 rust = "sys/lib/sysdefs/base/syslimits.rs"
 lz = ["sys/sys/syslimits.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/syslog.rs"
@@ -25440,9 +25455,8 @@ notes = "N4.7b: an adapter of kernel::tty::termios (0 unsafe, forbid): every ite
 [[module]]
 rust = "sys/lib/sysdefs/base/types.rs"
 lz = ["sys/sys/types.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/clock.rs"]
-notes = "N4.8a: suseconds_t is i64 (a long), the type of kernel::time::clock::Timeval's tv_usec"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header. N4.8a: suseconds_t is i64 (a long), the type of kernel::time::clock::Timeval's tv_usec"
 
 [[module]]
 rust = "sys/bsd/sys/uio.rs"
@@ -25453,7 +25467,8 @@ notes = "N4.3: the adapter of kernel::file::uio: re-exports Iovec, UioRw, UioSeg
 [[module]]
 rust = "sys/lib/sysdefs/proc/unistd.rs"
 lz = ["sys/sys/unistd.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/user.rs"
@@ -25463,12 +25478,14 @@ status = "inherited"
 [[module]]
 rust = "sys/lib/sysdefs/base/uuid.rs"
 lz = ["sys/sys/uuid.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/vmmeter.rs"
 lz = ["sys/sys/vmmeter.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/bsd/sys/vnode.rs"
@@ -25480,7 +25497,8 @@ notes = "N5.2: the face of kernel::fs::vnode for the bsd file systems: Vnode the
 [[module]]
 rust = "sys/lib/sysdefs/proc/wait.rs"
 lz = ["sys/sys/wait.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/hal/vm/param.rs"
@@ -38001,7 +38019,7 @@ rust = "sys/lib/sysdefs/dev/usb/usb.rs"
 lz = ["sys/dev/usb/usb.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod!, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stayed in bsd, which implemented UsbWire for every type of the safe UsbPacked marker (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path. N7.10e part Z: the byte views went with bsd's USB edge and UsbPacked with them (no reader left); the kernel reads the structures as AbiPod through hal::mem::pod's checked views"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.10a.d: <dev/usb/usb.h>, the half of LZ's usb.rs that is the header (the other half, usb.c, stays in bsd until the kernel's core): requests, descriptors, class codes, the usb(4)/ugen ioctl structures and numbers. The wire structures are declared by usb_wire! (AbiPod by abi_pod!, alignment 1 checked at compile time), the ioctl structures by abi_pod!; LZ's unsafe trait UsbWire and usb_wire_at (the byte views) stayed in bsd, which implemented UsbWire for every type of the safe UsbPacked marker (one blanket impl instead of 16 + 14 unsafe impls); 0 unsafe; bsd re-exports it under the old path. N7.10e part Z: the byte views went with bsd's USB edge and UsbPacked with them (no reader left); the kernel reads the structures as AbiPod through hal::mem::pod's checked views"
 
 [[module.fn]]
 lz = "sys/dev/usb/usb.rs::usb_abi"
@@ -38024,20 +38042,20 @@ rust = "sys/lib/sysdefs/dev/usb/usbcdc.rs"
 lz = ["sys/dev/usb/usbcdc.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usbcdc.h>, moved unchanged from bsd; its 9 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbcdc"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.10a.d: <dev/usb/usbcdc.h>, moved unchanged from bsd; its 9 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbcdc"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/usb/usbhid.rs"
 lz = ["sys/dev/usb/usbhid.rs"]
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 notice"
-notes = "N7.10a.d: <dev/usb/usbhid.h>, moved unchanged from bsd; its 2 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbhid"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.10a.d: <dev/usb/usbhid.h>, moved unchanged from bsd; its 2 unsafe impl UsbWire are usb_wire!'s checked impls (0 unsafe); bsd re-exports it as crate::dev::usb::usbhid"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/sensors.rs"
 lz = ["sys/sys/sensors.rs"]
 status = "redesigned"
-notes = "N7.1b: <sys/sensors.h>'s ABI half: enum sensor_type and sensor_status (with from_i32), the SENSOR_DRIVE_* values and flags, struct sensor and struct sensordev by abi_pod! (tv is struct timeval's image IfTimeval), their layout checks; 0 unsafe"
+notes = "N9.0.7: c_abi! binds it to its C header. N7.1b: <sys/sensors.h>'s ABI half: enum sensor_type and sensor_status (with from_i32), the SENSOR_DRIVE_* values and flags, struct sensor and struct sensordev by abi_pod! (tv is struct timeval's image IfTimeval), their layout checks; 0 unsafe"
 
 [[module]]
 rust = "sys/kernel/dev/ofw/fdt.rs"

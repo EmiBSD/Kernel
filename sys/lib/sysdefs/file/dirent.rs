@@ -57,16 +57,27 @@
 //! guaranteed null terminated. The maximum length of a name in a directory is `MAXNAMLEN`.
 //!
 //! Upstream: sys/sys/dirent.h @ 3ce1f3f79392
+//! LZ: sys/sys/dirent.rs@e8249449d905
 //!
 //! ## Deviations
 //! - `IFTODT`, `DTTOIF`, `DIRENT_RECSIZE` and `DIRENT_SIZE` are `const fn`s with lowercase
 //!   names; `dirent_size` takes the structure.
 //! - [`Dirent::from_bytes`] reads an entry out of a directory buffer (what the C does by
 //!   casting a `char *` into it); the name stays in the buffer.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use core::mem::offset_of;
 
 use crate::sys::types::{Ino, Off};
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct dirent = Dirent;
+    rust Dirent::NAME_OFFSET;
+}
 
 /// `MAXNAMLEN`: the longest name of a directory entry.
 pub const MAXNAMLEN: usize = 255;

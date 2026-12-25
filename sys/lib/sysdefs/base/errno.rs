@@ -56,6 +56,7 @@
 //! `errno(2)` values as the kernel sees them: `<sys/errno.h>`.
 //!
 //! Upstream: sys/sys/errno.h @ 3ce1f3f79392
+//! LZ: sys/sys/errno.rs@e8249449d905
 //!
 //! Where C returns an `int` that is `0` or an errno, Rust returns `Result<T, Errno>`
 //! (`docs/C_TO_RUST.md`). The two kernel-internal pseudo-errors `ERESTART` and `EJUSTRETURN`
@@ -66,6 +67,27 @@
 //!   variants one discriminant.
 //! - `ELAST` is an associated constant (`i32`), not a variant.
 //! - `__BSD_VISIBLE` is always on: the kernel sees every value.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    kernel enum _ = Errno {
+        EPERM, ENOENT, ESRCH, EINTR, EIO, ENXIO, E2BIG, ENOEXEC, EBADF, ECHILD, EDEADLK,
+        ENOMEM, EACCES, EFAULT, ENOTBLK, EBUSY, EEXIST, EXDEV, ENODEV, ENOTDIR, EISDIR, EINVAL,
+        ENFILE, EMFILE, ENOTTY, ETXTBSY, EFBIG, ENOSPC, ESPIPE, EROFS, EMLINK, EPIPE, EDOM,
+        ERANGE, EAGAIN, EINPROGRESS, EALREADY, ENOTSOCK, EDESTADDRREQ, EMSGSIZE, EPROTOTYPE,
+        ENOPROTOOPT, EPROTONOSUPPORT, ESOCKTNOSUPPORT, EOPNOTSUPP, EPFNOSUPPORT, EAFNOSUPPORT,
+        EADDRINUSE, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, ENETRESET, ECONNABORTED, ECONNRESET,
+        ENOBUFS, EISCONN, ENOTCONN, ESHUTDOWN, ETOOMANYREFS, ETIMEDOUT, ECONNREFUSED, ELOOP,
+        ENAMETOOLONG, EHOSTDOWN, EHOSTUNREACH, ENOTEMPTY, EPROCLIM, EUSERS, EDQUOT, ESTALE,
+        EREMOTE, EBADRPC, ERPCMISMATCH, EPROGUNAVAIL, EPROGMISMATCH, EPROCUNAVAIL, ENOLCK,
+        ENOSYS, EFTYPE, EAUTH, ENEEDAUTH, EIPSEC, ENOATTR, EILSEQ, ENOMEDIUM, EMEDIUMTYPE,
+        EOVERFLOW, ECANCELED, EIDRM, ENOMSG, ENOTSUP, EBADMSG, ENOTRECOVERABLE, EOWNERDEAD,
+        EPROTO, ERESTART, EJUSTRETURN,
+    };
+}
 
 /// Declares [`Errno`] from one list, so the enum, `from_raw` and the test table cannot drift.
 macro_rules! errno_values {

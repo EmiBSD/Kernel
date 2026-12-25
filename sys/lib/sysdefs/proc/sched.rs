@@ -96,6 +96,13 @@
 //! - N9.0.1: the user-visible half of LZ's header, moved out of `bsd` before it is deleted.
 //!   `Cpustats` is `AbiPod` beside its definition (it was declared so in `bsd`'s
 //!   `sys/sysctl.rs`); the names, types and values are LZ's.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct cpustats = Cpustats;
+}
 
 /// `CP_USER`.
 pub const CP_USER: usize = 0;

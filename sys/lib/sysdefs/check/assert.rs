@@ -26,11 +26,41 @@
 //! with its sign: `-1` and `~0UL` differ. Each constant and each type is an item of its own, so
 //! one build reports every difference, not the first alone.
 
+use core::sync::atomic::{
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64,
+};
+
 /// Holds constants to their headers: `NAME = value;`.
 macro_rules! c_value {
     ($($n:path = $v:literal;)*) => {
         $(const _: () = assert!(
             $n as i128 == $v,
+            concat!("the C header has ", stringify!($n), " = ", stringify!($v))
+        );)*
+    };
+}
+
+/// Holds the members of a structure constant to the C initializer's: `NAME.member => value;`.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_member {
+    ($($e:expr => $v:literal;)*) => {
+        $(const _: () = assert!(
+            $e as i128 == $v,
+            concat!("the C header has ", stringify!($e), " = ", stringify!($v))
+        );)*
+    };
+}
+
+/// Holds a constant whose type is of the other sign than the C's to the header's bits:
+/// `NAME = value;`. The value fits the constant's width, has its bits, and is not the same
+/// number (that would be a plain `c_value`).
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_same_bits {
+    ($($n:path = $v:literal;)*) => {
+        $(const _: () = assert!(
+            $n as i128 != $v
+                && ($v as i128) >> (8 * size_of_val(&$n)) == 0
+                && $n == ($v as i128) as _,
             concat!("the C header has ", stringify!($n), " = ", stringify!($v))
         );)*
     };
@@ -140,6 +170,112 @@ macro_rules! c_layout {
             concat!("the C type of ", stringify!($t), " has alignment ", stringify!($align))
         );
     };
+}
+
+/// Whether an integer is signed, of a field or of what it points to or is an array of; and
+/// whether the field is a pointer.
+pub(super) trait Sign {
+    const SIGNED: bool;
+    const POINTER: bool = false;
+}
+
+macro_rules! sign_is {
+    ($signed:literal: $($t:ty),*) => {
+        $(impl Sign for $t {
+            const SIGNED: bool = $signed;
+        })*
+    };
+}
+sign_is!(true: i8, i16, i32, i64, i128, isize, AtomicI8, AtomicI16, AtomicI32, AtomicI64);
+sign_is!(false: u8, u16, u32, u64, u128, usize, AtomicU8, AtomicU16, AtomicU32, AtomicU64);
+
+impl<T: Sign, const N: usize> Sign for [T; N] {
+    const SIGNED: bool = T::SIGNED;
+    const POINTER: bool = T::POINTER;
+}
+
+impl<T: Sign> Sign for *const T {
+    const SIGNED: bool = T::SIGNED;
+    const POINTER: bool = true;
+}
+
+impl<T: Sign> Sign for *mut T {
+    const SIGNED: bool = T::SIGNED;
+    const POINTER: bool = true;
+}
+
+/// Whether the field `f` projects to is a pointer, and its sign.
+#[allow(dead_code, reason = "a set of headers may have no integer member")]
+pub(super) const fn field_sign<T, F: Sign>(_f: fn(&T) -> *const F) -> (bool, bool) {
+    (F::POINTER, F::SIGNED)
+}
+
+/// Holds an integer member to the C member's sign: `Type.field: signed;`, `unsigned`, or
+/// `pointer signed` and `pointer unsigned` for a pointer to an integer, which ours holds as a
+/// pointer of that sign or as an address in an unsigned integer. `not` before it: a `differs
+/// sign Type.field` row, asserted to differ still.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_field_sign {
+    () => {};
+    ($t:ident . $f:ident : not $($kind:ident)+; $($rest:tt)*) => {
+        const _: () = assert!(
+            !c_field_sign!(@ $t $f $($kind)+),
+            concat!(
+                stringify!($t), ".", stringify!($f),
+                " has the C's sign: its `differs sign` row is stale"
+            )
+        );
+        c_field_sign! { $($rest)* }
+    };
+    ($t:ident . $f:ident : $($kind:ident)+; $($rest:tt)*) => {
+        const _: () = assert!(
+            c_field_sign!(@ $t $f $($kind)+),
+            concat!(
+                "the C member of ", stringify!($t), ".", stringify!($f), " is ",
+                stringify!($($kind)+)
+            )
+        );
+        c_field_sign! { $($rest)* }
+    };
+    (@ $t:ident $f:ident signed) => {
+        matches!(c_field_sign!(@of $t $f), (false, true))
+    };
+    (@ $t:ident $f:ident unsigned) => {
+        matches!(c_field_sign!(@of $t $f), (false, false))
+    };
+    (@ $t:ident $f:ident pointer signed) => {
+        matches!(c_field_sign!(@of $t $f), (true, true) | (false, false))
+    };
+    (@ $t:ident $f:ident pointer unsigned) => {
+        matches!(c_field_sign!(@of $t $f), (_, false))
+    };
+    (@of $t:ident $f:ident) => {
+        $crate::check::assert::field_sign(|v: &$t| &raw const v.$f)
+    };
+}
+
+/// Holds the element of a flexible array member, ours `[T; 0]`, to the C's size:
+/// `Type.field = size;`.
+#[allow(unused_macros, reason = "a set of headers may have nothing for it")]
+macro_rules! c_element {
+    ($($t:ident . $f:ident = $n:literal;)*) => {
+        $(const _: () = assert!(
+            $crate::check::assert::element_size(|v: &$t| &raw const v.$f) == $n,
+            concat!(
+                "the C element of ", stringify!($t), ".", stringify!($f), " has size ",
+                stringify!($n)
+            )
+        );)*
+    };
+}
+
+/// The size of one element of the array `f` projects to.
+#[allow(
+    dead_code,
+    reason = "a set of headers may have no flexible array member"
+)]
+pub(super) const fn element_size<T, E, const N: usize>(_f: fn(&T) -> *const [E; N]) -> usize {
+    size_of::<E>()
 }
 
 /// The size of the field `f` projects to. Only its type is read: a raw pointer to a member of a

@@ -63,10 +63,18 @@
 //! - N7.10a.d: moved unchanged from `bsd`'s `usbhid.rs`; the structures are declared by
 //!   [`usb_wire!`](crate::usb_wire), so LZ's `unsafe impl UsbWire` for each of them is a
 //!   compile-time-checked `abi_pod!` with its alignment of 1 checked (0 `unsafe`).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 
 use super::usb::{UByte, UWord};
+
+crate::c_abi! {
+    after "sys/types.h", "dev/usb/usb.h";
+    struct usb_hid_descriptor.descrs[] = UsbHidDescr;
+    struct usb_hid_descriptor = UsbHidDescriptor;
+}
 
 /// `UR_GET_HID_DESCRIPTOR`.
 pub const UR_GET_HID_DESCRIPTOR: u8 = 0x06;

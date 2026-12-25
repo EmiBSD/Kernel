@@ -466,11 +466,18 @@ What our side says it leaves out is asked of the C too. clang's own list of each
 (`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
 bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
 headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
-asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
-the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
-what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
-function-like macro against its `const fn`, a field's C type beyond its size, the order of the
-bit-fields within their integer, and that `sysdefs` has every name of a header. The answers are
+asserted to still differ; a flag whose bit 31 sits in a signed word of ours is a `samebits` row,
+which asserts the header's bits and that the number differs; what cannot be compared (a table of strings) is an `unchecked` row, and
+the C must have it. A C pointer constant is compared as an address (`pointer`) and a structure
+constant member by member (`compound`); the name tables a row cannot take are compared by
+test-ref tests. An integer member's sign is compared too, of an array's elements and of a
+pointer's target (`differs sign T.f` otherwise), and an alias of a bound type is the same C
+type. Every run prints those, the names and members that are ours, the bit-fields,
+what a macro makes, how many members' signs were not asked, and the modules with no block yet,
+which are not checked. Not proved: a function-like macro against its `const fn`; a member's C
+type beyond its size and its integer sign (which structure, which pointed-to structure or
+function, arrays of those or of two dimensions, `_Bool`); the order of the bit-fields within
+their integer and their sign; and that `sysdefs` has every name of a header. The answers are
 arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
 compiler, instead of generating them from Rust, keeps their comments, their visibility macros and
 their text, which other programs are compiled with; the compiler's text output is read, instead
