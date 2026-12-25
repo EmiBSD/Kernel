@@ -96,12 +96,12 @@ crate::c_abi! {
     typedef Elf64_Dyn = Elf64Dyn;
     struct elfcore_procinfo = ElfcoreProcinfo;
     kernel typedef Aux64Info = Aux64Info;
-    unchecked typedef Elf64_Shdr = ElfShdr "a Rust alias of Elf64Shdr, itself compared";
-    unchecked typedef Elf64_Ehdr = ElfEhdr "a Rust alias of Elf64Ehdr, itself compared";
-    unchecked typedef Elf64_Phdr = ElfPhdr "a Rust alias of Elf64Phdr, itself compared";
-    unchecked typedef Elf64_Note = ElfNote "a Rust alias of Elf64Note, itself compared";
-    unchecked typedef Elf64_Dyn = ElfDyn "a Rust alias of Elf64Dyn, itself compared";
-    kernel unchecked typedef Aux64Info = AuxInfo "a Rust alias of Aux64Info, itself compared";
+    typedef Elf64_Shdr = ElfShdr;
+    typedef Elf64_Ehdr = ElfEhdr;
+    typedef Elf64_Phdr = ElfPhdr;
+    typedef Elf64_Note = ElfNote;
+    typedef Elf64_Dyn = ElfDyn;
+    kernel typedef Aux64Info = AuxInfo;
 }
 
 /// `Elf64_Addr`.

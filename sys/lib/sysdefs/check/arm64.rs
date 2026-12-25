@@ -4372,6 +4372,8 @@ const _: () = {
         acqsig: 4, 2;
         frsig: 6, 2;
     } }
+    // vtmode_t
+    c_layout! { VtmodeT: 8, 2 {} }
     // struct vt_stat
     c_layout! { VtStat: 6, 2 {
         v_active: 0, 2;
@@ -7344,6 +7346,8 @@ const _: () = {
         sh_addralign: 48, 8;
         sh_entsize: 56, 8;
     } }
+    // Elf64_Shdr
+    c_layout! { ElfShdr: 64, 8 {} }
     // Elf64_Phdr
     c_layout! { Elf64Phdr: 56, 8 {
         p_type: 0, 4;
@@ -7355,17 +7359,25 @@ const _: () = {
         p_memsz: 40, 8;
         p_align: 48, 8;
     } }
+    // Elf64_Ehdr
+    c_layout! { ElfEhdr: 64, 8 {} }
+    // Elf64_Phdr
+    c_layout! { ElfPhdr: 56, 8 {} }
     // Elf64_Note
     c_layout! { Elf64Note: 12, 4 {
         namesz: 0, 4;
         descsz: 4, 4;
         r#type: 8, 4;
     } }
+    // Elf64_Note
+    c_layout! { ElfNote: 12, 4 {} }
     // Elf64_Dyn
     c_layout! { Elf64Dyn: 16, 8 {
         d_tag: 0, 8;
         d_un: 8, 8;
     } }
+    // Elf64_Dyn
+    c_layout! { ElfDyn: 16, 8 {} }
     // struct elfcore_procinfo
     c_layout! { ElfcoreProcinfo: 104, 4 {
         cpi_version: 0, 4;
@@ -7395,6 +7407,8 @@ const _: () = {
         au_id: 0, 4;
         au_v: 8, 8;
     } }
+    // Aux64Info
+    c_layout! { AuxInfo: 16, 8 {} }
 };
 
 // proc/futex.rs: sys/futex.h
@@ -8403,6 +8417,8 @@ const _: () = {
         ss_size: 8, 8;
         ss_flags: 16, 4;
     } }
+    // stack_t
+    c_layout! { Stack: 24, 8 {} }
 };
 
 // time/_time.rs: sys/_time.h

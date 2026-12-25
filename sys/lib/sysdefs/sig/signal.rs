@@ -96,7 +96,7 @@ crate::c_abi! {
     struct sigaction = Sigaction;
     struct sigvec = Sigvec;
     struct sigaltstack = Sigaltstack;
-    unchecked typedef stack_t = Stack "an alias of Sigaltstack, whose layout is compared as struct sigaltstack";
+    typedef stack_t = Stack;
 }
 
 /// `_MAX_PAGE_SHIFT` of `<machine/_types.h>`: the largest page shift, 12 on amd64 and arm64.

@@ -43,7 +43,7 @@ use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 crate::c_abi! {
     after "sys/types.h", "sys/ioccom.h";
     struct vt_mode = VtMode;
-    unchecked typedef vtmode_t = VtmodeT "an alias of VtMode, whose layout is compared";
+    typedef vtmode_t = VtmodeT;
     struct vt_stat = VtStat;
     struct kbentry = Kbentry;
 }
