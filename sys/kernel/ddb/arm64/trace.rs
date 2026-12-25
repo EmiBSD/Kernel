@@ -135,7 +135,7 @@ pub fn db_stack_trace_print(
     if let Err(Stopped::Fault(fault)) = walked
         && hal::cpu::db_active()
     {
-        let _ = write!(pr, "{fault}Faulted in DDB; continuing...\n");
+        let _ = writeln!(pr, "{fault}Faulted in DDB; continuing...");
     }
 }
 
