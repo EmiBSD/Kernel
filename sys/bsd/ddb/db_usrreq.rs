@@ -68,7 +68,7 @@ use crate::ddb::db_var::{
 use crate::kern::subr_prf::{DB_CONSOLE, DB_PANIC};
 use crate::machine::db_machdep::db_enter;
 use crate::sys::errno::Errno;
-use crate::sys::proc::{PS_CONTROLT, Proc};
+use crate::sys::proc::{PS_CONTROLT, Proc, Process, SessionRef};
 use crate::sys::sysctl::SysctlBoundedArgs;
 use kernel::base::sysctl::{SECURELEVEL, SysctlReq, bounded_arr, int_bounded, int_lower, rdint};
 use kernel::dev::cons::cn_tab;
@@ -130,6 +130,12 @@ fn ddb_sysctl_secure_int(req: &mut SysctlReq<'_>, var: &AtomicI32) -> Result<(),
     }
 }
 
+/// `pr->ps_session`, counted: ddb's reader of the kernel lock does not outlive the look.
+fn session_of(pr: &Process) -> Option<SessionRef> {
+    let r = hal::sync::klock::reader();
+    pr.pgrp(&r).and_then(|pg| pg.pg_session.get(&r).clone())
+}
+
 /// Whether `p`'s process has the console as its controlling terminal: `pr->ps_flags &
 /// PS_CONTROLT && cn_tab && cn_tab->cn_dev == pr->ps_session->s_ttyp->t_dev`.
 fn ddb_on_console(p: &Proc) -> bool {
@@ -140,7 +146,7 @@ fn ddb_on_console(p: &Proc) -> bool {
     let Some(cn) = cn_tab() else {
         return false;
     };
-    let Some(s) = crate::kern::proc_glue::session_of(pr) else {
+    let Some(s) = session_of(pr) else {
         return false;
     };
     // With PS_CONTROLT the session has its terminal.

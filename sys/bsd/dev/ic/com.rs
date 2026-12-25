@@ -117,7 +117,6 @@ use kernel::dev::cons::{
 
 use crate::dev::ic::comreg::*;
 use crate::dev::ic::comvar::*;
-use crate::kern::kern_prot::suser;
 use crate::kern::kern_softintr::{softintr_disestablish, softintr_establish, softintr_schedule};
 use crate::kern::kern_synch::wakeup;
 use crate::kern::kern_timeout::{timeout_add_sec, timeout_del, timeout_set};
@@ -167,6 +166,7 @@ use crate::sys::types::{Dev, makedev, minor};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::VCHR;
 use crate::sys::vnode::vdevgone;
+use kernel::proc::suser;
 
 /// `#define com_lcr com_cfcr`.
 const COM_LCR: BusSize = COM_CFCR;

@@ -262,7 +262,7 @@ pub fn hal_bridges_register() {
     let _ = hal::bridges::register_malloc(&BSD_MALLOC);
     // What the machine's trap code asks (N4.8b), and the kernel's door for a trap from user
     // mode (decision 56: the kernel's own table, which the kernel cannot fill itself while its
-    // process code is generic over bsd's glue): before the first thread runs.
+    // process code is generic over the glue): before the first thread runs.
     #[cfg(not(machine_x86))]
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
     #[cfg(not(machine_x86))]

@@ -53,18 +53,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! System calls related to processes and protection: `bsd`'s `sysent[]` rows and names over
-//! `kernel::proc::prot` and `kernel::proc::cred`.
+//! The system calls on processes, their credentials and their limits: the `sysent[]` rows that
+//! call `kernel::proc`'s.
 //!
 //! Upstream: sys/kern/kern_prot.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_prot.rs@3c62ede68802
 //!
-//! An adapter (N4.6a): every function of the C file is `kernel::proc::prot`'s (the system calls,
-//! with typed arguments, `sugid_change`, `proc_cansugid`, `dorefreshcreds`) or
-//! `kernel::proc::cred`'s (`crget`, `crhold`, `crfree`, `crset`, `crcopy`, `crdup`,
-//! `crfromxucred`, `groupmember`, `suser_ucred`); this file decodes `sys_*`'s arguments for
-//! `bsd`'s `sysent[]` rows (and the ABI's `Native` entries, which run those rows),
-//! and keeps the names its callers import.
+//! Each `sys_*` reads its arguments out of the row's and calls the kernel's function of its
+//! name (`kernel::proc::prot`, `fork`, `exit`, `exec`, `acct`, `resource`), which takes them
+//! typed; the ABI's `Native` entries run these rows until N9.9 calls the kernel's directly.
 //!
 //! ## Redesign
 //! - LZ's credentials were `*const Ucred` with a manual `cr_refcnt`, written in place by the
@@ -72,24 +69,25 @@
 //!   once shared (`kernel::proc::prot`'s `sugid_change`).
 //! - N4.6a: the system calls' bodies moved to `kernel::proc::prot`, which takes typed arguments
 //!   (`UserPtr<T>` for a user pointer) and returns what the C puts in `retval[0]`.
+//! - N9.8: the rows of `kern_fork.c`, `kern_exit.c`, `kern_exec.c`, `kern_acct.c` and
+//!   `kern_resource.c` came here from `proc_glue.rs` and `kern_resource.rs`, gone; the names
+//!   that were only a path to the kernel's (`suser`, `crget`, `dorefreshcreds`, ...) went, and
+//!   their callers name the kernel's.
 
 use hal::user::UserPtr;
 
-use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
-use crate::sys::proc::{Proc, Process};
+use crate::sys::proc::{Proc, curproc_pin};
 use crate::sys::syscallargs::{
-    SysGetgroupsArgs, SysGetloginRArgs, SysGetpgidArgs, SysGetresgidArgs, SysGetresuidArgs,
+    SysAcctArgs, SysExecveArgs, SysExitArgs, SysGetgroupsArgs, SysGetloginRArgs, SysGetpgidArgs,
+    SysGetpriorityArgs, SysGetresgidArgs, SysGetresuidArgs, SysGetrlimitArgs, SysGetrusageArgs,
     SysGetsidArgs, SysGetthrnameArgs, SysSetTcbArgs, SysSetegidArgs, SysSeteuidArgs, SysSetgidArgs,
-    SysSetgroupsArgs, SysSetloginArgs, SysSetpgidArgs, SysSetregidArgs, SysSetresgidArgs,
-    SysSetresuidArgs, SysSetreuidArgs, SysSetthrnameArgs, SysSetuidArgs,
+    SysSetgroupsArgs, SysSetloginArgs, SysSetpgidArgs, SysSetpriorityArgs, SysSetregidArgs,
+    SysSetresgidArgs, SysSetresuidArgs, SysSetreuidArgs, SysSetrlimitArgs, SysSetthrnameArgs,
+    SysSetuidArgs, SysTforkArgs, SysThrexitArgs, SysWait4Args, SysWaitidArgs,
 };
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
-
-pub use kernel::proc::cred::{
-    crcopy, crdup, crfree, crfromxucred, crget, crhold, crset, groupmember, suser_ucred,
-};
 
 /// `getpid(2)`.
 pub fn sys_getpid(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
@@ -262,11 +260,6 @@ pub fn sys_setgroups(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Resu
     )
 }
 
-/// `suser`: test whether this process has special user powers.
-pub fn suser(p: &Proc) -> Result<(), Errno> {
-    kernel::proc::prot::suser(p)
-}
-
 /// `getlogin_r(2)`. The error is the return value, as in C.
 pub fn sys_getlogin_r(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
     let uap: &SysGetloginRArgs = sysargs(v);
@@ -321,9 +314,118 @@ pub fn sys_setthrname(curp: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> R
     Ok(())
 }
 
-/// `dorefreshcreds`: refresh the thread's copy of the process's credentials.
-pub fn dorefreshcreds(_pr: &Process, p: &Proc) {
-    kernel::proc::prot::dorefreshcreds::<BsdProcGlue>(p);
+/// `fork(2)`.
+pub fn sys_fork(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
+    retval[0] = kernel::proc::fork::sys_fork(curproc_pin(p))? as Register;
+    Ok(())
 }
 
+/// `vfork(2)`.
+pub fn sys_vfork(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
+    retval[0] = kernel::proc::fork::sys_vfork(curproc_pin(p))? as Register;
+    Ok(())
+}
+
+/// `__tfork(2)`.
+#[allow(non_snake_case)] // the C name, verbatim: the syscall table finds it by name
+pub fn sys___tfork(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysTforkArgs = sysargs(v);
+    retval[0] =
+        kernel::proc::fork::sys___tfork(curproc_pin(p), uap.param.get().addr(), uap.psize.get())?
+            as Register;
+    Ok(())
+}
+
+/// `exit(2)`.
+pub fn sys_exit(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysExitArgs = sysargs(v);
+    kernel::proc::exit::sys_exit(p, uap.rval.get())
+}
+
+/// `__threxit(2)`.
+#[allow(non_snake_case)] // the C name, verbatim: the syscall table finds it by name
+pub fn sys___threxit(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysThrexitArgs = sysargs(v);
+    kernel::proc::exit::sys___threxit(p, UserPtr::new(uap.notdead.get().addr()))
+}
+
+/// `wait4(2)`.
+pub fn sys_wait4(q: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysWait4Args = sysargs(v);
+    retval[0] = kernel::proc::exit::sys_wait4(
+        q,
+        uap.pid.get(),
+        UserPtr::new(uap.status.get().addr()),
+        uap.options.get(),
+        UserPtr::new(uap.rusage.get().addr()),
+    )? as Register;
+    Ok(())
+}
+
+/// `waitid(2)`.
+pub fn sys_waitid(q: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysWaitidArgs = sysargs(v);
+    kernel::proc::exit::sys_waitid(
+        q,
+        uap.idtype.get(),
+        i64::from(uap.id.get()),
+        UserPtr::new(uap.info.get().addr()),
+        uap.options.get(),
+    )?;
+    retval[0] = 0;
+    Ok(())
+}
+
+/// `execve(2)`: the kernel's (`kernel::proc::exec`, N8.9b), over the row's arguments.
+pub fn sys_execve(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysExecveArgs = sysargs(v);
+    kernel::proc::exec::sys_execve(
+        p,
+        UserPtr::new(uap.path.get().addr()),
+        UserPtr::new(uap.argp.get().addr()),
+        UserPtr::new(uap.envp.get().addr()),
+    )
+}
+
+/// `acct(2)`.
+pub fn sys_acct(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysAcctArgs = sysargs(v);
+    kernel::proc::acct::sys_acct(p, UserPtr::new(uap.path.get().addr()))
+}
+
+/// `getpriority(2)`.
+pub fn sys_getpriority(curp: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysGetpriorityArgs = sysargs(v);
+    retval[0] =
+        kernel::proc::resource::sys_getpriority(curp, uap.which.get(), uap.who.get())? as Register;
+    Ok(())
+}
+
+/// `setpriority(2)`.
+pub fn sys_setpriority(curp: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysSetpriorityArgs = sysargs(v);
+    kernel::proc::resource::sys_setpriority(curp, uap.which.get(), uap.who.get(), uap.prio.get())
+}
+
+/// `setrlimit(2)`.
+pub fn sys_setrlimit(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysSetrlimitArgs = sysargs(v);
+    kernel::proc::resource::sys_setrlimit(
+        p,
+        uap.which.get() as u32,
+        UserPtr::new(uap.rlp.get() as usize),
+    )
+}
+
+/// `getrlimit(2)`.
+pub fn sys_getrlimit(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysGetrlimitArgs = sysargs(v);
+    kernel::proc::resource::sys_getrlimit(p, uap.which.get(), UserPtr::new(uap.rlp.get() as usize))
+}
+
+/// `getrusage(2)`.
+pub fn sys_getrusage(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysGetrusageArgs = sysargs(v);
+    kernel::proc::resource::sys_getrusage(p, uap.who.get(), UserPtr::new(uap.rusage.get() as usize))
+}
 /* </CODE> */

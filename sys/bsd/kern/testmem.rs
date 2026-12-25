@@ -94,7 +94,7 @@ pub(crate) fn setup_real_memory() -> MutexGuard<'static, ()> {
     // And the sigio registrations (kernel::sig::sigio's chain), malloc(9)'d from the memory
     // just replaced.
     kernel::sig::sigio::sigio_test_reset();
-    // And the log stash's messages and syslogf's file (kernel::base::log, in bsd's glue's
+    // And the log stash's messages and syslogf's file (kernel::base::log, in Kern's
     // tables), malloc(9)'d and pooled from the memory just replaced.
     kernel::base::log::log_test_reset::<BsdProcGlue>();
     // And sysctl's disk exports (kernel::base::sysctl's disknames and diskstats), malloc(9)'d
@@ -105,6 +105,16 @@ pub(crate) fn setup_real_memory() -> MutexGuard<'static, ()> {
     kernel::fs::bio::bio_test_reset();
     kernel::fs::bufq::bufq_test_reset();
     guard
+}
+
+/// `procinit()` for a test: its thread gets fresh process tables, then the hash tables and the
+/// pools as `main` makes them.
+pub(crate) fn procinit() {
+    kernel::kern::proc_test_reset();
+    kernel::proc::procinit::<BsdProcGlue>(
+        kernel::proc::MAXTHREAD.load(Ordering::Relaxed),
+        kernel::proc::MAXPROCESS.load(Ordering::Relaxed),
+    );
 }
 
 /// A process of the host tests with pid `pid`, leaked (never freed: the tests' processes

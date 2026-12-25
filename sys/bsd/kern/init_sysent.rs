@@ -41,14 +41,13 @@ use crate::kern::kern_descrip::{
 };
 use crate::kern::kern_event::{sys_kevent, sys_kqueue, sys_kqueue1};
 use crate::kern::kern_prot::{
-    sys___get_tcb, sys___set_tcb, sys_getegid, sys_geteuid, sys_getgid, sys_getgroups,
-    sys_getlogin_r, sys_getpgid, sys_getpgrp, sys_getpid, sys_getppid, sys_getresgid,
-    sys_getresuid, sys_getsid, sys_getthrid, sys_getthrname, sys_getuid, sys_issetugid,
-    sys_setegid, sys_seteuid, sys_setgid, sys_setgroups, sys_setlogin, sys_setpgid, sys_setregid,
-    sys_setresgid, sys_setresuid, sys_setreuid, sys_setsid, sys_setthrname, sys_setuid,
-};
-use crate::kern::kern_resource::{
-    sys_getpriority, sys_getrlimit, sys_getrusage, sys_setpriority, sys_setrlimit,
+    sys___get_tcb, sys___set_tcb, sys___tfork, sys___threxit, sys_acct, sys_execve, sys_exit,
+    sys_fork, sys_getegid, sys_geteuid, sys_getgid, sys_getgroups, sys_getlogin_r, sys_getpgid,
+    sys_getpgrp, sys_getpid, sys_getppid, sys_getpriority, sys_getresgid, sys_getresuid,
+    sys_getrlimit, sys_getrusage, sys_getsid, sys_getthrid, sys_getthrname, sys_getuid,
+    sys_issetugid, sys_setegid, sys_seteuid, sys_setgid, sys_setgroups, sys_setlogin, sys_setpgid,
+    sys_setpriority, sys_setregid, sys_setresgid, sys_setresuid, sys_setreuid, sys_setrlimit,
+    sys_setsid, sys_setthrname, sys_setuid, sys_vfork, sys_wait4, sys_waitid,
 };
 use crate::kern::kern_sig::sys_nosys;
 use crate::kern::kern_sig::{
@@ -63,10 +62,6 @@ use crate::kern::kern_time::{
 };
 use crate::kern::kern_xxx::{sys_pledge, sys_reboot, sys_sysarch};
 use crate::kern::pipe_glue::{sys_pipe, sys_pipe2};
-use crate::kern::proc_glue::{
-    sys___tfork, sys___threxit, sys_acct, sys_execve, sys_exit, sys_fork, sys_vfork, sys_wait4,
-    sys_waitid,
-};
 use crate::kern::socket_glue::{
     sys_accept, sys_accept4, sys_bind, sys_connect, sys_getpeername, sys_getrtable,
     sys_getsockname, sys_getsockopt, sys_listen, sys_recvfrom, sys_recvmmsg, sys_recvmsg,

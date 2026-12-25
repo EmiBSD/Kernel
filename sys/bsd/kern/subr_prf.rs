@@ -771,7 +771,7 @@ mod tests {
     #[cfg(any(feature = "nfsclient", feature = "nfsserver"))]
     #[test]
     fn tprintf_handles_follow_the_controlling_terminal() {
-        use crate::kern::proc_glue::procinit;
+        use crate::kern::testmem::procinit;
         use crate::kern::testmem::{test_process, test_setsid, test_thread};
         use crate::sys::proc::SessionRef;
         use crate::sys::vnode::Vnode;

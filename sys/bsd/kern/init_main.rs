@@ -100,13 +100,12 @@ use crate::dev::rnd::{arc4random, random_start};
 use crate::kern::kern_clockintr::clockqueue_init;
 use crate::kern::kern_descrip::{fdinit, filedesc_init};
 use crate::kern::kern_kthread::{kthread_create, kthread_run_deferred_queue};
-use crate::kern::kern_resource::lim_startup;
 use crate::kern::kern_sig::{siginit, signal_init};
 use crate::kern::kern_synch::tsleep_nsec;
 use crate::kern::kern_task::taskq_init;
 use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
 use crate::kern::pipe_glue::pipe_init;
-use crate::kern::proc_glue::{BsdProcGlue, chgproccnt, proc_tables, procinit};
+use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use crate::kern::subr_prf::panic;
 use crate::kern::tty::tty_init;
@@ -131,19 +130,21 @@ use crate::machine::{Machine, VmParam};
 use crate::net::if_::{ifinit, softnet_init, softnet_percpu};
 use crate::net::rtable::rtable_init;
 use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
-use crate::sys::param::{NZERO, PVM, PWAIT};
+use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
 use crate::sys::proc::{
     FORK_FORK, P_SYSTEM, PS_SYSTEM, PgrpRef, Proc, Process, SONPROC, SessionRef,
 };
 use crate::sys::reboot::RB_GOODRANDOM;
-use crate::sys::resourcevar::{Plimit, PlimitRef};
+use crate::sys::resourcevar::PlimitRef;
 use crate::sys::systm::{INFSLP, kernel_lock, kernel_lock_init, kernel_unlock};
 use crate::unported;
 use hal::ds::pin::pin_static;
 use hal::sync::klock;
-use hal::vm::param::{round_page, trunc_page};
+use hal::vm::param::{ptoa, round_page, trunc_page};
+use hal::vm::uvmexp::UVMEXP;
 use kernel::proc::cred::{CredRef, Ucred};
 use kernel::proc::fork::Start;
+use kernel::proc::{MAXPROCESS, MAXTHREAD, ProcGlue as _};
 use kernel::sig::SigactsRef;
 use kernel::vm::map::uvmspace_alloc_kernel;
 
@@ -167,11 +168,6 @@ pub use kernel::base::sysctl::NCPUSFOUND;
 
 /// `proc0`, `process0`, `pgrp0`, `session0`, `sigacts0`: the kernel's.
 pub use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
-
-/// `limit0`: the resource limits of process 0 as a `static struct plimit` starts (all
-/// zero); `main` fills a copy (`lim_startup`, then `uvm_init_limits`) and places it as
-/// process 0's, which its descendants share.
-pub const LIMIT0: Plimit = Plimit::new();
 
 /// `main`: the machine-independent entry point, called by each architecture's early init once
 /// the machine is set up.
@@ -244,7 +240,10 @@ pub fn main() -> ! {
     // nothing left to do, `hal::sync::smr`'s queues being statics (N6.0).
 
     // Initialize process and pgrp structures.
-    procinit();
+    kernel::proc::procinit::<BsdProcGlue>(
+        MAXTHREAD.load(Ordering::Relaxed),
+        MAXPROCESS.load(Ordering::Relaxed),
+    );
 
     // Initialize file locking.
     lf_init();
@@ -271,13 +270,13 @@ pub fn main() -> ! {
     let pr: &'static Process = &PROCESS0;
     kernel::proc::fork::process_initialize(pr, pin_static(p));
     pr.set_main_static(pin_static(p));
-    proc_tables().set_process0(pr, pin_static(p));
+    BsdProcGlue::tables().set_process0(pr, pin_static(p));
 
     // The lists are the kernel lock's: `main` takes it around them (one CPU runs).
     kernel_lock();
     {
         let mut w = klock::witness();
-        let t = proc_tables();
+        let t = BsdProcGlue::tables();
         t.allprocess.insert_head(&mut w, pin_static(pr));
         t.pidhash(0).insert_head(&mut w, pin_static(pr));
     }
@@ -288,7 +287,7 @@ pub fn main() -> ! {
 
     {
         let mut w = klock::witness();
-        let t = proc_tables();
+        let t = BsdProcGlue::tables();
         t.allproc.insert_head(&mut w, pin_static(p));
         drop(pr.set_pgrp(&mut w, Some(PgrpRef::Static(&PGRP0))));
         t.tidhash(0).insert_head(&mut w, pin_static(p));
@@ -312,9 +311,14 @@ pub fn main() -> ! {
     pr.set_sigacts(SigactsRef::Static(&SIGACTS0));
     siginit(pr);
     pr.set_fd(fdinit());
-    let mut limit0 = LIMIT0;
-    lim_startup(&mut limit0);
-    drop(pr.set_limit(PlimitRef::new(limit0)));
+    let free = ptoa(UVMEXP.free.load(Ordering::Relaxed) as usize);
+    drop(
+        pr.set_limit(PlimitRef::new(kernel::proc::resource::lim_startup(
+            kernel::file::MAXFILES.load(Ordering::Relaxed) as usize,
+            free as crate::sys::types::Rlim,
+            PAGE_SIZE,
+        ))),
+    );
     // vmspace0: uvmspace_init(&vmspace0, pmap_kernel(), ..), an item of "vmsppl" (the
     // kernel's vmspaces have one constructor), which process 0 holds for ever.
     let vm0 = uvmspace_alloc_kernel(
@@ -328,7 +332,7 @@ pub fn main() -> ! {
     hal::cpu::thread::boot_uarea(pin_static(p)); // XXX (hal's proc0 u-area, E4)
 
     // Charge root for one process.
-    chgproccnt(0, 1);
+    kernel::proc::chgproccnt::<BsdProcGlue>(0, 1);
 
     // Initialize run queues
     kernel::sched::sched_init::<BsdProcGlue>();
@@ -432,7 +436,7 @@ pub fn main() -> ! {
     let Ok(initproc) = kernel::proc::fork::fork1(pin_static(&PROC0), FORK_FORK, Start::Init) else {
         panic(format_args!("fork init"));
     };
-    if proc_tables()
+    if BsdProcGlue::tables()
         .initprocess
         .set(initproc.process.clone())
         .is_err()
@@ -621,7 +625,7 @@ pub fn main() -> ! {
     #[cfg(feature = "multiprocessor")]
     kernel::base::pool::pool_gc_start();
 
-    crate::kern::kern_time::start_periodic_resettodr();
+    kernel::time::start_periodic_resettodr();
 
     // proc0: nothing to do, back to sleep
     loop {

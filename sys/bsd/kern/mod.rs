@@ -48,8 +48,6 @@ pub mod kern_lock;
 pub mod kern_malloc;
 #[forbid(unsafe_code)]
 pub mod kern_prot;
-#[forbid(unsafe_code)]
-pub mod kern_resource;
 pub mod kern_rwlock;
 #[forbid(unsafe_code)]
 pub mod kern_sig;
@@ -61,6 +59,7 @@ pub mod kern_sysctl;
 // task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still
 // reached at this path by its callers.
 pub use crate::sys::task as kern_task;
+#[forbid(unsafe_code)]
 pub mod kern_time;
 // timeout(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/timeout.rs`,
 // still reached at this path by its callers.
@@ -68,8 +67,11 @@ pub use crate::sys::timeout as kern_timeout;
 pub mod kern_xxx;
 #[forbid(unsafe_code)]
 pub mod pipe_glue;
-#[forbid(unsafe_code)]
-pub mod proc_glue;
+/// The kernel's glue of its processes and files, under the path and the name `bsd`'s files have
+/// for it (docs/SCAFFOLDING.md; it goes with the last of them, N9.15).
+pub mod proc_glue {
+    pub use kernel::Kern as BsdProcGlue;
+}
 #[cfg(feature = "alloc")]
 pub mod rust_alloc;
 #[cfg(feature = "qemu")]

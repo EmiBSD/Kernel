@@ -107,10 +107,10 @@
 use core::sync::atomic::Ordering;
 
 use crate::ddb::db_command::take_token;
-use crate::kern::kern_prot::suser;
 use crate::kern::kern_rwlock::{rw_enter, rw_exit};
 use crate::kern::subr_prf::panic;
 use kernel::base::sysctl::{ALLOWKMEM, SECURELEVEL};
+use kernel::proc::suser;
 
 use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;

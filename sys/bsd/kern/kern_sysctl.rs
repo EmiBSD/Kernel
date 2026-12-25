@@ -189,7 +189,7 @@ mod tests {
     use std::sync::MutexGuard;
 
     use super::*;
-    use crate::kern::proc_glue::procinit;
+    use crate::kern::testmem::procinit;
     use crate::kern::testmem::setup_real_memory;
     use crate::kern::testmem::{test_process, test_setsid, test_thread};
     use kernel::proc::cred::CredRef;

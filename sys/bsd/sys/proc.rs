@@ -66,8 +66,7 @@
 //!
 //! Status: an adapter (N4.2). The structures are the kernel crate's (`kernel::proc`:
 //! `Thread`, `Process`, `Pgrp`, `Session`, `Uidinfo`, the `S*`, `P_*`, `PS_*`, `FORK_*`,
-//! `EXIT_*`, `SINGLE_*` constants) instantiated with `bsd`'s glue (`kern/proc_glue.rs`,
-//! whose members a thread or process dereferences to); this header keeps their LZ names
+//! `EXIT_*`, `SINGLE_*` constants) instantiated with the kernel's glue (`kernel::Kern`); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
 //! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the one read of a thread's
 //! words that `bsd` still turns into a reference (`pcb()`), LZ's `unsafe` deref, and the
@@ -190,7 +189,7 @@ pub fn tu_leave(tu: &Tusage, generation: u32) {
 #[inline]
 pub fn refreshcreds(p: &Proc) {
     if p.cred_stale() {
-        crate::kern::kern_prot::dorefreshcreds(p.process(), p);
+        kernel::proc::prot::dorefreshcreds::<BsdProcGlue>(p);
     }
 }
 
@@ -199,7 +198,7 @@ const _: () = assert!(
     "the machine's slot is the thread's first member: ci_curproc names both (hal::cpu::thread)"
 );
 /// `procpl`'s item is a [`Proc`] and nothing else: its size on the machine (the host's, which
-/// `kern::proc_glue`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 ->
+/// `kernel::kern`'s test of the pools pins, is the same). N9.10: 1176 -> 1192; N9.8a: 1192 ->
 /// 1168.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 const _: () = assert!(size_of::<Proc>() == 1168, "procpl's item changed size");

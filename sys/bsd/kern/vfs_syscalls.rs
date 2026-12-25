@@ -79,7 +79,7 @@
 //!   `unveil(2)`'s `unveil_path`, `option FIFO` not configured (`mkfifo` answers
 //!   `EOPNOTSUPP` as the C does without it), `KTRACE` not configured.
 //! - `truncate(2)` and `ftruncate(2)` pin the thread for the kernel's calls (the
-//!   `RLIMIT_FSIZE` overrun's `psignal`), as `proc_glue`'s rows do for `fork(2)`.
+//!   `RLIMIT_FSIZE` overrun's `psignal`), as `kern_prot`'s rows do for `fork(2)`.
 
 use hal::user::UserPtr;
 use kernel::fs::syscalls as fs;
@@ -678,7 +678,7 @@ pub fn sys_nfssvc(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
     {
         let _ = uap;
         // Must be super user
-        crate::kern::kern_prot::suser(p)?;
+        kernel::proc::suser(p)?;
         Err(Errno::ENOSYS)
     }
 }
