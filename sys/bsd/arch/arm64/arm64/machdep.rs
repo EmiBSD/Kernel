@@ -1248,6 +1248,8 @@ pub fn fault(args: core::fmt::Arguments<'_>) {
     // SAFETY: this CPU's buffer, written only by this CPU, with no other reference alive.
     let buf = unsafe { &mut *ci.ci_panicbuf.get() };
     crate::kern::subr_prf::vsnprintf(buf, args);
+    // Not in the C (feature `qemu`), as in `panic`: the text for a boot with no console yet.
+    hal::boot::early_write(format_args!("fault: {}\n", crate::kern::subr_prf::Str(buf)));
     crate::kern::subr_prf::db_printf(format_args!("{}\n", crate::kern::subr_prf::Str(buf)));
 }
 
