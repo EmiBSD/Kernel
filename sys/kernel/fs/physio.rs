@@ -448,10 +448,15 @@ mod tests {
         flags: i64,
     }
 
-    /// The user thread of `pid` with `len` bytes of anonymous memory mapped at `va` in a
-    /// vmspace of its own, and bufpl ready.
+    /// The user thread of `pid` with a [`user_space`] of its own, its process's.
     fn user_thread(pid: i32, va: usize, len: usize) -> crate::file::event::tests::T {
         let p = thread(pid);
+        drop(p.process().set_vmspace(Some(user_space(va, len))));
+        p
+    }
+
+    /// A vmspace with `len` bytes of anonymous memory mapped at `va`, and bufpl ready.
+    fn user_space(va: usize, len: usize) -> crate::vm::map::VmspaceRef {
         let vm = user_vmspace();
         let mut a = va;
         let flags = uvm_mapflag(
@@ -462,9 +467,8 @@ mod tests {
             UVM_FLAG_FIXED | UVM_FLAG_COPYONW,
         );
         uvm_mapanon(&vm.vm_map, &mut a, len, 0, flags).expect("mapanon");
-        drop(p.process().set_vmspace(Some(vm)));
         let _ = BUFPL.init(IPL_BIO, 0, "bufpl");
-        p
+        vm
     }
 
     #[test]
@@ -630,6 +634,53 @@ mod tests {
         physio(&mut strategy, 0, B_READ, minphys, &mut uio, p).expect("physio");
         driver.join().unwrap();
         assert_eq!(uio.uio_resid, 0);
+    }
+
+    /// The address space is the one in the running thread's own slot (the kernel's glue, whose
+    /// thread `hal` runs): its process has none here, and the transfer finds its pages all the
+    /// same; without one in the slot it is `EFAULT` before any I/O.
+    #[test]
+    fn the_space_is_the_running_thread_s_own() {
+        use crate::sched::tests::{SchedGlue, VCPUS, run_as};
+        let _s = crate::sched::tests::setup();
+        let _g = setup();
+        let va = 0x5600_0000;
+        let vm = user_space(va, PAGE_SIZE);
+        let pr = std::boxed::Box::leak(std::boxed::Box::new(crate::proc::Process::new(5106)));
+        let p = std::boxed::Box::leak(std::boxed::Box::new(Thread::<SchedGlue>::new_static(
+            pr,
+            (),
+        )));
+        let p = hal::ds::pin::pin_static(&*p);
+        run_as(VCPUS[0], p);
+        let transfer = || {
+            let mut asked = 0;
+            let mut strategy = |t: BufRef| {
+                asked += 1;
+                t.buf().set_resid(0);
+                biodone(t);
+            };
+            let mut v = [iov(va, 512)];
+            let mut uio = Uio::<SchedGlue> {
+                uio_iov: &mut v,
+                uio_offset: 0,
+                uio_resid: 512,
+                uio_segflg: UioSeg::UIO_USERSPACE,
+                uio_rw: UioRw::UIO_READ,
+                uio_procp: None,
+            };
+            let r = physio(&mut strategy, 0, B_READ, minphys, &mut uio, p.get_ref());
+            (r, asked, uio.uio_resid)
+        };
+        let without = transfer();
+        assert!(p.set_vmspace(Some(vm)).is_none());
+        let with = transfer();
+        let old = p.set_vmspace(None);
+        assert!(p.process().vmspace_share().is_none());
+        hal::cpu::thread::set_current_static::<Thread<SchedGlue>>(None);
+        assert_eq!(without, (Err(Errno::EFAULT), 0, 512));
+        assert_eq!(with, (Ok(()), 1, 0));
+        crate::vm::map::uvmspace_free(old.expect("the space"));
     }
 }
 /* </TESTS> */

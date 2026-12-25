@@ -110,7 +110,7 @@ use bsd::sys::clockintr::Clockrequest;
 use bsd::sys::malloc::{KERN_MALLOC_BUCKET, M_NOWAIT, M_TEMP};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::pool::{KinfoPool, PR_NOWAIT, Pool};
-use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
+use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
 use hal::arch::host::copy::{USER_BASE, user_bytes};
