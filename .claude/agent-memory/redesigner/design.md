@@ -771,3 +771,5 @@ metadata:
 - (N9.11a) A printer that only the debugger uses needs no glue: give `db_printf` its own sink instead of a flag of the glue-generic `kputchar`, and hal's panic path stays callable before any glue exists.
 - (N9.6) A legacy `sysctlfn` over `oldp`/`oldlenp`/`newp`/`newlen` moves onto the kernel's helpers by building one `SysctlReq` at its top: the signature, its callers and the machine contract stay for the slice that owns them.
 - (N9.8) A forwarding hook goes at once from the trait, the test macros and every glue; what stays a hook is what a test doubles or what only the booting kernel has. Count the doubles (`grep` the test modules) before choosing.
+- (N9.11b) A debugger's state is not one borrow for the session: it is entered again from inside itself. One value of atomics plus a `Mutexed<State>` lent for one access; nothing that prints, reads a key or loads an operator's address runs inside the access.
+- (N9.11b) A recursive parser over a bounded line still needs a bound on its depth: 118 `(` in 120 characters recurse five functions each on a 24 KB stack. Pass the depth down and answer the C's own "Syntax error".
