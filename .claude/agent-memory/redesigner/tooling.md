@@ -916,3 +916,4 @@ metadata:
 - (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
+- A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.
