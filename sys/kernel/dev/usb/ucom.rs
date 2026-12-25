@@ -166,8 +166,7 @@ use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::USBD_SHORT_XFER_OK;
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_NONBLOCK};
 
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::conf::{CharDevice, DevKind};
 use crate::dev::device::{
     Aux, DV_TTY, DVF_ACTIVE, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UNCONF, UnitTable,

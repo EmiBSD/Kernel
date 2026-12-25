@@ -67,7 +67,6 @@ pub use kernel::file::event::{
 };
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
 use crate::sys::event::{Klist, Knote};
 use crate::sys::eventvar::KqRef;
@@ -75,11 +74,12 @@ use crate::sys::proc::Proc;
 use crate::sys::syscallargs::{SysKeventArgs, SysKqueue1Args};
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
+use kernel::assert::kpanic;
 
 /// `kqueue_init`: the knote, kqueue and timer pools.
 pub fn kqueue_init() {
     if kernel::file::event::kqueue_init::<BsdProcGlue>().is_err() {
-        panic(format_args!("kqueue_init: cannot make the pools"));
+        kpanic(format_args!("kqueue_init: cannot make the pools"));
     }
 }
 

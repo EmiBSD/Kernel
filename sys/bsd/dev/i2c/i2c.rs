@@ -75,10 +75,10 @@ use core::ptr;
 use crate::dev::i2c::i2c_scan::iic_scan;
 use crate::dev::i2c::i2cvar::{I2cAttachArgs, I2cTag, I2cbusAttachArgs};
 use crate::kern::subr_autoconf::{config_attach, config_search};
-use crate::kern::subr_prf::{Str, printf};
 use crate::sys::device::{
     CD_SKIPHIBERNATE, CfMatch, Cfattach, Cfdriver, DV_DULL, Device, Softc, UNCONF,
 };
+use kernel::base::prf::{Str, printf};
 
 /// `IICCF_ADDR`: the index of the `addr` locator.
 pub const IICCF_ADDR: usize = 0;

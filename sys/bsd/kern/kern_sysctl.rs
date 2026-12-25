@@ -58,7 +58,7 @@
 //! - `kern.malloc` (`kern_malloc`): N9.3;
 //! - the `net` tree: N9.1;
 //! - the `machdep` tree: N9.12;
-//! - the `ddb` tree and the variable of `kern.splassert` (`SPLASSERT_VAR`): N9.11;
+//! - the `ddb` tree: N9.11;
 //! - `sysctl(2)`'s `sysent[]` row ([`sys_sysctl`]): N9.9;
 //! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
 //!
@@ -80,7 +80,6 @@
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::{SPLASSERT_CTL, panic};
 use crate::machine::Machine;
 use crate::machine::cpu::curproc;
 use crate::machine::param::MachineInfo;
@@ -91,13 +90,9 @@ use crate::sys::sysctl::*;
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
 use hal::user::UserPtr;
+use kernel::assert::kpanic;
 use kernel::base::sysctl::{SysctlNode, SysctlReq};
 use kernel::base::vers::Vers;
-
-/// The entry of `kern_vars[]` whose variable is `bsd`'s, `kern.splassert`: registered with
-/// the kernel's dispatcher, which searches its own entries first.
-static SPLASSERT_VAR: [SysctlBoundedArgs; 1] =
-    [SysctlBoundedArgs::new(KERN_SPLASSERT, &SPLASSERT_CTL, 0, 3)];
 
 /// `sysctl(2)`'s `sysent[]` row: the kernel's [`kernel::base::sysctl::sys_sysctl`] with the
 /// system call's arguments.
@@ -131,7 +126,7 @@ struct ProcNode(Sysctlfn);
 impl SysctlNode for ProcNode {
     fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
         let Some(p) = curproc() else {
-            panic(format_args!("sysctl: no curproc"));
+            kpanic(format_args!("sysctl: no curproc"));
         };
         (self.0)(name, req.oldp, req.oldlenp, req.newp, req.newlen, p)
     }
@@ -163,9 +158,9 @@ static TOP_NODES: [(i32, &dyn SysctlNode); 3] = [
     (CTL_DDB, &ProcNode(crate::ddb::db_usrreq::ddb_sysctl)),
 ];
 
-/// Registers `bsd`'s sysctl nodes and its bounded variable with the kernel's dispatcher
-/// (`kernel::base::sysctl`) and tells the kernel the system's identity, once, before the first
-/// `sysctl(2)` (`main`, with the other bridges); a second call changes nothing.
+/// Registers `bsd`'s sysctl nodes with the kernel's dispatcher (`kernel::base::sysctl`) and
+/// tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with
+/// the other bridges); a second call changes nothing.
 pub fn sysctl_register_legacy() {
     for &(ctl, n) in &TOP_NODES {
         let _ = kernel::base::sysctl::register_top(ctl, n);
@@ -173,7 +168,6 @@ pub fn sysctl_register_legacy() {
     for &(id, n) in &KERN_NODES {
         let _ = kernel::base::sysctl::register_kern(id, n);
     }
-    let _ = kernel::base::sysctl::register_kern_vars(&SPLASSERT_VAR);
     let _ = kernel::base::vers::set(&VERS);
 }
 

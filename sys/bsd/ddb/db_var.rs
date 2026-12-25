@@ -47,7 +47,7 @@
 //!
 //! The header's `extern` tunables live in the files that define them, as in C: `db_radix`,
 //! `db_max_width`, `db_tab_stop_width` and `db_max_line` in `ddb/db_output.rs`, `db_panic` and
-//! `db_console` in `kern/subr_prf.rs`, `db_log`, `db_profile` and `db_suspend` in
+//! `db_console` in `kernel::base::panic`, `db_log`, `db_profile` and `db_suspend` in
 //! `ddb/db_usrreq.rs`, which also has `ddb_sysctl`.
 //!
 //! ## Deviations

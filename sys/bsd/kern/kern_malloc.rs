@@ -81,12 +81,11 @@ use crate::sys::staticcell::StaticCell;
 
 use crate::dev::rnd::arc4random_buf;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
-#[cfg(any(feature = "kmemstats", feature = "diagnostic"))]
-use crate::kern::subr_prf::snprintf;
 use crate::kern::vm_bsd::{km_alloc, km_free};
 use crate::machine::intr::{IPL_VM, splvm, splx};
 use crate::machine::pmap::pmap_map_direct;
 use crate::machine::{Machine, Pmap};
+use crate::queue_adapter;
 use crate::sys::errno::Errno;
 #[cfg(any(feature = "kmemstats", feature = "diagnostic"))]
 use crate::sys::malloc::INITKMEMNAMES;
@@ -108,11 +107,14 @@ use crate::sys::time::Timeval;
 use crate::sys::types::Paddr;
 #[cfg(feature = "diagnostic")]
 use crate::unported;
-use crate::{kassert, kprintf, queue_adapter};
 use hal::sync::mutex::Mutexed;
 use hal::vm::param::{atop, ptoa, round_page};
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::prf::printf;
+#[cfg(any(feature = "kmemstats", feature = "diagnostic"))]
+use kernel::base::prf::snprintf;
 use kernel::base::sysctl::{SysctlReq, rdstring, rdstruct};
+use kernel::kassert;
 use kernel::time::ratecheck;
 use kernel::vm::km::VM_KERNEL_SPACE_SIZE;
 use kernel::vm::km::{
@@ -311,11 +313,10 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
     if size > MALLOC_MAX {
         if flags & M_CANFAIL != 0 {
             if says_too_large(&MALLOC_LASTERR) {
-                kprintf!(
+                printf(format_args!(
                     "malloc(): allocation too large, type = {}, size = {}\n",
-                    type_,
-                    size
-                );
+                    type_, size
+                ));
             }
             return None;
         }
@@ -348,9 +349,7 @@ pub fn malloc(size: usize, type_: i32, flags: i32) -> Option<NonNull<u8>> {
                 && crate::machine::cpu::curproc()
                     .is_some_and(|p| ptr::eq(p, &crate::kern::init_main::PROC0))
             {
-                crate::kern::subr_prf::panic(format_args!(
-                    "malloc: cannot sleep for memory during boot"
-                ));
+                kernel::assert::kpanic(format_args!("malloc: cannot sleep for memory during boot"));
             }
             if ksp.ks_limblocks.get() < 65535 {
                 ksp.ks_limblocks.set(ksp.ks_limblocks.get() + 1);
@@ -641,7 +640,7 @@ pub fn free(addr: NonNull<u8>, type_: i32, freedsize: usize) {
         let _ = unported!("poison_value/poison_mem (subr_poison.c) in free");
         for fp in kbp.kb_freelist.iter() {
             if ptr::eq(fp, freep) {
-                kprintf!("multiply freed item {:#x}\n", addr);
+                printf(format_args!("multiply freed item {:#x}\n", addr));
                 #[allow(clippy::panic)] // the C panics here too
                 {
                     panic!("free: duplicated free");
@@ -741,10 +740,10 @@ pub fn kmeminit() {
         // to the highest loaded page frame (see the module's deviations).
         let segs = vm_physmem();
         let Some(lowest) = segs.iter().min_by_key(|seg| seg.start) else {
-            crate::kern::subr_prf::panic(format_args!("kmeminit: no physical memory"));
+            kernel::assert::kpanic(format_args!("kmeminit: no physical memory"));
         };
         let Some(pg0) = PHYS_TO_VM_PAGE(Paddr::new(ptoa(lowest.start))) else {
-            crate::kern::subr_prf::panic(format_args!("kmeminit: no page array"));
+            kernel::assert::kpanic(format_args!("kmeminit: no page array"));
         };
         let base = pmap_map_direct(pg0).as_usize();
         let frames = segs.iter().map(|seg| seg.end).max().unwrap_or(0) - lowest.start;

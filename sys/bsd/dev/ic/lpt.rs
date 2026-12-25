@@ -99,9 +99,6 @@ use crate::dev::ic::lptvar::{
 use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_del, timeout_set};
-#[cfg(feature = "diagnostic")]
-use crate::kern::subr_prf::printf;
-use crate::kern::subr_prf::{log, panic};
 use crate::machine::bus::{
     BusAddr, BusSize, BusSpaceHandle, BusSpaceTag, bus_space_read_1, bus_space_write_1,
 };
@@ -117,6 +114,10 @@ use crate::sys::systm::INFSLP;
 use crate::sys::time::msec_to_nsec;
 use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
+use kernel::assert::kpanic;
+use kernel::base::prf::log;
+#[cfg(feature = "diagnostic")]
+use kernel::base::prf::printf;
 use kernel::file::uio::uiomove;
 
 /// `TIMEOUT`: wait up to 16 seconds for a ready (milliseconds).
@@ -152,7 +153,7 @@ impl LptSoftc {
     fn io(&self) -> (BusSpaceTag, BusSpaceHandle) {
         match (self.sc_iot.get(), self.sc_ioh.get()) {
             (Some(t), Some(h)) => (t, h),
-            _ => panic(format_args!("lpt: registers not mapped")),
+            _ => kpanic(format_args!("lpt: registers not mapped")),
         }
     }
 
@@ -232,7 +233,7 @@ pub fn lpt_port_test(
 /// `lpt_attach_common`: ends the attach line, keeps the printer in INIT, sets up the
 /// wake-up tick.
 pub fn lpt_attach_common(sc: &'static LptSoftc) {
-    crate::kern::subr_prf::printf(format_args!("\n"));
+    kernel::base::prf::printf(format_args!("\n"));
 
     sc.write(lpt_control, LPC_NINIT);
 
@@ -310,7 +311,7 @@ pub fn lptopen(dev: Dev, _flag: i32, _mode: i32, _p: &Proc) -> Result<(), Errno>
     sc.write(lpt_control, control);
 
     let Some(buf) = malloc(LPT_BSIZE, M_DEVBUF, M_WAITOK | M_ZERO) else {
-        panic(format_args!("lptopen: malloc(M_WAITOK) failed"));
+        kpanic(format_args!("lptopen: malloc(M_WAITOK) failed"));
     };
     sc.sc_inbuf.set(buf.as_ptr());
     sc.sc_count.set(0);

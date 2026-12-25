@@ -134,10 +134,10 @@ use core::mem::offset_of;
 use core::mem::size_of;
 use core::ptr;
 
-use crate::kern::subr_prf::panic;
 use crate::netinet::in_::InAddr;
 use crate::netinet::ip::Ip;
 use crate::sys::mbuf::{Mbuf, mtod};
+use kernel::assert::kpanic;
 
 pub use kernel::netinet::icmp_var::ICMPCOUNTERS;
 pub use kernel::netinet::ip_icmp::{
@@ -174,7 +174,7 @@ impl IcmpPkt {
     pub fn of(m: &Mbuf, off: usize) -> Self {
         let mlen = m.m_len().get() as usize;
         if off > mlen {
-            panic(format_args!("icmp: header at {off} of {mlen}"));
+            kpanic(format_args!("icmp: header at {off} of {mlen}"));
         }
         // SAFETY: the first mbuf holds `m_len` bytes at its data pointer.
         unsafe { Self::new(mtod::<u8>(m).add(off), mlen - off) }
@@ -183,7 +183,7 @@ impl IcmpPkt {
     /// The address of member bytes `off .. off + size_of::<T>()`.
     fn at<T>(&self, off: usize) -> *mut T {
         if off + size_of::<T>() > self.len {
-            panic(format_args!("icmp: access at {off} of {}", self.len));
+            kpanic(format_args!("icmp: access at {off} of {}", self.len));
         }
         self.p.wrapping_add(off).cast()
     }

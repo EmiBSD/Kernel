@@ -92,6 +92,8 @@ pub mod cpu;
 pub mod dev;
 pub mod ds;
 pub mod mem;
+#[forbid(unsafe_code)]
+pub mod panic;
 pub mod sync;
 #[forbid(unsafe_code)]
 pub mod sysbytes;

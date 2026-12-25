@@ -66,7 +66,6 @@ use crate::dev::midivar::{MIDIBUF_SIZE, MidiBuffer, MidiSoftc};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add, timeout_set};
 use crate::kern::subr_autoconf::{config_found, device_lookup, device_unref};
-use crate::kern::subr_prf::{Str, panic, printf};
 use crate::machine::conf::{cdevsw, nchrdev};
 use crate::sys::conf::DevTypeOpen;
 use crate::sys::device::{CfMatch, Cfattach, Cfdriver, DV_DULL, DVF_ACTIVE, Device, UNCONF};
@@ -84,6 +83,8 @@ use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::vdevgone;
 use crate::sys::vnode::{IO_NDELAY, VCHR};
+use kernel::assert::kpanic;
+use kernel::base::prf::{Str, printf};
 use kernel::file::uio::uiomove;
 
 /// `NMIDI`: `midi* at ...` is configured (`needs-flag`).
@@ -134,7 +135,7 @@ impl MidiSoftc {
     fn hw(&self) -> &'static MidiHwIf {
         match self.hw_if.get() {
             Some(hw) => hw,
-            None => panic(format_args!("{}: no hardware interface", self.devname())),
+            None => kpanic(format_args!("{}: no hardware interface", self.devname())),
         }
     }
 
@@ -153,7 +154,7 @@ impl MidiSoftc {
 fn required<F: Copy>(f: Option<F>, name: &str) -> F {
     match f {
         Some(f) => f,
-        None => panic(format_args!("midi: driver has no {name} method")),
+        None => kpanic(format_args!("midi: driver has no {name} method")),
     }
 }
 
@@ -213,7 +214,7 @@ pub fn midi_buf_wakeup(buf: &MidiBuffer) {
 fn assert_audio_locked(func: &str) {
     #[cfg(feature = "diagnostic")]
     if !AUDIO_LOCK.owned() {
-        panic(format_args!("mutex audio_lock not held in {func}"));
+        kpanic(format_args!("mutex audio_lock not held in {func}"));
     }
     #[cfg(not(feature = "diagnostic"))]
     let _ = func;

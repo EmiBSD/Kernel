@@ -34,43 +34,42 @@
 mod bootarg;
 
 use bsd::kern::init_main::{self, BOOTHOWTO};
-use bsd::kern::subr_prf::{Str, panic};
-use bsd::kprintf;
 use bsd::machine::{BootInfo, Cpu, Machine, MachineInfo};
 use hal::boot::{LoaderArgs, Zone, zone};
+use kernel::assert::kpanic;
+use kernel::base::prf::{Str, printf};
 
 /// What the entry does with its [`BootInfo`]: `boothowto`, boot(8)'s DUID, the machine's
 /// earliest setup (the console), the boot banner, and `main`. Once, on the boot CPU, from the
 /// entry.
 fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
     if zone(Zone::KernelStart) {
-        panic(format_args!("boot-die 7: kernel_start"));
+        kpanic(format_args!("boot-die 7: kernel_start"));
     }
     if let Err(why) = boot_init(args, boot) {
         // The machine's earliest setup failed, as `initarm`'s `panic(9)`s: maybe with no
         // console yet (`hal::boot::early_write`).
-        panic(format_args!("{why}"));
+        kpanic(format_args!("{why}"));
     }
-    kprintf!(
+    printf(format_args!(
         "bsd: booted on {} by {} {}\n",
         Machine::MACHINE,
         Str(boot.bootloader_name.to_bytes()),
         Str(boot.bootloader_version.to_bytes())
-    );
-    kprintf!(
+    ));
+    printf(format_args!(
         "bsd: boot(8) bootarg protocol, {} regions, {} MiB usable\n",
         boot.memmap.len(),
         boot.memmap.usable_bytes() >> 20
-    );
+    ));
     if !boot.cmdline.is_empty() {
-        kprintf!("bootargs: {}\n", Str(boot.cmdline.to_bytes()));
+        printf(format_args!("bootargs: {}\n", Str(boot.cmdline.to_bytes())));
     }
     if let Some(mp) = &boot.mp {
-        kprintf!(
+        printf(format_args!(
             "bsd: {} processors, boot processor hwid {:#x}\n",
-            mp.ncpus,
-            mp.bsp_hwid
-        );
+            mp.ncpus, mp.bsp_hwid
+        ));
     }
     // The hal runtime's other bridges (`kernel_start` registered the first group), before
     // main() and so before any user of a hal piece, on the boot CPU with interrupts off: the

@@ -111,8 +111,7 @@ use sysdefs::base::types::Paddr;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_FILLED, EX_WAITOK, Extent, ExtentHandle};
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::acpi::acpi::{
     AmlLock, acpi_find_pci, acpi_getsta, acpi_lock, acpi_matchhids, acpi_softc,
 };

@@ -58,6 +58,5 @@ paths = [
     "sys/bsd/sys/tree.rs",
     "sys/bsd/kern/subr_tree.rs",
     # Copy, print, time.
-    "sys/bsd/kern/subr_prf.rs",
     "sys/bsd/sys/systm.rs",
 ]

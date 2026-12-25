@@ -117,7 +117,6 @@ pub use kernel::file::descrip::{
 pub use kernel::file::fdrop;
 
 use crate::kern::kern_sig::ptsignal;
-use crate::kern::subr_prf::tablefull;
 #[cfg(not(test))]
 use crate::machine::intr::IPL_MPFLOOR;
 use crate::sys::errno::Errno;
@@ -135,6 +134,7 @@ use crate::sys::syscallargs::{
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
 use crate::sys::vnode::Vnode;
+use kernel::base::prf::tablefull;
 
 /// `f_data` of `bsd`'s files: the kernel's.
 pub type BsdFileData = kernel::file::FileData<crate::kern::proc_glue::BsdProcGlue>;
@@ -261,7 +261,7 @@ pub fn filedesc_init() {
         )))
     });
     if kernel::file::descrip::filedesc_init::<BsdFileGlue>().is_err() {
-        crate::kern::subr_prf::panic(format_args!("filedesc_init: cannot make the pools"));
+        kernel::assert::kpanic(format_args!("filedesc_init: cannot make the pools"));
     }
 }
 

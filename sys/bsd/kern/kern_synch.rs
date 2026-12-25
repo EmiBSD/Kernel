@@ -93,13 +93,11 @@ use core::sync::atomic::{Ordering, fence};
 
 use hal::cpu::thread::SchedHold;
 
-use crate::kassert;
 use crate::kern::kern_lock::{
     __mp_acquire_count, __mp_release_all, _kernel_lock_held, KERNEL_LOCK, mtx_enter, mtx_leave,
 };
 use crate::kern::kern_rwlock::{rw_assert_anylock, rw_enter, rw_exit, rw_status};
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panicstr;
 use crate::machine::intr::splx;
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
@@ -110,6 +108,8 @@ use crate::sys::rwlock::Rwlock;
 use crate::sys::syscallargs::{SysThrsleepArgs, SysThrwakeupArgs};
 use crate::sys::systm::{COLD, INFSLP, SAFEPRI, SysArgs, sysargs};
 use crate::sys::types::Register;
+use hal::cpu::panicking;
+use kernel::kassert;
 
 pub use kernel::sched::NOWAKE;
 
@@ -168,7 +168,7 @@ pub fn msleep_nsec<T: ?Sized>(
     kassert!(priority & !(PRIMASK | PCATCH | PNORELOCK) == 0);
     kassert!(!ptr::eq(ident, nowake()) || priority & PCATCH != 0 || nsecs != INFSLP);
 
-    if COLD.load(Ordering::Relaxed) || panicstr() {
+    if COLD.load(Ordering::Relaxed) || panicking() {
         // After a panic, or during autoconfiguration, just give interrupts a chance, then just
         // return; don't run any other procs or panic below, in case this is the idle process
         // and already asleep.

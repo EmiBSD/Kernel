@@ -145,7 +145,7 @@ impl Cpu for Machine {
     }
 
     fn set_curproc(ci: &include::cpu::CpuInfo, p: Option<&'static Proc>) {
-        crate::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
+        kernel::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
         hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
     }
 
@@ -226,10 +226,6 @@ impl Cpu for Machine {
         ci.ci_smt_id.get()
     }
 
-    fn fault(args: core::fmt::Arguments<'_>) {
-        arm64::machdep::fault(args);
-    }
-
     fn cpu_info_alloc(unit: usize) -> &'static hal::cpu::CpuCore {
         &arm64::machdep::cpu_info_alloc(unit).core
     }
@@ -261,7 +257,7 @@ impl Cpu for Machine {
         // processors at its own entry and lands them in the kernel's `cpu_hatch_secondary`.
         // The method stays for amd64's `mptramp` (N10).
         let _ = arg;
-        crate::kern::subr_prf::panic(format_args!("cpu_hatch: arm64 hatches through hal"))
+        kernel::assert::kpanic(format_args!("cpu_hatch: arm64 hatches through hal"))
     }
 }
 
@@ -326,14 +322,14 @@ impl Pmap for Machine {
 
     /// `pmap_deactivate`, on the running thread.
     fn pmap_deactivate_md(p: &Proc, pm: &hal::vm::pmap::Pmap) {
-        crate::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
+        kernel::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
         pm.deactivate();
     }
 
     /// `pmap_purge`: the last thread of the exiting process, on its CPU.
     fn pmap_purge_md(p: &Proc, pm: &hal::vm::pmap::Pmap) {
-        crate::kassert!(p.process().ps_threadcnt.get() == 0);
-        crate::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
+        kernel::kassert!(p.process().ps_threadcnt.get() == 0);
+        kernel::kassert!(core::ptr::eq(p, include::cpu::curcpu().curproc_ptr()));
         pm.purge();
     }
 

@@ -51,7 +51,7 @@
 //! `ddb.console` allows it and the caller is on the console (or the securelevel is below 1).
 //!
 //! ## Deviations
-//! - `db_panic` stays an `AtomicBool` (`kern/subr_prf.rs`; the arch `db_ktrap` reads it as
+//! - `db_panic` stays an `AtomicBool` (`kernel::base::panic`; the arch `db_ktrap` reads it as
 //!   one): `ddb.panic` is read and written through an `int` copy.
 //! - `DDBPROF` is not configured: `ddb.profile` is not a name here, as in GENERIC
 //!   (`DBCTL_PROFILE` falls to the bounded table and is `EOPNOTSUPP`).
@@ -65,11 +65,11 @@ use crate::ddb::db_var::{
     DBCTL_CONSOLE, DBCTL_LOG, DBCTL_MAXLINE, DBCTL_MAXWIDTH, DBCTL_PANIC, DBCTL_RADIX,
     DBCTL_SUSPEND, DBCTL_TABSTOP, DBCTL_TRIGGER,
 };
-use crate::kern::subr_prf::{DB_CONSOLE, DB_PANIC};
 use crate::machine::db_machdep::db_enter;
 use crate::sys::errno::Errno;
 use crate::sys::proc::{PS_CONTROLT, Proc};
 use crate::sys::sysctl::SysctlBoundedArgs;
+use kernel::base::panic::{DB_CONSOLE, DB_PANIC};
 use kernel::base::sysctl::{SECURELEVEL, SysctlReq, bounded_arr, int_bounded, int_lower, rdint};
 use kernel::dev::cons::cn_tab;
 

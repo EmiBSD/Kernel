@@ -95,8 +95,6 @@
 #[cfg(machine_x86)]
 use crate::kern::kern_malloc::{free, malloc};
 #[cfg(machine_x86)]
-use crate::kprintf;
-#[cfg(machine_x86)]
 use crate::machine::bus::{BusAddr, BusSpaceTag, bus_space_map, bus_space_read_1, bus_space_unmap};
 #[cfg(machine_x86)]
 use crate::machine::isa_machdep::{IST_EDGE, IST_LEVEL};
@@ -113,6 +111,8 @@ use core::ffi::c_void;
 use core::mem::offset_of;
 #[cfg(machine_x86)]
 use core::ptr;
+#[cfg(machine_x86)]
+use kernel::base::prf::printf;
 
 // The header is `sysdefs::dev::ipmi`'s (N7.12b): re-exported under LZ's names.
 pub use sysdefs::dev::ipmi::{
@@ -340,7 +340,7 @@ pub fn ipmi_smbios_probe(pipmi: &SmbiosIpmi, ia: &mut IpmiAttachArgs) {
 
         _ => {
             ia.iaa_if_iospacing = 1;
-            kprintf!("ipmi: unknown register spacing\n");
+            printf(format_args!("ipmi: unknown register spacing\n"));
         }
     }
 

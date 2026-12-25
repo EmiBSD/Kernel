@@ -176,10 +176,11 @@ use core::fmt;
 use hal::mem::pool::PoolArc;
 use kernel::net::proto::SockaddrView;
 
-use crate::kern::subr_prf::{db_printf, panic};
 use crate::net::if_::net_held;
 use crate::sys::errno::Errno;
 use crate::sys::types::SaFamily;
+use kernel::assert::kpanic;
+use kernel::base::prf::db_printf;
 
 pub use kernel::net::route::{
     LABELID_MAX, RT_RESOLVE, RTCOUNTERS, RTGENERATION, RTS_BADREDIRECT, RTS_DYNAMIC, RTS_NCOUNTERS,
@@ -225,7 +226,7 @@ pub fn park(rt: PoolArc<Rtentry>) -> &'static Rtentry {
 pub fn unpark(rt: &Rtentry) -> PoolArc<Rtentry> {
     match PoolArc::adopt(rt) {
         Some(r) => r,
-        None => panic(format_args!("rtfree: route {rt:p} not referenced")),
+        None => kpanic(format_args!("rtfree: route {rt:p} not referenced")),
     }
 }
 
@@ -234,7 +235,7 @@ pub fn unpark(rt: &Rtentry) -> PoolArc<Rtentry> {
 pub fn sa_view(b: &[u8]) -> SockaddrView<'_> {
     match SockaddrView::new(b) {
         Some(v) => v,
-        None => panic(format_args!("a socket address shorter than its sa_len")),
+        None => kpanic(format_args!("a socket address shorter than its sa_len")),
     }
 }
 

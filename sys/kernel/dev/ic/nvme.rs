@@ -225,8 +225,7 @@ use sysdefs::dev::sensors::{
 use sysdefs::file::fcntl::FWRITE;
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::{Bitmask, Str, printf};
+use crate::base::prf::{Bitmask, Str, printf, snprintf};
 use crate::dev::autoconf::{config_activate_children, config_found};
 use crate::dev::bio::{BioIoctlFn, bio_register, bio_status, bio_status_init};
 use crate::dev::bus_dma::{Dir, MapReq, XsMap};
