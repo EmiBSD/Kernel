@@ -148,20 +148,30 @@
 //!
 //! ## Redesign
 //! - LZ's three modules (`sys/sys/termios.rs`, `ttycom.rs`, `ttydefaults.rs`) are one here:
-//!   the kernel's terminal (`kernel::tty`, N4.7b) and its users name one path, and
+//!   the kernel's terminal (`kernel::tty`) and its users name one path, and
 //!   `ttydefaults.h` and `ttycom.h` exist only to complete `termios.h`'s types.
-//! - `struct termios`, `struct winsize` and `struct tstamps` are `sysdefs::abi_pod!` types (LZ:
+//! - `struct termios`, `struct winsize` and `struct tstamps` are `crate::abi_pod!` types (LZ:
 //!   an `unsafe impl AbiPod` each, three `unsafe`, over the legacy trait of
 //!   `sys/machine/copy.rs`): `TIOCGETA`/`TIOCSETA`, `TIOCGWINSZ` and `TIOCSTSTAMP` read and
 //!   write them with `hal::user::pod_from_bytes`/`pod_to_bytes`, no `unsafe` anywhere.
-//! - `TIOCGTSTAMP` is sized by the kernel's `struct timeval` (`kernel::proc::resource::Timeval`,
-//!   two `i64`s, as LZ's).
-//! - `bsd`'s three headers stay as they are until the terminal moves (N4.7b), when they
-//!   become aliases of these.
+//! - `TIOCGTSTAMP` is sized by `struct timeval`'s image ([`IfTimeval`], two `i64`s).
+//! - N9.0.10a: the three headers are `sysdefs`' (decision 54), `c_abi!` binds every public item
+//!   to its C name and `crate::check` holds its value or layout to the headers' in every build.
+//!   The kernel's users name this module; `bsd`'s three header files are aliases of it.
 
-use sysdefs::base::ioccom::{_io, _ior, _iow};
+use crate::base::ioccom::{_io, _ior, _iow};
+use crate::net::if_::IfTimeval;
 
-use crate::proc::resource::Timeval;
+crate::c_abi! {
+    after "sys/types.h", "sys/time.h", "sys/ioctl.h";
+    rust TTYDEFCHARS;
+    typedef tcflag_t = Tcflag;
+    typedef cc_t = Cc;
+    typedef speed_t = Speed;
+    struct termios = Termios;
+    struct winsize = Winsize;
+    struct tstamps = Tstamps;
+}
 
 /// `tcflag_t`: a set of terminal flags.
 pub type Tcflag = u32;
@@ -382,7 +392,7 @@ impl Termios {
     }
 }
 
-sysdefs::abi_pod!(Termios {
+crate::abi_pod!(Termios {
     c_iflag: Tcflag,
     c_oflag: Tcflag,
     c_cflag: Tcflag,
@@ -497,7 +507,7 @@ pub struct Winsize {
     pub ws_ypixel: u16,
 }
 
-sysdefs::abi_pod!(Winsize {
+crate::abi_pod!(Winsize {
     ws_row: u16,
     ws_col: u16,
     ws_xpixel: u16,
@@ -514,7 +524,7 @@ pub struct Tstamps {
     pub ts_clr: i32,
 }
 
-sysdefs::abi_pod!(Tstamps {
+crate::abi_pod!(Tstamps {
     ts_set: i32,
     ts_clr: i32,
 });
@@ -665,7 +675,7 @@ pub const TIOCFLAG_MDMBUF: i32 = 0x08;
 /// Call hardpps on carrier up.
 pub const TIOCFLAG_PPS: i32 = 0x10;
 /// Get timestamp.
-pub const TIOCGTSTAMP: u64 = _ior::<Timeval>(b't', 91);
+pub const TIOCGTSTAMP: u64 = _ior::<IfTimeval>(b't', 91);
 /// Timestamp reasons.
 pub const TIOCSTSTAMP: u64 = _iow::<Tstamps>(b't', 90);
 
@@ -758,7 +768,7 @@ pub const CRPRNT: Cc = CREPRINT;
 pub const CFLUSH: Cc = CDISCARD;
 
 /// `ttydefchars[NCCS]`: the default control characters, indexed by `V*`.
-pub const TTYDEFCHARS: [Cc; NCCS] = [
+pub const TTYDEFCHARS: [u8; NCCS] = [
     CEOF,
     CEOL,
     CEOL,
@@ -793,42 +803,12 @@ mod tests {
         assert_eq!(core::mem::size_of::<Termios>(), 44);
         assert_eq!(core::mem::size_of::<Winsize>(), 8);
         assert_eq!(core::mem::size_of::<Tstamps>(), 8);
-        assert_eq!(core::mem::size_of::<Timeval>(), 16);
+        assert_eq!(core::mem::size_of::<IfTimeval>(), 16);
         assert!(cceq(3, 3));
         assert!(!cceq(3, 4));
         assert!(!cceq(_POSIX_VDISABLE, _POSIX_VDISABLE));
         assert_eq!(CS8 & CSIZE, CS8);
         assert_eq!(Termios::zeroed(), Termios::default());
-    }
-
-    #[test]
-    fn a_termios_is_the_bytes_userland_passes() {
-        let mut t = Termios::zeroed();
-        t.c_iflag = TTYDEF_IFLAG;
-        t.c_oflag = TTYDEF_OFLAG;
-        t.c_cflag = TTYDEF_CFLAG;
-        t.c_lflag = TTYDEF_LFLAG;
-        t.c_cc = TTYDEFCHARS;
-        t.c_ispeed = TTYDEF_SPEED as i32;
-        t.c_ospeed = TTYDEF_SPEED as i32;
-        let mut b = [0u8; 44];
-        assert!(hal::user::pod_to_bytes(&t, &mut b));
-        assert_eq!(&b[0..4], &TTYDEF_IFLAG.to_ne_bytes());
-        assert_eq!(&b[12..16], &TTYDEF_LFLAG.to_ne_bytes());
-        assert_eq!(&b[16..36], &TTYDEFCHARS);
-        assert_eq!(&b[40..44], &9600i32.to_ne_bytes());
-        assert_eq!(hal::user::pod_from_bytes::<Termios>(&b), Some(t));
-        let ws = Winsize {
-            ws_row: 24,
-            ws_col: 80,
-            ws_xpixel: 1,
-            ws_ypixel: 2,
-        };
-        let mut wb = [0u8; 8];
-        assert!(hal::user::pod_to_bytes(&ws, &mut wb));
-        assert_eq!(&wb[0..2], &24u16.to_ne_bytes());
-        assert_eq!(&wb[2..4], &80u16.to_ne_bytes());
-        assert_eq!(hal::user::pod_from_bytes::<Winsize>(&wb), Some(ws));
     }
 
     #[test]
@@ -847,9 +827,6 @@ mod tests {
         assert_eq!(TIOCSTSTAMP, 0x8008_745a);
         assert_eq!(TIOCUCNTL_SBRK, 123);
         assert_eq!(uioccmd(5), 0x2000_7505);
-        // The kernel's other copy of the two pgrp commands (kernel::sig::sigio's) agrees.
-        assert_eq!(TIOCGPGRP, crate::sig::sigio::TIOCGPGRP);
-        assert_eq!(TIOCSPGRP, crate::sig::sigio::TIOCSPGRP);
     }
 
     #[test]
@@ -866,6 +843,41 @@ mod tests {
         assert_eq!(TTYDEFCHARS[19], 0o377);
         assert_eq!(TTYDEF_CFLAG, 0x0800 | 0x0300 | 0x4000);
         assert_eq!(TTYDEF_SPEED, 9600);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn ttydefchars_match_the_c() {
+        let path = crate::reftest::openbsd_src().join("sys/sys/ttydefaults.h");
+        let text = std::fs::read_to_string(path).unwrap();
+        let start = text.find("ttydefchars[NCCS] = {").unwrap();
+        let body = &text[start..];
+        let body = &body[body.find('{').unwrap() + 1..body.find('}').unwrap()];
+        let names = body.split(',').map(str::trim).filter(|n| !n.is_empty());
+        let values: std::vec::Vec<u8> = names
+            .map(|name| match name {
+                "CEOF" => CEOF,
+                "CEOL" => CEOL,
+                "CERASE" => CERASE,
+                "CWERASE" => CWERASE,
+                "CKILL" => CKILL,
+                "CREPRINT" => CREPRINT,
+                "_POSIX_VDISABLE" => _POSIX_VDISABLE,
+                "CINTR" => CINTR,
+                "CQUIT" => CQUIT,
+                "CSUSP" => CSUSP,
+                "CDSUSP" => CDSUSP,
+                "CSTART" => CSTART,
+                "CSTOP" => CSTOP,
+                "CLNEXT" => CLNEXT,
+                "CDISCARD" => CDISCARD,
+                "CMIN" => CMIN,
+                "CTIME" => CTIME,
+                "CSTATUS" => CSTATUS,
+                other => panic!("{other}: unknown in ttydefchars[]"),
+            })
+            .collect();
+        assert_eq!(values, TTYDEFCHARS);
     }
 
     #[test]

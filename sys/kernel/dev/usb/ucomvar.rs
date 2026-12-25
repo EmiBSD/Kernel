@@ -87,7 +87,7 @@ use crate::dev::device::Bus;
 use crate::dev::usb::ucom::UcomSoftc;
 use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef};
 use crate::proc::{ProcGlue, Thread};
-use crate::tty::termios::Termios;
+use sysdefs::dev::termios::Termios;
 
 /// `UCOMBUSCF_PORTNO`: the index of the `portno` locator.
 pub const UCOMBUSCF_PORTNO: usize = 0;

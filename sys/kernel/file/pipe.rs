@@ -182,11 +182,10 @@ use crate::file::event::{
 use crate::file::{DTYPE_PIPE, File, FileGlue, FileOps, int_arg, set_int_arg};
 use crate::kern::Kern;
 use crate::proc::{ProcGlue, Thread};
-use crate::sig::sigio::{
-    SigioRef, TIOCGPGRP, TIOCSPGRP, pgsigio, sigio_free, sigio_getown, sigio_setown,
-};
+use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
 /// `struct timespec` as the pipe keeps its times: the kernel's one (`kernel::time::clock`, N4.8a).
 pub use crate::time::clock::Timespec;
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `PIPE_SIZE`: pipe buffer size, keep moderate in value, pipes take kva space.
 pub const PIPE_SIZE: usize = 16384;

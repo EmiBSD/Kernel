@@ -3128,6 +3128,282 @@ const _: () = {
     }
 };
 
+// dev/termios.rs: sys/termios.h, sys/ttycom.h, sys/ttydefaults.h
+const _: () = {
+    use crate::dev::termios::*;
+
+    c_value! {
+        VEOF = 0;
+        VEOL = 1;
+        VEOL2 = 2;
+        VERASE = 3;
+        VWERASE = 4;
+        VKILL = 5;
+        VREPRINT = 6;
+        VINTR = 8;
+        VQUIT = 9;
+        VSUSP = 10;
+        VDSUSP = 11;
+        VSTART = 12;
+        VSTOP = 13;
+        VLNEXT = 14;
+        VDISCARD = 15;
+        VMIN = 16;
+        VTIME = 17;
+        VSTATUS = 18;
+        NCCS = 20;
+        _POSIX_VDISABLE = 255;
+        IGNBRK = 1;
+        BRKINT = 2;
+        IGNPAR = 4;
+        PARMRK = 8;
+        INPCK = 16;
+        ISTRIP = 32;
+        INLCR = 64;
+        IGNCR = 128;
+        ICRNL = 256;
+        IXON = 512;
+        IXOFF = 1024;
+        IXANY = 2048;
+        IUCLC = 4096;
+        IMAXBEL = 8192;
+        OPOST = 1;
+        ONLCR = 2;
+        TABDLY = 4;
+        TAB0 = 0;
+        TAB3 = 4;
+        OXTABS = 4;
+        ONOEOT = 8;
+        OCRNL = 16;
+        OLCUC = 32;
+        ONOCR = 64;
+        ONLRET = 128;
+        CIGNORE = 1;
+        CSIZE = 768;
+        CS5 = 0;
+        CS6 = 256;
+        CS7 = 512;
+        CS8 = 768;
+        CSTOPB = 1024;
+        CREAD = 2048;
+        PARENB = 4096;
+        PARODD = 8192;
+        HUPCL = 16384;
+        CLOCAL = 32768;
+        CRTSCTS = 0x10000;
+        CRTS_IFLOW = 0x10000;
+        CCTS_OFLOW = 0x10000;
+        MDMBUF = 0x100000;
+        CHWFLOW = 0x110000;
+        ECHOKE = 1;
+        ECHOE = 2;
+        ECHOK = 4;
+        ECHO = 8;
+        ECHONL = 16;
+        ECHOPRT = 32;
+        ECHOCTL = 64;
+        ISIG = 128;
+        ICANON = 256;
+        ALTWERASE = 512;
+        IEXTEN = 1024;
+        EXTPROC = 2048;
+        TOSTOP = 0x400000;
+        FLUSHO = 0x800000;
+        XCASE = 0x1000000;
+        NOKERNINFO = 0x2000000;
+        PENDIN = 0x20000000;
+        NOFLSH = 0x80000000;
+        TCSANOW = 0;
+        TCSADRAIN = 1;
+        TCSAFLUSH = 2;
+        TCSASOFT = 16;
+        B0 = 0;
+        B50 = 50;
+        B75 = 75;
+        B110 = 110;
+        B134 = 134;
+        B150 = 150;
+        B200 = 200;
+        B300 = 300;
+        B600 = 600;
+        B1200 = 1200;
+        B1800 = 1800;
+        B2400 = 2400;
+        B4800 = 4800;
+        B9600 = 9600;
+        B19200 = 19200;
+        B38400 = 38400;
+        B7200 = 7200;
+        B14400 = 14400;
+        B28800 = 28800;
+        B57600 = 57600;
+        B76800 = 0x12c00;
+        B115200 = 0x1c200;
+        B230400 = 0x38400;
+        EXTA = 19200;
+        EXTB = 38400;
+        TCIFLUSH = 1;
+        TCOFLUSH = 2;
+        TCIOFLUSH = 3;
+        TCOOFF = 1;
+        TCOON = 2;
+        TCIOFF = 3;
+        TCION = 4;
+        TIOCM_LE = 1;
+        TIOCM_DTR = 2;
+        TIOCM_RTS = 4;
+        TIOCM_ST = 8;
+        TIOCM_SR = 16;
+        TIOCM_CTS = 32;
+        TIOCM_CAR = 64;
+        TIOCM_CD = 64;
+        TIOCM_RNG = 128;
+        TIOCM_RI = 128;
+        TIOCM_DSR = 256;
+        TIOCEXCL = 0x2000740d;
+        TIOCNXCL = 0x2000740e;
+        TIOCFLUSH = 0x80047410;
+        TIOCGETA = 0x402c7413;
+        TIOCSETA = 0x802c7414;
+        TIOCSETAW = 0x802c7415;
+        TIOCSETAF = 0x802c7416;
+        TIOCGETD = 0x4004741a;
+        TIOCSETD = 0x8004741b;
+        TIOCSETVERAUTH = 0x8004741c;
+        TIOCCLRVERAUTH = 0x2000741d;
+        TIOCCHKVERAUTH = 0x2000741e;
+        TIOCSBRK = 0x2000747b;
+        TIOCCBRK = 0x2000747a;
+        TIOCSDTR = 0x20007479;
+        TIOCCDTR = 0x20007478;
+        TIOCGPGRP = 0x40047477;
+        TIOCSPGRP = 0x80047476;
+        TIOCOUTQ = 0x40047473;
+        TIOCNOTTY = 0x20007471;
+        TIOCPKT = 0x80047470;
+        TIOCPKT_DATA = 0;
+        TIOCPKT_FLUSHREAD = 1;
+        TIOCPKT_FLUSHWRITE = 2;
+        TIOCPKT_STOP = 4;
+        TIOCPKT_START = 8;
+        TIOCPKT_NOSTOP = 16;
+        TIOCPKT_DOSTOP = 32;
+        TIOCPKT_IOCTL = 64;
+        TIOCSTOP = 0x2000746f;
+        TIOCSTART = 0x2000746e;
+        TIOCMSET = 0x8004746d;
+        TIOCMBIS = 0x8004746c;
+        TIOCMBIC = 0x8004746b;
+        TIOCMGET = 0x4004746a;
+        TIOCREMOTE = 0x80047469;
+        TIOCGWINSZ = 0x40087468;
+        TIOCSWINSZ = 0x80087467;
+        TIOCUCNTL = 0x80047466;
+        TIOCUCNTL_SBRK = 123;
+        TIOCUCNTL_CBRK = 122;
+        TIOCSTAT = 0x20007465;
+        TIOCGSID = 0x40047463;
+        TIOCCONS = 0x80047462;
+        TIOCSCTTY = 0x20007461;
+        TIOCEXT = 0x80047460;
+        TIOCSIG = 0x8004745f;
+        TIOCDRAIN = 0x2000745e;
+        TIOCGFLAGS = 0x4004745d;
+        TIOCSFLAGS = 0x8004745c;
+        TIOCFLAG_SOFTCAR = 1;
+        TIOCFLAG_CLOCAL = 2;
+        TIOCFLAG_CRTSCTS = 4;
+        TIOCFLAG_MDMBUF = 8;
+        TIOCFLAG_PPS = 16;
+        TIOCGTSTAMP = 0x4010745b;
+        TIOCSTSTAMP = 0x8008745a;
+        TIOCMODG = 0x4004746a;
+        TIOCMODS = 0x8004746d;
+        TTYDISC = 0;
+        TABLDISC = 3;
+        SLIPDISC = 4;
+        PPPDISC = 5;
+        STRIPDISC = 6;
+        NMEADISC = 7;
+        MSTSDISC = 8;
+        ENDRUNDISC = 9;
+        TTYDEF_IFLAG = 11010;
+        TTYDEF_OFLAG = 3;
+        TTYDEF_LFLAG = 1483;
+        TTYDEF_CFLAG = 19200;
+        TTYDEF_SPEED = 9600;
+        CEOF = 4;
+        CEOL = 255;
+        CERASE = 127;
+        CINTR = 3;
+        CSTATUS = 255;
+        CKILL = 21;
+        CMIN = 1;
+        CQUIT = 28;
+        CSUSP = 26;
+        CTIME = 0;
+        CDSUSP = 25;
+        CSTART = 17;
+        CSTOP = 19;
+        CLNEXT = 22;
+        CDISCARD = 15;
+        CWERASE = 23;
+        CREPRINT = 18;
+        CEOT = 4;
+        CBRK = 255;
+        CRPRNT = 18;
+        CFLUSH = 15;
+    }
+    c_sign! {
+        Tcflag: unsigned;
+        Cc: unsigned;
+        Speed: unsigned;
+    }
+    // tcflag_t
+    c_layout! { Tcflag: 4, 4 {} }
+    // cc_t
+    c_layout! { Cc: 1, 1 {} }
+    // speed_t
+    c_layout! { Speed: 4, 4 {} }
+    // struct termios
+    c_layout! { Termios: 44, 4 {
+        c_iflag: 0, 4;
+        c_oflag: 4, 4;
+        c_cflag: 8, 4;
+        c_lflag: 12, 4;
+        c_cc: 16, 20;
+        c_ispeed: 36, 4;
+        c_ospeed: 40, 4;
+    } }
+    // struct winsize
+    c_layout! { Winsize: 8, 2 {
+        ws_row: 0, 2;
+        ws_col: 2, 2;
+        ws_xpixel: 4, 2;
+        ws_ypixel: 6, 2;
+    } }
+    // struct tstamps
+    c_layout! { Tstamps: 8, 4 {
+        ts_set: 0, 4;
+        ts_clr: 4, 4;
+    } }
+    c_field_sign! {
+        Termios.c_iflag: unsigned;
+        Termios.c_oflag: unsigned;
+        Termios.c_cflag: unsigned;
+        Termios.c_lflag: unsigned;
+        Termios.c_cc: unsigned;
+        Termios.c_ispeed: signed;
+        Termios.c_ospeed: signed;
+        Winsize.ws_row: unsigned;
+        Winsize.ws_col: unsigned;
+        Winsize.ws_xpixel: unsigned;
+        Winsize.ws_ypixel: unsigned;
+        Tstamps.ts_set: signed;
+        Tstamps.ts_clr: signed;
+    }
+};
+
 // dev/usb/usb.rs: dev/usb/usb.h
 const _: () = {
     use crate::dev::usb::usb::*;

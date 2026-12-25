@@ -137,8 +137,8 @@ use crate::fs::subr::{cdevvp, vcount, vfinddev, vrele};
 use crate::fs::vnode::{VCHR, Vnode};
 use crate::net::if_var::AtomicCell;
 use crate::proc::{ProcGlue, Thread, suser};
-use crate::tty::termios::TIOCCONS;
 use crate::tty::{Tty, constty, set_constty};
+use sysdefs::dev::termios::TIOCCONS;
 
 /// Values for `cn_pri`: policy for console selection.
 ///

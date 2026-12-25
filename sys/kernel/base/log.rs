@@ -214,10 +214,9 @@ use crate::file::uio::{Iovec, Uio, UioMove, UioRw, UioSeg};
 use crate::file::{FileRef, FileSlot};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::PZERO;
-use crate::sig::sigio::{
-    SigioRef, TIOCGPGRP, TIOCSPGRP, pgsigio, sigio_free, sigio_getown, sigio_init,
-};
+use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_init};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 // <sys/syslog.h>
 

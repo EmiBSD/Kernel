@@ -193,16 +193,16 @@ use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::time::clock::sec_to_nsec;
-use crate::tty::termios::{
-    CLOCAL, CRTSCTS, HUPCL, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCFLAG_CLOCAL, TIOCFLAG_CRTSCTS,
-    TIOCFLAG_MDMBUF, TIOCFLAG_SOFTCAR, TIOCGFLAGS, TIOCM_CD, TIOCM_CTS, TIOCM_DSR, TIOCM_DTR,
-    TIOCM_RI, TIOCM_RTS, TIOCMBIC, TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS,
-    TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, TTYDEF_SPEED, Termios,
-};
 use crate::tty::{
     TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTCLOS,
     TTIPRI, TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater, ttwakeup,
     ttwakeupwr, ttychars, ttyclose, ttyflush, ttyfree, ttymalloc, ttysleep, ttytstamp,
+};
+use sysdefs::dev::termios::{
+    CLOCAL, CRTSCTS, HUPCL, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCFLAG_CLOCAL, TIOCFLAG_CRTSCTS,
+    TIOCFLAG_MDMBUF, TIOCFLAG_SOFTCAR, TIOCGFLAGS, TIOCM_CD, TIOCM_CTS, TIOCM_DSR, TIOCM_DTR,
+    TIOCM_RI, TIOCM_RTS, TIOCMBIC, TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS,
+    TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, TTYDEF_SPEED, Termios,
 };
 
 /// `UCOMUNIT_MASK`.
@@ -1655,7 +1655,7 @@ mod tests {
     use crate::dev::usb::usbdi::{USBD_STALLED, usbd_deactivate, usbd_pipe_first};
     use crate::file::event::tests::{Kg, setup, thread_of};
     use crate::testutil::printf_count;
-    use crate::tty::termios::{CREAD, ICANON, TIOCM_CAR, Tcflag};
+    use sysdefs::dev::termios::{CREAD, ICANON, TIOCM_CAR, Tcflag};
 
     /// The rows' ucom.
     static UCOM: Typed<UcomDriver<Kg>> = Typed::NEW;

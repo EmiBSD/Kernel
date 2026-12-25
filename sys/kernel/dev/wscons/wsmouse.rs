@@ -329,9 +329,10 @@ use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::{PZERO, tsleep_nsec, wakeup_all};
-use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
+use crate::sig::sigio::{sigio_getown, sigio_setown};
 use crate::time::clock::Timespec;
 use crate::time::tc::getnanotime;
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `WSMOUSE_DEFAULT_PRESSURE`: drivers for touchpads that don't report pressure values can
 /// pass it to `wsmouse_touch` or `wsmouse_mtstate`. Use a synaptics-compatible value.

@@ -172,15 +172,15 @@ use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::time::clock::delay;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use crate::tty::termios::{
-    B38400, CLOCAL, CRTSCTS, CS5, CS6, CSIZE, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCGFLAGS, TIOCMBIC,
-    TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS, TTYDEF_CFLAG, TTYDEF_IFLAG,
-    TTYDEF_LFLAG, TTYDEF_OFLAG, Tcflag, Termios,
-};
 use crate::tty::{
     TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
     TTOPEN, TTOPRI, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater,
     ttwakeupwr, ttychars, ttyclose, ttymalloc, ttysleep,
+};
+use sysdefs::dev::termios::{
+    B38400, CLOCAL, CRTSCTS, CS5, CS6, CSIZE, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCGFLAGS, TIOCMBIC,
+    TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS, TTYDEF_CFLAG, TTYDEF_IFLAG,
+    TTYDEF_LFLAG, TTYDEF_OFLAG, Tcflag, Termios,
 };
 
 /// `pluartdev`, `cdev_tty_init(3/*XXX NUART */ ,pluart)`: pluart(4)'s row of the device switch,
@@ -1368,7 +1368,7 @@ mod tests {
     use crate::file::uio::Iovec;
     use crate::fs::vnode::IO_NDELAY;
     use crate::testutil;
-    use crate::tty::termios::{B115200, TTYDEF_CFLAG};
+    use sysdefs::dev::termios::{B115200, TTYDEF_CFLAG};
 
     const PAGE: usize = 4096;
 

@@ -194,12 +194,12 @@ use crate::net::sockbuf::SS_DNS;
 use crate::sig::{PsGuard, sigabort, single_thread_clear, single_thread_set};
 use crate::tty::PTMGET;
 use crate::tty::pty::{PtcDev, PtmDev};
-use crate::tty::termios::{
+use crate::vm::types::VmProt;
+use sysdefs::dev::termios::{
     TIOCCBRK, TIOCCDTR, TIOCEXCL, TIOCEXT, TIOCFLUSH, TIOCGETA, TIOCGPGRP, TIOCGWINSZ, TIOCSBRK,
     TIOCSCTTY, TIOCSDTR, TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSPGRP, TIOCSTART, TIOCSTAT,
     TIOCSWINSZ, TIOCUCNTL,
 };
-use crate::vm::types::VmProt;
 
 /// `AF_INET` as the checks take a family (an `int`).
 const INET: i32 = AF_INET as i32;
@@ -1549,8 +1549,8 @@ pub(crate) mod tests {
     use crate::sig::{setsigvec, siginit, test_sigacts};
     use crate::testutil::{self, TestFileData, test_vnode};
     use crate::tty::pty::PtsDev;
-    use crate::tty::termios::{TIOCOUTQ, TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
     use crate::tty::{TS_CARR_ON, TS_ISOPEN, TtyRef, ttioctl, ttsetwater, ttychars, ttymalloc};
+    use sysdefs::dev::termios::{TIOCOUTQ, TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
 
     /// A glue that pins its threads, as `bsd`'s does.
     mod glue {

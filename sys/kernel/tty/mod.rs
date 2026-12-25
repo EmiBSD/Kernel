@@ -169,7 +169,7 @@
 //! - `cc = tp->t_cc` (a pointer to the live array) is a copy taken where the C takes the
 //!   pointer, read again where a sleep or a call out could have changed it (LZ's).
 //! - `CCEQ` and `TTBREAKC` compare the `int` character, `TTY_QUOTE` included, as the C does
-//!   (`cceq` on an `int`); `kernel::tty::termios::cceq` takes bytes and is for the drivers (LZ's).
+//!   (`cceq` on an `int`); `sysdefs::dev::termios::cceq` takes bytes and is for the drivers (LZ's).
 //! - `ttread`'s `VMIN`/`VTIME` timer is a `struct timeout` on `ttread`'s stack instead of a
 //!   `malloc(M_TEMP)` one (its argument is the channel it wakes, never followed); it is
 //!   deleted on every way out, as the C frees it (LZ's).
@@ -243,7 +243,6 @@
 
 pub mod clist;
 pub mod pty;
-pub mod termios;
 pub mod tty_tty;
 
 use core::fmt;
@@ -291,12 +290,11 @@ use crate::proc::{
     PgrpRef, ProcGlue, Process, SONPROC, SRUN, SessionRef, Thread, U8Word, pgfind, prfind,
 };
 use crate::sched::{FSCALE, FSHIFT, NOWAKE, PZERO};
-use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP};
 use crate::sig::{pgsignal, prsignal, sigismasked, sigpending};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 use crate::tty::clist::Clist;
 pub use crate::tty::clist::TTY_QUOTE;
-use crate::tty::termios::{
+use sysdefs::dev::termios::{
     _POSIX_VDISABLE, ALTWERASE, BRKINT, CEOT, CHWFLOW, CIGNORE, CLOCAL, CREAD, Cc, ECHO, ECHOCTL,
     ECHOE, ECHOK, ECHOKE, ECHONL, ECHOPRT, EXTPROC, FLUSHO, ICANON, ICRNL, IEXTEN, IGNBRK, IGNCR,
     IGNPAR, IMAXBEL, INLCR, INPCK, ISIG, ISTRIP, IUCLC, IXANY, IXOFF, IXON, MDMBUF, NCCS, NOFLSH,
@@ -308,6 +306,7 @@ use crate::tty::termios::{
     VKILL, VLNEXT, VMIN, VQUIT, VREPRINT, VSTART, VSTATUS, VSTOP, VSUSP, VTIME, VWERASE, Winsize,
     XCASE, ctrl,
 };
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `IO_NDELAY` (`<sys/vnode.h>`): an I/O that must not block (`FNONBLOCK` on the file).
 pub const IO_NDELAY: i32 = 0x10;
@@ -4661,7 +4660,39 @@ pub(crate) mod tests {
     use crate::fs::spec::RowSwitch;
     use crate::proc::{Pgrp, enternewpgrp, enterthispgrp, pgrp_alloc, session_alloc};
     use crate::testutil;
-    use crate::tty::termios::{TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
+    use sysdefs::dev::termios::{
+        TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, TTYDEF_SPEED,
+    };
+
+    #[test]
+    fn a_termios_is_the_bytes_userland_passes() {
+        let mut t = Termios::zeroed();
+        t.c_iflag = TTYDEF_IFLAG;
+        t.c_oflag = TTYDEF_OFLAG;
+        t.c_cflag = TTYDEF_CFLAG;
+        t.c_lflag = TTYDEF_LFLAG;
+        t.c_cc = TTYDEFCHARS;
+        t.c_ispeed = TTYDEF_SPEED as i32;
+        t.c_ospeed = TTYDEF_SPEED as i32;
+        let mut b = [0u8; 44];
+        assert!(hal::user::pod_to_bytes(&t, &mut b));
+        assert_eq!(&b[0..4], &TTYDEF_IFLAG.to_ne_bytes());
+        assert_eq!(&b[12..16], &TTYDEF_LFLAG.to_ne_bytes());
+        assert_eq!(&b[16..36], &TTYDEFCHARS);
+        assert_eq!(&b[40..44], &9600i32.to_ne_bytes());
+        assert_eq!(hal::user::pod_from_bytes::<Termios>(&b), Some(t));
+        let ws = Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 1,
+            ws_ypixel: 2,
+        };
+        let mut wb = [0u8; 8];
+        assert!(hal::user::pod_to_bytes(&ws, &mut wb));
+        assert_eq!(&wb[0..2], &24u16.to_ne_bytes());
+        assert_eq!(&wb[2..4], &80u16.to_ne_bytes());
+        assert_eq!(hal::user::pod_from_bytes::<Winsize>(&wb), Some(ws));
+    }
 
     /// The major of the tests' ttys.
     const TTY_MAJOR: u32 = 12;

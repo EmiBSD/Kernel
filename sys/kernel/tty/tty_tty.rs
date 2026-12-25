@@ -95,7 +95,6 @@ use sysdefs::base::types::Dev;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use super::Tty;
-use super::termios::{TIOCCHKVERAUTH, TIOCCLRVERAUTH, TIOCNOTTY, TIOCSCTTY, TIOCSETVERAUTH};
 use crate::dev::conf::{CharDevice, DevKind};
 use crate::file::event::{__EV_POLL, __EV_SELECT, Knote, seltrue_kqfilter};
 use crate::file::uio::Uio;
@@ -103,6 +102,7 @@ use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, Vnode, vn_lock};
 use crate::fs::vops::{Cred, vop_ioctl, vop_kqfilter, vop_open, vop_read, vop_unlock, vop_write};
 use crate::proc::{PS_CONTROLT, ProcGlue, Thread, suser, verauth_clear, verauth_set};
+use sysdefs::dev::termios::{TIOCCHKVERAUTH, TIOCCLRVERAUTH, TIOCNOTTY, TIOCSCTTY, TIOCSETVERAUTH};
 
 /// `/dev/tty`'s row of the device switch, `cdev_ctty_init(1,ctty)`.
 pub struct CttyDev<G>(PhantomData<fn() -> G>);
@@ -287,9 +287,9 @@ mod tests {
         session_alloc, thread_alloc,
     };
     use crate::tty::pty::{PtcDev, PtsDev, ptyattach};
-    use crate::tty::termios::{TIOCGPGRP, TIOCGWINSZ};
     use crate::tty::{TS_ISOPEN, TtyRef};
     use sysdefs::base::types::makedev;
+    use sysdefs::dev::termios::{TIOCGPGRP, TIOCGWINSZ};
 
     type G = TestGlue;
     type T = &'static Thread<G>;
