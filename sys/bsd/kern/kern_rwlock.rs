@@ -536,7 +536,7 @@ pub fn rw_status(rwl: &Rwlock) -> i32 {
 /// Whether the `DIAGNOSTIC` assertions are to be skipped (after a panic or inside ddb).
 #[cfg(feature = "diagnostic")]
 fn rw_assert_skip() -> bool {
-    crate::kern::subr_prf::panicstr() || crate::kern::init_main::DB_ACTIVE.load(Ordering::Relaxed)
+    hal::cpu::past_caring()
 }
 
 /// `rw_assert_wrlock` (`DIAGNOSTIC`).

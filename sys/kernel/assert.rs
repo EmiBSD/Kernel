@@ -19,11 +19,8 @@
 /* <CODE> */
 //! The kernel crate's `KASSERT(9)` and `panic(9)`.
 //!
-//! The kernel crate names nothing of `bsd`, so it cannot call `panic()` of
-//! `kern/subr_prf.rs`, and it does not need to: every kernel image has one panic handler (the
-//! `#[panic_handler]` of the crate that links the image, `bsd`'s `lib.rs` today), and that
-//! handler is `panic(9)` with the message it was given (`sys/hal/assert.rs` says the same of
-//! `hal`). So [`kpanic`] is `core::panic!`: in the kernel the message reaches `panic(9)`
+//! Every kernel image has one panic handler, `hal::panic`'s, which is `panic(9)` with the message it
+//! was given. So [`kpanic`] is `core::panic!`: in the kernel the message reaches `panic(9)`
 //! unchanged, on the host it is the unwinding panic `#[should_panic]` sees.
 //!
 //! [`kassert`] is `KASSERT(9)`: active under feature `diagnostic` (OpenBSD's `option

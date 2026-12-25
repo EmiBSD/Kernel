@@ -38,6 +38,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bridges;
+use crate::panic::PanicMsg;
 
 /// The lines printed before `printf(9)` was registered.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -56,13 +57,20 @@ pub trait Printf: Sync {
         self.printf(args);
     }
 
-    /// `fault(fmt, ...)` of the machine's trap code (arm64's `trap.c`): `panicstr` claimed
-    /// for the running CPU's panic buffer, `args` formatted into it and printed
-    /// (`db_printf("%s\n")` under `DDB`), before the `panic(9)` or the debugger that follows.
-    /// `panicstr`, the panic buffer and `db_printf` are `bsd`'s (`subr_prf.rs`, the machine's
-    /// `cpu_info`, ddb) until N9. The default prints the line.
+    /// The end of `fault(fmt, ...)` of the machine's trap code (`crate::panic::fault`, which
+    /// claimed `panicstr`): its message on a line of its own (`db_printf("%s\n")` under `DDB`),
+    /// before the `panic(9)` or the debugger that follows. The default prints the line.
     fn fault(&self, args: fmt::Arguments<'_>) {
         self.printf(format_args!("{args}\n"));
+    }
+
+    /// `panic(9)` from where `panicstr` is claimed on (`crate::panic`): `panic: ` and the
+    /// message, then ddb or a stack trace, then `reboot(9)`, without a sync if the message says
+    /// so ([`PanicMsg::nosync`]). It may panic itself: the machine's handler counts. The
+    /// default prints the line and stops the machine.
+    fn panic(&self, msg: &PanicMsg<'_>) -> ! {
+        self.printf(format_args!("panic: {msg}\n"));
+        crate::panic::stop()
     }
 
     /// `splassert_fail(wantipl, haveipl, func)`: an `spl` assertion failed; the kernel's
@@ -86,8 +94,7 @@ pub fn printf(args: fmt::Arguments<'_>) {
     }
 }
 
-/// `fault(fmt, ...)` of the machine's trap code ([`Printf::fault`]); dropped (and counted)
-/// before `printf` is registered.
+/// [`Printf::fault`]; dropped (and counted) before `printf` is registered.
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
     allow(dead_code, reason = "the machine's trap code alone calls it")

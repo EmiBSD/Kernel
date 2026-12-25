@@ -66,7 +66,7 @@
 //! - A fault while a command loop runs (`db_recover`) cannot `longjmp` back into
 //!   `db_command_loop`: `db_ktrap` prints `Faulted in DDB` and returns at once (before the
 //!   `MULTIPROCESSOR` loop, where the C checks inside it), and `do_el1h_sync` panics.
-//!   `db_active` is the boolean of `init_main.rs`, not a counter.
+//!   `db_active` is a session of `hal`'s token (`DbCallToken::session`), not a counter.
 //! - With `MULTIPROCESSOR`, `db_ktrap` stays at `splhigh` for its whole `db_enter_ddb` loop,
 //!   where the C drops back to the trapped level between iterations. A CPU that handed the
 //!   debugger to another one (`machine ddbcpu`) waits in `db_enter_ddb` with interrupts on;
@@ -174,10 +174,9 @@ use crate::arch::arm64::include::intr::ARM_IPI_DDB;
 use crate::db_reg_var;
 #[cfg(feature = "multiprocessor")]
 use crate::ddb::db_command::{DB_CMD_LOOP_DONE, DbResult};
-use crate::ddb::db_command::{DB_RECOVER, DbCommand};
+use crate::ddb::db_command::{DB_RECOVER, DbCommand, db_call_token};
 use crate::ddb::db_trap::db_trap;
 use crate::ddb::db_variables::DbVariable;
-use crate::kern::init_main::DB_ACTIVE;
 #[cfg(feature = "multiprocessor")]
 use crate::kern::kern_lock::{db_mtx_enter, db_mtx_leave};
 use crate::kern::subr_prf::db_printf;
@@ -386,13 +385,11 @@ fn db_ktrap_inddb(type_: i32, regs: &mut DbRegs, nested: bool) {
 
     let s = splhigh();
     // A nested trap leaves the outer level in the debugger (see the module's deviations).
-    let was_active = DB_ACTIVE.swap(true, Ordering::Relaxed);
-    hal::cpu::set_db_active(true);
+    let session = db_call_token().session();
     cnpollc(true);
     db_trap(type_, 0 /* code */);
     cnpollc(false);
-    DB_ACTIVE.store(was_active, Ordering::Relaxed);
-    hal::cpu::set_db_active(was_active);
+    drop(session);
     splx(s);
 
     // SAFETY: as above; db_trap has returned, no other CPU is in the debugger yet, and no

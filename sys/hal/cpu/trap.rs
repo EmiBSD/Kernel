@@ -29,8 +29,7 @@
 //! (`kernel::dev::arm64::cpu::flush_bp`, which the kernel's trap code calls itself) and
 //! `ci_serror` the machine's SError entry's own test of `MIDR_EL1` (N7.2c c2: the
 //! `CpuHooks` bridge is gone); the kernel debugger
-//! (`db_ktrap`) is [`Debugger`]; `fault()`'s claim of the CPU's panic buffer is `printf`'s
-//! (`hal::prf::Printf::fault`, `bsd`'s `panicstr` until N9).
+//! (`db_ktrap`) is [`Debugger`]; `fault()` is `crate::panic`'s.
 //!
 //! **Before registration** (early boot): a kernel page fault is a failed fault (the
 //! `pcb_onfault` recovery, else `panic(9)`, as an unserved `uvm_fault`); the hooks do nothing
@@ -57,13 +56,15 @@
 //! - `ci_flush_bp`, `ci_serror` (`struct cpu_info`'s function pointers) were `CpuHooks`
 //!   (N4.8b to N7.2c c2), over `bsd`'s `cpu.c`; with `cpu.c` the kernel's, the flush is the
 //!   kernel's own call, `ci_serror` (Apple's report) the SError entry's test of the running
-//!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call, and
-//!   `fault()`'s panic buffer `printf`'s (`Printf::fault`).
+//!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call.
+//! - N9.11: `db_active` is on while a [`DbSession`] lives, which only the token's holder opens
+//!   ([`DbCallToken::session`]); LZ's ddb wrote a public flag.
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::bridges::AlreadyRegistered;
+use crate::panic::DbSession;
 use crate::sync::once::OnceStatic;
 use crate::sync::percpu::PerCpu;
 use crate::vm::pmap::{Pmap, VmProt};
@@ -220,7 +221,7 @@ impl fmt::Display for Faulted {
 
 /// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
 /// of any kernel address with ten words, and a read of the word at any address, whose faults
-/// come back as [`Faulted`]. One per kernel, taken once by `bsd`'s boot
+/// come back as [`Faulted`]; and to be in ddb ([`DbCallToken::session`]). One per kernel, taken once by `bsd`'s boot
 /// (`hal_bridges_first`, beside `KcopyToken`, before any code of the kernel or ABI crates
 /// runs: their later takes get `None`), for ddb only.
 ///
@@ -246,6 +247,13 @@ impl DbCallToken {
         } else {
             Some(&DB_CALL_TOKEN)
         }
+    }
+
+    /// `db_active++`, and `db_active--` when the session is dropped: this CPU is in ddb, where
+    /// no mutex excludes ([`crate::panic::past_caring`]). ddb opens one once it is the only CPU
+    /// running (`db_enter_ddb`), and one inside another for a trap taken in ddb.
+    pub fn session(&self) -> DbSession<'static> {
+        DbSession::enter()
     }
 
     /// ddb's `call`: the function at `fn_va` called with `args` (ten `long`s, as the C's
@@ -412,13 +420,19 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
 }
 
 /// `db_ktrap(kind, frame)` when a debugger is registered; `None` without one (the C built
-/// without `DDB`).
+/// without `DDB`). A panic under way does not count against those of the debugger's commands
+/// (`crate::panic`'s bound).
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
-    DEBUGGER.get().map(|d| d.ktrap(kind, frame))
+    let d = DEBUGGER.get()?;
+    let core = crate::cpu::curcpu();
+    let depth = core.set_panic_depth(0);
+    let handled = d.ktrap(kind, frame);
+    core.set_panic_depth(depth);
+    Some(handled)
 }
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).

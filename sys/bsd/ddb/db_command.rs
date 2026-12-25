@@ -135,8 +135,6 @@
 //!   [`db_put_value`], [`db_printsym`] and [`db_print_loc_and_inst`] are visible stand-ins
 //!   (the first two fail the command, the last two print the address as a number);
 //!   `db_find_xtrn_sym_and_offset` finds no symbol, as the C does with an empty table.
-//! - `show panic` reads `panicstr`'s message (`subr_prf.rs` keeps one panic buffer, not one
-//!   per CPU) and names the CPU running the debugger.
 //! - `db_fncall` refuses the address 0 ("Bad function"), which Rust cannot call; any other
 //!   address is called as C does, with ten `long` arguments.
 //!
@@ -183,7 +181,7 @@ use crate::kern::init_main::PROC0;
 use crate::kern::kern_xxx::reboot;
 use crate::kern::proc_glue::tfind;
 use crate::kern::subr_log::Buf;
-use crate::kern::subr_prf::{Str, db_printf, panicstr_message};
+use crate::kern::subr_prf::{Str, db_printf};
 use crate::kern::uipc_mbuf::{m_print, m_print_chain, m_print_packet};
 use crate::kern::uipc_socket::so_print;
 use crate::machine::Machine;
@@ -654,16 +652,16 @@ fn db_swap_print_cmd(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]) 
     db_stub!("swap_print_all (uvm_swap.c)")
 }
 
-/// `db_show_panic_cmd`: `show panic`: the panic message, `*` before the panicking CPU.
+/// `db_show_panic_cmd`: `show panic`: the message of each CPU that panicked, `*` before the
+/// first.
 fn db_show_panic_cmd(_addr: DbExpr, _have: bool, _count: DbExpr, _modif: &[u8]) -> DbResult {
-    let mut msg = [0u8; 512];
-    if panicstr_message(&mut msg) {
-        db_printf(format_args!(
-            "*cpu{}: {}\n",
-            Machine::cpu_info_unit(curcpu()),
-            Str(&msg)
-        ));
-    } else {
+    let mut panicked = false;
+    for (first, cpu, msg) in hal::panic::messages() {
+        let prefix = if first { "*" } else { " " };
+        db_printf(format_args!("{prefix}cpu{}: {msg}\n", cpu.number()));
+        panicked = true;
+    }
+    if !panicked {
         db_printf(format_args!("the kernel did not panic\n")); // yet
     }
     Ok(())

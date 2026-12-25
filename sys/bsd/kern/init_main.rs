@@ -102,7 +102,7 @@
 //!   process 0 and init.
 
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::dev::rnd::{arc4random, random_start};
 use crate::kern::kern_clockintr::clockqueue_init;
@@ -182,8 +182,6 @@ Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n
 /// since N7.boot9 (its `boot(9)` stores the flags of the way down), under its `bsd` path for
 /// `bsd`'s readers (scaffolding until N9).
 pub use kernel::base::reboot::BOOTHOWTO;
-/// `db_active`: running currently inside `ddb(4)`.
-pub static DB_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// `ncpus`: number of CPUs running the kernel.
 pub static NCPUS: AtomicI32 = AtomicI32::new(1);
 /// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since

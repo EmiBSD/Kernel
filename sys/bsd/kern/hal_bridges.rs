@@ -331,9 +331,16 @@ impl Printf for BsdPrintf {
         crate::kern::subr_prf::splassert_fail(wantipl, haveipl, func);
     }
 
-    /// `fault()`: the machine's (arm64: `panicstr` for the CPU's `ci_panicbuf`, `db_printf`).
+    /// The line of the trap code's `fault()` (`machdep.c`): `db_printf("%s\n")`.
     fn fault(&self, args: core::fmt::Arguments<'_>) {
-        <crate::machine::Machine as crate::machine::Cpu>::fault(args);
+        // An exception before `getbootinfo` gave this CPU its `curcpu()`: without one what
+        // follows would fault again, for ever.
+        <crate::machine::Machine as crate::machine::Cpu>::panic_early();
+        crate::kern::subr_prf::db_printf(format_args!("{args}\n"));
+    }
+
+    fn panic(&self, msg: &hal::panic::PanicMsg<'_>) -> ! {
+        crate::kern::subr_prf::panicked(msg)
     }
 }
 

@@ -93,8 +93,8 @@ paid_by = "N9"
 # crate's lines (kernel::base::prf: unported!, vm::page, vm::pmemrange, vm::km) go through it.
 # N7.2a2: splassert_fail (hal::cpu::intr::splassert_check's report, under bsd's
 # splassert_ctl), so the kernel's GICs check splassert as LZ's table did (both since N7.2a3).
-# N7.2c c2: fault (the trap code's fault(): bsd's panicstr claimed for the machine's ci_panicbuf,
-# db_printf; arm64's Machine::fault), which the gone CpuHooks bridge carried; default the line.
+# N9.11: fault and panic, what the trap code's fault() and the panic handler (hal::panic) print and
+# do once panicstr is claimed and the CPU's message kept; defaults: the line, and the machine stopped.
 # subr_prf goes with the bsd crate.
 # hal::prf::Printf
 [[bridge]]

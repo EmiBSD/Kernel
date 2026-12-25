@@ -67,7 +67,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::ddb::db_command::{DB_DOT, db_command_loop, db_print_loc_and_inst, db_show_all_procs};
 use crate::ddb::db_output::db_print_position;
 use crate::ddb::db_run::{DB_INST_COUNT, db_restart_at_pc, db_stop_at_pc};
-use crate::kern::subr_prf::{db_printf, panicstr};
+use crate::kern::subr_prf::db_printf;
 use crate::machine::db_machdep::{
     db_stack_trace_print, is_breakpoint_trap, is_watchpoint_trap, pc_regs,
 };
@@ -102,7 +102,7 @@ pub fn db_trap(type_: i32, code: i32) {
         DB_DOT.store(db_dot, Ordering::Relaxed);
         db_print_loc_and_inst(db_dot);
 
-        if panicstr() {
+        if hal::cpu::panicking() {
             if !DDB_MSG_SHOWN.load(Ordering::Relaxed) {
                 // show on-proc threads
                 let _ = db_show_all_procs(0, false, 0, b"o");

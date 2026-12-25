@@ -183,7 +183,7 @@
 //!   memory. The tree is parsed once (`initarm` did it again). The message buffer is set up
 //!   right after `curcpu()`, before anything can print, and the debugger is registered before
 //!   both (`kern::hal_bridges::hal_bridges_first`): an exception between the two gives the CPU
-//!   its `curcpu()` first ([`fault`], `db_ktrap`: `Cpu::panic_early`).
+//!   its `curcpu()` first (`printf`'s `fault`, `db_ktrap`: `Cpu::panic_early`).
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
@@ -196,7 +196,7 @@ use crate::arch::arm64::include::armreg::{MPIDR_AFF, read_specialreg};
 use crate::arch::arm64::include::cpu::{
     CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
     CPU_ID_AA64MMFR1, CPU_ID_AA64MMFR2, CPU_ID_AA64PFR0, CPU_ID_AA64PFR1, CPU_ID_AA64SMFR0,
-    CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION, CiPtr, CpuInfo, MAXCPUS, curcpu,
+    CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION, CiPtr, CpuInfo, MAXCPUS,
 };
 use crate::arch::arm64::include::frame::Trapframe;
 use crate::arch::arm64::include::param::PAGE_SIZE;
@@ -1168,24 +1168,6 @@ fn atoi(s: &[u8]) -> i32 {
         n = n.wrapping_mul(10).wrapping_add(i32::from(c - b'0'));
     }
     n
-}
-
-/// `fault()` of the trap code (`hal::prf::Printf::fault`, through `bsd`'s `printf`):
-/// `panicstr` claimed for this CPU's `ci_panicbuf`, the message formatted into it and printed
-/// with `db_printf` (the `DDB` build's).
-pub fn fault(args: core::fmt::Arguments<'_>) {
-    // An exception before `getbootinfo` gave this CPU its `curcpu()`: without one the lines
-    // below would fault again, for ever.
-    <crate::machine::Machine as crate::machine::Cpu>::panic_early();
-    let ci = curcpu();
-    crate::kern::subr_prf::panicstr_claim(ci.ci_panicbuf.get().cast::<u8>());
-
-    // SAFETY: this CPU's buffer, written only by this CPU, with no other reference alive.
-    let buf = unsafe { &mut *ci.ci_panicbuf.get() };
-    crate::kern::subr_prf::vsnprintf(buf, args);
-    // Not in the C (feature `qemu`), as in `panic`: the text for a boot with no console yet.
-    hal::boot::early_write(format_args!("fault: {}\n", crate::kern::subr_prf::Str(buf)));
-    crate::kern::subr_prf::db_printf(format_args!("{}\n", crate::kern::subr_prf::Str(buf)));
 }
 
 /// `cpuctl_vars[]`: the `machdep` integers `sysctl_bounded_arr` serves.

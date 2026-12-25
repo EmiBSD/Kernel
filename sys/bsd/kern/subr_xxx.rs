@@ -62,10 +62,6 @@
 //! - `bdevsw_lookup` returns a copy of the entry (`machine::conf`), the C a pointer into the
 //!   table.
 
-use core::sync::atomic::Ordering;
-
-use crate::kern::init_main::DB_ACTIVE;
-use crate::kern::subr_prf::panicstr;
 use crate::machine::Machine;
 use crate::machine::conf::{bdevsw, chrtoblktbl, nblkdev, nchrdev};
 use crate::machine::cpu::Cpu;
@@ -130,7 +126,7 @@ pub fn blktochr(dev: Dev) -> Dev {
 
 /// `assertwaitok`: check that we're in a context where it's okay to sleep.
 pub fn assertwaitok() {
-    if panicstr() || DB_ACTIVE.load(Ordering::Relaxed) {
+    if hal::cpu::past_caring() {
         return;
     }
 

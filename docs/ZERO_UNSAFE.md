@@ -1439,7 +1439,7 @@ recommended, under the user's standing order):
     table, `KernelApi` its only face of the kernel; the kernel does not name the ABI and the
     ABI does not name `bsd`. Cargo keeps `abi` away from `kernel` and `bsd`, but linked in,
     `abi` shares `hal`'s statics and `hal`'s public API acts on the kernel's own state
-    (`hal::cpu::set_panicking`, the kcopy tokens, the system call's one registration, whose
+    (`hal::cpu::set_panicking`, private to `hal` since N9.11, the kcopy tokens, the system call's one registration, whose
     "only these callers" premises the module's private copy of `hal` kept out of its reach
     for free): so `abi-check` gains R6 (the slice's reviews; the user's answers of
     2026-11-06, "Sí, añadir la lista (Recomendado)" and "Solo los tipos (Recomendado)"):

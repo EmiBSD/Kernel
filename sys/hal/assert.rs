@@ -20,9 +20,8 @@
 //! The runtime's assertions and its `panic(9)`.
 //!
 //! `hal` names nothing of the kernel, so it cannot call `panic()` of `kern/subr_prf.rs` the way
-//! the legacy modules do. It does not need to: every kernel image has one panic handler (the
-//! `#[panic_handler]` of the crate that links the image, today `bsd`'s `lib.rs`), and that
-//! handler is `panic(9)` with the message it was given. So the runtime panics with
+//! the legacy modules do. It does not need to: every kernel image has one panic handler
+//! (`crate::panic`'s), which is `panic(9)` with the message it was given. So the runtime panics with
 //! `core::panic!`: in the kernel the message reaches `panic(9)` unchanged, on the host (the
 //! tests) it is the standard unwinding panic that `#[should_panic]` sees.
 //!

@@ -63,7 +63,7 @@
 //! debugger's paginated output (`TODDB`) or into a caller's buffer (`TOBUFONLY`, with `TOCOUNT`
 //! for the `snprintf` return value). The [`kprintf!`], [`kprintln!`], [`log!`] and
 //! [`db_printf!`] macros are what callers write; `panic!` anywhere in the kernel lands in
-//! [`panic`] through the crate's panic handler.
+//! [`panicked`] through the image's panic handler (`hal::panic`).
 //!
 //! Status: `wip`. M11e: `kprintf_mutex` (`printf`, `vprintf` and the console half of `log`
 //! and `addlog`, as in C; `kprintf` asserts it for `TOCONS` output) and the `splhigh` around
@@ -81,8 +81,8 @@
 //! - The `struct tty *tp` of `kprintf`/`kputchar` is an `Option<&Tty>`; `kprintf` keeps its
 //!   three arguments and [`kprintf_tp`] is the form with the tty. `tprintf_open`,
 //!   `tprintf_close` and `tprintf` are the kernel's (`kernel::base::prf`, N6.7a0).
-//! - `panicstr` is behind [`panicstr`] (a flag); the first message is kept in a single
-//!   `panicbuf`, per CPU from M5 (`ci_panicbuf`).
+//! - `panicstr` is behind [`panicstr`] (a flag): `hal::panic`'s, with each CPU's `ci_panicbuf`
+//!   (N9.11).
 //! - `db_panic` defaults to 0: a panic prints the stack trace and reboots, as OpenBSD does with
 //!   `ddb.panic=0`, instead of waiting at the `ddb>` prompt (the headless boots and smokes
 //!   expect the reboot); `sysctl ddb.panic=1` enables the debugger. `db_panic` stays an
@@ -92,14 +92,11 @@
 
 use core::fmt::{self, Write};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
-
-use crate::sys::staticcell::StaticCell;
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::ddb::db_output::{db_putchar, db_stack_dump};
 use crate::ddb::db_usrreq::DB_LOG;
 use crate::dev::cons::{constty, set_constty};
-use crate::kern::init_main::DB_ACTIVE;
 use crate::kern::kern_lock::{mtx_enter, mtx_leave};
 use crate::kern::kern_xxx::reboot;
 use crate::kern::subr_log::{Buf, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
@@ -130,11 +127,6 @@ pub const TOCOUNT: i32 = 0x20;
 /// Max size buffer kprintf needs to print quad_t \[size in base 8 + \0\].
 pub const KPRINTF_BUFSIZE: usize = (u64::BITS as usize) / 3 + 2;
 
-/// `panicstr`: arg to first call to panic (used as a flag to indicate that panic has already
-/// been called).
-static PANICSTR: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
-/// `ci_panicbuf`: the first panic message, NUL-terminated.
-static PANICBUF: StaticCell<[u8; 512]> = StaticCell::new([0; 512]);
 /// `db_panic`: enter ddb on panic.
 pub static DB_PANIC: AtomicBool = AtomicBool::new(false);
 /// `db_console`: whether a special key combination (machine dependent) enters ddb (0 or 1).
@@ -272,87 +264,31 @@ pub fn tablefull(tab: &str) {
 
 /// `panicstr`: whether `panic` has been called.
 pub fn panicstr() -> bool {
-    !PANICSTR.load(Ordering::Acquire).is_null()
+    hal::cpu::panicking()
 }
 
-/// The message `panicstr` points at, copied into `buf` (NUL-terminated, truncated to fit);
-/// `false` before any panic. For `ddb`'s `show panic`.
-pub fn panicstr_message(buf: &mut [u8]) -> bool {
-    let p = PANICSTR.load(Ordering::Acquire);
-    if p.is_null() || buf.is_empty() {
-        return false;
-    }
-    let max = buf.len().min(size_of::<[u8; 512]>()) - 1;
-    let mut i = 0;
-    while i < max {
-        // SAFETY: panicstr only ever points at a 512-byte panic buffer (PANICBUF or a
-        // ci_panicbuf), which lives forever; `i` stays inside it. The reads are volatile:
-        // another CPU may still be writing it.
-        let c = unsafe { ptr::read_volatile(p.add(i)) };
-        if c == 0 {
-            break;
-        }
-        buf[i] = c;
-        i += 1;
-    }
-    buf[i] = 0;
-    true
-}
-
-/// `atomic_cas_ptr(&panicstr, NULL, buf)`: the trap handlers' `fault()` claims `panicstr`
-/// for their CPU's `ci_panicbuf` before the message is formatted, so the `panic()` that
-/// follows counts as the second one (`RB_NOSYNC`).
-pub fn panicstr_claim(buf: *mut u8) {
-    let _ = PANICSTR.compare_exchange(ptr::null_mut(), buf, Ordering::AcqRel, Ordering::Acquire);
-    // The runtime's locks stop excluding from here on, as `panicstr` says (hal::cpu).
-    hal::cpu::set_panicking();
-}
-
-/// `panic`: handle an unresolvable fatal error. Prints "panic: \<message\>" and reboots. If
-/// called twice (i.e. a recursive call) we avoid trying to sync the disk and just reboot (to
-/// avoid recursive panics).
+/// `panic`: handle an unresolvable fatal error: the image's panic handler (`hal::panic`), which
+/// ends in [`panicked`].
+#[allow(clippy::panic, reason = "panic(9), through the image's panic handler")]
 pub fn panic(args: fmt::Arguments<'_>) -> ! {
+    ::core::panic!("{args}")
+}
+
+/// What `panic()` does once `panicstr` is claimed (`hal::prf::Printf::panic`). Prints "panic:
+/// \<message\>" and reboots. If called twice (i.e. a recursive call) we avoid trying to sync the
+/// disk and just reboot (to avoid recursive panics).
+pub fn panicked(msg: &hal::panic::PanicMsg<'_>) -> ! {
     // Not in the C: before the machine's `getbootinfo` there is no `curcpu()` to panic on.
     <crate::machine::Machine as crate::machine::Cpu>::panic_early();
     let mut bootopt = RB_AUTOBOOT | RB_DUMP;
-    let panicbuf = PANICBUF.as_ptr().cast::<u8>();
-    if PANICSTR
-        .compare_exchange(
-            ptr::null_mut(),
-            panicbuf,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
+    if msg.nosync() {
         bootopt |= RB_NOSYNC;
     }
-    // The runtime's locks stop excluding from here on, as `panicstr` says (hal::cpu).
-    hal::cpu::set_panicking();
 
     // do not trigger assertions, we know that we are inconsistent
     SPLASSERT_CTL.store(0, Ordering::Relaxed);
 
-    // Not in the C (feature `qemu`): the text for a boot with no console yet.
-    hal::boot::early_write(format_args!("panic: {args}\n"));
-
-    // All panic messages are printed, but only the first panic on a given CPU is written to its
-    // panicbuf. The message is formatted on the stack and copied, so no reference to the
-    // buffer is live while printing, which may panic again.
-    // SAFETY: a volatile read of the first byte; the buffer is only ever written below, from
-    // the one CPU that owns it.
-    let first = unsafe { ptr::read_volatile(panicbuf) } == 0;
-    if first {
-        let mut msg = [0u8; 512];
-        vsnprintf(&mut msg, args);
-        // SAFETY: this CPU's buffer, written once (its first byte was 0), with no reader yet.
-        unsafe { ptr::copy_nonoverlapping(msg.as_ptr(), panicbuf, msg.len()) };
-        db_printf(format_args!("panic: {}\n", Str(&msg)));
-    } else {
-        db_printf(format_args!("panic: "));
-        db_vprintf(args);
-        db_printf(format_args!("\n"));
-    }
+    db_printf(format_args!("panic: {msg}\n"));
 
     if DB_PANIC.load(Ordering::Relaxed) {
         db_enter();
@@ -365,7 +301,7 @@ pub fn panic(args: fmt::Arguments<'_>) -> ! {
 /// `splassert_fail`: reports an spl assertion failure. We print only the function name. The
 /// file name is usually very long and would eat tons of space in the kernel.
 pub fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) {
-    if panicstr() || DB_ACTIVE.load(Ordering::Relaxed) {
+    if hal::cpu::past_caring() {
         return;
     }
 
@@ -434,7 +370,7 @@ pub fn kputchar(c: i32, flags: i32, tp: Option<&Tty>) {
         set_constty(None);
     }
 
-    let db_active = DB_ACTIVE.load(Ordering::Relaxed);
+    let db_active = hal::cpu::db_active();
     let cons = if flags & TOCONS != 0 && tp.is_none() && !db_active {
         constty()
     } else {
