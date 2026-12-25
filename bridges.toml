@@ -102,13 +102,9 @@ trait = "Printf"
 for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
 paid_by = "N9"
 
-# bsd: uiomove over a Uio (sys/kern/kern_subr.rs; the Uio itself is kernel::file::uio's since
-# N4.3, bsd's alias in sys/sys/uio.rs), passed down by the glue's fo_read/fo_write as
-# &mut dyn UioMove; N3.5 S1: uio_rw (is_write) for uvm_io (kern.proc_args). N4.7b: set_resid (ttwrite's give-back of
-# what it copied in but did not queue) for the terminal's read and write paths.
-# Paid by N9: the implementers are bsd's kern glue (vm_bsd.rs, tty.rs, subr_log.rs,
-# pipe_glue.rs), which N9.1 deletes; kern_sig, kern_descrip, vfs_vops and rtsock build their
-# UIO_SYSSPACE until N9.
+# bsd: a pipe file's uio with the file's FNONBLOCK beside it (sys/kern/pipe_glue.rs's UioAdapter),
+# passed to the kernel's pipe as &mut dyn UioMove; the Uio is kernel::file::uio's since N4.3 and
+# is itself a UioMove, uiomove(9) with it since N9.7. The last implementer of bsd's.
 # kernel::file::uio::UioMove (re-exported by kernel::file::pipe)
 [[bridge]]
 trait = "UioMove"

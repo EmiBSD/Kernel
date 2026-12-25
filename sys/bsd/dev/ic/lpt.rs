@@ -97,7 +97,6 @@ use crate::dev::ic::lptvar::{
     LPT_AUTOLF, LPT_INIT, LPT_NOINTR, LPT_NOPRIME, LPT_OBUSY, LPT_OPEN, LPT_POLLED, LptSoftc,
 };
 use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::kern_subr::uiomove;
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_del, timeout_set};
 #[cfg(feature = "diagnostic")]
@@ -118,6 +117,7 @@ use crate::sys::systm::INFSLP;
 use crate::sys::time::msec_to_nsec;
 use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
+use kernel::file::uio::uiomove;
 
 /// `TIMEOUT`: wait up to 16 seconds for a ready (milliseconds).
 const TIMEOUT: i32 = 16000;

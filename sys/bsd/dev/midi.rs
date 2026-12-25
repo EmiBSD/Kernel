@@ -66,7 +66,6 @@ use crate::dev::midivar::{MIDIBUF_SIZE, MidiBuffer, MidiSoftc};
 use crate::kern::kern_event::{
     klist_free, klist_insert, klist_invalidate, klist_remove, knote_locked,
 };
-use crate::kern::kern_subr::uiomove;
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add, timeout_set};
 use crate::kern::subr_autoconf::{config_found, device_lookup, device_unref};
@@ -88,6 +87,7 @@ use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::vdevgone;
 use crate::sys::vnode::{IO_NDELAY, VCHR};
+use kernel::file::uio::uiomove;
 
 /// `NMIDI`: `midi* at ...` is configured (`needs-flag`).
 pub const NMIDI: i32 = 1;

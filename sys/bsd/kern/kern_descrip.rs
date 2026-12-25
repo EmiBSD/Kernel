@@ -266,10 +266,6 @@ impl FileGlue for BsdFileGlue {
         ptsignal(p, SIGPIPE, SignalType::STHREAD);
     }
 
-    fn uiomove(buf: &mut [u8], uio: &mut crate::sys::uio::Uio<'_>) -> Result<(), Errno> {
-        crate::kern::kern_subr::uiomove(buf, uio)
-    }
-
     /// `rootvp`: `init_main.rs`'s (until N7).
     fn rootvp() -> Option<&'static Vnode> {
         crate::kern::init_main::rootvp()
@@ -307,11 +303,6 @@ impl FileGlue for BsdFileGlue {
             &crate::kern::socket_glue::SOCKETOPS,
             BsdFileData::Socket(so),
         )
-    }
-    /// `uiomove` of a receive buffer's bytes: a user uio through `hal`'s checked copy, a
-    /// kernel one (nfs's `UIO_SYSSPACE`) through `bsd`'s copy (`kcopy`), which reads only.
-    fn uiomove_out(buf: &[u8], uio: &mut crate::sys::uio::Uio<'_>) -> Result<(), Errno> {
-        crate::kern::kern_subr::uiomove_out(buf, uio)
     }
 }
 

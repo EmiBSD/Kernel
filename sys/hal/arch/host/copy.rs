@@ -36,7 +36,8 @@
 //!     one of 64 KiB or more mounts from FFS1's slot at 8 KiB. `0x2_8000..0x2_c000` is also
 //!     bpf(4)'s tests' (`kernel::net::bpf`: a program, a read or write buffer, a word) and
 //!     PF_KEY's (`kernel::net::pfkeyv2_sa`: the dumps of `net.key`), which hold the memory
-//!     lock as the fixture does, so no two of them run at once.
+//!     lock as the fixture does, so no two of them run at once; and, under the same lock,
+//!     `0x2_c000..0x2_c020` is `uiomove`'s (`kernel::file::uio`).
 //!   - `0x3_0000..0x4_0000`: the end of the memory, for the copies that must fault past it:
 //!     `kern.msgbuf`'s copy (`kernel::base::log`'s tests: the 40-byte header and 256-byte chunks
 //!     from `0x3_0000`, so its last whole chunk ends 216 bytes before the end and the next
@@ -50,7 +51,7 @@
 //!   64-bit process unmapped, `__PAGEZERO`): a kernel copy there outside the foreign run faults
 //!   (`EFAULT`), as a window onto a page that went away does.
 //! - A kernel address at or above [`DOUBLE_LIMIT`] in the lower half is the host's own
-//!   memory: the `hal::user::KcopyToken`'s holder (`bsd`'s `uiomove`, whose host tests build
+//!   memory: the `hal::user::KcopyToken`'s holder (`kernel::file::uio`, whose callers' tests build
 //!   `UIO_SYSSPACE` uios over their own buffers) vouches for it, as on the machine.
 //! - A kernel address in the upper half is a kernel-map address (N5.9t1: the kernel tests'
 //!   `kernel_map` lies there, `kernel::testutil::KM_VA_BASE`): a kernel copy reaches it a page

@@ -58,7 +58,6 @@ use kernel::dev::cons::{cn_tab, cngetc, cnpollc, cnputc};
 
 use crate::dev::cons::{CONSMAJOR, cnclose, cnioctl, cnkqfilter, cnopen, cnread, cnwrite};
 use crate::kern::kern_descrip::{BsdFileData, falloc, fdalloc, fdexpand, fdinsert};
-use crate::kern::kern_subr::{uiomove, ureadc};
 use crate::sys::errno::Errno;
 use crate::sys::event::Knote;
 use crate::sys::fcntl::{FNONBLOCK, FREAD, FWRITE};
@@ -71,6 +70,7 @@ use crate::sys::systm::{kernel_lock, kernel_unlock};
 use crate::sys::types::{Dev, makedev};
 use crate::sys::uio::Uio;
 use crate::sys::vnode::IO_NDELAY;
+use kernel::file::uio::{uiomove, ureadc};
 
 /// The descriptor type of the console stand-in: outside OpenBSD's `DTYPE_*` range, so no
 /// code that switches on a real type mistakes it for one.
@@ -135,7 +135,7 @@ fn consfile_read_locked(fp: &File, uio: &mut Uio<'_>, _fflags: i32) -> Result<()
             c = i32::from(b'\n');
         }
         cnputc(c);
-        if let Err(e) = ureadc(c, uio) {
+        if let Err(e) = ureadc(c as u8, uio) {
             error = Err(e);
             break;
         }

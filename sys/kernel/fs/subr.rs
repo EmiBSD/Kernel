@@ -169,8 +169,8 @@
 //!   `si_rdev` (`Vnode::rdev`), one load per element of an alias chain's walk.
 //! - N5.7c2: the file systems' node hashes share [`hashinit`] (`kern_subr.c`'s `hashinit(9)`,
 //!   LZ's `kern_subr.rs` one, which returns its table as a slice of `queue.h` heads: here
-//!   `hal::ds::pinlist` chains in a `malloc(9)` array, `MArray<PinList<A>>`, with the mask; `bsd`
-//!   keeps LZ's for its own file systems, `kern_subr.rs`'s other items stay there) and
+//!   `hal::ds::pinlist` chains in a `malloc(9)` array, `MArray<PinList<A>>`, with the mask;
+//!   `uiomove` and `ureadc`, `kern_subr.rs`'s other items, are `kernel::file::uio`'s) and
 //!   [`siphash_key`] (the C's `arc4random_buf` of a `SIPHASH_KEY`: four `arc4random()`
 //!   words), the UFS inode hash's and msdosfs's denode hash; `VfsTables` gains msdosfs's
 //!   tables (`msdosfs`, feature `msdosfs`), appended last.

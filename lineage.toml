@@ -2042,7 +2042,7 @@ kind = "moved"
 rust = "sys/bsd/arch/arm64/arm64/mem.rs"
 lz = ["sys/arch/arm64/arm64/mem.rs"]
 status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs"]
+adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/arm64/copy.rs", "sys/kernel/file/uio.rs"]
 notes = "mmopen, mmclose, mmrw (/dev/mem a page at a time under physlock through the direct map instead of a pmap_enter at vmmap, copied with kcopy; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; wip until uvm_kernacc; N9.7: the physical copy goes through its own hal::user::PhysKcopyToken, taken at boot"
 
 [[module]]
@@ -3560,7 +3560,7 @@ unsafe_left = [
     { item = "db_addr_as", paid_by = "N9" },
     { item = "DB_LAST_COMMAND", paid_by = "N9" },
 ]
-notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register, through kern_subr's take_token; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
+notes = "U28 (2026-11-28, the user, option B): db_fncall calls through hal::cpu::trap::DbCallToken::call (its transmute and unsafe gone; the token taken at boot by db_call_take, called from hal_bridges_register; its take_token and held_token, kern_subr's until N9.7, live here; db_call_token also serves arm64's trace), a fault in the called function printing the C's lines with db_printf and returning to the prompt (LZ panicked); DbFncallFn, the type of the transmute, went with it. Redesigned under U34 (the user, 2026-11-28): not forbid, its remaining unsafe listed in unsafe_left (db_addr_as and the views of an operator's address that name it, db_tdb_walk, DB_LAST_COMMAND), paid by N9; before U28 it was adapted (meter, proc, proc_glue, thread, log, nfs_debug)"
 license = "Mach notice"
 [[module.fn]]
 lz = "sys/ddb/db_command.rs::DbFncallFn"
@@ -4317,7 +4317,8 @@ notes = "M16c: CSR/BCR numbers and bits, init block mode, chip ids; function-lik
 [[module]]
 rust = "sys/bsd/dev/ic/lpt.rs"
 lz = ["sys/dev/ic/lpt.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/file/uio.rs"]
 notes = "M16d: the whole file: lpt_port_test (bool), lpt_attach_common, lptopen (prime, wait for ready, the C's return of tsleep's 0 kept), lpt_not_ready (log), lptwakeup, lptclose, lptpushbytes (polled with the adaptive spin, or interrupt-driven), lptwrite, lptintr, lpt_activate; lptclose/lptwrite return ENXIO for a unit with no device where the C dereferences cd_devs; LPRINTF (DEBUG && notdef) not carried; cdevsw 16 with NLPT 1 on amd64, 0 on arm64; smoke-lpt: bytes reach QEMU's parallel chardev"
 
 [[module]]
@@ -4634,7 +4635,7 @@ status = "inherited"
 rust = "sys/bsd/dev/midi.rs"
 lz = ["sys/dev/midi.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs"]
+adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs", "sys/kernel/file/uio.rs"]
 notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI; N7.12c: it also defines struct audio_attach_args (AudioAttachArgs, moved here from bsd's audio edge dev/audio_if.rs when the edge went; LZ's item is covered by the kernel audio_if.rs row's AudioAttachArgs fn row) and takes AUDIODEV_TYPE_MIDI from kernel::dev::audio_if; paid with eap at N10 (docs/SCAFFOLDING.md)"
 
 [[module]]
@@ -11860,13 +11861,6 @@ status = "redesigned"
 notes = "N4.5c: bsd's names over hal::cpu::softintr (softintr_init checks the queues, softintr_dispatch, softintr_establish, softintr_disestablish with its sched_barrier between hal's two steps, softintr_schedule); 0 unsafe (LZ 10), forbid on its mod line"
 
 [[module]]
-rust = "sys/bsd/kern/kern_subr.rs"
-adapted_by = ["sys/hal/arch/arm64/copy.rs", "sys/kernel/file/mod.rs"]
-lz = ["sys/kern/kern_subr.rs"]
-status = "adapted"
-notes = "M5: hashinit (returns the table as a slice) and hashfree; the hooks (hook_establish/disestablish, dohooks) wait for their first user; M7b (kern_descrip.c): uiomove (the kernel buffer as a slice; UIO_SYSSPACE through kcopy) and ureadc; PMAP_CHECK_COPYIN not configured; host tests; N4.8b review: kcopy_take, called first by hal_bridges_register before any kernel or ABI code runs, holds hal's one KcopyToken in KCOPY (panic when another took it); kcopy_token reads it; N8: its own body changed too: uiomove's and ureadc's sums of uio_offset wrap, as the C's off_t"
-
-[[module]]
 rust = "sys/bsd/kern/kern_synch.rs"
 lz = ["sys/kern/kern_synch.rs"]
 status = "redesigned"
@@ -12108,7 +12102,7 @@ license = "none"
 rust = "sys/bsd/kern/tty.rs"
 lz = ["sys/kern/tty.rs"]
 status = "redesigned"
-notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq, TtyUio (uiomove for the kernel's tty), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
+notes = "N4.7b: the glue of kernel::tty (0 unsafe, forbid): the frozen names for BsdProcGlue, ttymalloc leaking the counted handle (&'static Tty), ttyfree retiring, ttkqfilter through cdevsw d_tty, sysctl_tty over a SysctlReq (its TtyUio is gone since N9.7: a kernel Uio is the UioMove the kernel's tty takes), LZ's eleven unsafe went into the kernel's types; N8.8b: the TtyDevsw bridge's bsd half is gone (d_stop is the kernel's switch's)"
 
 [[module]]
 rust = "sys/bsd/kern/tty_conf.rs"
@@ -26759,7 +26753,7 @@ reason = "hal runtime, written new: the trust boundary of the memory bridges (al
 
 [[extra]]
 rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1)"
+reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered by stand::start_kernel before main(); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1); N9.7: kernel::file::uio takes hal::user::KcopyToken here itself (kcopy_take), and arm64's mem.rs hal::user::PhysKcopyToken through Conf::mem_kcopy_take"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -27654,7 +27648,7 @@ reason = "decision 43: host microbenchmarks of bsd's run and sleep queues (setru
 
 [[extra]]
 rust = "sys/bsd/benches/legacy_mem.rs"
-reason = "decision 43, N9.0.2: host microbenchmarks of bsd's pool(9) (plain, through the bridge, with an off-page header, with a per-CPU cache, at the hard limit, 64 items filled and drained), malloc(9) (a small block, a page, three pages), statclock through its dispatch and uiomove of 4 KiB, the \"before\" of N9.2, N9.3, N9.5 and N9.7, over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
+reason = "decision 43, N9.0.2: host microbenchmarks of bsd's pool(9) (plain, through the bridge, with an off-page header, with a per-CPU cache, at the hard limit, 64 items filled and drained), malloc(9) (a small block, a page, three pages), and statclock through its dispatch, the \"before\" of N9.2, N9.3 and N9.5 (uiomove's two rows went to sys/kernel/benches/pipe.rs with the function, N9.7), over the kernel's page system on host memory, a harness = false bench target of bsd, never a kernel image; no OpenBSD or LZ source"
 
 [[extra]]
 rust = "sys/kernel/benches/fs.rs"
@@ -28606,7 +28600,12 @@ rust = "sys/kernel/file/uio.rs"
 crate = "kernel"
 lz = ["sys/sys/uio.rs", "sys/kern/sys_generic.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there). uiomove and ureadc stay bsd's (kern_subr.rs) while UIO_SYSSPACE iovecs are raw kernel addresses; N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove"
+notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there); N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove; N9.7: kern_subr.c's uiomove and ureadc, with uiomove_out (a read out of shared bytes), three legs and ureadc over one walk; hal's KcopyToken taken here at boot (kcopy_take), private, no accessor (decision 74, D3)"
+
+[[module.fn]]
+lz = "sys/kern/kern_subr.rs::uio_next_iov"
+native = ["Uio::next_iov"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/sys_generic.rs::iovec_free"

@@ -651,16 +651,16 @@ pub trait FileGlue: Send + Sync + Sized + 'static {
     fn pipe_file(end: crate::file::pipe::PipeEnd<Self::Proc>) -> (&'static Self::Ops, Self::Data);
     /// `ptsignal(p, SIGPIPE, STHREAD)`.
     fn sigpipe(p: &Thread<Self::Proc>);
-    /// `uiomove(buf, len, uio)` (`kern_subr.c`, `bsd`'s until the device switch moves, N7):
-    /// moves `buf` (at most `uio_resid` bytes of it) in the uio's direction, a special file's
-    /// block-device read or write through the buffer cache.
-    fn uiomove(buf: &mut [u8], uio: &mut Uio<'_, Self::Proc>) -> Result<(), Errno>;
+    /// `uiomove(buf, len, uio)` ([`uio::uiomove`]), as the kernel's objects call it: a hook only
+    /// so that a test's glue can make a copy fail or wait where it chooses.
+    fn uiomove(buf: &mut [u8], uio: &mut Uio<'_, Self::Proc>) -> Result<(), Errno> {
+        uio::uiomove(buf, uio)
+    }
     /// `uiomove(buf, len, uio)` of a read out of bytes no one writes meanwhile (a socket's
-    /// receive buffer, whose clusters may be shared, so no `&mut` to them exists): a user
-    /// uio through `hal`'s checked `copyout` (`kernel::file::uio::uiomove_user_out`), a kernel one
-    /// (`UIO_SYSSPACE`, nfs's) through `bsd`'s copy until N7, which overrides this.
+    /// receive buffer, whose clusters may be shared, so no `&mut` to them exists;
+    /// [`uio::uiomove_out`]): a hook as [`FileGlue::uiomove`].
     fn uiomove_out(buf: &[u8], uio: &mut Uio<'_, Self::Proc>) -> Result<(), Errno> {
-        crate::file::uio::uiomove_user_out(buf, uio)
+        uio::uiomove_out(buf, uio)
     }
     /// The network's tables of this glue's processes: the domains, the socket pools, the
     /// protocol timeouts (one `static` of `bsd`'s; D-N6.2-7).

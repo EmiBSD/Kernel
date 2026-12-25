@@ -86,7 +86,6 @@ use kernel::file::pipe::{
 };
 
 use crate::kern::kern_descrip::BsdFileData;
-use crate::kern::kern_subr::uiomove;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::panic;
 use crate::machine::intr::IPL_MPFLOOR;
@@ -103,6 +102,7 @@ use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::ttycom::{TIOCGPGRP, TIOCSPGRP};
 use crate::sys::types::Register;
 use crate::sys::uio::Uio;
+use kernel::file::uio::uiomove;
 
 /// A `Uio` as the kernel's pipe moves bytes through it, with the file it is on (whose
 /// `FNONBLOCK` the pipe reads at every check).

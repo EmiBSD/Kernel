@@ -1209,8 +1209,8 @@ pub fn memory_is_the_doubles() -> Option<bool> {
 
 /// `uiomove` of a read out of `buf` for the test glues: a read (`UIO_READ`) copies from
 /// `buf` itself as [`test_uiomove`] does (user iovecs through the user-copy double, kernel
-/// ones through hal's kcopy under [`set_copy_kernel`], else accounted only), no copy of the
-/// source made; a write (never asked of a read out of a buffer) through [`test_uiomove`]
+/// ones through the kernel's `uiomove_out` under [`set_copy_kernel`], else accounted only), no
+/// copy of the source made; a write (never asked of a read out of a buffer) through [`test_uiomove`]
 /// over a copy.
 pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
     buf: &[u8],
@@ -1235,13 +1235,13 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
         if uiomove_fault_now() || uiomove_busy_now(uio.uio_segflg, uio.uio_procp) {
             return Err(sysdefs::base::errno::Errno::EFAULT);
         }
-        let addr = iov.iov_base.addr();
         if uio.uio_segflg == UioSeg::UIO_USERSPACE {
-            hal::user::UserPtr::<u8>::new(addr).copyout_slice(&buf[done..done + cnt])?;
-        } else if COPY_KERNEL.with(Cell::get)
-            && let Some(t) = kcopy_token()
-        {
-            t.kcopy_out(&buf[done..done + cnt], addr)?;
+            hal::user::UserPtr::<u8>::new(iov.iov_base.addr())
+                .copyout_slice(&buf[done..done + cnt])?;
+        } else if COPY_KERNEL.with(Cell::get) {
+            crate::file::uio::uiomove_out(&buf[done..done + cnt], uio)?;
+            done += cnt;
+            continue;
         }
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
@@ -1255,9 +1255,10 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
 }
 
 /// The test glues' `uiomove`: moves `buf` through the uio's iovecs, user addresses through
-/// the user-copy double (`hal::user`), kernel ones accounted only (a test cannot reach a
-/// `UIO_SYSSPACE` iovec's bytes without `bsd`'s `kcopy`); the offset, the residual count and
-/// the iovecs advance as `uiomove(9)`'s.
+/// the user-copy double (`hal::user`), kernel ones accounted only unless [`set_copy_kernel`]
+/// asks for their bytes; the offset, the residual count and the iovecs advance as
+/// `uiomove(9)`'s. It is not `kernel::file::uio::uiomove` itself so that a test can make a leg
+/// fail ([`set_uiomove_fault`], [`set_uiomove_busy`]) and so that a uio with no thread moves.
 pub fn test_uiomove<G: crate::proc::ProcGlue>(
     buf: &mut [u8],
     uio: &mut crate::file::uio::Uio<'_, G>,
@@ -1284,17 +1285,11 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
             } else {
                 hal::user::UserPtr::<u8>::new(addr).copyin_slice(&mut buf[done..done + cnt])?;
             }
-        } else if COPY_KERNEL.with(Cell::get)
-            && let Some(t) = kcopy_token()
-        {
-            // A kernel iovec the uio's maker lent (Uio::kernel_read/kernel_write over a
-            // slice it borrows for the uio's life): the token's contract, as bsd's uiomove.
-            let addr = iov.iov_base.addr();
-            if uio.uio_rw == UioRw::UIO_READ {
-                t.kcopy_out(&buf[done..done + cnt], addr)?;
-            } else {
-                t.kcopy_in(addr, &mut buf[done..done + cnt])?;
-            }
+        } else if COPY_KERNEL.with(Cell::get) {
+            // The kernel's own uiomove of this one iovec's bytes: it holds hal's kcopy token.
+            crate::file::uio::uiomove(&mut buf[done..done + cnt], uio)?;
+            done += cnt;
+            continue;
         }
         iov.iov_base = iov.iov_base.wrapping_byte_add(cnt);
         iov.iov_len -= cnt;
@@ -1337,6 +1332,8 @@ pub fn install() {
         // The host's data abort for kernel-map addresses (N5.9t1): a kernel copy through a
         // window onto an object's pages faults them in, as kdata_abort does.
         hal::arch::host::copy::set_kernel_fault_hook(kernel_fault);
+        // uiomove's token for a kernel uio's iovecs, as bsd's boot takes it.
+        crate::file::uio::kcopy_take();
         // The window leg's token (N5.9t1, review 1's B2), as bsd's boot takes it.
         crate::file::uio::window_kcopy_take();
         // The SCSI data token (N7.10c, the user's F1), as bsd's boot takes it.
@@ -2092,25 +2089,14 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
     }
 }
 
-/// hal's kcopy token, taken by the first [`set_copy_kernel`] of a test process that has no
-/// other taker (a kernel test process: `bsd`, whose `uiomove` holds the token, is not linked
-/// into it); `None` when another took it.
-static KCOPY: OnceLock<Option<&'static hal::user::KcopyToken>> = OnceLock::new();
-
 /// Makes this thread's test glues' `uiomove` copy the bytes of a kernel (`UIO_SYSSPACE`)
-/// iovec too, through hal's kcopy (on), or account them only (off, the default): a test file
-/// system's `VOP_READLINK` then gives namei the link's bytes. Panics where the token is
-/// another's.
+/// iovec too, through the kernel's `uiomove` (on), or account them only (off, the default): a
+/// test file system's `VOP_READLINK` then gives namei the link's bytes.
 pub fn set_copy_kernel(on: bool) {
-    if on && kcopy_token().is_none() {
-        std::panic!("set_copy_kernel: hal's kcopy token is another's in this process");
+    if on {
+        install();
     }
     COPY_KERNEL.with(|c| c.set(on));
-}
-
-/// The token [`set_copy_kernel`] took.
-fn kcopy_token() -> Option<&'static hal::user::KcopyToken> {
-    *KCOPY.get_or_init(hal::user::KcopyToken::take)
 }
 
 /// Records the call of a hot hook of this thread's test glues while [`file_log_on`].

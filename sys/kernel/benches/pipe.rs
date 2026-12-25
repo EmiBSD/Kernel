@@ -41,6 +41,11 @@
 //!   knote of a kqueue (the write runs the filter through `knote`).
 //! - `pipe.pipe2-close`: `pipe2(2)` (the pair, two files, two descriptors, the copyout of
 //!   both numbers) and `close(2)` of both descriptors.
+//! - `uio.move-4k` (N9.7): `kernel::file::uio::uiomove` of 4 KiB to one user iovec (`UIO_READ`),
+//!   the `Uio` built each time; the copy is `hal`'s host double of `copyout` (a lock and a
+//!   memcpy). It was a row of `sys/bsd/benches/legacy_mem.rs`, over `bsd`'s `uiomove`, whose
+//!   numbers are N9's baseline.
+//! - `uio.move-4k.kernel`: the same to a kernel iovec (`UIO_SYSSPACE`, the kcopy token).
 
 #![forbid(unsafe_code)]
 // The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
@@ -65,6 +70,7 @@ use kernel::file::event::{
     kqueue_alloc, kqueue_init, kqueue_register,
 };
 use kernel::file::pipe::{Dir, PipeEnd, PipeFilter, Pipes, UioMove};
+use kernel::file::uio::{Iovec, Uio, UioRw, UioSeg, uiomove};
 use kernel::file::{File, FileGlue, FileOps, FileTables};
 use kernel::proc::resource::{self, PlimitRef};
 use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
@@ -628,6 +634,17 @@ impl UioMove for Buf<'_> {
     }
 }
 
+/// The bytes a `uio.move-4k` moves.
+const MOVE: usize = 4096;
+
+/// `uiomove` of all of `buf` through `uio`.
+fn move_all(buf: &mut [u8; MOVE], mut uio: Uio<'_, BenchGlue>) {
+    if uiomove(black_box(&mut buf[..]), &mut uio).is_err() || uio.uio_resid != 0 {
+        eprintln!("bench: uiomove failed");
+        std::process::exit(1);
+    }
+}
+
 /// One 512-byte write into `w`'s peer and one 512-byte read out of `r`'s pipe.
 fn write_read(
     pair: &kernel::file::pipe::PipePair<BenchGlue>,
@@ -723,6 +740,11 @@ fn main() {
 
     let src = std::cell::RefCell::new([0x5au8; 512]);
     let dst = std::cell::RefCell::new([0u8; 512]);
+    let from = std::cell::RefCell::new([0u8; MOVE]);
+    for (i, b) in from.borrow_mut().iter_mut().enumerate() {
+        *b = i as u8 ^ (i >> 8) as u8;
+    }
+    let to = std::cell::RefCell::new(Box::new([0u8; MOVE]));
     let mut benches: Vec<Bench<'_>> = Vec::new();
     benches.push(Bench {
         name: "pipe.create-close",
@@ -762,6 +784,36 @@ fn main() {
         })),
     });
 
+    benches.push(Bench {
+        name: "uio.move-4k",
+        ops: PRIM,
+        f: Box::new(prim(|| {
+            let mut iov = [Iovec {
+                iov_base: black_box(std::ptr::without_provenance_mut(testutil::USER_BASE)),
+                iov_len: MOVE,
+            }];
+            let uio = Uio {
+                uio_iov: &mut iov,
+                uio_offset: 0,
+                uio_resid: MOVE,
+                uio_segflg: UioSeg::UIO_USERSPACE,
+                uio_rw: UioRw::UIO_READ,
+                uio_procp: None,
+            };
+            move_all(&mut from.borrow_mut(), uio);
+        })),
+    });
+    benches.push(Bench {
+        name: "uio.move-4k.kernel",
+        ops: PRIM,
+        f: Box::new(prim(|| {
+            let mut iov = [Iovec::new()];
+            let mut to = to.borrow_mut();
+            let uio = Uio::kernel_read(&mut iov, black_box(&mut to[..]), None);
+            move_all(&mut from.borrow_mut(), uio);
+        })),
+    });
+
     let reps = 7;
     let target = Duration::from_millis(300);
     println!("# bench min median max ns/op, spread (max-min)/median, calls/rep, reps {reps}");
@@ -781,6 +833,14 @@ fn main() {
         }
     }
     drop(benches);
+    // The two rows moved the bytes, wherever they ran.
+    let user = testutil::user_bytes(testutil::USER_BASE, MOVE);
+    if wanted("uio.move-4k") && user.as_deref() != Some(&from.borrow()[..])
+        || wanted("uio.move-4k.kernel") && **to.borrow() != *from.borrow()
+    {
+        eprintln!("bench: uio.move-4k: other bytes");
+        std::process::exit(1);
+    }
     drop((r, w));
     std::process::exit(0);
 }

@@ -106,9 +106,9 @@
 
 use core::sync::atomic::Ordering;
 
+use crate::ddb::db_command::take_token;
 use crate::kern::kern_prot::suser;
 use crate::kern::kern_rwlock::{rw_enter, rw_exit};
-use crate::kern::kern_subr::{take_token, uiomove};
 use crate::kern::kern_sysctl::{ALLOWKMEM, SECURELEVEL};
 use crate::kern::subr_prf::panic;
 
@@ -124,6 +124,7 @@ use crate::sys::uio::{Uio, UioRw};
 use crate::unported;
 use hal::sync::once::OnceStatic;
 use hal::user::PhysKcopyToken;
+use kernel::file::uio::uiomove;
 
 /// The bytes `/dev/mem` and `/dev/zero` move per step.
 const MEM_CHUNK: usize = 512;

@@ -413,7 +413,7 @@ pub fn hal_bridges_register() {
     // a trap from user mode, long after this function returns with both takes done); any
     // later take gets `None`; and R5 refuses `abi` a static of interior mutability that
     // could keep one.
-    crate::kern::kern_subr::kcopy_take();
+    kernel::file::uio::kcopy_take();
     // And mm(4) its own (hal::user::PhysKcopyToken, N9.7): /dev/mem's copies of physical memory.
     crate::machine::conf::mem_kcopy_take();
     // And ddb's `call` its token (hal::cpu::trap::DbCallToken, U28: a call of any kernel

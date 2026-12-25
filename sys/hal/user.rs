@@ -61,11 +61,11 @@
 //! `uiomove`, so no other code that holds a window can name a kernel address to it.
 //!
 //! A [`KcopyToken`] is the one holder of `kcopy` onto kernel addresses it names itself:
-//! `bsd`'s `uiomove`, whose `UIO_SYSSPACE` iovecs are kernel buffers their builders vouch
-//! for (`struct uio`'s contract), takes it once ([`KcopyToken::take`]). It is decision 30's
-//! documented trust, as the memory bridges' (`sys/hal/mem/trust.rs`): nothing here can check
-//! the addresses, and the token goes with `UioMove` when the last `UIO_SYSSPACE` builder is
-//! typed (N7).
+//! `uiomove(9)` (`kernel::file::uio`), whose `UIO_SYSSPACE` iovecs are kernel buffers their
+//! builders vouch for (`struct uio`'s contract), takes it once ([`KcopyToken::take`]). It is
+//! decision 30's documented trust, as the memory bridges' (`sys/hal/mem/trust.rs`): nothing
+//! here can check the addresses, and the token goes when such an iovec is a type that lends
+//! its buffer.
 //!
 //! A user copy may fault on a page of a file, which the pager reads in without the net lock: so
 //! none is made while the running process holds that lock for writing through a witness, or lent to
@@ -364,7 +364,7 @@ impl ForeignWindow<'_> {
             // one holder, `kernel::file::uio` (taken once at boot, never lent), passes only a
             // `UIO_SYSSPACE` iovec's address, whose builder vouches for it (`struct uio`'s
             // contract, the trust `KcopyToken` documents; `Uio`'s public fields let kernel code
-            // build such an iovec, the same trust `bsd`'s `uiomove` rests on, not new in kind).
+            // build such an iovec, the same trust `uiomove` rests on, not new in kind).
             unsafe { machine::copy_raw(kind, src, dst, n) }
         };
         #[cfg(not(any(not(target_os = "none"), target_arch = "aarch64")))]
