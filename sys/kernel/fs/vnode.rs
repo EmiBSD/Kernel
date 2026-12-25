@@ -477,6 +477,11 @@ pub const IO_NDELAY: i32 = 0x10;
 pub const IO_NOLIMIT: i32 = 0x20;
 /// `IO_NOCACHE`: don't cache result of this i/o.
 pub const IO_NOCACHE: i32 = 0x40;
+/// Not the C's: a write of the vnode pager's (`vm::vnode`), which puts a mapped file's dirty
+/// pages. Its credential is that of whoever flushes them, not of who stored in them: a file
+/// system that sends a credential to a server sends another (`nfs_write`; docs/OPENBSD_BUGS.md,
+/// row 1099).
+pub const IO_PAGER: i32 = 0x80;
 
 /// `VSUID`: set user id on execution.
 pub const VSUID: Mode = 0o4000;

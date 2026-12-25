@@ -796,6 +796,8 @@ pub struct MemVnode {
     unwritable: Mutex<Vec<(usize, Errno)>>,
     /// Where a write is cut short ([`cut_writes`](Self::cut_writes)).
     cut: std::sync::atomic::AtomicUsize,
+    /// The `ioflag` of the last write asked for.
+    last_ioflag: std::sync::atomic::AtomicI32,
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
@@ -860,9 +862,14 @@ impl MemVnode {
 
     /// Has a write that goes past the byte `end` of the file write what comes before it and say
     /// so, and one that begins there or later answer `EFBIG`: the writer's `RLIMIT_FSIZE`
-    /// (`vn_fsizechk`).
+    /// (`vn_fsizechk`), which a write with `IO_NOLIMIT` is not under.
     pub fn cut_writes(&self, end: usize) {
         self.cut.store(end, Ordering::Relaxed);
+    }
+
+    /// The `ioflag` of the last write asked for, done or not.
+    pub fn last_ioflag(&self) -> i32 {
+        self.last_ioflag.load(Ordering::Relaxed)
     }
 
     /// How many writes have been asked for since the last call.
@@ -1083,17 +1090,24 @@ impl VnodeOps for MemVnode {
         Ok(n)
     }
 
-    fn write(&'static self, off: Voff, buf: &[u8], _ioflag: i32) -> Result<usize, Errno> {
+    fn write(&'static self, off: Voff, buf: &[u8], ioflag: i32) -> Result<usize, Errno> {
         let during = lock_any(&self.during_write).take();
         if let Some(f) = during {
             f();
         }
         self.asked.fetch_add(1, Ordering::Relaxed);
+        self.last_ioflag.store(ioflag, Ordering::Relaxed);
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
         let off = usize::try_from(off).unwrap_or(0);
-        let room = self.cut.load(Ordering::Relaxed).saturating_sub(off);
+        let limited = ioflag & crate::fs::vnode::IO_NOLIMIT == 0;
+        let cut = if limited {
+            self.cut.load(Ordering::Relaxed)
+        } else {
+            usize::MAX
+        };
+        let room = cut.saturating_sub(off);
         if room == 0 {
             return Err(Errno::EFBIG);
         }
@@ -1134,6 +1148,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         asked: std::sync::atomic::AtomicU32::new(0),
         unwritable: Mutex::new(Vec::new()),
         cut: std::sync::atomic::AtomicUsize::new(usize::MAX),
+        last_ioflag: std::sync::atomic::AtomicI32::new(0),
         last_read: Mutex::new(None),
         recycling: std::sync::atomic::AtomicBool::new(false),
         recycle_waits: std::sync::atomic::AtomicU32::new(0),

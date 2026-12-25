@@ -81,6 +81,8 @@
 //!   glue's VFS tables ([`MsdosfsTables`], `VfsTables::msdosfs`), made by `msdosfs_init` (from
 //!   `vfsinit`, before any mount); `msdosfs_dehash` (`DEHASH`) is [`Dehash::msdosfs_dehash`],
 //!   the table's own.
+//! - A denode is written, and an unlinked file freed, while a `mount -ur` ends the writes too
+//!   (`Mount::takes_updates`; docs/OPENBSD_BUGS.md, row 1281).
 //! - The chains are pinned lists of the denodes (`hal::ds::pinlist`, through `de_hash`); the C's
 //!   `de_prev == NULL` (a denode on no chain) is the entry's own state, which
 //!   `msdosfs_hashrem` clears always (the C only under `DIAGNOSTIC`), so that a denode
@@ -169,7 +171,6 @@ use hal::sync::slot::ReadMostly;
 use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev};
-use sysdefs::fs::mount::MNT_RDONLY;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -503,11 +504,7 @@ fn unread<G: ProcGlue>(dep: &Denode<G>, vp: &Vnode<G>) {
 /// `deupdat(dep, waitfor)`: write the denode's times, attributes and size back to its
 /// directory entry, synchronously when `waitfor` is nonzero.
 pub fn deupdat<G: ProcGlue>(dep: &Denode<G>, waitfor: i32) -> Result<(), Errno> {
-    if dep
-        .detov()
-        .mount()
-        .is_some_and(|mp| mp.flag() & MNT_RDONLY != 0)
-    {
+    if dep.detov().mount().is_some_and(|mp| !mp.takes_updates()) {
         return Ok(());
     }
     let ts = getnanotime();
@@ -743,7 +740,7 @@ pub fn msdosfs_inactive<G: ProcGlue>(
         // If the file has been deleted and it is on a read/write filesystem, then truncate the
         // file, and mark the directory slot as empty. (This may not be necessary for the dos
         // filesystem.)
-        let rdonly = vp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY != 0);
+        let rdonly = vp.mount().is_some_and(|mp| !mp.takes_updates());
         if dep.de_refcnt.get() <= 0 && !rdonly {
             error = detrunc(&dep, 0, 0, Cred::NOCRED, p);
             dep.de_Name[0].set(SLOT_DELETED);

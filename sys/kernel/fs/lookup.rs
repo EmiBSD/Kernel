@@ -82,6 +82,8 @@
 //!   C: its file systems' renames call `vfs_relookup` themselves and use what `namei` found
 //!   before they slept, or panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016,
 //!   1017 and 1030).
+//! - [`rename_is_written`] is not in the C, where nothing makes a file system read-only in the
+//!   middle of a rename but a mount(2) (rows 1070 and 1285).
 //!
 //! ## Redesign
 //! - The pathname buffer is the componentname's own ([`super::namei::PathBuf`]): the walk is
@@ -121,7 +123,8 @@ use super::namei::{
     BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, CREATE, Componentname, DELETE, EXECPATH, FOLLOW,
     HASBUF, ISDOTDOT, ISLASTCN, ISSYMLINK, KERNELPATH, LOCKLEAF, LOCKPARENT, MAKEENTRY, MAXPATHLEN,
     MODMASK, NO_PATHBUF, NOCACHE, NOCROSSMOUNT, Nameidata, NiDirp, PDIRUNLOCK, PathBuf, RDONLY,
-    REALPATH, RENAME, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
+    REALPATH, RENAME, RENAMED, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT,
+    pathbuf_get,
 };
 use super::subr::{vput, vrecycle, vref, vrele};
 use super::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
@@ -1007,6 +1010,17 @@ fn mnt_rdonly<G: ProcGlue>(vp: Option<&'static Vnode<G>>) -> bool {
         .is_some_and(|mp| mp.flag() & sysdefs::fs::mount::MNT_RDONLY != 0)
 }
 
+/// Whether the lookup of `cnp` in the locked `dvp` is the last step of a rename (`RENAMED`) on a
+/// file system that was found damaged since that rename wrote its new name
+/// (docs/OPENBSD_BUGS.md, rows 1070 and 1285). The old name goes, or the file has one more than
+/// its links say: the rename asked before it wrote whether it may, and kept `dvp` locked.
+pub(crate) fn rename_is_written<G: ProcGlue>(
+    dvp: &'static Vnode<G>,
+    cnp: &Componentname<'_, G>,
+) -> bool {
+    cnp.cn_flags & RENAMED != 0 && dvp.mount().is_some_and(super::mount::Mount::is_damaged)
+}
+
 /// Reacquire a path name component.
 pub fn vfs_relookup<G: ProcGlue>(
     dvp: &'static Vnode<G>,
@@ -1075,6 +1089,7 @@ pub fn vfs_relookup<G: ProcGlue>(
     // Check for read-only file systems.
     if (cnp.cn_nameiop == DELETE || cnp.cn_nameiop == RENAME)
         && (rdonly || mnt_rdonly(Some(dp)) || (wantparent && mnt_rdonly(Some(dvp))))
+        && !rename_is_written(dvp, cnp)
     {
         // Disallow directory write attempts on read-only file systems.
         if cnp.cn_flags & LOCKPARENT != 0 && cnp.cn_flags & ISLASTCN != 0 {

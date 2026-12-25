@@ -11,11 +11,11 @@ Done (N8: docs/JOURNAL.md; no tag yet): the kernel's own pf with pfsync, pflog, 
 with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `sys/lib/crypto/`, softraid's
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
 a shim (`dev/rnd.rs`).
-C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
-In: N9.0.1 to N9.0.9 (amd64's tree and ntfs in `sys/frozen/`, in no crate until N10; dead code gone; a C compiler
+C bugs found: OPENBSD_BUGS 1-1287, with gaps; decisions 60 to 72 settle N8's.
+In: N9.PRE.8 (what a damaged file system or `mount -u` could stop), N9.0.1 to N9.0.9 (amd64's tree and ntfs in `sys/frozen/`, in no crate until N10; dead code gone; a C compiler
 holds every module of `sysdefs` to the headers; the release ships the pin's headers and `kabi`), N9.2 pool(9), N9.3 malloc(9), N9.5 the clock, N9.6 sysctl, N9.7 open files, N9.8 the
 glue of processes, N9.9 the system calls, N9.10 the boot entry, N9.11 printf, panic and ddb, N9.1 the devices' and protocols' tables.
-Next: N9's slices (decision 74, ROADMAP): N9.12, N9.PRE.8 (rows 1070, 1092, 1098, 1099, 1281) and N9.0.10a under way, then N9.13. Four agents at most (the user).
+Next: N9's slices (decision 74, ROADMAP): N9.12, N9.13 and N9.0.10a reviewed, their last runs under way, and N9.4 begun; then N9.0.10b and N9.14. Four agents at most (the user).
 Owed from N8: `tcpbench` through pf, the rows about +7 % with no reason found (N12); the push, tag and pre-release: the user's.
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load; acpibtn(4); `nfs.timer.16q`; N12's `nullsys` items.
 <!-- lz:begin -->

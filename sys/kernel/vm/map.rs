@@ -6114,6 +6114,9 @@ fn uvm_mapent_forkcopy(
     )?;
 
     ne.etype_set(new.ew, UVM_ET_COPYONWRITE | UVM_ET_NEEDSCOPY);
+    if let EntryObject::Obj(uobj) = &mut ne.handles_mut(new.ew).object {
+        uobj.stores_no_more();
+    }
 
     // the new entry will need an amap. it will either need to be copied from the old entry
     // or created from scratch (if the old entry does not have an amap). can we defer this
@@ -9601,6 +9604,37 @@ pub(crate) mod tests {
         hal::sync::klock::kernel_unlock();
     }
 
+    /// Row 1281: a shared mapping that may store in its file, a clip of it and a child's share of
+    /// it, count until they go; a child's copy does not.
+    #[test]
+    fn a_file_is_written_until_its_last_mapping_that_stores_goes() {
+        use crate::vm::vnode::uvm_vnp_writable;
+        let _g = setup();
+        crate::testutil::init_shared_once();
+        let _ = crate::vm::vnode::uvn_init();
+        hal::sync::klock::kernel_lock();
+        let vp = testutil::mem_vnode(std::vec![7; 3 * PAGE_SIZE]);
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let len = 3 * PAGE_SIZE;
+        for (inherit, child_stores) in [(MAP_INHERIT_COPY, false), (MAP_INHERIT_SHARE, true)] {
+            let o = crate::vm::vnode::uvn_attach(vp, RW).expect("attached");
+            let mut va = 0x5000_0000;
+            let flags = uvm_mapflag(PROT_READ, RW, inherit, MADV_NORMAL, UVM_FLAG_FIXED);
+            uvm_map(map, &mut va, len, Some(o), 0, 0, flags).expect("mapped");
+            let child = uvmspace_fork(&vm);
+            uvm_unmap(map, va + PAGE_SIZE, va + 2 * PAGE_SIZE);
+            uvm_unmap(map, va, va + PAGE_SIZE);
+            assert!(uvm_vnp_writable(vp), "its last page is mapped");
+            uvm_unmap(map, va, va + len);
+            assert_eq!(uvm_vnp_writable(vp), child_stores);
+            uvmspace_free(child);
+            assert!(!uvm_vnp_writable(vp));
+        }
+        uvmspace_free(vm);
+        hal::sync::klock::kernel_unlock();
+    }
+
     /// Row 1065: `msync` of a page that the file system has no room for answers `EIO`, each
     /// time it is asked, and the page stays; when there is room it answers 0 and the data is in
     /// the file. `madvise`, which writes nothing, has nothing to say of it.
@@ -9639,6 +9673,51 @@ pub(crate) mod tests {
         assert_eq!(vp.nwrites(), 1);
         uvmspace_free(vm);
         hal::sync::klock::kernel_unlock();
+    }
+
+    /// Row 1092: `msync` of a range with a hole says `ENOMEM`; `madvise` keeps the C's `EFAULT`,
+    /// and what the C finds before the hole is found before it.
+    #[test]
+    fn msync_of_a_range_with_a_hole_is_enomem() {
+        use crate::vm::mmap::{sys_madvise, sys_mimmutable, sys_msync};
+        use sysdefs::vm::mman::{MADV_DONTNEED, MADV_FREE, MS_ASYNC, MS_INVALIDATE, MS_SYNC};
+
+        const P: usize = PAGE_SIZE;
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let va = 0x5000_0000;
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_COPY, MADV_NORMAL, UVM_FLAG_FIXED);
+        // pages 0 and 2 are mapped, page 1 is not
+        for at in [va, va + 2 * P] {
+            let mut at = at;
+            uvm_mapanon(map, &mut at, P, 0, flags).expect("mapped");
+        }
+
+        for flags in [MS_SYNC, MS_ASYNC, MS_INVALIDATE, MS_SYNC | MS_INVALIDATE] {
+            for (from, pages) in [(va, 2), (va, 3), (va + P, 1), (va + P, 2), (va + 2 * P, 2)] {
+                let r = sys_msync(&vm, from, pages * P, flags);
+                assert_eq!(r, Err(Errno::ENOMEM), "{flags:#x} {from:#x} {pages}");
+            }
+            for from in [va, va + 2 * P] {
+                assert_eq!(sys_msync(&vm, from, P, flags), Ok(()), "{flags:#x}");
+            }
+        }
+        for advice in [MADV_DONTNEED, MADV_FREE] {
+            assert_eq!(sys_madvise(&vm, va, 2 * P, advice), Err(Errno::EFAULT));
+        }
+
+        // the errors that the C has before the hole's
+        assert_eq!(sys_msync(&vm, va, 2 * P, 0), Err(Errno::EINVAL));
+        let past = map.max_offset() - P;
+        assert_eq!(sys_msync(&vm, past, 2 * P, MS_SYNC), Err(Errno::EINVAL));
+        assert_eq!(sys_msync(&vm, 0, P, MS_SYNC), Err(Errno::EINVAL));
+        // and the one it has after it
+        sys_mimmutable(&vm, va, P).expect("immutable");
+        let gone = MS_SYNC | MS_INVALIDATE;
+        assert_eq!(sys_msync(&vm, va, 2 * P, gone), Err(Errno::ENOMEM));
+        uvmspace_free(vm);
     }
 
     /// Row 1010: `madvise` of a large mapping that holds few pages looks at those it holds, and

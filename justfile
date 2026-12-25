@@ -3413,6 +3413,11 @@ abi_steps := "--expect 'abi: 331 syscalls, 206 native' " + \
 # Then its `vnlock` mode on the FFS root: crossed reads, writes and appends between two mapped
 # files, a read against a rename of both, and msync(2) against ftruncate(2) (docs/OPENBSD_BUGS.md,
 # rows 1004, 1028 and 1050), any of which hung its processes for ever.
+# Then its `flush` mode there: what is past RLIMIT_FSIZE is kept by the munmap(2) after an msync(2)
+# that could not write it, and an msync(2) over a hole is ENOMEM (rows 1098 and 1092).
+# Then its `update` mode, on the root itself: `mount -ur` is refused while a file is mapped to be
+# written, though its descriptor is closed, is done by force with what was stored in the file, and
+# is accepted when that mapping is gone (row 1281).
 # Then a boot of its own with 256 MB for its `memhog` mode, which fills the memory with pages of
 # files, 340 MB of clean ones and then more dirty ones than are left free, and has the page daemon
 # take them back (rows 1081 to 1083): before it the kernel hung there or panicked. That boot then
@@ -3441,11 +3446,15 @@ mmap_steps := "--reject 'panic:' --reject 'a page in a byte view' --reject 'lost
     "--send-after 'mmap-ffs-42' --send '(ulimit -d 65536; ulimit -l 4096; mmapstress limits /tmp/l) && echo mmap-limits-$((40+2))\\n' " + \
     "--send-after 'mmap-limits-42' --send 'mmapstress forks && echo mmap-forks-$((40+2))\\n' " + \
     "--send-after 'mmap-forks-42' --send 'mmapstress vnlock /root 200 && echo mmap-vnlock-$((40+2))\\n' " + \
+    "--send-after 'mmap-vnlock-42' --send 'mmapstress flush /root/m && echo mmap-flush-$((40+2))\\n' " + \
+    "--send-after 'mmap-flush-42' --send 'mmapstress update /root/m / && echo mmap-update-$((40+2))\\n' " + \
     "--expect 'mmapstress: ok /tmp/m rounds=1000' --expect 'mmap-tmpfs-42' " + \
     "--expect 'mmapstress: ok /root/m rounds=1000' --expect 'mmap-ffs-42' " + \
     "--expect 'mmapstress: ok limits' --expect 'mmap-limits-42' " + \
     "--expect 'mmapstress: ok forks' --expect 'mmap-forks-42' " + \
-    "--expect 'mmapstress: vnlock ok' --expect 'mmap-vnlock-42'"
+    "--expect 'mmapstress: vnlock ok' --expect 'mmap-vnlock-42' " + \
+    "--expect 'mmapstress: flush ok' --expect 'mmap-flush-42' " + \
+    "--expect 'on /: Device busy' --expect 'mmapstress: update ok' --expect 'mmap-update-42'"
 
 # The session of `smoke-mmap`'s second boot; the `ls` after it starts a program afresh.
 memhog_steps := "--reject 'panic:' --reject 'mmapstress: FAILED' --reject 'deadlock detected' " + \
