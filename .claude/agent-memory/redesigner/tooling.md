@@ -918,4 +918,11 @@ metadata:
 - (N9.7) While another cargo compiles in the worktree, `target/debug/xtask lz check` (the binary itself) runs at once; `just check-lineage` waits for the target's lock.
 - `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
 - To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).
+- (N9.0.6) A `macro_rules!` `$n:path` fragment may not be followed by `!=`; `:`, `=`, `=>`, `,` and `;` are fine (`NAME: not 5;`).
+- (N9.0.6) clang gives a C constant with its sign as `const __int128 x = (__int128)(X);`, one `i128 N` in the `-S -emit-llvm` text; no program has to run.
+- (N9.0.6) Write and Edit refuse the main checkout's `target/scratch-backup/` from a worktree agent: keep HANDOFF.md and the logs in the worktree's own `target/` and say so in the report.
+- (N9.0.6) A new `c_abi!` binding changes `sys/lib/sysdefs/check/arm64.rs`: `just abi-headers`, never a hand merge.
+- (N9.0.6) A checker counts as "held" only what it emitted an assertion for: count from the assertions, and make each thing it skips an error or a printed line, or a review finds rows that assert nothing.
+- (N9.0.6) clang's `-Xclang -fdump-record-layouts` lists the members of any type, unnamed ones too, with their bits; it gives no member's size, so ask `sizeof` of the type it prints.
+- (N9.0.6) `#ifdef X` does not see an enumerator: to ask that a header has no `X`, declare `enum { X };` in the `#else`.
 - A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.

@@ -442,7 +442,39 @@ missing; decision 47 records what went with it. The pieces now:
   `smoke-abi` also runs a pipeline through the handler (`abi-pipe-43`).
 - **The media.** Nothing but the kernel: the boot loaders, the images, install80, cd80, the
   base set and the release tarball carry no ABI file (decision 47).
-- **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log) and `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text until N9.0 generates them); both are covered by the tarball's `SHA256`.
+- **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log) and `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text, which `sysdefs` is held to, below); both are covered by the tarball's `SHA256`.
+
+### sysdefs against the C headers (N9.0.6)
+
+Userland compiles the C headers of the release's `include/`; the kernel compiles `sysdefs`. The
+header text is OpenBSD's own, kept, and each definition here is proved equal to it:
+
+- a module of `sysdefs` has one `c_abi!` block (`sys/lib/sysdefs/base/cabi.rs`, which describes
+  the rows): the C name of each type, and of whatever else is not spelled as in C;
+- `cargo xtask abi-headers --arch arm64` (`just abi-headers`) copies the headers as
+  `cargo xtask include` does, writes one C file per module, a `const` object per question, has
+  DevTools' clang compile it for `aarch64-unknown-openbsd` to LLVM's text (nothing is run), and
+  writes the answers to `sys/lib/sysdefs/check/arm64.rs`;
+- that file is tracked, and its `const` assertions are part of `sysdefs`: a wrong value, size,
+  alignment, offset or sign stops every build for an AArch64 target, the unit tests' on an Apple
+  silicon host included, with no C compiler needed;
+- `just check-headers` (in `check` and `ci`) asks clang again and fails when the file is not what
+  the headers say. A public item with no binding, one the command does not read, or a row that
+  names nothing, stops both.
+
+What our side says it leaves out is asked of the C too. clang's own list of each type's members
+(`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
+bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
+headers, as a macro or as anything else. A deliberate difference is a `differs` row with its reason,
+asserted to still differ; what cannot be compared (a table of strings) is an `unchecked` row, and
+the C must have it. Every run prints those, the names and members that are ours, the bit-fields,
+what a macro makes, and the modules with no block yet, which are not checked. Not proved: a
+function-like macro against its `const fn`, a field's C type beyond its size, the order of the
+bit-fields within their integer, and that `sysdefs` has every name of a header. The answers are
+arm64's; amd64's file is N10's, over the same rows. Reading the headers with a C
+compiler, instead of generating them from Rust, keeps their comments, their visibility macros and
+their text, which other programs are compiled with; the compiler's text output is read, instead
+of a program's, because the headers are for a machine this one is not.
 
 ## The user door (`entry`)
 
