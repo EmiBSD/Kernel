@@ -15114,7 +15114,7 @@ status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
-rust = "sys/bsd/sys/ioctl.rs"
+rust = "sys/frozen/sys/ioctl.rs"
 lz = ["sys/sys/ioctl.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/tty/termios.rs"]
