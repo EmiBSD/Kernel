@@ -14806,8 +14806,8 @@ notes = "M2: HZ only; hostname/hostnamelen/domainname/domainnamelen/hostid are d
 [[module]]
 rust = "sys/lib/sysdefs/base/limits.rs"
 lz = ["sys/sys/limits.rs"]
-status = "inherited"
-notes = "M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
+status = "redesigned"
+notes = "N9.0.6: CHAR_MAX and CHAR_MIN are each machine's (arm64's char is unsigned). M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
 
 [[module]]
 rust = "sys/bsd/sys/malloc.rs"
