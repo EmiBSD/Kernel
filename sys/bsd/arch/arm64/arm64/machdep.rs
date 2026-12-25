@@ -183,7 +183,7 @@
 //!   memory. The tree is parsed once (`initarm` did it again). The message buffer is set up
 //!   right after `curcpu()`, before anything can print, and the debugger is registered before
 //!   both (`kern::hal_bridges::hal_bridges_first`): an exception between the two gives the CPU
-//!   its `curcpu()` first (`printf`'s `fault`, `db_ktrap`: `Cpu::panic_early`).
+//!   its `curcpu()` first (`db_ktrap`, and ddb's stack trace: `Cpu::panic_early`).
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};

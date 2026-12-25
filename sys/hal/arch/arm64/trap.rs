@@ -409,7 +409,7 @@ fn kdata_abort(frame: &mut Trapframe, esr: u64, far: u64, exe: bool) {
             if exe { "execute" } else { "access" },
             far
         ));
-        let _ = crate::cpu::trap::debugger_ktrap(esr_elx_exception(esr) as i32, frame);
+        let _ = crate::cpu::trap::debugger_fault(esr_elx_exception(esr) as i32, frame);
         FaultSource::Kernel
     } else {
         hal_panic(format_args!(
@@ -514,7 +514,7 @@ pub(crate) extern "C" fn do_el1h_sync(frame: &mut Trapframe) {
             "esr 0x{:08x} far 0x{:016x} elr 0x{:016x}",
             esr, far, frame.tf_elr
         ));
-        let _ = crate::cpu::trap::debugger_ktrap(exception as i32, frame);
+        let _ = crate::cpu::trap::debugger_fault(exception as i32, frame);
         hal_panic(format_args!(
             "esr 0x{:08x} far 0x{:016x} elr 0x{:016x}",
             esr, far, frame.tf_elr

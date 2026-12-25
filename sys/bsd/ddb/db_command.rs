@@ -944,6 +944,7 @@ pub fn db_command_loop() {
         #[cfg(not(feature = "multiprocessor"))]
         db_printf(format_args!("ddb> "));
         let _ = db_read_line();
+        db_call_token().answered();
 
         // SAFETY: only the CPU in the debugger runs the command loop, and nothing a command
         // does touches db_last_command.

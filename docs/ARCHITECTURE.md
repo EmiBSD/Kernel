@@ -298,8 +298,9 @@ cannot be booted until N10's first step.
 
 A panic anywhere (`panic!` in any crate) ends in the image's one panic handler, `hal::panic`: it
 claims `panicstr`, keeps the CPU's first message (`ci_panicbuf`), and gives the rest of `panic(9)` to
-the registered `hal::prf::Printf::panic`. Before that is registered, or from the third nested panic of
-a CPU, it stops the machine itself. The kernel then prints
+the registered `hal::prf::Printf::panic`. It stops the machine itself before that is
+registered, and at the third nested panic of a CPU, which is `panic(9)` or ddb failing: that one's
+text goes to the polled console and the firmware (PSCI) resets the machine. The kernel's part prints
 `panic: <message>` through `db_printf`, a frame-pointer stack trace (`db_stack_dump` ->
 `machine::DbMachdep::db_stack_trace_print`, addresses only; `cargo xtask symbolize --arch A` names
 them offline from the ELF symbol table) and reaches `reboot` -> `machine::Cpu::boot`, which, cold,

@@ -411,7 +411,7 @@ the ELF loader of userland (8 files, 17 `unsafe`) and the device switch's 22 shi
 (`aes`, `rijndael`, `gmac`, `blake2s`, `curve25519`; 0 `unsafe`), one leaf crate on `sysdefs` and `libkern` with no state, its wipe the user's U5 option C (it names `hal::mem::explicit_bzero` and one typed helper only, held by `hal-check`); `xform` goes with crypto(9) into `kernel` (U6) (0.5 d). 6. Close (0.5 d). Out of `bsd`: 965 `unsafe`, about 75 files (measured 2026-12-20; 849 and 32 at `47e1c4f`).
 As of 2026-12-23 items 1 to 5 are done in code: pf, WireGuard, IPsec, softraid's CRYPTO,
 pledge, unveil, exec and crypto(9) are `kernel`'s, the primitives are `sys/lib/crypto/`. Of the
-cluster `bsd` keeps only row functions and re-exports (`dev/rnd.rs`, `dev/cons.rs`,
+cluster `bsd` keeps only row functions and re-exports (`dev/rnd.rs`,
 `crypto/mod.rs`, `kern/kern_xxx.rs`'s `sys_pledge`).
 
 **N9 Close, 5 d.** 1. `ddb` (10, 15), `sys/conf/` (3, 2) and the four configuration tables,
@@ -1439,7 +1439,7 @@ recommended, under the user's standing order):
     table, `KernelApi` its only face of the kernel; the kernel does not name the ABI and the
     ABI does not name `bsd`. Cargo keeps `abi` away from `kernel` and `bsd`, but linked in,
     `abi` shares `hal`'s statics and `hal`'s public API acts on the kernel's own state
-    (`hal::cpu::set_panicking`, private to `hal` since N9.11, the kcopy tokens, the system call's one registration, whose
+    (the kcopy tokens, the system call's one registration, whose
     "only these callers" premises the module's private copy of `hal` kept out of its reach
     for free): so `abi-check` gains R6 (the slice's reviews; the user's answers of
     2026-11-06, "Sí, añadir la lista (Recomendado)" and "Solo los tipos (Recomendado)"):

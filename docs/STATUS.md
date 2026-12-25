@@ -10,7 +10,7 @@ Updated: 2026-12-25.
 Done (N8: docs/JOURNAL.md; no tag yet): the kernel's own pf with pfsync, pflog, pflow and its queues, IPsec
 with PF_KEY and enc(4), WireGuard, crypto(9), the primitives in the leaf crate `sys/lib/crypto/`, softraid's
 CRYPTO and RAID 1C, every device row, unveil, exec, pledge and core dumps; `bsd` keeps none of N8's files but
-two shims (`dev/rnd.rs`, `dev/cons.rs`).
+a shim (`dev/rnd.rs`).
 C bugs found: OPENBSD_BUGS 1-1099; decisions 60 to 72 settle N8's.
 N9.0.1 to N9.0.5 are in: the preparation, amd64's tree and ntfs moved to `sys/frozen/` (in no crate; N10
 redesigns them), the dead code gone; N9.5, the clock's work and each CPU's data; N9.10, the boot entry in `hal`; and N9.7, open files and `uiomove`.

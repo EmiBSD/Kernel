@@ -812,7 +812,7 @@ pub fn need_resched(h: &SchedHold, c: &crate::cpu::CpuCore) -> bool {
     // `&'static`) or a switch put it there, and then only another switch on that CPU takes it
     // off, which needs the scheduler's lock that `h` proves held by this CPU; and a thread
     // some CPU's `ci_curproc` names is not freed (E2: its pool refuses to). (Past caring the
-    // lock excludes nobody: the trust boundary of `hal::cpu::set_panicking`, as for all that
+    // lock excludes nobody: the trust boundary of `hal::cpu::past_caring`, as for all that
     // `h` guards.) The slot is only ever shared and `aston` writes one of its atomics, so no
     // `&mut` is aliased.
     match unsafe { p.as_ref() } {

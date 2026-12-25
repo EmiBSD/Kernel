@@ -70,12 +70,16 @@
 //! without a lock or a level change, as the C reads `psci_sc`, before the seal and after it
 //! alike (after it the words never change).
 //!
+//! **The reset of last resort** ([`reset`]): psci(4)'s attach also records how the machine is
+//! reset ([`record_reset`]: the conduit and `SYSTEM_RESET`'s id), for a panic that `reboot(9)`
+//! cannot finish (`hal::panic`), which may take no lock and call nothing above this crate.
+//!
 //! ## Deviations
 //! - Stricter than the C: an id outside the classes above answers `PSCI_NOT_SUPPORTED`
 //!   without reaching the firmware (psci.c's `smccc()` passes any). No caller at the pin
 //!   passes one.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 pub use crate::arch::current::smccc::Conduit;
 #[cfg(not(target_os = "none"))]
@@ -428,6 +432,54 @@ pub fn call(conduit: Conduit, fid: u32, a1: u64, a2: u64, a3: u64) -> u64 {
         return NOT_SUPPORTED;
     }
     crate::arch::current::smccc::trap(conduit, fid, a1, a2, a3)
+}
+
+/// PSCI's `SYSTEM_RESET`.
+const SYSTEM_RESET: u32 = 0x8400_0009;
+
+/// [`reset`]'s call: the function id, and above it [`RESET_HVC`] or [`RESET_SMC`]; 0 until
+/// psci(4) recorded one.
+static RESET: AtomicU64 = AtomicU64::new(0);
+/// [`RESET`]'s conduit: `hvc`.
+const RESET_HVC: u64 = 1 << 32;
+/// [`RESET`]'s conduit: `smc`.
+const RESET_SMC: u64 = 2 << 32;
+
+/// Records that `fid` through `conduit` resets the machine, for [`reset`]: psci(4)'s attach, the
+/// last node's, as in the C. `false`, nothing recorded, when `fid` is neither PSCI's
+/// `SYSTEM_RESET` nor the `system_reset` of the 0.1 record, or [`call`] refuses it.
+pub fn record_reset(conduit: Conduit, fid: u32) -> bool {
+    let ids = PSCI_0_1.current();
+    let is_reset = fid == SYSTEM_RESET || ids.is_some_and(|i| fid != 0 && fid == i.system_reset);
+    if !is_reset || !admits_with(fid, ids.as_ref()) {
+        return false;
+    }
+    let conduit = match conduit {
+        Conduit::Hvc => RESET_HVC,
+        Conduit::Smc => RESET_SMC,
+    };
+    RESET.store(conduit | u64::from(fid), Ordering::Relaxed);
+    true
+}
+
+/// Resets the machine as recorded; returns when nothing is or the firmware did not. It takes no
+/// lock.
+#[cfg_attr(
+    feature = "qemu",
+    allow(
+        dead_code,
+        reason = "a panic ends the emulator there (`hal::panic::stop`)"
+    )
+)]
+pub(crate) fn reset() {
+    let word = RESET.load(Ordering::Relaxed);
+    let conduit = match word & (RESET_HVC | RESET_SMC) {
+        RESET_HVC => Conduit::Hvc,
+        RESET_SMC => Conduit::Smc,
+        _ => return,
+    };
+    // Its status changes nothing: it did not reset.
+    let _ = call(conduit, word as u32, 0, 0, 0);
 }
 /* </CODE> */
 
@@ -786,6 +838,21 @@ mod tests {
     fn without_a_firmware_every_call_is_unsupported() {
         set_firmware(None);
         assert_eq!(call(Conduit::Smc, 0x8400_0000, 0, 0, 0), NOT_SUPPORTED);
+    }
+
+    /// Only a reset is recorded as one: PSCI's `SYSTEM_RESET`, not another admitted id, an
+    /// entry-point function or nothing.
+    #[test]
+    fn only_a_reset_is_recorded_as_the_reset() {
+        for fid in [0, 0x8400_0008, 0x8400_0000, CPU_ON, 0xc200_0009, !0] {
+            assert!(!record_reset(Conduit::Smc, fid), "{fid:#x}");
+        }
+        assert!(record_reset(Conduit::Hvc, SYSTEM_RESET));
+        SEEN.with(|s| s.borrow_mut().clear());
+        set_firmware(Some(fake));
+        reset();
+        set_firmware(None);
+        SEEN.with(|s| assert_eq!(*s.borrow(), [(Conduit::Hvc, SYSTEM_RESET, 0, 0, 0)]));
     }
 }
 /* </TESTS> */

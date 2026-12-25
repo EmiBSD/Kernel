@@ -364,7 +364,6 @@ impl CpuCore {
     }
 
     /// How deep this CPU's panics are nested; 0 when it has not panicked.
-    #[cfg(any(target_os = "none", test))]
     pub(crate) fn panic_depth(&self) -> u32 {
         self.panic_depth.load(Ordering::Relaxed)
     }
@@ -375,9 +374,10 @@ impl CpuCore {
         self.panic_depth.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// The nesting set to `depth` (0 while a debugger runs, what it was after); what it was.
-    pub(crate) fn set_panic_depth(&self, depth: u32) -> u32 {
-        self.panic_depth.swap(depth, Ordering::Relaxed)
+    /// The nesting set to `depth`: the debugger's entry and end, and its prompt
+    /// (`hal::cpu::trap`).
+    pub(crate) fn set_panic_depth(&self, depth: u32) {
+        self.panic_depth.store(depth, Ordering::Relaxed);
     }
 }
 
