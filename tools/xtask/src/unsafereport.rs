@@ -78,8 +78,8 @@ pub(crate) enum Tok {
     Ident(String),
     /// One punctuation character (`{`, `;`, `#`, ...).
     Punct(char),
-    /// A plain `".."` string literal, its text as written between the quotes (escapes kept):
-    /// what a `#[path = ".."]` attribute names.
+    /// A plain `".."` or raw `r#".."#` string literal, its text as written between the quotes
+    /// (escapes kept): what a `#[path = ".."]` attribute or an `include!` names.
     Str(String),
     /// Any other string, char, byte, number literal or a lifetime: its text does not matter.
     Lit,
@@ -398,8 +398,10 @@ pub(crate) fn is_frozen(rel: &str) -> bool {
 }
 
 /// The files outside the frozen tree that would compile one of its files: an attribute
-/// `#[path = ".."]` whose path enters a `frozen/` directory. What is frozen gates nothing, so
-/// `unsafe` that a crate still compiles may not hide there. amd64's boot loader reads
+/// `#[path = ".."]`, or an `include!`, `include_str!` or `include_bytes!` that has the path as a
+/// literal among its arguments (`concat!`'s pieces too), whose path enters a `frozen/`
+/// directory. What is frozen gates nothing, so `unsafe` that a crate still compiles may not hide
+/// there, nor may its text or bytes be read from there. amd64's boot loader reads
 /// `biosvar.rs` from amd64's tree by such an attribute, as before the move, and is exempt: it is
 /// frozen with it (decision 44; not built before N10).
 pub(crate) fn frozen_in_a_crate(root: &Path, lexed: &BTreeMap<PathBuf, Vec<Tok>>) -> Vec<String> {
@@ -408,18 +410,46 @@ pub(crate) fn frozen_in_a_crate(root: &Path, lexed: &BTreeMap<PathBuf, Vec<Tok>>
         .map(|(f, toks)| (rel_path(root, f), toks))
         .filter(|(rel, _)| !is_frozen(rel) && !rel.starts_with("sys/boot/amd64/"))
         .flat_map(|(rel, toks)| {
-            toks.windows(3)
-                .filter_map(|w| match w {
-                    [Tok::Ident(p), Tok::Punct('='), Tok::Str(s)]
-                        if p == "path" && s.split('/').any(|d| d == "frozen") =>
-                    {
-                        Some(format!("{rel}: #[path = \"{s}\"] compiles a file of sys/frozen/, which is in no crate until N10"))
-                    }
-                    _ => None,
+            (0..toks.len())
+                .filter_map(|i| frozen_path_at(toks.get(i..)?))
+                .map(|(what, path)| {
+                    format!("{rel}: {what} \"{path}\" compiles a file of sys/frozen/, which is in no crate until N10")
                 })
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// What names a frozen file at the first of `toks`, and the path it gives: `path = ".."`, or
+/// an `include!` of any kind with a frozen path among its arguments.
+fn frozen_path_at(toks: &[Tok]) -> Option<(String, &str)> {
+    let frozen = |s: &str| s.split('/').any(|d| d == "frozen");
+    match toks {
+        [Tok::Ident(p), Tok::Punct('='), Tok::Str(s), ..] if p == "path" && frozen(s) => {
+            Some(("#[path]".to_string(), s))
+        }
+        [
+            Tok::Ident(m),
+            Tok::Punct('!'),
+            Tok::Punct('(' | '[' | '{'),
+            args @ ..,
+        ] if matches!(m.as_str(), "include" | "include_str" | "include_bytes") => {
+            let mut depth = 1;
+            for t in args {
+                match t {
+                    Tok::Punct('(' | '[' | '{') => depth += 1,
+                    Tok::Punct(')' | ']' | '}') => depth -= 1,
+                    Tok::Str(s) if frozen(s) => return Some((format!("{m}!"), s)),
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// A `bsd` file that N2 moves into `hal`: the hardware (`sys/bsd/arch/`, `sys/bsd/machine/`)
@@ -1968,8 +1998,15 @@ pub(crate) fn lex_pos(src: &str) -> Lexed {
             match (word.as_str(), next) {
                 // Raw strings: r"..", r#".."#, br"..", cr"..".
                 ("r" | "br" | "cr", '"' | '#') if raw_string_start(&s, i) => {
+                    let hashes = s[i..].iter().take_while(|&&c| c == '#').count();
+                    let from = (i + hashes + 1).min(s.len());
                     i = skip_raw_string(&s, i);
-                    toks.push(Tok::Lit);
+                    let to = i.saturating_sub(1 + hashes).max(from);
+                    toks.push(if word == "r" {
+                        Tok::Str(s[from..to].iter().collect())
+                    } else {
+                        Tok::Lit
+                    });
                 }
                 // Raw identifier r#name.
                 ("r", '#') if at(i + 1).is_alphabetic() || at(i + 1) == '_' => {
@@ -2971,8 +3008,21 @@ mod tests {
         // amd64's loader, frozen with the tree it reads; and the tree itself.
         assert!(of("/w/sys/boot/amd64/main.rs", by_path).is_empty());
         assert!(of("/w/sys/frozen/arch/amd64/mod.rs", by_path).is_empty());
+        // The text or the bytes of a frozen file, whole or in concat!'s pieces.
+        for s in [
+            "include!(\"../frozen/arch/amd64/x.rs\");",
+            "const S: &str = include_str!(\"../frozen/ntfs/ntfs.rs\");",
+            "static B: &[u8] = include_bytes![\"../frozen/x.bin\"];",
+            "include_str!(r#\"../frozen/x.rs\"#)",
+            "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../frozen/x.rs\"));",
+        ] {
+            assert_eq!(of("/w/sys/kernel/lib.rs", s).len(), 1, "{s}");
+            assert!(of("/w/sys/frozen/arch/amd64/mod.rs", s).is_empty(), "{s}");
+        }
         // Another path, and a directory that only has the word in its name.
         for s in [
+            "include!(\"../amd64/x.rs\"); const P: &str = \"sys/frozen/x\";",
+            "// include_str!(\"../frozen/x.rs\")",
             "#[path = \"../amd64/bios.rs\"]\nmod bios;",
             "#[path = \"../unfrozen/bios.rs\"]\nmod bios;",
             "// #[path = \"../frozen/bios.rs\"]\nmod bios;",
