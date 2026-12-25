@@ -124,7 +124,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::sched::Cpustats;
+    use sysdefs::proc::sched::Cpustats;
 
     #[test]
     fn the_byte_views_are_the_structures_sizes() {

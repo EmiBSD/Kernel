@@ -46,7 +46,6 @@ use crate::machine::{BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::sched::SchedstatePercpu;
 use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sig, Sigset};
 use crate::sys::systm::SysArgs;
@@ -63,7 +62,6 @@ impl MachineInfo for Machine {
 
 impl Cpu for Machine {
     type CpuInfo = include::cpu::CpuInfo;
-    type ClockFrame = include::cpu::Clockframe;
     const MAXCPUS: u32 = include::cpu::MAXCPUS;
 
     unsafe fn early_init(boot: &BootInfo) -> Result<(), &'static str> {
@@ -134,10 +132,6 @@ impl Cpu for Machine {
         include::cpu::cpu_info_unit(ci)
     }
 
-    fn ci_schedstate(ci: &include::cpu::CpuInfo) -> &SchedstatePercpu {
-        &ci.ci_schedstate
-    }
-
     fn ci_randseed(ci: &include::cpu::CpuInfo) -> &Cell<u32> {
         &ci.ci_randseed
     }
@@ -155,26 +149,6 @@ impl Cpu for Machine {
         ci.core.idepth()
     }
 
-    fn clkf_usermode(frame: &include::cpu::Clockframe) -> bool {
-        include::cpu::clkf_usermode(frame)
-    }
-
-    fn clkf_pc(frame: &include::cpu::Clockframe) -> usize {
-        include::cpu::clkf_pc(frame)
-    }
-
-    fn clkf_intr(frame: &include::cpu::Clockframe) -> bool {
-        include::cpu::clkf_intr(frame)
-    }
-
-    fn need_resched(ci: &include::cpu::CpuInfo) {
-        arm64::machdep::need_resched(ci)
-    }
-
-    fn clear_resched(ci: &include::cpu::CpuInfo) {
-        arm64::machdep::clear_resched(ci)
-    }
-
     fn cpu_sysctl(
         name: &[i32],
         oldp: usize,
@@ -184,22 +158,6 @@ impl Cpu for Machine {
         p: &crate::sys::proc::Proc,
     ) -> Result<(), crate::sys::errno::Errno> {
         arm64::machdep::cpu_sysctl(name, oldp, oldlenp, newp, newlen, p)
-    }
-
-    fn cpu_unidle(ci: &include::cpu::CpuInfo) {
-        kernel::dev::arm64::cpu::cpu_unidle(ci.ci_cpuid.get() as usize)
-    }
-
-    fn cpu_idle_enter() {
-        arm64::machdep::cpu_idle_enter()
-    }
-
-    fn cpu_idle_cycle() {
-        arm64::machdep::cpu_idle_cycle()
-    }
-
-    fn cpu_idle_leave() {
-        arm64::machdep::cpu_idle_leave()
     }
 
     fn cpu_exit(p: &Proc) {
@@ -215,14 +173,6 @@ impl Cpu for Machine {
         arg: *mut c_void,
     ) {
         arm64::vm_machdep::cpu_fork(p1, p2, stack, tcb, func, arg)
-    }
-
-    fn signotify(p: &Proc) {
-        arm64::machdep::signotify(p)
-    }
-
-    fn need_proftick(p: &Proc) {
-        arm64::machdep::aston(p)
     }
 
     fn proc_pc(p: &Proc) -> usize {
@@ -270,10 +220,6 @@ impl Cpu for Machine {
 
     fn ci_smt_id(ci: &include::cpu::CpuInfo) -> u32 {
         ci.ci_smt_id.get()
-    }
-
-    fn ci_cputype(ci: &include::cpu::CpuInfo) -> i32 {
-        kernel::dev::arm64::cpu::cputype(ci.ci_cpuid.get() as usize)
     }
 
     fn fault(args: core::fmt::Arguments<'_>) {

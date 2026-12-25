@@ -19,7 +19,7 @@
 /* <CODE> */
 //! Host microbenchmarks of what N9 replaces in `bsd` (decision 43; slice N9.0.2, G5 of N9's
 //! plan): pool(9) (`sys/kern/subr_pool.rs`), malloc(9) (`sys/kern/kern_malloc.rs`) and the
-//! statistics clock (`sys/kern/kern_clock.rs`), the
+//! statistics clock (`kernel::time::clock` since N9.5), the
 //! "before" of N9.2, N9.3 and N9.5. Never part of a kernel image; it measures and changes
 //! nothing.
 //!
@@ -93,9 +93,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::kern_clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
-use bsd::kern::proc_glue::{BsdProcGlue, BsdProcessG, BsdThreadG};
+use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
 use bsd::kern::subr_percpu::percpu_init;
 use bsd::kern::subr_pool::{
     pool_cache_destroy, pool_cache_init, pool_cache_pool_info, pool_destroy, pool_get, pool_init,
@@ -112,7 +111,6 @@ use bsd::sys::malloc::{KERN_MALLOC_BUCKET, M_NOWAIT, M_TEMP};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::pool::{KinfoPool, PR_NOWAIT, Pool};
 use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
-use bsd::sys::sched::CP_USER;
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
 use hal::arch::host::copy::{USER_BASE, user_bytes};
@@ -120,11 +118,13 @@ use hal::cpu::clock::ClockFrame;
 use hal::mem::pool::RawPool;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
     Clockintr, ClockintrFn, Slot, clockintr_bind, clockintr_cancel, clockintr_dispatch,
     clockintr_schedule, clockintr_unbind, clockqueue_init, clockrequest_advance_random,
 };
 use kernel::time::tc;
+use sysdefs::proc::sched::CP_USER;
 
 /// Ops per measurement.
 const OPS: usize = 2_000_000;
@@ -554,7 +554,7 @@ fn advance_only(cr: &Clockrequest, _frame: &ClockFrame) {
 fn running_thread() -> &'static Proc {
     hal::vm::pmap::init();
     kernel::vm::map::uvm_map_init();
-    let pr: &'static Process = Box::leak(Box::new(Process::new(1, BsdProcessG::new())));
+    let pr: &'static Process = Box::leak(Box::new(Process::new(1)));
     let p: &'static Proc = Box::leak(Box::new(Proc::new_static(pr, BsdThreadG::new())));
     p.place();
     drop(p.set_vmspace(Some(kernel::vm::map::uvmspace_alloc(
@@ -609,7 +609,7 @@ fn clock_row(func: ClockintrFn) -> (f64, f64, f64) {
 
 fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let n = hal::cpu::cpu_number();
-    kernel::sched::sched_init_cpu::<BsdProcGlue>(n);
+    kernel::sched::sched_cpu_join::<BsdProcGlue>(n);
     clockqueue_init(n, false);
     STATCLOCK_IS_RANDOMIZED.store(true, Ordering::Relaxed);
     STATCLOCK_MIN.store(1996, Ordering::Relaxed);
@@ -617,21 +617,21 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     let p = running_thread();
 
     if wanted(names[0]) {
-        let spc = Machine::ci_schedstate(curcpu());
+        let spc = <BsdProcGlue as kernel::proc::ProcGlue>::sched().curcpu();
         let of = || {
             (
-                spc.spc_cp_time[CP_USER].load(Ordering::Relaxed),
+                spc.cp_time()[CP_USER],
                 p.p_tu.tu_ticks[TU_UTICKS].get(),
-                u64::from(spc.spc_schedticks.get()),
+                u64::from(p.p_cpticks.get()),
             )
         };
         let before = of();
-        let r = clock_row(statclock);
+        let r = clock_row(statclock::<BsdProcGlue>);
         let after = of();
         // One tick a dispatch: a second would raise the count over the ops.
         check("cp_time[CP_USER]", after.0 - before.0, run_ops(OPS));
         check("tu_ticks[TU_UTICKS]", after.1 - before.1, run_ops(OPS));
-        check("spc_schedticks", after.2 - before.2, run_ops(OPS));
+        check("p_cpticks", after.2 - before.2, run_ops(OPS));
         if p.p_estcpu.get() == 0 {
             fail("schedclock never ran");
         }

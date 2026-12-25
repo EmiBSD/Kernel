@@ -47,7 +47,6 @@ use alloc::vec::Vec;
 
 use crate::conf::param::HZ;
 use crate::kern::init_main::PROC0;
-use crate::kern::kern_clock::ticks;
 use crate::kern::kern_kthread::{kthread_create, kthread_exit};
 use crate::kern::kern_lock::{mtx_enter, mtx_init, mtx_leave};
 use crate::kern::kern_malloc::{free, malloc};
@@ -118,6 +117,7 @@ use hal::vm::uvmexp::UVMEXP;
 use kernel::dev::cons::cn_tab;
 use kernel::net::if_ethersubr::ETHERBROADCASTADDR;
 use kernel::proc::fork::NTHREADS;
+use kernel::time::clock::ticks;
 use kernel::time::tc::{getuptime, nsecuptime};
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
 #[cfg(machine_x86)]
@@ -1203,8 +1203,8 @@ static PINGPONG_CPU: [AtomicU32; 2] = [const { AtomicU32::new(PINGPONG_NOCPU) };
 /// and pong (`me` 1) to the second, so every turn crosses CPUs.
 #[cfg(feature = "multiprocessor")]
 fn pingpong_peg(me: u32) {
-    use crate::kern::kern_sched::sched_peg_curproc;
-    use crate::machine::cpu::{CpuInfo, cpu_info_foreach, cpu_is_running};
+    use crate::kern::proc_glue::BsdProcGlue;
+    use crate::machine::cpu::{Cpu, CpuInfo, cpu_info_foreach, cpu_is_running};
 
     let mut running: [Option<&'static CpuInfo>; 2] = [None; 2];
     let mut n = 0;
@@ -1217,7 +1217,7 @@ fn pingpong_peg(me: u32) {
     if n == running.len()
         && let Some(ci) = running[me as usize]
     {
-        sched_peg_curproc(ci);
+        kernel::sched::sched_peg_curproc::<BsdProcGlue>(Machine::ci_cpuid(ci) as usize);
     }
 }
 
@@ -2460,7 +2460,9 @@ fn mpstress_thread(arg: *mut core::ffi::c_void) {
         let ci = MPSTRESS_CPUS[me].load(Ordering::Relaxed);
         // SAFETY: a non-null entry is a `cpu_info` the boot code made, alive forever.
         if let Some(ci) = unsafe { ci.as_ref() } {
-            crate::kern::kern_sched::sched_peg_curproc(ci);
+            kernel::sched::sched_peg_curproc::<crate::kern::proc_glue::BsdProcGlue>(
+                <Machine as crate::machine::cpu::Cpu>::ci_cpuid(ci) as usize,
+            );
         }
     }
     crate::sys::systm::kernel_unlock();

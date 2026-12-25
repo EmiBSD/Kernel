@@ -63,8 +63,8 @@
 //! Upstream: sys/kern/kern_fork.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_fork.rs@3c62ede68802
 //!
-//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the interval
-//! timer's timeout (`process_initialized`, N4.8a), the machine's pmap (N10), the session's
+//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the machine's
+//! pmap (N10), the session's
 //! terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), the limits
 //! `maxprocess`/`maxthread` (`conf/param.rs`), `log(9)`.
 //!
@@ -541,7 +541,7 @@ pub fn process_initialize<G: ProcGlue>(pr: &Process<G>, p: Pin<&Thread<G>>) {
 
     // A new process's lists (children, orphans) are empty; no sigio registration names its
     // pid yet (kernel::sig::sigio's registry).
-    G::process_initialized(pr);
+    crate::time::itimer::realit_init(pr);
     crate::proc::resource::rucheck_init(pr);
 }
 
@@ -884,7 +884,7 @@ pub fn fork1_with<G: ProcGlue>(
     };
 
     // From now on, we're committed to the fork and cannot fail.
-    let pr = crate::proc::process_alloc::<G>(allocpid::<G>(), G::ProcessG::default());
+    let pr = crate::proc::process_alloc::<G>(allocpid::<G>());
     let t = thread_new(&curp, &pr, uaddr);
     let p = t.as_pin();
     process_new(p, &pr, &curpr, flags, uid);
@@ -1356,7 +1356,7 @@ mod tests {
         if !MADE.with(|m| m.replace(true)) {
             crate::proc::procinit::<Procs>(64, 64);
         }
-        let pr = crate::proc::process_alloc::<Procs>(pid, ());
+        let pr = crate::proc::process_alloc::<Procs>(pid);
         let mut ids = crate::proc::cred::Ucred::new();
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);
@@ -1430,7 +1430,7 @@ mod tests {
         let parent = p.process_ref();
         let uid = p.ucred().cr_ruid.get();
         chgproccnt::<Kg>(uid, 1);
-        let pr = crate::proc::process_alloc::<Kg>(pid, ());
+        let pr = crate::proc::process_alloc::<Kg>(pid);
         let t = thread_new(p, &pr, UArea::alloc().expect("a u-area"));
         process_copy(t.as_pin(), &pr, parent, flags);
         assert_ne!(pr.vmspace_word(), 0);

@@ -935,7 +935,7 @@ pub(crate) mod testkrpc {
 
     /// A thread of user `uid` (not the superuser), for the privilege tests.
     pub(crate) fn user_thread(uid: u32) -> &'static Thread<G> {
-        let pr = crate::proc::process_alloc::<G>(4000 + uid as i32, ());
+        let pr = crate::proc::process_alloc::<G>(4000 + uid as i32);
         let mut ids = crate::proc::cred::Ucred::new();
         ids.cr_uid.set(uid);
         ids.cr_ruid.set(uid);

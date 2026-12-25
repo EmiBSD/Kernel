@@ -99,8 +99,6 @@
 //!   being members (`sysdefs::proc::sysctl`).
 //! - The morally-const values `sysctl_bounded_arr` reports (`openbsd`, `maxpartitions`,
 //!   `raw_part`) are `AtomicI32` statics like the C's `static int`s.
-//! - `KERN_CPTIME` with no CPU online (which only the host double can produce) leaves the
-//!   sums at zero instead of dividing by zero.
 //!
 //! ## Redesign
 //! - N4.6b: the dispatch (`sys_sysctl`, `kern_sysctl`, `hw_sysctl`), `sysctl_vslock`, the
@@ -129,12 +127,9 @@ use crate::conf::param::{FSCALE, MAXFILES, MAXPROCESS, MAXTHREAD, UTC_OFFSET};
 use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use crate::dev::cfdrivers::sysctl_ucominit;
 use crate::kern::init_main::{NCPUS, NCPUSFOUND};
-use crate::kern::kern_clock::sysctl_clockrate;
 use crate::kern::kern_descrip::{fd_getfile, fd_iterfile};
-use crate::kern::kern_lock::{pc_cons_enter, pc_cons_leave};
 use crate::kern::kern_malloc::sysctl_malloc;
 use crate::kern::kern_prot::suser;
-use crate::kern::kern_sched::{cpu_is_online, sysctl_hwblockcpu, sysctl_hwsmt};
 use crate::kern::proc_glue::{BsdProcGlue, proc_tables, process_ref};
 use crate::kern::subr_autoconf::AUTOCONF_SERIAL;
 use crate::kern::subr_pool::{POOL_DEBUG, pool_reclaim_all, sysctl_dopool};
@@ -143,7 +138,7 @@ use crate::kern::uipc_socket2::soassertlocked;
 use crate::kern::vfs_vops::VOP_GETATTR;
 use crate::machine::Machine;
 use crate::machine::copy::{copyin, copyout};
-use crate::machine::cpu::{Cpu, CpuInfo, cpu_info_foreach, curproc};
+use crate::machine::cpu::curproc;
 use crate::machine::param::MachineInfo;
 use crate::netinet::in_::IPPROTO_TCP;
 use crate::netinet::in_pcb::{
@@ -155,7 +150,6 @@ use crate::sys::file::{DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, File
 use crate::sys::filedesc::{Filedesc, fdplock, fdpunlock};
 use crate::sys::param::OpenBSD;
 use crate::sys::proc::{PS_EMBRYO, PS_EXITING, PS_SYSTEM, Proc, Process, ProcessRef};
-use crate::sys::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use crate::sys::socket::{AF_INET, AF_INET6, AF_UNIX, SOCK_RAW};
 use crate::sys::socketvar::{Socket, isspliced, issplicedback};
 use crate::sys::syscallargs::SysSysctlArgs;
@@ -1205,41 +1199,10 @@ impl SysctlNode for ProcNode {
     }
 }
 
-/// `kern.clockrate`.
-fn kern_clockrate(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_clockrate(req.oldp, req.oldlenp, req.newp)
-}
-
 /// `kern.boottime`.
 fn kern_boottime(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let bt = microboottime();
     sysctl_rdstruct(req.oldp, req.oldlenp, req.newp, bt.as_bytes())
-}
-
-/// `kern.cp_time`: the online CPUs' `spc_cp_time`, averaged.
-fn kern_cptime(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    let mut cp_time = [0i64; CPUSTATES];
-    let mut n = 0i64;
-
-    cpu_info_foreach(&mut |ci| {
-        if !cpu_is_online(ci) {
-            return;
-        }
-
-        n += 1;
-        let ci_cp_time = sysctl_ci_cp_time(ci);
-        for (sum, t) in cp_time.iter_mut().zip(ci_cp_time) {
-            *sum += t as i64;
-        }
-    });
-
-    if n > 0 {
-        for t in &mut cp_time {
-            *t /= n;
-        }
-    }
-
-    sysctl_rdstruct(req.oldp, req.oldlenp, req.newp, cp_time.as_bytes())
 }
 
 /// `kern.pool_debug`: a change reclaims every pool.
@@ -1285,35 +1248,15 @@ fn kern_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_malloc(name, req.oldp, req.oldlenp, req.newp, req.newlen)
 }
 
-/// `kern.cp_time2`.
-fn kern_cptime2(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_cptime2(name, req.oldp, req.oldlenp, req.newp, req.newlen)
-}
-
 /// `kern.pool`.
 fn kern_pool(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     sysctl_dopool(name, req.oldp, req.oldlenp)
-}
-
-/// `kern.cpustats`.
-fn kern_cpustats(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_cpustats(name, req.oldp, req.oldlenp, req.newp, req.newlen)
 }
 
 /// `hw.ucomnames` (`NUCOM > 0`).
 fn hw_ucomnames(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
     let names = sysctl_ucominit();
     sysctl_rdstring(req.oldp, req.oldlenp, req.newp, &names)
-}
-
-/// `hw.smt`.
-fn hw_smt(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_hwsmt(req.oldp, req.oldlenp, req.newp, req.newlen)
-}
-
-/// `hw.blockcpu`.
-fn hw_blockcpu(_name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    sysctl_hwblockcpu(req.oldp, req.oldlenp, req.newp, req.newlen)
 }
 
 static OSTYPE_NODE: RdString = RdString(OSTYPE.as_bytes());
@@ -1323,12 +1266,11 @@ static VERSION_NODE: RdString = RdString(VERSION.as_bytes());
 static MACHINE_NODE: RdString = RdString(<Machine as MachineInfo>::MACHINE.as_bytes());
 
 /// The `kern` nodes of `bsd`'s subsystems, by id.
-static KERN_NODES: [(i32, &dyn SysctlNode); 27] = [
+static KERN_NODES: [(i32, &dyn SysctlNode); 23] = [
     (KERN_OSTYPE, &OSTYPE_NODE),
     (KERN_OSRELEASE, &OSRELEASE_NODE),
     (KERN_OSVERSION, &OSVERSION_NODE),
     (KERN_VERSION, &VERSION_NODE),
-    (KERN_CLOCKRATE, &Node(kern_clockrate)),
     // `kern.numvnodes` and `kern.bufcachepercent`: the kernel's nodes (N5.4), over this
     // glue's vnode table and the buffer cache.
     (
@@ -1336,7 +1278,6 @@ static KERN_NODES: [(i32, &dyn SysctlNode); 27] = [
         &kernel::fs::subr::NumvnodesNode::<BsdProcGlue>::NODE,
     ),
     (KERN_BOOTTIME, &Node(kern_boottime)),
-    (KERN_CPTIME, &Node(kern_cptime)),
     (KERN_POOL_DEBUG, &Node(kern_pool_debug)),
     // `kern.nchstats`: the kernel's node (N5.3), over this glue's name cache.
     (
@@ -1351,9 +1292,7 @@ static KERN_NODES: [(i32, &dyn SysctlNode); 27] = [
     (KERN_UTC_OFFSET, &Node(kern_utc_offset)),
     (KERN_FILE, &ProcNode(sysctl_file_node)),
     (KERN_MALLOCSTATS, &Node(kern_malloc)),
-    (KERN_CPTIME2, &Node(kern_cptime2)),
     (KERN_POOL, &Node(kern_pool)),
-    (KERN_CPUSTATS, &Node(kern_cpustats)),
     (KERN_AUDIO, &kernel::dev::audio::AudioNode),
     // `kern.intrcnt`, `kern.watchdog` and `kern.evcount`: the kernel's nodes (N7.1b).
     (KERN_INTRCNT, &kernel::dev::evcount::IntrcntNode),
@@ -1365,85 +1304,6 @@ static KERN_NODES: [(i32, &dyn SysctlNode); 27] = [
     (KERN_TTY, &kernel::tty::TtyNode::<BsdProcGlue>::NODE),
     (KERN_TIMECOUNTER, &kernel::time::tc::TcNode),
 ];
-
-/// `sysctl_cpustats`: `kern.cpustats.<cpu>`.
-pub fn sysctl_cpustats(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let _ = newlen;
-    let [unit] = *name else {
-        return Err(Errno::ENOTDIR);
-    };
-
-    let Some(ci) = cpu_by_unit(unit) else {
-        return Err(Errno::ENOENT);
-    };
-
-    let mut cs = Cpustats {
-        cs_time: sysctl_ci_cp_time(ci),
-        cs_flags: 0,
-    };
-    if cpu_is_online(ci) {
-        cs.cs_flags |= CPUSTATS_ONLINE;
-    }
-
-    sysctl_rdstruct(oldp, oldlenp, newp, cs.as_bytes())
-}
-
-/// The `CPU_INFO_FOREACH` search of `sysctl_cpustats` and `sysctl_cptime2`.
-fn cpu_by_unit(unit: i32) -> Option<&'static CpuInfo> {
-    let mut found = None;
-    cpu_info_foreach(&mut |ci| {
-        if found.is_none() && i64::from(unit) == i64::from(Machine::cpu_info_unit(ci)) {
-            found = Some(ci);
-        }
-    });
-    found
-}
-
-/// `sysctl_ci_cp_time`: a consistent copy of a CPU's `spc_cp_time`.
-fn sysctl_ci_cp_time(ci: &CpuInfo) -> [u64; CPUSTATES] {
-    let spc = Machine::ci_schedstate(ci);
-    let mut generation = 0;
-    let mut cp_time = [0u64; CPUSTATES];
-
-    pc_cons_enter(&spc.spc_cp_time_lock, &mut generation);
-    loop {
-        for (t, c) in cp_time.iter_mut().zip(&spc.spc_cp_time) {
-            *t = c.load(Ordering::Relaxed);
-        }
-        if !pc_cons_leave(&spc.spc_cp_time_lock, &mut generation) {
-            break;
-        }
-    }
-    cp_time
-}
-
-/// `sysctl_cptime2`: `kern.cp_time2.<cpu>`.
-pub fn sysctl_cptime2(
-    name: &[i32],
-    oldp: usize,
-    oldlenp: &mut usize,
-    newp: usize,
-    newlen: usize,
-) -> Result<(), Errno> {
-    let _ = newlen;
-    let [unit] = *name else {
-        return Err(Errno::ENOTDIR);
-    };
-
-    let Some(ci) = cpu_by_unit(unit) else {
-        return Err(Errno::ENOENT);
-    };
-
-    let cp_time = sysctl_ci_cp_time(ci);
-
-    sysctl_rdstruct(oldp, oldlenp, newp, cp_time.as_bytes())
-}
 
 /// `sysctl_utc_offset`: `kern.utc_offset`, in minutes; a change steps the real-time clock
 /// by the difference.
@@ -1489,13 +1349,11 @@ fn sysctl_file_node(
 }
 
 /// The `hw` nodes of `bsd`'s subsystems, by id.
-static HW_NODES: [(i32, &dyn SysctlNode); 5] = [
+static HW_NODES: [(i32, &dyn SysctlNode); 3] = [
     (HW_MACHINE, &MACHINE_NODE),
     // `hw.sensors`: the kernel's node (N7.1b).
     (HW_SENSORS, &kernel::dev::sensors::SensorsNode),
     (HW_UCOMNAMES, &Node(hw_ucomnames)),
-    (HW_SMT, &Node(hw_smt)),
-    (HW_BLOCKCPU, &Node(hw_blockcpu)),
 ];
 
 /// The top-level trees of `bsd`'s subsystems, by id (`ddb_sysctl` with `DDB`); `CTL_VFS` is

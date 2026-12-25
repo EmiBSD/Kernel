@@ -896,6 +896,9 @@ metadata:
 - Many mutants from one build: throwaway switches (`mu(n)` reads an environment variable) put in and taken out by a script that saves the clean sources; type-check the mutated tree before building it, and run it once with no mutant. Delete the old copied binary first: after a failed link the script ran the earlier one and its results looked real. (N9.0.3)
 - Killing rustc in the middle of an incremental build can leave object files that do not link (undefined `_anon...llvm`): `just cargo clean -p kernel` in your own target. (N9.0.3)
 - Never edit a shell script that is running (zsh reads it as it goes): write another. In zsh `echo == x` fails (`= not found`): quote it. (N9.0.3)
+- `just cargo check -p bsd` is the host only: whatever sits under `cfg(target_os = "none")` or in `arch/arm64` is unchecked until `--target aarch64-emibsd-none-softfloat` (about a minute, no lock needed); add `--features qemu` or `selftest.rs` is not compiled either. (N9.5)
+- `lineage.toml`: an `adapted` module cannot carry `[[module.fn]]` rows: put the row of what left it under a redesigned module whose `lz` list names the same LZ file. (N9.5)
+- Do not wrap a cargo run in `timeout` to fit the tool's limit: it kills rustc and reads as a failure; run it in the background. (N9.5)
 - (N9.0.5) Dead `pub` items of a crate: rustc is silent on them. In a clone, make every `pub mod` of lib.rs private (`mod`), check for arm64 and for the host with the tests, cut what `dead_code` names, repeat to a fixpoint. Files you may not touch must be roots there (`#![allow(dead_code)]` in the clone), or what they alone call is cut too.
 - (N9.0.5) An `inherited` module cannot lose one dead item without becoming `redesigned`: leave it whole for the slice that deletes it, and restore it byte for byte after a cutting script.
 - (N9.0.5) A `cut item` script must take the item's doc lines, its attributes and an attribute with a trailing `// comment`; else orphan docs stick to the next item.
@@ -905,3 +908,5 @@ metadata:
 - (N9.0.5) A git command on reference/ inside a longer shell command makes the guard refuse all of it: nothing of the command ran.
 - (N9.7) `use super::*` in a test module hides an import that only the tests use: removing it as unused from the module breaks the tests, not the build; put it in the test module.
 - (N9.7) While another cargo compiles in the worktree, `target/debug/xtask lz check` (the binary itself) runs at once; `just check-lineage` waits for the target's lock.
+- `just cargo <args>` does not quote: an `--expect "a b (c)"` given through it is split into words (and a parenthesis is a zsh glob error); quote twice (`"'a b (c)'"`) and check the count and the text of the expected lines in the log, not the rc alone (N9.5).
+- To prove a merge lost no test, count each `#[test]` name in the four trees: merged = ours + theirs - base, name by name (N9.5: 8432 + 8304 - 8426 = 8310).

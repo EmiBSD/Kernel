@@ -59,7 +59,6 @@ use crate::sys::errno::Errno;
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
-use crate::sys::sched::SchedstatePercpu;
 use crate::sys::siginfo::Siginfo;
 use crate::sys::signal::{Sig, Sigset};
 use crate::sys::systm::SysArgs;
@@ -154,8 +153,6 @@ impl MachineParam for Machine {
 
 /// The host's `struct cpu_info`: what the generic clock and scheduler code reaches.
 pub struct HostCpuInfo {
-    /// `ci_schedstate`.
-    pub ci_schedstate: SchedstatePercpu,
     /// `ci_randseed`.
     pub ci_randseed: Cell<u32>,
 }
@@ -167,7 +164,6 @@ unsafe impl Sync for HostCpuInfo {}
 
 /// The host's one CPU.
 static HOST_CPU_INFO: HostCpuInfo = HostCpuInfo {
-    ci_schedstate: SchedstatePercpu::new(),
     ci_randseed: Cell::new(1),
 };
 
@@ -210,12 +206,8 @@ impl Tcb for Machine {
     }
 }
 
-/// The host's `struct clockframe`: nothing to read.
-pub struct HostClockFrame;
-
 impl Cpu for Machine {
     type CpuInfo = HostCpuInfo;
-    type ClockFrame = HostClockFrame;
     const MAXCPUS: u32 = 1;
 
     unsafe fn early_init(_boot: &BootInfo) -> Result<(), &'static str> {
@@ -273,10 +265,6 @@ impl Cpu for Machine {
         0
     }
 
-    fn ci_schedstate(ci: &HostCpuInfo) -> &SchedstatePercpu {
-        &ci.ci_schedstate
-    }
-
     fn ci_randseed(ci: &HostCpuInfo) -> &Cell<u32> {
         &ci.ci_randseed
     }
@@ -295,26 +283,6 @@ impl Cpu for Machine {
         0
     }
 
-    fn clkf_usermode(_frame: &HostClockFrame) -> bool {
-        false
-    }
-
-    fn clkf_pc(_frame: &HostClockFrame) -> usize {
-        0
-    }
-
-    fn clkf_intr(_frame: &HostClockFrame) -> bool {
-        false
-    }
-
-    fn need_resched(_ci: &HostCpuInfo) {
-        hal::cpu::curcpu().set_want_resched(1);
-    }
-
-    fn clear_resched(_ci: &HostCpuInfo) {
-        hal::cpu::curcpu().set_want_resched(0);
-    }
-
     /// The host double has no `machdep` tree: `cpu_sysctl` names nothing.
     fn cpu_sysctl(
         _name: &[i32],
@@ -326,14 +294,6 @@ impl Cpu for Machine {
     ) -> Result<(), crate::sys::errno::Errno> {
         Err(crate::sys::errno::Errno::EOPNOTSUPP)
     }
-
-    fn cpu_unidle(_ci: &HostCpuInfo) {}
-
-    fn cpu_idle_enter() {}
-
-    fn cpu_idle_cycle() {}
-
-    fn cpu_idle_leave() {}
 
     fn cpu_exit(_p: &Proc) {}
 
@@ -347,11 +307,6 @@ impl Cpu for Machine {
         _arg: *mut core::ffi::c_void,
     ) {
     }
-
-    /// No user mode, hence no AST to post.
-    fn signotify(_p: &Proc) {}
-
-    fn need_proftick(_p: &Proc) {}
 
     /// The host double has no user mode: no program counter to report.
     fn proc_pc(_p: &Proc) -> usize {

@@ -329,7 +329,7 @@ mod tests {
 
     /// Another process, `pid`, root's.
     fn process(pid: i32, ppid: i32) -> T {
-        let pr = process_alloc::<G>(pid, ());
+        let pr = process_alloc::<G>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         let t = thread_alloc::<G>(&pr, ());
         drop(t.set_cred(pr.ucred()));

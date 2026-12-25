@@ -125,7 +125,6 @@ static TABLES: ProcTables<BenchGlue> = ProcTables::new();
 static SCHED: kernel::sched::SchedTables<BenchGlue> = kernel::sched::SchedTables::new();
 
 impl ProcGlue for BenchGlue {
-    type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
     type FileGlue = BenchFiles;
@@ -144,17 +143,6 @@ impl ProcGlue for BenchGlue {
     }
     fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
         std::panic!("exit1 in a bench (signal {xsig})")
-    }
-    /// The test glue keeps no interval timers: nothing is set, the old value stays zero.
-    fn setitimer(
-        _which: i32,
-        _itv: Option<&kernel::time::Itimerval>,
-        _olditv: Option<&mut kernel::time::Itimerval>,
-    ) {
-    }
-    /// No per-CPU slice start: the uptime itself (no running part).
-    fn spc_runtime() -> kernel::time::clock::Timespec {
-        kernel::time::tc::nanouptime()
     }
     fn process_ref(pr: &Process<Self>) -> proc::ProcessRef<Self> {
         match hal::mem::pool::PoolArc::from_ref(pr) {

@@ -68,7 +68,7 @@ impl RawPool for Pool {
     }
 
     fn yield_now(&self) {
-        crate::kern::sched_bsd::r#yield();
+        kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
     }
 
     fn put(&self, item: NonNull<u8>) {
@@ -346,10 +346,10 @@ static BSD_TLB_CPUS: BsdTlbCpus = BsdTlbCpus;
 
 /// The machine's clock hardware where `bsd`'s machine code is the clock
 /// (`crate::machine::cpu`'s `cpu_initclocks`, `cpu_startclock`, `setstatclockrate` and
-/// `delay`: amd64's, the host double's); registered only where `Cpu::KERNEL_CLOCK` is false
-/// (arm64's clock is the kernel's agtimer, which installs itself, N7.2b2b), and compiled for
-/// amd64 and the host only (`bsd_machine_clock`, `build.rs`'s `ARCH_OPTIONS`; N7, U14: the
-/// arm64 image holds no `bsd` side of the `ClockHardware` bridge).
+/// `delay`: amd64's); registered only where `Cpu::KERNEL_CLOCK` is false (arm64's clock is the
+/// kernel's agtimer, which installs itself, N7.2b2b), and compiled nowhere since N9.0.4
+/// (`bsd_machine_clock`, `build.rs`'s `NEVER_SET`; N7, U14: the arm64 image holds no `bsd`
+/// side of the `ClockHardware` bridge).
 #[cfg(bsd_machine_clock)]
 struct BsdClockHardware;
 
@@ -375,9 +375,10 @@ impl kernel::time::clock::ClockHardware for BsdClockHardware {
 #[cfg(bsd_machine_clock)]
 static BSD_CLOCK_HARDWARE: BsdClockHardware = BsdClockHardware;
 
-/// The machine's `boot(9)` where it is still machdep's (`crate::machine::cpu::boot`:
-/// amd64's until N10, and the host's double), for `kernel::base::reboot::reboot`. arm64's is
-/// the kernel's (`kernel::base::boot`, N7.boot9), which `reboot` calls directly there.
+/// The machine's `boot(9)` where it is still machdep's (`crate::machine::cpu::boot`, amd64's),
+/// for `kernel::base::reboot::reboot`. Nothing sets `bsd_machine_boot` since N9.0.4 (`build.rs`'s
+/// `NEVER_SET`), so nothing registers it, on the host either: the bridge waits for amd64 at N10.
+/// arm64's is the kernel's (`kernel::base::boot`, N7.boot9), which `reboot` calls directly.
 #[cfg(bsd_machine_boot)]
 struct BsdMachineBoot;
 

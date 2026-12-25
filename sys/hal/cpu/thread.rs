@@ -751,6 +751,45 @@ pub(crate) fn with_current_slot<R>(f: impl FnOnce(Option<&MachineSlot>) -> R) ->
     f(slot)
 }
 
+/// `need_resched(ci)` for the CPU whose core is `c`, whichever it is, under the scheduler's
+/// hold `h`: it reschedules at its next chance (`ci_want_resched`), and the thread it runs takes
+/// an AST at its next return to user mode. Whether a thread runs there: the C kicks the CPU
+/// then (`cpu_kick`), which is the caller's. For the running CPU, whose word needs no lock,
+/// [`need_resched_here`].
+pub fn need_resched(h: &SchedHold, c: &crate::cpu::CpuCore) -> bool {
+    let _ = h;
+    c.set_want_resched(1);
+    let p = c.curproc().cast::<MachineSlot>();
+    // SAFETY: a core's `ci_curproc` is null or the address of a thread whose first member is
+    // its `MachineSlot`: the switch and `set_current_static`, its two writers (E5), stored it
+    // after `slot_of` checked just that. The thread is alive for as long as the slot is used
+    // here: while the core names it, either it lives for ever (`set_current_static` takes a
+    // `&'static`) or a switch put it there, and then only another switch on that CPU takes it
+    // off, which needs the scheduler's lock that `h` proves held by this CPU; and a thread
+    // some CPU's `ci_curproc` names is not freed (E2: its pool refuses to). (Past caring the
+    // lock excludes nobody: the trust boundary of `hal::cpu::set_panicking`, as for all that
+    // `h` guards.) The slot is only ever shared and `aston` writes one of its atomics, so no
+    // `&mut` is aliased.
+    match unsafe { p.as_ref() } {
+        Some(slot) => {
+            slot.aston();
+            true
+        }
+        None => false,
+    }
+}
+
+/// `need_resched(curcpu())`: the running CPU reschedules at its next chance, and the running
+/// thread, if there is one, takes an AST at its next return to user mode.
+pub fn need_resched_here() {
+    crate::cpu::curcpu().set_want_resched(1);
+    with_current_slot(|slot| {
+        if let Some(slot) = slot {
+            slot.aston();
+        }
+    });
+}
+
 /// `curproc = p` on this CPU for a thread that lives for ever (`main`'s `curproc = &proc0`),
 /// or none (`None`: a secondary CPU before its idle thread runs). On the machine only a CPU
 /// running no thread takes one (the C writes `curproc` in `main` and the switch alone, E5):
@@ -1251,6 +1290,36 @@ pub(crate) mod tests {
         other.set_curproc(core::ptr::null());
         set_current_static(Some(crate::ds::pin::pin_static(t)));
         set_current_static::<TestThread>(None);
+    }
+
+    /// `need_resched`: the CPU named is asked, and the thread it runs, if any, is owed an AST;
+    /// no other CPU's.
+    #[test]
+    fn a_cpu_asked_to_reschedule_owes_its_thread_an_ast() {
+        crate::testutil::install();
+        let ast = |t: &TestThread| t.machine.astpending().load(Ordering::Relaxed);
+        let (t, mine) = (test_thread(), test_thread());
+        let other: &'static crate::cpu::CpuCore =
+            std::boxed::Box::leak(std::boxed::Box::new(crate::cpu::CpuCore::new()));
+        let me = crate::cpu::curcpu();
+        set_current_static(Some(crate::ds::pin::pin_static(mine)));
+
+        let h = sched_lock();
+        assert!(!need_resched(&h, other), "nothing runs there to kick");
+        assert_eq!(other.want_resched(), 1);
+        other.set_curproc(core::ptr::from_ref(t).cast());
+        assert!(need_resched(&h, other));
+        drop(h);
+        assert_eq!((ast(t), ast(mine), me.want_resched()), (1, 0, 0));
+
+        need_resched_here();
+        assert_eq!((ast(mine), me.want_resched()), (1, 1));
+
+        me.set_want_resched(0);
+        set_current_static::<TestThread>(None);
+        need_resched_here(); // no thread: the CPU alone is asked
+        assert_eq!(crate::cpu::curcpu().want_resched(), 1);
+        crate::cpu::curcpu().set_want_resched(0);
     }
 
     /// A `ThreadLayout` naming a slot that is not the value's first member is refused.

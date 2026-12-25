@@ -1149,7 +1149,7 @@ pub fn sendsig<G: ProcGlue>(
 fn signotify<G: ProcGlue>(p: &Thread<G>) {
     p.machine.aston();
     if let Some(n) = sched::thread_cpu(p) {
-        G::cpu_unidle(n);
+        sched::cpu_unidle(n);
     }
 }
 
@@ -2502,7 +2502,7 @@ mod tests {
         testutil::install();
         klock::kernel_lock();
         procinit::<Sg>(64, 64);
-        let pr = process_alloc::<Sg>(pid, ());
+        let pr = process_alloc::<Sg>(pid);
         drop(pr.set_ucred(CredRef::new(Ucred::new())));
         {
             let t = Sg::tables();

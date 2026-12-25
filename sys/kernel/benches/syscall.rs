@@ -147,7 +147,6 @@ const PC: usize = 0x2000_0040;
 const SP: usize = 0x7f00_0000;
 
 impl ProcGlue for BenchGlue {
-    type ProcessG = ();
     type ThreadG = ();
     type PgrpG = ();
     type FileGlue = BenchFiles;
@@ -167,17 +166,6 @@ impl ProcGlue for BenchGlue {
     fn exit1(_p: &Thread<Self>, _xexit: i32, xsig: i32, _flags: i32) -> ! {
         std::panic!("exit1 in a bench (signal {xsig})")
     }
-    /// The bench keeps no interval timers: nothing is set, the old value stays zero.
-    fn setitimer(
-        _which: i32,
-        _itv: Option<&kernel::time::Itimerval>,
-        _olditv: Option<&mut kernel::time::Itimerval>,
-    ) {
-    }
-    /// No per-CPU slice start: the uptime itself (no running part).
-    fn spc_runtime() -> kernel::time::clock::Timespec {
-        kernel::time::tc::nanouptime()
-    }
     fn process_ref(pr: &Process<Self>) -> proc::ProcessRef<Self> {
         match hal::mem::pool::PoolArc::from_ref(pr) {
             Some(a) => proc::StaticOrPooled::Pooled(a),
@@ -190,9 +178,9 @@ impl ProcGlue for BenchGlue {
 }
 
 /// The bench's process, static.
-static PR: Process<BenchGlue> = Process::new(42, ());
+static PR: Process<BenchGlue> = Process::new(42);
 /// The process that pledged "stdio rpath".
-static PLEDGED: Process<BenchGlue> = Process::new(43, ());
+static PLEDGED: Process<BenchGlue> = Process::new(43);
 
 /// Where the bench's user buffers are in the user-copy double (a range no test uses).
 const UBUF: usize = testutil::USER_BASE + 0xD000;

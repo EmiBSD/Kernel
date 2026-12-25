@@ -2410,7 +2410,7 @@ mod tests {
             let _ = filedesc_init::<Files>();
         }
         testutil::set_test_maxfiles(4096);
-        let pr = process_alloc::<Procs>(pid, ());
+        let pr = process_alloc::<Procs>(pid);
         let mut ids = Ucred::new();
         ids.cr_uid.set(uid);
         drop(pr.set_ucred(CredRef::new(ids)));

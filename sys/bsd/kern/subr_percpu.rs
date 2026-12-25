@@ -371,7 +371,7 @@ pub fn counters_read(cm: CpumemPtr, output: &mut [u64], n: usize, scratch: Optio
             loop {
                 // the generation number is odd during an update
                 while enter & 1 != 0 {
-                    crate::kern::sched_bsd::r#yield();
+                    kernel::sched::r#yield::<crate::kern::proc_glue::BsdProcGlue>();
                     enter = r#gen.load(Ordering::Acquire);
                 }
 

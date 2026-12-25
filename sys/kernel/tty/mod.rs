@@ -4095,7 +4095,7 @@ fn pick<G: ProcGlue, W: hal::sync::rwlock::Witness + ?Sized>(
 
     let tu = Tusage::new();
     process_usage(&tu, pickpr);
-    let (mut utime, mut stime, _) = calctsru(&tu, G::stathz());
+    let (mut utime, mut stime, _) = calctsru(&tu, crate::time::clock::stathz());
 
     // Round up and print user time.
     utime.tv_nsec += 5_000_000;

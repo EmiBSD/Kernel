@@ -137,7 +137,7 @@ mod tests {
         if !MADE.with(|m| m.replace(true)) {
             procinit::<Procs>(64, 64);
         }
-        let pr = process_alloc::<Procs>(pid, ());
+        let pr = process_alloc::<Procs>(pid);
         let t = thread_alloc::<Procs>(&pr, ());
         (pr, t)
     }

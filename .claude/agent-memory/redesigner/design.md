@@ -763,3 +763,4 @@ metadata:
 - A record of the ABI in `sysdefs` cannot show its own bytes (no `unsafe`, no `hal`): size, offsets and the header are tested there, the literal bytes in the crate that copies it out, through `as_bytes`; run the literals against the old encoder first, then remove it (N9.0.1).
 - (N9.7) `dyn` operations tables compared in C by address (`fp->f_ops == &vnops`) are compared by type here (`Any` as a supertrait, `File::has_ops::<O>()`): a zero-sized ops static may share its address with another's, so a table whose address userland can see (`kinfo_file.f_ops`) also holds one private byte.
 - (N9.7) An object every caller pairs with one operations table (`f_ops`, `f_data`) gets constructors that return both (`FileData::pipe_file`): no caller can pair them wrongly.
+- When a trait method's last caller moves, trim the contract (trait, arm64, host double) in a commit before deleting the adapter file: the file's last importers are usually those dead methods. (N9.5)
