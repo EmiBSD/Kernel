@@ -137,7 +137,7 @@ pub(crate) mod tests {
     use crate::kern::kern_descrip::{fdinit, filedesc_init};
     use crate::kern::kern_prot::crget;
     use crate::kern::proc_glue::procinit;
-    use crate::kern::subr_pool::tests::setup_real_memory;
+    use crate::kern::testmem::setup_real_memory;
 
     /// Real memory, the process, file and kqueue pools.
     pub(crate) fn setup() -> MutexGuard<'static, ()> {

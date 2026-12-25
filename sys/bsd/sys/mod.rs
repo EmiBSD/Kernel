@@ -65,10 +65,8 @@ pub mod mutex;
 pub mod namei;
 #[forbid(unsafe_code)]
 pub mod param;
-pub use sysdefs::time::pclock;
-pub mod percpu;
 pub use sysdefs::proc::pledge;
-pub mod pool;
+pub use sysdefs::time::pclock;
 pub mod proc;
 pub mod queue;
 pub use sysdefs::proc::reboot;

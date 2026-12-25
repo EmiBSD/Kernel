@@ -896,6 +896,11 @@ metadata:
 - Many mutants from one build: throwaway switches (`mu(n)` reads an environment variable) put in and taken out by a script that saves the clean sources; type-check the mutated tree before building it, and run it once with no mutant. Delete the old copied binary first: after a failed link the script ran the earlier one and its results looked real. (N9.0.3)
 - Killing rustc in the middle of an incremental build can leave object files that do not link (undefined `_anon...llvm`): `just cargo clean -p kernel` in your own target. (N9.0.3)
 - Never edit a shell script that is running (zsh reads it as it goes): write another. In zsh `echo == x` fails (`= not found`): quote it. (N9.0.3)
+- BSD sed has no `\|` in a basic expression: a `sed -i '' '/a\|b/d'` deletes nothing and says nothing; use `sed -E`. A file deleted from `bsd` also has its line in `unsafe-core.toml` (`unsafe-report --check`: "names no file"). (N9.2)
+- `lz check` wants a row for every item of an LZ file the moment its `inherited`/`adapted` copy leaves `bsd`: generate the rows from its own error list with a small script (one table of name, targets, kind), and point rows at free items, `Type::method` or a `macro_rules!` name, never at an item made inside a macro call. (N9.2)
+- The session's scratchpad may be shared with the coordinator and other agents: make a directory of your own in it first and write only there. (N9.2)
+- `cargo test -p bsd -p kernel` unifies their features: a kernel test that asserts a feature is off fails there and not in `just test`, which runs each crate alone. (N9.2)
+- arm64's target is `aarch64-emibsd-none-softfloat` (the justfile's `arm64`), for a bare `just cargo check -p bsd --target ...`. (N9.2)
 - The commit hook runs before the whole Bash command: a fix of the tree in the same call as `git commit` comes too late; make it in an earlier call.
 - An `inherited` file cannot change even in a comment without a new `status`: leave its stale words and fix them when the file moves.
 - `git -C <the main checkout>` is refused to a worktree agent, reading included: use the worktree's own `git log <branch>`, whose refs are shared.
@@ -925,4 +930,5 @@ metadata:
 - (N9.0.6) A checker counts as "held" only what it emitted an assertion for: count from the assertions, and make each thing it skips an error or a printed line, or a review finds rows that assert nothing.
 - (N9.0.6) clang's `-Xclang -fdump-record-layouts` lists the members of any type, unnamed ones too, with their bits; it gives no member's size, so ask `sizeof` of the type it prints.
 - (N9.0.6) `#ifdef X` does not see an enumerator: to ask that a header has no `X`, declare `enum { X };` in the `#else`.
+- needless_pass_by_value on a by-value "token" struct whose fields are all Copy: a `let` that takes it apart does not count as consuming it; take it apart in the parameter, `fn p_free(&self, Retired { page, hdr }: Retired)` (N9.2).
 - A file system written into `bsd.RAMDISK` with `rdsetroot` mounts as root only if it has a disklabel of its own at sector 1 (`rd0a`): one cut out of a disk image says "cannot mount root" until one is written there.

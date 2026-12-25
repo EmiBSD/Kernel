@@ -40,6 +40,7 @@
 //! - N4.1: [`sleep_setup`] and [`sleep_finish`], the two halves the C calls apart to wait
 //!   without holding its own mutex and the scheduler's lock at once (the softclock threads),
 //!   and [`PSWP`], [`PRIBIO`].
+//! - N9.2: [`assertwaitok`], for `pool(9)`'s `PR_WAITOK`.
 
 use crate::bridges;
 use sysdefs::base::errno::Errno;
@@ -173,6 +174,24 @@ pub fn cold() -> bool {
 pub fn sched_pause() {
     if let Some(b) = bridges::sleep() {
         b.sched_pause();
+    }
+}
+
+/// `assertwaitok()` (`subr_xxx.c`): the caller may sleep: it is at no interrupt level, in no
+/// SMR read section and, under `diagnostic`, holds no mutex. Nothing is checked after a panic
+/// or inside ddb.
+pub(crate) fn assertwaitok() {
+    if crate::cpu::past_caring() {
+        return;
+    }
+    crate::cpu::intr::splassert(crate::cpu::intr::IPL_NONE, "assertwaitok");
+    crate::sync::smr::assert_noncritical();
+    #[cfg(feature = "diagnostic")]
+    {
+        let level = crate::cpu::curcpu().mutex_level();
+        if level != 0 {
+            crate::assert::hal_panic(format_args!("assertwaitok: non-zero mutex count: {level}"));
+        }
     }
 }
 

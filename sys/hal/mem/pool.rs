@@ -29,15 +29,14 @@
 //! 10): a reference borrows a handle, or the handle is given up for good, the item never put
 //! back ([`PoolArc::leak`]).
 //!
-//! The items come from `bsd`'s `pool(9)` through the [`PoolBackend`] bridge (bridges.toml;
-//! paid by N9, when the old runtime files go): each `TypedPool` is one pool of its own, named
-//! and listed as the C's are, so `vmstat -m` and `systat pool` show it with its `wchan` as
-//! they show every pool. The bridge is a safe trait (decision 30): it returns a pointer and
-//! the size granted, and builds nothing unsafe.
+//! The items are `pool(9)`'s (`hal::mem::poolcore`): each `TypedPool` is one pool of its own,
+//! held by value in the typed pool's `static`, named and listed as the C's are, so `vmstat -m`
+//! and `systat pool` show it with its `wchan` as they show every pool. Off the target (host
+//! tests and benches) a `PoolBackend` that the test registers makes them instead, whose items
+//! come one by one from the host's heap; `init_native` makes a pool of `pool(9)` all the same.
 //!
-//! **Before registration** (early boot, host tests that register none) there is no pool
-//! allocator: [`TypedPool::init`] fails with `ENOMEM` and every `get_shared` with `None`, as a
-//! `pool_get` that cannot get a page does with `PR_NOWAIT`.
+//! **Before the pool's init** every `get_shared` answers `None`, as a `pool_get` that cannot
+//! get a page does with `PR_NOWAIT`.
 //!
 //! ## Deviations
 //! - An item is an `Inner<T>`: the `T` with its reference count and its pool, 16 bytes (and
@@ -52,12 +51,12 @@
 //!   (the value written before anyone sees the item, `PR_ZERO` unnecessary); the matching
 //!   `pool_put` -> the last [`PoolArc`]'s drop, after the `T`'s own drop. A double put or a
 //!   put into the wrong pool cannot be written.
-//! - Writing the `T` into an item, and every reference to it, rest on the registration
-//!   contract of the bridge (the kernel's boot path registers its own `pool(9)`, once, before
-//!   any user; `sys/hal/mem/trust.rs`): a documented trust boundary, not a compile-time proof.
-//!   `hal` checks every item it is given (aligned for the item, the size granted; a probe of
-//!   the first and last byte under `diagnostic`) and panics naming the bridge when one
-//!   fails. It goes with the bridge, at N9.
+//! - Writing the `T` into an item, and every reference to it, rest on `pool(9)` itself, which
+//!   is of this crate since N9.2 (`hal::mem::poolcore`, in the pool's own `static`): an item is
+//!   a place of a page the pool owns, off its free list, until its put. What stays trusted is
+//!   where the pages come from ([`PageSource`]), and the items of what is no `pool(9)`
+//!   ([`RawPool`]: the static entries' arena, a host double), which are checked one by one
+//!   (`sys/hal/mem/trust.rs`).
 //! - No raw form (`into_raw`/`from_raw`) yet: its first user would be a type-erased slot, and
 //!   the kernel's slots hold the handle itself (`FileData`, decision 14). (N6.3b's counted SMR
 //!   words are the first user, below.)
@@ -126,10 +125,10 @@
 //!   the parked ones among them in its high half, so an item never grows.
 //! - N6.0: `pool_init(pp, .., palloc)` with a `struct pool_allocator` of the caller's (the
 //!   C's `m_pool_allocator`, `mbinit`) is [`TypedPool::init_with_source`] and
-//!   [`BoxPool::init_with_source`] over [`PoolBackend::create_with`]: the page half of the
+//!   [`BoxPool::init_with_source`]: the page half of the
 //!   allocator (`pa_alloc`, `pa_free`, `pa_pagesz`) is a [`PageSource`] the kernel implements
 //!   (N6.1's mbuf pages, their limit and DMA constraint its own), a safe trait over pages as
-//!   values; a backend that cannot take one makes no pool (the default), so a source is never
+//!   values; a double that cannot take one makes no pool (the default), so a source is never
 //!   ignored. `PoolBox::pool` (crate-private) lets `hal::sync::smr` check an item's pool.
 //! - N6.0: an item `bsd`'s legacy code holds by address for a while (N6.1's mbufs: a chain
 //!   handed to `bsd`'s `ip_output` and freed by `bsd`'s `m_freem`) is *parked*:
@@ -177,10 +176,13 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence};
 
 use crate::assert::hal_panic;
+#[cfg(not(target_os = "none"))]
 use crate::bridges;
 use crate::cpu::intr::IPL_VM;
 use crate::ds::link::Link;
 use crate::mem::kmbuf::{KmBuf, PageKind};
+use crate::mem::memhost::mem_host;
+use crate::mem::poolcore::PoolCore;
 use crate::mem::trust::check_block;
 use crate::sync::mutex::Mutexed;
 use crate::sync::once::OnceStatic;
@@ -188,6 +190,11 @@ use crate::sync::rwlock::{Divisible, LockId, Witness};
 use crate::sync::smr::sealed::CountedSealed;
 use crate::sync::smr::{CountedArc, Seal, SmrCounted};
 use sysdefs::base::errno::Errno;
+
+pub use crate::mem::poolcache::percpu_init;
+pub use crate::mem::poolcore::{
+    POOL_DEBUG, cache_cpus, cache_info, gc_sweep, info, name, npools, reclaim_all,
+};
 
 /// `PR_WAITOK`: `pool_get` may sleep for an item.
 pub const PR_WAITOK: i32 = 0x0001;
@@ -230,9 +237,9 @@ const THIN_TYPES: usize = 4;
 /// item's alignment leaves free.
 const THIN_MASK: usize = THIN_TYPES - 1;
 
-/// One pool of `bsd`'s `pool(9)`, as [`PoolBackend::create`] returns it.
-///
-/// The registration contract (`sys/hal/mem/trust.rs`): `get` and `get_idle` return `None` or an
+/// An allocator of a pool's items that is not `pool(9)`: a [`StaticArena`], and off the target
+/// the double a test or a bench registers ([`PoolBackend`]). The contract (`sys/hal/mem/trust.rs`):
+/// `get` and `get_idle` return `None` or an
 /// item and the size granted (`pr_size`, at least the size the pool was created with),
 /// aligned to its `align`, that nothing else references until `put` takes it back. `hal`
 /// checks the alignment and the size of every item.
@@ -259,7 +266,7 @@ pub trait RawPool: Sync {
     /// `pool_put(pp, item)`: the contract's other half. The item given back is one this pool
     /// granted and no view of it is alive; `hal` alone calls it (from the last `PoolArc`'s
     /// drop), since the pools never leave `hal` (`TypedPool` keeps them, and
-    /// `bridges::pool_backend` is crate-private).
+    /// `RawMade` is crate-private).
     fn put(&self, item: NonNull<u8>);
     /// `pr_nout`: the items out of the pool now.
     fn nout(&self) -> u64;
@@ -306,12 +313,13 @@ pub trait RawPool: Sync {
     fn wakeup(&self) {}
 }
 
-/// Where a pool's pages come from when not from `pool(9)`'s own allocator: the page half of
+/// Where a pool's pages come from: the page half of
 /// `struct pool_allocator` (`pa_alloc`, `pa_free`, `pa_pagesz`), implemented by the kernel
 /// (N6.1's mbuf clusters, `m_pool_allocator`: the pages charged against `nmbclust` and taken
-/// under the pool's DMA constraint, which are the source's own business) and handed to
-/// [`PoolBackend::create_with`]. A page is a value here: the pool writes its items into it
-/// (`RawPool`'s registration contract, `sys/hal/mem/trust.rs`).
+/// under the pool's DMA constraint, which are the source's own business) and handed to a
+/// pool's `init_with_source`; the pools that name none ask the kernel's
+/// (`hal::mem::memhost`). A page is a value here: the pool writes its headers and items into
+/// it, so it is the pool's alone until it is given back (`sys/hal/mem/trust.rs`).
 pub trait PageSource: Sync {
     /// `pa_alloc(pp, flags, &slowdown)`: a page of `len` bytes, aligned to `len` when
     /// `aligned` (the pool keeps its page header inside the page), waiting for memory when
@@ -324,10 +332,13 @@ pub trait PageSource: Sync {
     fn sizes(&self) -> usize;
 }
 
-/// `bsd`'s `pool(9)`, as it registers it (`sys/kern/subr_pool.rs`).
+/// What makes the pools of a host test or bench instead of `pool(9)`
+/// (`hal::bridges::register_pool_backend`). A kernel image has none: its pools are the ones
+/// of `hal::mem::poolcore`.
 ///
 /// The registration contract: `create` returns `None` or a pool, alive for the rest of the
-/// kernel's life, whose items hold `size` bytes aligned to `align`.
+/// process, whose items hold `size` bytes aligned to `align`.
+#[cfg(not(target_os = "none"))]
 pub trait PoolBackend: Sync {
     /// `pool_init(pp, size, align, ipl, flags, wchan, NULL)` of a new pool that lives for
     /// ever (`size` at least 1, `align` a power of two).
@@ -358,34 +369,200 @@ pub trait PoolBackend: Sync {
     }
 }
 
-/// `pa_alloc` of a pool's page source, for the backend that makes the pool: the page checked
-/// at the trust boundary (`sys/hal/mem/trust.rs`: not null, `len` bytes, aligned to `len` when
-/// `aligned`, to a word otherwise) before `pool(9)` writes into it.
-pub fn source_page(
+/// `pa_alloc` of a pool's page source, for `pool(9)`: the page checked at the trust boundary
+/// (`sys/hal/mem/trust.rs`: not null, `len` bytes, aligned to `align`, which is `len` when
+/// `aligned`) before the pool writes into it.
+pub(crate) fn source_page(
     source: &dyn PageSource,
     len: usize,
     aligned: bool,
+    align: usize,
     wait: bool,
 ) -> Option<NonNull<u8>> {
     let page = source.alloc(len, aligned, wait)?;
-    let align = if aligned { len } else { align_of::<usize>() };
     check_block("PageSource", page, len, len, align);
     Some(page)
 }
 
-/// `create` or `create_with` of the registered backend, as `source` asks.
-pub(crate) fn make_pool(
-    size: usize,
-    align: usize,
-    ipl: i32,
-    flags: i32,
-    wchan: &'static str,
-    source: Option<&'static dyn PageSource>,
-) -> Option<&'static dyn RawPool> {
-    let backend = bridges::pool_backend()?;
-    match source {
-        None => backend.create(size, align, ipl, flags, wchan),
-        Some(src) => backend.create_with(size, align, ipl, flags, wchan, src),
+/// What a pool of this module is made of, kept in the pool's own `static`: an item it gives
+/// is memory that nothing else references until [`RawMade::put`] takes it back.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "pool(9)'s own record, whole in the pool's static as the C's struct pool"
+)]
+pub(crate) enum RawMade {
+    /// `pool(9)`: what [`PoolCore::get`] gives is an item of a page the pool owns, off its
+    /// page's free list and of no other caller.
+    Native(PoolCore),
+    /// Another allocator, under [`RawPool`]'s contract.
+    Alt(&'static dyn RawPool),
+}
+
+impl RawMade {
+    /// `pool_init`: a pool of items of `size` bytes aligned to `align`, its pages from
+    /// `source` or the kernel's own. [`RawMade::register`] ends it, once the value is in its
+    /// `static`. `None` only for a host double that refuses.
+    #[cfg_attr(
+        target_os = "none",
+        allow(clippy::unnecessary_wraps, reason = "a host's double may refuse")
+    )]
+    pub(crate) fn new(
+        size: usize,
+        align: usize,
+        ipl: i32,
+        flags: i32,
+        wchan: &'static str,
+        source: Option<&'static dyn PageSource>,
+    ) -> Option<Self> {
+        #[cfg(not(target_os = "none"))]
+        if let Some(backend) = bridges::pool_backend() {
+            return match source {
+                None => backend.create(size, align, ipl, flags, wchan),
+                Some(src) => backend.create_with(size, align, ipl, flags, wchan, src),
+            }
+            .map(Self::Alt);
+        }
+        Some(Self::Native(PoolCore::new(
+            size, align, ipl, flags, wchan, source,
+        )))
+    }
+
+    /// The pool joins the list of pools (`vmstat -m`).
+    pub(crate) fn register(&'static self) {
+        if let Self::Native(core) = self {
+            core.register();
+        }
+    }
+
+    /// `pool(9)` itself, for what only it has.
+    fn native(&self) -> Option<&PoolCore> {
+        match self {
+            Self::Native(core) => Some(core),
+            Self::Alt(_) => None,
+        }
+    }
+
+    /// `pool_get(pp, flags)`: an item of at least `size` bytes aligned to `align`, which are
+    /// what the pool was made with. `pool(9)` rounds the items' size up to a multiple of their
+    /// alignment, starts the first at a multiple of it and checked each page against it when it
+    /// got it (`PoolCore::p_alloc`), so every item is as asked; another allocator's answer is
+    /// checked here.
+    #[inline]
+    pub(crate) fn get(&self, flags: i32, size: usize, align: usize) -> Option<NonNull<u8>> {
+        match self {
+            Self::Native(core) => core.get(flags),
+            Self::Alt(raw) => {
+                let (block, granted) = raw.get(flags)?;
+                check_block("RawPool", block, granted, size, align);
+                Some(block)
+            }
+        }
+    }
+
+    /// [`RawPool::get_idle`], checked as [`RawMade::get`].
+    #[inline]
+    fn get_idle(&self, flags: i32, size: usize, align: usize) -> Option<(NonNull<u8>, bool)> {
+        match self {
+            Self::Native(core) => core.get_idle(flags),
+            Self::Alt(raw) => {
+                let (block, granted, yields) = raw.get_idle(flags)?;
+                check_block("RawPool", block, granted, size, align);
+                Some((block, yields))
+            }
+        }
+    }
+
+    /// `pool_put(pp, item)`: an item this pool gave, whose value is dropped and which nothing
+    /// references.
+    #[inline]
+    pub(super) fn put(&self, item: NonNull<u8>) {
+        match self {
+            Self::Native(core) => core.put(item),
+            Self::Alt(raw) => raw.put(item),
+        }
+    }
+
+    /// `yield()`, for [`PoolYield`].
+    fn yield_now(&self) {
+        match self {
+            Self::Native(_) => mem_host().yield_now(),
+            Self::Alt(raw) => raw.yield_now(),
+        }
+    }
+
+    /// The items out.
+    pub(crate) fn nout(&self) -> u64 {
+        match self {
+            Self::Native(core) => u64::from(core.nout()),
+            Self::Alt(raw) => raw.nout(),
+        }
+    }
+
+    /// `pr_npages`.
+    fn npages(&self) -> u64 {
+        match self {
+            Self::Native(core) => u64::from(core.npages()),
+            Self::Alt(raw) => raw.npages(),
+        }
+    }
+
+    /// `pr_size`.
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Native(core) => core.size(),
+            Self::Alt(raw) => raw.size(),
+        }
+    }
+
+    /// `pool_sethiwat`.
+    fn set_hiwat(&self, n: u32) {
+        match self {
+            Self::Native(core) => core.set_hiwat(n),
+            Self::Alt(raw) => raw.set_hiwat(n),
+        }
+    }
+
+    /// `pool_sethardlimit`.
+    fn set_hardlimit(&self, n: u32) -> Result<(), Errno> {
+        match self {
+            Self::Native(core) => core.set_hardlimit(n),
+            Self::Alt(raw) => raw.set_hardlimit(n),
+        }
+    }
+
+    /// `pool_setlowat`.
+    pub(crate) fn set_lowat(&self, n: u32) {
+        match self {
+            Self::Native(core) => core.set_lowat(n),
+            Self::Alt(raw) => raw.set_lowat(n),
+        }
+    }
+
+    /// `pool_prime`, which cannot fail in the C.
+    fn prime(&self, n: u32) -> Result<(), Errno> {
+        match self {
+            Self::Native(core) => {
+                core.prime(n);
+                Ok(())
+            }
+            Self::Alt(raw) => raw.prime(n),
+        }
+    }
+
+    /// `pool_cache_init`.
+    fn cache_init(&self) {
+        match self {
+            Self::Native(core) => core.cache_init(),
+            Self::Alt(raw) => raw.cache_init(),
+        }
+    }
+
+    /// `pool_wakeup`.
+    fn wakeup(&self) {
+        match self {
+            Self::Native(core) => core.wakeup(),
+            Self::Alt(raw) => raw.wakeup(),
+        }
     }
 }
 
@@ -397,9 +574,8 @@ pub struct TypedPool<T: 'static> {
 
 /// A [`TypedPool`] once made: its `pool(9)`, and whether records reach its values by
 /// address ([`TypedPool::init_recorded`]).
-#[derive(Clone, Copy)]
 struct Made {
-    raw: &'static dyn RawPool,
+    raw: RawMade,
     recorded: bool,
 }
 
@@ -414,7 +590,7 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
 
     /// `pool_init(9)`: the pool of `T`s at `ipl`, with `flags` (`PR_WAITOK`), named `wchan`
     /// (the wait message and the name `vmstat -m` shows). `ENOMEM` when the pool cannot be
-    /// made (or before the bridge is registered); `EBUSY` when it was already.
+    /// made (a host double's refusal); `EBUSY` when it was already.
     pub fn init(&'static self, ipl: i32, flags: i32, wchan: &'static str) -> Result<(), Errno> {
         self.init_with(ipl, flags, wchan, false, None, 0)
     }
@@ -437,8 +613,7 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
     }
 
     /// [`TypedPool::init`] of a pool whose pages come from `source` (`pool_init` with a
-    /// `struct pool_allocator`: the mbuf clusters'). `ENOMEM` too when the backend cannot take
-    /// the source.
+    /// `struct pool_allocator`: the mbuf clusters').
     pub fn init_with_source(
         &'static self,
         ipl: i32,
@@ -495,7 +670,7 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
             return Err(Errno::EBUSY);
         }
         let align = align_of::<Inner<T>>().max(align);
-        let raw = make_pool(
+        let raw = RawMade::new(
             size_of::<Inner<T>>().next_multiple_of(align),
             align,
             ipl,
@@ -506,12 +681,17 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
         .ok_or(Errno::ENOMEM)?;
         self.made
             .set(Made { raw, recorded })
-            .map_err(|_| Errno::EBUSY)
+            .map_err(|_| Errno::EBUSY)?;
+        if let Some(raw) = self.raw() {
+            raw.register();
+        }
+        Ok(())
     }
 
     /// The pool's `pool(9)`, once made.
-    fn raw(&self) -> Option<&'static dyn RawPool> {
-        self.made.get().map(|m| m.raw)
+    #[inline]
+    fn raw(&self) -> Option<&RawMade> {
+        self.made.get().map(|m| &m.raw)
     }
 
     /// Whether records reach the values ([`TypedPool::init_recorded`]); `false` before the
@@ -525,14 +705,7 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
     /// or the pool was never made; `init` is not called then.
     pub fn get_shared(&'static self, flags: i32, init: impl FnOnce() -> T) -> Option<PoolArc<T>> {
         let raw = self.raw()?;
-        let (block, granted) = raw.get(flags)?;
-        check_block(
-            "RawPool",
-            block,
-            granted,
-            size_of::<Inner<T>>(),
-            align_of::<Inner<T>>(),
-        );
+        let block = raw.get(flags, size_of::<Inner<T>>(), align_of::<Inner<T>>())?;
         let item = block.cast::<Inner<T>>();
         // A panic in `init` leaks the item (it never reaches a handle); nothing reads it.
         let inner = Inner {
@@ -540,12 +713,12 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
             pool: self,
             value: init(),
         };
-        // SAFETY: `item` is aligned for `Inner<T>` and at least `size_of::<Inner<T>>()` bytes
-        // (`check_block` above), and it is a fresh item of this pool that nothing else
-        // references: the registration contract of `RawPool` (the kernel's boot path
-        // registered its own `pool(9)`, once, before any user; `sys/hal/mem/trust.rs`), a
-        // documented trust boundary. Writing a whole value initialises it, before any handle
-        // exists.
+        // SAFETY: `item` is aligned for `Inner<T>` and at least `size_of::<Inner<T>>()` bytes:
+        // `init_with` made the pool with that size and alignment, and `RawMade::get` answers for
+        // them. It is a fresh item of this pool that nothing else references until a put:
+        // `RawMade`'s invariant (`PoolCore` took it off the free list of a page the pool owns;
+        // `RawPool`'s contract for the others). Writing a whole value initialises it, before any
+        // handle exists.
         unsafe { item.as_ptr().write(inner) };
         // The item's whole provenance, for `PoolArc::from_value`'s step back from the value.
         let _ = item.as_ptr().expose_provenance();
@@ -557,19 +730,19 @@ impl<T: Send + Sync + 'static> TypedPool<T> {
 
     /// `pr_nout`: the items out of the pool now (0 before `init`).
     pub fn nout(&self) -> u64 {
-        self.raw().map_or(0, RawPool::nout)
+        self.raw().map_or(0, RawMade::nout)
     }
 
     /// `pr_npages`: the pages the pool holds now (0 before `init`), as the C's
     /// `sysctl_bounded_arr` reads `&pool.pr_npages` (N5.9f2's `vfs.fuse.fusefs_pool_pages`).
     pub fn npages(&self) -> u64 {
-        self.raw().map_or(0, RawPool::npages)
+        self.raw().map_or(0, RawMade::npages)
     }
 
     /// `pr_size` of the pool once made, as `vmstat -m` reports it: an item holds the count
     /// and the pool's address beside the `T`. `None` before `init`.
     pub fn item_size(&self) -> Option<usize> {
-        self.raw().map(RawPool::size)
+        self.raw().map(RawMade::size)
     }
 
     /// `pool_sethiwat(9)`: the pool keeps at most `n` idle items (`uvm_anon_init`'s
@@ -1849,7 +2022,7 @@ pub trait Parkable: Pooled {
 /// `static`, initialised once at boot. Its items are exactly `T`s (no count, no back
 /// pointer), handed out as [`PoolBox<T>`].
 pub struct BoxPool<T: 'static> {
-    raw: OnceStatic<&'static dyn RawPool>,
+    raw: OnceStatic<RawMade>,
     /// What an item must answer `true` to before its drop ([`BoxPool::init_checked`]).
     check: OnceStatic<fn(&T) -> bool>,
     _t: PhantomData<fn() -> T>,
@@ -1883,15 +2056,14 @@ impl<T: 'static> BoxPool<T> {
     }
 
     /// `pool_init(9)`: the pool of `T`s at `ipl`, with `flags`, named `wchan` (the name
-    /// `vmstat -m` shows). `ENOMEM` when the pool cannot be made (or before the bridge is
-    /// registered); `EBUSY` when it was already.
+    /// `vmstat -m` shows). `ENOMEM` when the pool cannot be made (a host double's refusal);
+    /// `EBUSY` when it was already.
     pub fn init(&'static self, ipl: i32, flags: i32, wchan: &'static str) -> Result<(), Errno> {
         self.init_from(ipl, flags, wchan, None)
     }
 
     /// [`BoxPool::init`] of a pool whose pages come from `source` (`pool_init` with a
-    /// `struct pool_allocator`: the mbufs'). `ENOMEM` too when the backend cannot take the
-    /// source.
+    /// `struct pool_allocator`: the mbufs').
     pub fn init_with_source(
         &'static self,
         ipl: i32,
@@ -1912,25 +2084,56 @@ impl<T: 'static> BoxPool<T> {
         if self.raw.is_set() {
             return Err(Errno::EBUSY);
         }
-        let raw = make_pool(
+        self.make(RawMade::new(
             size_of::<T>().max(1),
             align_of::<T>(),
             ipl,
             flags,
             wchan,
             source,
-        )
-        .ok_or(Errno::ENOMEM)?;
-        self.raw.set(raw).map_err(|_| Errno::EBUSY)
+        ))
+    }
+
+    /// Puts `raw`, of items that hold a `T`, in the pool's `static` and on the list of pools.
+    fn make(&'static self, raw: Option<RawMade>) -> Result<(), Errno> {
+        self.raw
+            .set(raw.ok_or(Errno::ENOMEM)?)
+            .map_err(|_| Errno::EBUSY)?;
+        if let Some(raw) = self.raw.get() {
+            raw.register();
+        }
+        Ok(())
+    }
+
+    /// [`BoxPool::init`] of `pool(9)` itself, whatever double is registered: for the tests and
+    /// the benches of what only it has (its pages, its caches, `kern.pool`).
+    #[cfg(not(target_os = "none"))]
+    pub fn init_native(
+        &'static self,
+        ipl: i32,
+        flags: i32,
+        wchan: &'static str,
+    ) -> Result<(), Errno> {
+        if self.raw.is_set() {
+            return Err(Errno::EBUSY);
+        }
+        self.make(Some(RawMade::Native(PoolCore::new(
+            size_of::<T>().max(1),
+            align_of::<T>(),
+            ipl,
+            flags,
+            wchan,
+            None,
+        ))))
     }
 
     /// `pool_get(9)` and the item's initialisation: the one handle to a new item holding
     /// `init()`. `None` when `pool_get` fails (`PR_NOWAIT`, `PR_LIMITFAIL`, no memory) or the
     /// pool was never made; `init` is not called then.
     pub fn get(&'static self, flags: i32, init: impl FnOnce() -> T) -> Option<PoolBox<T>> {
-        let raw = *self.raw.get()?;
-        let (block, granted) = raw.get(flags)?;
-        Some(self.boxed(block, granted, init))
+        let raw = self.raw.get()?;
+        let block = raw.get(flags, size_of::<T>(), align_of::<T>())?;
+        Some(self.boxed(block, init))
     }
 
     /// [`BoxPool::get`] of an item the pool already holds ([`RawPool::get_idle`]): never
@@ -1943,34 +2146,29 @@ impl<T: 'static> BoxPool<T> {
         flags: i32,
         init: impl FnOnce() -> T,
     ) -> Option<(PoolBox<T>, PoolYield)> {
-        let raw = *self.raw.get()?;
-        let (block, granted, yields) = raw.get_idle(flags)?;
+        let raw = self.raw.get()?;
+        let (block, yields) = raw.get_idle(flags, size_of::<T>(), align_of::<T>())?;
         Some((
-            self.boxed(block, granted, init),
+            self.boxed(block, init),
             PoolYield {
                 raw: yields.then_some(raw),
             },
         ))
     }
 
-    /// The handle of the fresh item `block` (`granted` bytes) that [`RawPool::get`] or
-    /// [`RawPool::get_idle`] gave, `init()` written into it.
-    fn boxed(
-        &'static self,
-        block: NonNull<u8>,
-        granted: usize,
-        init: impl FnOnce() -> T,
-    ) -> PoolBox<T> {
-        check_block("RawPool", block, granted, size_of::<T>(), align_of::<T>());
+    /// The handle of the fresh item `block` that [`RawMade::get`] or [`RawMade::get_idle`]
+    /// gave for a `T`, `init()` written into it.
+    #[inline]
+    fn boxed(&'static self, block: NonNull<u8>, init: impl FnOnce() -> T) -> PoolBox<T> {
         let item = block.cast::<T>();
         // A panic in `init` leaks the item (it never reaches a handle); nothing reads it.
         let value = init();
-        // SAFETY: `item` is aligned for `T` and at least `size_of::<T>()` bytes (`check_block`
-        // above), and it is a fresh item of this pool that nothing else references: the
-        // registration contract of `RawPool`'s `get` and `get_idle`, the two callers' sources
-        // (the kernel's boot path registered its own `pool(9)`, once, before any user;
-        // `sys/hal/mem/trust.rs`), a documented trust boundary. Writing a whole value initialises
-        // it, before the handle exists.
+        // SAFETY: `item` is aligned for `T` and at least `size_of::<T>()` bytes: `init_from`
+        // made the pool with that size and alignment, and the two callers' `RawMade::get` and
+        // `get_idle` answer for them. It is a fresh item of this pool that nothing else
+        // references until a put: `RawMade`'s invariant (`PoolCore` took it off the free list
+        // of a page the pool owns; `RawPool`'s contract for the others). Writing a whole value
+        // initialises it, before the handle exists.
         unsafe { item.as_ptr().write(value) };
         PoolBox {
             item,
@@ -1981,13 +2179,50 @@ impl<T: 'static> BoxPool<T> {
 
     /// `pr_nout`: the items out of the pool now (0 before `init`).
     pub fn nout(&self) -> u64 {
-        self.raw.get().map_or(0, |r| r.nout())
+        self.raw.get().map_or(0, RawMade::nout)
+    }
+
+    /// `pr_npages`: the pages the pool holds now (0 before `init`).
+    pub fn npages(&self) -> u64 {
+        self.raw.get().map_or(0, RawMade::npages)
+    }
+
+    /// `pr_serial`: the pool's number for `kern.pool` ([`info`]); `None` before `init`, and
+    /// for what is no `pool(9)`.
+    pub fn serial(&self) -> Option<u32> {
+        Some(self.raw.get()?.native()?.serial())
+    }
+
+    /// `pool_reclaim(9)`: gives back the empty pages above the low water; whether there was
+    /// one.
+    pub fn reclaim(&self) -> bool {
+        self.raw
+            .get()
+            .and_then(RawMade::native)
+            .is_some_and(PoolCore::reclaim)
+    }
+
+    /// The running CPU's half of `pool_cache_destroy(9)`: what its cache holds goes back to the
+    /// pool's pages. Every CPU that used a cached pool calls it before [`BoxPool::destroy`].
+    pub fn cache_flush(&self) {
+        if let Some(core) = self.raw.get().and_then(RawMade::native) {
+            core.cache_flush();
+        }
+    }
+
+    /// `pool_destroy(9)`: the pool leaves the list of pools and gives every page back; a later
+    /// get finds it at a limit of 0. `panic(9)` while an item is out, or in the cache of a CPU
+    /// that did not [`BoxPool::cache_flush`]. Nothing for what is no `pool(9)`.
+    pub fn destroy(&'static self) {
+        if let Some(core) = self.raw.get().and_then(RawMade::native) {
+            core.destroy();
+        }
     }
 
     /// `pr_size` of the pool once made, as `vmstat -m` reports it (an item is exactly a
     /// `T`; an arena's slot carries its free-list link too). `None` before `init`.
     pub fn item_size(&self) -> Option<usize> {
-        self.raw.get().map(|r| r.size())
+        self.raw.get().map(RawMade::size)
     }
 
     /// `pool_sethiwat(9)`: the pool keeps at most `n` idle items (`amap_init`'s 4096 chunks).
@@ -2039,6 +2274,31 @@ impl<T: 'static> BoxPool<T> {
     }
 }
 
+/// A type that is bytes and nothing else, so that whatever an item's memory holds is a value
+/// of it: only the two below.
+trait AnyBytes: 'static {}
+
+impl<const N: usize> AnyBytes for crate::mem::overlay::Bytes<N> {}
+impl<const N: usize> AnyBytes for [u8; N] {}
+
+/// `pool_get(9)` of a byte buffer: the one handle to a new item, its bytes as the pool hands
+/// them, unwritten, as the C's `pool_get` leaves them. `None` when `pool_get` fails or the
+/// pool was never made.
+fn unwritten<T: AnyBytes>(pool: &'static BoxPool<T>, flags: i32) -> Option<PoolBox<T>> {
+    let raw = pool.raw.get()?;
+    let block = raw.get(flags, size_of::<T>(), align_of::<T>())?;
+    // SAFETY: `from_raw`'s second case. The item is the one `raw.get` of this pool gave just
+    // now, aligned and long enough for a `T`, and no one else references it until `put` takes
+    // it back: `RawMade`'s invariant, as for `boxed`. It holds a valid `T` without a
+    // write: `T` is an array of bytes, in an `UnsafeCell` or not (`AnyBytes`, private to
+    // this module: no niche, every pattern of its bytes valid; its padding to the alignment
+    // needs no value) and the item is RAM whose every byte is a `u8`: what a previous owner
+    // wrote, the pool's own free-list words, or a page as its source gave it
+    // (`hal::mem::mapped::MappedBytes::as_slice` lends such RAM on the same ground). No
+    // reference to the item exists before this handle.
+    Some(unsafe { PoolBox::from_raw(block.cast::<T>(), pool) })
+}
+
 impl<const N: usize> BoxPool<crate::mem::overlay::Bytes<N>> {
     /// `pool_get(9)` of a byte buffer (an mbuf cluster, `m_clget`): the one handle to a new
     /// item, its bytes as the pool hands them, unwritten, as the C's `pool_get` leaves a
@@ -2047,26 +2307,17 @@ impl<const N: usize> BoxPool<crate::mem::overlay::Bytes<N>> {
     /// kernel stack first), and writing every byte would cost each cluster what the C never
     /// pays.
     pub fn get_bytes(&'static self, flags: i32) -> Option<PoolBox<crate::mem::overlay::Bytes<N>>> {
-        let raw = *self.raw.get()?;
-        let (block, granted) = raw.get(flags)?;
-        check_block(
-            "RawPool",
-            block,
-            granted,
-            size_of::<crate::mem::overlay::Bytes<N>>(),
-            align_of::<crate::mem::overlay::Bytes<N>>(),
-        );
-        // SAFETY: `from_raw`'s second case. The item is the one `raw.get` of this pool's
-        // `RawPool` granted just now, aligned and long enough for a `Bytes<N>`
-        // (`check_block` above), and no one else references it until `put` takes it back:
-        // `RawPool`'s registration contract (`sys/hal/mem/trust.rs`), as for `boxed`. It holds a
-        // valid `Bytes<N>` without a write: the type is `N` bytes in an `UnsafeCell` (no
-        // niche, every pattern of its bytes valid; its padding to the alignment needs no
-        // value) and the item is RAM whose every byte is a `u8`: what a previous owner
-        // wrote, the pool's own free-list words, or a page as its source gave it
-        // (`hal::mem::mapped::MappedBytes::as_slice` lends such RAM on the same ground). No
-        // reference to the item exists before this handle.
-        Some(unsafe { PoolBox::from_raw(block.cast::<crate::mem::overlay::Bytes<N>>(), self) })
+        unwritten(self, flags)
+    }
+}
+
+impl<const N: usize> BoxPool<[u8; N]> {
+    /// `pool_get(9)` with `PR_ZERO` of `N` bytes, zeroed in the item and never on the stack
+    /// (`dma_alloc(9)`'s pools, whose items reach 64 KB).
+    pub fn get_zeroed(&'static self, flags: i32) -> Option<PoolBox<[u8; N]>> {
+        let mut item = unwritten(self, flags)?;
+        item.fill(0);
+        Some(item)
     }
 }
 
@@ -2085,7 +2336,7 @@ impl<T: 'static> Default for BoxPool<T> {
 #[must_use = "pool_get's yield is the caller's to make, once it holds no lock"]
 pub struct PoolYield {
     /// The pool that asked, `None` when none did.
-    raw: Option<&'static dyn RawPool>,
+    raw: Option<&'static RawMade>,
 }
 
 impl PoolYield {
@@ -2381,7 +2632,9 @@ impl<T: Send + 'static> BoxPool<T> {
         &'static self,
         arena: &'static StaticArena<T, N>,
     ) -> Result<(), Errno> {
-        self.raw.set(&arena.core).map_err(|_| Errno::EBUSY)
+        self.raw
+            .set(RawMade::Alt(&arena.core))
+            .map_err(|_| Errno::EBUSY)
     }
 }
 
@@ -2451,7 +2704,7 @@ impl<T: Send + 'static, const N: usize> Default for StaticArena<T, N> {
     }
 }
 
-/// What a [`StaticArena`] holds; the `RawPool` its `BoxPool` reaches. Private, so nothing
+/// What a [`StaticArena`] holds; the [`RawPool`] its `BoxPool` reaches. Private, so nothing
 /// outside this module can call its `put`.
 struct ArenaCore<T: 'static, const N: usize> {
     /// The arena's own slots, handed out first, in order.
@@ -3038,6 +3291,65 @@ mod tests {
         assert!(e.is_some());
         assert_eq!(B.set_hardlimit(0), Err(Errno::EINVAL));
         drop(e);
+    }
+
+    #[test]
+    fn a_box_of_pool_9_itself_is_a_record_of_kern_pool_until_it_is_destroyed() {
+        testutil::install();
+        static P: BoxPool<[u64; 6]> = BoxPool::new();
+        assert_eq!(P.serial(), None);
+        assert_eq!(P.init_native(IPL_VM, 0, "natbox"), Ok(()));
+        assert_eq!(P.init_native(IPL_VM, 0, "natbox"), Err(Errno::EBUSY));
+        assert_eq!(P.init(IPL_VM, 0, "natbox"), Err(Errno::EBUSY));
+        let serial = P.serial().unwrap();
+        assert_eq!(name(serial), Some("natbox"));
+        assert_eq!(P.item_size(), Some(48));
+
+        let mut boxes: Vec<PoolBox<[u64; 6]>> = (0..200)
+            .map(|i| P.get(PR_NOWAIT, || [i; 6]).unwrap())
+            .collect();
+        assert_eq!((P.nout(), P.npages()), (200, 3));
+        assert!(boxes.iter().zip(0..).all(|(b, i)| **b == [i; 6]));
+        boxes.truncate(1);
+        assert_eq!(info(serial).unwrap().pr_nout, 1);
+        assert!(P.reclaim());
+        assert_eq!(P.npages(), 1);
+
+        // The caches of pool(9) itself, on this thread's CPU.
+        percpu_init();
+        P.cache_init();
+        drop(P.get(PR_NOWAIT, || [7; 6]).unwrap());
+        assert_eq!(P.nout(), 1);
+        assert!(cache_info(serial).unwrap().is_some());
+        boxes.clear();
+        P.cache_flush();
+        P.destroy();
+        assert_eq!((name(serial), P.npages()), (None, 0));
+        assert!(P.get(PR_NOWAIT, || [0; 6]).is_none());
+    }
+
+    /// The items' values are dropped, and the handles counted, over `pool(9)` as over a double.
+    #[test]
+    fn counted_items_of_pool_9_itself_are_freed_once_by_the_last_handle() {
+        testutil::install();
+        static P: TypedPool<Pair> = TypedPool::new();
+        let align = align_of::<Inner<Pair>>();
+        let core = PoolCore::new(size_of::<Inner<Pair>>(), align, 0, 0, "natarc", None);
+        let made = Made {
+            raw: RawMade::Native(core),
+            recorded: false,
+        };
+        assert!(P.made.set(made).is_ok());
+        P.raw().unwrap().register();
+        let drops = Arc::new(AtomicU32::new(0));
+        let one = pair(&P, 7, &drops);
+        let two = one.clone();
+        let other = pair(&P, 8, &drops);
+        assert_eq!((one.a, other.a, P.nout()), (7, 8, 2));
+        drop(one);
+        assert_eq!((drops.load(Ordering::Relaxed), P.nout()), (0, 2));
+        drop(two);
+        assert_eq!((drops.load(Ordering::Relaxed), P.nout()), (1, 1));
     }
 
     #[test]
@@ -3687,11 +3999,11 @@ mod tests {
             out: AtomicU32::new(0),
             asked: std::sync::Mutex::new(Vec::new()),
         };
-        let p = source_page(&good, 4096, true, true).expect("a page");
+        let p = source_page(&good, 4096, true, 4096, true).expect("a page");
         assert!(p.as_ptr().addr().is_multiple_of(4096));
         good.free(p, 4096, true);
         assert!(
-            std::panic::catch_unwind(|| source_page(&Misaligned, 4096, true, false)).is_err(),
+            std::panic::catch_unwind(|| source_page(&Misaligned, 4096, true, 4096, false)).is_err(),
             "a page not aligned to its length"
         );
     }
