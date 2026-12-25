@@ -72,6 +72,10 @@ pub trait DbMachdep {
     /// `db_machine_command_table[]`, the same table through a function.
     fn db_machine_command_table() -> &'static [DbCommand];
 
+    /// Not in the C: gives `hal`'s trap code the debugger's entry (`db_ktrap`), once, before the
+    /// machine's early init; nothing on a machine whose trap code calls it itself.
+    fn install_debugger() {}
+
     /// `db_machine_init`: machine-dependent debugger set-up, called before `boot -d` enters
     /// the debugger.
     fn db_machine_init();

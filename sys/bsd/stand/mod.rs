@@ -72,8 +72,9 @@ fn start_kernel(args: &LoaderArgs, boot: &BootInfo) -> ! {
             mp.bsp_hwid
         );
     }
-    // The hal runtime's bridges, before main() and so before any user of a hal piece, on
-    // the boot CPU with interrupts off: the boot contract of sys/hal/bridges.rs.
+    // The hal runtime's other bridges (`kernel_start` registered the first group), before
+    // main() and so before any user of a hal piece, on the boot CPU with interrupts off: the
+    // boot contract of sys/hal/bridges.rs.
     bsd::kern::hal_bridges::hal_bridges_register();
     // The system call path (docs/ZERO_UNSAFE.md 0.1, decision 47): the ABI, linked into the
     // image, registers its handler before main() and so before the first system call.

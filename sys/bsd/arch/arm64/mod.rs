@@ -507,6 +507,11 @@ impl BusSpace for Machine {
 }
 
 impl DbMachdep for Machine {
+    /// `db_ktrap`, for `hal`'s trap code.
+    fn install_debugger() {
+        let _ = hal::cpu::trap::install_debugger(&arm64::db_interface::DDB_DEBUGGER);
+    }
+
     fn db_stack_trace_print(addr: usize, have_addr: bool, count: usize, modif: &[u8], pr: PrFn) {
         arm64::db_trace::db_stack_trace_print(addr, have_addr, count, modif, pr)
     }

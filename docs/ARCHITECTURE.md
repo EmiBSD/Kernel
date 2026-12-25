@@ -273,15 +273,16 @@ from the FFS root of the boot disk -> `hal`'s `_start` (`sys/hal/arch/arm64/star
 identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s landing
 (`sys/hal/arch/arm64/boot.rs`: the vectors, the device tree mapped and named) -> `kernel_start` in
 `sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
-(`hal::boot::LoaderArgs`, the only way to it above `hal`) ->
+(`hal::boot::LoaderArgs`, the only way to it above `hal`) -> the first registrations
+(`hal_bridges_first`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
 `machine::BootInfo` (memory map, direct map offset, kernel load addresses, DTB/RSDP pointers,
 the UEFI system table and memory map (efiboot's `openbsd,uefi-*` properties), command line; it
 lives in `sys/bsd/machine/bootinfo.rs` so the machine traits can name it), filled by
 `Cpu::getbootinfo` -> `stand::start_kernel` -> `boothowto` and the boot DUID (`BootInfo::boothowto`,
 the `boot(8)` letters `-a -c -d -s` as `initarm` parses them) ->
 `machine::Machine::early_init(&LoaderArgs, &BootInfo)` (OpenBSD's `init_x86_64` / `initarm` as far as they are
-ported: the message buffer, `consinit()`, and `db_enter()` for `boot -d`) -> the `bsd: booted on`
-banner -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
+ported: `consinit()`, and `db_enter()` for `boot -d`; `getbootinfo` set up the message buffer) -> the
+`bsd: booted on` banner -> the other registrations (`hal_bridges_register`) and `abi_boot` -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
 exit where proc0 would go to sleep. The root is the boot disk's, found by the DUID efiboot
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
@@ -416,7 +417,7 @@ missing; decision 47 records what went with it. The pieces now:
   `kernel::proc::fork::init`.
   `abi` registers nothing: `abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone,
   and `entry` calls `abi`'s one function for `svc` directly. The kcopy tokens are taken before
-  it (`hal_bridges_register`'s first steps), and `abi-check` R6 keeps `abi` out of `hal::user`.
+  it (`hal_bridges_first`), and `abi-check` R6 keeps `abi` out of `hal::user`.
 - **The dispatch** (decision 53, N7.abi2; the caller changed in decision 56's E2). `entry`
   calls `abi::arch::current::svc` with the trapping thread's registers as a
   `&hal::syscall::UserRegs` (three methods: read registers named by the machine's `Gpr`, write

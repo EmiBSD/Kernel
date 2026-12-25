@@ -180,7 +180,9 @@
 //!   (`sys/hal/arch/arm64/boot.rs`, `start.S`). The EFI memory map was a slice over the
 //!   loader's memory, copied by `initarm`; it is copied here, once, by `LoaderArgs::read_phys`,
 //!   and its descriptors are read one at a time, so a map too long for `MMAP` still gives its
-//!   memory. The tree is parsed once (`initarm` did it again).
+//!   memory. The tree is parsed once (`initarm` did it again). The message buffer is set up
+//!   right after `curcpu()`, before anything can print, and the debugger is registered before
+//!   both (`kern::hal_bridges::hal_bridges_first`).
 
 use core::ffi::CStr;
 use core::ptr::{self, NonNull};
@@ -339,19 +341,11 @@ pub fn efi_mmap() -> &'static [u8] {
 }
 
 /// `initarm`, the half after `getbootinfo`: machine-dependent bootstrap, with memory as the
-/// bootloader left it. Here: the message buffer, the console, the pmap bootstrap, the physical
-/// memory and the `boot -d` hook.
+/// bootloader left it. Here: the pmap bootstrap, the physical memory, the console and the
+/// `boot -d` hook.
 ///
 /// Once, on the boot CPU, before anything else runs: only the boot has a [`LoaderArgs`].
 pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
-    // The kernel debugger's entry (`db_ktrap`), for `hal`'s trap code (the per-CPU hooks a
-    // trap calls are the kernel's `cpu(4)`'s and `hal`'s since N7.2c c2; `fault()` is
-    // `printf`'s, `fault` below).
-    let _ =
-        hal::cpu::trap::install_debugger(&crate::arch::arm64::arm64::db_interface::DDB_DEBUGGER);
-
-    init_static_msgbuf();
-
     // `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` (efiboot's softraid boot volume and
     // key, copied into `sr_bootuuid`/`sr_bootkey` under NSOFTRAID): boot(8)'s entry copies
     // them (`getbootinfo`); without them the kernel's softraid's `SR_BOOT` stays zero.
@@ -528,6 +522,9 @@ pub fn getbootinfo(args: &LoaderArgs) -> Result<BootInfo, &'static str> {
     // panic(9)'s too; the exception vectors are the landing's (`hal`'s `boot.rs`).
     // tpidr_el1 names the boot CPU's cpu_info, whose head is its core (hal::cpu).
     hal::cpu::set_current(&CPU_INFO_PRIMARY.core);
+    // The message buffer, a static here (the C's waits for its stolen pages): what is printed
+    // from now on is in `dmesg`. Its lock raises the level, which asks `curcpu()`.
+    init_static_msgbuf();
     // `arm_intr_func`: `hal::cpu::intr`'s defaults until a controller attaches and installs
     // itself (the kernel's ampintc or agintc; N7.2a2, N7.2a3).
 

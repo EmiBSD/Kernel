@@ -28,6 +28,7 @@
 //! (`Machine::getbootinfo`) and [`super::start_kernel`] does the rest. amd64's frozen
 //! `locore0.S` still calls it `bootarg_main` (N10).
 
+use bsd::kern::hal_bridges::hal_bridges_first;
 use bsd::kern::subr_prf::panic;
 use bsd::machine::{Cpu, Machine};
 use hal::boot::{KernelStartFn, LoaderArgs};
@@ -38,6 +39,8 @@ use hal::boot::{KernelStartFn, LoaderArgs};
 /// made by `hal`'s landing alone.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
+    // The first group of registrations, before anything reads what the loader left.
+    hal_bridges_first();
     match Machine::getbootinfo(&args) {
         Ok(boot) => super::start_kernel(&args, &boot),
         // No console yet: the text is in the message buffer, and under feature `qemu` on the

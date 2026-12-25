@@ -1280,7 +1280,7 @@ pub static BUFPL: BoxPool<Buf> = BoxPool::new();
 static BUF_KCOPY: OnceStatic<&'static BufKcopyToken> = OnceStatic::new();
 
 /// Takes `hal`'s one [`BufKcopyToken`] for the copies of a busy buffer's address-only data:
-/// `bsd`'s boot calls it in `hal_bridges_register` beside the other tokens (before any user
+/// `bsd`'s boot calls it in `hal_bridges_first` beside the other tokens (before any user
 /// process runs, so no other module of any crate can take it first), the host tests' doubles
 /// in `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
 /// and was not stored here: someone else took it.
@@ -1299,7 +1299,7 @@ pub fn buf_kcopy_take() {
 }
 
 /// The token [`buf_kcopy_take`] stored; `panic(9)` when the boot did not take it (a driver
-/// copying a buffer's address-only data before `hal_bridges_register`, which nothing does).
+/// copying a buffer's address-only data before `hal_bridges_first`, which nothing does).
 fn buf_kcopy() -> &'static BufKcopyToken {
     match BUF_KCOPY.get() {
         Some(t) => t,
