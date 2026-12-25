@@ -96,7 +96,7 @@ fn boot_init(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
     // boot(8) passes only its flags: a self-test word is the preset the image builder wrote
     // into this kernel file (`xtask efiboot-image --selftest`).
     #[cfg(feature = "qemu")]
-    bsd::kern::selftest::preset_apply();
+    kernel::selftest::preset_apply();
     Machine::early_init(args, boot)
 }
 /* </CODE> */

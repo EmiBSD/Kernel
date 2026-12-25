@@ -218,14 +218,6 @@ Locations are on `main` at the commit that last edited this file.
 | arm64's `Machine` CPU answers forwarding to the kernel's `cpu(4)` (`cpu_boot_secondary_processors`, `CPU_IS_RUNNING`; the scheduler's went at N9.5, `cpu_info_alloc` and `pmap_switched_md`'s flush at N9.8), each a hop by `ci_cpuid` | `sys/bsd/arch/arm64/mod.rs`, `sys/bsd/arch/arm64/arm64/machdep.rs`, `sys/bsd/arch/arm64/include/cpu.rs` | `bsd`'s generic code names a CPU by its `cpu_info`, the kernel's driver by its number | N9 |
 | `NCPUSFOUND`'s `bsd` path, a re-export of `kernel::base::sysctl::NCPUSFOUND` | `sys/bsd/kern/init_main.rs:189` | `subr_percpu.rs` (and amd64's frozen files) reads `ncpusfound` by LZ's path; the kernel's mainbus counts it | N9 (with `bsd`), amd64's at N10 |
 
-## The legacy DMA edge (virtio's legacy edge from N7.3a to N7.3d)
-
-N7.3d: the virtio transports are the kernel's, and the transport half of `bsd`'s edge went with `bsd`'s virtio core (`VirtioArgs::legacy`, `LegacyTransport`, the vector records, the shadow queues, `virtio_config_found` and the virtio presenter, the two virtio cores). Its DMA half (`LegacyDmaMemory`, `LegacyMap`: a legacy tag as the kernel's `DmaMemory`, `DmaTag` and `DmaMap`) went at N7.11c with `sys/bsd/dev/bus_dma_native.rs`: every tag a kernel driver takes is the kernel's (`kernel::dev::arm64::bus_dma`, the SMMU's over it). What is left is vio(4)'s self-test door.
-
-| What | Where | Why | Removed by |
-|---|---|---|---|
-| `vio_lookup` and `VioCore::{ctrl_state, rxtick_del, enaddr}` (N7.3b): `vio_cd.cd_devs[0]`'s core and the three members `bsd`'s `selftest=vio` reads (`sc_ctrl_inuse`, `timeout_del(&sc->sc_rxtick)`, `sc_ac.ac_enaddr`) | `sys/kernel/dev/pv/if_vio.rs` | `selftest.rs` is `bsd`'s (an `[[extra]]`, `vio_check`) and the softc is the kernel's | N9 (the self-tests move or go with `bsd`) |
-
 ## boot(9)'s legacy edge (N7.boot9)
 
 | What | Where | Why | Removed by |

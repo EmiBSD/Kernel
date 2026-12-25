@@ -2103,7 +2103,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   configured. Since then TCP, UDP, raw IP, IGMP and IPv6 are the kernel's (N6), and so are
   IPsec, `pf` and divert (N8.7); `carp` and multicast routing are not ported. ARP's `rt_expire` 0 means
   "permanent", so an entry made while `time_uptime` is still 0 never expires and never
-  re-asks; the boot ping selftest (`kern/selftest.rs`, feature `qemu`) waits for the first
+  re-asks; the boot ping selftest (`kernel::selftest::net`, feature `qemu`) waits for the first
   second of uptime before it configures `10.0.2.15/24` on the first Ethernet interface,
   adds the default route through `10.0.2.2` and sends an ICMP echo.
 - `unported!("name")` (`sys/kern/unported.rs`) marks every call into a subsystem that is not here
@@ -2131,7 +2131,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   and `pmap_growkernel` populates the first GiB that the C's `pmap_bootstrap` pre-allocates.
   The level-2/3 tables of the kernel image and of the direct map stay the bootloader's on both
   archs. `pg_nx` comes from `EFER.NXE` as the bootloader left it. `uvm_km_init` only records the
-  kernel map's bounds until `uvm_map.c`; `kern/selftest.rs` (feature `qemu`) maps a page there
+  kernel map's bounds until `uvm_map.c`; `kernel::selftest::mem` (feature `qemu`) maps a page there
   at boot and `smoke` asserts `selftest: pmap kernel mapping ok` on both archs.
 - Kernel allocators (M3, part 3): `km_alloc` has no `kernel_map`/`kmem_map` yet (`uvm_map.c`
   is M6), so every request is served physically contiguous through the direct map, which the C

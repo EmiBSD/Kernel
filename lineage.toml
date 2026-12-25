@@ -25940,9 +25940,214 @@ reason = "N9.7: in the kernel, generic over the process glue; stand-in until /de
 rust = "sys/bsd/kern/testmem.rs"
 reason = "test helper of bsd's host tests: setup_real_memory, the kernel's page system, its maps and hal's malloc(9) (kmeminit, N9.3) over fresh host memory with the resets every global needs (testing.md); it was pool(9)'s test module's until N9.2 took that file out of bsd, and it goes with bsd's last test (N9.12)"
 
-[[extra]]
-rust = "sys/bsd/kern/selftest.rs"
-reason = "project helper: boot-time self-tests under feature qemu, one line per subsystem for xtask smoke; selftest=trap asks for the deliberate bad access, selftest=uart for the console echo (M4; since M8 it opens the console's tty through cdevsw and reads a line through the line discipline) and selftest=clock for hz clock interrupts plus a timeout (M5); mbuf_chains after mbinit (M7b); bus_dma_check, called by each cpu_configure after bus_dma_init with the machine's tag (M7b); selftest=vio: vio_check brings vio0 up through ifioctl, sends a hand-built ARP request and waits for a frame through the rx interrupt (M7b); the kernel ping to 10.0.2.2 (M7b); buffer_cache (mapped anonymous buffers after bufinit) and pager_map (a three-page cluster through uvm_pagermapin) after cpu_startup (vfs stage 2); M11b: clockintr_percpu (MULTIPROCESSOR: every running CPU checks 20 more uptimes in clockintr_dispatch, none behind); M13: selftest=fb and (wsdisplay) selftest=wscons, whose drawing and printing (fb_attached, fb_check, wscons_grid) moved into the kernel at N7.9a/c (sys/kernel/dev/rasops/fbtest.rs, U80): this file keeps their requests (fb_requested, wscons_requested); N7.0: bus_dma_check also allocates two pages of hal::dev::dma::DmaBuf from kernel::vm::km::bus_dma_memory(true) (zeroed, the first and last words and a copy across the page boundary written and read back, each sync, the drop), then the same on bus_dma_memory(false), whose syncs run the cache operations (review S2), before its unchanged line selftest: bus_dma ok; the removal of Limine (2026-11-26, S0): PRESET, 64 atomic bytes (the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, as rdsetroot writes bsd.rd (boot(8) passes only its flags), and preset_apply, which the boot glue's boot_init calls (since S3, 2026-11-27, without reading the command line first: boot(8) passes only its flags) and which hands the slot's words to parse_bootargs, so the requests are those a command line's words would make; host tests under --features qemu"
+[[module]]
+rust = "sys/kernel/selftest/dev.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the fatal kernel fault and the console's echo (trap_bad_access, uart_echo)"
+
+[[module]]
+rust = "sys/kernel/selftest/mem.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the memory checks of the boot (pmap_kernel_mapping, malloc_pool_stress, buffer_cache, pager_map, mbuf_chains, pmap_reuse); mod.rs holds the preset and the requests, sched.rs, time.rs, dev.rs and net.rs the other checks"
+
+[[module]]
+rust = "sys/kernel/selftest/mod.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: bsd's boot-time self-tests in the kernel, one cfg(feature = qemu) on this directory's declaration; the preset (64 atomic bytes: the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, since boot(8) passes only its flags, and the requests it makes"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TRAP_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::UART_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::CLOCK_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::KTHREAD_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::VIO_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FB_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::WSCONS_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TPM_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FbAttached"
+native = ["sys/kernel/dev/rasops/fbtest.rs::FbAttached"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FB_ATTACHED"
+native = ["sys/kernel/dev/rasops/fbtest.rs::FB_ATTACHED"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FB_TEXT"
+native = ["sys/kernel/dev/rasops/fbtest.rs::FB_TEXT"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::fb_attached"
+native = ["sys/kernel/dev/rasops/fbtest.rs::fb_attached"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::fb_check"
+native = ["sys/kernel/dev/rasops/fbtest.rs::fb_check"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::wscons_grid"
+native = ["sys/kernel/dev/rasops/fbtest.rs::wscons_grid"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::bus_dma_check"
+native = ["sys/kernel/dev/bus_dma.rs::bus_dma_selftest"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::early_intr_enable"
+native = ["sys/hal/cpu/curcpu.rs::intr_enable"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::rd_check"
+native = []
+kind = "dropped"
+reason = "no smoke read its line, and every boot of bsd.rd mounts the ramdisk it looked at as its root (N13-D1, decision 74)"
+
+[[module]]
+rust = "sys/kernel/selftest/net.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the ping of every boot, which also configures the first Ethernet interface, and vio(4)'s receive interrupt"
+
+[[module]]
+rust = "sys/kernel/selftest/sched.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: threads and CPUs (kthread_pingpong, cpus_running, taskq_check, mpstress)"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::PINGPONG_MTX"
+native = ["PINGPONG"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::PINGPONG_NOCPU"
+native = ["PINGPONG"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::PINGPONG_CPU"
+native = ["PINGPONG"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::pingpong_peg"
+native = ["pingpong_thread"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_MTX"
+native = ["TASKQ"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_RUNNER"
+native = ["TASKQ"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_SYS_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_DEL_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_MP_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_NEW_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_SIZES"
+native = ["MpstressPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_POOLS"
+native = ["MPSTRESS_32", "MPSTRESS_256", "MPSTRESS_2K"]
+kind = "split"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_SLOTS"
+native = ["MpstressPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_MTX"
+native = ["MPSTRESS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_ARRIVED"
+native = ["MPSTRESS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_FREE"
+native = ["MPSTRESS_MARKS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_UVM_NS"
+native = ["MPSTRESS_MARKS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_PCP"
+native = ["MPSTRESS_MARKS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::mpstress_words"
+native = ["MpstressPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::mpstress_fill"
+native = ["MpstressPool::take"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::mpstress_check"
+native = ["MpstressPool::intact"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/selftest/time.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the clock (clock_check, clockintr_percpu)"
 
 [[extra]]
 rust = "sys/bsd/kern/unported.rs"

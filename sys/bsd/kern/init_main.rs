@@ -77,9 +77,10 @@
 //!   itself before its ping-pong (the run ends there), and every run prints `selftest: N
 //!   cpus running` after `cpu_boot_secondary_processors`, then checks that every CPU
 //!   dispatches its clock interrupts with a monotonic uptime (M11b,
-//!   `selftest::clockintr_percpu`); `selftest=mpstress` starts them before the pool and
-//!   pmemrange stress on every CPU (M11a's exit test). The network self-test of every
-//!   `qemu` boot (`selftest::ping_gateway`) runs after the secondary processors boot (M13).
+//!   `kernel::selftest::time::clockintr_percpu`); `selftest=mpstress` starts them before the
+//!   pool and pmemrange stress on every CPU (M11a's exit test). The network self-test of every
+//!   `qemu` boot (`kernel::selftest::net::ping_gateway`) runs after the secondary processors
+//!   boot (M13).
 //! - `main()` takes no `framep` (unused in C) and never returns, as the C's loop never does.
 //! - With feature `qemu` the run ends when init exits (`exit1`), with the status `xtask smoke`
 //!   checks; proc0 goes back to sleep as in C.
@@ -194,10 +195,11 @@ pub fn main() -> ! {
     uvm_init();
     #[cfg(feature = "qemu")]
     {
-        crate::kern::selftest::pmap_kernel_mapping();
-        crate::kern::selftest::malloc_pool_stress();
-        if crate::kern::selftest::trap_requested() {
-            crate::kern::selftest::trap_bad_access();
+        #[cfg(target_os = "none")]
+        kernel::selftest::mem::pmap_kernel_mapping();
+        kernel::selftest::mem::malloc_pool_stress();
+        if kernel::selftest::trap_requested() {
+            kernel::selftest::dev::trap_bad_access();
         }
     }
     disk_init(); // must come before autoconfiguration
@@ -207,8 +209,8 @@ pub fn main() -> ! {
     {
         // The buffer cache is the kernel lock's; `main` does not hold it yet.
         kernel_lock();
-        crate::kern::selftest::buffer_cache();
-        crate::kern::selftest::pager_map();
+        kernel::selftest::mem::buffer_cache();
+        kernel::selftest::mem::pager_map();
         kernel_unlock();
     }
 
@@ -218,7 +220,7 @@ pub fn main() -> ! {
     // clusters during autoconfiguration.
     mbinit();
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::mbuf_chains();
+    kernel::selftest::mem::mbuf_chains();
 
     // NSTOEPLITZ > 0 (`pf` needs `stoeplitz`): draw the system Toeplitz key and fill its cache
     // before sockets, pf and the drivers can hash with it.
@@ -356,8 +358,8 @@ pub fn main() -> ! {
     // Configure the devices
     cpu_configure();
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::uart_requested() {
-        crate::kern::selftest::uart_echo();
+    if kernel::selftest::uart_requested() {
+        kernel::selftest::dev::uart_echo();
     }
 
     // Configure virtual memory system, set vm rlimits: process 0's limits, which nothing
@@ -382,8 +384,8 @@ pub fn main() -> ! {
     // Start real time and statistics clocks.
     kernel::time::clock::initclocks();
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::clock_requested() {
-        crate::kern::selftest::clock_check();
+    if kernel::selftest::clock_requested() {
+        kernel::selftest::time::clock_check();
     }
 
     // SYSVSHM / SYSVSEM / SYSVMSG: not configured.
@@ -398,8 +400,6 @@ pub fn main() -> ! {
         }
     }
     kernel::net::if_::PDEVINIT_DONE.store(true, Ordering::Relaxed);
-    #[cfg(feature = "qemu")]
-    crate::kern::selftest::rd_check();
 
     // CRYPTO (option CRYPTO in GENERIC)
     kernel::crypto::crypto::crypto_init();
@@ -531,56 +531,56 @@ pub fn main() -> ! {
     }
     let _ = unported!("kthread_create (aiodoned, zerothread: M7)");
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::kthread_requested() {
+    if kernel::selftest::kthread_requested() {
         // The M5 exit criterion: the run ends here, before init gets to exec. With
         // MULTIPROCESSOR the secondary processors start first (main's own call below is not
         // reached), so that the two threads can ping-pong across CPUs (M11a).
         #[cfg(feature = "multiprocessor")]
         {
             crate::machine::cpu::cpu_boot_secondary_processors();
-            crate::kern::selftest::cpus_running();
+            kernel::selftest::sched::cpus_running();
         }
-        crate::kern::selftest::kthread_pingpong();
+        kernel::selftest::sched::kthread_pingpong();
         Machine::exit(ExitStatus::Success);
     }
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::mpstress_requested() {
+    if kernel::selftest::mpstress_requested() {
         // M11a's exit test: pool(9) and uvm_pmemrange on every CPU at once. With
         // MULTIPROCESSOR the secondary processors start first, as for selftest=kthread.
         #[cfg(feature = "multiprocessor")]
         {
             crate::machine::cpu::cpu_boot_secondary_processors();
-            crate::kern::selftest::cpus_running();
+            kernel::selftest::sched::cpus_running();
         }
-        if crate::kern::selftest::mpstress() {
+        if kernel::selftest::sched::mpstress() {
             Machine::exit(ExitStatus::Success);
         }
         Machine::exit(ExitStatus::Failure);
     }
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::vio_requested() {
+    if kernel::selftest::vio_requested() {
         // The M7b network card check: the softnet thread exists since
         // kthread_run_deferred_queue.
-        crate::kern::selftest::vio_check();
+        kernel::selftest::net::vio_check();
         Machine::exit(ExitStatus::Success);
     }
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::taskq_requested() {
+    if kernel::selftest::taskq_requested() {
         // The systq and systqmp threads exist since kthread_run_deferred_queue.
-        crate::kern::selftest::taskq_check();
+        kernel::selftest::sched::taskq_check();
         Machine::exit(ExitStatus::Success);
     }
     // Kernel pages reused under a user pmap.
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::pmap_reuse();
+    kernel::selftest::mem::pmap_reuse();
 
     // Boot the secondary processors.
     #[cfg(feature = "multiprocessor")]
     crate::machine::cpu::cpu_boot_secondary_processors();
     #[cfg(all(feature = "multiprocessor", feature = "qemu"))]
     {
-        crate::kern::selftest::cpus_running();
-        crate::kern::selftest::clockintr_percpu();
+        kernel::selftest::sched::cpus_running();
+        kernel::selftest::time::clockintr_percpu();
     }
 
     // The network self-test of every default boot, once every CPU runs (M13): the softnet
@@ -588,7 +588,7 @@ pub fn main() -> ! {
     // whose queue interrupts sit on the application processors (vmx(4) through intrmap(9))
     // can pass intr_barrier, which waits for the handler's CPU to go through the scheduler.
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::ping_gateway();
+    kernel::selftest::net::ping_gateway();
 
     // Now that all CPUs partake in scheduling, start SMR thread.
     kernel::base::smr::start::<crate::kern::proc_glue::BsdProcGlue>();
@@ -598,17 +598,17 @@ pub fn main() -> ! {
     // The frame buffers have attached (arm64's simplefb waits for the root, as above):
     // selftest=fb draws on the first one as wsdisplay would (M13).
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::fb_requested() {
+    if kernel::selftest::fb_requested() {
         kernel::dev::rasops::fbtest::fb_check();
     }
     // selftest=wscons reports where wsdisplay's screens draw (M13).
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::wscons_requested() {
+    if kernel::selftest::wscons_requested() {
         kernel::dev::rasops::fbtest::wscons_grid();
     }
     // selftest=tpm sends tpm0 a TPM2_SelfTest through the driver's command path (M16e).
     #[cfg(all(feature = "qemu", machine_x86))]
-    if crate::kern::selftest::tpm_requested() {
+    if kernel::selftest::tpm_requested() {
         crate::dev::acpi::tpm::tpm_selftest();
     }
 
