@@ -89,6 +89,10 @@
 //! - A directory that is moved, replaced or removed is purged from the name cache itself with the
 //!   directory that it leaves still locked, for a lookup of its `..` that waits for that one; the
 //!   C purges a removed one alone, and after it let go (docs/OPENBSD_BUGS.md, row 1060).
+//! - Two panics of [`ext2fs_rename`] over a damaged disk are an `EIO`, and the file system takes
+//!   no more changes (row 1070): a directory to be replaced that has one name ("rename: linked
+//!   directory"), found before anything is changed, and one moved whose second entry is not `..`
+//!   ("mangled dir"), whose rename is done to the end all the same.
 //! - `rmdir("d/..")` is `ENOTEMPTY` by its name, as `ufs_rmdir`'s.
 //! - `ext2fs_setattr` keeps the C's precedence in the flags it sets: `SF_APPEND` sets
 //!   `EXT2_APPEND` only, otherwise `SF_IMMUTABLE` sets `EXT2_IMMUTABLE`.
@@ -172,6 +176,7 @@ use crate::fs::ufs::ufs::ufs_vnops::{
     ufs_kqfilter, ufs_lock, ufs_pathconf, ufs_print, ufs_strategy, ufs_unlock, ufsspec_close,
     ufsspec_read, ufsspec_write,
 };
+use crate::fs::ufs::ufs::ufsmount::ufs_contradiction;
 use crate::fs::vnode::{
     IO_NODELOCKED, IO_SYNC, LK_EXCLUSIVE, VA_UTIMES_CHANGE, VA_UTIMES_NULL, VBAD, VBLK, VCHR, VDIR,
     VEXEC, VLNK, VNON, VNOVAL, VREG, VTEXT, VWRITE, Vattr, Vnode, iftovt, makeimode, vn_lock,
@@ -1015,6 +1020,13 @@ fn rename_enter<G: ProcGlue>(
     // Target must be empty if a directory and have no links to it. Also, ensure source and
     // target are compatible (both directories, or both not directories).
     if e2mode(&x) & IFMT == IFDIR {
+        // One name too few, which the count below would make many ("rename: linked directory").
+        if x.i_e2din().i_e2fs_nlink() < 2 {
+            return Err(ufs_contradiction(
+                &x,
+                format_args!("directory inode {} has one name", x.i_number),
+            ));
+        }
         if !ext2fs_dirempty(&x, dp.i_number, tcnp.cn_cred) || x.i_e2din().i_e2fs_nlink() > 2 {
             return Err(Errno::ENOTEMPTY);
         }
@@ -1061,6 +1073,8 @@ fn rename_unlink<G: ProcGlue>(
     newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
     let doingdirectory = e2mode(ip) & IFMT == IFDIR;
+    // The rename goes on to the end without it: the new name is on the disk.
+    let mut dotdot = Ok(());
     let done = match vfs_rename_source(fdvp, fvp, fcnp) {
         Ok(()) => {
             // If the source is a directory with a new parent, the link count of the old
@@ -1069,7 +1083,7 @@ fn rename_unlink<G: ProcGlue>(
                 let dp = vtoi(fdvp);
                 nlink_add(&dp, -1);
                 dp.set_flag(IN_CHANGE);
-                rename_dotdot(ip, newparent, fcnp.cn_cred);
+                dotdot = rename_dotdot(ip, newparent, fcnp.cn_cred);
                 cache_purge(fdvp);
                 cache_purge(fvp); // and one of its `..` that waits for fdvp
             }
@@ -1080,7 +1094,7 @@ fn rename_unlink<G: ProcGlue>(
             }
             let _ = vop_unlock(fdvp);
             let _ = vop_unlock(fvp);
-            done
+            done.and(dotdot)
         }
         // Ensure that the directory entry still exists and has not changed while the new name
         // has been entered. If the source is a file then the entry may have been unlinked or
@@ -1109,8 +1123,13 @@ fn rename_unlink<G: ProcGlue>(
     done
 }
 
-/// The ".." entry of the locked directory `ip` set to name `newparent`.
-fn rename_dotdot<G: ProcGlue>(ip: &Inode<G>, newparent: Ufsino, cred: Cred<'_>) {
+/// The ".." entry of the locked directory `ip` set to name `newparent`; an error when there is
+/// no such entry.
+fn rename_dotdot<G: ProcGlue>(
+    ip: &Inode<G>,
+    newparent: Ufsino,
+    cred: Cred<'_>,
+) -> Result<(), Errno> {
     let mut dirbuf = [0u8; Ext2fsDirtemplate::SIZE];
     let read = G::with_curproc(|p| {
         vn_rdwr(
@@ -1125,12 +1144,11 @@ fn rename_dotdot<G: ProcGlue>(ip: &Inode<G>, newparent: Ufsino, cred: Cred<'_>) 
         )
     });
     if read.is_err() {
-        return;
+        return Ok(());
     }
     let mut t = Ext2fsDirtemplate::from_le_bytes(&dirbuf);
     if t.dotdot_namlen != 2 || t.dotdot_name[0] != b'.' || t.dotdot_name[1] != b'.' {
-        ufs_dirbad(ip, 12, "ext2fs_rename: mangled dir");
-        return;
+        return ufs_dirbad(ip, 12, "ext2fs_rename: mangled dir");
     }
     t.dotdot_ino = newparent;
     let out = t.to_le_bytes();
@@ -1146,6 +1164,7 @@ fn rename_dotdot<G: ProcGlue>(ip: &Inode<G>, newparent: Ufsino, cred: Cred<'_>) 
             p,
         )
     });
+    Ok(())
 }
 
 /// `out:` of `ext2fs_rename`: release the source directory and undo step 1.

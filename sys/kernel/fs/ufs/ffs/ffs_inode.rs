@@ -58,6 +58,9 @@
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
 //!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - A truncation goes on past a block that cannot be freed, one that the map says is free
+//!   (`ufs_contradiction`'s `EIO`, where the C panics), and answers the error at its end; the
+//!   file has it no more, so that the next one does not find it again (row 1070).
 //! - The dinode copies between the inode and its block go through `inode.rs`'s
 //!   `set_dinode1_at` (FFS1) and `set_dinode2_at` (FFS2); the block pointers in an indirect
 //!   block are read and written at their index in the bytes (`BAP`/`BAP_ASSIGN`).
@@ -360,7 +363,9 @@ pub fn ffs_truncate<G: ProcGlue>(
                 blocksreleased += count;
                 if lastiblock[level] < 0 {
                     oip.dip_set_ib(level, 0);
-                    ffs_blkfree(oip, bn, i64::from(fs.fs_bsize()));
+                    if let Err(e) = ffs_blkfree(oip, bn, i64::from(fs.fs_bsize())) {
+                        allerror = Err(e);
+                    }
                     blocksreleased += nblocks;
                 }
             }
@@ -376,7 +381,9 @@ pub fn ffs_truncate<G: ProcGlue>(
             if bn != 0 {
                 oip.dip_set_db(i as usize, 0);
                 let bsize = blksize(fs, oip, i) as i64;
-                ffs_blkfree(oip, bn, bsize);
+                if let Err(e) = ffs_blkfree(oip, bn, bsize) {
+                    allerror = Err(e);
+                }
                 blocksreleased += btodb(bsize);
             }
             i -= 1;
@@ -400,7 +407,9 @@ pub fn ffs_truncate<G: ProcGlue>(
                 // Block number of space to be free'd is the old block # plus the number of
                 // frags required for the storage we're keeping.
                 bn += numfrags(fs, newspace);
-                ffs_blkfree(oip, bn, oldspace - newspace);
+                if let Err(e) = ffs_blkfree(oip, bn, oldspace - newspace) {
+                    allerror = Err(e);
+                }
                 blocksreleased += btodb(oldspace - newspace);
             }
         }
@@ -569,7 +578,9 @@ pub fn ffs_indirtrunc<G: ProcGlue>(
                 }
                 blocksreleased += blkcount;
             }
-            ffs_blkfree(ip, nb, i64::from(bsize));
+            if let Err(e) = ffs_blkfree(ip, nb, i64::from(bsize)) {
+                allerror = Err(e);
+            }
             blocksreleased += nblocks;
         }
         i -= 1;

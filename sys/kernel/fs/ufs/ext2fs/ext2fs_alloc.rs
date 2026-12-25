@@ -63,6 +63,13 @@
 //! - What a damaged disk makes of the C's arithmetic (docs/OPENBSD_BUGS.md, row 1046): a
 //!   preferred block of no group is none, a freed one before the first group is a "bad block"
 //!   as one past the last is, and a directory of no better group goes to the first.
+//! - Where the C panics over a disk whose bitmaps, counts, block pointers and inodes contradict
+//!   each other ("map corrupted", "dup alloc", "freeing free block", "freeing free inode", and
+//!   "ifree: range" of a reserved inode that a directory names) the operation answers `EIO`,
+//!   with nothing changed and what it had taken given back, and the file system takes no more
+//!   changes ([`ufs_contradiction`], row 1070). So the allocators, `ext2fs_blkfree` and
+//!   `ext2fs_inode_free` answer a `Result`, and an inode that the map says is free is looked for
+//!   in core before its vnode is asked for.
 //! - `ext2gennumber` is the atomic [`EXT2GENNUMBER`].
 //! - The bitmaps are the buffer's bytes (`char *bbp` in C), searched with `isclr`/`setbit`
 //!   and `skpc` over slices.
@@ -95,9 +102,12 @@ use crate::assert::kpanic;
 use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
 use crate::fs::bio::{bdwrite, bread_whole, brelse, btodb};
+use crate::fs::subr::vput;
 use crate::fs::ufs::ffs::fs::{clrbit, isclr, setbit};
 use crate::fs::ufs::ufs::dinode::{IFDIR, IFMT, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, le32_at, vtoi};
+use crate::fs::ufs::ufs::ufs_ihash::ufs_ihash_in_use;
+use crate::fs::ufs::ufs::ufsmount::{ufs_contradiction, ufs_undamaged};
 use crate::fs::vnode::Vnode;
 use crate::fs::vops::{Cred, VFS_VGET};
 use crate::proc::ProcGlue;
@@ -105,8 +115,8 @@ use crate::time::tc::gettime;
 use libkern::mem::skpc::skpc;
 
 /// The allocator `ext2fs_hashalloc` runs in each cylinder group (`ext2fs_alloccg` or
-/// `ext2fs_nodealloccg`).
-type Allocator<G> = fn(&Inode<G>, i32, u32, i32) -> u32;
+/// `ext2fs_nodealloccg`): 0 when it has none, an error when the group contradicts itself.
+type Allocator<G> = fn(&Inode<G>, i32, u32, i32) -> Result<u32, Errno>;
 
 /// `ext2gennumber`: the last generation number handed to an inode.
 pub static EXT2GENNUMBER: AtomicU64 = AtomicU64::new(0);
@@ -151,6 +161,7 @@ pub fn ext2fs_alloc<G: ProcGlue>(
 ) -> Result<u32, Errno> {
     let fs = ip.i_e2fs();
     let uid = cred_uid(cred, "ext2fs_alloc");
+    ufs_undamaged(ip)?;
     'nospace: {
         if fs.e2fs_fbcount() == 0 {
             break 'nospace;
@@ -172,7 +183,7 @@ pub fn ext2fs_alloc<G: ProcGlue>(
             bpref,
             fs.e2fs_bsize.get(),
             ext2fs_alloccg::<G>,
-        );
+        )?;
         if bno > 0 {
             let d = ip.i_e2din();
             let nblocks = btodb(i64::from(fs.e2fs_bsize.get())) as u32;
@@ -208,6 +219,7 @@ pub fn ext2fs_inode_alloc<G: ProcGlue>(
 ) -> Result<&'static Vnode<G>, Errno> {
     let pvp = pip.itov();
     let fs = pip.i_e2fs();
+    ufs_undamaged(pip)?;
     'noinodes: {
         if fs.e2fs_ficount() == 0 {
             break 'noinodes;
@@ -219,9 +231,20 @@ pub fn ext2fs_inode_alloc<G: ProcGlue>(
             ino_to_cg(fs, pip.i_number) as i32
         };
         let ipref = (cg as u32).wrapping_mul(fs.e2fs_ipg()).wrapping_add(1);
-        let ino = ext2fs_hashalloc(pip, cg, ipref, mode as i32, ext2fs_nodealloccg::<G>);
+        let ino = ext2fs_hashalloc(pip, cg, ipref, mode as i32, ext2fs_nodealloccg::<G>)?;
         if ino == 0 {
             break 'noinodes;
+        }
+        // An inode that is a file already ("dup alloc"): the map says so from now on, as it is,
+        // so that who has it can free it.
+        let dup = || {
+            ufs_contradiction(
+                pip,
+                format_args!("inode {ino} is in use and was free in its map"),
+            )
+        };
+        if ufs_ihash_in_use::<G>(pip.i_dev, ino) {
+            return Err(dup());
         }
         let Some(mp) = pvp.mount() else {
             kpanic(format_args!("ext2fs_inode_alloc: vnode without a mount"));
@@ -229,21 +252,17 @@ pub fn ext2fs_inode_alloc<G: ProcGlue>(
         let vp = match VFS_VGET(mp, Ino::from(ino)) {
             Ok(vp) => vp,
             Err(e) => {
-                ext2fs_inode_free(pip, ino, mode);
+                let _ = ext2fs_inode_free(pip, ino, mode);
                 return Err(e);
             }
         };
         let ip = vtoi(vp);
         let d = ip.i_e2din();
         if d.i_e2fs_mode() != 0 && d.i_e2fs_nlink() != 0 {
-            printf(format_args!(
-                "mode = 0{:o}, nlinks {}, inum = {}, fs = {}\n",
-                d.i_e2fs_mode(),
-                d.i_e2fs_nlink(),
-                ip.i_number,
-                fs.fsmnt()
-            ));
-            kpanic(format_args!("ext2fs_valloc: dup alloc"));
+            let e = dup();
+            drop(ip);
+            vput(vp);
+            return Err(e);
         }
 
         d.clear();
@@ -355,14 +374,14 @@ fn ext2fs_hashalloc<G: ProcGlue>(
     pref: u32,
     size: i32,
     allocator: Allocator<G>,
-) -> u32 {
+) -> Result<u32, Errno> {
     let fs = ip.i_e2fs();
     let ncg = fs.e2fs_ncg.get();
     let icg = cg;
     // 1: preferred cylinder group
-    let result = allocator(ip, cg, pref, size);
+    let result = allocator(ip, cg, pref, size)?;
     if result != 0 {
-        return result;
+        return Ok(result);
     }
     // 2: quadratic rehash
     let mut i = 1;
@@ -371,9 +390,9 @@ fn ext2fs_hashalloc<G: ProcGlue>(
         if cg >= ncg {
             cg -= ncg;
         }
-        let result = allocator(ip, cg, 0, size);
+        let result = allocator(ip, cg, 0, size)?;
         if result != 0 {
-            return result;
+            return Ok(result);
         }
         i *= 2;
     }
@@ -382,27 +401,32 @@ fn ext2fs_hashalloc<G: ProcGlue>(
     // in the quadratic rehash.
     cg = (icg + 2) % ncg;
     for _ in 2..ncg {
-        let result = allocator(ip, cg, 0, size);
+        let result = allocator(ip, cg, 0, size)?;
         if result != 0 {
-            return result;
+            return Ok(result);
         }
         cg += 1;
         if cg == ncg {
             cg = 0;
         }
     }
-    0
+    Ok(0)
 }
 
 /// `ext2fs_alloccg`: determine whether a block can be allocated.
 ///
 /// Check to see if a block of the appropriate size is available, and if it is, allocate
 /// it.
-fn ext2fs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, mut bpref: u32, _size: i32) -> u32 {
+fn ext2fs_alloccg<G: ProcGlue>(
+    ip: &Inode<G>,
+    cg: i32,
+    mut bpref: u32,
+    _size: i32,
+) -> Result<u32, Errno> {
     let fs = ip.i_e2fs();
     let cgu = cg as usize;
     if fs.gd_nbfree(cgu) == 0 {
-        return 0;
+        return Ok(0);
     }
     let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
@@ -411,7 +435,7 @@ fn ext2fs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, mut bpref: u32, _size: i3
     );
     if error.is_err() || fs.gd_nbfree(cgu) == 0 {
         brelse(t);
-        return 0;
+        return Ok(0);
     }
     let bbp = t.data();
     let bno = 'gotit: {
@@ -444,7 +468,14 @@ fn ext2fs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, mut bpref: u32, _size: i3
             }
         }
 
-        ext2fs_mapsearch(fs, bbp, bpref)
+        let Some(bno) = ext2fs_mapsearch(fs, bbp, bpref) else {
+            brelse(t);
+            return Err(ufs_contradiction(
+                ip,
+                format_args!("the block map of group {cg} is not what it counts"),
+            ));
+        };
+        bno
     };
     // gotit:
     if cfg!(feature = "diagnostic") && !isclr(bbp, bno as usize) {
@@ -460,10 +491,10 @@ fn ext2fs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, mut bpref: u32, _size: i3
     fs.set_gd_nbfree(cgu, fs.gd_nbfree(cgu).wrapping_sub(1));
     fs.e2fs_fmod.set(1);
     bdwrite(t);
-    (cg as u32)
+    Ok((cg as u32)
         .wrapping_mul(fs.e2fs_fpg())
         .wrapping_add(fs.e2fs_first_dblock())
-        .wrapping_add(bno)
+        .wrapping_add(bno))
 }
 
 /// `ext2fs_nodealloccg`: determine whether an inode can be allocated.
@@ -473,12 +504,17 @@ fn ext2fs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, mut bpref: u32, _size: i3
 ///   1) allocate the requested inode.
 ///   2) allocate the next available inode after the requested inode in the specified
 ///      cylinder group.
-fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: i32) -> Ufsino {
+fn ext2fs_nodealloccg<G: ProcGlue>(
+    ip: &Inode<G>,
+    cg: i32,
+    ipref: Ufsino,
+    mode: i32,
+) -> Result<Ufsino, Errno> {
     let mut ipref = ipref.wrapping_sub(1); // to avoid a lot of (ipref -1)
     let fs = ip.i_e2fs();
     let cgu = cg as usize;
     if fs.gd_nifree(cgu) == 0 {
-        return 0;
+        return Ok(0);
     }
     let (mut t, error) = bread_whole(
         &ip.i_devvp().bufs,
@@ -487,7 +523,7 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
     );
     if error.is_err() {
         brelse(t);
-        return 0;
+        return Ok(0);
     }
     let ibp = t.data();
     'gotit: {
@@ -505,13 +541,11 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
             start = 0;
             loc = skpc(0xff, &ibp[..len]);
             if loc == 0 {
-                printf(format_args!(
-                    "cg = {}, ipref = {}, fs = {}\n",
-                    cg,
-                    ipref,
-                    fs.fsmnt()
+                brelse(t);
+                return Err(ufs_contradiction(
+                    ip,
+                    format_args!("the inode map of group {cg} is not what it counts"),
                 ));
-                kpanic(format_args!("ext2fs_nodealloccg: map corrupted"));
             }
         }
         let i = start + len - loc;
@@ -533,7 +567,7 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
     // e2fs_ipg is a multiple of 8 where newfs_ext2fs(8) wrote it).
     if ipref >= fs.e2fs_ipg() {
         brelse(t);
-        return 0;
+        return Ok(0);
     }
     setbit(ibp, ipref as usize);
     fs.set_e2fs_ficount(fs.e2fs_ficount().wrapping_sub(1));
@@ -543,22 +577,23 @@ fn ext2fs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: i32, ipref: Ufsino, mode: 
         fs.set_gd_ndirs(cgu, fs.gd_ndirs(cgu).wrapping_add(1));
     }
     bdwrite(t);
-    (cg as u32)
+    Ok((cg as u32)
         .wrapping_mul(fs.e2fs_ipg())
         .wrapping_add(ipref)
-        .wrapping_add(1)
+        .wrapping_add(1))
 }
 
 /// `ext2fs_blkfree`: free a block.
 ///
-/// The specified block is placed back in the free map.
-pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) {
+/// The specified block is placed back in the free map; an error, and nothing changed, for one
+/// that is there already. One that cannot be there is only reported, as in the C.
+pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) -> Result<(), Errno> {
     let fs = ip.i_e2fs();
     // Or before the first group's, which the C puts in a group past the last (row 1046).
     if !(fs.e2fs_first_dblock()..fs.e2fs_bcount()).contains(&bno) {
         printf(format_args!("bad block {}, ino {}\n", bno, ip.i_number));
         ext2fs_fserr(fs, ip.i_e2din().i_e2fs_uid.get(), "bad block");
-        return;
+        return Ok(());
     }
     let cg = dtog(fs, bno) as usize;
     let (mut t, error) = bread_whole(
@@ -568,38 +603,41 @@ pub fn ext2fs_blkfree<G: ProcGlue>(ip: &Inode<G>, bno: u32) {
     );
     if error.is_err() {
         brelse(t);
-        return;
+        return Ok(());
     }
     let bbp = t.data();
-    let bno = dtogd(fs, bno);
-    if isclr(bbp, bno as usize) {
-        kpanic(format_args!(
-            "ext2fs_blkfree: freeing free block: dev = 0x{:x}, block = {}, fs = {}",
-            ip.i_dev,
-            bno,
-            fs.fsmnt()
+    let bit = dtogd(fs, bno) as usize;
+    if isclr(bbp, bit) {
+        brelse(t);
+        return Err(ufs_contradiction(
+            ip,
+            format_args!("block {bno} of inode {} is free", ip.i_number),
         ));
     }
 
-    clrbit(bbp, bno as usize);
+    clrbit(bbp, bit);
     fs.set_e2fs_fbcount(fs.e2fs_fbcount().wrapping_add(1));
     fs.set_gd_nbfree(cg, fs.gd_nbfree(cg).wrapping_add(1));
 
     fs.e2fs_fmod.set(1);
     bdwrite(t);
+    Ok(())
 }
 
 /// `ext2fs_inode_free`: free an inode.
 ///
-/// The specified inode is placed back in the free map.
-pub fn ext2fs_inode_free<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) {
+/// The specified inode is placed back in the free map; an error, and nothing changed, for one
+/// that is there already or that is not a file's.
+pub fn ext2fs_inode_free<G: ProcGlue>(
+    pip: &Inode<G>,
+    ino: Ufsino,
+    mode: Mode,
+) -> Result<(), Errno> {
     let fs = pip.i_e2fs();
     if ino > fs.e2fs_icount() || ino < EXT2_FIRSTINO {
-        kpanic(format_args!(
-            "ifree: range: dev = 0x{:x}, ino = {}, fs = {}",
-            pip.i_dev,
-            ino,
-            fs.fsmnt()
+        return Err(ufs_contradiction(
+            pip,
+            format_args!("inode {ino} is no file's"),
         ));
     }
     let cg = ino_to_cg(fs, ino) as usize;
@@ -610,22 +648,15 @@ pub fn ext2fs_inode_free<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) {
     );
     if error.is_err() {
         brelse(t);
-        return;
+        return Ok(());
     }
     let ibp = t.data();
-    let ino = (ino - 1) % fs.e2fs_ipg();
-    if isclr(ibp, ino as usize) {
-        printf(format_args!(
-            "dev = 0x{:x}, ino = {}, fs = {}\n",
-            pip.i_dev,
-            ino,
-            fs.fsmnt()
-        ));
-        if fs.e2fs_ronly.get() == 0 {
-            kpanic(format_args!("ifree: freeing free inode"));
-        }
+    let bit = ((ino - 1) % fs.e2fs_ipg()) as usize;
+    if isclr(ibp, bit) {
+        brelse(t);
+        return Err(ufs_contradiction(pip, format_args!("inode {ino} is free")));
     }
-    clrbit(ibp, ino as usize);
+    clrbit(ibp, bit);
     fs.set_e2fs_ficount(fs.e2fs_ficount().wrapping_add(1));
     fs.set_gd_nifree(cg, fs.gd_nifree(cg).wrapping_add(1));
     if mode & IFMT == IFDIR {
@@ -633,12 +664,14 @@ pub fn ext2fs_inode_free<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) {
     }
     fs.e2fs_fmod.set(1);
     bdwrite(t);
+    Ok(())
 }
 
 /// `ext2fs_mapsearch`: find a block in the specified cylinder group.
 ///
-/// It is a panic if a request is made to find a block if none are available.
-fn ext2fs_mapsearch(fs: &Ext2Superblock, bbp: &[u8], bpref: u32) -> u32 {
+/// `None` when there is none, which the C makes a panic: its caller asks for what the group
+/// says that it has.
+fn ext2fs_mapsearch(fs: &Ext2Superblock, bbp: &[u8], bpref: u32) -> Option<u32> {
     // find the fragment by searching through the free block map for an appropriate bit
     // pattern
     let mut start = if bpref != 0 {
@@ -653,13 +686,7 @@ fn ext2fs_mapsearch(fs: &Ext2Superblock, bbp: &[u8], bpref: u32) -> u32 {
         start = 0;
         loc = skpc(0xff, &bbp[start..start + len]);
         if loc == 0 {
-            printf(format_args!(
-                "start = {}, len = {}, fs = {}\n",
-                start,
-                len,
-                fs.fsmnt()
-            ));
-            kpanic(format_args!("ext2fs_alloccg: map corrupted"));
+            return None;
         }
     }
     let i = start + len - loc;
@@ -668,7 +695,7 @@ fn ext2fs_mapsearch(fs: &Ext2Superblock, bbp: &[u8], bpref: u32) -> u32 {
     let mut bit = 1u32;
     while bit < (1 << NBBY) {
         if u32::from(map) & bit == 0 {
-            return bno;
+            return Some(bno);
         }
         bit <<= 1;
         bno += 1;
@@ -742,12 +769,14 @@ mod tests {
         let ip = inode(1, vec![], 1);
         let fs = ip.i_e2fs();
         let mut map = [0xffu8, 0xff, 0x0f, 0, 0, 0, 0, 0];
-        assert_eq!(ext2fs_mapsearch(fs, &map, 0), 20);
+        assert_eq!(ext2fs_mapsearch(fs, &map, 0), Some(20));
         // From byte 3 (block 1 + 25 is bit 25).
-        assert_eq!(ext2fs_mapsearch(fs, &map, 26), 24);
+        assert_eq!(ext2fs_mapsearch(fs, &map, 26), Some(24));
         // Nothing from the preference to the end: search again from the start.
         map = [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
-        assert_eq!(ext2fs_mapsearch(fs, &map, 34), 7);
+        assert_eq!(ext2fs_mapsearch(fs, &map, 34), Some(7));
+        // A full map whose group says that it has blocks.
+        assert_eq!(ext2fs_mapsearch(fs, &[0xff; 8], 34), None);
     }
 
     #[test]
@@ -788,14 +817,14 @@ mod tests {
     /// The groups the recording allocators were asked for.
     static VISITED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
-    fn never(_ip: &Inode<TestGlue>, cg: i32, _pref: u32, _size: i32) -> u32 {
+    fn never(_ip: &Inode<TestGlue>, cg: i32, _pref: u32, _size: i32) -> Result<u32, Errno> {
         VISITED.lock().unwrap().push(cg);
-        0
+        Ok(0)
     }
 
-    fn in_group_4(_ip: &Inode<TestGlue>, cg: i32, _pref: u32, _size: i32) -> u32 {
+    fn in_group_4(_ip: &Inode<TestGlue>, cg: i32, _pref: u32, _size: i32) -> Result<u32, Errno> {
         VISITED.lock().unwrap().push(cg);
-        if cg == 4 { 77 } else { 0 }
+        Ok(if cg == 4 { 77 } else { 0 })
     }
 
     #[test]
@@ -803,10 +832,10 @@ mod tests {
         let (_g, _p) = attach(newfs::image(false));
         let ip = inode(5, vec![], 1);
         VISITED.lock().unwrap().clear();
-        assert_eq!(ext2fs_hashalloc(ip, 1, 9, 1024, never), 0);
+        assert_eq!(ext2fs_hashalloc(ip, 1, 9, 1024, never), Ok(0));
         assert_eq!(*VISITED.lock().unwrap(), [1, 2, 4, 3, 3, 4, 0]);
         VISITED.lock().unwrap().clear();
-        assert_eq!(ext2fs_hashalloc(ip, 1, 9, 1024, in_group_4), 77);
+        assert_eq!(ext2fs_hashalloc(ip, 1, 9, 1024, in_group_4), Ok(77));
         assert_eq!(*VISITED.lock().unwrap(), [1, 2, 4]);
     }
 
@@ -837,13 +866,13 @@ mod tests {
         assert!(ip.i_flag.get() & (IN_CHANGE | IN_UPDATE) == IN_CHANGE | IN_UPDATE);
         assert!(disk_bit(BBITMAP, 32) && disk_bit(BBITMAP, 28));
 
-        ext2fs_blkfree(&ip, 33);
-        ext2fs_blkfree(&ip, 29);
+        ext2fs_blkfree(&ip, 33).unwrap();
+        ext2fs_blkfree(&ip, 29).unwrap();
         assert_eq!(fs.e2fs_fbcount(), NFREE);
         assert_eq!(fs.gd_nbfree(0), NFREE as u16);
         assert!(!disk_bit(BBITMAP, 32) && !disk_bit(BBITMAP, 28));
         // A block past the file system is refused (logged), the counters untouched.
-        ext2fs_blkfree(&ip, 64);
+        ext2fs_blkfree(&ip, 64).unwrap();
         assert_eq!(fs.e2fs_fbcount(), NFREE);
 
         // A user's allocation stops at the reserved blocks; root's goes on.
@@ -889,8 +918,8 @@ mod tests {
         );
         vput(dvp);
 
-        ext2fs_inode_free(&rip, 16, IFDIR | 0o755);
-        ext2fs_inode_free(&rip, 15, IFREG | 0o644);
+        ext2fs_inode_free(&rip, 16, IFDIR | 0o755).unwrap();
+        ext2fs_inode_free(&rip, 15, IFREG | 0o644).unwrap();
         let fs = rip.i_e2fs();
         assert_eq!(fs.e2fs_ficount(), NIFREE);
         assert_eq!((fs.gd_nifree(0), fs.gd_ndirs(0)), (NIFREE as u16, 1));
@@ -937,7 +966,7 @@ mod tests {
         let bit = (FAR - fs.e2fs_first_dblock()) as usize;
         // The image's maps say "in use" past its end.
         read(BBITMAP);
-        ext2fs_blkfree(&rip, FAR);
+        ext2fs_blkfree(&rip, FAR).unwrap();
         testffs::sync(&[]);
         assert!(!disk_bit(BBITMAP, bit));
         read(BBITMAP);
@@ -947,11 +976,11 @@ mod tests {
 
         let bit = FAR as usize - 1;
         read(IBITMAP);
-        ext2fs_inode_free(&rip, FAR, IFREG | 0o644);
+        ext2fs_inode_free(&rip, FAR, IFREG | 0o644).unwrap();
         testffs::sync(&[]);
         assert!(!disk_bit(IBITMAP, bit));
         read(IBITMAP);
-        assert_eq!(ext2fs_nodealloccg(&rip, 0, FAR, IFREG as i32), FAR);
+        assert_eq!(ext2fs_nodealloccg(&rip, 0, FAR, IFREG as i32), Ok(FAR));
         testffs::sync(&[]);
         assert!(disk_bit(IBITMAP, bit));
         drop(rip);

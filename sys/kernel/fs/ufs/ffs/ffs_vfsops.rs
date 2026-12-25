@@ -2269,14 +2269,7 @@ mod tests {
             let d = full(params);
             let edits = super_block_edits(&d, params.ufs2);
             for flags in [0, MNT_RDONLY] {
-                let refused = crafted::sweep(
-                    KIND,
-                    flags | MNT_FORCE,
-                    FILES,
-                    &d,
-                    &edits,
-                    crafted::CONTRADICTIONS,
-                );
+                let refused = crafted::sweep(KIND, flags | MNT_FORCE, FILES, &d, &edits);
                 assert!((100..edits.len() / 2).contains(&refused), "{refused}");
             }
         }
@@ -2298,7 +2291,7 @@ mod tests {
                     crafted::words(&std::format!("cg{cg}+{off}"), at, word, &mut edits);
                 }
             }
-            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits, crafted::CONTRADICTIONS);
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits);
         }
     }
 
@@ -2317,14 +2310,135 @@ mod tests {
                 let what = std::format!("ino{}+{}", off / size, off % size);
                 crafted::words(&what, at + off, word, &mut edits);
             }
-            crafted::sweep(
-                KIND,
-                MNT_FORCE,
-                FILES,
-                &d,
-                &edits,
-                crafted::INODE_CONTRADICTIONS,
-            );
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits);
+        }
+    }
+
+    /// [`KIND`] with every check of a directory's entries (`dirchk`).
+    const CHECKED: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, flags| {
+            crate::fs::ufs::ufs::ufs_lookup::DIRCHK.store(1, Ordering::Relaxed);
+            mount(p, flags)
+        },
+    };
+
+    /// Where a disk has the inode `ino`, and where it says that the inode's block `lbn` is, one
+    /// of the 12 it names or the indirect ones after them.
+    fn inode_at(d: &[u8], ufs2: bool, ino: usize, lbn: usize) -> (usize, usize) {
+        let fs = super_block(d, ufs2);
+        let size = (fs.fs_bsize / fs.fs_inopb as i32) as usize;
+        let at = fs.fs_iblkno as usize * fs.fs_fsize as usize + ino * size;
+        let block = if ufs2 {
+            let at = at + 112 + 8 * lbn;
+            i64::from_ne_bytes(d[at..at + 8].try_into().unwrap())
+        } else {
+            let at = at + 40 + 4 * lbn;
+            i64::from(i32::from_ne_bytes(d[at..at + 4].try_into().unwrap()))
+        };
+        (at, (block * i64::from(fs.fs_fsize)) as usize)
+    }
+
+    #[test]
+    fn a_directory_with_any_number_changed_is_used() {
+        // docs/OPENBSD_BUGS.md, 1070: the entries of the root and of `/dir`.
+        for &params in FORMATS {
+            let d = full(params);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let dir = crafted::entry_ino(&d[root..], b"dir");
+            let dir = inode_at(&d, params.ufs2, dir, 0).1;
+            let mut edits = Vec::new();
+            crafted::all_words(&d, "/", root..root + 224, &mut edits);
+            crafted::all_words(&d, "/dir", dir..dir + 48, &mut edits);
+            for kind in [KIND, CHECKED] {
+                for flags in [MNT_FORCE, MNT_RDONLY] {
+                    crafted::sweep(kind, flags, FILES, &d, &edits);
+                }
+            }
+        }
+    }
+
+    /// `d` with the block `lbn` of the root directory's file `name` free in its group's map.
+    fn free_a_block(d: &mut [u8], ufs2: bool, name: &[u8], lbn: usize) {
+        let fs = super_block(d, ufs2);
+        let fsize = fs.fs_fsize as usize;
+        let root = inode_at(d, ufs2, 2, 0).1;
+        let ino = crafted::entry_ino(&d[root..], name);
+        let frag = inode_at(d, ufs2, ino, lbn).1 / fsize;
+        let fpg = fs.fs_fpg as usize;
+        let cg = (frag / fpg * fpg + fs.fs_cblkno as usize) * fsize;
+        let off = cg + offset_of!(Cg, cg_freeoff);
+        let map = cg + u32::from_ne_bytes(d[off..off + 4].try_into().unwrap()) as usize;
+        for bit in frag % fpg..frag % fpg + fs.fs_frag as usize {
+            assert_eq!(d[map + bit / 8] & 1 << (bit % 8), 0, "in use until now");
+            d[map + bit / 8] |= 1 << (bit % 8);
+        }
+    }
+
+    #[test]
+    fn a_file_system_found_damaged_takes_no_more_changes_and_stays_unclean() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        for &params in FORMATS {
+            let mut d = full(params);
+            free_a_block(&mut d, params.ufs2, b"old", 1);
+            let left = crafted::damage(KIND, d.clone(), &|p, mp| {
+                let ump = vfstoufs(mp);
+                let fs = ump.um_fs();
+                let update = |flags| {
+                    let was = mp.flag();
+                    mp.set_flag(was | MNT_UPDATE | flags);
+                    let r = ffs_mount(mp, b"/ffs", &mut [], &mut nd(p), p);
+                    mp.set_flag(was);
+                    r
+                };
+                // `mount -uw` before fsck(8), and `mount -ur`, after which nothing is left to
+                // be written.
+                assert_eq!(update(MNT_WANTRDWR), Err(Errno::EROFS));
+                assert_eq!(fs.fs_ronly(), 0);
+                assert_eq!(update(MNT_RDONLY), Ok(()));
+                assert_eq!((fs.fs_ronly(), fs.fs_clean(), fs.fs_fmod()), (1, 0, 0));
+                assert_eq!(update(MNT_WANTRDWR), Err(Errno::EROFS));
+                // By force.
+                assert_eq!(update(MNT_WANTRDWR | MNT_FORCE), Ok(()));
+                assert_eq!((fs.fs_ronly(), fs.fs_clean()), (0, 0));
+            });
+            // Without an update too.
+            let same = crafted::damage(KIND, d, &|_, _| ());
+            for d in [left, same] {
+                let fs = super_block(&d, params.ufs2);
+                assert_eq!(fs.fs_clean, 0);
+                assert_ne!(fs.fs_flags & FS_UNCLEAN, 0);
+                let (_g, p) = attach(d);
+                assert_eq!(mount(p, 0).err(), Some(Errno::EROFS), "until fsck(8) runs");
+            }
+        }
+    }
+
+    #[test]
+    fn a_map_or_an_indirect_block_with_any_number_changed_is_used() {
+        // docs/OPENBSD_BUGS.md, 1070: the first words of the first group's maps, and the block
+        // pointers behind `/old`'s indirect blocks.
+        for &params in FORMATS {
+            let d = full(params);
+            let fs = super_block(&d, params.ufs2);
+            let mut edits = Vec::new();
+            let cg = fs.fs_cblkno as usize * fs.fs_fsize as usize;
+            let off = |of: usize| {
+                let at = cg + of;
+                cg + u32::from_ne_bytes(d[at..at + 4].try_into().unwrap()) as usize
+            };
+            let inodes = off(offset_of!(Cg, cg_iusedoff));
+            let blocks = off(offset_of!(Cg, cg_freeoff));
+            crafted::all_words(&d, "inodes", inodes..inodes + 8, &mut edits);
+            crafted::all_words(&d, "blocks", blocks..blocks + 128, &mut edits);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let old = crafted::entry_ino(&d[root..], b"old");
+            for lbn in [12, 13] {
+                let at = inode_at(&d, params.ufs2, old, lbn).1;
+                assert_ne!(at, 0);
+                crafted::all_words(&d, &std::format!("indirect {lbn}"), at..at + 32, &mut edits);
+            }
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits);
         }
     }
 
@@ -2335,7 +2449,7 @@ mod tests {
             let d = full(params);
             let edits = crafted::cut_edits(&d);
             for flags in [MNT_FORCE, MNT_RDONLY] {
-                crafted::sweep(KIND, flags, FILES, &d, &edits, crafted::CONTRADICTIONS);
+                crafted::sweep(KIND, flags, FILES, &d, &edits);
             }
         }
     }

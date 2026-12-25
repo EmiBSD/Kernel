@@ -1723,7 +1723,7 @@ mod tests {
             let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
             let edits = crafted::cut_edits(&d);
             for flags in [0, MNT_RDONLY] {
-                crafted::sweep(KIND, flags, FILES, &d, &edits, &[]);
+                crafted::sweep(KIND, flags, FILES, &d, &edits);
             }
         }
     }

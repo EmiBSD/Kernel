@@ -68,6 +68,8 @@
 //!   until then `ffs_vinit` refuses a fifo with `EOPNOTSUPP`, as a kernel without `FIFO`
 //!   does.
 //! - `pool_put(&namei_pool, cnp->cn_pnbuf)` is [`pnbuf_free`].
+//! - The times of what was changed before a file system was found damaged are still set, a
+//!   read's no more (`Mount::is_damaged`; docs/OPENBSD_BUGS.md, row 1070).
 //! - Credentials that the C dereferences (`cred->cr_uid`) go through [`ucred`], which panics
 //!   on `NOCRED`/`FSCRED`, where the C would follow a bad pointer.
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_rmdir` is under feature `ufs_dirhash`.
@@ -380,11 +382,16 @@ pub fn ufs_itimes<G: ProcGlue>(vp: &'static Vnode<G>) {
 /// [`ufs_itimes`] of the inode `ip` of `vp` a caller holds already (`ufs_getattr`,
 /// `ufs_setattr`: one handle per operation, as the C's one `VTOI`).
 pub(in crate::fs::ufs) fn itimes<G: ProcGlue>(vp: &'static Vnode<G>, ip: &Inode<G>) {
+    let mp = vmount(vp);
+    if mp.is_damaged() {
+        // What was changed until now has its times; a read leaves none (row 1070).
+        ip.clr_flag(IN_ACCESS);
+    }
     if ip.i_flag.get() & (IN_ACCESS | IN_CHANGE | IN_UPDATE) == 0 {
         return;
     }
 
-    if !rdonly(vp) {
+    if mp.takes_updates() {
         #[cfg(feature = "ext2fs")]
         if is_ext2_vnode(vp) {
             ext2fs_itimes(ip);

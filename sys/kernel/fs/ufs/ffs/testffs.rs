@@ -1112,9 +1112,10 @@ pub mod crafted {
     use std::{assert_eq, eprintln, format, println};
 
     use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
-    use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE};
+    use sysdefs::fs::mount::{MNT_DOOMED, MNT_FORCE, MNT_RDONLY};
 
     use hal::sync::sleep::INFSLP;
+    use hal::user::UserPtr;
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_pread, sys_pwrite, sys_read, sys_write};
@@ -1128,6 +1129,7 @@ pub mod crafted {
         sys_symlink, sys_sync, sys_truncate, sys_unlink,
     };
     use crate::fs::testfs::{UBUF, UBUF_LEN, up};
+    use crate::fs::ufs::ufs::ufs_lookup::DIRCHK;
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, vn_lock};
     use crate::fs::vops::vop_read;
     use crate::time::clock::Timespec;
@@ -1310,7 +1312,8 @@ pub mod crafted {
     ) -> Result<(), Errno> {
         let mp = (kind.mount)(p, flags)?;
         mounted();
-        let root = VFS_ROOT(mp).map(vput);
+        // Twice: a root of no name is freed when its first user lets go of it.
+        let root = VFS_ROOT(mp).map(vput).and(VFS_ROOT(mp).map(vput));
         if root.is_ok() {
             make_root(p, mp);
             use_it(p, files);
@@ -1330,51 +1333,104 @@ pub mod crafted {
         root
     }
 
-    /// What the C itself says of a disk whose contents contradict each other, when it writes
-    /// to it (docs/OPENBSD_BUGS.md, row 1070, open): its own checks, before any harm.
-    pub const CONTRADICTIONS: &[&str] = &[
-        "map corrupted",
-        "dup alloc",
-        "freeing free",
-        "ifree: range",
-        "ffs_write: type 0",
-        #[cfg(feature = "diagnostic")]
-        "ffs_read: type 0",
-        // A read-only ext2fs whose `e2fs_icount` is below the inodes its directories name.
-        #[cfg(feature = "diagnostic")]
-        "ext2fs_dirbadentry",
-    ];
+    /// `disk`, whose maps say that a block of `/old` is free, mounted read-write and used until
+    /// `/old` is cut, which finds it (docs/OPENBSD_BUGS.md, row 1070): what that leaves, seen
+    /// by the system calls, and `then` over the mount. The disk after its unmount, which is not
+    /// forced.
+    pub fn damage(
+        kind: Kind,
+        disk: Vec<u8>,
+        then: &dyn Fn(&'static Thread<TestGlue>, &'static Mount<TestGlue>),
+    ) -> Vec<u8> {
+        const FILE: &[u8] = b"/dir/old";
+        const KEPT: &[u8] = b"kept, whatever is found";
+        let _clock = clock();
+        let (_g, p) = (kind.attach)(disk);
+        let mp = (kind.mount)(p, 0).unwrap();
+        make_root(p, mp);
+        // Not on the disk when the damage is found; and no new block, which could be that one.
+        let fd = sys_open(p, up(0, FILE), O_RDWR, 0).unwrap();
+        UserPtr::<u8>::new(UBUF).copyout_slice(KEPT).unwrap();
+        sys_pwrite(p, fd, UBUF, KEPT.len(), 0).unwrap();
+        assert!(!mp.is_damaged());
 
-    /// The [`CONTRADICTIONS`] of an inode's own numbers.
-    pub const INODE_CONTRADICTIONS: &[&str] = &[
-        "dup alloc",
-        "freeing free",
-        "ifree: range",
-        "ffs_blkfree: bad size",
-        "bad dir",
-        "ffs_write: type",
-        "ext2fs_write: type",
-        #[cfg(feature = "diagnostic")]
-        "ffs_read: type",
-        #[cfg(feature = "diagnostic")]
-        "ext2fs_read: type",
-        #[cfg(feature = "diagnostic")]
-        "ext2fs_dirbadentry",
-    ];
+        let line = " it is read-only from now on, run fsck(8)\n";
+        let told = || crate::testutil::printf_count_here(line);
+        let n = told();
+        let cut = |name| sys_truncate(Pin::static_ref(p), up(0, name), 0);
+        assert_eq!(cut(b"/old"), Err(Errno::EIO));
+        assert_eq!(told(), n + 1);
+        assert!(mp.is_damaged() && mp.takes_updates());
+        assert_ne!(mp.flag() & MNT_RDONLY, 0);
+
+        // Nothing changes from now on, and everything is read.
+        let rofs = Err(Errno::EROFS);
+        assert_eq!(cut(b"/old"), rofs);
+        assert_eq!(cut(FILE), rofs);
+        assert_eq!(write(p, b"/more", 1), rofs);
+        assert_eq!(write(p, FILE, 1), rofs);
+        assert_eq!(sys_pwrite(p, fd, UBUF, 1, 0).map(|_| ()), rofs);
+        assert_eq!(sys_mkdir(p, up(0, b"/more"), 0o755), rofs);
+        assert_eq!(sys_unlink(p, up(0, FILE)), rofs);
+        assert_eq!(sys_rmdir(p, up(0, b"/dir")), rofs);
+        assert_eq!(sys_rename(p, up(0, FILE), up(1, b"/dir/new")), rofs);
+        assert_eq!(list(p, b"/"), Ok(()));
+        assert_eq!(read(p, FILE), Ok(()));
+        assert_eq!(sys_fsync(p, fd), Ok(()));
+        sys_close(p, fd).unwrap();
+        then(p, mp);
+        assert_eq!(told(), n + 1, "told once");
+        sys_sync(p).unwrap();
+        unmount_root(p, mp);
+        let left = super::disk();
+
+        // What was written before is there.
+        let mp = (kind.mount)(p, MNT_RDONLY).unwrap();
+        make_root(p, mp);
+        let fd = sys_open(p, up(0, FILE), O_RDONLY, 0).unwrap();
+        assert_eq!(sys_pread(p, fd, UBUF, KEPT.len(), 0), Ok(KEPT.len()));
+        let mut got = vec![0; KEPT.len()];
+        UserPtr::<u8>::new(UBUF).copyin_slice(&mut got).unwrap();
+        assert_eq!(got, KEPT);
+        sys_close(p, fd).unwrap();
+        assert_eq!(super::disk(), left, "a read-only mount writes nothing");
+        unmount_root(p, mp);
+        left
+    }
+
+    /// The inode that a directory's entries `dir` name `name`, in ffs's layout or ext2fs's.
+    pub fn entry_ino(dir: &[u8], name: &[u8]) -> usize {
+        let mut at = 0;
+        loop {
+            let len = usize::from(dir[at + 6]).max(usize::from(dir[at + 7]));
+            let ino = u32::from_ne_bytes(dir[at..at + 4].try_into().unwrap());
+            if ino != 0 && len >= name.len() && dir[at + 8..].starts_with(name) {
+                return ino as usize;
+            }
+            at += usize::from(u16::from_ne_bytes([dir[at + 4], dir[at + 5]]));
+        }
+    }
+
+    /// [`words`] of each 32-bit word of `disk` in `of`, whose name is `what`.
+    pub fn all_words(disk: &[u8], what: &str, of: core::ops::Range<usize>, edits: &mut Vec<Edit>) {
+        for (i, at) in of.step_by(4).enumerate() {
+            let word = u32::from_ne_bytes(disk[at..at + 4].try_into().unwrap());
+            words(&format!("{what}+{}", 4 * i), at, word, edits);
+        }
+    }
 
     /// Each edit of `disk` mounted with the flags `flags` and used; how many mounts were
-    /// refused. Fails with the name of every edit that panics, but for the panics in `known`.
+    /// refused. Fails with the name of every edit that panics.
     pub fn sweep(
         kind: Kind,
         flags: i32,
         files: &'static [&'static [u8]],
         disk: &[u8],
         edits: &[Edit],
-        known: &[&str],
     ) -> usize {
         let _clock = clock();
         let at = Mutex::new((0usize, 0usize));
-        let (mut bad, mut contradictions) = (Vec::new(), 0);
+        let mut bad = Vec::new();
         {
             let (_g, p) = (kind.attach)(disk.to_vec());
             assert_eq!(
@@ -1420,20 +1476,16 @@ pub mod crafted {
                     .or(e.downcast_ref::<&str>().map(ToString::to_string));
                 let e = e.unwrap_or_default();
                 eprintln!("{}: {e}", edits[at.0].what);
-                if known.iter().any(|c| e.contains(c)) {
-                    contradictions += 1;
-                } else {
-                    bad.push(edits[at.0].what.clone());
-                }
+                bad.push(edits[at.0].what.clone());
             }
             at.0 += 1;
         }
+        // A kind may turn the checks of the directories' entries on.
+        let dirchk = i32::from(cfg!(feature = "diagnostic"));
+        DIRCHK.store(dirchk, core::sync::atomic::Ordering::Relaxed);
         assert!(bad.is_empty(), "{} edits panic: {bad:?}", bad.len());
         let refused = at.into_inner().unwrap().1;
-        println!(
-            "{} edits, {refused} mounts refused, {contradictions} contradictions",
-            edits.len()
-        );
+        println!("{} edits, {refused} mounts refused", edits.len());
         refused
     }
 

@@ -1935,7 +1935,7 @@ mod tests {
             b"/edir/a1",
         ];
         let d = mkudf::image().0;
-        crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d), &[]);
+        crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d));
     }
 
     #[test]

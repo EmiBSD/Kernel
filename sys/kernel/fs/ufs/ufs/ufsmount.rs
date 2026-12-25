@@ -57,6 +57,8 @@
 //! ## Deviations
 //! - [`UfsmntHold`] has no counterpart in the C: the mounts' arrays whose sizes the disk gives
 //!   take at most half of `malloc(9)`'s arena together (docs/OPENBSD_BUGS.md, row 1046).
+//! - Nor have [`ufs_contradiction`] and [`ufs_undamaged`]: what a disk that contradicts itself
+//!   gets, where the C's ffs, ext2fs and directory code panic (docs/OPENBSD_BUGS.md, row 1070).
 //! - `ufsmount_u` (the super-block pointer of FFS or EXT2FS): FFS's is the structure's own
 //!   since N5.5b1, a `Superblock` (`fs::ufs::ffs::fs`) set once by the kernel's `ffs_mountfs`
 //!   ([`Ufsmount::um_fs`], [`Ufsmount::set_um_fs`]), held inline as the C holds the pointer;
@@ -107,6 +109,7 @@
 //!   checks the variant where it checked the slot (one compare more), `um_e2fs()` the other
 //!   way; the variant is the check of `um_fstype` the C leaves to its callers.
 
+use core::fmt;
 use core::sync::atomic::{AtomicI64, AtomicU8, AtomicUsize, Ordering};
 
 use hal::ds::link::Link;
@@ -116,14 +119,16 @@ use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Daddr;
+use sysdefs::fs::mount::MNT_RDONLY;
 
-use super::inode::{I32Word, U32Word, U64Word};
+use super::inode::{I32Word, Inode, U32Word, U64Word};
 use super::quota::MAXQUOTAS;
 use crate::assert::kpanic;
+use crate::base::prf::printf;
 use crate::fs::mount::Mount;
 #[cfg(feature = "ext2fs")]
-use crate::fs::ufs::ext2fs::ext2fs::Ext2Superblock;
-use crate::fs::ufs::ffs::fs::Superblock;
+use crate::fs::ufs::ext2fs::ext2fs::{E2FS_ERRORS, Ext2Superblock};
+use crate::fs::ufs::ffs::fs::{FS_UNCLEAN, Superblock};
 use crate::fs::vnode::Vnode;
 use crate::proc::ProcGlue;
 use crate::proc::cred::CredRef;
@@ -340,6 +345,60 @@ pub fn vfstoufs<G: ProcGlue>(mp: &Mount<G>) -> UfsmountRef<G> {
         Some(ump) => ump,
         None => kpanic(format_args!("VFSTOUFS: mount {mp:p} is not a mounted UFS")),
     }
+}
+
+/// What the file system of `ip` keeps on its disk contradicts itself, `what` says how: `EIO`,
+/// for the caller to give back what it has taken (docs/OPENBSD_BUGS.md, row 1070).
+///
+/// The console is told, by the name of the file system, which takes no more changes
+/// ([`Mount::found_damage`]) and is not marked clean: neither the unmount nor `mount -u` do it,
+/// so that fsck(8) runs before it is mounted read-write again.
+#[cold]
+pub(in crate::fs::ufs) fn ufs_contradiction<G: ProcGlue>(
+    ip: &Inode<G>,
+    what: fmt::Arguments<'_>,
+) -> Errno {
+    let mp = ip.mount();
+    let ump = ip.ump();
+    let rdonly = mp.flag() & MNT_RDONLY != 0;
+    let tell = mp.found_damage();
+    match ump.fs.get() {
+        Some(UfsSuper::Ffs(fs)) => {
+            if !rdonly {
+                fs.set_fs_flags(fs.fs_flags() | FS_UNCLEAN);
+            }
+        }
+        #[cfg(feature = "ext2fs")]
+        Some(UfsSuper::Ext2(fs)) => {
+            if !rdonly {
+                fs.set_e2fs_state(fs.e2fs_state() | E2FS_ERRORS);
+            }
+        }
+        None => kpanic(format_args!("ufsmount {ump:p}: no super-block")),
+    }
+    if tell {
+        let now = if rdonly {
+            ""
+        } else {
+            " it is read-only from now on,"
+        };
+        let (name, len) = mp.mntonname();
+        let name = core::str::from_utf8(&name[..len]).unwrap_or("?");
+        printf(format_args!(
+            "{name}: damaged file system: {what};{now} run fsck(8)\n"
+        ));
+    }
+    Errno::EIO
+}
+
+/// `EROFS` once [`ufs_contradiction`] found the file system of `ip` damaged: nothing new is
+/// written or taken there, also by what had passed the mount's flags when it was found.
+#[inline]
+pub(in crate::fs::ufs) fn ufs_undamaged<G: ProcGlue>(ip: &Inode<G>) -> Result<(), Errno> {
+    if ip.mount().is_damaged() {
+        return Err(Errno::EROFS);
+    }
+    Ok(())
 }
 
 /// `MNINDIR(ump)`: indirect pointers per block.

@@ -61,6 +61,8 @@
 //! LZ: sys/ufs/ufs/ufs_inode.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The unlinked files of a file system found damaged are freed when their last user goes, as
+//!   on a writable one (`Mount::takes_updates`; docs/OPENBSD_BUGS.md, row 1070).
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_reclaim` is under feature `ufs_dirhash`.
 //! - The quota calls are `quota.rs`'s: `ufs_quota.rs`'s with feature `quota` (`option QUOTA`),
 //!   the no-quota answers of `ufs_quota_stub.c` without it.
@@ -80,7 +82,6 @@
 //! [`InodeOps`]: super::inode::InodeOps
 
 use sysdefs::base::errno::Errno;
-use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::inode::{IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, vtoi};
 use super::quota::{getinoquota, ufs_quota_delete, ufs_quota_free_inode};
@@ -118,7 +119,7 @@ pub fn ufs_inactive<G: ProcGlue>(
 
     // Ignore inodes related to stale file handles.
     if !(ip.din_is_null() || ip.dip_mode() == 0) {
-        let rdonly = vp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY != 0);
+        let rdonly = vp.mount().is_some_and(|mp| !mp.takes_updates());
         if ip.dip_nlink() <= 0 && !rdonly {
             if getinoquota(&ip).is_ok() {
                 let _ = ufs_quota_free_inode(&ip, Cred::NOCRED);

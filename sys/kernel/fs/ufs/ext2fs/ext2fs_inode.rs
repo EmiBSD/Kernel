@@ -101,6 +101,11 @@
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
 //!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - A truncation goes on past a block that cannot be freed, one that the map says is free
+//!   (`ufs_contradiction`'s `EIO`, where the C panics), and answers the error at its end; the
+//!   file has it no more, so that the next one does not find it again (row 1070).
+//! - A file system found damaged still has its changed inodes written, and its unlinked files
+//!   freed (`Mount::takes_updates`), but no time of a read (row 1070).
 //! - `ext2fs_inactive` also reclaims an inode with no mode, one that the disk has free though a
 //!   directory names it, as `ufs_inactive` does: the C keeps it, and the next lookup looks for
 //!   it again for ever (docs/OPENBSD_BUGS.md, row 1071).
@@ -136,7 +141,6 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::sleep::INFSLP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Mode, Off};
-use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::ext2fs::{
     E2FS_REV0, EXT2F_ROCOMPAT_LARGE_FILE, blkoff, fsbtodb, ino_to_fsba, ino_to_fsbo, lblkno, nindir,
@@ -246,7 +250,7 @@ pub fn ext2fs_inactive<G: ProcGlue>(
     // Get rid of inodes related to stale file handles.
     if !(ip.din_is_null() || ip.i_e2din().i_e2fs_mode() == 0 || ip.i_e2din().i_e2fs_dtime() != 0) {
         let d = ip.i_e2din();
-        let rdonly = vp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY != 0);
+        let rdonly = vp.mount().is_some_and(|mp| !mp.takes_updates());
         if d.i_e2fs_nlink() == 0 && !rdonly {
             if ext2fs_size(&ip) != 0 {
                 error = ext2fs_truncate(&ip, 0, 0, Cred::NOCRED);
@@ -254,7 +258,8 @@ pub fn ext2fs_inactive<G: ProcGlue>(
             let ts = getnanotime();
             d.set_i_e2fs_dtime(ts.tv_sec as u32);
             ip.set_flag(IN_CHANGE | IN_UPDATE);
-            ext2fs_inode_free(&ip, ip.i_number, Mode::from(d.i_e2fs_mode()));
+            let freed = ext2fs_inode_free(&ip, ip.i_number, Mode::from(d.i_e2fs_mode()));
+            error = error.and(freed);
         }
         if ip.i_flag.get() & (IN_ACCESS | IN_CHANGE | IN_MODIFIED | IN_UPDATE) != 0 {
             let _ = ext2fs_update(&ip, 0);
@@ -277,12 +282,13 @@ pub fn ext2fs_inactive<G: ProcGlue>(
 /// inode needs to be updated but that the times have already been set. If `waitfor` is
 /// set, then wait for the disk write of the inode to complete.
 pub fn ext2fs_update<G: ProcGlue>(ip: &Inode<G>, waitfor: i32) -> Result<(), Errno> {
-    if ip
-        .itov()
-        .mount()
-        .is_some_and(|mp| mp.flag() & MNT_RDONLY != 0)
-    {
+    let mp = ip.mount();
+    if !mp.takes_updates() {
         return Ok(());
+    }
+    if mp.is_damaged() {
+        // What was changed until now has its times; a read leaves none (row 1070).
+        ip.clr_flag(IN_ACCESS);
     }
     ext2fs_itimes(ip);
     if ip.i_flag.get() & IN_MODIFIED == 0 {
@@ -472,7 +478,9 @@ pub fn ext2fs_truncate<G: ProcGlue>(
                 blocksreleased += count;
                 if lastiblock[level] < 0 {
                     d.set_i_e2fs_block(NDADDR + level, 0);
-                    ext2fs_blkfree(oip, bn);
+                    if let Err(e) = ext2fs_blkfree(oip, bn) {
+                        allerror = Err(e);
+                    }
                     blocksreleased += nblocks;
                 }
             }
@@ -487,7 +495,9 @@ pub fn ext2fs_truncate<G: ProcGlue>(
             let bn = u32::from_le(d.i_e2fs_block(i as usize));
             if bn != 0 {
                 d.set_i_e2fs_block(i as usize, 0);
-                ext2fs_blkfree(oip, bn);
+                if let Err(e) = ext2fs_blkfree(oip, bn) {
+                    allerror = Err(e);
+                }
                 blocksreleased += btodb(i64::from(bsize));
             }
             i -= 1;
@@ -658,7 +668,9 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
                 }
                 blocksreleased += blkcount;
             }
-            ext2fs_blkfree(ip, nb);
+            if let Err(e) = ext2fs_blkfree(ip, nb) {
+                allerror = Err(e);
+            }
             blocksreleased += nblocks;
         }
         i -= 1;
@@ -710,6 +722,8 @@ mod tests {
     use super::super::ext2fs::{E2FS_REV1, Ext2Superblock};
     use super::super::testext2fs::newfs::{self, B, BBITMAP, BIGIND, ISZ, NFREE};
     use super::super::testext2fs::{attach, detached, mount, ufsmount, vget};
+    use sysdefs::fs::mount::MNT_RDONLY;
+
     use super::*;
     use crate::fs::subr::vput;
     use crate::fs::testfs::TestGlue;
