@@ -3432,7 +3432,8 @@ impl<F: FileGlue> FileOps<F> for KqueueFileOps {
     }
 
     fn close(&self, fp: &File<F>, p: Option<&Thread<F::Proc>>) -> Result<(), Errno> {
-        kqueue_close(fp, p)
+        kqueue_close(fp, p);
+        Ok(())
     }
 }
 
@@ -3480,13 +3481,11 @@ pub fn kqueue_terminate<G: ProcGlue>(_p: Option<&Thread<G>>, kq: &KqRef<G>) {
 }
 
 /// `kqueue_close`: the descriptor's last close; the file's reference goes with the file.
-fn kqueue_close<G: ProcGlue>(fp: &File<Files<G>>, p: Option<&Thread<G>>) -> Result<(), Errno> {
+fn kqueue_close<G: ProcGlue>(fp: &File<Files<G>>, p: Option<&Thread<G>>) {
     let kq = fp_kqueue::<G>(fp);
 
     kqueue_purge(p, &kq);
     kqueue_terminate(p, &kq);
-
-    Ok(())
 }
 
 /// `kqueue_task(arg)`: activates the knotes of other kqueues watching this one.
