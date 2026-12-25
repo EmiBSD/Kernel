@@ -402,7 +402,7 @@ pub(crate) mod tests {
             crate::sys::mbuf::M_WAIT,
         )
         .unwrap();
-        let sop = ptr::from_ref(so).cast::<c_void>();
+        let sop = hal::mem::pool::PoolArc::as_ptr(&so).cast::<c_void>();
 
         // A request longer than STK_PARAMS (536 bytes, sys_ioctl's heap buffer) on an
         // interface that is not there.

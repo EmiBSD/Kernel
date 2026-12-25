@@ -12081,12 +12081,6 @@ status = "adapted"
 adapted_by = ["sys/bsd/sys/timeout.rs", "sys/kernel/proc/mod.rs", "sys/bsd/kern/proc_glue.rs", "sys/hal/sync/mutex.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/sigio.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs"]
 
 [[module]]
-rust = "sys/bsd/kern/uipc_socket2.rs"
-lz = ["sys/kern/uipc_socket2.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/sync/netlock.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs"]
-
-[[module]]
 rust = "sys/bsd/kern/vfs_init.rs"
 lz = ["sys/kern/vfs_init.rs"]
 status = "adapted"
@@ -30303,8 +30297,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::sorele"
-native = ["Socket::drop", "sys/bsd/sys/socketvar.rs::sorele"]
-kind = "split"
+native = ["Socket::drop"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::sbsync"
@@ -30356,6 +30350,27 @@ kind = "merged"
 lz = "sys/sys/socketvar.rs::Sosplice::default"
 native = ["sosplice"]
 kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket.rs::curproc_or_panic"
+native = []
+kind = "dropped"
+reason = "a helper of LZ's, whose socreate and sosetopt took no thread: the kernel's take the calling thread as a parameter"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::sounlock"
+native = ["SoLocked::drop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::soassertlocked"
+native = ["SoLocked"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/kern/uipc_socket2.rs::is_inet"
+native = ["Socket::is_inet"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket2.rs::sounlock_nonet"
@@ -30665,8 +30680,9 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/uipc_usrreq.rs::curproc_or_panic"
-native = ["sys/bsd/kern/uipc_socket.rs::curproc_or_panic"]
-kind = "moved"
+native = []
+kind = "dropped"
+reason = "a helper of LZ's, whose socket functions took no thread: the kernel's take the calling thread as a parameter (bsd's last copy went at N9.6)"
 
 [[module.fn]]
 lz = "sys/kern/uipc_usrreq.rs::same_unp"
