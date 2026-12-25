@@ -625,12 +625,6 @@ impl<G: ProcGlue> Socket<G> {
         self.state.fetch_and(!bits, Ordering::Relaxed);
     }
 
-    /// `so->so_state |= bits` by `bsd`'s pcb tests, which hold the socket's lock by the C's
-    /// conventions.
-    pub fn set_state_legacy(&self, bits: u32) {
-        self.state.fetch_or(bits, Ordering::Relaxed);
-    }
-
     /// `so_lock`: for the C-style holdings of `bsd`'s `solock` and `sounlock` (detached ones,
     /// which open no cell), and to ask who holds it.
     #[inline]

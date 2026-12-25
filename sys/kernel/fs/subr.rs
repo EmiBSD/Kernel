@@ -1546,8 +1546,8 @@ pub fn printlockedvnodes<G: ProcGlue>() {
 }
 
 /// `kern.numvnodes` (XXX numvnodes is a long): the vnodes `G`'s table has allocated, read
-/// as an `int` (kern_sysctl.c's `sysctl_rdint(oldp, oldlenp, newp, numvnodes)`). The glue
-/// registers [`NumvnodesNode::NODE`] in its `kern` table, as `kern.nchstats`'s node.
+/// as an `int` (kern_sysctl.c's `sysctl_rdint(oldp, oldlenp, newp, numvnodes)`). The
+/// dispatcher (`kernel::base::sysctl`) names [`NumvnodesNode::NODE`].
 pub struct NumvnodesNode<G>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> NumvnodesNode<G> {

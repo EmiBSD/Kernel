@@ -57,12 +57,18 @@
 //! `sys/conf/param.c`.
 //!
 //! Upstream: sys/conf/param.c @ 3ce1f3f79392
+//! LZ: sys/conf/param.rs@3c62ede68802
 //!
-//! Status: `wip`. Milestone M2 needs the clock rate (`delay(9)` on amd64 divides by `hz`);
-//! M5 adds `maxprocess`, `maxthread` and `maxfiles` from `MAXUSERS` (80, as `GENERIC`
-//! configures); M7b adds `nmbclust` for the mbuf allocator and `kern_sysctl.c` `fscale`;
-//! the buffer cache adds `bufcachepercent` and `bufpages`; the System V IPC limits and
-//! `utsname` arrive with the subsystems that read them.
+//! Status: `wip`. The System V IPC limits and `utsname` arrive with the subsystems that read
+//! them.
+//!
+//! ## Redesign
+//! - A variable is where it is used (N5.1 to N9.6): `maxprocess` and `maxthread` in
+//!   `kernel::proc`, `maxfiles` in `kernel::file`, `utc_offset` in `kernel::time`, `fscale` in
+//!   `kernel::base::sysctl`, `bufcachepercent` and `bufpages` in `kernel::fs::bio`. Left here:
+//!   `hz`, `tick` and `tick_nsec`, which `main` hands to `timeout_startup` (N9.14; the
+//!   selftests read `hz`, N9.13), `nmbclust` and `initialvnodes`, which it hands to `mbinit`
+//!   and `vfsinit` (N9.14).
 //!
 //! ## Deviations
 //! - The `int` and `long` globals are atomics: `sysctl(8)` writes them at runtime in OpenBSD
@@ -80,13 +86,9 @@ pub static HZ: AtomicI32 = AtomicI32::new(DEFAULT_HZ);
 pub static TICK: AtomicI32 = AtomicI32::new(1_000_000 / DEFAULT_HZ);
 /// `tick_nsec`: nanoseconds per tick.
 pub static TICK_NSEC: AtomicI32 = AtomicI32::new(1_000_000_000 / DEFAULT_HZ);
-/// `utc_offset`: seconds east of UTC.
-pub static UTC_OFFSET: AtomicI32 = AtomicI32::new(0);
 
-/// `MAXUSERS`: what `GENERIC` configures (`maxusers 80`).
-pub const MAXUSERS: i32 = 80;
-/// `NPROCESS`.
-pub const NPROCESS: i32 = 30 + 16 * MAXUSERS;
+/// `MAXUSERS` and `NPROCESS`: the kernel's, beside `maxprocess` and `maxthread`.
+pub use kernel::proc::{MAXUSERS, NPROCESS};
 /// `NTEXT`: actually the object cache.
 pub const NTEXT: i32 = 80 + NPROCESS / 8;
 /// `NVNODE`.
@@ -94,19 +96,11 @@ pub const NVNODE: i32 = NPROCESS * 2 + NTEXT + 100;
 
 /// `initialvnodes`: XXX number of vnodes to start (the vnode and name cache sizes).
 pub static INITIALVNODES: AtomicI32 = AtomicI32::new(NVNODE);
-/// \[a\] `maxprocess`.
-pub static MAXPROCESS: AtomicI32 = AtomicI32::new(NPROCESS);
-/// \[a\] `maxthread`.
-pub static MAXTHREAD: AtomicI32 = AtomicI32::new(2 * NPROCESS);
 /// \[a\] `maxfiles`: the kernel's word, whose value at boot is this file's.
 pub use kernel::file::MAXFILES;
 const _: () = assert!(kernel::file::MAXFILES_DEFAULT == 5 * (NPROCESS + MAXUSERS) + 80);
 /// \[a\] `nmbclust`: the limit on the number of mbuf clusters.
 pub static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
-
-/// `fscale`: the kernel uses `FSCALE` (`sys/param.rs`), user programs read `fscale` through
-/// `kern.fscale`.
-pub static FSCALE: AtomicI32 = AtomicI32::new(crate::sys::param::FSCALE as i32);
 
 /// `BUFCACHEPERCENT`: the default share of memory for the buffer cache.
 pub const BUFCACHEPERCENT: i32 = 20;

@@ -811,8 +811,8 @@ pub fn bufinit(physmem: usize) {
 
 /// `kern.bufcachepercent` (kern_sysctl.c's `KERN_CACHEPCT`): the share of memory the cache
 /// may use, between 5 and 90 (`EINVAL` puts the old one back); a change resizes the cache
-/// to that share of all the pages and makes it the high water mark. The glue registers
-/// [`BufcachepercentNode`] in its `kern` table, as `kern.nchstats`'s node.
+/// to that share of all the pages and makes it the high water mark. The dispatcher
+/// (`kernel::base::sysctl`) names it.
 pub struct BufcachepercentNode;
 
 impl crate::base::sysctl::SysctlNode for BufcachepercentNode {

@@ -140,7 +140,7 @@ use crate::file::uio::Uio;
 use crate::fs::vnode::Vnode;
 use crate::net::socket::SocketRef;
 use crate::proc::cred::CredRef;
-use crate::proc::{ProcGlue, Thread};
+use crate::proc::{MAXUSERS, NPROCESS, ProcGlue, Thread};
 
 /// `DTYPE_VNODE`: file.
 pub const DTYPE_VNODE: i32 = 1;
@@ -192,9 +192,6 @@ pub enum LockOwner {
     File(usize),
 }
 
-/// `maxusers 80` of `GENERIC`, and `NPROCESS` of it (`conf/param.c`).
-const MAXUSERS: i32 = 80;
-const NPROCESS: i32 = 30 + 16 * MAXUSERS;
 /// `maxfiles`' value at boot (`conf/param.c`).
 pub const MAXFILES_DEFAULT: i32 = 5 * (NPROCESS + MAXUSERS) + 80;
 /// \[a\] `maxfiles`: the most files the system may have open (`kern.maxfiles`).

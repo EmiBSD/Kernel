@@ -302,6 +302,10 @@ impl<'a> PpsLocked<'a> {
     }
 }
 
+/// `utc_offset`: seconds east of UTC (`kern.utc_offset`, in minutes there). No clock driver of
+/// arm64 reads it: the C's readers keep local time in the chip (i386, amd64, macppc).
+pub static UTC_OFFSET: AtomicI32 = AtomicI32::new(0);
+
 /// `ratecheck_mtx`.
 static RATECHECK_MTX: Mutexed<()> = Mutexed::new(IPL_HIGH, ());
 
@@ -1044,7 +1048,7 @@ pub(crate) fn todr_test_reset() {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicI64;
 
@@ -1052,8 +1056,9 @@ mod tests {
     use crate::testutil;
     use crate::time::clock::TimespecExt;
 
-    /// The chip handle and the clock are global: the todr tests serialise.
-    static LOCK: StdMutex<()> = StdMutex::new(());
+    /// The chip handle and the clock are global: the tests that attach a chip serialise. It is
+    /// taken before the clock's lock.
+    pub(crate) static LOCK: StdMutex<()> = StdMutex::new(());
 
     struct Chip {
         quality: i32,

@@ -279,30 +279,11 @@ for = ["sys/kernel/fs/spec.rs", "sys/kernel/fs/subr.rs", "sys/kernel/base/boot.r
 paid_by = "N9"
 
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
-# kernel::base::sysctl's dispatcher by sys/kern/kern_sysctl.rs's sysctl_register_legacy (from
-# hal_bridges_register, N4.6b): the net (N6), vfs (N5), machdep (with arm64's machdep; amd64's
-# at N10) and ddb (N9) trees; kern.ostype/osrelease/osversion/version (conf/vers, N9.1),
-# kern.boottime, kern.timecounter,
-# kern.clockintr and kern.utc_offset (N4.8a), kern.tty (N4.7b), kern.numvnodes, kern.nchstats,
-# kern.bufcachepercent (N5), kern.maxclusters, kern.mbstat, kern.file (N6, its socket half;
-# its vnode half N5), kern.stackgap_random (N9; the value is
-# kernel::proc::exec's since N8.9b),
-# kern.audio, hw.ucomnames, hw.machine (N7), kern.malloc, kern.pool, kern.pool_debug (N9); and the bounded
-# integers of kern_vars[]/hw_vars[] whose variables are bsd's (maxvnodes, maxproc, maxfiles,
-# nfiles, ttycount, maxthread, somaxconn, sominconn, fscale, splassert,
-# maxlocksperuid, autoconf_serial, ncpu, ncpufound, diskcount) and physmem's variable. Each
-# registration leaves with its subsystem; N9 the last (N9.5: kern.clockrate, kern.cp_time,
-# kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu are the dispatcher's own). Decision 46: the C's sysctlfn dispatch
-# as one trait. N5.4: the vfs tree left it (kernel::base::sysctl serves CTL_VFS itself with
-# kernel::fs::subr::VfsSysctl, and register_top refuses the id); kern.numvnodes and
-# kern.bufcachepercent are the kernel's nodes (fs::subr::NumvnodesNode,
-# fs::bio::BufcachepercentNode) that bsd's table still registers, as kern.nchstats's (N5.3).
-# N7.1b: kern.intrcnt and kern.evcount are kernel::dev::evcount's nodes (IntrcntNode, EvcountNode),
-# kern.watchdog kernel::dev::watchdog's (WatchdogNode) and hw.sensors kernel::dev::sensors's
-# (SensorsNode), registered by bsd's tables likewise. N7.9b1: kern.consdev is
-# kernel::dev::cons's (ConsdevNode), registered by bsd's table likewise; it reads the console
-# entry's device, pluart's (recorded at its attach) or, since N7.9b5, ttyC0's once the kernel's
-# wsdisplay takes the console (wsdisplay.c:788-796).
+# kernel::base::sysctl's dispatcher by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
+# hal_bridges_register, N4.6b): the net tree (N9.1), machdep's (N9.12) and ddb's (N9.11),
+# kern.malloc (N9.3), and the variable of kern.splassert (N9.11). Each registration leaves with
+# its subsystem. Every other name is the dispatcher's own since N9.6: it names the kernel's nodes
+# and variables, as the C's switch does. Decision 46: the C's sysctlfn dispatch as one trait.
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"

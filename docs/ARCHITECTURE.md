@@ -1804,7 +1804,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   release one, empty; the configuration name is always `GENERIC`), `osversion` is
   `GENERIC#<commits>`. `kern.ostype`/`kern.osrelease`/`kern.version`/`kern.osversion`
   (`kern_sysctl.c`) and the line each `cpu_startup` prints after the copyright, as OpenBSD's
-  do, come from there; `kern.osrevision` stays the `OpenBSD` API date of `<sys/param.h>`
+  do, come from there, the sysctl nodes through `kernel::base::vers`, which `bsd` tells the
+  strings once at boot (`vers::set`, N9.6: the kernel crate does not compile again at each
+  build number); `kern.osrevision` stays the `OpenBSD` API date of `<sys/param.h>`
   that programs test, and the copyright notice stays OpenBSD's text (it is the licence
   notice, not the identity). The stand-in `init` checks the identity through `sysctl(2)`
   (`init: EmiBSD 8.0` in `smoke`).

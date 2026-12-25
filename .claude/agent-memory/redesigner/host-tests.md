@@ -820,3 +820,6 @@ metadata:
 - (N9.2) Comparing `bsd`'s and `hal`'s bench rows on the host: `bsd`'s host double answered `cpu_number()` with 0, `hal`'s reads a thread-local (about 1.3 ns a call in release); a row whose whole cost is per-CPU lists shows it, the machine does not.
 - (N9.7) `offset_of!` pins of a default-representation struct: a new field may land after the pinned one, so run the test before changing its number; the feature sets differ (`nfsserver`), so run both.
 - Before a commit body says "the kernel's tests cover the ones removed from bsd", compare assertion by assertion (dump the removed test beside its twin), not test by test: N9.7's review found a drained pipe's empty scan and a helper's short-buffer case lost, and the full comparison found five more.
+- (N9.6) A test file installed with `VNOPS` and no vnode panics when it is closed: give a test's file its own `FileOps`.
+- (N9.6) Where a fixture already holds the kernel lock, assert `klock::depth()` before and after a call, not that the lock is free.
+- (N9.6) Which sysctl names are vslocked shows from outside: with a thread that has no memory, a vslocked name answers `EFAULT` for a buffer and an unlocked one copies.
