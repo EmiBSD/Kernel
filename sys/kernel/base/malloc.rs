@@ -229,8 +229,10 @@ mod tests {
     use super::*;
     use crate::testutil;
     use hal::arch::current::param::PAGE_SIZE;
+    use hal::mem::malloc::MBox;
+    use hal::vm::uvmexp::UVMEXP;
     use std::string::String;
-    use sysdefs::base::malloc::{Kmembuckets, Kmemstats, M_TEMP};
+    use sysdefs::base::malloc::{Kmembuckets, Kmemstats, M_NOWAIT, M_TEMP};
 
     /// This module's range of the user-copy double, used under the memory's lock.
     const U: usize = testutil::USER_BASE + 0x2_C100;
@@ -325,12 +327,14 @@ mod tests {
     fn a_bucket_is_named_by_any_size_it_serves() {
         let _g = setup();
         for (size, pages) in [
+            (0, 256),
             (1, 256),
             (16, 256),
             (17, 128),
             (4096, 1),
             (i32::MAX, 1),
             (-1, 1),
+            (i32::MIN, 1),
         ] {
             assert_eq!(read(&[KERN_MALLOC_BUCKET, size], 72, 0), Ok(72));
             let mut kb = Kmembuckets::default();
@@ -389,6 +393,42 @@ mod tests {
         ks.as_bytes_mut().copy_from_slice(&bytes);
         // 60 % of a quarter of the 16 MB.
         assert_eq!(ks.ks_limit, 1024 * PAGE_SIZE as i64 * 6 / 10);
+    }
+
+    /// What `kmeminit` made serves: boxes of `malloc(9)` itself, the tests' double beside it.
+    /// The kernel's own pages back them, are counted under their type and go back when they
+    /// should.
+    #[test]
+    fn the_arena_serves_boxes() {
+        let _g = setup();
+        let of = |ty| kmem::type_info(ty).expect("a type");
+        let segs = vm_physmem();
+        let ours = ptoa(segs[0].start)..ptoa(segs[0].end);
+        let free = UVMEXP.free.load(Ordering::Relaxed);
+        let doubles = testutil::malloc_out(M_TEMP);
+
+        let mut small: std::vec::Vec<MBox<[u64; 8]>> = (0..65)
+            .map(|i| MBox::new_native(M_TEMP, M_WAITOK, [i; 8]).expect("a block"))
+            .collect();
+        for (i, b) in small.iter_mut().enumerate() {
+            assert!(ours.contains(&core::ptr::from_ref(&**b).addr()));
+            assert_eq!(**b, [i as u64; 8]);
+            b[7] = 0;
+        }
+        // 64 to a page.
+        assert_eq!(free - UVMEXP.free.load(Ordering::Relaxed), 2);
+        let large = MBox::new_native(M_TEMP, M_NOWAIT, [7u8; 3 * PAGE_SIZE]).expect("pages");
+        assert_eq!(free - UVMEXP.free.load(Ordering::Relaxed), 5);
+        if KMEMSTATS {
+            assert_eq!(of(M_TEMP).ks_inuse, 66);
+            assert_eq!(of(M_TEMP).ks_memuse, (65 * 64 + 3 * PAGE_SIZE) as i64);
+            assert_eq!(kmem::bucket_info(64).kb_calls, 65);
+        }
+        assert_eq!(MBox::into_inner(large)[3 * PAGE_SIZE - 1], 7);
+        drop(small);
+        assert_eq!((of(M_TEMP).ks_inuse, of(M_TEMP).ks_memuse), (0, 0));
+        assert_eq!(free - UVMEXP.free.load(Ordering::Relaxed), 2);
+        assert_eq!(testutil::malloc_out(M_TEMP), doubles);
     }
 
     /// The two records byte for byte as `kern.malloc` has always given them: the literals are

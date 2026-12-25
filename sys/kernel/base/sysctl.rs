@@ -76,8 +76,7 @@
 //! - N4.6b, N9.6: the dispatch of `sys_sysctl`, `kern_sysctl` and `hw_sysctl` is the C's
 //!   `switch`es, which name the functions and variables of the kernel's modules, as the C
 //!   does. A subsystem still in `bsd` registers a [`SysctlNode`] for each of its ids:
-//!   `net`, `machdep` and `ddb` ([`register_top`]), `kern.malloc` ([`register_kern`]), and
-//!   the variable of `kern.splassert` ([`register_kern_vars`]); one `bridges.toml` row (`SysctlNode`, paid when the last
+//!   `net`, `machdep` and `ddb` ([`register_top`]), and the variable of `kern.splassert` ([`register_kern_vars`]); one `bridges.toml` row (`SysctlNode`, paid when the last
 //!   subsystem moves in). An id nobody registered answers as the C does for a case its
 //!   configuration compiled out (`EOPNOTSUPP` at the top and for a leaf, `ENOTDIR` for a
 //!   `kern` directory), never a panic.
@@ -196,18 +195,18 @@ use sysdefs::proc::sysctl::{
     KERN_CONSBUFSIZE, KERN_CONSDEV, KERN_CPTIME, KERN_CPTIME2, KERN_CPUSTATS, KERN_DOMAINNAME,
     KERN_EVCOUNT, KERN_FILE, KERN_FORKSTAT, KERN_FSCALE, KERN_FSYNC, KERN_GLOBAL_PTRACE,
     KERN_HOSTID, KERN_HOSTNAME, KERN_INTRCNT, KERN_JOB_CONTROL, KERN_MALLOCSTATS, KERN_MAXCLUSTERS,
-    KERN_MAXFILES, KERN_MAXID, KERN_MAXLOCKSPERUID, KERN_MAXPARTITIONS, KERN_MAXPROC,
-    KERN_MAXTHREAD, KERN_MAXVNODES, KERN_MBSTAT, KERN_MSGBUF, KERN_MSGBUFSIZE, KERN_NCHSTATS,
-    KERN_NETLIVELOCKS, KERN_NFILES, KERN_NGROUPS, KERN_NOSUIDCOREDUMP, KERN_NPROCS, KERN_NTHREADS,
-    KERN_NUMVNODES, KERN_OSRELEASE, KERN_OSREV, KERN_OSTYPE, KERN_OSVERSION, KERN_PFSTATUS,
-    KERN_POOL, KERN_POOL_DEBUG, KERN_POSIX1, KERN_PROC, KERN_PROC_ALL, KERN_PROC_ARGS,
-    KERN_PROC_ARGV, KERN_PROC_CWD, KERN_PROC_ENV, KERN_PROC_KTHREAD, KERN_PROC_NARGV,
-    KERN_PROC_NENV, KERN_PROC_NOBROADCASTKILL, KERN_PROC_PGRP, KERN_PROC_PID, KERN_PROC_RUID,
-    KERN_PROC_SESSION, KERN_PROC_SHOW_THREADS, KERN_PROC_TTY, KERN_PROC_UID, KERN_PROC_VMMAP,
-    KERN_RAWPARTITION, KERN_SAVED_IDS, KERN_SECURELVL, KERN_SOMAXCONN, KERN_SOMINCONN,
-    KERN_STACKGAPRANDOM, KERN_SYSVMSG, KERN_SYSVSEM, KERN_SYSVSHM, KERN_TIMECOUNTER,
-    KERN_TIMEOUT_STATS, KERN_TTY, KERN_TTYCOUNT, KERN_UTC_OFFSET, KERN_VERSION, KERN_WATCHDOG,
-    KERN_WXABORT, KI_NOCPU, KinfoProc, KinfoVmentry, SYSCTL_INT_READONLY, SysctlBoundedArgs,
+    KERN_MAXFILES, KERN_MAXLOCKSPERUID, KERN_MAXPARTITIONS, KERN_MAXPROC, KERN_MAXTHREAD,
+    KERN_MAXVNODES, KERN_MBSTAT, KERN_MSGBUF, KERN_MSGBUFSIZE, KERN_NCHSTATS, KERN_NETLIVELOCKS,
+    KERN_NFILES, KERN_NGROUPS, KERN_NOSUIDCOREDUMP, KERN_NPROCS, KERN_NTHREADS, KERN_NUMVNODES,
+    KERN_OSRELEASE, KERN_OSREV, KERN_OSTYPE, KERN_OSVERSION, KERN_PFSTATUS, KERN_POOL,
+    KERN_POOL_DEBUG, KERN_POSIX1, KERN_PROC, KERN_PROC_ALL, KERN_PROC_ARGS, KERN_PROC_ARGV,
+    KERN_PROC_CWD, KERN_PROC_ENV, KERN_PROC_KTHREAD, KERN_PROC_NARGV, KERN_PROC_NENV,
+    KERN_PROC_NOBROADCASTKILL, KERN_PROC_PGRP, KERN_PROC_PID, KERN_PROC_RUID, KERN_PROC_SESSION,
+    KERN_PROC_SHOW_THREADS, KERN_PROC_TTY, KERN_PROC_UID, KERN_PROC_VMMAP, KERN_RAWPARTITION,
+    KERN_SAVED_IDS, KERN_SECURELVL, KERN_SOMAXCONN, KERN_SOMINCONN, KERN_STACKGAPRANDOM,
+    KERN_SYSVMSG, KERN_SYSVSEM, KERN_SYSVSHM, KERN_TIMECOUNTER, KERN_TIMEOUT_STATS, KERN_TTY,
+    KERN_TTYCOUNT, KERN_UTC_OFFSET, KERN_VERSION, KERN_WATCHDOG, KERN_WXABORT, KI_NOCPU, KinfoProc,
+    KinfoVmentry, SYSCTL_INT_READONLY, SysctlBoundedArgs,
 };
 use sysdefs::proc::unistd::_POSIX_VERSION;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
@@ -798,8 +797,6 @@ type NodeSlot = OnceStatic<&'static dyn SysctlNode>;
 /// The top-level nodes of the subsystems still in `bsd` (`net_sysctl`, `cpu_sysctl`,
 /// `ddb_sysctl`), by `CTL_*` id.
 static TOP: [NodeSlot; CTL_MAXID] = [const { OnceStatic::new() }; CTL_MAXID];
-/// The `kern` node of the subsystem still in `bsd` ([`KERN_REGISTERED`]), by `KERN_*` id.
-static KERN: [NodeSlot; KERN_MAXID] = [const { OnceStatic::new() }; KERN_MAXID];
 /// The `kern_vars[]` entry of `bsd`'s variable, `splassert_ctl`.
 static KERN_VARS_EXT: OnceStatic<&'static [SysctlBoundedArgs]> = OnceStatic::new();
 /// `cpu_cpuspeed`: the machine's CPU frequency reader, if it has one.
@@ -840,16 +837,6 @@ pub fn register_top(ctl: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyR
         return Err(AlreadyRegistered("SysctlNode (top: not a registered tree)"));
     }
     register(&TOP, ctl, n, "SysctlNode (top)")
-}
-
-/// Registers the `kern` node `id` (one of [`KERN_REGISTERED`]), once.
-pub fn register_kern(id: i32, n: &'static dyn SysctlNode) -> Result<(), AlreadyRegistered> {
-    if !KERN_REGISTERED.contains(&id) {
-        return Err(AlreadyRegistered(
-            "SysctlNode (kern: not a registered node)",
-        ));
-    }
-    register(&KERN, id, n, "SysctlNode (kern)")
 }
 
 /// Registers the `kern_vars[]` entries whose variables are `bsd`'s, once.
@@ -1109,10 +1096,6 @@ fn top_sysctl<G: ProcGlue>(
         },
     }
 }
-
-/// The `kern` node of the subsystem still in `bsd`, served without the vslock: the directory
-/// `kern.malloc`.
-const KERN_REGISTERED: [i32; 1] = [KERN_MALLOCSTATS];
 
 /// The `kern` integers of `kern_vars[]` that `kern_sysctl` serves without the vslock (the
 /// rest of the table, `maxvnodes`, `splassert`, `maxlocksperuid`, is served inside it, by
@@ -1446,11 +1429,7 @@ fn kern_sysctl_dirs<G: ProcGlue>(
         KERN_CPUSTATS => return sysctl_cpustats::<G>(name, req),
         KERN_AUDIO => return crate::dev::audio::AudioNode.sysctl(name, req),
         KERN_POOL => return super::pool::sysctl_dopool(name, req),
-        KERN_MALLOCSTATS => {
-            if let Some(n) = node(&KERN, top_name) {
-                return n.sysctl(name, req);
-            }
-        }
+        KERN_MALLOCSTATS => return super::malloc::sysctl_malloc(name, req),
         _ => {}
     }
 
@@ -3513,9 +3492,6 @@ mod tests {
         let (r, len) = sysctl(&p, at, &[CTL_KERN, KERN_MAXCLUSTERS], old, Some(4), 0, 0);
         assert_eq!((r, len), (Ok(()), Some(4)));
         assert_eq!(get_int(old), crate::net::mbuf::nmbclust() as i32);
-        // No subsystem registers them any more.
-        assert!(register_kern(KERN_MBSTAT, &REFUSED).is_err());
-        assert!(register_kern(KERN_MAXCLUSTERS, &REFUSED).is_err());
     }
 
     #[test]
@@ -3568,11 +3544,24 @@ mod tests {
             sysctl(&p, at, &[CTL_KERN, 99_999, 1], old, Some(4), 0, 0).0,
             Err(Errno::EFAULT)
         );
-        // An unregistered unlocked directory (kern.malloc in these tests) is served locked:
-        // ENOTDIR.
+        // kern.malloc is the kernel's, served without the vslock (`old` cannot be wired): a
+        // directory without its number, and one nobody has.
         assert_eq!(
-            sysctl(&p, at, &[CTL_KERN, KERN_MALLOCSTATS, 1], 0, Some(0), 0, 0).0,
+            sysctl(&p, at, &[CTL_KERN, KERN_MALLOCSTATS, 2], old, Some(4), 0, 0).0,
             Err(Errno::ENOTDIR)
+        );
+        assert_eq!(
+            sysctl(
+                &p,
+                at,
+                &[CTL_KERN, KERN_MALLOCSTATS, 99, 0],
+                old,
+                Some(4),
+                0,
+                0
+            )
+            .0,
+            Err(Errno::EOPNOTSUPP)
         );
         // kern.file is the kernel's, served without the vslock: the length of its own name.
         assert_eq!(
@@ -3709,20 +3698,7 @@ mod tests {
 
     #[test]
     fn the_registry_refuses_ids_the_dispatcher_does_not_consult() {
-        // The kernel's own leaves and trees are not registrable.
-        for id in [
-            KERN_PROC,
-            KERN_HOSTNAME,
-            KERN_OSTYPE,
-            KERN_TTY,
-            KERN_AUDIO,
-            KERN_POOL,
-            KERN_POOL_DEBUG,
-            -1,
-            KERN_MAXID as i32,
-        ] {
-            assert!(register_kern(id, &REFUSED).is_err(), "kern {id}");
-        }
+        // The kernel's own trees are not registrable.
         for ctl in [CTL_KERN, CTL_HW, CTL_VM, CTL_VFS, 99] {
             assert!(register_top(ctl, &REFUSED).is_err(), "top {ctl}");
         }

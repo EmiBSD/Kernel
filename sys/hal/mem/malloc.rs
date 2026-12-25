@@ -28,12 +28,13 @@
 //! block with the same type and size. Rejected: `Box` (the global allocator is `M_TEMP,
 //! M_NOWAIT`: another `vmstat -m` row, and a failure where the C sleeps).
 //!
-//! The blocks come from `sys/kern/kern_malloc.rs` through the [`Malloc`] bridge (bridges.toml;
-//! paid by N9, when the old runtime files go), a safe trait like the other memory bridges
-//! (decision 30): it returns a pointer and the size granted, and builds nothing unsafe.
+//! The blocks are `malloc(9)`'s ([`crate::mem::kmem`]), whose address nobody outside
+//! `hal::mem` sees. Off the target (host tests and benches) a [`Malloc`] that the test
+//! registers makes them instead, from the host's heap; [`MBox::new_native`] asks `malloc(9)`
+//! all the same.
 //!
-//! **Before registration** (early boot, host tests that register none) there is no
-//! `kmem_map`: [`MBox::new`] answers `None` whatever the flags (the value is dropped).
+//! **Before `kmeminit`** there is no `kmem_map`: [`MBox::new`] answers `None` under `M_NOWAIT`
+//! (the value is dropped) and is `panic(9)` for who would wait.
 //!
 //! ## Deviations
 //! - An [`MArc<T>`]'s block is the `T` with its reference count and its malloc type beside it
@@ -50,12 +51,10 @@
 //! - The block must hold a `T`: `malloc(9)` aligns every block to at least
 //!   [`MALLOC_ALIGN`] (its smallest bucket, `1 << MINBUCKET`), which a `T` of a larger
 //!   alignment refuses at compile time; a zero-sized `T` likewise (`malloc(0)` has no use).
-//! - Writing the `T` into a block, and every reference to it, rest on the registration
-//!   contract of the bridge (the kernel's boot path registers its own `malloc(9)`, once,
-//!   before any user; `sys/hal/mem/trust.rs`): a documented trust boundary, not a compile-time
-//!   proof. `hal` checks every block (aligned for `T`, the size granted; a probe of the first
-//!   and last byte under `diagnostic`) and panics naming the bridge when one fails. It goes
-//!   with the bridge, at N9.
+//! - Writing the `T` into a block, and every reference to it, rest on what `kmem`'s `malloc`
+//!   promises, in this crate: a block of the size asked for, aligned, nobody else's until its
+//!   `free`. Until N9.3 they rested on a bridge's registration. A test's double is outside:
+//!   its blocks are checked as every other memory from outside `hal` (`sys/hal/mem/trust.rs`).
 //! - N3.4a: `mallocarray(n, sizeof(T), ty, flags)` + a loop that fills it -> [`MArray::new`]
 //!   with an initialiser per index, `Deref`/`DerefMut<Target = [T]>`; the drop drops each
 //!   element and frees with the same type and size (`free(p, ty, n * sizeof(T))`). The C's
@@ -104,65 +103,124 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering, fence};
 
 use crate::assert::hal_panic;
+#[cfg(not(target_os = "none"))]
 use crate::bridges;
+use crate::mem::kmem::KMEM;
 use crate::mem::pool::{AnyArc, ErasedKind, ErasedVt, MAX_REFS, REFS_MASK};
+#[cfg(not(target_os = "none"))]
 use crate::mem::trust::check_block;
 use crate::sync::smr::sealed::CountedSealed;
 use crate::sync::smr::{CountedArc, Seal, SmrCounted};
 
-/// `M_WAITOK`: `malloc` may sleep, and then never fails.
-pub const M_WAITOK: i32 = 0x0001;
-/// `M_NOWAIT`: `malloc` fails instead of sleeping.
-pub const M_NOWAIT: i32 = 0x0002;
-/// `M_CANFAIL`: an `M_WAITOK` request past the type's limit fails instead of panicking.
-pub const M_CANFAIL: i32 = 0x0004;
+pub use sysdefs::base::malloc::{M_CANFAIL, M_NOWAIT, M_WAITOK};
 
-/// The alignment of every `malloc(9)` block: its smallest bucket, `1 << MINBUCKET`.
-pub const MALLOC_ALIGN: usize = 16;
+/// The alignment of every `malloc(9)` block: its smallest bucket's.
+pub const MALLOC_ALIGN: usize = sysdefs::base::malloc::MINALLOCSIZE;
 
-/// `malloc(9)` and `free(9)`, as `bsd` registers them (`sys/kern/kern_malloc.rs`).
+/// A stand-in for `malloc(9)` that a host test or a bench registers
+/// (`hal::bridges::register_malloc`). A kernel image has none.
 ///
 /// The registration contract (`sys/hal/mem/trust.rs`): `malloc(size, ty, flags)` returns `None`
 /// or a block and the size granted (at least `size`), aligned to at least [`MALLOC_ALIGN`],
 /// counted under `ty`, that nothing else references until `free` gets it back with the same
 /// `ty` and `size`. `hal` checks the alignment and the size of every block.
+#[cfg(not(target_os = "none"))]
 pub trait Malloc: Sync {
     /// `malloc(size, ty, flags)` (`M_WAITOK`, `M_NOWAIT`, `M_CANFAIL`): the block and the size
     /// granted.
     fn malloc(&self, size: usize, ty: i32, flags: i32) -> Option<(NonNull<u8>, usize)>;
     /// `free(ptr, ty, size)`: the contract's other half. The block given back is one this
-    /// bridge granted, with its `ty` and `size`, and no view of it is alive; `hal` alone
+    /// double granted, with its `ty` and `size`, and no view of it is alive; `hal` alone
     /// calls it (from `MBox`'s drop and `into_inner`), since the registered object never
     /// leaves `hal` (`bridges::malloc` is crate-private).
     fn free(&self, ptr: NonNull<u8>, ty: i32, size: usize);
     /// `nkmempages`: the pages of `kmem_map` (`vm.nkmempages`, N4.6b); 0 for an allocator
-    /// without one (the tests' doubles).
+    /// without one.
     fn nkmempages(&self) -> i32 {
         0
     }
 }
 
-/// `nkmempages` of the registered allocator (`vm.nkmempages`); 0 before registration.
+/// `nkmempages`: the pages of `kmem_map` (`vm.nkmempages`); 0 before `kmeminit`.
 pub fn nkmempages() -> i32 {
-    bridges::malloc().map_or(0, Malloc::nkmempages)
+    #[cfg(not(target_os = "none"))]
+    if let Some(double) = bridges::malloc() {
+        return double.nkmempages();
+    }
+    KMEM.nkmempages() as i32
+}
+
+/// Where a block came from, and so where it goes back: in a kernel image no bytes at all.
+#[derive(Clone, Copy)]
+struct Mem {
+    /// 0 for `malloc(9)`, 1 for the double that a host test or a bench registered (once for
+    /// the process). A number, not a `bool`: `Option<MBox<T>>` would make its `None` of a
+    /// `bool`'s spare values, and it must be the pointer's null (the end of this module).
+    #[cfg(not(target_os = "none"))]
+    double: u8,
+}
+
+impl Mem {
+    /// `malloc(9)`.
+    #[cfg(not(target_os = "none"))]
+    const NATIVE: Mem = Mem { double: 0 };
+
+    /// Where a new block comes from.
+    #[inline]
+    fn current() -> Self {
+        Mem {
+            #[cfg(not(target_os = "none"))]
+            double: bridges::malloc().is_some().into(),
+        }
+    }
+
+    /// The double, for a block of its.
+    #[cfg(not(target_os = "none"))]
+    fn double(self) -> Option<&'static dyn Malloc> {
+        bridges::malloc().filter(|_| self.double != 0)
+    }
+
+    /// `malloc(size, ty, flags)`: a block of `size` bytes at least, aligned to
+    /// [`MALLOC_ALIGN`], that nothing else references until [`Mem::free`].
+    #[inline]
+    fn malloc(self, size: usize, ty: i32, flags: i32) -> Option<NonNull<u8>> {
+        #[cfg(not(target_os = "none"))]
+        if let Some(double) = self.double() {
+            let (block, granted) = double.malloc(size, ty, flags)?;
+            check_block("Malloc", block, granted, size, MALLOC_ALIGN);
+            return Some(block);
+        }
+        KMEM.malloc(size, ty, flags)
+    }
+
+    /// `free(block, ty, size)` of a block that this very source gave for `ty` and `size`, whose
+    /// last use is over.
+    #[inline]
+    fn free(self, block: NonNull<u8>, ty: i32, size: usize) {
+        #[cfg(not(target_os = "none"))]
+        if let Some(double) = self.double() {
+            return double.free(block, ty, size);
+        }
+        KMEM.free(block, ty, size);
+    }
 }
 
 /// A `T` in a block of `malloc(9)` of type `ty`, owned: `Deref`/`DerefMut`, the drop drops the
 /// `T` and frees the block.
 ///
-/// Invariant: `ptr` came from the registered [`Malloc`]'s `malloc(size_of::<T>(), ty, _)`,
-/// holds an initialised `T`, and only this box references it.
+/// Invariant: `ptr` came from `mem`'s `malloc(size_of::<T>(), ty, _)`, holds an initialised
+/// `T`, and only this box references it.
 pub struct MBox<T> {
     ptr: NonNull<T>,
     ty: i32,
-    mem: &'static dyn Malloc,
+    mem: Mem,
     _owns: PhantomData<T>,
 }
 
 impl<T> MBox<T> {
     /// `malloc(sizeof(T), ty, flags)` holding `value`: `None` when `malloc` returns `NULL`
-    /// (`M_NOWAIT`, `M_CANFAIL`) or before the bridge is registered; with `M_WAITOK` alone it
-    /// sleeps for the memory, as the C does.
+    /// (`M_NOWAIT`, `M_CANFAIL`); with `M_WAITOK` alone it sleeps for the memory, as the C
+    /// does.
     pub fn new(ty: i32, flags: i32, value: T) -> Option<MBox<T>> {
         Self::try_new(ty, flags, value).ok()
     }
@@ -171,6 +229,18 @@ impl<T> MBox<T> {
     /// what it meant to hang there: `usb_allocmem`'s DMA block, freed by it when `mallocarray`
     /// fails).
     pub fn try_new(ty: i32, flags: i32, value: T) -> Result<MBox<T>, T> {
+        Self::from_mem(Mem::current(), ty, flags, value)
+    }
+
+    /// [`MBox::new`] of `malloc(9)` itself, whatever double is registered: for the tests and the
+    /// benches of what only it has (its buckets, `kern.malloc`).
+    #[cfg(not(target_os = "none"))]
+    pub fn new_native(ty: i32, flags: i32, value: T) -> Option<MBox<T>> {
+        Self::from_mem(Mem::NATIVE, ty, flags, value).ok()
+    }
+
+    #[inline]
+    fn from_mem(mem: Mem, ty: i32, flags: i32, value: T) -> Result<MBox<T>, T> {
         const {
             assert!(size_of::<T>() != 0, "MBox of a zero-sized type");
             assert!(
@@ -178,19 +248,14 @@ impl<T> MBox<T> {
                 "MBox of a type malloc cannot align"
             );
         }
-        let Some(mem) = bridges::malloc() else {
+        let Some(block) = mem.malloc(size_of::<T>(), ty, flags) else {
             return Err(value);
         };
-        let Some((block, granted)) = mem.malloc(size_of::<T>(), ty, flags) else {
-            return Err(value);
-        };
-        check_block("Malloc", block, granted, size_of::<T>(), align_of::<T>());
         let ptr = block.cast::<T>();
-        // SAFETY: `ptr` is aligned for `T` and names at least `size_of::<T>()` bytes
-        // (`check_block` above), a fresh block that nothing else references: the registration
-        // contract of `Malloc` (the kernel's boot path registered its own `malloc(9)`, once,
-        // before any user; `sys/hal/mem/trust.rs`), a documented trust boundary. Writing the value
-        // initialises it before the box exists.
+        // SAFETY: `ptr` names a fresh block of at least `size_of::<T>()` bytes, aligned to
+        // `MALLOC_ALIGN`, so for `T` (the constant assertion above), that nothing else
+        // references: what `Mem::malloc` promises (`Kmem::malloc`, or a host's double checked
+        // by `check_block`). Writing the value initialises it before the box exists.
         unsafe { ptr.as_ptr().write(value) };
         Ok(MBox {
             ptr,
@@ -246,10 +311,10 @@ impl<T> MBox<T> {
     }
 
     /// Gives the box up, as `Box::into_raw`: the block, holding its initialised `T`, which
-    /// nothing frees here. Its taker frees it with the registered `malloc(9)`'s `free(ptr, ty,
+    /// nothing frees here. Its taker frees it with its source's `free(ptr, ty,
     /// size_of::<T>())` after dropping the `T`, or leaks it ([`MArc`], whose block is an
     /// `MBox<MInner<T>>` given up so).
-    pub(crate) fn into_raw(this: Self) -> NonNull<T> {
+    fn into_raw(this: Self) -> NonNull<T> {
         ManuallyDrop::new(this).ptr
     }
 }
@@ -282,7 +347,7 @@ impl<T> Drop for MBox<T> {
 }
 
 // SAFETY: the box owns its `T` outright (only it references the block), so sending the box
-// sends the `T`; the bridge is `Sync`.
+// sends the `T`; `malloc(9)` takes a block back from any CPU, and a double is `Sync`.
 unsafe impl<T: Send> Send for MBox<T> {}
 
 // SAFETY: `&MBox<T>` gives only `&T`, so sharing it is sharing `&T`.
@@ -295,9 +360,15 @@ struct MInner<T> {
     refs: AtomicUsize,
     /// The malloc type the block is counted under.
     ty: i32,
+    /// Where the block goes back.
+    mem: Mem,
     /// The value.
     value: T,
 }
+
+// In a kernel image the block is the count, the type and the value: 16 bytes more.
+#[cfg(target_os = "none")]
+const _: () = assert!(size_of::<MInner<u64>>() == 24);
 
 /// A `T` in a block of `malloc(9)` of type `ty`, shared: `Deref<Target = T>`, `Clone` adds a
 /// reference, the last drop drops the `T` and frees the block (`free(p, ty, size)`). The
@@ -305,7 +376,7 @@ struct MInner<T> {
 /// are gone (`struct ufsmount`, `mnt_data`, every inode's `i_ump`).
 ///
 /// Invariant: `inner` is the block of an `MBox<MInner<T>>` that [`MArc::new`] made and gave up
-/// ([`MBox::into_raw`]): an initialised `MInner<T>` in a block of the registered [`Malloc`] of
+/// ([`MBox::into_raw`]): an initialised `MInner<T>` in a block of `inner.mem`'s `malloc` of
 /// `size_of::<MInner<T>>()` bytes counted under `inner.ty`, whose `refs` counts (in its low
 /// half) the live handles to it, this one included, the [`AnyArc`]s erased from them and the
 /// references `hal::sync::smr`'s words hold ([`CountedArc::into_raw`]'s, each taken back once by
@@ -326,21 +397,23 @@ pub struct MArc<T: Send + Sync + 'static> {
 
 impl<T: Send + Sync + 'static> MArc<T> {
     /// `malloc(sizeof(T), ty, flags)` holding `value`, one handle: `None` when `malloc`
-    /// returns `NULL` (`M_NOWAIT`, `M_CANFAIL`) or before the bridge is registered; with
-    /// `M_WAITOK` alone it sleeps for the memory, as the C does. The block holds the count and
-    /// the type beside the value (the module's deviations).
+    /// returns `NULL` (`M_NOWAIT`, `M_CANFAIL`); with `M_WAITOK` alone it sleeps for the
+    /// memory, as the C does. The block holds the count and the type beside the value (the
+    /// module's deviations).
     pub fn new(ty: i32, flags: i32, value: T) -> Option<Self> {
         Self::try_new(ty, flags, value).ok()
     }
 
     /// [`MArc::new`], `value` handed back when there is no block (as [`MBox::try_new`]).
     pub fn try_new(ty: i32, flags: i32, value: T) -> Result<Self, T> {
+        let mem = Mem::current();
         let inner = MInner {
             refs: AtomicUsize::new(1),
             ty,
+            mem,
             value,
         };
-        match MBox::try_new(ty, flags, inner) {
+        match MBox::from_mem(mem, ty, flags, inner) {
             Ok(b) => Ok(MArc {
                 inner: MBox::into_raw(b),
                 _owns: PhantomData,
@@ -434,17 +507,13 @@ impl<T: Send + Sync + 'static> Drop for MArc<T> {
         }
         // The last reference: every other handle's accesses happen before the free.
         fence(Ordering::Acquire);
-        let ty = self.inner().ty;
-        let Some(mem) = bridges::malloc() else {
-            hal_panic(format_args!("MArc: a block of a malloc never registered"));
-        };
+        let (ty, mem) = (self.inner().ty, self.inner().mem);
         // SAFETY: the count reached 0 with this handle's release, so no other handle, and no
         // `AnyArc` erased from one, exists, and none can be made (a clone needs a live handle);
         // the shared references `inner` made above borrowed `self` and have ended. The block
         // holds an initialised `MInner<T>` (the invariant), dropped once, here, before the
-        // block goes back, whole, to the `Malloc` that granted it (registered once, so the
-        // one `bridges::malloc` answers now), with its type and its size, as
-        // `MBox::into_raw`'s taker must.
+        // block goes back, whole, to the source that gave it (read above), with its type and
+        // its size, as `MBox::into_raw`'s taker must.
         unsafe { core::ptr::drop_in_place(self.inner.as_ptr()) };
         mem.free(self.inner.cast(), ty, size_of::<MInner<T>>());
     }
@@ -549,22 +618,20 @@ unsafe fn merased_release<T: Send + Sync + 'static>(item: NonNull<()>) {
 /// `n` values of `T` in one block of `malloc(9)` of type `ty`, owned (`mallocarray(9)`):
 /// `Deref`/`DerefMut<Target = [T]>`; the drop drops every element and frees the block.
 ///
-/// Invariant: `ptr` came from the registered [`Malloc`]'s `malloc(len * size_of::<T>(), ty, _)`
-/// (`check_block`ed for that size and `T`'s alignment, `len * size_of::<T>()` at most
-/// `isize::MAX`), holds `len` initialised `T`s, and only this array references it.
+/// Invariant: `ptr` came from `mem`'s `malloc(len * size_of::<T>(), ty, _)`, at most
+/// `isize::MAX` bytes, holds `len` initialised `T`s, and only this array references it.
 pub struct MArray<T> {
     ptr: NonNull<T>,
     len: usize,
     ty: i32,
-    mem: &'static dyn Malloc,
+    mem: Mem,
     _owns: PhantomData<T>,
 }
 
 impl<T> MArray<T> {
     /// `mallocarray(n, sizeof(T), ty, flags)`, element `i` set to `init(i)`: `None` when
-    /// `malloc` returns `NULL` (`M_NOWAIT`, `M_CANFAIL`) or before the bridge is registered,
-    /// and when `n * size_of::<T>()` overflows under `M_CANFAIL`; the overflow without it is
-    /// `panic(9)`, as the C's. With `M_WAITOK` alone it sleeps for the memory. `n` may be 0
+    /// `malloc` returns `NULL` (`M_NOWAIT`, `M_CANFAIL`), and when `n * size_of::<T>()`
+    /// overflows under `M_CANFAIL`; the overflow without it is `panic(9)`, as the C's. With `M_WAITOK` alone it sleeps for the memory. `n` may be 0
     /// (`malloc(0)`, a block of the smallest bucket, as the C asks for one). A panic in
     /// `init` leaks the block and the elements made so far.
     pub fn new(ty: i32, flags: i32, n: usize, mut init: impl FnMut(usize) -> T) -> Option<Self> {
@@ -587,18 +654,16 @@ impl<T> MArray<T> {
                 size_of::<T>()
             ));
         };
-        let mem = bridges::malloc()?;
-        let (block, granted) = mem.malloc(bytes, ty, flags)?;
-        check_block("Malloc", block, granted, bytes, align_of::<T>());
+        let mem = Mem::current();
+        let block = mem.malloc(bytes, ty, flags)?;
         let ptr = block.cast::<T>();
         for i in 0..n {
             let value = init(i);
-            // SAFETY: `ptr` is aligned for `T` and names at least `n * size_of::<T>()` bytes
-            // (`check_block` above, `bytes` computed without overflow), so element `i < n` is
-            // in the block; the block is fresh and nothing else references it (the
-            // registration contract of `Malloc`, `sys/hal/mem/trust.rs`, a documented trust
-            // boundary). Writing a whole value initialises element `i`, once, before the
-            // array exists.
+            // SAFETY: `ptr` names a fresh block of at least `bytes`, `n * size_of::<T>()` without
+            // overflow, aligned to `MALLOC_ALIGN`, so for `T` (the constant assertion above),
+            // that nothing else references: what `Mem::malloc` promises, as in `MBox`. So
+            // element `i < n` is in the block, and writing a whole value initialises it, once,
+            // before the array exists.
             unsafe { ptr.add(i).write(value) };
         }
         Some(MArray {
@@ -613,16 +678,6 @@ impl<T> MArray<T> {
     /// The malloc type the block is counted under.
     pub fn ty(this: &Self) -> i32 {
         this.ty
-    }
-
-    /// Gives the block up, as `Box::into_raw`: its first element and its count. The elements
-    /// stay initialised and nothing frees them here; whoever takes the block frees it with
-    /// `free(ptr, ty, len * size_of::<T>())` of the same `malloc(9)` (`pinsyscalls(2)`'s
-    /// table, which the process keeps until `exit`/`exec` free it as the C's
-    /// `free(pn_pins, M_PINSYSCALL, ..)`), or leaks it.
-    pub fn into_raw(this: Self) -> (NonNull<T>, usize) {
-        let this = core::mem::ManuallyDrop::new(this);
-        (this.ptr, this.len)
     }
 
     /// Gives the array up for a slice that lives for ever: the block is never freed and its
@@ -675,7 +730,8 @@ impl<T> Drop for MArray<T> {
 }
 
 // SAFETY: the array owns its elements outright (only it references the block), so sending
-// the array sends the `T`s; the bridge is `Sync`.
+// the array sends the `T`s; `malloc(9)` takes a block back from any CPU, and a double is
+// `Sync`.
 unsafe impl<T: Send> Send for MArray<T> {}
 
 // SAFETY: `&MArray<T>` gives only `&[T]`, so sharing it is sharing `&T`s.
@@ -789,26 +845,6 @@ mod tests {
         );
         drop(a);
         assert_eq!(drops.load(Ordering::Relaxed), 5);
-        assert_eq!(testutil::malloc_out(M_UVMAMAP), before);
-    }
-
-    #[test]
-    fn into_raw_hands_the_block_over_counted_and_unfreed() {
-        // pinsyscalls(2)'s table: the process keeps the block and exit/exec free it with
-        // the C's free(pn_pins, M_PINSYSCALL, npins * sizeof(u_int)).
-        testutil::install();
-        let before = testutil::malloc_out(M_UVMAMAP);
-        let a = MArray::new(M_UVMAMAP, M_WAITOK, 6, |i| i as u32 * 3).unwrap();
-        let (ptr, n) = MArray::into_raw(a);
-        assert_eq!(n, 6);
-        assert_eq!(
-            testutil::malloc_out(M_UVMAMAP),
-            before + (6 * size_of::<u32>()) as isize,
-            "still allocated"
-        );
-        bridges::malloc()
-            .unwrap()
-            .free(ptr.cast(), M_UVMAMAP, n * size_of::<u32>());
         assert_eq!(testutil::malloc_out(M_UVMAMAP), before);
     }
 

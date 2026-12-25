@@ -204,7 +204,6 @@ use crate::arch::arm64::include::vmparam::{VM_MIN_KERNEL_ADDRESS, VM_PHYS_SIZE, 
 use crate::conf::vers::{CODENAME, VERSION};
 use crate::dev::cfdrivers::pluart_init_cons;
 use crate::kern::init_main::{BOOTHOWTO, PROC0};
-use crate::kern::kern_malloc::{kmeminit_nkmempages, nkmempages};
 use crate::kern::subr_log::init_static_msgbuf;
 use crate::kern::vm_bsd::uvm_page_physload;
 use crate::kprintf;
@@ -224,6 +223,7 @@ use crate::unported;
 use hal::boot::LoaderArgs;
 use hal::mem::explicit_bzero;
 use hal::mem::fdtblob;
+use hal::mem::malloc::MBox;
 use hal::user::pod_from_bytes;
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::BootstrapParams;
@@ -242,6 +242,7 @@ use kernel::vm::km::{kernel_map, kernel_map_min, uvm_km_suballoc};
 use kernel::vm::map::VM_MAP_PAGEABLE;
 use kernel::vm::page::{VmPage, uvm_setpagesize};
 use kernel::vm::types::UvmConstraintRange;
+use sysdefs::base::malloc::{M_DEVBUF, M_WAITOK};
 use sysdefs::dev::efi::{
     EFI_MEMORY_DESCRIPTOR_VERSION, EfiACPIMemoryNVS, EfiACPIReclaimMemory, EfiBootServicesCode,
     EfiBootServicesData, EfiConventionalMemory, EfiLoaderCode, EfiLoaderData, EfiMemoryDescriptor,
@@ -278,25 +279,14 @@ pub fn cpu_info_list() -> &'static CpuInfo {
 }
 
 /// The `cpu_info` of the application processor `unit` for the kernel's `cpu_attach`
-/// (`ProcGlue::cpu_info_alloc`): `malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, never
+/// (`ProcGlue::cpu_info_alloc`): a block of `M_DEVBUF`, `M_WAITOK`, never
 /// freed (the C's live for ever), `ci_cpuid = unit`, `cpu_info[unit] = ci`, linked at
 /// `cpu_info_list`'s tail (`cpu.c:1645-1651`; the kernel's driver counts `ncpus`).
 pub fn cpu_info_alloc(unit: usize) -> &'static CpuInfo {
-    let Some(p) = crate::kern::kern_malloc::malloc(
-        size_of::<CpuInfo>(),
-        crate::sys::malloc::M_DEVBUF,
-        crate::sys::malloc::M_WAITOK | crate::sys::malloc::M_ZERO,
-    ) else {
+    let Some(ci) = MBox::new(M_DEVBUF, M_WAITOK, CpuInfo::new()) else {
         crate::kern::subr_prf::panic(format_args!("cpu_attach: no memory for cpu_info"));
     };
-    let ci = p.cast::<CpuInfo>();
-    crate::kassert!(ci.as_ptr().is_aligned());
-    // SAFETY: a fresh allocation of the right size and alignment, written once before use
-    // and never freed (the C's `cpu_info`s live forever).
-    let ci: &'static CpuInfo = unsafe {
-        ci.write(CpuInfo::new());
-        ci.as_ref()
-    };
+    let ci = MBox::leak(ci);
     ci.ci_cpuid.set(unit as u32);
     CPU_INFO[unit].set(ci);
     let mut last = cpu_info_list();
@@ -461,8 +451,7 @@ pub fn initarm(args: &LoaderArgs, boot: &BootInfo) -> Result<(), &'static str> {
 
     // Make sure that we have enough KVA to initialize UVM. In particular, we need enough KVA
     // to be able to allocate the vm_page structures and nkmempages for malloc(9).
-    kmeminit_nkmempages();
-    let nkmempages = nkmempages();
+    let nkmempages = kernel::base::malloc::nkmempages();
     crate::machine::pmap::pmap_growkernel(Vaddr::new(
         VM_MIN_KERNEL_ADDRESS
             + 1024 * 1024 * 1024

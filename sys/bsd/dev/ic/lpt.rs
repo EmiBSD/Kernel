@@ -96,7 +96,6 @@ use crate::dev::ic::lptreg::{
 use crate::dev::ic::lptvar::{
     LPT_AUTOLF, LPT_INIT, LPT_NOINTR, LPT_NOPRIME, LPT_OBUSY, LPT_OPEN, LPT_POLLED, LptSoftc,
 };
-use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_synch::{tsleep_nsec, wakeup};
 use crate::kern::kern_timeout::{timeout_add_msec, timeout_del, timeout_set};
 #[cfg(feature = "diagnostic")]
@@ -109,7 +108,6 @@ use crate::machine::cpu::delay;
 use crate::machine::intr::{spltty, splx};
 use crate::sys::device::{Cfdriver, DV_TTY, DVACT_RESUME, DVACT_SUSPEND, Device};
 use crate::sys::errno::Errno;
-use crate::sys::malloc::{M_DEVBUF, M_WAITOK, M_ZERO};
 use crate::sys::param::{PCATCH, PZERO};
 use crate::sys::proc::Proc;
 use crate::sys::syslog::LOG_NOTICE;
@@ -117,7 +115,9 @@ use crate::sys::systm::INFSLP;
 use crate::sys::time::msec_to_nsec;
 use crate::sys::types::{Dev, minor};
 use crate::sys::uio::Uio;
+use hal::mem::malloc::MArray;
 use kernel::file::uio::uiomove;
+use sysdefs::base::malloc::{M_DEVBUF, M_WAITOK};
 
 /// `TIMEOUT`: wait up to 16 seconds for a ready (milliseconds).
 const TIMEOUT: i32 = 16000;
@@ -309,10 +309,11 @@ pub fn lptopen(dev: Dev, _flag: i32, _mode: i32, _p: &Proc) -> Result<(), Errno>
     sc.sc_control.set(control);
     sc.write(lpt_control, control);
 
-    let Some(buf) = malloc(LPT_BSIZE, M_DEVBUF, M_WAITOK | M_ZERO) else {
+    let Some(mut buf) = MArray::new(M_DEVBUF, M_WAITOK, LPT_BSIZE, |_| 0u8) else {
         panic(format_args!("lptopen: malloc(M_WAITOK) failed"));
     };
-    sc.sc_inbuf.set(buf.as_ptr());
+    sc.sc_inbuf.set(buf.as_mut_ptr());
+    sc.sc_block.set(Some(buf));
     sc.sc_count.set(0);
     sc.sc_state.set(LPT_OPEN);
 
@@ -377,9 +378,8 @@ pub fn lptclose(dev: Dev, _flag: i32, _mode: i32, _p: Option<&Proc>) -> Result<(
     sc.write(lpt_control, LPC_NINIT);
     sc.sc_state.set(0);
     sc.write(lpt_control, LPC_NINIT);
-    if let Some(buf) = core::ptr::NonNull::new(sc.sc_inbuf.get()) {
-        free(buf, M_DEVBUF, LPT_BSIZE);
-    }
+    sc.sc_inbuf.set(ptr::null_mut());
+    drop(sc.sc_block.take());
 
     Ok(())
 }

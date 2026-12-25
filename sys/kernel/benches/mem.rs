@@ -17,9 +17,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host microbenchmarks of the allocators `hal` holds (decision 43; N9.2): pool(9)
-//! (`hal::mem::poolcore`, `hal::mem::poolcache`) behind the typed pools every subsystem uses.
-//! Never part of a kernel image; it measures and changes nothing.
+//! Host microbenchmarks of the allocators `hal` holds (decision 43): pool(9)
+//! (`hal::mem::poolcore`, `hal::mem::poolcache`; N9.2) behind the typed pools every subsystem
+//! uses, and malloc(9) (`hal::mem::kmem`; N9.3) behind its owned boxes. Never part of a kernel image; it measures and changes nothing.
 //!
 //! `cargo bench -p kernel --features doubles --bench mem` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
@@ -29,7 +29,17 @@
 //! `pool_put` of an address. So `pool.get-put` here is to be read against its `pool.get-put.dyn`,
 //! what a typed pool cost then without its own check and write. The pools are pool(9) itself
 //! ([`BoxPool::init_native`]) on the kernel's page sources, over a block of host memory loaded as
-//! the physical memory; what the host cannot show is said there.
+//! the physical memory.
+//!
+//! The rows of malloc(9) are also that file's, over `bsd`'s malloc(9): a box and its drop
+//! ([`MBox::new_native`]) where that one had `malloc` and `free` of an address, on the arena that
+//! `kmeminit` makes. Compare each with its own name there, at N9.6's tip.
+//!
+//! What the host cannot show: it has no MMU, so `km_alloc` answers from the direct map
+//! (`kernel::vm::km`, `PMAP_NOMMU`). A page costs the page allocator's lock and lists, as a
+//! single page does on arm64; what a run of pages also costs there (`kmem_map`'s lock, its entry
+//! and a `kenter` per page) is in no row, and only `malloc.large` takes pages inside its loop.
+//! `mutex(9)` and spl are the host's doubles.
 //!
 //! What an op is:
 //! - `pool.get-put`: a get (`PR_NOWAIT`) of a 128-byte item, unwritten, and its drop. Another
@@ -45,21 +55,41 @@
 //! - `pool.fill-drain-64`: one item's share of 64 gets and their 64 puts, in the same order, of
 //!   128-byte items, 31 to a page: three pages go from empty to partial and back.
 //!
-//! Each row proves what it ran, or the run stops: `kern.pool`'s counters rise by the ops it
-//! timed, no op takes a page, and every page is back at the row's end.
+//! - `malloc.small`: a box of 64 bytes (`M_TEMP`, `M_NOWAIT`), unwritten, and its drop, from a
+//!   bucket with blocks.
+//! - `malloc.page`: the same of `PAGE_SIZE` bytes: a bucket too, of one block a page.
+//! - `malloc.large`: the same of three pages, over `MAXALLOCSAVE`: the pages are taken from the
+//!   page system and given back each time (but `kmem_map`, above).
+//!
+//! `alloc.box`, the global allocator's row, is `hal::mem::galloc`'s ignored test
+//! `alloc_box_bench`: `GlobalAlloc`'s methods are `unsafe fn`, the bench targets hold no
+//! `unsafe`, and it cannot be this program's allocator (std allocates before `kmeminit`).
+//!
+//! Each row proves what it ran, or the run stops: `kern.pool`'s and `kern.malloc.bucket`'s
+//! counters rise by the ops it timed, no op takes a page but `malloc.large`'s, and every page is
+//! back at the row's end.
 
 #![forbid(unsafe_code)]
 // The proof that an mbuf is `Send` runs through all of pf's objects (sys/kernel/lib.rs).
 #![recursion_limit = "256"]
 
 use std::hint::black_box;
+use std::mem::MaybeUninit;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
+use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::intr::IPL_VM;
+use hal::mem::kmem::{self, KMEMSTATS};
+use hal::mem::malloc::MBox;
 use hal::mem::overlay::Bytes;
 use hal::mem::pool::{self, BoxPool, PR_NOWAIT, PoolBox};
+use hal::vm::param::atop;
+use hal::vm::uvmexp::UVMEXP;
 use kernel::testutil;
+use kernel::vm::page::PHYSMEM;
+use sysdefs::base::malloc::{M_NOWAIT, M_TEMP};
 use sysdefs::base::pool::{KinfoPool, KinfoPoolCacheCpu};
 
 /// Ops per measurement.
@@ -304,17 +334,74 @@ fn pool_fill_drain(name: &str) {
     });
 }
 
+/// The free pages, the per-CPU page caches' among them.
+fn free_pages() -> i64 {
+    i64::from(UVMEXP.free.load(Ordering::Relaxed))
+        + i64::from(UVMEXP.percpucaches.load(Ordering::Relaxed))
+}
+
+/// `malloc(9)`'s, once for the process.
+fn malloc_up() {
+    static UP: std::sync::Once = std::sync::Once::new();
+    UP.call_once(|| {
+        PHYSMEM.store(atop(BLOCK_BYTES), Ordering::Relaxed);
+        kernel::base::malloc::kmeminit();
+    });
+}
+
+/// A box of `N` bytes of `malloc(9)` itself, unwritten.
+fn boxed<const N: usize>() -> MBox<MaybeUninit<[u8; N]>> {
+    match MBox::new_native(M_TEMP, M_NOWAIT, MaybeUninit::uninit()) {
+        Some(b) => b,
+        None => fail("no memory"),
+    }
+}
+
+/// `malloc(N, M_TEMP, M_NOWAIT)` and `free`.
+fn malloc_free<const N: usize>(name: &str) {
+    malloc_up();
+    let calls = || kmem::bucket_info(N).kb_calls;
+    // The bucket's first page stays the bucket's, as in the C.
+    drop(boxed::<N>());
+    let (before, free) = (calls(), free_pages());
+    let r = measure(OPS, || {
+        let t = Instant::now();
+        for _ in 0..OPS {
+            drop(black_box(boxed::<N>()));
+        }
+        t.elapsed()
+    });
+    if KMEMSTATS {
+        check("kb_calls", calls() - before, run_ops(OPS));
+    }
+    check("free pages at the end", free_pages() as u64, free as u64);
+    // Whether the op takes pages: one box held says it.
+    let v = boxed::<N>();
+    let taken = free - free_pages();
+    drop(v);
+    let want = if N > 2 * PAGE_SIZE {
+        N.div_ceil(PAGE_SIZE)
+    } else {
+        0
+    };
+    check("pages an op takes", taken as u64, want as u64);
+    report(name, r);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let rows: [(&str, fn(&str)); 5] = [
+    let rows: [(&str, fn(&str)); 8] = [
         ("pool.get-put", pool_get_put),
         ("pool.get-put.offpage", pool_get_put_offpage),
         ("pool.get-put.cached", pool_get_put_cached),
         ("pool.get-put.hardlimit", pool_get_put_hardlimit),
         ("pool.fill-drain-64", pool_fill_drain),
+        ("malloc.small", malloc_free::<64>),
+        ("malloc.page", malloc_free::<PAGE_SIZE>),
+        ("malloc.large", malloc_free::<{ 3 * PAGE_SIZE }>),
     ];
     if args.first().map(String::as_str) == Some("list") {
         for (n, _) in rows {

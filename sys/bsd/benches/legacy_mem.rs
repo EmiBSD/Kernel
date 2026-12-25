@@ -17,35 +17,20 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Host microbenchmarks of what N9 replaces in `bsd` (decision 43; slice N9.0.2, G5 of N9's
-//! plan): malloc(9) (`sys/kern/kern_malloc.rs`) and the statistics clock
-//! (`kernel::time::clock` since N9.5), the "before" of N9.3 and N9.5. Its rows of pool(9) went
-//! with `bsd`'s at N9.2; the native pool's are `sys/kernel/benches/mem.rs`. Never part of a
-//! kernel image; it measures and changes nothing.
+//! Host microbenchmarks of the statistics clock (`kernel::time::clock` since N9.5) over `bsd`'s
+//! glue (decision 43; slice N9.0.2, G5 of N9's plan), the "before" of N9.5. Its rows of pool(9)
+//! and of malloc(9) went with `bsd`'s at N9.2 and N9.3: the native ones are
+//! `sys/kernel/benches/mem.rs`'s. Never part of a kernel image; it measures and changes nothing.
 //!
 //! `cargo bench -p bsd --bench legacy_mem` (release: the `bench` profile) or with
 //! `--profile dev`. Arguments: `list`; the names of the benches to run (all by default).
 //!
-//! malloc(9) runs on `bsd`'s own code over the kernel's page system, on a block of
-//! host memory loaded as the physical memory, in the boot's order (`uvm_page_physload`,
-//! `uvm_page_init`, `kmeminit`): no recycling double. `kernel::testutil`'s
+//! A block of host memory is loaded as the physical memory, in the boot's order
+//! (`uvm_page_physload`, `uvm_page_init`, `kmeminit`). `kernel::testutil`'s
 //! doubles serve what no timed loop allocates from (`hal`'s typed pools, for the clock row's
-//! address space) and the dummy timecounter.
-//!
-//! What the host cannot show: it has no MMU, so `km_alloc` answers from the direct map
-//! (`kernel::vm::km`, `PMAP_NOMMU`). A page costs the page allocator's lock and lists, as a
-//! single page does on arm64; what a run of pages also costs there (`kmem_map`'s lock, its entry
-//! and a `kenter` per page) is in no row, and of these rows only `malloc.large` takes pages
-//! inside its loop. `mutex(9)` and spl are the host's doubles.
-//!
-//! The loop (`get_put`) takes the two operations as closures and names nothing of `bsd`: the
-//! "after" of N9.3 copies it as it is, with the sizes below.
+//! address space) and the dummy timecounter. `mutex(9)` and spl are the host's doubles.
 //!
 //! What an op is:
-//! - `malloc.small`: `malloc(64, M_TEMP, M_NOWAIT)` and its `free`, from a bucket with blocks.
-//! - `malloc.page`: the same of `PAGE_SIZE` bytes: a bucket too, of one block a page.
-//! - `malloc.large`: the same of three pages, over `MAXALLOCSAVE`: the pages are taken from the
-//!   page system and given back each time (but `kmem_map`, above).
 //! - `clock.statclock`: one `clockintr_dispatch` whose one event is `statclock`, from user
 //!   mode: the thread's tick and memory integrals, the CPU's time, the randomized advance, and
 //!   `schedclock` under the scheduler lock every fourth. `statclock` can only be called from a
@@ -53,13 +38,8 @@
 //! - `clock.dispatch`: the control: the same dispatch of a callback that only advances its
 //!   request as `statclock` does. `clock.statclock` less this is `statclock`'s own work.
 //!
-//! `alloc.box` is not here: `GlobalAlloc`'s methods are `unsafe fn`, the bench targets hold no
-//! `unsafe`, and `KernelAllocator` cannot be this program's global allocator (std allocates
-//! before `kmeminit`). It is `rust_alloc.rs`'s ignored test `alloc_box_bench`.
-//!
-//! Each row proves what it ran, or the run stops: the allocator's own counters rise by the ops
-//! it timed (`kern.malloc.bucket`), no op takes a page but `malloc.large`'s, and every page is back at the
-//! row's end.
+//! Each row proves what it ran, or the run stops: the CPU's and the thread's counters rise by
+//! the ops it timed.
 //!
 //! The rows that exist already and are N9's baseline too, in `sys/kernel/benches/`: `syscall`
 //! (the entry and return, N9.9), `proc` (fork, exit and the switch, N9.8 and N9.10), `vm`
@@ -73,12 +53,10 @@
 
 use std::boxed::Box;
 use std::hint::black_box;
-use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use bsd::kern::kern_malloc::{free, kmeminit, malloc, sysctl_malloc};
 use bsd::kern::proc_glue::{BsdProcGlue, BsdThreadG};
 use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
 use bsd::machine::cons::consinit;
@@ -87,15 +65,14 @@ use bsd::machine::intr::{splclock, splx};
 use bsd::machine::pmap::Pmap;
 use bsd::machine::{Cpu, Machine};
 use bsd::sys::clockintr::Clockrequest;
-use bsd::sys::malloc::{KERN_MALLOC_BUCKET, M_NOWAIT, M_TEMP};
 use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
 use bsd::sys::proc::{Proc, ProcExt, Process, SONPROC, TU_UTICKS};
 use bsd::sys::systm::PHYSMEM;
 use bsd::sys::types::Vaddr;
-use hal::arch::host::copy::{USER_BASE, user_bytes};
 use hal::cpu::clock::ClockFrame;
 use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
+use kernel::base::malloc::kmeminit;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
     Clockintr, ClockintrFn, Slot, clockintr_bind, clockintr_cancel, clockintr_dispatch,
@@ -116,9 +93,6 @@ const REPS: usize = 7;
 /// The host memory loaded as the physical memory.
 const BLOCK_BYTES: usize = 32 << 20;
 
-/// What `malloc.small` asks for.
-const SMALL: usize = 64;
-
 /// Stops the run with `why`.
 fn fail(why: &str) -> ! {
     eprintln!("legacy_mem: {why}");
@@ -130,29 +104,6 @@ fn check(what: &str, got: u64, want: u64) {
     if got != want {
         fail(&std::format!("{what}: {got}, not {want}"));
     }
-}
-
-/// The item of a get that must succeed.
-fn got(v: Option<NonNull<u8>>) -> NonNull<u8> {
-    match v {
-        Some(v) => v,
-        None => fail("no memory"),
-    }
-}
-
-// The loop, for the "after" to copy.
-
-/// `ops` gets, each followed by its put.
-fn get_put(
-    ops: usize,
-    get: impl Fn() -> Option<NonNull<u8>>,
-    put: impl Fn(NonNull<u8>),
-) -> Duration {
-    let t = Instant::now();
-    for _ in 0..ops {
-        put(black_box(got(get())));
-    }
-    t.elapsed()
 }
 
 /// ns per op of `REPS` repetitions of `f` (which returns the time of `ops` ops), after one that
@@ -203,59 +154,7 @@ fn host_memory() {
     consinit();
 }
 
-/// The free pages, the per-CPU page caches' among them.
-fn free_pages() -> i64 {
-    i64::from(UVMEXP.free.load(Ordering::Relaxed))
-        + i64::from(UVMEXP.percpucaches.load(Ordering::Relaxed))
-}
-
 // The rows.
-
-/// `kb_calls` of the bucket of `size` bytes, as `vmstat -m` reads it (`kern.malloc.bucket`),
-/// through the host's user memory.
-fn bucket_calls(size: usize) -> u64 {
-    let mut len = 72usize;
-    let name = [KERN_MALLOC_BUCKET, size as i32];
-    if sysctl_malloc(&name, USER_BASE, &mut len, 0, 0).is_err() {
-        fail("kern.malloc.bucket");
-    }
-    let Some(b) = user_bytes(USER_BASE + 24, 8) else {
-        fail("kern.malloc.bucket was not copied out");
-    };
-    b.iter().rev().fold(0, |n, &x| n << 8 | u64::from(x))
-}
-
-/// `malloc(size, M_TEMP, M_NOWAIT)` and `free`.
-fn malloc_free(name: &str, size: usize) {
-    // The bucket's first page stays the bucket's, as in the C.
-    free(got(malloc(size, M_TEMP, M_NOWAIT)), M_TEMP, size);
-    let (calls, before) = (bucket_calls(size), free_pages());
-    let r = measure(OPS, || {
-        get_put(
-            OPS,
-            || malloc(black_box(size), M_TEMP, M_NOWAIT),
-            |v| free(v, M_TEMP, black_box(size)),
-        )
-    });
-    check("kb_calls", bucket_calls(size) - calls, run_ops(OPS));
-    if free_pages() != before {
-        fail(&std::format!(
-            "{name}: {} pages, {before} before",
-            free_pages()
-        ));
-    }
-    // Whether the op takes pages: one allocation held says it.
-    let v = got(malloc(size, M_TEMP, M_NOWAIT));
-    let taken = before - free_pages();
-    free(v, M_TEMP, size);
-    let want = if size > 2 * PAGE_SIZE {
-        size.div_ceil(PAGE_SIZE)
-    } else {
-        0
-    };
-    check("pages an op takes", taken as u64, want as u64);
-    report(name, r);
-}
 
 /// The control of `clock.statclock`: asks to run again as `statclock` does, and no more.
 fn advance_only(cr: &Clockrequest, _frame: &ClockFrame) {
@@ -365,13 +264,7 @@ fn main() {
         .skip(1)
         .filter(|a| a != "--bench")
         .collect();
-    let names = [
-        "malloc.small",
-        "malloc.page",
-        "malloc.large",
-        "clock.statclock",
-        "clock.dispatch",
-    ];
+    let names = ["clock.statclock", "clock.dispatch"];
     if args.first().map(String::as_str) == Some("list") {
         for n in names {
             println!("{n}");
@@ -385,18 +278,6 @@ fn main() {
     host_memory();
 
     println!("# bench min median max ns/op, spread (max-min)/median, reps {REPS}");
-    let mallocs = [
-        (names[0], SMALL),
-        (names[1], PAGE_SIZE),
-        (names[2], 3 * PAGE_SIZE),
-    ];
-    for (name, size) in mallocs {
-        if wanted(name) {
-            malloc_free(name, size);
-        }
-    }
-    if wanted(names[3]) || wanted(names[4]) {
-        clock_rows([names[3], names[4]], wanted);
-    }
+    clock_rows(names, wanted);
 }
 /* </CODE> */

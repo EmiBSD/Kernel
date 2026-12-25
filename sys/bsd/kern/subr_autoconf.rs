@@ -111,11 +111,12 @@
 //! - The `hotplug(4)` gap and `autoconf_verbose` are the kernel's (`kernel::dev::autoconf`).
 
 use core::any::Any;
+use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering;
 
-use hal::mem::malloc::MArc;
+use hal::mem::malloc::{MArc, MArray};
 use hal::mem::pool::AnyArc;
 use kernel::dev::autoconf::{self as kac, ConfigGlue, RowTable};
 pub use kernel::dev::autoconf::{AUTOCONF_VERBOSE, CONFIG_PENDING};
@@ -126,15 +127,16 @@ use kernel::fs::init::rootvp;
 
 use crate::kassert;
 use crate::kern::init_main::BOOTHOWTO;
-use crate::kern::kern_malloc::{free, malloc, mallocarray};
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::kern::subr_prf::{Str, panic};
 use crate::machine::autoconf::{cfdata, cfroots, device_register, mainbus_cd};
 use crate::sys::device::{
-    CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, DVF_ACTIVE, Devclass, Device, SoftcMatch,
+    CfMatch, Cfdata, Cfdriver, CfmatchT, CfprintT, DVF_ACTIVE, Devclass, Device, SoftcChunk,
+    SoftcMatch,
 };
 use crate::sys::errno::Errno;
-use crate::sys::malloc::{M_DEVBUF, M_NOWAIT, M_ZERO};
+
+use sysdefs::base::malloc::{M_DEVBUF, M_NOWAIT};
 
 /// The softc a legacy driver's node holds: the `struct device` heading the block LZ's
 /// `config_make_softc` allocates, and one `dv_ref` on it (`owns`), given back by the drop.
@@ -254,7 +256,8 @@ fn cfdata_of(row: &'static dyn ConfigRow) -> &'static Cfdata {
 /// LZ's `config_make_softc`'s block for the device `id` describes: its row's `ca_devsize`
 /// zeroed bytes (a legacy softc, or a native node's shadow header: `CFATTACH_NATIVE`'s, the
 /// header alone), the header written from the identity with `flags`, `dv_ref` 1 (the
-/// caller's `LegacySoftc`'s), freed by `device_unref` with the same size.
+/// caller's `LegacySoftc`'s). The header owns the block (`dv_block`), which `device_unref`
+/// frees.
 fn new_header(id: &Ident<'_>, flags: i32) -> NonNull<Device> {
     let cf = cfdata_of(id.row);
     let ca = cf.cf_attach;
@@ -263,17 +266,21 @@ fn new_header(id: &Ident<'_>, flags: i32) -> NonNull<Device> {
     }
 
     // get memory for all device vars
-    let Some(mem) = malloc(ca.ca_devsize, M_DEVBUF, M_NOWAIT | M_ZERO) else {
+    let chunks = ca.ca_devsize.div_ceil(size_of::<SoftcChunk>());
+    let Some(mut mem) = MArray::new(M_DEVBUF, M_NOWAIT, chunks, |_| SoftcChunk::ZERO) else {
         panic(format_args!(
             "config_make_softc: allocation for device softc failed"
         ));
     };
-    let devp = mem.cast::<Device>();
+    let devp = NonNull::from(&mut mem[..]).cast::<Device>();
     kassert!(devp.as_ptr().is_aligned());
-    // SAFETY: `ca_devsize` zeroed bytes, at least a `Device`, suitably aligned (malloc's
-    // chunks are aligned to their power-of-two size); all-zero is a valid `Device`.
+    // SAFETY: at least `ca_devsize` zeroed bytes, at least a `Device` (checked above), aligned
+    // as malloc(9)'s blocks are; all-zero is a valid `Device`. The block is `mem`'s, which the
+    // header keeps from here on (`dv_block`) and nothing reads through again: what the drivers
+    // write through this pointer has no other way to it.
     let dev = unsafe { devp.as_ref() };
 
+    dev.dv_block.set(Some(mem));
     dev.dv_class.set(id.class);
     dev.dv_cfdata.set(Some(cf));
     dev.dv_flags.set(flags);
@@ -441,46 +448,36 @@ fn printer(f: CfprintT, aux: *mut c_void) -> impl Fn(&Aux<'_>, Option<&[u8]>) ->
 
 /// `cd->cd_devs[unit] = dev`: the mirror of the kernel's unit table.
 fn mirror_set(cd: &Cfdriver, unit: i32, dev: Option<NonNull<Device>>) {
-    if unit < 0 || unit >= cd.cd_ndevs.get() {
+    // The kernel calls this under its tree lock, the writers' lock, and readers take the slot
+    // by value.
+    let slot = usize::try_from(unit).ok().and_then(|u| cd.devs().get(u));
+    let Some(slot) = slot else {
         panic(format_args!(
             "autoconf: unit {unit} outside the cd_devs mirror"
         ));
-    }
-    // SAFETY: `cd_devs` has `cd_ndevs` slots (`mirror_resize` keeps the mirror the size of the
-    // kernel's table) and `unit` is within them (checked above); the kernel calls this under
-    // its tree lock, the writers' lock, and readers take the slot by value.
-    unsafe { *cd.cd_devs.get().add(unit as usize) = dev };
+    };
+    slot.set(dev);
 }
 
 /// The `cd_devs` array made `len` slots (0: freed), the slots in use copied.
 fn mirror_resize(cd: &Cfdriver, len: usize) {
-    let old = usize::try_from(cd.cd_ndevs.get()).unwrap_or(0);
-    let slot = size_of::<Option<NonNull<Device>>>();
-    let osp = NonNull::new(cd.cd_devs.get());
     if len == 0 {
         // nothing found; deallocate
-        if let Some(osp) = osp {
-            free(osp.cast(), M_DEVBUF, old * slot);
-        }
-        cd.cd_devs.set(ptr::null_mut());
-        cd.cd_ndevs.set(0);
+        cd.cd_devs.set(None);
         return;
     }
-    let Some(nsp) = mallocarray(len, slot, M_DEVBUF, M_NOWAIT | M_ZERO) else {
+    let old = cd.devs();
+    let nsp = MArray::new(M_DEVBUF, M_NOWAIT, len, |i| {
+        Cell::new(old.get(i).and_then(Cell::get))
+    });
+    if nsp.is_none() {
         panic(format_args!(
             "config_make_softc: {}ing dev array",
-            if old != 0 { "expand" } else { "creat" }
+            if old.is_empty() { "creat" } else { "expand" }
         ));
-    };
-    let nsp = nsp.cast::<Option<NonNull<Device>>>();
-    if let Some(osp) = osp {
-        // SAFETY: the old array has `old` slots, the new one `len` zeroed ones, and
-        // `old.min(len)` are copied; distinct allocations.
-        unsafe { ptr::copy_nonoverlapping(osp.as_ptr(), nsp.as_ptr(), old.min(len)) };
-        free(osp.cast(), M_DEVBUF, old * slot);
     }
-    cd.cd_devs.set(nsp.as_ptr());
-    cd.cd_ndevs.set(len as i32);
+    // The old array goes here.
+    cd.cd_devs.set(nsp);
 }
 
 /// `config_init`: initialize autoconfiguration data structures. This occurs before console
@@ -626,8 +623,8 @@ pub unsafe fn device_unref(dv: NonNull<Device>) {
     // SAFETY: the caller's reference keeps the device allocated until the decrement.
     let d = unsafe { dv.as_ref() };
     if d.dv_ref.fetch_sub(1, Ordering::AcqRel) == 1 {
-        let ca = d.cfdata().cf_attach;
-        free(dv.cast(), M_DEVBUF, ca.ca_devsize);
+        // The header's block goes with the header in it: nothing of it is used after this.
+        drop(d.dv_block.take());
     }
 }
 
@@ -644,8 +641,7 @@ pub(crate) fn autoconf_test_reset() {
     while let Some(n) = d {
         if n.softc().downcast_ref::<LegacySoftc>().is_some() {
             let cd = legacy_device(&n).cfdata().cf_driver;
-            cd.cd_devs.set(ptr::null_mut());
-            cd.cd_ndevs.set(0);
+            core::mem::forget(cd.cd_devs.take());
         }
         d = kac::alldevs_next(Some(&n));
     }

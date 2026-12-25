@@ -78,7 +78,7 @@
 //! - A deferred creation that cannot be queued (no memory to grow the queue) panics "unable to
 //!   allocate kthread_q", as the C's `malloc(M_NOWAIT)` failure does.
 //! - The queue's storage is the global allocator's, itself `malloc(M_TEMP, M_NOWAIT)`
-//!   (`bsd`'s `rust_alloc`), so `vmstat -m`'s `temp` row counts the queue's buffer (allocated
+//!   (`hal::mem::galloc`), so `vmstat -m`'s `temp` row counts the queue's buffer (allocated
 //!   as it grows, given back once the queue ran) where the C counts one `M_TEMP` block per
 //!   entry: the same row, fewer calls, nothing left in use after boot.
 //!

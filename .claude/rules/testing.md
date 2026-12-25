@@ -26,7 +26,7 @@ Four tiers. Every change lands with the tier it belongs to.
    and bell hook; `bsd`'s `legacy_test_reset` went with the legacy input adapter at
    N7.10b),
    `autoconf_test_reset` (`autoconf_attdet`),
-   `pf_osfp_test_reset` (the fingerprint list), `kmemstats_test_reset`, (N7.5b) `hal`'s host
+   `pf_osfp_test_reset` (the fingerprint list), (N7.5b) `hal`'s host
    `device_window_test_reset` (`hal::arch::host`: the host pmap's device window, arm64's
    `vmmap` double of 1,024 pages, its cursor back at the start and its kernel mappings
    removed), called by the kernel's `testutil::pages_reset` (so by every `pages_install`

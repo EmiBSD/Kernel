@@ -89,7 +89,8 @@
 //!   `scan_sig`, `ipmi_smbios_probe`, SMBIOS's `struct smbios_ipmi`) is LZ's text, frozen
 //!   under cfg `machine_x86` (decision 44): it still names LZ's core (`IpmiSoftc`,
 //!   `IpmiAttachArgs` with its bus tags, `ipmi_map_regs`, `ipmi_cmd`, `ipmi_unmap_regs`,
-//!   `ipmi_attach_common`, `ipmi_activate`), which N7.12b moved into the kernel; N10 points
+//!   `ipmi_attach_common`, `ipmi_activate`), which N7.12b moved into the kernel, and LZ's
+//!   `malloc` and `free`, which are `hal`'s boxes since N9.3; N10 points
 //!   it at the kernel's core when amd64 builds again.
 
 #[cfg(machine_x86)]

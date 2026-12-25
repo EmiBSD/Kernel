@@ -49,7 +49,6 @@ use crate::conf::param::HZ;
 use crate::kern::init_main::PROC0;
 use crate::kern::kern_kthread::{kthread_create, kthread_exit};
 use crate::kern::kern_lock::{mtx_enter, mtx_init, mtx_leave};
-use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::kern_synch::{msleep_nsec, tsleep_nsec, wakeup};
 use crate::kern::kern_task::{
     task_add, task_del, task_set, taskq_barrier, taskq_create, taskq_destroy,
@@ -89,7 +88,6 @@ use crate::net::if_::{
 use crate::sys::buf::BufLegacy;
 use crate::sys::errno::Errno;
 use crate::sys::fcntl::{FNONBLOCK, FREAD, FWRITE};
-use crate::sys::malloc::{M_NOWAIT, M_TEMP, M_ZERO};
 use crate::sys::mbuf::m_data_add;
 use crate::sys::mbuf::mtod;
 use crate::sys::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA, PACKET_TAG_GRE};
@@ -107,6 +105,7 @@ use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::sys::vnode::IO_NDELAY;
 #[cfg(machine_x86)]
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
+use hal::mem::malloc::MArray;
 use hal::mem::pool::{self, BoxPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PoolBox};
 use hal::sync::mutex::Mutexed;
 use hal::vm::pmap::PMAP_WIRED;
@@ -129,6 +128,7 @@ use kernel::vm::types::{
     PROT_MASK, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_PGA_ZERO, UVM_PLA_NOWAIT, UVM_PLA_WAITOK,
     UVM_PLA_ZERO, uvm_mapflag,
 };
+use sysdefs::base::malloc::{M_NOWAIT, M_TEMP};
 use sysdefs::base::pool::KinfoPoolCacheCpu;
 use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 
@@ -502,34 +502,38 @@ pub fn malloc_pool_stress() {
     let mut ok = true;
     let mut mallocs = 0u32;
 
-    // malloc(9): every bucket size up to and past MAXALLOCSAVE, with and without M_ZERO.
+    // malloc(9): every bucket size up to and past MAXALLOCSAVE.
     let sizes: [usize; 10] = [16, 24, 100, 256, 1000, 4096, 8192, 12288, 65536, 200_000];
     for round in 0..4u8 {
-        let mut blocks: [Option<NonNull<u8>>; 10] = [None; 10];
+        let mut blocks: [Option<MArray<u8>>; 10] = [const { None }; 10];
         for (i, &sz) in sizes.iter().enumerate() {
-            let flags = if i % 2 == 0 {
-                M_NOWAIT
-            } else {
-                M_NOWAIT | M_ZERO
-            };
-            let Some(p) = malloc(sz, M_TEMP, flags) else {
+            let Some(mut p) = MArray::new(M_TEMP, M_NOWAIT, sz, |k| k as u8) else {
                 kprintf!("selftest: malloc({}) failed in round {}\n", sz, round);
                 ok = false;
                 continue;
             };
-            if flags & M_ZERO != 0 {
-                // SAFETY: `sz` bytes at `p` are this test's.
-                ok &= (0..sz).all(|k| (unsafe { ptr::read_volatile(p.as_ptr().add(k)) }) == 0);
-            }
-            ok &= fill_and_check(p, sz, round.wrapping_mul(7).wrapping_add(i as u8));
+            ok &= p.iter().enumerate().all(|(k, &b)| b == k as u8);
+            ok &= fill_and_check(
+                NonNull::from(&mut p[..]).cast(),
+                sz,
+                round.wrapping_mul(7).wrapping_add(i as u8),
+            );
             blocks[i] = Some(p);
             mallocs += 1;
         }
         for (i, &sz) in sizes.iter().enumerate() {
-            if let Some(p) = blocks[i] {
-                ok &= fill_and_check(p, sz, round.wrapping_add(i as u8));
-                free(p, M_TEMP, sz);
+            if let Some(mut p) = blocks[i].take() {
+                ok &= fill_and_check(
+                    NonNull::from(&mut p[..]).cast(),
+                    sz,
+                    round.wrapping_add(i as u8),
+                );
             }
+        }
+        // M_ZERO, through the Rust allocator: the blocks just freed come back as zeroes.
+        for &sz in &sizes {
+            let zeroes = core::hint::black_box(vec![0u8; sz]);
+            ok &= zeroes.iter().all(|&b| b == 0);
         }
     }
 

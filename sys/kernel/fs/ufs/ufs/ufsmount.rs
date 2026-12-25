@@ -62,12 +62,11 @@
 //!   ([`Ufsmount::um_fs`], [`Ufsmount::set_um_fs`]), held inline as the C holds the pointer;
 //!   EXT2FS's the kernel's `Ext2Superblock` since N5.6c1 ([`Ufsmount::um_e2fs`], the other
 //!   variant of [`UfsSuper`]), set by the kernel's `ext2fs_mountfs` since N5.6c3 (the glue's
-//!   `UfsmountG` member, `bsd`'s ext2fs's `um_e2fs`, went with it). From the types (an
-//!   estimate, not a measurement of a kernel: a host test printed the sizes once), both
-//!   variants are 144 bytes on an LP64 machine (`Ext2Superblock` no larger than
-//!   `Superblock`, asserted below), so the slot grows by the enum's tag only,
-//!   `OnceStatic<UfsSuper>` 152 -> 160 bytes, 8 more per mount; the block stays in
-//!   `malloc`'s 512-byte bucket, so `vmstat -m`'s `UFS mount` row should not change (the
+//!   `UfsmountG` member, `bsd`'s ext2fs's `um_e2fs`, went with it). By the types,
+//!   FFS's is 112 bytes and EXT2FS's 120 since N9.3 (an owned array says no longer whose
+//!   allocator it is of; 144 each before), asserted below, so an FFS mount pays the enum's tag
+//!   and 8 bytes; the block stays in
+//!   `malloc`'s 512-byte bucket (asserted too), so `vmstat -m`'s `UFS mount` row should not change (the
 //!   requests are the C's).
 //!   `um_export` (`struct netexport`, the
 //!   NFS server's) is the mount's own since N6.7b0 (`Mount::export`, `kernel::fs::export`;
@@ -359,10 +358,10 @@ pub fn is_sequential<G: ProcGlue>(ump: &Ufsmount<G>, a: Daddr, b: Daddr) -> bool
     b == a.wrapping_add(ump.um_seqinc.get() as Daddr)
 }
 
-// EXT2FS's in-core super-block is no larger than FFS's, so `ufsmount_u` costs an FFS mount
-// the enum's tag only (the module's deviations).
+// EXT2FS's in-core super-block is 8 bytes larger than FFS's, so `ufsmount_u` costs an FFS
+// mount those and the enum's tag (the module's deviations).
 #[cfg(feature = "ext2fs")]
-const _: () = assert!(size_of::<Ext2Superblock>() <= size_of::<Superblock>());
+const _: () = assert!(size_of::<Ext2Superblock>() <= size_of::<Superblock>() + 8);
 /* </CODE> */
 
 /* <TESTS> */
@@ -388,6 +387,13 @@ mod tests {
         assert!(!ufsmnt_reserve(&held, usize::MAX, 10));
         assert!(!ufsmnt_reserve(&held, usize::MAX, 0));
         assert!(ufsmnt_reserve(&held, 1 << 40, 0), "no arena, no limit");
+    }
+
+    #[test]
+    fn a_mounts_block_is_of_the_512_byte_bucket() {
+        // With the counted handle's own words before it, at most three.
+        let size = size_of::<Ufsmount<TestGlue>>();
+        assert!(size > 256 && size + 24 <= 512, "{size}");
     }
 
     #[test]

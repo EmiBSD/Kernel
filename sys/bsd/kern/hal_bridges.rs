@@ -20,17 +20,16 @@
 //! `bsd`'s implementations of the `hal` runtime's bridges, and their registration.
 //!
 //! The runtime in `hal` (docs/ZERO_UNSAFE.md 0.1) names nothing of `bsd`: what it needs from
-//! the code still here (`curcpu()`, the sleep queues,
-//! `malloc(9)`, the console, `printf(9)` (N3.3, the kernel crate's
+//! the code still here (`curcpu()`, the sleep queues, the console, `printf(9)` (N3.3, the kernel crate's
 //! lines), and for the pmap (N3.1) amd64's CPUs
 //! of the TLB shootdown and `arc4random(9)`) arrives as one `&'static dyn Trait` per
 //! bridge, registered once. This file is those implementations: each method is one call into
 //! the legacy function of the same name and nothing else (a bridge carries no logic,
 //! section 0.3.2), with the C's modes spelled out; `Errno` is one type on both sides
 //! (`sysdefs::base::errno`, which `crate::sys::errno` re-exports).
-//! It writes no `unsafe` (decision 30: the memory bridges are safe traits). `pool(9)` is `hal`'s
-//! own since N9.2: what is left of it here is the call that installs what it asks of the kernel
-//! (`kernel::base::pool::install`).
+//! It writes no `unsafe` (decision 30: the memory bridges are safe traits). `pool(9)` and
+//! `malloc(9)` are `hal`'s own since N9.2 and N9.3: what is left of them here is the call that
+//! installs what both ask of the kernel (`kernel::base::pool::install`).
 //!
 //! They are registered in two groups around the machine's early init, both on the boot CPU,
 //! before interrupts and before any other CPU runs:
@@ -45,36 +44,16 @@
 //!   debugger, not in `uvm_fault` with no kernel map.
 //!
 //! That is the boot contract `hal`'s soundness rests on (`sys/hal/bridges.rs`,
-//! `sys/hal/mem/trust.rs`): the memory bridges are the kernel's own allocators, registered once.
+//! `sys/hal/mem/trust.rs`): what `hal`'s allocators ask is the kernel's own, installed once.
 //! The interrupt controller (`hal::cpu::intr::IntrHardware`) is no bridge since N7.2a3: the
 //! kernel's GIC driver installs itself at its attach (`hal::cpu::intr::install`).
 //! Registering does not call them; a bridge is used only by a piece whose subsystem is up.
 
-use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use hal::mem::malloc::Malloc;
 use hal::prf::Printf;
 
-use crate::kern::kern_malloc::{free, malloc};
 use crate::kern::subr_prf::printf;
-
-/// `malloc(9)`/`free(9)` of `sys/kern/kern_malloc.rs`.
-struct BsdMalloc;
-
-impl Malloc for BsdMalloc {
-    fn malloc(&self, size: usize, ty: i32, flags: i32) -> Option<(NonNull<u8>, usize)> {
-        malloc(size, ty, flags).map(|p| (p, size))
-    }
-
-    fn free(&self, ptr: NonNull<u8>, ty: i32, size: usize) {
-        free(ptr, ty, size);
-    }
-
-    fn nkmempages(&self) -> i32 {
-        crate::kern::kern_malloc::nkmempages() as i32
-    }
-}
 
 /// The CPUs as amd64's TLB shootdown and cache flush need them (`hal::vm::pmap::TlbCpus`):
 /// `CPU_INFO_FOREACH`, `cpu_is_running`, `ci_proc_pmap`, `x86_fast_ipi`,
@@ -146,7 +125,6 @@ impl Printf for BsdPrintf {
 /// The kernel's scheduler as `hal::sync::sleep`'s sleeps (`kernel::sched::KernelSleep`).
 static KERNEL_SLEEP: kernel::sched::KernelSleep<crate::kern::proc_glue::BsdProcGlue> =
     kernel::sched::KernelSleep::new();
-static BSD_MALLOC: BsdMalloc = BsdMalloc;
 /// What `hal`'s trap code asks for a kernel-mode fault (`hal::cpu::trap::KernelFault`, N4.8b) and what a trap from
 /// user mode asks the kernel through its door (`kernel::trap::UserTraps`, decision 56): the
 /// kernel's, over `bsd`'s threads.
@@ -256,10 +234,9 @@ pub fn hal_bridges_first() {
 /// The second group (the module docs), once, before `main()`; a second call changes nothing.
 pub fn hal_bridges_register() {
     let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
-    // What `hal`'s pool(9) asks of the kernel (its pages, the uptime, yield()), before the first
-    // pool; installed here while the kernel cannot name the threads' glue (N9.14).
+    // What `hal`'s pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
+    // before the first of either; installed here while the kernel cannot name the threads' glue (N9.14).
     let _ = kernel::base::pool::install::<crate::kern::proc_glue::BsdProcGlue>();
-    let _ = hal::bridges::register_malloc(&BSD_MALLOC);
     // What the machine's trap code asks (N4.8b), and the kernel's door for a trap from user
     // mode (decision 56: the kernel's own table, which the kernel cannot fill itself while its
     // process code is generic over bsd's glue): before the first thread runs.

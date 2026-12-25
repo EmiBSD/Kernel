@@ -71,7 +71,7 @@
 //! `autoconf.rs` (`device_register`).
 //!
 //! A softc is a `#[repr(C)]` struct whose first field is the [`Device`], allocated by
-//! `config_make_softc` with `malloc(ca_devsize, M_DEVBUF, M_NOWAIT|M_ZERO)` as in C; its type
+//! `config_make_softc` as `ca_devsize` zeroed bytes of `M_DEVBUF` as in C; its type
 //! implements [`Softc`] and the driver recovers it from the `&Device` it is handed with
 //! [`Device::softc`], the C's `(struct foo_softc *)self`.
 //!
@@ -85,10 +85,10 @@
 //!   `cf_driver`, a `-1` root); `cf_parents` and `cf_loc` are slices too. `config(8)`'s free
 //!   `{0}` slots are [`Cfdata::free`] entries, whose attachment and driver are the statics
 //!   [`CFATTACH_NULL`] and [`CFDRIVER_NULL`] instead of NULL.
-//! - `cd_devs` holds `Option<NonNull<Device>>` slots (the C's `void *`), read through
-//!   [`Cfdriver::cd_dev`]; `dv_ref` is atomic, as `atomic_inc_int` makes it in C.
-//! - Fields autoconfiguration changes after boot (`cf_unit`, `cf_fstate`, `cd_devs`,
-//!   `cd_ndevs`, every `struct device` member) are `Cell`s: the C changes them under the
+//! - `cd_devs` is an owned array of `Option<NonNull<Device>>` slots (the C's `void *`), read
+//!   through [`Cfdriver::cd_dev`], and `cd_ndevs` its length; a [`Device`] owns the block it
+//!   heads (`dv_block`, N9.3); `dv_ref` is atomic, as `atomic_inc_int` makes it in C.
+//! - Fields autoconfiguration changes after boot (`cf_unit`, `cf_fstate`, `cd_devs`, every `struct device` member) are `Cell`s: the C changes them under the
 //!   kernel lock, which a single CPU without preemption provides here.
 //! - The prototypes of the suspend/resume (`request_sleep`, `sleep_state`, ...), root-device
 //!   (`findblkmajor`, `setroot`, `parsedisk`, ...) functions belong to files that are not
@@ -113,6 +113,8 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::AtomicI32;
+
+use hal::mem::malloc::MArray;
 
 // The constants and the classes are the kernel's (N7.1a), under their names here.
 pub use kernel::dev::device::{
@@ -155,6 +157,20 @@ pub struct Device {
     pub dv_flags: Cell<i32>,
     /// `dv_ref`: ref count.
     pub dv_ref: AtomicI32,
+    /// The block this device heads, its softc, freed when `dv_ref` falls to 0
+    /// (`device_unref`); `None` for a device made by hand.
+    pub dv_block: Cell<Option<MArray<SoftcChunk>>>,
+}
+
+/// What a softc's block is made of: malloc(9)'s alignment, whatever the softc is.
+#[repr(align(16))]
+pub struct SoftcChunk {
+    _bytes: [u8; 16],
+}
+
+impl SoftcChunk {
+    /// As `config_make_softc` allocates them (`M_ZERO`).
+    pub const ZERO: Self = Self { _bytes: [0; 16] };
 }
 
 impl Device {
@@ -410,18 +426,19 @@ pub struct Cfattach {
     pub ca_activate: Option<CaActivateFn>,
 }
 
+/// A slot of `cd_devs`: the unit's device, if one attached.
+pub type DevSlot = Cell<Option<NonNull<Device>>>;
+
 /// `struct cfdriver`: one per driver.
 pub struct Cfdriver {
-    /// `cd_devs`: devices found, `cd_ndevs` slots indexed by unit (`mallocarray`ed).
-    pub cd_devs: Cell<*mut Option<NonNull<Device>>>,
+    /// `cd_devs`: devices found, `cd_ndevs` slots indexed by unit; `None` without any.
+    pub cd_devs: Cell<Option<MArray<DevSlot>>>,
     /// `cd_name`: device name.
     pub cd_name: &'static [u8],
     /// `cd_class`: device classification.
     pub cd_class: Devclass,
     /// `cd_mode`: device type subclassification (`CD_*`).
     pub cd_mode: i32,
-    /// `cd_ndevs`: size of `cd_devs` array.
-    pub cd_ndevs: Cell<i32>,
     /// The kernel's `cd_devs` (N7.1a): the attached devices' nodes, of which `cd_devs` and
     /// `cd_ndevs` are the mirror.
     pub cd_units: UnitTable,
@@ -431,28 +448,38 @@ impl Cfdriver {
     /// `{ NULL, "name", class, mode }`: a driver with no units yet.
     pub const fn new(cd_name: &'static [u8], cd_class: Devclass, cd_mode: i32) -> Self {
         Self {
-            cd_devs: Cell::new(core::ptr::null_mut()),
+            cd_devs: Cell::new(None),
             cd_name,
             cd_class,
             cd_mode,
-            cd_ndevs: Cell::new(0),
             cd_units: UnitTable::new(),
         }
     }
 
     /// `cd->cd_devs[unit]`, `None` outside the array or for an empty slot.
     pub fn cd_dev(&self, unit: i32) -> Option<NonNull<Device>> {
-        if unit < 0 || unit >= self.cd_ndevs.get() {
-            return None;
-        }
-        // SAFETY: `cd_devs` has `cd_ndevs` initialised slots: the kernel's hooks keep the
-        // mirror the size of its unit table (`subr_autoconf.rs`'s `mirror_resize`, which
-        // zeroes the new slots), under the tree's lock as the C's kernel lock.
-        unsafe { *self.cd_devs.get().add(unit as usize) }
+        let slot = self.devs().get(usize::try_from(unit).ok()?)?;
+        slot.get()
+    }
+
+    /// `cd_ndevs`: size of `cd_devs` array.
+    pub fn cd_ndevs(&self) -> i32 {
+        self.devs().len() as i32
+    }
+
+    /// The slots of `cd_devs`, for the caller to use at once: a unit that attaches may put
+    /// another array in this one's place.
+    pub(crate) fn devs(&self) -> &[DevSlot] {
+        // SAFETY: the array is replaced only by the kernel's hooks (`subr_autoconf.rs`'s
+        // `mirror_resize`), under the tree's lock and the kernel lock, which the drivers'
+        // readers hold too, as in the C; no caller keeps the slice over a call that attaches
+        // or detaches (`cd_dev` and `cd_ndevs` answer by value, the hooks replace the array
+        // after their last use of it).
+        unsafe { (*self.cd_devs.as_ptr()).as_deref() }.unwrap_or_default()
     }
 }
 
-// SAFETY: `cd_devs` and `cd_ndevs` change only in the kernel's hooks, under its tree lock
+// SAFETY: `cd_devs` and its slots change only in the kernel's hooks, under its tree lock
 // (`mirror_set`, `mirror_resize`), and are read by the drivers under the kernel lock as in
 // LZ; `cd_units` is `Sync` itself.
 unsafe impl Sync for Cfdriver {}
@@ -527,7 +554,7 @@ mod tests {
     #[test]
     fn cfdriver_starts_without_units() {
         static CD: Cfdriver = Cfdriver::new(b"test", DV_DULL, 0);
-        assert_eq!(CD.cd_ndevs.get(), 0);
+        assert_eq!(CD.cd_ndevs(), 0);
         assert!(CD.cd_dev(0).is_none());
         assert!(CD.cd_dev(-1).is_none());
     }

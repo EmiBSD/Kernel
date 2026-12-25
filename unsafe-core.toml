@@ -50,9 +50,6 @@ paths = [
     "sys/bsd/kern/kern_rwlock.rs",
     "sys/bsd/sys/refcnt.rs",
     # Per-CPU data and SMR.
-    # Allocators.
-    "sys/bsd/sys/malloc.rs",
-    "sys/bsd/kern/kern_malloc.rs",
     # Lists and trees.
     "sys/bsd/sys/queue.rs",
     "sys/bsd/sys/tree.rs",
