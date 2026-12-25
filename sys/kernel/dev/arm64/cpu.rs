@@ -54,9 +54,9 @@
 //!   thread's idle check): a boot then stalled for ever in `cpu_boot_secondary` (LZ, M11e).
 //!   The event stream bounds every such lost event; Linux keeps it on for the same reason.
 //!   LZ's deviation, kept.
-//! - Fixed here: [`cpu_boot_secondary`] says `cpuN: not running`, once, when a CPU it let go has
-//!   not reported within ten seconds; the C waits for it in silence for ever
-//!   (docs/OPENBSD_BUGS.md 1130). The wait goes on.
+//! - A diagnostic the C lacks: [`cpu_boot_secondary`] says `cpuN: not running`, once, when a CPU
+//!   it let go has not reported within ten seconds. The wait itself is the C's, with no limit:
+//!   a CPU that never comes still stops the boot there (docs/OPENBSD_BUGS.md 1130).
 //! - The spin table (U31.2, N7.2c c1): `cpu_start_spin_table` maps the release page
 //!   non-cacheable with the kernel's `map_device` where the C maps it at the zero page's slot
 //!   for the CPU with `pmap_kenter_cache`, and refuses a release page that is managed memory
