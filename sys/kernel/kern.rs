@@ -235,7 +235,6 @@ use hal::mem::pool::PoolArc;
 use sysdefs::sig::signal::SIGPIPE;
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
 use crate::base::reboot::COLD;
 use crate::file::event::KqRef;
 use crate::file::pipe::PipeEnd;
@@ -356,7 +355,7 @@ impl ProcGlue for Kern {
     }
 
     fn log(level: i32, args: core::fmt::Arguments<'_>) {
-        crate::base::prf::log(level, args);
+        crate::base::prf::vlog::<Self>(Some(level), args);
     }
 
     /// The thread of a write or of a broken promise is the running one: a `uio` names
@@ -411,7 +410,7 @@ impl FileGlue for Kern {
     }
 
     fn tablefull(tab: &str) {
-        crate::base::prf::log(LOG_ERR, format_args!("{tab}: table is full\n"));
+        crate::base::prf::tablefull(tab);
     }
 
     fn kqueue_file(kq: KqRef<Kern>) -> (&'static dyn FileOps<Self>, FileData<Kern>) {

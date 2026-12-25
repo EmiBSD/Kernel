@@ -53,13 +53,13 @@ use hal::user::UserPtr;
 use kernel::file::pipe::Pipes;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panic;
 use crate::machine::intr::IPL_MPFLOOR;
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
 use crate::sys::syscallargs::{SysPipe2Args, SysPipeArgs};
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
+use kernel::assert::kpanic;
 
 /// The pipe buffers' pages: the kernel's `km_alloc` (`kernel::vm::km`, `kv_any` with
 /// `kp_pageable`).
@@ -91,7 +91,7 @@ pub fn sys_pipe2(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(
 /// `pipe_init`: the pool of pipe pairs (`pipepl`, `IPL_MPFLOOR`, `PR_WAITOK`).
 pub fn pipe_init() {
     if let Err(error) = PIPES.init(IPL_MPFLOOR) {
-        panic(format_args!("pipe_init: {:?}", error));
+        kpanic(format_args!("pipe_init: {:?}", error));
     }
 }
 /* </CODE> */

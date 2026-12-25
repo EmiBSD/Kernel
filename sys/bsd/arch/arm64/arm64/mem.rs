@@ -108,7 +108,7 @@ use core::sync::atomic::Ordering;
 
 use crate::ddb::db_command::take_token;
 use crate::kern::kern_rwlock::{rw_enter, rw_exit};
-use crate::kern::subr_prf::panic;
+use kernel::assert::kpanic;
 use kernel::base::sysctl::{ALLOWKMEM, SECURELEVEL};
 use kernel::proc::suser;
 
@@ -170,7 +170,7 @@ fn mm_physrw(uio: &mut Uio<'_>) -> Result<(), Errno> {
     let c = uio.uio_resid.min(PAGE_SIZE - o).min(MEM_CHUNK);
     let pa = Paddr::new(uio.uio_offset as usize);
     let Some(phys) = PHYS_KCOPY.get() else {
-        panic(format_args!("/dev/mem before its token was taken"));
+        kpanic(format_args!("/dev/mem before its token was taken"));
     };
 
     // The physical side is the C's `uiomove((caddr_t)vmmap + o, c, uio)`'s kernel buffer (a
@@ -195,7 +195,7 @@ pub fn mmrw(dev: Dev, uio: &mut Uio<'_>, _flags: i32) -> Result<(), Errno> {
     }
     while uio.uio_resid > 0 && error.is_ok() {
         let Some(iov) = uio.uio_iov.first() else {
-            panic(format_args!("mmrw"));
+            kpanic(format_args!("mmrw"));
         };
         let iov_len = iov.iov_len;
         if iov_len == 0 {

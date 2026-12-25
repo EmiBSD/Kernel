@@ -51,7 +51,7 @@
 //!   module's `x::` stands before it, `x` an identifier other than a keyword (`self`,
 //!   `super`, `crate` and `Self` name modules); `r#hal` is `hal`, `r#kernel` is `kernel`.
 //!   Linked into the kernel image, `abi` shares `hal`'s statics, and the rest of `hal`'s and
-//!   `kernel`'s public API acts on the kernel's own state (`hal::cpu::set_panicking`, the
+//!   `kernel`'s public API acts on the kernel's own state (`hal::cpu::set_current`, the
 //!   kcopy tokens, the kernel's tables). The rule is textual: it trusts what the allowed
 //!   modules export (a `pub` item added to `kernel::api`, or a `pub use` added to
 //!   `hal::syscall`, widens it without a change under `sys/abi/`), and like R1-R5 it reads only
@@ -917,8 +917,8 @@ mod tests {
         clean("fn f(s: S) { s.hal.cpu(); }\n");
         clean("//! See `hal::cpu`.\n/// `hal::user::UserPtr`.\nfn f() {}\n");
         // A path outside the list: a `use`, a qualified call, a leading `::`, in a group.
-        one("use hal::cpu::set_panicking;\n", "R6");
-        one("fn f() { hal::cpu::set_panicking(); }\n", "R6");
+        one("use hal::cpu::set_current;\n", "R6");
+        one("fn f() { hal::cpu::intr_enable(); }\n", "R6");
         one(
             "fn f() { let t = ::hal::user::KcopyToken::take(); }\n",
             "R6",
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn r6_hal_after_a_keyword_a_range_or_as_a_raw_identifier() {
         // Review 2's B1: a keyword before `::hal` leaves it the crate's path.
-        one("use ::hal::cpu::set_panicking;\n", "R6");
+        one("use ::hal::cpu::set_current;\n", "R6");
         one("use ::hal::cpu::x;\n", "R6");
         one("pub use ::hal::user::KcopyToken;\n", "R6");
         one("fn f() -> u32 { return ::hal::cpu::x(); }\n", "R6");

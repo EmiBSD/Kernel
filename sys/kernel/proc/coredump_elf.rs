@@ -204,7 +204,7 @@ use super::exec::{M_TEMP, sigcode_image, sigcode_size};
 use super::exec_elf::{ELF_TARG_CLASS, ELF_TARG_DATA, ELF_TARG_MACH};
 use super::{ProcGlue, THREAD_PID_OFFSET, Thread};
 use crate::assert::kassert;
-use crate::base::log::snprintf;
+use crate::base::prf::snprintf;
 use crate::vm::map::Vmspace;
 use crate::vm::types::CoredumpSeg;
 use crate::vm::unix::uvm_coredump_walkmap;

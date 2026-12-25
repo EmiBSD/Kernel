@@ -68,6 +68,7 @@
 //!
 //! Upstream: sys/sys/endian.h @ 3ce1f3f79392
 //! Upstream: sys/sys/_endian.h @ 3ce1f3f79392
+//! LZ: sys/sys/endian.rs@e8249449d905
 //!
 //! The network headers (`netinet/in.h`, `netinet/ip.h`, ...) keep wire fields in network
 //! order, as the C does; these are the conversions between that order and the host's.
@@ -87,6 +88,12 @@
 //! - `swap16_multi(v, n)` takes `&mut [u16]`; the length travels with the slice.
 //! - The in-place `NTOHL(x)`, `NTOHS(x)`, `HTONL(x)`, `HTONS(x)` ("ancient stuff") are not
 //!   defined: Rust writes `x = ntohl(x)`.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {}
 
 /// Byte order of little-endian machines.
 pub const _LITTLE_ENDIAN: i32 = 1234;

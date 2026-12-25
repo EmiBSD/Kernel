@@ -636,7 +636,7 @@ pub(crate) fn cons_test_lock() -> ConsTestLock {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The table: one entry per registration, selection, the polled routines' rules (the NUL,
     // the carriage return, the counted polling), the bell, kern.consdev; /dev/console's
     // vnode reference and TIOCCONS. The table is global, so every test holds
@@ -721,6 +721,20 @@ mod tests {
 
     fn out() -> Vec<(u8, Dev, i32)> {
         OUT.with(|o| core::mem::take(&mut *o.borrow_mut()))
+    }
+
+    /// A recording device selected as the console, for a test of what `printf(9)` prints: hold the
+    /// lock while [`printed`] is asked.
+    pub(crate) fn recording_console() -> ConsTestLock {
+        let lock = cons_test_lock();
+        cn_select(cn_register(&A_CN, &A, CN_MIDPRI));
+        out();
+        lock
+    }
+
+    /// The bytes this thread put on [`recording_console`]'s device since the last call.
+    pub(crate) fn printed() -> Vec<u8> {
+        out().into_iter().map(|(_, _, c)| c as u8).collect()
     }
 
     #[test]

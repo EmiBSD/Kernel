@@ -59,6 +59,7 @@
 //! `do_powerdown`, `powerdown_task` and `powerbutton_event`, the power button's path from
 //! acpi(4) to init. `sys_sysarch`, the `sysent[]` row of `sysarch(2)` (the C's
 //! `sys_machdep.c`, LZ 0925b8a94390), is a forward to the kernel's `kernel::proc::sysarch`,
+//! `sys_sendsyslog`, the row of `sendsyslog(2)`, to `kernel::base::log`,
 //! and `sys_pledge`, the row of `pledge(2)`, to `kernel::proc::pledge` (N8.9c: `kern_pledge.c`
 //! has no copy here any more; the row goes with the table at N9).
 //!
@@ -73,12 +74,18 @@ use hal::user::UserPtr;
 
 use crate::sys::errno::Errno;
 use crate::sys::proc::Proc;
-use crate::sys::syscallargs::{SysPledgeArgs, SysRebootArgs, SysSysarchArgs};
+use crate::sys::syscallargs::{SysPledgeArgs, SysRebootArgs, SysSendsyslogArgs, SysSysarchArgs};
 use crate::sys::systm::{SysArgs, sysargs};
 use crate::sys::types::Register;
 
 /// `rebooting`: the kernel's (`kernel::base::reboot`, N4.8a).
 pub use kernel::base::reboot::REBOOTING;
+
+/// `sendsyslog(2)`'s `sysent[]` row (`NOLOCK`): the kernel's ([`kernel::base::log::sys_sendsyslog`]).
+pub fn sys_sendsyslog(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
+    let uap: &SysSendsyslogArgs = sysargs(v);
+    kernel::base::log::sys_sendsyslog(p, uap.buf.get().addr(), uap.nbyte.get(), uap.flags.get())
+}
 
 /// `reboot(2)`'s `sysent[]` row: the kernel's ([`kernel::base::reboot::sys_reboot`]: `suser`, the
 /// secondary CPUs stopped, then `reboot`); it returns only `suser`'s error.
@@ -105,12 +112,6 @@ pub fn sys_pledge(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<
         UserPtr::<u8>::new(uap.promises.get().addr()),
         UserPtr::<u8>::new(uap.execpromises.get().addr()),
     )
-}
-
-/// `reboot`: the kernel's (`kernel::base::reboot::reboot`: the clock bookkeeping stopped,
-/// `rebooting` set, the machine's `boot(9)`, arm64's the kernel's since N7.boot9).
-pub fn reboot(howto: i32) -> ! {
-    kernel::base::reboot::reboot::<crate::kern::proc_glue::BsdProcGlue>(howto)
 }
 
 /* </CODE> */

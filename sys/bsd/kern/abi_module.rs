@@ -43,13 +43,14 @@ use hal::ds::pin::pin_static;
 use kernel::syscall::{LegacySyscalls, install_legacy_syscalls};
 
 use crate::kern::init_sysent::SYSENT;
-use crate::kern::subr_prf::panic;
 use crate::machine::cpu::curproc;
 use crate::sys::errno::Errno;
 use crate::sys::syscall::SYS_MAXSYSCALL;
 use crate::sys::syscall_mi::mi_syscall;
 use crate::sys::systm::SysArgs;
 use crate::sys::types::Register;
+use kernel::assert::kpanic;
+use kernel::base::prf::printf;
 
 /// The `sysent[]` rows, the kernel's `LegacySyscalls` bridge (`bridges.toml`, paid by N9).
 struct BsdLegacySyscalls;
@@ -79,7 +80,7 @@ static LEGACY_SYSCALLS: BsdLegacySyscalls = BsdLegacySyscalls;
 /// CPU.
 pub fn legacy_syscall(code: Register, args: &SysArgs, rval: &mut [Register; 2]) -> Result<(), i32> {
     let Some(p) = curproc() else {
-        panic(format_args!("syscall: no curproc"));
+        kpanic(format_args!("syscall: no curproc"));
     };
     let error = if code <= 0 || code as usize >= SYS_MAXSYSCALL {
         Err(Errno::ENOSYS)
@@ -95,10 +96,13 @@ pub fn legacy_syscall(code: Register, args: &SysArgs, rval: &mut [Register; 2]) 
 /// before it, which no system call may find out later.
 pub fn abi_boot() {
     if install_legacy_syscalls(&LEGACY_SYSCALLS).is_err() {
-        panic(format_args!("abi: the sysent[] rows were registered twice"));
+        kpanic(format_args!("abi: the sysent[] rows were registered twice"));
     }
     let info = abi::sysent::INFO;
-    crate::kprintf!("abi: {} syscalls, {} native\n", info.syscalls, info.native);
+    printf(format_args!(
+        "abi: {} syscalls, {} native\n",
+        info.syscalls, info.native
+    ));
 }
 /* </CODE> */
 

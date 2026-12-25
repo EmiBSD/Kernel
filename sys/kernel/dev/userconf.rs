@@ -131,8 +131,7 @@ use libkern::string::getsn::getsn;
 
 use libkern::string::strncasecmp::strncasecmp;
 
-use crate::base::log::snprintf;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::autoconf::AUTOCONF_VERBOSE;
 use crate::dev::device::{
     FSTATE_DNOTFOUND, FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR,

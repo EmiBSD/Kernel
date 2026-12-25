@@ -88,6 +88,7 @@
 //!
 //! Upstream: sys/sys/types.h @ 3ce1f3f79392
 //! Upstream: sys/sys/_types.h @ 3ce1f3f79392
+//! LZ: sys/sys/types.rs@e8249449d905
 //!
 //! Widths are those of `<machine/_types.h>` on amd64 and arm64, which agree (both are LP64).
 //!
@@ -106,8 +107,51 @@
 //! - `__mbstate_t`, the userland prototypes (`lseek`, `ftruncate`, `truncate`) and the forward
 //!   `struct` declarations have no kernel-side counterpart.
 //! - `label_t` is machine-dependent and lives in `arch/<arch>/include/_types.rs`.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::param::{PAGE_MASK, PAGE_SHIFT};
+
+crate::c_abi! {
+    after "sys/socket.h", "netinet/in.h";
+    typedef blkcnt_t = Blkcnt;
+    typedef blksize_t = Blksize;
+    typedef clock_t = Clock;
+    typedef clockid_t = Clockid;
+    typedef cpuid_t = Cpuid;
+    typedef dev_t = Dev;
+    typedef fixpt_t = Fixpt;
+    typedef fsblkcnt_t = Fsblkcnt;
+    typedef fsfilcnt_t = Fsfilcnt;
+    typedef gid_t = Gid;
+    typedef id_t = Id;
+    typedef in_addr_t = InAddr;
+    typedef in_port_t = InPort;
+    typedef ino_t = Ino;
+    typedef key_t = Key;
+    typedef mode_t = Mode;
+    typedef nlink_t = Nlink;
+    typedef off_t = Off;
+    typedef pid_t = Pid;
+    typedef rlim_t = Rlim;
+    typedef sa_family_t = SaFamily;
+    typedef segsz_t = Segsz;
+    typedef socklen_t = Socklen;
+    typedef suseconds_t = Suseconds;
+    typedef time_t = Time;
+    typedef timer_t = Timer;
+    typedef uid_t = Uid;
+    typedef useconds_t = Useconds;
+    typedef register_t = Register;
+    typedef daddr32_t = Daddr32;
+    typedef daddr_t = Daddr;
+    typedef vaddr_t = Vaddr;
+    typedef paddr_t = Paddr;
+    typedef vsize_t = Vsize;
+    typedef psize_t = Psize;
+}
 
 /// Blocks allocated for a file (`blkcnt_t`).
 pub type Blkcnt = i64;

@@ -60,7 +60,7 @@ use crate::kern::kern_time::{
     sys_adjfreq, sys_adjtime, sys_clock_getres, sys_clock_gettime, sys_clock_settime,
     sys_getitimer, sys_gettimeofday, sys_nanosleep, sys_profil, sys_setitimer, sys_settimeofday,
 };
-use crate::kern::kern_xxx::{sys_pledge, sys_reboot, sys_sysarch};
+use crate::kern::kern_xxx::{sys_pledge, sys_reboot, sys_sendsyslog, sys_sysarch};
 use crate::kern::pipe_glue::{sys_pipe, sys_pipe2};
 use crate::kern::socket_glue::{
     sys_accept, sys_accept4, sys_bind, sys_connect, sys_getpeername, sys_getrtable,
@@ -68,7 +68,6 @@ use crate::kern::socket_glue::{
     sys_sendmmsg, sys_sendmsg, sys_sendto, sys_setrtable, sys_setsockopt, sys_shutdown, sys_socket,
     sys_socketpair, sys_ypconnect,
 };
-use crate::kern::subr_log::sys_sendsyslog;
 use crate::kern::sys_futex::sys_futex;
 use crate::kern::sys_generic::{
     sys_ioctl, sys_poll, sys_ppoll, sys_pselect, sys_read, sys_readv, sys_select, sys_utrace,

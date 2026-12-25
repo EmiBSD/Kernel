@@ -100,8 +100,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
-use crate::base::log::snprintf;
-use crate::base::prf::printf;
+use crate::base::prf::{printf, snprintf};
 use crate::dev::autoconf::{config_defer, config_detach_children, config_found};
 use crate::dev::device::{
     Aux, CD_SKIPHIBERNATE, DV_DULL, DVACT_RESUME, Deferred, DevRef, Devclass, Driver, Ident,

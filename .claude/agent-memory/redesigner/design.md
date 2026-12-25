@@ -767,5 +767,7 @@ metadata:
 - When a trait method's last caller moves, trim the contract (trait, arm64, host double) in a commit before deleting the adapter file: the file's last importers are usually those dead methods. (N9.5)
 - A lent value in a closure (`with_user_vmspace(p, |vm| ..)`) turns a `?` inside into the closure's own: give the closure its `Result` type explicitly (`Ok::<(), E>(())`), and end the loan before the call that replaces the value.
 - A thread's own pin is not worth a member: `current_pin_of` proves it by comparing with `curproc`; a function that takes any other thread takes its pin.
+- (N9.11a) When a check that the C's macro makes before the call (`if (splassert_ctl > 0)`) moves under a crate that cannot see the variable, the gate belongs in the function behind the slot; look for it whenever a report goes through `hal` (kern.splassert=0 panicked from N7.2a2 to N9.11).
+- (N9.11a) A printer that only the debugger uses needs no glue: give `db_printf` its own sink instead of a flag of the glue-generic `kputchar`, and hal's panic path stays callable before any glue exists.
 - (N9.6) A legacy `sysctlfn` over `oldp`/`oldlenp`/`newp`/`newlen` moves onto the kernel's helpers by building one `SysctlReq` at its top: the signature, its callers and the machine contract stay for the slice that owns them.
 - (N9.8) A forwarding hook goes at once from the trait, the test macros and every glue; what stays a hook is what a test doubles or what only the booting kernel has. Count the doubles (`grep` the test modules) before choosing.

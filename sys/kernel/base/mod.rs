@@ -28,6 +28,7 @@ pub mod extent;
 pub mod idxq;
 pub mod init;
 pub mod log;
+pub mod panic;
 pub mod pool;
 pub mod prf;
 pub mod reboot;

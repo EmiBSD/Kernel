@@ -79,7 +79,7 @@ pub(crate) mod reftest;
 extern crate alloc;
 
 pub mod api;
-pub(crate) mod assert;
+pub mod assert;
 pub mod base;
 pub mod crypto;
 pub mod dev;

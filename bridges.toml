@@ -73,21 +73,6 @@ trait = "ConsDev"
 for = ["sys/kernel/dev/cons.rs"]
 paid_by = "N9"
 
-# bsd: printf of sys/kern/subr_prf.rs (the console and the message buffer, under printf's lock),
-# and its log(9) (N4.7b: kernel::tty::pty's tablefull; N4.8a: kernel::time::tc's clock-step line),
-# implemented by sys/kern/hal_bridges.rs (BsdPrintf) and registered before main(); the kernel
-# crate's lines (kernel::base::prf: unported!, vm::page, vm::pmemrange, vm::km) go through it.
-# N7.2a2: splassert_fail (hal::cpu::intr::splassert_check's report, under bsd's
-# splassert_ctl), so the kernel's GICs check splassert as LZ's table did (both since N7.2a3).
-# N7.2c c2: fault (the trap code's fault(): bsd's panicstr claimed for the machine's ci_panicbuf,
-# db_printf; arm64's Machine::fault), which the gone CpuHooks bridge carried; default the line.
-# subr_prf goes with the bsd crate.
-# hal::prf::Printf
-[[bridge]]
-trait = "Printf"
-for = ["sys/hal/prf.rs", "sys/kernel/dev/ic/pluart.rs"]
-paid_by = "N9"
-
 # bsd: CPU_INFO_FOREACH, cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with
 # LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB and wbinvd_on_all_cpus (sys/arch/amd64/amd64/{cpu,ipi}.rs),
 # for amd64's TLB shootdown and cache flush, implemented by sys/kern/hal_bridges.rs
@@ -239,9 +224,9 @@ paid_by = "N9"
 # bsd: the sysctl(2) nodes of the subsystems still in bsd, registered by id with
 # kernel::base::sysctl's dispatcher by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
 # hal_bridges_register, N4.6b): the net tree (N9.1), machdep's (N9.12) and ddb's (N9.11),
-# kern.malloc (N9.3), and the variable of kern.splassert (N9.11). Each registration leaves with
-# its subsystem. Every other name is the dispatcher's own since N9.6: it names the kernel's nodes
-# and variables, as the C's switch does. Decision 46: the C's sysctlfn dispatch as one trait.
+# and kern.malloc (N9.3). Each registration leaves with its subsystem. Every other name is the
+# dispatcher's own since N9.6: it names the kernel's nodes and variables, as the C's switch
+# does. Decision 46: the C's sysctlfn dispatch as one trait.
 # kernel::base::sysctl::SysctlNode
 [[bridge]]
 trait = "SysctlNode"

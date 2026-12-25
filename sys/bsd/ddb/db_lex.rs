@@ -73,8 +73,8 @@ use crate::sys::staticcell::StaticCell;
 use crate::ddb::db_command::{DbResult, db_error};
 use crate::ddb::db_input::db_readline;
 use crate::ddb::db_output::DB_RADIX;
-use crate::kern::subr_prf::db_printf;
 use crate::machine::db_machdep::DbExpr;
+use kernel::base::prf::db_printf;
 
 /// The token values of `<ddb/db_lex.h>`, with the C's names.
 #[allow(non_upper_case_globals)] // the C names

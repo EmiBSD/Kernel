@@ -72,11 +72,6 @@
 //! - A memory map without a descriptor size maps nothing (the C would divide by zero); one
 //!   whose runtime regions name kernel memory installs no runtime (a line says so; the C would
 //!   map them).
-//! - The vendor string's characters reach `printf` as `char`s, so a `CHAR16` whose low byte is
-//!   0x80 or above prints two bytes (its UTF-8) where the C's `%c` prints one: the kernel's
-//!   `printf(9)` path takes formatted text, and a byte path is `bsd`'s `subr_prf` to give
-//!   (EDK II's vendor string is ASCII). Inherited: LZ prints the same way
-//!   (`efi_machdep.rs`'s `char::from(c as u8)`).
 //! - `efi.c` (`/dev/efi`, the variable services, the ESRT) and `smbios0 at efi?` are not
 //!   ported (LZ's gaps): the `smbios` offer finds no driver, `sc_esrt` has no member.
 //!

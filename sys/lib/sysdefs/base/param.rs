@@ -67,8 +67,12 @@
 //! - N9.0.1: moved out of `bsd` before it is deleted, unchanged; `_DEV_BSHIFT` came along
 //!   because `dbtob` is written over it. The page size was an inline module of `base/mod.rs`.
 //! - The function-like macros are `const fn`s of the C's name, as LZ had them.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::syslimits::{_MAXCOMLEN, LOGIN_NAME_MAX};
+
+crate::c_abi! {}
 
 /// `BSD`: system version (year & month).
 pub const BSD: u32 = 199306;

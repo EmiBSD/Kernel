@@ -84,54 +84,87 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The kernel crate's `printf(9)`, `tprintf(9)` and its visible stubs
-//! (`.claude/rules/scope-and-stubs.md`).
+//! `printf(9)`, `log(9)`, `snprintf(9)`, `tprintf(9)` and the visible stubs
+//! (`.claude/rules/scope-and-stubs.md`): `kern/subr_prf.c`'s formatted output.
 //!
 //! Upstream: sys/kern/subr_prf.c @ 3ce1f3f79392
 //! Upstream: sys/sys/tprintf.h @ 3ce1f3f79392
-//! LZ: sys/kern/subr_prf.rs@3c62ede68802
+//! LZ: sys/kern/subr_prf.rs@e8249449d905
 //! LZ: sys/sys/tprintf.rs@3c62ede68802
 //!
-//! [`printf`] is `hal::prf::printf`, and [`log`] `log(9)`, `bsd`'s `printf(9)` and `log(9)`
-//! through the `Printf` bridge: the console and the message buffer, so a line the C prints
-//! shows in `dmesg` as it did in LZ. [`unported!`] is `bsd`'s `unported!`
-//! (`sys/kern/unported.rs`) for the code that moved here: the first time a site runs it prints
-//! `unported: <name>` once, through [`printf`], and it evaluates to `Errno::ENOSYS`, so an
-//! inherited gap stays as visible on the transcript as it was in LZ. [`tprintf_open`],
-//! [`tprintf`] and [`tprintf_close`] are `subr_prf.c`'s (`NFSSERVER || NFSCLIENT`; nfs's
-//! `nfs_msg` is their one caller): a message to a process's controlling terminal and to the
-//! log.
+//! Every caller of the image uses [`printf`] and [`log`], which are `hal::prf`'s: the lines of
+//! `hal` and of this crate go through the one slot. What the boot puts in it is [`KernPrintf`],
+//! and its output is made here. [`kprintf`] sends each character where its flags say
+//! ([`kputchar`]): to the console or to the terminal `TIOCCONS` chose (`TOCONS`), to a
+//! process's terminal (`TOTTY`), to the message buffer (`TOLOG`), so a line shows in `dmesg` and
+//! on `/dev/klog`. `kprintf_mutex` keeps the console's lines whole. [`db_printf`] is ddb's:
+//! paginated by the debugger's own output and kept in the message buffer while `db_log` says so.
+//! What a `panic(9)` prints and does is `crate::base::panic`'s.
+//!
+//! [`unported!`] is for a gap: the first time a site runs it prints `unported: <name>` once, and
+//! it evaluates to `Errno::ENOSYS`. [`tprintf_open`], [`tprintf`] and [`tprintf_close`]
+//! (`NFSSERVER || NFSCLIENT` in the C; nfs's `nfs_msg` is their one caller) send a message to a
+//! process's controlling terminal and to the log.
 //!
 //! ## Deviations
-//! - `tprintf` takes `fmt::Arguments` (the C's format and `va_list`).
+//! - The format engine is `core::fmt`: `fmt::Arguments` is the C's format and `va_list`, so
+//!   `printf`/`vprintf` and `snprintf`/`vsnprintf` are one function each. `%b` is [`Bitmask`],
+//!   `%s` of a byte string [`Str`].
+//! - `v_putc` is fixed to `cnputc`, and `printf_flags` to `TOCONS | TOLOG` (`BOOT_QUIET` is not
+//!   configured).
+//! - A character for `constty` that would wait for that tty (held on this CPU, its state on
+//!   another, or `SCHED_LOCK` held here: `tputchar_try`) goes to the console instead.
+//! - The text of a `panic(9)` goes through its CPU's buffer as UTF-8 (`hal::panic`), so a byte
+//!   of a name above 0x7f prints as two there; everywhere else it is the byte, as the C's.
 //!
 //! ## Redesign
-//! - LZ's `tprintf_open`/`tprintf`/`tprintf_close` were `bsd`'s `subr_prf.rs`, over its
-//!   `kprintf_tp` and `kputchar`, compiled with feature `nfsclient` or `nfsserver`; `tpr_t` was
-//!   `sys/sys/tprintf.rs`'s `Tpr`. They are the kernel's (N6.7a0, D-4), over what is the
-//!   kernel's already: the session's terminal (`kernel::tty::session_tty`), `ttycheckoutq`,
-//!   `tputchar`, the message buffer and `logwakeup` (`kernel::base::log`). The bytes are the C's:
-//!   `logpri(LOG_INFO)`'s `<6>` to the log only, then each byte to the terminal when
-//!   `ttycheckoutq` allowed it and to the log but NUL, CR and DEL (`kputchar`'s `TOLOG` leg);
-//!   the console legs of `kputchar` (`TOCONS`, `TODDB`) are never asked for here. Compiled
-//!   always: the kernel crate has no feature for nfs's server, and unused they cost nothing.
-//! - `%b` is [`Bitmask`], LZ's `subr_prf.rs` adaptor of the same name (N7.7a): it was mbuf's
-//!   private `Bits` until nvme(4)'s bio status became its second user.
+//! - LZ's `printf`, `log` and their engine were `bsd`'s, and this crate's lines reached them over
+//!   a bridge; they are here and `bsd` has none (N9.11). They need the log device's state and
+//!   `constty`, which are the process glue's tables, so [`KernPrintf`] and the engine's console
+//!   side are generic over it; what a caller names is not.
+//! - `kprintf`'s modes are its callers' sinks, not flags of one: [`snprintf`] writes its buffer
+//!   (`TOBUFONLY | TOCOUNT`), [`db_printf`] gives each character to the log and to ddb (`TODDB`).
+//!   ddb's needs no glue that way, and skips `kputchar`'s `constty = NULL` after a panic: only
+//!   `TOCONS` output reads `constty`, and it clears it itself.
+//! - A character formatted on its own below U+0100 is one byte of output (`%c`, and [`Str`]'s):
+//!   LZ printed a byte above 0x7f as `?` in `bsd` and as its UTF-8 pair in this crate.
+//! - `tprintf_open`/`tprintf`/`tprintf_close` came first (N6.7a0), with a sink of their own;
+//!   since N9.11 `tprintf` is `logpri` and `kprintf(TOLOG | TOTTY)`, as in the C. `tpr_t` was
+//!   `sys/sys/tprintf.rs`'s `Tpr`.
 
 use core::fmt;
+use core::marker::PhantomData;
+use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hal::bridges::AlreadyRegistered;
+use hal::cpu::intr::{IPL_HIGH, splhigh};
+use hal::panic::PanicMsg;
 pub use hal::prf::{log, printf};
 use hal::sync::klock;
+use hal::sync::mutex::RawMutex;
+use hal::sync::once::OnceStatic;
 
-use crate::base::log::{Buf, LOG_INFO, logwakeup, msgbuf_putchar, msgbufmapped};
+use crate::base::log::{Buf, LOG_ERR, LOG_INFO, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
+use crate::base::panic;
+use crate::dev::cons::cnputc;
 use crate::proc::{PS_CONTROLT, ProcGlue, SessionRef, Thread};
-use crate::tty::{Tty, session_tty, tputchar, ttycheckoutq};
+use crate::tty::{Tty, constty, session_tty, set_constty, tputchar, tputchar_try, ttycheckoutq};
 use sysdefs::base::errno::Errno;
 
+// flags for kprintf
+
+/// To the console.
+pub const TOCONS: i32 = 0x01;
+/// To the process' tty.
+pub const TOTTY: i32 = 0x02;
+/// To the kernel message buffer.
+pub const TOLOG: i32 = 0x04;
+
 /// A C string as `printf(9)`'s `%s` prints it: its bytes up to the first NUL, if any, each as
-/// a character (a byte above 0x7f prints as its Latin-1 character, as LZ's `Str` did). The one
-/// printer of a name kept as bytes (an extent's, a task queue's, a device's).
+/// a character: one above 0x7f is the Latin-1 character of the same number, which `printf`,
+/// `log` and `snprintf` output as that byte again. The one printer of a name kept as bytes (an
+/// extent's, a task queue's, a device's).
 pub struct Str<'a>(pub &'a [u8]);
 
 impl core::fmt::Display for Str<'_> {
@@ -198,6 +231,255 @@ impl fmt::Display for Bitmask<'_> {
     }
 }
 
+/// The kernel's `printf(9)`, `log(9)` and `panic(9)`, for `hal::prf`'s slot: registered once by
+/// the boot, before anything prints.
+pub struct KernPrintf<G>(PhantomData<fn() -> G>);
+
+impl<G> KernPrintf<G> {
+    /// The one value (zero-sized).
+    pub const NEW: Self = Self(PhantomData);
+}
+
+/// Every character a `core::fmt` run makes, one at a time and counted (`KPRINTF_PUTCHAR`).
+struct Sink<F> {
+    put: F,
+    ret: usize,
+}
+
+impl<F: FnMut(u8)> Sink<F> {
+    fn putchar(&mut self, c: u8) {
+        self.ret += 1;
+        (self.put)(c);
+    }
+}
+
+/// `kprintf_mutex`: serialises console output (`MTX_NOWITNESS`).
+static KPRINTF_MUTEX: RawMutex = RawMutex::new(IPL_HIGH);
+
+/// The debugger's output ([`set_ddb_out`]).
+static DDB_OUT: OnceStatic<&'static dyn DdbOut> = OnceStatic::new();
+
+/// What `printf(9)` and `panic(9)` use of `ddb(4)` (option `DDB`) while the debugger is `bsd`'s.
+pub trait DdbOut: Sync {
+    /// `db_putchar(c)`: the debugger's paginated output.
+    fn putchar(&self, c: u8);
+    /// `db_log != 0`: whether ddb's output goes to the message buffer too.
+    fn logs(&self) -> bool;
+    /// `db_stack_dump()`.
+    fn stack_dump(&self);
+    /// `db_enter()`.
+    fn enter(&self);
+}
+
+/// Installs the debugger's side, once, before anything prints.
+pub fn set_ddb_out(out: &'static dyn DdbOut) -> Result<(), AlreadyRegistered> {
+    DDB_OUT.set(out).map_err(|_| AlreadyRegistered("DdbOut"))
+}
+
+/// The debugger's side; `None` without one, as a kernel without option `DDB`.
+pub(super) fn ddb_out() -> Option<&'static dyn DdbOut> {
+    DDB_OUT.get().copied()
+}
+
+impl<F: FnMut(u8)> fmt::Write for Sink<F> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for c in s.bytes() {
+            self.putchar(c);
+        }
+        Ok(())
+    }
+
+    /// `%c`: a character that is a byte is that byte.
+    fn write_char(&mut self, c: char) -> fmt::Result {
+        match u8::try_from(c) {
+            Ok(b) => {
+                self.putchar(b);
+                Ok(())
+            }
+            Err(_) => self.write_str(c.encode_utf8(&mut [0; 4])),
+        }
+    }
+}
+
+impl<G: ProcGlue> hal::prf::Printf for KernPrintf<G> {
+    fn printf(&self, args: fmt::Arguments<'_>) {
+        vprintf::<G>(args);
+    }
+
+    /// `log`: write to the log buffer. Will not sleep (so safe to call from interrupt); will log
+    /// to console if `/dev/klog` isn't open.
+    fn log(&self, level: i32, args: fmt::Arguments<'_>) {
+        vlog::<G>(Some(level), args);
+    }
+
+    fn fault(&self, args: fmt::Arguments<'_>) {
+        db_printf(format_args!("{args}\n"));
+    }
+
+    fn panic(&self, msg: &PanicMsg<'_>) -> ! {
+        panic::panicked::<G>(msg)
+    }
+
+    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) -> bool {
+        panic::splassert_fail(wantipl, haveipl, func)
+    }
+}
+
+/// `tablefull`: warn that a system table is full.
+pub fn tablefull(tab: &str) {
+    log(LOG_ERR, format_args!("{tab}: table is full\n"));
+}
+
+/// [`log`]'s work, and [`addlog`]'s, which has no level to write first.
+pub(crate) fn vlog<G: ProcGlue>(level: Option<i32>, args: fmt::Arguments<'_>) {
+    {
+        let _s = splhigh();
+        if let Some(level) = level {
+            logpri::<G>(level); // log the level first
+        }
+        kprintf::<G>(args, TOLOG, None);
+    }
+    if !log_open::<G>() {
+        KPRINTF_MUTEX.enter();
+        kprintf::<G>(args, TOCONS, None);
+        KPRINTF_MUTEX.leave();
+    }
+    logwakeup::<G>(); // wake up anyone waiting for log msgs
+}
+
+/// `logpri`: log the priority level to the klog.
+fn logpri<G: ProcGlue>(level: i32) {
+    kprintf::<G>(format_args!("<{level}>"), TOLOG, None);
+}
+
+/// `addlog`: add info to previous log message.
+pub fn addlog<G: ProcGlue>(args: fmt::Arguments<'_>) {
+    vlog::<G>(None, args);
+}
+
+/// `kputchar`: print a single character on console or user terminal.
+///
+/// If console, then the last `MSGBUFS` chars are saved in msgbuf for inspection later (e.g.
+/// dmesg/syslog).
+pub fn kputchar<G: ProcGlue>(c: u8, flags: i32, tp: Option<&Tty<G>>) {
+    kputchar_in(hal::cpu::panicking(), c, flags, tp);
+}
+
+/// [`kputchar`], `panicstr` being set or not: after a panic the console is the console again.
+fn kputchar_in<G: ProcGlue>(panicking: bool, c: u8, flags: i32, tp: Option<&Tty<G>>) {
+    if panicking {
+        set_constty::<G>(None);
+    }
+
+    let db_active = hal::cpu::db_active();
+    let cons = if flags & TOCONS != 0 && tp.is_none() && !db_active {
+        constty::<G>()
+    } else {
+        None
+    };
+    // The constty leg never waits for the tty (tputchar_try): when the tty is held where this
+    // character comes from, it goes to the console instead.
+    let mut busy = false;
+    let refused = if let Some(t) = cons.as_deref() {
+        let put = tputchar_try(i32::from(c), t);
+        busy = put.is_none();
+        put.is_some_and(|r| r < 0)
+    } else if flags & TOTTY != 0
+        && let Some(t) = tp
+    {
+        tputchar(i32::from(c), t) < 0
+    } else {
+        false
+    };
+    if refused
+        && flags & TOCONS != 0
+        && let Some(t) = cons.as_deref().or(tp)
+        && constty::<G>().is_some_and(|cons| ptr::eq(&raw const *cons, t))
+    {
+        set_constty::<G>(None);
+    }
+    if flags & TOLOG != 0 {
+        log_putchar(c);
+    }
+    if flags & TOCONS != 0 && (constty::<G>().is_none() || db_active || busy) && c != 0 {
+        cnputc(i32::from(c));
+    }
+}
+
+/// `kputchar`'s `TOLOG` leg: `c` to the message buffer, unless [`logs`] leaves it out.
+fn log_putchar(c: u8) {
+    if logs(c) && msgbufmapped() {
+        msgbuf_putchar(Buf::Msgbuf, c);
+    }
+}
+
+/// `db_printf`/`db_vprintf`: `ddb(4)`'s `printf`, paginated through `db_putchar` and logged
+/// when `db_log` is set. Without a debugger it is [`printf`], as the C's `panic_printf`. Returns
+/// how many characters ddb was given.
+pub fn db_printf(args: fmt::Arguments<'_>) -> usize {
+    let Some(ddb) = ddb_out() else {
+        printf(args);
+        return 0;
+    };
+    let logged = ddb.logs();
+    format_to(args, |c| {
+        if logged {
+            log_putchar(c);
+        }
+        ddb.putchar(c);
+    })
+}
+
+/// `vprintf`, and [`printf`]'s work: `args` to the console and the message buffer. Returns the
+/// number of characters.
+pub fn vprintf<G: ProcGlue>(args: fmt::Arguments<'_>) -> usize {
+    KPRINTF_MUTEX.enter();
+    let retval = kprintf::<G>(args, TOCONS | TOLOG, None);
+    KPRINTF_MUTEX.leave();
+    if !hal::cpu::panicking() {
+        logwakeup::<G>();
+    }
+    retval
+}
+
+/// `snprintf`/`vsnprintf`: `args` into `buf`, cut to fit and NUL-terminated. Returns the length
+/// the whole text has: `buf.len()` or more means that it was cut.
+pub fn snprintf(buf: &mut [u8], args: fmt::Arguments<'_>) -> usize {
+    let Some(tail) = buf.len().checked_sub(1) else {
+        return format_to(args, |_| {});
+    };
+    let mut end = 0;
+    let retval = format_to(args, |c| {
+        if end < tail {
+            buf[end] = c;
+            end += 1;
+        }
+    });
+    buf[end] = 0; // null terminate
+    retval
+}
+
+/// `kprintf`: formats `args` and gives each character to [`kputchar`] with `oflags` and `tp`.
+/// The caller holds `kprintf_mutex` for `TOCONS`. Returns the number of characters.
+fn kprintf<G: ProcGlue>(args: fmt::Arguments<'_>, oflags: i32, tp: Option<&Tty<G>>) -> usize {
+    #[cfg(feature = "diagnostic")]
+    if oflags & TOCONS != 0 && !KPRINTF_MUTEX.owned() {
+        crate::assert::kpanic(format_args!(
+            "mutex {:p} not held in kprintf",
+            &raw const KPRINTF_MUTEX
+        ));
+    }
+    format_to(args, |c| kputchar::<G>(c, oflags, tp))
+}
+
+/// `kprintf`'s loop: each character of `args` to `put`; how many.
+fn format_to(args: fmt::Arguments<'_>, put: impl FnMut(u8)) -> usize {
+    let mut sink = Sink { put, ret: 0 };
+    // The sink never fails; a `Display` that does ends the text there.
+    let _ = fmt::Write::write_fmt(&mut sink, args);
+    sink.ret
+}
+
 /// Reports the gap `name` once per `once` flag and yields `ENOSYS`; [`unported!`] is the way
 /// to call it.
 pub fn report_unported(name: &str, once: &AtomicBool) -> Errno {
@@ -239,45 +521,17 @@ const fn logs(c: u8) -> bool {
     c != 0 && c != b'\r' && c != 0o177
 }
 
-/// `kputchar(c, TOLOG | [TOTTY], tp)`: one byte to the terminal (when there is one) and to
-/// the message buffer.
-fn tpr_putchar<G: ProcGlue>(c: u8, tp: Option<&Tty<G>>) {
-    if let Some(t) = tp {
-        let _ = tputchar(i32::from(c), t);
-    }
-    if logs(c) && msgbufmapped() {
-        msgbuf_putchar(Buf::Msgbuf, c);
-    }
-}
-
-/// `kprintf`'s sink for [`tprintf`]: every byte through [`tpr_putchar`].
-struct TprSink<'a, G: ProcGlue> {
-    tp: Option<&'a Tty<G>>,
-}
-
-impl<G: ProcGlue> fmt::Write for TprSink<'_, G> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for c in s.bytes() {
-            tpr_putchar(c, self.tp);
-        }
-        Ok(())
-    }
-}
-
 /// `tprintf(tpr, fmt, ...)`: given a [`tprintf_open`] handle, sends a message to the
 /// controlling terminal of that process (when `ttycheckoutq` lets it, without waiting) and
 /// always to the message buffer at `LOG_INFO` (`logpri`'s `<6>`), then wakes the log's
 /// readers. The session's terminal is read under the kernel lock.
 pub fn tprintf<G: ProcGlue>(tpr: &Tpr<G>, args: fmt::Arguments<'_>) {
-    // logpri(LOG_INFO): the priority, to the log only.
-    let mut log = TprSink::<G> { tp: None };
-    let _ = fmt::Write::write_fmt(&mut log, format_args!("<{LOG_INFO}>"));
+    logpri::<G>(LOG_INFO);
     let tp = match tpr {
         Some(sess) if !sess.ttyvp.is_none() => session_tty(sess).filter(|t| ttycheckoutq(t, false)),
         _ => None,
     };
-    let mut sink = TprSink { tp: tp.as_deref() };
-    let _ = fmt::Write::write_fmt(&mut sink, args);
+    kprintf::<G>(args, TOLOG | TOTTY, tp.as_deref());
     logwakeup::<G>();
 }
 
@@ -295,14 +549,304 @@ pub(crate) use unported;
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
-    // Host tests of the visible stubs and of tprintf's byte routing (its log line runs
-    // through bsd's process fixtures in `bsd`'s `subr_prf` tests).
+pub(crate) mod tests {
+    // The engine: what each printer gives the console, the message buffer, a terminal and ddb,
+    // and snprintf's contract; tprintf's handles; the two Display adaptors and the stubs.
 
-    use std::assert_eq;
+    use core::cell::RefCell;
+    use std::boxed::Box;
+    use std::format;
+    use std::string::ToString;
+    use std::vec::Vec;
+    use std::{assert_eq, thread_local};
+
+    use hal::prf::Printf;
 
     use super::*;
+    use crate::base::log::{self, initmsgbuf, logclose, logopen, msgbuf_header, msgbuf_read};
+    use crate::dev::cons::tests::{printed, recording_console};
+    use crate::file::event::tests::Kg;
+    use crate::fs::vnode::Vnode;
     use crate::testutil;
+    use crate::tty::tests::{drain, setsid, test_tty, while_held, world};
+
+    static KG: KernPrintf<Kg> = KernPrintf::NEW;
+
+    thread_local! {
+        static DDB: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The tests' debugger: the characters it is given, and `T` for a stack trace, `E` for an
+    /// entry, by thread.
+    struct FakeDdb;
+
+    impl DdbOut for FakeDdb {
+        fn putchar(&self, c: u8) {
+            DDB.with(|d| d.borrow_mut().push(c));
+        }
+        fn logs(&self) -> bool {
+            true
+        }
+        fn stack_dump(&self) {
+            self.putchar(b'T');
+        }
+        fn enter(&self) {
+            self.putchar(b'E');
+        }
+    }
+
+    /// Installs the tests' debugger (for the process) and forgets what it was given.
+    pub(crate) fn fake_ddb() {
+        static FAKE: FakeDdb = FakeDdb;
+        let _ = set_ddb_out(&FAKE);
+        ddb_took();
+    }
+
+    /// What the debugger was given on this thread since the last call.
+    pub(crate) fn ddb_took() -> Vec<u8> {
+        DDB.with(|d| core::mem::take(&mut *d.borrow_mut()))
+    }
+
+    /// What `f` adds to the message buffer. The buffer is the process's and a test on another
+    /// thread may write to it meanwhile, so `f` runs again until what it added is `want`, or a
+    /// hundred times: the caller compares.
+    fn logged(want: &[u8], mut f: impl FnMut()) -> Vec<u8> {
+        let end = || msgbuf_header(Buf::Msgbuf).unwrap().msg_bufx as usize;
+        let mut text = Vec::new();
+        for _ in 0..100 {
+            let before = end();
+            f();
+            text = std::vec![0; end().saturating_sub(before)];
+            let n = msgbuf_read(Buf::Msgbuf, before, &mut text);
+            text.truncate(n);
+            if text == want {
+                break;
+            }
+        }
+        text
+    }
+
+    /// Each printer's destinations: `printf` the console and the log, `log(9)` the log with its
+    /// level and the console while `/dev/klog` is closed, `addlog` the same without a level,
+    /// `db_printf` ddb and the log.
+    #[test]
+    fn each_printer_reaches_the_c_s_destinations() {
+        let _w = world(9040);
+        let _b = log::tests::bufs();
+        let _c = recording_console();
+        fake_ddb();
+        initmsgbuf();
+        assert!(!hal::cpu::panicking());
+
+        type Case<'a> = (&'a str, &'a dyn Fn(), &'a [u8], &'a [u8], &'a [u8]);
+        let run = |cases: &[Case<'_>]| {
+            for &(what, f, in_log, on_console, in_ddb) in cases {
+                let text = logged(in_log, || {
+                    printed();
+                    ddb_took();
+                    f();
+                });
+                assert_eq!(text, in_log, "{what}: the log");
+                assert_eq!(printed(), on_console, "{what}: the console");
+                assert_eq!(ddb_took(), in_ddb, "{what}: ddb");
+            }
+        };
+        let addlog = || addlog::<Kg>(format_args!(" more\n"));
+        let err = || KG.log(LOG_ERR, format_args!("logged {}\n", 1));
+        run(&[
+            (
+                "printf",
+                &|| KG.printf(format_args!("{} {}\n", "hello", 7)),
+                b"hello 7\n",
+                b"hello 7\n\r",
+                b"",
+            ),
+            ("log", &err, b"<3>logged 1\n", b"logged 1\n\r", b""),
+            ("addlog", &addlog, b" more\n", b" more\n\r", b""),
+            (
+                "db_printf",
+                &|| assert_eq!(db_printf(format_args!("db {}", 1)), 4),
+                b"db 1",
+                b"",
+                b"db 1",
+            ),
+            (
+                "fault",
+                &|| KG.fault(format_args!("fault")),
+                b"fault\n",
+                b"",
+                b"fault\n",
+            ),
+            ("logpri", &|| logpri::<Kg>(LOG_ERR), b"<3>", b"", b""),
+            // The log leaves out NUL, CR and DEL; the console NUL alone.
+            (
+                "control characters",
+                &|| KG.printf(format_args!("a\0b\rc\x7f")),
+                b"abc",
+                b"ab\rc\x7f",
+                b"",
+            ),
+        ]);
+        logopen::<Kg>().unwrap();
+        run(&[
+            ("log, klog open", &err, b"<3>logged 1\n", b"", b""),
+            ("addlog, klog open", &addlog, b" more\n", b"", b""),
+        ]);
+        logclose::<Kg>(None).unwrap();
+    }
+
+    /// `constty`: the console's characters go to that terminal instead, one that is held here to
+    /// the console after all, and a terminal that refuses them stops being `constty`.
+    #[test]
+    fn a_console_redirected_to_a_terminal() {
+        let _w = world(9041);
+        let _b = log::tests::bufs();
+        let _c = recording_console();
+        let tp = test_tty();
+        set_constty(hal::mem::pool::PoolArc::from_ref(&*tp));
+
+        assert_eq!(vprintf::<Kg>(format_args!("to{}", "tty")), 5);
+        assert_eq!(printed(), b"");
+        assert_eq!(drain(&tp.t_outq), b"totty");
+
+        while_held(&tp, || vprintf::<Kg>(format_args!("busy")));
+        assert_eq!(printed(), b"busy");
+        assert_eq!(drain(&tp.t_outq), b"");
+        assert!(constty::<Kg>().is_some());
+
+        // Closed: tputchar answers -1, constty goes and the same character is the console's.
+        tp.t_state_clr(crate::tty::TS_ISOPEN);
+        vprintf::<Kg>(format_args!("gone"));
+        assert!(constty::<Kg>().is_none());
+        assert_eq!(printed(), b"gone");
+    }
+
+    /// After a panic a terminal that works stops being `constty` too, at the first character.
+    #[test]
+    fn a_panic_takes_the_console_back_from_the_terminal() {
+        let _w = world(9043);
+        let _b = log::tests::bufs();
+        let _c = recording_console();
+        let tp = test_tty();
+        set_constty(hal::mem::pool::PoolArc::from_ref(&*tp));
+        kputchar_in::<Kg>(false, b'a', TOCONS, None);
+        assert_eq!((printed(), drain(&tp.t_outq)), (std::vec![], b"a".to_vec()));
+        kputchar_in::<Kg>(true, b'b', TOCONS, None);
+        assert!(constty::<Kg>().is_none());
+        assert_eq!((printed(), drain(&tp.t_outq)), (b"b".to_vec(), std::vec![]));
+    }
+
+    #[test]
+    fn snprintf_cuts_terminates_and_counts_as_the_c() {
+        // (the buffer's length, the text, the count, the buffer after)
+        let cases: [(usize, &str, usize, &[u8]); 6] = [
+            (8, "0123456789", 10, b"0123456\0"),
+            (8, "abc", 3, b"abc\0\xaa\xaa\xaa\xaa"),
+            (8, "0123456", 7, b"0123456\0"),
+            (8, "01234567", 8, b"0123456\0"),
+            (1, "xyz", 3, b"\0"),
+            (0, "xyz", 3, b""),
+        ];
+        for (len, text, count, after) in cases {
+            let mut buf = std::vec![0xaau8; len];
+            assert_eq!(snprintf(&mut buf, format_args!("{text}")), count, "{text}");
+            assert_eq!(buf, after, "{text} in {len}");
+        }
+    }
+
+    /// `%s` stops at the NUL, and a byte that is not ASCII is output as it is.
+    #[test]
+    fn a_byte_string_prints_its_bytes() {
+        assert_eq!(Str(b"abc\0def").to_string(), "abc");
+        assert_eq!(Str(b"no nul").to_string(), "no nul");
+        assert_eq!(format!("{}", Str(b"x")), "x");
+        let mut buf = [0u8; 8];
+        assert_eq!(snprintf(&mut buf, format_args!("{}", Str(b"\xff!"))), 2);
+        assert_eq!(&buf[..3], b"\xff!\0");
+        // A string that is UTF-8 already keeps its bytes, as a `%s` of them.
+        assert_eq!(snprintf(&mut buf, format_args!("{}", "\u{e9}")), 2);
+        assert_eq!(&buf[..3], b"\xc3\xa9\0");
+    }
+
+    /// `kprintf` counts the characters, those that no destination takes too.
+    #[test]
+    fn kprintf_counts_what_it_formats() {
+        let _w = world(9042);
+        assert_eq!(kprintf::<Kg>(format_args!("{:>5}", 42), 0, None), 5);
+    }
+
+    #[test]
+    fn tablefull_logs_the_c_s_line() {
+        testutil::install();
+        tablefull("prf test");
+        assert_eq!(testutil::printf_count("<3>prf test: table is full\n"), 1);
+    }
+
+    /// `tprintf_open` gives a handle only to a process with a controlling terminal and holds its
+    /// session until `tprintf_close`; `tprintf` logs at `LOG_INFO`, and writes to the terminal
+    /// once the session has one.
+    #[test]
+    fn tprintf_handles_follow_the_controlling_terminal() {
+        /// The session's references (`s_count`).
+        fn count(s: &SessionRef<Kg>) -> usize {
+            match s {
+                crate::proc::StaticOrPooled::Pooled(a) => hal::mem::pool::PoolArc::count(a),
+                crate::proc::StaticOrPooled::Static(_) => 0,
+            }
+        }
+
+        // The kernel lock is held (the session is `[K]`), as NFS holds it.
+        let (p, _d) = world(9043);
+        let _b = log::tests::bufs();
+        let _c = recording_console();
+        initmsgbuf();
+        setsid(p);
+        let pr = p.process();
+        let sess = {
+            let r = klock::reader();
+            pr.pgrp(&r).unwrap().pg_session.get(&r).clone().unwrap()
+        };
+        let base = count(&sess);
+
+        // No controlling terminal: no handle, and closing none is fine.
+        assert!(tprintf_open(p).is_none());
+        tprintf_close::<Kg>(None);
+        // The flag without a controlling vnode is no terminal either.
+        pr.ps_flags.fetch_or(PS_CONTROLT, Ordering::Relaxed);
+        assert!(tprintf_open(p).is_none());
+        assert_eq!(count(&sess), base);
+
+        let vp: &'static Vnode<Kg> = Box::leak(Box::new(Vnode::new_unpooled()));
+        sess.ttyvp.set(Some(vp));
+        let handle = tprintf_open(p);
+        assert!(
+            handle
+                .as_ref()
+                .is_some_and(|h| crate::proc::StaticOrPooled::ptr_eq(h, &sess))
+        );
+        assert_eq!(count(&sess), base + 1, "the handle holds the session");
+
+        let want = b"<6>nfs server not responding\n";
+        let say = || tprintf(&handle, format_args!("nfs server not responding\n"));
+        assert_eq!(logged(want, say), want, "without a terminal: the log");
+        // The terminal gets the text, not the priority.
+        let tp = test_tty();
+        *sess.s_ttyp.get_mut(&mut klock::witness()) = Some(tp.clone());
+        let text = logged(want, || {
+            drain(&tp.t_outq);
+            say();
+        });
+        assert_eq!(text, want);
+        assert_eq!(drain(&tp.t_outq), b"nfs server not responding\r\r\n");
+        // Without a handle the message still goes to the log.
+        let text = logged(b"<6>x", || tprintf::<Kg>(&None, format_args!("x")));
+        assert_eq!(text, b"<6>x");
+        assert_eq!(printed(), b"", "never the console");
+
+        tprintf_close(handle);
+        assert_eq!(count(&sess), base);
+        sess.ttyvp.set(None);
+    }
 
     #[test]
     fn a_gap_is_printed_once_per_site() {

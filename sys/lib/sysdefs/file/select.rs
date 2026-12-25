@@ -51,6 +51,7 @@
 //! `<sys/select.h>`: the `fd_set` bit masks of `select(2)`.
 //!
 //! Upstream: sys/sys/select.h @ 3ce1f3f79392
+//! LZ: sys/sys/select.rs@e8249449d905
 //!
 //! `FD_SETSIZE`, `fd_mask`, `NFDBITS`, `NBBY`, `struct fd_set` and
 //! `FD_SET`/`FD_CLR`/`FD_ISSET`/`FD_ZERO`/`FD_COPY`; the bit operations also work on a
@@ -58,6 +59,15 @@
 //! kernel's `struct selinfo` is `<sys/selinfo.h>`'s (`sys/selinfo.rs`); `struct timeval` and
 //! `struct timespec` are `<sys/time.h>`'s; the `select`/`pselect` prototypes are user
 //! space's.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    typedef fd_mask = FdMask;
+    struct fd_set = FdSet;
+}
 
 /// `FD_SETSIZE`.
 pub const FD_SETSIZE: usize = 1024;

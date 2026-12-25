@@ -145,7 +145,7 @@ impl Cpu for Machine {
     }
 
     fn set_curproc(ci: &include::cpu::CpuInfo, p: Option<&'static Proc>) {
-        crate::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
+        kernel::kassert!(core::ptr::eq(ci, include::cpu::curcpu()));
         hal::cpu::thread::set_current_static(p.map(hal::ds::pin::pin_static));
     }
 
@@ -211,10 +211,6 @@ impl Cpu for Machine {
         ci.ci_smt_id.get()
     }
 
-    fn fault(args: core::fmt::Arguments<'_>) {
-        arm64::machdep::fault(args);
-    }
-
     fn intr_disable() -> u64 {
         include::cpu::intr_disable()
     }
@@ -242,7 +238,7 @@ impl Cpu for Machine {
         // processors at its own entry and lands them in the kernel's `cpu_hatch_secondary`.
         // The method stays for amd64's `mptramp` (N10).
         let _ = arg;
-        crate::kern::subr_prf::panic(format_args!("cpu_hatch: arm64 hatches through hal"))
+        kernel::assert::kpanic(format_args!("cpu_hatch: arm64 hatches through hal"))
     }
 }
 

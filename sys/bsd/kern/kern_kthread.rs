@@ -77,9 +77,9 @@ use core::ffi::c_void;
 use kernel::proc::fork::Start;
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::subr_prf::panic;
 use crate::sys::errno::Errno;
 use crate::sys::types::Pid;
+use kernel::assert::kpanic;
 
 pub use kernel::proc::thread::{
     KTHREAD_CREATE_NOW, kthread_create_deferred, kthread_run_deferred_queue,
@@ -97,7 +97,7 @@ pub fn kthread_create(func: fn(*mut c_void), arg: *mut c_void, name: &[u8]) -> R
     )?;
     match made {
         Some(tid) => Ok(tid),
-        None => panic(format_args!("kthread_create: no thread lent")),
+        None => kpanic(format_args!("kthread_create: no thread lent")),
     }
 }
 

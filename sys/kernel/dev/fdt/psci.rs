@@ -486,6 +486,10 @@ pub fn psci_attach(dev: &DevRef, fa: &FdtArgs) {
         set_powerdownfn(psci_powerdown);
     }
     if sc.system_reset != 0 {
+        // And for a panic that reboot(9) cannot finish.
+        if let Some(conduit) = sc.conduit {
+            let _ = smccc::record_reset(conduit, sc.system_reset);
+        }
         set_cpuresetfn(psci_reset);
     }
 }

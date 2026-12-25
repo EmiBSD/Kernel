@@ -69,8 +69,17 @@
 //!   `struct mtop` and `struct mtget` are `AbiPod` through [`crate::abi_pod!`] (LZ: plain
 //!   structures, read by hand from the ioctl bytes); sizes, alignments, member offsets and the
 //!   ioctl numbers are pinned by table tests against the C compiler's values for arm64.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::base::ioccom::{_io, _ior, _iow};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    kernel T_UNIT, T_NOREWIND, T_DENSEL, T_800BPI, T_1600BPI, T_6250BPI, T_BADBPI;
+    struct mtop = Mtop;
+    struct mtget = Mtget;
+}
 
 /// `struct mtop`: the argument of `MTIOCTOP`, a mag tape op command.
 #[repr(C)]

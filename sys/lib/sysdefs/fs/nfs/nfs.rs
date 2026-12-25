@@ -75,9 +75,20 @@
 //!   holes the C compiler leaves on LP64 named (`_pad*`) and their user addresses `usize`;
 //!   `nsd_timestamp`'s `struct timeval` is its two words (`tv_sec`, `tv_usec`), which the
 //!   kernel never reads (the C copies the structure in to check it is readable, and drops it).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 use crate::fs::nfs::nfsproto::NFS_NPROCS;
 use crate::proc::sysctl::{CTLTYPE_INT, CTLTYPE_STRUCT, Ctlname};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/time.h", "sys/ucred.h", "sys/mount.h", "nfs/nfsproto.h";
+    struct nfsd_args = NfsdArgs;
+    struct nfsd_srvargs = NfsdSrvargs;
+    struct nfsstats = Nfsstats;
+    unchecked FS_NFS_NAMES "a table of names and types; a test-ref test compares it";
+    rust Nfsstats::NWORDS;
+}
 
 /// `NFS_TICKINTVL`: desired time for a tick (msec).
 pub const NFS_TICKINTVL: i32 = 5;
@@ -425,6 +436,21 @@ mod tests {
         );
         assert_eq!(FS_NFS_NAMES[NFS_NIOTHREADS as usize].ctl_type, CTLTYPE_INT);
         assert_eq!(FS_NFS_NAMES[0], Ctlname::NONE);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_name_table_matches_the_c_initializer() {
+        let types = crate::base::reftest::defines("sys/sys/sysctl.h");
+        let theirs = crate::base::reftest::name_table("sys/nfs/nfs.h", "FS_NFS_NAMES", &types);
+        let ours: std::vec::Vec<_> = FS_NFS_NAMES
+            .iter()
+            .map(|c| {
+                let name = c.ctl_name.map(|n| std::string::String::from_utf8_lossy(n));
+                (name.map(Into::into), Some(i64::from(c.ctl_type)))
+            })
+            .collect();
+        assert_eq!(ours, theirs);
     }
 
     #[test]

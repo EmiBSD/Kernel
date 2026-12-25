@@ -86,10 +86,8 @@
 
 use crate::arch::arm64::arm64::db_interface::DDB_REGS;
 use crate::ddb::db_command::db_call_token;
-use crate::kern::init_main::DB_ACTIVE;
 use crate::machine::db_machdep::PrFn;
 use crate::unported;
-use core::sync::atomic::Ordering;
 use hal::cpu::trap::Faulted;
 
 /// `INKERNEL(va)`.
@@ -107,7 +105,7 @@ fn db_get_value(addr: usize) -> Result<usize, Faulted> {
 /// A word of the trace faulted: in the debugger, the C's lines (the trap's for a user
 /// address, then `db_error`'s), with `pr`; outside it, nothing.
 fn db_trace_fault(fault: Faulted, pr: PrFn) {
-    if DB_ACTIVE.load(Ordering::Relaxed) {
+    if hal::cpu::db_active() {
         pr(format_args!("{fault}"));
         pr(format_args!("Faulted in DDB; continuing...\n"));
     }

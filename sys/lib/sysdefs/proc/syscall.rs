@@ -25,8 +25,15 @@
 //! created from; OpenBSD: syscalls.master,v 1.273 2026/08/12 15:04:45 naddy Exp
 //!
 //! Upstream: sys/sys/syscall.h @ 3ce1f3f79392
+//! LZ: sys/sys/syscall.rs@e8249449d905
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every number to its C name, and `crate::check` holds its value
+//!   to the header's in every build.
 
 #![allow(non_upper_case_globals)] // the C names: SYS_write
+
+crate::c_abi! {}
 
 /// syscall: "exit" ret: "void" args: "int"
 pub const SYS_exit: i32 = 1;

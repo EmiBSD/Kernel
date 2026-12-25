@@ -88,8 +88,21 @@
 //! - N7.10b: `struct wskbd_mapdata` (`WskbdMapdata`, the layout an `AtomicU32` for `bsd`'s
 //!   keyboard drivers' statics) went with those drivers; the kernel's
 //!   `kernel::dev::wscons::wskbdutil::Mapdata` is the one copy.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 #![allow(non_upper_case_globals)] // the keysym names (`KS_BackSpace`), verbatim, for grep-ability
+
+crate::c_abi! {
+    after "sys/types.h";
+    kernel KB_HANDLEDBYWSKBD;
+    typedef keysym_t = KeysymT;
+    typedef kbd_t = KbdT;
+    struct wscons_keymap = WsconsKeymap;
+    unchecked struct wscons_keydesc = WsconsKeydesc "the map and its size are a slice, not the C's layout";
+    unchecked KB_ENCTAB "an initializer of name and value pairs; a test-ref test compares it";
+    unchecked KB_VARTAB "an initializer of name and value pairs; a test-ref test compares it";
+}
 
 /// `KS_BackSpace`.
 pub const KS_BackSpace: u16 = 0x08;
@@ -2122,6 +2135,34 @@ mod tests {
         );
         names.extend(["KB_ENCTAB", "KB_VARTAB"]);
         crate::reftest::assert_complete(&defs, "K", &names);
+    }
+
+    /// `KB_ENCTAB` and `KB_VARTAB`, which the `c_abi!` block cannot compare: every
+    /// `{ KB_x, "name" }` of the two macros of `<dev/wscons/wsksymdef.h>`, in order.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC"]
+    fn name_tables_match_the_c_tables() {
+        let defs = crate::reftest::defines("sys/dev/wscons/wsksymdef.h");
+        let path = crate::reftest::openbsd_src().join("sys/dev/wscons/wsksymdef.h");
+        let text = std::fs::read_to_string(&path).expect("wsksymdef.h");
+        for (table, ours) in [("KB_ENCTAB", &KB_ENCTAB[..]), ("KB_VARTAB", &KB_VARTAB[..])] {
+            let start = text
+                .find(&std::format!("#define {table}"))
+                .expect("the table's #define");
+            let mut theirs = std::vec::Vec::new();
+            for line in text[start..].lines().skip(1) {
+                let entry = line.trim().trim_start_matches('{');
+                let (name, rest) = entry.split_once(',').expect("an entry");
+                let string = rest.split('"').nth(1).expect("its string");
+                theirs.push((crate::reftest::int(&defs, name.trim()), string));
+                if !line.ends_with('\\') {
+                    break;
+                }
+            }
+            let ours: std::vec::Vec<(Option<i64>, &str)> =
+                ours.iter().map(|&(v, n)| (Some(i64::from(v)), n)).collect();
+            assert_eq!(theirs, ours, "{table}");
+        }
     }
 
     // wsksymvar.h

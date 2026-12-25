@@ -19,8 +19,8 @@
 /* <CODE> */
 //! The crate's `KASSERT(9)`.
 //!
-//! The primitives name nothing of the kernel, so the `kassert!` of `bsd`'s `subr_prf.rs` and
-//! `kernel`'s `assert.rs` are out of reach. The shape is `hal`'s (`sys/hal/assert.rs`): active
+//! The primitives name nothing of the kernel, so the `kassert!` of `kernel`'s `assert.rs` is
+//! out of reach. The shape is `hal`'s (`sys/hal/assert.rs`): active
 //! under feature `diagnostic` (OpenBSD's `option DIAGNOSTIC`, which `kernel`'s and `bsd`'s
 //! features of the same name turn on here), where a failed check panics with the message
 //! `__assert` prints (`kernel diagnostic assertion "e" failed: file "f", line n`), and through

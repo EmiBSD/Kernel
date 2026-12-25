@@ -138,7 +138,7 @@ pub fn filedesc_init() {
     #[cfg(test)]
     kernel::kern::file_test_reset();
     if kernel::file::descrip::filedesc_init::<BsdFileGlue>().is_err() {
-        crate::kern::subr_prf::panic(format_args!("filedesc_init: cannot make the pools"));
+        kernel::assert::kpanic(format_args!("filedesc_init: cannot make the pools"));
     }
 }
 

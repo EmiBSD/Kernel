@@ -29,8 +29,7 @@
 //! (`kernel::dev::arm64::cpu::flush_bp`, which the kernel's trap code calls itself) and
 //! `ci_serror` the machine's SError entry's own test of `MIDR_EL1` (N7.2c c2: the
 //! `CpuHooks` bridge is gone); the kernel debugger
-//! (`db_ktrap`) is [`Debugger`]; `fault()`'s claim of the CPU's panic buffer is `printf`'s
-//! (`hal::prf::Printf::fault`, `bsd`'s `panicstr` until N9).
+//! (`db_ktrap`) is [`Debugger`]; `fault()` is `crate::panic`'s.
 //!
 //! **Before registration** (early boot): a kernel page fault is a failed fault (the
 //! `pcb_onfault` recovery, else `panic(9)`, as an unserved `uvm_fault`); the hooks do nothing
@@ -57,13 +56,15 @@
 //! - `ci_flush_bp`, `ci_serror` (`struct cpu_info`'s function pointers) were `CpuHooks`
 //!   (N4.8b to N7.2c c2), over `bsd`'s `cpu.c`; with `cpu.c` the kernel's, the flush is the
 //!   kernel's own call, `ci_serror` (Apple's report) the SError entry's test of the running
-//!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call, and
-//!   `fault()`'s panic buffer `printf`'s (`Printf::fault`).
+//!   CPU's implementer, `cpu_halt` the kernel's interrupt controllers' direct call.
+//! - N9.11: `db_active` is on while a [`DbSession`] lives, which only the token's holder opens
+//!   ([`DbCallToken::session`]); LZ's ddb wrote a public flag.
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::bridges::AlreadyRegistered;
+use crate::panic::DbSession;
 use crate::sync::once::OnceStatic;
 use crate::sync::percpu::PerCpu;
 use crate::vm::pmap::{Pmap, VmProt};
@@ -220,7 +221,7 @@ impl fmt::Display for Faulted {
 
 /// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
 /// of any kernel address with ten words, and a read of the word at any address, whose faults
-/// come back as [`Faulted`]. One per kernel, taken once by `bsd`'s boot
+/// come back as [`Faulted`]; and to be in ddb ([`DbCallToken::session`]). One per kernel, taken once by `bsd`'s boot
 /// (`hal_bridges_first`, beside `KcopyToken`, before any code of the kernel or ABI crates
 /// runs: their later takes get `None`), for ddb only.
 ///
@@ -246,6 +247,19 @@ impl DbCallToken {
         } else {
             Some(&DB_CALL_TOKEN)
         }
+    }
+
+    /// `db_active++`, and `db_active--` when the session is dropped: this CPU is in ddb, where
+    /// no mutex excludes ([`crate::panic::past_caring`]). ddb opens one once it is the only CPU
+    /// running (`db_enter_ddb`), and one inside another for a trap taken in ddb.
+    pub fn session(&self) -> DbSession<'static> {
+        DbSession::enter()
+    }
+
+    /// The operator typed a line at ddb's prompt: this CPU's debugger works, so the panics of what
+    /// the line runs are counted from none (`crate::panic`'s bound).
+    pub fn answered(&self) {
+        crate::cpu::curcpu().set_panic_depth(0);
     }
 
     /// ddb's `call`: the function at `fn_va` called with `args` (ten `long`s, as the C's
@@ -412,13 +426,43 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
 }
 
 /// `db_ktrap(kind, frame)` when a debugger is registered; `None` without one (the C built
-/// without `DDB`).
+/// without `DDB`): a breakpoint, a watchpoint or a step. What the CPU's panics counted in the
+/// debugger ends with it (`crate::panic`'s bound).
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
-    DEBUGGER.get().map(|d| d.ktrap(kind, frame))
+    let d = DEBUGGER.get()?;
+    Some(ktrap_counted(*d, crate::cpu::curcpu(), 0, kind, frame))
+}
+
+/// [`debugger_ktrap`] of a fault that `crate::panic::fault` said, which counts as one more of the
+/// CPU's nested panics for as long as the debugger runs.
+#[cfg_attr(
+    not(all(target_os = "none", target_arch = "aarch64")),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
+    let d = DEBUGGER.get()?;
+    Some(ktrap_counted(*d, crate::cpu::curcpu(), 1, kind, frame))
+}
+
+/// `d`'s `ktrap` with `core`'s panics `more` deeper, and as deep as before after it: it goes on
+/// with the count of the panic it was entered from, so a debugger that faults before its prompt
+/// meets the bound; [`DbCallToken::answered`] starts the count again.
+fn ktrap_counted(
+    d: &dyn Debugger,
+    core: &crate::cpu::CpuCore,
+    more: u32,
+    kind: i32,
+    frame: &mut Trapframe,
+) -> bool {
+    let depth = core.panic_depth();
+    core.set_panic_depth(depth + more);
+    let handled = d.ktrap(kind, frame);
+    core.set_panic_depth(depth);
+    handled
 }
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
@@ -711,11 +755,83 @@ mod tests {
         assert!(seed.drawn().is_none());
     }
 
+    /// A debugger over a CPU of the test's own, which faults in what it shows before its prompt, or
+    /// answers `lines` lines whose commands fault, each in a debugger of its own.
+    struct Ddb {
+        core: crate::cpu::CpuCore,
+        prompt: bool,
+        lines: AtomicU32,
+        /// The deepest that a panic was.
+        deepest: AtomicU32,
+    }
+
+    impl Ddb {
+        fn new(prompt: bool, lines: u32) -> Self {
+            Self {
+                core: crate::cpu::CpuCore::new(),
+                prompt,
+                lines: AtomicU32::new(lines),
+                deepest: AtomicU32::new(0),
+            }
+        }
+
+        /// A panic of the CPU's, or a fault that its trap says: into the debugger, while the panic
+        /// has the whole of `panic()`.
+        fn die(&self, fault: bool) {
+            let depth = if fault {
+                self.core.panic_depth() + 1
+            } else {
+                self.core.panic_deeper()
+            };
+            self.deepest.fetch_max(depth, Ordering::Relaxed);
+            if depth <= crate::panic::DEPTH_MAX {
+                ktrap_counted(self, &self.core, u32::from(fault), 0, &mut Trapframe);
+            }
+        }
+    }
+
+    impl Debugger for Ddb {
+        fn ktrap(&self, _: i32, _: &mut Trapframe) -> bool {
+            if self.prompt {
+                if self.lines.load(Ordering::Relaxed) != 0 {
+                    self.lines.fetch_sub(1, Ordering::Relaxed);
+                    self.core.set_panic_depth(0); // `answered`
+                    self.die(false);
+                }
+            } else {
+                // the thread list, then the stack trace
+                self.die(true);
+            }
+            true
+        }
+    }
+
+    /// A debugger that faults before its prompt meets the panics' bound, whichever way it was
+    /// entered; an operator whose every line panics never does; and the CPU's count is what it was
+    /// when the debugger is left.
+    #[test]
+    fn a_debugger_without_a_prompt_ends_and_one_with_it_goes_on() {
+        let max = crate::panic::DEPTH_MAX;
+        for fault in [false, true] {
+            let stuck = Ddb::new(false, 0);
+            stuck.die(fault);
+            assert_eq!(stuck.deepest.load(Ordering::Relaxed), max + 1);
+            assert_eq!(stuck.core.panic_depth(), u32::from(!fault));
+
+            let operated = Ddb::new(true, 50);
+            operated.die(fault);
+            assert_eq!(operated.lines.load(Ordering::Relaxed), 0);
+            assert_eq!(operated.deepest.load(Ordering::Relaxed), 1);
+            assert_eq!(operated.core.panic_depth(), u32::from(!fault));
+        }
+    }
+
     /// Without a debugger, a trap is not the debugger's.
     #[test]
     fn no_debugger_answers_none() {
         if !have_debugger() {
             assert_eq!(debugger_ktrap(0, &mut Trapframe), None);
+            assert_eq!(debugger_fault(0, &mut Trapframe), None);
         }
     }
 }

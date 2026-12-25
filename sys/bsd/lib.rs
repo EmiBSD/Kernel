@@ -65,14 +65,4 @@ pub(crate) mod reftest;
 pub(crate) mod crypto {
     pub(crate) use ::crypto::base::testutil;
 }
-
-/// Kernel panic entry point for bare-metal targets: `panic!("...")` anywhere in the kernel is
-/// OpenBSD's `panic(9)`, in `kern/subr_prf.rs`. The message is the one `panic!` was given; the
-/// Rust source location is left out, as the C prints only the message. On the host, std's panic
-/// handler is used instead.
-#[cfg(target_os = "none")]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    kern::subr_prf::panic(format_args!("{}", info.message()))
-}
 /* </CODE> */

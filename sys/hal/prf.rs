@@ -17,20 +17,19 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `printf(9)` for the crates above `bsd`: the kernel's lines go where the C's `printf` puts
-//! them, the console and the message buffer (`dmesg`).
+//! `printf(9)` for `hal` and for the kernel's code that names no glue: the lines go where the
+//! C's `printf` puts them, the console and the message buffer (`dmesg`).
 //!
-//! Not an OpenBSD file. `printf(9)`, its lock and the message buffer stay in `bsd`
-//! (`sys/kern/subr_prf.rs`, deleted at N9), so they arrive through the [`Printf`] bridge
-//! (bridges.toml; paid by N9), registered by `bsd`'s boot path before the machine's early init
-//! (`hal_bridges_first`). [`crate::cons::Cons`] is the console primitive and skips the
+//! Not an OpenBSD file. `printf(9)`, its lock and the message buffer are the kernel's
+//! (`kernel::base::prf`, above this crate), so they arrive through the [`Printf`] slot, which the
+//! boot path fills once, before the machine's early init (`hal_bridges_first`). [`crate::cons::Cons`] is the console primitive and skips the
 //! message buffer; a line the C prints with `printf` goes through [`printf`] instead.
 //!
 //! **Before registration** (the host tests that register none) a line is dropped and
 //! counted ([`dropped`]), as the console drops a character before `consinit()`.
 //!
 //! ## Redesign
-//! - Not a port: `printf(9)` is `bsd`'s, reached through one trait object that takes the
+//! - Not a port: `printf(9)` is the kernel's, reached through one trait object that takes the
 //!   formatted arguments (`format_args!`), so nothing is formatted twice and no buffer is
 //!   needed here.
 
@@ -38,11 +37,12 @@ use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bridges;
+use crate::panic::PanicMsg;
 
 /// The lines printed before `printf(9)` was registered.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// `printf(9)`, as `bsd` registers it (`printf` of `sys/kern/subr_prf.rs`: the console and
+/// `printf(9)`, as the kernel implements it (`kernel::base::prf::KernPrintf`: the console and
 /// the message buffer, under `printf`'s lock).
 pub trait Printf: Sync {
     /// `printf(fmt, ...)`: `args` formatted onto the console and into the message buffer.
@@ -56,22 +56,31 @@ pub trait Printf: Sync {
         self.printf(args);
     }
 
-    /// `fault(fmt, ...)` of the machine's trap code (arm64's `trap.c`): `panicstr` claimed
-    /// for the running CPU's panic buffer, `args` formatted into it and printed
-    /// (`db_printf("%s\n")` under `DDB`), before the `panic(9)` or the debugger that follows.
-    /// `panicstr`, the panic buffer and `db_printf` are `bsd`'s (`subr_prf.rs`, the machine's
-    /// `cpu_info`, ddb) until N9. The default prints the line.
+    /// The end of `fault(fmt, ...)` of the machine's trap code (`crate::panic::fault`, which
+    /// claimed `panicstr`): its message on a line of its own (`db_printf("%s\n")` under `DDB`),
+    /// before the `panic(9)` or the debugger that follows. The default prints the line.
     fn fault(&self, args: fmt::Arguments<'_>) {
         self.printf(format_args!("{args}\n"));
     }
 
+    /// `panic(9)` from where `panicstr` is claimed on (`crate::panic`): `panic: ` and the
+    /// message, then ddb or a stack trace, then `reboot(9)`, without a sync if the message says
+    /// so ([`PanicMsg::nosync`]). It may panic itself: the machine's handler counts. The
+    /// default prints the line and stops the machine.
+    fn panic(&self, msg: &PanicMsg<'_>) -> ! {
+        self.printf(format_args!("panic: {msg}\n"));
+        crate::panic::stop()
+    }
+
     /// `splassert_fail(wantipl, haveipl, func)`: an `spl` assertion failed; the kernel's
-    /// `splassert_ctl` decides what follows (print, a stack trace, ddb, `panic(9)`). The
+    /// `splassert_ctl` decides what follows (print, a stack trace, ddb, `panic(9)`); `false`
+    /// when it says that nobody checks (`splassert_ctl <= 0`), and then nothing was done. The
     /// default prints the C's line.
-    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) {
+    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) -> bool {
         self.printf(format_args!(
             "splassert: {func}: want {wantipl} have {haveipl}\n"
         ));
+        true
     }
 }
 
@@ -86,8 +95,7 @@ pub fn printf(args: fmt::Arguments<'_>) {
     }
 }
 
-/// `fault(fmt, ...)` of the machine's trap code ([`Printf::fault`]); dropped (and counted)
-/// before `printf` is registered.
+/// [`Printf::fault`]; dropped (and counted) before `printf` is registered.
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
     allow(dead_code, reason = "the machine's trap code alone calls it")
@@ -102,11 +110,10 @@ pub(crate) fn fault(args: fmt::Arguments<'_>) {
 }
 
 /// `splassert_fail(wantipl, haveipl, func)` (`hal::cpu::intr::splassert_check`'s report),
-/// through the registered `printf`; nothing before it (no console yet).
-pub fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) {
-    if let Some(p) = bridges::printf() {
-        p.splassert_fail(wantipl, haveipl, func);
-    }
+/// through the registered `printf`; nothing before it (no console yet). Whether the assertions
+/// are on ([`Printf::splassert_fail`]), as they are before it (`splassert_ctl` starts at 1).
+pub fn splassert_fail(wantipl: i32, haveipl: i32, func: &str) -> bool {
+    bridges::printf().is_none_or(|p| p.splassert_fail(wantipl, haveipl, func))
 }
 
 /// `log(9)`: `args` at priority `level` (`LOG_ERR`, ...) into the message buffer, and onto the

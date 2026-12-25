@@ -57,6 +57,12 @@
 //! ## Redesign
 //! - N9.0.1: moved out of `bsd` before it is deleted, unchanged (`bsd`'s `sys/filedesc.rs`
 //!   re-exports it).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/queue.h", "sys/mutex.h", "sys/rwlock.h";
+}
 
 /// `OFILESIZE`: storage required per open file descriptor (`struct file *` and its flags'
 /// `char`).

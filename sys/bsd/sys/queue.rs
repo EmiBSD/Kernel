@@ -236,7 +236,7 @@ impl<P> Link<P> {
     fn get(&self) -> Option<NonNull<P>> {
         let v = self.0.get();
         #[cfg(feature = "diagnostic")]
-        crate::kassert!(v.is_none_or(|p| p.addr().get() != Q_INVALID));
+        kernel::kassert!(v.is_none_or(|p| p.addr().get() != Q_INVALID));
         v
     }
 
@@ -268,7 +268,7 @@ impl<P> Link<P> {
     fn target<'a>(&self) -> Option<&'a P> {
         let p = self.0.get()?;
         #[cfg(feature = "diagnostic")]
-        crate::kassert!(p.addr().get() != Q_INVALID);
+        kernel::kassert!(p.addr().get() != Q_INVALID);
         // SAFETY: by the type's invariant a `Some` link of a head or of a linked element names
         // a live `P`: the mutators' callers keep linked elements valid and in place until they
         // are unlinked, and the list and tail queue heads the back links name in place while
@@ -1793,7 +1793,7 @@ impl<A: TailqAdapter> Step<A::Elem> for &TailqHead<A> {
 #[cold]
 #[cfg(not(test))]
 fn queue_panic(what: &str) -> ! {
-    crate::kern::subr_prf::panic(format_args!("{what}"))
+    kernel::assert::kpanic(format_args!("{what}"))
 }
 
 /// The host tests' `queue_panic`: an unwinding panic, so that `#[should_panic]` sees it (the

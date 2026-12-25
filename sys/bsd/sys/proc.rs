@@ -84,10 +84,10 @@ use core::ptr;
 
 use kernel::vm::map::Vmspace;
 
-use crate::kassert;
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::machine::proc::Pcb;
 use crate::sys::user::User;
+use kernel::kassert;
 
 pub use kernel::kern::{
     PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash, ProcessListLink as ProcessList,
@@ -145,7 +145,7 @@ impl ProcExt for Proc {
     fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R {
         self.with_vmspace(|vm| match vm {
             Some(vm) => f(vm),
-            None => crate::kern::subr_prf::panic(format_args!(
+            None => kernel::assert::kpanic(format_args!(
                 "thread {} has no address space",
                 self.p_tid.get()
             )),

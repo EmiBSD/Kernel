@@ -125,8 +125,7 @@ use sysdefs::base::types::Paddr;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_FILLED, EX_NOWAIT, Extent};
-use crate::base::log::snprintf;
-use crate::base::prf::printf;
+use crate::base::prf::{printf, snprintf};
 use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::{
     arm_intr_disestablish_fdt, arm_intr_establish_fdt_imap_cpu, arm_intr_establish_fdt_msi_cpu,

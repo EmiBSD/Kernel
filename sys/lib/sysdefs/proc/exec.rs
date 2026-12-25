@@ -65,6 +65,13 @@
 //! - N8.9b: `AbiPod` through [`crate::abi_pod!`]: the four bytes the C compiler leaves after
 //!   each `int` are members, so the structure is copied out as the bytes it is and those
 //!   bytes are zero (LZ's `to_bytes` built them by hand).
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct ps_strings = PsStrings;
+}
 
 /// `struct ps_strings`: the array of argument and environment strings a process starts with,
 /// at `ps_strings`.

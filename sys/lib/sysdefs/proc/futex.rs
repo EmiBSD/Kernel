@@ -36,8 +36,17 @@
 //! `<sys/futex.h>`: the operations and flags of `futex(2)`.
 //!
 //! Upstream: sys/sys/futex.h @ 3ce1f3f79392
+//! LZ: sys/sys/futex.rs@e8249449d905
 //!
 //! Status: `ported`. The user-space prototype is libc's.
+//!
+//! ## Redesign
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
+
+crate::c_abi! {
+    after "sys/types.h";
+}
 
 /// `FUTEX_OP_MASK`.
 pub const FUTEX_OP_MASK: i32 = 0x007f;

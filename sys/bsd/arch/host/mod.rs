@@ -25,7 +25,7 @@
 //!
 //! Its machine parameters mirror amd64's `<machine/param.h>` and `<machine/_types.h>`, so tests
 //! see the page geometry of a real architecture (`just test-ref` checks that they stay equal).
-//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and reads nothing, so `kprintf!` in a test
+//! Its console is a `ConsDev` entry of the kernel's console table that writes to stdout and reads nothing, so what a test prints
 //! shows up with `--nocapture`; its bus space accepts every map, reads 0 and drops writes.
 //! Its pmap is `hal`'s host backend (`sys/hal/arch/host/pmap.rs`: a `BTreeMap` per pmap)
 //! behind the same adapter as the machines' (`sys/machine/pmap.rs`); physical pages are

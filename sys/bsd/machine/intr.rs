@@ -99,7 +99,7 @@ pub fn splx(s: i32) {
 /// `splassert(wantipl)`: the `DIAGNOSTIC` check, when `splassert_ctl` is on.
 pub fn splassert(wantipl: i32, func: &str) {
     #[cfg(feature = "diagnostic")]
-    if crate::kern::subr_prf::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0 {
+    if kernel::base::panic::SPLASSERT_CTL.load(core::sync::atomic::Ordering::Relaxed) > 0 {
         Machine::splassert_check(wantipl, func);
     }
     #[cfg(not(feature = "diagnostic"))]

@@ -26,8 +26,257 @@
 
 #![allow(
     clippy::wildcard_imports,
-    reason = "generated: each block names all of one module"
+    clippy::used_underscore_binding,
+    reason = "generated: each block names all of one module, by the C's member names"
 )]
+
+// base/endian.rs: sys/endian.h, sys/_endian.h
+const _: () = {
+    use crate::base::endian::*;
+
+    c_value! {
+        _LITTLE_ENDIAN = 1234;
+        _BIG_ENDIAN = 4321;
+        _PDP_ENDIAN = 3412;
+        _BYTE_ORDER = 1234;
+        _QUAD_HIGHWORD = 1;
+        _QUAD_LOWWORD = 0;
+        LITTLE_ENDIAN = 1234;
+        BIG_ENDIAN = 4321;
+        PDP_ENDIAN = 3412;
+        BYTE_ORDER = 1234;
+    }
+};
+
+// base/errno.rs: sys/errno.h
+const _: () = {
+    use crate::base::errno::*;
+
+    c_value! {
+        Errno::EWOULDBLOCK = 35;
+        Errno::ELAST = 95;
+        Errno::EPERM = 1;
+        Errno::ENOENT = 2;
+        Errno::ESRCH = 3;
+        Errno::EINTR = 4;
+        Errno::EIO = 5;
+        Errno::ENXIO = 6;
+        Errno::E2BIG = 7;
+        Errno::ENOEXEC = 8;
+        Errno::EBADF = 9;
+        Errno::ECHILD = 10;
+        Errno::EDEADLK = 11;
+        Errno::ENOMEM = 12;
+        Errno::EACCES = 13;
+        Errno::EFAULT = 14;
+        Errno::ENOTBLK = 15;
+        Errno::EBUSY = 16;
+        Errno::EEXIST = 17;
+        Errno::EXDEV = 18;
+        Errno::ENODEV = 19;
+        Errno::ENOTDIR = 20;
+        Errno::EISDIR = 21;
+        Errno::EINVAL = 22;
+        Errno::ENFILE = 23;
+        Errno::EMFILE = 24;
+        Errno::ENOTTY = 25;
+        Errno::ETXTBSY = 26;
+        Errno::EFBIG = 27;
+        Errno::ENOSPC = 28;
+        Errno::ESPIPE = 29;
+        Errno::EROFS = 30;
+        Errno::EMLINK = 31;
+        Errno::EPIPE = 32;
+        Errno::EDOM = 33;
+        Errno::ERANGE = 34;
+        Errno::EAGAIN = 35;
+        Errno::EINPROGRESS = 36;
+        Errno::EALREADY = 37;
+        Errno::ENOTSOCK = 38;
+        Errno::EDESTADDRREQ = 39;
+        Errno::EMSGSIZE = 40;
+        Errno::EPROTOTYPE = 41;
+        Errno::ENOPROTOOPT = 42;
+        Errno::EPROTONOSUPPORT = 43;
+        Errno::ESOCKTNOSUPPORT = 44;
+        Errno::EOPNOTSUPP = 45;
+        Errno::EPFNOSUPPORT = 46;
+        Errno::EAFNOSUPPORT = 47;
+        Errno::EADDRINUSE = 48;
+        Errno::EADDRNOTAVAIL = 49;
+        Errno::ENETDOWN = 50;
+        Errno::ENETUNREACH = 51;
+        Errno::ENETRESET = 52;
+        Errno::ECONNABORTED = 53;
+        Errno::ECONNRESET = 54;
+        Errno::ENOBUFS = 55;
+        Errno::EISCONN = 56;
+        Errno::ENOTCONN = 57;
+        Errno::ESHUTDOWN = 58;
+        Errno::ETOOMANYREFS = 59;
+        Errno::ETIMEDOUT = 60;
+        Errno::ECONNREFUSED = 61;
+        Errno::ELOOP = 62;
+        Errno::ENAMETOOLONG = 63;
+        Errno::EHOSTDOWN = 64;
+        Errno::EHOSTUNREACH = 65;
+        Errno::ENOTEMPTY = 66;
+        Errno::EPROCLIM = 67;
+        Errno::EUSERS = 68;
+        Errno::EDQUOT = 69;
+        Errno::ESTALE = 70;
+        Errno::EREMOTE = 71;
+        Errno::EBADRPC = 72;
+        Errno::ERPCMISMATCH = 73;
+        Errno::EPROGUNAVAIL = 74;
+        Errno::EPROGMISMATCH = 75;
+        Errno::EPROCUNAVAIL = 76;
+        Errno::ENOLCK = 77;
+        Errno::ENOSYS = 78;
+        Errno::EFTYPE = 79;
+        Errno::EAUTH = 80;
+        Errno::ENEEDAUTH = 81;
+        Errno::EIPSEC = 82;
+        Errno::ENOATTR = 83;
+        Errno::EILSEQ = 84;
+        Errno::ENOMEDIUM = 85;
+        Errno::EMEDIUMTYPE = 86;
+        Errno::EOVERFLOW = 87;
+        Errno::ECANCELED = 88;
+        Errno::EIDRM = 89;
+        Errno::ENOMSG = 90;
+        Errno::ENOTSUP = 91;
+        Errno::EBADMSG = 92;
+        Errno::ENOTRECOVERABLE = 93;
+        Errno::EOWNERDEAD = 94;
+        Errno::EPROTO = 95;
+        Errno::ERESTART = -1;
+        Errno::EJUSTRETURN = -2;
+    }
+    const _: fn(&Errno) = |v| match v {
+        Errno::EPERM
+        | Errno::ENOENT
+        | Errno::ESRCH
+        | Errno::EINTR
+        | Errno::EIO
+        | Errno::ENXIO
+        | Errno::E2BIG
+        | Errno::ENOEXEC
+        | Errno::EBADF
+        | Errno::ECHILD
+        | Errno::EDEADLK
+        | Errno::ENOMEM
+        | Errno::EACCES
+        | Errno::EFAULT
+        | Errno::ENOTBLK
+        | Errno::EBUSY
+        | Errno::EEXIST
+        | Errno::EXDEV
+        | Errno::ENODEV
+        | Errno::ENOTDIR
+        | Errno::EISDIR
+        | Errno::EINVAL
+        | Errno::ENFILE
+        | Errno::EMFILE
+        | Errno::ENOTTY
+        | Errno::ETXTBSY
+        | Errno::EFBIG
+        | Errno::ENOSPC
+        | Errno::ESPIPE
+        | Errno::EROFS
+        | Errno::EMLINK
+        | Errno::EPIPE
+        | Errno::EDOM
+        | Errno::ERANGE
+        | Errno::EAGAIN
+        | Errno::EINPROGRESS
+        | Errno::EALREADY
+        | Errno::ENOTSOCK
+        | Errno::EDESTADDRREQ
+        | Errno::EMSGSIZE
+        | Errno::EPROTOTYPE
+        | Errno::ENOPROTOOPT
+        | Errno::EPROTONOSUPPORT
+        | Errno::ESOCKTNOSUPPORT
+        | Errno::EOPNOTSUPP
+        | Errno::EPFNOSUPPORT
+        | Errno::EAFNOSUPPORT
+        | Errno::EADDRINUSE
+        | Errno::EADDRNOTAVAIL
+        | Errno::ENETDOWN
+        | Errno::ENETUNREACH
+        | Errno::ENETRESET
+        | Errno::ECONNABORTED
+        | Errno::ECONNRESET
+        | Errno::ENOBUFS
+        | Errno::EISCONN
+        | Errno::ENOTCONN
+        | Errno::ESHUTDOWN
+        | Errno::ETOOMANYREFS
+        | Errno::ETIMEDOUT
+        | Errno::ECONNREFUSED
+        | Errno::ELOOP
+        | Errno::ENAMETOOLONG
+        | Errno::EHOSTDOWN
+        | Errno::EHOSTUNREACH
+        | Errno::ENOTEMPTY
+        | Errno::EPROCLIM
+        | Errno::EUSERS
+        | Errno::EDQUOT
+        | Errno::ESTALE
+        | Errno::EREMOTE
+        | Errno::EBADRPC
+        | Errno::ERPCMISMATCH
+        | Errno::EPROGUNAVAIL
+        | Errno::EPROGMISMATCH
+        | Errno::EPROCUNAVAIL
+        | Errno::ENOLCK
+        | Errno::ENOSYS
+        | Errno::EFTYPE
+        | Errno::EAUTH
+        | Errno::ENEEDAUTH
+        | Errno::EIPSEC
+        | Errno::ENOATTR
+        | Errno::EILSEQ
+        | Errno::ENOMEDIUM
+        | Errno::EMEDIUMTYPE
+        | Errno::EOVERFLOW
+        | Errno::ECANCELED
+        | Errno::EIDRM
+        | Errno::ENOMSG
+        | Errno::ENOTSUP
+        | Errno::EBADMSG
+        | Errno::ENOTRECOVERABLE
+        | Errno::EOWNERDEAD
+        | Errno::EPROTO
+        | Errno::ERESTART
+        | Errno::EJUSTRETURN => {}
+    };
+};
+
+// base/ioccom.rs: sys/ioccom.h
+const _: () = {
+    use crate::base::ioccom::*;
+
+    c_value! {
+        IOCPARM_MASK = 8191;
+        IOCPARM_MAX = 4096;
+        IOC_VOID = 0x20000000;
+        IOC_OUT = 0x40000000;
+        IOC_IN = 0x80000000;
+        IOC_INOUT = 0xc0000000;
+        IOC_DIRMASK = 0xe0000000;
+    }
+};
+
+// base/kernel.rs: sys/kernel.h
+const _: () = {
+    use crate::base::kernel::*;
+
+    c_value! {
+        HZ = 100;
+    }
+};
 
 // base/limits.rs: sys/limits.h
 const _: () = {
@@ -57,6 +306,5227 @@ const _: () = {
         WORD_BIT = 32;
         SSIZE_MAX = 0x7fffffffffffffff;
         SIZE_MAX = 0xffffffffffffffff;
+    }
+};
+
+// base/malloc.rs: sys/malloc.h
+const _: () = {
+    use crate::base::malloc::*;
+
+    c_value! {
+        KERN_MALLOC_BUCKETS = 1;
+        KERN_MALLOC_BUCKET = 2;
+        KERN_MALLOC_KMEMNAMES = 3;
+        KERN_MALLOC_KMEMSTATS = 4;
+        KERN_MALLOC_MAXID = 5;
+        M_LAST = 146;
+        MINBUCKET = 4;
+    }
+    // struct kmemstats
+    c_layout! { Kmemstats: 64, 8 {
+        ks_inuse: 0, 8;
+        ks_calls: 8, 8;
+        ks_memuse: 16, 8;
+        ks_limblocks: 24, 2;
+        ks_maxused: 32, 8;
+        ks_limit: 40, 8;
+        ks_size: 48, 8;
+        ks_spare: 56, 8;
+    } }
+    // struct kmembuckets
+    c_layout! { Kmembuckets: 72, 8 {
+        kb_freelist: 0, 24;
+        kb_calls: 24, 8;
+        kb_total: 32, 8;
+        kb_totalfree: 40, 8;
+        kb_elmpercl: 48, 8;
+        kb_highwat: 56, 8;
+        kb_couldfree: 64, 8;
+    } }
+    c_field_sign! {
+        Kmemstats.ks_inuse: signed;
+        Kmemstats.ks_calls: signed;
+        Kmemstats.ks_memuse: signed;
+        Kmemstats.ks_limblocks: unsigned;
+        Kmemstats.ks_maxused: signed;
+        Kmemstats.ks_limit: signed;
+        Kmemstats.ks_size: signed;
+        Kmemstats.ks_spare: signed;
+        Kmembuckets.kb_calls: unsigned;
+        Kmembuckets.kb_total: unsigned;
+        Kmembuckets.kb_totalfree: unsigned;
+        Kmembuckets.kb_elmpercl: unsigned;
+        Kmembuckets.kb_highwat: unsigned;
+        Kmembuckets.kb_couldfree: unsigned;
+    }
+};
+
+// base/param.rs: sys/param.h
+const _: () = {
+    use crate::base::param::*;
+
+    c_value! {
+        BSD = 0x30a8a;
+        OpenBSD = 0x31772;
+        MAXCOMLEN = 23;
+        MAXLOGNAME = 32;
+        PAGE_SHIFT = 12;
+        PAGE_SIZE = 4096;
+        PAGE_MASK = 4095;
+        _DEV_BSHIFT = 9;
+    }
+};
+
+// base/pool.rs: sys/pool.h
+const _: () = {
+    use crate::base::pool::*;
+
+    c_value! {
+        KERN_POOL_NPOOLS = 1;
+        KERN_POOL_NAME = 2;
+        KERN_POOL_POOL = 3;
+        KERN_POOL_CACHE = 4;
+        KERN_POOL_CACHE_CPUS = 5;
+    }
+    // struct kinfo_pool
+    c_layout! { KinfoPool: 96, 8 {
+        pr_size: 0, 4;
+        pr_pgsize: 4, 4;
+        pr_itemsperpage: 8, 4;
+        pr_minpages: 12, 4;
+        pr_maxpages: 16, 4;
+        pr_hardlimit: 20, 4;
+        pr_npages: 24, 4;
+        pr_nout: 28, 4;
+        pr_nitems: 32, 4;
+        pr_nget: 40, 8;
+        pr_nput: 48, 8;
+        pr_nfail: 56, 8;
+        pr_npagealloc: 64, 8;
+        pr_npagefree: 72, 8;
+        pr_hiwat: 80, 4;
+        pr_nidle: 88, 8;
+    } }
+    // struct kinfo_pool_cache
+    c_layout! { KinfoPoolCache: 24, 8 {
+        pr_ngc: 0, 8;
+        pr_len: 8, 4;
+        pr_nitems: 12, 4;
+        pr_contention: 16, 4;
+    } }
+    // struct kinfo_pool_cache_cpu
+    c_layout! { KinfoPoolCacheCpu: 56, 8 {
+        pr_cpu: 0, 4;
+        pr_nget: 8, 8;
+        pr_nfail: 16, 8;
+        pr_nput: 24, 8;
+        pr_nlget: 32, 8;
+        pr_nlfail: 40, 8;
+        pr_nlput: 48, 8;
+    } }
+    c_field_sign! {
+        KinfoPool.pr_size: unsigned;
+        KinfoPool.pr_pgsize: unsigned;
+        KinfoPool.pr_itemsperpage: unsigned;
+        KinfoPool.pr_minpages: unsigned;
+        KinfoPool.pr_maxpages: unsigned;
+        KinfoPool.pr_hardlimit: unsigned;
+        KinfoPool.pr_npages: unsigned;
+        KinfoPool.pr_nout: unsigned;
+        KinfoPool.pr_nitems: unsigned;
+        KinfoPool.pr_nget: unsigned;
+        KinfoPool.pr_nput: unsigned;
+        KinfoPool.pr_nfail: unsigned;
+        KinfoPool.pr_npagealloc: unsigned;
+        KinfoPool.pr_npagefree: unsigned;
+        KinfoPool.pr_hiwat: unsigned;
+        KinfoPool.pr_nidle: unsigned;
+        KinfoPoolCache.pr_ngc: unsigned;
+        KinfoPoolCache.pr_len: unsigned;
+        KinfoPoolCache.pr_nitems: unsigned;
+        KinfoPoolCache.pr_contention: unsigned;
+        KinfoPoolCacheCpu.pr_cpu: unsigned;
+        KinfoPoolCacheCpu.pr_nget: unsigned;
+        KinfoPoolCacheCpu.pr_nfail: unsigned;
+        KinfoPoolCacheCpu.pr_nput: unsigned;
+        KinfoPoolCacheCpu.pr_nlget: unsigned;
+        KinfoPoolCacheCpu.pr_nlfail: unsigned;
+        KinfoPoolCacheCpu.pr_nlput: unsigned;
+    }
+};
+
+// base/syslimits.rs: sys/syslimits.h
+const _: () = {
+    use crate::base::syslimits::*;
+
+    c_value! {
+        ARG_MAX = 0x80000;
+        CHILD_MAX = 80;
+        LINK_MAX = 32767;
+        MAX_CANON = 255;
+        MAX_INPUT = 255;
+        NAME_MAX = 255;
+        NGROUPS_MAX = 16;
+        OPEN_MAX = 64;
+        PATH_MAX = 1024;
+        PIPE_BUF = 512;
+        SYMLINK_MAX = 1024;
+        SYMLOOP_MAX = 32;
+        BC_BASE_MAX = 0x7fffffff;
+        BC_DIM_MAX = 65535;
+        BC_SCALE_MAX = 0x7fffffff;
+        BC_STRING_MAX = 0x7fffffff;
+        COLL_WEIGHTS_MAX = 2;
+        EXPR_NEST_MAX = 32;
+        LINE_MAX = 2048;
+        RE_DUP_MAX = 255;
+        SEM_VALUE_MAX = 0xffffffff;
+        IOV_MAX = 1024;
+        NZERO = 20;
+        TTY_NAME_MAX = 260;
+        LOGIN_NAME_MAX = 32;
+        HOST_NAME_MAX = 255;
+        GETENTROPY_MAX = 256;
+        _MAXCOMLEN = 24;
+    }
+};
+
+// base/types.rs: sys/types.h, sys/_types.h
+const _: () = {
+    use crate::base::types::*;
+
+    c_sign! {
+        Blkcnt: signed;
+        Blksize: signed;
+        Clock: signed;
+        Clockid: signed;
+        Cpuid: unsigned;
+        Dev: signed;
+        Fixpt: unsigned;
+        Fsblkcnt: unsigned;
+        Fsfilcnt: unsigned;
+        Gid: unsigned;
+        Id: unsigned;
+        InAddr: unsigned;
+        InPort: unsigned;
+        Ino: unsigned;
+        Key: signed;
+        Mode: unsigned;
+        Nlink: unsigned;
+        Off: signed;
+        Pid: signed;
+        Rlim: unsigned;
+        SaFamily: unsigned;
+        Segsz: signed;
+        Socklen: unsigned;
+        Suseconds: signed;
+        Time: signed;
+        Timer: signed;
+        Uid: unsigned;
+        Useconds: unsigned;
+        Register: signed;
+        Daddr32: signed;
+        Daddr: signed;
+    }
+    // blkcnt_t
+    c_layout! { Blkcnt: 8, 8 {} }
+    // blksize_t
+    c_layout! { Blksize: 4, 4 {} }
+    // clock_t
+    c_layout! { Clock: 8, 8 {} }
+    // clockid_t
+    c_layout! { Clockid: 4, 4 {} }
+    // cpuid_t
+    c_layout! { Cpuid: 8, 8 {} }
+    // dev_t
+    c_layout! { Dev: 4, 4 {} }
+    // fixpt_t
+    c_layout! { Fixpt: 4, 4 {} }
+    // fsblkcnt_t
+    c_layout! { Fsblkcnt: 8, 8 {} }
+    // fsfilcnt_t
+    c_layout! { Fsfilcnt: 8, 8 {} }
+    // gid_t
+    c_layout! { Gid: 4, 4 {} }
+    // id_t
+    c_layout! { Id: 4, 4 {} }
+    // in_addr_t
+    c_layout! { InAddr: 4, 4 {} }
+    // in_port_t
+    c_layout! { InPort: 2, 2 {} }
+    // ino_t
+    c_layout! { Ino: 8, 8 {} }
+    // key_t
+    c_layout! { Key: 8, 8 {} }
+    // mode_t
+    c_layout! { Mode: 4, 4 {} }
+    // nlink_t
+    c_layout! { Nlink: 4, 4 {} }
+    // off_t
+    c_layout! { Off: 8, 8 {} }
+    // pid_t
+    c_layout! { Pid: 4, 4 {} }
+    // rlim_t
+    c_layout! { Rlim: 8, 8 {} }
+    // sa_family_t
+    c_layout! { SaFamily: 1, 1 {} }
+    // segsz_t
+    c_layout! { Segsz: 4, 4 {} }
+    // socklen_t
+    c_layout! { Socklen: 4, 4 {} }
+    // suseconds_t
+    c_layout! { Suseconds: 8, 8 {} }
+    // time_t
+    c_layout! { Time: 8, 8 {} }
+    // timer_t
+    c_layout! { Timer: 4, 4 {} }
+    // uid_t
+    c_layout! { Uid: 4, 4 {} }
+    // useconds_t
+    c_layout! { Useconds: 4, 4 {} }
+    // register_t
+    c_layout! { Register: 8, 8 {} }
+    // daddr32_t
+    c_layout! { Daddr32: 4, 4 {} }
+    // daddr_t
+    c_layout! { Daddr: 8, 8 {} }
+    // paddr_t
+    c_layout! { Paddr: 8, 8 {} }
+    // psize_t
+    c_layout! { Psize: 8, 8 {} }
+    // vaddr_t
+    c_layout! { Vaddr: 8, 8 {} }
+    // vsize_t
+    c_layout! { Vsize: 8, 8 {} }
+    #[rustfmt::skip]
+    const _: fn(&Paddr) = |v| {
+        let Paddr(_) = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&Psize) = |v| {
+        let Psize(_) = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&Vaddr) = |v| {
+        let Vaddr(_) = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&Vsize) = |v| {
+        let Vsize(_) = v;
+    };
+};
+
+// base/uuid.rs: sys/uuid.h
+const _: () = {
+    use crate::base::uuid::*;
+
+    c_value! {
+        UUID_NODE_LEN = 6;
+        UUID_BUF_LEN = 38;
+    }
+    // struct uuid
+    c_layout! { Uuid: 16, 4 {
+        time_low: 0, 4;
+        time_mid: 4, 2;
+        time_hi_and_version: 6, 2;
+        clock_seq_hi_and_reserved: 8, 1;
+        clock_seq_low: 9, 1;
+        node: 10, 6;
+    } }
+    c_field_sign! {
+        Uuid.time_low: unsigned;
+        Uuid.time_mid: unsigned;
+        Uuid.time_hi_and_version: unsigned;
+        Uuid.clock_seq_hi_and_reserved: unsigned;
+        Uuid.clock_seq_low: unsigned;
+        Uuid.node: unsigned;
+    }
+};
+
+// dev/ataio.rs: sys/ataio.h
+const _: () = {
+    use crate::dev::ataio::*;
+
+    c_value! {
+        ATACMD_READ = 1;
+        ATACMD_WRITE = 2;
+        ATACMD_READREG = 4;
+        ATACMD_OK = 0;
+        ATACMD_TIMEOUT = 1;
+        ATACMD_ERROR = 2;
+        ATACMD_DF = 3;
+        ATAIOCCOMMAND = 0xc0285108;
+        ATAIOGETTRACE = 0xc018511b;
+    }
+    // struct atareq
+    c_layout! { Atareq: 40, 8 {
+        flags: 0, 8;
+        command: 8, 1;
+        features: 9, 1;
+        sec_count: 10, 1;
+        sec_num: 11, 1;
+        head: 12, 1;
+        cylinder: 14, 2;
+        databuf: 16, 8;
+        datalen: 24, 8;
+        timeout: 32, 4;
+        retsts: 36, 1;
+        error: 37, 1;
+    } }
+    // struct atagettrace
+    c_layout! { Atagettrace: 24, 8 {
+        buf_size: 0, 4;
+        buf: 8, 8;
+        bytes_copied: 16, 4;
+        bytes_left: 20, 4;
+    } }
+    c_field_sign! {
+        Atareq.flags: unsigned;
+        Atareq.command: unsigned;
+        Atareq.features: unsigned;
+        Atareq.sec_count: unsigned;
+        Atareq.sec_num: unsigned;
+        Atareq.head: unsigned;
+        Atareq.cylinder: unsigned;
+        Atareq.databuf: pointer unsigned;
+        Atareq.datalen: unsigned;
+        Atareq.timeout: signed;
+        Atareq.retsts: unsigned;
+        Atareq.error: unsigned;
+        Atagettrace.buf_size: unsigned;
+        Atagettrace.bytes_copied: unsigned;
+        Atagettrace.bytes_left: unsigned;
+    }
+};
+
+// dev/audioio.rs: sys/audioio.h
+const _: () = {
+    use crate::dev::audioio::*;
+
+    c_value! {
+        AUMODE_PLAY = 1;
+        AUMODE_RECORD = 2;
+        MAX_AUDIO_DEV_LEN = 16;
+        AUDIO_GETDEV = 0x4030411b;
+        AUDIO_GETPOS = 0x40104123;
+        AUDIO_GETPAR = 0x40404124;
+        AUDIO_SETPAR = 0xc0404125;
+        AUDIO_START = 0x20004126;
+        AUDIO_STOP = 0x20004127;
+        AUDIO_GETSTATUS = 0x40204128;
+        AUDIO_MIN_GAIN = 0;
+        AUDIO_MAX_GAIN = 255;
+        AUDIO_MIXER_LEVEL_MONO = 0;
+        AUDIO_MIXER_LEVEL_LEFT = 0;
+        AUDIO_MIXER_LEVEL_RIGHT = 1;
+        AUDIO_MIXER_CLASS = 0;
+        AUDIO_MIXER_ENUM = 1;
+        AUDIO_MIXER_SET = 2;
+        AUDIO_MIXER_VALUE = 3;
+        AUDIO_MIXER_LAST = -1;
+        AUDIO_MIXER_READ = 0xc0144d00;
+        AUDIO_MIXER_WRITE = 0xc0144d01;
+        AUDIO_MIXER_DEVINFO = 0xc32c4d02;
+    }
+    c_string! {
+        AudioNmicrophone => b"mic";
+        AudioNline => b"line";
+        AudioNcd => b"cd";
+        AudioNdac => b"dac";
+        AudioNaux => b"aux";
+        AudioNrecord => b"record";
+        AudioNvolume => b"volume";
+        AudioNmonitor => b"monitor";
+        AudioNtreble => b"treble";
+        AudioNmid => b"mid";
+        AudioNbass => b"bass";
+        AudioNbassboost => b"bassboost";
+        AudioNspeaker => b"spkr";
+        AudioNheadphone => b"hp";
+        AudioNoutput => b"output";
+        AudioNinput => b"input";
+        AudioNmaster => b"master";
+        AudioNstereo => b"stereo";
+        AudioNmono => b"mono";
+        AudioNloudness => b"loudness";
+        AudioNspatial => b"spatial";
+        AudioNsurround => b"surround";
+        AudioNpseudo => b"pseudo";
+        AudioNmute => b"mute";
+        AudioNenhanced => b"enhanced";
+        AudioNpreamp => b"preamp";
+        AudioNon => b"on";
+        AudioNoff => b"off";
+        AudioNmode => b"mode";
+        AudioNsource => b"source";
+        AudioNfmsynth => b"fmsynth";
+        AudioNwave => b"wave";
+        AudioNmidi => b"midi";
+        AudioNmixerout => b"mixerout";
+        AudioNswap => b"swap";
+        AudioNagc => b"agc";
+        AudioNdelay => b"delay";
+        AudioNselect => b"select";
+        AudioNvideo => b"video";
+        AudioNcenter => b"center";
+        AudioNdepth => b"depth";
+        AudioNlfe => b"lfe";
+        AudioNextamp => b"extamp";
+        AudioCinputs => b"inputs";
+        AudioCoutputs => b"outputs";
+        AudioCrecord => b"record";
+        AudioCmonitor => b"monitor";
+        AudioCequalization => b"equalization";
+    }
+    // struct audio_swpar
+    c_layout! { AudioSwpar: 64, 4 {
+        sig: 0, 4;
+        le: 4, 4;
+        bits: 8, 4;
+        bps: 12, 4;
+        msb: 16, 4;
+        rate: 20, 4;
+        pchan: 24, 4;
+        rchan: 28, 4;
+        nblks: 32, 4;
+        round: 36, 4;
+        _spare: 40, 24;
+    } }
+    // struct audio_status
+    c_layout! { AudioStatus: 32, 4 {
+        mode: 0, 4;
+        pause: 4, 4;
+        active: 8, 4;
+        _spare: 12, 20;
+    } }
+    // struct audio_device
+    c_layout! { AudioDevice: 48, 1 {
+        name: 0, 16;
+        version: 16, 16;
+        config: 32, 16;
+    } }
+    // struct audio_pos
+    c_layout! { AudioPos: 16, 4 {
+        play_pos: 0, 4;
+        play_xrun: 4, 4;
+        rec_pos: 8, 4;
+        rec_xrun: 12, 4;
+    } }
+    // struct mixer_level
+    c_layout! { MixerLevel: 12, 4 {
+        num_channels: 0, 4;
+        level: 4, 8;
+    } }
+    // struct audio_mixer_name
+    c_layout! { AudioMixerName: 20, 4 {
+        name: 0, 16;
+        msg_id: 16, 4;
+    } }
+    // struct audio_mixer_enum.member[]
+    c_layout! { AudioMixerEnumMember: 24, 4 {
+        label: 0, 20;
+        ord: 20, 4;
+    } }
+    // struct audio_mixer_enum
+    c_layout! { AudioMixerEnum: 772, 4 {
+        num_mem: 0, 4;
+        member: 4, 768;
+    } }
+    // struct audio_mixer_set.member[]
+    c_layout! { AudioMixerSetMember: 24, 4 {
+        label: 0, 20;
+        mask: 20, 4;
+    } }
+    // struct audio_mixer_set
+    c_layout! { AudioMixerSet: 772, 4 {
+        num_mem: 0, 4;
+        member: 4, 768;
+    } }
+    // struct audio_mixer_value
+    c_layout! { AudioMixerValue: 28, 4 {
+        units: 0, 20;
+        num_channels: 20, 4;
+        delta: 24, 4;
+    } }
+    // struct mixer_devinfo.un
+    c_layout! { MixerDevinfoUn: 772, 4 {
+        bytes: 0, 772;
+    } }
+    // struct mixer_devinfo
+    c_layout! { MixerDevinfo: 812, 4 {
+        index: 0, 4;
+        label: 4, 20;
+        type_: 24, 4;
+        mixer_class: 28, 4;
+        next: 32, 4;
+        prev: 36, 4;
+        un: 40, 772;
+    } }
+    // struct mixer_ctrl.un
+    c_layout! { MixerCtrlUn: 12, 4 {
+        bytes: 0, 12;
+    } }
+    // struct mixer_ctrl
+    c_layout! { MixerCtrl: 20, 4 {
+        dev: 0, 4;
+        type_: 4, 4;
+        un: 8, 12;
+    } }
+    c_field_sign! {
+        AudioSwpar.sig: unsigned;
+        AudioSwpar.le: unsigned;
+        AudioSwpar.bits: unsigned;
+        AudioSwpar.bps: unsigned;
+        AudioSwpar.msb: unsigned;
+        AudioSwpar.rate: unsigned;
+        AudioSwpar.pchan: unsigned;
+        AudioSwpar.rchan: unsigned;
+        AudioSwpar.nblks: unsigned;
+        AudioSwpar.round: unsigned;
+        AudioSwpar._spare: unsigned;
+        AudioStatus.mode: signed;
+        AudioStatus.pause: signed;
+        AudioStatus.active: signed;
+        AudioStatus._spare: signed;
+        AudioDevice.name: unsigned;
+        AudioDevice.version: unsigned;
+        AudioDevice.config: unsigned;
+        AudioPos.play_pos: unsigned;
+        AudioPos.play_xrun: unsigned;
+        AudioPos.rec_pos: unsigned;
+        AudioPos.rec_xrun: unsigned;
+        MixerLevel.num_channels: signed;
+        MixerLevel.level: unsigned;
+        AudioMixerName.name: unsigned;
+        AudioMixerName.msg_id: signed;
+        AudioMixerEnumMember.ord: signed;
+        AudioMixerEnum.num_mem: signed;
+        AudioMixerSetMember.mask: signed;
+        AudioMixerSet.num_mem: signed;
+        AudioMixerValue.num_channels: signed;
+        AudioMixerValue.delta: signed;
+        MixerDevinfo.index: signed;
+        MixerDevinfo.type_: signed;
+        MixerDevinfo.mixer_class: signed;
+        MixerDevinfo.next: signed;
+        MixerDevinfo.prev: signed;
+        MixerCtrl.dev: signed;
+        MixerCtrl.type_: signed;
+    }
+};
+
+// dev/biovar.rs: dev/biovar.h
+const _: () = {
+    use crate::dev::biovar::*;
+
+    c_value! {
+        BIO_MSG_COUNT = 5;
+        BIO_MSG_LEN = 128;
+        BIO_MSG_INFO = 1;
+        BIO_MSG_WARN = 2;
+        BIO_MSG_ERROR = 3;
+        BIO_STATUS_UNKNOWN = 0;
+        BIO_STATUS_SUCCESS = 1;
+        BIO_STATUS_ERROR = 2;
+        BIOCLOCATE = 0xc2c04200;
+        BIOCINQ = 0xc2d04220;
+        BIOCDISK = 0xc3304221;
+        BIOC_SDONLINE = 0;
+        BIOC_SDOFFLINE = 1;
+        BIOC_SDFAILED = 2;
+        BIOC_SDREBUILD = 3;
+        BIOC_SDHOTSPARE = 4;
+        BIOC_SDUNUSED = 5;
+        BIOC_SDSCRUB = 6;
+        BIOC_SDINVALID = 255;
+        BIOCVOL = 0xc3104222;
+        BIOC_SVONLINE = 0;
+        BIOC_SVOFFLINE = 1;
+        BIOC_SVDEGRADED = 2;
+        BIOC_SVBUILDING = 3;
+        BIOC_SVSCRUB = 4;
+        BIOC_SVREBUILD = 5;
+        BIOC_SVINVALID = 255;
+        BIOC_CVUNKNOWN = 0;
+        BIOC_CVWRITEBACK = 1;
+        BIOC_CVWRITETHROUGH = 2;
+        BIOCALARM = 0xc2c04223;
+        BIOC_SADISABLE = 0;
+        BIOC_SAENABLE = 1;
+        BIOC_SASILENCE = 2;
+        BIOC_GASTATUS = 3;
+        BIOC_SATEST = 4;
+        BIOCBLINK = 0xc2c04224;
+        BIOC_SBUNBLINK = 0;
+        BIOC_SBBLINK = 1;
+        BIOC_SBALARM = 2;
+        BIOCSETSTATE = 0xc2d04225;
+        BIOC_SSOTHER_UNUSED = 0;
+        BIOC_SSOTHER_DEVT = 1;
+        BIOC_SSONLINE = 0;
+        BIOC_SSOFFLINE = 1;
+        BIOC_SSHOTSPARE = 2;
+        BIOC_SSREBUILD = 3;
+        BIOCCREATERAID = 0xc2e84226;
+        BIOC_CRMAXLEN = 1024;
+        BIOC_SCFORCE = 1;
+        BIOC_SCDEVT = 2;
+        BIOC_SCNOAUTOASSEMBLE = 4;
+        BIOC_SCBOOTABLE = 8;
+        BIOC_SOINVALID = 0;
+        BIOC_SOIN = 1;
+        BIOC_SOOUT = 2;
+        BIOC_SOINOUT_FAILED = 0;
+        BIOC_SOINOUT_OK = 1;
+        BIOCDELETERAID = 0xc2d04227;
+        BIOC_SDCLEARMETA = 1;
+        BIOCDISCIPLINE = 0xc2d84228;
+        BIOCINSTALLBOOT = 0xc2e04229;
+        BIOCPATROL = 0xc2d0422a;
+        BIOC_SPSTOP = 0;
+        BIOC_SPSTART = 1;
+        BIOC_GPSTATUS = 2;
+        BIOC_SPDISABLE = 3;
+        BIOC_SPAUTO = 4;
+        BIOC_SPMANUAL = 5;
+        BIOC_SPMAUTO = 0;
+        BIOC_SPMMANUAL = 1;
+        BIOC_SPMDISABLED = 2;
+        BIOC_SPSSTOPPED = 0;
+        BIOC_SPSREADY = 1;
+        BIOC_SPSACTIVE = 2;
+        BIOC_SPSABORTED = 255;
+        BIOC_INQ = 1;
+        BIOC_DISK = 2;
+        BIOC_VOL = 4;
+        BIOC_ALARM = 8;
+        BIOC_BLINK = 16;
+        BIOC_SETSTATE = 32;
+        BIOC_CREATERAID = 64;
+        BIOC_DELETERAID = 128;
+        BIOC_DISCIPLINE = 256;
+        BIOC_INSTALLBOOT = 512;
+        BIOC_PATROL = 1024;
+        BIOC_DEVLIST = 0x10000;
+    }
+    c_string! {
+        BIOC_SDONLINE_S.as_bytes() => b"Online";
+        BIOC_SDOFFLINE_S.as_bytes() => b"Offline";
+        BIOC_SDFAILED_S.as_bytes() => b"Failed";
+        BIOC_SDREBUILD_S.as_bytes() => b"Rebuild";
+        BIOC_SDHOTSPARE_S.as_bytes() => b"Hot spare";
+        BIOC_SDUNUSED_S.as_bytes() => b"Unused";
+        BIOC_SDSCRUB_S.as_bytes() => b"Scrubbing";
+        BIOC_SDINVALID_S.as_bytes() => b"Invalid";
+        BIOC_SVONLINE_S.as_bytes() => b"Online";
+        BIOC_SVOFFLINE_S.as_bytes() => b"Offline";
+        BIOC_SVDEGRADED_S.as_bytes() => b"Degraded";
+        BIOC_SVBUILDING_S.as_bytes() => b"Building";
+        BIOC_SVSCRUB_S.as_bytes() => b"Scrubbing";
+        BIOC_SVREBUILD_S.as_bytes() => b"Rebuild";
+        BIOC_SVINVALID_S.as_bytes() => b"Invalid";
+        BIOC_CVUNKNOWN_S.as_bytes() => b"";
+        BIOC_CVWRITEBACK_S.as_bytes() => b"WB";
+        BIOC_CVWRITETHROUGH_S.as_bytes() => b"WT";
+    }
+    // struct bio_msg
+    c_layout! { BioMsg: 132, 4 {
+        bm_type: 0, 4;
+        bm_msg: 4, 128;
+    } }
+    // struct bio_status
+    c_layout! { BioStatus: 684, 4 {
+        bs_controller: 0, 16;
+        bs_status: 16, 4;
+        bs_msg_count: 20, 4;
+        bs_msgs: 24, 660;
+    } }
+    // struct bio
+    c_layout! { Bio: 696, 8 {
+        bio_cookie: 0, 8;
+        bio_status: 8, 684;
+    } }
+    // struct bio_locate
+    c_layout! { BioLocate: 704, 8 {
+        bl_bio: 0, 696;
+        bl_name: 696, 8;
+    } }
+    // struct bioc_inq
+    c_layout! { BiocInq: 720, 8 {
+        bi_bio: 0, 696;
+        bi_dev: 696, 16;
+        bi_novol: 712, 4;
+        bi_nodisk: 716, 4;
+    } }
+    // struct bioc_disk.bd_patrol
+    c_layout! { BiocDiskPatrol: 8, 4 {
+        bdp_percent: 0, 4;
+        bdp_seconds: 4, 4;
+    } }
+    // struct bioc_disk
+    c_layout! { BiocDisk: 816, 8 {
+        bd_bio: 0, 696;
+        bd_channel: 696, 2;
+        bd_target: 698, 2;
+        bd_lun: 700, 2;
+        bd_other_id: 702, 2;
+        bd_volid: 704, 4;
+        bd_diskid: 708, 4;
+        bd_status: 712, 4;
+        bd_size: 720, 8;
+        bd_vendor: 728, 32;
+        bd_serial: 760, 32;
+        bd_procdev: 792, 16;
+        bd_patrol: 808, 8;
+    } }
+    // struct bioc_vol
+    c_layout! { BiocVol: 784, 8 {
+        bv_bio: 0, 696;
+        bv_volid: 696, 4;
+        bv_percent: 700, 2;
+        bv_seconds: 702, 2;
+        bv_status: 704, 4;
+        bv_size: 712, 8;
+        bv_level: 720, 4;
+        bv_nodisk: 724, 4;
+        bv_cache: 728, 4;
+        bv_dev: 732, 16;
+        bv_vendor: 748, 32;
+    } }
+    // struct bioc_alarm
+    c_layout! { BiocAlarm: 704, 8 {
+        ba_bio: 0, 696;
+        ba_opcode: 696, 4;
+        ba_status: 700, 4;
+    } }
+    // struct bioc_blink
+    c_layout! { BiocBlink: 704, 8 {
+        bb_bio: 0, 696;
+        bb_channel: 696, 2;
+        bb_target: 698, 2;
+        bb_status: 700, 4;
+    } }
+    // struct bioc_setstate
+    c_layout! { BiocSetstate: 720, 8 {
+        bs_bio: 0, 696;
+        bs_channel: 696, 2;
+        bs_target: 698, 2;
+        bs_lun: 700, 2;
+        bs_other_id_type: 702, 2;
+        bs_other_id: 704, 4;
+        bs_status: 708, 4;
+        bs_volid: 712, 4;
+    } }
+    // struct bioc_createraid
+    c_layout! { BiocCreateraid: 744, 8 {
+        bc_bio: 0, 696;
+        bc_dev_list: 696, 8;
+        bc_dev_list_len: 704, 2;
+        bc_key_disk: 708, 4;
+        bc_level: 712, 2;
+        bc_flags: 716, 4;
+        bc_opaque_size: 720, 4;
+        bc_opaque_flags: 724, 4;
+        bc_opaque_status: 728, 4;
+        bc_opaque: 736, 8;
+    } }
+    // struct bioc_deleteraid
+    c_layout! { BiocDeleteraid: 720, 8 {
+        bd_bio: 0, 696;
+        bd_flags: 696, 4;
+        bd_dev: 700, 16;
+    } }
+    // struct bioc_discipline
+    c_layout! { BiocDiscipline: 728, 8 {
+        bd_bio: 0, 696;
+        bd_dev: 696, 16;
+        bd_cmd: 712, 4;
+        bd_size: 716, 4;
+        bd_data: 720, 8;
+    } }
+    // struct bioc_installboot
+    c_layout! { BiocInstallboot: 736, 8 {
+        bb_bio: 0, 696;
+        bb_dev: 696, 16;
+        bb_bootblk: 712, 8;
+        bb_bootldr: 720, 8;
+        bb_bootblk_size: 728, 4;
+        bb_bootldr_size: 732, 4;
+    } }
+    // struct bioc_patrol
+    c_layout! { BiocPatrol: 720, 8 {
+        bp_bio: 0, 696;
+        bp_opcode: 696, 4;
+        bp_mode: 700, 4;
+        bp_status: 704, 4;
+        bp_autoival: 708, 4;
+        bp_autonext: 712, 4;
+        bp_autonow: 716, 4;
+    } }
+    c_field_sign! {
+        BioMsg.bm_type: signed;
+        BioMsg.bm_msg: unsigned;
+        BioStatus.bs_controller: unsigned;
+        BioStatus.bs_status: signed;
+        BioStatus.bs_msg_count: signed;
+        BioLocate.bl_name: pointer unsigned;
+        BiocInq.bi_dev: unsigned;
+        BiocInq.bi_novol: signed;
+        BiocInq.bi_nodisk: signed;
+        BiocDiskPatrol.bdp_percent: signed;
+        BiocDiskPatrol.bdp_seconds: signed;
+        BiocDisk.bd_channel: unsigned;
+        BiocDisk.bd_target: unsigned;
+        BiocDisk.bd_lun: unsigned;
+        BiocDisk.bd_other_id: unsigned;
+        BiocDisk.bd_volid: signed;
+        BiocDisk.bd_diskid: signed;
+        BiocDisk.bd_status: signed;
+        BiocDisk.bd_size: unsigned;
+        BiocDisk.bd_vendor: unsigned;
+        BiocDisk.bd_serial: unsigned;
+        BiocDisk.bd_procdev: unsigned;
+        BiocVol.bv_volid: signed;
+        BiocVol.bv_percent: signed;
+        BiocVol.bv_seconds: unsigned;
+        BiocVol.bv_status: signed;
+        BiocVol.bv_size: unsigned;
+        BiocVol.bv_level: signed;
+        BiocVol.bv_nodisk: signed;
+        BiocVol.bv_cache: signed;
+        BiocVol.bv_dev: unsigned;
+        BiocVol.bv_vendor: unsigned;
+        BiocAlarm.ba_opcode: signed;
+        BiocAlarm.ba_status: signed;
+        BiocBlink.bb_channel: unsigned;
+        BiocBlink.bb_target: unsigned;
+        BiocBlink.bb_status: signed;
+        BiocSetstate.bs_channel: unsigned;
+        BiocSetstate.bs_target: unsigned;
+        BiocSetstate.bs_lun: unsigned;
+        BiocSetstate.bs_other_id_type: unsigned;
+        BiocSetstate.bs_other_id: signed;
+        BiocSetstate.bs_status: signed;
+        BiocSetstate.bs_volid: signed;
+        BiocCreateraid.bc_dev_list_len: unsigned;
+        BiocCreateraid.bc_key_disk: signed;
+        BiocCreateraid.bc_level: unsigned;
+        BiocCreateraid.bc_flags: unsigned;
+        BiocCreateraid.bc_opaque_size: unsigned;
+        BiocCreateraid.bc_opaque_flags: unsigned;
+        BiocCreateraid.bc_opaque_status: unsigned;
+        BiocDeleteraid.bd_flags: unsigned;
+        BiocDeleteraid.bd_dev: unsigned;
+        BiocDiscipline.bd_dev: unsigned;
+        BiocDiscipline.bd_cmd: unsigned;
+        BiocDiscipline.bd_size: unsigned;
+        BiocInstallboot.bb_dev: unsigned;
+        BiocInstallboot.bb_bootblk_size: unsigned;
+        BiocInstallboot.bb_bootldr_size: unsigned;
+        BiocPatrol.bp_opcode: signed;
+        BiocPatrol.bp_mode: signed;
+        BiocPatrol.bp_status: signed;
+        BiocPatrol.bp_autoival: signed;
+        BiocPatrol.bp_autonext: signed;
+        BiocPatrol.bp_autonow: signed;
+    }
+};
+
+// dev/cdio.rs: sys/cdio.h
+const _: () = {
+    use crate::dev::cdio::*;
+
+    c_value! {
+        CD_AS_AUDIO_INVALID = 0;
+        CD_AS_PLAY_IN_PROGRESS = 17;
+        CD_AS_PLAY_PAUSED = 18;
+        CD_AS_PLAY_COMPLETED = 19;
+        CD_AS_PLAY_ERROR = 20;
+        CD_AS_NO_STATUS = 21;
+        CDIOCPLAYTRACKS = 0x80046301;
+        CDIOCPLAYBLOCKS = 0x80086302;
+        CD_LBA_FORMAT = 1;
+        CD_MSF_FORMAT = 2;
+        CD_SUBQ_DATA = 0;
+        CD_CURRENT_POSITION = 1;
+        CD_MEDIA_CATALOG = 2;
+        CD_TRACK_INFO = 3;
+        CDIOCREADSUBCHANNEL = 0xc0106303;
+        CDIOREADTOCHEADER = 0x40046304;
+        CD_TRACK_LEADOUT = 170;
+        CDIOREADTOCENTRIES = 0xc0106305;
+        CDIOREADTOCENTRYS = 0xc0106305;
+        CDIOREADMSADDR = 0xc0046306;
+        CDIOCSETPATCH = 0x80046309;
+        CDIOCGETVOL = 0x4004630a;
+        CDIOCSETVOL = 0x8004630b;
+        CDIOCSETMONO = 0x2000630c;
+        CDIOCSETSTEREO = 0x2000630d;
+        CDIOCSETMUTE = 0x2000630e;
+        CDIOCSETLEFT = 0x2000630f;
+        CDIOCSETRIGHT = 0x20006310;
+        CDIOCSETDEBUG = 0x20006311;
+        CDIOCCLRDEBUG = 0x20006312;
+        CDIOCPAUSE = 0x20006313;
+        CDIOCRESUME = 0x20006314;
+        CDIOCRESET = 0x20006315;
+        CDIOCSTART = 0x20006316;
+        CDIOCSTOP = 0x20006317;
+        CDIOCEJECT = 0x20006318;
+        CDIOCALLOW = 0x20006319;
+        CDIOCPREVENT = 0x2000631a;
+        CDIOCCLOSE = 0x2000631b;
+        CDIOCPLAYMSF = 0x80066319;
+        CD_LU_ABORT = 1;
+        CD_LU_UNLOAD = 2;
+        CD_LU_LOAD = 3;
+        CDIOCLOADUNLOAD = 0x8002631a;
+        DVD_READ_STRUCT = 0xc8086400;
+        DVD_WRITE_STRUCT = 0xc8086401;
+        DVD_AUTH = 0xc0106402;
+        GPCMD_READ_DVD_STRUCTURE = 173;
+        GPCMD_SEND_DVD_STRUCTURE = 173;
+        GPCMD_REPORT_KEY = 164;
+        GPCMD_SEND_KEY = 163;
+        DVD_STRUCT_PHYSICAL = 0;
+        DVD_STRUCT_COPYRIGHT = 1;
+        DVD_STRUCT_DISCKEY = 2;
+        DVD_STRUCT_BCA = 3;
+        DVD_STRUCT_MANUFACT = 4;
+        DVD_LU_SEND_AGID = 0;
+        DVD_HOST_SEND_CHALLENGE = 1;
+        DVD_LU_SEND_KEY1 = 2;
+        DVD_LU_SEND_CHALLENGE = 3;
+        DVD_HOST_SEND_KEY2 = 4;
+        DVD_AUTH_ESTABLISHED = 5;
+        DVD_AUTH_FAILURE = 6;
+        DVD_LU_SEND_TITLE_KEY = 7;
+        DVD_LU_SEND_ASF = 8;
+        DVD_INVALIDATE_AGID = 9;
+        DVD_LU_SEND_RPC_STATE = 10;
+        DVD_HOST_SEND_RPC_STATE = 11;
+        DVD_KEY_SIZE = 5;
+        DVD_CHALLENGE_SIZE = 10;
+        DVD_CPM_NO_COPYRIGHT = 0;
+        DVD_CPM_COPYRIGHTED = 1;
+        DVD_CP_SEC_NONE = 0;
+        DVD_CP_SEC_EXIST = 1;
+        DVD_CGMS_UNRESTRICTED = 0;
+        DVD_CGMS_SINGLE = 2;
+        DVD_CGMS_RESTRICTED = 3;
+    }
+    // union msf_lba
+    c_layout! { MsfLba: 4, 4 {
+        addr: 0, 4;
+    } }
+    // struct cd_toc_entry
+    c_layout! { CdTocEntry: 8, 4 {
+        nothing1: 0, 1;
+        ac: 1, 1;
+        track: 2, 1;
+        nothing2: 3, 1;
+        addr: 4, 4;
+    } }
+    // struct cd_sub_channel_header
+    c_layout! { CdSubChannelHeader: 4, 1 {
+        nothing1: 0, 1;
+        audio_status: 1, 1;
+        data_len: 2, 2;
+    } }
+    // struct cd_sub_channel_q_data
+    c_layout! { CdSubChannelQData: 44, 4 {
+        data_format: 0, 1;
+        ac: 1, 1;
+        track_number: 2, 1;
+        index_number: 3, 1;
+        absaddr: 4, 4;
+        reladdr: 8, 4;
+        mc_flags: 12, 1;
+        mc_number: 13, 15;
+        ti_flags: 28, 1;
+        ti_number: 29, 15;
+    } }
+    // struct cd_sub_channel_position_data
+    c_layout! { CdSubChannelPositionData: 12, 4 {
+        data_format: 0, 1;
+        ac: 1, 1;
+        track_number: 2, 1;
+        index_number: 3, 1;
+        absaddr: 4, 4;
+        reladdr: 8, 4;
+    } }
+    // struct cd_sub_channel_media_catalog
+    c_layout! { CdSubChannelMediaCatalog: 20, 4 {
+        data_format: 0, 1;
+        nothing1: 1, 1;
+        nothing2: 2, 1;
+        nothing3: 3, 1;
+        mc_flags: 4, 1;
+        mc_number: 5, 15;
+    } }
+    // struct cd_sub_channel_track_info
+    c_layout! { CdSubChannelTrackInfo: 20, 4 {
+        data_format: 0, 1;
+        nothing1: 1, 1;
+        track_number: 2, 1;
+        nothing2: 3, 1;
+        ti_flags: 4, 1;
+        ti_number: 5, 15;
+    } }
+    // struct cd_sub_channel_info
+    c_layout! { CdSubChannelInfo: 48, 4 {
+        header: 0, 4;
+        what: 4, 44;
+    } }
+    // struct ioc_play_track
+    c_layout! { IocPlayTrack: 4, 1 {
+        start_track: 0, 1;
+        start_index: 1, 1;
+        end_track: 2, 1;
+        end_index: 3, 1;
+    } }
+    // struct ioc_play_blocks
+    c_layout! { IocPlayBlocks: 8, 4 {
+        blk: 0, 4;
+        len: 4, 4;
+    } }
+    // struct ioc_read_subchannel
+    c_layout! { IocReadSubchannel: 16, 8 {
+        address_format: 0, 1;
+        data_format: 1, 1;
+        track: 2, 1;
+        data_len: 4, 4;
+        data: 8, 8;
+    } }
+    // struct ioc_toc_header
+    c_layout! { IocTocHeader: 4, 2 {
+        len: 0, 2;
+        starting_track: 2, 1;
+        ending_track: 3, 1;
+    } }
+    // struct ioc_read_toc_entry
+    c_layout! { IocReadTocEntry: 16, 8 {
+        address_format: 0, 1;
+        starting_track: 1, 1;
+        data_len: 2, 2;
+        data: 8, 8;
+    } }
+    // struct ioc_patch
+    c_layout! { IocPatch: 4, 1 {
+        patch: 0, 4;
+    } }
+    // struct ioc_vol
+    c_layout! { IocVol: 4, 1 {
+        vol: 0, 4;
+    } }
+    // struct ioc_play_msf
+    c_layout! { IocPlayMsf: 6, 1 {
+        start_m: 0, 1;
+        start_s: 1, 1;
+        start_f: 2, 1;
+        end_m: 3, 1;
+        end_s: 4, 1;
+        end_f: 5, 1;
+    } }
+    // struct ioc_load_unload
+    c_layout! { IocLoadUnload: 2, 1 {
+        options: 0, 1;
+        slot: 1, 1;
+    } }
+    // struct dvd_layer
+    c_layout! { DvdLayer: 24, 4 {
+        book_version: 0, 1;
+        book_type: 1, 1;
+        min_rate: 2, 1;
+        disc_size: 3, 1;
+        layer_type: 4, 1;
+        track_path: 5, 1;
+        nlayers: 6, 1;
+        track_density: 7, 1;
+        linear_density: 8, 1;
+        bca: 9, 1;
+        start_sector: 12, 4;
+        end_sector: 16, 4;
+        end_sector_l0: 20, 4;
+    } }
+    // struct dvd_physical
+    c_layout! { DvdPhysical: 100, 4 {
+        r#type: 0, 1;
+        layer_num: 1, 1;
+        layer: 4, 96;
+    } }
+    // struct dvd_copyright
+    c_layout! { DvdCopyright: 4, 1 {
+        r#type: 0, 1;
+        layer_num: 1, 1;
+        cpst: 2, 1;
+        rmi: 3, 1;
+    } }
+    // struct dvd_disckey
+    c_layout! { DvdDisckey: 2050, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        value: 2, 2048;
+    } }
+    // struct dvd_bca
+    c_layout! { DvdBca: 196, 4 {
+        r#type: 0, 1;
+        len: 4, 4;
+        value: 8, 188;
+    } }
+    // struct dvd_manufact
+    c_layout! { DvdManufact: 2056, 4 {
+        r#type: 0, 1;
+        layer_num: 1, 1;
+        len: 4, 4;
+        value: 8, 2048;
+    } }
+    // union dvd_struct
+    c_layout! { DvdStruct: 2056, 4 {
+        bytes: 0, 2056;
+    } }
+    // struct dvd_lu_send_agid
+    c_layout! { DvdLuSendAgid: 2, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+    } }
+    // struct dvd_host_send_challenge
+    c_layout! { DvdHostSendChallenge: 12, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        chal: 2, 10;
+    } }
+    // struct dvd_send_key
+    c_layout! { DvdSendKey: 7, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        key: 2, 5;
+    } }
+    // struct dvd_lu_send_challenge
+    c_layout! { DvdLuSendChallenge: 12, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        chal: 2, 10;
+    } }
+    // struct dvd_lu_send_title_key
+    c_layout! { DvdLuSendTitleKey: 16, 4 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        title_key: 2, 5;
+        lba: 8, 4;
+        cpm: 12, 1;
+        cp_sec: 13, 1;
+        cgms: 14, 1;
+    } }
+    // struct dvd_lu_send_asf
+    c_layout! { DvdLuSendAsf: 3, 1 {
+        r#type: 0, 1;
+        agid: 1, 1;
+        asf: 2, 1;
+    } }
+    // struct dvd_host_send_rpcstate
+    c_layout! { DvdHostSendRpcstate: 2, 1 {
+        r#type: 0, 1;
+        pdrc: 1, 1;
+    } }
+    // struct dvd_lu_send_rpcstate
+    c_layout! { DvdLuSendRpcstate: 5, 1 {
+        r#type: 0, 1;
+        vra: 1, 1;
+        ucca: 2, 1;
+        region_mask: 3, 1;
+        rpc_scheme: 4, 1;
+    } }
+    // union dvd_authinfo
+    c_layout! { DvdAuthinfo: 16, 4 {
+        bytes: 0, 16;
+    } }
+    c_field_sign! {
+        MsfLba.addr: unsigned;
+        CdTocEntry.nothing1: unsigned;
+        CdTocEntry.track: unsigned;
+        CdTocEntry.nothing2: unsigned;
+        CdSubChannelHeader.nothing1: unsigned;
+        CdSubChannelHeader.audio_status: unsigned;
+        CdSubChannelHeader.data_len: unsigned;
+        CdSubChannelQData.data_format: unsigned;
+        CdSubChannelQData.track_number: unsigned;
+        CdSubChannelQData.index_number: unsigned;
+        CdSubChannelQData.absaddr: unsigned;
+        CdSubChannelQData.reladdr: unsigned;
+        CdSubChannelQData.mc_number: unsigned;
+        CdSubChannelQData.ti_number: unsigned;
+        CdSubChannelPositionData.data_format: unsigned;
+        CdSubChannelPositionData.track_number: unsigned;
+        CdSubChannelPositionData.index_number: unsigned;
+        CdSubChannelMediaCatalog.data_format: unsigned;
+        CdSubChannelMediaCatalog.nothing1: unsigned;
+        CdSubChannelMediaCatalog.nothing2: unsigned;
+        CdSubChannelMediaCatalog.nothing3: unsigned;
+        CdSubChannelMediaCatalog.mc_number: unsigned;
+        CdSubChannelTrackInfo.data_format: unsigned;
+        CdSubChannelTrackInfo.nothing1: unsigned;
+        CdSubChannelTrackInfo.track_number: unsigned;
+        CdSubChannelTrackInfo.nothing2: unsigned;
+        CdSubChannelTrackInfo.ti_number: unsigned;
+        IocPlayTrack.start_track: unsigned;
+        IocPlayTrack.start_index: unsigned;
+        IocPlayTrack.end_track: unsigned;
+        IocPlayTrack.end_index: unsigned;
+        IocPlayBlocks.blk: signed;
+        IocPlayBlocks.len: signed;
+        IocReadSubchannel.address_format: unsigned;
+        IocReadSubchannel.data_format: unsigned;
+        IocReadSubchannel.track: unsigned;
+        IocReadSubchannel.data_len: signed;
+        IocTocHeader.len: unsigned;
+        IocTocHeader.starting_track: unsigned;
+        IocTocHeader.ending_track: unsigned;
+        IocReadTocEntry.address_format: unsigned;
+        IocReadTocEntry.starting_track: unsigned;
+        IocReadTocEntry.data_len: unsigned;
+        IocPatch.patch: unsigned;
+        IocVol.vol: unsigned;
+        IocPlayMsf.start_m: unsigned;
+        IocPlayMsf.start_s: unsigned;
+        IocPlayMsf.start_f: unsigned;
+        IocPlayMsf.end_m: unsigned;
+        IocPlayMsf.end_s: unsigned;
+        IocPlayMsf.end_f: unsigned;
+        IocLoadUnload.options: unsigned;
+        IocLoadUnload.slot: unsigned;
+        DvdLayer.book_version: unsigned;
+        DvdLayer.book_type: unsigned;
+        DvdLayer.min_rate: unsigned;
+        DvdLayer.disc_size: unsigned;
+        DvdLayer.layer_type: unsigned;
+        DvdLayer.track_path: unsigned;
+        DvdLayer.nlayers: unsigned;
+        DvdLayer.track_density: unsigned;
+        DvdLayer.linear_density: unsigned;
+        DvdLayer.bca: unsigned;
+        DvdLayer.start_sector: unsigned;
+        DvdLayer.end_sector: unsigned;
+        DvdLayer.end_sector_l0: unsigned;
+        DvdPhysical.r#type: unsigned;
+        DvdPhysical.layer_num: unsigned;
+        DvdCopyright.r#type: unsigned;
+        DvdCopyright.layer_num: unsigned;
+        DvdCopyright.cpst: unsigned;
+        DvdCopyright.rmi: unsigned;
+        DvdDisckey.r#type: unsigned;
+        DvdDisckey.agid: unsigned;
+        DvdDisckey.value: unsigned;
+        DvdBca.r#type: unsigned;
+        DvdBca.len: signed;
+        DvdBca.value: unsigned;
+        DvdManufact.r#type: unsigned;
+        DvdManufact.layer_num: unsigned;
+        DvdManufact.len: signed;
+        DvdManufact.value: unsigned;
+        DvdLuSendAgid.r#type: unsigned;
+        DvdLuSendAgid.agid: unsigned;
+        DvdHostSendChallenge.r#type: unsigned;
+        DvdHostSendChallenge.agid: unsigned;
+        DvdHostSendChallenge.chal: unsigned;
+        DvdSendKey.r#type: unsigned;
+        DvdSendKey.agid: unsigned;
+        DvdSendKey.key: unsigned;
+        DvdLuSendChallenge.r#type: unsigned;
+        DvdLuSendChallenge.agid: unsigned;
+        DvdLuSendChallenge.chal: unsigned;
+        DvdLuSendTitleKey.r#type: unsigned;
+        DvdLuSendTitleKey.agid: unsigned;
+        DvdLuSendTitleKey.title_key: unsigned;
+        DvdLuSendTitleKey.lba: signed;
+        DvdLuSendTitleKey.cpm: unsigned;
+        DvdLuSendTitleKey.cp_sec: unsigned;
+        DvdLuSendTitleKey.cgms: unsigned;
+        DvdLuSendAsf.r#type: unsigned;
+        DvdLuSendAsf.agid: unsigned;
+        DvdLuSendAsf.asf: unsigned;
+        DvdHostSendRpcstate.r#type: unsigned;
+        DvdHostSendRpcstate.pdrc: unsigned;
+        DvdLuSendRpcstate.r#type: unsigned;
+        DvdLuSendRpcstate.vra: unsigned;
+        DvdLuSendRpcstate.ucca: unsigned;
+        DvdLuSendRpcstate.region_mask: unsigned;
+        DvdLuSendRpcstate.rpc_scheme: unsigned;
+    }
+};
+
+// dev/disk.rs: sys/disk.h
+const _: () = {
+    use crate::dev::disk::*;
+
+    c_value! {
+        DS_DISKNAMELEN = 16;
+        DKF_CONSTRUCTED = 1;
+        DKF_OPENED = 2;
+        DKF_NOLABELREAD = 4;
+        DK_CLOSED = 0;
+        DK_WANTOPEN = 1;
+        DK_WANTOPENRAW = 2;
+        DK_RDLABEL = 3;
+        DK_OPEN = 4;
+        DK_OPENRAW = 5;
+        DM_OPENPART = 1;
+        DM_OPENBLCK = 2;
+    }
+    // struct diskstats
+    c_layout! { Diskstats: 112, 8 {
+        ds_name: 0, 16;
+        ds_busy: 16, 4;
+        ds_rxfer: 24, 8;
+        ds_wxfer: 32, 8;
+        ds_seek: 40, 8;
+        ds_rbytes: 48, 8;
+        ds_wbytes: 56, 8;
+        ds_attachtime: 64, 16;
+        ds_timestamp: 80, 16;
+        ds_time: 96, 16;
+    } }
+    c_field_sign! {
+        Diskstats.ds_name: unsigned;
+        Diskstats.ds_busy: signed;
+        Diskstats.ds_rxfer: unsigned;
+        Diskstats.ds_wxfer: unsigned;
+        Diskstats.ds_seek: unsigned;
+        Diskstats.ds_rbytes: unsigned;
+        Diskstats.ds_wbytes: unsigned;
+    }
+};
+
+// dev/disklabel.rs: sys/disklabel.h
+const _: () = {
+    use crate::dev::disklabel::*;
+
+    c_value! {
+        LABELSECTOR = 1;
+        LABELOFFSET = 0;
+        MAXPARTITIONS = 16;
+        MAXPARTITIONSUNIT = 64;
+        MAXPARTITIONS16 = 16;
+        RAW_PART = 2;
+        DISKMAGIC = 0x82564557;
+        MAXDISKSIZE = 0x7fffffffffff;
+        NDDATA = 5;
+        NSPARE = 4;
+        DTYPE_SMD = 1;
+        DTYPE_MSCP = 2;
+        DTYPE_DEC = 3;
+        DTYPE_SCSI = 4;
+        DTYPE_ESDI = 5;
+        DTYPE_ST506 = 6;
+        DTYPE_HPIB = 7;
+        DTYPE_HPFL = 8;
+        DTYPE_FLOPPY = 10;
+        DTYPE_CCD = 11;
+        DTYPE_VND = 12;
+        DTYPE_ATAPI = 13;
+        DTYPE_RAID = 14;
+        DTYPE_RDROOT = 15;
+        DKMAXTYPES = 16;
+        FS_UNUSED = 0;
+        FS_SWAP = 1;
+        FS_V6 = 2;
+        FS_V7 = 3;
+        FS_SYSV = 4;
+        FS_V71K = 5;
+        FS_V8 = 6;
+        FS_BSDFFS = 7;
+        FS_MSDOS = 8;
+        FS_BSDLFS = 9;
+        FS_OTHER = 10;
+        FS_HPFS = 11;
+        FS_ISO9660 = 12;
+        FS_BOOT = 13;
+        FS_ADOS = 14;
+        FS_HFS = 15;
+        FS_ADFS = 16;
+        FS_EXT2FS = 17;
+        FS_CCD = 18;
+        FS_RAID = 19;
+        FS_NTFS = 20;
+        FS_UDF = 21;
+        FSMAXTYPES = 22;
+        D_VENDOR = 8;
+        GPTSECTOR = 1;
+        GPTSIGNATURE = 0x5452415020494645;
+        GPTREVISION = 0x10000;
+        NGPTPARTITIONS = 128;
+        GPTPARTATTR_REQUIRED = 1;
+        GPTPARTATTR_IGNORE = 2;
+        GPTPARTATTR_BOOTABLE = 4;
+        GPTPARTATTR_MS_READONLY = 0x1000000000000000;
+        GPTPARTATTR_MS_SHADOW = 0x2000000000000000;
+        GPTPARTATTR_MS_HIDDEN = 0x4000000000000000;
+        GPTPARTATTR_MS_NOAUTOMOUNT = 0x8000000000000000;
+        GPTMINHDRSIZE = 92;
+        GPTMINPARTSIZE = 128;
+        GPTPARTNAMESIZE = 36;
+        DOS_LABELSECTOR = 1;
+        DOSBBSECTOR = 0;
+        DOSPARTOFF = 446;
+        DOSDISKOFF = 444;
+        NDOSPART = 4;
+        DOSACTIVE = 128;
+        DOSMBR_SIGNATURE = 43605;
+        DOSMBR_SIGNATURE_OFF = 510;
+        DOS_MAXEBR = 256;
+        DOSPTYP_UNUSED = 0;
+        DOSPTYP_FAT12 = 1;
+        DOSPTYP_FAT16S = 4;
+        DOSPTYP_EXTEND = 5;
+        DOSPTYP_FAT16B = 6;
+        DOSPTYP_NTFS = 7;
+        DOSPTYP_FAT32 = 11;
+        DOSPTYP_FAT32L = 12;
+        DOSPTYP_FAT16L = 14;
+        DOSPTYP_EXTENDL = 15;
+        DOSPTYP_ONTRACK = 84;
+        DOSPTYP_LINUX = 131;
+        DOSPTYP_FREEBSD = 165;
+        DOSPTYP_OPENBSD = 166;
+        DOSPTYP_NETBSD = 169;
+        DOSPTYP_EFI = 238;
+        DOSPTYP_EFISYS = 239;
+    }
+    c_string! {
+        _PATH_DISKTAB.as_bytes() => b"/etc/disktab";
+        DISKTAB.as_bytes() => b"/etc/disktab";
+        &GPT_UUID_EFI_SYSTEM => b"\xc1*s(\xf8\x1f\x11\xd2\xbaK\x00\xa0\xc9>\xc9;";
+        &GPT_UUID_OPENBSD => b"\x82L\xc7\xa06\xa8\x11\xe3\x89\n\x95%\x19\xad?a";
+    }
+    // struct partition
+    c_layout! { Partition: 16, 4 {
+        p_size: 0, 4;
+        p_offset: 4, 4;
+        p_offseth: 8, 2;
+        p_sizeh: 10, 2;
+        p_fstype: 12, 1;
+        p_fragblock: 13, 1;
+        p_cpg: 14, 2;
+    } }
+    // struct disklabel
+    c_layout! { Disklabel: 1172, 4 {
+        d_magic: 0, 4;
+        d_type: 4, 2;
+        d_subtype: 6, 2;
+        d_typename: 8, 16;
+        d_packname: 24, 16;
+        d_secsize: 40, 4;
+        d_nsectors: 44, 4;
+        d_ntracks: 48, 4;
+        d_ncylinders: 52, 4;
+        d_secpercyl: 56, 4;
+        d_secperunit: 60, 4;
+        d_uid: 64, 8;
+        d_acylinders: 72, 4;
+        d_bstarth: 76, 2;
+        d_bendh: 78, 2;
+        d_bstart: 80, 4;
+        d_bend: 84, 4;
+        d_flags: 88, 4;
+        d_spare4: 92, 20;
+        d_secperunith: 112, 2;
+        d_version: 114, 2;
+        d_spare: 116, 16;
+        d_magic2: 132, 4;
+        d_checksum: 136, 2;
+        d_npartitions: 138, 2;
+        d_spare2: 140, 4;
+        d_spare3: 144, 4;
+        d_partitions: 148, 1024;
+    } }
+    // struct gpt_header
+    c_layout! { GptHeader: 96, 8 {
+        gh_sig: 0, 8;
+        gh_rev: 8, 4;
+        gh_size: 12, 4;
+        gh_csum: 16, 4;
+        gh_rsvd: 20, 4;
+        gh_lba_self: 24, 8;
+        gh_lba_alt: 32, 8;
+        gh_lba_start: 40, 8;
+        gh_lba_end: 48, 8;
+        gh_guid: 56, 16;
+        gh_part_lba: 72, 8;
+        gh_part_num: 80, 4;
+        gh_part_size: 84, 4;
+        gh_part_csum: 88, 4;
+    } }
+    // struct gpt_partition
+    c_layout! { GptPartition: 128, 8 {
+        gp_type: 0, 16;
+        gp_guid: 16, 16;
+        gp_lba_start: 32, 8;
+        gp_lba_end: 40, 8;
+        gp_attrs: 48, 8;
+        gp_name: 56, 72;
+    } }
+    // struct dos_partition
+    c_layout! { DosPartition: 16, 4 {
+        dp_flag: 0, 1;
+        dp_shd: 1, 1;
+        dp_ssect: 2, 1;
+        dp_scyl: 3, 1;
+        dp_typ: 4, 1;
+        dp_ehd: 5, 1;
+        dp_esect: 6, 1;
+        dp_ecyl: 7, 1;
+        dp_start: 8, 4;
+        dp_size: 12, 4;
+    } }
+    // struct dos_mbr
+    c_layout! { DosMbr: 512, 1 {
+        dmbr_boot: 0, 446;
+        dmbr_parts: 446, 64;
+        dmbr_sign: 510, 2;
+    } }
+    c_field_sign! {
+        Partition.p_size: unsigned;
+        Partition.p_offset: unsigned;
+        Partition.p_offseth: unsigned;
+        Partition.p_sizeh: unsigned;
+        Partition.p_fstype: unsigned;
+        Partition.p_fragblock: unsigned;
+        Partition.p_cpg: unsigned;
+        Disklabel.d_magic: unsigned;
+        Disklabel.d_type: unsigned;
+        Disklabel.d_subtype: unsigned;
+        Disklabel.d_typename: unsigned;
+        Disklabel.d_packname: unsigned;
+        Disklabel.d_secsize: unsigned;
+        Disklabel.d_nsectors: unsigned;
+        Disklabel.d_ntracks: unsigned;
+        Disklabel.d_ncylinders: unsigned;
+        Disklabel.d_secpercyl: unsigned;
+        Disklabel.d_secperunit: unsigned;
+        Disklabel.d_uid: unsigned;
+        Disklabel.d_acylinders: unsigned;
+        Disklabel.d_bstarth: unsigned;
+        Disklabel.d_bendh: unsigned;
+        Disklabel.d_bstart: unsigned;
+        Disklabel.d_bend: unsigned;
+        Disklabel.d_flags: unsigned;
+        Disklabel.d_spare4: unsigned;
+        Disklabel.d_secperunith: unsigned;
+        Disklabel.d_version: unsigned;
+        Disklabel.d_spare: unsigned;
+        Disklabel.d_magic2: unsigned;
+        Disklabel.d_checksum: unsigned;
+        Disklabel.d_npartitions: unsigned;
+        Disklabel.d_spare2: unsigned;
+        Disklabel.d_spare3: unsigned;
+        GptHeader.gh_sig: unsigned;
+        GptHeader.gh_rev: unsigned;
+        GptHeader.gh_size: unsigned;
+        GptHeader.gh_csum: unsigned;
+        GptHeader.gh_rsvd: unsigned;
+        GptHeader.gh_lba_self: unsigned;
+        GptHeader.gh_lba_alt: unsigned;
+        GptHeader.gh_lba_start: unsigned;
+        GptHeader.gh_lba_end: unsigned;
+        GptHeader.gh_part_lba: unsigned;
+        GptHeader.gh_part_num: unsigned;
+        GptHeader.gh_part_size: unsigned;
+        GptHeader.gh_part_csum: unsigned;
+        GptPartition.gp_lba_start: unsigned;
+        GptPartition.gp_lba_end: unsigned;
+        GptPartition.gp_attrs: unsigned;
+        GptPartition.gp_name: unsigned;
+        DosPartition.dp_flag: unsigned;
+        DosPartition.dp_shd: unsigned;
+        DosPartition.dp_ssect: unsigned;
+        DosPartition.dp_scyl: unsigned;
+        DosPartition.dp_typ: unsigned;
+        DosPartition.dp_ehd: unsigned;
+        DosPartition.dp_esect: unsigned;
+        DosPartition.dp_ecyl: unsigned;
+        DosPartition.dp_start: unsigned;
+        DosPartition.dp_size: unsigned;
+        DosMbr.dmbr_boot: unsigned;
+        DosMbr.dmbr_sign: unsigned;
+    }
+};
+
+// dev/dkio.rs: sys/dkio.h
+const _: () = {
+    use crate::dev::dkio::*;
+
+    c_value! {
+        DIOCGDINFO = 0x44946465;
+        DIOCSDINFO = 0x84946466;
+        DIOCWDINFO = 0x84946467;
+        DIOCGPART = 0x80106468;
+        DIOCEJECT = 0x20006470;
+        DIOCLOCK = 0x80046471;
+        DIOCGPDINFO = 0x44946472;
+        DIOCRLDINFO = 0x20006473;
+        DIOCINQ = 0x41406474;
+        DIOCGCACHE = 0x40086475;
+        DIOCSCACHE = 0x80086476;
+        DIOCMAP = 0xc0106477;
+        DIOCCACHESYNC = 0x80046478;
+    }
+    // struct partinfo
+    c_layout! { Partinfo: 16, 8 {
+        disklab: 0, 8;
+        part: 8, 8;
+    } }
+    // struct dk_inquiry
+    c_layout! { DkInquiry: 320, 1 {
+        vendor: 0, 64;
+        product: 64, 128;
+        revision: 192, 64;
+        serial: 256, 64;
+    } }
+    // struct dk_cache
+    c_layout! { DkCache: 8, 4 {
+        wrcache: 0, 4;
+        rdcache: 4, 4;
+    } }
+    // struct dk_diskmap
+    c_layout! { DkDiskmap: 16, 8 {
+        device: 0, 8;
+        fd: 8, 4;
+        flags: 12, 4;
+    } }
+    c_field_sign! {
+        DkInquiry.vendor: unsigned;
+        DkInquiry.product: unsigned;
+        DkInquiry.revision: unsigned;
+        DkInquiry.serial: unsigned;
+        DkCache.wrcache: unsigned;
+        DkCache.rdcache: unsigned;
+        DkDiskmap.device: pointer unsigned;
+        DkDiskmap.fd: signed;
+        DkDiskmap.flags: signed;
+    }
+};
+
+// dev/efi.rs: dev/efi/efi.h
+const _: () = {
+    use crate::dev::efi::*;
+
+    c_value! {
+        EfiReservedMemoryType = 0;
+        EfiLoaderCode = 1;
+        EfiLoaderData = 2;
+        EfiBootServicesCode = 3;
+        EfiBootServicesData = 4;
+        EfiRuntimeServicesCode = 5;
+        EfiRuntimeServicesData = 6;
+        EfiConventionalMemory = 7;
+        EfiUnusableMemory = 8;
+        EfiACPIReclaimMemory = 9;
+        EfiACPIMemoryNVS = 10;
+        EfiMemoryMappedIO = 11;
+        EfiMemoryMappedIOPortSpace = 12;
+        EfiPalCode = 13;
+        EfiPersistentMemory = 14;
+        EfiMaxMemoryType = 15;
+        EFI_MEMORY_UC = 1;
+        EFI_MEMORY_WC = 2;
+        EFI_MEMORY_WT = 4;
+        EFI_MEMORY_WB = 8;
+        EFI_MEMORY_UCE = 16;
+        EFI_MEMORY_WP = 4096;
+        EFI_MEMORY_RP = 8192;
+        EFI_MEMORY_XP = 16384;
+        EFI_MEMORY_NV = 32768;
+        EFI_MEMORY_MORE_RELIABLE = 0x10000;
+        EFI_MEMORY_RO = 0x20000;
+        EFI_MEMORY_RUNTIME = 0x8000000000000000;
+        EFI_MEMORY_DESCRIPTOR_VERSION = 1;
+        EfiResetCold = 0;
+        EfiResetWarm = 1;
+        EfiResetShutdown = 2;
+        EfiResetPlatformSpecific = 3;
+        EFI_SUCCESS = 0;
+        EFI_INVALID_PARAMETER = 0x8000000000000002;
+        EFI_UNSUPPORTED = 0x8000000000000003;
+        EFI_BUFFER_TOO_SMALL = 0x8000000000000005;
+        EFI_DEVICE_ERROR = 0x8000000000000007;
+        EFI_WRITE_PROTECTED = 0x8000000000000008;
+        EFI_OUT_OF_RESOURCES = 0x8000000000000009;
+        EFI_NOT_FOUND = 0x800000000000000e;
+        EFI_SECURITY_VIOLATION = 0x800000000000001a;
+    }
+    c_member! {
+        EFI_ACPI_20_TABLE_GUID.Data1 => 0x8868e871;
+        EFI_ACPI_20_TABLE_GUID.Data2 => 58609;
+        EFI_ACPI_20_TABLE_GUID.Data3 => 4563;
+        EFI_ACPI_20_TABLE_GUID.Data4.len() => 8;
+        EFI_ACPI_20_TABLE_GUID.Data4[0] => 188;
+        EFI_ACPI_20_TABLE_GUID.Data4[1] => 34;
+        EFI_ACPI_20_TABLE_GUID.Data4[2] => 0;
+        EFI_ACPI_20_TABLE_GUID.Data4[3] => 128;
+        EFI_ACPI_20_TABLE_GUID.Data4[4] => 199;
+        EFI_ACPI_20_TABLE_GUID.Data4[5] => 60;
+        EFI_ACPI_20_TABLE_GUID.Data4[6] => 136;
+        EFI_ACPI_20_TABLE_GUID.Data4[7] => 129;
+        SMBIOS_TABLE_GUID.Data1 => 0xeb9d2d31;
+        SMBIOS_TABLE_GUID.Data2 => 11656;
+        SMBIOS_TABLE_GUID.Data3 => 4563;
+        SMBIOS_TABLE_GUID.Data4.len() => 8;
+        SMBIOS_TABLE_GUID.Data4[0] => 154;
+        SMBIOS_TABLE_GUID.Data4[1] => 22;
+        SMBIOS_TABLE_GUID.Data4[2] => 0;
+        SMBIOS_TABLE_GUID.Data4[3] => 144;
+        SMBIOS_TABLE_GUID.Data4[4] => 39;
+        SMBIOS_TABLE_GUID.Data4[5] => 63;
+        SMBIOS_TABLE_GUID.Data4[6] => 193;
+        SMBIOS_TABLE_GUID.Data4[7] => 77;
+        SMBIOS3_TABLE_GUID.Data1 => 0xf2fd1544;
+        SMBIOS3_TABLE_GUID.Data2 => 38804;
+        SMBIOS3_TABLE_GUID.Data3 => 18988;
+        SMBIOS3_TABLE_GUID.Data4.len() => 8;
+        SMBIOS3_TABLE_GUID.Data4[0] => 153;
+        SMBIOS3_TABLE_GUID.Data4[1] => 46;
+        SMBIOS3_TABLE_GUID.Data4[2] => 229;
+        SMBIOS3_TABLE_GUID.Data4[3] => 187;
+        SMBIOS3_TABLE_GUID.Data4[4] => 207;
+        SMBIOS3_TABLE_GUID.Data4[5] => 32;
+        SMBIOS3_TABLE_GUID.Data4[6] => 227;
+        SMBIOS3_TABLE_GUID.Data4[7] => 148;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data1 => 0xb122a263;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data2 => 13921;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data3 => 20328;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4.len() => 8;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[0] => 153;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[1] => 41;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[2] => 120;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[3] => 248;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[4] => 176;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[5] => 214;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[6] => 33;
+        EFI_SYSTEM_RESOURCE_TABLE_GUID.Data4[7] => 128;
+        EFI_GLOBAL_VARIABLE.Data1 => 0x8be4df61;
+        EFI_GLOBAL_VARIABLE.Data2 => 37834;
+        EFI_GLOBAL_VARIABLE.Data3 => 4562;
+        EFI_GLOBAL_VARIABLE.Data4.len() => 8;
+        EFI_GLOBAL_VARIABLE.Data4[0] => 170;
+        EFI_GLOBAL_VARIABLE.Data4[1] => 13;
+        EFI_GLOBAL_VARIABLE.Data4[2] => 0;
+        EFI_GLOBAL_VARIABLE.Data4[3] => 224;
+        EFI_GLOBAL_VARIABLE.Data4[4] => 152;
+        EFI_GLOBAL_VARIABLE.Data4[5] => 3;
+        EFI_GLOBAL_VARIABLE.Data4[6] => 43;
+        EFI_GLOBAL_VARIABLE.Data4[7] => 140;
+    }
+    c_sign! {
+        Uintn: unsigned;
+        EfiPhysicalAddress: unsigned;
+        EfiVirtualAddress: unsigned;
+        EfiStatus: unsigned;
+    }
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&EfiGuid) = |v| {
+        let EfiGuid { Data1: _, Data2: _, Data3: _, Data4: _ } = v;
+    };
+    // UINTN
+    c_layout! { Uintn: 8, 8 {} }
+    // EFI_PHYSICAL_ADDRESS
+    c_layout! { EfiPhysicalAddress: 8, 8 {} }
+    // EFI_VIRTUAL_ADDRESS
+    c_layout! { EfiVirtualAddress: 8, 8 {} }
+    // EFI_STATUS
+    c_layout! { EfiStatus: 8, 8 {} }
+    // EFI_GUID
+    c_layout! { EfiGuid: 16, 4 {
+        Data1: 0, 4;
+        Data2: 4, 2;
+        Data3: 6, 2;
+        Data4: 8, 8;
+    } }
+    // EFI_MEMORY_DESCRIPTOR
+    c_layout! { EfiMemoryDescriptor: 40, 8 {
+        Type: 0, 4;
+        Pad: 4, 4;
+        PhysicalStart: 8, 8;
+        VirtualStart: 16, 8;
+        NumberOfPages: 24, 8;
+        Attribute: 32, 8;
+    } }
+    // EFI_TABLE_HEADER
+    c_layout! { EfiTableHeader: 24, 8 {
+        Signature: 0, 8;
+        Revision: 8, 4;
+        HeaderSize: 12, 4;
+        CRC32: 16, 4;
+        Reserved: 20, 4;
+    } }
+    // EFI_TIME
+    c_layout! { EfiTime: 16, 4 {
+        Year: 0, 2;
+        Month: 2, 1;
+        Day: 3, 1;
+        Hour: 4, 1;
+        Minute: 5, 1;
+        Second: 6, 1;
+        Pad1: 7, 1;
+        Nanosecond: 8, 4;
+        TimeZone: 12, 2;
+        Daylight: 14, 1;
+        Pad2: 15, 1;
+    } }
+    // EFI_RUNTIME_SERVICES
+    c_layout! { EfiRuntimeServices: 112, 8 {
+        Hdr: 0, 24;
+        GetTime: 24, 8;
+        SetTime: 32, 8;
+        GetWakeupTime: 40, 8;
+        SetWakeupTime: 48, 8;
+        SetVirtualAddressMap: 56, 8;
+        ConvertPointer: 64, 8;
+        GetVariable: 72, 8;
+        GetNextVariableName: 80, 8;
+        SetVariable: 88, 8;
+        GetNextHighMonotonicCount: 96, 8;
+        ResetSystem: 104, 8;
+    } }
+    // EFI_CONFIGURATION_TABLE
+    c_layout! { EfiConfigurationTable: 24, 8 {
+        VendorGuid: 0, 16;
+        VendorTable: 16, 8;
+    } }
+    // EFI_SYSTEM_TABLE
+    c_layout! { EfiSystemTable: 120, 8 {
+        Hdr: 0, 24;
+        FirmwareVendor: 24, 8;
+        FirmwareRevision: 32, 4;
+        ConsoleInHandle: 40, 8;
+        ConIn: 48, 8;
+        ConsoleOutHandle: 56, 8;
+        ConOut: 64, 8;
+        StandardErrorHandle: 72, 8;
+        StdErr: 80, 8;
+        RuntimeServices: 88, 8;
+        BootServices: 96, 8;
+        NumberOfTableEntries: 104, 8;
+        ConfigurationTable: 112, 8;
+    } }
+    // EFI_SYSTEM_RESOURCE_ENTRY
+    c_layout! { EfiSystemResourceEntry: 40, 4 {
+        FwClass: 0, 16;
+        FwType: 16, 4;
+        FwVersion: 20, 4;
+        LowestSupportedFwVersion: 24, 4;
+        CapsuleFlags: 28, 4;
+        LastAttemptVersion: 32, 4;
+        LastAttemptStatus: 36, 4;
+    } }
+    // EFI_SYSTEM_RESOURCE_TABLE
+    c_layout! { EfiSystemResourceTable: 16, 8 {
+        FwResourceCount: 0, 4;
+        FwResourceCountMax: 4, 4;
+        FwResourceVersion: 8, 8;
+        Entries: 16, 0;
+    } }
+    c_field_sign! {
+        EfiGuid.Data1: unsigned;
+        EfiGuid.Data2: unsigned;
+        EfiGuid.Data3: unsigned;
+        EfiGuid.Data4: unsigned;
+        EfiMemoryDescriptor.Type: unsigned;
+        EfiMemoryDescriptor.Pad: unsigned;
+        EfiMemoryDescriptor.PhysicalStart: unsigned;
+        EfiMemoryDescriptor.VirtualStart: unsigned;
+        EfiMemoryDescriptor.NumberOfPages: unsigned;
+        EfiMemoryDescriptor.Attribute: unsigned;
+        EfiTableHeader.Signature: unsigned;
+        EfiTableHeader.Revision: unsigned;
+        EfiTableHeader.HeaderSize: unsigned;
+        EfiTableHeader.CRC32: unsigned;
+        EfiTableHeader.Reserved: unsigned;
+        EfiTime.Year: unsigned;
+        EfiTime.Month: unsigned;
+        EfiTime.Day: unsigned;
+        EfiTime.Hour: unsigned;
+        EfiTime.Minute: unsigned;
+        EfiTime.Second: unsigned;
+        EfiTime.Pad1: unsigned;
+        EfiTime.Nanosecond: unsigned;
+        EfiTime.TimeZone: signed;
+        EfiTime.Daylight: unsigned;
+        EfiTime.Pad2: unsigned;
+        EfiSystemTable.FirmwareVendor: pointer unsigned;
+        EfiSystemTable.FirmwareRevision: unsigned;
+        EfiSystemTable.NumberOfTableEntries: unsigned;
+        EfiSystemResourceEntry.FwType: unsigned;
+        EfiSystemResourceEntry.FwVersion: unsigned;
+        EfiSystemResourceEntry.LowestSupportedFwVersion: unsigned;
+        EfiSystemResourceEntry.CapsuleFlags: unsigned;
+        EfiSystemResourceEntry.LastAttemptVersion: unsigned;
+        EfiSystemResourceEntry.LastAttemptStatus: unsigned;
+        EfiSystemResourceTable.FwResourceCount: unsigned;
+        EfiSystemResourceTable.FwResourceCountMax: unsigned;
+        EfiSystemResourceTable.FwResourceVersion: unsigned;
+    }
+    c_element! {
+        EfiSystemResourceTable.Entries = 40;
+    }
+};
+
+// dev/gpio.rs: sys/gpio.h
+const _: () = {
+    use crate::dev::gpio::*;
+
+    c_value! {
+        GPIO_PIN_LOW = 0;
+        GPIO_PIN_HIGH = 1;
+        GPIOPINMAXNAME = 64;
+        GPIO_PIN_INPUT = 1;
+        GPIO_PIN_OUTPUT = 2;
+        GPIO_PIN_INOUT = 4;
+        GPIO_PIN_OPENDRAIN = 8;
+        GPIO_PIN_PUSHPULL = 16;
+        GPIO_PIN_TRISTATE = 32;
+        GPIO_PIN_PULLUP = 64;
+        GPIO_PIN_PULLDOWN = 128;
+        GPIO_PIN_INVIN = 256;
+        GPIO_PIN_INVOUT = 512;
+        GPIO_PIN_USER = 1024;
+        GPIO_PIN_SET = 32768;
+        GPIOINFO = 0x40044700;
+        GPIOPINREAD = 0xc0484701;
+        GPIOPINWRITE = 0xc0484702;
+        GPIOPINTOGGLE = 0xc0484703;
+        GPIOPINSET = 0xc08c4704;
+        GPIOPINUNSET = 0xc08c4705;
+        GPIOATTACH = 0xc01c4706;
+        GPIODETACH = 0xc01c4707;
+    }
+    // struct gpio_info
+    c_layout! { GpioInfo: 4, 4 {
+        gpio_npins: 0, 4;
+    } }
+    // struct gpio_pin_op
+    c_layout! { GpioPinOp: 72, 4 {
+        gp_name: 0, 64;
+        gp_pin: 64, 4;
+        gp_value: 68, 4;
+    } }
+    // struct gpio_pin_set
+    c_layout! { GpioPinSet: 140, 4 {
+        gp_name: 0, 64;
+        gp_pin: 64, 4;
+        gp_caps: 68, 4;
+        gp_flags: 72, 4;
+        gp_name2: 76, 64;
+    } }
+    // struct gpio_attach
+    c_layout! { GpioAttach: 28, 4 {
+        ga_dvname: 0, 16;
+        ga_offset: 16, 4;
+        ga_mask: 20, 4;
+        ga_flags: 24, 4;
+    } }
+    c_field_sign! {
+        GpioInfo.gpio_npins: signed;
+        GpioPinOp.gp_name: unsigned;
+        GpioPinOp.gp_pin: signed;
+        GpioPinOp.gp_value: signed;
+        GpioPinSet.gp_name: unsigned;
+        GpioPinSet.gp_pin: signed;
+        GpioPinSet.gp_caps: signed;
+        GpioPinSet.gp_flags: signed;
+        GpioPinSet.gp_name2: unsigned;
+        GpioAttach.ga_dvname: unsigned;
+        GpioAttach.ga_offset: signed;
+        GpioAttach.ga_mask: unsigned;
+        GpioAttach.ga_flags: unsigned;
+    }
+};
+
+// dev/intrmap.rs: sys/intrmap.h
+const _: () = {
+    use crate::dev::intrmap::*;
+
+    c_value! {
+        INTRMAP_POWEROF2 = 1;
+    }
+};
+
+// dev/ipmi.rs: dev/ipmi.h
+const _: () = {
+    use crate::dev::ipmi::*;
+
+    c_value! {
+        IPMI_MAX_ADDR_SIZE = 32;
+        IPMI_MAX_RX = 1024;
+        IPMI_BMC_SLAVE_ADDR = 32;
+        IPMI_BMC_CHANNEL = 15;
+        IPMI_BMC_SMS_LUN = 2;
+        IPMI_SYSTEM_INTERFACE_ADDR_TYPE = 12;
+        IPMI_IPMB_ADDR_TYPE = 1;
+        IPMI_IPMB_BROADCAST_ADDR_TYPE = 65;
+        IPMI_IOC_MAGIC = 105;
+        IPMICTL_RECEIVE_MSG_TRUNC = 0xc030690b;
+        IPMICTL_RECEIVE_MSG = 0xc030690c;
+        IPMICTL_SEND_COMMAND = 0x8028690d;
+        IPMICTL_REGISTER_FOR_CMD = 0x8002690e;
+        IPMICTL_UNREGISTER_FOR_CMD = 0x8002690f;
+        IPMICTL_SET_GETS_EVENTS_CMD = 0x80046910;
+        IPMICTL_SET_MY_ADDRESS_CMD = 0x80046911;
+        IPMICTL_GET_MY_ADDRESS_CMD = 0x40046912;
+        IPMICTL_SET_MY_LUN_CMD = 0x80046913;
+        IPMICTL_GET_MY_LUN_CMD = 0x40046914;
+        IPMI_RESPONSE_RECV_TYPE = 1;
+        IPMI_ASYNC_EVENT_RECV_TYPE = 2;
+        IPMI_CMD_RECV_TYPE = 3;
+        IPMI_APP_REQUEST = 6;
+        IPMI_GET_DEVICE_ID = 1;
+        IPMI_CLEAR_FLAGS = 48;
+        IPMI_GET_MSG_FLAGS = 49;
+        IPMI_MSG_AVAILABLE = 1;
+        IPMI_MSG_BUFFER_FULL = 2;
+        IPMI_WDT_PRE_TIMEOUT = 8;
+        IPMI_GET_MSG = 51;
+        IPMI_SEND_MSG = 52;
+        IPMI_GET_CHANNEL_INFO = 66;
+        IPMI_RESET_WDOG = 34;
+        IPMI_SET_WDOG = 36;
+        IPMI_GET_WDOG = 37;
+        IPMI_SET_WD_TIMER_SMS_OS = 4;
+        IPMI_SET_WD_TIMER_DONT_STOP = 64;
+        IPMI_SET_WD_ACTION_RESET = 1;
+    }
+    // struct ipmi_msg
+    c_layout! { IpmiMsg: 16, 8 {
+        netfn: 0, 1;
+        cmd: 1, 1;
+        data_len: 2, 2;
+        data: 8, 8;
+    } }
+    // struct ipmi_req
+    c_layout! { IpmiReq: 40, 8 {
+        addr: 0, 8;
+        addr_len: 8, 4;
+        msgid: 16, 8;
+        msg: 24, 16;
+    } }
+    // struct ipmi_recv
+    c_layout! { IpmiRecv: 48, 8 {
+        recv_type: 0, 4;
+        addr: 8, 8;
+        addr_len: 16, 4;
+        msgid: 24, 8;
+        msg: 32, 16;
+    } }
+    // struct ipmi_cmdspec
+    c_layout! { IpmiCmdspec: 2, 1 {
+        netfn: 0, 1;
+        cmd: 1, 1;
+    } }
+    // struct ipmi_addr
+    c_layout! { IpmiAddr: 40, 4 {
+        addr_type: 0, 4;
+        channel: 4, 2;
+        data: 6, 32;
+    } }
+    // struct ipmi_system_interface_addr
+    c_layout! { IpmiSystemInterfaceAddr: 8, 4 {
+        addr_type: 0, 4;
+        channel: 4, 2;
+        lun: 6, 1;
+    } }
+    // struct ipmi_ipmb_addr
+    c_layout! { IpmiIpmbAddr: 8, 4 {
+        addr_type: 0, 4;
+        channel: 4, 2;
+        slave_addr: 6, 1;
+        lun: 7, 1;
+    } }
+    c_field_sign! {
+        IpmiMsg.netfn: unsigned;
+        IpmiMsg.cmd: unsigned;
+        IpmiMsg.data_len: unsigned;
+        IpmiMsg.data: pointer unsigned;
+        IpmiReq.addr: pointer unsigned;
+        IpmiReq.addr_len: unsigned;
+        IpmiReq.msgid: signed;
+        IpmiRecv.recv_type: signed;
+        IpmiRecv.addr: pointer unsigned;
+        IpmiRecv.addr_len: unsigned;
+        IpmiRecv.msgid: signed;
+        IpmiCmdspec.netfn: unsigned;
+        IpmiCmdspec.cmd: unsigned;
+        IpmiAddr.addr_type: signed;
+        IpmiAddr.channel: signed;
+        IpmiAddr.data: unsigned;
+        IpmiSystemInterfaceAddr.addr_type: signed;
+        IpmiSystemInterfaceAddr.channel: signed;
+        IpmiSystemInterfaceAddr.lun: unsigned;
+        IpmiIpmbAddr.addr_type: signed;
+        IpmiIpmbAddr.channel: signed;
+        IpmiIpmbAddr.slave_addr: unsigned;
+        IpmiIpmbAddr.lun: unsigned;
+    }
+};
+
+// dev/mtio.rs: sys/mtio.h
+const _: () = {
+    use crate::dev::mtio::*;
+
+    c_value! {
+        MTWEOF = 0;
+        MTFSF = 1;
+        MTBSF = 2;
+        MTFSR = 3;
+        MTBSR = 4;
+        MTREW = 5;
+        MTOFFL = 6;
+        MTNOP = 7;
+        MTRETEN = 8;
+        MTERASE = 9;
+        MTEOM = 10;
+        MTNBSF = 11;
+        MTCACHE = 12;
+        MTNOCACHE = 13;
+        MTSETBSIZ = 14;
+        MTSETDNSTY = 15;
+        MT_ISTS = 1;
+        MT_ISHT = 2;
+        MT_ISTM = 3;
+        MT_ISMT = 4;
+        MT_ISUT = 5;
+        MT_ISCPC = 6;
+        MT_ISAR = 7;
+        MT_ISTMSCP = 8;
+        MT_ISCY = 9;
+        MT_ISCT = 10;
+        MT_ISFHP = 11;
+        MT_ISEXABYTE = 12;
+        MT_ISEXA8200 = 12;
+        MT_ISEXA8500 = 13;
+        MT_ISVIPER1 = 14;
+        MT_ISPYTHON = 15;
+        MT_ISHPDAT = 16;
+        MT_ISWANGTEK = 17;
+        MT_ISCALIPER = 18;
+        MT_ISWTEK5099 = 19;
+        MT_ISVIPER2525 = 20;
+        MT_ISMFOUR = 17;
+        MT_ISTK50 = 18;
+        MT_ISMT02 = 19;
+        MT_DS_RDONLY = 16;
+        MT_DS_MOUNTED = 3;
+        MTIOCTOP = 0x80086d01;
+        MTIOCGET = 0x40206d02;
+        MTIOCIEOT = 0x20006d03;
+        MTIOCEEOT = 0x20006d04;
+        MTIOCRDSPOS = 0x40046d05;
+        MTIOCRDHPOS = 0x40046d06;
+        MTIOCSLOCATE = 0x80046d05;
+        MTIOCHLOCATE = 0x80046d06;
+        T_UNIT = 3;
+        T_NOREWIND = 4;
+        T_DENSEL = 24;
+        T_800BPI = 0;
+        T_1600BPI = 8;
+        T_6250BPI = 16;
+        T_BADBPI = 24;
+    }
+    // struct mtop
+    c_layout! { Mtop: 8, 4 {
+        mt_op: 0, 2;
+        mt_count: 4, 4;
+    } }
+    // struct mtget
+    c_layout! { Mtget: 32, 4 {
+        mt_type: 0, 2;
+        mt_dsreg: 2, 2;
+        mt_erreg: 4, 2;
+        mt_resid: 6, 2;
+        mt_fileno: 8, 4;
+        mt_blkno: 12, 4;
+        mt_blksiz: 16, 4;
+        mt_density: 20, 4;
+        mt_mblksiz: 24, 4;
+        mt_mdensity: 28, 4;
+    } }
+    c_field_sign! {
+        Mtop.mt_op: signed;
+        Mtop.mt_count: signed;
+        Mtget.mt_type: signed;
+        Mtget.mt_dsreg: signed;
+        Mtget.mt_erreg: signed;
+        Mtget.mt_resid: signed;
+        Mtget.mt_fileno: signed;
+        Mtget.mt_blkno: signed;
+        Mtget.mt_blksiz: signed;
+        Mtget.mt_density: signed;
+        Mtget.mt_mblksiz: signed;
+        Mtget.mt_mdensity: signed;
+    }
+};
+
+// dev/nvmeio.rs: dev/ic/nvmeio.h
+const _: () = {
+    use crate::dev::nvmeio::*;
+
+    c_value! {
+        NVME_PASSTHROUGH_CMD = 0xc2f86e00;
+    }
+    // struct nvme_pt_status
+    c_layout! { NvmePtStatus: 20, 4 {
+        ps_dv_unit: 0, 4;
+        ps_nsid: 4, 4;
+        ps_flags: 8, 4;
+        ps_csts: 12, 4;
+        ps_cc: 16, 4;
+    } }
+    // struct nvme_pt_cmd
+    c_layout! { NvmePtCmd: 760, 8 {
+        pt_bio: 0, 696;
+        pt_opcode: 696, 1;
+        pt_nsid: 700, 4;
+        pt_cdw10: 704, 4;
+        pt_cdw11: 708, 4;
+        pt_cdw12: 712, 4;
+        pt_cdw13: 716, 4;
+        pt_cdw14: 720, 4;
+        pt_cdw15: 724, 4;
+        pt_status: 728, 8;
+        pt_statuslen: 736, 4;
+        pt_databuf: 744, 8;
+        pt_databuflen: 752, 4;
+    } }
+    c_field_sign! {
+        NvmePtStatus.ps_dv_unit: signed;
+        NvmePtStatus.ps_nsid: signed;
+        NvmePtStatus.ps_flags: signed;
+        NvmePtStatus.ps_csts: unsigned;
+        NvmePtStatus.ps_cc: unsigned;
+        NvmePtCmd.pt_opcode: unsigned;
+        NvmePtCmd.pt_nsid: unsigned;
+        NvmePtCmd.pt_cdw10: unsigned;
+        NvmePtCmd.pt_cdw11: unsigned;
+        NvmePtCmd.pt_cdw12: unsigned;
+        NvmePtCmd.pt_cdw13: unsigned;
+        NvmePtCmd.pt_cdw14: unsigned;
+        NvmePtCmd.pt_cdw15: unsigned;
+        NvmePtCmd.pt_status: pointer unsigned;
+        NvmePtCmd.pt_statuslen: unsigned;
+        NvmePtCmd.pt_databuf: pointer unsigned;
+        NvmePtCmd.pt_databuflen: unsigned;
+    }
+};
+
+// dev/scsiio.rs: sys/scsiio.h
+const _: () = {
+    use crate::dev::scsiio::*;
+
+    c_value! {
+        SENSEBUFLEN = 48;
+        CMDBUFLEN = 16;
+        SCCMD_READ = 1;
+        SCCMD_WRITE = 2;
+        SCCMD_IOV = 4;
+        SCCMD_ESCAPE = 16;
+        SCCMD_TARGET = 32;
+        SCCMD_OK = 0;
+        SCCMD_TIMEOUT = 1;
+        SCCMD_BUSY = 2;
+        SCCMD_SENSE = 3;
+        SCCMD_UNKNOWN = 4;
+        SCIOCCOMMAND = 0xc0785101;
+        SC_DB_CMDS = 1;
+        SC_DB_FLOW = 2;
+        SC_DB_FLOW2 = 4;
+        SC_DB_DMA = 8;
+        SCIOCDEBUG = 0x80045102;
+        TYPE_SCSI = 0;
+        TYPE_ATAPI = 1;
+        SCIOCRESET = 0x20005107;
+        SCIOCIDENTIFY = 0x40105109;
+        SBIOCPROBE = 0xc010517f;
+        SBIOCDETACH = 0xc0105180;
+    }
+    // struct scsireq
+    c_layout! { Scsireq: 120, 8 {
+        flags: 0, 8;
+        timeout: 8, 8;
+        cmd: 16, 16;
+        cmdlen: 32, 1;
+        databuf: 40, 8;
+        datalen: 48, 8;
+        datalen_used: 56, 8;
+        sense: 64, 48;
+        senselen: 112, 1;
+        senselen_used: 113, 1;
+        status: 114, 1;
+        retsts: 115, 1;
+        error: 116, 4;
+    } }
+    // struct scsi_addr
+    c_layout! { ScsiAddr: 16, 4 {
+        r#type: 0, 4;
+        scbus: 4, 4;
+        target: 8, 4;
+        lun: 12, 4;
+    } }
+    // struct sbioc_device
+    c_layout! { SbiocDevice: 16, 8 {
+        sd_cookie: 0, 8;
+        sd_target: 8, 4;
+        sd_lun: 12, 4;
+    } }
+    c_field_sign! {
+        Scsireq.flags: unsigned;
+        Scsireq.timeout: unsigned;
+        Scsireq.cmd: unsigned;
+        Scsireq.cmdlen: unsigned;
+        Scsireq.databuf: pointer unsigned;
+        Scsireq.datalen: unsigned;
+        Scsireq.datalen_used: unsigned;
+        Scsireq.sense: unsigned;
+        Scsireq.senselen: unsigned;
+        Scsireq.senselen_used: unsigned;
+        Scsireq.status: unsigned;
+        Scsireq.retsts: unsigned;
+        Scsireq.error: signed;
+        ScsiAddr.r#type: signed;
+        ScsiAddr.scbus: signed;
+        ScsiAddr.target: signed;
+        ScsiAddr.lun: signed;
+        SbiocDevice.sd_target: signed;
+        SbiocDevice.sd_lun: signed;
+    }
+};
+
+// dev/sensors.rs: sys/sensors.h
+const _: () = {
+    use crate::dev::sensors::*;
+
+    c_value! {
+        SENSOR_MAX_TYPES = 23;
+        SENSOR_DRIVE_EMPTY = 1;
+        SENSOR_DRIVE_READY = 2;
+        SENSOR_DRIVE_POWERUP = 3;
+        SENSOR_DRIVE_ONLINE = 4;
+        SENSOR_DRIVE_IDLE = 5;
+        SENSOR_DRIVE_ACTIVE = 6;
+        SENSOR_DRIVE_REBUILD = 7;
+        SENSOR_DRIVE_POWERDOWN = 8;
+        SENSOR_DRIVE_FAIL = 9;
+        SENSOR_DRIVE_PFAIL = 10;
+        SENSOR_FINVALID = 1;
+        SENSOR_FUNKNOWN = 2;
+        SensorType::SENSOR_TEMP = 0;
+        SensorType::SENSOR_FANRPM = 1;
+        SensorType::SENSOR_VOLTS_DC = 2;
+        SensorType::SENSOR_VOLTS_AC = 3;
+        SensorType::SENSOR_OHMS = 4;
+        SensorType::SENSOR_WATTS = 5;
+        SensorType::SENSOR_AMPS = 6;
+        SensorType::SENSOR_WATTHOUR = 7;
+        SensorType::SENSOR_AMPHOUR = 8;
+        SensorType::SENSOR_INDICATOR = 9;
+        SensorType::SENSOR_INTEGER = 10;
+        SensorType::SENSOR_PERCENT = 11;
+        SensorType::SENSOR_LUX = 12;
+        SensorType::SENSOR_DRIVE = 13;
+        SensorType::SENSOR_TIMEDELTA = 14;
+        SensorType::SENSOR_HUMIDITY = 15;
+        SensorType::SENSOR_FREQ = 16;
+        SensorType::SENSOR_ANGLE = 17;
+        SensorType::SENSOR_DISTANCE = 18;
+        SensorType::SENSOR_PRESSURE = 19;
+        SensorType::SENSOR_ACCEL = 20;
+        SensorType::SENSOR_VELOCITY = 21;
+        SensorType::SENSOR_ENERGY = 22;
+        SensorStatus::SENSOR_S_UNSPEC = 0;
+        SensorStatus::SENSOR_S_OK = 1;
+        SensorStatus::SENSOR_S_WARN = 2;
+        SensorStatus::SENSOR_S_CRIT = 3;
+        SensorStatus::SENSOR_S_UNKNOWN = 4;
+    }
+    // enum sensor_type
+    c_layout! { SensorType: 4, _ {} }
+    // enum sensor_status
+    c_layout! { SensorStatus: 4, _ {} }
+    // struct sensor
+    c_layout! { Sensor: 72, 8 {
+        desc: 0, 32;
+        tv: 32, 16;
+        value: 48, 8;
+        r#type: 56, 4;
+        status: 60, 4;
+        numt: 64, 4;
+        flags: 68, 4;
+    } }
+    // struct sensordev
+    c_layout! { Sensordev: 116, 4 {
+        num: 0, 4;
+        xname: 4, 16;
+        maxnumt: 20, 92;
+        sensors_count: 112, 4;
+    } }
+    c_field_sign! {
+        Sensor.desc: unsigned;
+        Sensor.value: signed;
+        Sensor.r#type: not unsigned;
+        Sensor.status: not unsigned;
+        Sensor.numt: signed;
+        Sensor.flags: signed;
+        Sensordev.num: signed;
+        Sensordev.xname: unsigned;
+        Sensordev.maxnumt: signed;
+        Sensordev.sensors_count: signed;
+    }
+};
+
+// dev/softintr.rs: sys/softintr.h
+const _: () = {
+    use crate::dev::softintr::*;
+
+    c_value! {
+        SOFTINTR_CLOCK = 0;
+        SOFTINTR_NET = 1;
+        SOFTINTR_TTY = 2;
+        NSOFTINTR = 3;
+    }
+};
+
+// dev/softraidvar.rs: dev/softraidvar.h
+const _: () = {
+    use crate::dev::softraidvar::*;
+
+    c_value! {
+        MD5_DIGEST_LENGTH = 16;
+        SR_META_VERSION = 6;
+        SR_META_SIZE = 64;
+        SR_META_OFFSET = 16;
+        SR_BOOT_OFFSET = 80;
+        SR_BOOT_LOADER_SIZE = 320;
+        SR_BOOT_LOADER_OFFSET = 80;
+        SR_BOOT_BLOCKS_SIZE = 128;
+        SR_BOOT_BLOCKS_OFFSET = 400;
+        SR_BOOT_SIZE = 448;
+        SR_CRYPTO_MAXKEYBYTES = 32;
+        SR_CRYPTO_MAXKEYS = 32;
+        SR_CRYPTO_KEYBITS = 512;
+        SR_CRYPTO_KEYBYTES = 64;
+        SR_CRYPTO_KDFHINTBYTES = 256;
+        SR_CRYPTO_CHECKBYTES = 64;
+        SR_CRYPTO_KEY_BLKSHIFT = 30;
+        SR_CRYPTO_KEY_BLKSIZE = 0x40000000;
+        SR_CRYPTO_MAXSIZE = 0x800000000;
+        SR_CRYPTOKDFT_INVALID = 0;
+        SR_CRYPTOKDFT_PKCS5_PBKDF2 = 1;
+        SR_CRYPTOKDFT_KEYDISK = 2;
+        SR_CRYPTOKDFT_BCRYPT_PBKDF = 3;
+        SR_CRYPTOKDF_INVALID = 0;
+        SR_CRYPTOKDF_KEY = 1;
+        SR_CRYPTOKDF_HINT = 2;
+        SR_IOCTL_GET_KDFHINT = 1;
+        SR_IOCTL_CHANGE_PASSPHRASE = 2;
+        SR_META_V3_SIZE = 64;
+        SR_META_V3_OFFSET = 16;
+        SR_META_V3_DATA_OFFSET = 80;
+        SR_META_F_NATIVE = 0;
+        SR_META_F_INVALID = -1;
+        SR_HEADER_SIZE = 512;
+        SR_DATA_OFFSET = 528;
+        SR_HOTSPARE_LEVEL = 0xffffffff;
+        SR_HOTSPARE_VOLID = 0xffffffff;
+        SR_KEYDISK_LEVEL = 0xfffffffe;
+        SR_KEYDISK_VOLID = 0xfffffffe;
+        SR_UUID_MAX = 16;
+        SR_MAGIC = 0x4d4152436372616d;
+        SR_META_DIRTY = 1;
+        SR_OPT_INVALID = 0;
+        SR_OPT_CRYPTO = 1;
+        SR_OPT_BOOT = 2;
+        SR_OPT_KEYDISK = 3;
+        SR_CRYPTOA_AES_XTS_128 = 1;
+        SR_CRYPTOA_AES_XTS_256 = 2;
+        SR_CRYPTOF_INVALID = 0;
+        SR_CRYPTOF_KEY = 1;
+        SR_CRYPTOF_KDFHINT = 2;
+        SR_CRYPTOM_AES_ECB_256 = 1;
+        SR_CRYPTOC_HMAC_SHA1 = 1;
+        SR_MAX_BOOT_DISKS = 16;
+        SR_OLD_META_OPT_SIZE = 2480;
+        SR_OLD_META_OPT_OFFSET = 8;
+        SR_OLD_META_OPT_MD5 = 2464;
+    }
+    c_differs! {
+        align SrMetaInvariant: not 8;
+        align SrMetaChunkInvariant: not 8;
+    }
+    // struct sr_crypto_genkdf
+    c_layout! { SrCryptoGenkdf: 8, 4 {
+        len: 0, 4;
+        r#type: 4, 4;
+    } }
+    // struct sr_crypto_pbkdf
+    c_layout! { SrCryptoPbkdf: 140, 4 {
+        generic: 0, 8;
+        rounds: 8, 4;
+        salt: 12, 128;
+    } }
+    // struct sr_crypto_kdfinfo
+    c_layout! { SrCryptoKdfinfo: 180, 4 {
+        len: 0, 4;
+        flags: 4, 4;
+        maskkey: 8, 32;
+        _kdfhint: 40, 140;
+    } }
+    // struct sr_crypto_kdfpair
+    c_layout! { SrCryptoKdfpair: 32, 8 {
+        kdfinfo1: 0, 8;
+        kdfsize1: 8, 4;
+        kdfinfo2: 16, 8;
+        kdfsize2: 24, 4;
+    } }
+    // struct sr_uuid
+    c_layout! { SrUuid: 16, 1 {
+        sui_id: 0, 16;
+    } }
+    // struct sr_meta_invariant
+    c_layout! { SrMetaInvariant: 96, _ {
+        ssd_magic: 0, 8;
+        ssd_version: 8, 4;
+        ssd_vol_flags: 12, 4;
+        ssd_uuid: 16, 16;
+        ssd_chunk_no: 32, 4;
+        ssd_chunk_id: 36, 4;
+        ssd_opt_no: 40, 4;
+        ssd_secsize: 44, 4;
+        ssd_volid: 48, 4;
+        ssd_level: 52, 4;
+        ssd_size: 56, 8;
+        ssd_vendor: 64, 8;
+        ssd_product: 72, 16;
+        ssd_revision: 88, 4;
+        ssd_strip_size: 92, 4;
+    } }
+    // struct sr_metadata
+    c_layout! { SrMetadata: 168, 1 {
+        _sdd_invariant: 0, 96;
+        ssd_checksum: 96, 16;
+        ssd_devname: 112, 32;
+        ssd_meta_flags: 144, 4;
+        ssd_data_blkno: 148, 4;
+        ssd_ondisk: 152, 8;
+        ssd_rebuild: 160, 8;
+    } }
+    // struct sr_meta_chunk_invariant
+    c_layout! { SrMetaChunkInvariant: 72, _ {
+        scm_volid: 0, 4;
+        scm_chunk_id: 4, 4;
+        scm_devname: 8, 32;
+        scm_size: 40, 8;
+        scm_coerced_size: 48, 8;
+        scm_uuid: 56, 16;
+    } }
+    // struct sr_meta_chunk
+    c_layout! { SrMetaChunk: 92, 1 {
+        _scm_invariant: 0, 72;
+        scm_checksum: 72, 16;
+        scm_status: 88, 4;
+    } }
+    // struct sr_crypto_chk_hmac_sha1
+    c_layout! { SrCryptoChkHmacSha1: 20, 1 {
+        sch_mac: 0, 20;
+    } }
+    // struct sr_meta_opt_hdr
+    c_layout! { SrMetaOptHdr: 24, 1 {
+        som_type: 0, 4;
+        som_length: 4, 4;
+        som_checksum: 8, 16;
+    } }
+    // struct sr_meta_crypto
+    c_layout! { SrMetaCrypto: 2480, 1 {
+        scm_hdr: 0, 24;
+        scm_alg: 24, 4;
+        scm_flags: 28, 4;
+        scm_mask_alg: 32, 4;
+        scm_pad1: 36, 4;
+        scm_reserved: 40, 64;
+        scm_key: 104, 2048;
+        scm_kdfhint: 2152, 256;
+        scm_check_alg: 2408, 4;
+        scm_pad2: 2412, 4;
+        _scm_chk: 2416, 64;
+    } }
+    // struct sr_meta_boot
+    c_layout! { SrMetaBoot: 168, 1 {
+        sbm_hdr: 0, 24;
+        sbm_bootblk_size: 24, 4;
+        sbm_bootldr_size: 28, 4;
+        sbm_root_duid: 32, 8;
+        sbm_boot_duid: 40, 128;
+    } }
+    // struct sr_meta_keydisk
+    c_layout! { SrMetaKeydisk: 56, 1 {
+        skm_hdr: 0, 24;
+        skm_maskkey: 24, 32;
+    } }
+    c_field_sign! {
+        SrCryptoGenkdf.len: unsigned;
+        SrCryptoGenkdf.r#type: unsigned;
+        SrCryptoPbkdf.rounds: unsigned;
+        SrCryptoPbkdf.salt: unsigned;
+        SrCryptoKdfinfo.len: unsigned;
+        SrCryptoKdfinfo.flags: unsigned;
+        SrCryptoKdfinfo.maskkey: unsigned;
+        SrCryptoKdfpair.kdfsize1: unsigned;
+        SrCryptoKdfpair.kdfsize2: unsigned;
+        SrUuid.sui_id: unsigned;
+        SrMetaInvariant.ssd_magic: unsigned;
+        SrMetaInvariant.ssd_version: unsigned;
+        SrMetaInvariant.ssd_vol_flags: unsigned;
+        SrMetaInvariant.ssd_chunk_no: unsigned;
+        SrMetaInvariant.ssd_chunk_id: unsigned;
+        SrMetaInvariant.ssd_opt_no: unsigned;
+        SrMetaInvariant.ssd_secsize: unsigned;
+        SrMetaInvariant.ssd_volid: unsigned;
+        SrMetaInvariant.ssd_level: unsigned;
+        SrMetaInvariant.ssd_size: signed;
+        SrMetaInvariant.ssd_vendor: unsigned;
+        SrMetaInvariant.ssd_product: unsigned;
+        SrMetaInvariant.ssd_revision: unsigned;
+        SrMetaInvariant.ssd_strip_size: unsigned;
+        SrMetadata.ssd_checksum: unsigned;
+        SrMetadata.ssd_devname: unsigned;
+        SrMetadata.ssd_meta_flags: unsigned;
+        SrMetadata.ssd_data_blkno: unsigned;
+        SrMetadata.ssd_ondisk: unsigned;
+        SrMetadata.ssd_rebuild: signed;
+        SrMetaChunkInvariant.scm_volid: unsigned;
+        SrMetaChunkInvariant.scm_chunk_id: unsigned;
+        SrMetaChunkInvariant.scm_devname: unsigned;
+        SrMetaChunkInvariant.scm_size: signed;
+        SrMetaChunkInvariant.scm_coerced_size: signed;
+        SrMetaChunk.scm_checksum: unsigned;
+        SrMetaChunk.scm_status: unsigned;
+        SrCryptoChkHmacSha1.sch_mac: unsigned;
+        SrMetaOptHdr.som_type: unsigned;
+        SrMetaOptHdr.som_length: unsigned;
+        SrMetaOptHdr.som_checksum: unsigned;
+        SrMetaCrypto.scm_alg: unsigned;
+        SrMetaCrypto.scm_flags: unsigned;
+        SrMetaCrypto.scm_mask_alg: unsigned;
+        SrMetaCrypto.scm_pad1: unsigned;
+        SrMetaCrypto.scm_reserved: unsigned;
+        SrMetaCrypto.scm_kdfhint: unsigned;
+        SrMetaCrypto.scm_check_alg: unsigned;
+        SrMetaCrypto.scm_pad2: unsigned;
+        SrMetaBoot.sbm_bootblk_size: unsigned;
+        SrMetaBoot.sbm_bootldr_size: unsigned;
+        SrMetaBoot.sbm_root_duid: unsigned;
+        SrMetaKeydisk.skm_maskkey: unsigned;
+    }
+};
+
+// dev/usb/usb.rs: dev/usb/usb.h
+const _: () = {
+    use crate::dev::usb::usb::*;
+
+    c_value! {
+        USB_STACK_VERSION = 2;
+        USB_MAX_DEVICES = 128;
+        USB_START_ADDR = 0;
+        USB_CONTROL_ENDPOINT = 0;
+        USB_MAX_ENDPOINTS = 16;
+        USB_FRAMES_PER_SECOND = 1000;
+        UT_WRITE = 0;
+        UT_READ = 128;
+        UT_STANDARD = 0;
+        UT_CLASS = 32;
+        UT_VENDOR = 64;
+        UT_DEVICE = 0;
+        UT_INTERFACE = 1;
+        UT_ENDPOINT = 2;
+        UT_OTHER = 3;
+        UT_READ_DEVICE = 128;
+        UT_READ_INTERFACE = 129;
+        UT_READ_ENDPOINT = 130;
+        UT_WRITE_DEVICE = 0;
+        UT_WRITE_INTERFACE = 1;
+        UT_WRITE_ENDPOINT = 2;
+        UT_READ_CLASS_DEVICE = 160;
+        UT_READ_CLASS_INTERFACE = 161;
+        UT_READ_CLASS_OTHER = 163;
+        UT_READ_CLASS_ENDPOINT = 162;
+        UT_WRITE_CLASS_DEVICE = 32;
+        UT_WRITE_CLASS_INTERFACE = 33;
+        UT_WRITE_CLASS_OTHER = 35;
+        UT_WRITE_CLASS_ENDPOINT = 34;
+        UT_READ_VENDOR_DEVICE = 192;
+        UT_READ_VENDOR_INTERFACE = 193;
+        UT_READ_VENDOR_OTHER = 195;
+        UT_READ_VENDOR_ENDPOINT = 194;
+        UT_WRITE_VENDOR_DEVICE = 64;
+        UT_WRITE_VENDOR_INTERFACE = 65;
+        UT_WRITE_VENDOR_OTHER = 67;
+        UT_WRITE_VENDOR_ENDPOINT = 66;
+        UR_GET_STATUS = 0;
+        UR_CLEAR_FEATURE = 1;
+        UR_SET_FEATURE = 3;
+        UR_SET_ADDRESS = 5;
+        UR_GET_DESCRIPTOR = 6;
+        UDESC_DEVICE = 1;
+        UDESC_CONFIG = 2;
+        UDESC_STRING = 3;
+        UDESC_INTERFACE = 4;
+        UDESC_ENDPOINT = 5;
+        UDESC_DEVICE_QUALIFIER = 6;
+        UDESC_OTHER_SPEED_CONFIGURATION = 7;
+        UDESC_INTERFACE_POWER = 8;
+        UDESC_OTG = 9;
+        UDESC_DEBUG = 10;
+        UDESC_IFACE_ASSOC = 11;
+        UDESC_BOS = 15;
+        UDESC_DEVICE_CAPABILITY = 16;
+        UDESC_CS_DEVICE = 33;
+        UDESC_CS_CONFIG = 34;
+        UDESC_CS_STRING = 35;
+        UDESC_CS_INTERFACE = 36;
+        UDESC_CS_ENDPOINT = 37;
+        UDESC_HUB = 41;
+        UDESC_SS_HUB = 42;
+        UDESC_ENDPOINT_SS_COMP = 48;
+        UR_SET_DESCRIPTOR = 7;
+        UR_GET_CONFIG = 8;
+        UR_SET_CONFIG = 9;
+        UR_GET_INTERFACE = 10;
+        UR_SET_INTERFACE = 11;
+        UR_SYNCH_FRAME = 12;
+        UF_ENDPOINT_HALT = 0;
+        UF_DEVICE_REMOTE_WAKEUP = 1;
+        UF_TEST_MODE = 2;
+        USB_MAX_IPACKET = 8;
+        USB_2_MAX_CTRL_PACKET = 64;
+        USB_2_MAX_BULK_PACKET = 512;
+        USB_DEVICE_DESCRIPTOR_SIZE = 18;
+        UC_BUS_POWERED = 128;
+        UC_SELF_POWERED = 64;
+        UC_REMOTE_WAKEUP = 32;
+        UC_POWER_FACTOR = 2;
+        USB_CONFIG_DESCRIPTOR_SIZE = 9;
+        USB_INTERFACE_DESCRIPTOR_SIZE = 9;
+        USB_INTERFACE_ASSOC_DESCRIPTOR_SIZE = 8;
+        UE_DIR_IN = 128;
+        UE_DIR_OUT = 0;
+        UE_ADDR = 15;
+        UE_XFERTYPE = 3;
+        UE_CONTROL = 0;
+        UE_ISOCHRONOUS = 1;
+        UE_BULK = 2;
+        UE_INTERRUPT = 3;
+        UE_ISO_TYPE = 12;
+        UE_ISO_ASYNC = 4;
+        UE_ISO_ADAPT = 8;
+        UE_ISO_SYNC = 12;
+        USB_ENDPOINT_DESCRIPTOR_SIZE = 7;
+        USB_ENDPOINT_SS_COMP_DESCRIPTOR_SIZE = 6;
+        USB_MAX_STRING_LEN = 127;
+        USB_LANGUAGE_TABLE = 0;
+        UR_GET_BUS_STATE = 2;
+        UR_CLEAR_TT_BUFFER = 8;
+        UR_RESET_TT = 9;
+        UR_GET_TT_STATE = 10;
+        UR_STOP_TT = 11;
+        UR_SET_DEPTH = 12;
+        UHF_C_HUB_LOCAL_POWER = 0;
+        UHF_C_HUB_OVER_CURRENT = 1;
+        UHF_PORT_CONNECTION = 0;
+        UHF_PORT_ENABLE = 1;
+        UHF_PORT_SUSPEND = 2;
+        UHF_PORT_OVER_CURRENT = 3;
+        UHF_PORT_RESET = 4;
+        UHF_PORT_POWER = 8;
+        UHF_PORT_LOW_SPEED = 9;
+        UHF_C_PORT_CONNECTION = 16;
+        UHF_C_PORT_ENABLE = 17;
+        UHF_C_PORT_SUSPEND = 18;
+        UHF_C_PORT_OVER_CURRENT = 19;
+        UHF_C_PORT_RESET = 20;
+        UHF_PORT_TEST = 21;
+        UHF_PORT_INDICATOR = 22;
+        UHF_C_PORT_L1 = 23;
+        UHF_PORT_DISOWN_TO_1_1 = 30;
+        UHF_PORT_U1_TIMEOUT = 23;
+        UHF_PORT_U2_TIMEOUT = 24;
+        UHF_C_PORT_LINK_STATE = 25;
+        UHF_C_PORT_CONFIG_ERROR = 26;
+        UHF_PORT_REMOTE_WAKE_MASK = 27;
+        UHF_BH_PORT_RESET = 28;
+        UHF_C_BH_PORT_RESET = 29;
+        UHF_FORCE_LINKPM_ACCEPT = 30;
+        UHD_PWR = 3;
+        UHD_PWR_GANGED = 0;
+        UHD_PWR_INDIVIDUAL = 1;
+        UHD_PWR_NO_SWITCH = 2;
+        UHD_COMPOUND = 4;
+        UHD_OC = 24;
+        UHD_OC_GLOBAL = 0;
+        UHD_OC_INDIVIDUAL = 8;
+        UHD_OC_NONE = 16;
+        UHD_TT_THINK = 96;
+        UHD_TT_THINK_8 = 0;
+        UHD_TT_THINK_16 = 32;
+        UHD_TT_THINK_24 = 64;
+        UHD_TT_THINK_32 = 96;
+        UHD_PORT_IND = 128;
+        UHD_PWRON_FACTOR = 2;
+        USB_HUB_DESCRIPTOR_SIZE = 8;
+        USB_HUB_SS_DESCRIPTOR_SIZE = 11;
+        USB_DEVICE_QUALIFIER_SIZE = 10;
+        UOTG_SRP = 1;
+        UOTG_HNP = 2;
+        UOTG_B_HNP_ENABLE = 3;
+        UOTG_A_HNP_SUPPORT = 4;
+        UOTG_A_ALT_HNP_SUPPORT = 5;
+        UDS_SELF_POWERED = 1;
+        UDS_REMOTE_WAKEUP = 2;
+        UES_HALT = 1;
+        UHS_LOCAL_POWER = 1;
+        UHS_OVER_CURRENT = 2;
+        UPS_CURRENT_CONNECT_STATUS = 1;
+        UPS_PORT_ENABLED = 2;
+        UPS_SUSPEND = 4;
+        UPS_OVERCURRENT_INDICATOR = 8;
+        UPS_RESET = 16;
+        UPS_PORT_L1 = 32;
+        UPS_PORT_LS_U0 = 0;
+        UPS_PORT_LS_U1 = 1;
+        UPS_PORT_LS_U2 = 2;
+        UPS_PORT_LS_U3 = 3;
+        UPS_PORT_LS_SS_DISABLED = 4;
+        UPS_PORT_LS_RX_DETECT = 5;
+        UPS_PORT_LS_SS_INACTIVE = 6;
+        UPS_PORT_LS_POLLING = 7;
+        UPS_PORT_LS_RECOVERY = 8;
+        UPS_PORT_LS_HOT_RESET = 9;
+        UPS_PORT_LS_COMP_MOD = 10;
+        UPS_PORT_LS_LOOPBACK = 11;
+        UPS_PORT_LS_RESUME = 15;
+        UPS_PORT_POWER = 256;
+        UPS_PORT_POWER_SS = 512;
+        UPS_FULL_SPEED = 0;
+        UPS_LOW_SPEED = 512;
+        UPS_HIGH_SPEED = 1024;
+        UPS_PORT_TEST = 2048;
+        UPS_PORT_INDICATOR = 4096;
+        UPS_C_CONNECT_STATUS = 1;
+        UPS_C_PORT_ENABLED = 2;
+        UPS_C_SUSPEND = 4;
+        UPS_C_OVERCURRENT_INDICATOR = 8;
+        UPS_C_PORT_RESET = 16;
+        UPS_C_PORT_L1 = 32;
+        UPS_C_BH_PORT_RESET = 32;
+        UPS_C_PORT_LINK_STATE = 64;
+        UPS_C_PORT_CONFIG_ERROR = 128;
+        UDCLASS_IN_INTERFACE = 0;
+        UDCLASS_COMM = 2;
+        UDCLASS_HUB = 9;
+        UDSUBCLASS_HUB = 0;
+        UDPROTO_FSHUB = 0;
+        UDPROTO_HSHUBSTT = 1;
+        UDPROTO_HSHUBMTT = 2;
+        UDPROTO_SSHUB = 3;
+        UDCLASS_DIAGNOSTIC = 220;
+        UDCLASS_WIRELESS = 224;
+        UDCLASS_VIDEO = 239;
+        UDSUBCLASS_RF = 1;
+        UDPROTO_BLUETOOTH = 1;
+        UDCLASS_VENDOR = 255;
+        UICLASS_UNSPEC = 0;
+        UICLASS_AUDIO = 1;
+        UISUBCLASS_AUDIOCONTROL = 1;
+        UISUBCLASS_AUDIOSTREAM = 2;
+        UISUBCLASS_MIDISTREAM = 3;
+        UICLASS_CDC = 2;
+        UISUBCLASS_DIRECT_LINE_CONTROL_MODEL = 1;
+        UISUBCLASS_ABSTRACT_CONTROL_MODEL = 2;
+        UISUBCLASS_TELEPHONE_CONTROL_MODEL = 3;
+        UISUBCLASS_MULTICHANNEL_CONTROL_MODEL = 4;
+        UISUBCLASS_CAPI_CONTROLMODEL = 5;
+        UISUBCLASS_ETHERNET_NETWORKING_CONTROL_MODEL = 6;
+        UISUBCLASS_ATM_NETWORKING_CONTROL_MODEL = 7;
+        UISUBCLASS_MOBILE_DIRECT_LINE_MODEL = 10;
+        UISUBCLASS_NETWORK_CONTROL_MODEL = 13;
+        UISUBCLASS_MOBILE_BROADBAND_INTERFACE_MODEL = 14;
+        UIPROTO_CDC_NOCLASS = 0;
+        UIPROTO_CDC_AT = 1;
+        UICLASS_HID = 3;
+        UISUBCLASS_BOOT = 1;
+        UIPROTO_BOOT_KEYBOARD = 1;
+        UIPROTO_BOOT_MOUSE = 2;
+        UICLASS_PHYSICAL = 5;
+        UICLASS_IMAGE = 6;
+        UICLASS_PRINTER = 7;
+        UISUBCLASS_PRINTER = 1;
+        UIPROTO_PRINTER_UNI = 1;
+        UIPROTO_PRINTER_BI = 2;
+        UIPROTO_PRINTER_1284 = 3;
+        UICLASS_MASS = 8;
+        UISUBCLASS_RBC = 1;
+        UISUBCLASS_SFF8020I = 2;
+        UISUBCLASS_QIC157 = 3;
+        UISUBCLASS_UFI = 4;
+        UISUBCLASS_SFF8070I = 5;
+        UISUBCLASS_SCSI = 6;
+        UIPROTO_MASS_CBI_I = 0;
+        UIPROTO_MASS_CBI = 1;
+        UIPROTO_MASS_BBB_OLD = 2;
+        UIPROTO_MASS_BBB = 80;
+        UICLASS_HUB = 9;
+        UISUBCLASS_HUB = 0;
+        UIPROTO_FSHUB = 0;
+        UIPROTO_HSHUBSTT = 0;
+        UIPROTO_HSHUBMTT = 1;
+        UICLASS_CDC_DATA = 10;
+        UISUBCLASS_DATA = 0;
+        UIPROTO_DATA_MBIM = 2;
+        UIPROTO_DATA_ISDNBRI = 48;
+        UIPROTO_DATA_HDLC = 49;
+        UIPROTO_DATA_TRANSPARENT = 50;
+        UIPROTO_DATA_Q921M = 80;
+        UIPROTO_DATA_Q921 = 81;
+        UIPROTO_DATA_Q921TM = 82;
+        UIPROTO_DATA_V42BIS = 144;
+        UIPROTO_DATA_Q931 = 145;
+        UIPROTO_DATA_V120 = 146;
+        UIPROTO_DATA_CAPI = 147;
+        UIPROTO_DATA_HOST_BASED = 253;
+        UIPROTO_DATA_PUF = 254;
+        UIPROTO_DATA_VENDOR = 255;
+        UICLASS_SMARTCARD = 11;
+        UICLASS_SECURITY = 13;
+        UICLASS_VIDEO = 14;
+        UISUBCLASS_VIDEOCONTROL = 1;
+        UISUBCLASS_VIDEOSTREAM = 2;
+        UISUBCLASS_VIDEO_IF_COLLECTION = 3;
+        UICLASS_DIAGNOSTIC = 220;
+        UICLASS_WIRELESS = 224;
+        UISUBCLASS_RF = 1;
+        UIPROTO_BLUETOOTH = 1;
+        UIPROTO_RNDIS = 3;
+        UICLASS_MISC = 239;
+        UISUBCLASS_SYNC = 1;
+        UIPROTO_ACTIVESYNC = 1;
+        UICLASS_APPL_SPEC = 254;
+        UISUBCLASS_FIRMWARE_DOWNLOAD = 1;
+        UISUBCLASS_IRDA = 2;
+        UIPROTO_IRDA = 0;
+        UICLASS_VENDOR = 255;
+        USB_HUB_MAX_DEPTH = 5;
+        USB_POWER_DOWN_TIME = 200;
+        USB_PORT_POWER_DOWN_TIME = 100;
+        USB_PORT_RESET_DELAY = 50;
+        USB_PORT_ROOT_RESET_DELAY = 100;
+        USB_PORT_RESET_RECOVERY = 250;
+        USB_PORT_POWERUP_DELAY = 300;
+        USB_SET_ADDRESS_SETTLE = 10;
+        USB_RESUME_DELAY = 250;
+        USB_RESUME_WAIT = 50;
+        USB_RESUME_RECOVERY = 50;
+        USB_EXTRA_POWER_UP_TIME = 20;
+        USB_MIN_POWER = 100;
+        USB_MAX_POWER = 500;
+        USB_BUS_RESET_DELAY = 100;
+        USB_UNCONFIG_NO = 0;
+        USB_UNCONFIG_INDEX = -1;
+        USBD_SHORT_XFER_OK = 4;
+        USB_CURRENT_CONFIG_INDEX = -1;
+        USB_CURRENT_ALT_INDEX = -1;
+        USB_MAX_DEVNAMES = 4;
+        USB_MAX_DEVNAMELEN = 16;
+        USB_SPEED_LOW = 1;
+        USB_SPEED_FULL = 2;
+        USB_SPEED_HIGH = 3;
+        USB_SPEED_SUPER = 4;
+        USB_REQUEST = 0xc0205501;
+        USB_SETDEBUG = 0x80045502;
+        USB_DEVICEINFO = 0xc21c5504;
+        USB_DEVICESTATS = 0x40205505;
+        USB_DEVICE_GET_CDESC = 0xc0145506;
+        USB_DEVICE_GET_FDESC = 0xc0185507;
+        USB_DEVICE_GET_DDESC = 0xc0145508;
+        USB_GET_REPORT_DESC = 0x44045515;
+        USB_GET_REPORT = 0xc4045517;
+        USB_SET_REPORT = 0x84045518;
+        USB_GET_REPORT_ID = 0x40045519;
+        USB_GET_CONFIG = 0x40045564;
+        USB_SET_CONFIG = 0x80045565;
+        USB_GET_ALTINTERFACE = 0xc00c5566;
+        USB_SET_ALTINTERFACE = 0xc00c5567;
+        USB_GET_NO_ALT = 0xc00c5568;
+        USB_GET_DEVICE_DESC = 0x40125569;
+        USB_GET_CONFIG_DESC = 0xc010556a;
+        USB_GET_INTERFACE_DESC = 0xc018556b;
+        USB_GET_ENDPOINT_DESC = 0xc018556c;
+        USB_GET_FULL_DESC = 0xc010556d;
+        USB_DO_REQUEST = 0xc020556f;
+        USB_GET_DEVICEINFO = 0x421c5570;
+        USB_SET_SHORT_XFER = 0x80045571;
+        USB_SET_TIMEOUT = 0x80045572;
+    }
+    c_sign! {
+        UByte: unsigned;
+    }
+    // uByte
+    c_layout! { UByte: 1, 1 {} }
+    // uWord
+    c_layout! { UWord: 2, 1 {} }
+    // uDWord
+    c_layout! { UDWord: 4, 1 {} }
+    // struct usb_device_request
+    c_layout! { UsbDeviceRequest: 8, 1 {
+        bmRequestType: 0, 1;
+        bRequest: 1, 1;
+        wValue: 2, 2;
+        wIndex: 4, 2;
+        wLength: 6, 2;
+    } }
+    // struct usb_descriptor
+    c_layout! { UsbDescriptor: 3, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+    } }
+    // struct usb_device_descriptor
+    c_layout! { UsbDeviceDescriptor: 18, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bcdUSB: 2, 2;
+        bDeviceClass: 4, 1;
+        bDeviceSubClass: 5, 1;
+        bDeviceProtocol: 6, 1;
+        bMaxPacketSize: 7, 1;
+        idVendor: 8, 2;
+        idProduct: 10, 2;
+        bcdDevice: 12, 2;
+        iManufacturer: 14, 1;
+        iProduct: 15, 1;
+        iSerialNumber: 16, 1;
+        bNumConfigurations: 17, 1;
+    } }
+    // struct usb_config_descriptor
+    c_layout! { UsbConfigDescriptor: 9, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        wTotalLength: 2, 2;
+        bNumInterfaces: 4, 1;
+        bConfigurationValue: 5, 1;
+        iConfiguration: 6, 1;
+        bmAttributes: 7, 1;
+        bMaxPower: 8, 1;
+    } }
+    // struct usb_interface_descriptor
+    c_layout! { UsbInterfaceDescriptor: 9, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bInterfaceNumber: 2, 1;
+        bAlternateSetting: 3, 1;
+        bNumEndpoints: 4, 1;
+        bInterfaceClass: 5, 1;
+        bInterfaceSubClass: 6, 1;
+        bInterfaceProtocol: 7, 1;
+        iInterface: 8, 1;
+    } }
+    // struct usb_interface_assoc_descriptor
+    c_layout! { UsbInterfaceAssocDescriptor: 8, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bFirstInterface: 2, 1;
+        bInterfaceCount: 3, 1;
+        bFunctionClass: 4, 1;
+        bFunctionSubClass: 5, 1;
+        bFunctionProtocol: 6, 1;
+        iFunction: 7, 1;
+    } }
+    // struct usb_endpoint_descriptor
+    c_layout! { UsbEndpointDescriptor: 7, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bEndpointAddress: 2, 1;
+        bmAttributes: 3, 1;
+        wMaxPacketSize: 4, 2;
+        bInterval: 6, 1;
+    } }
+    // struct usb_endpoint_ss_comp_descriptor
+    c_layout! { UsbEndpointSsCompDescriptor: 6, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bMaxBurst: 2, 1;
+        bmAttributes: 3, 1;
+        wBytesPerInterval: 4, 2;
+    } }
+    // struct usb_string_descriptor
+    c_layout! { UsbStringDescriptor: 254, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bString: 2, 252;
+    } }
+    // struct usb_hub_descriptor
+    c_layout! { UsbHubDescriptor: 39, 1 {
+        bDescLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bNbrPorts: 2, 1;
+        wHubCharacteristics: 3, 2;
+        bPwrOn2PwrGood: 5, 1;
+        bHubContrCurrent: 6, 1;
+        DeviceRemovable: 7, 32;
+    } }
+    // struct usb_hub_ss_descriptor
+    c_layout! { UsbHubSsDescriptor: 42, 1 {
+        bDescLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bNbrPorts: 2, 1;
+        wHubCharacteristics: 3, 2;
+        bPwrOn2PwrGood: 5, 1;
+        bHubContrCurrent: 6, 1;
+        bHubHdrDecLat: 7, 1;
+        wHubDelay: 8, 2;
+        DeviceRemovable: 10, 32;
+    } }
+    // struct usb_device_qualifier
+    c_layout! { UsbDeviceQualifier: 10, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bcdUSB: 2, 2;
+        bDeviceClass: 4, 1;
+        bDeviceSubClass: 5, 1;
+        bDeviceProtocol: 6, 1;
+        bMaxPacketSize0: 7, 1;
+        bNumConfigurations: 8, 1;
+        bReserved: 9, 1;
+    } }
+    // struct usb_otg_descriptor
+    c_layout! { UsbOtgDescriptor: 3, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bmAttributes: 2, 1;
+    } }
+    // struct usb_status
+    c_layout! { UsbStatus: 2, 1 {
+        wStatus: 0, 2;
+    } }
+    // struct usb_hub_status
+    c_layout! { UsbHubStatus: 4, 1 {
+        wHubStatus: 0, 2;
+        wHubChange: 2, 2;
+    } }
+    // struct usb_port_status
+    c_layout! { UsbPortStatus: 4, 1 {
+        wPortStatus: 0, 2;
+        wPortChange: 2, 2;
+    } }
+    // struct usb_ctl_request
+    c_layout! { UsbCtlRequest: 32, 8 {
+        ucr_addr: 0, 4;
+        ucr_request: 4, 8;
+        ucr_data: 16, 8;
+        ucr_flags: 24, 4;
+        ucr_actlen: 28, 4;
+    } }
+    // struct usb_alt_interface
+    c_layout! { UsbAltInterface: 12, 4 {
+        uai_config_index: 0, 4;
+        uai_interface_index: 4, 4;
+        uai_alt_no: 8, 4;
+    } }
+    // struct usb_config_desc
+    c_layout! { UsbConfigDesc: 16, 4 {
+        ucd_config_index: 0, 4;
+        ucd_desc: 4, 9;
+    } }
+    // struct usb_device_cdesc
+    c_layout! { UsbDeviceCdesc: 20, 4 {
+        udc_bus: 0, 1;
+        udc_addr: 1, 1;
+        udc_config_index: 4, 4;
+        udc_desc: 8, 9;
+    } }
+    // struct usb_interface_desc
+    c_layout! { UsbInterfaceDesc: 24, 4 {
+        uid_config_index: 0, 4;
+        uid_interface_index: 4, 4;
+        uid_alt_index: 8, 4;
+        uid_desc: 12, 9;
+    } }
+    // struct usb_endpoint_desc
+    c_layout! { UsbEndpointDesc: 24, 4 {
+        ued_config_index: 0, 4;
+        ued_interface_index: 4, 4;
+        ued_alt_index: 8, 4;
+        ued_endpoint_index: 12, 4;
+        ued_desc: 16, 7;
+    } }
+    // struct usb_full_desc
+    c_layout! { UsbFullDesc: 16, 8 {
+        ufd_config_index: 0, 4;
+        ufd_size: 4, 4;
+        ufd_data: 8, 8;
+    } }
+    // struct usb_device_fdesc
+    c_layout! { UsbDeviceFdesc: 24, 8 {
+        udf_bus: 0, 1;
+        udf_addr: 1, 1;
+        udf_config_index: 4, 4;
+        udf_size: 8, 4;
+        udf_data: 16, 8;
+    } }
+    // struct usb_device_ddesc
+    c_layout! { UsbDeviceDdesc: 20, 1 {
+        udd_bus: 0, 1;
+        udd_addr: 1, 1;
+        udd_desc: 2, 18;
+    } }
+    // struct usb_string_desc
+    c_layout! { UsbStringDesc: 264, 4 {
+        usd_string_index: 0, 4;
+        usd_language_id: 4, 4;
+        usd_desc: 8, 254;
+    } }
+    // struct usb_ctl_report_desc
+    c_layout! { UsbCtlReportDesc: 1028, 4 {
+        ucrd_size: 0, 4;
+        ucrd_data: 4, 1024;
+    } }
+    // struct usb_device_info
+    c_layout! { UsbDeviceInfo: 540, 4 {
+        udi_bus: 0, 1;
+        udi_addr: 1, 1;
+        udi_product: 2, 127;
+        udi_vendor: 129, 127;
+        udi_release: 256, 8;
+        udi_productNo: 264, 2;
+        udi_vendorNo: 266, 2;
+        udi_releaseNo: 268, 2;
+        udi_class: 270, 1;
+        udi_subclass: 271, 1;
+        udi_protocol: 272, 1;
+        udi_config: 273, 1;
+        udi_speed: 274, 1;
+        udi_port: 275, 1;
+        udi_power: 276, 4;
+        udi_nports: 280, 4;
+        udi_devnames: 284, 64;
+        udi_ports: 348, 64;
+        udi_serial: 412, 127;
+    } }
+    // struct usb_ctl_report
+    c_layout! { UsbCtlReport: 1028, 4 {
+        ucr_report: 0, 4;
+        ucr_data: 4, 1024;
+    } }
+    // struct usb_device_stats
+    c_layout! { UsbDeviceStats: 32, 8 {
+        uds_requests: 0, 32;
+    } }
+    c_field_sign! {
+        UsbDeviceRequest.bmRequestType: unsigned;
+        UsbDeviceRequest.bRequest: unsigned;
+        UsbDeviceRequest.wValue: unsigned;
+        UsbDeviceRequest.wIndex: unsigned;
+        UsbDeviceRequest.wLength: unsigned;
+        UsbDescriptor.bLength: unsigned;
+        UsbDescriptor.bDescriptorType: unsigned;
+        UsbDescriptor.bDescriptorSubtype: unsigned;
+        UsbDeviceDescriptor.bLength: unsigned;
+        UsbDeviceDescriptor.bDescriptorType: unsigned;
+        UsbDeviceDescriptor.bcdUSB: unsigned;
+        UsbDeviceDescriptor.bDeviceClass: unsigned;
+        UsbDeviceDescriptor.bDeviceSubClass: unsigned;
+        UsbDeviceDescriptor.bDeviceProtocol: unsigned;
+        UsbDeviceDescriptor.bMaxPacketSize: unsigned;
+        UsbDeviceDescriptor.idVendor: unsigned;
+        UsbDeviceDescriptor.idProduct: unsigned;
+        UsbDeviceDescriptor.bcdDevice: unsigned;
+        UsbDeviceDescriptor.iManufacturer: unsigned;
+        UsbDeviceDescriptor.iProduct: unsigned;
+        UsbDeviceDescriptor.iSerialNumber: unsigned;
+        UsbDeviceDescriptor.bNumConfigurations: unsigned;
+        UsbConfigDescriptor.bLength: unsigned;
+        UsbConfigDescriptor.bDescriptorType: unsigned;
+        UsbConfigDescriptor.wTotalLength: unsigned;
+        UsbConfigDescriptor.bNumInterfaces: unsigned;
+        UsbConfigDescriptor.bConfigurationValue: unsigned;
+        UsbConfigDescriptor.iConfiguration: unsigned;
+        UsbConfigDescriptor.bmAttributes: unsigned;
+        UsbConfigDescriptor.bMaxPower: unsigned;
+        UsbInterfaceDescriptor.bLength: unsigned;
+        UsbInterfaceDescriptor.bDescriptorType: unsigned;
+        UsbInterfaceDescriptor.bInterfaceNumber: unsigned;
+        UsbInterfaceDescriptor.bAlternateSetting: unsigned;
+        UsbInterfaceDescriptor.bNumEndpoints: unsigned;
+        UsbInterfaceDescriptor.bInterfaceClass: unsigned;
+        UsbInterfaceDescriptor.bInterfaceSubClass: unsigned;
+        UsbInterfaceDescriptor.bInterfaceProtocol: unsigned;
+        UsbInterfaceDescriptor.iInterface: unsigned;
+        UsbInterfaceAssocDescriptor.bLength: unsigned;
+        UsbInterfaceAssocDescriptor.bDescriptorType: unsigned;
+        UsbInterfaceAssocDescriptor.bFirstInterface: unsigned;
+        UsbInterfaceAssocDescriptor.bInterfaceCount: unsigned;
+        UsbInterfaceAssocDescriptor.bFunctionClass: unsigned;
+        UsbInterfaceAssocDescriptor.bFunctionSubClass: unsigned;
+        UsbInterfaceAssocDescriptor.bFunctionProtocol: unsigned;
+        UsbInterfaceAssocDescriptor.iFunction: unsigned;
+        UsbEndpointDescriptor.bLength: unsigned;
+        UsbEndpointDescriptor.bDescriptorType: unsigned;
+        UsbEndpointDescriptor.bEndpointAddress: unsigned;
+        UsbEndpointDescriptor.bmAttributes: unsigned;
+        UsbEndpointDescriptor.wMaxPacketSize: unsigned;
+        UsbEndpointDescriptor.bInterval: unsigned;
+        UsbEndpointSsCompDescriptor.bLength: unsigned;
+        UsbEndpointSsCompDescriptor.bDescriptorType: unsigned;
+        UsbEndpointSsCompDescriptor.bMaxBurst: unsigned;
+        UsbEndpointSsCompDescriptor.bmAttributes: unsigned;
+        UsbEndpointSsCompDescriptor.wBytesPerInterval: unsigned;
+        UsbStringDescriptor.bLength: unsigned;
+        UsbStringDescriptor.bDescriptorType: unsigned;
+        UsbHubDescriptor.bDescLength: unsigned;
+        UsbHubDescriptor.bDescriptorType: unsigned;
+        UsbHubDescriptor.bNbrPorts: unsigned;
+        UsbHubDescriptor.wHubCharacteristics: unsigned;
+        UsbHubDescriptor.bPwrOn2PwrGood: unsigned;
+        UsbHubDescriptor.bHubContrCurrent: unsigned;
+        UsbHubDescriptor.DeviceRemovable: unsigned;
+        UsbHubSsDescriptor.bDescLength: unsigned;
+        UsbHubSsDescriptor.bDescriptorType: unsigned;
+        UsbHubSsDescriptor.bNbrPorts: unsigned;
+        UsbHubSsDescriptor.wHubCharacteristics: unsigned;
+        UsbHubSsDescriptor.bPwrOn2PwrGood: unsigned;
+        UsbHubSsDescriptor.bHubContrCurrent: unsigned;
+        UsbHubSsDescriptor.bHubHdrDecLat: unsigned;
+        UsbHubSsDescriptor.wHubDelay: unsigned;
+        UsbHubSsDescriptor.DeviceRemovable: unsigned;
+        UsbDeviceQualifier.bLength: unsigned;
+        UsbDeviceQualifier.bDescriptorType: unsigned;
+        UsbDeviceQualifier.bcdUSB: unsigned;
+        UsbDeviceQualifier.bDeviceClass: unsigned;
+        UsbDeviceQualifier.bDeviceSubClass: unsigned;
+        UsbDeviceQualifier.bDeviceProtocol: unsigned;
+        UsbDeviceQualifier.bMaxPacketSize0: unsigned;
+        UsbDeviceQualifier.bNumConfigurations: unsigned;
+        UsbDeviceQualifier.bReserved: unsigned;
+        UsbOtgDescriptor.bLength: unsigned;
+        UsbOtgDescriptor.bDescriptorType: unsigned;
+        UsbOtgDescriptor.bmAttributes: unsigned;
+        UsbStatus.wStatus: unsigned;
+        UsbHubStatus.wHubStatus: unsigned;
+        UsbHubStatus.wHubChange: unsigned;
+        UsbPortStatus.wPortStatus: unsigned;
+        UsbPortStatus.wPortChange: unsigned;
+        UsbCtlRequest.ucr_addr: signed;
+        UsbCtlRequest.ucr_flags: signed;
+        UsbCtlRequest.ucr_actlen: signed;
+        UsbAltInterface.uai_config_index: signed;
+        UsbAltInterface.uai_interface_index: signed;
+        UsbAltInterface.uai_alt_no: signed;
+        UsbConfigDesc.ucd_config_index: signed;
+        UsbDeviceCdesc.udc_bus: unsigned;
+        UsbDeviceCdesc.udc_addr: unsigned;
+        UsbDeviceCdesc.udc_config_index: signed;
+        UsbInterfaceDesc.uid_config_index: signed;
+        UsbInterfaceDesc.uid_interface_index: signed;
+        UsbInterfaceDesc.uid_alt_index: signed;
+        UsbEndpointDesc.ued_config_index: signed;
+        UsbEndpointDesc.ued_interface_index: signed;
+        UsbEndpointDesc.ued_alt_index: signed;
+        UsbEndpointDesc.ued_endpoint_index: signed;
+        UsbFullDesc.ufd_config_index: signed;
+        UsbFullDesc.ufd_size: unsigned;
+        UsbFullDesc.ufd_data: pointer unsigned;
+        UsbDeviceFdesc.udf_bus: unsigned;
+        UsbDeviceFdesc.udf_addr: unsigned;
+        UsbDeviceFdesc.udf_config_index: signed;
+        UsbDeviceFdesc.udf_size: unsigned;
+        UsbDeviceFdesc.udf_data: pointer unsigned;
+        UsbDeviceDdesc.udd_bus: unsigned;
+        UsbDeviceDdesc.udd_addr: unsigned;
+        UsbStringDesc.usd_string_index: signed;
+        UsbStringDesc.usd_language_id: signed;
+        UsbCtlReportDesc.ucrd_size: signed;
+        UsbCtlReportDesc.ucrd_data: unsigned;
+        UsbDeviceInfo.udi_bus: unsigned;
+        UsbDeviceInfo.udi_addr: unsigned;
+        UsbDeviceInfo.udi_product: unsigned;
+        UsbDeviceInfo.udi_vendor: unsigned;
+        UsbDeviceInfo.udi_release: unsigned;
+        UsbDeviceInfo.udi_productNo: unsigned;
+        UsbDeviceInfo.udi_vendorNo: unsigned;
+        UsbDeviceInfo.udi_releaseNo: unsigned;
+        UsbDeviceInfo.udi_class: unsigned;
+        UsbDeviceInfo.udi_subclass: unsigned;
+        UsbDeviceInfo.udi_protocol: unsigned;
+        UsbDeviceInfo.udi_config: unsigned;
+        UsbDeviceInfo.udi_speed: unsigned;
+        UsbDeviceInfo.udi_port: unsigned;
+        UsbDeviceInfo.udi_power: signed;
+        UsbDeviceInfo.udi_nports: signed;
+        UsbDeviceInfo.udi_ports: unsigned;
+        UsbDeviceInfo.udi_serial: unsigned;
+        UsbCtlReport.ucr_report: signed;
+        UsbCtlReport.ucr_data: unsigned;
+        UsbDeviceStats.uds_requests: unsigned;
+    }
+};
+
+// dev/usb/usbcdc.rs: dev/usb/usbcdc.h
+const _: () = {
+    use crate::dev::usb::usbcdc::*;
+
+    c_value! {
+        UDESCSUB_CDC_HEADER = 0;
+        UDESCSUB_CDC_CM = 1;
+        UDESCSUB_CDC_ACM = 2;
+        UDESCSUB_CDC_DLM = 3;
+        UDESCSUB_CDC_TRF = 4;
+        UDESCSUB_CDC_TCLSR = 5;
+        UDESCSUB_CDC_UNION = 6;
+        UDESCSUB_CDC_CS = 7;
+        UDESCSUB_CDC_TOM = 8;
+        UDESCSUB_CDC_USBT = 9;
+        UDESCSUB_CDC_NCT = 10;
+        UDESCSUB_CDC_PUF = 11;
+        UDESCSUB_CDC_EUF = 12;
+        UDESCSUB_CDC_MCMF = 13;
+        UDESCSUB_CDC_CCMF = 14;
+        UDESCSUB_CDC_ENF = 15;
+        UDESCSUB_CDC_ANF = 16;
+        USB_CDC_CM_DOES_CM = 1;
+        USB_CDC_CM_OVER_DATA = 2;
+        USB_CDC_ACM_HAS_FEATURE = 1;
+        USB_CDC_ACM_HAS_LINE = 2;
+        USB_CDC_ACM_HAS_BREAK = 4;
+        USB_CDC_ACM_HAS_NETWORK_CONN = 8;
+        UCDC_SEND_ENCAPSULATED_COMMAND = 0;
+        UCDC_GET_ENCAPSULATED_RESPONSE = 1;
+        UCDC_SET_COMM_FEATURE = 2;
+        UCDC_GET_COMM_FEATURE = 3;
+        UCDC_ABSTRACT_STATE = 1;
+        UCDC_COUNTRY_SETTING = 2;
+        UCDC_CLEAR_COMM_FEATURE = 4;
+        UCDC_SET_LINE_CODING = 32;
+        UCDC_GET_LINE_CODING = 33;
+        UCDC_SET_CONTROL_LINE_STATE = 34;
+        UCDC_LINE_DTR = 1;
+        UCDC_LINE_RTS = 2;
+        UCDC_SEND_BREAK = 35;
+        UCDC_BREAK_ON = 65535;
+        UCDC_BREAK_OFF = 0;
+        UCDC_IDLE_SETTING = 1;
+        UCDC_DATA_MULTIPLEXED = 2;
+        UCDC_ABSTRACT_STATE_LENGTH = 2;
+        UCDC_STOP_BIT_1 = 0;
+        UCDC_STOP_BIT_1_5 = 1;
+        UCDC_STOP_BIT_2 = 2;
+        UCDC_PARITY_NONE = 0;
+        UCDC_PARITY_ODD = 1;
+        UCDC_PARITY_EVEN = 2;
+        UCDC_PARITY_MARK = 3;
+        UCDC_PARITY_SPACE = 4;
+        UCDC_LINE_STATE_LENGTH = 7;
+        UCDC_NOTIFICATION = 161;
+        UCDC_N_NETWORK_CONNECTION = 0;
+        UCDC_N_RESPONSE_AVAILABLE = 1;
+        UCDC_N_AUX_JACK_HOOK_STATE = 8;
+        UCDC_N_RING_DETECT = 9;
+        UCDC_N_SERIAL_STATE = 32;
+        UCDC_N_CALL_STATE_CHANGED = 40;
+        UCDC_N_LINE_STATE_CHANGED = 41;
+        UCDC_N_CONNECTION_SPEED_CHANGE = 42;
+        UCDC_NOTIFICATION_LENGTH = 8;
+        UCDC_CONNECTION_SPEED_LENGTH = 8;
+        UCDC_N_SERIAL_OVERRUN = 64;
+        UCDC_N_SERIAL_PARITY = 32;
+        UCDC_N_SERIAL_FRAMING = 16;
+        UCDC_N_SERIAL_RI = 8;
+        UCDC_N_SERIAL_BREAK = 4;
+        UCDC_N_SERIAL_DSR = 2;
+        UCDC_N_SERIAL_DCD = 1;
+    }
+    // struct usb_cdc_header_descriptor
+    c_layout! { UsbCdcHeaderDescriptor: 5, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bcdCDC: 3, 2;
+    } }
+    // struct usb_cdc_cm_descriptor
+    c_layout! { UsbCdcCmDescriptor: 5, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bmCapabilities: 3, 1;
+        bDataInterface: 4, 1;
+    } }
+    // struct usb_cdc_acm_descriptor
+    c_layout! { UsbCdcAcmDescriptor: 4, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bmCapabilities: 3, 1;
+    } }
+    // struct usb_cdc_union_descriptor
+    c_layout! { UsbCdcUnionDescriptor: 5, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        bMasterInterface: 3, 1;
+        bSlaveInterface: 4, 1;
+    } }
+    // struct usb_cdc_ethernet_descriptor
+    c_layout! { UsbCdcEthernetDescriptor: 13, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bDescriptorSubtype: 2, 1;
+        iMacAddress: 3, 1;
+        bmEthernetStatistics: 4, 4;
+        wMaxSegmentSize: 8, 2;
+        wNumberMCFilters: 10, 2;
+        bNumberPowerFilters: 12, 1;
+    } }
+    // struct usb_cdc_abstract_state
+    c_layout! { UsbCdcAbstractState: 2, 1 {
+        wState: 0, 2;
+    } }
+    // struct usb_cdc_line_state
+    c_layout! { UsbCdcLineState: 7, 1 {
+        dwDTERate: 0, 4;
+        bCharFormat: 4, 1;
+        bParityType: 5, 1;
+        bDataBits: 6, 1;
+    } }
+    // struct usb_cdc_notification
+    c_layout! { UsbCdcNotification: 24, 1 {
+        bmRequestType: 0, 1;
+        bNotification: 1, 1;
+        wValue: 2, 2;
+        wIndex: 4, 2;
+        wLength: 6, 2;
+        data: 8, 16;
+    } }
+    // struct usb_cdc_connection_speed
+    c_layout! { UsbCdcConnectionSpeed: 8, 1 {
+        dwUSBitRate: 0, 4;
+        dwDSBitRate: 4, 4;
+    } }
+    c_field_sign! {
+        UsbCdcHeaderDescriptor.bLength: unsigned;
+        UsbCdcHeaderDescriptor.bDescriptorType: unsigned;
+        UsbCdcHeaderDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcHeaderDescriptor.bcdCDC: unsigned;
+        UsbCdcCmDescriptor.bLength: unsigned;
+        UsbCdcCmDescriptor.bDescriptorType: unsigned;
+        UsbCdcCmDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcCmDescriptor.bmCapabilities: unsigned;
+        UsbCdcCmDescriptor.bDataInterface: unsigned;
+        UsbCdcAcmDescriptor.bLength: unsigned;
+        UsbCdcAcmDescriptor.bDescriptorType: unsigned;
+        UsbCdcAcmDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcAcmDescriptor.bmCapabilities: unsigned;
+        UsbCdcUnionDescriptor.bLength: unsigned;
+        UsbCdcUnionDescriptor.bDescriptorType: unsigned;
+        UsbCdcUnionDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcUnionDescriptor.bMasterInterface: unsigned;
+        UsbCdcUnionDescriptor.bSlaveInterface: unsigned;
+        UsbCdcEthernetDescriptor.bLength: unsigned;
+        UsbCdcEthernetDescriptor.bDescriptorType: unsigned;
+        UsbCdcEthernetDescriptor.bDescriptorSubtype: unsigned;
+        UsbCdcEthernetDescriptor.iMacAddress: unsigned;
+        UsbCdcEthernetDescriptor.bmEthernetStatistics: unsigned;
+        UsbCdcEthernetDescriptor.wMaxSegmentSize: unsigned;
+        UsbCdcEthernetDescriptor.wNumberMCFilters: unsigned;
+        UsbCdcEthernetDescriptor.bNumberPowerFilters: unsigned;
+        UsbCdcAbstractState.wState: unsigned;
+        UsbCdcLineState.dwDTERate: unsigned;
+        UsbCdcLineState.bCharFormat: unsigned;
+        UsbCdcLineState.bParityType: unsigned;
+        UsbCdcLineState.bDataBits: unsigned;
+        UsbCdcNotification.bmRequestType: unsigned;
+        UsbCdcNotification.bNotification: unsigned;
+        UsbCdcNotification.wValue: unsigned;
+        UsbCdcNotification.wIndex: unsigned;
+        UsbCdcNotification.wLength: unsigned;
+        UsbCdcNotification.data: unsigned;
+        UsbCdcConnectionSpeed.dwUSBitRate: unsigned;
+        UsbCdcConnectionSpeed.dwDSBitRate: unsigned;
+    }
+};
+
+// dev/usb/usbhid.rs: dev/usb/usbhid.h
+const _: () = {
+    use crate::dev::usb::usbhid::*;
+
+    c_value! {
+        UR_GET_HID_DESCRIPTOR = 6;
+        UDESC_HID = 33;
+        UDESC_REPORT = 34;
+        UDESC_PHYSICAL = 35;
+        UR_SET_HID_DESCRIPTOR = 7;
+        UR_GET_REPORT = 1;
+        UR_SET_REPORT = 9;
+        UR_GET_IDLE = 2;
+        UR_SET_IDLE = 10;
+        UR_GET_PROTOCOL = 3;
+        UR_SET_PROTOCOL = 11;
+        UHID_INPUT_REPORT = 1;
+        UHID_OUTPUT_REPORT = 2;
+        UHID_FEATURE_REPORT = 3;
+    }
+    // struct usb_hid_descriptor.descrs[]
+    c_layout! { UsbHidDescr: 3, 1 {
+        bDescriptorType: 0, 1;
+        wDescriptorLength: 1, 2;
+    } }
+    // struct usb_hid_descriptor
+    c_layout! { UsbHidDescriptor: 9, 1 {
+        bLength: 0, 1;
+        bDescriptorType: 1, 1;
+        bcdHID: 2, 2;
+        bCountryCode: 4, 1;
+        bNumDescriptors: 5, 1;
+        descrs: 6, 3;
+    } }
+    c_field_sign! {
+        UsbHidDescr.bDescriptorType: unsigned;
+        UsbHidDescr.wDescriptorLength: unsigned;
+        UsbHidDescriptor.bLength: unsigned;
+        UsbHidDescriptor.bDescriptorType: unsigned;
+        UsbHidDescriptor.bcdHID: unsigned;
+        UsbHidDescriptor.bCountryCode: unsigned;
+        UsbHidDescriptor.bNumDescriptors: unsigned;
+    }
+};
+
+// dev/vndioctl.rs: dev/vndioctl.h
+const _: () = {
+    use crate::dev::vndioctl::*;
+
+    c_value! {
+        VNDNLEN = 1024;
+        VNDIOCSET = 0xc0384600;
+        VNDIOCCLR = 0x80384601;
+        VNDIOCGET = 0xc4104603;
+    }
+    // struct vnd_ioctl
+    c_layout! { VndIoctl: 56, 8 {
+        vnd_file: 0, 8;
+        vnd_secsize: 8, 8;
+        vnd_nsectors: 16, 8;
+        vnd_ntracks: 24, 8;
+        vnd_size: 32, 8;
+        vnd_key: 40, 8;
+        vnd_keylen: 48, 4;
+        vnd_type: 52, 2;
+    } }
+    // struct vnd_user
+    c_layout! { VndUser: 1040, 8 {
+        vnu_file: 0, 1024;
+        vnu_unit: 1024, 4;
+        vnu_dev: 1028, 4;
+        vnu_ino: 1032, 8;
+    } }
+    c_field_sign! {
+        VndIoctl.vnd_file: pointer unsigned;
+        VndIoctl.vnd_secsize: unsigned;
+        VndIoctl.vnd_nsectors: unsigned;
+        VndIoctl.vnd_ntracks: unsigned;
+        VndIoctl.vnd_size: signed;
+        VndIoctl.vnd_key: pointer unsigned;
+        VndIoctl.vnd_keylen: signed;
+        VndIoctl.vnd_type: unsigned;
+        VndUser.vnu_file: unsigned;
+        VndUser.vnu_unit: signed;
+        VndUser.vnu_dev: signed;
+        VndUser.vnu_ino: unsigned;
+    }
+};
+
+// dev/wscons/io.rs: dev/wscons/wsconsio.h
+const _: () = {
+    use crate::dev::wscons::io::*;
+
+    c_value! {
+        WSSCREEN_NAME_SIZE = 16;
+        WSEMUL_NAME_SIZE = 16;
+        WSFONT_NAME_SIZE = 32;
+        WSCONS_EVENT_KEY_UP = 1;
+        WSCONS_EVENT_KEY_DOWN = 2;
+        WSCONS_EVENT_ALL_KEYS_UP = 3;
+        WSCONS_EVENT_MOUSE_UP = 4;
+        WSCONS_EVENT_MOUSE_DOWN = 5;
+        WSCONS_EVENT_MOUSE_DELTA_X = 6;
+        WSCONS_EVENT_MOUSE_DELTA_Y = 7;
+        WSCONS_EVENT_MOUSE_ABSOLUTE_X = 8;
+        WSCONS_EVENT_MOUSE_ABSOLUTE_Y = 9;
+        WSCONS_EVENT_MOUSE_DELTA_Z = 10;
+        WSCONS_EVENT_MOUSE_ABSOLUTE_Z = 11;
+        WSCONS_EVENT_MOUSE_DELTA_W = 16;
+        WSCONS_EVENT_MOUSE_ABSOLUTE_W = 17;
+        WSCONS_EVENT_SYNC = 18;
+        WSCONS_EVENT_WSMOUSED_ON = 12;
+        WSCONS_EVENT_WSMOUSED_OFF = 13;
+        WSCONS_EVENT_TOUCH_WIDTH = 24;
+        WSCONS_EVENT_TOUCH_RESET = 25;
+        WSCONS_EVENT_HSCROLL = 26;
+        WSCONS_EVENT_VSCROLL = 27;
+        WSKBD_TYPE_LK201 = 1;
+        WSKBD_TYPE_LK401 = 2;
+        WSKBD_TYPE_PC_XT = 3;
+        WSKBD_TYPE_PC_AT = 4;
+        WSKBD_TYPE_USB = 5;
+        WSKBD_TYPE_NEXT = 6;
+        WSKBD_TYPE_HPC_KBD = 7;
+        WSKBD_TYPE_HPC_BTN = 8;
+        WSKBD_TYPE_ARCHIMEDES = 9;
+        WSKBD_TYPE_ADB = 10;
+        WSKBD_TYPE_SUN = 11;
+        WSKBD_TYPE_SUN5 = 12;
+        WSKBD_TYPE_HIL = 13;
+        WSKBD_TYPE_GSC = 14;
+        WSKBD_TYPE_LUNA = 15;
+        WSKBD_TYPE_ZAURUS = 16;
+        WSKBD_TYPE_DOMAIN = 17;
+        WSKBD_TYPE_BLUETOOTH = 18;
+        WSKBD_TYPE_KPC = 19;
+        WSKBD_TYPE_SGI = 20;
+        WSKBD_BELL_DOPITCH = 1;
+        WSKBD_BELL_DOPERIOD = 2;
+        WSKBD_BELL_DOVOLUME = 4;
+        WSKBD_BELL_DOALL = 7;
+        WSKBD_KEYREPEAT_DODEL1 = 1;
+        WSKBD_KEYREPEAT_DODELN = 2;
+        WSKBD_KEYREPEAT_DOALL = 3;
+        WSKBD_LED_CAPS = 1;
+        WSKBD_LED_NUM = 2;
+        WSKBD_LED_SCROLL = 4;
+        WSKBD_LED_COMPOSE = 8;
+        WSKBDIO_MAXMAPLEN = 0x10000;
+        WSKBD_TRANSLATED = 0;
+        WSKBD_RAW = 1;
+        WSCONS_EVENT_TOUCH_PRESSURE = 11;
+        WSCONS_EVENT_TOUCH_CONTACTS = 17;
+        WSKBDIO_GTYPE = 0x40045700;
+        WSKBDIO_BELL = 0x20005701;
+        WSKBDIO_COMPLEXBELL = 0x80105702;
+        WSKBDIO_SETBELL = 0x80105703;
+        WSKBDIO_GETBELL = 0x40105704;
+        WSKBDIO_SETDEFAULTBELL = 0x80105705;
+        WSKBDIO_GETDEFAULTBELL = 0x40105706;
+        WSKBDIO_SETKEYREPEAT = 0x800c5707;
+        WSKBDIO_GETKEYREPEAT = 0x400c5708;
+        WSKBDIO_SETDEFAULTKEYREPEAT = 0x800c5709;
+        WSKBDIO_GETDEFAULTKEYREPEAT = 0x400c570a;
+        WSKBDIO_SETLEDS = 0x8004570b;
+        WSKBDIO_GETLEDS = 0x4004570c;
+        WSKBDIO_GETMAP = 0xc010570d;
+        WSKBDIO_SETMAP = 0x8010570e;
+        WSKBDIO_GETENCODING = 0x4004570f;
+        WSKBDIO_SETENCODING = 0x80045710;
+        WSKBDIO_GETBACKLIGHT = 0x400c5711;
+        WSKBDIO_SETBACKLIGHT = 0x800c5712;
+        WSKBDIO_SETMODE = 0x80045713;
+        WSKBDIO_GETMODE = 0x40045714;
+        WSKBDIO_GETENCODINGS = 0xc0105715;
+        WSMOUSEIO_GTYPE = 0x40045720;
+        WSMOUSE_TYPE_VSXXX = 1;
+        WSMOUSE_TYPE_PS2 = 2;
+        WSMOUSE_TYPE_USB = 3;
+        WSMOUSE_TYPE_LMS = 4;
+        WSMOUSE_TYPE_MMS = 5;
+        WSMOUSE_TYPE_TPANEL = 6;
+        WSMOUSE_TYPE_NEXT = 7;
+        WSMOUSE_TYPE_ARCHIMEDES = 8;
+        WSMOUSE_TYPE_ADB = 9;
+        WSMOUSE_TYPE_HIL = 10;
+        WSMOUSE_TYPE_LUNA = 11;
+        WSMOUSE_TYPE_DOMAIN = 12;
+        WSMOUSE_TYPE_BLUETOOTH = 13;
+        WSMOUSE_TYPE_SUN = 14;
+        WSMOUSE_TYPE_SYNAPTICS = 15;
+        WSMOUSE_TYPE_ALPS = 16;
+        WSMOUSE_TYPE_SGI = 17;
+        WSMOUSE_TYPE_ELANTECH = 18;
+        WSMOUSE_TYPE_SYNAP_SBTN = 19;
+        WSMOUSE_TYPE_TOUCHPAD = 20;
+        WSMOUSEIO_SRES = 0x80045721;
+        WSMOUSE_RES_MIN = 0;
+        WSMOUSE_RES_DEFAULT = 75;
+        WSMOUSE_RES_MAX = 100;
+        WSMOUSE_CALIBCOORDS_MAX = 16;
+        WSMOUSE_CALIBCOORDS_RESET = -1;
+        WSMOUSEIO_SCALIBCOORDS = 0x81205724;
+        WSMOUSEIO_GCALIBCOORDS = 0x41205725;
+        WSMOUSEIO_SETMODE = 0x80045726;
+        WSMOUSE_COMPAT = 0;
+        WSMOUSE_NATIVE = 1;
+        WSMOUSECFG_DX_SCALE = 0;
+        WSMOUSECFG_DY_SCALE = 1;
+        WSMOUSECFG_PRESSURE_LO = 2;
+        WSMOUSECFG_PRESSURE_HI = 3;
+        WSMOUSECFG_TRKMAXDIST = 4;
+        WSMOUSECFG_SWAPXY = 5;
+        WSMOUSECFG_X_INV = 6;
+        WSMOUSECFG_Y_INV = 7;
+        WSMOUSECFG_REVERSE_SCROLLING = 8;
+        WSMOUSECFG__FILTERS = 9;
+        WSMOUSECFG_DX_MAX = 32;
+        WSMOUSECFG_DY_MAX = 33;
+        WSMOUSECFG_X_HYSTERESIS = 34;
+        WSMOUSECFG_Y_HYSTERESIS = 35;
+        WSMOUSECFG_DECELERATION = 36;
+        WSMOUSECFG_STRONG_HYSTERESIS = 37;
+        WSMOUSECFG_SMOOTHING = 38;
+        WSMOUSECFG__TPFILTERS = 39;
+        WSMOUSECFG_SOFTBUTTONS = 64;
+        WSMOUSECFG_SOFTMBTN = 65;
+        WSMOUSECFG_TOPBUTTONS = 66;
+        WSMOUSECFG_TWOFINGERSCROLL = 67;
+        WSMOUSECFG_EDGESCROLL = 68;
+        WSMOUSECFG_HORIZSCROLL = 69;
+        WSMOUSECFG_SWAPSIDES = 70;
+        WSMOUSECFG_DISABLE = 71;
+        WSMOUSECFG_MTBUTTONS = 72;
+        WSMOUSECFG__TPFEATURES = 73;
+        WSMOUSECFG_LEFT_EDGE = 128;
+        WSMOUSECFG_RIGHT_EDGE = 129;
+        WSMOUSECFG_TOP_EDGE = 130;
+        WSMOUSECFG_BOTTOM_EDGE = 131;
+        WSMOUSECFG_CENTERWIDTH = 132;
+        WSMOUSECFG_HORIZSCROLLDIST = 133;
+        WSMOUSECFG_VERTSCROLLDIST = 134;
+        WSMOUSECFG_F2WIDTH = 135;
+        WSMOUSECFG_F2PRESSURE = 136;
+        WSMOUSECFG_TAP_MAXTIME = 137;
+        WSMOUSECFG_TAP_CLICKTIME = 138;
+        WSMOUSECFG_TAP_LOCKTIME = 139;
+        WSMOUSECFG_TAP_ONE_BTNMAP = 140;
+        WSMOUSECFG_TAP_TWO_BTNMAP = 141;
+        WSMOUSECFG_TAP_THREE_BTNMAP = 142;
+        WSMOUSECFG_MTBTN_MAXDIST = 143;
+        WSMOUSECFG__TPSETUP = 144;
+        WSMOUSECFG_LOG_INPUT = 256;
+        WSMOUSECFG_LOG_EVENTS = 257;
+        WSMOUSECFG__DEBUG = 258;
+        WSMOUSECFG_MAX = 43;
+        WSMOUSEIO_GETPARAMS = 0x80105727;
+        WSMOUSEIO_SETPARAMS = 0x80105728;
+        WSDISPLAYIO_GTYPE = 0x40045740;
+        WSDISPLAY_TYPE_UNKNOWN = 0;
+        WSDISPLAY_TYPE_PM_MONO = 1;
+        WSDISPLAY_TYPE_PM_COLOR = 2;
+        WSDISPLAY_TYPE_CFB = 3;
+        WSDISPLAY_TYPE_XCFB = 4;
+        WSDISPLAY_TYPE_MFB = 5;
+        WSDISPLAY_TYPE_SFB = 6;
+        WSDISPLAY_TYPE_ISAVGA = 7;
+        WSDISPLAY_TYPE_PCIVGA = 8;
+        WSDISPLAY_TYPE_TGA = 9;
+        WSDISPLAY_TYPE_SFBP = 10;
+        WSDISPLAY_TYPE_PCIMISC = 11;
+        WSDISPLAY_TYPE_NEXTMONO = 12;
+        WSDISPLAY_TYPE_PX = 13;
+        WSDISPLAY_TYPE_PXG = 14;
+        WSDISPLAY_TYPE_TX = 15;
+        WSDISPLAY_TYPE_HPCFB = 16;
+        WSDISPLAY_TYPE_VIDC = 17;
+        WSDISPLAY_TYPE_SPX = 18;
+        WSDISPLAY_TYPE_GPX = 19;
+        WSDISPLAY_TYPE_LCG = 20;
+        WSDISPLAY_TYPE_VAX_MONO = 21;
+        WSDISPLAY_TYPE_SB_P9100 = 22;
+        WSDISPLAY_TYPE_EGA = 23;
+        WSDISPLAY_TYPE_DCPVR = 24;
+        WSDISPLAY_TYPE_SUN24 = 25;
+        WSDISPLAY_TYPE_SUNBW = 26;
+        WSDISPLAY_TYPE_STI = 27;
+        WSDISPLAY_TYPE_SUNCG3 = 28;
+        WSDISPLAY_TYPE_SUNCG6 = 29;
+        WSDISPLAY_TYPE_SUNFFB = 30;
+        WSDISPLAY_TYPE_SUNCG14 = 31;
+        WSDISPLAY_TYPE_SUNCG2 = 32;
+        WSDISPLAY_TYPE_SUNCG4 = 33;
+        WSDISPLAY_TYPE_SUNCG8 = 34;
+        WSDISPLAY_TYPE_SUNTCX = 35;
+        WSDISPLAY_TYPE_AGTEN = 36;
+        WSDISPLAY_TYPE_XVIDEO = 37;
+        WSDISPLAY_TYPE_SUNCG12 = 38;
+        WSDISPLAY_TYPE_MGX = 39;
+        WSDISPLAY_TYPE_SB_P9000 = 40;
+        WSDISPLAY_TYPE_RFLEX = 41;
+        WSDISPLAY_TYPE_LUNA = 42;
+        WSDISPLAY_TYPE_DVBOX = 43;
+        WSDISPLAY_TYPE_GBOX = 44;
+        WSDISPLAY_TYPE_RBOX = 45;
+        WSDISPLAY_TYPE_HYPERION = 46;
+        WSDISPLAY_TYPE_TOPCAT = 47;
+        WSDISPLAY_TYPE_PXALCD = 48;
+        WSDISPLAY_TYPE_MAC68K = 49;
+        WSDISPLAY_TYPE_SUNLEO = 50;
+        WSDISPLAY_TYPE_TVRX = 51;
+        WSDISPLAY_TYPE_CFXGA = 52;
+        WSDISPLAY_TYPE_LCSPX = 53;
+        WSDISPLAY_TYPE_GBE = 54;
+        WSDISPLAY_TYPE_LEGSS = 55;
+        WSDISPLAY_TYPE_IFB = 56;
+        WSDISPLAY_TYPE_RAPTOR = 57;
+        WSDISPLAY_TYPE_DL = 58;
+        WSDISPLAY_TYPE_MACHFB = 59;
+        WSDISPLAY_TYPE_GFXP = 60;
+        WSDISPLAY_TYPE_RADEONFB = 61;
+        WSDISPLAY_TYPE_SMFB = 62;
+        WSDISPLAY_TYPE_SISFB = 63;
+        WSDISPLAY_TYPE_ODYSSEY = 64;
+        WSDISPLAY_TYPE_IMPACT = 65;
+        WSDISPLAY_TYPE_GRTWO = 66;
+        WSDISPLAY_TYPE_NEWPORT = 67;
+        WSDISPLAY_TYPE_LIGHT = 68;
+        WSDISPLAY_TYPE_INTELDRM = 69;
+        WSDISPLAY_TYPE_RADEONDRM = 70;
+        WSDISPLAY_TYPE_EFIFB = 71;
+        WSDISPLAY_TYPE_KMS = 72;
+        WSDISPLAY_TYPE_ASTFB = 73;
+        WSDISPLAY_TYPE_VIOGPU = 74;
+        WSDISPLAYIO_GINFO = 0x40185741;
+        WSDISPLAYIO_GETCMAP = 0x80205742;
+        WSDISPLAYIO_PUTCMAP = 0x80205743;
+        WSDISPLAYIO_GVIDEO = 0x40045744;
+        WSDISPLAYIO_SVIDEO = 0x80045745;
+        WSDISPLAYIO_VIDEO_OFF = 0;
+        WSDISPLAYIO_VIDEO_ON = 1;
+        WSDISPLAY_CURSOR_DOCUR = 1;
+        WSDISPLAY_CURSOR_DOPOS = 2;
+        WSDISPLAY_CURSOR_DOHOT = 4;
+        WSDISPLAY_CURSOR_DOCMAP = 8;
+        WSDISPLAY_CURSOR_DOSHAPE = 16;
+        WSDISPLAY_CURSOR_DOALL = 31;
+        WSDISPLAYIO_GCURPOS = 0x40085746;
+        WSDISPLAYIO_SCURPOS = 0x80085747;
+        WSDISPLAYIO_GCURMAX = 0x40085748;
+        WSDISPLAYIO_GCURSOR = 0xc0505749;
+        WSDISPLAYIO_SCURSOR = 0x8050574a;
+        WSDISPLAYIO_GMODE = 0x4004574b;
+        WSDISPLAYIO_SMODE = 0x8004574c;
+        WSDISPLAYIO_MODE_EMUL = 0;
+        WSDISPLAYIO_MODE_MAPPED = 1;
+        WSDISPLAYIO_MODE_DUMBFB = 2;
+        WSDISPLAY_MAXFONTCOUNT = 8;
+        WSDISPLAY_FONTENC_ISO = 0;
+        WSDISPLAY_FONTENC_IBM = 1;
+        WSDISPLAY_MAXFONTSZ = 0x80000;
+        WSDISPLAY_FONTORDER_KNOWN = 0;
+        WSDISPLAY_FONTORDER_L2R = 1;
+        WSDISPLAY_FONTORDER_R2L = 2;
+        WSDISPLAY_BURN_VBLANK = 1;
+        WSDISPLAY_BURN_KBD = 2;
+        WSDISPLAY_BURN_MOUSE = 4;
+        WSDISPLAY_BURN_OUTPUT = 8;
+        WSDISPLAYIO_LDFONT = 0x8058574d;
+        WSDISPLAYIO_LSFONT = 0xc058574e;
+        WSDISPLAYIO_DELFONT = 0x8058574f;
+        WSDISPLAYIO_USEFONT = 0x80585750;
+        WSDISPLAYIO_SBURNER = 0x800c5751;
+        WSDISPLAYIO_GBURNER = 0x400c5752;
+        WSDISPLAYIO_ADDSCREEN = 0x80245753;
+        WSDISPLAY_DELSCR_FORCE = 1;
+        WSDISPLAY_DELSCR_QUIET = 2;
+        WSDISPLAYIO_DELSCREEN = 0x80085754;
+        WSDISPLAYIO_GETSCREEN = 0xc0245755;
+        WSDISPLAYIO_SETSCREEN = 0x80045756;
+        WSDISPLAYIO_LINEBYTES = 0x4004575f;
+        WSDISPLAYIO_WSMOUSED = 0x80185758;
+        WSDISPLAYIO_PARAM_BACKLIGHT = 1;
+        WSDISPLAYIO_PARAM_BRIGHTNESS = 2;
+        WSDISPLAYIO_PARAM_CONTRAST = 3;
+        WSDISPLAYIO_GETPARAM = 0xc0205759;
+        WSDISPLAYIO_SETPARAM = 0xc020575a;
+        WSDISPLAYIO_DEPTH_1 = 1;
+        WSDISPLAYIO_DEPTH_4 = 2;
+        WSDISPLAYIO_DEPTH_8 = 4;
+        WSDISPLAYIO_DEPTH_15 = 8;
+        WSDISPLAYIO_DEPTH_16 = 16;
+        WSDISPLAYIO_DEPTH_24_24 = 32;
+        WSDISPLAYIO_DEPTH_24_32 = 64;
+        WSDISPLAYIO_DEPTH_24 = 96;
+        WSDISPLAYIO_DEPTH_30 = 128;
+        WSDISPLAYIO_GETSUPPORTEDDEPTH = 0x4004575c;
+        WSDISPLAYIO_SETGFXMODE = 0x800c575c;
+        WSDISPLAYIO_GETSCREENTYPE = 0xc028575d;
+        WSDISPLAYIO_GETEMULTYPE = 0xc014575e;
+        WSMUXIO_INJECTEVENT = 0x80185760;
+        WSMUX_MOUSE = 1;
+        WSMUX_KBD = 2;
+        WSMUX_MUX = 3;
+        WSMUXIO_ADD_DEVICE = 0x80085761;
+        WSMUXIO_REMOVE_DEVICE = 0x80085762;
+        WSMUX_MAXDEV = 32;
+        WSMUXIO_LIST_DEVICES = 0xc1045763;
+    }
+    // struct wscons_event
+    c_layout! { WsconsEvent: 24, 8 {
+        type_: 0, 4;
+        value: 4, 4;
+        time: 8, 16;
+    } }
+    // struct wskbd_bell_data
+    c_layout! { WskbdBellData: 16, 4 {
+        which: 0, 4;
+        pitch: 4, 4;
+        period: 8, 4;
+        volume: 12, 4;
+    } }
+    // struct wskbd_keyrepeat_data
+    c_layout! { WskbdKeyrepeatData: 12, 4 {
+        which: 0, 4;
+        del1: 4, 4;
+        delN: 8, 4;
+    } }
+    // struct wskbd_map_data
+    c_layout! { WskbdMapData: 16, 8 {
+        maplen: 0, 4;
+        map: 8, 8;
+    } }
+    // struct wskbd_backlight
+    c_layout! { WskbdBacklight: 12, 4 {
+        min: 0, 4;
+        max: 4, 4;
+        curval: 8, 4;
+    } }
+    // struct wskbd_encoding_data
+    c_layout! { WskbdEncodingData: 16, 8 {
+        nencodings: 0, 4;
+        encodings: 8, 8;
+    } }
+    // struct wsmouse_calibcoord
+    c_layout! { WsmouseCalibcoord: 16, 4 {
+        rawx: 0, 4;
+        rawy: 4, 4;
+        x: 8, 4;
+        y: 12, 4;
+    } }
+    // struct wsmouse_calibcoords
+    c_layout! { WsmouseCalibcoords: 288, 4 {
+        minx: 0, 4;
+        miny: 4, 4;
+        maxx: 8, 4;
+        maxy: 12, 4;
+        swapxy: 16, 4;
+        resx: 20, 4;
+        resy: 24, 4;
+        samplelen: 28, 4;
+        samples: 32, 256;
+    } }
+    // struct wsmouse_param
+    c_layout! { WsmouseParam: 8, 4 {
+        key: 0, 4;
+        value: 4, 4;
+    } }
+    // struct wsmouse_parameters
+    c_layout! { WsmouseParameters: 16, 8 {
+        params: 0, 8;
+        nparams: 8, 4;
+    } }
+    // struct wsdisplay_fbinfo
+    c_layout! { WsdisplayFbinfo: 24, 4 {
+        height: 0, 4;
+        width: 4, 4;
+        depth: 8, 4;
+        stride: 12, 4;
+        offset: 16, 4;
+        cmsize: 20, 4;
+    } }
+    // struct wsdisplay_cmap
+    c_layout! { WsdisplayCmap: 32, 8 {
+        index: 0, 4;
+        count: 4, 4;
+        red: 8, 8;
+        green: 16, 8;
+        blue: 24, 8;
+    } }
+    // struct wsdisplay_curpos
+    c_layout! { WsdisplayCurpos: 8, 4 {
+        x: 0, 4;
+        y: 4, 4;
+    } }
+    // struct wsdisplay_cursor
+    c_layout! { WsdisplayCursor: 80, 8 {
+        which: 0, 4;
+        enable: 4, 4;
+        pos: 8, 8;
+        hot: 16, 8;
+        cmap: 24, 32;
+        size: 56, 8;
+        image: 64, 8;
+        mask: 72, 8;
+    } }
+    // struct wsdisplay_font
+    c_layout! { WsdisplayFont: 88, 8 {
+        name: 0, 32;
+        index: 32, 4;
+        firstchar: 36, 4;
+        numchars: 40, 4;
+        encoding: 44, 4;
+        fontwidth: 48, 4;
+        fontheight: 52, 4;
+        stride: 56, 4;
+        bitorder: 60, 4;
+        byteorder: 64, 4;
+        cookie: 72, 8;
+        data: 80, 8;
+    } }
+    // struct wsdisplay_burner
+    c_layout! { WsdisplayBurner: 12, 4 {
+        off: 0, 4;
+        on: 4, 4;
+        flags: 8, 4;
+    } }
+    // struct wsdisplay_addscreendata
+    c_layout! { WsdisplayAddscreendata: 36, 4 {
+        idx: 0, 4;
+        screentype: 4, 16;
+        emul: 20, 16;
+    } }
+    // struct wsdisplay_delscreendata
+    c_layout! { WsdisplayDelscreendata: 8, 4 {
+        idx: 0, 4;
+        flags: 4, 4;
+    } }
+    // struct wsdisplay_param
+    c_layout! { WsdisplayParam: 32, 4 {
+        param: 0, 4;
+        min: 4, 4;
+        max: 8, 4;
+        curval: 12, 4;
+        reserved: 16, 16;
+    } }
+    // struct wsdisplay_gfx_mode
+    c_layout! { WsdisplayGfxMode: 12, 4 {
+        width: 0, 4;
+        height: 4, 4;
+        depth: 8, 4;
+    } }
+    // struct wsdisplay_screentype
+    c_layout! { WsdisplayScreentype: 40, 4 {
+        idx: 0, 4;
+        nidx: 4, 4;
+        name: 8, 16;
+        ncols: 24, 4;
+        nrows: 28, 4;
+        fontwidth: 32, 4;
+        fontheight: 36, 4;
+    } }
+    // struct wsdisplay_emultype
+    c_layout! { WsdisplayEmultype: 20, 4 {
+        idx: 0, 4;
+        name: 4, 16;
+    } }
+    // struct wsmux_device
+    c_layout! { WsmuxDevice: 8, 4 {
+        type_: 0, 4;
+        idx: 4, 4;
+    } }
+    // struct wsmux_device_list
+    c_layout! { WsmuxDeviceList: 260, 4 {
+        ndevices: 0, 4;
+        devices: 4, 256;
+    } }
+    c_field_sign! {
+        WsconsEvent.type_: unsigned;
+        WsconsEvent.value: signed;
+        WskbdBellData.which: unsigned;
+        WskbdBellData.pitch: unsigned;
+        WskbdBellData.period: unsigned;
+        WskbdBellData.volume: unsigned;
+        WskbdKeyrepeatData.which: unsigned;
+        WskbdKeyrepeatData.del1: unsigned;
+        WskbdKeyrepeatData.delN: unsigned;
+        WskbdMapData.maplen: unsigned;
+        WskbdBacklight.min: unsigned;
+        WskbdBacklight.max: unsigned;
+        WskbdBacklight.curval: unsigned;
+        WskbdEncodingData.nencodings: signed;
+        WskbdEncodingData.encodings: pointer unsigned;
+        WsmouseCalibcoord.rawx: signed;
+        WsmouseCalibcoord.rawy: signed;
+        WsmouseCalibcoord.x: signed;
+        WsmouseCalibcoord.y: signed;
+        WsmouseCalibcoords.minx: signed;
+        WsmouseCalibcoords.miny: signed;
+        WsmouseCalibcoords.maxx: signed;
+        WsmouseCalibcoords.maxy: signed;
+        WsmouseCalibcoords.swapxy: signed;
+        WsmouseCalibcoords.resx: signed;
+        WsmouseCalibcoords.resy: signed;
+        WsmouseCalibcoords.samplelen: signed;
+        WsmouseParam.key: not unsigned;
+        WsmouseParam.value: signed;
+        WsmouseParameters.nparams: unsigned;
+        WsdisplayFbinfo.height: unsigned;
+        WsdisplayFbinfo.width: unsigned;
+        WsdisplayFbinfo.depth: unsigned;
+        WsdisplayFbinfo.stride: unsigned;
+        WsdisplayFbinfo.offset: unsigned;
+        WsdisplayFbinfo.cmsize: unsigned;
+        WsdisplayCmap.index: unsigned;
+        WsdisplayCmap.count: unsigned;
+        WsdisplayCmap.red: pointer unsigned;
+        WsdisplayCmap.green: pointer unsigned;
+        WsdisplayCmap.blue: pointer unsigned;
+        WsdisplayCurpos.x: unsigned;
+        WsdisplayCurpos.y: unsigned;
+        WsdisplayCursor.which: unsigned;
+        WsdisplayCursor.enable: unsigned;
+        WsdisplayCursor.image: pointer unsigned;
+        WsdisplayCursor.mask: pointer unsigned;
+        WsdisplayFont.name: unsigned;
+        WsdisplayFont.index: signed;
+        WsdisplayFont.firstchar: signed;
+        WsdisplayFont.numchars: signed;
+        WsdisplayFont.encoding: signed;
+        WsdisplayFont.fontwidth: unsigned;
+        WsdisplayFont.fontheight: unsigned;
+        WsdisplayFont.stride: unsigned;
+        WsdisplayFont.bitorder: signed;
+        WsdisplayFont.byteorder: signed;
+        WsdisplayBurner.off: unsigned;
+        WsdisplayBurner.on: unsigned;
+        WsdisplayBurner.flags: unsigned;
+        WsdisplayAddscreendata.idx: signed;
+        WsdisplayAddscreendata.screentype: unsigned;
+        WsdisplayAddscreendata.emul: unsigned;
+        WsdisplayDelscreendata.idx: signed;
+        WsdisplayDelscreendata.flags: signed;
+        WsdisplayParam.param: signed;
+        WsdisplayParam.min: signed;
+        WsdisplayParam.max: signed;
+        WsdisplayParam.curval: signed;
+        WsdisplayParam.reserved: signed;
+        WsdisplayGfxMode.width: signed;
+        WsdisplayGfxMode.height: signed;
+        WsdisplayGfxMode.depth: signed;
+        WsdisplayScreentype.idx: signed;
+        WsdisplayScreentype.nidx: signed;
+        WsdisplayScreentype.name: unsigned;
+        WsdisplayScreentype.ncols: signed;
+        WsdisplayScreentype.nrows: signed;
+        WsdisplayScreentype.fontwidth: signed;
+        WsdisplayScreentype.fontheight: signed;
+        WsdisplayEmultype.idx: signed;
+        WsdisplayEmultype.name: unsigned;
+        WsmuxDevice.type_: signed;
+        WsmuxDevice.idx: signed;
+        WsmuxDeviceList.ndevices: signed;
+    }
+};
+
+// dev/wscons/ksym.rs: dev/wscons/wsksymdef.h, dev/wscons/wsksymvar.h
+const _: () = {
+    use crate::dev::wscons::ksym::*;
+
+    c_value! {
+        KS_BackSpace = 8;
+        KS_Tab = 9;
+        KS_Linefeed = 10;
+        KS_Clear = 11;
+        KS_Return = 13;
+        KS_Escape = 27;
+        KS_space = 32;
+        KS_exclam = 33;
+        KS_quotedbl = 34;
+        KS_numbersign = 35;
+        KS_dollar = 36;
+        KS_percent = 37;
+        KS_ampersand = 38;
+        KS_apostrophe = 39;
+        KS_parenleft = 40;
+        KS_parenright = 41;
+        KS_asterisk = 42;
+        KS_plus = 43;
+        KS_comma = 44;
+        KS_minus = 45;
+        KS_period = 46;
+        KS_slash = 47;
+        KS_0 = 48;
+        KS_1 = 49;
+        KS_2 = 50;
+        KS_3 = 51;
+        KS_4 = 52;
+        KS_5 = 53;
+        KS_6 = 54;
+        KS_7 = 55;
+        KS_8 = 56;
+        KS_9 = 57;
+        KS_colon = 58;
+        KS_semicolon = 59;
+        KS_less = 60;
+        KS_equal = 61;
+        KS_greater = 62;
+        KS_question = 63;
+        KS_at = 64;
+        KS_A = 65;
+        KS_B = 66;
+        KS_C = 67;
+        KS_D = 68;
+        KS_E = 69;
+        KS_F = 70;
+        KS_G = 71;
+        KS_H = 72;
+        KS_I = 73;
+        KS_J = 74;
+        KS_K = 75;
+        KS_L = 76;
+        KS_M = 77;
+        KS_N = 78;
+        KS_O = 79;
+        KS_P = 80;
+        KS_Q = 81;
+        KS_R = 82;
+        KS_S = 83;
+        KS_T = 84;
+        KS_U = 85;
+        KS_V = 86;
+        KS_W = 87;
+        KS_X = 88;
+        KS_Y = 89;
+        KS_Z = 90;
+        KS_bracketleft = 91;
+        KS_backslash = 92;
+        KS_bracketright = 93;
+        KS_asciicircum = 94;
+        KS_underscore = 95;
+        KS_grave = 96;
+        KS_a = 97;
+        KS_b = 98;
+        KS_c = 99;
+        KS_d = 100;
+        KS_e = 101;
+        KS_f = 102;
+        KS_g = 103;
+        KS_h = 104;
+        KS_i = 105;
+        KS_j = 106;
+        KS_k = 107;
+        KS_l = 108;
+        KS_m = 109;
+        KS_n = 110;
+        KS_o = 111;
+        KS_p = 112;
+        KS_q = 113;
+        KS_r = 114;
+        KS_s = 115;
+        KS_t = 116;
+        KS_u = 117;
+        KS_v = 118;
+        KS_w = 119;
+        KS_x = 120;
+        KS_y = 121;
+        KS_z = 122;
+        KS_braceleft = 123;
+        KS_bar = 124;
+        KS_braceright = 125;
+        KS_asciitilde = 126;
+        KS_Delete = 127;
+        KS_nobreakspace = 160;
+        KS_exclamdown = 161;
+        KS_cent = 162;
+        KS_sterling = 163;
+        KS_currency = 164;
+        KS_yen = 165;
+        KS_brokenbar = 166;
+        KS_section = 167;
+        KS_diaeresis = 168;
+        KS_copyright = 169;
+        KS_ordfeminine = 170;
+        KS_guillemotleft = 171;
+        KS_notsign = 172;
+        KS_hyphen = 173;
+        KS_registered = 174;
+        KS_macron = 175;
+        KS_degree = 176;
+        KS_plusminus = 177;
+        KS_twosuperior = 178;
+        KS_threesuperior = 179;
+        KS_acute = 180;
+        KS_mu = 181;
+        KS_paragraph = 182;
+        KS_periodcentered = 183;
+        KS_cedilla = 184;
+        KS_onesuperior = 185;
+        KS_masculine = 186;
+        KS_guillemotright = 187;
+        KS_onequarter = 188;
+        KS_onehalf = 189;
+        KS_threequarters = 190;
+        KS_questiondown = 191;
+        KS_Agrave = 192;
+        KS_Aacute = 193;
+        KS_Acircumflex = 194;
+        KS_Atilde = 195;
+        KS_Adiaeresis = 196;
+        KS_Aring = 197;
+        KS_AE = 198;
+        KS_Ccedilla = 199;
+        KS_Egrave = 200;
+        KS_Eacute = 201;
+        KS_Ecircumflex = 202;
+        KS_Ediaeresis = 203;
+        KS_Igrave = 204;
+        KS_Iacute = 205;
+        KS_Icircumflex = 206;
+        KS_Idiaeresis = 207;
+        KS_ETH = 208;
+        KS_Ntilde = 209;
+        KS_Ograve = 210;
+        KS_Oacute = 211;
+        KS_Ocircumflex = 212;
+        KS_Otilde = 213;
+        KS_Odiaeresis = 214;
+        KS_multiply = 215;
+        KS_Ooblique = 216;
+        KS_Ugrave = 217;
+        KS_Uacute = 218;
+        KS_Ucircumflex = 219;
+        KS_Udiaeresis = 220;
+        KS_Yacute = 221;
+        KS_THORN = 222;
+        KS_ssharp = 223;
+        KS_agrave = 224;
+        KS_aacute = 225;
+        KS_acircumflex = 226;
+        KS_atilde = 227;
+        KS_adiaeresis = 228;
+        KS_aring = 229;
+        KS_ae = 230;
+        KS_ccedilla = 231;
+        KS_egrave = 232;
+        KS_eacute = 233;
+        KS_ecircumflex = 234;
+        KS_ediaeresis = 235;
+        KS_igrave = 236;
+        KS_iacute = 237;
+        KS_icircumflex = 238;
+        KS_idiaeresis = 239;
+        KS_eth = 240;
+        KS_ntilde = 241;
+        KS_ograve = 242;
+        KS_oacute = 243;
+        KS_ocircumflex = 244;
+        KS_otilde = 245;
+        KS_odiaeresis = 246;
+        KS_division = 247;
+        KS_oslash = 248;
+        KS_ugrave = 249;
+        KS_uacute = 250;
+        KS_ucircumflex = 251;
+        KS_udiaeresis = 252;
+        KS_yacute = 253;
+        KS_thorn = 254;
+        KS_ydiaeresis = 255;
+        KS_Odoubleacute = 336;
+        KS_odoubleacute = 337;
+        KS_Udoubleacute = 368;
+        KS_udoubleacute = 369;
+        KS_dead_grave = 768;
+        KS_dead_acute = 769;
+        KS_dead_circumflex = 770;
+        KS_dead_tilde = 771;
+        KS_dead_diaeresis = 776;
+        KS_dead_abovering = 778;
+        KS_dead_cedilla = 807;
+        KS_dead_caron = 808;
+        KS_Cyrillic_YO = 1025;
+        KS_Cyrillic_YEUKR = 1028;
+        KS_Cyrillic_IUKR = 1030;
+        KS_Cyrillic_YI = 1031;
+        KS_Cyrillic_A = 1040;
+        KS_Cyrillic_BE = 1041;
+        KS_Cyrillic_VE = 1042;
+        KS_Cyrillic_GE = 1043;
+        KS_Cyrillic_DE = 1044;
+        KS_Cyrillic_IE = 1045;
+        KS_Cyrillic_ZHE = 1046;
+        KS_Cyrillic_ZE = 1047;
+        KS_Cyrillic_I = 1048;
+        KS_Cyrillic_ISHORT = 1049;
+        KS_Cyrillic_KA = 1050;
+        KS_Cyrillic_EL = 1051;
+        KS_Cyrillic_EM = 1052;
+        KS_Cyrillic_EN = 1053;
+        KS_Cyrillic_O = 1054;
+        KS_Cyrillic_PE = 1055;
+        KS_Cyrillic_ER = 1056;
+        KS_Cyrillic_ES = 1057;
+        KS_Cyrillic_TE = 1058;
+        KS_Cyrillic_U = 1059;
+        KS_Cyrillic_EF = 1060;
+        KS_Cyrillic_HA = 1061;
+        KS_Cyrillic_TSE = 1062;
+        KS_Cyrillic_CHE = 1063;
+        KS_Cyrillic_SHA = 1064;
+        KS_Cyrillic_SCHA = 1065;
+        KS_Cyrillic_HSIGHN = 1066;
+        KS_Cyrillic_YERU = 1067;
+        KS_Cyrillic_SSIGHN = 1068;
+        KS_Cyrillic_E = 1069;
+        KS_Cyrillic_YU = 1070;
+        KS_Cyrillic_YA = 1071;
+        KS_Cyrillic_a = 1072;
+        KS_Cyrillic_be = 1073;
+        KS_Cyrillic_ve = 1074;
+        KS_Cyrillic_ge = 1075;
+        KS_Cyrillic_de = 1076;
+        KS_Cyrillic_ie = 1077;
+        KS_Cyrillic_zhe = 1078;
+        KS_Cyrillic_ze = 1079;
+        KS_Cyrillic_i = 1080;
+        KS_Cyrillic_ishort = 1081;
+        KS_Cyrillic_ka = 1082;
+        KS_Cyrillic_el = 1083;
+        KS_Cyrillic_em = 1084;
+        KS_Cyrillic_en = 1085;
+        KS_Cyrillic_o = 1086;
+        KS_Cyrillic_pe = 1087;
+        KS_Cyrillic_er = 1088;
+        KS_Cyrillic_es = 1089;
+        KS_Cyrillic_te = 1090;
+        KS_Cyrillic_u = 1091;
+        KS_Cyrillic_ef = 1092;
+        KS_Cyrillic_ha = 1093;
+        KS_Cyrillic_tse = 1094;
+        KS_Cyrillic_che = 1095;
+        KS_Cyrillic_sha = 1096;
+        KS_Cyrillic_scha = 1097;
+        KS_Cyrillic_hsighn = 1098;
+        KS_Cyrillic_yeru = 1099;
+        KS_Cyrillic_ssighn = 1100;
+        KS_Cyrillic_e = 1101;
+        KS_Cyrillic_yu = 1102;
+        KS_Cyrillic_ya = 1103;
+        KS_Cyrillic_yo = 1105;
+        KS_Cyrillic_yeukr = 1108;
+        KS_Cyrillic_iukr = 1110;
+        KS_Cyrillic_yi = 1111;
+        KS_Cyrillic_GHEUKR = 1168;
+        KS_Cyrillic_gheukr = 1169;
+        KS_L2_Abreve = 258;
+        KS_L2_abreve = 259;
+        KS_L2_Aogonek = 260;
+        KS_L2_aogonek = 261;
+        KS_L2_Cacute = 262;
+        KS_L2_cacute = 263;
+        KS_L2_Ccaron = 268;
+        KS_L2_ccaron = 269;
+        KS_L2_Dcaron = 270;
+        KS_L2_dcaron = 271;
+        KS_L2_Dstroke = 272;
+        KS_L2_dstroke = 273;
+        KS_L2_Eogonek = 280;
+        KS_L2_eogonek = 281;
+        KS_L2_Ecaron = 282;
+        KS_L2_ecaron = 283;
+        KS_L2_Lacute = 313;
+        KS_L2_lacute = 314;
+        KS_L2_Lcaron = 317;
+        KS_L2_lcaron = 318;
+        KS_L2_Lstroke = 321;
+        KS_L2_lstroke = 322;
+        KS_L2_Nacute = 323;
+        KS_L2_nacute = 324;
+        KS_L2_Ncaron = 327;
+        KS_L2_Odoubleacute = 336;
+        KS_L2_odoubleacute = 337;
+        KS_L2_Racute = 340;
+        KS_L2_racute = 341;
+        KS_L2_Rcaron = 344;
+        KS_L2_rcaron = 345;
+        KS_L2_Sacute = 346;
+        KS_L2_sacute = 347;
+        KS_L2_Scedilla = 350;
+        KS_L2_scedilla = 351;
+        KS_L2_Scaron = 352;
+        KS_L2_scaron = 353;
+        KS_L2_Tcedilla = 354;
+        KS_L2_tcedilla = 355;
+        KS_L2_Tcaron = 356;
+        KS_L2_tcaron = 357;
+        KS_L2_Uring = 366;
+        KS_L2_uring = 367;
+        KS_L2_Udoubleacute = 368;
+        KS_L2_udoubleacute = 369;
+        KS_L2_Zacute = 377;
+        KS_L2_zacute = 378;
+        KS_L2_Zdotabove = 379;
+        KS_L2_zdotabove = 380;
+        KS_L2_Zcaron = 381;
+        KS_L2_zcaron = 382;
+        KS_L2_caron = 711;
+        KS_L2_breve = 728;
+        KS_L2_dotabove = 729;
+        KS_L2_ogonek = 731;
+        KS_L2_dblacute = 733;
+        KS_L5_Gbreve = 286;
+        KS_L5_gbreve = 287;
+        KS_L5_Idotabove = 304;
+        KS_L5_idotless = 305;
+        KS_L5_Scedilla = 350;
+        KS_L5_scedilla = 351;
+        KS_L7_rightdblquot = 8221;
+        KS_L7_dbllow9quot = 8222;
+        KS_L7_Ostroke = 216;
+        KS_L7_Rcedilla = 342;
+        KS_L7_AE = 192;
+        KS_L7_leftdblquot = 8220;
+        KS_L7_ostroke = 248;
+        KS_L7_rcedilla = 343;
+        KS_L7_ae = 230;
+        KS_L7_Aogonek = 260;
+        KS_L7_Iogonek = 302;
+        KS_L7_Amacron = 256;
+        KS_L7_Cacute = 262;
+        KS_L7_Eogonek = 280;
+        KS_L7_Emacron = 274;
+        KS_L7_Ccaron = 268;
+        KS_L7_Zacute = 377;
+        KS_L7_Edot = 278;
+        KS_L7_Gcedilla = 290;
+        KS_L7_Kcedilla = 310;
+        KS_L7_Imacron = 298;
+        KS_L7_Lcedilla = 315;
+        KS_L7_Scaron = 352;
+        KS_L7_Nacute = 323;
+        KS_L7_Ncedilla = 325;
+        KS_L7_Omacron = 332;
+        KS_L7_Uogonek = 370;
+        KS_L7_Lstroke = 321;
+        KS_L7_Sacute = 346;
+        KS_L7_Umacron = 362;
+        KS_L7_Zdot = 379;
+        KS_L7_Zcaron = 381;
+        KS_L7_aogonek = 261;
+        KS_L7_iogonek = 303;
+        KS_L7_amacron = 257;
+        KS_L7_cacute = 263;
+        KS_L7_eogonek = 281;
+        KS_L7_emacron = 275;
+        KS_L7_ccaron = 269;
+        KS_L7_zacute = 378;
+        KS_L7_edot = 279;
+        KS_L7_gcedilla = 291;
+        KS_L7_kcedilla = 311;
+        KS_L7_imacron = 299;
+        KS_L7_lcedilla = 316;
+        KS_L7_scaron = 353;
+        KS_L7_nacute = 324;
+        KS_L7_ncedilla = 326;
+        KS_L7_omacron = 333;
+        KS_L7_uogonek = 371;
+        KS_L7_lstroke = 322;
+        KS_L7_sacute = 347;
+        KS_L7_umacron = 363;
+        KS_L7_zdot = 380;
+        KS_L7_zcaron = 382;
+        KS_L7_rightsnglquot = 8217;
+        KS_Shift_L = 61697;
+        KS_Shift_R = 61698;
+        KS_Control_L = 61699;
+        KS_Control_R = 61700;
+        KS_Caps_Lock = 61701;
+        KS_Shift_Lock = 61702;
+        KS_Alt_L = 61703;
+        KS_Alt_R = 61704;
+        KS_Multi_key = 61705;
+        KS_Mode_switch = 61706;
+        KS_Num_Lock = 61707;
+        KS_Hold_Screen = 61708;
+        KS_Cmd = 61709;
+        KS_Cmd1 = 61710;
+        KS_Cmd2 = 61711;
+        KS_Meta_L = 61712;
+        KS_Meta_R = 61713;
+        KS_Zenkaku_Hankaku = 61714;
+        KS_Hiragana_Katakana = 61715;
+        KS_Henkan_Mode = 61716;
+        KS_Henkan = 61717;
+        KS_Muhenkan = 61718;
+        KS_Mode_Lock = 61719;
+        KS_KP_F1 = 62097;
+        KS_KP_F2 = 62098;
+        KS_KP_F3 = 62099;
+        KS_KP_F4 = 62100;
+        KS_KP_Home = 62101;
+        KS_KP_Left = 62102;
+        KS_KP_Up = 62103;
+        KS_KP_Right = 62104;
+        KS_KP_Down = 62105;
+        KS_KP_Prior = 62106;
+        KS_KP_Next = 62107;
+        KS_KP_End = 62108;
+        KS_KP_Begin = 62109;
+        KS_KP_Insert = 62110;
+        KS_KP_Delete = 62111;
+        KS_KP_Space = 61984;
+        KS_KP_Tab = 61961;
+        KS_KP_Enter = 61965;
+        KS_KP_Equal = 62013;
+        KS_KP_Numbersign = 61987;
+        KS_KP_Multiply = 61994;
+        KS_KP_Add = 61995;
+        KS_KP_Separator = 61996;
+        KS_KP_Subtract = 61997;
+        KS_KP_Decimal = 61998;
+        KS_KP_Divide = 61999;
+        KS_KP_0 = 62000;
+        KS_KP_1 = 62001;
+        KS_KP_2 = 62002;
+        KS_KP_3 = 62003;
+        KS_KP_4 = 62004;
+        KS_KP_5 = 62005;
+        KS_KP_6 = 62006;
+        KS_KP_7 = 62007;
+        KS_KP_8 = 62008;
+        KS_KP_9 = 62009;
+        KS_f1 = 62208;
+        KS_f2 = 62209;
+        KS_f3 = 62210;
+        KS_f4 = 62211;
+        KS_f5 = 62212;
+        KS_f6 = 62213;
+        KS_f7 = 62214;
+        KS_f8 = 62215;
+        KS_f9 = 62216;
+        KS_f10 = 62217;
+        KS_f11 = 62218;
+        KS_f12 = 62219;
+        KS_f13 = 62220;
+        KS_f14 = 62221;
+        KS_f15 = 62222;
+        KS_f16 = 62223;
+        KS_f17 = 62224;
+        KS_f18 = 62225;
+        KS_f19 = 62226;
+        KS_f20 = 62227;
+        KS_f21 = 62228;
+        KS_f22 = 62229;
+        KS_f23 = 62230;
+        KS_f24 = 62231;
+        KS_F1 = 62272;
+        KS_F2 = 62273;
+        KS_F3 = 62274;
+        KS_F4 = 62275;
+        KS_F5 = 62276;
+        KS_F6 = 62277;
+        KS_F7 = 62278;
+        KS_F8 = 62279;
+        KS_F9 = 62280;
+        KS_F10 = 62281;
+        KS_F11 = 62282;
+        KS_F12 = 62283;
+        KS_F13 = 62284;
+        KS_F14 = 62285;
+        KS_F15 = 62286;
+        KS_F16 = 62287;
+        KS_F17 = 62288;
+        KS_F18 = 62289;
+        KS_F19 = 62290;
+        KS_F20 = 62291;
+        KS_F21 = 62292;
+        KS_F22 = 62293;
+        KS_F23 = 62294;
+        KS_F24 = 62295;
+        KS_Home = 62337;
+        KS_Prior = 62338;
+        KS_Next = 62339;
+        KS_Up = 62340;
+        KS_Down = 62341;
+        KS_Left = 62342;
+        KS_Right = 62343;
+        KS_End = 62344;
+        KS_Insert = 62345;
+        KS_Help = 62346;
+        KS_Execute = 62347;
+        KS_Find = 62348;
+        KS_Select = 62349;
+        KS_Again = 62350;
+        KS_Props = 62351;
+        KS_Undo = 62352;
+        KS_Front = 62353;
+        KS_Copy = 62354;
+        KS_Open = 62355;
+        KS_Paste = 62356;
+        KS_Cut = 62357;
+        KS_Backtab = 62358;
+        KS_Menu = 62400;
+        KS_Pause = 62401;
+        KS_Print_Screen = 62402;
+        KS_AudioMute = 62417;
+        KS_AudioLower = 62418;
+        KS_AudioRaise = 62419;
+        KS_Cmd_Screen0 = 62464;
+        KS_Cmd_Screen1 = 62465;
+        KS_Cmd_Screen2 = 62466;
+        KS_Cmd_Screen3 = 62467;
+        KS_Cmd_Screen4 = 62468;
+        KS_Cmd_Screen5 = 62469;
+        KS_Cmd_Screen6 = 62470;
+        KS_Cmd_Screen7 = 62471;
+        KS_Cmd_Screen8 = 62472;
+        KS_Cmd_Screen9 = 62473;
+        KS_Cmd_Screen10 = 62474;
+        KS_Cmd_Screen11 = 62475;
+        KS_Cmd_Debugger = 62496;
+        KS_Cmd_ResetEmul = 62497;
+        KS_Cmd_ResetClose = 62498;
+        KS_Cmd_BacklightOn = 62499;
+        KS_Cmd_BacklightOff = 62500;
+        KS_Cmd_BacklightToggle = 62501;
+        KS_Cmd_BrightnessUp = 62502;
+        KS_Cmd_BrightnessDown = 62503;
+        KS_Cmd_BrightnessRotate = 62504;
+        KS_Cmd_ContrastUp = 62505;
+        KS_Cmd_ContrastDown = 62506;
+        KS_Cmd_ContrastRotate = 62507;
+        KS_Cmd_ScrollBack = 62508;
+        KS_Cmd_ScrollFwd = 62509;
+        KS_Cmd_KbdReset = 62510;
+        KS_Cmd_Sleep = 62511;
+        KS_Cmd_KbdBacklightToggle = 62512;
+        KS_Cmd_KbdBacklightUp = 62513;
+        KS_Cmd_KbdBacklightDown = 62514;
+        KS_voidSymbol = 62720;
+        KS_GROUP_Mod = 61696;
+        KS_GROUP_Keypad = 61952;
+        KS_GROUP_Function = 62208;
+        KS_GROUP_Command = 62464;
+        KS_GROUP_Internal = 62720;
+        KS_GROUP_Dead = 63489;
+        KS_GROUP_Ascii = 63490;
+        KS_GROUP_Keycode = 63491;
+        KS_NUMKEYCODES = 4096;
+        KB_NONE = 0;
+        KB_USER = 256;
+        KB_US = 512;
+        KB_DE = 768;
+        KB_DK = 1024;
+        KB_IT = 1280;
+        KB_FR = 1536;
+        KB_UK = 1792;
+        KB_JP = 2048;
+        KB_SV = 2304;
+        KB_NO = 2560;
+        KB_ES = 2816;
+        KB_HU = 3072;
+        KB_BE = 3328;
+        KB_RU = 3584;
+        KB_SG = 3840;
+        KB_SF = 4096;
+        KB_PT = 4352;
+        KB_UA = 4608;
+        KB_LT = 4864;
+        KB_LA = 5120;
+        KB_BR = 5376;
+        KB_NL = 5632;
+        KB_TR = 5888;
+        KB_PL = 6144;
+        KB_SI = 6400;
+        KB_CF = 6656;
+        KB_LV = 6912;
+        KB_IS = 7168;
+        KB_EE = 7424;
+        KB_NODEAD = 1;
+        KB_DECLK = 2;
+        KB_LK401 = 4;
+        KB_SWAPCTRLCAPS = 8;
+        KB_DVORAK = 16;
+        KB_METAESC = 32;
+        KB_NOENCODING = 128;
+        KB_APPLE = 0x10000;
+        KB_COLEMAK = 0x2000000;
+        KB_DEFAULT = 0x80000000;
+        KB_HANDLEDBYWSKBD = 0x800000a0;
+    }
+    c_sign! {
+        KeysymT: unsigned;
+        KbdT: unsigned;
+    }
+    // keysym_t
+    c_layout! { KeysymT: 2, 2 {} }
+    // kbd_t
+    c_layout! { KbdT: 4, 4 {} }
+    // struct wscons_keymap
+    c_layout! { WsconsKeymap: 10, 2 {
+        command: 0, 2;
+        group1: 2, 4;
+        group2: 6, 4;
+    } }
+    c_field_sign! {
+        WsconsKeymap.command: unsigned;
+        WsconsKeymap.group1: unsigned;
+        WsconsKeymap.group2: unsigned;
+    }
+};
+
+// dev/wscons/usl.rs: dev/wscons/wsdisplay_usl_io.h
+const _: () = {
+    use crate::dev::wscons::usl::*;
+
+    c_value! {
+        VT_OPENQRY = 0x40047601;
+        VT_SETMODE = 0x80087602;
+        VT_GETMODE = 0x40087603;
+        VT_AUTO = 0;
+        VT_PROCESS = 1;
+        VT_RELDISP = 0x20007604;
+        VT_FALSE = 0;
+        VT_TRUE = 1;
+        VT_ACKACQ = 2;
+        VT_ACTIVATE = 0x20007605;
+        VT_WAITACTIVE = 0x20007606;
+        VT_GETACTIVE = 0x40047607;
+        VT_GETSTATE = 0x40067664;
+        KDGETKBENT = 0xc0044b04;
+        KDGKBMODE = 0x40044b06;
+        KDSKBMODE = 0x20004b07;
+        K_RAW = 0;
+        K_XLATE = 1;
+        KDMKTONE = 0x20004b08;
+        KDSETMODE = 0x20004b0a;
+        KD_TEXT = 0;
+        KD_GRAPHICS = 1;
+        KDENABIO = 0x20004b3c;
+        KDDISABIO = 0x20004b3d;
+        KDGKBTYPE = 0x40014b40;
+        KB_84 = 1;
+        KB_101 = 2;
+        KB_OTHER = 3;
+        KDGETLED = 0x40044b41;
+        KDSETLED = 0x20004b42;
+        LED_CAP = 1;
+        LED_NUM = 2;
+        LED_SCR = 4;
+        KDSETRAD = 0x20004b43;
+    }
+    // struct vt_mode
+    c_layout! { VtMode: 8, 2 {
+        mode: 0, 1;
+        waitv: 1, 1;
+        relsig: 2, 2;
+        acqsig: 4, 2;
+        frsig: 6, 2;
+    } }
+    // vtmode_t
+    c_layout! { VtmodeT: 8, 2 {} }
+    // struct vt_stat
+    c_layout! { VtStat: 6, 2 {
+        v_active: 0, 2;
+        v_signal: 2, 2;
+        v_state: 4, 2;
+    } }
+    // struct kbentry
+    c_layout! { Kbentry: 4, 2 {
+        kb_table: 0, 1;
+        kb_index: 1, 1;
+        kb_value: 2, 2;
+    } }
+    c_field_sign! {
+        VtMode.mode: unsigned;
+        VtMode.waitv: unsigned;
+        VtMode.relsig: signed;
+        VtMode.acqsig: signed;
+        VtMode.frsig: signed;
+        VtStat.v_active: unsigned;
+        VtStat.v_signal: unsigned;
+        VtStat.v_state: unsigned;
+        Kbentry.kb_table: unsigned;
+        Kbentry.kb_index: unsigned;
+        Kbentry.kb_value: unsigned;
+    }
+};
+
+// file/dirent.rs: sys/dirent.h
+const _: () = {
+    use crate::file::dirent::*;
+
+    c_value! {
+        MAXNAMLEN = 255;
+        DT_UNKNOWN = 0;
+        DT_FIFO = 1;
+        DT_CHR = 2;
+        DT_DIR = 4;
+        DT_BLK = 6;
+        DT_REG = 8;
+        DT_LNK = 10;
+        DT_SOCK = 12;
+    }
+    // struct dirent
+    c_layout! { Dirent: 280, 8 {
+        d_fileno: 0, 8;
+        d_off: 8, 8;
+        d_reclen: 16, 2;
+        d_type: 18, 1;
+        d_namlen: 19, 1;
+        __d_padding: 20, 4;
+        d_name: 24, 256;
+    } }
+    c_field_sign! {
+        Dirent.d_fileno: unsigned;
+        Dirent.d_off: signed;
+        Dirent.d_reclen: unsigned;
+        Dirent.d_type: unsigned;
+        Dirent.d_namlen: unsigned;
+        Dirent.__d_padding: unsigned;
+        Dirent.d_name: unsigned;
+    }
+};
+
+// file/fcntl.rs: sys/fcntl.h
+const _: () = {
+    use crate::file::fcntl::*;
+
+    c_value! {
+        O_RDONLY = 0;
+        O_WRONLY = 1;
+        O_RDWR = 2;
+        O_ACCMODE = 3;
+        FREAD = 1;
+        FWRITE = 2;
+        O_NONBLOCK = 4;
+        O_APPEND = 8;
+        O_SHLOCK = 16;
+        O_EXLOCK = 32;
+        O_ASYNC = 64;
+        O_FSYNC = 128;
+        O_SYNC = 128;
+        O_DSYNC = 128;
+        O_RSYNC = 128;
+        O_NOFOLLOW = 256;
+        O_CREAT = 512;
+        O_TRUNC = 1024;
+        O_EXCL = 2048;
+        O_NOCTTY = 32768;
+        O_CLOEXEC = 0x10000;
+        O_DIRECTORY = 0x20000;
+        O_CLOFORK = 0x40000;
+        FAPPEND = 8;
+        FASYNC = 64;
+        FFSYNC = 128;
+        FNONBLOCK = 4;
+        FNDELAY = 4;
+        O_NDELAY = 4;
+        FMASK = 207;
+        FCNTLFLAGS = 204;
+        F_DUPFD = 0;
+        F_GETFD = 1;
+        F_SETFD = 2;
+        F_GETFL = 3;
+        F_SETFL = 4;
+        F_GETOWN = 5;
+        F_SETOWN = 6;
+        F_GETLK = 7;
+        F_SETLK = 8;
+        F_SETLKW = 9;
+        F_DUPFD_CLOEXEC = 10;
+        F_ISATTY = 11;
+        F_DUPFD_CLOFORK = 12;
+        FD_CLOEXEC = 1;
+        FD_CLOFORK = 4;
+        F_RDLCK = 1;
+        F_UNLCK = 2;
+        F_WRLCK = 3;
+        F_WAIT = 16;
+        F_FLOCK = 32;
+        F_POSIX = 64;
+        F_INTR = 128;
+        LOCK_SH = 1;
+        LOCK_EX = 2;
+        LOCK_NB = 4;
+        LOCK_UN = 8;
+        AT_FDCWD = -100;
+        AT_EACCESS = 1;
+        AT_SYMLINK_NOFOLLOW = 2;
+        AT_SYMLINK_FOLLOW = 4;
+        AT_REMOVEDIR = 8;
+    }
+    // struct flock
+    c_layout! { Flock: 24, 8 {
+        l_start: 0, 8;
+        l_len: 8, 8;
+        l_pid: 16, 4;
+        l_type: 20, 2;
+        l_whence: 22, 2;
+    } }
+    c_field_sign! {
+        Flock.l_start: signed;
+        Flock.l_len: signed;
+        Flock.l_pid: signed;
+        Flock.l_type: signed;
+        Flock.l_whence: signed;
+    }
+};
+
+// file/filedesc.rs: sys/filedesc.h
+const _: () = {
+    use crate::file::filedesc::*;
+
+    c_value! {
+        OFILESIZE = 9;
+    }
+};
+
+// file/filio.rs: sys/filio.h
+const _: () = {
+    use crate::file::filio::*;
+
+    c_value! {
+        FIOCLEX = 0x20006601;
+        FIONCLEX = 0x20006602;
+        FIONREAD = 0x4004667f;
+        FIONBIO = 0x8004667e;
+        FIOASYNC = 0x8004667d;
+        FIOSETOWN = 0x8004667c;
+        FIOGETOWN = 0x4004667b;
+    }
+};
+
+// file/select.rs: sys/select.h
+const _: () = {
+    use crate::file::select::*;
+
+    c_value! {
+        FD_SETSIZE = 1024;
+        NBBY = 8;
+        NFDBITS = 32;
+    }
+    c_sign! {
+        FdMask: unsigned;
+    }
+    // fd_mask
+    c_layout! { FdMask: 4, 4 {} }
+    // struct fd_set
+    c_layout! { FdSet: 128, 4 {
+        fds_bits: 0, 128;
+    } }
+    c_field_sign! {
+        FdSet.fds_bits: unsigned;
     }
 };
 
@@ -135,6 +5605,869 @@ const _: () = {
         st_gen: 104, 4;
         __st_birthtim: 112, 16;
     } }
+    c_field_sign! {
+        Timespec.tv_sec: signed;
+        Timespec.tv_nsec: signed;
+        Stat.st_mode: unsigned;
+        Stat.st_dev: signed;
+        Stat.st_ino: unsigned;
+        Stat.st_nlink: unsigned;
+        Stat.st_uid: unsigned;
+        Stat.st_gid: unsigned;
+        Stat.st_rdev: signed;
+        Stat.st_size: signed;
+        Stat.st_blocks: signed;
+        Stat.st_blksize: signed;
+        Stat.st_flags: unsigned;
+        Stat.st_gen: unsigned;
+    }
+};
+
+// fs/mount.rs: sys/mount.h, sys/ucred.h
+const _: () = {
+    use crate::fs::mount::*;
+
+    c_value! {
+        MAXFIDSZ = 16;
+        MFSNAMELEN = 16;
+        MNAMELEN = 90;
+        MNT_RDONLY = 1;
+        MNT_SYNCHRONOUS = 2;
+        MNT_NOEXEC = 4;
+        MNT_NOSUID = 8;
+        MNT_NODEV = 16;
+        MNT_NOPERM = 32;
+        MNT_ASYNC = 64;
+        MNT_WXALLOWED = 2048;
+        MNT_EXRDONLY = 128;
+        MNT_EXPORTED = 256;
+        MNT_DEFEXPORTED = 512;
+        MNT_EXPORTANON = 1024;
+        MNT_LOCAL = 4096;
+        MNT_QUOTA = 8192;
+        MNT_ROOTFS = 16384;
+        MNT_NOATIME = 32768;
+        MNT_VISFLAGMASK = 0x400ffff;
+        MNT_UPDATE = 0x10000;
+        MNT_DELEXPORT = 0x20000;
+        MNT_RELOAD = 0x40000;
+        MNT_FORCE = 0x80000;
+        MNT_STALLED = 0x100000;
+        MNT_SWAPPABLE = 0x200000;
+        MNT_UNMOUNT = 0x1000000;
+        MNT_WANTRDWR = 0x2000000;
+        MNT_SOFTDEP = 0x4000000;
+        MNT_DOOMED = 0x8000000;
+        MNT_OP_FLAGS = 0x20d0000;
+        MNT_WAIT = 1;
+        MNT_NOWAIT = 2;
+        MNT_LAZY = 3;
+        VFS_GENERIC = 0;
+        VFS_MAXTYPENUM = 1;
+        VFS_CONF = 2;
+        VFS_BCACHESTAT = 3;
+        VB_READ = 1;
+        VB_WRITE = 2;
+        VB_NOWAIT = 4;
+        VB_WAIT = 8;
+        VB_DUPOK = 16;
+        ISOFSMNT_NORRIP = 1;
+        ISOFSMNT_GENS = 2;
+        ISOFSMNT_EXTATT = 4;
+        ISOFSMNT_NOJOLIET = 8;
+        ISOFSMNT_SESS = 16;
+        NFS_ARGSVERSION = 4;
+        NFSMNT_RESVPORT = 0;
+        NFSMNT_SOFT = 1;
+        NFSMNT_WSIZE = 2;
+        NFSMNT_RSIZE = 4;
+        NFSMNT_TIMEO = 8;
+        NFSMNT_RETRANS = 16;
+        NFSMNT_MAXGRPS = 32;
+        NFSMNT_INT = 64;
+        NFSMNT_NOCONN = 128;
+        NFSMNT_NQNFS = 256;
+        NFSMNT_NFSV3 = 512;
+        NFSMNT_KERB = 1024;
+        NFSMNT_DUMBTIMR = 2048;
+        NFSMNT_LEASETERM = 4096;
+        NFSMNT_READAHEAD = 8192;
+        NFSMNT_DEADTHRESH = 16384;
+        NFSMNT_NOAC = 32768;
+        NFSMNT_RDIRPLUS = 0x10000;
+        NFSMNT_READDIRSIZE = 0x20000;
+        NFSMNT_ACREGMIN = 0x40000;
+        NFSMNT_ACREGMAX = 0x80000;
+        NFSMNT_ACDIRMIN = 0x100000;
+        NFSMNT_ACDIRMAX = 0x200000;
+        NFSMNT_HASWRITEVERF = 0x40000;
+        NFSMNT_GOTPATHCONF = 0x80000;
+        NFSMNT_GOTFSINFO = 0x100000;
+        NFSMNT_MNTD = 0x200000;
+        NFSMNT_DISMINPROG = 0x400000;
+        NFSMNT_DISMNT = 0x800000;
+        NFSMNT_SNDLOCK = 0x1000000;
+        NFSMNT_WANTSND = 0x2000000;
+        NFSMNT_RCVLOCK = 0x4000000;
+        NFSMNT_WANTRCV = 0x8000000;
+        NFSMNT_WAITAUTH = 0x10000000;
+        NFSMNT_HASAUTH = 0x20000000;
+        NFSMNT_WANTAUTH = 0x40000000;
+        MSDOSFSMNT_SHORTNAME = 1;
+        MSDOSFSMNT_LONGNAME = 2;
+        MSDOSFSMNT_NOWIN95 = 4;
+        NTFS_MFLAG_CASEINS = 1;
+        NTFS_MFLAG_ALLNAMES = 2;
+        TMPFS_ARGS_VERSION = 1;
+    }
+    c_string! {
+        MOUNT_FFS => b"ffs";
+        MOUNT_UFS => b"ffs";
+        MOUNT_NFS => b"nfs";
+        MOUNT_MFS => b"mfs";
+        MOUNT_MSDOS => b"msdos";
+        MOUNT_AFS => b"afs";
+        MOUNT_CD9660 => b"cd9660";
+        MOUNT_EXT2FS => b"ext2fs";
+        MOUNT_NCPFS => b"ncpfs";
+        MOUNT_NTFS => b"ntfs";
+        MOUNT_UDF => b"udf";
+        MOUNT_TMPFS => b"tmpfs";
+        MOUNT_FUSEFS => b"fuse";
+        MNT_BITS => b"\x10\x01RDONLY\x02SYNCHRONOUS\x03NOEXEC\x04NOSUID\x05NODEV\x06NOPERM\x07ASYNC\x08EXRDONLY\tEXPORTED\nDEFEXPORTED\x0bEXPORTANON\x0cWXALLOWED\rLOCAL\x0eQUOTA\x0fROOTFS\x10NOATIME\x11UPDATE\x12DELEXPORT\x13RELOAD\x14FORCE\x15STALLED\x16SWAPPABLE\x19UNMOUNT\x1aWANTRDWR\x1bSOFTDEP\x1cDOOMED";
+    }
+    c_same_bits! {
+        NFSMNT_INTERNAL = 0xfffc0000;
+        NFSMNT_AUTHERR = 0x80000000;
+    }
+    // struct bcachestats
+    c_layout! { Bcachestats: 104, 8 {
+        numbufs: 0, 8;
+        numbufpages: 8, 8;
+        numdirtypages: 16, 8;
+        numcleanpages: 24, 8;
+        pendingwrites: 32, 8;
+        pendingreads: 40, 8;
+        numwrites: 48, 8;
+        numreads: 56, 8;
+        cachehits: 64, 8;
+        busymapped: 72, 8;
+        delwribufs: 80, 8;
+        kvaslots: 88, 8;
+        kvaslots_avail: 96, 8;
+    } }
+    // fsid_t
+    c_layout! { Fsid: 8, 4 {
+        val: 0, 8;
+    } }
+    // struct fid
+    c_layout! { Fid: 20, 2 {
+        fid_len: 0, 2;
+        fid_reserved: 2, 2;
+        fid_data: 4, 16;
+    } }
+    // union mount_info
+    c_layout! { MountInfo: 160, 8 {
+        __align: 0, 160;
+    } }
+    // struct statfs
+    c_layout! { Statfs: 568, 8 {
+        f_flags: 0, 4;
+        f_bsize: 4, 4;
+        f_iosize: 8, 4;
+        f_blocks: 16, 8;
+        f_bfree: 24, 8;
+        f_bavail: 32, 8;
+        f_files: 40, 8;
+        f_ffree: 48, 8;
+        f_favail: 56, 8;
+        f_syncwrites: 64, 8;
+        f_syncreads: 72, 8;
+        f_asyncwrites: 80, 8;
+        f_asyncreads: 88, 8;
+        f_fsid: 96, 8;
+        f_namemax: 104, 4;
+        f_owner: 108, 4;
+        f_ctime: 112, 8;
+        f_fstypename: 120, 16;
+        f_mntonname: 136, 90;
+        f_mntfromname: 226, 90;
+        f_mntfromspec: 316, 90;
+        mount_info: 408, 160;
+    } }
+    // struct fhandle
+    c_layout! { Fhandle: 28, 4 {
+        fh_fsid: 0, 8;
+        fh_fid: 8, 20;
+    } }
+    // struct vfsconf
+    c_layout! { VfsconfAbi: 48, 8 {
+        vfc_vfsops: 0, 8;
+        vfc_name: 8, 16;
+        vfc_typenum: 24, 4;
+        vfc_refcount: 28, 4;
+        vfc_flags: 32, 4;
+        vfc_datasize: 40, 8;
+    } }
+    // struct xucred
+    c_layout! { Xucred: 76, 4 {
+        cr_uid: 0, 4;
+        cr_gid: 4, 4;
+        cr_ngroups: 8, 2;
+        cr_groups: 12, 64;
+    } }
+    // struct export_args
+    c_layout! { ExportArgs: 120, 8 {
+        ex_flags: 0, 4;
+        ex_root: 4, 4;
+        ex_anon: 8, 76;
+        ex_addr: 88, 8;
+        ex_addrlen: 96, 4;
+        ex_mask: 104, 8;
+        ex_masklen: 112, 4;
+    } }
+    // struct ufs_args
+    c_layout! { UfsArgs: 128, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+    } }
+    // struct mfs_args
+    c_layout! { MfsArgs: 144, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        base: 128, 8;
+        size: 136, 8;
+    } }
+    // struct iso_args
+    c_layout! { IsoArgs: 136, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        flags: 128, 4;
+        sess: 132, 4;
+    } }
+    // struct nfs_args
+    c_layout! { NfsArgs: 112, 8 {
+        version: 0, 4;
+        addr: 8, 8;
+        addrlen: 16, 4;
+        sotype: 20, 4;
+        proto: 24, 4;
+        fh: 32, 8;
+        fhsize: 40, 4;
+        flags: 44, 4;
+        wsize: 48, 4;
+        rsize: 52, 4;
+        readdirsize: 56, 4;
+        timeo: 60, 4;
+        retrans: 64, 4;
+        maxgrouplist: 68, 4;
+        readahead: 72, 4;
+        leaseterm: 76, 4;
+        deadthresh: 80, 4;
+        hostname: 88, 8;
+        acregmin: 96, 4;
+        acregmax: 100, 4;
+        acdirmin: 104, 4;
+        acdirmax: 108, 4;
+    } }
+    // struct msdosfs_args
+    c_layout! { MsdosfsArgs: 144, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        uid: 128, 4;
+        gid: 132, 4;
+        mask: 136, 4;
+        flags: 140, 4;
+    } }
+    // struct ntfs_args
+    c_layout! { NtfsArgs: 152, 8 {
+        fspec: 0, 8;
+        export_info: 8, 120;
+        uid: 128, 4;
+        gid: 132, 4;
+        mode: 136, 4;
+        flag: 144, 8;
+    } }
+    // struct udf_args
+    c_layout! { UdfArgs: 16, 8 {
+        fspec: 0, 8;
+        lastblock: 8, 4;
+    } }
+    // struct tmpfs_args
+    c_layout! { TmpfsArgs: 40, 8 {
+        ta_version: 0, 4;
+        ta_nodes_max: 8, 8;
+        ta_size_max: 16, 8;
+        ta_root_uid: 24, 4;
+        ta_root_gid: 28, 4;
+        ta_root_mode: 32, 4;
+    } }
+    // struct fusefs_args
+    c_layout! { FusefsArgs: 24, 8 {
+        name: 0, 8;
+        fd: 8, 4;
+        max_read: 12, 4;
+        allow_other: 16, 4;
+    } }
+    c_field_sign! {
+        Bcachestats.numbufs: signed;
+        Bcachestats.numbufpages: signed;
+        Bcachestats.numdirtypages: signed;
+        Bcachestats.numcleanpages: signed;
+        Bcachestats.pendingwrites: signed;
+        Bcachestats.pendingreads: signed;
+        Bcachestats.numwrites: signed;
+        Bcachestats.numreads: signed;
+        Bcachestats.cachehits: signed;
+        Bcachestats.busymapped: signed;
+        Bcachestats.delwribufs: signed;
+        Bcachestats.kvaslots: signed;
+        Bcachestats.kvaslots_avail: signed;
+        Fsid.val: signed;
+        Fid.fid_len: unsigned;
+        Fid.fid_reserved: unsigned;
+        Fid.fid_data: unsigned;
+        MountInfo.__align: unsigned;
+        Statfs.f_flags: unsigned;
+        Statfs.f_bsize: unsigned;
+        Statfs.f_iosize: unsigned;
+        Statfs.f_blocks: unsigned;
+        Statfs.f_bfree: unsigned;
+        Statfs.f_bavail: signed;
+        Statfs.f_files: unsigned;
+        Statfs.f_ffree: unsigned;
+        Statfs.f_favail: signed;
+        Statfs.f_syncwrites: unsigned;
+        Statfs.f_syncreads: unsigned;
+        Statfs.f_asyncwrites: unsigned;
+        Statfs.f_asyncreads: unsigned;
+        Statfs.f_namemax: unsigned;
+        Statfs.f_owner: unsigned;
+        Statfs.f_ctime: unsigned;
+        Statfs.f_fstypename: unsigned;
+        Statfs.f_mntonname: unsigned;
+        Statfs.f_mntfromname: unsigned;
+        Statfs.f_mntfromspec: unsigned;
+        VfsconfAbi.vfc_name: unsigned;
+        VfsconfAbi.vfc_typenum: signed;
+        VfsconfAbi.vfc_refcount: unsigned;
+        VfsconfAbi.vfc_flags: signed;
+        VfsconfAbi.vfc_datasize: unsigned;
+        Xucred.cr_uid: unsigned;
+        Xucred.cr_gid: unsigned;
+        Xucred.cr_ngroups: signed;
+        Xucred.cr_groups: unsigned;
+        ExportArgs.ex_flags: signed;
+        ExportArgs.ex_root: unsigned;
+        ExportArgs.ex_addrlen: signed;
+        ExportArgs.ex_masklen: signed;
+        UfsArgs.fspec: pointer unsigned;
+        MfsArgs.fspec: pointer unsigned;
+        MfsArgs.base: pointer unsigned;
+        MfsArgs.size: unsigned;
+        IsoArgs.fspec: pointer unsigned;
+        IsoArgs.flags: signed;
+        IsoArgs.sess: signed;
+        NfsArgs.version: signed;
+        NfsArgs.addrlen: signed;
+        NfsArgs.sotype: signed;
+        NfsArgs.proto: signed;
+        NfsArgs.fh: pointer unsigned;
+        NfsArgs.fhsize: signed;
+        NfsArgs.flags: signed;
+        NfsArgs.wsize: signed;
+        NfsArgs.rsize: signed;
+        NfsArgs.readdirsize: signed;
+        NfsArgs.timeo: signed;
+        NfsArgs.retrans: signed;
+        NfsArgs.maxgrouplist: signed;
+        NfsArgs.readahead: signed;
+        NfsArgs.leaseterm: signed;
+        NfsArgs.deadthresh: signed;
+        NfsArgs.hostname: pointer unsigned;
+        NfsArgs.acregmin: signed;
+        NfsArgs.acregmax: signed;
+        NfsArgs.acdirmin: signed;
+        NfsArgs.acdirmax: signed;
+        MsdosfsArgs.fspec: pointer unsigned;
+        MsdosfsArgs.uid: unsigned;
+        MsdosfsArgs.gid: unsigned;
+        MsdosfsArgs.mask: unsigned;
+        MsdosfsArgs.flags: signed;
+        NtfsArgs.fspec: pointer unsigned;
+        NtfsArgs.uid: unsigned;
+        NtfsArgs.gid: unsigned;
+        NtfsArgs.mode: unsigned;
+        NtfsArgs.flag: unsigned;
+        UdfArgs.fspec: pointer unsigned;
+        UdfArgs.lastblock: unsigned;
+        TmpfsArgs.ta_version: signed;
+        TmpfsArgs.ta_nodes_max: unsigned;
+        TmpfsArgs.ta_size_max: signed;
+        TmpfsArgs.ta_root_uid: unsigned;
+        TmpfsArgs.ta_root_gid: unsigned;
+        TmpfsArgs.ta_root_mode: unsigned;
+        FusefsArgs.name: pointer unsigned;
+        FusefsArgs.fd: signed;
+        FusefsArgs.max_read: signed;
+        FusefsArgs.allow_other: signed;
+    }
+};
+
+// fs/nfs/nfs.rs: nfs/nfs.h
+const _: () = {
+    use crate::fs::nfs::nfs::*;
+
+    c_value! {
+        NFS_TICKINTVL = 5;
+        NFS_TIMEOUTMUL = 2;
+        NFS_MAXREXMIT = 100;
+        NFS_RETRANS = 10;
+        NFS_MAXGRPS = 16;
+        NFS_MINATTRTIMO = 5;
+        NFS_MAXATTRTIMO = 60;
+        NFS_WSIZE = 8192;
+        NFS_RSIZE = 8192;
+        NFS_READDIRSIZE = 8192;
+        NFS_DEFRAHEAD = 1;
+        NFS_MAXRAHEAD = 4;
+        NFS_MAXASYNCDAEMON = 20;
+        NFS_DIRBLKSIZ = 1024;
+        NFS_READDIRBLKSIZ = 512;
+        NFSSVC_NFSD = 4;
+        NFSSVC_ADDSOCK = 8;
+        NFS_NFSSTATS = 1;
+        NFS_NIOTHREADS = 2;
+        NFS_MAXID = 3;
+    }
+    // struct nfsd_args
+    c_layout! { NfsdArgs: 24, 8 {
+        sock: 0, 4;
+        name: 8, 8;
+        namelen: 16, 4;
+    } }
+    // struct nfsd_srvargs
+    c_layout! { NfsdSrvargs: 144, 8 {
+        nsd_nfsd: 0, 8;
+        nsd_uid: 8, 4;
+        nsd_haddr: 12, 4;
+        nsd_cr: 16, 76;
+        nsd_authlen: 92, 4;
+        nsd_authstr: 96, 8;
+        nsd_verflen: 104, 4;
+        nsd_verfstr: 112, 8;
+        nsd_timestamp: 120, 16;
+        nsd_ttl: 136, 4;
+    } }
+    // struct nfsstats
+    c_layout! { Nfsstats: 624, 8 {
+        attrcache_hits: 0, 8;
+        attrcache_misses: 8, 8;
+        lookupcache_hits: 16, 8;
+        lookupcache_misses: 24, 8;
+        direofcache_hits: 32, 8;
+        direofcache_misses: 40, 8;
+        biocache_reads: 48, 8;
+        read_bios: 56, 8;
+        read_physios: 64, 8;
+        biocache_writes: 72, 8;
+        write_bios: 80, 8;
+        write_physios: 88, 8;
+        biocache_readlinks: 96, 8;
+        readlink_bios: 104, 8;
+        biocache_readdirs: 112, 8;
+        readdir_bios: 120, 8;
+        rpccnt: 128, 184;
+        rpcretries: 312, 8;
+        srvrpccnt: 320, 184;
+        srvrpc_errs: 504, 8;
+        srv_errs: 512, 8;
+        rpcrequests: 520, 8;
+        rpctimeouts: 528, 8;
+        rpcunexpected: 536, 8;
+        rpcinvalid: 544, 8;
+        srvcache_inproghits: 552, 8;
+        srvcache_idemdonehits: 560, 8;
+        srvcache_nonidemdonehits: 568, 8;
+        srvcache_misses: 576, 8;
+        forcedsync: 584, 8;
+        srvnqnfs_leases: 592, 8;
+        srvnqnfs_maxleases: 600, 8;
+        srvnqnfs_getleases: 608, 8;
+        srvvop_writes: 616, 8;
+    } }
+    c_field_sign! {
+        NfsdArgs.sock: signed;
+        NfsdArgs.name: pointer unsigned;
+        NfsdArgs.namelen: signed;
+        NfsdSrvargs.nsd_uid: unsigned;
+        NfsdSrvargs.nsd_haddr: unsigned;
+        NfsdSrvargs.nsd_authlen: signed;
+        NfsdSrvargs.nsd_authstr: pointer unsigned;
+        NfsdSrvargs.nsd_verflen: signed;
+        NfsdSrvargs.nsd_verfstr: pointer unsigned;
+        NfsdSrvargs.nsd_ttl: unsigned;
+        Nfsstats.attrcache_hits: unsigned;
+        Nfsstats.attrcache_misses: unsigned;
+        Nfsstats.lookupcache_hits: unsigned;
+        Nfsstats.lookupcache_misses: unsigned;
+        Nfsstats.direofcache_hits: unsigned;
+        Nfsstats.direofcache_misses: unsigned;
+        Nfsstats.biocache_reads: unsigned;
+        Nfsstats.read_bios: unsigned;
+        Nfsstats.read_physios: unsigned;
+        Nfsstats.biocache_writes: unsigned;
+        Nfsstats.write_bios: unsigned;
+        Nfsstats.write_physios: unsigned;
+        Nfsstats.biocache_readlinks: unsigned;
+        Nfsstats.readlink_bios: unsigned;
+        Nfsstats.biocache_readdirs: unsigned;
+        Nfsstats.readdir_bios: unsigned;
+        Nfsstats.rpccnt: unsigned;
+        Nfsstats.rpcretries: unsigned;
+        Nfsstats.srvrpccnt: unsigned;
+        Nfsstats.srvrpc_errs: unsigned;
+        Nfsstats.srv_errs: unsigned;
+        Nfsstats.rpcrequests: unsigned;
+        Nfsstats.rpctimeouts: unsigned;
+        Nfsstats.rpcunexpected: unsigned;
+        Nfsstats.rpcinvalid: unsigned;
+        Nfsstats.srvcache_inproghits: unsigned;
+        Nfsstats.srvcache_idemdonehits: unsigned;
+        Nfsstats.srvcache_nonidemdonehits: unsigned;
+        Nfsstats.srvcache_misses: unsigned;
+        Nfsstats.forcedsync: unsigned;
+        Nfsstats.srvnqnfs_leases: unsigned;
+        Nfsstats.srvnqnfs_maxleases: unsigned;
+        Nfsstats.srvnqnfs_getleases: unsigned;
+        Nfsstats.srvvop_writes: unsigned;
+    }
+};
+
+// fs/nfs/nfsproto.rs: nfs/nfsproto.h
+const _: () = {
+    use crate::fs::nfs::nfsproto::*;
+
+    c_value! {
+        NFS_PORT = 2049;
+        NFS_PROG = 0x186a3;
+        NFS_VER2 = 2;
+        NFS_VER3 = 3;
+        NFS_VER4 = 4;
+        NFS_V2MAXDATA = 8192;
+        NFS_MAXDGRAMDATA = 32768;
+        NFS_MAXDATA = 0x10000;
+        NFS_MAXPATHLEN = 1024;
+        NFS_MAXNAMLEN = 255;
+        NFS_MAXPKTHDR = 404;
+        NFS_MAXPACKET = 0x10194;
+        NFS_MINPACKET = 20;
+        NFS_FABLKSIZE = 512;
+        NFS_OK = 0;
+        NFSERR_PERM = 1;
+        NFSERR_NOENT = 2;
+        NFSERR_IO = 5;
+        NFSERR_NXIO = 6;
+        NFSERR_ACCES = 13;
+        NFSERR_EXIST = 17;
+        NFSERR_XDEV = 18;
+        NFSERR_NODEV = 19;
+        NFSERR_NOTDIR = 20;
+        NFSERR_ISDIR = 21;
+        NFSERR_INVAL = 22;
+        NFSERR_FBIG = 27;
+        NFSERR_NOSPC = 28;
+        NFSERR_ROFS = 30;
+        NFSERR_MLINK = 31;
+        NFSERR_NAMETOL = 63;
+        NFSERR_NOTEMPTY = 66;
+        NFSERR_DQUOT = 69;
+        NFSERR_STALE = 70;
+        NFSERR_REMOTE = 71;
+        NFSERR_WFLUSH = 99;
+        NFSERR_BADHANDLE = 10001;
+        NFSERR_NOT_SYNC = 10002;
+        NFSERR_BAD_COOKIE = 10003;
+        NFSERR_NOTSUPP = 10004;
+        NFSERR_TOOSMALL = 10005;
+        NFSERR_SERVERFAULT = 10006;
+        NFSERR_BADTYPE = 10007;
+        NFSERR_JUKEBOX = 10008;
+        NFSERR_TRYLATER = 10008;
+        NFSERR_STALEWRITEVERF = 30001;
+        NFSERR_RETVOID = 0x20000000;
+        NFSERR_AUTHERR = 0x40000000;
+        NFSX_UNSIGNED = 4;
+        NFSX_V2FH = 32;
+        NFSX_V2FATTR = 68;
+        NFSX_V2SATTR = 32;
+        NFSX_V2COOKIE = 4;
+        NFSX_V2STATFS = 20;
+        NFSX_V3FH = 28;
+        NFSX_V3FHMAX = 64;
+        NFSX_V3FATTR = 84;
+        NFSX_V3SATTR = 60;
+        NFSX_V3SRVSATTR = 44;
+        NFSX_V3POSTOPATTR = 88;
+        NFSX_V3WCCDATA = 120;
+        NFSX_V3COOKIEVERF = 8;
+        NFSX_V3WRITEVERF = 8;
+        NFSX_V3CREATEVERF = 8;
+        NFSX_V3STATFS = 52;
+        NFSX_V3FSINFO = 48;
+        NFSX_V3PATHCONF = 24;
+        NFSPROC_NULL = 0;
+        NFSPROC_GETATTR = 1;
+        NFSPROC_SETATTR = 2;
+        NFSPROC_LOOKUP = 3;
+        NFSPROC_ACCESS = 4;
+        NFSPROC_READLINK = 5;
+        NFSPROC_READ = 6;
+        NFSPROC_WRITE = 7;
+        NFSPROC_CREATE = 8;
+        NFSPROC_MKDIR = 9;
+        NFSPROC_SYMLINK = 10;
+        NFSPROC_MKNOD = 11;
+        NFSPROC_REMOVE = 12;
+        NFSPROC_RMDIR = 13;
+        NFSPROC_RENAME = 14;
+        NFSPROC_LINK = 15;
+        NFSPROC_READDIR = 16;
+        NFSPROC_READDIRPLUS = 17;
+        NFSPROC_FSSTAT = 18;
+        NFSPROC_FSINFO = 19;
+        NFSPROC_PATHCONF = 20;
+        NFSPROC_COMMIT = 21;
+        NFSPROC_NOOP = 22;
+        NFS_NPROCS = 23;
+        NFSV2PROC_NULL = 0;
+        NFSV2PROC_GETATTR = 1;
+        NFSV2PROC_SETATTR = 2;
+        NFSV2PROC_NOOP = 3;
+        NFSV2PROC_ROOT = 3;
+        NFSV2PROC_LOOKUP = 4;
+        NFSV2PROC_READLINK = 5;
+        NFSV2PROC_READ = 6;
+        NFSV2PROC_WRITECACHE = 3;
+        NFSV2PROC_WRITE = 8;
+        NFSV2PROC_CREATE = 9;
+        NFSV2PROC_REMOVE = 10;
+        NFSV2PROC_RENAME = 11;
+        NFSV2PROC_LINK = 12;
+        NFSV2PROC_SYMLINK = 13;
+        NFSV2PROC_MKDIR = 14;
+        NFSV2PROC_RMDIR = 15;
+        NFSV2PROC_READDIR = 16;
+        NFSV2PROC_STATFS = 17;
+        NFSV3SATTRTIME_DONTCHANGE = 0;
+        NFSV3SATTRTIME_TOSERVER = 1;
+        NFSV3SATTRTIME_TOCLIENT = 2;
+        NFSV3ACCESS_READ = 1;
+        NFSV3ACCESS_LOOKUP = 2;
+        NFSV3ACCESS_MODIFY = 4;
+        NFSV3ACCESS_EXTEND = 8;
+        NFSV3ACCESS_DELETE = 16;
+        NFSV3ACCESS_EXECUTE = 32;
+        NFSV3WRITE_UNSTABLE = 0;
+        NFSV3WRITE_DATASYNC = 1;
+        NFSV3WRITE_FILESYNC = 2;
+        NFSV3CREATE_UNCHECKED = 0;
+        NFSV3CREATE_GUARDED = 1;
+        NFSV3CREATE_EXCLUSIVE = 2;
+        NFSV3FSINFO_LINK = 1;
+        NFSV3FSINFO_SYMLINK = 2;
+        NFSV3FSINFO_HOMOGENEOUS = 8;
+        NFSV3FSINFO_CANSETTIME = 16;
+        NFS_MAXFHSIZE = 64;
+        Nfstype::NFNON = 0;
+        Nfstype::NFREG = 1;
+        Nfstype::NFDIR = 2;
+        Nfstype::NFBLK = 3;
+        Nfstype::NFCHR = 4;
+        Nfstype::NFLNK = 5;
+        Nfstype::NFSOCK = 6;
+        Nfstype::NFFIFO = 7;
+    }
+    c_same_bits! {
+        NFSERR_RETERR = 0x80000000;
+    }
+    // union nfsfh
+    c_layout! { Nfsfh: 64, 4 {
+        fh_bytes: 0, 64;
+    } }
+    // struct nfs_uquad
+    c_layout! { Nfsuint64: 8, 4 {
+        nfsuquad: 0, 8;
+    } }
+    // struct nfs_fattr
+    c_layout! { NfsFattr: 84, 4 {
+        fa_type: 0, 4;
+        fa_mode: 4, 4;
+        fa_nlink: 8, 4;
+        fa_uid: 12, 4;
+        fa_gid: 16, 4;
+        fa_un: 20, 64;
+    } }
+    // struct nfsv2_sattr
+    c_layout! { Nfsv2Sattr: 32, 4 {
+        sa_mode: 0, 4;
+        sa_uid: 4, 4;
+        sa_gid: 8, 4;
+        sa_size: 12, 4;
+        sa_atime: 16, 8;
+        sa_mtime: 24, 8;
+    } }
+    // struct nfsv3_sattr
+    c_layout! { Nfsv3Sattr: 44, 4 {
+        sa_modetrue: 0, 4;
+        sa_mode: 4, 4;
+        sa_uidfalse: 8, 4;
+        sa_gidfalse: 12, 4;
+        sa_sizefalse: 16, 4;
+        sa_atimetype: 20, 4;
+        sa_atime: 24, 8;
+        sa_mtimetype: 32, 4;
+        sa_mtime: 36, 8;
+    } }
+    // struct nfs_statfs
+    c_layout! { NfsStatfs: 52, 4 {
+        sf_un: 0, 52;
+    } }
+    // struct nfsv3_fsinfo
+    c_layout! { Nfsv3Fsinfo: 48, 4 {
+        fs_rtmax: 0, 4;
+        fs_rtpref: 4, 4;
+        fs_rtmult: 8, 4;
+        fs_wtmax: 12, 4;
+        fs_wtpref: 16, 4;
+        fs_wtmult: 20, 4;
+        fs_dtpref: 24, 4;
+        fs_maxfilesize: 28, 8;
+        fs_timedelta: 36, 8;
+        fs_properties: 44, 4;
+    } }
+    // struct nfsv3_pathconf
+    c_layout! { Nfsv3Pathconf: 24, 4 {
+        pc_linkmax: 0, 4;
+        pc_namemax: 4, 4;
+        pc_notrunc: 8, 4;
+        pc_chownrestricted: 12, 4;
+        pc_caseinsensitive: 16, 4;
+        pc_casepreserving: 20, 4;
+    } }
+    // struct nfsv2_time
+    c_layout! { Nfsv2Time: 8, 4 {
+        nfsv2_sec: 0, 4;
+        nfsv2_usec: 4, 4;
+    } }
+    // struct nfsv3_spec
+    c_layout! { Nfsv3Spec: 8, 4 {
+        specdata1: 0, 4;
+        specdata2: 4, 4;
+    } }
+    // struct nfsv3_time
+    c_layout! { Nfsv3Time: 8, 4 {
+        nfsv3_sec: 0, 4;
+        nfsv3_nsec: 4, 4;
+    } }
+    c_field_sign! {
+        Nfsfh.fh_bytes: unsigned;
+        Nfsuint64.nfsuquad: unsigned;
+        NfsFattr.fa_type: unsigned;
+        NfsFattr.fa_mode: unsigned;
+        NfsFattr.fa_nlink: unsigned;
+        NfsFattr.fa_uid: unsigned;
+        NfsFattr.fa_gid: unsigned;
+        Nfsv2Sattr.sa_mode: unsigned;
+        Nfsv2Sattr.sa_uid: unsigned;
+        Nfsv2Sattr.sa_gid: unsigned;
+        Nfsv2Sattr.sa_size: unsigned;
+        Nfsv3Sattr.sa_modetrue: unsigned;
+        Nfsv3Sattr.sa_mode: unsigned;
+        Nfsv3Sattr.sa_uidfalse: unsigned;
+        Nfsv3Sattr.sa_gidfalse: unsigned;
+        Nfsv3Sattr.sa_sizefalse: unsigned;
+        Nfsv3Sattr.sa_atimetype: unsigned;
+        Nfsv3Sattr.sa_mtimetype: unsigned;
+        Nfsv3Fsinfo.fs_rtmax: unsigned;
+        Nfsv3Fsinfo.fs_rtpref: unsigned;
+        Nfsv3Fsinfo.fs_rtmult: unsigned;
+        Nfsv3Fsinfo.fs_wtmax: unsigned;
+        Nfsv3Fsinfo.fs_wtpref: unsigned;
+        Nfsv3Fsinfo.fs_wtmult: unsigned;
+        Nfsv3Fsinfo.fs_dtpref: unsigned;
+        Nfsv3Fsinfo.fs_properties: unsigned;
+        Nfsv3Pathconf.pc_linkmax: unsigned;
+        Nfsv3Pathconf.pc_namemax: unsigned;
+        Nfsv3Pathconf.pc_notrunc: unsigned;
+        Nfsv3Pathconf.pc_chownrestricted: unsigned;
+        Nfsv3Pathconf.pc_caseinsensitive: unsigned;
+        Nfsv3Pathconf.pc_casepreserving: unsigned;
+        Nfsv2Time.nfsv2_sec: unsigned;
+        Nfsv2Time.nfsv2_usec: unsigned;
+        Nfsv3Spec.specdata1: unsigned;
+        Nfsv3Spec.specdata2: unsigned;
+        Nfsv3Time.nfsv3_sec: unsigned;
+        Nfsv3Time.nfsv3_nsec: unsigned;
+    }
+    #[rustfmt::skip]
+    const _: fn(&Nfsv2Time) = |v| {
+        let Nfsv2Time { nfsv2_sec: _, nfsv2_usec: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&Nfsv3Spec) = |v| {
+        let Nfsv3Spec { specdata1: _, specdata2: _ } = v;
+    };
+    #[rustfmt::skip]
+    const _: fn(&Nfsv3Time) = |v| {
+        let Nfsv3Time { nfsv3_sec: _, nfsv3_nsec: _ } = v;
+    };
+};
+
+// fs/nfs/rpcv2.rs: nfs/rpcv2.h
+const _: () = {
+    use crate::fs::nfs::rpcv2::*;
+
+    c_value! {
+        RPC_VER2 = 2;
+        RPCAUTH_NULL = 0;
+        RPCAUTH_UNIX = 1;
+        RPCAUTH_SHORT = 2;
+        RPCAUTH_KERB4 = 4;
+        RPCAUTH_MAXSIZ = 400;
+        RPCVERF_MAXSIZ = 12;
+        RPCAUTH_UNIXGIDS = 16;
+        RPCAKN_FULLNAME = 0;
+        RPCAKN_NICKNAME = 1;
+        RPC_CALL = 0;
+        RPC_REPLY = 1;
+        RPC_MSGACCEPTED = 0;
+        RPC_MSGDENIED = 1;
+        RPC_PROGUNAVAIL = 1;
+        RPC_PROGMISMATCH = 2;
+        RPC_PROCUNAVAIL = 3;
+        RPC_GARBAGE = 4;
+        RPC_MISMATCH = 0;
+        RPC_AUTHERR = 1;
+        AUTH_BADCRED = 1;
+        AUTH_REJECTCRED = 2;
+        AUTH_BADVERF = 3;
+        AUTH_REJECTVERF = 4;
+        AUTH_TOOWEAK = 5;
+        RPC_SIZ = 24;
+        RPC_REPLYSIZ = 28;
+        RPCPROG_MNT = 0x186a5;
+        RPCMNT_VER1 = 1;
+        RPCMNT_VER3 = 3;
+        RPCMNT_MOUNT = 1;
+        RPCMNT_DUMP = 2;
+        RPCMNT_UMOUNT = 3;
+        RPCMNT_UMNTALL = 4;
+        RPCMNT_EXPORT = 5;
+        RPCMNT_NAMELEN = 255;
+        RPCMNT_PATHLEN = 1024;
+        RPCPROG_NFS = 0x186a3;
+    }
 };
 
 // net/if_.rs: net/if.h, net/if_types.h, net/if_dl.h
@@ -649,6 +6982,120 @@ const _: () = {
         sdl_slen: 7, 1;
         sdl_data: 8, 24;
     } }
+    c_field_sign! {
+        IfClonereq.ifcr_total: signed;
+        IfClonereq.ifcr_count: signed;
+        IfClonereq.ifcr_buffer: pointer unsigned;
+        IfRxring.rxr_adjusted: signed;
+        IfRxring.rxr_alive: unsigned;
+        IfRxring.rxr_cwm: unsigned;
+        IfRxring.rxr_lwm: unsigned;
+        IfRxring.rxr_hwm: unsigned;
+        IfRxringInfo.ifr_name: unsigned;
+        IfRxringInfo.ifr_size: unsigned;
+        IfRxrinfo.ifri_total: unsigned;
+        IfTimeval.tv_sec: signed;
+        IfTimeval.tv_usec: signed;
+        IfData.ifi_type: unsigned;
+        IfData.ifi_addrlen: unsigned;
+        IfData.ifi_hdrlen: unsigned;
+        IfData.ifi_link_state: unsigned;
+        IfData.ifi_mtu: unsigned;
+        IfData.ifi_metric: unsigned;
+        IfData.ifi_rdomain: unsigned;
+        IfData.ifi_baudrate: unsigned;
+        IfData.ifi_ipackets: unsigned;
+        IfData.ifi_ierrors: unsigned;
+        IfData.ifi_opackets: unsigned;
+        IfData.ifi_oerrors: unsigned;
+        IfData.ifi_collisions: unsigned;
+        IfData.ifi_ibytes: unsigned;
+        IfData.ifi_obytes: unsigned;
+        IfData.ifi_imcasts: unsigned;
+        IfData.ifi_omcasts: unsigned;
+        IfData.ifi_iqdrops: unsigned;
+        IfData.ifi_oqdrops: unsigned;
+        IfData.ifi_noproto: unsigned;
+        IfData.ifi_capabilities: unsigned;
+        IfMsghdr.ifm_msglen: unsigned;
+        IfMsghdr.ifm_version: unsigned;
+        IfMsghdr.ifm_type: unsigned;
+        IfMsghdr.ifm_hdrlen: unsigned;
+        IfMsghdr.ifm_index: unsigned;
+        IfMsghdr.ifm_tableid: unsigned;
+        IfMsghdr.ifm_pad1: unsigned;
+        IfMsghdr.ifm_pad2: unsigned;
+        IfMsghdr.ifm_addrs: signed;
+        IfMsghdr.ifm_flags: signed;
+        IfMsghdr.ifm_xflags: signed;
+        IfaMsghdr.ifam_msglen: unsigned;
+        IfaMsghdr.ifam_version: unsigned;
+        IfaMsghdr.ifam_type: unsigned;
+        IfaMsghdr.ifam_hdrlen: unsigned;
+        IfaMsghdr.ifam_index: unsigned;
+        IfaMsghdr.ifam_tableid: unsigned;
+        IfaMsghdr.ifam_pad1: unsigned;
+        IfaMsghdr.ifam_pad2: unsigned;
+        IfaMsghdr.ifam_addrs: signed;
+        IfaMsghdr.ifam_flags: signed;
+        IfaMsghdr.ifam_metric: signed;
+        IfAnnouncemsghdr.ifan_msglen: unsigned;
+        IfAnnouncemsghdr.ifan_version: unsigned;
+        IfAnnouncemsghdr.ifan_type: unsigned;
+        IfAnnouncemsghdr.ifan_hdrlen: unsigned;
+        IfAnnouncemsghdr.ifan_index: unsigned;
+        IfAnnouncemsghdr.ifan_what: unsigned;
+        IfAnnouncemsghdr.ifan_name: unsigned;
+        IfIeee80211Data.ifie_channel: unsigned;
+        IfIeee80211Data.ifie_nwid_len: unsigned;
+        IfIeee80211Data.ifie_flags: unsigned;
+        IfIeee80211Data.ifie_xflags: unsigned;
+        IfIeee80211Data.ifie_nwid: unsigned;
+        IfIeee80211Data.ifie_addr: unsigned;
+        IfIeee80211Msghdr.ifim_msglen: unsigned;
+        IfIeee80211Msghdr.ifim_version: unsigned;
+        IfIeee80211Msghdr.ifim_type: unsigned;
+        IfIeee80211Msghdr.ifim_hdrlen: unsigned;
+        IfIeee80211Msghdr.ifim_index: unsigned;
+        IfIeee80211Msghdr.ifim_tableid: unsigned;
+        IfNameindexMsg.if_index: unsigned;
+        IfNameindexMsg.if_name: unsigned;
+        IfgAttrib.ifg_carp_demoted: signed;
+        Ifgroupreq.ifgr_name: unsigned;
+        Ifgroupreq.ifgr_len: unsigned;
+        Ifreq.ifr_name: unsigned;
+        Ifaliasreq.ifra_name: unsigned;
+        Ifmediareq.ifm_name: unsigned;
+        Ifmediareq.ifm_current: unsigned;
+        Ifmediareq.ifm_mask: unsigned;
+        Ifmediareq.ifm_status: unsigned;
+        Ifmediareq.ifm_active: unsigned;
+        Ifmediareq.ifm_count: signed;
+        Ifmediareq.ifm_ulist: pointer unsigned;
+        Ifkalivereq.ikar_name: unsigned;
+        Ifkalivereq.ikar_timeo: signed;
+        Ifkalivereq.ikar_cnt: signed;
+        Ifconf.ifc_len: signed;
+        IfLaddrreq.iflr_name: unsigned;
+        IfLaddrreq.flags: unsigned;
+        IfLaddrreq.prefixlen: unsigned;
+        IfAfreq.ifar_name: unsigned;
+        IfAfreq.ifar_af: unsigned;
+        IfParent.ifp_name: unsigned;
+        IfParent.ifp_parent: unsigned;
+        IfSffpage.sff_ifname: unsigned;
+        IfSffpage.sff_addr: unsigned;
+        IfSffpage.sff_page: unsigned;
+        IfSffpage.sff_data: unsigned;
+        SockaddrDl.sdl_len: unsigned;
+        SockaddrDl.sdl_family: unsigned;
+        SockaddrDl.sdl_index: unsigned;
+        SockaddrDl.sdl_type: unsigned;
+        SockaddrDl.sdl_nlen: unsigned;
+        SockaddrDl.sdl_alen: unsigned;
+        SockaddrDl.sdl_slen: unsigned;
+        SockaddrDl.sdl_data: unsigned;
+    }
 };
 
 // net/pfvar.rs: net/pfvar.h
@@ -1712,6 +8159,338 @@ const _: () = {
         pfrio_flags: 1096, 4;
         pfrio_ticket: 1100, 4;
     } }
+    c_field_sign! {
+        PfAddr.addr8: unsigned;
+        PfOsfpIoctl.fp_tcpopts: unsigned;
+        PfOsfpIoctl.fp_wsize: unsigned;
+        PfOsfpIoctl.fp_psize: unsigned;
+        PfOsfpIoctl.fp_mss: unsigned;
+        PfOsfpIoctl.fp_flags: unsigned;
+        PfOsfpIoctl.fp_optcnt: unsigned;
+        PfOsfpIoctl.fp_wscale: unsigned;
+        PfOsfpIoctl.fp_ttl: unsigned;
+        PfOsfpIoctl.fp_getnum: signed;
+        PfOsfpIoctlEntry.fp_os: unsigned;
+        PfOsfpIoctlEntry.fp_enflags: signed;
+        PfOsfpIoctlEntry.fp_class_nm: unsigned;
+        PfOsfpIoctlEntry.fp_version_nm: unsigned;
+        PfOsfpIoctlEntry.fp_subtype_nm: unsigned;
+        PfsyncStateScrub.pfss_flags: unsigned;
+        PfsyncStateScrub.pfss_ttl: unsigned;
+        PfsyncStateScrub.scrub_flag: unsigned;
+        PfsyncStateScrub.pfss_ts_mod: unsigned;
+        PfsyncStatePeer.seqlo: unsigned;
+        PfsyncStatePeer.seqhi: unsigned;
+        PfsyncStatePeer.seqdiff: unsigned;
+        PfsyncStatePeer.max_win: unsigned;
+        PfsyncStatePeer.mss: unsigned;
+        PfsyncStatePeer.state: unsigned;
+        PfsyncStatePeer.wscale: unsigned;
+        PfsyncStatePeer.pad: unsigned;
+        PfsyncStateKey.port: unsigned;
+        PfsyncStateKey.rdomain: unsigned;
+        PfsyncStateKey.af: unsigned;
+        PfsyncStateKey.pad: unsigned;
+        PfsyncState.id: unsigned;
+        PfsyncState.ifname: unsigned;
+        PfsyncState.rule: unsigned;
+        PfsyncState.anchor: unsigned;
+        PfsyncState.nat_rule: unsigned;
+        PfsyncState.creation: unsigned;
+        PfsyncState.expire: unsigned;
+        PfsyncState.creatorid: unsigned;
+        PfsyncState.rtableid: signed;
+        PfsyncState.max_mss: unsigned;
+        PfsyncState.af: unsigned;
+        PfsyncState.proto: unsigned;
+        PfsyncState.direction: unsigned;
+        PfsyncState.log: unsigned;
+        PfsyncState.rt: unsigned;
+        PfsyncState.timeout: unsigned;
+        PfsyncState.sync_flags: unsigned;
+        PfsyncState.updates: unsigned;
+        PfsyncState.min_ttl: unsigned;
+        PfsyncState.set_tos: unsigned;
+        PfsyncState.state_flags: unsigned;
+        PfsyncState.set_prio: unsigned;
+        PfrAddr.pfra_ifname: unsigned;
+        PfrAddr.pfra_states: unsigned;
+        PfrAddr.pfra_weight: unsigned;
+        PfrAddr.pfra_af: unsigned;
+        PfrAddr.pfra_net: unsigned;
+        PfrAddr.pfra_not: unsigned;
+        PfrAddr.pfra_fback: unsigned;
+        PfrAddr.pfra_type: unsigned;
+        PfrAddr.pad: unsigned;
+        PfrAstats.pfras_tzero: signed;
+        PfrTable.pfrt_anchor: unsigned;
+        PfrTable.pfrt_name: unsigned;
+        PfrTable.pfrt_flags: unsigned;
+        PfrTable.pfrt_fback: unsigned;
+        PfrTstats.pfrts_match: unsigned;
+        PfrTstats.pfrts_nomatch: unsigned;
+        PfrTstats.pfrts_tzero: signed;
+        PfrTstats.pfrts_cnt: signed;
+        PfrTstats.pfrts_refcnt: signed;
+        PfiocNatlook.rdomain: unsigned;
+        PfiocNatlook.rrdomain: unsigned;
+        PfiocNatlook.sport: unsigned;
+        PfiocNatlook.dport: unsigned;
+        PfiocNatlook.rsport: unsigned;
+        PfiocNatlook.rdport: unsigned;
+        PfiocNatlook.af: unsigned;
+        PfiocNatlook.proto: unsigned;
+        PfiocNatlook.direction: unsigned;
+        PfiocStates.ps_len: unsigned;
+        PfiocStates.ps_buf: pointer unsigned;
+        PfiocSrcNodes.psn_len: unsigned;
+        PfiocSrcNodes.psn_buf: pointer unsigned;
+        PfiocTm.timeout: signed;
+        PfiocTm.seconds: signed;
+        PfiocLimit.index: signed;
+        PfiocLimit.limit: unsigned;
+        PfiocRuleset.nr: unsigned;
+        PfiocRuleset.path: unsigned;
+        PfiocRuleset.name: unsigned;
+        PfiocTrans.size: signed;
+        PfiocTrans.esize: signed;
+        PfiocTransE.type_: signed;
+        PfiocTransE.anchor: unsigned;
+        PfiocTransE.ticket: unsigned;
+        PfiocIface.pfiio_name: unsigned;
+        PfiocIface.pfiio_esize: signed;
+        PfiocIface.pfiio_size: signed;
+        PfiocIface.pfiio_nzero: signed;
+        PfiocIface.pfiio_flags: signed;
+        PfiocSynflwats.hiwat: unsigned;
+        PfiocSynflwats.lowat: unsigned;
+        PfiocRate.limit: unsigned;
+        PfiocRate.seconds: unsigned;
+        PfiocStatelim.ticket: unsigned;
+        PfiocStatelim.name: unsigned;
+        PfiocStatelim.id: unsigned;
+        PfiocStatelim.limit: unsigned;
+        PfiocStatelim.description: unsigned;
+        PfiocStatelim.inuse: unsigned;
+        PfiocStatelim.admitted: unsigned;
+        PfiocStatelim.hardlimited: unsigned;
+        PfiocStatelim.ratelimited: unsigned;
+        PfiocSourcelim.ticket: unsigned;
+        PfiocSourcelim.name: unsigned;
+        PfiocSourcelim.id: unsigned;
+        PfiocSourcelim.entries: unsigned;
+        PfiocSourcelim.limit: unsigned;
+        PfiocSourcelim.overload_tblname: unsigned;
+        PfiocSourcelim.overload_hwm: unsigned;
+        PfiocSourcelim.overload_lwm: unsigned;
+        PfiocSourcelim.inet_prefix: unsigned;
+        PfiocSourcelim.inet6_prefix: unsigned;
+        PfiocSourcelim.description: unsigned;
+        PfiocSourcelim.nentries: unsigned;
+        PfiocSourcelim.inuse: unsigned;
+        PfiocSourcelim.addrallocs: unsigned;
+        PfiocSourcelim.addrnomem: unsigned;
+        PfiocSourcelim.admitted: unsigned;
+        PfiocSourcelim.addrlimited: unsigned;
+        PfiocSourcelim.hardlimited: unsigned;
+        PfiocSourcelim.ratelimited: unsigned;
+        PfiocSourceEntry.af: unsigned;
+        PfiocSourceEntry.rdomain: unsigned;
+        PfiocSourceEntry.inuse: unsigned;
+        PfiocSourceEntry.admitted: unsigned;
+        PfiocSourceEntry.hardlimited: unsigned;
+        PfiocSourceEntry.ratelimited: unsigned;
+        PfiocSource.name: unsigned;
+        PfiocSource.id: unsigned;
+        PfiocSource.inet_prefix: unsigned;
+        PfiocSource.inet6_prefix: unsigned;
+        PfiocSource.limit: unsigned;
+        PfiocSource.entry_size: unsigned;
+        PfiocSource.entrieslen: unsigned;
+        PfiocSourceKill.name: unsigned;
+        PfiocSourceKill.id: unsigned;
+        PfiocSourceKill.rdomain: unsigned;
+        PfiocSourceKill.af: unsigned;
+        PfiocSourceKill.rmstates: unsigned;
+        PfAddrWrapV.bytes: unsigned;
+        PfAddrWrapWire.type_: unsigned;
+        PfAddrWrapWire.iflags: unsigned;
+        PfRuleUid.uid: unsigned;
+        PfRuleUid.op: unsigned;
+        PfRuleGid.gid: unsigned;
+        PfRuleGid.op: unsigned;
+        PfRuleAddrWire.port: unsigned;
+        PfRuleAddrWire.neg: unsigned;
+        PfRuleAddrWire.port_op: unsigned;
+        PfRuleAddrWire.weight: unsigned;
+        PfThreshold.limit: unsigned;
+        PfThreshold.seconds: unsigned;
+        PfThreshold.count: unsigned;
+        PfThreshold.last: unsigned;
+        PfPoolhashkey.key8: unsigned;
+        PfPoolWire.ifname: unsigned;
+        PfPoolWire.tblidx: signed;
+        PfPoolWire.states: unsigned;
+        PfPoolWire.curweight: signed;
+        PfPoolWire.weight: unsigned;
+        PfPoolWire.proxy_port: unsigned;
+        PfPoolWire.port_op: unsigned;
+        PfPoolWire.opts: unsigned;
+        PfRuleConnRate.limit: unsigned;
+        PfRuleConnRate.seconds: unsigned;
+        PfRuleLimiter.id: unsigned;
+        PfRuleLimiter.limiter_action: signed;
+        PfRuleDivert.port: unsigned;
+        PfRuleDivert.type_: unsigned;
+        PfRuleWire.label: unsigned;
+        PfRuleWire.ifname: unsigned;
+        PfRuleWire.rcv_ifname: unsigned;
+        PfRuleWire.qname: unsigned;
+        PfRuleWire.pqname: unsigned;
+        PfRuleWire.tagname: unsigned;
+        PfRuleWire.match_tagname: unsigned;
+        PfRuleWire.overload_tblname: unsigned;
+        PfRuleWire.evaluations: unsigned;
+        PfRuleWire.packets: unsigned;
+        PfRuleWire.bytes: unsigned;
+        PfRuleWire.os_fingerprint: unsigned;
+        PfRuleWire.rtableid: signed;
+        PfRuleWire.onrdomain: signed;
+        PfRuleWire.timeout: unsigned;
+        PfRuleWire.states_cur: unsigned;
+        PfRuleWire.states_tot: unsigned;
+        PfRuleWire.max_states: unsigned;
+        PfRuleWire.src_nodes: unsigned;
+        PfRuleWire.max_src_nodes: unsigned;
+        PfRuleWire.max_src_states: unsigned;
+        PfRuleWire.max_src_conn: unsigned;
+        PfRuleWire.qid: unsigned;
+        PfRuleWire.pqid: unsigned;
+        PfRuleWire.rt_listid: unsigned;
+        PfRuleWire.nr: unsigned;
+        PfRuleWire.prob: unsigned;
+        PfRuleWire.cuid: unsigned;
+        PfRuleWire.cpid: signed;
+        PfRuleWire.return_icmp: unsigned;
+        PfRuleWire.return_icmp6: unsigned;
+        PfRuleWire.max_mss: unsigned;
+        PfRuleWire.tag: unsigned;
+        PfRuleWire.match_tag: unsigned;
+        PfRuleWire.scrub_flags: unsigned;
+        PfRuleWire.delay: unsigned;
+        PfRuleWire.rule_flag: unsigned;
+        PfRuleWire.action: unsigned;
+        PfRuleWire.direction: unsigned;
+        PfRuleWire.log: unsigned;
+        PfRuleWire.logif: unsigned;
+        PfRuleWire.quick: unsigned;
+        PfRuleWire.ifnot: unsigned;
+        PfRuleWire.match_tag_not: unsigned;
+        PfRuleWire.keep_state: unsigned;
+        PfRuleWire.af: unsigned;
+        PfRuleWire.proto: unsigned;
+        PfRuleWire.type_: unsigned;
+        PfRuleWire.code: unsigned;
+        PfRuleWire.flags: unsigned;
+        PfRuleWire.flagset: unsigned;
+        PfRuleWire.min_ttl: unsigned;
+        PfRuleWire.allow_opts: unsigned;
+        PfRuleWire.rt: unsigned;
+        PfRuleWire.return_ttl: unsigned;
+        PfRuleWire.tos: unsigned;
+        PfRuleWire.set_tos: unsigned;
+        PfRuleWire.anchor_relative: unsigned;
+        PfRuleWire.anchor_wildcard: unsigned;
+        PfRuleWire.flush: unsigned;
+        PfRuleWire.prio: unsigned;
+        PfRuleWire.set_prio: unsigned;
+        PfRuleWire.naf: unsigned;
+        PfRuleWire.rcvifnot: unsigned;
+        PfRuleWire.exptime: signed;
+        PfSrcNodeWire.bytes: unsigned;
+        PfSrcNodeWire.packets: unsigned;
+        PfSrcNodeWire.states: unsigned;
+        PfSrcNodeWire.conn: unsigned;
+        PfSrcNodeWire.creation: signed;
+        PfSrcNodeWire.expire: signed;
+        PfSrcNodeWire.af: unsigned;
+        PfSrcNodeWire.naf: unsigned;
+        PfSrcNodeWire.type_: unsigned;
+        PfiKifWire.pfik_name: unsigned;
+        PfiKifWire.pfik_tzero: signed;
+        PfiKifWire.pfik_flags: signed;
+        PfiKifWire.pfik_flags_new: signed;
+        PfiKifWire.pfik_states: signed;
+        PfiKifWire.pfik_rules: signed;
+        PfiKifWire.pfik_routes: signed;
+        PfiKifWire.pfik_srcnodes: signed;
+        PfiKifWire.pfik_flagrefs: signed;
+        PfStatusWire.counters: unsigned;
+        PfStatusWire.lcounters: unsigned;
+        PfStatusWire.fcounters: unsigned;
+        PfStatusWire.scounters: unsigned;
+        PfStatusWire.ncounters: unsigned;
+        PfStatusWire.stateid: unsigned;
+        PfStatusWire.syncookies_inflight: unsigned;
+        PfStatusWire.since: signed;
+        PfStatusWire.running: unsigned;
+        PfStatusWire.states: unsigned;
+        PfStatusWire.states_halfopen: unsigned;
+        PfStatusWire.src_nodes: unsigned;
+        PfStatusWire.fragments: unsigned;
+        PfStatusWire.debug: unsigned;
+        PfStatusWire.hostid: unsigned;
+        PfStatusWire.reass: unsigned;
+        PfStatusWire.syncookies_active: unsigned;
+        PfStatusWire.syncookies_mode: unsigned;
+        PfStatusWire.pad: unsigned;
+        PfStatusWire.ifname: unsigned;
+        PfStatusWire.pf_chksum: unsigned;
+        PfQueueBwspec.absolute: unsigned;
+        PfQueueBwspec.percent: unsigned;
+        PfQueueScspec.d: unsigned;
+        PfQueueFqspec.flows: unsigned;
+        PfQueueFqspec.quantum: unsigned;
+        PfQueueFqspec.target: unsigned;
+        PfQueueFqspec.interval: unsigned;
+        PfQueuespecWire.qname: unsigned;
+        PfQueuespecWire.parent: unsigned;
+        PfQueuespecWire.ifname: unsigned;
+        PfQueuespecWire.flags: unsigned;
+        PfQueuespecWire.qlimit: unsigned;
+        PfQueuespecWire.qid: unsigned;
+        PfQueuespecWire.parent_qid: unsigned;
+        PfStateCmp.id: unsigned;
+        PfStateCmp.creatorid: unsigned;
+        PfStateCmp.direction: unsigned;
+        PfStateCmp.pad: unsigned;
+        PfiocRule.action: unsigned;
+        PfiocRule.ticket: unsigned;
+        PfiocRule.nr: unsigned;
+        PfiocRule.anchor: unsigned;
+        PfiocRule.anchor_call: unsigned;
+        PfiocSrcNodeKill.psnk_af: unsigned;
+        PfiocSrcNodeKill.psnk_killed: unsigned;
+        PfiocStateKill.psk_af: unsigned;
+        PfiocStateKill.psk_proto: signed;
+        PfiocStateKill.psk_ifname: unsigned;
+        PfiocStateKill.psk_label: unsigned;
+        PfiocStateKill.psk_killed: unsigned;
+        PfiocStateKill.psk_rdomain: unsigned;
+        PfiocQueue.ticket: unsigned;
+        PfiocQueue.nr: unsigned;
+        PfiocQstats.ticket: unsigned;
+        PfiocQstats.nr: unsigned;
+        PfiocQstats.nbytes: signed;
+        PfiocTable.pfrio_esize: signed;
+        PfiocTable.pfrio_size: signed;
+        PfiocTable.pfrio_size2: signed;
+        PfiocTable.pfrio_nadd: signed;
+        PfiocTable.pfrio_ndel: signed;
+        PfiocTable.pfrio_nchange: signed;
+        PfiocTable.pfrio_flags: signed;
+        PfiocTable.pfrio_ticket: unsigned;
+    }
 };
 
 // net/socket.rs: sys/socket.h
@@ -1941,6 +8720,31 @@ const _: () = {
         msg_hdr: 0, 48;
         msg_len: 48, 4;
     } }
+    c_field_sign! {
+        Linger.l_onoff: signed;
+        Linger.l_linger: signed;
+        Sockaddr.sa_len: unsigned;
+        Sockaddr.sa_family: unsigned;
+        Sockaddr.sa_data: unsigned;
+        SockaddrStorage.ss_len: unsigned;
+        SockaddrStorage.ss_family: unsigned;
+        SockaddrStorage.__ss_pad1: unsigned;
+        SockaddrStorage.__ss_pad2: unsigned;
+        SockaddrStorage.__ss_pad3: unsigned;
+        Sockproto.sp_family: unsigned;
+        Sockproto.sp_protocol: unsigned;
+        Sockpeercred.uid: unsigned;
+        Sockpeercred.gid: unsigned;
+        Sockpeercred.pid: signed;
+        Cmsghdr.cmsg_len: unsigned;
+        Cmsghdr.cmsg_level: signed;
+        Cmsghdr.cmsg_type: signed;
+        Msghdr.msg_namelen: unsigned;
+        Msghdr.msg_iovlen: unsigned;
+        Msghdr.msg_controllen: unsigned;
+        Msghdr.msg_flags: signed;
+        Mmsghdr.msg_len: unsigned;
+    }
 };
 
 // netinet/ip.rs: netinet/ip.h
@@ -2063,5 +8867,1735 @@ const _: () = {
         ippseudo_p: 9, 1;
         ippseudo_len: 10, 2;
     } }
+    c_field_sign! {
+        Ip.ip_tos: unsigned;
+        Ip.ip_len: unsigned;
+        Ip.ip_id: unsigned;
+        Ip.ip_off: unsigned;
+        Ip.ip_ttl: unsigned;
+        Ip.ip_p: unsigned;
+        Ip.ip_sum: unsigned;
+        IptTa.ipt_time: unsigned;
+        IpTimestamp.ipt_code: unsigned;
+        IpTimestamp.ipt_len: unsigned;
+        IpTimestamp.ipt_ptr: unsigned;
+        Ippseudo.ippseudo_pad: unsigned;
+        Ippseudo.ippseudo_p: unsigned;
+        Ippseudo.ippseudo_len: unsigned;
+    }
+};
+
+// proc/exec.rs: sys/exec.h
+const _: () = {
+    use crate::proc::exec::*;
+
+    // struct ps_strings
+    c_layout! { PsStrings: 32, 8 {
+        ps_argvstr: 0, 8;
+        ps_nargvstr: 8, 4;
+        ps_envstr: 16, 8;
+        ps_nenvstr: 24, 4;
+    } }
+    c_field_sign! {
+        PsStrings.ps_nargvstr: signed;
+        PsStrings.ps_nenvstr: signed;
+    }
+};
+
+// proc/exec_elf.rs: sys/exec_elf.h
+const _: () = {
+    use crate::proc::exec_elf::*;
+
+    c_value! {
+        EI_NIDENT = 16;
+        EI_MAG0 = 0;
+        EI_MAG1 = 1;
+        EI_MAG2 = 2;
+        EI_MAG3 = 3;
+        EI_CLASS = 4;
+        EI_DATA = 5;
+        EI_VERSION = 6;
+        EI_OSABI = 7;
+        EI_ABIVERSION = 8;
+        ELFCLASS64 = 2;
+        ELFDATA2LSB = 1;
+        EV_CURRENT = 1;
+        ELFOSABI_SYSV = 0;
+        ELFOSABI_OPENBSD = 12;
+        ET_EXEC = 2;
+        ET_DYN = 3;
+        ET_CORE = 4;
+        EM_AMD64 = 62;
+        EM_AARCH64 = 183;
+        PN_XNUM = 65535;
+        SHT_NULL = 0;
+        SHT_STRTAB = 3;
+        PT_NULL = 0;
+        PT_LOAD = 1;
+        PT_DYNAMIC = 2;
+        PT_INTERP = 3;
+        PT_NOTE = 4;
+        PT_SHLIB = 5;
+        PT_PHDR = 6;
+        PT_TLS = 7;
+        PT_GNU_EH_FRAME = 0x6474e550;
+        PT_GNU_RELRO = 0x6474e552;
+        PT_OPENBSD_MUTABLE = 0x65a3dbe5;
+        PT_OPENBSD_RANDOMIZE = 0x65a3dbe6;
+        PT_OPENBSD_WXNEEDED = 0x65a3dbe7;
+        PT_OPENBSD_NOBTCFI = 0x65a3dbe8;
+        PT_OPENBSD_SYSCALLS = 0x65a3dbe9;
+        PT_OPENBSD_BOOTDATA = 0x65a41be6;
+        PF_X = 1;
+        PF_W = 2;
+        PF_R = 4;
+        PF_ISVNODE = 0x100000;
+        PF_OPENBSD_MUTABLE = 0x8000000;
+        DT_NULL = 0;
+        DT_TEXTREL = 22;
+        NT_OPENBSD_PROF = 2;
+        NT_OPENBSD_PROCINFO = 10;
+        NT_OPENBSD_AUXV = 11;
+        NT_OPENBSD_REGS = 20;
+        NT_OPENBSD_FPREGS = 21;
+        NT_OPENBSD_PACMASK = 24;
+        ELFCORE_PROCINFO_VERSION = 1;
+        ELFROUNDSIZE = 4;
+        ELF_NO_ADDR = 0xffffffffffffffff;
+        aux_id::AUX_null = 0;
+        aux_id::AUX_ignore = 1;
+        aux_id::AUX_execfd = 2;
+        aux_id::AUX_phdr = 3;
+        aux_id::AUX_phent = 4;
+        aux_id::AUX_phnum = 5;
+        aux_id::AUX_pagesz = 6;
+        aux_id::AUX_base = 7;
+        aux_id::AUX_flags = 8;
+        aux_id::AUX_entry = 9;
+        aux_id::AUX_hwcap = 25;
+        aux_id::AUX_hwcap2 = 26;
+        aux_id::AUX_sun_uid = 2000;
+        aux_id::AUX_sun_ruid = 2001;
+        aux_id::AUX_sun_gid = 2002;
+        aux_id::AUX_sun_rgid = 2003;
+        aux_id::AUX_openbsd_timekeep = 4000;
+        aux_id::AUX_openbsd_execpath = 4001;
+        ELF_AUX_ENTRIES = 12;
+        ELF_AUX_WORDS = 24;
+    }
+    c_string! {
+        &ELFMAG => b"\x7fELF";
+        ELF_SHSTRTAB.as_bytes() => b".shstrtab";
+    }
+    c_sign! {
+        Elf64Addr: unsigned;
+        Elf64Off: unsigned;
+        Elf64Word: unsigned;
+        Elf64Xword: unsigned;
+        Elf64Half: unsigned;
+        Elf64Shalf: signed;
+    }
+    // Elf64_Addr
+    c_layout! { Elf64Addr: 8, 8 {} }
+    // Elf64_Off
+    c_layout! { Elf64Off: 8, 8 {} }
+    // Elf64_Word
+    c_layout! { Elf64Word: 4, 4 {} }
+    // Elf64_Xword
+    c_layout! { Elf64Xword: 8, 8 {} }
+    // Elf64_Half
+    c_layout! { Elf64Half: 2, 2 {} }
+    // Elf64_Ehdr
+    c_layout! { Elf64Ehdr: 64, 8 {
+        e_ident: 0, 16;
+        e_type: 16, 2;
+        e_machine: 18, 2;
+        e_version: 20, 4;
+        e_entry: 24, 8;
+        e_phoff: 32, 8;
+        e_shoff: 40, 8;
+        e_flags: 48, 4;
+        e_ehsize: 52, 2;
+        e_phentsize: 54, 2;
+        e_phnum: 56, 2;
+        e_shentsize: 58, 2;
+        e_shnum: 60, 2;
+        e_shstrndx: 62, 2;
+    } }
+    // Elf64_Shdr
+    c_layout! { Elf64Shdr: 64, 8 {
+        sh_name: 0, 4;
+        sh_type: 4, 4;
+        sh_flags: 8, 8;
+        sh_addr: 16, 8;
+        sh_offset: 24, 8;
+        sh_size: 32, 8;
+        sh_link: 40, 4;
+        sh_info: 44, 4;
+        sh_addralign: 48, 8;
+        sh_entsize: 56, 8;
+    } }
+    // Elf64_Shdr
+    c_layout! { ElfShdr: 64, 8 {} }
+    // Elf64_Phdr
+    c_layout! { Elf64Phdr: 56, 8 {
+        p_type: 0, 4;
+        p_flags: 4, 4;
+        p_offset: 8, 8;
+        p_vaddr: 16, 8;
+        p_paddr: 24, 8;
+        p_filesz: 32, 8;
+        p_memsz: 40, 8;
+        p_align: 48, 8;
+    } }
+    // Elf64_Ehdr
+    c_layout! { ElfEhdr: 64, 8 {} }
+    // Elf64_Phdr
+    c_layout! { ElfPhdr: 56, 8 {} }
+    // Elf64_Note
+    c_layout! { Elf64Note: 12, 4 {
+        namesz: 0, 4;
+        descsz: 4, 4;
+        r#type: 8, 4;
+    } }
+    // Elf64_Note
+    c_layout! { ElfNote: 12, 4 {} }
+    // Elf64_Dyn
+    c_layout! { Elf64Dyn: 16, 8 {
+        d_tag: 0, 8;
+        d_un: 8, 8;
+    } }
+    // Elf64_Dyn
+    c_layout! { ElfDyn: 16, 8 {} }
+    // struct elfcore_procinfo
+    c_layout! { ElfcoreProcinfo: 104, 4 {
+        cpi_version: 0, 4;
+        cpi_cpisize: 4, 4;
+        cpi_signo: 8, 4;
+        cpi_sigcode: 12, 4;
+        cpi_sigpend: 16, 4;
+        cpi_sigmask: 20, 4;
+        cpi_sigignore: 24, 4;
+        cpi_sigcatch: 28, 4;
+        cpi_pid: 32, 4;
+        cpi_ppid: 36, 4;
+        cpi_pgrp: 40, 4;
+        cpi_sid: 44, 4;
+        cpi_ruid: 48, 4;
+        cpi_euid: 52, 4;
+        cpi_svuid: 56, 4;
+        cpi_rgid: 60, 4;
+        cpi_egid: 64, 4;
+        cpi_svgid: 68, 4;
+        cpi_name: 72, 32;
+    } }
+    // Elf64_Shalf
+    c_layout! { Elf64Shalf: 4, 4 {} }
+    // Aux64Info
+    c_layout! { Aux64Info: 16, 8 {
+        au_id: 0, 4;
+        au_v: 8, 8;
+    } }
+    // Aux64Info
+    c_layout! { AuxInfo: 16, 8 {} }
+    c_field_sign! {
+        Elf64Ehdr.e_ident: unsigned;
+        Elf64Ehdr.e_type: unsigned;
+        Elf64Ehdr.e_machine: unsigned;
+        Elf64Ehdr.e_version: unsigned;
+        Elf64Ehdr.e_entry: unsigned;
+        Elf64Ehdr.e_phoff: unsigned;
+        Elf64Ehdr.e_shoff: unsigned;
+        Elf64Ehdr.e_flags: unsigned;
+        Elf64Ehdr.e_ehsize: unsigned;
+        Elf64Ehdr.e_phentsize: unsigned;
+        Elf64Ehdr.e_phnum: unsigned;
+        Elf64Ehdr.e_shentsize: unsigned;
+        Elf64Ehdr.e_shnum: unsigned;
+        Elf64Ehdr.e_shstrndx: unsigned;
+        Elf64Shdr.sh_name: unsigned;
+        Elf64Shdr.sh_type: unsigned;
+        Elf64Shdr.sh_flags: unsigned;
+        Elf64Shdr.sh_addr: unsigned;
+        Elf64Shdr.sh_offset: unsigned;
+        Elf64Shdr.sh_size: unsigned;
+        Elf64Shdr.sh_link: unsigned;
+        Elf64Shdr.sh_info: unsigned;
+        Elf64Shdr.sh_addralign: unsigned;
+        Elf64Shdr.sh_entsize: unsigned;
+        Elf64Phdr.p_type: unsigned;
+        Elf64Phdr.p_flags: unsigned;
+        Elf64Phdr.p_offset: unsigned;
+        Elf64Phdr.p_vaddr: unsigned;
+        Elf64Phdr.p_paddr: unsigned;
+        Elf64Phdr.p_filesz: unsigned;
+        Elf64Phdr.p_memsz: unsigned;
+        Elf64Phdr.p_align: unsigned;
+        Elf64Note.namesz: unsigned;
+        Elf64Note.descsz: unsigned;
+        Elf64Note.r#type: unsigned;
+        Elf64Dyn.d_tag: unsigned;
+        ElfcoreProcinfo.cpi_version: unsigned;
+        ElfcoreProcinfo.cpi_cpisize: unsigned;
+        ElfcoreProcinfo.cpi_signo: unsigned;
+        ElfcoreProcinfo.cpi_sigcode: unsigned;
+        ElfcoreProcinfo.cpi_sigpend: unsigned;
+        ElfcoreProcinfo.cpi_sigmask: unsigned;
+        ElfcoreProcinfo.cpi_sigignore: unsigned;
+        ElfcoreProcinfo.cpi_sigcatch: unsigned;
+        ElfcoreProcinfo.cpi_pid: signed;
+        ElfcoreProcinfo.cpi_ppid: signed;
+        ElfcoreProcinfo.cpi_pgrp: signed;
+        ElfcoreProcinfo.cpi_sid: signed;
+        ElfcoreProcinfo.cpi_ruid: unsigned;
+        ElfcoreProcinfo.cpi_euid: unsigned;
+        ElfcoreProcinfo.cpi_svuid: unsigned;
+        ElfcoreProcinfo.cpi_rgid: unsigned;
+        ElfcoreProcinfo.cpi_egid: unsigned;
+        ElfcoreProcinfo.cpi_svgid: unsigned;
+        ElfcoreProcinfo.cpi_name: not signed;
+        Aux64Info.au_id: signed;
+        Aux64Info.au_v: unsigned;
+    }
+};
+
+// proc/futex.rs: sys/futex.h
+const _: () = {
+    use crate::proc::futex::*;
+
+    c_value! {
+        FUTEX_OP_MASK = 127;
+        FUTEX_WAIT = 1;
+        FUTEX_WAKE = 2;
+        FUTEX_REQUEUE = 3;
+        FUTEX_FLAG_MASK = 65408;
+        FUTEX_PRIVATE_FLAG = 128;
+        FUTEX_WAIT_PRIVATE = 129;
+        FUTEX_WAKE_PRIVATE = 130;
+        FUTEX_REQUEUE_PRIVATE = 131;
+    }
+};
+
+// proc/machdep.rs: machine/cpu.h
+const _: () = {
+    use crate::proc::machdep::*;
+
+    c_value! {
+        arm64::CPU_ID_AA64ISAR0 = 2;
+        arm64::CPU_ID_AA64ISAR1 = 3;
+    }
+};
+
+// proc/pledge.rs: sys/pledge.h
+const _: () = {
+    use crate::proc::pledge::*;
+
+    c_value! {
+        PLEDGE_ALWAYS = 0xffffffffffffffff;
+        PLEDGE_RPATH = 1;
+        PLEDGE_WPATH = 2;
+        PLEDGE_CPATH = 4;
+        PLEDGE_STDIO = 8;
+        PLEDGE_DNS = 32;
+        PLEDGE_INET = 64;
+        PLEDGE_FLOCK = 128;
+        PLEDGE_UNIX = 256;
+        PLEDGE_ID = 512;
+        PLEDGE_TAPE = 1024;
+        PLEDGE_GETPW = 2048;
+        PLEDGE_PROC = 4096;
+        PLEDGE_SETTIME = 8192;
+        PLEDGE_FATTR = 16384;
+        PLEDGE_PROTEXEC = 32768;
+        PLEDGE_TTY = 0x10000;
+        PLEDGE_SENDFD = 0x20000;
+        PLEDGE_RECVFD = 0x40000;
+        PLEDGE_EXEC = 0x80000;
+        PLEDGE_ROUTE = 0x100000;
+        PLEDGE_MCAST = 0x200000;
+        PLEDGE_VMINFO = 0x400000;
+        PLEDGE_PS = 0x800000;
+        PLEDGE_DISKLABEL = 0x2000000;
+        PLEDGE_PF = 0x4000000;
+        PLEDGE_AUDIO = 0x8000000;
+        PLEDGE_DPATH = 0x10000000;
+        PLEDGE_DRM = 0x20000000;
+        PLEDGE_VMM = 0x40000000;
+        PLEDGE_CHOWN = 0x80000000;
+        PLEDGE_CHOWNUID = 0x100000000;
+        PLEDGE_BPF = 0x200000000;
+        PLEDGE_ERROR = 0x400000000;
+        PLEDGE_WROUTE = 0x800000000;
+        PLEDGE_UNVEIL = 0x1000000000;
+        PLEDGE_VIDEO = 0x2000000000;
+        PLEDGE_USERSET = 0xfffffffffffffff;
+    }
+};
+
+// proc/reboot.rs: sys/reboot.h
+const _: () = {
+    use crate::proc::reboot::*;
+
+    c_value! {
+        RB_AUTOBOOT = 0;
+        RB_ASKNAME = 1;
+        RB_SINGLE = 2;
+        RB_NOSYNC = 4;
+        RB_HALT = 8;
+        RB_INITNAME = 16;
+        RB_DFLTROOT = 32;
+        RB_KDB = 64;
+        RB_RDONLY = 128;
+        RB_DUMP = 256;
+        RB_MINIROOT = 512;
+        RB_CONFIG = 1024;
+        RB_TIMEBAD = 2048;
+        RB_POWERDOWN = 4096;
+        RB_SERCONS = 8192;
+        RB_USERREQ = 16384;
+        RB_RESET = 32768;
+        RB_GOODRANDOM = 0x10000;
+        RB_UNHIBERNATE = 0x20000;
+        RB_COCOVM = 0x40000;
+        B_ADAPTORSHIFT = 24;
+        B_ADAPTORMASK = 15;
+        B_CONTROLLERSHIFT = 20;
+        B_CONTROLLERMASK = 15;
+        B_UNITSHIFT = 16;
+        B_UNITMASK = 15;
+        B_PARTITIONSHIFT = 8;
+        B_PARTITIONMASK = 255;
+        B_TYPESHIFT = 0;
+        B_TYPEMASK = 255;
+        B_MAGICMASK = 0xf0000000;
+        B_DEVMAGIC = 0xa0000000;
+    }
+};
+
+// proc/resource.rs: sys/resource.h
+const _: () = {
+    use crate::proc::resource::*;
+
+    // struct loadavg
+    c_layout! { Loadavg: 24, 8 {
+        ldavg: 0, 12;
+        fscale: 16, 8;
+    } }
+    c_field_sign! {
+        Loadavg.ldavg: unsigned;
+        Loadavg.fscale: signed;
+    }
+};
+
+// proc/sched.rs: sys/sched.h
+const _: () = {
+    use crate::proc::sched::*;
+
+    c_value! {
+        CP_USER = 0;
+        CP_NICE = 1;
+        CP_SYS = 2;
+        CP_SPIN = 3;
+        CP_INTR = 4;
+        CP_IDLE = 5;
+        CPUSTATES = 6;
+        CPUSTATS_ONLINE = 1;
+    }
+    // struct cpustats
+    c_layout! { Cpustats: 56, 8 {
+        cs_time: 0, 48;
+        cs_flags: 48, 8;
+    } }
+    c_field_sign! {
+        Cpustats.cs_time: unsigned;
+        Cpustats.cs_flags: unsigned;
+    }
+};
+
+// proc/syscall.rs: sys/syscall.h
+const _: () = {
+    use crate::proc::syscall::*;
+
+    c_value! {
+        SYS_exit = 1;
+        SYS_fork = 2;
+        SYS_read = 3;
+        SYS_write = 4;
+        SYS_open = 5;
+        SYS_close = 6;
+        SYS_getentropy = 7;
+        SYS___tfork = 8;
+        SYS_link = 9;
+        SYS_unlink = 10;
+        SYS_wait4 = 11;
+        SYS_chdir = 12;
+        SYS_fchdir = 13;
+        SYS_mknod = 14;
+        SYS_chmod = 15;
+        SYS_chown = 16;
+        SYS_break = 17;
+        SYS_getdtablecount = 18;
+        SYS_getrusage = 19;
+        SYS_getpid = 20;
+        SYS_mount = 21;
+        SYS_unmount = 22;
+        SYS_setuid = 23;
+        SYS_getuid = 24;
+        SYS_geteuid = 25;
+        SYS_recvmsg = 27;
+        SYS_sendmsg = 28;
+        SYS_recvfrom = 29;
+        SYS_accept = 30;
+        SYS_getpeername = 31;
+        SYS_getsockname = 32;
+        SYS_access = 33;
+        SYS_chflags = 34;
+        SYS_fchflags = 35;
+        SYS_sync = 36;
+        SYS_stat = 38;
+        SYS_getppid = 39;
+        SYS_lstat = 40;
+        SYS_dup = 41;
+        SYS_fstatat = 42;
+        SYS_getegid = 43;
+        SYS_sigaction = 46;
+        SYS_getgid = 47;
+        SYS_sigprocmask = 48;
+        SYS_mmap = 49;
+        SYS_setlogin = 50;
+        SYS_acct = 51;
+        SYS_sigpending = 52;
+        SYS_fstat = 53;
+        SYS_ioctl = 54;
+        SYS_reboot = 55;
+        SYS_revoke = 56;
+        SYS_symlink = 57;
+        SYS_readlink = 58;
+        SYS_execve = 59;
+        SYS_umask = 60;
+        SYS_chroot = 61;
+        SYS_getfsstat = 62;
+        SYS_statfs = 63;
+        SYS_fstatfs = 64;
+        SYS_fhstatfs = 65;
+        SYS_vfork = 66;
+        SYS_gettimeofday = 67;
+        SYS_settimeofday = 68;
+        SYS_setitimer = 69;
+        SYS_getitimer = 70;
+        SYS_select = 71;
+        SYS_kevent = 72;
+        SYS_munmap = 73;
+        SYS_mprotect = 74;
+        SYS_madvise = 75;
+        SYS_utimes = 76;
+        SYS_futimes = 77;
+        SYS_mquery = 78;
+        SYS_getgroups = 79;
+        SYS_setgroups = 80;
+        SYS_getpgrp = 81;
+        SYS_setpgid = 82;
+        SYS_futex = 83;
+        SYS_utimensat = 84;
+        SYS_futimens = 85;
+        SYS_kbind = 86;
+        SYS_clock_gettime = 87;
+        SYS_clock_settime = 88;
+        SYS_clock_getres = 89;
+        SYS_dup2 = 90;
+        SYS_nanosleep = 91;
+        SYS_fcntl = 92;
+        SYS_accept4 = 93;
+        SYS___thrsleep = 94;
+        SYS_fsync = 95;
+        SYS_setpriority = 96;
+        SYS_socket = 97;
+        SYS_connect = 98;
+        SYS_getdents = 99;
+        SYS_getpriority = 100;
+        SYS_pipe2 = 101;
+        SYS_dup3 = 102;
+        SYS_sigreturn = 103;
+        SYS_bind = 104;
+        SYS_setsockopt = 105;
+        SYS_listen = 106;
+        SYS_chflagsat = 107;
+        SYS_pledge = 108;
+        SYS_ppoll = 109;
+        SYS_pselect = 110;
+        SYS_sigsuspend = 111;
+        SYS_sendsyslog = 112;
+        SYS_unveil = 114;
+        SYS___realpath = 115;
+        SYS_recvmmsg = 116;
+        SYS_sendmmsg = 117;
+        SYS_getsockopt = 118;
+        SYS_thrkill = 119;
+        SYS_readv = 120;
+        SYS_writev = 121;
+        SYS_kill = 122;
+        SYS_fchown = 123;
+        SYS_fchmod = 124;
+        SYS___pledge_open = 125;
+        SYS_setreuid = 126;
+        SYS_setregid = 127;
+        SYS_rename = 128;
+        SYS_flock = 131;
+        SYS_mkfifo = 132;
+        SYS_sendto = 133;
+        SYS_shutdown = 134;
+        SYS_socketpair = 135;
+        SYS_mkdir = 136;
+        SYS_rmdir = 137;
+        SYS_adjtime = 140;
+        SYS_getlogin_r = 141;
+        SYS_getthrname = 142;
+        SYS_setthrname = 143;
+        SYS_setsid = 147;
+        SYS_quotactl = 148;
+        SYS_ypconnect = 150;
+        SYS_nfssvc = 155;
+        SYS_pinsyscalls = 158;
+        SYS_mimmutable = 159;
+        SYS_waitid = 160;
+        SYS_getfh = 161;
+        SYS_sysarch = 165;
+        SYS_lseek = 166;
+        SYS_truncate = 167;
+        SYS_ftruncate = 168;
+        SYS_pread = 169;
+        SYS_pwrite = 170;
+        SYS_preadv = 171;
+        SYS_pwritev = 172;
+        SYS_profil = 175;
+        SYS_setgid = 181;
+        SYS_setegid = 182;
+        SYS_seteuid = 183;
+        SYS_pathconfat = 190;
+        SYS_pathconf = 191;
+        SYS_fpathconf = 192;
+        SYS_swapctl = 193;
+        SYS_getrlimit = 194;
+        SYS_setrlimit = 195;
+        SYS_sysctl = 202;
+        SYS_mlock = 203;
+        SYS_munlock = 204;
+        SYS_getpgid = 207;
+        SYS_utrace = 209;
+        SYS_minherit = 250;
+        SYS_poll = 252;
+        SYS_issetugid = 253;
+        SYS_lchown = 254;
+        SYS_getsid = 255;
+        SYS_msync = 256;
+        SYS_pipe = 263;
+        SYS_fhopen = 264;
+        SYS_kqueue = 269;
+        SYS_kqueue1 = 270;
+        SYS_mlockall = 271;
+        SYS_munlockall = 272;
+        SYS_getresuid = 281;
+        SYS_setresuid = 282;
+        SYS_getresgid = 283;
+        SYS_setresgid = 284;
+        SYS_closefrom = 287;
+        SYS_sigaltstack = 288;
+        SYS_fhstat = 294;
+        SYS_sched_yield = 298;
+        SYS_getthrid = 299;
+        SYS___thrwakeup = 301;
+        SYS___threxit = 302;
+        SYS___thrsigdivert = 303;
+        SYS___getcwd = 304;
+        SYS_adjfreq = 305;
+        SYS_setrtable = 310;
+        SYS_getrtable = 311;
+        SYS_faccessat = 313;
+        SYS_fchmodat = 314;
+        SYS_fchownat = 315;
+        SYS_linkat = 317;
+        SYS_mkdirat = 318;
+        SYS_mkfifoat = 319;
+        SYS_mknodat = 320;
+        SYS_openat = 321;
+        SYS_readlinkat = 322;
+        SYS_renameat = 323;
+        SYS_symlinkat = 324;
+        SYS_unlinkat = 325;
+        SYS___set_tcb = 329;
+        SYS___get_tcb = 330;
+        SYS_MAXSYSCALL = 331;
+    }
+};
+
+// proc/sysctl.rs: sys/sysctl.h
+const _: () = {
+    use crate::proc::sysctl::*;
+
+    c_value! {
+        CTL_MAXNAME = 12;
+        CTLTYPE_NODE = 1;
+        CTLTYPE_INT = 2;
+        CTLTYPE_STRING = 3;
+        CTLTYPE_QUAD = 4;
+        CTLTYPE_STRUCT = 5;
+        CTL_UNSPEC = 0;
+        CTL_KERN = 1;
+        CTL_VM = 2;
+        CTL_NET = 4;
+        CTL_DEBUG = 5;
+        CTL_HW = 6;
+        CTL_MACHDEP = 7;
+        CTL_DDB = 9;
+        CTL_VFS = 10;
+        CTL_MAXID = 11;
+        KERN_OSTYPE = 1;
+        KERN_OSRELEASE = 2;
+        KERN_OSREV = 3;
+        KERN_VERSION = 4;
+        KERN_MAXVNODES = 5;
+        KERN_MAXPROC = 6;
+        KERN_MAXFILES = 7;
+        KERN_ARGMAX = 8;
+        KERN_SECURELVL = 9;
+        KERN_HOSTNAME = 10;
+        KERN_HOSTID = 11;
+        KERN_CLOCKRATE = 12;
+        KERN_PROF = 16;
+        KERN_POSIX1 = 17;
+        KERN_NGROUPS = 18;
+        KERN_JOB_CONTROL = 19;
+        KERN_SAVED_IDS = 20;
+        KERN_BOOTTIME = 21;
+        KERN_DOMAINNAME = 22;
+        KERN_MAXPARTITIONS = 23;
+        KERN_RAWPARTITION = 24;
+        KERN_MAXTHREAD = 25;
+        KERN_NTHREADS = 26;
+        KERN_OSVERSION = 27;
+        KERN_SOMAXCONN = 28;
+        KERN_SOMINCONN = 29;
+        KERN_NOSUIDCOREDUMP = 32;
+        KERN_FSYNC = 33;
+        KERN_SYSVMSG = 34;
+        KERN_SYSVSEM = 35;
+        KERN_SYSVSHM = 36;
+        KERN_MSGBUFSIZE = 38;
+        KERN_MALLOCSTATS = 39;
+        KERN_CPTIME = 40;
+        KERN_NCHSTATS = 41;
+        KERN_FORKSTAT = 42;
+        KERN_TTY = 44;
+        KERN_CCPU = 45;
+        KERN_FSCALE = 46;
+        KERN_NPROCS = 47;
+        KERN_MSGBUF = 48;
+        KERN_POOL = 49;
+        KERN_STACKGAPRANDOM = 50;
+        KERN_SYSVIPC_INFO = 51;
+        KERN_ALLOWKMEM = 52;
+        KERN_WITNESSWATCH = 53;
+        KERN_SPLASSERT = 54;
+        KERN_PROC_ARGS = 55;
+        KERN_NFILES = 56;
+        KERN_TTYCOUNT = 57;
+        KERN_NUMVNODES = 58;
+        KERN_MBSTAT = 59;
+        KERN_WITNESS = 60;
+        KERN_SEMINFO = 61;
+        KERN_SHMINFO = 62;
+        KERN_INTRCNT = 63;
+        KERN_WATCHDOG = 64;
+        KERN_ALLOWDT = 65;
+        KERN_PROC = 66;
+        KERN_MAXCLUSTERS = 67;
+        KERN_EVCOUNT = 68;
+        KERN_TIMECOUNTER = 69;
+        KERN_MAXLOCKSPERUID = 70;
+        KERN_CPTIME2 = 71;
+        KERN_CACHEPCT = 72;
+        KERN_FILE = 73;
+        KERN_WXABORT = 74;
+        KERN_CONSDEV = 75;
+        KERN_NETLIVELOCKS = 76;
+        KERN_POOL_DEBUG = 77;
+        KERN_PROC_CWD = 78;
+        KERN_PROC_NOBROADCASTKILL = 79;
+        KERN_PROC_VMMAP = 80;
+        KERN_GLOBAL_PTRACE = 81;
+        KERN_CONSBUFSIZE = 82;
+        KERN_CONSBUF = 83;
+        KERN_AUDIO = 84;
+        KERN_CPUSTATS = 85;
+        KERN_PFSTATUS = 86;
+        KERN_TIMEOUT_STATS = 87;
+        KERN_UTC_OFFSET = 88;
+        KERN_VIDEO = 89;
+        KERN_CLOCKINTR = 90;
+        KERN_AUTOCONF_SERIAL = 91;
+        KERN_MAXID = 92;
+        KERN_PROC_ALL = 0;
+        KERN_PROC_PID = 1;
+        KERN_PROC_PGRP = 2;
+        KERN_PROC_SESSION = 3;
+        KERN_PROC_TTY = 4;
+        KERN_PROC_UID = 5;
+        KERN_PROC_RUID = 6;
+        KERN_PROC_KTHREAD = 7;
+        KERN_PROC_SHOW_THREADS = 0x40000000;
+        KERN_SYSVIPC_MSG_INFO = 1;
+        KERN_SYSVIPC_SEM_INFO = 2;
+        KERN_SYSVIPC_SHM_INFO = 3;
+        KERN_PROC_ARGV = 1;
+        KERN_PROC_NARGV = 2;
+        KERN_PROC_ENV = 3;
+        KERN_PROC_NENV = 4;
+        KERN_AUDIO_RECORD = 1;
+        KERN_AUDIO_KBDCONTROL = 2;
+        KERN_AUDIO_MAXID = 3;
+        KERN_VIDEO_RECORD = 1;
+        KERN_VIDEO_MAXID = 2;
+        KERN_WITNESS_WATCH = 1;
+        KERN_WITNESS_LOCKTRACE = 2;
+        KERN_WITNESS_MAXID = 3;
+        KI_NGROUPS = 16;
+        KI_MAXCOMLEN = 24;
+        KI_WMESGLEN = 8;
+        KI_MAXLOGNAME = 32;
+        KI_EMULNAMELEN = 8;
+        KI_NOCPU = 0xffffffffffffffff;
+        EPROC_CTTY = 1;
+        EPROC_SLEADER = 2;
+        EPROC_UNVEIL = 4;
+        EPROC_LKUNVEIL = 8;
+        KVE_ET_OBJ = 1;
+        KVE_ET_SUBMAP = 2;
+        KVE_ET_COPYONWRITE = 4;
+        KVE_ET_NEEDSCOPY = 8;
+        KVE_ET_HOLE = 16;
+        KVE_ET_NOFAULT = 32;
+        KVE_ET_STACK = 64;
+        KVE_ET_WC = 128;
+        KVE_ET_CONCEAL = 256;
+        KVE_ET_SYSCALL = 512;
+        KVE_ET_FREEMAPPED = 2048;
+        KVE_PROT_NONE = 0;
+        KVE_PROT_READ = 1;
+        KVE_PROT_WRITE = 2;
+        KVE_PROT_EXEC = 4;
+        KVE_ADV_NORMAL = 0;
+        KVE_ADV_RANDOM = 1;
+        KVE_ADV_SEQUENTIAL = 2;
+        KVE_INH_SHARE = 0;
+        KVE_INH_COPY = 16;
+        KVE_INH_NONE = 32;
+        KVE_INH_ZERO = 48;
+        KVE_F_STATIC = 1;
+        KVE_F_KMEM = 2;
+        KERN_FILE_BYFILE = 1;
+        KERN_FILE_BYPID = 2;
+        KERN_FILE_BYUID = 3;
+        KERN_FILESLOP = 10;
+        KERN_FILE_TEXT = -1;
+        KERN_FILE_CDIR = -2;
+        KERN_FILE_RDIR = -3;
+        KERN_FILE_TRACE = -4;
+        KI_MNAMELEN = 96;
+        KI_UNPPATHLEN = 104;
+        KERN_INTRCNT_NUM = 1;
+        KERN_INTRCNT_CNT = 2;
+        KERN_INTRCNT_NAME = 3;
+        KERN_INTRCNT_VECTOR = 4;
+        KERN_INTRCNT_MAXID = 5;
+        KERN_WATCHDOG_PERIOD = 1;
+        KERN_WATCHDOG_AUTO = 2;
+        KERN_WATCHDOG_MAXID = 3;
+        KERN_TIMECOUNTER_TICK = 1;
+        KERN_TIMECOUNTER_TIMESTEPWARNINGS = 2;
+        KERN_TIMECOUNTER_HARDWARE = 3;
+        KERN_TIMECOUNTER_CHOICE = 4;
+        KERN_TIMECOUNTER_MAXID = 5;
+        KERN_CLOCKINTR_STATS = 1;
+        KERN_CLOCKINTR_MAXID = 2;
+        HW_MACHINE = 1;
+        HW_MODEL = 2;
+        HW_NCPU = 3;
+        HW_BYTEORDER = 4;
+        HW_PHYSMEM = 5;
+        HW_USERMEM = 6;
+        HW_PAGESIZE = 7;
+        HW_DISKNAMES = 8;
+        HW_DISKSTATS = 9;
+        HW_DISKCOUNT = 10;
+        HW_SENSORS = 11;
+        HW_CPUSPEED = 12;
+        HW_SETPERF = 13;
+        HW_VENDOR = 14;
+        HW_PRODUCT = 15;
+        HW_VERSION = 16;
+        HW_SERIALNO = 17;
+        HW_UUID = 18;
+        HW_PHYSMEM64 = 19;
+        HW_USERMEM64 = 20;
+        HW_NCPUFOUND = 21;
+        HW_ALLOWPOWERDOWN = 22;
+        HW_PERFPOLICY = 23;
+        HW_SMT = 24;
+        HW_NCPUONLINE = 25;
+        HW_POWER = 26;
+        HW_BATTERY = 27;
+        HW_UCOMNAMES = 28;
+        HW_BLOCKCPU = 29;
+        HW_MAXID = 30;
+        HW_BATTERY_CHARGEMODE = 1;
+        HW_BATTERY_CHARGESTART = 2;
+        HW_BATTERY_CHARGESTOP = 3;
+        HW_BATTERY_MAXID = 4;
+        CTL_DEBUG_NAME = 0;
+        CTL_DEBUG_VALUE = 1;
+        CTL_DEBUG_MAXID = 20;
+    }
+    // struct kinfo_proc
+    c_layout! { KinfoProc: 648, 8 {
+        p_forw: 0, 8;
+        p_back: 8, 8;
+        p_paddr: 16, 8;
+        p_addr: 24, 8;
+        p_fd: 32, 8;
+        p_stats: 40, 8;
+        p_limit: 48, 8;
+        p_vmspace: 56, 8;
+        p_sigacts: 64, 8;
+        p_sess: 72, 8;
+        p_tsess: 80, 8;
+        p_ru: 88, 8;
+        p_eflag: 96, 4;
+        p_exitsig: 100, 4;
+        p_flag: 104, 4;
+        p_pid: 108, 4;
+        p_ppid: 112, 4;
+        p_sid: 116, 4;
+        p__pgid: 120, 4;
+        p_tpgid: 124, 4;
+        p_uid: 128, 4;
+        p_ruid: 132, 4;
+        p_gid: 136, 4;
+        p_rgid: 140, 4;
+        p_groups: 144, 64;
+        p_ngroups: 208, 2;
+        p_jobc: 210, 2;
+        p_tdev: 212, 4;
+        p_estcpu: 216, 4;
+        p_rtime_sec: 220, 4;
+        p_rtime_usec: 224, 4;
+        p_cpticks: 228, 4;
+        p_pctcpu: 232, 4;
+        p_swtime: 236, 4;
+        p_slptime: 240, 4;
+        p_schedflags: 244, 4;
+        p_uticks: 248, 8;
+        p_sticks: 256, 8;
+        p_iticks: 264, 8;
+        p_tracep: 272, 8;
+        p_traceflag: 280, 4;
+        p_holdcnt: 284, 4;
+        p_siglist: 288, 4;
+        p_sigmask: 292, 4;
+        p_sigignore: 296, 4;
+        p_sigcatch: 300, 4;
+        p_stat: 304, 1;
+        p_priority: 305, 1;
+        p_usrpri: 306, 1;
+        p_nice: 307, 1;
+        p_xstat: 308, 2;
+        p_spare: 310, 2;
+        p_comm: 312, 24;
+        p_wmesg: 336, 8;
+        p_wchan: 344, 8;
+        p_login: 352, 32;
+        p_vm_rssize: 384, 4;
+        p_vm_tsize: 388, 4;
+        p_vm_dsize: 392, 4;
+        p_vm_ssize: 396, 4;
+        p_uvalid: 400, 8;
+        p_ustart_sec: 408, 8;
+        p_ustart_usec: 416, 4;
+        p_uutime_sec: 420, 4;
+        p_uutime_usec: 424, 4;
+        p_ustime_sec: 428, 4;
+        p_ustime_usec: 432, 4;
+        p_uru_maxrss: 440, 8;
+        p_uru_ixrss: 448, 8;
+        p_uru_idrss: 456, 8;
+        p_uru_isrss: 464, 8;
+        p_uru_minflt: 472, 8;
+        p_uru_majflt: 480, 8;
+        p_uru_nswap: 488, 8;
+        p_uru_inblock: 496, 8;
+        p_uru_oublock: 504, 8;
+        p_uru_msgsnd: 512, 8;
+        p_uru_msgrcv: 520, 8;
+        p_uru_nsignals: 528, 8;
+        p_uru_nvcsw: 536, 8;
+        p_uru_nivcsw: 544, 8;
+        p_uctime_sec: 552, 4;
+        p_uctime_usec: 556, 4;
+        p_psflags: 560, 4;
+        p_acflag: 564, 4;
+        p_svuid: 568, 4;
+        p_svgid: 572, 4;
+        p_emul: 576, 8;
+        p_rlim_rss_cur: 584, 8;
+        p_cpuid: 592, 8;
+        p_vm_map_size: 600, 8;
+        p_tid: 608, 4;
+        p_rtableid: 612, 4;
+        p_pledge: 616, 8;
+        p_name: 624, 24;
+    } }
+    // struct kinfo_vmentry
+    c_layout! { KinfoVmentry: 80, 8 {
+        kve_start: 0, 8;
+        kve_end: 8, 8;
+        kve_guard: 16, 8;
+        kve_fspace: 24, 8;
+        kve_fspace_augment: 32, 8;
+        kve_offset: 40, 8;
+        kve_wired_count: 48, 4;
+        kve_etype: 52, 4;
+        kve_protection: 56, 4;
+        kve_max_protection: 60, 4;
+        kve_advice: 64, 4;
+        kve_inheritance: 68, 4;
+        kve_flags: 72, 1;
+    } }
+    // struct kinfo_file
+    c_layout! { KinfoFile: 632, 8 {
+        f_fileaddr: 0, 8;
+        f_flag: 8, 4;
+        f_iflags: 12, 4;
+        f_type: 16, 4;
+        f_count: 20, 4;
+        f_msgcount: 24, 4;
+        f_usecount: 28, 4;
+        f_ucred: 32, 8;
+        f_uid: 40, 4;
+        f_gid: 44, 4;
+        f_ops: 48, 8;
+        f_offset: 56, 8;
+        f_data: 64, 8;
+        f_rxfer: 72, 8;
+        f_rwfer: 80, 8;
+        f_seek: 88, 8;
+        f_rbytes: 96, 8;
+        f_wbytes: 104, 8;
+        v_un: 112, 8;
+        v_type: 120, 4;
+        v_tag: 124, 4;
+        v_flag: 128, 4;
+        va_rdev: 132, 4;
+        v_data: 136, 8;
+        v_mount: 144, 8;
+        va_fileid: 152, 8;
+        va_size: 160, 8;
+        va_mode: 168, 4;
+        va_fsid: 172, 4;
+        f_mntonname: 176, 96;
+        so_type: 272, 4;
+        so_state: 276, 4;
+        so_pcb: 280, 8;
+        so_protocol: 288, 4;
+        so_family: 292, 4;
+        inp_ppcb: 296, 8;
+        inp_lport: 304, 4;
+        inp_laddru: 308, 16;
+        inp_fport: 324, 4;
+        inp_faddru: 328, 16;
+        unp_conn: 344, 8;
+        pipe_peer: 352, 8;
+        pipe_state: 360, 4;
+        kq_count: 364, 4;
+        kq_state: 368, 4;
+        __unused1: 372, 4;
+        p_pid: 376, 4;
+        fd_fd: 380, 4;
+        fd_ofileflags: 384, 4;
+        p_uid: 388, 4;
+        p_gid: 392, 4;
+        p_tid: 396, 4;
+        p_comm: 400, 24;
+        inp_rtableid: 424, 4;
+        so_splice: 432, 8;
+        so_splicelen: 440, 8;
+        so_rcv_cc: 448, 8;
+        so_snd_cc: 456, 8;
+        unp_refs: 464, 8;
+        unp_nextref: 472, 8;
+        unp_addr: 480, 8;
+        unp_path: 488, 104;
+        inp_proto: 592, 4;
+        t_state: 596, 4;
+        t_rcv_wnd: 600, 8;
+        t_snd_wnd: 608, 8;
+        t_snd_cwnd: 616, 8;
+        va_nlink: 624, 4;
+    } }
+    c_field_sign! {
+        KinfoProc.p_forw: unsigned;
+        KinfoProc.p_back: unsigned;
+        KinfoProc.p_paddr: unsigned;
+        KinfoProc.p_addr: unsigned;
+        KinfoProc.p_fd: unsigned;
+        KinfoProc.p_stats: unsigned;
+        KinfoProc.p_limit: unsigned;
+        KinfoProc.p_vmspace: unsigned;
+        KinfoProc.p_sigacts: unsigned;
+        KinfoProc.p_sess: unsigned;
+        KinfoProc.p_tsess: unsigned;
+        KinfoProc.p_ru: unsigned;
+        KinfoProc.p_eflag: signed;
+        KinfoProc.p_exitsig: signed;
+        KinfoProc.p_flag: signed;
+        KinfoProc.p_pid: signed;
+        KinfoProc.p_ppid: signed;
+        KinfoProc.p_sid: signed;
+        KinfoProc.p__pgid: signed;
+        KinfoProc.p_tpgid: signed;
+        KinfoProc.p_uid: unsigned;
+        KinfoProc.p_ruid: unsigned;
+        KinfoProc.p_gid: unsigned;
+        KinfoProc.p_rgid: unsigned;
+        KinfoProc.p_groups: unsigned;
+        KinfoProc.p_ngroups: signed;
+        KinfoProc.p_jobc: signed;
+        KinfoProc.p_tdev: unsigned;
+        KinfoProc.p_estcpu: unsigned;
+        KinfoProc.p_rtime_sec: unsigned;
+        KinfoProc.p_rtime_usec: unsigned;
+        KinfoProc.p_cpticks: signed;
+        KinfoProc.p_pctcpu: unsigned;
+        KinfoProc.p_swtime: unsigned;
+        KinfoProc.p_slptime: unsigned;
+        KinfoProc.p_schedflags: signed;
+        KinfoProc.p_uticks: unsigned;
+        KinfoProc.p_sticks: unsigned;
+        KinfoProc.p_iticks: unsigned;
+        KinfoProc.p_tracep: unsigned;
+        KinfoProc.p_traceflag: signed;
+        KinfoProc.p_holdcnt: signed;
+        KinfoProc.p_siglist: signed;
+        KinfoProc.p_sigmask: unsigned;
+        KinfoProc.p_sigignore: unsigned;
+        KinfoProc.p_sigcatch: unsigned;
+        KinfoProc.p_stat: signed;
+        KinfoProc.p_priority: unsigned;
+        KinfoProc.p_usrpri: unsigned;
+        KinfoProc.p_nice: unsigned;
+        KinfoProc.p_xstat: unsigned;
+        KinfoProc.p_spare: unsigned;
+        KinfoProc.p_comm: unsigned;
+        KinfoProc.p_wmesg: unsigned;
+        KinfoProc.p_wchan: unsigned;
+        KinfoProc.p_login: unsigned;
+        KinfoProc.p_vm_rssize: signed;
+        KinfoProc.p_vm_tsize: signed;
+        KinfoProc.p_vm_dsize: signed;
+        KinfoProc.p_vm_ssize: signed;
+        KinfoProc.p_uvalid: signed;
+        KinfoProc.p_ustart_sec: unsigned;
+        KinfoProc.p_ustart_usec: unsigned;
+        KinfoProc.p_uutime_sec: unsigned;
+        KinfoProc.p_uutime_usec: unsigned;
+        KinfoProc.p_ustime_sec: unsigned;
+        KinfoProc.p_ustime_usec: unsigned;
+        KinfoProc.p_uru_maxrss: unsigned;
+        KinfoProc.p_uru_ixrss: unsigned;
+        KinfoProc.p_uru_idrss: unsigned;
+        KinfoProc.p_uru_isrss: unsigned;
+        KinfoProc.p_uru_minflt: unsigned;
+        KinfoProc.p_uru_majflt: unsigned;
+        KinfoProc.p_uru_nswap: unsigned;
+        KinfoProc.p_uru_inblock: unsigned;
+        KinfoProc.p_uru_oublock: unsigned;
+        KinfoProc.p_uru_msgsnd: unsigned;
+        KinfoProc.p_uru_msgrcv: unsigned;
+        KinfoProc.p_uru_nsignals: unsigned;
+        KinfoProc.p_uru_nvcsw: unsigned;
+        KinfoProc.p_uru_nivcsw: unsigned;
+        KinfoProc.p_uctime_sec: unsigned;
+        KinfoProc.p_uctime_usec: unsigned;
+        KinfoProc.p_psflags: unsigned;
+        KinfoProc.p_acflag: unsigned;
+        KinfoProc.p_svuid: unsigned;
+        KinfoProc.p_svgid: unsigned;
+        KinfoProc.p_emul: unsigned;
+        KinfoProc.p_rlim_rss_cur: unsigned;
+        KinfoProc.p_cpuid: unsigned;
+        KinfoProc.p_vm_map_size: unsigned;
+        KinfoProc.p_tid: signed;
+        KinfoProc.p_rtableid: unsigned;
+        KinfoProc.p_pledge: unsigned;
+        KinfoProc.p_name: unsigned;
+        KinfoVmentry.kve_start: unsigned;
+        KinfoVmentry.kve_end: unsigned;
+        KinfoVmentry.kve_guard: unsigned;
+        KinfoVmentry.kve_fspace: unsigned;
+        KinfoVmentry.kve_fspace_augment: unsigned;
+        KinfoVmentry.kve_offset: unsigned;
+        KinfoVmentry.kve_wired_count: signed;
+        KinfoVmentry.kve_etype: signed;
+        KinfoVmentry.kve_protection: signed;
+        KinfoVmentry.kve_max_protection: signed;
+        KinfoVmentry.kve_advice: signed;
+        KinfoVmentry.kve_inheritance: signed;
+        KinfoVmentry.kve_flags: unsigned;
+        KinfoFile.f_fileaddr: unsigned;
+        KinfoFile.f_flag: unsigned;
+        KinfoFile.f_iflags: unsigned;
+        KinfoFile.f_type: unsigned;
+        KinfoFile.f_count: unsigned;
+        KinfoFile.f_msgcount: unsigned;
+        KinfoFile.f_usecount: unsigned;
+        KinfoFile.f_ucred: unsigned;
+        KinfoFile.f_uid: unsigned;
+        KinfoFile.f_gid: unsigned;
+        KinfoFile.f_ops: unsigned;
+        KinfoFile.f_offset: unsigned;
+        KinfoFile.f_data: unsigned;
+        KinfoFile.f_rxfer: unsigned;
+        KinfoFile.f_rwfer: unsigned;
+        KinfoFile.f_seek: unsigned;
+        KinfoFile.f_rbytes: unsigned;
+        KinfoFile.f_wbytes: unsigned;
+        KinfoFile.v_un: unsigned;
+        KinfoFile.v_type: unsigned;
+        KinfoFile.v_tag: unsigned;
+        KinfoFile.v_flag: unsigned;
+        KinfoFile.va_rdev: unsigned;
+        KinfoFile.v_data: unsigned;
+        KinfoFile.v_mount: unsigned;
+        KinfoFile.va_fileid: unsigned;
+        KinfoFile.va_size: unsigned;
+        KinfoFile.va_mode: unsigned;
+        KinfoFile.va_fsid: unsigned;
+        KinfoFile.f_mntonname: unsigned;
+        KinfoFile.so_type: unsigned;
+        KinfoFile.so_state: unsigned;
+        KinfoFile.so_pcb: unsigned;
+        KinfoFile.so_protocol: unsigned;
+        KinfoFile.so_family: unsigned;
+        KinfoFile.inp_ppcb: unsigned;
+        KinfoFile.inp_lport: unsigned;
+        KinfoFile.inp_laddru: unsigned;
+        KinfoFile.inp_fport: unsigned;
+        KinfoFile.inp_faddru: unsigned;
+        KinfoFile.unp_conn: unsigned;
+        KinfoFile.pipe_peer: unsigned;
+        KinfoFile.pipe_state: unsigned;
+        KinfoFile.kq_count: unsigned;
+        KinfoFile.kq_state: unsigned;
+        KinfoFile.__unused1: unsigned;
+        KinfoFile.p_pid: unsigned;
+        KinfoFile.fd_fd: signed;
+        KinfoFile.fd_ofileflags: unsigned;
+        KinfoFile.p_uid: unsigned;
+        KinfoFile.p_gid: unsigned;
+        KinfoFile.p_tid: unsigned;
+        KinfoFile.p_comm: unsigned;
+        KinfoFile.inp_rtableid: unsigned;
+        KinfoFile.so_splice: unsigned;
+        KinfoFile.so_splicelen: signed;
+        KinfoFile.so_rcv_cc: unsigned;
+        KinfoFile.so_snd_cc: unsigned;
+        KinfoFile.unp_refs: unsigned;
+        KinfoFile.unp_nextref: unsigned;
+        KinfoFile.unp_addr: unsigned;
+        KinfoFile.unp_path: unsigned;
+        KinfoFile.inp_proto: unsigned;
+        KinfoFile.t_state: unsigned;
+        KinfoFile.t_rcv_wnd: unsigned;
+        KinfoFile.t_snd_wnd: unsigned;
+        KinfoFile.t_snd_cwnd: unsigned;
+        KinfoFile.va_nlink: unsigned;
+    }
+};
+
+// proc/unistd.rs: sys/unistd.h
+const _: () = {
+    use crate::proc::unistd::*;
+
+    c_value! {
+        _POSIX_VDISABLE = 255;
+        _POSIX_ASYNC_IO = -1;
+        _POSIX_PRIO_IO = -1;
+        _POSIX_SYNC_IO = -1;
+        _POSIX_VERSION = 0x31069;
+        F_OK = 0;
+        X_OK = 1;
+        W_OK = 2;
+        R_OK = 4;
+        SEEK_SET = 0;
+        SEEK_CUR = 1;
+        SEEK_END = 2;
+        L_SET = 0;
+        L_INCR = 1;
+        L_XTND = 2;
+        KBIND_BLOCK_MAX = 2;
+        KBIND_DATA_MAX = 24;
+        _PC_LINK_MAX = 1;
+        _PC_MAX_CANON = 2;
+        _PC_MAX_INPUT = 3;
+        _PC_NAME_MAX = 4;
+        _PC_PATH_MAX = 5;
+        _PC_PIPE_BUF = 6;
+        _PC_CHOWN_RESTRICTED = 7;
+        _PC_NO_TRUNC = 8;
+        _PC_VDISABLE = 9;
+        _PC_2_SYMLINKS = 10;
+        _PC_ALLOC_SIZE_MIN = 11;
+        _PC_ASYNC_IO = 12;
+        _PC_FILESIZEBITS = 13;
+        _PC_PRIO_IO = 14;
+        _PC_REC_INCR_XFER_SIZE = 15;
+        _PC_REC_MAX_XFER_SIZE = 16;
+        _PC_REC_MIN_XFER_SIZE = 17;
+        _PC_REC_XFER_ALIGN = 18;
+        _PC_SYMLINK_MAX = 19;
+        _PC_SYNC_IO = 20;
+        _PC_TIMESTAMP_RESOLUTION = 21;
+    }
+    // struct __tfork
+    c_layout! { Tfork: 24, 8 {
+        tf_tcb: 0, 8;
+        tf_tid: 8, 8;
+        tf_stack: 16, 8;
+    } }
+    // struct __kbind
+    c_layout! { Kbind: 16, 8 {
+        kb_addr: 0, 8;
+        kb_size: 8, 8;
+    } }
+    c_field_sign! {
+        Tfork.tf_tid: pointer signed;
+        Kbind.kb_size: unsigned;
+    }
+};
+
+// proc/wait.rs: sys/wait.h
+const _: () = {
+    use crate::proc::wait::*;
+
+    c_value! {
+        _WSTOPPED = 127;
+        _WCONTINUED = 65535;
+        WCOREFLAG = 128;
+        WNOHANG = 1;
+        WUNTRACED = 2;
+        WCONTINUED = 8;
+        WEXITED = 4;
+        WSTOPPED = 2;
+        WNOWAIT = 16;
+        WTRAPPED = 32;
+        P_ALL = 0;
+        P_PGID = 1;
+        P_PID = 2;
+        WAIT_ANY = -1;
+        WAIT_MYPGRP = 0;
+    }
+    c_differs! {
+        sign Idtype: not unsigned;
+    }
+    // idtype_t
+    c_layout! { Idtype: 4, 4 {} }
+};
+
+// sig/siginfo.rs: sys/siginfo.h
+const _: () = {
+    use crate::sig::siginfo::*;
+
+    c_value! {
+        SI_NOINFO = 32767;
+        SI_USER = 0;
+        SI_LWP = -1;
+        SI_QUEUE = -2;
+        SI_TIMER = -3;
+        ILL_ILLOPC = 1;
+        ILL_ILLOPN = 2;
+        ILL_ILLADR = 3;
+        ILL_ILLTRP = 4;
+        ILL_PRVOPC = 5;
+        ILL_PRVREG = 6;
+        ILL_COPROC = 7;
+        ILL_BADSTK = 8;
+        ILL_BTCFI = 9;
+        NSIGILL = 9;
+        EMT_TAGOVF = 1;
+        NSIGEMT = 1;
+        FPE_INTDIV = 1;
+        FPE_INTOVF = 2;
+        FPE_FLTDIV = 3;
+        FPE_FLTOVF = 4;
+        FPE_FLTUND = 5;
+        FPE_FLTRES = 6;
+        FPE_FLTINV = 7;
+        FPE_FLTSUB = 8;
+        NSIGFPE = 8;
+        SEGV_MAPERR = 1;
+        SEGV_ACCERR = 2;
+        NSIGSEGV = 2;
+        BUS_ADRALN = 1;
+        BUS_ADRERR = 2;
+        BUS_OBJERR = 3;
+        NSIGBUS = 3;
+        TRAP_BRKPT = 1;
+        TRAP_TRACE = 2;
+        NSIGTRAP = 2;
+        CLD_EXITED = 1;
+        CLD_KILLED = 2;
+        CLD_DUMPED = 3;
+        CLD_TRAPPED = 4;
+        CLD_STOPPED = 5;
+        CLD_CONTINUED = 6;
+        NSIGCLD = 6;
+        SI_MAXSZ = 128;
+        SI_PAD = 29;
+    }
+    // union sigval
+    c_layout! { Sigval: 8, 8 {} }
+    // siginfo_t
+    c_layout! { Siginfo: 136, 8 {
+        si_signo: 0, 4;
+        si_code: 4, 4;
+        si_errno: 8, 4;
+        data: 16, 120;
+    } }
+    c_field_sign! {
+        Siginfo.si_signo: signed;
+        Siginfo.si_code: signed;
+        Siginfo.si_errno: signed;
+    }
+};
+
+// sig/signal.rs: sys/signal.h
+const _: () = {
+    use crate::sig::signal::*;
+
+    c_value! {
+        MAX_PAGE_SHIFT = 12;
+        _NSIG = 33;
+        NSIG = 33;
+        SIGHUP = 1;
+        SIGINT = 2;
+        SIGQUIT = 3;
+        SIGILL = 4;
+        SIGTRAP = 5;
+        SIGABRT = 6;
+        SIGIOT = 6;
+        SIGEMT = 7;
+        SIGFPE = 8;
+        SIGKILL = 9;
+        SIGBUS = 10;
+        SIGSEGV = 11;
+        SIGSYS = 12;
+        SIGPIPE = 13;
+        SIGALRM = 14;
+        SIGTERM = 15;
+        SIGURG = 16;
+        SIGSTOP = 17;
+        SIGTSTP = 18;
+        SIGCONT = 19;
+        SIGCHLD = 20;
+        SIGTTIN = 21;
+        SIGTTOU = 22;
+        SIGIO = 23;
+        SIGXCPU = 24;
+        SIGXFSZ = 25;
+        SIGVTALRM = 26;
+        SIGPROF = 27;
+        SIGWINCH = 28;
+        SIGINFO = 29;
+        SIGUSR1 = 30;
+        SIGUSR2 = 31;
+        SIGTHR = 32;
+        SIG_DFL = 0;
+        SIG_IGN = 1;
+        SIG_ERR = 0xffffffffffffffff;
+        SA_ONSTACK = 1;
+        SA_RESTART = 2;
+        SA_RESETHAND = 4;
+        SA_NODEFER = 16;
+        SA_NOCLDWAIT = 32;
+        SA_NOCLDSTOP = 8;
+        SA_SIGINFO = 64;
+        SIG_BLOCK = 1;
+        SIG_UNBLOCK = 2;
+        SIG_SETMASK = 3;
+        SV_ONSTACK = 1;
+        SV_INTERRUPT = 2;
+        SV_RESETHAND = 4;
+        BADSIG = 0xffffffffffffffff;
+        SS_ONSTACK = 1;
+        SS_DISABLE = 4;
+        MINSIGSTKSZ = 12288;
+        SIGSTKSZ = 28672;
+    }
+    c_sign! {
+        Sigset: unsigned;
+    }
+    // sig_t
+    c_layout! { Sig: 8, 8 {} }
+    // sigset_t
+    c_layout! { Sigset: 4, 4 {} }
+    // struct sigaction
+    c_layout! { Sigaction: 16, 8 {
+        sa_handler: 0, 8;
+        sa_mask: 8, 4;
+        sa_flags: 12, 4;
+    } }
+    // struct sigvec
+    c_layout! { Sigvec: 16, 8 {
+        sv_handler: 0, 8;
+        sv_mask: 8, 4;
+        sv_flags: 12, 4;
+    } }
+    // struct sigaltstack
+    c_layout! { Sigaltstack: 24, 8 {
+        ss_sp: 0, 8;
+        ss_size: 8, 8;
+        ss_flags: 16, 4;
+    } }
+    // stack_t
+    c_layout! { Stack: 24, 8 {} }
+    c_field_sign! {
+        Sigaction.sa_mask: unsigned;
+        Sigaction.sa_flags: signed;
+        Sigvec.sv_mask: signed;
+        Sigvec.sv_flags: signed;
+        Sigaltstack.ss_size: unsigned;
+        Sigaltstack.ss_flags: signed;
+    }
+};
+
+// time/_time.rs: sys/_time.h
+const _: () = {
+    use crate::time::_time::*;
+
+    c_value! {
+        CLOCKS_PER_SEC = 100;
+    }
+};
+
+// time/pclock.rs: sys/pclock.h
+const _: () = {
+    use crate::time::pclock::*;
+
+    // struct pc_lock
+    c_layout! { PcLock: 4, 4 {
+        pcl_gen: 0, 4;
+    } }
+    c_field_sign! {
+        PcLock.pcl_gen: unsigned;
+    }
+};
+
+// time/timetc.rs: sys/timetc.h
+const _: () = {
+    use crate::time::timetc::*;
+
+    c_value! {
+        TK_VERSION = 0;
+    }
+    // struct bintime
+    c_layout! { TkBintime: 16, 8 {
+        sec: 0, 8;
+        frac: 8, 8;
+    } }
+    // struct timekeep
+    c_layout! { Timekeep: 88, 8 {
+        tk_version: 0, 4;
+        tk_scale: 8, 8;
+        tk_offset_count: 16, 4;
+        tk_offset: 24, 16;
+        tk_naptime: 40, 16;
+        tk_boottime: 56, 16;
+        tk_generation: 72, 4;
+        tk_user: 76, 4;
+        tk_counter_mask: 80, 4;
+    } }
+    // struct bintime
+    c_layout! { AtomicTkBintime: 16, 8 {
+        sec: 0, 8;
+        frac: 8, 8;
+    } }
+    // struct timekeep
+    c_layout! { TimekeepAtomic: 88, 8 {
+        tk_version: 0, 4;
+        tk_scale: 8, 8;
+        tk_offset_count: 16, 4;
+        tk_offset: 24, 16;
+        tk_naptime: 40, 16;
+        tk_boottime: 56, 16;
+        tk_generation: 72, 4;
+        tk_user: 76, 4;
+        tk_counter_mask: 80, 4;
+    } }
+    c_field_sign! {
+        TkBintime.sec: signed;
+        TkBintime.frac: unsigned;
+        Timekeep.tk_version: unsigned;
+        Timekeep.tk_scale: unsigned;
+        Timekeep.tk_offset_count: unsigned;
+        Timekeep.tk_generation: unsigned;
+        Timekeep.tk_user: signed;
+        Timekeep.tk_counter_mask: unsigned;
+        AtomicTkBintime.sec: signed;
+        AtomicTkBintime.frac: unsigned;
+        TimekeepAtomic.tk_version: unsigned;
+        TimekeepAtomic.tk_scale: unsigned;
+        TimekeepAtomic.tk_offset_count: unsigned;
+        TimekeepAtomic.tk_generation: unsigned;
+        TimekeepAtomic.tk_user: signed;
+        TimekeepAtomic.tk_counter_mask: unsigned;
+    }
+};
+
+// vm/mman.rs: sys/mman.h
+const _: () = {
+    use crate::vm::mman::*;
+
+    c_value! {
+        PROT_NONE = 0;
+        PROT_READ = 1;
+        PROT_WRITE = 2;
+        PROT_EXEC = 4;
+        MAP_SHARED = 1;
+        MAP_PRIVATE = 2;
+        MAP_FIXED = 16;
+        __MAP_NOREPLACE = 2048;
+        MAP_ANON = 4096;
+        MAP_ANONYMOUS = 4096;
+        __MAP_NOFAULT = 8192;
+        MAP_STACK = 16384;
+        MAP_CONCEAL = 32768;
+        MAP_FLAGMASK = 65527;
+        MAP_COPY = 2;
+        MAP_FILE = 0;
+        MAP_HASSEMAPHORE = 0;
+        MAP_INHERIT = 0;
+        MAP_NOEXTEND = 0;
+        MAP_NORESERVE = 0;
+        MAP_RENAME = 0;
+        MAP_TRYFIXED = 0;
+        MS_ASYNC = 1;
+        MS_SYNC = 2;
+        MS_INVALIDATE = 4;
+        MADV_NORMAL = 0;
+        MADV_RANDOM = 1;
+        MADV_SEQUENTIAL = 2;
+        MADV_WILLNEED = 3;
+        MADV_DONTNEED = 4;
+        MADV_SPACEAVAIL = 5;
+        MADV_FREE = 6;
+        MCL_CURRENT = 1;
+        MCL_FUTURE = 2;
+        MAP_INHERIT_SHARE = 0;
+        MAP_INHERIT_COPY = 1;
+        MAP_INHERIT_NONE = 2;
+        MAP_INHERIT_ZERO = 3;
+    }
+};
+
+// vm/swap.rs: sys/swap.h
+const _: () = {
+    use crate::vm::swap::*;
+
+    c_value! {
+        NETDEV = -2;
+        SWAP_ON = 1;
+        SWAP_OFF = 2;
+        SWAP_NSWAP = 3;
+        SWAP_STATS = 4;
+        SWAP_CTL = 5;
+        SWAP_DUMPDEV = 7;
+        SWF_INUSE = 1;
+        SWF_ENABLE = 2;
+        SWF_BUSY = 4;
+        SWF_FAKE = 8;
+    }
+    // struct swapent
+    c_layout! { Swapent: 1044, 4 {
+        se_dev: 0, 4;
+        se_flags: 4, 4;
+        se_nblks: 8, 4;
+        se_inuse: 12, 4;
+        se_priority: 16, 4;
+        se_path: 20, 1024;
+    } }
+    c_field_sign! {
+        Swapent.se_dev: signed;
+        Swapent.se_flags: signed;
+        Swapent.se_nblks: signed;
+        Swapent.se_inuse: signed;
+        Swapent.se_priority: signed;
+        Swapent.se_path: unsigned;
+    }
+};
+
+// vm/vmmeter.rs: sys/vmmeter.h
+const _: () = {
+    use crate::vm::vmmeter::*;
+
+    // struct vmtotal
+    c_layout! { Vmtotal: 48, 4 {
+        t_rq: 0, 2;
+        t_dw: 2, 2;
+        t_pw: 4, 2;
+        t_sl: 6, 2;
+        t_sw: 8, 2;
+        t_vm: 12, 4;
+        t_avm: 16, 4;
+        t_rm: 20, 4;
+        t_arm: 24, 4;
+        t_vmshr: 28, 4;
+        t_avmshr: 32, 4;
+        t_rmshr: 36, 4;
+        t_armshr: 40, 4;
+        t_free: 44, 4;
+    } }
+    // struct forkstat
+    c_layout! { Forkstat: 48, 8 {
+        cntfork: 0, 4;
+        cntvfork: 4, 4;
+        cnttfork: 8, 4;
+        cntkthread: 12, 4;
+        sizfork: 16, 8;
+        sizvfork: 24, 8;
+        siztfork: 32, 8;
+        sizkthread: 40, 8;
+    } }
+    c_field_sign! {
+        Vmtotal.t_rq: unsigned;
+        Vmtotal.t_dw: unsigned;
+        Vmtotal.t_pw: unsigned;
+        Vmtotal.t_sl: unsigned;
+        Vmtotal.t_sw: unsigned;
+        Vmtotal.t_vm: unsigned;
+        Vmtotal.t_avm: unsigned;
+        Vmtotal.t_rm: unsigned;
+        Vmtotal.t_arm: unsigned;
+        Vmtotal.t_vmshr: unsigned;
+        Vmtotal.t_avmshr: unsigned;
+        Vmtotal.t_rmshr: unsigned;
+        Vmtotal.t_armshr: unsigned;
+        Vmtotal.t_free: unsigned;
+        Forkstat.cntfork: unsigned;
+        Forkstat.cntvfork: unsigned;
+        Forkstat.cnttfork: unsigned;
+        Forkstat.cntkthread: unsigned;
+        Forkstat.sizfork: unsigned;
+        Forkstat.sizvfork: unsigned;
+        Forkstat.siztfork: unsigned;
+        Forkstat.sizkthread: unsigned;
+    }
 };
 /* </CODE> */

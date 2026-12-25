@@ -186,7 +186,6 @@
 //!   below; the device number, which the C's do not read, stops there.
 
 use core::ffi::c_void;
-use core::fmt::{self, Write as _};
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering, fence};
@@ -204,6 +203,7 @@ use sysdefs::base::types::{Dev, Pid};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::sig::signal::SIGIO;
 
+use crate::base::prf::snprintf;
 use crate::dev::conf::CharDevice;
 use crate::file::event::{
     EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
@@ -687,33 +687,6 @@ impl SyslogBuf<'_> {
             },
         }
     }
-}
-
-/// `snprintf(buf, sizeof(buf), ...)`: writes what fits (the last byte kept for the NUL) and
-/// counts every byte the format makes, which is `snprintf`'s return value.
-struct Snprintf<'a> {
-    buf: &'a mut [u8],
-    len: usize,
-}
-
-impl fmt::Write for Snprintf<'_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for &b in s.as_bytes() {
-            if self.len + 1 < self.buf.len() {
-                self.buf[self.len] = b;
-            }
-            self.len += 1;
-        }
-        Ok(())
-    }
-}
-
-/// `snprintf(buf, sizeof(buf), fmt, ...)`: the bytes that fit before the last (never
-/// terminated), the length the whole format makes returned.
-pub(crate) fn snprintf(buf: &mut [u8], args: fmt::Arguments<'_>) -> usize {
-    let mut w = Snprintf { buf, len: 0 };
-    let _ = w.write_fmt(args);
-    w.len
 }
 
 /// `/dev/klog`'s row of the device switch, `cdev_log_init(1,log)`.
@@ -1424,7 +1397,7 @@ impl<G: ProcGlue> CharDevice<G> for KlogDev<G> {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::format;
     use std::string::String;
     use std::sync::{Mutex, MutexGuard};
@@ -1453,7 +1426,7 @@ mod tests {
     /// one per test thread.
     static BUFS: Mutex<()> = Mutex::new(());
 
-    fn bufs() -> MutexGuard<'static, ()> {
+    pub(crate) fn bufs() -> MutexGuard<'static, ()> {
         BUFS.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -1550,16 +1523,6 @@ mod tests {
         mb.hdr.msg_bufx = 99;
         mb.putchar_locked(b'z');
         assert_eq!((mb.msg_bufc[0], mb.hdr.msg_bufx), (b'z', 1));
-    }
-
-    #[test]
-    fn snprintf_truncates_and_counts_as_the_c() {
-        let mut b = [0u8; 8];
-        assert_eq!(snprintf(&mut b, format_args!("{}", "abc")), 3);
-        assert_eq!(&b[..3], b"abc");
-        assert_eq!(snprintf(&mut b, format_args!("{}", "0123456789")), 10);
-        assert_eq!(&b[..7], b"0123456", "the last byte is the NUL's");
-        assert_eq!(b[7], 0);
     }
 
     /// The message buffer emptied and set up afresh (the tests share it).

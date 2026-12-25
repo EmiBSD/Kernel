@@ -384,7 +384,7 @@ use sysdefs::proc::sched::CPUSTATES;
 use sysdefs::time::pclock::PcLock;
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::snprintf;
+use crate::base::prf::snprintf;
 use crate::base::sysctl::{self, SysctlReq};
 use crate::proc::fork::{Start, fork1_with};
 use crate::proc::resource::{cons_enter, cons_leave, sprod_enter, sprod_leave, tuagg_add_process};

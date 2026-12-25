@@ -20,13 +20,12 @@
 //! `bsd`'s implementations of the `hal` runtime's bridges, and their registration.
 //!
 //! The runtime in `hal` (docs/ZERO_UNSAFE.md 0.1) names nothing of `bsd`: what it needs from
-//! the code still here (`curcpu()`, the sleep queues,
-//! `malloc(9)`, the console, `printf(9)` (N3.3, the kernel crate's
-//! lines), and for the pmap (N3.1) amd64's CPUs
-//! of the TLB shootdown and `arc4random(9)`) arrives as one `&'static dyn Trait` per
-//! bridge, registered once. This file is those implementations: each method is one call into
+//! the code still here (`malloc(9)`, `curcpu()`, the sleep queues, and for the pmap
+//! (N3.1) amd64's CPUs of the TLB shootdown) arrives as one `&'static dyn Trait` per bridge,
+//! registered once. This file is those implementations: each method is one call into
 //! the legacy function of the same name and nothing else (a bridge carries no logic,
-//! section 0.3.2), with the C's modes spelled out; `Errno` is one type on both sides
+//! section 0.3.2), with the C's modes spelled out; the console, `printf(9)` and
+//! `arc4random(9)` are the kernel's own, only registered here; `Errno` is one type on both sides
 //! (`sysdefs::base::errno`, which `crate::sys::errno` re-exports).
 //! It writes no `unsafe` (decision 30: the memory bridges are safe traits). `pool(9)` is `hal`'s
 //! own since N9.2: what is left of it here is the call that installs what it asks of the kernel
@@ -54,10 +53,11 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::mem::malloc::Malloc;
-use hal::prf::Printf;
 
+use crate::ddb::db_output::{db_putchar, db_stack_dump};
+use crate::ddb::db_usrreq::DB_LOG;
 use crate::kern::kern_malloc::{free, malloc};
-use crate::kern::subr_prf::printf;
+use kernel::base::prf::{DdbOut, KernPrintf};
 
 /// `malloc(9)`/`free(9)` of `sys/kern/kern_malloc.rs`.
 struct BsdMalloc;
@@ -121,25 +121,34 @@ impl hal::vm::pmap::TlbCpus for BsdTlbCpus {
     }
 }
 
-/// `printf(9)` of `sys/kern/subr_prf.rs`.
-struct BsdPrintf;
+/// `ddb(4)` for the kernel's `printf(9)` and `panic(9)`, while the debugger is here.
+struct BsdDdb;
 
-impl Printf for BsdPrintf {
-    fn printf(&self, args: core::fmt::Arguments<'_>) {
-        let _ = printf(args);
+impl BsdDdb {
+    /// Before `getbootinfo` gave this CPU its `curcpu()` there is none, and what follows would
+    /// fault for ever.
+    fn curcpu_ready() {
+        <crate::machine::Machine as crate::machine::Cpu>::panic_early();
+    }
+}
+
+impl DdbOut for BsdDdb {
+    fn putchar(&self, c: u8) {
+        db_putchar(i32::from(c));
     }
 
-    fn log(&self, level: i32, args: core::fmt::Arguments<'_>) {
-        crate::kern::subr_prf::log(level, args);
+    fn logs(&self) -> bool {
+        DB_LOG.load(Ordering::Relaxed) != 0
     }
 
-    fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) {
-        crate::kern::subr_prf::splassert_fail(wantipl, haveipl, func);
+    fn stack_dump(&self) {
+        Self::curcpu_ready();
+        db_stack_dump();
     }
 
-    /// `fault()`: the machine's (arm64: `panicstr` for the CPU's `ci_panicbuf`, `db_printf`).
-    fn fault(&self, args: core::fmt::Arguments<'_>) {
-        <crate::machine::Machine as crate::machine::Cpu>::fault(args);
+    fn enter(&self) {
+        Self::curcpu_ready();
+        crate::machine::db_machdep::db_enter();
     }
 }
 
@@ -153,7 +162,10 @@ static BSD_MALLOC: BsdMalloc = BsdMalloc;
 #[cfg(not(machine_x86))]
 static KERNEL_TRAP: kernel::trap::KernelTrap<crate::kern::proc_glue::BsdProcGlue> =
     kernel::trap::KernelTrap::new();
-static BSD_PRINTF: BsdPrintf = BsdPrintf;
+/// The kernel's `printf(9)`, `log(9)` and `panic(9)`; `bsd` only registers them while the
+/// kernel cannot (N9).
+static KERN_PRINTF: KernPrintf<crate::kern::proc_glue::BsdProcGlue> = KernPrintf::NEW;
+static BSD_DDB: BsdDdb = BsdDdb;
 #[cfg(all(machine_x86, feature = "multiprocessor"))]
 static BSD_TLB_CPUS: BsdTlbCpus = BsdTlbCpus;
 
@@ -247,7 +259,8 @@ pub fn hal_bridges_first() {
     // The console (N7.9b1): the kernel's console table, whose `cn_tab` the machine's
     // attach code selects; `bsd` only registers it while the kernel cannot (N9).
     let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);
-    let _ = hal::bridges::register_printf(&BSD_PRINTF);
+    let _ = kernel::base::prf::set_ddb_out(&BSD_DDB);
+    let _ = hal::bridges::register_printf(&KERN_PRINTF);
     // ddb's entry (`db_ktrap`) for the machine's trap code: a panic or `boot -d` in the early
     // init enters it.
     <crate::machine::Machine as crate::machine::DbMachdep>::install_debugger();
@@ -334,7 +347,7 @@ mod tests {
         assert!(hal::user::KcopyToken::take().is_none());
         assert!(hal::user::WindowKcopyToken::take().is_none());
         assert!(hal::bridges::register_console(&kernel::dev::cons::CONSOLE).is_err());
-        assert!(hal::bridges::register_printf(&BSD_PRINTF).is_err());
+        assert!(hal::bridges::register_printf(&KERN_PRINTF).is_err());
     }
 }
 /* </TESTS> */

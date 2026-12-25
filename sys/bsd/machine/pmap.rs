@@ -60,10 +60,10 @@ use hal::vm::pmap::{BootstrapParams, KernelMapper};
 pub use hal::vm::pmap::{KernelImage, PmapRef};
 use kernel::vm::km::LegacyLend;
 
-use crate::kern::subr_prf::panic;
 use crate::machine::Machine;
 use crate::sys::errno::Errno;
 use crate::sys::types::{Paddr, Vaddr, Vsize};
+use kernel::assert::kpanic;
 use kernel::vm::page::{VmPage, vm_page_to_phys};
 use kernel::vm::types::{UvmConstraintRange, VmProt};
 
@@ -126,7 +126,7 @@ fn mapper() -> &'static KernelMapper {
     booted();
     match LEND.get() {
         Some(lend) => kernel::vm::km::legacy_mapper(lend),
-        None => panic(format_args!(
+        None => kpanic(format_args!(
             "pmap: the kernel pmap used before pmap_bootstrap"
         )),
     }
@@ -142,7 +142,7 @@ pub fn pmap_bootstrap(params: &BootstrapParams) -> (Paddr, Vaddr) {
     let b = hal::vm::pmap::bootstrap(params, &kernel::vm::page::PHYS_PAGES);
     let lent = kernel::vm::km::adopt_mapper(b.mapper).is_ok_and(|lend| LEND.set(lend).is_ok());
     if !lent || kernel::vm::pmap::adopt_switcher(b.switcher).is_err() {
-        panic(format_args!("pmap_bootstrap: the tokens were kept already"));
+        kpanic(format_args!("pmap_bootstrap: the tokens were kept already"));
     }
     BOOTSTRAPPED.store(true, Ordering::Release);
     (b.first_avail, b.virtual_avail)

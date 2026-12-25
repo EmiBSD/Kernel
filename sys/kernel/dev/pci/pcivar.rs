@@ -138,8 +138,7 @@ use core::fmt;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Paddr;
 
-use crate::base::log::snprintf;
-use crate::base::prf::Str;
+use crate::base::prf::{Str, snprintf};
 #[cfg(target_arch = "aarch64")]
 use crate::dev::arm64::intr::IntrHandle;
 use crate::dev::bus_dma::DmaMap;

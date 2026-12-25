@@ -63,8 +63,17 @@
 //! - The holes the C compiler leaves are members (`_pad0`, ...), so a record is `AbiPod`: its
 //!   bytes are the record's image, and a zeroed hole leaks nothing, as the C's `memset` before
 //!   it fills one.
+//! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
+//!   or layout to the header's in every build.
 
 // sysctls: kern.pool.npools, kern.pool.name.<number>, kern.pool.pool.<number>
+
+crate::c_abi! {
+    after "sys/types.h";
+    struct kinfo_pool = KinfoPool;
+    struct kinfo_pool_cache = KinfoPoolCache;
+    struct kinfo_pool_cache_cpu = KinfoPoolCacheCpu;
+}
 
 /// `KERN_POOL_NPOOLS`.
 pub const KERN_POOL_NPOOLS: i32 = 1;
