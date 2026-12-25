@@ -45,8 +45,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `bsd`'s `kern_event.c` over the kernel's (`kernel::file::event`): the `sysent[]` rows of
-//! `kqueue(2)`, `kqueue1(2)` and `kevent(2)`, the pools made at boot, and the host tests'
+//! `bsd`'s `kern_event.c` over the kernel's (`kernel::file::event`): the pools made at boot, and the host tests'
 //! helpers for the modules whose objects deliver events.
 //!
 //! Upstream: sys/kern/kern_event.c @ 3ce1f3f79392
@@ -58,8 +57,8 @@
 //!   their callers import (their `use` lines unchanged), with 0 `unsafe` (LZ: 70).
 //! - N9.7: `kqueueops` and its functions are the kernel's (`kernel::file::event::KQUEUEOPS`),
 //!   and so are the `klist_*` calls, methods of `Klist` where their callers are.
-
-use hal::user::UserPtr;
+//! - N9.9: the `sysent[]` rows of `kqueue(2)`, `kqueue1(2)` and `kevent(2)` are gone
+//!   (`kernel::api::event`).
 
 pub use kernel::file::event::{
     knote_processexec, knote_processexit, knote_processfork, kqpoll_done, kqpoll_exit, kqpoll_init,
@@ -67,13 +66,8 @@ pub use kernel::file::event::{
 };
 
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::sys::errno::Errno;
 use crate::sys::event::{Klist, Knote};
 use crate::sys::eventvar::KqRef;
-use crate::sys::proc::Proc;
-use crate::sys::syscallargs::{SysKeventArgs, SysKqueue1Args};
-use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::Register;
 use kernel::assert::kpanic;
 
 /// `kqueue_init`: the knote, kqueue and timer pools.
@@ -86,34 +80,6 @@ pub fn kqueue_init() {
 /// `kqueue_init_percpu`: the knote pool's per-CPU caches.
 pub fn kqueue_init_percpu() {
     kernel::file::event::kqueue_init_percpu::<BsdProcGlue>();
-}
-
-/// `kqueue(2)`.
-pub fn sys_kqueue(p: &Proc, _v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    retval[0] = kernel::file::event::sys_kqueue(p)? as Register;
-    Ok(())
-}
-
-/// `kqueue1(2)`: `kqueue(2)` with `O_CLOEXEC` and `O_NONBLOCK`.
-pub fn sys_kqueue1(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysKqueue1Args = sysargs(v);
-    retval[0] = kernel::file::event::sys_kqueue1(p, uap.flags.get())? as Register;
-    Ok(())
-}
-
-/// `kevent(2)`: registers the changes, then collects the pending events.
-pub fn sys_kevent(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysKeventArgs = sysargs(v);
-    retval[0] = kernel::file::event::sys_kevent(
-        p,
-        uap.fd.get(),
-        UserPtr::new(uap.changelist.get().addr()),
-        uap.nchanges.get(),
-        UserPtr::new(uap.eventlist.get().addr()),
-        uap.nevents.get(),
-        uap.timeout.get().addr(),
-    )? as Register;
-    Ok(())
 }
 
 const _: () = {
@@ -132,6 +98,7 @@ const _: () = {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::sys::proc::Proc;
 
     /// `dokqueue` without the descriptor: a kqueue on the thread's table.
     pub(crate) fn new_kqueue(p: &Proc) -> KqRef {

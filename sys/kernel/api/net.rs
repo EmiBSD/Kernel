@@ -21,13 +21,12 @@
 //! `sendmsg(2)`, ...).
 //!
 //! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
-//! system call's number and its arguments as `<sys/syscallargs.h>` types them, and runs
-//! the call's `sysent[]` row, still `bsd`'s, through `mi_syscall` (pledge, the pinned
-//! syscalls, the kernel lock; [`super`]'s `LegacySyscalls` bridge), the row calling the
-//! kernel's own function; a number that is not the function's own is `ENOSYS`. Moved from
-//! `bsd`'s glue, which filled `hal::api::KernelApi` with them until decision 52.
+//! system call's number and its arguments, typed as `syscalls.master` declares them and in its
+//! order, and runs the kernel's own function through the prologue of every system call
+//! ([`super`]'s `run`).
 
 use hal::syscall::{Register, Rval, SysResult};
+use hal::user::UserPtr;
 
 use sysdefs::proc::syscall::{
     SYS_accept, SYS_accept4, SYS_bind, SYS_connect, SYS_getpeername, SYS_getsockname,
@@ -35,26 +34,23 @@ use sysdefs::proc::syscall::{
     SYS_sendto, SYS_setsockopt, SYS_shutdown, SYS_socket, SYS_socketpair, SYS_ypconnect,
 };
 
-use super::native;
+use super::run;
+use crate::net::syscalls as ks;
 
 /// `recvmsg(2)`.
 pub fn recvmsg(nr: Register, s: i32, msg: usize, flags: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_recvmsg,
-        [s as Register, msg as Register, flags as Register, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_recvmsg, rval, |p, rv| {
+        rv[0] = ks::sys_recvmsg(&p, s, UserPtr::new(msg), flags)? as Register;
+        Ok(())
+    })
 }
 
 /// `sendmsg(2)`.
 pub fn sendmsg(nr: Register, s: i32, msg: usize, flags: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_sendmsg,
-        [s as Register, msg as Register, flags as Register, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_sendmsg, rval, |p, rv| {
+        rv[0] = ks::sys_sendmsg(&p, s, UserPtr::new(msg), flags)? as Register;
+        Ok(())
+    })
 }
 
 /// `recvfrom(2)`.
@@ -72,56 +68,40 @@ pub fn recvfrom(
     fromlenaddr: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_recvfrom,
-        [
-            s as Register,
-            buf as Register,
-            len as Register,
-            flags as Register,
-            from as Register,
-            fromlenaddr as Register,
-        ],
-        rval,
-    )
+    run(nr, SYS_recvfrom, rval, |p, rv| {
+        rv[0] = ks::sys_recvfrom(
+            &p,
+            s,
+            buf,
+            len,
+            flags,
+            UserPtr::new(from),
+            UserPtr::new(fromlenaddr),
+        )? as Register;
+        Ok(())
+    })
 }
 
 /// `accept(2)`.
 pub fn accept(nr: Register, s: i32, name: usize, anamelen: usize, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_accept,
-        [
-            s as Register,
-            name as Register,
-            anamelen as Register,
-            0,
-            0,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_accept, rval, |p, rv| {
+        rv[0] = ks::sys_accept(&p, s, UserPtr::new(name), UserPtr::new(anamelen))? as Register;
+        Ok(())
+    })
 }
 
 /// `getpeername(2)`.
 pub fn getpeername(nr: Register, fdes: i32, asa: usize, alen: usize, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_getpeername,
-        [fdes as Register, asa as Register, alen as Register, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_getpeername, rval, |p, _| {
+        ks::sys_getpeername(&p, fdes, UserPtr::new(asa), UserPtr::new(alen))
+    })
 }
 
 /// `getsockname(2)`.
 pub fn getsockname(nr: Register, fdes: i32, asa: usize, alen: usize, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_getsockname,
-        [fdes as Register, asa as Register, alen as Register, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_getsockname, rval, |p, _| {
+        ks::sys_getsockname(&p, fdes, UserPtr::new(asa), UserPtr::new(alen))
+    })
 }
 
 /// `accept4(2)`.
@@ -133,70 +113,33 @@ pub fn accept4(
     flags: i32,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_accept4,
-        [
-            s as Register,
-            name as Register,
-            anamelen as Register,
-            flags as Register,
-            0,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_accept4, rval, |p, rv| {
+        rv[0] =
+            ks::sys_accept4(&p, s, UserPtr::new(name), UserPtr::new(anamelen), flags)? as Register;
+        Ok(())
+    })
 }
 
 /// `socket(2)`.
-pub fn socket(nr: Register, domain: i32, type_: i32, protocol: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_socket,
-        [
-            domain as Register,
-            type_ as Register,
-            protocol as Register,
-            0,
-            0,
-            0,
-        ],
-        rval,
-    )
+pub fn socket(nr: Register, domain: i32, r#type: i32, protocol: i32, rval: &mut Rval) -> SysResult {
+    run(nr, SYS_socket, rval, |p, rv| {
+        rv[0] = ks::sys_socket(&p, domain, r#type, protocol)? as Register;
+        Ok(())
+    })
 }
 
 /// `connect(2)`.
 pub fn connect(nr: Register, s: i32, name: usize, namelen: u32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_connect,
-        [
-            s as Register,
-            name as Register,
-            namelen as Register,
-            0,
-            0,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_connect, rval, |p, _| {
+        ks::sys_connect(&p, s, UserPtr::new(name), namelen)
+    })
 }
 
 /// `bind(2)`.
 pub fn bind(nr: Register, s: i32, name: usize, namelen: u32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_bind,
-        [
-            s as Register,
-            name as Register,
-            namelen as Register,
-            0,
-            0,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_bind, rval, |p, _| {
+        ks::sys_bind(&p, s, UserPtr::new(name), namelen)
+    })
 }
 
 /// `setsockopt(2)`.
@@ -209,29 +152,14 @@ pub fn setsockopt(
     valsize: u32,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_setsockopt,
-        [
-            s as Register,
-            level as Register,
-            name as Register,
-            val as Register,
-            valsize as Register,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_setsockopt, rval, |p, _| {
+        ks::sys_setsockopt(&p, s, level, name, UserPtr::new(val), valsize)
+    })
 }
 
 /// `listen(2)`.
 pub fn listen(nr: Register, s: i32, backlog: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_listen,
-        [s as Register, backlog as Register, 0, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_listen, rval, |p, _| ks::sys_listen(&p, s, backlog))
 }
 
 /// `recvmmsg(2)`.
@@ -244,19 +172,17 @@ pub fn recvmmsg(
     timeout: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_recvmmsg,
-        [
-            s as Register,
-            mmsg as Register,
-            vlen as Register,
-            flags as Register,
-            timeout as Register,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_recvmmsg, rval, |p, rv| {
+        rv[0] = ks::sys_recvmmsg(
+            &p,
+            s,
+            UserPtr::new(mmsg),
+            vlen,
+            flags,
+            UserPtr::new(timeout),
+        )? as Register;
+        Ok(())
+    })
 }
 
 /// `sendmmsg(2)`.
@@ -268,19 +194,10 @@ pub fn sendmmsg(
     flags: i32,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_sendmmsg,
-        [
-            s as Register,
-            mmsg as Register,
-            vlen as Register,
-            flags as Register,
-            0,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_sendmmsg, rval, |p, rv| {
+        rv[0] = ks::sys_sendmmsg(&p, s, UserPtr::new(mmsg), vlen, flags)? as Register;
+        Ok(())
+    })
 }
 
 /// `getsockopt(2)`.
@@ -293,19 +210,16 @@ pub fn getsockopt(
     avalsize: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_getsockopt,
-        [
-            s as Register,
-            level as Register,
-            name as Register,
-            val as Register,
-            avalsize as Register,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_getsockopt, rval, |p, _| {
+        ks::sys_getsockopt(
+            &p,
+            s,
+            level,
+            name,
+            UserPtr::new(val),
+            UserPtr::new(avalsize),
+        )
+    })
 }
 
 /// `sendto(2)`.
@@ -323,57 +237,36 @@ pub fn sendto(
     tolen: u32,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_sendto,
-        [
-            s as Register,
-            buf as Register,
-            len as Register,
-            flags as Register,
-            to as Register,
-            tolen as Register,
-        ],
-        rval,
-    )
+    run(nr, SYS_sendto, rval, |p, rv| {
+        rv[0] = ks::sys_sendto(&p, s, buf, len, flags, UserPtr::new(to), tolen)? as Register;
+        Ok(())
+    })
 }
 
 /// `shutdown(2)`.
 pub fn shutdown(nr: Register, s: i32, how: i32, rval: &mut Rval) -> SysResult {
-    native(
-        nr,
-        SYS_shutdown,
-        [s as Register, how as Register, 0, 0, 0, 0],
-        rval,
-    )
+    run(nr, SYS_shutdown, rval, |p, _| ks::sys_shutdown(&p, s, how))
 }
 
 /// `socketpair(2)`.
 pub fn socketpair(
     nr: Register,
     domain: i32,
-    type_: i32,
+    r#type: i32,
     protocol: i32,
     rsv: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    native(
-        nr,
-        SYS_socketpair,
-        [
-            domain as Register,
-            type_ as Register,
-            protocol as Register,
-            rsv as Register,
-            0,
-            0,
-        ],
-        rval,
-    )
+    run(nr, SYS_socketpair, rval, |p, _| {
+        ks::sys_socketpair(&p, domain, r#type, protocol, UserPtr::new(rsv))
+    })
 }
 
 /// `ypconnect(2)`.
-pub fn ypconnect(nr: Register, type_: i32, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_ypconnect, [type_ as Register, 0, 0, 0, 0, 0], rval)
+pub fn ypconnect(nr: Register, r#type: i32, rval: &mut Rval) -> SysResult {
+    run(nr, SYS_ypconnect, rval, |p, rv| {
+        rv[0] = ks::sys_ypconnect(&p, r#type)? as Register;
+        Ok(())
+    })
 }
 /* </CODE> */

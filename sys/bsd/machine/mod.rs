@@ -21,7 +21,7 @@
 //!
 //! Generic code reaches architecture code ONLY through this module. One module per OpenBSD header
 //! ([`param`], [`vmparam`], [`cpu`], [`cons`], [`bus`], [`pmap`], [`intr`],
-//! [`fdt`], [`proc`], [`signal`], [`tcb`];
+//! [`fdt`], [`proc`], [`tcb`];
 //! [`autoconf`] is what `ioconf.c` and the machine's `autoconf.c` give `subr_autoconf.c`;
 //! [`conf`] is the device switch the machine's `conf.c` fills (`bdevsw[]`, `cdevsw[]`); [`bootinfo`]
 //! is the record the boot glue hands over), all re-exported here. amd64's own contracts
@@ -45,7 +45,6 @@ pub mod fdt;
 pub mod intr;
 pub mod pmap;
 pub mod proc;
-pub mod signal;
 pub mod tcb;
 
 pub use autoconf::*;
@@ -62,7 +61,6 @@ pub use hal::machine::vmparam::*;
 pub use intr::*;
 pub use pmap::*;
 pub use proc::*;
-pub use signal::*;
 pub use tcb::*;
 
 /// The selected architecture's implementation of the machine interface.
@@ -86,7 +84,6 @@ const _: () = {
             + MachineProc
             + UserCopy
             + MachineExec
-            + MachineSignal
             + Tcb,
     >() {
     }

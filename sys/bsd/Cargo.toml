@@ -83,7 +83,7 @@ wsdisplay_compat_rawkbd = ["kernel/wsdisplay_compat_rawkbd"] # OpenBSD `option W
 [dependencies]
 # The crates of docs/ZERO_UNSAFE.md section 0: bsd calls down into them, never the reverse.
 # `abi` is linked into the image (decision 47): bsd's boot glue reads its constants
-# (sys/bsd/kern/abi_module.rs), until N9's image is kernel + abi + hal; `abi` calls the kernel
+# (sys/bsd/stand/mod.rs), until N9's image is kernel + abi + hal; `abi` calls the kernel
 # through `kernel::api` (decision 52).
 abi = { path = "../abi" }
 # `entry` (decisions 56 and 58): the classification of a trap from userland, whose one symbol

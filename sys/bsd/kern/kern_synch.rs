@@ -62,10 +62,9 @@
 //! `endtsleep` and `tsleep_nsec` are `kernel::sched`'s (N4.5a). This module keeps LZ's
 //! signatures for `bsd`'s callers (a wait channel as any pointer, compared, never followed):
 //! `tsleep`, `msleep` and `rwsleep` with their interlocks, the `wakeup` family, the reference
-//! counts (`refcnt_*`), the condition variables (`cond_init`, `cond_wait`) and
-//! `sched_yield(2)`. `__thrsleep(2)` and `__thrwakeup(2)` (LZ's port, taken by `lz-sync`) are
-//! `kernel::sched::thrsleep`'s; their `sysent` rows here only decode the arguments and put the
-//! call's value in `*retval`. `sleep_signal_check`, the signal half of a `PCATCH` sleep, is
+//! counts (`refcnt_*`), the condition variables (`cond_init`, `cond_wait`). `__thrsleep(2)` and
+//! `__thrwakeup(2)` (LZ's port, taken by `lz-sync`) are `kernel::sched::thrsleep`'s, and they and
+//! `sched_yield(2)` `kernel::api::proc`'s since N9.9. `sleep_signal_check`, the signal half of a `PCATCH` sleep, is
 //! `kernel::sched`'s since N4.5b (over `kernel::sig`).
 //!
 //! ## Deviations
@@ -102,12 +101,10 @@ use crate::machine::intr::splx;
 use crate::sys::errno::Errno;
 use crate::sys::mutex::Mutex;
 use crate::sys::param::{PCATCH, PNORELOCK, PRIMASK, PWAIT};
-use crate::sys::proc::{Proc, curproc_pin};
+use crate::sys::proc::Proc;
 use crate::sys::refcnt::Refcnt;
 use crate::sys::rwlock::Rwlock;
-use crate::sys::syscallargs::{SysThrsleepArgs, SysThrwakeupArgs};
-use crate::sys::systm::{COLD, INFSLP, SAFEPRI, SysArgs, sysargs};
-use crate::sys::types::Register;
+use crate::sys::systm::{COLD, INFSLP, SAFEPRI};
 use hal::cpu::panicking;
 use kernel::kassert;
 
@@ -256,44 +253,10 @@ pub fn wakeup<T: ?Sized>(chan: *const T) {
     wakeup_n(chan, -1);
 }
 
-/// `sched_yield(2)`: give the CPU up; a thread of a multi-threaded process drops to the
-/// lowest priority among its siblings so that they can make some progress.
-pub fn sys_sched_yield(p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    kernel::sched::sched_yield::<G>(curproc_pin(p));
-    Ok(())
-}
-
 /// `wakeup_one(c)`: `wakeup_n((c), 1)` (`<sys/systm.h>`).
 #[inline]
 pub fn wakeup_one<T: ?Sized>(chan: *const T) {
     wakeup_n(chan, 1);
-}
-
-/// `__thrsleep(2)`: `kernel::sched::thrsleep`'s, its error the call's value (`*retval`); the system
-/// call itself always succeeds.
-#[allow(non_snake_case)] // the generator finds the C's name, `sys___thrsleep`
-pub fn sys___thrsleep(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysThrsleepArgs = sysargs(v);
-    retval[0] = kernel::sched::thrsleep::sys___thrsleep(
-        p,
-        uap.ident.get().addr() as isize,
-        uap.clock_id.get(),
-        uap.tp.get().addr(),
-        uap.lock.get().addr(),
-        uap.abort.get().addr(),
-    ) as Register;
-    Ok(())
-}
-
-/// `__thrwakeup(2)`: `kernel::sched::thrsleep`'s, its error the call's value (`*retval`); the system
-/// call itself always succeeds.
-#[allow(non_snake_case)] // the generator finds the C's name, `sys___thrwakeup`
-pub fn sys___thrwakeup(p: &Proc, v: &SysArgs, retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysThrwakeupArgs = sysargs(v);
-    retval[0] =
-        kernel::sched::thrsleep::sys___thrwakeup(p, uap.ident.get().addr() as isize, uap.n.get())
-            as Register;
-    Ok(())
 }
 
 /// `refcnt_init`.
@@ -348,124 +311,3 @@ pub fn refcnt_finalize(r: &Refcnt, wmesg: &'static str) {
 }
 
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    // Host tests for the `__thrsleep(2)`/`__thrwakeup(2)` rows: each argument register
-    // reaches `kernel::sched::thrsleep`, and its answer is `*retval` with the call itself `Ok`.
-
-    use std::sync::MutexGuard;
-
-    use hal::user::UserPtr;
-    use kernel::time::clock::Timespec;
-
-    use super::*;
-    use crate::kern::testmem::procinit;
-    use crate::kern::testmem::setup_real_memory;
-    use crate::kern::testmem::{test_process, test_thread};
-
-    /// Words of the user-copy double: the lock, the abort word and a `struct timespec`.
-    const UMEM: usize = kernel::testutil::USER_BASE + 0xd000;
-    /// The lock word.
-    const ULOCK: usize = UMEM;
-    /// The abort word.
-    const UABORT: usize = UMEM + 0x10;
-    /// The timeout.
-    const UTS: usize = UMEM + 0x20;
-    /// `CLOCK_MONOTONIC`.
-    const MONOTONIC: Register = 3;
-
-    /// Real memory and the process pools and hashes.
-    fn setup() -> MutexGuard<'static, ()> {
-        let guard = setup_real_memory();
-        procinit();
-        guard
-    }
-
-    /// A thread of a fresh process `pid`.
-    fn thread(pid: i32) -> &'static Proc {
-        test_thread(test_process(pid))
-    }
-
-    /// The lock word.
-    fn lock() -> i32 {
-        UserPtr::<i32>::new(ULOCK).copyin().unwrap()
-    }
-
-    /// A system call row run by `p`: its `*retval`, the call itself `Ok`.
-    fn call(
-        row: fn(&Proc, &SysArgs, &mut [Register; 2]) -> Result<(), Errno>,
-        p: &Proc,
-        a: &[Register],
-    ) -> Register {
-        let mut v: SysArgs = [0; 6];
-        v[..a.len()].copy_from_slice(a);
-        let mut rv: [Register; 2] = [-1, -1];
-        assert_eq!(row(p, &v, &mut rv), Ok(()));
-        rv[0]
-    }
-
-    #[test]
-    fn the_rows_decode_every_argument_and_answer_in_retval() {
-        let _g = setup();
-        let p = thread(1100);
-        let lock_reg = ULOCK as Register;
-
-        // tp (a time already passed) and lock: unlocked, then EWOULDBLOCK.
-        UserPtr::<i32>::new(ULOCK).copyout(&1).unwrap();
-        UserPtr::<Timespec>::new(UTS)
-            .copyout(&Timespec::new(0, 0))
-            .unwrap();
-        let rv = call(
-            sys___thrsleep,
-            p,
-            &[0x1000, MONOTONIC, UTS as Register, lock_reg, 0],
-        );
-        assert_eq!(rv, Errno::EWOULDBLOCK.as_i32() as Register);
-        assert_eq!(lock(), 0);
-
-        // clock_id reaches clock_gettime: an unknown clock is EINVAL, nothing unlocked.
-        UserPtr::<i32>::new(ULOCK).copyout(&1).unwrap();
-        let rv = call(
-            sys___thrsleep,
-            p,
-            &[0x1000, 99, UTS as Register, lock_reg, 0],
-        );
-        assert_eq!(rv, Errno::EINVAL.as_i32() as Register);
-        assert_eq!(lock(), 1);
-
-        // abort: EINTR after the unlock.
-        UserPtr::<u32>::new(UABORT).copyout(&1).unwrap();
-        let rv = call(
-            sys___thrsleep,
-            p,
-            &[0x1000, MONOTONIC, 0, lock_reg, UABORT as Register],
-        );
-        assert_eq!(rv, Errno::EINTR.as_i32() as Register);
-        assert_eq!(lock(), 0);
-
-        // ident: 0 is EINVAL for both.
-        assert_eq!(
-            call(sys___thrsleep, p, &[0, MONOTONIC, 0, 0, 0]),
-            Errno::EINVAL.as_i32() as Register
-        );
-        assert_eq!(
-            call(sys___thrwakeup, p, &[0, 1]),
-            Errno::EINVAL.as_i32() as Register
-        );
-        // n and the process: nobody of this process sleeps on the ident, whatever n (a
-        // negative n read from its register); the broadcast is 0. A sleeper is beyond this
-        // fixture (no scheduler): how n counts the woken is kernel::sched::thrsleep's wake-n test.
-        let q = thread(1101);
-        for n in [1, 0, -1] {
-            assert_eq!(
-                call(sys___thrwakeup, q, &[0x1000, n]),
-                Errno::ESRCH.as_i32() as Register,
-                "n {n}"
-            );
-        }
-        assert_eq!(call(sys___thrwakeup, q, &[-1, 1]), 0);
-    }
-}
-/* </TESTS> */

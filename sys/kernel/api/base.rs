@@ -18,52 +18,39 @@
 
 /* <CODE> */
 //! The kernel's base services' system calls (`kernel::base`: `sysctl(2)`, `sendsyslog(2)`,
-//! `reboot(2)`) and `getentropy(2)` (`kernel::dev::rnd`).
-//!
-//! One function per system call, `abi`'s door into the kernel (decision 52): each takes the
-//! system call's number and its arguments as `<sys/syscallargs.h>` types them, and runs
-//! the call's `sysent[]` row, still `bsd`'s, through `mi_syscall` (pledge, the pinned
-//! syscalls, the kernel lock; [`super`]'s `LegacySyscalls` bridge), the row calling the
-//! kernel's own function; a number that is not the function's own is `ENOSYS`. Moved from
-//! `bsd`'s glue, which filled `hal::api::KernelApi` with them until decision 52.
+//! `reboot(2)`) and `getentropy(2)` (`kernel::dev::rnd`): `abi`'s door to them (decision 52),
+//! one function per call, each through the prologue of every system call ([`super`]'s `run`).
 
 use hal::syscall::{Register, Rval, SysResult};
+use hal::user::UserPtr;
 
 use sysdefs::proc::syscall::{SYS_getentropy, SYS_reboot, SYS_sendsyslog, SYS_sysctl};
 
-use super::native;
+use super::run;
 
-/// `getentropy(2)`: its row through the system call prologue (`mi_syscall`: pledge, which
-/// allows it with "stdio", and the pinned syscalls; the row is `SY_NOLOCK`, as the C's),
-/// whose function is `kernel::dev::rnd::sys_getentropy`.
+/// `getentropy(2)`.
 pub fn getentropy(nr: Register, buf: usize, nbyte: usize, rval: &mut Rval) -> SysResult {
-    let args = [buf as Register, nbyte as Register, 0, 0, 0, 0];
-    native(nr, SYS_getentropy, args, rval)
+    run(nr, SYS_getentropy, rval, |_, rv| {
+        crate::dev::rnd::sys_getentropy(buf, nbyte)?;
+        rv[0] = 0;
+        Ok(())
+    })
 }
 
-/// `KernelApi::sendsyslog`, the module's `Native` sendsyslog(2): the thread on this CPU runs
-/// `mi_syscall` on `sysent[112]` (the prologue still `bsd`'s: pledge, the pinned syscalls,
-/// `NOLOCK`), whose row is [`sys_sendsyslog`]; another number is `ENOSYS`.
+/// `sendsyslog(2)`.
 pub fn sendsyslog(
     nr: Register,
     buf: usize,
     nbyte: usize,
     flags: i32,
     rval: &mut Rval,
-) -> Result<(), i32> {
-    let args = [
-        buf as Register,
-        nbyte as Register,
-        flags as Register,
-        0,
-        0,
-        0,
-    ];
-    native(nr, SYS_sendsyslog, args, rval)
+) -> SysResult {
+    run(nr, SYS_sendsyslog, rval, |p, _| {
+        crate::base::log::sys_sendsyslog(&p, buf, nbyte, flags)
+    })
 }
 
-/// `sysctl(2)`: its row through the system call prologue (`mi_syscall`: pledge, the pinned
-/// syscalls, the kernel-lock rule; the row is `SY_NOLOCK`, as the C's).
+/// `sysctl(2)`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the call's shape: the number, six arguments, the return registers"
@@ -78,20 +65,17 @@ pub fn sysctl(
     newlen: usize,
     rval: &mut Rval,
 ) -> SysResult {
-    let args = [
-        name as Register,
-        namelen as Register,
-        old as Register,
-        oldlenp as Register,
-        new as Register,
-        newlen as Register,
-    ];
-    native(nr, SYS_sysctl, args, rval)
+    run(nr, SYS_sysctl, rval, |p, _| {
+        let (name, oldlenp) = (UserPtr::new(name), UserPtr::new(oldlenp));
+        crate::base::sysctl::sys_sysctl(&p, name, namelen, old, oldlenp, new, newlen)
+    })
 }
 
-/// [`sys_reboot`]'s row through the system call prologue
-/// (`mi_syscall`: pledge, the pinned syscalls, the kernel-lock rule).
+/// `reboot(2)`: it returns only when `suser` refuses it.
 pub fn reboot(nr: Register, opt: i32, rval: &mut Rval) -> SysResult {
-    native(nr, SYS_reboot, [opt as Register, 0, 0, 0, 0, 0], rval)
+    run(nr, SYS_reboot, rval, |p, _| {
+        let Err(e) = crate::base::reboot::sys_reboot(&p, opt);
+        Err(e)
+    })
 }
 /* </CODE> */

@@ -47,7 +47,6 @@ use crate::machine::autoconf::Autoconf;
 use crate::machine::bus::{BusAddr, BusSize, BusSpace};
 use crate::machine::copy::UserCopy;
 use crate::machine::proc::MachineProc;
-use crate::machine::signal::MachineSignal;
 use crate::machine::tcb::Tcb;
 use crate::machine::{
     BootInfo, Console, Cpu, Exit, ExitStatus, Intr, MachineInfo, MachineParam, Pmap, VmParam,
@@ -59,10 +58,7 @@ use crate::sys::errno::Errno;
 use crate::sys::exec_elf::{ELFCLASS64, ELFDATA2LSB};
 use crate::sys::proc::Proc;
 use crate::sys::proc::ProcExt;
-use crate::sys::siginfo::Siginfo;
-use crate::sys::signal::{Sig, Sigset};
-use crate::sys::systm::SysArgs;
-use crate::sys::types::{Dev, Paddr, Register, Vaddr};
+use crate::sys::types::{Dev, Paddr, Vaddr};
 use kernel::vm::types::UvmConstraintRange;
 
 /// The host implementation of the machine interface.
@@ -711,30 +707,6 @@ impl crate::machine::fdt::Fdt for Machine {
         1
     }
 }
-
-/// The host has no user mode: no handler is ever entered.
-impl MachineSignal for Machine {
-    type Sigcontext = HostSigcontext;
-
-    fn sendsig(
-        _catcher: Sig,
-        _sig: i32,
-        _mask: Sigset,
-        _ksip: &Siginfo,
-        _info: bool,
-        _onstack: bool,
-    ) -> Result<(), Errno> {
-        Ok(())
-    }
-
-    fn sys_sigreturn(_p: &Proc, _v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-        Err(Errno::ENOSYS)
-    }
-}
-
-/// The host's `struct sigcontext`: nothing to save.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HostSigcontext;
 
 /// Whether `uaddr` lies in the user memory of `hal`'s host double (`hal::arch::host::copy`),
 /// where the kernel's copies (`hal::user`) find a test's user data (N5.3: `namei` is the

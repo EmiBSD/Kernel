@@ -16,5 +16,10 @@ hal = { path = "../hal" }
 sysdefs.workspace = true
 kernel = { path = "../kernel" }
 
+[dev-dependencies]
+# The tests run system calls end to end over the kernel's doubles (a thread of
+# `kernel::kern::Kern`): the one process where the kernel's own glue can be the running thread's.
+kernel = { path = "../kernel", features = ["doubles"] }
+
 [lints]
 workspace = true

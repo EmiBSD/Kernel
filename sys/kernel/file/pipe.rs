@@ -147,10 +147,14 @@
 //!   where the glue counted the pair once more. [`PipePair::read`] and [`PipePair::write`] are
 //!   generic over the uio, so that nothing between `read(2)`'s one indirect call (`fo_read`)
 //!   and the copy is another, as in the C.
+//! - N9.9: the one [`Pipes`] of the kernel is here ([`PIPES`], [`pipe_init`]); `pipe(2)` and
+//!   `pipe2(2)` enter through `kernel::api::file::pipe2`, and `bsd`'s `pipe_glue.rs`, which held
+//!   the instance and the two rows of `sysent[]`, is gone.
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use hal::cpu::intr::IPL_MPFLOOR;
 use hal::mem::kmbuf::{KmBuf, PageMemory};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
 use hal::sync::rwlock::{RW_WRITE, Rwlocked, WriteGuard};
@@ -176,6 +180,7 @@ use crate::file::event::{
     knote_process,
 };
 use crate::file::{DTYPE_PIPE, File, FileGlue, FileOps, int_arg, set_int_arg};
+use crate::kern::Kern;
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{
     SigioRef, TIOCGPGRP, TIOCSPGRP, pgsigio, sigio_free, sigio_getown, sigio_setown,
@@ -526,7 +531,7 @@ pub struct PipeWrite;
 pub struct PipeExcept;
 
 /// The pipes' globals: the pool of pairs, `nbigpipe` and `amountpipekva`, and the kernel map's
-/// pages the buffers come from. `bsd` keeps one `static` of it over its glue.
+/// pages the buffers come from. The kernel's is [`PIPES`].
 pub struct Pipes<G: ProcGlue> {
     /// `pipe_pair_pool`.
     pool: TypedPool<PipePair<G>>,
@@ -537,6 +542,17 @@ pub struct Pipes<G: ProcGlue> {
     nbigpipe: AtomicU32,
     /// `amountpipekva`: the kernel memory held by pipe buffers.
     amountpipekva: AtomicU32,
+}
+
+/// The kernel's pipes: `pipe_pair_pool`, `nbigpipe` and `amountpipekva`, the buffers from
+/// `km_alloc(&kv_any, &kp_pageable, &kd_waitok)`.
+pub static PIPES: Pipes<Kern> = Pipes::new(crate::vm::km::page_memory());
+
+/// `pipe_init`: the pool of pipe pairs (`pipepl`, `IPL_MPFLOOR`, `PR_WAITOK`).
+pub fn pipe_init() {
+    if let Err(error) = PIPES.init(IPL_MPFLOOR) {
+        kpanic(format_args!("pipe_init: {error:?}"));
+    }
 }
 
 impl<G: ProcGlue> Pipes<G> {
@@ -663,7 +679,7 @@ impl<G: ProcGlue> Pipes<G> {
         error
     }
 
-    /// `pipe_init`: the pool of pipe pairs, `pipepl`, at `ipl` (`IPL_MPFLOOR`), `PR_WAITOK`.
+    /// The pool of pipe pairs, `pipepl`, at `ipl` (`IPL_MPFLOOR`), `PR_WAITOK` ([`pipe_init`]).
     pub fn init(&'static self, ipl: i32) -> Result<(), Errno> {
         self.pool.init(ipl, PR_WAITOK, "pipepl")
     }
