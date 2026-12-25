@@ -78,7 +78,8 @@
 //!   the entries of the slot that the lookup found before it moves the first: when they do not
 //!   leave the room (the C's "compact1" and "compact2", or a write past the block, since the
 //!   lookup checks them only with `dirchk`) it answers the same and changes nothing
-//!   (`ufs_contradiction`, docs/OPENBSD_BUGS.md, row 1070).
+//!   (`ufs_contradiction`, docs/OPENBSD_BUGS.md, row 1070). A directory that could not be written
+//!   or shortened as asked loses its hash.
 //! - [`ufs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk) is
 //!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
 //!   (docs/OPENBSD_BUGS.md, row 1019).
@@ -830,6 +831,10 @@ pub fn ufs_direnter<G: ProcGlue>(
         }
 
         let error = vop_bwrite::<G>(IoBuf::Token(bp));
+        #[cfg(feature = "ufs_dirhash")]
+        if error.is_err() {
+            ufsdirhash_free(&dp);
+        }
         let ret = dp.vtbl().update(&dp, 1);
         error?;
         return ret;
@@ -967,6 +972,11 @@ pub fn ufs_direnter<G: ProcGlue>(
 
     let mut error = vop_bwrite::<G>(IoBuf::Token(bp));
     dp.set_flag(IN_CHANGE | IN_UPDATE);
+    // The hash has what the disk has not: it is made again.
+    #[cfg(feature = "ufs_dirhash")]
+    if error.is_err() {
+        ufsdirhash_free(&dp);
+    }
 
     // If all went well, and the directory can be shortened, proceed with the truncation.
     // Note that we have to unlock the inode for the entry that we just entered, as the
@@ -980,8 +990,13 @@ pub fn ufs_direnter<G: ProcGlue>(
             .vtbl()
             .truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cr);
         #[cfg(feature = "ufs_dirhash")]
-        if error.is_ok() && dp.i_dirhash.read().is_some() {
-            ufsdirhash_dirtrunc(&dp, dp.i_endoff.get());
+        match error {
+            Ok(()) if dp.i_dirhash.read().is_some() => {
+                ufsdirhash_dirtrunc(&dp, dp.i_endoff.get());
+            }
+            Ok(()) => {}
+            // As short or as long as it was: the hash does not know.
+            Err(_) => ufsdirhash_free(&dp),
         }
         if let Some(tvp) = tvp {
             let _ = vn_lock(tvp, LK_EXCLUSIVE | LK_RETRY);

@@ -62,6 +62,8 @@
 //!   (`fs.rs`'s deviations): `ffs_sbupdate` writes 0 in `fs_csp`, `fs_contigdirs` and, with a
 //!   cluster summary, `fs_maxcluster` (fsck ignores them); `ffs_reload` keeps the slots of the
 //!   copy in core as the C restores its pointers.
+//! - A reload throws the hashes of the directories away with the inodes that it reads again: the
+//!   C keeps those of the directories as they were (docs/OPENBSD_BUGS.md, row 1284).
 //! - `ffs_mount` looks the device name up in a `Nameidata` of its own (`ndinit` around the
 //!   kernel copy of the name) instead of reinitialising the caller's `ndp`, whose lifetime
 //!   cannot hold a local name (LZ's).
@@ -222,6 +224,8 @@ use crate::fs::ufs::ufs::inode::{
     Ufid, Ufs1Din, dinode1_at, size_counts, vtoi,
 };
 use crate::fs::ufs::ufs::quota::{MAXQUOTAS, qsync, quotaoff, ufs_quotactl};
+#[cfg(feature = "ufs_dirhash")]
+use crate::fs::ufs::ufs::ufs_dirhash::ufsdirhash_free;
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
 use crate::fs::ufs::ufs::ufs_vfsops::{ufs_fhtovp, ufs_init, ufs_root, ufs_start};
 #[cfg(feature = "ffs2")]
@@ -669,6 +673,9 @@ fn ffs_reload_vnode<G: ProcGlue>(
     }
     ip.i_effnlink.set(ip.dip_nlink());
     brelse(t);
+    // Of the directory as it was (docs/OPENBSD_BUGS.md, row 1284).
+    #[cfg(feature = "ufs_dirhash")]
+    ufsdirhash_free(&ip);
     drop(ip);
     vput(vp);
     Ok(())
@@ -2314,6 +2321,127 @@ mod tests {
         }
     }
 
+    /// What a test does to the directory `/many` that its hash is older than.
+    #[cfg(feature = "ufs_dirhash")]
+    struct Older {
+        /// The directory's bytes, written over by a file that names its block too.
+        rewrite: fn(&mut [u8]),
+        /// The use of it, once the disk is read again.
+        then: fn(&'static Thread<TestGlue>),
+    }
+
+    #[test]
+    #[cfg(feature = "ufs_dirhash")]
+    fn a_directory_that_changed_under_its_hash_is_searched_without_it() {
+        // docs/OPENBSD_BUGS.md, 1070: "free mismatch" and "not found".
+        use crate::fs::lookup::{namei, ndinit};
+        use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
+        /// Of the directory, and of the file over it.
+        const LEN: usize = 6 * 512;
+        fn each(b: &mut [u8], f: fn(&mut [u8])) {
+            let mut at = 0;
+            while at < b.len() {
+                let reclen = usize::from(u16::from_ne_bytes([b[at + 4], b[at + 5]]));
+                f(&mut b[at..at + reclen]);
+                at += reclen;
+            }
+        }
+        fn create(p: &Thread<TestGlue>, name: &str) {
+            let fd = sys_open(p, up(0, name.as_bytes()), O_RDWR | O_CREAT, 0o644).unwrap();
+            sys_close(p, fd).unwrap();
+            let fd = sys_open(p, up(0, name.as_bytes()), O_RDWR, 0).unwrap();
+            sys_close(p, fd).unwrap();
+        }
+        let cases = [
+            // Each block full, which the hash has room in.
+            Older {
+                rewrite: |b| {
+                    for blk in b.chunks_mut(512) {
+                        each(blk, |e| {
+                            let n = e.len() - 9;
+                            e[7] = n as u8;
+                            e[8..8 + n].iter_mut().for_each(|c| *c = (*c).max(b'0'));
+                        });
+                    }
+                },
+                then: |p| create(p, &std::format!("/many/{:0100}", 1)),
+            },
+            // Other names in it, to be moved for one that needs the room between them.
+            Older {
+                rewrite: |b| {
+                    each(b, |e| {
+                        if e[7] == 60 {
+                            e[8] = b'x';
+                        }
+                    })
+                },
+                then: |p| create(p, &std::format!("/many/{:0125}", 1)),
+            },
+            // Its names are of no file any more.
+            Older {
+                rewrite: |b| {
+                    each(b, |e| {
+                        if e[7] == 60 {
+                            e[..4].fill(0);
+                        }
+                    })
+                },
+                then: |p| {
+                    let name = std::format!("/many/{:060}", 20);
+                    let r = sys_unlink(p, up(0, name.as_bytes()));
+                    assert_eq!(r, Err(Errno::ENOENT));
+                },
+            },
+        ];
+        for &params in FORMATS {
+            let mut d = crafted::with_mounted(KIND, full(params), &|p, _| {
+                sys_mkdir(p, up(0, b"/many"), 0o755).unwrap();
+                for i in 0..40 {
+                    create(p, &std::format!("/many/{i:060}"));
+                }
+                // Room in a block, in two pieces.
+                for i in [16, 18] {
+                    sys_unlink(p, up(0, std::format!("/many/{i:060}").as_bytes())).unwrap();
+                }
+                write_file(p, b"/dup", &[7; LEN]).unwrap();
+            });
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let ino = |name| crafted::entry_ino(&d[root..], name);
+            let (from, many) = inode_at(&d, params.ufs2, ino(b"many"), 0);
+            let to = inode_at(&d, params.ufs2, ino(b"dup"), 0).0;
+            let (base, len) = if params.ufs2 { (112, 8) } else { (40, 4) };
+            d.copy_within(from + base..from + base + len, to + base);
+            for case in &cases {
+                let mut bytes = d[many..many + LEN].to_vec();
+                (case.rewrite)(&mut bytes);
+                crafted::with_mounted(KIND, d.clone(), &|p, _| {
+                    // The hash is made by a lookup.
+                    assert_eq!(
+                        sys_open(p, up(0, b"/many/none"), O_RDONLY, 0),
+                        Err(Errno::ENOENT)
+                    );
+                    let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(b"/many"), p);
+                    namei(&mut nd).unwrap();
+                    let vp = nd.ni_vp.unwrap();
+                    let hashed = || vtoi(vp).i_dirhash.read().is_some();
+                    assert!(hashed());
+                    let _ = vop_unlock(vp);
+                    let fd = sys_open(p, up(0, b"/dup"), O_RDWR, 0).unwrap();
+                    UserPtr::<u8>::new(UBUF).copyout_slice(&bytes).unwrap();
+                    assert_eq!(sys_write(p, fd, UBUF, LEN), Ok(LEN));
+                    sys_fsync(p, fd).unwrap();
+                    sys_close(p, fd).unwrap();
+                    // The directory's buffer leaves the cache, as under any load.
+                    let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+                    vinvalbuf(vp, V_SAVE, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
+                    let _ = vop_unlock(vp);
+                    (case.then)(p);
+                    vrele(vp);
+                });
+            }
+        }
+    }
+
     /// [`KIND`] with every check of a directory's entries (`dirchk`).
     const CHECKED: crafted::Kind = crafted::Kind {
         attach,
@@ -2338,7 +2466,10 @@ mod tests {
     fn inode_at(d: &[u8], ufs2: bool, ino: usize, lbn: usize) -> (usize, usize) {
         let fs = super_block(d, ufs2);
         let size = (fs.fs_bsize / fs.fs_inopb as i32) as usize;
-        let at = fs.fs_iblkno as usize * fs.fs_fsize as usize + ino * size;
+        assert_eq!(fs.fs_cgoffset, 0);
+        let (cg, ino) = (ino / fs.fs_ipg as usize, ino % fs.fs_ipg as usize);
+        let at = (cg * fs.fs_fpg as usize + fs.fs_iblkno as usize) * fs.fs_fsize as usize;
+        let at = at + ino * size;
         let block = if ufs2 {
             let at = at + 112 + 8 * lbn;
             i64::from_ne_bytes(d[at..at + 8].try_into().unwrap())
@@ -2383,6 +2514,66 @@ mod tests {
             assert_eq!(d[map + bit / 8] & 1 << (bit % 8), 0, "in use until now");
             d[map + bit / 8] |= 1 << (bit % 8);
         }
+    }
+
+    /// `then` with `/dir`, of forty names, and what says whether it is hashed, which it is.
+    #[cfg(feature = "ufs_dirhash")]
+    fn with_a_hash(
+        then: fn(&'static Thread<TestGlue>, &'static Mount<TestGlue>, &dyn Fn() -> bool),
+    ) {
+        use crate::fs::lookup::{namei, ndinit};
+        use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
+        for &params in FORMATS {
+            crafted::with_mounted(HASHED, full(params), &|p, mp| {
+                for i in 0..40 {
+                    let name = std::format!("/dir/{i:060}");
+                    let fd = sys_open(p, up(0, name.as_bytes()), O_RDWR | O_CREAT, 0o644).unwrap();
+                    sys_close(p, fd).unwrap();
+                }
+                let none = sys_open(p, up(0, b"/dir/none"), O_RDONLY, 0);
+                assert_eq!(none, Err(Errno::ENOENT));
+                let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(b"/dir"), p);
+                namei(&mut nd).unwrap();
+                let vp = nd.ni_vp.unwrap();
+                let _ = vop_unlock(vp);
+                let hashed = || vtoi(vp).i_dirhash.read().is_some();
+                assert!(hashed());
+                then(p, mp, &hashed);
+                vrele(vp);
+            });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ufs_dirhash")]
+    fn a_directory_that_was_not_cut_as_asked_is_hashed_again() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        with_a_hash(|p, _, hashed| {
+            for i in 10..40 {
+                let name = std::format!("/dir/{i:060}");
+                sys_unlink(p, up(0, name.as_bytes())).unwrap();
+            }
+            assert!(hashed());
+            super::super::testffs::fail_truncate(Errno::EIO);
+            let made = sys_mkdir(p, up(0, b"/dir/new"), 0o755);
+            assert_eq!(made, Err(Errno::EIO));
+            assert!(!hashed());
+            let name = std::format!("/dir/{:060}", 9);
+            assert_eq!(sys_unlink(p, up(0, name.as_bytes())), Ok(()));
+            assert!(hashed());
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "ufs_dirhash")]
+    fn a_reload_leaves_no_hash_of_a_directory_as_it_was() {
+        // docs/OPENBSD_BUGS.md, 1284.
+        with_a_hash(|p, mp, hashed| {
+            assert_eq!(crafted::update(p, mp, MNT_RDONLY), Ok(()));
+            assert!(hashed());
+            assert_eq!(crafted::update(p, mp, MNT_RDONLY | MNT_RELOAD), Ok(()));
+            assert!(!hashed());
+        });
     }
 
     #[test]
