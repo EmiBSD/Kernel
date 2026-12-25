@@ -194,21 +194,6 @@ pub fn net_unlock() {
     hal::sync::netlock::unlock();
 }
 
-/// `NET_LOCK_SHARED()`: reader version of `NET_LOCK()`. The "softnet" thread should be the
-/// only thread processing packets without holding an exclusive lock. This is done to allow
-/// read-only ioctl(2) to not block. Shared lock can be grabbed instead of the exclusive
-/// version if no field protected by the `NET_LOCK()` is modified by the ioctl/sysctl. Socket
-/// system call can use shared netlock if it has additional locks to protect socket and pcb
-/// data structures.
-pub fn net_lock_shared() {
-    hal::sync::netlock::lock_shared();
-}
-
-/// `NET_UNLOCK_SHARED()`.
-pub fn net_unlock_shared() {
-    hal::sync::netlock::unlock_shared();
-}
-
 /// `NET_ASSERT_LOCKED()` (`DIAGNOSTIC`): the net lock is held, shared or exclusive.
 pub fn net_assert_locked(func: &str) {
     #[cfg(feature = "diagnostic")]

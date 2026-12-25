@@ -172,9 +172,6 @@ pub(crate) static INET6_PROTOS: [&dyn Protocol<G>; 15] = [
 
 /// `domaininit`: the kernel's domains and their protocols initialised, the protocol timeouts started (`kernel::net::domain`).
 pub fn domaininit() {
-    // in_init's half that is bsd's: the key of bsd's pcb counts (the kernel's InetDomain
-    // runs the kernel's in_init).
-    let _ = crate::netinet::in_pcb::legacy_key();
     kernel::netinet::in_proto::inetsw_set::<G>(&INET_PROTOS);
     #[cfg(feature = "inet6")]
     kernel::netinet6::in6_proto::inet6sw_set::<G>(&INET6_PROTOS);
@@ -397,7 +394,7 @@ mod tests {
         use kernel::net::proto::{PR_ADDR, PR_ATOMIC};
         use kernel::netinet6::in6_proto::{inet6_protocol, inet6sw_init};
 
-        let (_g, _t, _p) = crate::netinet::in_pcb::tests::setup();
+        let (_g, _t, _p) = crate::net::if_::tests::setup();
         let f = i32::from(AF_INET6);
         let dom = kfinddomain::<G>(f).expect("the IPv6 domain");
         assert_eq!(
@@ -495,7 +492,7 @@ mod tests {
             assert_eq!(i32::from(pr.protocol()), n);
         }
 
-        crate::netinet::in_pcb::tests::teardown();
+        crate::net::if_::tests::teardown();
     }
 
     /// This module's window of the kernel's user-copy double (free in `bsd`'s tests at N6.5d).
@@ -541,7 +538,7 @@ mod tests {
         use sysdefs::net::if_pfsync::{PFSYNCCTL_STATS, Pfsyncstats};
         use sysdefs::net::socket::NET_PFLOW_STATS;
 
-        let (_g, _t, p) = crate::netinet::in_pcb::tests::setup();
+        let (_g, _t, p) = crate::net::if_::tests::setup();
         let pflow = |n: i32| [i32::from(PF_PFLOW), n];
         let pfsync = |n: i32| [i32::from(AF_INET), IPPROTO_PFSYNC, n];
         let link = |n: i32| [i32::from(PF_LINK), n, NET_LINK_IFRXQ_PRESSURE_RETURN];
@@ -572,7 +569,7 @@ mod tests {
         );
         assert_eq!(net(p, &link(99), 4, None).0, Err(Errno::ENOPROTOOPT));
 
-        crate::netinet::in_pcb::tests::teardown();
+        crate::net::if_::tests::teardown();
     }
 
     /// `net.inet6.*` through the IPv6 domain's table, as the C's `net_sysctl` walks
@@ -598,7 +595,7 @@ mod tests {
         use sysdefs::netinet6::ip6_var::Ip6stat;
         use sysdefs::netinet6::raw_ip6::{RIPV6CTL_STATS, Rip6stat};
 
-        let (_g, _t, p) = crate::netinet::in_pcb::tests::setup();
+        let (_g, _t, p) = crate::net::if_::tests::setup();
         let f = i32::from(AF_INET6);
         let ip6 = |n: i32| [f, IPPROTO_IPV6, n];
         let icmp6 = |n: i32| [f, IPPROTO_ICMPV6, n];
@@ -675,7 +672,7 @@ mod tests {
         let (r, len, _) = net(p, &[f, IPPROTO_RAW, RIPV6CTL_STATS], 0, None);
         assert_eq!((r, len), (Ok(()), size_of::<Rip6stat>()));
 
-        crate::netinet::in_pcb::tests::teardown();
+        crate::net::if_::tests::teardown();
     }
 }
 /* </TESTS> */

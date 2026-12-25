@@ -58,8 +58,9 @@
 //! `sysctl(2)` system call ([`sys_sysctl`]) with `sysctl_vslock`, and the `kern` and `hw`
 //! trees: the nodes whose state is the kernel's (`kern.proc`, `kern.proc_args`,
 //! `kern.proc_cwd`, `kern.securelevel`, `kern.hostname`, `kern.forkstat`, `hw.disknames`,
-//! `hw.diskstats`, `hw.cpuspeed`, `hw.battery`, `hw.vendor`, ...) are served here, the others
-//! by the [`SysctlNode`]s their subsystems register.
+//! `hw.diskstats`, `hw.cpuspeed`, `hw.battery`, `hw.vendor`, ...) are served here, `kern.file`
+//! by [`sysctl_file`](super::sysctl_file), the others by the [`SysctlNode`]s their subsystems
+//! register.
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
@@ -115,6 +116,8 @@
 //! - `kern.cp_time`, `kern.cp_time2`, `kern.cpustats`, `kern.clockrate`, `hw.smt` and
 //!   `hw.blockcpu` are the kernel's own since N9.5 (`bsd`'s registered nodes until then): each
 //!   CPU's times are its `kernel::sched::SchedCpu`'s, found by its number, which is its unit.
+//! - `kern.file` is [`sysctl_file`](super::sysctl_file)'s since N9.6, which the dispatcher
+//!   names.
 //! - `kern.timecounter` is `kernel::time::tc::TcNode` and `kern.clockintr`
 //!   `kernel::time::clockintr::ClockintrNode` (N4.8a), which `bsd` registers; N4.8a's helpers
 //!   (`rdint`, `int_bounded`, `string`, `rdstring`) are this module's.
@@ -1168,8 +1171,8 @@ const KERN_LEAVES_LOCKED: [i32; 6] = [
 ];
 
 /// The `kern` directories `kern_sysctl_dirs` serves without the vslock whose subsystem
-/// registers them (`kern.cp_time2` and `kern.cpustats` are the kernel's).
-const KERN_DIRS_UNLOCKED: [i32; 4] = [KERN_FILE, KERN_MALLOCSTATS, KERN_POOL, KERN_AUDIO];
+/// registers them (`kern.file`, `kern.cp_time2` and `kern.cpustats` are the kernel's).
+const KERN_DIRS_UNLOCKED: [i32; 3] = [KERN_MALLOCSTATS, KERN_POOL, KERN_AUDIO];
 
 /// The `kern` directories `kern_sysctl_dirs_locked` serves whose subsystem registers them
 /// (`kern.proc`, `proc_args`, `proc_cwd`, `proc_nobroadcastkill` and `proc_vmmap` are the
@@ -1464,6 +1467,7 @@ fn kern_sysctl_dirs<G: ProcGlue>(
     req: &mut SysctlReq<'_>,
 ) -> Result<(), Errno> {
     match top_name {
+        KERN_FILE => return super::sysctl_file::sysctl_file(p, name, req),
         KERN_CPTIME2 => return sysctl_cptime2::<G>(name, req),
         KERN_CPUSTATS => return sysctl_cpustats::<G>(name, req),
         _ => {}
@@ -3588,11 +3592,16 @@ mod tests {
             sysctl(&p, at, &[CTL_KERN, 99_999, 1], old, Some(4), 0, 0).0,
             Err(Errno::EFAULT)
         );
-        // An unregistered unlocked directory (kern.file in these tests) is served locked:
+        // An unregistered unlocked directory (kern.malloc in these tests) is served locked:
         // ENOTDIR.
         assert_eq!(
-            sysctl(&p, at, &[CTL_KERN, KERN_FILE, 1], 0, Some(0), 0, 0).0,
+            sysctl(&p, at, &[CTL_KERN, KERN_MALLOCSTATS, 1], 0, Some(0), 0, 0).0,
             Err(Errno::ENOTDIR)
+        );
+        // kern.file is the kernel's, served without the vslock: the length of its own name.
+        assert_eq!(
+            sysctl(&p, at, &[CTL_KERN, KERN_FILE, 1], old, Some(4), 0, 0),
+            (Err(Errno::EINVAL), Some(4))
         );
         // An unknown kern or hw leaf: EOPNOTSUPP (bounded_arr's).
         assert_eq!(
