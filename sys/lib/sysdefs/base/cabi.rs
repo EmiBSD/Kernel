@@ -50,6 +50,7 @@
 //! | `enum ahstat_counters = AhstatCounters` | the value of each enumerator, and the size; of a Rust `type`, the size and the sign |
 //! | `enum _ = Errno` | the enumerators alone, of an unnamed `enum` or of macros |
 //! | `... { a = "u.b", c: bits "x y", d: rust "reason" }` | after the type: `a` is the member `u.b`; `c` holds the bit-fields `x` and `y`; `d` is no member of the C's |
+//! | `... { e: flex "m" }` | `m` is the C's flexible array member: `e` is `[T; 0]`, at its offset |
 //! | `const _FP_CLASS_BITS = FP_CLASS_BITS` | the C name of a constant that is spelled otherwise here |
 //! | `kernel A, B`, `kernel const ...`, `kernel struct ...`, `kernel unchecked ...` | the header has it under `_KERNEL` |
 //! | `kernel after "sys/param.h", ...` | `after`, for those (default: `after`'s) |

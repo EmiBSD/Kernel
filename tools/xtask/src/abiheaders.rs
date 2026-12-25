@@ -157,6 +157,8 @@ struct Type {
     /// Made by a macro of the module: its fields are the row's.
     made: bool,
     fields: Vec<(String, Bound)>,
+    /// The fields of `f: flex "m"`: `m` is a flexible array member, ours `[T; 0]`.
+    flex: Vec<String>,
     /// The reasons of its `differs size`, `differs align` and `differs sign` rows.
     differs: BTreeMap<String, String>,
     /// The reason of an `unchecked` row: nothing but the C type's existence is asked.
@@ -544,6 +546,7 @@ struct TypeRow {
     kernel: bool,
     /// `None`: named as in C, whatever the default would be.
     fields: Vec<(String, Option<Bound>)>,
+    flex: Vec<String>,
     unchecked: Option<String>,
 }
 
@@ -620,6 +623,7 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
         let [_, Tok::Name(c), Tok::Mark('='), Tok::Name(rust), rest @ ..] = row else {
             return None;
         };
+        let mut flex = Vec::new();
         let fields = match rest {
             [] => Vec::new(),
             [Tok::Mark('{'), list @ .., Tok::Mark('}')] => comma_list(list)
@@ -632,6 +636,10 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
                     [Tok::Name(f), Tok::Mark(':'), Tok::Name(m), Tok::Text(s)] => {
                         match m.as_str() {
                             "bits" => Some((f.clone(), Some(Bound::Bits(s.clone())))),
+                            "flex" => {
+                                flex.push(f.clone());
+                                Some((f.clone(), Some(Bound::To(s.clone()))))
+                            }
                             "rust" => Some((f.clone(), Some(Bound::Ours(s.clone())))),
                             _ => None,
                         }
@@ -642,6 +650,7 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
             _ => return None,
         };
         rows.types.push(TypeRow {
+            flex,
             tag,
             c: c.clone(),
             rust: rust.clone(),
@@ -849,6 +858,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             alias: item.kind == ItemKind::Alias,
             made: false,
             fields,
+            flex: row.flex,
             differs: differs.remove(name).unwrap_or_default(),
             unchecked: row.unchecked,
         });
@@ -866,6 +876,7 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
     }
     for (name, row) in type_rows {
         m.types.push(Type {
+            flex: row.flex,
             fields: row
                 .fields
                 .into_iter()
@@ -1055,10 +1066,20 @@ fn probe(m: &Module, kernel: bool) -> String {
         let _ = writeln!(c, "const __int128 emi_x_{r} = sizeof(struct emi_w_{r});");
         for (f, member) in &t.fields {
             if let Bound::To(member) = member {
+                let at = format!("((emi_{r} *)0)->{member}");
+                // A flexible array has no size: ours is 0, and 1 says the C's is not one.
+                let size = if t.flex.contains(f) {
+                    format!(
+                        "__builtin_types_compatible_p(__typeof__({at}), \
+                         __typeof__({at}[0])[]) ? 0 : 1"
+                    )
+                } else {
+                    format!("sizeof({at})")
+                };
                 let _ = writeln!(
                     c,
                     "const __int128 emi_o_{r}__{f} = __builtin_offsetof(emi_{r}, {member}), \
-                     emi_z_{r}__{f} = sizeof(((emi_{r} *)0)->{member});"
+                     emi_z_{r}__{f} = {size};"
                 );
             }
         }
@@ -1245,7 +1266,12 @@ fn cover(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) -> 
             .unwrap_or_else(|| m.start + int(format!("emi_m_{r}__{i}")));
         let inside = |bit: i128| checked.iter().any(|(a, z)| (*a..*z).contains(&bit));
         let missed = (m.start / 8..(end + 7) / 8).find(|byte| !inside(byte * 8));
+        let flexible = t
+            .fields
+            .iter()
+            .any(|(f, b)| t.flex.contains(f) && matches!(b, Bound::To(c) if *c == m.name));
         if let Some(byte) = missed
+            && !flexible
             && !named.contains(m.name.as_str())
         {
             errors.push(format!(
@@ -2540,6 +2566,32 @@ struct fix_head { u_int tag; u_int _pad; };
         build("define", &f, &check).unwrap();
         let m = module(&f).unwrap();
         assert!(summary(&[m], &[]).contains("asked with FIX_WANT defined"));
+    }
+
+    #[test]
+    fn a_flexible_array_member_is_placed_and_has_no_size() {
+        let header = format!("{HEADER}\nstruct fix_flex {{ u_int n; u_int e[]; }};\n");
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixFlex {\n    pub n: u32,\n    pub e: [u32; 0],\n}\n\
+             /* </CODE> */",
+        );
+        let row = |fields: &str| {
+            with(
+                &f,
+                "    rust FIX_OURS, FixOurs;\n",
+                &format!("    rust FIX_OURS, FixOurs;\n    struct fix_flex = FixFlex{fields};\n"),
+            )
+        };
+        assert!(ask("noflex", &row(""), &header).is_err());
+        let f = row(" { e: flex \"e\" }");
+        let check = ask("flex", &f, &header).unwrap();
+        build("flex", &f, &check).unwrap();
+        // An array of one has a size.
+        let one = with(&header, "u_int e[];", "u_int e[1];");
+        let check = ask("one", &f, &one).unwrap();
+        assert!(build("one", &f, &check).is_err());
     }
 
     #[test]
