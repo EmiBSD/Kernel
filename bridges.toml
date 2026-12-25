@@ -33,7 +33,7 @@
 # The comment above each row says what implements it today.
 
 # bsd: the console drivers still in bsd, as entries of the kernel's console table
-# (kernel::dev::cons, `struct consdev`'s routines, N7.9b1): sys/dev/ic/com.rs's comcons,
+# (kernel::dev::cons, `struct consdev`'s routines, N7.9b1): sys/frozen/dev/ic/com.rs's comcons,
 # and the host double of sys/arch/host (HOSTCONS), each registered with cn_register and
 # selected by its cnattach. The kernel's pluart(4) and, since N7.9b5, its wsdisplay(4)
 # (wsdisplay_cons, selected by the kernel's wsdisplay_cnattach) are entries with no bsd code

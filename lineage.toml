@@ -4519,13 +4519,13 @@ status = "redesigned"
 notes = "N9.6: sysctl_ucominit gone, the dispatcher asks ucom(4); N8.8b: what cfdata[], pdevinit[] and consinit name of the drivers that are the kernel's: the cfdriver names, the typed attachments over BsdProcGlue, config(8)'s counts, bioattach, sysctl_ucominit and pluart_init_cons with its PluartRow, in place of the per-driver shims of dev/, dev/usb/, dev/wscons/, dev/ic/pluart.rs and scsi/; goes when the machine's table is the kernel's (N9); N8.3: softraid(4)'s two, the last shim file's of dev/"
 
 [[module]]
-rust = "sys/bsd/dev/gpio/gpio.rs"
+rust = "sys/frozen/dev/gpio/gpio.rs"
 lz = ["sys/dev/gpio/gpio.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/fs/vnode.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/base/prf.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/gpio/gpiovar.rs"
+rust = "sys/frozen/dev/gpio/gpiovar.rs"
 lz = ["sys/dev/gpio/gpiovar.rs"]
 status = "inherited"
 
@@ -4629,30 +4629,30 @@ kind = "dropped"
 reason = "a setter or getter of a Cell field of LZ's shared softc; the kernel's Hidms is filled through &mut by hidms_setup before the core is shared, and its fields are read directly"
 
 [[module]]
-rust = "sys/bsd/dev/i2c/i2c.rs"
+rust = "sys/frozen/dev/i2c/i2c.rs"
 lz = ["sys/dev/i2c/i2c.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/prf.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/i2c/i2c_exec.rs"
+rust = "sys/frozen/dev/i2c/i2c_exec.rs"
 lz = ["sys/dev/i2c/i2c_exec.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/i2c/i2c_io.rs"
+rust = "sys/frozen/dev/i2c/i2c_io.rs"
 lz = ["sys/dev/i2c/i2c_io.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/i2c/i2c_scan.rs"
+rust = "sys/frozen/dev/i2c/i2c_scan.rs"
 lz = ["sys/dev/i2c/i2c_scan.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/dev/ipmi.rs", "sys/kernel/base/prf.rs"]
 notes = "N7.12b: ipmi_enabled is the kernel's (kernel::dev::ipmi::IPMI_ENABLED)"
 
 [[module]]
-rust = "sys/bsd/dev/i2c/i2cvar.rs"
+rust = "sys/frozen/dev/i2c/i2cvar.rs"
 lz = ["sys/dev/i2c/i2cvar.rs"]
 status = "inherited"
 
@@ -4675,18 +4675,18 @@ status = "inherited"
 notes = "M16c: AX88190 registers"
 
 [[module]]
-rust = "sys/bsd/dev/ic/com.rs"
+rust = "sys/frozen/dev/ic/com.rs"
 lz = ["sys/dev/ic/com.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs", "sys/hal/mem/kmem.rs"]
 
 [[module]]
-rust = "sys/bsd/dev/ic/comreg.rs"
+rust = "sys/frozen/dev/ic/comreg.rs"
 lz = ["sys/dev/ic/comreg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/ic/comvar.rs"
+rust = "sys/frozen/dev/ic/comvar.rs"
 lz = ["sys/dev/ic/comvar.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/cpu/softintr.rs"]
@@ -4771,20 +4771,20 @@ status = "inherited"
 notes = "M16c: CSR/BCR numbers and bits, init block mode, chip ids; function-like macros are const fns; LE_*ADDR(sc) macros (lance softc members) not ported"
 
 [[module]]
-rust = "sys/bsd/dev/ic/lpt.rs"
+rust = "sys/frozen/dev/ic/lpt.rs"
 lz = ["sys/dev/ic/lpt.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/file/uio.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/kmem.rs"]
 notes = "M16d: the whole file: lpt_port_test (bool), lpt_attach_common, lptopen (prime, wait for ready, the C's return of tsleep's 0 kept), lpt_not_ready (log), lptwakeup, lptclose, lptpushbytes (polled with the adaptive spin, or interrupt-driven), lptwrite, lptintr, lpt_activate; lptclose/lptwrite return ENXIO for a unit with no device where the C dereferences cd_devs; LPRINTF (DEBUG && notdef) not carried; cdevsw 16 with NLPT 1 on amd64, 0 on arm64; smoke-lpt: bytes reach QEMU's parallel chardev"
 
 [[module]]
-rust = "sys/bsd/dev/ic/lptreg.rs"
+rust = "sys/frozen/dev/ic/lptreg.rs"
 lz = ["sys/dev/ic/lptreg.rs"]
 status = "inherited"
 notes = "M16d: every define (the register offsets keep their lower-case C names); both notices kept (the second is William Jolitz's 1990 copyright line); reference-backed test"
 
 [[module]]
-rust = "sys/bsd/dev/ic/lptvar.rs"
+rust = "sys/frozen/dev/ic/lptvar.rs"
 lz = ["sys/dev/ic/lptvar.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/mem/kmem.rs"]
@@ -4829,7 +4829,7 @@ adapted_by = ["sys/kernel/base/prf.rs"]
 notes = "M16a: the whole header: main status bits, ST0-ST3 bits with their %b strings as byte strings for Bitmask, NE7CMD_* commands, NE7_SPEC_1/NE7_SPEC_2 as const fn ne7_spec_1/ne7_spec_2; host tests of the %b output (OpenBSD 8.0's \"st0 21<seek_cmplt>\") and the specify bytes, test-ref of every define"
 
 [[module]]
-rust = "sys/bsd/dev/ic/ns16550reg.rs"
+rust = "sys/frozen/dev/ic/ns16550reg.rs"
 lz = ["sys/dev/ic/ns16550reg.rs"]
 status = "inherited"
 
@@ -5090,20 +5090,20 @@ lz = ["sys/dev/microcode/siop/siop.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/dev/midi.rs"
+rust = "sys/frozen/dev/midi.rs"
 lz = ["sys/dev/midi.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/file/event.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/audio.rs", "sys/kernel/dev/audio_if.rs", "sys/kernel/file/uio.rs", "sys/kernel/base/prf.rs"]
 notes = "M16d: the whole file: midi_buf_wakeup, midi_iintr, midiread, midi_ointr, midi_timeout, midi_out_start/stop/do, midiwrite, midikqfilter and its filters, midiioctl (ENOTTY), midiopen, midiclose, midiprobe, midiattach (DIAGNOSTIC method check under the diagnostic feature), mididetach, midiprint, midi_attach_mi; the device_lookup/device_unref pairs are a drop guard; missing driver methods panic by name where the C calls NULL; cdevsw 52 on both archs (NMIDI 1: midi* at eap? on amd64, midi* at umidi? on arm64, umidi not ported); midi0 at eap0 attaches under QEMU's ES1370 (smoke-eap), no QEMU device plays MIDI; N7.12c: it also defines struct audio_attach_args (AudioAttachArgs, moved here from bsd's audio edge dev/audio_if.rs when the edge went; LZ's item is covered by the kernel audio_if.rs row's AudioAttachArgs fn row) and takes AUDIODEV_TYPE_MIDI from kernel::dev::audio_if; paid with eap at N10 (docs/SCAFFOLDING.md)"
 
 [[module]]
-rust = "sys/bsd/dev/midi_if.rs"
+rust = "sys/frozen/dev/midi_if.rs"
 lz = ["sys/dev/midi_if.rs"]
 status = "inherited"
 notes = "M16d: midi_info (name a &'static str), MIDI_PROP_*, midi_hw_if as a table of Option<unsafe fn> over the void * handle (the audio_if.h idiom); midi_attach_mi lives in midi.rs; reference-backed test of the constants"
 
 [[module]]
-rust = "sys/bsd/dev/midivar.rs"
+rust = "sys/frozen/dev/midivar.rs"
 lz = ["sys/dev/midivar.rs"]
 status = "inherited"
 notes = "M16d: MIDI_RATE, MIDIBUF_SIZE/MASK, struct midi_buffer with the MIDIBUF_* macros as methods (data in an UnsafeCell for uiomove), struct midi_softc (Cells, protected by audio_lock); host test of the ring"
@@ -5752,7 +5752,7 @@ native = ["BlockIntr"]
 kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/audio_if.rs::AudioAttachArgs"
-native = ["AudioArgs", "sys/bsd/dev/midi.rs::AudioAttachArgs"]
+native = ["AudioArgs", "sys/frozen/dev/midi.rs::AudioAttachArgs"]
 kind = "renamed"
 
 [[module]]
