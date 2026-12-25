@@ -102,3 +102,5 @@ metadata:
 - An early exception reaches `fault()`/`db_ktrap()` before `curcpu()` works: anything they read first must be preceded by `Cpu::panic_early`; ddb with no console then waits in `cngetc` for ever, as the C.
 - A token that carries what a hot path needs (the pmap's address in `Next`) stays cheap in dev builds only if the read is a non-generic function compiled in `hal`: a generic one is compiled in the caller's crate without folding.
 - A size pinned for arm64 is a `const _: () = assert!(size_of::<T>() == N)` under the target's `cfg`; the host's size is not evidence.
+- A per-thread value read with no lock needs the list of every reader before its type: the scheduler weighs a thread that does not run (`sched_proc_to_cpu_cost`), so a slot of the owner's alone was not enough; what it wants (a count) comes from the handle that hal already keeps under the scheduler's lock.
+- arm64's `pmap_activate(p2)` for a forked child is not a no-op: it counts the pmap active; only the `TTBR0` load asks whether `p2` is `curproc`.
