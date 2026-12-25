@@ -146,9 +146,7 @@
 //! - `IFQ_DEFPRIO` (`<net/if.h>`) and `CACHELINESIZE` (`<sys/percpu.h>`) are private
 //!   constants here until those headers move (N6.3a; inherited).
 //! - `mq_init` is not here: the kernel's queues are made whole by [`MbufQueue::new`]
-//!   (`MBUF_QUEUE_INITIALIZER`), their level fixed then (the mutex's); `bsd` keeps LZ's
-//!   `MbufQueue` (`sys/sys/mbuf.rs`) with its run-time `mq_init` for its own queues (a softc's
-//!   zero-allocated one, nd6's) until they move.
+//!   (`MBUF_QUEUE_INITIALIZER`), their level fixed then (the mutex's).
 //! - Where the C overruns an mbuf, the kernel stops or splits instead: an offset or a length
 //!   that leaves the data storage is `panic(9)` ([`Mbuf::data`]'s bounds); `m_copym` of a
 //!   packet whose first mbuf is empty into a header mbuf (the C writes up to `MLEN` bytes into
@@ -618,7 +616,7 @@ pub struct MTag {
     /// The parked mark, as the mbuf's.
     park: ParkWord,
     _r: [u8; 3],
-    /// `(t + 1)`: the tag's data, written in place by `bsd` through [`MTag::data`].
+    /// `(t + 1)`: the tag's data ([`MTag::bytes`], [`MTag::data_mut`]).
     data: Cell<[u8; PACKET_TAG_MAXSIZE]>,
 }
 
@@ -635,8 +633,8 @@ impl MTag {
         }
     }
 
-    /// `(t + 1)`'s address: the tag's data, which `bsd` reads and writes as its own structure
-    /// (`struct tdb_ident`, `struct pf_fragment_tag`, ...); never dereferenced here.
+    /// `(t + 1)`'s address: the tag's data; never dereferenced here. `bsd`'s adapters read
+    /// and wrote through it; nothing has called it since they went (N9.13).
     pub fn data(&self) -> *mut u8 {
         self.data.as_ptr().cast::<u8>()
     }
