@@ -200,6 +200,7 @@ use sysdefs::netinet::if_ether::{
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
+#[cfg(feature = "qemu")]
 use crate::dev::autoconf::device_lookup;
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::{
@@ -838,20 +839,23 @@ impl VioCore {
         self.dev.xname()
     }
 
-    /// `sc_ctrl_inuse` (`Free` without a control queue), for `bsd`'s selftest.
-    pub fn ctrl_state(&self) -> VioCtrlState {
+    /// `sc_ctrl_inuse` (`Free` without a control queue), for `selftest=vio`.
+    #[cfg(any(test, feature = "qemu"))]
+    pub(crate) fn ctrl_state(&self) -> VioCtrlState {
         self.ctrl
             .as_ref()
             .map_or(VioCtrlState::Free, |c| c.lock().state)
     }
 
-    /// `timeout_del(&sc->sc_rxtick)`, for `bsd`'s selftest.
-    pub fn rxtick_del(&self) -> bool {
+    /// `timeout_del(&sc->sc_rxtick)`, for `selftest=vio`.
+    #[cfg(feature = "qemu")]
+    pub(crate) fn rxtick_del(&self) -> bool {
         self.rxtick.del()
     }
 
-    /// `sc_ac.ac_enaddr`, for `bsd`'s selftest.
-    pub fn enaddr(&self) -> [u8; ETHER_ADDR_LEN] {
+    /// `sc_ac.ac_enaddr`, for `selftest=vio`.
+    #[cfg(any(test, feature = "qemu"))]
+    pub(crate) fn enaddr(&self) -> [u8; ETHER_ADDR_LEN] {
         self.ac.ac_enaddr.get()
     }
 }
@@ -870,8 +874,9 @@ pub fn vio_match(va: &VirtioArgs) -> i32 {
     i32::from(va.devid == PCI_PRODUCT_VIRTIO_NETWORK)
 }
 
-/// `vio_cd.cd_devs[unit]`'s core, once attached.
-pub fn vio_lookup(unit: i32) -> Option<&'static VioCore> {
+/// `vio_cd.cd_devs[unit]`'s core, once attached, for `selftest=vio`.
+#[cfg(feature = "qemu")]
+pub(crate) fn vio_lookup(unit: i32) -> Option<&'static VioCore> {
     let dev = device_lookup(&VIO_UNITS, unit)?;
     let sc = dev.softc().downcast_ref::<Vio>()?;
     sc.core.get().copied()

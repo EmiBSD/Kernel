@@ -20,8 +20,8 @@
 //! Machine-independent kernel core: OpenBSD `sys/kern/*.c`.
 //!
 //! Scheduler, processes, synchronisation, VFS glue, syscalls, `printf(9)`/`panic(9)`.
-//! `unported` is the project's visible-stub helper and `selftest` the boot-time checks under
-//! feature `qemu` (`[[extra]]`).
+//! `unported` is the project's visible-stub helper (`[[extra]]`); the boot-time checks under
+//! feature `qemu` are `kernel::selftest`'s.
 
 // `kern/clock_subr.c` is `kernel::dev::clock_subr` since N7.1b; the time-of-day chips still in
 // `bsd` (amd64's `isa/clock.rs`, frozen until N10) keep LZ's path through this alias
@@ -57,15 +57,13 @@ pub use crate::sys::timeout as kern_timeout;
 pub mod proc_glue {
     pub use kernel::Kern as BsdProcGlue;
 }
-#[cfg(feature = "qemu")]
-pub mod selftest;
 // extent(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/extent.rs`, still
 // reached at this path by its callers.
 pub mod subr_tree;
 #[cfg(test)]
 pub(crate) mod testmem;
+#[forbid(unsafe_code)]
 pub mod uipc_mbuf;
-pub mod uipc_mbuf2;
 #[forbid(unsafe_code)]
 pub mod uipc_socket;
 #[forbid(unsafe_code)]

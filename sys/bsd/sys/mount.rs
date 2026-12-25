@@ -93,7 +93,6 @@
 
 use crate::kern::proc_glue::BsdProcGlue;
 use crate::sys::errno::Errno;
-use crate::sys::mbuf::Mbuf;
 use crate::sys::namei::Nameidata;
 use crate::sys::proc::Proc;
 use crate::sys::sysctl::Sysctlfn;
@@ -101,6 +100,7 @@ use crate::sys::types::{Ino, Uid};
 use crate::sys::vnode::Vnode;
 use kernel::fs::export::ExportGrant;
 use kernel::fs::vops::Cred;
+use kernel::net::mbuf::Mbuf;
 /// `struct bcachestats`: buffer cache statistics, `hal`'s (N5.1: one copy for the kernel's
 /// cache and `vfs.generic.bcachestat`).
 pub use sysdefs::fs::mount::{

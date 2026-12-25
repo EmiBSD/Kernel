@@ -19,10 +19,16 @@
 /* <CODE> */
 //! The host double of the emulator's exit (`hal::cpu::qemu::exit`, feature `qemu`): there is
 //! no emulator to end, so the calling test thread panics with the status, which a test can
-//! expect (`should_panic`) and which ends any other run loudly instead of the process.
+//! expect (`should_panic`) and which ends any other run loudly instead of the process. The
+//! probes of the machine's memory have no machine to read: they answer that there is no word.
 
 /// Panics with `qemu exit <code>`.
 pub(crate) fn exit(code: u32) -> ! {
     crate::assert::hal_panic(format_args!("qemu exit {code}"))
+}
+
+/// No word: an address of the doubles' pmap is not one the host's process can read.
+pub(crate) fn probe_word(_va: usize) -> Option<u64> {
+    None
 }
 /* </CODE> */

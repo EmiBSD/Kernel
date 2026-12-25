@@ -695,7 +695,7 @@ impl Vfs<BsdProcGlue> for Vfsops {
     fn checkexp(
         &self,
         mp: &'static Mount,
-        nam: &crate::sys::mbuf::Mbuf,
+        nam: &kernel::net::mbuf::Mbuf,
     ) -> Result<kernel::fs::export::ExportGrant, Errno> {
         (self.vfs_checkexp)(mp, nam)
     }

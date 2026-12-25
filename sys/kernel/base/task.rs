@@ -923,7 +923,7 @@ pub(crate) fn systqmp_hold() -> SystqmpHeld {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The worklist bookkeeping is tested without threads (`taskq_next_work` called as a
     // worker would); the workers, the destroy and the barrier with the thread double
     // (`testutil`'s host threads), each on a queue of its own.
@@ -946,7 +946,7 @@ mod tests {
     }
 
     /// `taskq_init` once per process (the pool, the system queues' creators).
-    fn init() {
+    pub(crate) fn init() {
         testutil::install();
         taskq_init_once();
     }

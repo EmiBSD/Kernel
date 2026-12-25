@@ -36,7 +36,14 @@
 //! page only if the invalidation was broadcast. LZ's `bsd` self-check mapped and read the
 //! window itself with `pmap_kenter_pa`/`pmap_kremove` and raw volatile reads in `unsafe`
 //! blocks; here the mapping goes through the kernel's `KernelMapper` token and the read is
-//! `hal`'s one block (`arch/arm64/qemu.rs`), whose premise this type keeps.
+//! `hal`'s one block (`arch/arm64/qemu.rs`), whose premise this type keeps. Since N9.13 the
+//! boot's check of the kernel pmap uses it too, and writes through it ([`TlbWindow::write`]).
+//!
+//! [`phys_word`] and [`fault_read`] (feature `qemu`, N9.13) are the two reads the boot's
+//! self-tests (`kernel::selftest`) cannot make in safe code: the word that is in a page of
+//! memory now, whoever owns the page, and a word that is not there at all, for the kernel's
+//! fatal trap. Both are one load instruction (`arch/arm64/qemu.rs`) at an address checked
+//! here. An image built without the feature holds neither.
 
 /// The outcome a test kernel reports through [`exit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +120,17 @@ impl TlbWindow {
         crate::arch::current::qemu::read_window(self.va.as_usize())
     }
 
+    /// The window's address, for the checks of what the kernel pmap says of it.
+    pub fn va(&self) -> sysdefs::base::types::Vaddr {
+        self.va
+    }
+
+    /// `word` written as the first word of the page the window shows now, through the
+    /// window. The page's own slice sees it as a relaxed store to its first element.
+    pub fn write(&self, word: u32) {
+        crate::arch::current::qemu::write_window(self.va.as_usize(), word);
+    }
+
     /// The window moved to the `new` page: the entry replaced, its old translation shot down
     /// on every CPU (`pmap_kenter_pa` over a valid entry).
     pub fn remap(&self) {
@@ -133,6 +151,44 @@ impl Drop for TlbWindow {
             sysdefs::base::types::Vsize::new(sysdefs::base::param::PAGE_SIZE),
         );
     }
+}
+
+/// The eight bytes at physical address `pa` as they are now, read through the direct map:
+/// `None` when `pa` is not a multiple of eight or the direct map does not reach it. Which
+/// pages are the kernel's to ask about is the caller's question (`PHYS_TO_VM_PAGE`); the
+/// answer may be out of date as soon as it is given, if someone else writes the page. The
+/// host's double answers `None`.
+#[cfg(all(
+    feature = "qemu",
+    any(not(target_os = "none"), target_arch = "aarch64")
+))]
+pub fn phys_word(pa: sysdefs::base::types::Paddr) -> Option<u64> {
+    use crate::vm::pmap::{direct_map, direct_unmap};
+
+    let va = direct_map(pa);
+    if direct_unmap(va) != Some(pa) {
+        return None;
+    }
+    crate::arch::current::qemu::probe_word(va.as_usize())
+}
+
+/// Reads the eight bytes at `va`, a kernel address with nothing mapped at it, so that the
+/// kernel takes the fault it would take for a dangling pointer. `None`, and no read, when `va`
+/// is not a multiple of eight, is not in the kernel's half, or is mapped (this is no way to
+/// read kernel memory); otherwise it returns only if the fault was served. The host's double
+/// answers `None`.
+#[cfg(all(
+    feature = "qemu",
+    any(not(target_os = "none"), target_arch = "aarch64")
+))]
+pub fn fault_read(va: sysdefs::base::types::Vaddr) -> Option<u64> {
+    use crate::arch::current::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
+
+    let kernel = (VM_MIN_KERNEL_ADDRESS..VM_MAX_KERNEL_ADDRESS).contains(&va.as_usize());
+    if !kernel || crate::vm::pmap::kernel().extract(va).is_some() {
+        return None;
+    }
+    crate::arch::current::qemu::probe_word(va.as_usize())
 }
 
 /// Ends the emulator, whose process exits with `status`'s [`ExitStatus::qemu_status`]. Never
@@ -165,6 +221,18 @@ mod tests {
     #[should_panic(expected = "qemu exit 35")]
     fn the_host_double_reports_the_status() {
         exit(ExitStatus::Failure);
+    }
+
+    #[cfg(feature = "qemu")]
+    #[test]
+    fn the_host_double_has_no_word_to_give() {
+        use sysdefs::base::types::{Paddr, Vaddr};
+
+        assert_eq!(phys_word(Paddr::new(0x1000)), None);
+        assert_eq!(phys_word(Paddr::new(0x1004)), None, "not aligned");
+        // An address of this process is not the kernel's.
+        let here = 0u64;
+        assert_eq!(fault_read(Vaddr::new((&raw const here).addr())), None);
     }
 }
 /* </TESTS> */

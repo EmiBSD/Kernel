@@ -193,7 +193,7 @@
 //! - `m_data` is an offset (`m_off`) into the data storage ([`Mbuf::storage`]: the cluster,
 //!   or the area after the header, or the whole area), so the data is a bounds-checked slice
 //!   ([`Mbuf::data`], [`Mbuf::data_mut`]; `None` is the C's `M_READONLY`); the address
-//!   `bsd`'s `mtod` needs is [`Mbuf::data_raw`], never dereferenced here. Cost against
+//!   (alignment, ddb's lines) is [`Mbuf::data_raw`], never dereferenced here. Cost against
 //!   `mtod`: the two tag tests and one bounds check per access (the `mbuf.mtod` bench row;
 //!   N12's).
 //! - Cost against LZ (decision 43: `sys/kernel/benches/net.rs`'s mbuf rows against LZ's
@@ -230,8 +230,8 @@
 //!   one instruction; the user accepted this partial reason on 2026-11-08, and the rest is an
 //!   N12 row); `tag.find` 0.8 -> 1.0 (c; 0.9 before C1 in the same run, with `m_tag_find`'s
 //!   code unchanged: 0.1-0.2 ns, the measure's resolution). Kernel only: `park.unpark` 2.9 (a;
-//!   `bsd`'s `unpark` and `park` of one mbuf: a compare-and-swap of the park mark each way,
-//!   paid at every crossing of the `bsd` boundary), `data` 0.9 (a; the bounds-checked slice),
+//!   the `unpark` and `park` of one mbuf at `bsd`'s boundary, which nothing crosses since
+//!   N9.13), `data` 0.9 (a; the bounds-checked slice),
 //!   and the packet list's `slist.push_tail` 1.6 -> 1.6 and `slist.concat` 1.6 -> 1.6 (e, the
 //!   kernel at 0ba8cb25 and with the tail's link filled through a shared borrow, an atomic
 //!   load, a null test and an atomic store, `SlistLink::fill`, so that no `&mut` names a tail
@@ -599,7 +599,8 @@ pub const MBS_NCOUNTERS: usize = MbstatCounters::MbsNcounters as usize;
 pub struct MbufMeta {
     /// `m_type`: type of data in this mbuf.
     m_type: Cell<i16>,
-    /// The parked mark (`hal::mem::pool::Parkable`): 1 while `bsd` holds the mbuf by address.
+    /// The parked mark (`hal::mem::pool::Parkable`), whose last user, `bsd`'s adapters, went at
+    /// N9.13 (docs/SCAFFOLDING.md).
     park: ParkWord,
     _r: [u8; 3],
 }
@@ -614,7 +615,7 @@ pub struct MTag {
     pub m_tag_id: Cell<u16>,
     /// `m_tag_len`: length of data.
     pub m_tag_len: Cell<u16>,
-    /// The parked mark (`hal::mem::pool::Parkable`): 1 while `bsd` holds the tag by address.
+    /// The parked mark, as the mbuf's.
     park: ParkWord,
     _r: [u8; 3],
     /// `(t + 1)`: the tag's data, written in place by `bsd` through [`MTag::data`].
@@ -931,7 +932,7 @@ impl ClusterBox {
         }
     }
 
-    /// `ext_buf`, the first byte's address (`bsd`'s `mtod`, a driver's DMA load); never
+    /// `ext_buf`, the first byte's address (a driver's DMA load); never
     /// dereferenced here.
     pub fn as_raw(&self) -> *mut u8 {
         match self {
@@ -994,7 +995,7 @@ pub struct Ext {
     /// `ext_size`: the cluster's size, its pool's item size.
     size: u32,
     /// `ext_buf`: the cluster's address, its provenance exposed when the description was made
-    /// (`bsd`'s `mtod` reads it on every packet; the cluster's own needs the size's match).
+    /// (the cluster's own needs the size's match).
     buf: usize,
 }
 
@@ -1022,7 +1023,7 @@ impl Ext {
         self.size
     }
 
-    /// `ext_buf`'s address (`bsd`'s `mtod`, a driver's DMA load); never dereferenced here.
+    /// `ext_buf`'s address (a driver's DMA load); never dereferenced here.
     pub fn ext_buf(&self) -> *mut u8 {
         core::ptr::with_exposed_provenance_mut::<u8>(self.buf)
     }
@@ -1283,8 +1284,7 @@ impl Mbuf {
         }
     }
 
-    /// `mtod(m, caddr_t)`'s address, for `bsd` and the drivers' DMA loads; never dereferenced
-    /// here.
+    /// `mtod(m, caddr_t)`'s address, for the drivers' DMA loads; never dereferenced here.
     #[inline]
     pub fn data_raw(&self) -> *mut u8 {
         self.storage_raw().wrapping_add(self.data_off())
@@ -4886,6 +4886,27 @@ pub(crate) mod tests {
         drop(first);
         drop(src);
         all_back();
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn constants_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/sys/mbuf.h");
+        crate::reftest::assert_defines!(defs;
+        MSIZE, MAXMCLBYTES, MCLSHIFT, M_EXT, M_PKTHDR, M_EOR, M_EXTWR, M_PROTO1,
+        M_VLANTAG, M_LOOP, M_BCAST, M_MCAST, M_CONF, M_AUTH, M_TUNNEL, M_ZEROIZE, M_COMP,
+        M_LINK0, M_IPV4_CSUM_OUT, M_TCP_CSUM_OUT, M_UDP_CSUM_OUT, M_IPV4_CSUM_IN_OK,
+        M_IPV4_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_TCP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
+        M_UDP_CSUM_IN_BAD, M_ICMP_CSUM_OUT, M_ICMP_CSUM_IN_OK, M_ICMP_CSUM_IN_BAD,
+        M_IPV6_DF_OUT, M_TIMESTAMP, M_FLOWID, M_TCP_TSO, PF_TAG_GENERATED,
+        PF_TAG_SYNCOOKIE_RECREATED, PF_TAG_TRANSLATE_LOCALHOST, PF_TAG_DIVERTED,
+        PF_TAG_DIVERTED_PACKET, PF_TAG_REROUTE, PF_TAG_REFRAGMENTED, PF_TAG_PROCESSED,
+        MT_FREE, MT_DATA, MT_HEADER, MT_SONAME, MT_SOOPTS, MT_FTABLE, MT_CONTROL,
+        MT_OOBDATA, MT_NTYPES, M_COPYALL, PACKET_TAG_IPSEC_IN_DONE,
+        PACKET_TAG_IPSEC_OUT_DONE, PACKET_TAG_IPSEC_FLOWINFO, PACKET_TAG_IP_OFFNXT,
+        PACKET_TAG_IP6_OFFNXT, PACKET_TAG_WIREGUARD, PACKET_TAG_GRE, PACKET_TAG_DLT,
+        PACKET_TAG_PF_DIVERT, PACKET_TAG_PF_REASSEMBLED, PACKET_TAG_SRCROUTE,
+        PACKET_TAG_TUNNEL, PACKET_TAG_CARP_BAL_IP, PACKET_TAG_MAXSIZE, M_MAXLOOP);
     }
 }
 /* </TESTS> */

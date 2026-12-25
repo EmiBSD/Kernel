@@ -20,7 +20,7 @@
 //! `bsd`: the OpenBSD kernel, re-implemented in Rust.
 //!
 //! The module tree mirrors `reference/openbsd-src/sys/` one directory at a time:
-//! `sys` (headers -> types), `kern`, `dev`, `net`, `netinet`. The machine is `hal`'s and
+//! `sys` (headers -> types), `kern`, `dev`, `net`. The machine is `hal`'s and
 //! `kernel::{base, dev}::arm64`'s; `arch` is the host tests'. See
 //! `docs/ARCHITECTURE.md`.
 
@@ -50,7 +50,6 @@ pub mod conf;
 pub mod dev;
 pub mod kern;
 pub mod net;
-pub mod netinet;
 pub mod sys;
 
 #[cfg(test)]

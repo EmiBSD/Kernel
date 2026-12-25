@@ -133,11 +133,6 @@ queue_adapter!(
     pub TaskList: Task, t_entry => TailqEntry<Task>
 );
 
-/// `systq`: the system task queue, under the kernel lock.
-pub static SYSTQ: &Taskq = &kernel::base::task::SYSTQ;
-/// `systqmp`: the system task queue without the kernel lock.
-pub static SYSTQMP: &Taskq = &kernel::base::task::SYSTQMP;
-
 /// `task_pending(_t)`: is the task on a queue, or on a list of its user's, waiting to run?
 pub fn task_pending(t: &Task) -> bool {
     t.t_flags.load(Ordering::Relaxed) & TASK_ONQUEUE != 0 || t.t_node.pending()
@@ -146,22 +141,6 @@ pub fn task_pending(t: &Task) -> bool {
 /// `taskq_init()`: the system queues' threads, deferred (called by `main`).
 pub fn taskq_init() {
     kernel::base::task::taskq_init();
-}
-
-/// `taskq_create(name, nthreads, ipl, flags)`: the queue's counted handle.
-pub fn taskq_create(name: &'static [u8], nthreads: u32, ipl: i32, flags: u32) -> Option<TaskqRef> {
-    kernel::base::task::taskq_create(name, nthreads, ipl, flags)
-}
-
-/// `taskq_destroy(tq)`: the queue's threads stopped and waited for; its memory goes with its
-/// last handle.
-pub fn taskq_destroy(tq: TaskqRef) {
-    kernel::base::task::taskq_destroy(tq);
-}
-
-/// `taskq_barrier(tq)`.
-pub fn taskq_barrier(tq: &Taskq) {
-    kernel::base::task::taskq_barrier(tq);
 }
 
 /// `task_set(t, fn, arg)`: the function and argument of both faces of the task.

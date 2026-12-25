@@ -447,11 +447,6 @@ pub fn timeout_add_sec(to: &Timeout, secs: i32) -> bool {
     to.pinned_for_add().add_sec(secs)
 }
 
-/// `timeout_add_msec(to, msecs)`.
-pub fn timeout_add_msec(to: &Timeout, msecs: u64) -> bool {
-    to.pinned_for_add().add_msec(msecs)
-}
-
 /// `timeout_abs_ts(to, abstime)`: due at the uptime `abstime` (`KCLOCK_UPTIME`).
 pub fn timeout_abs_ts(to: &Timeout, abstime: &Timespec) -> bool {
     to.pinned_for_add().abs_ts(&kernel_ts(abstime))
