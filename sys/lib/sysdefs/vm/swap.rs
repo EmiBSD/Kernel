@@ -110,34 +110,3 @@ pub struct Swapent {
 
 const _: () = assert!(size_of::<Swapent>() == 20 + PATH_MAX);
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/swap.h");
-        for (name, value) in [
-            ("SWAP_ON", SWAP_ON),
-            ("SWAP_OFF", SWAP_OFF),
-            ("SWAP_NSWAP", SWAP_NSWAP),
-            ("SWAP_STATS", SWAP_STATS),
-            ("SWAP_CTL", SWAP_CTL),
-            ("SWAP_DUMPDEV", SWAP_DUMPDEV),
-            ("SWF_INUSE", SWF_INUSE),
-            ("SWF_ENABLE", SWF_ENABLE),
-            ("SWF_BUSY", SWF_BUSY),
-            ("SWF_FAKE", SWF_FAKE),
-        ] {
-            assert_eq!(
-                crate::reftest::int(&defs, name),
-                Some(i64::from(value)),
-                "{name}"
-            );
-        }
-    }
-}
-/* </TESTS> */

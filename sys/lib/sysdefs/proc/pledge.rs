@@ -191,28 +191,6 @@ mod tests {
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/pledge.h");
-        for (name, value) in [
-            ("PLEDGE_RPATH", PLEDGE_RPATH),
-            ("PLEDGE_CPATH", PLEDGE_CPATH),
-            ("PLEDGE_FATTR", PLEDGE_FATTR),
-            ("PLEDGE_DPATH", PLEDGE_DPATH),
-            ("PLEDGE_CHOWN", PLEDGE_CHOWN),
-            ("PLEDGE_CHOWNUID", PLEDGE_CHOWNUID),
-            ("PLEDGE_UNVEIL", PLEDGE_UNVEIL),
-            ("PLEDGE_VIDEO", PLEDGE_VIDEO),
-        ] {
-            assert_eq!(
-                crate::reftest::int(&defs, name),
-                Some(value as i64),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn names_match_the_c_table() {
         let path = crate::reftest::openbsd_src().join("sys/sys/pledge.h");
         let header = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));

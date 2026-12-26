@@ -217,18 +217,3 @@ crate::abi_pod!(Loadavg {
     fscale: i64,
 });
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loadavg_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!((size_of::<Loadavg>(), align_of::<Loadavg>()), (24, 8));
-        assert_eq!(offset_of!(Loadavg, ldavg), 0);
-        assert_eq!(offset_of!(Loadavg, fscale), 16);
-    }
-}
-/* </TESTS> */

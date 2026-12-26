@@ -109,12 +109,9 @@ impl Enchdr {
 
 // The layout of `struct enchdr` (amd64 and arm64 alike).
 const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
+    use core::mem::{align_of, size_of};
 
     assert!(size_of::<Enchdr>() == ENC_HDRLEN && align_of::<Enchdr>() == 4);
-    assert!(offset_of!(Enchdr, af) == 0);
-    assert!(offset_of!(Enchdr, spi) == 4);
-    assert!(offset_of!(Enchdr, flags) == 8);
 };
 /* </CODE> */
 

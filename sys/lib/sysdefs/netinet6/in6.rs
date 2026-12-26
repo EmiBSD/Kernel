@@ -158,7 +158,7 @@
 //!   `s6_addr16` and `s6_addr32` are `const fn` accessors (and setters) reading the bytes in
 //!   native order. The structure has alignment 1 (4 in C) so that it can sit in the
 //!   `__packed` protocol headers; every structure holding one keeps the C size and offsets
-//!   (asserted below).
+//!   (`crate::check` holds them to the headers').
 //! - The address macros (`IN6_IS_ADDR_*`, `IN6_ARE_ADDR_EQUAL`, `IN6_IS_SCOPE_*`,
 //!   `__IPV6_ADDR_MC_SCOPE`) are `const fn`s of the same name in lower case.
 //! - The `*_INIT` initializers and the `in6addr_*`/`in6mask*` objects (defined in `in6.c`)
@@ -804,22 +804,11 @@ pub const fn in6_is_scope_embed(a: &In6Addr) -> bool {
     in6_is_addr_linklocal(a) || in6_is_addr_mc_linklocal(a) || in6_is_addr_mc_intfacelocal(a)
 }
 
-// LP64 sizes of the C structures.
-const _: () = {
-    assert!(size_of::<In6Addr>() == 16);
-    assert!(size_of::<SockaddrIn6>() == 28);
-    assert!(core::mem::offset_of!(SockaddrIn6, sin6_addr) == 8);
-    assert!(size_of::<Ipv6Mreq>() == 20);
-    assert!(size_of::<In6Pktinfo>() == 20);
-    assert!(size_of::<Ip6Mtuinfo>() == 32);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::offset_of;
-
     use super::*;
     use crate::base::reftest::{assert_complete, assert_defines};
 
@@ -912,9 +901,6 @@ mod tests {
         assert_eq!(SA6_ANY.sin6_len as usize, size_of::<SockaddrIn6>());
         assert_eq!(SA6_ANY.sin6_family, AF_INET6);
         assert!(in6_is_addr_unspecified(&SA6_ANY.sin6_addr));
-        assert_eq!(offset_of!(SockaddrIn6, sin6_flowinfo), 4);
-        assert_eq!(offset_of!(SockaddrIn6, sin6_addr), 8);
-        assert_eq!(offset_of!(SockaddrIn6, sin6_scope_id), 24);
         assert_eq!(CTL_IPV6PROTO_NAMES[41].ctl_name, Some(&b"ip6"[..]));
         assert_eq!(IPV6CTL_NAMES[3].ctl_name, Some(&b"hlim"[..]));
     }

@@ -1448,26 +1448,6 @@ impl SysctlBoundedArgs {
 }
 
 const _: () = {
-    use core::mem::{offset_of, size_of};
-    // The C layout (amd64 and arm64 are both LP64): sizes and a few offsets.
-    assert!(size_of::<KinfoProc>() == 648);
-    assert!(offset_of!(KinfoProc, p_ngroups) == 208);
-    assert!(offset_of!(KinfoProc, p_tdev) == 212);
-    assert!(offset_of!(KinfoProc, p_stat) == 304);
-    assert!(offset_of!(KinfoProc, p_comm) == 312);
-    assert!(offset_of!(KinfoProc, p_login) == 352);
-    assert!(offset_of!(KinfoProc, p_uvalid) == 400);
-    assert!(offset_of!(KinfoProc, p_ustart_usec) == 416);
-    assert!(offset_of!(KinfoProc, p_uru_maxrss) == 440);
-    assert!(offset_of!(KinfoProc, p_emul) == 576);
-    assert!(offset_of!(KinfoProc, p_name) == 624);
-    assert!(size_of::<KinfoFile>() == 632);
-    assert!(offset_of!(KinfoFile, f_mntonname) == 176);
-    assert!(offset_of!(KinfoFile, p_comm) == 400);
-    assert!(offset_of!(KinfoFile, so_splice) == 432);
-    assert!(offset_of!(KinfoFile, unp_path) == 488);
-    assert!(offset_of!(KinfoFile, va_nlink) == 624);
-    assert!(size_of::<KinfoVmentry>() == 80);
     // The name tables cover every id.
     assert!(CTL_NAMES.len() == CTL_VFS as usize + 1);
     assert!(CTL_KERN_NAMES.len() == KERN_AUTOCONF_SERIAL as usize + 1);

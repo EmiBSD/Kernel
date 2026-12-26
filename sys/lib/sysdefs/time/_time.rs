@@ -178,13 +178,5 @@ mod tests {
             (CLOCK_THREAD_CPUTIME_ID, 100_123)
         );
     }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        use crate::base::reftest::{assert_defines, defines};
-        let defs = defines("sys/sys/_time.h");
-        assert_defines!(defs; CLOCKS_PER_SEC);
-    }
 }
 /* </TESTS> */

@@ -696,12 +696,7 @@ pub const fn in_nullhost(x: InAddr) -> bool {
 
 // LP64 sizes of the C structures.
 const _: () = {
-    assert!(size_of::<InAddr>() == 4);
-    assert!(size_of::<SockaddrIn>() == 16);
     assert!(size_of::<SockaddrIn>() == size_of::<crate::net::socket::Sockaddr>());
-    assert!(size_of::<IpOpts>() == 44);
-    assert!(size_of::<IpMreq>() == 8);
-    assert!(size_of::<IpMreqn>() == 12);
 };
 /* </CODE> */
 

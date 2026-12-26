@@ -238,29 +238,4 @@ pub enum AhstatCounters {
     AhsNcounters,
 }
 
-// The layout of `struct ahstat` on LP64 (amd64 and arm64 alike).
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Ahstat>() == 152 && align_of::<Ahstat>() == 8);
-    assert!(offset_of!(Ahstat, ahs_hdrops) == 0);
-    assert!(offset_of!(Ahstat, ahs_nopf) == 8);
-    assert!(offset_of!(Ahstat, ahs_notdb) == 16);
-    assert!(offset_of!(Ahstat, ahs_badkcr) == 24);
-    assert!(offset_of!(Ahstat, ahs_badauth) == 32);
-    assert!(offset_of!(Ahstat, ahs_noxform) == 40);
-    assert!(offset_of!(Ahstat, ahs_qfull) == 48);
-    assert!(offset_of!(Ahstat, ahs_wrap) == 56);
-    assert!(offset_of!(Ahstat, ahs_replay) == 64);
-    assert!(offset_of!(Ahstat, ahs_badauthl) == 72);
-    assert!(offset_of!(Ahstat, ahs_input) == 80);
-    assert!(offset_of!(Ahstat, ahs_output) == 88);
-    assert!(offset_of!(Ahstat, ahs_invalid) == 96);
-    assert!(offset_of!(Ahstat, ahs_ibytes) == 104);
-    assert!(offset_of!(Ahstat, ahs_obytes) == 112);
-    assert!(offset_of!(Ahstat, ahs_toobig) == 120);
-    assert!(offset_of!(Ahstat, ahs_pdrops) == 128);
-    assert!(offset_of!(Ahstat, ahs_crypto) == 136);
-    assert!(offset_of!(Ahstat, ahs_outfail) == 144);
-};
 /* </CODE> */

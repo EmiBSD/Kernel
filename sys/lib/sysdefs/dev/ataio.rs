@@ -34,8 +34,8 @@
 //! - N7.4d: the header is `sysdefs`' (decision 54), for the kernel's `scsi_ioctl`; `bsd`'s
 //!   `sys/ataio.rs` re-exports it (`scsi_ioctl.rs` and amd64's `wdc.rs` name it) until the
 //!   SCSI flip deletes it. `atareq_t` and `struct atagettrace` are `AbiPod` through
-//!   [`crate::abi_pod!`] (LZ: two `unsafe impl AbiPod`); sizes, alignments, member offsets and
-//!   the ioctl numbers are pinned by table tests against the C compiler's values for arm64.
+//!   [`crate::abi_pod!`] (LZ: two `unsafe impl AbiPod`); a table test pins the
+//!   ioctl numbers against the C compiler's values for arm64.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -151,8 +151,6 @@ pub const ATAIOGETTRACE: u64 = _iowr::<Atagettrace>(b'Q', 27);
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
-
     use super::*;
 
     /// A row of a layout or ioctl table: the expression as written, its value, the C's.
@@ -160,36 +158,6 @@ mod tests {
         ($e:expr, $c:expr) => {
             (stringify!($e), $e, $c)
         };
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
-        let table: &[(&str, usize, usize)] = &[
-            c!(size_of::<Atareq>(), 40),
-            c!(align_of::<Atareq>(), 8),
-            c!(offset_of!(Atareq, flags), 0),
-            c!(offset_of!(Atareq, command), 8),
-            c!(offset_of!(Atareq, features), 9),
-            c!(offset_of!(Atareq, sec_count), 10),
-            c!(offset_of!(Atareq, sec_num), 11),
-            c!(offset_of!(Atareq, head), 12),
-            c!(offset_of!(Atareq, cylinder), 14),
-            c!(offset_of!(Atareq, databuf), 16),
-            c!(offset_of!(Atareq, datalen), 24),
-            c!(offset_of!(Atareq, timeout), 32),
-            c!(offset_of!(Atareq, retsts), 36),
-            c!(offset_of!(Atareq, error), 37),
-            c!(size_of::<Atagettrace>(), 24),
-            c!(align_of::<Atagettrace>(), 8),
-            c!(offset_of!(Atagettrace, buf_size), 0),
-            c!(offset_of!(Atagettrace, buf), 8),
-            c!(offset_of!(Atagettrace, bytes_copied), 16),
-            c!(offset_of!(Atagettrace, bytes_left), 20),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 
     #[test]

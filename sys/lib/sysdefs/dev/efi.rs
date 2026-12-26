@@ -451,42 +451,18 @@ pub const EFI_SECURITY_VIOLATION: EfiStatus = EFIERR(26);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::mem::{offset_of, size_of};
+    use core::mem::size_of;
 
     #[test]
     fn layouts() {
-        assert_eq!(size_of::<EfiGuid>(), 16);
-        assert_eq!(size_of::<EfiMemoryDescriptor>(), 40);
-        assert_eq!(size_of::<EfiTableHeader>(), 24);
-        assert_eq!(size_of::<EfiTime>(), 16);
         assert_eq!(size_of::<EfiRuntimeServices>(), 24 + 11 * 8);
-        assert_eq!(offset_of!(EfiRuntimeServices, GetTime), 24);
-        assert_eq!(offset_of!(EfiRuntimeServices, SetTime), 32);
-        assert_eq!(size_of::<EfiConfigurationTable>(), 24);
         assert_eq!(size_of::<EfiSystemTable>(), 24 + 12 * 8);
-        assert_eq!(offset_of!(EfiSystemTable, FirmwareVendor), 24);
-        assert_eq!(offset_of!(EfiSystemTable, FirmwareRevision), 32);
-        assert_eq!(offset_of!(EfiSystemTable, RuntimeServices), 88);
-        assert_eq!(offset_of!(EfiSystemTable, NumberOfTableEntries), 104);
-        assert_eq!(offset_of!(EfiSystemTable, ConfigurationTable), 112);
-        assert_eq!(size_of::<EfiSystemResourceTable>(), 16);
     }
 
     #[test]
     fn status_codes() {
         assert_eq!(EFI_INVALID_PARAMETER, 0x8000_0000_0000_0002);
         assert_eq!(EFI_SECURITY_VIOLATION, 0x8000_0000_0000_001a);
-    }
-
-    #[test]
-    fn walk_descriptors() {
-        // The fields' offsets a walk reads at each `mmap_desc_size` step (the walk itself,
-        // over `pod_from_bytes`, is efi(4)'s and is tested there).
-        assert_eq!(offset_of!(EfiMemoryDescriptor, Type), 0);
-        assert_eq!(offset_of!(EfiMemoryDescriptor, PhysicalStart), 8);
-        assert_eq!(offset_of!(EfiMemoryDescriptor, VirtualStart), 16);
-        assert_eq!(offset_of!(EfiMemoryDescriptor, NumberOfPages), 24);
-        assert_eq!(offset_of!(EfiMemoryDescriptor, Attribute), 32);
     }
 
     #[test]

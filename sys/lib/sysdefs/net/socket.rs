@@ -724,22 +724,6 @@ pub const CMSG_DATA_OFFSET: usize = cmsg_align(size_of::<Cmsghdr>());
 
 // LP64 sizes of the C structures.
 const _: () = {
-    assert!(size_of::<Linger>() == 8);
-    assert!(size_of::<Sockaddr>() == 16);
-    assert!(size_of::<SockaddrStorage>() == 256);
-    assert!(core::mem::align_of::<SockaddrStorage>() == 8);
-    assert!(size_of::<Sockproto>() == 4);
-    assert!(size_of::<Sockpeercred>() == 12);
-    assert!(size_of::<Cmsghdr>() == 12);
-    assert!(size_of::<Msghdr>() == 48);
-    assert!(core::mem::offset_of!(Msghdr, msg_namelen) == 8);
-    assert!(core::mem::offset_of!(Msghdr, msg_iov) == 16);
-    assert!(core::mem::offset_of!(Msghdr, msg_iovlen) == 24);
-    assert!(core::mem::offset_of!(Msghdr, msg_control) == 32);
-    assert!(core::mem::offset_of!(Msghdr, msg_controllen) == 40);
-    assert!(core::mem::offset_of!(Msghdr, msg_flags) == 44);
-    assert!(size_of::<Mmsghdr>() == 56);
-    assert!(core::mem::offset_of!(Mmsghdr, msg_len) == 48);
     assert!(ALIGNBYTES == 7);
     assert!(CMSG_DATA_OFFSET == 16);
 };

@@ -64,8 +64,6 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-use core::mem::size_of;
-
 use crate::net::if_::IFNAMSIZ;
 use crate::netinet::in_::SockaddrIn;
 
@@ -102,7 +100,4 @@ impl InAliasreq {
         &self.ifra_dstaddr
     }
 }
-
-// LP64 size of the C structure.
-const _: () = assert!(size_of::<InAliasreq>() == 64);
 /* </CODE> */

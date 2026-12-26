@@ -386,17 +386,10 @@ crate::usb_wire! {
 }
 
 const _: () = {
-    assert!(size_of::<UsbCdcHeaderDescriptor>() == 5);
-    assert!(size_of::<UsbCdcCmDescriptor>() == 5);
-    assert!(size_of::<UsbCdcAcmDescriptor>() == 4);
-    assert!(size_of::<UsbCdcUnionDescriptor>() == 5);
-    assert!(size_of::<UsbCdcEthernetDescriptor>() == 13);
     assert!(size_of::<UsbCdcAbstractState>() == UCDC_ABSTRACT_STATE_LENGTH);
     assert!(size_of::<UsbCdcLineState>() == UCDC_LINE_STATE_LENGTH);
     assert!(size_of::<UsbCdcNotification>() == UCDC_NOTIFICATION_LENGTH + 16);
     assert!(size_of::<UsbCdcConnectionSpeed>() == UCDC_CONNECTION_SPEED_LENGTH);
-    assert!(align_of::<UsbCdcNotification>() == 1);
-    assert!(align_of::<UsbCdcEthernetDescriptor>() == 1);
 };
 /* </CODE> */
 
@@ -417,36 +410,11 @@ mod tests {
                 offset_of!(UsbCdcNotification, bNotification),
                 1usize,
             ),
-            ("wValue", offset_of!(UsbCdcNotification, wValue), 2),
-            ("wIndex", offset_of!(UsbCdcNotification, wIndex), 4),
-            ("wLength", offset_of!(UsbCdcNotification, wLength), 6),
             (
                 "data",
                 offset_of!(UsbCdcNotification, data),
                 UCDC_NOTIFICATION_LENGTH,
             ),
-            (
-                "dwDSBitRate",
-                offset_of!(UsbCdcConnectionSpeed, dwDSBitRate),
-                4,
-            ),
-            (
-                "bMasterInterface",
-                offset_of!(UsbCdcUnionDescriptor, bMasterInterface),
-                3,
-            ),
-            (
-                "bSlaveInterface",
-                offset_of!(UsbCdcUnionDescriptor, bSlaveInterface),
-                4,
-            ),
-            (
-                "bmEthernetStatistics",
-                offset_of!(UsbCdcEthernetDescriptor, bmEthernetStatistics),
-                4,
-            ),
-            ("dwDTERate", offset_of!(UsbCdcLineState, dwDTERate), 0),
-            ("bDataBits", offset_of!(UsbCdcLineState, bDataBits), 6),
         ] {
             assert_eq!(off, c, "offsetof({name})");
         }

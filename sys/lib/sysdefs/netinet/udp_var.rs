@@ -71,8 +71,6 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-use core::mem::size_of;
-
 use crate::netinet::ip_var::Ipovly;
 use crate::netinet::udp::Udphdr;
 
@@ -167,12 +165,7 @@ crate::abi_pod!(Udpstat {
 // The sizes and offsets the C compiler gives these structures for `aarch64-unknown-openbsd`
 // (both LP64 and little-endian, as amd64; the network-order members are wire bytes).
 const _: () = {
-    assert!(size_of::<Udpiphdr>() == 28);
-    assert!(core::mem::offset_of!(Udpiphdr, ui_u) == 20);
     assert!(core::mem::offset_of!(Udpiphdr, ui_i) + core::mem::offset_of!(Ipovly, ih_len) == 10);
-    assert!(size_of::<Udpstat>() == 104);
-    assert!(core::mem::offset_of!(Udpstat, udps_opackets) == 88);
-    assert!(align_of::<Udpstat>() == 8);
 };
 /* </CODE> */
 

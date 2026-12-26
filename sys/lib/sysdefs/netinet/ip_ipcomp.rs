@@ -182,27 +182,4 @@ pub enum IpcompCounters {
     IpcompsNcounters,
 }
 
-// The layout of `struct ipcompstat` on LP64 (amd64 and arm64 alike).
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Ipcompstat>() == 136 && align_of::<Ipcompstat>() == 8);
-    assert!(offset_of!(Ipcompstat, ipcomps_hdrops) == 0);
-    assert!(offset_of!(Ipcompstat, ipcomps_nopf) == 8);
-    assert!(offset_of!(Ipcompstat, ipcomps_notdb) == 16);
-    assert!(offset_of!(Ipcompstat, ipcomps_badkcr) == 24);
-    assert!(offset_of!(Ipcompstat, ipcomps_qfull) == 32);
-    assert!(offset_of!(Ipcompstat, ipcomps_noxform) == 40);
-    assert!(offset_of!(Ipcompstat, ipcomps_wrap) == 48);
-    assert!(offset_of!(Ipcompstat, ipcomps_input) == 56);
-    assert!(offset_of!(Ipcompstat, ipcomps_output) == 64);
-    assert!(offset_of!(Ipcompstat, ipcomps_invalid) == 72);
-    assert!(offset_of!(Ipcompstat, ipcomps_ibytes) == 80);
-    assert!(offset_of!(Ipcompstat, ipcomps_obytes) == 88);
-    assert!(offset_of!(Ipcompstat, ipcomps_toobig) == 96);
-    assert!(offset_of!(Ipcompstat, ipcomps_pdrops) == 104);
-    assert!(offset_of!(Ipcompstat, ipcomps_crypto) == 112);
-    assert!(offset_of!(Ipcompstat, ipcomps_minlen) == 120);
-    assert!(offset_of!(Ipcompstat, ipcomps_outfail) == 128);
-};
 /* </CODE> */

@@ -88,8 +88,8 @@
 //!   holes the C compiler leaves (`ipmi_msg` 4 before `data`, `ipmi_req` 4 before `msgid`,
 //!   `ipmi_recv` 4 before `addr` and 4 before `msgid`, `ipmi_addr` 2 and
 //!   `ipmi_system_interface_addr` 1 at the end) are named `_padN` fields, so each structure
-//!   is [`crate::abi_pod!`]: copied to and from the ioctl's bytes whole. Sizes, offsets and
-//!   the `IPMICTL_*` numbers are pinned by table tests against the C compiler's (LP64).
+//!   is [`crate::abi_pod!`]: copied to and from the ioctl's bytes whole. The `IPMICTL_*`
+//!   numbers are pinned by a table test against the C compiler's (LP64).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -342,62 +342,12 @@ crate::abi_pod!(IpmiIpmbAddr {
     lun: u8,
 });
 
-const _: () = {
-    assert!(size_of::<IpmiMsg>() == 16);
-    assert!(size_of::<IpmiReq>() == 40);
-    assert!(size_of::<IpmiRecv>() == 48);
-    assert!(size_of::<IpmiCmdspec>() == 2);
-    assert!(size_of::<IpmiAddr>() == 40);
-    assert!(size_of::<IpmiSystemInterfaceAddr>() == 8);
-    assert!(size_of::<IpmiIpmbAddr>() == 8);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of};
-
     use super::*;
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64)
-        let table: &[(&str, usize, usize)] = &[
-            ("size_of IpmiMsg", size_of::<IpmiMsg>(), 16),
-            ("align_of IpmiMsg", align_of::<IpmiMsg>(), 8),
-            ("msg.cmd", offset_of!(IpmiMsg, cmd), 1),
-            ("msg.data_len", offset_of!(IpmiMsg, data_len), 2),
-            ("msg.data", offset_of!(IpmiMsg, data), 8),
-            ("size_of IpmiReq", size_of::<IpmiReq>(), 40),
-            ("req.addr_len", offset_of!(IpmiReq, addr_len), 8),
-            ("req.msgid", offset_of!(IpmiReq, msgid), 16),
-            ("req.msg", offset_of!(IpmiReq, msg), 24),
-            ("size_of IpmiRecv", size_of::<IpmiRecv>(), 48),
-            ("recv.addr", offset_of!(IpmiRecv, addr), 8),
-            ("recv.addr_len", offset_of!(IpmiRecv, addr_len), 16),
-            ("recv.msgid", offset_of!(IpmiRecv, msgid), 24),
-            ("recv.msg", offset_of!(IpmiRecv, msg), 32),
-            ("size_of IpmiCmdspec", size_of::<IpmiCmdspec>(), 2),
-            ("cmdspec.cmd", offset_of!(IpmiCmdspec, cmd), 1),
-            ("size_of IpmiAddr", size_of::<IpmiAddr>(), 40),
-            ("align_of IpmiAddr", align_of::<IpmiAddr>(), 4),
-            ("addr.channel", offset_of!(IpmiAddr, channel), 4),
-            ("addr.data", offset_of!(IpmiAddr, data), 6),
-            (
-                "size_of IpmiSystemInterfaceAddr",
-                size_of::<IpmiSystemInterfaceAddr>(),
-                8,
-            ),
-            ("sia.lun", offset_of!(IpmiSystemInterfaceAddr, lun), 6),
-            ("size_of IpmiIpmbAddr", size_of::<IpmiIpmbAddr>(), 8),
-            ("ipmb.slave_addr", offset_of!(IpmiIpmbAddr, slave_addr), 6),
-            ("ipmb.lun", offset_of!(IpmiIpmbAddr, lun), 7),
-        ];
-        for (what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
-    }
 
     #[test]
     fn ioctl_numbers() {
@@ -413,22 +363,6 @@ mod tests {
         assert_eq!(IPMICTL_GET_MY_ADDRESS_CMD, 0x4004_6912);
         assert_eq!(IPMICTL_SET_MY_LUN_CMD, 0x8004_6913);
         assert_eq!(IPMICTL_GET_MY_LUN_CMD, 0x4004_6914);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/ipmi.h");
-        let _ = crate::reftest::assert_defines!(defs;
-            IPMI_MAX_ADDR_SIZE, IPMI_MAX_RX, IPMI_BMC_SLAVE_ADDR, IPMI_BMC_CHANNEL,
-            IPMI_BMC_SMS_LUN, IPMI_SYSTEM_INTERFACE_ADDR_TYPE, IPMI_IPMB_ADDR_TYPE,
-            IPMI_IPMB_BROADCAST_ADDR_TYPE, IPMI_RESPONSE_RECV_TYPE,
-            IPMI_ASYNC_EVENT_RECV_TYPE, IPMI_CMD_RECV_TYPE, IPMI_APP_REQUEST,
-            IPMI_GET_DEVICE_ID, IPMI_CLEAR_FLAGS, IPMI_GET_MSG_FLAGS, IPMI_MSG_AVAILABLE,
-            IPMI_MSG_BUFFER_FULL, IPMI_WDT_PRE_TIMEOUT, IPMI_GET_MSG, IPMI_SEND_MSG,
-            IPMI_GET_CHANNEL_INFO, IPMI_RESET_WDOG, IPMI_SET_WDOG, IPMI_GET_WDOG,
-            IPMI_SET_WD_TIMER_SMS_OS, IPMI_SET_WD_TIMER_DONT_STOP, IPMI_SET_WD_ACTION_RESET,
-        );
     }
 }
 /* </TESTS> */

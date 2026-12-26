@@ -98,7 +98,6 @@ impl SockaddrUn {
 }
 
 const _: () = {
-    assert!(size_of::<SockaddrUn>() == 106);
     assert!(SockaddrUn::PATH_OFFSET == 2);
 };
 /* </CODE> */

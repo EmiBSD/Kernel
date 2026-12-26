@@ -122,7 +122,7 @@
 //!   or layout to the header's in every build.
 #![allow(non_snake_case)] // the USB specification's member names, as in C
 
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::size_of;
 
 use crate::abi_pod;
 use crate::base::ioccom::{_ior, _iow, _iowr};
@@ -1695,67 +1695,21 @@ abi_pod!(UsbDeviceStats {
 });
 
 const _: () = {
-    // The wire structures: the C's `__packed` sizes.
-    assert!(size_of::<UsbDeviceRequest>() == 8);
-    assert!(size_of::<UsbDescriptor>() == 3);
+    // The wire structures' sizes are the header's `USB_*_DESCRIPTOR_SIZE`.
     assert!(size_of::<UsbDeviceDescriptor>() == USB_DEVICE_DESCRIPTOR_SIZE);
     assert!(size_of::<UsbConfigDescriptor>() == USB_CONFIG_DESCRIPTOR_SIZE);
     assert!(size_of::<UsbInterfaceDescriptor>() == USB_INTERFACE_DESCRIPTOR_SIZE);
     assert!(size_of::<UsbInterfaceAssocDescriptor>() == USB_INTERFACE_ASSOC_DESCRIPTOR_SIZE);
     assert!(size_of::<UsbEndpointDescriptor>() == USB_ENDPOINT_DESCRIPTOR_SIZE);
     assert!(size_of::<UsbEndpointSsCompDescriptor>() == USB_ENDPOINT_SS_COMP_DESCRIPTOR_SIZE);
-    assert!(size_of::<UsbStringDescriptor>() == 254);
-    assert!(size_of::<UsbHubDescriptor>() == 39);
-    assert!(size_of::<UsbHubSsDescriptor>() == 42);
     assert!(size_of::<UsbDeviceQualifier>() == USB_DEVICE_QUALIFIER_SIZE);
-    assert!(size_of::<UsbOtgDescriptor>() == 3);
-    assert!(size_of::<UsbStatus>() == 2);
-    assert!(size_of::<UsbHubStatus>() == 4);
-    assert!(size_of::<UsbPortStatus>() == 4);
-    assert!(align_of::<UsbStringDescriptor>() == 1);
-    assert!(align_of::<UsbHubSsDescriptor>() == 1);
-
-    // The ioctl structures: the C's LP64 layouts (clang on the C header).
-    assert!(size_of::<UsbCtlRequest>() == 32);
-    assert!(offset_of!(UsbCtlRequest, ucr_data) == 16);
-    assert!(offset_of!(UsbCtlRequest, ucr_flags) == 24);
-    assert!(offset_of!(UsbCtlRequest, ucr_actlen) == 28);
-    assert!(size_of::<UsbAltInterface>() == 12);
-    assert!(size_of::<UsbConfigDesc>() == 16);
-    assert!(size_of::<UsbDeviceCdesc>() == 20);
-    assert!(offset_of!(UsbDeviceCdesc, udc_config_index) == 4);
-    assert!(offset_of!(UsbDeviceCdesc, udc_desc) == 8);
-    assert!(size_of::<UsbInterfaceDesc>() == 24);
-    assert!(offset_of!(UsbInterfaceDesc, uid_desc) == 12);
-    assert!(size_of::<UsbEndpointDesc>() == 24);
-    assert!(offset_of!(UsbEndpointDesc, ued_desc) == 16);
-    assert!(size_of::<UsbFullDesc>() == 16);
-    assert!(offset_of!(UsbFullDesc, ufd_size) == 4);
-    assert!(offset_of!(UsbFullDesc, ufd_data) == 8);
-    assert!(size_of::<UsbDeviceFdesc>() == 24);
-    assert!(offset_of!(UsbDeviceFdesc, udf_config_index) == 4);
-    assert!(offset_of!(UsbDeviceFdesc, udf_size) == 8);
-    assert!(offset_of!(UsbDeviceFdesc, udf_data) == 16);
-    assert!(size_of::<UsbDeviceDdesc>() == 20);
-    assert!(offset_of!(UsbDeviceDdesc, udd_desc) == 2);
-    assert!(size_of::<UsbStringDesc>() == 264);
-    assert!(offset_of!(UsbStringDesc, usd_desc) == 8);
-    assert!(size_of::<UsbCtlReportDesc>() == 1028);
-    assert!(size_of::<UsbCtlReport>() == 1028);
-    assert!(size_of::<UsbDeviceInfo>() == 540);
-    assert!(offset_of!(UsbDeviceInfo, udi_productNo) == 264);
-    assert!(offset_of!(UsbDeviceInfo, udi_power) == 276);
-    assert!(offset_of!(UsbDeviceInfo, udi_nports) == 280);
-    assert!(offset_of!(UsbDeviceInfo, udi_devnames) == 284);
-    assert!(offset_of!(UsbDeviceInfo, udi_ports) == 348);
-    assert!(offset_of!(UsbDeviceInfo, udi_serial) == 412);
-    assert!(size_of::<UsbDeviceStats>() == 32);
 };
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -1821,107 +1775,6 @@ mod tests {
         ] {
             assert_eq!(ours, c, "{ours:#x}");
         }
-    }
-
-    /// The C's LP64 sizes and offsets (clang on the header), as a table.
-    #[test]
-    fn layouts_are_the_c_ones() {
-        for (name, size, c) in [
-            ("usb_device_request", size_of::<UsbDeviceRequest>(), 8usize),
-            ("usb_descriptor", size_of::<UsbDescriptor>(), 3),
-            (
-                "usb_device_descriptor",
-                size_of::<UsbDeviceDescriptor>(),
-                18,
-            ),
-            ("usb_config_descriptor", size_of::<UsbConfigDescriptor>(), 9),
-            (
-                "usb_interface_descriptor",
-                size_of::<UsbInterfaceDescriptor>(),
-                9,
-            ),
-            (
-                "usb_interface_assoc_descriptor",
-                size_of::<UsbInterfaceAssocDescriptor>(),
-                8,
-            ),
-            (
-                "usb_endpoint_descriptor",
-                size_of::<UsbEndpointDescriptor>(),
-                7,
-            ),
-            (
-                "usb_endpoint_ss_comp_descriptor",
-                size_of::<UsbEndpointSsCompDescriptor>(),
-                6,
-            ),
-            (
-                "usb_string_descriptor",
-                size_of::<UsbStringDescriptor>(),
-                254,
-            ),
-            ("usb_hub_descriptor", size_of::<UsbHubDescriptor>(), 39),
-            ("usb_hub_ss_descriptor", size_of::<UsbHubSsDescriptor>(), 42),
-            ("usb_device_qualifier", size_of::<UsbDeviceQualifier>(), 10),
-            ("usb_otg_descriptor", size_of::<UsbOtgDescriptor>(), 3),
-            ("usb_status", size_of::<UsbStatus>(), 2),
-            ("usb_hub_status", size_of::<UsbHubStatus>(), 4),
-            ("usb_port_status", size_of::<UsbPortStatus>(), 4),
-            ("usb_ctl_request", size_of::<UsbCtlRequest>(), 32),
-            ("usb_alt_interface", size_of::<UsbAltInterface>(), 12),
-            ("usb_config_desc", size_of::<UsbConfigDesc>(), 16),
-            ("usb_device_cdesc", size_of::<UsbDeviceCdesc>(), 20),
-            ("usb_interface_desc", size_of::<UsbInterfaceDesc>(), 24),
-            ("usb_endpoint_desc", size_of::<UsbEndpointDesc>(), 24),
-            ("usb_full_desc", size_of::<UsbFullDesc>(), 16),
-            ("usb_device_fdesc", size_of::<UsbDeviceFdesc>(), 24),
-            ("usb_device_ddesc", size_of::<UsbDeviceDdesc>(), 20),
-            ("usb_string_desc", size_of::<UsbStringDesc>(), 264),
-            ("usb_ctl_report_desc", size_of::<UsbCtlReportDesc>(), 1028),
-            ("usb_ctl_report", size_of::<UsbCtlReport>(), 1028),
-            ("usb_device_info", size_of::<UsbDeviceInfo>(), 540),
-            ("usb_device_stats", size_of::<UsbDeviceStats>(), 32),
-        ] {
-            assert_eq!(size, c, "sizeof(struct {name})");
-        }
-        for (name, off, c) in [
-            ("ucr_data", offset_of!(UsbCtlRequest, ucr_data), 16usize),
-            ("ucr_flags", offset_of!(UsbCtlRequest, ucr_flags), 24),
-            ("ucr_actlen", offset_of!(UsbCtlRequest, ucr_actlen), 28),
-            (
-                "udc_config_index",
-                offset_of!(UsbDeviceCdesc, udc_config_index),
-                4,
-            ),
-            ("udc_desc", offset_of!(UsbDeviceCdesc, udc_desc), 8),
-            ("uid_desc", offset_of!(UsbInterfaceDesc, uid_desc), 12),
-            ("ued_desc", offset_of!(UsbEndpointDesc, ued_desc), 16),
-            ("ufd_size", offset_of!(UsbFullDesc, ufd_size), 4),
-            ("ufd_data", offset_of!(UsbFullDesc, ufd_data), 8),
-            (
-                "udf_config_index",
-                offset_of!(UsbDeviceFdesc, udf_config_index),
-                4,
-            ),
-            ("udf_size", offset_of!(UsbDeviceFdesc, udf_size), 8),
-            ("udf_data", offset_of!(UsbDeviceFdesc, udf_data), 16),
-            ("udd_desc", offset_of!(UsbDeviceDdesc, udd_desc), 2),
-            ("usd_desc", offset_of!(UsbStringDesc, usd_desc), 8),
-            (
-                "udi_productNo",
-                offset_of!(UsbDeviceInfo, udi_productNo),
-                264,
-            ),
-            ("udi_power", offset_of!(UsbDeviceInfo, udi_power), 276),
-            ("udi_nports", offset_of!(UsbDeviceInfo, udi_nports), 280),
-            ("udi_devnames", offset_of!(UsbDeviceInfo, udi_devnames), 284),
-            ("udi_ports", offset_of!(UsbDeviceInfo, udi_ports), 348),
-            ("udi_serial", offset_of!(UsbDeviceInfo, udi_serial), 412),
-        ] {
-            assert_eq!(off, c, "offsetof({name})");
-        }
-        assert_eq!(align_of::<UsbDeviceRequest>(), 1);
-        assert_eq!(align_of::<UsbStringDescriptor>(), 1);
     }
 
     #[test]

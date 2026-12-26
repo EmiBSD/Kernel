@@ -238,9 +238,7 @@ crate::abi_pod!(Ipoption {
 
 // LP64 sizes of the C structures.
 const _: () = {
-    assert!(size_of::<Ipovly>() == 20);
     assert!(size_of::<Ipstat>() == 36 * 8);
-    assert!(size_of::<Ipoption>() == 44);
 };
 /* </CODE> */
 
@@ -261,13 +259,6 @@ mod tests {
             core::mem::offset_of!(Ipovly, ih_pr),
             core::mem::offset_of!(Ip, ip_p)
         );
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/netinet/ip_var.h");
-        crate::base::reftest::assert_defines!(defs; MAX_IPOPTLEN);
     }
 }
 /* </TESTS> */

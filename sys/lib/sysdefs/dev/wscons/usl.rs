@@ -194,11 +194,6 @@ pub const LED_SCR: i32 = 4;
 /// `KDSETRAD` (`_IO('K', 67 /*, int */)`).
 pub const KDSETRAD: u64 = _io(b'K', 67);
 
-const _: () = {
-    assert!(size_of::<VtMode>() == 8);
-    assert!(size_of::<VtStat>() == 6);
-    assert!(size_of::<Kbentry>() == 4);
-};
 /* </CODE> */
 
 /* <TESTS> */
@@ -216,30 +211,6 @@ mod tests {
         // _IOWR('K', 4, struct kbentry), _IOR('K', 64, char)
         assert_eq!(KDGETKBENT, 0xc004_4b04);
         assert_eq!(KDGKBTYPE, 0x4001_4b40);
-    }
-
-    /// Every plain constant against the C header.
-    #[test]
-    #[ignore = "needs OPENBSD_SRC"]
-    fn constants_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/wscons/wsdisplay_usl_io.h");
-        crate::reftest::assert_defines!(defs;
-            VT_AUTO,
-            VT_PROCESS,
-            VT_FALSE,
-            VT_TRUE,
-            VT_ACKACQ,
-            K_RAW,
-            K_XLATE,
-            KD_TEXT,
-            KD_GRAPHICS,
-            KB_84,
-            KB_101,
-            KB_OTHER,
-            LED_CAP,
-            LED_NUM,
-            LED_SCR,
-        );
     }
 }
 /* </TESTS> */

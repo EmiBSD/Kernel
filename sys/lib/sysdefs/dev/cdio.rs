@@ -52,8 +52,7 @@
 //!   at the member's own offsets (the private `Image` trait), so a store leaves the bytes
 //!   past the member as the C's does. A large member is also reachable in place through
 //!   `hal::mem::pod::view_mut` of the bytes, which the alignment allows.
-//! - Sizes, alignments, member offsets and every ioctl number are pinned by table tests
-//!   against the C compiler's values for arm64; LZ's tests are kept.
+//! - Every ioctl number is pinned by a table test against the C compiler's values for arm64.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -1513,8 +1512,6 @@ impl Image for MsfLba {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
-
     use super::*;
 
     /// A row of a layout or ioctl table: the expression as written, its value, the C's.
@@ -1522,200 +1519,6 @@ mod tests {
         ($e:expr, $c:expr) => {
             (stringify!($e), $e, $c)
         };
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
-        let table: &[(&str, usize, usize)] = &[
-            c!(size_of::<MsfLba>(), 4),
-            c!(align_of::<MsfLba>(), 4),
-            c!(offset_of!(MsfLba, addr), 0),
-            c!(size_of::<CdTocEntry>(), 8),
-            c!(align_of::<CdTocEntry>(), 4),
-            c!(offset_of!(CdTocEntry, nothing1), 0),
-            c!(offset_of!(CdTocEntry, track), 2),
-            c!(offset_of!(CdTocEntry, nothing2), 3),
-            c!(offset_of!(CdTocEntry, addr), 4),
-            c!(size_of::<CdSubChannelHeader>(), 4),
-            c!(align_of::<CdSubChannelHeader>(), 1),
-            c!(offset_of!(CdSubChannelHeader, nothing1), 0),
-            c!(offset_of!(CdSubChannelHeader, audio_status), 1),
-            c!(offset_of!(CdSubChannelHeader, data_len), 2),
-            c!(size_of::<CdSubChannelQData>(), 44),
-            c!(align_of::<CdSubChannelQData>(), 4),
-            c!(offset_of!(CdSubChannelQData, data_format), 0),
-            c!(offset_of!(CdSubChannelQData, track_number), 2),
-            c!(offset_of!(CdSubChannelQData, index_number), 3),
-            c!(offset_of!(CdSubChannelQData, absaddr), 4),
-            c!(offset_of!(CdSubChannelQData, reladdr), 8),
-            c!(offset_of!(CdSubChannelQData, mc_number), 13),
-            c!(offset_of!(CdSubChannelQData, ti_number), 29),
-            c!(size_of::<CdSubChannelPositionData>(), 12),
-            c!(align_of::<CdSubChannelPositionData>(), 4),
-            c!(offset_of!(CdSubChannelPositionData, data_format), 0),
-            c!(offset_of!(CdSubChannelPositionData, track_number), 2),
-            c!(offset_of!(CdSubChannelPositionData, index_number), 3),
-            c!(offset_of!(CdSubChannelPositionData, absaddr), 4),
-            c!(offset_of!(CdSubChannelPositionData, reladdr), 8),
-            c!(size_of::<CdSubChannelMediaCatalog>(), 20),
-            c!(align_of::<CdSubChannelMediaCatalog>(), 4),
-            c!(offset_of!(CdSubChannelMediaCatalog, data_format), 0),
-            c!(offset_of!(CdSubChannelMediaCatalog, nothing1), 1),
-            c!(offset_of!(CdSubChannelMediaCatalog, nothing2), 2),
-            c!(offset_of!(CdSubChannelMediaCatalog, nothing3), 3),
-            c!(offset_of!(CdSubChannelMediaCatalog, mc_number), 5),
-            c!(size_of::<CdSubChannelTrackInfo>(), 20),
-            c!(align_of::<CdSubChannelTrackInfo>(), 4),
-            c!(offset_of!(CdSubChannelTrackInfo, data_format), 0),
-            c!(offset_of!(CdSubChannelTrackInfo, nothing1), 1),
-            c!(offset_of!(CdSubChannelTrackInfo, track_number), 2),
-            c!(offset_of!(CdSubChannelTrackInfo, nothing2), 3),
-            c!(offset_of!(CdSubChannelTrackInfo, ti_number), 5),
-            c!(size_of::<CdSubChannelInfo>(), 48),
-            c!(align_of::<CdSubChannelInfo>(), 4),
-            c!(offset_of!(CdSubChannelInfo, header), 0),
-            c!(offset_of!(CdSubChannelInfo, what), 4),
-            c!(size_of::<IocPlayTrack>(), 4),
-            c!(align_of::<IocPlayTrack>(), 1),
-            c!(offset_of!(IocPlayTrack, start_track), 0),
-            c!(offset_of!(IocPlayTrack, start_index), 1),
-            c!(offset_of!(IocPlayTrack, end_track), 2),
-            c!(offset_of!(IocPlayTrack, end_index), 3),
-            c!(size_of::<IocPlayBlocks>(), 8),
-            c!(align_of::<IocPlayBlocks>(), 4),
-            c!(offset_of!(IocPlayBlocks, blk), 0),
-            c!(offset_of!(IocPlayBlocks, len), 4),
-            c!(size_of::<IocReadSubchannel>(), 16),
-            c!(align_of::<IocReadSubchannel>(), 8),
-            c!(offset_of!(IocReadSubchannel, address_format), 0),
-            c!(offset_of!(IocReadSubchannel, data_format), 1),
-            c!(offset_of!(IocReadSubchannel, track), 2),
-            c!(offset_of!(IocReadSubchannel, data_len), 4),
-            c!(offset_of!(IocReadSubchannel, data), 8),
-            c!(size_of::<IocTocHeader>(), 4),
-            c!(align_of::<IocTocHeader>(), 2),
-            c!(offset_of!(IocTocHeader, len), 0),
-            c!(offset_of!(IocTocHeader, starting_track), 2),
-            c!(offset_of!(IocTocHeader, ending_track), 3),
-            c!(size_of::<IocReadTocEntry>(), 16),
-            c!(align_of::<IocReadTocEntry>(), 8),
-            c!(offset_of!(IocReadTocEntry, address_format), 0),
-            c!(offset_of!(IocReadTocEntry, starting_track), 1),
-            c!(offset_of!(IocReadTocEntry, data_len), 2),
-            c!(offset_of!(IocReadTocEntry, data), 8),
-            c!(size_of::<IocPatch>(), 4),
-            c!(align_of::<IocPatch>(), 1),
-            c!(offset_of!(IocPatch, patch), 0),
-            c!(size_of::<IocVol>(), 4),
-            c!(align_of::<IocVol>(), 1),
-            c!(offset_of!(IocVol, vol), 0),
-            c!(size_of::<IocPlayMsf>(), 6),
-            c!(align_of::<IocPlayMsf>(), 1),
-            c!(offset_of!(IocPlayMsf, start_m), 0),
-            c!(offset_of!(IocPlayMsf, start_s), 1),
-            c!(offset_of!(IocPlayMsf, start_f), 2),
-            c!(offset_of!(IocPlayMsf, end_m), 3),
-            c!(offset_of!(IocPlayMsf, end_s), 4),
-            c!(offset_of!(IocPlayMsf, end_f), 5),
-            c!(size_of::<IocLoadUnload>(), 2),
-            c!(align_of::<IocLoadUnload>(), 1),
-            c!(offset_of!(IocLoadUnload, options), 0),
-            c!(offset_of!(IocLoadUnload, slot), 1),
-            c!(size_of::<DvdLayer>(), 24),
-            c!(align_of::<DvdLayer>(), 4),
-            c!(offset_of!(DvdLayer, book_version), 0),
-            c!(offset_of!(DvdLayer, book_type), 1),
-            c!(offset_of!(DvdLayer, min_rate), 2),
-            c!(offset_of!(DvdLayer, disc_size), 3),
-            c!(offset_of!(DvdLayer, layer_type), 4),
-            c!(offset_of!(DvdLayer, track_path), 5),
-            c!(offset_of!(DvdLayer, nlayers), 6),
-            c!(offset_of!(DvdLayer, track_density), 7),
-            c!(offset_of!(DvdLayer, linear_density), 8),
-            c!(offset_of!(DvdLayer, bca), 9),
-            c!(offset_of!(DvdLayer, start_sector), 12),
-            c!(offset_of!(DvdLayer, end_sector), 16),
-            c!(offset_of!(DvdLayer, end_sector_l0), 20),
-            c!(size_of::<DvdPhysical>(), 100),
-            c!(align_of::<DvdPhysical>(), 4),
-            c!(offset_of!(DvdPhysical, r#type), 0),
-            c!(offset_of!(DvdPhysical, layer_num), 1),
-            c!(offset_of!(DvdPhysical, layer), 4),
-            c!(size_of::<DvdCopyright>(), 4),
-            c!(align_of::<DvdCopyright>(), 1),
-            c!(offset_of!(DvdCopyright, r#type), 0),
-            c!(offset_of!(DvdCopyright, layer_num), 1),
-            c!(offset_of!(DvdCopyright, cpst), 2),
-            c!(offset_of!(DvdCopyright, rmi), 3),
-            c!(size_of::<DvdDisckey>(), 2050),
-            c!(align_of::<DvdDisckey>(), 1),
-            c!(offset_of!(DvdDisckey, r#type), 0),
-            c!(offset_of!(DvdDisckey, agid), 1),
-            c!(offset_of!(DvdDisckey, value), 2),
-            c!(size_of::<DvdBca>(), 196),
-            c!(align_of::<DvdBca>(), 4),
-            c!(offset_of!(DvdBca, r#type), 0),
-            c!(offset_of!(DvdBca, len), 4),
-            c!(offset_of!(DvdBca, value), 8),
-            c!(size_of::<DvdManufact>(), 2056),
-            c!(align_of::<DvdManufact>(), 4),
-            c!(offset_of!(DvdManufact, r#type), 0),
-            c!(offset_of!(DvdManufact, layer_num), 1),
-            c!(offset_of!(DvdManufact, len), 4),
-            c!(offset_of!(DvdManufact, value), 8),
-            c!(size_of::<DvdStruct>(), 2056),
-            c!(align_of::<DvdStruct>(), 4),
-            c!(size_of::<DvdLuSendAgid>(), 2),
-            c!(align_of::<DvdLuSendAgid>(), 1),
-            c!(offset_of!(DvdLuSendAgid, r#type), 0),
-            c!(offset_of!(DvdLuSendAgid, agid), 1),
-            c!(size_of::<DvdHostSendChallenge>(), 12),
-            c!(align_of::<DvdHostSendChallenge>(), 1),
-            c!(offset_of!(DvdHostSendChallenge, r#type), 0),
-            c!(offset_of!(DvdHostSendChallenge, agid), 1),
-            c!(offset_of!(DvdHostSendChallenge, chal), 2),
-            c!(size_of::<DvdSendKey>(), 7),
-            c!(align_of::<DvdSendKey>(), 1),
-            c!(offset_of!(DvdSendKey, r#type), 0),
-            c!(offset_of!(DvdSendKey, agid), 1),
-            c!(offset_of!(DvdSendKey, key), 2),
-            c!(size_of::<DvdLuSendChallenge>(), 12),
-            c!(align_of::<DvdLuSendChallenge>(), 1),
-            c!(offset_of!(DvdLuSendChallenge, r#type), 0),
-            c!(offset_of!(DvdLuSendChallenge, agid), 1),
-            c!(offset_of!(DvdLuSendChallenge, chal), 2),
-            c!(size_of::<DvdLuSendTitleKey>(), 16),
-            c!(align_of::<DvdLuSendTitleKey>(), 4),
-            c!(offset_of!(DvdLuSendTitleKey, r#type), 0),
-            c!(offset_of!(DvdLuSendTitleKey, agid), 1),
-            c!(offset_of!(DvdLuSendTitleKey, title_key), 2),
-            c!(offset_of!(DvdLuSendTitleKey, lba), 8),
-            c!(offset_of!(DvdLuSendTitleKey, cpm), 12),
-            c!(offset_of!(DvdLuSendTitleKey, cp_sec), 13),
-            c!(offset_of!(DvdLuSendTitleKey, cgms), 14),
-            c!(size_of::<DvdLuSendAsf>(), 3),
-            c!(align_of::<DvdLuSendAsf>(), 1),
-            c!(offset_of!(DvdLuSendAsf, r#type), 0),
-            c!(offset_of!(DvdLuSendAsf, agid), 1),
-            c!(offset_of!(DvdLuSendAsf, asf), 2),
-            c!(size_of::<DvdHostSendRpcstate>(), 2),
-            c!(align_of::<DvdHostSendRpcstate>(), 1),
-            c!(offset_of!(DvdHostSendRpcstate, r#type), 0),
-            c!(offset_of!(DvdHostSendRpcstate, pdrc), 1),
-            c!(size_of::<DvdLuSendRpcstate>(), 5),
-            c!(align_of::<DvdLuSendRpcstate>(), 1),
-            c!(offset_of!(DvdLuSendRpcstate, r#type), 0),
-            c!(offset_of!(DvdLuSendRpcstate, vra), 1),
-            c!(offset_of!(DvdLuSendRpcstate, ucca), 2),
-            c!(offset_of!(DvdLuSendRpcstate, region_mask), 3),
-            c!(offset_of!(DvdLuSendRpcstate, rpc_scheme), 4),
-            c!(size_of::<DvdAuthinfo>(), 16),
-            c!(align_of::<DvdAuthinfo>(), 4),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 
     #[test]
@@ -1872,26 +1675,6 @@ mod tests {
         let q = info.q_data();
         assert_eq!((q.track_number, q.absaddr), (5, 150u32.to_ne_bytes()));
         assert_eq!(info.position(), pos);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/cdio.h");
-        crate::reftest::assert_defines!(defs;
-            CD_AS_AUDIO_INVALID, CD_AS_PLAY_IN_PROGRESS, CD_AS_PLAY_PAUSED,
-            CD_AS_PLAY_COMPLETED, CD_AS_PLAY_ERROR, CD_AS_NO_STATUS, CD_LBA_FORMAT,
-            CD_MSF_FORMAT, CD_SUBQ_DATA, CD_CURRENT_POSITION, CD_MEDIA_CATALOG, CD_TRACK_INFO,
-            CD_TRACK_LEADOUT, CD_LU_ABORT, CD_LU_UNLOAD, CD_LU_LOAD, GPCMD_READ_DVD_STRUCTURE,
-            GPCMD_SEND_DVD_STRUCTURE, GPCMD_REPORT_KEY, GPCMD_SEND_KEY, DVD_STRUCT_PHYSICAL,
-            DVD_STRUCT_COPYRIGHT, DVD_STRUCT_DISCKEY, DVD_STRUCT_BCA, DVD_STRUCT_MANUFACT,
-            DVD_LU_SEND_AGID, DVD_HOST_SEND_CHALLENGE, DVD_LU_SEND_KEY1, DVD_LU_SEND_CHALLENGE,
-            DVD_HOST_SEND_KEY2, DVD_AUTH_ESTABLISHED, DVD_AUTH_FAILURE, DVD_LU_SEND_TITLE_KEY,
-            DVD_LU_SEND_ASF, DVD_INVALIDATE_AGID, DVD_LU_SEND_RPC_STATE,
-            DVD_HOST_SEND_RPC_STATE, DVD_KEY_SIZE, DVD_CHALLENGE_SIZE, DVD_CPM_NO_COPYRIGHT,
-            DVD_CPM_COPYRIGHTED, DVD_CP_SEC_NONE, DVD_CP_SEC_EXIST, DVD_CGMS_UNRESTRICTED,
-            DVD_CGMS_SINGLE, DVD_CGMS_RESTRICTED,
-        );
     }
 }
 /* </TESTS> */

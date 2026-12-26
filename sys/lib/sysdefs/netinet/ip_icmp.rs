@@ -683,12 +683,10 @@ pub const fn icmp_infotype(t: u8) -> bool {
 }
 
 const _: () = {
-    assert!(size_of::<Icmp>() == 28);
     assert!(ICMP_HUN_OFFSET == 4);
     assert!(ICMP_IP_OFFSET == ICMP_MINLEN);
     assert!(size_of::<IdTs>() <= size_of::<Ip>());
     assert!(size_of::<IcmpRaAddr>() <= size_of::<Ip>());
-    assert!(size_of::<IcmpExtHdr>() == 4 && size_of::<IcmpExtObjHdr>() == 4);
 };
 /* </CODE> */
 

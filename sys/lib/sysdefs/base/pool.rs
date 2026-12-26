@@ -216,60 +216,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kinfo_pool_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!((size_of::<KinfoPool>(), align_of::<KinfoPool>()), (96, 8));
-        assert_eq!(offset_of!(KinfoPool, pr_size), 0);
-        assert_eq!(offset_of!(KinfoPool, pr_pgsize), 4);
-        assert_eq!(offset_of!(KinfoPool, pr_itemsperpage), 8);
-        assert_eq!(offset_of!(KinfoPool, pr_minpages), 12);
-        assert_eq!(offset_of!(KinfoPool, pr_maxpages), 16);
-        assert_eq!(offset_of!(KinfoPool, pr_hardlimit), 20);
-        assert_eq!(offset_of!(KinfoPool, pr_npages), 24);
-        assert_eq!(offset_of!(KinfoPool, pr_nout), 28);
-        assert_eq!(offset_of!(KinfoPool, pr_nitems), 32);
-        assert_eq!(offset_of!(KinfoPool, pr_nget), 40);
-        assert_eq!(offset_of!(KinfoPool, pr_nput), 48);
-        assert_eq!(offset_of!(KinfoPool, pr_nfail), 56);
-        assert_eq!(offset_of!(KinfoPool, pr_npagealloc), 64);
-        assert_eq!(offset_of!(KinfoPool, pr_npagefree), 72);
-        assert_eq!(offset_of!(KinfoPool, pr_hiwat), 80);
-        assert_eq!(offset_of!(KinfoPool, pr_nidle), 88);
-    }
-
-    #[test]
-    fn kinfo_pool_cache_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!(
-            (size_of::<KinfoPoolCache>(), align_of::<KinfoPoolCache>()),
-            (24, 8)
-        );
-        assert_eq!(offset_of!(KinfoPoolCache, pr_ngc), 0);
-        assert_eq!(offset_of!(KinfoPoolCache, pr_len), 8);
-        assert_eq!(offset_of!(KinfoPoolCache, pr_nitems), 12);
-        assert_eq!(offset_of!(KinfoPoolCache, pr_contention), 16);
-    }
-
-    #[test]
-    fn kinfo_pool_cache_cpu_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!(
-            (
-                size_of::<KinfoPoolCacheCpu>(),
-                align_of::<KinfoPoolCacheCpu>()
-            ),
-            (56, 8)
-        );
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_cpu), 0);
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_nget), 8);
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_nfail), 16);
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_nput), 24);
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_nlget), 32);
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_nlfail), 40);
-        assert_eq!(offset_of!(KinfoPoolCacheCpu, pr_nlput), 48);
-    }
-
-    #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_header() {
         use crate::base::reftest::{assert_complete, assert_defines, defines};

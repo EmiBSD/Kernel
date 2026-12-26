@@ -504,36 +504,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kmemstats_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!((size_of::<Kmemstats>(), align_of::<Kmemstats>()), (64, 8));
-        assert_eq!(offset_of!(Kmemstats, ks_inuse), 0);
-        assert_eq!(offset_of!(Kmemstats, ks_calls), 8);
-        assert_eq!(offset_of!(Kmemstats, ks_memuse), 16);
-        assert_eq!(offset_of!(Kmemstats, ks_limblocks), 24);
-        assert_eq!(offset_of!(Kmemstats, ks_maxused), 32);
-        assert_eq!(offset_of!(Kmemstats, ks_limit), 40);
-        assert_eq!(offset_of!(Kmemstats, ks_size), 48);
-        assert_eq!(offset_of!(Kmemstats, ks_spare), 56);
-    }
-
-    #[test]
-    fn kmembuckets_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!(
-            (size_of::<Kmembuckets>(), align_of::<Kmembuckets>()),
-            (72, 8)
-        );
-        assert_eq!(offset_of!(Kmembuckets, kb_freelist), 0);
-        assert_eq!(offset_of!(Kmembuckets, kb_calls), 24);
-        assert_eq!(offset_of!(Kmembuckets, kb_total), 32);
-        assert_eq!(offset_of!(Kmembuckets, kb_totalfree), 40);
-        assert_eq!(offset_of!(Kmembuckets, kb_elmpercl), 48);
-        assert_eq!(offset_of!(Kmembuckets, kb_highwat), 56);
-        assert_eq!(offset_of!(Kmembuckets, kb_couldfree), 64);
-    }
-
-    #[test]
     fn names_follow_the_numbers() {
         assert_eq!(INITKMEMNAMES[M_FREE as usize], Some("free"));
         assert_eq!(INITKMEMNAMES[M_TEMP as usize], Some("temp"));

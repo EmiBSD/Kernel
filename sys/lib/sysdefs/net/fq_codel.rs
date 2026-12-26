@@ -45,7 +45,7 @@
 //! - N8.5d: the header's data written here for the kernel's fq_codel
 //!   (`kernel::net::fq_codel`), whose statistics are a value of this type.
 //! - The structures are `abi_pod!`: the listed fields are proved at compile time to tile each
-//!   one. Every size and offset is checked below against the literals of the C header on LP64.
+//!   one.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -114,23 +114,4 @@ crate::abi_pod!(FqcodelStats {
     delaysumsq: u64,
 });
 
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<FqcodelPktcntr>() == 16 && align_of::<FqcodelPktcntr>() == 8);
-    assert!(offset_of!(FqcodelPktcntr, packets) == 0);
-    assert!(offset_of!(FqcodelPktcntr, bytes) == 8);
-
-    assert!(size_of::<FqcodelStats>() == 72 && align_of::<FqcodelStats>() == 8);
-    assert!(offset_of!(FqcodelStats, xmit_cnt) == 0);
-    assert!(offset_of!(FqcodelStats, drop_cnt) == 16);
-    assert!(offset_of!(FqcodelStats, qlength) == 32);
-    assert!(offset_of!(FqcodelStats, qlimit) == 36);
-    assert!(offset_of!(FqcodelStats, flows) == 40);
-    assert!(offset_of!(FqcodelStats, _unused) == 44);
-    assert!(offset_of!(FqcodelStats, target) == 48);
-    assert!(offset_of!(FqcodelStats, interval) == 52);
-    assert!(offset_of!(FqcodelStats, delaysum) == 56);
-    assert!(offset_of!(FqcodelStats, delaysumsq) == 64);
-};
 /* </CODE> */

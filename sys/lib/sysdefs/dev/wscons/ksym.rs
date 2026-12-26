@@ -2170,10 +2170,5 @@ mod tests {
     fn handled_by_wskbd_is_the_three_attach_bits() {
         assert_eq!(KB_HANDLEDBYWSKBD, 0x8000_00a0);
     }
-
-    #[test]
-    fn keymap_entry_is_five_keysyms() {
-        assert_eq!(core::mem::size_of::<WsconsKeymap>(), 10);
-    }
 }
 /* </TESTS> */

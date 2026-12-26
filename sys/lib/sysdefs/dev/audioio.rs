@@ -58,7 +58,7 @@
 //! LZ: sys/sys/audioio.rs@e8249449d905
 //!
 //! Every structure here crosses the `ioctl(2)` boundary, so each is `#[repr(C)]` with the C
-//! layout (no implicit padding, which `abi_pod!` and a test pin).
+//! layout (no implicit padding, which `abi_pod!` refuses).
 //!
 //! ## Deviations
 //! - `AUDIO_INITPAR(p)` (a `memset` to `0xff`) is [`AudioSwpar::initpar`]; the C macro has
@@ -82,8 +82,7 @@
 //!   does. Every member is `AbiPod`, so a large one (`un.e`, `un.s`: 772 bytes) is also
 //!   reachable in place through `hal::mem::pod::view_mut` of the bytes, which the alignment
 //!   allows.
-//! - Sizes, member offsets and every ioctl number are pinned by table tests; LZ's tests are
-//!   kept.
+//! - Every ioctl number is pinned by a table test; LZ's tests of the accessors are kept.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -843,25 +842,12 @@ impl<T: Image, const N: usize> Image for [T; N] {
     }
 }
 
-const _: () = {
-    assert!(size_of::<AudioSwpar>() == 64);
-    assert!(size_of::<AudioStatus>() == 32);
-    assert!(size_of::<AudioDevice>() == 48);
-    assert!(size_of::<AudioPos>() == 16);
-    assert!(size_of::<MixerLevel>() == 12);
-    assert!(size_of::<AudioMixerName>() == 20);
-    assert!(size_of::<AudioMixerEnum>() == 772);
-    assert!(size_of::<AudioMixerSet>() == 772);
-    assert!(size_of::<AudioMixerValue>() == 28);
-    assert!(size_of::<MixerDevinfo>() == 812);
-    assert!(size_of::<MixerCtrl>() == 20);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
+    use core::mem::size_of;
 
     use super::*;
 
@@ -878,25 +864,6 @@ mod tests {
         assert_eq!(AUDIO_MIXER_READ, 0xc014_4d00);
         assert_eq!(AUDIO_MIXER_WRITE, 0xc014_4d01);
         assert_eq!(AUDIO_MIXER_DEVINFO, 0xc32c_4d02);
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        assert_eq!(offset_of!(AudioSwpar, round), 36);
-        assert_eq!(offset_of!(AudioSwpar, _spare), 40);
-        assert_eq!(offset_of!(AudioDevice, config), 32);
-        assert_eq!(offset_of!(MixerLevel, level), 4);
-        assert_eq!(offset_of!(AudioMixerName, msg_id), 16);
-        assert_eq!(offset_of!(AudioMixerEnumMember, ord), 20);
-        assert_eq!(size_of::<AudioMixerEnumMember>(), 24);
-        assert_eq!(offset_of!(AudioMixerValue, num_channels), 20);
-        assert_eq!(offset_of!(MixerDevinfo, label), 4);
-        assert_eq!(offset_of!(MixerDevinfo, type_), 24);
-        assert_eq!(offset_of!(MixerDevinfo, mixer_class), 28);
-        assert_eq!(offset_of!(MixerDevinfo, next), 32);
-        assert_eq!(offset_of!(MixerDevinfo, prev), 36);
-        assert_eq!(offset_of!(MixerDevinfo, un), 40);
-        assert_eq!(offset_of!(MixerCtrl, un), 8);
     }
 
     #[test]
@@ -956,51 +923,6 @@ mod tests {
         // v.delta at 24.
         d.un.bytes[24..28].copy_from_slice(&9i32.to_ne_bytes());
         assert_eq!(d.un.v().delta, 9);
-    }
-
-    #[test]
-    fn sizes_and_alignments_table() {
-        // (expression, ours, the C's for LP64).
-        let rows: &[(&str, usize, usize)] = &[
-            ("sizeof(struct audio_swpar)", size_of::<AudioSwpar>(), 64),
-            ("sizeof(struct audio_status)", size_of::<AudioStatus>(), 32),
-            ("sizeof(struct audio_device)", size_of::<AudioDevice>(), 48),
-            ("sizeof(struct audio_pos)", size_of::<AudioPos>(), 16),
-            ("sizeof(mixer_level_t)", size_of::<MixerLevel>(), 12),
-            ("sizeof(mixer_devinfo_t)", size_of::<MixerDevinfo>(), 812),
-            ("sizeof(mixer_ctrl_t)", size_of::<MixerCtrl>(), 20),
-            ("alignof(mixer_devinfo_t)", align_of::<MixerDevinfo>(), 4),
-            ("alignof(mixer_ctrl_t)", align_of::<MixerCtrl>(), 4),
-            ("alignof(mixer_devinfo.un)", align_of::<MixerDevinfoUn>(), 4),
-            (
-                "offsetof(struct audio_pos, rec_xrun)",
-                offset_of!(AudioPos, rec_xrun),
-                12,
-            ),
-            (
-                "offsetof(struct audio_status, _spare)",
-                offset_of!(AudioStatus, _spare),
-                12,
-            ),
-            (
-                "offsetof(struct audio_mixer_value, delta)",
-                offset_of!(AudioMixerValue, delta),
-                24,
-            ),
-            (
-                "offsetof(struct audio_mixer_set, member)",
-                offset_of!(AudioMixerSet, member),
-                4,
-            ),
-            (
-                "offsetof(struct mixer_ctrl, type)",
-                offset_of!(MixerCtrl, type_),
-                4,
-            ),
-        ];
-        for &(what, ours, c) in rows {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 
     #[test]

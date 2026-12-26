@@ -104,8 +104,8 @@
 //! A constant takes the type of the member that stores it: `DLT_*` are `u32` (`bif_dlt`,
 //! `BIOCGDLT`'s `u_int`), the instruction codes `u16` (`code`), `BPF_FILDROP_*` and the
 //! `BPF_F_*` header flags `u8` (`bd_fildrop`, `bh_flags`). The structures are the C's images
-//! on LP64 (amd64 and arm64 alike), `AbiPod` by [`crate::abi_pod!`], their sizes asserted at
-//! compile time.
+//! on LP64 (amd64 and arm64 alike), `AbiPod` by [`crate::abi_pod!`], their layouts
+//! held to the header's by `crate::check`.
 //!
 //! ## Deviations
 //! - The LP64 holes of `struct bpf_program` and `struct bpf_dltlist` (after the `u_int`,
@@ -637,14 +637,6 @@ pub const fn bpf_jump(code: u16, k: u32, jt: u8, jf: u8) -> BpfInsn {
 }
 
 const _: () = {
-    assert!(size_of::<BpfProgram>() == 16);
-    assert!(size_of::<BpfStat>() == 8);
-    assert!(size_of::<BpfVersion>() == 4);
-    assert!(size_of::<BpfTimeval>() == 8);
-    assert!(size_of::<BpfHdr>() == 28);
-    assert!(size_of::<BpfInsn>() == 8);
-    assert!(size_of::<BpfDltlist>() == 16);
-    assert!(size_of::<IfTimeval>() == 16);
     assert!(SIZEOF_BPF_HDR == 28);
 };
 /* </CODE> */

@@ -301,16 +301,6 @@ pub const fn s_issock(m: Mode) -> bool {
     m & 0o170000 == 0o140000
 }
 
-// The amd64/arm64 layout of `struct stat` (both LP64): 128 bytes, the birth time after four
-// bytes of padding.
-const _: () = {
-    assert!(size_of::<Stat>() == 128);
-    assert!(offset_of!(Stat, st_atim) == 32);
-    assert!(offset_of!(Stat, st_size) == 80);
-    assert!(offset_of!(Stat, st_gen) == 104);
-    assert!(offset_of!(Stat, __st_birthtim) == 112);
-    assert!(size_of::<Timespec>() == 16);
-};
 /* </CODE> */
 
 /* <TESTS> */
@@ -332,25 +322,6 @@ mod tests {
         assert_eq!(&b[104..108], &7u32.to_ne_bytes());
         assert_eq!(&b[108..112], &[0; 4]);
         assert!(s_ischr(st.st_mode) && !s_isdir(st.st_mode));
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/sys/stat.h");
-        for (name, value) in [
-            ("S_IFMT", S_IFMT),
-            ("S_IFCHR", S_IFCHR),
-            ("S_IFSOCK", S_IFSOCK),
-            ("S_IWGRP", S_IWGRP),
-            ("S_ISUID", S_ISUID),
-        ] {
-            assert_eq!(
-                crate::base::reftest::int(&defs, name),
-                Some(i64::from(value)),
-                "{name}"
-            );
-        }
     }
 }
 /* </TESTS> */

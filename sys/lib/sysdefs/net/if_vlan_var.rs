@@ -61,13 +61,11 @@
 //!   `sys/` names them): they are kept as the header has them.
 //!
 //! ## Redesign
-//! - `struct vlanreq` is an `abi_pod!` image ([`Vlanreq`]) with its size and its member's
-//!   offset asserted at compile time: the kernel copies it in and out of the request's
+//! - `struct vlanreq` is an `abi_pod!` image ([`Vlanreq`]) whose layout
+//!   `crate::check` holds to the header's: the kernel copies it in and out of the request's
 //!   `ifr_data` pointer as bytes, never through a cast.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
-
-use core::mem::{offset_of, size_of};
 
 use crate::net::if_::IFNAMSIZ;
 
@@ -96,10 +94,6 @@ crate::abi_pod!(Vlanreq {
     vlr_parent: [u8; IFNAMSIZ],
     vlr_tag: u16,
 });
-
-// The C structure's size and its tag's place.
-const _: () = assert!(size_of::<Vlanreq>() == 18);
-const _: () = assert!(offset_of!(Vlanreq, vlr_tag) == 16);
 /* </CODE> */
 
 /* <TESTS> */

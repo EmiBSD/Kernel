@@ -293,11 +293,6 @@ impl Flock {
     }
 }
 
-const _: () = {
-    assert!(size_of::<Flock>() == 24);
-    assert!(core::mem::offset_of!(Flock, l_pid) == 16);
-    assert!(core::mem::offset_of!(Flock, l_whence) == 22);
-};
 /* </CODE> */
 
 /* <TESTS> */
@@ -326,30 +321,6 @@ mod tests {
             l_whence: 1,
         };
         assert_eq!(Flock::from_bytes(&fl.to_bytes()), fl);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn constants_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/fcntl.h");
-        for (name, value) in [
-            ("O_NONBLOCK", O_NONBLOCK),
-            ("O_APPEND", O_APPEND),
-            ("O_CREAT", O_CREAT),
-            ("O_CLOEXEC", O_CLOEXEC),
-            ("O_CLOFORK", O_CLOFORK),
-            ("F_DUPFD_CLOFORK", F_DUPFD_CLOFORK),
-            ("F_ISATTY", F_ISATTY),
-            ("FD_CLOFORK", FD_CLOFORK),
-            ("F_POSIX", F_POSIX),
-            ("LOCK_UN", LOCK_UN),
-        ] {
-            assert_eq!(
-                crate::reftest::int(&defs, name),
-                Some(i64::from(value)),
-                "{name}"
-            );
-        }
     }
 }
 /* </TESTS> */

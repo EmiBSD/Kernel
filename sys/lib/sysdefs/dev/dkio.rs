@@ -204,14 +204,5 @@ mod tests {
         assert_eq!((DIOCINQ >> 16) & 0x1fff, 320);
         assert_eq!((DIOCGCACHE >> 16) & 0x1fff, 8);
     }
-
-    #[test]
-    fn diocgpart_carries_two_pointers() {
-        // _IOW('d', 104, struct partinfo), the C compiler's value on arm64: a struct partinfo
-        // is two pointers, 16 bytes, 8-aligned.
-        assert_eq!(DIOCGPART, 0x8010_6468);
-        assert_eq!((size_of::<Partinfo>(), align_of::<Partinfo>()), (16, 8));
-        assert_eq!(core::mem::offset_of!(Partinfo, part), 8);
-    }
 }
 /* </TESTS> */

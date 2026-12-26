@@ -121,17 +121,3 @@ crate::abi_pod!(Igmpstat {
 
 const _: () = assert!(size_of::<Igmpstat>() == 9 * size_of::<u64>());
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/netinet/igmp_var.h");
-        crate::base::reftest::assert_defines!(defs; IGMPCTL_STATS, IGMPCTL_MAXID);
-    }
-}
-/* </TESTS> */

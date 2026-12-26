@@ -1436,28 +1436,6 @@ pub fn icmp6_filter_willblock(type_: u8, filterp: &Icmp6Filter) -> bool {
 
 // The sizes of the C's `__packed` structures, and the counters are the statistics' words.
 const _: () = {
-    assert!(size_of::<Icmp6Hdr>() == 8);
-    assert!(size_of::<MldHdr>() == 24);
-    assert!(size_of::<NdRouterSolicit>() == 8);
-    assert!(size_of::<NdRouterAdvert>() == 16);
-    assert!(size_of::<NdNeighborSolicit>() == 24);
-    assert!(size_of::<NdNeighborAdvert>() == 24);
-    assert!(size_of::<NdRedirect>() == 40);
-    assert!(size_of::<NdOptHdr>() == 2);
-    assert!(size_of::<NdOptPrefixInfo>() == 32);
-    assert!(size_of::<NdOptRdHdr>() == 8);
-    assert!(size_of::<NdOptMtu>() == 8);
-    assert!(size_of::<NdOptRouteInfo>() == 8);
-    assert!(size_of::<NdOptRdnss>() == 8);
-    assert!(size_of::<NdOptDnssl>() == 8);
-    assert!(size_of::<Icmp6Namelookup>() == 20);
-    assert!(size_of::<Icmp6Nodeinfo>() == 16);
-    assert!(size_of::<NiReplyFqdn>() == 8);
-    assert!(size_of::<Icmp6RouterRenum>() == 16);
-    assert!(size_of::<RrPcoMatch>() == 24);
-    assert!(size_of::<RrPcoUse>() == 32);
-    assert!(size_of::<RrResult>() == 24);
-    assert!(size_of::<Icmp6Filter>() == 32);
     assert!(size_of::<Icmp6stat>() == ICP6S_NCOUNTERS * size_of::<u64>());
 };
 /* </CODE> */
@@ -1508,9 +1486,6 @@ mod tests {
         ra.set_nd_ra_router_lifetime(htons(1800));
         assert_eq!(ra.nd_ra_hdr.icmp6_data8(0), 64);
         assert_eq!(ra.nd_ra_hdr.icmp6_data16(1), htons(1800));
-        assert_eq!(offset_of!(NdNeighborSolicit, nd_ns_target), 8);
-        assert_eq!(offset_of!(NdRedirect, nd_rd_dst), 24);
-        assert_eq!(offset_of!(NdOptPrefixInfo, nd_opt_pi_prefix), 16);
     }
 
     #[test]

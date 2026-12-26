@@ -217,7 +217,6 @@ impl TimekeepAtomic {
 // bytes on both LP64 machines), and fits in the one page `exec_timekeep_map` maps.
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<Timekeep>() == 88);
     assert!(size_of::<TimekeepAtomic>() == size_of::<Timekeep>());
     assert!(align_of::<TimekeepAtomic>() == align_of::<Timekeep>());
     assert!(offset_of!(TimekeepAtomic, tk_version) == offset_of!(Timekeep, tk_version));
@@ -229,10 +228,6 @@ const _: () = {
     assert!(offset_of!(TimekeepAtomic, tk_generation) == offset_of!(Timekeep, tk_generation));
     assert!(offset_of!(TimekeepAtomic, tk_user) == offset_of!(Timekeep, tk_user));
     assert!(offset_of!(TimekeepAtomic, tk_counter_mask) == offset_of!(Timekeep, tk_counter_mask));
-    assert!(offset_of!(Timekeep, tk_scale) == 8);
-    assert!(offset_of!(Timekeep, tk_offset) == 24);
-    assert!(offset_of!(Timekeep, tk_generation) == 72);
-    assert!(offset_of!(Timekeep, tk_counter_mask) == 80);
     assert!(size_of::<TimekeepAtomic>() <= crate::base::param::PAGE_SIZE);
 };
 /* </CODE> */

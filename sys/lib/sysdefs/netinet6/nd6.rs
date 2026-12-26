@@ -91,8 +91,6 @@
 //! - N9.0.11: the three protocol constants of router solicitation, from
 //!   `kernel::netinet6::nd6`, values and types unchanged.
 
-use core::mem::size_of;
-
 use crate::base::types::Time;
 use crate::net::if_::IFNAMSIZ;
 use crate::netinet6::in6::In6Addr;
@@ -190,28 +188,12 @@ crate::abi_pod!(In6Ndireq {
 /// `ND6_INFINITE_LIFETIME`.
 pub const ND6_INFINITE_LIFETIME: u32 = 0xffff_ffff;
 
-// LP64 sizes of the C structures.
-const _: () = {
-    assert!(size_of::<NdIfinfo>() == 8);
-    assert!(size_of::<In6Nbrinfo>() == 56);
-    assert!(size_of::<In6Ndireq>() == 24);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::offset_of;
-
     use super::*;
-
-    #[test]
-    fn layouts_are_the_cs() {
-        assert_eq!(offset_of!(In6Nbrinfo, addr), 16);
-        assert_eq!(offset_of!(In6Nbrinfo, expire), 32);
-        assert_eq!(offset_of!(In6Nbrinfo, isrouter), 48);
-        assert_eq!(offset_of!(In6Ndireq, ndi), 16);
-    }
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

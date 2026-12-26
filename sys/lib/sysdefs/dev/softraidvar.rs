@@ -66,7 +66,7 @@
 //!   are `#[repr(C, packed)]` structures of plain integers and byte arrays, alignment 1,
 //!   [`crate::abi_pod!`]: a reader views them in place over a metadata area at any offset
 //!   with `hal::mem::pod::view`, with no `unsafe`, and reads and writes a member at a time by
-//!   value. Sizes and offsets are pinned by table tests against the C compiler's. `bsd`'s
+//!   value. `bsd`'s
 //!   `dev/softraidvar.rs` keeps LZ's cell views until softraid moves (N7.7f part D).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
@@ -647,139 +647,20 @@ pub const SR_OLD_META_OPT_MD5: usize = SR_OLD_META_OPT_SIZE - MD5_DIGEST_LENGTH;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
+    use core::mem::{align_of, size_of};
 
     use super::*;
 
     #[test]
     fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64; the alignments of
-        // the two invariant structures are ours alone, see Deviations)
+        // (what, ours, expected): what `crate::check` does not compare. The invariant
+        // structure's alignment is ours alone, see Deviations.
         let table: &[(&str, usize, usize)] = &[
-            ("sizeof(struct sr_uuid)", size_of::<SrUuid>(), 16),
-            (
-                "sizeof(struct sr_meta_invariant)",
-                size_of::<SrMetaInvariant>(),
-                96,
-            ),
             (
                 "alignof(struct sr_meta_invariant)",
                 align_of::<SrMetaInvariant>(),
                 1,
             ),
-            ("ssd_uuid", offset_of!(SrMetaInvariant, ssd_uuid), 16),
-            (
-                "ssd_chunk_no",
-                offset_of!(SrMetaInvariant, ssd_chunk_no),
-                32,
-            ),
-            ("ssd_opt_no", offset_of!(SrMetaInvariant, ssd_opt_no), 40),
-            ("ssd_level", offset_of!(SrMetaInvariant, ssd_level), 52),
-            ("ssd_size", offset_of!(SrMetaInvariant, ssd_size), 56),
-            ("ssd_vendor", offset_of!(SrMetaInvariant, ssd_vendor), 64),
-            (
-                "ssd_strip_size",
-                offset_of!(SrMetaInvariant, ssd_strip_size),
-                92,
-            ),
-            ("sizeof(struct sr_metadata)", size_of::<SrMetadata>(), 168),
-            ("alignof(struct sr_metadata)", align_of::<SrMetadata>(), 1),
-            ("ssd_checksum", offset_of!(SrMetadata, ssd_checksum), 96),
-            ("ssd_devname", offset_of!(SrMetadata, ssd_devname), 112),
-            (
-                "ssd_meta_flags",
-                offset_of!(SrMetadata, ssd_meta_flags),
-                144,
-            ),
-            (
-                "ssd_data_blkno",
-                offset_of!(SrMetadata, ssd_data_blkno),
-                148,
-            ),
-            ("ssd_ondisk", offset_of!(SrMetadata, ssd_ondisk), 152),
-            ("ssd_rebuild", offset_of!(SrMetadata, ssd_rebuild), 160),
-            (
-                "sizeof(struct sr_meta_chunk_invariant)",
-                size_of::<SrMetaChunkInvariant>(),
-                72,
-            ),
-            ("scm_size", offset_of!(SrMetaChunkInvariant, scm_size), 40),
-            ("scm_uuid", offset_of!(SrMetaChunkInvariant, scm_uuid), 56),
-            ("sizeof(struct sr_meta_chunk)", size_of::<SrMetaChunk>(), 92),
-            (
-                "alignof(struct sr_meta_chunk)",
-                align_of::<SrMetaChunk>(),
-                1,
-            ),
-            ("scm_checksum", offset_of!(SrMetaChunk, scm_checksum), 72),
-            ("scm_status", offset_of!(SrMetaChunk, scm_status), 88),
-            (
-                "sizeof(struct sr_meta_opt_hdr)",
-                size_of::<SrMetaOptHdr>(),
-                24,
-            ),
-            (
-                "alignof(struct sr_meta_opt_hdr)",
-                align_of::<SrMetaOptHdr>(),
-                1,
-            ),
-            (
-                "sizeof(struct sr_meta_crypto)",
-                size_of::<SrMetaCrypto>(),
-                2480,
-            ),
-            ("scm_reserved", offset_of!(SrMetaCrypto, scm_reserved), 40),
-            ("scm_key", offset_of!(SrMetaCrypto, scm_key), 104),
-            ("scm_kdfhint", offset_of!(SrMetaCrypto, scm_kdfhint), 2152),
-            (
-                "scm_check_alg",
-                offset_of!(SrMetaCrypto, scm_check_alg),
-                2408,
-            ),
-            ("_scm_chk", offset_of!(SrMetaCrypto, _scm_chk), 2416),
-            ("sizeof(struct sr_meta_boot)", size_of::<SrMetaBoot>(), 168),
-            ("sbm_root_duid", offset_of!(SrMetaBoot, sbm_root_duid), 32),
-            ("sbm_boot_duid", offset_of!(SrMetaBoot, sbm_boot_duid), 40),
-            (
-                "sizeof(struct sr_meta_keydisk)",
-                size_of::<SrMetaKeydisk>(),
-                56,
-            ),
-            (
-                "sizeof(struct sr_crypto_chk_hmac_sha1)",
-                size_of::<SrCryptoChkHmacSha1>(),
-                20,
-            ),
-            (
-                "sizeof(struct sr_crypto_genkdf)",
-                size_of::<SrCryptoGenkdf>(),
-                8,
-            ),
-            (
-                "sizeof(struct sr_crypto_pbkdf)",
-                size_of::<SrCryptoPbkdf>(),
-                140,
-            ),
-            (
-                "sizeof(struct sr_crypto_kdfinfo)",
-                size_of::<SrCryptoKdfinfo>(),
-                180,
-            ),
-            (
-                "alignof(struct sr_crypto_kdfinfo)",
-                align_of::<SrCryptoKdfinfo>(),
-                4,
-            ),
-            ("maskkey", offset_of!(SrCryptoKdfinfo, maskkey), 8),
-            ("_kdfhint", offset_of!(SrCryptoKdfinfo, _kdfhint), 40),
-            (
-                "sizeof(struct sr_crypto_kdfpair)",
-                size_of::<SrCryptoKdfpair>(),
-                32,
-            ),
-            ("kdfsize1", offset_of!(SrCryptoKdfpair, kdfsize1), 8),
-            ("kdfinfo2", offset_of!(SrCryptoKdfpair, kdfinfo2), 16),
-            ("kdfsize2", offset_of!(SrCryptoKdfpair, kdfsize2), 24),
             (
                 "SR_OLD_META_OPT_SIZE",
                 SR_OLD_META_OPT_SIZE,
@@ -849,28 +730,6 @@ mod tests {
         // The union's bytes past the HMAC's 20 are left alone.
         let rest = c._scm_chk;
         assert_eq!(rest[20], 0xbb);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/softraidvar.h");
-        let _ = crate::reftest::assert_defines!(defs;
-            SR_META_VERSION, SR_META_SIZE, SR_META_OFFSET, SR_BOOT_OFFSET, SR_BOOT_LOADER_SIZE,
-            SR_BOOT_LOADER_OFFSET, SR_BOOT_BLOCKS_SIZE, SR_BOOT_BLOCKS_OFFSET, SR_BOOT_SIZE,
-            SR_CRYPTO_MAXKEYBYTES, SR_CRYPTO_MAXKEYS, SR_CRYPTO_KEYBITS, SR_CRYPTO_KDFHINTBYTES,
-            SR_CRYPTO_CHECKBYTES, SR_CRYPTO_KEY_BLKSHIFT,
-            SR_CRYPTOKDFT_INVALID, SR_CRYPTOKDFT_PKCS5_PBKDF2, SR_CRYPTOKDFT_KEYDISK,
-            SR_CRYPTOKDFT_BCRYPT_PBKDF, SR_CRYPTOKDF_INVALID, SR_CRYPTOKDF_KEY, SR_CRYPTOKDF_HINT,
-            SR_IOCTL_GET_KDFHINT, SR_IOCTL_CHANGE_PASSPHRASE,
-            SR_META_V3_SIZE, SR_META_V3_OFFSET, SR_META_V3_DATA_OFFSET,
-            SR_META_F_NATIVE, SR_META_F_INVALID, SR_HEADER_SIZE, SR_DATA_OFFSET,
-            SR_HOTSPARE_LEVEL, SR_HOTSPARE_VOLID, SR_KEYDISK_LEVEL, SR_KEYDISK_VOLID,
-            SR_UUID_MAX, SR_MAGIC, SR_META_DIRTY, SR_OPT_INVALID, SR_OPT_CRYPTO, SR_OPT_BOOT,
-            SR_OPT_KEYDISK, SR_CRYPTOA_AES_XTS_128, SR_CRYPTOA_AES_XTS_256, SR_CRYPTOF_INVALID,
-            SR_CRYPTOF_KEY, SR_CRYPTOF_KDFHINT, SR_CRYPTOM_AES_ECB_256, SR_CRYPTOC_HMAC_SHA1,
-            SR_MAX_BOOT_DISKS, SR_OLD_META_OPT_SIZE, SR_OLD_META_OPT_OFFSET,
-        );
     }
 }
 /* </TESTS> */

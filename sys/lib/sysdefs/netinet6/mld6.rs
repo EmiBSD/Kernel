@@ -121,7 +121,7 @@
 //! ## Deviations
 //! - The `MLD_MRC_*`, `MLD_QQIC_*`, `MLD_QRESV`, `MLD_SFLAG` and `MLD_QRV` macros are
 //!   `const fn`s; `mld_numrecs` is [`Mldv2Report::mld_numrecs`]. The structures are
-//!   `#[repr(C)]` without padding (the C's are `__packed`; sizes asserted below).
+//!   `#[repr(C)]` without padding (the C's are `__packed`; `crate::check` holds the layouts).
 //!
 //! ## Redesign
 //! - N6.5a: the header half of LZ's `bsd` `sys/netinet6/mld6.rs` (which `mld6.c` shared)
@@ -300,28 +300,16 @@ pub const fn mld_qrv(x: u8) -> u8 {
     x & 0x07
 }
 
-// The sizes of the C's `__packed` structures.
-const _: () = {
-    assert!(size_of::<Mldv2Query>() == 28);
-    assert!(size_of::<Mldv2Report>() == 8);
-    assert!(size_of::<Mldv2Record>() == 20);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::offset_of;
-
     use super::*;
     use crate::base::endian::htons;
 
     #[test]
     fn layouts_and_the_query_macros() {
-        assert_eq!(offset_of!(Mldv2Query, mld_addr), 8);
-        assert_eq!(offset_of!(Mldv2Query, mld_misc), 24);
-        assert_eq!(offset_of!(Mldv2Query, mld_numsrc), 26);
-        assert_eq!(offset_of!(Mldv2Record, mr_addr), 4);
         assert_eq!(MLD_MINLEN, 8);
         assert_eq!(MLD_V2_QUERY_MINLEN, 28);
         let mut r = Mldv2Report::default();
@@ -336,18 +324,6 @@ mod tests {
         assert_eq!(
             (mld_qresv(0xfa), mld_sflag(0xfa), mld_qrv(0xfa)),
             (0xf, 1, 2)
-        );
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/netinet6/mld6.h");
-        let _ = crate::base::reftest::assert_defines!(defs;
-            MLD_V2_REPORT_MAXRECS, MLD_DO_NOTHING, MLD_MODE_IS_INCLUDE, MLD_MODE_IS_EXCLUDE,
-            MLD_CHANGE_TO_INCLUDE_MODE, MLD_CHANGE_TO_EXCLUDE_MODE, MLD_ALLOW_NEW_SOURCES,
-            MLD_BLOCK_OLD_SOURCES, MLD_V2_GENERAL_QUERY, MLD_V2_GROUP_QUERY,
-            MLD_V2_GROUP_SOURCE_QUERY, MLD_V1_MAX_RI, MLD_TIMER_SCALE,
         );
     }
 }

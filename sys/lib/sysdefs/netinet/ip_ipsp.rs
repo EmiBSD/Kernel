@@ -1050,42 +1050,18 @@ pub const IPSP_DF_OFF: i32 = 0;
 /// `IPSP_DF_ON`.
 pub const IPSP_DF_ON: i32 = 1;
 
-// The layout of `struct ipsecstat` on LP64 (amd64 and arm64 alike).
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Ipsecstat>() == 112 && align_of::<Ipsecstat>() == 8);
-    assert!(offset_of!(Ipsecstat, ipsec_tunnels) == 0);
-    assert!(offset_of!(Ipsecstat, ipsec_prevtunnels) == 8);
-    assert!(offset_of!(Ipsecstat, ipsec_ipackets) == 16);
-    assert!(offset_of!(Ipsecstat, ipsec_opackets) == 24);
-    assert!(offset_of!(Ipsecstat, ipsec_ibytes) == 32);
-    assert!(offset_of!(Ipsecstat, ipsec_obytes) == 40);
-    assert!(offset_of!(Ipsecstat, ipsec_idecompbytes) == 48);
-    assert!(offset_of!(Ipsecstat, ipsec_ouncompbytes) == 56);
-    assert!(offset_of!(Ipsecstat, ipsec_idrops) == 64);
-    assert!(offset_of!(Ipsecstat, ipsec_odrops) == 72);
-    assert!(offset_of!(Ipsecstat, ipsec_crypto) == 80);
-    assert!(offset_of!(Ipsecstat, ipsec_notdb) == 88);
-    assert!(offset_of!(Ipsecstat, ipsec_noxform) == 96);
-    assert!(offset_of!(Ipsecstat, ipsec_exctdb) == 104);
-};
-
 // The layout of `union sockaddr_union` and `struct sockaddr_encap` on LP64: the offsets the
 // accessors use are the structures' own.
 const _: () = {
     use core::mem::{align_of, offset_of};
 
-    assert!(size_of::<SockaddrUnion>() == 28 && align_of::<SockaddrUnion>() == 4);
     assert!(size_of::<Sockaddr>() <= SIZEOF_SOCKADDR_IN6);
     assert!(offset_of!(Sockaddr, sa_len) == su_off::LEN);
     assert!(offset_of!(Sockaddr, sa_family) == su_off::FAMILY);
     assert!(offset_of!(Sockaddr, sa_data) == su_off::SA_DATA);
-    assert!(size_of::<SockaddrIn>() == 16);
     assert!(offset_of!(SockaddrIn, sin_port) == su_off::PORT);
     assert!(offset_of!(SockaddrIn, sin_addr) == su_off::SIN_ADDR);
     assert!(offset_of!(SockaddrIn, sin_zero) == su_off::SIN_ZERO);
-    assert!(size_of::<SockaddrIn6>() == 28);
     assert!(offset_of!(SockaddrIn6, sin6_port) == su_off::PORT);
     assert!(offset_of!(SockaddrIn6, sin6_flowinfo) == su_off::SIN6_FLOWINFO);
     assert!(offset_of!(SockaddrIn6, sin6_addr) == su_off::SIN6_ADDR);
@@ -1093,16 +1069,6 @@ const _: () = {
     assert!(size_of::<SockaddrEncap>() == SENT_LEN && align_of::<SockaddrEncap>() == 4);
 };
 
-// The layout of `struct tdb_ident` on LP64.
-const _: () = {
-    use core::mem::{align_of, offset_of};
-
-    assert!(size_of::<TdbIdent>() == 40 && align_of::<TdbIdent>() == 4);
-    assert!(offset_of!(TdbIdent, spi) == 0);
-    assert!(offset_of!(TdbIdent, dst) == 4);
-    assert!(offset_of!(TdbIdent, proto) == 32);
-    assert!(offset_of!(TdbIdent, rdomain) == 36);
-};
 /* </CODE> */
 
 /* <TESTS> */

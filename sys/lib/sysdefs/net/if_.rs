@@ -185,9 +185,10 @@
 //! The structures cross the user/kernel boundary (`ioctl(2)`'s argument, the routing
 //! socket's messages, `sysctl(2)`'s `NET_RT_IFLIST`): each is an image whose bytes are the
 //! C's on LP64 (amd64 and arm64 alike), made `AbiPod` by [`crate::abi_pod!`] with the holes
-//! the C compiler leaves named (`_pad0`, ...), and its size asserted at compile time. A user
-//! or kernel address inside one (`ifr_data`, `ifc_buf`, `ifm_ulist`, ...) is a `u64` word,
-//! never a pointer: the kernel copies through it (`hal::user::UserPtr`), it never follows it.
+//! the C compiler leaves named (`_pad0`, ...), and its layout held to the header's by
+//! `crate::check`. A user or kernel address inside one (`ifr_data`, `ifc_buf`, `ifm_ulist`,
+//! ...) is a `u64` word, never a pointer: the kernel copies through it (`hal::user::UserPtr`),
+//! it never follows it.
 //!
 //! The C's unnamed unions (`ifr_ifru`, `ifra_ifrau`, `ifgr_ifgru`, `ifgrq_ifgrqu`,
 //! `ifc_ifcu`) are byte arrays of the union's size, the structure aligned as the union is,
@@ -1891,35 +1892,6 @@ pub const fn if_gbps(x: u64) -> u64 {
     if_mbps(x * 1000)
 }
 
-// LP64 sizes of the C structures (amd64 and arm64 alike).
-const _: () = {
-    assert!(size_of::<IfClonereq>() == 16);
-    assert!(size_of::<IfRxring>() == 20);
-    assert!(size_of::<IfRxringInfo>() == 40);
-    assert!(size_of::<IfRxrinfo>() == 16);
-    assert!(size_of::<IfData>() == 144);
-    assert!(core::mem::offset_of!(IfData, ifi_lastchange) == 128);
-    assert!(size_of::<IfMsghdr>() == 168);
-    assert!(size_of::<IfaMsghdr>() == 24);
-    assert!(size_of::<IfAnnouncemsghdr>() == 26);
-    assert!(size_of::<IfIeee80211Data>() == 52);
-    assert!(size_of::<IfIeee80211Msghdr>() == 64);
-    assert!(size_of::<IfNameindexMsg>() == 20);
-    assert!(size_of::<IfgReq>() == 16);
-    assert!(size_of::<Ifgroupreq>() == 40);
-    assert!(align_of::<Ifgroupreq>() == 8);
-    assert!(size_of::<Ifreq>() == 32);
-    assert!(align_of::<Ifreq>() == 8);
-    assert!(size_of::<Ifaliasreq>() == 64);
-    assert!(size_of::<Ifmediareq>() == 64);
-    assert!(size_of::<Ifkalivereq>() == 24);
-    assert!(size_of::<Ifconf>() == 16);
-    assert!(size_of::<IfLaddrreq>() == 536);
-    assert!(size_of::<IfAfreq>() == 17);
-    assert!(size_of::<IfParent>() == 32);
-    assert!(size_of::<IfSffpage>() == 274);
-    assert!(size_of::<SockaddrDl>() == 32);
-};
 /* </CODE> */
 
 /* <TESTS> */
