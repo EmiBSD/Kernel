@@ -160,6 +160,7 @@ use sysdefs::base::types::{Dev, Gid, Mode, Off, Uid, Vsize};
 use sysdefs::file::dirent::{
     DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, Dirent, MAXNAMLEN, dirent_size,
 };
+use sysdefs::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_WRITE};
 use sysdefs::file::stat::{
     ALLPERMS, APPEND, IMMUTABLE, S_ISGID, S_ISTXT, SF_APPEND, SF_IMMUTABLE, SF_SETTABLE,
     UF_SETTABLE,
@@ -170,7 +171,6 @@ use sysdefs::vm::mman::{MADV_NORMAL, MADV_SEQUENTIAL};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::SECURELEVEL;
-use crate::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_WRITE};
 use crate::file::uio::{Uio, uiomove_window};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{Componentname, SAVESTART};

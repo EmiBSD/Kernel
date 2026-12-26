@@ -96,6 +96,7 @@
 
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Off};
+use sysdefs::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use sysdefs::fs::mount::MNT_NOATIME;
 
 use super::ext2fs::{Ext2Superblock, blkoff, e2fs_overflow, fsbtodb, lblkno, lblktosize};
@@ -108,7 +109,6 @@ use super::ext2fs_extents::{
 use super::ext2fs_inode::{ext2fs_setsize, ext2fs_size, ext2fs_truncate, ext2fs_update};
 use crate::assert::kpanic;
 use crate::file::FileGlue;
-use crate::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use crate::file::uio::Uio;
 use crate::fs::bio::{bawrite, bdwrite, bread, breadn, brelse, bwrite};
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_NOCACHE, B_SYNC};

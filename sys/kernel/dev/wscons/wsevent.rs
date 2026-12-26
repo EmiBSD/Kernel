@@ -235,13 +235,13 @@ use hal::sync::sleep::{PCATCH, wakeup};
 use hal::user::{bytes_of_mut, zeroed};
 use sysdefs::base::errno::Errno;
 use sysdefs::dev::wscons::io::WsconsEvent;
+use sysdefs::file::event::{EVFILT_READ, Kevent};
 use sysdefs::sig::signal::SIGIO;
 
 use crate::assert::{kassert, kpanic};
 use crate::dev::device::M_DEVBUF;
 use crate::file::event::{
-    EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
-    knote_modify, knote_process,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
 use crate::file::uio::UioMove;
 use crate::fs::vnode::IO_NDELAY;
@@ -717,8 +717,9 @@ mod tests {
 
     use super::*;
     use crate::file::event::tests::{Kg, new_kqueue, setup};
-    use crate::file::event::{EVFILT_WRITE, test_knote, test_knote_drop};
+    use crate::file::event::{test_knote, test_knote_drop};
     use crate::testutil;
+    use sysdefs::file::event::EVFILT_WRITE;
     use sysdefs::time::_time::Timespec;
 
     const EV: usize = size_of::<WsconsEvent>();

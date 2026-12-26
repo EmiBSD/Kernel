@@ -152,6 +152,9 @@ use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::file::event::{
+    EV_ADD, EV_ENABLE, EV_ERROR, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE, Kevent, NOTE_OOB, ev_set,
+};
 use sysdefs::file::poll::{
     INFTIM, Nfds, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI, POLLRDBAND, POLLRDNORM,
     POLLWRNORM, Pollfd,
@@ -163,8 +166,7 @@ use sysdefs::time::_time::Timespec;
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
 use crate::file::event::{
-    __EV_HUP, __EV_POLL, __EV_SELECT, EV_ADD, EV_ENABLE, EV_ERROR, EVFILT_EXCEPT, EVFILT_READ,
-    EVFILT_WRITE, KQ_NEVENTS, Kevent, Klist, Knote, NOTE_OOB, NOTE_SUBMIT, ev_set, kqpoll_done,
+    __EV_HUP, __EV_POLL, __EV_SELECT, KQ_NEVENTS, Klist, Knote, NOTE_SUBMIT, kqpoll_done,
     kqpoll_init, kqueue_register, kqueue_scan, kqueue_scan_setup, thread_kq,
 };
 use crate::proc::{ProcGlue, Thread};

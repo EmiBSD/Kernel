@@ -334,8 +334,8 @@ mod tests {
     };
     use crate::dev::disk::blktochr;
     use crate::file::event::{
-        EVFILT_READ, EVFILT_WRITE, KnHold, KqRef, fd_kqlist_insert, kqueue_alloc, kqueue_init,
-        kqueue_purge, kqueue_terminate, test_knote, test_knote_drop,
+        KnHold, KqRef, fd_kqlist_insert, kqueue_alloc, kqueue_init, kqueue_purge, kqueue_terminate,
+        test_knote, test_knote_drop,
     };
     use crate::file::uio::{Uio, UioRw, UioSeg};
     use crate::fs::bio::{biowait_buf, brelse_parked, geteblk};
@@ -347,6 +347,7 @@ mod tests {
     use crate::fs::vops::IoBuf;
     use crate::proc::Thread;
     use sysdefs::base::errno::Errno;
+    use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE};
     use sysdefs::file::stat::{S_IFBLK, S_IFCHR};
 
     /// The switch of the tests' glue, its serial slot free: the rows of this file, which every

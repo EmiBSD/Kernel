@@ -286,6 +286,7 @@ use sysdefs::dev::tty::{
     TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_CHARMASK, TTY_ERRORMASK, TTY_FE, TTY_PE, TTY_QUOTE,
     VTAB,
 };
+use sysdefs::file::event::{EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
@@ -299,8 +300,7 @@ use crate::assert::kpanic;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdquad, rdstruct};
 use crate::dev::conf::CharDevice;
 use crate::file::event::{
-    __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote,
+    __EV_HUP, __EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote,
 };
 use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::UioMove;

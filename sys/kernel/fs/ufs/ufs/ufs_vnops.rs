@@ -178,6 +178,10 @@ use sysdefs::base::param::{MAXPATHLEN, PAGE_SIZE};
 use sysdefs::base::syslimits::{LINK_MAX, NAME_MAX};
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, Dirent, iftodt};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
+};
 use sysdefs::file::fcntl::{FWRITE, Flock, O_APPEND, O_TRUNC};
 use sysdefs::file::stat::{
     ALLPERMS, APPEND, IMMUTABLE, S_ISTXT, S_IXGRP, S_IXOTH, S_IXUSR, SF_APPEND, SF_IMMUTABLE,
@@ -212,11 +216,7 @@ use super::ufsmount::ufs_has_links;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_LINK,
-    NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::{Uio, UioRw};
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{biodone, brelse};
@@ -3020,7 +3020,7 @@ mod tests {
             Err(Errno::ENOTTY)
         );
         let kn = Knote::<TestGlue>::detached();
-        kn.kn_filter().set(crate::file::event::EVFILT_PROC);
+        kn.kn_filter().set(sysdefs::file::event::EVFILT_PROC);
         assert_eq!(vop_kqfilter(f, 0, &kn), Err(Errno::EINVAL));
         // close of a file referenced twice updates its times.
         vtoi(f).set_flag(IN_ACCESS);

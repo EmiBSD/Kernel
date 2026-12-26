@@ -100,6 +100,7 @@
 use hal::cpu::intr::{IPL_BIO, splraise_raw, splx};
 use hal::sync::sleep::INFSLP;
 use sysdefs::base::errno::Errno;
+use sysdefs::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use sysdefs::file::stat::APPEND;
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_WAIT};
 
@@ -107,7 +108,6 @@ use super::ffs_vfsops::Ffs;
 use super::fs::{blkoff, blksize, lblkno, lblktosize};
 use crate::assert::kpanic;
 use crate::file::FileGlue;
-use crate::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use crate::file::uio::Uio;
 use crate::fs::bio::{DirtyPick, DirtyScan, bawrite, bdwrite, bread, bread_cluster, brelse};
 use crate::fs::bio::{bwrite, vnode_dirty_for_each, vnode_dirty_scan};

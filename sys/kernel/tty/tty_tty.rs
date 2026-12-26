@@ -92,6 +92,7 @@ use hal::sync::klock;
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Dev;
+use sysdefs::dev::termios::{TIOCCHKVERAUTH, TIOCCLRVERAUTH, TIOCNOTTY, TIOCSCTTY, TIOCSETVERAUTH};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use super::Tty;
@@ -102,7 +103,6 @@ use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, Vnode, vn_lock};
 use crate::fs::vops::{Cred, vop_ioctl, vop_kqfilter, vop_open, vop_read, vop_unlock, vop_write};
 use crate::proc::{PS_CONTROLT, ProcGlue, Thread, suser, verauth_clear, verauth_set};
-use sysdefs::dev::termios::{TIOCCHKVERAUTH, TIOCCLRVERAUTH, TIOCNOTTY, TIOCSCTTY, TIOCSETVERAUTH};
 
 /// `/dev/tty`'s row of the device switch, `cdev_ctty_init(1,ctty)`.
 pub struct CttyDev<G>(PhantomData<fn() -> G>);
@@ -272,9 +272,7 @@ mod tests {
     use std::sync::MutexGuard;
 
     use super::*;
-    use crate::file::event::{
-        EVFILT_READ, KqRef, kqueue_alloc, kqueue_init, test_knote, test_knote_drop,
-    };
+    use crate::file::event::{KqRef, kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
     use crate::file::uio::Iovec;
     use crate::fs::subr::{cdevvp, checkalias, getnewvnode_id, vfs};
     use crate::fs::testfs::{self, TestGlue};
@@ -291,6 +289,7 @@ mod tests {
     use sysdefs::base::types::makedev;
     use sysdefs::dev::termios::{TIOCGPGRP, TIOCGWINSZ};
     use sysdefs::dev::tty::TS_ISOPEN;
+    use sysdefs::file::event::EVFILT_READ;
 
     type G = TestGlue;
     type T = &'static Thread<G>;

@@ -165,6 +165,7 @@ use sysdefs::dev::usb::usb::{
     UsbFullDesc, UsbInterfaceDesc, UsbInterfaceDescriptor, ue_get_addr, ue_get_dir,
     ue_get_xfertype, ugetw,
 };
+use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::kpanic;
@@ -194,9 +195,7 @@ use crate::dev::usb::usbdi_util::{
 use crate::dev::usb::usbdivar::{
     DeviceRef, IfaceRef, M_USBDEV, PipeRef, UsbdInterface, XferRef, cdesc_at,
 };
-use crate::file::event::{
-    EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter,
-};
+use crate::file::event::{FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter};
 use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::{Uio, UioMove};
 use crate::fs::spec::{chr_major_of, try_devsw};
@@ -1860,8 +1859,9 @@ mod tests {
         self, Answer, Attached, COMPLETE, Event, FakeHc, HOLD, XFER_POOL_EMPTY, attach, serialize,
     };
     use crate::file::event::tests::{Kg, new_kqueue, setup};
-    use crate::file::event::{EVFILT_TIMER, test_knote, test_knote_drop};
+    use crate::file::event::{test_knote, test_knote_drop};
     use crate::testutil::{USER_BASE, user_bytes};
+    use sysdefs::file::event::EVFILT_TIMER;
 
     /// The rows' ugen.
     static UGEN: Typed<UgenDriver<Kg>> = Typed::NEW;

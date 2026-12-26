@@ -175,6 +175,7 @@ use sysdefs::base::param::{DEV_BSIZE, MAXPATHLEN, PAGE_SIZE};
 use sysdefs::base::syslimits::{LINK_MAX, NAME_MAX};
 use sysdefs::base::types::{Daddr, Register, major, minor};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, dirent_recsize, iftodt};
+use sysdefs::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_LINK, NOTE_TRUNCATE, NOTE_WRITE};
 use sysdefs::file::fcntl::{FREAD, FWRITE, Flock, O_EXCL};
 use sysdefs::fs::mount::{
     MNT_RDONLY, MNT_WAIT, NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3,
@@ -217,7 +218,6 @@ use super::nfsproto::{
 use super::xdr_subs::{fxdr_hyper, fxdr_unsigned, txdr_hyper, txdr_unsigned};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
-use crate::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_LINK, NOTE_TRUNCATE, NOTE_WRITE};
 use crate::file::uio::{Uio, UioRw};
 use crate::file::{FileGlue, LockOwner};
 use crate::fs::bio::{

@@ -65,9 +65,7 @@ use hal::user::UserPtr;
 use kernel::file::descrip::{
     falloc, fd_getfile, fdinit, fdinsert, fdplock, fdrelease, filedesc_init,
 };
-use kernel::file::event::{
-    EV_ADD, EVFILT_READ, KqRef, ev_set, kqueue_alloc, kqueue_init, kqueue_register,
-};
+use kernel::file::event::{KqRef, kqueue_alloc, kqueue_init, kqueue_register};
 use kernel::file::pipe::{Dir, PipeEnd, Pipes, UioMove};
 use kernel::file::uio::{Iovec, Uio, UioRw, UioSeg, uiomove};
 use kernel::file::{File, FileGlue, FileOps, FileTables};
@@ -75,6 +73,7 @@ use kernel::proc::resource::{self, PlimitRef};
 use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
+use sysdefs::file::event::{EV_ADD, EVFILT_READ, ev_set};
 
 // ---------------------------------------------------------------------------------------
 // The harness (event.rs's).

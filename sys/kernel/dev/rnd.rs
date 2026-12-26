@@ -198,6 +198,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::syslimits::GETENTROPY_MAX;
 use sysdefs::base::types::Dev;
+use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE};
 use sysdefs::file::filio::FIOASYNC;
 use sysdefs::time::_time::Timespec;
 
@@ -207,7 +208,7 @@ use crate::base::prf::printf;
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::conf::CharDevice;
-use crate::file::event::{EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote};
+use crate::file::event::{FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::{Uio, UioMove};
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::r#yield;
@@ -1206,10 +1207,10 @@ mod tests {
     use sysdefs::file::filio::FIONBIO;
 
     use super::*;
-    use crate::file::event::EVFILT_TIMER;
     use crate::file::event::tests::Kg;
     use crate::testutil::{self, USER_BASE, malloc_out, user_bytes};
     use ::crypto::base::testutil::{hex, hexn};
+    use sysdefs::file::event::EVFILT_TIMER;
 
     /// ChaCha20's keystream for the all-zero key and IV, block 0 (the published test vector
     /// of the original 64-bit-nonce construction).

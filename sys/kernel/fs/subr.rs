@@ -1344,7 +1344,7 @@ pub fn vclean<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32, p: Option<&Thread<
 
     // Done with purge, notify sleepers of the grim news.
     vp.set_ops_id(VopsId::DEAD);
-    VN_KNOTE(vp, crate::file::event::NOTE_REVOKE);
+    VN_KNOTE(vp, sysdefs::file::event::NOTE_REVOKE);
     vp.set_tag(VT_NON);
     // VFSLCKDEBUG: not configured.
     {

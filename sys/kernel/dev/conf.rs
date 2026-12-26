@@ -490,10 +490,11 @@ mod tests {
     use core::any::TypeId;
 
     use super::*;
-    use crate::file::event::{EVFILT_READ, EVFILT_USER, kqueue_alloc, kqueue_init};
+    use crate::file::event::{kqueue_alloc, kqueue_init};
     use crate::file::event::{test_knote, test_knote_drop};
     use crate::file::uio::Iovec;
     use crate::fs::testfs::{TestGlue, test_thread};
+    use sysdefs::file::event::{EVFILT_READ, EVFILT_USER};
 
     #[test]
     fn d_type_s_words_are_the_c_s() {

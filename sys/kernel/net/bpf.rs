@@ -286,6 +286,7 @@ use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::event::{EVFILT_READ, Kevent};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::net::bpf::{
     BIOCDWTIMEOUT, BIOCFLUSH, BIOCGBLEN, BIOCGDIRFILT, BIOCGDLT, BIOCGDLTLIST, BIOCGETIF,
@@ -314,8 +315,7 @@ use crate::base::task::{SYSTQ, Task, task_add, task_del};
 use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::file::FileGlue;
 use crate::file::event::{
-    EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
-    knote_modify, knote_process,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
 use crate::file::uio::Uio;
 use crate::fs::spec::{CLONE_SHIFT, DevSwitch, chr_major_of, try_devsw};

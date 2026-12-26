@@ -3006,7 +3006,8 @@ mod tests {
 
         #[test]
         fn a_read_filter_reports_the_bytes_past_the_offset() {
-            use crate::file::event::{EV_ADD, EVFILT_READ, Kevent, sys_kevent, sys_kqueue};
+            use crate::file::event::{sys_kevent, sys_kqueue};
+            use sysdefs::file::event::{EV_ADD, EVFILT_READ, Kevent};
             let (_g, p, mp) = setup_root(128);
             write_file(p, "/k", &pattern(3000, 4)).unwrap();
             let fd = sys_open(p, c("/k"), O_RDONLY, 0).unwrap();

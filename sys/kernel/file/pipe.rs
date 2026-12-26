@@ -157,6 +157,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PIPE_BUF;
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::event::{EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE, Kevent};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC, O_CLOFORK};
 use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
@@ -182,9 +183,8 @@ pub use crate::file::uio::UioMove;
 use crate::assert::{kassert, kpanic};
 use crate::file::descrip::{closef, falloc, fdinsert, fdplock, fdrelease, fdremove};
 use crate::file::event::{
-    __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
-    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote, knote_modify,
-    knote_process,
+    __EV_HUP, __EV_POLL, __EV_SELECT, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist,
+    Knote, knote_modify, knote_process,
 };
 use crate::file::{DTYPE_PIPE, File, FileGlue, FileOps, int_arg, set_int_arg};
 use crate::kern::Kern;
@@ -1638,10 +1638,10 @@ mod tests {
     use crate::file::descrip::fd_getfile;
     use crate::file::event::tests::Kf;
     use crate::file::event::tests::Kg;
-    use crate::file::event::{EV_ADD, EV_DELETE, EV_ONESHOT, ev_set};
     use crate::file::select::{sys_poll, sys_pselect};
     use crate::file::uio::Iovec;
     use crate::testutil;
+    use sysdefs::file::event::{EV_ADD, EV_DELETE, EV_ONESHOT, ev_set};
     use sysdefs::file::poll::{POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd};
     use sysdefs::file::select::FdMask;
 
@@ -2169,7 +2169,7 @@ mod tests {
         let p = crate::file::event::tests::setup(70);
         let (_kfd, kq) = crate::file::event::tests::new_kqueue(p);
         let ([rfd, wfd], pp) = pipe_files(p);
-        let mut out = [crate::file::event::Kevent::default(); 4];
+        let mut out = [sysdefs::file::event::Kevent::default(); 4];
         let reg = |fd: i32, filter: i16, flags: u16| {
             crate::file::event::tests::reg(p, &kq, ev_set(fd as usize, filter, flags, 0, 0, 0))
         };
@@ -2234,7 +2234,7 @@ mod tests {
             (1, Ok(()))
         );
         assert_eq!((out[0].ident, out[0].data), (wfd as usize, 0));
-        assert_ne!(out[0].flags & crate::file::event::EV_EOF, 0, "EV_EOF");
+        assert_ne!(out[0].flags & sysdefs::file::event::EV_EOF, 0, "EV_EOF");
         assert_eq!(reg(wfd, EVFILT_WRITE, EV_DELETE), Ok(()));
         assert!(pp.end(Dir::Wr).klist.is_empty());
 

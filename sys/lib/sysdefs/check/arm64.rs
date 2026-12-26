@@ -5879,6 +5879,85 @@ const _: () = {
     }
 };
 
+// file/event.rs: sys/event.h
+const _: () = {
+    use crate::file::event::*;
+
+    c_value! {
+        EVFILT_READ = -1;
+        EVFILT_WRITE = -2;
+        EVFILT_AIO = -3;
+        EVFILT_VNODE = -4;
+        EVFILT_PROC = -5;
+        EVFILT_SIGNAL = -6;
+        EVFILT_TIMER = -7;
+        EVFILT_DEVICE = -8;
+        EVFILT_EXCEPT = -9;
+        EVFILT_USER = -10;
+        EVFILT_SYSCOUNT = 10;
+        EV_ADD = 1;
+        EV_DELETE = 2;
+        EV_ENABLE = 4;
+        EV_DISABLE = 8;
+        EV_ONESHOT = 16;
+        EV_CLEAR = 32;
+        EV_RECEIPT = 64;
+        EV_DISPATCH = 128;
+        EV_SYSFLAGS = 63488;
+        EV_FLAG1 = 8192;
+        EV_EOF = 32768;
+        EV_ERROR = 16384;
+        NOTE_LOWAT = 1;
+        NOTE_EOF = 2;
+        NOTE_OOB = 4;
+        NOTE_DELETE = 1;
+        NOTE_WRITE = 2;
+        NOTE_EXTEND = 4;
+        NOTE_ATTRIB = 8;
+        NOTE_LINK = 16;
+        NOTE_RENAME = 32;
+        NOTE_REVOKE = 64;
+        NOTE_TRUNCATE = 128;
+        NOTE_EXIT = 0x80000000;
+        NOTE_FORK = 0x40000000;
+        NOTE_EXEC = 0x20000000;
+        NOTE_PCTRLMASK = 0xf0000000;
+        NOTE_PDATAMASK = 0xfffff;
+        NOTE_TRACK = 1;
+        NOTE_TRACKERR = 2;
+        NOTE_CHILD = 4;
+        NOTE_CHANGE = 1;
+        NOTE_MSECONDS = 0;
+        NOTE_SECONDS = 1;
+        NOTE_USECONDS = 2;
+        NOTE_NSECONDS = 3;
+        NOTE_ABSTIME = 16;
+        NOTE_FFNOP = 0;
+        NOTE_FFAND = 0x40000000;
+        NOTE_FFOR = 0x80000000;
+        NOTE_FFCOPY = 0xc0000000;
+        NOTE_FFCTRLMASK = 0xc0000000;
+        NOTE_FFLAGSMASK = 0xffffff;
+        NOTE_TRIGGER = 0x1000000;
+    }
+    // struct kevent
+    c_layout! { Kevent: 32, 8 {
+        ident: 0, 8;
+        filter: 8, 2;
+        flags: 10, 2;
+        fflags: 12, 4;
+        data: 16, 8;
+        udata: 24, 8;
+    } }
+    c_field_sign! {
+        Kevent.ident: unsigned;
+        Kevent.filter: signed;
+        Kevent.flags: unsigned;
+        Kevent.fflags: unsigned;
+        Kevent.data: signed;
+    }
+};
+
 // file/fcntl.rs: sys/fcntl.h
 const _: () = {
     use crate::file::fcntl::*;

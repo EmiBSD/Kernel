@@ -178,6 +178,7 @@ use sysdefs::dev::audioio::{
     AudioNoutput, AudioNrecord, AudioNvolume, AudioPos, AudioStatus, AudioSwpar, MAX_AUDIO_DEV_LEN,
     MixerCtrl, MixerCtrlUn, MixerDevinfo, MixerLevel,
 };
+use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE, Kevent};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::proc::sysctl::{KERN_AUDIO_KBDCONTROL, KERN_AUDIO_RECORD};
 
@@ -201,8 +202,7 @@ use crate::dev::mulaw::{
     mulaw_to_slinear8, mulaw24_to_slinear24, slinear8_to_mulaw, slinear24_to_mulaw24,
 };
 use crate::file::event::{
-    EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist,
-    Knote, knote_modify, knote_process,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
 use crate::file::uio::{Uio, UioMove};
 use crate::fs::spec::chr_major_of;

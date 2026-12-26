@@ -15048,6 +15048,12 @@ status = "redesigned"
 notes = "N9.0.10b: the table sizes and the UF_* flags, moved out of kernel::file::descrip. N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
+rust = "sys/lib/sysdefs/file/event.rs"
+lz = ["sys/sys/event.rs"]
+status = "redesigned"
+notes = "N9.0.10b: what <sys/event.h> shows a program (struct kevent, EVFILT_*, EV_*, NOTE_*, EV_SET), taken from kernel::file::event and bound to the C header by c_abi!"
+
+[[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
 lz = ["sys/sys/filio.rs"]
 status = "redesigned"
@@ -31574,7 +31580,7 @@ rust = "sys/kernel/file/event.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_event.rs", "sys/sys/event.rs", "sys/sys/eventvar.rs"]
 status = "redesigned"
-notes = "N9.7: KqueueFileOps and KQUEUEOPS, from bsd's kern_event.rs; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
+notes = "N9.0.10b: struct kevent, EVFILT_*, EV_* and NOTE_* are sysdefs::file::event's; what the header keeps under _KERNEL stays here; UserTimespec is sysdefs' Timespec. N9.7: KqueueFileOps and KQUEUEOPS, from bsd's kern_event.rs; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
 
 [[module.fn]]
 lz = "sys/kern/kern_event.rs::kqueue_read"

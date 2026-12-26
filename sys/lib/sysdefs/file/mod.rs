@@ -22,6 +22,8 @@
 #[forbid(unsafe_code)]
 pub mod dirent;
 #[forbid(unsafe_code)]
+pub mod event;
+#[forbid(unsafe_code)]
 pub mod fcntl;
 #[forbid(unsafe_code)]
 pub mod filedesc;

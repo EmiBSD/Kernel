@@ -118,6 +118,9 @@ use hal::mem::pool::PoolArc;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocgroup;
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::event::{
+    EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE, Kevent, NOTE_LOWAT, NOTE_OOB,
+};
 use sysdefs::file::fcntl::FNONBLOCK;
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::file::stat::{S_IFSOCK, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWOTH, S_IWUSR, Stat};
@@ -126,8 +129,7 @@ use sysdefs::net::sockio::{SIOCATMARK, SIOCGPGRP, SIOCSPGRP};
 
 use crate::assert::kpanic;
 use crate::file::event::{
-    __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
-    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Knote, NOTE_LOWAT, NOTE_OOB,
+    __EV_HUP, __EV_POLL, __EV_SELECT, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Knote,
     knote_modify, knote_process,
 };
 use crate::file::uio::Uio;
@@ -535,14 +537,14 @@ mod tests {
     use super::*;
     use crate::file::descrip::{fd_getfile, sys_close};
     use crate::file::event::{
-        EV_ADD, EV_ONESHOT, EVFILT_VNODE, KqRef, ev_set, kqueue_init, kqueue_register, kqueue_scan,
-        kqueue_scan_setup, sys_kqueue,
+        KqRef, kqueue_init, kqueue_register, kqueue_scan, kqueue_scan_setup, sys_kqueue,
     };
     use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::testfs::TestFiles;
     use crate::net::socket::soshutdown;
     use crate::net::unix::tests::{G, So, pair, recv, send, setup, teardown};
     use crate::testutil::{USER_BASE, user_bytes};
+    use sysdefs::file::event::{EV_ADD, EV_ONESHOT, EVFILT_VNODE, ev_set};
     use sysdefs::time::_time::Timespec;
 
     /// The file of descriptor `fd` of `p`.

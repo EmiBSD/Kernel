@@ -195,6 +195,10 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXBSIZE;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, DT_REG, Dirent, MAXNAMLEN, dirent_size};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
+};
 use sysdefs::file::fcntl::Flock;
 use sysdefs::file::stat::{
     S_IFDIR, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWOTH, S_IWUSR, S_IXGRP, S_IXOTH, S_IXUSR,
@@ -208,11 +212,7 @@ use sysdefs::proc::unistd::{
 };
 
 use crate::assert::kpanic;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_EXTEND,
-    NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{
@@ -2701,7 +2701,6 @@ mod tests {
         use super::super::super::testmsdosfs::{attach, mount_root, try_mount};
         use super::super::*;
         use crate::file::descrip::{sys_close, sys_read, sys_write};
-        use crate::file::event::{EV_ADD, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, Kevent};
         use crate::file::event::{sys_kevent, sys_kqueue};
         use crate::file::uio::{Iovec, Uio, UioRw};
         use crate::fs::lookup::{namei, ndinit};
@@ -2718,6 +2717,7 @@ mod tests {
         use crate::fs::vops::{
             vop_access, vop_getattr, vop_islocked, vop_pathconf, vop_readdir, vop_setattr,
         };
+        use sysdefs::file::event::{EV_ADD, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, Kevent};
         use sysdefs::time::_time::Timespec;
 
         /// The long-named file of the smoke image, and its DOS name.

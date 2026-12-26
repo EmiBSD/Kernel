@@ -203,14 +203,14 @@ use sysdefs::base::malloc::{M_LOG, M_TEMP};
 use sysdefs::base::param::PZERO;
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::event::{EVFILT_READ, Kevent};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::sig::signal::SIGIO;
 
 use crate::base::prf::snprintf;
 use crate::dev::conf::CharDevice;
 use crate::file::event::{
-    EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
-    knote_modify, knote_process,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
 use crate::file::uio::{Iovec, Uio, UioMove, UioRw, UioSeg};
 use crate::file::{FileRef, FileSlot};
@@ -1405,13 +1405,14 @@ pub(crate) mod tests {
     use crate::file::DTYPE_SOCKET;
     use crate::file::descrip::{falloc, fdinsert, fdplock};
     use crate::file::event::tests::{Kf, Kg, T, new_kqueue, setup};
-    use crate::file::event::{EVFILT_WRITE, test_knote, test_knote_drop};
+    use crate::file::event::{test_knote, test_knote_drop};
     use crate::file::{File, FileOps};
     use crate::fs::spec::{DevSwitch, register_devsw};
     use crate::proc::Thread;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil::{self, TestFileData, USER_BASE};
     use sysdefs::base::types::Dev;
+    use sysdefs::file::event::EVFILT_WRITE;
     use sysdefs::file::stat::Stat;
 
     /// The tests that use the global buffers (`LOG_MTX`) or the user memory from [`UMSG`] on

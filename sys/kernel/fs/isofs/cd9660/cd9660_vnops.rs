@@ -140,16 +140,16 @@ use sysdefs::base::param::{DEV_BSHIFT, MAXPATHLEN};
 use sysdefs::base::syslimits::NAME_MAX;
 use sysdefs::base::types::{Daddr, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, MAXNAMLEN, dirent_size};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_EOF, NOTE_REVOKE,
+};
 use sysdefs::file::stat::ALLPERMS;
 use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC, _PC_TIMESTAMP_RESOLUTION,
 };
 
 use crate::assert::kpanic;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_EOF, NOTE_REVOKE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::{Iovec, Uio, UioSeg};
 use crate::file::{FileGlue, foffset};
 use crate::fs::bio::{biodone, bread, bread_whole, breadn, brelse, valid_len};
@@ -1302,7 +1302,7 @@ mod tests {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_read};
-    use crate::file::event::{EV_ADD, Kevent, NOTE_DELETE, NOTE_WRITE, sys_kevent, sys_kqueue};
+    use crate::file::event::{sys_kevent, sys_kqueue};
     use crate::fs::isofs::cd9660::cd9660_extern::IsoFtype;
     use crate::fs::isofs::cd9660::testcd9660::mkiso::{self, Iso, er, nm, pn, px, record, sl, sp};
     use crate::fs::isofs::cd9660::testcd9660::{
@@ -1318,6 +1318,7 @@ mod tests {
     use crate::fs::ufs::ufs::testufs::cn;
     use crate::fs::vnode::{LK_EXCLUSIVE, VNON};
     use crate::fs::vops::{vop_getattr, vop_lock, vop_readdir, vop_unlock};
+    use sysdefs::file::event::{EV_ADD, Kevent, NOTE_DELETE, NOTE_WRITE};
 
     /// `cd9660_setattr` of `vap` on a vnode of type `t`.
     fn setattr(t: crate::fs::vnode::Vtype, vap: &Vattr) -> Result<(), Errno> {

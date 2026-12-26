@@ -107,6 +107,10 @@ use hal::sync::sleep::{INFSLP, tsleep_nsec, wakeup};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Nlink, Pid};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_EXTEND, NOTE_LINK, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
+};
 use sysdefs::fs::nfs::nfs::NFS_MINATTRTIMO;
 use sysdefs::time::_time::Timespec;
 
@@ -114,11 +118,7 @@ use super::nfs_subs::nfs_getattrcache;
 use super::nfsmount::vfstonfs;
 use super::nfsnode::{nfs_invalidate_attrcache, vtonfs};
 use crate::assert::kpanic;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_EXTEND,
-    NOTE_LINK, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::foffset;
 use crate::fs::subr::vfs;
 use crate::fs::vnode::{VN_KNOTE, Vattr, Vnode};
