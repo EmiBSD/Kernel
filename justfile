@@ -1167,6 +1167,15 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # At the end each waits for its TCP connections to drain, and for the other's word that its own
 # did (`drained-23`), before either flushes its SAs, without which what an ESP connection still
 # has to send never leaves.
+# Before that wait each takes pfsync0 down and flushes its states. The churn can leave states
+# that no connection has any more: a flush tells the peer to forget them, but a peer that misses
+# the word (its own pfsync0 is down at that moment, for one) keeps its copies, and the next
+# `pfsync0 up` asks for them and brings them back, with their old sequence numbers and a day to
+# live. The other end's FIN, more than 67,035 bytes (MAXACKWINDOW) ahead of such a state, is
+# dropped, so nothing answers it and its connection stays in FIN_WAIT_1 until TCP gives up,
+# 511 s later: the wait has 180 tries. OpenBSD 8.0 does the same, as either VM (measured). With
+# the states gone the next FIN is answered by an RST: TCP sends it 1, 3, 7, 15 and 31 s after
+# the first.
 # Both set keepinittime to 5 s, so that a connect whose SYN is lost gives up and its load goes
 # on. A SYN is lost when either VM has its flows and SAs flushed, about a sixth of the time
 # (measured): without its flow the sender lets it out in the clear by the default route, and a
@@ -1294,7 +1303,8 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send '[ $(ipsecctl -sa | grep -c \"spi 0x0000100[12] \") -eq 2 ] && echo sa-back-$((1+1))\\n' " + \
     "--a-send-after '# ' --a-send 'echo a-done-$((4+4)) | nc -N -w 10 192.168.77.2 7997\\n' " + \
     "--a-send-after '# ' --a-send 'pfctl -vvsI -i vio1 | grep In4/Block\\n' " + \
-    "--a-send-after '# ' --a-send 'q1(){ w N; if N; then echo drained-$((20+3)); else L; fi; }\\n' " + \
+    "--a-send-after '# ' --a-send 'q0(){ ifconfig pfsync0 down; pfctl -F states; }\\n' " + \
+    "--a-send-after '# ' --a-send 'q1(){ q0 >/dev/null 2>&1; w N; if N; then echo drained-$((20+3)); else L; fi; }\\n' " + \
     "--a-send-after '# ' --a-send 'hr(){ nc -l 7995 </dev/null >/tmp/h; }\\n' " + \
     "--a-send-after '# ' --a-send 'tl(){ until echo go | nc -N -w 3 $1 7995; do sleep 1; done 2>/dev/null; }\\n' " + \
     "--a-send-after '# ' --a-send 'q1; hr\\n' " + \
@@ -1383,7 +1393,8 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send ': >/tmp/q; kill $s $n; kill -TERM -$r; echo jobs $s $n $r; P\\n' " + \
     "--b-send-after '# ' --b-send 'Y; if X $s $n -$r; then echo jobs-LE\"\"FT; P; else wait; echo jobs-done-$((1+2)); fi\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -vvsI -i vio1 | grep In4/Block\\n' " + \
-    "--b-send-after '# ' --b-send 'q1(){ w N; if N; then echo drained-$((20+3)); else L; fi; }\\n' " + \
+    "--b-send-after '# ' --b-send 'q0(){ ifconfig pfsync0 down; pfctl -F states; }\\n' " + \
+    "--b-send-after '# ' --b-send 'q1(){ q0 >/dev/null 2>&1; w N; if N; then echo drained-$((20+3)); else L; fi; }\\n' " + \
     "--b-send-after '# ' --b-send 'hr(){ nc -l 7995 </dev/null >/tmp/h; }\\n' " + \
     "--b-send-after '# ' --b-send 'tl(){ until echo go | nc -N -w 3 $1 7995; do sleep 1; done 2>/dev/null; }\\n' " + \
     "--b-send-after '# ' --b-send 'q1; tl 192.168.77.1\\n' " + \
