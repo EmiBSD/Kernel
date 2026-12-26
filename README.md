@@ -49,9 +49,8 @@
   | `abi` | Application Binary Interface: the bytes userland and the kernel agree on (syscall numbers, `#[repr(C)]` structs, ioctls, errno), linked into the kernel image; translation only | 0 |
   | `kernel` | every decision of the operating system, its own types | 0 |
   | `hal` | Hardware Abstraction Layer: the hardware and the runtime (locks, pools, owned memory, the user copy), with a safe API | the only one |
-  | `lib` | `libkern` and `libz`, the leaves below `hal` | 10 |
+  | `lib` | the leaf crates: `sysdefs`, `libkern`, `libz` and `crypto` | 0 |
   | `stand` | the kernel image: the function that the boot entry calls, and the build's identity | 1 attribute |
-  | `bsd` | what is left of the LandingZone tree: an empty crate since N9.14, deleted by N9.15 | 0 |
 
 ## Where it sits
 
@@ -73,9 +72,9 @@ whole picture, and every decision that crosses repositories, is in
 
 The module view of the one architecture diagram ([docs/ZERO_UNSAFE.md](docs/ZERO_UNSAFE.md)
 section 0.1, which stays the source), as the tree is laid out since 2026-11-26 (`entry/` added by
-decisions 56 and 58): `sys/` holds nine directories, each one purpose. The dependencies point down only; `bsd` (the LZ tree, empty since N9.14) is deleted
-at N9 and the bridges reach zero. Each `kernel` group names the milestone that moves its code
-(section 0.8); `arch/amd64` is frozen from N4 and homologated at N10.
+decisions 56 and 58): `sys/` holds eight directories, each one purpose. The dependencies point down only. The
+LandingZone tree, the crate `bsd`, is gone since N9.15. Each `kernel` group names the milestone
+that moved its code (section 0.8); `arch/amd64` is frozen from N4 and homologated at N10.
 
 ```mermaid
 flowchart TB
@@ -124,7 +123,7 @@ flowchart TB
     end
 
     BOOT["sys/boot · boot(8) · efiboot · efi · libsa: separate binaries, outside the plan"]
-    BSD["sys/bsd · the LZ tree · empty since N9.14 · deleted at N9"]
+    FROZEN["sys/frozen · amd64's tree and ntfs · in no crate until N10"]
     M["hardware · QEMU arm64 / amd64, real machines"]
 
     U -->|"svc, fault, interrupt: the trap"| HAL
@@ -149,8 +148,7 @@ fault, a signal and the work before the return, `hal` for an interrupt, and it r
 token `hal` gave the kernel, with which `hal` restores the registers. Nothing on that path is
 registered by `abi`. `abi` reads OpenBSD's convention and calls `kernel::api`, and the kernel
 reaches the hardware only through `hal`'s safe API. What is still registered below `entry`
-is the kernel's own, by its boot; `bsd`'s CPU hooks went at N7.2c and
-the legacy interrupt establish path at N7.14. Today's numbers are under
+is the kernel's own, by its boot. Today's numbers are under
 [Status](#status); the exit criterion per milestone is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Status
@@ -161,7 +159,7 @@ met on 2026-11-26 (tag `n6-network`), after N5 (VFS and file systems) on 2026-11
 (devices: the bus and autoconf glue, the interrupt controllers, PCI, USB, SCSI, storage, network
 and display drivers, rnd and acpi on arm64, in `kernel::dev` over `hal`) met on 2026-12-20;
 N8 (the security subsystems: pf, IPsec, WireGuard, crypto(9), softraid's CRYPTO, pledge, unveil and
-exec, in `kernel` and the leaf crate `crypto`) met on 2026-12-24; N9 (the close: `bsd` deleted) is under way. Since decision 44 (2026-10-18) only arm64 is built and tested until N10
+exec, in `kernel` and the leaf crate `crypto`) met on 2026-12-24; N9 (the close: the LandingZone tree, the crate `bsd`, deleted) is under way. Since decision 44 (2026-10-18) only arm64 is built and tested until N10
 homologates amd64 (`docs/ZERO_UNSAFE.md` section 10).
 
 | Milestone | Scope | State |
@@ -525,10 +523,8 @@ Core (`unsafe-core.toml`): 190 modules, 888 `unsafe`, budget 888.
 Unsafe (`cargo xtask unsafe-report` at this README's commit, N8 met), by crate
 ([docs/ZERO_UNSAFE.md](docs/ZERO_UNSAFE.md) 0.4): `kernel` 0 in 671 files, `abi` 0 in 13 and
 `lib` 0 in 194 (`#![forbid(unsafe_code)]`: the compiler refuses one); `hal` 280 in 155, under
-its ceiling of 600; `bsd`, the legacy tree deleted at N9, 2360 in 508 (903 of them the
-hardware that moves into `hal` with its owner); the boot loaders 574 in 126, outside the plan.
-The legacy count `just ci` ratchets is 1330, against 8748 at the baseline of 2026-10-10
-(ceiling 1330).
+its ceiling of 600; `bsd`, the legacy tree, 2360 in 508, against 8748 at the baseline of
+2026-10-10; the boot loaders 574 in 126, outside the plan. N9.15 deleted `bsd`, at 0.
 
 ## Testing
 
@@ -562,9 +558,9 @@ reference/emibsd-lz/    LandingZone, full history, gitignored, read-only (what e
 lz/PINNED.md            the LZ commit this tree is synced to
 lineage.toml            native module -> LZ files and items (the source of truth for provenance)
 lz-sync.toml            one triage record per LZ commit after the pin
-bridges.toml            each trait the kernel reaches bsd through, and the milestone that removes it
-unsafe-budget.toml      the unsafe ceilings that `just ci` enforces (hal's, bsd's legacy)
-sys/                    nine directories, one purpose each
+bridges.toml            each trait only amd64's half implements, and the milestone that removes its row
+unsafe-budget.toml      the unsafe budgets that `just ci` enforces (per subsystem, hal's ceiling)
+sys/                    eight directories, one purpose each
   kernel/               crate `kernel`: every decision of the OS, #![forbid(unsafe_code)]
                         proc/ sched/ sig/ time/ file/ tty/ base/ dev/ vm/ fs/ net/ netinet/ netinet6/ crypto/
   abi/                  crate `abi`: OpenBSD's system call interface, translation only, forbid
@@ -574,7 +570,6 @@ sys/                    nine directories, one purpose each
   lib/                  leaf crates, forbid: sysdefs/ (OpenBSD's types, constants and
                         shared structures), libkern/, libz/
   stand/                crate `stand`: the kernel image, `kernel_start` and the build's identity
-  bsd/                  package `bsd`: what is left of the LandingZone tree, an empty crate, deleted by N9.15
   frozen/               LZ's amd64 tree, ntfs and the drivers arm64 does not configure, in no crate until N10
   boot/                 the boot loaders, outside the zero-unsafe plan
                         libsa/ loader/ (boot(8)) efi/ arm64/ amd64/ (efiboot per arch)

@@ -23,8 +23,8 @@ kernel at N9", 2026-10-21); it follows this section and 0.8, never the reverse.
 flowchart TB
     L0["0 · USERLAND of OpenBSD<br/>binaries unchanged · ABI byte-identical"]
     LE["1' · entry · sys/entry/ · linked into the kernel image (decisions 56 and 58)<br/>#![deny(unsafe_code)] · one #[allow(unsafe_code)] item, the exported symbol (unsafe 1, asm 0)<br/>classifies every trap from userland: the vector slot, then a closed match on the exception class · no state, nothing registered"]
-    L1["1 · abi · sys/abi/ · linked into the kernel image (decision 47)<br/>#![forbid(unsafe_code)] · 0 unsafe · translation only, no logic<br/>syscall table (Native | Legacy) · bytes ⇄ the kernel's types · errno from Result"]
-    L2["2 · kernel · sys/kernel/<br/>#![forbid(unsafe_code)] at the root · 0 unsafe, the compiler refuses one<br/>every decision of the OS · kernel::api: one function per syscall, abi's only door (decision 52)<br/>bridge traits for what has not moved yet (bridges.toml → 0 at N9)"]
+    L1["1 · abi · sys/abi/ · linked into the kernel image (decision 47)<br/>#![forbid(unsafe_code)] · 0 unsafe · translation only, no logic<br/>syscall table · bytes ⇄ the kernel's types · errno from Result"]
+    L2["2 · kernel · sys/kernel/<br/>#![forbid(unsafe_code)] at the root · 0 unsafe, the compiler refuses one<br/>every decision of the OS · kernel::api: one function per syscall, abi's only door (decision 52)"]
     L3["3 · hal · sys/hal/ · the ONLY unsafe blocks and assembly · hal_ceiling lowered to the count at each close (35 at N2, 100 at N3), raised only by the user<br/>hardware moved from LZ by owner: the pmaps behind hal::Pmap (N3.1), then arch/amd64, arch/arm64, machine, arch/host<br/>runtime written new: Mutexed, Rwlocked, SharedRwlock + Guarded, TypedPool/PoolArc/PoolBox, MBox, MArray, KmBuf, MappedBytes, OnceStatic, List/Tree and their owned forms, UserPtr + abi_pod!, PerCpu, Refcnt, Smr, Mmio, DmaBuf<br/>the registry, the vectors, the register save and restore, the exit gate: all the assembly"]
     L4["4 · hardware · QEMU amd64 / arm64, real machines"]
     L0 -->|"trap: svc, fault, interrupt"| L3
@@ -92,33 +92,32 @@ reaches it by the one link-time symbol, never by a dependency);
 call (decision 52: the `KernelApi` table of `hal::api`, needed while `abi` was a loadable
 module, is gone, so a system call is a direct call where it was an indirect one). Only the
 image crate names `abi` and `entry` (`stand`, `sys/stand/`; `bsd` until N9.14); `kernel`
-and `hal` never name `abi` or `entry`, and nothing names `bsd` or `stand`. Arrows up exist only as
+and `hal` never name `abi` or `entry`, and nothing names `stand`. Arrows up exist only as
 registrations that `kernel::base::init` makes before `main()` (0.2) and the two link-time calls,
 `entry_user_trap` and `kernel_start`.
 
 
 | Crate | Path | `unsafe` | Holds |
 |---|---|---|---|
-| `hal` | `sys/hal/` | the only `unsafe` of the system, every site with a soundness proof, Miri on its host tests | the hardware primitives (page tables, traps, context switch, the interrupt level, ports and MMIO, caches, `bus_dma`'s hardware side, early boot: moved in from `sys/arch` and `sys/machine` with the kernel owner of each boundary, decision 26; the drivers of `sys/arch` go to `kernel::dev`, decision 28), the host test double (`sys/arch/host`), the constant headers of `sys/sys/` (decision 27: 18 at N2, `types.rs` at N3.1), the pmaps behind `hal::Pmap` (N3.1), and the runtime written new: `Mutexed<T>`, `Rwlocked<T>`, `SharedRwlock` with `Guarded` cells and witnesses (locks that own their data), `TypedPool<T>`/`PoolArc<T>`/`PoolBox<T>`, `MBox<T>`, `MArray<T>`, `KmBuf` (owned memory), `MappedBytes` (a byte view of busy frames, N3.4), `OnceStatic<T>` (the init-once static that replaces `StaticCell`), `List`/`Tree` over `'static` elements (N3.3) and the owned intrusive trees and lists (N3.5), written new for `kernel::vm` (`queue.rs`, `tree.rs`, `subr_tree.rs` stay in `bsd` for their legacy users), `PinQueue` (N8.5a0: `struct pf_state_list`, the two-lock tail queue of pinned elements), `PinTree` (N8.5a0: `RBT_HEAD` of pinned elements the tree lends, on the owned trees' red-black engine), `ArcSlot` (N8.5a0: one word holding a `PoolArc`, set once under a shared witness), `ThinArc` (N8.5g0: an `AnyArc` in one word, until N9; 1 `unsafe`, docs/SCAFFOLDING.md), `PerCpu<T>`, `Smr`, `Refcnt`, `UserPtr<T>` with `abi_pod!` (typed copyin/copyout), `Mmio<Regs>`, `DmaBuf`, the interrupt-level guard, the console primitive, the bridge registry |
+| `hal` | `sys/hal/` | the only `unsafe` of the system, every site with a soundness proof, Miri on its host tests | the hardware primitives (page tables, traps, context switch, the interrupt level, ports and MMIO, caches, `bus_dma`'s hardware side, early boot: moved in from `sys/arch` and `sys/machine` with the kernel owner of each boundary, decision 26; the drivers of `sys/arch` go to `kernel::dev`, decision 28), the host test double (`sys/arch/host`), the constant headers of `sys/sys/` (decision 27: 18 at N2, `types.rs` at N3.1), the pmaps behind `hal::Pmap` (N3.1), and the runtime written new: `Mutexed<T>`, `Rwlocked<T>`, `SharedRwlock` with `Guarded` cells and witnesses (locks that own their data), `TypedPool<T>`/`PoolArc<T>`/`PoolBox<T>`, `MBox<T>`, `MArray<T>`, `KmBuf` (owned memory), `MappedBytes` (a byte view of busy frames, N3.4), `OnceStatic<T>` (the init-once static that replaces `StaticCell`), `List`/`Tree` over `'static` elements (N3.3) and the owned intrusive trees and lists (N3.5), written new for `kernel::vm` (LZ's `queue.rs`, `tree.rs` and `subr_tree.rs` went at N9.4), `PinQueue` (N8.5a0: `struct pf_state_list`, the two-lock tail queue of pinned elements), `PinTree` (N8.5a0: `RBT_HEAD` of pinned elements the tree lends, on the owned trees' red-black engine), `ArcSlot` (N8.5a0: one word holding a `PoolArc`, set once under a shared witness), `ThinArc` (N8.5g0: an `AnyArc` in one word, until N9; 1 `unsafe`, docs/SCAFFOLDING.md), `PerCpu<T>`, `Smr`, `Refcnt`, `UserPtr<T>` with `abi_pod!` (typed copyin/copyout), `Mmio<Regs>`, `DmaBuf`, the interrupt-level guard, the console primitive, the bridge registry |
 | `kernel` | `sys/kernel/` | **0**, `#![forbid(unsafe_code)]` at the root: the compiler refuses any | every decision the operating system makes: memory (vm), processes, scheduler, signals, descriptors, kqueue, pipes, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first, no C shape |
 | `sysdefs` | `sys/lib/sysdefs/` | **0**, `#![forbid(unsafe_code)]` at the root; depends on nothing | OpenBSD's basic types, constants and `#[repr(C)]` ABI structures (what was `hal::sys`, 72 modules), `AbiPod` and `abi_pod!` (`pod`), the page geometry (`param`): data shapes only, no logic, no state; the byte views of them (`bytes_of`, `pod_from_bytes`, `AbiBytes`, `hal::sysbytes`) are `hal`'s, because a reinterpretation of bytes is `unsafe` |
 | `crypto` | `sys/lib/crypto/` (decision 59, U5 and U6; built by N8.1) | **0**, `#![forbid(unsafe_code)]` at the root; depends on `sysdefs`, `libkern` and, for the wipe alone, `hal` | the cryptographic primitives, one copy for crypto(9), IPsec, WireGuard, softraid and TCP's signatures: ciphers, hashes, MACs, the AEAD and curve25519, grouped `cipher/ hash/ mac/ aead/ dh/`, with their vectors; no state, no allocation, no dispatch (the framework and `xform` are `kernel`'s); every secret wiped through `hal::mem::explicit_bzero` or `explicit_bzero_pod`, never `black_box` |
 | `entry` | `sys/entry/`, linked into the kernel image (decisions 56 and 58, 2026-11-27) | **1**, `asm` **0**: `#![deny(unsafe_code)]` at the root and one `#[allow(unsafe_code)]` item, the `#[unsafe(no_mangle)]` function `entry_user_trap(Arrival, UserVector) -> UserExit` that `hal`'s assembly calls; held by `unsafe-report --check` and `entry-check` | the door of userland: the classification of every trap from a user program, nothing else. A match on the vector slot and a closed match on the exception class, fixed when the kernel is built (the user's lock); it calls `abi` for a system call, `kernel::trap` for the rest of what a program can cause, `hal` for an interrupt. No assembly (the vectors and the register save and restore stay in `hal`), no state, no registration, no loop; the `unsafe` budget is `entry`'s own number, the one `unsafe` that is not in `hal` |
 | `abi` | `sys/abi/`, linked into the kernel image (decision 47; the loadable module of decision 22 until the N5 close) | **0**, `#![forbid(unsafe_code)]` (the user allowed `unsafe` here; none is needed: `UserPtr` is safe) | OpenBSD's userland interface, byte-identical: the syscall table, the `#[repr(C)]` structs (`stat`, `kevent`, `sockaddr`, `kinfo_*`, ...), ioctl and sysctl encodings, errno (the constant headers through `hal`, decision 27). Translation only (decision 21): bytes to the kernel's types, one kernel entry point per syscall, the `Result` to an errno; no check on what a value means, no state |
-| `bsd` | `sys/bsd/` (the LZ tree, today's crate; `sys/` until 2026-11-26) | 10,196 in 1,069 files at the N3 close (`unsafe-report`, 2026-10-18; 10,583 in 1,103 at the N2 close, 10,604 in 1,161 before N2): 1,538 of them the hardware, the host double and the lists and trees that have not moved yet, the other 8,658 legacy (8,501 outside `unsafe-core.toml`) (a file counts as `hal` only once it compiles there), **0 files at N9** | what gets replaced. It keeps booting, running every smoke and `diff-openbsd` throughout; it links the crates and calls down into them; the kernel crate never calls it except through a registered bridge (0.3) |
 | `stand` | `sys/stand/`, the kernel image (decision 74, N9.14), its binary `bsd` | **1**, `asm` **0**: `#![deny(unsafe_code)]` at the root and one `#[allow(unsafe_code)]` item, `kernel_start`; held by `unsafe-report --check` and `entry-check` (S1 to S4) | what links the other crates into `/bsd` and what only it can say: the facts of the ABI's table and the build's strings, given to `kernel::base::init::start` as values; no logic, no state |
 
 The boot loaders (`sys/boot/`, LZ's `sys/stand`, `sys/lib/libsa` and `sys/arch/*/stand`, the kernel's own boot entry is the image's, `sys/stand/`: 574 `unsafe` in the crates block) are separate
 binaries that run before the kernel; they are outside the crates of the design and unchanged. `libkern`,
 `libz` and `sysdefs` stay crates of their own, leaves below `hal`, and since decision 55 (the
 user, 2026-11-26) each is `#![forbid(unsafe_code)]` at its root: `explicit_bzero` is
-`hal::mem::explicit_bzero`, and `StaticCell` is the frozen files' (`sys/frozen/sys/staticcell.rs` since N9.4: `bsd` has no
-user left, and N10 replaces the last) and `libsa`'s (the boot loaders' own copy; `libsa`, `sys/lib/libsa` until
+`hal::mem::explicit_bzero`, and `StaticCell` is the frozen files' (`sys/frozen/sys/staticcell.rs` since N9.4;
+N10 replaces the last) and `libsa`'s (the boot loaders' own copy; `libsa`, `sys/lib/libsa` until
 2026-11-26 and `sys/boot/libsa` since, keeps `unsafe`, as the boot loaders' exception). `hal::OnceStatic` replaces
 `StaticCell`'s uses one by one.
 
 Dependencies, one direction: `stand -> entry, abi, kernel, hal`; `abi -> kernel` (`kernel::api` alone)
-and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -> abi, kernel, hal`; only the image crate names `abi` and `entry`; plus `libkern`/`libz` under `kernel`; and `abi`, `kernel` and `hal` `-> sysdefs` (`entry` names no data of its own). `hal` depends on nothing of ours but `libkern` and `sysdefs`. `crypto` (decision 59, U5 option C and U6; N8.1) is the one leaf crate above `hal`: `kernel -> crypto`, `crypto -> sysdefs, libkern`, and `crypto -> hal` for the wipe alone (`hal::mem::explicit_bzero`, `explicit_bzero_pod`; a `hal-check` rule refuses any other `hal` path there). No cycle: a kernel-to-legacy call is a bridge.
+and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -> abi, kernel, hal`; only the image crate names `abi` and `entry`; plus `libkern`/`libz` under `kernel`; and `abi`, `kernel` and `hal` `-> sysdefs` (`entry` names no data of its own). `hal` depends on nothing of ours but `libkern` and `sysdefs`. `crypto` (decision 59, U5 option C and U6; N8.1) is the one leaf crate above `hal`: `kernel -> crypto`, `crypto -> sysdefs, libkern`, and `crypto -> hal` for the wipe alone (`hal::mem::explicit_bzero`, `explicit_bzero_pod`; a `hal-check` rule refuses any other `hal` path there). No cycle.
 
 ### 0.2 What the compiler guarantees
 
@@ -173,6 +172,10 @@ check closes it):
 
 ### 0.3 The migration mechanism
 
+How the LZ tree, the crate `bsd`, was replaced, from N2 to N9.15, which deleted it. It is kept as the
+record of the method, and N10 uses it again for amd64's files, whose starting place is
+`sys/frozen/`. Points 4 and 5 hold for any change.
+
 1. **A subsystem moves, it is not patched.** The unit of work is still one owner module (or
    cluster) of the ROADMAP row: the surveyor inventories the LZ module and the C, the planner
    writes the brief, the redesigner writes the subsystem **in `kernel`** from the C's behaviour
@@ -204,23 +207,24 @@ check closes it):
 
 ### 0.4 The metric
 
-`cargo xtask unsafe-report` prints four numbers and `/progress` shows them per milestone:
-`kernel` (always 0, else the build failed), `abi` (always 0), `hal` (today's hardware code plus
-the new runtime; the ceiling in `unsafe-budget.toml`, lowered only), and `bsd` (legacy: the
-`unsafe` still in the LZ tree, per ROADMAP row). A row is **complete when its files in `bsd`
-are 0** (deleted, or a 0-`unsafe` adapter listed as such) and its subsystem answers in
-`kernel`. The old `forbid` count is gone: nothing in `kernel` needs marking.
+`cargo xtask unsafe-report` prints one line per crate: `kernel` and `abi` (always 0, else the
+build failed), `hal` (the hardware and the runtime, under its ceiling in
+`unsafe-budget.toml`), and the ones below. Until N9.15 there was a line `bsd` too, the
+`unsafe` still in the LZ tree, and a row of the ROADMAP was complete when its files there were 0.
+It ended at 0: what the line still counted, 11 in `init/`, the kernel's self-test program, has
+a line of its own, `init`, since then, and the `[ratchet]`'s `legacy_ceiling` is gone. `--check`
+refuses an `unsafe` outside `hal`, `init/`, the boot loaders and the attributes of the exported
+symbols.
 
 Since decisions 54 and 55 (2026-11-26) a fifth number sits beside them: `lib`, the kernel's
 leaf crates under `sys/lib/` (`sysdefs`, `libkern`, `libz`; `libsa` is the boot loaders'),
 `#![forbid(unsafe_code)]` at their roots, so always 0 and held there by `--check`. They are
-under every layer and are not the LZ tree, so their files never count as a row's `bsd` files.
+under every layer.
 
 Since decision 44 (2026-10-18) a fifth class exists from N9 on: `frozen`, the amd64 tree
 (`sys/arch/amd64/`, `sys/hal/arch/amd64/`, the amd64 implementations of `sys/machine`) left as
 it is, `inherited`, outside every crate, until N10 homologates it; `/progress` and
-`unsafe-report` print it beside the boot loaders, and a row is complete when its `bsd` files are
-0 whatever `frozen` holds. Until N9 those files are still `bsd`'s and belong to N10's row.
+`unsafe-report` print it beside the boot loaders, and it gates nothing.
 
 ### 0.5 Milestones, replanned
 
