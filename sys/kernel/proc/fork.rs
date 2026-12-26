@@ -63,10 +63,7 @@
 //! Upstream: sys/kern/kern_fork.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_fork.rs@3c62ede68802
 //!
-//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the machine's
-//! pmap (N10), the session's
-//! terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), `log(9)`. The
-//! limits `maxprocess` and `maxthread` are [`MAXPROCESS`] and [`MAXTHREAD`] (N9.6).
+//! The limits `maxprocess` and `maxthread` are [`MAXPROCESS`] and [`MAXTHREAD`] (N9.6).
 //!
 //! ## Deviations
 //! - `ptrace(2)` is not ported (`sys_process.c`): no process asks for fork reports
@@ -113,14 +110,15 @@
 //! ## Redesign
 //! - The thread's start (`void (*func)(void *)` and `void *arg`, which `cpu_fork` writes in
 //!   the switch frame and `proc_trampoline` calls) is a [`Start`], two machine words for
-//!   `hal::cpu::thread::thread_setup`: fixed tags for the kernel's starts (`child_return`,
-//!   `fork_return`, an idle thread, a ticket of `kernel::proc::thread`, `init`, the reaper,
-//!   accounting) and, for a function of `bsd`'s, a tag naming its slot in a 64-slot table
-//!   filed at first use (LZ's `STARTS`, moved here) with the argument's exposed address. No
-//!   code address crosses into `hal`, nothing is allocated on `fork(2)`'s path, and the C's
-//!   `arg ? arg : p` (a NULL argument is the new thread) is the argument word 0 replaced by the
-//!   thread's address. [`thread_start`] is registered with `hal` once (the `ThreadStart`
-//!   bridge of `bsd`'s fork is gone).
+//!   `hal::cpu::thread::thread_setup`: a fixed tag for each of the kernel's starts
+//!   (`child_return`, `fork_return`, an idle thread, a ticket of `kernel::proc::thread`,
+//!   `init`, the reaper, accounting, the cleaner, the syncer, ...) and the
+//!   start's typed parameter, if it has one. No code address and no address of an argument
+//!   crosses into `hal` (LZ's `STARTS`, a table of the functions seen, is gone with its last
+//!   two users, N9.15), and nothing is allocated on `fork(2)`'s path. The C's
+//!   `arg ? arg : p` (a NULL argument is the new thread) has no form here: a start that needs
+//!   its thread asks for the current one. [`thread_start`] is registered with `hal` once (the
+//!   `ThreadStart` bridge of `bsd`'s fork is gone).
 //! - The new thread's box stays `fork1`'s while it is made (linked on its process's thread
 //!   list, `allproc` and the tid hash through its pin) and goes to its process's slot
 //!   (`set_main_locked`) or tree (`insert_box_locked`) in the same `ps_mtx` section that puts
@@ -153,7 +151,6 @@
 //!   frame (U5).
 
 use crate::time::clock::TimespecExt;
-use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
@@ -221,11 +218,6 @@ static OLDPIDS_IDX: AtomicU32 = AtomicU32::new(0);
 /// `allocpid`'s `first`: the first pid allocated is always 1.
 static FIRSTPID: AtomicI32 = AtomicI32::new(1);
 
-/// How many distinct `bsd` thread functions a [`Start::Legacy`] can name.
-const NLEGACY: usize = 64;
-/// The `bsd` thread functions started so far, by slot (filled at first use, never emptied).
-static LEGACY: [OnceStatic<fn(*mut c_void)>; NLEGACY] = [const { OnceStatic::new() }; NLEGACY];
-
 /// The start words' tags (`thread_setup`'s `start`).
 const TAG_CHILD_RETURN: usize = 1;
 /// [`Start::ForkReturn`].
@@ -249,8 +241,10 @@ const TAG_NFSIOD: usize = 10;
 /// [`Start::Selftest`].
 #[cfg(feature = "qemu")]
 const TAG_SELFTEST: usize = 11;
-/// [`Start::Legacy`]: the slot is added.
-const TAG_LEGACY: usize = 0x100;
+/// [`Start::Cleaner`].
+const TAG_CLEANER: usize = 12;
+/// [`Start::Syncer`].
+const TAG_SYNCER: usize = 13;
 
 /// What a new thread runs first (`fork1`'s `func(arg)`, the switch frame's two words).
 #[derive(Clone, Copy)]
@@ -278,15 +272,16 @@ pub enum Start {
     /// A thread of the boot's self-tests, by its number (`kernel::selftest::sched`).
     #[cfg(feature = "qemu")]
     Selftest(usize),
-    /// A function of `bsd`'s and its argument's exposed address (0: the new thread's own).
-    Legacy(fn(*mut c_void), usize),
+    /// `buf_daemon(p)`: the cleaner, which writes the delayed-write buffers out
+    /// (`kernel::fs::bio`).
+    Cleaner,
+    /// `syncer_thread(p)`: the update daemon (`kernel::fs::sync`).
+    Syncer,
 }
 
 impl Start {
-    /// The two words `thread_setup` stores (`start`, `arg`); a `Legacy` function is filed in
-    /// its slot first (`panic(9)` past [`NLEGACY`] distinct functions). `me` is the new
-    /// thread's address, which a `Legacy` argument of 0 becomes.
-    pub fn words(self, me: usize) -> (usize, usize) {
+    /// The two words `thread_setup` stores (`start`, `arg`).
+    pub fn words(self) -> (usize, usize) {
         match self {
             Start::ChildReturn => (TAG_CHILD_RETURN, 0),
             Start::ForkReturn => (TAG_FORK_RETURN, 0),
@@ -300,10 +295,8 @@ impl Start {
             Start::NfsIod => (TAG_NFSIOD, 0),
             #[cfg(feature = "qemu")]
             Start::Selftest(n) => (TAG_SELFTEST, n),
-            Start::Legacy(f, arg) => {
-                let arg = if arg == 0 { me } else { arg };
-                (TAG_LEGACY + legacy_slot(f), arg)
-            }
+            Start::Cleaner => (TAG_CLEANER, 0),
+            Start::Syncer => (TAG_SYNCER, 0),
         }
     }
 
@@ -322,32 +315,11 @@ impl Start {
             TAG_NFSIOD => Start::NfsIod,
             #[cfg(feature = "qemu")]
             TAG_SELFTEST => Start::Selftest(arg),
-            s if s >= TAG_LEGACY => {
-                let f = *LEGACY.get(s - TAG_LEGACY)?.get()?;
-                Start::Legacy(f, arg)
-            }
+            TAG_CLEANER => Start::Cleaner,
+            TAG_SYNCER => Start::Syncer,
             _ => return None,
         })
     }
-}
-
-/// The slot `f` is filed under: the first that holds it, or the first free one. Two pointers
-/// to one function may compare unequal (copies in two codegen units): such a function takes
-/// two slots, both of which call it, so the table only grows; `bsd` has about two dozen
-/// thread functions, under the 64 slots even if each site's pointer were its own.
-fn legacy_slot(f: fn(*mut c_void)) -> usize {
-    for (i, slot) in LEGACY.iter().enumerate() {
-        if slot.get().is_none() {
-            // A racing claim of another function takes the slot first: look on.
-            let _ = slot.set(f);
-        }
-        if slot.get().is_some_and(|g| ptr::fn_addr_eq(*g, f)) {
-            return i;
-        }
-    }
-    kpanic(format_args!(
-        "cpu_fork: more than {NLEGACY} thread functions"
-    ))
 }
 
 /// What `fork1` made (the C's `*retval` and `*rnewprocp`).
@@ -416,7 +388,8 @@ fn thread_start<G: ProcGlue>(hold: SchedHold, start: usize, arg: usize) -> UserE
         Start::NfsIod => crate::fs::nfs::nfs_syscalls::nfssvc_iod::<G>(),
         #[cfg(feature = "qemu")]
         Start::Selftest(n) => crate::selftest::sched::thread(n),
-        Start::Legacy(f, arg) => f(ptr::with_exposed_provenance_mut(arg)),
+        Start::Cleaner => crate::fs::bio::buf_daemon(),
+        Start::Syncer => crate::fs::sync::syncer_thread::<G>(),
     }
     crate::trap::user_exit::<G>()
 }
@@ -1003,8 +976,7 @@ fn cpu_fork<G: ProcGlue>(
     (stack, tcb): (usize, usize),
     s: Start,
 ) {
-    let me = ptr::from_ref::<Thread<G>>(&child).expose_provenance();
-    let (start, arg) = s.words(me);
+    let (start, arg) = s.words();
     pmap_activate(&child, vm);
     let h = hal::cpu::thread::sched_lock();
     let user = hal::cpu::thread::UserStart {
@@ -1021,7 +993,7 @@ fn cpu_fork<G: ProcGlue>(
 fn fork_thread_start<G: ProcGlue>(p: Pin<&Thread<G>>) {
     let cpu = fork_cpu::<G>();
     let mut h = hal::cpu::thread::sched_lock();
-    // TRACEPOINT(sched, fork, ...): dt(4), not configured.
+    // TRACEPOINT(sched, fork, ...): dt(4), not ported.
     crate::sched::setrunqueue(&mut h, Some(cpu), p, p.p_usrpri.get());
     drop(h);
 }
@@ -1195,7 +1167,6 @@ pub fn fork_test_reset() {
 
 const _: () = {
     assert!(size_of::<Tfork>() == 3 * size_of::<usize>());
-    assert!(TAG_LEGACY > TAG_NFSIOD);
     // process_show gives a child these and no other: one more has to be read there.
     let given = PS_SUGID | PS_SUGIDEXEC | PS_PLEDGE | PS_EXECPLEDGE | PS_CHROOT;
     assert!(given == PS_FLAGS_INHERITED_ON_FORK);
@@ -1267,12 +1238,8 @@ mod tests {
         hal::cpu::thread::set_current_static::<Thread<SchedGlue>>(None);
     }
 
-    fn legacy_a(_arg: *mut c_void) {}
-    fn legacy_b(_arg: *mut c_void) {}
-
     #[test]
     fn start_words_round_trip_every_variant() {
-        let me = 0xdead_0000;
         for s in [
             Start::ChildReturn,
             Start::ForkReturn,
@@ -1286,30 +1253,15 @@ mod tests {
             Start::NfsIod,
             #[cfg(feature = "qemu")]
             Start::Selftest(3),
+            Start::Cleaner,
+            Start::Syncer,
         ] {
-            let (w0, w1) = s.words(me);
+            let (w0, w1) = s.words();
             let back = Start::from_words(w0, w1).unwrap();
-            assert_eq!(back.words(me), (w0, w1));
+            assert_eq!(back.words(), (w0, w1));
         }
         assert!(Start::from_words(0, 0).is_none());
-        assert!(Start::from_words(TAG_LEGACY + NLEGACY, 0).is_none());
-    }
-
-    #[test]
-    fn a_legacy_start_with_arg_0_gets_the_thread_s_address() {
-        let (wa, arg) = Start::Legacy(legacy_a, 0).words(0x1234_5000);
-        assert_eq!(arg, 0x1234_5000);
-        let (wb, arg) = Start::Legacy(legacy_b, 42).words(0x1234_5000);
-        assert_eq!(arg, 42);
-        assert_ne!(wa, wb);
-        // the same function keeps its slot
-        assert_eq!(Start::Legacy(legacy_a, 9).words(1).0, wa);
-        match Start::from_words(wb, 42) {
-            Some(Start::Legacy(f, 42)) => {
-                assert!(ptr::fn_addr_eq(f, legacy_b as fn(*mut c_void)));
-            }
-            _ => panic!("not legacy_b"),
-        }
+        assert!(Start::from_words(TAG_SYNCER + 1, 0).is_none());
     }
 
     #[test]

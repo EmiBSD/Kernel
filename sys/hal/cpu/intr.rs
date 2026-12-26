@@ -47,8 +47,8 @@
 //! remember to `splx(s)` on every path out; LZ keeps that shape (`sys/machine/intr.rs`).
 //! Here [`splraise`] returns an [`SplGuard`] and its drop is the `splx`: a path cannot leave
 //! the level raised, and the guard cannot leave the CPU that raised it (it is not `Send`).
-//! The raw forms ([`splraise_raw`], [`spllower`], [`splx`]) are `bsd`'s `spl*()` (the
-//! machine's `Intr` of `sys/machine/intr.rs` forwards to them, 136 files' `splx`).
+//! The raw forms ([`splraise_raw`], [`spllower`], [`splx`]) are for code that raises in
+//! one function and restores in another.
 //!
 //! The levels are the machine's numbers (`IPL_NONE` is 0 on both machines; the others
 //! differ between amd64 and arm64; the host double uses amd64's). The level lives in the
@@ -578,8 +578,8 @@ fn pass(ipending: u64) -> impl Iterator<Item = (usize, i32)> {
     .filter(move |&(si, _)| ipending & si_to_irqbit(si) != 0)
 }
 
-/// `splraise(ipl)`: raises this CPU's level to at least `ipl`; the old level (`bsd`'s
-/// `splraise`, through the controller as the C's `arm_intr_func.raise`).
+/// `splraise(ipl)`: raises this CPU's level to at least `ipl`; the old level (through the
+/// controller as the C's `arm_intr_func.raise`).
 #[inline]
 pub fn splraise_raw(ipl: i32) -> i32 {
     match hardware() {

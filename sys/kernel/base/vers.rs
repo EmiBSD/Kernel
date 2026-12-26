@@ -74,7 +74,8 @@
 //!   `$SOURCE_DATE_EPOCH` in `date(1)`'s format in UTC (the justfile passes the last commit's
 //!   time; the epoch without it), `<user>` is `$USER`, `<host>` is `$EMIBSD_BUILD_HOST` (the
 //!   justfile passes `hostname -s`; `localhost` without it) and `<dir>` is the `sys/`
-//!   directory that was compiled, where OpenBSD prints its compile directory.
+//!   directory that was compiled, where OpenBSD prints its compile directory. That is a
+//!   kernel's build; the host's (the tests') has the values without the variables, always.
 //! - The kernel configuration name is always `GENERIC`: `config(8)` is not ported and there is
 //!   one configuration per architecture.
 //! - `STATUS` is the release one (`""`), not `-current`: the system reports itself as the
@@ -89,7 +90,8 @@
 //!   prints two and the `kern.*` nodes of `sysctl(2)` read four. N9.14 had them in the image's
 //!   crate, whose first function handed them over at boot (`set`, `get`, a `OnceStatic`);
 //!   decision 75 deletes that crate, and nothing is handed over any more. The price is that a
-//!   new build number compiles this crate again.
+//!   new build number compiles this crate again, for the kernel; not for the host's tests,
+//!   whose build does not depend on it.
 //! - N6.8 (the user's decision of 2026-11-15): [`CODENAME`], the release's code name
 //!   (`EmiBSD`'s cycles are named after Chile's regions, north to south: `Arica` is the one
 //!   that follows OpenBSD 8.0), which `cpu_startup` prints on a line of its own after

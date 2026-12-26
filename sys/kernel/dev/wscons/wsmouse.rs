@@ -2416,9 +2416,8 @@ impl<G: ProcGlue> CharDevice<G> for WsmouseDev<G> {
     }
 }
 
-/// Host tests: the unit table back to empty, as its mice are an earlier test's memory when a
-/// test of `bsd`'s gives each test fresh kernel memory; forgotten, never freed. The
-/// kernel's own tests number their mice apart instead.
+/// Host tests: the unit table back to empty, as its mice are an earlier test's memory;
+/// forgotten, never freed. Most tests number their mice apart instead.
 #[cfg(any(test, feature = "doubles"))]
 pub fn wsmouse_test_reset() {
     let mut w = crate::dev::autoconf::TREE.lock();

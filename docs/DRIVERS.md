@@ -12,7 +12,7 @@ sees never changes (CLAUDE.md, Non-negotiables). A driver OpenBSD has and LZ nev
 written here from the C (the user's decision of 2026-11-29; section 7).
 
 The test of this guide (decision 45 (5)): a developer adds such a driver by touching only
-`sys/kernel/dev/` and the registry row. If `hal`, `bsd` beyond the registry row, or a
+`sys/kernel/dev/` and the registry row. If `hal` or a
 `// SAFETY:` has to be opened, the guide has failed: stop and ask (section 6). Section 9 lists
 where it fails today.
 
@@ -32,7 +32,7 @@ where it fails today.
 | `sys/scsi/sd.c` (a driver directory outside `sys/dev/`) | `sys/kernel/dev/scsi/sd.rs` |
 | `sys/dev/audio.c` (a midlayer; its drivers' interface `audio_if.h` beside it) | `sys/kernel/dev/audio.rs` (with `sys/kernel/dev/audio_if.rs`) |
 | `sys/dev/softraid.c` (a pseudo-device at `root`; its disciplines `softraid_raid*.c`, `softraid_concat.c` and `softraidvar.h` beside it) and `sys/dev/bio.c` (the `bio(4)` registry its ioctls reach) | `sys/kernel/dev/softraid.rs` (with `softraid_raid0.rs` .. `softraid_raid6.rs`, `softraid_concat.rs`, since N8.3 `softraid_crypto.rs` and `softraid_raid1c.rs`, and `softraidvar.rs`) and `sys/kernel/dev/bio.rs` |
-| `sys/dev/rd.c` and `sys/dev/vnd.c` (pseudo-devices: disks whose data the CPU copies, from the kernel image or through a vnode) | `sys/kernel/dev/rd.rs` and `sys/kernel/dev/vnd.rs`; their device switch entry points stay `bsd`'s thunks until N8 |
+| `sys/dev/rd.c` and `sys/dev/vnd.c` (pseudo-devices: disks whose data the CPU copies, from the kernel image or through a vnode) | `sys/kernel/dev/rd.rs` and `sys/kernel/dev/vnd.rs` |
 
 A chip on several buses is one type in `ic/` and one `impl Driver` per bus front end, in the
 bus's directory, as the C splits `ic/` from `pci/`. The file is declared in its directory's
@@ -221,8 +221,7 @@ in `GENERIC`.
   with the lengths the controller wrote; prepare under the driver's lock, start after it.
 - **Children**: uhub(4) offers each device and interface; uhidev(4) is the model of a class
   driver that is itself a bus (below); ugen(4) (N7.10e, `sys/kernel/dev/usb/ugen.rs`) of a
-  device-level child with a device node of its own (`bsd` keeps its `cdevsw` row's entry
-  points as a shim over the kernel's until N8) and of an isochronous pipe; cdce(4) (N7.10e,
+  device-level child with a device node of its own and of an isochronous pipe; cdce(4) (N7.10e,
   `sys/kernel/dev/usb/if_cdce.rs`) of an interface child that is a network interface (a
   `NetDriver` on its leaked interface record, the transfers' state in a `LoanSlot`).
 - **Storage**: umass(4) (N7.10c, `kernel::dev::usb::umass`) is an interface driver over the
@@ -343,7 +342,7 @@ in `GENERIC`.
 - The interface attributes of `wsemuldisplaydev`, `wskbddev` and `wsmousedev`: the
   arguments the display, keyboard and mouse drivers offer (`WsDisplayArgs`, `WsKbdArgs`,
   `WsMouseArgs`), on which wsdisplay(4), wskbd(4) and wsmouse(4) attach. Those three drivers
-  are generic over the glue; their `Typed` statics are `bsd`'s (section 8, rule 1).
+  are generic over the glue; the registry's rows name them over `Kern`, the image's (section 8, rule 1).
 
 A bus that is not in the table (i2c, ...) has no marker yet: its drivers wait for the bus
 (section 9).
@@ -415,14 +414,14 @@ user's F1, 2026-12-19, N7.12b).
 Never:
 
 - `hal`'s internals (`hal::arch`, `hal::vm`, a pmap, a register block's raw address);
-- `bsd` (the legacy tree) or a bridge of `bridges.toml`;
+- `sys/frozen/` (in no crate) or a bridge of `bridges.toml`;
 - `unsafe` or a `// SAFETY:` (the kernel crate forbids it at its root: it does not compile).
 
 When the driver needs one of these (a register access `Mmio` cannot express, memory with
-an attribute no `DmaMemory` gives, a bus still in `bsd`), stop and ask: the missing piece is
+an attribute no `DmaMemory` gives, a bus not yet in the kernel), stop and ask: the missing piece is
 a `hal` primitive with its first user and its `docs/IDIOMS.md` row, or the move of the bus,
 and either is a slice of its own, planned and reviewed. Never work around it with a cast, a
-second mapping or a copy of `bsd`'s code.
+second mapping or a copy of LZ's code.
 
 ## 7. Lineage
 
@@ -457,7 +456,7 @@ frozen table).
 2. any hand-written `impl DriverOps` (the ratchet's ceiling, 18 at N7.6, is 0 since N7.14,
    U92): a driver is a `Driver`;
 3. a driver file outside the directory of its source's name (section 2);
-4. a driver file that names `bsd`, or of `hal` anything outside section 6's list.
+4. a driver file that names, of `hal`, anything outside section 6's list.
 
 `--untested` prints the table's drivers that no smoke recipe's `--expect` names as a unit:
 the list N7's close carries (decision 45 (4)).
@@ -477,7 +476,7 @@ driver waits, for:
 | Case | What must be opened | Paid by |
 |---|---|---|
 | A device node (`cdevsw`/`bdevsw` entry: a tty, a disk, a character device) | a row of the switch's tables (`sys/kernel/dev/arm64/conf.rs`), whose majors are OpenBSD's | nothing since N9.1: the tables are the kernel's data |
-| A bus not yet in the kernel (i2c, ...) | that bus's `bsd` module | the bus's N7 slice |
+| A bus not yet in the kernel (i2c, ...) | the bus itself, from LZ's port at the pin or from the C | a slice of its own |
 | A role beyond `NetDriver` (`BlockDevice`, `CharDevice`, `Console`) | the role traits | N8 |
 
 A BAR is not a case: `pci_mapreg_map` (section 4) maps it in one call since N7.10a.

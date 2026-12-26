@@ -2209,7 +2209,7 @@ mod tests {
         kn.kn_kevent.filter.set(EVFILT_READ);
         assert_eq!(ugenkqfilter::<Kg>(d.devno(1), kn), Ok(()));
         assert!(!sce.rsel.si_note.is_empty());
-        let event_fn = kn.fop().f_event.expect("f_event");
+        let event_fn = kn.fop().f_event;
         assert!(event_fn(kn, 0));
         assert_eq!(kn.kn_data().get(), 6);
 
@@ -2221,7 +2221,7 @@ mod tests {
         assert_eq!(ugenread::<Kg>(d.devno(1), &mut r, IO_NDELAY), Ok(()));
         assert_eq!(r.got, vec![0x14, 0x15]);
         assert!(!event_fn(kn, 0));
-        (kn.fop().f_detach.expect("f_detach"))(kn);
+        (kn.fop().f_detach)(kn);
         assert!(sce.rsel.si_note.is_empty());
         test_knote_drop(&kq, h);
 
@@ -2362,7 +2362,7 @@ mod tests {
         assert_eq!(ugenkqfilter::<Kg>(d.devno(3), kn), Err(Errno::EINVAL));
         kn.kn_kevent.filter.set(EVFILT_READ);
         assert_eq!(ugenkqfilter::<Kg>(d.devno(3), kn), Ok(()));
-        let event_fn = kn.fop().f_event.expect("f_event");
+        let event_fn = kn.fop().f_event;
         assert!(event_fn(kn, 0));
         assert_eq!(kn.kn_data().get(), 32);
 
@@ -2376,7 +2376,7 @@ mod tests {
         assert_eq!(ugenread::<Kg>(d.devno(3), &mut r, IO_NDELAY), Ok(()));
         assert_eq!(r.got, (0x2a..0x40).collect::<Vec<u8>>());
         assert!(!event_fn(kn, 0));
-        (kn.fop().f_detach.expect("f_detach"))(kn);
+        (kn.fop().f_detach)(kn);
         test_knote_drop(&kq, h);
 
         // Closed: the transfers given back, the ring gone.

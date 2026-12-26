@@ -9,14 +9,14 @@ the registers and call `entry` (decisions 56 and 58: one symbol for a trap, reso
 `entry` calls `abi`'s per-arch handler directly with the trapping thread's registers as a
 `hal::syscall::UserRegs`; the ABI registers nothing, and no call goes upward for a system
 call: since N9.9 `kernel::api` runs every call through one prologue
-(`kernel::syscall::mi_syscall`) to the kernel's function, and nothing passes through `bsd`.
+(`kernel::syscall::mi_syscall`) to the kernel's function.
 The handler (`abi::arch::current::svc`) is `abi`'s one entry function: `entry`'s closed
 `match` names it and nothing else of `abi` (the user's lock of 2026-11-27,
 `cargo xtask entry-check`). `entry`'s boot file, which starts the kernel, names two of `abi`'s
 constants and no function: `sysent::INFO` and `arch::current::CHILD_RETURN` (decision 75, the
 user, 2026-12-26).
 
-- `abi` depends on `kernel`, `hal` and `sysdefs` in Cargo; never on `bsd`. `kernel` and `hal`
+- `abi` depends on `kernel`, `hal` and `sysdefs` in Cargo. `kernel` and `hal`
   never name `abi`.
 - Its only door to the kernel is `kernel::api`: one function per system call (R3).
   From `kernel` it names nothing else.

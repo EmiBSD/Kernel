@@ -333,7 +333,7 @@ rules of their own, below: a file added to `sys/entry/` is held to the trap's.
 | R5. `entry` decides nothing and remembers nothing | `entry-check` E4: no `static`, no lock, no cell, no `loop`, `while` or `for`. E5: it names `abi` only as `abi::arch::current::svc`, `kernel` only as `kernel::trap`, `hal` only as the `Arrival` with its `irq`, `fiq` and `serror`, `UserVector`, `UserExit`, and the exception class constants |
 | R6. The lock (the user, 2026-11-27). The `match` on the exception class is closed and fixed when the kernel is built. `svc` goes to `abi`'s one entry function; a fault, `udf`, `brk`, a single step, an alignment fault, an identification register's read, the FPU and SVE traps, BTI and FPAC go to `kernel::trap`'s function of that class; an IRQ, an FIQ and an SError go to `hal`. A class the list does not name takes `trap.c`'s `default:` through `kernel::trap`. No table, no function pointer, no registration: a new system call or identification register changes `abi` or `kernel`, never `entry` | `entry-check`, one failing fixture per rule: (a) L1, the door of E5; (b) L2, the `_` arm of the class match is `kernel::trap::unknown` and nothing else, and the slot match has no `_` arm; (c) L3, as R2 |
 | R7. The save and the restore of the program's registers agree | They are in one file of one crate, as in the C. Measured, not scanned: the register round trip of `diff-openbsd` (section 8), equal to OpenBSD before anything moves and at the close. It replaces the first design's `entry-check` E8 |
-| R8. On a trap from userland `hal` calls upward only what is listed | Deleted: the registrations that reach `abi` and the kernel's seven trap methods. Left, each with its date: `entry_user_trap` (permanent, a link-time call); `bsd`'s branch predictor hook and interrupt dispatch (N7); the registered interrupt handlers, the kernel-mode fault handler and the thread start (permanent) |
+| R8. On a trap from userland `hal` calls upward only what is listed | Deleted: the registrations that reach `abi` and the kernel's seven trap methods. Left: `entry_user_trap` (permanent, a link-time call; `bsd`'s branch predictor hook and interrupt dispatch went at N7); the registered interrupt handlers, the kernel-mode fault handler and the thread start (permanent) |
 
 The other three files have rules of their own in `entry-check`. S1 to S3 were the crate `stand`'s from
 N9.14 to N9.14b (decisions 74 and 75); its S4, the dependencies, is E2's now:
@@ -367,7 +367,7 @@ No assembly changes crate. Against `main` before E2 (`c46ea94e`), what E2 did:
 | `trap.rs`: `emulate_msr` (`:472`) | three pieces (section 9, Gap 5) |
 | `syscall.rs`: `svc_handler`'s machine half | stays in `hal`, behind the trap's token (`SyncTrap::svc`) |
 | `hal::syscall`: `SyscallFn`, `HandlerInfo`, the static, `set_handler` and `enter` (`sys/hal/syscall.rs:167`, `:191-234`) | deleted; `ChildReturn` (`:176`) stays |
-| `cpu/trap.rs`: `TrapHandler`'s six methods for a trap from userland and `syscall_return` (`sys/hal/cpu/trap.rs:91-111`) | become `kernel::trap`, the kernel's own door, reached through a table `bsd` installs until N9; the kernel-mode page fault stays in `hal`'s trait, renamed `KernelFault` |
+| `cpu/trap.rs`: `TrapHandler`'s six methods for a trap from userland and `syscall_return` (`sys/hal/cpu/trap.rs:91-111`) | become `kernel::trap`, the kernel's own door, reached through a table that `bsd` filled until N9.9; the kernel-mode page fault stays in `hal`'s trait, renamed `KernelFault` |
 
 `sys/abi/lib.rs` lost `abi_init`; its handler is a function `entry` calls.
 `sys/kernel/trap.rs` grows into the door. The linker script is not touched. The crate as
@@ -556,7 +556,7 @@ commit; it found none: equal to OpenBSD on both CPU models.
 | 3. The child's return value | resolved (E1, built) | `abi`'s constant, written while the child's registers are built | kept |
 | 4. amd64 | simpler; two events left to N10 | every stub stays in `hal`; the user arm calls `entry` | kept as written; the first design's caveat is gone |
 | 5. The identification registers | resolved (E2, built, under the lock) | `entry` classifies, `kernel` holds the list and the values, `hal` decodes and writes | kept |
-| 6. `bsd` in the path | resolved for `entry`, not for `bsd` | `kernel::trap`, a door that is not generic | rule 1 holds for `entry`'s own calls; three registrations remain below it, each with its date |
+| 6. `bsd` in the path | resolved: `bsd` is out of it since N9.9, and gone since N9.15 | `kernel::trap`, a door that is not generic | rule 1 holds for `entry`'s own calls; what is registered below it is the kernel's own (Gap 6) |
 | 7. Measurement | resolved, with the coverage gaps named | section 8 | not applicable |
 
 ### Gap 1: nothing is cut
@@ -683,8 +683,8 @@ As built in E2, under the lock (which sends the class to `kernel::trap` and so
 amended decision 56's U7, where `abi` held the list): `entry`'s match has one arm,
 `EXCP_MSR => kernel::trap::msr`. `kernel` holds what is announced, the list and the values
 in one `match (crm, op2)`, as `trap.c`'s `switch` (`kernel::trap::id_value`, `None` for a read
-not answered; the five computed values are the kernel's statics, which `bsd`'s CPU code fills
-until its slice; `MIDR_EL1` is read live through the closure `msr` passes). `hal` holds the
+not answered; the five computed values are the kernel's statics, which its CPU code fills,
+`bsd`'s until N7; `MIDR_EL1` is read live through the closure `msr` passes). `hal` holds the
 instruction: the decode of the trapped `mrs` (`SyncTrap::id_read`), the write of its
 destination register and the pc's advance (`id_answer`, which consumes the trap's token), and
 the live read of the CPU's model (`midr`). A read that is not on the list falls to the FPAC
@@ -697,8 +697,8 @@ are refused, against OpenBSD. As built, `diff-openbsd` is equal on both CPU mode
 
 ### Gap 6: `bsd` in the path
 
-`entry` cannot name `bsd`'s glue, and the kernel's functions are generic over it. So the
-kernel has a door that is not generic, `kernel::trap`, as `kernel::api` is for `abi`: plain
+`entry` could not name `bsd`'s glue, and the kernel's functions were generic over it (they still
+are over a glue, the kernel's own). So the kernel has a door that is not generic, `kernel::trap`, as `kernel::api` is for `abi`: plain
 functions, which since N9.9 call the kernel's code over its own glue directly (a table the
 kernel owned and `bsd` filled before, `UserTraps`; `KernelFault` stays, registered by the
 kernel's own boot since N9.14). What becomes of each upward entry point:
@@ -709,17 +709,16 @@ kernel's own boot since N9.14). What becomes of each upward entry point:
 | `TrapHandler`: the user page fault, the signal, the exit, the credentials, the return work, the AST, the system call return | `kernel::trap`, called down by `entry` or by the kernel's own loop | done: the table `bsd` filled went at N9.9 |
 | `TrapHandler`: the kernel-mode page fault | stays in `hal`, as `KernelFault` (a kernel-mode trap) | permanent |
 | `CpuHooks` (branch predictor flush, SError) | gone (N7.2c c2): the flush is the kernel `cpu(4)`'s direct call, `entry -> kernel` | N7 (paid) |
-| The interrupt dispatch | stays: `entry -> hal -> bsd` on an interrupt from userland | N7.2a2/a3; the drivers' handlers are permanent |
+| The interrupt dispatch | stays: `entry -> hal ->` the kernel's registered handlers on an interrupt from userland (`bsd`'s until N7.2a3) | the drivers' handlers are permanent |
 | The debugger, the thread start | unchanged: not the way in from userland | N9, permanent |
 | `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch called) | gone (N9.10): the thread's slot keeps its pmap (`hal::cpu::thread::set_space`), which `hal`'s `switch_pmap` loads | N9.10 (paid) |
 | new: `entry_user_trap` | a link-time call from `hal`'s assembly; no registration | permanent |
 
-Stated plainly, as built and while `bsd` exists. Rule 1's "nothing is registered at run
-time" holds for what `entry` calls: three direct calls. Below them three registrations
-remain. `kernel::trap`'s functions reach the kernel's own code through the table `bsd`
-installs, until N9. On a trap from userland `hal` still calls up to `bsd` (the branch
-predictor hook and the interrupt dispatch, until N7; after that to the registered interrupt
-handlers, for ever). Every system call runs `kernel -> bsd` (the row) `-> kernel`, until N9.
+Stated plainly, as built. Rule 1's "nothing is registered at run
+time" holds for what `entry` calls: three direct calls. Below them, on a trap from userland,
+`hal` calls up to one kind of thing, the interrupt handlers the kernel's drivers registered,
+for ever. `kernel::trap`'s functions call the kernel's own code, and a system call is `abi ->
+kernel`; while `bsd` lived (deleted at N9.15) a table of its own stood in both ways, until N9.9.
 None of these calls `entry` or `abi`. Rule 2's "one symbol" holds for `entry`. Since
 N9.10 `hal`'s assembly names one more above it, `kernel_start`, which `_start` calls once at boot
 (decision 74): no trap reaches it. It is `entry`'s too since N9.14b (decision 75), so what `hal`'s
@@ -772,7 +771,7 @@ What became of the ten points:
 | U3 | A separate `asm` number per crate; `entry` `unsafe 0, asm 1` | The `asm` column stands. `entry` is `unsafe 1, asm 0` (the user, 2026-11-27) |
 | U4 | Coverage before the move | Stands, built (E0); the register round trip joins it |
 | U5 | The forked child's return value is `abi`'s constant | Stands, built (E1) |
-| U6 | `bridges.toml` rows for the two tables `bsd` fills | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9.14: the kernel registers it, `kernel::base::init`) |
+| U6 | `bridges.toml` rows for the two tables `bsd` filled | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9.14: the kernel registers it, `kernel::base::init`) |
 | U7 | The identification registers: the list in `abi` | Amended by the lock: the list is the kernel's |
 | U8 | `bsd`'s raw write of `exec`'s registers fixed | Stands, built (E1) |
 | U9 | The benches run at this work's own close | Stands |

@@ -44,7 +44,7 @@
   beside the close's push, with the user's OK for each close, as for the push. Subagents
   never tag or push (the guard hook refuses both).
 - The tag message is the close's summary: the LZ pin, the totals of `cargo xtask
-  unsafe-report` per crate (`kernel`, `abi`, `hal`, `bsd`), the result of `just ci` and
+  unsafe-report` per crate (`kernel`, `abi`, `entry`, `hal`, `lib`), the result of `just ci` and
   `just ci-full` (rc and wall time) and of `just diff-openbsd`, and the modules the milestone
   redesigned.
 - A tag never moves. If a close has to be corrected, the milestone is reopened and closed

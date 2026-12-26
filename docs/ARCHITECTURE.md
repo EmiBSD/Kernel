@@ -22,10 +22,9 @@ draws them.
 | 0 | userland | | outside this repository | | OpenBSD's own programs, binaries unchanged; what they see never changes |
 | 0' | `entry` | | `sys/entry/`, the kernel image, its binary `bsd` (decisions 56, 58 and 75) | 2 (the `no_mangle` attributes that export its two symbols, each in its own file), 0 assembly, `#![deny(unsafe_code)]` at the root | the one door by which `hal`'s assembly enters Rust above it. A trap from a user program: classified (the vector slot, then the exception class) and handed down, `abi` for a system call, `kernel::trap` for the rest, `hal` for an interrupt. The boot: `kernel_start` calls the kernel's start with the facts of the ABI's table. It links `abi`, `kernel` and `hal` into `/bsd`; no state, nothing registered (`docs/ENTRY.md`) |
 | 1 | `abi` | Application Binary Interface | `sys/abi/`, linked into the kernel image (decision 47) | 0, `#![forbid(unsafe_code)]` | the contract in bytes between the kernel and the binaries of userland: the syscall numbers, the `#[repr(C)]` structs (`stat`, `kevent`, `sockaddr`, `kinfo_*`), the ioctl and sysctl encodings, errno. Translation only, no logic (decision 21): bytes to the kernel's types, one `KernelApi` entry per syscall, an errno from its `Result`. Byte-identical to OpenBSD's, so its userland runs unchanged |
-| 2 | `kernel` | | `sys/kernel/` | 0, `#![forbid(unsafe_code)]` at the root; the compiler refuses one | every decision the operating system makes: memory, processes, the scheduler, signals, descriptors, kqueue, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first. Reaches what has not moved out of `bsd` only through a bridge trait registered in `hal` (`bridges.toml`, no open row at N9 but those only amd64's frozen tree uses, N10's) |
+| 2 | `kernel` | | `sys/kernel/` | 0, `#![forbid(unsafe_code)]` at the root; the compiler refuses one | every decision the operating system makes: memory, processes, the scheduler, signals, descriptors, kqueue, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first. What only the machine can answer it asks through a trait it declares (`bridges.toml` has the rows that wait for amd64's half, N10's) |
 | 3 | `hal` | Hardware Abstraction Layer | `sys/hal/` | the only `unsafe` of the system, under `hal_ceiling`, every site with a soundness proof, Miri on its host tests | the hardware (page tables and the pmaps, traps, the syscall entry, the context switch, the interrupt level, MMIO, caches, early boot) and the runtime written new (locks that own their data, typed pools, owned memory, `OnceStatic`, the typed user copy, per-CPU data, the bridge registry, the system call trap's registration and `UserRegs`, the view of the trap frame it hands `abi`, decision 53). Its API towards `kernel` is safe: `cargo xtask hal-check` refuses a `pub unsafe fn` |
 | 3' | `lib` | | `sys/lib/libkern/`, `sys/lib/libz/` | 0 (`unsafe-report`, 141 files at 701f187b; 10 at N1) | the leaf crates below `hal`: `libkern`, what the C kernel takes from libc (string and memory routines, `strlcpy`, `crc32`, siphash; `StaticCell` is the frozen files', `sys/frozen/sys/staticcell.rs`, and `explicit_bzero` is `hal`'s, decision 55), and `libz`, what the kernel compiles of zlib (crc32, adler32, deflate, inflate). Both depend on nothing of ours; `hal` depends on `libkern` |
-| legacy | `bsd` | | `sys/bsd/` (`sys/` itself until 2026-11-26), named after OpenBSD's kernel image `/bsd` | 9,490 at the N4 close, 0 files at N9 | the LandingZone tree: OpenBSD's kernel ported file by file, the kernel that boots and passes every smoke while its subsystems move into `kernel` and `hal`. Calls down into the three crates, never the reverse. Empty since N9.14: an empty library that no crate names, deleted at N9.15 |
 | frozen | | | `sys/frozen/` (N9.0.4) | counted apart, gates nothing | amd64's half of the LandingZone tree and ntfs(4), which only amd64's GENERIC has: in no crate, not compiled, not one byte changed (decision 44). N10 redesigns it into `hal` and `kernel` |
 | 4 | hardware | | | | QEMU amd64 and arm64, real machines |
 
@@ -35,17 +34,16 @@ Beside the layers, outside the crates of the design and unchanged: the boot load
 Every other term and acronym of these documents (LZ, MP, KPTI, MMIO, DMA, pmap, UVM, VFS, EFI,
 ACPI, bridge, slice, ratchet, zones, ...) is one row of `docs/GLOSSARY.md`.
 
-## Five crates: `hal`, `kernel`, `abi`, `entry` and the LZ tree `bsd` (decisions 20 and 56, 2026-11-27)
+## The crates: `hal`, `kernel`, `abi`, `entry` and the leaves (decisions 20, 54 to 56 and 59)
 
-`sys/` holds five Cargo packages of the design (docs/ZERO_UNSAFE.md section 0, the one diagram) beside the leaves: `sys/hal/`,
+`sys/` holds four crates of the design (docs/ZERO_UNSAFE.md section 0, the one diagram) beside the leaves: `sys/hal/`,
 the hardware and the runtime, the only crate where `unsafe` may live; `sys/kernel/`, every
 decision of the operating system, `#![forbid(unsafe_code)]` at its root; `sys/abi/`, OpenBSD's
 userland interface, linked into the kernel image (decision 47), `forbid`, translation only; `sys/entry/`, the one
 door above `hal` and the kernel image, `deny(unsafe_code)` with two allowed attributes and no assembly
-(decisions 56, 58 and 75, "The image" and "The user door" below); and
-`bsd` at `sys/bsd/` (OpenBSD's kernel image is `/bsd`; `sys/` itself until 2026-11-26), the LZ tree with its subsystems as
-modules (`kern`, `uvm`, `dev`, `sys`, `arch`), replaced subsystem by subsystem,
-empty since N9.14 and deleted at N9.15. Under all four, the leaf crate `sys/lib/sysdefs/` (decision 54, 2026-11-26)
+(decisions 56, 58 and 75, "The image" and "The user door" below). A fifth, `bsd`, was the LZ tree, the kernel that
+booted while its subsystems moved into `kernel` and `hal` one by one; it was empty at N9.14 and
+N9.15 deleted it. Under all four, the leaf crate `sys/lib/sysdefs/` (decision 54, 2026-11-26)
 holds OpenBSD's basic types, constants and `#[repr(C)]` ABI structures (what `hal::sys` was),
 `#![forbid(unsafe_code)]`, data only. Dependencies go one way: `entry -> abi -> kernel -> hal`
 (only `entry` names `abi`, which calls the kernel through `kernel::api` alone, decision 52, and
@@ -65,48 +63,48 @@ The build's strings (`version`, `osversion`, ...) are constants of the kernel, `
 by `sys/kernel/build.rs`. So a new build number, which is every commit, compiles `kernel` again; N9.14
 had kept them in the image's crate, a crate of its own then, to avoid that.
 
-The cycles OpenBSD resolves at link time (`trap → uvm_fault → pmap → tsleep → sched`) were the
-reason `bsd` was one crate until 2026-10-16 (v1: a module could become a crate only if it used
-nothing from `crate::{kern, uvm, arch, machine}`). Under v2 an upward call is never a
-dependency: it is a trait `kernel` or `hal` declares and `bsd` implements and registers in
-`hal`'s registry at boot, one row of `bridges.toml` each (section 0.3). `sys/lib/libkern` and
+The cycles OpenBSD resolves at link time (`trap → uvm_fault → pmap → tsleep → sched`) are the
+reason LZ is one crate. Here an upward call is never a dependency: `hal` declares a trait or
+takes a function, and the kernel's own start gives it once, at boot (section 0.2 of
+docs/ZERO_UNSAFE.md has the table). While `bsd` lived, what had not moved was reached the same
+way, one row of `bridges.toml` each (section 0.3). `sys/lib/libkern` and
 `sys/lib/libz` stay leaves, as `sysdefs` is, and all three are `#![forbid(unsafe_code)]` (decision
-55: `explicit_bzero` went to `hal::mem`, `StaticCell` to `bsd` (to `sys/frozen/` since N9.4) and, as the boot loaders' own copy,
+55: `explicit_bzero` went to `hal::mem`, `StaticCell` to the LZ tree (what is left of its users is in `sys/frozen/`) and, as the boot loaders' own copy,
 to `libsa`, the boot loaders' library in `sys/boot/libsa/`, which keeps `unsafe`) (OpenBSD builds both as libraries too; libz holds what the kernel
 compiles of zlib: crc32, adler32, deflate, inflate; zlib licence).
 
-No `src/` directory (`[lib] path = "lib.rs"`), so C and Rust paths differ only by the `bsd/` directory
-(LZ's `sys/<x>` is `sys/bsd/<x>`, below) and the extension.
+No `src/` directory (`[lib] path = "lib.rs"`), so a path names the crate, the group
+and the file. Where OpenBSD's file went is `lineage.toml`'s answer (`cargo xtask lz trace`).
 
 ### Repository layout (2026-11-26)
 
-`sys/` holds seven purpose directories (the user's decision of 2026-11-26, `entry/` added by decisions 56 and 58) and, since N9.0.4, `frozen/` (below): `abi/`, `entry/`, `hal/`,
+`sys/` holds six purpose directories (the user's decision of 2026-11-26, `entry/` added by decisions 56 and 58) and, since N9.0.4, `frozen/` (below): `abi/`, `entry/`, `hal/`,
 `kernel/` and `lib/` (`sysdefs`, `libkern`, `libz`, `crypto`), the crates of the design, `entry/` the kernel image among them;
-`bsd/`, what is left of the LZ tree (an empty library since N9.14, deleted at N9.15); and `boot/`, the boot loaders, separate binaries outside
+and `boot/`, the boot loaders, separate binaries outside
 the zero-unsafe plan: `libsa/`, `efi/`, `loader/` (boot(8)), `arm64/` and `amd64/` (the efiboot crates, amd64's with
 its three libsa files; frozen, decision 44). Package names did not change but `boot`, now `loader`
-(`bsd`, `libsa`, `efi`, `efiboot-arm64`, `efiboot-amd64`), nor did any module path. LZ's
+(`libsa`, `efi`, `efiboot-arm64`, `efiboot-amd64`), nor did any module path. `bsd/` held the LZ tree until N9.15. LZ's
 `sys/main.rs`, `sys/build.rs` and `sys/stand/bootarg.rs` are `sys/entry/`'s `main.rs`, `build.rs` and `boot.rs` (`bsd`'s
 until N9.14, a crate `sys/stand/` until N9.14b), and its `sys/conf/vers.rs` is `sys/kernel/base/vers.rs`. `init/` stays at the root.
 
 `frozen/` is what N9 leaves of LZ's tree for N10 (N9.0.4, 2026-12-24): amd64's `arch/amd64/`, the
 drivers and machine files only it compiled, and `ntfs/`. No crate names it, no cfg reaches it and
 `lz check` keeps it byte-identical to LZ (`inherited`) or as its last adaptation left it; its
-names of what `bsd` has deleted since are amd64's rows of `docs/SCAFFOLDING.md`.
+names of what `bsd` had are amd64's rows of `docs/SCAFFOLDING.md`.
 
 LZ's tree is flat (`sys/kern/`, `sys/lib/libsa/`, `sys/stand/`, `sys/arch/<arch>/stand/`), and
 every LZ path in this repository is LZ's: `lineage.toml`'s `lz` lists and fn rows, the
 `lz-sync.toml` records, ROADMAP's scope cells, the citations of `reference/emibsd-lz`, the
 `LZ:` trailers. One map turns a native path into LZ's, `lz_flat` in `tools/xtask/src/main.rs`:
-`sys/bsd/<x>` is `sys/<x>`; `sys/boot/libsa/`, `efi/`, `loader/` are `sys/lib/libsa/`,
+`sys/boot/libsa/`, `efi/`, `loader/` are `sys/lib/libsa/`,
 `sys/stand/efi/`, `sys/stand/boot/`; `sys/boot/<arch>/<x>` is `sys/arch/<arch>/stand/efiboot/<x>`
-(amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`: `sys/arch/amd64/stand/libsa/`); `sys/frozen/<x>` is `sys/<x>`.
+(amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`: `sys/arch/amd64/stand/libsa/`); `sys/frozen/<x>` is `sys/<x>`; `sys/bsd/<x>` was, until N9.15, and the documents that tell the time before it still say so.
 `lz check` compares an inherited module with the LZ file it names that way, `unsafe-report`
 keeps LZ's row names (`kern`, `dev/pci`, `arch/arm64`, `lib/libsa`), `/progress` matches
 ROADMAP's rows through it, and `cargo xtask lz patch` applies an LZ commit through its inverse
 (`docs/SYNC.md`). In the documents written before the move (this one's sections below, the
 JOURNAL, IDIOMS, GLOSSARY, SCAFFOLDING, `docs/ZERO_UNSAFE.md` after 0.1), a `sys/<x>` path of
-the legacy tree or a loader is that LZ layout: read it through the same map.
+the LZ tree or a loader is that LZ layout: what the file became is `cargo xtask lz trace`'s answer.
 
 ### hal's groups (2026-11-26)
 
@@ -257,8 +255,7 @@ fault carries its witnesses through its loop; the lock order (map, amap, object,
 the code's, as in the C, each acquisition saying where it stands. What they reach of the hardware is `hal`'s
 safe API: `hal::vm::pmap` (the kernel pmap through the `KernelMapper` token, held by
 `kernel::vm::km`), `MappedBytes` for the pager's windows, `ForeignWindow` for `uvm_io`'s
-copies, the intrusive lists and trees of the page system and the map. What they reach of `bsd`
-is a bridge of `bridges.toml` (`VmProc` and `VmSysctl` until N4's `Proc`, `VnodeOps` until N5).
+copies, the intrusive lists and trees of the page system and the map.
 
 ## Boot flow
 
@@ -539,12 +536,11 @@ user, 2026-10-17), and since N9.14 no crate has an option for it. `smoke-up` boo
 every other smoke with `-smp 2` but the `smp4` group ("Parallel smokes"). Nor is `alloc`, which every
 crate that allocates has.
 
-IPv6 (`option INET6`, in GENERIC) is no feature since N9.1: `kernel` always has it, and `bsd`'s
-`inet6` gated the protocol tables that are now the kernel's constants.
+IPv6 (`option INET6`, in GENERIC) is no feature since N9.1: `kernel` always has it.
 
 An `option` that only some architectures' GENERIC sets (`option NTFS`, in amd64's alone), a driver
 `files.<arch>` lists only for amd64 (the ISA stack, VT-d, the VGA console) and amd64 GENERIC's
-commented-out `viocon` were cfgs and cargo features of `bsd` until N9.0.4: its build script
+commented-out `viocon` were cfgs and cargo features of the LZ tree until N9.0.4: its build script
 played `config(8)`'s part with `ARCH_OPTIONS` (`option_ntfs`, `bsd_machine_*`) and `ARCH_MACHINE`
 (`machine_pci_chipset`, `machine_x86`). arm64 is the only machine built until N10 (decision 44) and
 what those cfgs gated is in `sys/frozen/`, in no crate, so the tables, the cfgs and the two features
@@ -558,9 +554,9 @@ selected. `docs/SCAFFOLDING.md` has the rows.
 | (none for Limine) | (history: `sys/stand/limine.rs`, deleted by decision 57) | the `limine` crate was dropped: 0.6+ needs nightly (`ptr_metadata`), 0.5 is stable but frozen at base revision 3. The protocol was about twenty `#[repr(C)]` structs written from `PROTOCOL.md` |
 | `bitflags` | `sys/` | typed flag sets for `#define` groups; a macro, no runtime |
 | (none for lists and trees) | `sys/sys/queue.rs`, `sys/sys/tree.rs` | `intrusive-collections` was dropped at M1: the OpenBSD macros are short, their semantics are the project's to keep, and a crate's policy changes would bind us as the `limine` crate's did |
-| `libsa`, `loader` (was `boot`), `efi` | `sys/lib/libsa`, `sys/stand/boot`, `sys/stand/efi` | not crates.io crates: OpenBSD code ported here (M14), split into crates as OpenBSD builds libsa as a library and compiles `sys/stand/boot` into every boot program; the boot loaders (`sys/arch/amd64/stand/efiboot`, package `efiboot-amd64`) depend on them, the kernel does not. `libsa` dev-depends on `kernel` (FFS's structures on the disk) and `sysdefs` for the host tests that pin its header layouts to the kernel's (on `bsd` until N9.0.5) |
+| `libsa`, `loader` (was `boot`), `efi` | `sys/lib/libsa`, `sys/stand/boot`, `sys/stand/efi` | not crates.io crates: OpenBSD code ported here (M14), split into crates as OpenBSD builds libsa as a library and compiles `sys/stand/boot` into every boot program; the boot loaders (`sys/arch/amd64/stand/efiboot`, package `efiboot-amd64`) depend on them, the kernel does not. `libsa` dev-depends on `kernel` (FFS's structures on the disk) and `sysdefs` for the host tests that pin its header layouts to the kernel's |
 | `sysdefs` | `sys/lib/sysdefs` | not a crates.io crate: our own leaf crate (decision 54), OpenBSD's basic types, constants and `#[repr(C)]` ABI structures, `forbid(unsafe_code)`, no dependencies |
-| `crypto` | `sys/lib/crypto` | not a crates.io crate: our own leaf crate (decision 59, U5 and U6; built by N8.1), OpenBSD's cryptographic primitives moved out of `kernel::crypto` and `bsd` so the framework, IPsec, WireGuard and softraid stand on one copy; `forbid(unsafe_code)`, no state, no allocation; depends on `sysdefs`, `libkern` and `hal` (the wipe alone: `hal::mem::explicit_bzero`, `explicit_bzero_pod`) |
+| `crypto` | `sys/lib/crypto` | not a crates.io crate: our own leaf crate (decision 59, U5 and U6; built by N8.1), OpenBSD's cryptographic primitives moved out of `kernel::crypto` and the LZ tree so the framework, IPsec, WireGuard and softraid stand on one copy; `forbid(unsafe_code)`, no state, no allocation; depends on `sysdefs`, `libkern` and `hal` (the wipe alone: `hal::mem::explicit_bzero`, `explicit_bzero_pod`) |
 | `proptest` | dev-only | property tests for libkern |
 | `serde`, `toml` | `tools/xtask` | tracker parsing |
 | `fatfs` | `tools/xtask` | writes the FAT boot image; a host tool, not kernel code |
@@ -1130,8 +1126,8 @@ M14; track A1 did amd64's efiboot): three crates and one binary.
   through `.PATH`. The kernel headers libsa includes (`<ufs/ffs/fs.h>`, `<sys/disklabel.h>`,
   `<sys/exec_elf.h>`...) are ported in the kernel crate, tied to kernel types; libsa cannot
   link the kernel, so `sys/lib/libsa/hdr/` declares the parts it reads again, one file per
-  header, and the TESTS zone of `hdr/mod.rs` checks their layouts against the kernel's (a dev-dependency on
-  `bsd`). The module for `alloc.c` is `sa_alloc` (`alloc` is Rust's crate). Host tests run
+  header, and the TESTS zone of `hdr/mod.rs` checks their layouts against the kernel's (dev-dependencies on
+  `kernel` and `sysdefs`). The module for `alloc.c` is `sa_alloc` (`alloc` is Rust's crate). Host tests run
   the FFS1, FFS2 and ISO 9660 readers on images OpenBSD's makefs made
   (`testdata/gen_fixtures.py`), and `loadfile` on a hand-made ELF.
 - `sys/stand/boot` (`sys/boot/loader/`, package `loader`; the efiboot crates' inherited sources still name it `boot::`, a dependency rename): boot(8)'s machine-independent files (`boot.c`,
@@ -1739,7 +1735,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `PTMGET`/`TIOCCONS` look their `/dev` nodes up with `namei`, which fails with `ENOENT` until
   there is a root file system.
 - The VFS (N5): `kernel::fs` (`sys/kernel/fs/`, `#![forbid(unsafe_code)]`) holds the VFS core and
-  the file systems that left `bsd`. Module map: the buffer header and its owner's token
+  the file systems. Module map: the buffer header and its owner's token
   (`buf`, `BufRef`), the buffer cache and its memory (`bio`, `biomem`), disk queues (`bufq`,
   `BufqDiscipline`) and `physio`; the vnode, the mount and the operation tables (`vnode`,
   `mount`, `vops`), `subr` (the vnode table, `getnewvnode`, the free and hold lists, the
@@ -1751,23 +1747,21 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `msdosfs`, `isofs/{cd9660,udf}`, `tmpfs` and `fuse`.
 - A file system is an implementation of two traits of `vops` (`struct vops` is `Vnops<G>`, one
   method per operation with a default answering `EOPNOTSUPP`, as a NULL slot does; `struct
-  vfsops` is `Vfs<G>`), and a `Vfsconf` line in `vfsconflist`. Every file system above is native;
-  `sys/nfs/` (N6) and `sys/ntfs/` (N10) stay in `bsd` with their `static` tables of
-  `Option<fn(&mut VopXArgs)>`, and `bsd`'s `Vops` and `Vfsops` (`sys/kern/vfs_vops.rs`)
-  implement the traits over those tables, so the kernel dispatches to them as to any other.
-  The bridge rows `Vnops` and `Vfs` stay open until ntfs moves (`bridges.toml`).
+  vfsops` is `Vfs<G>`), and a `Vfsconf` line in `vfsconflist`. Every file system above is native, and
+  nfs is since N6.7 (`nfs/`). ntfs, which only amd64's GENERIC has, is in `sys/frozen/ntfs/` with
+  LZ's `static` tables of `Option<fn(&mut VopXArgs)>` until N10.
 - A vnode is a never-freed pool item recycled through the free lists and reached by a counted
   handle; its lock is the node's own (`RecursiveRwlock`), and `vn_lock` returns the core's
   guard. A mount is reference counted; the file system's node hangs on the vnode and its
-  state on the mount's typed slot (ffs, msdosfs, cd9660, udf, tmpfs and fuse; `Vnode::data`
-  and `Mount::data` remain for nfs and ntfs). `mountroot`, `setroot` and the first mount follow
+  state on the mount's typed slot (ffs, msdosfs, cd9660, udf, tmpfs, fuse and nfs; `Vnode::data`
+  and `Mount::data` remain for ntfs). `mountroot`, `setroot` and the first mount follow
   the C: the root file system is the one `rootdev` names, and `cpu_startup` calls `bufinit`,
   which reserves the buffer arena in `kernel_map`; `main` starts the `cleaner` and `update`
   threads.
 - The buffer cache is OpenBSD's (`getblk`, `bread`, `bwrite`/`bawrite`/`bdwrite`, `brelse`).
   A busy buffer is a [`BufRef`]: the `B_BUSY` owner's token, consumed by `brelse`, `bwrite` or
-  `biodone`, holding the view of the buffer's mapped bytes while it is mapped; a buffer `bsd`
-  drivers hold is lent with its token parked in it. `spec_strategy` hands a buffer to
+  `biodone`, holding the view of the buffer's mapped bytes while it is mapped; a buffer
+  that waits in a disk's queue has its token parked in it. `spec_strategy` hands a buffer to
   `bdevsw[].d_strategy` through the device switch (`kernel::fs::spec::DevSwitch`).
 - The vnode pager (`kernel::vm::vnode`) reads pages through `VOP_READ` and writes clusters
   through `VOP_WRITE`; `exec` maps executables through it. `pledge(2)` and `unveil(2)`
@@ -1818,7 +1812,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `GENERIC#<commits>`. `kern.ostype`/`kern.osrelease`/`kern.version`/`kern.osversion`
   (`kern_sysctl.c`) and the line each `cpu_startup` prints after the copyright, as OpenBSD's
   do, come from there (since N9.14b the kernel's own constants, `kernel::base::vers`; a new build
-  number compiles the kernel crate again); `kern.osrevision` stays the `OpenBSD` API date of `<sys/param.h>`
+  number compiles the kernel crate again, for the image and not for the host's tests: its build
+  script reads these variables for the kernel's own target alone); `kern.osrevision` stays the `OpenBSD` API date of `<sys/param.h>`
   that programs test, and the copyright notice stays OpenBSD's text (it is the licence
   notice, not the identity). The stand-in `init` checks the identity through `sysctl(2)`
   (`init: EmiBSD 8.0` in `smoke`).

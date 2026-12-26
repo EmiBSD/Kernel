@@ -17,7 +17,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The file systems' core, moving out of `bsd` piece by piece (N5, docs/ROADMAP.md): the
+//! The file systems and their core (N5, docs/ROADMAP.md): the
 //! buffer header and its owner's token, `<sys/buf.h>`, the buffer cache and its memory, and
 //! the disk queues and physio (N5.1); the vnode, the mount, their operations and the VFS core
 //! (`vfs_subr.c`, `vfs_sync.c`, `vfs_init.c`, `vfs_default.c`, the special files and deadfs,

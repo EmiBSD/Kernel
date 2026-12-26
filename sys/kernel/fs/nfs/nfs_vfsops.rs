@@ -380,7 +380,7 @@ pub fn nfs_fsinfo<G: ProcGlue>(
 /// - hand craft the swap nfs vnode hanging off a fake mount point if `swdevt[0] == NODEV`
 /// - build the rootfs mount point and call `mountnfs()` to do the rest.
 ///
-/// `swdev0` is `swdevt[0]`, `swapdev` the machine's swap device (`bsd`'s, the module's
+/// `swdev0` is `swdevt[0]`, `swapdev` the machine's swap device (the module's
 /// Deviations).
 #[cfg(feature = "nfsclient")]
 pub fn nfs_mountroot<G: ProcGlue>(swdev0: &AtomicI32, swapdev: i32) -> Result<(), Errno> {

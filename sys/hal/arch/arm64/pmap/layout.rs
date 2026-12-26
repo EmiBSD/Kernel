@@ -65,8 +65,7 @@
 //! ## Deviations
 //! - The fields of `TCR_EL1`, `TTBR1_EL1` and `ID_AA64MMFR0_EL1` the pmap reads and writes
 //!   (`TCR_T0SZ`, `TCR_T1SZ`, `TCR_A1`, `TCR_AS`, the table base, the ASID width) are written
-//!   here from `<machine/armreg.h>`, whose port stays in `bsd` (it names `bsd`'s CPU types)
-//!   until the CPU code moves (N4).
+//!   here from `<machine/armreg.h>`.
 //!
 //! ## Redesign
 //! - LZ's `include/pmap.rs` holds this layout with `struct pmap`, `struct vm_page_md` and

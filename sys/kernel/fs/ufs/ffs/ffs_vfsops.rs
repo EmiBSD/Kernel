@@ -2584,6 +2584,8 @@ mod tests {
     }
 
     #[test]
+    // An update with no device is an export request, which only this option answers.
+    #[cfg(feature = "nfsserver")]
     fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
         // docs/OPENBSD_BUGS.md, 1283.
         for &params in FORMATS {
@@ -2592,6 +2594,8 @@ mod tests {
     }
 
     #[test]
+    // An update with no device is an export request, which only this option answers.
+    #[cfg(feature = "nfsserver")]
     fn an_update_that_is_refused_changes_nothing() {
         // docs/OPENBSD_BUGS.md, 1286: sound in the C.
         for &params in FORMATS {
@@ -2600,6 +2604,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "nfsserver")]
     std::thread_local! {
         /// What [`beside`] does, once, at the next write that it is for.
         static BESIDE: core::cell::Cell<Option<fn(&'static Mount<TestGlue>) -> bool>> =
@@ -2610,6 +2615,7 @@ mod tests {
     }
 
     /// The disk's strategy, with another process that runs while the transfer's sleeps.
+    #[cfg(feature = "nfsserver")]
     fn beside(t: crate::fs::buf::BufRef) {
         if !t.buf().isset(crate::fs::buf::B_READ)
             && let (Some(f), Some(mp)) = (BESIDE.get(), MOUNT.get())
@@ -2621,6 +2627,8 @@ mod tests {
     }
 
     #[test]
+    // An update with no device is an export request, which only this option answers.
+    #[cfg(feature = "nfsserver")]
     fn a_sync_beside_an_update_to_read_only_is_no_panic() {
         // docs/OPENBSD_BUGS.md, 1287.
         for &params in FORMATS {
@@ -2690,6 +2698,8 @@ mod tests {
     }
 
     #[test]
+    // An update with no device is an export request, which only this option answers.
+    #[cfg(feature = "nfsserver")]
     fn a_mapping_that_stores_keeps_its_file_system_writable() {
         // docs/OPENBSD_BUGS.md, 1281.
         for &params in FORMATS {
@@ -2768,6 +2778,8 @@ mod tests {
     }
 
     #[test]
+    // An update with no device is an export request, which only this option answers.
+    #[cfg(feature = "nfsserver")]
     fn a_file_system_found_damaged_takes_no_more_changes_and_stays_unclean() {
         // docs/OPENBSD_BUGS.md, 1070.
         for &params in FORMATS {

@@ -123,8 +123,8 @@
 //! - The fault starts with shared (`RW_READ`) upper and lower locks, as the C does on amd64
 //!   and arm64 (LZ's).
 //! - `pmap_nested` is 0 (no vmm); both machines define `__HAVE_PMAP_MPSAFE_ENTER_COW` (so the
-//!   `MULTIPROCESSOR` COW paths that need its absence are not compiled); `UVM_PAGE_OWN` and
-//!   `TRACEPOINT` (dt) are not configured (LZ's).
+//!   `MULTIPROCESSOR` COW paths that need its absence are not compiled); `UVM_PAGE_OWN` is not
+//!   configured and dt(4) (`TRACEPOINT`) is not ported (LZ's).
 //! - arm64 defines `__HAVE_PMAP_POPULATE` (`arch/arm64/include/pmap.h`): after a failed
 //!   `pmap_enter` its C calls `pmap_populate(pmap, va)` (`arm64/pmap.c`) where amd64's waits in
 //!   `uvm_wait`. `pmap_populate` is not ported (inherited from LZ, which compiled the amd64
@@ -465,13 +465,11 @@ impl FaultObject for ObjRef {
 }
 
 /*
- * The map, as the fault sees it: bsd's VmMap until N3.5 (bridges.toml FaultMap), the
- * kernel's own map after.
+ * The map, as the fault sees it.
  */
 
-/// A map the fault resolves addresses in (`struct vm_map`): `bsd`'s `VmMap` implements it
-/// (bridges.toml `FaultMap`, paid by N3.5, when the map moves into the kernel), the tests a
-/// double. Every method is one call of the map's; none decides anything.
+/// A map the fault resolves addresses in (`struct vm_map`): `kernel::vm::map`'s `VmMap`
+/// implements it, the tests a double. Every method is one call of the map's; none decides anything.
 pub trait FaultMap: Sized + 'static {
     /// The objects its entries map.
     type Object: FaultObject;
@@ -1288,7 +1286,7 @@ pub fn uvm_fault_with<M: FaultMap>(
     wait: FaultWait,
 ) -> Result<(), FaultError> {
     counters_inc(UvmExpCounters::Faults);
-    // TRACEPOINT(uvm, fault, ...): dt is not configured.
+    // TRACEPOINT(uvm, fault, ...): dt(4) is not ported.
 
     // init the IN parameters in the ufi
     let mut ufi = FaultInfo::new(orig_map, trunc_page(vaddr), PAGE_SIZE, ru);

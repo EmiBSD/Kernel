@@ -616,7 +616,7 @@ impl Buf {
         self.b_data.load(Mem::Relaxed)
     }
 
-    /// `bp->b_data = addr` (physio's window, a driver's own memory: `bsd`'s legacy sites).
+    /// `bp->b_data = addr` (physio's window, a driver's own memory).
     /// The caller upholds `hal::user::BufKcopyToken`'s contract: `addr` names kernel memory
     /// of `b_bcount` bytes, mapped and named by no Rust reference until `biodone`, since
     /// `data_read`/`data_write` copy through it (the callers are listed in that type's docs).
@@ -1149,8 +1149,8 @@ impl BufRef {
 
     /// `memcpy(dst, (char *)bp->b_data + off, dst.len())`: `dst.len()` bytes of the buffer's
     /// data from byte `off`, a slice copy when the buffer is mapped, else a copy from
-    /// `b_data`'s address through the module's `BufKcopyToken` (the data physio, softraid or
-    /// a `bsd` driver gave the buffer by address); `EINVAL` past `b_bcount` (or for a buffer
+    /// `b_data`'s address through the module's `BufKcopyToken` (the data physio or softraid
+    /// gave the buffer by address); `EINVAL` past `b_bcount` (or for a buffer
     /// with no data, `b_data` NULL), `EFAULT` when a page of the address faults.
     pub fn data_read(&self, off: usize, dst: &mut [u8]) -> Result<(), Errno> {
         let end = self.data_end(off, dst.len())?;

@@ -36,7 +36,7 @@ none and kills the process. The three cases ("stdio rpath sendfd recvfd", that w
 step = "syscalls/probes#16"
 cmd = "difftest syscalls ostype"
 reason = """branding: kern.ostype is EmiBSD (the user's decision of 2026-10-03; \
-docs/ARCHITECTURE.md, deviations, "The system's identity"; sys/conf/vers.rs)"""
+docs/ARCHITECTURE.md, deviations, "The system's identity"; sys/kernel/base/vers.rs)"""
 
 [[difference]]
 step = "syscalls/coreids#3"

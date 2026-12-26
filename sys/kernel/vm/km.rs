@@ -583,8 +583,8 @@ pub static KV_PAGE: KmemVaMode = KmemVaMode {
 };
 
 /// A physical-page mode within `constraint`, every other field off (the C's designated
-/// initialisers leave them zero): the base of the `kp_*` modes, here and in `bsd`'s
-/// `kp_dma*`.
+/// initialisers leave them zero): the base of the `kp_*` modes, here and in the
+/// `kp_dma*` ones.
 pub const fn pa_mode(constraint: &'static UvmConstraintRange) -> KmemPaMode {
     KmemPaMode {
         kp_constraint: constraint,

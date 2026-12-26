@@ -845,7 +845,7 @@ pub fn cd9660_unlock<G: ProcGlue>(vp: &'static Vnode<G>) -> Result<(), Errno> {
 }
 
 /// The token of a buffer handed to `cd9660_strategy` (`panic(9)` on a lent buffer with
-/// none: no `bsd` caller lends one to a cd9660 vnode, the module's redesign).
+/// none: nothing lends one to a cd9660 vnode, the module's redesign).
 fn strategy_token(bp: IoBuf) -> BufRef {
     match bp.into_token() {
         Some(t) => t,

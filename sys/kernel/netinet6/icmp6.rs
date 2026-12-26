@@ -2021,7 +2021,7 @@ pub(crate) mod tests {
     // icmp6_reflect's refusals and its stripping of extension headers, the redirect validation,
     // a host's silence about redirects, path MTU discovery, the sysctls) and one crafted message
     // per bound of icmp6_input (the per-type lengths and codes, each passing the earlier
-    // checks). The ICMP6_FILTER option is bsd's (netinet6/icmp6.rs) with its word.
+    // checks).
 
     use std::sync::MutexGuard;
     use std::vec;

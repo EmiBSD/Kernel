@@ -157,14 +157,9 @@
 //!   given to [`KernelMapper::map_frames`] or [`KernelMapper::map_direct`]. The buffer cache's
 //!   pages are such pages while a buffer is unmapped (the buffer's dummy object, which no
 //!   pager walks, so no pager window is made of them); a mapped buffer's are claimed by its
-//!   window (`kenter_frames`), so a pager window over them panics. Until the cache maps its
-//!   buffers through `kenter_frames` (N5.1's `kernel::fs::biomem`), `bsd`'s `vfs_biomem`
-//!   maps them with the legacy `kenter` and reaches them by raw pointers, and `bsd`'s drivers
-//!   reach a busy buffer's bytes by its address (`b_data`, their own `unsafe fn data`, N7).
+//!   window (`kenter_frames`, `kernel::fs::biomem`), so a pager window over them panics.
 //!   The token's ways in are `KernelMapper::enter`/`kenter` (an overlay), `remove`/`kremove`
-//!   and `protect` on `pmap_kernel()`, and `bsd`'s safe `pmap_enter`, `pmap_remove` and
-//!   `pmap_protect` on `pmap_kernel()` (`sys/machine/pmap.rs`, the legacy trust
-//!   `kernel::vm::km` records for its lend).
+//!   and `protect` on `pmap_kernel()`.
 //!
 //! On a machine without an MMU (`PMAP_NOMMU`, only the host test double) a virtual address
 //! maps nothing, so the window's bytes are read through the direct map (the identity there):
@@ -191,8 +186,8 @@
 //!   returned, so the pager retries the whole window after `uvm_wait`, where the C retries
 //!   the page that failed: the same mappings in the end), the one-page case
 //!   [`KernelMapper::map_direct`], the removal the drop. The segment handling, `UVMPAGER_*`
-//!   and the retry stay with `uvm_pagermapin` in the pager (`bsd`'s `uvm_pager.rs` now, the
-//!   kernel's `vm::pager` at N3.4c).
+//!   and the retry stay with `uvm_pagermapin` in the pager (the kernel's
+//!   `vm::pager`).
 //! - N4.8a: the timekeep page (`kern_exec.c`'s `timekeep`, written by `kern_tc.c`) is a third
 //!   view, [`KernelMapper::timekeep_view`]: one per boot, over a wired managed page whose
 //!   frame it claims for good in its `PageMd` with a claim of its own (`PG_HAL_KEEP`: held

@@ -89,7 +89,7 @@
 //! references then would wait for ever: it panics naming its wait message instead.
 //!
 //! ## Deviations
-//! - `r_traceidx` and its `dt(4)` tracepoints are not configured (`refcnt_init_trace` is
+//! - `r_traceidx` and its `dt(4)` tracepoints are not ported (`refcnt_init_trace` is
 //!   [`Refcnt::new`]).
 //!
 //! ## Redesign

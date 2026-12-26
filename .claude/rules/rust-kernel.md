@@ -39,11 +39,11 @@ paths:
   LZ shape -> native shape, are rows of `docs/IDIOMS.md`. Follow them; propose a new row rather
   than improvising.
 - No `unsafe` outside `sys/hal/` (`docs/ZERO_UNSAFE.md` section 0, v2): `sys/kernel/` and
-  `sys/abi/` forbid it at the crate root; `bsd` is legacy and gets no new `unsafe`. Every
+  `sys/abi/` forbid it at the crate root. Every
   `unsafe` in `hal` carries a soundness argument, not a reference to the C
   (`unsafe-budget.md`), and `hal` exposes safe APIs only: an `unsafe fn` there is
   `pub(crate)`, since no caller outside `hal` may be `unsafe` (`cargo xtask hal-check`).
-- `hal`'s lists and trees (N3.3; `bsd`'s own went at N9.4) are for elements that live for ever
+- `hal`'s lists and trees (N3.3) are for elements that live for ever
   (`&'static`, the page array and the pmemranges): `hal::ds::list::List` (TAILQ) and
   `hal::ds::tree::Tree` (RBT), whose links are `hal::ds::link::Link`s and whose mutators are safe.
   Their adapters are the safe traits `hal::ds::list::ListAdapter` and `hal::ds::tree::TreeAdapter`,

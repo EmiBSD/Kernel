@@ -1643,7 +1643,7 @@ mod tests {
     fn e2_the_crates_dependencies() {
         for text in [
             "[dependencies]\nlibkern.workspace = true\n",
-            "[dependencies]\nbsd = { path = \"../bsd\" }\n",
+            "[dependencies]\nlibkern = { path = \"../lib/libkern\" }\n",
             "[dependencies]\nsysdefs.workspace = true\n",
             "[dependencies.sysdefs]\npath = \"../x\"\n",
             "[build-dependencies]\ncc = \"1\"\n",

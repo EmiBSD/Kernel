@@ -32,8 +32,8 @@ repository: the dependency points one way.
 
 1. **Safety.** Zero `unsafe` in the kernel: `sys/kernel/` and `sys/abi/` are crates with
    `#![forbid(unsafe_code)]` at their roots; `sys/hal/` is the only crate with `unsafe`, every
-   site argued and reviewed under a ceiling; the LZ tree (`bsd`) is replaced subsystem by
-   subsystem and deleted at N9 (`docs/ZERO_UNSAFE.md` section 0, the one diagram;
+   site argued and reviewed under a ceiling; the LZ tree (`bsd`) was replaced subsystem by
+   subsystem and deleted at N9.15 (`docs/ZERO_UNSAFE.md` section 0, the one diagram;
    `.claude/rules/unsafe-budget.md`).
 2. **Maintainability.** Idiomatic Rust where the LZ shape exists only to mirror C:
    `Cell`-everywhere structs, raw-pointer links, C-shaped out parameters (`docs/IDIOMS.md`).

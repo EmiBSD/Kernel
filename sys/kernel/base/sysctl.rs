@@ -684,7 +684,7 @@ pub fn set_cpu_model(model: &[u8]) {
 pub static NCPUS: AtomicI32 = AtomicI32::new(1);
 
 /// `ncpusfound`: number of CPUs we find (`hw.ncpufound`), counted by the machine's root bus
-/// as it walks its CPUs (arm64's `mainbus_attach_cpus`, amd64's `bsd` mainbus); 1 until then.
+/// as it walks its CPUs (arm64's `mainbus_attach_cpus`, amd64's mainbus at N10); 1 until then.
 pub static NCPUSFOUND: AtomicI32 = AtomicI32::new(1);
 
 /// `hw_battery_chargemode`.

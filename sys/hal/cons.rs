@@ -40,7 +40,7 @@
 //! ## Redesign
 //! - Not a port: the functions are `dev/cons.rs`'s, reached through one trait object; what is
 //!   new is [`Cons`], a `fmt::Write` sink, so the runtime and the kernel crate can format to
-//!   the console without `printf(9)` (which stays `bsd`'s, with the message buffer).
+//!   the console without `printf(9)` (the kernel's, `kernel::base::prf`, with the message buffer).
 //! - N7.3c added `attached_unit` (the write of `cn_tab->cn_dev` a console driver's attach
 //!   makes) while `cn_tab` was `bsd`'s; N7.9b1 removed it: the kernel's driver writes the
 //!   kernel's table itself.

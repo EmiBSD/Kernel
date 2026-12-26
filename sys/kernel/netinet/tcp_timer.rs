@@ -975,7 +975,7 @@ mod tests {
         let tcpcbs = testtcp::tcpcbs();
         for (state, idle) in [(TCPS_ESTABLISHED, true), (TCPS_TIME_WAIT, false)] {
             let (so, inp) = testtcp::conn();
-            so.set_options_legacy(SO_DEBUG, true);
+            so.set_options_for_test(SO_DEBUG, true);
             let arg = PoolArc::erase(inp.clone());
             // A timer that came due: its flag set, the timeout no longer pending; a hole.
             let addr = testtcp::with_tp(&inp, |tp| {
@@ -1334,7 +1334,7 @@ mod tests {
         assert!(armed);
 
         // Keep alive on: a probe at snd_una - 1 acknowledging rcv_nxt.
-        so.set_options_legacy(SO_KEEPALIVE, true);
+        so.set_options_for_test(SO_KEEPALIVE, true);
         let probes = testtcp::stat(C::TcpsKeepprobe);
         due(&inp, TCPT_KEEP);
         tcp_timer_keep::<testtcp::G>(&arg);

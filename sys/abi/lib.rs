@@ -25,7 +25,7 @@
 //! the kernel's, behind `kernel::api`.
 //!
 //! The chain is userland -> `abi` -> `kernel` -> `hal` (decision 52, the user, 2026-11-26):
-//! the crate depends on `kernel` and `hal`, never on `bsd`, and `abi-check` R6 confines what
+//! the crate depends on `kernel` and `hal`, and `abi-check` R6 confines what
 //! it names: of `kernel`, only `kernel::api` (one function per system call); of `hal`, only
 //! `hal::syscall`'s passive types (decision 53: `UserRegs`, the trapping thread's user
 //! registers, and `Gpr`; decision 56: `ChildReturn`), since `hal`'s public API otherwise acts on

@@ -133,7 +133,7 @@ mod tests {
         TCPS_CLOSE_WAIT, TCPS_FIN_WAIT_1, TCPS_CLOSING, TCPS_LAST_ACK, TCPS_FIN_WAIT_2,
         TCPS_TIME_WAIT);
         // The three predicates are function-like macros, which the reader skips
-        // (`tcps_havercvdsyn` & co. in `bsd`'s `tcp_fsm.rs`).
+        // (`TCPS_HAVERCVDSYN` and the two beside it).
         assert_complete(&defs, "TCPS_", &s);
         assert_defines!(defs; TCP_NSTATES);
     }

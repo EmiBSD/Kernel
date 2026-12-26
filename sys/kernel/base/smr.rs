@@ -49,7 +49,8 @@
 //! seconds or more, at most once every 5 minutes (`ratecheck`).
 //!
 //! ## Deviations
-//! - `WITNESS` and `dt(4)` are not configured (`smr_lock_obj`'s checks, the `TRACEPOINT`s).
+//! - `WITNESS` is not configured and `dt(4)` is not ported (`smr_lock_obj`'s checks, the
+//!   `TRACEPOINT`s).
 //!
 //! ## Redesign
 //! - LZ's `smr_thread` over `bsd`'s `msleep_nsec`, `SimpleqHead` and `getmicrouptime` (with
@@ -151,7 +152,7 @@ fn round(cpus: &dyn CpuWalk, loglast: &mut Timeval) -> u64 {
             elapsed.tv_sec, elapsed.tv_usec
         ));
     }
-    // TRACEPOINT(smr, thread, TIMEVAL_TO_NSEC(&elapsed), count): dt(4), not configured.
+    // TRACEPOINT(smr, thread, TIMEVAL_TO_NSEC(&elapsed), count): dt(4), not ported.
     count
 }
 /* </CODE> */

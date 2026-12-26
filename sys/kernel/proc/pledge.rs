@@ -1551,7 +1551,7 @@ pub(crate) mod tests {
     use sysdefs::dev::tty::{TS_CARR_ON, TS_ISOPEN};
     use sysdefs::proc::proc_::{P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP};
 
-    /// A glue that pins its threads, as `bsd`'s does.
+    /// A glue that pins its threads, as the kernel's does.
     mod glue {
         use core::pin::Pin;
 

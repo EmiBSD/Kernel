@@ -762,8 +762,7 @@ mod tests {
     // with every length and at every truncation, the source route on output, IPv6 options and
     // routing headers with every length and number of segments, random headers (nothing
     // outside them changes and nothing panics); packets in one mbuf, in several and in a
-    // shared cluster; no memory at each allocation; and the count of a drop. `bsd`'s
-    // `sys/bsd/netinet/ip_ah.rs` compares the packets with the running function's. The
+    // shared cluster; no memory at each allocation; and the count of a drop. The
     // transform's own are in `mod transform`.
 
     use std::vec::Vec;
@@ -1253,8 +1252,7 @@ mod tests {
         // AH itself: every authenticator over every shape of headers, the packet that leaves
         // compared byte by byte with an HMAC made here of the bare hash; two packets made
         // outside this tree; every bit turned; what is refused and what a refusal leaves; the
-        // numbers, the lifetimes, no memory at each allocation, and `init`. `bsd`'s
-        // `sys/bsd/netinet/ip_esp.rs` compares both directions with the running transform.
+        // numbers, the lifetimes, no memory at each allocation, and `init`.
 
         use core::sync::atomic::Ordering;
 

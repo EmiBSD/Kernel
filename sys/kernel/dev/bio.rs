@@ -53,8 +53,7 @@
 //! passes `"softraid0"`), then puts that cookie in the `struct bio` that heads every other bio
 //! ioctl; [`bioioctl`] finds the registered device by its cookie and hands the ioctl to the
 //! function it registered. The cookies are random, so a program cannot guess another
-//! device's. The character device's entry points (`cdevsw[79]`) are still `bsd`'s, which
-//! call [`bioioctl`].
+//! device's. The character device's entry points (`cdevsw[79]`) are [`BioDev`]'s.
 //!
 //! ## Deviations
 //! - `bm_ioctl` is a [`BioIoctlFn`] (`fn(&DevRef, u64, &mut [u8]) -> Result<(), Errno>`, the

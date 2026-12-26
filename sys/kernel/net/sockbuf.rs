@@ -974,11 +974,6 @@ impl<G: ProcGlue> Sockbuf<G> {
             Err(e) => Err(e),
         }
     }
-
-    /// `rw_status(&sb->sb_lock)`: whether `sblock` is held (`sbassertlocked`'s question).
-    pub fn sb_lock_status(&self) -> i32 {
-        self.sb_lock.status()
-    }
 }
 
 impl<G: ProcGlue> Drop for Sockbuf<G> {

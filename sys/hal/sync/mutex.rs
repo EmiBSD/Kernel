@@ -556,8 +556,8 @@ pub fn mtx_curcpu() -> usize {
     self_word()
 }
 
-/// `struct mutex` without data of its own: `bsd`'s legacy `Mutex` (`mtx_enter(&m)` around
-/// fields that live beside it). [`Mutexed`] is the same lock owning its data; both enter and
+/// `struct mutex` without data of its own (`mtx_enter(&m)` around fields that live beside
+/// it). [`Mutexed`] is the same lock owning its data; both enter and
 /// leave through the same owner word protocol and parking lots.
 ///
 /// Its exclusion is the owner word alone (a compare-and-swap from 0 to the CPU's word);
@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(m.owner.load(Ordering::Relaxed), 0);
     }
 
-    /// `bsd`'s `struct mutex`: enter and leave track the owner and the saved level, a second
+    /// `struct mutex`'s protocol: enter and leave track the owner and the saved level, a second
     /// CPU's `mtx_enter_try` fails while it is held, and four CPUs exclude each other through
     /// the spin and the lots.
     #[test]

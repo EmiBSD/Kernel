@@ -3176,10 +3176,8 @@ pub fn audioprint(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
 }
 
 /// Host tests: forgets the volume keys' table, whose handles are an earlier test's softcs
-/// (its memory, when a test of `bsd`'s gives each test fresh kernel memory, its
-/// `setup_real_memory`): never dropped, as their tasks would be queued from it. Called by
-/// audio(4)'s tests, by wskbd(4)'s tests that press a volume key and by `bsd`'s
-/// `setup_real_memory`.
+/// (its memory): never dropped, as their tasks would be queued from it. Called by
+/// audio(4)'s tests, and by wskbd(4)'s tests that press a volume key.
 #[cfg(any(test, feature = "doubles"))]
 pub fn audio_test_reset() {
     let mut lk = AUDIO_LOCK.lock();
@@ -4289,7 +4287,7 @@ mod tests {
 
         let ev = |i: usize| {
             let kn = held[i].kn();
-            let f = kn.fop().f_event.unwrap();
+            let f = kn.fop().f_event;
             let _lk = AUDIO_LOCK.lock();
             f(kn, 0)
         };
@@ -4307,7 +4305,7 @@ mod tests {
         assert!(ev(2));
 
         for (h, &(_, _, kl)) in held.into_iter().zip(&cases) {
-            (h.kn().fop().f_detach.unwrap())(h.kn());
+            (h.kn().fop().f_detach)(h.kn());
             assert!(kl.is_empty());
             test_knote_drop(&kq, h);
         }
@@ -4666,7 +4664,7 @@ mod tests {
         h.kn().kn_kevent.filter.set(EVFILT_WRITE);
         row.kqfilter(u.dev_t(0), h.kn()).unwrap();
         assert!(!u.sc().play_klist.is_empty());
-        (h.kn().fop().f_detach.unwrap())(h.kn());
+        (h.kn().fop().f_detach)(h.kn());
         test_knote_drop(&kq, h);
 
         crate::testutil::set_copy_kernel(false);

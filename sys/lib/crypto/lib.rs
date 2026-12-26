@@ -18,8 +18,8 @@
 
 /* <CODE> */
 //! The kernel's cryptographic primitives: OpenBSD's `sys/crypto` ciphers, hashes, MACs, the
-//! ChaCha20-Poly1305 AEAD and the Curve25519 key exchange, in one leaf crate under `kernel` and
-//! `bsd` (decision 59, N8.1).
+//! ChaCha20-Poly1305 AEAD and the Curve25519 key exchange, in one leaf crate under `kernel`
+//! (decision 59, N8.1).
 //!
 //! Grouped by purpose, the root holds this file only (hal-check L1): `cipher` (AES and
 //! Rijndael, Blowfish, CAST-128, ChaCha20, DES and its tables), `hash` (MD5, SHA-1, SHA-2,

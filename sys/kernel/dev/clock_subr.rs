@@ -75,10 +75,8 @@
 //!
 //! ## Redesign
 //! - N7.1b: the module moves from `bsd` (`sys/kern/clock_subr.rs`) into the kernel with
-//!   `struct clock_ymdhms` ([`ClockYmdhms`]) and `POSIX_BASE_YEAR`, which `bsd`'s
-//!   `sys/sys/time.rs` re-exports; the arithmetic is LZ's, already safe. `bsd`'s path
-//!   `crate::kern::clock_subr` stays a re-export of this module for the chips' drivers still
-//!   in `bsd` (`docs/SCAFFOLDING.md`).
+//!   `struct clock_ymdhms` ([`ClockYmdhms`]) and `POSIX_BASE_YEAR`, of
+//!   `<sys/time.h>`; the arithmetic is LZ's, already safe.
 
 use sysdefs::base::types::Time;
 

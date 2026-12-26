@@ -22,7 +22,7 @@
 //! in `lib.rs`), in safe code: this crate forbids `unsafe`, its tests included.
 //!
 //! `hal` keeps its own doubles crate-private (`sys/hal/testutil.rs`); this crate's tests, and
-//! `bsd`'s and `abi`'s, run in a process of their own, so they register these instead (never
+//! `abi`'s, run in a process of their own, so they register these instead (never
 //! the real bridges), once, the first time a test calls [`install`]. What they keep per test
 //! thread (the running "process" and "CPU" words, the pending sleep) lets two test threads contend for a lock and sleep and wake each
 //! other as two processes do.
@@ -700,9 +700,9 @@ impl Drop for KernelLocked {
 /// The kernel thread double: a thread is a host thread that starts holding the kernel lock
 /// double (as a kernel thread starts under the kernel lock); a deferred creation runs at once
 /// in this crate's tests (the install runs `kthread_run_deferred_queue`) and waits, never run,
-/// in `kernel::proc::thread`'s queue in `bsd`'s (a queue destroyed then is in `TQ_S_CREATED` and makes no
-/// thread), and `kthread_exit` unwinds the host thread with [`KthreadExit`], which its
-/// spawner catches.
+/// in `kernel::proc::thread`'s queue in the benches (a queue destroyed then is in
+/// `TQ_S_CREATED` and makes no thread), and `kthread_exit` unwinds the host thread with
+/// [`KthreadExit`], which its spawner catches.
 struct TestKthread;
 
 /// What a test kernel thread's `kthread_exit` unwinds with.
@@ -1247,10 +1247,9 @@ static TEST_PRINTF: TestPrintf = TestPrintf;
 static MEMORY_DOUBLES: OnceLock<bool> = OnceLock::new();
 
 /// Whether the kernel's pools and `malloc(9)` are this module's heap doubles: then what they
-/// hand out never comes from the memory a dependent crate's tests load and replace (`bsd`'s
-/// `setup_real_memory`), so a process-wide kernel pool (`ucredpl`, `plimitpl`, `zombiepl`)
-/// needs no reset between tests. `None` before [`install`]; `Some(false)` when another
-/// backend held the slots first.
+/// hand out never comes from the memory a test loads and replaces ([`pages_install`]), so a
+/// process-wide kernel pool (`ucredpl`, `plimitpl`, `zombiepl`) needs no reset between tests.
+/// `None` before [`install`]; `Some(false)` when another backend held the slots first.
 pub fn memory_is_the_doubles() -> Option<bool> {
     MEMORY_DOUBLES.get().copied()
 }
@@ -1372,21 +1371,21 @@ pub fn install() {
             peg: TestKthread::peg,
         });
         let _ = hal::cpu::thread::register_uarea_memory(&TEST_UAREAS);
-        // `bsd`'s host tests (this crate built with `doubles`, not `test`) drive their task
-        // queues' workers by hand, as under LZ, where no deferred creation ever ran there.
+        // The benches (this crate built with `doubles`, not `test`) drive their task queues'
+        // workers by hand, as under LZ, where no deferred creation ever ran there.
         if cfg!(test) {
             crate::proc::thread::kthread_run_deferred_queue();
         }
         // The host's data abort for kernel-map addresses (N5.9t1): a kernel copy through a
         // window onto an object's pages faults them in, as kdata_abort does.
         hal::arch::host::copy::set_kernel_fault_hook(kernel_fault);
-        // uiomove's token for a kernel uio's iovecs, as bsd's boot takes it.
+        // uiomove's token for a kernel uio's iovecs, as the boot takes it.
         crate::file::uio::kcopy_take();
-        // The window leg's token (N5.9t1, review 1's B2), as bsd's boot takes it.
+        // The window leg's token (N5.9t1, review 1's B2), as the boot takes it.
         crate::file::uio::window_kcopy_take();
-        // The SCSI data token (N7.10c, the user's F1), as bsd's boot takes it.
+        // The SCSI data token (N7.10c, the user's F1), as the boot takes it.
         crate::dev::scsi::scsiconf::xs_kcopy_take();
-        // The buffer data token (N7.12b, the user's F1), as bsd's boot takes it.
+        // The buffer data token (N7.12b, the user's F1), as the boot takes it.
         crate::fs::buf::buf_kcopy_take();
     });
 }
@@ -1635,7 +1634,7 @@ pub fn set_pool_recycle_here(on: bool) {
 }
 
 /// Makes the test pools' `get_idle` ask this thread for `pool_get`'s yield (`true`), as
-/// `kern.pool_debug` 2 makes bsd's ask.
+/// `kern.pool_debug` 2 makes the kernel's ask.
 pub fn set_pool_idle_yield(on: bool) {
     POOL_IDLE_YIELD.with(|c| c.set(on));
 }
@@ -1810,14 +1809,6 @@ pub fn memory() -> MutexGuard<'static, ()> {
     }
 }
 
-/// Whether this test holds [`MEMORY`], for a reset that takes off what the other tests left
-/// running under it.
-pub fn holds_memory() -> bool {
-    let holder = lock(&HOLDER);
-    *holder == Some(std::thread::current().id())
-        && matches!(MEMORY.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-}
-
 /// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the
 /// process's (`kernel::crypto::crypto::crypto_test_reset` forgets them under it). Taken after
 /// [`MEMORY`] by a test that takes both.
@@ -1844,7 +1835,7 @@ static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
     ucr_high: Paddr::new(0xffff_ffff),
 };
 
-/// The host's `uvm_md_constraints[]` (the ISA and DMA ranges, as `bsd`'s host double has them).
+/// The host's `uvm_md_constraints[]` (the ISA and DMA ranges).
 pub static HOST_CONSTRAINTS: [&UvmConstraintRange; 2] = [&ISA_CONSTRAINT, &DMA_CONSTRAINT];
 
 /// The host pmap, bootstrapped once per process with the kernel's page provider
@@ -2251,13 +2242,6 @@ pub fn set_copy_kernel(on: bool) {
     COPY_KERNEL.with(|c| c.set(on));
 }
 
-/// Records the call of a hot hook of this thread's test glues while [`file_log_on`].
-pub fn hook_log(what: &str) {
-    if file_log_on() {
-        file_log_push(std::string::String::from(what));
-    }
-}
-
 /// Whether this thread's test glues record their hot hooks (`knote_fdclose`): on for the tests,
 /// off for a bench that measures the descriptors and not the record.
 pub fn file_log_on() -> bool {
@@ -2492,11 +2476,11 @@ macro_rules! test_file_glue {
 }
 
 /// Declares `$name`, a `kernel::proc::ProcGlue` of the tests whose descriptors are the file
-/// glue `$files` ([`test_file_glue!`](crate::test_file_glue)): no member of `bsd`'s, per-thread
-/// tables, every hook a no-op. For the tests of the modules over the processes
-/// (`kernel::file::descrip`), which need threads with tables and credentials. A last argument
-/// `{ fn hook(..) { .. } ... }` adds or overrides members of the glue (`kernel::proc::acct`'s
-/// `session_ttydev`).
+/// glue `$files` ([`test_file_glue!`](crate::test_file_glue)): no member of the kernel's own
+/// ([`crate::Kern`]), per-thread tables, every hook a no-op. For the tests of the modules over
+/// the processes (`kernel::file::descrip`), which need threads with tables and credentials. A
+/// last argument `{ fn hook(..) { .. } ... }` adds or overrides members of the glue
+/// (`kernel::proc::acct`'s `session_ttydev`).
 #[macro_export]
 macro_rules! test_proc_glue {
     ($name:ident, $files:ty $(, { $($extra:tt)* })?) => {

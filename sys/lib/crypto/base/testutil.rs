@@ -20,9 +20,8 @@
 //! Host test helpers for `sys/crypto`: the known-answer vectors are written as hex strings,
 //! and the reference-backed tests read the constant tables of the C files.
 //!
-//! N8.1: the one copy (the kernel's and `bsd`'s byte-identical copies merged here). The
-//! crate's own tests reach it as `crate::base::testutil`; `kernel`'s and `bsd`'s through the
-//! feature `testutil` of their `[dev-dependencies]`, so the helpers are `pub` and
+//! The one copy (N8.1). The crate's own tests reach it as `crate::base::testutil`; `kernel`'s
+//! through the feature `testutil` of its `[dev-dependencies]`, so the helpers are `pub` and
 //! `assert_not_copy!` is exported (`::crypto::assert_not_copy!`, also named here).
 //! `openbsd_src` is the reference tree for `c_table` and the `#[ignore]` tests (it was the
 //! crates' `reftest::openbsd_src`).

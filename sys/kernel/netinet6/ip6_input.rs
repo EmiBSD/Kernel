@@ -262,8 +262,7 @@ use crate::proc::ProcGlue;
 /// `sizeof(struct ip6_hdr)`.
 const IP6_HDR_LEN: i32 = size_of::<Ip6Hdr>() as i32;
 
-/// `inet6ctlerrmap[]`: the errno of each `PRC_*` control command (`in6_pcbnotify`'s, N6.5c;
-/// `bsd`'s `ip6_input.rs` re-exports it for its protocols' `ctlinput`s).
+/// `inet6ctlerrmap[]`: the errno of each `PRC_*` control command (`in6_pcbnotify`'s, N6.5c).
 pub static INET6CTLERRMAP: [Option<Errno>; PRC_NCMDS] = [
     None,
     None,
@@ -2004,7 +2003,7 @@ mod tests {
     // as a table, each check alone), the shared header's copy, ip6_hbhchcheck's payload length
     // and trimming (LZ's) and its hop-by-hop bounds, the type 0 routing header scan (LZ's and
     // its bounds), ip6_input_if's decisions over ND's test interface (delivered with `af`
-    // AF_INET6, as IP-in-IP calls it: the protocol switch is bsd's until the table moves),
+    // AF_INET6, as IP-in-IP calls it),
     // ip6_savecontrol's messages and the sysctls (LZ's `deep_names_are_not_directories`).
 
     use hal::user::UserPtr;

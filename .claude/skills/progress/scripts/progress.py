@@ -27,10 +27,11 @@ Sources, all read live (nothing is typed in by hand):
     counts it as a module; the totals; the ratchet with its baseline; the pace.
     unsafe-report is the one parser of the Rust sources: this script reads none.
     The crate of a file (docs/ZERO_UNSAFE.md section 0) is derived here from its
-    path: sys/hal/, sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates sys/lib/sysdefs/,
-    libkern/, libz/, crypto/), the boot loaders (sys/boot/), and bsd (the LZ tree, legacy, with its boot
-    entry sys/bsd/stand/) for the rest of sys/, as unsafe-report's crates count them.
-    sys/frozen/ (amd64's files and ntfs, in no crate until N10, N9.0.4) is `frozen`;
+    path: sys/hal/, sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates under
+    sys/lib/), init/ (the boots' first program, its own row since N9.15) and the boot loaders
+    (sys/boot/), as unsafe-report's crates count them. LZ's tree, the package `bsd`, was
+    deleted at N9.15. sys/frozen/ (amd64's files and ntfs, in no crate until N10, N9.0.4) is
+    `frozen`;
   - docs/ROADMAP.md: the milestone table (id, title, scope, exit criterion). A
     file belongs to the N row whose scope cell names its path in backticks: a
     directory (`sys/uvm/`), a file (`sys/sys/queue.rs`) or a glob
@@ -42,27 +43,20 @@ Sources, all read live (nothing is typed in by hand):
   - git: the `docs: Nx met` and `docs: close Nx` close commits.
 
 Columns, per row (docs/ZERO_UNSAFE.md 0.4):
-  Files in bsd      the row's files still in the LZ tree (counted as modules, or
-                    holding unsafe): the exit criterion's first number; "+ n frozen" for
-                    those in sys/frozen/, which only the row that thaws them (N10) owes;
-  Unsafe in bsd     their kernel `unsafe`: the exit criterion's second number;
-  Moved             the row's files already in hal, kernel or abi;
+  Frozen files      the row's files still in sys/frozen/ (counted as modules, or holding
+                    unsafe): what N10 thaws or drops; no other row owes them;
+  Frozen unsafe     their `unsafe`;
+  In the crates     the row's files in hal, kernel, abi, entry, lib or init/;
   Bridges open      bridges.toml rows whose paid_by is this row;
-  Redesigned        lineage.toml's redesigned modules, adapted shown apart;
-  Est. left         Unsafe in bsd / the pace; "done" once Files in bsd, Unsafe in
-                    bsd and Bridges open are all 0; "n/a" until 5 active days since
-                    the baseline have removed 100 or more (MIN_PACE_DAYS,
-                    MIN_PACE_REMOVED): a smaller sample is noise.
-The Crates line gives kernel, abi, hal (with its ceiling when unsafe-budget.toml
-records hal_ceiling), bsd and the boot loaders; a file in bsd no row names is a
-warning line.
+  Redesigned        lineage.toml's redesigned modules, adapted shown apart.
+The Crates line gives every crate's files and unsafe, hal's with its ceiling. A file of
+sys/ that is in no crate is a warning line (unsafe-report --check refuses one that holds
+unsafe, or that no directory of a crate has). There is no estimate any more: it was the
+unsafe left in bsd over the pace at which it went, and none is left.
 
 Without cargo (or if unsafe-report fails) the script prints, with a note, the
 lineage table it printed before the unsafe metric (modules redesigned and
 inherited, LZ lines, the LZ-lines rate since lz-origin).
-
-The estimate is a linear extrapolation of the project's own pace. It measures the
-past; it promises nothing.
 
 Usage: progress.py [MILESTONE]   (e.g. N2: adds that milestone's file list)
 Always exits 0; errors are printed, so a skill preamble never aborts on them.
@@ -94,9 +88,7 @@ import tomllib  # noqa: E402
 MS_ID = re.compile(r"N\d+[a-z]*(?![.\d])")
 STATUSES = ("redesigned", "adapted", "inherited")
 DONE = ("redesigned", "adapted")
-# The smallest sample the pace is computed from: below it, Est. left reads n/a.
-MIN_PACE_DAYS = 5
-MIN_PACE_REMOVED = 100
+SCHEMA = 2  # of unsafe-report --json: 2 since N9.15 (`crates.init` for `crates.bsd`)
 
 
 def root_dir() -> Path:
@@ -208,8 +200,8 @@ def unsafe_json(root: Path) -> tuple[dict | None, str]:
         doc = json.loads(r.stdout)
     except json.JSONDecodeError as e:
         return None, f"cargo xtask unsafe-report --json printed no JSON: {e}"
-    if doc.get("schema") != 1:
-        return None, f"cargo xtask unsafe-report --json: schema {doc.get('schema')!r}, not 1"
+    if doc.get("schema") != SCHEMA:
+        return None, f"cargo xtask unsafe-report --json: schema {doc.get('schema')!r}, not {SCHEMA}"
     return doc, ""
 
 
@@ -291,14 +283,13 @@ FROZEN = "sys/frozen/"
 
 
 def lz_layout(path: str) -> str:
-    """A native path as LZ's flat tree lays it out, as xtask's `lz_flat` reads it: sys/bsd/<x>
-    (the legacy package bsd) is sys/<x>, and so is sys/frozen/<x>; sys/boot/libsa/, efi/ and loader/ are sys/lib/libsa/,
+    """A native path as LZ's flat tree lays it out, as xtask's `lz_flat` reads it:
+    sys/frozen/<x> is sys/<x>; sys/boot/libsa/, efi/ and loader/ are sys/lib/libsa/,
     sys/stand/efi/ and sys/stand/boot/; sys/boot/<arch>/<x> is sys/arch/<arch>/stand/efiboot/<x>
     (amd64's disk.rs, libsa.rs and mdrandom.rs: sys/arch/amd64/stand/libsa/).
-    ROADMAP's scope cells and the crate rules name files that way; every other path is kept."""
-    for tree in ("sys/bsd/", FROZEN):
-        if path.startswith(tree):
-            return "sys/" + path[len(tree):]
+    ROADMAP's scope cells name files that way; every other path is kept."""
+    if path.startswith(FROZEN):
+        return "sys/" + path[len(FROZEN):]
     for native, lz in BOOT_HOMES:
         if path.startswith(native):
             return lz + path[len(native):]
@@ -353,7 +344,7 @@ class Plan:
 
     def owner(self, path: str) -> str:
         """The row whose scope names the path, the most specific pattern winning. A native
-        path of the legacy tree or a loader is matched as LZ lays it out (`lz_layout`)."""
+        path of the frozen tree or a loader is matched as LZ lays it out (`lz_layout`)."""
         path = lz_layout(path)
         best = None
         for spec, negi, p, rid in self.pats:
@@ -415,31 +406,16 @@ class Plan:
 
 
 CRATES = (("hal", "sys/hal/"), ("kernel", "sys/kernel/"), ("abi", "sys/abi/"),
-          ("entry", "sys/entry/"),
-          ("lib", "sys/lib/sysdefs/"), ("lib", "sys/lib/libkern/"), ("lib", "sys/lib/libz/"),
-          ("lib", "sys/lib/crypto/"),
-          ("boot", "sys/stand/"), ("boot", "sys/lib/libsa/"))
+          ("entry", "sys/entry/"), ("lib", "sys/lib/"),
+          ("init", "init/"), ("boot", "sys/boot/"), ("frozen", FROZEN))
 
 
 def crate_of(path: str) -> str:
-    """The crate a file belongs to under docs/ZERO_UNSAFE.md section 0, by its path: hal,
-    kernel, abi, lib (the leaf crates sysdefs, libkern, libz, crypto: forbid, decisions 54, 55, 59), boot
-    (the loaders, outside the crates), entry (decisions 56 and 58: one `unsafe` attribute) or
-    bsd (the LZ tree, legacy). The loaders are read as LZ lays them out (`lz_layout`), as
-    xtask's crate_of_file does; sys/bsd/stand/ (bsd's boot entry, LZ's sys/stand/ beside the
-    loaders) is bsd's since the Limine removal's S3, as unsafe-report counts it. A file of
-    sys/frozen/ is in no crate until N10: `frozen` (N9.0.4)."""
-    if path.startswith("sys/bsd/stand/"):
-        return "bsd"
-    if path.startswith(FROZEN):
-        return "frozen"
-    path = lz_layout(path)
-    for name, prefix in CRATES:
-        if path.startswith(prefix):
-            return name
-    if re.match(r"sys/arch/[^/]+/stand/", path):
-        return "boot"  # the per-arch efiboot crates: workspace members, never compiled into bsd
-    return "bsd"
+    """The crate a file belongs to under docs/ZERO_UNSAFE.md section 0, by its directory, as
+    unsafe-report's crate_of_file has it: hal, kernel, abi, entry (the image
+    since N9.14b), lib (the leaf crates), init (init/), boot (the loaders, outside the plan);
+    a file of sys/frozen/ is in none until N10 (`frozen`), and any other is `no crate`."""
+    return next((name for name, prefix in CRATES if path.startswith(prefix)), "no crate")
 
 
 def bridges(root: Path) -> list[dict]:
@@ -453,26 +429,20 @@ def bridges(root: Path) -> list[dict]:
 def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: list[dict],
                   pin: str) -> None:
     """The zero-unsafe table of docs/ZERO_UNSAFE.md 0.4, computed by path from
-    `cargo xtask unsafe-report --json`: what is still in bsd per milestone, what moved into
-    the crates, the bridges open, and the crates' totals."""
+    `cargo xtask unsafe-report --json`: what is still frozen per milestone, what is in the
+    crates, the bridges open, and the crates' totals."""
     cache: dict = {}
     files = doc["files"]
-    totals = doc["totals"]
     ratchet = doc.get("ratchet") or {}
     pace = doc.get("rate") or {}
-    per_day = pace.get("per_day")
     days = pace.get("active_days", 0)
-    # A pace from a handful of days or a handful of unsafe extrapolates noise (2026-10-16: one
-    # unsafe in two planning days gave "~232 d" for N2); below this sample there is no estimate.
-    if days < MIN_PACE_DAYS or pace.get("removed", 0) < MIN_PACE_REMOVED:
-        per_day = None
     base, since = ratchet.get("legacy_baseline"), ratchet.get("baseline_date")
     for f in files:
         f["crate"] = crate_of(f["path"])
     br = bridges(root)
 
     def tally() -> dict:
-        return {"bsd_files": 0, "bsd_unsafe": 0, "frozen": 0, "moved": 0, "redesigned": 0, "adapted": 0}
+        return {"frozen": 0, "frozen_unsafe": 0, "moved": 0, "redesigned": 0, "adapted": 0}
 
     own = {rid: tally() for rid in plan.ids + ["unassigned"]}
     files_of: dict[str, list[dict]] = {rid: [] for rid in own}
@@ -481,13 +451,10 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
         files_of[rid].append(f)
         t = own[rid]
         counted = f["module"] or f["unsafe"]
-        if f["crate"] == "bsd":
-            if counted:
-                t["bsd_files"] += 1
-            t["bsd_unsafe"] += f["unsafe"]
-        elif f["crate"] == "frozen":
+        if f["crate"] == "frozen":
             t["frozen"] += 1 if counted else 0
-        elif f["crate"] != "boot" and counted:
+            t["frozen_unsafe"] += f["unsafe"]
+        elif f["crate"] not in ("boot", "no crate") and counted:
             t["moved"] += 1
         if f["status"] in ("redesigned", "adapted"):
             t[f["status"]] += 1
@@ -495,29 +462,15 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
     open_bridges = {rid: sum(1 for x in br if x.get("paid_by") == rid) for rid in plan.ids}
 
     def finished(rid: str) -> bool:
-        """Complete: nothing of the row left in bsd (0.4), and no bridge it must pay; for N10,
-        nothing left frozen either (an earlier row does not owe what N10 thaws)."""
-        return (agg[rid]["bsd_files"] == 0 and agg[rid]["bsd_unsafe"] == 0
-                and (rid != "N10" or agg[rid]["frozen"] == 0)
-                and open_bridges.get(rid, 0) == 0)
+        """Complete: no bridge it must pay and, for N10, nothing left frozen (an earlier row
+        does not owe what N10 thaws)."""
+        return ((rid != "N10" or agg[rid]["frozen"] == 0) and open_bridges.get(rid, 0) == 0)
 
     def busy(rid: str) -> bool:
         return (agg[rid]["moved"] > 0 or agg[rid]["redesigned"] > 0) and not finished(rid)
 
-    def est(rid: str) -> str:
-        if not plan.has_patterns(rid):
-            return "—"
-        if finished(rid):
-            return "done" if plan.status_met(rid, finished) else "nothing in bsd"
-        if plan.status_met(rid, finished):
-            return "done (rest with bsd at N9)"
-        if not per_day:
-            return "n/a"
-        d = agg[rid]["bsd_unsafe"] / per_day
-        return "<0.1 d" if d < 0.1 else f"~{d:.1f} d"
-
-    crate_unsafe = {c: 0 for c in ("kernel", "abi", "entry", "hal", "lib", "bsd", "boot",
-                                "frozen")}
+    crate_unsafe = {c: 0 for c in ("kernel", "abi", "entry", "hal", "lib", "init",
+                                "boot", "frozen", "no crate")}
     crate_files = {c: 0 for c in crate_unsafe}
     for f in files:
         crate_unsafe[f["crate"]] += f["unsafe"]
@@ -527,11 +480,11 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
     baseline = (f"; baseline {base:,} on {since}, {days} active day{'s' if days != 1 else ''} "
                 "since" if base is not None and since else "")
     print(f"EmiBSD redesign progress — {_dt.date.today()} — LandingZone pin {pin[:12] or '?'} — "
-          f"docs/ZERO_UNSAFE.md v2 — bsd unsafe {crate_unsafe['bsd']:,}{baseline}")
+          f"docs/ZERO_UNSAFE.md v2 — unsafe outside the core {doc['totals']['legacy_unsafe']:,}{baseline}")
     print()
-    print("| Milestone | Title | Status | Files in bsd | Unsafe in bsd | Moved | Bridges open | "
-          "Redesigned | Est. left |")
-    print("|---|---|---|---:|---:|---:|---:|---:|---:|")
+    print("| Milestone | Title | Status | Frozen files | Frozen unsafe | In the crates | "
+          "Bridges open | Redesigned |")
+    print("|---|---|---|---:|---:|---:|---:|---:|")
     for r in plan.rows:
         rid = r["id"]
         if not plan.selected(rid, want):
@@ -539,16 +492,15 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
         t = agg[rid]
         if not plan.has_patterns(rid):
             cells = ["—"] * 5
-        elif not (t["bsd_files"] or t["moved"] or t["frozen"]):
+        elif not (t["moved"] or t["frozen"]):
             cells = ["no files match"] + ["—"] * 4
         else:
-            cells = [fmt(t["bsd_files"]) + (f" + {t['frozen']:,} frozen" if t["frozen"] else ""),
-                     fmt(t["bsd_unsafe"]), fmt(t["moved"]),
+            cells = [fmt(t["frozen"]), fmt(t["frozen_unsafe"]), fmt(t["moved"]),
                      fmt(open_bridges.get(rid, 0)),
                      fmt(t["redesigned"]) + (f" + {t['adapted']} adapted" if t["adapted"] else "")]
         indent = "&nbsp;&nbsp;" if rid in plan.is_child else ""
         print(f"| {indent}{rid} | {r['title']} | {plan.status(rid, finished, busy)} | "
-              + " | ".join(cells) + f" | {est(rid)} |")
+              + " | ".join(cells) + " |")
     print()
     print(f"Crates: kernel {crate_unsafe['kernel']:,} unsafe in {crate_files['kernel']:,} files; "
           f"abi {crate_unsafe['abi']:,} in {crate_files['abi']:,}; "
@@ -556,17 +508,17 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
           f"hal {crate_unsafe['hal']:,} in {crate_files['hal']:,}"
           + (f" (ceiling {hal_ceiling:,})" if hal_ceiling is not None else "")
           + f"; lib {crate_unsafe['lib']:,} in {crate_files['lib']:,}"
-          f"; bsd {crate_unsafe['bsd']:,} in {crate_files['bsd']:,}; "
+          f"; init {crate_unsafe['init']:,} in {crate_files['init']:,}; "
           f"boot loaders {crate_unsafe['boot']:,} in {crate_files['boot']:,} (outside the plan); "
           f"frozen until N10 {crate_unsafe['frozen']:,} in {crate_files['frozen']:,} "
           f"(sys/frozen/, in no crate). "
           f"Bridges open: {sum(1 for x in br if not x.get('frozen'))}, "
           f"frozen: {sum(1 for x in br if x.get('frozen'))}.")
-    stray = sorted(f["path"] for f in files_of["unassigned"]
-                   if f["crate"] == "bsd" and (f["module"] or f["unsafe"]))
+    stray = sorted(f["path"] for f in files
+                   if f["crate"] == "no crate" and (f["module"] or f["unsafe"]))
     if stray and not want:
-        print(f"Warning: {len(stray)} file{'s' if len(stray) != 1 else ''} in bsd no ROADMAP "
-              f"row names: {', '.join(stray[:10])}{', ...' if len(stray) > 10 else ''}.")
+        print(f"Warning: {len(stray)} file{'s' if len(stray) != 1 else ''} of sys/ in no "
+              f"crate: {', '.join(stray[:10])}{', ...' if len(stray) > 10 else ''}.")
     print()
 
     if want:
@@ -580,8 +532,8 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
             print()
             print("| File | Status | Crate | Unsafe | LZ lines | Rust lines | LZ sources |")
             print("|---|---|---|---:|---:|---:|---|")
-            order = {"bsd": 0, "hal": 1, "kernel": 2, "abi": 3, "entry": 4, "lib": 5, "boot": 6,
-                     "frozen": 7}
+            order = {c: i for i, c in enumerate(("no crate", "frozen", "hal", "kernel", "abi",
+                                                 "entry", "lib", "init", "boot"))}
             for f in sorted(sel, key=lambda f: (order[f["crate"]], -f["unsafe"], f["path"])):
                 srcs = by_path.get(f["path"], {}).get("lz", [])
                 vals = [lz_len.get(p) for p in srcs]
@@ -595,38 +547,30 @@ def unsafe_report(root: Path, want: str | None, doc: dict, plan: Plan, modules: 
             print()
 
     counts = {s: sum(1 for m in modules if m.get("status", "inherited") == s) for s in STATUSES}
-    print(f"Totals: {sum(crate_files.values()):,} files; bsd {crate_unsafe['bsd']:,} unsafe "
-          f"in {crate_files['bsd']:,} files (must reach 0 files at N9); kernel "
+    print(f"Totals: {sum(crate_files.values()):,} files; frozen {crate_unsafe['frozen']:,} "
+          f"unsafe in {crate_files['frozen']:,} files (N10's); kernel "
           f"{crate_unsafe['kernel']:,}; abi {crate_unsafe['abi']:,}; hal {crate_unsafe['hal']:,}; "
           f"lineage.toml: {counts['redesigned']} redesigned, {counts['adapted']} adapted, "
           f"{counts['inherited']} inherited.")
     if base is None or not since:
         print("Pace: n/a: unsafe-budget.toml's [ratchet] records no legacy_baseline and "
               "baseline_date.")
-    elif per_day:
-        print(f"Pace: {pace['removed']:,} unsafe removed over {days} active days since "
-              f"{since} (baseline {base:,}, the v1 legacy count until N2.4's tool): "
-              f"{per_day:,.1f} a day. All of bsd at that pace: "
-              f"~{crate_unsafe['bsd'] / per_day:.1f} d.")
     else:
-        print(f"Pace: n/a: {days} active day{'s' if days != 1 else ''} since the baseline "
-              f"({since}, {base:,}), {pace.get('removed', 0):,} removed; the "
-              f"estimate needs {MIN_PACE_DAYS} active days and {MIN_PACE_REMOVED} unsafe removed.")
+        print(f"Pace: {pace.get('removed', 0):,} unsafe removed over {days} active day"
+              f"{'s' if days != 1 else ''} since {since} (baseline {base:,}); nothing of it is "
+              "left to extrapolate.")
     print()
     print("Method: one source, `cargo xtask unsafe-report --json`; this script reads no Rust. "
           "A file's crate comes from its path (docs/ZERO_UNSAFE.md section 0): sys/hal/, "
-          "sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates sys/lib/sysdefs/, libkern/, libz/, crypto/, forbid), the boot loaders (sys/boot/, outside the "
-          "plan), and bsd for everything else under sys/ (the LZ tree, legacy, its boot entry sys/bsd/stand/ included); sys/frozen/ (amd64's files and ntfs) is in no crate "
-          "until N10 and counted apart. A file belongs "
+          "sys/kernel/, sys/abi/, sys/entry/, lib (the leaf crates under sys/lib/, "
+          "forbid), init (init/) and the boot loaders (sys/boot/, outside the plan); "
+          "sys/frozen/ (amd64's files and ntfs) is in no crate until N10. A file belongs "
           "to the N row whose scope cell names its path in backticks (a directory, a file or a "
           "glob), the most specific pattern winning; a row whose scope is prose resolves "
-          "nothing; a parent row adds its lettered children's. Files in bsd and Unsafe in bsd "
-          "are the exit criterion: a row is complete when both are 0 and no bridge names it in "
-          "`paid_by` (bridges.toml). Moved = the row's files already in hal, kernel or abi. "
-          "Redesigned = lineage.toml's redesigned modules, adapted shown apart. Est. left = "
-          "Unsafe in bsd / the pace, the unsafe removed per active day (a day with a commit) "
-          "since the ratchet's baseline; n/a before 5 active days and 100 unsafe removed. It is "
-          "a linear extrapolation: it measures the past and promises nothing.")
+          "nothing; a parent row adds its lettered children's. Frozen files and Frozen unsafe "
+          "are what N10 thaws or drops. In the crates = the row's files in a crate of the "
+          "plan. "
+          "Redesigned = lineage.toml's redesigned modules, adapted shown apart.")
 
 
 def new_tally() -> dict:

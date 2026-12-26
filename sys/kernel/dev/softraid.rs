@@ -70,8 +70,8 @@
 //!   test, so a `WRITE(16)` through the volume's SCSI pass-through could write the chunks'
 //!   metadata area (`docs/OPENBSD_BUGS.md`).
 //! - `sr_block_get` allocates with `malloc(9)` (`M_DEVBUF`, `M_NOWAIT`, zeroed) instead of
-//!   `dma_alloc(9)`, whose pools are still `bsd`'s: arm64's QEMU machine has no DMA
-//!   constraint, and a chunk's driver loads any kernel address through `bus_dma(9)`.
+//!   `dma_alloc(9)`: arm64's QEMU machine has no DMA constraint, and a chunk's driver loads
+//!   any kernel address through `bus_dma(9)`.
 //! - A discipline without `sd_start_discipline` that is not a system disk panics with a
 //!   message instead of calling through `NULL` (no discipline of the C's is such).
 //! - Metadata read from a chunk (B2) is refused, not trusted: an optional item whose
@@ -4446,8 +4446,8 @@ fn sr_rebuild_io(
 /// percent, records the progress. Once done the chunk is online. An abort
 /// (`sr_discipline_shutdown`) is seen after each step's save.
 ///
-/// The step's buffer is a 64 KB array of `malloc(9)` (the C's `dma_alloc`, whose pools are
-/// still `bsd`'s, as `sr_block_get`'s). A volume whose sector size is under `DEV_BSIZE` is not
+/// The step's buffer is a 64 KB array of `malloc(9)` (the C's `dma_alloc`, as
+/// `sr_block_get`'s). A volume whose sector size is under `DEV_BSIZE` is not
 /// rebuilt (the C divides by zero), and a unit the volume no longer has (its pool taken by a
 /// shutdown the C would race into freed memory) ends the rebuild as a failed step does.
 pub fn sr_rebuild(sd: &SdRef, save: SrMetaSaveFn) {

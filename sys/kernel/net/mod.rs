@@ -18,7 +18,7 @@
 
 /* <CODE> */
 //! The network stack (N6): the mbuf and its tags (N6.1), then the sockets, the interfaces,
-//! the routing and the protocols as they move from `bsd`.
+//! the routing and the protocols.
 
 pub mod art;
 pub mod bpf;

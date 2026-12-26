@@ -1313,8 +1313,7 @@ mod tests {
     // the padding and the trailer over all their inputs; the header strip over every place in
     // chains of several shapes, shared clusters included, with and without a new one; the
     // retry of a crypto request over drivers that move, refuse or keep its session; the whole
-    // transform (`mod transform`); and the counters. `bsd`'s `sys/bsd/netinet/ip_esp.rs` compares the window and the strip with the
-    // running ones.
+    // transform (`mod transform`); and the counters.
 
     use std::collections::BTreeSet;
     use std::vec::Vec;
@@ -1955,8 +1954,7 @@ mod tests {
 
     mod transform {
         // ESP itself: the vectors of its RFCs and of the drafts the C's regress has, every suite
-        // out and in again, what is refused and what a refusal leaves, and `init`. `bsd`'s
-        // `sys/bsd/netinet/ip_esp.rs` compares both directions with the running transform.
+        // out and in again, what is refused and what a refusal leaves, and `init`.
 
         use ::crypto::aead::chachapoly_vectors::CHACHAPOLY_VECTORS;
         use ::crypto::base::testutil::{XorShift, hex};

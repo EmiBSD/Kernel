@@ -54,7 +54,7 @@
 
 /* <CODE> */
 //! `<dev/mii/miidevs.h>`: the MII OUIs and PHY models, the subset the ported PHY drivers
-//! name (rlphy(4), rgephy(4), and `bsd`'s inphy(4), lxtphy(4) and dcphy(4)).
+//! name (rlphy(4), rgephy(4), and `sys/frozen/`'s inphy(4), lxtphy(4) and dcphy(4)).
 //!
 //! Upstream: sys/dev/mii/miidevs.h @ 3ce1f3f79392
 //! LZ: sys/dev/mii/miidevs.rs@e8249449d905

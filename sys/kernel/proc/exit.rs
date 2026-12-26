@@ -61,8 +61,8 @@
 //! Upstream: sys/kern/kern_exit.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_exit.rs@3c62ede68802
 //!
-//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): `init`'s death
-//! (`init_exited`, the QEMU exit of the smokes), the machine's pmap (`pmap_deactivate`, `pmap_purge`, N4.8/N10).
+//! `init`'s death is the process glue's ([`ProcGlue::init_exited`], the QEMU exit of the
+//! smokes).
 //!
 //! ## Deviations
 //! - `stopprofclock`/`prof_write` (`subr_prof.c`) are reported once.
@@ -92,7 +92,6 @@
 //! - `dowait6` takes its out-parameters as `Option<&mut>` and returns the pid (0 for
 //!   `WNOHANG` with nothing to report).
 
-use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::Ordering;
 use sysdefs::base::errno::Errno;
@@ -1038,14 +1037,6 @@ pub fn process_zap<G: ProcGlue>(pr: ProcessRef<G>) {
         None => kpanic(format_args!("process_zap: no main thread")),
     }
     drop(pr);
-}
-
-/// `p` as the pinned running thread for `f` (`curproc`), checked to be `p`.
-pub fn with_self<G: ProcGlue, R>(p: &Thread<G>, f: impl FnOnce(Pin<&Thread<G>>) -> R) -> R {
-    hal::cpu::thread::with_current::<Thread<G>, _>(|cur| {
-        kassert!(ptr::eq::<Thread<G>>(cur.get_ref(), p));
-        f(cur)
-    })
 }
 /* </CODE> */
 

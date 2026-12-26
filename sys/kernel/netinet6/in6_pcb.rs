@@ -358,7 +358,7 @@ pub fn in6_pcbaddrisavail<G: ProcGlue>(
 /// port must be specified. If the socket has no local address yet, one is picked (and a local
 /// port, if it has none either). Eventually, flow labels will have to be dealt with here, as
 /// well. `p` is `curproc` (the port pick's privilege), `net` the net lock's proof. The flow id
-/// (`NSTOEPLITZ`) is `bsd`'s adapter's, after (`kernel::netinet::in_pcb`'s deviations).
+/// (`NSTOEPLITZ`) is set here too, as the C's (`crate::net::toeplitz`).
 pub fn in6_pcbconnect<G: ProcGlue>(
     inp: &Inpcb<G>,
     nam: &Mbuf,

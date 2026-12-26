@@ -155,7 +155,7 @@
 //!   `vfs.generic.bcachestat` (as `nchstats`); the tunables (`lodirtypages`, `targetpages`,
 //!   ...) are atomics, written under the cache's lock.
 //! - `getblk` and `buf_get` return `Option` (the C's NULL); `incore` is a `bool`.
-//! - The cleaner's `TRACEPOINT`s (`dt(4)`) are not configured, nor is `HIBERNATE`
+//! - The cleaner's `TRACEPOINT`s (`dt(4)`) are not ported; `HIBERNATE` is not configured
 //!   (`hibernate_suspend_bufcache`); the DDB printer `bcstats_print` waits for the ddb
 //!   command loop (`db_command.c`).
 //! - `buf_get` returns NULL when `pool_get(PR_WAITOK)` fails (at the pool's hard limit), which
@@ -356,7 +356,7 @@ impl Default for Bcstats {
 
 /// A vnode's buffers (the `[B]` fields of `struct vnode`): its tree by logical block and its
 /// clean and dirty lists, a cell of the cache's lock; the writes in progress and the flags
-/// interrupts read. Embedded in `bsd`'s vnode, which lives for ever (vnodes are never freed,
+/// interrupts read. Embedded in the vnode, which lives for ever (vnodes are never freed,
 /// only recycled); its owner, the vnode itself, is set once ([`VnodeBufs::set_owner`]).
 pub struct VnodeBufs {
     /// The vnode, as the cache asks things of it.
@@ -507,7 +507,7 @@ pub trait BufVnode: Sync {
     /// `LIST_REMOVE(vp, v_synclist)`: off the syncer's worklist (`VBIOONSYNCLIST` cleared by
     /// the caller).
     fn syncer_remove(&'static self);
-    /// The vnode as `bsd` knows it, for `bsd`'s adapter (`bp->b_vp`).
+    /// The vnode behind the trait (`bp->b_vp`), named by downcasting.
     fn as_any(&'static self) -> &'static dyn core::any::Any;
 }
 
@@ -651,7 +651,7 @@ pub(crate) fn syncer_word() -> usize {
     SYNCER.load(Mem::Relaxed)
 }
 
-/// `syncerproc = curproc`: the syncer thread says who it is (`bsd`'s `syncer_thread`).
+/// `syncerproc = curproc`: the syncer thread says who it is (`syncer_thread`).
 pub fn set_syncer(word: usize) {
     SYNCER.store(word, Mem::Relaxed);
 }
@@ -916,9 +916,9 @@ pub(crate) enum Doread {
     Released,
 }
 
-/// When `getblk` parks the token it gives, for `bsd`'s legacy callers, who name the buffer by
-/// address with its token parked in it: inside getblk's own section of the cache's lock, so
-/// the park costs no section of its own.
+/// When `getblk` parks the token it gives, for callers that name the buffer by
+/// address with its token parked in it (only tests and benches do): inside getblk's own
+/// section of the cache's lock, so the park costs no section of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Park {
     /// Never: the caller takes the token.
@@ -1012,7 +1012,7 @@ fn io_result(bp: &Buf) -> Result<(), Errno> {
 }
 
 /// `biowait(bp)` for a buffer whose busy token stays where it is (parked in it by the driver's
-/// `biodone`, as `bsd`'s callers that name the buffer by address keep it): waits for `B_DONE`
+/// `biodone`): waits for `B_DONE`
 /// and gives the I/O's error value.
 pub fn biowait_buf(bp: &Buf) -> Result<(), Errno> {
     kassert!(!bp.isset(B_ASYNC));
@@ -1181,8 +1181,9 @@ pub fn bread_whole_or_release(
     }
 }
 
-/// [`bread`] for `bsd`'s legacy callers: the buffer with its token parked in it, as a counted
-/// link (no section of the cache's lock of its own for the park).
+/// [`bread`] for a caller that names the buffer by address (tests and benches do): the buffer
+/// with its token parked in it, as a counted link (no section of the cache's lock of its own
+/// for the park).
 pub fn bread_parked(
     vb: &'static VnodeBufs,
     blkno: Daddr,
@@ -1682,8 +1683,8 @@ pub fn brelse(t: BufRef) {
     brelse_locked(&mut g, t);
 }
 
-/// [`brelse`] of a buffer whose token is parked in it (`bsd`'s legacy callers, which hold the
-/// buffer by address): the token taken back and the buffer released in one section of the
+/// [`brelse`] of a buffer whose token is parked in it (its caller
+/// holds the buffer by address): the token taken back and the buffer released in one section of the
 /// cache's lock. `false`, with nothing done, when no token is parked (a driver's own idle
 /// buffer, whose token the caller makes).
 pub fn brelse_parked(bp: &Buf) -> bool {
@@ -1852,8 +1853,9 @@ pub(crate) fn getblk_whole(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> B
     }
 }
 
-/// [`getblk`] for `bsd`'s legacy callers: the buffer with its token parked in it, as a
-/// counted link (a cached one's parked in getblk's own section of the cache's lock).
+/// [`getblk`] for a caller that names the buffer by address (tests and benches do): the buffer
+/// with its token parked in it, as a counted link (a cached one's parked in getblk's own
+/// section of the cache's lock).
 pub fn getblk_parked(
     vb: &'static VnodeBufs,
     blkno: Daddr,
@@ -2093,7 +2095,7 @@ pub fn buf_daemon() -> ! {
             let Some(r) = g.dirty.first().map(counted) else {
                 break;
             };
-            // TRACEPOINT(vfs, cleaner, ...): dt(4), not configured.
+            // TRACEPOINT(vfs, cleaner, ...): dt(4), not ported.
 
             if unclean_pages() < LODIRTYPAGES.load(Mem::Relaxed)
                 && BCSTATS.kvaslots_avail.load(Mem::Relaxed) > 2 * RESERVE_SLOTS
@@ -2397,7 +2399,7 @@ pub fn bufcache_take(g: &mut Cache, bp: &Buf) {
 
     let pages = bufpages_of(bp);
 
-    // TRACEPOINT(vfs, bufcache_take, ...): dt(4), not configured.
+    // TRACEPOINT(vfs, bufcache_take, ...): dt(4), not ported.
 
     let m = if bp.isset(B_DELWRI) {
         bc_add(&BCSTATS.numdirtypages, -pages);
@@ -2459,7 +2461,7 @@ pub fn bufcache_release(g: &mut Cache, bp: &Buf) {
     kassert!(bp.isset(B_BC));
     let pages = bufpages_of(bp);
 
-    // TRACEPOINT(vfs, bufcache_rel, ...): dt(4), not configured.
+    // TRACEPOINT(vfs, bufcache_rel, ...): dt(4), not ported.
 
     let m = Member::counted(bp);
     if bp.isset(B_DELWRI) {
@@ -3224,7 +3226,7 @@ mod tests {
     }
 
     /// LZ's `delayed_writes_go_dirty_and_vflushbuf_writes_them`, on the kernel's halves:
-    /// `vflushbuf`'s loop over `vnode_dirty_scan` (as `bsd`'s `vflushbuf` runs it) and
+    /// `vflushbuf`'s loop over `vnode_dirty_scan` (as `vflushbuf` runs it) and
     /// `vinvalbuf_bufs` with `V_SAVE`.
     #[test]
     fn a_dirty_scan_flushes_delayed_writes_and_vinvalbuf_saves_them() {

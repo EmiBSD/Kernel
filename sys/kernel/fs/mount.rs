@@ -180,7 +180,7 @@ use crate::proc::ProcGlue;
 pub use sysdefs::base::malloc::M_MOUNT;
 
 /// `struct vfsconf`: filesystem configuration information. One of these exists for each
-/// type of filesystem supported by the kernel (`vfsconflist[]`, `bsd`'s `vfs_init.rs`).
+/// type of filesystem supported by the kernel (`vfsconflist[]`).
 pub struct Vfsconf<G: ProcGlue> {
     /// `vfc_vfsops`: filesystem operations vector.
     pub vfc_vfsops: &'static dyn Vfs<G>,
@@ -309,7 +309,7 @@ pub struct Mount<G: ProcGlue> {
     /// `f_owner`, as the statistics last left them (written under their lock, read without
     /// it).
     words: [AtomicU32; 6],
-    /// `mnt_data`: private data, as the C's word (the file systems still in `bsd`).
+    /// `mnt_data` as the C's word: only ntfs (`sys/frozen/`, N10) keeps its structure behind it.
     data: AtomicPtr<c_void>,
     /// `mnt_data` of a kernel file system: its per-mount structure, counted and typed (an
     /// erased `MArc`; the module's redesign).
@@ -346,7 +346,7 @@ impl<G: ProcGlue> Mount<G> {
         }
     }
 
-    /// A mount outside `vfs_mount_alloc`, for a test double (`bsd`'s file systems' unit tests
+    /// A mount outside `vfs_mount_alloc`, for a test double (the file systems' unit tests
     /// build one by hand), of the type `vfc` when given; on no list, not busy.
     #[cfg(any(test, feature = "doubles"))]
     pub fn new_unpooled(vfc: Option<&'static Vfsconf<G>>) -> Self {

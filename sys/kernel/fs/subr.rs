@@ -274,7 +274,7 @@ pub struct FreeLists<G: ProcGlue> {
 /// The free lists' guard: the witness of every vnode's `[B]` hold count.
 pub type ListsGuard<'a, G> = MutexedGuard<'a, FreeLists<G>>;
 
-/// The vnode and mount tables of one glue's processes: `bsd`'s `static`, or a test thread's.
+/// The vnode and mount tables of one glue's processes: the kernel's `static`, or a test thread's.
 pub struct VfsTables<G: ProcGlue> {
     /// `namei_pool` (`"namei"`): the pathname buffers.
     pub namei: BoxPool<[u8; sysdefs::base::param::MAXPATHLEN]>,

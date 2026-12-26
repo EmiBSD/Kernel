@@ -75,8 +75,8 @@ ramdisks := (if has_amd64 == "true" { "-f target/userland/amd64/ramdisk.ffs" } e
 reject := "--reject 'uptime went backwards'"
 
 # Every smoke and smoke2 run boots the MULTIPROCESSOR kernel, the only one built since
-# decision 40 (2026-10-17: `multiprocessor` is a default feature of `bsd`, and the kernel
-# refuses to compile without it; MP is the configuration that matters, as GENERIC.MP is in
+# decision 40 (2026-10-17: the kernel is MULTIPROCESSOR code only, with no option for it;
+# MP is the configuration that matters, as GENERIC.MP is in
 # OpenBSD). Since 2026-10-07 (the user's decision, replacing
 # the four processors of 2026-10-03) they boot it on `ncpu` processors, two by default: every
 # MP bug found so far needs only two CPUs. `EMIBSD_NCPU=4` (or `just ncpu=4 <recipe>`; it is

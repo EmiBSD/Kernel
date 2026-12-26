@@ -222,7 +222,7 @@
 //! - The members are atomics, read-mostly cells and links by the C's legend: `rt_dest` an
 //!   owned `M_RTABLE` copy, immutable; `rt_gateway`, `rt_gwroute` and `rt_parent`
 //!   `ReadMostly` cells (\[X\]/\[N\]: no single witness expresses "exclusive net lock, or shared
-//!   with the kernel lock", and `bsd`'s readers hold the net lock detached); `rt_flags`,
+//!   with the kernel lock"); `rt_flags`,
 //!   `rt_ifidx`, `rt_labelid`, `rt_priority` relaxed atomics; `rt_ifa` (N6.5e) a net cell
 //!   holding the address's counted handle (`kernel::net::if_var::IfaddrRef`, `ifaref`): given
 //!   to the constructor (`rtrequest` also runs under shared holdings, where no writer exists),

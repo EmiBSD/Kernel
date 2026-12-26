@@ -145,9 +145,7 @@
 //!   operation (sys/sys/vnode.rs:640-1170) -> the trait [`Vnops<G>`]: one method per slot
 //!   with the C's arguments (out-parameters stay `&mut`), each defaulting to the wrapper's
 //!   answer to a NULL slot (`EOPNOTSUPP`), so a table states only what it fills, as a C table
-//!   does. `bsd`'s file systems keep their `static` tables of the old shape: `bsd` implements
-//!   the trait on its `Vops` (packing the argument structures), so every
-//!   `getnewvnode(tag, mp, &FOO_VOPS)` keeps its spelling. `struct vfsops` the same, as
+//!   does. `struct vfsops` the same, as
 //!   [`Vfs<G>`] (the C's 13 members; `vfs_checkexp`, the NFS server's, is [`Vfs::checkexp`]
 //!   since N6.7b0, the client's export rights by value, D-6).
 //! - `struct ucred *a_cred` with its `NOCRED`/`FSCRED` sentinels is [`Cred`], an enum of the
@@ -183,10 +181,9 @@ use crate::net::mbuf::Mbuf;
 use crate::proc::cred::Ucred;
 use crate::proc::{ProcGlue, Thread};
 
-/// `struct componentname` of the glue `G` (`bsd`'s until N5.3's switch, the kernel's
-/// `fs::namei::Componentname` for the test glues).
+/// `struct componentname` of the glue `G` (`fs::namei::Componentname`).
 pub type Cn<'a, G> = super::namei::Componentname<'a, G>;
-/// `struct nameidata` of the glue `G` (`bsd`'s until N5.3).
+/// `struct nameidata` of the glue `G`.
 pub type Nd<'a, G> = super::namei::Nameidata<'a, G>;
 
 /// `struct ucred *` as a vnode operation receives it: a real credential, NULL or one of the
@@ -270,11 +267,12 @@ impl core::fmt::Debug for Cred<'_> {
 }
 
 /// The buffer of `VOP_STRATEGY` and `VOP_BWRITE` (`struct buf *`): its owner's token, or a
-/// buffer `bsd` lent (its token parked in it, N5.1's `lend`), passed on as it came.
+/// lent buffer (its token parked in it), passed on as it came: `bsd`'s callers lent them, and
+/// since they are gone only this module's tests make one.
 pub enum IoBuf {
     /// The busy buffer's token.
     Token(BufRef),
-    /// A busy buffer lent to `bsd`, its token parked in it.
+    /// A busy buffer lent by address, its token parked in it.
     Lent(&'static Buf),
 }
 
@@ -605,11 +603,6 @@ pub trait Vnops<G: ProcGlue>: Sync + 'static {
     /// `vop_bwrite`.
     fn bwrite(&self, bp: IoBuf) -> Result<(), Errno> {
         Err(Errno::EOPNOTSUPP)
-    }
-    /// The table as `bsd` knows it (its `Vops`), for `bsd`'s adapters; the kernel's own
-    /// tables answer `None`.
-    fn as_any(&self) -> Option<&dyn core::any::Any> {
-        None
     }
 }
 
@@ -1552,6 +1545,7 @@ mod tests {
         // The second vnode's table is empty: an operation asked of it would say so.
         let (vp, other) = (new(), getnewvnode(VT_NON, None, &NOTHING).unwrap());
         vp.set_vtype(VDIR);
+        other.set_vtype(VREG);
         let cr = Ucred::new();
         let cred = Cred::real(&cr);
         let mut va = Vattr::new();

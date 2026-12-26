@@ -57,7 +57,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `arc4random(9)` and `arc4random_uniform(9)` for the crates above `bsd`: the kernel's map
+//! `arc4random(9)` and `arc4random_uniform(9)` for `hal` and the crates above it: the kernel's map
 //! draws its address randomisation from them (`uvm_map_hint`, `uvm_map_pie`, the address
 //! selectors of `uvm_addr.c`, N3.5).
 //!
@@ -78,8 +78,8 @@
 //! - `rnd.c`'s `arc4random` is reached through the existing `Random` bridge (arm64's ASID
 //!   allocator's): its reader was `hal`'s alone; this module is its public face.
 //! - `arc4random_uniform` is re-expressed over [`arc4random`] with the C's rejection of the
-//!   low `2**32 % upper_bound` values, so the result is unbiased; the kernel's own
-//!   (`kernel::dev::rnd`) serves `bsd`'s legacy callers.
+//!   low `2**32 % upper_bound` values, so the result is unbiased, as the
+//!   kernel's own (`kernel::dev::rnd`).
 //! - N4.7b: [`enqueue_randomness`], the bridge's second member, for the terminal's
 //!   per-character call (`ttyinput`).
 //! - N6.6a0: [`arc4random_buf`], the bridge's third member (`Random::random_buf`, `rnd.c`'s
@@ -92,8 +92,8 @@ pub use crate::vm::pmap::Random;
 use crate::assert::hal_panic;
 use crate::bridges;
 
-/// `arc4random(9)`: one word from `bsd`'s ChaCha20 generator; `panic(9)` before the bridge
-/// is registered.
+/// `arc4random(9)`: one word from the kernel's ChaCha20 generator (`kernel::dev::rnd`);
+/// `panic(9)` before the bridge is registered.
 pub fn arc4random() -> u32 {
     match bridges::random() {
         Some(r) => r.random_u32(),
@@ -101,7 +101,7 @@ pub fn arc4random() -> u32 {
     }
 }
 
-/// `arc4random_buf(9)`: `buf` filled with bytes of `bsd`'s ChaCha20 generator, whatever its
+/// `arc4random_buf(9)`: `buf` filled with bytes of the same generator, whatever its
 /// length; `panic(9)` before the bridge is registered.
 pub fn arc4random_buf(buf: &mut [u8]) {
     match bridges::random() {
@@ -118,7 +118,7 @@ pub fn arc4random_uniform(upper_bound: u32) -> u32 {
     uniform_with(upper_bound, arc4random)
 }
 
-/// `enqueue_randomness(val)`: `val` mixed into `bsd`'s entropy pool (the terminal's input
+/// `enqueue_randomness(val)`: `val` mixed into the entropy pool (the terminal's input
 /// characters, `tty.c`'s `ttyinput`; the timecounters' first readings and the clock steps,
 /// `kern_tc.c`); nothing before the bridge is registered (no generator to feed yet).
 pub fn enqueue_randomness(val: u32) {

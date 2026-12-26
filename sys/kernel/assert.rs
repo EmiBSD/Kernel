@@ -24,11 +24,10 @@
 //! unchanged, on the host it is the unwinding panic `#[should_panic]` sees.
 //!
 //! [`kassert`] is `KASSERT(9)`: active under feature `diagnostic` (OpenBSD's `option
-//! DIAGNOSTIC`, which `bsd`'s feature of the same name turns on here), with the message
+//! DIAGNOSTIC`, which the image's feature of the same name turns on here), with the message
 //! `__assert` prints (`kernel diagnostic assertion "e" failed: file "f", line n`); without the
 //! feature the expression is type-checked and not evaluated, as the C's empty macro. The
-//! macros are exported for `bsd`, whose own went with its `printf(9)` (N9.11); the feature asked
-//! is that of the crate that asserts.
+//! macros are exported; the feature asked is that of the crate that asserts.
 
 use core::fmt;
 

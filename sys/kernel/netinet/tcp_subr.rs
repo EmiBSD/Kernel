@@ -1581,8 +1581,7 @@ fn signature_digest(
 /// (`tcp_syn_hash_size`, `tcp_syn_use_limit`, which a test may change through `tcp_sysctl`)
 /// given back their initial values. The pcb tables are reset by `in_pcbinit` itself; the
 /// counters (compared by difference, and bumped by other modules' tests
-/// meanwhile) and the ISN secret (set once) hold no memory and stay. `bsd`'s host tests run
-/// the kernel's TCP over their glue since N6.6a5 and call it from their network setup.
+/// meanwhile) and the ISN secret (set once) hold no memory and stay.
 #[cfg(any(test, feature = "doubles"))]
 pub fn tcp_test_reset<G: ProcGlue>() {
     let tcp = &crate::net::domain::net::<G>().tcp;

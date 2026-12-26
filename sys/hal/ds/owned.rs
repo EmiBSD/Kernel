@@ -2876,23 +2876,22 @@ impl<T: Pooled> SlistLink<T> {
     }
 
     /// Links `b` into this empty link through a shared borrow (the tail element of an
-    /// [`OwnedSlist`], which no `&mut` must name: `bsd` may hold it by address on another CPU
-    /// meanwhile, as wg's serial queue did until N8.4b), O(1). `panic(9)` when the link holds
+    /// [`OwnedSlist`], which no `&mut` must name: LZ's wg serial queue held it by address on
+    /// another CPU meanwhile, until N8.4b), O(1). `panic(9)` when the link holds
     /// an element (the tail's premise broken) or `b` is of another pool than `T::POOL`.
     ///
     /// An atomic load of the word, a null test, then an atomic store of `b`'s pointer: no
     /// read-modify-write is needed, since nothing else writes the word between the two. The
     /// callers (`OwnedSlist::push_tail` and `concat`, this module's only ones) hold the
-    /// list mutably, which excludes every other writer of its elements' links, and the code
-    /// that names the element by address meanwhile (`bsd`'s crypt CPU) never writes
-    /// `m_nextpkt`. The invariant holds after the store (the word names an item whose box is
-    /// given up for it, `into_raw` right after the store, and whose one owner is the link),
-    /// and no reference made through the link is affected (none exists while the word is
-    /// null: `get` answered `None`, and `get_mut` and `take` need `&mut self`). `Relaxed`, as
-    /// every other word of a list: the list's readers of this link are its owner under the
-    /// `&mut` borrow it changes the list by, or code ordered after the change by the lock
-    /// that guards the list (the `bsd` adapters' `ml_*` under the list's mutex), whose
-    /// release and acquire publish the element with the pointer.
+    /// list mutably, which excludes every other writer of its elements' links, and no
+    /// safe code writes an element's link without that borrow. The invariant holds after the
+    /// store (the word names an item whose box is given up for it, `into_raw` right after the
+    /// store, and whose one owner is the link), and no reference made through the link is
+    /// affected (none exists while the word is null: `get` answered `None`, and `get_mut` and
+    /// `take` need `&mut self`). `Relaxed`, as every other word of a list: the list's readers
+    /// of this link are its owner under the `&mut` borrow it changes the list by, or code
+    /// ordered after the change by the lock that guards the list (an `mbuf_queue`'s mutex),
+    /// whose release and acquire publish the element with the pointer.
     #[inline]
     fn fill(&self, b: PoolBox<T>) {
         if !ptr::eq(PoolBox::pool(&b), T::POOL) {
@@ -3068,7 +3067,7 @@ impl<A: SlistAdapter> OwnedSlist<A> {
         Self::check_alone(&b);
         let t = Self::tail_of(&b);
         // The last element's link is filled through a shared borrow: no `&mut` to the
-        // element, which `bsd` may hold by address on another CPU (`SlistLink::fill`).
+        // element (`SlistLink::fill`).
         match self.last() {
             Some(last) => A::link(last).fill(b),
             None => drop(self.head.set(b)),

@@ -26,6 +26,12 @@
 //! the last commit's time), `USER`, `EMIBSD_BUILD_HOST` (the justfile passes `hostname -s`) and
 //! `EMIBSD_BUILD_DIR` (the source directory: `sys/`, the parent of `CARGO_MANIFEST_DIR`, when
 //! unset; `just dist-arm64` names a neutral `build@emibsd:/usr/src/sys`).
+//!
+//! Only a build for the kernel's own target reads them (`target_os` is `none` there, which
+//! `rustc --print cfg` says of `aarch64-emibsd-none-softfloat`). A host build, the tests' and
+//! `cargo check`'s, is no kernel: it takes the defaults below and a fixed directory and depends
+//! on none of the variables, so that a commit, which changes the first two, does not compile
+//! this crate and its tests again.
 
 use std::env;
 use std::path::Path;
@@ -71,13 +77,34 @@ fn date_string(epoch: i64) -> String {
     )
 }
 
-/// An environment variable the build depends on, `default` when unset or empty.
+/// Whether this is a build for the kernel's own target, not one for the host.
+fn for_the_kernel() -> bool {
+    env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "none")
+}
+
+/// An environment variable a kernel's build depends on, `default` when unset or empty; the
+/// host's builds take `default` and do not depend on it.
 fn input(name: &str, default: &str) -> String {
+    if !for_the_kernel() {
+        return default.to_string();
+    }
     println!("cargo:rerun-if-env-changed={name}");
     match env::var(name) {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => default.to_string(),
     }
+}
+
+/// The source directory: `sys/`, the parent of this package's own; for the host, a fixed one.
+fn source_dir() -> String {
+    if !for_the_kernel() {
+        return "/usr/src/sys".to_string();
+    }
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    Path::new(&manifest_dir).parent().map_or_else(
+        || manifest_dir.clone(),
+        |p| p.to_string_lossy().into_owned(),
+    )
 }
 
 /// The `newvers.sh` part: `${v}`, `${t}`, `${u}`, `${h}`, `${d}`.
@@ -89,13 +116,7 @@ fn newvers() {
     let epoch = input("SOURCE_DATE_EPOCH", "0").parse::<i64>().unwrap_or(0);
     let user = input("USER", "unknown");
     let host = input("EMIBSD_BUILD_HOST", "localhost");
-    // The source directory is `sys/`, the parent of this package's own.
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let sys_dir = Path::new(&manifest_dir).parent().map_or_else(
-        || manifest_dir.clone(),
-        |p| p.to_string_lossy().into_owned(),
-    );
-    let dir = input("EMIBSD_BUILD_DIR", &sys_dir);
+    let dir = input("EMIBSD_BUILD_DIR", &source_dir());
 
     println!("cargo:rustc-env=EMIBSD_VERS_BUILD={build}");
     println!("cargo:rustc-env=EMIBSD_VERS_DATE={}", date_string(epoch));
