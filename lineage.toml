@@ -15807,7 +15807,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/proc/exec_elf.rs"
 lz = ["sys/sys/exec_elf.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
+notes = "N9.0.11: ELF_TARG_VER, from kernel::proc::exec_elf. N9.0.7: c_abi! binds it to its C header. N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
 [[module.fn]]
 lz = "sys/sys/exec_elf.rs::Aux64Info::to_bytes"
 native = []
@@ -15818,7 +15818,7 @@ reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole aft
 rust = "sys/lib/sysdefs/proc/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
+notes = "N9.0.11: EXEC_* and VMCMD_*, which the header shows a program, from kernel::proc::exec and exec_subr. N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
 [[module.fn]]
 lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []
@@ -35171,7 +35171,7 @@ rust = "sys/kernel/proc/exec.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_exec.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "hardening: the credentials and the promises are the process's once its other threads have stopped (ExecTurn::take; OPENBSD_BUGS 1027, 1044); N8 pointer authentication keys: the seed is drawn with arc4random_buf where the C's setregs draws it and wiped once the pmap has it; N8.9d: sigcode_image, the bytes of the trampoline's object, for the core dump, which cannot read an execute-only page; N8.9a: unveil_destroy and ps_uvdone directly, no glue; N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
+notes = "N9.0.11: EXEC_* are sysdefs::proc::exec's. hardening: the credentials and the promises are the process's once its other threads have stopped (ExecTurn::take; OPENBSD_BUGS 1027, 1044); N8 pointer authentication keys: the seed is drawn with arc4random_buf where the C's setregs draws it and wiped once the pmap has it; N8.9d: sigcode_image, the bytes of the trampoline's object, for the core dump, which cannot read an execute-only page; N8.9a: unveil_destroy and ps_uvdone directly, no glue; N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
 
 [[module.fn]]
 lz = "sys/kern/kern_exec.rs::execve_common"
@@ -35262,7 +35262,7 @@ rust = "sys/kernel/proc/exec_elf.rs"
 crate = "kernel"
 lz = ["sys/kern/exec_elf.rs"]
 status = "redesigned"
-notes = "N8.9b: the first command of the base segment alone is VMCMD_BASE (docs/OPENBSD_BUGS.md 642); N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf, which LZ never ported, is coredump_elf.rs (N8.9d)"
+notes = "N9.0.11: ELF_TARG_VER is sysdefs::proc::exec_elf's. N8.9b: the first command of the base segment alone is VMCMD_BASE (docs/OPENBSD_BUGS.md 642); N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf, which LZ never ported, is coredump_elf.rs (N8.9d)"
 
 [[module.fn]]
 lz = "sys/kern/exec_elf.rs::elf_read_from"
@@ -35301,6 +35301,11 @@ lz = "sys/kern/exec_elf.rs::exec_elf_makecmds_inner"
 native = ["makecmds", "read_interp", "has_textrel", "load_other", "grow"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::ELF_TARG_VER"
+native = ["sys/lib/sysdefs/proc/exec_elf.rs::ELF_TARG_VER"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/proc/exec_script.rs"
 crate = "kernel"
@@ -35324,7 +35329,7 @@ rust = "sys/kernel/proc/exec_subr.rs"
 crate = "kernel"
 lz = ["sys/kern/exec_subr.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b review: vmcmd_map_zero answers EINVAL for an address inside a page, as its siblings, where the C asserts (docs/OPENBSD_BUGS.md 647); N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
+notes = "N9.0.11: VMCMD_* and EXEC_DEFAULT_VMCMD_SETSIZE are sysdefs::proc::exec's. N8.9b review: vmcmd_map_zero answers EINVAL for an address inside a page, as its siblings, where the C asserts (docs/OPENBSD_BUGS.md 647); N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
 
 [[module.fn]]
 lz = "sys/sys/exec.rs::VmcmdProc"

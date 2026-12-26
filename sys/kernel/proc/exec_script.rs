@@ -118,6 +118,7 @@ use core::sync::atomic::Ordering;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXINTERP;
 use sysdefs::file::fcntl::{AT_FDCWD, FREAD};
+use sysdefs::proc::exec::{EXEC_DESTR, EXEC_INDIR};
 
 use crate::file::FileRef;
 use crate::file::descrip::{falloc, fdinsert, fdplock, fdpunlock, fdrelease};
@@ -125,7 +126,7 @@ use crate::fs::lookup::ndinitat;
 use crate::fs::namei::{LOOKUP, Nameidata, NiDirp};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VREAD, VSGID, VSUID, vn_lock};
 use crate::fs::vops::{Cred, vop_access, vop_unlock};
-use crate::proc::exec::{EXEC_DESTR, EXEC_INDIR, ExecFormat, ExecPackage, OpenVnode, check_exec};
+use crate::proc::exec::{ExecFormat, ExecPackage, OpenVnode, check_exec};
 use crate::proc::{ProcGlue, Thread};
 
 /// `EXEC_SCRIPT_MAGIC`: what a script starts with.

@@ -15716,6 +15716,19 @@ const _: () = {
 const _: () = {
     use crate::proc::exec::*;
 
+    c_value! {
+        VMCMD_RELATIVE = 1;
+        VMCMD_BASE = 2;
+        VMCMD_STACK = 4;
+        VMCMD_IMMUTABLE = 16;
+        VMCMD_TEXTREL = 32;
+        EXEC_DEFAULT_VMCMD_SETSIZE = 12;
+        EXEC_INDIR = 1;
+        EXEC_DESTR = 16;
+        EXEC_WXNEEDED = 32;
+        EXEC_NOBTCFI = 64;
+        EXEC_PROFILE = 128;
+    }
     // struct ps_strings
     c_layout! { PsStrings: 32, 8 {
         ps_argvstr: 0, 8;
@@ -15747,6 +15760,7 @@ const _: () = {
         ELFCLASS64 = 2;
         ELFDATA2LSB = 1;
         EV_CURRENT = 1;
+        ELF_TARG_VER = 1;
         ELFOSABI_SYSV = 0;
         ELFOSABI_OPENBSD = 12;
         ET_EXEC = 2;

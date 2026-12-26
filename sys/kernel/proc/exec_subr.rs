@@ -126,6 +126,8 @@
 //! - `vmcmd_randomize`'s buffer is an owned array of at most a page (the C's is always a
 //!   page), wiped before its drop on every path; LZ made its slice from a raw pointer (1
 //!   `unsafe`).
+//! - N9.0.11: `VMCMD_*` and `EXEC_DEFAULT_VMCMD_SETSIZE` are `sysdefs::proc::exec`'s, bound
+//!   to the header.
 #![cfg_attr(
     not(any(test, feature = "doubles")),
     deny(clippy::arithmetic_side_effects)
@@ -138,6 +140,9 @@ use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::file::uio::UioRw;
+use sysdefs::proc::exec::{
+    EXEC_DEFAULT_VMCMD_SETSIZE, VMCMD_BASE, VMCMD_IMMUTABLE, VMCMD_RELATIVE, VMCMD_STACK,
+};
 use sysdefs::proc::resource::RLIMIT_STACK;
 use sysdefs::vm::mman::{
     MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
@@ -160,20 +165,6 @@ use crate::vm::types::{
     UVM_UNKNOWN_OFFSET, VmProt, uvm_mapflag,
 };
 use crate::vm::vnode::uvn_attach;
-
-/// `EXEC_DEFAULT_VMCMD_SETSIZE`: the commands a set holds before it allocates.
-pub const EXEC_DEFAULT_VMCMD_SETSIZE: usize = 12;
-
-/// `VMCMD_RELATIVE`: `ev_addr` is relative to the base entry.
-pub const VMCMD_RELATIVE: u32 = 0x0001;
-/// `VMCMD_BASE`: marks the base entry.
-pub const VMCMD_BASE: u32 = 0x0002;
-/// `VMCMD_STACK`: create with `UVM_FLAG_STACK`.
-pub const VMCMD_STACK: u32 = 0x0004;
-/// `VMCMD_IMMUTABLE`: immutable mapping.
-pub const VMCMD_IMMUTABLE: u32 = 0x0010;
-/// `VMCMD_TEXTREL`: text relocations.
-pub const VMCMD_TEXTREL: u32 = 0x0020;
 
 /// `RANDOMIZE_CTX_THRESHOLD`: below this many bytes `vmcmd_randomize` uses the global
 /// generator directly.

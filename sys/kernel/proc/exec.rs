@@ -143,6 +143,7 @@
 //!   strings are copied through slices (LZ: a slice from a raw pointer, 1 `unsafe`), and the
 //!   shared trampoline page is written through the object window the kernel's `tmpfs` uses
 //!   (LZ: 2 `unsafe`).
+//! - N9.0.11: `EXEC_*` are `sysdefs::proc::exec`'s, bound to the header.
 
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
@@ -167,7 +168,9 @@ use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOEXEC, MNT_NOSUID};
 use sysdefs::fs::namei::UNVEIL_EXEC;
 use sysdefs::proc::acct::AFORK;
-use sysdefs::proc::exec::PsStrings;
+use sysdefs::proc::exec::{
+    EXEC_DESTR, EXEC_INDIR, EXEC_NOBTCFI, EXEC_PROFILE, EXEC_WXNEEDED, PsStrings,
+};
 use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
 use sysdefs::proc::pledge::PLEDGE_EXEC;
 use sysdefs::proc::proc_::{
@@ -232,17 +235,6 @@ pub use sysdefs::base::malloc::M_TEMP;
 /// `ELF_RANDOMIZE_LIMIT` (`<sys/exec_elf.h>`): the most bytes `PT_OPENBSD_RANDOMIZE` segments
 /// may ask for.
 pub const ELF_RANDOMIZE_LIMIT: usize = 1024 * 1024;
-
-/// `EXEC_INDIR`: script handling already done.
-pub const EXEC_INDIR: u32 = 0x0001;
-/// `EXEC_DESTR`: destructive ops performed.
-pub const EXEC_DESTR: u32 = 0x0010;
-/// `EXEC_WXNEEDED`: executable will violate W^X.
-pub const EXEC_WXNEEDED: u32 = 0x0020;
-/// `EXEC_NOBTCFI`: no branch CFI.
-pub const EXEC_NOBTCFI: u32 = 0x0040;
-/// `EXEC_PROFILE`: `NT_OPENBSD_PROF`.
-pub const EXEC_PROFILE: u32 = 0x0080;
 
 /// `_STACKALIGNBYTES` (`<machine/_types.h>`): both machines keep the stack pointer 16-byte
 /// aligned.
