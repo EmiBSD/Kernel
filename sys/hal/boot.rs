@@ -131,7 +131,10 @@ pub(crate) const EARLY_TRAP_STATUS: u64 = 37;
 
 /// The magic of [`BOOT_DIE`], which the image builder looks for in the kernel file
 /// (`tools/xtask/src/efiboot.rs`, `DIE_MAGIC`: the same 16 bytes).
-#[cfg(any(feature = "qemu", test))]
+#[cfg(any(
+    test,
+    all(feature = "qemu", target_os = "none", target_arch = "aarch64")
+))]
 const DIE_MAGIC: [u8; 16] = *b"EMIBSD-BOOTDIE\0\0";
 /// Where the mark is in [`BOOT_DIE`], right after the magic.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
