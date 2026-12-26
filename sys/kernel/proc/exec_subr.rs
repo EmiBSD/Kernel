@@ -131,12 +131,12 @@
     deny(clippy::arithmetic_side_effects)
 )]
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::arch::current::vmparam::{MAXSSIZ, USRSTACK, VM_MIN_STACK_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::user::UserPtr;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::file::uio::UioRw;
 use sysdefs::proc::resource::RLIMIT_STACK;
 use sysdefs::vm::mman::{

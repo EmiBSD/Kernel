@@ -57,10 +57,10 @@
 
 use core::ptr::NonNull;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::intr::IPL_VM;
 use hal::mem::memhost::PoolPages;
 use hal::mem::pool::{BoxPool, PageSource, PoolBox};
+use sysdefs::base::param::PAGE_SIZE;
 
 use crate::base::pool::KmPages;
 use crate::vm::km::{KmemPaMode, pa_mode};

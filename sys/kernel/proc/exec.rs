@@ -147,7 +147,6 @@
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::arch::current::param::PAGE_MASK;
 use hal::arch::current::vmparam::{
     MAXSSIZ, MAXTSIZ, STACKGAP_RANDOM, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS,
 };
@@ -159,7 +158,7 @@ use hal::sync::once::OnceStatic;
 use hal::user::UserPtr;
 use hal::vm::param::{atop, round_page, trunc_page};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::{MAXPATHLEN, NCARGS};
+use sysdefs::base::param::{ALIGNBYTES, MAXPATHLEN, NCARGS, PAGE_MASK};
 use sysdefs::base::syslimits::{ARG_MAX, PATH_MAX};
 use sysdefs::base::types::Vsize;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
@@ -1436,8 +1435,6 @@ pub fn stackgap_random() -> i32 {
 /// `sysctl_kern`'s `KERN_STACKGAPRANDOM`: a new `stackgap_random`: 0, or a power of two of at
 /// least a word's alignment and under `MAXSSIZ`; anything else is `EINVAL`.
 pub fn set_stackgap_random(stackgap: i32) -> Result<(), Errno> {
-    /// `ALIGNBYTES`.
-    const ALIGNBYTES: usize = size_of::<usize>() - 1;
     let fits = match usize::try_from(stackgap) {
         Ok(0) => true,
         Ok(gap) => gap >= ALIGNBYTES && gap.is_power_of_two() && gap < MAXSSIZ,

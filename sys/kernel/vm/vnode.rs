@@ -282,7 +282,6 @@
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
 use hal::ds::list::{List, ListEntry};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -292,7 +291,7 @@ use hal::sync::rwlock::{RW_NOSLEEP, RW_WRITE, Rwlocked, Witness, WriteWitness};
 use hal::sync::sleep::{INFSLP, PVM, sched_pause, tsleep_nsec, wakeup};
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::MAXBSIZE;
+use sysdefs::base::param::{MAXBSIZE, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use super::object::{ObjKind, ObjRef, Object, pagewait_relock, slot_page};

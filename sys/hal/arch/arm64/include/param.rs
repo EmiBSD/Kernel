@@ -49,7 +49,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! arm64 `<machine/param.h>`: the page geometry and the kernel's base, the part `hal` needs.
+//! arm64 `<machine/param.h>`: the kernel's base and the machine's sizes, the part `hal` needs.
 //!
 //! Upstream: sys/arch/arm64/include/param.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/param.rs@3c62ede68802
@@ -59,23 +59,20 @@
 //!   machine implements. Here they are plain constants of the machine's module, which `hal`
 //!   and the kernel read as `hal::arch::current::param` (N3.1 to N9.12): the machine is
 //!   selected once, by which `arch` is `current`.
+//! - N9.0.10b: the page geometry is `sysdefs::base::param`'s, which a C compiler holds to this
+//!   header; no copy of it stays here.
 //!
 //! ## Deviations
 //! - `_MACHINE` and `_MACHINE_ARCH` (unquoted tokens for the preprocessor), `MID_MACHINE`
 //!   (a.out) and `USPACE_ALIGN`'s macro have no counterpart; `STACKALIGN` is
 //!   `hal::arch::arm64::sig`'s and `switch`'s.
 
+use sysdefs::base::param::PAGE_SIZE;
+
 /// `MACHINE`: the machine's name (`hw.machine`).
 pub const MACHINE: &str = "arm64";
 /// `MACHINE_ARCH`: the processor architecture's name.
 pub const MACHINE_ARCH: &str = "aarch64";
-
-/// log2 of the page size.
-pub const PAGE_SHIFT: usize = 12;
-/// Bytes per page.
-pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
-/// Byte offset mask within a page.
-pub const PAGE_MASK: usize = PAGE_SIZE - 1;
 
 /// Start of kernel virtual space.
 pub const KERNBASE: usize = 0xffff_ff80_0000_0000;
@@ -102,8 +99,6 @@ mod tests {
     fn values_match_the_c_header() {
         let defs = crate::reftest::defines("sys/arch/arm64/include/param.h");
         let ours: &[(&str, i64)] = &[
-            ("PAGE_SHIFT", PAGE_SHIFT as i64),
-            ("PAGE_SIZE", PAGE_SIZE as i64),
             ("KERNBASE", KERNBASE as i64),
             ("UPAGES", UPAGES as i64),
             ("USPACE", USPACE as i64),
@@ -132,7 +127,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(_MAX_PAGE_SHIFT, PAGE_SHIFT);
+        assert_eq!(_MAX_PAGE_SHIFT, sysdefs::base::param::PAGE_SHIFT);
     }
 }
 /* </TESTS> */

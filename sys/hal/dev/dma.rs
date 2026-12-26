@@ -180,12 +180,12 @@ use core::ops::BitOr;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::assert::hal_panic;
 use crate::mem::malloc::MArc;
 use crate::mem::trust::check_block;
 use crate::user::{bytes_of, bytes_of_mut, zeroed};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pod::AbiPod;
 
 /// The word a copy moves at a time where the buffer's address is aligned for it.

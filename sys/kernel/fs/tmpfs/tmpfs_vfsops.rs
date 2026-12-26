@@ -109,7 +109,6 @@
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::cpu::intr::IPL_NONE;
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -117,6 +116,7 @@ use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::base::malloc::M_MISCFSMNT;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::types::{Gid, Ino, Mode, Uid};
 use sysdefs::file::stat::ALLPERMS;
 use sysdefs::fs::mount::{

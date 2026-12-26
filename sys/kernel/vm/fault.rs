@@ -267,7 +267,6 @@
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pool::PR_WAITOK;
 use hal::sync::rwlock::{RwMode, RwWitness, SharedRwlock, Witness, WriteWitness};
@@ -276,6 +275,7 @@ use hal::vm::param::{atop, trunc_page};
 use hal::vm::pmap::{PMAP_CANFAIL, PMAP_WC, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::{UVMEXP, UvmExpCounters, counters_inc};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::vm::mman::{MADV_NORMAL, MADV_SEQUENTIAL, PROT_WRITE};
 

@@ -189,7 +189,8 @@ mod tests {
         crate::net::mbuf::tests::setup()
     }
 
-    const IPPROTO_ICMPV6: u8 = 58;
+    /// `IPPROTO_ICMPV6`, as the header's next-header byte has it.
+    const NXT_ICMPV6: u8 = sysdefs::netinet::in_::IPPROTO_ICMPV6 as u8;
 
     /// An IPv6 header (version 6, `plen`, next header `nxt`, hop limit 255).
     fn ip6_header(src: &[u8; 16], dst: &[u8; 16], plen: u16, nxt: u8) -> [u8; 40] {
@@ -267,13 +268,13 @@ mod tests {
         // ::1 -> ::1, echo request (type 128, code 0), id 0, seq 0, no payload:
         // 0x0001 + 0x0001 (addresses) + 0x0008 (length) + 0x003a (next header) + 0x8000 =
         // 0x8044, whose complement is 0x7fbb.
-        let mut pkt = ip6_header(&LOOPBACK, &LOOPBACK, 8, IPPROTO_ICMPV6).to_vec();
+        let mut pkt = ip6_header(&LOOPBACK, &LOOPBACK, 8, NXT_ICMPV6).to_vec();
         pkt.extend_from_slice(&[128, 0, 0, 0, 0, 0, 0, 0]);
         let m = chain(&pkt, &[]);
-        let c = in6_cksum(&m, IPPROTO_ICMPV6, 40, 8);
+        let c = in6_cksum(&m, NXT_ICMPV6, 40, 8);
         assert_eq!(c.to_ne_bytes(), [0x7f, 0xbb]);
         assert_eq!(
-            oracle(&LOOPBACK, &LOOPBACK, IPPROTO_ICMPV6, &pkt[40..]),
+            oracle(&LOOPBACK, &LOOPBACK, NXT_ICMPV6, &pkt[40..]),
             [0x7f, 0xbb]
         );
         let _ = m_freem(m);
@@ -286,9 +287,9 @@ mod tests {
             let mut payload: Vec<u8> = (0..plen).map(|i| (i * 37 + 11) as u8).collect();
             payload[0] = 128;
             payload[1] = 0;
-            let mut pkt = ip6_header(&A, &B, plen as u16, IPPROTO_ICMPV6).to_vec();
+            let mut pkt = ip6_header(&A, &B, plen as u16, NXT_ICMPV6).to_vec();
             pkt.extend_from_slice(&payload);
-            let want = oracle(&A, &B, IPPROTO_ICMPV6, &payload);
+            let want = oracle(&A, &B, NXT_ICMPV6, &payload);
 
             let cut_sets: [&[usize]; 7] = [
                 &[],
@@ -305,7 +306,7 @@ mod tests {
                 }
                 let m = chain(&pkt, cuts);
                 assert_eq!(
-                    in6_cksum(&m, IPPROTO_ICMPV6, 40, plen as u32).to_ne_bytes(),
+                    in6_cksum(&m, NXT_ICMPV6, 40, plen as u32).to_ne_bytes(),
                     want,
                     "plen {plen}, cuts {cuts:?}"
                 );
@@ -322,7 +323,7 @@ mod tests {
         ];
         let ll_dst = [0xff, 0x02, 0x00, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
         let payload = [135u8, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4];
-        let mut pkt = ip6_header(&ll_src, &ll_dst, payload.len() as u16, IPPROTO_ICMPV6).to_vec();
+        let mut pkt = ip6_header(&ll_src, &ll_dst, payload.len() as u16, NXT_ICMPV6).to_vec();
         pkt.extend_from_slice(&payload);
 
         let mut src0 = ll_src;
@@ -331,11 +332,11 @@ mod tests {
         let mut dst0 = ll_dst;
         dst0[2] = 0;
         dst0[3] = 0;
-        let want = oracle(&src0, &dst0, IPPROTO_ICMPV6, &payload);
+        let want = oracle(&src0, &dst0, NXT_ICMPV6, &payload);
 
         let m = chain(&pkt, &[]);
         assert_eq!(
-            in6_cksum(&m, IPPROTO_ICMPV6, 40, payload.len() as u32).to_ne_bytes(),
+            in6_cksum(&m, NXT_ICMPV6, 40, payload.len() as u32).to_ne_bytes(),
             want
         );
         let _ = m_freem(m);
@@ -372,11 +373,11 @@ mod tests {
     #[test]
     fn zero_length_payload_is_the_pseudo_header_alone() {
         let _g = setup();
-        let pkt = ip6_header(&A, &B, 0, IPPROTO_ICMPV6).to_vec();
+        let pkt = ip6_header(&A, &B, 0, NXT_ICMPV6).to_vec();
         let m = chain(&pkt, &[]);
         assert_eq!(
-            in6_cksum(&m, IPPROTO_ICMPV6, 40, 0).to_ne_bytes(),
-            oracle(&A, &B, IPPROTO_ICMPV6, &[])
+            in6_cksum(&m, NXT_ICMPV6, 40, 0).to_ne_bytes(),
+            oracle(&A, &B, NXT_ICMPV6, &[])
         );
         let _ = m_freem(m);
     }

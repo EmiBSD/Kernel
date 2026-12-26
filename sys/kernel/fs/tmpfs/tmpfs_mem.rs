@@ -80,9 +80,9 @@
 
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::PAGE_SHIFT;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pool::PR_WAITOK;
+use sysdefs::base::param::PAGE_SHIFT;
 
 use crate::assert::{kassert, kpanic};
 use crate::fs::namei::Componentname;
@@ -291,7 +291,7 @@ mod tests {
     use crate::fs::tmpfs::tmpfs::TnSpec;
     use crate::fs::vnode::VREG;
     use crate::fs::vops::Cred;
-    use hal::arch::current::param::PAGE_SIZE;
+    use sysdefs::base::param::PAGE_SIZE;
 
     /// The fixture, and the global limit set to `limit` bytes with nothing used.
     fn setup(limit: u64) -> MutexGuard<'static, ()> {

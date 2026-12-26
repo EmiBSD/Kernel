@@ -1120,7 +1120,7 @@ impl VnodeOps for MemVnode {
             return Err(Errno::EFBIG);
         }
         let buf = &buf[..buf.len().min(room)];
-        let ps = hal::arch::current::param::PAGE_SIZE;
+        let ps = sysdefs::base::param::PAGE_SIZE;
         let stop = {
             let bad = lock_any(&self.unwritable);
             let first = bad.iter().map(|&(i, e)| (i * ps, e));
@@ -2003,10 +2003,7 @@ impl<G: ProcGlue> OnStack<G> {
     /// The thread enters system call `code` as a program does: from its pinned instruction, on
     /// a `MAP_STACK` stack.
     pub fn enters(&self, code: i32) {
-        hal::cpu::trap::set_user_regs(
-            pc_of(code),
-            self.stk + 2 * hal::arch::current::param::PAGE_SIZE,
-        );
+        hal::cpu::trap::set_user_regs(pc_of(code), self.stk + 2 * sysdefs::base::param::PAGE_SIZE);
     }
 }
 
@@ -2029,9 +2026,9 @@ pub fn on_stack<G: ProcGlue>(
     use crate::proc::{PinTable, process_alloc, procinit, thread_alloc};
     use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
     use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_STACK, uvm_mapflag};
-    use hal::arch::current::param::PAGE_SIZE;
     use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
     use hal::mem::malloc::{M_WAITOK, MArray};
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::proc::syscall::SYS_MAXSYSCALL;
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
 

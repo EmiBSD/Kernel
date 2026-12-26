@@ -29,10 +29,8 @@
 //! The constant headers of the two machines are compiled here for their host tests only
 //! (docs/ARCHITECTURE.md, "Host tests of arch code"): `sys/hal/arch/<arch>/` is built for
 //! `target_os = "none"` alone, and the tests of a header are plain constant checks, five of
-//! them against the C under `just test-ref`. arm64's `pte.rs` is inherited from LZ and names
-//! `crate::arch::arm64::include::param`: on the host that path is an alias of these headers
-//! (`sys/hal/arch/mod.rs`), so `pte.rs` compiles unchanged for the arm64 layout's leaf tests
-//! (N3.1 commit 8b). The two pmap layouts (`pmap/layout.rs`, pure constants) are compiled
+//! them against the C under `just test-ref`; arm64's `pte.rs` is there for the arm64 layout's
+//! leaf tests. The two pmap layouts (`pmap/layout.rs`, pure constants) are compiled
 //! with them.
 
 /// arm64's `<machine/armreg.h>`, the identification fields `hal::cpu::ident::armreg` names

@@ -181,7 +181,6 @@ use super::include::armreg::{
     SCTLR_UCI, SCTLR_UCT, SCTLR_UMA, SCTLR_WXN, SCTLR_nTWE, SCTLR_nTWI, TCR_AS, TCR_CACHE_ATTRS,
     TCR_SMP_ATTRS, TCR_TG0_4K, TCR_TG1_4K, mpidr_names, tcr_t0sz, tcr_t1sz,
 };
-use super::include::param::{PAGE_SHIFT, PAGE_SIZE};
 use super::include::pte::{
     ATTR_AF, ATTR_PXN, ATTR_UXN, ATTR_nG, L0_SHIFT, L0_TABLE, L1_BLOCK, L1_SHIFT, L1_TABLE,
     L2_BLOCK, L2_SHIFT, Ln_ADDR_MASK, MAIR_CI, MAIR_DEV_NGNRE, MAIR_DEV_NGNRNE, MAIR_WB, MAIR_WT,
@@ -192,6 +191,7 @@ use super::pmap::cpufunc::cpu_dcache_wb_range;
 use super::qemu::{ADP_STOPPED_APPLICATION_EXIT, SYS_EXIT, SYS_WRITEC};
 use crate::cpu::start::{StartError, StartMethod};
 use crate::cpu::{CpuCore, MAXCPUS};
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::types::Vaddr;
 
 /// `locore.S`'s `mair`: this kernel's attribute layout (see the module's deviations).

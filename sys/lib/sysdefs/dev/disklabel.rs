@@ -45,6 +45,22 @@
  *
  *	@(#)disklabel.h	8.2 (Berkeley) 7/10/94
  */
+
+/*
+ * Copyright (c) 2014 Patrick Wildt <patrick@blueri.se>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -53,12 +69,13 @@
 //! the drive and file system types and the DOS (MBR) and GPT partition table constants.
 //!
 //! Upstream: sys/sys/disklabel.h @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/include/disklabel.h @ 3ce1f3f79392
 //! LZ: sys/sys/disklabel.rs@e8249449d905
+//! LZ: sys/arch/arm64/include/disklabel.rs@e8249449d905
 //!
 //! The machine-dependent half (`<machine/disklabel.h>`: `LABELSECTOR`, `LABELOFFSET`,
-//! `MAXPARTITIONS`) is re-exported here, as C includes it from this header: arm64's
-//! `include/disklabel.rs`; the host's values are amd64's and arm64's (1, 0, 16), and amd64's
-//! own arm is N10's line (decision 44). The functions the header declares live where the C
+//! `MAXPARTITIONS`) is here too, as C includes it from this header: the values
+//! are amd64's and arm64's (1, 0, 16), and `hal` has no copy of arm64's (N9.0.10b). The functions the header declares live where the C
 //! defines them: `kernel::dev::disk` (`dkcksum`, `initdisklabel`, `checkdisklabel`,
 //! `setdisklabel`, `bounds_check_with_label`, `readdisksector`, `readdoslabel`, `diskerr`)
 //! and `kernel::dev::disksubr` (`readdisklabel`, `writedisklabel`).

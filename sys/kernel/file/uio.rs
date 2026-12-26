@@ -806,7 +806,7 @@ mod tests {
     use crate::vm::aobj::{uao_create, uao_detach, uao_reference};
     use crate::vm::km::{ObjectWindow, uvm_map_object_window};
     use crate::vm::object::ObjRef;
-    use hal::arch::current::param::PAGE_SIZE;
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::base::types::Vsize;
     use sysdefs::file::uio::UIO_MAXIOV;
 

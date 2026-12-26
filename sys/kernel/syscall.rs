@@ -671,10 +671,10 @@ mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil;
-    use hal::arch::current::param::PAGE_SIZE;
     use hal::ds::pin::pin_static;
     use hal::mem::malloc::{M_WAITOK, MArray};
     use hal::mem::pool::PoolBox;
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::proc::pledge::{PLEDGE_ERROR, PLEDGE_STDIO};
     use sysdefs::proc::syscall::{SYS_getpid, SYS_open, SYS_read};
 

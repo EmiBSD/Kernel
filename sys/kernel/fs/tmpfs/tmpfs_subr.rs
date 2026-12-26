@@ -149,12 +149,11 @@
 
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::WriteWitness;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::syslimits::LINK_MAX;
 use sysdefs::base::types::{Dev, Gid, Mode, Off, Uid, Vsize};
 use sysdefs::file::dirent::{

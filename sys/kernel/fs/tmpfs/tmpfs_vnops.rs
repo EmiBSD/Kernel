@@ -159,10 +159,10 @@
 use core::marker::PhantomData;
 use core::ptr;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::mem::pool::PoolArc;
 use hal::vm::param::round_page;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::syslimits::LINK_MAX;
 use sysdefs::base::types::{Daddr, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::event::{

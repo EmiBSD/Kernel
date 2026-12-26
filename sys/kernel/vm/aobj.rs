@@ -122,7 +122,6 @@
 use core::mem;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::arch::current::param::PAGE_SHIFT;
 use hal::cpu::intr::IPL_NONE;
 #[cfg(feature = "tmpfs")]
 use hal::mem::malloc::M_CANFAIL;
@@ -132,6 +131,7 @@ use hal::sync::rwlock::{Guarded, RawRwlock, Witness, WriteWitness};
 use hal::vm::param::{round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SHIFT;
 use sysdefs::base::types::Vsize;
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
@@ -1488,7 +1488,7 @@ const _: () = {
 mod tests {
     use std::sync::MutexGuard;
 
-    use hal::arch::current::param::PAGE_SIZE;
+    use sysdefs::base::param::PAGE_SIZE;
 
     use super::*;
     use crate::testutil;

@@ -182,12 +182,12 @@
 
 use core::ops::Range;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::thread::{CTX_LIVE, Fpreg, PACMASK, Reg, ThreadLayout, read_regs};
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::klock;
 use hal::user::{bytes_of, zeroed};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::proc::exec_elf::{
     EI_ABIVERSION, EI_CLASS, EI_DATA, EI_NIDENT, EI_OSABI, EI_VERSION, ELF_AUX_WORDS, ELF_SHSTRTAB,
     ELFCORE_PROCINFO_VERSION, ELFMAG, ELFOSABI_SYSV, ELFROUNDSIZE, ET_CORE, EV_CURRENT, ElfEhdr,

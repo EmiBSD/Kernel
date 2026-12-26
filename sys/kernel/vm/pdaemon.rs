@@ -145,7 +145,6 @@
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::WriteWitness;
@@ -153,7 +152,7 @@ use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, tsleep_nsec
 use hal::vm::pmap;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::MAXBSIZE;
+use sysdefs::base::param::{MAXBSIZE, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ};
 
 use super::object::ObjRef;

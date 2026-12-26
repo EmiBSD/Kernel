@@ -424,10 +424,10 @@ const _: () = assert!(SYS_MAXSYSCALL <= u32::MAX as usize);
 )]
 mod tests {
     use super::*;
-    use hal::arch::current::param::PAGE_SIZE;
     use kernel::kern::Kern;
     use kernel::testutil::{OnStack, on_stack, pc_of};
     use sysdefs::base::errno::Errno;
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::proc::syscall::SYS_getpid;
 
     /// `ENOSYS`, the answer of a number no system call has.

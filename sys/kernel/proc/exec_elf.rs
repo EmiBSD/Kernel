@@ -132,14 +132,13 @@
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::arch::current::vmparam::{BRKSIZ, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pod;
 use hal::user::{UserPtr, bytes_of_mut, zeroed};
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_SIZE};
 use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::MNT_NOEXEC;
 use sysdefs::fs::namei::UNVEIL_READ;
@@ -1311,8 +1310,8 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, eprintln, fs, vec};
 
-    use hal::arch::current::param::PAGE_MASK;
     use hal::arch::current::vmparam::MAXDSIZ;
+    use sysdefs::base::param::PAGE_MASK;
     use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
     use sysdefs::proc::syscall::{SYS_exit, SYS_getentropy, SYS_mmap, SYS_write};
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};

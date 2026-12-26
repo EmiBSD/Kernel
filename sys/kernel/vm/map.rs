@@ -525,11 +525,19 @@ use core::sync::atomic::{
 };
 
 use core::ptr::NonNull;
-use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::arch::current::vmparam::{
     BRKSIZ, MAXDSIZ, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS, VM_MIN_KERNEL_ADDRESS,
 };
 use hal::cpu::intr::{IPL_NONE, IPL_VM, splassert};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
+use sysdefs::base::types::{Rlim, Vaddr};
+use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_MEMLOCK};
+use sysdefs::vm::mman::{
+    MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MAP_INHERIT_COPY, MAP_INHERIT_NONE,
+    MAP_INHERIT_SHARE, MAP_INHERIT_ZERO, MCL_CURRENT, MCL_FUTURE, PROT_EXEC, PROT_NONE, PROT_READ,
+    PROT_WRITE,
+};
 
 use hal::ds::owned::{OwnedEntry, OwnedList, OwnedTree, SecondaryEntry, SecondaryRef};
 use hal::mem::kmbuf::{KmBuf, PageKind, PageMemory};
@@ -545,14 +553,6 @@ use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, wakeup};
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::PmapRef;
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Rlim, Vaddr};
-use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_MEMLOCK};
-use sysdefs::vm::mman::{
-    MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MAP_INHERIT_COPY, MAP_INHERIT_NONE,
-    MAP_INHERIT_SHARE, MAP_INHERIT_ZERO, MCL_CURRENT, MCL_FUTURE, PROT_EXEC, PROT_NONE, PROT_READ,
-    PROT_WRITE,
-};
 
 use super::addr::{
     Selector, uaddr_kbootstrap, uaddr_rnd_create, uaddr_stack_brk_create, uvm_addr_destroy,

@@ -94,11 +94,11 @@
 
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::PAGE_SHIFT;
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::sync::sleep::sched_pause;
 use hal::vm::param::{atop, ptoa, round_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SHIFT;
 use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_STACK};
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
 

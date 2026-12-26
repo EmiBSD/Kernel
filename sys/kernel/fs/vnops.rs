@@ -135,12 +135,11 @@ use crate::file::LockOwner;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::Off;
 use sysdefs::dev::termios::TIOCSCTTY;
 use sysdefs::file::fcntl::{

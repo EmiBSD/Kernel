@@ -1853,7 +1853,7 @@ const _: () = {
     }
 };
 
-// dev/disklabel.rs: sys/disklabel.h
+// dev/disklabel.rs: sys/disklabel.h, machine/disklabel.h
 const _: () = {
     use crate::dev::disklabel::*;
 

@@ -91,7 +91,6 @@ use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
-use super::super::include::param::{PAGE_MASK, PAGE_SIZE};
 use super::super::include::pte::{Lx_TYPE_MASK, Lx_TYPE_PT, PTE_RPGN};
 use super::layout::{PTED_VA_MANAGED_M, VP_ENTRIES, vp_idx, vp_range};
 use crate::assert::hal_panic;
@@ -99,6 +98,7 @@ use crate::mem::pool::{BoxPool, SharedBox};
 use crate::mem::trust::check_frame;
 use crate::sync::mutex::MutexedGuard;
 use crate::vm::pmap::Pmap;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
 
 /// The kernel's `pte_desc`s one page holds (`PAGE_SIZE / sizeof(struct pte_desc)`).

@@ -2149,12 +2149,6 @@ native = ["DbRegs::set_single_step"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/hal/arch/arm64/include/disklabel.rs"
-crate = "hal"
-lz = ["sys/arch/arm64/include/disklabel.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/elf.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/elf.rs"]
@@ -3549,21 +3543,21 @@ rust = "sys/hal/arch/arm64/include/param.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/param.rs"]
 status = "redesigned"
-notes = "N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic, pmap and pte.rs; N4.7a: MSGBUFSIZE, for kernel::base::log's static message buffer; N9.12: MACHINE, MACHINE_ARCH, UPAGES, USPACE and NMBCLUSTERS, the last of bsd's param.rs"
+notes = "N9.0.10b: PAGE_SHIFT, PAGE_SIZE and PAGE_MASK are sysdefs::base::param's. N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic, pmap and pte.rs; N4.7a: MSGBUFSIZE, for kernel::base::log's static message buffer; N9.12: MACHINE, MACHINE_ARCH, UPAGES, USPACE and NMBCLUSTERS, the last of bsd's param.rs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_SHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_SIZE"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_MASK"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "moved"
 
 [[module.fn]]
@@ -3573,17 +3567,17 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::NBPG"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PGSHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PGOFSET"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "merged"
 
 [[module.fn]]
@@ -3633,17 +3627,17 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_SHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_SIZE"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_MASK"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "merged"
 
 [[module.fn]]
@@ -3706,7 +3700,8 @@ status = "inherited"
 rust = "sys/hal/arch/arm64/include/pte.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/pte.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/base/param.rs"]
 notes = "descriptor types and attribute bits; PTE_ATTR_* follow the bootloader's MAIR_EL1 layout (0 WB, 1 nGnRE, 2 nGnRnE, 3 CI, 4 WT) until the kernel owns its page tables (deviation in the module)"
 
 [[module]]
@@ -22771,9 +22766,9 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disk.h>'s constant
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/disklabel.rs"
-lz = ["sys/sys/disklabel.rs"]
+lz = ["sys/sys/disklabel.rs", "sys/arch/arm64/include/disklabel.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
+notes = "N9.0.10b: arm64's <machine/disklabel.h> (LABELSECTOR, LABELOFFSET, MAXPARTITIONS) too, hal's unused copy gone. N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
 
 [[module.fn]]
 lz = "sys/sys/disklabel.rs::Disklabel::as_bytes"

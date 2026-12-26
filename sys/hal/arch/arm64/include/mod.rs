@@ -21,7 +21,6 @@
 
 pub mod _types;
 pub mod armreg;
-pub mod disklabel;
 pub mod elf;
 pub mod frame;
 pub mod mplock;

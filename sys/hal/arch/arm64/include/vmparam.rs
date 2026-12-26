@@ -68,7 +68,7 @@
 //! - The physical segment policy (`VM_PHYSSEG_*`) and the physio map's size are the kernel's
 //!   (`kernel::base::arm64::machdep`), which alone reads them.
 
-use super::param::PAGE_SIZE;
+use sysdefs::base::param::PAGE_SIZE;
 
 /// `VM_MIN_ADDRESS`: the lowest user address.
 pub const VM_MIN_ADDRESS: usize = PAGE_SIZE;

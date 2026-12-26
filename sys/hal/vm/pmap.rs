@@ -946,9 +946,7 @@ impl KernelMapper {
     pub fn device_va(&self, len: usize) -> Option<Vaddr> {
         // Whole pages, one at least: two empty requests would share an address, and a ragged
         // one would leave every later address off a page.
-        crate::assert::kassert!(
-            len != 0 && len.is_multiple_of(crate::arch::current::param::PAGE_SIZE)
-        );
+        crate::assert::kassert!(len != 0 && len.is_multiple_of(sysdefs::base::param::PAGE_SIZE));
         Backend::device_va(len)
     }
 
@@ -1311,7 +1309,7 @@ fn in_loaded_ram(pa: usize) -> bool {
 /// `hal::cpu::efi::EfiRuntime::install`'s runtime regions).
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn frame_is_kernel_memory(pa: Paddr) -> bool {
-    let pa = Paddr::new(pa.as_usize() & !crate::arch::current::param::PAGE_MASK);
+    let pa = Paddr::new(pa.as_usize() & !sysdefs::base::param::PAGE_MASK);
     in_loaded_ram(pa.as_usize())
         || kernel().pages().md_of(pa).is_some()
         || Backend::in_kernel_image(pa)
@@ -1500,8 +1498,8 @@ mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use super::*;
-    use crate::arch::current::param::PAGE_SIZE;
     use crate::testutil;
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
     /// The tests that count the pmap pool's items run one at a time (the pool is shared).

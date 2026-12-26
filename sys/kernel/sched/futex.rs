@@ -575,8 +575,8 @@ mod tests {
     use std::time::Duration;
     use std::vec::Vec;
 
-    use hal::arch::current::param::PAGE_SIZE;
     use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::base::types::Vsize;
     use sysdefs::proc::futex::{FUTEX_REQUEUE_PRIVATE, FUTEX_WAIT_PRIVATE, FUTEX_WAKE_PRIVATE};
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};

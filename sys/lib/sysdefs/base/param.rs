@@ -59,8 +59,7 @@
 //! LZ: sys/sys/param.rs@e8249449d905
 //!
 //! `PAGE_SIZE` and its two kin are `<machine/param.h>`'s, the same number on arm64, amd64 and
-//! the host (`hal::vm::param` asserts the machine's equal): `ioccom.h`'s `IOCPARM_MAX` needs
-//! it. What the header has only under `_KERNEL` (the priorities, `MAXPHYS`) is the kernel's,
+//! the host: `hal` and the kernel read these, and have no copy (N9.0.10b). What the header has only under `_KERNEL` (the priorities, `MAXPHYS`) is the kernel's,
 //! where it is used, but `DEV_BSHIFT` and `FSHIFT`, names of a constant here.
 //!
 //! ## Redesign

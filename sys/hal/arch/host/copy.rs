@@ -72,9 +72,9 @@ extern crate std;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::vec::Vec;
 
-use super::param::{PAGE_MASK, PAGE_SIZE};
 use crate::user::RawCopy;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
 
 /// Where the double's user address space starts.

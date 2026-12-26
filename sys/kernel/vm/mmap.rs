@@ -122,6 +122,7 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Off;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
@@ -139,7 +140,6 @@ use sysdefs::vm::mman::{
     PROT_WRITE,
 };
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock::{kernel_lock, kernel_unlock};

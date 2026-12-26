@@ -154,11 +154,11 @@ use crate::assert::{kassert, kpanic};
 use crate::proc::resource::UWord;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clockintr::{Clockrequest, clockrequest_advance, clockrequest_advance_random};
-use hal::arch::current::param::PAGE_SHIFT;
 use hal::cpu::clock::ClockFrame;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::kernel::HZ;
+use sysdefs::base::param::PAGE_SHIFT;
 use sysdefs::base::syslimits::NZERO;
 use sysdefs::proc::proc_::{P_SYSTEM, TU_ITICKS, TU_STICKS, TU_UTICKS};
 use sysdefs::proc::sched::{CP_IDLE, CP_INTR, CP_NICE, CP_SPIN, CP_SYS, CP_USER};
@@ -1006,7 +1006,7 @@ pub(crate) mod tests {
             if let Some(kind) = kind {
                 want[kind] = count;
                 if kind != TU_ITICKS {
-                    let kb = (hal::arch::current::param::PAGE_SIZE / 1024) as u64;
+                    let kb = (sysdefs::base::param::PAGE_SIZE / 1024) as u64;
                     (want[3], want[4], want[5]) = (3 * kb * count, 5 * kb * count, 7 * kb * count);
                 }
             }

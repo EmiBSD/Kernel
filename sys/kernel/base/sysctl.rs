@@ -1434,7 +1434,7 @@ pub fn hw_sysctl<G: ProcGlue>(
         return Err(Errno::ENOTDIR); // overloaded
     }
 
-    let page = hal::arch::current::param::PAGE_SIZE as i64;
+    let page = sysdefs::base::param::PAGE_SIZE as i64;
     let wired = i64::from(UVMEXP.wired.load(Ordering::Relaxed));
 
     match top {
@@ -4219,7 +4219,7 @@ mod tests {
         let answers = [HW_PHYSMEM64, HW_USERMEM64].map(|id| ask(id, 8));
         let int = ask(HW_PHYSMEM, 4);
         crate::vm::page::PHYSMEM.store(pages, Ordering::Relaxed);
-        let page = hal::arch::current::param::PAGE_SIZE as i64;
+        let page = sysdefs::base::param::PAGE_SIZE as i64;
         let all = (3i64 << 20) * page;
         assert_eq!(answers[0], (Ok(()), all.to_ne_bytes().to_vec()));
         assert_eq!(
@@ -4237,7 +4237,7 @@ mod tests {
     fn kern_proc_readers_give_back_only_the_reference_they_took() {
         use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
         use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
-        use hal::arch::current::param::PAGE_SIZE;
+        use sysdefs::base::param::PAGE_SIZE;
         use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
 
         let _mem = testutil::pages_install(1024 * 4096);

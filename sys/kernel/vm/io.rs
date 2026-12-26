@@ -79,13 +79,13 @@
 //! - The `struct uio *` is the kernel's `UioMove` (its direction is `is_write`), the
 //!   address in the map (`uio_offset`) a parameter.
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::mem::kmbuf::KmBuf;
 use hal::user::ForeignWindow;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXBSIZE;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 
 use super::km::{page_memory, uvm_map_extract_window};
 use super::map::{UVM_EXTRACT_FIXPROT, VmMap};

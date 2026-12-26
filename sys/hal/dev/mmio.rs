@@ -130,11 +130,11 @@ use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 use core::ptr;
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::assert::hal_panic;
 use crate::vm::pmap::{self, KernelMapper, PMAP_NOMMU};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
 
 /// The alignment of a typed block's first byte: the widest register's (`u64`).

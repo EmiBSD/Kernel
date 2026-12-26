@@ -200,7 +200,7 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
-use hal::arch::current::param::{MACHINE, PAGE_SIZE, USPACE};
+use hal::arch::current::param::{MACHINE, USPACE};
 use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use hal::boot::{LoaderArgs, Zone};
 use hal::cpu::MAXCPUS;
@@ -212,6 +212,7 @@ use hal::vm::param::{atop, ptoa, round_page};
 use hal::vm::pmap::BootstrapParams;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::syslimits::ARG_MAX as NCARGS;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::dev::efi::{
