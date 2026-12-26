@@ -22,7 +22,7 @@
 //!
 //! The console table and `cn_tab` are the kernel's (`kernel::dev::cons`, N7.9b1): `hal`
 //! declares the [`Console`] trait, the kernel implements it (`kernel::dev::cons::CONSOLE`),
-//! and `bsd` registers that implementation once `consinit()` has run, until N9 (decision 39:
+//! and its boot registers that implementation before anything else runs (decision 39:
 //! a trait `hal` calls whose implementation is the kernel's is API, not a bridge). Like the
 //! C's `cnputc`, the primitive takes no lock: it must work after a panic, in ddb and from any
 //! interrupt level. The `'\n'` to `"\n\r"` expansion and the NUL that is ignored are the
@@ -53,7 +53,7 @@ use crate::bridges;
 /// The characters written before a console was registered.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// The console, as `bsd` registers it (`cnputc`, `cngetc`, `cnpollc` of the kernel's
+/// The console, as the kernel's boot registers it (`cnputc`, `cngetc`, `cnpollc` of the kernel's
 /// console table, `kernel::dev::cons`).
 pub trait Console: Sync {
     /// `cnputc(c)`: one character to the console (a `'\n'` followed by `'\r'`; a NUL ignored).

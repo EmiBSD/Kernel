@@ -31,14 +31,15 @@ Everything in this repository (code, comments, docs, commits) is in English.
 - Every commit carries its numbers: `LZ:` per source file, `Unsafe:` when a count moved
   (`.claude/rules/git-commits.md`). `cargo xtask unsafe-report --check` stays green.
 - **Zero `unsafe` in the kernel** (`docs/ZERO_UNSAFE.md` section 0, the plan in force since
-  2026-10-16, decisions 20-24): five crates, `sys/kernel/` and `sys/abi/` with
+  2026-10-16, decisions 20-24): `sys/kernel/` and `sys/abi/` with
   `#![forbid(unsafe_code)]` at their roots (the compiler refuses one `unsafe`), `sys/entry/`
   (decisions 56 and 58, `docs/ENTRY.md`) safe Rust under `#![deny(unsafe_code)]` with exactly
   one allowed item, the `#[unsafe(no_mangle)]` symbol `hal`'s trap assembly calls (`unsafe` 1,
   `asm` 0, held by `unsafe-report --check` and `entry-check`), `sys/hal/` the only crate with
   `unsafe` blocks and assembly (the hardware and the runtime, every site with a `// SAFETY:`
-  proof, a ceiling that only the user raises), and `sys/` (`bsd`, the LZ tree) the legacy that is
-  replaced subsystem by subsystem and deleted at N9. `abi` is linked into the kernel image
+  proof, a ceiling that only the user raises), `sys/stand/` (decision 74) the image, whose one
+  `unsafe` is the attribute of `kernel_start` (`entry-check`), and `sys/bsd/`, an empty crate since
+  N9.14, deleted at N9. `abi` is linked into the kernel image
   (decision 47) and holds no logic (`.claude/rules/abi.md`). Section 0 of that document and its one diagram are the
   only description of the architecture; `unsafe-core.toml` and the per-module `forbid` of v1
   are superseded.
@@ -61,7 +62,7 @@ lz/PINNED.md                 the LZ commit this tree is synced to (machine-read 
 lineage.toml                 native module -> LZ files and items, the source of truth for provenance
 lz-sync.toml                 one triage record per LZ commit after the pin
 unsafe-budget.toml           per-subsystem unsafe totals that `just ci` enforces
-sys/                         eight purpose directories (the user's layout of 2026-11-26, entry, and frozen)
+sys/                         nine purpose directories (the user's layout of 2026-11-26, entry, frozen and stand)
   hal/                       crate `hal`: the hardware (arch/amd64, arch/arm64, moved here at N2) and the runtime; the ONLY unsafe
                              groups: sync/ mem/ ds/ cpu/ vm/ dev/ (docs/ARCHITECTURE.md)
   kernel/                    crate `kernel`: every decision of the OS, #![forbid(unsafe_code)] at the root
@@ -72,8 +73,8 @@ sys/                         eight purpose directories (the user's layout of 202
   lib/crypto/                crate `crypto`: OpenBSD's cryptographic primitives, one copy for crypto(9), IPsec, WireGuard and softraid (decision 59, N8.1); forbid, no state, no allocation; of `hal` only the wipe (hal-check C1); groups base/ cipher/ hash/ mac/ aead/ dh/
   lib/sysdefs/               crate `sysdefs`: OpenBSD's basic types, constants and #[repr(C)] ABI structures, the data under every layer (decision 54); forbid, no logic
                              the three leaf crates are grouped by purpose, root = lib.rs only (hal-check L1): sysdefs base/proc/sig/time/vm/file/fs/dev/net/netinet/netinet6, libkern string/mem/hash/rand, libz base/deflate/inflate/check
-  bsd/                       package `bsd`: the LZ tree, legacy, replaced subsystem by subsystem, deleted at N9; LZ's sys/<x> is sys/bsd/<x>
-    kern/ uvm/ dev/ net/ ... LZ's subsystems, still the kernel that boots while they move out; stand/ is the kernel binary's boot entry (boot(8)'s bootarg)
+  stand/                     crate `stand`: the kernel image: `kernel_start`, which `hal`'s entry calls by name, and vers.rs, the build's identity; one `unsafe` attribute, no state, no branch (N9.14)
+  bsd/                       package `bsd`: what is left of the LZ tree, an empty lib.rs since N9.14, deleted by N9.15; LZ's sys/<x> was sys/bsd/<x>
   frozen/                    LZ's amd64 tree, ntfs(4) and the drivers arm64 does not configure: in no crate, not compiled, unchanged until N10 redesigns them (N9.0.4, decision 74); LZ's sys/<x> is sys/frozen/<x>
   boot/                      the boot loaders, separate binaries outside the zero-unsafe plan: libsa/ efi/ loader/ (boot(8)) arm64/ amd64/ (efiboot, with amd64's libsa files)
                              (LZ's sys/lib/libsa, sys/stand/{efi,boot}, sys/arch/<arch>/stand/*; libsa is the exception to decision 55)

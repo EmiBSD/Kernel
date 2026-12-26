@@ -8,8 +8,8 @@ carry `#![forbid(unsafe_code)]` at their roots (no budget: the build refuses one
 listed piece: 2,150 at N2, 2,230 by N7); `sys/bsd/` (`bsd`, the LZ tree) is legacy under
 `legacy_ceiling`, which only falls, until the crate is deleted at N9. `cargo xtask
 unsafe-report` prints, beside its rows, a `crates` block: `kernel`, `abi`, `hal`, `lib` (the leaf crates under `sys/lib/`:
-`sysdefs`, `libkern`, `libz`, forbid like `kernel` and `abi`), `bsd` and `boot` (`sys/boot/`, the
-loaders, with `bsd`'s boot entry `sys/bsd/stand/`), files and
+`sysdefs`, `libkern`, `libz`, forbid like `kernel` and `abi`), `bsd`, `stand` (`sys/stand/`, the image: one attribute, N9.14) and `boot` (`sys/boot/`, the
+loaders), files and
 `unsafe` each, and the headline ends with them. Since N9.0.4 it also prints `frozen` (`sys/frozen/`, in no
 crate until N10): its `unsafe` left `bsd` by a move, not a reduction, and no budget, floor or ceiling
 reads it; `unsafe-report` refuses a crate file that names one of its files. A file that has not moved is in `bsd`; under the

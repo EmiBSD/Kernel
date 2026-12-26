@@ -3104,11 +3104,6 @@ pub(crate) mod tests {
         },
     ];
 
-    /// The internet protocols' legs ([`if_::Inet`]) of the tests, set once.
-    pub(crate) fn test_inet() {
-        let _ = if_::register_inet(&TEST_INET);
-    }
-
     /// Fresh interfaces, memory and routing tables (table 0 of inet and inet6).
     pub(crate) fn testroutes_setup() -> MutexGuard<'static, ()> {
         let g = crate::net::if_::tests::setup();
@@ -3125,7 +3120,6 @@ pub(crate) mod tests {
         MULTIPATH.store(false, Ordering::Relaxed);
         crate::netinet::ip_var::IPMULTIPATH.store(0, Ordering::Relaxed);
         crate::netinet6::ip6_var::IP6_MULTIPATH.store(0, Ordering::Relaxed);
-        test_inet();
         // `ip_init`'s entry point, as the IPv4 tests' `ip_init` publishes it (set once).
         let _ = crate::netinet::ip_input::IPV4_INPUT
             .set(crate::netinet::ip_input::ipv4_input::<crate::fs::testfs::TestGlue>);
@@ -3251,22 +3245,6 @@ pub(crate) mod tests {
     /// The parameters [`take_icmp6_errors`] took, for [`take_icmp6_params`].
     static ICMP6_PARAMS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
-    /// The internet protocols of the tests: IPv6 multipath on demand, the IPv6 cache counters
-    /// counted, the net lock's proof lent from a test's detached holding
-    /// (`hal::sync::netlock::lock`).
-    struct TestInet;
-
-    impl if_::Inet for TestInet {
-        fn with_net_held(&self, f: &mut dyn FnMut(&NetHeld<'_>)) {
-            if !hal::sync::netlock::held_detached() {
-                panic!("the tests' with_net_held: no detached net lock");
-            }
-            hal::sync::netlock::lend_detached(|n| f(n));
-        }
-    }
-
-    static TEST_INET: TestInet = TestInet;
-
     /// The types of the routing messages the routing socket's tap saw.
     fn messages() -> Vec<u8> {
         crate::net::rtsock::tap::types()
@@ -3307,6 +3285,7 @@ pub(crate) mod tests {
             m: crate::net::mbuf::MbufBox,
             dst: SockaddrView<'_>,
             rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             assert_eq!(dst.family(), AF_INET);
             assert!(rt.is_some());
@@ -3825,14 +3804,18 @@ pub(crate) mod tests {
         };
         let mut ml = list(3);
         assert_eq!(
-            crate::net::if_::if_output_ml(ifp, &mut ml, v(&dst), Some(&rt)),
+            crate::net::if_::tests::netted(|net| {
+                crate::net::if_::if_output_ml(ifp, &mut ml, v(&dst), Some(&rt), net)
+            }),
             Ok(())
         );
         assert_eq!(d.outputs.load(Ordering::Relaxed), 3);
         let mut ml = list(3);
         d.fail_at.store(5, Ordering::Relaxed);
         assert_eq!(
-            crate::net::if_::if_output_ml(ifp, &mut ml, v(&dst), Some(&rt)),
+            crate::net::if_::tests::netted(|net| {
+                crate::net::if_::if_output_ml(ifp, &mut ml, v(&dst), Some(&rt), net)
+            }),
             Err(Errno::ENOBUFS)
         );
         assert_eq!(d.outputs.load(Ordering::Relaxed), 5, "stopped at the error");

@@ -150,6 +150,7 @@ use core::cmp::min;
 use core::mem::size_of;
 
 use hal::mem::pod;
+use hal::sync::netlock::NetHeld;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFCAP_TSOv4, IFCAP_TSOv6};
 use sysdefs::netinet::in_::IPPROTO_TCP;
@@ -418,6 +419,7 @@ pub fn tcp_if_output_tso(
     rt: Option<&Rtentry>,
     ifcap: u32,
     mtu: u32,
+    net: &NetHeld<'_>,
 ) -> Result<(), Errno> {
     let Some(m) = mp.as_ref() else {
         return Ok(());
@@ -453,7 +455,7 @@ pub fn tcp_if_output_tso(
                 "tcp_if_output_tso: an interface without if_output"
             ));
         };
-        let error = d.output(ifp, m, dst, rt);
+        let error = d.output(ifp, m, dst, rt, net);
         if error.is_ok() {
             tcpstat_inc(TcpstatCounters::TcpsOuthwtso);
         }
@@ -464,7 +466,7 @@ pub fn tcp_if_output_tso(
     let mss = u32::from(m.m_pkthdr().ph_mss.get());
     let mut ml = MbufList::new();
     tcp_softtso_chop(&mut ml, m, ifp, mss)?;
-    if_output_ml(ifp, &mut ml, dst, rt)?;
+    if_output_ml(ifp, &mut ml, dst, rt, net)?;
     tcpstat_inc(TcpstatCounters::TcpsOutswtso);
     Ok(())
 }
@@ -489,6 +491,7 @@ mod tests {
 
     use super::*;
     use crate::net::if_::test_ifnet_with;
+    use crate::net::if_::tests::netted;
     use crate::net::if_var::{NetDriver, Netstack};
     use crate::net::mbuf::{MCLBYTES, m_clget_hdr, ml_dequeue};
 
@@ -633,6 +636,7 @@ mod tests {
             m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             let b = bytes(&m);
             SENT.lock()
@@ -641,7 +645,13 @@ mod tests {
             Ok(())
         }
 
-        fn input(&self, _ifp: &'static Ifnet, m: MbufBox, _ns: Option<&mut Netstack>) {
+        fn input(
+            &self,
+            _ifp: &'static Ifnet,
+            m: MbufBox,
+            _ns: Option<&mut Netstack>,
+            _net: &NetHeld<'_>,
+        ) {
             drop(m);
         }
     }
@@ -662,11 +672,11 @@ mod tests {
     }
 
     /// A socket address view of an IPv4 destination (the driver does not read it).
-    fn with_dst<R>(f: impl FnOnce(SockaddrView<'_>) -> R) -> R {
+    fn with_dst<R>(f: impl FnOnce(SockaddrView<'_>, &NetHeld<'_>) -> R) -> R {
         let mut sin = [0u8; 16];
         sin[0] = 16;
         sin[1] = sysdefs::net::socket::AF_INET;
-        f(SockaddrView::new(&sin).expect("a socket address"))
+        netted(|net| f(SockaddrView::new(&sin).expect("a socket address"), net))
     }
 
     #[test]
@@ -910,7 +920,7 @@ mod tests {
         m.m_pkthdr().csum_flags.set(M_TCP_CSUM_OUT);
         let mut mp = Some(m);
         assert_eq!(
-            with_dst(|d| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 1500)),
+            with_dst(|d, net| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 1500, net)),
             Ok(())
         );
         assert!(mp.is_some());
@@ -920,7 +930,7 @@ mod tests {
             m.m_pkthdr().csum_flags.set(M_TCP_TSO | M_TCP_CSUM_OUT);
         }
         assert_eq!(
-            with_dst(|d| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 400)),
+            with_dst(|d, net| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 400, net)),
             Ok(())
         );
         let m = mp.take().expect("left to the caller");
@@ -932,7 +942,7 @@ mod tests {
         let sw = count(TcpstatCounters::TcpsOutswtso);
         let mut mp = Some(tso_packet(4, 1300, 500, 5, 0));
         assert_eq!(
-            with_dst(|d| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 1500)),
+            with_dst(|d, net| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 1500, net)),
             Ok(())
         );
         assert!(mp.is_none());
@@ -944,7 +954,7 @@ mod tests {
         ifp.if_capabilities.set(IFCAP_TSOv4);
         let mut mp = Some(tso_packet(4, 1300, 500, 5, 0));
         assert_eq!(
-            with_dst(|d| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 1500)),
+            with_dst(|d, net| tcp_if_output_tso(ifp, &mut mp, d, None, IFCAP_TSOv4, 1500, net)),
             Ok(())
         );
         assert!(mp.is_none());
@@ -973,10 +983,10 @@ mod tests {
         ] {
             let send = |mp: &mut Option<MbufBox>, mtu| {
                 if v == 4 {
-                    with_dst(|d| if_output_tso(ifp, mp, d, None, mtu))
+                    with_dst(|d, net| if_output_tso(ifp, mp, d, None, mtu, net))
                 } else {
                     let d = SockaddrView::new(&dst6).expect("a socket address");
-                    if_output_tso(ifp, mp, d, None, mtu)
+                    netted(|net| if_output_tso(ifp, mp, d, None, mtu, net))
                 }
             };
             let m = tso_packet(v, 100, 0, 5, 0);

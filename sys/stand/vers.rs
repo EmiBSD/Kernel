@@ -56,7 +56,7 @@
 //! Upstream: sys/conf/newvers.sh @ 3ce1f3f79392 (replaced: see below)
 //! LZ: sys/conf/vers.rs@e8249449d905
 //!
-//! The system is **EmiBSD**, release **8.0** (the user's decision, 2026-10-03: the release
+//! The system is **`EmiBSD`**, release **8.0** (the user's decision, 2026-10-03: the release
 //! number tracks the OpenBSD release the reference pin follows; the pin's `newvers.sh` says
 //! `osr="8.0"`, `STATUS "-current"`). The strings keep
 //! `newvers.sh`'s layout:
@@ -67,7 +67,7 @@
 //! ```
 //!
 //! ## Deviations
-//! - `newvers.sh` is replaced by `sys/build.rs`, which hands the build's facts to this file
+//! - `newvers.sh` is replaced by the crate's `build.rs`, which hands the build's facts to this file
 //!   as compile-time environment variables (`EMIBSD_VERS_*`). Nothing is read from a clock or
 //!   a counter file, so a build is reproducible: `<n>` is `$EMIBSD_BUILD` (the justfile passes
 //!   the number of commits, `git rev-list --count HEAD`; 0 without it), `<date>` is
@@ -79,17 +79,24 @@
 //!   one configuration per architecture.
 //! - `STATUS` is the release one (`""`), not `-current`: the system reports itself as the
 //!   release, as the user decided.
+//! - `sccs` is defined and nothing refers to it, so the image does not hold it and `what(1)`
+//!   finds nothing in `/bsd`: LZ's gap.
 //! - The strings are `&str` (their bytes are ASCII and NUL-free); `sysctl_rdstring` and the
 //!   console take their bytes.
 //!
 //! ## Redesign
+//! - N9.14: the image crate's (`bsd`'s `conf/vers.rs` until then), with [`VERS`], the strings
+//!   together as the kernel takes them (`kernel::base::vers`; `bsd`'s `kern/kern_sysctl.rs`
+//!   until then): a new build number compiles this crate again and no other.
 //! - N6.8 (the user's decision of 2026-11-15): [`CODENAME`], the release's code name
-//!   (EmiBSD's cycles are named after Chile's regions, north to south: `Arica` is the one
+//!   (`EmiBSD`'s cycles are named after Chile's regions, north to south: `Arica` is the one
 //!   that follows OpenBSD 8.0), which `cpu_startup` prints on a line of its own after
 //!   [`VERSION`]'s two, at boot only, so it is in `dmesg(8)`. It is in no string a sysctl
 //!   reports: `kern.ostype`, `kern.osrelease`, `kern.osversion`, `kern.version` and so
 //!   `uname(1)` are unchanged. arm64 prints it; amd64's `cpu_startup` is frozen until N10
 //!   (decision 44), which adds the same line there.
+
+use kernel::base::vers::Vers;
 
 /// The operating system's name; a macro so `concat!` can build the other strings from it.
 macro_rules! ost {
@@ -120,16 +127,23 @@ macro_rules! id {
 }
 
 /// `ostype`.
-pub const OSTYPE: &str = ost!();
+pub(crate) const OSTYPE: &str = ost!();
 
 /// `osrelease`.
-pub const OSRELEASE: &str = osr!();
+pub(crate) const OSRELEASE: &str = osr!();
 
 /// `osversion`: `${id}#${v}`.
-pub const OSVERSION: &str = concat!(id!(), "#", env!("EMIBSD_VERS_BUILD"));
+pub(crate) const OSVERSION: &str = concat!(id!(), "#", env!("EMIBSD_VERS_BUILD"));
 
 /// `sccs`: the `what(1)` string.
-pub const SCCS: &str = concat!(
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the C defines it and nothing reads it (the deviations above)"
+    )
+)]
+pub(crate) const SCCS: &str = concat!(
     "    @(#)",
     ost!(),
     " ",
@@ -145,7 +159,7 @@ pub const SCCS: &str = concat!(
 );
 
 /// `version`: printed at boot and reported by `kern.version`.
-pub const VERSION: &str = concat!(
+pub(crate) const VERSION: &str = concat!(
     ost!(),
     " ",
     osr!(),
@@ -167,7 +181,17 @@ pub const VERSION: &str = concat!(
 
 /// The release's code name, printed at boot after [`VERSION`], on a line of its own; no
 /// sysctl reports it. It follows the release: `8.0` is `Arica`.
-pub const CODENAME: &str = "Arica";
+pub(crate) const CODENAME: &str = "Arica";
+
+/// The system's identity, which the kernel's start takes: `kern.ostype` and its kin, and the
+/// boot's banner.
+pub(crate) static VERS: Vers = Vers {
+    ostype: OSTYPE,
+    osrelease: OSRELEASE,
+    osversion: OSVERSION,
+    version: VERSION,
+    codename: CODENAME,
+};
 
 const _: () = {
     // `const char version[512]` in C.
@@ -178,7 +202,7 @@ const _: () = {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{OSRELEASE, OSTYPE, OSVERSION, SCCS, VERS, VERSION};
 
     #[test]
     fn the_identity_is_emibsd_7_8() {
@@ -190,6 +214,14 @@ mod tests {
         assert!(OSVERSION.starts_with("GENERIC#"));
         assert!(SCCS.starts_with("    @(#)EmiBSD 8.0 (GENERIC) #"));
         assert!(!VERSION.contains('\0'));
+    }
+
+    /// The identity the kernel takes is the image's: the strings the build wrote.
+    #[test]
+    fn the_kernel_has_the_image_s_identity() {
+        assert_eq!((VERS.ostype, VERS.osrelease), ("EmiBSD", "8.0"));
+        assert_eq!((VERS.osversion, VERS.version), (OSVERSION, VERSION));
+        assert_eq!(VERS.codename, "Arica");
     }
 }
 /* </TESTS> */

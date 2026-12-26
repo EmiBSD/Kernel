@@ -1493,7 +1493,7 @@ pub(crate) fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetH
             kpanic(format_args!("pf_refragment6: no way out"));
         };
         // The packet's fate is the interface's: its error is not the datagram's.
-        let _ = d.output(ifp, m, dst, rt);
+        let _ = d.output(ifp, m, dst, rt, net);
     }
     PF_PASS
 }

@@ -874,6 +874,7 @@ mod tests {
             _m: MbufBox,
             _dst: crate::net::proto::SockaddrView<'_>,
             _rt: Option<&crate::net::route::Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             Ok(())
         }

@@ -154,8 +154,8 @@ pub struct UserFault {
 }
 
 /// The kernel's answer to a page fault taken in kernel mode (`hal::cpu::trap::KernelFault`),
-/// over the threads of glue `G`: installed in `hal` once by the image's boot glue (`bsd`'s
-/// `hal_bridges_register`, until N9.14).
+/// over the threads of glue `G`: installed in `hal` once by the boot
+/// (`kernel::base::init::register_late`).
 pub struct KernelTrap<G: ProcGlue>(core::marker::PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> KernelTrap<G> {

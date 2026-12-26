@@ -1014,7 +1014,7 @@ pub fn sysctl_clockintr(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Err
     }
 }
 
-/// `ci_randseed = seed` for CPU `cpu`'s randomized statclock (`bsd`'s `init_main` and the
+/// `ci_randseed = seed` for CPU `cpu`'s randomized statclock (the boot's `main` and the
 /// secondary CPUs' start, where they write `ci_randseed`).
 pub fn set_randseed(cpu: usize, seed: u32) {
     if let Some(cq) = CPUS.cpu(cpu) {

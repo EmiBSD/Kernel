@@ -163,8 +163,7 @@
 //!   `machdep.rs`, written through `machine::fdt`'s `Fdt::set_cpuresetfn`/`set_powerdownfn`,
 //!   and their four `unsafe`). The last assignment wins, as the C's.
 //! - N7.boot9: `cold` and `boothowto` ([`COLD`], [`BOOTHOWTO`]: LZ's statics of `bsd`'s
-//!   `sys/systm.rs` and `kern/init_main.rs`, which re-export them under their old paths for
-//!   their 25 and 10 readers) are the kernel's, beside `rebooting`: its `boot(9)` writes
+//!   `sys/systm.rs` and `kern/init_main.rs`) are the kernel's, beside `rebooting`: its `boot(9)` writes
 //!   both, and the C defines them in the machine-independent and machine files the kernel
 //!   now holds (`cold` is arm64's `machdep.c`'s and amd64's `autoconf.c`'s, so its home is
 //!   machine-independent).

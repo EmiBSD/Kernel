@@ -702,7 +702,6 @@ fn main() {
         osrelease: "8.0",
         osversion: "GENERIC#0",
         version: "EmiBSD 8.0",
-        machine: "host",
         codename: "",
     };
     let _ = kernel::base::vers::set(&VERS);

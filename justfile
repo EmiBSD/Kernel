@@ -1,8 +1,8 @@
 # EmiBSD task runner. `just` lists recipes. Never call qemu or `cargo --target` by hand.
 set shell := ["zsh", "-cu"]
 
-# What `newvers.sh` reads, made reproducible: `sys/bsd/build.rs` builds the kernel's `version`
-# string (`sys/bsd/conf/vers.rs`) from these. The build number is the commit count, the date the
+# What `newvers.sh` reads, made reproducible: `sys/stand/build.rs` builds the kernel's `version`
+# string (`sys/stand/vers.rs`) from these. The build number is the commit count, the date the
 # last commit's; both come from the local repository, so the same commit gives the same kernel.
 export EMIBSD_BUILD := `git rev-list --count HEAD 2>/dev/null || echo 0`
 export SOURCE_DATE_EPOCH := `git log -1 --format=%ct 2>/dev/null || echo 0`
@@ -122,13 +122,13 @@ default:
 # --- build -------------------------------------------------------------------
 
 # `features` lets the image recipes build with `--features qemu` (emulator exit codes). Every
-# build is the MULTIPROCESSOR kernel: `multiprocessor` is in `bsd`'s default features
-# (decision 40), so a feature list never names it.
+# build is the MULTIPROCESSOR kernel (decision 40). The package is the image crate, `stand`; its
+# binary is named `bsd`, as OpenBSD's kernel file.
 build-amd64 features="":
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p bsd --target {{amd64}} {{features}}
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p stand --target {{amd64}} {{features}}
 
 build-arm64 features="":
-    cargo build -p bsd --target {{arm64}} {{features}}
+    cargo build -p stand --target {{arm64}} {{features}}
 
 # The freestanding init(8) stand-in (init/), a static user ELF (M6): `/sbin/init` on the
 # efiboot images of `--root init` (`emibsd-init.img`, efiboot.rs).
@@ -4704,7 +4704,7 @@ devtools_llvm_sha256_amd64 := "7590776479331045e581494988df9945fc1ae2d2b0b8ccc02
 devtools_rust_sha256_amd64 := "7f705ae8589b63b89270ded8ad293086dc3643387e40086c41e3384e43f4342d"
 
 # A bare cargo with DevTools' toolchain (its PATH, RUSTC and the kernel's linker as every
-# recipe has them): `just cargo check -p bsd --tests`, `just cargo xtask lz check`.
+# recipe has them): `just cargo check -p kernel --tests`, `just cargo xtask lz check`.
 cargo *args:
     cargo {{args}}
 
@@ -5318,10 +5318,10 @@ bench: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-ini
 # Reports go to target/bench-release/<arch>/ unless EMIBSD_RUN_DIR says otherwise; ARGS go to
 # `cargo xtask bench` (`--arch amd64`, ...). Under the machine lock, as `bench`.
 build-release-amd64 features="":
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-release-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p bsd --release --target {{amd64}} {{features}}
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-release-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p stand --release --target {{amd64}} {{features}}
 
 build-release-arm64 features="":
-    cargo build -p bsd --release --target {{arm64}} {{features}}
+    cargo build -p stand --release --target {{arm64}} {{features}}
 
 bench-release *args: (build-release-amd64 "--features qemu") (build-release-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/bench" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/bench" } else { "" } }} || \
@@ -5389,11 +5389,12 @@ cc_script := disk_login + " " + \
 
 # --- quality -----------------------------------------------------------------
 
-# host unit tests (libkern + libz + sysdefs + crypto + bsd over the host double, sys/hal/arch/host, plus xtask's own), built
-# MULTIPROCESSOR as every kernel is (decision 40); the kernel with the options bsd's default
-# features forward to it (QUOTA, UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
+# host unit tests (libkern, libz, sysdefs, crypto and the image's identity, xtask's own; hal, the
+# kernel and abi over the host double, sys/hal/arch/host), built MULTIPROCESSOR as every kernel is
+# (decision 40); the kernel with the options the image's default features forward to it (QUOTA,
+# UFS_DIRHASH, FFS2, MFS), so the modules they gate are tested
 test:
-    cargo test -p libkern -p libz -p sysdefs -p crypto -p bsd -p xtask
+    cargo test -p libkern -p libz -p sysdefs -p crypto -p stand -p xtask
     cargo test -p hal -p kernel -p abi --features hal/kmemstats,kernel/ffs,kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     cargo test -p hal --features diagnostic,kmemstats
     cargo test -p crypto --features diagnostic
@@ -5409,17 +5410,17 @@ test:
 
 # tests that cross-check constants against the C reference tree
 test-ref:
-    OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p libkern -p libz -p sysdefs -p crypto -p hal -p kernel -p bsd -- --ignored
+    OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p libkern -p libz -p sysdefs -p crypto -p hal -p kernel -- --ignored
     OPENBSD_SRC={{justfile_directory()}}/reference/openbsd-src cargo test -p efiboot-arm64 -- --ignored
 
 # bare targets with `--features qemu`: a superset of the plain build, which `just build` covers;
 # Every build is the MULTIPROCESSOR kernel (a default feature since decision 40).
 clippy:
-    {{ if has_amd64 == "true" { "" } else { "echo 'clippy: amd64 SKIPPED (decision 44)' # " } }}cargo clippy -p bsd --target {{amd64}} --features qemu -- -D warnings
-    cargo clippy -p bsd --target {{arm64}} --features qemu -- -D warnings
+    {{ if has_amd64 == "true" { "" } else { "echo 'clippy: amd64 SKIPPED (decision 44)' # " } }}cargo clippy -p stand --target {{amd64}} --features qemu -- -D warnings
+    cargo clippy -p stand --target {{arm64}} --features qemu -- -D warnings
     {{no_amd64}}cargo clippy -p init --target {{amd64}} -- -D warnings
     cargo clippy -p init --target {{arm64}} -- -D warnings
-    cargo clippy -p libkern -p libz -p crypto -p hal -p bsd -p xtask -- -D warnings
+    cargo clippy -p libkern -p libz -p crypto -p hal -p stand -p xtask -- -D warnings
     cargo clippy -p hal --features diagnostic -- -D warnings
     cargo clippy -p crypto --features diagnostic -- -D warnings
     cargo clippy -p libsa -p loader -p efi -- -D warnings
@@ -5506,10 +5507,10 @@ miniroot_sectors := "65536"
 build-bsdrd: build-bsdrd-amd64 build-bsdrd-arm64
 
 build-bsdrd-amd64:
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-bsdrd-amd64: amd64 SKIPPED (decision 44)' # " } }}EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p bsd --target {{amd64}} --features qemu,miniroot --target-dir target/bsdrd
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-bsdrd-amd64: amd64 SKIPPED (decision 44)' # " } }}EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p stand --target {{amd64}} --features qemu,miniroot --target-dir target/bsdrd
 
 build-bsdrd-arm64:
-    EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p bsd --target {{arm64}} --features qemu,miniroot --target-dir target/bsdrd
+    EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p stand --target {{arm64}} --features qemu,miniroot --target-dir target/bsdrd
 
 # The install media of one arch: the miniroot, `bsd.rd` and the signed sets, in
 # target/install/<arch> (`cargo xtask install-media`). Needs `just userland` and `just comp`.
@@ -5687,7 +5688,7 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
     #!/usr/bin/env zsh
     set -eu
     setopt pipefail
-    EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p bsd --release --target {{arm64}} --features miniroot --target-dir target/bsdrd
+    EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p stand --release --target {{arm64}} --features miniroot --target-dir target/bsdrd
     rm -rf target/smoke/dist
     mkdir -p target/smoke/dist
     {{xtask}} abi-headers --arch arm64 --check | tee target/smoke/dist/abi.log

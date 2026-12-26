@@ -2150,7 +2150,7 @@ mod tests {
                 let m = m_devget(&frame, 0).expect("a frame");
                 m.m_pkthdr().ph_ifidx.set(self.eth.if_index.get());
                 softnet(|net| {
-                    ether_input(self.eth, m, None, Some(net));
+                    ether_input(self.eth, m, None, net);
                     ipintr::<G>(net);
                 });
                 softnet(ip_send_test_run_held);

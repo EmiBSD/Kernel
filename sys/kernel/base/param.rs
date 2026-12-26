@@ -15,12 +15,14 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-/*-
- * Copyright (c) 1982, 1986, 1989, 1993
- *	The Regents of the University of California.  All rights reserved.
- *
- * This code is derived from software contributed to Berkeley by
- * Mike Karels at Berkeley Software Design, Inc.
+/*
+ * Copyright (c) 1980, 1986, 1989 Regents of the University of California.
+ * All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -46,62 +48,52 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- *	@(#)kern_sysctl.c	8.4 (Berkeley) 4/14/94
+ *	@(#)param.c	7.20 (Berkeley) 6/27/91
  */
 /* </LICENSES> */
 
 /* <CODE> */
-//! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` is the kernel crate's
-//! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
-//! `kernel::base::sysctl_file`: `kern.file`). What is left here is the image's identity
-//! (`VERS`), handed to `kernel::base::vers`, until the image is a crate of its own (N9.14).
+//! `conf/param.c`: the parameters of the system that `config(8)` lets a kernel configuration
+//! override, those that `main` hands to what uses them.
 //!
-//! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
-//! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
+//! Upstream: sys/conf/param.c @ 3ce1f3f79392
+//! LZ: sys/conf/param.rs@3c62ede68802
 //!
 //! ## Redesign
-//! - N4.6b: the dispatch is `kernel::base::sysctl`'s, and since N9.12 it names every tree
-//!   itself, the machine's too: nothing is registered with it any more.
+//! - A variable is where it is used (N5.1 to N9.6): `maxprocess` and `maxthread` in
+//!   `kernel::proc`, `maxfiles` in `kernel::file`, `utc_offset` in `kernel::time`, `fscale` in
+//!   `kernel::base::sysctl`, `bufcachepercent` and `bufpages` in `kernel::fs::bio`. Here are the
+//!   values `main` starts the rest with.
+//! - `hz`, `tick`, `tick_nsec` and `initialvnodes` are constants: `hz` is `<sys/kernel.h>`'s
+//!   [`HZ`] itself, for no configuration sets another. Nothing writes them, and what
+//!   runs reads the copies `timeout(9)` and the name cache keep. `nmbclust` is a word, which
+//!   `kern.maxclusters` raises (`kernel::net::mbuf::nmbclust_update`).
+//!
+//! ## Deviations
+//! - The System V IPC limits and `utsname` have no reader: that IPC is not configured.
 
-use crate::conf::vers::{CODENAME, OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use kernel::base::vers::Vers;
+use core::sync::atomic::AtomicI64;
 
-/// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
-/// `conf/vers.rs`, and the machine's name.
-static VERS: Vers = Vers {
-    ostype: OSTYPE,
-    osrelease: OSRELEASE,
-    osversion: OSVERSION,
-    version: VERSION,
-    codename: CODENAME,
-    machine: hal::arch::current::param::MACHINE,
-};
+use hal::arch::current::param::NMBCLUSTERS;
+use sysdefs::base::kernel::HZ;
 
-/// Tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with the
-/// bridges); a second call changes nothing.
-pub fn sysctl_register_legacy() {
-    let _ = kernel::base::vers::set(&VERS);
-}
+use crate::proc::{MAXUSERS, NPROCESS};
 
+/// `tick`: microseconds per tick.
+pub(crate) const TICK: i32 = 1_000_000 / HZ;
+/// `tick_nsec`: nanoseconds per tick.
+pub(crate) const TICK_NSEC: i32 = 1_000_000_000 / HZ;
+
+/// `NTEXT`: actually the object cache.
+const NTEXT: i32 = 80 + NPROCESS / 8;
+/// `NVNODE`.
+const NVNODE: i32 = NPROCESS * 2 + NTEXT + 100;
+/// `initialvnodes`: the number of vnodes to start with (the vnode and name cache sizes).
+pub(crate) const INITIALVNODES: i32 = NVNODE;
+
+/// \[a\] `nmbclust`: the limit on the number of mbuf clusters.
+pub(crate) static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
+
+// `maxfiles` starts at the C's value, computed from this file's two.
+const _: () = assert!(crate::file::MAXFILES_DEFAULT == 5 * (NPROCESS + MAXUSERS) + 80);
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    // `sysctl(2)` over the identity is `kernel::base::sysctl`'s to test.
-
-    use std::assert_eq;
-
-    use super::*;
-
-    /// The kernel's identity is the image's: the strings the build wrote and the machine.
-    #[test]
-    fn the_kernel_has_the_image_s_identity() {
-        sysctl_register_legacy();
-        let v = kernel::base::vers::get();
-        assert_eq!((v.ostype, v.osrelease), ("EmiBSD", "8.0"));
-        assert_eq!((v.osversion, v.version), (OSVERSION, VERSION));
-        assert_eq!(v.machine, "host");
-    }
-}
-/* </TESTS> */

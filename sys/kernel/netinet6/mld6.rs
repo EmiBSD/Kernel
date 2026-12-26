@@ -729,6 +729,7 @@ mod tests {
                 m: MbufBox,
                 _dst: SockaddrView<'_>,
                 _rt: Option<&crate::net::route::Rtentry>,
+                _net: &NetHeld<'_>,
             ) -> Result<(), Errno> {
                 self.0.lock().expect("sent").push(bytes(&m));
                 Ok(())
@@ -879,6 +880,7 @@ mod tests {
             m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             self.0.lock().expect("the packets").push(bytes(&m));
             Ok(())

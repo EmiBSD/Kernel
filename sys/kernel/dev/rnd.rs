@@ -175,7 +175,7 @@
 //!   drive without a scheduler.
 //! - `KernelRandom` implements `hal::random::Random` over this module: the slot
 //!   `hal::bridges::RANDOM` that `hal`'s ASID allocator and the kernel's modules draw from
-//!   (`bsd`'s boot glue registers [`RANDOM`] there until N9).
+//!   (`kernel::base::init::register_late` registers [`RANDOM`] there).
 //! - N8.8b: [`RandomDev`] is `/dev/random`'s row of the device switch, its entries the
 //!   functions below.
 
@@ -621,7 +621,7 @@ static RND_TASK: Task = Task::new(rnd_init, ptr::null_mut());
 /// `rndlock` (`IPL_HIGH`) and what it guards: `rs`, `rs_buf`, `rs_have`, `rs_count`.
 static RS: Mutexed<RsState> = Mutexed::new(IPL_HIGH, RsState::new());
 
-/// [`KernelRandom`]'s one value, which `bsd`'s boot glue registers (`register_random`).
+/// [`KernelRandom`]'s one value, which the boot registers (`register_random`).
 pub static RANDOM: KernelRandom = KernelRandom;
 
 /// `cpu_rnd_messybits()` (arm64's `<machine/cpu.h>`): the virtual counter XORed with its bit

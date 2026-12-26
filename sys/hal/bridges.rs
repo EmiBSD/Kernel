@@ -17,17 +17,18 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The bridge registry: what the runtime needs from code that has not moved into `hal` yet.
+//! The bridge registry: what the runtime needs from the crates above it.
 //!
-//! Dependencies go one way, `bsd -> kernel -> hal` (docs/ZERO_UNSAFE.md section 0.1): `hal`
-//! cannot call the machine code still in `bsd` (the CPU hooks, the debugger), nor the
-//! sleep queues or `uvm_km`. Each of those is a trait declared beside
-//! the primitive that uses it, and `bsd`'s `main()` registers one `&'static dyn Trait`
-//! implementation here, once, before first use. A bridge carries no logic (section 0.3.2):
-//! each method is one call into the legacy function of the same name.
+//! Dependencies go one way, `stand -> kernel -> hal` (docs/ZERO_UNSAFE.md section 0.1): `hal`
+//! cannot call the kernel's sleep queues, its console, its `printf(9)` or its page allocators.
+//! Each of those is a trait declared beside
+//! the primitive that uses it, and the kernel's boot (`kernel::base::init`, N9.14) registers one
+//! `&'static dyn Trait` implementation here, once, before first use. A bridge carries no logic
+//! (section 0.3.2): each method is one call into the kernel's function of the same name.
 //!
-//! Every bridge is a row of `bridges.toml` (`trait`, `for`, `paid_by`, the milestone whose
-//! subsystem moves the implementation in and removes the row); N9 requires the file empty.
+//! A slot whose implementation is not the kernel's is a row of `bridges.toml` (`trait`, `for`,
+//! `paid_by`, the milestone that moves the implementation in and removes the row): since N9 the
+//! frozen rows alone, amd64's and ntfs's, which N10 pays.
 //! The kernel crate's own bridges (`Fd`, `Kq`, ... for pipe(2), N2.6) live in `kernel`, in the
 //! same shape, one [`crate::sync::once::OnceStatic`] each.
 //!
@@ -41,8 +42,8 @@
 //! page provider is (D16).
 //!
 //! **The boot contract.** Every bridge is a safe trait (decision 30). What gives `hal`'s own
-//! allocators their pages (`MemHost`) is registered once by the kernel's boot path (`bsd`'s
-//! `hal_bridges_register`, called by `stand::start_kernel` before `main()`, on the boot CPU,
+//! allocators their pages (`MemHost`) is registered once by the kernel's boot
+//! (`kernel::base::init::register_late`, right before `main()`, on the boot CPU,
 //! before interrupts and before any user of the pieces) with the kernel's own page allocators;
 //! `hal`'s soundness rests on that registration: the pages they return are kernel memory of the
 //! size granted, exclusively the caller's until given back (`sys/hal/mem/trust.rs` checks every
@@ -96,7 +97,8 @@ macro_rules! bridge {
 }
 
 bridge!(
-    /// Registers the sleep queues (`sys/kern/kern_synch.rs`). Paid by N4.
+    /// Registers the sleep queues (`kernel::sched::KernelSleep`), by the kernel's boot
+    /// (`kernel::base::init`; not a row of `bridges.toml`).
     SLEEP: Sleep,
     register_sleep,
     sleep
@@ -131,8 +133,8 @@ bridge!(
 
 bridge!(
     /// Registers the console (`cnputc`, `cngetc`, `cnpollc` of the kernel's console table,
-    /// `kernel::dev::cons::CONSOLE`, N7.9b1), once `consinit()` has run; registered by `bsd`
-    /// until N9 (no `bsd` code behind it: not a row of `bridges.toml`).
+    /// `kernel::dev::cons::CONSOLE`, N7.9b1), once `consinit()` has run; registered by
+    /// the kernel's boot (`kernel::base::init`; not a row of `bridges.toml`).
     CONSOLE: Console,
     register_console,
     console
@@ -141,7 +143,7 @@ bridge!(
 bridge!(
     /// Registers `printf(9)` (`kernel::base::prf::KernPrintf`: the console and the message
     /// buffer) for the lines of `hal` and of the kernel's code that names no glue
-    /// (`hal::prf`); registered by `bsd` until N9 (no `bsd` code behind it: not a row of
+    /// (`hal::prf`); registered by the kernel's boot (`kernel::base::init`; not a row of
     /// `bridges.toml`).
     PRINTF: Printf,
     register_printf,
@@ -176,8 +178,8 @@ bridge!(
 bridge!(
     /// Registers `arc4random(9)` for arm64's ASID allocator and, through `hal::random`, the
     /// kernel's modules (N3.5): the kernel's generator (`kernel::dev::rnd::RANDOM`, N7.13),
-    /// which `hal` cannot name; not a bridge since then (decision 39), `bsd`'s boot glue
-    /// registers it until N9.
+    /// which `hal` cannot name; not a bridge since then (decision 39), the kernel's
+    /// boot registers it.
     RANDOM: Random,
     register_random,
     random

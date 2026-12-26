@@ -176,32 +176,13 @@
 //! long as the proof lives:
 //! - [`NetHeld::of`] borrows a witness of [`NETLOCK`], which holds the lock until its drop;
 //! - [`lend_detached`] lends one, for a closure, of the running process's detached write
-//!   holding;
-//! - `hal::ds::link::SaToken::lend_net` (`bsd`'s, for the holdings it has no witness of) lends
-//!   one for the life of a guard ([`NetLend`], [`lend_held`]) of the running process's write
-//!   holding (detached, or a witness's further up the stack), or of a read share the guard
-//!   joins and owns.
+//!   holding.
 //!
-//! While a proof of the write holding is lent ([`LENT`]), every release of that holding is
-//! refused (`panic(9)`): [`unlock`] and [`sleep_nsec`] for the detached one, the release paths
-//! of a write witness of `NETLOCK` for a witness's (`hal::sync::rwlock::WriteWitness`'s drop, its
-//! sleeps, `unlocked`, `downgrade`). A read share joined for a lend is a read holding of its
-//! own (one more reader on the lock word, `RawRwlock::join_read`), released by the guard's
-//! drop: no other release can take it, since [`unlock_shared`] releases only what
-//! [`lock_shared`] counted. So no proof outlives its holding, whatever its holder does with
-//! the lock meanwhile.
-//!
-//! A lend never spans a release of the lender's own holding. For a write holding the release
-//! is refused (`panic(9)`). A read lend cannot tell the lender's own read holding from
-//! another's (`rw_status` says only `RW_READ`), so a release of the lender's own read share
-//! while its guard lives ([`unlock_shared`], [`sleep_nsec`]'s read arm,
-//! `kernel::net::socket::SoLocked::unlocked`'s shared arm) succeeds and the joined share
-//! stays: still sound (the proof keeps its share), but the lender's next [`lock_shared`]
-//! waits behind any writer that queued meanwhile, which waits for the lender's own share: a
-//! self-deadlock, where a write lend would have been a `panic(9)`. No path does it today
-//! (`bsd`'s guards live for the statement that calls into the kernel, and none of those
-//! callees lets the net lock go); a check needs to know whose a read share is, the
-//! per-thread count named below.
+//! While a proof of the detached holding is lent ([`LENT`]), [`unlock`] and [`sleep_nsec`]
+//! refuse to let it go (`panic(9)`); a witness's holding cannot go while a proof borrows it.
+//! So no proof outlives its holding, whatever its holder does with the lock meanwhile. There
+//! is no proof without its source: code that the C runs under the lock takes its caller's
+//! (N9.14: the drivers' `if_output` and `if_input` with the rest).
 //!
 //! **Net cells** (N6.5e). A member the C keeps under the net lock (`[N]`: an interface's
 //! address list, a route's `rt_ifa`) that kernel code reaches under every kind of holding,
@@ -224,8 +205,7 @@
 //!
 //! The invariant, from those checks: (i) a live [`NetHeld`] means the running process holds
 //! the net lock, and keeps holding it in the same mode until the proof is gone (the sources
-//! above: a borrowed witness, a lend whose holding refuses every release while it lasts, a
-//! read share the lend joined and owns); (ii) `NET_BORROW` is changed only by a witness made
+//! above: a borrowed witness, a lend whose holding refuses every release while it lasts); (ii) `NET_BORROW` is changed only by a witness made
 //! after [`status`] answered `RW_WRITE`, at its making and at its drop (inside that holding:
 //! (iv)), so only by the one process that writes the lock, and what it counts is that
 //! holding's witnesses; (iii) a `NetWriter` exists only on that holding, with no reader
@@ -239,34 +219,8 @@
 //! (through readers, or the writer borrowed shared), never both. The cost is the C's under
 //! `DIAGNOSTIC` (GENERIC's): a walk loads the lock word once, as `NET_ASSERT_LOCKED()` does;
 //! on the write holding it adds an uncontended relaxed read-modify-write at the start and at
-//! the end. A lend costs a read-modify-write pair the C lacks: on [`LENT`] (written by the
-//! write holder only) for a write holding, on the lock word (which every reader writes) for a
-//! joined read share; `bsd`'s calls into the kernel pay it once per call, until they move.
-//! The calls made once per packet (on a shared holding, a contended pair each), with the
-//! milestone that takes their caller out of `bsd`:
-//! - `bsd`'s TCP output through `ip_output`/`ip6_output` (N6.6a); the raw sockets'
-//!   unconnected sends through `in_pcbselsrc` (`raw_ip.rs:423`) and `in6_pcbselsrc`
-//!   (`raw_ip6.rs:664-666`; UDP's sends, and their lend to `ip_output`/`ip6_output`, are the
-//!   kernel's since N6.6b0), and divert's `ipv4_input`/`ipv6_input` and (N6.5e's 5e1) its
-//!   `divert_packet`'s walk of an inbound packet's interface addresses
-//!   (`sys/netinet/ip_divert.rs`, `sys/netinet6/ip6_divert.rs`) (N6.6b);
-//! - pf(4)'s route-to, `rtalloc_mpath` (`sys/net/pf.rs:8184`, `:8376`) and
-//!   `ip_forward`/`ip6_forward` (`sys/net/pf.rs:9883`, `:9908`, `sys/net/pf_norm.rs:1329`),
-//!   and pf's `rtalloc` (`sys/net/pf.rs:4507`, `:4515`, `:8015`, `:8066`) (N8); a packet
-//!   from `bsd`'s `ip_output` into pf's route-to pays two lends; (N6.5e's 5e1) route-to's
-//!   read of `rt_ifa` for a loopback source leaving a non-loopback interface
-//!   (`sys/net/pf.rs:8219`, `:8410`), a third on that branch only;
-//! - IP-in-IP decapsulation, `rtalloc` and `ip_input_if`/`ip6_input_if`
-//!   (`sys/netinet/ip_ipip.rs:453`, `:479`, `:483`) (N8);
-//! - the `Inet::with_net_held` leg: once per broadcast copy and first solicitation, never
-//!   per unicast packet (N7, the proof carried by the drivers' output).
-//!
-//! The exact alternative without contended atomics, for N6.6's planner or N12 (not written):
-//! a per-thread count of the read shares the running thread holds, in its
-//! `hal::cpu::thread::MachineSlot`, so that a read lend proves the caller's own share by one
-//! compare instead of joining one, and [`unlock_shared`] releases only the running thread's
-//! own share (one compare per read release), which would also turn a read lend spanning a
-//! release of the lender's own share into a `panic(9)`.
+//! the end. A lend costs a read-modify-write pair the C lacks, on [`LENT`] (written by the
+//! write holder only), once per closure on the paths of requests, never per packet.
 //!
 //! ## Deviations
 //! - The lock carries no `dt(4)` trace index (`rw_init_flags_trace(.., DT_RWLOCK_IDX_NETLOCK)`):
@@ -300,26 +254,22 @@
 //!   the C's two assertions, made in every build, are the checks that keep a cell's readers
 //!   and its writer apart; [`unlock`], [`sleep_nsec`] and a write witness's release paths
 //!   refuse a witness left out.
-//! - N6.5e (review 1's B1): `bsd`'s proof by check of `rw_status` (`SaToken::net_held`, a
-//!   `NetHeld<'static>`), which a read holding of another process satisfied and nothing kept
-//!   alive, is a lend ([`lend_held`] behind `SaToken::lend_net`: a [`NetLend`] guard, which
-//!   `bsd`'s `net_held` returns, so its call sites keep their shape): the write holding of
-//!   the running process kept while lent (the release paths refuse it), or a read share the
-//!   guard joins. Every proof is exact; the trust premise it rested on is gone.
+//! - Every proof is exact. LZ's check of `rw_status` where the C asserts, which a read holding
+//!   of another process satisfied and nothing kept alive, became a lend at N6.5e, for `bsd`'s
+//!   holdings, and went with them at N9.14 (`SaToken::lend_net`, its guard and the read share
+//!   it joined).
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
-use crate::sync::rwlock::{LockId, RW_READ, RW_WRITE, RawRwlock, ReadWitness, Witness, rw_self};
+use crate::sync::rwlock::{LockId, RW_READ, RW_WRITE, RawRwlock, Witness, rw_self};
 use sysdefs::base::errno::Errno;
 
 /// The proof that the running process holds the net lock, for a reader of what it guards
 /// that is not a `Guarded` cell (a linked interface address's bytes, review 2's S-a): made from a
 /// witness of [`NETLOCK`] ([`NetHeld::of`], borrowing the witness), or lent to a closure by
-/// [`lend_detached`] (the running process's detached write holding) or by
-/// `hal::ds::link::SaToken::lend_net` (`bsd`'s holdings, which no witness exists of: the running
-/// process's write holding, or a read share joined for the closure). Every source keeps the
+/// [`lend_detached`] (the running process's detached write holding). Either keeps the
 /// holding until the proof is gone (the module's notes). One per walk, where the C asserts
 /// once (`NET_ASSERT_LOCKED()`). It opens the net cells through the witnesses it gives
 /// ([`NetHeld::reader`], [`NetHeld::writer`]). Not `Send`.
@@ -466,30 +416,6 @@ pub struct NetWriter<'a> {
     _not_send: PhantomData<*const ()>,
 }
 
-/// A proof of the net lock lent to `bsd` for the guard's life ([`lend_held`], behind
-/// `hal::ds::link::SaToken::lend_net`): the proof ([`NetLend::net`]) borrows the guard, and the
-/// guard keeps the holding it proves until its drop: the running process's write holding,
-/// counted in [`LENT`] so that its release paths refuse to run, or a read share it joined
-/// and owns. A guard never dropped (`mem::forget`) never gives its proof up: a write lend
-/// leaves [`LENT`] counted, so the next release of the write holding is `panic(9)`; a read
-/// lend leaks its share, so the lock stays read for ever (a hang). Never a proof without its
-/// holding. Not `Send`.
-#[must_use = "the proof is lent only while the guard lives"]
-pub struct NetLend {
-    /// The read share joined for the lend; `None` for a lend of the write holding, counted in
-    /// [`LENT`] until the drop.
-    share: Option<ReadWitness<'static>>,
-    /// The proof, lent by [`NetLend::net`] for a borrow of the guard.
-    held: NetHeld<'static>,
-}
-
-impl NetLend {
-    /// The proof, for as long as the guard is borrowed.
-    pub fn net(&self) -> &NetHeld<'_> {
-        &self.held
-    }
-}
-
 /// `netlock`: serialize socket operations to ensure no new sleeping points are introduced
 /// in IP output paths.
 pub static NETLOCK: RawRwlock = RawRwlock::new("netlock");
@@ -504,12 +430,11 @@ static DETACHED_WRITER: AtomicUsize = AtomicUsize::new(0);
 /// owns and the readers' count on the lock word is never below the witnesses'.
 static DETACHED_READERS: AtomicU32 = AtomicU32::new(0);
 
-/// How many proofs of the running process's write holding are lent ([`lend_detached`]'s
-/// closures, [`lend_held`]'s guards). While one is, the holding cannot be let go: [`unlock`]
-/// and [`sleep_nsec`] refuse it for the detached holding, a write witness's release paths
-/// for a witness's ([`before_write_release`]), so no proof outlives the holding it proves.
-/// Only the write holder lends (the holding is exclusive), and a lend ends before its
-/// closure returns or with its guard's drop, both while the holding lives.
+/// How many proofs of the running process's detached write holding are lent
+/// ([`lend_detached`]'s closures). While one is, the holding cannot be let go: [`unlock`] and
+/// [`sleep_nsec`] refuse it, so no proof outlives the holding it proves. Only the write holder
+/// lends (the holding is exclusive), and a lend ends before its closure returns, while the
+/// holding lives.
 static LENT: AtomicU32 = AtomicU32::new(0);
 
 /// The identity of the net cells (`Guarded::new_net`): a word no lock owns, compared and
@@ -564,23 +489,13 @@ pub fn lock() {
 }
 
 /// The proof of the running process's detached write holding ([`lock`]), lent to `f`: for
-/// kernel code under the C's `NET_LOCK()` taken detached (kept across `bsd`'s driver requests,
+/// kernel code under the C's `NET_LOCK()` taken detached (kept across the drivers' requests,
 /// which may let it go and take it again: wg(4)'s `wg_up`) that reads what the net lock
 /// guards outside those requests. `panic(9)` unless the running process holds the lock
 /// detached; while `f` runs the holding cannot be let go ([`unlock`] and [`sleep_nsec`] of it
 /// are `panic(9)`), so the proof, which `f` only borrows, lives no longer than the holding.
 pub fn lend_detached<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
-    if !held_detached() {
-        not_held("lend", status());
-    }
-    lend_write(f)
-}
-
-/// The proof of the running process's write holding (detached, or a witness's), lent to `f`;
-/// the caller has checked the holding. [`LENT`] counts the lend until `f` returns (or
-/// unwinds: a host test's panic), and the holding's release paths refuse to run meanwhile.
-fn lend_write<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
-    /// The lend's end, on the closure's return or its unwinding.
+    /// The lend's end, on the closure's return or its unwinding (a host test's panic).
     struct Lend;
     impl Drop for Lend {
         fn drop(&mut self) {
@@ -588,36 +503,12 @@ fn lend_write<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
         }
     }
 
+    if !held_detached() {
+        not_held("lend", status());
+    }
     LENT.fetch_add(1, Ordering::AcqRel);
     let _lend = Lend;
     f(&NetHeld::new())
-}
-
-/// A proof of the holding the running process has, lent for the life of the guard it returns
-/// ([`NetLend`]), for `bsd`'s holdings, which no witness exists of
-/// (`hal::ds::link::SaToken::lend_net`, the C's `NET_ASSERT_LOCKED()` before a call into the
-/// kernel): the write holding of the running process (`rw_status` `RW_WRITE`: detached, or a
-/// witness's further up the stack), kept while lent (its release paths refuse to run); or,
-/// with the lock read (`RW_READ`, whoever reads it: `rw_status` cannot say), a read share
-/// joined for the guard (one more reader on the lock word, without waiting: a reader may not
-/// wait behind a writer that waits for it), released by its drop. `None` when the lock is
-/// neither written by the running process nor read. Costs a read-modify-write pair the C
-/// lacks: on [`LENT`] for a write holding, on the lock word for a joined share.
-pub(crate) fn lend_held() -> Option<NetLend> {
-    match status() {
-        RW_WRITE => {
-            LENT.fetch_add(1, Ordering::AcqRel);
-            Some(NetLend {
-                share: None,
-                held: NetHeld::new(),
-            })
-        }
-        RW_READ => NETLOCK.join_read().map(|share| NetLend {
-            share: Some(share),
-            held: NetHeld::new(),
-        }),
-        _ => None,
-    }
 }
 
 /// [`unlock`]'s and [`sleep_nsec`]'s refusal while a proof of the holding is lent.
@@ -645,13 +536,12 @@ fn not_borrowed(what: &str) {
 }
 
 /// A write witness's release of `lock` (its drop, a sleep, `unlocked`, `downgrade`:
-/// `hal::sync::rwlock::WriteWitness`), checked first: of [`NETLOCK`], `panic(9)` while a proof of
-/// the holding is lent ([`lend_held`]) or a net cell witness is out; of any other lock, one
+/// `hal::sync::rwlock::WriteWitness`), checked first: of [`NETLOCK`], `panic(9)` while a net cell
+/// witness is out (the holding is a witness's, which nothing lends); of any other lock, one
 /// address compare.
 #[inline]
 pub(crate) fn before_write_release(lock: &RawRwlock, what: &str) {
     if core::ptr::eq(lock, &raw const NETLOCK) {
-        not_lent(what);
         not_borrowed(what);
     }
 }
@@ -788,14 +678,6 @@ impl Drop for NetWriter<'_> {
     }
 }
 
-impl Drop for NetLend {
-    fn drop(&mut self) {
-        // A joined share is released by its own drop, after this.
-        if self.share.is_none() {
-            LENT.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1175,123 +1057,19 @@ pub(crate) mod tests {
         assert_eq!(status(), 0);
     }
 
-    /// review 1's B1: a lend found the lock read by another process (the old proof by check
-    /// took that holding for the caller's). The lend joins it, so after the other reader lets
-    /// go the lock is still read, by the lend's share, and no writer gets in while a reader
-    /// made from the lend reads a net cell.
+    /// A net cell witness out at a write witness's drop: refused, the holding kept (the test
+    /// lets it go by hand).
     #[test]
-    fn a_lend_on_another_process_read_holding_joins_it() {
+    fn a_write_witness_is_not_let_go_with_a_net_cell_witness_out() {
         testutil::install();
         let _s = serial();
-        {
-            let w = NETLOCK.write();
-            let net = NetHeld::of(&w).expect("the net lock's witness");
-            *CELL.get_mut(&mut net.writer()) = 11;
-        }
-        let q_reads = std::sync::Barrier::new(2);
-        let q_may_go = std::sync::Barrier::new(2);
-        let q_gone = std::sync::Barrier::new(2);
-        thread::scope(|s| {
-            s.spawn(|| {
-                let r = NETLOCK.read();
-                q_reads.wait();
-                q_may_go.wait();
-                drop(r);
-                q_gone.wait();
-            });
-            q_reads.wait();
-            // This thread holds nothing; the lock is read (by the other one).
-            let lend = lend_held().expect("the lock is read");
-            let rd = lend.net().reader();
-            q_may_go.wait();
-            q_gone.wait();
-            assert_eq!(status(), RW_READ, "the lend's share still reads the lock");
-            assert!(
-                NETLOCK.try_write().is_none(),
-                "no writer while a reader of the lend reads"
-            );
-            assert_eq!(*CELL.get(&rd), 11);
-            drop(rd);
-            drop(lend);
-            assert_eq!(status(), 0, "the share went with the guard");
-        });
-        // Nothing to lend on a free lock, nor on another process's write holding.
-        assert!(lend_held().is_none());
-        let w = NETLOCK.write();
-        thread::scope(|s| {
-            s.spawn(|| assert!(lend_held().is_none()));
-        });
-        drop(w);
-    }
-
-    /// A lend of the running process's write holding through a witness further up the stack
-    /// (review 1's B1): every release of that witness is refused while the guard lives, so the
-    /// proof cannot outlive the holding whatever code holds the witness.
-    #[test]
-    fn a_write_witness_is_not_let_go_while_a_proof_of_it_is_lent() {
-        testutil::install();
-        let _s = serial();
-        let ident = 0u8;
-        let mut w = NETLOCK.write();
-        let lend = lend_held().expect("written by this process");
-        assert!(
-            catch_unwind(AssertUnwindSafe(|| w.unlocked(|| ()))).is_err(),
-            "unlocked while lent"
-        );
-        assert!(
-            catch_unwind(AssertUnwindSafe(|| w.sleep_nsec(
-                &raw const ident,
-                0,
-                "nettest",
-                1
-            )))
-            .is_err(),
-            "a sleep while lent"
-        );
-        assert!(
-            write_held() && !held_detached(),
-            "the witness's holding stays"
-        );
-        drop(lend);
-        // The guard gone, the witness lets go and takes back as before.
-        w.unlocked(|| assert_eq!(status(), 0));
-        assert_eq!(status(), RW_WRITE);
-
-        // Its drop while lent: refused, the holding kept (the test lets it go by hand).
-        let lend = lend_held().expect("written by this process");
-        assert!(catch_unwind(AssertUnwindSafe(move || drop(w))).is_err());
-        assert!(write_held(), "the dropped witness's holding stays");
-        drop(lend);
-        NETLOCK.exit_write(rw_self());
-        assert_eq!(status(), 0);
-
-        // A net cell witness out at the drop is refused the same way.
         let w = NETLOCK.write();
         let net = NetHeld::new();
         let r = net.reader();
         assert!(catch_unwind(AssertUnwindSafe(move || drop(w))).is_err());
+        assert!(write_held(), "the dropped witness's holding stays");
         drop(r);
         NETLOCK.exit_write(rw_self());
-        assert_eq!(status(), 0);
-    }
-
-    /// A guard lent on the detached write holding keeps it: `NET_UNLOCK()` and the sleep are
-    /// refused until the guard goes.
-    #[test]
-    fn a_detached_holding_is_not_let_go_while_a_guard_lends_it() {
-        testutil::install();
-        let _s = serial();
-        let ident = 0u8;
-        lock();
-        let lend = lend_held().expect("written by this process");
-        assert!(catch_unwind(unlock).is_err(), "NET_UNLOCK while lent");
-        assert!(
-            catch_unwind(|| sleep_nsec(&raw const ident, 0, "nettest", 1)).is_err(),
-            "a sleep while lent"
-        );
-        assert!(held_detached());
-        drop(lend);
-        unlock();
         assert_eq!(status(), 0);
     }
 
@@ -1302,106 +1080,67 @@ pub(crate) mod tests {
         testutil::install();
         let _s = serial();
         lock();
-        let lend = lend_held().expect("written by this process");
-        let msg = thread::scope(|s| {
-            s.spawn(|| match catch_unwind(unlock) {
-                Ok(()) => String::new(),
-                Err(e) => e.downcast_ref::<String>().cloned().unwrap_or_default(),
+        let msg = lend_detached(|_| {
+            thread::scope(|s| {
+                s.spawn(|| match catch_unwind(unlock) {
+                    Ok(()) => String::new(),
+                    Err(e) => e.downcast_ref::<String>().cloned().unwrap_or_default(),
+                })
+                .join()
             })
-            .join()
         })
         .expect("the other thread");
         assert!(msg.contains("when lock not held"), "{msg}");
-        drop(lend);
         unlock();
     }
 
-    /// A lend refuses `downgrade` (review 2's NB-3): a downgraded holding could be let go as a
-    /// read while the proof of the write holding lives.
+    /// A net cell witness refuses `downgrade` (review 2's NB-3): a downgraded holding could be
+    /// let go as a read while the witness reads or writes its cells.
     #[test]
-    fn a_write_witness_does_not_downgrade_while_a_proof_of_it_is_lent() {
+    fn a_write_witness_does_not_downgrade_with_a_net_cell_witness_out() {
         testutil::install();
         let _s = serial();
         let w = NETLOCK.write();
-        let lend = lend_held().expect("written by this process");
+        let net = NetHeld::new();
+        let r = net.reader();
         assert!(catch_unwind(AssertUnwindSafe(move || drop(w.downgrade()))).is_err());
         assert!(write_held(), "the holding stays written");
-        drop(lend);
+        drop(r);
         NETLOCK.exit_write(rw_self());
         assert_eq!(status(), 0);
     }
 
-    /// A lend refuses `into_sleep_nsec` (`PNORELOCK`, review 2's NB-3).
+    /// A net cell witness refuses every sleep that lets the holding go (`sleep_nsec`,
+    /// `unlocked`, `PNORELOCK`'s `into_sleep_nsec`, review 2's NB-3).
     #[test]
-    fn a_write_witness_does_not_sleep_away_while_a_proof_of_it_is_lent() {
+    fn a_write_witness_does_not_sleep_with_a_net_cell_witness_out() {
         testutil::install();
         let _s = serial();
         let ident = 0u8;
-        let w = NETLOCK.write();
-        let lend = lend_held().expect("written by this process");
+        let nap = &raw const ident;
+        let mut w = NETLOCK.write();
+        let net = NetHeld::new();
+        let r = net.reader();
+        assert!(catch_unwind(AssertUnwindSafe(|| w.unlocked(|| ()))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| w.sleep_nsec(nap, 0, "nettest", 1))).is_err());
         assert!(
-            catch_unwind(AssertUnwindSafe(move || w.into_sleep_nsec(
-                &raw const ident,
-                0,
-                "nettest",
-                1
-            )))
+            write_held() && !held_detached(),
+            "the witness's holding stays"
+        );
+        assert!(
+            catch_unwind(AssertUnwindSafe(
+                move || w.into_sleep_nsec(nap, 0, "nettest", 1)
+            ))
             .is_err()
         );
         assert!(write_held(), "the holding stays written");
-        drop(lend);
+        drop(r);
         NETLOCK.exit_write(rw_self());
         assert_eq!(status(), 0);
-    }
-
-    /// `NET_UNLOCK_SHARED()` cannot take a joined share (it releases only what
-    /// `NET_LOCK_SHARED()` counted), and a lend on the caller's own read holding does not wait
-    /// behind a writer that waits for that holding (review 2's NB-3).
-    #[test]
-    fn a_joined_share_is_the_lend_own() {
-        testutil::install();
-        let _s = serial();
-        {
-            let w = NETLOCK.write();
-            let net = NetHeld::of(&w).expect("the net lock's witness");
-            *CELL.get_mut(&mut net.writer()) = 13;
-        }
-        lock_shared();
-        let lend = lend_held().expect("the lock is read");
-        let rd = lend.net().reader();
-        unlock_shared();
-        assert_eq!(status(), RW_READ, "the joined share still reads");
-        assert!(
-            catch_unwind(unlock_shared).is_err(),
-            "no detached share is left"
-        );
-        assert_eq!((status(), *CELL.get(&rd)), (RW_READ, 13));
-        drop(rd);
-        drop(lend);
-        assert_eq!(status(), 0);
-
-        // A writer queued behind this thread's read: the lend joins at once. (Its answer is
-        // checked after the read is let go, so a refusal fails the test instead of leaving the
-        // writer waiting for ever.)
-        lock_shared();
-        let read = thread::scope(|s| {
-            let writer = s.spawn(|| {
-                let w = NETLOCK.write();
-                let net = NetHeld::of(&w).expect("the net lock's witness");
-                *CELL.get_mut(&mut net.writer()) = 14;
-            });
-            while NETLOCK.waiters_for_test() == 0 {
-                thread::yield_now();
-            }
-            let read = lend_held().map(|lend| *CELL.get(&lend.net().reader()));
-            unlock_shared();
-            writer.join().expect("the writer");
-            read
-        });
-        assert_eq!(read, Some(13), "joined without waiting for the writer");
-        let r = NETLOCK.read();
-        let net = NetHeld::of(&r).expect("the net lock's witness");
-        assert_eq!(*CELL.get(&net.reader()), 14);
+        // The witness gone, a holding lets go and takes back as before.
+        let mut w = NETLOCK.write();
+        w.unlocked(|| assert_eq!(status(), 0));
+        assert_eq!(status(), RW_WRITE);
     }
 }
 /* </TESTS> */

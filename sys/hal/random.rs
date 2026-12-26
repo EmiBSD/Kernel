@@ -67,7 +67,7 @@
 //! The generator (`rnd.c`'s ChaCha20 state, its entropy pool and its stirring) is the
 //! kernel's (`kernel::dev::rnd`, N7.13), which `hal` cannot name, so a word arrives through
 //! the [`Random`] slot (`hal::bridges::RANDOM`), filled with the kernel's `RANDOM` before
-//! `main()` on every machine (`bsd`'s `hal_bridges_register` until N9).
+//! `main()` on every machine (`kernel::base::init::register_late`).
 //! [`arc4random_uniform`] is `rnd.c`'s own function, written here over that word.
 //!
 //! **Before registration** there is no generator to draw from: [`arc4random`] is `panic(9)`

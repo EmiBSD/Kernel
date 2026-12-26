@@ -1487,7 +1487,6 @@ mod whole {
             pf_normalize_init(64 * 1024).unwrap();
             pf_norm_test_reset();
             // The ids of the fragments that go on.
-            crate::net::route::tests::test_inet();
             let (ifp, wire) = wire(b"pft0");
             held(|net| pfi_attach_ifnet(net, ifp));
             PF_STATUS.running.set(1);

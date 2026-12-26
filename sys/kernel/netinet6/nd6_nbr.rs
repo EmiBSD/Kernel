@@ -999,7 +999,7 @@ pub fn nd6_na_cache(
         let _ = rt6_flush(src, ifp, net);
     }
     rt.rt_flags.clear(RTF_REJECT);
-    nd6_output_held(ifp, rt, tail.held);
+    nd6_output_held(ifp, rt, tail.held, net);
 }
 
 /// `nd6_na_cache`'s state transitions of the record `ln` of `rt` (lent under `ND6_MTX`):

@@ -211,7 +211,7 @@ impl fmt::Display for Faulted {
 /// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
 /// of any kernel address with ten words, and a read of the word at any address, whose faults
 /// come back as [`Faulted`]; and to be in ddb ([`DbCallToken::session`]). One per kernel, taken once by the boot
-/// (`hal_bridges_first`, beside `KcopyToken`, before any code of the kernel or ABI crates
+/// (`kernel::base::init::register_early`, beside `KcopyToken`, before any code of the kernel or ABI crates
 /// runs: their later takes get `None`), for ddb only.
 ///
 /// The holder's contract (`sys/hal/mem/trust.rs`): every address it passes to

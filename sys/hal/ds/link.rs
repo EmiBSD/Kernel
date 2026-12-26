@@ -71,9 +71,9 @@
 //! - N6.3a: LZ's `Cell<*mut Sockaddr>` members of `struct ifaddr` and `struct ifmaddr`, read
 //!   through an `unsafe` deref at each of `if.c`'s readers ("the address lives while the
 //!   address is linked") -> `SaLink`, a link to storage that `bsd` published with the
-//!   [`SaToken`], copied under the net lock on a premise of `sys/hal/mem/trust.rs`. N8.7: the
+//!   `SaToken`, copied under the net lock on a premise of `sys/hal/mem/trust.rs`. N8.7: the
 //!   last storage of `bsd`'s, enc(4)'s, went with its file, and `SaLink`, its one `unsafe`
-//!   read and the premise went with it; the token is left for [`SaToken::lend_net`].
+//!   read and the premise went with it; N9.14: the token with `bsd`'s last use of it.
 //! - N6.4a: the internet addresses the kernel owns cannot be a `&'static Cell<T>` (a `Cell`
 //!   is not `Sync`, so the kernel's `in_ifaddr` holding one could not be shared) ->
 //!   [`SaWords`], the image as atomic words in the record, copied by atomic loads with no
@@ -106,7 +106,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, offset_of};
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use crate::assert::hal_panic;
 use crate::cpu::trap::Faulted;
@@ -114,7 +114,6 @@ use crate::ds::pinlist::{PinAdapter, PinList};
 use crate::mem::peek::Peek;
 use crate::mem::pool::{PoolBox, Pooled};
 use crate::sync::mutex::Mutexed;
-use crate::sync::netlock::NetLend;
 use crate::sync::rwlock::{Divisible, Exclusive, LockId, Witness};
 use crate::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::pod::AbiPod;
@@ -821,40 +820,6 @@ fn reclaimed<T: Tagged>(p: NonNull<T>) -> PoolBox<T> {
     unsafe { PoolBox::from_raw(p, T::POOL) }
 }
 
-/// The capability to be lent a proof of the net lock with no witness of it
-/// ([`SaToken::lend_net`]): one per kernel, taken by `bsd`'s boot before any code of the kernel
-/// or ABI crates runs (`hal_bridges_first`), for its adapters, which hold the
-/// net lock C-style. (Until N8.7 it also let `bsd` publish the storage of an interface
-/// address.)
-pub struct SaToken {
-    /// Not constructible outside this module.
-    _private: (),
-}
-
-impl SaToken {
-    /// The token, to its first taker only; `None` afterwards.
-    pub fn take() -> Option<&'static SaToken> {
-        if SA_TOKEN_TAKEN.swap(true, Ordering::AcqRel) {
-            None
-        } else {
-            Some(&SA_TOKEN)
-        }
-    }
-
-    /// A proof that the net lock is held, lent for the life of the guard returned
-    /// ([`NetLend`], its proof [`NetLend::net`]), for the token holder's calls into the kernel
-    /// under a holding that no witness exists of (`bsd`'s detached `NET_LOCK()` and
-    /// `NET_LOCK_SHARED()`, or a kernel witness further up the stack): the C's
-    /// `NET_ASSERT_LOCKED()` made exact (`hal::sync::netlock::lend_held`). With the lock written by
-    /// the running process the proof is of that holding, which cannot be let go while the
-    /// guard lives; with the lock read (by whoever: `rw_status` cannot say) it is of a read
-    /// share the guard joins and releases. `None` when neither holds. Kernel code holds a
-    /// witness and takes [`NetHeld::of`] instead, or [`crate::sync::netlock::lend_detached`].
-    pub fn lend_net(&self) -> Option<NetLend> {
-        crate::sync::netlock::lend_held()
-    }
-}
-
 /// A copy of the socket address an [`SaWords`] holds ([`SaWords::read`]): its `sa_len`
 /// bytes, cut at the size of the image, and its two header bytes whatever `sa_len` says
 /// (the C reads `sa_family` of every address it walks).
@@ -1000,11 +965,6 @@ impl core::fmt::Debug for SaWords {
     }
 }
 
-/// The one [`SaToken`].
-static SA_TOKEN: SaToken = SaToken { _private: () };
-
-/// Whether [`SA_TOKEN`] was taken.
-static SA_TOKEN_TAKEN: AtomicBool = AtomicBool::new(false);
 /* </CODE> */
 
 /* <TESTS> */
@@ -1501,36 +1461,6 @@ mod tests {
         assert!(l.is_empty() && !List::<Q>::is_linked(a));
     }
 
-    /// The one token, for every test of this binary (taken once).
-    fn token() -> &'static SaToken {
-        static T: std::sync::OnceLock<&'static SaToken> = std::sync::OnceLock::new();
-        T.get_or_init(|| SaToken::take().expect("the first take"))
-    }
-
-    #[test]
-    fn the_token_holder_is_lent_a_proof_of_a_net_lock_that_is_held() {
-        crate::testutil::install();
-        let _s = crate::sync::netlock::tests::serial();
-        // Neither written by this thread nor read: the token holder is lent no proof.
-        assert!(token().lend_net().is_none());
-        // Read: a share is joined for it.
-        let r = crate::sync::netlock::NETLOCK.read();
-        assert!(token().lend_net().is_some());
-        drop(r);
-        assert!(token().lend_net().is_none());
-        // Another lock's witness proves nothing.
-        static OTHER: crate::sync::rwlock::RawRwlock = crate::sync::rwlock::RawRwlock::new("other");
-        let o = OTHER.read();
-        assert!(crate::sync::netlock::NetHeld::of(&o).is_none());
-        drop(o);
-        // Written by another thread: the token holder gets no proof there.
-        let w = crate::sync::netlock::NETLOCK.write();
-        thread::scope(|s| {
-            s.spawn(|| assert!(token().lend_net().is_none()));
-        });
-        drop(w);
-    }
-
     /// `SaWords::read`: a record's own words copied, cut at the image's size.
     #[test]
     fn a_kernel_owned_address_reads_its_own_words() {
@@ -1574,12 +1504,6 @@ mod tests {
         let r = w.read(16);
         w.set(&mask);
         assert_eq!(r[0], 16);
-    }
-
-    #[test]
-    fn the_token_is_taken_once() {
-        let _ = token();
-        assert!(SaToken::take().is_none());
     }
 
     #[test]

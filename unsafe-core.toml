@@ -31,8 +31,9 @@ paths = [
     # The crate that classifies a trap from userland (decisions 56 and 58): the module whose one
     # item exports the symbol hal's assembly calls, #[unsafe(no_mangle)], its only `unsafe`.
     "sys/entry/arch/arm64/trap.rs",
-    # Boot: the boot loaders, a separate binary that runs before the kernel, and the kernel
-    # binary's boot entry (bsd's `mod stand`).
+    # The kernel image (decision 74): the attribute that exports kernel_start, the function hal's
+    # _start calls, its only `unsafe`.
+    "sys/stand/main.rs",
+    # Boot: the boot loaders, separate binaries that run before the kernel.
     "sys/boot/**",
-    "sys/bsd/stand/**",
 ]

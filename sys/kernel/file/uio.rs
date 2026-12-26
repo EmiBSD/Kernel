@@ -576,8 +576,8 @@ pub fn iovec_resid(iov: &[Iovec]) -> Result<usize, Errno> {
 /// lent.
 static KCOPY: OnceStatic<&'static KcopyToken> = OnceStatic::new();
 
-/// Takes `hal`'s one `KcopyToken` for this module: `bsd`'s boot calls it first of the tokens
-/// (`hal_bridges_first`, before any user process runs, so no other module of any crate can
+/// Takes `hal`'s one `KcopyToken` for this module: the boot calls it first of the tokens
+/// (`kernel::base::init::register_early`, before any user process runs, so no other module of any crate can
 /// take it), the host tests' doubles in `testutil::install`; another call keeps what is held.
 /// `panic(9)` when the token is gone and was not stored here: someone else took it.
 pub fn kcopy_take() {
@@ -609,8 +609,8 @@ fn kcopy() -> &'static KcopyToken {
 /// taken at boot by [`window_kcopy_take`], private to this module, never lent.
 static WINDOW_KCOPY: OnceStatic<&'static WindowKcopyToken> = OnceStatic::new();
 
-/// Takes `hal`'s one `WindowKcopyToken` for [`uiomove_window`]'s kernel iovecs: `bsd`'s boot
-/// calls it in `hal_bridges_first` after `kcopy_take` (before any user process runs,
+/// Takes `hal`'s one `WindowKcopyToken` for [`uiomove_window`]'s kernel iovecs: the boot
+/// calls it in `kernel::base::init::register_early` after `kcopy_take` (before any user process runs,
 /// so no other module of any crate can take it first), the host tests' doubles in
 /// `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
 /// and was not stored here: someone else took it.
@@ -629,7 +629,7 @@ pub fn window_kcopy_take() {
 }
 
 /// The token [`window_kcopy_take`] stored; `panic(9)` when the boot did not take it (a
-/// `UIO_SYSSPACE` uio through a window before `hal_bridges_first`, which nothing does).
+/// `UIO_SYSSPACE` uio through a window before `register_early`, which nothing does).
 fn window_kcopy() -> &'static WindowKcopyToken {
     match WINDOW_KCOPY.get() {
         Some(t) => t,

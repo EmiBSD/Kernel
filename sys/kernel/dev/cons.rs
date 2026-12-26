@@ -111,7 +111,7 @@
 //!   through the device switch (`kernel::fs::spec::DevSwitch`), where LZ indexed its own
 //!   `cdevsw[]`; their row, `cdevsw[0]`, is [`CnDev`] since N8.8b.
 //! - The console as `hal::cons` sees it ([`CONSOLE`], `hal::cons::Console`) is this module's;
-//!   `bsd` registers it where its `BsdCons` was (until N9, `docs/SCAFFOLDING.md`), so the
+//!   the boot registers it (`kernel::base::init::register_early`), so the
 //!   `Console` bridge is paid. `kern.consdev` is [`ConsdevNode`].
 //! - `console_tty`, `console_write` and `console_dev`, a bridge's until N7.9b1, are this module's
 //!   [`console_tty`], [`cnwrite`] and [`cn_tab`]: the kernel's terminal and log call them
@@ -252,7 +252,7 @@ static CN_TAB: AtomicUsize = AtomicUsize::new(0);
 /// `cnpollc`'s `static int refcount`.
 static CNPOLLC_REFCOUNT: AtomicI32 = AtomicI32::new(0);
 
-/// The console as `bsd` registers it for `hal::cons` (`hal::bridges::register_console`).
+/// The console as the boot registers it for `hal::cons` (`hal::bridges::register_console`).
 pub static CONSOLE: KernelCons = KernelCons;
 
 /// `struct consdev`'s routines: a console device's polled interface.

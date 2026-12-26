@@ -134,9 +134,8 @@
 //!   C's `goto freehdrs`/`bad` (free) and `goto done` (consumed) are the same `return` here,
 //!   the packet and the extension headers dropped by their owner if they still have one; the
 //!   interface reference is an `IfRef`, the SA's a `PoolArc`, `iproute`'s route its `Route`.
-//!   `NET_ASSERT_LOCKED()` is the `net` proof parameter; `bsd`'s importers keep LZ's
-//!   signature through a wrapper in `sys/netinet6/ip6_output.rs` (`unpark`, the proof
-//!   through the `SaToken`). `make_exthdr`'s three `unsafe` reads of option words and its
+//!   `NET_ASSERT_LOCKED()` is the `net` proof parameter, which goes on to the driver's
+//!   output (N9.14). `make_exthdr`'s three `unsafe` reads of option words and its
 //!   `SAFETY` that named their producers go: an extension header is a slice that is whole,
 //!   `(ip6e_len + 1) << 3` bytes, by type (the view's header fields are set only by
 //!   `Ip6OutOpts::with_exthdrs`, which checks them; [`ip6_setpktopt`] checks a user's with
@@ -887,7 +886,7 @@ pub fn ip6_output(
         if dontfrag || u64::from(tlen) <= mtu {
             // case 1-a and 2-a
             let mut mp = Some(m);
-            if_output_tso(i, &mut mp, dsa, r.rt(), i.if_mtu.get())?;
+            if_output_tso(i, &mut mp, dsa, r.rt(), i.if_mtu.get(), net)?;
             // A packet left with no error is freed (the C's `goto bad`, "should not happen").
             drop(mp);
             return Ok(());
@@ -932,7 +931,7 @@ pub fn ip6_output(
 
         let mut ml = MbufList::new();
         ip6_fragment(m, &mut ml, hlen, nextproto, mtu)?;
-        if_output_ml(i, &mut ml, dsa, r.rt())?;
+        if_output_ml(i, &mut ml, dsa, r.rt(), net)?;
         ip6stat_inc(Ip6statCounters::Ip6sFragmented);
         return Ok(());
     }
@@ -2478,7 +2477,7 @@ pub fn ip6_mloopback(ifp: &'static Ifnet, m: &mut Mbuf, dst: &[u8; SIN6_LEN], ne
         return;
     }
 
-    let _ = if_input_local(ifp, copym, dst[1], None, Some(net));
+    let _ = if_input_local(ifp, copym, dst[1], None, net);
 }
 
 /// `ip6_splithdr(m, exthdrs)`: chops the IPv6 header off from the payload into an mbuf of its
@@ -3279,6 +3278,7 @@ mod tests {
             m: MbufBox,
             dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             self.sent
                 .lock()

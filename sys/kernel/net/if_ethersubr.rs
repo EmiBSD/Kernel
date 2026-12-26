@@ -232,7 +232,7 @@ didn't get a copy, you may request one from <license@ipv6.nrl.navy.mil>.
 //!   interface's [`LinkLayer`], behind `NetDriver`'s defaults (D-N6.3c-5); a driver with its
 //!   own `if_output` keeps it.
 //! - The address resolution and the checksums `ether_resolve`, `ether_input` and
-//!   `ether_offload_ifcap` call were legs of the `Inet` bridge (D-N6.3c-14): ARP's
+//!   `ether_offload_ifcap` call were legs of a bridge (D-N6.3c-14): ARP's
 //!   (`arpresolve`, `arp_rtrequest`, and `arpinput`/`revarpinput` through the glue's entries
 //!   `kernel::netinet::if_ether::ARPINPUT`/`REVARPINPUT`) are the kernel's since N6.4b, the
 //!   IPv4 checksums (`in_hdr_cksum_out`, `in_proto_cksum_out`) since N6.4a, ND's
@@ -599,12 +599,13 @@ impl LinkLayer for Ether {
         m: MbufBox,
         dst: SockaddrView<'_>,
         rt: Option<&Rtentry>,
+        net: &NetHeld<'_>,
     ) -> Result<(), Errno> {
-        ether_output(ifp, m, dst, rt)
+        ether_output(ifp, m, dst, rt, net)
     }
 
-    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
-        ether_input(ifp, m, ns, None);
+    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>, net: &NetHeld<'_>) {
+        ether_input(ifp, m, ns, net);
     }
 
     fn rtrequest(
@@ -713,6 +714,7 @@ pub fn ether_resolve(
     dst: SockaddrView<'_>,
     rt: Option<&Rtentry>,
     eh: &mut EtherHeader,
+    net: &NetHeld<'_>,
 ) -> Result<MbufBox, Errno> {
     let ac = arpcom_of(ifp);
     let af = dst.family();
@@ -736,7 +738,14 @@ pub fn ether_resolve(
         match af {
             AF_INET => {
                 // arpresolve owns the packet when it fails (or holds it: EAGAIN).
-                m = crate::netinet::if_ether::arpresolve(ifp, rt, m, dst, &mut eh.ether_dhost)?;
+                m = crate::netinet::if_ether::arpresolve(
+                    ifp,
+                    rt,
+                    m,
+                    dst,
+                    &mut eh.ether_dhost,
+                    net,
+                )?;
                 eh.ether_type = ETHERTYPE_IP.to_be();
 
                 // If broadcasting on a simplex interface, loopback a copy. The checksum must
@@ -748,13 +757,13 @@ pub fn ether_resolve(
                 {
                     // XXX Should we input an unencrypted IPsec packet?
                     if let Some(mcopy) = m_copym(&mut m, 0, M_COPYALL, M_NOWAIT) {
-                        let _ = if_input_local(ifp, mcopy, af, None, None);
+                        let _ = if_input_local(ifp, mcopy, af, None, net);
                     }
                 }
             }
             AF_INET6 => {
                 // nd6_resolve owns the packet when it fails (or holds it: EAGAIN).
-                m = crate::netinet6::nd6::nd6_resolve(ifp, rt, m, dst, &mut eh.ether_dhost)?;
+                m = crate::netinet6::nd6::nd6_resolve(ifp, rt, m, dst, &mut eh.ether_dhost, net)?;
                 eh.ether_type = ETHERTYPE_IPV6.to_be();
             }
             // MPLS: the gateway's link address or address resolution, ETHERTYPE_MPLS(_MCAST);
@@ -808,15 +817,20 @@ pub fn ether_encap(
     m: MbufBox,
     dst: SockaddrView<'_>,
     rt: Option<&Rtentry>,
+    net: &NetHeld<'_>,
 ) -> Result<Option<MbufBox>, Errno> {
     let mut eh = EtherHeader::default();
 
-    let m = match ether_resolve(ifp, m, dst, rt, &mut eh) {
-        Ok(m) => m,
-        Err(Errno::EAGAIN) => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    match ether_resolve(ifp, m, dst, rt, &mut eh, net) {
+        Ok(m) => ether_prepend(m, &eh).map(Some),
+        Err(Errno::EAGAIN) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
+/// `ether_encap`'s end: the header `eh` before the packet's data (`ETHER_ALIGN` bytes before it
+/// trimmed); `ENOBUFS` without room.
+fn ether_prepend(m: MbufBox, eh: &EtherHeader) -> Result<MbufBox, Errno> {
     let Some(mut m) = m_prepend(m, (ETHER_ALIGN + ETHER_HDR_LEN) as i32, M_DONTWAIT) else {
         return Err(Errno::ENOBUFS);
     };
@@ -824,12 +838,8 @@ pub fn ether_encap(
     m_adj(&m, ETHER_ALIGN as i32);
     // m_prepend left the header's bytes at m_data, in a writable mbuf of its own when there
     // was no leading space.
-    let written = m.data_mut().is_some_and(|d| hal::mem::pod::put(d, 0, &eh));
-    if written {
-        Ok(Some(m))
-    } else {
-        Err(Errno::ENOBUFS)
-    }
+    let written = m.data_mut().is_some_and(|d| hal::mem::pod::put(d, 0, eh));
+    if written { Ok(m) } else { Err(Errno::ENOBUFS) }
 }
 
 /// `ether_output(ifp, m, dst, rt)`: an Ethernet interface's `if_output`: encapsulate and
@@ -839,12 +849,31 @@ pub fn ether_output(
     m: MbufBox,
     dst: SockaddrView<'_>,
     rt: Option<&Rtentry>,
+    net: &NetHeld<'_>,
 ) -> Result<(), Errno> {
-    let Some(m) = ether_encap(ifp, m, dst, rt)? else {
+    let Some(m) = ether_encap(ifp, m, dst, rt, net)? else {
         return Ok(());
     };
 
     if_enqueue(ifp, m)
+}
+
+/// `ether_output` of a packet that comes with its whole Ethernet header `eh` (the C's
+/// `pseudo_AF_HDRCMPLT` address) and is not a copy to keep: nothing is resolved, so nothing
+/// reads what the net lock guards and no proof of it is asked. RARP's request, which the C
+/// sends without the lock (`if_ether.c:960`, the diskless boot's `revarpwhoarewe`), goes this
+/// way; `ENETDOWN` for an interface that is not running, as `ether_resolve`'s.
+#[cfg(feature = "nfsclient")]
+pub(crate) fn ether_output_frame(
+    ifp: &'static Ifnet,
+    m: MbufBox,
+    eh: &EtherHeader,
+) -> Result<(), Errno> {
+    if ifp.if_flags.get() & IFF_RUNNING == 0 {
+        return Err(Errno::ENETDOWN);
+    }
+
+    if_enqueue(ifp, ether_prepend(m, eh)?)
 }
 
 /// `ether_port_input(ifp, m, dst, epp, ns)`: the frame offered to the port in `epp`, if any,
@@ -871,7 +900,7 @@ pub fn ether_input(
     ifp: &'static Ifnet,
     m: MbufBox,
     mut ns: Option<&mut Netstack>,
-    net: Option<&NetHeld<'_>>,
+    net: &NetHeld<'_>,
 ) {
     let ac = arpcom_of(ifp);
     let mut sdelim = false;
@@ -1611,6 +1640,7 @@ pub(crate) mod tests {
     use sysdefs::net::if_::{IFF_BROADCAST, IFNAMSIZ, IFXF_MPSAFE};
 
     use super::*;
+    use crate::net::if_::tests::netted;
     use crate::net::if_::{TestDriver, if_attach};
     use crate::net::if_var::{NetDriver, Netstack};
     use crate::net::mbuf::{m_devget, ml_len};
@@ -1619,8 +1649,7 @@ pub(crate) mod tests {
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
     const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];
 
-    /// The routing tests' fixture: real memory, table 0, the `Inet` double (ARP and IPv4
-    /// count in `TEST_PROTO_INPUTS`, 10.0.2.2 resolves).
+    /// The routing tests' fixture: real memory, table 0.
     fn setup() -> MutexGuard<'static, ()> {
         testroutes_setup()
     }
@@ -1802,7 +1831,7 @@ pub(crate) mod tests {
         // A frame for a protocol is queued on the softnet's stack (`if_input_proto`), with
         // the protocol in its cookie.
         let count = |f: MbufBox, ns: &mut Netstack| {
-            ether_input(ifp, f, Some(ns), None);
+            netted(|net| ether_input(ifp, f, Some(ns), net));
             let n = ml_len(&ns.ns_proto);
             while let Some(m) = crate::net::mbuf::ml_dequeue(&mut ns.ns_proto) {
                 assert!(
@@ -2110,7 +2139,7 @@ pub(crate) mod tests {
         sa[14..16].copy_from_slice(&ETHERTYPE_ARP.to_be_bytes());
         let mut eh = EtherHeader::default();
         let dst = SockaddrView::new(&sa).expect("an address");
-        assert!(ether_resolve(ifp, pkt(), dst, None, &mut eh).is_ok());
+        assert!(netted(|net| ether_resolve(ifp, pkt(), dst, None, &mut eh, net)).is_ok());
         assert_eq!(
             (eh.ether_dhost, eh.ether_shost, u16::from_be(eh.ether_type)),
             (PEER, OURS, ETHERTYPE_ARP)
@@ -2121,7 +2150,7 @@ pub(crate) mod tests {
         sa[8..14].copy_from_slice(&PEER);
         let dst = SockaddrView::new(&sa).expect("an address");
         let mut eh = EtherHeader::default();
-        assert!(ether_resolve(ifp, pkt(), dst, None, &mut eh).is_ok());
+        assert!(netted(|net| ether_resolve(ifp, pkt(), dst, None, &mut eh, net)).is_ok());
         assert_eq!((eh.ether_dhost, eh.ether_shost), (PEER, PEER));
 
         // AF_INET through ARP (`kernel::netinet::if_ether`'s tests have the cache): a
@@ -2135,7 +2164,7 @@ pub(crate) mod tests {
         let mut eh = EtherHeader::default();
         // (not simplex: no copy looped back to the double's protocol)
         ifp.if_flags.set(ifp.if_flags.get() & !IFF_SIMPLEX);
-        assert!(ether_resolve(ifp, bcast, dst, Some(&rt), &mut eh).is_ok());
+        assert!(netted(|net| ether_resolve(ifp, bcast, dst, Some(&rt), &mut eh, net)).is_ok());
         ifp.if_flags.set(ifp.if_flags.get() | IFF_SIMPLEX);
         assert_eq!(
             (eh.ether_dhost, eh.ether_shost, u16::from_be(eh.ether_type)),
@@ -2146,11 +2175,11 @@ pub(crate) mod tests {
         let mcast = pkt();
         mcast.m_flags().set(mcast.flags() | M_MCAST);
         let mut eh = EtherHeader::default();
-        assert!(ether_resolve(ifp, mcast, dst, None, &mut eh).is_ok());
+        assert!(netted(|net| ether_resolve(ifp, mcast, dst, None, &mut eh, net)).is_ok());
         assert_eq!(eh.ether_dhost, [0x01, 0x00, 0x5e, 0, 0, 1]);
         let dst = SockaddrView::new(&a).expect("an address");
         assert!(matches!(
-            ether_encap(ifp, pkt(), dst, Some(&rt)),
+            netted(|net| ether_encap(ifp, pkt(), dst, Some(&rt), net)),
             Err(Errno::EINVAL)
         ));
 
@@ -2160,13 +2189,27 @@ pub(crate) mod tests {
         link[1] = sysdefs::net::socket::AF_LINK;
         let dst = SockaddrView::new(&link).expect("an address");
         assert!(matches!(
-            ether_resolve(ifp, pkt(), dst, Some(&rt), &mut EtherHeader::default()),
+            netted(|net| ether_resolve(
+                ifp,
+                pkt(),
+                dst,
+                Some(&rt),
+                &mut EtherHeader::default(),
+                net
+            )),
             Err(Errno::EAFNOSUPPORT)
         ));
         ifp.if_flags.set(ifp.if_flags.get() & !IFF_RUNNING);
         let dst = SockaddrView::new(&a).expect("an address");
         assert!(matches!(
-            ether_resolve(ifp, pkt(), dst, Some(&rt), &mut EtherHeader::default()),
+            netted(|net| ether_resolve(
+                ifp,
+                pkt(),
+                dst,
+                Some(&rt),
+                &mut EtherHeader::default(),
+                net
+            )),
             Err(Errno::ENETDOWN)
         ));
     }
@@ -2196,7 +2239,7 @@ pub(crate) mod tests {
         mcast.m_flags().set(mcast.flags() | M_MCAST);
         let mut eh = EtherHeader::default();
         let dst = SockaddrView::new(&group).expect("an address");
-        assert!(ether_resolve(ifp, mcast, dst, None, &mut eh).is_ok());
+        assert!(netted(|net| ether_resolve(ifp, mcast, dst, None, &mut eh, net)).is_ok());
         assert_eq!(
             header(&eh),
             ([0x33, 0x33, 1, 0xff, 0, 0x99], ours, ETHERTYPE_IPV6)
@@ -2207,10 +2250,7 @@ pub(crate) mod tests {
         let dst = SockaddrView::new(&peer).expect("an address");
         let rt = nd::route6(nd::peer6(), true).expect("the cloned neighbor route");
         let resolve = |eh: &mut EtherHeader| {
-            hal::sync::netlock::lock();
-            let r = ether_resolve(ifp, pkt(), dst, Some(&rt), eh).map(drop);
-            hal::sync::netlock::unlock();
-            r
+            netted(|net| ether_resolve(ifp, pkt(), dst, Some(&rt), eh, net)).map(drop)
         };
         assert_eq!(resolve(&mut eh), Err(Errno::EAGAIN));
         assert!(nd::sent(ifp).is_empty(), "held");
@@ -2252,8 +2292,10 @@ pub(crate) mod tests {
         let before = crate::net::ifq::ifq_len(ifp.if_snd());
         // Through the interface's driver: its default output is the link layer's.
         assert_eq!(
-            ifp.driver()
-                .output(ifp, m_devget(&[7u8; 20], 0).expect("an mbuf"), dst, None),
+            netted(|net| {
+                let m = m_devget(&[7u8; 20], 0).expect("an mbuf");
+                ifp.driver().output(ifp, m, dst, None, net)
+            }),
             Ok(())
         );
         assert_eq!(crate::net::ifq::ifq_len(ifp.if_snd()), before + 1);
@@ -2416,22 +2458,18 @@ pub(crate) mod tests {
         hal::sync::klock::kernel_unlock();
         // An IPv4 frame the port replaces by one of an unknown type: dropped, as the C's
         // second read of the header finds (the first read's type would have queued it).
-        ether_input(
-            ifp,
-            frame(OURS, PEER, ETHERTYPE_IP, &[0u8; 46]),
-            Some(&mut ns),
-            None,
-        );
+        netted(|net| {
+            let f = frame(OURS, PEER, ETHERTYPE_IP, &[0u8; 46]);
+            ether_input(ifp, f, Some(&mut ns), net);
+        });
         assert_eq!(ml_len(&ns.ns_proto), 0);
         hal::sync::klock::kernel_lock();
         ether_brport_clr(ifp);
         hal::sync::klock::kernel_unlock();
-        ether_input(
-            ifp,
-            frame(OURS, PEER, ETHERTYPE_IP, &[0u8; 46]),
-            Some(&mut ns),
-            None,
-        );
+        netted(|net| {
+            let f = frame(OURS, PEER, ETHERTYPE_IP, &[0u8; 46]);
+            ether_input(ifp, f, Some(&mut ns), net);
+        });
         assert_eq!(ml_len(&ns.ns_proto), 1);
         while let Some(m) = crate::net::mbuf::ml_dequeue(&mut ns.ns_proto) {
             drop(m);

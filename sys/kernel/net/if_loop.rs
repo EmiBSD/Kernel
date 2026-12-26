@@ -242,12 +242,19 @@ impl LinkLayer for Loop {
         m: MbufBox,
         dst: SockaddrView<'_>,
         rt: Option<&Rtentry>,
+        _net: &hal::sync::netlock::NetHeld<'_>,
     ) -> Result<(), Errno> {
         looutput(ifp, m, dst, rt)
     }
 
-    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
-        loinput(ifp, m, ns);
+    fn input(
+        &self,
+        ifp: &'static Ifnet,
+        m: MbufBox,
+        ns: Option<&mut Netstack>,
+        net: &hal::sync::netlock::NetHeld<'_>,
+    ) {
+        loinput(ifp, m, ns, net);
     }
 
     fn rtrequest(
@@ -362,13 +369,18 @@ pub fn lo_bpf_mtap(_if_bpf: &BpfTap, _m: &Mbuf, _dir: u32) -> bool {
 
 /// `loinput(ifp, m, ns)`: a looped packet, from the input queue, to its protocol; a
 /// protocol that refuses it counts an input error.
-pub fn loinput(ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
+pub fn loinput(
+    ifp: &'static Ifnet,
+    m: MbufBox,
+    ns: Option<&mut Netstack>,
+    net: &hal::sync::netlock::NetHeld<'_>,
+) {
     if m.flags() & M_PKTHDR == 0 {
         kpanic(format_args!("loinput: no header mbuf"));
     }
 
     let af = m.m_pkthdr().ph_family.get();
-    if if_input_local(ifp, m, af, ns, None).is_err()
+    if if_input_local(ifp, m, af, ns, net).is_err()
         && let Some(c) = ifp.if_counters.get()
     {
         counters_inc(c, IfCounters::IfcIerrors);
@@ -475,7 +487,7 @@ mod tests {
     use crate::net::ifq::ifiq_test_take;
     use crate::net::route::tests::{entry, sin, testroutes_setup};
 
-    /// The routing tests' fixture (table 0 of inet and inet6, their `Inet` double) and the
+    /// The routing tests' fixture (table 0 of inet and inet6) and the
     /// cloner registered once.
     fn setup() -> MutexGuard<'static, ()> {
         let g = testroutes_setup();
@@ -584,7 +596,10 @@ mod tests {
         assert_eq!(opackets_of(ifp), opackets + 1, "if_input_local counts it");
         // Through the interface's driver and link layer, as ip_output reaches it.
         assert_eq!(
-            ifp.driver().output(ifp, test_packet(0, 60), view, None),
+            crate::net::if_::tests::netted(|net| {
+                ifp.driver()
+                    .output(ifp, test_packet(0, 60), view, None, net)
+            }),
             Ok(())
         );
         let ml = ifiq_test_take(ifp.if_rcv());

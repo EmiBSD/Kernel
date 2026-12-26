@@ -20,9 +20,9 @@
 //! The sleep queues, as the runtime reaches them: `tsleep(9)`, `wakeup(9)` and the two halves
 //! `sleep_setup`/`sleep_finish` that the sleeping locks use.
 //!
-//! The sleep queues and the scheduler stay in `bsd` until N4 (`sys/kern/kern_synch.rs`), so
-//! they arrive through the [`Sleep`] bridge, registered by `bsd` at boot (bridges.toml; paid by
-//! N4). A wait channel is an address and nothing more: it is compared, never dereferenced, so
+//! The sleep queues and the scheduler are the kernel's (`kernel::sched`), which `hal` cannot
+//! name, so they arrive through the [`Sleep`] bridge, registered by the kernel's boot
+//! (`kernel::base::init`). A wait channel is an address and nothing more: it is compared, never dereferenced, so
 //! it travels as `*const ()` and any object's address serves, as in the C.
 //!
 //! **Before registration** (the boot CPU before `main()` registers the bridges, the host tests
@@ -65,7 +65,7 @@ pub const PCATCH: i32 = 0x100;
 /// `INFSLP`: no timeout.
 pub const INFSLP: u64 = u64::MAX;
 
-/// The sleep queues of the scheduler, as `bsd` registers them (`sys/kern/kern_synch.rs`).
+/// The sleep queues of the scheduler, as the kernel's boot registers them (`kernel::sched::KernelSleep`).
 pub trait Sleep: Sync {
     /// `curproc` as a word, 0 when no process runs: an rwlock's writer (`rw_self`).
     fn curproc_word(&self) -> usize;

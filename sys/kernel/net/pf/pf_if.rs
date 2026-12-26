@@ -99,10 +99,10 @@
 //!   (`docs/OPENBSD_BUGS.md` 485). They are zero here, but `pfik_ifp`, which base's snmpd
 //!   compares with NULL: [`PFIK_IFP_PRESENT`] for a kif with an interface.
 //! - The kif of an interface or a group and its owner hold each other, through the two slots
-//!   and, for an interface, through the task of its address hook, whose argument is the kif:
+//!   and, for an interface, through its address hook, whose argument is the kif:
 //!   the detach takes all of them apart.
-//! - Every function that reads an interface's addresses takes the proof of the net lock; the
-//!   address hook, which its caller gives none, is lent one (`with_net_held`).
+//! - Every function that reads an interface's addresses takes the proof of the net lock, the
+//!   address hook with them: `if_addrhooks_run` gives each hook its caller's (N9.14).
 //! - [`pfi_kif_update`] is two levels, the kif's tables and then its groups', where the C
 //!   calls itself: a group's name never ends in a digit (`if_addgroup`) and an interface's
 //!   always does, so a group's kif has no interface and no groups of its own. It holds a
@@ -162,9 +162,8 @@ use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_scope_embed};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, snprintf};
-use crate::base::task::Task;
-use crate::net::if_::{if_addrhook_add, if_addrhook_del, with_net_held};
-use crate::net::if_var::{AtomicCell, IfaddrRef, IfgGroup, IfgRef, IfgSet, Ifnet};
+use crate::net::if_::{if_addrhook_add, if_addrhook_del};
+use crate::net::if_var::{AddrHook, AtomicCell, IfaddrRef, IfgGroup, IfgRef, IfgSet, Ifnet};
 use crate::net::pf::pf_ruleset::{
     dpfprintf, pf_find_or_create_ruleset, pf_remove_if_empty_ruleset,
 };
@@ -501,10 +500,10 @@ pub fn pfi_attach_ifnet(net: &NetHeld<'_>, ifp: &'static Ifnet) {
     set_if_kif(net, ifp, Some(kif.clone()));
 
     // Never empty under `M_WAITOK`.
-    let Some(t) = MBox::new(M_PF, M_WAITOK, Task::unset()) else {
+    let hook = AddrHook::new(pfi_kifaddr_update, PoolArc::erase(kif.clone()));
+    let Some(t) = MBox::new(M_PF, M_WAITOK, hook) else {
         kpanic(format_args!("pfi_attach_ifnet: out of memory"));
     };
-    t.set_shared(pfi_kifaddr_update, PoolArc::erase(kif.clone()));
     if_addrhook_add(ifp, t.as_pin());
     *kif.pfik_ah_cookie.get_mut(&mut **w) = Some(t);
 
@@ -880,16 +879,14 @@ pub(crate) fn pfi_dynaddr_copyout(w: &PfWrite, h: &PfAddrHandle, aw: &mut PfAddr
 }
 
 /// `pfi_kifaddr_update`: the address hook of the interface whose kif is `kif`: its addresses
-/// changed. Under the net lock, as every caller of the hooks is.
-fn pfi_kifaddr_update(kif: &AnyArc) {
+/// changed. Under the net lock (`net`), as every caller of the hooks is.
+fn pfi_kifaddr_update(kif: &AnyArc, net: &NetHeld<'_>) {
     let Some(kif) = kif.downcast_ref::<PfiKif>() else {
         kpanic(format_args!("pfi_kifaddr_update: not a kif"));
     };
-    with_net_held(|net| {
-        let mut pf = pf_lock();
-        pfi_changed(&pf);
-        pfi_kif_update(&mut pf, net, kif);
-    });
+    let mut pf = pf_lock();
+    pfi_changed(&pf);
+    pfi_kif_update(&mut pf, net, kif);
 }
 
 /// `kif`'s counters back to zero, counting from now.
@@ -1886,8 +1883,7 @@ mod tests {
         [turn, testroutes_setup()]
     }
 
-    /// `f` under the net lock, taken as a request takes it, with its proof; the address hooks
-    /// that run meanwhile are lent theirs of the same holding.
+    /// `f` under the net lock, taken as a request takes it, with its proof.
     fn netted<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
         struct Held;
         impl Drop for Held {
@@ -1991,12 +1987,12 @@ mod tests {
             {
                 let w = pf_lock();
                 assert!(core::ptr::eq(k.pfik_ifp.get(&*w).unwrap(), ifp));
-                assert!(k.pfik_ah_cookie.get(&*w).as_ref().unwrap().pending());
+                assert!(k.pfik_ah_cookie.get(&*w).is_some());
             }
             assert_eq!(PoolArc::count(&k), 4, "the tree, this, the slot, the hook");
-            assert_eq!(malloc_out(M_PF), blocks + size_of::<Task>() as i64);
+            assert_eq!(malloc_out(M_PF), blocks + size_of::<AddrHook>() as i64);
             assert_eq!(listed_ifp(b"tif0"), 1);
-            netted(|_| if_addrhooks_run(ifp));
+            netted(|net| if_addrhooks_run(ifp, net));
             assert_eq!(changes(), n + 2);
 
             // One pf was not told of.
@@ -2005,7 +2001,7 @@ mod tests {
 
             netted(|net| pfi_detach_ifnet(net, ifp));
             assert_eq!(changes(), n + 3);
-            netted(|_| if_addrhooks_run(ifp));
+            netted(|net| if_addrhooks_run(ifp, net));
             assert_eq!(changes(), n + 3, "no hook");
             netted(|net| assert!(ifp.pf_kif(&net.reader()).is_none()));
             {
@@ -2380,7 +2376,7 @@ mod tests {
         });
         assert_eq!(acnts(&any), (1, 1), "pf is not told");
         let n = changes();
-        netted(|_| if_addrhooks_run(ifp));
+        netted(|net| if_addrhooks_run(ifp, net));
         assert_eq!(changes(), n + 1);
         assert_eq!(held_by(&v4), [(a1, 32), (a2, 32), (db8(1), 128)]);
         // The table's update for the first operand serves the second.
@@ -2395,7 +2391,7 @@ mod tests {
         // One goes, then the interface with the rest of them, as `if_detach` ends one.
         netted(|net| {
             drop(ifa_del(ifp, &added, net));
-            if_addrhooks_run(ifp);
+            if_addrhooks_run(ifp, net);
         });
         assert_eq!(held_by(&v4), [(a1, 32), (db8(1), 128)]);
         netted(|net| {
@@ -2475,7 +2471,7 @@ mod tests {
         // A member's address reaches both groups by its interface's hook.
         netted(|net| {
             inet(net, b, [10, 3, 0, 7], [255, 255, 0, 0], [10, 3, 255, 255]);
-            if_addrhooks_run(b);
+            if_addrhooks_run(b, net);
         });
         for d in [&grp, &me] {
             assert_eq!(held_by(d), [one(1), one(2), one(3)]);
@@ -2720,7 +2716,7 @@ mod tests {
                         inet(net, ifp, v4.to_be_bytes(), m.to_be_bytes(), brd);
                     }
                 }
-                if_addrhooks_run(ifp);
+                if_addrhooks_run(ifp, net);
                 buf.cnt = 0;
             });
 
