@@ -5454,15 +5454,12 @@ pub(crate) mod tests {
         // The carrier drops on a line that watches it: EOF for the reader.
         tp.set_t_cflag(tp.t_cflag() & !CLOCAL);
         tp.t_state_clr(TS_CARR_ON);
-        assert!((kn.fop().f_event.unwrap())(kn, 0));
+        assert!((kn.fop().f_event)(kn, 0));
         assert!(kn.has_flags(EV_EOF) && !kn.has_flags(__EV_HUP));
         tp.t_state_set(TS_CARR_ON);
-        assert!(
-            (kn.fop().f_event.unwrap())(kn, 0),
-            "the line is still readable"
-        );
+        assert!((kn.fop().f_event)(kn, 0), "the line is still readable");
         assert!(!kn.has_flags(EV_EOF));
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         assert!(tp.t_rsel.si_note.is_empty());
         test_knote_drop(&kq, h);
 
@@ -5472,9 +5469,9 @@ pub(crate) mod tests {
         kn.kn_kevent.filter.set(EVFILT_WRITE);
         assert_eq!(ttkqfilter(&tp, kn), Ok(()));
         let _ = drain(&tp.t_outq);
-        assert!((kn.fop().f_event.unwrap())(kn, 0));
+        assert!((kn.fop().f_event)(kn, 0));
         assert_eq!(kn.kn_data().get(), i64::from(tp.t_outq.c_cn.get()));
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         test_knote_drop(&kq, h);
 
         // EVFILT_EXCEPT is poll's only.

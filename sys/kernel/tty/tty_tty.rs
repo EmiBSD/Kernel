@@ -448,10 +448,8 @@ mod tests {
         h.kn().kn_kevent.filter.set(EVFILT_READ);
         h.kn().set_flags(flags);
         let r = ROW.kqfilter(CTTY, h.kn());
-        if r.is_ok()
-            && let Some(detach) = h.kn().fop().f_detach
-        {
-            detach(h.kn());
+        if r.is_ok() {
+            (h.kn().fop().f_detach)(h.kn());
         }
         test_knote_drop(kq, h);
         r

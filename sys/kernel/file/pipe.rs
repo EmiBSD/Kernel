@@ -2455,16 +2455,14 @@ mod tests {
         assert_eq!(Dir::from_index(2), None);
     }
 
-    /// The erased tables are the filters' own: `FILTEROP_ISFD | FILTEROP_MPSAFE` and every
-    /// entry the impl's (`f_attach` the trait's default: the C's NULL, never called for a
-    /// knote `pipe_kqfilter` hooked).
+    /// The erased tables are the filters' own: `FILTEROP_ISFD | FILTEROP_MPSAFE` (their
+    /// entries are the impl's by the type; `f_attach` is the trait's default, the C's NULL,
+    /// never called for a knote `pipe_kqfilter` hooked).
     #[test]
     fn the_pipe_filterops_are_the_filters_erased() {
         for f in [PipeFilter::Read, PipeFilter::Write, PipeFilter::Except] {
             let t = PipePair::<Kg>::filterops(f);
             assert_eq!(t.f_flags, FILTEROP_ISFD | FILTEROP_MPSAFE);
-            assert!(t.f_detach.is_some() && t.f_event.is_some());
-            assert!(t.f_modify.is_some() && t.f_process.is_some());
         }
     }
 

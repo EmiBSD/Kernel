@@ -1837,10 +1837,10 @@ mod tests {
         // The master's filter hangs on the pty's select list, not on the tty's.
         assert_eq!(ptc.kqfilter(master, h.kn()), Ok(()));
         assert!(tp.t_rsel.si_note.is_empty());
-        (h.kn().fop().f_detach.unwrap())(h.kn());
+        (h.kn().fop().f_detach)(h.kn());
         assert_eq!(pts.kqfilter(slave, h.kn()), Ok(()));
         assert!(!tp.t_rsel.si_note.is_empty());
-        (h.kn().fop().f_detach.unwrap())(h.kn());
+        (h.kn().fop().f_detach)(h.kn());
         test_knote_drop(&kq, h);
 
         assert_eq!(pts.close(slave, FREAD | FWRITE, 0, Some(p)), Ok(()));
@@ -1982,21 +1982,21 @@ mod tests {
         kn.kn_kevent.filter.set(EVFILT_READ);
         assert_eq!(ptckqfilter::<Kg>(master, kn), Ok(()));
         assert_eq!(kn.kn_hook.get().addr(), 6, "the hook is the minor");
-        let event = kn.fop().f_event.unwrap();
+        let event = kn.fop().f_event;
         assert!(!event(kn, 0));
         assert_eq!(write(ptswrite::<Kg>, slave, b"xy").1, 2);
         assert!(event(kn, 0));
         assert_eq!(kn.kn_data().get(), 2);
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         test_knote_drop(&kq, h);
 
         let h = test_knote(&kq, 2);
         let kn = h.kn();
         kn.kn_kevent.filter.set(EVFILT_WRITE);
         assert_eq!(ptckqfilter::<Kg>(master, kn), Ok(()));
-        assert!((kn.fop().f_event.unwrap())(kn, 0));
+        assert!((kn.fop().f_event)(kn, 0));
         assert!(kn.kn_data().get() > 0);
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         test_knote_drop(&kq, h);
 
         let h = test_knote(&kq, 3);

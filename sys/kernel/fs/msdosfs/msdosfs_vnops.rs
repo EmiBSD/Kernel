@@ -2637,10 +2637,10 @@ mod tests {
             i64::from(NOTE_WRITE)
         ));
         assert_eq!(kn.kn_fflags().get(), NOTE_WRITE);
-        // The tables carry the C's flags and entries.
+        // The tables carry the C's flags.
         assert_eq!(MsdosfsFiltops::<TestGlue>::READ.f_flags, FILTEROP_ISFD);
-        assert!(MsdosfsFiltops::<TestGlue>::VNODE.f_event.is_some());
-        assert!(MsdosfsFiltops::<TestGlue>::WRITE.f_detach.is_some());
+        assert_eq!(MsdosfsFiltops::<TestGlue>::VNODE.f_flags, FILTEROP_ISFD);
+        assert_eq!(MsdosfsFiltops::<TestGlue>::WRITE.f_flags, FILTEROP_ISFD);
         // An unknown filter is refused.
 
         let other = Knote::<TestGlue>::detached();

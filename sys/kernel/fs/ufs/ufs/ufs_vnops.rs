@@ -3249,7 +3249,7 @@ mod tests {
 
         // The tables carry the C's flags.
         assert_eq!(UfsFiltops::<TestGlue>::READ.f_flags, FILTEROP_ISFD);
-        assert!(UfsFiltops::<TestGlue>::VNODE.f_event.is_some());
+        assert_eq!(UfsFiltops::<TestGlue>::VNODE.f_flags, FILTEROP_ISFD);
     }
 
     #[test]

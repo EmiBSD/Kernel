@@ -1285,7 +1285,7 @@ mod tests {
         assert!(core::ptr::eq(kn_fused(kn), &*fd), "the hook is the device");
         let event = |kn: &Knote<G>| {
             let _w = fd.fd_lock.write();
-            (kn.fop().f_event.unwrap())(kn, 0)
+            (kn.fop().f_event)(kn, 0)
         };
         assert!(!event(kn));
         let f = fb_setup(0, 1, FUSE_GETATTR, p);
@@ -1293,7 +1293,7 @@ mod tests {
         assert!(event(kn), "a request waits");
         read_req(dev).expect("the request");
         assert!(!event(kn));
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         assert!(fd.fd_rklist.is_empty());
         reply(dev, f.fb_uuid(), 0, b(&FuseAttrOut::default()), &[]).expect("reply");
         fb_delete(f);
