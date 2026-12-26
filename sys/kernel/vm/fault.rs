@@ -695,18 +695,25 @@ struct EntryView<O> {
 
 impl<O: FaultObject> EntryView<O> {
     /// The entry's fields now (its map locked by `g`).
+    #[inline]
     fn of<G: FaultMapGuard<Object = O>>(g: &G, e: &G::Entry) -> Self
     where
         G::Entry: FaultEntry,
     {
+        // An entry that is not wired, as nearly all are, asks nothing about its wiring.
+        let (wired, wiring) = match e.is_wired() {
+            false => (false, false),
+            true if g.wiring(e) => (false, true),
+            true => (true, false),
+        };
         Self {
             start: e.start(),
             end: e.end(),
             offset: e.offset(),
             protection: e.protection(),
             advice: e.advice(),
-            wired: e.is_wired() && !g.wiring(e),
-            wiring: g.wiring(e),
+            wired,
+            wiring,
             wc: e.is_wc(),
             copyonwrite: e.is_copyonwrite(),
             needscopy: e.is_needscopy(),
