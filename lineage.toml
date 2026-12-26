@@ -22428,17 +22428,6 @@ kind = "dropped"
 reason = "a feature macro for programs to test at compile time; the kernel's sources, the C's and these, test none of the three"
 
 [[module.fn]]
-lz = "sys/sys/param.rs::NGROUPS"
-native = ["sys/lib/sysdefs/base/syslimits.rs::NGROUPS_MAX"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::NOGROUP"
-native = []
-kind = "dropped"
-reason = "the marker of an empty group set member, which nothing in the C's kernel reads, nor here"
-
-[[module.fn]]
 lz = "sys/sys/param.rs::PSWP"
 native = ["sys/hal/sync/sleep.rs::PSWP"]
 kind = "moved"
@@ -22523,11 +22512,6 @@ kind = "merged"
 lz = "sys/sys/param.rs::MAXPHYS"
 native = ["sys/kernel/fs/buf.rs::MAXPHYS"]
 kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::MAXSYMLINKS"
-native = ["sys/lib/sysdefs/base/syslimits.rs::SYMLOOP_MAX"]
-kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::align"
