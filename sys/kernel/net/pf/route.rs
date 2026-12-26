@@ -241,7 +241,7 @@ pub(crate) fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, te
 
     let mtu = ifp.if_mtu.get();
     let mut mp = Some(m0);
-    let sent = if_output_tso(ifp, &mut mp, dst, Some(&rt), mtu);
+    let sent = if_output_tso(ifp, &mut mp, dst, Some(&rt), mtu, net);
     let (Ok(()), Some(mut m0)) = (sent, mp) else {
         return;
     };
@@ -255,7 +255,7 @@ pub(crate) fn pf_route(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, te
     }
     let mut ml = MbufList::new();
     if ip_fragment(m0, &mut ml, ifp, mtu).is_ok()
-        && if_output_ml(ifp, &mut ml, dst, Some(&rt)).is_ok()
+        && if_output_ml(ifp, &mut ml, dst, Some(&rt), net).is_ok()
     {
         ipstat_inc(IpstatCounters::IpsFragmented);
     }
@@ -345,7 +345,7 @@ pub(crate) fn pf_route6(pd: &mut PfPdesc<'_>, st: &PfState, net: &NetHeld<'_>, t
 
     let mtu = ifp.if_mtu.get();
     let mut mp = Some(m0);
-    let sent = if_output_tso(ifp, &mut mp, dst, Some(&rt), mtu);
+    let sent = if_output_tso(ifp, &mut mp, dst, Some(&rt), mtu, net);
     let (Ok(()), Some(mut m0)) = (sent, mp) else {
         return;
     };
@@ -396,6 +396,7 @@ pub(crate) mod testwire {
             m: MbufBox,
             dst: SockaddrView<'_>,
             _: Option<&Rtentry>,
+            _: &hal::sync::netlock::NetHeld<'_>,
         ) -> Result<(), Errno> {
             let to = (contents(&m), dst.bytes().to_vec());
             self.0.lock().unwrap().push(to);

@@ -227,18 +227,6 @@ pub fn setup(uid: u32) -> Fixture {
     setup_with(g, uid)
 }
 
-/// The internet protocols' legs the bench's network needs (the tests' `TestInet` is in
-/// `net::route`'s tests): the net lock's proof lent from a detached holding.
-#[cfg(not(test))]
-struct DoublesInet;
-
-#[cfg(not(test))]
-impl crate::net::if_::Inet for DoublesInet {
-    fn with_net_held(&self, f: &mut dyn FnMut(&NetHeld<'_>)) {
-        hal::sync::netlock::lend_detached(|n| f(n));
-    }
-}
-
 /// The fixture for the host benchmarks (N6.8, the nfs rows of `benches/fs.rs`): what
 /// `testinet::setup` makes for the tests (kernel memory, the mbufs, the interface and routing
 /// tables), made over the doubles alone, then [`setup_with`]'s. Once per process: it makes
@@ -251,7 +239,6 @@ pub fn bench_setup(uid: u32) -> Fixture {
     crate::testutil::kernel_maps_install();
     crate::net::mbuf::mbinit(&NMBCLUST);
     crate::net::mbuf::nmbclust_update(256 * 1024).expect("the limit");
-    let _ = crate::net::if_::register_inet(&DoublesInet);
     crate::net::if_::if_test_reset();
     rtable_test_reset();
     crate::net::route::rtlabel_test_reset();

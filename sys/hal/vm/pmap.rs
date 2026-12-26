@@ -1015,8 +1015,8 @@ pub trait TlbCpus: Sync {
 }
 
 /// `arc4random(9)`, as arm64's ASID allocator draws its first guess (`pmap_allocate_asid`):
-/// the kernel's generator (`kernel::dev::rnd::RANDOM`, N7.13), registered by `bsd`'s boot
-/// glue until N9. Before registration the allocator searches linearly from the start.
+/// the kernel's generator (`kernel::dev::rnd::RANDOM`, N7.13), registered by the kernel's
+/// boot. Before registration the allocator searches linearly from the start.
 pub trait Random: Sync {
     /// `arc4random()`.
     fn random_u32(&self) -> u32;

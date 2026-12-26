@@ -260,11 +260,9 @@
 //!   holding gives (`NetHeld::reader`, `NetHeld::writer`) and `hal::sync::netlock` keeps apart on
 //!   the write holding by its borrow word (that module's notes); a witness of the net lock
 //!   itself opens no net cell. A write witness of the net lock refuses its release (drop,
-//!   sleeps, [`WriteWitness::unlocked`], [`WriteWitness::downgrade`]) while a proof of its
-//!   holding is lent or a net cell witness is out (`hal::sync::netlock`'s `before_write_release`:
-//!   one address compare for every other lock), and `RawRwlock::join_read` gives that
-//!   module's lend one more read share without waiting, so every proof of the net lock keeps
-//!   the holding it proves (review 1's B1).
+//!   sleeps, [`WriteWitness::unlocked`], [`WriteWitness::downgrade`]) while a net cell witness is
+//!   out (`hal::sync::netlock`'s `before_write_release`: one address compare for every other
+//!   lock).
 //! - N5.2: a lock the C enters in one function and leaves in another without a witness in
 //!   between (`vfs_busy`/`vfs_unbusy` on `mnt_lock`, a file system's `VOP_LOCK`/`VOP_UNLOCK`
 //!   on its node's `rrwlock`) is [`SplitRwlock`] (`rw_enter`/`rw_exit`) or [`RecursiveRwlock`]
@@ -591,19 +589,6 @@ impl RawRwlock {
             },
             || self.try_read_from(0),
         )
-    }
-
-    /// One more reader on a word that readers hold now, without waiting, even for a waiting
-    /// writer (a holder of a read share, or one lent a proof of it, may not wait behind a
-    /// writer that waits for it); the witness of that share, a read holding of its own.
-    /// `None` when the word was free or held by a writer when looked at. If the readers all
-    /// leave between that look and the increment, the share is a fresh read holding of a word
-    /// that went free (taken without waiting, as a reader takes a free word): a holding all
-    /// the same. For `hal::sync::netlock`'s lend of a read holding (`lend_held`), which owns it for
-    /// the life of its guard.
-    pub(crate) fn join_read(&self) -> Option<ReadWitness<'_>> {
-        let seen = self.owner.load(Ordering::SeqCst);
-        (seen != 0 && self.try_read_from(seen)).then(|| ReadWitness::new(self))
     }
 
     /// `rw_enter_read` without flags, which cannot fail.
@@ -2351,13 +2336,6 @@ pub(crate) fn rw_self() -> usize {
 // three low bits.
 const _: () = assert!(align_of::<RawRwlock>() >= 8 && align_of::<AtomicUsize>() >= 8);
 
-/// `rwl_waiters`, for the tests of a lock's users (`hal::sync::netlock`'s: a writer seen waiting).
-#[cfg(test)]
-impl RawRwlock {
-    pub(crate) fn waiters_for_test(&self) -> u32 {
-        self.waiters.load(Ordering::SeqCst)
-    }
-}
 /* </CODE> */
 
 /* <TESTS> */

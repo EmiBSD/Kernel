@@ -202,13 +202,10 @@
 //!   holding excludes. Order: the net lock, then `so_lock`, a listener's before its child's;
 //!   nothing takes them the other way. `sosleep_nsec`'s exclusive case lets `so_lock` go
 //!   around the sleep as the shared case does (a sleeper keeping it would block its own
-//!   waker). `bsd`'s C-style callers lend their proof of the net lock ([`solocked_legacy`]):
-//!   the socket gets their detached holding attached for the request
-//!   (`hal::sync::rwlock::DetachableRwlock::attach`) or `so_lock` taken for it, and the lent net
-//!   lock is never let go (a wait or an unlock under it is `panic(9)`; none of those callers
-//!   waits). Cost against the C: one uncontended `so_lock` pair per exclusive-lock
-//!   request of an internet socket (`setsockopt`, `getsockopt`, `soclose`'s steps),
-//!   nothing per packet.
+//!   waker). A caller that holds the net lock itself passes its proof ([`solock_net`]), and
+//!   that lock is never let go here (a wait or an unlock under it is `panic(9)`). Cost against
+//!   the C: one uncontended `so_lock` pair per exclusive-lock request of an internet socket
+//!   (`setsockopt`, `getsockopt`, `soclose`'s steps), nothing per packet.
 //! - The connection queues (`so_q0`, `so_q`, `so_head`, `so_onq`, the lengths) are under one
 //!   leaf mutex per socket, `cq` (D-N6.2-1): the listener's `q0`/`q` (pinned lists of the
 //!   children, keyed to the listener's `cq`), the child's `head` (counted: the C's raw
@@ -925,22 +922,9 @@ enum NetHold<'a> {
     Excl(WriteWitness<'static>),
     /// `NET_LOCK_SHARED()`.
     Shared(ReadWitness<'static>),
-    /// The net lock the caller holds, proved by the proof it passes: `bsd`'s C-style holding
-    /// lent ([`solocked_legacy`]), or a kernel caller's own holding ([`solock_net`],
+    /// The net lock the caller holds, proved by the proof it passes ([`solock_net`],
     /// [`solock_nonet`], [`solock_pair`]). Never let go here: the holding is the caller's.
     Lent(&'a NetHeld<'a>),
-}
-
-/// `so_lock`'s part of a socket lock.
-enum SoHold<'a> {
-    /// Not held (released for a while, or taken out by the drop).
-    None,
-    /// Held with a witness: the cells keyed to `so_lock` open with it.
-    Witness(WriteWitness<'a>),
-    /// The detached holding of `bsd`'s caller on an internet socket, attached for a
-    /// request ([`solocked_legacy`]): a witness while the request runs, detached back to the
-    /// caller by the drop.
-    Attached(WriteWitness<'a>),
 }
 
 /// Which part of a kernel internet socket's `so_lock` witness opens which `[s]` cells
@@ -961,7 +945,7 @@ pub mod so_part {
 /// The socket lock of a kernel internet protocol's socket opened in parts
 /// ([`SoLocked::inet`]): one exclusive part of the `so_lock` witness for each object the lock
 /// serialises ([`so_part`]), and the proof of the net lock the socket lock holds (either
-/// mode, or the one `bsd`'s caller lent). It borrows the [`SoLocked`] mutably, so the socket
+/// mode, or the one the caller passed). It borrows the [`SoLocked`] mutably, so the socket
 /// cannot be unlocked or slept on while it lives.
 pub struct InetLocked<'w> {
     /// Part [`so_part::SO`].
@@ -981,8 +965,9 @@ pub struct InetLocked<'w> {
 pub struct SoLocked<'a> {
     /// The socket's `so_lock`, to take it again after a release.
     lock: &'a hal::sync::rwlock::DetachableRwlock,
-    /// `so_lock` held (or not, while it is released for a wait).
-    so: SoHold<'a>,
+    /// `so_lock` held: the cells keyed to it open with the witness (`None` while it is released
+    /// for a wait).
+    so: Option<WriteWitness<'a>>,
     /// The net lock (internet sockets). Declared after `so`: dropped after it, so `so_lock`
     /// is let go first.
     net: NetHold<'a>,
@@ -993,7 +978,7 @@ impl<'a> SoLocked<'a> {
     fn take<G: ProcGlue>(so: &'a Socket<G>, net: NetHold<'a>) -> Self {
         SoLocked {
             lock: &so.so_lock,
-            so: SoHold::Witness(so.so_lock.lock().write()),
+            so: Some(so.so_lock.lock().write()),
             net,
         }
     }
@@ -1002,19 +987,13 @@ impl<'a> SoLocked<'a> {
     /// block); `None` while it is released.
     #[inline]
     pub fn so_lock(&mut self) -> Option<&mut WriteWitness<'a>> {
-        match &mut self.so {
-            SoHold::Witness(w) | SoHold::Attached(w) => Some(w),
-            SoHold::None => None,
-        }
+        self.so.as_mut()
     }
 
     /// [`SoLocked::so_lock`], shared: to read the cells keyed to `so_lock`.
     #[inline]
     pub fn so_lock_ref(&self) -> Option<&WriteWitness<'a>> {
-        match &self.so {
-            SoHold::Witness(w) | SoHold::Attached(w) => Some(w),
-            SoHold::None => None,
-        }
+        self.so.as_ref()
     }
 
     /// The socket lock of a kernel internet protocol's socket opened in its parts
@@ -1029,11 +1008,7 @@ impl<'a> SoLocked<'a> {
             NetHold::Lent(n) => n.reborrow(),
             NetHold::None => return None,
         };
-        let w = match so {
-            SoHold::Witness(w) | SoHold::Attached(w) => w,
-            SoHold::None => return None,
-        };
-        let [so, pcb, tcp, syn] = w.split::<4>();
+        let [so, pcb, tcp, syn] = so.as_mut()?.split::<4>();
         Some(InetLocked {
             so,
             pcb,
@@ -1057,27 +1032,13 @@ impl<'a> SoLocked<'a> {
 
     /// `so_lock` let go: whether it was held, to take it again.
     fn release_so(&mut self) -> bool {
-        match mem::replace(&mut self.so, SoHold::None) {
-            SoHold::None => false,
-            SoHold::Witness(w) => {
-                drop(w);
-                true
-            }
-            SoHold::Attached(w) => {
-                // Only `solocked_legacy` attaches, and only under a lent net lock, whose
-                // waits and unlocks are refused before they release `so_lock`.
-                self.lock.detach(w);
-                kpanic(format_args!(
-                    "sounlock: an attached holding of bsd's caller is not let go"
-                ))
-            }
-        }
+        self.so.take().is_some()
     }
 
     /// `so_lock` taken again when [`SoLocked::release_so`] said it was held.
     fn retake_so(&mut self, had_so: bool) {
         if had_so {
-            self.so = SoHold::Witness(self.lock.lock().write());
+            self.so = Some(self.lock.lock().write());
         }
     }
 
@@ -1114,10 +1075,10 @@ impl<'a> SoLocked<'a> {
     }
 
     /// The holding of `so_lock` given over to the caller, detached (`sonewconn`'s socket,
-    /// returned locked): the witness detached, a detached holding kept; the lock stays held
+    /// returned locked): the witness detached; the lock stays held
     /// until [`sounlock_detached`].
     fn detach_so(&mut self) {
-        if let SoHold::Witness(w) = mem::replace(&mut self.so, SoHold::None) {
+        if let Some(w) = self.so.take() {
             self.lock.detach(w);
         }
     }
@@ -1126,30 +1087,19 @@ impl<'a> SoLocked<'a> {
     /// `tcp_input_solocked`, `syn_cache_get`'s new socket returned locked): the witness of
     /// `so_lock` detached, the lock held by the running process until [`solock_attach`] or
     /// [`sounlock_detached`]; the net lock's proof was the caller's and stays so. `panic(9)`
-    /// for a holding that is not this one's own witness of `so_lock` (one that `bsd`'s
-    /// caller lent).
+    /// without a witness of `so_lock`.
     pub fn detach(mut self) {
         if !matches!(self.net, NetHold::Lent(_) | NetHold::None) {
             kpanic(format_args!(
                 "SoLocked::detach: the net lock is this holding's own"
             ));
         }
-        match &self.so {
-            SoHold::Witness(_) => self.detach_so(),
-            SoHold::None | SoHold::Attached(_) => kpanic(format_args!(
+        if self.so.is_none() {
+            kpanic(format_args!(
                 "SoLocked::detach: no witness of so_lock to detach"
-            )),
+            ));
         }
-    }
-}
-
-impl Drop for SoLocked<'_> {
-    /// `sounlock(so)`: `so_lock` let go (a witness by its drop; an attached one detached back
-    /// to `bsd`'s caller), then the net lock.
-    fn drop(&mut self) {
-        if let SoHold::Attached(w) = mem::replace(&mut self.so, SoHold::None) {
-            self.lock.detach(w);
-        }
+        self.detach_so();
     }
 }
 
@@ -1164,45 +1114,6 @@ pub fn solock<G: ProcGlue>(so: &Socket<G>) -> SoLocked<'_> {
         SoLocked::take(so, NetHold::Excl(NETLOCK.write()))
     } else {
         SoLocked::take(so, NetHold::None)
-    }
-}
-
-/// The lock `bsd`'s caller holds C-style on an internet socket (`solock(so)` of `bsd`'s
-/// adapters: the net lock, with or without a detached holding of `so_lock`), lent as a
-/// witness for a request that wants one (`sobind`, `soconnect`, `solisten` of nfs and `bsd`'s
-/// tests, nfs's send). The caller lends its proof of the net lock, `net`
-/// (`SaToken::lend_net`), which the witness carries for [`SoLocked::inet`]
-/// and never lets go (a wait or an unlock under it is `panic(9)`). The
-/// caller's detached holding of `so_lock` is attached for the
-/// request and detached back by the drop; without one, the caller holds the net lock
-/// exclusively (`bsd`'s `solock`), and `so_lock` is taken for the request, uncontended, as
-/// [`solock`] takes it. `panic(9)` for an internet socket without `net`, for the other
-/// domains' sockets (their requests are the kernel's), and for a lock the caller does not
-/// hold.
-pub fn solocked_legacy<'a, G: ProcGlue>(
-    so: &'a Socket<G>,
-    net: Option<&'a NetHeld<'a>>,
-) -> SoLocked<'a> {
-    if !so.is_inet() {
-        kpanic(format_args!(
-            "solocked_legacy: socket {so:p} of a kernel domain"
-        ));
-    }
-    let Some(net) = net else {
-        kpanic(format_args!(
-            "solocked_legacy: socket {so:p}: the net lock is not lent"
-        ));
-    };
-    let hold = if so.so_lock.held_detached() {
-        SoHold::Attached(so.so_lock.attach())
-    } else {
-        kassert!(hal::sync::netlock::write_held());
-        SoHold::Witness(so.so_lock.lock().write())
-    };
-    SoLocked {
-        lock: &so.so_lock,
-        so: hold,
-        net: NetHold::Lent(net),
     }
 }
 
@@ -1224,7 +1135,7 @@ pub fn solock_net<'a, G: ProcGlue>(so: &'a Socket<G>, net: &'a NetHeld<'a>) -> S
 pub fn solock_attach<'a, G: ProcGlue>(so: &'a Socket<G>, net: &'a NetHeld<'a>) -> SoLocked<'a> {
     SoLocked {
         lock: &so.so_lock,
-        so: SoHold::Witness(so.so_lock.attach()),
+        so: Some(so.so_lock.attach()),
         net: NetHold::Lent(net),
     }
 }
@@ -1353,8 +1264,8 @@ pub fn sosleep_nsec<I: ?Sized>(
             "sosleep_nsec: the net lock lent by the caller is not let go"
         )),
         NetHold::None => match &mut w.so {
-            SoHold::Witness(s) | SoHold::Attached(s) => s.sleep_nsec(ident, prio, wmesg, nsecs),
-            SoHold::None => kpanic(format_args!("sosleep_nsec: socket not locked")),
+            Some(s) => s.sleep_nsec(ident, prio, wmesg, nsecs),
+            None => kpanic(format_args!("sosleep_nsec: socket not locked")),
         },
     }
 }
@@ -5117,47 +5028,6 @@ mod tests {
         }
         assert_eq!(so.so_lock.lock().status(), 0);
         inet_free(so);
-    }
-
-    #[test]
-    fn bsd_lends_its_holdings_of_a_kernel_inet_socket_for_a_request() {
-        let _g = net_setup();
-        let so = inet_socket(&KernInet);
-        // Nothing asserted while the detached holdings are held: a failure would leave them
-        // held for the next test.
-        hal::sync::netlock::lock();
-        // The caller's detached holding of so_lock: attached for the request, detached back.
-        so.so_lock.enter_write_detached();
-        let attached = hal::sync::netlock::lend_detached(|net| {
-            let mut w = solocked_legacy(&so, Some(net));
-            let attached = !so.so_lock.held_detached();
-            let parts = w.inet().is_some();
-            drop(w);
-            attached && parts
-        });
-        let kept = so.so_lock.held_detached();
-        so.so_lock.exit_write_detached();
-        // The exclusive net lock alone: so_lock taken for the request, let go by the drop.
-        let taken = hal::sync::netlock::lend_detached(|net| {
-            let mut w = solocked_legacy(&so, Some(net));
-            let held = so.so_lock.lock().status() == hal::sync::rwlock::RW_WRITE;
-            let parts = w.inet().is_some();
-            drop(w);
-            held && parts && so.so_lock.lock().status() == 0
-        });
-        hal::sync::netlock::unlock();
-        assert!(attached, "the caller's holding attached for the request");
-        assert!(kept, "the caller's holding detached back");
-        assert!(taken, "so_lock taken for the request and let go");
-        inet_free(so);
-    }
-
-    #[test]
-    #[should_panic(expected = "the net lock is not lent")]
-    fn an_inet_socket_lent_without_the_net_lock_s_proof_panics() {
-        let _g = net_setup();
-        let so = inet_socket(&KernInet);
-        let _w = solocked_legacy(&so, None);
     }
 
     #[test]

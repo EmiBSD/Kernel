@@ -145,8 +145,7 @@
 //! ## Redesign
 //! - N6.6a3: `tcp_output` is the kernel's, over the kernel's control block held as [`Tp`]
 //!   (the socket lock's parts and the net lock's proof its caller holds): no lend of the net
-//!   lock per segment (`bsd`'s `ip_output` adapter lends it through the `SaToken`, a
-//!   contended pair per packet; here `tp.net` is the entry's own proof), the header written
+//!   lock per segment (`tp.net` is the entry's own proof), the header written
 //!   with `hal::mem::pod` into the new mbuf's data (LZ: unaligned stores under `unsafe`), the
 //!   template read from the control block's own mbuf (LZ: a parked `&'static Mbuf`). `bsd`'s
 //!   `sys/netinet/tcp_output.rs` stays for `bsd`'s TCP until the switch (N6.6a5).

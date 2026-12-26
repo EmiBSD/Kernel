@@ -53,64 +53,48 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Tunable kernel parameters that `config(8)` lets a kernel configuration override:
-//! `sys/conf/param.c`.
+//! `conf/param.c`: the parameters of the system that `config(8)` lets a kernel configuration
+//! override, those that `main` hands to what uses them.
 //!
 //! Upstream: sys/conf/param.c @ 3ce1f3f79392
 //! LZ: sys/conf/param.rs@3c62ede68802
 //!
-//! Status: `wip`. The System V IPC limits and `utsname` arrive with the subsystems that read
-//! them.
-//!
 //! ## Redesign
 //! - A variable is where it is used (N5.1 to N9.6): `maxprocess` and `maxthread` in
 //!   `kernel::proc`, `maxfiles` in `kernel::file`, `utc_offset` in `kernel::time`, `fscale` in
-//!   `kernel::base::sysctl`, `bufcachepercent` and `bufpages` in `kernel::fs::bio`. Left here:
-//!   `hz`, `tick` and `tick_nsec`, which `main` hands to `timeout_startup` (N9.14),
-//!   `nmbclust` and `initialvnodes`, which it hands to `mbinit`
-//!   and `vfsinit` (N9.14).
+//!   `kernel::base::sysctl`, `bufcachepercent` and `bufpages` in `kernel::fs::bio`. Here are the
+//!   values `main` starts the rest with.
+//! - `hz`, `tick`, `tick_nsec` and `initialvnodes` are constants: nothing writes them, and what
+//!   runs reads the copies `timeout(9)` and the name cache keep. `nmbclust` is a word, which
+//!   `kern.maxclusters` raises (`kernel::net::mbuf::nmbclust_update`).
 //!
 //! ## Deviations
-//! - The `int` and `long` globals are atomics: `sysctl(8)` writes them at runtime in OpenBSD
-//!   too. `bufcachepercent` and `bufpages` keep their lowercase names beside the
-//!   `BUFCACHEPERCENT`/`BUFPAGES` defaults.
+//! - The System V IPC limits and `utsname` have no reader: that IPC is not configured.
 
-use core::sync::atomic::{AtomicI32, AtomicI64};
+use core::sync::atomic::AtomicI64;
 
 use hal::arch::current::param::NMBCLUSTERS;
 use sysdefs::base::kernel::HZ as DEFAULT_HZ;
 
+use crate::proc::{MAXUSERS, NPROCESS};
+
 /// `hz`: the system clock's frequency, in ticks per second.
-pub static HZ: AtomicI32 = AtomicI32::new(DEFAULT_HZ);
+pub(crate) const HZ: i32 = DEFAULT_HZ;
 /// `tick`: microseconds per tick.
-pub static TICK: AtomicI32 = AtomicI32::new(1_000_000 / DEFAULT_HZ);
+pub(crate) const TICK: i32 = 1_000_000 / HZ;
 /// `tick_nsec`: nanoseconds per tick.
-pub static TICK_NSEC: AtomicI32 = AtomicI32::new(1_000_000_000 / DEFAULT_HZ);
+pub(crate) const TICK_NSEC: i32 = 1_000_000_000 / HZ;
 
-/// `MAXUSERS` and `NPROCESS`: the kernel's, beside `maxprocess` and `maxthread`.
-pub use kernel::proc::{MAXUSERS, NPROCESS};
 /// `NTEXT`: actually the object cache.
-pub const NTEXT: i32 = 80 + NPROCESS / 8;
+const NTEXT: i32 = 80 + NPROCESS / 8;
 /// `NVNODE`.
-pub const NVNODE: i32 = NPROCESS * 2 + NTEXT + 100;
+const NVNODE: i32 = NPROCESS * 2 + NTEXT + 100;
+/// `initialvnodes`: the number of vnodes to start with (the vnode and name cache sizes).
+pub(crate) const INITIALVNODES: i32 = NVNODE;
 
-/// `initialvnodes`: XXX number of vnodes to start (the vnode and name cache sizes).
-pub static INITIALVNODES: AtomicI32 = AtomicI32::new(NVNODE);
-/// \[a\] `maxfiles`: the kernel's word, whose value at boot is this file's.
-pub use kernel::file::MAXFILES;
-const _: () = assert!(kernel::file::MAXFILES_DEFAULT == 5 * (NPROCESS + MAXUSERS) + 80);
 /// \[a\] `nmbclust`: the limit on the number of mbuf clusters.
-pub static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
+pub(crate) static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
 
-/// `BUFCACHEPERCENT`: the default share of memory for the buffer cache.
-pub const BUFCACHEPERCENT: i32 = 20;
-/// `BUFPAGES`: the default buffer cache size in pages (0: `bufinit` decides).
-pub const BUFPAGES: i64 = 0;
-
-// `bufcachepercent` and `bufpages` are the buffer cache's (N5.1), which starts them at the
-// defaults above (the checks below).
-pub use kernel::fs::bio::{BUFCACHEPERCENT as bufcachepercent, BUFPAGES as bufpages};
-
-const _: () = assert!(BUFCACHEPERCENT == kernel::fs::bio::BUFCACHEPERCENT_DEFAULT);
-const _: () = assert!(BUFPAGES == 0);
+// `maxfiles` starts at the C's value, computed from this file's two.
+const _: () = assert!(crate::file::MAXFILES_DEFAULT == 5 * (NPROCESS + MAXUSERS) + 80);
 /* </CODE> */

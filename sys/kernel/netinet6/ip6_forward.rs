@@ -412,7 +412,7 @@ pub fn ip6_forward(m: MbufBox, ro: Option<&mut Route>, flags: i32, net: &NetHeld
             Some(r) => r,
             None => &iproute,
         };
-        error = if_output_tso(i, &mut mp, dv, r.rt(), i.if_mtu.get());
+        error = if_output_tso(i, &mut mp, dv, r.rt(), i.if_mtu.get(), net);
         if error.is_err() {
             ip6stat_inc(Ip6statCounters::Ip6sCantforward);
         } else if mp.is_none() {
@@ -554,8 +554,7 @@ mod tests {
     }
 
     /// `ip6_forward` of `m` with no route cache, as pf calls it, under the net lock (taken
-    /// detached, as ND's tests take it: the driver's output reaches `nd6_resolve`'s
-    /// solicitation without the proof, which the `Inet` double lends from that holding).
+    /// detached, as ND's tests take it).
     fn forward(m: MbufBox, flags: i32) {
         hal::sync::netlock::lock();
         hal::sync::netlock::lend_detached(|net| ip6_forward(m, None, flags, net));

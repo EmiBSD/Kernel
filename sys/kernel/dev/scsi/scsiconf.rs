@@ -1692,7 +1692,7 @@ fn softc(dev: &DevRef) -> &ScsibusSoftc {
 }
 
 /// Takes `hal`'s one [`XsKcopyToken`] for the adapters' copies of address-only data:
-/// `bsd`'s boot calls it in `hal_bridges_first` beside the other tokens (before any user
+/// the boot calls it in `kernel::base::init::register_early` with the others (before any user
 /// process runs, so no other module of any crate can take it first), the host tests' doubles
 /// in `testutil::install`; another call keeps what is held. `panic(9)` when the token is gone
 /// and was not stored here: someone else took it.
@@ -1711,7 +1711,7 @@ pub fn xs_kcopy_take() {
 }
 
 /// The token [`xs_kcopy_take`] stored; `panic(9)` when the boot did not take it (an adapter
-/// copying address-only data before `hal_bridges_first`, which nothing does).
+/// copying address-only data before `register_early`, which nothing does).
 fn xs_kcopy() -> &'static XsKcopyToken {
     match XS_KCOPY.get() {
         Some(t) => t,

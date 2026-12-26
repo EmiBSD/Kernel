@@ -50,14 +50,14 @@
 /* <CODE> */
 //! The system's identity as the kernel's code reads it: `ostype`, `osrelease`, `osversion` and
 //! `version` (what `conf/newvers.sh` writes into every OpenBSD kernel's `vers.c`, `extern` in
-//! `<sys/systm.h>` and `<sys/sysctl.h>`) and `MACHINE` (`<machine/param.h>`), for `kern.ostype`,
-//! `kern.osrelease`, `kern.osversion`, `kern.version` and `hw.machine`.
+//! `<sys/systm.h>` and `<sys/sysctl.h>`), for `kern.ostype`, `kern.osrelease`, `kern.osversion`
+//! and `kern.version`.
 //!
 //! Upstream: sys/conf/newvers.sh @ 3ce1f3f79392 (replaced: see below)
 //! LZ: sys/conf/vers.rs@e8249449d905
 //!
 //! ## Redesign
-//! - The strings are the image's: its `conf/vers.rs` builds them from the build's environment
+//! - The strings are the image's: its `vers.rs` (`sys/stand/`) builds them from the build's environment
 //!   (`build.rs`: the number, the date, the user, the host, the directory), so a new build
 //!   number compiles that file again and not this crate. It hands them over once, with
 //!   [`set`], before the first `sysctl(2)`; [`get`] is empty strings until then (the C links
@@ -78,8 +78,6 @@ pub struct Vers {
     pub version: &'static str,
     /// The release's code name, which only the boot prints.
     pub codename: &'static str,
-    /// `MACHINE`: the machine's name.
-    pub machine: &'static str,
 }
 
 /// What [`get`] answers until the image says who it is.
@@ -89,7 +87,6 @@ static UNSET: Vers = Vers {
     osversion: "",
     version: "",
     codename: "",
-    machine: "",
 };
 
 /// The image's identity.
@@ -118,7 +115,6 @@ pub(crate) mod tests {
         osversion: "GENERIC#0",
         version: "EmiBSD 8.0 (GENERIC) #0: Thu Jan  1 00:00:00 UTC 1970\n    a@b:/sys\n",
         codename: "Test",
-        machine: "host",
     };
 
     #[test]
@@ -129,7 +125,6 @@ pub(crate) mod tests {
             osversion: "",
             version: "",
             codename: "",
-            machine: "",
         };
         let _ = set(&TEST);
         assert!(set(&OTHER).is_err());

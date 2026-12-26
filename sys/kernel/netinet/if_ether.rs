@@ -220,7 +220,7 @@ use sysdefs::netinet::in_::{INADDR_ANY, InAddr, SockaddrIn};
 use crate::assert::kassert;
 use crate::base::log::{LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_WARNING};
 use crate::base::prf::{Str, log};
-use crate::net::if_::{IfRef, ProtoFn, if_isconnected, if_output_ml, niq_enqueue, with_net_held};
+use crate::net::if_::{IfRef, ProtoFn, if_isconnected, if_output_ml, niq_enqueue};
 use crate::net::if_ethersubr::{
     ETHERBROADCASTADDR, arpcom_of, ether_map_ip_multicast, ether_sprintf,
 };
@@ -489,17 +489,11 @@ fn sin_addr_of(sa: &[u8]) -> InAddr {
 }
 
 /// The IPv4 address of a route's interface address (`satosin(rt->rt_ifa->ifa_addr)`), read
-/// under a reader of the proof the bridge lends: a driver's output carries none (N6.5e:
-/// `rt_ifa` is a net cell; `Inet::with_net_held`, as `nd6_resolve`'s solicitation), once per
-/// ARP request, never per packet.
-fn rt_ifa_sin(rt: &Rtentry) -> u32 {
-    let mut sip = 0;
-    with_net_held(|net| {
-        sip = rt
-            .ifa(&net.reader())
-            .map_or(0, |ifa| ifatoia(ifa).ia_addr.addr().s_addr);
-    });
-    sip
+/// under a reader of the output's proof (`rt_ifa` is a net cell), once per ARP request, never
+/// per packet.
+fn rt_ifa_sin(rt: &Rtentry, net: &NetHeld<'_>) -> u32 {
+    rt.ifa(&net.reader())
+        .map_or(0, |ifa| ifatoia(ifa).ia_addr.addr().s_addr)
 }
 
 /// `arptimer`: timeout routine. Age arp table entries periodically.
@@ -578,7 +572,7 @@ pub fn arp_rtrequest(ifp: &'static Ifnet, req: u8, rt: &Rtentry, net: &NetHeld<'
                     // An ARP route's key is a `sockaddr_in` and its gateway a `sockaddr_dl`
                     // holding the interface's address.
                     let a = sin_addr_of(rt.dest()).s_addr;
-                    arprequest(ifp, a, a, &gw_lladdr(rt));
+                    arprequest(ifp, a, a, &gw_lladdr(rt), net);
                 }
             }
             // FALLTHROUGH (RTM_RESOLVE)
@@ -666,7 +660,7 @@ fn arp_packet(ifp: &Ifnet, ea: &EtherArp) -> Option<MbufBox> {
 
 /// `ifp->if_output(ifp, m, &sa, NULL)` of an ARP packet whose whole Ethernet header `eh` is
 /// in the `pseudo_AF_HDRCMPLT` socket address's `sa_data`.
-fn arp_output(ifp: &'static Ifnet, m: MbufBox, eh: &EtherHeader) {
+fn arp_output(ifp: &'static Ifnet, m: MbufBox, eh: &EtherHeader, net: &NetHeld<'_>) {
     let mut sa = [0u8; 16];
     sa[0] = 16;
     sa[1] = pseudo_AF_HDRCMPLT;
@@ -677,12 +671,18 @@ fn arp_output(ifp: &'static Ifnet, m: MbufBox, eh: &EtherHeader) {
     };
     let mut ml = MbufList::new();
     crate::net::mbuf::ml_enqueue(&mut ml, m);
-    let _ = if_output_ml(ifp, &mut ml, dst, None);
+    let _ = if_output_ml(ifp, &mut ml, dst, None, net);
 }
 
 /// `arprequest(ifp, sip, tip, enaddr)`: broadcasts an ARP request for `tip` from `sip` and
 /// `enaddr` (network-order addresses).
-pub fn arprequest(ifp: &'static Ifnet, sip: u32, tip: u32, enaddr: &[u8; ETHER_ADDR_LEN]) {
+pub fn arprequest(
+    ifp: &'static Ifnet,
+    sip: u32,
+    tip: u32,
+    enaddr: &[u8; ETHER_ADDR_LEN],
+    net: &NetHeld<'_>,
+) {
     let ea = EtherArp {
         ea_hdr: Arphdr {
             ar_hrd: ARPHRD_ETHER.to_be(),
@@ -705,7 +705,7 @@ pub fn arprequest(ifp: &'static Ifnet, sip: u32, tip: u32, enaddr: &[u8; ETHER_A
         ether_type: ETHERTYPE_ARP.to_be(), // if_output will not swap
     };
     m.m_flags().set(m.flags() | M_BCAST);
-    arp_output(ifp, m, &eh);
+    arp_output(ifp, m, &eh, net);
 }
 
 /// `arpreply(ifp, m, sip, eaddr, rdomain)`: turns request `m` into the reply that `sip` is at
@@ -716,6 +716,7 @@ pub fn arpreply(
     sip: InAddr,
     eaddr: &[u8; ETHER_ADDR_LEN],
     rdomain: u32,
+    net: &NetHeld<'_>,
 ) {
     m_resethdr(&mut m);
     m.m_pkthdr().ph_rtableid.set(rdomain);
@@ -742,7 +743,7 @@ pub fn arpreply(
         ether_shost: *eaddr,
         ether_type: ETHERTYPE_ARP.to_be(),
     };
-    arp_output(ifp, m, &eh);
+    arp_output(ifp, m, &eh, net);
 }
 
 /// `arpresolve(ifp, rt, m, dst, desten)`: resolves an IP address into an ethernet address.
@@ -756,6 +757,7 @@ pub fn arpresolve(
     m: MbufBox,
     dst: SockaddrView<'_>,
     desten: &mut [u8; ETHER_ADDR_LEN],
+    net: &NetHeld<'_>,
 ) -> Result<MbufBox, Errno> {
     if dst.bytes().len() < size_of::<SockaddrIn>() {
         return Err(Errno::EINVAL);
@@ -787,7 +789,7 @@ pub fn arpresolve(
                 Errno::EHOSTUNREACH
             });
         };
-        arpresolve_ll(ifp, rt, m, dstin, desten, uptime)
+        arpresolve_ll(ifp, rt, m, dstin, desten, uptime, net)
     })
 }
 
@@ -799,6 +801,7 @@ fn arpresolve_ll(
     dstin: InAddr,
     desten: &mut [u8; ETHER_ADDR_LEN],
     uptime: i64,
+    net: &NetHeld<'_>,
 ) -> Result<MbufBox, Errno> {
     if !rt.rt_flags.isset(RTF_LLINFO) {
         // A route's key in the inet table is a `sockaddr_in`.
@@ -849,8 +852,8 @@ fn arpresolve_ll(
         }
         if refresh {
             // A route's address is an `AF_INET` interface address.
-            let sip = rt_ifa_sin(rt);
-            arprequest(ifp, sip, dstin.s_addr, &arpcom_of(ifp).ac_enaddr.get());
+            let sip = rt_ifa_sin(rt, net);
+            arprequest(ifp, sip, dstin.s_addr, &arpcom_of(ifp).ac_enaddr.get(), net);
         }
         return Ok(m);
     }
@@ -920,8 +923,8 @@ fn arpresolve_ll(
         hal::sync::klock::kernel_unlock();
     }
     if refresh {
-        let sip = rt_ifa_sin(rt);
-        arprequest(ifp, sip, dstin.s_addr, &arpcom_of(ifp).ac_enaddr.get());
+        let sip = rt_ifa_sin(rt, net);
+        arprequest(ifp, sip, dstin.s_addr, &arpcom_of(ifp).ac_enaddr.get(), net);
     }
     Err(Errno::EAGAIN)
 }
@@ -1085,7 +1088,7 @@ pub fn in_arpinput(ifp: &'static Ifnet, m: MbufBox, net: &NetHeld<'_>) {
             // A proxy ARP route's gateway is a `sockaddr_dl` with an address.
             gw_lladdr(r)
         };
-        arpreply(ifp, m, itaddr, &eaddr, rdomain);
+        arpreply(ifp, m, itaddr, &eaddr, rdomain, net);
     }
 }
 
@@ -1216,7 +1219,7 @@ pub fn arpcache(
     // if_output_mq(ifp, &la->la_mq, &la_hold_total, rt_key(rt), rt)
     let len = ml_len(&ml);
     let before = la_hold_total.load(Ordering::Relaxed);
-    let _ = if_output_ml(ifp, &mut ml, rt.dest_view(), Some(&**rt));
+    let _ = if_output_ml(ifp, &mut ml, rt.dest_view(), Some(&**rt), net);
     // XXXSMP we also discard if other CPU enqueues: a packet back in the queue (the output
     // held it again) is dropped. Only a hold of the output moves the total meanwhile (the
     // exclusive net lock keeps every other `arpresolve` out), so the record is reached again
@@ -1422,7 +1425,7 @@ pub fn revarprequest(ifp: &'static Ifnet) {
         ether_type: ETHERTYPE_REVARP.to_be(), // if_output will not swap
     };
     m.m_flags().set(m.flags() | M_BCAST);
-    arp_output(ifp, m, &eh);
+    let _ = crate::net::if_ethersubr::ether_output_frame(ifp, m, &eh);
 }
 
 /// `revarpwhoarewe(ifp, serv_in, clnt_in)`: RARP for the ip address of the specified
@@ -1663,22 +1666,20 @@ pub(crate) mod tests {
         m
     }
 
-    /// `arpresolve` of a packet to `a` through `rt`, under the net lock held detached: a
-    /// miss's request reads the route's `rt_ifa` (a net cell since N6.5e) under the proof it
-    /// asks the bridge for (`Inet::with_net_held`), which the tests' bridge lends from a
-    /// detached holding (as nd6's `resolve`).
+    /// `arpresolve` of a packet to `a` through `rt`, under the net lock.
     fn resolve(ifp: &'static Ifnet, rt: &Rtentry, a: [u8; 4]) -> Result<[u8; 6], Errno> {
         let s = sin(a);
         let mut desten = [0u8; 6];
-        hal::sync::netlock::lock();
-        let r = arpresolve(
-            ifp,
-            Some(rt),
-            packet(),
-            SockaddrView::new(&s).expect("a view"),
-            &mut desten,
-        );
-        hal::sync::netlock::unlock();
+        let r = crate::net::if_::tests::netted(|net| {
+            arpresolve(
+                ifp,
+                Some(rt),
+                packet(),
+                SockaddrView::new(&s).expect("a view"),
+                &mut desten,
+                net,
+            )
+        });
         r.map(|m| {
             drop(m);
             desten
@@ -1721,7 +1722,7 @@ pub(crate) mod tests {
         {
             let w = NETLOCK.write();
             let net = NetHeld::of(&w).expect("the net lock");
-            crate::net::if_ethersubr::ether_input(ifp, m, None, Some(&net));
+            crate::net::if_ethersubr::ether_input(ifp, m, None, &net);
         }
         assert_eq!(
             crate::net::if_var::niq_len(&ARPINQ),
@@ -2084,6 +2085,8 @@ pub(crate) mod tests {
         let (ifp, _) = ether(b"art5");
 
         // The request: broadcast, from us, asking for the address of our own hardware address.
+        // Sent without the net lock, as the C's diskless boot sends it (if_ether.c:960).
+        assert_eq!(hal::sync::netlock::status(), 0);
         revarprequest(ifp);
         let req = sent(ifp);
         assert_eq!(req.len(), 1);

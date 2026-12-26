@@ -202,6 +202,7 @@ impl NetDriver for Pflog {
         m: MbufBox,
         _dst: SockaddrView<'_>,
         _rt: Option<&Rtentry>,
+        _net: &NetHeld<'_>,
     ) -> Result<(), Errno> {
         drop(m);
         Err(Errno::EAFNOSUPPORT)
@@ -1080,7 +1081,7 @@ pub(crate) mod tests {
         let before = crate::net::mbuf::MBUFPL.nout();
         let m = test_packet(0, 60);
         assert_eq!(
-            ifp.driver().output(ifp, m, view, None),
+            crate::net::if_::tests::netted(|net| ifp.driver().output(ifp, m, view, None, net)),
             Err(Errno::EAFNOSUPPORT)
         );
         assert_eq!(

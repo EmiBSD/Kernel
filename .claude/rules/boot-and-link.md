@@ -1,12 +1,11 @@
 ---
 paths:
-  - "sys/bsd/stand/**"
+  - "sys/stand/**"
   - "sys/boot/loader/**"
   - "sys/boot/efi/**"
   - "sys/kernel/base/arm64/**"
   - "sys/hal/arch/arm64/{start.S,start.rs,boot.rs,kernel.ld}"
-  - "sys/bsd/build.rs"
-  - "sys/bsd/main.rs"
+  - "sys/kernel/base/init.rs"
   - ".cargo/**"
   - "rust-toolchain.toml"
 ---
@@ -27,10 +26,11 @@ paths:
   use statics, the GOT, formatting or panics.
 - arm64's entry is `hal`'s since N9.10: `sys/hal/arch/arm64/start.S` (`_start`), then `boot.rs`'s
   `boot_landing`, which calls the image's `kernel_start` by name with a `LoaderArgs`.
-  `sys/bsd/stand/` holds `mod.rs` and `bootarg.rs` only (N9.14 owns them): `kernel_start` runs
-  the first registrations, then `kernel::base::arm64::machdep::initarm` with the `LoaderArgs`
+  `sys/stand/` is the image's crate since N9.14: `main.rs` holds `kernel_start`, which calls
+  `kernel::base::init::start`, and `vers.rs` the build's identity. `start` runs the first
+  registrations, then `kernel::base::arm64::machdep::initarm` with the `LoaderArgs`
   (`/chosen`, the memory, `pmap_bootstrap`, the console, the banner), the other registrations and
-  `kern::init_main::main`. amd64's entry is frozen as it was until N10.
+  `main`. amd64's entry is frozen as it was until N10.
 - `sys/hal/arch/arm64/kernel.ld` and the frozen `sys/frozen/arch/amd64/conf/kernel.ld`: `PHDRS` text/rodata/data (M16d: and the C's
   `openbsd_randomize` `PT_OPENBSD_RANDOMIZE` header over `.openbsd.randomdata` inside rodata,
   which boot(8) fills with the seed; `etext` on both archs), no `.requests` section,
@@ -43,7 +43,7 @@ paths:
   from `0x1000000` by `AT()`, page-aligned sections with the symbols `locore0.S` reads, `.got`
   inside `.data` (nothing after `end`), `ENTRY(start)` (the 32-bit boot(8) entry). The two
   scripts no longer have to be identical.
-  `sys/bsd/build.rs` (the image package's) passes the script with `rustc-link-arg-bins` only when `target_os = "none"`.
+  `sys/stand/build.rs` passes the script with `rustc-link-arg-bins` only when `target_os = "none"`.
 - `.cargo/config.toml` never sets `[build] target`: a plain `cargo test`/`cargo check` must build
   for the host. Kernel builds always name the target through `just`.
 - Rustflags are per target: `relocation-model=static` (non-PIE higher-half kernel) and

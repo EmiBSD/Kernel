@@ -3861,62 +3861,6 @@ lz = ["sys/arch/arm64/stand/efiboot/start.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/conf/param.rs"
-lz = ["sys/conf/param.rs"]
-status = "redesigned"
-notes = "N9.6: maxprocess, maxthread, utc_offset and fscale are the kernel's (maxfiles since N9.7, bufcachepercent and bufpages since N5.1); left: hz, tick, tick_nsec, nmbclust and initialvnodes, which main hands over"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXUSERS"
-native = ["sys/kernel/proc/mod.rs::MAXUSERS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::NPROCESS"
-native = ["sys/kernel/proc/mod.rs::NPROCESS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXPROCESS"
-native = ["sys/kernel/proc/mod.rs::MAXPROCESS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXTHREAD"
-native = ["sys/kernel/proc/mod.rs::MAXTHREAD"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXFILES"
-native = ["sys/kernel/file/mod.rs::MAXFILES"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::UTC_OFFSET"
-native = ["sys/kernel/time/mod.rs::UTC_OFFSET"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::FSCALE"
-native = ["sys/kernel/base/sysctl.rs::FSCALE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::bufcachepercent"
-native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::bufpages"
-native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
-kind = "moved"
-
-[[module]]
-rust = "sys/bsd/conf/vers.rs"
-lz = ["sys/conf/vers.rs"]
-status = "redesigned"
-
-[[module]]
 rust = "sys/lib/crypto/cipher/aes.rs"
 lz = ["sys/crypto/aes.rs"]
 status = "redesigned"
@@ -13045,13 +12989,6 @@ native = ["wsfont_reversed"]
 kind = "merged"
 
 [[module]]
-rust = "sys/bsd/kern/init_main.rs"
-lz = ["sys/kern/init_main.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/init.rs", "sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/kernel/proc/exec.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/fs/init.rs", "sys/hal/panic.rs", "sys/kernel/base/prf.rs", "sys/kernel/vm/glue.rs", "sys/kernel/proc/thread.rs", "sys/kernel/proc/fork.rs", "sys/kernel/base/task.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/domain.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/time/timeout.rs", "sys/hal/sync/klock.rs", "sys/hal/sync/mutex.rs"]
-notes = "N9.4: main names the kernel's and hal's functions themselves, at the same places and in the same order (bsd's adapters went); N9.8: start_init, check_console and initpaths[] are kernel::base::init's, proc0, process0, pgrp0, session0 and sigacts0 kernel::kern's; LIMIT0 gone (kernel::proc::resource::lim_startup returns the limits); procinit, chgproccnt and the tables named as the kernel's; M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
-
-[[module]]
 rust = "sys/hal/mem/galloc.rs"
 crate = "hal"
 lz = ["sys/kern/rust_alloc.rs"]
@@ -13451,13 +13388,6 @@ kind = "merged"
 lz = "sys/sys/proc.rs::sess_leader"
 native = ["sys/kernel/proc/mod.rs::Process::sess_leader"]
 kind = "moved"
-
-[[module]]
-rust = "sys/bsd/kern/kern_sysctl.rs"
-lz = ["sys/kern/kern_sysctl.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/usrreq.rs", "sys/hal/mem/kmem.rs"]
-notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed)"
 
 [[module]]
 rust = "sys/frozen/kern/tty_conf.rs"
@@ -13872,19 +13802,6 @@ rust = "sys/lib/libz/base/zutil.rs"
 lz = ["sys/lib/libz/zutil.rs"]
 status = "redesigned"
 license = "zlib"
-
-[[module]]
-rust = "sys/bsd/net/if_.rs"
-lz = ["sys/net/if_.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/ifq.rs", "sys/hal/sync/netlock.rs"]
-notes = "M7b: module if_ (if is a Rust keyword); every constant, if_nameindex, if_clonereq, if_rxring(_info), if_rxrinfo, if_data, if_status_description with LINK_STATE_DESCRIPTIONS (a slice, no NULL terminator), if_msghdr, ifa_msghdr, if_announcemsghdr, if_ieee80211_data/msghdr, if_nameindex_msg, ifg_req, ifg_attrib, ifgroupreq, ifreq, ifaliasreq, ifmediareq, ifkalivereq, ifconf, if_laddrreq, if_afreq, if_parent, if_sffpage; the unions are #[repr(C)] unions with safe accessors for the ifr_*/ifgr_*/ifc_*/ifra_* shorthands; IF_Kbps/Mbps/Gbps, IFQ_PRIO2TOS/TOS2PRIO, LINK_STATE_IS_UP, LINK_STATE_DESC_MATCH as const fns; CTL_IFQ_NAMES waits for sys/sysctl.h; the prototypes are net/if.c's functions in the same module (M7b)"
-
-[[module]]
-rust = "sys/bsd/net/if_var.rs"
-lz = ["sys/net/if_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/base/prf.rs"]
 
 [[module]]
 rust = "sys/kernel/net/pfkeyv2.rs"
@@ -17120,7 +17037,7 @@ rust = "sys/kernel/net/if_.rs"
 crate = "kernel"
 lz = ["sys/net/if_.rs"]
 status = "redesigned"
-notes = "N6.3a1: the index map (an SmrPtr-published ifmappl item, the C's malloc(M_IFADDR) arrays), if_get/if_put/IfRef, the softnets and net_tq_barriers, if_input_process over a stack Netstack, if_input_proto's cookie as an index, if_qstart/if_qstart_compat/if_enqueue_ifq, if_attach/if_attach_common/if_attachsetup and the extra queues, if_remove/if_detach, the hooks, link state, slowtimo and watchdog, groups (snapshot arrays in ReadMostly cells), cloners, the address lookups over SaLink copies, if_up/if_down, promiscuity and LRO through if_ioctl; the Inet, Routing, Link and Pf legs. N6.3a2: the interface requests: ifioctl<G> over the request's bytes (in place when aligned and an ifreq long, else an aligned zeroed copy), the suser checks at the C's points, the net lock a detached holding around the driver calls (wg, pflow let it go), ifioctl_get, ifconf over the C's temporary lists with the addresses copied in batches of eight per shared hold, if_clone_list, the group requests over snapshots, if_rxr_info_ioctl/if_rxr_ioctl, the hprio checks; pru_control through Usrreqs::control's ifp, a request with no socket to the Inet leg in_ioctl; N6.5e (5e1): ifa_add/ifa_del over IfaList under the net cells' writer (the list's creation reference in, the list's back), the address lookups lend from the caller's NetReader, ifconf's address tmplist a chain of ifaref'd handles keyed to if_tmplist_lock, if_detach's purge clones the first address (T1); with_net_held moved here from nd6; N7.8d: clone_name (the cloners' \"%s%d\", vlan(4)'s and lo's, lo_name over it), vlan_test_reset in the fixtures, IfRef::unit (if_unit as a guard, vlan(4)'s SIOCSIFPARENT)"
+notes = "N6.3a1: the index map (an SmrPtr-published ifmappl item, the C's malloc(M_IFADDR) arrays), if_get/if_put/IfRef, the softnets and net_tq_barriers, if_input_process over a stack Netstack, if_input_proto's cookie as an index, if_qstart/if_qstart_compat/if_enqueue_ifq, if_attach/if_attach_common/if_attachsetup and the extra queues, if_remove/if_detach, the hooks, link state, slowtimo and watchdog, groups (snapshot arrays in ReadMostly cells), cloners, the address lookups over SaLink copies, if_up/if_down, promiscuity and LRO through if_ioctl; the Inet, Routing, Link and Pf legs. N6.3a2: the interface requests: ifioctl<G> over the request's bytes (in place when aligned and an ifreq long, else an aligned zeroed copy), the suser checks at the C's points, the net lock a detached holding around the driver calls (wg, pflow let it go), ifioctl_get, ifconf over the C's temporary lists with the addresses copied in batches of eight per shared hold, if_clone_list, the group requests over snapshots, if_rxr_info_ioctl/if_rxr_ioctl, the hprio checks; pru_control through Usrreqs::control's ifp, a request with no socket to the Inet leg in_ioctl; N6.5e (5e1): ifa_add/ifa_del over IfaList under the net cells' writer (the list's creation reference in, the list's back), the address lookups lend from the caller's NetReader, ifconf's address tmplist a chain of ifaref'd handles keyed to if_tmplist_lock, if_detach's purge clones the first address (T1); with_net_held moved here from nd6; N7.8d: clone_name (the cloners' \"%s%d\", vlan(4)'s and lo's, lo_name over it), vlan_test_reset in the fixtures, IfRef::unit (if_unit as a guard, vlan(4)'s SIOCSIFPARENT); N9.14: the Inet bridge and with_net_held gone, the proof comes with the packet (NetDriver::output and input); bsd's copy gone"
 
 [[module.fn]]
 lz = "sys/net/if_.rs::bytes_of"
@@ -27701,10 +27618,6 @@ status = "redesigned"
 license = "none"
 notes = "N9.13: the clock (clock_check, clockintr_percpu)"
 
-[[extra]]
-rust = "sys/bsd/kern/unported.rs"
-reason = "project helper: unported!(name) prints the gap once and yields ENOSYS (scope-and-stubs.md)"
-
 [[module]]
 rust = "sys/frozen/sys/staticcell.rs"
 lz = ["sys/lib/libkern/staticcell.rs"]
@@ -27816,7 +27729,7 @@ reason = "hal runtime, written new: KASSERT(9) and panic(9) for the crate that n
 [[extra]]
 rust = "sys/hal/ds/link.rs"
 crate = "hal"
-reason = "hal runtime, written new (N3.3): Link<T>, a settable reference to a 'static target over an atomic pointer, the one deref of the intrusive List and Tree; docs/IDIOMS.md; N5.3: SyncLink<T>, a Link that is Sync whatever T is (its target lent only where T: Sync), for a link whose target's auto traits would be an inductive cycle (Filedesc's cdir and rdir, Session's ttyvp); N6.3a: SaLink, the sockaddr of an interface address whose storage bsd owns, published only with the one SaToken bsd's boot takes as a typed &'static Cell<T> (address and size one pair under a sequence) and read by the kernel as a copy of its sa_len bytes cut at the storage, given a hal::sync::netlock::NetHeld proof of the net lock (a witness's, or the token holder's check: review 2's S-a; review 1's B2; the trust.rs premise; removed at N6.4/N6.5); N6.4a: SaWords, a socket address's storage the kernel owns as atomic words (an in_ifaddr's ia_addr), linked by SaLink::set_words with no token beside a typed Link to it and copied by atomic loads (no new unsafe), the IPv4 half of that removal; N6.4b: TaggedLink<T>, the one word two owners share (a route's rt_llinfo): tagged, the PoolBox of a Tagged type (Pooled, and the static mutex its slots are written under as a const, StaticMutex) given up to the word through the box's crate-private raw form (its pool checked; never the public park: review 1's B1, a lent 'static reference could be unparked), lent under that mutex's guard (whole or part 0) and given back to the whole guard borrowed mutably; untagged, bsd nd6's legacy address, stored and returned, never followed; is_typed for rt_refcnt (two unsafe: the owned item's reference, the box's from_raw); N6.5b (D-5): TaggedLink<A, B>, two typed kinds (tags 01 and 10, each with its own pool and lock, the tag and the type paired by one private Kind impl, the kinds excluding each other by the exchange from null; 4-aligned items), get_a/get_b, set_a/set_b, take_a/take_b, is_a/is_b; move_b_to_head, nd6_resolve's LRU move of the record the word owns on its pinned list in one call (the lent item borrows the witness the list change needs mutably); the owned item lent pinned (the same two unsafe, their SAFETY extended to the kinds and to Pin); N6.5e: SaWords::read, a record's own socket address copied as SaLink::read copies linked words (SaLink::read's words leg now calls it); N6.5e review 1 (B1): SaToken::net_held (a NetHeld<'static> by check of rw_status, which another process's read holding satisfied) replaced by SaToken::lend_net, a hal::sync::netlock::NetLend guard (exact); SaLink::read's SAFETY rests on exact proofs only; N6.5e (5e1): SaLink::set_words, the link's words member and SaWords::as_ptr removed with their last user (the multicast records' unread ifma_addr): an SaLink names a storage bsd owns only (enc(4)'s address); 5e1's review (N3): SaLink::get removed, no caller since bsd's raw readers of the internet records' links went (9085f600); N6.7b1 D1: SyncLink::set_if_none, one compare-and-exchange from null (no unsafe), for pf's first-use counter block (pfrke_counters); N8.7: SaLink, its read and its token's set removed with enc(4)'s address, the last storage bsd owned (one unsafe block less); the token is left for lend_net"
+reason = "hal runtime, written new (N3.3): Link<T>, a settable reference to a 'static target over an atomic pointer, the one deref of the intrusive List and Tree; docs/IDIOMS.md; N5.3: SyncLink<T>, a Link that is Sync whatever T is (its target lent only where T: Sync), for a link whose target's auto traits would be an inductive cycle (Filedesc's cdir and rdir, Session's ttyvp); N6.3a: SaLink, the sockaddr of an interface address whose storage bsd owns, published only with the one SaToken bsd's boot takes as a typed &'static Cell<T> (address and size one pair under a sequence) and read by the kernel as a copy of its sa_len bytes cut at the storage, given a hal::sync::netlock::NetHeld proof of the net lock (a witness's, or the token holder's check: review 2's S-a; review 1's B2; the trust.rs premise; removed at N6.4/N6.5); N6.4a: SaWords, a socket address's storage the kernel owns as atomic words (an in_ifaddr's ia_addr), linked by SaLink::set_words with no token beside a typed Link to it and copied by atomic loads (no new unsafe), the IPv4 half of that removal; N6.4b: TaggedLink<T>, the one word two owners share (a route's rt_llinfo): tagged, the PoolBox of a Tagged type (Pooled, and the static mutex its slots are written under as a const, StaticMutex) given up to the word through the box's crate-private raw form (its pool checked; never the public park: review 1's B1, a lent 'static reference could be unparked), lent under that mutex's guard (whole or part 0) and given back to the whole guard borrowed mutably; untagged, bsd nd6's legacy address, stored and returned, never followed; is_typed for rt_refcnt (two unsafe: the owned item's reference, the box's from_raw); N6.5b (D-5): TaggedLink<A, B>, two typed kinds (tags 01 and 10, each with its own pool and lock, the tag and the type paired by one private Kind impl, the kinds excluding each other by the exchange from null; 4-aligned items), get_a/get_b, set_a/set_b, take_a/take_b, is_a/is_b; move_b_to_head, nd6_resolve's LRU move of the record the word owns on its pinned list in one call (the lent item borrows the witness the list change needs mutably); the owned item lent pinned (the same two unsafe, their SAFETY extended to the kinds and to Pin); N6.5e: SaWords::read, a record's own socket address copied as SaLink::read copies linked words (SaLink::read's words leg now calls it); N6.5e review 1 (B1): SaToken::net_held (a NetHeld<'static> by check of rw_status, which another process's read holding satisfied) replaced by SaToken::lend_net, a hal::sync::netlock::NetLend guard (exact); SaLink::read's SAFETY rests on exact proofs only; N6.5e (5e1): SaLink::set_words, the link's words member and SaWords::as_ptr removed with their last user (the multicast records' unread ifma_addr): an SaLink names a storage bsd owns only (enc(4)'s address); 5e1's review (N3): SaLink::get removed, no caller since bsd's raw readers of the internet records' links went (9085f600); N6.7b1 D1: SyncLink::set_if_none, one compare-and-exchange from null (no unsafe), for pf's first-use counter block (pfrke_counters); N8.7: SaLink, its read and its token's set removed with enc(4)'s address, the last storage bsd owned (one unsafe block less); the token is left for lend_net; N9.14: the token and lend_net gone with bsd's last use of them"
 
 [[module]]
 rust = "sys/hal/ds/list.rs"
@@ -31353,7 +31266,7 @@ rust = "sys/hal/sync/netlock.rs"
 crate = "hal"
 lz = ["sys/net/if_.rs", "sys/sys/systm.rs"]
 status = "redesigned"
-notes = "N3.4c: the NetLock bridge (NET_LOCK, NET_UNLOCK, rw_status(&netlock) of net/if.rs) for the kernel crate's vnode pager, an [[extra]] until N6.0; N6.0: the net lock itself, if.c's netlock as hal's static RawRwlock (NETLOCK, moved out of sys/net/if_.rs) with systm.h's paired forms as detached holdings over RawRwlock's crate-private raw paths (lock/unlock marked by the writer word, lock_shared/unlock_shared by a count; a witness's holding never released by them, no witness rebuilt from the lock word: the review's fix), rw_status(&netlock) (status, write_held, held_detached) and rwsleep_nsec on it (sleep_nsec); the bridge gone, bsd's seven NET_* wrappers (sys/sys/systm.rs) adapters over it; the NET_ASSERT_* stay bsd's (splassert_fail and splassert_ctl are bsd's); no dt(4) trace index (dt(4) not ported); N6.3a review 2: NetHeld, the proof of the net lock for readers that are not Guarded cells (from a witness of NETLOCK, or by hal::ds::link::SaToken::net_held); N6.5e: the net cells' witnesses, NetHeld::reader (NetReader, shared: NET_ASSERT_LOCKED()) and NetHeld::writer (NetWriter, exclusive: NET_ASSERT_LOCKED_EXCLUSIVE()), each borrowing its proof, kept apart on the write holding by the borrow word NET_BORROW (readers nest, the writer alone, the other kind panic(9)), nothing counted on a read holding; NET_CELLS_ID, the net cells' identity (a word no lock owns); unlock and sleep_nsec refuse a witness left out; N6.5e review 1 (B1): every proof exact: lend_held and its NetLend guard (SaToken::lend_net's) lend the running process's write holding (LENT, checked by unlock, sleep_nsec and before_write_release, which a write witness of NETLOCK calls on every release) or a read share joined for the guard (RawRwlock::join_read); unlock checks its ownership first; review 2: sleep_nsec checks its ownership first too, the per-packet lend sites of bsd and their exits named in the notes with the per-thread alternative (not written), a read lend spanning the lender's own read release documented as a possible self-deadlock; N6.6a0: NetHeld::reborrow (the proof again for a borrow of it, 0 unsafe, no atomic), for the kernel's socket lock carrying bsd's lent proof (SoLocked::inet)"
+notes = "N3.4c: the NetLock bridge (NET_LOCK, NET_UNLOCK, rw_status(&netlock) of net/if.rs) for the kernel crate's vnode pager, an [[extra]] until N6.0; N6.0: the net lock itself, if.c's netlock as hal's static RawRwlock (NETLOCK, moved out of sys/net/if_.rs) with systm.h's paired forms as detached holdings over RawRwlock's crate-private raw paths (lock/unlock marked by the writer word, lock_shared/unlock_shared by a count; a witness's holding never released by them, no witness rebuilt from the lock word: the review's fix), rw_status(&netlock) (status, write_held, held_detached) and rwsleep_nsec on it (sleep_nsec); the bridge gone, bsd's seven NET_* wrappers (sys/sys/systm.rs) adapters over it; the NET_ASSERT_* stay bsd's (splassert_fail and splassert_ctl are bsd's); no dt(4) trace index (dt(4) not ported); N6.3a review 2: NetHeld, the proof of the net lock for readers that are not Guarded cells (from a witness of NETLOCK, or by hal::ds::link::SaToken::net_held); N6.5e: the net cells' witnesses, NetHeld::reader (NetReader, shared: NET_ASSERT_LOCKED()) and NetHeld::writer (NetWriter, exclusive: NET_ASSERT_LOCKED_EXCLUSIVE()), each borrowing its proof, kept apart on the write holding by the borrow word NET_BORROW (readers nest, the writer alone, the other kind panic(9)), nothing counted on a read holding; NET_CELLS_ID, the net cells' identity (a word no lock owns); unlock and sleep_nsec refuse a witness left out; N6.5e review 1 (B1): every proof exact: lend_held and its NetLend guard (SaToken::lend_net's) lend the running process's write holding (LENT, checked by unlock, sleep_nsec and before_write_release, which a write witness of NETLOCK calls on every release) or a read share joined for the guard (RawRwlock::join_read); unlock checks its ownership first; review 2: sleep_nsec checks its ownership first too, the per-packet lend sites of bsd and their exits named in the notes with the per-thread alternative (not written), a read lend spanning the lender's own read release documented as a possible self-deadlock; N6.6a0: NetHeld::reborrow (the proof again for a borrow of it, 0 unsafe, no atomic), for the kernel's socket lock carrying bsd's lent proof (SoLocked::inet); N9.14: NetLend, lend_held and the read share it joined gone (a proof is a witness's or lend_detached's)"
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::MountrootFn"
@@ -31445,7 +31358,7 @@ rust = "sys/hal/sync/rwlock.rs"
 crate = "hal"
 lz = ["sys/kern/kern_rwlock.rs", "sys/sys/rwlock.rs", "sys/kern/kern_synch.rs"]
 status = "redesigned"
-notes = "N2.3: Rwlocked<T>, rw_enter(9)'s behaviour re-expressed as a lock that owns its data, with rwsleep on the guard; the legacy Rwlock and kern_rwlock.rs stay in bsd for their users (the timing rule) and are deleted with the last one (N9). N3.4a: kern_rwlock.rs's rw_obj_* re-expressed as SharedRwlock (a counted handle over pool rwobjpl, a static arm), its WriteWitness/ReadWitness (sleep_nsec, into_sleep = PNORELOCK) and Guarded<T>, a cell keyed to a lock's identity; bsd's rw_obj_* stayed until N9.2; they were to stay, by name, until uvm's last caller moves (N3.4b/c). N3.5 S0: RawRwlock's own witnesses (write/read/enter and their flags/try forms) for a lock embedded beside what it guards (the map's vmmaplk), Guarded::new_keyed/new_mutexed/keyed(id, part)/rekey_raw/rekey_mutexed/rekey_id, a MutexedGuard as a witness (INTRSAFE maps; LockId tags a mutex's), get_mut over any Exclusive witness, Divisible::split into WitnessParts that open disjoint cells at once; N6.5e: Guarded::new_net (a net cell, keyed to hal::sync::netlock's own identity) and the net cells' witnesses NetReader (Witness) and NetWriter (Witness, Exclusive), Guarded's invariant and its two SAFETY arguments extended to them (hal::sync::netlock's checks); N6.5e review 1 (B1): RawRwlock::join_read (one more reader without waiting, for netlock's lend) and WriteWitness's release paths (drop, sleeps, unlocked, downgrade) calling hal::sync::netlock::before_write_release (one address compare; for NETLOCK the lend and borrow checks); review 2: downgrade and into_sleep_nsec give the witness up before the check (a refusal leaves the holding held, no drop runs during the unwinding); waiters_for_test (cfg(test)); N6.6a0: DetachableRwlock::attach, detach's inverse (a compare-and-swap of the detached word from the running process's writer word to 0, then the witness; 0 unsafe), for the kernel's internet sockets held by witness (solocked_legacy's lent proof, later tcp_input_mlist's kept socket and sonewconn's); N6.6a0 (D-15, the user's decision of 2026-11-16): ExclGuarded<T>, a Guarded opened only by exclusive witnesses, Sync for T: Send (+1 unsafe impl), for the tcpcb's and the SYN cache's mbuf members (6a2)"
+notes = "N2.3: Rwlocked<T>, rw_enter(9)'s behaviour re-expressed as a lock that owns its data, with rwsleep on the guard; the legacy Rwlock and kern_rwlock.rs stay in bsd for their users (the timing rule) and are deleted with the last one (N9). N3.4a: kern_rwlock.rs's rw_obj_* re-expressed as SharedRwlock (a counted handle over pool rwobjpl, a static arm), its WriteWitness/ReadWitness (sleep_nsec, into_sleep = PNORELOCK) and Guarded<T>, a cell keyed to a lock's identity; bsd's rw_obj_* stayed until N9.2; they were to stay, by name, until uvm's last caller moves (N3.4b/c). N3.5 S0: RawRwlock's own witnesses (write/read/enter and their flags/try forms) for a lock embedded beside what it guards (the map's vmmaplk), Guarded::new_keyed/new_mutexed/keyed(id, part)/rekey_raw/rekey_mutexed/rekey_id, a MutexedGuard as a witness (INTRSAFE maps; LockId tags a mutex's), get_mut over any Exclusive witness, Divisible::split into WitnessParts that open disjoint cells at once; N6.5e: Guarded::new_net (a net cell, keyed to hal::sync::netlock's own identity) and the net cells' witnesses NetReader (Witness) and NetWriter (Witness, Exclusive), Guarded's invariant and its two SAFETY arguments extended to them (hal::sync::netlock's checks); N6.5e review 1 (B1): RawRwlock::join_read (one more reader without waiting, for netlock's lend) and WriteWitness's release paths (drop, sleeps, unlocked, downgrade) calling hal::sync::netlock::before_write_release (one address compare; for NETLOCK the lend and borrow checks); review 2: downgrade and into_sleep_nsec give the witness up before the check (a refusal leaves the holding held, no drop runs during the unwinding); waiters_for_test (cfg(test)); N6.6a0: DetachableRwlock::attach, detach's inverse (a compare-and-swap of the detached word from the running process's writer word to 0, then the witness; 0 unsafe), for the kernel's internet sockets held by witness (solocked_legacy's lent proof, later tcp_input_mlist's kept socket and sonewconn's); N6.6a0 (D-15, the user's decision of 2026-11-16): ExclGuarded<T>, a Guarded opened only by exclusive witnesses, Sync for T: Send (+1 unsafe impl), for the tcpcb's and the SYN cache's mbuf members (6a2); N9.14: join_read and waiters_for_test gone with netlock's lend to bsd"
 
 [[module.fn]]
 lz = "sys/kern/kern_rwlock.rs::RWLOCK_OBJ_MAGIC"
@@ -32081,11 +31994,7 @@ reason = "hal runtime, written new: the console primitive (cnputc, cngetc, cnpol
 [[extra]]
 rust = "sys/hal/mem/trust.rs"
 crate = "hal"
-reason = "hal runtime, written new: the trust boundary of the memory bridges (alignment and size checks, the diagnostic probe); docs/ZERO_UNSAFE.md decision 30; N6.3a: the premise of hal::ds::link::SaLink (a socket address lent by an interface address: the SaToken holder's contract and the readers' shared holding, review 1's B2); N6.5e: the token holder's proofs are lent (SaToken::lend_net, N6.5e review 1), exact, so the contract's proof-by-check clause is gone; N6.5e (5e1): the internet records read their own words (counted handles), so the SaLink boundary is enc(4)'s address alone; N7.0: the device mappings (hal::dev::mmio::Mmio): what map_device checks (no managed frame, never executable) and what stays the token holder's word (the virtual range its own, the physical range a device's registers, not RAM outside the managed pages); N7.0: the DMA memory provider's contract (hal::dev::dma::DmaMemory: mapped kernel memory holding no Rust object, the segment's frames, the caller's alone until free) and what DmaBuf::alloc checks; N7.2b0: the bootloader's device tree (hal::mem::fdtblob): the machine's boot names it first, mapped and never written for the run, its frames outside every usable region (arm64's initarm checks), one mutable view (with_boot_mut) before adopt for boot(8)'s softraid wipe, the seal set first by hal_bridges_register, stand's FDT_COPY static; N8.7: the SaLink boundary is gone; N9.7: who holds which kcopy token (kernel::file::uio uiomove's, mm(4) the physical one)"
-
-[[extra]]
-rust = "sys/bsd/kern/hal_bridges.rs"
-reason = "project glue, 0 unsafe: bsd's implementations of the hal runtime's bridges over its legacy functions, registered in two groups around the machine's early init (N9.10: hal_bridges_first from kernel_start, the tokens, the console, printf and the debugger; hal_bridges_register from stand::start_kernel before main(), the rest); N3.5 S0: UserCopy::kcopy_in/kcopy_out through uiomove's UIO_SYSSPACE path (kcopy with pcb_onfault); N3.5 S1: Sleep::sched_pause over sys/sys/sched.rs's sched_pause(yield); N4.1: SoftIntr over kern_softintr (a slot per kernel handler, the slot's number as the C's argument) and the kernel crate's Uptime (kern_tc's nanouptime; gone at N5.0, the kernel reads kernel::time::tc) and Kthread (kern_kthread, sched_peg_curproc; the kernel's ticket as the C's argument); N4.2: KernelLock::held (_kernel_lock_held); docs/ZERO_UNSAFE.md 0.3.2, decision 30; goes as each bridge's subsystem moves (bridges.toml); N4.8b: hal::cpu::trap::TrapHandler (BsdTrap: udata_abort/kdata_abort's fault on the chosen map with the MAP_STACK check, trapsignal, sigexit, refreshcreds, userret, mi_syscall_return, mi_ast, mi_child_return), until kernel::syscall answers; N4.8b b2: the UserCopy bridge is gone (BsdUser and its sysspace_move: hal copies itself, uiomove's UIO_SYSSPACE leg holds hal::user::KcopyToken); N4.8b b4: BsdTrap gone, kernel::syscall::KernelTrap<BsdProcGlue> registered instead; N5.1: RawPool::get_idle over subr_pool's pool_get_idle; N5.3: hal_bridges_register_pools, bsd's pool(9) alone as hal's pool backend, for the host bench of names, files and record locks (sys/benches/fs.rs), gone with that bench at N5.3's end; N5.4: back for the host bench of the VFS system calls (sys/benches/fs.rs again), gone with it at N5.4's end (8dbb8d42 to this slice's last bench commit); N5.8u2 (review 1): BsdPools::create gives pool_init the C's alignment 0 (ALIGN(1)) for an element aligned to 8 or less, the alignment itself only above 8 (a smaller one misaligned the free-item headers of udftrpl's 510-byte items); N5.9t1 (review 1): hal_bridges_register lets kernel::file::uio take hal::user::WindowKcopyToken right after kcopy_take (the kernel's window leg of uiomove, no other taker); N5.9f2: RawPool::npages over the pool's pr_npages (vfs.fuse.fusefs_pool_pages); N6.0: the NetLock bridge gone (BsdNetLock, hal_bridges_register_vm: the net lock is hal's static); BsdPools::create_with, a pool_init over subr_pool.rs's POOL_ALLOCATOR_SOURCE with the source in the pool's pr_source (a source whose sizes are not the allocator's is refused); N6.1: RawPool::wakeup over subr_pool's pool_wakeup (nmbclust_update's, D-N6.1-3); N6.3a (review 1): hal_bridges_register takes hal::ds::link::SaToken for bsd's internet protocols (sys/net/if_var.rs's sa_token_take), so no forbid crate can publish an interface address's storage; N6.6a0: RawPool::set_hardlimit over subr_pool's pool_sethardlimit and Random::random_buf over rnd.rs's arc4random_buf; N7.2c c2: BsdPrintf::fault (Machine::fault: arm64's panicstr claim of ci_panicbuf and db_printf); N7.3c: BsdCons::attached_unit (pluart_attach_common's cn_tab->cn_dev, the row found by the shim's pluartopen); N7.4h: RawPool::set_lowat and prime over subr_pool's pool_setlowat and pool_prime; N7.4c: scsi_native's scsibus_bio_install (bio(4)'s registry for the kernel's scsibus, before any bus attaches), gone at N7.7f with the Bio bridge (bio(4) is the kernel's); N7.12b: kernel::fs::buf takes hal::user::BufKcopyToken here (buf_kcopy_take: BufRef::data_read/data_write's address leg, the user's F1); N9.7: kernel::file::uio takes hal::user::KcopyToken here itself (kcopy_take), and arm64's mem.rs hal::user::PhysKcopyToken through Conf::mem_kcopy_take; N9.2: the pool half gone (BsdPools, STATIC_POOLS, their tests), kernel::base::pool::install::<BsdProcGlue> in its place"
+reason = "hal runtime, written new: the trust boundary of the memory bridges (alignment and size checks, the diagnostic probe); docs/ZERO_UNSAFE.md decision 30; N6.3a: the premise of hal::ds::link::SaLink (a socket address lent by an interface address: the SaToken holder's contract and the readers' shared holding, review 1's B2); N6.5e: the token holder's proofs are lent (SaToken::lend_net, N6.5e review 1), exact, so the contract's proof-by-check clause is gone; N6.5e (5e1): the internet records read their own words (counted handles), so the SaLink boundary is enc(4)'s address alone; N7.0: the device mappings (hal::dev::mmio::Mmio): what map_device checks (no managed frame, never executable) and what stays the token holder's word (the virtual range its own, the physical range a device's registers, not RAM outside the managed pages); N7.0: the DMA memory provider's contract (hal::dev::dma::DmaMemory: mapped kernel memory holding no Rust object, the segment's frames, the caller's alone until free) and what DmaBuf::alloc checks; N7.2b0: the bootloader's device tree (hal::mem::fdtblob): the machine's boot names it first, mapped and never written for the run, its frames outside every usable region (arm64's initarm checks), one mutable view (with_boot_mut) before adopt for boot(8)'s softraid wipe, the seal set first by hal_bridges_register, stand's FDT_COPY static; N8.7: the SaLink boundary is gone; N9.7: who holds which kcopy token (kernel::file::uio uiomove's, mm(4) the physical one); N9.14: the SaToken gone"
 
 [[extra]]
 rust = "sys/hal/reftest.rs"
@@ -34456,6 +34365,68 @@ kind = "dropped"
 reason = "the drop of the PoolBox that dma_alloc returns"
 
 [[module]]
+rust = "sys/kernel/base/param.rs"
+crate = "kernel"
+lz = ["sys/conf/param.rs"]
+status = "redesigned"
+notes = "N9.6: maxprocess, maxthread, utc_offset and fscale are where they are used (maxfiles since N9.7, bufcachepercent and bufpages since N5.1); N9.14: the rest, what main hands over, in the kernel: hz, tick, tick_nsec and initialvnodes are constants, nmbclust a word"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXUSERS"
+native = ["sys/kernel/proc/mod.rs::MAXUSERS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::NPROCESS"
+native = ["sys/kernel/proc/mod.rs::NPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXPROCESS"
+native = ["sys/kernel/proc/mod.rs::MAXPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXTHREAD"
+native = ["sys/kernel/proc/mod.rs::MAXTHREAD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXFILES"
+native = ["sys/kernel/file/mod.rs::MAXFILES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::UTC_OFFSET"
+native = ["sys/kernel/time/mod.rs::UTC_OFFSET"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::FSCALE"
+native = ["sys/kernel/base/sysctl.rs::FSCALE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::BUFCACHEPERCENT"
+native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT_DEFAULT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::BUFPAGES"
+native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufcachepercent"
+native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufpages"
+native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
+kind = "moved"
+
+[[module]]
 rust = "sys/kernel/base/pool.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_pool.rs"]
@@ -34467,7 +34438,7 @@ rust = "sys/kernel/base/init.rs"
 crate = "kernel"
 lz = ["sys/kern/init_main.rs"]
 status = "redesigned"
-notes = "N9.8: start_init, check_console and initpaths[] out of bsd's init_main.rs, generic over ProcGlue; fork.rs's thread_start calls start_init (ProcGlue::start_init is gone); start_init_exec is private to init_may_exec (main's store and wakeup) and the wait; the boot flags are a parameter of init_args. main and the rest of init_main.c stay bsd's until N9.14"
+notes = "N9.8: start_init, check_console and initpaths[] out of bsd's init_main.rs, generic over ProcGlue; fork.rs's thread_start calls start_init (ProcGlue::start_init is gone); start_init_exec is private to init_may_exec (main's store and wakeup) and the wait; the boot flags are a parameter of init_args. N9.14: the boot's registrations, bsd's hal_bridges_first and hal_bridges_register (kern/hal_bridges.rs, this repository's own file), as register_early and register_late over Kern; main itself, as it was, with start (the image's one call: the two groups around initarm, the abi line) and AbiInfo, what the image says of the ABI; the tpm(4) arm of main, amd64's, went to N10 with its driver"
 [[module.fn]]
 lz = "sys/kern/init_main.rs::start_init_args"
 native = ["init_args"]
@@ -36473,6 +36444,13 @@ native = ["allprocess_foreach"]
 kind = "merged"
 
 [[module]]
+rust = "sys/stand/vers.rs"
+crate = "stand"
+lz = ["sys/conf/vers.rs"]
+status = "redesigned"
+notes = "N9.14: the image crate's (bsd's conf/vers.rs until then), with VERS, the strings together as kernel::base::vers takes them, which was bsd's kern/kern_sysctl.rs's; the machine's name left it (kernel::base::sysctl reads hal's param)"
+
+[[module]]
 rust = "sys/kernel/base/vers.rs"
 crate = "kernel"
 lz = ["sys/conf/vers.rs"]
@@ -37030,7 +37008,7 @@ rust = "sys/kernel/net/socket.rs"
 crate = "kernel"
 lz = ["sys/kern/uipc_socket.rs", "sys/kern/uipc_socket2.rs", "sys/sys/socketvar.rs"]
 status = "redesigned"
-notes = "N6.2a: struct socket as a counted sockpl item (SocketRef = PoolArc, soref = from_ref, sorele = drop, sorele's body the Drop; the existence reference parked by soalloc and adopted once by sofree); solock as SoLocked (net lock exclusive or shared with so_lock, or so_lock: hal DetachableRwlock, detached holdings for bsd's C-style sites and sonewconn's returned-locked socket); the [s] members atomics, so_pcb a ReadMostly<Option<AnyArc>> for the kernel's protocols beside bsd's legacy_pcb word; the connection queues under one per-socket leaf mutex cq (also so_timeo's interlock), the queue's reference parked per queued child (D-N6.2-1, D-N6.2-U1 shape B); socreate..soclose, sosend/m_getuio, soreceive over the receive buffer's first record taken out for its copies, the splice (sosplice/sounsplice/somove/soidle/sotask, the task and idle timeout counted and cleared by soclose), sosetopt/sogetopt, the wakeups, so_upcall as two atomics and one registered function (D-N6.2-3), so_print/sobuf_print; doaccept's queue loop, lock and hand-over as soaccept_take; N6.6a0 (D-1): the socket lock per protocol (Protocol::legacy at soalloc, Domain::legacy gone); a kernel protocol's internet socket holds so_lock by a witness under either net holding: solock takes it after the exclusive net lock (uncontended), SoLocked::inet opens it in four parts (InetLocked: so, pcb, tcp, syn, so_part) with the net lock's proof; solocked_legacy takes bsd's lent proof (NetHold::Lent carries it; a wait or unlock under it is panic(9)), attaches a kernel socket's detached holding (SoHold::Attached, detached back by the drop) or takes so_lock for the request; sosleep_nsec's exclusive case lets so_lock go around the sleep; N6.6a0: solock_net(so, net), the socket's lock under the caller's proof of the net lock (in_pcbsolock's); N6.6a0 review (should-fix 1): solock_nonet(so, net) and solock_pair(so1, so2, net) carry the caller's net proof for an internet socket (panic without it), sonewconn takes the listener's, soclose's queued children get the listener's (SoLocked::net_proof); soconnect2 and sosplice take the pair's shared net lock themselves; N6.6a4: solock_attach (a detached holding of so_lock attached back to a witness under the caller's proof: tcp_input_mlist's kept socket, sonewconn's), SoLocked::detach (the witness given back as a detached holding, the net lock's proof the caller's), Socket::set_inet_pcb (so_pcb's typed slot for a kernel internet protocol's socket)"
+notes = "N6.2a: struct socket as a counted sockpl item (SocketRef = PoolArc, soref = from_ref, sorele = drop, sorele's body the Drop; the existence reference parked by soalloc and adopted once by sofree); solock as SoLocked (net lock exclusive or shared with so_lock, or so_lock: hal DetachableRwlock, detached holdings for bsd's C-style sites and sonewconn's returned-locked socket); the [s] members atomics, so_pcb a ReadMostly<Option<AnyArc>> for the kernel's protocols beside bsd's legacy_pcb word; the connection queues under one per-socket leaf mutex cq (also so_timeo's interlock), the queue's reference parked per queued child (D-N6.2-1, D-N6.2-U1 shape B); socreate..soclose, sosend/m_getuio, soreceive over the receive buffer's first record taken out for its copies, the splice (sosplice/sounsplice/somove/soidle/sotask, the task and idle timeout counted and cleared by soclose), sosetopt/sogetopt, the wakeups, so_upcall as two atomics and one registered function (D-N6.2-3), so_print/sobuf_print; doaccept's queue loop, lock and hand-over as soaccept_take; N6.6a0 (D-1): the socket lock per protocol (Protocol::legacy at soalloc, Domain::legacy gone); a kernel protocol's internet socket holds so_lock by a witness under either net holding: solock takes it after the exclusive net lock (uncontended), SoLocked::inet opens it in four parts (InetLocked: so, pcb, tcp, syn, so_part) with the net lock's proof; solocked_legacy takes bsd's lent proof (NetHold::Lent carries it; a wait or unlock under it is panic(9)), attaches a kernel socket's detached holding (SoHold::Attached, detached back by the drop) or takes so_lock for the request; sosleep_nsec's exclusive case lets so_lock go around the sleep; N6.6a0: solock_net(so, net), the socket's lock under the caller's proof of the net lock (in_pcbsolock's); N6.6a0 review (should-fix 1): solock_nonet(so, net) and solock_pair(so1, so2, net) carry the caller's net proof for an internet socket (panic without it), sonewconn takes the listener's, soclose's queued children get the listener's (SoLocked::net_proof); soconnect2 and sosplice take the pair's shared net lock themselves; N6.6a4: solock_attach (a detached holding of so_lock attached back to a witness under the caller's proof: tcp_input_mlist's kept socket, sonewconn's), SoLocked::detach (the witness given back as a detached holding, the net lock's proof the caller's), Socket::set_inet_pcb (so_pcb's typed slot for a kernel internet protocol's socket); N9.14: solocked_legacy and SoHold gone with bsd's last holding of a socket (so_lock's part is an Option of its witness)"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket.rs::sobuf_print"
@@ -37172,8 +37150,8 @@ reason = "a helper of LZ's, whose socreate and sosetopt took no thread: the kern
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket2.rs::sounlock"
-native = ["SoLocked::drop"]
-kind = "renamed"
+native = ["SoLocked"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/kern/uipc_socket2.rs::soassertlocked"
@@ -38820,7 +38798,7 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/in_pcb.rs::in_pcbsounlock"
-native = ["sys/kernel/net/socket.rs::SoLocked::drop"]
+native = ["sys/kernel/net/socket.rs::SoLocked"]
 kind = "merged"
 
 [[module.fn]]
@@ -40710,7 +40688,7 @@ reason = "decision 42, phase 1: host microbenchmarks of kernel::vm's hot paths (
 [[module]]
 rust = "sys/kernel/base/prf.rs"
 crate = "kernel"
-lz = ["sys/kern/subr_prf.rs", "sys/sys/tprintf.rs"]
+lz = ["sys/kern/subr_prf.rs", "sys/sys/tprintf.rs", "sys/kern/unported.rs"]
 status = "redesigned"
 notes = "N9.11: printf(9) and log(9)'s printers, 0 unsafe: KernPrintf<G> (the implementation of hal::prf's slot, for the instance's glue until N9.8), kprintf over core::fmt with the C's destinations TOCONS, TOTTY and TOLOG, kputchar under kprintf_mutex, db_printf without a glue, Str and Bitmask (%s, %b), snprintf (log.rs's copy merged); the debugger is the kernel's own, called by name (N9.11b: DdbOut and set_ddb_out are gone); what panic(9) does after hal keeps the message is base/panic.rs. N3.3 fix-up: unported!(name) for the kernel crate (once per site, yields ENOSYS; scope-and-stubs.md). N6.7a0 (D-4): tprintf_open, tprintf and tprintf_close and tprintf.h's tpr_t (Tpr<G>)"
 
@@ -41528,7 +41506,7 @@ rust = "sys/kernel/vm/pdaemon.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_pdaemon.rs"]
 status = "redesigned"
-notes = "N3.5 S1: LZ's stub moved whole (the N3 exit with the page daemon a visible stub, the main session's decision of 2026-10-18): uvm_wait forwards to pmemrange's unported report, uvmpd_tune (its arithmetic split out and table-tested)"
+notes = "N3.5 S1: LZ's stub moved whole (the N3 exit with the page daemon a visible stub, the main session's decision of 2026-10-18): uvm_wait forwards to pmemrange's unported report, uvmpd_tune (its arithmetic split out and table-tested); N9.14: start tunes the limits before it makes the thread (row 1360 of docs/OPENBSD_BUGS.md)"
 
 [[module]]
 rust = "sys/kernel/vm/swap.rs"

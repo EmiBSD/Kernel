@@ -771,6 +771,7 @@ pub(crate) mod testkrpc {
             m: MbufBox,
             _dst: crate::net::proto::SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &hal::sync::netlock::NetHeld<'_>,
         ) -> Result<(), Errno> {
             let mut bytes = vec![0u8; m.m_pkthdr().len.get() as usize];
             crate::net::mbuf::m_copydata(&m, 0, &mut bytes);

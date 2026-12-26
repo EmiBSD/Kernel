@@ -5,8 +5,7 @@ paths:
 
 # Kernel Rust
 
-- `#![no_std]` everywhere under `sys/`. `extern crate std` only in `sys/bsd/lib.rs` for the host
-  build, in `sys/hal/arch/host/` (the host double), under `#[cfg(test)]`, and in the host benchmark targets under
+- `#![no_std]` everywhere under `sys/`. `extern crate std` only in `sys/hal/arch/host/` (the host double), under `#[cfg(test)]`, and in the host benchmark targets under
   `sys/*/benches/` (`harness = false`, never linked into a kernel image; the user, 2026-10-18). `alloc` only behind `feature = "alloc"`
   until M3.
 - Workspace lints are law: `unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks`,

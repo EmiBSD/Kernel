@@ -31,8 +31,7 @@
 //! got from `hal`'s gate, and `hal`'s assembly restores the registers.
 //!
 //! The rules (docs/ENTRY.md, section 5; `cargo xtask entry-check`): no `pub` item, no state,
-//! no registration, no loop, no table; only the image crate names it (`bsd`'s kernel binary
-//! until N9); the root denies `unsafe_code` and one item, the attribute that exports the
+//! no registration, no loop, no table; only the image crate names it (`sys/stand/main.rs`); the root denies `unsafe_code` and one item, the attribute that exports the
 //! symbol, allows it. Off the machine (the host's tests and checks) the crate is empty: there
 //! is no trap there.
 #![no_std]

@@ -15,8 +15,8 @@
 #
 # The bridges (docs/ZERO_UNSAFE.md section 0.3.2): every trait through which `hal` or
 # `kernel` reaches code that has not moved into them yet. The trait is declared by the crate
-# that calls it and held in a `OnceStatic<&'static dyn Trait>`; `bsd`'s `main()` registers an
-# implementation over its legacy code before first use. A bridge carries no logic of its own.
+# that calls it and held in a `OnceStatic<&'static dyn Trait>`; the boot registers an
+# implementation over the legacy code before first use. A bridge carries no logic of its own.
 # A trait a crate receives as a value (`hal::vm::pmap::PhysPages`, `kernel::file::uio::UioMove`) is a
 # row only while `bsd` implements it; the row goes when a `kernel` module does, and the trait
 # stays as API (decision 39). N9 closes with the frozen rows alone (decision 74): the bridges of
@@ -93,7 +93,7 @@ frozen = true
 # kernel::time::tc::tc_init through their TcEntry. N10 (U14): amd64's tsc and i8254, and
 # acpitimer and acpihpet; arm64: paid at N7.2b2b (the kernel's agtimer implements Timecounter
 # natively), and since U14a (N7) arm64 compiles no implementer: acpitimer and acpihpet are
-# under sys/bsd/build.rs's acpi_x86_timers, as OpenBSD's GENERICs configure them, and
+# amd64's alone, as OpenBSD's GENERICs configure them (bsd's build script said so, until N9.0.4), and
 # timetc.rs's impl, its tc_entry link and kern_tc.rs's tc_init path (ENTRIES) were under its
 # bsd_machine_clock. N9.0.5 deleted both files (their drivers are in
 # sys/frozen): bsd implements it no more, and the row waits for N10's drivers.
@@ -183,77 +183,6 @@ for = ["sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_var.
 paid_by = "N10"
 frozen = true
 
-# bsd: what if.c asks of the internet protocols (netinet, netinet6): arpintr, ipintr and
-# ip6intr for if_netisr, tcp_input_mlist for if_input_process, ipv4_input/ipv6_input and
-# tcpstat's LRO counters for if_input_local, nd6_ifattach for if_attachsetup,
-# NFSCLIENT's reverse ARP reset, in6_ifdetach and nd6_ifdetach for if_detach and
-# if_setrdomain, in6_ifattach for if_up, ip6_forwarding and the link-local purge for
-# ifnewlladdr (N6.3a); in6_ifattach/_ifdetach for ifioctl (N6.3a2); route.c's ifa_free
-# (ifafree's free(ifa, M_IFADDR, 0), an IPv6 address's since N6.4a),
-# ip6_multipath (rt_hash, the route caches) and ip6stat_rtcache (route6_cache) for
-# kernel::net::route (N6.3b1; bsd's BsdInet answers them since the routing switch, N6.3b2);
-# arpinput, revarpinput, arpresolve, nd6_resolve, arp_rtrequest, nd6_rtrequest and
-# in6_proto_cksum_out for kernel::net::if_ethersubr's ether_input, ether_resolve,
-# ether_rtrequest and ether_offload_ifcap (N6.3c2). N6.4a (the kernel's ip_output): the IPv4
-# checksums, ip_multipath and ipstat_rtcache left (the kernel's own); TCP's
-# tcp_if_output_tso for the kernel's if_output_tso (until N6.6a), the TCP and UDP counters of
-# software checksums (proto_outswcsum, until N6.6) and ICMP's icmp_mtudisc_clone (until
-# N6.4c2) joined; the addresses and IGMP (kernel::netinet::in_, igmp): rti_delete,
-# in_ifdetach and in_ioctl left. N6.4b (the kernel's ARP, kernel::netinet::if_ether): arpintr,
-# arpinput, revarpinput, arpresolve, arp_rtrequest and revarp_ifdetach left (ether_input reads
-# ARP's glue entries, if_netisr and if_detach call it directly). N6.4c2 (the kernel's IPv4 input
-# and ICMP): ipintr, ipv4_input and icmp_mtudisc_clone left (if_netisr calls the kernel's ipintr,
-# ether_input and if_input_local read ip_init's IPV4_INPUT); with_net_held (the proof of the net
-# lock for a protocol input entered without a softnet stack and without one, ether_resolve's
-# broadcast copy, until the drivers' output carries it) and ip_deliver's IPv6 steps (ip6_protox,
-# ip6stat_deliver, ip6_hdrnestlimit, ip6_ours_enqueue, until N6.5) joined. N6.5a (the
-# kernel's IPv6 addresses, MLD, kernel::netinet6::{in6, in6_ifattach, mld6}): in6_ifattach,
-# in6_ifdetach, in6_purge_linklocal and ifa_free left (the interface layer and route.c's
-# ifafree call the kernel's); temporary legs joined, each for the C's calls up into what is
-# still bsd's: nd6_dad_start, nd6_dad_stop, nd6_expire_timer_update and nd6_purge (in6.c's and
-# in6_ifattach.c's calls into ND, until N6.5b) and ip6_output_opts (mld6_sendpkt's
-# ip6_output, until N6.5c; the kernel asks for the router alert with a bool and the leg points
-# the options at its own 'static copy of MLD6_HBH: no caller's bytes reach make_exthdr).
-# N6.5b (the kernel's ND, kernel::netinet6::{nd6, nd6_nbr, nd6_rtr}): nd6_ifattach,
-# nd6_ifdetach, nd6_resolve and nd6_rtrequest left (the interface layer, ether_resolve and
-# ether_rtrequest call the kernel's), with them BsdNetLegs' unsafe over nd6_resolve's
-# destination, and the four temporary legs into ND; ip6_output_opts serves ND's solicitations
-# and advertisements too (no options); a temporary icmp6_error joined (nd6_llinfo_timer's
-# errors about the packets an unanswered neighbor held, until ICMPv6 moves at N6.5d);
-# with_net_held lends nd6_resolve's solicitation its proof (a driver's output carries none).
-# N6.5c (the kernel's IPv6 output path, kernel::netinet6::{ip6_output, ip6_input}):
-# in6_proto_cksum_out left (ether_offload_ifcap and if_output_tso call the kernel's) and the
-# temporary ip6_output_opts with it (ND and MLD call the kernel's ip6_output); ip6_randomid
-# joined (idgen32 over ip6_output.c's ip6_id_ctx: crypto/idgen.c is bsd's until N8), and the
-# temporary icmp6_error serves the hop-by-hop parser the output path runs (ip6_input.c's
-# ip6_process_hopopts and ip6_unknown_opt, the kernel's since N6.5c) until N6.5d.
-# N6.5d (the kernel's ICMPv6, kernel::netinet6::icmp6): the temporary icmp6_error left (ND,
-# the hop-by-hop parser, reassembly and the routing header call the kernel's). N6.5d's input
-# path (kernel::netinet6::ip6_input, ip6_forward): ip6intr, ipv6_input, ip6_forwarding,
-# ip6_multipath, ip6stat_rtcache, ip6stat_deliver, ip6_hdrnestlimit and ip6_ours_enqueue left
-# (the netisr, ether_input, the routing table and ip_deliver read the kernel's own). N6.5d's
-# table (kernel::netinet6::in6_proto): ip6_protox left (ip_deliver reads the kernel's
-# Inet6Tables), the last of the IPv6 legs but ip6_randomid.
-# Registered by bsd's boot before the first interface (N6.3a1's
-# adapter commit); before that every leg does nothing, the C without INET/INET6.
-# N6.4 takes the IPv4 legs, N6.5 the IPv6 ones; N6.6a took tcp_input_mlist (6a5: the softnet
-# calls the kernel's through tcp_init's registration, tcp_input::tcp_input_mlist_softnet),
-# tcpstat_lro, tcp_if_output_tso and proto_outswcsum's TCP half (6a1: the kernel's tcp_var
-# counts tcps_inhwlro, tcps_inbadlro and tcps_outswcsum itself, the kernel's tcp_tso answers
-# if_output_tso, and the leg left is udpstat_outswcsum); N6.6b0 took udpstat_outswcsum (the
-# kernel's ip_output and ip6_output count udps_outswcsum themselves, kernel::netinet::udp_var).
-# N8.7 took ip6_randomid: ip6_id_ctx is the kernel's (kernel::netinet6::ip6_output, over
-# kernel::crypto::idgen, there since N6.7a0), and ip6_init seeds it as the C's.
-# with_net_held stays on this row (D-6 of N6.6b: moving it onto the NetDriver bridge, as
-# planned once, would move a leg between two rows that both live and remove nothing); it goes
-# with NetDriver's output reshaped to carry the proof (N9, U7 of N8.7: with bsd's drivers'
-# glue), as docs/SCAFFOLDING.md's row says.
-# kernel::net::if_::Inet
-[[bridge]]
-trait = "Inet"
-for = ["sys/kernel/net/if_.rs", "sys/kernel/netinet6/nd6.rs"]
-paid_by = "N9"
-
 # bsd: a driver's two media callbacks (ifm_change_cb, ifm_stat_cb), implemented by bsd's
 # LegacyMedia (sys/net/if_media.rs: one leaked M_DEVBUF box per ifmedia_init over the driver's
 # two functions: em, vmx, pcn, dc, dp8390/rtl80x9, fxp, re; vio's until N7.3b) and handed to
@@ -285,16 +214,3 @@ for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N10"
 frozen = true
 
-# kernel's own: the page fault of a kernel-mode trap (kdata_abort's uvm_fault on the map the
-# machine chose, pmap_fault_fixup, uvm_grow), what is left of hal's trap handler since decision
-# 56's E2 (a trap from user mode asks hal nothing: entry calls kernel::trap). Implemented by the
-# kernel's KernelTrap<G>, installed over bsd's glue by hal_bridges_register
-# (sys/kern/hal_bridges.rs). The row is the bsd-installed half, paid when the glue's generic
-# goes (N9): the kernel then installs its own KernelTrap. The registration itself stays for
-# ever (hal cannot name the kernel; a kernel-mode page fault is asked upward, as docs/ENTRY.md
-# section 9, Gap 6, lists it with the thread start and the interrupt handlers).
-# hal::cpu::trap::KernelFault
-[[bridge]]
-trait = "KernelFault"
-for = ["sys/hal/arch/arm64/trap.rs"]
-paid_by = "N9"

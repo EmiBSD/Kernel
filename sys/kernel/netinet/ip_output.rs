@@ -96,8 +96,7 @@
 //!   the same `return` here, the packet dropped by its owner if it still has one; the
 //!   interface reference is an `IfRef` (`if_put` on drop), the SA's a `PoolArc` (`tdb_unref`
 //!   on drop), `iproute`'s route its `Route` (`rtfree` on drop). `NET_ASSERT_LOCKED()` is the
-//!   `net` proof parameter; `bsd`'s 21 importers keep LZ's signature through a wrapper in
-//!   `sys/netinet/ip_output.rs` (`unpark`, the proof through the `SaToken`).
+//!   `net` proof parameter, which goes on to the driver's output (N9.14).
 //! - The IP header: LZ's `mtod_ip`/`mtod_ip_store` (an unaligned copy through `unsafe`) ->
 //!   [`ip_load`]/[`ip_store`], `hal::mem::pod`'s view of the first mbuf's bytes when they are
 //!   aligned (the transports' packets and the 2-byte aligned Ethernet frames), a copy
@@ -614,7 +613,7 @@ pub fn ip_output(
 
         // If TSO or small enough for interface, can just send directly.
         let mut mp = Some(m);
-        if_output_tso(ifn, &mut mp, dsa, ro.rt(), mtu)?;
+        if_output_tso(ifn, &mut mp, dsa, ro.rt(), mtu, net)?;
         let Some(m) = mp else {
             return Ok(());
         };
@@ -665,7 +664,7 @@ pub fn ip_output(
 
         let mut ml = MbufList::new();
         ip_fragment(m, &mut ml, ifn, mtu)?;
-        if_output_ml(ifn, &mut ml, dsa, ro.rt())?;
+        if_output_ml(ifn, &mut ml, dsa, ro.rt(), net)?;
         ipstat_inc(IpstatCounters::IpsFragmented);
         return Ok(());
     }
@@ -1710,7 +1709,7 @@ pub fn ip_mloopback(ifp: &'static Ifnet, m: &Mbuf, dst: &[u8; SIN_LEN], net: &Ne
         // We don't bother to fragment if the IP length is greater than the interface's MTU.
         // Can this possibly matter?
         in_hdr_cksum_out(&mut copym, None);
-        let _ = if_input_local(ifp, copym, dst[1], None, Some(net));
+        let _ = if_input_local(ifp, copym, dst[1], None, net);
     }
 }
 
@@ -1969,6 +1968,7 @@ pub(crate) mod tests {
             m: MbufBox,
             dst: SockaddrView<'_>,
             _rt: Option<&crate::net::route::Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             assert_eq!(dst.family(), AF_INET);
             self.sent

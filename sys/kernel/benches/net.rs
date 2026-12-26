@@ -1765,6 +1765,7 @@ impl kernel::net::if_var::NetDriver for BenchDriver {
         _ifp: &'static kernel::net::if_var::Ifnet,
         m: MbufBox,
         _ns: Option<&mut kernel::net::if_var::Netstack>,
+        _net: &hal::sync::netlock::NetHeld<'_>,
     ) {
         stash(m);
     }
@@ -2248,22 +2249,6 @@ const ROUTE_ROWS: [&str; 8] = [
     "rt_ifa.read",
 ];
 
-/// The internet protocols' legs the rows reach (the multipath switches and route cache
-/// counters of both families are the kernel's own: IPv4's since N6.4a, IPv6's since N6.5d,
-/// `kernel::netinet::ip_var`'s and `kernel::netinet6::ip6_var`'s).
-struct BenchInet;
-
-impl kernel::net::if_::Inet for BenchInet {
-    fn with_net_held(&self, f: &mut dyn FnMut(&hal::sync::netlock::NetHeld<'_>)) {
-        // The rows that reach it (ND's solicitation, ARP's request) hold the net lock
-        // detached.
-        hal::sync::netlock::lend_detached(|n| f(n));
-    }
-}
-
-/// The one [`BenchInet`].
-static BENCH_INET: BenchInet = BenchInet;
-
 /// A `sockaddr_in` of `a`.
 fn sin(a: [u8; 4]) -> [u8; 16] {
     let mut s = [0u8; 16];
@@ -2316,10 +2301,6 @@ fn route_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     kernel::netinet::ip_var::IPMULTIPATH.store(1, Ordering::Relaxed);
     kernel::netinet6::ip6_var::IP6_MULTIPATH.store(1, Ordering::Relaxed);
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
-    if kernel::net::if_::register_inet(&BENCH_INET).is_err() {
-        eprintln!("net: the internet protocols were registered already");
-        std::process::exit(1);
-    }
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
@@ -2842,8 +2823,6 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     if !ETHER_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    // The route rows may have registered it first; the same double either way.
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     // IPv4's entry point (ip_init's, which the rows do not run): the double's protocol.
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     let _g = testutil::pages_install(64 << 20);
@@ -2883,11 +2862,13 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
             data[12..14].copy_from_slice(&ETHERTYPE_IP.to_be_bytes());
             data[14] = 0x45;
         }
+        let w = NETLOCK.write();
+        let net = need(hal::sync::netlock::NetHeld::of(&w), "the net lock");
         let r = measure(OPS, || {
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = need(m.take(), "the frame");
-                d.input(ifp, black_box(p), Some(&mut ns));
+                d.input(ifp, black_box(p), Some(&mut ns), &net);
                 let q = need(ml_dequeue(&mut ns.ns_proto), "the queued frame");
                 unadj(&q, 14);
                 m = Some(q);
@@ -2922,11 +2903,13 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
             sa[14..16].copy_from_slice(&ETHERTYPE_IP.to_be_bytes());
         }
         let dst = sav(&sa);
+        let w = NETLOCK.write();
+        let net = need(hal::sync::netlock::NetHeld::of(&w), "the net lock");
         let r = measure(OPS, || {
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = need(m.take(), "the packet");
-                if d.output(ifp, black_box(p), dst, None).is_err() {
+                if d.output(ifp, black_box(p), dst, None, &net).is_err() {
                     eprintln!("net: ether_output refused the packet");
                     std::process::exit(1);
                 }
@@ -2957,17 +2940,19 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
         let a = sin([127, 0, 0, 1]);
         let dst = sav(&a);
         let mut m = Some(lead_packet(32, 60));
+        let w = NETLOCK.write();
+        let net = need(hal::sync::netlock::NetHeld::of(&w), "the net lock");
         let r = measure(OPS, || {
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = need(m.take(), "the packet");
-                if ld.output(lo, black_box(p), dst, None).is_err() {
+                if ld.output(lo, black_box(p), dst, None, &net).is_err() {
                     eprintln!("net: looutput refused the packet");
                     std::process::exit(1);
                 }
                 let mut ml = ifiq_test_take(lo.if_rcv());
                 let q = need(ml_dequeue(&mut ml), "the looped packet");
-                ld.input(lo, q, Some(&mut ns));
+                ld.input(lo, q, Some(&mut ns), &net);
                 m = Some(need(ml_dequeue(&mut ns.ns_proto), "the protocol's packet"));
             }
             t.elapsed()
@@ -3077,11 +3062,13 @@ fn vlan_rows(
             data[..18].copy_from_slice(&hdr);
             data[18] = 0x45;
         }
+        let w = NETLOCK.write();
+        let net = need(hal::sync::netlock::NetHeld::of(&w), "the net lock");
         let r = measure(OPS, || {
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = need(m.take(), "the frame");
-                d0.input(ifp0, black_box(p), Some(&mut *ns));
+                d0.input(ifp0, black_box(p), Some(&mut *ns), &net);
                 let mut q = need(ml_dequeue(&mut ns.ns_input), "the vlan's frame");
                 unadj(&q, 4);
                 need(q.data_mut(), "a writable mbuf")[..18].copy_from_slice(&hdr);
@@ -3140,7 +3127,6 @@ fn inet_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64
     if !INET_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     // IPv4's entry point (ip_init's, which the rows do not run): the double's protocol.
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     let _g = testutil::pages_install(64 << 20);
@@ -3363,7 +3349,6 @@ fn ip_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64,
     if !IP_INPUT_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
@@ -3480,7 +3465,6 @@ fn arp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     if !ARP_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     // IPv4's entry point (ip_init's, which the rows do not run): the double's protocol.
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     let _g = testutil::pages_install(64 << 20);
@@ -3562,10 +3546,9 @@ fn arp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     };
 
     // `arpresolve`'s callers hold the net lock (`ether_output` under `ip_output`'s
-    // `NET_LOCK`): a miss's request reads the route's `rt_ifa` (a net cell since N6.5e)
-    // under the proof `BenchInet::with_net_held` lends from it. Taken detached for both rows,
-    // outside the timing.
-    hal::sync::netlock::lock();
+    // `NET_LOCK`), whose proof they pass. Taken for both rows, outside the timing.
+    let w = NETLOCK.write();
+    let net = need(NetHeld::of(&w), "the net lock");
     if wanted(ARP_ROWS[0]) {
         let dst = sav(&gw);
         let mut desten = [0u8; 6];
@@ -3574,7 +3557,7 @@ fn arp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = need(m.take(), "the packet");
-                match arpresolve(ifp, Some(&hit), black_box(p), dst, &mut desten) {
+                match arpresolve(ifp, Some(&hit), black_box(p), dst, &mut desten, &net) {
                     Ok(p) => m = Some(p),
                     Err(_) => {
                         eprintln!("net: arpresolve missed a resolved entry");
@@ -3597,7 +3580,7 @@ fn arp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = lead_packet(32, 46);
-                if arpresolve(ifp, Some(&miss), black_box(p), dst, &mut desten).is_ok() {
+                if arpresolve(ifp, Some(&miss), black_box(p), dst, &mut desten, &net).is_ok() {
                     eprintln!("net: arpresolve resolved an unanswered entry");
                     std::process::exit(1);
                 }
@@ -3606,7 +3589,6 @@ fn arp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
         });
         report(ARP_ROWS[1], r);
     }
-    hal::sync::netlock::unlock();
 }
 const INPCB_ROWS: [&str; 3] = ["inpcb.lookup.hash", "inpcb.ref.unref", "inpcb.sotoinpcb"];
 
@@ -3870,7 +3852,6 @@ fn tcp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     // IPv4's entry point (ip_init's, which the rows do not run): the double's protocol.
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     kernel::net::if_::if_test_reset();
@@ -4132,7 +4113,6 @@ fn udp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     kernel::net::if_::if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -4382,7 +4362,6 @@ fn raw_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
     mbinit(&BENCH_NMBCLUST);
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _ = kernel::netinet::ip_input::IPV4_INPUT.set(kernel::net::if_::test_proto_count);
     kernel::net::if_::if_test_reset();
     kernel::net::rtable::rtable_test_reset();
@@ -4596,7 +4575,6 @@ fn inet6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
     if !INET6_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
@@ -4686,7 +4664,6 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     if !ND6_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
@@ -4778,7 +4755,8 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
             ),
         )
     };
-    netlock::lock();
+    let w = NETLOCK.write();
+    let net = need(NetHeld::of(&w), "the net lock");
     let mut desten = [0u8; 6];
     let _ = nd6_resolve(
         ifp,
@@ -4786,8 +4764,8 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
         lead_packet(32, 46),
         sav(&silent_sa),
         &mut desten,
+        &net,
     );
-    netlock::unlock();
 
     if wanted(ND6_ROWS[0]) {
         let dst = sav(&peer_sa);
@@ -4797,7 +4775,7 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = need(m.take(), "the packet");
-                match nd6_resolve(ifp, Some(&hit), black_box(p), dst, &mut desten) {
+                match nd6_resolve(ifp, Some(&hit), black_box(p), dst, &mut desten, &net) {
                     Ok(p) => m = Some(p),
                     Err(_) => {
                         eprintln!("net: nd6_resolve missed a resolved entry");
@@ -4820,7 +4798,7 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
             let t = Instant::now();
             for _ in 0..OPS {
                 let p = lead_packet(32, 46);
-                if nd6_resolve(ifp, Some(&miss), black_box(p), dst, &mut desten).is_ok() {
+                if nd6_resolve(ifp, Some(&miss), black_box(p), dst, &mut desten, &net).is_ok() {
                     eprintln!("net: nd6_resolve resolved an unanswered entry");
                     std::process::exit(1);
                 }
@@ -4850,7 +4828,6 @@ fn inet6_output_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
     if !INET6_OUTPUT_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
@@ -4988,7 +4965,6 @@ fn inet6_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f
     if !INET6_INPUT_ROWS.iter().any(|n| wanted(n)) {
         return;
     }
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     let _g = testutil::pages_install(64 << 20);
     testutil::kernel_maps_install();
     kernel::net::pf::pf_if::pfi_test_reset();
@@ -5407,6 +5383,7 @@ impl kernel::net::if_var::NetDriver for DropDriver {
         m: MbufBox,
         _dst: kernel::net::proto::SockaddrView<'_>,
         _rt: Option<&kernel::net::route::Rtentry>,
+        _net: &hal::sync::netlock::NetHeld<'_>,
     ) -> Result<(), sysdefs::base::errno::Errno> {
         ESP_SENT.with(|n| n.set(n.get() + 1));
         drop(m);
@@ -5429,7 +5406,6 @@ fn esp_interface() {
     use sysdefs::net::if_::{IFF_RUNNING, IFF_UP};
     use sysdefs::net::sockio::SIOCAIFADDR;
 
-    let _ = kernel::net::if_::register_inet(&BENCH_INET);
     if_test_reset();
     rtable_test_reset();
     rtlabel_test_reset();

@@ -53,13 +53,13 @@ console the serial line cannot show), `--sendkey-after LINE --sendkeys KEYS` (re
   `schema` together with `/progress`'s script): `totals` {`kernel_unsafe`, `test_unsafe`,
   `core_unsafe`, `core_unsafe_files`, `legacy_unsafe`, `legacy_unsafe_files` (the files that
   hold any), `modules` (the files the forbid ratchet counts: under `sys/`, apart from crate
-  roots, `mod.rs`, `build.rs`, `sys/bsd/stand/`,
+  roots, `mod.rs`, `build.rs`,
   `sys/boot/loader/` and `sys/boot/efi/`),
   `forbid_modules`, `core_budget` (over the rows that hold core files, each row's budget
   minus its legacy)} (the v1 groups stay until N9, the pace baseline reads `legacy`); `crates` (additive,
   `schema` stays 1) {`kernel`, `abi`, `entry` (decisions 56 and 58: `sys/entry/`; `--check` holds its `unsafe` at most 1, the `#[unsafe(no_mangle)]` of its one exported function, and its `global_asm!` blocks at 0), `hal`, `lib` (the leaf crates `sys/lib/sysdefs/`, `libkern/`, `libz/`;
   `--check` holds it at 0 like `kernel` and `abi`, 2026-11-26), `boot` (`sys/boot/`, the loaders;
-  bsd's boot entry `sys/bsd/stand/` is counted in `bsd` since the removal of Limine's S3),
+  `stand` (`sys/stand/`, the image, N9.14; at most 1, `kernel_start`'s attribute),
   `bsd` (every other file under `sys/`, and `init/`; it also carries
   `to_hal` {`files`, `unsafe`}, the hardware and the lists and trees that N2 moves into `hal`:
   still `bsd` until they move)}: each {`files`, `unsafe`, `asm` (the `global_asm!` blocks, counted apart from `unsafe`, U3 of decision 56; additive)}, kernel code, test code apart}; `ratchet` {`forbid_floor`, `legacy_ceiling`,

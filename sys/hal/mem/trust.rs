@@ -49,8 +49,9 @@
 //! The machine's `kcopy` (`kcopy_in`/`kcopy_out` of `arch/<machine>/copy.rs`, `hal`'s own since
 //! N4.8b; the `UserCopy` bridge's before) writes and reads kernel memory named by an address.
 //! `hal` calls it for the holders of `hal::user`'s take-once tokens and for its windows.
-//! Every token is taken at boot (`hal_bridges_first`, the image's first act, before any user
-//! process runs; a token already gone panics the boot) and kept by one module in a private static.
+//! Every token is taken at boot (`kernel::base::init::register_early`, the image's first act,
+//! before any user process runs; a token already gone panics the boot) and kept by one module in
+//! a private static.
 //!
 //! The `hal::user::KcopyToken` is `uiomove`'s, for its `UIO_SYSSPACE` leg: held by
 //! `kernel::file::uio` (decision 74, D3), which gives no other module the token nor a function
@@ -151,8 +152,7 @@
 //! N6.3a: storage `bsd` owned and published with the `hal::ds::link::SaToken`, written only
 //! under the exclusive net lock on its word). It is gone since N8.7, when enc(4), the last
 //! address `bsd` owned, became the kernel's: every record copies its own words by atomic loads
-//! (`SaWords::read`). The token is left for `SaToken::lend_net`, whose proofs are exact by
-//! `hal::sync::netlock`'s own checks and rest on no premise.
+//! (`SaWords::read`); the token went at N9.14, with `bsd`'s last use of it.
 //!
 //! A device mapping (`hal::dev::mmio::Mmio`, N7.0) is a sixth: the kernel map's token maps a
 //! physical range as device registers (`KernelMapper::map_device`) at a virtual range its

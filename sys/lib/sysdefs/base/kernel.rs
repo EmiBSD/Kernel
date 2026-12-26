@@ -59,9 +59,9 @@
 //! LZ: sys/sys/kernel.rs@e8249449d905
 //!
 //! Status: `wip`. The header only declares globals that `conf/param.c` (`hz`, `tick`,
-//! `tick_nsec`, `utc_offset`: `conf/param.rs`) and `kern_clock.c` (`ticks`, `stathz`, `profhz`)
+//! `tick_nsec`, `utc_offset`: `kernel::base::param` and `kernel::time`) and `kern_clock.c` (`ticks`, `stathz`, `profhz`)
 //! define; the one value it defines itself is [`HZ`]. `hostname`, `domainname` and `hostid` are
-//! defined in `kern/kern_sysctl.rs`, where the C defines them.
+//! `kern_sysctl.c`'s (`kernel::base::sysctl`).
 //!
 //! ## Redesign
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value

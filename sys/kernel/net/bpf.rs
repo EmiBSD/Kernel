@@ -277,6 +277,7 @@ use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, M_WAITOK, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::sync::klock;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
+use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::ReadMostly;
 use hal::sync::smr::{self, SmrArcLink, SmrArcWord, SmrCounted, SmrRef};
@@ -1321,10 +1322,11 @@ pub fn bpfwrite<G: ProcGlue>(dev: Dev, uio: &mut Uio<'_, G>, _ioflag: i32) -> Re
         kpanic(format_args!("bpfwrite: a short destination"));
     };
 
-    hal::sync::netlock::lock();
-    let error = ifp.driver().output(ifp, m, view, None);
-    hal::sync::netlock::unlock();
-    error
+    let w = NETLOCK.write();
+    let Some(net) = NetHeld::of(&w) else {
+        kpanic(format_args!("bpfwrite: the net lock"));
+    };
+    ifp.driver().output(ifp, m, view, None, &net)
 }
 
 /// `bpf_resetd`: the descriptor's buffers flushed and its counts cleared. With `bd_mtx` held.
@@ -3165,6 +3167,7 @@ pub(crate) mod tests {
             m: MbufBox,
             dst: SockaddrView<'_>,
             _rt: Option<&crate::net::route::Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((dst.family(), dst.bytes()[2..].to_vec(), m.data().to_vec()));

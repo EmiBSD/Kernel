@@ -95,6 +95,11 @@
 //!   that the daemon's write needs (row 1082 of docs/OPENBSD_BUGS.md). The daemon's own
 //!   emergency does the same before it says "deadlock detected". A process killed while it
 //!   waits here goes on waiting, as in the C: it has to be given its page to leave the kernel.
+//! - The limits are there before the first process runs: [`start`] tunes them, and then makes
+//!   the thread, which does so again first of all as the C's. In the C the thread alone does,
+//!   and nobody waits for it before init(8) goes to userland, so until it has run once nothing
+//!   may be wired (`uvmexp.wiredmax` is 0) and the allocator asks nobody for pages
+//!   (`freemin`, `freetarg`; row 1360 of docs/OPENBSD_BUGS.md).
 //! - [`uvm_wait`] returns at once while nothing can sleep (`cold`, or after a panic).
 //! - The C's DIAGNOSTIC panic "cannot sleep for memory during boot" is not made.
 //! - The scan writes a dirty page back with `PGO_NOWAIT`: when the vnode's lock is another
@@ -269,9 +274,22 @@ fn clean_buffers() -> i64 {
     n
 }
 
-/// Creates the page daemon's thread, `pagedaemon` (`main`, `kern/init_main.c`).
+/// Sets the paging parameters, for whoever runs before the page daemon (`## Deviations`), and
+/// creates its thread, `pagedaemon` (`main`, `kern/init_main.c`).
+///
+/// A wakeup sent to the daemon before it first sleeps wakes nobody, and none is lost: who waits
+/// for memory is counted under the lock that the daemon holds from its look at the count until
+/// it sleeps, and an allocation asks again for as long as pages are short.
 pub fn start() -> Result<(), Errno> {
-    crate::proc::thread::create(b"pagedaemon", crate::proc::thread::Start::PageDaemon)
+    start_with(|| {
+        crate::proc::thread::create(b"pagedaemon", crate::proc::thread::Start::PageDaemon)
+    })
+}
+
+/// [`start`], its thread made by `create`.
+fn start_with(create: impl FnOnce() -> Result<(), Errno>) -> Result<(), Errno> {
+    uvmpd_tune();
+    create()
 }
 
 /// `uvm_pageout`: the main loop for the pagedaemon, with the kernel lock held but asleep.
@@ -2051,6 +2069,40 @@ mod tests {
         uvm_pmr_freepageq(&more);
         gone(was, &old);
         gone(new, &obj);
+    }
+
+    /// The three limits.
+    fn limits() -> [i32; 3] {
+        [&UVMEXP.freemin, &UVMEXP.freetarg, &UVMEXP.wiredmax].map(|c| c.load(Ordering::Relaxed))
+    }
+
+    /// The limits are set when [`start`] makes the daemon's thread, whenever that runs first:
+    /// until then nothing could be wired (a `sysctl(2)` of init's was `ENOMEM`).
+    #[test]
+    fn the_limits_are_there_before_the_daemon_has_run() {
+        let _g = crate::testutil::pages_install(4 << 20);
+        for c in [&UVMEXP.freemin, &UVMEXP.freetarg, &UVMEXP.wiredmax] {
+            c.store(0, Ordering::Relaxed);
+        }
+        let mut at_create = [0; 3];
+        // The thread is made, and does not run.
+        let made = start_with(|| {
+            at_create = limits();
+            Ok(())
+        });
+        assert_eq!(made, Ok(()));
+        let (npages, reserve) = (
+            UVMEXP.npages.load(Ordering::Relaxed),
+            UVMEXP.reserve_kernel.load(Ordering::Relaxed),
+        );
+        assert!(at_create.iter().all(|&l| l > 0), "{at_create:?}");
+        assert_eq!(<[i32; 3]>::from(tune(npages, reserve)), at_create);
+        assert_eq!((limits(), at_create[2]), (at_create, npages / 3));
+        assert_eq!(pagedaemon_word(), 0);
+
+        // The daemon's own changes nothing.
+        uvmpd_tune();
+        assert_eq!(limits(), at_create);
     }
 
     #[test]

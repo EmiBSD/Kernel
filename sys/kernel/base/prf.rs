@@ -91,6 +91,7 @@
 //! Upstream: sys/sys/tprintf.h @ 3ce1f3f79392
 //! LZ: sys/kern/subr_prf.rs@e8249449d905
 //! LZ: sys/sys/tprintf.rs@3c62ede68802
+//! LZ: sys/kern/unported.rs@3c62ede68802
 //!
 //! Every caller of the image uses [`printf`] and [`log`], which are `hal::prf`'s: the lines of
 //! `hal` and of this crate go through the one slot. What the boot puts in it is [`KernPrintf`],
@@ -130,6 +131,8 @@
 //! - `tprintf_open`/`tprintf`/`tprintf_close` came first (N6.7a0), with a sink of their own;
 //!   since N9.11 `tprintf` is `logpri` and `kprintf(TOLOG | TOTTY)`, as in the C. `tpr_t` was
 //!   `sys/sys/tprintf.rs`'s `Tpr`.
+//! - `unported!` is this crate's alone (N9.14): `bsd`'s, LZ's `sys/kern/unported.rs`, with the
+//!   same text, went with `main`, its last user.
 
 use core::fmt;
 use core::marker::PhantomData;

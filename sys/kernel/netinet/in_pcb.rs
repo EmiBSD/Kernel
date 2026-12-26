@@ -935,7 +935,7 @@ impl SeclevelCell {
 
 /// The capability to drop a count of `bsd`'s ([`Inpcb::legacy_rele`]): one per kernel, taken
 /// by `bsd`'s `in_init` at boot, so no code of the kernel crate can drop a count a `bsd`
-/// `&'static Inpcb` rests on (the `hal::ds::link::SaToken` precedent).
+/// `&'static Inpcb` rests on.
 pub struct LegacyKey(());
 
 /// The one [`LegacyKey`].
@@ -3296,8 +3296,6 @@ pub(crate) mod testinet {
     pub(crate) fn setup() -> (MutexGuard<'static, ()>, &'static Thread<G>) {
         static IDS: Once = Once::new();
         let (g, p) = crate::net::unix::tests::setup();
-        // An address that changes runs pf's hook, which asks for the net lock's proof.
-        crate::net::route::tests::test_inet();
         crate::net::if_::softnet_test_install();
         crate::net::pf::pf_if::pfi_test_reset();
         crate::net::if_::if_idxmap_test_reset();
@@ -3434,6 +3432,7 @@ pub(crate) mod testinet {
             m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             let mut bytes = std::vec![0u8; m.m_pkthdr().len.get() as usize];
             crate::net::mbuf::m_copydata(&m, 0, &mut bytes);

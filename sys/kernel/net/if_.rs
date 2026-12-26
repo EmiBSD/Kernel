@@ -132,13 +132,17 @@
 //! and `if_put`, one SMR section and two atomics each way (the C's); `if_input_process`, one
 //! shared net lock pair around its batch (the C's).
 //!
-//! What `if.c` asks of the subsystems that have not moved goes through two bridges
-//! (bridges.toml), registered by `bsd` at boot, each answering as the C compiled without the
-//! subsystem before registration: [`Inet`] (netinet, netinet6: the protocols' software
-//! interrupts) and [`Link`] (bpf(4) and `if_ethersubr.c`). pf(4) is called directly
-//! (`kernel::net::pf`, N8.7). The routing code is the kernel's (`kernel::net::{route,
-//! rtable, rtsock}`, N6.3b). TCP is the kernel's (N6.6a5): the softnet hands its segments to
-//! `tcp_input_mlist` through the glue's registration (`tcp_input::tcp_input_mlist_softnet`).
+//! What `if.c` asks of the rest of the network it calls directly: pf(4) (`kernel::net::pf`),
+//! the routing code (`kernel::net::{route, rtable, rtsock}`), the protocols, bpf(4) and
+//! Ethernet. The softnet hands TCP's segments to `tcp_input_mlist` through the glue's
+//! registration (`tcp_input::tcp_input_mlist_softnet`).
+//!
+//! The net lock's proof goes with a packet: a driver's `output` and `input`
+//! ([`NetDriver`]) take the `NetHeld` of their caller as their last argument and hand it to
+//! what needs it (address resolution, a broadcast's local copy). So no function here asks at
+//! run time whether the lock is held (N9.14; before it the `Inet` bridge lent the proof back
+//! to four callers). RARP's request, which the C sends with no net lock, does not go through
+//! a driver's `output` (`if_ethersubr::ether_output_frame`).
 //!
 //! Lock and spl transitions of the operations against the C (if.c's line numbers at the
 //! pin), each the C's count:
@@ -192,9 +196,6 @@
 //! - `if_slowtimo`'s first run follows `if_idxmap_insert` in `if_attachsetup` (the C runs it
 //!   just before): the timer finds the interface by its index (D-N6.3a-7). Its first run
 //!   arms it one second later in both orders.
-//! - `INET6` is the `Inet` bridge's: configured once it is registered (GENERIC's option,
-//!   `bsd`'s default feature). Before that `SIOCIFAFATTACH`/`DETACH` of `AF_INET6` answer
-//!   `EAFNOSUPPORT` and `SIOCSIFXFLAGS` skips the IPv6 flags, as the C without `INET6`.
 //! - `ifioctl`'s request of the kernel itself comes with no socket and goes to
 //!   `kernel::netinet::in_`'s `in_ioctl`, privileged when its process is the superuser, as a
 //!   socket it made would be (`SS_PRIV`; the boot self-test configures an interface that
@@ -244,9 +245,6 @@
 //! - `struct if_clone`'s list -> a table of `&'static dyn Cloner` filled at boot (the C's
 //!   list is immutable after `main()`), walked from the last registered as the C's
 //!   `LIST_INSERT_HEAD` order; `if_cloners_lock` kept for creation and destruction.
-//! - `if_output_ml`, `if_output_tso` and `if_output_mq` are not here: they call the driver's
-//!   `if_output` with `bsd`'s route and socket address, and stay `bsd`'s with routing until
-//!   N6.3b (D-N6.3a-9); `if_output_local` is.
 //! - `ifa_ifwithaddr`, `ifa_ifwithdstaddr`, `ifaof_ifpforaddr` compare the addresses' bytes
 //!   where the C compares through pointers: each interface address is a copy
 //!   (`hal::ds::link::SaWords::read`, under the net lock: `sa_len` bytes cut at the
@@ -374,12 +372,12 @@ use sysdefs::net::sockio::{
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
 use crate::base::sysctl::SysctlReq;
-use crate::base::task::TaskChain;
 use crate::base::task::{
-    Task, Taskq, TaskqRef, task_add, task_del, taskq_create, taskq_destroy_leaked,
+    Task, TaskChain, TaskWork, Taskq, TaskqRef, task_add, task_del, taskq_create,
+    taskq_destroy_leaked,
 };
 use crate::net::if_var::{
-    AtomicCell, Cloner, DETACHED_IOCTL, DETACHED_QSTART, IF_TXMIT_DEFAULT, IFC_NCOUNTERS,
+    AddrHook, AtomicCell, Cloner, DETACHED_IOCTL, DETACHED_QSTART, IF_TXMIT_DEFAULT, IFC_NCOUNTERS,
     IFNET_SLOWTIMO, IfCounterArray, IfCounters, IfRt, IfTmplist, IfaList, Ifaddr, IfaddrRef,
     IfgGroup, IfgMembers, IfgRef, IfgSet, IfmaList, Ifnet, IfnetList, NetDriver, Netstack, Niqueue,
     counters_pkt,
@@ -410,7 +408,7 @@ use crate::netinet::tcp_input::tcp_input_mlist_softnet;
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
 use crate::netinet6::nd6::In6Ntop;
 use crate::proc::{ProcGlue, Thread, suser};
-use hal::ds::pinlist::PinList;
+use hal::ds::pinlist::{PinAdapter, PinList};
 
 /// `NET_TASKQ`: the softnet task queues (`MULTIPROCESSOR`'s, the only kernel built).
 pub const NET_TASKQ: usize = 8;
@@ -433,53 +431,6 @@ const NBBY: usize = 8;
 /// C reuses the old bitmap as the destructor): kept so the bitmap's `malloc(M_IFADDR)` is the
 /// C's size.
 const IF_IDXMAP_DTOR_SIZE: usize = 32;
-
-/// What the kernel's interface layer asks of the internet protocols (netinet and netinet6,
-/// `bsd`'s until N6.4-N6.6): a bridge (bridges.toml's `Inet` row, paid by N6). Before
-/// registration every leg does nothing: the C without `INET`/`INET6`.
-pub trait Inet: Sync + 'static {
-    /// `NET_ASSERT_LOCKED()` of a protocol input entered without a softnet stack and without
-    /// the proof of the caller's holding (`ether_resolve`'s broadcast copy, reached through a
-    /// driver's output, which carries none): `f` run with a proof `bsd` is lent for the call
-    /// (`hal::ds::link::SaToken::lend_net`: the running process's write holding, which cannot be
-    /// let go meanwhile, or a read share joined for the call; one read-modify-write pair the C
-    /// lacks), `panic(9)` without the lock (N6.4c2, until the drivers' output carries the
-    /// proof). Default: `panic(9)`.
-    fn with_net_held(&self, _f: &mut dyn FnMut(&hal::sync::netlock::NetHeld<'_>)) {
-        kpanic(format_args!("NET_ASSERT_LOCKED: no proof of the net lock"));
-    }
-}
-
-/// The internet protocols' legs, once registered.
-static INET: OnceStatic<&'static dyn Inet> = OnceStatic::new();
-
-/// Registers the internet protocols' legs, once (`bsd`'s boot, before the first interface).
-pub fn register_inet(imp: &'static dyn Inet) -> Result<(), hal::bridges::AlreadyRegistered> {
-    INET.set(imp)
-        .map_err(|_| hal::bridges::AlreadyRegistered("Inet"))
-}
-
-/// The internet protocols' legs, `None` before registration.
-#[inline]
-pub(crate) fn inet() -> Option<&'static dyn Inet> {
-    INET.get().copied()
-}
-
-/// `f` with the proof of the net lock the caller holds without one (`Inet::with_net_held`:
-/// a driver's output carries none, until N7's): `nd6_resolve`'s solicitation, `arpresolve`'s
-/// request (N6.5e).
-pub(crate) fn with_net_held(f: impl FnOnce(&NetHeld<'_>)) {
-    let mut f = Some(f);
-    let mut call = |net: &NetHeld<'_>| {
-        if let Some(f) = f.take() {
-            f(net);
-        }
-    };
-    match inet() {
-        Some(i) => i.with_net_held(&mut call),
-        None => kpanic(format_args!("NET_ASSERT_LOCKED: no proof of the net lock")),
-    }
-}
 
 /// `struct softnet`: a softnet task queue and its barrier.
 #[repr(align(64))]
@@ -1050,31 +1001,17 @@ fn proto_fn(id: usize) -> Option<ProtoFn> {
 }
 
 /// `if_input_proto(ifp, m, input, ns)`: `m` for the protocol `input`, at once when there is
-/// no softnet stack (the caller holds the net lock: `net`, its proof, or `bsd`'s check of it
-/// through the `Inet` bridge when the caller has none), otherwise queued on the stack's
-/// `ns_proto` with the function in its cookie.
+/// no softnet stack (the C's `NET_ASSERT_LOCKED()` is `net`, the proof that the caller holds
+/// the net lock), otherwise queued on the stack's `ns_proto` with the function in its cookie.
 pub fn if_input_proto(
     ifp: &'static Ifnet,
     m: MbufBox,
     input: ProtoFn,
     ns: Option<&mut Netstack>,
-    net: Option<&NetHeld<'_>>,
+    net: &NetHeld<'_>,
 ) {
     let Some(ns) = ns else {
-        if let Some(net) = net {
-            input(ifp, m, None, net);
-            return;
-        }
-        let mut m = Some(m);
-        let mut call = |net: &NetHeld<'_>| {
-            if let Some(m) = m.take() {
-                input(ifp, m, None, net);
-            }
-        };
-        let Some(i) = inet() else {
-            kpanic(format_args!("NET_ASSERT_LOCKED: no proof of the net lock"));
-        };
-        i.with_net_held(&mut call);
+        input(ifp, m, None, net);
         return;
     };
 
@@ -1119,7 +1056,7 @@ pub fn if_input_process(ifp: &'static Ifnet, ml: &mut MbufList, idx: u32) {
     };
     let driver = ifp.driver();
     while let Some(m) = ml_dequeue(ml) {
-        driver.input(ifp, m, Some(&mut ns));
+        driver.input(ifp, m, Some(&mut ns), &net);
     }
 
     loop {
@@ -1129,7 +1066,7 @@ pub fn if_input_process(ifp: &'static Ifnet, ml: &mut MbufList, idx: u32) {
             // waits for the softnets (`net_tq_barriers`) before the interface goes.
             let ifp = if_get_smr(index, &smr::read());
             match ifp {
-                Some(ifp) => ifp.driver().input(ifp, m, Some(&mut ns)),
+                Some(ifp) => ifp.driver().input(ifp, m, Some(&mut ns), &net),
                 None => drop(m),
             }
         }
@@ -1476,7 +1413,7 @@ impl NetDriver for TestDriver {
         self.qstarts.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
+    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>, net: &NetHeld<'_>) {
         self.inputs.fetch_add(1, Ordering::Relaxed);
         let Some(ns) = ns else {
             drop(m);
@@ -1488,7 +1425,7 @@ impl NetDriver for TestDriver {
             m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
             ml_enqueue(&mut ns.ns_input, m);
         } else {
-            if_input_proto(ifp, m, test_proto_count, Some(ns), None);
+            if_input_proto(ifp, m, test_proto_count, Some(ns), net);
         }
     }
 }
@@ -1673,7 +1610,7 @@ pub fn if_link_state_change(ifp: &'static Ifnet) {
 /// `if_hooks_add(head, tail, t)`: `t` linked on one of the interface's hook lists, at its tail
 /// or its head, under the hooks' mutex. `t` stays pinned until it is removed
 /// ([`if_hooks_del`]).
-fn if_hooks_add(ifp: &Ifnet, list: &PinList<TaskChain>, tail: bool, t: Pin<&Task>) {
+fn if_hooks_add<A: PinAdapter>(ifp: &Ifnet, list: &PinList<A>, tail: bool, t: Pin<&A::Elem>) {
     let mut g = ifp.rt().hooks_mtx.lock();
     if tail {
         list.insert_tail(&mut g, t);
@@ -1683,18 +1620,23 @@ fn if_hooks_add(ifp: &Ifnet, list: &PinList<TaskChain>, tail: bool, t: Pin<&Task
 }
 
 /// `if_hooks_del(head, t)`: `t` taken off the list.
-fn if_hooks_del(ifp: &Ifnet, list: &PinList<TaskChain>, t: &Task) {
+fn if_hooks_del<A: PinAdapter>(ifp: &Ifnet, list: &PinList<A>, t: &A::Elem) {
     let mut g = ifp.rt().hooks_mtx.lock();
     list.remove(&mut g, t);
 }
 
 /// `if_hooks_run(head)`: every hook of the list run in order, the hooks' mutex released
-/// around each, a cursor (a task without a function, which the walk skips) pinned on this
-/// stack after the hook running so that a hook may add or remove hooks, itself included.
-fn if_hooks_run(ifp: &Ifnet, list: &PinList<TaskChain>) {
+/// around each, `cursor` (a hook without a function, which the walk skips, pinned on its
+/// caller's stack) after the hook running so that a hook may add or remove hooks, itself
+/// included. `copy` takes what `run` needs of a hook while the mutex is held.
+fn if_hooks_walk<A: PinAdapter, W>(
+    ifp: &Ifnet,
+    list: &PinList<A>,
+    cursor: Pin<&A::Elem>,
+    copy: impl Fn(&A::Elem) -> Option<W>,
+    run: impl Fn(W),
+) {
     let rt = ifp.rt();
-    let cursor = core::pin::pin!(Task::unset());
-    let cursor = cursor.into_ref();
 
     let mut g = rt.hooks_mtx.lock();
     if list.is_empty(&g) {
@@ -1702,30 +1644,44 @@ fn if_hooks_run(ifp: &Ifnet, list: &PinList<TaskChain>) {
     }
     list.insert_head(&mut g, cursor);
     // The hook after the cursor: `None` at the end; `Some(None)` for another walk's cursor.
-    while let Some(work) = list.next(&g, &cursor).map(Task::work) {
+    while let Some(work) = list.next(&g, &cursor).map(&copy) {
         let _ = list.step_over(&mut g, &cursor);
         if let Some(w) = work {
             drop(g);
-            w.run();
+            run(w);
             g = rt.hooks_mtx.lock();
         }
     }
     list.remove(&mut g, &cursor);
 }
 
+/// `if_hooks_run(head)` of the link state hooks and the detach hooks, which are tasks.
+fn if_hooks_run(ifp: &Ifnet, list: &PinList<TaskChain>) {
+    let cursor = core::pin::pin!(Task::unset());
+    if_hooks_walk(ifp, list, cursor.into_ref(), Task::work, TaskWork::run);
+}
+
 /// `if_addrhook_add(ifp, t)`: an address change hook, at the tail.
-pub fn if_addrhook_add(ifp: &Ifnet, t: Pin<&Task>) {
+pub(crate) fn if_addrhook_add(ifp: &Ifnet, t: Pin<&AddrHook>) {
     if_hooks_add(ifp, &ifp.rt().if_addrhooks, true, t);
 }
 
 /// `if_addrhook_del(ifp, t)`.
-pub fn if_addrhook_del(ifp: &Ifnet, t: &Task) {
+pub(crate) fn if_addrhook_del(ifp: &Ifnet, t: &AddrHook) {
     if_hooks_del(ifp, &ifp.rt().if_addrhooks, t);
 }
 
-/// `if_addrhooks_run(ifp)`.
-pub fn if_addrhooks_run(ifp: &Ifnet) {
-    if_hooks_run(ifp, &ifp.rt().if_addrhooks);
+/// `if_addrhooks_run(ifp)`: the address hooks run under the net lock, whose proof `net` each
+/// is given.
+pub fn if_addrhooks_run(ifp: &Ifnet, net: &NetHeld<'_>) {
+    let cursor = core::pin::pin!(AddrHook::cursor());
+    if_hooks_walk(
+        ifp,
+        &ifp.rt().if_addrhooks,
+        cursor.into_ref(),
+        AddrHook::work,
+        |(func, arg)| func(&arg, net),
+    );
 }
 
 /// `if_linkstatehook_add(ifp, t)`: a link state hook, at the head.
@@ -1920,7 +1876,7 @@ pub fn if_input_local(
     mut m: MbufBox,
     af: SaFamily,
     ns: Option<&mut Netstack>,
-    net: Option<&NetHeld<'_>>,
+    net: &NetHeld<'_>,
 ) -> Result<(), Errno> {
     // Only send packets to bpf if they are destined to local addresses.
     //
@@ -1989,17 +1945,15 @@ pub fn if_input_local(
         );
     }
 
-    match (af, crate::netinet::ip_input::IPV4_INPUT.get(), inet()) {
-        (AF_INET, Some(&ipv4_input), _) => {
+    match (af, crate::netinet::ip_input::IPV4_INPUT.get()) {
+        (AF_INET, Some(&ipv4_input)) => {
             if keepcksum & M_IPV4_CSUM_OUT != 0 {
                 ph.csum_flags.set(ph.csum_flags.get() | M_IPV4_CSUM_IN_OK);
             }
             if_input_proto(ifp, m, ipv4_input, ns, net);
             Ok(())
         }
-        (AF_INET6, _, _)
-            if let Some(&ipv6_input) = crate::netinet6::ip6_input::IPV6_INPUT.get() =>
-        {
+        (AF_INET6, _) if let Some(&ipv6_input) = crate::netinet6::ip6_input::IPV6_INPUT.get() => {
             if_input_proto(ifp, m, ipv6_input, ns, net);
             Ok(())
         }
@@ -2023,6 +1977,7 @@ pub fn if_output_ml(
     ml: &mut MbufList,
     dst: crate::net::proto::SockaddrView<'_>,
     rt: Option<&crate::net::route::Rtentry>,
+    net: &NetHeld<'_>,
 ) -> Result<(), Errno> {
     let mut error = Ok(());
 
@@ -2033,7 +1988,7 @@ pub fn if_output_ml(
             drop(m);
             kpanic(format_args!("if_output_ml: an interface without if_output"));
         };
-        error = d.output(ifp, m, dst, rt);
+        error = d.output(ifp, m, dst, rt, net);
         if error.is_err() {
             break;
         }
@@ -2056,6 +2011,7 @@ pub fn if_output_tso(
     dst: SockaddrView<'_>,
     rt: Option<&crate::net::route::Rtentry>,
     mtu: u32,
+    net: &NetHeld<'_>,
 ) -> Result<(), Errno> {
     use sysdefs::net::if_::{IFCAP_TSOv4, IFCAP_TSOv6};
 
@@ -2069,7 +2025,7 @@ pub fn if_output_tso(
     // Try to send with TSO first. When forwarding LRO may set maximum segment size in mbuf
     // header. Chop TCP segment even if it would fit interface MTU to preserve maximum path
     // MTU.
-    crate::netinet::tcp_tso::tcp_if_output_tso(ifp, mp, dst, rt, ifcap, mtu)?;
+    crate::netinet::tcp_tso::tcp_if_output_tso(ifp, mp, dst, rt, ifcap, mtu, net)?;
     let Some(mut m) = mp.take() else {
         return Ok(());
     };
@@ -2089,7 +2045,7 @@ pub fn if_output_tso(
                 "if_output_tso: an interface without if_output"
             ));
         };
-        return d.output(ifp, m, dst, rt);
+        return d.output(ifp, m, dst, rt, net);
     }
 
     // mp still contains mbuf that has to be fragmented or dropped.
@@ -4442,7 +4398,7 @@ pub fn ifnewlladdr(ifp: &'static Ifnet) {
         });
         if let Some(ia6) = ll {
             hal::sync::netlock::lend_detached(|net| crate::netinet6::in6::in6_purgeaddr(&ia6, net));
-            if_hooks_run(ifp, &ifp.rt().if_addrhooks);
+            hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
             let _ = crate::netinet6::in6_ifattach::in6_ifattach(
                 ifp,
                 &crate::netinet6::in6::NetHolding::Detached,
@@ -4565,10 +4521,13 @@ pub(crate) mod tests {
     use std::sync::atomic::AtomicU32;
     use std::vec::Vec;
 
+    use hal::mem::malloc::MArc;
+    use hal::mem::pool::AnyArc;
     use sysdefs::net::pfvar::PFI_IFLAG_SKIP;
 
     use super::*;
     pub(crate) use super::{with_smr_thread, with_softnets};
+    use crate::net::if_var::AddrHookFn;
     use crate::net::pf::pf_if::{pfi_clear_flags, pfi_kif_find, pfi_set_flags};
     use crate::net::pf::pfvar::PFI_IFS;
     use crate::net::pf::pfvar_priv::pf_lock;
@@ -4589,10 +4548,14 @@ pub(crate) mod tests {
         g
     }
 
+    /// `f` with the proof of the net lock, taken for writing around it.
+    pub(crate) fn netted<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
+        let w = NETLOCK.write();
+        f(&NetHeld::of(&w).expect("the net lock"))
+    }
+
     /// The rest of [`setup`], over the memory of a fixture that has made it.
     pub(crate) fn fresh() {
-        // An address that changes runs pf's hook, which asks for the net lock's proof.
-        crate::net::route::tests::test_inet();
         softnet_test_install();
         crate::net::pf::pf_if::pfi_test_reset();
         if_idxmap_test_reset();
@@ -4661,19 +4624,29 @@ pub(crate) mod tests {
     }
 
     static HOOK_RUNS: AtomicU32 = AtomicU32::new(0);
-    static HOOK_A: OnceStatic<&'static Task> = OnceStatic::new();
+    static HOOK_A: OnceStatic<&'static AddrHook> = OnceStatic::new();
+
+    /// An address hook of `ifp` running `func`, its argument the interface.
+    fn addrhook(ifp: &'static Ifnet, func: AddrHookFn) -> &'static AddrHook {
+        let arg = MArc::new(M_IFADDR, M_WAITOK, ifp).expect("a block");
+        Box::leak(Box::new(AddrHook::new(func, MArc::erase(arg))))
+    }
+
+    /// The interface of a hook [`addrhook`] made.
+    fn hook_ifp(arg: &AnyArc) -> &'static Ifnet {
+        arg.downcast_ref::<&'static Ifnet>().expect("the interface")
+    }
 
     /// A hook that takes itself off its list as it runs.
-    fn hook_a(t: &'static (dyn Any + Send + Sync)) {
-        let ifp = t.downcast_ref::<Ifnet>().expect("the interface");
+    fn hook_a(arg: &AnyArc, _net: &NetHeld<'_>) {
         HOOK_RUNS.fetch_add(1, Ordering::Relaxed);
         if let Some(&me) = HOOK_A.get() {
-            if_addrhook_del(ifp, me);
+            if_addrhook_del(hook_ifp(arg), me);
         }
     }
 
     /// A hook that stays.
-    fn hook_b(_t: &'static (dyn Any + Send + Sync)) {
+    fn hook_b(_arg: &AnyArc, _net: &NetHeld<'_>) {
         HOOK_RUNS.fetch_add(10, Ordering::Relaxed);
     }
 
@@ -4682,25 +4655,21 @@ pub(crate) mod tests {
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tst0");
         HOOK_RUNS.store(0, Ordering::Relaxed);
-        let a: &'static Task = HOOK_A.get().copied().unwrap_or_else(|| {
-            let t: &'static Task = Box::leak(Box::new(Task::unset()));
-            let _ = HOOK_A.set(t);
-            t
-        });
-        let b: &'static Task = Box::leak(Box::new(Task::unset()));
-        a.set_ref(hook_a, ifp);
-        b.set_ref(hook_b, ifp);
+        let run = || {
+            netted(|net| if_addrhooks_run(ifp, net));
+            HOOK_RUNS.load(Ordering::Relaxed)
+        };
+        let a = addrhook(ifp, hook_a);
+        assert!(HOOK_A.set(a).is_ok());
+        let b = addrhook(ifp, hook_b);
         if_addrhook_add(ifp, Pin::static_ref(a));
         if_addrhook_add(ifp, Pin::static_ref(b));
-        if_addrhooks_run(ifp);
-        assert_eq!(HOOK_RUNS.load(Ordering::Relaxed), 11);
-        assert!(!a.pending() && b.pending());
-        if_addrhooks_run(ifp);
-        assert_eq!(HOOK_RUNS.load(Ordering::Relaxed), 21);
+        assert_eq!(run(), 11);
+        assert!(!a.is_linked() && b.is_linked());
+        assert_eq!(run(), 21);
         if_addrhook_del(ifp, b);
-        assert!(!b.pending());
-        if_addrhooks_run(ifp);
-        assert_eq!(HOOK_RUNS.load(Ordering::Relaxed), 21);
+        assert!(!b.is_linked());
+        assert_eq!(run(), 21);
         // A detached interface answers no request.
         assert_eq!(if_ioctl(ifp, 0, &mut []), Ok(()));
         ifp.detached
@@ -4708,22 +4677,20 @@ pub(crate) mod tests {
         assert_eq!(if_ioctl(ifp, 0, &mut []), Err(Errno::ENODEV));
     }
 
-    static HOOK_C: OnceStatic<&'static Task> = OnceStatic::new();
-    static HOOK_D: OnceStatic<&'static Task> = OnceStatic::new();
+    static HOOK_D: OnceStatic<&'static AddrHook> = OnceStatic::new();
 
     /// A hook that adds another hook (at the tail) as it runs.
-    fn hook_c(t: &'static (dyn Any + Send + Sync)) {
-        let ifp = t.downcast_ref::<Ifnet>().expect("the interface");
+    fn hook_c(arg: &AnyArc, _net: &NetHeld<'_>) {
         HOOK_RUNS.fetch_add(1, Ordering::Relaxed);
         if let Some(&d) = HOOK_D.get()
-            && !d.pending()
+            && !d.is_linked()
         {
-            if_addrhook_add(ifp, Pin::static_ref(d));
+            if_addrhook_add(hook_ifp(arg), Pin::static_ref(d));
         }
     }
 
     /// The hook `hook_c` adds.
-    fn hook_d(_t: &'static (dyn Any + Send + Sync)) {
+    fn hook_d(_arg: &AnyArc, _net: &NetHeld<'_>) {
         HOOK_RUNS.fetch_add(100, Ordering::Relaxed);
     }
 
@@ -4734,19 +4701,18 @@ pub(crate) mod tests {
         let _g = setup();
         let (ifp, _) = test_ifnet(b"tst0");
         HOOK_RUNS.store(0, Ordering::Relaxed);
-        let leak = || -> &'static Task { Box::leak(Box::new(Task::unset())) };
-        let c = leak();
-        let d = leak();
-        assert!(HOOK_C.set(c).is_ok() && HOOK_D.set(d).is_ok());
-        c.set_ref(hook_c, ifp);
-        d.set_ref(hook_d, ifp);
+        let run = || {
+            netted(|net| if_addrhooks_run(ifp, net));
+            HOOK_RUNS.load(Ordering::Relaxed)
+        };
+        let c = addrhook(ifp, hook_c);
+        let d = addrhook(ifp, hook_d);
+        assert!(HOOK_D.set(d).is_ok());
         if_addrhook_add(ifp, Pin::static_ref(c));
-        if_addrhooks_run(ifp);
-        assert_eq!(HOOK_RUNS.load(Ordering::Relaxed), 101);
-        assert!(c.pending() && d.pending());
+        assert_eq!(run(), 101);
+        assert!(c.is_linked() && d.is_linked());
         // Both stay: the next walk runs each once (d already linked, not added again).
-        if_addrhooks_run(ifp);
-        assert_eq!(HOOK_RUNS.load(Ordering::Relaxed), 202);
+        assert_eq!(run(), 202);
         if_addrhook_del(ifp, c);
         if_addrhook_del(ifp, d);
     }
@@ -5436,13 +5402,15 @@ pub(crate) mod tests {
         if_counters_alloc(ifp);
         ifp.if_flags.set(IFF_LOOPBACK);
         assert_eq!(
-            if_input_local(
-                ifp,
-                test_packet(0, 64),
-                sysdefs::net::socket::AF_UNSPEC,
-                None,
-                None
-            ),
+            netted(|net| {
+                if_input_local(
+                    ifp,
+                    test_packet(0, 64),
+                    sysdefs::net::socket::AF_UNSPEC,
+                    None,
+                    net,
+                )
+            }),
             Err(Errno::EAFNOSUPPORT)
         );
         assert_eq!(
@@ -6447,6 +6415,7 @@ pub(crate) mod tests {
             m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&crate::net::route::Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             let mut b = std::vec![0u8; m.m_pkthdr().len.get() as usize];
             crate::net::mbuf::m_copydata(&m, 0, &mut b);
@@ -6484,7 +6453,10 @@ pub(crate) mod tests {
             m.m_pkthdr().csum_flags.set(M_UDP_CSUM_OUT);
             let mut mp = Some(m);
             let to = SockaddrView::new(&dst).expect("an address");
-            assert_eq!(if_output_tso(ifp, &mut mp, to, None, mtu), Ok(()));
+            assert_eq!(
+                netted(|net| if_output_tso(ifp, &mut mp, to, None, mtu, net)),
+                Ok(())
+            );
             mp
         };
         let sent = || core::mem::take(&mut *D.sent.lock().expect("sent"));

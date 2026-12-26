@@ -125,8 +125,8 @@
 //!   `kernel::crypto::wipe` (an assignment of the default value, a best-effort wipe) did it
 //!   before. No context is made `Copy` to be wiped whole.
 //! - The three `KASSERT`s use the crate's own `kassert!` (`base::assert`, `hal`'s shape:
-//!   active under feature `diagnostic`, which `kernel`'s and `bsd`'s features of that name
-//!   turn on), where they named `bsd`'s.
+//!   active under feature `diagnostic`, which `kernel`'s feature of that name
+//!   turns on), where they named `bsd`'s.
 
 use hal::mem::{explicit_bzero, explicit_bzero_pod};
 

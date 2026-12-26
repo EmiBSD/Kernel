@@ -131,7 +131,7 @@
 //!   waiter, whose condition is both (`tmobar`, as `cond_wait`): the waiter returns only once
 //!   the node is unlinked, at the C's point (`c_wait` cleared by the function) or before it,
 //!   never while the node is still on the queue.
-//! - `timeout_startup` takes `hz`, `tick` and `tick_nsec` as data (`bsd`'s `conf/param.rs`,
+//! - `timeout_startup` takes `hz`, `tick` and `tick_nsec` as data (`kernel::base::param`,
 //!   never changed after boot); `softintr_establish` and `kthread_create[_deferred]` go through
 //!   `hal::cpu::softintr` (`hal`'s own since N4.5c) and `kernel::proc::thread` (`kernel::proc::fork`'s since
 //!   N4.6a),
