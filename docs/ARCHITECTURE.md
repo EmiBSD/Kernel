@@ -2519,7 +2519,13 @@ trailers (`git-commits.md`), printed by `cargo xtask bench compare BEFORE AFTER`
   round trip between two processes) and `fileread` (64 KiB reads of a 256 MiB file on a
   fresh 384 MiB scratch disk, FFS, mounted again after the file is written, so it is read
   cold through vioblk). Each boot runs the program twice: a warm-up pass, checked and
-  discarded, then, with the scratch disk mounted again, the recorded one. `tcpbench`:
+  discarded, then, with the scratch disk mounted again, the recorded one. After both, so that
+  they stay as they were, a second group of five (`bench more`, N9.16), also a warm-up pass and
+  a recorded one: `munmap`, `mprotect` and `mlock` with munlock, ns per call over 1,024 touched
+  pages in as many map entries (the layout of the host rows `munmap.1024`, `mprotect.1024` and
+  `mlock-munlock.1024`, over the real pmap instead of the host's double), `readdir`, one pass
+  over a cached directory of 500 files, and `sockpair`, a one-byte round trip between two
+  processes; `--more-only` measures these and `boot` alone. `tcpbench`:
   `smoke-tcpbench`'s two VMs on `smoke2`'s private link, for each system, pf disabled on both,
   a 2 s run retried until the server answers, one 10 s run as a warm-up, discarded, and then
   ten 10 s runs in the same boot (Mbps, tcpbench(1)'s average).

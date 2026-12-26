@@ -26,8 +26,10 @@
  *
  *	@@BENCH <name> <ns per op> <ops>
  *
- * usage: bench all FILE	every measurement; FILE is the cold file
- *				`fileread` reads
+ * usage: bench all FILE	the first seven measurements below; FILE is
+ *				the cold file `fileread` reads
+ *        bench more FILE	the other five; `readdir` works in FILE's
+ *				directory
  *        bench NAME [FILE]	one measurement
  *        bench true		exit 0 at once: what `forkexec` executes
  *
@@ -51,15 +53,35 @@
  *			read stays cold)
  *	nullsys		getpid(2): a system call that does nothing, the cost
  *			of the way in and the way out alone (decision 56)
+ * and, by `bench more` (N9.16):
+ *	munmap		munmap(2) of RANGE_PAGES pages, each touched, in as
+ *			many map entries (every other page read-only, so no
+ *			two join); laying them out is not timed
+ *	mprotect	mprotect(2) of such a range as a whole, to read-write
+ *			and back to read-only
+ *	mlock		mlock(2) and munlock(2) of such a range as a whole,
+ *			each an op
+ *	readdir		opendir(3), readdir(3) to the end and closedir(3) of a
+ *			directory of DIR_FILES files, cached
+ *	sockpair	a one-byte round trip between two processes over a
+ *			socketpair(2)
+ *
+ * The first three are the host benches' munmap.1024, mprotect.1024 and
+ * mlock-munlock.1024 (sys/kernel/benches/vm.rs) over the real pmap.
  *
  * `cargo xtask bench` runs `bench all` twice per boot: a warm-up pass it
  * discards, then, with the file system mounted again, the pass it records.
+ * `bench more` comes after both, twice as well, so that the seven are
+ * measured as they were before it existed.
  */
 
 #include <sys/types.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -78,6 +100,13 @@
 #define READ_CHUNK	(64 * 1024)
 #define CREATE_OPS	2000
 #define NULLSYS_OPS	200000
+#define RANGE_PAGES	1024	/* pages, and map entries, per range */
+#define MUNMAP_OPS	20
+#define MPROTECT_ROUNDS	50	/* two calls each */
+#define MLOCK_ROUNDS	50	/* two calls each */
+#define DIR_FILES	500
+#define READDIR_OPS	100
+#define SOCKPAIR_OPS	5000
 
 static const char *self;
 
@@ -286,12 +315,200 @@ bench_nullsys(void)
 	report("nullsys", now_ns() - t0, NULLSYS_OPS);
 }
 
+/*
+ * RANGE_PAGES pages of anonymous memory, each touched, every other one made
+ * read-only, so that the map holds one entry per page.
+ */
+static char *
+range_make(size_t pagesz)
+{
+	char *p;
+	size_t i;
+
+	p = mmap(NULL, RANGE_PAGES * pagesz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED)
+		err(1, "mmap");
+	for (i = 0; i < RANGE_PAGES; i++)
+		((volatile char *)p)[i * pagesz] = (char)i;
+	for (i = 0; i < RANGE_PAGES; i += 2)
+		if (mprotect(p + i * pagesz, pagesz, PROT_READ) == -1)
+			err(1, "mprotect");
+	return p;
+}
+
+static void
+bench_munmap(void)
+{
+	unsigned long long ns, t0;
+	size_t pagesz;
+	char *p;
+	int i;
+
+	pagesz = (size_t)sysconf(_SC_PAGESIZE);
+	ns = 0;
+	for (i = 0; i < MUNMAP_OPS + MUNMAP_OPS / 10; i++) {
+		p = range_make(pagesz);
+		t0 = now_ns();
+		if (munmap(p, RANGE_PAGES * pagesz) == -1)
+			err(1, "munmap");
+		if (i >= MUNMAP_OPS / 10)	/* those before are warm-up */
+			ns += now_ns() - t0;
+	}
+	report("munmap", ns, MUNMAP_OPS);
+}
+
+static void
+bench_mprotect(void)
+{
+	unsigned long long t0;
+	size_t len, pagesz;
+	char *p;
+	int i;
+
+	pagesz = (size_t)sysconf(_SC_PAGESIZE);
+	len = RANGE_PAGES * pagesz;
+	p = range_make(pagesz);
+	t0 = 0;
+	for (i = 0; i < MPROTECT_ROUNDS + MPROTECT_ROUNDS / 10; i++) {
+		if (i == MPROTECT_ROUNDS / 10)	/* those before are warm-up */
+			t0 = now_ns();
+		if (mprotect(p, len, PROT_READ | PROT_WRITE) == -1 ||
+		    mprotect(p, len, PROT_READ) == -1)
+			err(1, "mprotect");
+	}
+	report("mprotect", now_ns() - t0, 2 * MPROTECT_ROUNDS);
+	if (munmap(p, len) == -1)
+		err(1, "munmap");
+}
+
+static void
+bench_mlock(void)
+{
+	unsigned long long t0;
+	size_t len, pagesz;
+	char *p;
+	int i;
+
+	pagesz = (size_t)sysconf(_SC_PAGESIZE);
+	len = RANGE_PAGES * pagesz;
+	p = range_make(pagesz);
+	t0 = 0;
+	for (i = 0; i < MLOCK_ROUNDS + MLOCK_ROUNDS / 10; i++) {
+		if (i == MLOCK_ROUNDS / 10)	/* those before are warm-up */
+			t0 = now_ns();
+		if (mlock(p, len) == -1)
+			err(1, "mlock");
+		if (munlock(p, len) == -1)
+			err(1, "munlock");
+	}
+	report("mlock", now_ns() - t0, 2 * MLOCK_ROUNDS);
+	if (munmap(p, len) == -1)
+		err(1, "munmap");
+}
+
+/* One pass over directory `path`; it must hold DIR_FILES files. */
+static void
+read_dir(const char *path)
+{
+	DIR *d;
+	int n;
+
+	if ((d = opendir(path)) == NULL)
+		err(1, "%s", path);
+	for (n = 0; readdir(d) != NULL; n++)
+		;
+	closedir(d);
+	if (n != DIR_FILES + 2)		/* and `.' and `..' */
+		errx(1, "%s: %d entries", path, n);
+}
+
+static void
+bench_readdir(const char *path)
+{
+	unsigned long long t0;
+	char dir[PATH_MAX], name[PATH_MAX];
+	const char *slash;
+	int fd, i, n;
+
+	if ((slash = strrchr(path, '/')) == NULL)
+		errx(1, "%s: not a path in a directory", path);
+	n = snprintf(dir, sizeof(dir), "%.*s/bench.dir", (int)(slash - path),
+	    path);
+	if (n < 0 || (size_t)n >= sizeof(dir) - sizeof("/file000"))
+		errx(1, "%s: too long", path);
+	if (mkdir(dir, 0755) == -1)
+		err(1, "mkdir %s", dir);
+	for (i = 0; i < DIR_FILES; i++) {
+		snprintf(name, sizeof(name), "%s/file%03d", dir, i);
+		if ((fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0644)) == -1)
+			err(1, "%s", name);
+		close(fd);
+	}
+	for (i = 0; i < READDIR_OPS / 10; i++)	/* warm-up */
+		read_dir(dir);
+	t0 = now_ns();
+	for (i = 0; i < READDIR_OPS; i++)
+		read_dir(dir);
+	report("readdir", now_ns() - t0, READDIR_OPS);
+	for (i = 0; i < DIR_FILES; i++) {
+		snprintf(name, sizeof(name), "%s/file%03d", dir, i);
+		if (unlink(name) == -1)
+			err(1, "unlink %s", name);
+	}
+	if (rmdir(dir) == -1)
+		err(1, "rmdir %s", dir);
+}
+
+static void
+bench_sockpair(void)
+{
+	unsigned long long t0;
+	int i, status, sv[2], total;
+	pid_t pid;
+	char c;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == -1)
+		err(1, "socketpair");
+	total = SOCKPAIR_OPS + SOCKPAIR_OPS / 10;
+	pid = fork();
+	if (pid == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		close(sv[0]);
+		for (i = 0; i < total; i++)
+			if (read(sv[1], &c, 1) != 1 || write(sv[1], &c, 1) != 1)
+				_exit(1);
+		_exit(0);
+	}
+	close(sv[1]);
+	c = 'x';
+	t0 = 0;
+	for (i = 0; i < total; i++) {
+		if (i == SOCKPAIR_OPS / 10)	/* those before are warm-up */
+			t0 = now_ns();
+		if (write(sv[0], &c, 1) != 1)
+			err(1, "socketpair write");
+		if (read(sv[0], &c, 1) != 1)
+			err(1, "socketpair read");
+	}
+	report("sockpair", now_ns() - t0, SOCKPAIR_OPS);
+	while (waitpid(pid, &status, 0) == -1)
+		if (errno != EINTR)
+			err(1, "waitpid");
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		errx(1, "socketpair child: status %#x", status);
+	close(sv[0]);
+}
+
 static void __dead
 usage(void)
 {
 	fprintf(stderr, "usage: bench all FILE | bench pagefault | "
 	    "bench forkexit | bench forkexec | bench pipe | "
 	    "bench fileread FILE | bench filecreate FILE | bench nullsys | "
+	    "bench more FILE | bench munmap | bench mprotect | "
+	    "bench mlock | bench readdir FILE | bench sockpair | "
 	    "bench true\n");
 	exit(2);
 }
@@ -319,6 +536,14 @@ main(int argc, char *argv[])
 		bench_fileread(argv[2]);
 		bench_filecreate(argv[2]);
 		bench_nullsys();
+	} else if (strcmp(what, "more") == 0) {
+		if (argc != 3)
+			usage();
+		bench_munmap();
+		bench_mprotect();
+		bench_mlock();
+		bench_readdir(argv[2]);
+		bench_sockpair();
 	} else if (strcmp(what, "pagefault") == 0)
 		bench_pagefault();
 	else if (strcmp(what, "forkexit") == 0)
@@ -333,6 +558,16 @@ main(int argc, char *argv[])
 		bench_filecreate(argv[2]);
 	else if (strcmp(what, "nullsys") == 0)
 		bench_nullsys();
+	else if (strcmp(what, "munmap") == 0)
+		bench_munmap();
+	else if (strcmp(what, "mprotect") == 0)
+		bench_mprotect();
+	else if (strcmp(what, "mlock") == 0)
+		bench_mlock();
+	else if (strcmp(what, "readdir") == 0 && argc == 3)
+		bench_readdir(argv[2]);
+	else if (strcmp(what, "sockpair") == 0)
+		bench_sockpair();
 	else
 		usage();
 	return 0;

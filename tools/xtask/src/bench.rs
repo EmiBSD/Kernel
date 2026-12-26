@@ -21,7 +21,7 @@
 //! machine, as a ratio per measurement.
 //!
 //! ```text
-//! cargo xtask bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--profile debug|release]
+//! cargo xtask bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--more-only] [--profile debug|release]
 //! cargo xtask bench compare BEFORE.toml AFTER.toml
 //! ```
 //!
@@ -50,6 +50,12 @@
 //!   EmiBSD runs it from its root, OpenBSD fetches it from `diff-openbsd`'s HTTP server.
 //!   Each boot runs it twice: a warm-up pass, checked and discarded, then, with the scratch
 //!   disk mounted again (the file cold once more), the pass that is recorded;
+//! - the same program's `bench more` (N9.16), after those two passes, so that they are as they
+//!   were before it, and twice too, the first discarded: `munmap`, `mprotect` and `mlock` (ns
+//!   per call over 1,024 touched pages in as many map entries, laid out off the clock),
+//!   `readdir` (one pass over a cached directory of 500 files) and `sockpair` (a one-byte
+//!   round trip between two processes). `--more-only` measures these five and `boot` alone:
+//!   no `bench all`, no tcpbench;
 //! - unless `--no-tcpbench`: tcpbench(1), `smoke-tcpbench`'s two VMs on `smoke2`'s private
 //!   link, for each system: B is the client of A's server, a 2 s run retried until A answers,
 //!   one 10 s run as a warm-up, discarded, and then `--reps` runs of 10 s in the same boot
@@ -180,6 +186,31 @@ const KINDS: &[Kind] = &[
         unit: "ns/op",
         better: "lower",
     },
+    Kind {
+        name: "munmap",
+        unit: "ns/op",
+        better: "lower",
+    },
+    Kind {
+        name: "mprotect",
+        unit: "ns/op",
+        better: "lower",
+    },
+    Kind {
+        name: "mlock",
+        unit: "ns/op",
+        better: "lower",
+    },
+    Kind {
+        name: "readdir",
+        unit: "ns/op",
+        better: "lower",
+    },
+    Kind {
+        name: "sockpair",
+        unit: "ns/op",
+        better: "lower",
+    },
 ];
 
 /// The measurements of `bench all`, in its order.
@@ -192,6 +223,18 @@ const MICRO: &[&str] = &[
     "filecreate",
     "nullsys",
 ];
+
+/// The measurements of `bench more`, in its order.
+const MORE: &[&str] = &["munmap", "mprotect", "mlock", "readdir", "sockpair"];
+
+/// Which of the guest program's groups a run measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ops {
+    /// `bench all`, then `bench more`.
+    Every,
+    /// `bench more` alone (`--more-only`).
+    MoreOnly,
+}
 
 /// Median, minimum, maximum and spread of one system's samples.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -353,6 +396,7 @@ pub(crate) fn bench(root: &Path, args: &[&str]) -> Result<()> {
     let mut arches = Vec::new();
     let mut reps = DEFAULT_REPS;
     let mut tcpbench = true;
+    let mut ops = Ops::Every;
     let mut profile = DEFAULT_PROFILE;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -370,6 +414,10 @@ pub(crate) fn bench(root: &Path, args: &[&str]) -> Result<()> {
                 };
             }
             "--no-tcpbench" => tcpbench = false,
+            "--more-only" => {
+                ops = Ops::MoreOnly;
+                tcpbench = false;
+            }
             "--profile" => {
                 profile = parse_profile(it.next().ok_or("--profile needs a value")?)?;
             }
@@ -421,7 +469,7 @@ pub(crate) fn bench(root: &Path, args: &[&str]) -> Result<()> {
     }
     for &arch in &arches {
         let started = Instant::now();
-        let report = run_arch(root, arch, reps, tcpbench, profile)?;
+        let report = run_arch(root, arch, reps, tcpbench, ops, profile)?;
         let work = work_dir(root, arch)?;
         let text = toml::to_string(&report).map_err(|e| format!("report.toml: {e}"))?;
         let rp = work.join("report.toml");
@@ -460,7 +508,14 @@ fn work_dir(root: &Path, arch: Arch) -> Result<PathBuf> {
 }
 
 /// Every run of `arch`, then the tcpbench pairs; the report.
-fn run_arch(root: &Path, arch: Arch, reps: usize, tcpbench: bool, profile: &str) -> Result<Report> {
+fn run_arch(
+    root: &Path,
+    arch: Arch,
+    reps: usize,
+    tcpbench: bool,
+    ops: Ops,
+    profile: &str,
+) -> Result<Report> {
     let work = work_dir(root, arch)?;
     let www = work.join("www");
     fs::create_dir_all(&www).map_err(|e| format!("{}: {e}", www.display()))?;
@@ -482,9 +537,9 @@ fn run_arch(root: &Path, arch: Arch, reps: usize, tcpbench: bool, profile: &str)
             let started = Instant::now();
             let load_start = host_before();
             let one = if emibsd_turn {
-                emibsd_run(root, arch, &image, &work, rep)?
+                emibsd_run(root, arch, &image, &work, rep, ops)?
             } else {
-                openbsd_run(root, arch, &work, &server, rep)?
+                openbsd_run(root, arch, &work, &server, rep, ops)?
             };
             let system = if emibsd_turn { "emibsd" } else { "openbsd" };
             let h = host_after(system, rep, load_start);
@@ -670,7 +725,14 @@ fn host_line(h: &HostRun) -> String {
 
 /// One boot of EmiBSD: the smokes' MP kernel on the efiboot image of the staged tree
 /// (`boot` typed at efiboot's `boot> `), a fresh scratch disk as `sd0`.
-fn emibsd_run(root: &Path, arch: Arch, image: &Path, work: &Path, rep: usize) -> Result<One> {
+fn emibsd_run(
+    root: &Path,
+    arch: Arch,
+    image: &Path,
+    work: &Path,
+    rep: usize,
+    ops: Ops,
+) -> Result<One> {
     let disk = boot::disk_path_n(root, arch, Some("bench"), 0);
     let make = || -> Result<Command> {
         scratch(&disk)?;
@@ -694,7 +756,7 @@ fn emibsd_run(root: &Path, arch: Arch, image: &Path, work: &Path, rep: usize) ->
         &make,
         boot::time_limit(Duration::from_secs(600)),
     )?;
-    let micro = run_program(&mut vm, "sd0", EMIBSD_BENCH)?;
+    let micro = run_program(&mut vm, "sd0", EMIBSD_BENCH, ops)?;
     Ok(One {
         boot: boot_s,
         micro,
@@ -710,6 +772,7 @@ fn openbsd_run(
     work: &Path,
     server: &http::Server,
     rep: usize,
+    ops: Ops,
 ) -> Result<One> {
     let disk = work.join("openbsd-scratch.img");
     let make = || -> Result<Command> {
@@ -732,7 +795,7 @@ fn openbsd_run(
         ),
         boot::time_limit(Duration::from_secs(600)),
     )?;
-    let micro = run_program(&mut vm, "sd1", OPENBSD_BENCH)?;
+    let micro = run_program(&mut vm, "sd1", OPENBSD_BENCH, ops)?;
     Ok(One {
         boot: boot_s,
         micro,
@@ -770,30 +833,37 @@ fn remount_cmd(d: &str) -> String {
 }
 
 /// The scratch disk prepared, `bench all` run once as a warm-up (checked, then discarded),
-/// the disk mounted again, then `bench all` run for the record: its measurements.
-fn run_program(vm: &mut Vm, disk: &str, prog: &str) -> Result<BTreeMap<String, f64>> {
+/// the disk mounted again, then `bench all` run for the record; then `bench more` twice, the
+/// second for the record: the measurements of the passes recorded ([`Ops`]: which passes run).
+fn run_program(vm: &mut Vm, disk: &str, prog: &str, ops: Ops) -> Result<BTreeMap<String, f64>> {
     sh(
         vm,
         &setup_cmd(disk),
         boot::time_limit(Duration::from_secs(900)),
     )?;
-    let warm = sh(
-        vm,
-        &format!("{prog} all {BENCH_FILE}"),
-        boot::time_limit(Duration::from_secs(1800)),
-    )?;
-    parse_bench(&warm).map_err(|e| format!("{}: warm-up: {e}", vm.name))?;
-    sh(
-        vm,
-        &remount_cmd(disk),
-        boot::time_limit(Duration::from_secs(300)),
-    )?;
+    let mut kept = BTreeMap::new();
+    if ops == Ops::Every {
+        pass(vm, prog, "all", MICRO).map_err(|e| format!("warm-up: {e}"))?;
+        sh(
+            vm,
+            &remount_cmd(disk),
+            boot::time_limit(Duration::from_secs(300)),
+        )?;
+        kept.extend(pass(vm, prog, "all", MICRO)?);
+    }
+    pass(vm, prog, "more", MORE).map_err(|e| format!("warm-up: {e}"))?;
+    kept.extend(pass(vm, prog, "more", MORE)?);
+    Ok(kept)
+}
+
+/// `<prog> <group> FILE` run once: its measurements, which must be those of `names`.
+fn pass(vm: &mut Vm, prog: &str, group: &str, names: &[&str]) -> Result<BTreeMap<String, f64>> {
     let out = sh(
         vm,
-        &format!("{prog} all {BENCH_FILE}"),
+        &format!("{prog} {group} {BENCH_FILE}"),
         boot::time_limit(Duration::from_secs(1800)),
     )?;
-    parse_bench(&out).map_err(|e| format!("{}: {e}", vm.name).into())
+    parse_bench(&out, names).map_err(|e| format!("{}: {e}", vm.name).into())
 }
 
 /// Boots the VM `make` describes and logs in as root; the VM, the seconds from QEMU's start
@@ -963,8 +1033,8 @@ fn parse_rc(text: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
-/// `bench all`'s lines: ns per op of every [`MICRO`] measurement.
-fn parse_bench(text: &str) -> Result<BTreeMap<String, f64>> {
+/// The lines of one group ([`MICRO`] or [`MORE`]): ns per op of every measurement of `names`.
+fn parse_bench(text: &str, names: &[&str]) -> Result<BTreeMap<String, f64>> {
     let mut m = BTreeMap::new();
     for line in text.lines() {
         let Some(at) = line.find(BENCH_MARK) else {
@@ -986,7 +1056,7 @@ fn parse_bench(text: &str) -> Result<BTreeMap<String, f64>> {
         }
         m.insert(name.to_string(), ns);
     }
-    for name in MICRO {
+    for name in names {
         if !m.contains_key(*name) {
             return Err(format!("bench: no {name} line").into());
         }
@@ -1309,17 +1379,37 @@ mod tests {
 
     #[test]
     fn bench_lines_parse() {
-        let m = parse_bench(BENCH_OUT).unwrap();
+        let m = parse_bench(BENCH_OUT, MICRO).unwrap();
         assert_eq!(m.len(), 7);
         assert_eq!(m["pagefault"], 5120.0);
         assert_eq!(m["fileread"], 345678.0);
         assert_eq!(m["filecreate"], 98765.0);
         assert_eq!(m["nullsys"], 321.0);
         // A missing measurement, a malformed line and no operations are errors.
-        assert!(parse_bench("@@BENCH pagefault 1 1\n").is_err());
-        assert!(parse_bench(&BENCH_OUT.replace("pipe 45678 5000", "pipe x 5000")).is_err());
-        assert!(parse_bench(&BENCH_OUT.replace("pipe 45678 5000", "pipe 45678")).is_err());
-        assert!(parse_bench(&BENCH_OUT.replace("pipe 45678 5000", "pipe 45678 0")).is_err());
+        assert!(parse_bench("@@BENCH pagefault 1 1\n", MICRO).is_err());
+        assert!(parse_bench(&BENCH_OUT.replace("pipe 45678 5000", "pipe x 5000"), MICRO).is_err());
+        assert!(parse_bench(&BENCH_OUT.replace("pipe 45678 5000", "pipe 45678"), MICRO).is_err());
+        assert!(parse_bench(&BENCH_OUT.replace("pipe 45678 5000", "pipe 45678 0"), MICRO).is_err());
+    }
+
+    #[test]
+    fn the_two_groups_are_read_apart() {
+        const OUT: &str = "@@BENCH munmap 900123 20\r\n@@BENCH mprotect 70123 100\r\n\
+            @@BENCH mlock 150123 100\r\n@@BENCH readdir 250123 100\r\n\
+            @@BENCH sockpair 60123 5000\r\n@@RC 0\r\n";
+        let m = parse_bench(OUT, MORE).unwrap();
+        assert_eq!(m.len(), 5);
+        assert_eq!(m["munmap"], 900_123.0);
+        assert_eq!(m["sockpair"], 60123.0);
+        // One group's output is not the other's.
+        assert!(parse_bench(OUT, MICRO).is_err());
+        assert!(parse_bench(BENCH_OUT, MORE).is_err());
+        // Every measurement of both has its row, and no row lacks its measurement.
+        let rows: Vec<&str> = KINDS.iter().map(|k| k.name).collect();
+        let mut want = vec!["boot", "tcpbench"];
+        want.extend(MICRO.iter().chain(MORE));
+        assert_eq!(rows.len(), want.len());
+        assert!(want.iter().all(|n| rows.contains(n)));
     }
 
     #[test]
