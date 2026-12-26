@@ -61,10 +61,8 @@ down: `abi` for a system call, `kernel::trap` for a fault, a signal and the work
 return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave the kernel.
 `abi` registers nothing (`abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone;
 `ChildFn` went with decision 56's E1); `SyscallFn` and the user half of `TrapHandler` are
-gone with them. What still goes up below `entry` is a registration made by `bsd`'s boot glue
-before `main()`, each with its date: `bsd`'s interrupt dispatch (N7; `CpuHooks` gone at N7.2c c2), the
-registered interrupt handlers, the debugger and the thread start, plus the bridge
-implementations. This is the whole of it:
+gone with them. What still goes up below `entry` is a registration that the kernel's own start makes
+around the machine's early init (`kernel::base::init`, N9.14), for good; section 0.2 has the table of them. This is the whole of it:
 
 ```mermaid
 sequenceDiagram
@@ -72,9 +70,10 @@ sequenceDiagram
     participant K as kernel
     participant E as entry
     participant A as abi (linked in)
-    participant B as bsd (until N9)
-    HAL->>HAL: init hardware
-    B->>HAL: register the bridge impls (dyn Trait in OnceStatic)
+    participant B as stand (the image)
+    HAL->>B: _start: bl kernel_start (the LoaderArgs)
+    B->>K: kernel::base::init::start (the ABI's facts and the build's strings)
+    K->>HAL: register_early, initarm, register_late (dyn Trait in OnceStatic), then main
     Note over HAL: abi registers nothing. From here every trap from userland: hal's vectors save the registers and bl entry_user_trap (no pointer)
     HAL->>E: the Arrival and the vector slot
     E->>A: a system call: abi's svc (the registers as UserRegs, decision 53)
@@ -84,7 +83,7 @@ sequenceDiagram
 ```
 
 
-Dependencies, one direction: `bsd → abi → kernel → hal` and `bsd → kernel`, `bsd → hal`, and every one of
+Dependencies, one direction: `stand → entry → abi → kernel → hal`, and every one of
 these crates `→ sysdefs` (decision 54, the user, 2026-11-26: the basic types in one leaf crate under every
 layer, instead of each layer inventing its own; `abi` names it freely, and `hal` holds only mechanism);
 `entry → abi, kernel, hal` (calls down only; nothing depends on `entry` but the image crate, and `hal`
@@ -92,9 +91,9 @@ reaches it by the one link-time symbol, never by a dependency);
 `abi` calls the kernel directly, and only through `kernel::api`, one function per system
 call (decision 52: the `KernelApi` table of `hal::api`, needed while `abi` was a loadable
 module, is gone, so a system call is a direct call where it was an indirect one). Only the
-image crate names `abi` and `entry` (`bsd` until N9, then the `kernel` + `abi` + `entry` + `hal` binary); `kernel`
-and `hal` never name `abi` or `entry`, and `kernel`, `abi` and `entry` never name `bsd`. Arrows up exist only as
-registrations made by `bsd`'s boot glue before `main()` (listed above) and the two link-time calls,
+image crate names `abi` and `entry` (`stand`, `sys/stand/`; `bsd` until N9.14); `kernel`
+and `hal` never name `abi` or `entry`, and nothing names `bsd` or `stand`. Arrows up exist only as
+registrations that `kernel::base::init` makes before `main()` (0.2) and the two link-time calls,
 `entry_user_trap` and `kernel_start`.
 
 
