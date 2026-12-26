@@ -8,4 +8,4 @@ Read the topic of the failure first: it may already be known.
 - [Host unit-test flakes, shared globals, reset rules, test-race tricks](host-tests.md) — 19 lessons
 - [ddb, arm64 MP/IPI/GIC, traps, CPU features (SVE, BTI)](ddb-arm64-mp.md) — 18 lessons
 - [Smokes, QEMU, diff-openbsd oracle, userland behaviour seen in smokes](smokes-and-oracle.md) — 36 lessons
-- [Kernel diagnosis tricks (vm, proc), worktree guard, machine lock, macOS quirks](tooling-and-machine.md) — 10 lessons
+- [Kernel diagnosis tricks (vm, proc), worktree guard, machine lock, macOS quirks](tooling-and-machine.md) — 11 lessons
