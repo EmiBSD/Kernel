@@ -86,6 +86,7 @@ use hal::mem::pool::{BoxPool, PR_LIMITFAIL, PR_WAITOK, Pooled};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Divisible, ExclGuarded};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO};
 use sysdefs::net::pfvar::{
     FP_CLASS_BITS, FP_SUBTYPE_BITS, FP_VERSION_BITS, PF_OSFP_ANY, PF_OSFP_DF, PF_OSFP_INET6,
     PF_OSFP_LEN, PF_OSFP_MAXTTL_OFFSET, PF_OSFP_MSS_DC, PF_OSFP_MSS_MOD, PF_OSFP_PSIZE_DC,
@@ -103,9 +104,6 @@ use sysdefs::netinet::tcp::{
     TCPOPT_TIMESTAMP, TCPOPT_WINDOW, TH_ACK, TH_SYN, Tcphdr,
 };
 
-#[cfg(test)]
-use crate::base::log::LOG_NOTICE;
-use crate::base::log::{LOG_DEBUG, LOG_INFO};
 use crate::base::prf::Str;
 use crate::net::pf::pd::{PfPdesc, PfPdescHdr, pf_pull_hdr};
 use crate::net::pf::pf_ruleset::dpfprintf;
@@ -113,6 +111,8 @@ use crate::net::pf::pfvar::made;
 use crate::net::pf::pfvar_priv::{PF_LOCK, PfWrite, pf_lock};
 use crate::netinet::if_ether::InAddrFmt;
 use crate::netinet6::nd6::In6Ntop;
+#[cfg(test)]
+use sysdefs::base::syslog::LOG_NOTICE;
 
 /// `SMART_MSS`: the MSS some NAT devices and DSL routers put in place of the sender's, whose
 /// window stays a multiple of its own.

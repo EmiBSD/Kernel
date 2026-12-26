@@ -122,6 +122,7 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Off;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::stat::{APPEND, IMMUTABLE};
@@ -155,7 +156,7 @@ use super::map::{
     uvm_unmap_remove, wire_limits_ok,
 };
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_SYNCIO};
-use super::proc::{BOGO_PC, KbindSlot, LOG_NOTICE};
+use super::proc::{BOGO_PC, KbindSlot};
 use super::types::{
     PROT_MASK, UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_NOFAULT,
     UVM_FLAG_OVERLAY, UVM_FLAG_STACK, UVM_FLAG_UNMAP, UVM_UNKNOWN_OFFSET, VmProt, Voff,

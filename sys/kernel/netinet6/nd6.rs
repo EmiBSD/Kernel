@@ -227,6 +227,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::rwlock::{RW_READ, RW_WRITE};
 use sysdefs::base::endian::{htonl, htons, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO};
 use sysdefs::net::if_::{IFF_MULTICAST, IFT_CARP, IFT_ETHER, IFT_IEEE80211, SockaddrDl};
 use sysdefs::net::route::{
     RTAX_DST, RTAX_GATEWAY, RTF_ANNOUNCE, RTF_CACHED, RTF_CLONING, RTF_GATEWAY, RTF_HOST,
@@ -253,7 +254,6 @@ use sysdefs::netinet6::nd6::{
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_DEBUG, LOG_INFO};
 use crate::base::prf::{Str, log, printf};
 use crate::base::task::{Task, task_add};
 use crate::net::if_::{IFNETLIST, IfRef, if_output_ml, ifaof_ifpforaddr, net_tq, with_net_held};

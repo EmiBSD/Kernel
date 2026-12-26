@@ -27,9 +27,6 @@
 //! `textvp` since N5.3, `pledge_protexec` the kernel's since N8.9c). Nothing is registered
 //! here.
 
-/// `LOG_NOTICE`: normal but significant condition (`<sys/syslog.h>`).
-pub const LOG_NOTICE: i32 = 5;
-
 /// `BOGO_PC`: a program counter no thread can have (`<sys/proc.h>`, `(u_long)-1`).
 pub const BOGO_PC: usize = usize::MAX;
 

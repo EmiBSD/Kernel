@@ -157,6 +157,7 @@ use core::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_INFO;
 use sysdefs::proc::sysctl::{
     KERN_TIMECOUNTER_CHOICE, KERN_TIMECOUNTER_HARDWARE, KERN_TIMECOUNTER_TICK,
     KERN_TIMECOUNTER_TIMESTEPWARNINGS,
@@ -175,9 +176,6 @@ pub use sysdefs::time::timetc::{TK_VERSION, Timekeep, TimekeepAtomic};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::base::sysctl::{self, SysctlNode, SysctlReq};
-
-/// `LOG_INFO` (`<sys/syslog.h>`): the priority of a clock step's log line.
-const LOG_INFO: i32 = 6;
 
 /// The `get_timecount` half of `struct timecounter`: what a counter's driver implements
 /// (`tc_priv` is `self`). The values are read once, by [`tc_init`] (`[I]` in the C).

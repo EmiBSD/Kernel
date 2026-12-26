@@ -116,6 +116,7 @@ use hal::vm::param::atop;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::{Dev, Pid, Uid, minor};
 use sysdefs::file::fcntl::FWRITE;
 use sysdefs::net::if_::IFNAMSIZ;
@@ -127,7 +128,6 @@ use sysdefs::net::pfvar::*;
 use sysdefs::netinet::ip_icmp::ICMP_MAXTYPE;
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_NOTICE;
 use crate::base::sysctl::{SECURELEVEL, SysctlReq, physmem, rdstruct};
 use crate::base::task::{SYSTQMP, task_add};
 use crate::dev::conf::{CharDevice, D_CLONE};

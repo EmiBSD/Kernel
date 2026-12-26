@@ -101,6 +101,7 @@ use core::mem::offset_of;
 
 use hal::mem::pool::PoolArc;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_NOTICE};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     PF_AFRT, PF_DROP, PF_IN, PF_OUT, PF_PASS, PF_SK_STACK, PF_SK_WIRE, PF_WSCALE_MASK,
@@ -116,7 +117,6 @@ use sysdefs::netinet::tcp::Tcphdr;
 use sysdefs::netinet::udp::Udphdr;
 
 use crate::assert::kpanic;
-use crate::base::log::{LOG_DEBUG, LOG_NOTICE};
 use crate::net::if_::unhandled_af;
 use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_copyback};
 use crate::net::pf::cksum::{pf_patch_16, pf_patch_16_at, pf_patch_32_at};

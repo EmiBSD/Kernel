@@ -36015,7 +36015,7 @@ rust = "sys/kernel/base/log.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_log.rs", "sys/sys/msgbuf.rs", "sys/sys/syslog.rs"]
 status = "redesigned"
-notes = "N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch"
+notes = "N9.0.10b: <sys/syslog.h>'s names are sysdefs::base::syslog's, but LOG_PRINTF (_KERNEL). N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/kern/subr_log.rs::init_static_msgbuf"
 native = ["initmsgbuf"]
@@ -44101,6 +44101,12 @@ rust = "sys/lib/sysdefs/file/uio.rs"
 lz = ["sys/sys/uio.rs"]
 status = "redesigned"
 notes = "N9.0.10b: <sys/uio.h>'s struct iovec, enum uio_rw, enum uio_seg and UIO_MAXIOV, from kernel::file::uio"
+
+[[module]]
+rust = "sys/lib/sysdefs/base/syslog.rs"
+lz = ["sys/sys/syslog.rs"]
+status = "redesigned"
+notes = "N9.0.10b: <sys/syslog.h>'s priorities, facilities, options and LIOCSFD, from kernel::base::log"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/proc_.rs"

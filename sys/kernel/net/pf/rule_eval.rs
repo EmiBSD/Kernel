@@ -166,6 +166,7 @@ use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::rwlock::Guarded;
 use hal::sync::smr;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
+use sysdefs::base::syslog::{LOG_ERR, LOG_NOTICE};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     LCNT_STATES, PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_NOROUTE, PF_ADDR_RANGE,
@@ -187,13 +188,11 @@ use sysdefs::net::pfvar::{
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{ICMP6_ECHO_REQUEST, ND_NEIGHBOR_ADVERT, ND_REDIRECT};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
-use sysdefs::netinet::ip_icmp::ICMP_ECHO;
-use sysdefs::netinet::ip_icmp::icmp_infotype;
+use sysdefs::netinet::ip_icmp::{ICMP_ECHO, icmp_infotype};
 use sysdefs::netinet::tcp::{TH_ACK, TH_FIN, TH_RST, TH_SYN};
 use sysdefs::netinet::tcp_fsm::{TCPS_CLOSED, TCPS_SYN_SENT};
 
 use crate::assert::kpanic;
-use crate::base::log::{LOG_ERR, LOG_NOTICE};
 use crate::dev::rnd::{arc4random, arc4random_uniform};
 use crate::net::if_::{if_congested, if_get_smr};
 use crate::net::if_pflog::pflog_packet;

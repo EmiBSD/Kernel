@@ -99,6 +99,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::{Off, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_CREAT, O_NOFOLLOW, O_NONBLOCK};
 use sysdefs::file::stat::{S_IRUSR, S_IWUSR};
@@ -111,7 +112,6 @@ use sysdefs::sig::signal::{SIGKILL, sigmask};
 use super::coredump_elf::{CoreImage, coredump_elf};
 use super::cred::CredRef;
 use super::{ProcGlue, Thread, suser};
-use crate::base::log::LOG_ERR;
 use crate::base::prf::{Str, snprintf};
 use crate::fs::buf::MAXPHYS;
 use crate::fs::lookup::ndinit;

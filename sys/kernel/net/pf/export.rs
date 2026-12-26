@@ -84,6 +84,7 @@ use hal::ds::owned::OwnedList;
 use hal::mem::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_WAITOK, PoolArc};
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFQ_MAXPRIO;
 use sysdefs::net::pfvar::{
@@ -97,7 +98,6 @@ use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6};
 use core::sync::atomic::Ordering;
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_NOTICE;
 use crate::base::prf::Str;
 use crate::net::pf::pd::{pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_unref};

@@ -291,6 +291,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PZERO;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::base::syslog::LOG_WARNING;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::dev::wscons::io::{
@@ -327,7 +328,6 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
 use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::LOG_WARNING;
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::task::{SYSTQ, Task, task_add, taskq_del_barrier};

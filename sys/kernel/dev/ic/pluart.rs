@@ -157,6 +157,7 @@ use hal::mem::pool::{AnyArc, PoolArc};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::PCATCH;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_WARNING;
 use sysdefs::base::types::{Dev, Paddr, makedev, minor};
 use sysdefs::dev::termios::{
     B38400, CLOCAL, CRTSCTS, CS5, CS6, CSIZE, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCGFLAGS, TIOCMBIC,
@@ -170,7 +171,6 @@ use sysdefs::dev::tty::{
 use sysdefs::file::fcntl::O_NONBLOCK;
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
 use crate::ddb::trap::console_break;
 use crate::dev::arm64::intr::IntrHandle;

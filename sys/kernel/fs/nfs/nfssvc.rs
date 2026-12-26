@@ -215,6 +215,7 @@ use hal::sync::sleep::{INFSLP, PCATCH, tsleep_nsec, wakeup};
 use hal::sync::slot::LoanSlot;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Pid;
 use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{
@@ -237,7 +238,6 @@ use super::nfsproto::{
     NFS_MAXDATA, NFS_MAXDGRAMDATA, NFS_MAXPACKET, NFS_NPROCS, NFS_V2MAXDATA, NFSX_UNSIGNED,
 };
 use crate::assert::kpanic;
-use crate::base::log::LOG_NOTICE;
 use crate::file::descrip::closef;
 use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;

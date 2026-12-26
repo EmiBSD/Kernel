@@ -1458,7 +1458,7 @@ pub fn in6_prefixlen2mask(maskp: &mut In6Addr, len: i32) {
     // sanity check
     if !(0..=128).contains(&len) {
         crate::base::prf::log(
-            crate::base::log::LOG_ERR,
+            sysdefs::base::syslog::LOG_ERR,
             format_args!("in6_prefixlen2mask: invalid prefix length({len})\n"),
         );
         return;

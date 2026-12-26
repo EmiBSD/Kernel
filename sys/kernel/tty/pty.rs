@@ -334,7 +334,7 @@ pub fn check_pty<G: ProcGlue>(dev: Dev) -> Result<(), Errno> {
             drop(w);
             // tablefull("pty"): log(LOG_ERR, "%s: table is full\n", tab)
             crate::base::prf::log(
-                crate::base::log::LOG_ERR,
+                sysdefs::base::syslog::LOG_ERR,
                 format_args!("pty: table is full\n"),
             );
             return Err(Errno::ENXIO);

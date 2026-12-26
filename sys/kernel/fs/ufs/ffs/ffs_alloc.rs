@@ -121,6 +121,7 @@ use hal::random::arc4random;
 use hal::random::arc4random_uniform;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::{Daddr, Ino, Mode, Uid};
 use sysdefs::time::_time::Timespec;
 
@@ -134,7 +135,6 @@ use super::fs::{
 #[cfg(feature = "ffs2")]
 use super::fs::{ino_to_fsba, inopb};
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
 #[cfg(feature = "ffs2")]
 use crate::fs::bio::{bawrite, getblk_whole};

@@ -158,6 +158,7 @@ use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::{Pid, Uid};
 use sysdefs::proc::proc_::{
     P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PS_CHROOT, PS_CONTROLT, PS_EMBRYO,
@@ -198,8 +199,6 @@ use crate::vm::pmap::pmap_activate;
 
 /// `PWAIT` (`<sys/param.h>`).
 const PWAIT: i32 = 32;
-/// `LOG_ERR` (`<sys/syslog.h>`).
-pub const LOG_ERR: i32 = 3;
 
 /// `nprocesses`: process 0.
 pub static NPROCESSES: AtomicI32 = AtomicI32::new(1);

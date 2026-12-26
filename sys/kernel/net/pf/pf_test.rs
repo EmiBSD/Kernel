@@ -120,6 +120,7 @@ use hal::mem::pool::{PoolArc, ThinArc};
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::endian::{htons, ntohl};
+use sysdefs::base::syslog::{LOG_ERR, LOG_NOTICE};
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::if_::IFT_ENC;
 use sysdefs::net::pfvar::{
@@ -141,7 +142,6 @@ use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_addr_loopback};
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::kassert;
-use crate::base::log::{LOG_ERR, LOG_NOTICE};
 use crate::net::if_pflog::pflog_packet;
 use crate::net::if_pfsync::{pfsync_defer, pfsync_tell, pfsync_update_state};
 use crate::net::if_var::{AtomicCell, Ifnet};

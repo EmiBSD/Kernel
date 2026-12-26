@@ -119,6 +119,7 @@ use hal::sync::rwlock::{ExclGuarded, RW_WRITE};
 use hal::user::bytes_of_mut;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO, LOG_NOTICE, LOG_WARNING};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     NCNT_FRAG_INSERT, NCNT_FRAG_REMOVALS, NCNT_FRAG_SEARCH, PF_DROP, PF_FRAG_ENTRY_LIMIT,
@@ -144,7 +145,6 @@ use sysdefs::netinet6::ip6_var::Ip6statCounters;
 use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE, LOG_WARNING};
 use crate::dev::rnd::arc4random;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::Ifnet;

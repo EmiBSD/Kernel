@@ -132,6 +132,7 @@ use hal::ds::owned::{OwnedEntry, SecondaryRef};
 use hal::mem::pool::{PR_NOWAIT, PoolArc, PoolBox};
 use hal::sync::rwlock::{Witness, WriteWitness};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_NOTICE};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     FCNT_STATE_INSERT, FCNT_STATE_SEARCH, PF_IN, PF_INOUT, PF_OUT, PF_PEER_BOTH, PF_PEER_DST,
@@ -146,7 +147,6 @@ use sysdefs::netinet::tcp_fsm::{TCPS_CLOSED, TCPS_FIN_WAIT_2};
 use sysdefs::netinet6::in6::{__IPV6_ADDR_INT32_MLL, __IPV6_ADDR_INT32_ONE};
 
 use crate::assert::kassert;
-use crate::base::log::{LOG_DEBUG, LOG_NOTICE};
 use crate::net::pf::link::pf_state_key_unlink_inpcb;
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_if::pfi_kif_ref;

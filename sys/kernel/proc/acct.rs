@@ -145,6 +145,7 @@ use hal::sync::rwlock::Rwlocked;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::_MAXCOMLEN;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Dev;
 use sysdefs::file::fcntl::{FWRITE, O_APPEND};
 use sysdefs::fs::mount::Statfs;
@@ -170,8 +171,6 @@ const EXPSIZE: u32 = 3;
 const MAXFRACT: u64 = (1 << MANTSIZE) - 1;
 /// `PPAUSE`.
 pub(crate) const PPAUSE: i32 = 40;
-/// `LOG_NOTICE`.
-const LOG_NOTICE: i32 = 5;
 
 /// An open accounting file (`acctp`/`savacctp`, a `VREG` vnode opened `FWRITE | O_APPEND`):
 /// [`AcctVnode`], or a test's double.

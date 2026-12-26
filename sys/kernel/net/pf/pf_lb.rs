@@ -234,6 +234,7 @@ use hal::mem::pool::PoolArc;
 use hal::random::{arc4random, arc4random_uniform};
 use libkern::hash::siphash::{SipHash24, SiphashKey};
 use sysdefs::base::endian::{htons, ntohs};
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO, LOG_NOTICE};
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_IN, PF_MATCH, PF_OUT, PF_POOL_BITMASK, PF_POOL_LEASTSTATES,
@@ -246,7 +247,6 @@ use sysdefs::netinet::icmp6::{ICMP6_ECHO_REPLY, ICMP6_ECHO_REQUEST};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
 use sysdefs::netinet::ip_icmp::{ICMP_ECHO, ICMP_ECHOREPLY};
 
-use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE};
 use crate::net::if_::unhandled_af;
 use crate::net::pf::pd::{PfPdesc, pf_aneq, pf_pkt_hash};
 use crate::net::pf::pf_ruleset::dpfprintf;

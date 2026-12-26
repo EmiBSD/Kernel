@@ -177,6 +177,7 @@ use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO, LOG_WARNING};
 use sysdefs::base::types::InPort;
 use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT, DLT_LOOP};
 use sysdefs::net::if_::{
@@ -238,7 +239,6 @@ use super::wg_noise::{
     noise_remote_set_psk,
 };
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_WARNING};
 use crate::base::prf::Str;
 use crate::base::task::{
     SharedTaskFn, TASKQ_MPSAFE, Task, TaskqRef, task_add, taskq_barrier, taskq_create,

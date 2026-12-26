@@ -141,6 +141,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::endian::htons;
+use sysdefs::base::syslog::{LOG_ERR, LOG_INFO};
 use sysdefs::net::if_::{
     IFF_RUNNING, IFF_UP, IFNAMSIZ, IFT_CARP, IFT_ETHER, IFT_IEEE1394, IFT_IEEE80211,
     IFT_PROPVIRTUAL, SockaddrDl,
@@ -166,7 +167,6 @@ use sysdefs::netinet6::in6_var::{IN6_IFF_ANYCAST, IN6_IFF_DUPLICATED, IN6_IFF_TE
 use sysdefs::netinet6::nd6::{ND6_LLINFO_INCOMPLETE, ND6_LLINFO_REACHABLE, ND6_LLINFO_STALE};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_ERR, LOG_INFO};
 use crate::base::prf::{Str, log};
 use crate::net::if_::{IfRef, if_isconnected};
 use crate::net::if_var::{AtomicCell, Ifaddr, IfaddrRef, Ifnet};

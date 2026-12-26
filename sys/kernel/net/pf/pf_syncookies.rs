@@ -110,6 +110,7 @@ use hal::mem::explicit_bzero;
 use libkern::hash::siphash::{AtomicSiphashKey, SIPHASH_KEY_LENGTH, SiphashKey};
 use sysdefs::base::endian::ntohl;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_WARNING;
 use sysdefs::net::pfvar::{
     LCNT_SYNCOOKIES_SENT, LCNT_SYNCOOKIES_VALID, LCNT_SYNFLOODS, PF_SYNCOOKIES_ADAPTIVE,
     PF_SYNCOOKIES_ALWAYS, PF_SYNCOOKIES_HIWATPCT, PF_SYNCOOKIES_LOWATPCT, PF_SYNCOOKIES_MODE_MAX,
@@ -120,7 +121,6 @@ use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::tcp::{TH_ACK, TH_SYN};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::LOG_WARNING;
 use crate::dev::rnd::arc4random_buf;
 use crate::net::mbuf::{MbufBox, PF_TAG_SYNCOOKIE_RECREATED};
 use crate::net::pf::pd::PfPdesc;

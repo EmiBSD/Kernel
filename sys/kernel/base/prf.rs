@@ -142,7 +142,7 @@ pub use hal::prf::{log, printf};
 use hal::sync::klock;
 use hal::sync::mutex::RawMutex;
 
-use crate::base::log::{Buf, LOG_ERR, LOG_INFO, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
+use crate::base::log::{Buf, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
 use crate::base::panic;
 use crate::ddb::output::db_printf;
 use crate::ddb::var::ddb;
@@ -150,6 +150,7 @@ use crate::dev::cons::cnputc;
 use crate::proc::{ProcGlue, SessionRef, Thread};
 use crate::tty::{Tty, constty, session_tty, set_constty, tputchar, tputchar_try, ttycheckoutq};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_ERR, LOG_INFO};
 use sysdefs::proc::proc_::PS_CONTROLT;
 
 // flags for kprintf
