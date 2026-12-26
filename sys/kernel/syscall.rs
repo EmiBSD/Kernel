@@ -949,13 +949,15 @@ mod tests {
     fn a_call_from_libc_borrows_one_pin_table() {
         let w = on_stack(4345);
         let pr = w.p.process();
+        // Away from the program's own region, which `on_stack` puts at 0x1000_0000.
+        const LIBC: usize = 0x2000_0000;
         let mut pins = [0u32; 32];
         pins[SYS_getpid as usize] = 0x40;
         pins[SYS_read as usize] = u32::MAX;
-        drop(pr.ps_libcpin.replace(table(0x1000_0000, &pins)));
+        drop(pr.ps_libcpin.replace(table(LIBC, &pins)));
         pr.ps_pin.update(|_| {
             for (code, at) in [(SYS_getpid, 0x40), (SYS_read, 0x100)] {
-                let pc = 0x1000_0000 + at + SVC_LEN;
+                let pc = LIBC + at + SVC_LEN;
                 assert_eq!(pin_check_at(w.p, code as Register, pc), Ok(()), "{code}");
             }
         });
