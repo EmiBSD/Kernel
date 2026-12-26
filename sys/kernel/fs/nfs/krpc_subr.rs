@@ -120,6 +120,7 @@
 use hal::cpu::intr::IPL_NONE;
 use hal::sync::mutex::Mutexed;
 use hal::user::bytes_of;
+use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::mbuf::{MT_DATA, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{AF_INET, SO_BROADCAST, SO_RCVTIMEO, SOCK_DGRAM, SOL_SOCKET};
@@ -127,6 +128,7 @@ use sysdefs::netinet::in_::{
     INADDR_ANY, IP_PORTRANGE, IP_PORTRANGE_DEFAULT, IP_PORTRANGE_LOW, IPPROTO_IP, IPPROTO_UDP,
     InAddr, SockaddrIn,
 };
+use sysdefs::time::time_::Timeval;
 
 use super::nfsm_subs::{XdrReader, XdrWriter, nfsm_rndup};
 use super::rpcv2::{RPC_REPLY, RPCAUTH_MAXSIZ, RPCAUTH_UNIX};
@@ -143,8 +145,6 @@ use crate::net::socket::{
 };
 use crate::netinet::if_ether::InAddrFmt;
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timeval;
-use sysdefs::base::errno::Errno;
 
 /// `PMAPPORT`: RPC definitions for the portmapper.
 pub const PMAPPORT: u16 = 111;

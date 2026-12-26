@@ -117,7 +117,7 @@
 //! - `<machine/spinlock.h>`'s word and values are `hal::sync::spinlock`'s, one definition for both
 //!   machines (LZ's `MachineSpinlock` trait is not taken).
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{Timespec, TimespecExt};
 use core::pin::{Pin, pin};
 use core::ptr;
 
@@ -132,7 +132,6 @@ use sysdefs::base::errno::Errno;
 
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::{sleep_finish, sleep_setup, wakeup_n_locked};
-use crate::time::clock::Timespec;
 use crate::time::clock_gettime;
 
 /// `TSLP_BUCKET_BITS`.
@@ -463,7 +462,7 @@ mod tests {
     use crate::proc::{P_INSCHED, Process, SSLEEP};
     use crate::sched::tests::{SchedGlue, T, TABLES, VCPUS, run_as, setup, thread};
     use crate::testutil;
-    use crate::time::CLOCK_MONOTONIC;
+    use sysdefs::time::_time::CLOCK_MONOTONIC;
 
     type G = SchedGlue;
 

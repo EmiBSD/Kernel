@@ -14912,56 +14912,11 @@ license = "Intel's EFI notice"
 rust = "sys/lib/sysdefs/time/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::clock_type"
-native = ["sys/kernel/time/mod.rs::clock_type"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::clock_ptid"
-native = ["sys/kernel/time/mod.rs::clock_ptid"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_REALTIME"
-native = ["sys/kernel/time/mod.rs::CLOCK_REALTIME"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_PROCESS_CPUTIME_ID"
-native = ["sys/kernel/time/mod.rs::CLOCK_PROCESS_CPUTIME_ID"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_MONOTONIC"
-native = ["sys/kernel/time/mod.rs::CLOCK_MONOTONIC"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_THREAD_CPUTIME_ID"
-native = ["sys/kernel/time/mod.rs::CLOCK_THREAD_CPUTIME_ID"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_UPTIME"
-native = ["sys/kernel/time/mod.rs::CLOCK_UPTIME"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_BOOTTIME"
-native = ["sys/kernel/time/mod.rs::CLOCK_BOOTTIME"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::Itimerspec"
-native = ["sys/kernel/time/mod.rs::Itimerspec"]
-kind = "moved"
+notes = "N9.0.10b: the CLOCK_* ids, __CLOCK_TYPE and __CLOCK_PTID (clock_type, clock_ptid) and struct itimerspec, taken from kernel::time. N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec::new"
-native = ["sys/kernel/time/mod.rs::Itimerspec"]
+native = ["Itimerspec"]
 kind = "merged"
 
 [[module.fn]]
@@ -14975,6 +14930,12 @@ lz = "sys/sys/_time.rs::TIMER_ABSTIME"
 native = []
 kind = "dropped"
 reason = "flags of clock_nanosleep and timer_settime, which the kernel does not have: nothing read them"
+
+[[module]]
+rust = "sys/lib/sysdefs/time/time_.rs"
+lz = ["sys/sys/time.rs"]
+status = "redesigned"
+notes = "N9.0.10b: what <sys/time.h> shows a program (struct timeval, timezone, itimerval, clockinfo and bintime, ITIMER_*), taken from kernel::time and bound to the C header by c_abi!; the arithmetic of a timeval and a bintime is kernel::time::clock's TimevalExt and BintimeExt"
 
 [[module]]
 rust = "sys/bsd/sys/buf.rs"
@@ -21685,7 +21646,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/time/timetc.rs"
 lz = ["sys/sys/timetc.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
+notes = "N9.0.10b: the times of struct timekeep are time_'s Bintime, the header's one struct bintime; TkBintime is gone. N9.0.7: c_abi! binds it to its C header. N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/siginfo.rs"
@@ -29309,7 +29270,7 @@ rust = "sys/kernel/time/clock.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_clock.rs", "sys/sys/time.rs"]
 status = "redesigned"
-notes = "N9.5: statclock (kern_clock.c) over the CPU's SchedCpu, looked up once, and profclock_period; N4.1: ticks (TICKS, ticks()) moved from kern_clock.c's port, which re-exports them; the kernel's Timespec (timespecadd/sub/cmp, NSEC_TO_TIMESPEC as methods and Ord); nanouptime(9) over the Uptime bridge (bridges.toml, bsd's kern_tc until N4.8; N5.0: the bridge is gone, nanouptime, getnanouptime, nanotime and nanoboottime are kernel::time::tc's readers re-exported). N4.8a (decision 8): the kernel's one struct timespec, timeval and bintime, repr(C) and AbiPod (hal::abi_pod!), the time.h macros as methods (bintimeadd/sub/addfrac, TIMECOUNT_TO_BINTIME, BINTIME_TO_*, TIMESPEC_TO_*, *_TO_NSEC, timerisset/isvalid, ...); kernel::proc::resource::Timeval and kernel::file::pipe::Timespec re-export them"
+notes = "N9.0.10b: struct timeval and bintime are sysdefs'; their macros' arithmetic is TimevalExt and BintimeExt here, as Timespec's is TimespecExt. N9.5: statclock (kern_clock.c) over the CPU's SchedCpu, looked up once, and profclock_period; N4.1: ticks (TICKS, ticks()) moved from kern_clock.c's port, which re-exports them; the kernel's Timespec (timespecadd/sub/cmp, NSEC_TO_TIMESPEC as methods and Ord); nanouptime(9) over the Uptime bridge (bridges.toml, bsd's kern_tc until N4.8; N5.0: the bridge is gone, nanouptime, getnanouptime, nanotime and nanoboottime are kernel::time::tc's readers re-exported). N4.8a (decision 8): the kernel's one struct timespec, timeval and bintime, repr(C) and AbiPod (hal::abi_pod!), the time.h macros as methods (bintimeadd/sub/addfrac, TIMECOUNT_TO_BINTIME, BINTIME_TO_*, TIMESPEC_TO_*, *_TO_NSEC, timerisset/isvalid, ...); kernel::proc::resource::Timeval and kernel::file::pipe::Timespec re-export them"
 
 [[module.fn]]
 lz = "sys/sys/time.rs::Timespec"
@@ -29321,20 +29282,6 @@ lz = "sys/sys/time.rs::Timespec::new"
 native = ["sys/lib/sysdefs/file/stat.rs::Timespec::new"]
 kind = "moved"
 
-[[module.fn]]
-lz = "sys/sys/time.rs::Timezone"
-native = ["sys/kernel/time/mod.rs::Timezone"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/time.rs::Itimerval"
-native = ["sys/kernel/time/mod.rs::Itimerval"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/time.rs::Clockinfo"
-native = ["sys/kernel/time/mod.rs::Clockinfo"]
-kind = "moved"
 [[module.fn]]
 lz = "sys/kern/kern_clock.rs::tvtohz"
 native = ["tstohz"]

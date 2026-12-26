@@ -61,6 +61,7 @@
 use hal::dev::mmio::{DevCache, Mmio, Reg, RegBlock};
 use hal::mem::malloc::{M_NOWAIT, MBox};
 use sysdefs::base::errno::Errno;
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -69,7 +70,6 @@ use crate::dev::device::{
     DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::ofw::fdt::OF_is_compatible;
-use crate::time::clock::Timeval;
 use crate::time::{Todr, todr_attach};
 
 /// The PL031's registers, up to `RTCICR`.

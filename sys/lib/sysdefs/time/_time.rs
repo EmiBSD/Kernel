@@ -46,25 +46,29 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/_time.h>`: `CLOCKS_PER_SEC` and `__CLOCK_ENCODE`.
+//! `<sys/_time.h>`: the clocks of `clock_gettime(2)`, a thread's or a process's clock id, and
+//! `struct itimerspec`.
 //!
 //! Upstream: sys/sys/_time.h @ 3ce1f3f79392
 //! LZ: sys/sys/_time.rs@e8249449d905
 //!
-//! `struct timespec`, which this header also declares, is [`crate::file::stat::Timespec`]. The
-//! clock ids, `struct itimerspec` and the two macros that take an id apart are still the
-//! kernel's (`kernel::time`) and `bsd`'s (`sys/_time.rs`, which re-exports this module's
-//! names), and come here with N9.0's batch from `kernel`.
+//! `struct timespec`, which this header also declares, is [`crate::file::stat::Timespec`].
 //!
 //! ## Redesign
 //! - N9.0.1: moved out of `bsd` before it is deleted, unchanged: `__CLOCK_ENCODE` is a
 //!   lower-case `const fn`.
+//! - N9.0.10b: the clock ids, `struct itimerspec` and the two macros that take an id apart
+//!   moved from `kernel::time`, unchanged.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
 use crate::base::types::Clockid;
+use crate::file::stat::Timespec;
 
-crate::c_abi! {}
+crate::c_abi! {
+    after "sys/types.h";
+    struct itimerspec = Itimerspec;
+}
 
 /// `CLOCKS_PER_SEC`.
 pub const CLOCKS_PER_SEC: i32 = 100;
@@ -73,6 +77,54 @@ pub const CLOCKS_PER_SEC: i32 = 100;
 pub const fn clock_encode(r#type: Clockid, id: i32) -> Clockid {
     r#type | (id << 12)
 }
+
+/// `__CLOCK_TYPE(c)`: the clock of a `pthread_getcpuclockid()` id.
+pub const fn clock_type(c: i32) -> i32 {
+    c & 0xfff
+}
+
+/// `__CLOCK_PTID(c)`: the thread of a `pthread_getcpuclockid()` id.
+pub const fn clock_ptid(c: i32) -> i32 {
+    (c >> 12) & 0xfffff
+}
+
+/// `CLOCK_REALTIME`.
+pub const CLOCK_REALTIME: i32 = 0;
+/// `CLOCK_PROCESS_CPUTIME_ID`.
+pub const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+/// `CLOCK_MONOTONIC`.
+pub const CLOCK_MONOTONIC: i32 = 3;
+/// `CLOCK_THREAD_CPUTIME_ID`.
+pub const CLOCK_THREAD_CPUTIME_ID: i32 = 4;
+/// `CLOCK_UPTIME`.
+pub const CLOCK_UPTIME: i32 = 5;
+/// `CLOCK_BOOTTIME`.
+pub const CLOCK_BOOTTIME: i32 = 6;
+
+/// `struct itimerspec`: an interval timer as timespecs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Itimerspec {
+    /// `it_interval`: timer interval.
+    pub it_interval: Timespec,
+    /// `it_value`: timer expiration.
+    pub it_value: Timespec,
+}
+
+impl Itimerspec {
+    /// All zero.
+    pub const fn new() -> Self {
+        Self {
+            it_interval: Timespec::ZERO,
+            it_value: Timespec::ZERO,
+        }
+    }
+}
+
+crate::abi_pod!(Itimerspec {
+    it_interval: Timespec,
+    it_value: Timespec
+});
 /* </CODE> */
 
 /* <TESTS> */
@@ -85,6 +137,11 @@ mod tests {
         // CLOCK_THREAD_CPUTIME_ID (4) of thread 100123.
         assert_eq!(clock_encode(4, 100_123), 0x1871_b004);
         assert_eq!(clock_encode(4, 0), 4);
+        let id = clock_encode(CLOCK_THREAD_CPUTIME_ID, 100_123);
+        assert_eq!(
+            (clock_type(id), clock_ptid(id)),
+            (CLOCK_THREAD_CPUTIME_ID, 100_123)
+        );
     }
 
     #[test]

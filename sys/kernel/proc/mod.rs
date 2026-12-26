@@ -1550,7 +1550,7 @@ pub struct PsMtx<G: ProcGlue> {
     next_seq: u64,
     /// `ps_timer[ITIMER_REAL]`: the uptime the real interval timer expires at, and its period
     /// (`kernel::time::itimer`).
-    pub itimer_real: crate::time::Itimerspec,
+    pub itimer_real: sysdefs::time::_time::Itimerspec,
 }
 
 impl<G: ProcGlue> PsMtx<G> {
@@ -1566,7 +1566,7 @@ impl<G: ProcGlue> PsMtx<G> {
             main: MainThread::None,
             opptr: None,
             next_seq: 0,
-            itimer_real: crate::time::Itimerspec::new(),
+            itimer_real: sysdefs::time::_time::Itimerspec::new(),
         }
     }
 

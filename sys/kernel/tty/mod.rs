@@ -293,6 +293,7 @@ use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
 use sysdefs::sig::signal::{
     SIGHUP, SIGINFO, SIGINT, SIGIO, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
 };
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdquad, rdstruct};
@@ -309,13 +310,14 @@ use crate::fs::spec::try_devsw;
 use crate::fs::subr::vrele;
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VREAD, vn_lock};
 use crate::fs::vops::{Cred, vop_access, vop_unlock};
-use crate::proc::resource::{Timeval, Tusage, calctsru, tuagg_sumup};
+use crate::proc::resource::{Tusage, calctsru, tuagg_sumup};
 use crate::proc::{
     I16Word, I32Word, I64Word, NO_PID, P_WEXIT, PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_PPWAIT,
     PgrpRef, ProcGlue, Process, SONPROC, SRUN, SessionRef, Thread, U8Word, pgfind, prfind,
 };
 use crate::sched::NOWAKE;
 use crate::sig::{pgsignal, prsignal, sigismasked, sigpending};
+use crate::time::clock::TimevalExt;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 use crate::tty::clist::Clist;
 

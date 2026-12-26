@@ -162,7 +162,7 @@
 //!   pinned syscalls, pledge and the row's `NOLOCK`) and `bsd`'s adapter; the kernel owns the
 //!   rows' flags at N9.1 (D-N5.4-1).
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{Timespec, TimespecExt, TimevalExt};
 use core::mem::{offset_of, size_of};
 use core::pin::Pin;
 use core::ptr;
@@ -200,6 +200,7 @@ use sysdefs::proc::pledge::{
 };
 use sysdefs::proc::unistd::{R_OK, SEEK_SET, W_OK, X_OK};
 use sysdefs::sig::signal::SIGXFSZ;
+use sysdefs::time::time_::Timeval;
 
 use super::cache::{cache_purge, cache_purgevfs};
 use super::getcwd::{M_TEMP, vfs_getcwd_common};
@@ -241,7 +242,6 @@ use crate::proc::resource::{RLIMIT_FSIZE, lim_cur_proc};
 use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, SINGLE_UNWIND, Thread, suser};
 use crate::sig::{psignal, single_thread_clear, single_thread_set};
 use crate::syscall::refreshcreds;
-use crate::time::clock::{Timespec, Timeval};
 use crate::vm::vnode::{uvm_vnp_sync, uvm_vnp_uncache};
 
 /// The vnode a successful lookup left in a `nameidata` slot.

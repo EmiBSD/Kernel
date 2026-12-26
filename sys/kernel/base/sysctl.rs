@@ -162,7 +162,7 @@
 
 use crate::ddb::usrreq::ddb_sysctl;
 use crate::ddb::var::ddb;
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{TimespecExt, TimevalExt};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 use hal::user::AbiBytes;
@@ -2588,13 +2588,13 @@ mod tests {
     use std::vec::Vec;
 
     use crate::ddb::var::DBCTL_RADIX;
-    use crate::time::clock::Timeval;
     use hal::mem::pool::PoolBox;
     use sysdefs::base::pool::KERN_POOL_NPOOLS;
     use sysdefs::base::types::Uid;
     use sysdefs::proc::sysctl::{
         CTL_DEBUG, KERN_PROC_SHOW_THREADS, KinfoFile, SYSCTL_INT_READONLY,
     };
+    use sysdefs::time::time_::Timeval;
 
     use super::*;
     use crate::proc::cred::{CredRef, Ucred};

@@ -285,6 +285,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::net::bpf::{
     BIOCDWTIMEOUT, BIOCFLUSH, BIOCGBLEN, BIOCGDIRFILT, BIOCGDLT, BIOCGDLTLIST, BIOCGETIF,
@@ -305,6 +306,7 @@ use sysdefs::net::socket::{
 };
 use sysdefs::netinet::if_ether::{ETHER_HDR_LEN, EtherVlanHeader};
 use sysdefs::sig::signal::{NSIG, SIGIO};
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, int_bounded};
@@ -329,10 +331,9 @@ use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
 use crate::net::proto::SockaddrView;
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
-use crate::time::clock::{Timeval, sec_to_nsec};
+use crate::time::clock::{TimevalExt, sec_to_nsec};
 use crate::time::tc::{microtime, nsecuptime};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `MALLOC_MAX` (`<sys/malloc.h>`): the largest `malloc(9)` request, `net.bpf.maxbufsize`'s
 /// upper bound.

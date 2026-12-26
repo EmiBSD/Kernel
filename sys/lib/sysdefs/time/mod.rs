@@ -24,5 +24,7 @@ pub mod _time;
 #[forbid(unsafe_code)]
 pub mod pclock;
 #[forbid(unsafe_code)]
+pub mod time_;
+#[forbid(unsafe_code)]
 pub mod timetc;
 /* </CODE> */

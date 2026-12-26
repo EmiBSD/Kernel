@@ -102,8 +102,8 @@ pub trait SysctlPlain: sysdefs::base::pod::AbiPod {
 
 impl<T: sysdefs::base::pod::AbiPod> SysctlPlain for T {}
 
-// `struct timeval` and `struct clockinfo` are the kernel's (`kernel::time::clock::Timeval`,
-// `kernel::time::Clockinfo`, N4.8a), `AbiPod` where they are defined.
+// `struct timeval` and `struct clockinfo` are the kernel's (`sysdefs::time::time_::Timeval`,
+// `sysdefs::time::time_::Clockinfo`, N4.8a), `AbiPod` where they are defined.
 
 // `struct diskstats`: `AbiPod` in `sysdefs::dev::disk` (N7.1d), where it moved with the disk.
 

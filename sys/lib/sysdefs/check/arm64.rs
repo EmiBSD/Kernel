@@ -17010,7 +17010,18 @@ const _: () = {
 
     c_value! {
         CLOCKS_PER_SEC = 100;
+        CLOCK_REALTIME = 0;
+        CLOCK_PROCESS_CPUTIME_ID = 2;
+        CLOCK_MONOTONIC = 3;
+        CLOCK_THREAD_CPUTIME_ID = 4;
+        CLOCK_UPTIME = 5;
+        CLOCK_BOOTTIME = 6;
     }
+    // struct itimerspec
+    c_layout! { Itimerspec: 32, 8 {
+        it_interval: 0, 16;
+        it_value: 16, 16;
+    } }
 };
 
 // time/pclock.rs: sys/pclock.h
@@ -17026,6 +17037,56 @@ const _: () = {
     }
 };
 
+// time/time_.rs: sys/time.h
+const _: () = {
+    use crate::time::time_::*;
+
+    c_value! {
+        ITIMER_REAL = 0;
+        ITIMER_VIRTUAL = 1;
+        ITIMER_PROF = 2;
+    }
+    // struct timeval
+    c_layout! { Timeval: 16, 8 {
+        tv_sec: 0, 8;
+        tv_usec: 8, 8;
+    } }
+    // struct timezone
+    c_layout! { Timezone: 8, 4 {
+        tz_minuteswest: 0, 4;
+        tz_dsttime: 4, 4;
+    } }
+    // struct itimerval
+    c_layout! { Itimerval: 32, 8 {
+        it_interval: 0, 16;
+        it_value: 16, 16;
+    } }
+    // struct clockinfo
+    c_layout! { Clockinfo: 16, 4 {
+        hz: 0, 4;
+        tick: 4, 4;
+        stathz: 8, 4;
+        profhz: 12, 4;
+    } }
+    // struct bintime
+    c_layout! { Bintime: 16, 8 {
+        sec: 0, 8;
+        frac: 8, 8;
+    } }
+    c_field_sign! {
+        Timeval.tv_sec: signed;
+        Timeval.tv_usec: signed;
+        Timezone.tz_minuteswest: signed;
+        Timezone.tz_dsttime: signed;
+        Clockinfo.hz: signed;
+        Clockinfo.tick: signed;
+        Clockinfo.stathz: signed;
+        Clockinfo.profhz: signed;
+        Bintime.sec: signed;
+        Bintime.frac: unsigned;
+    }
+};
+
 // time/timetc.rs: sys/timetc.h
 const _: () = {
     use crate::time::timetc::*;
@@ -17033,11 +17094,6 @@ const _: () = {
     c_value! {
         TK_VERSION = 0;
     }
-    // struct bintime
-    c_layout! { TkBintime: 16, 8 {
-        sec: 0, 8;
-        frac: 8, 8;
-    } }
     // struct timekeep
     c_layout! { Timekeep: 88, 8 {
         tk_version: 0, 4;
@@ -17068,8 +17124,6 @@ const _: () = {
         tk_counter_mask: 80, 4;
     } }
     c_field_sign! {
-        TkBintime.sec: signed;
-        TkBintime.frac: unsigned;
         Timekeep.tk_version: unsigned;
         Timekeep.tk_scale: unsigned;
         Timekeep.tk_offset_count: unsigned;

@@ -141,6 +141,7 @@ use sysdefs::netinet::tcp::{
 use sysdefs::netinet::tcp_fsm::TCPS_ESTABLISHED;
 use sysdefs::netinet6::in6::SockaddrIn6;
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_NOTICE, LOG_WARNING};
@@ -178,7 +179,7 @@ use crate::netinet6::ip6_output::{in6_proto_cksum_out, ip6_fragment, ip6_store};
 use crate::netinet6::ip6_var::{
     IP6_FORWARDING, IPV6_FORWARDING, IPV6_FORWARDING_IPSEC, ip6stat_inc,
 };
-use crate::time::clock::Timeval;
+use crate::time::clock::TimevalExt;
 use crate::time::tc::{getmicrouptime, getuptime};
 
 /// `struct pf_frent`: one fragment of a datagram in reassembly.

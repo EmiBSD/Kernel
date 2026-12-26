@@ -152,14 +152,16 @@
 //! - The `log(LOG_INFO, ...)` of a clock step and `enqueue_randomness` reach `bsd` through
 //!   the `Printf` and `Random` bridges (`hal::prf::log`, `hal::random::enqueue_randomness`).
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{BintimeExt, Timespec, TimespecExt};
 use core::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
-use sysdefs::proc::sysctl::KERN_TIMECOUNTER_CHOICE;
-use sysdefs::proc::sysctl::KERN_TIMECOUNTER_HARDWARE;
-use sysdefs::proc::sysctl::KERN_TIMECOUNTER_TICK;
-use sysdefs::proc::sysctl::KERN_TIMECOUNTER_TIMESTEPWARNINGS;
+use sysdefs::base::errno::Errno;
+use sysdefs::proc::sysctl::{
+    KERN_TIMECOUNTER_CHOICE, KERN_TIMECOUNTER_HARDWARE, KERN_TIMECOUNTER_TICK,
+    KERN_TIMECOUNTER_TIMESTEPWARNINGS,
+};
+use sysdefs::time::time_::{Bintime, Timeval};
 
 use hal::cpu::intr::IPL_CLOCK;
 use hal::ds::link::Link;
@@ -172,8 +174,6 @@ pub use sysdefs::time::timetc::{TK_VERSION, Timekeep, TimekeepAtomic};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::base::sysctl::{self, SysctlNode, SysctlReq};
-use crate::time::clock::{Bintime, Timespec, Timeval};
-use sysdefs::base::errno::Errno;
 
 /// `LOG_INFO` (`<sys/syslog.h>`): the priority of a clock step's log line.
 const LOG_INFO: i32 = 6;

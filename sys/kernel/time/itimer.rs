@@ -84,6 +84,8 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Guarded;
 use sysdefs::base::types::Pid;
 use sysdefs::sig::signal::SIGALRM;
+use sysdefs::time::_time::Itimerspec;
+use sysdefs::time::time_::{ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, Itimerval, Timeval};
 
 use crate::assert::kassert;
 use crate::proc::{
@@ -91,11 +93,11 @@ use crate::proc::{
     prfind,
 };
 use crate::sig::prsignal;
-use crate::time::clock::{Timespec, TimespecExt, Timeval, hardclock_period};
+use crate::time::clock::{Timespec, TimespecExt, TimevalExt, hardclock_period};
 use crate::time::clockintr::{Clockrequest, clockrequest_advance};
+use crate::time::itimerdecr;
 use crate::time::tc::nanouptime;
 use crate::time::timeout::KCLOCK_UPTIME;
-use crate::time::{ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, Itimerspec, Itimerval, itimerdecr};
 
 /// The timers of a process that count down while it runs, as `itimer_mtx` guards them.
 #[derive(Debug, Default)]

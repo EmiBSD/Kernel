@@ -286,6 +286,7 @@ use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
 use sysdefs::net::socket::{PF_INET, PF_INET6, SO_ACCEPTCONN, SOMAXCONN};
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::task::Task;
@@ -299,7 +300,7 @@ use crate::net::sockbuf::{
 };
 use crate::proc::{ProcGlue, Thread, UidCounts};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_copy, sigio_free, sigio_init};
-use crate::time::clock::Timeval;
+use crate::time::clock::TimevalExt;
 use crate::time::timeout::Timeout;
 
 /// `SOMINCONN`: the smallest backlog `listen(2)` grants.

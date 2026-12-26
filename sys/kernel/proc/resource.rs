@@ -164,7 +164,7 @@
 //!   `pc_lock` generation protocol over `sysdefs`' `PcLock`; its functions ([`sprod_enter`] and
 //!   the others, `kern_lock.c`'s) also serve a CPU's `spc_cp_time` (`kernel::sched`, N9.5).
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{Timespec, TimespecExt, TimevalExt};
 use core::ffi::c_void;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
@@ -174,6 +174,7 @@ use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::{Id, Pid, Rlim};
 use sysdefs::sig::signal::{SIGKILL, SIGXCPU};
 use sysdefs::time::pclock::PcLock;
+use sysdefs::time::time_::Timeval;
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use hal::arch::current::vmparam::{MAXDSIZ, MAXSSIZ};
@@ -185,9 +186,6 @@ use hal::vm::param::{round_page, trunc_page};
 
 use crate::assert::{kassert, kpanic};
 use crate::proc::{MAXPROCESS, ProcGlue, Process, ProcessRef, PsMtx, Thread};
-use crate::time::clock::Timespec;
-/// `struct timeval`: the kernel's one (`kernel::time::clock`, N4.8a).
-pub use crate::time::clock::Timeval;
 
 /// `RLIMIT_CPU`: cpu time in milliseconds.
 pub const RLIMIT_CPU: usize = 0;
