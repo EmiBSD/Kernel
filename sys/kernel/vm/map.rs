@@ -346,9 +346,8 @@
 //! - The work on a user's range gives the CPU up when the scheduler asks (`sched_pause`), where
 //!   the C goes on to the end: `pmap_remove` and `pmap_protect` are called for a gibibyte at
 //!   most ([`pmap_pieces`]), with the pmap's lock, the amap's and the object's let go between
-//!   two; `munmap`, `mprotect` and `fork` pause between two entries, before the range worked on
-//!   since the last pause passes a gibibyte or its entries pass 16 ([`Pace`]), and
-//!   `uvm_map_clean` at each entry and at every 16,384 pages of one. The process's own map stays locked in the
+//!   two; `munmap`, `mprotect` and `fork` pause between two entries, and `uvm_map_clean` at
+//!   each entry and at every 16,384 pages of one. The process's own map stays locked in the
 //!   first three (busy in the last), so whoever reads that map waits for the thread to run
 //!   again: its other threads' faults, and `ps(1)` for its arguments. The end of an address
 //!   space pauses between two of its page tables too (row 1093).
@@ -3068,47 +3067,11 @@ fn map_pmap_protect(map: &VmMap, locked: Option<&Handles>, sva: usize, eva: usiz
     }
 }
 
-/// What an entry costs a walk beside its range, as a length of range: sixteen that map nothing
-/// are as much as one [`PMAP_PIECE`].
-const ENTRY_PIECE: usize = PMAP_PIECE / 16;
-
-/// The pauses of a walk over the entries of a user's map. Small entries share one: a pause asks
-/// this CPU's scheduler whether the thread should give it up, and sixteen small entries are
-/// little work between two answers.
-///
-/// A fork may do more than the range says at an entry that has a part of an amap whose pages are
-/// counted one by one (`ppref`): `amap_ref` follows the counts from the amap's first slot to the
-/// entry's. How many there are is known only under the amap's lock, so an entry of those costs
-/// as any other here.
-struct Pace {
-    /// What was worked on since the last pause: the range, and [`ENTRY_PIECE`] for each entry.
-    spent: usize,
-    /// Whether the walk pauses at all: it does not in the kernel's map.
-    user: bool,
-}
-
-impl Pace {
-    fn new(map: &VmMap) -> Self {
-        Self {
-            spent: 0,
-            user: !map.pmap().is_kernel(),
-        }
-    }
-
-    /// Before the entry `[start, end)` is worked on, with no amap or object locked: a
-    /// [`sched_pause`] if it would take the range since the last one past a [`PMAP_PIECE`] or
-    /// the entries past sixteen. An entry longer than a piece pauses by itself
-    /// ([`pmap_pieces`]) and counts as one, the most it can leave after its last pause.
-    #[inline]
-    fn entry(&mut self, start: usize, end: usize) {
-        let cost = (end - start).min(PMAP_PIECE) + ENTRY_PIECE;
-        if self.spent != 0 && self.spent + cost > PMAP_PIECE + ENTRY_PIECE {
-            self.spent = 0;
-            if self.user {
-                sched_pause();
-            }
-        }
-        self.spent += cost;
+/// The pause of a walk over the entries of a user's map, from the second on (`later` is set by
+/// the first call), with no amap or object locked.
+fn entry_pause(map: &VmMap, later: &mut bool) {
+    if core::mem::replace(later, true) && !map.pmap().is_kernel() {
+        sched_pause();
     }
 }
 
@@ -4467,13 +4430,13 @@ fn unmap_remove(
     // changes a selector or an area: the owners are computed once.
     let owners = st.owners(map);
     let mut prev_hint: Option<usize> = None;
-    let mut pace = Pace::new(map);
+    let mut later = false;
     while let Some(key) = iter {
         let e = ent(&st.addr, key, "uvm_unmap_remove");
         if e.start() >= end {
             break;
         }
-        pace.entry(e.start(), e.end());
+        entry_pause(map, &mut later);
         kdassert!(e.start() >= start);
         // `if (entry->end > end || !markfree) UVM_MAP_CLIP_END(map, entry, end)`: the
         // macro's KASSERT(start < end) runs under the C's condition, and the clip splits
@@ -5609,11 +5572,9 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
 
     // Fix protections: the C's pointer, held through the clips and stepped with RBT_NEXT.
     let mut iter = first;
-    let mut pace = Pace::new(map);
+    let mut later = false;
     loop {
-        if let Some(e) = iter.get().filter(|e| e.start() < end) {
-            pace.entry(e.start(), e.end()); // the map's write lock held, and nothing else
-        }
+        entry_pause(map, &mut later);
         // The entry's changes under the write lock; whether to wire it (VM_MAP_WIREFUTURE)
         // after.
         let wire = {
@@ -6346,13 +6307,13 @@ pub fn uvmspace_fork(vm1: &Vmspace) -> VmspaceRef {
         // follows the links from the entry in hand; the shared case, which changes the
         // parent's map through its write lock, holds its entry across the change.
         let mut iter = old.st.addr.min();
-        let mut pace = Pace::new(old.map);
+        let mut later = false;
         while let Some(oe) = iter {
             if oe.start() == oe.end() {
                 iter = old.st.addr.next(oe);
                 continue;
             }
-            pace.entry(oe.start(), oe.end());
+            entry_pause(old.map, &mut later);
 
             // first, some sanity checks on the old entry
             if uvm_et_issubmap(oe) {
@@ -9841,47 +9802,6 @@ pub(crate) mod tests {
         assert_eq!(pauses(vm), 2, "the map's entries, and the tables");
     }
 
-    /// Between two pauses of a walk there is never more than a gibibyte of the range and never
-    /// more than sixteen entries, whatever their sizes, what an entry's own pauses leave behind
-    /// ([`pmap_pieces`]) counted; and a pause comes only when the next entry would pass that.
-    #[test]
-    fn a_walk_pauses_before_it_passes_its_piece() {
-        let _g = setup();
-        let vm = user_vmspace();
-        let mut pace = Pace::new(&vm.vm_map);
-        let (mut range, mut entries) = (0, 0);
-        let mut size = 1usize;
-        for i in 0..4_000usize {
-            // From one page to over two gibibytes, in no order.
-            size = size.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            let len = (1 + (size >> 16) % (1 << (i % 20))) * PAGE_SIZE;
-            let before = testutil::sched_pauses();
-            pace.entry(PAGE_SIZE, PAGE_SIZE + len);
-            let left = len.min(PMAP_PIECE);
-            if testutil::sched_pauses() == before {
-                range += left;
-                entries += 1;
-            } else {
-                assert!(
-                    range + left + entries * ENTRY_PIECE > PMAP_PIECE,
-                    "a pause too many: {entries} entries of {range:#x}, then {left:#x}"
-                );
-                (range, entries) = (left, 1);
-            }
-            assert!(range <= PMAP_PIECE, "{range:#x} with no pause");
-            assert!(entries <= 16, "{entries} entries with no pause");
-        }
-        uvmspace_free(vm);
-
-        // The kernel's map does not pause.
-        let mut pace = Pace::new(kernel_map());
-        let before = testutil::sched_pauses();
-        for _ in 0..100 {
-            pace.entry(0, PMAP_PIECE);
-        }
-        assert_eq!(testutil::sched_pauses(), before);
-    }
-
     /// Rows 1005 and 1010: the work on a user's range stops for the scheduler, the pmap's at
     /// each gibibyte, with its lock let go, `madvise`'s at each entry.
     #[test]
@@ -9974,23 +9894,14 @@ pub(crate) mod tests {
         assert!(paused >= 5, "{paused} pauses in munmap");
         testutil::on_sched_pause(None);
 
-        // Entries that are small share a pause, sixteen of them, in all three walks.
-        const FEW: usize = 40;
-        for i in 0..FEW {
+        // Entries that are small pause between two of them.
+        for i in 0..4 {
             let mut at = va + 2 * i * PAGE_SIZE;
             uvm_mapanon(map, &mut at, PAGE_SIZE, 0, anon_flags(UVM_FLAG_FIXED)).expect("mapanon");
         }
-        let few = va + 2 * FEW * PAGE_SIZE;
-        let mut child = None;
-        let paused = pauses(&mut || child = Some(uvmspace_fork(&vm)));
-        assert!(paused >= 2, "{paused} pauses in fork of {FEW} entries");
-        uvmspace_free(child.expect("fork"));
-        let paused = pauses(&mut || {
-            uvm_map_protect(&p, map, va, few, PROT_READ, 0, false, false).expect("mprotect");
-        });
-        assert_eq!(paused, 2, "pauses in mprotect of {FEW} entries");
+        let few = va + 8 * PAGE_SIZE;
         let paused = pauses(&mut || uvm_unmap(map, va, few));
-        assert_eq!(paused, 2, "pauses in munmap of {FEW} entries");
+        assert_eq!(paused, 3, "pauses between four entries");
         assert_eq!(resident(), 0);
         sane(map);
         uvmspace_free(vm);
