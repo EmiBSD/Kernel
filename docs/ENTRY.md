@@ -35,7 +35,7 @@ there it called upward:
 - `abi`'s system call handler, a pointer in a `hal` static (`sys/hal/syscall.rs:206-210`,
   called from `enter`, `:234`), which `abi` registers at boot (`sys/abi/lib.rs:107-108`);
 - the seven methods of `TrapHandler` (`sys/hal/cpu/trap.rs:91-111`), which are the kernel's
-  but are installed by `bsd` (`sys/bsd/kern/hal_bridges.rs:438`); the kernel itself calls one
+  but were installed by `bsd`; the kernel itself calls one
   of them through `hal` to reach its own code (`sys/kernel/syscall.rs:474-479`);
 - `bsd`'s interrupt dispatch and debugger (`CpuHooks` gone at N7.2c c2); the kernel's thread start; the symbol
   `pmap_setttb` of `bsd` (`sys/hal/arch/arm64/cpuswitch.S:74`; gone at N9.10).
@@ -272,7 +272,7 @@ hands it to the kernel once; at each fork of a child that returns to userland th
 passes it to `hal`, which writes it into the child's saved registers while it builds them.
 No call goes upward. Built so in E1 and unchanged by decision 58:
 `abi::arch::arm64::CHILD_RETURN` (`sys/abi/arch/arm64.rs:132`), handed to
-`kernel::proc::fork::init` (`sys/bsd/kern/hal_bridges.rs:444`); `cpu_fork` passes it in a
+`kernel::proc::fork::init` (`kernel::base::init::register_late`); `cpu_fork` passes it in a
 `hal::cpu::thread::UserStart` (with the user stack and TCB) to `thread_setup`, whose
 `build_frames` writes it; the kernel's `child_return` unlocks and calls `mi_child_return`;
 `thread_start` (`sys/kernel/proc/fork.rs:359`) runs `kernel::trap::user_exit` and returns its
@@ -647,8 +647,8 @@ are refused, against OpenBSD. As built, `diff-openbsd` is equal on both CPU mode
 `entry` cannot name `bsd`'s glue, and the kernel's functions are generic over it. So the
 kernel has a door that is not generic, `kernel::trap`, as `kernel::api` is for `abi`: plain
 functions, which since N9.9 call the kernel's code over its own glue directly (a table the
-kernel owned and `bsd` filled before, `UserTraps`; `KernelFault` stays, a row of
-`bridges.toml` paid at N9). What becomes of each upward entry point:
+kernel owned and `bsd` filled before, `UserTraps`; `KernelFault` stays, registered by the
+kernel's own boot since N9.14). What becomes of each upward entry point:
 
 | Registration | With decision 58 | Until |
 |---|---|---|
@@ -714,7 +714,7 @@ What became of the ten points:
 | U3 | A separate `asm` number per crate; `entry` `unsafe 0, asm 1` | The `asm` column stands. `entry` is `unsafe 1, asm 0` (the user, 2026-11-27) |
 | U4 | Coverage before the move | Stands, built (E0); the register round trip joins it |
 | U5 | The forked child's return value is `abi`'s constant | Stands, built (E1) |
-| U6 | `bridges.toml` rows for the two tables `bsd` fills | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9) |
+| U6 | `bridges.toml` rows for the two tables `bsd` fills | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9.14: the kernel registers it, `kernel::base::init`) |
 | U7 | The identification registers: the list in `abi` | Amended by the lock: the list is the kernel's |
 | U8 | `bsd`'s raw write of `exec`'s registers fixed | Stands, built (E1) |
 | U9 | The benches run at this work's own close | Stands |

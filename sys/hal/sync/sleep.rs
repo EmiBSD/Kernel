@@ -65,7 +65,7 @@ pub const PCATCH: i32 = 0x100;
 /// `INFSLP`: no timeout.
 pub const INFSLP: u64 = u64::MAX;
 
-/// The sleep queues of the scheduler, as `bsd` registers them (`sys/kern/kern_synch.rs`).
+/// The sleep queues of the scheduler, as the kernel's boot registers them (`kernel::sched::KernelSleep`).
 pub trait Sleep: Sync {
     /// `curproc` as a word, 0 when no process runs: an rwlock's writer (`rw_self`).
     fn curproc_word(&self) -> usize;

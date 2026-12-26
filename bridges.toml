@@ -15,8 +15,8 @@
 #
 # The bridges (docs/ZERO_UNSAFE.md section 0.3.2): every trait through which `hal` or
 # `kernel` reaches code that has not moved into them yet. The trait is declared by the crate
-# that calls it and held in a `OnceStatic<&'static dyn Trait>`; `bsd`'s `main()` registers an
-# implementation over its legacy code before first use. A bridge carries no logic of its own.
+# that calls it and held in a `OnceStatic<&'static dyn Trait>`; the boot registers an
+# implementation over the legacy code before first use. A bridge carries no logic of its own.
 # A trait a crate receives as a value (`hal::vm::pmap::PhysPages`, `kernel::file::uio::UioMove`) is a
 # row only while `bsd` implements it; the row goes when a `kernel` module does, and the trait
 # stays as API (decision 39). N9 closes with the frozen rows alone (decision 74): the bridges of
@@ -212,16 +212,3 @@ for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N10"
 frozen = true
 
-# kernel's own: the page fault of a kernel-mode trap (kdata_abort's uvm_fault on the map the
-# machine chose, pmap_fault_fixup, uvm_grow), what is left of hal's trap handler since decision
-# 56's E2 (a trap from user mode asks hal nothing: entry calls kernel::trap). Implemented by the
-# kernel's KernelTrap<G>, installed over bsd's glue by hal_bridges_register
-# (sys/kern/hal_bridges.rs). The row is the bsd-installed half, paid when the glue's generic
-# goes (N9): the kernel then installs its own KernelTrap. The registration itself stays for
-# ever (hal cannot name the kernel; a kernel-mode page fault is asked upward, as docs/ENTRY.md
-# section 9, Gap 6, lists it with the thread start and the interrupt handlers).
-# hal::cpu::trap::KernelFault
-[[bridge]]
-trait = "KernelFault"
-for = ["sys/hal/arch/arm64/trap.rs"]
-paid_by = "N9"

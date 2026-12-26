@@ -161,9 +161,9 @@ write guard sleeps with `rwsleep` and runs a closure unlocked), `hal::sync::perc
 `hal::mem::pool::TypedPool<T>` with `PoolArc<T>` (one `pool(9)` per type, so `vmstat -m` and
 `systat pool` name it; `pool(9)` itself is `hal::mem::poolcore` and `poolcache` since N9.2), `hal::mem::malloc::MBox<T>` (a `T` in a `malloc(9)` block of the C's type; `malloc(9)` itself is `hal::mem::kmem` and the global allocator `hal::mem::galloc` since N9.3),
 `hal::user::UserPtr<T>` with `abi_pod!` (typed user copies), `hal::sync::sleep` (`wakeup`) and
-`hal::cons` (the console primitive). What still lives in `bsd` is reached through
-`hal::bridges`, a registry of safe traits `bsd` fills at boot (`sys/kern/hal_bridges.rs`,
-called by `stand::start_kernel` before `main`) and checked on every answer
+`hal::cons` (the console primitive). What `hal` calls upward it reaches through
+`hal::bridges`, a registry of safe traits the kernel fills at boot (`kernel::base::init`,
+before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
 `ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
@@ -256,12 +256,12 @@ identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s land
 (`sys/hal/arch/arm64/boot.rs`: the vectors, the device tree mapped and named) -> `kernel_start` in
 `sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
 (`hal::boot::LoaderArgs`, the only way to it above `hal`) -> the first registrations
-(`hal_bridges_first`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
+(`kernel::base::init::register_early`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
 `kernel::base::arm64::machdep::initarm` (OpenBSD's: the message buffer, softraid's boot key taken and
 wiped, the device tree adopted, `/chosen` (the kernel's arguments, `boothowto`, the boot DUID, the UEFI memory map:
 efiboot's `openbsd,*` properties), the memory gathered and given to uvm, `pmap_bootstrap`, `consinit`,
 `db_enter()` for `boot -d`, the `bsd: booted on` banner; it consumes the `LoaderArgs`) -> the other registrations
-(`hal_bridges_register`) and the ABI's boot line -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
+(`register_late`) and the ABI's boot line -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
 exit where proc0 would go to sleep. The root is the boot disk's, found by the DUID efiboot
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
@@ -396,13 +396,13 @@ missing; decision 47 records what went with it. The pieces now:
   decision 22 named no `kernel`), filled by `bsd`'s glue and handed to `abi_init`: one
   indirect call per system call that the direct calls remove, and the kernel's trampoline
   (`abi_syscall`) with it.
-- **No registration** (decision 56's E2, as amended by decision 58). `stand::start_kernel`
-  prints the boot line from the constant `abi::sysent::INFO` right after
-  `hal_bridges_register`, before `main()`; `hal_bridges_register` hands `abi`'s `CHILD_RETURN` to
-  `kernel::proc::fork::init`.
+- **No registration** (decision 56's E2, as amended by decision 58). The boot
+  prints its line from the constant `abi::sysent::INFO` right after
+  `kernel::base::init::register_late`, before `main()`; `register_late` hands `abi`'s
+  `CHILD_RETURN` to `kernel::proc::fork::init`.
   `abi` registers nothing: `abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone,
   and `entry` calls `abi`'s one function for `svc` directly. The kcopy tokens are taken before
-  it (`hal_bridges_first`), and `abi-check` R6 keeps `abi` out of `hal::user`.
+  it (`register_early`), and `abi-check` R6 keeps `abi` out of `hal::user`.
 - **The dispatch** (decision 53, N7.abi2; the caller changed in decision 56's E2). `entry`
   calls `abi::arch::current::svc` with the trapping thread's registers as a
   `&hal::syscall::UserRegs` (three methods: read registers named by the machine's `Gpr`, write

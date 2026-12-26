@@ -55,8 +55,26 @@
 
 /* <CODE> */
 //! init(8)'s start: `init_main.c`'s `start_init`, which process 1 runs from its first moment
-//! to the `execve(2)` that makes it `/sbin/init`, and `check_console`. The rest of the file
-//! (`main` and its order) is `bsd`'s (`sys/bsd/kern/init_main.rs`) until N9.14.
+//! to the `execve(2)` that makes it `/sbin/init`, and `check_console`; and the boot's
+//! registrations, what `hal` calls in the kernel, given to it once before `main`. `main` and
+//! its order are `bsd`'s (`sys/bsd/kern/init_main.rs`) until the next step of N9.14.
+//!
+//! The registrations run in two groups around the machine's early init (`initarm`), both on the
+//! boot CPU, before interrupts and before any other CPU runs:
+//!
+//! - [`register_early`], the first thing the image does: what the early init itself may need
+//!   and what reads nothing. The six take-once tokens, so no other code can hold one; the
+//!   console table, `printf(9)` and the debugger, so a line, a panic or `boot -d` before
+//!   `main()` goes where it goes later.
+//! - [`register_late`], after the early init and just before `main()`: the rest, whose users
+//!   start in `main()` (`uvm_init` is the first that may sleep). The kernel's answer to a
+//!   fault waits on purpose: before the kernel map exists an early fault must end in the
+//!   debugger, not in `uvm_fault`.
+//!
+//! That is the boot contract `hal`'s soundness rests on (`sys/hal/bridges.rs`,
+//! `sys/hal/mem/trust.rs`): what `hal`'s allocators ask is the kernel's own, installed once.
+//! Registering calls none of them. The interrupt controller installs itself at its attach
+//! (`hal::cpu::intr::install`), and `uvm_init` gives the u-areas' memory.
 //!
 //! Upstream: sys/kern/init_main.c @ 3ce1f3f79392
 //! LZ: sys/kern/init_main.rs@3c62ede68802
@@ -69,6 +87,8 @@
 //!   answers a process without one, whose null the C would follow.
 //!
 //! ## Redesign
+//! - The registrations (N9.14) were `bsd`'s (`hal_bridges_first` and `hal_bridges_register` in
+//!   its `kern/hal_bridges.rs`): the kernel makes them itself, over its one glue [`Kern`].
 //! - `start_init` (N9.8) was `bsd`'s, reached through a method of the processes' glue; it is a
 //!   function over the glue, which `kernel::proc::fork`'s first step of process 1 calls.
 //! - `start_init_exec`, a word that `main` stores and wakes, is private to [`init_may_exec`]
@@ -82,6 +102,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 use hal::arch::current::vmparam::USRSTACK;
 use hal::sync::klock::kernel_unlock;
 use hal::sync::sleep::{INFSLP, PWAIT};
+use hal::syscall::ChildReturn;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
@@ -89,20 +110,80 @@ use sysdefs::proc::reboot::RB_SINGLE;
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 
 use crate::assert::kpanic;
-use crate::base::prf::{Str, printf};
+use crate::base::prf::{KernPrintf, Str, printf};
 use crate::base::reboot::BOOTHOWTO;
+use crate::base::vers::{self, Vers};
+use crate::ddb::machine::KernDebugger;
 use crate::dev::consfile::consfile_attach;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::fs::subr::vrele;
+use crate::kern::Kern;
 use crate::proc::exec::sys_execve;
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::{tsleep_nsec, wakeup_n};
+use crate::sched::{KernelSleep, tsleep_nsec, wakeup_n};
+use crate::trap::KernelTrap;
 use crate::vm::map::{Vmspace, uvm_map};
 use crate::vm::types::{
     PROT_MASK, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_OVERLAY, UVM_FLAG_STACK,
     UVM_UNKNOWN_OFFSET, uvm_mapflag,
 };
+
+/// The kernel's scheduler as `hal::sync::sleep`'s sleeps.
+static KERNEL_SLEEP: KernelSleep<Kern> = KernelSleep::new();
+/// What `hal`'s trap code asks for a kernel-mode fault (`hal::cpu::trap::KernelFault`): the
+/// kernel's answer, over its threads.
+static KERNEL_TRAP: KernelTrap<Kern> = KernelTrap::new();
+/// The kernel's `printf(9)`, `log(9)` and `panic(9)`.
+static KERN_PRINTF: KernPrintf<Kern> = KernPrintf::NEW;
+
+/// The first group (the module docs), before the machine reads what the loader left: nothing
+/// here reads anything, takes a lock or needs `curcpu()`. A second call changes nothing: a
+/// token stays with its holder and each slot keeps its first implementation.
+pub fn register_early() {
+    // hal's take-once tokens, each to the one module that uses it. No code of the image has run
+    // before this, an earlier take by anyone else panics the boot here, and any later one gets
+    // `None`, so no other code holds one. uiomove(9)'s copies onto a kernel address its iovecs
+    // name (a safe copy onto any address its holder names).
+    crate::file::uio::kcopy_take();
+    // mm(4)'s copies of physical memory (/dev/mem).
+    crate::dev::arm64::mem::mem_kcopy_take();
+    // ddb's `call` of any kernel address, whose faults come back: only the debugger's operator
+    // names those addresses.
+    crate::ddb::command::db_call_take();
+    // uiomove(9)'s leg through a window onto an object's pages.
+    crate::file::uio::window_kcopy_take();
+    // The SCSI midlayer's copies of a transfer's data that the kernel has only as an address.
+    crate::dev::scsi::scsiconf::xs_kcopy_take();
+    // The buffer cache's copies of a busy buffer's data that a disk driver has only as one.
+    crate::fs::buf::buf_kcopy_take();
+    // The console table, whose `cn_tab` the machine's attach code selects.
+    let _ = hal::bridges::register_console(&crate::dev::cons::CONSOLE);
+    let _ = hal::bridges::register_printf(&KERN_PRINTF);
+    // ddb's entry (`db_ktrap`) for the machine's trap code: a panic or `boot -d` in the early
+    // init enters it.
+    let _ = hal::cpu::trap::install_debugger(&KernDebugger);
+}
+
+/// The second group (the module docs), once, before `main()`: what `fork` returns in a child is
+/// the ABI's, `child`, and `vers` says who the image is. A second call changes nothing.
+pub fn register_late(child: ChildReturn, vers: &'static Vers) {
+    let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
+    // What hal's pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
+    // before the first of either.
+    let _ = crate::base::pool::install::<Kern>();
+    // What the machine's trap code asks for a kernel-mode fault, before the first thread runs.
+    let _ = hal::cpu::trap::install(&KERNEL_TRAP);
+    // arc4random(9), which hal's own users (the ASID allocator) reach through the slot.
+    let _ = hal::bridges::register_random(&crate::dev::rnd::RANDOM);
+    // The start of every new thread, with what fork(2) returns in a child.
+    let _ = crate::proc::fork::init::<Kern>(child);
+    // The device switch (the machine's cdevsw[] and bdevsw[]) for the special files, before the
+    // first device vnode (cdevvp of the console, the root's bdevvp).
+    let _ = crate::dev::arm64::conf::conf_init();
+    // The system's identity, for the `kern.*` strings of sysctl(2) and the boot's banner.
+    let _ = vers::set(vers);
+}
 
 /// `initpaths[]`: list of paths to try when searching for "init".
 const INITPATHS: [&[u8]; 3] = [b"/sbin/init\0", b"/sbin/oinit\0", b"/sbin/init.bak\0"];
@@ -276,7 +357,8 @@ fn argument_page(vm: &Vmspace, addr: usize) -> Result<(), Errno> {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // The argument page of init's first exec, with and without the single-user flag.
+    // The argument page of init's first exec, with and without the single-user flag; the first
+    // group of registrations made twice.
 
     use std::assert_eq;
     use std::vec;
@@ -292,6 +374,27 @@ mod tests {
         let n = UserPtr::<u8>::new(a).copyinstr(&mut b).unwrap();
         b.truncate(n - 1);
         b
+    }
+
+    #[test]
+    fn a_second_take_of_the_boot_s_tokens_is_refused() {
+        // The doubles first (they take four of the tokens and fill the printf slot, once for the
+        // process): what a slot holds stays, whoever comes after.
+        crate::testutil::install();
+        register_early();
+        // A token taken by somebody else would be a panic here.
+        register_early();
+        // Its holders keep them with no accessor: they are gone from hal, and the calls above
+        // would have panicked had anybody else taken them.
+        assert!(hal::user::KcopyToken::take().is_none());
+        assert!(hal::user::PhysKcopyToken::take().is_none());
+        assert!(hal::cpu::trap::DbCallToken::take().is_none());
+        assert!(hal::user::WindowKcopyToken::take().is_none());
+        assert!(hal::user::XsKcopyToken::take().is_none());
+        assert!(hal::user::BufKcopyToken::take().is_none());
+        assert!(hal::bridges::register_console(&crate::dev::cons::CONSOLE).is_err());
+        assert!(hal::bridges::register_printf(&KERN_PRINTF).is_err());
+        assert!(hal::cpu::trap::install_debugger(&KernDebugger).is_err());
     }
 
     #[test]

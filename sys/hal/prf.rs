@@ -22,8 +22,8 @@
 //!
 //! Not an OpenBSD file. `printf(9)`, its lock and the message buffer are the kernel's
 //! (`kernel::base::prf`, above this crate), so they arrive through the [`Printf`] slot, which the
-//! boot path fills once, before the machine's early init (`hal_bridges_first`). [`crate::cons::Cons`] is the console primitive and skips the
-//! message buffer; a line the C prints with `printf` goes through [`printf`] instead.
+//! boot fills once, before the machine's early init (`kernel::base::init::register_early`).
+//! [`crate::cons::Cons`] is the console primitive and skips the message buffer; a line the C prints with `printf` goes through [`printf`] instead.
 //!
 //! **Before registration** (the host tests that register none) a line is dropped and
 //! counted ([`dropped`]), as the console drops a character before `consinit()`.

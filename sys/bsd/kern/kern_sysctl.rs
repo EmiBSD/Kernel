@@ -54,7 +54,7 @@
 //! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` is the kernel crate's
 //! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
 //! `kernel::base::sysctl_file`: `kern.file`). What is left here is the image's identity
-//! (`VERS`), handed to `kernel::base::vers`, until the image is a crate of its own (N9.14).
+//! (`VERS`), which the boot hands to `kernel::base::vers`, until the image is a crate of its own (N9.14).
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
@@ -68,7 +68,7 @@ use kernel::base::vers::Vers;
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
 /// `conf/vers.rs`, and the machine's name.
-static VERS: Vers = Vers {
+pub static VERS: Vers = Vers {
     ostype: OSTYPE,
     osrelease: OSRELEASE,
     osversion: OSVERSION,
@@ -76,12 +76,6 @@ static VERS: Vers = Vers {
     codename: CODENAME,
     machine: hal::arch::current::param::MACHINE,
 };
-
-/// Tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with the
-/// bridges); a second call changes nothing.
-pub fn sysctl_register_legacy() {
-    let _ = kernel::base::vers::set(&VERS);
-}
 
 /* </CODE> */
 
@@ -97,7 +91,7 @@ mod tests {
     /// The kernel's identity is the image's: the strings the build wrote and the machine.
     #[test]
     fn the_kernel_has_the_image_s_identity() {
-        sysctl_register_legacy();
+        let _ = kernel::base::vers::set(&VERS);
         let v = kernel::base::vers::get();
         assert_eq!((v.ostype, v.osrelease), ("EmiBSD", "8.0"));
         assert_eq!((v.osversion, v.version), (OSVERSION, VERSION));

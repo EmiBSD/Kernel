@@ -540,8 +540,8 @@ impl UserPtr<u32> {
 
 /// The right to `kcopy` onto kernel addresses its holder names itself (`uiomove`'s
 /// `UIO_SYSSPACE` leg, the user's decision 13 of N4.8): one per kernel, taken once, at boot
-/// (`hal_bridges_first`, its first act, before any user process runs; an earlier take by
-/// anyone panics the boot there). The holder is `kernel::file::uio` (decision 74's D3; `bsd`'s
+/// (`kernel::base::init::register_early`, the image's first act, before any user process runs;
+/// an earlier take by anyone panics the boot there). The holder is `kernel::file::uio` (decision 74's D3; `bsd`'s
 /// `uiomove` until N9.7): it keeps the token in a private static with no accessor and uses it in
 /// the one leg of its walk that copies an iovec's bytes, so the rest of the kernel crate, whose
 /// later takes get `None`, can reach a kernel address only through a `Uio` it builds. The
@@ -650,8 +650,8 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
 /// The right to a [`ForeignWindow`]'s kernel-address legs ([`ForeignWindow::kcopy_to`],
 /// [`ForeignWindow::kcopy_from`]), the [`KcopyToken`]'s shape for the kernel's window leg
 /// of `uiomove` (`kernel::file::uio::uiomove_window`, N5.9t1, the main session's decision on
-/// review 1): one per kernel, taken once, by `kernel::file::uio` at `bsd`'s boot with the other tokens, the
-/// `KcopyToken` first (`hal_bridges_first`, before any user process runs, the
+/// review 1): one per kernel, taken once, by `kernel::file::uio` at boot with the other tokens, the
+/// `KcopyToken` first (`kernel::base::init::register_early`, before any user process runs, the
 /// [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, so no other module of any crate can hold it, and `kernel::file::uio` keeps it private
 /// (never `Clone`, never lent).
@@ -688,7 +688,7 @@ impl WindowKcopyToken {
 /// buffers and a crash dump's range. Any adapter that moves a transfer's bytes itself (the
 /// C's `memcpy` to and from `xs->data`: umass(4), softraid's disciplines, a PIO controller)
 /// goes through it. One per kernel, the [`KcopyToken`]'s shape: taken once, by
-/// `kernel::dev::scsi::scsiconf` at `bsd`'s boot (`hal_bridges_first`, before any user
+/// `kernel::dev::scsi::scsiconf` at boot (`kernel::base::init::register_early`, before any user
 /// process runs, the [`KcopyToken`]'s argument) and by the host tests' doubles' install;
 /// later takes get `None`, and its holder keeps it private (never `Clone`, never lent).
 ///
@@ -737,7 +737,7 @@ impl XsKcopyToken {
 /// transfer's, by address). A disk driver that moves a buffer's bytes
 /// with the CPU (the C's `memcpy` to and from `bp->b_data`: rd(4), vnd(4)) goes through those
 /// two methods, never the token. One per kernel, the [`KcopyToken`]'s shape: taken once, by
-/// `kernel::fs::buf` at `bsd`'s boot (`hal_bridges_first`, before any user process runs,
+/// `kernel::fs::buf` at boot (`kernel::base::init::register_early`, before any user process runs,
 /// the [`KcopyToken`]'s argument) and by the host tests' doubles' install; later takes get
 /// `None`, and its holder keeps it private (never `Clone`, never lent).
 ///
@@ -796,7 +796,7 @@ impl BufKcopyToken {
 /// address that is not physical memory the direct map reaches is `EFAULT` and no other kernel
 /// address can be named (an offset that wrapped the sum, which the C's `pmap_enter` would have
 /// cut to a frame number, included). One per kernel, the [`KcopyToken`]'s shape: taken once, by
-/// mm(4) at boot (`hal_bridges_first`, before any user process runs), later takes get `None`,
+/// mm(4) at boot (`kernel::base::init::register_early`, before any user process runs), later takes get `None`,
 /// and its holder keeps it in a private static (never `Clone`, never lent).
 ///
 /// The contract (`sys/hal/mem/trust.rs`): the holder copies only for an open `/dev/mem`, whose

@@ -17,17 +17,10 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! What boots the kernel: `main()` (`init_main`), the registrations it makes first
-//! (`hal_bridges`), the image's identity (`kern_sysctl`) and the visible stubs of the parts of
+//! What boots the kernel: `main()` (`init_main`), the image's identity (`kern_sysctl`) and the visible stubs of the parts of
 //! `main()` not ported (`unported`, an `[[extra]]`).
 
-pub mod hal_bridges;
 pub mod init_main;
 pub mod kern_sysctl;
-/// The kernel's glue of its processes and files, under the path and the name `hal_bridges` has
-/// for it (docs/SCAFFOLDING.md; it goes with that file, N9.14).
-pub mod proc_glue {
-    pub use kernel::Kern as BsdProcGlue;
-}
 pub mod unported;
 /* </CODE> */

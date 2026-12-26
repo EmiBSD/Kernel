@@ -552,7 +552,7 @@ pub(crate) fn try_devsw<G: ProcGlue>() -> Option<&'static DevSwitch<G>> {
     vfs::<G>().devsw.get()
 }
 
-/// Registers `G`'s device switch, once (`bsd`'s `hal_bridges_register`); `false` when one was.
+/// Registers `G`'s device switch, once (`kernel::base::init::register_late`); `false` when one was.
 pub fn register_devsw<G: ProcGlue>(d: DevSwitch<G>) -> bool {
     vfs::<G>().devsw.set(d).is_ok()
 }

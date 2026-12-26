@@ -27,14 +27,15 @@
 //! left, as `hal` lends it ([`LoaderArgs`]), and goes whole to the machine's own function, as in
 //! the C, where `_start` calls `initarm`: arm64's is
 //! [`kernel::base::arm64::machdep::initarm`]; amd64's, `init_x86_64`, is N10's (its frozen
-//! `locore0.S` still calls this function `bootarg_main`). What is here beside it is what `bsd`
-//! still registers (`kern/hal_bridges.rs`) and the image's own line about the ABI, before `main`.
+//! `locore0.S` still calls this function `bootarg_main`). Around it are the kernel's two groups of
+//! registrations (`kernel::base::init`) and the image's own line about the ABI, before `main`.
 
-use bsd::kern::hal_bridges::{hal_bridges_first, hal_bridges_register};
 use bsd::kern::init_main;
+use bsd::kern::kern_sysctl::VERS;
 use hal::boot::{KernelStartFn, LoaderArgs};
 use kernel::assert::kpanic;
 use kernel::base::arm64::machdep::initarm;
+use kernel::base::init::{register_early, register_late};
 use kernel::base::prf::printf;
 
 /// The image's first function, called once by the machine's entry code (arm64: `_start`'s last
@@ -44,7 +45,7 @@ use kernel::base::prf::printf;
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
     // The first group of registrations, before anything reads what the loader left.
-    hal_bridges_first();
+    register_early();
     // boot(8) passes only its flags: a self-test word is the preset the image builder wrote
     // into this kernel file (`xtask efiboot-image --selftest`).
     #[cfg(feature = "qemu")]
@@ -54,9 +55,9 @@ pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
         // and under feature `qemu` on the emulator's error output (`hal::boot::early_write`).
         kpanic(format_args!("{why}"));
     }
-    // The hal runtime's other bridges, before main() and so before any user of a hal piece, on
-    // the boot CPU with interrupts off: the boot contract of sys/hal/bridges.rs.
-    hal_bridges_register();
+    // The second group, before main() and so before any user of a hal piece, on the boot CPU
+    // with interrupts off, with what the ABI and the build say.
+    register_late(abi::arch::current::CHILD_RETURN, &VERS);
     // What the ABI's table of system calls holds (decision 47: the ABI is linked into the
     // image; decision 56: it registers nothing).
     let info = abi::sysent::INFO;

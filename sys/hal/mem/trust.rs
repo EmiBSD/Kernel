@@ -49,8 +49,9 @@
 //! The machine's `kcopy` (`kcopy_in`/`kcopy_out` of `arch/<machine>/copy.rs`, `hal`'s own since
 //! N4.8b; the `UserCopy` bridge's before) writes and reads kernel memory named by an address.
 //! `hal` calls it for the holders of `hal::user`'s take-once tokens and for its windows.
-//! Every token is taken at boot (`hal_bridges_first`, the image's first act, before any user
-//! process runs; a token already gone panics the boot) and kept by one module in a private static.
+//! Every token is taken at boot (`kernel::base::init::register_early`, the image's first act,
+//! before any user process runs; a token already gone panics the boot) and kept by one module in
+//! a private static.
 //!
 //! The `hal::user::KcopyToken` is `uiomove`'s, for its `UIO_SYSSPACE` leg: held by
 //! `kernel::file::uio` (decision 74, D3), which gives no other module the token nor a function

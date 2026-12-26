@@ -22,7 +22,7 @@
 //! Dependencies go one way, `bsd -> kernel -> hal` (docs/ZERO_UNSAFE.md section 0.1): `hal`
 //! cannot call the machine code still in `bsd` (the CPU hooks, the debugger), nor the
 //! sleep queues or `uvm_km`. Each of those is a trait declared beside
-//! the primitive that uses it, and `bsd`'s `main()` registers one `&'static dyn Trait`
+//! the primitive that uses it, and the kernel's boot registers one `&'static dyn Trait`
 //! implementation here, once, before first use. A bridge carries no logic (section 0.3.2):
 //! each method is one call into the legacy function of the same name.
 //!
@@ -41,8 +41,8 @@
 //! page provider is (D16).
 //!
 //! **The boot contract.** Every bridge is a safe trait (decision 30). What gives `hal`'s own
-//! allocators their pages (`MemHost`) is registered once by the kernel's boot path (`bsd`'s
-//! `hal_bridges_register`, called by `stand::start_kernel` before `main()`, on the boot CPU,
+//! allocators their pages (`MemHost`) is registered once by the kernel's boot
+//! (`kernel::base::init::register_late`, right before `main()`, on the boot CPU,
 //! before interrupts and before any user of the pieces) with the kernel's own page allocators;
 //! `hal`'s soundness rests on that registration: the pages they return are kernel memory of the
 //! size granted, exclusively the caller's until given back (`sys/hal/mem/trust.rs` checks every
@@ -176,8 +176,8 @@ bridge!(
 bridge!(
     /// Registers `arc4random(9)` for arm64's ASID allocator and, through `hal::random`, the
     /// kernel's modules (N3.5): the kernel's generator (`kernel::dev::rnd::RANDOM`, N7.13),
-    /// which `hal` cannot name; not a bridge since then (decision 39), `bsd`'s boot glue
-    /// registers it until N9.
+    /// which `hal` cannot name; not a bridge since then (decision 39), the kernel's
+    /// boot registers it.
     RANDOM: Random,
     register_random,
     random
