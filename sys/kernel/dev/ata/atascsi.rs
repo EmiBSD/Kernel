@@ -87,8 +87,6 @@
 //!   FLUSH CACHE went to, carried in the transfer; the C looks the port up again
 //!   (`atascsi_xs_port`) and ends the transfer `XS_DRIVER_STUFFUP` if it is gone, which
 //!   cannot happen while a command of the LUN is outstanding.
-//! - VPD page 89h's SAT revision is the release, `8.0`, a constant here ([`SAT_REVISION`]), equal
-//!   to `kernel::base::vers`'s `osrelease`.
 //!
 //! ## Redesign
 //! - `struct atascsi_methods` and its `void *` cookie -> the trait [`AtaHost`] (decision 46's
@@ -146,6 +144,7 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, Task, task_add, task_del};
+use crate::base::vers::OSRELEASE;
 use crate::dev::ata::atascsi_host::{
     ASAA_CAP_NCQ, ASAA_CAP_NEEDS_RESERVED, ASAA_CAP_PMP_NCQ, ATA_C_DSM, ATA_C_FLUSH_CACHE,
     ATA_C_IDENTIFY, ATA_C_IDENTIFY_PACKET, ATA_C_PACKET, ATA_C_READ_FPDMA, ATA_C_READDMA,
@@ -202,10 +201,6 @@ use crate::time::clock::delay;
 pub const ATA_PORT_F_NCQ: i32 = 0x1;
 /// `ATA_PORT_F_TRIM` (`atascsi.c`).
 pub const ATA_PORT_F_TRIM: i32 = 0x2;
-
-/// The release VPD page 89h names as the SAT revision (`osrelease`, see the module's
-/// deviations).
-const SAT_REVISION: &[u8] = b"8.0";
 
 /// ASC 3Ah, MEDIUM NOT PRESENT: the sense of a disk that identifies with no sectors.
 const ASC_MEDIUM_NOT_PRESENT: u8 = 0x3a;
@@ -1159,7 +1154,7 @@ fn atascsi_vpd_ata_page(ap: &AtascsiPort) -> ScsiVpdAta {
 
     atascsi_pad(&mut pg.sat_vendor, b"OpenBSD");
     atascsi_pad(&mut pg.sat_product, b"atascsi");
-    atascsi_pad(&mut pg.sat_revision, SAT_REVISION);
+    atascsi_pad(&mut pg.sat_revision, OSRELEASE.as_bytes());
 
     // XXX device signature
 
