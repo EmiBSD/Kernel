@@ -3,7 +3,7 @@ paths:
   - "sys/bsd/stand/**"
   - "sys/boot/loader/**"
   - "sys/boot/efi/**"
-  - "sys/bsd/arch/*/conf/**"
+  - "sys/kernel/base/arm64/**"
   - "sys/hal/arch/arm64/{start.S,start.rs,boot.rs,kernel.ld}"
   - "sys/bsd/build.rs"
   - "sys/bsd/main.rs"
@@ -27,10 +27,9 @@ paths:
   use statics, the GOT, formatting or panics.
 - arm64's entry is `hal`'s since N9.10: `sys/hal/arch/arm64/start.S` (`_start`), then `boot.rs`'s
   `boot_landing`, which calls the image's `kernel_start` by name with a `LoaderArgs`.
-  `sys/bsd/stand/` holds `mod.rs` and `bootarg.rs` only (N9.14 owns them): `kernel_start` takes
-  the arch-neutral `BootInfo` (memory map, DTB/RSDP, the boot DUID, the MP description) from
-  `machine::Cpu::getbootinfo` (efiboot's `/chosen` on arm64) and calls `stand::start_kernel`:
-  `boothowto`, the DUID, `machine::Machine::early_init`, the banner, then
+  `sys/bsd/stand/` holds `mod.rs` and `bootarg.rs` only (N9.14 owns them): `kernel_start` runs
+  the first registrations, then `kernel::base::arm64::machdep::initarm` with the `LoaderArgs`
+  (`/chosen`, the memory, `pmap_bootstrap`, the console, the banner), the other registrations and
   `kern::init_main::main`. amd64's entry is frozen as it was until N10.
 - `sys/hal/arch/arm64/kernel.ld` and the frozen `sys/frozen/arch/amd64/conf/kernel.ld`: `PHDRS` text/rodata/data (M16d: and the C's
   `openbsd_randomize` `PT_OPENBSD_RANDOMIZE` header over `.openbsd.randomdata` inside rodata,

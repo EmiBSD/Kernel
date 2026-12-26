@@ -20,7 +20,7 @@ and `rust-kernel.md` for the zero-unsafe terms, `subagents.md` for the common co
 `docs/ZERO_UNSAFE.md` section 0 (the plan in force and its one diagram), `docs/IDIOMS.md`, and
 `bridges.toml`. OpenBSD's C under
 `reference/openbsd-src/` is the specification; the LZ module at the pin
-(`reference/emibsd-lz`) is the shape; `sys/bsd/sys/queue.rs` is the model of a core primitive with a
+(`reference/emibsd-lz`) is the shape; `sys/hal/ds/list.rs` is the model of a core primitive with a
 safe API.
 
 ## How
@@ -54,7 +54,7 @@ sections in this order (empty ones say "none"):
   API that exists today (signatures with locations), whether it lives in the core of
   `sys/hal/` or still in `bsd` (legacy), its `unsafe` count, and the number of modules that
   call it tree-wide, flagging every item over 50 (the timing rule: it waits for LZ's milestone).
-- **D. The glue.** The file, descriptor, syscall-entry and `machine::copy` paths the module
+- **D. The glue.** The file, descriptor, syscall-entry and `hal::user` copy paths the module
   crosses, and whether a `kernel` module can use each through `hal` as it stands or needs a
   bridge (`bridges.toml`).
 - **E. Hard constraints.** What the C's semantics fix: wait channels and their identity, shared

@@ -131,6 +131,7 @@ use core::mem::{align_of, size_of};
 use core::ptr;
 
 use crate::arch::current::param::PAGE_SIZE;
+use crate::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::assert::hal_panic;
 use crate::vm::pmap::{self, KernelMapper, PMAP_NOMMU};
 use sysdefs::base::errno::Errno;
@@ -166,7 +167,7 @@ pub trait RegBlock: 'static {
 }
 
 /// The block with no layout (`SIZE` 0): no [`Reg`] can name a register of it, so it is read
-/// and written only at computed offsets ([`Mmio::read_at`]); `bsd`'s handles.
+/// and written only at computed offsets ([`Mmio::read_at`]): the handles of `bus_space(9)`.
 #[derive(Clone, Copy, Debug)]
 pub struct Untyped;
 
@@ -394,9 +395,12 @@ impl KernelMapper {
     /// `off` bytes into the first page as a value. `va` is kernel virtual space the caller
     /// owns ([`KernelMapper::device_va`], or its `km_alloc(kv_any, kp_none)`), unmapped.
     ///
-    /// `EINVAL` when `va` or `pa` is not page-aligned, `off` is not inside the first page, the
-    /// range wraps, `len` is shorter than `R::SIZE`, or a typed block (`R::SIZE` above 0)
-    /// starts at an address not aligned for a `u64`. `panic(9)` when a frame is a managed page,
+    /// `EINVAL` when `va` is no kernel address (below `VM_MIN_KERNEL_ADDRESS` and outside the
+    /// device window; the lower half's register changes under every device address, as the
+    /// pmap's `init_lower_half` relies on), `va` or `pa` is not page-aligned, `off` is not
+    /// inside the first page, the range wraps, `len` is shorter than `R::SIZE`, or a typed
+    /// block (`R::SIZE` above 0) starts at an address not aligned for a `u64`. `panic(9)` when
+    /// a frame is a managed page,
     /// before the page system is up a frame of a segment it was given (`PhysPages::loaded`:
     /// no frame has a `PageMd` then), or holds the kernel image, before any page is entered.
     /// The token exists from `pmap_bootstrap` on, so this works from there, before `pmap_init`:
@@ -422,7 +426,8 @@ impl KernelMapper {
                     && pa.as_usize().checked_add(size).is_some()
             })
             .ok_or(Errno::EINVAL)?;
-        if !va.as_usize().is_multiple_of(PAGE_SIZE)
+        if (va.as_usize() < VM_MIN_KERNEL_ADDRESS && !self.in_device_window(va))
+            || !va.as_usize().is_multiple_of(PAGE_SIZE)
             || !pa.as_usize().is_multiple_of(PAGE_SIZE)
             || len < R::SIZE
         {
@@ -636,6 +641,26 @@ mod tests {
         ));
         // An untyped block may start anywhere in its page.
         assert!(map::<Untyped>(3, 5).is_ok());
+    }
+
+    /// The pmap leaves the boot's identity map on the strength of this: no register block is
+    /// mapped at an address the lower half's tables translate.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_device_is_never_mapped_below_the_kernel() {
+        let m = mapper();
+        let pa = device_frame();
+        for va in [0, PAGE_SIZE, 0x0900_0000, 1 << 47] {
+            assert!(matches!(
+                m.map_device::<Untyped>(Vaddr::new(va), pa, 0, 8, DevCache::Device),
+                Err(Errno::EINVAL)
+            ));
+        }
+        let va = m.device_va(PAGE_SIZE).unwrap();
+        assert!(
+            m.map_device::<Untyped>(va, pa, 0, 8, DevCache::Device)
+                .is_ok()
+        );
     }
 
     #[cfg(all(target_arch = "aarch64", feature = "diagnostic"))]

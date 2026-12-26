@@ -72,8 +72,16 @@
 //!   ([`ffs_cgread`]); a preferred block outside the file system for none; a freed one outside
 //!   it, its 64 bits looked at, is the C's "bad block"; a fragment to grow there is `EIO`;
 //!   `fs_maxbpg` 0 is 1 and an unknown `fs_optim` `FS_OPTTIME`, as fsck(8) writes it, where
-//!   the C divides by zero and panics ("bad optim"). The panics that the C raises when a
-//!   group's maps and counts disagree are kept (row 1070).
+//!   the C divides by zero and panics ("bad optim").
+//! - Where the C panics over a disk whose maps, counts, block pointers and inodes contradict each
+//!   other ("map corrupted", "dup alloc", "freeing free block", "freeing free frag", "freeing
+//!   free inode", "bad bprev", and "bad size" of a block pointer that is not a block's) the
+//!   operation answers `EIO`, with nothing changed and what it had taken given back, and the
+//!   file system takes no more changes ([`ufs_contradiction`], row 1070). To that end the
+//!   allocators and `ffs_blkfree` answer a `Result`, a fragment's bits are all looked at before
+//!   the first is changed, and an inode that the map says is free is looked for in core before
+//!   its vnode is asked for. Block 0, where a map says that it is free, is such an error too:
+//!   the C takes it and gives nothing. The panics over the kernel's own numbers stay.
 //! - `ffs1_blkpref`/`ffs2_blkpref`'s `bap` (the block pointer array the C passes, either the
 //!   dinode's `di_db` or an indirect block's data) is a function that reads entry `i`, or
 //!   `None` for the C's NULL.
@@ -131,9 +139,12 @@ use crate::base::prf::{log, printf};
 use crate::fs::bio::{bawrite, getblk_whole};
 use crate::fs::bio::{bdwrite, bread_at_least, bread_whole, brelse, btodb, buf_adjcnt};
 use crate::fs::buf::{B_DONE, BufRef};
+use crate::fs::subr::vput;
 use crate::fs::ufs::ufs::dinode::{IFDIR, IFMT, NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{IN_CHANGE, IN_UPDATE, Inode, vtoi};
 use crate::fs::ufs::ufs::quota::{ufs_quota_alloc_blocks, ufs_quota_free_blocks};
+use crate::fs::ufs::ufs::ufs_ihash::ufs_ihash_in_use;
+use crate::fs::ufs::ufs::ufsmount::{ufs_contradiction, ufs_undamaged};
 use crate::fs::vnode::{VROOT, Vnode};
 use crate::fs::vops::{Cred, VFS_VGET};
 use crate::proc::ProcGlue;
@@ -226,6 +237,7 @@ pub fn ffs_alloc<G: ProcGlue>(
         kpanic(format_args!("ffs_alloc: bad size"));
     }
     let uid = cred_uid(cred, "ffs_alloc");
+    ufs_undamaged(ip)?;
 
     'nospace: {
         if size == fs.fs_bsize() && fs.fs_cstotal_nbfree() == 0 {
@@ -250,7 +262,9 @@ pub fn ffs_alloc<G: ProcGlue>(
 
         // Try allocating a block.
         let bno = ffs_hashalloc(ip, cg, bpref, size, ffs_alloccg::<G>);
-        if bno > 0 {
+        if let Ok(bno) = bno
+            && bno > 0
+        {
             // allocation successful, update inode data
             ip.dip_set_blocks(ip.dip_blocks() + btodb(i64::from(size)));
             ip.set_flag(IN_CHANGE | IN_UPDATE);
@@ -259,6 +273,7 @@ pub fn ffs_alloc<G: ProcGlue>(
 
         // Restore user's disk quota because allocation failed.
         let _ = ufs_quota_free_blocks(ip, btodb(i64::from(size)), cred);
+        bno?;
     }
 
     // nospace:
@@ -304,6 +319,7 @@ pub fn ffs_realloccg<G: ProcGlue>(
         kpanic(format_args!("ffs_realloccg: bad size"));
     }
     let uid = cred_uid(cred, "ffs_realloccg");
+    ufs_undamaged(ip)?;
 
     let error: Errno = 'error: {
         'nospace: {
@@ -313,15 +329,12 @@ pub fn ffs_realloccg<G: ProcGlue>(
 
             let bprev = ip.dip_db(lbprev as usize);
 
+            // The inode's size says that a fragment is there.
             if bprev == 0 {
-                printf(format_args!(
-                    "dev = 0x{:x}, bsize = {}, bprev = {}, fs = {}\n",
-                    ip.i_dev,
-                    fs.fs_bsize(),
-                    bprev,
-                    fs.fsmnt()
-                ));
-                kpanic(format_args!("ffs_realloccg: bad bprev"));
+                break 'error ufs_contradiction(
+                    ip,
+                    format_args!("inode {} has no block {lbprev}", ip.i_number),
+                );
             }
             // A block outside the file system, of no cylinder group (row 1046).
             if !(0..fs.fs_size()).contains(&bprev) {
@@ -383,15 +396,32 @@ pub fn ffs_realloccg<G: ProcGlue>(
                 }
                 fs.fs_bsize()
             };
-            let bno = ffs_hashalloc(ip, cg, bpref, request, ffs_alloccg::<G>);
-            if bno <= 0 {
-                break 'nospace;
-            }
+            let bno = match ffs_hashalloc(ip, cg, bpref, request, ffs_alloccg::<G>) {
+                Ok(0) => break 'nospace,
+                Ok(bno) => bno,
+                Err(e) => break 'error e,
+            };
 
             let _ = uvm_vnp_uncache(ip.itov());
-            ffs_blkfree(ip, bprev, i64::from(osize));
+            // The old fragment goes first, for if it cannot, it stays the file's and the new
+            // one goes; and when the new one is over the old one, that one was not free.
+            let old = bprev..bprev + numfrags(fs, i64::from(osize));
+            let new = bno..bno + numfrags(fs, i64::from(request));
+            let freed = if old.start < new.end && new.start < old.end {
+                Err(ufs_contradiction(
+                    ip,
+                    format_args!("block {bprev} of inode {} was free", ip.i_number),
+                ))
+            } else {
+                ffs_blkfree(ip, bprev, i64::from(osize))
+            };
+            if let Err(e) = freed {
+                let _ = ffs_blkfree(ip, bno, i64::from(request));
+                break 'error e;
+            }
             if nsize < request {
-                ffs_blkfree(
+                // Just allocated, so it is not free.
+                let _ = ffs_blkfree(
                     ip,
                     bno + numfrags(fs, i64::from(nsize)),
                     i64::from(request - nsize),
@@ -463,6 +493,7 @@ pub fn ffs_inode_alloc<G: ProcGlue>(
 ) -> Result<&'static Vnode<G>, Errno> {
     let pvp = pip.itov();
     let fs = pip.i_fs();
+    ufs_undamaged(pip)?;
 
     'noinodes: {
         if fs.fs_cstotal_nifree() == 0 {
@@ -500,9 +531,20 @@ pub fn ffs_inode_alloc<G: ProcGlue>(
             Daddr::from(ipref),
             mode as i32,
             ffs_nodealloccg::<G>,
-        ) as Ufsino;
+        )? as Ufsino;
         if ino == 0 {
             break 'noinodes;
+        }
+        // An inode that is a file already ("dup alloc"): the map says so from now on, as it is,
+        // so that who has it can free it.
+        let dup = || {
+            ufs_contradiction(
+                pip,
+                format_args!("inode {ino} is in use and was free in its map"),
+            )
+        };
+        if ufs_ihash_in_use::<G>(pip.i_dev, ino) {
+            return Err(dup());
         }
         let Some(mp) = pvp.mount() else {
             kpanic(format_args!("ffs_inode_alloc: vnode without a mount"));
@@ -518,13 +560,10 @@ pub fn ffs_inode_alloc<G: ProcGlue>(
         let ip = vtoi(vp);
 
         if ip.dip_mode() != 0 {
-            printf(format_args!(
-                "mode = 0{:o}, inum = {}, fs = {}\n",
-                ip.dip_mode(),
-                ip.i_number,
-                fs.fsmnt()
-            ));
-            kpanic(format_args!("ffs_valloc: dup alloc"));
+            let e = dup();
+            drop(ip);
+            vput(vp);
+            return Err(e);
         }
 
         if ip.dip_blocks() != 0 {
@@ -819,8 +858,9 @@ fn blkpref_data<G: ProcGlue>(
 }
 
 /// The allocator `ffs_hashalloc` tries in each cylinder group: the inode, the cylinder
-/// group, the preference and the size (or the mode, for inodes); 0 when it found nothing.
-pub type FfsAllocator<G> = fn(&Inode<G>, u32, Daddr, i32) -> Daddr;
+/// group, the preference and the size (or the mode, for inodes); 0 when it found nothing, an
+/// error when the group contradicts itself.
+pub type FfsAllocator<G> = fn(&Inode<G>, u32, Daddr, i32) -> Result<Daddr, Errno>;
 
 /// `ffs_hashalloc`: implement the cylinder overflow algorithm.
 ///
@@ -834,14 +874,14 @@ pub fn ffs_hashalloc<G: ProcGlue>(
     pref: Daddr,
     size: i32,
     allocator: FfsAllocator<G>,
-) -> Daddr {
+) -> Result<Daddr, Errno> {
     let fs = ip.i_fs();
     let ncg = fs.fs_ncg();
     let icg = cg;
     // 1: preferred cylinder group
-    let result = allocator(ip, cg, pref, size);
+    let result = allocator(ip, cg, pref, size)?;
     if result != 0 {
-        return result;
+        return Ok(result);
     }
     // 2: quadratic rehash
     let mut i: u32 = 1;
@@ -850,9 +890,9 @@ pub fn ffs_hashalloc<G: ProcGlue>(
         if cg >= ncg {
             cg = cg.wrapping_sub(ncg);
         }
-        let result = allocator(ip, cg, 0, size);
+        let result = allocator(ip, cg, 0, size)?;
         if result != 0 {
-            return result;
+            return Ok(result);
         }
         i = i.wrapping_mul(2);
     }
@@ -861,16 +901,16 @@ pub fn ffs_hashalloc<G: ProcGlue>(
     // in the quadratic rehash.
     cg = icg.wrapping_add(2) % ncg;
     for _ in 2..ncg {
-        let result = allocator(ip, cg, 0, size);
+        let result = allocator(ip, cg, 0, size)?;
         if result != 0 {
-            return result;
+            return Ok(result);
         }
         cg += 1;
         if cg == ncg {
             cg = 0;
         }
     }
-    0
+    Ok(0)
 }
 
 /// `ffs_cgread`: the busy buffer of cylinder group `cg`'s block, or `None` when it cannot be
@@ -996,28 +1036,40 @@ pub fn ffs_fragextend<G: ProcGlue>(
 
 /// `ffs_alloccg`: determine whether a block can be allocated. Check to see if a block of
 /// the appropriate size is available, and if it is, allocate it.
-pub fn ffs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut bpref: Daddr, size: i32) -> Daddr {
+pub fn ffs_alloccg<G: ProcGlue>(
+    ip: &Inode<G>,
+    cg: u32,
+    mut bpref: Daddr,
+    size: i32,
+) -> Result<Daddr, Errno> {
     let fs = ip.i_fs();
     if fs.fs_cs(cg).cs_nbfree() == 0 && size == fs.fs_bsize() {
-        return 0;
+        return Ok(0);
     }
 
     let Some(mut t) = ffs_cgread(fs, ip, cg) else {
-        return 0;
+        return Ok(0);
     };
 
-    // The block, or `None` for a release without a change.
-    let r: Option<Daddr> = 'done: {
+    // The group counts free blocks or fragments that its map has not.
+    let corrupted = || {
+        ufs_contradiction(
+            ip,
+            format_args!("the block map of cylinder group {cg} is not what it counts"),
+        )
+    };
+    // The block, or 0 or an error for a release without a change.
+    let r: Result<Daddr, Errno> = 'done: {
         let mut cgp = cgview(&mut t);
         if cgp.cg_cs_nbfree() == 0 && size == fs.fs_bsize() {
-            break 'done None;
+            break 'done Ok(0);
         }
 
         cg_settime(&mut cgp);
 
         if size == fs.fs_bsize() {
             // allocate and return a complete data block
-            break 'done Some(ffs_alloccgblk(ip, &mut cgp, bpref));
+            break 'done ffs_alloccgblk(ip, &mut cgp, bpref).ok_or_else(corrupted);
         }
         // check to see if any fragments are already available
         // allocsiz is the size which will be allocated, hacking it down to a smaller size if
@@ -1033,9 +1085,11 @@ pub fn ffs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut bpref: Daddr, size: 
         if allocsiz == fs.fs_frag() {
             // no fragments were available, so a block will be allocated, and hacked up
             if cgp.cg_cs_nbfree() == 0 {
-                break 'done None;
+                break 'done Ok(0);
             }
-            let bno = ffs_alloccgblk(ip, &mut cgp, bpref);
+            let Some(bno) = ffs_alloccgblk(ip, &mut cgp, bpref) else {
+                break 'done Err(corrupted());
+            };
             bpref = dtogd(fs, bno);
             for i in frags..fs.fs_frag() {
                 setbit(cgp.cg_blksfree(), (bpref + Daddr::from(i)) as usize);
@@ -1046,12 +1100,13 @@ pub fn ffs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut bpref: Daddr, size: 
             fs.fs_cs(cg).add_cs_nffree(i);
             fs.set_fs_fmod(1);
             cgp.add_cg_frsum(i as usize, 1);
-            break 'done Some(bno);
+            break 'done Ok(bno);
         }
-        let bno = ffs_mapsearch(fs, &mut cgp, bpref, allocsiz);
-        if bno < 0 {
-            break 'done None;
-        }
+        // Block 0, the boot block's, is no file's, and is this function's "none".
+        let bno = match ffs_mapsearch(fs, &mut cgp, bpref, allocsiz) {
+            Some(bno) if cgbase(fs, cg) + bno != 0 => bno,
+            _ => break 'done Err(corrupted()),
+        };
 
         for i in 0..frags {
             clrbit(cgp.cg_blksfree(), (bno + Daddr::from(i)) as usize);
@@ -1065,21 +1120,25 @@ pub fn ffs_alloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut bpref: Daddr, size: 
             cgp.add_cg_frsum((allocsiz - frags) as usize, 1);
         }
 
-        Some(cgbase(fs, cg) + bno)
+        Ok(cgbase(fs, cg) + bno)
     };
-    if let Some(blkno) = r {
+    if r.is_ok_and(|bno| bno != 0) {
         bdwrite(t);
-        blkno
     } else {
         brelse(t);
-        0
     }
+    r
 }
 
 /// `ffs_alloccgblk`: allocate a block in a cylinder group. Note that this routine only
 /// allocates `fs_bsize` blocks; these blocks may be fragmented by the routine that allocates
-/// them.
-pub fn ffs_alloccgblk<G: ProcGlue>(ip: &Inode<G>, cgp: &mut CgView<'_>, mut bpref: Daddr) -> Daddr {
+/// them. `None`, and nothing changed, when the group has none, whatever it counts, or gives
+/// block 0, which is the boot block's.
+pub fn ffs_alloccgblk<G: ProcGlue>(
+    ip: &Inode<G>,
+    cgp: &mut CgView<'_>,
+    mut bpref: Daddr,
+) -> Option<Daddr> {
     let fs = ip.i_fs();
     let cgx = cgp.cg_cgx();
 
@@ -1098,13 +1157,15 @@ pub fn ffs_alloccgblk<G: ProcGlue>(ip: &Inode<G>, cgp: &mut CgView<'_>, mut bpre
     }
     // If the requested block is available, use it.
     let mut bno = dtogd(fs, blknum(fs, bpref));
-    if !ffs_isblock(fs, cgp.cg_blksfree(), fragstoblks(fs, bno)) {
+    let taken = !ffs_isblock(fs, cgp.cg_blksfree(), fragstoblks(fs, bno));
+    if taken {
         // Take the next available block in this cylinder group.
-        bno = ffs_mapsearch(fs, cgp, bpref, fs.fs_frag());
-        if bno < 0 {
-            return 0;
-        }
-
+        bno = ffs_mapsearch(fs, cgp, bpref, fs.fs_frag())?;
+    }
+    if cgbase(fs, cgx) + bno == 0 {
+        return None;
+    }
+    if taken {
         // Update cg_rotor only if allocated from the data zone
         if bno >= dtogd(fs, cgdata(fs, cgx)) {
             cgp.set_cg_rotor(bno as u32);
@@ -1126,29 +1187,35 @@ pub fn ffs_alloccgblk<G: ProcGlue>(ip: &Inode<G>, cgp: &mut CgView<'_>, mut bpre
     }
 
     fs.set_fs_fmod(1);
-    cgbase(fs, cgx) + bno
+    Some(cgbase(fs, cgx) + bno)
 }
 
 /// `ffs_nodealloccg`: inode allocation routine; the inode number, or 0.
-pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mode: i32) -> Daddr {
+pub fn ffs_nodealloccg<G: ProcGlue>(
+    ip: &Inode<G>,
+    cg: u32,
+    mut ipref: Daddr,
+    mode: i32,
+) -> Result<Daddr, Errno> {
     // For efficiency, before looking at the bitmaps for free inodes, check the counters kept
     // in the superblock cylinder group summaries, and in the cylinder group itself.
     let fs = ip.i_fs();
     if fs.fs_cs(cg).cs_nifree() == 0 {
-        return 0;
+        return Ok(0);
     }
 
     let Some(mut t) = ffs_cgread(fs, ip, cg) else {
-        return 0;
+        return Ok(0);
     };
 
     // The inode block FFS2 initialises (getblk, filled; written after the group).
     #[cfg(feature = "ffs2")]
     let mut ibp: Option<BufRef> = None;
-    let ok = 'alloc: {
+    // Whether an inode was allocated, or an error; the group's block is changed only if one was.
+    let ok: Result<bool, Errno> = 'alloc: {
         let mut cgp = cgview(&mut t);
         if cgp.cg_cs_nifree() == 0 {
-            false
+            Ok(false)
         } else {
             // We are committed to the allocation from now on, so update the time on the
             // cylinder group.
@@ -1179,13 +1246,12 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
                     if loc == 0 {
                         // If we failed again, then either the bitmap or the counters kept for
                         // the cylinder group are wrong.
-                        printf(format_args!(
-                            "cg = {}, irotor = {}, fs = {}\n",
-                            cg,
-                            cgp.cg_irotor(),
-                            fs.fsmnt()
+                        break 'alloc Err(ufs_contradiction(
+                            ip,
+                            format_args!(
+                                "the inode map of cylinder group {cg} is not what it counts"
+                            ),
                         ));
-                        kpanic(format_args!("ffs_nodealloccg: map corrupted"));
                     }
                 }
 
@@ -1215,7 +1281,7 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
             // The bits past the group's last inode, in the map's last byte, are no inode's
             // (row 1046: fs_ipg is a multiple of 8 where newfs(8) wrote it).
             if ipref >= Daddr::from(fs.fs_ipg()) {
-                break 'alloc false;
+                break 'alloc Ok(false);
             }
             #[cfg(feature = "ffs2")]
             {
@@ -1276,12 +1342,12 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
                 fs.add_fs_cstotal_ndir(1);
                 fs.fs_cs(cg).add_cs_ndir(1);
             }
-            true
+            Ok(true)
         }
     };
-    if !ok {
+    if ok != Ok(true) {
         brelse(t);
-        return 0;
+        return ok.map(|_| 0);
     }
 
     bdwrite(t);
@@ -1292,7 +1358,7 @@ pub fn ffs_nodealloccg<G: ProcGlue>(ip: &Inode<G>, cg: u32, mut ipref: Daddr, mo
     }
 
     // Return the allocated inode number
-    Daddr::from(cg.wrapping_mul(fs.fs_ipg())) + ipref
+    Ok(Daddr::from(cg.wrapping_mul(fs.fs_ipg())) + ipref)
 }
 
 /// `howmany(x, NBBY)` of a `u_int` count, as `int` (`ffs_nodealloccg`'s `len`).
@@ -1314,13 +1380,12 @@ fn map_range(map: &[u8], start: usize, len: usize) -> &[u8] {
 /// `ffs_blkfree`: free a block or fragment.
 ///
 /// The specified block or fragment is placed back in the free map. If a fragment is
-/// deallocated, a possible block reassembly is checked.
-pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) {
+/// deallocated, a possible block reassembly is checked. An error, and nothing changed, for one
+/// that is free already, or that no block pointer can name; the other blocks that cannot be
+/// freed are only reported, as in the C, and the answer is `false`.
+pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) -> Result<bool, Errno> {
     let fs = ip.i_fs();
-    if size as u32 > fs.fs_bsize() as u32
-        || fragoff(fs, size) != 0
-        || fragnum(fs, bno) + numfrags(fs, size) > i64::from(fs.fs_frag())
-    {
+    if size as u32 > fs.fs_bsize() as u32 || fragoff(fs, size) != 0 {
         printf(format_args!(
             "dev = 0x{:x}, bsize = {}, size = {}, fs = {}\n",
             ip.i_dev,
@@ -1330,16 +1395,42 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) {
         ));
         kpanic(format_args!("ffs_blkfree: bad size"));
     }
+    let corrupted = |what: &str| {
+        Err(ufs_contradiction(
+            ip,
+            format_args!("block {bno} of inode {} {what}", ip.i_number),
+        ))
+    };
+    // A block pointer to the middle of a block.
+    if fragnum(fs, bno) + numfrags(fs, size) > i64::from(fs.fs_frag()) {
+        return corrupted("lies across two blocks");
+    }
     let cg = dtog(fs, bno);
     // All of the number, where the C looks at its low 32 bits (row 1046).
     if !(0..fs.fs_size()).contains(&bno) {
         printf(format_args!("bad block {}, ino {}\n", bno, ip.i_number));
         ffs_fserr(fs, ip.dip_uid(), "bad block");
-        return;
+        return Ok(false);
     }
     let Some(mut t) = ffs_cgread(fs, ip, cg) else {
-        return;
+        return Ok(false);
     };
+
+    // None of it may be free: looked at whole before anything is changed.
+    let taken = {
+        let mut cgp = cgview(&mut t);
+        let map = cgp.cg_blksfree();
+        let first = dtogd(fs, bno);
+        if size == i64::from(fs.fs_bsize()) {
+            ffs_isfreeblock(fs, map, fragstoblks(fs, first))
+        } else {
+            (first..first + numfrags(fs, size)).all(|i| isclr(map, i as usize))
+        }
+    };
+    if !taken {
+        brelse(t);
+        return corrupted("is free");
+    }
 
     {
         let mut cgp = cgview(&mut t);
@@ -1348,15 +1439,6 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) {
         bno = dtogd(fs, bno);
         if size == i64::from(fs.fs_bsize()) {
             let blkno = fragstoblks(fs, bno);
-            if !ffs_isfreeblock(fs, cgp.cg_blksfree(), blkno) {
-                printf(format_args!(
-                    "dev = 0x{:x}, block = {}, fs = {}\n",
-                    ip.i_dev,
-                    bno,
-                    fs.fsmnt()
-                ));
-                kpanic(format_args!("ffs_blkfree: freeing free block"));
-            }
             ffs_setblock(fs, cgp.cg_blksfree(), blkno);
             ffs_clusteracct(fs, &mut cgp, blkno, 1);
             cgp.add_cg_cs_nbfree(1);
@@ -1377,15 +1459,6 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) {
             let frags = numfrags(fs, size);
             let mut i = 0;
             while i < frags {
-                if isset(cgp.cg_blksfree(), (bno + i) as usize) {
-                    printf(format_args!(
-                        "dev = 0x{:x}, block = {}, fs = {}\n",
-                        ip.i_dev,
-                        bno + i,
-                        fs.fsmnt()
-                    ));
-                    kpanic(format_args!("ffs_blkfree: freeing free frag"));
-                }
                 setbit(cgp.cg_blksfree(), (bno + i) as usize);
                 i += 1;
             }
@@ -1416,6 +1489,7 @@ pub fn ffs_blkfree<G: ProcGlue>(ip: &Inode<G>, mut bno: Daddr, size: i64) {
         fs.set_fs_fmod(1);
     }
     bdwrite(t);
+    Ok(true)
 }
 
 /// `ffs_inode_free` (`iv_inode_free`).
@@ -1424,7 +1498,8 @@ pub fn ffs_inode_free<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) -> R
 }
 
 /// `ffs_freefile`: do the actual free operation. The specified inode is placed back in the
-/// free map.
+/// free map; an error, and nothing changed, for one that is there already (the C goes on
+/// without its panic on a read-only file system, and counts it twice).
 pub fn ffs_freefile<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) -> Result<(), Errno> {
     let fs = pip.i_fs();
     if ino_to_cg(fs, ino) >= fs.fs_ncg() {
@@ -1441,22 +1516,16 @@ pub fn ffs_freefile<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) -> Res
         return Ok(());
     };
 
+    if isclr(cgview(&mut t).cg_inosused(), (ino % fs.fs_ipg()) as usize) {
+        brelse(t);
+        return Err(ufs_contradiction(pip, format_args!("inode {ino} is free")));
+    }
+
     {
         let mut cgp = cgview(&mut t);
         cg_settime(&mut cgp);
 
         let ino = ino % fs.fs_ipg();
-        if isclr(cgp.cg_inosused(), ino as usize) {
-            printf(format_args!(
-                "dev = 0x{:x}, ino = {}, fs = {}\n",
-                pip.i_dev,
-                ino,
-                fs.fsmnt()
-            ));
-            if fs.fs_ronly() == 0 {
-                kpanic(format_args!("ffs_freefile: freeing free inode"));
-            }
-        }
         clrbit(cgp.cg_inosused(), ino as usize);
         if ino < cgp.cg_irotor() {
             cgp.set_cg_irotor(ino);
@@ -1477,8 +1546,14 @@ pub fn ffs_freefile<G: ProcGlue>(pip: &Inode<G>, ino: Ufsino, mode: Mode) -> Res
 
 /// `ffs_mapsearch`: find a block of the specified size in the specified cylinder group.
 ///
-/// It is a panic if a request is made to find a block if none are available.
-pub fn ffs_mapsearch(fs: &Superblock, cgp: &mut CgView<'_>, bpref: Daddr, allocsiz: i32) -> Daddr {
+/// `None` when there is none, which the C makes a panic: its callers ask for what the group
+/// says that it has.
+pub fn ffs_mapsearch(
+    fs: &Superblock,
+    cgp: &mut CgView<'_>,
+    bpref: Daddr,
+    allocsiz: i32,
+) -> Option<Daddr> {
     let frag = fs.fs_frag();
     let Some(tbl) = usize::try_from(frag)
         .ok()
@@ -1502,13 +1577,7 @@ pub fn ffs_mapsearch(fs: &Superblock, cgp: &mut CgView<'_>, bpref: Daddr, allocs
         start = 0;
         loc = scanc(map_range(cgp.cg_blksfree(), start, len), tbl, mask);
         if loc == 0 {
-            printf(format_args!(
-                "start = {}, len = {}, fs = {}\n",
-                start,
-                len,
-                fs.fsmnt()
-            ));
-            kpanic(format_args!("ffs_alloccg: map corrupted"));
+            return None;
         }
     }
     let mut bno = ((start + len - loc) * 8) as Daddr;
@@ -1522,7 +1591,7 @@ pub fn ffs_mapsearch(fs: &Superblock, cgp: &mut CgView<'_>, bpref: Daddr, allocs
         let mut subfield = INSIDE[allocsiz as usize];
         for pos in 0..=(frag - allocsiz) {
             if blk & field == subfield {
-                return bno + Daddr::from(pos);
+                return Some(bno + Daddr::from(pos));
             }
             field <<= 1;
             subfield <<= 1;
@@ -1591,16 +1660,18 @@ pub fn ffs_clusteracct(fs: &Superblock, cgp: &mut CgView<'_>, blkno: Daddr, cnt:
 #[cfg(test)]
 mod tests {
     use core::cell::RefCell;
+    use core::mem::offset_of;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
 
-    use super::super::fs::{CgView, cgdmin};
+    use super::super::fs::{Cg, CgView, FS_UNCLEAN, cgdmin};
     #[cfg(feature = "ffs2")]
     use super::super::fs::{ino_to_fsba, ino_to_fsbo};
     use super::super::testffs::newfs::{FFS1_1G, FFS2_1G, Image, Params, check_with, super_block};
     use super::super::testffs::{disk, new_file, setup, sync};
     use super::*;
     use crate::fs::subr::vput;
+    use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ufs::dinode::IFREG;
     use crate::proc::cred::Ucred;
 
@@ -1646,6 +1717,40 @@ mod tests {
     }
 
     #[test]
+    fn block_0_is_nobody_s() {
+        // docs/OPENBSD_BUGS.md, 1070: the only ones free in the first group's map.
+        for &p in FORMATS {
+            let mut d = Image::new(p).finish();
+            let geom = super_block(&d, p.ufs2);
+            let cg = geom.fs_cblkno as usize * p.fsize as usize;
+            let off = cg + offset_of!(Cg, cg_freeoff);
+            let map = cg + u32::from_ne_bytes(d[off..off + 4].try_into().unwrap()) as usize;
+            d[map..map + geom.fs_fpg as usize / 8].fill(0);
+            let bits = if geom.fs_frag == 8 {
+                0xff
+            } else {
+                (1 << geom.fs_frag) - 1
+            };
+            d[map] = bits;
+            let (_g, th, mp) = setup(d);
+            let vp = new_file(mp, th);
+            let ip = vtoi(vp);
+            let fs = ip.i_fs();
+            let counts = || (fs.fs_cs(0).cs_nbfree(), fs.fs_cstotal_nbfree());
+            let was = counts();
+            for size in [fs.fs_bsize(), fs.fs_fsize()] {
+                assert_eq!(ffs_alloccg(&ip, 0, 0, size), Err(Errno::EIO), "{size}");
+                assert_eq!(counts(), was);
+                let mut t = ffs_cgread(fs, &ip, 0).unwrap();
+                assert_eq!(CgView::new(t.data()).cg_blksfree()[0], bits);
+                brelse(t);
+            }
+            drop(ip);
+            vput(vp);
+        }
+    }
+
+    #[test]
     fn blocks_and_fragments_are_taken_and_given_back_as_the_c_takes_them() {
         for &p in FORMATS {
             let (_g, th, mp) = setup(Image::new(p).finish());
@@ -1678,8 +1783,8 @@ mod tests {
             check_incore(fs, p.ufs2);
 
             // Both back: the counters and the maps as newfs left them.
-            ffs_blkfree(&ip, f, i64::from(3 * fsize));
-            ffs_blkfree(&ip, b, i64::from(bsize));
+            ffs_blkfree(&ip, f, i64::from(3 * fsize)).unwrap();
+            ffs_blkfree(&ip, b, i64::from(bsize)).unwrap();
             assert_eq!(fs.fs_cstotal_nbfree(), nb);
             assert_eq!(fs.fs_cstotal_nffree(), nf);
             assert_eq!(frsum(&ip, 0, 7), 2);
@@ -1716,12 +1821,12 @@ mod tests {
         assert_eq!(fs.fs_cstotal_nffree(), nf - 14 + 6);
         assert_eq!(frsum(&ip, 0, 6), 1);
         // The two back: the block is whole again.
-        ffs_blkfree(&ip, f2, 2 * 1024);
+        ffs_blkfree(&ip, f2, 2 * 1024).unwrap();
         assert_eq!(fs.fs_cstotal_nbfree(), nb);
         assert_eq!(fs.fs_cstotal_nffree(), nf - 14);
         assert_eq!(frsum(&ip, 0, 6), 0);
-        ffs_blkfree(&ip, g7, 7 * 1024);
-        ffs_blkfree(&ip, f7, 7 * 1024);
+        ffs_blkfree(&ip, g7, 7 * 1024).unwrap();
+        ffs_blkfree(&ip, f7, 7 * 1024).unwrap();
         check_incore(fs, true);
         ip.dip_set_blocks(0);
         drop(ip);
@@ -1744,7 +1849,7 @@ mod tests {
             Err(Errno::ENOSPC)
         );
         let b = ffs_alloc(&ip, 0, 0, fs.fs_bsize(), Cred::real(th.ucred())).unwrap();
-        ffs_blkfree(&ip, b, i64::from(fs.fs_bsize()));
+        ffs_blkfree(&ip, b, i64::from(fs.fs_bsize())).unwrap();
         fs.set_fs_minfree(minfree);
         ip.dip_set_blocks(0);
         drop(ip);
@@ -1815,7 +1920,7 @@ mod tests {
         let (t, r) = crate::fs::bio::bread(&rip.i_devvp().bufs, at, 512);
         assert_eq!((t.bytes().len(), r), (512, Ok(())));
         brelse(t);
-        assert_eq!(ffs_nodealloccg(&rip, 0, 100, IFREG as i32), 100);
+        assert_eq!(ffs_nodealloccg(&rip, 0, 100, IFREG as i32), Ok(100));
         let mut t = ffs_cgread(fs, &rip, 0).unwrap();
         assert_eq!(CgView::new(t.data()).cg_initediblk(), 3 * inopb);
         brelse(t);
@@ -1834,18 +1939,145 @@ mod tests {
     }
 
     #[test]
-    fn freeing_a_free_inode_on_a_read_only_mount_is_only_reported() {
+    fn a_free_inode_is_not_freed_on_a_read_only_mount_either() {
         let (_g, _th, mp) = setup(Image::new(ONE).finish());
         let rootvp = super::super::testffs::root(mp);
         let rip = vtoi(rootvp);
         let fs = rip.i_fs();
         fs.set_fs_ronly(1);
         let ni = fs.fs_cstotal_nifree();
-        ffs_freefile(&rip, 7, IFREG).unwrap();
-        // The C counts it free all the same.
-        assert_eq!(fs.fs_cstotal_nifree(), ni + 1);
+        // The C counts it once more.
+        assert_eq!(ffs_freefile(&rip, 7, IFREG), Err(Errno::EIO));
+        assert_eq!(fs.fs_cstotal_nifree(), ni);
         drop(rip);
         vput(rootvp);
+    }
+
+    /// A change of group 0's block, through the cache.
+    fn edit_cg<G: ProcGlue>(ip: &Inode<G>, f: impl FnOnce(&mut CgView<'_>)) {
+        let mut t = ffs_cgread(ip.i_fs(), ip, 0).unwrap();
+        f(&mut CgView::new(t.data()));
+        bdwrite(t);
+    }
+
+    #[test]
+    fn a_disk_that_contradicts_itself_is_an_error_that_takes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1070: each where the C panics.
+        type Case = (
+            &'static str,
+            fn(&Inode<TestGlue>, &Superblock, Cred<'_>, &mut dyn FnMut()) -> Errno,
+        );
+        let cases: &[Case] = &[
+            ("is free", |ip, fs, cred, ready| {
+                let b = ffs_alloc(ip, 0, 0, fs.fs_bsize(), cred).unwrap();
+                ffs_blkfree(ip, b, i64::from(fs.fs_bsize())).unwrap();
+                ready();
+                ffs_blkfree(ip, b, i64::from(fs.fs_bsize())).unwrap_err()
+            }),
+            ("is free", |ip, fs, cred, ready| {
+                // The second of two fragments.
+                let f = ffs_alloc(ip, 0, 0, 2 * fs.fs_fsize(), cred).unwrap();
+                ffs_blkfree(ip, f + 1, i64::from(fs.fs_fsize())).unwrap();
+                ready();
+                ffs_blkfree(ip, f, i64::from(2 * fs.fs_fsize())).unwrap_err()
+            }),
+            ("lies across two blocks", |ip, fs, _, ready| {
+                ready();
+                let bno = cgdmin(fs, 0) + 1;
+                ffs_blkfree(ip, bno, i64::from(fs.fs_bsize())).unwrap_err()
+            }),
+            ("has no block 0", |ip, fs, cred, ready| {
+                ready();
+                let (o, n) = (fs.fs_fsize(), 2 * fs.fs_fsize());
+                ffs_realloccg(ip, 0, 0, o, n, cred).err().unwrap()
+            }),
+            ("is free", |ip, fs, cred, ready| {
+                // It has to move: the fragment after it is in use.
+                let f = ffs_alloc(ip, 0, 0, 2 * fs.fs_fsize(), cred).unwrap();
+                ffs_blkfree(ip, f, i64::from(fs.fs_fsize())).unwrap();
+                ip.dip_set_db(0, f);
+                ready();
+                let (o, n) = (fs.fs_fsize(), 3 * fs.fs_fsize());
+                let e = ffs_realloccg(ip, 0, 0, o, n, cred).err().unwrap();
+                ip.dip_set_db(0, 0);
+                e
+            }),
+            ("the block map of", |ip, fs, cred, ready| {
+                edit_cg(ip, |cg| cg.cg_blksfree().fill(0));
+                ready();
+                ffs_alloc(ip, 0, 0, fs.fs_bsize(), cred).unwrap_err()
+            }),
+            ("the block map of", |ip, fs, cred, ready| {
+                edit_cg(ip, |cg| cg.cg_blksfree().fill(0));
+                ready();
+                ffs_alloc(ip, 0, 0, fs.fs_fsize(), cred).unwrap_err()
+            }),
+            ("the inode map of", |ip, _, cred, ready| {
+                edit_cg(ip, |cg| cg.cg_inosused().fill(0xff));
+                ready();
+                ffs_inode_alloc(ip, IFREG, cred).err().unwrap()
+            }),
+            (
+                "is in use and was free in its map",
+                |ip, fs, cred, ready| {
+                    // The one who asks, whose vnode is locked.
+                    let ino = ip.i_number;
+                    ready();
+                    edit_cg(ip, |cg| {
+                        cg.cg_inosused()[ino as usize / 8] &= !(1 << (ino % 8));
+                        cg.set_cg_irotor(ino);
+                        cg.add_cg_cs_nifree(1);
+                    });
+                    fs.add_fs_cstotal_nifree(1);
+                    fs.fs_cs(0).add_cs_nifree(1);
+                    // Which takes its place in the map again.
+                    ffs_inode_alloc(ip, IFREG, cred).err().unwrap()
+                },
+            ),
+            ("is free", |ip, _, _, ready| {
+                ready();
+                ffs_freefile(ip, 7, IFREG).unwrap_err()
+            }),
+        ];
+        for &p in FORMATS {
+            for (i, (what, case)) in cases.iter().enumerate() {
+                let (_g, th, mp) = setup(Image::new(p).finish());
+                let vp = new_file(mp, th);
+                let ip = vtoi(vp);
+                let fs = ip.i_fs();
+                let state = || {
+                    (
+                        fs.fs_cstotal_nbfree(),
+                        fs.fs_cstotal_nffree(),
+                        fs.fs_cstotal_nifree(),
+                        fs.fs_cstotal_ndir(),
+                        ip.dip_blocks(),
+                    )
+                };
+                let mut before = None;
+                let n = crate::testutil::printf_count_here(what);
+                let line = "damaged file system: ";
+                let told = crate::testutil::printf_count_here(line);
+                let cred = Cred::real(th.ucred());
+                let e = case(&ip, fs, cred, &mut || {
+                    assert!(!mp.is_damaged());
+                    before = Some(state());
+                });
+                assert_eq!(e, Errno::EIO, "{i}");
+                assert_eq!(before, Some(state()), "{i}: {what}");
+                assert_eq!(crate::testutil::printf_count_here(what), n + 1, "{i}");
+                assert_eq!(crate::testutil::printf_count_here(line), told + 1, "{i}");
+                assert!(mp.is_damaged() && fs.fs_flags() & FS_UNCLEAN != 0);
+                // And nothing is taken from it any more.
+                let rofs = Some(Errno::EROFS);
+                assert_eq!(ffs_alloc(&ip, 0, 0, fs.fs_bsize(), cred).err(), rofs);
+                assert_eq!(ffs_inode_alloc(&ip, IFREG, cred).err(), rofs);
+                assert_eq!(before, Some(state()), "{i}: {what}");
+                ip.dip_set_blocks(0);
+                drop(ip);
+                vput(vp);
+            }
+        }
     }
 
     #[test]
@@ -1939,9 +2171,9 @@ mod tests {
         assert_eq!(fs.maxcluster(0), 4);
         check_incore(fs, true);
         // Both back: one run again.
-        ffs_blkfree(&ip, b2, i64::from(bsize));
+        ffs_blkfree(&ip, b2, i64::from(bsize)).unwrap();
         assert_eq!(cluster(&ip, 2, 32), (0, true));
-        ffs_blkfree(&ip, b1, i64::from(bsize));
+        ffs_blkfree(&ip, b1, i64::from(bsize)).unwrap();
         assert_eq!(cluster(&ip, 4, 29), (1, true));
         check_incore(fs, true);
         ip.dip_set_blocks(0);
@@ -2042,7 +2274,11 @@ mod tests {
             assert!(hal::user::pod_to_bytes(&c, &mut b));
             b[168..176].copy_from_slice(&map);
             let mut v = CgView::new(&mut b);
-            assert_eq!(ffs_mapsearch(&fs, &mut v, bpref, allocsiz), want, "{map:?}");
+            assert_eq!(
+                ffs_mapsearch(&fs, &mut v, bpref, allocsiz),
+                Some(want),
+                "{map:?}"
+            );
             assert_eq!(v.cg_frotor(), frotor);
         }
     }
@@ -2052,9 +2288,9 @@ mod tests {
     }
 
     /// An allocator that finds nothing and records the groups it is asked.
-    fn nothing(_: &Inode<crate::fs::testfs::TestGlue>, cg: u32, _: Daddr, _: i32) -> Daddr {
+    fn nothing(_: &Inode<TestGlue>, cg: u32, _: Daddr, _: i32) -> Result<Daddr, Errno> {
         TRIED.with(|t| t.borrow_mut().push(cg));
-        0
+        Ok(0)
     }
 
     #[test]
@@ -2069,7 +2305,7 @@ mod tests {
         let ip = vtoi(vp);
         assert_eq!(ip.i_fs().fs_ncg(), 4);
         TRIED.with(|t| t.borrow_mut().clear());
-        assert_eq!(ffs_hashalloc(&ip, 1, 0, 0, nothing), 0);
+        assert_eq!(ffs_hashalloc(&ip, 1, 0, 0, nothing), Ok(0));
         // 1; 1+1, 2+2-4; then from 1+2 the two groups the rehash may have missed.
         assert_eq!(TRIED.with(|t| t.borrow().clone()), vec![1, 2, 0, 3, 0]);
         drop(ip);
@@ -2087,7 +2323,7 @@ mod tests {
         let rootvp = super::super::testffs::root(mp);
         let rip = vtoi(rootvp);
         assert!(ffs_cgread(rip.i_fs(), &rip, 0).is_none());
-        assert_eq!(ffs_alloccg(&rip, 0, 0, fs.fs_bsize), 0);
+        assert_eq!(ffs_alloccg(&rip, 0, 0, fs.fs_bsize), Ok(0));
         drop(rip);
         vput(rootvp);
     }

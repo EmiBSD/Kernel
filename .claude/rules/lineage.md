@@ -113,7 +113,7 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   may name either form. Since N9.0.4 (2026-12-24, decision 74) `sys/frozen/<x>` is LZ's `sys/<x>`
   too: amd64's tree, ntfs and the drivers arm64 does not configure, in no crate until N10. Its
   modules keep their rows and status, and `lz check` compares the inherited ones as before.
-- Every `.rs` under `sys/` except `mod.rs`, `lib.rs`, `main.rs`, `build.rs`, `sys/bsd/machine/`,
+- Every `.rs` under `sys/` except `mod.rs`, `lib.rs`, `main.rs`, `build.rs`,
   `sys/bsd/arch/host/`, `sys/bsd/stand/`, `sys/boot/loader/` and `sys/boot/efi/` (LZ's
   `sys/machine/`, `sys/arch/host/` and `sys/stand/`) is referenced by exactly one `[[module]]`
   or `[[extra]]`.

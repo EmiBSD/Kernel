@@ -136,12 +136,13 @@ use kernel::proc::{
     FORK_FORK, MAXPROCESS, MAXTHREAD, P_SYSTEM, PS_SYSTEM, PgrpRef, ProcGlue as _, Process,
     SONPROC, SessionRef, Thread,
 };
-use kernel::sched::{NZERO, tsleep_nsec};
+use kernel::sched::tsleep_nsec;
 use kernel::sig::{SigactsRef, siginit, signal_init};
 use kernel::time::clockintr::clockqueue_init;
 use kernel::vm::glue::uvm_init_limits;
 use kernel::vm::init::uvm_init;
 use kernel::vm::map::uvmspace_alloc_kernel;
+use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::Rlim;
 use sysdefs::fs::mount::MNT_ROOTFS;
 use sysdefs::proc::reboot::RB_GOODRANDOM;

@@ -140,7 +140,8 @@ use crate::net::socket::{
     Socket, SocketRef, isspliced, soclose, solock_shared, soreadable, soreceive, soref, sosend,
 };
 use crate::proc::{ProcGlue, Thread};
-use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
+use crate::sig::sigio::{sigio_getown, sigio_setown};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// The operations of a socket file ([`SOCKETOPS`]).
 pub struct SocketFileOps {

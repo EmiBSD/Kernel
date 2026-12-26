@@ -6457,6 +6457,10 @@ reason = "mii(4) calls back through the MiiBus trait, implemented by RlCore, whi
 lz = "sys/dev/ic/re.rs::re_ifp"
 native = ["RlCore::ifp"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/dev/ic/re.rs::ICMP_CKSUM_OFFSET"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::ICMP_CKSUM_OFFSET"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
@@ -13873,7 +13877,7 @@ license = "zlib"
 rust = "sys/bsd/net/if_.rs"
 lz = ["sys/net/if_.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/kern.rs", "sys/kernel/proc/cred.rs", "sys/kernel/base/task.rs", "sys/kernel/sched/mod.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/domain.rs", "sys/kernel/net/file.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_var.rs", "sys/kernel/netinet/if_ether.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_ifattach.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/net/pf/pf_if.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/net/if_.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/ifq.rs", "sys/hal/sync/netlock.rs"]
 notes = "M7b: module if_ (if is a Rust keyword); every constant, if_nameindex, if_clonereq, if_rxring(_info), if_rxrinfo, if_data, if_status_description with LINK_STATE_DESCRIPTIONS (a slice, no NULL terminator), if_msghdr, ifa_msghdr, if_announcemsghdr, if_ieee80211_data/msghdr, if_nameindex_msg, ifg_req, ifg_attrib, ifgroupreq, ifreq, ifaliasreq, ifmediareq, ifkalivereq, ifconf, if_laddrreq, if_afreq, if_parent, if_sffpage; the unions are #[repr(C)] unions with safe accessors for the ifr_*/ifgr_*/ifc_*/ifra_* shorthands; IF_Kbps/Mbps/Gbps, IFQ_PRIO2TOS/TOS2PRIO, LINK_STATE_IS_UP, LINK_STATE_DESC_MATCH as const fns; CTL_IFQ_NAMES waits for sys/sysctl.h; the prototypes are net/if.c's functions in the same module (M7b)"
 
 [[module]]
@@ -16014,7 +16018,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/frozen/sys/ioctl.rs"
 lz = ["sys/sys/ioctl.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/tty/termios.rs"]
+adapted_by = ["sys/lib/sysdefs/dev/termios.rs"]
 
 [[module]]
 rust = "sys/lib/sysdefs/base/kernel.rs"
@@ -22592,7 +22596,7 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::NZERO"
-native = ["sys/kernel/sched/mod.rs::NZERO"]
+native = ["sys/lib/sysdefs/base/syslimits.rs::NZERO"]
 kind = "moved"
 
 [[module.fn]]
@@ -22633,16 +22637,6 @@ kind = "moved"
 [[module.fn]]
 lz = "sys/sys/param.rs::MAXBSIZE"
 native = ["sys/kernel/vm/io.rs::MAXBSIZE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::DEV_BSIZE"
-native = ["sys/kernel/dev/disk.rs::DEV_BSIZE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::DEV_BSHIFT"
-native = ["sys/kernel/dev/disk.rs::DEV_BSHIFT"]
 kind = "moved"
 
 [[module.fn]]
@@ -23731,6 +23725,10 @@ crate = "kernel"
 lz = ["sys/ufs/ufs/dir.rs"]
 status = "redesigned"
 notes = "N5.5a1: dir.h's on-disk directory format (struct direct read and written at its offsets, bounds-checked; dirtemplate; DIRSIZ), moved unchanged in shape; DIRBLKSIZ is 1 << fs::bio's DEV_BSHIFT"
+[[module.fn]]
+lz = "sys/ufs/ufs/dir.rs::MAXNAMLEN"
+native = ["sys/lib/sysdefs/file/dirent.rs::MAXNAMLEN"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/fs/ufs/ufs/inode.rs"
@@ -33525,6 +33523,10 @@ lz = "sys/sys/proc.rs::ZERO_TIMEVAL"
 native = []
 kind = "dropped"
 reason = "an initialiser of LZ's struct proc statics: the thread's times are cells whose new() is zero"
+[[module.fn]]
+lz = "sys/sys/proc.rs::_MAXCOMLEN"
+native = ["sys/lib/sysdefs/base/syslimits.rs::_MAXCOMLEN"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/user.rs::User"
@@ -33667,7 +33669,7 @@ status = "redesigned"
 notes = "N4.7b: tty_pty.c's kernel half: pt_softc[] a table of NPTY_MAX OnceStatic slots in ProcTables::pty (npty still grows by powers of two for pty_getfree, the array's reallocation gone), each softc an MBox of M_DEVBUF leaked for the kernel's life with a counted TtyRef and atomic flag words; t_oproc = ptsstart is PtsDriver (TtyDriver); the master's three filterops Filter impls, the hook the minor; ptyioctl told its side by the switch's row (N8.8b: PtsDev and PtcDev); N8.8b: PTMGET whole (ptmioctl holds the two descriptors, ptm_open_pair the vnode work, ptm_vn_open the root credentials), ptmattach's scan by the slaves' row type, and the three rows of the device switch, PtsDev, PtcDev and PtmDev"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::TTY_GID_"
-native = ["sys/kernel/tty/mod.rs::TTY_GID"]
+native = ["sys/lib/sysdefs/dev/tty.rs::TTY_GID"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/kern/tty_pty.rs::PtArray"
@@ -34763,11 +34765,35 @@ native = ["sys/kernel/api.rs::nosys", "sys/kernel/sig/mod.rs::nosys"]
 kind = "split"
 
 [[module]]
-rust = "sys/kernel/tty/termios.rs"
-crate = "kernel"
+rust = "sys/lib/sysdefs/fs/fusebuf.rs"
+lz = ["sys/sys/fusebuf.rs"]
+status = "redesigned"
+notes = "N9.0.10a: <sys/fusebuf.h>'s constants and fuse_* wire structures out of kernel::fs::fuse::fusebuf_h, held to the header by c_abi!; struct fusebuf stays the kernel's"
+
+[[module]]
+rust = "sys/lib/sysdefs/fs/quota.rs"
+lz = ["sys/ufs/ufs/quota.rs"]
+status = "redesigned"
+notes = "N9.0.10a: <ufs/ufs/quota.h>'s userland interface (struct dqblk, the quotactl commands, the file names, the grace times) out of kernel::fs::ufs::ufs::quota, held to the header by c_abi!"
+
+[[module]]
+rust = "sys/lib/sysdefs/vm/uvmexp.rs"
+lz = ["sys/uvm/uvmexp.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.0.10a: <uvm/uvmexp.h>'s VM_* MIBs and struct uvmexp (UvmexpCopy, abi_pod) out of hal::vm::uvmexp, held to the header by c_abi!; the live counters stay hal's"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/tty.rs"
+lz = ["sys/sys/tty.rs"]
+status = "redesigned"
+notes = "N9.0.10a: <sys/tty.h>'s interface to userland (the kern.tty MIBs, PTMGET and struct ptmget, struct itty, the t_state bits, the character classes, the modem and input flags) out of kernel::tty, held to the header by c_abi!"
+
+[[module]]
+rust = "sys/lib/sysdefs/dev/termios.rs"
 lz = ["sys/sys/termios.rs", "sys/sys/ttycom.rs", "sys/sys/ttydefaults.rs"]
 status = "redesigned"
-notes = "N4.7a: the terminal's ABI headers in one module: struct termios, winsize and tstamps by hal::abi_pod! (LZ's three unsafe impl AbiPod gone), every constant, the TIOC* commands, the defaults; bsd's termios.rs and ttydefaults.rs, aliases, went at N9.1"
+notes = "N9.0.10a: moved from kernel::tty::termios into sysdefs (decision 54), every public item held to its header by c_abi!; N4.7a: the terminal's ABI headers in one module: struct termios, winsize and tstamps by hal::abi_pod! (LZ's three unsafe impl AbiPod gone), every constant, the TIOC* commands, the defaults; bsd's termios.rs and ttydefaults.rs, aliases, went at N9.1"
 
 [[module]]
 rust = "sys/kernel/sig/sigio.rs"
@@ -38081,6 +38107,10 @@ reason = "the caller takes the box out of its slot (Option::take) and its drop f
 lz = "sys/kern/uipc_mbuf.rs::mq_init"
 native = ["MbufQueue::new"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/kern/uipc_mbuf.rs::IFQ_DEFPRIO"
+native = ["sys/lib/sysdefs/net/if_.rs::IFQ_DEFPRIO"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/sys/mbuf.rs::mtod"
 native = ["Mbuf::data"]
@@ -50781,6 +50811,14 @@ kind = "split"
 lz = "sys/kern/subr_userconf.rs::user_config"
 native = ["user_config", "sys/kernel/dev/arm64/autoconf.rs::user_config"]
 kind = "split"
+[[module.fn]]
+lz = "sys/kern/subr_userconf.rs::INT_MAX"
+native = ["sys/lib/sysdefs/base/limits.rs::INT_MAX"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/subr_userconf.rs::LONG_MAX"
+native = ["sys/lib/sysdefs/base/limits.rs::LONG_MAX"]
+kind = "merged"
 
 [[extra]]
 rust = "sys/hal/sysbytes.rs"

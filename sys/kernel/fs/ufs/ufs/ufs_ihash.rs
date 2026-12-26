@@ -83,6 +83,7 @@
 //!   back: one that holds it otherwise got it by a damaged directory's entry for a free inode,
 //!   and may be the caller, as rename(2) is, whom the C lets spin for ever
 //!   (docs/OPENBSD_BUGS.md, row 1078). `ufs_fhtovp` and `ext2fs_fhtovp` make it `ESTALE`.
+//! - The C has no [`ufs_ihash_in_use`], which the allocators of inodes ask (row 1070).
 //! - `arc4random_buf(&ihashkey, ..)` is four `arc4random()` words of the same generator (the
 //!   kernel reaches `rnd.c` a word at a time, `hal::random`): `fs::subr::siphash_key`, shared
 //!   with msdosfs's denode hash since N5.7c2.
@@ -122,7 +123,6 @@ use hal::sync::klock;
 use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Dev;
-use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::dinode::Ufsino;
 use super::inode::{IN_HASHED, Inode};
@@ -257,7 +257,7 @@ fn inode_freed<G: ProcGlue>(vp: &Vnode<G>, ip: &Inode<G>) -> bool {
 /// gives it back (its `vput` recycles it) and looks again. The condition has been adapted from
 /// `ufs_inactive()`.
 fn unlinked_and_writable<G: ProcGlue>(vp: &Vnode<G>, ip: &Inode<G>) -> bool {
-    let rdonly = vp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY != 0);
+    let rdonly = vp.mount().is_some_and(|mp| !mp.takes_updates());
     // XXX DIP does not cover ext2fs so hack around this for now since this is using
     // ufs_ihashget as well.
     #[cfg(feature = "ext2fs")]
@@ -270,6 +270,30 @@ fn unlinked_and_writable<G: ProcGlue>(vp: &Vnode<G>, ip: &Inode<G>) -> bool {
     #[cfg(not(feature = "ext2fs"))]
     let unlinked = ip.dip_nlink() <= 0;
     unlinked && !rdonly
+}
+
+/// Whether the inode `inum` of the device `dev` is in core and a file, or one that is being
+/// deleted: a map that says it is free contradicts it. Without the vnode's lock, which whoever
+/// has it may keep until the caller lets go of the directory that it has (row 1070).
+pub fn ufs_ihash_in_use<G: ProcGlue>(dev: Dev, inum: Ufsino) -> bool {
+    with_ihash::<G, _>(|ih| {
+        let r = klock::reader();
+        ih.chain(dev, inum)
+            .iter(&r)
+            .find(|ip| ip.i_number == inum && ip.i_dev == dev)
+            .is_some_and(|ip| !ip.din_is_null() && in_use(ip))
+    })
+}
+
+/// [`ufs_ihash_in_use`]'s test. An ext2fs inode keeps its mode and has a deletion time once it
+/// is freed; one that has names is a file, whatever its deletion time is.
+fn in_use<G: ProcGlue>(ip: &Inode<G>) -> bool {
+    #[cfg(feature = "ext2fs")]
+    if is_ext2_vnode(ip.itov()) {
+        let d = ip.i_e2din();
+        return d.i_e2fs_mode() != 0 && (d.i_e2fs_nlink() != 0 || d.i_e2fs_dtime() == 0);
+    }
+    !inode_freed(ip.itov(), ip)
 }
 
 /// `ufs_ihashins(ip)`: insert the inode into the hash table, and return it locked. `EEXIST`
@@ -325,6 +349,8 @@ mod tests {
 
     use hal::cpu::intr::IPL_NONE;
     use hal::mem::pool::{BoxPool, PR_WAITOK, PoolArc, TypedPool};
+
+    use sysdefs::fs::mount::MNT_RDONLY;
 
     use super::*;
     use crate::fs::subr::vput;

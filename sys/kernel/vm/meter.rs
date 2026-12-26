@@ -76,7 +76,7 @@
 //!   `kernel::base::sysctl::sys_sysctl`'s (`CTL_VM`, vslocked). LZ's `VmSysctl` bridge (N3.5
 //!   to N4.6b) is gone. The dispatch of this tree, every value and every check (the
 //!   three minimum percentages' sum) are here; `vm.uvmexp` is copied out as the bytes of
-//!   `struct uvmexp` (`UvmexpCopy::to_ne_bytes`).
+//!   `struct uvmexp` (`sysdefs::vm::uvmexp::UvmexpCopy`'s bytes).
 //! - `uvm_total` classifies the threads of `allproc` ([`ProcState`]: `p_stat` and whether the
 //!   thread is its CPU's idle thread), as `uvm_meter.c` does.
 //! - `malloc_conf` is a `Mutexed<[u8; 16]>` (a lock the C does not take: `sys_sysctl`'s
@@ -86,16 +86,18 @@
 //! - `uvmexp_print` prints through a `&mut dyn FnMut(fmt::Arguments)` (`ddb`'s `pr`).
 
 use core::fmt;
+use core::slice;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::cpu::intr::IPL_NONE;
 use hal::sync::mutex::Mutexed;
-use hal::vm::uvmexp::{
-    UVMEXP, UvmExpCounters, UvmexpCopy, VM_ANONMIN, VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP,
-    VM_METER, VM_NKMEMPAGES, VM_PSSTRINGS, VM_SWAPENCRYPT, VM_USPACE, VM_UVMEXP, VM_VNODEMIN,
-    VM_VTEXTMIN, counters_read,
-};
+use hal::user::bytes_of;
+use hal::vm::uvmexp::{UVMEXP, UvmExpCounters, counters_read};
 use sysdefs::base::errno::Errno;
+use sysdefs::vm::uvmexp::{
+    UvmexpCopy, VM_ANONMIN, VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_METER, VM_NKMEMPAGES,
+    VM_PSSTRINGS, VM_SWAPENCRYPT, VM_USPACE, VM_UVMEXP, VM_VNODEMIN, VM_VTEXTMIN,
+};
 use sysdefs::vm::vmmeter::Vmtotal;
 
 use super::init::machine;
@@ -167,7 +169,7 @@ pub fn uvm_sysctl<G: ProcGlue>(
 
         VM_METER => rdstruct(req, &vmtotal_bytes(&uvm_total::<G>())),
 
-        VM_UVMEXP => rdstruct(req, &uvmexp_read().to_ne_bytes()),
+        VM_UVMEXP => rdstruct(req, bytes_of(slice::from_ref(&uvmexp_read()))),
 
         VM_NKMEMPAGES => rdint(req, hal::mem::malloc::nkmempages()),
 
@@ -453,6 +455,27 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_bytes_are_the_c_layout() {
+        // Each member at its `offset_of!` in the #[repr(C)] struct, as the C's memcpy of
+        // struct uvmexp lays them out.
+        let c = UvmexpCopy {
+            pagesize: 4096,
+            npages: 0x0102_0304,
+            free: -7,
+            fltup: 86,
+            ..UvmexpCopy::default()
+        };
+        let b = bytes_of(slice::from_ref(&c));
+        assert_eq!(b.len(), size_of::<UvmexpCopy>());
+        let at = |off: usize| i32::from_ne_bytes(b[off..off + 4].try_into().unwrap());
+        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, pagesize)), 4096);
+        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, npages)), 0x0102_0304);
+        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, free)), -7);
+        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, fltup)), 86);
+        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, pagemask)), 0);
+    }
+
+    #[test]
     fn uvmexp_read_folds_in_the_counters() {
         let before = uvmexp_read().fltanget;
         hal::vm::uvmexp::counters_inc(UvmExpCounters::FltAnget);
@@ -533,7 +556,7 @@ mod tests {
             Err(Errno::ENOTDIR)
         );
         assert_eq!(
-            uvm_sysctl(p, &[hal::vm::uvmexp::VM_MAXID], &mut req),
+            uvm_sysctl(p, &[sysdefs::vm::uvmexp::VM_MAXID], &mut req),
             Err(Errno::EOPNOTSUPP)
         );
         assert_eq!(uvm_sysctl(p, &[], &mut req), Err(Errno::ENOTDIR));

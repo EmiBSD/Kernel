@@ -101,6 +101,10 @@
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
 //!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - A truncation ends at the first block that cannot be freed, as `ffs_truncate` does
+//!   ([`Truncated`], row 1070).
+//! - A file system found damaged still has its changed inodes written, and its unlinked files
+//!   freed (`Mount::takes_updates`), but no time of a read (row 1070).
 //! - `ext2fs_inactive` also reclaims an inode with no mode, one that the disk has free though a
 //!   directory names it, as `ufs_inactive` does: the C keeps it, and the next lookup looks for
 //!   it again for ever (docs/OPENBSD_BUGS.md, row 1071).
@@ -112,7 +116,7 @@
 //!   kernel's `ffs_indirtrunc`.
 //! - `ext2fs_truncate`'s `allerror` starts as success: the C leaves it unset when
 //!   `ext2fs_update` succeeds, and `vinvalbuf`'s result replaces it anyway.
-//! - The block counts are kept in `i64` (`blocksreleased`, `count`), the C's `long`.
+//! - The blocks released are kept in `i64` (`Truncated::blocks`), the C's `long`.
 //! - The `DIAGNOSTIC` check that a file truncated to nothing holds no buffer reads the clean
 //!   and the dirty list one cache section each, where the C reads both in one `splbio`.
 //!
@@ -136,7 +140,6 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::sleep::INFSLP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Mode, Off};
-use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::ext2fs::{
     E2FS_REV0, EXT2F_ROCOMPAT_LARGE_FILE, blkoff, fsbtodb, ino_to_fsba, ino_to_fsbo, lblkno, nindir,
@@ -155,6 +158,7 @@ use crate::fs::subr::{vinvalbuf, vrecycle};
 use crate::fs::ufs::ufs::dinode::{IFMT, IFREG};
 use crate::fs::ufs::ufs::inode::vtoi;
 use crate::fs::ufs::ufs::inode::{IN_ACCESS, IN_CHANGE, IN_MODIFIED, IN_UPDATE, Inode, le32_at};
+use crate::fs::ufs::ufs::ufs_inode::Truncated;
 use crate::fs::vnode::{IO_SYNC, V_SAVE, V_SAVEMETA, VDIR, VLNK, VREG, Vnode};
 use crate::fs::vops::{Cred, IoBuf, vop_strategy, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
@@ -246,7 +250,7 @@ pub fn ext2fs_inactive<G: ProcGlue>(
     // Get rid of inodes related to stale file handles.
     if !(ip.din_is_null() || ip.i_e2din().i_e2fs_mode() == 0 || ip.i_e2din().i_e2fs_dtime() != 0) {
         let d = ip.i_e2din();
-        let rdonly = vp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY != 0);
+        let rdonly = vp.mount().is_some_and(|mp| !mp.takes_updates());
         if d.i_e2fs_nlink() == 0 && !rdonly {
             if ext2fs_size(&ip) != 0 {
                 error = ext2fs_truncate(&ip, 0, 0, Cred::NOCRED);
@@ -254,7 +258,8 @@ pub fn ext2fs_inactive<G: ProcGlue>(
             let ts = getnanotime();
             d.set_i_e2fs_dtime(ts.tv_sec as u32);
             ip.set_flag(IN_CHANGE | IN_UPDATE);
-            ext2fs_inode_free(&ip, ip.i_number, Mode::from(d.i_e2fs_mode()));
+            let freed = ext2fs_inode_free(&ip, ip.i_number, Mode::from(d.i_e2fs_mode()));
+            error = error.and(freed);
         }
         if ip.i_flag.get() & (IN_ACCESS | IN_CHANGE | IN_MODIFIED | IN_UPDATE) != 0 {
             let _ = ext2fs_update(&ip, 0);
@@ -277,12 +282,13 @@ pub fn ext2fs_inactive<G: ProcGlue>(
 /// inode needs to be updated but that the times have already been set. If `waitfor` is
 /// set, then wait for the disk write of the inode to complete.
 pub fn ext2fs_update<G: ProcGlue>(ip: &Inode<G>, waitfor: i32) -> Result<(), Errno> {
-    if ip
-        .itov()
-        .mount()
-        .is_some_and(|mp| mp.flag() & MNT_RDONLY != 0)
-    {
+    let mp = ip.mount();
+    if !mp.takes_updates() {
         return Ok(());
+    }
+    if mp.is_damaged() {
+        // What was changed until now has its times; a read leaves none (row 1070).
+        ip.clr_flag(IN_ACCESS);
     }
     ext2fs_itimes(ip);
     if ip.i_flag.get() & IN_MODIFIED == 0 {
@@ -337,7 +343,7 @@ pub fn ext2fs_truncate<G: ProcGlue>(
     cred: Cred<'_>,
 ) -> Result<(), Errno> {
     #[cfg(test)]
-    crate::fs::ufs::ffs::testffs::truncate_fails()?;
+    crate::fs::ufs::ffs::testffs::truncate_fails(oip)?;
     let ovp = oip.itov();
     let d = oip.i_e2din();
 
@@ -446,9 +452,10 @@ pub fn ext2fs_truncate<G: ProcGlue>(
     d.set_i_e2fs_blocks(&oldblks);
     let _ = ext2fs_setsize(oip, osize as u64);
     let vflags = (if length > 0 { V_SAVE } else { 0 }) | V_SAVEMETA;
-    let mut allerror = G::with_curproc(|p| vinvalbuf(ovp, vflags, cred, p, 0, INFSLP));
+    let mut out = Truncated::new(G::with_curproc(|p| {
+        vinvalbuf(ovp, vflags, cred, p, 0, INFSLP)
+    }));
 
-    let mut blocksreleased: i64 = 0;
     'done: {
         // Indirect blocks first.
         let mut indir_lbn = [0 as Daddr; NIADDR];
@@ -458,25 +465,20 @@ pub fn ext2fs_truncate<G: ProcGlue>(
         for level in (SINGLE..=TRIPLE).rev() {
             let bn = u32::from_le(d.i_e2fs_block(NDADDR + level));
             if bn != 0 {
-                let mut count = 0;
-                if let Err(e) = ext2fs_indirtrunc(
+                ext2fs_indirtrunc(
                     oip,
                     indir_lbn[level],
                     fsbtodb(fs, Daddr::from(bn)),
                     lastiblock[level],
                     level,
-                    &mut count,
-                ) {
-                    allerror = Err(e);
-                }
-                blocksreleased += count;
-                if lastiblock[level] < 0 {
+                    &mut out,
+                );
+                if lastiblock[level] < 0 && !out.stopped {
                     d.set_i_e2fs_block(NDADDR + level, 0);
-                    ext2fs_blkfree(oip, bn);
-                    blocksreleased += nblocks;
+                    out.release(oip, nblocks, true, ext2fs_blkfree(oip, bn));
                 }
             }
-            if lastiblock[level] >= 0 {
+            if lastiblock[level] >= 0 || out.stopped {
                 break 'done;
             }
         }
@@ -487,13 +489,19 @@ pub fn ext2fs_truncate<G: ProcGlue>(
             let bn = u32::from_le(d.i_e2fs_block(i as usize));
             if bn != 0 {
                 d.set_i_e2fs_block(i as usize, 0);
-                ext2fs_blkfree(oip, bn);
-                blocksreleased += btodb(i64::from(bsize));
+                out.release(oip, nblocks, false, ext2fs_blkfree(oip, bn));
+                if out.stopped {
+                    break 'done;
+                }
             }
             i -= 1;
         }
     }
     // done:
+    if out.stopped {
+        // The blocks left are the file's no more, as its inode on the disk says.
+        d.set_i_e2fs_blocks(&newblks);
+    }
     #[cfg(feature = "diagnostic")]
     {
         for level in SINGLE..=TRIPLE {
@@ -510,13 +518,12 @@ pub fn ext2fs_truncate<G: ProcGlue>(
             kpanic(format_args!("ext2fs_truncate3"));
         }
     }
-    #[cfg(not(feature = "diagnostic"))]
-    let _ = newblks;
     // Put back the real size.
     let _ = ext2fs_setsize(oip, length as u64);
-    d.set_i_e2fs_nblock(ext2fs_truncate_nblock(d.i_e2fs_nblock(), blocksreleased));
+    let released = out.gone(length, i64::from(d.i_e2fs_nblock()));
+    d.set_i_e2fs_nblock(ext2fs_truncate_nblock(d.i_e2fs_nblock(), released));
     oip.set_flag(IN_CHANGE);
-    allerror
+    out.error
 }
 
 /// The last direct block to keep (-1 when the file is truncated to 0) and, per level of
@@ -546,7 +553,8 @@ fn ext2fs_truncate_nblock(nblock: u32, blocksreleased: i64) -> u32 {
 /// indirect block `lbn` (at disk block `dbn`). Blocks are free'd in LIFO order up to (but
 /// not including) `lastbn`. If level is greater than `SINGLE`, the block is an indirect
 /// block and recursive calls to indirtrunc must be used to cleanse other indirect blocks.
-/// `*countp` is the number of `DEV_BSIZE` blocks released.
+/// `out` has the number of `DEV_BSIZE` blocks released and the last error, and says whether to
+/// go on.
 ///
 /// NB: triple indirect blocks are untested.
 fn ext2fs_indirtrunc<G: ProcGlue>(
@@ -555,12 +563,10 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
     dbn: Daddr,
     lastbn: Daddr,
     level: usize,
-    countp: &mut i64,
-) -> Result<(), Errno> {
+    out: &mut Truncated,
+) {
     let fs = ip.i_e2fs();
     let bsize = fs.e2fs_bsize.get();
-    let mut blocksreleased: i64 = 0;
-    let mut allerror = Ok(());
 
     // Calculate index in current block of last block to be kept. -1 indicates the entire
     // block so we need not calculate the index.
@@ -601,15 +607,15 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
         t = back;
         if let Err(e) = error {
             brelse(t);
-            *countp = 0;
-            return Err(e);
+            out.error = Err(e);
+            return;
         }
     }
     // An indirect block that the disk's end cuts.
     if !has_bytes(&t, bsize as usize) {
         brelse_short(t);
-        *countp = 0;
-        return Err(Errno::EIO);
+        out.error = Err(Errno::EIO);
+        return;
     }
 
     // The block pointers: the buffer's, or a copy of them once the buffer is written.
@@ -628,7 +634,7 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
         data[(last + 1) as usize * 4..nindir(fs) as usize * 4].fill(0);
         copy = Some(c);
         if let Err(e) = bwrite(t) {
-            allerror = Err(e);
+            out.error = Err(e);
         }
     }
     let baps: &[u8] = match (&copy, &held) {
@@ -641,47 +647,28 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
     // Recursively free totally unused blocks.
     let mut i = nindir(fs) - 1;
     let mut nlbn = lbn + 1 - i * factor;
-    while i > last {
+    while i > last && !out.stopped {
         let nb = bap(i);
         if nb != 0 {
             if level > SINGLE {
-                let mut blkcount = 0;
-                if let Err(e) = ext2fs_indirtrunc(
-                    ip,
-                    nlbn,
-                    fsbtodb(fs, Daddr::from(nb)),
-                    -1,
-                    level - 1,
-                    &mut blkcount,
-                ) {
-                    allerror = Err(e);
-                }
-                blocksreleased += blkcount;
+                let dbn = fsbtodb(fs, Daddr::from(nb));
+                ext2fs_indirtrunc(ip, nlbn, dbn, -1, level - 1, out);
             }
-            ext2fs_blkfree(ip, nb);
-            blocksreleased += nblocks;
+            if !out.stopped {
+                out.release(ip, nblocks, level > SINGLE, ext2fs_blkfree(ip, nb));
+            }
         }
         i -= 1;
         nlbn += factor;
     }
 
     // Recursively free last partial block.
-    if level > SINGLE && lastbn >= 0 {
+    if level > SINGLE && lastbn >= 0 && !out.stopped {
         let last = lastbn % factor;
         let nb = bap(i);
         if nb != 0 {
-            let mut blkcount = 0;
-            if let Err(e) = ext2fs_indirtrunc(
-                ip,
-                nlbn,
-                fsbtodb(fs, Daddr::from(nb)),
-                last,
-                level - 1,
-                &mut blkcount,
-            ) {
-                allerror = Err(e);
-            }
-            blocksreleased += blkcount;
+            let dbn = fsbtodb(fs, Daddr::from(nb));
+            ext2fs_indirtrunc(ip, nlbn, dbn, last, level - 1, out);
         }
     }
 
@@ -691,9 +678,6 @@ fn ext2fs_indirtrunc<G: ProcGlue>(
         t.buf().set(B_INVAL);
         brelse(t);
     }
-
-    *countp = blocksreleased;
-    allerror
 }
 /* </CODE> */
 
@@ -710,6 +694,8 @@ mod tests {
     use super::super::ext2fs::{E2FS_REV1, Ext2Superblock};
     use super::super::testext2fs::newfs::{self, B, BBITMAP, BIGIND, ISZ, NFREE};
     use super::super::testext2fs::{attach, detached, mount, ufsmount, vget};
+    use sysdefs::fs::mount::MNT_RDONLY;
+
     use super::*;
     use crate::fs::subr::vput;
     use crate::fs::testfs::TestGlue;

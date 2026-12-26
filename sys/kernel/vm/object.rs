@@ -102,8 +102,8 @@
 //!   in the kernel (the `PageOwner` bridge's object half, retired at the flip, N3.4e).
 
 use core::ops::Deref;
-use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
+use core::{mem, ptr};
 
 use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::ds::tree::Tree;
@@ -407,8 +407,10 @@ pub enum ObjRef {
     Aobj(PoolArc<Aobj>),
     /// The kernel object (`uvm.kernel_object`), which never dies.
     Kernel(&'static Aobj),
-    /// A vnode's object (`uvn_attach`), which is never freed: the vnode keeps it.
-    Vnode(&'static Uvn),
+    /// A vnode's object (`uvn_attach`), which is never freed: the vnode keeps it; and whether
+    /// who holds the reference may store in its pages, now or once it asks to (`accessprot` with
+    /// `PROT_WRITE`), which its [`ObjRef::reference`] and [`ObjRef::detach`] count.
+    Vnode(&'static Uvn, bool),
 }
 
 impl Deref for ObjRef {
@@ -418,7 +420,7 @@ impl Deref for ObjRef {
         match self {
             ObjRef::Aobj(a) => a.object(),
             ObjRef::Kernel(a) => a.object(),
-            ObjRef::Vnode(u) => u.object(),
+            ObjRef::Vnode(u, _) => u.object(),
         }
     }
 }
@@ -429,14 +431,14 @@ impl ObjRef {
         match self {
             ObjRef::Aobj(a) => Some(a),
             ObjRef::Kernel(a) => Some(a),
-            ObjRef::Vnode(_) => None,
+            ObjRef::Vnode(..) => None,
         }
     }
 
     /// The `uvm_vnode` behind a vnode object (`(struct uvm_vnode *)uobj`, `uvn_of`).
     pub fn uvn(&self) -> Option<&'static Uvn> {
         match self {
-            ObjRef::Vnode(u) => Some(u),
+            ObjRef::Vnode(u, _) => Some(u),
             ObjRef::Aobj(_) | ObjRef::Kernel(_) => None,
         }
     }
@@ -456,7 +458,7 @@ impl ObjRef {
     /// module's deviations).
     pub fn is_vtext(&self) -> bool {
         match self {
-            ObjRef::Vnode(u) => u.vnode().vtext(),
+            ObjRef::Vnode(u, _) => u.vnode().vtext(),
             ObjRef::Aobj(_) | ObjRef::Kernel(_) => false,
         }
     }
@@ -467,7 +469,7 @@ impl ObjRef {
         match self {
             ObjRef::Aobj(a) => uao_reference(a),
             ObjRef::Kernel(a) => uao_reference(a),
-            ObjRef::Vnode(u) => uvn_reference(u),
+            ObjRef::Vnode(u, stores) => uvn_reference(u, *stores),
         }
     }
 
@@ -477,7 +479,17 @@ impl ObjRef {
         match self {
             ObjRef::Aobj(a) => uao_detach(a),
             ObjRef::Kernel(a) => uao_detach(a),
-            ObjRef::Vnode(u) => uvn_detach(u),
+            ObjRef::Vnode(u, stores) => uvn_detach(u, *stores),
+        }
+    }
+
+    /// The reference that goes with this handle is of a copy from now on: what is stored through
+    /// it does not reach the object.
+    pub fn stores_no_more(&mut self) {
+        if let ObjRef::Vnode(u, stores) = self
+            && mem::take(stores)
+        {
+            u.stores_no_more();
         }
     }
 
@@ -491,7 +503,7 @@ impl ObjRef {
         match self {
             ObjRef::Aobj(a) => uao_flush(a, w, start, stop, flags),
             ObjRef::Kernel(a) => uao_flush(a, w, start, stop, flags),
-            ObjRef::Vnode(u) => uvn_flush(u, w, start, stop, flags),
+            ObjRef::Vnode(u, _) => uvn_flush(u, w, start, stop, flags),
         }
     }
 
@@ -521,7 +533,7 @@ impl ObjRef {
         match self {
             ObjRef::Aobj(a) => uao_get_locked(a, w, off, pps, npages, centeridx, advice, flags),
             ObjRef::Kernel(a) => uao_get_locked(a, w, off, pps, npages, centeridx, advice, flags),
-            ObjRef::Vnode(u) => uvn_get_locked(u, w, off, pps, npages, centeridx, advice, flags),
+            ObjRef::Vnode(u, _) => uvn_get_locked(u, w, off, pps, npages, centeridx, advice, flags),
         }
     }
 
@@ -552,7 +564,7 @@ impl ObjRef {
             ObjRef::Kernel(a) => {
                 uao_get_sync(a, w, off, pps, npages, centeridx, access, advice, flags)
             }
-            ObjRef::Vnode(u) => {
+            ObjRef::Vnode(u, _) => {
                 uvn_get_sync(u, w, off, pps, npages, centeridx, access, advice, flags)
             }
         }
@@ -572,7 +584,7 @@ impl ObjRef {
     ) -> i32 {
         self.check_witness(w.lock_id(), "pgo_put");
         match self {
-            ObjRef::Vnode(u) => uvn_put(u, w, pps, npages, flags),
+            ObjRef::Vnode(u, _) => uvn_put(u, w, pps, npages, flags),
             ObjRef::Aobj(_) | ObjRef::Kernel(_) => {
                 kpanic(format_args!("uvm_pager_put: pager without pgo_put"))
             }
@@ -584,7 +596,7 @@ impl ObjRef {
     pub fn cluster(&self, w: &WriteWitness<'_>, off: Voff) -> (Voff, Voff) {
         self.check_witness(w.lock_id(), "pgo_cluster");
         match self {
-            ObjRef::Vnode(u) => uvn_cluster(u, off),
+            ObjRef::Vnode(u, _) => uvn_cluster(u, off),
             ObjRef::Aobj(_) | ObjRef::Kernel(_) => {
                 kpanic(format_args!("uvm_mk_pcluster: pager without pgo_cluster"))
             }
@@ -609,7 +621,7 @@ impl ObjRef {
         self.check_witness(w.lock_id(), "pgo_mk_pcluster");
         match self {
             // use generic version of this: see uvm_pager.c
-            ObjRef::Vnode(_) => Some(uvm_mk_pcluster(
+            ObjRef::Vnode(..) => Some(uvm_mk_pcluster(
                 self, w, pps, npages, center, flags, mlo, mhi,
             )),
             ObjRef::Aobj(_) | ObjRef::Kernel(_) => None,

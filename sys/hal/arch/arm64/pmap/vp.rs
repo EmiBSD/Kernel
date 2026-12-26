@@ -49,7 +49,7 @@
 //!
 //! **The view.** [`view`] is the only place a frame becomes a Rust reference: atomics at the
 //! frame's direct-map address, after `trust::check_frame` placed the whole page inside the
-//! direct map the boot glue described (`BootstrapParams`). OpenBSD's arm64 has no direct map;
+//! direct map the boot code described (`BootstrapParams`). OpenBSD's arm64 has no direct map;
 //! LZ's (`locore0.S`'s `DIRECT_BASE`, since Limine's HHDM went) stands in for it (the backend's
 //! deviations), so this check is the one amd64's view makes. The frames viewed are vp table
 //! pages, the kernel's pages of `pte_desc`s, and the frames the pmap is asked to zero, copy or
@@ -403,7 +403,7 @@ impl L3 {
     }
 }
 
-/// `pmap_direct_base`: where physical address 0 is mapped (the boot glue's, at bootstrap).
+/// `pmap_direct_base`: where physical address 0 is mapped (the boot code's, at bootstrap).
 static DIRECT_BASE: AtomicUsize = AtomicUsize::new(0);
 /// The end of the direct map.
 static DIRECT_END: AtomicUsize = AtomicUsize::new(0);
@@ -448,7 +448,7 @@ fn view<T: FrameView>(pa: Paddr) -> &'static T {
     let end = DIRECT_END.load(Ordering::Relaxed);
     let va = check_frame(pa.as_usize(), PAGE_SIZE, base, end);
     // SAFETY: `va` is the direct-map address of the page-aligned frame `pa`, the whole page
-    // inside `[DIRECT_BASE, DIRECT_END)` (`check_frame` above): the range the boot glue gave
+    // inside `[DIRECT_BASE, DIRECT_END)` (`check_frame` above): the range the boot code gave
     // the bootstrap (`BootstrapParams`, the boot contract of decision 30), which the boot
     // loader maps read-write to RAM for the kernel's lifetime and nothing unmaps. `T` is one
     // of the three `FrameView` types, each at most one page (the compile-time checks below)

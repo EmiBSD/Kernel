@@ -22,8 +22,9 @@ paths:
   C name) until their shape changes; a rename is a `[[module.fn]]` row of `lineage.toml`
   (`lineage.md`), the one record of it, so the old name stays greppable. Types CamelCase
   (`Proc`, `VmMapEntry`), constants unchanged (`PAGE_SIZE`, `MAXCOMLEN`).
-- Arch access only via `crate::machine::*`. Naming `crate::arch::amd64` or `crate::arch::arm64`
-  outside `sys/bsd/arch/` and `sys/bsd/machine/` is a bug.
+- Arch access: `hal`'s modules, `hal::arch::current`'s constants and the kernel's machine modules
+  (`arch.md`). Naming `hal::arch::arm64` or `hal::arch::amd64` outside `sys/hal/` and
+  `sys/entry/arch/` is a bug.
 - `static mut` is forbidden. Use atomics, the ported `Mutex<T>`, or `StaticCell<T>` with a
   documented invariant.
 - `#[repr(C)]` only where layout matters (hardware, ABI, bootloader). Otherwise let Rust lay it out.
@@ -101,5 +102,4 @@ paths:
   9. `#[cfg(test)]` helpers other tests share (`pub(crate) fn foo_reset()`, `mod testutil;`):
      in CODE, not in TESTS.
   Within a section keep the C file's order; the OpenBSD header/implementation split is the
-  interface/implementation split (in `bsd`: types in `sys/bsd/sys/<header>.rs`, functions in the `.c`'s module,
-  traits in `sys/bsd/machine/<header>.rs`).
+  interface/implementation split (in `bsd`: types in `sys/bsd/sys/<header>.rs`, functions in the `.c`'s module).

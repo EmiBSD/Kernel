@@ -72,11 +72,11 @@
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Daddr;
 
-use crate::fs::bio::DEV_BSHIFT;
 use crate::fs::isofs::cd9660::cd9660_node::vtoi;
 use crate::fs::vnode::Vnode;
 use crate::proc::ProcGlue;
 use crate::vm::io::MAXBSIZE;
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `cd9660_bmap` (`vop_bmap`): converts a the logical block number of a file to its
 /// physical block number on the disk. The conversion is done by using the logical block

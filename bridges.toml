@@ -49,11 +49,13 @@ frozen = true
 # bsd: CPU_INFO_FOREACH, cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with
 # LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB and wbinvd_on_all_cpus (sys/arch/amd64/amd64/{cpu,ipi}.rs),
 # for amd64's TLB shootdown and cache flush. Nothing implements it since N9.12 (bsd's BsdTlbCpus
-# went with struct cpu_info): amd64's cpu(4) will at N10; arm64 broadcasts tlbi and registers none. Re-dated N10 by the user's decision
-# 11 of N4.6 (N4.5's decision 8: amd64 is frozen until N10, decision 44); paid_by stays N4
+# went with struct cpu_info): amd64's cpu(4) will at N10; arm64 broadcasts tlbi and registers
+# none. Re-dated N10 by the user's decision 11 of N4.6 (N4.5's decision 8: amd64 is frozen until
+# N10, decision 44); paid_by stays N4
 # until xtask's schema accepts N10 (it takes N2..N9).
 # hal::vm::pmap::TlbCpus
-# Re-dated N10 at the N4 close (the user, 2026-10-24; decision 11 of N4.6): amd64's, frozen until N10 (decision 44); bridges.rs accepts N10 since.
+# Re-dated N10 at the N4 close (the user, 2026-10-24; decision 11 of N4.6): amd64's, frozen until
+# N10 (decision 44); bridges.rs accepts N10 since.
 [[bridge]]
 trait = "TlbCpus"
 for = ["sys/hal/arch/amd64/pmap/tlb.rs", "sys/hal/arch/amd64/pmap/backend.rs"]

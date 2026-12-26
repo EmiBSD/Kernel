@@ -77,6 +77,14 @@
 //!   one around the kernel copy of the name) instead of reinitialising the caller's `ndp`,
 //!   whose lifetime cannot hold a local name, as `ffs_mount` does. A mount that is not an
 //!   update and has no arguments (the C would dereference NULL) answers `EINVAL`.
+//! - An update to read-only finds the files that are mapped to be written too, and writes the
+//!   entries and the FATs of those that it closes by force, which the C loses, its flag being
+//!   set (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281). The FATs are written by then:
+//!   `pm_fmod` goes with it, which the C never clears, so that a sync of the file system, which
+//!   the syncer or a suspend makes, is its panic (row 1283).
+//! - `mount -u` makes the file system read-only, or writable again, only when nothing can fail
+//!   any more ([`msdosfs_updated`]), as ffs_mount: the C has done it before it looks at the
+//!   device's name, and leaves it so when that is refused (docs/OPENBSD_BUGS.md, row 1286).
 //! - `nblkdev`'s device switch is reached through `fs::spec::devsw` and `rootvp` is
 //!   `kernel::fs::init`'s (N9.7; `disk_map` is the kernel's since N7.1d), as ffs's and
 //!   ext2fs's. The export list (`pm_export`) is the mount's (`Mount::export`, N6.7b0), which
@@ -155,6 +163,8 @@
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr;
+use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::dev::dkio::DIOCCACHESYNC;
 
 use hal::cpu::intr::{IPL_BIO, splraise};
 use hal::mem::malloc::{M_WAITOK, MArc};
@@ -198,30 +208,19 @@ use crate::fs::msdosfs::msdosfsmount::{
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::fs::spec::devsw;
 use crate::fs::subr::{
-    copy_statfs_info, vcount, vflush, vfs_mount_foreach_vnode, vfs_mountedon, vget, vinvalbuf,
-    vput, vrele,
+    copy_statfs_info, vcount, vflush, vfs_end_writes, vfs_mount_foreach_vnode, vfs_mountedon, vget,
+    vinvalbuf, vput, vrele,
 };
 use crate::fs::ufs::ffs::ffs_vfsops::mname_copy;
 use crate::fs::vnode::{
-    FORCECLOSE, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, V_SAVE, VBLK, VNON, Vnode, WRITECLOSE, vn_lock,
+    FORCECLOSE, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, V_SAVE, VBLK, VNON, Vnode, vn_lock,
 };
-use crate::fs::vops::{
-    Cred, Nd, VFS_SYNC, Vfs, vop_close, vop_fsync, vop_ioctl, vop_open, vop_unlock,
-};
+use crate::fs::vops::{Cred, Nd, Vfs, vop_close, vop_fsync, vop_ioctl, vop_open, vop_unlock};
 use crate::fs::word::U32Word;
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::io::MAXBSIZE;
 use sysdefs::dev::disk::DM_OPENBLCK;
-
-/// `DEV_BSIZE`: the size of a disk block, the unit of the geometry's block numbers.
-const DEV_BSIZE: u32 = 512;
-
-/// `DIOCCACHESYNC` (`<sys/dkio.h>`, `_IOW('d', 120, int)`): sync the disk's write cache,
-/// which `msdosfs_mount` asks of the device when it goes read-only (the device may not
-/// support it). A private copy until N7 brings `<sys/dkio.h>`'s constants to the kernel (or
-/// hal's ABI constants hold them), which replace it.
-const DIOCCACHESYNC: u64 = sysdefs::base::ioccom::_iow::<i32>(b'd', 120);
 
 /// The msdos file system of the glue `G`: `msdosfs_vfsops` ([`MsdosfsVfs::VFS`]). Its vnode
 /// table is the glue's `MsdosfsTables::vops` (`msdosfs_vnops.rs`).
@@ -244,6 +243,31 @@ pub struct MsdosfsSyncArgs<'a, G: ProcGlue> {
     pub waitfor: i32,
 }
 
+/// What an update that nothing can refuse any more makes of the file system: read-only
+/// (`ronly`), with nothing left to be written, or writable again. Nothing, if it is that already.
+fn msdosfs_updated<G: ProcGlue>(pmp: &Msdosfsmount<G>, ronly: bool, p: &Thread<G>) {
+    let flags = pmp.pm_flags.get();
+    if ronly == (flags & MSDOSFSMNT_RONLY != 0) {
+        return;
+    }
+    if !ronly {
+        pmp.pm_flags.set(flags & !MSDOSFSMNT_RONLY);
+        return;
+    }
+    pmp.pm_flags.set(flags | MSDOSFSMNT_RONLY);
+    pmp.pm_fmod.set(0);
+    // may be not supported, ignore error
+    let mut force = 0i32.to_ne_bytes();
+    let _ = vop_ioctl(
+        pmp.pm_devvp,
+        DIOCCACHESYNC,
+        &mut force,
+        FWRITE,
+        Cred::FSCRED,
+        p,
+    );
+}
+
 /// `msdosfs_mount` (`vfs_mount`): mount a msdos file system at `path`. `data` is the kernel
 /// copy of the user's `struct msdosfs_args` (empty for the C's NULL), whose `fspec` names
 /// the block special file to treat as a filesystem.
@@ -258,53 +282,44 @@ pub fn msdosfs_mount<G: ProcGlue>(
     let mut fname = [0u8; MNAMELEN];
     let mut fspec = [0u8; MNAMELEN];
     let mut updpmp = None;
+    let mut ronly = false;
 
     // If updating, check whether changing from read-only to read/write; if there is no
     // device name, that's all we do.
     if mp.flag() & MNT_UPDATE != 0 {
         let pmp = updpmp.insert(vfstomsdosfs(mp));
-        let mut error = Ok(());
-        if pmp.pm_flags.get() & MSDOSFSMNT_RONLY == 0 && mp.flag() & MNT_RDONLY != 0 {
-            mp.set_flag(mp.flag() & !MNT_RDONLY);
-            let _ = VFS_SYNC(mp, MNT_WAIT, 0, Cred::real(p.ucred()), p);
-            mp.set_flag(mp.flag() | MNT_RDONLY);
-
-            let mut flags = WRITECLOSE;
-            if mp.flag() & MNT_FORCE != 0 {
-                flags |= FORCECLOSE;
-            }
-            error = vflush(mp, None, flags);
-            if error.is_ok() {
-                let mut force = 0i32.to_ne_bytes();
-
-                pmp.pm_flags.set(pmp.pm_flags.get() | MSDOSFSMNT_RONLY);
-                // may be not supported, ignore error
-                let _ = vop_ioctl(
-                    pmp.pm_devvp,
-                    DIOCCACHESYNC,
-                    &mut force,
-                    FWRITE,
-                    Cred::FSCRED,
-                    p,
-                );
-            }
+        ronly = pmp.pm_flags.get() & MSDOSFSMNT_RONLY != 0;
+        if !ronly && mp.flag() & MNT_RDONLY != 0 {
+            vfs_end_writes(mp, p, |flags| {
+                vflush(mp, None, flags)?;
+                // The entries and the FATs of what was closed by force.
+                let devvp = pmp.pm_devvp;
+                let _ = vn_lock(devvp, LK_EXCLUSIVE | LK_RETRY);
+                let _ = vop_fsync(devvp, Cred::real(p.ucred()), MNT_WAIT, p);
+                let _ = vop_unlock(devvp);
+                Ok(())
+            })?;
+            ronly = true;
         }
-        if error.is_ok() && mp.flag() & MNT_RELOAD != 0 {
+        if mp.flag() & MNT_RELOAD != 0 {
             // not yet implemented
-            error = Err(Errno::EOPNOTSUPP);
+            return Err(Errno::EOPNOTSUPP);
         }
-        error?;
-        if pmp.pm_flags.get() & MSDOSFSMNT_RONLY != 0 && mp.flag() & MNT_WANTRDWR != 0 {
-            pmp.pm_flags.set(pmp.pm_flags.get() & !MSDOSFSMNT_RONLY);
+        if ronly && mp.flag() & MNT_WANTRDWR != 0 {
+            ronly = false;
         }
 
         match &args {
-            // Process export requests.
-            Some(a) if a.fspec == 0 => {
-                return vfs_export(mp, mp.export(), &a.export_info);
+            Some(a) if a.fspec != 0 => {}
+            // No device named.
+            _ => {
+                if let Some(a) = &args {
+                    // Process export requests.
+                    vfs_export(mp, mp.export(), &a.export_info)?;
+                }
+                msdosfs_updated(pmp, ronly, p);
+                return Ok(());
             }
-            None => return Ok(()),
-            Some(_) => {}
         }
     }
 
@@ -345,6 +360,7 @@ pub fn msdosfs_mount<G: ProcGlue>(
                     break 'error_devvp Errno::EINVAL; // XXX needs translation
                 }
                 vrele(devvp);
+                msdosfs_updated(pmp, ronly, p);
             }
         }
 
@@ -466,7 +482,7 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
         let mut pm_fatsecs = u32::from(getushort(&b50.bpbFATsecs));
 
         // Determine the number of DEV_BSIZE blocks in a MSDOSFS sector
-        let blkpersec = u32::from(bpb.bpbBytesPerSec) / DEV_BSIZE;
+        let blkpersec = u32::from(bpb.bpbBytesPerSec) / (DEV_BSIZE as u32);
 
         if bpb.bpbBytesPerSec == 0 || sec_per_clust == 0 {
             break 'error_exit Errno::EINVAL;
@@ -506,11 +522,11 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
         let bytes_per_sec = u32::from(bpb.bpbBytesPerSec);
         if sec_per_clust == 0
             || !sec_per_clust.is_power_of_two()
-            || bytes_per_sec < DEV_BSIZE
+            || bytes_per_sec < DEV_BSIZE as u32
             || !bytes_per_sec.is_power_of_two()
             || bpb.bpbHugeSectors == 0
             || pm_fatsecs == 0
-            || sec_per_clust * blkpersec > MAXBSIZE as u32 / DEV_BSIZE
+            || sec_per_clust * blkpersec > MAXBSIZE as u32 / DEV_BSIZE as u32
         {
             break 'error_exit Errno::EINVAL;
         }
@@ -534,13 +550,13 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
             pm_rootdirblk = pm_fatblk.wrapping_add(fats_size);
             // At most 65,535 entries of 32 bytes: no wrap.
             pm_rootdirsize =
-                (u32::from(bpb.bpbRootDirEnts) * Direntry::SIZE as u32).div_ceil(DEV_BSIZE);
+                (u32::from(bpb.bpbRootDirEnts) * Direntry::SIZE as u32).div_ceil(DEV_BSIZE as u32);
             pm_firstcluster = pm_rootdirblk.wrapping_add(pm_rootdirsize);
         }
 
         let pm_nmbrofclusters = bpb.bpbHugeSectors.wrapping_sub(pm_firstcluster) / sec_per_clust;
         let mut pm_maxcluster = pm_nmbrofclusters.wrapping_add(1);
-        let pm_fatsize = pm_fatsecs.wrapping_mul(DEV_BSIZE);
+        let pm_fatsize = pm_fatsecs.wrapping_mul(DEV_BSIZE as u32);
 
         if pm_fatmask == 0 {
             if pm_maxcluster <= (CLUST_RSRVD - CLUST_FIRST) & FAT12_MASK {
@@ -581,12 +597,12 @@ pub fn msdosfs_mountfs<G: ProcGlue>(
             pm_maxcluster = fat_max_clusters.wrapping_sub(1);
         }
 
-        let pm_fatblocksec = pm_fatblocksize / DEV_BSIZE;
+        let pm_fatblocksec = pm_fatblocksize / (DEV_BSIZE as u32);
         let pm_bnshift = DEV_BSIZE.trailing_zeros();
 
         // Compute mask and shift value for isolating cluster relative byte offsets and
         // cluster numbers from a file offset.
-        let pm_bpcluster = sec_per_clust * DEV_BSIZE;
+        let pm_bpcluster = sec_per_clust * (DEV_BSIZE as u32);
         let pm_crbomask = pm_bpcluster - 1;
         let pm_cnshift = pm_bpcluster.trailing_zeros();
 
@@ -1723,8 +1739,33 @@ mod tests {
             let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
             let edits = crafted::cut_edits(&d);
             for flags in [0, MNT_RDONLY] {
-                crafted::sweep(KIND, flags, FILES, &d, &edits, &[]);
+                crafted::sweep(KIND, flags, FILES, &d, &edits);
             }
+        }
+    }
+
+    #[test]
+    fn a_mapping_that_stores_keeps_its_file_system_writable() {
+        // docs/OPENBSD_BUGS.md, 1281.
+        for params in SMALL {
+            let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
+            crafted::update_mapped(KIND, d);
+        }
+    }
+
+    #[test]
+    fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1283.
+        for params in SMALL {
+            crafted::sync_read_only(KIND, crafted_disk(params, b"some").0);
+        }
+    }
+
+    #[test]
+    fn an_update_that_is_refused_changes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1286.
+        for params in SMALL {
+            crafted::update_refused(KIND, crafted_disk(params, b"some").0);
         }
     }
 

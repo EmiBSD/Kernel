@@ -44,7 +44,7 @@
 //! LZ: sys/kern/selftest.rs@e8249449d905
 //!
 //! ## Redesign
-//! - LZ's one file of `bsd` (`kern/selftest.rs`, 38 `unsafe`) is this directory, without
+//! - LZ's one file of `bsd` (`kern/selftest.rs`, 35 `unsafe`) is this directory, without
 //!   `unsafe`: the raw pointers through kernel mappings are owned pages, pager windows and
 //!   `hal`'s probes; the parked mbufs, `MbufBox`; the raw ioctl arguments, typed requests.
 //! - The ten request flags, each an `AtomicBool` with its own search, are one word of bits

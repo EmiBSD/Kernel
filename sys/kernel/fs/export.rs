@@ -214,9 +214,10 @@ use crate::net::mbuf::Mbuf;
 use crate::net::radix::RadixTree;
 use crate::net::rtable::M_RTABLE;
 use crate::proc::ProcGlue;
+use crate::proc::cred::Ucred;
 #[cfg(feature = "nfsserver")]
 use crate::proc::cred::crfromxucred;
-use crate::proc::cred::{NGROUPS_MAX, Ucred};
+use sysdefs::base::syslimits::NGROUPS_MAX;
 
 /// `M_NETADDR`: the `malloc(9)` type of an export entry ("Export Host", `<sys/malloc.h>`).
 pub use sysdefs::base::malloc::M_NETADDR;

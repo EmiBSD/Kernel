@@ -244,6 +244,8 @@ use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 use hal::sysbytes::DisklabelBytes;
 use hal::user::AbiBytes;
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::pinlist::{PinEntry, PinList};
@@ -302,10 +304,6 @@ use sysdefs::base::errno::Errno;
 /// `DUID_SIZE`.
 pub const DUID_SIZE: usize = 8;
 
-/// `DEV_BSIZE` (`<sys/param.h>`).
-const DEV_BSIZE: usize = 512;
-/// `DEV_BSHIFT` (`<sys/param.h>`).
-const DEV_BSHIFT: u32 = 9;
 /// `NODEV` (`<sys/param.h>`).
 const NODEV: Dev = -1;
 

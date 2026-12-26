@@ -95,6 +95,10 @@
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::sig::signal::SIGCHLD;
+use sysdefs::sig::signal::SIGCONT;
+use sysdefs::sig::signal::SIGKILL;
+use sysdefs::sig::signal::SIGSEGV;
 
 use hal::mem::pool::PoolBox;
 use hal::sync::klock;
@@ -120,14 +124,6 @@ use crate::proc::{
 };
 use crate::sig::{SAS_NOCLDWAIT, SignalType};
 
-/// `SIGCHLD`.
-const SIGCHLD: i32 = 20;
-/// `SIGCONT`.
-const SIGCONT: i32 = 19;
-/// `SIGKILL`.
-const SIGKILL: i32 = 9;
-/// `SIGSEGV`.
-const SIGSEGV: i32 = 11;
 /// `PWAIT`.
 const PWAIT: i32 = 32;
 /// `PCATCH`.

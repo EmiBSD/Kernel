@@ -130,9 +130,9 @@ use crate::dev::sdmmc::sdmmcvar::{
     SMC_CAPS_UHS_SDR50, SMC_CAPS_UHS_SDR104, SMF_IO_MODE, SMF_MEM_MODE, SMF_SD_MODE,
     SMF_STOP_AFTER_MULTIPLE, SMF_UHS_MODE, SdmmcBus, SdmmcCommand, SdmmcCore, SdmmcResponse,
 };
-use crate::fs::bio::DEV_BSHIFT;
 use crate::time::clock::delay;
 use crate::time::tc::nsecuptime;
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `sdmmc_bitfield512_t`: the 512-bit switch function status, as `__bitfield` reads it.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]

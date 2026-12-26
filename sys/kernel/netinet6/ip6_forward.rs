@@ -83,6 +83,7 @@
 
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
+use sysdefs::netinet::tcp::MAX_TCPOPTLEN;
 
 use hal::mem::pod;
 use hal::mem::pool::PoolArc;
@@ -126,9 +127,6 @@ use crate::netinet6::ip6_var::{
     IP6_SENDREDIRECTS, IPV6_FORWARDING, IPV6_FORWARDING_IPSEC, IPV6_REDIRECT, ip6stat_inc,
 };
 use crate::netinet6::nd6::nd6_is_addr_neighbor;
-
-/// `MAX_TCPOPTLEN` (`<netinet/tcp.h>`): the longest TCP options.
-const MAX_TCPOPTLEN: usize = 40;
 
 /// Where `ip6_forward` goes once the packet left its hands: the C's labels.
 enum Exit {

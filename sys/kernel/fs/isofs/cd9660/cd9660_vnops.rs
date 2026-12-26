@@ -151,7 +151,7 @@ use crate::file::event::{
 };
 use crate::file::uio::{Iovec, Uio, UioSeg};
 use crate::file::{FileGlue, foffset};
-use crate::fs::bio::{DEV_BSHIFT, biodone, bread, bread_whole, breadn, brelse, valid_len};
+use crate::fs::bio::{biodone, bread, bread_whole, breadn, brelse, valid_len};
 use crate::fs::buf::{B_ERROR, BufRef};
 use crate::fs::default;
 use crate::fs::isofs::cd9660::cd9660_bmap::cd9660_bmap;
@@ -175,6 +175,7 @@ use crate::fs::vnode::{
 };
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_bmap, vop_strategy};
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `MAX_RA`: the most read-ahead blocks of `cd9660_read`.
 const MAX_RA: usize = 32;

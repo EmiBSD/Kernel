@@ -143,9 +143,7 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 
 use crate::assert::kpanic;
 use crate::proc::I32Word;
-
-/// `TTY_QUOTE` (`<sys/tty.h>`): character quoted.
-pub const TTY_QUOTE: i32 = 0x0000_0100;
+use sysdefs::dev::tty::TTY_QUOTE;
 
 /// `M_TTYS`: allocated tty structures (`vmstat -m`'s `ttys`).
 pub use sysdefs::base::malloc::M_TTYS;

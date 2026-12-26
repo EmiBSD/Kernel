@@ -144,7 +144,7 @@ use crate::dev::usb::usbdi::{
 };
 use crate::dev::usb::usbdivar::DeviceRef;
 use crate::proc::ProcGlue;
-use crate::tty::termios::{
+use sysdefs::dev::termios::{
     CRTSCTS, CS5, CS6, CS7, CS8, CSIZE, CSTOPB, IXOFF, IXON, PARENB, PARODD, Termios, VSTART, VSTOP,
 };
 

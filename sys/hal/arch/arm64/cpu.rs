@@ -40,12 +40,15 @@
 //! LZ: sys/arch/arm64/include/cpu.rs@3c62ede68802
 //!
 //! **The register's premise.** `TPIDR_EL1` holds the address of the running CPU's [`CpuCore`]
-//! (what is left of the C's `struct cpu_info`), so the register names the core. On the boot CPU [`set_current`] writes it (`initarm`'s first statement);
+//! (what is left of the C's `struct cpu_info`), so the register names the core. On the boot CPU
+//! [`set_current`] writes it (`initarm`'s first statement);
 //! on a secondary CPU the entry code writes it before the CPU runs any Rust code (`start.S`,
-//! with the core `hal::cpu::start` recorded from a registered `&'static CpuCore`, once the MMU is on the kernel's tables, where it is mapped; the
+//! with the core `hal::cpu::start` recorded from a registered `&'static CpuCore`, once the MMU
+//! is on the kernel's tables, where it is mapped; the
 //! landing then finds the core in the registry before it reads `curcpu()`). Every
 //! core is a `static` (the boot CPU's) or a leaked allocation (cpu(4)'s, one per other CPU):
-//! it lives for ever, as the `'static` the callers give says. That is the boot contract this module's read rests on, as the bridges'
+//! it lives for ever, as the `'static` the callers give says. That is the boot contract this
+//! module's read rests on, as the bridges'
 //! registration is (`sys/hal/bridges.rs`); before [`set_current`] ran on the boot CPU the
 //! register holds what the boot loader left, and [`current`] does not read it.
 //!

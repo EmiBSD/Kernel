@@ -1,6 +1,6 @@
 ---
 name: mechanical
-description: Mechanical EmiBSD work in its own worktree - tests added to an existing module (the C's vectors table-driven, reference-backed constant checks), lineage.toml bookkeeping (adapted rows, the [[module.fn]] rows a redesigner listed, extras), the same call-site change over many files after an API was redesigned, and doc updates once the decision is made. Not for a design choice, a lock, unsafe, crate::machine, anything in security-review.md's list or a module's own redesign; use redesigner for those.
+description: Mechanical EmiBSD work in its own worktree - tests added to an existing module (the C's vectors table-driven, reference-backed constant checks), lineage.toml bookkeeping (adapted rows, the [[module.fn]] rows a redesigner listed, extras), the same call-site change over many files after an API was redesigned, and doc updates once the decision is made. Not for a design choice, a lock, unsafe, the machine's code (sys/hal/arch/, sys/kernel/base/arm64/), anything in security-review.md's list or a module's own redesign; use redesigner for those.
 model: sonnet
 effort: medium
 isolation: worktree
@@ -44,7 +44,7 @@ prompt names.
 ## Escalate, do not improvise
 
 If the work turns out to need a design choice (a new idiom, any `unsafe`, a lock, a change to
-`crate::machine`, a `## Redesign` of its own, a module in `security-review.md`'s list, a stub
+the machine's code (`sys/hal/arch/`, `sys/kernel/base/arm64/`), a `## Redesign` of its own, a module in `security-review.md`'s list, a stub
 into an unported subsystem, anything userland could see), stop, commit what is done and report
 it: it belongs to `redesigner` or the launcher. Never `todo!()`, `unimplemented!()` or an empty
 stand-in body. Never weaken a failing test.

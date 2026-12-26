@@ -83,7 +83,7 @@
 //!   direct map's tables (another level-0 slot) stay the boot loader's: they have no
 //!   descriptor, and `pmap_extract` answers for them through the direct map. The C builds
 //!   the kernel tables from scratch (`pmap_setup_avail`) and pre-populates the first GiB;
-//!   here the boot glue's `pmap_growkernel` populates it, so `pmap_maxkvaddr` starts at
+//!   here the boot's `pmap_growkernel` populates it, so `pmap_maxkvaddr` starts at
 //!   `VM_MIN_KERNEL_ADDRESS`, and the memory is loaded into uvm before `pmap_bootstrap`.
 //! - The kernel image is mapped as the C's `pmap_map_stolen` maps it (see the redesign), on
 //!   both boot paths, with these differences: only the image is mapped so (the C maps every
@@ -115,11 +115,11 @@
 //! - `MAIR_EL1` indices 2, 3 and 4 are programmed by `pmap_bootstrap` around the boot loader's
 //!   0 and 1 (`include/pte.rs`, deviations); the C's `locore.S` writes the whole register.
 //! - `pmap_init`'s `TTBR0_EL1`/`TCR_EL1` switch is its own function, [`init_lower_half`],
-//!   which the boot glue calls after the pools; until then `TTBR0_EL1` holds `locore0.S`'s
+//!   which `uvm_init` calls after the pools; until then `TTBR0_EL1` holds `start.S`'s
 //!   identity table, as the C's. Every device is mapped in the kernel half from
 //!   `pmap_bootstrap` on, by the kernel map's token, as the C's `pmap_bootstrap_bs_map`: the
-//!   serial console since N7.3c and the early frame buffer console since N7.9ac0, when the
-//!   boot glue's lower-half device map (LZ's) went. It also resizes `T0SZ` to
+//!   serial console since N7.3c and the early frame buffer console since N7.9ac0, when
+//!   LZ's lower-half device map went. It also resizes `T0SZ` to
 //!   `USER_SPACE_BITS`, as the C's.
 //! - `vmmap` is the kernel virtual window below `virtual_avail` that `bus_space`'s
 //!   `generic_space_map` takes device mappings from ([`VMMAP`], [`VMMAP_SIZE`]), 1024 pages
@@ -810,7 +810,7 @@ fn pmap_identity_table(pages: &dyn PhysPages, pa: usize) -> Paddr {
 /// with another ASID or `CnP` (a user pmap's ASID loaded: its translations would be cached
 /// under the kernel's ASID, out of `pmap_free_asid`'s reach), or before the bootstrap built
 /// the identity table.
-pub fn switch_mmu_kernel_table() {
+fn switch_mmu_kernel_table() {
     let id = SWITCH_IDENTITY.load(Ordering::Acquire);
     let routine = SWITCH_ROUTINE_PA.load(Ordering::Acquire);
     let root = KERNEL_PMAP.md.root_hw.load(Ordering::Acquire);
@@ -836,22 +836,24 @@ pub fn switch_mmu_kernel_table() {
     //   (`daifset`, restored at the end) no handler runs inside it. The old `TTBR0_EL1` and
     //   `TCR_EL1` are put back before the block ends, and `tlbi vmalle1` drops what this CPU
     //   cached through the identity table, so the lower half translates afterwards as before
-    //   (the boot glue's device map or the kernel's empty table).
+    //   (the boot's identity map, `start.S`'s, or the kernel's empty table).
     // - `TTBR1_EL1`: this function runs at EL1, where the base is the kernel's root (with a
     //   pair's even ASID): at EL0 `tramp_return` has put the trampoline's root and the odd
     //   ASID in it, and every EL0 vector restores the kernel's before any memory access, so no
     //   code of this block ever runs under the other base, and `live` above is the value the
-    //   kernel's code last wrote. The routine (`cpufunc.rs`) runs from the identity page, so between its
-    //   `msr ttbr1_el1` and the completion of its `tlbi vmalle1is; dsb ish; isb` nothing is
-    //   fetched or accessed through the upper half (break-before-make for the kernel's live
-    //   entries, which change size and attributes here). `ttbr1` is the kernel pmap's root with
+    //   kernel's code last wrote. The routine (`cpufunc.rs`) runs from the identity page, so
+    //   between its `msr ttbr1_el1` and the completion of its `tlbi vmalle1is; dsb ish; isb`
+    //   nothing is fetched or accessed through the upper half (break-before-make for the
+    //   kernel's live entries, which change size and attributes here). `ttbr1` is the kernel
+    //   pmap's root with
     //   the kernel's ASID 0 and `CnP` clear, built above, never a caller's value, and the CPU
     //   was either off the kernel's tables or on that very value (checked above), so no user
     //   pmap's ASID is replaced while its table sits in `TTBR0_EL1` (whose translations would
     //   otherwise be cached under ASID 0, beyond `pmap_free_asid`'s `tlbi aside1is` of the
     //   user's ASID), and no TLB is shared (`CnP`). Its tables map, at the physical addresses
-    //   every table a CPU of this kernel runs on maps them (the boot loader's), the image, the direct map (the copied level-0
-    //   slots, the boot stacks there included) and the kernel map (the copied level-1 slots),
+    //   every table a CPU of this kernel runs on maps them (the boot loader's), the image, the
+    //   direct map (the copied level-0 slots, the boot stacks there included) and the kernel map
+    //   (the copied level-1 slots),
     //   with `Lx_PT_PXN`/`Lx_PT_XN` on the direct map's slots removing only execution, which
     //   nothing does there (the code after the block is the image's text), and `ATTR_nG` and
     //   `ATTR_UXN` (execution at EL0 taken away, which nothing does from a kernel mapping) on
@@ -1460,7 +1462,7 @@ fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
 /// executable at EL1 (`PMAP_WIRED`, the C's protections), then the proof that its tables hold
 /// those pages and nothing else ([`pmap_tramp_check`]). The kernel virtual space reserve of
 /// the C's tail (`pmap_kvp_map`) is not configured (see the deviations).
-pub fn postinit() {
+fn postinit() {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::AcqRel) {
         hal_panic(format_args!("pmap_postinit: called twice"));
@@ -1674,10 +1676,10 @@ fn switch_space(pm: &Pmap, bits: u32) {
 /// `pmap_init`'s second half (see the deviations): now that we are in virtual address space we
 /// don't need the bootstrap mapping in `TTBR0_EL1` and can set the TCR to a more useful value:
 /// the lower half to the kernel's empty table, `T0SZ` for `USER_SPACE_BITS`, the ASID from
-/// `TTBR1_EL1` (`TCR_A1`), every TLB flushed. Called by the boot glue after the pools, on the
-/// boot CPU. The serial console and the early frame buffer console live in the kernel half
-/// from `pmap_bootstrap` on (the deviations).
-pub fn init_lower_half() {
+/// `TTBR1_EL1` (`TCR_A1`), every TLB flushed. `uvm_init` calls it after the pools, on the
+/// boot CPU (`kernel::vm::pmap::pmap_init`). The serial console and the early frame buffer
+/// console live in the kernel half from `pmap_bootstrap` on (the deviations).
+fn init_lower_half() {
     let pt0pa = KERNEL_PMAP.md.pt0pa();
     if pt0pa == 0 {
         hal_panic(format_args!("pmap_init: before pmap_bootstrap"));
@@ -1685,12 +1687,12 @@ pub fn init_lower_half() {
     let set = (64 - u64::from(USER_SPACE_BITS)) | TCR_A1;
     // SAFETY: the kernel runs entirely in the upper half (`TTBR1_EL1`): the lower half goes to
     // the empty table (`pmap_bootstrap`'s zeroed page) and its walk is resized under it. No
-    // Rust reference points into the lower half, and no device address does: every device is
-    // mapped in the kernel half from `pmap_bootstrap` on (the serial console since N7.3c,
-    // `bsd`'s `generic_space_map` since N7.9ac0, when the boot glue's lower-half device map
-    // went); what leaves is `locore0.S`'s identity table. `TCR_A1` takes
-    // the ASID from `TTBR1_EL1`, whose ASID field is the kernel's 0 here, so the kernel's
-    // translations do not change; clearing `TCR_HPD` (a no-op under both boot loaders today,
+    // Rust reference points into the lower half, and no device address does: every register
+    // access goes through an `Mmio`, which `KernelMapper::map_device` alone makes, and it
+    // refuses an address below `VM_MIN_KERNEL_ADDRESS` before it enters a page, in the kernel
+    // pmap's tables, which only `TTBR1_EL1` walks; what leaves is `start.S`'s identity
+    // table. `TCR_A1` takes the ASID from `TTBR1_EL1`, whose ASID field is the kernel's 0
+    // here, so the kernel's translations do not change; clearing `TCR_HPD` (a no-op under both boot loaders today,
     // see the deviations) makes the table descriptors' `PXNTable`/`UXNTable` count, which only
     // take execution away from the direct map and `kernel_map`, where nothing executes, and
     // the kernel's tables carry no `APTable`. The TLB is flushed right after. Memory is a clobber.
@@ -1715,7 +1717,7 @@ pub fn init_lower_half() {
 
 /// The kernel's empty lower-half table (`pmap_kernel()->pm_pt0pa`), for the CPU code that
 /// loads it itself (`cpu_init`, the secondary processors' start).
-pub fn kernel_pt0pa() -> u64 {
+pub(crate) fn kernel_pt0pa() -> u64 {
     KERNEL_PMAP.md.pt0pa()
 }
 
@@ -1831,11 +1833,11 @@ pub(crate) fn setpauthkeys_current(pm: &Pmap) {
 }
 
 /// `pmap_steal_memory`'s out-parameters without `pmap_virtual_space`'s side effect: the free
-/// kernel virtual range, for the boot glue's `uvm_pageboot_alloc`, which steals before uvm
-/// takes the range (`pmap_virtual_space` forbids further stealing of vp tables). The range is
+/// kernel virtual range, for the kernel's `pmap_virtual_space`, which `uvm_page_init` calls
+/// after it stole its memory (this module's forbids further stealing of vp tables). The range is
 /// uvm's from this call on: no device space is stolen from `virtual_avail` after it
 /// ([`steal_va`]).
-pub fn stolen_bounds() -> (Vaddr, Vaddr) {
+fn stolen_bounds() -> (Vaddr, Vaddr) {
     VIRTUAL_AVAIL_HANDED.store(true, Ordering::Relaxed);
     (
         Vaddr::new(VIRTUAL_AVAIL.load(Ordering::Relaxed)),
@@ -2355,6 +2357,18 @@ impl PmapBackend for Backend {
     fn virtual_space() -> (Vaddr, Vaddr) {
         PMAP_VIRTUAL_SPACE_CALLED.store(true, Ordering::Relaxed);
         stolen_bounds()
+    }
+
+    fn stolen_bounds() -> (Vaddr, Vaddr) {
+        stolen_bounds()
+    }
+
+    fn init_lower_half() {
+        init_lower_half();
+    }
+
+    fn postinit() {
+        postinit();
     }
 
     /// `pmap_growkernel`: makes the kernel's vp tables and descriptors reach `maxkvaddr`, the

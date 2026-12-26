@@ -86,14 +86,15 @@ use sysdefs::dev::softraidvar::SrMetadata;
 
 use crate::base::prf::{Str, printf};
 use crate::dev::softraid::{
-    DEV_BSHIFT, DEV_BSIZE, sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io,
-    sr_validate_stripsize, sr_wu_enqueue_ccb,
+    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_validate_stripsize, sr_wu_enqueue_ccb,
 };
 use crate::dev::softraidvar::{
     CcbData, Discipline, DisciplineKind, SR_CAP_AUTO_ASSEMBLE, SR_CAP_SYSTEM_DISK, SR_MD_RAID0,
     SR_RAID0_NOWU, ScState, SdRef, SrDiscipline, WuId,
 };
 use crate::fs::buf::MAXPHYS;
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 /// The strips a transfer touches, one [`Raid0Walk::length`] bytes at a time: the C's
 /// `chunk`, `offset`, `length` and `leftover` of `sr_raid0_rw`, with their updates.
@@ -127,7 +128,7 @@ impl Raid0Walk {
         no_chunk: usize,
     ) -> Option<Self> {
         // all offs are in bytes
-        let lbaoffs = blkno.checked_mul(DEV_BSIZE)?;
+        let lbaoffs = blkno.checked_mul(DEV_BSIZE as i64)?;
         // Every offset of the walk stays below the transfer's end.
         lbaoffs.checked_add(datalen)?;
         let n = i64::try_from(no_chunk).ok().filter(|&n| n > 0)?;

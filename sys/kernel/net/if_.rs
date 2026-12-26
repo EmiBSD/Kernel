@@ -318,6 +318,11 @@ use core::any::Any;
 use core::mem::size_of;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use sysdefs::base::limits::USHRT_MAX;
+use sysdefs::net::route::RTLABEL_LEN;
+use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
+use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
+use sysdefs::netinet6::in6_var::SIOCDIFADDR_IN6;
 
 use hal::cpu::intr::IPL_NET;
 use hal::ds::link::Link as HalLink;
@@ -333,7 +338,7 @@ use hal::sync::slot::ReadMostly;
 use hal::sync::smr::{self, SmrLink, SmrLinked, SmrPtr, SmrRead};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::ioccom::{_ioc, IOC_IN, iocparm_len};
+use sysdefs::base::ioccom::iocparm_len;
 use sysdefs::base::kernel::HZ;
 use sysdefs::base::malloc::M_IFGROUP;
 use sysdefs::base::types::SaFamily;
@@ -417,25 +422,8 @@ pub use sysdefs::base::malloc::M_IFADDR;
 /// interface.
 pub(crate) use sysdefs::base::malloc::M_DEVBUF;
 
-/// `ETHER_ADDR_LEN` (`<netinet/if_ether.h>`, `bsd`'s; a copy).
-pub const ETHER_ADDR_LEN: usize = 6;
-
-/// `RTLABEL_LEN` (`<net/route.h>`, `bsd`'s): a route label's bytes, its NUL included.
-const RTLABEL_LEN: usize = 32;
-
-/// `SIOCDIFADDR_IN6` (`<netinet6/in6_var.h>`, `bsd`'s): `_IOW('i', 25, struct in6_ifreq)`,
-/// a 288-byte request (`ifioctl`'s superuser check).
-pub const SIOCDIFADDR_IN6: u64 = _ioc(IOC_IN, b'i', 25, 288);
-
-/// `SIOCAIFADDR_IN6` (`<netinet6/in6_var.h>`, `bsd`'s): `_IOW('i', 26, struct
-/// in6_aliasreq)`, a 128-byte request.
-pub const SIOCAIFADDR_IN6: u64 = _ioc(IOC_IN, b'i', 26, 128);
-
 /// The offset of `sa_data` in a `struct sockaddr` (after `sa_len` and `sa_family`).
 const SA_DATA_OFFSET: usize = 2;
-
-/// `USHRT_MAX`: the index map's bound on interfaces and on the serial.
-const USHRT_MAX: u32 = 0xffff;
 
 /// The bits of a byte (`NBBY`).
 const NBBY: usize = 8;
@@ -772,7 +760,7 @@ pub fn if_idxmap_init(limit: u32) {
 fn next_serial(st: &mut IdxmapState) -> u32 {
     let serial = st.serial;
     st.serial = serial.wrapping_add(1);
-    serial & USHRT_MAX
+    serial & u32::from(USHRT_MAX)
 }
 
 /// `if_idxmap_alloc(ifp)`: picks `ifp`'s index (the next free serial), growing the map
@@ -783,7 +771,7 @@ pub fn if_idxmap_alloc(ifp: &Ifnet) {
     let mut index = {
         let st = IF_IDXMAP.get_mut(&mut w);
         st.count += 1;
-        if st.count >= USHRT_MAX {
+        if st.count >= u32::from(USHRT_MAX) {
             kpanic(format_args!("too many interfaces"));
         }
         next_serial(st)
@@ -3490,7 +3478,7 @@ fn if_setflags(
     // low sixteen bits of the sign-extended request.
     let rflags = i32::from(req_view::<Ifreq>(req)?.ifr_flags());
     ifp.if_flags.set(
-        ((ifp.if_flags.get() & IFF_CANTCHANGE) | (rflags & !IFF_CANTCHANGE)) & USHRT_MAX as i32,
+        ((ifp.if_flags.get() & IFF_CANTCHANGE) | (rflags & !IFF_CANTCHANGE)) & i32::from(USHRT_MAX),
     );
     let error = if_ioctl(ifp, SIOCSIFFLAGS, req_arg(req, SIOCSIFFLAGS));
     if error.is_err() {

@@ -133,10 +133,10 @@ use crate::dev::sdmmc::sdmmc_mem::{sdmmc_mem_read_block, sdmmc_mem_write_block};
 use crate::dev::sdmmc::sdmmcvar::{
     BusState, FnId, SMC_CAPS_NONREMOVABLE, SdmmcBus, SdmmcCid, SdmmcCore, Task,
 };
-use crate::fs::bio::DEV_BSHIFT;
 use crate::fs::buf::Buf;
 use crate::fs::physio::minphys;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `SDMMC_SCSIID_HOST`.
 pub const SDMMC_SCSIID_HOST: u16 = 0x00;

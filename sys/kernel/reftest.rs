@@ -351,7 +351,7 @@ mod tests {
             ("MAXHOSTNAMELEN", crate::base::sysctl::MAXHOSTNAMELEN as i64),
             ("MAXPATHLEN", crate::fs::namei::MAXPATHLEN as i64),
             ("MAXPHYS", crate::fs::buf::MAXPHYS as i64),
-            ("DEV_BSHIFT", crate::fs::bio::DEV_BSHIFT as i64),
+            ("DEV_BSHIFT", sysdefs::base::param::DEV_BSHIFT as i64),
             ("MAXBSIZE", crate::vm::io::MAXBSIZE as i64),
         ] {
             assert_eq!(int(&defs, name), Some(value), "{name}");

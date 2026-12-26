@@ -98,6 +98,7 @@
 //!   (`ProcGlue::with_user_vmspace`): no reference of it is taken.
 
 use core::ptr;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::ds::owned::{OwnedList, SecondaryRef};
 use hal::mem::pool::PR_WAITOK;
@@ -106,7 +107,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Off};
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
-use super::bio::{CACHE, DEV_BSHIFT, brelvp_buf};
+use super::bio::{CACHE, brelvp_buf};
 use super::buf::{
     B_BUSY, B_DONE, B_ERROR, B_PHYS, B_RAW, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, MAXPHYS,
 };
@@ -115,9 +116,7 @@ use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::glue::{uvm_vslock_device, uvm_vsunlock_device};
 use crate::vm::map::Vmspace;
-
-/// `DEV_BSIZE`: the block size `b_blkno` counts in.
-const DEV_BSIZE: Off = 1 << DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// Do "physical I/O" on behalf of the user thread `p`: transfer `uio` (user space, at a
 /// `DEV_BSIZE` multiple offset) to or from `dev` through `strategy`, at most `minphys` bytes
@@ -135,7 +134,7 @@ pub fn physio<G: ProcGlue>(
     uio: &mut Uio<'_, G>,
     p: &Thread<G>,
 ) -> Result<(), Errno> {
-    if uio.uio_offset % DEV_BSIZE != 0 {
+    if uio.uio_offset % (DEV_BSIZE as Off) != 0 {
         return Err(Errno::EINVAL);
     }
     G::with_user_vmspace(p, |vm| {

@@ -169,7 +169,7 @@ use sysdefs::fs::mount::{
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
+use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::export::ExportGrant;
 use crate::fs::init::rootvp;
@@ -205,6 +205,7 @@ use crate::fs::vnode::{
 use crate::fs::vops::{Cred, Nd, VFS_VGET, Vfs, vop_close, vop_open, vop_unlock};
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// The block size the mount reads the anchor and the volume descriptor sequence in
 /// (`bsize = 2048`: "Should probe the media for its size.").
@@ -1935,7 +1936,7 @@ mod tests {
             b"/edir/a1",
         ];
         let d = mkudf::image().0;
-        crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d), &[]);
+        crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d));
     }
 
     #[test]

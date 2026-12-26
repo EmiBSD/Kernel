@@ -79,13 +79,15 @@ use sysdefs::dev::softraidvar::SrMetadata;
 
 use crate::base::prf::{Str, printf};
 use crate::dev::softraid::{
-    DEV_BSHIFT, DEV_BSIZE, sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
+    sr_ccb_rw, sr_error, sr_schedule_wu, sr_validate_io, sr_wu_enqueue_ccb,
 };
 use crate::dev::softraidvar::{
     CcbData, Discipline, DisciplineKind, SR_CAP_AUTO_ASSEMBLE, SR_CAP_NON_COERCED,
     SR_CAP_SYSTEM_DISK, SR_CONCAT_NOWU, SR_MD_CONCAT, ScState, SdRef, SrDiscipline, WuId,
 };
 use crate::fs::buf::MAXPHYS;
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 /// A chunk's place in a CONCAT volume: chunk `chunk` holds the volume's bytes `start` to
 /// `end` (`chunkend`).
@@ -128,7 +130,7 @@ fn concat_locate(
     from: Option<ConcatSpan>,
     lbaoffs: i64,
 ) -> Option<ConcatSpan> {
-    let bytes = |c: usize| size(c).checked_mul(DEV_BSIZE);
+    let bytes = |c: usize| size(c).checked_mul(DEV_BSIZE as i64);
     let mut span = match from {
         Some(s) => s,
         None if no_chunk > 0 => ConcatSpan {
@@ -215,7 +217,7 @@ impl SrDiscipline for Concat {
         let mut leftover = x.datalen as i64;
         // All offsets are in bytes; every one stays below the transfer's end.
         let Some(mut lbaoffs) = blkno
-            .checked_mul(DEV_BSIZE)
+            .checked_mul(DEV_BSIZE as i64)
             .filter(|o| o.checked_add(leftover).is_some())
         else {
             return Err(Errno::EIO);

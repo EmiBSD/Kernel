@@ -388,6 +388,8 @@ use core::any::Any;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ptr, slice};
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::owned::{OwnedList, SecondaryRef};
@@ -500,12 +502,6 @@ use crate::proc::thread;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::MAXPRI;
 use ::crypto::hash::md5::Md5Ctx;
-
-/// `DEV_BSHIFT`.
-pub const DEV_BSHIFT: u32 = 9;
-
-/// `DEV_BSIZE`.
-pub const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
 
 /// `M_DEVBUF`.
 pub(crate) use sysdefs::base::malloc::M_DEVBUF;
@@ -856,7 +852,7 @@ pub fn sr_rw<G: ProcGlue>(
         if flags == B_READ {
             piece.copy_from_slice(&dma_buf[..bufsize]);
         }
-        blkno += bufsize.div_ceil(DEV_BSIZE as usize) as Daddr;
+        blkno += bufsize.div_ceil(DEV_BSIZE) as Daddr;
     }
     // The bounce held the metadata (a key disk's mask key among it): wiped before it is
     // freed (the C's `dma_free` frees it as it is).
@@ -3713,7 +3709,10 @@ pub fn sr_raid_read_cap(sd: &SdRef, w: WuId) -> Result<(), Errno> {
     let mut st = sd.state.lock();
     let (size, secsize) = (st.io.size, st.io.secsize);
     let xs = unit_xs(sd, &mut st, w);
-    let Some(blocks) = size.wrapping_mul(DEV_BSIZE).checked_div(i64::from(secsize)) else {
+    let Some(blocks) = size
+        .wrapping_mul(DEV_BSIZE as i64)
+        .checked_div(i64::from(secsize))
+    else {
         return Err(Errno::EIO);
     };
     let addr = blocks.wrapping_sub(1) as u64;
@@ -5683,7 +5682,7 @@ pub fn sr_installboot<G: ProcGlue>(
     }
 
     // The C prints the sizes with `%d`.
-    let max_blk = SR_BOOT_BLOCKS_SIZE as i64 * DEV_BSIZE;
+    let max_blk = SR_BOOT_BLOCKS_SIZE as i64 * (DEV_BSIZE as i64);
     if i64::from(bb.bb_bootblk_size) > max_blk {
         sr_error(
             ss,
@@ -5696,7 +5695,7 @@ pub fn sr_installboot<G: ProcGlue>(
         return Err(Errno::EINVAL);
     }
 
-    let max_ldr = SR_BOOT_LOADER_SIZE as i64 * DEV_BSIZE;
+    let max_ldr = SR_BOOT_LOADER_SIZE as i64 * (DEV_BSIZE as i64);
     if i64::from(bb.bb_bootldr_size) > max_ldr {
         sr_error(
             ss,
