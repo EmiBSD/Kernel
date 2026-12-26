@@ -97,7 +97,7 @@
 //!   `ups_port_ls_get`, `ups_port_ls_set`. `USETW`/`USETDW` write the bytes one by one as
 //!   the strict-alignment form of the C does; the result is the same on both machines.
 //! - The ioctl argument structures carry their implicit padding as explicit `_pad` members
-//!   (so they can be [`AbiPod`]); their sizes and offsets are pinned by `const` asserts to
+//!   (so they can be [`AbiPod`]); `crate::check` holds their sizes and offsets to
 //!   the C's (LP64). User addresses (`ucr_data`, `ufd_data`, `udf_data`) are `usize`.
 //! - `struct usb_device_request`'s and the descriptors' `typedef`s (`usb_device_request_t`,
 //!   ...) are the structures themselves.

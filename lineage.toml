@@ -22969,7 +22969,7 @@ kind = "merged"
 lz = "sys/sys/scsiio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/ataio.rs"
@@ -22982,7 +22982,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/ataio.h> in sysdef
 lz = "sys/sys/ataio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/nvmeio.rs"
@@ -22994,13 +22994,13 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.7a: <dev/ic/nvmeio.h> in sy
 lz = "sys/dev/ic/nvmeio.rs::NvmePtStatus::to_bytes"
 native = []
 kind = "dropped"
-reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; the layout test pins the member offsets"
+reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; sysdefs::check holds the member offsets to the C header's"
 
 [[module.fn]]
 lz = "sys/dev/ic/nvmeio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/mtio.rs"
@@ -23012,7 +23012,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/mtio.h> in sysdefs
 lz = "sys/sys/mtio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/cdio.rs"
@@ -23074,7 +23074,7 @@ kind = "split"
 lz = "sys/sys/cdio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time size assertions are the module's layout test, layouts_match_the_c (every structure's size and alignment against the C's, on the host and the target); N7.4f, when bsd's copy went"
+reason = "LZ's compile-time size assertions are sysdefs::check's (every structure's size and alignment, and every member's offset, against the C header's, on the host and the target); N7.4f, when bsd's copy went"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/audioio.rs"
@@ -49238,7 +49238,7 @@ kind = "merged"
 lz = "sys/scsi/cd.rs::_"
 native = []
 kind = "dropped"
-reason = "sysdefs::check compares every size, alignment and member offset with the C header"
+reason = "the size assertions are the layouts_match_the_c table test, every size, alignment and member offset against the C compiler"
 
 [[module]]
 rust = "sys/kernel/dev/scsi/scsi_all.rs"

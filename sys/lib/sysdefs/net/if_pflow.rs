@@ -76,9 +76,7 @@
 //!   `sizeof(struct pflow_header) + sizeof(struct pflow_flow)`, 72.
 //! - The eight `unsafe impl AbiPod` are `abi_pod!`, which proves at compile time that the
 //!   listed fields tile each structure; the template parts and `struct pflowstats` are
-//!   `abi_pod!` too. Compile-time checks of every structure's size, alignment and field
-//!   offsets, the literals of the C header on LP64 (checked against it with clang, as were the
-//!   40 constants).
+//!   `abi_pod!` too.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 

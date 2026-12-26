@@ -90,8 +90,7 @@
 //!   re-exports them under LZ's path, so that the kernel's pflog(4) (N8.5) and `bsd`'s speak
 //!   one format. Nothing was renamed and no size or offset changed.
 //! - [`Pfloghdr`] is `abi_pod!` (LZ had no `AbiPod` impl; `pflog_packet` views its bytes
-//!   through `unsafe`), with compile-time checks of its size, alignment and every field
-//!   offset, the literals of the C header on LP64 (checked against it with clang).
+//!   through `unsafe`).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 

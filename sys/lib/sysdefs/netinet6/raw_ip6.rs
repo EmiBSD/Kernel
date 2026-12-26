@@ -117,7 +117,7 @@
 //! ## Redesign
 //! - N6.6b1: the ABI items of LZ's `sys/netinet6/raw_ip6.rs` move into `hal::sys`, where the
 //!   kernel's raw IPv6 (`kernel::netinet6::raw_ip6`) names them; [`Rip6stat`] is an `abi_pod!`
-//!   image, its size pinned by a test and by a compile-time check. `RIPM6CTL_NAMES` (LZ's
+//!   image, its size pinned by a compile-time check. `RIPM6CTL_NAMES` (LZ's
 //!   `Ctlname` table) is sysctl(8)'s, userland's.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.

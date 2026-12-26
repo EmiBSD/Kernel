@@ -804,7 +804,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     // The protocol structures' layout (the bytes libfuse reads and writes: every member's
-    // offset), the dirent helpers, and the constants against the C header (`just test-ref`).
+    // offset) and the dirent helpers.
 
     use core::mem::offset_of;
 
