@@ -153,6 +153,7 @@ use hal::mem::pod;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFCAP_TSOv4, IFCAP_TSOv6};
+use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_OUT, M_TCP_TSO, MT_HEADER};
 use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::ip::{IP_MF, IP_OFFMASK, Ip};
 use sysdefs::netinet::ip6::Ip6Hdr;
@@ -162,9 +163,8 @@ use crate::assert::kpanic;
 use crate::net::if_::if_output_ml;
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_DONTWAIT, M_TCP_CSUM_OUT, M_TCP_TSO, MT_HEADER, Mbuf, MbufBox, MbufList, m_adj, m_align,
-    m_copyback, m_copydata, m_copym, m_dup_pkthdr, m_gethdr, m_pullup, ml_enqueue, ml_init, ml_len,
-    ml_purge,
+    Mbuf, MbufBox, MbufList, m_adj, m_align, m_copyback, m_copydata, m_copym, m_dup_pkthdr,
+    m_gethdr, m_pullup, ml_enqueue, ml_init, ml_len, ml_purge,
 };
 use crate::net::proto::SockaddrView;
 use crate::net::route::Rtentry;
@@ -493,7 +493,8 @@ mod tests {
     use crate::net::if_::test_ifnet_with;
     use crate::net::if_::tests::netted;
     use crate::net::if_var::{NetDriver, Netstack};
-    use crate::net::mbuf::{MCLBYTES, m_clget_hdr, ml_dequeue};
+    use crate::net::mbuf::{m_clget_hdr, ml_dequeue};
+    use sysdefs::net::mbuf::MCLBYTES;
 
     const SRC: [u8; 4] = [10, 0, 0, 1];
     const DST: [u8; 4] = [10, 0, 0, 2];
@@ -818,7 +819,7 @@ mod tests {
         let _g = setup();
         let ifp = test_ifnet_with(b"ttso6", &REC);
         let mut m0 = tso_packet(4, 300, 100, 5, 0);
-        let share = m_copym(&mut m0, 0, crate::net::mbuf::M_COPYALL, M_DONTWAIT)
+        let share = m_copym(&mut m0, 0, sysdefs::net::mbuf::M_COPYALL, M_DONTWAIT)
             .expect("a copy sharing the cluster");
         assert!(m0.is_readonly());
         let mut ml = MbufList::new();
@@ -970,7 +971,7 @@ mod tests {
     #[test]
     fn if_output_tso_finishes_the_checksums_of_a_packet_that_fits() {
         use crate::net::if_::if_output_tso;
-        use crate::net::mbuf::M_IPV4_CSUM_OUT;
+        use sysdefs::net::mbuf::M_IPV4_CSUM_OUT;
 
         let _g = setup();
         let ifp = test_ifnet_with(b"ttso3", &REC);

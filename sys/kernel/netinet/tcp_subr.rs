@@ -189,7 +189,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::WitnessPart;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
-use sysdefs::net::mbuf::MT_HEADER;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_OUT, M_WAIT, MT_HEADER};
 use sysdefs::net::route::{RTF_HOST, RTV_MTU};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, InAddr, SockaddrIn};
@@ -207,10 +207,7 @@ use sysdefs::netinet6::in6::{
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::net::mbuf::{
-    M_DONTWAIT, M_TCP_CSUM_OUT, M_WAIT, MAX_LINKHDR, Mbuf, MbufBox, m_apply, m_copydata, m_get,
-    m_gethdr,
-};
+use crate::net::mbuf::{MAX_LINKHDR, Mbuf, MbufBox, m_apply, m_copydata, m_get, m_gethdr};
 use crate::net::proto::{
     CtlArg, PRC_HOSTDEAD, PRC_MSGSIZE, PRC_MTUINC, PRC_NCMDS, PRC_QUENCH, SockaddrView,
     prc_is_redirect,
@@ -365,7 +362,7 @@ pub fn tcp_init<G: ProcGlue>() {
     if crate::net::mbuf::MAX_PROTOHDR.load(Ordering::Relaxed) < hdrs {
         crate::net::mbuf::MAX_PROTOHDR.store(hdrs, Ordering::Relaxed);
     }
-    if (MAX_LINKHDR.load(Ordering::Relaxed) + hdrs) as usize > crate::net::mbuf::MHLEN {
+    if (MAX_LINKHDR.load(Ordering::Relaxed) + hdrs) as usize > sysdefs::net::mbuf::MHLEN {
         kpanic(format_args!("tcp_init"));
     }
 
@@ -2086,7 +2083,7 @@ pub(crate) mod testtcp {
     /// Appends `bytes` to the send buffer of `so`, as `sosend` leaves them for `tcp_output`.
     pub(crate) fn queue(so: &crate::net::socket::Socket<G>, bytes: &[u8]) {
         let mut m = m_gethdr(M_WAIT, sysdefs::net::mbuf::MT_DATA).expect("an mbuf");
-        if bytes.len() > crate::net::mbuf::MHLEN {
+        if bytes.len() > sysdefs::net::mbuf::MHLEN {
             assert!(
                 crate::net::mbuf::m_clget(&mut m, M_WAIT, bytes.len() as u32),
                 "a cluster"
@@ -2199,8 +2196,9 @@ mod tests {
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf::{MT_DATA, m_gethdr};
+    use crate::net::mbuf::m_gethdr;
     use crate::netinet::in_pcb::testinet;
+    use sysdefs::net::mbuf::MT_DATA;
 
     #[test]
     fn rscale_requests_the_smallest_sufficient_shift() {

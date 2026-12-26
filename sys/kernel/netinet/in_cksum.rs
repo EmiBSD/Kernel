@@ -159,8 +159,9 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, MLEN, MT_DATA, MbufBox, m_cat, m_freem, m_get, m_gethdr};
+    use crate::net::mbuf::{MbufBox, m_cat, m_freem, m_get, m_gethdr};
     use crate::netinet::in4_cksum::in4_cksum;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MLEN, MT_DATA};
 
     fn setup() -> MutexGuard<'static, ()> {
         crate::net::mbuf::tests::setup()

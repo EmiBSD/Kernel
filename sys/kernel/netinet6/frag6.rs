@@ -120,6 +120,7 @@ use hal::mem::pod;
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PoolBox};
 use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::{NETLOCK, NetHeld};
+use sysdefs::net::mbuf::M_DONTWAIT;
 use sysdefs::netinet::icmp6::{
     ICMP6_PARAM_PROB, ICMP6_PARAMPROB_HEADER, ICMP6_TIME_EXCEED_REASSEMBLY, ICMP6_TIME_EXCEEDED,
 };
@@ -132,7 +133,7 @@ use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::kpanic;
 use crate::net::if_var::Netstack;
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, MbufBox, m_adj, m_calchdrlen, m_cat, m_split};
+use crate::net::mbuf::{Mbuf, MbufBox, m_adj, m_calchdrlen, m_cat, m_split};
 use crate::net::rtable::rtable_l2;
 use crate::netinet6::icmp6::icmp6_error;
 use crate::netinet6::ip6_input::{ip6_exthdr_bytes, ip6_exthdr_get, ip6_get_prevhdr, ip6_set_byte};

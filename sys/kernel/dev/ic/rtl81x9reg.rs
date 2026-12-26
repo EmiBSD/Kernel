@@ -88,9 +88,8 @@
 //! - No `unsafe` (LZ's file had 8).
 
 use hal::dev::mmio::{Mmio, Untyped};
+use sysdefs::net::mbuf::MCLBYTES;
 use sysdefs::netinet::if_ether::{ETHER_CRC_LEN, ETHER_HDR_LEN, ETHER_VLAN_ENCAP_LEN, ETHERMTU};
-
-use crate::net::mbuf::MCLBYTES;
 
 /// `RL_IDR0`: ID register 0 (station addr).
 pub const RL_IDR0: u32 = 0x0000;

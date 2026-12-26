@@ -335,6 +335,11 @@ use sysdefs::net::if_::{
     IfSffpage, IfTimeval, Ifconf, IfgAttrib, IfgReq, Ifgroupreq, Ifreq, SDL_DATA_OFFSET,
     SockaddrDl,
 };
+use sysdefs::net::mbuf::{
+    M_BCAST, M_FLOWID, M_ICMP_CSUM_IN_OK, M_ICMP_CSUM_OUT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT,
+    M_LOOP, M_MCAST, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO, M_TIMESTAMP, M_UDP_CSUM_IN_OK,
+    M_UDP_CSUM_OUT,
+};
 use sysdefs::net::route::{RTF_BLACKHOLE, RTF_REJECT, RTLABEL_LEN, RTP_ANY};
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_LINK, AF_MAX, RT_TABLEID_MAX, Sockaddr};
 use sysdefs::net::sockio::{
@@ -387,10 +392,8 @@ use crate::net::ifq::{
     ifq_init_tasks, ifq_purge, ifq_start,
 };
 use crate::net::mbuf::{
-    M_BCAST, M_FLOWID, M_ICMP_CSUM_IN_OK, M_ICMP_CSUM_OUT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT,
-    M_LOOP, M_MCAST, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO, M_TIMESTAMP, M_UDP_CSUM_IN_OK,
-    M_UDP_CSUM_OUT, MbufBox, MbufList, m_resethdr, ml_dequeue, ml_empty, ml_enqueue, ml_len,
-    ml_purge, mq_enqueue, sysctl_mq,
+    MbufBox, MbufList, m_resethdr, ml_dequeue, ml_empty, ml_enqueue, ml_len, ml_purge, mq_enqueue,
+    sysctl_mq,
 };
 use crate::net::pf::delay::pf_delay_pkt;
 use crate::net::pf::link::pf_pkt_addr_changed;
@@ -1482,7 +1485,7 @@ pub fn test_ifnet(name: &[u8]) -> (&'static Ifnet, &'static TestDriver) {
 #[cfg(any(test, feature = "doubles"))]
 pub fn test_packet(prio: u8, len: i32) -> MbufBox {
     let Some(m) =
-        crate::net::mbuf::m_gethdr(crate::net::mbuf::M_DONTWAIT, sysdefs::net::mbuf::MT_DATA)
+        crate::net::mbuf::m_gethdr(sysdefs::net::mbuf::M_DONTWAIT, sysdefs::net::mbuf::MT_DATA)
     else {
         kpanic(format_args!("test_packet: no mbuf"));
     };
@@ -6425,8 +6428,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_ipv6_packet_that_fits_is_sent_with_its_checksum_finished() {
-        use crate::net::mbuf::{M_UDP_CSUM_OUT, m_devget};
+        use crate::net::mbuf::m_devget;
         use sysdefs::net::if_::IFCAP_CSUM_UDPv6;
+        use sysdefs::net::mbuf::M_UDP_CSUM_OUT;
         static D: Keeps = Keeps {
             sent: std::sync::Mutex::new(Vec::new()),
         };

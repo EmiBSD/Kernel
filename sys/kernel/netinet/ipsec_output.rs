@@ -98,6 +98,7 @@ use hal::sync::netlock::{NetHeld, NetReader};
 use sysdefs::base::endian::htons;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::mbuf::{M_BCAST, M_MCAST, M_TCP_TSO, M_UDP_CSUM_OUT};
 use sysdefs::net::pfvar::{PF_FWD, PF_OUT, PF_PASS};
 use sysdefs::net::route::RTF_HOST;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
@@ -120,8 +121,8 @@ use sysdefs::netinet6::in6::{in6_are_addr_equal, in6_is_addr_unspecified};
 use crate::net::if_enc::enc_getif;
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_BCAST, M_MCAST, M_TCP_TSO, M_UDP_CSUM_OUT, Mbuf, MbufBox, MbufList,
-    PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup, ml_dequeue, ml_enqueue, ml_purge,
+    Mbuf, MbufBox, MbufList, PACKET_TAG_IPSEC_OUT_DONE, m_copydata, m_makespace, m_pullup,
+    ml_dequeue, ml_enqueue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::pf::divert::pf_tag_packet;
@@ -1187,7 +1188,7 @@ pub(crate) mod testout {
                 &mut m,
                 protoff,
                 &[n.tdb_sproto],
-                crate::net::mbuf::M_DONTWAIT,
+                sysdefs::net::mbuf::M_DONTWAIT,
             )?;
             Ok(m)
         }
@@ -1236,9 +1237,7 @@ mod tests {
         enc_xform_3des as TDES, enc_xform_aes as AES, enc_xform_aes_gcm as GCM,
         enc_xform_null as NULL,
     };
-    use crate::net::mbuf::{
-        M_COPYALL, M_DONTWAIT, M_IPV6_DF_OUT, M_TCP_CSUM_OUT, MBUFPL, m_copyback, m_copym,
-    };
+    use crate::net::mbuf::{MBUFPL, m_copyback, m_copym};
     use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::tag::{pf_tag_test_setup, pf_tagname2tag};
     use crate::netinet::ip_ah::AHCOUNTERS;
@@ -1264,6 +1263,7 @@ mod tests {
     use crate::netinet6::ip6_output::{ip6_output, ip6_output_ipsec_lookup, ip6_output_ipsec_send};
     use crate::netinet6::ip6_var::{IP6_FORWARDING, IP6COUNTERS};
     use crate::testutil::fail_pool;
+    use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, M_IPV6_DF_OUT, M_TCP_CSUM_OUT};
 
     const INET6: i32 = AF_INET6 as i32;
     /// Our address, the peer's gateway and a host behind it.
@@ -2873,9 +2873,9 @@ mod tests {
 
         use ::crypto::base::testutil::XorShift;
         use hal::sync::klock::{kernel_lock, kernel_unlock};
-        use sysdefs::net::pfkeyv2::SADB_EXT_LIFETIME_HARD;
         use sysdefs::net::pfkeyv2::{
-            SADB_X_AALG_SHA2_256, SADB_X_CALG_DEFLATE, SADB_X_EALG_AES, SADB_X_EALG_AESGCM16,
+            SADB_EXT_LIFETIME_HARD, SADB_X_AALG_SHA2_256, SADB_X_CALG_DEFLATE, SADB_X_EALG_AES,
+            SADB_X_EALG_AESGCM16,
         };
         use sysdefs::netinet::in_::IPPROTO_DONE;
         use sysdefs::netinet::ip_ah::AhstatCounters;
@@ -2886,7 +2886,6 @@ mod tests {
         use crate::crypto::crypto::crypto_test_reset;
         use crate::crypto::cryptosoft::swcr_init;
         use crate::net::if_var::Ifnet;
-        use crate::net::mbuf::M_COMP;
         use crate::netinet::ip_ah::AHCOUNTERS;
         use crate::netinet::ip_input::tests::G;
         use crate::netinet::ip_ipsp::testipsec::{self, expired};
@@ -2895,6 +2894,7 @@ mod tests {
             ah46_input, esp46_input, ipcomp46_input, ipsec_protoff, udpencap_input,
         };
         use crate::testutil::crypto_serial;
+        use sysdefs::net::mbuf::M_COMP;
 
         const SPI: u32 = 0x4321;
         const TCP: u8 = IPPROTO_TCP as u8;

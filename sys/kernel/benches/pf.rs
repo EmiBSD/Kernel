@@ -84,7 +84,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use kernel::net::if_::{if_test_reset, test_ifnet, test_packet};
 use kernel::net::if_pflog::{PFLOG_CLONER, pflog_packet};
 use kernel::net::if_var::{Cloner, Ifnet};
-use kernel::net::mbuf::{M_DONTWAIT, MbufBox, m_copyback, m_gethdr, mbinit};
+use kernel::net::mbuf::{MbufBox, m_copyback, m_gethdr, mbinit};
 use kernel::net::pf::hdr::pf_setup_pdesc;
 use kernel::net::pf::link::PfInp;
 use kernel::net::pf::pd::PfPdesc;
@@ -106,7 +106,7 @@ use kernel::net::pf::rule::{
 };
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_DONTWAIT, MT_DATA};
 use sysdefs::net::pfvar::{
     PF_ADDR_ADDRMASK, PF_ADDR_NONE, PF_IN, PF_OP_EQ, PF_OUT, PF_PASS, PF_STATE_NORMAL,
     PFR_TFLAG_COUNTERS, PfAddr, PfRuleWire, PfrAddr, PfrTable,

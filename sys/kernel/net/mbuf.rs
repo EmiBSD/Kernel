@@ -285,6 +285,9 @@
 //!   faults ends the command. They count no reference of pf's two words any more. For them
 //!   [`ExtKind`] keeps its index in a byte of its own, which makes [`Ext`] 48 bytes, not 40, in
 //!   the 144 that the header leaves of an mbuf's storage.
+//! - N9.0.11: the sizes, `PF_TAG_*`, `M_*`, `MT_*`, `Mbstat` and `MbstatCounters` are
+//!   `sysdefs::net::mbuf`'s, bound to the header, and every importer names it: no
+//!   re-export.
 
 use core::cell::Cell;
 use core::cmp::min;
@@ -294,13 +297,17 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFQ_DEFPRIO, IFQCTL_DROPS, IFQCTL_LEN, IFQCTL_MAXLEN};
+use sysdefs::net::mbuf::{
+    M_COPYALL, M_COPYFLAGS, M_DONTWAIT, M_EOR, M_EXT, M_EXTWR, M_PKTHDR, M_TIMESTAMP, M_WAIT,
+    M_ZEROIZE, MAXMCLBYTES, MCLBYTES, MHLEN, MINCLSIZE, MLEN, MSIZE, MT_DATA, MT_NTYPES, Mbstat,
+    MbstatCounters,
+};
 use sysdefs::time::time_::Timeval;
 
 use hal::cpu::intr::{IPL_NET, splraise};
 use hal::cpu::trap::Faulted;
 use hal::ds::owned::{OwnedSlist, SlistLink};
 use hal::mem::explicit_bzero;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK};
 use hal::mem::memhost::PoolPages;
 use hal::mem::overlay::{Body, Bytes};
 use hal::mem::peek::Peek;
@@ -310,10 +317,6 @@ use hal::mem::pool::{
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
-pub use sysdefs::net::mbuf::{
-    MT_CONTROL, MT_DATA, MT_FREE, MT_FTABLE, MT_HEADER, MT_NTYPES, MT_OOBDATA, MT_SONAME,
-    MT_SOOPTS, Mbstat,
-};
 
 use crate::assert::{kassert, kdassert, kpanic};
 use crate::base::dma_alloc::kp_dma_contig;
@@ -326,158 +329,24 @@ use crate::net::pf::pfvar_priv::PfStateKeyRef;
 use crate::time::clock::TimevalExt;
 use crate::vm::km::{KP_MBUF_CONTIG, KmemPaMode};
 
-// Constants related to network buffer management. MCLBYTES must be no larger than PAGE_SIZE
-// (the software page size) and, on machines that exchange pages of input or output buffers
-// with mbuf clusters (MAPPED_MBUFS), MCLBYTES must also be an integral multiple of the hardware
-// page size.
-
-/// `MSIZE`: size of an mbuf.
-pub const MSIZE: usize = 256;
 /// The mbuf's header before its data area (`struct m_hdr`): the two links, the offset and the
 /// length, the flags, the type and four spare bytes.
-const MHDR_SIZE: usize = 32;
-/// `MLEN`: normal data len.
-pub const MLEN: usize = MSIZE - MHDR_SIZE;
-/// `MHLEN`: data len w/pkthdr.
-pub const MHLEN: usize = MLEN - size_of::<Pkthdr>();
-/// `MAXMCLBYTES`: largest cluster from the stack.
-pub const MAXMCLBYTES: usize = 64 * 1024;
-/// `MINCLSIZE`: smallest amount to put in cluster.
-pub const MINCLSIZE: usize = MHLEN + MLEN + 1;
-/// `MCLSHIFT`: convert bytes to m_buf clusters; a 2K cluster can hold an Ethernet frame.
-pub const MCLSHIFT: usize = 11;
-/// `MCLBYTES`: size of a m_buf cluster.
-pub const MCLBYTES: usize = 1 << MCLSHIFT;
-
-// pkthdr_pf.flags
-
-/// `PF_TAG_GENERATED`.
-pub const PF_TAG_GENERATED: u8 = 0x01;
-/// `PF_TAG_SYNCOOKIE_RECREATED`.
-pub const PF_TAG_SYNCOOKIE_RECREATED: u8 = 0x02;
-/// `PF_TAG_TRANSLATE_LOCALHOST`.
-pub const PF_TAG_TRANSLATE_LOCALHOST: u8 = 0x04;
-/// `PF_TAG_DIVERTED`.
-pub const PF_TAG_DIVERTED: u8 = 0x08;
-/// `PF_TAG_DIVERTED_PACKET`.
-pub const PF_TAG_DIVERTED_PACKET: u8 = 0x10;
-/// `PF_TAG_REROUTE`.
-pub const PF_TAG_REROUTE: u8 = 0x20;
-/// `PF_TAG_REFRAGMENTED`: refragmented ipv6 packet.
-pub const PF_TAG_REFRAGMENTED: u8 = 0x40;
-/// `PF_TAG_PROCESSED`: packet was checked by pf.
-pub const PF_TAG_PROCESSED: u8 = 0x80;
+const MHDR_SIZE: usize = MSIZE - MLEN;
 
 /// `MPF_BITS`: the `%b` description of `pkthdr_pf.flags`.
 pub const MPF_BITS: &[u8] = b"\x10\x01GENERATED\x02SYNCOOKIE_RECREATED\x03TRANSLATE_LOCALHOST\
 \x04DIVERTED\x05DIVERTED_PACKET\x06REROUTE\x07REFRAGMENTED\x08PROCESSED";
-
-// mbuf flags
-
-/// `M_EXT`: has associated external storage.
-pub const M_EXT: u16 = 0x0001;
-/// `M_PKTHDR`: start of record.
-pub const M_PKTHDR: u16 = 0x0002;
-/// `M_EOR`: end of record.
-pub const M_EOR: u16 = 0x0004;
-/// `M_EXTWR`: external storage is writable.
-pub const M_EXTWR: u16 = 0x0008;
-/// `M_PROTO1`: protocol-specific.
-pub const M_PROTO1: u16 = 0x0010;
-
-// mbuf pkthdr flags, also in m_flags
-
-/// `M_VLANTAG`: `ether_vtag` is valid.
-pub const M_VLANTAG: u16 = 0x0020;
-/// `M_LOOP`: packet has been sent from local machine.
-pub const M_LOOP: u16 = 0x0040;
-/// `M_BCAST`: sent/received as link-level broadcast.
-pub const M_BCAST: u16 = 0x0100;
-/// `M_MCAST`: sent/received as link-level multicast.
-pub const M_MCAST: u16 = 0x0200;
-/// `M_CONF`: payload was encrypted (ESP-transport).
-pub const M_CONF: u16 = 0x0400;
-/// `M_AUTH`: payload was authenticated (AH or ESP auth).
-pub const M_AUTH: u16 = 0x0800;
-/// `M_TUNNEL`: IP-in-IP added by tunnel mode IPsec.
-pub const M_TUNNEL: u16 = 0x1000;
-/// `M_ZEROIZE`: zeroize data part on free.
-pub const M_ZEROIZE: u16 = 0x2000;
-/// `M_COMP`: header was decompressed.
-pub const M_COMP: u16 = 0x4000;
-/// `M_LINK0`: link layer specific flag.
-pub const M_LINK0: u16 = 0x8000;
 
 /// `M_BITS`: the `%b` description of `m_flags`.
 pub const M_BITS: &[u8] = b"\x10\x01M_EXT\x02M_PKTHDR\x03M_EOR\x04M_EXTWR\x05M_PROTO1\
 \x06M_VLANTAG\x07M_LOOP\x09M_BCAST\x0aM_MCAST\x0bM_CONF\x0cM_AUTH\x0dM_TUNNEL\x0eM_ZEROIZE\
 \x0fM_COMP\x10M_LINK0";
 
-/// `M_COPYFLAGS`: flags copied when copying `m_pkthdr`.
-pub const M_COPYFLAGS: u16 = M_PKTHDR
-    | M_EOR
-    | M_PROTO1
-    | M_BCAST
-    | M_MCAST
-    | M_CONF
-    | M_COMP
-    | M_AUTH
-    | M_LOOP
-    | M_TUNNEL
-    | M_LINK0
-    | M_VLANTAG
-    | M_ZEROIZE;
-
-// Checksumming flags
-
-/// `M_IPV4_CSUM_OUT`: IPv4 checksum needed.
-pub const M_IPV4_CSUM_OUT: u16 = 0x0001;
-/// `M_TCP_CSUM_OUT`: TCP checksum needed.
-pub const M_TCP_CSUM_OUT: u16 = 0x0002;
-/// `M_UDP_CSUM_OUT`: UDP checksum needed.
-pub const M_UDP_CSUM_OUT: u16 = 0x0004;
-/// `M_IPV4_CSUM_IN_OK`: IPv4 checksum verified.
-pub const M_IPV4_CSUM_IN_OK: u16 = 0x0008;
-/// `M_IPV4_CSUM_IN_BAD`: IPv4 checksum bad.
-pub const M_IPV4_CSUM_IN_BAD: u16 = 0x0010;
-/// `M_TCP_CSUM_IN_OK`: TCP checksum verified.
-pub const M_TCP_CSUM_IN_OK: u16 = 0x0020;
-/// `M_TCP_CSUM_IN_BAD`: TCP checksum bad.
-pub const M_TCP_CSUM_IN_BAD: u16 = 0x0040;
-/// `M_UDP_CSUM_IN_OK`: UDP checksum verified.
-pub const M_UDP_CSUM_IN_OK: u16 = 0x0080;
-/// `M_UDP_CSUM_IN_BAD`: UDP checksum bad.
-pub const M_UDP_CSUM_IN_BAD: u16 = 0x0100;
-/// `M_ICMP_CSUM_OUT`: ICMP/ICMPv6 checksum needed.
-pub const M_ICMP_CSUM_OUT: u16 = 0x0200;
-/// `M_ICMP_CSUM_IN_OK`: ICMP/ICMPv6 checksum verified.
-pub const M_ICMP_CSUM_IN_OK: u16 = 0x0400;
-/// `M_ICMP_CSUM_IN_BAD`: ICMP/ICMPv6 checksum bad.
-pub const M_ICMP_CSUM_IN_BAD: u16 = 0x0800;
-/// `M_IPV6_DF_OUT`: don't fragment outgoing IPv6.
-pub const M_IPV6_DF_OUT: u16 = 0x1000;
-/// `M_TIMESTAMP`: `ph_timestamp` is set.
-pub const M_TIMESTAMP: u16 = 0x2000;
-/// `M_FLOWID`: `ph_flowid` is set.
-pub const M_FLOWID: u16 = 0x4000;
-/// `M_TCP_TSO`: TCP Segmentation Offload needed.
-pub const M_TCP_TSO: u16 = 0x8000;
-
 /// `MCS_BITS`: the `%b` description of `csum_flags`.
 pub const MCS_BITS: &[u8] = b"\x10\x01IPV4_CSUM_OUT\x02TCP_CSUM_OUT\x03UDP_CSUM_OUT\
 \x04IPV4_CSUM_IN_OK\x05IPV4_CSUM_IN_BAD\x06TCP_CSUM_IN_OK\x07TCP_CSUM_IN_BAD\x08UDP_CSUM_IN_OK\
 \x09UDP_CSUM_IN_BAD\x0aICMP_CSUM_OUT\x0bICMP_CSUM_IN_OK\x0cICMP_CSUM_IN_BAD\x0dIPV6_NODF_OUT\
 \x0eTIMESTAMP\x0fFLOWID\x10TCP_TSO";
-
-// flags to m_get/MGET
-
-/// `M_DONTWAIT`: `M_NOWAIT`.
-pub const M_DONTWAIT: i32 = M_NOWAIT;
-/// `M_WAIT`: `M_WAITOK`.
-pub const M_WAIT: i32 = M_WAITOK;
-
-/// `M_COPYALL`: length to `m_copym` to copy all.
-pub const M_COPYALL: i32 = 1_000_000_000;
 
 /// `M_MAXLOOP`: detect mbufs looping in the kernel when spliced too often.
 pub const M_MAXLOOP: u8 = 128;
@@ -558,32 +427,6 @@ pub(crate) const MCL_ITEM: [u32; 8] = {
 
 /// `m_types`: the ddb names of the `MT_*` types.
 pub static M_TYPES: [&str; MT_NTYPES] = ["fre", "dat", "hdr", "nam", "opt", "ftb", "ctl", "oob"];
-
-/// `enum mbstat_counters`: the counters after the per-type ones in `mbstat`.
-#[repr(usize)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MbstatCounters {
-    /// `mbs_drops`.
-    MbsDrops = MT_NTYPES,
-    /// `mbs_wait`.
-    MbsWait,
-    /// `mbs_drain`.
-    MbsDrain,
-    /// `mbs_defrag_alloc`.
-    MbsDefragAlloc,
-    /// `mbs_prepend_alloc`.
-    MbsPrependAlloc,
-    /// `mbs_pullup_alloc`.
-    MbsPullupAlloc,
-    /// `mbs_pullup_copy`.
-    MbsPullupCopy,
-    /// `mbs_pulldown_alloc`.
-    MbsPulldownAlloc,
-    /// `mbs_pulldown_copy`.
-    MbsPulldownCopy,
-    /// `mbs_ncounters`.
-    MbsNcounters,
-}
 
 /// `mbs_ncounters`: the mbuf statistics counters, the `MT_*` types first, then
 /// [`MbstatCounters`].
@@ -3461,6 +3304,7 @@ const _: () = {
     // struct pkthdr (80) and MLEN/MHLEN (224/144) on LP64.
     assert!(size_of::<Mbuf>() == MSIZE);
     assert!(align_of::<Mbuf>() == 64);
+    assert!(MHDR_SIZE == 32);
     assert!(size_of::<Pkthdr>() == 80);
     assert!(size_of::<MbufMeta>() == 6);
     assert!(MLEN == 224 && MHLEN == 144);
@@ -3506,6 +3350,16 @@ pub(crate) mod tests {
         m_pulldown, m_tag_delete, m_tag_find, m_tag_first, m_tag_get, m_tag_next, m_tag_prepend,
     };
     use crate::testutil;
+    use sysdefs::net::mbuf::{
+        M_AUTH, M_BCAST, M_COMP, M_CONF, M_FLOWID, M_ICMP_CSUM_IN_BAD, M_ICMP_CSUM_IN_OK,
+        M_ICMP_CSUM_OUT, M_IPV4_CSUM_IN_BAD, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_IPV6_DF_OUT,
+        M_LINK0, M_LOOP, M_MCAST, M_PROTO1, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT,
+        M_TCP_TSO, M_TUNNEL, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG,
+        MCLSHIFT, MT_CONTROL, MT_DATA, MT_FREE, MT_FTABLE, MT_HEADER, MT_NTYPES, MT_OOBDATA,
+        MT_SONAME, MT_SOOPTS, PF_TAG_DIVERTED, PF_TAG_DIVERTED_PACKET, PF_TAG_GENERATED,
+        PF_TAG_PROCESSED, PF_TAG_REFRAGMENTED, PF_TAG_REROUTE, PF_TAG_SYNCOOKIE_RECREATED,
+        PF_TAG_TRANSLATE_LOCALHOST,
+    };
 
     /// The page system's memory for the tests: clusters of 64 KiB, one a page of the double.
     const BYTES: usize = 64 << 20;

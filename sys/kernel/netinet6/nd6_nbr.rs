@@ -146,6 +146,7 @@ use sysdefs::net::if_::{
     IFF_RUNNING, IFF_UP, IFNAMSIZ, IFT_CARP, IFT_ETHER, IFT_IEEE1394, IFT_IEEE80211,
     IFT_PROPVIRTUAL, SockaddrDl,
 };
+use sysdefs::net::mbuf::{M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_MCAST, MHLEN, MT_DATA};
 use sysdefs::net::route::{
     RTF_ANNOUNCE, RTF_CLONED, RTF_CLONING, RTF_LLINFO, RTF_REJECT, RTM_CHGADDRATTR, RTM_RESOLVE,
 };
@@ -171,8 +172,7 @@ use crate::base::prf::{Str, log};
 use crate::net::if_::{IfRef, if_isconnected};
 use crate::net::if_var::{AtomicCell, Ifaddr, IfaddrRef, Ifnet};
 use crate::net::mbuf::{
-    M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_MCAST, MAX_LINKHDR, MHLEN, MT_DATA, Mbuf, MbufBox,
-    MbufList, m_align, m_gethdr, mclget, mq_delist,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufList, m_align, m_gethdr, mclget, mq_delist,
 };
 use crate::net::mbuf2::m_pulldown;
 use crate::net::proto::SockaddrView;
@@ -553,13 +553,13 @@ fn sin6_bytes(addr: &In6Addr) -> [u8; size_of::<SockaddrIn6>()] {
 fn nd6_getpkt(ifp: &Ifnet, maxlen: usize, func: &str) -> Option<MbufBox> {
     let max_linkhdr = usize::try_from(MAX_LINKHDR.load(Ordering::Relaxed)).unwrap_or(0);
     #[cfg(feature = "diagnostic")]
-    if max_linkhdr + maxlen >= crate::net::mbuf::MCLBYTES {
+    if max_linkhdr + maxlen >= sysdefs::net::mbuf::MCLBYTES {
         crate::base::prf::printf(format_args!(
             "{}: max_linkhdr + maxlen >= MCLBYTES ({} + {} > {})\n",
             func,
             max_linkhdr,
             maxlen,
-            crate::net::mbuf::MCLBYTES
+            sysdefs::net::mbuf::MCLBYTES
         ));
         kpanic(format_args!("{func}: insufficient MCLBYTES"));
     }

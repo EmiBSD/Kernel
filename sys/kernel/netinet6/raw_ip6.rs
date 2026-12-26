@@ -175,6 +175,7 @@ use hal::sync::netlock::NetHeld;
 use hal::sync::percpu::Counters;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, M_MCAST, PF_TAG_DIVERTED};
 use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::socket::AF_INET6;
 use sysdefs::netinet::icmp6::{
@@ -195,10 +196,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, rdstruct};
 use crate::net::domain::net;
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, M_MCAST, Mbuf, MbufBox, PF_TAG_DIVERTED, m_adj, m_copym, m_prepend,
-    m_pullup,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_adj, m_copym, m_prepend, m_pullup};
 use crate::net::mbuf2::m_pulldown;
 use crate::net::pf::divert::pf_find_divert;
 use crate::net::pf::link::pf_mbuf_link_inpcb;
@@ -1059,12 +1057,13 @@ mod tests {
     use sysdefs::netinet6::in6::ICMP6_FILTER;
 
     use super::*;
-    use crate::net::mbuf::{M_WAIT, MT_SOOPTS, m_get};
+    use crate::net::mbuf::m_get;
     use crate::net::proto::{PRC_HOSTDEAD, PRCO_GETOPT, PRCO_SETOPT};
     use crate::netinet::raw_ip::testraw::{
         self, DIVERT6, G, ICMP6, RAW6, close, locked, nam6, pkt, recv, socket, with_net,
     };
     use crate::netinet::tcp_subr::testtcp::{a6, iface6};
+    use sysdefs::net::mbuf::{M_WAIT, MT_SOOPTS};
 
     /// An option mbuf of `bytes`.
     fn optm(bytes: &[u8]) -> MbufBox {

@@ -179,6 +179,10 @@ use sysdefs::net::if_media::{
     IFM_ETH_MASTER, IFM_ETH_RXPAUSE, IFM_ETH_TXPAUSE, IFM_ETHER, IFM_FDX, IFM_FLOW, IFM_GMASK,
     IFM_HDX, IFM_IMASK, IFM_NONE, ifm_subtype, ifm_type,
 };
+use sysdefs::net::mbuf::{
+    M_DONTWAIT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
+    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG, MCLBYTES,
+};
 use sysdefs::net::sockio::{
     SIOCGIFMEDIA, SIOCGIFRXR, SIOCGIFSFFPAGE, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMEDIA,
 };
@@ -245,9 +249,8 @@ use crate::net::ifq::{
     ifq_restart, ifq_set_oactive,
 };
 use crate::net::mbuf::{
-    M_DONTWAIT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
-    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG, MCLBYTES, MChainBuilder, Mbuf, MbufBox, MbufList,
-    m_clget_hdr, m_copydata, m_defrag, m_removehdr, ml_enqueue,
+    MChainBuilder, Mbuf, MbufBox, MbufList, m_clget_hdr, m_copydata, m_defrag, m_removehdr,
+    ml_enqueue,
 };
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_add, tcpstat_inc};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};

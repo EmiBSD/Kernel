@@ -686,7 +686,8 @@ pub fn bus_dma_selftest(tag: DmaRef) {
     use hal::dev::dma::{DmaBuf, DmaReq};
     use sysdefs::base::param::PAGE_SIZE;
 
-    use crate::net::mbuf::{M_DONTWAIT, MT_DATA, m_copyback, m_freem, m_gethdr};
+    use crate::net::mbuf::{m_copyback, m_freem, m_gethdr};
+    use sysdefs::net::mbuf::{M_DONTWAIT, MT_DATA};
 
     /// A raw load's shape: `(maxsegsz, boundary, nsegments)` and its expected segments.
     type Shape<'a> = (usize, usize, usize, &'a [(u64, usize)]);
@@ -1318,8 +1319,9 @@ mod tests {
     use crate::dev::scsi::scsi_base::{scsi_xs_get, scsi_xs_put};
     use crate::dev::scsi::scsiconf::{SCSI_NOSLEEP, ScsiAdapter, XsData};
     use crate::net::mbuf::tests::setup;
-    use crate::net::mbuf::{M_DONTWAIT, MCLBYTES, MChainBuilder, MT_DATA, m_clget_hdr, m_get};
+    use crate::net::mbuf::{MChainBuilder, m_clget_hdr, m_get};
     use crate::testutil;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES, MT_DATA};
 
     /// A map of `nsegs` segments of up to a page, for packets of up to `size` bytes.
     fn map(tag: &'static FakeDmaTag, size: usize, nsegs: usize) -> MbufMap {

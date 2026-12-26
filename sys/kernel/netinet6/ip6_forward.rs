@@ -83,13 +83,11 @@
 
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
-use sysdefs::netinet::tcp::MAX_TCPOPTLEN;
-
-use hal::mem::pod;
-use hal::mem::pool::PoolArc;
-use hal::sync::netlock::NetHeld;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_POINTOPOINT;
+use sysdefs::net::mbuf::{
+    M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_MCAST, MHLEN, MT_DATA, PF_TAG_GENERATED, PF_TAG_REROUTE,
+};
 use sysdefs::net::pfvar::{PF_FWD, PF_PASS};
 use sysdefs::net::route::{RTF_DYNAMIC, RTF_GATEWAY, RTF_MODIFIED};
 use sysdefs::net::socket::AF_INET6;
@@ -100,18 +98,19 @@ use sysdefs::netinet::icmp6::{
 };
 use sysdefs::netinet::in_::{IPPROTO_ESP, IPPROTO_TCP, IPPROTO_UDP};
 use sysdefs::netinet::ip6::{IPV6_HLIMDEC, Ip6Hdr};
-use sysdefs::netinet::tcp::Tcphdr;
+use sysdefs::netinet::tcp::{MAX_TCPOPTLEN, Tcphdr};
 use sysdefs::netinet::udp::Udphdr;
 use sysdefs::netinet6::in6::{
     SockaddrIn6, in6_is_addr_multicast, in6_is_addr_unspecified, in6_is_scope_embed,
 };
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
+use hal::mem::pod;
+use hal::mem::pool::PoolArc;
+use hal::sync::netlock::NetHeld;
+
 use crate::net::if_::{if_get, if_output_tso, if_put};
-use crate::net::mbuf::{
-    M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_MCAST, MHLEN, MT_DATA, MbufBox, PACKET_TAG_IPSEC_IN_DONE,
-    PF_TAG_GENERATED, PF_TAG_REROUTE, m_copydata, m_copym, m_gethdr,
-};
+use crate::net::mbuf::{MbufBox, PACKET_TAG_IPSEC_IN_DONE, m_copydata, m_copym, m_gethdr};
 use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::SockaddrView;
 use crate::net::route::Route;
@@ -519,8 +518,7 @@ mod tests {
 
     use std::vec::Vec;
 
-    use sysdefs::netinet::icmp6::ND_NA_FLAG_OVERRIDE;
-    use sysdefs::netinet::icmp6::ND_NA_FLAG_SOLICITED;
+    use sysdefs::netinet::icmp6::{ND_NA_FLAG_OVERRIDE, ND_NA_FLAG_SOLICITED};
     use sysdefs::netinet::in_::IPPROTO_NONE;
     use sysdefs::netinet6::in6::In6Addr;
 
@@ -753,7 +751,7 @@ mod tests {
         m.m_pkthdr()
             .pf
             .flags
-            .set(PF_TAG_GENERATED | crate::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST);
+            .set(PF_TAG_GENERATED | sysdefs::net::mbuf::PF_TAG_TRANSLATE_LOCALHOST);
         forward(m, 0);
         let _ = take_icmp6_errors();
         let mut q = crate::netinet6::ip6_input::ip6_send_test_take();

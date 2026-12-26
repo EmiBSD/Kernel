@@ -2229,7 +2229,7 @@ mod tests {
     use super::testrules::*;
     use super::*;
     use crate::net::if_::test_ifnet;
-    use crate::net::mbuf::{M_COPYALL, M_DONTWAIT, m_copym};
+    use crate::net::mbuf::m_copym;
     use crate::net::pf::hdr::pf_setup_pdesc;
     use crate::net::pf::limiter::testlim;
     use crate::net::pf::pd::testpd::{
@@ -2244,6 +2244,7 @@ mod tests {
     use crate::netinet::in_pcb::testinet;
     use crate::netinet6::icmp6::seen;
     use crate::testutil::{fail_pool, fail_pool_after};
+    use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT};
 
     type G = testinet::G;
 

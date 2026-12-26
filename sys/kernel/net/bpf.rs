@@ -302,7 +302,7 @@ use sysdefs::net::bpf::{
 };
 use sysdefs::net::ethertypes::ETHERTYPE_VLAN;
 use sysdefs::net::if_::{IFF_UP, IFNAMSIZ};
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_EXT, M_FLOWID, M_VLANTAG, M_WAIT, MAXMCLBYTES, MHLEN, MT_DATA};
 use sysdefs::net::socket::{
     AF_INET, AF_UNSPEC, NET_BPF_BUFSIZE, NET_BPF_MAXBUFSIZE, SockaddrStorage, pseudo_AF_HDRCMPLT,
 };
@@ -325,8 +325,7 @@ use crate::net::bpf_filter::{_bpf_lfilter, BpfOps, bpf_validate};
 use crate::net::if_::ifpromisc;
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_EXT, M_FLOWID, M_VLANTAG, M_WAIT, MAX_LINKHDR, MAXMCLBYTES, MHLEN, Mbuf, MbufBox,
-    PACKET_TAG_DLT, m_align, m_gethdr, m_microtime, mclgetl,
+    MAX_LINKHDR, Mbuf, MbufBox, PACKET_TAG_DLT, m_align, m_gethdr, m_microtime, mclgetl,
 };
 use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
 use crate::net::proto::SockaddrView;
@@ -2458,10 +2457,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::net::if_::{if_test_reset, test_ifnet, test_ifnet_with};
     use crate::net::if_var::NetDriver;
-    use crate::net::mbuf::{M_DONTWAIT, m_cat, m_get};
+    use crate::net::mbuf::{m_cat, m_get};
     use crate::net::unix::tests::G;
     use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
     use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     /// The tests' user memory (the user-copy double's map, `hal/arch/host/copy.rs`): a program
     /// at `UPROG`, a read or write buffer of up to 8 KiB at `UBUF`, words at `UWORD`.

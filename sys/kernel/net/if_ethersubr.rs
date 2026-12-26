@@ -267,6 +267,10 @@ use sysdefs::net::if_::{
     IFCAP_VLAN_HWTAGGING, IFF_MULTICAST, IFF_NOARP, IFF_RUNNING, IFF_SIMPLEX, IFNAMSIZ, IFT_ETHER,
     Ifreq,
 };
+use sysdefs::net::mbuf::{
+    M_BCAST, M_COPYALL, M_DONTWAIT, M_IPV4_CSUM_OUT, M_MCAST, M_PKTHDR, M_TCP_CSUM_OUT,
+    M_UDP_CSUM_OUT, M_VLANTAG,
+};
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC, pseudo_AF_HDRCMPLT};
 use sysdefs::net::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR, SIOCSIFMTU};
 use sysdefs::netinet::if_ether::{
@@ -288,10 +292,7 @@ use crate::net::if_::{
     if_sadl_set_lladdr,
 };
 use crate::net::if_var::{AtomicCell, Ifnet, LinkLayer, Netstack};
-use crate::net::mbuf::{
-    M_BCAST, M_COPYALL, M_DONTWAIT, M_IPV4_CSUM_OUT, M_MCAST, M_PKTHDR, M_TCP_CSUM_OUT,
-    M_UDP_CSUM_OUT, M_VLANTAG, Mbuf, MbufBox, m_adj, m_copym, m_getptr, m_prepend, m_pullup,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_adj, m_copym, m_getptr, m_prepend, m_pullup};
 use crate::net::proto::SockaddrView;
 use crate::net::route::Rtentry;
 

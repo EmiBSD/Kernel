@@ -182,6 +182,7 @@ use hal::user::{UserPtr, bytes_of};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::file::stat::Stat;
+use sysdefs::net::mbuf::{M_WAIT, MLEN};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, MSG_PEEK, PF_INET, PF_INET6, SO_ACCEPTCONN, SO_DEBUG, SO_LINGER,
     SO_OOBINLINE,
@@ -208,7 +209,7 @@ use crate::assert::kpanic;
 use crate::base::sysctl::{SYSCTL_LOCK, SysctlReq, bounded_arr, int, int_bounded, rdstruct};
 use crate::net::domain::net;
 use crate::net::if_var::Ifnet;
-use crate::net::mbuf::{M_WAIT, MLEN, Mbuf, MbufBox, mclgetl};
+use crate::net::mbuf::{Mbuf, MbufBox, mclgetl};
 use crate::net::proto::{
     PRCO_GETOPT, PRCO_SETOPT, PRU_ABORT, PRU_ACCEPT, PRU_ATTACH, PRU_BIND, PRU_CONNECT, PRU_DETACH,
     PRU_DISCONNECT, PRU_LISTEN, PRU_PEERADDR, PRU_RCVD, PRU_RCVOOB, PRU_SEND, PRU_SENDOOB,
@@ -1868,13 +1869,14 @@ mod tests {
 
     use super::*;
     use crate::base::sysctl::SECURELEVEL;
-    use crate::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_IN_OK, MT_DATA, MT_SONAME, m_get, m_gethdr};
+    use crate::net::mbuf::{m_get, m_gethdr};
     use crate::net::sockbuf::SS_CANTRCVMORE;
     use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPSIZE, sotoinpcb, testinet};
     use crate::netinet::tcp_fsm::TCPS_TIME_WAIT;
     use crate::netinet::tcp_input::tcp_input;
     use crate::netinet::tcp_subr::testtcp::{self, TcpProto, estab, last, stat};
     use crate::netinet::tcp_var::TcpstatCounters as C;
+    use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_IN_OK, MT_DATA, MT_SONAME};
 
     /// A `sockaddr_in` of `addr`:`port` in a name mbuf (`MT_SONAME`).
     fn nam4(addr: [u8; 4], port: u16) -> MbufBox {
@@ -2256,7 +2258,7 @@ mod tests {
 
     /// An option mbuf (`MT_SOOPTS`) holding `bytes`.
     fn optm(bytes: &[u8]) -> MbufBox {
-        let mut m = m_get(M_WAIT, crate::net::mbuf::MT_SOOPTS).expect("an mbuf");
+        let mut m = m_get(M_WAIT, sysdefs::net::mbuf::MT_SOOPTS).expect("an mbuf");
         m.m_len().set(bytes.len() as u32);
         m.data_mut().expect("writable").copy_from_slice(bytes);
         m

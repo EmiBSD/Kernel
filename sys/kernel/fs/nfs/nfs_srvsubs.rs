@@ -1015,7 +1015,8 @@ mod tests {
 
     use super::*;
     use crate::fs::nfs::nfsm_subs::{test_bytes, test_chain, test_lens};
-    use crate::net::mbuf::{M_WAIT, MT_DATA, m_get};
+    use crate::net::mbuf::m_get;
+    use sysdefs::net::mbuf::{M_WAIT, MT_DATA};
     use sysdefs::time::_time::Timespec;
 
     fn writer() -> XdrWriter {

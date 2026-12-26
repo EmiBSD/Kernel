@@ -172,7 +172,7 @@ use sysdefs::net::if_pflow::{
     PflowIpfixTmplNatIpv4, PflowSetHeader, PflowTmplFspec, PflowTmplHdr, PflowV10Header, Pflowreq,
     Pflowstats,
 };
-use sysdefs::net::mbuf::MT_SONAME;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_WAIT, MCLBYTES, MT_SONAME};
 use sysdefs::net::pfvar::{PF_IN, PF_OUT, PF_SK_STACK, PF_SK_WIRE};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, MSG_DONTWAIT, NET_PFLOW_STATS, SOCK_DGRAM, SockaddrStorage,
@@ -195,8 +195,8 @@ use crate::net::if_::{
 };
 use crate::net::if_var::{Cloner, IfCounters, Ifnet, NetDriver, counters_pkt};
 use crate::net::mbuf::{
-    M_DONTWAIT, M_WAIT, MCLBYTES, Mbuf, MbufBox, MbufQueue, m_adj, m_clget_hdr, m_copyback, m_get,
-    m_prepend, ml_dequeue, mq_delist, mq_enqueue, mq_purge,
+    Mbuf, MbufBox, MbufQueue, m_adj, m_clget_hdr, m_copyback, m_get, m_prepend, ml_dequeue,
+    mq_delist, mq_enqueue, mq_purge,
 };
 use crate::net::pf::pfvar_priv::{PfState, PfStateKey};
 use crate::net::proto::SockaddrView;

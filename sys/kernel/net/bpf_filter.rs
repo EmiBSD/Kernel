@@ -453,7 +453,8 @@ mod tests {
 
     use super::*;
     use crate::net::bpf::BpfPkt;
-    use crate::net::mbuf::{M_DONTWAIT, MbufBox, m_get, m_gethdr};
+    use crate::net::mbuf::{MbufBox, m_get, m_gethdr};
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     /// The default bound `bpf_setf` passes (`net.bpf.maxbufsize`).
     const MAXBUF: u32 = BPF_MAXBUFSIZE as u32;

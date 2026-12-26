@@ -48,7 +48,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
 use sysdefs::net::if_::{IFF_RUNNING, IFF_UP, IFT_ETHER, Ifreq, link_state_is_up};
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_ICMP_CSUM_OUT, MT_DATA};
 use sysdefs::net::route::{RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTF_GATEWAY, RTF_STATIC, RTM_ADD};
 use sysdefs::net::socket::AF_INET;
 use sysdefs::net::sockio::{SIOCAIFADDR, SIOCSIFFLAGS};
@@ -66,7 +66,7 @@ use crate::net::if_::{IFNETLIST, if_enqueue, if_put, if_unit, ifaof_ifpforaddr, 
 use crate::net::if_ethersubr::ETHERBROADCASTADDR;
 use crate::net::if_var::Ifnet;
 use crate::net::ifq::{ifiq_stats, ifq_stats};
-use crate::net::mbuf::{M_DONTWAIT, M_ICMP_CSUM_OUT, MbufBox, m_align, m_gethdr};
+use crate::net::mbuf::{MbufBox, m_align, m_gethdr};
 use crate::net::proto::SockaddrView;
 use crate::net::route::{RtAddrinfo, rtrequest};
 use crate::netinet::icmp_var::{ICMPCOUNTERS, IcmpstatCounters};

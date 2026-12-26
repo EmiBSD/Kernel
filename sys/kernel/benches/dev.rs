@@ -477,7 +477,8 @@ const BUSDMA_ROWS: [&str; 3] = ["busdma.mbuf-cycle", "busdma.xs-64k", "busdma.sy
 /// The kernel's DMA tag's rows (the module's documentation), each as `report` prints it.
 fn busdma_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::dev::dma::DmaSync;
-    use kernel::net::mbuf::{M_DONTWAIT, MCLBYTES, m_clget_hdr};
+    use kernel::net::mbuf::m_clget_hdr;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES};
 
     if !BUSDMA_ROWS.iter().any(|n| wanted(n)) {
         return;
@@ -621,7 +622,8 @@ const VIO_ROWS: [&str; 4] = [
 fn vio_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use kernel::net::if_var::NetDriver;
     use kernel::net::ifq::{ifiq_test_take, ifq_enqueue};
-    use kernel::net::mbuf::{M_DONTWAIT, MCLBYTES, m_clget_hdr};
+    use kernel::net::mbuf::m_clget_hdr;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES};
 
     if !VIO_ROWS.iter().any(|n| wanted(n)) {
         return;

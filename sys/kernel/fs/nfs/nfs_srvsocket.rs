@@ -119,7 +119,9 @@ use hal::mem::pool::{AnyArc, PR_WAITOK, PoolBox};
 use hal::sync::klock;
 use hal::sync::sleep::wakeup_one;
 use sysdefs::base::errno::Errno;
-use sysdefs::net::socket::MSG_DONTWAIT;
+use sysdefs::base::syslimits::NGROUPS_MAX;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_WAIT, M_ZEROIZE, MHLEN, MLEN, MSIZE, MT_DATA, MT_SONAME};
+use sysdefs::net::socket::{MSG_DONTWAIT, SOCK_STREAM};
 
 use super::nfs_socket::count_uio;
 use super::nfs_srvsubs::nfsrv_errmap;
@@ -145,16 +147,13 @@ use super::xdr_subs::txdr_unsigned;
 use crate::assert::{kassert, kpanic};
 use crate::fs::subr::vfs;
 use crate::net::mbuf::{
-    M_DONTWAIT, M_WAIT, M_ZEROIZE, MAX_HDR, MHLEN, MLEN, MNext, MSIZE, MT_DATA, MT_SONAME, Mbuf,
-    MbufBox, MbufList, m_copym, m_get, m_gethdr, m_trailingspace, mclget,
+    MAX_HDR, MNext, Mbuf, MbufBox, MbufList, m_copym, m_get, m_gethdr, m_trailingspace, mclget,
 };
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::socket::{Socket, soreceive};
 use crate::proc::ProcGlue;
 use crate::proc::cred::UcredCell;
 use crate::time::tc::getuptime;
-use sysdefs::base::syslimits::NGROUPS_MAX;
-use sysdefs::net::socket::SOCK_STREAM;
 
 /// The receive's count of bytes wanted: "as many as there are" (`uio_resid = 1000000000`).
 const RCV_ALL: usize = 1_000_000_000;

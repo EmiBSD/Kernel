@@ -203,6 +203,7 @@ use sysdefs::net::if_::{
     IFXF_MPSAFE, IfParent, Ifreq, LINK_STATE_DOWN, link_state_is_up,
 };
 use sysdefs::net::if_vlan_var::Vlanreq;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_VLANTAG};
 use sysdefs::net::sockio::{
     SIOCADDMULTI, SIOCDELMULTI, SIOCDIFPARENT, SIOCDVNETID, SIOCGETVLAN, SIOCGIFMEDIA,
     SIOCGIFPARENT, SIOCGRXHPRIO, SIOCGTXHPRIO, SIOCGVNETID, SIOCSETVLAN, SIOCSIFADDR, SIOCSIFFLAGS,
@@ -230,9 +231,7 @@ use crate::net::if_ethersubr::{
 };
 use crate::net::if_var::{Cloner, IfCounters, Ifnet, NetDriver, Netstack, counters_inc};
 use crate::net::ifq::{Ifqueue, ifq_barrier, ifq_dequeue, ifq_is_priq, ifq_purge};
-use crate::net::mbuf::{
-    M_DONTWAIT, M_VLANTAG, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
-};
+use crate::net::mbuf::{MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup};
 use crate::netinet::if_ether::if_lladdr;
 use crate::proc::{ProcGlue, suser};
 
@@ -1650,8 +1649,9 @@ mod tests {
     use crate::net::if_::tests::{ioctl_setup, with_smr_thread};
     use crate::net::if_::{if_deactivate, if_put, if_unit, test_ifnet, test_ifnet_fresh};
     use crate::net::ifq::{Discipline, ifq_attach, ifq_len};
-    use crate::net::mbuf::{M_COPYALL, Mbuf, m_copym, m_devget, ml_dequeue, ml_len};
+    use crate::net::mbuf::{Mbuf, m_copym, m_devget, ml_dequeue, ml_len};
     use crate::proc::Thread;
+    use sysdefs::net::mbuf::M_COPYALL;
     use sysdefs::net::pfvar::PfQueuespecWire;
 
     /// The parent's address (and the frames' source).

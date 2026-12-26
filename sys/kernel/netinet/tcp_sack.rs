@@ -762,10 +762,11 @@ mod tests {
     use sysdefs::netinet::tcp::{TCPOPT_SACK, TH_PUSH};
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, m_gethdr};
+    use crate::net::mbuf::m_gethdr;
     use crate::net::sockbuf::SS_CANTRCVMORE;
     use crate::netinet::tcp_fsm::TCPS_ESTABLISHED;
     use crate::netinet::tcp_subr::testtcp;
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     /// A header with `flags`, `seq` and `ack`, host order.
     fn th(flags: u8, seq: TcpSeq, ack: TcpSeq) -> Tcphdr {
@@ -934,7 +935,7 @@ mod tests {
 
     /// A segment of `len` bytes, each its sequence number's low byte.
     fn data(seq: TcpSeq, len: usize) -> MbufBox {
-        let mut m = m_gethdr(M_DONTWAIT, crate::net::mbuf::MT_DATA).expect("an mbuf");
+        let mut m = m_gethdr(M_DONTWAIT, sysdefs::net::mbuf::MT_DATA).expect("an mbuf");
         m.m_len().set(len as u32);
         for (i, b) in m.data_mut().expect("writable").iter_mut().enumerate() {
             *b = seq.wrapping_add(i as u32) as u8;

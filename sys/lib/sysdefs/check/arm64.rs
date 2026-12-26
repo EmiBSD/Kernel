@@ -9778,6 +9778,53 @@ const _: () = {
     use crate::net::mbuf::*;
 
     c_value! {
+        MSIZE = 256;
+        MLEN = 224;
+        MHLEN = 144;
+        MAXMCLBYTES = 0x10000;
+        MINCLSIZE = 369;
+        MCLSHIFT = 11;
+        MCLBYTES = 2048;
+        PF_TAG_GENERATED = 1;
+        PF_TAG_SYNCOOKIE_RECREATED = 2;
+        PF_TAG_TRANSLATE_LOCALHOST = 4;
+        PF_TAG_DIVERTED = 8;
+        PF_TAG_DIVERTED_PACKET = 16;
+        PF_TAG_REROUTE = 32;
+        PF_TAG_REFRAGMENTED = 64;
+        PF_TAG_PROCESSED = 128;
+        M_EXT = 1;
+        M_PKTHDR = 2;
+        M_EOR = 4;
+        M_EXTWR = 8;
+        M_PROTO1 = 16;
+        M_VLANTAG = 32;
+        M_LOOP = 64;
+        M_BCAST = 256;
+        M_MCAST = 512;
+        M_CONF = 1024;
+        M_AUTH = 2048;
+        M_TUNNEL = 4096;
+        M_ZEROIZE = 8192;
+        M_COMP = 16384;
+        M_LINK0 = 32768;
+        M_COPYFLAGS = 65398;
+        M_IPV4_CSUM_OUT = 1;
+        M_TCP_CSUM_OUT = 2;
+        M_UDP_CSUM_OUT = 4;
+        M_IPV4_CSUM_IN_OK = 8;
+        M_IPV4_CSUM_IN_BAD = 16;
+        M_TCP_CSUM_IN_OK = 32;
+        M_TCP_CSUM_IN_BAD = 64;
+        M_UDP_CSUM_IN_OK = 128;
+        M_UDP_CSUM_IN_BAD = 256;
+        M_ICMP_CSUM_OUT = 512;
+        M_ICMP_CSUM_IN_OK = 1024;
+        M_ICMP_CSUM_IN_BAD = 2048;
+        M_IPV6_DF_OUT = 4096;
+        M_TIMESTAMP = 8192;
+        M_FLOWID = 16384;
+        M_TCP_TSO = 32768;
         MT_FREE = 0;
         MT_DATA = 1;
         MT_HEADER = 2;
@@ -9787,7 +9834,22 @@ const _: () = {
         MT_CONTROL = 6;
         MT_OOBDATA = 7;
         MT_NTYPES = 8;
+        M_DONTWAIT = 2;
+        M_WAIT = 1;
+        M_COPYALL = 0x3b9aca00;
+        MbstatCounters::MbsDrops = 8;
+        MbstatCounters::MbsWait = 9;
+        MbstatCounters::MbsDrain = 10;
+        MbstatCounters::MbsDefragAlloc = 11;
+        MbstatCounters::MbsPrependAlloc = 12;
+        MbstatCounters::MbsPullupAlloc = 13;
+        MbstatCounters::MbsPullupCopy = 14;
+        MbstatCounters::MbsPulldownAlloc = 15;
+        MbstatCounters::MbsPulldownCopy = 16;
+        MbstatCounters::MbsNcounters = 17;
     }
+    // enum mbstat_counters
+    c_layout! { MbstatCounters: 4, _ {} }
     // struct mbstat
     c_layout! { Mbstat: 136, 8 {
         m_drops: 0, 8;

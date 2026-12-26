@@ -209,6 +209,7 @@ use hal::sync::rwlock::RawRwlock;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_PKTHDR, M_WAIT, M_ZEROIZE};
 use sysdefs::net::pfkeyv2::{
     PF_KEY_V2, SADB_AALG_MD5HMAC, SADB_AALG_SHA1HMAC, SADB_ACQUIRE, SADB_ADD, SADB_DELETE,
     SADB_DUMP, SADB_EALG_3DESCBC, SADB_EALG_NULL, SADB_EXPIRE, SADB_EXT_MAX,
@@ -235,9 +236,7 @@ use super::rtsock::{curpid, currtable};
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::SysctlReq;
 use crate::net::domain::{Domain, net};
-use crate::net::mbuf::{
-    M_DONTWAIT, M_PKTHDR, M_WAIT, M_ZEROIZE, Mbuf, MbufBox, m_copydata, m_devget, m_dup_pkt,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copydata, m_devget, m_dup_pkt};
 use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol, Usrreqs};
 use crate::net::rtable::{rtable_exists, rtable_l2};
 use crate::net::sockbuf::{SS_NOFDREF, SS_PRIV};
@@ -1166,9 +1165,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::net::if_::tests::as_user;
     use crate::net::mbuf::tests::shared_zero;
-    use crate::net::mbuf::{
-        M_COPYALL, MBUFPL, MCLBYTES, MINCLSIZE, MT_CONTROL, MT_SONAME, m_copym, m_get, mcl_nout,
-    };
+    use crate::net::mbuf::{MBUFPL, m_copym, m_get, mcl_nout};
     use crate::net::pf::tag::pf_tag_test_setup;
     use crate::net::rtable::{rtable_add, rtable_init_doms, rtable_l2set, rtable_test_reset};
     use crate::net::sockbuf::{SS_CANTSENDMORE, SS_ISCONNECTED};
@@ -1179,6 +1176,7 @@ pub(crate) mod tests {
     use crate::proc::Thread;
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
     use crate::time::timeout;
+    use sysdefs::net::mbuf::{M_COPYALL, MCLBYTES, MINCLSIZE, MT_CONTROL, MT_SONAME};
 
     /// What a test must give back.
     #[derive(Debug, PartialEq, Eq)]

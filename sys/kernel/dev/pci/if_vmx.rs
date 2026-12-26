@@ -173,6 +173,10 @@ use sysdefs::net::if_::{
 use sysdefs::net::if_media::{
     IFM_10G_T, IFM_1000_T, IFM_ACTIVE, IFM_AUTO, IFM_AVALID, IFM_ETHER, IFM_FDX, IFM_IMASK,
 };
+use sysdefs::net::mbuf::{
+    M_DONTWAIT, M_FLOWID, M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
+    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG, MAXMCLBYTES, MHLEN,
+};
 use sysdefs::net::sockio::{
     SIOCGIFMEDIA, SIOCGIFRXR, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMEDIA, SIOCSIFXFLAGS,
 };
@@ -243,10 +247,8 @@ use crate::net::ifq::{
     ifq_purge, ifq_restart, ifq_set_oactive,
 };
 use crate::net::mbuf::{
-    M_DONTWAIT, M_FLOWID, M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
-    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG, MAXMCLBYTES, MChainBuilder, MHLEN, Mbuf, MbufBox,
-    MbufList, m_adj, m_clget_hdr, m_copyback, m_defrag, m_getptr_mut, m_pullup, m_removehdr,
-    ml_enqueue,
+    MChainBuilder, Mbuf, MbufBox, MbufList, m_adj, m_clget_hdr, m_copyback, m_defrag, m_getptr_mut,
+    m_pullup, m_removehdr, ml_enqueue,
 };
 use crate::net::toeplitz::stoeplitz_to_key;
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_add, tcpstat_inc};
@@ -2650,9 +2652,9 @@ mod tests {
 
     use super::*;
     use crate::dev::bus_dma::FakeDmaTag;
-    use crate::net::mbuf::M_TCP_TSO;
     use crate::testutil;
     use crate::vm::km::map_device;
+    use sysdefs::net::mbuf::M_TCP_TSO;
 
     /// A buffer of `len` bytes of `fill` in a cluster, with its packet header.
     fn cluster(len: usize, fill: impl Fn(usize) -> u8) -> MbufBox {

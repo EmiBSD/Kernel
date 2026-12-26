@@ -99,6 +99,7 @@ use core::sync::atomic::Ordering;
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::fq_codel::{FqcodelPktcntr, FqcodelStats};
+use sysdefs::net::mbuf::M_FLOWID;
 use sysdefs::net::pfvar::PfQueuespecWire;
 
 use crate::assert::{kassert, kpanic};
@@ -106,8 +107,7 @@ use crate::net::if_::M_DEVBUF;
 use crate::net::if_var::Ifnet;
 use crate::net::ifq::{Discipline, ifq_len, ifq_q_enter};
 use crate::net::mbuf::{
-    M_FLOWID, MAX_LINKHDR, Mbuf, MbufBox, MbufList, ml_dequeue, ml_empty, ml_enlist, ml_enqueue,
-    ml_len,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufList, ml_dequeue, ml_empty, ml_enlist, ml_enqueue, ml_len,
 };
 use crate::time::tc::nsecuptime;
 

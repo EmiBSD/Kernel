@@ -2305,7 +2305,6 @@ mod tests {
     use crate::fs::vnode::VREG;
     use crate::fs::vnode::{VDIR, Vnode};
     use crate::net::domain::soinit;
-    use crate::net::mbuf::M_WAIT;
     use crate::net::socket::{SoInit, soalloc};
     use crate::netinet::in_proto::UdpProtocol;
     use crate::proc::cred::{CredRef, Ucred};
@@ -2313,6 +2312,7 @@ mod tests {
     use crate::proc::{ProcessRef, process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData, file_log};
     use sysdefs::file::stat::Stat;
+    use sysdefs::net::mbuf::M_WAIT;
     use sysdefs::net::socket::SOCK_DGRAM;
 
     crate::test_file_glue!(Files, Procs);

@@ -221,6 +221,9 @@ use hal::sync::rwlock::Guarded;
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_LOOPBACK;
+use sysdefs::net::mbuf::{
+    M_BCAST, M_DONTWAIT, M_MCAST, M_PKTHDR, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, MCLBYTES,
+};
 use sysdefs::net::socket::{AF_INET, AF_INET6, SO_ACCEPTCONN, SO_DEBUG, SO_OOBINLINE};
 use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_TCP, SockaddrIn};
 use sysdefs::netinet::ip::{IPTOS_ECN_CE, IPTOS_ECN_MASK, Ip};
@@ -242,8 +245,7 @@ use crate::assert::{kassert, kpanic};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::Netstack;
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_MCAST, M_PKTHDR, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, MCLBYTES, Mbuf,
-    MbufBox, MbufList, m_adj, m_copyback, m_dup_pkt, ml_dequeue, ml_enqueue,
+    Mbuf, MbufBox, MbufList, m_adj, m_copyback, m_dup_pkt, ml_dequeue, ml_enqueue,
 };
 use crate::net::pf::link::{PfInp, pf_inp_link, pf_inp_lookup, pf_inp_unlink};
 use crate::net::route::Rtentry;
@@ -3237,8 +3239,9 @@ mod tests {
     /// ever (`ifconfig vlan0 destroy` after TCP over it, N7.8d).
     #[test]
     fn the_mss_and_the_ack_setup_put_the_interface_back() {
-        use crate::net::mbuf::{MT_DATA, m_gethdr};
+        use crate::net::mbuf::m_gethdr;
         use crate::netinet::in_pcb::in_pcbrtentry;
+        use sysdefs::net::mbuf::MT_DATA;
 
         let (_g, _p) = testtcp::setup();
         let (so, inp, _d) = estab(b"tin0", 40);
@@ -3316,7 +3319,7 @@ mod tests {
     use sysdefs::netinet::ip_ipsp::{IPSP_DENY, XF_TCPSIGNATURE};
     use sysdefs::netinet::tcp::{TCPOLEN_SACK, TH_ACK};
 
-    use crate::net::mbuf::{M_COPYALL, MT_DATA, MbufBox, m_clget, m_copym, m_gethdr};
+    use crate::net::mbuf::{MbufBox, m_clget, m_copym, m_gethdr};
     use crate::netinet::ip_ipsp::{IpsecInit, Tdb, puttdb, tdb_delete, tdb_init, testipsec};
     use crate::netinet::tcp_fsm::{
         TCPS_CLOSED, TCPS_ESTABLISHED, TCPS_SYN_RECEIVED, TCPS_SYN_SENT,
@@ -3325,6 +3328,7 @@ mod tests {
     use crate::netinet::tcp_subr::testtcp::{SIG_KEY, SIG_NET, stat};
     use crate::netinet::tcp_var::{TCPOOB_HADDATA, TcpstatCounters as C};
     use ::crypto::hash::md5::Md5Ctx;
+    use sysdefs::net::mbuf::{M_COPYALL, MT_DATA};
 
     /// An IPv4 packet from `src` to `dst` carrying the TCP header `th` (network order, its
     /// `th_off` set here from `opts`), the options `opts` (a multiple of 4 bytes) and `data`,
@@ -3356,7 +3360,7 @@ mod tests {
         p[40..40 + opts.len()].copy_from_slice(opts);
         p[20 + thlen..].copy_from_slice(data);
         let mut m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        if len > crate::net::mbuf::MHLEN {
+        if len > sysdefs::net::mbuf::MHLEN {
             assert!(m_clget(&mut m, M_DONTWAIT, len as u32), "a cluster");
         }
         m.m_len().set(len as u32);
@@ -4943,7 +4947,7 @@ mod tests {
     /// The packet `p` in one mbuf (a cluster when `MHLEN` is too small).
     fn mbuf_of(p: &[u8]) -> MbufBox {
         let mut m = m_gethdr(M_DONTWAIT, MT_DATA).expect("an mbuf");
-        if p.len() > crate::net::mbuf::MHLEN {
+        if p.len() > sysdefs::net::mbuf::MHLEN {
             assert!(m_clget(&mut m, M_DONTWAIT, p.len() as u32), "a cluster");
         }
         m.m_len().set(p.len() as u32);
@@ -5584,7 +5588,7 @@ mod tests {
         assert_eq!(received(&so), bytes[..2048]);
         assert_eq!(
             so.so_rcv.mbcnt(),
-            (crate::net::mbuf::MSIZE + MCLBYTES) as u64,
+            (sysdefs::net::mbuf::MSIZE + MCLBYTES) as u64,
             "what it came in is free"
         );
         so.so_rcv.lock().sbdrop(2048);

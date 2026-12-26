@@ -130,6 +130,7 @@ use hal::sync::netlock::NetHeld;
 use hal::sync::rwlock::Guarded;
 use hal::user::bytes_of;
 use sysdefs::base::types::{Gid, SaFamily, Uid};
+use sysdefs::net::mbuf::{M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT};
 use sysdefs::net::pfvar::{
     PF_IN, PF_WSCALE_FLAG, PFRULE_SETDELAY, PFSTATE_NODF, PFSTATE_RANDOMID, PFSTATE_SCRUB_TCP,
     PFSTATE_SETPRIO, PFSTATE_SETTOS, PfAddr,
@@ -147,7 +148,7 @@ use sysdefs::netinet::tcp::{
 use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::net::if_::{IfRef, unhandled_af};
-use crate::net::mbuf::{M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, Mbuf};
+use crate::net::mbuf::Mbuf;
 use crate::net::pf::cksum::pf_patch_16;
 use crate::net::pf::pd::{
     HDR_ICMP_ID, PfLoc, PfPdesc, PfPdescHdr, pf_aneq, pf_find_tcpopt, pf_pull_hdr,
@@ -582,16 +583,12 @@ mod tests {
     use hal::mem::pool::PoolArc;
     use hal::sync::klock::{kernel_lock, kernel_unlock};
     use hal::sync::netlock::NETLOCK;
-    use sysdefs::net::pfvar::PF_OUT;
-    use sysdefs::net::pfvar::PfRuleWire;
+    use sysdefs::net::pfvar::{PF_OUT, PfRuleWire};
     use sysdefs::netinet::tcp::{TCP_MSS, TCPOPT_EOL, TCPOPT_NOP};
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf::{
-        M_DONTWAIT, M_UDP_CSUM_OUT, M_WAIT, MChainBuilder, MT_DATA, MbufBox,
-        PF_TAG_TRANSLATE_LOCALHOST, m_get, m_gethdr,
-    };
+    use crate::net::mbuf::{MChainBuilder, MbufBox, m_get, m_gethdr};
     use crate::net::pf::pd::testpd::{
         ICMP, ICMP6, Rng, TCP, UDP, cksum, contents, desc, flush, ip, mbuf, port, setup,
     };
@@ -605,6 +602,9 @@ mod tests {
     use crate::netinet::udp_usrreq::testudp;
     use crate::netinet::udp_usrreq::udp_init;
     use crate::netinet6::in6_pcb::in6_pcbset_addr;
+    use sysdefs::net::mbuf::{
+        M_DONTWAIT, M_UDP_CSUM_OUT, M_WAIT, MT_DATA, PF_TAG_TRANSLATE_LOCALHOST,
+    };
 
     const A: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0xff, 0xfe];
     const B: [u8; 16] = [0xfd, 3, 0xe, 0xb9, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 0x12, 0x34];

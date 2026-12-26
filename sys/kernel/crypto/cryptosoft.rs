@@ -131,6 +131,7 @@ use hal::sync::klock::KernelWitness;
 use hal::sync::rwlock::Guarded;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::MAXMCLBYTES;
 
 use crate::assert::kpanic;
 use crate::crypto::criov::{Ciov, cuio_apply, cuio_copyback, cuio_copydata, cuio_getptr};
@@ -154,7 +155,7 @@ use crate::crypto::xform::{
     enc_xform_aes, enc_xform_aes_ctr, enc_xform_aes_gcm, enc_xform_aes_gmac, enc_xform_aes_xts,
     enc_xform_blf, enc_xform_cast5, enc_xform_chacha20_poly1305, enc_xform_null,
 };
-use crate::net::mbuf::{MAXMCLBYTES, Mbuf, m_adj, m_apply, m_copyback, m_copydata, m_getptr_mut};
+use crate::net::mbuf::{Mbuf, m_adj, m_apply, m_copyback, m_copydata, m_getptr_mut};
 
 /// `hmac_ipad_buffer`.
 const HMAC_IPAD_BUFFER: [u8; HMAC_MAX_BLOCK_LEN] = [HMAC_IPAD_VAL; HMAC_MAX_BLOCK_LEN];
@@ -1008,10 +1009,10 @@ mod tests {
     };
     use crate::crypto::cryptodev::{CRYPTO_F_IOV, CrpKey};
     use crate::net::mbuf::{
-        M_COPYALL, M_DONTWAIT, MT_DATA, MbufBox, m_copym, m_get, m_gethdr, m_trailingspace,
-        mclgetl, tests::setup as mbuf_setup,
+        MbufBox, m_copym, m_get, m_gethdr, m_trailingspace, mclgetl, tests::setup as mbuf_setup,
     };
     use crate::testutil::{crypto_serial, malloc_out};
+    use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA};
 
     /// The mbufs' memory and the crypto tests' turn, with the kernel lock held.
     struct Turn {

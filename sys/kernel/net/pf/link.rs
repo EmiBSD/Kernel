@@ -446,13 +446,14 @@ mod tests {
     use crate::net::ifq::{ifiq_len, ifiq_test_take, ifq_dequeue, ifq_len};
     use crate::net::mbuf::tests::setup as mbuf_setup;
     use crate::net::mbuf::{
-        M_DONTWAIT, M_PKTHDR, MT_DATA, MbufBox, m_dup_pkthdr, m_get, m_gethdr, m_move_hdr,
-        m_move_pkthdr, m_removehdr, m_resethdr, ml_len,
+        MbufBox, m_dup_pkthdr, m_get, m_gethdr, m_move_hdr, m_move_pkthdr, m_removehdr, m_resethdr,
+        ml_len,
     };
     use crate::net::pf::pfvar::PFI_ALL;
     use crate::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PfStateRef, testpf};
     use crate::net::pf::purge::teststate;
     use crate::netinet::in_pcb::{Inpcb, InpcbRef, testinet};
+    use sysdefs::net::mbuf::{M_DONTWAIT, M_PKTHDR, MT_DATA};
 
     type G = testinet::G;
 

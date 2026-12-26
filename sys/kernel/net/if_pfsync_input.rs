@@ -844,7 +844,7 @@ mod tests {
     use crate::net::if_pfsync::tests::{self as device, Held, States, bulk_state};
     use crate::net::if_pfsync::{PFSYNC_COUNTERS, PFSYNCS_NCOUNTERS, net_locked, pfsync_defer};
     use crate::net::mbuf::tests::packet;
-    use crate::net::mbuf::{M_DONTWAIT, MBUFPL, m_copyback};
+    use crate::net::mbuf::{MBUFPL, m_copyback};
     use crate::net::pf::pd::testpd::Rng;
     use crate::net::pf::pf_test::testverdict;
     use crate::net::pf::pfvar::PF_STATE_SCRUB_PL;
@@ -853,6 +853,7 @@ mod tests {
     use crate::netinet::ip_ipsp::{Tdb, tdb_delete};
     use crate::testutil::{fail_pool, fail_pool_after};
     use PfsyncCounters as C;
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     const TDB: u8 = PFSYNC_ACT_TDB;
     const BUS: u8 = PFSYNC_ACT_BUS;

@@ -121,6 +121,7 @@ use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO, LOG_NOTICE, LOG_WARNING};
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::mbuf::{M_DONTWAIT, PF_TAG_REFRAGMENTED};
 use sysdefs::net::pfvar::{
     NCNT_FRAG_INSERT, NCNT_FRAG_REMOVALS, NCNT_FRAG_SEARCH, PF_DROP, PF_FRAG_ENTRY_LIMIT,
     PF_FRAG_ENTRY_POINTS, PF_FRAG_STALE, PF_LIMIT_FRAGS, PF_PASS, PF_REASS_NODF, PFRES_FRAG,
@@ -149,8 +150,8 @@ use crate::dev::rnd::arc4random;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_DONTWAIT, MTag, Mbuf, MbufBox, MbufList, PACKET_TAG_PF_REASSEMBLED, PF_TAG_REFRAGMENTED,
-    m_adj, m_calchdrlen, m_cat, m_copyback, m_getptr, m_removehdr, ml_dequeue, ml_purge,
+    MTag, Mbuf, MbufBox, MbufList, PACKET_TAG_PF_REASSEMBLED, m_adj, m_calchdrlen, m_cat,
+    m_copyback, m_getptr, m_removehdr, ml_dequeue, ml_purge,
 };
 use crate::net::mbuf2::{m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::pf::cksum::{
@@ -2121,8 +2122,7 @@ mod tests {
 
     use super::*;
     use crate::net::mbuf::{
-        M_COPYALL, M_MCAST, MBUF_MEM_LIMIT, MBUFPL, MT_DATA, m_cat, m_copym, m_gethdr, m_split,
-        mclgetl, nmbclust_update,
+        MBUF_MEM_LIMIT, MBUFPL, m_cat, m_copym, m_gethdr, m_split, mclgetl, nmbclust_update,
     };
     use crate::net::pf::pd::testpd::{self, Rng, TCP, UDP, contents, frag4, mbuf, sum4};
     use crate::net::pf::pfvar::PF_POOL_LIMITS;
@@ -2134,6 +2134,7 @@ mod tests {
     use crate::netinet6::icmp6::{seen, tests::net6};
     use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::netinet6::nd6::tests::sent;
+    use sysdefs::net::mbuf::{M_COPYALL, M_MCAST, MT_DATA};
 
     /// The mbuf clusters of an arm64 machine (`NMBCLUSTERS`).
     const NMBCLUSTERS: u32 = 64 * 1024;

@@ -173,7 +173,10 @@ use hal::ds::owned::SlistLink;
 use hal::mem::pod;
 use sysdefs::base::endian::{htonl, htons};
 use sysdefs::base::errno::Errno;
-use sysdefs::net::mbuf::MT_HEADER;
+use sysdefs::net::mbuf::{
+    M_DONTWAIT, M_FLOWID, M_PKTHDR, M_TCP_CSUM_OUT, M_TCP_TSO, MAXMCLBYTES, MCLBYTES, MHLEN,
+    MT_HEADER,
+};
 use sysdefs::net::socket::{AF_INET, AF_INET6, SO_DEBUG};
 use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::ip::{IP_MAXPACKET, IPTOS_ECN_ECT0, Ip};
@@ -186,10 +189,7 @@ use sysdefs::netinet::tcp::{
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::net::mbuf::{
-    M_DONTWAIT, M_FLOWID, M_PKTHDR, M_TCP_CSUM_OUT, M_TCP_TSO, MAX_LINKHDR, MAXMCLBYTES, MCLBYTES,
-    MHLEN, Mbuf, MbufBox, m_clget, m_gethdr, m_trailingspace,
-};
+use crate::net::mbuf::{MAX_LINKHDR, Mbuf, MbufBox, m_clget, m_gethdr, m_trailingspace};
 use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::socket::soissending;
 use crate::netinet::in_pcb::{INP_IPV6, Inpcb};
@@ -1963,8 +1963,9 @@ mod tests {
 
     #[test]
     fn a_little_window_is_offered_while_the_user_is_over_their_share() {
-        use crate::net::mbuf::{M_WAIT, MT_DATA, m_get};
+        use crate::net::mbuf::m_get;
         use crate::netinet::in_pcb::testinet;
+        use sysdefs::net::mbuf::{M_WAIT, MT_DATA};
         let (_g, _p) = testtcp::setup();
         let uid = 64_042;
         testinet::count_sockets_for(crate::proc::uid_counts::<testtcp::G>(uid));
@@ -2228,7 +2229,7 @@ mod tests {
             let mut waits = 0;
             loop {
                 assert!(
-                    b.so_rcv.mbcnt() <= (crate::net::mbuf::MSIZE + MCLBYTES) as u64,
+                    b.so_rcv.mbcnt() <= (sysdefs::net::mbuf::MSIZE + MCLBYTES) as u64,
                     "one cluster of the user's: {}",
                     b.so_rcv.mbcnt()
                 );

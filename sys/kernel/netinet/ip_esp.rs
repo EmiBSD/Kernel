@@ -191,6 +191,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::bpf::BPF_DIRECTION_OUT;
 use sysdefs::net::if_enc::Enchdr;
+use sysdefs::net::mbuf::{M_AUTH, M_CONF, M_DONTWAIT};
 use sysdefs::net::pfkeyv2::{
     SADB_AALG_MD5HMAC, SADB_AALG_NONE, SADB_AALG_SHA1HMAC, SADB_EALG_3DESCBC, SADB_EALG_NONE,
     SADB_EALG_NULL, SADB_X_AALG_AES128GMAC, SADB_X_AALG_AES192GMAC, SADB_X_AALG_AES256GMAC,
@@ -227,8 +228,7 @@ use crate::dev::rnd::Wiped;
 use crate::net::bpf::bpf_mtap_hdr;
 use crate::net::if_enc::enc_getif;
 use crate::net::mbuf::{
-    M_AUTH, M_CONF, M_DONTWAIT, Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_dup_pkt,
-    m_getptr_mut, m_makespace, m_writable,
+    Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_dup_pkt, m_getptr_mut, m_makespace, m_writable,
 };
 use crate::netinet::ip_ipsp::{
     IpsecInit, IpsecXform, SaKey, Tdb, TdbN, ipsecstat_inc, tdb_account_bytes,
@@ -1075,7 +1075,7 @@ pub(crate) mod testxform {
     use crate::net::if_enc::{enc_clone_create, enc_getif};
     use crate::net::if_var::Ifnet;
     use crate::net::mbuf::tests::packet;
-    use crate::net::mbuf::{M_DONTWAIT, MbufBox, m_copyback};
+    use crate::net::mbuf::{MbufBox, m_copyback};
     use crate::net::unix::tests::G;
     use crate::netinet::ip_esp::checkreplaywindow;
     use crate::netinet::ip_ipsp::{Tdb, testipsec};
@@ -1083,6 +1083,7 @@ pub(crate) mod testxform {
     use crate::testutil::{USER_BASE, crypto_serial, user_bytes};
     use crate::time::timeout;
     use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     /// The tests' turns, taken in the order every test takes them, and the kernel lock, under
     /// which the framework calls a transform.
@@ -1324,9 +1325,10 @@ mod tests {
 
     use super::*;
     use crate::net::mbuf::tests::{all_back, contents, packet, pattern, setup};
-    use crate::net::mbuf::{M_COPYALL, m_copyback, m_copym};
+    use crate::net::mbuf::{m_copyback, m_copym};
     use crate::netinet::ip_ipsp::testipsec::{sa, su};
     use crate::testutil::fail_pool;
+    use sysdefs::net::mbuf::M_COPYALL;
 
     const WINDOW: u64 = 2100;
 

@@ -214,7 +214,7 @@ use hal::sync::rwlock::WitnessPart;
 use sysdefs::base::endian::{htonl, htons, ntohl};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_SYNCACHE;
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_OUT, MCLBYTES, MHLEN, MT_DATA, PF_TAG_DIVERTED};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, SockaddrIn};
 use sysdefs::netinet::ip::Ip;
@@ -229,10 +229,7 @@ use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6, in6_is_addr_unspecified};
 
 use crate::assert::{kassert, kpanic};
 use crate::net::domain::net;
-use crate::net::mbuf::{
-    M_DONTWAIT, M_TCP_CSUM_OUT, MAX_LINKHDR, MCLBYTES, MHLEN, Mbuf, MbufBox, PF_TAG_DIVERTED,
-    m_clget, m_gethdr,
-};
+use crate::net::mbuf::{MAX_LINKHDR, Mbuf, MbufBox, m_clget, m_gethdr};
 use crate::net::pf::divert::pf_find_divert;
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SB_MAX_VAR, SS_ISCONNECTED};

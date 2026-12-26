@@ -145,6 +145,7 @@ use sysdefs::base::syslimits::IOV_MAX;
 use sysdefs::file::fcntl::{F_GETLK, F_POSIX, F_UNLCK, F_WRLCK, FNONBLOCK, FREAD, FWRITE, Flock};
 use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE};
 use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+use sysdefs::net::mbuf::{M_EXT, M_WAIT, MCLBYTES, MLEN, MT_CONTROL, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, Cmsghdr, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_OOB, MSG_WAITFORONE,
     Mmsghdr, Msghdr, SO_ACCEPTCONN, SOCK_CLOEXEC, SOCK_CLOFORK, SOCK_DGRAM, SOCK_DNS,
@@ -169,10 +170,7 @@ use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, NOFOLLOW, NiDirp, pathbuf_g
 use crate::fs::subr::vput;
 use crate::fs::vnode::{VREG, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_advlock, vop_getattr, vop_read};
-use crate::net::mbuf::{
-    M_EXT, M_WAIT, MCLBYTES, MLEN, MT_CONTROL, MT_SONAME, MT_SOOPTS, Mbuf, MbufBox, m_get,
-    m_getclr, mclget,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_get, m_getclr, mclget};
 use crate::net::proto::PRCO_SETOPT;
 use crate::net::sockbuf::{PSOCK, SS_CANTRCVMORE, SS_DNS, SS_ISCONNECTED, SS_ISCONNECTING, SS_YP};
 use crate::net::socket::{

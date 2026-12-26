@@ -217,7 +217,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Pid;
-use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
+use sysdefs::net::mbuf::{M_WAIT, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{
     AF_INET, MSG_DONTWAIT, SHUT_RDWR, SO_KEEPALIVE, SO_LINGER, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
@@ -241,7 +241,7 @@ use crate::assert::kpanic;
 use crate::file::descrip::closef;
 use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;
-use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, MbufList, m_get, m_prepend};
+use crate::net::mbuf::{Mbuf, MbufBox, MbufList, m_get, m_prepend};
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::sockbuf::{PSOCK, SB_NOINTR, SB_UPCALL, SS_CANTSENDMORE, mbcnt, sbchecklowmem};
 use crate::net::socket::{
@@ -1808,7 +1808,7 @@ mod tests {
         use crate::fs::nfs::nfs_srvsocket::nfs_rephead;
         use crate::fs::nfs::nfsm_subs::test_bytes;
         use crate::fs::nfs::testnfs::{self, Fixture, G, lo_sin, name, pump};
-        use crate::net::mbuf::{M_WAIT, MBUFPL, MHLEN, MT_DATA, m_gethdr, mclget};
+        use crate::net::mbuf::{MBUFPL, m_gethdr, mclget};
         use crate::net::sockbuf::SB_MAX_VAR;
         use crate::net::socket::{
             sobind, soclose, soconnect, socreate, solisten, solock, soreceive, sosend,
@@ -1816,6 +1816,7 @@ mod tests {
         use crate::net::syscalls::{sys_bind, sys_socket};
         use crate::proc::resource::{Plimit, PlimitRef};
         use crate::testutil::USER_BASE;
+        use sysdefs::net::mbuf::{M_WAIT, MHLEN, MT_DATA};
         use sysdefs::proc::resource::{RLIM_INFINITY, RLIMIT_NOFILE};
 
         /// The server's port.
@@ -2074,7 +2075,7 @@ mod tests {
             send(&c2, Some(&to), &call(13, 0));
             pump(fx.lo);
             // The upcall: no nfsd waits, so the socket is marked for the next that looks.
-            nfsrv_rcv(&so, &udp, crate::net::mbuf::M_DONTWAIT);
+            nfsrv_rcv(&so, &udp, sysdefs::net::mbuf::M_DONTWAIT);
             assert_ne!(udp.flag() & SLP_DOREC, 0);
             assert_ne!(t.nfsd_head_flag.load(Ordering::Relaxed) & NFSD_CHECKSLP, 0);
 
@@ -2143,7 +2144,7 @@ mod tests {
             let so2 = sock_of(&fx, fd2);
             send(&c, Some(&name(&lo_sin(PORT + 1))), &call(31, 1));
             pump(fx.lo);
-            nfsrv_rcv(&so2, &fresh, crate::net::mbuf::M_DONTWAIT);
+            nfsrv_rcv(&so2, &fresh, sysdefs::net::mbuf::M_DONTWAIT);
             let n = nfsd(&fx);
             nfsd_enter(&n);
             let mut frame = NfsdFrame::default();
@@ -2274,7 +2275,7 @@ mod tests {
             nfsd_enter(&n);
             let mut frame = NfsdFrame::default();
             // A buffer that eight of them fill, as they are counted, and that holds more.
-            let each = no_call().len() as u64 + crate::net::mbuf::MSIZE as u64;
+            let each = no_call().len() as u64 + sysdefs::net::mbuf::MSIZE as u64;
             {
                 let _l = solock_shared(&so);
                 assert_eq!(soreserve(&so, 4096, 8 * each), Ok(()));
@@ -2343,7 +2344,7 @@ mod tests {
             for _ in 0..4 {
                 pump(fx.lo);
             }
-            nfsrv_rcv(&acc, &slp, crate::net::mbuf::M_DONTWAIT);
+            nfsrv_rcv(&acc, &slp, sysdefs::net::mbuf::M_DONTWAIT);
 
             let n = nfsd(&fx);
             nfsd_enter(&n);
@@ -2370,7 +2371,7 @@ mod tests {
             for _ in 0..4 {
                 pump(fx.lo);
             }
-            nfsrv_rcv(&acc, &slp, crate::net::mbuf::M_DONTWAIT);
+            nfsrv_rcv(&acc, &slp, sysdefs::net::mbuf::M_DONTWAIT);
             assert_eq!(nfsd_step(&n, fx.user, &PROCS, &mut frame), Ok(()));
             assert_eq!(SEEN.with(Cell::take), Some(701));
             assert!(frame.cur.is_none() && frame.nd.is_none());
@@ -2984,7 +2985,7 @@ mod tests {
 
             // No nfsd is told while such a buffer holds a byte.
             assert!(acc.so_snd.cc() != 0 && !reply_fits(acc, need));
-            nfsrv_rcv(acc, slp, crate::net::mbuf::M_DONTWAIT);
+            nfsrv_rcv(acc, slp, sysdefs::net::mbuf::M_DONTWAIT);
             assert_eq!(slp.flag() & (SLP_ROOM | SLP_DOREC), 0);
 
             let mut got = Vec::new();

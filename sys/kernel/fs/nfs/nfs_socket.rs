@@ -152,9 +152,7 @@ use crate::base::prf::{Str, log, printf, tprintf, tprintf_close, tprintf_open};
 use crate::file::uio::Uio;
 use crate::fs::cache::cache_purge;
 use crate::fs::vnode::Vnode;
-use crate::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, M_WAIT, MT_SONAME, MT_SOOPTS, Mbuf, MbufBox, m_copym, m_get, m_prepend,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copym, m_get, m_prepend};
 use crate::net::proto::PR_CONNREQUIRED;
 use crate::net::sockbuf::{PSOCK, SB_NOINTR, SS_ISCONNECTED, SS_ISCONNECTING};
 use crate::net::socket::{
@@ -176,6 +174,7 @@ use sysdefs::fs::mount::{
     NFSMNT_SOFT, NFSMNT_WANTRCV, NFSMNT_WANTSND,
 };
 use sysdefs::fs::nfs::rpcv2::RPCAUTH_UNIX;
+use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, M_WAIT, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{
     AF_INET, MSG_EOR, MSG_WAITALL, SHUT_RDWR, SO_KEEPALIVE, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
@@ -1717,8 +1716,9 @@ mod tests {
     use crate::fs::nfs::nfsmount::{M_NFSMNT, NfsMountRef, NfsNam};
     use crate::fs::nfs::nfsproto::{NFSPROC_GETATTR, NFSPROC_LOOKUP, NFSPROC_NULL, NFSPROC_READ};
     use crate::fs::testfs::TestGlue as G;
-    use crate::net::mbuf::{MT_DATA, MbufBox, m_gethdr};
+    use crate::net::mbuf::{MbufBox, m_gethdr};
     use crate::time::timeout::Timeout;
+    use sysdefs::net::mbuf::MT_DATA;
     use sysdefs::sig::signal::{SIGINT, SIGUSR1, sigmask};
 
     fn nop(_: *mut c_void) {}

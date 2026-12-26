@@ -134,6 +134,7 @@ use sysdefs::dev::usb::usbcdc::{
 };
 use sysdefs::net::bpf::BPF_DIRECTION_OUT;
 use sysdefs::net::if_::{IFF_BROADCAST, IFF_MULTICAST, IFF_RUNNING, IFF_SIMPLEX, IFF_UP};
+use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES};
 use sysdefs::net::sockio::{SIOCSIFADDR, SIOCSIFFLAGS};
 use sysdefs::netinet::if_ether::{ETHER_ADDR_LEN, ETHER_ALIGN, ETHER_HDR_LEN};
 
@@ -172,9 +173,7 @@ use crate::net::if_ethersubr::{
 };
 use crate::net::if_var::{Ifnet, NetDriver};
 use crate::net::ifq::{ifq_clr_oactive, ifq_dequeue, ifq_empty, ifq_is_oactive, ifq_set_oactive};
-use crate::net::mbuf::{
-    M_DONTWAIT, MCLBYTES, Mbuf, MbufBox, MbufList, m_adj, m_clget_hdr, ml_enqueue,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, MbufList, m_adj, m_clget_hdr, ml_enqueue};
 use crate::time::clock::delay;
 
 /// `cdce_devs[]`: the devices that need a flag or that do not say they are CDC.
@@ -1126,7 +1125,8 @@ mod tests {
     use crate::dev::usb::usbdi::fake_hc::{self, Attached, Event, FakeHc, attach, serialize};
     use crate::dev::usb::usbdi::{USBD_IOERROR, UsbdStatus};
     use crate::net::ifq::{ifiq_len, ifq_enqueue};
-    use crate::net::mbuf::{MT_DATA, m_copyback, m_gethdr};
+    use crate::net::mbuf::{m_copyback, m_gethdr};
+    use sysdefs::net::mbuf::MT_DATA;
 
     /// `UISUBCLASS_ETHERNET_NETWORKING_CONTROL_MODEL`, short.
     const ECM: u8 = UISUBCLASS_ETHERNET_NETWORKING_CONTROL_MODEL;

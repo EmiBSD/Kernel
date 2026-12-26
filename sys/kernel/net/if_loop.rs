@@ -172,6 +172,7 @@ use sysdefs::net::if_::{
     IFCAP_LRO, IFCAP_TSOv4, IFCAP_TSOv6, IFF_LOOPBACK, IFF_MULTICAST, IFF_RUNNING, IFT_LOOP,
     IFXF_CLONED, IFXF_LRO, Ifreq,
 };
+use sysdefs::net::mbuf::M_PKTHDR;
 use sysdefs::net::route::{RTF_BLACKHOLE, RTF_HOST, RTF_REJECT};
 use sysdefs::net::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMTU};
 
@@ -183,7 +184,7 @@ use crate::net::if_::{
     if_output_local, if_up, lo_name, net_held, softnet_count,
 };
 use crate::net::if_var::{Cloner, IfCounters, Ifnet, LinkLayer, NetDriver, Netstack, counters_inc};
-use crate::net::mbuf::{M_PKTHDR, Mbuf, MbufBox};
+use crate::net::mbuf::{Mbuf, MbufBox};
 use crate::net::proto::SockaddrView;
 use crate::net::route::Rtentry;
 use crate::net::rtable::{rtable_l2set, rtable_loindex};

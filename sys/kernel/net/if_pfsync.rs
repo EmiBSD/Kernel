@@ -288,7 +288,7 @@ use sysdefs::net::if_pfsync::{
     PfsyncClr, PfsyncDelC, PfsyncHeader, PfsyncInsAck, PfsyncSubhBus, PfsyncSubhClr,
     PfsyncSubheader, PfsyncTdb, PfsyncUpdC, PfsyncUpdReq, Pfsyncreq, Pfsyncstats,
 };
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_BCAST, M_DONTWAIT, M_MCAST, MHLEN, MT_DATA, PF_TAG_GENERATED};
 use sysdefs::net::pfvar::{
     PF_LIMIT_STATES, PF_PASS, PF_ROUTETO, PF_SK_WIRE, PFSTATE_ACK, PFSTATE_NOSYNC, PFTM_MAX,
     PfsyncState,
@@ -321,8 +321,8 @@ use crate::net::if_var::{
 };
 use crate::net::ifq::{Ifqueue, ifq_purge};
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_MCAST, MAX_LINKHDR, MHLEN, Mbuf, MbufBox, MbufQueue, PF_TAG_GENERATED,
-    m_align, m_gethdr, m_prepend, mclgetl, ml_dequeue, ml_empty, mq_delist, mq_enqueue, mq_purge,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufQueue, m_align, m_gethdr, m_prepend, mclgetl, ml_dequeue,
+    ml_empty, mq_delist, mq_enqueue, mq_purge,
 };
 use crate::net::pf::export::{
     PFSYNC_SI_IOCTL, PFSYNC_SI_PFSYNC, pf_state_export, pf_state_peer_hton,

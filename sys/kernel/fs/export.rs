@@ -198,6 +198,7 @@ use hal::sync::rwlock::Guarded;
 #[cfg(feature = "nfsserver")]
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslimits::NGROUPS_MAX;
 use sysdefs::base::types::{Gid, Uid};
 use sysdefs::fs::mount::ExportArgs;
 #[cfg(feature = "nfsserver")]
@@ -208,8 +209,6 @@ use sysdefs::net::socket::AF_INET;
 use super::mount::Mount;
 #[cfg(feature = "nfsserver")]
 use crate::assert::kpanic;
-#[cfg(feature = "nfsserver")]
-use crate::net::mbuf::MLEN;
 use crate::net::mbuf::Mbuf;
 use crate::net::radix::RadixTree;
 use crate::net::rtable::M_RTABLE;
@@ -217,7 +216,8 @@ use crate::proc::ProcGlue;
 use crate::proc::cred::Ucred;
 #[cfg(feature = "nfsserver")]
 use crate::proc::cred::crfromxucred;
-use sysdefs::base::syslimits::NGROUPS_MAX;
+#[cfg(feature = "nfsserver")]
+use sysdefs::net::mbuf::MLEN;
 
 /// `M_NETADDR`: the `malloc(9)` type of an export entry ("Export Host", `<sys/malloc.h>`).
 pub use sysdefs::base::malloc::M_NETADDR;

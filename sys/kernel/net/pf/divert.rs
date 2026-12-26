@@ -69,8 +69,9 @@
 
 use core::sync::atomic::Ordering;
 
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, PACKET_TAG_PF_DIVERT, PF_TAG_DIVERTED, PkthdrPf};
+use crate::net::mbuf::{Mbuf, PACKET_TAG_PF_DIVERT, PkthdrPf};
 use crate::net::mbuf2::{m_tag_find, m_tag_find_mut, m_tag_get, m_tag_prepend};
+use sysdefs::net::mbuf::{M_DONTWAIT, PF_TAG_DIVERTED};
 
 /// `struct pf_divert`, what the pcb lookups read: the address (an IPv4 one in its first four bytes),
 /// the port (network order), the routing domain and the type.

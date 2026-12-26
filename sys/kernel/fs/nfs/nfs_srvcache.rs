@@ -158,10 +158,11 @@ use super::nfsproto::NFS_NPROCS;
 use super::nfssvc::{M_NFSD, ND_NFSV3, NfsrvDescript, NfssvcSock};
 use crate::assert::kpanic;
 use crate::fs::subr::{siphash_key, vfs};
-use crate::net::mbuf::{M_COPYALL, M_WAIT, Mbuf, MbufBox, m_copym};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copym};
 use crate::proc::ProcGlue;
 use sysdefs::base::param::PZERO;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::mbuf::{M_COPYALL, M_WAIT};
 use sysdefs::net::socket::{AF_INET, AF_UNSPEC};
 
 /// `NFSRVCACHESIZ`: the entries the cache holds at most (`desirednfsrvcache`'s default).
@@ -725,8 +726,9 @@ mod tests {
         NFSPROC_GETATTR, NFSPROC_REMOVE, NFSPROC_SETATTR, NFSPROC_WRITE,
     };
     use crate::fs::testfs::TestGlue;
-    use crate::net::mbuf::{MT_SONAME, m_devget};
+    use crate::net::mbuf::m_devget;
     use sysdefs::base::errno::Errno;
+    use sysdefs::net::mbuf::MT_SONAME;
 
     type G = TestGlue;
 

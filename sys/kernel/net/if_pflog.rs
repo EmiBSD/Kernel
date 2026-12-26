@@ -132,6 +132,7 @@ use sysdefs::base::types::Uid;
 use sysdefs::net::bpf::{BPF_DIRECTION_OUT, DLT_PFLOG};
 use sysdefs::net::if_::{IFF_RUNNING, IFF_UP, IFT_PFLOG, IFXF_CLONED};
 use sysdefs::net::if_pflog::{PFLOG_HDRLEN, PFLOG_REAL_HDRLEN, Pfloghdr};
+use sysdefs::net::mbuf::{MHLEN, MLEN};
 use sysdefs::net::pfvar::{PF_DROP, PF_LOG_USER, PFRES_MATCH};
 use sysdefs::net::sockio::SIOCSIFFLAGS;
 
@@ -142,7 +143,7 @@ use crate::net::if_::{
     M_DEVBUF, clone_name, if_alloc_sadl, if_attach, if_clone_attach, if_counters_alloc, if_detach,
 };
 use crate::net::if_var::{Cloner, IfCounters, Ifnet, NetDriver, counters_pkt};
-use crate::net::mbuf::{MHLEN, MLEN, MbufBox};
+use crate::net::mbuf::MbufBox;
 use crate::net::pf::pd::{PfLoc, PfPdesc, pf_aneq};
 use crate::net::pf::pfvar::{PfAnchor, PfRule, pf_addrcpy};
 use crate::net::pf::rule_aux::pf_socket_lookup;
@@ -902,7 +903,7 @@ pub(crate) mod tests {
         let (us, them) = ([10, 0, 2, 15], [10, 0, 2, 2]);
         let so = soalloc(
             &testudp::UdpProto,
-            crate::net::mbuf::M_WAIT,
+            sysdefs::net::mbuf::M_WAIT,
             SoInit {
                 so_type: sysdefs::net::socket::SOCK_DGRAM,
                 state: 0,
@@ -920,7 +921,7 @@ pub(crate) mod tests {
         let inp = in_pcballoc(
             &so,
             crate::netinet::udp_usrreq::udbtable::<G>(),
-            crate::net::mbuf::M_WAIT,
+            sysdefs::net::mbuf::M_WAIT,
         )
         .expect("a control block");
         in_pcbset_addr(&inp, &testudp::sin(them, 80), &testudp::sin(us, 1234), 0).expect("bound");

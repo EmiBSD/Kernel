@@ -769,10 +769,11 @@ mod tests {
     use sysdefs::netinet::in_::InAddr;
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, MChainBuilder, MT_DATA, MbufBox, m_get, m_gethdr};
+    use crate::net::mbuf::{MChainBuilder, MbufBox, m_get, m_gethdr};
     use crate::net::pf::pd::testpd;
     use crate::net::pf::pfvar::{PF_STATUS, cstr};
     use crate::net::pf::pfvar_priv::testpf;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MT_DATA};
 
     /// The pf tests' turn, the list empty.
     fn setup() -> MutexGuard<'static, ()> {

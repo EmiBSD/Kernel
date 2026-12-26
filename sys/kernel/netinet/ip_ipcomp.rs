@@ -95,6 +95,7 @@ use core::sync::atomic::AtomicU64;
 use hal::sync::netlock::{NetReader, NetWriter};
 use hal::sync::percpu::Counters;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::M_DONTWAIT;
 use sysdefs::net::pfkeyv2::SADB_X_CALG_DEFLATE;
 use sysdefs::netinet::in_::IPPROTO_IPCOMP;
 use sysdefs::netinet::ip_ipcomp::{IPCOMP_HLENGTH, IpcompCounters, Ipcompstat};
@@ -103,7 +104,7 @@ use sysdefs::netinet::ip_ipsp::XF_IPCOMP;
 use crate::crypto::crypto::crypto_getreq;
 use crate::crypto::cryptodev::{CRD_F_COMP, Cryptoini};
 use crate::crypto::xform::comp_algo_deflate;
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, MbufBox, m_copyback, m_copydata};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copyback, m_copydata};
 use crate::netinet::ip_esp::{
     ipsec_crypt, ipsec_freesession, ipsec_makespace, ipsec_maxpacket, ipsec_newsession,
     ipsec_output_tap, ipsec_strip_header, ipsec_unshare,
@@ -348,12 +349,13 @@ mod tests {
     use super::*;
     use crate::crypto::crypto::{crypto_freesession, crypto_unregister};
     use crate::crypto::cryptodev::CRYPTO_DEFLATE_COMP;
+    use crate::net::mbuf::m_copym;
     use crate::net::mbuf::tests::{all_back, contents, packet, pattern};
-    use crate::net::mbuf::{M_COPYALL, MAXMCLBYTES, MHLEN, m_copym};
     use crate::netinet::ip_esp::testxform::{chain, counted, enc_tapped, net, setup, shared, su6};
     use crate::netinet::ip_ipsp::testipsec::{expired, put, sa, su};
     use crate::netinet::ip_ipsp::{IPSEC_COUNTERS, tdb_alloc, tdb_init};
     use crate::testutil::{fail_pool, fail_pool_after};
+    use sysdefs::net::mbuf::{M_COPYALL, MAXMCLBYTES, MHLEN};
 
     /// The CPI is its low half.
     const SPI: u32 = 0x1234;

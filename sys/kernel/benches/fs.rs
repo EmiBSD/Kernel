@@ -1571,7 +1571,8 @@ fn nfs_srv_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, 
     use kernel::fs::nfs::nfs_srvcache::{nfsrv_getcache, nfsrv_initcache, nfsrv_updatecache};
     use kernel::fs::nfs::nfs_srvsocket::nfs_getreq;
     use kernel::fs::nfs::nfssvc::{ND_NFSV3, NfsrvDescript, NfssvcSock};
-    use kernel::net::mbuf::{M_WAIT, MT_DATA, MT_SONAME, MbufBox, m_get};
+    use kernel::net::mbuf::{MbufBox, m_get};
+    use sysdefs::net::mbuf::{M_WAIT, MT_DATA, MT_SONAME};
 
     const ROWS: [&str; 2] = ["nfs.srv.getreq", "nfs.srv.cache.hit"];
     static BENCH_NMBCLUST: core::sync::atomic::AtomicI64 =
@@ -2162,7 +2163,8 @@ fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f6
 fn nfs_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use kernel::fs::nfs::nfsm_subs::{XdrReader, XdrWriter};
     use kernel::fs::nfs::nfsproto::{NFSX_V3FATTR, NfsFattr, Nfsfh};
-    use kernel::net::mbuf::{M_WAIT, MT_DATA, m_get};
+    use kernel::net::mbuf::m_get;
+    use sysdefs::net::mbuf::{M_WAIT, MT_DATA};
 
     const ROWS: [&str; 2] = ["nfs.xdr.dissect.fattr3", "nfs.xdr.build.write8k"];
     static BENCH_NMBCLUST: core::sync::atomic::AtomicI64 =

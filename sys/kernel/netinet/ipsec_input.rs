@@ -157,6 +157,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::bpf::BPF_DIRECTION_IN;
 use sysdefs::net::if_enc::Enchdr;
+use sysdefs::net::mbuf::{M_AUTH, M_COMP, M_CONF, M_TUNNEL, PF_TAG_DIVERTED};
 use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{
@@ -194,10 +195,7 @@ use crate::net::bpf::bpf_mtap_hdr;
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_enc::enc_getif;
 use crate::net::if_var::Netstack;
-use crate::net::mbuf::{
-    M_AUTH, M_COMP, M_CONF, M_TUNNEL, Mbuf, MbufBox, PACKET_TAG_IPSEC_IN_DONE, PF_TAG_DIVERTED,
-    m_copyback, m_copydata,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, PACKET_TAG_IPSEC_IN_DONE, m_copyback, m_copydata};
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::pf::divert::pf_tag_packet;
 use crate::net::pf::link::pf_pkt_addr_changed;
@@ -1329,7 +1327,7 @@ mod tests {
     use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
     use crate::net::if_::tests::ioctl_setup;
     use crate::net::mbuf::{
-        M_COPYALL, MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
+        MBUFPL, m_adj, m_cat, m_copym, m_devget, m_pullup, m_removehdr, m_split,
     };
     use crate::net::pf::link::pf_mbuf_link_state_key;
     use crate::net::pf::pf_test::testverdict;
@@ -1359,6 +1357,7 @@ mod tests {
     use crate::netinet6::raw_ip6::{RIP6COUNTERS, Rip6statCounters};
     use crate::testutil::{USER_BASE, fail_pool, user_bytes};
     use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+    use sysdefs::net::mbuf::M_COPYALL;
 
     const V6: i32 = INET6;
 
