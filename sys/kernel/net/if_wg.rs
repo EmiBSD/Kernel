@@ -200,6 +200,7 @@ use sysdefs::netinet::ip::{IPVERSION, Ip};
 use sysdefs::netinet::ip6::{IPV6_VERSION, IPV6_VERSION_MASK, Ip6Hdr};
 use sysdefs::netinet::udp::Udphdr;
 use sysdefs::netinet6::in6::{IPV6_PKTINFO, In6Addr, In6Pktinfo, SockaddrIn6};
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::time_::Timeval;
 
 use super::art::{Art, ArtInsert, ArtItem, ArtPools};
@@ -250,7 +251,6 @@ use crate::netinet::ip_input::IPV4_INPUT;
 use crate::netinet6::ip6_input::IPV6_INPUT;
 use crate::netinet6::nd6::In6Ntop;
 use crate::proc::{ProcGlue, suser};
-use crate::time::clock::Timespec;
 use crate::time::ratecheck;
 use crate::time::tc::{getmicrouptime, getnanotime, getnanouptime};
 use crate::time::timeout::{KCLOCK_NONE, SharedFn, Timeout};

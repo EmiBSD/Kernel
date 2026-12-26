@@ -139,11 +139,18 @@ pub mod prof;
 pub mod tc;
 pub mod timeout;
 
-use crate::time::clock::{BintimeExt, STATHZ, Timespec, TimespecExt, TimevalExt};
+use crate::time::clock::{BintimeExt, STATHZ, TimespecExt, TimevalExt};
 use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::OpenBSD;
+use sysdefs::time::_time::{
+    CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID, CLOCK_REALTIME,
+    CLOCK_THREAD_CPUTIME_ID, CLOCK_UPTIME, Itimerspec, Timespec, clock_ptid, clock_type,
+};
+use sysdefs::time::time_::{Bintime, ITIMER_PROF, ITIMER_REAL, Itimerval, Timeval, Timezone};
 
 use hal::cpu::intr::IPL_HIGH;
 use hal::ds::pin::pin_static;
@@ -165,13 +172,6 @@ use crate::time::tc::{
     tc_setrealtimeclock,
 };
 use crate::time::timeout::Timeout;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::param::OpenBSD;
-use sysdefs::time::_time::{
-    CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID, CLOCK_REALTIME,
-    CLOCK_THREAD_CPUTIME_ID, CLOCK_UPTIME, Itimerspec, clock_ptid, clock_type,
-};
-use sysdefs::time::time_::{Bintime, ITIMER_PROF, ITIMER_REAL, Itimerval, Timeval, Timezone};
 
 /// `MAXTSLP`: the longest sleep `nanosleep(2)` asks for at once (`<sys/systm.h>`).
 const MAXTSLP: u64 = u64::MAX - 1;

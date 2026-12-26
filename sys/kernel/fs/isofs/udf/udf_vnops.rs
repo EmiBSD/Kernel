@@ -161,6 +161,7 @@ use sysdefs::file::dirent::{DT_DIR, DT_UNKNOWN, Dirent, MAXNAMLEN, dirent_size};
 use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC, _PC_TIMESTAMP_RESOLUTION,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -193,7 +194,6 @@ use crate::fs::vnode::{
 };
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_access, vop_bmap, vop_strategy, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 
 /// `UDF_INVALID_BMAP`: the C's -1, `ERESTART`'s value (the module's deviations).
 pub const UDF_INVALID_BMAP: Errno = Errno::ERESTART;

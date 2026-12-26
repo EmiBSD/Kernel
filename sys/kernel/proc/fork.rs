@@ -162,6 +162,7 @@ use sysdefs::base::types::{Pid, Uid};
 use sysdefs::proc::resource::RLIMIT_NPROC;
 use sysdefs::proc::unistd::Tfork;
 use sysdefs::sig::signal::{SIGSEGV, SIGTRAP};
+use sysdefs::time::_time::Timespec;
 use sysdefs::vm::vmmeter::Forkstat;
 
 use hal::cpu::intr::IPL_NONE;
@@ -189,7 +190,7 @@ use crate::proc::{
     PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, PinTable, ProcGlue, Process,
     ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
 };
-use crate::time::clock::{self, Timespec};
+use crate::time::clock;
 use crate::vm::map::Vmspace;
 use crate::vm::pmap::pmap_activate;
 

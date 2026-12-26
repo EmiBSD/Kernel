@@ -719,7 +719,7 @@ mod tests {
     use crate::file::event::tests::{Kg, new_kqueue, setup};
     use crate::file::event::{EVFILT_WRITE, test_knote, test_knote_drop};
     use crate::testutil;
-    use sysdefs::file::stat::Timespec;
+    use sysdefs::time::_time::Timespec;
 
     const EV: usize = size_of::<WsconsEvent>();
 

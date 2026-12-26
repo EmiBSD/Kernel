@@ -105,12 +105,13 @@ use sysdefs::base::errno::Errno;
 use sysdefs::proc::futex::{
     FUTEX_FLAG_MASK, FUTEX_OP_MASK, FUTEX_PRIVATE_FLAG, FUTEX_REQUEUE, FUTEX_WAIT, FUTEX_WAKE,
 };
+use sysdefs::time::_time::Timespec;
 use sysdefs::vm::mman::MAP_INHERIT_SHARE;
 
 use crate::assert::kpanic;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::{sleep_finish, sleep_setup, wakeup_n_locked};
-use crate::sig::UserTimespec;
+use crate::time::clock::TimespecExt;
 use crate::vm::map::{VmMap, uvm_et_isobj};
 use crate::vm::types::Voff;
 
@@ -364,7 +365,7 @@ fn futex_wait<G: ProcGlue>(
     p: &Thread<G>,
     uaddr: usize,
     val: u32,
-    timeout: UserPtr<UserTimespec>,
+    timeout: UserPtr<Timespec>,
     flags: i32,
 ) -> Result<(), Errno> {
     let mut nsecs = INFSLP;
@@ -715,7 +716,7 @@ mod tests {
             panic!("a word")
         };
         put(w, 7);
-        let ts = UserPtr::<UserTimespec>::new(WORDS + 0x800);
+        let ts = UserPtr::<Timespec>::new(WORDS + 0x800);
         let wait = |val: i32, timeout: usize| futex(&p, w, FUTEX_WAIT_PRIVATE, val, timeout, 0);
         for (sec, nsec, want) in [
             (-1i64, 0i64, Errno::EINVAL),
@@ -723,7 +724,7 @@ mod tests {
             (0, -1, Errno::EINVAL),
             (0, 0, Errno::ETIMEDOUT),
         ] {
-            ts.copyout(&UserTimespec {
+            ts.copyout(&Timespec {
                 tv_sec: sec,
                 tv_nsec: nsec,
             })
@@ -897,8 +898,8 @@ mod tests {
             panic!("a word")
         };
         put(w1, 1);
-        let ts = UserPtr::<UserTimespec>::new(WORDS + 0x840);
-        ts.copyout(&UserTimespec {
+        let ts = UserPtr::<Timespec>::new(WORDS + 0x840);
+        ts.copyout(&Timespec {
             tv_sec: 3600,
             tv_nsec: 0,
         })

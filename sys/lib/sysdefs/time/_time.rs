@@ -46,28 +46,27 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/_time.h>`: the clocks of `clock_gettime(2)`, a thread's or a process's clock id, and
-//! `struct itimerspec`.
+//! `<sys/_time.h>`: the clocks of `clock_gettime(2)`, a thread's or a process's clock id,
+//! `struct timespec` and `struct itimerspec`.
 //!
 //! Upstream: sys/sys/_time.h @ 3ce1f3f79392
 //! LZ: sys/sys/_time.rs@e8249449d905
-//!
-//! `struct timespec`, which this header also declares, is [`crate::file::stat::Timespec`].
 //!
 //! ## Redesign
 //! - N9.0.1: moved out of `bsd` before it is deleted, unchanged: `__CLOCK_ENCODE` is a
 //!   lower-case `const fn`.
 //! - N9.0.10b: the clock ids, `struct itimerspec` and the two macros that take an id apart
-//!   moved from `kernel::time`, unchanged.
+//!   moved from `kernel::time`, unchanged; `struct timespec` came from `file::stat`.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
 use crate::base::types::Clockid;
-use crate::file::stat::Timespec;
 
 crate::c_abi! {
     after "sys/types.h";
+    struct timespec = Timespec;
     struct itimerspec = Itimerspec;
+    rust Timespec::ZERO;
 }
 
 /// `CLOCKS_PER_SEC`.
@@ -100,6 +99,39 @@ pub const CLOCK_THREAD_CPUTIME_ID: i32 = 4;
 pub const CLOCK_UPTIME: i32 = 5;
 /// `CLOCK_BOOTTIME`.
 pub const CLOCK_BOOTTIME: i32 = 6;
+
+/// `struct timespec`: seconds and nanoseconds, the layout userland shares
+/// (`#[repr(C)]`, two `i64`: `time_t` and `long` on both machines). The one definition of the
+/// system: `struct stat` embeds it (`st_atim`, `st_mtim`, `st_ctim`, `__st_birthtim`); its
+/// arithmetic (`timespecadd`, `timespecsub`, `TIMESPEC_TO_NSEC`, ...) is the kernel's
+/// `kernel::time::clock::TimespecExt`. Ordered as `timespeccmp` orders: seconds, then
+/// nanoseconds.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Timespec {
+    /// `tv_sec`: seconds.
+    pub tv_sec: i64,
+    /// `tv_nsec`: and nanoseconds.
+    pub tv_nsec: i64,
+}
+
+crate::abi_pod!(Timespec {
+    tv_sec: i64,
+    tv_nsec: i64
+});
+
+impl Timespec {
+    /// Zero (`timespecclear`).
+    pub const ZERO: Timespec = Timespec::new(0, 0);
+
+    /// `{ sec, nsec }`. `#[inline]`: a non-generic function of another crate is never inlined
+    /// in an incremental (dev) build without it, and every time read (`getnanotime`, the
+    /// timeout wheel's clock arithmetic) builds its result here.
+    #[inline]
+    pub const fn new(tv_sec: i64, tv_nsec: i64) -> Self {
+        Self { tv_sec, tv_nsec }
+    }
+}
 
 /// `struct itimerspec`: an interval timer as timespecs.
 #[repr(C)]

@@ -199,6 +199,7 @@ use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::syslimits::GETENTROPY_MAX;
 use sysdefs::base::types::Dev;
 use sysdefs::file::filio::FIOASYNC;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::base::log::{Buf, msgbuf_header, msgbuf_read};
@@ -210,7 +211,6 @@ use crate::file::event::{EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filte
 use crate::file::uio::{Uio, UioMove};
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::r#yield;
-use crate::time::clock::Timespec;
 use crate::time::tc::{getnanotime, nanotime};
 use crate::time::timeout::Timeout;
 use ::crypto::cipher::chacha_private::ChachaCtx;

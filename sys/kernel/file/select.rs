@@ -158,6 +158,7 @@ use sysdefs::file::poll::{
 };
 use sysdefs::file::select::{FdMask, NFDBITS, howmany};
 use sysdefs::proc::resource::RLIMIT_NOFILE;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
@@ -167,7 +168,7 @@ use crate::file::event::{
     kqpoll_init, kqueue_register, kqueue_scan, kqueue_scan_setup, thread_kq,
 };
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::{self, Timespec};
+use crate::time::clock;
 
 /// `POLL_NOHUP`: internal use only.
 pub const POLL_NOHUP: i16 = 0x1000;

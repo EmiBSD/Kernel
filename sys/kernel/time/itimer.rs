@@ -84,7 +84,7 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Guarded;
 use sysdefs::base::types::Pid;
 use sysdefs::sig::signal::SIGALRM;
-use sysdefs::time::_time::Itimerspec;
+use sysdefs::time::_time::{Itimerspec, Timespec};
 use sysdefs::time::time_::{ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, Itimerval, Timeval};
 
 use crate::assert::kassert;
@@ -93,7 +93,7 @@ use crate::proc::{
     prfind,
 };
 use crate::sig::prsignal;
-use crate::time::clock::{Timespec, TimespecExt, TimevalExt, hardclock_period};
+use crate::time::clock::{TimespecExt, TimevalExt, hardclock_period};
 use crate::time::clockintr::{Clockrequest, clockrequest_advance};
 use crate::time::itimerdecr;
 use crate::time::tc::nanouptime;

@@ -54,7 +54,7 @@
 //! Upstream: sys/sys/time.h @ 3ce1f3f79392
 //! LZ: sys/sys/time.rs@e8249449d905
 //!
-//! `struct timespec`, which this header also declares, is [`crate::file::stat::Timespec`]. The
+//! `struct timespec`, which this header also declares, is [`crate::time::_time::Timespec`]. The
 //! operations on the three (`timeradd`, `timespecsub`, `BINTIME_TO_NSEC`, ...) are the kernel's
 //! traits `kernel::time::clock::{TimevalExt, TimespecExt, BintimeExt}`; the clocks themselves
 //! and `struct clock_ymdhms` are `kernel::time`'s and `kernel::dev::clock_subr`'s.

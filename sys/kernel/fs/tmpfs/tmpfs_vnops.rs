@@ -172,6 +172,7 @@ use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_FILESIZEBITS, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC,
     _PC_TIMESTAMP_RESOLUTION,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::event::{
@@ -210,7 +211,6 @@ use crate::fs::vnode::{
 use crate::fs::vnops::vn_fsizechk;
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_access, vop_islocked, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::vm::vnode::uvm_vnp_uncache;
 
 /// `tmpfs_vops`: vnode operations vector used for files stored in a tmpfs file system (the

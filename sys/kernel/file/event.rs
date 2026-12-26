@@ -239,6 +239,7 @@ use sysdefs::file::stat::{S_IFIFO, Stat};
 use sysdefs::proc::pledge::PLEDGE_PROC;
 use sysdefs::proc::wait::w_exitcode;
 use sysdefs::sig::signal::NSIG;
+use sysdefs::time::_time::Timespec;
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_SOFTCLOCK};
 use hal::ds::link::Link;
@@ -263,7 +264,7 @@ use crate::proc::{
     I16Word, I64Word, PID_MAX, PS_EXITING, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word,
     UidCounts, UsizeWord, prfind, uid_counts,
 };
-use crate::time::clock::{self, Timespec};
+use crate::time::clock;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
 /// The file glue of a process glue's threads.
@@ -501,19 +502,6 @@ pub const fn ev_set(
         udata,
     }
 }
-
-/// `struct timespec` as `kevent(2)` reads it from userland.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct UserTimespec {
-    tv_sec: i64,
-    tv_nsec: i64,
-}
-
-sysdefs::abi_pod!(UserTimespec {
-    tv_sec: i64,
-    tv_nsec: i64
-});
 
 /// The function types of `struct filterops`.
 pub type FAttach<G> = fn(&Knote<G>) -> Result<(), Errno>;
@@ -2811,7 +2799,7 @@ pub fn sys_kevent<G: ProcGlue>(
 
         let mut tsp: Option<Timespec> = None;
         if timeout != 0 {
-            let ts = match UserPtr::<UserTimespec>::new(timeout).copyin() {
+            let ts = match UserPtr::<Timespec>::new(timeout).copyin() {
                 Ok(ts) => ts,
                 Err(error) => break 'done Err(error),
             };
@@ -2819,7 +2807,7 @@ pub fn sys_kevent<G: ProcGlue>(
             if ts.tv_sec < 0 || !(0..1_000_000_000).contains(&ts.tv_nsec) {
                 break 'done Err(Errno::EINVAL);
             }
-            tsp = Some(Timespec::new(ts.tv_sec, ts.tv_nsec));
+            tsp = Some(ts);
         }
 
         let kq = fp_kqueue::<G>(&fp);
@@ -4666,8 +4654,8 @@ pub(crate) mod tests {
             Err(Errno::EBADF)
         );
         // A bad timeout, a descriptor that is not a kqueue, a closed one.
-        UserPtr::<UserTimespec>::new(base)
-            .copyout(&UserTimespec {
+        UserPtr::<Timespec>::new(base)
+            .copyout(&Timespec {
                 tv_sec: 0,
                 tv_nsec: 1_000_000_000,
             })
@@ -4687,8 +4675,8 @@ pub(crate) mod tests {
             Err(Errno::EBADF)
         );
         // A zero timeout collects what is pending: the user event 2 was added, not triggered.
-        UserPtr::<UserTimespec>::new(base)
-            .copyout(&UserTimespec::default())
+        UserPtr::<Timespec>::new(base)
+            .copyout(&Timespec::default())
             .unwrap();
         assert_eq!(
             sys_kevent(p, kfd, UserPtr::new(0), 0, events, 8, base),

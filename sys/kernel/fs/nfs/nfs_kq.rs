@@ -107,6 +107,8 @@ use hal::sync::sleep::{INFSLP, tsleep_nsec, wakeup};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Nlink, Pid};
+use sysdefs::fs::nfs::nfs::NFS_MINATTRTIMO;
+use sysdefs::time::_time::Timespec;
 
 use super::nfs_subs::nfs_getattrcache;
 use super::nfsmount::vfstonfs;
@@ -123,8 +125,7 @@ use crate::fs::vnode::{VN_KNOTE, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_getattr};
 use crate::net::sockbuf::PSOCK;
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::{Timespec, sec_to_nsec};
-use sysdefs::fs::nfs::nfs::NFS_MINATTRTIMO;
+use crate::time::clock::sec_to_nsec;
 
 /// `KEVQ_BUSY`: currently being processed.
 const KEVQ_BUSY: u32 = 0x01;
@@ -754,11 +755,11 @@ mod tests {
         let mut changed = va;
         changed.va_size = 20;
         changed.va_nlink = 3;
-        changed.va_mtime = crate::time::clock::Timespec {
+        changed.va_mtime = sysdefs::time::_time::Timespec {
             tv_sec: 5,
             tv_nsec: 6,
         };
-        changed.va_ctime = crate::time::clock::Timespec {
+        changed.va_ctime = sysdefs::time::_time::Timespec {
             tv_sec: 7,
             tv_nsec: 8,
         };

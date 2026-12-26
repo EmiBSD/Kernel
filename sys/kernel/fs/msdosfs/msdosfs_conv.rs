@@ -112,6 +112,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use sysdefs::file::dirent::Dirent;
+use sysdefs::time::_time::Timespec;
 
 use crate::base::prf::printf;
 use crate::fs::msdosfs::denode::WIN_MAXLEN;
@@ -120,7 +121,6 @@ use crate::fs::msdosfs::direntry::{
     DD_YEAR_SHIFT, DT_2SECONDS_MASK, DT_2SECONDS_SHIFT, DT_HOURS_MASK, DT_HOURS_SHIFT,
     DT_MINUTES_MASK, DT_MINUTES_SHIFT, SLOT_E5, WIN_CHARS, WIN_CNT, WIN_LAST, Winentry,
 };
-use crate::time::clock::Timespec;
 
 /// `regyear`: days in each month in a regular year.
 pub static REGYEAR: [u16; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];

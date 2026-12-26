@@ -144,6 +144,7 @@ use sysdefs::file::stat::{
 };
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_RDONLY, MNT_WAIT};
 use sysdefs::proc::unistd::_PC_TIMESTAMP_RESOLUTION;
+use sysdefs::time::_time::Timespec;
 
 use super::ext2fs_alloc::ext2fs_inode_alloc;
 use super::ext2fs_bmap::ext2fs_bmap;
@@ -190,7 +191,6 @@ use crate::fs::vops::vop_unlock;
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_access, vop_read, vop_remove};
 use crate::proc::cred::{groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::vm::vnode::uvm_vnp_uncache;
 
 /// `ext2fs_vops`: the operations of a file, directory or symbolic link on an ext2fs (the
@@ -2062,7 +2062,7 @@ mod tests {
         use crate::fs::ufs::ufs::ufsmount::vfstoufs;
         use crate::fs::vnode::{LK_RETRY, VLNK, vn_lock};
         use crate::fs::vops::{VFS_VGET, vop_getattr, vop_pathconf, vop_readdir, vop_setattr};
-        use crate::time::clock::Timespec;
+        use sysdefs::time::_time::Timespec;
 
         /// Blocks in the file system (one group).
         const NBLK: usize = MKFS_NBLK;

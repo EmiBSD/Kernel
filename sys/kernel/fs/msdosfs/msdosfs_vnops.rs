@@ -2718,7 +2718,7 @@ mod tests {
         use crate::fs::vops::{
             vop_access, vop_getattr, vop_islocked, vop_pathconf, vop_readdir, vop_setattr,
         };
-        use crate::time::clock::Timespec;
+        use sysdefs::time::_time::Timespec;
 
         /// The long-named file of the smoke image, and its DOS name.
         const FATNAME: &[u8] = b"m10c-fat.txt";

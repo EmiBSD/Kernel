@@ -165,6 +165,7 @@ use sysdefs::file::stat::{
     UF_SETTABLE,
 };
 use sysdefs::fs::mount::MNT_RDONLY;
+use sysdefs::time::_time::Timespec;
 use sysdefs::vm::mman::{MADV_NORMAL, MADV_SEQUENTIAL};
 
 use crate::assert::{kassert, kpanic};
@@ -194,7 +195,6 @@ use crate::fs::vnode::{
 use crate::fs::vops::{Cred, vop_access, vop_islocked};
 use crate::proc::cred::{Ucred, groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::time::tc::{getnanotime, nanotime};
 use crate::vm::aobj::{
     UAO_FLAG_CANFAIL, uao_create, uao_detach, uao_grow, uao_reference, uao_shrink,

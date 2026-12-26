@@ -391,7 +391,7 @@ fn scan(p: &Thread<BenchGlue>, kq: &KqRef<BenchGlue>, out: &mut [Kevent]) -> usi
     let start = core::pin::pin!(Knote::marker(kq));
     let end = core::pin::pin!(Knote::marker(kq));
     let s = kqueue_scan_setup(kq, start.as_ref(), end.as_ref());
-    let mut ts = kernel::time::clock::Timespec::ZERO;
+    let mut ts = sysdefs::time::_time::Timespec::ZERO;
     let n = out.len();
     kqueue_scan(&s, n, out, Some(&mut ts), p).0
 }

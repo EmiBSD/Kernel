@@ -1105,9 +1105,10 @@ pub(crate) mod tests {
     use crate::netinet::ipsec_input::ipsec_common_input;
     use crate::testutil::pages_out;
     use crate::testutil::{crypto_serial, fail_pages, user_bytes};
-    use crate::time::clock::{TICKS, Timespec, ticks};
+    use crate::time::clock::{TICKS, ticks};
     use crate::time::tc;
     use crate::time::timeout::{self, Timeout};
+    use sysdefs::time::_time::Timespec;
 
     pub(crate) const A: u32 = 0x0a00_0001;
     pub(crate) const B: u32 = 0x0a00_0002;

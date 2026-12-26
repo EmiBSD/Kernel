@@ -112,7 +112,7 @@ use crate::fs::lockf::LockfSlot;
 use crate::fs::vnode::{Vattr, Vnode};
 use crate::proc::ProcGlue;
 use crate::proc::cred::CredRef;
-use crate::time::clock::Timespec;
+use sysdefs::time::_time::Timespec;
 
 /// `NFS_COMMIT_PUSH_VALID`: push range valid; values for `n_commitflags`.
 pub const NFS_COMMIT_PUSH_VALID: i32 = 0x0001;

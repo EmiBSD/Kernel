@@ -6125,11 +6125,6 @@ const _: () = {
         UTIME_NOW = -2;
         UTIME_OMIT = -1;
     }
-    // struct timespec
-    c_layout! { Timespec: 16, 8 {
-        tv_sec: 0, 8;
-        tv_nsec: 8, 8;
-    } }
     // struct stat
     c_layout! { Stat: 128, 8 {
         st_mode: 0, 4;
@@ -6150,8 +6145,6 @@ const _: () = {
         __st_birthtim: 112, 16;
     } }
     c_field_sign! {
-        Timespec.tv_sec: signed;
-        Timespec.tv_nsec: signed;
         Stat.st_mode: unsigned;
         Stat.st_dev: signed;
         Stat.st_ino: unsigned;
@@ -17080,11 +17073,20 @@ const _: () = {
         CLOCK_UPTIME = 5;
         CLOCK_BOOTTIME = 6;
     }
+    // struct timespec
+    c_layout! { Timespec: 16, 8 {
+        tv_sec: 0, 8;
+        tv_nsec: 8, 8;
+    } }
     // struct itimerspec
     c_layout! { Itimerspec: 32, 8 {
         it_interval: 0, 16;
         it_value: 16, 16;
     } }
+    c_field_sign! {
+        Timespec.tv_sec: signed;
+        Timespec.tv_nsec: signed;
+    }
 };
 
 // time/pclock.rs: sys/pclock.h

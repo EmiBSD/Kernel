@@ -1016,7 +1016,7 @@ mod tests {
     use super::*;
     use crate::fs::nfs::nfsm_subs::{test_bytes, test_chain, test_lens};
     use crate::net::mbuf::{M_WAIT, MT_DATA, m_get};
-    use crate::time::clock::Timespec;
+    use sysdefs::time::_time::Timespec;
 
     fn writer() -> XdrWriter {
         let m = m_get(M_WAIT, MT_DATA).expect("an mbuf");

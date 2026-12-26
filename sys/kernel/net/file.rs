@@ -117,6 +117,7 @@
 use hal::mem::pool::PoolArc;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocgroup;
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::file::fcntl::FNONBLOCK;
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::file::stat::{S_IFSOCK, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWOTH, S_IWUSR, Stat};
@@ -141,7 +142,6 @@ use crate::net::socket::{
 };
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{sigio_getown, sigio_setown};
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// The operations of a socket file ([`SOCKETOPS`]).
 pub struct SocketFileOps {
@@ -543,7 +543,7 @@ mod tests {
     use crate::net::socket::soshutdown;
     use crate::net::unix::tests::{G, So, pair, recv, send, setup, teardown};
     use crate::testutil::{USER_BASE, user_bytes};
-    use crate::time::clock::Timespec;
+    use sysdefs::time::_time::Timespec;
 
     /// The file of descriptor `fd` of `p`.
     fn fp_of(p: &Thread<G>, fd: i32) -> crate::file::FileRef<TestFiles> {

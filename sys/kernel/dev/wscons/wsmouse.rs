@@ -298,6 +298,7 @@ use sysdefs::dev::wscons::io::{
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
@@ -332,7 +333,6 @@ use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::{tsleep_nsec, wakeup_all};
 use crate::sig::sigio::{sigio_getown, sigio_setown};
-use crate::time::clock::Timespec;
 use crate::time::tc::getnanotime;
 
 /// `WSMOUSE_DEFAULT_PRESSURE`: drivers for touchpads that don't report pressure values can

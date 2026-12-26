@@ -374,6 +374,7 @@ use sysdefs::base::param::{FSCALE, FSHIFT, PZERO};
 use sysdefs::base::syslimits::{_MAXCOMLEN, NZERO};
 use sysdefs::proc::resource::PRIO_MAX;
 use sysdefs::proc::sched::CPUSTATES;
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::pclock::PcLock;
 
 use hal::cpu::clock::ClockFrame;
@@ -398,9 +399,7 @@ use crate::proc::{
     ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
 };
 use crate::sig::{self, Sigctx};
-use crate::time::clock::{
-    Timespec, TimespecExt, hardclock_period, profclock_period, statclock, stathz,
-};
+use crate::time::clock::{TimespecExt, hardclock_period, profclock_period, statclock, stathz};
 use crate::time::clockintr::{
     Clockintr, Clockrequest, Slot, clockintr_advance, clockintr_bind, clockintr_cancel,
     clockrequest_advance,

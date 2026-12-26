@@ -222,6 +222,7 @@ use sysdefs::net::socket::{
 };
 use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP, InAddr};
 use sysdefs::netinet::tcp::TCP_NODELAY;
+use sysdefs::time::_time::Timespec;
 
 use super::nfs::{NFSSVC_ADDSOCK, NFSSVC_NFSD, NfsdArgs, NfsdSrvargs};
 use super::nfs_socket::{nfs_send, nfs_sndlock, nfs_sndunlock};
@@ -252,7 +253,6 @@ use crate::netinet::in_::in_nam2sin;
 use crate::proc::cred::UcredCell;
 use crate::proc::fork::ratecheck;
 use crate::proc::{ProcGlue, Thread, suser};
-use crate::time::clock::Timespec;
 use crate::time::tc::getuptime;
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
 

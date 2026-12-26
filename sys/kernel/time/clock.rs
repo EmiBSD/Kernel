@@ -131,8 +131,10 @@
 //!   bintime` are here, `#[repr(C)]` and `AbiPod` (`sysdefs::abi_pod!`), with the field names
 //!   and types of `<sys/time.h>` (`time_t` and `long` are `i64` on both machines), so
 //!   `bsd`'s `sys/sys/time.rs` names them instead of keeping its own and the system calls
-//!   copy them to and from user space as they are. `sysdefs::time::time_::Timeval` and
-//!   `kernel::file::pipe::Timespec`, the two copies the earlier slices wrote, are these. The
+//!   copy them to and from user space as they are (N9.0.10b: the types are `sysdefs`',
+//!   `sysdefs::time`, and what follows is their traits here, [`TimespecExt`] and its two
+//!   siblings). The copies the earlier slices wrote, `kernel::proc::resource`'s and
+//!   `kernel::file::pipe`'s and later `kernel::sig`'s and `kernel::file::event`'s, are these. The
 //!   in-place macros are methods returning the result (`timespecadd(a, b, &c)` is
 //!   `c = a.add(b)`), the comparisons the derived `Ord` (seconds, then the fraction:
 //!   `timespeccmp`'s and `bintimecmp`'s order), the `BINTIME_TO_*`/`*_TO_BINTIME`,
@@ -159,12 +161,11 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::kernel::HZ;
 use sysdefs::base::syslimits::NZERO;
 use sysdefs::proc::sched::{CP_IDLE, CP_INTR, CP_NICE, CP_SPIN, CP_SYS, CP_USER};
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::time_::{Bintime, Timeval};
 
 /// One second in nanoseconds.
 const NSEC_PER_SEC: i64 = 1_000_000_000;
-
-pub use sysdefs::file::stat::Timespec;
 
 /// `struct timespec`'s arithmetic (`<sys/time.h>`'s macros): the type is `sysdefs`' (decision
 /// 54), `{ sec, nsec }` and `ZERO` are its own, the rest is here.

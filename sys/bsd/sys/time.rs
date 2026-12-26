@@ -89,7 +89,7 @@ pub const ITIMER_PROF: i32 = 2;
 // `struct timezone`, `struct itimerval`, `struct clockinfo` (`kernel::time`), N4.8a (decision
 // 8): the same layouts and field names, `AbiPod` through `sysdefs::abi_pod!`.
 pub use kernel::dev::clock_subr::{ClockYmdhms, POSIX_BASE_YEAR};
-pub use kernel::time::clock::Timespec;
+pub use sysdefs::time::_time::Timespec;
 pub use sysdefs::time::time_::{Bintime, Timeval};
 pub use sysdefs::time::time_::{Clockinfo, Itimerval, Timezone};
 

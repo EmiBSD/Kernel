@@ -4790,7 +4790,7 @@ mod tests {
         let dnp = nfs_nget(fx.mp, &ROOTFH).expect("the root");
         nfstov(&dnp).set_vtype(VDIR);
         // The modification time the servers' directory attributes carry.
-        let _ = dnp.n_mtime.replace(crate::time::clock::Timespec {
+        let _ = dnp.n_mtime.replace(sysdefs::time::_time::Timespec {
             tv_sec: 1000,
             tv_nsec: 0,
         });
@@ -5566,7 +5566,7 @@ mod tests {
         let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
         let np = file(&nt, 0);
         let vp = nfstov(&np);
-        let _ = np.n_mtime.replace(crate::time::clock::Timespec {
+        let _ = np.n_mtime.replace(sysdefs::time::_time::Timespec {
             tv_sec: 1000,
             tv_nsec: 0,
         });

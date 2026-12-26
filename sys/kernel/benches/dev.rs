@@ -199,7 +199,7 @@ use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::dev::wscons::io::WsconsEvent;
-use sysdefs::file::stat::Timespec;
+use sysdefs::time::_time::Timespec;
 
 /// The calls of a primitive per timed call.
 const PRIM: usize = 1000;

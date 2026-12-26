@@ -151,6 +151,7 @@ use hal::sync::rwlock::{Exclusive, Guarded, Witness};
 use hal::sync::sleep::{INFSLP, PCATCH, PWAIT};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::Pid;
 use sysdefs::proc::wait::WCOREFLAG;
 use sysdefs::sig::siginfo::{ILL_BTCFI, SI_USER, Siginfo, Sigval};
@@ -161,6 +162,7 @@ use sysdefs::sig::signal::{
     SIGSTOP, SIGSYS, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGVTALRM, SIGXFSZ,
     SS_DISABLE, SS_ONSTACK, Sig, Sigaction, Sigaltstack, Sigset, sigmask,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::event::{NOTE_SIGNAL, knote_process_locked};
@@ -175,7 +177,7 @@ use crate::proc::{
     zombiefind,
 };
 use crate::sched::{self, NOWAKE, PUSER};
-use sysdefs::base::syslimits::NZERO;
+use crate::time::clock::TimespecExt;
 
 /// `NSIG` as an array length.
 const NSIG_LEN: usize = NSIG as usize;
@@ -457,37 +459,6 @@ impl SigvalWord {
     /// Stores `v`.
     pub fn set(&self, v: Sigval) {
         self.0.store(v.sival_ptr(), Ordering::Relaxed);
-    }
-}
-
-/// `struct timespec` as `__thrsigdivert` reads it from userland.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct UserTimespec {
-    /// `tv_sec`.
-    pub tv_sec: i64,
-    /// `tv_nsec`.
-    pub tv_nsec: i64,
-}
-
-sysdefs::abi_pod!(UserTimespec {
-    tv_sec: i64,
-    tv_nsec: i64
-});
-
-impl UserTimespec {
-    /// `timespecisvalid(ts)`.
-    pub const fn is_valid(&self) -> bool {
-        self.tv_nsec >= 0 && self.tv_nsec < 1_000_000_000
-    }
-
-    /// `TIMESPEC_TO_NSEC(ts)`: saturating at `UINT64_MAX` (a negative `tv_sec` compares as
-    /// the C's unsigned conversion does).
-    pub const fn to_nsec(self) -> u64 {
-        if self.tv_sec as u64 > (u64::MAX - self.tv_nsec as u64) / 1_000_000_000 {
-            return u64::MAX;
-        }
-        (self.tv_sec as u64).wrapping_mul(1_000_000_000) + self.tv_nsec as u64
     }
 }
 
@@ -2173,7 +2144,7 @@ pub fn thrsigdivert<G: ProcGlue>(
     p: &Thread<G>,
     sigmask_: Sigset,
     info: UserPtr<Siginfo>,
-    timeout: UserPtr<UserTimespec>,
+    timeout: UserPtr<Timespec>,
 ) -> Result<i32, Errno> {
     let mut ctx = Sigctx::default();
     let mask = sigmask_ & !sigcantmask();
@@ -2573,14 +2544,14 @@ mod tests {
 
     #[test]
     fn a_user_timespec_converts_as_the_c_macros() {
-        let ts = UserTimespec {
+        let ts = Timespec {
             tv_sec: 2,
             tv_nsec: 5,
         };
         assert!(ts.is_valid());
         assert_eq!(ts.to_nsec(), 2_000_000_005);
         assert!(
-            !UserTimespec {
+            !Timespec {
                 tv_sec: 0,
                 tv_nsec: 1_000_000_000
             }
@@ -2588,7 +2559,7 @@ mod tests {
         );
         // A negative second count is huge as the C's unsigned compare sees it.
         assert_eq!(
-            UserTimespec {
+            Timespec {
                 tv_sec: -1,
                 tv_nsec: 0
             }

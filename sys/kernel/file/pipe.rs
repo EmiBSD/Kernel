@@ -167,6 +167,7 @@ use sysdefs::file::pipe::{
 use sysdefs::file::stat::{S_IFIFO, Stat};
 use sysdefs::net::sockio::{SIOCGPGRP, SIOCSPGRP};
 use sysdefs::sig::signal::SIGIO;
+use sysdefs::time::_time::Timespec;
 
 use hal::cpu::intr::IPL_MPFLOOR;
 use hal::mem::kmbuf::{KmBuf, PageMemory};
@@ -190,7 +191,6 @@ use crate::kern::Kern;
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
 /// `struct timespec` as the pipe keeps its times: the kernel's one (`kernel::time::clock`, N4.8a).
-pub use crate::time::clock::Timespec;
 
 /// `MINPIPESIZE`: below this many buffered bytes a reader wakes a blocked writer (write
 /// blocking hysteresis).

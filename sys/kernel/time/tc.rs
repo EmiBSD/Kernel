@@ -152,7 +152,7 @@
 //! - The `log(LOG_INFO, ...)` of a clock step and `enqueue_randomness` reach `bsd` through
 //!   the `Printf` and `Random` bridges (`hal::prf::log`, `hal::random::enqueue_randomness`).
 
-use crate::time::clock::{BintimeExt, Timespec, TimespecExt};
+use crate::time::clock::{BintimeExt, TimespecExt};
 use core::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence,
 };
@@ -161,6 +161,7 @@ use sysdefs::proc::sysctl::{
     KERN_TIMECOUNTER_CHOICE, KERN_TIMECOUNTER_HARDWARE, KERN_TIMECOUNTER_TICK,
     KERN_TIMECOUNTER_TIMESTEPWARNINGS,
 };
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::time_::{Bintime, Timeval};
 
 use hal::cpu::intr::IPL_CLOCK;

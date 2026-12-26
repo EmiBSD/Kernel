@@ -171,6 +171,7 @@ use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
 use sysdefs::proc::pledge::PLEDGE_EXEC;
 use sysdefs::proc::resource::RLIMIT_DATA;
 use sysdefs::sig::signal::{SIGABRT, SIGTRAP};
+use sysdefs::time::_time::Timespec;
 use sysdefs::vm::mman::{
     MADV_RANDOM, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
 };
@@ -212,7 +213,6 @@ use crate::proc::{
 use crate::sched::wakeup_n;
 use crate::sig::{execsigs, psignal, single_thread_clear, single_thread_set};
 use crate::syscall::refreshcreds;
-use crate::time::clock::Timespec;
 use crate::time::tc::timekeep_object;
 use crate::vm::aobj::{uao_create, uao_reference};
 use crate::vm::km::uvm_map_object_window;

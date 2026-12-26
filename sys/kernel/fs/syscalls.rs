@@ -162,18 +162,12 @@
 //!   pinned syscalls, pledge and the row's `NOLOCK`) and `bsd`'s adapter; the kernel owns the
 //!   rows' flags at N9.1 (D-N5.4-1).
 
-use crate::time::clock::{Timespec, TimespecExt, TimevalExt};
+use crate::time::clock::{TimespecExt, TimevalExt};
 use core::mem::{offset_of, size_of};
 use core::pin::Pin;
 use core::ptr;
 use core::slice;
 use core::sync::atomic::Ordering;
-
-use hal::ds::list::List;
-use hal::mem::malloc::{M_WAITOK, MArray};
-use hal::sync::klock;
-use hal::sync::sleep::INFSLP;
-use hal::user::{UserPtr, bytes_of};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::base::param::MAXPATHLEN;
@@ -201,7 +195,14 @@ use sysdefs::proc::pledge::{
 use sysdefs::proc::resource::RLIMIT_FSIZE;
 use sysdefs::proc::unistd::{R_OK, SEEK_SET, W_OK, X_OK};
 use sysdefs::sig::signal::SIGXFSZ;
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::time_::Timeval;
+
+use hal::ds::list::List;
+use hal::mem::malloc::{M_WAITOK, MArray};
+use hal::sync::klock;
+use hal::sync::sleep::INFSLP;
+use hal::user::{UserPtr, bytes_of};
 
 use super::cache::{cache_purge, cache_purgevfs};
 use super::getcwd::{M_TEMP, vfs_getcwd_common};

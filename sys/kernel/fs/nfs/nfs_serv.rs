@@ -199,7 +199,6 @@ use crate::net::mbuf::{
 };
 use crate::proc::cred::{Ucred, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::time::tc::microboottime;
 use crate::vm::vnode::uvm_vnp_uncache;
 use hal::mem::malloc::{M_WAITOK, MArray};
@@ -210,6 +209,7 @@ use sysdefs::file::dirent::Dirent;
 use sysdefs::fs::mount::{Fhandle, Fid, MNT_RDONLY, MNT_WAIT, Statfs};
 use sysdefs::net::socket::SOCK_DGRAM;
 use sysdefs::proc::unistd::{_PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC};
+use sysdefs::time::_time::Timespec;
 
 /// `va_size` of a `vattr_null`ed `struct vattr` (`(u_quad_t)VNOVAL`): no size given.
 const VNOVAL_SIZE: u64 = u64::MAX;

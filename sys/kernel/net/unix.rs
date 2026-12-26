@@ -241,6 +241,7 @@ use sysdefs::net::socket::{
 use sysdefs::net::un::SockaddrUn;
 use sysdefs::proc::pledge::PLEDGE_UNIX;
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, bounded_arr, rdint};
@@ -271,7 +272,6 @@ use crate::net::socket::{
 };
 use crate::proc::pledge::{pledge_recvfd, pledge_sendfd};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 
 /// Both send and receive buffers are allocated `PIPSIZ` bytes of buffering for stream
 /// sockets, although the total for sender and receiver is actually only `PIPSIZ`.
@@ -1327,7 +1327,7 @@ fn uipc_sense<G: ProcGlue>(so: &Socket<G>, w: &mut SoLocked<'_>, sb: &mut Stat) 
     if s.ino == 0 {
         s.ino = unp_ino_next(tables::<G>());
     }
-    let t: sysdefs::file::stat::Timespec = unp.ctime;
+    let t: sysdefs::time::_time::Timespec = unp.ctime;
     sb.st_atim = t;
     sb.st_mtim = t;
     sb.st_ctim = t;

@@ -351,8 +351,8 @@ const fn flags_of(flags: i32) -> u32 {
 }
 
 /// The legacy uptime as the kernel's.
-const fn kernel_ts(ts: &Timespec) -> kernel::time::clock::Timespec {
-    kernel::time::clock::Timespec {
+const fn kernel_ts(ts: &Timespec) -> sysdefs::time::_time::Timespec {
+    sysdefs::time::_time::Timespec {
         tv_sec: ts.tv_sec,
         tv_nsec: ts.tv_nsec,
     }

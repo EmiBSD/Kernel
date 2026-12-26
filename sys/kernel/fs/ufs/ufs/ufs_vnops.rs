@@ -189,6 +189,7 @@ use sysdefs::proc::unistd::{
     _PC_NAME_MAX, _PC_NO_TRUNC, _PC_REC_INCR_XFER_SIZE, _PC_REC_MAX_XFER_SIZE,
     _PC_REC_MIN_XFER_SIZE, _PC_REC_XFER_ALIGN, _PC_SYMLINK_MAX, _PC_TIMESTAMP_RESOLUTION,
 };
+use sysdefs::time::_time::Timespec;
 
 use super::dinode::{IFDIR, IFLNK, IFMT, IFREG, ISGID, ISUID, MAXSYMLINKLEN_UFS2, Ufsino};
 use super::dir::{DIRBLKSIZ, Direct, Dirtemplate, d_ino, d_name, d_namlen, d_reclen, d_type};
@@ -244,7 +245,6 @@ use crate::fs::vops::{
 };
 use crate::proc::cred::{Ucred, groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::time::tc::getnanotime;
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
 

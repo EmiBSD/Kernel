@@ -171,7 +171,6 @@ use crate::net::mbuf::{
 };
 use crate::proc::ProcGlue;
 use crate::proc::cred::Ucred;
-use crate::time::clock::Timespec;
 use crate::time::tc::gettime;
 use crate::vm::vnode::uvm_vnp_setsize;
 use sysdefs::base::errno::Errno;
@@ -182,6 +181,7 @@ use sysdefs::fs::nfs::rpcv2::{
     RPC_AUTHERR, RPC_CALL, RPC_MISMATCH, RPC_MSGACCEPTED, RPC_MSGDENIED, RPC_REPLY, RPC_VER2,
     RPCAUTH_NULL, RPCAUTH_UNIX,
 };
+use sysdefs::time::_time::Timespec;
 
 /// `nfs_xdrneg1`: the XDR word of -1. Data items converted to xdr at startup, since they are
 /// constant. This is kinda hokey, but may save a little time doing byte swaps.

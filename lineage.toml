@@ -14912,7 +14912,7 @@ license = "Intel's EFI notice"
 rust = "sys/lib/sysdefs/time/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N9.0.10b: the CLOCK_* ids, __CLOCK_TYPE and __CLOCK_PTID (clock_type, clock_ptid) and struct itimerspec, taken from kernel::time. N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
+notes = "N9.0.10b: the CLOCK_* ids, __CLOCK_TYPE and __CLOCK_PTID (clock_type, clock_ptid) and struct itimerspec, taken from kernel::time; struct timespec, which sat in sysdefs::file::stat. N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec::new"
@@ -21753,7 +21753,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/file/stat.rs"
 lz = ["sys/sys/stat.rs"]
 status = "redesigned"
-notes = "N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so kernel::fs::vnops fills the one struct stat; its times are hal's ABI Timespec (kernel::time::clock::Timespec converts into it with From); bsd's sys/sys/mod.rs re-exports it"
+notes = "N9.0.10b: struct timespec is its own header's, sysdefs::time::_time. N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so kernel::fs::vnops fills the one struct stat; its times are hal's ABI Timespec (kernel::time::clock::Timespec converts into it with From); bsd's sys/sys/mod.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/swap.rs"
@@ -29274,12 +29274,12 @@ notes = "N9.0.10b: struct timeval and bintime are sysdefs'; their macros' arithm
 
 [[module.fn]]
 lz = "sys/sys/time.rs::Timespec"
-native = ["sys/lib/sysdefs/file/stat.rs::Timespec"]
+native = ["sys/lib/sysdefs/time/_time.rs::Timespec"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/time.rs::Timespec::new"
-native = ["sys/lib/sysdefs/file/stat.rs::Timespec::new"]
+native = ["sys/lib/sysdefs/time/_time.rs::Timespec::new"]
 kind = "moved"
 
 [[module.fn]]
@@ -30685,7 +30685,7 @@ rust = "sys/kernel/sig/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sig.rs", "sys/sys/signalvar.rs"]
 status = "redesigned"
-notes = "N4.5b: signals over kernel::proc and kernel::sched: struct sigacts (its [m] members a Guarded cell of the process's ps_mtx, a BoxPool sigapl item or process 0's static, held by Process), the generation (cansignal, killpg1, pgsignal, prsignal, psignal, ptsignal, ptsignal_locked over pinned threads, trapsignal), the delivery (setsigctx, cursig, postsig, postsig_done, sigexit, userret), job control and the debugger (process_stop, process_continue, proc_stop_setup/finish, process_suspend_signal, proc_trap), single-threading (proc_suspend_check[_locked], single_thread_set/clear), sigaltstack's words, and the system calls' bodies (sigaction, sigprocmask, sigsuspend, sigaltstack, kill, thrkill, thrsigdivert, nosys); exit1, coredump, sendsig, signotify, PROC_STACK, TCB_GET and initprocess through ProcGlue. bsd's kern_sig.rs keeps the sysent rows, coredump (until N8.9d: sigexit calls kernel::proc::coredump) and (until b2) the sigio registrations; N4.8b: sendsig (the SigDelivery of the running thread for hal::cpu::sig::sendsig), signotify (aston on the thread's machine slot and the glue's cpu_unidle of its CPU) and sys_sigreturn (the PROC_PC check, hal::cpu::sig::sigreturn, sigexit for a bad cookie, the mask less sigcantmask, EJUSTRETURN): ProcGlue::sendsig, signotify and proc_stack are gone"
+notes = "N9.0.10b: UserTimespec, a second struct timespec, is sysdefs' Timespec. N4.5b: signals over kernel::proc and kernel::sched: struct sigacts (its [m] members a Guarded cell of the process's ps_mtx, a BoxPool sigapl item or process 0's static, held by Process), the generation (cansignal, killpg1, pgsignal, prsignal, psignal, ptsignal, ptsignal_locked over pinned threads, trapsignal), the delivery (setsigctx, cursig, postsig, postsig_done, sigexit, userret), job control and the debugger (process_stop, process_continue, proc_stop_setup/finish, process_suspend_signal, proc_trap), single-threading (proc_suspend_check[_locked], single_thread_set/clear), sigaltstack's words, and the system calls' bodies (sigaction, sigprocmask, sigsuspend, sigaltstack, kill, thrkill, thrsigdivert, nosys); exit1, coredump, sendsig, signotify, PROC_STACK, TCB_GET and initprocess through ProcGlue. bsd's kern_sig.rs keeps the sysent rows, coredump (until N8.9d: sigexit calls kernel::proc::coredump) and (until b2) the sigio registrations; N4.8b: sendsig (the SigDelivery of the running thread for hal::cpu::sig::sendsig), signotify (aston on the thread's machine slot and the glue's cpu_unidle of its CPU) and sys_sigreturn (the PROC_PC check, hal::cpu::sig::sigreturn, sigexit for a bad cookie, the mask less sigcantmask, EJUSTRETURN): ProcGlue::sendsig, signotify and proc_stack are gone"
 [[module.fn]]
 lz = "sys/kern/kern_sig.rs::WCOREFLAG"
 native = ["sys/lib/sysdefs/proc/wait.rs::WCOREFLAG"]

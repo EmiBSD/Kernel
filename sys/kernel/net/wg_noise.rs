@@ -125,9 +125,10 @@ use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::{Rwlocked, WriteGuard};
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use sysdefs::base::errno::Errno;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kassert;
-use crate::time::clock::{Timespec, TimespecExt};
+use crate::time::clock::TimespecExt;
 use crate::time::tc::{getnanotime, getnanouptime};
 
 /// `NOISE_PUBLIC_KEY_LEN`.

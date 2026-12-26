@@ -152,6 +152,7 @@ use sysdefs::net::socket::{
 use sysdefs::netinet::in_::{IP_PORTRANGE, IP_PORTRANGE_LOW, IPPORT_RESERVED, IPPROTO_IP};
 use sysdefs::proc::pledge::{PLEDGE_DNS, PLEDGE_RPATH};
 use sysdefs::proc::unistd::SEEK_SET;
+use sysdefs::time::_time::Timespec;
 
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
@@ -179,7 +180,6 @@ use crate::net::socket::{
 };
 use crate::proc::pledge::{pledge_fail, pledge_sendit, pledge_socket, pledge_sockopt};
 use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, Thread, suser, uid_counts};
-use crate::time::clock::Timespec;
 
 /// `sizeof(struct sockaddr_in)` (`<netinet/in.h>`).
 pub const SOCKADDR_IN_SIZE: usize = 16;

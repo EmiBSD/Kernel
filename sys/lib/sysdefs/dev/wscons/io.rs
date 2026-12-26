@@ -95,7 +95,7 @@ use core::mem::size_of;
 
 use crate::base::ioccom::{_io, _ior, _iow, _iowr};
 use crate::dev::wscons::ksym::KbdT;
-use crate::file::stat::Timespec;
+use crate::time::_time::Timespec;
 
 crate::c_abi! {
     after "sys/types.h", "sys/time.h";

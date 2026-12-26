@@ -1989,7 +1989,7 @@ fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f6
         need(tn::connect(&nmp), "connect");
         let dnp = need(nfs_nget(fx.mp, &rootfh), "the root");
         nfstov(&dnp).set_vtype(VDIR);
-        let _ = dnp.n_mtime.replace(kernel::time::clock::Timespec {
+        let _ = dnp.n_mtime.replace(sysdefs::time::_time::Timespec {
             tv_sec: 1000,
             tv_nsec: 0,
         });

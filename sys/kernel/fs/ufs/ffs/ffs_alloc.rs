@@ -122,6 +122,7 @@ use hal::random::arc4random_uniform;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Ino, Mode, Uid};
+use sysdefs::time::_time::Timespec;
 
 use super::ffs_subr::{ffs_clrblock, ffs_fragacct, ffs_isblock, ffs_isfreeblock, ffs_setblock};
 use super::fs::{
@@ -149,7 +150,6 @@ use crate::fs::vnode::{VROOT, Vnode};
 use crate::fs::vops::{Cred, VFS_VGET};
 use crate::proc::ProcGlue;
 use crate::proc::fork::ratecheck;
-use crate::time::clock::Timespec;
 use crate::vm::vnode::uvm_vnp_uncache;
 use libkern::mem::scanc::scanc;
 use libkern::mem::skpc::skpc;

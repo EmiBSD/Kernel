@@ -324,7 +324,7 @@ use sysdefs::dev::wscons::ksym::{
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
-use sysdefs::file::stat::Timespec;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::log::LOG_WARNING;

@@ -168,7 +168,7 @@
 //!   the system calls copy `sysdefs`'s records themselves, where they wrote and read their
 //!   144 and 16 bytes by hand.
 
-use crate::time::clock::{Timespec, TimespecExt, TimevalExt};
+use crate::time::clock::{TimespecExt, TimevalExt};
 use core::ffi::c_void;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
@@ -182,6 +182,7 @@ use sysdefs::proc::resource::{
     RUSAGE_CHILDREN, RUSAGE_SELF, RUSAGE_THREAD, Rlimit, Rusage,
 };
 use sysdefs::sig::signal::{SIGKILL, SIGXCPU};
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::pclock::PcLock;
 use sysdefs::time::time_::Timeval;
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};

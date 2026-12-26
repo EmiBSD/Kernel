@@ -25,7 +25,10 @@
 //! of testfs's switch whose strategy reads and writes the image ([`disk`]).
 
 use core::cell::{Cell, RefCell};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::types::{Daddr, Mode};
+use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_FFS, UfsArgs, VB_WAIT, VB_WRITE};
 
 use std::boxed::Box;
 use std::sync::MutexGuard;
@@ -33,9 +36,6 @@ use std::vec;
 use std::vec::Vec;
 
 use hal::user::{pod_from_bytes, pod_to_bytes};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Daddr, Mode};
-use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_FFS, UfsArgs, VB_WAIT, VB_WRITE};
 
 use super::ffs_subr::{ffs_clrblock, ffs_isblock, ffs_setblock};
 use super::ffs_vfsops::{Ffs, ffs_init, ffs_mountfs, ffs_vget};
@@ -1151,9 +1151,9 @@ pub mod crafted {
     use crate::fs::ufs::ufs::ufs_lookup::DIRCHK;
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, VLNK, Vattr, vn_lock};
     use crate::fs::vops::{VFS_SYNC, vop_read, vop_setattr};
-    use crate::time::clock::Timespec;
     use crate::vm::vnode::tests::{gone, store};
     use crate::vm::vnode::{uvn_attach, uvn_init};
+    use sysdefs::time::_time::Timespec;
 
     /// The file system the disks are of.
     #[derive(Clone, Copy)]
