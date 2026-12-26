@@ -328,6 +328,7 @@ impl TimevalExt for Timeval {
         self.tv_usec >= 0 && self.tv_usec < 1_000_000
     }
 
+    #[inline]
     fn to_nsec(&self) -> u64 {
         if self.tv_sec as u64 > u64::MAX / 1_000_000_000 {
             return u64::MAX;
@@ -339,6 +340,7 @@ impl TimevalExt for Timeval {
         nsecs + (self.tv_usec as u64).wrapping_mul(1000)
     }
 
+    #[inline]
     fn from_nsec(ns: u64) -> Self {
         Self {
             tv_sec: (ns / 1_000_000_000) as i64,

@@ -94,6 +94,7 @@ impl Iovec {
     pub const SIZE: usize = size_of::<Iovec>();
 
     /// An empty iovec.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             iov_base: ptr::null_mut(),
@@ -102,6 +103,7 @@ impl Iovec {
     }
 
     /// The iovec read from its user-space bytes (`copyin`).
+    #[inline]
     pub fn from_bytes(b: &[u8; Self::SIZE]) -> Self {
         let mut base = [0u8; size_of::<usize>()];
         let mut len = [0u8; size_of::<usize>()];
@@ -115,6 +117,7 @@ impl Iovec {
 }
 
 impl Default for Iovec {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }

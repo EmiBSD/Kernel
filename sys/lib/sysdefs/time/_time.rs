@@ -78,11 +78,13 @@ pub const fn clock_encode(r#type: Clockid, id: i32) -> Clockid {
 }
 
 /// `__CLOCK_TYPE(c)`: the clock of a `pthread_getcpuclockid()` id.
+#[inline]
 pub const fn clock_type(c: i32) -> i32 {
     c & 0xfff
 }
 
 /// `__CLOCK_PTID(c)`: the thread of a `pthread_getcpuclockid()` id.
+#[inline]
 pub const fn clock_ptid(c: i32) -> i32 {
     (c >> 12) & 0xfffff
 }
@@ -145,6 +147,7 @@ pub struct Itimerspec {
 
 impl Itimerspec {
     /// All zero.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             it_interval: Timespec::ZERO,
