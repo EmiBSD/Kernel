@@ -100,13 +100,13 @@ use crate::dev::wscons::wskbd::WskbdDev;
 use crate::dev::wscons::wsmouse::WsmouseDev;
 use crate::dev::wscons::wsmux::WsmuxDev;
 use crate::file::descrip::FiledescDev;
-use crate::fs::bio::NODEV;
 use crate::fs::spec::{DevSwitch, register_devsw};
 use crate::net::bpf::BpfDev;
 use crate::net::pf::pf_ioctl::PfDev;
 use crate::proc::ProcGlue;
 use crate::tty::pty::{PtcDev, PtmDev, PtsDev};
 use crate::tty::tty_tty::CttyDev;
+use sysdefs::base::param::NODEV;
 
 /// fuse(4)'s row, `cdev_fuse_init(NFUSE,fuse)`.
 #[cfg(feature = "fuse")]

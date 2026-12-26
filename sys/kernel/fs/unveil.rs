@@ -103,13 +103,13 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock;
 use hal::sync::rwlock::Rwlocked;
 use sysdefs::base::errno::Errno;
+use sysdefs::fs::namei::{
+    UNVEIL_CREATE, UNVEIL_EXEC, UNVEIL_MASK, UNVEIL_READ, UNVEIL_USERSET, UNVEIL_WRITE,
+};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
 
 use super::init::rootvnode;
-use super::namei::{
-    BYPASSUNVEIL, Componentname, HASBUF, ISDOTDOT, Nameidata, PDIRUNLOCK, UNVEIL_CREATE,
-    UNVEIL_EXEC, UNVEIL_MASK, UNVEIL_READ, UNVEIL_USERSET, UNVEIL_WRITE,
-};
+use super::namei::{BYPASSUNVEIL, Componentname, HASBUF, ISDOTDOT, Nameidata, PDIRUNLOCK};
 use super::subr::{vget, vput, vref, vrele};
 use super::vnode::{LK_EXCLUSIVE, LK_RETRY, VDIR, VROOT, Vnode};
 use super::vops::{Cred, vop_lookup};

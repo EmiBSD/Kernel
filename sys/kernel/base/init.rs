@@ -84,7 +84,7 @@ use hal::sync::klock::kernel_unlock;
 use hal::sync::sleep::{INFSLP, PWAIT};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{ALIGNBYTES, PAGE_SIZE};
 use sysdefs::proc::reboot::RB_SINGLE;
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 
@@ -106,9 +106,6 @@ use crate::vm::types::{
 
 /// `initpaths[]`: list of paths to try when searching for "init".
 const INITPATHS: [&[u8]; 3] = [b"/sbin/init\0", b"/sbin/oinit\0", b"/sbin/init.bak\0"];
-
-/// `_ALIGNBYTES`: the vector starts at a word, as every machine's mask rounds.
-const ALIGNBYTES: usize = size_of::<usize>() - 1;
 
 /// `start_init_exec`: semaphore for `start_init()`.
 static START_INIT_EXEC: AtomicI32 = AtomicI32::new(0);

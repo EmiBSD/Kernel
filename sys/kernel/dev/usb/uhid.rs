@@ -98,6 +98,7 @@ use hal::sync::rwlock::Rwlocked;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{pod_to_bytes, zeroed};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::{USB_GET_DEVICEINFO, UsbDeviceInfo};
 use sysdefs::dev::usb::usbhid::UHID_OUTPUT_REPORT;
@@ -124,7 +125,7 @@ use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::{PZERO, sleep_finish, sleep_setup, wakeup_all};
+use crate::sched::{sleep_finish, sleep_setup, wakeup_all};
 use crate::tty::clist::Clist;
 
 /// `UHID_ASLP`: waiting for device data (`sc_state`).

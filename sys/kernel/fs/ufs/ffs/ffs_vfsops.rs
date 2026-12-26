@@ -176,7 +176,18 @@ use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::Ordering;
-use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE, MAXBSIZE, PAGE_SIZE};
+use sysdefs::base::types::{Daddr, Dev, Ino, Mode, Off, Uid, major};
+use sysdefs::dev::disk::DM_OPENBLCK;
+use sysdefs::file::dirent::MAXNAMLEN;
+use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::fs::mount::{
+    Fid, MNAMELEN, MNT_DOOMED, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_QUOTA, MNT_RDONLY, MNT_RELOAD,
+    MNT_UPDATE, MNT_WAIT, MNT_WANTRDWR, Statfs, UfsArgs,
+};
+use sysdefs::fs::quota::MAXQUOTAS;
+use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
 use hal::mem::malloc::MArc;
@@ -184,15 +195,6 @@ use hal::mem::pool::{PR_WAITOK, PoolArc};
 use hal::random::arc4random;
 use hal::sync::sleep::INFSLP;
 use hal::user::{UserPtr, pod_from_bytes};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
-use sysdefs::base::types::{Daddr, Dev, Ino, Mode, Off, Uid, major};
-use sysdefs::file::fcntl::{FREAD, FWRITE};
-use sysdefs::fs::mount::{
-    Fid, MNAMELEN, MNT_DOOMED, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_QUOTA, MNT_RDONLY, MNT_RELOAD,
-    MNT_UPDATE, MNT_WAIT, MNT_WANTRDWR, Statfs, UfsArgs,
-};
-use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use super::ffs_alloc::{ffs_inode_alloc, ffs_inode_free};
 use super::ffs_balloc::ffs_balloc;
@@ -250,11 +252,6 @@ use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::time::tc::gettime;
-use crate::vm::pager::MAXBSIZE;
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::dev::disk::DM_OPENBLCK;
-use sysdefs::file::dirent::MAXNAMLEN;
-use sysdefs::fs::quota::MAXQUOTAS;
 
 /// `sbtry[]`: possible locations for the super-block.
 pub const SBTRY: [i32; 4] = SBLOCKSEARCH;
@@ -823,7 +820,7 @@ fn read_summary<G: ProcGlue>(fs: &Superblock, devvp: &'static Vnode<G>) -> Resul
 
 /// `howmany(x, y)` of the super-block's `int`s (a negative `x` counts as none).
 fn howmany(x: i32, y: i32) -> i32 {
-    crate::file::select::howmany(x.max(0) as usize, y.max(1) as usize) as i32
+    sysdefs::file::select::howmany(x.max(0) as usize, y.max(1) as usize) as i32
 }
 
 /// `ffs_validate`: checks if a super block is sane enough to be mounted.

@@ -279,13 +279,16 @@ use kernel::fs::lockf::{LockfSlot, lf_advlock};
 use kernel::fs::lookup::{namei, ndinit};
 use kernel::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_alloc, vfs_unbusy};
 use kernel::fs::namei::{
-    CREATE, Componentname, FOLLOW, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, MAXPATHLEN,
-    NOCACHE, NiDirp, PDIRUNLOCK, RENAME,
+    CREATE, Componentname, FOLLOW, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, NOCACHE,
+    NiDirp, PDIRUNLOCK, RENAME,
 };
 use kernel::fs::syscalls::{sys_lseek, sys_open, sys_stat};
 use kernel::fs::vnode::{GETCWD_CHECK_ACCESS, LK_NOWAIT, VDIR, VROOT, Vattr};
 use kernel::fs::vnops::{vn_close, vn_open};
 use kernel::fs::vops::{Nd, VFS_ROOT, Vfs};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::base::types::makedev;
 use sysdefs::file::fcntl::{F_POSIX, F_SETLK, F_UNLCK, F_WRLCK, FREAD, Flock, O_RDONLY};
 use sysdefs::proc::unistd::SEEK_SET;
 
@@ -300,8 +303,6 @@ use kernel::fs::vnode::{
 };
 use kernel::fs::vops::{Cred, Vnops, vop_islocked, vop_readdir, vop_unlock};
 use kernel::proc::Thread;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::makedev;
 
 /// Repetitions per bench.
 const REPS: usize = 7;
@@ -1492,9 +1493,10 @@ fn exec_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
 /// N8.9a's row (the module's docs): what a lookup three components under an unveiled
 /// directory asks of unveil(2).
 fn unveil_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
-    use kernel::fs::namei::{Nameidata, UNVEIL_READ, UNVEIL_WRITE};
+    use kernel::fs::namei::Nameidata;
     use kernel::fs::testfs::{Kind, ROOT, test_thread, tree_add, unveil};
     use kernel::fs::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
+    use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
 
     /// What `measure` divides by, this many times over in a sample.
     const MANY: u32 = 500;
@@ -1656,8 +1658,7 @@ fn nfs_srv_proc_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
     use kernel::fs::vops::VFS_VPTOFH;
     use kernel::net::mbuf::{m_devget, mbinit, nmbclust_update};
     use sysdefs::base::syslimits::NGROUPS_MAX;
-    use sysdefs::fs::mount::{ExportArgs, MNT_EXPORTED, Xucred};
-    use sysdefs::fs::mount::{Fhandle, Fid};
+    use sysdefs::fs::mount::{ExportArgs, Fhandle, Fid, MNT_EXPORTED, Xucred};
 
     const ROWS: [&str; 2] = ["nfs.srv.getattr.udp", "nfs.srv.read.8k"];
     if !ROWS.iter().any(|n| wanted(n)) {

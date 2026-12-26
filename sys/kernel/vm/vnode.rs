@@ -292,6 +292,7 @@ use hal::sync::rwlock::{RW_NOSLEEP, RW_WRITE, Rwlocked, Witness, WriteWitness};
 use hal::sync::sleep::{INFSLP, PVM, sched_pause, tsleep_nsec, wakeup};
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use super::object::{ObjKind, ObjRef, Object, pagewait_relock, slot_page};
@@ -301,8 +302,8 @@ use super::page::{
     uvm_pagedequeue, uvm_pagefree, uvm_pagelookup, uvm_pagewait,
 };
 use super::pager::{
-    MAXBSIZE, PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_DOACTCLUST, PGO_FREE, PGO_LOCKED,
-    PGO_NOWAIT, PGO_PDFREECLUST, PGO_SYNCIO, PageSlot, UVMPAGER_MAPIN_READ, UVMPAGER_MAPIN_WAITOK,
+    PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_DOACTCLUST, PGO_FREE, PGO_LOCKED, PGO_NOWAIT,
+    PGO_PDFREECLUST, PGO_SYNCIO, PageSlot, UVMPAGER_MAPIN_READ, UVMPAGER_MAPIN_WAITOK,
     UVMPAGER_MAPIN_WRITE, VM_PAGER_AGAIN, VM_PAGER_BAD, VM_PAGER_ERROR, VM_PAGER_OK, VM_PAGER_PEND,
     VM_PAGER_UNLOCK, uvm_pager_put, uvm_pagermapin, uvm_pagermapout,
 };

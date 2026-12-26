@@ -1850,7 +1850,7 @@ mod tests {
         port(31, Hw::default()).attach_common(true);
         let cn = crate::dev::cons::cn_entry(id);
         assert_eq!(cn.cn_dev.get(), tty_dev(31));
-        cn.cn_dev.set(crate::fs::bio::NODEV);
+        cn.cn_dev.set(sysdefs::base::param::NODEV);
     }
 
     #[test]

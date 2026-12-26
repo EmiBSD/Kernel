@@ -142,20 +142,21 @@ use hal::sync::klock;
 use hal::sync::rwlock::Rwlocked;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslimits::_MAXCOMLEN;
 use sysdefs::base::types::{Dev, Gid, Pid, Uid};
 use sysdefs::file::fcntl::{FWRITE, O_APPEND};
 use sysdefs::fs::mount::Statfs;
+use sysdefs::fs::namei::UNVEIL_WRITE;
 
 use crate::assert::kpanic;
 use crate::fs::lookup::ndinit;
-use crate::fs::namei::{NiDirp, UNVEIL_WRITE};
+use crate::fs::namei::NiDirp;
 use crate::fs::vnode::{IO_APPEND, IO_NOLIMIT, IO_UNIT, VBAD, VREG, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
 use crate::fs::vops::{Cred, VFS_STATFS, vop_unlock};
 use crate::proc::resource::{Tusage, calctsru, tuagg_get_process};
 use crate::proc::{PS_CONTROLT, ProcGlue, Process, Thread};
 use crate::time::clock;
-use sysdefs::base::syslimits::_MAXCOMLEN;
 
 /// `comp_t`: a 3 bits base 8 exponent, 13 bit fraction "floating point" number; units are
 /// 1/[`AHZ`] seconds.

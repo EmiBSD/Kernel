@@ -179,8 +179,8 @@ use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::SHRT_MAX;
-use sysdefs::base::param::OpenBSD;
-use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX, PATH_MAX};
+use sysdefs::base::param::{MAXHOSTNAMELEN, MAXPATHLEN, NODEV, OpenBSD, PAGE_MASK, PAGE_SIZE};
+use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX};
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::dev::disklabel::{MAXPARTITIONS, RAW_PART};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
@@ -541,19 +541,12 @@ fn ptrtoint64<T: ?Sized>(x: &T) -> u64 {
     ptr::from_ref(x).cast::<u8>().addr() as u64
 }
 
-/// `MAXHOSTNAMELEN` (`<sys/param.h>`): the size of `hostname` and `domainname`, the NUL
-/// included.
-pub const MAXHOSTNAMELEN: usize = 256;
 /// `KERN_PROCSLOP`: try over estimating by 5 procs.
 const KERN_PROCSLOP: usize = 5;
 /// `MAXPHYS` (`<sys/param.h>`): the largest raw I/O transfer.
 const MAXPHYS: usize = 64 * 1024;
 /// `VMMAP_MAXLEN`: arbitrary but reasonable limit for one iteration.
 const VMMAP_MAXLEN: usize = MAXPHYS;
-/// `MAXPATHLEN` (`<sys/param.h>`).
-const MAXPATHLEN: usize = PATH_MAX;
-/// `NODEV` (`<sys/param.h>`): a non-existent device.
-const NODEV: Dev = -1;
 /// `M_SYSCTL` (`<sys/malloc.h>`): sysctl buffers (persistent storage).
 pub(crate) use sysdefs::base::malloc::M_SYSCTL;
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
@@ -726,7 +719,7 @@ static MAXPARTITIONS_VAR: AtomicI32 = AtomicI32::new(MAXPARTITIONS as i32);
 /// `raw_part`: the 'c' partition.
 static RAW_PART_VAR: AtomicI32 = AtomicI32::new(RAW_PART as i32);
 /// `fscale`, read-only: the scheduler's constant.
-static FSCALE: AtomicI32 = AtomicI32::new(crate::sched::FSCALE as i32);
+static FSCALE: AtomicI32 = AtomicI32::new(sysdefs::base::param::FSCALE as i32);
 
 /// `kern_vars[]`: the `kern` integers `sysctl_bounded_arr` serves. Two of the C's entries are
 /// arms of the dispatcher, whose variables each glue has its own (`maxvnodes`, `tty_count`).
@@ -2211,11 +2204,6 @@ pub fn sysctl_proc_args<G: ProcGlue>(
     drop(buf);
     error
 }
-
-/// `PAGE_SIZE` of the machine.
-const PAGE_SIZE: usize = hal::arch::current::param::PAGE_SIZE;
-/// `PAGE_MASK` of the machine.
-const PAGE_MASK: usize = hal::arch::current::param::PAGE_MASK;
 
 /// `uvm_io`'s uio for a read of another address space into a kernel buffer (the C's
 /// `UIO_SYSSPACE`, `UIO_READ` uio over one iovec): `uiomove` fills the buffer in order.

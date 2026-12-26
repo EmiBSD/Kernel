@@ -48,21 +48,48 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/filedesc.h>`: `OFILESIZE`, the one name of the header a program uses outside
-//! `_KERNEL` that the kernel's descriptor table (`kernel::file::descrip`) does not define.
+//! `<sys/filedesc.h>`: the sizes of a descriptor table, the flags of a descriptor and of the
+//! table.
 //!
 //! Upstream: sys/sys/filedesc.h @ 3ce1f3f79392
 //! LZ: sys/sys/filedesc.rs@e8249449d905
 //!
+//! `struct filedesc` and `NDREDUCE()`, `NDHISLOTS()` and `NDLOSLOTS()` are
+//! `kernel::file::descrip`'s: the kernel's own table and the arithmetic of its bit maps.
+//!
 //! ## Redesign
-//! - N9.0.1: moved out of `bsd` before it is deleted, unchanged (`bsd`'s `sys/filedesc.rs`
+//! - N9.0.1: `OFILESIZE` moved out of `bsd` before it is deleted, unchanged (`bsd`'s `sys/filedesc.rs`
 //!   re-exports it).
+//! - N9.0.10b: the other constants moved from `kernel::file::descrip`, values unchanged.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
 crate::c_abi! {
     after "sys/types.h", "sys/queue.h", "sys/mutex.h", "sys/rwlock.h";
 }
+
+/// `NDFILE`: descriptors in the initial table.
+pub const NDFILE: usize = 20;
+/// `NDEXTENT`: the first expansion (250 bytes in 256-byte alloc).
+pub const NDEXTENT: usize = 50;
+/// `NDENTRIES`: 32 fds per entry.
+pub const NDENTRIES: usize = 32;
+/// `NDENTRYMASK`.
+pub const NDENTRYMASK: usize = NDENTRIES - 1;
+/// `NDENTRYSHIFT`: bits per entry.
+pub const NDENTRYSHIFT: usize = 5;
+
+/// `UF_EXCLOSE`: auto-close on exec.
+pub const UF_EXCLOSE: u8 = 0x01;
+/// `UF_PLEDGED`: opened after `pledge(2)`.
+pub const UF_PLEDGED: u8 = 0x02;
+/// `UF_FORKCLOSE`: auto-close on fork.
+pub const UF_FORKCLOSE: u8 = 0x04;
+/// `UF_PLEDGEOPEN`: opened with `__pledge_open()`.
+pub const UF_PLEDGEOPEN: u8 = 0x08;
+
+/// `FD_ADVLOCK`: may hold a POSIX adv. lock (`fd_flags`).
+pub const FD_ADVLOCK: i32 = 0x01;
 
 /// `OFILESIZE`: storage required per open file descriptor (`struct file *` and its flags'
 /// `char`).

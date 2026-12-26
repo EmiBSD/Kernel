@@ -164,10 +164,11 @@ use crate::net::socket::{
 };
 use crate::proc::cred::Ucred;
 use crate::proc::{ProcGlue, Thread, tfind};
-use crate::sched::{NOWAKE, PZERO};
+use crate::sched::NOWAKE;
 use crate::sig::{sigignore, sigpending};
 use crate::time::clock::sec_to_nsec;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::Pid;
 use sysdefs::fs::mount::{
     NFSMNT_DUMBTIMR, NFSMNT_INT, NFSMNT_NFSV3, NFSMNT_NOCONN, NFSMNT_RCVLOCK, NFSMNT_SNDLOCK,

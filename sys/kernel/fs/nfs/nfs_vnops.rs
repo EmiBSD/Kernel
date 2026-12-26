@@ -171,12 +171,15 @@ use hal::random::arc4random_buf;
 use hal::sync::klock;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{DEV_BSIZE, MAXPATHLEN, PAGE_SIZE};
 use sysdefs::base::syslimits::{LINK_MAX, NAME_MAX};
 use sysdefs::base::types::{Daddr, Register, major, minor};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, dirent_recsize, iftodt};
 use sysdefs::file::fcntl::{FREAD, FWRITE, Flock, O_EXCL};
-use sysdefs::fs::mount::{MNT_RDONLY, MNT_WAIT};
+use sysdefs::fs::mount::{
+    MNT_RDONLY, MNT_WAIT, NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3,
+    NFSMNT_RDIRPLUS,
+};
 use sysdefs::proc::unistd::{
     _PC_2_SYMLINKS, _PC_ALLOC_SIZE_MIN, _PC_CHOWN_RESTRICTED, _PC_FILESIZEBITS, _PC_LINK_MAX,
     _PC_NAME_MAX, _PC_NO_TRUNC, _PC_REC_INCR_XFER_SIZE, _PC_REC_MAX_XFER_SIZE,
@@ -231,7 +234,6 @@ use crate::fs::getcwd::M_TEMP;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{lookup_dotdot, lookup_relock};
 use crate::fs::mount::Mount;
-use crate::fs::namei::MAXPATHLEN;
 use crate::fs::namei::{
     CREATE, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK, RENAME,
     SAVENAME, WANTPARENT,
@@ -250,10 +252,6 @@ use crate::proc::cred::{CredRef, Ucred, crdup};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::{getnanotime, gettime};
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
-use sysdefs::base::param::DEV_BSIZE;
-use sysdefs::fs::mount::{
-    NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3, NFSMNT_RDIRPLUS,
-};
 
 /// `NFSV3_WCCRATTR`: `*flagp` of `nfsm_wcc_data`: answer the post-op attribute flag.
 const NFSV3_WCCRATTR: i32 = 0;
@@ -3155,7 +3153,7 @@ fn readdirplus_pack<G: ProcGlue>(
                             }
                             let vtype = np.n_vattr.read().va_type;
                             pack.set_type(iftodt(vttoif(vtype)));
-                            if pack.name().len() <= crate::fs::namei::NAMECACHE_MAXLEN {
+                            if pack.name().len() <= sysdefs::fs::namei::NAMECACHE_MAXLEN {
                                 cache_purge(vp);
                                 nfs_cache_enter(vp, dnp, Some(np), pack.name());
                             }

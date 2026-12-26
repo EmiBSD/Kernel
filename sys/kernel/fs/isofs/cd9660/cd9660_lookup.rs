@@ -84,7 +84,7 @@
 //!   the C holds `bp`, and released where the C releases it; `cd9660_bufatoff` is
 //!   `bread_whole_or_release` of the directory's vnode.
 //! - The directory node is `vtoi`'s counted handle (a count pair per lookup, ROADMAP N12's
-//!   row), its offsets words; `iso_nchstats` is a static of the kernel's `Nchstats`; LZ's
+//!   row), its offsets words; `iso_nchstats` is a static of the kernel's `NchstatsAtomic`; LZ's
 //!   private `vmount` is the UFS layer's shared one (`ufs_lookup.rs`, msdosfs's too). 0
 //!   `unsafe` (LZ: 2).
 
@@ -98,7 +98,7 @@ use sysdefs::fs::mount::MNT_RDONLY;
 use crate::assert::kpanic;
 use crate::fs::bio::{bread_whole_or_release, brelse};
 use crate::fs::buf::BufRef;
-use crate::fs::cache::{Nchstats, cache_enter, cache_lookup};
+use crate::fs::cache::{NchstatsAtomic, cache_enter, cache_lookup};
 use crate::fs::isofs::cd9660::cd9660_extern::{ISO_FTYPE_RRIP, blkoff, blksize, lblkno};
 use crate::fs::isofs::cd9660::cd9660_node::{Doff, IsoNode, isodirino, vtoi};
 use crate::fs::isofs::cd9660::cd9660_rrip::cd9660_rrip_getname;
@@ -129,7 +129,7 @@ enum Scan {
 }
 
 /// `iso_nchstats`.
-pub static ISO_NCHSTATS: Nchstats = Nchstats::new();
+pub static ISO_NCHSTATS: NchstatsAtomic = NchstatsAtomic::new();
 
 /// The token a scan holds, which it holds whenever it reads a record (the C's `bp`).
 fn held(bp: Option<&BufRef>) -> &BufRef {

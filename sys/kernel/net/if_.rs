@@ -318,30 +318,13 @@ use core::any::Any;
 use core::mem::size_of;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use sysdefs::base::limits::USHRT_MAX;
-use sysdefs::net::route::RTLABEL_LEN;
-use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
-use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
-use sysdefs::netinet6::in6_var::SIOCDIFADDR_IN6;
-
-use hal::cpu::intr::IPL_NET;
-use hal::ds::link::Link as HalLink;
-use hal::ds::link::SaBytes;
-use hal::ds::list::List;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
-use hal::mem::pool::BoxPool;
-use hal::sync::mutex::Mutexed;
-use hal::sync::netlock::{NETLOCK, NetHeld, NetReader};
-use hal::sync::once::OnceStatic;
-use hal::sync::rwlock::{Guarded, RW_READ, RW_WRITE, RawRwlock, WriteWitness};
-use hal::sync::slot::ReadMostly;
-use hal::sync::smr::{self, SmrLink, SmrLinked, SmrPtr, SmrRead};
-use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocparm_len;
 use sysdefs::base::kernel::HZ;
+use sysdefs::base::limits::USHRT_MAX;
 use sysdefs::base::malloc::M_IFGROUP;
 use sysdefs::base::types::SaFamily;
+use sysdefs::file::select::NBBY;
 use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT};
 use sysdefs::net::if_::{
     IF_HDRPRIO_MAX, IF_HDRPRIO_MIN, IF_HDRPRIO_OUTER, IF_HDRPRIO_PACKET, IF_HDRPRIO_PAYLOAD,
@@ -354,7 +337,7 @@ use sysdefs::net::if_::{
     IfSffpage, IfTimeval, Ifconf, IfgAttrib, IfgReq, Ifgroupreq, Ifreq, SDL_DATA_OFFSET,
     SockaddrDl,
 };
-use sysdefs::net::route::{RTF_BLACKHOLE, RTF_REJECT, RTP_ANY};
+use sysdefs::net::route::{RTF_BLACKHOLE, RTF_REJECT, RTLABEL_LEN, RTP_ANY};
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_LINK, AF_MAX, RT_TABLEID_MAX, Sockaddr};
 use sysdefs::net::sockio::{
     SIOCADDMULTI, SIOCAIFADDR, SIOCAIFGROUP, SIOCDELLABEL, SIOCDELMULTI, SIOCDIFADDR, SIOCDIFGROUP,
@@ -370,6 +353,22 @@ use sysdefs::net::sockio::{
     SIOCSPWE3CTRLWORD, SIOCSPWE3FAT, SIOCSPWE3NEIGHBOR, SIOCSRXHPRIO, SIOCSTXHPRIO,
     SIOCSVNETFLOWID, SIOCSVNETID,
 };
+use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
+use sysdefs::netinet6::in6_var::{SIOCAIFADDR_IN6, SIOCDIFADDR_IN6};
+
+use hal::cpu::intr::IPL_NET;
+use hal::ds::link::Link as HalLink;
+use hal::ds::link::SaBytes;
+use hal::ds::list::List;
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
+use hal::mem::pool::BoxPool;
+use hal::sync::mutex::Mutexed;
+use hal::sync::netlock::{NETLOCK, NetHeld, NetReader};
+use hal::sync::once::OnceStatic;
+use hal::sync::rwlock::{Guarded, RW_READ, RW_WRITE, RawRwlock, WriteWitness};
+use hal::sync::slot::ReadMostly;
+use hal::sync::smr::{self, SmrLink, SmrLinked, SmrPtr, SmrRead};
+use hal::user::UserPtr;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
@@ -424,9 +423,6 @@ pub(crate) use sysdefs::base::malloc::M_DEVBUF;
 
 /// The offset of `sa_data` in a `struct sockaddr` (after `sa_len` and `sa_family`).
 const SA_DATA_OFFSET: usize = 2;
-
-/// The bits of a byte (`NBBY`).
-const NBBY: usize = 8;
 
 /// The size of the C's `struct if_idxmap_dtor` on LP64 (a `struct smr_entry` of three
 /// pointers and the map's pointer), which the used-index bitmap is at least as long as (the

@@ -112,6 +112,7 @@ use core::ptr;
 
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::syslimits::{NAME_MAX, SYMLOOP_MAX};
 use sysdefs::file::fcntl::AT_FDCWD;
 use sysdefs::fs::mount::{VB_READ, VB_WAIT};
@@ -121,10 +122,9 @@ use super::init::rootvnode;
 use super::mount::{Mount, vfs_busy, vfs_unbusy};
 use super::namei::{
     BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, CREATE, Componentname, DELETE, EXECPATH, FOLLOW,
-    HASBUF, ISDOTDOT, ISLASTCN, ISSYMLINK, KERNELPATH, LOCKLEAF, LOCKPARENT, MAKEENTRY, MAXPATHLEN,
-    MODMASK, NO_PATHBUF, NOCACHE, NOCROSSMOUNT, Nameidata, NiDirp, PDIRUNLOCK, PathBuf, RDONLY,
-    REALPATH, RENAME, RENAMED, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT,
-    pathbuf_get,
+    HASBUF, ISDOTDOT, ISLASTCN, ISSYMLINK, KERNELPATH, LOCKLEAF, LOCKPARENT, MAKEENTRY, MODMASK,
+    NO_PATHBUF, NOCACHE, NOCROSSMOUNT, Nameidata, NiDirp, PDIRUNLOCK, PathBuf, RDONLY, REALPATH,
+    RENAME, RENAMED, REQUIREDIR, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
 };
 use super::subr::{vput, vrecycle, vref, vrele};
 use super::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
@@ -1375,9 +1375,7 @@ mod tests {
 
     use super::*;
     use crate::fs::cache::cache_purge;
-    use crate::fs::namei::{
-        CREATE, LOOKUP, MAXPATHLEN, Nameidata, SAVENAME, UNVEIL_PLEDGEOPEN, UNVEIL_READ,
-    };
+    use crate::fs::namei::{CREATE, LOOKUP, Nameidata, SAVENAME};
     use crate::fs::testfs::{
         self, A, B, C, D, F, Kind, LONG, N, NAMES, ROOT, TestGlue, any_locked, node_of,
         test_thread, tree_add, usecounts,
@@ -1385,6 +1383,8 @@ mod tests {
     use crate::fs::unveil::unveil_destroy;
     use crate::fs::vops::{vop_abortop, vop_islocked};
     use crate::testutil::{set_copy_kernel, with_pledge};
+    use sysdefs::base::param::MAXPATHLEN;
+    use sysdefs::fs::namei::{UNVEIL_PLEDGEOPEN, UNVEIL_READ};
 
     type G = TestGlue;
 

@@ -63,8 +63,11 @@
 //! - N9.0.1: `OFILESIZE` is `sysdefs::file::filedesc`'s, re-exported.
 
 pub use kernel::file::descrip::{
+    fdpassertlocked, fdplock, fdpunlock, ndhislots, ndloslots, ndreduce,
+};
+pub use sysdefs::file::filedesc::{
     FD_ADVLOCK, NDENTRIES, NDENTRYMASK, NDENTRYSHIFT, NDEXTENT, NDFILE, UF_EXCLOSE, UF_FORKCLOSE,
-    UF_PLEDGED, UF_PLEDGEOPEN, fdpassertlocked, fdplock, fdpunlock, ndhislots, ndloslots, ndreduce,
+    UF_PLEDGED, UF_PLEDGEOPEN,
 };
 
 pub use sysdefs::file::filedesc::OFILESIZE;

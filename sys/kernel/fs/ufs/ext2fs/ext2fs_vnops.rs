@@ -343,7 +343,7 @@ pub fn ext2fs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Re
     // this doesn't belong here
     vap.va_blocksize = match vp.vtype() {
         VBLK => PAGE_SIZE as i64, // BLKDEV_IOSIZE
-        VCHR => crate::vm::pager::MAXBSIZE as i64,
+        VCHR => sysdefs::base::param::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
     vap.va_bytes = u64::from(d.i_e2fs_nblock()) << sysdefs::base::param::DEV_BSHIFT;

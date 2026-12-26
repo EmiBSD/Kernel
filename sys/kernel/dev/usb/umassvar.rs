@@ -83,6 +83,7 @@
 
 use hal::mem::malloc::{MArc, MArray};
 use hal::sync::mutex::Mutexed;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::dev::usb::usb::{UByte, UDWord};
 
 use crate::assert::kpanic;
@@ -90,7 +91,6 @@ use crate::dev::device::DevRef;
 use crate::dev::scsi::scsiconf::XsBox;
 use crate::dev::usb::usbdi::UsbdStatus;
 use crate::dev::usb::usbdivar::{DeviceRef, IfaceRef, PipeRef, XferRef};
-use crate::vm::io::MAXBSIZE;
 
 /* Generic definitions */
 

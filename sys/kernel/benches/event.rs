@@ -67,15 +67,15 @@ use kernel::file::event::{
     kqpoll_done, kqpoll_init, kqueue_alloc, kqueue_alloc_for, kqueue_init, kqueue_register,
     kqueue_scan, kqueue_scan_setup, thread_kq,
 };
-use kernel::file::select::{
-    FdMask, POLLIN, Pollfd, ppollcollect, ppollregister, pselcollect, pselregister,
-};
+use kernel::file::select::{ppollcollect, ppollregister, pselcollect, pselregister};
 use kernel::file::{DTYPE_PIPE, File, FileOps};
 use kernel::proc::resource::{self, PlimitRef};
 use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
+use sysdefs::file::poll::{POLLIN, Pollfd};
+use sysdefs::file::select::FdMask;
 
 // ---------------------------------------------------------------------------------------
 // The harness (vm.rs's).

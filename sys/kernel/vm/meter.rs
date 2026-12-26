@@ -164,7 +164,10 @@ pub fn uvm_sysctl<G: ProcGlue>(
     match top {
         VM_LOADAVG => rdstruct(
             req,
-            &loadavg_bytes((crate::sched::averunnable(), i64::from(crate::sched::FSCALE))),
+            &loadavg_bytes((
+                crate::sched::averunnable(),
+                i64::from(sysdefs::base::param::FSCALE),
+            )),
         ),
 
         VM_METER => rdstruct(req, &vmtotal_bytes(&uvm_total::<G>())),

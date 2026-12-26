@@ -88,6 +88,7 @@
 //!   per `biowait`, one per `brelse`.
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::base::types::Daddr;
 
 use super::dinode::{NDADDR, NIADDR};
@@ -100,9 +101,6 @@ use crate::fs::buf::{B_DELWRI, B_DONE, B_READ, BufRef};
 use crate::fs::vnode::Vnode;
 use crate::fs::vops::{IoBuf, vop_strategy};
 use crate::proc::ProcGlue;
-
-/// `MAXBSIZE`: the largest transfer (`<sys/param.h>`).
-const MAXBSIZE: i32 = 64 * 1024;
 
 /// `ufs_bmap` (`vop_bmap`): the device vnode and the disk block of logical block `bn`.
 pub fn ufs_bmap<G: ProcGlue>(
@@ -168,7 +166,7 @@ fn bmaparray<G: ProcGlue>(
         // to be 1 block less so that we don't create a block larger than the device can
         // handle.
         *runp = 0;
-        maxrun = MAXBSIZE / mp.iosize() as i32 - 1;
+        maxrun = MAXBSIZE as i32 / mp.iosize() as i32 - 1;
     }
 
     let mut a = [Indir::default(); NIADDR + 1];

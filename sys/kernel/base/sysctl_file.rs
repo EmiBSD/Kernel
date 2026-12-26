@@ -850,7 +850,7 @@ mod tests {
     use sysdefs::netinet::in_::{IPPROTO_UDP, InAddr};
 
     use super::*;
-    use crate::file::descrip::{UF_EXCLOSE, falloc, fdfree, fdinsert};
+    use crate::file::descrip::{falloc, fdfree, fdinsert};
     use crate::file::event::{Knote, kqueue_init, sys_kqueue};
     use crate::file::pipe::Pipes;
     use crate::file::uio::Uio;
@@ -863,6 +863,7 @@ mod tests {
     use crate::netinet::udp_usrreq::testudp;
     use crate::proc::cred::Ucred;
     use crate::testutil::{self, TestFileData, USER_BASE, user_bytes};
+    use sysdefs::file::filedesc::UF_EXCLOSE;
 
     type G = TestGlue;
     type Fp = FileRef<TestFiles>;

@@ -116,6 +116,7 @@
 use core::sync::atomic::Ordering;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXINTERP;
 use sysdefs::file::fcntl::{AT_FDCWD, FREAD};
 
 use crate::file::FileRef;
@@ -131,8 +132,6 @@ use crate::proc::{ProcGlue, Thread};
 pub const EXEC_SCRIPT_MAGIC: &[u8; EXEC_SCRIPT_MAGICLEN] = b"#!";
 /// `EXEC_SCRIPT_MAGICLEN`: the length of the magic.
 pub const EXEC_SCRIPT_MAGICLEN: usize = 2;
-/// `MAXINTERP` (`<sys/param.h>`): the longest interpreter line, with its magic and newline.
-pub const MAXINTERP: usize = 128;
 /// `EXEC_SCRIPT_HDRSZ`: the header the exec switch reads for a script: the magic, a space,
 /// the interpreter line (`MAXINTERP`) and its newline.
 pub const EXEC_SCRIPT_HDRSZ: usize = EXEC_SCRIPT_MAGICLEN + 1 + MAXINTERP + 1;

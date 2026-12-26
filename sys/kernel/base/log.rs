@@ -200,7 +200,9 @@ use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::_iow;
 use sysdefs::base::malloc::{M_LOG, M_TEMP};
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::{Dev, Pid};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::sig::signal::SIGIO;
 
@@ -213,10 +215,8 @@ use crate::file::event::{
 use crate::file::uio::{Iovec, Uio, UioMove, UioRw, UioSeg};
 use crate::file::{FileRef, FileSlot};
 use crate::proc::{ProcGlue, Thread, suser};
-use crate::sched::PZERO;
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_init};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 // <sys/syslog.h>
 

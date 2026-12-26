@@ -1265,7 +1265,7 @@ mod tests {
         // NODEV is all ones: bit 31 and the low half read back whole, apart from the mark.
         for dev in [
             sysdefs::base::types::makedev(4, 2),
-            super::super::bio::NODEV,
+            sysdefs::base::param::NODEV,
         ] {
             let Some(si) = MBox::new(M_VNODE, M_WAITOK, Specinfo::new(dev, 0, None)) else {
                 panic!("no memory for a specinfo");

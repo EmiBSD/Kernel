@@ -138,34 +138,31 @@
 use crate::time::clock::TimespecExt;
 use core::ptr;
 use core::sync::atomic::Ordering;
-use sysdefs::netinet::in_::IP_PORTRANGE;
-use sysdefs::netinet::in_::IP_PORTRANGE_LOW;
-use sysdefs::netinet::in_::IPPORT_RESERVED;
-use sysdefs::netinet::in_::IPPROTO_IP;
-
-use hal::sync::sleep::{INFSLP, PCATCH};
-use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::UCHAR_MAX;
+use sysdefs::base::param::{MAXHOSTNAMELEN, MAXPATHLEN};
 use sysdefs::base::syslimits::IOV_MAX;
 use sysdefs::file::fcntl::{F_GETLK, F_POSIX, F_UNLCK, F_WRLCK, FNONBLOCK, FREAD, FWRITE, Flock};
+use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, Cmsghdr, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_OOB, MSG_WAITFORONE,
     Mmsghdr, Msghdr, SO_ACCEPTCONN, SOCK_CLOEXEC, SOCK_CLOFORK, SOCK_DGRAM, SOCK_DNS,
     SOCK_NONBLOCK, SOCK_NONBLOCK_INHERIT, SOCK_STREAM, SOCK_TYPE_MASK, cmsg_align,
 };
+use sysdefs::netinet::in_::{IP_PORTRANGE, IP_PORTRANGE_LOW, IPPORT_RESERVED, IPPROTO_IP};
 use sysdefs::proc::pledge::{PLEDGE_DNS, PLEDGE_RPATH};
 use sysdefs::proc::unistd::SEEK_SET;
 
+use hal::sync::sleep::{INFSLP, PCATCH};
+use hal::user::UserPtr;
+
 use crate::assert::kpanic;
-use crate::base::sysctl::{MAXHOSTNAMELEN, with_domainname};
-use crate::file::descrip::{
-    UF_EXCLOSE, UF_FORKCLOSE, closef, falloc, fd_getfile, fdinsert, fdplock, fdpunlock, fdremove,
-};
+use crate::base::sysctl::with_domainname;
+use crate::file::descrip::{closef, falloc, fd_getfile, fdinsert, fdplock, fdpunlock, fdremove};
 use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg, iovec_resid};
 use crate::file::{DTYPE_SOCKET, File, FileGlue, FileRef, LockOwner};
 use crate::fs::lookup::{namei, ndinit};
-use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, MAXPATHLEN, NOFOLLOW, NiDirp, pathbuf_get};
+use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, NOFOLLOW, NiDirp, pathbuf_get};
 use crate::fs::subr::vput;
 use crate::fs::vnode::{VREG, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_advlock, vop_getattr, vop_read};
@@ -1601,10 +1598,11 @@ mod tests {
 
     use super::*;
     use crate::file::DTYPE_VNODE;
-    use crate::file::descrip::{UF_PLEDGED, fd_getfile_flags, sys_close};
+    use crate::file::descrip::{fd_getfile_flags, sys_close};
     use crate::net::domain::net;
     use crate::net::unix::tests::{G, file, setup, teardown};
     use crate::testutil::{USER_BASE, USER_LEN, file_log, user_bytes, with_pledge};
+    use sysdefs::file::filedesc::UF_PLEDGED;
 
     /// The tests' user memory: 64 KiB of the double's range of the memory file system's
     /// image, which the tests holding `MEMORY` (`setup`'s guard, mfs's and the UNIX domain's
@@ -2683,7 +2681,8 @@ mod tests {
     #[test]
     fn the_netinet_constants_are_the_headers() {
         use core::mem::offset_of;
-        use sysdefs::netinet::in_::{self as h, SockaddrIn};
+        use sysdefs::netinet::in_ as h;
+        use sysdefs::netinet::in_::SockaddrIn;
         use sysdefs::netinet6::in6::SockaddrIn6;
 
         assert_eq!(i32::from(super::IPPORT_RESERVED), h::IPPORT_RESERVED);

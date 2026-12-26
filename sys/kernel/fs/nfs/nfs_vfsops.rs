@@ -128,6 +128,7 @@ use hal::mem::pool::AnyArc;
 use hal::sync::sleep::tsleep_nsec;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXBSIZE, NODEV};
 use sysdefs::base::types::{Ino, Uid};
 use sysdefs::file::dirent::MAXNAMLEN;
 use sysdefs::fs::mount::{
@@ -136,6 +137,7 @@ use sysdefs::fs::mount::{
     NFSMNT_NFSV3, NFSMNT_NOCONN, NFSMNT_RDIRPLUS, NFSMNT_READAHEAD, NFSMNT_READDIRSIZE,
     NFSMNT_RETRANS, NFSMNT_RSIZE, NFSMNT_SOFT, NFSMNT_TIMEO, NFSMNT_WSIZE, NfsArgs, Statfs,
 };
+use sysdefs::net::socket::SOCK_DGRAM;
 
 use super::nfs::{
     NFS_DEFRAHEAD, NFS_DIRBLKSIZ, NFS_MAXATTRTIMO, NFS_MAXGRPS, NFS_MAXRAHEAD, NFS_MAXREXMIT,
@@ -171,8 +173,6 @@ use crate::proc::{ProcGlue, Thread};
 use crate::sched::NOWAKE;
 use crate::time::clock::sec_to_nsec;
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
-use crate::vm::io::MAXBSIZE;
-use sysdefs::net::socket::SOCK_DGRAM;
 
 /// The NFS client of the glue `G`: `nfs_vfsops` ([`NfsVfs::VFS`]).
 pub struct NfsVfs<G>(PhantomData<fn() -> G>);
@@ -370,10 +370,6 @@ pub fn nfs_fsinfo<G: ProcGlue>(
     fsinfo_apply(nmp, &fsp);
     Ok(())
 }
-
-/// `NODEV` (`<sys/param.h>`), read by the diskless boot only.
-#[cfg(feature = "nfsclient")]
-const NODEV: i32 = -1;
 
 /// `nfs_mountroot()`: mount a remote root fs via NFS. It goes like this:
 /// - Call `nfs_boot_init()` to fill in the `nfs_diskless` struct (using RARP, bootparam RPC,

@@ -99,6 +99,7 @@ use core::mem::offset_of;
 use hal::mem::malloc::{M_WAITOK, MBox};
 use sysdefs::base::endian::{letoh32, letoh64};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSIZE, MAXBSIZE};
 use sysdefs::base::types::{Daddr, Dev, Ino, Off};
 
 use crate::assert::kpanic;
@@ -106,13 +107,12 @@ use crate::fs::isofs::udf::ecma167_udf::{
     AnchorVdp, DescTag, PriVolDesc, TAGID_ANCHOR, TAGID_PRI_VOL,
 };
 use crate::fs::isofs::udf::udf::{
-    M_UDFMOUNT, MAXBSIZE, UDF_MNT_FIND_VAT, UDF_MNT_USES_VAT, Umount, Unicode, VTOU, VatBlock,
+    M_UDFMOUNT, UDF_MNT_FIND_VAT, UDF_MNT_USES_VAT, Umount, Unicode, VTOU, VatBlock,
 };
 use crate::fs::isofs::udf::udf_vfsops::{udf_checktag, udf_vget};
 use crate::fs::isofs::udf::udf_vnops::{udf_readatoffset, udf_transname};
 use crate::fs::subr::vput;
 use crate::proc::ProcGlue;
-use sysdefs::base::param::DEV_BSIZE;
 
 /// The block size the spoof reads (`bsize = 2048`, the C's).
 const SPOOF_BSIZE: u32 = 2048;

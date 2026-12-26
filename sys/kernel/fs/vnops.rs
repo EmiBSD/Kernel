@@ -140,7 +140,9 @@ use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::Off;
+use sysdefs::dev::termios::TIOCSCTTY;
 use sysdefs::file::fcntl::{
     F_FLOCK, F_UNLCK, FFSYNC, FNONBLOCK, FREAD, FWRITE, Flock, O_APPEND, O_CREAT, O_DIRECTORY,
     O_EXCL, O_NOFOLLOW, O_TRUNC,
@@ -157,8 +159,7 @@ use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 use super::getcwd::vfs_getcwd_common;
 use super::lookup::namei;
 use super::namei::{
-    BYPASSUNVEIL, CREATE, FOLLOW, KERNELPATH, LOCKLEAF, LOCKPARENT, LOOKUP, MAXPATHLEN, NOFOLLOW,
-    Nameidata,
+    BYPASSUNVEIL, CREATE, FOLLOW, KERNELPATH, LOCKLEAF, LOCKPARENT, LOOKUP, NOFOLLOW, Nameidata,
 };
 use super::subr::{vattr_null, vput, vref, vrele};
 use super::vnode::{
@@ -183,7 +184,6 @@ use crate::proc::{
 use crate::syscall::uvm_user_fault;
 use crate::vm::fault::uvm_fault_pause;
 use crate::vm::map::Vmspace;
-use sysdefs::dev::termios::TIOCSCTTY;
 
 /// The file operations of a `DTYPE_VNODE` file ([`VNOPS`]).
 pub struct VnodeFileOps {

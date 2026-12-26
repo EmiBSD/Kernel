@@ -209,6 +209,7 @@ use hal::sync::rwlock::{Guarded, RW_READ, RW_WRITE, SplitRwlock};
 use hal::sync::sleep::INFSLP;
 use libkern::hash::siphash::SiphashKey;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::NODEV;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Uid, major, makedev, minor};
 use sysdefs::file::stat;
 use sysdefs::fs::mount::{
@@ -216,7 +217,7 @@ use sysdefs::fs::mount::{
     MNT_WAIT, Statfs, VB_DUPOK, VB_NOWAIT, VB_WAIT, VB_WRITE,
 };
 
-use super::bio::{self, BufVnode, DirtyPick, DirtyScan, NODEV};
+use super::bio::{self, BufVnode, DirtyPick, DirtyScan};
 use super::buf::{B_BUSY, B_DELWRI, Buf, BufRef};
 use super::init::vfs_byname;
 use super::mount::{
@@ -275,7 +276,7 @@ pub type ListsGuard<'a, G> = MutexedGuard<'a, FreeLists<G>>;
 /// The vnode and mount tables of one glue's processes: `bsd`'s `static`, or a test thread's.
 pub struct VfsTables<G: ProcGlue> {
     /// `namei_pool` (`"namei"`): the pathname buffers.
-    pub namei: BoxPool<[u8; super::namei::MAXPATHLEN]>,
+    pub namei: BoxPool<[u8; sysdefs::base::param::MAXPATHLEN]>,
     /// `vnode_pool`.
     pub vnodes: BoxPool<Vnode<G>>,
     /// `nch_pool` (`"nchpl"`): the name cache's entries.
@@ -284,7 +285,7 @@ pub struct VfsTables<G: ProcGlue> {
     /// `fs::cache::NCLOCK`.
     pub namecache: Guarded<super::cache::NameCache<G>>,
     /// `nchstats`: cache effectiveness statistics (racy, as the C's).
-    pub nchstats: super::cache::Nchstats,
+    pub nchstats: super::cache::NchstatsAtomic,
     /// The file systems' operations tables (ids `VopsId::FIRST_FS..`).
     vops: [OnceStatic<&'static dyn Vnops<G>>; (VopsId::MAX - VopsId::FIRST_FS) as usize],
     /// The free and hold lists, at `IPL_BIO`.
@@ -372,7 +373,7 @@ impl<G: ProcGlue> VfsTables<G> {
                 &super::cache::NCLOCK,
                 super::cache::NameCache::new(),
             ),
-            nchstats: super::cache::Nchstats::new(),
+            nchstats: super::cache::NchstatsAtomic::new(),
             vops: [const { OnceStatic::new() }; (VopsId::MAX - VopsId::FIRST_FS) as usize],
             lists: Mutexed::new(
                 IPL_BIO,

@@ -28,6 +28,10 @@ pub mod filedesc;
 #[forbid(unsafe_code)]
 pub mod filio;
 #[forbid(unsafe_code)]
+pub mod pipe;
+#[forbid(unsafe_code)]
+pub mod poll;
+#[forbid(unsafe_code)]
 pub mod select;
 #[forbid(unsafe_code)]
 pub mod stat;

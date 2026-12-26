@@ -15084,7 +15084,7 @@ notes = "N4.3: the adapter of kernel::file::descrip: Filedesc/FdRef/FdGuard over
 rust = "sys/lib/sysdefs/file/filedesc.rs"
 lz = ["sys/sys/filedesc.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
+notes = "N9.0.10b: the table sizes and the UF_* flags, moved out of kernel::file::descrip. N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
@@ -16377,6 +16377,11 @@ lz = "sys/net/if_.rs::p2p_bpf_mtap"
 native = []
 kind = "dropped"
 reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip, umb) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
+
+[[module.fn]]
+lz = "sys/net/if_.rs::NBBY"
+native = ["sys/lib/sysdefs/file/select.rs::NBBY"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/if_ethersubr.rs"
@@ -21473,7 +21478,7 @@ notes = "M4: struct mutex (the MI one), MUTEX_INITIALIZER (Mutex::new), __MUTEX_
 rust = "sys/bsd/sys/namei.rs"
 lz = ["sys/sys/namei.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/getcwd.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs"]
+adapted_by = ["sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/cache.rs", "sys/kernel/fs/getcwd.rs", "sys/kernel/fs/vnops.rs", "sys/kernel/fs/vops.rs", "sys/lib/sysdefs/fs/namei.rs"]
 notes = "N5.3: the adapter of kernel::fs::namei, lookup and cache at the path of its 54 users (Componentname and Nameidata the kernel's for BsdProcGlue, the functions and constants re-exported, NCHSTATS the kernel's counters, pathbuf_get, cn_ucred with LZ's one unsafe); its tests keep LZ's namei and getcwd tests over bsd's test file system (symbolic links and the directory scan)"
 
 [[module]]
@@ -21486,7 +21491,7 @@ adapted_by = ["sys/lib/sysdefs/base/param.rs"]
 rust = "sys/lib/sysdefs/base/param.rs"
 lz = ["sys/sys/param.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
+notes = "N9.0.10b: the limits, NODEV, PZERO, ALIGNBYTES, MAXBSIZE and FSCALE, of which the kernel had copies. N9.0.7: c_abi! binds it to its C header. N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::BLKDEV_IOSIZE"
@@ -21495,7 +21500,7 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::howmany"
-native = ["sys/kernel/file/select.rs::howmany"]
+native = ["sys/lib/sysdefs/file/select.rs::howmany"]
 kind = "moved"
 
 [[module.fn]]
@@ -21633,6 +21638,24 @@ rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
+
+[[module]]
+rust = "sys/lib/sysdefs/fs/namei.rs"
+lz = ["sys/sys/namei.rs"]
+status = "redesigned"
+notes = "N9.0.10b: the KERN_NCHSTATS_* and UNVEIL_* names, moved out of kernel::fs::namei, and struct nchstats as the record kern.nchstats gives"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/pipe.rs"
+lz = ["sys/sys/pipe.rs"]
+status = "redesigned"
+notes = "N9.0.10b: the sizes and the bits of pipe_state, moved out of kernel::file::pipe"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/poll.rs"
+lz = ["sys/sys/poll.rs"]
+status = "redesigned"
+notes = "N9.0.10b: the event bits, INFTIM and struct pollfd, moved out of kernel::file::select"
 
 [[module]]
 rust = "sys/bsd/sys/resourcevar.rs"
@@ -25496,6 +25519,21 @@ lz = "sys/sys/namei.rs::Namecache::default"
 native = []
 kind = "dropped"
 reason = "N5.3: an entry is made with its directory, its vnode and its name (Namecache::new, cache_enter's pool item), never zeroed"
+
+[[module.fn]]
+lz = "sys/sys/namei.rs::Nchstats::new"
+native = ["NchstatsAtomic::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/namei.rs::Nchstats::snapshot"
+native = ["NchstatsAtomic::snapshot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/namei.rs::Nchstats::default"
+native = ["NchstatsAtomic::default"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/fs/getcwd.rs"
@@ -32253,6 +32291,11 @@ lz = "sys/kern/tty_subr.rs::q_to_b"
 native = ["Clist::q_to_b"]
 kind = "renamed"
 
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::NBBY"
+native = ["sys/lib/sysdefs/file/select.rs::NBBY"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/tty/mod.rs"
 crate = "kernel"
@@ -34043,6 +34086,11 @@ crate = "kernel"
 lz = ["sys/net/toeplitz.rs"]
 status = "redesigned"
 notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cache a hal::sync::once::OnceStatic set once by stoeplitz_init (LZ's StaticCell and its two unsafe go), read by stoeplitz_cache (an all-zero cache before, as the C's static); the flow ids set by the kernel's in_pcbconnect, in_pcbset_addr, in6_pcbconnect and in6_pcbset_addr (in6_pcb_newflow, LZ's item, back in the kernel); bsd's sys/net/toeplitz.rs deleted, its importers (pf, if_vmx, main) reach this one through sys/net/mod.rs's re-export"
+
+[[module.fn]]
+lz = "sys/net/toeplitz.rs::NBBY"
+native = ["sys/lib/sysdefs/file/select.rs::NBBY"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"

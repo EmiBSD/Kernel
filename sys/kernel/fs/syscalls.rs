@@ -176,12 +176,14 @@ use hal::sync::sleep::INFSLP;
 use hal::user::{UserPtr, bytes_of};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::{Dev, Gid, Mode, Off, Register, Uid, major};
 use sysdefs::file::fcntl::{
     AT_EACCESS, AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, F_FLOCK, F_RDLCK,
     F_SETLK, F_WAIT, F_WRLCK, FMASK, FNONBLOCK, FREAD, FWRITE, Flock, O_ACCMODE, O_CLOEXEC,
     O_CLOFORK, O_CREAT, O_DIRECTORY, O_EXLOCK, O_RDONLY, O_RDWR, O_SHLOCK, O_TRUNC, fflags,
 };
+use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE, UF_PLEDGEOPEN};
 use sysdefs::file::stat::{
     ACCESSPERMS, ALLPERMS, S_IFBLK, S_IFCHR, S_IFIFO, S_IFMT, S_ISTXT, Stat, UTIME_NOW, UTIME_OMIT,
 };
@@ -191,6 +193,7 @@ use sysdefs::fs::mount::{
     MNT_RELOAD, MNT_ROOTFS, MNT_SYNCHRONOUS, MNT_UPDATE, MNT_VISFLAGMASK, MNT_WAIT, MNT_WANTRDWR,
     MNT_WXALLOWED, Statfs, VB_DUPOK, VB_NOWAIT, VB_READ, VB_WAIT, VB_WRITE,
 };
+use sysdefs::fs::namei::{UNVEIL_CREATE, UNVEIL_PLEDGEOPEN, UNVEIL_READ, UNVEIL_WRITE};
 use sysdefs::proc::pledge::{
     PLEDGE_CHOWN, PLEDGE_CPATH, PLEDGE_DPATH, PLEDGE_FATTR, PLEDGE_RPATH, PLEDGE_TTY,
     PLEDGE_UNVEIL, PLEDGE_WPATH,
@@ -207,9 +210,8 @@ use super::mount::{
     vfs_busy, vfs_mount_alloc, vfs_mount_free, vfs_unbusy,
 };
 use super::namei::{
-    BYPASSUNVEIL, CREATE, DELETE, FOLLOW, LOCKLEAF, LOCKPARENT, LOOKUP, MAXPATHLEN, NOCACHE,
-    NOFOLLOW, NiDirp, PathBuf, REALPATH, RENAME, SAVENAME, SAVESTART, STRIPSLASHES, UNVEIL_CREATE,
-    UNVEIL_PLEDGEOPEN, UNVEIL_READ, UNVEIL_WRITE, WANTPARENT, pathbuf_get,
+    BYPASSUNVEIL, CREATE, DELETE, FOLLOW, LOCKLEAF, LOCKPARENT, LOOKUP, NOCACHE, NOFOLLOW, NiDirp,
+    PathBuf, REALPATH, RENAME, SAVENAME, SAVESTART, STRIPSLASHES, WANTPARENT, pathbuf_get,
 };
 use super::spec::{D_TTY, devsw};
 use super::subr::{vattr_null, vfs_getvfs, vgone, vinvalbuf, vnoperm, vput, vref, vrele};
@@ -229,8 +231,7 @@ use super::vops::{
 };
 use crate::assert::kpanic;
 use crate::file::descrip::{
-    UF_EXCLOSE, UF_FORKCLOSE, UF_PLEDGEOPEN, closef, dupfdopen, falloc, fd_getfile, fdinsert,
-    fdplock, fdpunlock, fdremove,
+    closef, dupfdopen, falloc, fd_getfile, fdinsert, fdplock, fdpunlock, fdremove,
 };
 use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileRef, LockOwner, foffset};

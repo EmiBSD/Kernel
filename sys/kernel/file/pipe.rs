@@ -150,13 +150,23 @@
 //! - N9.9: the one [`Pipes`] of the kernel is here ([`PIPES`], [`pipe_init`]); `pipe(2)` and
 //!   `pipe2(2)` enter through `kernel::api::file::pipe2`, and `bsd`'s `pipe_glue.rs`, which held
 //!   the instance and the two rows of `sysent[]`, is gone.
+//! - N9.0.10b: the constants of `<sys/pipe.h>` are `sysdefs::file::pipe`'s.
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PIPE_BUF;
-use sysdefs::file::fcntl::FNONBLOCK;
-use sysdefs::file::fcntl::O_CLOEXEC;
-use sysdefs::file::fcntl::O_CLOFORK;
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC, O_CLOFORK};
+use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE};
+use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
+use sysdefs::file::pipe::{
+    BIG_PIPE_SIZE, PIPE_ASYNC, PIPE_EOF, PIPE_LOCK, PIPE_LWANT, PIPE_SIZE, PIPE_WANTD, PIPE_WANTR,
+    PIPE_WANTW,
+};
+use sysdefs::file::stat::{S_IFIFO, Stat};
+use sysdefs::net::sockio::{SIOCGPGRP, SIOCSPGRP};
+use sysdefs::sig::signal::SIGIO;
 
 use hal::cpu::intr::IPL_MPFLOOR;
 use hal::mem::kmbuf::{KmBuf, PageMemory};
@@ -164,20 +174,12 @@ use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
 use hal::sync::rwlock::{RW_WRITE, Rwlocked, WriteGuard};
 use hal::sync::sleep::{PCATCH, wakeup};
 use hal::user::UserPtr;
-use sysdefs::base::errno::Errno;
-use sysdefs::file::fcntl::{FREAD, FWRITE};
-use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
-use sysdefs::file::stat::{S_IFIFO, Stat};
-use sysdefs::net::sockio::{SIOCGPGRP, SIOCSPGRP};
-use sysdefs::sig::signal::SIGIO;
 
 use crate::file::uio::Uio;
 pub use crate::file::uio::UioMove;
 
 use crate::assert::{kassert, kpanic};
-use crate::file::descrip::{
-    UF_EXCLOSE, UF_FORKCLOSE, closef, falloc, fdinsert, fdplock, fdrelease, fdremove,
-};
+use crate::file::descrip::{closef, falloc, fdinsert, fdplock, fdrelease, fdremove};
 use crate::file::event::{
     __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
     FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote, knote_modify,
@@ -189,28 +191,6 @@ use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
 /// `struct timespec` as the pipe keeps its times: the kernel's one (`kernel::time::clock`, N4.8a).
 pub use crate::time::clock::Timespec;
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
-
-/// `PIPE_SIZE`: pipe buffer size, keep moderate in value, pipes take kva space.
-pub const PIPE_SIZE: usize = 16384;
-
-/// `BIG_PIPE_SIZE`: the size a pipe grows to for a large write.
-pub const BIG_PIPE_SIZE: usize = 64 * 1024;
-
-/// `PIPE_ASYNC`: async I/O.
-pub const PIPE_ASYNC: u32 = 0x004;
-/// `PIPE_WANTR`: reader wants some characters.
-pub const PIPE_WANTR: u32 = 0x008;
-/// `PIPE_WANTW`: writer wants space to put characters.
-pub const PIPE_WANTW: u32 = 0x010;
-/// `PIPE_WANTD`: pipe is wanted to be run-down.
-pub const PIPE_WANTD: u32 = 0x020;
-/// `PIPE_EOF`: pipe is in EOF condition.
-pub const PIPE_EOF: u32 = 0x080;
-/// `PIPE_LOCK`: thread has exclusive I/O access.
-pub const PIPE_LOCK: u32 = 0x100;
-/// `PIPE_LWANT`: thread wants exclusive I/O access.
-pub const PIPE_LWANT: u32 = 0x200;
 
 /// `MINPIPESIZE`: below this many buffered bytes a reader wakes a blocked writer (write
 /// blocking hysteresis).
@@ -1659,11 +1639,11 @@ mod tests {
     use crate::file::event::tests::Kf;
     use crate::file::event::tests::Kg;
     use crate::file::event::{EV_ADD, EV_DELETE, EV_ONESHOT, ev_set};
-    use crate::file::select::{
-        FdMask, POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd, sys_poll, sys_pselect,
-    };
+    use crate::file::select::{sys_poll, sys_pselect};
     use crate::file::uio::Iovec;
     use crate::testutil;
+    use sysdefs::file::poll::{POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd};
+    use sysdefs::file::select::FdMask;
 
     /// A process `pid` of `Kg` with its actions, `SIGIO` caught, and one thread on its list,
     /// the test thread's `curproc`: an owner `sigio_setown` accepts and `pgsigio` signals.
@@ -2631,8 +2611,8 @@ mod tests {
             assert_eq!(fp.f_type(), crate::file::DTYPE_PIPE);
             assert_eq!(fp.flag(), FREAD | FWRITE | FNONBLOCK);
             assert_eq!(
-                fl & crate::file::descrip::UF_EXCLOSE,
-                crate::file::descrip::UF_EXCLOSE
+                fl & sysdefs::file::filedesc::UF_EXCLOSE,
+                sysdefs::file::filedesc::UF_EXCLOSE
             );
             let end = fp.data().and_then(|d| d.pipe.as_ref()).unwrap();
             assert_eq!(end.dir(), dir);
@@ -2645,7 +2625,7 @@ mod tests {
         assert_eq!(fds, [2, 3]);
         let (fp, fl) = crate::file::descrip::fd_getfile_flags(p.fd(), 2).unwrap();
         assert_eq!(
-            (fp.flag(), fl & crate::file::descrip::UF_EXCLOSE),
+            (fp.flag(), fl & sysdefs::file::filedesc::UF_EXCLOSE),
             (FREAD | FWRITE, 0)
         );
         fp.frele(Some(p)).unwrap();
@@ -2657,10 +2637,10 @@ mod tests {
         assert_eq!(fds, [4, 5]);
         for fd in fds {
             let (fp, fl) = crate::file::descrip::fd_getfile_flags(p.fd(), fd).unwrap();
-            let both = crate::file::descrip::UF_EXCLOSE | crate::file::descrip::UF_FORKCLOSE;
+            let both = sysdefs::file::filedesc::UF_EXCLOSE | sysdefs::file::filedesc::UF_FORKCLOSE;
             assert_eq!(
                 fl & both,
-                crate::file::descrip::UF_FORKCLOSE,
+                sysdefs::file::filedesc::UF_FORKCLOSE,
                 "descriptor {fd}"
             );
             assert_eq!(fp.flag(), FREAD | FWRITE);

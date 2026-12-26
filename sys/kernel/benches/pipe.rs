@@ -285,8 +285,8 @@ impl PageMemory for BenchPages {
 }
 
 static BENCH_PAGES: BenchPages = BenchPages {
-    small: FreeList::new(kernel::file::pipe::PIPE_SIZE),
-    big: FreeList::new(kernel::file::pipe::BIG_PIPE_SIZE),
+    small: FreeList::new(sysdefs::file::pipe::PIPE_SIZE),
+    big: FreeList::new(sysdefs::file::pipe::BIG_PIPE_SIZE),
 };
 
 // ---------------------------------------------------------------------------------------

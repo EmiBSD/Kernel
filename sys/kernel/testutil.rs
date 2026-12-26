@@ -2683,7 +2683,7 @@ impl crate::fs::bio::BufVnode for BufTestVnode {
     }
 
     fn rdev(&self) -> sysdefs::base::types::Dev {
-        crate::fs::bio::NODEV
+        sysdefs::base::param::NODEV
     }
 
     fn mnt_async(&self) -> bool {

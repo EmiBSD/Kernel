@@ -136,6 +136,7 @@ use core::marker::PhantomData;
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::base::param::{DEV_BSHIFT, MAXPATHLEN};
 use sysdefs::base::syslimits::NAME_MAX;
 use sysdefs::base::types::{Daddr, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, MAXNAMLEN, dirent_size};
@@ -167,7 +168,7 @@ use crate::fs::isofs::cd9660::cd9660_util::isofntrans;
 use crate::fs::isofs::cd9660::iso::{
     ASSOCCHAR, Cdino, ISO_DIRECTORY_RECORD_SIZE, IsoDirectoryRecord, isonum_711,
 };
-use crate::fs::namei::{MAXPATHLEN, pathbuf_get};
+use crate::fs::namei::pathbuf_get;
 use crate::fs::subr::{dirent_uiomove, vaccess, vput};
 use crate::fs::ufs::ufs::ufs_vnops::ucred;
 use crate::fs::vnode::{
@@ -175,7 +176,6 @@ use crate::fs::vnode::{
 };
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_bmap, vop_strategy};
 use crate::proc::{ProcGlue, Thread};
-use sysdefs::base::param::DEV_BSHIFT;
 
 /// `MAX_RA`: the most read-ahead blocks of `cd9660_read`.
 const MAX_RA: usize = 32;

@@ -95,6 +95,7 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::{Gid, Pid, Uid, major};
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
@@ -103,9 +104,16 @@ use sysdefs::dev::audioio::{
 use sysdefs::dev::biovar::{BIOCDISK, BIOCINQ, BIOCINSTALLBOOT, BIOCVOL};
 use sysdefs::dev::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
 use sysdefs::dev::mtio::{MTIOCGET, MTIOCTOP};
+use sysdefs::dev::termios::{
+    TIOCCBRK, TIOCCDTR, TIOCEXCL, TIOCEXT, TIOCFLUSH, TIOCGETA, TIOCGPGRP, TIOCGWINSZ, TIOCSBRK,
+    TIOCSCTTY, TIOCSDTR, TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSPGRP, TIOCSTART, TIOCSTAT,
+    TIOCSWINSZ, TIOCUCNTL,
+};
+use sysdefs::dev::tty::PTMGET;
 use sysdefs::file::fcntl::F_SETOWN;
 use sysdefs::file::filio::{FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
 use sysdefs::fs::mount::{VFS_BCACHESTAT, VFS_GENERIC};
+use sysdefs::fs::namei::UNVEIL_PLEDGEOPEN;
 use sysdefs::net::bpf::BIOCGSTATS;
 use sysdefs::net::pfvar::{
     DIOCADDRULE, DIOCGETSTATUS, DIOCKILLSRCNODES, DIOCNATLOOK, DIOCRADDTABLES, DIOCRCLRADDRS,
@@ -179,9 +187,7 @@ use crate::dev::diskmap::DiskmapDev;
 use crate::file::{
     DTYPE_DMABUF, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_SYNC, DTYPE_VNODE, File, FileGlue,
 };
-use crate::fs::namei::{
-    BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, MAXPATHLEN, Nameidata, UNVEIL_PLEDGEOPEN,
-};
+use crate::fs::namei::{BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, Nameidata};
 use crate::fs::spec::{cdev_is, try_devsw};
 use crate::fs::unveil::unveil_destroy;
 use crate::fs::vnode::Vtype::{VBAD, VBLK, VCHR, VDIR};
@@ -194,12 +200,6 @@ use crate::net::sockbuf::SS_DNS;
 use crate::sig::{PsGuard, sigabort, single_thread_clear, single_thread_set};
 use crate::tty::pty::{PtcDev, PtmDev};
 use crate::vm::types::VmProt;
-use sysdefs::dev::termios::{
-    TIOCCBRK, TIOCCDTR, TIOCEXCL, TIOCEXT, TIOCFLUSH, TIOCGETA, TIOCGPGRP, TIOCGWINSZ, TIOCSBRK,
-    TIOCSCTTY, TIOCSDTR, TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSPGRP, TIOCSTART, TIOCSTAT,
-    TIOCSWINSZ, TIOCUCNTL,
-};
-use sysdefs::dev::tty::PTMGET;
 
 /// `AF_INET` as the checks take a family (an `int`).
 const INET: i32 = AF_INET as i32;

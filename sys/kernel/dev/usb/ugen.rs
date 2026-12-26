@@ -151,6 +151,7 @@ use hal::sync::sleep::PCATCH;
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::{
     UE_BULK, UE_CONTROL, UE_DIR_IN, UE_INTERRUPT, UE_ISOCHRONOUS, UF_ENDPOINT_HALT, UR_SET_ADDRESS,
@@ -202,7 +203,7 @@ use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::{PZERO, sleep_finish, sleep_setup, wakeup_all};
+use crate::sched::{sleep_finish, sleep_setup, wakeup_all};
 use crate::tty::clist::Clist;
 
 /// `UGEN_CHUNK`: chunk size for read.

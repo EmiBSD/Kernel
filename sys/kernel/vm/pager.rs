@@ -140,6 +140,7 @@ use hal::sync::rwlock::WriteWitness;
 use hal::sync::sleep::{INFSLP, PVM, wakeup};
 use hal::vm::pmap::HAVE_PMAP_DIRECT;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
@@ -259,9 +260,6 @@ pub const VM_PAGER_REFAULT: i32 = 7;
 /// `PAGER_MAP_SIZE`: XXX this is needed until the device strategy interface is changed to do
 /// physically-addressed i/o.
 pub const PAGER_MAP_SIZE: usize = 16 * 1024 * 1024;
-
-/// `MAXBSIZE` (`<sys/param.h>`): the largest file system block, the largest pager I/O.
-pub const MAXBSIZE: usize = 64 * 1024;
 
 /// `PMAP_PREFER_ALIGN()`: the alignment the pmap prefers for a mapping; 0 where `PMAP_PREFER`
 /// is not defined (amd64, arm64: no virtual cache aliasing).

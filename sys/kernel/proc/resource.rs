@@ -168,8 +168,13 @@ use crate::time::clock::TimespecExt;
 use core::ffi::c_void;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
-use sysdefs::sig::signal::SIGKILL;
-use sysdefs::sig::signal::SIGXCPU;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXUPRC, NOFILE, NOFILE_MAX};
+use sysdefs::base::syslimits::NZERO;
+use sysdefs::base::types::{Id, Pid, Rlim};
+use sysdefs::sig::signal::{SIGKILL, SIGXCPU};
+use sysdefs::time::pclock::PcLock;
+use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use hal::arch::current::vmparam::{MAXDSIZ, MAXSSIZ};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -177,11 +182,6 @@ use hal::sync::klock;
 use hal::sync::rwlock::{RawRwlock, Rwlocked};
 use hal::user::UserPtr;
 use hal::vm::param::{round_page, trunc_page};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::syslimits::NZERO;
-use sysdefs::base::types::{Id, Pid, Rlim};
-use sysdefs::time::pclock::PcLock;
-use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use crate::assert::{kassert, kpanic};
 use crate::proc::{MAXPROCESS, ProcGlue, Process, ProcessRef, PsMtx, Thread};
@@ -216,13 +216,6 @@ pub const RLIM_INFINITY: Rlim = (1 << 63) - 1;
 pub const RLIM_SAVED_MAX: Rlim = RLIM_INFINITY;
 /// `RLIM_SAVED_CUR`.
 pub const RLIM_SAVED_CUR: Rlim = RLIM_INFINITY;
-
-/// `NOFILE` (`OPEN_MAX`): the default soft limit of open files.
-pub const NOFILE: usize = 64;
-/// `NOFILE_MAX`: the most open files a process may have.
-pub const NOFILE_MAX: usize = 1024;
-/// `MAXUPRC` (`CHILD_MAX`): the default soft limit of processes per user.
-pub const MAXUPRC: usize = 80;
 
 /// `TU_UTICKS`: statclock hits in user mode.
 pub const TU_UTICKS: usize = 0;

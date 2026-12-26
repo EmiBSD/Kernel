@@ -144,12 +144,10 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use crate::assert::kpanic;
 use crate::proc::I32Word;
 use sysdefs::dev::tty::TTY_QUOTE;
+use sysdefs::file::select::NBBY;
 
 /// `M_TTYS`: allocated tty structures (`vmstat -m`'s `ttys`).
 pub use sysdefs::base::malloc::M_TTYS;
-
-/// Bits per byte (`NBBY`, `<sys/select.h>`).
-const NBBY: usize = u8::BITS as usize;
 
 /// `QMEM(n)`: the bytes of a quote bitmap for `n` characters.
 pub const fn qmem(n: usize) -> usize {

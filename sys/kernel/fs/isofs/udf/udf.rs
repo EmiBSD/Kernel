@@ -151,7 +151,7 @@ use hal::user::zeroed;
 use libkern::hash::siphash::{SipHash24Ctx, SiphashKey};
 use sysdefs::base::endian::letoh32;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::param::{DEV_BSIZE, MAXBSIZE};
 use sysdefs::base::types::{Daddr, Dev};
 
 use crate::assert::kpanic;
@@ -174,9 +174,6 @@ pub use sysdefs::base::malloc::M_UDFFENTRY;
 pub use sysdefs::base::malloc::M_UDFFID;
 /// `M_UDFMOUNT`: UDF mount structures (`<sys/malloc.h>`).
 pub use sysdefs::base::malloc::M_UDFMOUNT;
-
-/// `MAXBSIZE` (`<sys/param.h>`).
-pub(crate) const MAXBSIZE: i32 = 64 * 1024;
 
 /// `UDF_HASHTBLSIZE`.
 pub const UDF_HASHTBLSIZE: i32 = 100;

@@ -139,6 +139,7 @@ use hal::mem::ptpool::PtTable;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::types::Vaddr;
 use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
 
@@ -160,13 +161,13 @@ use crate::dev::bus_dma::{Dir, DmaMap, DmaRef, DmaTag, MapReq, Owner};
 use crate::dev::device::M_DEVBUF;
 use crate::net::mbuf::Mbuf;
 
-/// `PAGE_SIZE`: the SMMU's tables are of 4 KB pages, as the CPU's.
-const PAGE_SIZE: u64 = 4096;
+/// `PAGE_SIZE` in the type of a DMA address: the SMMU's tables are of 4 KB pages, as the CPU's.
+const PG_SIZE: u64 = PAGE_SIZE as u64;
+/// `PAGE_SHIFT`.
+const PG_SHIFT: u32 = PAGE_SHIFT as u32;
 
 /// The bytes of a table's entries the SMMU walks: 512 descriptors of 8 bytes.
 const VP_TABLE_BYTES: usize = 4096;
-/// `PAGE_SHIFT`.
-const PAGE_SHIFT: u32 = 12;
 
 /// `SMMU_IDR0.Hyp`: the SMMU has the EL2 translation regime (bug 449).
 const SMMU_V3_IDR0_HYP: u32 = 1 << 9;
@@ -220,7 +221,7 @@ const ATTR_AF: u64 = 1 << 10;
 /// `SH_INNER`.
 const SH_INNER: u64 = 3;
 /// `PTE_RPGN`: the output address bits of a descriptor.
-const PTE_RPGN: u64 = ((1 << 48) - 1) & !(PAGE_SIZE - 1);
+const PTE_RPGN: u64 = ((1 << 48) - 1) & !(PG_SIZE - 1);
 /// `PTE_MEMATTR_DEV_NGNRNE`.
 const PTE_MEMATTR_DEV_NGNRNE: u64 = 0x0;
 /// `PTE_MEMATTR_DEV_NGNRE`.
@@ -249,12 +250,12 @@ const fn attr_idx(x: u64) -> u64 {
 
 /// `round_page(x)`.
 const fn round_page(x: u64) -> u64 {
-    (x + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)
+    (x + PG_SIZE - 1) & !(PG_SIZE - 1)
 }
 
 /// `trunc_page(x)`.
 const fn trunc_page(x: u64) -> u64 {
-    x & !(PAGE_SIZE - 1)
+    x & !(PG_SIZE - 1)
 }
 
 /// The domain's DMA tag (`sd_dmat`): maps and memory through the domain's IOVA space, over
@@ -755,7 +756,7 @@ fn smmu_domain_create(
     let dom: &'static SmmuDomain = MBox::leak(dom);
 
     // Reserve first page (to catch NULL access)
-    if dom.iova.alloc_region(0, PAGE_SIZE, EX_WAITOK).is_err() {
+    if dom.iova.alloc_region(0, PG_SIZE, EX_WAITOK).is_err() {
         kpanic(format_args!(
             "smmu_domain_create: first page of {}",
             dom.sid
@@ -1410,10 +1411,10 @@ fn smmu_v2_tlbi_va(dom: &SmmuDomain, va: u64) {
             dom.core,
             dom.cb_idx,
             SMMU_CB_TLBIVAL,
-            ((dom.cb_idx as u64) << 48) | (va >> PAGE_SHIFT),
+            ((dom.cb_idx as u64) << 48) | (va >> PG_SHIFT),
         );
     } else {
-        smmu_cb_write_8(dom.core, dom.cb_idx, SMMU_CB_TLBIIPAS2L, va >> PAGE_SHIFT);
+        smmu_cb_write_8(dom.core, dom.cb_idx, SMMU_CB_TLBIIPAS2L, va >> PG_SHIFT);
     }
 }
 
@@ -1437,10 +1438,10 @@ fn smmu_load_map(dom: &SmmuDomain, dva: u64, len: u64, loaded: &mut u64, segs: &
 
         while len > 0 {
             smmu_map(dom, dva, pa, PROT_READ | PROT_WRITE, PMAP_CACHE_WB);
-            dva += PAGE_SIZE;
-            pa += PAGE_SIZE;
-            len -= PAGE_SIZE;
-            *loaded += PAGE_SIZE;
+            dva += PG_SIZE;
+            pa += PG_SIZE;
+            len -= PG_SIZE;
+            *loaded += PG_SIZE;
         }
     }
 }
@@ -1454,8 +1455,8 @@ fn smmu_unload_map(dom: &SmmuDomain, dva: u64, loaded: &mut u64) {
     let mut len = *loaded;
     while len > 0 {
         smmu_unmap(dom, va);
-        va += PAGE_SIZE;
-        len -= PAGE_SIZE;
+        va += PG_SIZE;
+        len -= PG_SIZE;
     }
     *loaded = 0;
     smmu_tlb_sync_context(dom);
@@ -1480,7 +1481,7 @@ fn smmu_iova_alloc(
     let dva = dom.iova.alloc_subregion_with(
         start,
         end,
-        len + PAGE_SIZE,
+        len + PG_SIZE,
         align.max(64 * 1024),
         0,
         boundary,
@@ -1492,11 +1493,11 @@ fn smmu_iova_alloc(
     while va < dva + len {
         if smmu_enter(dom, va, va, PROT_NONE, PMAP_CACHE_WB).is_err() {
             // The levels made so far stay, as every level does (bug 445).
-            let freed = dom.iova.free(dva, len + PAGE_SIZE, EX_NOWAIT);
+            let freed = dom.iova.free(dva, len + PG_SIZE, EX_NOWAIT);
             kassert!(freed.is_ok());
             return Err(Errno::ENOMEM);
         }
-        va += PAGE_SIZE;
+        va += PG_SIZE;
     }
     Ok(dva)
 }
@@ -1512,7 +1513,7 @@ impl DmaTag for SmmuTag {
         let mut sms = MBox::new(M_DEVBUF, flags, SmmuMapState::default()).ok_or(Errno::ENOMEM)?;
 
         // Approximation of maximum pages needed.
-        let len = round_page(req.size as u64) + req.nsegments as u64 * PAGE_SIZE;
+        let len = round_page(req.size as u64) + req.nsegments as u64 * PG_SIZE;
         // Bug 444: a level that cannot be made fails the creation (the C asserts).
         sms.dva = smmu_iova_alloc(self.dom, len, 64 * 1024, 0, None, req.nowait)?;
         sms.len = len;
@@ -1572,7 +1573,7 @@ impl DmaMemory for SmmuTag {
         let off = block.seg.addr - trunc_page(block.seg.addr);
         let maplen = round_page(block.seg.len as u64 + off);
         // One segment: its pages and one more, as a map of one segment.
-        let len = maplen + PAGE_SIZE;
+        let len = maplen + PG_SIZE;
         let dva = match smmu_iova_alloc(
             self.dom,
             len,
@@ -1598,7 +1599,7 @@ impl DmaMemory for SmmuTag {
             // given back.
             drop(blocks);
             smmu_unload_map(self.dom, dva, &mut loaded);
-            let freed = self.dom.iova.free(dva, len + PAGE_SIZE, EX_NOWAIT);
+            let freed = self.dom.iova.free(dva, len + PG_SIZE, EX_NOWAIT);
             kassert!(freed.is_ok());
             self.parent.memory().free(block);
             return Err(Errno::ENOMEM);
@@ -1638,7 +1639,7 @@ impl DmaMemory for SmmuTag {
         };
         let mut loaded = rec.loaded;
         smmu_unload_map(self.dom, rec.dva, &mut loaded);
-        let freed = self.dom.iova.free(rec.dva, rec.len + PAGE_SIZE, EX_NOWAIT);
+        let freed = self.dom.iova.free(rec.dva, rec.len + PG_SIZE, EX_NOWAIT);
         kassert!(freed.is_ok());
         self.parent.memory().free(DmaBlock {
             va: block.va,
@@ -1724,7 +1725,7 @@ impl Drop for SmmuMap {
         let freed = self
             .dom
             .iova
-            .free(self.sms.dva, self.sms.len + PAGE_SIZE, EX_NOWAIT);
+            .free(self.sms.dva, self.sms.len + PG_SIZE, EX_NOWAIT);
         kassert!(freed.is_ok());
     }
 }
@@ -2597,7 +2598,7 @@ pub(crate) mod tests {
         );
         let dom: &'static SmmuDomain = Box::leak(Box::new(dom));
         dom.iova
-            .alloc_region(0, PAGE_SIZE, EX_WAITOK)
+            .alloc_region(0, PG_SIZE, EX_WAITOK)
             .expect("the first page");
         dom
     }
@@ -2662,7 +2663,7 @@ pub(crate) mod tests {
         assert_eq!(core.vp3_pool.nout(), leaves + 1);
         assert!(core::ptr::eq(e, smmu_vp_lookup(dom, va).expect("found")));
         // The next page shares every level; a second enter makes none.
-        let _ = smmu_vp_enter(dom, va + PAGE_SIZE).expect("the same levels");
+        let _ = smmu_vp_enter(dom, va + PG_SIZE).expect("the same levels");
         let _ = smmu_vp_enter(dom, va).expect("again");
         assert_eq!(core.vp_pool.nout(), tables + 2);
         assert_eq!(core.vp3_pool.nout(), leaves + 1);
@@ -2704,8 +2705,8 @@ pub(crate) mod tests {
         assert_eq!(d & (7 << 2), attr_idx(SMMU_ATTR_CI));
 
         // PROT_NONE only makes the levels.
-        smmu_enter(dom, va + PAGE_SIZE, 0, PROT_NONE, PMAP_CACHE_WB).expect("levels");
-        assert_eq!(pte(dom, va + PAGE_SIZE), Some(0));
+        smmu_enter(dom, va + PG_SIZE, 0, PROT_NONE, PMAP_CACHE_WB).expect("levels");
+        assert_eq!(pte(dom, va + PG_SIZE), Some(0));
 
         smmu_pte_remove(dom, va);
         assert_eq!(pte(dom, va), Some(0));
@@ -2736,7 +2737,7 @@ pub(crate) mod tests {
         let dva = 0x1_0000;
         // round_page(size) + nsegments pages, their levels entered, empty.
         for i in 0..5 {
-            assert_eq!(pte(dom, dva + i * PAGE_SIZE), Some(0));
+            assert_eq!(pte(dom, dva + i * PG_SIZE), Some(0));
         }
         // The guard page and what follows are free: the next map starts 64 KB further.
         let map2 = t.map_create(&req).expect("another");
@@ -2785,22 +2786,19 @@ pub(crate) mod tests {
         assert_eq!(n, 2);
         // The offset in the first page kept; the second segment on the next page.
         assert_eq!(segs[0].addr, dva + 0x100);
-        assert_eq!(segs[1].addr, dva + PAGE_SIZE);
+        assert_eq!(segs[1].addr, dva + PG_SIZE);
         assert_eq!(pte(dom, dva).expect("1") & PTE_RPGN, 0x8000_0000);
-        assert_eq!(
-            pte(dom, dva + PAGE_SIZE).expect("2") & PTE_RPGN,
-            0x9000_0000
-        );
-        assert_eq!(pte(dom, dva + 2 * PAGE_SIZE), Some(0));
+        assert_eq!(pte(dom, dva + PG_SIZE).expect("2") & PTE_RPGN, 0x9000_0000);
+        assert_eq!(pte(dom, dva + 2 * PG_SIZE), Some(0));
 
         map.unload();
         assert_eq!(fake.unloads.load(Ordering::Relaxed), 1);
         assert_eq!(pte(dom, dva), Some(0));
-        assert_eq!(pte(dom, dva + PAGE_SIZE), Some(0));
+        assert_eq!(pte(dom, dva + PG_SIZE), Some(0));
         // The bank's invalidation was the last page's.
         assert_eq!(
             smmu_cb_read_8(core, 1, SMMU_CB_TLBIVAL),
-            (1 << 48) | ((dva + PAGE_SIZE) >> PAGE_SHIFT)
+            (1 << 48) | ((dva + PG_SIZE) >> PG_SHIFT)
         );
 
         // A drop of a loaded map unloads it first.
@@ -2848,8 +2846,8 @@ pub(crate) mod tests {
         let pa = pte(dom, dva).expect("mapped") & PTE_RPGN;
         assert_ne!(pa, 0);
         assert_eq!(
-            pte(dom, dva + PAGE_SIZE).expect("mapped") & PTE_RPGN,
-            pa + PAGE_SIZE
+            pte(dom, dva + PG_SIZE).expect("mapped") & PTE_RPGN,
+            pa + PG_SIZE
         );
         drop(buf);
         assert_eq!(fake.mem.frees.load(Ordering::Relaxed), 1);
@@ -2927,7 +2925,7 @@ pub(crate) mod tests {
         assert!(smmu_run_is_iova(dom, &inside));
         // A run of the CPU's addresses past it is not.
         let cpu = DmaSeg {
-            addr: seg.addr + 4 * PAGE_SIZE,
+            addr: seg.addr + 4 * PG_SIZE,
             len: 4096,
         };
         assert!(!smmu_run_is_iova(dom, &cpu));
@@ -3036,7 +3034,7 @@ pub(crate) mod tests {
         assert_eq!(core.state.read().domains.iter().count(), 2);
         // The domain's first page is reserved.
         let dom = smmu_domain_lookup(core, 0x31).expect("found");
-        assert!(dom.iova.alloc_region(0, PAGE_SIZE, EX_NOWAIT).is_err());
+        assert!(dom.iova.alloc_region(0, PG_SIZE, EX_NOWAIT).is_err());
 
         // Two threads asking for a new stream at once find one domain (bug 443).
         std::thread::scope(|s| {
@@ -3092,7 +3090,7 @@ pub(crate) mod tests {
         assert_eq!(map.load_raw(&raw, 4096, true, &mut segs), Ok(1));
         assert!(
             dom.iova
-                .alloc_region(segs[0].addr, PAGE_SIZE, EX_NOWAIT)
+                .alloc_region(segs[0].addr, PG_SIZE, EX_NOWAIT)
                 .is_err()
         );
     }

@@ -173,10 +173,9 @@ use crate::proc::ProcGlue;
 use crate::proc::cred::Ucred;
 use crate::time::clock::Timespec;
 use crate::time::tc::gettime;
-use crate::vm::io::MAXBSIZE;
 use crate::vm::vnode::uvm_vnp_setsize;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::param::{DEV_BSIZE, MAXBSIZE};
 use sysdefs::base::types::{Dev, Gid, Mode, Off, Uid, makedev};
 use sysdefs::fs::mount::NFSMNT_NFSV3;
 use sysdefs::fs::nfs::rpcv2::{

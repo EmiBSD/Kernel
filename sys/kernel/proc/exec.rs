@@ -159,10 +159,13 @@ use hal::sync::once::OnceStatic;
 use hal::user::UserPtr;
 use hal::vm::param::{atop, round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXPATHLEN, NCARGS};
 use sysdefs::base::syslimits::{ARG_MAX, PATH_MAX};
 use sysdefs::base::types::Vsize;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
 use sysdefs::fs::mount::{MNT_NOEXEC, MNT_NOSUID};
+use sysdefs::fs::namei::UNVEIL_EXEC;
 use sysdefs::proc::exec::PsStrings;
 use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
 use sysdefs::proc::pledge::PLEDGE_EXEC;
@@ -184,8 +187,8 @@ use crate::fs::getcwd::vfs_getcwd_common;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
-    BYPASSUNVEIL, EXECPATH, FOLLOW, LOCKLEAF, LOOKUP, MAXPATHLEN, NOFOLLOW, Nameidata, NiDirp,
-    PathBuf, SAVENAME, UNVEIL_EXEC, pathbuf_get,
+    BYPASSUNVEIL, EXECPATH, FOLLOW, LOCKLEAF, LOOKUP, NOFOLLOW, Nameidata, NiDirp, PathBuf,
+    SAVENAME, pathbuf_get,
 };
 use crate::fs::spec::devsw;
 use crate::fs::subr::{cdevvp, vput, vref, vrele};
@@ -218,7 +221,6 @@ use crate::vm::map::{
 };
 use crate::vm::object::ObjRef;
 use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
-use sysdefs::file::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
 
 /// `M_EXEC` (`<sys/malloc.h>`): argument lists and other memory used by exec.
 pub use sysdefs::base::malloc::M_EXEC;
@@ -239,9 +241,6 @@ pub const EXEC_WXNEEDED: u32 = 0x0020;
 pub const EXEC_NOBTCFI: u32 = 0x0040;
 /// `EXEC_PROFILE`: `NT_OPENBSD_PROF`.
 pub const EXEC_PROFILE: u32 = 0x0080;
-
-/// `NCARGS` (`<sys/param.h>`): bytes of arguments and environment an exec takes.
-const NCARGS: usize = ARG_MAX;
 
 /// `_STACKALIGNBYTES` (`<machine/_types.h>`): both machines keep the stack pointer 16-byte
 /// aligned.
@@ -1589,7 +1588,6 @@ mod tests {
 
     use super::testexec::{Fx, nid};
     use super::*;
-    use crate::file::descrip::UF_EXCLOSE;
     use crate::fs::testfs::{
         self, B, F, TEST_NULLDEV, TestGlue, UBUF, UBUF_LEN, set_attr, set_contents, up,
     };
@@ -1601,6 +1599,7 @@ mod tests {
     use crate::proc::resource::RLIMIT_STACK;
     use crate::proc::{P_SUSPSINGLE, SSLEEP, SSTOP};
     use crate::testutil;
+    use sysdefs::file::filedesc::UF_EXCLOSE;
 
     const W: usize = size_of::<usize>();
 

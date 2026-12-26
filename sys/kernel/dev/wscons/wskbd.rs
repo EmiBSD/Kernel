@@ -289,8 +289,10 @@ use hal::sync::once::OnceStatic;
 use hal::sync::slot::ReadMostly;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::dev::wscons::io::{
     WSCONS_EVENT_ALL_KEYS_UP, WSCONS_EVENT_KEY_DOWN, WSCONS_EVENT_KEY_UP, WSDISPLAY_BURN_KBD,
     WSDISPLAYIO_GETPARAM, WSDISPLAYIO_PARAM_BACKLIGHT, WSDISPLAYIO_PARAM_CONTRAST,
@@ -356,12 +358,11 @@ use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
-use crate::sched::{PZERO, sleep_finish, sleep_setup, wakeup_all};
+use crate::sched::{sleep_finish, sleep_setup, wakeup_all};
 use crate::sig::sigio::{sigio_getown, sigio_setown};
 use crate::time::clock::sec_to_nsec;
 use crate::time::tc::nanotime;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `WSKBDDEVCF_CONSOLE`: the index of `wskbddev`'s `console` locator.
 pub const WSKBDDEVCF_CONSOLE: usize = 0;

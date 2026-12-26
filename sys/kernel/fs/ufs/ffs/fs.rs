@@ -138,17 +138,17 @@ use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::slot::ReadMostly;
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::DEV_BSHIFT;
 use sysdefs::base::types::{Daddr, Off};
+use sysdefs::file::select::howmany;
 
 use crate::assert::kpanic;
-use crate::file::select::howmany;
 use crate::fs::ufs::ufs::dinode::{NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{
     DinField, Inode, words_get, words_read_bytes, words_set, words_write_bytes,
 };
 use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, UfsmntHold};
 use crate::proc::ProcGlue;
-use sysdefs::base::param::DEV_BSHIFT;
 
 pub use super::ffs_tables::{AROUND, FRAGTBL, INSIDE};
 

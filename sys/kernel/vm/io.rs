@@ -85,14 +85,12 @@ use hal::mem::kmbuf::KmBuf;
 use hal::user::ForeignWindow;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 
 use super::km::{page_memory, uvm_map_extract_window};
 use super::map::{UVM_EXTRACT_FIXPROT, VmMap};
 use super::types::UVM_IO_FIXPROT;
 use crate::file::uio::UioMove;
-
-/// `MAXBSIZE` (`<sys/param.h>`): the largest chunk `uvm_io` extracts at once.
-pub const MAXBSIZE: usize = 64 * 1024;
 
 /// The start of a transfer (`io_range`): its first page, the bytes to move, the offset into
 /// the first page.

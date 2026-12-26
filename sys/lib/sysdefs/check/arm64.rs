@@ -456,10 +456,27 @@ const _: () = {
         BSD = 0x30a8a;
         OpenBSD = 0x31772;
         MAXCOMLEN = 23;
+        MAXINTERP = 128;
         MAXLOGNAME = 32;
+        MAXUPRC = 80;
+        NCARGS = 0x80000;
+        NGROUPS = 16;
+        NOFILE = 64;
+        NOFILE_MAX = 1024;
+        NOGROUP = 65535;
+        MAXHOSTNAMELEN = 256;
+        PZERO = 22;
+        NODEV = -1;
+        ALIGNBYTES = 7;
         PAGE_SHIFT = 12;
         PAGE_SIZE = 4096;
         PAGE_MASK = 4095;
+        MAXBSIZE = 0x10000;
+        MAXPATHLEN = 1024;
+        MAXSYMLINKS = 32;
+        _FSHIFT = 11;
+        FSHIFT = 11;
+        FSCALE = 2048;
         _DEV_BSHIFT = 9;
         DEV_BSHIFT = 9;
         DEV_BSIZE = 512;
@@ -5952,6 +5969,16 @@ const _: () = {
     use crate::file::filedesc::*;
 
     c_value! {
+        NDFILE = 20;
+        NDEXTENT = 50;
+        NDENTRIES = 32;
+        NDENTRYMASK = 31;
+        NDENTRYSHIFT = 5;
+        UF_EXCLOSE = 1;
+        UF_PLEDGED = 2;
+        UF_FORKCLOSE = 4;
+        UF_PLEDGEOPEN = 8;
+        FD_ADVLOCK = 1;
         OFILESIZE = 9;
     }
 };
@@ -5968,6 +5995,59 @@ const _: () = {
         FIOASYNC = 0x8004667d;
         FIOSETOWN = 0x8004667c;
         FIOGETOWN = 0x4004667b;
+    }
+};
+
+// file/pipe.rs: sys/pipe.h
+const _: () = {
+    use crate::file::pipe::*;
+
+    c_value! {
+        PIPE_SIZE = 16384;
+        BIG_PIPE_SIZE = 0x10000;
+        PIPE_ASYNC = 4;
+        PIPE_WANTR = 8;
+        PIPE_WANTW = 16;
+        PIPE_WANTD = 32;
+        PIPE_EOF = 128;
+        PIPE_LOCK = 256;
+        PIPE_LWANT = 512;
+    }
+};
+
+// file/poll.rs: sys/poll.h
+const _: () = {
+    use crate::file::poll::*;
+
+    c_value! {
+        POLLIN = 1;
+        POLLPRI = 2;
+        POLLOUT = 4;
+        POLLERR = 8;
+        POLLHUP = 16;
+        POLLNVAL = 32;
+        POLLRDNORM = 64;
+        POLLNORM = 64;
+        POLLWRNORM = 4;
+        POLLRDBAND = 128;
+        POLLWRBAND = 256;
+        INFTIM = -1;
+    }
+    c_sign! {
+        Nfds: unsigned;
+    }
+    // nfds_t
+    c_layout! { Nfds: 4, 4 {} }
+    // struct pollfd
+    c_layout! { Pollfd: 8, 4 {
+        fd: 0, 4;
+        events: 4, 2;
+        revents: 6, 2;
+    } }
+    c_field_sign! {
+        Pollfd.fd: signed;
+        Pollfd.events: signed;
+        Pollfd.revents: signed;
     }
 };
 
@@ -6845,6 +6925,64 @@ const _: () = {
         FusefsArgs.fd: signed;
         FusefsArgs.max_read: signed;
         FusefsArgs.allow_other: signed;
+    }
+};
+
+// fs/namei.rs: sys/namei.h
+const _: () = {
+    use crate::fs::namei::*;
+
+    c_value! {
+        NAMECACHE_MAXLEN = 31;
+        KERN_NCHSTATS_GOODHITS = 1;
+        KERN_NCHSTATS_NEGHITS = 2;
+        KERN_NCHSTATS_BADHITS = 3;
+        KERN_NCHSTATS_FALSEHITS = 4;
+        KERN_NCHSTATS_MISS = 5;
+        KERN_NCHSTATS_LONG = 6;
+        KERN_NCHSTATS_PASS2 = 7;
+        KERN_NCHSTATS_2PASSES = 8;
+        KERN_NCHSTATS_REVHITS = 9;
+        KERN_NCHSTATS_REVMISS = 10;
+        KERN_NCHSTATS_DOTHITS = 11;
+        KERN_NCHSTATS_DOTDOTHITS = 12;
+        KERN_NCHSTATS_MAXID = 13;
+        UNVEIL_READ = 1;
+        UNVEIL_WRITE = 2;
+        UNVEIL_CREATE = 4;
+        UNVEIL_EXEC = 8;
+        UNVEIL_USERSET = 16;
+        UNVEIL_PLEDGEOPEN = 32;
+        UNVEIL_MASK = 15;
+    }
+    // struct nchstats
+    c_layout! { Nchstats: 96, 8 {
+        ncs_goodhits: 0, 8;
+        ncs_neghits: 8, 8;
+        ncs_badhits: 16, 8;
+        ncs_falsehits: 24, 8;
+        ncs_miss: 32, 8;
+        ncs_long: 40, 8;
+        ncs_pass2: 48, 8;
+        ncs_2passes: 56, 8;
+        ncs_revhits: 64, 8;
+        ncs_revmiss: 72, 8;
+        ncs_dothits: 80, 8;
+        ncs_dotdothits: 88, 8;
+    } }
+    c_field_sign! {
+        Nchstats.ncs_goodhits: unsigned;
+        Nchstats.ncs_neghits: unsigned;
+        Nchstats.ncs_badhits: unsigned;
+        Nchstats.ncs_falsehits: unsigned;
+        Nchstats.ncs_miss: unsigned;
+        Nchstats.ncs_long: unsigned;
+        Nchstats.ncs_pass2: unsigned;
+        Nchstats.ncs_2passes: unsigned;
+        Nchstats.ncs_revhits: unsigned;
+        Nchstats.ncs_revmiss: unsigned;
+        Nchstats.ncs_dothits: unsigned;
+        Nchstats.ncs_dotdothits: unsigned;
     }
 };
 

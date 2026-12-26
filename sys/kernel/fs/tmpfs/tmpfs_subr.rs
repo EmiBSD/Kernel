@@ -154,6 +154,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::WriteWitness;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::syslimits::LINK_MAX;
 use sysdefs::base::types::{Dev, Gid, Mode, Off, Uid, Vsize};
 use sysdefs::file::dirent::{
@@ -171,7 +172,7 @@ use crate::base::sysctl::SECURELEVEL;
 use crate::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_EXTEND, NOTE_LINK, NOTE_WRITE};
 use crate::file::uio::{Uio, uiomove_window};
 use crate::fs::mount::Mount;
-use crate::fs::namei::{Componentname, MAXPATHLEN, SAVESTART};
+use crate::fs::namei::{Componentname, SAVESTART};
 use crate::fs::subr::{checkalias, dirent_uiomove, vfs, vget, vgone, vops_id, vrele};
 use crate::fs::tmpfs::tmpfs::{
     TMPFS_DIRENT_CHARGE, TMPFS_DIRSEQ_DOT, TMPFS_DIRSEQ_DOTDOT, TMPFS_DIRSEQ_END, TMPFS_DIRSEQ_EOF,

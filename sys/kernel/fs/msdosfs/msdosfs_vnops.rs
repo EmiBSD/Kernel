@@ -192,6 +192,7 @@
 use core::marker::PhantomData;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, DT_REG, Dirent, MAXNAMLEN, dirent_size};
 use sysdefs::file::fcntl::Flock;
@@ -263,7 +264,6 @@ use crate::fs::vops::{
 use crate::proc::cred::{groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::getnanotime;
-use crate::vm::io::MAXBSIZE;
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
 
 /// `sizeof(struct direntry)`.

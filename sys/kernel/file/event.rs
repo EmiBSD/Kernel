@@ -231,6 +231,13 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, Ordering};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::Pid;
+use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC};
+use sysdefs::file::filedesc::UF_EXCLOSE;
+use sysdefs::file::stat::{S_IFIFO, Stat};
+use sysdefs::proc::pledge::PLEDGE_PROC;
+use sysdefs::proc::wait::w_exitcode;
 use sysdefs::sig::signal::NSIG;
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_SOFTCLOCK};
@@ -245,18 +252,10 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Divisible, Guarded, RW_WRITE, RawRwlock, Witness};
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Pid;
-use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC};
-use sysdefs::file::stat::{S_IFIFO, Stat};
-use sysdefs::proc::pledge::PLEDGE_PROC;
-use sysdefs::proc::wait::w_exitcode;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::task::{SYSTQMP, Task, task_add, taskq_del_barrier};
-use crate::file::descrip::{
-    FdRef, UF_EXCLOSE, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock,
-};
+use crate::file::descrip::{FdRef, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock};
 use crate::file::uio::Uio;
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
 use crate::proc::pledge::{pledge_fail, pledged};

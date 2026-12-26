@@ -140,6 +140,9 @@
 //!   rebuilt each value by hand. Up to one word per set and four pollfds stay on the stack,
 //!   the rest is a `malloc(M_TEMP)` array, as the C's.
 //! - `scan` state and markers: `kernel::file::event`'s pinned stack markers.
+//! - N9.0.10b: the names of `<sys/poll.h>` (the `POLL*` bits, `INFTIM`, `struct pollfd`)
+//!   and the copies of `<sys/select.h>`'s (`FdMask`, `NFDBITS`, `howmany`) are `sysdefs`'s;
+//!   `POLL_NOHUP` stays, the kernel's own bit.
 
 use core::ptr;
 
@@ -149,6 +152,11 @@ use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::file::poll::{
+    INFTIM, Nfds, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI, POLLRDBAND, POLLRDNORM,
+    POLLWRNORM, Pollfd,
+};
+use sysdefs::file::select::{FdMask, NFDBITS, howmany};
 
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
@@ -161,62 +169,13 @@ use crate::proc::resource::RLIMIT_NOFILE;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::{self, Timespec};
 
-/// `POLLIN`.
-pub const POLLIN: i16 = 0x0001;
-/// `POLLPRI`.
-pub const POLLPRI: i16 = 0x0002;
-/// `POLLOUT`.
-pub const POLLOUT: i16 = 0x0004;
-/// `POLLERR`.
-pub const POLLERR: i16 = 0x0008;
-/// `POLLHUP`.
-pub const POLLHUP: i16 = 0x0010;
-/// `POLLNVAL`.
-pub const POLLNVAL: i16 = 0x0020;
-/// `POLLRDNORM`.
-pub const POLLRDNORM: i16 = 0x0040;
-/// `POLLNORM`.
-pub const POLLNORM: i16 = POLLRDNORM;
-/// `POLLWRNORM`.
-pub const POLLWRNORM: i16 = POLLOUT;
-/// `POLLRDBAND`.
-pub const POLLRDBAND: i16 = 0x0080;
-/// `POLLWRBAND`.
-pub const POLLWRBAND: i16 = 0x0100;
 /// `POLL_NOHUP`: internal use only.
 pub const POLL_NOHUP: i16 = 0x1000;
-/// `INFTIM`: an infinite `poll(2)` timeout.
-pub const INFTIM: i32 = -1;
-
-/// `fd_mask`: a word of an `fd_set`.
-pub type FdMask = u32;
-/// `NFDBITS`: bits per mask.
-pub const NFDBITS: usize = 32;
-/// `nfds_t`.
-pub type Nfds = u32;
 
 /// `PSOCK`: the priority of the sleep for nothing.
 const PSOCK: i32 = 24;
 /// `MAXTSLP`: the longest sleep that is not `INFSLP`.
 const MAXTSLP: u64 = u64::MAX - 1;
-
-/// `struct pollfd` (`pollfd_t`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Pollfd {
-    /// `fd`.
-    pub fd: i32,
-    /// `events`.
-    pub events: i16,
-    /// `revents`.
-    pub revents: i16,
-}
-
-sysdefs::abi_pod!(Pollfd {
-    fd: i32,
-    events: i16,
-    revents: i16
-});
 
 /// `struct selinfo`: the knotes of the threads that wish to be notified when I/O becomes
 /// possible on one of a driver's objects (`select(2)`, `poll(2)` or `kevent(2)`); its klist is
@@ -239,11 +198,6 @@ impl<G: ProcGlue> Default for Selinfo<G> {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// `howmany(x, y)`.
-pub const fn howmany(x: usize, y: usize) -> usize {
-    x.div_ceil(y)
 }
 
 /// `FD_SET(fd, set)` over the words of one set.

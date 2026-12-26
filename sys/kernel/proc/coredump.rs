@@ -98,6 +98,7 @@
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::{Off, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_CREAT, O_NOFOLLOW, O_NONBLOCK};
 use sysdefs::file::stat::{S_IRUSR, S_IWUSR};
@@ -113,7 +114,7 @@ use crate::base::prf::{Str, snprintf};
 use crate::file::uio::UioRw;
 use crate::fs::buf::MAXPHYS;
 use crate::fs::lookup::ndinit;
-use crate::fs::namei::{BYPASSUNVEIL, KERNELPATH, MAXPATHLEN, NiDirp, pathbuf_get};
+use crate::fs::namei::{BYPASSUNVEIL, KERNELPATH, NiDirp, pathbuf_get};
 use crate::fs::subr::{vattr_null, vref, vrele};
 use crate::fs::vnode::{IO_UNIT, VREAD, VREG, VWRITE, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};

@@ -160,7 +160,7 @@ use crate::assert::kpanic;
 use crate::fs::subr::{siphash_key, vfs};
 use crate::net::mbuf::{M_COPYALL, M_WAIT, Mbuf, MbufBox, m_copym};
 use crate::proc::ProcGlue;
-use crate::sched::PZERO;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::socket::{AF_INET, AF_UNSPEC};
 

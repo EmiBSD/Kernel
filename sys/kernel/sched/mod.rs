@@ -369,7 +369,11 @@ use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use sysdefs::base::syslimits::NZERO;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{FSCALE, FSHIFT, PZERO};
+use sysdefs::base::syslimits::{_MAXCOMLEN, NZERO};
+use sysdefs::proc::sched::CPUSTATES;
+use sysdefs::time::pclock::PcLock;
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
@@ -380,9 +384,6 @@ use hal::sync::mutex::{Mutexed, SharedMutex};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PCATCH, PRIMASK, PWAIT};
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::proc::sched::CPUSTATES;
-use sysdefs::time::pclock::PcLock;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::snprintf;
@@ -407,7 +408,6 @@ use crate::time::itimer::itimer_update;
 use crate::time::prof::profclock;
 use crate::time::tc::nsecuptime;
 use crate::time::timeout::{TIMEOUT_PROC, Timeout};
-use sysdefs::base::syslimits::_MAXCOMLEN;
 
 /// `TABLESIZE`: we're only looking at 7 bits of the address; everything is aligned to 4,
 /// lots of things are aligned to greater powers of 2. Shift right by 8, i.e. drop the bottom
@@ -426,8 +426,6 @@ const PRIO_MAX: u32 = 20;
 pub const PUSER: u32 = 50;
 /// `MAXPRI` (`<sys/param.h>`): the worst priority.
 pub const MAXPRI: u32 = 127;
-/// `PZERO` (`<sys/param.h>`): no sleep with a signal below it.
-pub const PZERO: i32 = 22;
 
 /// `SPCF_SEENRR`: process has seen `roundrobin()`.
 pub const SPCF_SEENRR: i32 = 0x0001;
@@ -452,11 +450,6 @@ pub const CPUTYP_P: i32 = 0x02;
 pub const CPUTYP_E: i32 = 0x04;
 /// `CPUTYP_L`: Lethargic, Low Power Efficiency core.
 pub const CPUTYP_L: i32 = 0x08;
-
-/// `FSHIFT` (`<sys/param.h>`): bits to the right of the fixed binary point.
-pub const FSHIFT: u32 = 11;
-/// `FSCALE`.
-pub const FSCALE: u32 = 1 << FSHIFT;
 
 /// `ESTCPULIM(e)`.
 pub const fn estcpulim(e: u32) -> u32 {

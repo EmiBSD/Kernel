@@ -174,7 +174,7 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_SIZE};
 use sysdefs::base::syslimits::{LINK_MAX, NAME_MAX};
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, Dirent, iftodt};
@@ -225,7 +225,7 @@ use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
-use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, RENAMED, SAVESTART};
+use crate::fs::namei::{Componentname, ISDOTDOT, RENAMED, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
 use crate::fs::subr::{vaccess, vgone, vnoperm, vput, vref, vrele};
 #[cfg(feature = "ext2fs")]
@@ -570,7 +570,7 @@ pub fn ufs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Resul
     // this doesn't belong here
     vap.va_blocksize = match vp.vtype() {
         VBLK => PAGE_SIZE as i64, // BLKDEV_IOSIZE
-        VCHR => crate::vm::pager::MAXBSIZE as i64,
+        VCHR => sysdefs::base::param::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
     vap.va_bytes = (ip.dip_blocks() as u64) << sysdefs::base::param::DEV_BSHIFT;
