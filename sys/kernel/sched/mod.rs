@@ -372,6 +372,7 @@ use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{FSCALE, FSHIFT, PZERO};
 use sysdefs::base::syslimits::{_MAXCOMLEN, NZERO};
+use sysdefs::proc::resource::PRIO_MAX;
 use sysdefs::proc::sched::CPUSTATES;
 use sysdefs::time::pclock::PcLock;
 
@@ -420,8 +421,6 @@ pub const SCHED_NQS: usize = 32;
 pub const SCHED_PPQ: u32 = 128 / SCHED_NQS as u32;
 /// `NICE_WEIGHT`: priorities per nice level.
 pub const NICE_WEIGHT: u32 = 2;
-/// `PRIO_MAX` (`<sys/resource.h>`): the largest nice value.
-const PRIO_MAX: u32 = 20;
 /// `PUSER` (`<sys/param.h>`): the first user priority.
 pub const PUSER: u32 = 50;
 /// `MAXPRI` (`<sys/param.h>`): the worst priority.
@@ -453,7 +452,7 @@ pub const CPUTYP_L: i32 = 0x08;
 
 /// `ESTCPULIM(e)`.
 pub const fn estcpulim(e: u32) -> u32 {
-    let lim = NICE_WEIGHT * PRIO_MAX - SCHED_PPQ;
+    let lim = NICE_WEIGHT * PRIO_MAX as u32 - SCHED_PPQ;
     if e < lim { e } else { lim }
 }
 
@@ -3148,7 +3147,7 @@ pub(crate) mod tests {
         setpriority(&h, p.get_ref(), 500, 40);
         assert_eq!(p.p_usrpri.get(), MAXPRI as u8);
         drop(h);
-        assert_eq!(estcpulim(1000), NICE_WEIGHT * PRIO_MAX - SCHED_PPQ);
+        assert_eq!(estcpulim(1000), NICE_WEIGHT * PRIO_MAX as u32 - SCHED_PPQ);
         // No load: a long sleep forgets everything, a short one decays.
         AVERUNNABLE[0].store(FSCALE, Ordering::Relaxed);
         assert_eq!(decay_aftersleep(100, 1000), 0);

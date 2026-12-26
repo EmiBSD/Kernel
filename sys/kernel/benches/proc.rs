@@ -115,13 +115,13 @@ use kernel::file::descrip::{
 use kernel::file::{DTYPE_PIPE, File, FileOps, foffset};
 use kernel::proc::cred::{CredRef, Ucred, crdup};
 use kernel::proc::exec::copyargs;
-use kernel::proc::resource::{self, PlimitRef, RLIMIT_NOFILE, RLIMIT_STACK};
+use kernel::proc::resource::{self, PlimitRef};
 use kernel::proc::{self, ProcGlue, ProcTables, Process};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Off;
-use sysdefs::base::types::Pid;
+use sysdefs::base::types::{Off, Pid};
 use sysdefs::proc::exec::PsStrings;
+use sysdefs::proc::resource::{RLIMIT_NOFILE, RLIMIT_STACK};
 
 // ---------------------------------------------------------------------------------------
 // The harness (vm.rs's).

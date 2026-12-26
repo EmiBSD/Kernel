@@ -157,9 +157,12 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::{Pid, Uid};
+use sysdefs::proc::resource::RLIMIT_NPROC;
 use sysdefs::proc::unistd::Tfork;
-use sysdefs::sig::signal::SIGSEGV;
-use sysdefs::sig::signal::SIGTRAP;
+use sysdefs::sig::signal::{SIGSEGV, SIGTRAP};
+use sysdefs::vm::vmmeter::Forkstat;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::thread::{SchedHold, UArea};
@@ -171,16 +174,13 @@ use hal::sync::once::OnceStatic;
 use hal::syscall::ChildReturn;
 use hal::user::UserPtr;
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Pid, Uid};
-use sysdefs::vm::vmmeter::Forkstat;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::descrip::{fdcopy, fdcopy_dirs, fdshare};
 use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::pledge_fork;
-use crate::proc::resource::{PlimitRef, RLIMIT_NPROC, lim_fork};
+use crate::proc::resource::{PlimitRef, lim_fork};
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
     FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM,
@@ -1199,13 +1199,14 @@ mod tests {
     use crate::proc::cred::Ucred;
     use crate::proc::pledge::{pledge_flock, pledge_kill, pledge_syscall, restrict};
     use crate::proc::prot::sys_setresuid;
-    use crate::proc::resource::{RLIM_INFINITY, RLIMIT_CORE, RLIMIT_CPU, Rlimit, dosetrlimit};
+    use crate::proc::resource::dosetrlimit;
     use crate::sched::tests::{SchedGlue, VCPUS, run_as, setup, thread};
     use crate::vm::map::InentryCache;
     use hal::syscall::Gpr;
     use sysdefs::proc::pledge::{
         PLEDGE_ERROR, PLEDGE_FLOCK, PLEDGE_PROC, PLEDGE_RPATH, PLEDGE_STDIO,
     };
+    use sysdefs::proc::resource::{RLIM_INFINITY, RLIMIT_CORE, RLIMIT_CPU, Rlimit};
     use sysdefs::proc::syscall::SYS_getpid;
     use sysdefs::sig::siginfo::Sigval;
 

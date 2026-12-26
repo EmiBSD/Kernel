@@ -157,6 +157,7 @@ use sysdefs::file::poll::{
     POLLWRNORM, Pollfd,
 };
 use sysdefs::file::select::{FdMask, NFDBITS, howmany};
+use sysdefs::proc::resource::RLIMIT_NOFILE;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
@@ -165,7 +166,6 @@ use crate::file::event::{
     EVFILT_WRITE, KQ_NEVENTS, Kevent, Klist, Knote, NOTE_OOB, NOTE_SUBMIT, ev_set, kqpoll_done,
     kqpoll_init, kqueue_register, kqueue_scan, kqueue_scan_setup, thread_kq,
 };
-use crate::proc::resource::RLIMIT_NOFILE;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::{self, Timespec};
 

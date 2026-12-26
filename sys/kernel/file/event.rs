@@ -4037,10 +4037,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::file::descrip::{fdinit, fdrelease, filedesc_init};
     use crate::proc::cred::{CredRef, Ucred};
-    use crate::proc::resource::{Plimit, PlimitRef, RLIMIT_NOFILE};
+    use crate::proc::resource::{Plimit, PlimitRef};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData};
     use sysdefs::proc::pledge::PLEDGE_STDIO;
+    use sysdefs::proc::resource::RLIMIT_NOFILE;
 
     crate::test_file_glue!(Kf, Kg);
     crate::test_proc_glue!(Kg, Kf, {

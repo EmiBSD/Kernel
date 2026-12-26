@@ -525,7 +525,7 @@ use crate::sys::types::Vaddr;
 use kernel::assert::kpanic;
 use kernel::base::prf::printf;
 use kernel::kassert;
-use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
+use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
 
 /// The machine's constants `kernel::vm` reads (`kernel::vm::init::VmMachine`), handed down
 /// by [`uvm_init`].

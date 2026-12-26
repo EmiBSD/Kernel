@@ -152,6 +152,7 @@ use sysdefs::file::stat::{
     S_BLKSIZE, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG, S_IFSOCK, Stat,
 };
 use sysdefs::fs::mount::{MNT_RDONLY, MNT_SYNCHRONOUS};
+use sysdefs::proc::resource::RLIMIT_FSIZE;
 use sysdefs::proc::unistd::{SEEK_CUR, SEEK_END, SEEK_SET};
 use sysdefs::sig::signal::SIGXFSZ;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
@@ -177,7 +178,6 @@ use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg};
 use crate::file::{FIF_HASLOCK, FO_POSITION, File, FileGlue, FileOps};
 use crate::proc::coredump::core_killed;
 use crate::proc::exec::M_TEMP;
-use crate::proc::resource::RLIMIT_FSIZE;
 use crate::proc::{
     COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, PS_SINGLEEXIT, ProcGlue, Thread,
 };
@@ -1355,8 +1355,8 @@ mod tests {
         let (_g, p) = test_thread();
         let mut limits = crate::proc::resource::Plimit::new();
         for l in &mut limits.pl_rlimit {
-            l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-            l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+            l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+            l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
         }
         limits.pl_rlimit[RLIMIT_FSIZE].rlim_cur = 1000;
         drop(
@@ -2193,8 +2193,8 @@ mod tests {
         set_write_limited(true);
         let mut limits = crate::proc::resource::Plimit::new();
         for l in &mut limits.pl_rlimit {
-            l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-            l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+            l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+            l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
         }
         limits.pl_rlimit[RLIMIT_FSIZE].rlim_cur = 2 * PIECE as u64;
         let limits = crate::proc::resource::PlimitRef::new(limits);

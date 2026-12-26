@@ -1033,13 +1033,14 @@ mod tests {
         use std::sync::mpsc::channel;
         use std::time::Duration;
 
-        use crate::proc::resource::{Plimit, RLIMIT_STACK, lim_copy};
+        use crate::proc::resource::{Plimit, lim_copy};
         use crate::vm::map::{uvm_map, uvm_map_clean, uvm_map_pageable, uvm_mapanon};
         use crate::vm::page::{PG_CLEAN, uvm_pagelookup};
         use crate::vm::pager::{PGO_CLEANIT, PGO_SYNCIO};
         use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
         use crate::vm::vnode::{LK_EXCLUSIVE, VnodeOps, uvn_attach, uvn_init};
         use hal::vm::uvmexp::UVMEXP;
+        use sysdefs::proc::resource::RLIMIT_STACK;
         use sysdefs::vm::mman::{
             MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ, PROT_WRITE,
         };

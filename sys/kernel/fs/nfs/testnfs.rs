@@ -54,6 +54,7 @@ use sysdefs::net::socket::{AF_INET, MSG_DONTWAIT, SO_LINGER, SOCK_DGRAM, SOCK_ST
 use sysdefs::net::sockio::SIOCAIFADDR;
 use sysdefs::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP, InAddr, SockaddrIn};
 use sysdefs::netinet::in_var::InAliasreq;
+use sysdefs::proc::resource::RLIM_INFINITY;
 
 use super::nfs_socket::{nfs_connect, nfs_disconnect, nfs_timer};
 use super::nfs_subs::nfs_init;
@@ -74,7 +75,7 @@ use crate::net::proto::Protocol;
 use crate::net::socket::{SocketRef, sobind, soclose, socreate, solock, soreceive, sosend};
 use crate::netinet::in_proto::{InetDomain, RipProtocol, TcpProtocol, UdpProtocol, inetsw_set};
 use crate::proc::cred::{CredRef, Ucred};
-use crate::proc::resource::{Plimit, PlimitRef, RLIM_INFINITY};
+use crate::proc::resource::{Plimit, PlimitRef};
 use crate::proc::{ProcGlue, Thread, process_alloc, thread_alloc};
 use crate::time::timeout::Timeout;
 

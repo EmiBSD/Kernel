@@ -99,12 +99,12 @@ use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::sync::sleep::sched_pause;
 use hal::vm::param::{atop, ptoa, round_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_STACK};
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_READ, PROT_WRITE};
 
 use super::amap::{Amap, AmapRef, UVM_AMAP_CHUNK, amap_next_used};
 use super::fault::{FaultEntry, FaultMapGuard, FaultWait};
 use super::map::{MapGuard, UVM_ET_CONCEAL, VmMapEntry, Vmspace, uvm_map, uvm_unmap};
-use super::proc::{RLIMIT_DATA, RLIMIT_STACK};
 use super::types::{
     CoredumpSeg, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_UNKNOWN_OFFSET, VmProt, uvm_mapflag,
 };
@@ -156,7 +156,7 @@ impl Seg {
 pub fn sys_obreak<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, nsize: usize) -> Result<(), Errno> {
     let base = vm.vm_daddr.load(Ordering::Relaxed);
     let new = round_page(nsize);
-    if new < base || (new - base) as u64 > p.lim_cur(RLIMIT_DATA as usize) {
+    if new < base || (new - base) as u64 > p.lim_cur(RLIMIT_DATA) {
         return Err(Errno::ENOMEM);
     }
 
@@ -235,7 +235,7 @@ pub fn uvm_grow<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, sp: usize, wait: Fault
     if !allocated(minsaddr) {
         // Really need to check vs limit and increment stack size if ok.
         let si = atop(minsaddr - sp) as i64 - i64::from(ssize);
-        if i64::from(ssize) + si <= atop(p.lim_cur(RLIMIT_STACK as usize) as usize) as i64 {
+        if i64::from(ssize) + si <= atop(p.lim_cur(RLIMIT_STACK) as usize) as i64 {
             vm.vm_ssize
                 .store((i64::from(ssize) + si) as i32, Ordering::Relaxed);
         }

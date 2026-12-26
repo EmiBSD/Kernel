@@ -15904,12 +15904,75 @@ const _: () = {
 const _: () = {
     use crate::proc::resource::*;
 
+    c_value! {
+        PRIO_MIN = -20;
+        PRIO_MAX = 20;
+        PRIO_PROCESS = 0;
+        PRIO_PGRP = 1;
+        PRIO_USER = 2;
+        RUSAGE_SELF = 0;
+        RUSAGE_CHILDREN = -1;
+        RUSAGE_THREAD = 1;
+        RLIMIT_CPU = 0;
+        RLIMIT_FSIZE = 1;
+        RLIMIT_DATA = 2;
+        RLIMIT_STACK = 3;
+        RLIMIT_CORE = 4;
+        RLIMIT_RSS = 5;
+        RLIMIT_MEMLOCK = 6;
+        RLIMIT_NPROC = 7;
+        RLIMIT_NOFILE = 8;
+        RLIM_NLIMITS = 9;
+        RLIM_INFINITY = 0x7fffffffffffffff;
+        RLIM_SAVED_MAX = 0x7fffffffffffffff;
+        RLIM_SAVED_CUR = 0x7fffffffffffffff;
+    }
+    // struct rusage
+    c_layout! { Rusage: 144, 8 {
+        ru_utime: 0, 16;
+        ru_stime: 16, 16;
+        ru_maxrss: 32, 8;
+        ru_ixrss: 40, 8;
+        ru_idrss: 48, 8;
+        ru_isrss: 56, 8;
+        ru_minflt: 64, 8;
+        ru_majflt: 72, 8;
+        ru_nswap: 80, 8;
+        ru_inblock: 88, 8;
+        ru_oublock: 96, 8;
+        ru_msgsnd: 104, 8;
+        ru_msgrcv: 112, 8;
+        ru_nsignals: 120, 8;
+        ru_nvcsw: 128, 8;
+        ru_nivcsw: 136, 8;
+    } }
+    // struct rlimit
+    c_layout! { Rlimit: 16, 8 {
+        rlim_cur: 0, 8;
+        rlim_max: 8, 8;
+    } }
     // struct loadavg
     c_layout! { Loadavg: 24, 8 {
         ldavg: 0, 12;
         fscale: 16, 8;
     } }
     c_field_sign! {
+        Rusage.ru_maxrss: signed;
+        Rusage.ru_ixrss: signed;
+        Rusage.ru_idrss: signed;
+        Rusage.ru_isrss: signed;
+        Rusage.ru_minflt: signed;
+        Rusage.ru_majflt: signed;
+        Rusage.ru_nswap: signed;
+        Rusage.ru_inblock: signed;
+        Rusage.ru_oublock: signed;
+        Rusage.ru_msgsnd: signed;
+        Rusage.ru_msgrcv: signed;
+        Rusage.ru_nsignals: signed;
+        Rusage.ru_nvcsw: signed;
+        Rusage.ru_nivcsw: signed;
+        Rlimit.rlim_cur: unsigned;
+        Rlimit.rlim_max: unsigned;
         Loadavg.ldavg: unsigned;
         Loadavg.fscale: signed;
     }

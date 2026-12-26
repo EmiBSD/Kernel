@@ -21598,7 +21598,7 @@ status = "inherited"
 rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
+notes = "N9.0.10b: PRIO_*, RUSAGE_*, RLIMIT_*, RLIM_*, struct rusage and struct rlimit, taken from kernel::proc::resource (and its copies in kernel::sched and kernel::vm::proc). N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/fs/namei.rs"
@@ -29734,7 +29734,7 @@ rust = "sys/kernel/proc/resource.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_resource.rs", "sys/sys/resource.rs", "sys/sys/resourcevar.rs"]
 status = "redesigned"
-notes = "N9.5: the pc_lock protocol of kern_lock.c, one copy (sprod_enter/leave, cons_enter/leave), which Tusage and a CPU's cp_time share; N4.2: struct rlimit, struct plimit as plain data placed in plimitpl (PlimitRef: Clone = lim_fork's refcnt_take, Drop = lim_free; lim_write_begin copies always, a stated deviation), a thread's p_limit as a read copy of the values (LimitCache, a stated deviation: no lock, no reference on lim_cur's path), struct rusage/tusage counters as relaxed atomic words keeping get()/set() (Word, TimevalWord, TimespecWord), tu_enter/tu_leave and tuagg_sumup's pc_lock protocol over hal's PcLock, lim_startup, calctsru, calcru, ruadd; the functions over a process come with kernel::proc, the five syscalls stay in bsd's kern_resource.rs until N4.6"
+notes = "N9.0.10b: the ABI's names are sysdefs'; the live counters of struct rusage are RusageAtomic, whose snapshot() is sysdefs' Rusage; the system calls copy the records themselves. N9.5: the pc_lock protocol of kern_lock.c, one copy (sprod_enter/leave, cons_enter/leave), which Tusage and a CPU's cp_time share; N4.2: struct rlimit, struct plimit as plain data placed in plimitpl (PlimitRef: Clone = lim_fork's refcnt_take, Drop = lim_free; lim_write_begin copies always, a stated deviation), a thread's p_limit as a read copy of the values (LimitCache, a stated deviation: no lock, no reference on lim_cur's path), struct rusage/tusage counters as relaxed atomic words keeping get()/set() (Word, TimevalWord, TimespecWord), tu_enter/tu_leave and tuagg_sumup's pc_lock protocol over hal's PcLock, lim_startup, calctsru, calcru, ruadd; the functions over a process come with kernel::proc, the five syscalls stay in bsd's kern_resource.rs until N4.6"
 
 [[module.fn]]
 lz = "sys/kern/kern_resource.rs::tuagg_clear"
@@ -29788,6 +29788,44 @@ lz = "sys/sys/resourcevar.rs::lim_read_leave"
 native = []
 kind = "dropped"
 reason = "empty in the C but for a PL_READ assertion: the thread reads its own copy of the limits (Thread::lim_cur), nothing is entered or left"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::new"
+native = ["RusageAtomic::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::copy_from"
+native = ["RusageAtomic::copy_from"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::longs"
+native = ["RusageAtomic::longs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::to_bytes"
+native = ["RusageAtomic::snapshot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::RUSAGE_SIZE"
+native = []
+kind = "dropped"
+reason = "the size of sysdefs' record, which the C compiler holds to the header (c_abi!)"
+
+[[module.fn]]
+lz = "sys/kern/kern_resource.rs::rlimit_to_bytes"
+native = []
+kind = "dropped"
+reason = "sysdefs' struct rlimit is the image itself: getrlimit and setrlimit copy it out and in"
+
+[[module.fn]]
+lz = "sys/kern/kern_resource.rs::rlimit_from_bytes"
+native = []
+kind = "dropped"
+reason = "sysdefs' struct rlimit is the image itself: getrlimit and setrlimit copy it out and in"
 
 [[module]]
 rust = "sys/kernel/file/select.rs"
@@ -31014,6 +31052,11 @@ reason = "cond(9): each barrier that waited on a cond waits on its own run mark 
 lz = "sys/kern/kern_synch.rs::sys_sched_yield"
 native = ["sys/kernel/api/proc.rs::sched_yield", "sys/kernel/sched/mod.rs::sched_yield"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/sys/sched.rs::PRIO_MAX"
+native = ["sys/lib/sysdefs/proc/resource.rs::PRIO_MAX"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/sched/futex.rs"

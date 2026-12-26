@@ -22,19 +22,10 @@
 //! N3.5 S1 made this the `VmProc` bridge (bridges.toml), `curproc` as `uvm` asked about it
 //! while `struct proc` was `bsd`'s; since N5.0 the system calls, the fault and the map take
 //! the thread (`&Thread<G>`, the C's `struct proc *p`) and the counters' record
-//! (`Option<&Rusage>`, `curproc->p_ru`) and read its fields themselves, and the one call
+//! (`Option<&RusageAtomic>`, `curproc->p_ru`) and read its fields themselves, and the one call
 //! that is not the kernel's yet is `FileGlue::vnode_ops` (the text vnode is the process's
 //! `textvp` since N5.3, `pledge_protexec` the kernel's since N8.9c). Nothing is registered
 //! here.
-
-/// `RLIMIT_DATA`: data size (`<sys/resource.h>`).
-pub const RLIMIT_DATA: i32 = 2;
-/// `RLIMIT_STACK`: stack size.
-pub const RLIMIT_STACK: i32 = 3;
-/// `RLIMIT_RSS`: resident set size.
-pub const RLIMIT_RSS: i32 = 5;
-/// `RLIMIT_MEMLOCK`: locked-in-memory address space.
-pub const RLIMIT_MEMLOCK: i32 = 6;
 
 /// `LOG_NOTICE`: normal but significant condition (`<sys/syslog.h>`).
 pub const LOG_NOTICE: i32 = 5;

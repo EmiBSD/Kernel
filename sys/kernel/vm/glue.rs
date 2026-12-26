@@ -133,7 +133,7 @@ use super::page::{Owner, PHYS_TO_VM_PAGE, uvm_page_unpin};
 use super::types::VmProt;
 use crate::base::prf::unported;
 use crate::fs::buf::MAXPHYS;
-use crate::proc::resource::Rusage;
+use crate::proc::resource::RusageAtomic;
 
 /// The u-area mode (`kv_uarea`): `kernel_map`, `USPACE_ALIGN`ed.
 pub fn kv_uarea() -> KmemVaMode {
@@ -162,7 +162,7 @@ pub fn uvm_vslock(
     addr: usize,
     len: usize,
     access_type: VmProt,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     let _ = access_type;
     let Some((start, end)) = page_range(addr, len) else {
@@ -354,7 +354,7 @@ pub fn uvm_vslock_device<'a>(
     addr: usize,
     len: usize,
     access_type: VmProt,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<DeviceLock<'a>, Errno> {
     let Some((start, end)) = page_range(addr, len) else {
         return Err(Errno::EINVAL);

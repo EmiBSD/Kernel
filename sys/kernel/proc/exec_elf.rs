@@ -1322,11 +1322,11 @@ mod tests {
     use crate::fs::testfs::{self, F, TestGlue, UBUF, set_contents};
     use crate::proc::exec::testexec::{Fx, nid, package};
     use crate::proc::exec::{check_exec, map_image};
-    use crate::proc::resource::RLIMIT_STACK;
     use crate::vm::fault::{VM_FAULT_INVALID, uvm_fault};
     use crate::vm::map::{uvm_map_protect, uvm_mapanon, uvm_unmap, uvmspace_exec};
     use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
     use crate::vm::unix::sys_obreak;
+    use sysdefs::proc::resource::RLIMIT_STACK;
 
     type T = Thread<TestGlue>;
 
@@ -2223,7 +2223,7 @@ mod tests {
         let fx = Fx::with_vm();
         fx.limits(&[
             (RLIMIT_STACK, 8 << 20),
-            (crate::proc::resource::RLIMIT_DATA, MAXDSIZ as u64),
+            (sysdefs::proc::resource::RLIMIT_DATA, MAXDSIZ as u64),
         ]);
         let mut rng = Rng(0x9b);
         let images = [ldso(), no_copy(dynamic_pie()), no_copy(fixed())];

@@ -169,6 +169,7 @@ use sysdefs::fs::namei::UNVEIL_EXEC;
 use sysdefs::proc::exec::PsStrings;
 use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
 use sysdefs::proc::pledge::PLEDGE_EXEC;
+use sysdefs::proc::resource::RLIMIT_DATA;
 use sysdefs::sig::signal::{SIGABRT, SIGTRAP};
 use sysdefs::vm::mman::{
     MADV_RANDOM, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
@@ -203,7 +204,6 @@ use crate::proc::exec_script::{FakeArgs, FdName, Script, ScriptFd};
 use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds};
 use crate::proc::pledge::pledge_refresh;
 use crate::proc::prot::proc_cansugid;
-use crate::proc::resource::RLIMIT_DATA;
 use crate::proc::{
     EXIT_NORMAL, PS_EXEC, PS_EXECPLEDGE, PS_INEXEC, PS_ISPWAIT, PS_PLEDGE, PS_PPWAIT, PS_SUGID,
     PS_SUGIDEXEC, PS_TRACED, PS_WAITEVENT, PSI_NOBTCFI, PSI_PROFILE, PSI_WXNEEDED, PinTable,
@@ -1526,10 +1526,10 @@ pub(crate) mod testexec {
         pub(crate) fn limits(&self, set: &[(usize, u64)]) {
             let mut lim = crate::proc::resource::Plimit::new();
             for l in &mut lim.pl_rlimit {
-                l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-                l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+                l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+                l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
             }
-            lim.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
+            lim.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
             for &(which, cur) in set {
                 lim.pl_rlimit[which].rlim_cur = cur;
             }
@@ -1596,10 +1596,10 @@ mod tests {
     use crate::proc::exec_elf::testelf::static_pie;
     use crate::proc::pledge::restrict;
     use crate::proc::prot::sys_setresuid;
-    use crate::proc::resource::RLIMIT_STACK;
     use crate::proc::{P_SUSPSINGLE, SSLEEP, SSTOP};
     use crate::testutil;
     use sysdefs::file::filedesc::UF_EXCLOSE;
+    use sysdefs::proc::resource::RLIMIT_STACK;
 
     const W: usize = size_of::<usize>();
 

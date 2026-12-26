@@ -435,7 +435,7 @@ mod tests {
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
     use crate::proc::exec::testexec::{Fx, nid};
     use crate::proc::exec_elf::testelf;
-    use crate::proc::resource::RLIMIT_DATA;
+    use sysdefs::proc::resource::RLIMIT_DATA;
 
     fn parse(hdr: &[u8]) -> Result<(&[u8], Option<&[u8]>), Errno> {
         exec_script_parse(hdr).map(|l| (l.shellname, l.shellarg))

@@ -523,7 +523,7 @@ impl<G: ProcGlue> hal::cpu::trap::KernelFault for KernelTrap<G> {
     fn page_fault(&self, source: FaultSource, va: usize, access: VmProt) -> Result<(), Errno> {
         // The fault counts on curproc->p_ru: the thread on this CPU's, when there is one
         // (a kernel fault taken with no thread counts nowhere; the C has always one).
-        let kernel_fault = |va, ru: Option<&crate::proc::resource::Rusage>| {
+        let kernel_fault = |va, ru: Option<&crate::proc::resource::RusageAtomic>| {
             let map = crate::vm::km::kernel_map();
             #[cfg(target_arch = "aarch64")]
             if map

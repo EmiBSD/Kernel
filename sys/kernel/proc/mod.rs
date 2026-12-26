@@ -275,7 +275,7 @@ use crate::fs::vnode::REVOKEALL;
 use crate::fs::vops::vop_revoke;
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::pledge::PledgeWord;
-use crate::proc::resource::{LimitCache, PlimitRef, Rusage, TimespecWord, Tusage};
+use crate::proc::resource::{LimitCache, PlimitRef, RusageAtomic, TimespecWord, Tusage};
 use crate::sig::{Sigacts, SigactsRef, SigaltstackWord, SigvalWord};
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
 use crate::vm::map::{InentryCache, Vmspace, VmspaceRef};
@@ -1234,7 +1234,7 @@ fn hashinit<A: PinAdapter>(elements: i32) -> MArray<PinList<A>> {
 }
 
 /// `rusage_pool`, `zombiepl`: an exited process's usage (`ps_ru`).
-static RUSAGE_POOL: BoxPool<Rusage> = BoxPool::new();
+static RUSAGE_POOL: BoxPool<RusageAtomic> = BoxPool::new();
 /// \[a\] `maxprocess`: the most processes the system may have (`kern.maxproc`).
 pub static MAXPROCESS: AtomicI32 = AtomicI32::new(NPROCESS);
 /// \[a\] `maxthread`: the most threads the system may have (`kern.maxthread`).
@@ -1282,8 +1282,8 @@ pub fn procinit<G: ProcGlue>(maxthread: i32, maxprocess: i32) {
 }
 
 /// `pool_get(&rusage_pool, PR_WAITOK)` for `exit1`: a zeroed usage box.
-pub fn rusage_alloc() -> PoolBox<Rusage> {
-    match RUSAGE_POOL.get(PR_WAITOK, Rusage::new) {
+pub fn rusage_alloc() -> PoolBox<RusageAtomic> {
+    match RUSAGE_POOL.get(PR_WAITOK, RusageAtomic::new) {
         Some(b) => b,
         None => kpanic(format_args!("exit1: zombiepl is empty")),
     }
@@ -1660,11 +1660,11 @@ pub struct Process<G: ProcGlue> {
     /// \[K\] `ps_pptr`, `ps_pgrp`.
     tree: Guarded<Tree<G>>,
     /// \[K\] `ps_ru`: sum of stats for dead threads.
-    pub ps_ru: Guarded<Option<PoolBox<Rusage>>>,
+    pub ps_ru: Guarded<Option<PoolBox<RusageAtomic>>>,
     /// \[m\] `ps_tu`.
     pub ps_tu: Tusage,
     /// `ps_cru`.
-    pub ps_cru: Rusage,
+    pub ps_cru: RusageAtomic,
     /// `ps_nextxcpu`.
     pub ps_nextxcpu: I64Word,
     /// `ps_wxcounter`.
@@ -1780,7 +1780,7 @@ impl<G: ProcGlue> Process<G> {
             }),
             ps_ru: Guarded::new_kernel(None),
             ps_tu: Tusage::new(),
-            ps_cru: Rusage::new(),
+            ps_cru: RusageAtomic::new(),
             ps_nextxcpu: I64Word::new(0),
             ps_wxcounter: U64Word::new(0),
             ps_comm: NameWord::new(),
@@ -2224,7 +2224,7 @@ pub struct Thread<G: ProcGlue> {
     /// \[S\] `p_slptime`.
     pub p_slptime: U32Word,
     /// `p_ru`.
-    pub p_ru: Rusage,
+    pub p_ru: RusageAtomic,
     /// \[o\] `p_tu`.
     pub p_tu: Tusage,
     /// \[l\] `p_limit`: the thread's copy of its process's limits.
@@ -2321,7 +2321,7 @@ impl<G: ProcGlue> Thread<G> {
             p_wmesg: StrSlot::new(),
             p_pctcpu: AtomicU32::new(0),
             p_slptime: U32Word::new(0),
-            p_ru: Rusage::new(),
+            p_ru: RusageAtomic::new(),
             p_tu: Tusage::new(),
             p_limit: LimitCache::new(),
             p_kq_serial: U64Word::new(0),

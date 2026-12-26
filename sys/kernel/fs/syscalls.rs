@@ -198,6 +198,7 @@ use sysdefs::proc::pledge::{
     PLEDGE_CHOWN, PLEDGE_CPATH, PLEDGE_DPATH, PLEDGE_FATTR, PLEDGE_RPATH, PLEDGE_TTY,
     PLEDGE_UNVEIL, PLEDGE_WPATH,
 };
+use sysdefs::proc::resource::RLIMIT_FSIZE;
 use sysdefs::proc::unistd::{R_OK, SEEK_SET, W_OK, X_OK};
 use sysdefs::sig::signal::SIGXFSZ;
 use sysdefs::time::time_::Timeval;
@@ -238,7 +239,7 @@ use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileRef, LockOwner, foffset};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_refresh};
-use crate::proc::resource::{RLIMIT_FSIZE, lim_cur_proc};
+use crate::proc::resource::lim_cur_proc;
 use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, SINGLE_UNWIND, Thread, suser};
 use crate::sig::{psignal, single_thread_clear, single_thread_set};
 use crate::syscall::refreshcreds;
@@ -4669,10 +4670,10 @@ mod tests {
         // A limit of 200: 300 shrinks the 512-byte file and is allowed; 1000 extends it.
         let mut limits = crate::proc::resource::Plimit::new();
         for l in &mut limits.pl_rlimit {
-            l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-            l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+            l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+            l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
         }
-        limits.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
+        limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
         limits.pl_rlimit[RLIMIT_FSIZE].rlim_cur = 200;
         drop(
             p.process()

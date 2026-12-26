@@ -102,12 +102,12 @@ use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::{Off, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_CREAT, O_NOFOLLOW, O_NONBLOCK};
 use sysdefs::file::stat::{S_IRUSR, S_IWUSR};
+use sysdefs::proc::resource::RLIMIT_CORE;
 use sysdefs::sig::signal::{SIGKILL, sigmask};
 
 use super::acct::ACORE;
 use super::coredump_elf::{CoreImage, coredump_elf};
 use super::cred::CredRef;
-use super::resource::RLIMIT_CORE;
 use super::{PS_COREDUMP, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Thread, suser};
 use crate::base::log::LOG_ERR;
 use crate::base::prf::{Str, snprintf};

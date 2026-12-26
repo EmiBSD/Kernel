@@ -732,7 +732,6 @@ mod tests {
     use super::super::coredump::{NOSUIDCOREDUMP, coredump};
     use super::*;
     use crate::fs::testfs::{self, Kind, ROOT, TestGlue, UBUF, tree_add};
-    use crate::proc::resource::RLIMIT_CORE;
     use crate::proc::{PS_SUGID, enternewpgrp, pgrp_alloc, session_alloc, thread_alloc};
     use crate::testutil::mem_vnode;
     use crate::vm::amap::{AMAP_REFALL, amap_ref, amap_unref};
@@ -742,6 +741,7 @@ mod tests {
         UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_OVERLAY, VmProt, uvm_mapflag,
     };
     use crate::vm::vnode::uvn_attach;
+    use sysdefs::proc::resource::RLIMIT_CORE;
 
     const RW: VmProt = PROT_READ | PROT_WRITE;
 

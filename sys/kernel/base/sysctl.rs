@@ -184,6 +184,7 @@ use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX};
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::dev::disklabel::{MAXPARTITIONS, RAW_PART};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
+use sysdefs::proc::resource::RLIMIT_RSS;
 use sysdefs::proc::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use sysdefs::proc::sysctl::{
     CTL_DDB, CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_MAXNAME, CTL_NET, CTL_VFS, CTL_VM, EPROC_CTTY,
@@ -217,7 +218,7 @@ use crate::assert::kpanic;
 use crate::base::vers;
 use crate::file::uio::UioMove;
 use crate::proc::pledge::pledge_sysctl;
-use crate::proc::resource::{RLIMIT_RSS, TU_ITICKS, TU_STICKS, TU_UTICKS, Tusage};
+use crate::proc::resource::{TU_ITICKS, TU_STICKS, TU_UTICKS, Tusage};
 use crate::proc::{
     PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_INEXEC, PS_NOBROADCASTKILL, PS_PLEDGE, PS_SYSTEM,
     PS_ZOMBIE, ProcGlue, Process, PsMtx, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP,
@@ -1907,11 +1908,9 @@ pub fn fill_kproc<G: ProcGlue>(
         ki.p_vmspace = pr.vmspace_word() as u64;
         ki.p_sigacts = pr.sigacts_opt().map_or(0, ptrtoint64);
         ki.p_sess = s.map_or(0, ptrtoint64);
-        ki.p_ru = pr
-            .ps_ru
-            .get(r)
-            .as_ref()
-            .map_or(0, |ru| ptrtoint64::<crate::proc::resource::Rusage>(ru));
+        ki.p_ru = pr.ps_ru.get(r).as_ref().map_or(0, |ru| {
+            ptrtoint64::<crate::proc::resource::RusageAtomic>(ru)
+        });
     }
     ki.p_stats = 0;
     ki.p_exitsig = 0;

@@ -920,7 +920,7 @@ pub fn timekeep_attach(tk: &'static TimekeepAtomic) -> Result<(), &'static Timek
 /// wiring fails (each undone, as the C). The wiring's faults count on `ru`, the exec'ing
 /// thread's `p_ru` (the C's `curproc`).
 pub fn timekeep_object(
-    ru: Option<&crate::proc::resource::Rusage>,
+    ru: Option<&crate::proc::resource::RusageAtomic>,
 ) -> Result<crate::vm::object::ObjRef, Errno> {
     use crate::vm::km::kernel_map;
     use sysdefs::vm::mman::{MADV_RANDOM, MAP_INHERIT_SHARE, PROT_READ, PROT_WRITE};

@@ -689,11 +689,11 @@ fn names_root() -> &'static Thread<TestGlue> {
     // The limits of `lim_startup` that matter here: descriptors to open.
     let mut limits = kernel::proc::resource::Plimit::new();
     for l in &mut limits.pl_rlimit {
-        l.rlim_cur = kernel::proc::resource::RLIM_INFINITY;
-        l.rlim_max = kernel::proc::resource::RLIM_INFINITY;
+        l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+        l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
     }
-    limits.pl_rlimit[kernel::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
-    limits.pl_rlimit[kernel::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
+    limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
+    limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
     drop(pr.set_limit(kernel::proc::resource::PlimitRef::new(limits)));
     pr.set_fd(kernel::file::descrip::fdinit());
     let t = kernel::proc::thread_alloc::<TestGlue>(&pr);
