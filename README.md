@@ -112,7 +112,7 @@ flowchart TB
         H1["cpu: the vectors · register save and restore · Arrival · the exit gate · intr · clock"]
         H2["vm: pmap · mem: pool · malloc · fdtblob"]
         H3["sync: locks · ds: lists, trees · dev: Mmio · DmaBuf"]
-        H4["user: UserPtr · machine · arch/arm64 · arch/amd64 (N10)"]
+        H4["user: UserPtr · arch/arm64 · arch/amd64 (N10)"]
     end
 
     subgraph LIB["sys/lib · the leaf crates · forbid(unsafe) · named by every layer"]
@@ -474,8 +474,8 @@ The test image's root password is in docs/SETUP.md ("The test image's login").
   modules are redesigned, and [lineage.toml](lineage.toml) says which LZ files (and, through
   them, which C files) each one derives from, item by item where a redesign split, renamed,
   moved, merged or dropped one. `cargo xtask lz trace` answers both ways.
-- Generic code reaches the hardware only through `crate::machine`, a set of traits that stands in
-  for `<machine/*.h>`. Each arch implements them; the compiler checks it.
+- Generic code reaches the hardware only through `hal`'s safe functions; what a machine decides
+  is in `sys/kernel/{base,dev,ddb}/arm64/`, picked by `target_arch` at compile time.
 - One kernel crate, `bsd`, because kern, uvm and arch call each other. Only true leaves
   (`libkern`, `libz`) are separate crates.
 - The userland is OpenBSD's C, cross-compiled unmodified with clang, on an ffs ramdisk
@@ -579,7 +579,7 @@ sys/                    seven directories, one purpose each
   abi/                  crate `abi`: OpenBSD's system call interface, translation only, forbid
   entry/                crate `entry`: classifies every trap from userland and calls down; one exported symbol, no assembly
   hal/                  crate `hal`: the hardware and the runtime, the only `unsafe`
-                        sync/ mem/ ds/ cpu/ vm/ dev/ arch/ machine/
+                        sync/ mem/ ds/ cpu/ vm/ dev/ arch/
   lib/                  leaf crates, forbid: sysdefs/ (OpenBSD's types, constants and
                         shared structures), libkern/, libz/
   bsd/                  package `bsd`: the LandingZone tree still being replaced, deleted at N9
