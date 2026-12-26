@@ -121,6 +121,13 @@
 //!   `uvm_unmap_remove` of the page from `kernel_map`. LZ's `unsafe` `kcopy` is gone.
 
 use core::sync::atomic::{AtomicI32, Ordering};
+use sysdefs::file::fcntl::FREAD;
+use sysdefs::file::fcntl::FWRITE;
+use sysdefs::file::stat::{APPEND, IMMUTABLE};
+use sysdefs::proc::unistd::KBIND_BLOCK_MAX;
+use sysdefs::proc::unistd::KBIND_DATA_MAX;
+use sysdefs::sig::signal::SIGABRT;
+use sysdefs::sig::signal::SIGILL;
 
 use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
@@ -167,25 +174,6 @@ use crate::proc::{PSI_WXNEEDED, ProcGlue, Thread};
 /// `M_PINSYSCALL`: pinsyscall (`<sys/malloc.h>`).
 pub use sysdefs::base::malloc::M_PINSYSCALL;
 
-/// `FREAD` (`<sys/fcntl.h>`): the file was opened for reading.
-const FREAD: u32 = 0x0001;
-/// `FWRITE`: the file was opened for writing.
-const FWRITE: u32 = 0x0002;
-
-/// `IMMUTABLE` (`<sys/stat.h>`): file may not be changed.
-const IMMUTABLE: u64 = 0x0000_0002;
-/// `APPEND`: writes to file may only append.
-const APPEND: u64 = 0x0000_0004;
-
-/// `SIGILL` (`<sys/signal.h>`).
-const SIGILL: i32 = 4;
-/// `SIGABRT`.
-const SIGABRT: i32 = 6;
-
-/// `KBIND_BLOCK_MAX` (`<sys/unistd.h>`): the most bindings one `kbind(2)` makes.
-pub const KBIND_BLOCK_MAX: usize = 2;
-/// `KBIND_DATA_MAX`: the most bytes of one binding.
-pub const KBIND_DATA_MAX: usize = 24;
 /// `sizeof(struct __kbind)`: `void *kb_addr` and `size_t kb_size`.
 const KBSZ: usize = 2 * size_of::<usize>();
 /// `sizeof(param)`: the parameter block `kbind(2)` copies in.
@@ -608,7 +596,7 @@ fn mmap_maxprot(
     let mut maxprot = PROT_EXEC;
 
     // check read access
-    if fflag & FREAD != 0 {
+    if fflag & (FREAD as u32) != 0 {
         maxprot |= PROT_READ;
     } else if prot & PROT_READ != 0 {
         return Err(Errno::EACCES);
@@ -618,8 +606,8 @@ fn mmap_maxprot(
     if flags & MAP_SHARED != 0 {
         // if the file is writable, only add PROT_WRITE to maxprot if the file is not
         // immutable, append-only. otherwise, if we have asked for PROT_WRITE, return EPERM.
-        if fflag & FWRITE != 0 {
-            if va_flags()? & (IMMUTABLE | APPEND) == 0 {
+        if fflag & (FWRITE as u32) != 0 {
+            if va_flags()? & u64::from(IMMUTABLE | APPEND) == 0 {
                 maxprot |= PROT_WRITE;
             } else if prot & PROT_WRITE != 0 {
                 return Err(Errno::EPERM);
@@ -1297,6 +1285,8 @@ pub fn sys_kbind<G: ProcGlue>(
 mod tests {
     use hal::vm::param::ptoa;
     use hal::vm::uvmexp::UVMEXP;
+    use sysdefs::file::fcntl::FAPPEND;
+    use sysdefs::file::stat::{SF_APPEND, SF_IMMUTABLE, UF_APPEND, UF_IMMUTABLE};
 
     use super::*;
 
@@ -1673,42 +1663,95 @@ mod tests {
     #[test]
     fn a_file_allows_what_it_was_opened_for() {
         let none = || -> Result<u64, Errno> { Ok(0) };
-        let immutable = || -> Result<u64, Errno> { Ok(IMMUTABLE) };
+        let immutable = || -> Result<u64, Errno> { Ok(u64::from(SF_IMMUTABLE)) };
         let rx = PROT_READ | PROT_EXEC;
         // read-only file, private: write allowed (copy on write), read and exec.
         assert_eq!(
-            mmap_maxprot(FREAD, PROT_READ, MAP_PRIVATE, none),
+            mmap_maxprot(FREAD as u32, PROT_READ, MAP_PRIVATE, none),
             Ok(rx | PROT_WRITE)
         );
         // not opened for reading.
         assert_eq!(
-            mmap_maxprot(FWRITE, PROT_READ, MAP_PRIVATE, none),
+            mmap_maxprot(FWRITE as u32, PROT_READ, MAP_PRIVATE, none),
             Err(Errno::EACCES)
         );
         // shared write of a read-only file.
         assert_eq!(
-            mmap_maxprot(FREAD, PROT_WRITE, MAP_SHARED, none),
+            mmap_maxprot(FREAD as u32, PROT_WRITE, MAP_SHARED, none),
             Err(Errno::EACCES)
         );
         // shared write of an immutable file open for writing.
         assert_eq!(
-            mmap_maxprot(FREAD | FWRITE, PROT_WRITE, MAP_SHARED, immutable),
+            mmap_maxprot((FREAD | FWRITE) as u32, PROT_WRITE, MAP_SHARED, immutable),
             Err(Errno::EPERM)
         );
         // shared read of it: maxprot without write.
         assert_eq!(
-            mmap_maxprot(FREAD | FWRITE, PROT_READ, MAP_SHARED, immutable),
+            mmap_maxprot((FREAD | FWRITE) as u32, PROT_READ, MAP_SHARED, immutable),
             Ok(rx)
         );
         assert_eq!(
-            mmap_maxprot(FREAD | FWRITE, PROT_READ, MAP_SHARED, none),
+            mmap_maxprot((FREAD | FWRITE) as u32, PROT_READ, MAP_SHARED, none),
             Ok(rx | PROT_WRITE)
         );
         // VOP_GETATTR's error.
         assert_eq!(
-            mmap_maxprot(FREAD | FWRITE, PROT_READ, MAP_SHARED, || Err(Errno::EIO)),
+            mmap_maxprot((FREAD | FWRITE) as u32, PROT_READ, MAP_SHARED, || Err(
+                Errno::EIO
+            )),
             Err(Errno::EIO)
         );
+    }
+
+    /// `chflags(2)`'s immutable and append-only flags, the system's and the owner's: a shared
+    /// mapping of such a file open for writing is refused `PROT_WRITE` (`EPERM`), and without
+    /// it gets no `PROT_WRITE` in `maxprot`, so that `mprotect(2)` cannot add it later.
+    #[test]
+    fn an_immutable_or_append_only_file_is_not_mapped_for_writing() {
+        for flag in [SF_IMMUTABLE, SF_APPEND, UF_IMMUTABLE, UF_APPEND] {
+            let va = || -> Result<u64, Errno> { Ok(u64::from(flag)) };
+            let fflag = (FREAD | FWRITE) as u32;
+            for prot in [PROT_WRITE, PROT_READ | PROT_WRITE] {
+                assert_eq!(
+                    mmap_maxprot(fflag, prot, MAP_SHARED, va),
+                    Err(Errno::EPERM),
+                    "{flag:#x} {prot}"
+                );
+            }
+            for prot in [PROT_NONE, PROT_READ] {
+                assert_eq!(
+                    mmap_maxprot(fflag, prot, MAP_SHARED, va),
+                    Ok(PROT_READ | PROT_EXEC),
+                    "{flag:#x} {prot}"
+                );
+            }
+        }
+    }
+
+    /// `mmap(2)` whole: a file opened `O_RDWR|O_APPEND` that `chflags sappnd` marked is not
+    /// mapped `MAP_SHARED` with `PROT_WRITE`.
+    #[test]
+    fn mmap_of_an_append_only_file_for_writing_is_eperm() {
+        use crate::file::event::tests::open_data;
+        use crate::testutil::{self, TestFileData};
+        let _g = crate::vm::map::tests::setup();
+        let p = crate::vm::map::tests::thread(93);
+        let vm = crate::vm::map::tests::user_vmspace();
+        let vp = testutil::mem_vnode(std::vec![0; PAGE_SIZE]);
+        vp.set_va_flags(SF_APPEND);
+        let data = TestFileData {
+            vnode: Some(vp),
+            ..TestFileData::default()
+        };
+        let fd = open_data(p, DTYPE_VNODE, data);
+        let fp = fd_getfile(p.fd(), fd).expect("open");
+        fp.f_flag
+            .store((FREAD | FWRITE | FAPPEND) as u32, Ordering::SeqCst);
+        fp.frele(Some(p)).expect("FRELE");
+        let rw = PROT_READ | PROT_WRITE;
+        let got = sys_mmap(p, &vm, args(0, PAGE_SIZE, rw, MAP_SHARED, fd, 0));
+        let _ = super::super::map::uvmspace_free(vm);
+        assert_eq!(got, Err(Errno::EPERM));
     }
 
     /// Row 1095: the pages of a file that is or may be written through a mapping go with its last

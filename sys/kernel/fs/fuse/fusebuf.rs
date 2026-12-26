@@ -76,19 +76,20 @@ use sysdefs::base::types::{Dev, Ino};
 
 use crate::assert::{kassert, kpanic};
 use crate::fs::fuse::fuse_device::fuse_device_queue_fbuf;
-use crate::fs::fuse::fusebuf_h::{
+use crate::fs::fuse::fusebuf_h::Fusebuf;
+use crate::fs::fuse::fusefs::M_FUSEFS;
+use crate::fs::subr::vfs;
+use crate::proc::{ProcGlue, THREAD_PID_OFFSET, Thread};
+use hal::mem::malloc::{M_WAITOK, MArray};
+use sysdefs::fs::fusebuf::{
     FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_INIT, FUSE_LINK, FUSE_LOOKUP,
     FUSE_MKDIR, FUSE_MKNOD, FUSE_OPEN, FUSE_OPENDIR, FUSE_READ, FUSE_READDIR, FUSE_READLINK,
     FUSE_RELEASE, FUSE_RELEASEDIR, FUSE_RENAME, FUSE_SETATTR, FUSE_STATFS, FUSE_SYMLINK,
     FUSE_WRITE, FUSEBUFMAXSIZE, FuseAttrOut, FuseEntryOut, FuseFlushIn, FuseForgetIn, FuseFsyncIn,
     FuseGetattrIn, FuseInHeader, FuseInitIn, FuseInitOut, FuseLinkIn, FuseMkdirIn, FuseMknodIn,
     FuseOpenIn, FuseOpenOut, FuseReadIn, FuseReleaseIn, FuseRenameIn, FuseSetattrIn, FuseStatfsOut,
-    FuseWriteIn, FuseWriteOut, Fusebuf,
+    FuseWriteIn, FuseWriteOut,
 };
-use crate::fs::fuse::fusefs::M_FUSEFS;
-use crate::fs::subr::vfs;
-use crate::proc::{ProcGlue, THREAD_PID_OFFSET, Thread};
-use hal::mem::malloc::{M_WAITOK, MArray};
 
 /// `struct fusebuf *` held: a counted handle to a request's `"fmsg"` pool item.
 pub type FusebufRef = PoolArc<Fusebuf>;
@@ -212,7 +213,7 @@ mod tests {
     use std::assert_eq;
 
     use super::*;
-    use crate::fs::fuse::fusebuf_h::{FUSE_DESTROY, FUSE_RMDIR, FUSE_UNLINK};
+    use sysdefs::fs::fusebuf::{FUSE_DESTROY, FUSE_RMDIR, FUSE_UNLINK};
 
     #[test]
     fn every_operation_has_the_cs_lengths() {

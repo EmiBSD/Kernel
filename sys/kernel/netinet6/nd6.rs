@@ -2053,7 +2053,6 @@ pub(crate) mod tests {
     };
 
     use super::*;
-    use crate::net::if_::SIOCAIFADDR_IN6;
     use crate::net::if_::{TestDriver, if_attach};
     use crate::net::if_ethersubr::{Arpcom, ether_ifattach};
     use crate::net::if_var::IfaddrRef;
@@ -2069,6 +2068,7 @@ pub(crate) mod tests {
         nd6_dad_stop, nd6_ifptomac, nd6_na_input, nd6_ns_input,
     };
     use crate::time::tc::TIME_UPTIME;
+    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x01];
     pub(crate) const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x02];

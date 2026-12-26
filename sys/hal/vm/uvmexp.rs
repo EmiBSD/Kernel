@@ -62,48 +62,21 @@
 //! - Every field is an `AtomicI32`: the C mixes atomics (`[a]`), lock-protected fields and
 //!   immutable ones; one type keeps the global sound before the locks exist, and the C's
 //!   locking letters are kept in the comments.
-//! - The same member list also declares [`UvmexpCopy`], the plain `#[repr(C)]` structure of
-//!   `int`s that `sysctl(2)` copies out (the C copies `uvmexp` itself), and
-//!   [`Uvmexp::snapshot`] fills it.
+//! - `sysctl(2)` copies out `sysdefs::vm::uvmexp::UvmexpCopy`, the plain `#[repr(C)]`
+//!   structure of `int`s (the C copies `uvmexp` itself); [`Uvmexp::snapshot`] fills it.
 //!
 //! ## Redesign
 //! - LZ's `uvmexp.rs` (the type) and the static `UVMEXP` of `uvm_init.rs` move into `hal`
 //!   (N3.3), so the kernel's page system, which `bsd` calls and which cannot call `bsd`,
 //!   writes the counters `vm.uvmexp` and `vmstat -s` read: one static for the one userland
 //!   struct. The exported symbol is a linkage fact of the machine's interrupt stubs, the
-//!   hardware's domain. The layout of [`UvmexpCopy`] is unchanged.
-//! - N3.5: [`UvmexpCopy::to_ne_bytes`] gives `VM_UVMEXP` its bytes field by field, so
-//!   `bsd`'s `unsafe impl SysctlPlain for UvmexpCopy` (`sys/uvm/uvm_init.rs`, a byte view of
-//!   the structure) is gone with `sys/uvm/`; `bsd` names this module by its path.
+//!   hardware's domain. The layout of the copy is unchanged.
+//! - N9.0.10a: the plain copy, the `VM_*` MIBs and their checks are `sysdefs::vm::uvmexp`'s
+//!   (decision 54).
 
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-/// `struct vmmeter`.
-pub const VM_METER: i32 = 1;
-/// `struct loadavg`.
-pub const VM_LOADAVG: i32 = 2;
-/// `PSSTRINGS`.
-pub const VM_PSSTRINGS: i32 = 3;
-/// `struct uvmexp`.
-pub const VM_UVMEXP: i32 = 4;
-/// `int`.
-pub const VM_SWAPENCRYPT: i32 = 5;
-/// `int` - # kmem_map pages.
-pub const VM_NKMEMPAGES: i32 = 6;
-/// `anonmin`.
-pub const VM_ANONMIN: i32 = 7;
-/// `vtextmin`.
-pub const VM_VTEXTMIN: i32 = 8;
-/// `vnodemin`.
-pub const VM_VNODEMIN: i32 = 9;
-/// `maxslp`.
-pub const VM_MAXSLP: i32 = 10;
-/// `uspace`.
-pub const VM_USPACE: i32 = 11;
-/// Config for userland malloc.
-pub const VM_MALLOC_CONF: i32 = 12;
-/// Number of valid vm ids.
-pub const VM_MAXID: i32 = 13;
+use sysdefs::vm::uvmexp::UvmexpCopy;
 
 macro_rules! uvmexp_struct {
     ($( $(#[$doc:meta])* $field:ident ),* $(,)?) => {
@@ -124,30 +97,6 @@ macro_rules! uvmexp_struct {
             /// atomically, as `uvmexp_read` starts with.
             pub fn snapshot(&self) -> UvmexpCopy {
                 UvmexpCopy { $( $field: self.$field.load(Ordering::Relaxed), )* }
-            }
-        }
-
-        /// A plain copy of `struct uvmexp`, the C's layout (`#[repr(C)]`, every member an
-        /// `int`): what `uvmexp_read` fills and `sysctl({CTL_VM, VM_UVMEXP})` copies out.
-        #[repr(C)]
-        #[derive(Clone, Copy, Debug, Default)]
-        pub struct UvmexpCopy {
-            $( $(#[$doc])* pub $field: i32, )*
-        }
-
-        impl UvmexpCopy {
-            /// The copy's bytes as the C's `struct uvmexp` lays them out (every member an
-            /// `int`, in declaration order, no padding): what `sysctl({CTL_VM, VM_UVMEXP})`
-            /// copies out, made field by field instead of viewing the structure as bytes.
-            pub fn to_ne_bytes(&self) -> [u8; core::mem::size_of::<UvmexpCopy>()] {
-                let mut out = [0u8; core::mem::size_of::<UvmexpCopy>()];
-                let mut at = 0;
-                $(
-                    out[at..at + 4].copy_from_slice(&self.$field.to_ne_bytes());
-                    at += 4;
-                )*
-                let _ = at;
-                out
             }
         }
     };
@@ -431,36 +380,4 @@ pub fn counters_read(c: UvmExpCounters) -> u64 {
     UVMEXP_COUNTERS[c as usize].load(Ordering::Relaxed)
 }
 
-const _: () = {
-    // `struct uvmexp` is 86 `int`s.
-    assert!(core::mem::size_of::<UvmexpCopy>() == 86 * 4);
-};
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_copy_bytes_are_the_c_layout() {
-        // Each member at its `offset_of!` in the #[repr(C)] struct, as the C's memcpy of
-        // struct uvmexp lays them out.
-        let c = UvmexpCopy {
-            pagesize: 4096,
-            npages: 0x0102_0304,
-            free: -7,
-            fltup: 86,
-            ..UvmexpCopy::default()
-        };
-        let b = c.to_ne_bytes();
-        assert_eq!(b.len(), core::mem::size_of::<UvmexpCopy>());
-        let at = |off: usize| i32::from_ne_bytes(b[off..off + 4].try_into().unwrap());
-        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, pagesize)), 4096);
-        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, npages)), 0x0102_0304);
-        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, free)), -7);
-        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, fltup)), 86);
-        assert_eq!(at(core::mem::offset_of!(UvmexpCopy, pagemask)), 0);
-    }
-}
-/* </TESTS> */

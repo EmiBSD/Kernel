@@ -294,6 +294,7 @@ use core::fmt;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use sysdefs::net::if_::IFQ_DEFPRIO;
 
 use hal::cpu::intr::{IPL_NET, splraise};
 use hal::cpu::trap::Faulted;
@@ -522,9 +523,6 @@ pub const MTAG_BITS: &[u8] = b"\x10\x01IPSEC_IN_DONE\x02IPSEC_OUT_DONE\x03IPSEC_
 /// Please make sure to update this value when increasing the payload length for an existing
 /// packet tag type or when adding a new one that has payload larger than the value below.
 pub const PACKET_TAG_MAXSIZE: usize = 80;
-
-/// `IFQ_DEFPRIO` (`<net/if.h>`, not moved yet): the default packet priority.
-const IFQ_DEFPRIO: u8 = 3;
 
 /// `CACHELINESIZE` (`<sys/percpu.h>`, not moved yet): the `mextrefs` items' alignment.
 const CACHELINESIZE: usize = 64;
@@ -798,7 +796,7 @@ impl Pkthdr {
             ph_mss: Cell::new(0),
             ph_loopcnt: Cell::new(0),
             ph_family: Cell::new(0),
-            pf: PkthdrPf::new(IFQ_DEFPRIO),
+            pf: PkthdrPf::new(IFQ_DEFPRIO as u8),
         }
     }
 
@@ -3708,7 +3706,7 @@ pub(crate) mod tests {
         let mut h = m_gethdr(M_WAIT, MT_HEADER).expect("a header mbuf");
         assert_eq!(h.m_flags().get(), M_PKTHDR);
         assert_eq!(h.storage_len(), MHLEN);
-        assert_eq!(h.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO);
+        assert_eq!(h.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO as u8);
         assert_eq!(h.m_pkthdr().len.get(), 0);
         assert!(h.m_pkthdr().ph_tags.get().is_none());
         assert_eq!(m_trailingspace(&h), MHLEN as i32);
@@ -4474,7 +4472,7 @@ pub(crate) mod tests {
         m_tag_prepend(&mut m, t);
         m_resethdr(&mut m);
         assert!(m.m_pkthdr().ph_tags.get().is_none());
-        assert_eq!(m.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO);
+        assert_eq!(m.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO as u8);
         drop(m);
         all_back();
     }

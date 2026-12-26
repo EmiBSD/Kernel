@@ -153,8 +153,9 @@ use crate::fs::vnode::{IO_APPEND, IO_NOLIMIT, IO_UNIT, VBAD, VREG, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
 use crate::fs::vops::{Cred, VFS_STATFS, vop_unlock};
 use crate::proc::resource::{Tusage, calctsru, tuagg_get_process};
-use crate::proc::{_MAXCOMLEN, PS_CONTROLT, ProcGlue, Process, Thread};
+use crate::proc::{PS_CONTROLT, ProcGlue, Process, Thread};
 use crate::time::clock;
+use sysdefs::base::syslimits::_MAXCOMLEN;
 
 /// `comp_t`: a 3 bits base 8 exponent, 13 bit fraction "floating point" number; units are
 /// 1/[`AHZ`] seconds.

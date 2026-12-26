@@ -51,7 +51,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<ufs/ufs/quota.h>`: definitions for disk quotas imposed on the average user (big brother
+//! `<ufs/ufs/quota.h>`, the kernel's part: definitions for disk quotas imposed on the average user (big brother
 //! finally hits UNIX): the quota file format (`struct dqblk`), the `quotactl(2)` commands, and
 //! the interface the UFS code calls on every allocation and ownership change.
 //!
@@ -73,6 +73,8 @@
 //!   passed the same way.
 //!
 //! ## Redesign
+//! - N9.0.10a: the interface to userland (`struct dqblk`, the `quotactl(2)` commands, the file
+//!   names, the grace times) is `sysdefs::fs::quota`'s (decision 54).
 //! - LZ's `unsafe impl AbiPod for Dqblk` (the machine's copy trait) -> `sysdefs::abi_pod!`, which
 //!   proves the 32 bytes tile with no padding at compile time.
 
@@ -90,83 +92,6 @@ pub use super::ufs_quota::{
     getinoquota, qsync, quotaoff, ufs_quota_alloc_blocks2, ufs_quota_alloc_inode2,
     ufs_quota_delete, ufs_quota_free_blocks2, ufs_quota_free_inode2, ufs_quota_init, ufs_quotactl,
 };
-
-/// `MAX_IQ_TIME`: seconds in 1 week (the grace before inode soft limits become hard).
-pub const MAX_IQ_TIME: i64 = 7 * 24 * 60 * 60;
-/// `MAX_DQ_TIME`: seconds in 1 week (the grace before block soft limits become hard).
-pub const MAX_DQ_TIME: i64 = 7 * 24 * 60 * 60;
-
-/// `MAXQUOTAS`: the number of quota types (the quota file array in `ufsmount` and the dquot
-/// array in the inode).
-pub const MAXQUOTAS: usize = 2;
-/// `USRQUOTA`: element used for user quotas.
-pub const USRQUOTA: usize = 0;
-/// `GRPQUOTA`: element used for group quotas.
-pub const GRPQUOTA: usize = 1;
-
-/// `INITQFNAMES`: the default names of the quota files.
-pub const INITQFNAMES: [&str; 3] = ["user", "group", "undefined"];
-/// `QUOTAFILENAME`.
-pub const QUOTAFILENAME: &str = "quota";
-/// `QUOTAGROUP`.
-pub const QUOTAGROUP: &str = "operator";
-
-/// `SUBCMDMASK`: the quota type part of a `quotactl` command.
-pub const SUBCMDMASK: i32 = 0x00ff;
-/// `SUBCMDSHIFT`.
-pub const SUBCMDSHIFT: i32 = 8;
-
-/// `QCMD(cmd, type)`.
-pub const fn qcmd(cmd: i32, type_: i32) -> i32 {
-    (cmd << SUBCMDSHIFT) | (type_ & SUBCMDMASK)
-}
-
-/// `Q_QUOTAON`: enable quotas.
-pub const Q_QUOTAON: i32 = 0x0100;
-/// `Q_QUOTAOFF`: disable quotas.
-pub const Q_QUOTAOFF: i32 = 0x0200;
-/// `Q_GETQUOTA`: get limits and usage.
-pub const Q_GETQUOTA: i32 = 0x0300;
-/// `Q_SETQUOTA`: set limits and usage.
-pub const Q_SETQUOTA: i32 = 0x0400;
-/// `Q_SETUSE`: set usage.
-pub const Q_SETUSE: i32 = 0x0500;
-/// `Q_SYNC`: sync disk copy of a filesystems quotas.
-pub const Q_SYNC: i32 = 0x0600;
-
-/// `struct dqblk`: the format of the disk quota file, an array of these structures indexed
-/// by user or group number; `quotactl(2)` copies it in and out.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Dqblk {
-    /// `dqb_bhardlimit`: absolute limit on disk blks alloc.
-    pub dqb_bhardlimit: u32,
-    /// `dqb_bsoftlimit`: preferred limit on disk blks.
-    pub dqb_bsoftlimit: u32,
-    /// `dqb_curblocks`: current block count.
-    pub dqb_curblocks: u32,
-    /// `dqb_ihardlimit`: maximum # allocated inodes + 1.
-    pub dqb_ihardlimit: u32,
-    /// `dqb_isoftlimit`: preferred inode limit.
-    pub dqb_isoftlimit: u32,
-    /// `dqb_curinodes`: current # allocated inodes.
-    pub dqb_curinodes: u32,
-    /// `dqb_btime`: time limit for excessive disk use.
-    pub dqb_btime: u32,
-    /// `dqb_itime`: time limit for excessive files.
-    pub dqb_itime: u32,
-}
-
-sysdefs::abi_pod!(Dqblk {
-    dqb_bhardlimit: u32,
-    dqb_bsoftlimit: u32,
-    dqb_curblocks: u32,
-    dqb_ihardlimit: u32,
-    dqb_isoftlimit: u32,
-    dqb_curinodes: u32,
-    dqb_btime: u32,
-    dqb_itime: u32,
-});
 
 /// `enum ufs_quota_flags`: flags to `ufs_quota_{alloc,free}_{blocks,inode}2`.
 pub type UfsQuotaFlags = i32;
@@ -297,30 +222,7 @@ pub fn ufs_quota_init<G: ProcGlue>(_initialvnodes: i32) {}
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn constants_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/ufs/ufs/quota.h");
-        for (name, value) in [
-            ("MAXQUOTAS", MAXQUOTAS as i64),
-            ("USRQUOTA", USRQUOTA as i64),
-            ("GRPQUOTA", GRPQUOTA as i64),
-            ("SUBCMDMASK", i64::from(SUBCMDMASK)),
-            ("SUBCMDSHIFT", i64::from(SUBCMDSHIFT)),
-            ("Q_QUOTAON", i64::from(Q_QUOTAON)),
-            ("Q_QUOTAOFF", i64::from(Q_QUOTAOFF)),
-            ("Q_GETQUOTA", i64::from(Q_GETQUOTA)),
-            ("Q_SETQUOTA", i64::from(Q_SETQUOTA)),
-            ("Q_SETUSE", i64::from(Q_SETUSE)),
-            ("Q_SYNC", i64::from(Q_SYNC)),
-            ("MAX_DQ_TIME", MAX_DQ_TIME),
-            ("MAX_IQ_TIME", MAX_IQ_TIME),
-        ] {
-            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
-        }
-    }
+    use sysdefs::fs::quota::Dqblk;
 
     #[test]
     fn the_quota_file_record_is_the_c_bytes() {
@@ -341,8 +243,6 @@ mod tests {
             assert_eq!(u32::from_ne_bytes([w[0], w[1], w[2], w[3]]), i as u32 + 1);
         }
         assert_eq!(hal::user::pod_from_bytes::<Dqblk>(bytes), Some(b));
-        assert_eq!(qcmd(Q_GETQUOTA, GRPQUOTA as i32), 0x30001);
-        assert_eq!(qcmd(Q_SYNC, 0x1ff) >> SUBCMDSHIFT, Q_SYNC);
     }
 }
 /* </TESTS> */

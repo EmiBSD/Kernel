@@ -146,15 +146,14 @@
 use core::cmp::min;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, Ordering};
+use sysdefs::base::param::DEV_BSIZE;
 
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Daddr;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
-use crate::fs::bio::{
-    DEV_BSHIFT, bdwrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole,
-};
+use crate::fs::bio::{bdwrite, bread_whole, bread_whole_or_release, brelse, bwrite, getblk_whole};
 use crate::fs::buf::BufRef;
 use crate::fs::msdosfs::bpb::{Fsinfo, getulong, getushort, putulong, putushort};
 use crate::fs::msdosfs::denode::{
@@ -171,9 +170,6 @@ use crate::fs::msdosfs::msdosfsmount::{
 };
 use crate::proc::ProcGlue;
 use crate::time::tc::microtime;
-
-/// `DEV_BSIZE`: the size of a disk block (`<sys/param.h>`).
-const DEV_BSIZE: u32 = 1 << DEV_BSHIFT;
 
 /// `LMMAX`: the size of `fc_lmdistance[]`.
 const LMMAX: usize = 20;
@@ -240,7 +236,8 @@ fn fat_write(fatmask: u32, data: &mut [u8], bo: usize, cn: u32, newcontents: u32
 /// block number on the device, its size in bytes and the offset of `ofs` in it.
 fn fatblock<G: ProcGlue>(pmp: &Msdosfsmount<G>, ofs: u32) -> (u32, u32, usize) {
     let mut bn = (ofs / pmp.pm_fatblocksize).wrapping_mul(pmp.pm_fatblocksec);
-    let size = min(pmp.pm_fatblocksec, pmp.pm_FATsecs.wrapping_sub(bn)).wrapping_mul(DEV_BSIZE);
+    let size =
+        min(pmp.pm_fatblocksec, pmp.pm_FATsecs.wrapping_sub(bn)).wrapping_mul(DEV_BSIZE as u32);
     bn = bn
         .wrapping_add(pmp.pm_fatblk)
         .wrapping_add(pmp.pm_curfat.wrapping_mul(pmp.pm_FATsecs));

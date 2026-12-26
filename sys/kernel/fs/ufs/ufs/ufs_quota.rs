@@ -127,11 +127,7 @@ use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::fs::mount::{MNT_QUOTA, VB_NOWAIT, VB_READ};
 
 use super::inode::{DinWords, Inode, vtoi};
-use super::quota::{
-    Dqblk, GRPQUOTA, INITQFNAMES, MAX_DQ_TIME, MAX_IQ_TIME, MAXQUOTAS, Q_GETQUOTA, Q_QUOTAOFF,
-    Q_QUOTAON, Q_SETQUOTA, Q_SETUSE, Q_SYNC, SUBCMDMASK, SUBCMDSHIFT, UFS_QUOTA_FORCE, USRQUOTA,
-    UfsQuotaFlags,
-};
+use super::quota::{UFS_QUOTA_FORCE, UfsQuotaFlags};
 use super::ufsmount::{QTF_CLOSING, QTF_OPENING, Ufsmount, vfstoufs};
 use crate::assert::kpanic;
 use crate::file::FileGlue;
@@ -147,6 +143,10 @@ use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::{tsleep_nsec, wakeup_all};
 use crate::time::tc::gettime;
+use sysdefs::fs::quota::{
+    Dqblk, GRPQUOTA, INITQFNAMES, MAX_DQ_TIME, MAX_IQ_TIME, MAXQUOTAS, Q_GETQUOTA, Q_QUOTAOFF,
+    Q_QUOTAON, Q_SETQUOTA, Q_SETUSE, Q_SYNC, SUBCMDMASK, SUBCMDSHIFT, USRQUOTA,
+};
 
 /// `M_DQUOT`: the malloc type of the dquots and their hash table (`<sys/malloc.h>`;
 /// `vmstat -m`'s "UFS quota").

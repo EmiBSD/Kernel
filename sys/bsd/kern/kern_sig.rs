@@ -79,7 +79,6 @@
 use crate::sys::proc::curproc_pin;
 use crate::sys::proc::{Proc, Process};
 use crate::sys::signalvar::SignalType;
-use crate::sys::ttycom::{TIOCGPGRP, TIOCSPGRP};
 
 pub use kernel::sig::sigio::{sigio_copy, sigio_free, sigio_freelist_process};
 pub use kernel::sig::{
@@ -101,10 +100,8 @@ pub fn ptsignal(p: &Proc, signum: i32, type_: SignalType) {
     kernel::sig::ptsignal(curproc_pin(p), signum, type_);
 }
 
-// The ioctl numbers `kernel::sig::sigio` compares are `<sys/ttycom.h>`'s.
+// The malloc type `kernel::sig::sigio` uses is `<sys/malloc.h>`'s.
 const _: () = {
-    assert!(kernel::sig::sigio::TIOCSPGRP == TIOCSPGRP);
-    assert!(kernel::sig::sigio::TIOCGPGRP == TIOCGPGRP);
     assert!(kernel::sig::sigio::M_SIGIO == sysdefs::base::malloc::M_SIGIO);
 };
 

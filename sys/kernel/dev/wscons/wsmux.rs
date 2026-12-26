@@ -200,8 +200,9 @@ use crate::dev::wscons::wsmouse::wsmouse_add_mux;
 use crate::file::event::Knote;
 use crate::file::uio::{Uio, UioMove};
 use crate::proc::{ProcGlue, Thread};
-use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
+use crate::sig::sigio::{sigio_getown, sigio_setown};
 use crate::time::tc::nanotime;
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `WSMUX_MAXDEPTH`: the most muxes stacked on each other.
 const WSMUX_MAXDEPTH: i32 = 8;

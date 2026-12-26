@@ -101,6 +101,7 @@
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
 use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::{SplGuard, splhigh};
 use hal::vm::param::ptoa;
@@ -115,7 +116,7 @@ use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
 use crate::dev::autoconf::config_suspend_all;
 use crate::dev::device::DVACT_POWERDOWN;
 use crate::dev::disk::DUMPDEV;
-use crate::fs::bio::{DEV_BSHIFT, NODEV};
+use crate::fs::bio::NODEV;
 use crate::fs::spec::devsw;
 use crate::fs::subr::vfs_shutdown;
 use crate::net::if_::if_downall;
@@ -123,9 +124,6 @@ use crate::proc::ProcGlue;
 use crate::time::clock::delay;
 use crate::time::resettodr;
 use crate::vm::page::uvm_shutdown;
-
-/// `DEV_BSIZE`: the bytes of a disk block (`<sys/param.h>`).
-const DEV_BSIZE: usize = 1 << DEV_BSHIFT;
 
 /// `ALIGN(sizeof(kcore_seg_t))` (`<sys/kcore.h>`: two `u_int32_t`, `c_midmag` and `c_size`,
 /// aligned to arm64's `long`).

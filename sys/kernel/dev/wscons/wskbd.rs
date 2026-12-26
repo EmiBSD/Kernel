@@ -357,10 +357,11 @@ use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::{PZERO, sleep_finish, sleep_setup, wakeup_all};
-use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP, sigio_getown, sigio_setown};
+use crate::sig::sigio::{sigio_getown, sigio_setown};
 use crate::time::clock::sec_to_nsec;
 use crate::time::tc::nanotime;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `WSKBDDEVCF_CONSOLE`: the index of `wskbddev`'s `console` locator.
 pub const WSKBDDEVCF_CONSOLE: usize = 0;

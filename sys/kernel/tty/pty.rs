@@ -133,20 +133,22 @@ use crate::fs::vnode::{REVOKEALL, VA_UTIMES_NULL, VALIASED, VCHR, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_open, vop_revoke, vop_setattr, vop_unlock};
 use crate::proc::cred::crget;
 use crate::proc::{I32Word, PS_PPWAIT, ProcGlue, Thread, U8Word, suser};
-use crate::sig::sigio::TIOCGPGRP;
 use crate::sig::{pgsignal, sigismasked};
 use crate::time::tc::getnanotime;
-use crate::tty::termios::{
+use crate::tty::{
+    IO_NDELAY, TTOPEN, TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw, ttioctl,
+    ttkqfilter_row, ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyinfo,
+    ttymalloc, ttysleep, ttysleep_nsec,
+};
+use sysdefs::dev::termios::TIOCGPGRP;
+use sysdefs::dev::termios::{
     B115200, EXTPROC, ICANON, IXON, NOFLSH, NOKERNINFO, TIOCCBRK, TIOCEXT, TIOCPKT, TIOCPKT_DOSTOP,
     TIOCPKT_IOCTL, TIOCPKT_NOSTOP, TIOCPKT_START, TIOCPKT_STOP, TIOCREMOTE, TIOCSBRK, TIOCSETA,
     TIOCSETAF, TIOCSETAW, TIOCSETD, TIOCSIG, TIOCUCNTL, TIOCUCNTL_CBRK, TIOCUCNTL_SBRK,
     TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, VSTART, VSTOP, cceq, ctrl, uioccmd,
 };
-use crate::tty::{
-    IO_NDELAY, PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
-    TTOPEN, TTOPRI, TTY_GID, TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw,
-    ttioctl, ttkqfilter_row, ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush,
-    ttyinfo, ttymalloc, ttysleep, ttysleep_nsec,
+use sysdefs::dev::tty::{
+    PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_GID,
 };
 
 /// Chunk size iomoved to/from user.
@@ -642,8 +644,8 @@ pub fn ptcread<G: ProcGlue>(dev: Dev, uio: &mut dyn UioMove, flag: i32) -> Resul
             if pti.pt_flags.get() & PF_PKT != 0 && pti.pt_send.get() != 0 {
                 uio.uiomove(&mut [pti.pt_send.get()])?;
                 if i32::from(pti.pt_send.get()) & TIOCPKT_IOCTL != 0 {
-                    let cc = uio.resid().min(size_of::<crate::tty::termios::Termios>());
-                    let mut t = [0u8; size_of::<crate::tty::termios::Termios>()];
+                    let cc = uio.resid().min(size_of::<sysdefs::dev::termios::Termios>());
+                    let mut t = [0u8; size_of::<sysdefs::dev::termios::Termios>()];
                     let _ = pod_to_bytes(&tp.termios(), &mut t);
                     uio.uiomove(&mut t[..cc])?;
                 }
@@ -1592,7 +1594,7 @@ mod tests {
     use crate::file::event::{test_knote, test_knote_drop};
     use crate::fs::spec::DevSwitch;
 
-    use crate::tty::termios::{TIOCGETA, TIOCSTART, TIOCSTOP};
+    use sysdefs::dev::termios::{TIOCGETA, TIOCSTART, TIOCSTOP};
 
     /// `cdevsw[5]` and `cdevsw[6]` of the tests: the slaves' and the masters' rows.
     static PTS_ROW: PtsDev<Kg> = PtsDev::NEW;
@@ -1877,7 +1879,7 @@ mod tests {
         assert_eq!(read(ptcread::<Kg>, master).0, Err(Errno::EWOULDBLOCK));
 
         // The slave is a tty: TIOCGETA answers; the master's FIONREAD is the output queue.
-        let mut t = [0u8; size_of::<crate::tty::termios::Termios>()];
+        let mut t = [0u8; size_of::<sysdefs::dev::termios::Termios>()];
         assert_eq!(ptyioctl::<Kg>(slave, false, TIOCGETA, &mut t, 0, p), Ok(()));
         assert_eq!(write(ptswrite::<Kg>, slave, b"ab").1, 2);
         assert_eq!(ioctl_int(master, true, FIONREAD, 0, p), (Ok(()), 2));
@@ -1921,7 +1923,7 @@ mod tests {
         assert_eq!(read(ptcread::<Kg>, master).1, [0, b'd']);
         // A flush of the slave's input and output is FLUSHREAD|FLUSHWRITE.
         assert_eq!(
-            ioctl_int(slave, false, crate::tty::termios::TIOCFLUSH, 0, p).0,
+            ioctl_int(slave, false, sysdefs::dev::termios::TIOCFLUSH, 0, p).0,
             Ok(())
         );
         assert_eq!(read(ptcread::<Kg>, master).1, [(FREAD | FWRITE) as u8]);

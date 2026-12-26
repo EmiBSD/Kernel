@@ -205,6 +205,7 @@
 
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem};
+use sysdefs::base::param::DEV_BSHIFT;
 
 use hal::cpu::intr::IPL_BIO;
 use hal::ds::owned::{Member, OwnedList, SecondaryList, SecondaryRef, SecondaryTree};
@@ -242,9 +243,6 @@ use crate::vm::vnode::VType;
 
 /// `NODEV` (`<sys/param.h>`): no device.
 pub const NODEV: Dev = -1;
-
-/// `DEV_BSHIFT` (`<sys/param.h>`): log2 of `DEV_BSIZE`.
-pub const DEV_BSHIFT: u32 = 9;
 
 /// `btodb(bytes)` (`<sys/param.h>`): bytes to `DEV_BSIZE` disk blocks, rounded down.
 #[inline]
@@ -2955,8 +2953,7 @@ mod tests {
 
     /// The memory each test loads.
     const BYTES: usize = 32 << 20;
-    /// A sector.
-    const DEV_BSIZE: usize = 1 << DEV_BSHIFT;
+    use sysdefs::base::param::DEV_BSIZE;
     /// A page's sectors.
     const SECTORS: Daddr = (PAGE_SIZE / DEV_BSIZE) as Daddr;
 

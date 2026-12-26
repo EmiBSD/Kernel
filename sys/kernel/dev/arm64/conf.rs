@@ -1241,14 +1241,14 @@ mod tests {
     use crate::fs::vnode::VBLK;
     use crate::proc::PS_PLEDGE;
     use crate::proc::pledge::pledge_ioctl;
-    use crate::tty::PTMGET;
-    use crate::tty::termios::TIOCUCNTL;
     use sysdefs::dev::audioio::{
         AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
         AUDIO_MIXER_WRITE, AUDIO_SETPAR, AUDIO_START, AUDIO_STOP,
     };
     use sysdefs::dev::biovar::BIOCDISK;
     use sysdefs::dev::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
+    use sysdefs::dev::termios::TIOCUCNTL;
+    use sysdefs::dev::tty::PTMGET;
     use sysdefs::net::bpf::BIOCGSTATS;
     use sysdefs::net::pfvar::{DIOCNATLOOK, DIOCXCOMMIT};
     use sysdefs::proc::pledge::{

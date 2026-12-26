@@ -73,9 +73,6 @@ use sysdefs::fs::mount::MNT_RDONLY;
 
 use crate::fs::fuse::fuse_device::fuse_device_queue_fbuf;
 use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
-use crate::fs::fuse::fusebuf_h::{
-    FUSE_FORGET, FUSE_LOOKUP, FUSE_ROOT_ID, FuseEntryOut, FuseForgetIn,
-};
 use crate::fs::fuse::fusefs_node::vtoi;
 use crate::fs::lookup::lookup_relock;
 use crate::fs::namei::{
@@ -88,6 +85,7 @@ use crate::fs::vnode::{
 };
 use crate::fs::vops::{Cn, VFS_VGET, vop_access, vop_unlock};
 use crate::proc::ProcGlue;
+use sysdefs::fs::fusebuf::{FUSE_FORGET, FUSE_LOOKUP, FUSE_ROOT_ID, FuseEntryOut, FuseForgetIn};
 
 /// `fusefs_lookup` (`vop_lookup`): the vnode `cnp` names in the directory `vdp`, into `vpp`.
 pub fn fusefs_lookup<G: ProcGlue>(
@@ -306,7 +304,6 @@ mod tests {
     use super::*;
     use crate::fs::fuse::fuse_device::fuseclose;
     use crate::fs::fuse::fuse_vfsops::fusefs_unmount;
-    use crate::fs::fuse::fusebuf_h::{FUSE_GETATTR, FuseAttrOut};
     use crate::fs::fuse::testfuse::{
         Answer, hello_attr, hello_fs, mounted, script, scripted, set_daemon, take_ops, take_seen,
     };
@@ -317,6 +314,7 @@ mod tests {
     use crate::fs::vnode::{LK_EXCLUSIVE, vn_lock};
     use crate::fs::vops::{Cred, vop_islocked};
     use crate::proc::Thread;
+    use sysdefs::fs::fusebuf::{FUSE_GETATTR, FuseAttrOut};
 
     type P = &'static Thread<TestGlue>;
     type V = &'static Vnode<TestGlue>;

@@ -131,8 +131,8 @@ use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::dinode::{IFDIR, IFMT, ISVTX, ROOTINO, Ufsino};
 use super::dir::{
-    DIR_ROUNDUP, DIRBLKSIZ, Direct, Dirtemplate, Doff, MAXNAMLEN, d_ino, d_name, d_namlen,
-    d_reclen, dirsiz, set_d_ino, set_d_reclen, set_d_type,
+    DIR_ROUNDUP, DIRBLKSIZ, Direct, Dirtemplate, Doff, d_ino, d_name, d_namlen, d_reclen, dirsiz,
+    set_d_ino, set_d_reclen, set_d_type,
 };
 use super::inode::{IN_CHANGE, IN_UPDATE, Inode, doingasync, vtoi};
 #[cfg(feature = "ufs_dirhash")]
@@ -163,6 +163,7 @@ use crate::fs::vnops::{RdwrBuf, vn_rdwr};
 use crate::fs::vops::{Cred, IoBuf, VFS_VGET, vop_access, vop_bwrite, vop_unlock};
 use crate::proc::ProcGlue;
 use crate::vm::vnode::uvm_vnp_setsize;
+use sysdefs::file::dirent::MAXNAMLEN;
 
 /// `dirchk`: full validation of directory entries during lookups (1 with `DIAGNOSTIC`).
 pub static DIRCHK: AtomicI32 = AtomicI32::new(if cfg!(feature = "diagnostic") { 1 } else { 0 });

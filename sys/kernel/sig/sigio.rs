@@ -140,8 +140,8 @@ use hal::mem::peek::Peek;
 use hal::sync::klock;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::ioccom::{_ior, _iow};
 use sysdefs::base::types::Pid;
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 use crate::assert::kpanic;
 use crate::proc::cred::CredRef;
@@ -150,10 +150,6 @@ use crate::sig::{cansigio, prsignal};
 
 /// `M_SIGIO` (`<sys/malloc.h>`): sigio structures.
 pub use sysdefs::base::malloc::M_SIGIO;
-/// `TIOCGPGRP` (`<sys/ttycom.h>`): get pgrp of tty.
-pub const TIOCGPGRP: u64 = _ior::<i32>(b't', 119);
-/// `TIOCSPGRP` (`<sys/ttycom.h>`): set pgrp of tty.
-pub const TIOCSPGRP: u64 = _iow::<i32>(b't', 118);
 
 /// `struct sigio_ref`: sigio registration.
 ///

@@ -522,47 +522,7 @@ pub const REVOKEALL: i32 = 0x0001;
 /// way up.
 pub const GETCWD_CHECK_ACCESS: i32 = 0x0001;
 
-/// The `<sys/stat.h>` file types and permission bits `IFTOVT`, `VTTOIF` and `vaccess` read
-/// (the ABI's values).
-pub mod stat {
-    use sysdefs::base::types::Mode;
-    /// `S_IFMT`: type of file mask.
-    pub const S_IFMT: Mode = 0o170000;
-    /// `S_IFIFO`: named pipe (fifo).
-    pub const S_IFIFO: Mode = 0o010000;
-    /// `S_IFCHR`: character special.
-    pub const S_IFCHR: Mode = 0o020000;
-    /// `S_IFDIR`: directory.
-    pub const S_IFDIR: Mode = 0o040000;
-    /// `S_IFBLK`: block special.
-    pub const S_IFBLK: Mode = 0o060000;
-    /// `S_IFREG`: regular.
-    pub const S_IFREG: Mode = 0o100000;
-    /// `S_IFLNK`: symbolic link.
-    pub const S_IFLNK: Mode = 0o120000;
-    /// `S_IFSOCK`: socket.
-    pub const S_IFSOCK: Mode = 0o140000;
-    /// `S_IRUSR`: R for owner.
-    pub const S_IRUSR: Mode = 0o000400;
-    /// `S_IWUSR`: W for owner.
-    pub const S_IWUSR: Mode = 0o000200;
-    /// `S_IXUSR`: X for owner.
-    pub const S_IXUSR: Mode = 0o000100;
-    /// `S_IRGRP`: R for group.
-    pub const S_IRGRP: Mode = 0o000040;
-    /// `S_IWGRP`: W for group.
-    pub const S_IWGRP: Mode = 0o000020;
-    /// `S_IXGRP`: X for group.
-    pub const S_IXGRP: Mode = 0o000010;
-    /// `S_IROTH`: R for other.
-    pub const S_IROTH: Mode = 0o000004;
-    /// `S_IWOTH`: W for other.
-    pub const S_IWOTH: Mode = 0o000002;
-    /// `S_IXOTH`: X for other.
-    pub const S_IXOTH: Mode = 0o000001;
-}
-
-use stat::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
+use sysdefs::file::stat::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 /// `iftovt_tab[]`: the vnode type of each inode format (`IFTOVT`).
 pub const IFTOVT_TAB: [Vtype; 16] = [
@@ -1281,6 +1241,7 @@ impl<G: ProcGlue> Drop for Locked<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sysdefs::file::stat;
 
     #[test]
     fn the_types_and_tags_go_through_their_bytes() {

@@ -176,6 +176,7 @@ use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
 use hal::mem::malloc::MArc;
@@ -207,7 +208,7 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, bounded_arr};
 use crate::fs::bio::getblk_whole;
-use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
+use crate::fs::bio::{bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
 use crate::fs::buf::{B_INVAL, B_NOCACHE, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
@@ -223,7 +224,6 @@ use crate::fs::subr::{
 use crate::fs::ufs::ufs::dinode::{
     MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, ROOTINO, Ufs1Dinode, Ufs2Dinode, Ufsino,
 };
-use crate::fs::ufs::ufs::dir::MAXNAMLEN;
 #[cfg(feature = "ffs2")]
 use crate::fs::ufs::ufs::inode::Ufs2Din;
 use crate::fs::ufs::ufs::inode::dinode2_at;
@@ -231,7 +231,7 @@ use crate::fs::ufs::ufs::inode::{
     Dinode, IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, InodeOps,
     Ufid, Ufs1Din, dinode1_at, size_counts, vtoi,
 };
-use crate::fs::ufs::ufs::quota::{MAXQUOTAS, qsync, quotaoff, ufs_quotactl};
+use crate::fs::ufs::ufs::quota::{qsync, quotaoff, ufs_quotactl};
 #[cfg(feature = "ufs_dirhash")]
 use crate::fs::ufs::ufs::ufs_dirhash::ufsdirhash_free;
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
@@ -251,10 +251,10 @@ use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::time::tc::gettime;
 use crate::vm::pager::MAXBSIZE;
+use sysdefs::base::param::DEV_BSHIFT;
 use sysdefs::dev::disk::DM_OPENBLCK;
-
-/// `DEV_BSIZE`.
-const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
+use sysdefs::file::dirent::MAXNAMLEN;
+use sysdefs::fs::quota::MAXQUOTAS;
 
 /// `sbtry[]`: possible locations for the super-block.
 pub const SBTRY: [i32; 4] = SBLOCKSEARCH;
@@ -712,7 +712,11 @@ pub fn ffs_reload<G: ProcGlue>(
     // Step 2: re-read superblock from disk.
     let fs = ump.um_fs();
 
-    let (mut t, error) = bread(&devvp.bufs, fs.fs_sblockloc() / DEV_BSIZE, SBSIZE as i32);
+    let (mut t, error) = bread(
+        &devvp.bufs,
+        fs.fs_sblockloc() / (DEV_BSIZE as Daddr),
+        SBSIZE as i32,
+    );
     if let Err(e) = error {
         brelse(t);
         return Err(e);
@@ -1001,7 +1005,11 @@ pub fn ffs_mountfs<G: ProcGlue>(
                 brelse(b);
             }
 
-            let (b, error) = bread(&devvp.bufs, i64::from(SBTRY[i]) / DEV_BSIZE, SBSIZE as i32);
+            let (b, error) = bread(
+                &devvp.bufs,
+                i64::from(SBTRY[i]) / (DEV_BSIZE as Daddr),
+                SBSIZE as i32,
+            );
             let b = bp.insert(b);
             if let Err(e) = error {
                 break 'out e;
@@ -2974,7 +2982,7 @@ mod tests {
         // docs/OPENBSD_BUGS.md, 1072.
         for &params in FORMATS {
             let (_g, p, mp) = setup(Image::new(params).finish());
-            let sb = sbloc(params.ufs2) as Daddr / DEV_BSIZE;
+            let sb = sbloc(params.ufs2) as Daddr / (DEV_BSIZE as Daddr);
             fail_block(Some(sb));
             assert_eq!(
                 ffs_unmount(mp, MNT_FORCE, p),
@@ -3130,7 +3138,7 @@ mod tests {
             let sb = written_super_block(&ump);
             assert_eq!(&d[at..at + sb.len()], &sb[..]);
             assert_eq!(super_block(&d, params.ufs2).fs_clean, 0);
-            let cs = (fsbtodb(fs, fs.fs_csaddr()) * DEV_BSIZE) as usize;
+            let cs = (fsbtodb(fs, fs.fs_csaddr()) * (DEV_BSIZE as Daddr)) as usize;
             let mut sums = vec![0u8; fs.csum_len()];
             fs.read_csum_bytes(0, &mut sums);
             assert_eq!(&d[cs..cs + sums.len()], &sums[..]);
@@ -3301,7 +3309,7 @@ mod tests {
                 let off = offset_of!(Fs, fs_ffs1_cstotal.cs_nffree);
                 poke(&mut img, false, off, &(v as i32).to_ne_bytes());
             }
-            let cs = (fsbtodb(fs, fs.fs_csaddr()) * DEV_BSIZE) as usize + 12;
+            let cs = (fsbtodb(fs, fs.fs_csaddr()) * (DEV_BSIZE as Daddr)) as usize + 12;
             img[cs..cs + 4].copy_from_slice(&(cs0 + 1).to_ne_bytes());
             set_disk(img);
 
@@ -3526,7 +3534,7 @@ mod tests {
             if params.ufs2 {
                 // FFS2's lazily initialised inode blocks: past cg 0's cg_initediblk.
                 let fsb = fs.um_fs();
-                let at = (fsbtodb(fsb, cgtod(fsb, 0)) * DEV_BSIZE) as usize;
+                let at = (fsbtodb(fsb, cgtod(fsb, 0)) * (DEV_BSIZE as Daddr)) as usize;
                 let mut d = disk();
                 let initediblk =
                     CgView::new(&mut d[at..at + fsb.fs_cgsize() as usize]).cg_initediblk();

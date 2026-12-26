@@ -346,7 +346,7 @@ pub fn ext2fs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Re
         VCHR => crate::vm::pager::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
-    vap.va_bytes = u64::from(d.i_e2fs_nblock()) << crate::fs::bio::DEV_BSHIFT;
+    vap.va_bytes = u64::from(d.i_e2fs_nblock()) << sysdefs::base::param::DEV_BSHIFT;
     vap.va_type = vp.vtype();
     vap.va_filerev = ip.i_modrev.get();
     Ok(())

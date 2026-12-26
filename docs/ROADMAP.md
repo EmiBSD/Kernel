@@ -84,7 +84,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.13 | the self-tests | N9.1, N9.2, N9.7 |
 | N9.14 | `main` and the image crate `sys/stand/` | all above |
 | N9.15 | the crate itself | N9.14 |
-| N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`: a, tty, fuse, quota, uvmexp and the duplicates; b, the headers of processes, files and time; may follow the deletion | N9.0.8; b, N9.1 |
+| N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`: a, tty, fuse, quota, uvmexp and the duplicates (done 2026-12-25); b, the headers of processes, files and time; may follow the deletion | N9.0.8; b, N9.1 |
 | N9.0.11 | the checks that the generated one repeats, removed | N9.0.10 |
 | N9.16 | the close: `ci-full`, `diff-openbsd`, the benches | N9.15, N9.0 |
 

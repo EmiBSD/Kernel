@@ -72,7 +72,9 @@
 
 use crate::base::syslimits::{_MAXCOMLEN, LOGIN_NAME_MAX};
 
-crate::c_abi! {}
+crate::c_abi! {
+    kernel DEV_BSHIFT;
+}
 
 /// `BSD`: system version (year & month).
 pub const BSD: u32 = 199306;
@@ -95,6 +97,12 @@ pub const PAGE_MASK: usize = PAGE_SIZE - 1;
 
 /// `_DEV_BSHIFT`: log2(DEV_BSIZE).
 pub const _DEV_BSHIFT: usize = 9;
+
+/// `DEV_BSHIFT`: log2(`DEV_BSIZE`).
+pub const DEV_BSHIFT: u32 = _DEV_BSHIFT as u32;
+
+/// `DEV_BSIZE`: the size of a disk block, `<sys/param.h>`'s `(1 << _DEV_BSHIFT)`.
+pub const DEV_BSIZE: usize = 1 << _DEV_BSHIFT;
 
 /// `dbtob(x)`: disk blocks to bytes.
 pub const fn dbtob(x: usize) -> usize {

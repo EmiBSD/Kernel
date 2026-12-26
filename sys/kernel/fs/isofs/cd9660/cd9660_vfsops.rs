@@ -135,6 +135,8 @@
 use core::marker::PhantomData;
 use core::mem::{MaybeUninit, offset_of};
 use core::ptr;
+use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::dev::cdio::CDIOREADMSADDR;
 
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::sync::sleep::INFSLP;
@@ -150,7 +152,7 @@ use sysdefs::fs::mount::{
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
+use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
@@ -188,18 +190,10 @@ use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::vm::io::MAXBSIZE;
 use crate::vm::vnode::uvm_vnp_setsize;
-
-/// `DEV_BSIZE`: the size of a disk block, the unit of a buffer's block numbers.
-const DEV_BSIZE: usize = 1 << DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `btodb(ISO_DEFAULT_BLOCK_SIZE)`: the disk blocks of a volume descriptor.
 const VD_DBLOCKS: i32 = (ISO_DEFAULT_BLOCK_SIZE >> DEV_BSHIFT) as i32;
-
-/// `CDIOREADMSADDR` (`<sys/cdio.h>`, `_IOWR('c', 6, int)`): the address of the last session
-/// of a multi-session disc, which `iso_mountfs` asks of the device when the mount names
-/// none (the device may not support it). A private copy until N7 brings `<sys/cdio.h>`'s
-/// constants to the kernel, which replace it.
-const CDIOREADMSADDR: u64 = sysdefs::base::ioccom::_iowr::<i32>(b'c', 6);
 
 /// `offsetof(struct iso_volume_descriptor, type)`.
 const VD_TYPE: usize = offset_of!(IsoVolumeDescriptor, type_);

@@ -111,7 +111,7 @@ pub const L_XTND: i32 = SEEK_END;
 
 /// `struct __tfork`: the parameters argument passed to the `__tfork()` syscall.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tfork {
     /// `tf_tcb`.
     pub tf_tcb: usize,
@@ -120,6 +120,12 @@ pub struct Tfork {
     /// `tf_stack`.
     pub tf_stack: usize,
 }
+
+crate::abi_pod!(Tfork {
+    tf_tcb: usize,
+    tf_tid: usize,
+    tf_stack: usize
+});
 
 /// `struct __kbind`: the parameters argument for the `kbind()` syscall.
 #[repr(C)]

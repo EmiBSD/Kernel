@@ -96,7 +96,7 @@ use sysdefs::base::types::Off;
 use sysdefs::fs::mount::MNT_RDONLY;
 
 use crate::assert::kpanic;
-use crate::fs::bio::{DEV_BSHIFT, bread_whole_or_release, brelse};
+use crate::fs::bio::{bread_whole_or_release, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{Nchstats, cache_enter, cache_lookup};
 use crate::fs::isofs::cd9660::cd9660_extern::{ISO_FTYPE_RRIP, blkoff, blksize, lblkno};
@@ -116,6 +116,7 @@ use crate::fs::ufs::ufs::ufs_lookup::vmount;
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VEXEC, Vnode, vn_lock};
 use crate::fs::vops::{vop_access, vop_unlock};
 use crate::proc::ProcGlue;
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// Where the scan of a directory ended.
 enum Scan {

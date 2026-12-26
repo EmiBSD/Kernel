@@ -166,9 +166,9 @@ use crate::dev::scsi::scsiconf::{
     SCSI_DATA_IN, SCSI_DATA_OUT, SCSI_NOSLEEP, XS_DRIVER_STUFFUP, XS_NOERROR,
 };
 use crate::dev::softraid::{
-    DEV_BSHIFT, DEV_BSIZE, sr_block_get, sr_ccb_done, sr_ccb_rw, sr_chunk_states, sr_error,
-    sr_kick, sr_rebuild_percent, sr_schedule_wu, sr_scsi_wu_get, sr_scsi_wu_put, sr_validate_io,
-    sr_validate_stripsize, sr_wu_chan, sr_wu_done, sr_wu_enqueue_ccb, sr_wu_release_ccbs,
+    sr_block_get, sr_ccb_done, sr_ccb_rw, sr_chunk_states, sr_error, sr_kick, sr_rebuild_percent,
+    sr_schedule_wu, sr_scsi_wu_get, sr_scsi_wu_put, sr_validate_io, sr_validate_stripsize,
+    sr_wu_chan, sr_wu_done, sr_wu_enqueue_ccb, sr_wu_release_ccbs,
 };
 use crate::dev::softraid_raid1::raid1_vol_transition_ok;
 use crate::dev::softraidvar::{
@@ -180,6 +180,8 @@ use crate::dev::softraidvar::{
     XferInfo, XorOpaque, XorTo,
 };
 use crate::fs::buf::MAXPHYS;
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 /// The state's lock, held.
 pub(crate) type Guard<'a> = MutexedGuard<'a, SdState>;
@@ -233,7 +235,7 @@ impl StripWalk {
         if no_chunk < 1 || !(DEV_BSHIFT..32).contains(&strip_bits) {
             return None;
         }
-        let lbaoffs = blkno.checked_mul(DEV_BSIZE)?;
+        let lbaoffs = blkno.checked_mul(DEV_BSIZE as i64)?;
         let left = i64::try_from(datalen).ok()?;
         lbaoffs.checked_add(left)?;
         // The rows' blocks fit a daddr_t as well.
@@ -309,7 +311,7 @@ impl StripWalk {
     pub(crate) fn plans(self) -> (Vec<Strip>, Vec<ParityPlan>) {
         let strips: Vec<Strip> = self.collect();
         let mut plans: Vec<ParityPlan> = Vec::new();
-        let whole = |s: &Strip| s.len.is_multiple_of(DEV_BSIZE as usize);
+        let whole = |s: &Strip| s.len.is_multiple_of(DEV_BSIZE);
         for (k, s) in strips.iter().enumerate() {
             let (lo, hi) = byte_range(s.lba, s.len);
             if let Some(p) = plans.last_mut()
@@ -958,7 +960,7 @@ fn raid5_build_write(
             )?;
             let r = r?;
             for (u, v) in p.pieces(strips) {
-                let lba = p.lba + Daddr::try_from(u).ok()? / DEV_BSIZE;
+                let lba = p.lba + Daddr::try_from(u).ok()? / (DEV_BSIZE as i64);
                 let read = |st: &mut SdState, i: usize| {
                     sr_parity_addio(sd, st, r, i, lba, v - u, None, SCSI_DATA_IN, 0, |_| {
                         CcbOpaque::Xor(XorOpaque {
@@ -1391,7 +1393,9 @@ impl SrDiscipline for Raid5 {
         };
         let chunk_count = g.no_chunk;
         let chunk_size = ssd_size / chunk_count;
-        let Some(chunk_strips) = chunk_size.checked_mul(DEV_BSIZE).map(|b| b >> g.strip_bits)
+        let Some(chunk_strips) = chunk_size
+            .checked_mul(DEV_BSIZE as i64)
+            .map(|b| b >> g.strip_bits)
         else {
             return;
         };

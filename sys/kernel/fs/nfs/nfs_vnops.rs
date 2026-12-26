@@ -184,7 +184,7 @@ use sysdefs::proc::unistd::{
 };
 
 use super::nfs::{NfsError, Reply, nfs_cmpfh, nfs_isv3};
-use super::nfs_bio::{DEV_BSIZE, nfs_asyncio, nfs_bioread, nfs_doio, nfs_vinvalbuf, nfs_write};
+use super::nfs_bio::{nfs_asyncio, nfs_bioread, nfs_doio, nfs_vinvalbuf, nfs_write};
 use super::nfs_kq::nfs_kqfilter;
 use super::nfs_node::{nfs_inactive, nfs_nget, nfs_nrehash, nfs_reclaim};
 use super::nfs_socket::{Request, nfs_request, nfs_sigintr};
@@ -250,6 +250,7 @@ use crate::proc::cred::{CredRef, Ucred, crdup};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::{getnanotime, gettime};
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
+use sysdefs::base::param::DEV_BSIZE;
 use sysdefs::fs::mount::{
     NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3, NFSMNT_RDIRPLUS,
 };

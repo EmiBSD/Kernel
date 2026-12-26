@@ -176,7 +176,6 @@ use super::dinode::{
     Ufsino,
 };
 use super::dirhash::Dirhash;
-use super::quota::MAXQUOTAS;
 use super::ufs_quota::Dquot;
 use super::ufsmount::{UM_UFS1, Ufsmount, UfsmountRef};
 use crate::assert::kpanic;
@@ -189,6 +188,7 @@ use crate::fs::ufs::ffs::fs::Superblock;
 use crate::fs::vnode::Vnode;
 use crate::fs::vops::{Cred, IoBuf};
 use crate::proc::ProcGlue;
+use sysdefs::fs::quota::MAXQUOTAS;
 
 /// The words of the inode and of its mount, `fs::word`'s (lifted there at N5.7c1).
 pub use crate::fs::word::{I8Word, I32Word, I64Word, U32Word, U64Word};

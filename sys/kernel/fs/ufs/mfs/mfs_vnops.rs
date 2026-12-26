@@ -108,7 +108,7 @@ use crate::assert::kpanic;
 use crate::file::LockOwner;
 use crate::file::event::Knote;
 use crate::file::uio::Uio;
-use crate::fs::bio::{DEV_BSHIFT, biodone};
+use crate::fs::bio::biodone;
 use crate::fs::buf::{B_ERROR, B_READ, BufRef};
 use crate::fs::default;
 use crate::fs::spec::spec_fsync;
@@ -116,6 +116,7 @@ use crate::fs::subr::vinvalbuf;
 use crate::fs::vnode::{V_SAVE, VBLK, Vattr, Vnode};
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// `mfs_vops`: mfs vnode operations (the glue's `UfsTables::mfs_vops`, one address).
 pub struct MfsVnops<G: ProcGlue> {

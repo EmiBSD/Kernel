@@ -204,6 +204,7 @@
 use core::marker::PhantomData;
 use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
 use hal::mem::pod;
@@ -286,9 +287,6 @@ use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{VBLK, VCHR};
 use crate::fs::vops::IoBuf;
 use crate::proc::{ProcGlue, Thread};
-
-/// `DEV_BSIZE` (`<sys/param.h>`).
-const DEV_BSIZE: u32 = 512;
 
 /// `SDF_THIN`: disk is thin provisioned.
 pub const SDF_THIN: i32 = 0x01;
@@ -2153,7 +2151,7 @@ fn sd_validate_parms(dp: &mut DiskParms) -> Result<(), Errno> {
 
     // Restrict secsize values to powers of two between 512 and 64k.
     match dp.secsize {
-        0 => dp.secsize = DEV_BSIZE,
+        0 => dp.secsize = DEV_BSIZE as u32,
         // 0x200 == 512, == DEV_BSIZE on all architectures.
         0x200 | 0x400 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x10000 => {}
         _ => {

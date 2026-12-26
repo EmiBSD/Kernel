@@ -96,7 +96,8 @@
 //! - N5.5a: LZ's module moved into the kernel crate unchanged in shape: the on-disk
 //!   directory format is the C's bytes, read and written at their offsets, bounds-checked.
 
-use crate::fs::bio::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::file::dirent::MAXNAMLEN;
 pub use sysdefs::file::dirent::{
     DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, DT_UNKNOWN, dttoif, iftodt,
 };
@@ -111,8 +112,6 @@ pub const MAXDIRSIZE: Doff = 0x7fff_ffff;
 
 /// `DIRBLKSIZ`.
 pub const DIRBLKSIZ: usize = 1 << DEV_BSHIFT;
-/// `MAXNAMLEN`.
-pub const MAXNAMLEN: usize = 255;
 
 /// `struct direct`: a directory entry, as built in memory.
 #[repr(C)]
