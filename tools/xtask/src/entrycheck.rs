@@ -42,7 +42,7 @@
 //! - E5, L1 (R5, the lock's door), the trap's files: of `abi` only `abi::arch::current::svc`; of
 //!   `kernel` only `kernel::trap`'s functions; of `hal` only `Arrival` (and, as method calls, its
 //!   `irq`, `fiq` and `serror`), `UserVector`, `UserTrapFn`, `UserExit` and the exception classes;
-//!   no other crate but `core` and `sysdefs`.
+//!   no other crate but `core`, no `#[path]`. A path is read the same with a `::` before it.
 //! - L2 (the lock): the class match's catch-all arm is `kernel::trap::unknown` and nothing
 //!   else, every other pattern is exception classes; the vector match has no catch-all.
 //! - L3 (R2): no function pointer type, no `dyn`, no call that registers (`install*`,
@@ -54,7 +54,7 @@
 //! - S2: of `abi` it names only `abi::sysent::INFO` and `abi::arch::current::CHILD_RETURN`; of
 //!   `kernel` only `kernel::base::init::start` and `AbiInfo`; of `hal` only
 //!   `hal::boot::LoaderArgs` and `KernelStartFn`; nothing else, not even this crate's own modules. No
-//!   `as` in a `use`, no glob, no `extern crate`, no `#[path]`.
+//!   `as` in a `use`, no glob, no `extern crate`, no `#[path]`, no `mod`.
 //! - S3: no `loop`, `while` or `for`, no `if`, `match` or `else`; no cell, atomic or lock type, no
 //!   `dyn`, no macro, no `static` but of type `AbiInfo`.
 //! - M1, the root: its items are `mod arch;`, `mod boot;` and the host's `main`, the one under
@@ -131,8 +131,8 @@ const HAL_METHODS: [&str; 3] = ["irq", "fiq", "serror"];
 /// The one path of `abi` `entry` may name.
 const ABI_PATH: &str = "abi::arch::current::svc";
 /// The roots a path in `entry` may start with.
-const ROOTS: [&str; 10] = [
-    "abi", "kernel", "hal", "sysdefs", "core", "crate", "super", "self", "Self", "clippy",
+const ROOTS: [&str; 9] = [
+    "abi", "kernel", "hal", "core", "crate", "super", "self", "Self", "clippy",
 ];
 /// The lock's table (L2): every exception class the class match names, with the one call its
 /// arm makes (and an argument its body must hold, `true` or `false` for an abort's `exe`).
@@ -543,6 +543,8 @@ fn check_boot_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
             }
             "global_asm" | "asm" if p(k + 1, '!') => Some(format!("S1: {w}! in the boot's file")),
             "path" if p(k + 1, '=') => Some("S2: a `#[path]` in the boot's file".into()),
+            // Its file would be held to the trap's rules, and could name `super::start`.
+            "mod" => Some("S2: a `mod` in the boot's file (its one file)".into()),
             "macro_rules" => Some("S3: `macro_rules` in the boot's file (no macro)".into()),
             _ if p(k + 1, '!') && matches!(toks.get(k + 2), Some(Tok::Punct('(' | '[' | '{'))) => {
                 Some(format!(
@@ -732,6 +734,10 @@ fn check_entry_toks(
                 })
             }
             "as" => Some("E5: `as` in entry (no alias of a token, no cast)".to_string()),
+            // Another file's rules are not this one's: the build script has almost none.
+            "path" if p(k + 1, '=') => {
+                Some("E5: a `#[path]` in entry (a module is the file of its name)".to_string())
+            }
             "macro_use" | "macro_rules" => Some(format!("E5: `{w}` in entry (no macro)")),
             m if p(k + 1, '!')
                 && matches!(toks.get(k + 2), Some(Tok::Punct('(' | '[' | '{')))
@@ -799,8 +805,13 @@ fn exports(toks: &[Tok], mut k: usize, symbol: &str) -> bool {
         && id_at(toks, k + 3, symbol)
 }
 
-/// Every path a file names, with the index of its first token: plain `a::b::c` and the leaves
-/// of `use` trees (`use a::{b, c::d}` gives `a::b` and `a::c::d`).
+/// The keywords that a path from the crates' root may follow, `return ::a::b`: no part of it.
+const BEFORE_A_PATH: [&str; 7] = ["return", "break", "in", "if", "else", "match", "while"];
+
+/// Every path a file names, with the index of its first token: plain `a::b::c`, also with a `::`
+/// before it, which is the same path here, and the leaves of `use` trees (`use a::{b, c::d}` gives
+/// `a::b` and `a::c::d`). A name after a type in angle brackets, `<T>::f`, is `<_>::f`: the type's
+/// own path is read by itself.
 fn paths(toks: &[Tok]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let sep = |k: usize| {
@@ -818,8 +829,16 @@ fn paths(toks: &[Tok]) -> Vec<(usize, String)> {
             continue;
         }
         if let Tok::Ident(w) = &toks[k]
+            && !sep(k + 1)
+            && k >= 3
+            && sep(k - 2)
+            && toks[k - 3] == Tok::Punct('>')
+        {
+            out.push((k, format!("<_>::{w}")));
+        }
+        if let Tok::Ident(w) = &toks[k]
             && sep(k + 1)
-            && !(k >= 2 && sep(k - 2))
+            && !BEFORE_A_PATH.contains(&w.as_str())
         {
             let mut full = w.clone();
             let mut j = k + 1;
@@ -894,7 +913,7 @@ fn check_path(
 ) {
     let root = full.split("::").next().unwrap_or("");
     if !ROOTS.contains(&root) {
-        if root.chars().next().is_some_and(char::is_uppercase) && !TYPE_PATHS.contains(&full) {
+        if root.starts_with(|c: char| c == '<' || c.is_uppercase()) && !TYPE_PATHS.contains(&full) {
             out.push(finding(
                 path,
                 line,
@@ -904,7 +923,7 @@ fn check_path(
             out.push(finding(
                 path,
                 line,
-                format!("E5: `{full}`: entry names abi, kernel, hal, sysdefs and core only"),
+                format!("E5: `{full}`: entry names abi, kernel, hal and core only"),
             ));
         }
         return;
@@ -1707,6 +1726,74 @@ mod tests {
         });
     }
 
+    /// The path from the crates' root, `::kernel::..`, is the path without the `::`, wherever it
+    /// is, and a call through a type in brackets is no way round the names either.
+    #[test]
+    fn e5_a_path_from_the_root_is_the_path() {
+        for body in [
+            "::kernel::base::init::main();",
+            "let _ = 1 > ::kernel::base::init::main();",
+            "match 1 { _ => ::kernel::base::init::main() }",
+            "return ::kernel::base::init::main();",
+            "::abi::sysent::INFO;",
+            "::hal::cpu::intr::intr_disable();",
+            "<Arrival>::new(1);",
+            "<::hal::arch::arm64::usertrap::Arrival>::new(1);",
+        ] {
+            fails("E5/L1", |t| {
+                let s = t.entry("sys/entry/arch/arm64/x.rs".into()).or_default();
+                s.push_str(&format!("fn g() {{ {body} }}\n"));
+            });
+        }
+        fails("E5/L1", |t| {
+            edit_trap(
+                t,
+                "fn do_el0_sync(a",
+                "use ::kernel::base::init::main;\nfn do_el0_sync(a",
+            )
+        });
+        fails("E5", |t| {
+            edit_trap(
+                t,
+                "fn do_el0_sync(a",
+                "fn h() { ::sysdefs::x(); }\nfn do_el0_sync(a",
+            )
+        });
+        fails("E5", |t| {
+            edit_trap(
+                t,
+                "fn do_el0_sync(a",
+                "fn h() { sysdefs::x(); }\nfn do_el0_sync(a",
+            )
+        });
+        // What the door has stays open with the `::`.
+        let mut t = good();
+        t.insert(
+            "sys/entry/arch/arm64/x.rs".into(),
+            "fn g() { ::kernel::trap::leave(); }\n".into(),
+        );
+        assert_eq!(rules(&t), Vec::<String>::new());
+    }
+
+    /// No file of the trap's door takes another file in under its own rules.
+    #[test]
+    fn e5_no_path_attribute() {
+        for (path, attr) in [
+            (TRAP_FILE, "#[path = \"../../build.rs\"]"),
+            ("sys/entry/arch/mod.rs", "#[path = \"../build.rs\"]"),
+            (
+                "sys/entry/arch/arm64/x.rs",
+                "#[cfg_attr(all(), path = \"../../boot.rs\")]",
+            ),
+        ] {
+            fails("E5", |t| {
+                t.entry(path.into())
+                    .or_default()
+                    .push_str(&format!("{attr}\nmod b;\n"));
+            });
+        }
+    }
+
     #[test]
     fn the_lock() {
         fails("L1", |t| edit_trap(t, "a.irq();", "a.begin();"));
@@ -1942,6 +2029,11 @@ mod tests {
             "extern crate kernel as k;\n",
             "extern crate entry as _;\n",
             "#[path = \"../x.rs\"]\nmod x;\n",
+            "mod x;\n",
+            "mod x { }\n",
+            "fn g() { ::kernel::base::init::main(); }\n",
+            "fn g() -> u32 { match 1 { _ => ::kernel::base::init::main() } }\n",
+            "fn g() { <LoaderArgs>::new(1); }\n",
         ] {
             boot_fails("S2", text);
         }
