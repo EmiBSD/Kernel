@@ -47,13 +47,17 @@
 //! `sys/`. The reference tree must be at its pin with no local change under those two
 //! directories, since the release's headers are copied from that working tree.
 //!
-//! And one text per name on our side ([`REQUIRED`], [`copies`]): the headers whose names are
-//! `sysdefs`' are listed, each bound by a module and none bound without being listed, and no
-//! constant or type such a module binds to the header outside `_KERNEL` is defined again in
-//! `sys/kernel/`, `sys/hal/`, `sys/abi/` or `sys/entry/`. A `static` is the kernel's variable,
-//! not the header's name, and test code may write a value down to compare it. What has the
-//! name and is another thing is a row of [`HOMONYMS`] with its reason; a row that names
-//! nothing is an error.
+//! And one text on our side per name that a module binds ([`REQUIRED`], [`copies`]): the
+//! headers the modules bind are listed, none missing and none more, and no constant or type a
+//! module of `sysdefs` binds outside `_KERNEL` is defined again in `sys/kernel/`, `sys/hal/`,
+//! `sys/abi/` or `sys/entry/`. A `static` is the kernel's variable, not the header's name, and
+//! test code may write a value down to compare it. What has the name and is another thing is a
+//! row of [`HOMONYMS`] with its reason; a row that names nothing is an error.
+//!
+//! What this does not see: a name of a listed header that no module of `sysdefs` binds. The
+//! kernel still defines such names itself (`MCLBYTES` and `M_*` of `<sys/mbuf.h>`, `TF_*` of
+//! `<netinet/tcp_var.h>`, `EXEC_*` and `VMCMD_*` of `<sys/exec.h>`, ...), and neither their
+//! values nor a second definition of one is compared with anything here.
 //!
 //! No side is taken at its word. A hole of ours, or a field called ours, that lies where the C
 //! has a member is an error (clang's list of each type's members says so, [`cover`]); so is a
@@ -82,8 +86,9 @@ const EXPECTATIONS: &str = "sys/lib/sysdefs/check/arm64.rs";
 /// clang's name of the architecture's OpenBSD.
 const TARGET: &str = "aarch64-unknown-openbsd";
 
-/// The headers whose names the kernel takes from `sysdefs` alone. A header joins the list in
-/// the commit that binds it.
+/// The headers the modules of `sysdefs` bind names of. A name that a module of `sysdefs` binds
+/// is defined there alone ([`copies`]); the other names of these headers are not compared. A
+/// header joins the list in the commit that binds the first of its names.
 const REQUIRED: &[&str] = &[
     "dev/biovar.h",
     "dev/efi/efi.h",
