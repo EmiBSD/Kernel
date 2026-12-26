@@ -100,10 +100,10 @@
 //! LZ: sys/kern/init_main.rs@e8249449d905
 //!
 //! ## Redesign
-//! - `vfsconflist[]` (its `cfg`s, order and type numbers) stays `bsd`'s, which knows the file
-//!   systems; it hands the table to [`vfsinit`], and the lookups read it from the subsystem's
-//!   tables. `namei_pool` and `nchinit` are `bsd`'s (the name cache and `namei`, N5.3), made
-//!   by `bsd`'s `vfsinit` before it calls this one.
+//! - `vfsconflist[]` is [`VFSCONFLIST`], a constant table over the kernel that boots (`bsd`'s
+//!   until N9.4), one entry per file system that is a feature of this crate, in the C's order
+//!   and with its numbers; `main` hands it to [`vfsinit`], and the lookups read it from the
+//!   subsystem's tables, so that a test may boot with a table of its own.
 //! - `rootvnode` is a link of the tables (LZ's `AtomicPtr` and its `unsafe` deref,
 //!   vfs_init.rs:197, go). `initialvnodes` (`conf/param.c`'s) is recorded in the tables by
 //!   [`vfsinit`] for the types' `vfs_init`s (`ffs_init`'s `ufs_init`, N5.5b2).
@@ -115,10 +115,113 @@ use core::sync::atomic::Ordering;
 use hal::cpu::intr::IPL_NONE;
 use hal::mem::pool::PR_WAITOK;
 
+#[cfg(any(
+    test,
+    feature = "ffs",
+    feature = "mfs",
+    feature = "ext2fs",
+    feature = "cd9660",
+    feature = "msdosfs",
+    feature = "nfsclient",
+    feature = "udf",
+    feature = "fuse",
+    feature = "tmpfs"
+))]
+use sysdefs::fs::mount as m;
+
 use super::mount::Vfsconf;
 use super::subr::{vfs, vntblinit};
 use super::vnode::Vnode;
+use crate::Kern;
 use crate::proc::ProcGlue;
+
+/// `vfsconflist[]`: the file system types this kernel is configured with. `ntfs`'s (`option
+/// NTFS`, in amd64's GENERIC only) is with the file system in `sys/frozen/ntfs/` until N10.
+pub static VFSCONFLIST: [Vfsconf<Kern>; NVFSCONF] = [
+    #[cfg(feature = "ffs")]
+    Vfsconf::new(
+        &super::ufs::ffs::ffs_vfsops::Ffs::<Kern>::VFS,
+        m::MOUNT_FFS,
+        1,
+        m::MNT_LOCAL | m::MNT_SWAPPABLE,
+        m::UfsArgs::SIZE,
+    ),
+    #[cfg(feature = "mfs")]
+    Vfsconf::new(
+        &super::ufs::mfs::mfs_vfsops::Mfs::<Kern>::VFS,
+        m::MOUNT_MFS,
+        3,
+        m::MNT_LOCAL,
+        m::MfsArgs::SIZE,
+    ),
+    #[cfg(feature = "ext2fs")]
+    Vfsconf::new(
+        &super::ufs::ext2fs::ext2fs_vfsops::Ext2fsVfs::<Kern>::VFS,
+        m::MOUNT_EXT2FS,
+        17,
+        m::MNT_LOCAL | m::MNT_SWAPPABLE,
+        m::UfsArgs::SIZE,
+    ),
+    #[cfg(feature = "cd9660")]
+    Vfsconf::new(
+        &super::isofs::cd9660::cd9660_vfsops::Cd9660Vfs::<Kern>::VFS,
+        m::MOUNT_CD9660,
+        14,
+        m::MNT_LOCAL,
+        m::IsoArgs::SIZE,
+    ),
+    #[cfg(feature = "msdosfs")]
+    Vfsconf::new(
+        &super::msdosfs::msdosfs_vfsops::MsdosfsVfs::<Kern>::VFS,
+        m::MOUNT_MSDOS,
+        4,
+        m::MNT_LOCAL | m::MNT_SWAPPABLE,
+        m::MsdosfsArgs::SIZE,
+    ),
+    #[cfg(feature = "nfsclient")]
+    Vfsconf::new(
+        &super::nfs::nfs_vfsops::NfsVfs::<Kern>::VFS,
+        m::MOUNT_NFS,
+        2,
+        m::MNT_SWAPPABLE,
+        m::NfsArgs::SIZE,
+    ),
+    #[cfg(feature = "udf")]
+    Vfsconf::new(
+        &super::isofs::udf::udf_vfsops::UdfVfs::<Kern>::VFS,
+        m::MOUNT_UDF,
+        13,
+        m::MNT_LOCAL,
+        m::UdfArgs::SIZE,
+    ),
+    #[cfg(feature = "fuse")]
+    Vfsconf::new(
+        &super::fuse::fuse_vfsops::FusefsVfs::<Kern>::VFS,
+        m::MOUNT_FUSEFS,
+        18,
+        0,
+        m::FusefsArgs::SIZE,
+    ),
+    #[cfg(feature = "tmpfs")]
+    Vfsconf::new(
+        &super::tmpfs::tmpfs_vfsops::TmpfsVfs::<Kern>::VFS,
+        m::MOUNT_TMPFS,
+        19,
+        m::MNT_LOCAL,
+        m::TmpfsArgs::SIZE,
+    ),
+];
+
+/// The number of entries of `vfsconflist[]`: one per configured file system.
+const NVFSCONF: usize = cfg!(feature = "ffs") as usize
+    + cfg!(feature = "mfs") as usize
+    + cfg!(feature = "ext2fs") as usize
+    + cfg!(feature = "cd9660") as usize
+    + cfg!(feature = "msdosfs") as usize
+    + cfg!(feature = "nfsclient") as usize
+    + cfg!(feature = "udf") as usize
+    + cfg!(feature = "fuse") as usize
+    + cfg!(feature = "tmpfs") as usize;
 
 /// `rootvnode`: the root (i.e. "/") vnode, `None` until a root file system is mounted.
 pub fn rootvnode<G: ProcGlue>() -> Option<&'static Vnode<G>> {
@@ -201,3 +304,37 @@ pub fn vfs_bytypenum<G: ProcGlue>(typenum: i32) -> Option<&'static Vfsconf<G>> {
         .find(|vfsp| vfsp.vfc_typenum == typenum)
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_configured_types_are_vfs_init_c_s() {
+        // vfs_init.c's rows without NTFS: name, number, flags.
+        let (local, swap) = (m::MNT_LOCAL, m::MNT_SWAPPABLE);
+        let c: [(bool, &[u8], i32, i32); 9] = [
+            (cfg!(feature = "ffs"), b"ffs", 1, local | swap),
+            (cfg!(feature = "mfs"), b"mfs", 3, local),
+            (cfg!(feature = "ext2fs"), b"ext2fs", 17, local | swap),
+            (cfg!(feature = "cd9660"), b"cd9660", 14, local),
+            (cfg!(feature = "msdosfs"), b"msdos", 4, local | swap),
+            (cfg!(feature = "nfsclient"), b"nfs", 2, swap),
+            (cfg!(feature = "udf"), b"udf", 13, local),
+            (cfg!(feature = "fuse"), b"fuse", 18, 0),
+            (cfg!(feature = "tmpfs"), b"tmpfs", 19, local),
+        ];
+        let mut have = VFSCONFLIST.iter();
+        for (_, name, num, flags) in c.iter().filter(|e| e.0) {
+            let v = have.next().unwrap();
+            assert_eq!(
+                (v.name(), v.vfc_typenum, v.vfc_flags),
+                (*name, *num, *flags)
+            );
+            assert_eq!(v.vfc_refcount.load(Ordering::Relaxed), 0);
+        }
+        assert!(have.next().is_none());
+    }
+}
+/* </TESTS> */

@@ -228,8 +228,8 @@
 //!   one instruction; the user accepted this partial reason on 2026-11-08, and the rest is an
 //!   N12 row); `tag.find` 0.8 -> 1.0 (c; 0.9 before C1 in the same run, with `m_tag_find`'s
 //!   code unchanged: 0.1-0.2 ns, the measure's resolution). Kernel only: `park.unpark` 2.9 (a;
-//!   the `unpark` and `park` of one mbuf at `bsd`'s boundary, which nothing crosses since
-//!   N9.13), `data` 0.9 (a; the bounds-checked slice),
+//!   the `unpark` and `park` of one mbuf at `bsd`'s boundary, gone at N9.4),
+//!   `data` 0.9 (a; the bounds-checked slice),
 //!   and the packet list's `slist.push_tail` 1.6 -> 1.6 and `slist.concat` 1.6 -> 1.6 (e, the
 //!   kernel at 0ba8cb25 and with the tail's link filled through a shared borrow, an atomic
 //!   load, a null test and an atomic store, `SlistLink::fill`, so that no `&mut` names a tail
@@ -303,8 +303,7 @@ use hal::mem::memhost::PoolPages;
 use hal::mem::overlay::{Body, Bytes};
 use hal::mem::peek::Peek;
 use hal::mem::pool::{
-    BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, ParkWord, Parkable, PoolArc, PoolBox, Pooled,
-    ThinArc, TypedPool,
+    BoxPool, PR_NOWAIT, PR_WAITOK, PageSource, PoolArc, PoolBox, Pooled, ThinArc, TypedPool,
 };
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -335,7 +334,7 @@ use crate::vm::km::{KP_MBUF_CONTIG, KmemPaMode};
 /// `MSIZE`: size of an mbuf.
 pub const MSIZE: usize = 256;
 /// The mbuf's header before its data area (`struct m_hdr`): the two links, the offset and the
-/// length, the flags, the type and the parked mark.
+/// length, the flags, the type and four spare bytes.
 const MHDR_SIZE: usize = 32;
 /// `MLEN`: normal data len.
 pub const MLEN: usize = MSIZE - MHDR_SIZE;
@@ -590,15 +589,12 @@ pub enum MbstatCounters {
 /// [`MbstatCounters`].
 pub const MBS_NCOUNTERS: usize = MbstatCounters::MbsNcounters as usize;
 
-/// What an mbuf keeps beside its flags (`Body`'s six bytes): its type and its parked mark.
+/// What an mbuf keeps beside its flags (`Body`'s six bytes): its type and four spare bytes.
 #[repr(C)]
 pub struct MbufMeta {
     /// `m_type`: type of data in this mbuf.
     m_type: Cell<i16>,
-    /// The parked mark (`hal::mem::pool::Parkable`), whose last user, `bsd`'s adapters, went at
-    /// N9.13 (docs/SCAFFOLDING.md).
-    park: ParkWord,
-    _r: [u8; 3],
+    _r: [u8; 4],
 }
 
 /// `struct m_tag`: a packet tag and its data (`PACKET_TAG_MAXSIZE` bytes of `mtagpl`'s item
@@ -611,9 +607,7 @@ pub struct MTag {
     pub m_tag_id: Cell<u16>,
     /// `m_tag_len`: length of data.
     pub m_tag_len: Cell<u16>,
-    /// The parked mark, as the mbuf's.
-    park: ParkWord,
-    _r: [u8; 3],
+    _r: [u8; 4],
     /// `(t + 1)`: the tag's data ([`MTag::bytes`], [`MTag::data_mut`]).
     data: Cell<[u8; PACKET_TAG_MAXSIZE]>,
 }
@@ -625,16 +619,9 @@ impl MTag {
             link: SlistLink::new(),
             m_tag_id: Cell::new(id),
             m_tag_len: Cell::new(len),
-            park: ParkWord::new(),
-            _r: [0; 3],
+            _r: [0; 4],
             data: Cell::new([0; PACKET_TAG_MAXSIZE]),
         }
-    }
-
-    /// `(t + 1)`'s address: the tag's data; never dereferenced here. `bsd`'s adapters read
-    /// and wrote through it; nothing has called it since they went (N9.13).
-    pub fn data(&self) -> *mut u8 {
-        self.data.as_ptr().cast::<u8>()
     }
 
     /// The tag's data, a copy (`m_tag_copy`'s source).
@@ -1063,7 +1050,7 @@ pub struct Mbuf {
     m_off: Cell<u32>,
     /// `m_len`: amount of data in this mbuf.
     m_len: Cell<u32>,
-    /// `m_flags`, `m_type`, the parked mark and `M_dat`.
+    /// `m_flags`, `m_type` and `M_dat`.
     body: Body<Pkthdr, Ext, MbufMeta, M_PKTHDR, M_EXT, MLEN>,
 }
 
@@ -1108,8 +1095,7 @@ impl Mbuf {
             body: Body::new(
                 MbufMeta {
                     m_type: Cell::new(type_),
-                    park: ParkWord::new(),
-                    _r: [0; 3],
+                    _r: [0; 4],
                 },
                 0,
             ),
@@ -1440,20 +1426,8 @@ impl Pooled for Mbuf {
     const POOL: &'static BoxPool<Self> = &MBUFPL;
 }
 
-impl Parkable for Mbuf {
-    fn park_word(&self) -> &ParkWord {
-        &self.body.x().park
-    }
-}
-
 impl Pooled for MTag {
     const POOL: &'static BoxPool<Self> = &MTAGPL;
-}
-
-impl Parkable for MTag {
-    fn park_word(&self) -> &ParkWord {
-        &self.park
-    }
 }
 
 /// The pool flags of an mbuf allocation's `how` (`M_WAIT` waits).

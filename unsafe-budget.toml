@@ -11,18 +11,14 @@
 # /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
-forbid_floor = 937
-legacy_ceiling = 16
+forbid_floor = 879
+legacy_ceiling = 11
 legacy_baseline = 8748
 hal_ceiling = 600
 baseline_date = "2026-10-10"
 
 [[subsystem]]
 name = "(crate root)"
-total = 0
-
-[[subsystem]]
-name = "arch"
 total = 0
 
 [[subsystem]]
@@ -34,35 +30,7 @@ name = "arch/arm64"
 total = 171
 
 [[subsystem]]
-name = "arch/host"
-total = 0
-
-[[subsystem]]
-name = "benches"
-total = 0
-
-[[subsystem]]
 name = "conf"
-total = 0
-
-[[subsystem]]
-name = "dev"
-total = 0
-
-[[subsystem]]
-name = "dev/ic"
-total = 0
-
-[[subsystem]]
-name = "dev/microcode"
-total = 0
-
-[[subsystem]]
-name = "dev/mii"
-total = 0
-
-[[subsystem]]
-name = "dev/pci"
 total = 0
 
 [[subsystem]]
@@ -71,7 +39,7 @@ total = 11
 
 [[subsystem]]
 name = "kern"
-total = 8
+total = 0
 
 [[subsystem]]
 name = "lib/libkern"
@@ -92,7 +60,3 @@ total = 0
 [[subsystem]]
 name = "stand"
 total = 180
-
-[[subsystem]]
-name = "sys"
-total = 81

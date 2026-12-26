@@ -222,7 +222,7 @@
 //! - LZ's `PROC0`, `PROCESS0`, `PGRP0`, `SESSION0` and `SIGACTS0` were `init_main.rs`'s, and
 //!   `ALLPROCESS`, `ALLPROC`, the hash tables and the pools statics of `kern_proc.rs` one by
 //!   one: they are this file's statics, the lists one [`ProcTables`].
-//! - With the doubles (a host test, `bsd`'s among them, or a bench) the tables are each
+//! - With the doubles (a host test or a bench) the tables are each
 //!   thread's own, made at its first use: tests run side by side and none sees another's
 //!   processes ([`proc_test_reset`], [`file_test_reset`]).
 
@@ -457,6 +457,32 @@ impl FileGlue for Kern {
         &VFS_TABLES
     }
 }
+
+/// The machine's slot is a thread's first member: `ci_curproc` names both (`hal::cpu::thread`).
+const _: () = assert!(core::mem::offset_of!(Thread<Kern>, machine) == 0);
+/// `procpl`'s item is a [`Thread`] and nothing else, of this size on the machine. N9.10: 1176 ->
+/// 1192; N9.8a: 1192 -> 1168.
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+const _: () = assert!(
+    size_of::<Thread<Kern>>() == 1168,
+    "procpl's item changed size"
+);
+/// A process's address space is its counted handle where the C has the pointer, in the same
+/// word: `processpl`'s item does not grow by it.
+const _: () = assert!(
+    size_of::<core::cell::Cell<Option<crate::vm::map::VmspaceRef>>>()
+        == size_of::<*const Vmspace>()
+);
+/// What the pools of the files, the events and the credentials hold crosses CPUs.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<crate::file::event::Knote<Kern>>();
+    shared::<crate::file::event::Klist<Kern>>();
+    shared::<crate::file::event::Kqueue<Kern>>();
+    shared::<KqRef<Kern>>();
+    shared::<FileData<Kern>>();
+    shared::<crate::proc::cred::CredRef>();
+};
 
 /// `v`, leaked: a host thread's tables, which no test frees.
 #[cfg(any(test, feature = "doubles"))]

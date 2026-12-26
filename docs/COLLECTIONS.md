@@ -532,14 +532,6 @@ Orders of the C's algorithms, which are `hal`'s own for `subr_pool.c` since N9.2
 | `dev/usb/uaudio.rs` (N7.10d) | the parsed configuration's arenas and lists, `Vec<UaudioUnit>`, `Vec<UaudioName>`, `Vec<UaudioAlt>`, `Vec<UaudioParams>`, `Vec<UaudioMixent>`, `Vec<UaudioRangesEl>`; `Vec<u8>` for a name template, a ranges request and the attach's copy of the configuration descriptor | `push`, `insert` (the C's sorted insertions), indexing, `iter` | `push` O(1) amortized, `insert` O(n) as the C's walk to the insertion point, indexing O(1), a walk O(1) a step; at attach and in the mixer calls only, never on the streaming path |
 | `dev/pci/azalia.rs` (N7.12c) | the codecs and each codec's widgets, mixer items, formats and pins, `Vec<Codec>`, `Vec<Widget>`, `Vec<MixerItem>`, `Vec<AudioFormat>`, `Vec<IoPin>`; a widget's `Vec<NidT>` connection list and the DAC search's converters | `try_reserve_exact` once with the count the C `malloc`s (`M_NOWAIT`: a refusal is the C's `ENOMEM`), then `push` into the reservation; `insert` for the pins sorted by association and sequence; indexing, `iter` | the reservation O(n) once, `push` O(1) with no reallocation, `insert` O(n) as the C's insertion; sized once at the codec's initialization (and the formats at a format change), never on the streaming path or the interrupt |
 
-## `bsd` (legacy, `sys/bsd/sys/queue.rs` and `sys/bsd/sys/tree.rs`)
-
-The C macros' orders, kept 1:1 by LZ: `TAILQ_*`, `LIST_*`, `SIMPLEQ_*`, `STAILQ_*`,
-`XSIMPLEQ_*` all O(1) except the walks (`*_FOREACH`, O(n)) and the singly linked removals
-that must find the predecessor (`SLIST_REMOVE`, `SIMPLEQ_REMOVE`, `STAILQ_REMOVE`: O(n));
-`RB_*`/`RBT_*` O(log n) for find, insert, remove, min, max, O(1) amortized a step for
-`NEXT`/`PREV` over a walk; `SPLAY_*` O(log n) amortized. Deleted with the crate at N9.
-
 ## How to use this table
 
 - The planner writes each walk's cost per step against the C's in the brief; a search per

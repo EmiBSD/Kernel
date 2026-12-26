@@ -114,7 +114,7 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   too: amd64's tree, ntfs and the drivers arm64 does not configure, in no crate until N10. Its
   modules keep their rows and status, and `lz check` compares the inherited ones as before.
 - Every `.rs` under `sys/` except `mod.rs`, `lib.rs`, `main.rs`, `build.rs`,
-  `sys/bsd/arch/host/`, `sys/bsd/stand/`, `sys/boot/loader/` and `sys/boot/efi/` (LZ's
+  `sys/bsd/stand/`, `sys/boot/loader/` and `sys/boot/efi/` (LZ's
   `sys/machine/`, `sys/arch/host/` and `sys/stand/`) is referenced by exactly one `[[module]]`
   or `[[extra]]`.
 - The reverse direction: every `.rs` at the LZ pin (same exclusions) appears in some `lz` list,

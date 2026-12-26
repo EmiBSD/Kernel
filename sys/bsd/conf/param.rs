@@ -77,8 +77,8 @@
 
 use core::sync::atomic::{AtomicI32, AtomicI64};
 
-use crate::sys::kernel::HZ as DEFAULT_HZ;
-use crate::sys::param::NMBCLUSTERS;
+use hal::arch::current::param::NMBCLUSTERS;
+use sysdefs::base::kernel::HZ as DEFAULT_HZ;
 
 /// `hz`: the system clock's frequency, in ticks per second.
 pub static HZ: AtomicI32 = AtomicI32::new(DEFAULT_HZ);

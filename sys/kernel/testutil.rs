@@ -106,7 +106,7 @@ use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::proc::pledge::PLEDGE_ERROR;
 
 use crate::proc::{PS_PLEDGE, ProcGlue, Thread};
-use crate::vm::km::{KvMap, LegacyLend};
+use crate::vm::km::KvMap;
 use crate::vm::page::{
     PHYS_PAGES, SegPolicy, SegStrat, uvm_page_init, uvm_page_physload, uvm_page_test_reset,
     uvm_setpagesize,
@@ -1846,15 +1846,13 @@ static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
 /// The host's `uvm_md_constraints[]` (the ISA and DMA ranges, as `bsd`'s host double has them).
 pub static HOST_CONSTRAINTS: [&UvmConstraintRange; 2] = [&ISA_CONSTRAINT, &DMA_CONSTRAINT];
 
-/// The lend of the kernel map's token the shared bootstrap gave.
-static LEND: OnceLock<LegacyLend> = OnceLock::new();
-
 /// The host pmap, bootstrapped once per process with the kernel's page provider
 /// (`vm::page::PHYS_PAGES`, which reads the page system afresh on every call), its kernel map
-/// token adopted by `vm::km` (the lend kept here): every test module of the crate shares it, a
+/// token adopted by `vm::km`: every test module of the crate shares it, a
 /// second bootstrap panics. Registers the doubles first.
-pub fn pmap_boot() -> &'static LegacyLend {
-    LEND.get_or_init(|| {
+pub fn pmap_boot() {
+    static BOOT: Once = Once::new();
+    BOOT.call_once(|| {
         install();
         let b = hal::vm::pmap::bootstrap(
             &BootstrapParams {
@@ -1866,13 +1864,10 @@ pub fn pmap_boot() -> &'static LegacyLend {
             },
             &PHYS_PAGES,
         );
-        match crate::vm::km::adopt_mapper(b.mapper) {
-            Ok(lend) => lend,
-            Err(_) => {
-                crate::assert::kpanic(format_args!("the kernel map's token was adopted already"))
-            }
+        if crate::vm::km::adopt_mapper(b.mapper).is_err() {
+            crate::assert::kpanic(format_args!("the kernel map's token was adopted already"));
         }
-    })
+    });
 }
 
 /// The page system forgotten (`uvm_page_test_reset`), SMR's queued calls and the host pmap's
@@ -1887,7 +1882,7 @@ pub fn pages_reset() -> MutexGuard<'static, ()> {
 /// [`pages_reset`] for a test that holds [`MEMORY`] already (`held`, the guard of an
 /// autoconf machine's `setup_root`, whose drivers map their devices).
 pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
-    let _ = pmap_boot();
+    pmap_boot();
     uvm_page_test_reset();
     crate::vm::vnode::uvn_test_reset();
     hal::sync::smr::smr_test_reset();

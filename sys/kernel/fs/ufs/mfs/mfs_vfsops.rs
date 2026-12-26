@@ -76,7 +76,7 @@
 //!
 //! ## Redesign
 //! - LZ's `MFS_VFSOPS` (a `bsd` `Vfsops` of function pointers over `bsd`'s mount) -> `impl
-//!   Vfs<G> for Mfs<G>` and its constant [`Mfs::VFS`], which `bsd`'s `vfsconflist[]` names
+//!   Vfs<G> for Mfs<G>` and its constant [`Mfs::VFS`], which `vfsconflist[]` names
 //!   (`&Mfs::<BsdProcGlue>::VFS`, nothing keys it by address); each slot is the C's function:
 //!   this module's `mfs_mount`, `mfs_start` and `mfs_init`, the kernel's ffs's `ffs_unmount`,
 //!   `ffs_statfs`, `ffs_sync`, `ffs_vget`, `ffs_fhtovp`, `ffs_vptofh` and `ffs_sysctl`, the

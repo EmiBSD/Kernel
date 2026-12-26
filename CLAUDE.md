@@ -42,7 +42,7 @@ Everything in this repository (code, comments, docs, commits) is in English.
   (decision 47) and holds no logic (`.claude/rules/abi.md`). Section 0 of that document and its one diagram are the
   only description of the architecture; `unsafe-core.toml` and the per-module `forbid` of v1
   are superseded.
-- No `std` outside `sys/bsd/arch/host/`, `sys/hal/arch/host/`, `#[cfg(test)]` code, the host benchmark
+- No `std` outside `sys/hal/arch/host/`, `#[cfg(test)]` code, the host benchmark
   targets under `sys/*/benches/` (`harness = false`, never linked into a kernel image) and `tools/xtask/`.
 - The toolchain is EmiBSD's own, DevTools' build of stable Rust and LLVM (decision 49, the user,
   2026-11-11): the justfile pins the releases (`devtools_rust`, `devtools_llvm`; `just
@@ -98,7 +98,7 @@ Two provenance rules:
 | `just build` | kernel for the archs of `EMIBSD_ARCHS` (arm64 until N10, decision 44; N4.0 lands the switch, until then it still builds both) |
 | `just run-amd64` / `just run-arm64` | boot in QEMU, serial on stdio |
 | `just smoke` | boot the archs of `EMIBSD_ARCHS` headless (arm64 until N10; an amd64 boot is `SKIPPED (decision 44)`, never green), assert serial output and exit code; recipes run `JOBS` (4) at a time |
-| `just test` | host unit tests (libkern + bsd through arch/host) |
+| `just test` | host unit tests (every crate, through `hal`'s host double) |
 | `just test-ref` | tests that cross-check constants against the C reference |
 | `just clippy` / `just fmt` | clippy for arm64 and host (amd64 at N10) with `-D warnings` / format check |
 | `just check-lineage` | `cargo xtask lz check`: every module's provenance, blobs, rows and zones |
@@ -161,8 +161,7 @@ the session.
 - Copy C verbatim or translate line by line without re-expressing the semantics in Rust.
 - `todo!()`, `unimplemented!()`, or silently dropping a code path (`.claude/rules/scope-and-stubs.md`).
 - `unsafe` without a `// SAFETY:` comment; `unsafe fn` without a `# Safety` section.
-- `static mut`. Use atomics, `hal`'s `Mutexed<T>`/`Rwlocked<T>` or `OnceStatic<T>` (in `bsd`
-  legacy code, the inherited `Mutex` and `StaticCell` stay until their file is replaced).
+- `static mut`. Use atomics, `hal`'s `Mutexed<T>`/`Rwlocked<T>` or `OnceStatic<T>`.
 - `unsafe` in `sys/kernel/` or `sys/abi/` (the build refuses it), or in `sys/entry/` beyond its
   one exported symbol's attribute; a symbol of `entry` named or stored anywhere but the `bl` of
   `hal`'s EL0 handlers; a path added to `hal`'s

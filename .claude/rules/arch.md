@@ -4,7 +4,6 @@ paths:
   - "sys/kernel/base/arm64/**"
   - "sys/kernel/dev/arm64/**"
   - "sys/kernel/ddb/arm64/**"
-  - "sys/bsd/arch/**"
 ---
 
 # Architecture code
@@ -40,8 +39,8 @@ paths:
   `global_asm!(include_str!("locore.S"))`, so it can be diffed against OpenBSD's.
 - Interrupt and exception entry stubs are assembly (like OpenBSD's `vector.S`/`exception.S`), not
   `extern "x86-interrupt"` (unstable).
-- `sys/hal/arch/host/` is a test double (its fake pmap is a `BTreeMap`, `pmap.rs`);
-  `sys/bsd/arch/host/` is the console of `bsd`'s host tests, until N9.15. They must not grow
+- `sys/hal/arch/host/` is a test double (its fake pmap is a `BTreeMap`, `pmap.rs`).
+  It must not grow
   logic. If a test needs behaviour, the behaviour belongs in generic code. The kernel's machine
   directories are compiled on an arm64 Mac too, so their tests run there: what decides goes
   there, not in `hal`.

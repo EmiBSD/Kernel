@@ -95,7 +95,7 @@ pub const SYNCER_MAXDELAY: i32 = 32;
 /// `SYNCER_DEFAULT`: default sync delay time.
 pub const SYNCER_DEFAULT: i32 = 30;
 /// `PPAUSE`: the priority of a pause (`<sys/param.h>`).
-const PPAUSE: i32 = 40;
+pub(crate) const PPAUSE: i32 = 40;
 /// A second, in nanoseconds.
 const SEC: u64 = 1_000_000_000;
 

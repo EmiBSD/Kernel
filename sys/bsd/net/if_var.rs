@@ -49,36 +49,16 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<net/if_var.h>` for `bsd`'s network code: the interface, its addresses, its groups and its
-//! softnet stack are the kernel's (`kernel::net::if_var`, N6.3a), re-exported here under their
-//! LZ paths; what stays `bsd`'s is `hal`'s token of the net lock ([`sa_token`]) and `ifnetlist` in LZ's
-//! shape. The drivers' procedure handles (`LegacyNetDriver`) went at N9.0.5: every driver's are
-//! the kernel's `NetDriver`. The cloners and the protocols' input queues are the kernel's.
+//! `hal`'s token of the net lock ([`sa_token`]), which `main`'s `Inet` leg lends the proof of the
+//! lock with. `<net/if_var.h>` is the kernel's (`kernel::net::if_var`); LZ's names of it, and
+//! `ifnetlist` in LZ's shape, went at N9.4 with the last of `bsd`'s adapters.
 //!
 //! Upstream: sys/net/if_var.h @ 3ce1f3f79392
-//!
-//! ## Deviations
-//! - `struct netstack`'s `ns_route` is not kept here: the softnet's route cache needs a
-//!   `bsd` `struct route` the kernel's netstack cannot hold, and a static of one would need a
-//!   new `unsafe impl Sync`; the protocols look a received packet's route up as the C does
-//!   without a netstack (`ip_input`'s local `iproute`) until `struct route` is the kernel's
-//!   (N6.3b).
 
 use hal::ds::link::SaToken;
 use hal::sync::once::OnceStatic;
 
 use kernel::assert::kpanic;
-
-pub use crate::net::if_::{IF_TMPLIST_LOCK, IFNETLIST};
-pub use kernel::net::if_var::{
-    AtomicCell, IF_CARP_DEFAULT_PRIORITY, IF_TXMIT_DEFAULT, IF_TXMIT_MIN,
-    IF_WIRED_DEFAULT_PRIORITY, IF_WIRELESS_DEFAULT_PRIORITY, IF_WWAN_DEFAULT_PRIORITY, IFA_ROUTE,
-    IFC_NCOUNTERS, IFNET_SLOWTIMO, IfCounterArray, IfCounters, IfTmplist, Ifaddr, IfaddrLinked,
-    IfaddrRef, IfgGroup, IfgMembers, IfgRef, IfgSet, Ifmaddr, Ifnet, IfnetList, LinkedIfa,
-    NetDriver, Netstack, counters_inc, counters_pkt, if_rxr_cwm, if_rxr_inuse, if_rxr_needrefill,
-    if_rxr_put,
-};
-pub use kernel::net::ifq::{Ifiqueue, Ifqueue};
 
 /// `hal`'s one `SaToken`, which lends `bsd`'s adapters the proof of the net lock they hold
 /// C-style (`SaToken::lend_net`).
@@ -125,27 +105,4 @@ pub fn sa_token() -> &'static SaToken {
     }
 }
 
-/// `ifnetlist` as LZ's callers name it (`IFNETLIST.0.iter()`): the kernel's list.
-pub struct IfnetHead(pub &'static hal::ds::list::List<IfnetList>);
-
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::reftest::{assert_complete, assert_defines};
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/net/if_var.h");
-        let ours = assert_defines!(defs;
-            IF_TXMIT_MIN, IF_TXMIT_DEFAULT, IF_WIRED_DEFAULT_PRIORITY,
-            IF_WIRELESS_DEFAULT_PRIORITY, IF_WWAN_DEFAULT_PRIORITY, IF_CARP_DEFAULT_PRIORITY);
-        assert_complete(&defs, "IF_", &ours);
-        assert_defines!(defs; IFNET_SLOWTIMO, IFA_ROUTE);
-        assert_eq!(IFC_NCOUNTERS, 12);
-    }
-}
-/* </TESTS> */

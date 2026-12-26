@@ -2190,5 +2190,18 @@ mod tests {
         let r = b.rt().if_maddrlock.read();
         let _ = a.if_maddrlist().first(&r);
     }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        use crate::reftest::{assert_complete, assert_defines};
+        let defs = crate::reftest::defines("sys/net/if_var.h");
+        let ours = assert_defines!(defs;
+            IF_TXMIT_MIN, IF_TXMIT_DEFAULT, IF_WIRED_DEFAULT_PRIORITY,
+            IF_WIRELESS_DEFAULT_PRIORITY, IF_WWAN_DEFAULT_PRIORITY, IF_CARP_DEFAULT_PRIORITY);
+        assert_complete(&defs, "IF_", &ours);
+        assert_defines!(defs; IFNET_SLOWTIMO, IFA_ROUTE);
+        assert_eq!(IFC_NCOUNTERS, 12);
+    }
 }
 /* </TESTS> */

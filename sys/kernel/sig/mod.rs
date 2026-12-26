@@ -181,7 +181,7 @@ use sysdefs::base::syslimits::NZERO;
 const NSIG_LEN: usize = NSIG as usize;
 
 /// `PPAUSE` (`<sys/param.h>`): the priority of a pause (`sigsuspend`, `sigwait`).
-const PPAUSE: i32 = 40;
+pub(crate) const PPAUSE: i32 = 40;
 
 /// `AXSIG` (`<sys/acct.h>`): killed by a signal.
 const AXSIG: u32 = 0x0000_0010;
@@ -2987,6 +2987,25 @@ mod tests {
 
         hal::cpu::sig::set_sigreturn(Err(SigreturnError::Fault));
         hal::cpu::trap::set_user_regs(0, 0);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/sys/signalvar.h");
+        for (name, value) in [
+            ("SAS_NOCLDSTOP", i64::from(SAS_NOCLDSTOP)),
+            ("SAS_NOCLDWAIT", i64::from(SAS_NOCLDWAIT)),
+            ("SA_KILL", i64::from(SA_KILL)),
+            ("SA_CORE", i64::from(SA_CORE)),
+            ("SA_STOP", i64::from(SA_STOP)),
+            ("SA_TTYSTOP", i64::from(SA_TTYSTOP)),
+            ("SA_IGNORE", i64::from(SA_IGNORE)),
+            ("SA_CONT", i64::from(SA_CONT)),
+            ("SA_CANTMASK", i64::from(SA_CANTMASK)),
+        ] {
+            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
+        }
     }
 }
 /* </TESTS> */

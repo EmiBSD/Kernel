@@ -1189,7 +1189,24 @@ pub fn VFS_VPTOFH<G: ProcGlue>(vp: &'static Vnode<G>, fidp: &mut Fid) -> Result<
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
+    use std::boxed::Box;
+    use std::cell::RefCell;
+    use std::vec;
+    use std::vec::Vec;
+
     use super::*;
+    use crate::file::event::{
+        fd_kqlist_insert, kqueue_alloc, kqueue_init, kqueue_purge, kqueue_terminate, test_knote,
+        test_knote_drop,
+    };
+    use crate::file::uio::{Iovec, UioRw, UioSeg};
+    use crate::fs::lookup::ndinit;
+    use crate::fs::mount::{vfs_mount_alloc, vfs_unbusy};
+    use crate::fs::namei::{Componentname, NiDirp};
+    use crate::fs::subr::{getnewvnode, insmntque, vref, vrele};
+    use crate::fs::testfs::{TestGlue, test_thread};
+    use crate::fs::vnode::{VREG, VT_NON};
+    use sysdefs::proc::unistd::_PC_LINK_MAX;
 
     #[test]
     fn the_credential_sentinels_are_told_apart() {
@@ -1216,6 +1233,675 @@ mod tests {
         assert_ne!(Cred::NOCRED, Cred::FSCRED);
         assert_ne!(Cred::NULL, Cred::NOCRED);
         assert!(!ca.is_nocred() && !ca.is_fscred());
+    }
+
+    type V = &'static Vnode<TestGlue>;
+    type T = Thread<TestGlue>;
+
+    std::thread_local! {
+        /// The operations [`Recorder`] was asked for on this thread, with their arguments.
+        static CALLS: RefCell<Vec<(&'static str, Vec<usize>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn hit(op: &'static str, args: &[usize]) {
+        CALLS.with(|c| c.borrow_mut().push((op, args.to_vec())));
+    }
+
+    fn calls() -> Vec<(&'static str, Vec<usize>)> {
+        CALLS.with(RefCell::take)
+    }
+
+    /// Where `x` is: what tells one argument of a type from another.
+    fn at<X: ?Sized>(x: &X) -> usize {
+        ptr::from_ref(x).addr()
+    }
+
+    /// Where a credential is: 1 to 3 for the C's sentinels.
+    fn who(cred: Cred<'_>) -> usize {
+        match cred {
+            Cred::Null => 1,
+            Cred::NoCred => 2,
+            Cred::FsCred => 3,
+            Cred::Real(c) => at(c),
+        }
+    }
+
+    /// Operations of a file system, and of its mounts, that record what they are given.
+    struct Recorder;
+
+    static RECORDER: Recorder = Recorder;
+
+    impl Vnops<TestGlue> for Recorder {
+        fn lock(&self, vp: V, flags: i32) -> Result<(), Errno> {
+            hit("lock", &[at(vp), flags as usize]);
+            Ok(())
+        }
+        fn unlock(&self, vp: V) -> Result<(), Errno> {
+            hit("unlock", &[at(vp)]);
+            Ok(())
+        }
+        fn islocked(&self, vp: V) -> i32 {
+            hit("islocked", &[at(vp)]);
+            5
+        }
+        fn lookup(
+            &self,
+            dvp: V,
+            vpp: &mut Option<V>,
+            cnp: &mut Cn<'_, TestGlue>,
+        ) -> Result<(), Errno> {
+            hit("lookup", &[at(dvp), at(vpp), at(cnp)]);
+            Ok(())
+        }
+        fn create(
+            &self,
+            dvp: V,
+            vpp: &mut Option<V>,
+            cnp: &mut Cn<'_, TestGlue>,
+            vap: &mut Vattr,
+        ) -> Result<(), Errno> {
+            hit("create", &[at(dvp), at(vpp), at(cnp), at(vap)]);
+            Ok(())
+        }
+        fn mknod(
+            &self,
+            dvp: V,
+            vpp: &mut Option<V>,
+            cnp: &mut Cn<'_, TestGlue>,
+            vap: &mut Vattr,
+        ) -> Result<(), Errno> {
+            hit("mknod", &[at(dvp), at(vpp), at(cnp), at(vap)]);
+            Ok(())
+        }
+        fn open(&self, vp: V, mode: i32, cred: Cred<'_>, p: &T) -> Result<(), Errno> {
+            hit("open", &[at(vp), mode as usize, who(cred), at(p)]);
+            Ok(())
+        }
+        fn close(&self, vp: V, fflag: i32, cred: Cred<'_>, p: Option<&T>) -> Result<(), Errno> {
+            hit(
+                "close",
+                &[at(vp), fflag as usize, who(cred), p.map_or(0, at)],
+            );
+            Ok(())
+        }
+        fn access(&self, vp: V, mode: i32, cred: Cred<'_>, p: &T) -> Result<(), Errno> {
+            hit("access", &[at(vp), mode as usize, who(cred), at(p)]);
+            Ok(())
+        }
+        fn getattr(&self, vp: V, vap: &mut Vattr, cred: Cred<'_>, p: &T) -> Result<(), Errno> {
+            hit("getattr", &[at(vp), at(vap), who(cred), at(p)]);
+            Ok(())
+        }
+        fn setattr(&self, vp: V, vap: &mut Vattr, cred: Cred<'_>, p: &T) -> Result<(), Errno> {
+            hit("setattr", &[at(vp), at(vap), who(cred), at(p)]);
+            Ok(())
+        }
+        fn read(
+            &self,
+            vp: V,
+            uio: &mut Uio<'_, TestGlue>,
+            ioflag: i32,
+            cred: Cred<'_>,
+        ) -> Result<(), Errno> {
+            hit("read", &[at(vp), at(uio), ioflag as usize, who(cred)]);
+            Ok(())
+        }
+        fn write(
+            &self,
+            vp: V,
+            uio: &mut Uio<'_, TestGlue>,
+            ioflag: i32,
+            cred: Cred<'_>,
+        ) -> Result<(), Errno> {
+            hit("write", &[at(vp), at(uio), ioflag as usize, who(cred)]);
+            Ok(())
+        }
+        fn ioctl(
+            &self,
+            vp: V,
+            command: u64,
+            data: &mut [u8],
+            fflag: i32,
+            cred: Cred<'_>,
+            p: &T,
+        ) -> Result<(), Errno> {
+            let (cmd, fflag) = (command as usize, fflag as usize);
+            hit(
+                "ioctl",
+                &[
+                    at(vp),
+                    cmd,
+                    data.as_ptr().addr(),
+                    data.len(),
+                    fflag,
+                    who(cred),
+                    at(p),
+                ],
+            );
+            Ok(())
+        }
+        fn kqfilter(&self, vp: V, fflag: i32, kn: &Knote<TestGlue>) -> Result<(), Errno> {
+            hit("kqfilter", &[at(vp), fflag as usize, at(kn)]);
+            Ok(())
+        }
+        fn revoke(&self, vp: V, flags: i32) -> Result<(), Errno> {
+            hit("revoke", &[at(vp), flags as usize]);
+            Ok(())
+        }
+        fn fsync(&self, vp: V, cred: Cred<'_>, waitfor: i32, p: &T) -> Result<(), Errno> {
+            hit("fsync", &[at(vp), who(cred), waitfor as usize, at(p)]);
+            Ok(())
+        }
+        fn remove(&self, dvp: V, vp: V, cnp: &mut Cn<'_, TestGlue>) -> Result<(), Errno> {
+            hit("remove", &[at(dvp), at(vp), at(cnp)]);
+            Ok(())
+        }
+        fn link(&self, dvp: V, vp: V, cnp: &mut Cn<'_, TestGlue>) -> Result<(), Errno> {
+            hit("link", &[at(dvp), at(vp), at(cnp)]);
+            Ok(())
+        }
+        fn rename(
+            &self,
+            fdvp: V,
+            fvp: V,
+            fcnp: &mut Cn<'_, TestGlue>,
+            tdvp: V,
+            tvp: Option<V>,
+            tcnp: &mut Cn<'_, TestGlue>,
+        ) -> Result<(), Errno> {
+            hit(
+                "rename",
+                &[
+                    at(fdvp),
+                    at(fvp),
+                    at(fcnp),
+                    at(tdvp),
+                    tvp.map_or(0, at),
+                    at(tcnp),
+                ],
+            );
+            Ok(())
+        }
+        fn mkdir(
+            &self,
+            dvp: V,
+            vpp: &mut Option<V>,
+            cnp: &mut Cn<'_, TestGlue>,
+            vap: &mut Vattr,
+        ) -> Result<(), Errno> {
+            hit("mkdir", &[at(dvp), at(vpp), at(cnp), at(vap)]);
+            Ok(())
+        }
+        fn rmdir(&self, dvp: V, vp: V, cnp: &mut Cn<'_, TestGlue>) -> Result<(), Errno> {
+            hit("rmdir", &[at(dvp), at(vp), at(cnp)]);
+            Ok(())
+        }
+        fn symlink(
+            &self,
+            dvp: V,
+            vpp: &mut Option<V>,
+            cnp: &mut Cn<'_, TestGlue>,
+            vap: &mut Vattr,
+            target: &[u8],
+        ) -> Result<(), Errno> {
+            assert_eq!(target, b"t");
+            hit("symlink", &[at(dvp), at(vpp), at(cnp), at(vap)]);
+            Ok(())
+        }
+        fn readdir(
+            &self,
+            vp: V,
+            uio: &mut Uio<'_, TestGlue>,
+            cred: Cred<'_>,
+            eofflag: &mut i32,
+        ) -> Result<(), Errno> {
+            hit("readdir", &[at(vp), at(uio), who(cred), at(eofflag)]);
+            Ok(())
+        }
+        fn readlink(
+            &self,
+            vp: V,
+            uio: &mut Uio<'_, TestGlue>,
+            cred: Cred<'_>,
+        ) -> Result<(), Errno> {
+            hit("readlink", &[at(vp), at(uio), who(cred)]);
+            Ok(())
+        }
+        fn abortop(&self, dvp: V, cnp: &mut Cn<'_, TestGlue>) -> Result<(), Errno> {
+            hit("abortop", &[at(dvp), at(cnp)]);
+            Ok(())
+        }
+        fn inactive(&self, vp: V, p: Option<&T>) -> Result<(), Errno> {
+            hit("inactive", &[at(vp), p.map_or(0, at)]);
+            Ok(())
+        }
+        fn reclaim(&self, vp: V, p: Option<&T>) -> Result<(), Errno> {
+            hit("reclaim", &[at(vp), p.map_or(0, at)]);
+            Ok(())
+        }
+        fn bmap(
+            &self,
+            vp: V,
+            bn: Daddr,
+            vpp: Option<&mut Option<V>>,
+            bnp: Option<&mut Daddr>,
+            runp: Option<&mut i32>,
+        ) -> Result<(), Errno> {
+            let (vpp, bnp) = (vpp.map_or(0, |x| at(x)), bnp.map_or(0, |x| at(x)));
+            let runp = runp.map_or(0, |x| at(x));
+            hit("bmap", &[at(vp), bn as usize, vpp, bnp, runp]);
+            Ok(())
+        }
+        fn print(&self, vp: V) -> Result<(), Errno> {
+            hit("print", &[at(vp)]);
+            Ok(())
+        }
+        fn pathconf(&self, vp: V, name: i32, retval: &mut Register) -> Result<(), Errno> {
+            hit("pathconf", &[at(vp), name as usize, at(retval)]);
+            Ok(())
+        }
+        fn advlock(
+            &self,
+            vp: V,
+            id: LockOwner,
+            op: i32,
+            fl: &mut Flock,
+            flags: i32,
+        ) -> Result<(), Errno> {
+            assert!(id == LockOwner::Table(9));
+            hit("advlock", &[at(vp), op as usize, at(fl), flags as usize]);
+            Ok(())
+        }
+        fn strategy(&self, vp: V, bp: IoBuf) -> Result<(), Errno> {
+            assert!(matches!(bp, IoBuf::Lent(_)), "as it came");
+            hit("strategy", &[at(vp), at(bp.buf())]);
+            Ok(())
+        }
+        fn bwrite(&self, bp: IoBuf) -> Result<(), Errno> {
+            assert!(matches!(bp, IoBuf::Lent(_)), "as it came");
+            hit("bwrite", &[at(bp.buf())]);
+            Ok(())
+        }
+    }
+
+    /// Operations of which a file system fills none: a table of NULL slots.
+    struct Nothing;
+
+    static NOTHING: Nothing = Nothing;
+
+    impl Vnops<TestGlue> for Nothing {}
+
+    /// A `UIO_SYSSPACE` uio of nothing over `iov`.
+    fn no_bytes<'a>(iov: &'a mut [Iovec; 1], rw: UioRw, p: &'a T) -> Uio<'a, TestGlue> {
+        Uio {
+            uio_iov: iov,
+            uio_offset: 0,
+            uio_resid: 0,
+            uio_segflg: UioSeg::UIO_SYSSPACE,
+            uio_rw: rw,
+            uio_procp: Some(p),
+        }
+    }
+
+    /// Every `VOP_*` calls its own operation of the vnode's table (of the first vnode's, for
+    /// those of two), once, with its arguments in their places.
+    #[test]
+    fn every_vop_reaches_its_operation_with_its_arguments() {
+        let (_g, p) = test_thread();
+        let new = || getnewvnode(VT_NON, None, &RECORDER).unwrap();
+        // The second vnode's table is empty: an operation asked of it would say so.
+        let (vp, other) = (new(), getnewvnode(VT_NON, None, &NOTHING).unwrap());
+        vp.set_vtype(VDIR);
+        let cr = Ucred::new();
+        let cred = Cred::real(&cr);
+        let mut va = Vattr::new();
+        let mut cn = Componentname::new(0, 0, p, Cred::NULL);
+        let mut cn2 = Componentname::new(0, 0, p, Cred::NULL);
+        let mut vpp = None;
+        let mut iov = [Iovec::new()];
+        let mut fl = Flock::default();
+        let (v, o, t, c) = (at(vp), at(other), at(p), who(cred));
+        let (a, n, n2, out, l) = (at(&va), at(&cn), at(&cn2), at(&vpp), at(&fl));
+        let _ = calls();
+
+        assert_eq!(vop_lock(vp, 3), Ok(()));
+        assert_eq!(vop_unlock(vp), Ok(()));
+        assert_eq!(vop_islocked(vp), 5);
+        assert_eq!(vop_lookup(vp, &mut vpp, &mut cn), Ok(()));
+        assert_eq!(vop_create(vp, &mut vpp, &mut cn, &mut va), Ok(()));
+        assert_eq!(vop_mknod(vp, &mut vpp, &mut cn, &mut va), Ok(()));
+        assert_eq!(vop_open(vp, 4, cred, p), Ok(()));
+        assert_eq!(vop_close(vp, 5, cred, Some(p)), Ok(()));
+        assert_eq!(vop_close(vp, 6, Cred::NOCRED, None), Ok(()));
+        assert_eq!(vop_access(vp, 7, cred, p), Ok(()));
+        assert_eq!(vop_getattr(vp, &mut va, cred, p), Ok(()));
+        assert_eq!(vop_setattr(vp, &mut va, cred, p), Ok(()));
+        assert_eq!(
+            calls(),
+            [
+                ("lock", vec![v, 3]),
+                ("unlock", vec![v]),
+                ("islocked", vec![v]),
+                ("lookup", vec![v, out, n]),
+                ("create", vec![v, out, n, a]),
+                ("mknod", vec![v, out, n, a]),
+                ("open", vec![v, 4, c, t]),
+                ("close", vec![v, 5, c, t]),
+                ("close", vec![v, 6, 2, 0]),
+                ("access", vec![v, 7, c, t]),
+                ("getattr", vec![v, a, c, t]),
+                ("setattr", vec![v, a, c, t]),
+            ]
+        );
+
+        let mut data = [0u8; 8];
+        let d = data.as_ptr().addr();
+        let mut eof = 0;
+        let e = at(&eof);
+        let mut uio = no_bytes(&mut iov, UioRw::UIO_READ, p);
+        let u = at(&uio);
+        assert_eq!(vop_read(vp, &mut uio, 1, cred), Ok(()));
+        assert_eq!(vop_readdir(vp, &mut uio, cred, &mut eof), Ok(()));
+        assert_eq!(vop_readlink(vp, &mut uio, cred), Ok(()));
+        uio.uio_rw = UioRw::UIO_WRITE;
+        assert_eq!(vop_write(vp, &mut uio, 2, cred), Ok(()));
+        assert_eq!(vop_ioctl(vp, 11, &mut data, 12, cred, p), Ok(()));
+        assert_eq!(vop_revoke(vp, 13), Ok(()));
+        assert_eq!(vop_fsync(vp, cred, 14, p), Ok(()));
+        assert_eq!(
+            vop_advlock(vp, LockOwner::Table(9), 15, &mut fl, 16),
+            Ok(())
+        );
+        assert_eq!(vop_abortop(vp, &mut cn), Ok(()));
+        assert_eq!(vop_inactive(vp, Some(p)), Ok(()));
+        assert_eq!(vop_reclaim(vp, Some(p)), Ok(()));
+        assert_eq!(
+            calls(),
+            [
+                ("read", vec![v, u, 1, c]),
+                ("readdir", vec![v, u, c, e]),
+                ("readlink", vec![v, u, c]),
+                ("write", vec![v, u, 2, c]),
+                ("ioctl", vec![v, 11, d, 8, 12, c, t]),
+                ("revoke", vec![v, 13]),
+                ("fsync", vec![v, c, 14, t]),
+                ("advlock", vec![v, 15, l, 16]),
+                ("abortop", vec![v, n]),
+                ("inactive", vec![v, t]),
+                ("reclaim", vec![v, t]),
+            ]
+        );
+
+        assert_eq!(vop_link(vp, other, &mut cn), Ok(()));
+        assert_eq!(vop_rmdir(vp, other, &mut cn), Ok(()));
+        for tvp in [Some(other), None] {
+            assert_eq!(vop_rename(vp, other, &mut cn, other, tvp, &mut cn2), Ok(()));
+        }
+        assert_eq!(vop_mkdir(vp, &mut vpp, &mut cn, &mut va), Ok(()));
+        assert_eq!(vop_symlink(vp, &mut vpp, &mut cn, &mut va, b"t"), Ok(()));
+        let (mut bn, mut run) = (0, 0);
+        let (b, r) = (at(&bn), at(&run));
+        assert_eq!(
+            vop_bmap(vp, 21, Some(&mut vpp), Some(&mut bn), Some(&mut run)),
+            Ok(())
+        );
+        assert_eq!(vop_bmap(vp, 22, None, None, None), Ok(()));
+        let mut rv: Register = 0;
+        let w = at(&rv);
+        assert_eq!(vop_pathconf(vp, _PC_LINK_MAX, &mut rv), Ok(()));
+        assert_eq!(
+            calls(),
+            [
+                ("link", vec![v, o, n]),
+                ("rmdir", vec![v, o, n]),
+                ("rename", vec![v, o, n, o, o, n2]),
+                ("rename", vec![v, o, n, o, 0, n2]),
+                ("mkdir", vec![v, out, n, a]),
+                ("symlink", vec![v, out, n, a]),
+                ("bmap", vec![v, 21, out, b, r]),
+                ("bmap", vec![v, 22, 0, 0, 0]),
+                ("pathconf", vec![v, _PC_LINK_MAX as usize, w]),
+            ]
+        );
+
+        // VOP_PRINT is the C's of `DEBUG || DIAGNOSTIC`.
+        assert_eq!(vop_print(vp), Ok(()));
+        let printed = cfg!(any(feature = "debug", feature = "diagnostic"));
+        assert_eq!(calls().len(), usize::from(printed));
+
+        // A knote as its kqueue owns it, and a buffer lent, passed as they came.
+        let _ = kqueue_init::<TestGlue>();
+        let kq = kqueue_alloc::<TestGlue>(p.process().fd_ref()).unwrap();
+        fd_kqlist_insert(&kq);
+        let h = test_knote(&kq, 1);
+        assert_eq!(vop_kqfilter(vp, 17, h.kn()), Ok(()));
+        assert_eq!(calls(), [("kqfilter", vec![v, 17, at(h.kn())])]);
+        test_knote_drop(&kq, h);
+        kqueue_purge(Some(p), &kq);
+        kqueue_terminate(Some(p), &kq);
+        let bp: &'static Buf = Box::leak(Box::new(Buf::new()));
+        assert_eq!(vop_strategy(vp, IoBuf::Lent(bp)), Ok(()));
+        bp.set_vp_unheld(Some(&vp.bufs));
+        assert_eq!(vop_bwrite::<TestGlue>(IoBuf::Lent(bp)), Ok(()));
+        bp.set_vp_unheld(None);
+        assert_eq!(
+            calls(),
+            [("strategy", vec![v, at(bp)]), ("bwrite", vec![at(bp)])]
+        );
+
+        // VOP_REMOVE releases what the call was given once the operation answered: the
+        // directory twice when it is the file too (a vrele, then the vput).
+        vref(vp);
+        vref(other);
+        assert_eq!(vop_remove(vp, other, &mut cn), Ok(()));
+        assert_eq!((vp.usecount(), other.usecount()), (1, 1));
+        vref(vp);
+        vref(vp);
+        assert_eq!(vop_remove(vp, vp, &mut cn), Ok(()));
+        assert_eq!(vp.usecount(), 1);
+        assert_eq!(
+            calls(),
+            [
+                ("remove", vec![v, o, n]),
+                ("unlock", vec![v]),
+                ("remove", vec![v, v, n]),
+                ("unlock", vec![v]),
+            ]
+        );
+        let _ = vrele(vp);
+        let _ = vrele(other);
+        let _ = calls();
+    }
+
+    /// The answers the wrappers give themselves: of a NULL slot `EOPNOTSUPP` (`VOP_REMOVE`
+    /// releases its vnodes all the same), `ENOTDIR` for the entries of anything but a
+    /// directory, the names `pathconf(2)` has for every file system.
+    #[test]
+    fn an_operation_that_is_not_there_is_not_supported() {
+        let (_g, p) = test_thread();
+        let vp = getnewvnode(VT_NON, None, &NOTHING).unwrap();
+        vp.set_vtype(VDIR);
+        let mut va = Vattr::new();
+        let mut cn = Componentname::new(0, 0, p, Cred::NULL);
+        let mut vpp = None;
+        let mut iov = [Iovec::new()];
+        let mut uio = no_bytes(&mut iov, UioRw::UIO_READ, p);
+        let none = Err(Errno::EOPNOTSUPP);
+
+        assert_eq!(vop_islocked(vp), Errno::EOPNOTSUPP as i32);
+        assert_eq!(vop_lock(vp, 0), none);
+        assert_eq!(vop_open(vp, 0, Cred::NOCRED, p), none);
+        assert_eq!(vop_getattr(vp, &mut va, Cred::NOCRED, p), none);
+        assert_eq!(vop_lookup(vp, &mut vpp, &mut cn), none);
+        assert_eq!(vop_read(vp, &mut uio, 0, Cred::NOCRED), none);
+        assert_eq!(vop_fsync(vp, Cred::NOCRED, 0, p), none);
+        assert_eq!(vop_bmap(vp, 0, None, None, None), none);
+        let mut rv: Register = 0;
+        for (name, value) in [
+            (_PC_PATH_MAX, PATH_MAX as Register),
+            (_PC_PIPE_BUF, PIPE_BUF as Register),
+            (_PC_ASYNC_IO, 0),
+            (_PC_PRIO_IO, 0),
+            (_PC_SYNC_IO, 0),
+        ] {
+            rv = 77;
+            assert_eq!(vop_pathconf(vp, name, &mut rv), Ok(()));
+            assert_eq!(rv, value, "{name}");
+        }
+        assert_eq!(vop_pathconf(vp, _PC_LINK_MAX, &mut rv), none);
+
+        let mut eof = 0;
+        assert_eq!(vop_readdir(vp, &mut uio, Cred::NOCRED, &mut eof), none);
+        vp.set_vtype(VREG);
+        assert_eq!(
+            vop_readdir(vp, &mut uio, Cred::NOCRED, &mut eof),
+            Err(Errno::ENOTDIR)
+        );
+        vref(vp);
+        vref(vp);
+        assert_eq!(vop_remove(vp, vp, &mut cn), none);
+        assert_eq!(vp.usecount(), 1);
+        let _ = vrele(vp);
+    }
+
+    impl Vfs<TestGlue> for Recorder {
+        fn mount(
+            &self,
+            mp: &'static Mount<TestGlue>,
+            path: &[u8],
+            data: &mut [u8],
+            ndp: &mut Nd<'_, TestGlue>,
+            p: &T,
+        ) -> Result<(), Errno> {
+            assert_eq!((path, &*data), (&b"/"[..], &[1u8, 2][..]));
+            hit("mount", &[at(mp), at(ndp), at(p)]);
+            Ok(())
+        }
+        fn start(&self, mp: &'static Mount<TestGlue>, flags: i32, p: &T) -> Result<(), Errno> {
+            hit("start", &[at(mp), flags as usize, at(p)]);
+            Ok(())
+        }
+        fn unmount(&self, mp: &'static Mount<TestGlue>, flags: i32, p: &T) -> Result<(), Errno> {
+            hit("unmount", &[at(mp), flags as usize, at(p)]);
+            Ok(())
+        }
+        fn root(&self, mp: &'static Mount<TestGlue>) -> Result<V, Errno> {
+            hit("root", &[at(mp)]);
+            Err(Errno::ENOENT)
+        }
+        fn quotactl(
+            &self,
+            mp: &'static Mount<TestGlue>,
+            cmds: i32,
+            uid: Uid,
+            arg: usize,
+            p: &T,
+        ) -> Result<(), Errno> {
+            hit(
+                "quotactl",
+                &[at(mp), cmds as usize, uid as usize, arg, at(p)],
+            );
+            Ok(())
+        }
+        fn statfs(
+            &self,
+            mp: &'static Mount<TestGlue>,
+            sbp: &mut Statfs,
+            p: &T,
+        ) -> Result<(), Errno> {
+            hit("statfs", &[at(mp), at(sbp), at(p)]);
+            Ok(())
+        }
+        fn sync(
+            &self,
+            mp: &'static Mount<TestGlue>,
+            waitfor: i32,
+            stall: i32,
+            cred: Cred<'_>,
+            p: &T,
+        ) -> Result<(), Errno> {
+            let (waitfor, stall) = (waitfor as usize, stall as usize);
+            hit("sync", &[at(mp), waitfor, stall, who(cred), at(p)]);
+            Ok(())
+        }
+        fn vget(&self, mp: &'static Mount<TestGlue>, ino: Ino) -> Result<V, Errno> {
+            hit("vget", &[at(mp), ino as usize]);
+            Err(Errno::ENOENT)
+        }
+        fn fhtovp(&self, mp: &'static Mount<TestGlue>, fid: &Fid) -> Result<V, Errno> {
+            hit("fhtovp", &[at(mp), at(fid)]);
+            Err(Errno::ESTALE)
+        }
+        fn vptofh(&self, vp: V, fid: &mut Fid) -> Result<(), Errno> {
+            hit("vptofh", &[at(vp), at(fid)]);
+            Ok(())
+        }
+        fn checkexp(
+            &self,
+            _mp: &'static Mount<TestGlue>,
+            _nam: &Mbuf,
+        ) -> Result<ExportGrant, Errno> {
+            Err(Errno::EOPNOTSUPP)
+        }
+    }
+
+    static CONF: Vfsconf<TestGlue> = Vfsconf::new(&RECORDER, b"record", 97, 0, 0);
+
+    /// Every `VFS_*` calls its own operation of the mount's file system with its arguments in
+    /// their places; one that has no `vfs_init` is ready, one with no `vfs_sysctl` has no node.
+    #[test]
+    fn every_vfs_call_reaches_its_operation_with_its_arguments() {
+        let (_g, p) = test_thread();
+        let mp = vfs_mount_alloc(None, &CONF);
+        vfs_unbusy(mp);
+        let (m, t) = (at(mp), at(p));
+        let cr = Ucred::new();
+        let cred = Cred::real(&cr);
+        let mut st = mp.stat();
+        let mut fid = Fid {
+            fid_len: 0,
+            fid_reserved: 0,
+            fid_data: [0; sysdefs::fs::mount::MAXFIDSZ],
+        };
+        let vp = getnewvnode(VT_NON, None, &NOTHING).unwrap();
+        insmntque(vp, Some(mp));
+        let mut nd = ndinit(0, 0, NiDirp::Sys(b"/"), p);
+        let (s, f, n) = (at(&st), at(&fid), at(&nd));
+        let _ = calls();
+
+        assert_eq!(VFS_MOUNT(mp, b"/", &mut [1, 2], &mut nd, p), Ok(()));
+        assert_eq!(VFS_START(mp, 1, p), Ok(()));
+        assert_eq!(VFS_UNMOUNT(mp, 2, p), Ok(()));
+        assert_eq!(VFS_ROOT(mp).err(), Some(Errno::ENOENT));
+        assert_eq!(VFS_QUOTACTL(mp, 3, 4, 5, p), Ok(()));
+        assert_eq!(VFS_STATFS(mp, &mut st, p), Ok(()));
+        assert_eq!(VFS_SYNC(mp, 6, 7, cred, p), Ok(()));
+        assert_eq!(VFS_VGET(mp, 8).err(), Some(Errno::ENOENT));
+        assert_eq!(VFS_FHTOVP(mp, &fid).err(), Some(Errno::ESTALE));
+        assert_eq!(VFS_VPTOFH(vp, &mut fid), Ok(()));
+        assert_eq!(
+            calls(),
+            [
+                ("mount", vec![m, n, t]),
+                ("start", vec![m, 1, t]),
+                ("unmount", vec![m, 2, t]),
+                ("root", vec![m]),
+                ("quotactl", vec![m, 3, 4, 5, t]),
+                ("statfs", vec![m, s, t]),
+                ("sync", vec![m, 6, 7, who(cred), t]),
+                ("vget", vec![m, 8]),
+                ("fhtovp", vec![m, f]),
+                ("vptofh", vec![at(vp), f]),
+            ]
+        );
+        assert_eq!(mp.op().init(&CONF), Ok(()));
+        let mut len = 0;
+        assert_eq!(
+            mp.op().sysctl(&[1], 0, &mut len, 0, 0, p),
+            Err(Errno::EOPNOTSUPP)
+        );
+        insmntque(vp, None);
+        let _ = vrele(vp);
     }
 }
 /* </TESTS> */

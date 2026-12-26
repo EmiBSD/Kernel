@@ -80,7 +80,7 @@
 /* <CODE> */
 //! `uvm_glue.c`: glue functions between UVM and the rest of the kernel: wiring user memory
 //! for I/O (`uvm_vslock`, `uvm_vslock_device`), the u-areas (`uvm_uarea_alloc`,
-//! `uvm_uarea_free`) and the initial limits' numbers (`uvm_init_limits`).
+//! `uvm_uarea_free`) and process 0's limits (`uvm_init_limits`).
 //!
 //! Upstream: sys/uvm/uvm_glue.c @ 3ce1f3f79392
 //! LZ: sys/uvm/uvm_glue.rs@3c62ede68802
@@ -96,9 +96,9 @@
 //!
 //! ## Redesign
 //! - The functions take the address space (`&Vmspace`, `&VmMap`) instead of a `struct proc
-//!   *`: `bsd`'s callers pass `p->p_vmspace`. `uvm_purge`, `uvm_exit` and `uvm_init_limits`
-//!   are operations on `struct proc` and `struct plimit`, which stay `bsd`'s
-//!   (`sys/kern/vm_bsd.rs`); [`default_limits`] gives `uvm_init_limits` its numbers.
+//!   *`. `uvm_purge` and `uvm_exit` are `kernel::proc::exit`'s, which gives back a thread's
+//!   and a process's own reference to the space; [`uvm_init_limits`] writes the numbers of
+//!   [`default_limits`].
 //! - `uvm_vslock_device`'s result is a [`DeviceLock`]: the map's read guard (held from the
 //!   pinning to [`uvm_vsunlock_device`], as the C keeps the map read-locked across the
 //!   transfer) and the bounce buffer, a [`KmBuf`] of DMA-reachable wired pages
@@ -133,7 +133,7 @@ use super::page::{Owner, PHYS_TO_VM_PAGE, uvm_page_unpin};
 use super::types::VmProt;
 use crate::base::prf::unported;
 use crate::fs::buf::MAXPHYS;
-use crate::proc::resource::Rusage;
+use crate::proc::resource::{Plimit, RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK, Rlimit, Rusage};
 
 /// The u-area mode (`kv_uarea`): `kernel_map`, `USPACE_ALIGN`ed.
 pub fn kv_uarea() -> KmemVaMode {
@@ -477,6 +477,19 @@ pub fn default_limits() -> Limits {
     }
 }
 
+/// `uvm_init_limits(limit0)`: init per-process VM limits, [`default_limits`]' numbers on process
+/// 0's limits. `RLIMIT_RSS`'s maximum stays `lim_startup`'s.
+pub fn uvm_init_limits(limit0: &mut Plimit) {
+    let l = default_limits();
+    for (which, (cur, max)) in [(RLIMIT_STACK, l.stack), (RLIMIT_DATA, l.data)] {
+        limit0.pl_rlimit[which] = Rlimit {
+            rlim_cur: cur,
+            rlim_max: max,
+        };
+    }
+    limit0.pl_rlimit[RLIMIT_RSS].rlim_cur = l.rss_cur;
+}
+
 /* </CODE> */
 
 /* <TESTS> */
@@ -489,6 +502,7 @@ mod tests {
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ};
 
     use super::*;
+    use crate::proc::resource::lim_startup;
     use crate::testutil;
     use crate::vm::aobj::uao_create;
     use crate::vm::km::mapper;
@@ -731,6 +745,19 @@ mod tests {
         let l = default_limits();
         assert_eq!(l.stack, (DFLSSIZ as u64, MAXSSIZ as u64));
         assert_eq!(l.data, (DFLDSIZ as u64, MAXDSIZ as u64));
+        let mut limit0 = lim_startup(100, 77 << 12, 4096);
+        let before = limit0;
+        uvm_init_limits(&mut limit0);
+        let r = &limit0.pl_rlimit;
+        let pair = |which: usize| (r[which].rlim_cur, r[which].rlim_max);
+        assert_eq!(pair(RLIMIT_STACK), l.stack);
+        assert_eq!(pair(RLIMIT_DATA), l.data);
+        assert_eq!(r[RLIMIT_RSS].rlim_max, 77 << 12, "lim_startup's");
+        for (i, (new, old)) in r.iter().zip(&before.pl_rlimit).enumerate() {
+            if ![RLIMIT_STACK, RLIMIT_DATA, RLIMIT_RSS].contains(&i) {
+                assert_eq!((new.rlim_cur, new.rlim_max), (old.rlim_cur, old.rlim_max));
+            }
+        }
         assert_eq!(kv_uarea().kv_map, KvMap::Kernel);
         assert_eq!(kv_uarea().kv_align, m.uspace_align);
     }

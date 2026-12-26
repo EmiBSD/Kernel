@@ -2780,7 +2780,7 @@ mod tests {
         assert!(frozen_problems(&r).is_empty());
         r.modules = vec!["sys/frozen/dev/pci/pciide.rs".to_string()];
         assert!(frozen_problems(&r).is_empty());
-        r.modules = vec!["sys/bsd/dev/pci/piixreg.rs".to_string()];
+        r.modules = vec!["sys/bsd/conf/vers.rs".to_string()];
         assert_eq!(frozen_problems(&r).len(), 1);
         r.modules = vec!["sys/hal/arch/amd64/y.rs".to_string()];
         r.status = SyncStatus::DeferredToN10;

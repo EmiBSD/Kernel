@@ -83,7 +83,7 @@
 //!   `*const LlinfoArp` and dereferenced in an `unsafe` block at each ARP reader ("the entry
 //!   lives until its last `la_refcnt` reference, under `arp_mtx`") -> [`TaggedLink`]: the
 //!   word owns the record (its `PoolBox` given up to the word, its pool checked: the box's
-//!   raw form, never the public park, so no lent reference can be unparked),
+//!   raw form, so no box can be made of a lent reference),
 //!   lends it only under the mutex its type names in a `const` ([`Tagged::LOCK`], checked
 //!   against the witness), and gives it back only to that mutex's whole guard borrowed
 //!   mutably: the C's rule ("rt_llinfo and RTF_LLINFO are protected by arp_mtx",
@@ -427,33 +427,9 @@ impl StaticMutex {
 /// one owner, its pool checked at [`TaggedLink::set_a`]/[`TaggedLink::set_b`]) whose slots
 /// are written under, and lend it under, the one mutex [`Tagged::LOCK`].
 ///
-/// The item is held through the box's crate-private raw form, never [`PoolBox::park`]: a
-/// reference [`TaggedLink::get_a`] lends may be `'static` (a leaked route, a leaked guard),
-/// and [`PoolBox::unpark`] answers only for an item `park` marked, which a link's never is,
-/// so no safe code can make a box of a linked item, even of a type that is also
-/// [`crate::mem::pool::Parkable`]:
-///
-/// ```compile_fail
-/// use hal::ds::link::{StaticMutex, Tagged};
-/// use hal::sync::mutex::Mutexed;
-/// use hal::mem::pool::{BoxPool, PoolBox, Pooled};
-/// struct Rec(u64);
-/// static RECS: BoxPool<Rec> = BoxPool::new();
-/// static MTX: Mutexed<()> = Mutexed::new(0, ());
-/// impl Pooled for Rec {
-///     const POOL: &'static BoxPool<Rec> = &RECS;
-/// }
-/// impl Tagged for Rec {
-///     const LOCK: StaticMutex = StaticMutex::of(&MTX);
-/// }
-/// // A record lent for ever cannot be unparked: a tagged type need not be `Parkable`.
-/// fn free(lent: &'static Rec) -> Option<PoolBox<Rec>> {
-///     PoolBox::unpark(lent)
-/// }
-/// fn main() {}
-/// ```
-///
-/// The same type without the `unpark` compiles, as either kind of a link:
+/// The item is held through the box's crate-private raw form: a reference
+/// [`TaggedLink::get_a`] lends may be `'static` (a leaked route, a leaked guard), and no safe
+/// code can make a box of an item from a reference to it. A type of either kind of a link:
 ///
 /// ```
 /// use hal::ds::link::{StaticMutex, Tagged, TaggedLink};
@@ -747,8 +723,8 @@ impl<A: Tagged, B: Tagged> TaggedLink<A, B> {
         // leaked link is never dropped): neither can run while the reference lives, so the item
         // is not given back, freed or reached through a `&mut` meanwhile (other holders write
         // it only through its interior mutability, which a shared reference allows). No safe
-        // code can make a box of it otherwise: `PoolBox::unpark` answers only an item `park`
-        // marked, and this item's mark (if its type has one) is never set. `Pin`'s contract:
+        // code can make a box of it otherwise: a box comes from its pool's get, of an item that
+        // is not out, or from the raw form, which is this crate's alone. `Pin`'s contract:
         // the value is not moved, nor its memory invalidated or reused, before its drop runs:
         // it lives in its pool item from `BoxPool::get`'s write until the drop of the box that
         // owns the item drops it in place, and the raw form the word keeps hands the same
@@ -1038,17 +1014,15 @@ mod tests {
     use std::thread;
 
     use super::*;
-    use crate::mem::pool::Parkable;
     use crate::sync::rwlock::Divisible;
 
     static A: u32 = 7;
     static B: u32 = 9;
 
-    /// A record a [`TaggedLink`] owns: a parkable item of its own pool, under its own
+    /// A record a [`TaggedLink`] owns: an item of its own pool, under its own
     /// mutex (the shape of ARP's `struct llinfo_arp` under `arp_mtx`).
     struct Rec {
         v: u64,
-        mark: crate::mem::pool::ParkWord,
     }
 
     static RECS: crate::mem::pool::BoxPool<Rec> = crate::mem::pool::BoxPool::new();
@@ -1059,12 +1033,6 @@ mod tests {
 
     impl crate::mem::pool::Pooled for Rec {
         const POOL: &'static crate::mem::pool::BoxPool<Rec> = &RECS;
-    }
-
-    impl Parkable for Rec {
-        fn park_word(&self) -> &crate::mem::pool::ParkWord {
-            &self.mark
-        }
     }
 
     impl Tagged for Rec {
@@ -1100,11 +1068,8 @@ mod tests {
     fn rec(v: u64) -> PoolBox<Rec> {
         crate::testutil::install();
         let _ = RECS.init(0, crate::mem::pool::PR_WAITOK, "taggedpl");
-        RECS.get(crate::mem::pool::PR_WAITOK, || Rec {
-            v,
-            mark: crate::mem::pool::ParkWord::new(),
-        })
-        .expect("an item")
+        RECS.get(crate::mem::pool::PR_WAITOK, || Rec { v })
+            .expect("an item")
     }
 
     fn nd(v: u64) -> PoolBox<Nd> {
@@ -1277,10 +1242,7 @@ mod tests {
         crate::testutil::install();
         let _ = STRAY_RECS.init(0, crate::mem::pool::PR_WAITOK, "straypl");
         let stray = STRAY_RECS
-            .get(crate::mem::pool::PR_WAITOK, || Rec {
-                v: 7,
-                mark: crate::mem::pool::ParkWord::new(),
-            })
+            .get(crate::mem::pool::PR_WAITOK, || Rec { v: 7 })
             .expect("an item");
         let l = Link2::new();
         let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1381,49 +1343,6 @@ mod tests {
             LIST.remove(&mut g, &b);
         }
         assert!(LIST.is_empty(&g));
-    }
-
-    /// A record lent for ever (a leaked link, a leaked guard: both `'static`) cannot be made a
-    /// box by the public park protocol, even when its type is `Parkable`: the link never marks
-    /// its items parked, so `PoolBox::unpark` refuses the lent reference (review 1's B1).
-    #[test]
-    fn a_record_lent_for_ever_is_not_unparked() {
-        struct Lent {
-            v: u64,
-            mark: crate::mem::pool::ParkWord,
-        }
-        static LENTS: crate::mem::pool::BoxPool<Lent> = crate::mem::pool::BoxPool::new();
-        static LENT_MTX: Mutexed<()> = Mutexed::new(0, ());
-        impl crate::mem::pool::Pooled for Lent {
-            const POOL: &'static crate::mem::pool::BoxPool<Lent> = &LENTS;
-        }
-        impl Parkable for Lent {
-            fn park_word(&self) -> &crate::mem::pool::ParkWord {
-                &self.mark
-            }
-        }
-        impl Tagged for Lent {
-            const LOCK: StaticMutex = StaticMutex::of(&LENT_MTX);
-        }
-        crate::testutil::install();
-        let _ = LENTS.init(0, crate::mem::pool::PR_WAITOK, "lentpl");
-        let b = LENTS
-            .get(crate::mem::pool::PR_WAITOK, || Lent {
-                v: 9,
-                mark: crate::mem::pool::ParkWord::new(),
-            })
-            .expect("an item");
-        let l: &'static TaggedLink<Rec, Lent> = Box::leak(Box::new(TaggedLink::new()));
-        let g: &'static crate::sync::mutex::MutexedGuard<'static, ()> =
-            Box::leak(Box::new(LENT_MTX.lock()));
-        assert!(l.set_b(g, b).is_ok());
-        let lent: &'static Lent = l.get_b(g).expect("the record");
-        assert_eq!(lent.v, 9);
-        assert!(
-            PoolBox::unpark(lent).is_none(),
-            "never parked: no box of it"
-        );
-        assert_eq!(l.get_b(g).map(|r| r.v), Some(9), "still the link's");
     }
 
     #[test]

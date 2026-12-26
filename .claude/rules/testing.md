@@ -9,19 +9,19 @@ Four tiers. Every change lands with the tier it belongs to.
    `tests.rs`; `rust-kernel.md`, file layout). `cargo xtask lz check` rejects a `tests.rs`, a
    `mod tests` outside `<TESTS>` and a `<TESTS>` zone without one.
    Table-driven tests for C-compatible behaviour (`strlcpy` return values, `crc32` vectors).
-   The host tests share one process, and `setup_real_memory` (under
-   `kernel::testutil::MEMORY`, the page system's lock since N3.3) gives each test fresh kernel
+   The host tests share one process, and `kernel::testutil::pages_install` (or `pages_setup`; under
+   `kernel::testutil::MEMORY`, the page system's lock since N3.3; `bsd`'s `setup_real_memory` went at N9.4) gives each test fresh kernel
    memory, leaking the old one. So a global that test code touches and that holds kernel
-   memory or pool items gets a `*_test_reset` called from `setup_real_memory` (or from the
+   memory or pool items gets a `*_test_reset` called from there (or from the
    subsystem's shared setup), which
    forgets the old state without freeing it: freeing into, or growing from, an earlier test's
    memory or a pool initialised again since crashes a later test, and a panic inside
    `config_attach` or under a kernel lock then hangs the rest of the run (rule of
    2026-10-08, after the M16e close found it). Known resets (`rn_test_reset` went with `bsd`'s radix at N6.7b1: the kernel's
    trees keep no global),
-   the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone, called by
-   `setup_real_memory` with the kernel's `wsdisplay_test_reset`, `wskbd_test_reset`,
-   `wsmouse_test_reset`, (N7.10b) `ukbd_test_reset` (`kernel::dev::usb::ukbd`: the USB
+   the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone; it and
+   `wsdisplay_test_reset` have had no caller since N9.4), `wskbd_test_reset`,
+   `wsmouse_test_reset` (each called by its module's tests), (N7.10b) `ukbd_test_reset` (`kernel::dev::usb::ukbd`: the USB
    console keyboard's slot forgotten, not dropped, and `hidkbd_test_reset`'s console flag
    and bell hook; `bsd`'s `legacy_test_reset` went with the legacy input adapter at
    N7.10b),
@@ -33,7 +33,7 @@ Four tiers. Every change lands with the tier it belongs to.
    and `pages_setup`; every test that maps a device holds `MEMORY`): the window is never
    given back by design, and agintc's tests alone take 964 of its pages, so the tests that
    mapped last found it full (`vm::km`'s device tests, ENOMEM, after N7.5b's pci tests);
-   (N7.1d) the kernel's `disk_test_reset` (`kernel::dev::disk`: the disk list emptied, its handles forgotten, the counters zeroed; called by the disk tests' setup, the kernel's `hw.disknames` test and `bsd`'s shared VFS test setup, `kern::vfs_subr::tests::setup`, whose drivers' tests attach disks); (N7.7f) `bsd`'s `bio_test_reset` (`dev::bio`: the kernel's `bio_test_reset`, `kernel::dev::bio`'s registry forgotten, the devices' handles not dropped; the legacy controllers' table went with `bsd`'s softraid in N7.7f part D), called by `setup_real_memory`; (N7.5a) the kernel's `pci_vga_test_reset` (`kernel::dev::pci::pci`: `PCI_VGA`'s bus handle forgotten, never dropped, and its tag cleared), called by pci(4)'s attach test before it drives `pciattach`; (N7.11b) the kernel's `ofw_misc_test_reset` (`kernel::dev::ofw::ofw_misc`: the register maps' and the IOMMUs' registries unlinked, their records forgotten, not freed), called by the tree's fixture `testfdt::install` (and `empty`) under the tree's lock, since the records name an earlier tree's nodes and phandles; (N7.1b) the kernel's
+   (N7.1d) the kernel's `disk_test_reset` (`kernel::dev::disk`: the disk list emptied, its handles forgotten, the counters zeroed; called by the disk tests' setup, the kernel's `hw.disknames` test and the tests of rd(4) and vnd(4)); (N7.7f) the kernel's `bio_test_reset` (`kernel::dev::bio`: the registry forgotten, the devices' handles not dropped), called by nvme(4)'s tests; (N7.5a) the kernel's `pci_vga_test_reset` (`kernel::dev::pci::pci`: `PCI_VGA`'s bus handle forgotten, never dropped, and its tag cleared), called by pci(4)'s attach test before it drives `pciattach`; (N7.11b) the kernel's `ofw_misc_test_reset` (`kernel::dev::ofw::ofw_misc`: the register maps' and the IOMMUs' registries unlinked, their records forgotten, not freed), called by the tree's fixture `testfdt::install` (and `empty`) under the tree's lock, since the records name an earlier tree's nodes and phandles; (N7.1b) the kernel's
    `evcount_test_reset`, `sensors_test_reset` and `wdog_test_reset` (the counters' and
    devices' lists unlinked and the per-CPU slots freed, the watchdog's driver and timeout
    forgotten), called by their own modules' test setups; `sensors_test_reset` keeps the
@@ -52,9 +52,8 @@ Four tiers. Every change lands with the tier it belongs to.
    after wsfont's, under wsfont's lock (a rotated font's cookie names a font of the list
    that wsfont's reset forgot); (N7.12a) the kernel's `audio_test_reset`
    (`kernel::dev::audio`: the volume keys' table forgotten, its softcs' handles never
-   dropped), called by audio(4)'s tests' `machine`, by wskbd(4)'s tests that press a volume
-   key (under `testutil::MEMORY`: an unknown cookie falls back to audio unit 0) and by
-   `bsd`'s `setup_real_memory`; (N7.11a) the kernel's `aml_test_reset`
+   dropped), called by audio(4)'s tests' `machine` and by wskbd(4)'s tests that press a volume
+   key (under `testutil::MEMORY`: an unknown cookie falls back to audio unit 0); (N7.11a) the kernel's `aml_test_reset`
    (`kernel::dev::acpi::dsdt`: the AML namespace's slab, its notify list, region handlers
    and last scope forgotten, not freed, and the parser's counters zeroed), called by dsdt's
    tests' `fresh` under their own lock (`NS_LOCK`) with the witness of acpi(4)'s lock;
@@ -233,8 +232,8 @@ Four tiers. Every change lands with the tier it belongs to.
    (N9.6) A test that attaches a time-of-day chip takes `kernel::time::tests::LOCK` first, then
    the clock's (`tc::tests::LOCK`), and calls `todr_test_reset` before it attaches the chip and
    when it ends. (N9.8) `kernel::Kern`'s process, scheduler and open file tables are each host
-   thread's own under `doubles`; `bsd`'s tests make fresh ones with `testmem::procinit()`
-   (`kernel::kern::proc_test_reset`) and `filedesc_init()` (`kernel::kern::file_test_reset`),
+   thread's own under `doubles`; a test makes fresh ones with
+   `kernel::kern::proc_test_reset` and `kernel::kern::file_test_reset`,
    which forget the old ones and never free them.
    Process 0 is recorded once per test thread for a test glue that needs it (`set_process0`
    behind a `thread_local!` flag: a `test_proc_glue!` glue's process tables are the
