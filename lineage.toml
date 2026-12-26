@@ -22450,7 +22450,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/proc/machdep.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
+notes = "N9.0.11: the rest of CTL_MACHDEP's names, from kernel::base::arm64::machdep. N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR0"
 native = ["arm64::CPU_ID_AA64ISAR0"]
@@ -22458,6 +22458,61 @@ kind = "moved"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR1"
 native = ["arm64::CPU_ID_AA64ISAR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_COMPATIBLE"
+native = ["arm64::CPU_COMPATIBLE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR2"
+native = ["arm64::CPU_ID_AA64ISAR2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64MMFR0"
+native = ["arm64::CPU_ID_AA64MMFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64MMFR1"
+native = ["arm64::CPU_ID_AA64MMFR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64MMFR2"
+native = ["arm64::CPU_ID_AA64MMFR2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64PFR0"
+native = ["arm64::CPU_ID_AA64PFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64PFR1"
+native = ["arm64::CPU_ID_AA64PFR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64SMFR0"
+native = ["arm64::CPU_ID_AA64SMFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ZFR0"
+native = ["arm64::CPU_ID_AA64ZFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_LIDACTION"
+native = ["arm64::CPU_LIDACTION"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_LED_BLINK"
+native = ["arm64::CPU_LED_BLINK"]
 kind = "moved"
 
 [[module]]
@@ -44906,7 +44961,7 @@ rust = "sys/kernel/base/arm64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs", "sys/arch/arm64/include/vmparam.rs", "sys/arch/arm64/include/exec.rs"]
 status = "redesigned"
-notes = "N9.12: initarm over hal's LoaderArgs (LZ's getbootinfo and early_init in one, the BootInfo record gone), consinit, cpu_startup, the memory gathered by PhysMemory::gather over Memreg and the firmware's map; VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
+notes = "N9.0.11: CPU_* are sysdefs::proc::machdep::arm64's. N9.12: initarm over hal's LoaderArgs (LZ's getbootinfo and early_init in one, the BootInfo record gone), consinit, cpu_startup, the memory gathered by PhysMemory::gather over Memreg and the firmware's map; VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CTL_MACHDEP_NAMES"
 native = []

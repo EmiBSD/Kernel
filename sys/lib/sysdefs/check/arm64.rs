@@ -16008,8 +16008,19 @@ const _: () = {
     use crate::proc::machdep::*;
 
     c_value! {
+        arm64::CPU_COMPATIBLE = 1;
         arm64::CPU_ID_AA64ISAR0 = 2;
         arm64::CPU_ID_AA64ISAR1 = 3;
+        arm64::CPU_ID_AA64ISAR2 = 4;
+        arm64::CPU_ID_AA64MMFR0 = 5;
+        arm64::CPU_ID_AA64MMFR1 = 6;
+        arm64::CPU_ID_AA64MMFR2 = 7;
+        arm64::CPU_ID_AA64PFR0 = 8;
+        arm64::CPU_ID_AA64PFR1 = 9;
+        arm64::CPU_ID_AA64SMFR0 = 10;
+        arm64::CPU_ID_AA64ZFR0 = 11;
+        arm64::CPU_LIDACTION = 12;
+        arm64::CPU_LED_BLINK = 13;
     }
 };
 

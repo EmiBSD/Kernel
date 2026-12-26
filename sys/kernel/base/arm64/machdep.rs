@@ -196,6 +196,8 @@
 //!   the machine's by `target_arch`.
 //! - The request is a [`SysctlReq`], and the process, which the C passes and does not read, is
 //!   not an argument.
+//! - N9.0.11: the names of `<machine/cpu.h>` below `CTL_MACHDEP` (`CPU_*`) are
+//!   `sysdefs::proc::machdep::arm64`'s, bound to the header; `cpu_sysctl` imports them.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -220,7 +222,11 @@ use sysdefs::dev::efi::{
     EfiMemoryDescriptor,
 };
 use sysdefs::dev::softraidvar::{SR_CRYPTO_MAXKEYBYTES, SR_UUID_MAX};
-use sysdefs::proc::machdep::arm64::{CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1};
+use sysdefs::proc::machdep::arm64::{
+    CPU_COMPATIBLE, CPU_ID_AA64ISAR0, CPU_ID_AA64ISAR1, CPU_ID_AA64ISAR2, CPU_ID_AA64MMFR0,
+    CPU_ID_AA64MMFR1, CPU_ID_AA64MMFR2, CPU_ID_AA64PFR0, CPU_ID_AA64PFR1, CPU_ID_AA64SMFR0,
+    CPU_ID_AA64ZFR0, CPU_LED_BLINK, CPU_LIDACTION,
+};
 use sysdefs::proc::reboot::{RB_ASKNAME, RB_CONFIG, RB_KDB, RB_SINGLE};
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
@@ -279,29 +285,6 @@ pub const VM_MACHINE: VmMachine = VmMachine {
         strat: SegStrat::Bsearch,
     },
 };
-
-/// `CPU_COMPATIBLE`: the root node's `compatible` property.
-const CPU_COMPATIBLE: i32 = 1;
-/// `CPU_ID_AA64ISAR2`: `ID_AA64ISAR2_EL1`.
-const CPU_ID_AA64ISAR2: i32 = 4;
-/// `CPU_ID_AA64MMFR0`: `ID_AA64MMFR0_EL1`.
-const CPU_ID_AA64MMFR0: i32 = 5;
-/// `CPU_ID_AA64MMFR1`: `ID_AA64MMFR1_EL1`.
-const CPU_ID_AA64MMFR1: i32 = 6;
-/// `CPU_ID_AA64MMFR2`: `ID_AA64MMFR2_EL1`.
-const CPU_ID_AA64MMFR2: i32 = 7;
-/// `CPU_ID_AA64PFR0`: `ID_AA64PFR0_EL1`.
-const CPU_ID_AA64PFR0: i32 = 8;
-/// `CPU_ID_AA64PFR1`: `ID_AA64PFR1_EL1`.
-const CPU_ID_AA64PFR1: i32 = 9;
-/// `CPU_ID_AA64SMFR0`: `ID_AA64SMFR0_EL1`.
-const CPU_ID_AA64SMFR0: i32 = 10;
-/// `CPU_ID_AA64ZFR0`: `ID_AA64ZFR0_EL1`.
-const CPU_ID_AA64ZFR0: i32 = 11;
-/// `CPU_LIDACTION`: what closing the lid does.
-const CPU_LIDACTION: i32 = 12;
-/// `CPU_LED_BLINK`: whether the LEDs blink.
-const CPU_LED_BLINK: i32 = 13;
 
 /// `led_blink`: whether the LEDs blink with the load.
 static LED_BLINK: AtomicI32 = AtomicI32::new(1);

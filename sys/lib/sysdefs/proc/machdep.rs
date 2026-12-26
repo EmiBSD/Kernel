@@ -33,8 +33,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The `machdep` sysctl names that `pledge(2)` lets a program read (`<machine/cpu.h>`): the
-//! first constants of this crate that are one machine's, each machine in a module of its own.
+//! The `machdep` sysctl names (`<machine/cpu.h>`): the first constants of this crate that are
+//! one machine's, each machine in a module of its own; and which of them `pledge(2)` lets a
+//! program read.
 //!
 //! Upstream: sys/arch/arm64/include/cpu.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/cpu.rs@e8249449d905
@@ -44,9 +45,10 @@
 //! machine, and a host test covers each of its arms.
 //!
 //! ## Redesign
-//! - Two constants of LZ's `sys/arch/arm64/include/cpu.rs`, with the values they have there.
-//!   The rest of `CTL_MACHDEP`'s names are where they are read, the kernel's `cpu_sysctl`
-//!   (`kernel::base::arm64::machdep`).
+//! - The names of LZ's `sys/arch/arm64/include/cpu.rs`, with the values they have there: the two
+//!   that `pledge(2)` tests since N8.9c, the rest since N9.0.11, taken from the file that serves
+//!   them (`kernel::base::arm64::machdep`'s `cpu_sysctl`). `CPU_MAXID` and `CTL_MACHDEP_NAMES`
+//!   are sysctl(8)'s, which has the header.
 //! - [`MachdepNames`] is LZ's four `Option<i32>` constants of `machine::Cpu` as one value: the
 //!   kernel crate has no machine trait and picks its machine's module.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
@@ -75,10 +77,32 @@ pub struct MachdepNames {
 pub mod arm64 {
     use super::MachdepNames;
 
+    /// `CPU_COMPATIBLE`: the root node's `compatible` property.
+    pub const CPU_COMPATIBLE: i32 = 1;
     /// `CPU_ID_AA64ISAR0`: `ID_AA64ISAR0_EL1`.
     pub const CPU_ID_AA64ISAR0: i32 = 2;
     /// `CPU_ID_AA64ISAR1`: `ID_AA64ISAR1_EL1`.
     pub const CPU_ID_AA64ISAR1: i32 = 3;
+    /// `CPU_ID_AA64ISAR2`: `ID_AA64ISAR2_EL1`.
+    pub const CPU_ID_AA64ISAR2: i32 = 4;
+    /// `CPU_ID_AA64MMFR0`: `ID_AA64MMFR0_EL1`.
+    pub const CPU_ID_AA64MMFR0: i32 = 5;
+    /// `CPU_ID_AA64MMFR1`: `ID_AA64MMFR1_EL1`.
+    pub const CPU_ID_AA64MMFR1: i32 = 6;
+    /// `CPU_ID_AA64MMFR2`: `ID_AA64MMFR2_EL1`.
+    pub const CPU_ID_AA64MMFR2: i32 = 7;
+    /// `CPU_ID_AA64PFR0`: `ID_AA64PFR0_EL1`.
+    pub const CPU_ID_AA64PFR0: i32 = 8;
+    /// `CPU_ID_AA64PFR1`: `ID_AA64PFR1_EL1`.
+    pub const CPU_ID_AA64PFR1: i32 = 9;
+    /// `CPU_ID_AA64SMFR0`: `ID_AA64SMFR0_EL1`.
+    pub const CPU_ID_AA64SMFR0: i32 = 10;
+    /// `CPU_ID_AA64ZFR0`: `ID_AA64ZFR0_EL1`.
+    pub const CPU_ID_AA64ZFR0: i32 = 11;
+    /// `CPU_LIDACTION`: what closing the lid does.
+    pub const CPU_LIDACTION: i32 = 12;
+    /// `CPU_LED_BLINK`: whether the LEDs blink.
+    pub const CPU_LED_BLINK: i32 = 13;
 
     /// arm64 defines neither `CPU_CHR2BLK` nor `CPU_SSE`.
     pub const NAMES: MachdepNames = MachdepNames {
