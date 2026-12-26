@@ -86,7 +86,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.14b | nothing: `kernel_start` in `sys/entry/`, which builds `/bsd`, and the version in `kernel` (decision 75; done 2026-12-26) | N9.14 |
 | N9.15 | the crate itself | N9.14 |
 | N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`: a, tty, fuse, quota, uvmexp and the duplicates (done 2026-12-25); b, the headers of processes, files and time (done 2026-12-26; 391 names of those headers that no module binds are N9.0.11's) | N9.0.8; b, N9.1 |
-| N9.0.11 | the checks that the generated one repeats, removed, and the 391 names left by N9.0.10b | N9.0.10 |
+| N9.0.11 | a, the 391 definitions left by N9.0.10b: the 110 constants and the enumeration that the headers show a program, in `sysdefs` (2026-12-26); the 276 that they keep under `_KERNEL` and four others stay, and `abi-headers` refuses a new constant of theirs outside `sysdefs`; b, the checks that the generated one repeats, removed (a branch of its own, into `main` after N9's first green close) | N9.0.10 |
 | N9.16 | the close: `ci-full`, `diff-openbsd`, the benches | N9.15, N9.0 |
 
 ## Rolling: LZ sync
