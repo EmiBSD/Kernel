@@ -4740,23 +4740,6 @@ impl<G: ProcGlue> CharDevice<G> for WsdisplayDev<G> {
     }
 }
 
-/// Host tests: the display table emptied and the console's flags cleared, as the displays
-/// in it are an earlier test's memory when a test gives each test fresh kernel memory
-/// (`bsd`'s `setup_real_memory`, once the image runs the kernel's wscons); the table is
-/// forgotten, never freed (`testing.md`). The console's configurations, screen and device
-/// and the parameter hooks are set once for the process and stay. The kernel's own tests
-/// share the table and number their displays apart instead, as the mux's do.
-#[cfg(any(test, feature = "doubles"))]
-pub fn wsdisplay_test_reset() {
-    let old = DISPLAYS.lock().take();
-    core::mem::forget(old);
-    CONSOLE_INITTED.store(false, Ordering::Relaxed);
-    CONS_POLLMODE.store(false, Ordering::Relaxed);
-    CONS_KBD_SET.store(false, Ordering::Relaxed);
-    DEFAULTSCREENS.store(WSDISPLAY_DEFAULTSCREENS, Ordering::Relaxed);
-    CLEARONCLOSE.store(false, Ordering::Relaxed);
-}
-
 /* </CODE> */
 
 /* <TESTS> */

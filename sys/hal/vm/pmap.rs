@@ -190,9 +190,9 @@
 //!   [`Bootstrapped`], with the token.
 //! - `pmap_virtual_space(&start, &end)` returns the pair; `pmap_steal_memory(size, &start,
 //!   &end)` returns the address and the caller asks [`virtual_space`] for the bounds after it.
-//! - The bridges the backends need from code still in `bsd`: [`TlbCpus`] (amd64's shootdown:
-//!   the CPU list, `ci_proc_pmap`, the IPIs; N4) and [`Random`] (`arc4random` for arm64's ASID
-//!   pick; N7), registered in `sys/hal/bridges.rs`.
+//! - The bridges the backends need from the code above them: [`TlbCpus`] (amd64's shootdown:
+//!   the CPU list, `ci_proc_pmap`, the IPIs; N10) and [`Random`] (`arc4random` for arm64's
+//!   ASID pick), registered in `sys/hal/bridges.rs`.
 //! - A process's machine secret (arm64's five pointer authentication keys, which the C keeps
 //!   in `struct pmap`) is in the generic [`Pmap`], so that the store, `cpu_fork`'s copy and the
 //!   wipe are one copy of code, which the host tests run: `Pmap::set_exec_seed` at exec,
@@ -994,9 +994,8 @@ pub enum TlbIpi {
 
 /// The CPUs, as amd64's shootdown and cache flush need them (`CPU_INFO_FOREACH`,
 /// `cpu_is_running`, `ci_proc_pmap`, `x86_fast_ipi`, `wbinvd_on_all_cpus`, `ci_cflushsz`):
-/// `bsd`'s CPU code registers it (bridges.toml; paid by N4, when the CPUs are `hal`'s and the
-/// kernel's own). arm64 broadcasts its TLB invalidations and registers none. Before
-/// registration there is one CPU: nothing to shoot.
+/// amd64's CPU code registers it at N10 (bridges.toml). arm64 broadcasts its TLB invalidations
+/// and registers none. Before registration there is one CPU: nothing to shoot.
 pub trait TlbCpus: Sync {
     /// Calls `f(cpuid, ci_proc_pmap)` for every running CPU other than the caller's; the
     /// pointer is the pmap that CPU runs user code on ([`Pmap::as_ptr`], null for none),

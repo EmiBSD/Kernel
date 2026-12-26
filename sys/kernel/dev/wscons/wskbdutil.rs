@@ -610,8 +610,7 @@ pub(crate) mod tests {
     // Host tests of the keysym helpers: the upper case, the compose table, the map entries,
     // and the keymaps of a small table of layouts (a US base, a German delta over it, a
     // German variant over that) built both ways (`wskbd_load_keymap` against
-    // `wskbd_get_mapentry` for every key of every layout). `bsd`'s tests ran the same checks
-    // over `ukbdmap.rs`'s tables, which are `bsd`'s until the USB keyboard moves.
+    // `wskbd_get_mapentry` for every key of every layout).
 
     use super::*;
     use crate::testutil;

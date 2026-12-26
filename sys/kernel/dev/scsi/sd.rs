@@ -125,8 +125,7 @@
 //! `readdisklabel`), queue buffers on the softc's queue (`sdstrategy`), and `sdstart`, the
 //! link's transfer handler, makes one SCSI transfer of each, completed by `sd_buf_done`.
 //! `sdioctl` handles the disk label, cache and eject commands and hands the rest to
-//! `scsi_do_ioctl`. Written beside `bsd`'s copy (N7.4b1); the device switch and the
-//! configuration rows name this one at N7.4f.
+//! `scsi_do_ioctl`.
 //!
 //! ## Deviations
 //! - `dma_alloc(9)` is not used (U104): the fixed-size reply buffers (`scsi_read_cap_data*`,

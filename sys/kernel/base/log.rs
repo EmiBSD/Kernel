@@ -1220,7 +1220,7 @@ fn putc_until_nul(kbuf: &[u8]) {
 }
 
 /// The log device's state and the stash forgotten (not freed: an earlier test's memory),
-/// for `bsd`'s host tests, whose glue's tables live for the run (`testing.md`). The buffers
+/// for the host tests whose glue's tables live for the run (`testing.md`). The buffers
 /// hold no kernel memory.
 #[cfg(any(test, feature = "doubles"))]
 pub fn log_test_reset<G: ProcGlue>() {
@@ -1607,12 +1607,11 @@ pub(crate) mod tests {
         assert_eq!(logkqfilter::<Kg>(kn), Ok(()));
         let log = LogDev::<Kg>::get();
         assert!(!log.klist.is_empty());
-        // logread_filtops: ISFD and MPSAFE, every entry LogRead's.
+        // logread_filtops: ISFD and MPSAFE.
         assert_eq!(kn.fop().f_flags, FILTEROP_ISFD | FILTEROP_MPSAFE);
-        assert!(kn.fop().f_modify.is_some() && kn.fop().f_process.is_some());
 
         fresh_msgbuf();
-        let event = kn.fop().f_event.unwrap();
+        let event = kn.fop().f_event;
         assert!(!event(kn, 0));
         assert_eq!(kn.kn_data().get(), 0);
         for c in b"12345" {
@@ -1621,7 +1620,7 @@ pub(crate) mod tests {
         assert!(event(kn, 0));
         assert_eq!(kn.kn_data().get(), 5);
 
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         assert!(log.klist.is_empty());
         test_knote_drop(&kq, h);
     }

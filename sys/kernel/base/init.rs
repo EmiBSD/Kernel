@@ -635,22 +635,12 @@ fn main() -> ! {
     }
     // Create the cleaner daemon kernel thread (`cleanerproc`: the thread names itself to the
     // cache, `crate::fs::bio::buf_daemon`).
-    if kthread_create::<Kern>(
-        b"cleaner",
-        Start::Legacy(|_| crate::fs::bio::buf_daemon(), 0),
-    )
-    .is_err()
-    {
+    if kthread_create::<Kern>(b"cleaner", Start::Cleaner).is_err() {
         kpanic(format_args!("fork cleaner"));
     }
     // Create the update daemon kernel thread (`syncerproc`: the thread names itself to the
     // cache, `crate::fs::sync::syncer_thread`).
-    if kthread_create::<Kern>(
-        b"update",
-        Start::Legacy(|_| crate::fs::sync::syncer_thread::<Kern>(), 0),
-    )
-    .is_err()
-    {
+    if kthread_create::<Kern>(b"update", Start::Syncer).is_err() {
         kpanic(format_args!("fork update"));
     }
     let _ = unported!("kthread_create (aiodoned, zerothread: M7)");

@@ -353,10 +353,10 @@ impl<T: 'static> core::fmt::Debug for SyncLink<T> {
     }
 }
 
-/// An address kept as a word (`struct filedesc *ps_fd` while the descriptors are `bsd`'s): LZ's
+/// An address kept as a word: LZ's
 /// `Cell<*const T>` with its `get()`/`set()`, made `Send` and `Sync` by being an atomic, not by
 /// a premise. Nothing here follows the pointer: whoever dereferences what `get` returns does
-/// it in its own `unsafe` block with its own argument, as LZ's sites do today.
+/// it in its own `unsafe` block with its own argument, as LZ's sites do.
 #[repr(transparent)]
 pub struct PtrWord<T>(AtomicPtr<T>);
 

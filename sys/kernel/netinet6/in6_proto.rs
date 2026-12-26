@@ -655,7 +655,7 @@ impl<G: ProcGlue> Protocol<G> for Divert6Protocol<G> {
 /// `inet6sw[]`'s ICMPv6 entry: `icmp6_input`, `icmp6_init`, `icmp6_fasttimo`,
 /// `icmp6_sysctl`, the raw IPv6 sockets' control input, requests and options (`rip6_ctlinput`,
 /// `rip6_usrreqs`, `rip6_ctloutput`, named as the C's row names them; until N6.6b1 they were
-/// `bsd`'s, lent through the raw entry).
+/// LZ's, lent through a raw entry).
 pub struct Icmp6Protocol<G: ProcGlue>(PhantomData<fn() -> G>);
 
 impl<G: ProcGlue> Icmp6Protocol<G> {

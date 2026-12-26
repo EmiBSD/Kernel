@@ -175,7 +175,7 @@
 //! - `struct klist`'s lock operations (`klistops`, three `unsafe fn` pointers over an opaque
 //!   `kl_arg`) are three kinds ([`KlistKind`]): the kernel lock (`kl_ops == NULL`), the
 //!   owner's lock, whose witness the owner passes (`ps_mtx`, `kqueue_klist_lock`), and the
-//!   klist's own `IPL_HIGH` mutex, taken inside the legacy lock its `bsd` owner still holds
+//!   klist's own `IPL_HIGH` mutex, taken inside the lock its owner holds
 //!   (`klist_init_mutex`/`klist_init_rwlock`: sockets, audio, midi, bpf, wsevent, fuse); a
 //!   klist operation that would lock a klist of the wrong kind stops the kernel.
 //! - `kn_ptr`'s union is three members (`kn_fp` a one-word `FileSlot` under a leaf mutex,
@@ -191,19 +191,17 @@
 //!   set when the task is first scheduled and dropped by `kqueue_terminate` after its barrier.
 //! - The identity tests of `kn_fop` against `dead_filtops`, `badfd_filtops` and
 //!   `user_filtops` are flag bits of `f_flags` that only those filters carry
-//!   ([`FILTEROP_DEAD`], ...), so a copy of the filter (`bsd`'s statics) is recognised.
+//!   ([`FILTEROP_DEAD`], ...), so a copy of the filter is recognised.
 //! - `struct filterops` is the [`Filter`] trait (decision 46, N4.4b): each of the nine
 //!   kernel filters is a unit type whose impl holds the C's `filt_*` functions as its
 //!   methods (`filt_procattach` is `ProcFilter::attach`, ...), and a filter that shares a
 //!   function with another (`sig_filtops`' `filt_procmodify`, `dead_filtops`'
 //!   `filt_seltrue*`) calls that impl's method. [`Filterops`] stays the erased table
 //!   `kn_fop` links to, built from an impl at compile time by [`Filterops::of`] (the
-//!   `Kqueue::*_FILTOPS` consts), so `bsd`'s tables keep working on the same link until
-//!   their owners make them impls (N5, N6, N7). The trait's default methods are what the
+//!   `Kqueue::*_FILTOPS` consts). The trait's default methods are what the
 //!   dispatch does with the C's NULL entries (`knote_modify` and `knote_process` at
 //!   `splhigh` for a filter that is not `FILTEROP_MPSAFE`, a stop for a call through NULL),
-//!   so a table made by `of` has no `None` entry and behaves as the C's; the dispatch keeps
-//!   its `None` arms for `bsd`'s tables.
+//!   so a table has every entry, as its type says, and behaves as the C's.
 //! - The scan markers are knotes the caller pins on its stack ([`Knote::marker`]); the scan's
 //!   state unlinks its end marker and drops its reference when it is dropped
 //!   (`kqueue_scan_finish`).
@@ -380,23 +378,21 @@ pub type FProcess<G> = fn(&Knote<G>, Option<&mut Kevent>) -> bool;
 /// Concurrency control: the kqueue subsystem serializes calls of `f_attach`, `f_detach`,
 /// `f_modify` and `f_process`.
 ///
-/// The erased form of a [`Filter`] impl ([`Filterops::of`]), which `kn_fop` links to; `bsd`'s
-/// filters are still written as these tables until their owners move them to impls (N5,
-/// N6, N7). A `None` entry is the C's NULL one, for those tables only: a table made by
-/// `of` has every entry.
+/// The erased form of a [`Filter`] impl ([`Filterops::of`]), which `kn_fop` links to. It has
+/// every entry: the C's NULL ones are the trait's default methods.
 pub struct Filterops<G: ProcGlue> {
     /// `f_flags`.
     pub f_flags: i32,
     /// `f_attach(kn)`.
-    pub f_attach: Option<FAttach<G>>,
+    pub f_attach: FAttach<G>,
     /// `f_detach(kn)`.
-    pub f_detach: Option<FDetach<G>>,
+    pub f_detach: FDetach<G>,
     /// `f_event(kn, hint)`.
-    pub f_event: Option<FEvent<G>>,
+    pub f_event: FEvent<G>,
     /// `f_modify(kev, kn)`.
-    pub f_modify: Option<FModify<G>>,
+    pub f_modify: FModify<G>,
     /// `f_process(kn, kev)`.
-    pub f_process: Option<FProcess<G>>,
+    pub f_process: FProcess<G>,
 }
 
 impl<G: ProcGlue> Filterops<G> {
@@ -414,11 +410,11 @@ impl<G: ProcGlue> Filterops<G> {
         }
         Filterops {
             f_flags: F::FLAGS,
-            f_attach: Some(F::attach),
-            f_detach: Some(F::detach),
-            f_event: Some(F::event),
-            f_modify: Some(F::modify),
-            f_process: Some(F::process),
+            f_attach: F::attach,
+            f_detach: F::detach,
+            f_event: F::event,
+            f_modify: F::modify,
+            f_process: F::process,
         }
     }
 }
@@ -513,8 +509,7 @@ impl Default for KnKevent {
     }
 }
 
-/// `kn_hook`: the object, for the filter, as an address the kernel never follows (the
-/// filters still in `bsd` cast it back).
+/// `kn_hook`: the object, for the filter, as an address the kernel never follows.
 #[derive(Default)]
 pub struct HookWord(AtomicPtr<c_void>);
 
@@ -869,7 +864,7 @@ pub enum KlistKind {
     /// the `_locked` forms.
     Owner,
     /// The klist's own `IPL_HIGH` mutex, for an owner whose lock the kernel cannot witness
-    /// (`klist_init_mutex`/`klist_init_rwlock` of a `bsd` object), taken inside that lock.
+    /// (`klist_init_mutex`/`klist_init_rwlock`), taken inside that lock.
     Own,
 }
 
@@ -1018,8 +1013,8 @@ impl<G: ProcGlue> Klist<G> {
         }
     }
 
-    /// `klist_insert_locked(klist, kn)` of a `bsd` caller that holds the list's lock as the
-    /// C knows it: the kernel lock (its witness taken here: `panic(9)` when it is not held,
+    /// `klist_insert_locked(klist, kn)` of a caller that holds the list's lock as the
+    /// C knows it, without a witness at hand (the file systems' and the terminals' filters): the kernel lock (its witness taken here: `panic(9)` when it is not held,
     /// the C's `KLIST_ASSERT_LOCKED`), or, for an `Own` klist, the owner's lock, inside which
     /// the own mutex is taken.
     pub fn insert_legacy(&self, kn: &Knote<G>) {
@@ -1036,7 +1031,7 @@ impl<G: ProcGlue> Klist<G> {
         }
     }
 
-    /// `klist_remove_locked(klist, kn)` of a `bsd` caller (as [`Klist::insert_legacy`]).
+    /// `klist_remove_locked(klist, kn)` of such a caller (as [`Klist::insert_legacy`]).
     pub fn remove_legacy(&self, kn: &Knote<G>) {
         match self.kind() {
             KlistKind::Kernel => {
@@ -1081,7 +1076,7 @@ impl<G: ProcGlue> Klist<G> {
         }
     }
 
-    /// `knote_locked(list, hint)` of a `bsd` caller that holds the list's lock as the C
+    /// `knote_locked(list, hint)` of a caller that holds the list's lock as the C
     /// knows it (as [`Klist::insert_legacy`]; the kernel lock's walk needs its reader only).
     pub fn knote_legacy(&self, hint: i64) {
         // KLIST_ASSERT_LOCKED, as the C makes it at every call (kern_event.c:2129), even on
@@ -1559,9 +1554,8 @@ impl<G: ProcGlue> Default for KqPools<G> {
 /// `filter_process` run `knote_modify` and `knote_process` at `splhigh` for a filter that
 /// is not `FILTEROP_MPSAFE`, and call through the NULL pointer for one that is; a NULL
 /// `f_attach`, `f_detach` or `f_event` is always called through. A call through NULL stops
-/// the kernel here, as the dispatch does for a `bsd` table's `None` entry: it is the filter
-/// that is wrong (a descriptor filter whose `fo_kqfilter` did not replace it, a knote
-/// detached twice).
+/// the kernel here: it is the filter that is wrong (a descriptor filter whose
+/// `fo_kqfilter` did not replace it, a knote detached twice).
 pub trait Filter<G: ProcGlue>: 'static {
     /// `f_flags`: `FILTEROP_ISFD`, `FILTEROP_MPSAFE`, and the identity bits
     /// `FILTEROP_DEAD`, `FILTEROP_BADFD` and `FILTEROP_USER` of the three filters the C
@@ -1619,10 +1613,7 @@ fn fp_kqueue<G: ProcGlue>(fp: &File<Files<G>>) -> KqRef<G> {
 
 /// `kn->kn_fop->f_event(kn, hint)`, which the filters that call it directly have.
 fn fop_event<G: ProcGlue>(kn: &Knote<G>, hint: i64) -> bool {
-    match kn.fop().f_event {
-        Some(f_event) => f_event(kn, hint),
-        None => kpanic(format_args!("knote {kn:p}: no f_event")),
-    }
+    (kn.fop().f_event)(kn, hint)
 }
 
 /// `kqueue_init`: the kqueue, knote and timer pools of `G`'s processes.
@@ -2380,30 +2371,24 @@ impl<G: ProcGlue> Filter<G> for BadfdFilter {
 /// `filter_attach(kn)`.
 fn filter_attach<G: ProcGlue>(kn: &Knote<G>) -> Result<(), Errno> {
     let fop = kn.fop();
-    let Some(f_attach) = fop.f_attach else {
-        kpanic(format_args!("filter_attach: knote {kn:p} has no f_attach"));
-    };
 
     if fop.f_flags & FILTEROP_MPSAFE != 0 {
-        f_attach(kn)
+        (fop.f_attach)(kn)
     } else {
         let _k = KernelHold::take();
-        f_attach(kn)
+        (fop.f_attach)(kn)
     }
 }
 
 /// `filter_detach(kn)`.
 fn filter_detach<G: ProcGlue>(kn: &Knote<G>) {
     let fop = kn.fop();
-    let Some(f_detach) = fop.f_detach else {
-        kpanic(format_args!("filter_detach: knote {kn:p} has no f_detach"));
-    };
 
     if fop.f_flags & FILTEROP_MPSAFE != 0 {
-        f_detach(kn);
+        (fop.f_detach)(kn);
     } else {
         let _k = KernelHold::take();
-        f_detach(kn);
+        (fop.f_detach)(kn);
     }
 }
 
@@ -2424,18 +2409,10 @@ fn filter_modify<G: ProcGlue>(kev: &mut Kevent, kn: &Knote<G>) -> bool {
     let fop = kn.fop();
 
     if fop.f_flags & FILTEROP_MPSAFE != 0 {
-        match fop.f_modify {
-            Some(f_modify) => f_modify(kev, kn),
-            None => kpanic(format_args!("filter_modify: knote {kn:p} has no f_modify")),
-        }
+        (fop.f_modify)(kev, kn)
     } else {
         let _k = KernelHold::take();
-        if let Some(f_modify) = fop.f_modify {
-            f_modify(kev, kn)
-        } else {
-            let _s = hal::cpu::intr::splhigh();
-            knote_modify(kev, kn)
-        }
+        (fop.f_modify)(kev, kn)
     }
 }
 
@@ -2444,20 +2421,10 @@ fn filter_process<G: ProcGlue>(kn: &Knote<G>, kev: Option<&mut Kevent>) -> bool 
     let fop = kn.fop();
 
     if fop.f_flags & FILTEROP_MPSAFE != 0 {
-        match fop.f_process {
-            Some(f_process) => f_process(kn, kev),
-            None => kpanic(format_args!(
-                "filter_process: knote {kn:p} has no f_process"
-            )),
-        }
+        (fop.f_process)(kn, kev)
     } else {
         let _k = KernelHold::take();
-        if let Some(f_process) = fop.f_process {
-            f_process(kn, kev)
-        } else {
-            let _s = hal::cpu::intr::splhigh();
-            knote_process(kn, kev)
-        }
+        (fop.f_process)(kn, kev)
     }
 }
 
@@ -3834,7 +3801,7 @@ impl<G: ProcGlue> Filter<G> for TestFilter {
 
 /// A knote of `kq` that its chain owns (the hash slot of `ident`, as `EVFILT_USER`'s),
 /// attached to no object and held `KN_PROCESSING`, for host tests that hook it on a klist
-/// themselves (the kernel's and `bsd`'s filter tests); [`test_knote_drop`] gives it back.
+/// themselves; [`test_knote_drop`] gives it back.
 #[cfg(any(test, feature = "doubles"))]
 pub fn test_knote<G: ProcGlue>(kq: &KqRef<G>, ident: usize) -> KnHold<G> {
     let Some(kn) = G::tables().kq.knotepl.get(PR_WAITOK, || Knote::new(kq)) else {
@@ -5235,8 +5202,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_new_klist_is_the_kernel_lock_s_and_the_items_are_their_measured_sizes() {
-        // A new klist is the kernel lock's, empty (the byte view of its all-zero value is
-        // `bsd`'s test: `sys/sys/event.rs`).
+        // A new klist is the kernel lock's, empty.
         let k: Klist<Kg> = Klist::new();
         assert_eq!(k.kind(), KlistKind::Kernel);
         assert!(k.is_empty());
@@ -5263,7 +5229,7 @@ pub(crate) mod tests {
     #[test]
     fn the_kernel_filters_erase_into_the_c_tables() {
         // kern_event.c's nine tables: their f_flags (with the identity bits that stand for
-        // the C's address tests) and, made by Filterops::of, every entry filled.
+        // the C's address tests); that every entry is there, the type says.
         let tables: [(&str, &Filterops<Kg>, i32); 9] = [
             (
                 "kqread",
@@ -5301,14 +5267,6 @@ pub(crate) mod tests {
         ];
         for (name, fop, flags) in tables {
             assert_eq!(fop.f_flags, flags, "{name}_filtops' f_flags");
-            assert!(
-                fop.f_attach.is_some()
-                    && fop.f_detach.is_some()
-                    && fop.f_event.is_some()
-                    && fop.f_modify.is_some()
-                    && fop.f_process.is_some(),
-                "{name}_filtops has an empty entry"
-            );
         }
         for (bit, holder) in [
             (FILTEROP_DEAD, "dead"),
@@ -5383,7 +5341,7 @@ pub(crate) mod tests {
     }
 
     // A knote, a kqueue and a klist are shared between CPUs by composition (no `unsafe impl`):
-    // proved here for the tests' glue; `bsd` proves it for its own (sys/kern/kern_event.rs).
+    // proved here for the tests' glue.
     const _: () = {
         const fn send_sync<T: Send + Sync>() {}
         send_sync::<Knote<Kg>>();

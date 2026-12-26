@@ -3454,7 +3454,7 @@ pub fn nfs_bmap<G: ProcGlue>(
 }
 
 /// The token of the buffer `VOP_STRATEGY`/`VOP_BWRITE` was given (the kernel's buffer cache
-/// passes its own; one lent by `bsd` carries its token parked).
+/// passes its own; a lent one carries its token parked).
 fn strategy_token(bp: IoBuf) -> BufRef {
     match bp.into_token() {
         Some(t) => t,

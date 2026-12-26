@@ -123,8 +123,7 @@ pub struct CpuCore {
     want_resched: AtomicI32,
     /// `ci_mutex_level` (`DIAGNOSTIC`): the mutexes this CPU holds.
     mutex_level: AtomicI32,
-    /// `spc_spinning` of the runtime's locks: this CPU spins for a lock (the legacy locks
-    /// count in `bsd`'s `spc_spinning` until they move, N4.5c).
+    /// `spc_spinning` of the runtime's locks: this CPU spins for a lock.
     spinning: AtomicU32,
     /// `ci_cpuid` as [`attach`] recorded it: [`cpu_number`] on this CPU.
     number: AtomicU32,
@@ -486,19 +485,6 @@ pub fn cores() -> impl Iterator<Item = &'static CpuCore> {
 /// The core attached as CPU `n`, if any.
 pub fn by_number(n: usize) -> Option<&'static CpuCore> {
     CORES.get(n).and_then(|c| c.get().copied())
-}
-
-/// The number of the attached CPU whose core's word is `w` (a thread's `p_cpu`, which the
-/// switch writes as the running CPU's `TPIDR_EL1`), `None` for 0 or a word no attached core
-/// has: a walk of the attached cores (`ncpus` compares).
-pub fn number_of_word(w: usize) -> Option<usize> {
-    if w == 0 {
-        return None;
-    }
-    if curcpu().word() == w {
-        return Some(curcpu().number());
-    }
-    cores().find(|c| c.word() == w).map(CpuCore::number)
 }
 
 /// `ncpusfound` as the per-CPU readers walk it: one past the highest attached number (the

@@ -1016,7 +1016,7 @@ fn opt_put(m: &mut Mbuf, b: &[u8]) {
 
 /// `ip_ctloutput(op, so, level, optname, m)`: IP socket option processing, on the control
 /// block `inp` of the socket (`sotoinpcb(so)`) as `curproc` asks it, the net lock held
-/// (`net`). `options` is the socket's `inp_options`, which `bsd`'s caller lends for the call
+/// (`net`). `options` is the socket's `inp_options`, which the caller lends for the call
 /// (the module's Redesign). `m` holds the value of a `PRCO_SETOPT` (`None` for none) and
 /// receives the answer of a `PRCO_GETOPT`.
 pub fn ip_ctloutput<G: ProcGlue>(

@@ -571,7 +571,7 @@ crate::abi_pod!(VfsconfAbi {
 
 /// `struct xucred` (`<sys/ucred.h>`): userspace version of the credentials, for use in
 /// syscalls arguments: `export_args`'s anonymous mapping (N5.4: here with the mount
-/// arguments that embed it; `bsd`'s `sys/sys/ucred.rs` re-exports it). The hole after
+/// arguments that embed it). The hole after
 /// `cr_ngroups` is named.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -942,7 +942,7 @@ pub const MSDOSFSMNT_LONGNAME: i32 = 0x02;
 pub const MSDOSFSMNT_NOWIN95: i32 = 0x04;
 
 /// `struct ntfs_args`: arguments to mount ntfs filesystems. `fspec` is a user address. The
-/// hole after `mode` is named. Defined on every machine (a type costs nothing): `bsd`'s NTFS
+/// hole after `mode` is named. Defined on every machine (a type costs nothing): NTFS
 /// is in `sys/frozen/ntfs/` until N10.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -1041,7 +1041,7 @@ crate::abi_pod!(TmpfsArgs {
 });
 
 /// `struct fusefs_args`: arguments to mount fusefs filesystems. `name` is a user address.
-/// The hole after `allow_other` is named. Defined whatever `bsd`'s `fuse` feature says.
+/// The hole after `allow_other` is named. Defined whatever the kernel's `fuse` feature says.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct FusefsArgs {

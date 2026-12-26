@@ -515,8 +515,8 @@ static CLOCK_HW: OnceStatic<&'static dyn ClockHardware> = OnceStatic::new();
 /// `initclock_func`, `startclock_func`, `delay_func` (replaced at attach) with its
 /// `setstatclockrate`. Each machine keeps its own registration policy behind its one
 /// implementation: arm64's is the kernel's agtimer itself (`kernel::dev::arm64::agtimer`,
-/// N7.2b2b), installed by its `agtimer_init` and its attach; elsewhere `bsd` registers its
-/// machine code at boot (bridges.toml `ClockHardware`, N10 for amd64's).
+/// N7.2b2b), installed by its `agtimer_init` and its attach; amd64's is
+/// N10's (bridges.toml `ClockHardware`).
 pub trait ClockHardware: Sync {
     /// `cpu_initclocks()`: the clock interrupts' hardware set up; `stathz`, `profhz` and
     /// `statclock_is_randomized` set.

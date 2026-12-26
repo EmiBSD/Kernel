@@ -14,13 +14,11 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # The bridges (docs/ZERO_UNSAFE.md section 0.3.2): every trait through which `hal` or
-# `kernel` reaches code that has not moved into them yet. The trait is declared by the crate
-# that calls it and held in a `OnceStatic<&'static dyn Trait>`; the boot registers an
-# implementation over the legacy code before first use. A bridge carries no logic of its own.
-# A trait a crate receives as a value (`hal::vm::pmap::PhysPages`, `kernel::file::uio::UioMove`) is a
-# row only while `bsd` implements it; the row goes when a `kernel` module does, and the trait
-# stays as API (decision 39). N9 closes with the frozen rows alone (decision 74): the bridges of
-# amd64 and ntfs, whose implementations wait for N10 in sys/frozen/ (N9.0.4).
+# `kernel` reaches code that has not moved into them yet. All that is left is amd64's and
+# ntfs's: N9 deleted the crate `bsd`, whose implementations the other rows waited for
+# (decision 74), and what these rows wait for is in sys/frozen/, in no crate until N10
+# (N9.0.4). Nothing on arm64 registers through one of them. The trait is API of `hal` or
+# `kernel` and stays when its row goes: the kernel's own types implement it (decision 39).
 #
 # Schema, one [[bridge]] per trait:
 #   trait   = the trait's name, a bare identifier (its crate and module in the comment above the row)
@@ -30,15 +28,12 @@
 #             pays it, when one is meant, goes in the comment above the row
 #   frozen  = true on a row N10 pays, and on no other: nothing on arm64 registers through it,
 #             its implementations are in sys/frozen/, and the trait stays as API of hal or kernel
-# The comment above each row says what implements it today.
+# The comment above each row says what N10 brings.
 
-# frozen: a console driver as an entry of the kernel's console table (kernel::dev::cons,
-# `struct consdev`'s routines, N7.9b1): sys/frozen/dev/ic/com.rs's comcons since N9.1 (arm64
-# configures no com), registered with cn_register and selected by its cnattach. The kernel's
-# pluart(4) and, since N7.9b5, its wsdisplay(4) (wsdisplay_cons, selected by the kernel's
-# wsdisplay_cnattach) are entries with no bsd code behind them. hal::cons::Console, the row this
-# one replaces, is the kernel's own console since N7.9b1 (KernelCons; bsd only registers it,
-# decision 39: not a bridge). Paid when com(4) is the kernel's.
+# A console driver as an entry of the kernel's console table (`struct consdev`'s routines,
+# N7.9b1): com(4)'s comcons, sys/frozen/dev/ic/com.rs (arm64 configures no com), registered with
+# cn_register and selected by its cnattach. The kernel's pluart(4) and wsdisplay(4) are entries
+# already.
 # kernel::dev::cons::ConsDev
 [[bridge]]
 trait = "ConsDev"
@@ -46,27 +41,19 @@ for = ["sys/kernel/dev/cons.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: CPU_INFO_FOREACH, cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with
-# LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB and wbinvd_on_all_cpus (sys/arch/amd64/amd64/{cpu,ipi}.rs),
-# for amd64's TLB shootdown and cache flush. Nothing implements it since N9.12 (bsd's BsdTlbCpus
-# went with struct cpu_info): amd64's cpu(4) will at N10; arm64 broadcasts tlbi and registers
-# none. Re-dated N10 by the user's decision 11 of N4.6 (N4.5's decision 8: amd64 is frozen until
-# N10, decision 44); paid_by stays N4
-# until xtask's schema accepts N10 (it takes N2..N9).
+# amd64's processors for the TLB shootdown and the cache flush: CPU_INFO_FOREACH,
+# cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB
+# and wbinvd_on_all_cpus (LZ's sys/arch/amd64/amd64/{cpu,ipi}.rs). Nothing implements it: amd64's
+# cpu(4) will; arm64 broadcasts tlbi.
 # hal::vm::pmap::TlbCpus
-# Re-dated N10 at the N4 close (the user, 2026-10-24; decision 11 of N4.6): amd64's, frozen until
-# N10 (decision 44); bridges.rs accepts N10 since.
 [[bridge]]
 trait = "TlbCpus"
 for = ["sys/hal/arch/amd64/pmap/tlb.rs", "sys/hal/arch/amd64/pmap/backend.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: the machine's clock hardware (crate::machine::cpu's cpu_initclocks, cpu_startclock,
-# setstatclockrate, delay), for kernel::time::clock's initclocks. arm64: paid at N7.2b2b (the
-# kernel's agtimer is its ClockHardware, installed by agtimer_init and its attach). bsd's
-# implementer, BsdClockHardware, compiled nowhere since N9.0.4, went with machine::cpu's clock
-# functions at N9.12; the row waits for amd64's clock at N10 (U14).
+# amd64's clock hardware for kernel::time::clock's initclocks: cpu_initclocks, cpu_startclock,
+# setstatclockrate, delay (U14). arm64's is the kernel's agtimer(4).
 # kernel::time::clock::ClockHardware
 [[bridge]]
 trait = "ClockHardware"
@@ -74,13 +61,9 @@ for = ["sys/kernel/time/clock.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: the machine's boot(9) (machdep's: the sync, the devices' power-down, the halt, power-off
-# or reset), for
-# kernel::base::reboot::reboot. N10 (U21, N7): arm64 paid at N7.boot9 (its boot() is the
-# kernel's, kernel::base::boot, which reboot calls directly on the arm64 target, where neither
-# the trait nor an implementer is compiled). bsd's implementer, BsdMachineBoot, compiled
-# nowhere since N9.0.4, went with machine::cpu::boot at N9.12: the row waits for amd64's boot()
-# (sys/frozen/arch/amd64/amd64/machdep.rs) at N10.
+# amd64's boot(9) for kernel::base::reboot::reboot: the sync, the devices' power-down, the halt,
+# power-off or reset (sys/frozen/arch/amd64/amd64/machdep.rs; U21). arm64's is
+# kernel::base::boot, called directly: neither the trait nor an implementer is compiled there.
 # kernel::base::reboot::MachineBoot
 [[bridge]]
 trait = "MachineBoot"
@@ -88,15 +71,9 @@ for = ["sys/kernel/base/reboot.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: the hardware timecounters: the drivers' struct timecounter (sys/sys/timetc.rs:
-# acpitimer, acpihpet; agtimer(4)'s AgtimerTc until N7.2b2b), received by
-# kernel::time::tc::tc_init through their TcEntry. N10 (U14): amd64's tsc and i8254, and
-# acpitimer and acpihpet; arm64: paid at N7.2b2b (the kernel's agtimer implements Timecounter
-# natively), and since U14a (N7) arm64 compiles no implementer: acpitimer and acpihpet are
-# amd64's alone, as OpenBSD's GENERICs configure them (bsd's build script said so, until N9.0.4), and
-# timetc.rs's impl, its tc_entry link and kern_tc.rs's tc_init path (ENTRIES) were under its
-# bsd_machine_clock. N9.0.5 deleted both files (their drivers are in
-# sys/frozen): bsd implements it no more, and the row waits for N10's drivers.
+# amd64's hardware timecounters, received by kernel::time::tc::tc_init: tsc, i8254, acpitimer
+# and acpihpet, which OpenBSD's GENERICs configure on amd64 alone (U14, U14a). arm64's is the
+# kernel's agtimer(4).
 # kernel::time::tc::Timecounter
 [[bridge]]
 trait = "Timecounter"
@@ -104,10 +81,8 @@ for = ["sys/kernel/time/tc.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: each CPU's interrupt clock, received by kernel::time::clockintr::clockintr_cpu_init.
-# N10 (U14): amd64's lapic (LAPIC_TIMER_INTRCLOCK); arm64: paid at N7.2b2b (the kernel's
-# agtimer implements Intrclock natively; bsd's AgtimerIntrclock went with its agtimer.rs), and
-# arm64 compiles no implementer since then (checked again at U14a, N7: the lapic is amd64's).
+# amd64's interrupt clock of each CPU, received by kernel::time::clockintr::clockintr_cpu_init:
+# the lapic's LAPIC_TIMER_INTRCLOCK (U14). arm64's is the kernel's agtimer(4).
 # kernel::time::clockintr::Intrclock
 [[bridge]]
 trait = "Intrclock"
@@ -115,22 +90,9 @@ for = ["sys/kernel/time/clockintr.rs"]
 paid_by = "N10"
 frozen = true
 
-# bsd: struct vops, the operations table of each bsd file system (ntfs
-# and its special-file table: statics of
-# Option<fn(&mut VopXxxArgs)> slots), implemented on bsd's Vops by sys/kern/vfs_vops.rs (each
-# method packs the slot's struct vop_*_args; a NULL slot answers EOPNOTSUPP) and registered by
-# address on a table's first getnewvnode (VopsId), dispatched by every vop_* of
-# kernel::fs::vops (N5.2). ffs's vnode tables are the kernel's since N5.5b2 (UfsTables'
-# ffs_vops and ffs_specvops, UfsVnops and UfsSpecVnops over the kernel's Ffs: the InodeOps and
-# UfsFs rows went with bsd's ffs), mfs's at N5.5b3 (UfsTables::mfs_vops) and ext2fs's at
-# N5.6c3 (UfsTables::ext2fs_vops and ext2fs_specvops, Ext2fsVnops and Ext2fsSpecVnops, the
-# C's two tables), msdosfs's at N5.7c3 (MsdosfsTables::vops, MsdosfsVnops, the C's one
-# table), cd9660's at N5.8c2 (IsofsTables::vops and specvops, Cd9660Vnops and
-# Cd9660SpecVnops, the C's two tables), udf's at N5.8u2 (UdfTables::vops, UdfVnops, the
-# C's one table), tmpfs's at N5.9t2 (TmpfsTables::vops, specvops and fifovops, the C's
-# three tables), fuse's at N5.9f2 (FuseTables::vops, FuseVnops, the C's one table) and nfs's at
-# N6.7a5 (NfsTables::vops, specvops and fifovops, the C's three tables). Paid when the last bsd
-# file system moves: ntfs at N10 (the user's N5 scope decision of 2026-10-28), so N10.
+# struct vops, the operations table of a file system's vnodes, dispatched by every vop_* of
+# kernel::fs::vops: ntfs's and its special files' (sys/frozen/ntfs/), which move at N10 (the
+# user's N5 scope decision of 2026-10-28). Every other file system's is the kernel's (N5, N6.7).
 # kernel::fs::vops::Vnops
 [[bridge]]
 trait = "Vnops"
@@ -138,20 +100,8 @@ for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/subr.rs
 paid_by = "N10"
 frozen = true
 
-# bsd: struct vfsops, the operations of each bsd file system type (vfsconflist[]'s entries,
-# kern/vfs_init.rs), implemented on bsd's Vfsops by sys/kern/vfs_vops.rs and held by the
-# kernel's Vfsconf (N5.2). ffs's vfsops are the kernel's since N5.5b2 (Ffs::VFS in
-# vfsconflist[]), mfs's at N5.5b3, ext2fs's at N5.6c3 (Ext2fsVfs::VFS), msdosfs's at N5.7c3
-# (MsdosfsVfs::VFS), cd9660's at N5.8c2 (Cd9660Vfs::VFS), udf's at N5.8u2 (UdfVfs::VFS),
-# tmpfs's at N5.9t2 (TmpfsVfs::VFS), fuse's at N5.9f2 (FusefsVfs::VFS), nfs's at N6.7a5
-# (NfsVfs::VFS, whose checkexp answers EOPNOTSUPP). vfs_checkexp (the
-# NFS server's) is the trait's checkexp leg since N6.7b0 (D-5: the client's rights by value,
-# kernel::fs::export::ExportGrant): the kernel's file systems answer it themselves (ffs,
-# ext2fs, msdosfs and cd9660 kernel::fs::export::check over the mount's list; mfs, tmpfs,
-# fuse, nfs EOPNOTSUPP; udf EACCES), bsd's Vfsops through its vfs_checkexp member (ntfs's
-# over its own list); the as_any leg went with VFS_CHECKEXP, its one user. The one caller is
-# the kernel's nfsrv_fhtovp since N6.7b4 (bsd's server, sys/nfs/, deleted): no nfs leg is left.
-# Paid with Vnops, when the last bsd file system moves (ntfs at N10), so N10.
+# struct vfsops, the operations of a file system type (vfsconflist[]'s entries), held by the
+# kernel's Vfsconf: ntfs's (sys/frozen/ntfs/), paid with Vnops.
 # kernel::fs::vops::Vfs
 [[bridge]]
 trait = "Vfs"
@@ -159,23 +109,9 @@ for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/init.rs
 paid_by = "N10"
 frozen = true
 
-# bsd: an interface's driver (if_var.h's procedure handles: if_input, if_enqueue, if_start,
-# if_qstart, if_ioctl, if_watchdog, if_wol, if_bpf_mtap; if_output and if_ll_output stay in bsd's
-# table with their callers, if_output_ml/_tso/_mq, until routing moves, N6.3b), N6.3a: the
-# kernel's interface core (kernel::net::if_, ifq) calls it through the driver registered in
-# Ifnet::if_driver before if_attach; bsd's LegacyNetDriver (sys/net/if_var.rs) over each
-# softc's table implements it, one object per interface, for every bsd interface the kernel
-# attaches (bsd's if_attach forwards to the kernel's since N6.3a1). N6.3b1 adds rtrequest
-# (if_rtrequest, kernel::net::route's rtrequest and rtrequest_delete; a default body, the C's
-# if_rtrequest_dummy) and output (if_output, the kernel's if_output_ml; a default that panics,
-# the C's NULL), which LegacyNetDriver answers from the table since N6.3b2 (the route lent for
-# the call through sys/net/route.rs's as_static). N7.3b: the first native hardware implementer, vio(4)'s VioCore
-# (kernel::dev::pv::if_vio: qstart, ioctl), bsd's table one client fewer. N7.10e: cdce(4)'s
-# CdceIf (kernel::dev::usb::if_cdce: start, ioctl, watchdog), one more.
-# Paid by N10: arm64's last users, the pseudo-interfaces (pflog, pfsync, pflow; wg went at
-# N8.4b and enc at N8.7), go with pf at N8.7; amd64's dc, fxp, pcn, ne at N10.
-# N9.0.5 deleted LegacyNetDriver, IfnetLegacy and LegacyMedia (sys/net/if_media.rs): every
-# implementer is the kernel's, and the row waits for N10's drivers.
+# An interface's driver (if_var.h's procedure handles: if_input, if_enqueue, if_start,
+# if_qstart, if_ioctl, if_watchdog, if_wol, if_bpf_mtap, if_rtrequest, if_output), registered in
+# Ifnet::if_driver before if_attach: amd64's dc(4), fxp(4), pcn(4) and ne(4) (sys/frozen/dev/).
 # kernel::net::if_var::NetDriver
 [[bridge]]
 trait = "NetDriver"
@@ -183,15 +119,8 @@ for = ["sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/if_var.
 paid_by = "N10"
 frozen = true
 
-# bsd: a driver's two media callbacks (ifm_change_cb, ifm_stat_cb), implemented by bsd's
-# LegacyMedia (sys/net/if_media.rs: one leaked M_DEVBUF box per ifmedia_init over the driver's
-# two functions: em, vmx, pcn, dc, dp8390/rtl80x9, fxp, re; vio's until N7.3b) and handed to
-# the kernel by ifmedia_init (N6.3a2, D-N6.3a-11). A value the kernel receives, a row while bsd
-# implements it (decision 39). N7.3b: vio(4)'s VioCore is the first native implementer outside
-# the tests (kernel::dev::pv::if_vio).
-# Paid by N10: LegacyMedia's callers are amd64's dc, fxp, pcn, dp8390/rtl80x9; arm64
-# compiles no implementer. N9.0.5 deleted LegacyMedia: every implementer is the kernel's, and the
-# row waits for N10's drivers.
+# A driver's two media callbacks (ifm_change_cb, ifm_stat_cb), handed to the kernel by
+# ifmedia_init: those of amd64's dc, fxp, pcn, dp8390 and rtl80x9 (sys/frozen/dev/).
 # kernel::net::if_media::MediaCallbacks
 [[bridge]]
 trait = "MediaCallbacks"
@@ -199,18 +128,13 @@ for = ["sys/kernel/net/if_media.rs"]
 paid_by = "N10"
 frozen = true
 
-# Every legacy driver's attachment, LZ's `impl DriverOps for Cfdata` in
-# sys/kern/subr_autoconf.rs (the shim: ca_match/ca_attach/ca_detach/ca_activate over the
-# legacy header, the zeroed softc of ca_devsize, the dv_flags and cd_devs mirrors). The trait
-# is API and stays; the row goes when the last legacy driver implements it natively.
-# Its native implementers are kernel::dev::device::Typed's: every row of arm64's cfdata[]
-# (kernel::dev::arm64::ioconf) names one.
-# Paid by N10: the last users are amd64's 106 legacy rows, frozen; bsd's half, the shim, went
-# at N9.1 with subr_autoconf.rs.
+# A driver's attachment, LZ's `impl DriverOps for Cfdata` (the shim over the legacy header:
+# ca_match, ca_attach, ca_detach, ca_activate, the zeroed softc of ca_devsize): the 106 rows of
+# amd64's cfdata[] (sys/frozen/arch/amd64/conf/ioconf.rs). Every row of arm64's names a native
+# kernel::dev::device::Typed (kernel::dev::arm64::ioconf).
 # kernel::dev::device::DriverOps
 [[bridge]]
 trait = "DriverOps"
 for = ["sys/kernel/dev/autoconf.rs"]
 paid_by = "N10"
 frozen = true
-

@@ -478,7 +478,7 @@ static NET_TQ_BARRIER_LOCK: RawRwlock = RawRwlock::new("netbarlk");
 pub static IFNETLIST: List<IfnetList> = List::new();
 
 /// `if_tmplist_lock`: serialises the users of the interfaces' and the addresses' temporary
-/// lists (`if_tmplist`, `ifa_tmplist`: `ifconf`, and `bsd`'s `sysctl_ifnames`).
+/// lists (`if_tmplist`, `ifa_tmplist`: `ifconf`, `sysctl_ifnames`).
 pub static IF_TMPLIST_LOCK: RawRwlock = RawRwlock::new("iftmplk");
 
 /// `ifinit`: the index map (8 is a nice power of 2 for malloc) and its pool.
@@ -1345,7 +1345,8 @@ pub fn ifnet_test_reset() {
     core::mem::forget(IFG_HEAD.replace(IfgSet::new()));
 }
 
-/// The interface layer of a fresh test's memory (the three resets above), for `bsd`'s tests.
+/// The interface layer of a fresh test's memory (the three resets above), for the tests
+/// and the benches.
 #[cfg(any(test, feature = "doubles"))]
 pub fn if_test_reset() {
     softnet_test_install();
@@ -1353,9 +1354,8 @@ pub fn if_test_reset() {
     ifnet_test_reset();
 }
 
-/// A driver that counts what it is asked, for the host tests and the benches (`bsd`'s
-/// zeroed `test_ifnet` with its `test_ioctl`, in the kernel's shape); its input sends a packet
-/// round once through `ns_input` and then to a protocol that counts and frees it.
+/// A driver that counts what it is asked, for the host tests and the benches; its input sends
+/// a packet round once through `ns_input` and then to a protocol that counts and frees it.
 #[cfg(any(test, feature = "doubles"))]
 pub struct TestDriver {
     /// `if_input` calls.
@@ -1966,8 +1966,7 @@ pub fn if_input_local(
 
 /// `if_output_ml(ifp, ml, dst, rt)`: every packet of `ml` given to the interface's output
 /// (`if_output`) toward `dst` through route `rt`; the first error stops it, the rest of the
-/// list freed (N6.3b1: the kernel's routes; `if_output_tso` and `if_output_mq` stay `bsd`'s
-/// with their netinet and ARP callers, docs/SCAFFOLDING.md).
+/// list freed.
 pub fn if_output_ml(
     ifp: &'static Ifnet,
     ml: &mut MbufList,
@@ -2970,7 +2969,7 @@ fn net_locked<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// `ETHER_IS_MULTICAST(addr)` (`<netinet/if_ether.h>`, `bsd`'s): the group bit of the first
+/// `ETHER_IS_MULTICAST(addr)` (`<netinet/if_ether.h>`): the group bit of the first
 /// byte.
 fn ether_is_multicast(addr: [u8; ETHER_ADDR_LEN]) -> bool {
     addr[0] & 0x01 != 0
@@ -5096,7 +5095,7 @@ pub(crate) mod tests {
     }
 
     /// A `sockaddr_in` of `a.b.c.d`, leaked (an address's storage lives while it is linked):
-    /// an `in_ifaddr`'s `ia_addr`, as `bsd` publishes it.
+    /// an `in_ifaddr`'s `ia_addr`.
     fn sin(a: [u8; 4]) -> &'static core::cell::Cell<sysdefs::net::socket::Sockaddr> {
         let mut sa: sysdefs::net::socket::Sockaddr = hal::user::zeroed();
         sa.sa_len = 16;

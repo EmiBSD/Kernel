@@ -1266,7 +1266,9 @@ impl Mbuf {
         }
     }
 
-    /// `mtod(m, caddr_t)`'s address, for the drivers' DMA loads; never dereferenced here.
+    /// `mtod(m, caddr_t)`'s address, to be asked its alignment (vmx(4)'s receive buffers) or
+    /// printed (ddb's `show mbuf`); never dereferenced here. A DMA load takes the bytes
+    /// ([`Mbuf::data`]), not this.
     #[inline]
     pub fn data_raw(&self) -> *mut u8 {
         self.storage_raw().wrapping_add(self.data_off())
@@ -1478,7 +1480,7 @@ pub fn mbstat_read() -> Mbstat {
 }
 
 /// `mbinit`: initialize the mbuf allocator. `nmbclust` is the cluster limit's variable
-/// (`conf/param.c`'s, `bsd`'s until `kern.maxclusters` moves), whose value sets the memory
+/// (`conf/param.c`'s), whose value sets the memory
 /// limit.
 pub fn mbinit(nmbclust: &'static AtomicI64) {
     MBUF_MEM_ALLOC.store(0, Ordering::Relaxed);

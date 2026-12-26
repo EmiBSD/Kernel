@@ -117,7 +117,7 @@
 //!   the [`KcopyToken`] had, so the third holder adds none.
 //! - N7.12b (the user's F1, 2026-12-19): a fourth of the same shape, [`BufKcopyToken`], for
 //!   a busy buffer's data the kernel has only as an address (physio's window or bounce,
-//!   softraid's chunk I/O, `bsd`'s foreign buffers), which a disk driver that moves the bytes
+//!   softraid's chunk I/O), which a disk driver that moves the bytes
 //!   with the CPU (rd(4), vnd(4): the C's `memcpy` to and from `bp->b_data`) reaches through
 //!   `kernel::fs::buf`'s `BufRef::data_read`/`data_write`, never the token; its copies go
 //!   through the same two private functions, so it adds no `unsafe` either.
@@ -684,13 +684,13 @@ impl WindowKcopyToken {
 /// The right to `kcopy` between a slice and a SCSI transfer's data that the kernel has only
 /// as an address (`kernel::dev::scsi::scsiconf`'s `ScsiXfer::data_read`/`data_write`, N7.10c,
 /// the user's F1 of 2026-12-17): raw-device I/O, whose buffers physio maps for the transfer
-/// and never lends as a slice (the pages are shared with user space), `bsd`'s foreign
-/// buffers and a crash dump's range. Any adapter that moves a transfer's bytes itself (the
-/// C's `memcpy` to and from `xs->data`: umass(4), softraid's disciplines, a PIO controller)
-/// goes through it. One per kernel, the [`KcopyToken`]'s shape: taken once, by
-/// `kernel::dev::scsi::scsiconf` at boot (`kernel::base::init::register_early`, before any user
-/// process runs, the [`KcopyToken`]'s argument) and by the host tests' doubles' install;
-/// later takes get `None`, and its holder keeps it private (never `Clone`, never lent).
+/// and never lends as a slice (the pages are shared with user space), and a crash dump's
+/// range. Any adapter that moves a transfer's bytes itself (the C's `memcpy` to and from
+/// `xs->data`: umass(4), softraid's disciplines, a PIO controller) goes through it. One per
+/// kernel, the [`KcopyToken`]'s shape: taken once, by `kernel::dev::scsi::scsiconf` at boot
+/// (`kernel::base::init::register_early`, before any user process runs, the [`KcopyToken`]'s
+/// argument) and by the host tests' doubles' install; later takes get `None`, and its holder
+/// keeps it private (never `Clone`, never lent).
 ///
 /// The holder's contract (decision 30's documented trust, `sys/hal/mem/trust.rs`): every
 /// address it passes lies inside a transfer's data range (`xs->data`, `xs->datalen`), which

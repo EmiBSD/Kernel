@@ -8,7 +8,7 @@ paths:
 `sys/lib/libkern` is a separate crate because OpenBSD builds it as a separate library. It must
 stay a leaf.
 
-- `[dependencies]` stays empty. No `bsd`, no external crates. `proptest` as a dev-dependency only.
+- `[dependencies]` stays empty. No other crate of ours, no external crates. `proptest` as a dev-dependency only.
 - `#![no_std]`; `#[cfg(test)] extern crate std;` is the only std.
 - Functions whose semantics `core` already provides exactly (`memcpy`, `memset`, `memcmp`,
   `strlen`, `qsort`, `ffs`) are not ported: `status = "skipped"`, `notes = "provided-by-core: ..."`.

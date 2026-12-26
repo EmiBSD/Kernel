@@ -742,7 +742,7 @@ mod tests {
         kn.kn_kevent.filter.set(EVFILT_READ);
         assert_eq!(uhidkqfilter::<Kg>(devno, kn), Ok(()));
         assert!(!sc.rsel.si_note.is_empty());
-        let event_fn = kn.fop().f_event.expect("f_event");
+        let event_fn = kn.fop().f_event;
         assert!(event_fn(kn, 0));
         assert_eq!(kn.kn_data().get(), 4);
 
@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(uhidread::<Kg>(devno, &mut r, IO_NDELAY), Ok(()));
         assert_eq!(r.got, vec![0x13]);
         assert!(!event_fn(kn, 0));
-        (kn.fop().f_detach.expect("f_detach"))(kn);
+        (kn.fop().f_detach)(kn);
         assert!(sc.rsel.si_note.is_empty());
         test_knote_drop(&kq, h);
 

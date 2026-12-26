@@ -36,14 +36,11 @@ starting point, and what userland sees never changes.
   commit.
 - The target is the `kernel` crate (`docs/ZERO_UNSAFE.md` section 0, v2 since 2026-10-16): a
   module is redesigned **into `sys/kernel/`**, written from the C's behaviour with LZ's shape
-  as reference, deleted from `bsd`, and never contains `unsafe` (the crate root forbids it).
-  A module redesigned inside `bsd` (a bounded fix there, such as ddb's U28) that keeps
-  `unsafe` lists every remaining item in `lineage.toml`'s `unsafe_left` with its milestone
-  (U34, the user, 2026-11-28; `lineage.md`).
+  as reference, and never contains `unsafe` (the crate root forbids it).
   What it needs from the runtime (a lock that owns its data, a typed pool, owned memory, a
   typed user copy) lands in `sys/hal/` first, with its first user and its `docs/IDIOMS.md`
-  row; what it needs from a subsystem still in `bsd` is a bridge trait registered in `hal`
-  (`bridges.toml`), never a direct call and never a seam that moves `unsafe` into `bsd`.
+  row. No new bridge trait is registered in `hal`: `bridges.toml` holds the frozen tree's
+  until N10.
 - Prove: every `unsafe` that stays (only in the core) carries a `// SAFETY:` with a soundness
   argument (the invariant and who upholds it); every behaviour whose shape changed gets a test in the
   `<TESTS>` zone; the affected smokes and `just diff-openbsd` pass; a security-sensitive area

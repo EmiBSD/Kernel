@@ -512,7 +512,7 @@ mod tests {
     // Host tests for `getcwd` over the kernel's test file system: the path through the name
     // cache's reverse map (`vfs_getcwd_getcache` at every step), the root, `ERANGE` for a
     // buffer too small, `__getcwd`'s copy to user space and its bounds, `vn_isunder`. The
-    // directory scan (`vfs_getcwd_scandir`) is `bsd`'s tests over its glue (the test glue's
+    // directory scan (`vfs_getcwd_scandir`) runs whole in the smokes alone (the test glue's
     // `uiomove` cannot fill a kernel buffer with a directory's entries, `fs::testfs`'s
     // notes): here it gets as far as `VOP_READDIR`, which the test file system lacks.
 

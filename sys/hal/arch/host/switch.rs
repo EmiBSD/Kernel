@@ -48,8 +48,7 @@ use crate::syscall::ChildReturn;
 use crate::vm::pmap::Pmap;
 use sysdefs::proc::proc_::SONPROC;
 
-/// `proc0`'s u-area on the host: bytes enough for `bsd`'s host `struct user` (whose pcb is a
-/// word), page aligned; the host builds no frames in it.
+/// `proc0`'s u-area on the host: one page, page aligned; the host builds no frames in it.
 #[repr(C, align(4096))]
 struct BootUarea([core::sync::atomic::AtomicU8; 4096]);
 

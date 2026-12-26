@@ -2,7 +2,7 @@
 
 Four tiers. Every change lands with the tier it belongs to.
 
-1. **Host unit tests**: `just test` (`cargo test -p libkern -p bsd`). Pure logic (libkern, errno,
+1. **Host unit tests**: `just test` (every crate; the kernel with `doubles`). Pure logic (libkern, errno,
    page-allocator math, queue adapters, formatting) runs on macOS through `hal`'s host double (`sys/hal/arch/host`).
    Every new `pub fn` with testable logic gets a test in the same file: an inline
    `#[cfg(test)] mod tests` in the `<TESTS>` zone at the end, whatever its length (there is no
@@ -10,21 +10,18 @@ Four tiers. Every change lands with the tier it belongs to.
    `mod tests` outside `<TESTS>` and a `<TESTS>` zone without one.
    Table-driven tests for C-compatible behaviour (`strlcpy` return values, `crc32` vectors).
    The host tests share one process, and `kernel::testutil::pages_install` (or `pages_setup`; under
-   `kernel::testutil::MEMORY`, the page system's lock since N3.3; `bsd`'s `setup_real_memory` went at N9.4) gives each test fresh kernel
+   `kernel::testutil::MEMORY`, the page system's lock since N3.3) gives each test fresh kernel
    memory, leaking the old one. So a global that test code touches and that holds kernel
    memory or pool items gets a `*_test_reset` called from there (or from the
    subsystem's shared setup), which
    forgets the old state without freeing it: freeing into, or growing from, an earlier test's
    memory or a pool initialised again since crashes a later test, and a panic inside
    `config_attach` or under a kernel lock then hangs the rest of the run (rule of
-   2026-10-08, after the M16e close found it). Known resets (`rn_test_reset` went with `bsd`'s radix at N6.7b1: the kernel's
-   trees keep no global),
-   the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone; it and
-   `wsdisplay_test_reset` have had no caller since N9.4), `wskbd_test_reset`,
+   2026-10-08, after the M16e close found it). Known resets:
+   the kernel's `wskbd_test_reset`,
    `wsmouse_test_reset` (each called by its module's tests), (N7.10b) `ukbd_test_reset` (`kernel::dev::usb::ukbd`: the USB
    console keyboard's slot forgotten, not dropped, and `hidkbd_test_reset`'s console flag
-   and bell hook; `bsd`'s `legacy_test_reset` went with the legacy input adapter at
-   N7.10b),
+   and bell hook),
    `autoconf_test_reset` (`autoconf_attdet`),
    `pf_osfp_test_reset` (the fingerprint list), (N7.5b) `hal`'s host
    `device_window_test_reset` (`hal::arch::host`: the host pmap's device window, arm64's
@@ -70,7 +67,7 @@ Four tiers. Every change lands with the tier it belongs to.
    (`in_ifdetach`, `in6_ifdetach`) and runs SMR's releases (the mbuf pools' `nout`, `rttrash`
    and routing table 0 outlive every test), and registers the TCP tests' glue for the
    softnet's `tcp_input_mlist` before its own `tcp_init` (set once, the first glue's); called by
-   the kernel's interface tests' `setup` and by its pcb fixture (`bsd`'s `setup_net` went at N9.13),
+   the kernel's interface tests' `setup` and by its pcb fixture,
    `pfi_test_reset`, `bpf_test_reset`, `enc_test_reset`, the interface lists and (N6.4) the
    kernel's `igmp_test_reset` and `arp_test_reset`, (N6.5b) `nd6_test_reset` (the neighbor
    cache list, the hold total, ND's timeouts) and `dad_test_reset` (the DAD records' lists),
@@ -254,8 +251,7 @@ Four tiers. Every change lands with the tier it belongs to.
    line the smokes assert updates the expectation in the same commit; a line userland prints
    never changes.
    Every smoke and smoke2 run boots the `multiprocessor` kernel: since decision 40 (the
-   user, 2026-10-17) it is the only kernel built: `multiprocessor` is a default feature of
-   `bsd`, which refuses to compile without it, and `hal` and `kernel` are MP code only, with
+   user, 2026-10-17) it is the only kernel built: `hal` and `kernel` are MP code only, with
    no such option (recipes build with `--features qemu`; the host tests and the images are
    MP too).
    Since the user's decision of 2026-10-07 (replacing the
@@ -353,7 +349,7 @@ Always:
   benches run once per milestone, at its close, against the milestone's start (all its
   slices together), not per slice and not after a review's fixes; a rise is bisected over
   the slices' commits, and a slice that changes a hot path says "measured at the close".
-- Decision 50: a slice ends with `just build` and `cargo check -p bsd --tests` (plus `cargo
+- Decision 50: a slice ends with `just build` and `cargo check -p kernel --tests --features doubles` (plus `cargo
   check -p kernel --benches --features doubles` when it touches the benches); `just test`
   and `just clippy` run once per milestone, in the close's compile-and-fix pass.
   One amendment, decision 59's 5a-D7 (the user, 2026-12-20): a slice whose code is built but
@@ -373,7 +369,7 @@ Always:
   branch, by the integrator on `main` after the merge; a branch is merged into `main` once per
   milestone, at the close, unless a real dependency between branches exists, which is resolved
   by merging one branch into the other; every merge into `main` is followed by `just build` and
-  `cargo check -p bsd --tests` (the lesson of `types.rs`); docs, STATUS and the session memory
+  `cargo check -p kernel --tests --features doubles` (the lesson of `types.rs`); docs, STATUS and the session memory
   take one `docs:` commit at the close and one update at the end of the session, not per slice.
 - `just ci` runs everything and is the definition of green **for a milestone**: the smokes,
   `lz drift --strict` and `just diff-openbsd` run once, at the milestone close, with `ci-full`

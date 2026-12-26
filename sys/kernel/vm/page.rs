@@ -149,14 +149,10 @@
 //!   caller.
 //! - `uvm_page_physload` after `uvm_page_init` needs `km_alloc` for the new segment's pages; as
 //!   in LZ the segment is ignored, which is what the C does when that allocation fails:
-//!   [`uvm_page_physload`] answers [`PhysloadError::AfterInit`] and the caller (`bsd`'s
-//!   `uvm_page_physload`) prints the C's two lines.
+//!   [`uvm_page_physload`] answers [`PhysloadError::AfterInit`] and the caller
+//!   ([`physload`]) prints the C's two lines.
 //! - `uvm_pagezero_thread` (`uvm_pmemrange.c`, started by `main()`) is not here: it needs a
 //!   kernel thread (N4). Zeroed ranges still exist and `UVM_PLA_ZERO` zeroes on demand.
-//! - `uvm_shutdown` (`smr_flush`), the DMA reachability of `machine::Pmap` and the
-//!   `uvm_pagewait` of the objects still in `bsd` (a sleep on a legacy `rw_obj` lock, until
-//!   N3.4c) stay in `bsd`'s `sys/kern/vm_bsd.rs` (`sys/uvm/uvm_page.rs` until N3.5), over
-//!   [`VmPage::set_bits`] and [`uvm_pagealloc_pg`].
 //! - Not in the C (N7.3c): [`uvm_page_physload`] `panic(9)`s, naming the segment's first
 //!   frame, when an early device mapping has already asked whether a frame is loaded
 //!   (`hal::vm::pmap::PhysPages::loaded`, before `uvm_page_init`): the C maps its early
@@ -192,7 +188,7 @@
 //! - `uvm.page_active`, `uvm.page_inactive` and `uvm.pageqlock` -> [`PageQueues`] inside a
 //!   `Mutexed` ([`uvm_lock_pageq`]); `uvm_pagedequeue`'s `MUTEX_ASSERT_LOCKED(&uvm.pageqlock)` is
 //!   its `&mut PageQueues` parameter, a check made a type. `uvm.page_init_done` is an atomic
-//!   ([`page_init_done`]). The other fields of `struct uvm` stay in `bsd` (N3.5).
+//!   ([`page_init_done`]). The other fields of `struct uvm` are their own modules'.
 //! - `uvm_pagelookup` searches the object's tree with a comparison ([`hal::ds::tree::Tree::find_by`])
 //!   instead of an on-stack key page.
 //! - `hal::vm::pmap::PhysPages` is implemented here ([`PHYS_PAGES`]), passed by the boot glue to
@@ -2022,7 +2018,7 @@ pub fn uvm_pagedequeue(q: &mut PageQueues, pg: &VmPage, owner: Owner<'_>) {
     q.dequeue(pg);
 }
 
-/// The page half of `uvm_obj_free` (the buffer cache's, `bsd`'s `uvm_object.rs`): every page
+/// The page half of `uvm_obj_free` (the buffer cache's): every page
 /// of `obj`, which is being thrown away, leaves its tree in offset order (the physical
 /// addresses usually increase in that order, which is better for `uvm_pglistfree`), loses
 /// `PG_TABLED` and its owner without the object's bookkeeping (the C's shortcut: the object is
@@ -2152,7 +2148,7 @@ const _: () = {
 
 /// Forgets the page system (the segments, the table, the queues, the free state and the page
 /// counters), so a host test can load memory of its own; the old array is leaked, as the
-/// memory a test loaded is. Host tests only (the `doubles` feature exposes it to `bsd`'s).
+/// memory a test loaded is. Host tests only (the `doubles` feature exposes it to the benches').
 #[cfg(any(test, feature = "doubles"))]
 pub fn uvm_page_test_reset() {
     TABLE.set(None);

@@ -1224,15 +1224,6 @@ impl<G: ProcGlue> CharDevice<G> for WsmuxDev<G> {
     }
 }
 
-/// Host tests: the mux table back to empty, as the muxes in it are an earlier test's
-/// memory when a test of `bsd`'s gives each test fresh kernel memory (its
-/// `setup_real_memory`); the muxes are forgotten, never freed, as in the kernel. The
-/// kernel's own tests share the table and number their muxes apart instead.
-#[cfg(any(test, feature = "doubles"))]
-pub fn wsmux_test_reset() {
-    *WSMUXDEVS.lock() = [None; WSMUX_MAXDEV];
-}
-
 /* </CODE> */
 
 /* <TESTS> */

@@ -9,13 +9,12 @@ it tracks LZ files.
 lz = "<full LZ commit>"            # must equal the Commit: line of lz/PINNED.md
 
 [[module]]
-rust   = "sys/bsd/kern/sched/runqueue.rs"      # the native file (LZ's sys/<x> is sys/bsd/<x>)
+rust   = "sys/kernel/sched/mod.rs"             # the native file
 lz     = ["sys/kern/kern_sched.rs"]            # LZ files it derives from, at the pinned commit
 status = "inherited"                           # inherited | adapted | redesigned
-adapted_by = ["sys/bsd/kern/sched/runqueue.rs"] # adapted only: the redesigned modules whose API forced the change
+adapted_by = ["sys/kernel/sched/mod.rs"]       # adapted only: the redesigned modules whose API forced the change
 notes = "..."                                  # optional: LZ's wip notes carried over at N0 (what is partial)
 license = "Mach"                               # optional: a non-ISC/BSD/MIT licence, or "none"
-unsafe_left = [{ item = "db_addr_as", paid_by = "N9" }] # redesigned bsd modules only (U34, below)
 [[module.fn]]                                  # function level: only the exceptions (below)
 lz     = "sys/kern/kern_sched.rs::sched_choosecpu"
 native = ["RunQueue::choose_cpu"]              # one or more; empty for dropped
@@ -24,8 +23,8 @@ reason = "..."                                 # required for dropped
 lines  = "L120-L188"                           # optional, LZ lines at the pin, split only
 
 [[extra]]                                      # a native file with no LZ source
-rust   = "sys/bsd/kern/unported.rs"
-reason = "project helper: visible stubs for unported subsystems"
+rust   = "sys/lib/crypto/base/testutil.rs"
+reason = "host test helper of the crypto crate"
 
 [[extra]]                                      # a file written from OpenBSD's C that LZ never ported
 rust     = "sys/kernel/dev/ofw/ofw_clock.rs"
@@ -34,7 +33,7 @@ upstream = ["sys/dev/ofw/ofw_clock.c"]         # paths under reference/openbsd-s
 
 [[dropped]]                                    # an LZ file nothing derives from any more
 lz     = "sys/kern/kern_foo.rs"
-reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
+reason = "absorbed by sys/kernel/sched/mod.rs"
 ```
 
 - `inherited` means untouched since the pin: the file's blob id equals the LZ file's at the
@@ -61,13 +60,13 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
 - A `redesigned` module keeps the whole licence blocks and the
   `//! Upstream:` lines of every file in its `lz` list, and has one `//! LZ: <path>@<12-hex>`
   line per entry (`rust-kernel.md`, file layout). Since v2 (`docs/ZERO_UNSAFE.md` section 0,
-  decision 20) a redesigned module lives in `sys/kernel/` (or `sys/abi/`, `sys/hal/`); the
-  `[[module]]` row of its copy in `bsd` is deleted, and the LZ file stays covered by the `lz`
-  list of the kernel module that absorbs it (with that module's `[[module.fn]]` rows).
+  decision 20) a redesigned module lives in `sys/kernel/` (or `sys/abi/`, `sys/hal/`), and
+  the LZ file stays covered by the `lz` list of the kernel module that absorbs it (with that
+  module's `[[module.fn]]` rows); `sys/bsd/`, where its copy was, is gone since N9.15.
   `[[dropped]]` is only for an LZ file that no native module lists, and stays the user's
   decision. `lineage.toml` gains `crate`; the crate root's `#![forbid(unsafe_code)]` replaces the per-`mod` attribute of
-  v1 (the paragraph that follows is v1 and applies to the modules redesigned inside `bsd`
-  before 2026-10-16). v1: outside the core of `unsafe-core.toml` it is
+  v1 (the paragraph that follows is v1 and applies to the modules still in LZ's shape
+  outside the crates that forbid at their root). v1: outside the core of `unsafe-core.toml` it is
   also `forbid`: its `mod` declaration (or an ancestor's) carries `#[forbid(unsafe_code)]`
   (`lz check` enforces it). The attribute lives in the parent `mod.rs`
   or crate root, never in the module's own file, so an `inherited` module can be `forbid` and
@@ -75,26 +74,11 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   exception: `sys/lib/libkern/lib.rs` is an `inherited` `[[module]]`, and it stays inherited
   with its declarations' attributes through the comparison rule above. A module that needs no redesign and is `forbid` as it stands
   may carry a per-file verdict (`reviewed`, with its reason) once the xtask supports it.
-  The amendment of U34 (the user, 2026-11-28): a module of `bsd` (`sys/bsd/`) may be
-  `redesigned` and not `forbid` when its row lists in `unsafe_left` every item that still
-  holds `unsafe` and the milestone that removes it (`item`, a `fn`, `static`, ... of the
-  file; `paid_by`, an `N` row of `docs/ROADMAP.md`). `lz check` verifies the list: every
-  `unsafe` of the file's code (tests apart) is covered by a listed item (the `fn` or `static`
-  it sits in, the `unsafe fn` it introduces, the `type` alias or the `struct`/`union`/`enum`
-  body that holds an `unsafe fn(..)` pointer type, an `unsafe impl`, or an `unsafe { .. }`
-  block that names a free item; N7.9b5; since N7.12b also an outer `#[unsafe(..)]`
-  attribute, `export_name` or `no_mangle`, part of the item it decorates as Rust's grammar
-  has it (a method's by its `Type::method`, never by a free item of the same name); since N7.4f also the `unsafe trait` it declares,
-  with its default methods' blocks, and the `macro_rules!` whose body holds it, such as the
-  `unsafe impl` it writes per type), every listed item is defined in the file and still
-  covers one, and `paid_by` is a ROADMAP row. An item is named as the file defines it: a
-  free item by its name, a method of an `impl` block (inherent or of a trait) as
-  `Type::method`, which covers that method alone, and an `unsafe impl Trait for Name` as
-  `impl Trait for Name`; a listed type covers its own body, never its `impl` blocks. The row is refused outside `bsd`, on a module that is not `redesigned` and on
-  a `forbid` one. It moves no budget: the counts are `unsafe-report`'s as before, and the
-  listed items stay `bsd`'s legacy until their milestone.
-- v1 (decision 9, superseded on 2026-10-16 by the bridges of decision 20: `kernel` reaches what
-  is still in `bsd` only through a trait registered in `hal`, a row of `bridges.toml`; no seam
+  U34's exception for the modules of `bsd` (`unsafe_left`, the user, 2026-11-28) went with the
+  crate at N9.15: a `redesigned` module that is not `forbid` is refused outside the core and
+  the frozen tree, with no list.
+- v1 (decision 9, superseded on 2026-10-16 by the bridges of decision 20: `kernel` reached what
+  was still in `bsd` only through a trait registered in `hal`, a row of `bridges.toml`; no seam
   is written any more). A seam (a safe function a legacy module exports, with the
   `unsafe` inside it, so a `forbid` module could use it before that module's own slice) was never
   hidden in `adapted`: it was a `[[seam]]` row, `module = "sys/uvm/uvm_km.rs"`, `item = "KmBuf"`,
@@ -102,9 +86,9 @@ reason = "absorbed by sys/bsd/kern/sched/runqueue.rs"
   the module's status stays what it was. `lz status` and `cargo xtask unsafe-report` print the
   seams as their own group. A seam into `file` or `kern_event` is refused: those slots are typed
   first.
-- LZ's tree is flat; this one keeps LZ's files under two directories of their own (the user's
-  layout of 2026-11-26): the legacy package `bsd` in `sys/bsd/` (LZ's `sys/<x>` is
-  `sys/bsd/<x>`) and the boot loaders in `sys/boot/` (LZ's `sys/lib/libsa/`, `sys/stand/efi/`,
+- LZ's tree is flat; this one keeps what is laid out as LZ's under two directories of their own (the user's
+  layout of 2026-11-26): the frozen tree in `sys/frozen/` (LZ's `sys/<x>` is
+  `sys/frozen/<x>`) and the boot loaders in `sys/boot/` (LZ's `sys/lib/libsa/`, `sys/stand/efi/`,
   `sys/stand/boot/`, `sys/arch/<arch>/stand/efiboot/` and amd64's `sys/arch/amd64/stand/libsa/`
   are `sys/boot/libsa/`, `efi/`, `loader/`, `sys/boot/<arch>/` and `sys/boot/amd64/{disk,libsa,mdrandom}.rs`). `rust`, `adapted_by` and a fn row's `sys/...` targets are
   native paths; `lz` lists and fn rows' `lz` are LZ's. "The LZ file of the same path" reads a

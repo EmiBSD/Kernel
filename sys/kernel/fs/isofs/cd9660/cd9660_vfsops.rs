@@ -224,7 +224,7 @@ pub const IFID_SIZE: u16 = 16;
 
 /// The reader [`iso_volume_label`] reads the disc with: `read(blkno, buf)` fills `buf` with
 /// the first bytes of the 2,048-byte block at the disk block `blkno` (the label spoof's
-/// shell, `bsd`'s `subr_disk.rs`, reads through the driver's strategy; a test, an image).
+/// shell, [`iso_disklabelspoof`], reads through the driver's strategy; a test, an image).
 pub type LabelRead<'a> = dyn FnMut(Daddr, &mut [u8]) -> Result<(), Errno> + 'a;
 
 /// `struct ifid`: an ISO 9660 file identifier, overlaid on `struct fid`.

@@ -80,8 +80,8 @@
 /* <CODE> */
 //! Radix search trees for routing lookups: `<net/radix.h>` and `net/radix.c`, a tree that
 //! owns its nodes, its keys and its values. The NFS server's export lists use it (one tree a
-//! mount, `kernel::fs::export`), pf's tables (`bsd`'s `net/pf_table.rs`) and the IPsec
-//! policy database (`bsd`'s `netinet/ip_spd.rs`) since N6.7b1.
+//! mount, `kernel::fs::export`), pf's tables (`kernel::net::pf::pf_table`) and the
+//! IPsec policy database (`kernel::netinet::ip_spd`).
 //!
 //! Upstream: sys/net/radix.h @ 3ce1f3f79392
 //! Upstream: sys/net/radix.c @ 3ce1f3f79392

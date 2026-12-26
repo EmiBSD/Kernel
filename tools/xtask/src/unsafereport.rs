@@ -21,8 +21,9 @@
 //! kernel holds, per subsystem.
 //!
 //! The Phase 2 baseline (docs/PHASE2.md, "Metrics"). Every `.rs` file of the kernel crates is
-//! read: `sys/` (the `bsd` crate, `sys/lib/libkern`, `sys/lib/libz`) and `init/` (the
-//! freestanding init stand-in). `tools/xtask` is host tooling and is not counted.
+//! read: `sys/` (the kernel's crates, its leaf crates, the image, the boot loaders and the
+//! frozen tree) and `init/` (the freestanding init stand-in of the smokes). `tools/xtask` is
+//! host tooling and is not counted.
 //!
 //! A small lexer ([`lex`]) turns each file into identifiers and punctuation, dropping comments
 //! (nested block comments too), string, byte-string, C-string and raw-string literals, char
@@ -44,10 +45,11 @@
 //! `--write` replaces the one line of docs/STATUS.md that starts with `Unsafe` with the
 //! totals line ([`totals_line`]).
 //!
-//! The crates of docs/ZERO_UNSAFE.md 0.4 (`kernel`, `abi`, `hal`, `boot`, `bsd`,
-//! and the hardware that N2 moves into `hal`, shown as part of `bsd`) are counted
+//! The crates of docs/ZERO_UNSAFE.md 0.4 ([`CRATE_NAMES`]) are counted
 //! from each file's path ([`crate_of_file`]); `--check` bounds them ([`crate_errors`]) and the
-//! rows `kernel`, `abi` and `hal` carry no per-row budget ([`is_crate_row`]).
+//! rows `kernel`, `abi` and `hal` carry no per-row budget ([`is_crate_row`]). It also refuses a
+//! file under `sys/` that no crate owns, and `unsafe` in a file that `unsafe-core.toml` does
+//! not list, `init/`'s apart, which its own row bounds ([`placement_errors`]).
 //!
 //! The frozen tree, `sys/frozen/` (N9.0.4: amd64's files and ntfs, in no crate until N10), is
 //! counted as one row and one entry of the crates, `frozen`, which gates nothing: it is in none
@@ -56,7 +58,7 @@
 //!
 //! `--json` prints the same measure ([`measure`]) as one JSON document instead ([`json`]):
 //! every kernel file with its lineage status, group, `unsafe` and shapes, the totals, the
-//! ratchet with its baseline, and the pace of the legacy `unsafe` removed since that
+//! ratchet with its baseline, and the pace of the `unsafe` removed outside the core since that
 //! baseline ([`rate`]). `/progress` reads it; the field names are stable
 //! (.claude/rules/xtask.md).
 
@@ -161,14 +163,13 @@ struct BudgetRow {
 }
 
 /// The `[ratchet]` table. Two numbers only move one way: the `forbid` modules may not fall
-/// below `forbid_floor`, the legacy `unsafe` (outside the core) may not rise above
-/// `legacy_ceiling`. Two never move: `legacy_baseline`, the legacy total on `baseline_date`,
+/// below `forbid_floor`, nor `hal`'s `unsafe` rise above `hal_ceiling`. Two never move:
+/// `legacy_baseline`, the `unsafe` outside the core on `baseline_date`,
 /// the day the zero-unsafe plan was adopted, written once by hand and kept as they are by
 /// `--write`; [`rate`] measures from them.
 #[derive(serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ratchet {
     pub(crate) forbid_floor: usize,
-    pub(crate) legacy_ceiling: usize,
     #[serde(default)]
     pub(crate) legacy_baseline: Option<usize>,
     /// The most `unsafe` the `hal` crate (`sys/hal/`) may hold; `cargo xtask hal-check`
@@ -205,8 +206,9 @@ pub(crate) fn load_budget(root: &Path) -> Result<(BTreeMap<String, usize>, Optio
     Ok((rows, b.ratchet))
 }
 
-/// What `--check` says of the ratchet: one line per number on the wrong side of its bound.
-pub(crate) fn ratchet_errors(r: &Ratchet, forbid: usize, legacy: usize) -> Vec<String> {
+/// What `--check` says of the `forbid` modules: one line when they are below their floor
+/// ([`crate_errors`] holds `hal_ceiling`).
+pub(crate) fn ratchet_errors(r: &Ratchet, forbid: usize) -> Vec<String> {
     let mut out = Vec::new();
     if forbid < r.forbid_floor {
         out.push(format!(
@@ -214,34 +216,21 @@ pub(crate) fn ratchet_errors(r: &Ratchet, forbid: usize, legacy: usize) -> Vec<S
             r.forbid_floor
         ));
     }
-    if legacy > r.legacy_ceiling {
-        out.push(format!(
-            "legacy unsafe: {legacy}, above the ceiling {} ({BUDGET_FILE} [ratchet]); unsafe outside unsafe-core.toml may only fall",
-            r.legacy_ceiling
-        ));
-    }
     out
 }
 
 /// The ratchet `--write` records: the floor only rises and the ceiling only falls, the
 /// baseline stays as it is; with no ratchet yet, today's numbers and no baseline.
-pub(crate) fn ratchet_next(
-    old: Option<&Ratchet>,
-    forbid: usize,
-    legacy: usize,
-    hal: usize,
-) -> Ratchet {
+pub(crate) fn ratchet_next(old: Option<&Ratchet>, forbid: usize, hal: usize) -> Ratchet {
     match old {
         Some(o) => Ratchet {
             forbid_floor: o.forbid_floor.max(forbid),
-            legacy_ceiling: o.legacy_ceiling.min(legacy),
             legacy_baseline: o.legacy_baseline,
             hal_ceiling: o.hal_ceiling.map(|c| c.min(hal)),
             baseline_date: o.baseline_date.clone(),
         },
         None => Ratchet {
             forbid_floor: forbid,
-            legacy_ceiling: legacy,
             legacy_baseline: None,
             hal_ceiling: None,
             baseline_date: None,
@@ -267,20 +256,18 @@ const BUDGET_HEADER: &str = "\
 # (.claude/rules/unsafe-budget.md). Names are unsafe-report's row names.
 #
 # [ratchet] (docs/ZERO_UNSAFE.md, section 5): the `forbid` modules may not fall below
-# forbid_floor, and the `unsafe` outside unsafe-core.toml may not rise above
-# legacy_ceiling; `--write` only raises the floor and lowers the ceiling.
-# legacy_baseline is the legacy total on baseline_date, the day the plan was adopted;
-# /progress measures its pace from them. Written once by hand; `--write` keeps them.
+# forbid_floor, nor the `unsafe` of the crate hal rise above hal_ceiling; `--write` only
+# raises the floor and lowers the ceiling. Outside unsafe-core.toml only init/ may hold
+# `unsafe`, under its row's budget.
+# legacy_baseline is the `unsafe` outside unsafe-core.toml on baseline_date, the day the plan
+# was adopted; /progress measures its pace from them. Written once by hand; `--write` keeps them.
 ";
 
 /// The text `--write` gives `unsafe-budget.toml`: the header, the ratchet (its baseline as
 /// it was) and one table per row, `rows` being each row's new budget.
 pub(crate) fn budget_text(r: &Ratchet, rows: &BTreeMap<String, usize>) -> String {
     let mut text = String::from(BUDGET_HEADER);
-    text.push_str(&format!(
-        "\n[ratchet]\nforbid_floor = {}\nlegacy_ceiling = {}\n",
-        r.forbid_floor, r.legacy_ceiling
-    ));
+    text.push_str(&format!("\n[ratchet]\nforbid_floor = {}\n", r.forbid_floor));
     if let Some(b) = r.legacy_baseline {
         text.push_str(&format!("legacy_baseline = {b}\n"));
     }
@@ -299,7 +286,8 @@ pub(crate) fn budget_text(r: &Ratchet, rows: &BTreeMap<String, usize>) -> String
 }
 
 /// The three groups of docs/ZERO_UNSAFE.md, section 5, over the kernel counts (test code
-/// apart): the core of `unsafe-core.toml`, the `forbid` modules, and legacy (the rest).
+/// apart): the core of `unsafe-core.toml`, the `forbid` modules, and legacy (the rest: the LZ
+/// tree until N9.15 deleted it, and since then `init/` alone, [`placement_errors`]).
 #[derive(Debug, Default)]
 pub(crate) struct Groups {
     /// `unsafe` in the core's files.
@@ -320,12 +308,6 @@ pub(crate) struct Groups {
     /// The v2 crates (docs/ZERO_UNSAFE.md 0.4): files and `unsafe` per crate, keyed by
     /// [`CRATE_NAMES`] (test code apart).
     pub(crate) crates: BTreeMap<&'static str, CrateCount>,
-    /// The `unsafe` of `bsd` files that `unsafe-core.toml` does not list: what
-    /// `legacy_ceiling` bounds (the old runtime files are in `bsd` and in the core).
-    pub(crate) bsd_noncore: usize,
-    /// The part of `bsd` that N2 moves into `hal` ([`moves_to_hal`]): informative, it is still
-    /// `bsd` until it moves.
-    pub(crate) to_hal: CrateCount,
     /// The `unsafe` of the frozen tree that was legacy before it froze (its files outside
     /// `arch/` and `machine/`, which were the core's): it left `legacy` without being removed,
     /// so the pace ([`rate`]) still counts it as left.
@@ -343,16 +325,17 @@ pub(crate) struct CrateCount {
     pub(crate) asm: usize,
 }
 
-/// The crates `unsafe-report` prints, in order (docs/ZERO_UNSAFE.md 0.4). A file that has not
-/// moved is in `bsd`, whatever its destination. `lib` is the kernel's leaf crates under
+/// The crates `unsafe-report` prints, in order (docs/ZERO_UNSAFE.md 0.4). `lib` is the kernel's leaf crates under
 /// `sys/lib/` (`sysdefs`, `libkern`, `libz`; decisions 54 and 55): `#![forbid(unsafe_code)]`,
-/// under every layer, not part of the LZ tree that N9 deletes. `entry` (decisions 56, 58 and 75) is
+/// under every layer. `entry` (decisions 56, 58 and 75) is
 /// the crate by which `hal`'s assembly enters Rust above it, for a trap from userland and for the
 /// boot, and the kernel's binary: safe Rust but the two attributes that export its symbols
-/// (`#[unsafe(no_mangle)]`, counted as `unsafe`), no assembly. `frozen` is not a crate:
+/// (`#[unsafe(no_mangle)]`, counted as `unsafe`), no assembly. `init` is the init stand-in of the
+/// smokes, a program of its own (counted with the LZ tree, the crate `bsd`, until N9.15 deleted
+/// it). `frozen` is not a crate:
 /// the files of `sys/frozen/`, in none until N10, whose `unsafe` is recorded and gates nothing.
 pub(crate) const CRATE_NAMES: [&str; 8] = [
-    "kernel", "abi", "entry", "hal", "lib", "bsd", "boot", "frozen",
+    "kernel", "abi", "entry", "hal", "lib", "init", "boot", "frozen",
 ];
 
 /// The `unsafe` `entry` may hold (decisions 58 and 75): the `#[unsafe(no_mangle)]` of each of the
@@ -361,16 +344,15 @@ pub(crate) const CRATE_NAMES: [&str; 8] = [
 pub(crate) const ENTRY_UNSAFE_MAX: usize = 2;
 
 /// The crate a file belongs to (`rel` relative to the root): `kernel`, `abi`, `entry`, `hal`, `lib`
-/// (`sys/lib/sysdefs/`, `sys/lib/libkern/`, `sys/lib/libz/`), `boot` (`sys/boot/`, LZ's
-/// `sys/stand/<dir>/`, `sys/lib/libsa/`, `sys/arch/*/stand/`), `frozen` (`sys/frozen/`, in no crate
-/// until N10), or `bsd` for every other file under
-/// `sys/` and `init/`; `None` for anything else. A file under a v2 crate's own directory is that
-/// crate's, whatever its LZ home (`entry`'s root is LZ's `sys/main.rs`). The legacy tree and the loaders are read in LZ's layout
-/// (`crate::lz_flat`): `sys/bsd/<x>` is `sys/<x>` and `sys/boot/` is `boot`.
+/// (`sys/lib/sysdefs/`, `sys/lib/libkern/`, `sys/lib/libz/`), `boot` (`sys/boot/`, the
+/// loaders), `frozen` (`sys/frozen/`, in no crate
+/// until N10) or `init` (`init/`); `None` for anything else: a file under `sys/` that no crate
+/// owns is an error of `--check` ([`placement_errors`]). A file under a crate's own directory is that
+/// crate's, whatever its LZ home (`entry`'s root is LZ's `sys/main.rs`). LZ's own
+/// places (`sys/stand/`, `sys/lib/libsa/`) are no crate's: nothing of this tree is there.
 pub(crate) fn crate_of_file(rel: &str) -> Option<&'static str> {
     if rel.starts_with("init/") {
-        // The init stand-in of the smokes, counted with the legacy `bsd` (STATUS counts it there).
-        return Some("bsd");
+        return Some("init");
     }
     if let Some(c) = crate::bridges::crate_of_path(rel) {
         return Some(c);
@@ -378,14 +360,35 @@ pub(crate) fn crate_of_file(rel: &str) -> Option<&'static str> {
     if is_frozen(rel) {
         return Some("frozen");
     }
-    let flat = crate::lz_flat(rel);
-    let r = flat.strip_prefix("sys/")?;
+    let r = rel.strip_prefix("sys/")?;
     let parts: Vec<&str> = r.split('/').collect();
     Some(match parts.as_slice() {
-        ["stand", ..] | ["lib", "libsa", ..] | ["arch", _, "stand", ..] => "boot",
+        ["boot", ..] => "boot",
         ["lib", "sysdefs" | "libkern" | "libz" | "crypto", ..] => "lib",
-        _ => "bsd",
+        _ => return None,
     })
+}
+
+/// What `--check` says of where the files are and where their `unsafe` is: a file of `sys/`
+/// that belongs to no crate (nothing would bound its `unsafe`; the LZ tree `sys/bsd/`, deleted
+/// at N9.15, is one), and `unsafe` in the kernel code of a file outside `unsafe-core.toml`,
+/// but in `init/`, whose own row bounds it, and in the frozen tree, which gates nothing.
+pub(crate) fn placement_errors(files: &[FileMeasure]) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in files {
+        let krate = crate_of_file(&f.rel);
+        if krate.is_none() {
+            out.push(format!("{}: in no crate of the kernel's tree", f.rel));
+        }
+        let n = f.kernel.total();
+        if n > 0 && !f.core && !matches!(krate, Some("init" | "frozen")) {
+            out.push(format!(
+                "{}: {n} unsafe in a file that {CORE_FILE} does not list",
+                f.rel
+            ));
+        }
+    }
+    out
 }
 
 /// Whether `rel` is a file of the frozen tree (`sys/frozen/`, in no crate until N10).
@@ -448,26 +451,6 @@ fn frozen_path_at(toks: &[Tok]) -> Option<(String, &str)> {
     }
 }
 
-/// A `bsd` file that N2 moves into `hal`: the hardware (`sys/bsd/arch/`)
-/// and the lists and trees (`sys/bsd/sys/queue.rs`, `sys/bsd/sys/tree.rs`,
-/// `sys/bsd/kern/subr_tree.rs`), matched in LZ's layout (`crate::lz_flat`). Informative: it
-/// counts as `bsd` until it moves.
-pub(crate) fn moves_to_hal(rel: &str) -> bool {
-    crate_of_file(rel) == Some("bsd")
-        && matches!(
-            crate::lz_flat(rel)
-                .strip_prefix("sys/")
-                .map(|r| r.split('/').collect::<Vec<_>>())
-                .as_deref(),
-            Some(
-                ["arch", ..]
-                    | ["machine", ..]
-                    | ["sys", "queue.rs" | "tree.rs"]
-                    | ["kern", "subr_tree.rs"]
-            )
-        )
-}
-
 /// A row that is a v2 crate (`kernel`, `abi`, `entry`, `hal`, and the leaf crates made
 /// `forbid` at their roots from the start, `lib/sysdefs` and `lib/crypto`): no per-row budget,
 /// `crate_errors` and `hal_ceiling` bound it instead. The row `frozen` has none either: nothing
@@ -481,15 +464,11 @@ pub(crate) fn is_crate_row(name: &str) -> bool {
 
 /// What `--check` says of the crates: `kernel`, `abi` and `lib` must be 0 (the compiler already
 /// refuses it), `entry` at most [`ENTRY_UNSAFE_MAX`] with no `global_asm!` (its root denies
-/// `unsafe_code` and two items allow it for the exports, decisions 58 and 75), `hal` at or under
-/// `hal_ceiling` when the key is there, and the `bsd` files
-/// outside the core at or under `legacy_ceiling`. The hardware that moves into `hal` is in
-/// `unsafe-core.toml`, so it is already outside that count; the 159 `unsafe` of the old runtime
-/// files, in `bsd` and in the core, are outside it too.
+/// `unsafe_code` and two items allow it for the exports, decisions 58 and 75), and `hal` at or
+/// under `hal_ceiling` when the key is there.
 pub(crate) fn crate_errors(
     r: Option<&Ratchet>,
     crates: &BTreeMap<&'static str, CrateCount>,
-    bsd_noncore: usize,
 ) -> Vec<String> {
     let n = |c: &str| crates.get(c).map_or(0, |x| x.unsafe_n);
     let mut out = Vec::new();
@@ -513,41 +492,23 @@ pub(crate) fn crate_errors(
             "entry: {asm} global_asm! blocks; entry has no assembly (decision 58: the machine's code is hal's)"
         ));
     }
-    if let Some(r) = r {
-        if let Some(h) = r.hal_ceiling
-            && n("hal") > h
-        {
-            out.push(format!(
-                "hal: {} unsafe, above hal_ceiling {h} ({BUDGET_FILE} [ratchet]); it may only fall",
-                n("hal")
-            ));
-        }
-        if bsd_noncore > r.legacy_ceiling {
-            out.push(format!(
-                "bsd: {bsd_noncore} unsafe outside the core, above legacy_ceiling {} ({BUDGET_FILE} [ratchet])",
-                r.legacy_ceiling
-            ));
-        }
+    if let Some(h) = r.and_then(|r| r.hal_ceiling)
+        && n("hal") > h
+    {
+        out.push(format!(
+            "hal: {} unsafe, above hal_ceiling {h} ({BUDGET_FILE} [ratchet]); it may only fall",
+            n("hal")
+        ));
     }
     out
 }
 
-/// `crates: kernel 0, abi 0, entry 1, stand 1, hal 311, lib 0, bsd 610 (132 to move into hal), boot 621, frozen 1747`
+/// `crates: kernel 0, abi 0, entry 1, stand 1, hal 312, lib 0, init 11, boot 574, frozen 1859`
 /// without the `crates: ` (the `unsafe` of each).
-pub(crate) fn crates_summary(
-    crates: &BTreeMap<&'static str, CrateCount>,
-    to_hal: CrateCount,
-) -> String {
+pub(crate) fn crates_summary(crates: &BTreeMap<&'static str, CrateCount>) -> String {
     CRATE_NAMES
         .iter()
-        .map(|c| {
-            let n = crates.get(c).map_or(0, |x| x.unsafe_n);
-            if *c == "bsd" {
-                format!("{c} {n} ({} to move into hal)", to_hal.unsafe_n)
-            } else {
-                format!("{c} {n}")
-            }
-        })
+        .map(|c| format!("{c} {}", crates.get(c).map_or(0, |x| x.unsafe_n)))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -609,8 +570,8 @@ pub(crate) struct FileMeasure {
     /// Its module is `#[forbid(unsafe_code)]` ([`forbid_files`]).
     pub(crate) forbid: bool,
     /// One of the modules the forbid ratchet counts: under `sys/` and not structure (a crate
-    /// root, `mod.rs`, `build.rs`, or a file of `sys/bsd/arch/host/`,
-    /// `sys/boot/{loader,efi}/`, `sys/frozen/machine/`: LZ's `sys/machine/`, `sys/arch/host/`, `sys/stand/`).
+    /// root, `mod.rs`, `build.rs`, or a file of
+    /// `sys/boot/{loader,efi}/`, `sys/frozen/machine/`: LZ's `sys/machine/`, `sys/stand/`).
     pub(crate) module: bool,
     /// Its `unsafe` in kernel code.
     pub(crate) kernel: Counts,
@@ -709,7 +670,7 @@ fn measure_lexed(
     for (f, toks) in lexed {
         let rel = rel_path(root, f);
         let is_test = test_files.contains(f);
-        let sub = subsystem(root, &rel);
+        let sub = subsystem(&rel);
         let scan = scan(toks, is_test);
         let mut k = Counts::default();
         let mut t = Counts::default();
@@ -751,13 +712,6 @@ fn measure_lexed(
             cc.unsafe_n += n;
             if !is_test {
                 cc.asm += global_asm_blocks(toks);
-            }
-            if moves_to_hal(&rel) {
-                m.groups.to_hal.files += usize::from(!is_test);
-                m.groups.to_hal.unsafe_n += n;
-            }
-            if c == "bsd" && !in_core {
-                m.groups.bsd_noncore += n;
             }
         }
         let module = rel.starts_with("sys/") && !frozen && !crate::is_structural(&rel);
@@ -900,10 +854,8 @@ pub(crate) fn unsafe_report(
         shown(|r| r.forbid_floor)
     );
     println!(
-        "  legacy {:>6} unsafe in {} files (ceiling {})",
-        groups.legacy,
-        groups.legacy_files,
-        shown(|r| r.legacy_ceiling)
+        "  legacy {:>6} unsafe in {} files (outside {CORE_FILE}: init/'s alone)",
+        groups.legacy, groups.legacy_files
     );
     println!(
         "\ncrates (docs/ZERO_UNSAFE.md 0.4; files, unsafe and global_asm! blocks in kernel code):"
@@ -914,12 +866,6 @@ pub(crate) fn unsafe_report(
             "  {c:<12} {:>5} files {:>6} unsafe {:>3} asm",
             cc.files, cc.unsafe_n, cc.asm
         );
-        if c == "bsd" {
-            println!(
-                "    of which {} unsafe in {} files are the hardware (sys/bsd/arch) and the lists and trees (sys/sys/queue.rs, sys/sys/tree.rs, sys/kern/subr_tree.rs) that N2 moves into hal: a move, not a reduction",
-                groups.to_hal.unsafe_n, groups.to_hal.files
-            );
-        }
     }
     let line = totals_line(&kernel, &test, groups);
     println!("\n{line}");
@@ -935,7 +881,6 @@ pub(crate) fn unsafe_report(
         let next = ratchet_next(
             ratchet,
             groups.forbid,
-            groups.legacy,
             groups.crates.get("hal").map_or(0, |c| c.unsafe_n),
         );
         let budgets: BTreeMap<String, usize> = rows
@@ -981,7 +926,11 @@ pub(crate) fn unsafe_report(
                 }
             }
         }
-        for e in crate_errors(ratchet, &groups.crates, groups.bsd_noncore) {
+        for e in crate_errors(ratchet, &groups.crates) {
+            println!("error: {e}");
+            bad += 1;
+        }
+        for e in placement_errors(&m.files) {
             println!("error: {e}");
             bad += 1;
         }
@@ -995,13 +944,13 @@ pub(crate) fn unsafe_report(
         }
         match ratchet {
             Some(r) => {
-                for e in ratchet_errors(r, groups.forbid, groups.legacy) {
+                for e in ratchet_errors(r, groups.forbid) {
                     println!("error: {e}");
                     bad += 1;
                 }
             }
             None => {
-                println!("error: {BUDGET_FILE}: no [ratchet] table (forbid_floor, legacy_ceiling)");
+                println!("error: {BUDGET_FILE}: no [ratchet] table (forbid_floor, hal_ceiling)");
                 bad += 1;
             }
         }
@@ -1012,18 +961,17 @@ pub(crate) fn unsafe_report(
             .into());
         }
         println!(
-            "unsafe-report --check: every subsystem within its budget; forbid {} >= {}, legacy {} <= {}",
+            "unsafe-report --check: every subsystem within its budget; forbid {} >= {}; no unsafe outside {CORE_FILE} but init/'s {}",
             groups.forbid,
             shown(|r| r.forbid_floor),
-            groups.legacy,
-            shown(|r| r.legacy_ceiling)
+            groups.legacy
         );
     }
     Ok(())
 }
 
-/// The pace of the zero-unsafe work (`--json`'s `rate`): the legacy `unsafe` removed since
-/// the ratchet's baseline, per active day (a day with a commit, from `baseline_date` on).
+/// The pace of the zero-unsafe work (`--json`'s `rate`): the `unsafe` outside the core (the
+/// group `legacy`, the frozen tree's part of it added) removed since the ratchet's baseline, per active day (a day with a commit, from `baseline_date` on).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Rate {
     /// Distinct commit dates on or after `baseline_date`; 0 without a baseline.
@@ -1090,7 +1038,7 @@ pub(crate) fn json(m: &Measure, statuses: &BTreeMap<String, &'static str>, pace:
     let g = &m.groups;
     let kernel: usize = m.rows.values().map(|r| r.kernel.total()).sum();
     let tests: usize = m.rows.values().map(|r| r.test.total()).sum();
-    let mut out = String::from("{\n  \"schema\": 1,\n");
+    let mut out = String::from("{\n  \"schema\": 2,\n");
     out.push_str(&format!(
         "  \"totals\": {{\"kernel_unsafe\": {kernel}, \"test_unsafe\": {tests}, \
          \"core_unsafe\": {}, \"core_unsafe_files\": {}, \"legacy_unsafe\": {}, \
@@ -1108,16 +1056,8 @@ pub(crate) fn json(m: &Measure, statuses: &BTreeMap<String, &'static str>, pace:
         .iter()
         .map(|c| {
             let cc = g.crates.get(c).copied().unwrap_or_default();
-            let to_hal = if *c == "bsd" {
-                format!(
-                    ", \"to_hal\": {{\"files\": {}, \"unsafe\": {}}}",
-                    g.to_hal.files, g.to_hal.unsafe_n
-                )
-            } else {
-                String::new()
-            };
             format!(
-                "\"{c}\": {{\"files\": {}, \"unsafe\": {}, \"asm\": {}{to_hal}}}",
+                "\"{c}\": {{\"files\": {}, \"unsafe\": {}, \"asm\": {}}}",
                 cc.files, cc.unsafe_n, cc.asm
             )
         })
@@ -1127,10 +1067,9 @@ pub(crate) fn json(m: &Measure, statuses: &BTreeMap<String, &'static str>, pace:
         || "null".to_string(),
         |r| {
             format!(
-                "{{\"forbid_floor\": {}, \"legacy_ceiling\": {}, \"legacy_baseline\": {}, \
+                "{{\"forbid_floor\": {}, \"legacy_baseline\": {}, \
                  \"hal_ceiling\": {}, \"baseline_date\": {}}}",
                 r.forbid_floor,
-                r.legacy_ceiling,
                 json_opt(r.legacy_baseline),
                 json_opt(r.hal_ceiling),
                 r.baseline_date
@@ -1209,7 +1148,7 @@ pub(crate) fn totals_line(k: &Counts, t: &Counts, g: &Groups) -> String {
         g.legacy,
         g.forbid,
         g.modules,
-        crates_summary(&g.crates, g.to_hal)
+        crates_summary(&g.crates)
     )
 }
 
@@ -1258,20 +1197,15 @@ fn child_module_paths(parent: &Path, name: &str) -> [PathBuf; 2] {
 
 /// The subsystem a kernel file (path relative to the workspace root) is counted under:
 ///
-/// - `sys/arch/<a>/..` → `arch/<a>`, `sys/lib/<l>/..` → `lib/<l>`;
-/// - `sys/dev/<d>/..` → `dev/<d>` when `sys/dev/<d>` is a bus or chip directory (it has a
-///   `mod.rs`: `pci`, `pv`, `ic`, `isa`, `fdt`, `ofw`, `efi`, later `usb`, ...); every other
-///   file of `sys/dev` (softraid, vnd, rd, bio, cons, rnd)
-///   → `dev`;
-/// - any other `sys/<x>/..` → `x` (`kern`, `uvm`, `net`, `netinet`, `ufs`, `isofs`, ...);
-/// - `sys/<file>.rs` → `(crate root)`, `init/..` → `init`.
+/// - `sys/<x>/..` → `x` (`kernel`, `hal`, `abi`, `entry`), `sys/lib/<l>/..` → `lib/<l>`;
+/// - `sys/<file>.rs` → `(crate root)`, which no crate owns ([`placement_errors`]), `init/..` → `init`.
 ///
-/// The legacy tree and the loaders are read in LZ's layout (`crate::lz_flat`), so their rows
-/// keep LZ's names: `sys/bsd/kern/..` is `kern`, `sys/boot/libsa/..` is `lib/libsa`,
+/// The loaders are read in LZ's layout (`crate::lz_flat`), so their rows
+/// keep LZ's names: `sys/boot/libsa/..` is `lib/libsa`,
 /// `sys/boot/loader/..` and `sys/boot/efi/..` are `stand`,
 /// `sys/boot/<a>/..` is `arch/<a>`. The
 /// frozen tree is one row, `frozen`.
-pub(crate) fn subsystem(root: &Path, rel: &str) -> String {
+pub(crate) fn subsystem(rel: &str) -> String {
     if rel.starts_with("init/") {
         return "init".to_string();
     }
@@ -1283,18 +1217,11 @@ pub(crate) fn subsystem(root: &Path, rel: &str) -> String {
     }
     let flat = crate::lz_flat(rel);
     let rest = flat.strip_prefix("sys/").unwrap_or(&flat);
-    // The native directory LZ's `sys/` stands for (`sys/bsd/` for the legacy tree): each rule
-    // of `lz_flat` replaces a prefix and keeps the rest.
-    let base = &rel[..rel.len().saturating_sub(rest.len())];
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
-        [_] => "(crate root)".to_string(),
         ["arch" | "lib", second, _, ..] => format!("{}/{second}", parts[0]),
-        ["dev", d, _, ..] if root.join(base).join("dev").join(d).join("mod.rs").is_file() => {
-            format!("dev/{d}")
-        }
-        [first, ..] => (*first).to_string(),
-        [] => "(crate root)".to_string(),
+        [first, _, ..] => (*first).to_string(),
+        _ => "(crate root)".to_string(),
     }
 }
 
@@ -2264,47 +2191,20 @@ mod tests {
 
     #[test]
     fn subsystems() {
-        let root = Path::new("/nonexistent");
-        assert_eq!(subsystem(root, "sys/kern/tty.rs"), "kern");
-        assert_eq!(
-            subsystem(root, "sys/arch/amd64/amd64/pmap.rs"),
-            "arch/amd64"
-        );
-        assert_eq!(subsystem(root, "sys/lib/libkern/strlcpy.rs"), "lib/libkern");
-        assert_eq!(subsystem(root, "sys/ufs/ffs/ffs_alloc.rs"), "ufs");
-        assert_eq!(subsystem(root, "sys/dev/softraid.rs"), "dev");
-        assert_eq!(subsystem(root, "sys/lib.rs"), "(crate root)");
-        assert_eq!(subsystem(root, "init/src/main.rs"), "init");
-        // The legacy tree and the loaders keep LZ's row names.
-        assert_eq!(subsystem(root, "sys/bsd/kern/tty.rs"), "kern");
-        assert_eq!(subsystem(root, "sys/bsd/lib.rs"), "(crate root)");
-        assert_eq!(subsystem(root, "sys/bsd/dev/softraid.rs"), "dev");
-        assert_eq!(
-            subsystem(root, "sys/bsd/arch/arm64/arm64/machdep.rs"),
-            "arch/arm64"
-        );
-        assert_eq!(subsystem(root, "sys/entry/main.rs"), "entry");
-        assert_eq!(subsystem(root, "sys/entry/boot.rs"), "entry");
-        assert_eq!(subsystem(root, "sys/entry/build.rs"), "entry");
-        assert_eq!(subsystem(root, "sys/kernel/base/vers.rs"), "kernel");
-        assert_eq!(subsystem(root, "sys/boot/libsa/open.rs"), "lib/libsa");
-        assert_eq!(subsystem(root, "sys/boot/loader/cmd.rs"), "stand");
-        assert_eq!(subsystem(root, "sys/boot/efi/lib.rs"), "stand");
-        assert_eq!(subsystem(root, "sys/boot/arm64/fdt.rs"), "arch/arm64");
-        assert_eq!(subsystem(root, "sys/hal/arch/arm64/trap.rs"), "hal");
-    }
-
-    #[test]
-    fn bus_rows_are_read_from_the_native_directory() {
-        let dir = std::env::temp_dir().join(format!("xtask-subsys-{}", std::process::id()));
-        for d in ["sys/bsd/dev/pci", "sys/dev/ic"] {
-            fs::create_dir_all(dir.join(d)).unwrap();
-            fs::write(dir.join(d).join("mod.rs"), "").unwrap();
-        }
-        assert_eq!(subsystem(&dir, "sys/bsd/dev/pci/virtio_pci.rs"), "dev/pci");
-        assert_eq!(subsystem(&dir, "sys/bsd/dev/ic/com.rs"), "dev");
-        assert_eq!(subsystem(&dir, "sys/dev/ic/com.rs"), "dev/ic");
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(subsystem("sys/kernel/tty/mod.rs"), "kernel");
+        assert_eq!(subsystem("sys/kernel/dev/pci/virtio_pci.rs"), "kernel");
+        assert_eq!(subsystem("sys/abi/lib.rs"), "abi");
+        assert_eq!(subsystem("sys/lib/libkern/strlcpy.rs"), "lib/libkern");
+        assert_eq!(subsystem("sys/frozen/ntfs/ntfs_subr.rs"), "frozen");
+        // No crate's: `placement_errors` refuses it.
+        assert_eq!(subsystem("sys/lib.rs"), "(crate root)");
+        assert_eq!(subsystem("init/src/main.rs"), "init");
+        // The loaders keep LZ's row names.
+        assert_eq!(subsystem("sys/boot/libsa/open.rs"), "lib/libsa");
+        assert_eq!(subsystem("sys/boot/loader/cmd.rs"), "stand");
+        assert_eq!(subsystem("sys/boot/efi/lib.rs"), "stand");
+        assert_eq!(subsystem("sys/boot/arm64/fdt.rs"), "arch/arm64");
+        assert_eq!(subsystem("sys/hal/arch/arm64/trap.rs"), "hal");
     }
 
     #[test]
@@ -2526,32 +2426,26 @@ mod tests {
     fn ratchet_moves_one_way() {
         let r = Ratchet {
             forbid_floor: 400,
-            legacy_ceiling: 8000,
             legacy_baseline: Some(8748),
             hal_ceiling: None,
             baseline_date: Some("2026-10-10".to_string()),
         };
-        assert!(ratchet_errors(&r, 400, 8000).is_empty());
-        assert!(ratchet_errors(&r, 401, 7999).is_empty());
-        assert_eq!(ratchet_errors(&r, 399, 8000).len(), 1);
-        assert_eq!(ratchet_errors(&r, 400, 8001).len(), 1);
-        assert_eq!(ratchet_errors(&r, 0, 9000).len(), 2);
-        // --write raises the floor and lowers the ceiling, never the other way, and keeps the
-        // baseline as it is.
+        assert!(ratchet_errors(&r, 400).is_empty());
+        assert!(ratchet_errors(&r, 401).is_empty());
+        assert_eq!(ratchet_errors(&r, 399).len(), 1);
+        // --write raises the floor, never the other way, and keeps the baseline as it is.
         assert_eq!(
-            ratchet_next(Some(&r), 420, 7900, 0),
+            ratchet_next(Some(&r), 420, 0),
             Ratchet {
                 forbid_floor: 420,
-                legacy_ceiling: 7900,
                 ..r.clone()
             }
         );
-        assert_eq!(ratchet_next(Some(&r), 10, 9999, 0), r);
+        assert_eq!(ratchet_next(Some(&r), 10, 0), r);
         assert_eq!(
-            ratchet_next(None, 7, 70, 0),
+            ratchet_next(None, 7, 0),
             Ratchet {
                 forbid_floor: 7,
-                legacy_ceiling: 70,
                 legacy_baseline: None,
                 hal_ceiling: None,
                 baseline_date: None,
@@ -2562,14 +2456,13 @@ mod tests {
     #[test]
     fn ratchet_is_read_from_the_budget() {
         let b: Budget = toml::from_str(
-            "[ratchet]\nforbid_floor = 3\nlegacy_ceiling = 9\n\n[[subsystem]]\nname = \"kern\"\ntotal = 5\n",
+            "[ratchet]\nforbid_floor = 3\n\n[[subsystem]]\nname = \"kern\"\ntotal = 5\n",
         )
         .unwrap();
         assert_eq!(
             b.ratchet,
             Some(Ratchet {
                 forbid_floor: 3,
-                legacy_ceiling: 9,
                 legacy_baseline: None,
                 hal_ceiling: None,
                 baseline_date: None,
@@ -2579,7 +2472,7 @@ mod tests {
         let b: Budget = toml::from_str("[[subsystem]]\nname = \"kern\"\ntotal = 5\n").unwrap();
         assert_eq!(b.ratchet, None);
         let b: Budget = toml::from_str(
-            "[ratchet]\nforbid_floor = 3\nlegacy_ceiling = 9\nlegacy_baseline = 12\nbaseline_date = \"2026-10-10\"\n",
+            "[ratchet]\nforbid_floor = 3\nlegacy_baseline = 12\nbaseline_date = \"2026-10-10\"\n",
         )
         .unwrap();
         let r = b.ratchet.unwrap();
@@ -2602,32 +2495,30 @@ mod tests {
     fn write_keeps_the_baseline() {
         let old = Ratchet {
             forbid_floor: 305,
-            legacy_ceiling: 8748,
             legacy_baseline: Some(8748),
             hal_ceiling: None,
             baseline_date: Some("2026-10-10".to_string()),
         };
-        // A later --write: more forbid modules, less legacy; the baseline does not move.
-        let next = ratchet_next(Some(&old), 320, 8700, 0);
+        // A later --write: more forbid modules; the baseline does not move.
+        let next = ratchet_next(Some(&old), 320, 0);
         let rows: BTreeMap<String, usize> =
             [("kern".to_string(), 1100), ("uvm".to_string(), 215)].into();
         let text = budget_text(&next, &rows);
         assert!(text.starts_with("# Per-subsystem unsafe budget"));
         assert!(text.contains(
-            "\n[ratchet]\nforbid_floor = 320\nlegacy_ceiling = 8700\nlegacy_baseline = 8748\nbaseline_date = \"2026-10-10\"\n"
+            "\n[ratchet]\nforbid_floor = 320\nlegacy_baseline = 8748\nbaseline_date = \"2026-10-10\"\n"
         ));
         let b: Budget = toml::from_str(&text).unwrap();
         assert_eq!(
             b.ratchet,
             Some(Ratchet {
                 forbid_floor: 320,
-                legacy_ceiling: 8700,
                 ..old
             })
         );
         assert_eq!(b.subsystems.len(), 2);
         // With no baseline recorded, --write invents none.
-        let bare = budget_text(&ratchet_next(None, 1, 2, 0), &rows);
+        let bare = budget_text(&ratchet_next(None, 1, 0), &rows);
         assert!(!bare.contains("legacy_baseline =") && !bare.contains("baseline_date ="));
         assert!(toml::from_str::<Budget>(&bare).is_ok());
     }
@@ -2674,7 +2565,7 @@ mod tests {
         };
         assert_eq!(
             totals_line(&k, &Counts::default(), &g),
-            "Unsafe (`cargo xtask unsafe-report`): kernel 5 blocks, 4 fn, 3 impl, 2 trait, 1 other; tests 0 more; core 10, legacy 5, forbid 400 of 1165 modules; crates: kernel 0, abi 0, entry 0, hal 0, lib 0, bsd 0 (0 to move into hal), boot 0, frozen 0."
+            "Unsafe (`cargo xtask unsafe-report`): kernel 5 blocks, 4 fn, 3 impl, 2 trait, 1 other; tests 0 more; core 10, legacy 5, forbid 400 of 1165 modules; crates: kernel 0, abi 0, entry 0, hal 0, lib 0, init 0, boot 0, frozen 0."
         );
     }
 
@@ -2683,36 +2574,35 @@ mod tests {
     fn small_tree() -> Measure {
         let files = [
             (
-                "/w/sys/lib.rs",
-                "pub mod kern;\n#[forbid(unsafe_code)]\npub mod crypto;\n#[cfg(test)]\nmod testutil;",
+                "/w/sys/hal/lib.rs",
+                "pub mod sync;\n#[forbid(unsafe_code)]\npub mod crypto;\n#[cfg(test)]\nmod testutil;",
             ),
             (
-                "/w/sys/kern/mod.rs",
+                "/w/sys/hal/sync/mod.rs",
                 "pub mod lock;\npub mod a;\n#[forbid(unsafe_code)]\npub mod b;\nfn f() { unsafe { g() } }",
             ),
             (
-                "/w/sys/kern/lock.rs",
+                "/w/sys/hal/sync/lock.rs",
                 "unsafe impl Send for L {}\nfn f() { unsafe { g() } }",
             ),
             (
-                "/w/sys/kern/a.rs",
+                "/w/sys/hal/sync/a.rs",
                 "static S: StaticCell<u8> = StaticCell::new(0);\nunsafe fn h() {}",
             ),
-            ("/w/sys/kern/b.rs", "fn safe() {}"),
-            ("/w/sys/crypto/mod.rs", "pub mod sha2;"),
-            ("/w/sys/crypto/sha2.rs", ""),
-            ("/w/sys/testutil.rs", "fn t() { unsafe { x() } }"),
+            ("/w/sys/hal/sync/b.rs", "fn safe() {}"),
+            ("/w/sys/hal/crypto/mod.rs", "pub mod sha2;"),
+            ("/w/sys/hal/crypto/sha2.rs", ""),
+            ("/w/sys/hal/testutil.rs", "fn t() { unsafe { x() } }"),
             ("/w/init/src/main.rs", "fn main() { unsafe { y() } }"),
         ];
         let lexed: BTreeMap<PathBuf, Vec<Tok>> = files
             .iter()
             .map(|(p, s)| (PathBuf::from(p), lex(s)))
             .collect();
-        let core = CoreList::parse("[core]\npaths = [\"sys/kern/lock.rs\"]\n").unwrap();
-        let budget: BTreeMap<String, usize> = [("kern".to_string(), 10)].into();
+        let core = CoreList::parse("[core]\npaths = [\"sys/hal/sync/lock.rs\"]\n").unwrap();
+        let budget: BTreeMap<String, usize> = [("hal".to_string(), 10)].into();
         let ratchet = Ratchet {
             forbid_floor: 2,
-            legacy_ceiling: 3,
             legacy_baseline: Some(9),
             hal_ceiling: None,
             baseline_date: Some("2026-10-10".to_string()),
@@ -2742,16 +2632,16 @@ mod tests {
                 // A crate root and a mod.rs are not modules the ratchet counts; their unsafe
                 // is legacy all the same.
                 ("init/src/main.rs", "legacy", false, false, 1),
-                ("sys/crypto/mod.rs", "forbid", false, false, 0),
-                ("sys/crypto/sha2.rs", "forbid", true, false, 0),
-                ("sys/kern/a.rs", "legacy", true, false, 1),
-                ("sys/kern/b.rs", "forbid", true, false, 0),
+                ("sys/hal/crypto/mod.rs", "forbid", false, false, 0),
+                ("sys/hal/crypto/sha2.rs", "forbid", true, false, 0),
+                ("sys/hal/lib.rs", "legacy", false, false, 0),
+                ("sys/hal/sync/a.rs", "legacy", true, false, 1),
+                ("sys/hal/sync/b.rs", "forbid", true, false, 0),
                 // The core wins over forbid and holds unsafe without counting as legacy.
-                ("sys/kern/lock.rs", "core", true, false, 2),
-                ("sys/kern/mod.rs", "legacy", false, false, 1),
-                ("sys/lib.rs", "legacy", false, false, 0),
+                ("sys/hal/sync/lock.rs", "core", true, false, 2),
+                ("sys/hal/sync/mod.rs", "legacy", false, false, 1),
                 // A test-only file: its unsafe is test code.
-                ("sys/testutil.rs", "legacy", true, true, 0),
+                ("sys/hal/testutil.rs", "legacy", true, true, 0),
             ]
         );
         let g = &m.groups;
@@ -2760,9 +2650,13 @@ mod tests {
             (2, 1, 3, 3)
         );
         assert_eq!((g.forbid, g.modules), (2, 5));
-        // kern: budget 10, 4 unsafe of which 2 legacy: 8 left to its core file.
+        // hal: budget 10, 4 unsafe of which 2 legacy: 8 left to its core file.
         assert_eq!(m.core_budget(), 8);
-        let a = m.files.iter().find(|f| f.rel == "sys/kern/a.rs").unwrap();
+        let a = m
+            .files
+            .iter()
+            .find(|f| f.rel == "sys/hal/sync/a.rs")
+            .unwrap();
         assert_eq!(a.shapes.static_cell, 2);
     }
 
@@ -2770,10 +2664,10 @@ mod tests {
     fn json_shape() {
         let m = small_tree();
         let statuses: BTreeMap<String, &'static str> = [
-            ("sys/kern/a.rs".to_string(), "inherited"),
-            ("sys/kern/b.rs".to_string(), "redesigned"),
-            ("sys/kern/lock.rs".to_string(), "adapted"),
-            ("sys/testutil.rs".to_string(), "extra"),
+            ("sys/hal/sync/a.rs".to_string(), "inherited"),
+            ("sys/hal/sync/b.rs".to_string(), "redesigned"),
+            ("sys/hal/sync/lock.rs".to_string(), "adapted"),
+            ("sys/hal/testutil.rs".to_string(), "extra"),
         ]
         .into();
         let pace = rate(
@@ -2809,9 +2703,9 @@ mod tests {
                 0,
             ),
             file(
-                "sys/crypto/mod.rs",
+                "sys/hal/crypto/mod.rs",
                 "null",
-                "crypto",
+                "hal",
                 "forbid",
                 false,
                 false,
@@ -2820,9 +2714,9 @@ mod tests {
                 0,
             ),
             file(
-                "sys/crypto/sha2.rs",
+                "sys/hal/crypto/sha2.rs",
                 "null",
-                "crypto",
+                "hal",
                 "forbid",
                 true,
                 false,
@@ -2831,9 +2725,20 @@ mod tests {
                 0,
             ),
             file(
-                "sys/kern/a.rs",
+                "sys/hal/lib.rs",
+                "null",
+                "hal",
+                "legacy",
+                false,
+                false,
+                0,
+                0,
+                0,
+            ),
+            file(
+                "sys/hal/sync/a.rs",
                 "\"inherited\"",
-                "kern",
+                "hal",
                 "legacy",
                 true,
                 false,
@@ -2842,9 +2747,9 @@ mod tests {
                 0,
             ),
             file(
-                "sys/kern/b.rs",
+                "sys/hal/sync/b.rs",
                 "\"redesigned\"",
-                "kern",
+                "hal",
                 "forbid",
                 true,
                 false,
@@ -2853,9 +2758,9 @@ mod tests {
                 0,
             ),
             file(
-                "sys/kern/lock.rs",
+                "sys/hal/sync/lock.rs",
                 "\"adapted\"",
-                "kern",
+                "hal",
                 "core",
                 true,
                 false,
@@ -2864,9 +2769,9 @@ mod tests {
                 1,
             ),
             file(
-                "sys/kern/mod.rs",
+                "sys/hal/sync/mod.rs",
                 "null",
-                "kern",
+                "hal",
                 "legacy",
                 false,
                 false,
@@ -2875,20 +2780,9 @@ mod tests {
                 0,
             ),
             file(
-                "sys/lib.rs",
-                "null",
-                "(crate root)",
-                "legacy",
-                false,
-                false,
-                0,
-                0,
-                0,
-            ),
-            file(
-                "sys/testutil.rs",
+                "sys/hal/testutil.rs",
                 "\"extra\"",
-                "(crate root)",
+                "hal",
                 "legacy",
                 true,
                 true,
@@ -2898,22 +2792,20 @@ mod tests {
             ),
         ];
         let want = format!(
-            "{{\n  \"schema\": 1,\n  \
+            "{{\n  \"schema\": 2,\n  \
              \"totals\": {{\"kernel_unsafe\": 5, \"test_unsafe\": 1, \"core_unsafe\": 2, \
              \"core_unsafe_files\": 1, \"legacy_unsafe\": 3, \"legacy_unsafe_files\": 3, \
              \"modules\": 5, \"forbid_modules\": 2, \"core_budget\": 8}},\n  \
              \"crates\": {{\"kernel\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"abi\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \
              \"entry\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \
-             \"hal\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"lib\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"bsd\": {{\"files\": 8, \"unsafe\": 5, \"asm\": 0, \"to_hal\": {{\"files\": 0, \"unsafe\": 0}}}}, \
+             \"hal\": {{\"files\": 7, \"unsafe\": 4, \"asm\": 0}}, \"lib\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"init\": {{\"files\": 1, \"unsafe\": 1, \"asm\": 0}}, \
              \"boot\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"frozen\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}}},\n  \
-             \"ratchet\": {{\"forbid_floor\": 2, \"legacy_ceiling\": 3, \"legacy_baseline\": 9, \
+             \"ratchet\": {{\"forbid_floor\": 2, \"legacy_baseline\": 9, \
              \"hal_ceiling\": null, \"baseline_date\": \"2026-10-10\"}},\n  \
              \"rate\": {{\"active_days\": 2, \"removed\": 6, \"per_day\": 3.00}},\n  \
              \"subsystems\": [\n    \
-             {{\"name\": \"(crate root)\", \"budget\": null, \"unsafe\": 0, \"core\": 0, \"legacy\": 0}},\n    \
-             {{\"name\": \"crypto\", \"budget\": null, \"unsafe\": 0, \"core\": 0, \"legacy\": 0}},\n    \
-             {{\"name\": \"init\", \"budget\": null, \"unsafe\": 1, \"core\": 0, \"legacy\": 1}},\n    \
-             {{\"name\": \"kern\", \"budget\": 10, \"unsafe\": 4, \"core\": 2, \"legacy\": 2}}\n  \
+             {{\"name\": \"hal\", \"budget\": 10, \"unsafe\": 4, \"core\": 2, \"legacy\": 2}},\n    \
+             {{\"name\": \"init\", \"budget\": null, \"unsafe\": 1, \"core\": 0, \"legacy\": 1}}\n  \
              ],\n  \"files\": [\n{}\n  ]\n}}\n",
             files.join(",\n")
         );
@@ -2935,9 +2827,9 @@ mod tests {
     #[test]
     fn the_frozen_tree_is_recorded_and_gates_nothing() {
         let files = [
-            ("/w/sys/bsd/lib.rs", "pub mod kern;"),
-            ("/w/sys/bsd/kern/mod.rs", "pub mod a;"),
-            ("/w/sys/bsd/kern/a.rs", "unsafe fn h() {}"),
+            ("/w/init/src/main.rs", "unsafe fn h() {}"),
+            ("/w/sys/kernel/lib.rs", "pub mod a;"),
+            ("/w/sys/kernel/a.rs", ""),
             (
                 "/w/sys/frozen/arch/amd64/amd64/cpu.rs",
                 "fn f() { unsafe { g() } }\nglobal_asm!(\"nop\");",
@@ -2954,7 +2846,6 @@ mod tests {
             .collect();
         let ratchet = Ratchet {
             forbid_floor: 0,
-            legacy_ceiling: 1,
             legacy_baseline: Some(9),
             hal_ceiling: None,
             baseline_date: Some("2026-10-10".to_string()),
@@ -2969,13 +2860,12 @@ mod tests {
             Some(ratchet.clone()),
         );
         let g = &m.groups;
-        assert_eq!((g.core, g.legacy, g.bsd_noncore), (0, 1, 1));
+        assert_eq!((g.core, g.legacy), (0, 1));
         assert_eq!((g.modules, g.forbid), (1, 0));
         assert_eq!(g.frozen_legacy, 2);
         let frozen = g.crates["frozen"];
         assert_eq!((frozen.files, frozen.unsafe_n, frozen.asm), (3, 4, 1));
-        assert_eq!(g.crates["bsd"].unsafe_n, 1);
-        assert_eq!(g.to_hal, CrateCount::default());
+        assert_eq!(g.crates["init"].unsafe_n, 1);
         let row = &m.rows["frozen"];
         assert_eq!((row.kernel.total(), row.test.total()), (4, 1));
         assert!(!m.rows.contains_key("ntfs") && !m.rows.contains_key("arch/amd64"));
@@ -2986,8 +2876,9 @@ mod tests {
                 .all(|f| f.group() == "frozen" && !f.module)
         );
         assert!(m.frozen_errors.is_empty());
-        assert!(crate_errors(Some(&ratchet), &g.crates, g.bsd_noncore).is_empty());
-        assert!(ratchet_errors(&ratchet, g.forbid, g.legacy).is_empty());
+        assert!(crate_errors(Some(&ratchet), &g.crates).is_empty());
+        assert!(placement_errors(&m.files).is_empty());
+        assert!(ratchet_errors(&ratchet, g.forbid).is_empty());
         let statuses = BTreeMap::new();
         let pace = rate(Some(&ratchet), g.legacy + g.frozen_legacy, &[]);
         assert_eq!(pace.removed, 6);
@@ -3006,7 +2897,7 @@ mod tests {
             frozen_in_a_crate(Path::new("/w"), &lexed)
         };
         let by_path = "#[path = \"../../frozen/arch/amd64/include/biosvar.rs\"]\npub mod biosvar;";
-        assert_eq!(of("/w/sys/bsd/arch/host/mod.rs", by_path).len(), 1);
+        assert_eq!(of("/w/sys/hal/arch/host/mod.rs", by_path).len(), 1);
         assert_eq!(of("/w/sys/kernel/lib.rs", by_path).len(), 1);
         // amd64's loader, frozen with the tree it reads; and the tree itself.
         assert!(of("/w/sys/boot/amd64/main.rs", by_path).is_empty());
@@ -3030,7 +2921,7 @@ mod tests {
             "#[path = \"../unfrozen/bios.rs\"]\nmod bios;",
             "// #[path = \"../frozen/bios.rs\"]\nmod bios;",
         ] {
-            assert!(of("/w/sys/bsd/lib.rs", s).is_empty(), "{s}");
+            assert!(of("/w/sys/kernel/lib.rs", s).is_empty(), "{s}");
         }
     }
 
@@ -3045,26 +2936,12 @@ mod tests {
             ("sys/entry/build.rs", Some("entry")),
             ("sys/entry/arch/arm64/vectors.rs", Some("entry")),
             ("sys/hal/lock.rs", Some("hal")),
-            ("sys/stand/boot/main.rs", Some("boot")),
-            ("sys/lib/libsa/open.rs", Some("boot")),
-            ("sys/arch/amd64/stand/efiboot/x.rs", Some("boot")),
-            ("sys/arch/amd64/amd64/pmap.rs", Some("bsd")),
-            ("sys/machine/mod.rs", Some("bsd")),
-            ("sys/sys/queue.rs", Some("bsd")),
-            ("sys/kern/subr_tree.rs", Some("bsd")),
-            ("sys/sys/errno.rs", Some("bsd")),
-            ("sys/kern/kern_sig.rs", Some("bsd")),
             ("sys/lib/libkern/lib.rs", Some("lib")),
             ("sys/lib/sysdefs/base/types.rs", Some("lib")),
             ("sys/lib/libz/inflate.rs", Some("lib")),
             ("sys/lib/crypto/hash/sha2.rs", Some("lib")),
-            ("sys/lib/libsa/staticcell.rs", Some("boot")),
-            ("init/src/main.rs", Some("bsd")),
+            ("init/src/main.rs", Some("init")),
             ("tools/xtask/src/main.rs", None),
-            // The layout of 2026-11-26, read as LZ's.
-            ("sys/bsd/kern/kern_sig.rs", Some("bsd")),
-            ("sys/bsd/arch/arm64/arm64/machdep.rs", Some("bsd")),
-            ("sys/bsd/lib.rs", Some("bsd")),
             ("sys/kernel/base/vers.rs", Some("kernel")),
             ("sys/boot/libsa/open.rs", Some("boot")),
             ("sys/boot/loader/cmd.rs", Some("boot")),
@@ -3074,42 +2951,61 @@ mod tests {
             // The frozen tree, whatever LZ's path under it (N9.0.4).
             ("sys/frozen/arch/amd64/amd64/pmap.rs", Some("frozen")),
             ("sys/frozen/ntfs/ntfs_subr.rs", Some("frozen")),
+            // No crate's: the LZ tree deleted at N9.15, the image's directory deleted at N9.14b,
+            // the loaders where LZ has them, LZ's kernel files, a new leaf crate that nobody
+            // listed, a file beside the crates.
+            ("sys/stand/main.rs", None),
+            ("sys/stand/boot/main.rs", None),
+            ("sys/lib/libsa/open.rs", None),
+            ("sys/arch/amd64/stand/efiboot/x.rs", None),
+            ("sys/bsd/lib.rs", None),
+            ("sys/bsd/kern/kern_sig.rs", None),
+            ("sys/kern/kern_sig.rs", None),
+            ("sys/lib/other/lib.rs", None),
+            ("sys/lib.rs", None),
         ] {
             assert_eq!(crate_of_file(rel), want, "{rel}");
         }
     }
 
+    /// N9.15: every file of `sys/` has a crate, and outside `unsafe-core.toml` only `init/`
+    /// (its row's budget) and the frozen tree (which gates nothing) hold `unsafe`.
+    #[test]
+    fn a_file_without_a_crate_or_a_listed_place_is_an_error() {
+        // sync/a.rs and sync/mod.rs hold unsafe outside the core; lock.rs is in it, init's is
+        // init's, and testutil.rs's is test code.
+        assert_eq!(
+            placement_errors(&small_tree().files),
+            [
+                "sys/hal/sync/a.rs: 1 unsafe in a file that unsafe-core.toml does not list",
+                "sys/hal/sync/mod.rs: 1 unsafe in a file that unsafe-core.toml does not list",
+            ]
+        );
+        let of = |p: &str, s: &str| {
+            let lexed: BTreeMap<PathBuf, Vec<Tok>> = [(PathBuf::from(p), lex(s))].into();
+            let core = CoreList::parse("[core]\npaths = [\"sys/hal/**\"]\n").unwrap();
+            let m = measure_lexed(Path::new("/w"), &lexed, core, BTreeMap::new(), None);
+            placement_errors(&m.files).len()
+        };
+        let one = "fn f() { unsafe { g() } }";
+        assert_eq!(of("/w/sys/hal/cpu/intr.rs", one), 0);
+        assert_eq!(of("/w/sys/frozen/dev/midi.rs", one), 0);
+        assert_eq!(of("/w/sys/kernel/dev/midi.rs", one), 1);
+        // The LZ tree does not come back unseen, with `unsafe` or without.
+        assert_eq!(of("/w/sys/bsd/kern/kern_sig.rs", "fn f() {}"), 1);
+        assert_eq!(of("/w/sys/bsd/kern/kern_sig.rs", one), 2);
+    }
+
     #[test]
     fn crates_are_counted_and_checked() {
         let m = small_tree();
-        let bsd = m.groups.crates["bsd"];
-        assert_eq!((bsd.files, bsd.unsafe_n), (8, 5));
-        // lock.rs is core: 2 of the 5 are not bounded by legacy_ceiling.
-        assert_eq!(m.groups.bsd_noncore, 3);
+        let hal = m.groups.crates["hal"];
+        assert_eq!((hal.files, hal.unsafe_n), (7, 4));
         assert_eq!(
-            crates_summary(&m.groups.crates, m.groups.to_hal),
-            "kernel 0, abi 0, entry 0, hal 0, lib 0, bsd 5 (0 to move into hal), boot 0, frozen 0"
+            crates_summary(&m.groups.crates),
+            "kernel 0, abi 0, entry 0, hal 4, lib 0, init 1, boot 0, frozen 0"
         );
-        for (rel, want) in [
-            ("sys/arch/amd64/amd64/pmap.rs", true),
-            ("sys/arch/host/mod.rs", true),
-            ("sys/machine/mod.rs", true),
-            ("sys/sys/queue.rs", true),
-            ("sys/sys/tree.rs", true),
-            ("sys/kern/subr_tree.rs", true),
-            ("sys/arch/amd64/stand/efiboot/x.rs", false),
-            ("sys/kern/kern_sig.rs", false),
-            ("sys/hal/lock.rs", false),
-            ("init/src/main.rs", false),
-            ("sys/bsd/arch/arm64/arm64/machdep.rs", true),
-            ("sys/bsd/sys/queue.rs", true),
-            ("sys/bsd/kern/kern_sig.rs", false),
-            ("sys/boot/arm64/fdt.rs", false),
-            ("sys/frozen/arch/amd64/amd64/pmap.rs", false),
-        ] {
-            assert_eq!(moves_to_hal(rel), want, "{rel}");
-        }
-        let c = |k, h, b| -> BTreeMap<&'static str, CrateCount> {
+        let c = |k, h| -> BTreeMap<&'static str, CrateCount> {
             [
                 (
                     "kernel",
@@ -3127,29 +3023,19 @@ mod tests {
                         asm: 0,
                     },
                 ),
-                (
-                    "bsd",
-                    CrateCount {
-                        files: 1,
-                        unsafe_n: b,
-                        asm: 0,
-                    },
-                ),
             ]
             .into()
         };
         let r = Ratchet {
             forbid_floor: 0,
-            legacy_ceiling: 10,
             legacy_baseline: None,
             hal_ceiling: Some(5),
             baseline_date: None,
         };
-        assert!(crate_errors(Some(&r), &c(0, 5, 10), 10).is_empty());
-        assert_eq!(crate_errors(Some(&r), &c(1, 5, 10), 10).len(), 1);
-        assert_eq!(crate_errors(Some(&r), &c(0, 6, 10), 10).len(), 1);
-        assert_eq!(crate_errors(Some(&r), &c(0, 5, 10), 11).len(), 1);
-        let mut abi = c(0, 0, 0);
+        assert!(crate_errors(Some(&r), &c(0, 5)).is_empty());
+        assert_eq!(crate_errors(Some(&r), &c(1, 5)).len(), 1);
+        assert_eq!(crate_errors(Some(&r), &c(0, 6)).len(), 1);
+        let mut abi = c(0, 0);
         abi.insert(
             "abi",
             CrateCount {
@@ -3158,8 +3044,8 @@ mod tests {
                 asm: 0,
             },
         );
-        assert_eq!(crate_errors(Some(&r), &abi, 0).len(), 1);
-        let mut lib = c(0, 0, 0);
+        assert_eq!(crate_errors(Some(&r), &abi).len(), 1);
+        let mut lib = c(0, 0);
         lib.insert(
             "lib",
             CrateCount {
@@ -3168,10 +3054,10 @@ mod tests {
                 asm: 0,
             },
         );
-        assert_eq!(crate_errors(Some(&r), &lib, 0).len(), 1);
+        assert_eq!(crate_errors(Some(&r), &lib).len(), 1);
         // entry: two unsafe (the exports), no global_asm! (decisions 58 and 75).
         let of = |u, asm| {
-            let mut m = c(0, 0, 0);
+            let mut m = c(0, 0);
             m.insert(
                 "entry",
                 CrateCount {
@@ -3182,13 +3068,13 @@ mod tests {
             );
             m
         };
-        assert!(crate_errors(Some(&r), &of(2, 0), 0).is_empty());
-        assert!(crate_errors(Some(&r), &of(0, 0), 0).is_empty());
-        assert_eq!(crate_errors(Some(&r), &of(3, 0), 0).len(), 1);
-        assert_eq!(crate_errors(Some(&r), &of(2, 1), 0).len(), 1);
-        assert_eq!(crate_errors(None, &of(3, 1), 0).len(), 2);
+        assert!(crate_errors(Some(&r), &of(2, 0)).is_empty());
+        assert!(crate_errors(Some(&r), &of(0, 0)).is_empty());
+        assert_eq!(crate_errors(Some(&r), &of(3, 0)).len(), 1);
+        assert_eq!(crate_errors(Some(&r), &of(2, 1)).len(), 1);
+        assert_eq!(crate_errors(None, &of(3, 1)).len(), 2);
         // No ratchet or no hal_ceiling: only the compiler's two rules apply here.
-        assert!(crate_errors(None, &c(0, 99, 99), 99).is_empty());
+        assert!(crate_errors(None, &c(0, 99)).is_empty());
     }
 
     #[test]
@@ -3223,7 +3109,7 @@ mod tests {
             assert!(is_crate_row(n));
         }
         for n in [
-            "kern",
+            "init",
             "arch/amd64",
             "halo",
             "(crate root)",
@@ -3238,20 +3124,18 @@ mod tests {
     fn write_lowers_hal_ceiling_and_never_raises_it() {
         let r = Ratchet {
             forbid_floor: 1,
-            legacy_ceiling: 9,
             legacy_baseline: None,
             hal_ceiling: Some(2150),
             baseline_date: None,
         };
-        assert_eq!(ratchet_next(Some(&r), 1, 9, 100).hal_ceiling, Some(100));
-        assert_eq!(ratchet_next(Some(&r), 1, 9, 3000).hal_ceiling, Some(2150));
+        assert_eq!(ratchet_next(Some(&r), 1, 100).hal_ceiling, Some(100));
+        assert_eq!(ratchet_next(Some(&r), 1, 3000).hal_ceiling, Some(2150));
     }
 
     #[test]
     fn rate_is_na_until_two_active_days() {
         let r = Ratchet {
             forbid_floor: 0,
-            legacy_ceiling: 100,
             legacy_baseline: Some(100),
             hal_ceiling: None,
             baseline_date: Some("2026-10-10".to_string()),

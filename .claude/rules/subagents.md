@@ -121,7 +121,7 @@ The definitions are generic; the prompt of each launch supplies the specifics:
    whole; the rest only if the work touches them. The reviewer is launched without it and
    reads everything.
 
-A redesign prompt also says which `bsd` modules the work deletes, which `hal` pieces it may
+A redesign prompt also says which modules the work deletes, which `hal` pieces it may
 add or must wait for, and which bridges it creates or removes (`docs/ZERO_UNSAFE.md` section
 0): no agent writes `unsafe` outside `sys/hal/`, raises `hal_ceiling`, or adds a bridge
 without its `bridges.toml` row.
@@ -138,7 +138,7 @@ A prompt that misses one of these gets a question back, not a guess.
   `git add -A` / `git add .`; add paths by name. Unlink both before the worktree is removed.
 - The compiler is DevTools' Rust, run straight from `~/devel/emibsd/toolchains` (decision 49):
   the justfile's recipes put it first on `PATH` themselves, and a bare `cargo` is
-  `just cargo <args>` (`just cargo check -p bsd --tests`). Never rustup's proxies (`/opt/homebrew/opt/rustup/bin`) and
+  `just cargo <args>` (`just cargo check -p kernel --tests --features doubles`). Never rustup's proxies (`/opt/homebrew/opt/rustup/bin`) and
   never another toolchain. Install nothing.
 - `diff-openbsd` needs the snapshot: `cp -Rc "$MAIN/target/openbsd" target/openbsd`. Never
   re-download it, never delete the main checkout's copy.

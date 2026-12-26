@@ -250,7 +250,7 @@ pub fn udata_abort_signal(error: Errno) -> (i32, i32) {
     }
 }
 
-/// `cpu_id_aa64pfr0`: the userland view of `ID_AA64PFR0_EL1`, which `bsd`'s CPU code fills
+/// `cpu_id_aa64pfr0`: the userland view of `ID_AA64PFR0_EL1`, which the CPU's attach fills
 /// from the boot CPU and masks (`cpu_identify_cleanup`), [`id_value`]'s answer and
 /// `sysctl machdep.id_aa64pfr0`'s.
 pub static CPU_ID_AA64PFR0: AtomicU64 = AtomicU64::new(0);

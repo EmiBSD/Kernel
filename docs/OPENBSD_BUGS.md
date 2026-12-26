@@ -44,7 +44,7 @@ in the row.
   `withdrawn` (not a bug after all: the row keeps its number and says why).
 - Coverage: this first version indexes the bugs the sessions named as C slips or C bugs (in the
   `## Deviations`, in commit bodies and in the N6, N7 decision logs). The inherited `## Deviations` of
-  `sys/bsd/` also record many crafted-input over-reads of the C ("the C reads past the buffer"
+  LZ's files also record many crafted-input over-reads of the C ("the C reads past the buffer"
   for a bad table index, a short buffer, a corrupt image) in the ntfs, udf, ext2fs, msdosfs, azalia,
   nvme, rasops and softraid ports (acpi's left `bsd` with N7.11a); they are not indexed one by one yet and are added as their
   files are touched.

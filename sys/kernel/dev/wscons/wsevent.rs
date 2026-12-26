@@ -1035,7 +1035,7 @@ mod tests {
         assert!(!ev.ws_klist.is_empty());
         assert_eq!(kn.fop().f_flags, FILTEROP_ISFD | FILTEROP_MPSAFE);
 
-        let event_fn = kn.fop().f_event.unwrap();
+        let event_fn = kn.fop().f_event;
         let held = |f: &dyn Fn() -> bool| {
             let _g = ev.ws_mtx.lock();
             f()
@@ -1056,7 +1056,7 @@ mod tests {
         ev.lock().set_async(true);
         ev.wsevent_wakeup();
 
-        (kn.fop().f_detach.unwrap())(kn);
+        (kn.fop().f_detach)(kn);
         assert!(ev.ws_klist.is_empty());
         test_knote_drop(&kq, h);
         ev.wsevent_fini();

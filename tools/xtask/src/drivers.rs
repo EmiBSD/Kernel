@@ -45,7 +45,7 @@
 //!    `sys/arch/<arch>/...` is `sys/kernel/dev/<arch>/` (decision 45 (1)), and a driver
 //!    directory of the C outside `sys/dev/` ([`TOP_DIRS`]: `sys/scsi/`) is
 //!    `sys/kernel/dev/<its name>/`;
-//! 4. a driver file that names `bsd`, or of `hal` anything but [`HAL_ALLOWED`] and, for the
+//! 4. a driver file that names of `hal` anything but [`HAL_ALLOWED`] and, for the
 //!    machine's own drivers alone, what [`MACHINE_ALLOWED`] gives that file.
 //!
 //! `--untested`: every driver name of a table that no smoke recipe's `--expect` names as a
@@ -180,7 +180,7 @@ struct LineageRows {
 /// What the tool reads, from the tree or from a test.
 #[derive(Default)]
 pub(crate) struct Inputs {
-    /// Every `.rs` under `sys/kernel/`, `sys/bsd/` and `sys/frozen/`: path, text.
+    /// Every `.rs` under `sys/kernel/` and `sys/frozen/`: path, text.
     pub(crate) files: BTreeMap<String, String>,
     /// Each architecture's `ioconf.rs` (also in `files`): arch, path.
     pub(crate) ioconfs: Vec<(String, String)>,
@@ -218,7 +218,7 @@ pub(crate) struct Static {
     pub(crate) name: String,
     /// The type's name without its arguments (`Typed`, `CpuDriver`).
     pub(crate) ty: String,
-    /// For a `Typed<T>`, `T`'s name (`SdDriver` of `Typed<SdDriver<BsdProcGlue>>`).
+    /// For a `Typed<T>`, `T`'s name (`SdDriver` of `Typed<SdDriver<Kern>>`).
     pub(crate) typed: Option<String>,
 }
 
@@ -293,7 +293,7 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
 /// The tree's inputs.
 fn read_inputs(root: &Path) -> Result<Inputs> {
     let mut inputs = Inputs::default();
-    for dir in ["sys/kernel", "sys/bsd", "sys/frozen"] {
+    for dir in ["sys/kernel", "sys/frozen"] {
         let mut files = Vec::new();
         crate::walk_rs(&root.join(dir), &mut files)?;
         for f in files {
@@ -701,14 +701,14 @@ fn leaf_path(prefix: &[String]) -> String {
     }
 }
 
-/// The file a module path named in `from` is of: `crate::a::b` in `from`'s own crate,
-/// `kernel::a::b` in the kernel.
+/// The file a module path named in `from` is of: `crate::a::b` in a file of the kernel,
+/// `kernel::a::b` anywhere. `None` for another crate's, and for `crate::` in the frozen tree,
+/// which is in no crate.
 fn module_file(files: &BTreeMap<String, String>, from: &str, path: &str) -> Option<String> {
     let mut segs: Vec<&str> = path.split("::").collect();
     segs.pop();
     let base = match *segs.first()? {
         "crate" if from.starts_with("sys/kernel/") => "sys/kernel",
-        "crate" => "sys/bsd",
         "kernel" => "sys/kernel",
         _ => return None,
     };
@@ -750,7 +750,7 @@ pub(crate) fn check_paths(rel: &str, src: &str) -> Vec<String> {
     let mut paths: Vec<(usize, String)> = Vec::new();
     let mut k = 0;
     while k < toks.len() {
-        let root = matches!(&toks[k], Tok::Ident(w) if w == "hal" || w == "bsd")
+        let root = matches!(&toks[k], Tok::Ident(w) if w == "hal")
             && colons(k + 1)
             && !(k >= 2 && colons(k - 2));
         if !root {
@@ -803,10 +803,6 @@ pub(crate) fn check_paths(rel: &str, src: &str) -> Vec<String> {
                     HAL_ALLOWED.join(", ")
                 ));
             }
-        } else if p == "bsd" || p.starts_with("bsd::") {
-            out.push(format!(
-                "{rel}:{line}: names `{p}`; a driver never names bsd (docs/DRIVERS.md, section 6)"
-            ));
         }
     }
     out
@@ -1256,7 +1252,7 @@ static CFDATA: [Cfdata; 4] = [
     #[test]
     fn a_crate_path_is_of_the_file_s_own_crate() {
         let mut files = BTreeMap::new();
-        for p in ["sys/kernel/dev/x.rs", "sys/bsd/dev/x.rs"] {
+        for p in ["sys/kernel/dev/x.rs", "sys/frozen/dev/x.rs"] {
             files.insert(p.to_string(), String::new());
         }
         let of = |from: &str, path: &str| module_file(&files, from, path);
@@ -1265,13 +1261,10 @@ static CFDATA: [Cfdata; 4] = [
             Some("sys/kernel/dev/x.rs")
         );
         assert_eq!(
-            of("sys/bsd/kern/y.rs", "crate::dev::x::X").as_deref(),
-            Some("sys/bsd/dev/x.rs")
-        );
-        assert_eq!(
-            of("sys/bsd/kern/y.rs", "kernel::dev::x::X").as_deref(),
+            of("sys/frozen/kern/y.rs", "kernel::dev::x::X").as_deref(),
             Some("sys/kernel/dev/x.rs")
         );
+        assert_eq!(of("sys/frozen/kern/y.rs", "crate::dev::x::X"), None);
         assert_eq!(of(TABLE, "hal::dev::x::X"), None);
     }
 
@@ -1419,21 +1412,20 @@ static CFDATA: [Cfdata; 4] = [
     }
 
     #[test]
-    fn rule_4_the_hal_allow_list_and_no_bsd() {
+    fn rule_4_the_hal_allow_list() {
         let rel = "sys/kernel/dev/pv/x.rs";
-        let ok = "use hal::dev::mmio::{Mmio, Reg};\nuse hal::cpu::intr::{IPL_BIO, InIrq};\nuse hal::{mem::malloc::MArc, sync::mutex::Mutexed};\nfn f() { hal::cpu::start::barrier(); hal::random::enqueue_randomness(1); }\n// hal::vm::pmap in a comment\nlet s = \"bsd::x\";\n";
+        let ok = "use hal::dev::mmio::{Mmio, Reg};\nuse hal::cpu::intr::{IPL_BIO, InIrq};\nuse hal::{mem::malloc::MArc, sync::mutex::Mutexed};\nfn f() { hal::cpu::start::barrier(); hal::random::enqueue_randomness(1); }\n// hal::vm::pmap in a comment\nlet s = \"hal::vm::x\";\n";
         assert!(
             check_paths(rel, ok).is_empty(),
             "{:?}",
             check_paths(rel, ok)
         );
-        let bad = "use hal::vm::pmap::Pmap;\nuse hal::{sync::Mutexed, user::KcopyToken};\nfn f() { hal::cpu::start::boot(); bsd::dev::x(); }\n";
+        let bad = "use hal::vm::pmap::Pmap;\nuse hal::{sync::Mutexed, user::KcopyToken};\nfn f() { hal::cpu::start::boot(); }\n";
         let f = check_paths(rel, bad);
-        assert_eq!(f.len(), 4, "{f:?}");
+        assert_eq!(f.len(), 3, "{f:?}");
         assert!(f[0].contains(":1: names `hal::vm::pmap::Pmap`"));
         assert!(f[1].contains(":2: names `hal::user::KcopyToken`"));
         assert!(f[2].contains(":3: names `hal::cpu::start::boot`"));
-        assert!(f[3].contains(":3: names `bsd::dev::x`; a driver never names bsd"));
     }
 
     /// sd(4) generic over the glue and scsibus on its own.
@@ -1521,12 +1513,12 @@ impl Driver for ScsibusDriver {
                 r.findings
             );
         }
-        // An attachment is the kernel's: one in `bsd` counts for nothing.
+        // An attachment is the kernel's: one in the frozen tree counts for nothing.
         let mut i = scsi_inputs(SD_STATIC);
         let src = viornd().replace("pub static VIORND: Typed<ViorndDriver> = Typed::NEW;", "");
         i.files.insert("sys/kernel/dev/pv/viornd.rs".into(), src);
         i.files.insert(
-            "sys/bsd/dev/pv/viornd.rs".into(),
+            "sys/frozen/dev/pv/viornd.rs".into(),
             "pub static VIORND: Typed<ViorndDriver> = Typed::NEW;\n".into(),
         );
         let r = analyse(&i);

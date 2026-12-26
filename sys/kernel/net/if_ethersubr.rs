@@ -648,8 +648,9 @@ pub const fn ether_map_ipv6_multicast(ip6addr: &In6Addr) -> [u8; ETHER_ADDR_LEN]
 
 /// `ether_ioctl(ifp, arp, cmd, data)`: the Ethernet part of a driver's `if_ioctl`:
 /// `SIOCSIFMTU` within `[ETHERMIN, if_hardmtu]`, the multicast list (`ENETRESET` when it
-/// changed); `ENOTTY` for what the driver handles itself. `data` holds the bytes the command
-/// carries ([`ether_ioctl_len`]).
+/// changed); `ENOTTY` for what the driver handles itself. `data` holds what the command
+/// carries: a `struct ifreq` for `SIOCSIFMTU`, at least [`ETHER_IOCTL_MULTI_LEN`] bytes of one
+/// (its name and a `sockaddr_in6`) for the multicast commands.
 pub fn ether_ioctl(ifp: &Ifnet, arp: &Arpcom, cmd: u64, data: &[u8]) -> Result<(), Errno> {
     match cmd {
         SIOCSIFADDR => Ok(()),
@@ -677,16 +678,6 @@ pub fn ether_ioctl(ifp: &Ifnet, arp: &Arpcom, cmd: u64, data: &[u8]) -> Result<(
         }
 
         _ => Err(Errno::ENOTTY),
-    }
-}
-
-/// How many bytes of `cmd`'s argument [`ether_ioctl`] reads (0 for a command whose argument
-/// it ignores: `SIOCSIFADDR`'s is the protocol's `struct ifaddr`).
-pub const fn ether_ioctl_len(cmd: u64) -> usize {
-    match cmd {
-        SIOCSIFMTU => size_of::<Ifreq>(),
-        SIOCADDMULTI | SIOCDELMULTI => ETHER_IOCTL_MULTI_LEN,
-        _ => 0,
     }
 }
 

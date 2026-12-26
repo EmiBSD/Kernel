@@ -1977,9 +1977,8 @@ pub fn msdosfs_bmaparray<G: ProcGlue>(
 }
 
 /// The token of the buffer `VOP_STRATEGY` was given: the kernel's file systems pass their
-/// own (`IoBuf::Token`), and no `bsd` caller of `VOP_STRATEGY` names a msdosfs vnode (they
-/// name device vnodes, `spec_strategy`'s, and NFS's own): a lent one is a buffer that cannot
-/// reach here, `panic(9)`.
+/// own (`IoBuf::Token`), and nothing lends a buffer to a msdosfs vnode: a lent one is a buffer
+/// that cannot reach here, `panic(9)`.
 fn strategy_token(bp: IoBuf) -> crate::fs::buf::BufRef {
     match bp.into_token() {
         Some(t) => t,
@@ -2638,10 +2637,10 @@ mod tests {
             i64::from(NOTE_WRITE)
         ));
         assert_eq!(kn.kn_fflags().get(), NOTE_WRITE);
-        // The tables carry the C's flags and entries.
+        // The tables carry the C's flags.
         assert_eq!(MsdosfsFiltops::<TestGlue>::READ.f_flags, FILTEROP_ISFD);
-        assert!(MsdosfsFiltops::<TestGlue>::VNODE.f_event.is_some());
-        assert!(MsdosfsFiltops::<TestGlue>::WRITE.f_detach.is_some());
+        assert_eq!(MsdosfsFiltops::<TestGlue>::VNODE.f_flags, FILTEROP_ISFD);
+        assert_eq!(MsdosfsFiltops::<TestGlue>::WRITE.f_flags, FILTEROP_ISFD);
         // An unknown filter is refused.
 
         let other = Knote::<TestGlue>::detached();

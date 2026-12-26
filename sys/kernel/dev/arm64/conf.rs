@@ -736,9 +736,7 @@ mod tests {
         if r.is_ok() {
             let ops = h.kn().fop();
             fop = ptr::from_ref(ops) as usize;
-            if let Some(detach) = ops.f_detach {
-                detach(h.kn());
-            }
+            (ops.f_detach)(h.kn());
         }
         owned_knote_drop(p, kq, h);
         (r, fop)

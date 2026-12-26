@@ -82,8 +82,8 @@
 //! controller attaches is recorded, and established for real when the controller registers.
 //!
 //! `spl(9)` and the controller's `spl` table are `hal::cpu::intr`'s (N4.5c; the controller
-//! installs itself since N7.2a2), the clock table and `delay(9)` are still `bsd`'s
-//! (`arch/arm64/arm64/intr.rs`, N7.2b2), and the IPI sender is a slot here (N7.2a2).
+//! installs itself since N7.2a2), the clock table and `delay(9)` are
+//! `kernel::time::clock`'s and agtimer(4)'s (N7.2b2), and the IPI sender is a slot here (N7.2a2).
 //!
 //! ## Deviations
 //! - A pre-registration's record is never freed: the C frees it when its handler is

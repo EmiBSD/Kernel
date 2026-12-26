@@ -75,8 +75,7 @@
 //! `VOP_UNLOCK`, `dofstatat` around `namei`..`vput`, `__realpath` around `vfs_getcwd_common`
 //! and around `namei`..`vrele`); every other row runs under the lock `mi_syscall` takes.
 //!
-//! What is still `bsd`'s, through the glues (bridges.toml): a vnode file's operations and
-//! object (`FileGlue::vnode_file`, N8 with `Data`).
+//! A vnode file's operations and object are made through the glue (`FileGlue::vnode_file`).
 //!
 //! ## Deviations
 //! - `checkdirs` leaves the directories where they are when the new file system's root cannot

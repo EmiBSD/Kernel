@@ -88,7 +88,8 @@
 //!   witness; every other method may sleep and is never called under the lock.
 //! - `struct audio_attach_args`' `hwif`/`hdl` pair is [`AudioArgs::hw`], the constructor of
 //!   the driver's object; `cookie` (wskbd(4)'s key for the volume keys) is a `usize` compared
-//!   only for identity. midi(4)'s `midi_hw_if` is not a member: midi(4) is still `bsd`'s.
+//!   only for identity. midi(4)'s `midi_hw_if` is not a member: midi(4) is in `sys/frozen/`
+//!   until N10.
 //! - The `int` returns that are an errno are `Result<(), Errno>`; `display_name` takes the
 //!   name buffer as a slice.
 

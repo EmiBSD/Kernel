@@ -37,8 +37,8 @@ Everything in this repository (code, comments, docs, commits) is in English.
   two allowed items, the `#[unsafe(no_mangle)]` symbols `hal`'s assembly calls, one for a trap and
   one for the boot (decision 75; `unsafe` 2, `asm` 0, held by `unsafe-report --check` and `entry-check`), `sys/hal/` the only crate with
   `unsafe` blocks and assembly (the hardware and the runtime, every site with a `// SAFETY:`
-  proof, a ceiling that only the user raises), and `sys/bsd/`, an empty crate since
-  N9.14, deleted at N9. `abi` is linked into the kernel image
+  proof, a ceiling that only the user raises). LZ's tree, the crate `bsd`, is gone since
+  N9.15. `abi` is linked into the kernel image
   (decision 47) and holds no logic (`.claude/rules/abi.md`). Section 0 of that document and its one diagram are the
   only description of the architecture; `unsafe-core.toml` and the per-module `forbid` of v1
   are superseded.
@@ -61,7 +61,7 @@ lz/PINNED.md                 the LZ commit this tree is synced to (machine-read 
 lineage.toml                 native module -> LZ files and items, the source of truth for provenance
 lz-sync.toml                 one triage record per LZ commit after the pin
 unsafe-budget.toml           per-subsystem unsafe totals that `just ci` enforces
-sys/                         eight purpose directories (the user's layout of 2026-11-26, entry, and frozen)
+sys/                         seven directories: six by purpose (the user's layout of 2026-11-26, and entry), and frozen
   hal/                       crate `hal`: the hardware (arch/amd64, arch/arm64, moved here at N2) and the runtime; the ONLY unsafe
                              groups: sync/ mem/ ds/ cpu/ vm/ dev/ (docs/ARCHITECTURE.md)
   kernel/                    crate `kernel`: every decision of the OS, #![forbid(unsafe_code)] at the root
@@ -72,7 +72,6 @@ sys/                         eight purpose directories (the user's layout of 202
   lib/crypto/                crate `crypto`: OpenBSD's cryptographic primitives, one copy for crypto(9), IPsec, WireGuard and softraid (decision 59, N8.1); forbid, no state, no allocation; of `hal` only the wipe (hal-check C1); groups base/ cipher/ hash/ mac/ aead/ dh/
   lib/sysdefs/               crate `sysdefs`: OpenBSD's basic types, constants and #[repr(C)] ABI structures, the data under every layer (decision 54); forbid, no logic
                              the three leaf crates are grouped by purpose, root = lib.rs only (hal-check L1): sysdefs base/proc/sig/time/vm/file/fs/dev/net/netinet/netinet6, libkern string/mem/hash/rand, libz base/deflate/inflate/check
-  bsd/                       package `bsd`: what is left of the LZ tree, an empty lib.rs since N9.14, deleted by N9.15; LZ's sys/<x> was sys/bsd/<x>
   frozen/                    LZ's amd64 tree, ntfs(4) and the drivers arm64 does not configure: in no crate, not compiled, unchanged until N10 redesigns them (N9.0.4, decision 74); LZ's sys/<x> is sys/frozen/<x>
   boot/                      the boot loaders, separate binaries outside the zero-unsafe plan: libsa/ efi/ loader/ (boot(8)) arm64/ amd64/ (efiboot, with amd64's libsa files)
                              (LZ's sys/lib/libsa, sys/stand/{efi,boot}, sys/arch/<arch>/stand/*; libsa is the exception to decision 55)
@@ -121,8 +120,8 @@ Tool installation lives in `docs/SETUP.md` and needs the user's explicit go-ahea
 
 1. Pick: one module of the subsystem the roadmap names; `cargo xtask lz status` shows what is
    still inherited. Since v2 (`docs/ZERO_UNSAFE.md` section 0.3) a module is redesigned **into
-   `sys/kernel/`** from the C's behaviour, deleted from `bsd`, and reaches what has not moved
-   only through a bridge registered in `hal` (`bridges.toml`); the cycle is surveyor ->
+   `sys/kernel/`** from the C's behaviour; what is still in LZ's shape is under `sys/kernel/`
+   too, or frozen until N10 (`sys/frozen/`, whose bridges are `bridges.toml`'s); the cycle is surveyor ->
    planner -> redesigner -> reviewer -> integrate.
 2. Measure: `cargo xtask unsafe-report` for the subsystem, the smokes that cover the module, the
    `diff-openbsd` scenarios, a benchmark when performance is the point.

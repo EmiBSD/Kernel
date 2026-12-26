@@ -142,7 +142,7 @@
 //! unlocked, as the C's return unlocked. A slot holds a counted [`FileRef`]; a close takes
 //! the slot's reference out ([`fdremove`]) and drops it after the unlock ([`closef`]).
 //!
-//! What a table needs of the subsystems still in `bsd` (a file's object, `SIGPIPE`) is
+//! What a table needs of its files' objects, and `SIGPIPE`, is
 //! [`FileGlue`]'s, pledge's checks are [`crate::proc::pledge`]'s (N8.9c); a vnode file's
 //! record locks, `pathconf`, `VISTTY` and positioned-I/O checks are its kernel vnode's
 //! (`kernel::fs`, N5.3: `VOP_ADVLOCK`, `VOP_PATHCONF`, `v_flag`, `v_type`), reached through
@@ -673,8 +673,8 @@ impl<G> FiledescDev<G> {
     pub const NEW: Self = Self(PhantomData);
 }
 
-/// `fdplock(fdp)`: takes the table's lock for writing (`NET_ASSERT_UNLOCKED()`: the network
-/// lock is `bsd`'s; a holder that sleeps here under it is caught there).
+/// `fdplock(fdp)`: takes the table's lock for writing (`NET_ASSERT_UNLOCKED()`: a holder
+/// of the net lock that sleeps here is caught by that lock).
 pub fn fdplock<G: FileGlue>(fdp: &Filedesc<G>) -> FdGuard<'_, G> {
     FdGuard {
         fdp,

@@ -20,7 +20,7 @@
 //! ATA and SATA support in the kernel: OpenBSD's `sys/dev/ata/`. `atascsi` is the SCSI to ATA
 //! translation layer of the SATA controllers, `atascsi_host` its interface with them
 //! (`atascsi.h`), `pmreg` the SATA port multiplier's registers (N7.7b). ata(4), wd(4) and
-//! their headers stay in `bsd` until N10 (wdc(4) and pciide(4) are amd64's).
+//! their headers are in `sys/frozen/` until N10 (wdc(4) and pciide(4) are amd64's).
 
 pub mod atascsi;
 pub mod atascsi_host;

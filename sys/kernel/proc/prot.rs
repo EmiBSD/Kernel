@@ -65,8 +65,8 @@
 //! LZ: sys/kern/kern_prot.rs@3c62ede68802
 //!
 //! Each system call is a function of the thread and its typed arguments (`UserPtr<T>` for a
-//! user pointer), returning what the C puts in `retval[0]`; `bsd`'s `sysent[]` rows and the
-//! `abi` module's `Native` entries call them. The machine's TCB (`TCB_SET`, `TCB_GET`,
+//! user pointer), returning what the C puts in `retval[0]`; `kernel::api`
+//! calls them. The machine's TCB (`TCB_SET`, `TCB_GET`,
 //! `TCB_INVALID`, N4.8) is reached through the process glue; the routing tables are the
 //! kernel's (`kernel::net::rtable::rtable_exists`, N6.3b).
 //!
