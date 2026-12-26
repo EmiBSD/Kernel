@@ -348,9 +348,26 @@ struct shared {
 	int		main_spin;	/* how long the raced call waits, */
 	int		drop_spin;	/* and how long the drop */
 	int		pledged;	/* give up "exec", not root */
+	/* what drops() prints of a round that broke */
+	volatile int	line;		/* where it did first, */
+	volatile int	error;		/* and errno there */
+	volatile int	status;		/* the last that waitpid(2) gave */
+	volatile int	len;		/* of the watcher's sysctl(2) */
 };
 
 static struct shared *sh;
+
+/* A round broke here: keeps the first place that says so, with its errno. */
+static int
+broke(int line)
+{
+	int error = errno;
+
+	if (__sync_bool_compare_and_swap(&sh->line, 0, line))
+		sh->error = error;
+	return BROKEN;
+}
+#define BROKE()		broke(__LINE__)
 
 /*
  * What a forked child knows of the drop: private memory, in a page that is
@@ -392,7 +409,7 @@ static void *
 dropper(void *arg)
 {
 	if (drop(0) != 0)
-		_exit(BROKEN);
+		_exit(BROKE());
 	__sync_fetch_and_add(&sh->ready, 1);
 	if (arg != NULL) {
 		/* a fork(2): when its thread sleeps for the map */
@@ -403,7 +420,7 @@ dropper(void *arg)
 		spin(sh->drop_spin);
 	}
 	if (drop(1) != 0)
-		_exit(BROKEN);
+		_exit(BROKE());
 	known[1] = 1;
 	sh->returned = 1;
 	return NULL;
@@ -424,10 +441,11 @@ status_of(pid_t pid)
 	int status;
 
 	if (pid == -1 || waitpid(pid, &status, 0) != pid)
-		return BROKEN;
+		return BROKE();
+	sh->status = status;
 	if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT)
 		return HELD;
-	return WIFEXITED(status) ? WEXITSTATUS(status) : BROKEN;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : BROKE();
 }
 
 /*
@@ -444,7 +462,7 @@ map_holder(void *arg)
 	for (i = 0; i < HOLDS && !sh->returned; i++) {
 		if (mprotect(arg, HELDSZ, i % 2 ? PROT_READ | PROT_WRITE :
 		    PROT_READ) != 0)
-			_exit(BROKEN);
+			_exit(BROKE());
 		sh->holding = 1;
 	}
 	return NULL;
@@ -466,16 +484,16 @@ forkdrop_subject(void)
 	held = mmap(NULL, HELDSZ, PROT_READ | PROT_WRITE,
 	    MAP_ANON | MAP_PRIVATE, -1, 0);
 	if (held == MAP_FAILED)
-		return BROKEN;
+		return BROKE();
 	memset(held, 1, HELDSZ);
 	if ((pid = _thread_sys_fork()) == 0)
 		_exit(0);
 	if (status_of(pid) != 0)
-		return BROKEN;
+		return BROKE();
 	known[0] = 1;
 	if (pthread_create(&t, NULL, dropper, sh) != 0 ||
 	    pthread_create(&t, NULL, map_holder, held) != 0)
-		return BROKEN;
+		return BROKE();
 	await(&sh->ready, 2);
 	sh->start = 1;
 	await(&sh->holding, 1);
@@ -512,6 +530,9 @@ watcher(void *arg)
 			    (kp.p_pledge & PLEDGE_EXEC) == 0 :
 			    kp.p_ruid == NOBODY;
 			sh->sampled = 1;
+		} else {
+			sh->len = len;
+			BROKE();
 		}
 		_exit(0);
 	}
@@ -533,22 +554,22 @@ execdrop_subject(void)
 
 	/* the kill of pledge(2) leaves no core and no line on the terminal */
 	if (setrlimit(RLIMIT_CORE, &none) != 0 || setsid() == -1)
-		return BROKEN;
+		return BROKE();
 	execv("/nonexistent", argv);	/* its pages in */
 	if (pthread_create(&t, NULL, watcher, NULL) != 0)
-		return BROKEN;
+		return BROKE();
 	await(&sh->ready, 1);
 	if (sh->pledged && pledge("stdio rpath exec", NULL) != 0)
-		return BROKEN;
+		return BROKE();
 	if (pthread_create(&t, NULL, dropper, NULL) != 0)
-		return BROKEN;
+		return BROKE();
 	await(&sh->ready, 2);
 	sh->start = 1;
 	spin(sh->main_spin);
 	sh->early = sh->returned;
 	sh->go = 1;
 	execv(SELF, argv);
-	return BROKEN;
+	return BROKE();
 }
 
 /* What an exec's round was, from r, what became of its new program. */
@@ -556,7 +577,7 @@ static int
 exec_judged(int r)
 {
 	if (r == BROKEN || !sh->sampled)
-		return BROKEN;
+		return BROKE();
 	if (sh->seen && r == KEPT)
 		return KEPT;
 	return sh->early ? EARLY : sh->seen ? HELD : LATE;
@@ -608,8 +629,11 @@ drops(int rounds)
 		if (r < 0 || r >= NRESULTS)
 			r = BROKEN;
 		n[k][r]++;
-		if (r == BROKEN)
-			broken++;
+		if (r == BROKEN && broken++ < 8)
+			printf("thrtest: %s round %d broke: line %d errno %d,"
+			    " status 0x%x, early %d sampled %d seen %d len %d\n",
+			    names[k], i / 3, sh->line, sh->error, sh->status,
+			    sh->early, sh->sampled, sh->seen, sh->len);
 	}
 	check("drops ran", broken, 0);
 	for (k = 0; k < 3; k++) {
