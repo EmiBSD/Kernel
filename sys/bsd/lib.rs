@@ -47,5 +47,4 @@ compile_error!(
 
 pub mod conf;
 pub mod kern;
-pub mod net;
 /* </CODE> */

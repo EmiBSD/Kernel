@@ -157,20 +157,17 @@
 //!   "an interface without one" deviation is gone: every interface has it.
 //! - `nd6_resolve(ifp, rt, m, dst, desten)` takes the packet (`MbufBox`) and gives it back on
 //!   success (`Err(EAGAIN)`: kept on the hold queue; any other error: freed), the destination a
-//!   `SockaddrView`; the `Inet` bridge's leg and `bsd`'s `unsafe` over `dst` (decision 82's
-//!   second block) go: `ether_resolve` calls it directly. Its solicitation asks the bridge for
-//!   the net lock's proof (`Inet::with_net_held`, the leg `ether_resolve`'s broadcast copy
-//!   uses: a driver's output carries none), which `panic(9)`s without a holding where the C
-//!   asserts nothing. No path reaches it so (N6.5b's review): every output of an IPv6 packet
-//!   holds the net lock, shared or exclusive, as in the C: `ip6_output`'s callers (the sockets
-//!   under their lock, the protocol inputs and timers, `ip6_forward`, pf's route-to, the
-//!   tunnels through `ip6_send`'s task, `NET_LOCK_SHARED` or `NET_LOCK`), ND's own held packets
-//!   (`nd6_output_held`, under it) and `bpfwrite` (which takes it around the output); a new
-//!   path without it would stop here rather than run unlocked. The one C path that reaches
-//!   the solicitation without the net lock is MPLS over an IPv6 gateway, from `mpe(4)` and
+//!   `SockaddrView`; `bsd`'s `unsafe` over `dst` (decision 82's second block) goes:
+//!   `ether_resolve` calls it directly. Its solicitation is sent under the net lock's proof
+//!   that the driver's output carries (`net`, N9.14): a path without the lock does not
+//!   compile. Every output of an IPv6 packet holds the net lock, shared or exclusive, as in
+//!   the C: `ip6_output`'s callers (the sockets under their lock, the protocol inputs and
+//!   timers, `ip6_forward`, pf's route-to, the tunnels through `ip6_send`'s task,
+//!   `NET_LOCK_SHARED` or `NET_LOCK`), ND's own held packets (`nd6_output_held`, under it)
+//!   and `bpfwrite` (which takes it around the output). The one C path that reaches the
+//!   solicitation without the net lock is MPLS over an IPv6 gateway, from `mpe(4)` and
 //!   `mpw(4)`'s start routines (`ether_resolve`'s `AF_MPLS` case, if_ethersubr.c:272-292):
-//!   MPLS is not configured at the pin, and the slice that configures it must give that path
-//!   the proof or take the lock there, or `with_net_held` panics (SCAFFOLDING's row).
+//!   MPLS is not configured at the pin, and the slice that configures it takes the lock there.
 //!   `nd6_rtrequest` (`ether_rtrequest`'s), `nd6_ifattach` and `nd6_ifdetach` (the interface
 //!   layer's) and DAD, the expiry timer and `nd6_purge` (in6's and in6_ifattach's, N6.5a's
 //!   temporary legs) are called directly.
@@ -256,7 +253,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::log::{LOG_DEBUG, LOG_INFO};
 use crate::base::prf::{Str, log, printf};
 use crate::base::task::{Task, task_add};
-use crate::net::if_::{IFNETLIST, IfRef, if_output_ml, ifaof_ifpforaddr, net_tq, with_net_held};
+use crate::net::if_::{IFNETLIST, IfRef, if_output_ml, ifaof_ifpforaddr, net_tq};
 use crate::net::if_ethersubr::{ether_map_ipv6_multicast, ether_sprintf};
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
@@ -1727,7 +1724,7 @@ pub fn nd6_cache_lladdr(
             // fail:
             nd6_free(&rt, ifp, i_am_router, router, net);
         }
-        CacheStep::Output(ml) => nd6_output_held(ifp, &rt, ml),
+        CacheStep::Output(ml) => nd6_output_held(ifp, &rt, ml, net),
     }
     // rtfree(rt): the handle's drop
 }
@@ -1738,10 +1735,15 @@ pub fn nd6_cache_lladdr(
 /// dropped. Only a hold of the output itself moves the total meanwhile (the exclusive net lock
 /// keeps every other `nd6_resolve` out), so the record is reached again only then (ARP's
 /// `arpcache`'s shape).
-pub(crate) fn nd6_output_held(ifp: &'static Ifnet, rt: &PoolArc<Rtentry>, mut ml: MbufList) {
+pub(crate) fn nd6_output_held(
+    ifp: &'static Ifnet,
+    rt: &PoolArc<Rtentry>,
+    mut ml: MbufList,
+    net: &NetHeld<'_>,
+) {
     let len = ml_len(&ml);
     let before = ln_hold_total.load(Ordering::Relaxed);
-    let _ = if_output_ml(ifp, &mut ml, rt.dest_view(), Some(&**rt));
+    let _ = if_output_ml(ifp, &mut ml, rt.dest_view(), Some(&**rt), net);
     let mut purged = 0;
     if ln_hold_total.load(Ordering::Relaxed) != before {
         let g = ND6_MTX.lock();
@@ -1785,6 +1787,7 @@ pub fn nd6_resolve(
     m: MbufBox,
     dst: SockaddrView<'_>,
     desten: &mut [u8; ETHER_ADDR_LEN],
+    net: &NetHeld<'_>,
 ) -> Result<MbufBox, Errno> {
     // A `sockaddr_in6` (the IPv6 output's destination; the bridge leg's check, kept).
     if dst.bytes().len() < SIN6_SIZE {
@@ -1811,7 +1814,7 @@ pub fn nd6_resolve(
                 Errno::EHOSTUNREACH
             });
         };
-        nd6_resolve_ll(ifp, rt, m, dst, desten)
+        nd6_resolve_ll(ifp, rt, m, dst, desten, net)
     })
 }
 
@@ -1829,6 +1832,7 @@ fn nd6_resolve_ll(
     m: MbufBox,
     dst: SockaddrView<'_>,
     desten: &mut [u8; ETHER_ADDR_LEN],
+    net: &NetHeld<'_>,
 ) -> Result<MbufBox, Errno> {
     // Address resolution or Neighbor Unreachability Detection for the next hop. At this point,
     // the destination of the packet must be a unicast or an anycast address(i.e. not a
@@ -1928,10 +1932,8 @@ fn nd6_resolve_ll(
     drop(g);
 
     if let Some(saddr6) = solicit {
-        // A driver's output carries no proof of the net lock: the bridge's, from the holding
-        // every IPv6 output path has (the module's redesign: the callers, as the C's).
         let dst6 = sin6_addr_of(dst);
-        with_net_held(|net| nd6_ns_output(ifp, None, &dst6, Some(&saddr6), false, net));
+        nd6_ns_output(ifp, None, &dst6, Some(&saddr6), false, net);
     }
     Err(Errno::EAGAIN)
 }
@@ -2278,20 +2280,20 @@ pub(crate) mod tests {
         m
     }
 
-    /// `nd6_resolve` of a packet to `dst` through `rt`, under the net lock held detached (the
-    /// solicitation asks the bridge for its proof).
+    /// `nd6_resolve` of a packet to `dst` through `rt`, under the net lock.
     fn resolve(ifp: &'static Ifnet, rt: &Rtentry, dst: In6Addr) -> Result<[u8; 6], Errno> {
         let s = sin6_bytes(&dst);
         let mut desten = [0u8; ETHER_ADDR_LEN];
-        hal::sync::netlock::lock();
-        let r = nd6_resolve(
-            ifp,
-            Some(rt),
-            packet_to(dst),
-            SockaddrView::new(&s).expect("a view"),
-            &mut desten,
-        );
-        hal::sync::netlock::unlock();
+        let r = crate::net::if_::tests::netted(|net| {
+            nd6_resolve(
+                ifp,
+                Some(rt),
+                packet_to(dst),
+                SockaddrView::new(&s).expect("a view"),
+                &mut desten,
+                net,
+            )
+        });
         r.map(|m| {
             drop(m);
             desten

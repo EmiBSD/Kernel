@@ -364,7 +364,7 @@ pub fn in6_ifattach_linklocal(
     }
 
     if ifp.if_flags.get() & IFF_LOOPBACK != 0 {
-        if_addrhooks_run(ifp);
+        net.with(|n| if_addrhooks_run(ifp, n));
         return Ok(()); // No need to install a connected route.
     }
 
@@ -374,7 +374,7 @@ pub fn in6_ifattach_linklocal(
     }
 
     net.with(|n| connected_route(&ifa, ifp, flags, n))?;
-    if_addrhooks_run(ifp);
+    net.with(|n| if_addrhooks_run(ifp, n));
 
     Ok(())
 }
@@ -505,7 +505,7 @@ pub fn in6_ifdetach(ifp: &'static Ifnet, net: &NetHeld<'_>) {
             return;
         }
         in6_purgeaddr(ifa, net);
-        if_addrhooks_run(ifp);
+        if_addrhooks_run(ifp, net);
     });
 
     // Remove neighbor management table. Must be called after purging addresses.

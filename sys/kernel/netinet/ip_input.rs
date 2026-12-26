@@ -3289,7 +3289,7 @@ pub(crate) mod tests {
             f.extend_from_slice(payload);
             let m = m_devget(&f, 0).expect("a frame");
             m.m_pkthdr().ph_ifidx.set(ifp.if_index.get());
-            locked(|net| ether_input(ifp, m, None, Some(net)));
+            locked(|net| ether_input(ifp, m, None, net));
         };
 
         // route add default 10.0.2.2: its next hop is the gateway's ARP entry.

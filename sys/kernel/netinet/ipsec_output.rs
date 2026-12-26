@@ -833,6 +833,7 @@ pub(crate) mod testout {
             m: MbufBox,
             dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             let ph = m.m_pkthdr();
             self.sent.lock().expect("sent").push(Sent {

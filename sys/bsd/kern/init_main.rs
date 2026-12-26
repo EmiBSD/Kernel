@@ -98,7 +98,6 @@ use core::ptr;
 use core::sync::atomic::Ordering;
 
 use crate::conf::param::{HZ, INITIALVNODES, NMBCLUST, TICK, TICK_NSEC};
-use crate::net::if_::ifinit;
 use crate::unported;
 use hal::arch::current::param::PAGE_SIZE;
 use hal::ds::pin::pin_static;
@@ -126,7 +125,7 @@ use kernel::fs::subr::vref;
 use kernel::fs::vops::{VFS_ROOT, vop_unlock};
 use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
 use kernel::net::domain::soinit;
-use kernel::net::if_::{softnet_init, softnet_percpu};
+use kernel::net::if_::{ifinit, softnet_init, softnet_percpu};
 use kernel::net::mbuf::{mbcpuinit, mbinit};
 use kernel::proc::cred::{CredRef, Ucred};
 use kernel::proc::fork::Start;

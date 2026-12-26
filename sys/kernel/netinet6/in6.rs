@@ -168,8 +168,7 @@
 //! - The driver's `SIOCSIFADDR` gets a zeroed `struct ifreq` image where the C passes the
 //!   `struct in6_ifaddr` (`kernel::netinet::in_`'s D-14: no driver ported at the pin reads
 //!   it).
-//! - MLD's `ip6_output` goes through an `Inet` leg until the output path moves (N6.5c;
-//!   docs/SCAFFOLDING.md); the C's calls into ND are the kernel's since N6.5b.
+//! - MLD's `ip6_output` and the C's calls into ND are the kernel's own (N6.5b, N6.5c).
 //!
 //! ## Redesign
 //! - The address `ioctl`s over the request's bytes: LZ's `unsafe fn`s over `caddr_t data`
@@ -533,7 +532,7 @@ fn in6_ioctl_change_ifaddr(cmd: u64, data: &mut [u8], ifp: &'static Ifnet) -> Re
                 break 'err Err(Errno::EADDRNOTAVAIL);
             };
             hal::sync::netlock::lend_detached(|net| in6_purgeaddr(&ia6, net));
-            if_addrhooks_run(ifp);
+            hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
             Ok(())
         } else {
             // SIOCAIFADDR_IN6
@@ -592,13 +591,13 @@ fn in6_ioctl_change_ifaddr(cmd: u64, data: &mut [u8], ifp: &'static Ifnet) -> Re
             }
 
             if !newifaddr {
-                if_addrhooks_run(ifp);
+                hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
                 break 'err Ok(());
             }
 
             let plen = in6_mask2len(&ia6_maskin6(ia6), None);
             if ifp.if_flags.get() & IFF_LOOPBACK != 0 || plen == 128 {
-                if_addrhooks_run(ifp);
+                hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
                 break 'err Ok(()); // No need to install a connected route.
             }
 
@@ -620,7 +619,7 @@ fn in6_ioctl_change_ifaddr(cmd: u64, data: &mut [u8], ifp: &'static Ifnet) -> Re
             if let Err(e) = error {
                 break 'err Err(e);
             }
-            if_addrhooks_run(ifp);
+            hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
             Ok(())
         }
     };
@@ -1807,6 +1806,7 @@ pub(crate) mod tests {
             _m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             Ok(())
         }

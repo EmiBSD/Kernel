@@ -569,7 +569,7 @@ fn in_ioctl_set_ifaddr(cmd: u64, data: &mut [u8], ifp: &'static Ifnet) -> Result
     hal::sync::netlock::lend_detached(|net| in_ifscrub(ifp, &ia, net));
     let error = in_ifinit(ifp, &ia, &sin, created);
     if error.is_ok() {
-        if_addrhooks_run(ifp);
+        hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
     }
 
     hal::sync::klock::kernel_unlock();
@@ -688,7 +688,7 @@ fn in_ioctl_change_ifaddr(cmd: u64, data: &mut [u8], ifp: &'static Ifnet) -> Res
                     // creation reference is forgotten, so it stays allocated, as there.
                     core::mem::forget(c);
                 }
-                if_addrhooks_run(ifp);
+                hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
                 Ok(())
             }
             SIOCDIFADDR => {
@@ -699,7 +699,7 @@ fn in_ioctl_change_ifaddr(cmd: u64, data: &mut [u8], ifp: &'static Ifnet) -> Res
                 // happen atomically? What should happen to a packet that was routed after the
                 // scrub but before the other steps?
                 hal::sync::netlock::lend_detached(|net| in_purgeaddr(&ia, net));
-                if_addrhooks_run(ifp);
+                hal::sync::netlock::lend_detached(|net| if_addrhooks_run(ifp, net));
                 Ok(())
             }
 
@@ -1168,7 +1168,7 @@ pub fn in_ifdetach(ifp: &'static Ifnet, net: &NetHeld<'_>) {
             return;
         }
         in_purgeaddr(ifa, net);
-        if_addrhooks_run(ifp);
+        if_addrhooks_run(ifp, net);
     });
 
     if ifp.if_xflags.get() & IFXF_AUTOCONF4 != 0 {
@@ -1241,6 +1241,7 @@ mod tests {
             m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&crate::net::route::Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             let mut v = vec![0u8; m.m_pkthdr().len.get() as usize];
             m_copydata(&m, 0, &mut v);

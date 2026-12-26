@@ -34,7 +34,7 @@
 //! before interrupts and before any other CPU runs:
 //!
 //! - [`hal_bridges_first`], the first thing the image does (`stand`'s `kernel_start`): what the
-//!   early init itself may need and what reads nothing. The seven take-once tokens, so no other
+//!   early init itself may need and what reads nothing. The six take-once tokens, so no other
 //!   code can hold one; the console table, `printf(9)` and the debugger, so a line, a panic or
 //!   `boot -d` before `main()` goes where it goes later.
 //! - [`hal_bridges_register`], by `stand::start_kernel` after the early init and the banner and
@@ -92,10 +92,6 @@ pub fn hal_bridges_first() {
     // a disk driver's copies of a busy buffer's data the kernel has only as an address
     // (BufRef::data_read/data_write), taken here for the same reason.
     kernel::fs::buf::buf_kcopy_take();
-    // And the publisher of the interface addresses' storage (hal::ds::link::SaToken, N6.3a): the
-    // kernel's interface layer copies what a link names, so only bsd's internet protocols,
-    // which own that storage, may make one name it; taken here for the same reason.
-    crate::net::if_var::sa_token_take();
     // The console (N7.9b1): the kernel's console table, whose `cn_tab` the machine's
     // attach code selects; `bsd` only registers it while the kernel cannot (N9).
     let _ = hal::bridges::register_console(&kernel::dev::cons::CONSOLE);

@@ -1241,6 +1241,7 @@ impl NetDriver for WgSoftc {
         m: MbufBox,
         dst: SockaddrView<'_>,
         _rt: Option<&Rtentry>,
+        _net: &NetHeld<'_>,
     ) -> Result<(), Errno> {
         wg_output(self, ifp, m, dst.family())
     }
@@ -3991,6 +3992,7 @@ mod tests {
             m: MbufBox,
             _dst: SockaddrView<'_>,
             _rt: Option<&Rtentry>,
+            _net: &NetHeld<'_>,
         ) -> Result<(), Errno> {
             lock(&self.sent).push(bytes(&m));
             Ok(())

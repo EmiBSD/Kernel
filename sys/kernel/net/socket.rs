@@ -1170,8 +1170,8 @@ pub fn solock<G: ProcGlue>(so: &Socket<G>) -> SoLocked<'_> {
 /// The lock `bsd`'s caller holds C-style on an internet socket (`solock(so)` of `bsd`'s
 /// adapters: the net lock, with or without a detached holding of `so_lock`), lent as a
 /// witness for a request that wants one (`sobind`, `soconnect`, `solisten` of nfs and `bsd`'s
-/// tests, nfs's send). The caller lends its proof of the net lock, `net`
-/// (`SaToken::lend_net`), which the witness carries for [`SoLocked::inet`]
+/// tests, nfs's send). The caller lends its proof of the net lock, `net`,
+/// which the witness carries for [`SoLocked::inet`]
 /// and never lets go (a wait or an unlock under it is `panic(9)`). The
 /// caller's detached holding of `so_lock` is attached for the
 /// request and detached back by the drop; without one, the caller holds the net lock

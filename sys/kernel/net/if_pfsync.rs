@@ -864,6 +864,7 @@ impl NetDriver for Pfsync {
         m: MbufBox,
         _dst: SockaddrView<'_>,
         _rt: Option<&Rtentry>,
+        _net: &NetHeld<'_>,
     ) -> Result<(), Errno> {
         drop(m);
         Err(Errno::EAFNOSUPPORT)
@@ -4631,6 +4632,7 @@ pub(crate) mod tests {
                 _: MbufBox,
                 _: SockaddrView<'_>,
                 _: Option<&Rtentry>,
+                _: &NetHeld<'_>,
             ) -> Result<(), Errno> {
                 let sc = self.sc.get().expect("set");
                 let locks = [PF_STATE_LIST_RWL.status(), sc.sc_bulk_snd.status()];
@@ -5896,7 +5898,7 @@ pub(crate) mod tests {
         let m = pfsync_mbuf(16, 0).expect("an mbuf");
         let dst = crate::net::route::tests::sin([10, 0, 3, 2]);
         let dst = SockaddrView::new(&dst).expect("an address");
-        let r = sc.output(&sc.sc_if, m, dst, None);
+        let r = crate::net::if_::tests::netted(|net| sc.output(&sc.sc_if, m, dst, None, net));
         assert_eq!(r, Err(Errno::EAFNOSUPPORT));
         assert_eq!(MBUFPL.nout(), out);
     }

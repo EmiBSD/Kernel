@@ -151,8 +151,7 @@
 //! N6.3a: storage `bsd` owned and published with the `hal::ds::link::SaToken`, written only
 //! under the exclusive net lock on its word). It is gone since N8.7, when enc(4), the last
 //! address `bsd` owned, became the kernel's: every record copies its own words by atomic loads
-//! (`SaWords::read`). The token is left for `SaToken::lend_net`, whose proofs are exact by
-//! `hal::sync::netlock`'s own checks and rest on no premise.
+//! (`SaWords::read`); the token went at N9.14, with `bsd`'s last use of it.
 //!
 //! A device mapping (`hal::dev::mmio::Mmio`, N7.0) is a sixth: the kernel map's token maps a
 //! physical range as device registers (`KernelMapper::map_device`) at a virtual range its

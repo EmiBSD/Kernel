@@ -183,7 +183,7 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use crate::assert::kpanic;
 use crate::base::task::Task;
 use crate::net::if_::unhandled_af;
-use crate::net::if_var::{AtomicBytes, AtomicCell, IfgRef, Ifnet};
+use crate::net::if_var::{AddrHook, AtomicBytes, AtomicCell, IfgRef, Ifnet};
 use crate::net::pf::delay::PF_PKTDELAY_PL;
 use crate::net::pf::pf_table::PfrRadix;
 use crate::net::pf::pfvar_priv::{
@@ -602,7 +602,7 @@ pub struct PfiKif {
     /// `pfik_tzero`, `pfik_flags_new` and the five counts (PF).
     pub run: ExclGuarded<PfiKifRun>,
     /// `pfik_ah_cookie`: the address hook (PF).
-    pub pfik_ah_cookie: ExclGuarded<Option<MBox<Task>>>,
+    pub pfik_ah_cookie: ExclGuarded<Option<MBox<AddrHook>>>,
     /// `pfik_ifp` (PF).
     pub pfik_ifp: ExclGuarded<Option<&'static Ifnet>>,
     /// `pfik_group` (PF).

@@ -243,10 +243,10 @@ use hal::cpu::intr::IPL_NET;
 use hal::cpu::trap::Faulted;
 use hal::ds::link::{Link, PtrWord, SaBytes, SaWords};
 use hal::ds::list::ListEntry;
-use hal::ds::pinlist::PinList;
+use hal::ds::pinlist::{PinEntry, PinList};
 use hal::mem::malloc::{MArc, MArray, MBox};
 use hal::mem::peek::Peek;
-use hal::mem::pool::ArcSlot;
+use hal::mem::pool::{AnyArc, ArcSlot};
 use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::{NetHeld, NetReader};
 use hal::sync::once::OnceStatic;
@@ -676,12 +676,12 @@ pub trait NetDriver: Sync + 'static {
         crate::net::if_::if_enqueue_ifq(ifp, m)
     }
 
-    /// `if_input`: a received packet, with the softnet's stack (`None`: the caller holds the
-    /// net lock and wants it handled at once). Default: the interface's link layer's
+    /// `if_input`: a received packet, with the softnet's stack (`None`: the caller wants it
+    /// handled at once), under the net lock (`net`). Default: the interface's link layer's
     /// ([`link_input`]: `ether_input` as `ether_ifattach` fills the C's slot), `panic(9)`
     /// without one (the C calls through NULL).
-    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
-        link_input(ifp, m, ns);
+    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>, net: &NetHeld<'_>) {
+        link_input(ifp, m, ns, net);
     }
 
     /// `if_bpf_mtap`: tap `m` to the tap the interface's bpf(4) word `if_bpf` names; `true`
@@ -713,7 +713,8 @@ pub trait NetDriver: Sync + 'static {
     }
 
     /// `if_output(ifp, m, dst, rt)`: `m` sent toward `dst` through route `rt` (N6.3b,
-    /// D-N6.3b-11: `ether_output`, `looutput`, the tunnels' outputs). Default: the
+    /// D-N6.3b-11: `ether_output`, `looutput`, the tunnels' outputs), under the net lock
+    /// (`net`, the proof address resolution and a broadcast's local copy need). Default: the
     /// interface's link layer's ([`link_output`]: `ether_output`, which `ether_ifattach`
     /// installs when the driver set none), `panic(9)` without one (the C calls through NULL).
     fn output(
@@ -722,8 +723,9 @@ pub trait NetDriver: Sync + 'static {
         m: MbufBox,
         dst: crate::net::proto::SockaddrView<'_>,
         rt: Option<&crate::net::route::Rtentry>,
+        net: &NetHeld<'_>,
     ) -> Result<(), Errno> {
-        link_output(ifp, m, dst, rt)
+        link_output(ifp, m, dst, rt, net)
     }
 }
 
@@ -754,17 +756,20 @@ pub trait Cloner: Sync + 'static {
 /// a driver's own handler wins and the link layer's is the C's filled slot. The C's
 /// `if_ll_output` has no method: only `#ifdef MPLS` code writes it, and nothing reads it.
 pub trait LinkLayer: Sync + 'static {
-    /// `if_output(ifp, m, dst, rt)` of the link layer: encapsulate `m` for `dst` and send it.
+    /// `if_output(ifp, m, dst, rt)` of the link layer: encapsulate `m` for `dst` and send it,
+    /// under the net lock (`net`).
     fn output(
         &self,
         ifp: &'static Ifnet,
         m: MbufBox,
         dst: crate::net::proto::SockaddrView<'_>,
         rt: Option<&crate::net::route::Rtentry>,
+        net: &NetHeld<'_>,
     ) -> Result<(), Errno>;
 
-    /// `if_input(ifp, m, ns)` of the link layer: a received frame to its protocol.
-    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>);
+    /// `if_input(ifp, m, ns)` of the link layer: a received frame to its protocol, under the
+    /// net lock (`net`).
+    fn input(&self, ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>, net: &NetHeld<'_>);
 
     /// `if_rtrequest(ifp, req, rt)` of the link layer, under the net lock (`net`).
     fn rtrequest(
@@ -783,9 +788,10 @@ pub fn link_output(
     m: MbufBox,
     dst: crate::net::proto::SockaddrView<'_>,
     rt: Option<&crate::net::route::Rtentry>,
+    net: &NetHeld<'_>,
 ) -> Result<(), Errno> {
     if let Some(&l) = ifp.if_link.get() {
-        return l.output(ifp, m, dst, rt);
+        return l.output(ifp, m, dst, rt, net);
     }
     drop(m);
     ifp.if_xname
@@ -794,9 +800,9 @@ pub fn link_output(
 
 /// [`NetDriver::input`]'s default: the interface's link layer's `input`, `panic(9)` without
 /// one (the C's call through a NULL `if_input`).
-pub fn link_input(ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>) {
+pub fn link_input(ifp: &'static Ifnet, m: MbufBox, ns: Option<&mut Netstack>, net: &NetHeld<'_>) {
     if let Some(&l) = ifp.if_link.get() {
-        l.input(ifp, m, ns);
+        l.input(ifp, m, ns, net);
         return;
     }
     drop(m);
@@ -814,6 +820,55 @@ pub fn link_rtrequest(
 ) {
     if let Some(&l) = ifp.if_link.get() {
         l.rtrequest(ifp, req, rt, net);
+    }
+}
+
+/// The function of an address hook: its argument, lent for the call, and the proof of the net
+/// lock every caller of `if_addrhooks_run` holds.
+pub type AddrHookFn = fn(&AnyArc, &NetHeld<'_>);
+
+/// An address change hook: the C's `struct task` on `if_addrhooks`, which no task queue ever
+/// runs, so its function is given what its caller has, the proof of the net lock (N9.14). Its
+/// function and its argument are fixed when it is made.
+pub struct AddrHook {
+    /// `t_entry`: the link on the interface's list.
+    entry: PinEntry<AddrHook>,
+    /// `t_func` and `t_arg`; `None` in a walk's cursor alone.
+    body: Option<(AddrHookFn, AnyArc)>,
+}
+
+hal::pin_adapter!(
+    /// An interface's address hooks, through `AddrHook::entry`.
+    pub AddrHookChain: AddrHook, entry
+);
+
+impl AddrHook {
+    /// `task_set(t, func, arg)`: a hook that calls `func` with `arg`, which it holds.
+    pub const fn new(func: AddrHookFn, arg: AnyArc) -> Self {
+        Self {
+            entry: PinEntry::new(),
+            body: Some((func, arg)),
+        }
+    }
+
+    /// Whether the hook is on an interface's list.
+    #[cfg(any(test, feature = "doubles"))]
+    pub fn is_linked(&self) -> bool {
+        self.entry.is_linked()
+    }
+
+    /// A walk's place on the list, which every walk steps over.
+    pub(crate) const fn cursor() -> Self {
+        Self {
+            entry: PinEntry::new(),
+            body: None,
+        }
+    }
+
+    /// The copy a walk runs once it has let go of the list's mutex: the argument stays while
+    /// it runs, whoever takes the hook off meanwhile.
+    pub(crate) fn work(&self) -> Option<(AddrHookFn, AnyArc)> {
+        self.body.clone()
     }
 }
 
@@ -861,7 +916,7 @@ pub struct IfRt {
     /// lists, at the same level, taken by no other path): keeps the three hook lists.
     pub(crate) hooks_mtx: Mutexed<()>,
     /// \[I\] `if_addrhooks`: address change callbacks.
-    pub(crate) if_addrhooks: PinList<TaskChain>,
+    pub(crate) if_addrhooks: PinList<AddrHookChain>,
     /// \[I\] `if_linkstatehooks`: link change callbacks.
     pub(crate) if_linkstatehooks: PinList<TaskChain>,
     /// \[I\] `if_detachhooks`: detach callbacks.
