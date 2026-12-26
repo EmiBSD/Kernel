@@ -82,7 +82,7 @@
 //!   backend's deviations).
 //! - N3.1 commit 8: `pmap_map_stolen`'s choice of protection by section, for the image's
 //!   pages ([`image_page_prot`]), the checks the bootstrap makes of the section bounds the
-//!   boot glue passes ([`image_layout_ok`]) and how many level-3 tables they take
+//!   boot code passes ([`image_layout_ok`]) and how many level-3 tables they take
 //!   ([`image_ptps`]), and the `TCR_EL1` the switch to the kernel's tables runs under while
 //!   its identity table is in `TTBR0_EL1` ([`tcr_identity`]). N3.1 commit 8b: `ap_bits_kern`
 //!   ([`AP_BITS_KERN`]) and the kernel leaf every page the pmap maps outside `pmap_enter`

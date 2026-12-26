@@ -111,33 +111,24 @@ pub fn selftest_lend() -> Option<LegacyLend> {
     LEND.lock().take()
 }
 
-/// `pmap_init`: the pmap's own pools, once the page system is up. arm64 then leaves the boot's
-/// identity map: every device is mapped in the kernel's half since [`pmap_bootstrap`], so the
-/// lower half gets its registers for user space.
+/// `pmap_init`: the pmap's own pools, once the page system is up. The boot's identity map is
+/// then left behind: every device is mapped in the kernel's half since [`pmap_bootstrap`], so
+/// the lower half gets its registers for user space (arm64).
 pub fn pmap_init() {
     hal::vm::pmap::init();
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    hal::arch::arm64::pmap::init_lower_half();
+    hal::vm::pmap::init_lower_half();
 }
 
 /// `pmap_postinit`: what the pmap sets up once the virtual memory system runs, before the first
 /// return to user mode: arm64's trampoline tables. The machine's `cpu_startup` calls it once.
 pub fn pmap_postinit() {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    hal::arch::arm64::pmap::postinit();
+    hal::vm::pmap::postinit();
 }
 
 /// `pmap_virtual_space`: the kernel's virtual space the pmap has not used, once the page
 /// system has stolen its memory; it is uvm's from this call on.
 pub fn pmap_virtual_space() -> (Vaddr, Vaddr) {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    {
-        hal::arch::arm64::pmap::stolen_bounds()
-    }
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
-    {
-        hal::vm::pmap::virtual_space()
-    }
+    hal::vm::pmap::stolen_bounds()
 }
 
 /// The context switch's token; panics before [`pmap_bootstrap`].
