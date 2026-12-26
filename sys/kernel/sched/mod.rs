@@ -329,6 +329,9 @@
 //!   `deadproc_mutex` is held, where the C takes `ps_mtx` before it: the lock order is
 //!   `deadproc_mutex` -> `ps_mtx`, and nothing takes them the other way (`sched_exit` inserts
 //!   after `exit1` left `ps_mtx`; the reaper holds neither when it takes `deadproc_mutex`).
+//! - `sleep_signal_check` looks for a stop and joins it under one hold of `ps_mtx`, and one that
+//!   takes a stop signal asks first whether a stop may start now (`stop_put_off`); the C does
+//!   neither (docs/OPENBSD_BUGS.md 1362 to 1364, and `kernel::sig`'s deviations).
 //!
 //! ## Redesign
 //! - LZ's three files keep the run queues in each `struct cpu_info`'s `schedstate_percpu` and
@@ -2483,7 +2486,10 @@ pub fn set_curpriority<G: ProcGlue>(p: &Thread<G>) {
 /// (the running thread): `EINTR` or `ERESTART` for a signal to deliver (as its action says),
 /// `ERESTART` or the stop for a suspension; a stop asked before the sleep (`after_sleep`
 /// false) is done here, the thread left `SSTOP` for the switch.
-fn sleep_signal_check<G: ProcGlue>(p: &Thread<G>, after_sleep: bool) -> Result<(), Errno> {
+pub(crate) fn sleep_signal_check<G: ProcGlue>(
+    p: &Thread<G>,
+    after_sleep: bool,
+) -> Result<(), Errno> {
     let pr = p.process();
     let mut ctx = Sigctx::default();
 
