@@ -697,6 +697,10 @@ fn in_force<G: ProcGlue>(pr: &Process<G>) -> u64 {
 /// stay stopped until `exit1` ends them: let go, one of them could take the `SIGABRT`, sent to
 /// the process, before `p` looks for it, and `p` would go back to its program. Either way the
 /// caller has no stop left to clear.
+///
+/// One of them may have been refused itself, and have killed the process, while `p` waited for
+/// it to stop. No promise is left then, but the program gave up none: `p` dies as well, and
+/// the terminal, which has that thread's line, gets no other.
 pub(crate) fn pledge_recheck<G: ProcGlue>(p: &Thread<G>, code: i32) -> Result<(), Errno> {
     if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE == 0 {
         return Ok(());
@@ -708,7 +712,16 @@ pub(crate) fn pledge_recheck<G: ProcGlue>(p: &Thread<G>, code: i32) -> Result<()
     if promised_error(p) || !p.has_sibling() {
         single_thread_clear(p);
     }
-    Err(pledge_fail(p, error, covers))
+    if p.process().ps_acflag.get() & APLEDGE == 0 {
+        return Err(pledge_fail(p, error, covers));
+    }
+    let Some(p) = G::thread_pin(p) else {
+        kpanic(format_args!("pledge_recheck: the glue pins no thread"))
+    };
+    kernel_lock();
+    sigabort(p);
+    kernel_unlock();
+    Err(error)
 }
 
 /// `parsepledges`: the flags of the promises at the user address `promises`; `EINVAL` for a
@@ -1554,7 +1567,7 @@ pub(crate) mod tests {
     use crate::proc::{
         enternewpgrp, pgrp_alloc, process_alloc, procinit, session_alloc, thread_alloc,
     };
-    use crate::sig::{setsigvec, siginit, test_sigacts};
+    use crate::sig::{Sigctx, cursig, setsigvec, siginit, test_sigacts};
     use crate::testutil::{self, TestFileData, test_vnode};
     use crate::tty::pty::PtsDev;
     use crate::tty::{TtyRef, ttioctl, ttsetwater, ttychars, ttymalloc};
@@ -2317,6 +2330,73 @@ pub(crate) mod tests {
         assert_ne!(sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE, 0);
         assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGABRT));
         assert_eq!(sibling.p_siglist.load(Ordering::Relaxed), 0);
+    }
+
+    /// A second thread of `w`'s process, stopped, so that nothing is waited for, and pinned.
+    fn stopped_sibling(w: &World) -> &'static Thread<Pg> {
+        let sibling: &'static PoolBox<Thread<Pg>> =
+            Box::leak(Box::new(thread_alloc::<Pg>(w.p.process_ref())));
+        testutil::pin_thread::<Pg>(sibling);
+        sibling.set_stat(SSTOP);
+        let pr = w.process();
+        pr.ps_threads
+            .insert_tail(&mut pr.ps_mtx.lock(), pin_static::<Thread<Pg>>(sibling));
+        pr.ps_threadcnt.set(2);
+        sibling
+    }
+
+    /// The signal that `t` finds on its way back to its program.
+    fn takes(t: &'static Thread<Pg>) -> i32 {
+        Pg::set_curproc(Some(t));
+        cursig(t, &mut Sigctx::default(), false)
+    }
+
+    /// A call that waited for its siblings and finds its promise given up by one that has
+    /// exited since dies alone, with no stop left behind, as at the start of a call.
+    #[test]
+    fn a_refusal_after_the_wait_leaves_no_stop_to_one_thread() {
+        let w = World::new();
+        let (p, pr) = (w.pledged(PLEDGE_STDIO | PLEDGE_EXEC).p, w.process());
+        assert_eq!(single_thread_set(p, SINGLE_UNWIND), Ok(()));
+        assert_eq!(pledge_recheck(p, SYS_execve), Ok(()));
+        assert!(
+            core::ptr::eq(pr.ps_single.get(), p),
+            "the caller's to clear"
+        );
+        pr.ps_pledge.store(PLEDGE_STDIO, Ordering::Relaxed);
+        assert_eq!(pledge_recheck(p, SYS_execve), Err(Errno::EPERM));
+        assert!(pr.ps_single.get().is_null());
+        assert_eq!(pr.ps_flags.load(Ordering::Relaxed) & PS_SINGLEUNWIND, 0);
+        assert_eq!(
+            w.shown().trim_end(),
+            format!("prog[77]: pledge \"exec\", syscall {SYS_execve}")
+        );
+        assert_eq!(takes(p), SIGABRT);
+    }
+
+    /// A call that waits for a sibling which breaks a promise meanwhile dies too, and the
+    /// terminal shows the sibling's line alone: "exec" was never given up.
+    #[test]
+    fn a_process_killed_during_the_wait_is_not_refused_twice() {
+        let w = World::new();
+        let (p, pr) = (w.pledged(PLEDGE_STDIO | PLEDGE_EXEC).p, w.process());
+        let sibling = stopped_sibling(&w);
+        sibling.p_pledge_syscall.set(SYS_kill);
+        assert_eq!(single_thread_set(p, SINGLE_UNWIND), Ok(()));
+        Pg::set_curproc(Some(sibling));
+        assert_eq!(
+            pledge_fail(sibling, Errno::EPERM, PLEDGE_PROC),
+            Errno::EPERM
+        );
+        assert_eq!(
+            w.shown().trim_end(),
+            format!("prog[77]: pledge \"proc\", syscall {SYS_kill}")
+        );
+        Pg::set_curproc(Some(p));
+        assert_eq!(pledge_recheck(p, SYS_execve), Err(Errno::EPERM));
+        assert_eq!(w.shown(), "");
+        assert!(core::ptr::eq(pr.ps_single.get(), p), "they stay stopped");
+        assert_eq!(takes(p), SIGABRT);
     }
 
     #[test]

@@ -91,8 +91,10 @@
 //!   ([`statfs_mnt`]; `Mount::stat` and `Mount::with_stat`).
 //! - [`getvnode`] returns the file instead of filling `*fpp`; [`dorenameat`]'s `error = -1`
 //!   ("the same file: nothing to do") is a flag.
-//! - `sys_unveil`'s body after `single_thread_set` is `unveil_path`, so that every exit
-//!   reaches `single_thread_clear`; the pathname buffer is a `PathBuf` given back on drop.
+//! - `sys_unveil`'s body after `single_thread_set` is `unveil_path`, so that every exit of it
+//!   reaches `single_thread_clear`; the pathname buffer is a `PathBuf` given back on drop. The
+//!   one exit before it, a refusal by `pledge_recheck`, has done with the stop itself: it keeps
+//!   the other threads of a killed process stopped.
 //! - `unveil(2)` asks whether its process still unveils, and takes its promises and its
 //!   credentials, once the other threads have stopped (`unveil_alone`). The C does so only
 //!   before it waits for them: a path is added after a sibling's `unveil(NULL, NULL)` had
