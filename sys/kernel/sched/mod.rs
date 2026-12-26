@@ -2487,28 +2487,36 @@ fn sleep_signal_check<G: ProcGlue>(p: &Thread<G>, after_sleep: bool) -> Result<(
     let pr = p.process();
     let mut ctx = Sigctx::default();
 
-    if let Err(err) = sig::proc_suspend_check(p, true) {
-        if err != Errno::EWOULDBLOCK {
-            return Err(err);
+    loop {
+        if let Err(err) = sig::proc_suspend_check(p, true) {
+            if err != Errno::EWOULDBLOCK {
+                return Err(err);
+            }
+
+            // requested to stop
+            if !after_sleep {
+                let g = pr.ps_mtx.lock();
+                sig::process_suspend_signal(pr, &g);
+
+                let h = sched_lock();
+                p.set_stat(SSTOP);
+                drop(h);
+                drop(g);
+            }
         }
 
-        // requested to stop
-        if !after_sleep {
-            let g = pr.ps_mtx.lock();
-            sig::process_suspend_signal(pr, &g);
-
-            let h = sched_lock();
-            p.set_stat(SSTOP);
-            drop(h);
-            drop(g);
+        let signo = sig::cursig(p, &mut ctx, true);
+        if signo == 0 {
+            return Ok(());
         }
-    }
-
-    let signo = sig::cursig(p, &mut ctx, true);
-    if signo != 0 {
         if ctx.sig_stop {
             if !after_sleep {
                 let g = pr.ps_mtx.lock();
+                // Another thread was first, with a stop or with a hold: look again.
+                if sig::stop_put_off(p, signo, &g) {
+                    drop(g);
+                    continue;
+                }
                 pr.ps_xsig.set(signo);
                 // This is for stop signals delivered before sleep_setup() was called. We need
                 // to do the full dance here before going to sleep.
@@ -2525,14 +2533,14 @@ fn sleep_signal_check<G: ProcGlue>(p: &Thread<G>, after_sleep: bool) -> Result<(
                 drop(h);
                 drop(g);
             }
-        } else if ctx.sig_intr && !ctx.sig_ignore {
-            return Err(Errno::EINTR);
-        } else {
-            return Err(Errno::ERESTART);
+            return Ok(());
         }
+        return Err(if ctx.sig_intr && !ctx.sig_ignore {
+            Errno::EINTR
+        } else {
+            Errno::ERESTART
+        });
     }
-
-    Ok(())
 }
 
 /// `sleep_finish(nsecs, do_sleep)`: sleeps (or not) after `sleep_setup`; returns the
