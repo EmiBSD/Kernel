@@ -1545,6 +1545,7 @@ mod tests {
         // The second vnode's table is empty: an operation asked of it would say so.
         let (vp, other) = (new(), getnewvnode(VT_NON, None, &NOTHING).unwrap());
         vp.set_vtype(VDIR);
+        other.set_vtype(VREG);
         let cr = Ucred::new();
         let cred = Cred::real(&cr);
         let mut va = Vattr::new();
