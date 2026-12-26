@@ -44142,7 +44142,7 @@ notes = "N9.0.10b: <sys/syslog.h>'s priorities, facilities, options and LIOCSFD,
 rust = "sys/lib/sysdefs/proc/proc_.rs"
 lz = ["sys/sys/proc.rs"]
 status = "redesigned"
-notes = "N9.0.10b: what <sys/proc.h> shows a program (TU_*, PS_*, the thread states, P_*, THREAD_PID_OFFSET), taken from kernel::proc (and the copies in kernel::vm::meter and hal::cpu::thread) and bound to the C header by c_abi!; not PS_BITS and P_BITS, whose first byte is not the header's"
+notes = "N9.0.10b: what <sys/proc.h> shows a program (TU_*, PS_*, the thread states, P_*, THREAD_PID_OFFSET), taken from kernel::proc (and the copies in kernel::vm::meter and hal::cpu::thread) and bound to the C header by c_abi!; PS_BITS and P_BITS with the header's base, \"\\20\" in octal, which LZ wrote as 32"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/acct.rs"

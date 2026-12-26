@@ -59,8 +59,7 @@
 //! Upstream: sys/sys/proc.h @ 3ce1f3f79392
 //! LZ: sys/sys/proc.rs@e8249449d905
 //!
-//! `PS_BITS` and `P_BITS` are not here: `kernel::proc`'s do not agree with the header (their
-//! first byte), and nothing reads them. `struct process`, `struct proc` and what the header keeps for the kernel (`PSI_*`, `PID_MAX`,
+//! `struct process`, `struct proc` and what the header keeps for the kernel (`PSI_*`, `PID_MAX`,
 //! `TID_MASK`, `FORK_*`, `SINGLE_*`, ...) are `kernel::proc`'s.
 //!
 //! ## Redesign
@@ -68,6 +67,8 @@
 //!   thread states had three definitions (`hal`'s switch and `kernel::vm::meter` had theirs). A
 //!   constant has the type of the field it is written to: `ps_flags` an `unsigned int`,
 //!   `p_flag` an `int`, `p_stat` a `char`.
+//! - N9.0.10b: the base of [`PS_BITS`] and [`P_BITS`] is the header's `"\20"`, 16 in octal; LZ
+//!   wrote 32. Their one reader in the C, ddb's `proc_printit`, is a stub here.
 //! - `c_abi!` binds every public item to its C name, and `crate::check` holds its value to the
 //!   header's in every build.
 
@@ -145,6 +146,14 @@ pub const PS_STOPPED: u32 = 0x4000_0000;
 /// `PS_TRAPPED`: stopped due to tracing event.
 pub const PS_TRAPPED: u32 = 0x8000_0000;
 
+/// `PS_BITS`: the `%b` format of `ps_flags`: the base, then each flag's bit and name.
+pub const PS_BITS: &[u8] =
+    b"\x10\x01CONTROLT\x02EXEC\x03INEXEC\x04EXITING\x05SUGID\x06SUGIDEXEC\x07PPWAIT\
+    \x08ISPWAIT\x09PROFIL\x0aTRACED\x0bWAITED\x0cCOREDUMP\x0dSINGLEEXIT\x0eSINGLEUNWIND\
+    \x0fNOZOMBIE\x10STOPPING\x11SYSTEM\x12EMBRYO\x13ZOMBIE\x14NOBROADCASTKILL\x15PLEDGE\
+    \x17EXECPLEDGE\x18ORPHAN\x19CHROOT\x1bITIMER\x1dWAITEVENT\x1eCONTINUED\x1fSTOPPED\
+    \x20TRAPPED";
+
 /// `PS_FLAGS_INHERITED_ON_FORK`.
 pub const PS_FLAGS_INHERITED_ON_FORK: u32 =
     PS_SUGID | PS_SUGIDEXEC | PS_PLEDGE | PS_EXECPLEDGE | PS_CHROOT;
@@ -198,6 +207,12 @@ pub const P_THREAD: i32 = 0x0400_0000;
 pub const P_SUSPSIG: i32 = 0x0800_0000;
 /// `P_CPUPEG`: do not move to another cpu.
 pub const P_CPUPEG: i32 = 0x4000_0000;
+
+/// `P_BITS`: the `%b` format of `p_flag`.
+pub const P_BITS: &[u8] =
+    b"\x10\x01INKTR\x02PROFPEND\x03ALRMPEND\x04SIGSUSPEND\x05CANTSLEEP\x06INSCHED\x08SINTR\
+    \x0aSYSTEM\x0bTIMEOUT\x0cTIMEOUTRAN\x0dTRACESINGLE\x0eWEXIT\x10OWEUPC\x14SUSPSINGLE\
+    \x1bTHREAD\x1cSUSPSIG\x1fCPUPEG";
 
 /// `THREAD_PID_OFFSET`.
 pub const THREAD_PID_OFFSET: Pid = 100_000;
@@ -268,6 +283,40 @@ mod tests {
         assert!(p.iter().all(|b| b.count_ones() == 1));
         let all = p.iter().fold(0, |a, b| a | b);
         assert_eq!(all.count_ones() as usize, p.len());
+    }
+
+    /// The names a `%b` format gives the bits set in `v`, as `kprintf` reads it: the base, then
+    /// for each bit its number from 1 and its name.
+    fn names(bits: &[u8], v: u32) -> std::vec::Vec<&str> {
+        assert_eq!(bits[0], 16, "printed in hexadecimal");
+        let mut out = std::vec::Vec::new();
+        let mut rest = &bits[1..];
+        while let [bit, tail @ ..] = rest {
+            let end = tail.iter().position(|&c| c <= 32).unwrap_or(tail.len());
+            if v & (1 << (bit - 1)) != 0 {
+                out.push(core::str::from_utf8(&tail[..end]).unwrap());
+            }
+            rest = &tail[end..];
+        }
+        out
+    }
+
+    #[test]
+    fn the_formats_name_the_flags() {
+        assert_eq!(names(PS_BITS, PS_CONTROLT), ["CONTROLT"]);
+        assert_eq!(
+            names(
+                PS_BITS,
+                PS_ISPWAIT | PS_COREDUMP | PS_EXECPLEDGE | PS_TRAPPED
+            ),
+            ["ISPWAIT", "COREDUMP", "EXECPLEDGE", "TRAPPED"]
+        );
+        assert_eq!(names(PS_BITS, u32::MAX).len(), 29);
+        assert_eq!(
+            names(P_BITS, (P_INKTR | P_SINTR | P_SYSTEM | P_CPUPEG) as u32),
+            ["INKTR", "SINTR", "SYSTEM", "CPUPEG"]
+        );
+        assert_eq!(names(P_BITS, u32::MAX).len(), 17);
     }
 
     #[test]

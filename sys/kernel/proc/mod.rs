@@ -306,17 +306,6 @@ pub const PSI_PROFILE: u16 = 0x0004;
 /// `BOGO_PC`: an address that can't be in userspace or kernelspace (`ps_kbind_addr`).
 pub const BOGO_PC: usize = usize::MAX;
 
-/// `PS_BITS`: the `%b` format of `ps_flags`.
-/// Not the header's: its first byte, the base, is `"\20"` in octal (16, hexadecimal), here
-/// 32 as LZ wrote it. Nothing reads it yet (N9.0.10b).
-pub const PS_BITS: &[u8] = b"\x20\x01CONTROLT\x02EXEC\x03INEXEC\x04EXITING\x05SUGID\x06SUGIDEXEC\x07PPWAIT\x08ISPWAIT\x09PROFIL\x0aTRACED\x0bWAITED\x0cCOREDUMP\x0dSINGLEEXIT\x0eSINGLEUNWIND\x0fNOZOMBIE\x10STOPPING\x11SYSTEM\x12EMBRYO\x13ZOMBIE\x14NOBROADCASTKILL\x15PLEDGE\x17EXECPLEDGE\x18ORPHAN\x19CHROOT\x1bITIMER\x1dWAITEVENT\x1eCONTINUED\x1fSTOPPED\x20TRAPPED";
-
-/* Status values. */
-
-/*
- * These flags are per-thread and kept in p_flag
- */
-
 /// `Thread::p_copyfault`: a fault waits for whom it must, as the C's.
 pub const COPYFAULT_OFF: i32 = 0;
 /// A vnode lock is held across a copy: a fault that would wait for another thread fails.
@@ -326,11 +315,6 @@ pub const COPYFAULT_TRIPPED: i32 = 2;
 /// [`COPYFAULT_ARMED`], and a fault has failed for a page that a process has to bring in,
 /// which may be waiting for that vnode lock.
 pub const COPYFAULT_SERVED: i32 = 3;
-
-/// `P_BITS`: the `%b` format of `p_flag`.
-/// Not the header's: its first byte, the base, is `"\20"` in octal (16, hexadecimal), here
-/// 32 as LZ wrote it. Nothing reads it yet (N9.0.10b).
-pub const P_BITS: &[u8] = b"\x20\x01INKTR\x02PROFPEND\x03ALRMPEND\x04SIGSUSPEND\x05CANTSLEEP\x06INSCHED\x08SINTR\x0aSYSTEM\x0bTIMEOUT\x0cTIMEOUTRAN\x0dTRACESINGLE\x0eWEXIT\x10OWEUPC\x14SUSPSINGLE\x1bTHREAD\x1cSUSPSIG\x1fCPUPEG";
 
 /*
  * We use process IDs <= PID_MAX; PID_MAX + 1 must also fit in a pid_t,
