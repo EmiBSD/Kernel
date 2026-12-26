@@ -26,10 +26,10 @@
  * were ported. Every check prints one line; the last is
  * "thrtest: all ok" or "thrtest: N failures".
  *
- * It then stops, continues and kills a process with two threads, one of
- * which keeps stopping the other for an execve(2) that fails
- * (docs/OPENBSD_BUGS.md 1362 and 1363): whoever sends the signals must be
- * told of a stop, and one SIGKILL must do.
+ * It then stops, continues and kills a process with two threads
+ * (docs/OPENBSD_BUGS.md 1362 to 1365): one keeps stopping the other for an
+ * execve(2) that fails, or both keep falling asleep. Whoever sends the
+ * signals must be told of a stop, and one SIGKILL must do.
  *
  * As root it then races fork(2) and execve(2) against a setresuid(2)
  * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027), and execve(2)
@@ -626,6 +626,42 @@ execer(void *arg)
 	return arg;
 }
 
+/* Asleep nearly always, in a sleep that a signal or an execer() ends. */
+static void *
+napper(void *arg)
+{
+	struct timespec ts = { 0, 1 };
+
+	__sync_fetch_and_add(&sh->ready, 1);
+	while (getppid() != 1)
+		nanosleep(&ts, NULL);
+	_exit(0);
+	return arg;
+}
+
+static int token[2];		/* a pipe with one byte in it */
+
+/* Two of these fall asleep and wake each other all the time. */
+static void *
+passer(void *arg)
+{
+	char c;
+
+	__sync_fetch_and_add(&sh->ready, 1);
+	while (getppid() != 1)
+		if (read(token[0], &c, 1) == 1)
+			write(token[1], &c, 1);
+	_exit(0);
+	return arg;
+}
+
+/* The threads of a round, the main one first. */
+static void *(*const pairs[][2])(void *) = {
+	{ caller, execer }, { execer, caller }, { execer, napper },
+	{ passer, passer }
+};
+#define NPAIRED		((int)(sizeof(pairs) / sizeof(pairs[0])))
+
 /* Whether pid, or its stop with WUNTRACED, comes to waitpid(2) in time. */
 static int
 comes(pid_t pid, int *status, int options)
@@ -644,7 +680,7 @@ comes(pid_t pid, int *status, int options)
 }
 
 /* What became of a process that was stopped and killed. */
-enum { DIED, UNTOLD, TWICE, NEVER, NENDS };
+enum { DIED, UNTOLD, TWICE, NEVER, OTHER, NENDS };
 
 static int
 stop_and_kill(pid_t pid, int round)
@@ -661,25 +697,30 @@ stop_and_kill(pid_t pid, int round)
 	told = comes(pid, &status, WUNTRACED) && WIFSTOPPED(status);
 	kill(pid, SIGCONT);
 	spin(turns);
-	/* a stop that has no time to end */
+	/* a stop that has no time to end, and one that comes too late */
 	kill(pid, SIGSTOP);
 	spin(turns / 8);
 	kill(pid, SIGKILL);
-	if (comes(pid, &status, 0))
+	spin(abs(delay_of(round / NPAIRED)) / 8);
+	kill(pid, SIGSTOP);
+	if (comes(pid, &status, 0)) {
+		if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+			return OTHER;
 		return told ? DIED : UNTOLD;
+	}
 	kill(pid, SIGKILL);
 	return comes(pid, &status, 0) ? TWICE : NEVER;
 }
 
 /*
  * Whichever thread is the younger is the one that a signal to the process
- * looks for, so the two change places from round to round. A process that
- * nothing ends stays behind: one is enough.
+ * looks for, so caller() and execer() change places from round to round. A
+ * process that nothing ends stays behind: one is enough.
  */
 static void
 stops(int rounds)
 {
-	int n[NENDS] = { 0 }, i, r = DIED;
+	int n[NENDS] = { 0 }, error, i, r = DIED;
 	char what[64];
 	pthread_t t;
 	pid_t pid;
@@ -687,30 +728,40 @@ stops(int rounds)
 	for (i = 0; i < rounds && r != NEVER; i++) {
 		memset(sh, 0, sizeof(*sh));
 		if ((pid = fork()) == 0) {
-			if (pthread_create(&t, NULL, i % 2 ? caller : execer,
-			    NULL) != 0) {
-				sh->ready = 2;
-				_exit(1);
-			}
-			(i % 2 ? execer : caller)(NULL);
+			if (pipe(token) != 0 || write(token[1], "", 1) != 1)
+				error = errno;
+			else
+				error = pthread_create(&t, NULL,
+				    pairs[i % NPAIRED][1], NULL);
+			if (error == 0)
+				pairs[i % NPAIRED][0](NULL);
+			sh->error = error;
+			sh->ready = 2;
+			_exit(1);
 		}
 		if (pid == -1) {
 			check("stophold fork", errno, 0);
 			return;
 		}
 		await(&sh->ready, 2);
+		if (sh->error != 0) {
+			check("stophold round's threads", sh->error, 0);
+			waitpid(pid, NULL, 0);
+			return;
+		}
 		n[r = stop_and_kill(pid, i)]++;
 		if (r != DIED)
 			printf("thrtest: stophold round %d: %s\n", i,
 			    r == UNTOLD ? "nobody was told of the stop" :
 			    r == TWICE ? "it took a second SIGKILL" :
+			    r == OTHER ? "it ended, but not of SIGKILL" :
 			    "no SIGKILL ends it");
 	}
 	printf("thrtest: stophold ended %d of %d rounds: %d not told, "
-	    "%d killed twice, %d not killed\n", n[DIED], i, n[UNTOLD],
-	    n[TWICE], n[NEVER]);
+	    "%d killed twice, %d not killed, %d ended otherwise\n", n[DIED], i,
+	    n[UNTOLD], n[TWICE], n[NEVER], n[OTHER]);
 	snprintf(what, sizeof(what), "stophold %d rounds", rounds);
-	check(what, n[UNTOLD] + n[TWICE] + n[NEVER], 0);
+	check(what, i - n[DIED], 0);
 }
 
 static void

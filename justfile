@@ -3585,9 +3585,9 @@ fuse_steps := disk_login + " " + \
 # 40 to 53 for forkdrop, 90 to 94 for the others, none wrong. With the sys/kernel of 54165d9b1,
 # before the fixes, `thrtest 3 10` met in 4, 8 and 9 rounds and 4, 8 and 7 were wrong; the whole
 # recipe ends there in the panic of row 1027, `chgproccnt: procs < 0`. Before those races, 100 rounds
-# of stophold (1362 and 1363): SIGSTOP, SIGCONT and SIGKILL to a process whose one thread keeps
-# stopping the other for an execve(2) that fails. The sender must be told of a stop and need no
-# second SIGKILL. MP, `{{smp}}`; LZ's
+# of stophold (1362 to 1365): SIGSTOP, SIGCONT and SIGKILL to a process of two threads, of which one
+# keeps stopping the other for an execve(2) that fails, or both keep falling asleep. The sender must
+# be told of a stop, and one SIGKILL must end the process. MP, `{{smp}}`; LZ's
 # `--timeout 400`. Part of `smoke`.
 smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/thrtest" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/thrtest" } else { "" } }} || \
