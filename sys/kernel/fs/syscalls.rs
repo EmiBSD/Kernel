@@ -91,13 +91,16 @@
 //!   ([`statfs_mnt`]; `Mount::stat` and `Mount::with_stat`).
 //! - [`getvnode`] returns the file instead of filling `*fpp`; [`dorenameat`]'s `error = -1`
 //!   ("the same file: nothing to do") is a flag.
-//! - `sys_unveil`'s body after `single_thread_set` is `unveil_path`, so that every exit
-//!   reaches `single_thread_clear`; the pathname buffer is a `PathBuf` given back on drop.
+//! - `sys_unveil`'s body after `single_thread_set` is `unveil_path`, so that every exit of it
+//!   reaches `single_thread_clear`; the pathname buffer is a `PathBuf` given back on drop. The
+//!   one exit before it, a refusal by `pledge_recheck`, has done with the stop itself: it keeps
+//!   the other threads of a killed process stopped.
 //! - `unveil(2)` asks whether its process still unveils, and takes its promises and its
 //!   credentials, once the other threads have stopped (`unveil_alone`). The C does so only
 //!   before it waits for them: a path is added after a sibling's `unveil(NULL, NULL)` had
 //!   returned, and the lookup goes by a promise and by ids that are given up
-//!   (docs/OPENBSD_BUGS.md 1048).
+//!   (docs/OPENBSD_BUGS.md 1048). A promise given up ends the call as the C's does when it
+//!   starts: killed, its other threads stay stopped.
 //! - `option FIFO` is not configured (`miscfs/fifofs` is not ported): `mkfifo` answers
 //!   `EOPNOTSUPP` as the C does without it (`tools/xtask/diff-openbsd/expected.toml`,
 //!   `syscalls/probes#6`).
@@ -194,6 +197,7 @@ use sysdefs::proc::pledge::{
 };
 use sysdefs::proc::proc_::{PS_CHROOT, PS_PLEDGE};
 use sysdefs::proc::resource::RLIMIT_FSIZE;
+use sysdefs::proc::syscall::SYS_unveil;
 use sysdefs::proc::unistd::{R_OK, SEEK_SET, W_OK, X_OK};
 use sysdefs::sig::signal::SIGXFSZ;
 use sysdefs::time::_time::Timespec;
@@ -240,7 +244,7 @@ use crate::file::descrip::{
 use crate::file::uio::Uio;
 use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileRef, LockOwner, foffset};
 use crate::proc::cred::CredRef;
-use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_refresh};
+use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_recheck};
 use crate::proc::resource::lim_cur_proc;
 use crate::proc::{ProcGlue, SINGLE_UNWIND, Thread, suser};
 use crate::sig::{psignal, single_thread_clear, single_thread_set};
@@ -1093,7 +1097,7 @@ fn unveil_alone<G: ProcGlue>(
     let _ = single_thread_set(p, SINGLE_UNWIND);
 
     refreshcreds(p);
-    pledge_refresh(p);
+    pledge_recheck(p, SYS_unveil)?;
     let error = if p.process().ps_uvdone.get() {
         Err(Errno::EPERM)
     } else {
@@ -3105,8 +3109,9 @@ mod tests {
     use sysdefs::file::stat::{S_IFLNK, S_IFREG};
     use sysdefs::fs::mount::MNT_UNMOUNT;
     use sysdefs::proc::pledge::{PLEDGE_ERROR, PLEDGE_STDIO};
+    use sysdefs::proc::proc_::{P_SUSPSINGLE, SSTOP};
     use sysdefs::proc::unistd::{_PC_LINK_MAX, _PC_PATH_MAX};
-    use sysdefs::sig::signal::sigmask;
+    use sysdefs::sig::signal::{SIGABRT, sigmask};
 
     use super::*;
     use crate::file::FileOps;
@@ -4977,6 +4982,34 @@ mod tests {
         assert!(!testfs::any_locked());
         unveil_destroy(pr);
         assert_eq!(usecounts(), before);
+    }
+
+    /// The kill of an `unveil` whose promise a sibling gave up while it waited is its own thread's
+    /// to die of: the sibling, which could take the signal first, stays stopped.
+    #[test]
+    fn an_unveil_that_kills_keeps_the_siblings_stopped() {
+        let (_g, p) = test_thread();
+        let _ = listed(p);
+        testutil::pin_thread(p); // for the signal
+        let pr = p.process();
+        // Stopped in a sleep, so that nothing is waited for.
+        let sibling = hal::ds::pin::pin_static(hal::mem::pool::PoolBox::leak(
+            crate::proc::thread_alloc::<Pg>(p.process_ref()),
+        ));
+        sibling.p_wchan.set(1);
+        sibling.set_stat(SSTOP);
+        pr.ps_threads.insert_tail(&mut pr.ps_mtx.lock(), sibling);
+        pr.ps_threadcnt.set(2);
+        pr.ps_pledge.store(PLEDGE_STDIO, Ordering::Relaxed);
+        pr.ps_flags.fetch_or(PS_PLEDGE, Ordering::Relaxed);
+        p.p_pledge.set(Some(PLEDGE_STDIO | PLEDGE_UNVEIL)); // the system call's check
+
+        assert_eq!(unveil_alone(p, up(0, b"/a"), b"r"), Err(Errno::EPERM));
+        assert_eq!(pr.ps_uvvcount.get(), 0);
+        assert_ne!(pr.ps_siglist.load(Ordering::Relaxed) & sigmask(SIGABRT), 0);
+        assert!(ptr::eq(pr.ps_single.get(), p), "for exit1 to end them");
+        assert_ne!(sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE, 0);
+        assert_eq!(sibling.stat(), SSTOP);
     }
 
     /// `getvnode` (vfs_syscalls.c:3208-3230): EBADF for no descriptor, EINVAL for a file
