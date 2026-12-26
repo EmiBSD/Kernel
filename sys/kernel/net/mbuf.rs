@@ -624,12 +624,6 @@ impl MTag {
         }
     }
 
-    /// `(t + 1)`'s address: the tag's data; never dereferenced here. `bsd`'s adapters read
-    /// and wrote through it; nothing has called it since they went (N9.13).
-    pub fn data(&self) -> *mut u8 {
-        self.data.as_ptr().cast::<u8>()
-    }
-
     /// The tag's data, a copy (`m_tag_copy`'s source).
     pub fn bytes(&self) -> [u8; PACKET_TAG_MAXSIZE] {
         self.data.get()
