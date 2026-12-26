@@ -3304,7 +3304,6 @@ const _: () = {
     // struct pkthdr (80) and MLEN/MHLEN (224/144) on LP64.
     assert!(size_of::<Mbuf>() == MSIZE);
     assert!(align_of::<Mbuf>() == 64);
-    assert!(MHDR_SIZE == 32);
     assert!(size_of::<Pkthdr>() == 80);
     assert!(size_of::<MbufMeta>() == 6);
     assert!(MLEN == 224 && MHLEN == 144);

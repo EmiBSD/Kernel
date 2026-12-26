@@ -59,7 +59,9 @@
 //!
 //! What this does not see: a type that a listed header shows a program and no module binds. Most
 //! are the kernel's insides, shown for kvm(3) (`struct mbuf`, `struct tcpcb`, `struct proc`), and
-//! have a shape of their own here under the C's name.
+//! have a shape of their own here under the C's name. Nor, since the definitions are read line by
+//! line and by name, a constant that a macro makes (`pub const $n: ..`), or a variant of a Rust
+//! `enum` that carries a header enumerator's value under a name of Rust's.
 //!
 //! No side is taken at its word. A hole of ours, or a field called ours, that lies where the C
 //! has a member is an error (clang's list of each type's members says so, [`cover`]); so is a
