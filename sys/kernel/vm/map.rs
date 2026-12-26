@@ -349,7 +349,9 @@
 //!   two; `munmap`, `mprotect` and `fork` pause between two entries, and `uvm_map_clean` at
 //!   each entry and at every 16,384 pages of one. The process's own map stays locked in the
 //!   first three (busy in the last), so whoever reads that map waits for the thread to run
-//!   again: its other threads' faults, and `ps(1)` for its arguments. The end of an address
+//!   again: its other threads' faults, and `ps(1)` for its arguments. [`uvm_unmap_detach`],
+//!   which holds no lock, pauses after each entry that had a part of an amap whose pages are
+//!   counted one by one (row 1368). The end of an address
 //!   space pauses between two of its page tables too (row 1093).
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
 //!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
@@ -3766,9 +3768,10 @@ pub fn uvm_unmap_detach(deadq: &mut DeadQueue, flags: i32) {
         let h = entry.handles_owned();
 
         // Drop reference to amap, if we've got one.
-        if let Some(amap) = &h.amap {
-            amap_unref(amap, h.pageoff as usize, slots, flags & AMAP_REFALL != 0);
-        }
+        let counted = match &h.amap {
+            Some(amap) => amap_unref(amap, h.pageoff as usize, slots, flags & AMAP_REFALL != 0),
+            None => false,
+        };
 
         // Drop reference to our backing object, if we've got one.
         if issubmap {
@@ -3782,6 +3785,11 @@ pub fn uvm_unmap_detach(deadq: &mut DeadQueue, flags: i32) {
 
         // uvm_mapent_free(entry): the box goes back to its pool.
         drop(entry);
+
+        // Not the C's: the entries of one amap in many parts follow its counts once each.
+        if counted {
+            sched_pause();
+        }
     }
 }
 
@@ -9782,6 +9790,82 @@ pub(crate) mod tests {
             "an amap that holds none is not walked"
         );
         sane(map);
+        uvmspace_free(vm);
+    }
+
+    /// Row 1368: at the end of an entry that has a part of an amap whose pages are counted one by
+    /// one there is a pause, with nothing locked, beside the one that `munmap`'s own walk makes
+    /// between two entries; at the end of one that has a whole amap, or none, there is not.
+    #[test]
+    fn the_parts_of_one_amap_go_with_pauses() {
+        const PARTS: usize = 40;
+        let _g = setup();
+        let vm = user_vmspace();
+        let map = &vm.vm_map;
+        let p = thread(908);
+        let va = 0x10_0000_0000;
+        let anon = |at: usize, len: usize| {
+            let mut at = at;
+            uvm_mapanon(map, &mut at, len, 0, anon_flags(UVM_FLAG_FIXED)).expect("mapanon");
+        };
+        let touch = |at: usize| {
+            uvm_fault(map, at, VM_FAULT_INVALID, PROT_READ | PROT_WRITE, None).expect("a page");
+        };
+        let unmap = |len: usize| {
+            let before = testutil::sched_pauses();
+            uvm_unmap(map, va, va + len);
+            testutil::sched_pauses() - before
+        };
+        let walk = PARTS as u32 - 1;
+
+        // No amap at all, then one of its own for each.
+        for touched in [false, true] {
+            for i in 0..PARTS {
+                let at = va + 2 * i * PAGE_SIZE;
+                anon(at, PAGE_SIZE);
+                if touched {
+                    touch(at);
+                }
+            }
+            assert_eq!(unmap(2 * PARTS * PAGE_SIZE), walk, "touched: {touched}");
+        }
+
+        // One amap in as many parts, by the access of every other page.
+        anon(va, PARTS * PAGE_SIZE);
+        touch(va);
+        for at in (va..va + PARTS * PAGE_SIZE).step_by(2 * PAGE_SIZE) {
+            uvm_map_protect(&p, map, at, at + PAGE_SIZE, PROT_READ, 0, false, false)
+                .expect("mprotect");
+        }
+        let amap = {
+            let g = map.lock_read();
+            let e = g.lookup(va).expect("an entry");
+            assert_eq!(e.end(), va + PAGE_SIZE, "not split");
+            e.handles(g.witness()).amap.clone().expect("an amap")
+        };
+        assert_eq!(amap.refs(), PARTS as i32);
+        let hook = {
+            let (vm, amap) = (vm.clone(), amap.clone());
+            let seen = std::rc::Rc::new(core::cell::Cell::new(0));
+            let last = std::rc::Rc::clone(&seen);
+            let f = move || {
+                assert_eq!(amap.lock().status(), 0, "the amap is locked in a pause");
+                if amap.refs() < PARTS as i32 {
+                    // An entry has gone: its map is unlocked, for whoever waits for it.
+                    drop(vm.vm_map.lock_read());
+                    seen.set(seen.get() + 1);
+                }
+            };
+            (f, last)
+        };
+        testutil::on_sched_pause(Some(std::boxed::Box::new(hook.0)));
+        let paused = unmap(PARTS * PAGE_SIZE);
+        testutil::on_sched_pause(None);
+        // The last part has the last reference: the amap goes, and its counts with it.
+        assert_eq!((paused, hook.1.get()), (2 * walk, walk));
+        assert_eq!(map.pmap().resident_count(), 0);
+        sane(map);
+        drop(amap);
         uvmspace_free(vm);
     }
 
