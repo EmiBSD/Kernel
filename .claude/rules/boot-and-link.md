@@ -1,6 +1,6 @@
 ---
 paths:
-  - "sys/stand/**"
+  - "sys/entry/{boot,main,build}.rs"
   - "sys/boot/loader/**"
   - "sys/boot/efi/**"
   - "sys/kernel/base/arm64/**"
@@ -26,8 +26,8 @@ paths:
   use statics, the GOT, formatting or panics.
 - arm64's entry is `hal`'s since N9.10: `sys/hal/arch/arm64/start.S` (`_start`), then `boot.rs`'s
   `boot_landing`, which calls the image's `kernel_start` by name with a `LoaderArgs`.
-  `sys/stand/` is the image's crate since N9.14: `main.rs` holds `kernel_start`, which calls
-  `kernel::base::init::start`, and `vers.rs` the build's identity. `start` runs the first
+  `sys/entry/` builds the image (decision 75): its `boot.rs` holds `kernel_start`, one call to
+  `kernel::base::init::start`; the build's identity is `kernel::base::vers`. `start` runs the first
   registrations, then `kernel::base::arm64::machdep::initarm` with the `LoaderArgs`
   (`/chosen`, the memory, `pmap_bootstrap`, the console, the banner), the other registrations and
   `main`. amd64's entry is frozen as it was until N10.
@@ -43,7 +43,7 @@ paths:
   from `0x1000000` by `AT()`, page-aligned sections with the symbols `locore0.S` reads, `.got`
   inside `.data` (nothing after `end`), `ENTRY(start)` (the 32-bit boot(8) entry). The two
   scripts no longer have to be identical.
-  `sys/stand/build.rs` passes the script with `rustc-link-arg-bins` only when `target_os = "none"`.
+  `sys/entry/build.rs` passes the script with `rustc-link-arg-bins` only when `target_os = "none"`.
 - `.cargo/config.toml` never sets `[build] target`: a plain `cargo test`/`cargo check` must build
   for the host. Kernel builds always name the target through `just`.
 - Rustflags are per target: `relocation-model=static` (non-PIE higher-half kernel) and

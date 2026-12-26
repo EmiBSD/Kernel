@@ -6,5 +6,9 @@
 target = "aarch64-emibsd-none-softfloat"
 features = ["qemu"]
 allTargets = false
+# Its own directory, target/rust-analyzer. It runs `kernel`'s build script without the
+# justfile's EMIBSD_*, so in a shared target/ it and `just build` recompile `kernel` in turns
+# (7 to 12 s each time, N9.14b).
+targetDir = true
 
 checkOnSave = false

@@ -11,7 +11,7 @@
 # /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
-forbid_floor = 873
+forbid_floor = 881
 legacy_ceiling = 11
 legacy_baseline = 8748
 hal_ceiling = 600
