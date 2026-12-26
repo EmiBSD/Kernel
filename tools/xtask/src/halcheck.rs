@@ -30,7 +30,7 @@
 //! guaranteed wipes; any other path into `hal` is an error.
 //!
 //! Rules D1 and D2 keep drivers and devices apart (hal's groups, 2026-11-26): D1, no file under
-//! `sys/hal/dev/` names `kernel::`, `bsd::` or a driver word (agintc, ampintc, gic but `gicsys`,
+//! `sys/hal/dev/` names `kernel::` or a driver word (agintc, ampintc, gic but `gicsys`,
 //! virtio, vio, pluart, psci, pci, nvme, ahci, usb); D2, a file under `sys/kernel/dev/` names
 //! `hal::` only through `dev`, `sync`, `mem`, `ds`, `cpu`, `sys`, `user`, `prf`, `assert`,
 //! `random`, `bridges` and `cons` (and the root's `*_adapter!` macros), never `vm`, `arch`,
@@ -508,7 +508,7 @@ const D2_ALLOWED: [&str; 12] = [
 ];
 
 /// Rules D1 and D2 over one file's text (`rel` is its path from the workspace root): drivers
-/// and devices stay apart. D1: no file under `sys/hal/dev/` names `kernel::` or `bsd::` or a
+/// and devices stay apart. D1: no file under `sys/hal/dev/` names `kernel::` or a
 /// driver word. D2: a file under `sys/kernel/dev/` names `hal::` only through the groups of
 /// [`D2_ALLOWED`].
 pub(crate) fn check_dev_rules(rel: &str, src: &str) -> Vec<Finding> {
@@ -535,7 +535,7 @@ pub(crate) fn check_dev_rules(rel: &str, src: &str) -> Vec<Finding> {
         let w = plain(w);
         if d1 {
             let lower = w.to_ascii_lowercase();
-            if (w == "kernel" || w == "bsd") && colons(i + 1) {
+            if w == "kernel" && colons(i + 1) {
                 add(
                     i,
                     format!(
@@ -723,7 +723,7 @@ mod tests {
         assert!(dev_msgs(hal, "// agintc and virtio in a comment\nlet s = \"pci\";\n").is_empty());
         for src in [
             "use kernel::dev::x;\n",
-            "fn f() { bsd::dev::y(); }\n",
+            "fn f() { kernel::dev::y(); }\n",
             "struct Agintc;\n",
             "fn virtio() {}\n",
             "use x::PCI;\n",
@@ -1108,9 +1108,12 @@ mod tests {
         ] {
             assert_eq!(premise_lines("sys/kernel/x.rs", src), vec![1], "{src}");
             assert_eq!(premise_lines("sys/abi/x.rs", src), vec![1], "{src}");
-            // hal's own, and the legacy tree, are outside the rule.
+            // hal's own, and any other crate's, are outside the rule.
             assert!(premise_lines("sys/hal/x.rs", src).is_empty(), "{src}");
-            assert!(premise_lines("sys/kern/x.rs", src).is_empty(), "{src}");
+            assert!(
+                premise_lines("sys/boot/loader/x.rs", src).is_empty(),
+                "{src}"
+            );
         }
         for src in [
             "fn f<T: Unpin>(t: T) {}\n",

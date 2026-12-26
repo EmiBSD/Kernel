@@ -226,7 +226,7 @@ mod tests {
         assert!(e.len() == 1 && w.is_empty(), "{e:?} {w:?}");
         let (e, _) = check_crate_key("[[module]]", "sys/kern/x.rs", Some("hal"));
         assert_eq!(e.len(), 1);
-        let (e, _) = check_crate_key("[[module]]", "sys/hal/x.rs", Some("bsd"));
+        let (e, _) = check_crate_key("[[module]]", "sys/hal/x.rs", Some("libkern"));
         assert_eq!(e.len(), 1);
     }
 
