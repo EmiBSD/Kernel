@@ -63,10 +63,7 @@
 //! Upstream: sys/kern/kern_fork.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_fork.rs@3c62ede68802
 //!
-//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): the machine's
-//! pmap (N10), the session's
-//! terminal vnode (`session_has_tty_vnode`, N4.7b), `init`'s start (N9.1), `log(9)`. The
-//! limits `maxprocess` and `maxthread` are [`MAXPROCESS`] and [`MAXTHREAD`] (N9.6).
+//! The limits `maxprocess` and `maxthread` are [`MAXPROCESS`] and [`MAXTHREAD`] (N9.6).
 //!
 //! ## Deviations
 //! - `ptrace(2)` is not ported (`sys_process.c`): no process asks for fork reports
@@ -115,7 +112,7 @@
 //!   the switch frame and `proc_trampoline` calls) is a [`Start`], two machine words for
 //!   `hal::cpu::thread::thread_setup`: fixed tags for the kernel's starts (`child_return`,
 //!   `fork_return`, an idle thread, a ticket of `kernel::proc::thread`, `init`, the reaper,
-//!   accounting) and, for a function of `bsd`'s, a tag naming its slot in a 64-slot table
+//!   accounting) and, for a plain function (the cleaner's, the syncer's), a tag naming its slot in a 64-slot table
 //!   filed at first use (LZ's `STARTS`, moved here) with the argument's exposed address. No
 //!   code address crosses into `hal`, nothing is allocated on `fork(2)`'s path, and the C's
 //!   `arg ? arg : p` (a NULL argument is the new thread) is the argument word 0 replaced by the
@@ -219,9 +216,9 @@ static OLDPIDS_IDX: AtomicU32 = AtomicU32::new(0);
 /// `allocpid`'s `first`: the first pid allocated is always 1.
 static FIRSTPID: AtomicI32 = AtomicI32::new(1);
 
-/// How many distinct `bsd` thread functions a [`Start::Legacy`] can name.
+/// How many distinct thread functions a [`Start::Legacy`] can name.
 const NLEGACY: usize = 64;
-/// The `bsd` thread functions started so far, by slot (filled at first use, never emptied).
+/// The thread functions started so far, by slot (filled at first use, never emptied).
 static LEGACY: [OnceStatic<fn(*mut c_void)>; NLEGACY] = [const { OnceStatic::new() }; NLEGACY];
 
 /// The start words' tags (`thread_setup`'s `start`).
@@ -276,7 +273,8 @@ pub enum Start {
     /// A thread of the boot's self-tests, by its number (`kernel::selftest::sched`).
     #[cfg(feature = "qemu")]
     Selftest(usize),
-    /// A function of `bsd`'s and its argument's exposed address (0: the new thread's own).
+    /// A plain function (the C's `func`: the cleaner's and the syncer's, `kernel::base::init`)
+    /// and its argument's exposed address (0: the new thread's own).
     Legacy(fn(*mut c_void), usize),
 }
 
@@ -331,8 +329,8 @@ impl Start {
 
 /// The slot `f` is filed under: the first that holds it, or the first free one. Two pointers
 /// to one function may compare unequal (copies in two codegen units): such a function takes
-/// two slots, both of which call it, so the table only grows; `bsd` has about two dozen
-/// thread functions, under the 64 slots even if each site's pointer were its own.
+/// two slots, both of which call it, so the table only grows; two sites
+/// name one.
 fn legacy_slot(f: fn(*mut c_void)) -> usize {
     for (i, slot) in LEGACY.iter().enumerate() {
         if slot.get().is_none() {

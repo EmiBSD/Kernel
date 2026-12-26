@@ -57,7 +57,7 @@
 //! Making a thread is [`kthread_create`] over `kernel::proc::fork::fork1` (N4.6a); the kernel's own
 //! subsystems (timeout(9), task(9), usb(4)), which name no glue, reach it through the operations
 //! `kernel::proc::fork::init` registers (`Ops`), as the host tests' doubles do. The deferred
-//! creations are this module's own since N4.5a: the kernel's ([`Start`]s) and `bsd`'s (a function and its
+//! creations are this module's own since N4.5a: the [`Start`]s and the C's form (a function and its
 //! argument, [`kthread_create_deferred`]) wait in one queue, in order, until
 //! [`kthread_run_deferred_queue`].
 //!
@@ -67,7 +67,7 @@
 //! hands `fork1` the slot's number plus one, a ticket (`kernel::proc::fork::Start::Kernel`); the
 //! new thread's start calls [`run`] with it, which takes the `Start` back out, in safe code: what a ticket names is a
 //! value of this crate's own types (a queue's counted handle), never a re-typed address. A
-//! ticket is never 0: `bsd` carries it as the thread's `void *`, and `fork1` hands a thread
+//! ticket is never 0: `fork1` hands a thread
 //! whose argument is `NULL` its own `p` instead (`kern_fork.c:437`, `arg ? arg : p`;
 //! `kern_fork.rs:581`), so a ticket 0 would come back as the new thread's address (the first
 //! boot of N4.1 panicked so, "ticket 0xffffff80184dd4d0 names no thread"). A ticket that cannot
@@ -92,8 +92,8 @@
 //!   C's `kthread_exit(0)` at its end, made by [`run`].
 //! - LZ's `kthread_q` was a `SIMPLEQ` of `malloc`'d `struct kthread_q` entries behind an
 //!   `unsafe impl Sync` (filled and run by the boot CPU alone). The queue is a
-//!   `VecDeque<Deferred>` inside a `Mutexed` ([`DEFERRED`]): an entry is a kernel [`Start`] or
-//!   `bsd`'s function with its argument's exposed address (`Deferred::Legacy`), called with
+//!   `VecDeque<Deferred>` inside a `Mutexed` ([`DEFERRED`]): an entry is a [`Start`] or a
+//!   function with its argument's exposed address (`Deferred::Call`), called with
 //!   the pointer remade from it; the mutex is left before an entry runs, since a creation
 //!   forks and may sleep.
 
@@ -142,10 +142,10 @@ pub(crate) enum Start {
 
 /// `struct kthread_q`: a creation put off until threads can be made.
 enum Deferred {
-    /// One of the kernel's.
+    /// A [`Start`].
     Kernel(Start),
-    /// One of `bsd`'s: `kq_func`, and `kq_arg`'s exposed address.
-    Legacy(fn(*mut c_void), usize),
+    /// `kq_func`, and `kq_arg`'s exposed address.
+    Call(fn(*mut c_void), usize),
 }
 
 /// The starts filed and not yet taken, by ticket; a taken slot is `None` and reused.
@@ -217,7 +217,7 @@ pub fn kthread_create_deferred(func: fn(*mut c_void), arg: *mut c_void) {
         func(arg);
         return;
     }
-    defer(Deferred::Legacy(func, arg.expose_provenance()));
+    defer(Deferred::Call(func, arg.expose_provenance()));
 }
 
 /// `kthread_run_deferred_queue()`: runs the deferred creations, in order; each one runs with
@@ -237,12 +237,12 @@ fn drain() {
         match next {
             None => break,
             Some(Deferred::Kernel(s)) => run_start_deferred(s),
-            Some(Deferred::Legacy(func, arg)) => func(ptr::with_exposed_provenance_mut(arg)),
+            Some(Deferred::Call(func, arg)) => func(ptr::with_exposed_provenance_mut(arg)),
         }
     }
 }
 
-/// What a kernel thread made by [`create`] runs: called by `bsd`'s thread function with the
+/// What a kernel thread made by [`create`] runs: called by the thread's start (`kernel::proc::fork`) with the
 /// ticket it was given. Never returns (each start ends in [`exit`] or runs for ever).
 pub fn run(ticket: usize) -> ! {
     match take(ticket) {
@@ -423,7 +423,7 @@ mod tests {
     /// no other ticket filed meanwhile.
     static TICKETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// The word that crosses to `bsd` is never 0 (`fork1` would hand the thread its own `p`
+    /// The word that `fork1` carries is never 0 (`fork1` would hand the thread its own `p`
     /// for it), 0 names nothing, and a ticket round-trips once.
     #[test]
     fn a_ticket_is_never_zero_and_round_trips_once() {
@@ -527,14 +527,14 @@ mod tests {
     /// The arguments the deferred calls point at.
     static BYTES: [u8; 3] = [10, 20, 30];
 
-    /// `bsd`'s deferred creations wait in order and are called with their argument, the
+    /// Deferred functions wait in order and are called with their argument, the
     /// pointer as it was given; the queue is empty after the drain.
     #[test]
     fn deferred_creations_run_in_order_with_their_argument() {
         // The tests' install has run the queue already, so nothing else is deferred now.
         testutil::install();
         for b in [2, 0, 1] {
-            defer(Deferred::Legacy(
+            defer(Deferred::Call(
                 record,
                 ptr::from_ref(&BYTES[b]).cast_mut().expose_provenance(),
             ));

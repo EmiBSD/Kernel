@@ -214,8 +214,8 @@
 //!   `so_timeo` wait channel (`accept`'s; every wakeup of a listener's channel is made under
 //!   it, a connection's under its socket lock alone, as the C's). The C's re-lock dances
 //!   (`soref(head); sounlock(so); solock(head); solock(so)` in `soisconnected` and
-//!   `sofree`) become one or two mutex sections, and `bsd`'s callbacks need no witness of
-//!   the listener. A queued child holds one parked reference for the queue
+//!   `sofree`) become one or two mutex sections, and the protocols' callbacks need no witness
+//!   of the listener. A queued child holds one parked reference for the queue
 //!   (`PoolArc::forget` at insert, `PoolArc::adopt` at removal, exactly once each).
 //! - `so_upcall` is not a trait (decision 46, D-N6.2-3): one registered function per glue
 //!   ([`NetTables`]), the C's `so_upcall` word an atomic kind, and `so_upcallarg` a counted
@@ -426,8 +426,8 @@ pub struct Socket<G: ProcGlue> {
     /// \[I\] `so_cpid`: pid of process that opened socket.
     cpid: i32,
     /// `so_lock`: this socket lock (the UNIX domain's and the other per-socket domains'
-    /// [`solock`]; taken with the shared net lock by `solock_shared` of an internet socket,
-    /// and detached by `bsd`'s internet protocols).
+    /// [`solock`]; taken with the shared net lock by `solock_shared` of an internet
+    /// socket).
     pub(crate) so_lock: hal::sync::rwlock::DetachableRwlock,
     /// \[s\] `so_state`: internal state flags `SS_*`.
     state: AtomicU32,
@@ -623,7 +623,7 @@ impl<G: ProcGlue> Socket<G> {
     }
 
     /// `so->so_state |= bits`, the socket locked (by the caller, or under the C's convention
-    /// of the state routines `bsd`'s protocols call under their own locks).
+    /// of the state routines the protocols call under their own locks).
     #[inline]
     pub(crate) fn st_set(&self, bits: u32) {
         self.state.fetch_or(bits, Ordering::Relaxed);
@@ -635,15 +635,15 @@ impl<G: ProcGlue> Socket<G> {
         self.state.fetch_and(!bits, Ordering::Relaxed);
     }
 
-    /// `so_lock`: for the C-style holdings of `bsd`'s `solock` and `sounlock` (detached ones,
-    /// which open no cell), and to ask who holds it.
+    /// `so_lock` itself: for `in_pcbsolock` and the datagram input, which take it without the
+    /// net lock's part of [`solock`], and to ask who holds it.
     #[inline]
     pub fn so_lock_legacy(&self) -> &hal::sync::rwlock::DetachableRwlock {
         &self.so_lock
     }
 
-    /// `so->so_options |= bits` (or `&= ~bits`) by `bsd`'s protocols, which hold the
-    /// socket's lock by their own conventions (`route_attach`'s `SO_USELOOPBACK`, nfs).
+    /// `so->so_options |= bits` (or `&= ~bits`) by a protocol that holds
+    /// the socket's lock without its witness at hand (tcp's keepalive timers).
     pub fn set_options_legacy(&self, bits: i32, on: bool) {
         if on {
             self.options.fetch_or(bits, Ordering::Relaxed);
@@ -821,7 +821,7 @@ impl<G: ProcGlue> Socket<G> {
     }
 
     /// `so->so_pcb` of an internet protocol as a word (its control block's address, 0 for
-    /// none), for `kern.file`, the comparisons with a pcb at hand and `bsd`'s pcb adapters.
+    /// none), for `kern.file`, and the comparisons with a pcb at hand.
     #[inline]
     pub fn legacy_pcb(&self) -> usize {
         self.legacy_pcb.load(Ordering::Acquire)
@@ -1217,17 +1217,6 @@ fn pair_netlock<G: ProcGlue>(so1: &Socket<G>) -> Option<ReadWitness<'static>> {
     so1.is_inet().then(|| NETLOCK.read())
 }
 
-/// `soassertlocked(so)`'s and `soassertlocked_readonly(so)`'s question, for the paths
-/// `bsd` reaches without a witness: is the lock that serialises `so` held now (by anyone:
-/// a running process's own holding cannot be told from another's here)?
-pub fn solocked<G: ProcGlue>(so: &Socket<G>) -> bool {
-    if so.is_inet() {
-        hal::sync::netlock::status() != 0
-    } else {
-        so.so_lock.lock().status() != 0
-    }
-}
-
 /// `sosleep_nsec(so, ident, prio, wmesg, nsecs)`: sleeps on `ident`, releasing the lock that
 /// serialises `so` while asleep, the same locks held again on return.
 pub fn sosleep_nsec<I: ?Sized>(
@@ -1473,7 +1462,7 @@ pub fn soisdisconnected<G: ProcGlue>(so: &Socket<G>) {
     sorwakeup(so);
 }
 
-/// `wakeup(&so->so_timeo)`, for `bsd`'s `tcp_close` too; the caller holds `so`'s lock. The
+/// `wakeup(&so->so_timeo)`; the caller holds `so`'s lock. The
 /// channel's sleepers are `connect`'s and `soclose`'s lingering, under the socket's lock,
 /// which the waker holds, and a listener's `accept` (`soaccept_take`), whose interlock is
 /// the queue's mutex: only a listener's wakeup takes `cq` (the C's interlock is the
@@ -1795,8 +1784,8 @@ pub fn sofree_kept<G: ProcGlue>(so: &Socket<G>, _w: &mut SoLocked<'_>) {
     drop(existence);
 }
 
-/// `sofree(so, 1)` by `bsd`'s protocols (`in_pcbdetach` after `so->so_pcb = NULL`), which
-/// hold the socket's lock by their own conventions: no witness to keep.
+/// `sofree(so, 1)` by `in_pcbdetach` after `so->so_pcb = NULL`, whose caller keeps the
+/// socket's lock: no witness to keep.
 pub fn sofree_legacy<G: ProcGlue>(so: &Socket<G>) {
     if so.has_pcb() || !so.has_state(SS_NOFDREF) {
         return;
