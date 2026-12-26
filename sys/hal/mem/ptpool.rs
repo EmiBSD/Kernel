@@ -206,7 +206,7 @@ impl ZeroValid for PtLeaf {}
 /// One item of `raw`, a pool of page-aligned items at least `size_of::<U>()` bytes long,
 /// zeroed and lent for good as a `U`.
 fn zeroed<U: ZeroValid + 'static>(raw: &'static RawMade, flags: i32) -> Option<&'static U> {
-    let block = raw.get(flags, size_of::<U>(), align_of::<U>().max(PAGE_SIZE))?;
+    let block = raw.get(flags)?;
     let item = block.cast::<U>();
     // SAFETY: the item is the one `raw.get` of this pool gave just now: by `RawMade`'s
     // invariant it is memory no one else references until it is put back, aligned to a page
@@ -321,7 +321,7 @@ mod tests {
         testutil::install();
         assert_eq!(P.init(0, 0, "testdirty"), Ok(()));
         let raw = P.raw.get().unwrap();
-        let block = raw.get(PR_NOWAIT, 1, 1).unwrap();
+        let block = raw.get(PR_NOWAIT).unwrap();
         // SAFETY: test only: the block is ours (just granted), at least a page long.
         unsafe { ptr::write_bytes(block.as_ptr(), 0xa5, PAGE_SIZE) };
         raw.put(block);

@@ -89,6 +89,8 @@
 //! - `struct pool_lock_ops`, seven function pointers chosen by `PR_RWLOCK` -> [`Locked`], an
 //!   enumeration of the two locks: a `match`, no indirect call; "the lock is held" is the
 //!   guard's type instead of `pl_assert_locked`.
+//!   A pool that is no `pool(9)` (a static arena; off the target, a double) is a third case of
+//!   it ([`PoolCore::over`]), so the pools that are ask no question of their own about it.
 //! - The page lists and the tree are `hal`'s, over `&'static` headers. `ph_colored`, a pointer
 //!   beside `ph_page`, is a 32-bit offset, so the header is the C's 112 bytes with `hal`'s
 //!   larger list entry: as many items fit in a page as in the C's.
@@ -131,15 +133,18 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::assert::{hal_panic, kassert};
-use crate::cpu::intr::{IPL_HIGH, IPL_VM, splraise};
+use crate::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_VM, splraise};
 use crate::ds::list::{List, ListEntry};
 use crate::ds::pinlist::{PinEntry, PinList};
 use crate::ds::tree::{Tree, TreeEntry};
 use crate::mem::memhost::{PoolPages, mem_host};
 #[cfg(feature = "diagnostic")]
 use crate::mem::poison::{self, POISON_SIZE};
-use crate::mem::pool::{PR_LIMITFAIL, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PageSource, source_page};
+use crate::mem::pool::{
+    PR_LIMITFAIL, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PageSource, RawPool, source_page,
+};
 use crate::mem::poolcache::{CacheList, PoolCache};
+use crate::mem::trust::check_block;
 use crate::random::{arc4random, arc4random_buf};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
 use crate::sync::once::OnceStatic;
@@ -650,6 +655,9 @@ enum Locked<T> {
     Mtx(Mutexed<T>),
     /// `pool_lock_ops_rw`.
     Rw(Rwlocked<T>),
+    /// No lock and no `T`: the pool is another allocator's ([`PoolCore::over`]), which has a
+    /// lock of its own.
+    Other(&'static dyn RawPool),
 }
 
 /// The lock held (`pl_enter` to `pl_leave`).
@@ -675,6 +683,7 @@ impl<T> Locked<T> {
         match self {
             Self::Mtx(m) => m.try_lock().map(Held::Mtx),
             Self::Rw(rw) => rw.try_write().map(Held::Rw),
+            Self::Other(_) => None,
         }
     }
 
@@ -684,8 +693,17 @@ impl<T> Locked<T> {
         match self {
             Self::Mtx(m) => Held::Mtx(m.lock()),
             Self::Rw(rw) => Held::Rw(rw.write()),
+            Self::Other(_) => no_state(),
         }
     }
+}
+
+/// What asks for the state of a pool that has none: [`RawMade`](crate::mem::pool) sends every
+/// operation on such a pool to its allocator.
+#[cold]
+#[inline(never)]
+fn no_state() -> ! {
+    hal_panic(format_args!("pool: no pool(9) behind this pool"))
 }
 
 impl<T> Deref for Held<'_, T> {
@@ -752,6 +770,21 @@ pub(crate) struct PoolCore {
 }
 
 crate::list_adapter!(AllPools: PoolCore, link);
+
+/// The page source of a pool made by [`PoolCore::over`]: it has none.
+struct NoPages;
+
+impl PageSource for NoPages {
+    fn alloc(&self, _len: usize, _aligned: bool, _wait: bool) -> Option<NonNull<u8>> {
+        None
+    }
+
+    fn free(&self, _page: NonNull<u8>, _len: usize, _aligned: bool) {}
+
+    fn sizes(&self) -> usize {
+        0
+    }
+}
 
 /// The global state of `pool(9)` (`pool_head`, `pool_count`, `pool_serial`).
 struct Pools {
@@ -918,6 +951,69 @@ impl PoolCore {
         }
     }
 
+    /// What stands for a pool whose items, of `size` bytes aligned to `align`, are `raw`'s: a
+    /// static arena, or a host double. [`PoolCore::get`] and [`PoolCore::put`] find it where
+    /// they pick the lock, so a pool of `pool(9)` pays nothing for it; it is never registered,
+    /// and nothing else of this module is asked of it.
+    pub(super) fn over(raw: &'static dyn RawPool, size: usize, align: usize) -> Self {
+        kassert!(align.is_power_of_two());
+        Self {
+            cfg: Cfg {
+                size,
+                pgsize: 0,
+                phoffset: 0,
+                itemsperpage: 1,
+                maxcolors: 1,
+                align,
+                last_slot: 0,
+                flags: 0,
+                ipl: 0,
+                wchan: "",
+                source: &NoPages,
+                maxpages: AtomicU32::new(0),
+                minpages: AtomicU32::new(0),
+                nidle: AtomicU32::new(0),
+                npagealloc: AtomicU64::new(0),
+            },
+            state: Locked::Other(raw),
+            cache: OnceStatic::new(),
+            waitq: Mutexed::new(IPL_NONE, WaitQueue { requesting: 0 }),
+            requests: PinList::new(),
+            nwaiting: AtomicU32::new(0),
+            link: ListEntry::new(),
+            serial: AtomicU32::new(0),
+        }
+    }
+
+    /// The allocator of a pool made by [`PoolCore::over`].
+    #[inline]
+    pub(super) fn other(&self) -> Option<&'static dyn RawPool> {
+        match self.state {
+            Locked::Other(raw) => Some(raw),
+            _ => None,
+        }
+    }
+
+    /// `pool_get` from `raw`, this pool's allocator: its answer checked against what the pool
+    /// was made for.
+    #[inline]
+    pub(super) fn other_get(&self, raw: &dyn RawPool, flags: i32) -> Option<NonNull<u8>> {
+        let (block, granted) = raw.get(flags)?;
+        check_block("RawPool", block, granted, self.cfg.size, self.cfg.align);
+        Some(block)
+    }
+
+    /// [`RawPool::get_idle`] of `raw`, checked as [`PoolCore::other_get`].
+    pub(super) fn other_get_idle(
+        &self,
+        raw: &dyn RawPool,
+        flags: i32,
+    ) -> Option<(NonNull<u8>, bool)> {
+        let (block, granted, yields) = raw.get_idle(flags)?;
+        check_block("RawPool", block, granted, self.cfg.size, self.cfg.align);
+        Some((block, yields))
+    }
+
     /// The end of `pool_init`: the pool joins the list of all pools, `phpool` before the first.
     pub(crate) fn register(&'static self) {
         phpool();
@@ -939,7 +1035,10 @@ impl PoolCore {
     /// `pool_get`: an item, uninitialised, its bytes the caller's until its [`PoolCore::put`].
     /// `PR_NOWAIT` fails when the pool is at its limit or gets no page; `PR_WAITOK` sleeps, but
     /// at the limit with `PR_LIMITFAIL`.
-    #[inline]
+    ///
+    /// One function for every pool, as the C's: inlined, its frame was set up for a pool that is
+    /// another allocator's too.
+    #[inline(never)]
     pub(crate) fn get(&self, flags: i32) -> Option<NonNull<u8>> {
         if flags & PR_WAITOK != 0 {
             assertwaitok();
@@ -953,7 +1052,11 @@ impl PoolCore {
             return Some(item);
         }
 
-        let mut held = self.state.enter();
+        let mut held = match &self.state {
+            Locked::Mtx(m) => Held::Mtx(m.lock()),
+            Locked::Rw(rw) => Held::Rw(rw.write()),
+            Locked::Other(raw) => return self.other_get(*raw, flags),
+        };
         let st = &mut *held;
         if st.nout < st.hardlimit
             && let Some(ph) = st.curpage
@@ -1155,7 +1258,7 @@ impl PoolCore {
     /// `pool_put`: takes back an item a get of this pool returned. The caller's was the only
     /// handle to it, its value is dropped, and it uses the address no more: that is what makes
     /// the blocks above sound, and why this is not seen outside `hal::mem`.
-    #[inline]
+    #[inline(never)]
     pub(crate) fn put(&self, item: NonNull<u8>) {
         if let Some(cache) = self.cache.get()
             && self.nwaiting.load(Ordering::Relaxed) == 0
@@ -1164,7 +1267,11 @@ impl PoolCore {
             return;
         }
 
-        let mut held = self.state.enter();
+        let mut held = match &self.state {
+            Locked::Mtx(m) => Held::Mtx(m.lock()),
+            Locked::Rw(rw) => Held::Rw(rw.write()),
+            Locked::Other(raw) => return raw.put(item),
+        };
         let st = &mut *held;
         st.do_put(&self.cfg, item.as_ptr().addr());
         st.nout -= 1;

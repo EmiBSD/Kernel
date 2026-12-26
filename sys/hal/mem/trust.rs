@@ -239,7 +239,9 @@ pub(crate) fn check_frame(pa: usize, page: usize, base: usize, end: usize) -> us
 
 /// Checks a block `bridge` returned for a request of `requested` bytes aligned to `align`:
 /// aligned, and `granted` covering the request; probes it under `diagnostic`. Panics naming
-/// the bridge when a check fails.
+/// the bridge when a check fails. `align` is a power of two, as every alignment here (0 counts
+/// as 1), so the test needs no division.
+#[inline]
 pub(crate) fn check_block(
     bridge: &'static str,
     ptr: NonNull<u8>,
@@ -247,7 +249,28 @@ pub(crate) fn check_block(
     requested: usize,
     align: usize,
 ) {
-    if !ptr.as_ptr().addr().is_multiple_of(align.max(1)) {
+    let addr = ptr.as_ptr().addr();
+    let aligned = addr & (align.max(1) - 1) == 0;
+    if !aligned || granted < requested || addr.checked_add(granted).is_none() {
+        bad_block(bridge, ptr, granted, requested, align);
+    }
+    #[cfg(feature = "diagnostic")]
+    probe(bridge, ptr, requested);
+}
+
+/// What [`check_block`] has against the block, the first of its three tests that fails. Out of
+/// the way, so that the check of a good block, one a `pool_get` from a double, is a few
+/// instructions.
+#[cold]
+#[inline(never)]
+fn bad_block(
+    bridge: &'static str,
+    ptr: NonNull<u8>,
+    granted: usize,
+    requested: usize,
+    align: usize,
+) -> ! {
+    if ptr.as_ptr().addr() & (align.max(1) - 1) != 0 {
         hal_panic(format_args!(
             "{bridge}: block {ptr:p} not aligned to {align} bytes"
         ));
@@ -257,13 +280,9 @@ pub(crate) fn check_block(
             "{bridge}: block of {granted} bytes for a request of {requested}"
         ));
     }
-    if ptr.as_ptr().addr().checked_add(granted).is_none() {
-        hal_panic(format_args!(
-            "{bridge}: block {ptr:p} of {granted} bytes ends past the address space"
-        ));
-    }
-    #[cfg(feature = "diagnostic")]
-    probe(bridge, ptr, requested);
+    hal_panic(format_args!(
+        "{bridge}: block {ptr:p} of {granted} bytes ends past the address space"
+    ))
 }
 
 /// Writes the complement of the first and the last byte of a fresh block, reads it back and

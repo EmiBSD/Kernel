@@ -2878,12 +2878,15 @@ mod tests {
     /// N9.3: an owned array no longer holds its allocator's address: 16 bytes less before `ufs`
     /// with the feature, whose tables hold one (44,904).
     /// N9.7: `rootvp` and `swapdev_vp` (a word each) are laid out after `ufs`: it did not move.
+    /// N9, the benches' repair: a pool that is another allocator's is a third case of its state's
+    /// lock, which has one niche (the name of the rwlock) and needs a tag now: 8 bytes more for
+    /// each of those pools.
     #[test]
     fn the_ufs_tables_stay_where_they_were_without_msdosfs() {
         let (at, pools) = if cfg!(feature = "nfsserver") {
-            (44_904, 5)
+            (44_944, 5)
         } else {
-            (43_504, 3)
+            (43_528, 3)
         };
         let more = if cfg!(feature = "diagnostic") { 8 } else { 0 };
         assert_eq!(
