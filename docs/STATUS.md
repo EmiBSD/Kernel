@@ -3,8 +3,8 @@
 Milestone: **N8 Security subsystems met on 2026-12-24** (N7 on 2026-12-20); **N9 Close** is in
 progress: its hardening, N9.PRE.0 to N9.PRE.7 (decisions 72 and 73), is met since 2026-12-24.
 Goal: zero `unsafe` in the kernel: `sys/kernel/` and `sys/abi/` are `#![forbid(unsafe_code)]`,
-`sys/entry/` holds one `unsafe` attribute, `sys/hal/` the only `unsafe` blocks and assembly, `bsd`
-(the LZ tree) is replaced subsystem by subsystem and deleted at N9 (decisions 20-24, 56, 58).
+`sys/entry/`, the image, holds the `unsafe` attributes of its two symbols, `sys/hal/` the only `unsafe`
+blocks and assembly; the LZ tree, the crate `bsd`, is gone since N9.15 (decisions 20-24, 56, 58, 74, 75).
 Decision 44: arm64 only until N10 homologates amd64. N12 (performance): only N12.1 is done.
 Updated: 2026-12-26.
 Done (N8: docs/JOURNAL.md; no tag yet): the kernel's own pf with pfsync, pflog, pflow and its queues, IPsec
