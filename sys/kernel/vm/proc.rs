@@ -17,8 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The numbers the virtual memory system names when it asks about the thread it was given
-//! (`RLIMIT_*`, `LOG_NOTICE`, `BOGO_PC`) and `sys_kbind`'s view of the process's kbind words.
+//! `sys_kbind`'s view of the process's kbind words. The numbers that stood here beside it
+//! (`RLIMIT_*`, `LOG_NOTICE`, `BOGO_PC`) are `sysdefs`'.
 //! N3.5 S1 made this the `VmProc` bridge (bridges.toml), `curproc` as `uvm` asked about it
 //! while `struct proc` was `bsd`'s; since N5.0 the system calls, the fault and the map take
 //! the thread (`&Thread<G>`, the C's `struct proc *p`) and the counters' record
@@ -27,14 +27,11 @@
 //! `textvp` since N5.3, `pledge_protexec` the kernel's since N8.9c). Nothing is registered
 //! here.
 
-/// `BOGO_PC`: a program counter no thread can have (`<sys/proc.h>`, `(u_long)-1`).
-pub const BOGO_PC: usize = usize::MAX;
-
 /// `ps_kbind_addr` and `ps_kbind_cookie` of a process, as `sys_kbind` reads and sets them in
 /// one section of `ps_mtx`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KbindSlot {
-    /// `ps_kbind_addr`: the call site of the first `kbind(2)`, 0 before it, [`BOGO_PC`] when
+    /// `ps_kbind_addr`: the call site of the first `kbind(2)`, 0 before it, `BOGO_PC` when
     /// disabled.
     pub addr: usize,
     /// `ps_kbind_cookie`.

@@ -159,6 +159,7 @@ use sysdefs::proc::exec_elf::{
     elf_trunc, elfround, is_elf,
 };
 use sysdefs::proc::pledge::PLEDGE_RPATH;
+use sysdefs::proc::proc_::BOGO_PC;
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_kbind};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -172,7 +173,7 @@ use crate::proc::exec::{ELF_RANDOMIZE_LIMIT, ExecFormat, ExecPackage, M_TEMP};
 use crate::proc::exec_subr::{
     ExecVmcmd, Vmcmd, VmcmdFile, VmcmdSet, exec_process_vmcmds, exec_setup_stack,
 };
-use crate::proc::{BOGO_PC, PinTable, ProcGlue, Thread};
+use crate::proc::{PinTable, ProcGlue, Thread};
 use crate::vm::map::{VM_MAP_PINSYSCALL_ONCE, Vmspace, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
 use crate::vm::mmap::M_PINSYSCALL;
 use crate::vm::types::{UVM_UNKNOWN_OFFSET, VmProt};

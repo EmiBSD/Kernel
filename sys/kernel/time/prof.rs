@@ -70,9 +70,10 @@
 
 use hal::cpu::clock::ClockFrame;
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::proc_::PSI_PROFILE;
 
 use crate::base::prf::unported;
-use crate::proc::{PSI_PROFILE, ProcGlue, Thread};
+use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::profclock_period;
 use crate::time::clockintr::{Clockrequest, clockrequest_advance};
 
