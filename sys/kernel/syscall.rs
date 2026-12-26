@@ -944,26 +944,36 @@ mod tests {
 
     /// A call that libc's table allows is let by from that table alone: the program's, which
     /// nobody may read while it is replaced (here for as long as the check runs), is not
-    /// borrowed. Were it, this test would wait for itself for ever.
+    /// borrowed. Were it, this test would wait for itself for ever. One that libc's covers and
+    /// does not allow is refused, and one outside libc's is looked for in the program's.
     #[test]
     fn a_call_from_libc_borrows_one_pin_table() {
         let w = on_stack(4345);
         let pr = w.p.process();
-        // Away from the program's own region, which `on_stack` puts at 0x1000_0000.
+        // Away from the region of `on_stack`'s own table, which is libc's: here it becomes the
+        // program's, so that each has one.
         const LIBC: usize = 0x2000_0000;
         let mut pins = [0u32; 32];
         pins[SYS_getpid as usize] = 0x40;
         pins[SYS_read as usize] = u32::MAX;
-        drop(pr.ps_libcpin.replace(table(LIBC, &pins)));
+        let prog = pr.ps_libcpin.replace(table(LIBC, &pins));
+        drop(pr.ps_pin.replace(prog));
+        let check = |code: i32, addr: usize| pin_check_at(w.p, code as Register, addr + SVC_LEN);
+
         pr.ps_pin.update(|_| {
             for (code, at) in [(SYS_getpid, 0x40), (SYS_read, 0x100)] {
-                let pc = LIBC + at + SVC_LEN;
-                assert_eq!(pin_check_at(w.p, code as Register, pc), Ok(()), "{code}");
+                assert_eq!(check(code, LIBC + at), Ok(()), "{code}");
             }
         });
-        // The program's own calls are still found in its table.
-        assert_eq!(pin_check_at(w.p, SYS_getpid as Register, PC_GETPID), Ok(()));
+        // The program's own calls are found in its table.
+        assert_eq!(check(SYS_getpid, PC_GETPID - SVC_LEN), Ok(()));
+        // libc's covers these two and allows neither: another place, and no place at all.
+        for (code, at) in [(SYS_getpid, 0x44), (SYS_open, 0x40)] {
+            assert_eq!(check(code, LIBC + at), Err(Errno::ENOSYS), "{code}");
+        }
+        let _ = hal::cpu::sig::take_sent();
         drop(pr.ps_libcpin.replace(PinTable::NONE));
+        drop(pr.ps_pin.replace(PinTable::NONE));
     }
 
     /// The prologue's `MAP_STACK` check on the thread's own map: a stack pointer in a
