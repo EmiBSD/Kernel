@@ -41506,7 +41506,7 @@ rust = "sys/kernel/vm/pdaemon.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_pdaemon.rs"]
 status = "redesigned"
-notes = "N3.5 S1: LZ's stub moved whole (the N3 exit with the page daemon a visible stub, the main session's decision of 2026-10-18): uvm_wait forwards to pmemrange's unported report, uvmpd_tune (its arithmetic split out and table-tested)"
+notes = "N3.5 S1: LZ's stub moved whole (the N3 exit with the page daemon a visible stub, the main session's decision of 2026-10-18): uvm_wait forwards to pmemrange's unported report, uvmpd_tune (its arithmetic split out and table-tested); N9.14: start tunes the limits before it makes the thread (row 1360 of docs/OPENBSD_BUGS.md)"
 
 [[module]]
 rust = "sys/kernel/vm/swap.rs"
