@@ -1860,12 +1860,14 @@ fn killed<G: ProcGlue>(pr: &Process<G>) -> bool {
 /// Whether the stop signal `signum`, which `p` has just taken (`cursig`), cannot stop the
 /// process now, though nothing hindered it when `p` last looked: `p` may start a stop only if
 /// this says no, under the same hold of `ps_mtx`. The signal is pending for the process again
-/// if it must wait, and done with if another stop is under way or complete, as one that finds
-/// its thread stopped.
+/// if it must wait, and done with if `p` is one of the threads of another stop (`P_SUSPSIG`),
+/// under way or complete, as one that finds its thread stopped. A thread that runs on in a
+/// process that counts as stopped is none of them, and stops it anew, as in the C.
 pub(crate) fn stop_put_off<G: ProcGlue>(p: &Thread<G>, signum: i32, g: &PsGuard<'_, G>) -> bool {
     let pr = p.process();
     let bit = sigmask(signum);
-    let stopping = pr.ps_flags.load(Ordering::Relaxed) & (PS_STOPPING | PS_STOPPED) != 0;
+    let stopping = pr.ps_flags.load(Ordering::Relaxed) & (PS_STOPPING | PS_STOPPED) != 0
+        && p.p_flag.load(Ordering::Relaxed) & P_SUSPSIG != 0;
     if !stopping && !stop_must_wait(pr, g) {
         return false;
     }
@@ -2963,10 +2965,13 @@ mod tests {
         assert_eq!((w.p.stat(), q.stat()), (SSLEEP, SSTOP));
         assert_eq!(w.pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGKILL));
 
-        // On its way to sleep still (`P_INSCHED`), so that it needs no run queue here.
+        // On its way to sleep still (`P_INSCHED`), so that it needs no run queue here: what
+        // shows that it is woken is its priority.
         w.p.p_flag.fetch_or(P_SINTR | P_INSCHED, Ordering::Relaxed);
+        w.p.p_usrpri.set(PUSER as u8 + 20);
         prsignal(w.pr, SIGKILL);
-        assert_eq!((w.p.stat(), q.stat()), (SONPROC, SSTOP));
+        assert_eq!(u32::from(w.p.p_usrpri.get()), PUSER);
+        assert_eq!(q.stat(), SSTOP);
         // So does one that is sent to a stopped thread by name.
         ptsignal(q, SIGKILL, SignalType::STHREAD);
         assert_eq!(q.stat(), SSTOP);
@@ -3049,14 +3054,15 @@ mod tests {
     }
 
     /// A thread that takes a stop signal asks [`stop_put_off`] before it stops the process, in
-    /// `cursig` and in `sleep_signal_check`: of a process that has stopped, nothing is left to
-    /// do. Without the question both would start a stop and leave the thread `SSTOP`.
+    /// `cursig` and in `sleep_signal_check`: when the stop that it is one of is complete,
+    /// nothing is left to do. Without the question both would start a stop and leave the thread `SSTOP`.
     #[test]
     fn who_takes_a_stop_signal_asks_first() {
         let w = world(28);
         siginit(w.pr);
         w.p.set_stat(SONPROC);
         w.pr.ps_flags.fetch_or(PS_STOPPED, Ordering::Relaxed);
+        w.p.p_flag.fetch_or(P_SUSPSIG, Ordering::Relaxed);
         for asleep in [false, true] {
             w.pr.ps_siglist.store(sigmask(SIGSTOP), Ordering::Relaxed);
             if asleep {
@@ -3181,11 +3187,14 @@ mod tests {
         // A hold: pending again, for whoever looks after it.
         held(&w);
         assert_eq!(put_off(), (true, 0, stop));
-        // A stop: this one has nothing left to do.
+        // A stop: this one has nothing left to do, unless the thread is none of that stop's.
         w.pr.ps_single.set(ptr::null());
         for flag in [PS_STOPPING, PS_STOPPED] {
             w.pr.ps_flags.fetch_or(flag, Ordering::Relaxed);
+            assert_eq!(put_off(), (false, stop, 0));
+            q.p_flag.fetch_or(P_SUSPSIG, Ordering::Relaxed);
             assert_eq!(put_off(), (true, 0, 0));
+            q.p_flag.fetch_and(!P_SUSPSIG, Ordering::Relaxed);
             w.pr.ps_flags.fetch_and(!flag, Ordering::Relaxed);
         }
     }
