@@ -37,9 +37,9 @@ fn main() {
     {
         "aarch64" => {}
         "x86_64" => {
-            panic!("stand: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/")
+            panic!("entry: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/")
         }
-        other => panic!("stand: unsupported target_arch `{other}`; expected aarch64"),
+        other => panic!("entry: unsupported target_arch `{other}`; expected aarch64"),
     }
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let ld = format!("{manifest_dir}/../hal/arch/arm64/kernel.ld");

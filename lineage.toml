@@ -36653,6 +36653,11 @@ lz = "sys/arch/arm64/arm64/trap.rs::do_el0_sync"
 native = ["do_el0_sync", "sys/hal/arch/arm64/usertrap.rs::Arrival::begin", "sys/kernel/trap.rs::begin"]
 kind = "split"
 
+[[extra]]
+rust = "sys/entry/boot.rs"
+crate = "entry"
+reason = "decision 75 (N9.14b): kernel_start, the first function above hal, which hal's _start calls by name: one call of kernel::base::init::start with the loader's arguments and the ABI's facts; LZ's sys/stand/ is structure and has no row"
+
 [[module]]
 rust = "sys/kernel/syscall.rs"
 crate = "kernel"

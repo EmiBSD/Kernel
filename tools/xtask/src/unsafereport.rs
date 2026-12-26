@@ -346,38 +346,34 @@ pub(crate) struct CrateCount {
 /// The crates `unsafe-report` prints, in order (docs/ZERO_UNSAFE.md 0.4). A file that has not
 /// moved is in `bsd`, whatever its destination. `lib` is the kernel's leaf crates under
 /// `sys/lib/` (`sysdefs`, `libkern`, `libz`; decisions 54 and 55): `#![forbid(unsafe_code)]`,
-/// under every layer, not part of the LZ tree that N9 deletes. `entry` (decisions 56 and 58) is the
-/// crate that classifies a trap from userland: safe Rust but the one attribute that exports its
-/// symbol (`#[unsafe(no_mangle)]`, counted as `unsafe`), no assembly. `stand` (decision 74) is the
-/// kernel image, `sys/stand/`, whose only `unsafe` is that same attribute on the function `hal`'s
-/// `_start` calls. `frozen` is not a crate:
+/// under every layer, not part of the LZ tree that N9 deletes. `entry` (decisions 56, 58 and 75) is
+/// the crate by which `hal`'s assembly enters Rust above it, for a trap from userland and for the
+/// boot, and the kernel's binary: safe Rust but the two attributes that export its symbols
+/// (`#[unsafe(no_mangle)]`, counted as `unsafe`), no assembly. `frozen` is not a crate:
 /// the files of `sys/frozen/`, in none until N10, whose `unsafe` is recorded and gates nothing.
-pub(crate) const CRATE_NAMES: [&str; 9] = [
-    "kernel", "abi", "entry", "stand", "hal", "lib", "bsd", "boot", "frozen",
+pub(crate) const CRATE_NAMES: [&str; 8] = [
+    "kernel", "abi", "entry", "hal", "lib", "bsd", "boot", "frozen",
 ];
 
-/// The `unsafe` `entry` may hold (decision 58): the `#[unsafe(no_mangle)]` of the one function
-/// `hal`'s assembly calls; `--check` fails above it, and on any `global_asm!` in `entry`.
-pub(crate) const ENTRY_UNSAFE_MAX: usize = 1;
-
-/// The `unsafe` `stand` may hold (decision 74): the `#[unsafe(no_mangle)]` of `kernel_start`;
-/// `--check` fails above it, and on any `global_asm!` in `stand`.
-pub(crate) const STAND_UNSAFE_MAX: usize = 1;
+/// The `unsafe` `entry` may hold (decisions 58 and 75): the `#[unsafe(no_mangle)]` of each of the
+/// two functions `hal`'s assembly calls, `entry_user_trap` and `kernel_start` (`entry-check` holds
+/// each to its file); `--check` fails above it, and on any `global_asm!` in `entry`.
+pub(crate) const ENTRY_UNSAFE_MAX: usize = 2;
 
 /// The crate a file belongs to (`rel` relative to the root): `kernel`, `abi`, `entry`, `hal`, `lib`
-/// (`sys/lib/sysdefs/`, `sys/lib/libkern/`, `sys/lib/libz/`), `stand` (`sys/stand/<file>`, the
-/// image crate: LZ's `sys/stand/` has the loaders' directories), `boot` (`sys/boot/`, LZ's
+/// (`sys/lib/sysdefs/`, `sys/lib/libkern/`, `sys/lib/libz/`), `boot` (`sys/boot/`, LZ's
 /// `sys/stand/<dir>/`, `sys/lib/libsa/`, `sys/arch/*/stand/`), `frozen` (`sys/frozen/`, in no crate
 /// until N10), or `bsd` for every other file under
-/// `sys/` and `init/`; `None` for anything else. The legacy tree and the loaders are read in LZ's layout
+/// `sys/` and `init/`; `None` for anything else. A file under a v2 crate's own directory is that
+/// crate's, whatever its LZ home (`entry`'s root is LZ's `sys/main.rs`). The legacy tree and the loaders are read in LZ's layout
 /// (`crate::lz_flat`): `sys/bsd/<x>` is `sys/<x>` and `sys/boot/` is `boot`.
 pub(crate) fn crate_of_file(rel: &str) -> Option<&'static str> {
     if rel.starts_with("init/") {
         // The init stand-in of the smokes, counted with the legacy `bsd` (STATUS counts it there).
         return Some("bsd");
     }
-    if in_image(rel) {
-        return Some("stand");
+    if let Some(c) = crate::bridges::crate_of_path(rel) {
+        return Some(c);
     }
     if is_frozen(rel) {
         return Some("frozen");
@@ -387,20 +383,9 @@ pub(crate) fn crate_of_file(rel: &str) -> Option<&'static str> {
     let parts: Vec<&str> = r.split('/').collect();
     Some(match parts.as_slice() {
         ["stand", ..] | ["lib", "libsa", ..] | ["arch", _, "stand", ..] => "boot",
-        ["kernel", ..] => "kernel",
-        ["abi", ..] => "abi",
-        ["entry", ..] => "entry",
-        ["hal", ..] => "hal",
         ["lib", "sysdefs" | "libkern" | "libz" | "crypto", ..] => "lib",
         _ => "bsd",
     })
-}
-
-/// Whether `rel` is a file of the image crate: one of `sys/stand/` itself, where LZ's tree has the
-/// loaders' directories (`boot/`, `efi/`).
-pub(crate) fn in_image(rel: &str) -> bool {
-    rel.strip_prefix("sys/stand/")
-        .is_some_and(|f| !f.contains('/'))
 }
 
 /// Whether `rel` is a file of the frozen tree (`sys/frozen/`, in no crate until N10).
@@ -485,7 +470,7 @@ pub(crate) fn moves_to_hal(rel: &str) -> bool {
 
 /// A row that is a v2 crate (`kernel`, `abi`, `entry`, `hal`, and the leaf crates made
 /// `forbid` at their roots from the start, `lib/sysdefs` and `lib/crypto`): no per-row budget,
-/// `crate_errors` and `hal_ceiling` bound it instead. The row `stand` has one: the loaders share it. The row `frozen` has none either: nothing
+/// `crate_errors` and `hal_ceiling` bound it instead. The row `frozen` has none either: nothing
 /// bounds it, it is recorded.
 pub(crate) fn is_crate_row(name: &str) -> bool {
     matches!(
@@ -496,8 +481,7 @@ pub(crate) fn is_crate_row(name: &str) -> bool {
 
 /// What `--check` says of the crates: `kernel`, `abi` and `lib` must be 0 (the compiler already
 /// refuses it), `entry` at most [`ENTRY_UNSAFE_MAX`] with no `global_asm!` (its root denies
-/// `unsafe_code` and one item allows it for the export, decision 58), `stand` the same under
-/// [`STAND_UNSAFE_MAX`] (decision 74), `hal` at or under
+/// `unsafe_code` and two items allow it for the exports, decisions 58 and 75), `hal` at or under
 /// `hal_ceiling` when the key is there, and the `bsd` files
 /// outside the core at or under `legacy_ceiling`. The hardware that moves into `hal` is in
 /// `unsafe-core.toml`, so it is already outside that count; the 159 `unsafe` of the old runtime
@@ -517,22 +501,17 @@ pub(crate) fn crate_errors(
             ));
         }
     }
-    for (c, max, decision) in [
-        ("entry", ENTRY_UNSAFE_MAX, 58),
-        ("stand", STAND_UNSAFE_MAX, 74),
-    ] {
-        if n(c) > max {
-            out.push(format!(
-                "{c}: {} unsafe, above {max}: its only unsafe is the attribute that exports its one symbol (decision {decision})",
-                n(c)
-            ));
-        }
-        let asm = crates.get(c).map_or(0, |x| x.asm);
-        if asm > 0 {
-            out.push(format!(
-                "{c}: {asm} global_asm! blocks; {c} has no assembly (decision {decision}: the machine's code is hal's)"
-            ));
-        }
+    if n("entry") > ENTRY_UNSAFE_MAX {
+        out.push(format!(
+            "entry: {} unsafe, above {ENTRY_UNSAFE_MAX}: its only unsafe is the attributes that export its two symbols (decisions 58 and 75)",
+            n("entry")
+        ));
+    }
+    let asm = crates.get("entry").map_or(0, |x| x.asm);
+    if asm > 0 {
+        out.push(format!(
+            "entry: {asm} global_asm! blocks; entry has no assembly (decision 58: the machine's code is hal's)"
+        ));
     }
     if let Some(r) = r {
         if let Some(h) = r.hal_ceiling
@@ -1289,7 +1268,7 @@ fn child_module_paths(parent: &Path, name: &str) -> [PathBuf; 2] {
 ///
 /// The legacy tree and the loaders are read in LZ's layout (`crate::lz_flat`), so their rows
 /// keep LZ's names: `sys/bsd/kern/..` is `kern`, `sys/boot/libsa/..` is `lib/libsa`,
-/// `sys/boot/loader/..` and `sys/boot/efi/..` are `stand` (and so is the image crate, `sys/stand/`),
+/// `sys/boot/loader/..` and `sys/boot/efi/..` are `stand`,
 /// `sys/boot/<a>/..` is `arch/<a>`. The
 /// frozen tree is one row, `frozen`.
 pub(crate) fn subsystem(root: &Path, rel: &str) -> String {
@@ -1299,8 +1278,8 @@ pub(crate) fn subsystem(root: &Path, rel: &str) -> String {
     if is_frozen(rel) {
         return "frozen".to_string();
     }
-    if in_image(rel) {
-        return "stand".to_string();
+    if let Some(c) = crate::bridges::crate_of_path(rel) {
+        return c.to_string();
     }
     let flat = crate::lz_flat(rel);
     let rest = flat.strip_prefix("sys/").unwrap_or(&flat);
@@ -2304,8 +2283,10 @@ mod tests {
             subsystem(root, "sys/bsd/arch/arm64/arm64/machdep.rs"),
             "arch/arm64"
         );
-        assert_eq!(subsystem(root, "sys/stand/main.rs"), "stand");
-        assert_eq!(subsystem(root, "sys/stand/vers.rs"), "stand");
+        assert_eq!(subsystem(root, "sys/entry/main.rs"), "entry");
+        assert_eq!(subsystem(root, "sys/entry/boot.rs"), "entry");
+        assert_eq!(subsystem(root, "sys/entry/build.rs"), "entry");
+        assert_eq!(subsystem(root, "sys/kernel/base/vers.rs"), "kernel");
         assert_eq!(subsystem(root, "sys/boot/libsa/open.rs"), "lib/libsa");
         assert_eq!(subsystem(root, "sys/boot/loader/cmd.rs"), "stand");
         assert_eq!(subsystem(root, "sys/boot/efi/lib.rs"), "stand");
@@ -2693,7 +2674,7 @@ mod tests {
         };
         assert_eq!(
             totals_line(&k, &Counts::default(), &g),
-            "Unsafe (`cargo xtask unsafe-report`): kernel 5 blocks, 4 fn, 3 impl, 2 trait, 1 other; tests 0 more; core 10, legacy 5, forbid 400 of 1165 modules; crates: kernel 0, abi 0, entry 0, stand 0, hal 0, lib 0, bsd 0 (0 to move into hal), boot 0, frozen 0."
+            "Unsafe (`cargo xtask unsafe-report`): kernel 5 blocks, 4 fn, 3 impl, 2 trait, 1 other; tests 0 more; core 10, legacy 5, forbid 400 of 1165 modules; crates: kernel 0, abi 0, entry 0, hal 0, lib 0, bsd 0 (0 to move into hal), boot 0, frozen 0."
         );
     }
 
@@ -2923,7 +2904,6 @@ mod tests {
              \"modules\": 5, \"forbid_modules\": 2, \"core_budget\": 8}},\n  \
              \"crates\": {{\"kernel\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"abi\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \
              \"entry\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \
-             \"stand\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \
              \"hal\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"lib\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"bsd\": {{\"files\": 8, \"unsafe\": 5, \"asm\": 0, \"to_hal\": {{\"files\": 0, \"unsafe\": 0}}}}, \
              \"boot\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}, \"frozen\": {{\"files\": 0, \"unsafe\": 0, \"asm\": 0}}}},\n  \
              \"ratchet\": {{\"forbid_floor\": 2, \"legacy_ceiling\": 3, \"legacy_baseline\": 9, \
@@ -3059,7 +3039,10 @@ mod tests {
         for (rel, want) in [
             ("sys/kernel/file/pipe.rs", Some("kernel")),
             ("sys/abi/lib.rs", Some("abi")),
-            ("sys/entry/lib.rs", Some("entry")),
+            // Its root is LZ's `sys/main.rs`, and still `entry`'s (decision 75).
+            ("sys/entry/main.rs", Some("entry")),
+            ("sys/entry/boot.rs", Some("entry")),
+            ("sys/entry/build.rs", Some("entry")),
             ("sys/entry/arch/arm64/vectors.rs", Some("entry")),
             ("sys/hal/lock.rs", Some("hal")),
             ("sys/stand/boot/main.rs", Some("boot")),
@@ -3082,9 +3065,7 @@ mod tests {
             ("sys/bsd/kern/kern_sig.rs", Some("bsd")),
             ("sys/bsd/arch/arm64/arm64/machdep.rs", Some("bsd")),
             ("sys/bsd/lib.rs", Some("bsd")),
-            // The image crate, not LZ's loaders.
-            ("sys/stand/main.rs", Some("stand")),
-            ("sys/stand/vers.rs", Some("stand")),
+            ("sys/kernel/base/vers.rs", Some("kernel")),
             ("sys/boot/libsa/open.rs", Some("boot")),
             ("sys/boot/loader/cmd.rs", Some("boot")),
             ("sys/boot/efi/lib.rs", Some("boot")),
@@ -3107,7 +3088,7 @@ mod tests {
         assert_eq!(m.groups.bsd_noncore, 3);
         assert_eq!(
             crates_summary(&m.groups.crates, m.groups.to_hal),
-            "kernel 0, abi 0, entry 0, stand 0, hal 0, lib 0, bsd 5 (0 to move into hal), boot 0, frozen 0"
+            "kernel 0, abi 0, entry 0, hal 0, lib 0, bsd 5 (0 to move into hal), boot 0, frozen 0"
         );
         for (rel, want) in [
             ("sys/arch/amd64/amd64/pmap.rs", true),
@@ -3188,11 +3169,11 @@ mod tests {
             },
         );
         assert_eq!(crate_errors(Some(&r), &lib, 0).len(), 1);
-        // entry and stand: one unsafe each (the export), no global_asm! (decisions 58 and 74).
-        let of = |name, u, asm| {
+        // entry: two unsafe (the exports), no global_asm! (decisions 58 and 75).
+        let of = |u, asm| {
             let mut m = c(0, 0, 0);
             m.insert(
-                name,
+                "entry",
                 CrateCount {
                     files: 3,
                     unsafe_n: u,
@@ -3201,13 +3182,11 @@ mod tests {
             );
             m
         };
-        for name in ["entry", "stand"] {
-            assert!(crate_errors(Some(&r), &of(name, 1, 0), 0).is_empty());
-            assert!(crate_errors(Some(&r), &of(name, 0, 0), 0).is_empty());
-            assert_eq!(crate_errors(Some(&r), &of(name, 2, 0), 0).len(), 1);
-            assert_eq!(crate_errors(Some(&r), &of(name, 1, 1), 0).len(), 1);
-            assert_eq!(crate_errors(None, &of(name, 2, 1), 0).len(), 2);
-        }
+        assert!(crate_errors(Some(&r), &of(2, 0), 0).is_empty());
+        assert!(crate_errors(Some(&r), &of(0, 0), 0).is_empty());
+        assert_eq!(crate_errors(Some(&r), &of(3, 0), 0).len(), 1);
+        assert_eq!(crate_errors(Some(&r), &of(2, 1), 0).len(), 1);
+        assert_eq!(crate_errors(None, &of(3, 1), 0).len(), 2);
         // No ratchet or no hal_ceiling: only the compiler's two rules apply here.
         assert!(crate_errors(None, &c(0, 99, 99), 99).is_empty());
     }
