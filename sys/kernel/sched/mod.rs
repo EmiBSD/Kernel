@@ -2488,22 +2488,24 @@ fn sleep_signal_check<G: ProcGlue>(p: &Thread<G>, after_sleep: bool) -> Result<(
     let mut ctx = Sigctx::default();
 
     loop {
-        if let Err(err) = sig::proc_suspend_check(p, true) {
+        // Looked at and done under one hold of `ps_mtx`: whoever ends the stop in between, as
+        // the C lets it, would leave `p` stopped with no stop for a `SIGCONT` to end.
+        let (g, asked) = sig::proc_suspend_check_locked(pr, p, pr.ps_mtx.lock(), true);
+        if let Err(err) = asked {
             if err != Errno::EWOULDBLOCK {
                 return Err(err);
             }
 
             // requested to stop
             if !after_sleep {
-                let g = pr.ps_mtx.lock();
                 sig::process_suspend_signal(pr, &g);
 
                 let h = sched_lock();
                 p.set_stat(SSTOP);
                 drop(h);
-                drop(g);
             }
         }
+        drop(g);
 
         let signo = sig::cursig(p, &mut ctx, true);
         if signo == 0 {
