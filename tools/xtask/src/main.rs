@@ -108,7 +108,7 @@
 //!                                          that OpenBSD alone with the smokes' device
 //!                                          options, booted with `-c` and the UKC commands
 //!                                          given: its dmesg and CMD's output
-//! cargo xtask bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--profile debug|release]
+//! cargo xtask bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--more-only] [--profile debug|release]
 //!                                          N3: EmiBSD against that OpenBSD on the same
 //!                                          emulated machine, one after the other, N runs
 //!                                          (10): boot time, tools/bench's ns per op, tcpbench
@@ -291,7 +291,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      unsafe-report [--write] [--check] [--shapes] | unsafe-report --json | \
                      diff-openbsd [--arch A]... [--smp N] [--kernel-dir D] [fetch | install | run | powerbtn | probe [--sh CMD] [--send-after L --send T]... [--expect L]... [--repeat N] [--step-timeout S]] | \
                      diff-openbsd --arch A [--ipmi] [--nic MODEL] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--ukc CMD]... [--sh CMD] probe | \
-                     bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--profile debug|release] | bench compare BEFORE AFTER | \
+                     bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--more-only] [--profile debug|release] | bench compare BEFORE AFTER | \
                      symbolize --arch A [--kernel K] | userland --arch A | devtools-hello --arch A --llvm DIR --rust DIR | devtools-native --arch A --llvm TAR --llvm-sha256 HEX --rust TAR --rust-sha256 HEX | comp --arch A [--jobs N] | ntfs-image OUT [--check] | \
                      e2fsck --arch A [--disk-set NAME] [--cat PATH=TEXT]... | fsck-msdos --arch A | \
                      manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | kabi --out DIR | abi-headers --arch arm64 [--check] | \
