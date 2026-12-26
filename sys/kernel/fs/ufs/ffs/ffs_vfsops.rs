@@ -2766,7 +2766,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ufs_dirhash")]
+    // An update with no device is an export request, which only `nfsserver` answers.
+    #[cfg(all(feature = "ufs_dirhash", feature = "nfsserver"))]
     fn a_reload_leaves_no_hash_of_a_directory_as_it_was() {
         // docs/OPENBSD_BUGS.md, 1284.
         with_a_hash(|p, mp, hashed| {
