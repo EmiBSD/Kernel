@@ -111,6 +111,7 @@ use sysdefs::dev::efi::{
     EFI_ACPI_20_TABLE_GUID, EFI_SUCCESS, EfiConfigurationTable, EfiSystemTable, EfiTableHeader,
     EfiTime, SMBIOS_TABLE_GUID, SMBIOS3_TABLE_GUID,
 };
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
@@ -121,7 +122,6 @@ use crate::dev::clock_subr::{
 };
 use crate::dev::device::{Aux, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
 use crate::dev::ofw::fdt::{OF_finddevice, OF_getpropint64};
-use crate::time::clock::Timeval;
 use crate::time::{Todr, todr_attach};
 
 /// The device's softc: the state is the runtime's (`hal::cpu::efi`).

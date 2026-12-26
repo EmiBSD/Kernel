@@ -161,16 +161,17 @@ use core::sync::atomic::Ordering;
 
 use hal::syscall::{Register, Rval};
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::acct::APINSYS;
+use sysdefs::proc::proc_::{P_OWEUPC, PS_PLEDGE};
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_sigreturn};
 
 use crate::assert::kpanic;
 #[cfg(feature = "syscall_debug")]
 use crate::base::prf::{Str, printf};
-use crate::proc::acct::APINSYS;
 use crate::proc::pledge::{pledge_fail_pinned, pledge_syscall};
 use crate::proc::{
-    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, COPYFAULT_TRIPPED, P_OWEUPC, PS_PLEDGE,
-    PinTable, ProcGlue, SINGLE_DEEP, SINGLE_UNWIND, Thread,
+    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, COPYFAULT_TRIPPED, PinTable, ProcGlue,
+    SINGLE_DEEP, SINGLE_UNWIND, Thread,
 };
 use crate::vm::fault::{FaultError, FaultWait, uvm_fault_pause, uvm_fault_with};
 use crate::vm::map::{Vmspace, uvm_map_inentry, uvm_map_inentry_sp};
@@ -672,10 +673,10 @@ mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil;
-    use hal::arch::current::param::PAGE_SIZE;
     use hal::ds::pin::pin_static;
     use hal::mem::malloc::{M_WAITOK, MArray};
     use hal::mem::pool::PoolBox;
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::proc::pledge::{PLEDGE_ERROR, PLEDGE_STDIO};
     use sysdefs::proc::syscall::{SYS_getpid, SYS_open, SYS_read};
 
@@ -1035,13 +1036,14 @@ mod tests {
         use std::sync::mpsc::channel;
         use std::time::Duration;
 
-        use crate::proc::resource::{Plimit, RLIMIT_STACK, lim_copy};
+        use crate::proc::resource::{Plimit, lim_copy};
         use crate::vm::map::{uvm_map, uvm_map_clean, uvm_map_pageable, uvm_mapanon};
         use crate::vm::page::{PG_CLEAN, uvm_pagelookup};
         use crate::vm::pager::{PGO_CLEANIT, PGO_SYNCIO};
         use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
         use crate::vm::vnode::{LK_EXCLUSIVE, VnodeOps, uvn_attach, uvn_init};
         use hal::vm::uvmexp::UVMEXP;
+        use sysdefs::proc::resource::RLIMIT_STACK;
         use sysdefs::vm::mman::{
             MADV_NORMAL, MAP_INHERIT_COPY, MAP_INHERIT_SHARE, PROT_READ, PROT_WRITE,
         };
@@ -1149,11 +1151,11 @@ mod tests {
     /// and it ends at the first page no one can have, however long the buffer says it is.
     #[test]
     fn a_buffer_is_brought_in_as_far_as_it_can_be() {
-        use crate::file::uio::{Iovec, UioRw};
         use crate::fs::vnops::vn_fault_in;
         use crate::vm::map::uvm_map;
         use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
         use crate::vm::vnode::{uvn_attach, uvn_init};
+        use sysdefs::file::uio::{Iovec, UioRw};
         use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_SHARE, PROT_READ};
 
         let w = on_stack(4346);

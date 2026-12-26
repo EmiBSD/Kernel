@@ -83,23 +83,22 @@
 //! - A pathname buffer is initialised when the pool hands it out (1 KiB of zeroes: a Rust
 //!   value has no uninitialised bytes), where the C's `pool_get` leaves it as it was; the
 //!   copy-in that follows is the C's.
+//! - N9.0.10b: the header's names outside `_KERNEL` (`KERN_NCHSTATS_*`, `UNVEIL_*`,
+//!   `NAMECACHE_MAXLEN`) are `sysdefs::fs::namei`'s.
 
 use hal::mem::pool::{PR_WAITOK, PoolBox};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::syslimits::PATH_MAX;
+use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::file::uio::UioSeg;
 
 use super::unveil::UvIdx;
 use super::vnode::Vnode;
 use super::vops::Cred;
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
-use crate::file::uio::UioSeg;
 use crate::proc::{ProcGlue, Thread};
 
 pub use sysdefs::file::fcntl::AT_FDCWD;
-
-/// `MAXPATHLEN` (`<sys/param.h>`): the longest pathname, its NUL included (`PATH_MAX`).
-pub const MAXPATHLEN: usize = PATH_MAX;
 
 /// A pathname buffer (`MAXPATHLEN` bytes of `namei_pool`), owned: its drop is the C's
 /// `pool_put(&namei_pool, buf)`.
@@ -442,51 +441,6 @@ pub const EXECPATH: u64 = 0x2000000;
 /// `lookup::rename_is_written`).
 pub const RENAMED: u64 = 0x4000000;
 
-/// `NAMECACHE_MAXLEN`: maximum name segment length we bother with.
-pub const NAMECACHE_MAXLEN: usize = 31;
-
-/// `KERN_NCHSTATS_GOODHITS`.
-pub const KERN_NCHSTATS_GOODHITS: i32 = 1;
-/// `KERN_NCHSTATS_NEGHITS`.
-pub const KERN_NCHSTATS_NEGHITS: i32 = 2;
-/// `KERN_NCHSTATS_BADHITS`.
-pub const KERN_NCHSTATS_BADHITS: i32 = 3;
-/// `KERN_NCHSTATS_FALSEHITS`.
-pub const KERN_NCHSTATS_FALSEHITS: i32 = 4;
-/// `KERN_NCHSTATS_MISS`.
-pub const KERN_NCHSTATS_MISS: i32 = 5;
-/// `KERN_NCHSTATS_LONG`.
-pub const KERN_NCHSTATS_LONG: i32 = 6;
-/// `KERN_NCHSTATS_PASS2`.
-pub const KERN_NCHSTATS_PASS2: i32 = 7;
-/// `KERN_NCHSTATS_2PASSES`.
-pub const KERN_NCHSTATS_2PASSES: i32 = 8;
-/// `KERN_NCHSTATS_REVHITS`.
-pub const KERN_NCHSTATS_REVHITS: i32 = 9;
-/// `KERN_NCHSTATS_REVMISS`.
-pub const KERN_NCHSTATS_REVMISS: i32 = 10;
-/// `KERN_NCHSTATS_DOTHITS`.
-pub const KERN_NCHSTATS_DOTHITS: i32 = 11;
-/// `KERN_NCHSTATS_DOTDOTHITS`.
-pub const KERN_NCHSTATS_DOTDOTHITS: i32 = 12;
-/// `KERN_NCHSTATS_MAXID`.
-pub const KERN_NCHSTATS_MAXID: i32 = 13;
-
-/// `UNVEIL_READ`.
-pub const UNVEIL_READ: u8 = 0x01;
-/// `UNVEIL_WRITE`.
-pub const UNVEIL_WRITE: u8 = 0x02;
-/// `UNVEIL_CREATE`.
-pub const UNVEIL_CREATE: u8 = 0x04;
-/// `UNVEIL_EXEC`.
-pub const UNVEIL_EXEC: u8 = 0x08;
-/// `UNVEIL_USERSET`.
-pub const UNVEIL_USERSET: u8 = 0x10;
-/// `UNVEIL_PLEDGEOPEN`.
-pub const UNVEIL_PLEDGEOPEN: u8 = 0x20;
-/// `UNVEIL_MASK`.
-pub const UNVEIL_MASK: u8 = 0x0f;
-
 /// The `Errno` of a lookup that cannot get a pathname buffer (the pool not made: before
 /// `vfsinit`, never once the system runs).
 pub(super) const NO_PATHBUF: Errno = Errno::ENOMEM;
@@ -499,6 +453,7 @@ mod tests {
 
     use super::*;
     use crate::fs::testfs::{TestGlue, test_thread};
+    use sysdefs::fs::namei::{NAMECACHE_MAXLEN, UNVEIL_PLEDGEOPEN};
 
     #[test]
     fn a_component_is_an_offset_into_the_owned_buffer_or_a_literal() {

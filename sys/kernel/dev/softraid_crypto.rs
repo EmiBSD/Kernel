@@ -204,6 +204,7 @@ use hal::user::{AbiBytes, UserPtr, zeroed};
 use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE, NODEV};
 use sysdefs::base::types::{Daddr, Dev};
 use sysdefs::dev::biovar::{
     BIOC_SCNOAUTOASSEMBLE, BIOC_SDINVALID, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SOIN,
@@ -244,7 +245,6 @@ use crate::dev::softraidvar::{
     SR_CAP_SYSTEM_DISK, SR_CRYPTO_NOWU, SR_MD_CRYPTO, SR_META_AREA, ScState, ScsiDoneFn, SdMeta,
     SdRef, SdState, SrDiscipline, SrMetaArea, WuId, WuXs, XferInfo,
 };
-use crate::fs::bio::NODEV;
 use crate::fs::buf::MAXPHYS;
 use crate::fs::subr::{bdevvp, vput};
 use crate::fs::vnode::Vnode;
@@ -253,8 +253,6 @@ use crate::proc::ProcGlue;
 use ::crypto::cipher::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
 use ::crypto::hash::sha1::{SHA1_DIGEST_LENGTH, Sha1Ctx};
 use ::crypto::mac::hmac::HmacSha1Ctx;
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::base::param::DEV_BSIZE;
 
 /// The number of descriptors a request of `MAXPHYS` bytes needs (one per sector).
 const SR_CRYPTO_NDESC: usize = MAXPHYS >> DEV_BSHIFT;

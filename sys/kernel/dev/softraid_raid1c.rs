@@ -100,6 +100,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::sync::mutex::MutexedGuard;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::NODEV;
 use sysdefs::base::types::Daddr;
 use sysdefs::dev::biovar::{
     BIOC_SDHOTSPARE, BIOC_SDOFFLINE, BIOC_SDONLINE, BIOC_SDREBUILD, BIOC_SDSCRUB, BiocCreateraid,
@@ -127,7 +128,6 @@ use crate::dev::softraidvar::{
     SR_CAP_REBUILD, SR_CAP_REDUNDANT, SR_CAP_SYSTEM_DISK, SR_MD_RAID1C, SR_RAID1C_NOWU,
     SR_WUF_REBUILD, ScState, ScsiDoneFn, SdMeta, SdRef, SdState, SrDiscipline, WuId, XferInfo,
 };
-use crate::fs::bio::NODEV;
 use crate::proc::ProcGlue;
 
 /// What a RAID 1C write does to a chunk.

@@ -151,6 +151,7 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, dirent_recsize};
+use sysdefs::file::uio::{Iovec, UioRw};
 use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::ext2fs::{E2FS_REV0, EXT2F_INCOMPAT_FTYPE, Ext2Superblock};
@@ -164,7 +165,7 @@ use super::ext2fs_subr::ext2fs_bufatoff;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::FileGlue;
-use crate::file::uio::{Iovec, Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::fs::bio::brelse;
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};

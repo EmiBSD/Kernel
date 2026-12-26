@@ -1192,13 +1192,13 @@ mod tests {
         fd_kqlist_insert, kqueue_alloc, kqueue_init, kqueue_purge, kqueue_terminate, test_knote,
         test_knote_drop,
     };
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::lookup::ndinit;
     use crate::fs::mount::{vfs_mount_alloc, vfs_unbusy};
     use crate::fs::namei::{Componentname, NiDirp};
     use crate::fs::subr::{getnewvnode, insmntque, vref, vrele};
     use crate::fs::testfs::{TestGlue, test_thread};
     use crate::fs::vnode::{VREG, VT_NON};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
     use sysdefs::proc::unistd::_PC_LINK_MAX;
 
     #[test]

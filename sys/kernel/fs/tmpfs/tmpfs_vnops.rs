@@ -159,12 +159,16 @@
 use core::marker::PhantomData;
 use core::ptr;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::mem::pool::PoolArc;
 use hal::vm::param::round_page;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::syslimits::LINK_MAX;
 use sysdefs::base::types::{Daddr, Gid, Mode, Nlink, Off, Register, Uid};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_EOF, NOTE_EXTEND, NOTE_LINK,
+    NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
+};
 use sysdefs::file::fcntl::{FWRITE, Flock, O_APPEND};
 use sysdefs::file::stat::{APPEND, IMMUTABLE, S_ISTXT};
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_RDONLY};
@@ -172,13 +176,10 @@ use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_FILESIZEBITS, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC,
     _PC_TIMESTAMP_RESOLUTION,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_EOF, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME,
-    NOTE_REVOKE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::cache::{cache_enter, cache_lookup, cache_purge};
@@ -210,7 +211,6 @@ use crate::fs::vnode::{
 use crate::fs::vnops::vn_fsizechk;
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_access, vop_islocked, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::vm::vnode::uvm_vnp_uncache;
 
 /// `tmpfs_vops`: vnode operations vector used for files stored in a tmpfs file system (the
@@ -2688,8 +2688,7 @@ mod tests {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_read, sys_write};
-    use crate::file::event::{EV_ADD, Kevent, NOTE_DELETE, kqueue_init, sys_kevent, sys_kqueue};
-    use crate::file::uio::{Iovec, UioRw};
+    use crate::file::event::{kqueue_init, sys_kevent, sys_kqueue};
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
     use crate::fs::subr::{vfs, vops_id};
@@ -2707,6 +2706,8 @@ mod tests {
     use crate::fs::vops::{
         vop_getattr, vop_kqfilter, vop_open, vop_pathconf, vop_readdir, vop_setattr,
     };
+    use sysdefs::file::event::{EV_ADD, Kevent, NOTE_DELETE};
+    use sysdefs::file::uio::{Iovec, UioRw};
 
     type V = &'static Vnode<TestGlue>;
     type P = &'static Thread<TestGlue>;

@@ -77,6 +77,7 @@ use core::sync::atomic::Ordering;
 
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htons, ntohl};
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFF_LOOPBACK;
 use sysdefs::net::pfvar::{PF_DUPTO, PF_IN, PF_PASS, PF_REPLYTO, PfAddr};
@@ -94,7 +95,6 @@ use sysdefs::netinet::ip6::{IPV6_HLIMDEC, Ip6Hdr};
 use sysdefs::netinet6::in6::in6_is_addr_loopback;
 use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
-use crate::base::log::LOG_ERR;
 use crate::net::if_::{IfRef, if_output_ml, if_output_tso};
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{

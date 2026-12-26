@@ -198,6 +198,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::RW_WRITE;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_WARNING};
 #[cfg(feature = "nfsclient")]
 use sysdefs::net::ethertypes::ETHERTYPE_REVARP;
 use sysdefs::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
@@ -218,7 +219,6 @@ use sysdefs::netinet::if_ether::{
 use sysdefs::netinet::in_::{INADDR_ANY, InAddr, SockaddrIn};
 
 use crate::assert::kassert;
-use crate::base::log::{LOG_DEBUG, LOG_ERR, LOG_INFO, LOG_WARNING};
 use crate::base::prf::{Str, log};
 use crate::net::if_::{IfRef, ProtoFn, if_isconnected, if_output_ml, niq_enqueue};
 use crate::net::if_ethersubr::{

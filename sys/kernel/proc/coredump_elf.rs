@@ -182,12 +182,12 @@
 
 use core::ops::Range;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::thread::{CTX_LIVE, Fpreg, PACMASK, Reg, ThreadLayout, read_regs};
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::klock;
 use hal::user::{bytes_of, zeroed};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::proc::exec_elf::{
     EI_ABIVERSION, EI_CLASS, EI_DATA, EI_NIDENT, EI_OSABI, EI_VERSION, ELF_AUX_WORDS, ELF_SHSTRTAB,
     ELFCORE_PROCINFO_VERSION, ELFMAG, ELFOSABI_SYSV, ELFROUNDSIZE, ET_CORE, EV_CURRENT, ElfEhdr,
@@ -195,6 +195,7 @@ use sysdefs::proc::exec_elf::{
     NT_OPENBSD_PACMASK, NT_OPENBSD_PROCINFO, NT_OPENBSD_REGS, PF_ISVNODE, PF_R, PF_W, PF_X,
     PN_XNUM, PT_LOAD, PT_NOTE, SHT_STRTAB, elfround,
 };
+use sysdefs::proc::proc_::THREAD_PID_OFFSET;
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
 use super::coredump::{
@@ -202,7 +203,7 @@ use super::coredump::{
 };
 use super::exec::{M_TEMP, sigcode_image, sigcode_size};
 use super::exec_elf::{ELF_TARG_CLASS, ELF_TARG_DATA, ELF_TARG_MACH};
-use super::{ProcGlue, THREAD_PID_OFFSET, Thread};
+use super::{ProcGlue, Thread};
 use crate::assert::kassert;
 use crate::base::prf::snprintf;
 use crate::vm::map::Vmspace;
@@ -732,8 +733,7 @@ mod tests {
     use super::super::coredump::{NOSUIDCOREDUMP, coredump};
     use super::*;
     use crate::fs::testfs::{self, Kind, ROOT, TestGlue, UBUF, tree_add};
-    use crate::proc::resource::RLIMIT_CORE;
-    use crate::proc::{PS_SUGID, enternewpgrp, pgrp_alloc, session_alloc, thread_alloc};
+    use crate::proc::{enternewpgrp, pgrp_alloc, session_alloc, thread_alloc};
     use crate::testutil::mem_vnode;
     use crate::vm::amap::{AMAP_REFALL, amap_ref, amap_unref};
     use crate::vm::fault::{FaultMapGuard, VM_FAULT_INVALID, uvm_fault};
@@ -742,6 +742,8 @@ mod tests {
         UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_OVERLAY, VmProt, uvm_mapflag,
     };
     use crate::vm::vnode::uvn_attach;
+    use sysdefs::proc::proc_::PS_SUGID;
+    use sysdefs::proc::resource::RLIMIT_CORE;
 
     const RW: VmProt = PROT_READ | PROT_WRITE;
 

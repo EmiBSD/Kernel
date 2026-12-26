@@ -131,13 +131,18 @@
 //!   bintime` are here, `#[repr(C)]` and `AbiPod` (`sysdefs::abi_pod!`), with the field names
 //!   and types of `<sys/time.h>` (`time_t` and `long` are `i64` on both machines), so
 //!   `bsd`'s `sys/sys/time.rs` names them instead of keeping its own and the system calls
-//!   copy them to and from user space as they are. `kernel::proc::resource::Timeval` and
-//!   `kernel::file::pipe::Timespec`, the two copies the earlier slices wrote, are these. The
+//!   copy them to and from user space as they are (N9.0.10b: the types are `sysdefs`',
+//!   `sysdefs::time`, and what follows is their traits here, [`TimespecExt`] and its two
+//!   siblings). The copies the earlier slices wrote, `kernel::proc::resource`'s and
+//!   `kernel::file::pipe`'s and later `kernel::sig`'s and `kernel::file::event`'s, are these. The
 //!   in-place macros are methods returning the result (`timespecadd(a, b, &c)` is
 //!   `c = a.add(b)`), the comparisons the derived `Ord` (seconds, then the fraction:
 //!   `timespeccmp`'s and `bintimecmp`'s order), the `BINTIME_TO_*`/`*_TO_BINTIME`,
 //!   `TIMECOUNT_TO_BINTIME` and `*_TO_NSEC` macros methods of the types, the C's modular
 //!   arithmetic spelled `wrapping_*`.
+//! - N9.0.10b: `struct timeval` and `struct bintime` are `sysdefs::time::time_`'s, as
+//!   `struct timespec` was `sysdefs`' already; their macros are the traits [`TimevalExt`]
+//!   and [`BintimeExt`], `#[inline]` as the methods they were.
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
@@ -146,21 +151,22 @@ use hal::bridges::AlreadyRegistered;
 pub use crate::time::tc::{getnanouptime, nanoboottime, nanotime, nanouptime};
 
 use crate::assert::{kassert, kpanic};
-use crate::proc::resource::{TU_ITICKS, TU_STICKS, TU_UTICKS, UWord};
-use crate::proc::{P_SYSTEM, ProcGlue, Thread};
+use crate::proc::resource::UWord;
+use crate::proc::{ProcGlue, Thread};
 use crate::time::clockintr::{Clockrequest, clockrequest_advance, clockrequest_advance_random};
-use hal::arch::current::param::PAGE_SHIFT;
 use hal::cpu::clock::ClockFrame;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::kernel::HZ;
+use sysdefs::base::param::PAGE_SHIFT;
 use sysdefs::base::syslimits::NZERO;
+use sysdefs::proc::proc_::{P_SYSTEM, TU_ITICKS, TU_STICKS, TU_UTICKS};
 use sysdefs::proc::sched::{CP_IDLE, CP_INTR, CP_NICE, CP_SPIN, CP_SYS, CP_USER};
+use sysdefs::time::_time::Timespec;
+use sysdefs::time::time_::{Bintime, Timeval};
 
 /// One second in nanoseconds.
 const NSEC_PER_SEC: i64 = 1_000_000_000;
-
-pub use sysdefs::file::stat::Timespec;
 
 /// `struct timespec`'s arithmetic (`<sys/time.h>`'s macros): the type is `sysdefs`' (decision
 /// 54), `{ sec, nsec }` and `ZERO` are its own, the rest is here.
@@ -249,28 +255,34 @@ impl TimespecExt for Timespec {
     }
 }
 
-/// `struct timeval`: seconds and microseconds, the layout userland shares (`#[repr(C)]`,
-/// `time_t` and `suseconds_t`, both `i64`). Ordered as `timercmp` orders.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
-pub struct Timeval {
-    /// `tv_sec`.
-    pub tv_sec: i64,
-    /// `tv_usec`.
-    pub tv_usec: i64,
+/// `struct timeval`'s arithmetic (`<sys/time.h>`'s macros), as [`TimespecExt`]: the type is
+/// `sysdefs`'.
+pub trait TimevalExt: Sized {
+    /// `timeradd(self, b, &res)`: the sum, the microseconds carried.
+    #[must_use]
+    fn add(self, b: Self) -> Self;
+    /// `timersub(self, b, &res)`: the difference, the microseconds borrowed.
+    #[must_use]
+    fn sub(self, b: Self) -> Self;
+    /// `TIMESPEC_TO_TIMEVAL(&tv, &ts)`.
+    fn from_timespec(ts: Timespec) -> Self;
+    /// `TIMEVAL_TO_TIMESPEC(&tv, &ts)`.
+    fn to_timespec(&self) -> Timespec;
+    /// `timerclear(tvp)`.
+    fn clear(&mut self);
+    /// `timerisset(tvp)`.
+    fn is_set(&self) -> bool;
+    /// `timerisvalid(tvp)`.
+    fn is_valid(&self) -> bool;
+    /// `TIMEVAL_TO_NSEC(tv)`: saturates at `UINT64_MAX`.
+    fn to_nsec(&self) -> u64;
+    /// `NSEC_TO_TIMEVAL(ns, tv)`.
+    fn from_nsec(ns: u64) -> Self;
 }
 
-impl Timeval {
-    /// `{ sec, usec }`.
+impl TimevalExt for Timeval {
     #[inline]
-    pub const fn new(tv_sec: i64, tv_usec: i64) -> Self {
-        Self { tv_sec, tv_usec }
-    }
-
-    /// `timeradd(self, b, &res)`: the sum, the microseconds carried.
-    #[inline]
-    #[must_use]
-    pub const fn add(self, b: Timeval) -> Timeval {
+    fn add(self, b: Timeval) -> Timeval {
         let mut sec = self.tv_sec.wrapping_add(b.tv_sec);
         let mut usec = self.tv_usec + b.tv_usec;
         if usec >= 1_000_000 {
@@ -280,10 +292,8 @@ impl Timeval {
         Timeval::new(sec, usec)
     }
 
-    /// `timersub(self, b, &res)`: the difference, the microseconds borrowed.
     #[inline]
-    #[must_use]
-    pub const fn sub(self, b: Timeval) -> Timeval {
+    fn sub(self, b: Timeval) -> Timeval {
         let mut sec = self.tv_sec.wrapping_sub(b.tv_sec);
         let mut usec = self.tv_usec - b.tv_usec;
         if usec < 0 {
@@ -293,38 +303,33 @@ impl Timeval {
         Timeval::new(sec, usec)
     }
 
-    /// `TIMESPEC_TO_TIMEVAL(&tv, &ts)`.
     #[inline]
-    pub const fn from_timespec(ts: Timespec) -> Self {
+    fn from_timespec(ts: Timespec) -> Self {
         Self::new(ts.tv_sec, ts.tv_nsec / 1000)
     }
 
-    /// `TIMEVAL_TO_TIMESPEC(&tv, &ts)`.
     #[inline]
-    pub const fn to_timespec(&self) -> Timespec {
+    fn to_timespec(&self) -> Timespec {
         Timespec::new(self.tv_sec, self.tv_usec * 1000)
     }
 
-    /// `timerclear(tvp)`.
     #[inline]
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         *self = Timeval::new(0, 0);
     }
 
-    /// `timerisset(tvp)`.
     #[inline]
-    pub const fn is_set(&self) -> bool {
+    fn is_set(&self) -> bool {
         self.tv_sec != 0 || self.tv_usec != 0
     }
 
-    /// `timerisvalid(tvp)`.
     #[inline]
-    pub const fn is_valid(&self) -> bool {
+    fn is_valid(&self) -> bool {
         self.tv_usec >= 0 && self.tv_usec < 1_000_000
     }
 
-    /// `TIMEVAL_TO_NSEC(tv)`: saturates at `UINT64_MAX`.
-    pub const fn to_nsec(&self) -> u64 {
+    #[inline]
+    fn to_nsec(&self) -> u64 {
         if self.tv_sec as u64 > u64::MAX / 1_000_000_000 {
             return u64::MAX;
         }
@@ -335,8 +340,8 @@ impl Timeval {
         nsecs + (self.tv_usec as u64).wrapping_mul(1000)
     }
 
-    /// `NSEC_TO_TIMEVAL(ns, tv)`.
-    pub const fn from_nsec(ns: u64) -> Self {
+    #[inline]
+    fn from_nsec(ns: u64) -> Self {
         Self {
             tv_sec: (ns / 1_000_000_000) as i64,
             tv_usec: ((ns % 1_000_000_000) / 1000) as i64,
@@ -352,36 +357,32 @@ pub const fn sec_to_nsec(seconds: u64) -> u64 {
     seconds * 1_000_000_000
 }
 
-sysdefs::abi_pod!(Timeval {
-    tv_sec: i64,
-    tv_usec: i64
-});
-
-/// `struct bintime`: seconds and fractions of a second in units of 2^-64. Ordered as
-/// `bintimecmp` orders.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
-pub struct Bintime {
-    /// `sec`.
-    pub sec: i64,
-    /// `frac`: the fraction of a second, in 1/2^64.
-    pub frac: u64,
+/// `struct bintime`'s arithmetic, as [`TimespecExt`]: the type is `sysdefs`'.
+pub trait BintimeExt: Sized {
+    /// `bintimeaddfrac(bt, x, &ct)`: `self` plus `x` fractions of a second.
+    #[must_use]
+    fn add_frac(self, x: u64) -> Self;
+    /// `bintimeadd(bt, ct, &dt)`.
+    #[must_use]
+    fn add(self, ct: Self) -> Self;
+    /// `bintimesub(bt, ct, &dt)`.
+    #[must_use]
+    fn sub(self, ct: Self) -> Self;
+    /// `TIMECOUNT_TO_BINTIME(count, scale, &bt)`: `count` periods of a counter whose period
+    /// is `scale` fractions of a second.
+    fn from_timecount(count: u32, scale: u64) -> Self;
+    /// `BINTIME_TO_TIMESPEC(bt, ts)`: the fraction rounded down (the date changes at
+    /// midnight, not at noon).
+    fn to_timespec(&self) -> Timespec;
+    /// `BINTIME_TO_TIMEVAL(bt, tv)`.
+    fn to_timeval(&self) -> Timeval;
+    /// `BINTIME_TO_NSEC(bt)`: modulo 2^64, as the C's `uint64_t` arithmetic.
+    fn to_nsec(&self) -> u64;
 }
 
-impl Bintime {
-    /// Zero.
-    pub const ZERO: Bintime = Bintime::new(0, 0);
-
-    /// A bintime from its parts.
+impl BintimeExt for Bintime {
     #[inline]
-    pub const fn new(sec: i64, frac: u64) -> Self {
-        Self { sec, frac }
-    }
-
-    /// `bintimeaddfrac(bt, x, &ct)`: `self` plus `x` fractions of a second.
-    #[inline]
-    #[must_use]
-    pub const fn add_frac(self, x: u64) -> Bintime {
+    fn add_frac(self, x: u64) -> Bintime {
         let (frac, carry) = self.frac.overflowing_add(x);
         Bintime {
             sec: if carry {
@@ -393,10 +394,8 @@ impl Bintime {
         }
     }
 
-    /// `bintimeadd(bt, ct, &dt)`.
     #[inline]
-    #[must_use]
-    pub const fn add(self, ct: Bintime) -> Bintime {
+    fn add(self, ct: Bintime) -> Bintime {
         let (frac, carry) = self.frac.overflowing_add(ct.frac);
         let sec = self.sec.wrapping_add(ct.sec);
         Bintime {
@@ -405,10 +404,8 @@ impl Bintime {
         }
     }
 
-    /// `bintimesub(bt, ct, &dt)`.
     #[inline]
-    #[must_use]
-    pub const fn sub(self, ct: Bintime) -> Bintime {
+    fn sub(self, ct: Bintime) -> Bintime {
         let (frac, borrow) = self.frac.overflowing_sub(ct.frac);
         let sec = self.sec.wrapping_sub(ct.sec);
         Bintime {
@@ -417,11 +414,9 @@ impl Bintime {
         }
     }
 
-    /// `TIMECOUNT_TO_BINTIME(count, scale, &bt)`: `count` periods of a counter whose period
-    /// is `scale` fractions of a second.
     #[inline]
-    pub const fn from_timecount(count: u32, scale: u64) -> Bintime {
-        let count = count as u64;
+    fn from_timecount(count: u32, scale: u64) -> Bintime {
+        let count = u64::from(count);
         let hi64 = count.wrapping_mul(scale >> 32);
         let bt = Bintime {
             sec: (hi64 >> 32) as i64,
@@ -430,35 +425,26 @@ impl Bintime {
         bt.add_frac(count.wrapping_mul(scale & 0xffff_ffff))
     }
 
-    /// `BINTIME_TO_TIMESPEC(bt, ts)`: the fraction rounded down (the date changes at
-    /// midnight, not at noon).
     #[inline]
-    pub const fn to_timespec(&self) -> Timespec {
-        Timespec::new(self.sec, frac_to_nsec(self.frac) as i64)
+    fn to_timespec(&self) -> Timespec {
+        Timespec::new(self.sec, i64::from(frac_to_nsec(self.frac)))
     }
 
-    /// `BINTIME_TO_TIMEVAL(bt, tv)`.
     #[inline]
-    pub const fn to_timeval(&self) -> Timeval {
+    fn to_timeval(&self) -> Timeval {
         Timeval::new(
             self.sec,
-            ((1_000_000u64 * ((self.frac >> 32) as u32 as u64)) >> 32) as i64,
+            ((1_000_000u64 * u64::from((self.frac >> 32) as u32)) >> 32) as i64,
         )
     }
 
-    /// `BINTIME_TO_NSEC(bt)`: modulo 2^64, as the C's `uint64_t` arithmetic.
     #[inline]
-    pub const fn to_nsec(&self) -> u64 {
+    fn to_nsec(&self) -> u64 {
         (self.sec as u64)
             .wrapping_mul(NSEC_PER_SEC as u64)
-            .wrapping_add(frac_to_nsec(self.frac) as u64)
+            .wrapping_add(u64::from(frac_to_nsec(self.frac)))
     }
 }
-
-sysdefs::abi_pod!(Bintime {
-    sec: i64,
-    frac: u64
-});
 
 /// `FRAC_TO_NSEC(frac)`: a fraction of a second in nanoseconds, rounded down.
 #[inline]
@@ -731,13 +717,13 @@ fn charge_thread<G: ProcGlue>(p: &Thread<G>, ticks: usize, count: u64) {
 
 /// `sysctl_clockrate`: `kern.clockrate`, a `struct clockinfo` (tick, hz, profhz, stathz).
 pub fn sysctl_clockrate(req: &mut crate::base::sysctl::SysctlReq<'_>) -> Result<(), Errno> {
-    let clkinfo = crate::time::Clockinfo {
+    let clkinfo = sysdefs::time::time_::Clockinfo {
         tick: crate::time::timeout::tick(),
         hz: crate::time::timeout::hz(),
         profhz: PROFHZ.load(Ordering::Relaxed),
         stathz: STATHZ.load(Ordering::Relaxed),
     };
-    let mut bytes = [0u8; size_of::<crate::time::Clockinfo>()];
+    let mut bytes = [0u8; size_of::<sysdefs::time::time_::Clockinfo>()];
     let _ = hal::user::pod_to_bytes(&clkinfo, &mut bytes);
     crate::base::sysctl::rdstruct(req, &bytes)
 }
@@ -1022,7 +1008,7 @@ pub(crate) mod tests {
             if let Some(kind) = kind {
                 want[kind] = count;
                 if kind != TU_ITICKS {
-                    let kb = (hal::arch::current::param::PAGE_SIZE / 1024) as u64;
+                    let kb = (sysdefs::base::param::PAGE_SIZE / 1024) as u64;
                     (want[3], want[4], want[5]) = (3 * kb * count, 5 * kb * count, 7 * kb * count);
                 }
             }

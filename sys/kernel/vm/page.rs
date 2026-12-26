@@ -214,7 +214,6 @@ use core::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem,
 };
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::cpu::intr::IPL_VM;
 use hal::ds::link::Link;
 use hal::ds::list::{List, ListEntry};
@@ -228,6 +227,7 @@ use hal::vm::param::{DEFAULT_PAGE_SIZE, atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::{PageMd, PhysPages};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::types::Paddr;
 use sysdefs::vm::mman::PROT_NONE;
 

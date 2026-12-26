@@ -131,16 +131,18 @@ use hal::user::UserPtr;
 use hal::vm::param::{ptoa, round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::kernel::HZ;
+use sysdefs::base::param::{ALIGNBYTES, PAGE_SIZE};
 use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::Rlim;
 use sysdefs::fs::mount::MNT_ROOTFS;
+use sysdefs::proc::proc_::{P_SYSTEM, PS_SYSTEM, SONPROC};
 use sysdefs::proc::reboot::{RB_GOODRANDOM, RB_SINGLE};
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 
 use crate::assert::kpanic;
 use crate::base::arm64::machdep::{consinit, cpu_startup, initarm};
-use crate::base::param::{HZ, INITIALVNODES, NMBCLUST, TICK, TICK_NSEC};
+use crate::base::param::{INITIALVNODES, NMBCLUST, TICK, TICK_NSEC};
 use crate::base::prf::{KernPrintf, Str, printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::task::taskq_init;
@@ -170,8 +172,7 @@ use crate::proc::fork::Start;
 use crate::proc::resource::PlimitRef;
 use crate::proc::thread::{kthread_create, kthread_run_deferred_queue};
 use crate::proc::{
-    FORK_FORK, MAXPROCESS, MAXTHREAD, P_SYSTEM, PS_SYSTEM, PgrpRef, ProcGlue, Process, SONPROC,
-    SessionRef, Thread,
+    FORK_FORK, MAXPROCESS, MAXTHREAD, PgrpRef, ProcGlue, Process, SessionRef, Thread,
 };
 use crate::sched::{KernelSleep, tsleep_nsec, wakeup_n};
 use crate::sig::{SigactsRef, siginit, signal_init};
@@ -728,9 +729,6 @@ fn main() -> ! {
 
 /// `initpaths[]`: list of paths to try when searching for "init".
 const INITPATHS: [&[u8]; 3] = [b"/sbin/init\0", b"/sbin/oinit\0", b"/sbin/init.bak\0"];
-
-/// `_ALIGNBYTES`: the vector starts at a word, as every machine's mask rounds.
-const ALIGNBYTES: usize = size_of::<usize>() - 1;
 
 /// `start_init_exec`: semaphore for `start_init()`.
 static START_INIT_EXEC: AtomicI32 = AtomicI32::new(0);

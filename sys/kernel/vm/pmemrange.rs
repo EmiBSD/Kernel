@@ -2400,7 +2400,7 @@ mod tests {
         Owner, PG_BUSY, PHYS_TO_VM_PAGE, uvm_pagealloc, uvm_pagefree, uvm_pglistalloc,
         uvm_pglistfree, vm_physmem,
     };
-    use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
+    use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 
     /// A segment in the ISA range: pages 0x100..0x200 (1 MiB..2 MiB).
     const SEG_ISA: (usize, usize) = (0x100, 0x200);

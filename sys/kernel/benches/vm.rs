@@ -347,7 +347,7 @@ fn thread() -> &'static Thread<BenchGlue> {
 }
 
 /// The faulting thread's counters (`curproc->p_ru`).
-fn ru() -> Option<&'static kernel::proc::resource::Rusage> {
+fn ru() -> Option<&'static kernel::proc::resource::RusageAtomic> {
     Some(&thread().p_ru)
 }
 

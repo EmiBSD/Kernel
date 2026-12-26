@@ -175,21 +175,23 @@ use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::Ordering;
-use sysdefs::base::param::DEV_BSIZE;
-
-use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
-use hal::mem::malloc::MArc;
-use hal::mem::pool::{PR_WAITOK, PoolArc};
-use hal::sync::sleep::INFSLP;
-use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE};
 use sysdefs::base::types::{Daddr, Dev, Ino, Off, Uid, major};
+use sysdefs::dev::disk::DM_OPENBLCK;
+use sysdefs::file::dirent::MAXNAMLEN;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::select::NBBY;
 use sysdefs::fs::mount::{
     Fid, MNAMELEN, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_RDONLY, MNT_RELOAD, MNT_UPDATE, MNT_WAIT,
     MNT_WANTRDWR, Statfs, UfsArgs,
 };
+
+use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
+use hal::mem::malloc::MArc;
+use hal::mem::pool::{PR_WAITOK, PoolArc};
+use hal::sync::sleep::INFSLP;
+use hal::user::UserPtr;
 
 use super::ext2fs::{
     E2FS_ERRORS, E2FS_ISCLEAN, E2FS_MAGIC, E2FS_REV0, E2FS_REV1, E2fsGroups, EXT2_GD_SIZE,
@@ -237,9 +239,6 @@ use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::time::tc::gettime;
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::dev::disk::DM_OPENBLCK;
-use sysdefs::file::dirent::MAXNAMLEN;
 
 /// The second extended file system of the glue `G`: `ext2fs_vfsops` ([`Ext2fsVfs::VFS`]). Its
 /// vnode tables are the glue's `UfsTables::ext2fs_vops` and `ext2fs_specvops`
@@ -1624,7 +1623,7 @@ mod tests {
     };
     use super::super::testext2fs::{attach, new_file, try_mount};
     use super::*;
-    use crate::file::uio::{Iovec, Uio};
+    use crate::file::uio::Uio;
     use crate::fs::testfs::TestGlue;
     use crate::fs::testfs::{UBUF, up};
     use crate::fs::ufs::ffs::testffs::{crafted, devvp, disk, fail_block, set_disk};
@@ -1633,6 +1632,7 @@ mod tests {
     use crate::fs::vnode::{VDIR, VREG, VROOT};
     use crate::fs::vops::{VFS_ROOT, vop_bmap, vop_read, vop_write};
     use crate::testutil::printf_count;
+    use sysdefs::file::uio::Iovec;
 
     /// A `Nameidata` for `ext2fs_mount`'s `ndp` (an update reads its credential).
     fn nd(p: &Thread<TestGlue>) -> Nd<'_, TestGlue> {

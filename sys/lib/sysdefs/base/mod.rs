@@ -45,6 +45,8 @@ pub(crate) mod reftest;
 #[forbid(unsafe_code)]
 pub mod syslimits;
 #[forbid(unsafe_code)]
+pub mod syslog;
+#[forbid(unsafe_code)]
 pub mod types;
 #[forbid(unsafe_code)]
 pub mod uuid;

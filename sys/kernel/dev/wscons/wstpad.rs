@@ -133,6 +133,7 @@ use sysdefs::dev::wscons::io::{
     WSMOUSECFG_TAP_TWO_BTNMAP, WSMOUSECFG_TOP_EDGE, WSMOUSECFG_TOPBUTTONS,
     WSMOUSECFG_TWOFINGERSCROLL, WSMOUSECFG_VERTSCROLLDIST,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::base::prf::printf;
 use crate::dev::device::M_DEVBUF;
@@ -146,7 +147,7 @@ use crate::dev::wscons::wsmouseinput::{
     SYNC_POSITION, TRACK_INTERVAL, WsmouseInput, ffs, foreachbit,
 };
 use crate::proc::ProcGlue;
-use crate::time::clock::{Timespec, TimespecExt};
+use crate::time::clock::TimespecExt;
 use crate::time::tc::getnanotime;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 

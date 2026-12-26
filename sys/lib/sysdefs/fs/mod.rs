@@ -24,6 +24,8 @@ pub mod fusebuf;
 #[forbid(unsafe_code)]
 pub mod mount;
 #[forbid(unsafe_code)]
+pub mod namei;
+#[forbid(unsafe_code)]
 pub mod nfs;
 #[forbid(unsafe_code)]
 pub mod quota;

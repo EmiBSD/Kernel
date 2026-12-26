@@ -159,6 +159,7 @@ use hal::ds::pin::project;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc};
 use hal::mem::pool::{AnyArc, PoolArc, TypedPool};
 use hal::sync::sleep::wakeup;
+use sysdefs::base::param::PZERO;
 use sysdefs::dev::usb::usb::{
     UC_BUS_POWERED, UC_SELF_POWERED, UDCLASS_HUB, UDESC_CONFIG, UDESC_DEVICE, UDESC_ENDPOINT,
     UDESC_HUB, UDESC_INTERFACE, UDESC_STRING, UDPROTO_FSHUB, UDS_SELF_POWERED, UDSUBCLASS_HUB,
@@ -217,7 +218,6 @@ use crate::dev::usb::usbdivar::{
     DeviceRef, M_USBHC, PipeRef, USB_DMA_COHERENT, UsbBus, UsbPipe, UsbdBus, UsbdXfer, XferRef,
     usbd_xfer_isread, usbd_xfer_pool_get,
 };
-use crate::sched::PZERO;
 use crate::time::clock::delay;
 use crate::time::timeout::KCLOCK_NONE;
 

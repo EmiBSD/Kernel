@@ -62,20 +62,20 @@ use hal::mem::pool::{PoolBackend, RawPool};
 use hal::sync::klock;
 use kernel::file::descrip::{falloc, fdinit, fdinsert, fdplock, filedesc_init};
 use kernel::file::event::{
-    EV_ADD, EV_DELETE, EVFILT_READ, EVFILT_USER, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops,
-    Kevent, Klist, Knote, KqRef, Kqueue, ev_set, fd_kqlist_insert, knote_modify, knote_process,
-    kqpoll_done, kqpoll_init, kqueue_alloc, kqueue_alloc_for, kqueue_init, kqueue_register,
-    kqueue_scan, kqueue_scan_setup, thread_kq,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, KqRef, Kqueue,
+    fd_kqlist_insert, knote_modify, knote_process, kqpoll_done, kqpoll_init, kqueue_alloc,
+    kqueue_alloc_for, kqueue_init, kqueue_register, kqueue_scan, kqueue_scan_setup, thread_kq,
 };
-use kernel::file::select::{
-    FdMask, POLLIN, Pollfd, ppollcollect, ppollregister, pselcollect, pselregister,
-};
+use kernel::file::select::{ppollcollect, ppollregister, pselcollect, pselregister};
 use kernel::file::{DTYPE_PIPE, File, FileOps};
 use kernel::proc::resource::{self, PlimitRef};
 use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
+use sysdefs::file::event::{EV_ADD, EV_DELETE, EVFILT_READ, EVFILT_USER, Kevent, ev_set};
+use sysdefs::file::poll::{POLLIN, Pollfd};
+use sysdefs::file::select::FdMask;
 
 // ---------------------------------------------------------------------------------------
 // The harness (vm.rs's).
@@ -391,7 +391,7 @@ fn scan(p: &Thread<BenchGlue>, kq: &KqRef<BenchGlue>, out: &mut [Kevent]) -> usi
     let start = core::pin::pin!(Knote::marker(kq));
     let end = core::pin::pin!(Knote::marker(kq));
     let s = kqueue_scan_setup(kq, start.as_ref(), end.as_ref());
-    let mut ts = kernel::time::clock::Timespec::ZERO;
+    let mut ts = sysdefs::time::_time::Timespec::ZERO;
     let n = out.len();
     kqueue_scan(&s, n, out, Some(&mut ts), p).0
 }

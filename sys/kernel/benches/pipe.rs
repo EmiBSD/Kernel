@@ -65,16 +65,16 @@ use hal::user::UserPtr;
 use kernel::file::descrip::{
     falloc, fd_getfile, fdinit, fdinsert, fdplock, fdrelease, filedesc_init,
 };
-use kernel::file::event::{
-    EV_ADD, EVFILT_READ, KqRef, ev_set, kqueue_alloc, kqueue_init, kqueue_register,
-};
+use kernel::file::event::{KqRef, kqueue_alloc, kqueue_init, kqueue_register};
 use kernel::file::pipe::{Dir, PipeEnd, Pipes, UioMove};
-use kernel::file::uio::{Iovec, Uio, UioRw, UioSeg, uiomove};
+use kernel::file::uio::{Uio, uiomove};
 use kernel::file::{File, FileGlue, FileOps, FileTables};
 use kernel::proc::resource::{self, PlimitRef};
 use kernel::proc::{self, ProcGlue, ProcTables, Process, Thread};
 use kernel::testutil;
 use sysdefs::base::errno::Errno;
+use sysdefs::file::event::{EV_ADD, EVFILT_READ, ev_set};
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
 // ---------------------------------------------------------------------------------------
 // The harness (event.rs's).
@@ -285,8 +285,8 @@ impl PageMemory for BenchPages {
 }
 
 static BENCH_PAGES: BenchPages = BenchPages {
-    small: FreeList::new(kernel::file::pipe::PIPE_SIZE),
-    big: FreeList::new(kernel::file::pipe::BIG_PIPE_SIZE),
+    small: FreeList::new(sysdefs::file::pipe::PIPE_SIZE),
+    big: FreeList::new(sysdefs::file::pipe::BIG_PIPE_SIZE),
 };
 
 // ---------------------------------------------------------------------------------------

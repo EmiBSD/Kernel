@@ -151,6 +151,7 @@ use hal::sync::sleep::PCATCH;
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::{
     UE_BULK, UE_CONTROL, UE_DIR_IN, UE_INTERRUPT, UE_ISOCHRONOUS, UF_ENDPOINT_HALT, UR_SET_ADDRESS,
@@ -164,6 +165,7 @@ use sysdefs::dev::usb::usb::{
     UsbFullDesc, UsbInterfaceDesc, UsbInterfaceDescriptor, ue_get_addr, ue_get_dir,
     ue_get_xfertype, ugetw,
 };
+use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 
 use crate::assert::kpanic;
@@ -193,16 +195,14 @@ use crate::dev::usb::usbdi_util::{
 use crate::dev::usb::usbdivar::{
     DeviceRef, IfaceRef, M_USBDEV, PipeRef, UsbdInterface, XferRef, cdesc_at,
 };
-use crate::file::event::{
-    EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter,
-};
+use crate::file::event::{FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter};
 use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::{Uio, UioMove};
 use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::{PZERO, sleep_finish, sleep_setup, wakeup_all};
+use crate::sched::{sleep_finish, sleep_setup, wakeup_all};
 use crate::tty::clist::Clist;
 
 /// `UGEN_CHUNK`: chunk size for read.
@@ -1859,8 +1859,9 @@ mod tests {
         self, Answer, Attached, COMPLETE, Event, FakeHc, HOLD, XFER_POOL_EMPTY, attach, serialize,
     };
     use crate::file::event::tests::{Kg, new_kqueue, setup};
-    use crate::file::event::{EVFILT_TIMER, test_knote, test_knote_drop};
+    use crate::file::event::{test_knote, test_knote_drop};
     use crate::testutil::{USER_BASE, user_bytes};
+    use sysdefs::file::event::EVFILT_TIMER;
 
     /// The rows' ugen.
     static UGEN: Typed<UgenDriver<Kg>> = Typed::NEW;

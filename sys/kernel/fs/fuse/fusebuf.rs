@@ -73,14 +73,6 @@ use hal::mem::pool::{PR_WAITOK, PoolArc};
 use hal::sync::sleep::{INFSLP, PWAIT, tsleep_nsec};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Dev, Ino};
-
-use crate::assert::{kassert, kpanic};
-use crate::fs::fuse::fuse_device::fuse_device_queue_fbuf;
-use crate::fs::fuse::fusebuf_h::Fusebuf;
-use crate::fs::fuse::fusefs::M_FUSEFS;
-use crate::fs::subr::vfs;
-use crate::proc::{ProcGlue, THREAD_PID_OFFSET, Thread};
-use hal::mem::malloc::{M_WAITOK, MArray};
 use sysdefs::fs::fusebuf::{
     FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_INIT, FUSE_LINK, FUSE_LOOKUP,
     FUSE_MKDIR, FUSE_MKNOD, FUSE_OPEN, FUSE_OPENDIR, FUSE_READ, FUSE_READDIR, FUSE_READLINK,
@@ -90,6 +82,15 @@ use sysdefs::fs::fusebuf::{
     FuseOpenIn, FuseOpenOut, FuseReadIn, FuseReleaseIn, FuseRenameIn, FuseSetattrIn, FuseStatfsOut,
     FuseWriteIn, FuseWriteOut,
 };
+use sysdefs::proc::proc_::THREAD_PID_OFFSET;
+
+use crate::assert::{kassert, kpanic};
+use crate::fs::fuse::fuse_device::fuse_device_queue_fbuf;
+use crate::fs::fuse::fusebuf_h::Fusebuf;
+use crate::fs::fuse::fusefs::M_FUSEFS;
+use crate::fs::subr::vfs;
+use crate::proc::{ProcGlue, Thread};
+use hal::mem::malloc::{M_WAITOK, MArray};
 
 /// `struct fusebuf *` held: a counted handle to a request's `"fmsg"` pool item.
 pub type FusebufRef = PoolArc<Fusebuf>;

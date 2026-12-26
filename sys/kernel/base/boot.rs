@@ -101,22 +101,21 @@
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
 use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
-use sysdefs::base::param::DEV_BSIZE;
-
-use hal::cpu::intr::{SplGuard, splhigh};
-use hal::vm::param::ptoa;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSIZE, NODEV};
 use sysdefs::base::types::{Daddr, major, minor};
 use sysdefs::proc::reboot::{
     RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
+
+use hal::cpu::intr::{SplGuard, splhigh};
+use hal::vm::param::ptoa;
 
 use super::prf::printf;
 use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
 use crate::dev::autoconf::config_suspend_all;
 use crate::dev::device::DVACT_POWERDOWN;
 use crate::dev::disk::DUMPDEV;
-use crate::fs::bio::NODEV;
 use crate::fs::spec::devsw;
 use crate::fs::subr::vfs_shutdown;
 use crate::net::if_::if_downall;

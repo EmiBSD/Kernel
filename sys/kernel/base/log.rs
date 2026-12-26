@@ -184,6 +184,8 @@
 //!   `logstash_rwlock`; freeing one is dropping it.
 //! - N8.8b: [`KlogDev`] is `/dev/klog`'s row of the device switch, its entries the functions
 //!   below; the device number, which the C's do not read, stops there.
+//! - N9.0.10b: `<sys/syslog.h>`'s names are `sysdefs::base::syslog`'s, but `LOG_PRINTF`,
+//!   which the header keeps under `_KERNEL`.
 
 use core::ffi::c_void;
 use core::marker::PhantomData;
@@ -198,144 +200,29 @@ use hal::sync::rwlock::Rwlocked;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{UserPtr, pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::ioccom::_iow;
 use sysdefs::base::malloc::{M_LOG, M_TEMP};
+use sysdefs::base::param::PZERO;
+use sysdefs::base::syslog::{LIOCSFD, LOG_CONS, LOG_KERN, LOG_MAXLINE, LOG_WARNING};
 use sysdefs::base::types::{Dev, Pid};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::event::{EVFILT_READ, Kevent};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::sig::signal::SIGIO;
 
 use crate::base::prf::snprintf;
 use crate::dev::conf::CharDevice;
 use crate::file::event::{
-    EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
-    knote_modify, knote_process,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
-use crate::file::uio::{Iovec, Uio, UioMove, UioRw, UioSeg};
+use crate::file::uio::{Uio, UioMove};
 use crate::file::{FileRef, FileSlot};
 use crate::proc::{ProcGlue, Thread, suser};
-use crate::sched::PZERO;
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_init};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
-// <sys/syslog.h>
-
-/// Set sendsyslog() fd (an `ioctl(2)` on `/dev/klog`).
-pub const LIOCSFD: u64 = _iow::<i32>(b'l', 127);
-
-/// Max line length.
-pub const LOG_MAXLINE: usize = 8192;
-/// Path of the log socket.
-pub const _PATH_LOG: &str = "/dev/log";
-
-// priorities (these are ordered)
-
-/// System is unusable.
-pub const LOG_EMERG: i32 = 0;
-/// Action must be taken immediately.
-pub const LOG_ALERT: i32 = 1;
-/// Critical conditions.
-pub const LOG_CRIT: i32 = 2;
-/// Error conditions.
-pub const LOG_ERR: i32 = 3;
-/// Warning conditions.
-pub const LOG_WARNING: i32 = 4;
-/// Normal but significant condition.
-pub const LOG_NOTICE: i32 = 5;
-/// Informational.
-pub const LOG_INFO: i32 = 6;
-/// Debug-level messages.
-pub const LOG_DEBUG: i32 = 7;
-
-/// Mask to extract the priority part (internal).
-pub const LOG_PRIMASK: i32 = 0x07;
-
-// facility codes
-
-/// Kernel messages.
-pub const LOG_KERN: i32 = 0 << 3;
-/// Random user-level messages.
-pub const LOG_USER: i32 = 1 << 3;
-/// Mail system.
-pub const LOG_MAIL: i32 = 2 << 3;
-/// System daemons.
-pub const LOG_DAEMON: i32 = 3 << 3;
-/// Security/authorization messages.
-pub const LOG_AUTH: i32 = 4 << 3;
-/// Messages generated internally by syslogd.
-pub const LOG_SYSLOG: i32 = 5 << 3;
-/// Line printer subsystem.
-pub const LOG_LPR: i32 = 6 << 3;
-/// Network news subsystem.
-pub const LOG_NEWS: i32 = 7 << 3;
-/// UUCP subsystem.
-pub const LOG_UUCP: i32 = 8 << 3;
-/// Clock daemon.
-pub const LOG_CRON: i32 = 9 << 3;
-/// Security/authorization messages (private).
-pub const LOG_AUTHPRIV: i32 = 10 << 3;
-/// Ftp daemon.
-pub const LOG_FTP: i32 = 11 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL0: i32 = 16 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL1: i32 = 17 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL2: i32 = 18 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL3: i32 = 19 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL4: i32 = 20 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL5: i32 = 21 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL6: i32 = 22 << 3;
-/// Reserved for local use.
-pub const LOG_LOCAL7: i32 = 23 << 3;
-
-/// Current number of facilities.
-pub const LOG_NFACILITIES: i32 = 24;
-/// Mask to extract the facility part.
-pub const LOG_FACMASK: i32 = 0x03f8;
-
-/// Pseudo-priority to indicate use of printf (kernel only).
+/// `LOG_PRINTF`: pseudo-priority to indicate use of printf (`<sys/syslog.h>`, kernel only).
 pub const LOG_PRINTF: i32 = -1;
-
-// Option flags for openlog. LOG_ODELAY no longer does anything; LOG_NDELAY is the inverse of
-// what it used to be.
-
-/// Log the pid with each message.
-pub const LOG_PID: i32 = 0x01;
-/// Log on the console if errors in sending.
-pub const LOG_CONS: i32 = 0x02;
-/// Delay open until first syslog() (default).
-pub const LOG_ODELAY: i32 = 0x04;
-/// Don't delay open.
-pub const LOG_NDELAY: i32 = 0x08;
-/// Don't wait for console forks: DEPRECATED.
-pub const LOG_NOWAIT: i32 = 0x10;
-/// Log to stderr as well.
-pub const LOG_PERROR: i32 = 0x20;
-
-/// `LOG_PRI(p)`: the priority part of `p`.
-pub const fn log_pri(p: i32) -> i32 {
-    p & LOG_PRIMASK
-}
-
-/// `LOG_FAC(p)`: the facility of `p`, as a facility number (not shifted).
-pub const fn log_fac(p: i32) -> i32 {
-    (p & LOG_FACMASK) >> 3
-}
-
-/// `LOG_MASK(pri)`: mask for one priority, for `setlogmask`.
-pub const fn log_mask(pri: i32) -> i32 {
-    1 << pri
-}
-
-/// `LOG_UPTO(pri)`: mask for all priorities through `pri`.
-pub const fn log_upto(pri: i32) -> i32 {
-    (1 << (pri + 1)) - 1
-}
 
 // <sys/msgbuf.h>
 
@@ -1405,13 +1292,14 @@ pub(crate) mod tests {
     use crate::file::DTYPE_SOCKET;
     use crate::file::descrip::{falloc, fdinsert, fdplock};
     use crate::file::event::tests::{Kf, Kg, T, new_kqueue, setup};
-    use crate::file::event::{EVFILT_WRITE, test_knote, test_knote_drop};
+    use crate::file::event::{test_knote, test_knote_drop};
     use crate::file::{File, FileOps};
     use crate::fs::spec::{DevSwitch, register_devsw};
     use crate::proc::Thread;
     use crate::proc::cred::{CredRef, Ucred};
     use crate::testutil::{self, TestFileData, USER_BASE};
     use sysdefs::base::types::Dev;
+    use sysdefs::file::event::EVFILT_WRITE;
     use sysdefs::file::stat::Stat;
 
     /// The tests that use the global buffers (`LOG_MTX`) or the user memory from [`UMSG`] on
@@ -2021,57 +1909,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn priorities_and_facilities_encode_as_syslog_h() {
-        assert_eq!(log_pri(LOG_DAEMON | LOG_WARNING), LOG_WARNING);
-        assert_eq!(log_fac(LOG_DAEMON | LOG_WARNING), 3);
-        assert_eq!(log_fac(LOG_LOCAL7), 23);
-        assert_eq!(log_mask(LOG_ERR), 0b1000);
-        assert_eq!(log_upto(LOG_ERR), 0b1111);
-        assert_eq!(LOG_KERN | LOG_WARNING, 4, "the drop lines' <4>");
-    }
-
-    #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_headers() {
         let defs = crate::reftest::defines("sys/sys/syslog.h");
-        let ours: &[(&str, i64)] = &[
-            ("LOG_MAXLINE", LOG_MAXLINE as i64),
-            ("LOG_EMERG", LOG_EMERG as i64),
-            ("LOG_ALERT", LOG_ALERT as i64),
-            ("LOG_CRIT", LOG_CRIT as i64),
-            ("LOG_ERR", LOG_ERR as i64),
-            ("LOG_WARNING", LOG_WARNING as i64),
-            ("LOG_NOTICE", LOG_NOTICE as i64),
-            ("LOG_INFO", LOG_INFO as i64),
-            ("LOG_DEBUG", LOG_DEBUG as i64),
-            ("LOG_PRIMASK", LOG_PRIMASK as i64),
-            ("LOG_KERN", LOG_KERN as i64),
-            ("LOG_USER", LOG_USER as i64),
-            ("LOG_MAIL", LOG_MAIL as i64),
-            ("LOG_DAEMON", LOG_DAEMON as i64),
-            ("LOG_AUTH", LOG_AUTH as i64),
-            ("LOG_SYSLOG", LOG_SYSLOG as i64),
-            ("LOG_LPR", LOG_LPR as i64),
-            ("LOG_NEWS", LOG_NEWS as i64),
-            ("LOG_UUCP", LOG_UUCP as i64),
-            ("LOG_CRON", LOG_CRON as i64),
-            ("LOG_AUTHPRIV", LOG_AUTHPRIV as i64),
-            ("LOG_FTP", LOG_FTP as i64),
-            ("LOG_LOCAL0", LOG_LOCAL0 as i64),
-            ("LOG_LOCAL7", LOG_LOCAL7 as i64),
-            ("LOG_NFACILITIES", LOG_NFACILITIES as i64),
-            ("LOG_FACMASK", LOG_FACMASK as i64),
-            ("LOG_PRINTF", LOG_PRINTF as i64),
-            ("LOG_PID", LOG_PID as i64),
-            ("LOG_CONS", LOG_CONS as i64),
-            ("LOG_ODELAY", LOG_ODELAY as i64),
-            ("LOG_NDELAY", LOG_NDELAY as i64),
-            ("LOG_NOWAIT", LOG_NOWAIT as i64),
-            ("LOG_PERROR", LOG_PERROR as i64),
-        ];
-        for (name, value) in ours {
-            assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
-        }
+        assert_eq!(
+            crate::reftest::int(&defs, "LOG_PRINTF"),
+            Some(LOG_PRINTF.into())
+        );
         let defs = crate::reftest::defines("sys/sys/msgbuf.h");
         assert_eq!(crate::reftest::int(&defs, "MSG_MAGIC"), Some(MSG_MAGIC));
         assert_eq!(

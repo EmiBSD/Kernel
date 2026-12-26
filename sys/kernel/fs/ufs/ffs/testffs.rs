@@ -25,7 +25,10 @@
 //! of testfs's switch whose strategy reads and writes the image ([`disk`]).
 
 use core::cell::{Cell, RefCell};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::types::{Daddr, Mode};
+use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_FFS, UfsArgs, VB_WAIT, VB_WRITE};
 
 use std::boxed::Box;
 use std::sync::MutexGuard;
@@ -33,9 +36,6 @@ use std::vec;
 use std::vec::Vec;
 
 use hal::user::{pod_from_bytes, pod_to_bytes};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Daddr, Mode};
-use sysdefs::fs::mount::{MNT_LOCAL, MNT_SWAPPABLE, MOUNT_FFS, UfsArgs, VB_WAIT, VB_WRITE};
 
 use super::ffs_subr::{ffs_clrblock, ffs_isblock, ffs_setblock};
 use super::ffs_vfsops::{Ffs, ffs_init, ffs_mountfs, ffs_vget};
@@ -161,14 +161,37 @@ pub mod newfs {
         31 - v.leading_zeros() as i32
     }
 
+    /// An in-core super-block with the memory's lock, held from before it is made until after it
+    /// is dropped: what the mounts hold (`UfsmntHold`) is counted for the process, and an image
+    /// is made before its fixture takes that lock.
+    pub struct Incore {
+        /// The super-block: before the guard, so dropped under it.
+        sb: Superblock,
+        /// The lock.
+        _mem: MutexGuard<'static, ()>,
+    }
+
+    impl core::ops::Deref for Incore {
+        type Target = Superblock;
+
+        fn deref(&self) -> &Superblock {
+            &self.sb
+        }
+    }
+
     /// The in-core copy of `fs` (for the kernel's macros and map functions), made under the
-    /// kernel lock as a mount makes it.
-    pub fn incore(fs: &Fs) -> Superblock {
+    /// kernel lock as a mount makes it. The memory's lock comes before the kernel's: a test that
+    /// holds the kernel's alone takes the memory's first.
+    pub fn incore(fs: &Fs) -> Incore {
+        let mem = crate::testutil::memory();
         crate::testutil::install();
         let _locked = crate::testutil::kernel_locked();
         let mut b = vec![0u8; size_of::<Fs>()];
         assert!(pod_to_bytes(fs, &mut b));
-        Superblock::new(&b).unwrap()
+        Incore {
+            sb: Superblock::new(&b).unwrap(),
+            _mem: mem,
+        }
     }
 
     impl Image {
@@ -1137,7 +1160,7 @@ pub mod crafted {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_pread, sys_pwrite, sys_read, sys_write};
-    use crate::file::uio::{Iovec, Uio};
+    use crate::file::uio::Uio;
     use crate::fs::bio::{BCSTATS, bread, brelse};
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NOFOLLOW, NiDirp};
@@ -1151,9 +1174,10 @@ pub mod crafted {
     use crate::fs::ufs::ufs::ufs_lookup::DIRCHK;
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, V_SAVE, VLNK, Vattr, vn_lock};
     use crate::fs::vops::{VFS_SYNC, vop_read, vop_setattr};
-    use crate::time::clock::Timespec;
     use crate::vm::vnode::tests::{gone, store};
     use crate::vm::vnode::{uvn_attach, uvn_init};
+    use sysdefs::file::uio::Iovec;
+    use sysdefs::time::_time::Timespec;
 
     /// The file system the disks are of.
     #[derive(Clone, Copy)]

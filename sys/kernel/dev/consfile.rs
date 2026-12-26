@@ -56,6 +56,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::NODEV;
 use sysdefs::base::types::{Dev, makedev};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIONBIO};
@@ -69,7 +70,6 @@ use crate::file::descrip::{falloc, fdalloc, fdexpand, fdinsert, fdplock};
 use crate::file::event::Knote;
 use crate::file::uio::{Uio, uiomove, ureadc};
 use crate::file::{File, FileGlue, FileOps};
-use crate::fs::bio::NODEV;
 use crate::fs::vnode::IO_NDELAY;
 use crate::proc::{ProcGlue, Thread};
 
@@ -280,8 +280,8 @@ mod tests {
     use super::*;
     use crate::file::descrip::{fd_getfile, fdrelease};
     use crate::file::event::tests::{Kg, setup};
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::testutil::{USER_BASE, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     type Kf = <Kg as ProcGlue>::FileGlue;
 

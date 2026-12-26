@@ -133,19 +133,27 @@ use core::ptr;
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Daddr, Dev, Gid, Ino, Mode, Nlink, Register, Uid};
-use sysdefs::file::fcntl::oflags;
+use sysdefs::file::dirent::{Dirent, MAXNAMLEN, dirent_recsize};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
+};
 use sysdefs::file::fcntl::{
-    FREAD, FWRITE, Flock, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
+    FREAD, FWRITE, Flock, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, oflags,
 };
 use sysdefs::file::stat::{ALLPERMS, S_BLKSIZE, S_IFMT, S_IRUSR, S_IRWXU, S_ISTXT, S_IXUSR};
+use sysdefs::fs::fusebuf::{
+    FUSE_FATTR_ATIME, FUSE_FATTR_GID, FUSE_FATTR_MODE, FUSE_FATTR_MTIME, FUSE_FATTR_SIZE,
+    FUSE_FATTR_UID, FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_LINK, FUSE_MKDIR,
+    FUSE_MKNOD, FUSE_NAME_OFFSET, FUSE_READ, FUSE_READDIR, FUSE_READLINK, FUSE_RENAME, FUSE_RMDIR,
+    FUSE_ROOT_ID, FUSE_SETATTR, FUSE_SYMLINK, FUSE_UNLINK, FUSE_WRITE, FuseAttrOut, FuseDirent,
+    FuseEntryOut, FuseFlushIn, FuseForgetIn, FuseFsyncIn, FuseLinkIn, FuseMkdirIn, FuseMknodIn,
+    FuseReadIn, FuseRenameIn, FuseSetattrIn, FuseWriteIn, FuseWriteOut, fuse_dirent_size,
+};
 use sysdefs::fs::mount::MNT_RDONLY;
 
 use crate::assert::kpanic;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_LINK,
-    NOTE_RENAME, NOTE_REVOKE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::Uio;
 use crate::file::{LockOwner, foffset};
 use crate::fs::default;
@@ -175,15 +183,6 @@ use crate::fs::vnode::{
 use crate::fs::vops::{Cn, Cred, IoBuf, VFS_VGET, Vnops, vop_abortop, vop_getattr, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
-use sysdefs::file::dirent::{Dirent, MAXNAMLEN, dirent_recsize};
-use sysdefs::fs::fusebuf::{
-    FUSE_FATTR_ATIME, FUSE_FATTR_GID, FUSE_FATTR_MODE, FUSE_FATTR_MTIME, FUSE_FATTR_SIZE,
-    FUSE_FATTR_UID, FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_LINK, FUSE_MKDIR,
-    FUSE_MKNOD, FUSE_NAME_OFFSET, FUSE_READ, FUSE_READDIR, FUSE_READLINK, FUSE_RENAME, FUSE_RMDIR,
-    FUSE_ROOT_ID, FUSE_SETATTR, FUSE_SYMLINK, FUSE_UNLINK, FUSE_WRITE, FuseAttrOut, FuseDirent,
-    FuseEntryOut, FuseFlushIn, FuseForgetIn, FuseFsyncIn, FuseLinkIn, FuseMkdirIn, FuseMknodIn,
-    FuseReadIn, FuseRenameIn, FuseSetattrIn, FuseWriteIn, FuseWriteOut, fuse_dirent_size,
-};
 
 /// `fusefs_vops`: the operations of a FUSE vnode (the glue's `FuseTables::vops`, one
 /// address).
@@ -2103,8 +2102,7 @@ mod tests {
     use sysdefs::base::types::{Dev, Off};
 
     use super::*;
-    use crate::file::event::{EVFILT_USER, kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
+    use crate::file::event::{kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
     use crate::fs::fuse::fuse_device::fuseclose;
     use crate::fs::fuse::fuse_vfsops::fusefs_unmount;
     use crate::fs::fuse::testfuse::{
@@ -2123,6 +2121,8 @@ mod tests {
         vop_mkdir, vop_mknod, vop_open, vop_pathconf, vop_readlink, vop_remove, vop_rename,
         vop_rmdir, vop_symlink,
     };
+    use sysdefs::file::event::EVFILT_USER;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
     use sysdefs::fs::fusebuf::{
         FUSE_LOOKUP, FUSE_OPEN, FUSE_OPENDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FuseOpenIn,
         FuseOpenOut, FuseReleaseIn,

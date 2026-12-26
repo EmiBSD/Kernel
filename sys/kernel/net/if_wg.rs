@@ -177,6 +177,7 @@ use libkern::mem::timingsafe_bcmp::timingsafe_bcmp;
 use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO, LOG_WARNING};
 use sysdefs::base::types::InPort;
 use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT, DLT_LOOP};
 use sysdefs::net::if_::{
@@ -200,6 +201,8 @@ use sysdefs::netinet::ip::{IPVERSION, Ip};
 use sysdefs::netinet::ip6::{IPV6_VERSION, IPV6_VERSION_MASK, Ip6Hdr};
 use sysdefs::netinet::udp::Udphdr;
 use sysdefs::netinet6::in6::{IPV6_PKTINFO, In6Addr, In6Pktinfo, SockaddrIn6};
+use sysdefs::time::_time::Timespec;
+use sysdefs::time::time_::Timeval;
 
 use super::art::{Art, ArtInsert, ArtItem, ArtPools};
 use super::bpf::{bpf_mtap_af, bpfattach};
@@ -236,7 +239,6 @@ use super::wg_noise::{
     noise_remote_set_psk,
 };
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_DEBUG, LOG_INFO, LOG_WARNING};
 use crate::base::prf::Str;
 use crate::base::task::{
     SharedTaskFn, TASKQ_MPSAFE, Task, TaskqRef, task_add, taskq_barrier, taskq_create,
@@ -249,7 +251,6 @@ use crate::netinet::ip_input::IPV4_INPUT;
 use crate::netinet6::ip6_input::IPV6_INPUT;
 use crate::netinet6::nd6::In6Ntop;
 use crate::proc::{ProcGlue, suser};
-use crate::time::clock::{Timespec, Timeval};
 use crate::time::ratecheck;
 use crate::time::tc::{getmicrouptime, getnanotime, getnanouptime};
 use crate::time::timeout::{KCLOCK_NONE, SharedFn, Timeout};

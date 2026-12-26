@@ -279,18 +279,22 @@ use kernel::fs::lockf::{LockfSlot, lf_advlock};
 use kernel::fs::lookup::{namei, ndinit};
 use kernel::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_alloc, vfs_unbusy};
 use kernel::fs::namei::{
-    CREATE, Componentname, FOLLOW, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, MAXPATHLEN,
-    NOCACHE, NiDirp, PDIRUNLOCK, RENAME,
+    CREATE, Componentname, FOLLOW, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, NOCACHE,
+    NiDirp, PDIRUNLOCK, RENAME,
 };
 use kernel::fs::syscalls::{sys_lseek, sys_open, sys_stat};
 use kernel::fs::vnode::{GETCWD_CHECK_ACCESS, LK_NOWAIT, VDIR, VROOT, Vattr};
 use kernel::fs::vnops::{vn_close, vn_open};
 use kernel::fs::vops::{Nd, VFS_ROOT, Vfs};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::base::types::makedev;
 use sysdefs::file::fcntl::{F_POSIX, F_SETLK, F_UNLCK, F_WRLCK, FREAD, Flock, O_RDONLY};
+use sysdefs::file::uio::Iovec;
 use sysdefs::proc::unistd::SEEK_SET;
 
 use hal::sync::rwlock::RecursiveRwlock;
-use kernel::file::uio::{Iovec, Uio};
+use kernel::file::uio::Uio;
 use kernel::fs::spec::spec_read;
 use kernel::fs::subr::{cdevvp, getnewvnode, vdrop, vfinddev, vfs, vget, vhold, vput, vref, vrele};
 use kernel::fs::testfs::{TestGlue, setup_root};
@@ -300,8 +304,6 @@ use kernel::fs::vnode::{
 };
 use kernel::fs::vops::{Cred, Vnops, vop_islocked, vop_readdir, vop_unlock};
 use kernel::proc::Thread;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::makedev;
 
 /// Repetitions per bench.
 const REPS: usize = 7;
@@ -688,11 +690,11 @@ fn names_root() -> &'static Thread<TestGlue> {
     // The limits of `lim_startup` that matter here: descriptors to open.
     let mut limits = kernel::proc::resource::Plimit::new();
     for l in &mut limits.pl_rlimit {
-        l.rlim_cur = kernel::proc::resource::RLIM_INFINITY;
-        l.rlim_max = kernel::proc::resource::RLIM_INFINITY;
+        l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+        l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
     }
-    limits.pl_rlimit[kernel::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
-    limits.pl_rlimit[kernel::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
+    limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
+    limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
     drop(pr.set_limit(kernel::proc::resource::PlimitRef::new(limits)));
     pr.set_fd(kernel::file::descrip::fdinit());
     let t = kernel::proc::thread_alloc::<TestGlue>(&pr);
@@ -1492,9 +1494,10 @@ fn exec_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
 /// N8.9a's row (the module's docs): what a lookup three components under an unveiled
 /// directory asks of unveil(2).
 fn unveil_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
-    use kernel::fs::namei::{Nameidata, UNVEIL_READ, UNVEIL_WRITE};
+    use kernel::fs::namei::Nameidata;
     use kernel::fs::testfs::{Kind, ROOT, test_thread, tree_add, unveil};
     use kernel::fs::unveil::{unveil_check_component, unveil_check_final, unveil_start_relative};
+    use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
 
     /// What `measure` divides by, this many times over in a sample.
     const MANY: u32 = 500;
@@ -1656,8 +1659,7 @@ fn nfs_srv_proc_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
     use kernel::fs::vops::VFS_VPTOFH;
     use kernel::net::mbuf::{m_devget, mbinit, nmbclust_update};
     use sysdefs::base::syslimits::NGROUPS_MAX;
-    use sysdefs::fs::mount::{ExportArgs, MNT_EXPORTED, Xucred};
-    use sysdefs::fs::mount::{Fhandle, Fid};
+    use sysdefs::fs::mount::{ExportArgs, Fhandle, Fid, MNT_EXPORTED, Xucred};
 
     const ROWS: [&str; 2] = ["nfs.srv.getattr.udp", "nfs.srv.read.8k"];
     if !ROWS.iter().any(|n| wanted(n)) {
@@ -1771,7 +1773,7 @@ fn nfs_srv_proc_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
 )]
 fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use core::sync::atomic::Ordering::Relaxed;
-    use kernel::file::uio::{Iovec, Uio};
+    use kernel::file::uio::Uio;
     use kernel::fs::namei::{Componentname, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY};
     use kernel::fs::nfs::nfs_bio::nfs_write;
     use kernel::fs::nfs::nfs_node::nfs_nget;
@@ -1789,6 +1791,7 @@ fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f6
     use kernel::fs::subr::vput;
     use kernel::fs::vnode::{VDIR, VREG};
     use kernel::fs::vops::Cred;
+    use sysdefs::file::uio::Iovec;
     use sysdefs::fs::mount::{NFSMNT_DUMBTIMR, NFSMNT_GOTFSINFO, NFSMNT_NFSV3};
     use sysdefs::net::socket::{SOCK_DGRAM, SOCK_STREAM};
 
@@ -1988,7 +1991,7 @@ fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f6
         need(tn::connect(&nmp), "connect");
         let dnp = need(nfs_nget(fx.mp, &rootfh), "the root");
         nfstov(&dnp).set_vtype(VDIR);
-        let _ = dnp.n_mtime.replace(kernel::time::clock::Timespec {
+        let _ = dnp.n_mtime.replace(sysdefs::time::_time::Timespec {
             tv_sec: 1000,
             tv_nsec: 0,
         });

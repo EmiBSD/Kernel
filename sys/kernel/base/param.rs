@@ -64,7 +64,8 @@
 //!   `kernel::proc`, `maxfiles` in `kernel::file`, `utc_offset` in `kernel::time`, `fscale` in
 //!   `kernel::base::sysctl`, `bufcachepercent` and `bufpages` in `kernel::fs::bio`. Here are the
 //!   values `main` starts the rest with.
-//! - `hz`, `tick`, `tick_nsec` and `initialvnodes` are constants: nothing writes them, and what
+//! - `hz`, `tick`, `tick_nsec` and `initialvnodes` are constants: `hz` is `<sys/kernel.h>`'s
+//!   [`HZ`] itself, for no configuration sets another. Nothing writes them, and what
 //!   runs reads the copies `timeout(9)` and the name cache keep. `nmbclust` is a word, which
 //!   `kern.maxclusters` raises (`kernel::net::mbuf::nmbclust_update`).
 //!
@@ -74,12 +75,10 @@
 use core::sync::atomic::AtomicI64;
 
 use hal::arch::current::param::NMBCLUSTERS;
-use sysdefs::base::kernel::HZ as DEFAULT_HZ;
+use sysdefs::base::kernel::HZ;
 
 use crate::proc::{MAXUSERS, NPROCESS};
 
-/// `hz`: the system clock's frequency, in ticks per second.
-pub(crate) const HZ: i32 = DEFAULT_HZ;
 /// `tick`: microseconds per tick.
 pub(crate) const TICK: i32 = 1_000_000 / HZ;
 /// `tick_nsec`: nanoseconds per tick.

@@ -244,24 +244,15 @@ use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 use hal::sysbytes::DisklabelBytes;
 use hal::user::AbiBytes;
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::base::param::DEV_BSIZE;
-
-use hal::cpu::intr::{IPL_BIO, IPL_NONE};
-use hal::ds::pinlist::{PinEntry, PinList};
-use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
-use hal::mem::pool::AnyArc;
-use hal::random::{arc4random_buf, enqueue_randomness};
-use hal::sync::mutex::Mutexed;
-use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
-use hal::sync::sleep::tsleep_nsec;
-use hal::sync::slot::ReadMostly;
-use libz::check::crc32::crc32;
+use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE, NODEV};
 use sysdefs::base::types::{Daddr, Dev, major, makedev, minor};
 use sysdefs::base::uuid::Uuid;
-use sysdefs::dev::disk::{DKF_CONSTRUCTED, DKF_NOLABELREAD, DKF_OPENED, DM_OPENBLCK, DM_OPENPART};
-use sysdefs::dev::disk::{DS_DISKNAMELEN, Diskstats};
+use sysdefs::dev::disk::{
+    DKF_CONSTRUCTED, DKF_NOLABELREAD, DKF_OPENED, DM_OPENBLCK, DM_OPENPART, DS_DISKNAMELEN,
+    Diskstats,
+};
 use sysdefs::dev::disklabel::{
     DISKLABEL_SIZE, DISKMAGIC, DOS_LABELSECTOR, DOS_MAXEBR, DOSBBSECTOR, DOSMBR_SIGNATURE,
     DOSMBR_SIGNATURE_OFF, DOSPTYP_EFI, DOSPTYP_EFISYS, DOSPTYP_EXTEND, DOSPTYP_EXTENDL,
@@ -279,6 +270,18 @@ use sysdefs::file::fcntl::FREAD;
 use sysdefs::file::stat::{S_IFBLK, S_IFCHR};
 use sysdefs::net::if_::IfTimeval;
 use sysdefs::proc::reboot::RB_ASKNAME;
+use sysdefs::time::time_::Timeval;
+
+use hal::cpu::intr::{IPL_BIO, IPL_NONE};
+use hal::ds::pinlist::{PinEntry, PinList};
+use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
+use hal::mem::pool::AnyArc;
+use hal::random::{arc4random_buf, enqueue_randomness};
+use hal::sync::mutex::Mutexed;
+use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
+use hal::sync::sleep::tsleep_nsec;
+use hal::sync::slot::ReadMostly;
+use libz::check::crc32::crc32;
 
 use crate::assert::kpanic;
 use crate::base::log::LOG_PRINTF;
@@ -297,15 +300,11 @@ use crate::fs::subr::{cdevvp, vput};
 use crate::fs::ufs::ufs::inode::{words_get, words_read_bytes, words_write_bytes};
 use crate::fs::vops::{Cred, vop_close, vop_ioctl, vop_open};
 use crate::proc::ProcGlue;
-use crate::time::clock::{Timeval, sec_to_nsec};
+use crate::time::clock::{TimevalExt, sec_to_nsec};
 use crate::time::tc::microuptime;
-use sysdefs::base::errno::Errno;
 
 /// `DUID_SIZE`.
 pub const DUID_SIZE: usize = 8;
-
-/// `NODEV` (`<sys/param.h>`).
-const NODEV: Dev = -1;
 
 /// The in-core label's words: `sizeof(struct disklabel)` rounded up to 8 bytes.
 const LABEL_WORDS: usize = DISKLABEL_SIZE.div_ceil(8);

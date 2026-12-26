@@ -215,7 +215,15 @@ use hal::sync::sleep::{INFSLP, PCATCH, tsleep_nsec, wakeup};
 use hal::sync::slot::LoanSlot;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Pid;
+use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
+use sysdefs::net::socket::{
+    AF_INET, MSG_DONTWAIT, SHUT_RDWR, SO_KEEPALIVE, SO_LINGER, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+};
+use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP, InAddr};
+use sysdefs::netinet::tcp::TCP_NODELAY;
+use sysdefs::time::_time::Timespec;
 
 use super::nfs::{NFSSVC_ADDSOCK, NFSSVC_NFSD, NfsdArgs, NfsdSrvargs};
 use super::nfs_socket::{nfs_send, nfs_sndlock, nfs_sndunlock};
@@ -230,7 +238,6 @@ use super::nfsproto::{
     NFS_MAXDATA, NFS_MAXDGRAMDATA, NFS_MAXPACKET, NFS_NPROCS, NFS_V2MAXDATA, NFSX_UNSIGNED,
 };
 use crate::assert::kpanic;
-use crate::base::log::LOG_NOTICE;
 use crate::file::descrip::closef;
 use crate::file::{File, FileGlue, FileRef, FileSlot};
 use crate::fs::subr::vfs;
@@ -246,15 +253,8 @@ use crate::netinet::in_::in_nam2sin;
 use crate::proc::cred::UcredCell;
 use crate::proc::fork::ratecheck;
 use crate::proc::{ProcGlue, Thread, suser};
-use crate::time::clock::Timespec;
 use crate::time::tc::getuptime;
 use crate::time::timeout::{KCLOCK_NONE, TIMEOUT_PROC, Timeout};
-use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
-use sysdefs::net::socket::{
-    AF_INET, MSG_DONTWAIT, SHUT_RDWR, SO_KEEPALIVE, SO_LINGER, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
-};
-use sysdefs::netinet::in_::{IPPORT_RESERVED, IPPROTO_TCP, IPPROTO_UDP, InAddr};
-use sysdefs::netinet::tcp::TCP_NODELAY;
 
 /// `M_NFSD`: NFS server daemon structures (`<sys/malloc.h>`'s 52, "NFS daemon").
 pub use sysdefs::base::malloc::M_NFSD;
@@ -1814,8 +1814,9 @@ mod tests {
             sobind, soclose, soconnect, socreate, solisten, solock, soreceive, sosend,
         };
         use crate::net::syscalls::{sys_bind, sys_socket};
-        use crate::proc::resource::{Plimit, PlimitRef, RLIM_INFINITY, RLIMIT_NOFILE};
+        use crate::proc::resource::{Plimit, PlimitRef};
         use crate::testutil::USER_BASE;
+        use sysdefs::proc::resource::{RLIM_INFINITY, RLIMIT_NOFILE};
 
         /// The server's port.
         const PORT: u16 = 2049;

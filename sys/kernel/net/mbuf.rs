@@ -292,7 +292,9 @@ use core::fmt;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use sysdefs::net::if_::IFQ_DEFPRIO;
+use sysdefs::base::errno::Errno;
+use sysdefs::net::if_::{IFQ_DEFPRIO, IFQCTL_DROPS, IFQCTL_LEN, IFQCTL_MAXLEN};
+use sysdefs::time::time_::Timeval;
 
 use hal::cpu::intr::{IPL_NET, splraise};
 use hal::cpu::trap::Faulted;
@@ -308,8 +310,6 @@ use hal::mem::pool::{
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::Counters;
-use sysdefs::base::errno::Errno;
-use sysdefs::net::if_::{IFQCTL_DROPS, IFQCTL_LEN, IFQCTL_MAXLEN};
 pub use sysdefs::net::mbuf::{
     MT_CONTROL, MT_DATA, MT_FREE, MT_FTABLE, MT_HEADER, MT_NTYPES, MT_OOBDATA, MT_SONAME,
     MT_SOOPTS, Mbstat,
@@ -323,7 +323,7 @@ use crate::base::sysctl::{SysctlReq, int as sysctl_int, rdint as sysctl_rdint};
 use crate::ddb::peek::Stopped;
 use crate::net::mbuf2::m_tag_copy_chain;
 use crate::net::pf::pfvar_priv::PfStateKeyRef;
-use crate::time::clock::Timeval;
+use crate::time::clock::TimevalExt;
 use crate::vm::km::{KP_MBUF_CONTIG, KmemPaMode};
 
 // Constants related to network buffer management. MCLBYTES must be no larger than PAGE_SIZE

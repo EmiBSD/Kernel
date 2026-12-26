@@ -200,6 +200,7 @@
 //!   re-reads it when it restarts the search, with nothing in between that could change it.
 //! - N8.8b: `filedescopen` is here, beside the `dupfdopen` that completes it, with its row
 //!   of the device switch, [`FiledescDev`].
+//! - N9.0.10b: the constants of `<sys/filedesc.h>` are `sysdefs::file::filedesc`'s.
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
@@ -223,14 +224,21 @@ use sysdefs::file::fcntl::{
     F_WRLCK, FASYNC, FCNTLFLAGS, FD_CLOEXEC, FD_CLOFORK, FNONBLOCK, FREAD, FWRITE, Flock, LOCK_EX,
     LOCK_NB, LOCK_SH, LOCK_UN, O_CLOEXEC, O_CLOFORK, fflags, oflags,
 };
+use sysdefs::file::filedesc::{
+    FD_ADVLOCK, NDENTRIES, NDENTRYMASK, NDENTRYSHIFT, NDEXTENT, NDFILE, UF_EXCLOSE, UF_FORKCLOSE,
+    UF_PLEDGED, UF_PLEDGEOPEN,
+};
 use sysdefs::file::filio::{FIOASYNC, FIOCLEX, FIOGETOWN, FIONBIO, FIONCLEX, FIOSETOWN};
 use sysdefs::file::stat::Stat;
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+use sysdefs::proc::proc_::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC};
+use sysdefs::proc::resource::RLIMIT_NOFILE;
 use sysdefs::proc::unistd::{_PC_PIPE_BUF, SEEK_CUR, SEEK_SET};
 
 use crate::assert::{kassert, kpanic};
 use crate::dev::conf::CharDevice;
 use crate::file::event::Knote;
-use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg, iovec_copyin};
+use crate::file::uio::{IovBuf, Uio, iovec_copyin};
 use crate::file::{
     DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, FDUP_MAX_COUNT, FIF_HASLOCK, FIF_INSERTED,
     FO_POSITION, File, FileGlue, FileRef, FileSlot, LockOwner, VFS_STALLING, fnew, foffset,
@@ -241,19 +249,7 @@ use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VCHR, VFIFO, VISTTY, Vnode, vn_lo
 use crate::fs::vops::{vop_advlock, vop_pathconf, vop_unlock};
 use crate::net::sockbuf::SS_DNS;
 use crate::proc::pledge::{pledge_fcntl, pledge_flock, pledge_ioctl};
-use crate::proc::resource::RLIMIT_NOFILE;
-use crate::proc::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Process, Thread, suser};
-
-/// `NDFILE`: descriptors in the initial table.
-pub const NDFILE: usize = 20;
-/// `NDEXTENT`: the first expansion (250 bytes in 256-byte alloc).
-pub const NDEXTENT: usize = 50;
-/// `NDENTRIES`: 32 fds per entry.
-pub const NDENTRIES: usize = 32;
-/// `NDENTRYMASK`.
-pub const NDENTRYMASK: usize = NDENTRIES - 1;
-/// `NDENTRYSHIFT`: bits per entry.
-pub const NDENTRYSHIFT: usize = 5;
+use crate::proc::{ProcGlue, Process, Thread, suser};
 
 /// `NDREDUCE(x)`: the number of 32-bit words `x` bits need.
 pub const fn ndreduce(x: usize) -> usize {
@@ -269,18 +265,6 @@ pub const fn ndhislots(x: usize) -> usize {
 pub const fn ndloslots(x: usize) -> usize {
     ndhislots(x) << NDENTRYSHIFT
 }
-
-/// `UF_EXCLOSE`: auto-close on exec.
-pub const UF_EXCLOSE: u8 = 0x01;
-/// `UF_PLEDGED`: opened after `pledge(2)`.
-pub const UF_PLEDGED: u8 = 0x02;
-/// `UF_FORKCLOSE`: auto-close on fork.
-pub const UF_FORKCLOSE: u8 = 0x04;
-/// `UF_PLEDGEOPEN`: opened with `__pledge_open()`.
-pub const UF_PLEDGEOPEN: u8 = 0x08;
-
-/// `FD_ADVLOCK`: may hold a POSIX adv. lock (`fd_flags`).
-pub const FD_ADVLOCK: i32 = 0x01;
 
 /// `M_FILEDESC`: open file descriptor tables.
 pub use sysdefs::base::malloc::M_FILEDESC;

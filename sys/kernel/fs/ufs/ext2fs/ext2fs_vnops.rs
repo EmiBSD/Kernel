@@ -142,8 +142,10 @@ use sysdefs::file::fcntl::{FWRITE, Flock, O_APPEND};
 use sysdefs::file::stat::{
     ACCESSPERMS, ALLPERMS, APPEND, IMMUTABLE, S_ISTXT, SF_APPEND, SF_IMMUTABLE,
 };
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_RDONLY, MNT_WAIT};
 use sysdefs::proc::unistd::_PC_TIMESTAMP_RESOLUTION;
+use sysdefs::time::_time::Timespec;
 
 use super::ext2fs_alloc::ext2fs_inode_alloc;
 use super::ext2fs_bmap::ext2fs_bmap;
@@ -161,7 +163,7 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
 use crate::file::event::Knote;
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
@@ -190,7 +192,6 @@ use crate::fs::vops::vop_unlock;
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_abortop, vop_access, vop_read, vop_remove};
 use crate::proc::cred::{groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::vm::vnode::uvm_vnp_uncache;
 
 /// `ext2fs_vops`: the operations of a file, directory or symbolic link on an ext2fs (the
@@ -343,7 +344,7 @@ pub fn ext2fs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Re
     // this doesn't belong here
     vap.va_blocksize = match vp.vtype() {
         VBLK => PAGE_SIZE as i64, // BLKDEV_IOSIZE
-        VCHR => crate::vm::pager::MAXBSIZE as i64,
+        VCHR => sysdefs::base::param::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
     vap.va_bytes = u64::from(d.i_e2fs_nblock()) << sysdefs::base::param::DEV_BSHIFT;
@@ -1872,9 +1873,9 @@ mod tests {
     use super::super::testext2fs::newfs::{self, HELLO};
     use super::super::testext2fs::{attach, mount, new_file, root, vget};
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::subr::{vattr_null, vfs, vops_id};
     use crate::fs::testfs::TestGlue;
+    use sysdefs::file::uio::Iovec;
 
     /// A `struct vattr` with every member `VNOVAL` (`vattr_null`).
     fn novals() -> Vattr {
@@ -2062,7 +2063,7 @@ mod tests {
         use crate::fs::ufs::ufs::ufsmount::vfstoufs;
         use crate::fs::vnode::{LK_RETRY, VLNK, vn_lock};
         use crate::fs::vops::{VFS_VGET, vop_getattr, vop_pathconf, vop_readdir, vop_setattr};
-        use crate::time::clock::Timespec;
+        use sysdefs::time::_time::Timespec;
 
         /// Blocks in the file system (one group).
         const NBLK: usize = MKFS_NBLK;
@@ -3006,7 +3007,8 @@ mod tests {
 
         #[test]
         fn a_read_filter_reports_the_bytes_past_the_offset() {
-            use crate::file::event::{EV_ADD, EVFILT_READ, Kevent, sys_kevent, sys_kqueue};
+            use crate::file::event::{sys_kevent, sys_kqueue};
+            use sysdefs::file::event::{EV_ADD, EVFILT_READ, Kevent};
             let (_g, p, mp) = setup_root(128);
             write_file(p, "/k", &pattern(3000, 4)).unwrap();
             let fd = sys_open(p, c("/k"), O_RDONLY, 0).unwrap();

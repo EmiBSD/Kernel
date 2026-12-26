@@ -150,7 +150,6 @@
 use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::rwlock::WriteWitness;
@@ -158,6 +157,7 @@ use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, tsleep_nsec
 use hal::vm::pmap;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXBSIZE, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ};
 
 use super::object::ObjRef;
@@ -167,7 +167,7 @@ use super::page::{
     uvm_pagedeactivate, uvm_pagedequeue, uvm_pagefree, uvm_pagelookup,
 };
 use super::pager::{
-    MAXBSIZE, PGO_ALLPAGES, PGO_NOWAIT, PGO_PDFREECLUST, PageSlot, VM_PAGER_ERROR, VM_PAGER_OK,
+    PGO_ALLPAGES, PGO_NOWAIT, PGO_PDFREECLUST, PageSlot, VM_PAGER_ERROR, VM_PAGER_OK,
     uvm_pager_put, uvm_pseg_reserve_available,
 };
 use super::pmemrange::{uvm_lock_fpageq, uvm_pmr_cache_drain};

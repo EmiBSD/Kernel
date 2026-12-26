@@ -98,6 +98,7 @@
 use core::sync::atomic::Ordering;
 
 use hal::mem::pool::{PR_NOWAIT, PoolArc};
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::pfvar::{
     LCNT_OVERLOAD_FLUSH, LCNT_OVERLOAD_TABLE, LCNT_SRCCONN, LCNT_SRCCONNRATE, LCNT_SRCNODES,
@@ -108,7 +109,6 @@ use sysdefs::net::pfvar::{
 use sysdefs::net::socket::AF_INET6;
 use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 
-use crate::base::log::LOG_NOTICE;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pd::pf_aneq;
 use crate::net::pf::pf_if::{pfi_kif_ref, pfi_kif_unref};

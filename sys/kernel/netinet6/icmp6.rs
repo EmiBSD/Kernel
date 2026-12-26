@@ -254,6 +254,7 @@ use sysdefs::netinet6::in6::{
 };
 use sysdefs::netinet6::in6_var::{IN6_IFF_ANYCAST, IN6_IFF_DUPLICATED, IN6_IFF_TENTATIVE};
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
 use crate::base::sysctl::{SYSCTL_LOCK, SysctlReq, bounded_arr, int_bounded, rdint, rdstruct};
@@ -301,7 +302,6 @@ use crate::netinet6::nd6_nbr::{nd6_na_input, nd6_ns_input};
 use crate::netinet6::nd6_rtr::nd6_rtr_cache;
 use crate::netinet6::raw_ip6::rip6_input;
 use crate::proc::ProcGlue;
-use crate::time::clock::Timeval;
 use crate::time::{PPSRATECHECK_MTX, ppsratecheck_held, ppsratecheck_locked};
 
 /// `sizeof(struct ip6_hdr)`.

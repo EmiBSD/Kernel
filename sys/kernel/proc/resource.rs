@@ -163,13 +163,30 @@
 //!   their calls. `tu_enter`/`tu_leave` and `tuagg_sumup`'s consumer loop keep the C's
 //!   `pc_lock` generation protocol over `sysdefs`' `PcLock`; its functions ([`sprod_enter`] and
 //!   the others, `kern_lock.c`'s) also serve a CPU's `spc_cp_time` (`kernel::sched`, N9.5).
+//! - N9.0.10b: the ABI's names (`struct rlimit`, `struct rusage`, `RLIMIT_*`, `RUSAGE_*`,
+//!   `PRIO_*`) are `sysdefs::proc::resource`'s. The live counters are [`RusageAtomic`], and
+//!   the system calls copy `sysdefs`'s records themselves, where they wrote and read their
+//!   144 and 16 bytes by hand.
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{TimespecExt, TimevalExt};
 use core::ffi::c_void;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering, fence};
-use sysdefs::sig::signal::SIGKILL;
-use sysdefs::sig::signal::SIGXCPU;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXUPRC, NOFILE, NOFILE_MAX};
+use sysdefs::base::syslimits::NZERO;
+use sysdefs::base::types::{Id, Pid, Rlim};
+use sysdefs::proc::proc_::{TU_ITICKS, TU_STICKS, TU_TICKS_COUNT, TU_UTICKS};
+use sysdefs::proc::resource::{
+    PRIO_MAX, PRIO_MIN, PRIO_PGRP, PRIO_PROCESS, PRIO_USER, RLIM_INFINITY, RLIM_NLIMITS,
+    RLIMIT_CPU, RLIMIT_DATA, RLIMIT_MEMLOCK, RLIMIT_NOFILE, RLIMIT_NPROC, RLIMIT_RSS, RLIMIT_STACK,
+    RUSAGE_CHILDREN, RUSAGE_SELF, RUSAGE_THREAD, Rlimit, Rusage,
+};
+use sysdefs::sig::signal::{SIGKILL, SIGXCPU};
+use sysdefs::time::_time::Timespec;
+use sysdefs::time::pclock::PcLock;
+use sysdefs::time::time_::Timeval;
+use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use hal::arch::current::vmparam::{MAXDSIZ, MAXSSIZ};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -177,70 +194,9 @@ use hal::sync::klock;
 use hal::sync::rwlock::{RawRwlock, Rwlocked};
 use hal::user::UserPtr;
 use hal::vm::param::{round_page, trunc_page};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::syslimits::NZERO;
-use sysdefs::base::types::{Id, Pid, Rlim};
-use sysdefs::time::pclock::PcLock;
-use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use crate::assert::{kassert, kpanic};
 use crate::proc::{MAXPROCESS, ProcGlue, Process, ProcessRef, PsMtx, Thread};
-use crate::time::clock::Timespec;
-/// `struct timeval`: the kernel's one (`kernel::time::clock`, N4.8a).
-pub use crate::time::clock::Timeval;
-
-/// `RLIMIT_CPU`: cpu time in milliseconds.
-pub const RLIMIT_CPU: usize = 0;
-/// `RLIMIT_FSIZE`: maximum file size.
-pub const RLIMIT_FSIZE: usize = 1;
-/// `RLIMIT_DATA`: data size.
-pub const RLIMIT_DATA: usize = 2;
-/// `RLIMIT_STACK`: stack size.
-pub const RLIMIT_STACK: usize = 3;
-/// `RLIMIT_CORE`: core file size.
-pub const RLIMIT_CORE: usize = 4;
-/// `RLIMIT_RSS`: resident set size.
-pub const RLIMIT_RSS: usize = 5;
-/// `RLIMIT_MEMLOCK`: locked-in-memory address space.
-pub const RLIMIT_MEMLOCK: usize = 6;
-/// `RLIMIT_NPROC`: number of processes.
-pub const RLIMIT_NPROC: usize = 7;
-/// `RLIMIT_NOFILE`: number of open files.
-pub const RLIMIT_NOFILE: usize = 8;
-/// `RLIM_NLIMITS`: number of resource limits.
-pub const RLIM_NLIMITS: usize = 9;
-
-/// `RLIM_INFINITY`.
-pub const RLIM_INFINITY: Rlim = (1 << 63) - 1;
-/// `RLIM_SAVED_MAX`.
-pub const RLIM_SAVED_MAX: Rlim = RLIM_INFINITY;
-/// `RLIM_SAVED_CUR`.
-pub const RLIM_SAVED_CUR: Rlim = RLIM_INFINITY;
-
-/// `NOFILE` (`OPEN_MAX`): the default soft limit of open files.
-pub const NOFILE: usize = 64;
-/// `NOFILE_MAX`: the most open files a process may have.
-pub const NOFILE_MAX: usize = 1024;
-/// `MAXUPRC` (`CHILD_MAX`): the default soft limit of processes per user.
-pub const MAXUPRC: usize = 80;
-
-/// `TU_UTICKS`: statclock hits in user mode.
-pub const TU_UTICKS: usize = 0;
-/// `TU_STICKS`: statclock hits in system mode.
-pub const TU_STICKS: usize = 1;
-/// `TU_ITICKS`: statclock hits processing intr.
-pub const TU_ITICKS: usize = 2;
-/// `TU_TICKS_COUNT`.
-pub const TU_TICKS_COUNT: usize = 3;
-
-/// `struct rlimit`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rlimit {
-    /// `rlim_cur`: current (soft) limit.
-    pub rlim_cur: Rlim,
-    /// `rlim_max`: maximum value for `rlim_cur`.
-    pub rlim_max: Rlim,
-}
 
 /// `struct plimit`: the limits a process and its threads read, shared copy-on-write after
 /// fork. Plain data: built as a value and placed ([`PlimitRef::new`]), never written once
@@ -561,9 +517,10 @@ impl TimespecWord {
     }
 }
 
-/// `struct rusage`: resource utilization information.
+/// The live `struct rusage`: the counters of a thread or of a process, which their owner
+/// writes and others read; what `getrusage(2)` and `wait4(2)` give is [`Rusage`].
 #[derive(Default, Debug)]
-pub struct Rusage {
+pub struct RusageAtomic {
     /// `ru_utime`: user time used.
     pub ru_utime: TimevalWord,
     /// `ru_stime`: system time used.
@@ -598,10 +555,7 @@ pub struct Rusage {
     pub ru_nivcsw: Word,
 }
 
-/// `sizeof(struct rusage)` on LP64: two `struct timeval` and fourteen `long`s.
-pub const RUSAGE_SIZE: usize = 2 * 16 + 14 * 8;
-
-impl Rusage {
+impl RusageAtomic {
     /// All zero.
     pub const fn new() -> Self {
         Self {
@@ -645,7 +599,7 @@ impl Rusage {
     }
 
     /// `*self = *other`: the struct assignment of the C.
-    pub fn copy_from(&self, other: &Rusage) {
+    pub fn copy_from(&self, other: &RusageAtomic) {
         self.ru_utime.set(other.ru_utime.get());
         self.ru_stime.set(other.ru_stime.get());
         for (a, b) in self.longs().iter().zip(other.longs().iter()) {
@@ -653,21 +607,26 @@ impl Rusage {
         }
     }
 
-    /// The C layout of `struct rusage` (two `struct timeval`, then fourteen `long`s), native
-    /// endian, for `copyout`.
-    pub fn to_bytes(&self) -> [u8; RUSAGE_SIZE] {
-        let mut b = [0u8; RUSAGE_SIZE];
-        let mut off = 0;
-        for tv in [self.ru_utime.get(), self.ru_stime.get()] {
-            b[off..off + 8].copy_from_slice(&tv.tv_sec.to_ne_bytes());
-            b[off + 8..off + 16].copy_from_slice(&tv.tv_usec.to_ne_bytes());
-            off += 16;
+    /// The counters as the record user space reads (`getrusage(2)`, `wait4(2)`).
+    pub fn snapshot(&self) -> Rusage {
+        Rusage {
+            ru_utime: self.ru_utime.get(),
+            ru_stime: self.ru_stime.get(),
+            ru_maxrss: self.ru_maxrss.get(),
+            ru_ixrss: self.ru_ixrss.get(),
+            ru_idrss: self.ru_idrss.get(),
+            ru_isrss: self.ru_isrss.get(),
+            ru_minflt: self.ru_minflt.get(),
+            ru_majflt: self.ru_majflt.get(),
+            ru_nswap: self.ru_nswap.get(),
+            ru_inblock: self.ru_inblock.get(),
+            ru_oublock: self.ru_oublock.get(),
+            ru_msgsnd: self.ru_msgsnd.get(),
+            ru_msgrcv: self.ru_msgrcv.get(),
+            ru_nsignals: self.ru_nsignals.get(),
+            ru_nvcsw: self.ru_nvcsw.get(),
+            ru_nivcsw: self.ru_nivcsw.get(),
         }
-        for l in self.longs() {
-            b[off..off + 8].copy_from_slice(&l.get().to_ne_bytes());
-            off += 8;
-        }
-        b
     }
 }
 
@@ -844,7 +803,7 @@ pub fn calcru(tup: &Tusage, stathz: i32) -> (Timeval, Timeval, Timeval) {
 
 /// `ruadd(ru, ru2)`: adds `ru2` into `ru`: the times, the larger `ru_maxrss`, the sums of
 /// the rest.
-pub fn ruadd(ru: &Rusage, ru2: &Rusage) {
+pub fn ruadd(ru: &RusageAtomic, ru2: &RusageAtomic) {
     ru.ru_utime.set(ru.ru_utime.get().add(ru2.ru_utime.get()));
     ru.ru_stime.set(ru.ru_stime.get().add(ru2.ru_stime.get()));
     if ru.ru_maxrss.get() < ru2.ru_maxrss.get() {
@@ -855,26 +814,6 @@ pub fn ruadd(ru: &Rusage, ru2: &Rusage) {
         a.add(b.get());
     }
 }
-
-const _: () = {
-    assert!(size_of::<Rlimit>() == 16);
-};
-/// `PRIO_MIN`.
-pub const PRIO_MIN: i32 = -20;
-/// `PRIO_MAX`.
-pub const PRIO_MAX: i32 = 20;
-/// `PRIO_PROCESS`.
-pub const PRIO_PROCESS: i32 = 0;
-/// `PRIO_PGRP`.
-pub const PRIO_PGRP: i32 = 1;
-/// `PRIO_USER`.
-pub const PRIO_USER: i32 = 2;
-/// `RUSAGE_SELF`.
-pub const RUSAGE_SELF: i32 = 0;
-/// `RUSAGE_CHILDREN`.
-pub const RUSAGE_CHILDREN: i32 = -1;
-/// `RUSAGE_THREAD`.
-pub const RUSAGE_THREAD: i32 = 1;
 
 /// `RUCHECK_INTERVAL`: resource usage check interval in msec.
 const RUCHECK_INTERVAL: u64 = 1000;
@@ -889,26 +828,6 @@ pub static MAXSMAP: AtomicU64 = AtomicU64::new(MAXSSIZ as u64);
 /// `rlimit_lock`: serializes resource limit updates; held together with `ps_mtx` when a
 /// process's `ps_limit` changes.
 pub static RLIMIT_LOCK: RawRwlock = RawRwlock::new("rlimitlk");
-
-/// `struct rlimit` as userland lays it out: `rlim_cur` then `rlim_max`, native endian.
-pub fn rlimit_to_bytes(r: &Rlimit) -> [u8; 16] {
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&r.rlim_cur.to_ne_bytes());
-    b[8..].copy_from_slice(&r.rlim_max.to_ne_bytes());
-    b
-}
-
-/// The inverse of [`rlimit_to_bytes`].
-pub fn rlimit_from_bytes(b: &[u8; 16]) -> Rlimit {
-    let mut cur = [0u8; 8];
-    let mut max = [0u8; 8];
-    cur.copy_from_slice(&b[..8]);
-    max.copy_from_slice(&b[8..]);
-    Rlimit {
-        rlim_cur: Rlim::from_ne_bytes(cur),
-        rlim_max: Rlim::from_ne_bytes(max),
-    }
-}
 
 /// `tuagg_get_proc`: the usage of one thread.
 pub fn tuagg_get_proc<G: ProcGlue>(tu: &Tusage, p: &Thread<G>) {
@@ -1198,12 +1117,11 @@ pub fn donice<G: ProcGlue>(curp: &Thread<G>, chgpr: &Process<G>, n: i32) -> Resu
 pub fn sys_setrlimit<G: ProcGlue>(
     p: &Thread<G>,
     which: u32,
-    rlp: UserPtr<u8>,
+    rlp: UserPtr<Rlimit>,
 ) -> Result<(), Errno> {
-    let mut buf = [0u8; 16];
-    rlp.copyin_slice(&mut buf)?;
+    let lim = rlp.copyin()?;
     // KTRACE: not configured.
-    dosetrlimit(p, which, rlimit_from_bytes(&buf))
+    dosetrlimit(p, which, lim)
 }
 
 /// `dosetrlimit`: limit `which` of `p`'s process set to `lim`, clamped to the system's
@@ -1302,7 +1220,7 @@ pub fn dosetrlimit<G: ProcGlue>(p: &Thread<G>, which: u32, lim: Rlimit) -> Resul
 pub fn sys_getrlimit<G: ProcGlue>(
     p: &Thread<G>,
     which: i32,
-    rlp: UserPtr<u8>,
+    rlp: UserPtr<Rlimit>,
 ) -> Result<(), Errno> {
     if which < 0 || which as usize >= RLIM_NLIMITS {
         return Err(Errno::EINVAL);
@@ -1311,24 +1229,24 @@ pub fn sys_getrlimit<G: ProcGlue>(
     let _ = p.lim_cur(RLIMIT_CPU);
     let alimp = p.p_limit.get(which as usize);
     // KTRACE: not configured.
-    rlp.copyout_slice(&rlimit_to_bytes(&alimp))
+    rlp.copyout(&alimp)
 }
 
 /// `getrusage(2)`: the usage `who` of `p`, copied out to `rusage`.
 pub fn sys_getrusage<G: ProcGlue>(
     p: &Thread<G>,
     who: i32,
-    rusage: UserPtr<u8>,
+    rusage: UserPtr<Rusage>,
 ) -> Result<(), Errno> {
-    let ru = Rusage::new();
+    let ru = RusageAtomic::new();
     dogetrusage(p, who, &ru)?;
     // KTRACE: not configured.
-    rusage.copyout_slice(&ru.to_bytes())
+    rusage.copyout(&ru.snapshot())
 }
 
 /// `dogetrusage`: the resource usage `who` (`RUSAGE_SELF`, `RUSAGE_THREAD`,
 /// `RUSAGE_CHILDREN`) of `p`, into `rup`; `EINVAL` for another `who`.
-pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result<(), Errno> {
+pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &RusageAtomic) -> Result<(), Errno> {
     let pr = p.process();
     let tu = Tusage::new();
 
@@ -1341,7 +1259,7 @@ pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result
                 let r = klock::reader();
                 match pr.ps_ru.get(&r) {
                     Some(ru) => rup.copy_from(ru),
-                    None => rup.copy_from(&Rusage::new()),
+                    None => rup.copy_from(&RusageAtomic::new()),
                 }
             }
             tuagg_sumup(&tu, &pr.ps_tu);
@@ -1381,6 +1299,9 @@ pub fn dogetrusage<G: ProcGlue>(p: &Thread<G>, who: i32, rup: &Rusage) -> Result
 mod tests {
     use super::*;
     use crate::testutil;
+    use hal::user::AbiBytes;
+    use std::vec::Vec;
+    use sysdefs::proc::resource::RLIMIT_CORE;
 
     #[test]
     fn limit0_is_the_c_s() {
@@ -1549,8 +1470,8 @@ mod tests {
 
     #[test]
     fn ruadd_adds_times_sums_and_keeps_the_larger_maxrss() {
-        let a = Rusage::new();
-        let b = Rusage::new();
+        let a = RusageAtomic::new();
+        let b = RusageAtomic::new();
         a.ru_utime.set(Timeval::new(1, 700_000));
         b.ru_utime.set(Timeval::new(2, 400_000));
         a.ru_maxrss.set(10);
@@ -1563,13 +1484,55 @@ mod tests {
         assert_eq!(a.ru_maxrss.get(), 30);
         assert_eq!(a.ru_nvcsw.get(), 12);
         assert_eq!(a.ru_ixrss.get(), 3);
-        let bytes = a.to_bytes();
-        assert_eq!(bytes.len(), 144);
-        assert_eq!(i64::from_ne_bytes(bytes[0..8].try_into().unwrap()), 4);
-        assert_eq!(i64::from_ne_bytes(bytes[32..40].try_into().unwrap()), 30);
-        let c = Rusage::new();
+        let c = RusageAtomic::new();
         c.copy_from(&a);
-        assert_eq!(c.to_bytes(), bytes);
+        assert_eq!(c.snapshot(), a.snapshot());
+    }
+
+    /// What `getrusage(2)` and `wait4(2)` copy out: the bytes the kernel wrote one by one before
+    /// the record was `sysdefs`'s (two `struct timeval`, then the fourteen `long`s in the C's
+    /// order), none of them left out.
+    #[test]
+    fn the_image_of_rusage_is_eighteen_longs_in_the_c_s_order() {
+        let ru = RusageAtomic::new();
+        ru.ru_utime.set(Timeval::new(1, 2));
+        ru.ru_stime.set(Timeval::new(3, 4));
+        for (w, v) in [
+            (&ru.ru_maxrss, 5),
+            (&ru.ru_ixrss, 6),
+            (&ru.ru_idrss, 7),
+            (&ru.ru_isrss, 8),
+            (&ru.ru_minflt, 9),
+            (&ru.ru_majflt, 10),
+            (&ru.ru_nswap, 11),
+            (&ru.ru_inblock, 12),
+            (&ru.ru_oublock, 13),
+            (&ru.ru_msgsnd, 14),
+            (&ru.ru_msgrcv, 15),
+            (&ru.ru_nsignals, 16),
+            (&ru.ru_nvcsw, 17),
+            (&ru.ru_nivcsw, -18),
+        ] {
+            w.set(v);
+        }
+        let mut want = Vec::new();
+        for v in (1..=17i64).chain([-18]) {
+            want.extend(v.to_ne_bytes());
+        }
+        assert_eq!(want.len(), 144);
+        assert_eq!(ru.snapshot().as_bytes(), want);
+    }
+
+    /// `struct rlimit` as `getrlimit(2)` and `setrlimit(2)` copy it: `rlim_cur`, `rlim_max`.
+    #[test]
+    fn the_image_of_rlimit_is_the_two_limits() {
+        let r = Rlimit {
+            rlim_cur: 0x0102_0304_0506_0708,
+            rlim_max: RLIM_INFINITY,
+        };
+        let mut want = 0x0102_0304_0506_0708u64.to_ne_bytes().to_vec();
+        want.extend(0x7fff_ffff_ffff_ffffu64.to_ne_bytes());
+        assert_eq!(r.as_bytes(), want);
     }
 
     /// How long a reader that must wait is watched for.

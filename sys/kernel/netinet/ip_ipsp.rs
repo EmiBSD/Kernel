@@ -2596,8 +2596,8 @@ pub(crate) mod testipsec {
     use crate::netinet::ip_spd::{IPSEC_ACQUIRE_POOL, IPSEC_POLICY_POOL, spd_test_reset};
     use crate::netinet::ipsec_input::{AH_ENABLE, ESP_ENABLE, IPCOMP_ENABLE};
     use crate::netinet::ipsec_output::{UDPENCAP_ENABLE, UDPENCAP_PORT};
-    use crate::time::clock::Timespec;
     use crate::time::timeout::Timeout;
+    use sysdefs::time::_time::Timespec;
 
     /// An SA asked of key management, as `pfkeyv2_acquire` got it.
     #[derive(Debug, PartialEq, Eq)]

@@ -388,25 +388,9 @@ use core::any::Any;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ptr, slice};
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::base::param::DEV_BSIZE;
-
-use hal::cpu::intr::{IPL_BIO, IPL_NONE};
-use hal::ds::owned::{OwnedList, SecondaryRef};
-use hal::ds::pin::project;
-use hal::mem::explicit_bzero;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
-use hal::mem::pod;
-use hal::mem::pool::{AnyArc, PR_WAITOK};
-use hal::random::arc4random_buf;
-use hal::sync::mutex::{Mutexed, MutexedGuard};
-use hal::sync::once::OnceStatic;
-use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
-use hal::sync::slot::LoanSlot;
-use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
-use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::ioccom::iocgroup;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE, NODEV};
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev, major};
 use sysdefs::dev::biovar::{
@@ -437,6 +421,21 @@ use sysdefs::dev::softraidvar::{
     SrMetaBoot, SrMetaOptHdr, SrMetadata, SrUuid,
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+
+use hal::cpu::intr::{IPL_BIO, IPL_NONE};
+use hal::ds::owned::{OwnedList, SecondaryRef};
+use hal::ds::pin::project;
+use hal::mem::explicit_bzero;
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
+use hal::mem::pod;
+use hal::mem::pool::{AnyArc, PR_WAITOK};
+use hal::random::arc4random_buf;
+use hal::sync::mutex::{Mutexed, MutexedGuard};
+use hal::sync::once::OnceStatic;
+use hal::sync::sleep::{INFSLP, PRIBIO, PWAIT, curproc_word, tsleep_nsec, wakeup};
+use hal::sync::slot::LoanSlot;
+use hal::user::{UserPtr, bytes_of, bytes_of_mut, zeroed};
+use libkern::string::strlcpy::strlcpy;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::idxq::IdxQueue;
@@ -491,7 +490,7 @@ use crate::dev::softraidvar::{
     SrBootVolume, SrMetaArea, SrMetaAreaMut, SrMetaError, SrMetaOpt, SrMetaSaveFn, SrSoftc, SrXfer,
     Workunit, WuId, WuLink, WuQueue, WuXs,
 };
-use crate::fs::bio::{CACHE, NODEV, VnodeBufs, biowait};
+use crate::fs::bio::{CACHE, VnodeBufs, biowait};
 use crate::fs::buf::{
     B_CALL, B_ERROR, B_PHYS, B_READ, B_WRITE, BUFPL, Buf, BufRef, ByBufhead, Iodone, MAXPHYS,
 };
@@ -6013,9 +6012,10 @@ pub(crate) mod testsr {
         CcbBuf, CcbId, Chunk, Discipline, DisciplineKind, IoChunk, SR_CAP_REDUNDANT, SR_MD_RAID1,
         SR_WU_INPROGRESS, ScState, SdRef, Slots, SrDiscipline, SrSoftc, SrXfer, WuId, WuXs,
     };
-    use crate::fs::bio::{BufVnode, NODEV, VnodeBufs};
+    use crate::fs::bio::{BufVnode, VnodeBufs};
     use crate::fs::buf::{B_READ, BUFPL, BufRef};
     use crate::vm::vnode::VType;
+    use sysdefs::base::param::NODEV;
 
     /// A `softraid*` row (its driver is never called).
     pub(crate) struct Row;

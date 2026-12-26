@@ -264,6 +264,7 @@ mod tests {
 
     #[test]
     fn the_block_maps_agree_with_each_other() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         for frag in [1, 2, 4, 8] {
@@ -302,6 +303,7 @@ mod tests {
 
     #[test]
     fn fragacct_counts_each_maximal_run_of_free_fragments() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = fs_of(8);

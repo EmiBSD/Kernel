@@ -46,9 +46,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::vec::Vec;
 
-use super::param::{
-    PAGE_MASK, PAGE_SIZE, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
-};
+use super::param::{VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use crate::cpu::intr::IPL_VM;
 #[cfg(target_arch = "aarch64")]
 use crate::dev::mmio::DevCache;
@@ -58,6 +56,7 @@ use crate::vm::pmap::{
     BootstrapParams, PMAP_WIRED, PageMd, PhysPages, Pmap, PmapBackend, PmapStatistics, VmProt,
 };
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
 use sysdefs::vm::mman::PROT_NONE;
 #[cfg(target_arch = "aarch64")]

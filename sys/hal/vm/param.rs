@@ -82,8 +82,8 @@
 //! Upstream: sys/uvm/uvm_param.h @ 3ce1f3f79392
 //! LZ: sys/uvm/uvm_param.rs@3c62ede68802
 //!
-//! `atop`, `ptoa`, `round_page` and `trunc_page` over the running machine's `PAGE_SHIFT` and
-//! `PAGE_MASK` (`<machine/param.h>`, `crate::arch::current::param`), as `const fn`s on `usize`
+//! `atop`, `ptoa`, `round_page` and `trunc_page` over `PAGE_SHIFT` and
+//! `PAGE_MASK` (`<machine/param.h>`, `sysdefs::base::param`), as `const fn`s on `usize`
 //! with the typed conveniences on the address newtypes of `<sys/types.h>`.
 //!
 //! ## Deviations
@@ -99,17 +99,10 @@
 //!   because every signature of `hal::vm::pmap` takes those newtypes; so the arithmetic moves with
 //!   them, here, and `bsd`'s `uvm_param.rs` re-exports it beside what it keeps
 //!   (`VM_KERNEL_SPACE_SIZE`, over the `VmParam` trait `hal` has no implementor of).
-//! - The page geometry comes from `crate::arch::current::param` (the machine's
-//!   `<machine/param.h>` in `hal`) instead of `sys::param` over LZ's `MachineParam` trait.
+//! - The page geometry comes from `sysdefs::base::param` (N9.0.10b; before it from a copy of the
+//!   machine's in `hal`) instead of `sys::param` over LZ's `MachineParam` trait.
 
-use crate::arch::current::param::{PAGE_MASK, PAGE_SHIFT};
-
-// `sysdefs::base::param` states the page geometry the address newtypes use: it must be the machine's.
-const _: () = assert!(
-    PAGE_SHIFT == sysdefs::base::param::PAGE_SHIFT
-        && PAGE_MASK == sysdefs::base::param::PAGE_MASK
-        && crate::arch::current::param::PAGE_SIZE == sysdefs::base::param::PAGE_SIZE
-);
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT};
 
 /// Default page size.
 pub const DEFAULT_PAGE_SIZE: usize = 4096;

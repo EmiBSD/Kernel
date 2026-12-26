@@ -80,7 +80,6 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::intr::IPL_VM;
 use hal::mem::kmem::{self, KMEMSTATS};
 use hal::mem::malloc::MBox;
@@ -91,6 +90,7 @@ use hal::vm::uvmexp::UVMEXP;
 use kernel::testutil;
 use kernel::vm::page::PHYSMEM;
 use sysdefs::base::malloc::{M_NOWAIT, M_TEMP};
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pool::{KinfoPool, KinfoPoolCacheCpu};
 
 /// Ops per measurement.

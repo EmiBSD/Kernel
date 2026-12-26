@@ -174,21 +174,27 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_SIZE};
 use sysdefs::base::syslimits::{LINK_MAX, NAME_MAX};
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, Dirent, iftodt};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
+};
 use sysdefs::file::fcntl::{FWRITE, Flock, O_APPEND, O_TRUNC};
 use sysdefs::file::stat::{
     ALLPERMS, APPEND, IMMUTABLE, S_ISTXT, S_IXGRP, S_IXOTH, S_IXUSR, SF_APPEND, SF_IMMUTABLE,
     SF_SETTABLE, UF_SETTABLE,
 };
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_RDONLY};
 use sysdefs::proc::unistd::{
     _PC_2_SYMLINKS, _PC_ALLOC_SIZE_MIN, _PC_CHOWN_RESTRICTED, _PC_FILESIZEBITS, _PC_LINK_MAX,
     _PC_NAME_MAX, _PC_NO_TRUNC, _PC_REC_INCR_XFER_SIZE, _PC_REC_MAX_XFER_SIZE,
     _PC_REC_MIN_XFER_SIZE, _PC_REC_XFER_ALIGN, _PC_SYMLINK_MAX, _PC_TIMESTAMP_RESOLUTION,
 };
+use sysdefs::time::_time::Timespec;
 
 use super::dinode::{IFDIR, IFLNK, IFMT, IFREG, ISGID, ISUID, MAXSYMLINKLEN_UFS2, Ufsino};
 use super::dir::{DIRBLKSIZ, Direct, Dirtemplate, d_ino, d_name, d_namlen, d_reclen, d_type};
@@ -211,12 +217,8 @@ use super::ufsmount::ufs_has_links;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_LINK,
-    NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
-};
-use crate::file::uio::{Uio, UioRw};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{biodone, brelse};
 use crate::fs::buf::{B_CLRBUF, B_ERROR, BufRef};
@@ -225,7 +227,7 @@ use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
-use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, RENAMED, SAVESTART};
+use crate::fs::namei::{Componentname, ISDOTDOT, RENAMED, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
 use crate::fs::subr::{vaccess, vgone, vnoperm, vput, vref, vrele};
 #[cfg(feature = "ext2fs")]
@@ -244,7 +246,6 @@ use crate::fs::vops::{
 };
 use crate::proc::cred::{Ucred, groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::time::tc::getnanotime;
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
 
@@ -570,7 +571,7 @@ pub fn ufs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Resul
     // this doesn't belong here
     vap.va_blocksize = match vp.vtype() {
         VBLK => PAGE_SIZE as i64, // BLKDEV_IOSIZE
-        VCHR => crate::vm::pager::MAXBSIZE as i64,
+        VCHR => sysdefs::base::param::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
     vap.va_bytes = (ip.dip_blocks() as u64) << sysdefs::base::param::DEV_BSHIFT;
@@ -2562,7 +2563,6 @@ mod tests {
     use super::*;
     use crate::fs::testfs::TestGlue;
 
-    use crate::file::uio::Iovec;
     use crate::fs::namei::{CREATE, DELETE, LOCKPARENT, LOOKUP, RENAME, SAVENAME, WANTPARENT};
     use crate::fs::subr::vgone;
     use crate::fs::ufs::ufs::testufs::{self, BSIZE, cn, create, lookup, setup, vattr};
@@ -2572,6 +2572,7 @@ mod tests {
         vop_remove, vop_rename, vop_rmdir, vop_setattr, vop_symlink,
     };
     use crate::proc::cred::Ucred;
+    use sysdefs::file::uio::Iovec;
 
     /// A credential of `uid` (group 0), not root's when `uid` is not 0.
     fn user(uid: u32) -> Ucred {
@@ -3019,7 +3020,7 @@ mod tests {
             Err(Errno::ENOTTY)
         );
         let kn = Knote::<TestGlue>::detached();
-        kn.kn_filter().set(crate::file::event::EVFILT_PROC);
+        kn.kn_filter().set(sysdefs::file::event::EVFILT_PROC);
         assert_eq!(vop_kqfilter(f, 0, &kn), Err(Errno::EINVAL));
         // close of a file referenced twice updates its times.
         vtoi(f).set_flag(IN_ACCESS);

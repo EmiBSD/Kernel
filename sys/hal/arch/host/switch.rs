@@ -43,9 +43,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use super::reg::{Fpreg, Reg};
 use crate::cpu::CpuCore;
-use crate::cpu::thread::{MachineSlot, SONPROC, UserStart};
+use crate::cpu::thread::{MachineSlot, UserStart};
 use crate::syscall::ChildReturn;
 use crate::vm::pmap::Pmap;
+use sysdefs::proc::proc_::SONPROC;
 
 /// `proc0`'s u-area on the host: one page, page aligned; the host builds no frames in it.
 #[repr(C, align(4096))]

@@ -2149,12 +2149,6 @@ native = ["DbRegs::set_single_step"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/hal/arch/arm64/include/disklabel.rs"
-crate = "hal"
-lz = ["sys/arch/arm64/include/disklabel.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/hal/arch/arm64/include/elf.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/elf.rs"]
@@ -3549,21 +3543,21 @@ rust = "sys/hal/arch/arm64/include/param.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/param.rs"]
 status = "redesigned"
-notes = "N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic, pmap and pte.rs; N4.7a: MSGBUFSIZE, for kernel::base::log's static message buffer; N9.12: MACHINE, MACHINE_ARCH, UPAGES, USPACE and NMBCLUSTERS, the last of bsd's param.rs"
+notes = "N9.0.10b: PAGE_SHIFT, PAGE_SIZE and PAGE_MASK are sysdefs::base::param's. N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic, pmap and pte.rs; N4.7a: MSGBUFSIZE, for kernel::base::log's static message buffer; N9.12: MACHINE, MACHINE_ARCH, UPAGES, USPACE and NMBCLUSTERS, the last of bsd's param.rs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_SHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_SIZE"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PAGE_MASK"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "moved"
 
 [[module.fn]]
@@ -3573,17 +3567,17 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::NBPG"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PGSHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::PGOFSET"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "merged"
 
 [[module.fn]]
@@ -3633,17 +3627,17 @@ kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_SHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_SIZE"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/param.rs::Machine::PAGE_MASK"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "merged"
 
 [[module.fn]]
@@ -3706,7 +3700,8 @@ status = "inherited"
 rust = "sys/hal/arch/arm64/include/pte.rs"
 crate = "hal"
 lz = ["sys/arch/arm64/include/pte.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/base/param.rs"]
 notes = "descriptor types and attribute bits; PTE_ATTR_* follow the bootloader's MAIR_EL1 layout (0 WB, 1 nGnRE, 2 nGnRnE, 3 CI, 4 WT) until the kernel owns its page tables (deviation in the module)"
 
 [[module]]
@@ -13275,26 +13270,6 @@ kind = "dropped"
 reason = "a group is made only by pgrp_alloc (pgrppl) or as pgrp0's static; nothing made a default one"
 
 [[module.fn]]
-lz = "sys/sys/proc.rs::TU_UTICKS"
-native = ["sys/kernel/proc/resource.rs::TU_UTICKS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/proc.rs::TU_STICKS"
-native = ["sys/kernel/proc/resource.rs::TU_STICKS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/proc.rs::TU_ITICKS"
-native = ["sys/kernel/proc/resource.rs::TU_ITICKS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/proc.rs::TU_TICKS_COUNT"
-native = ["sys/kernel/proc/resource.rs::TU_TICKS_COUNT"]
-kind = "moved"
-
-[[module.fn]]
 lz = "sys/sys/proc.rs::Pinsyscall::default"
 native = []
 kind = "dropped"
@@ -15784,56 +15759,11 @@ license = "Intel's EFI notice"
 rust = "sys/lib/sysdefs/time/_time.rs"
 lz = ["sys/sys/_time.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::clock_type"
-native = ["sys/kernel/time/mod.rs::clock_type"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::clock_ptid"
-native = ["sys/kernel/time/mod.rs::clock_ptid"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_REALTIME"
-native = ["sys/kernel/time/mod.rs::CLOCK_REALTIME"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_PROCESS_CPUTIME_ID"
-native = ["sys/kernel/time/mod.rs::CLOCK_PROCESS_CPUTIME_ID"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_MONOTONIC"
-native = ["sys/kernel/time/mod.rs::CLOCK_MONOTONIC"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_THREAD_CPUTIME_ID"
-native = ["sys/kernel/time/mod.rs::CLOCK_THREAD_CPUTIME_ID"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_UPTIME"
-native = ["sys/kernel/time/mod.rs::CLOCK_UPTIME"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::CLOCK_BOOTTIME"
-native = ["sys/kernel/time/mod.rs::CLOCK_BOOTTIME"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/_time.rs::Itimerspec"
-native = ["sys/kernel/time/mod.rs::Itimerspec"]
-kind = "moved"
+notes = "N9.0.10b: the CLOCK_* ids, __CLOCK_TYPE and __CLOCK_PTID (clock_type, clock_ptid) and struct itimerspec, taken from kernel::time; struct timespec, which sat in sysdefs::file::stat. N9.0.7: c_abi! binds it to its C header. N9.0.1: CLOCKS_PER_SEC and __CLOCK_ENCODE (clock_encode), moved out of bsd, whose sys/_time.rs re-exports them"
 
 [[module.fn]]
 lz = "sys/sys/_time.rs::Itimerspec::new"
-native = ["sys/kernel/time/mod.rs::Itimerspec"]
+native = ["Itimerspec"]
 kind = "merged"
 
 [[module.fn]]
@@ -15905,7 +15835,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/file/filedesc.rs"
 lz = ["sys/sys/filedesc.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
+notes = "N9.0.10b: the table sizes and the UF_* flags, moved out of kernel::file::descrip. N9.0.7: c_abi! binds it to its C header. N9.0.1: OFILESIZE, moved out of bsd, whose sys/filedesc.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filio.rs"
@@ -17202,6 +17132,11 @@ lz = "sys/net/if_.rs::p2p_bpf_mtap"
 native = []
 kind = "dropped"
 reason = "only the point-to-point interfaces that the tree does not have (gif, gre, tun, pppoe, sec, rport, mpe, mpip, umb) call it in the C: a driver written for one answers NetDriver::input and taps with bpf_mtap_af itself, as wg(4) does"
+
+[[module.fn]]
+lz = "sys/net/if_.rs::NBBY"
+native = ["sys/lib/sysdefs/file/select.rs::NBBY"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/if_ethersubr.rs"
@@ -22289,7 +22224,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. PROT_*, MAP_PRIVATE/MAP_ANON, 
 rust = "sys/lib/sysdefs/base/param.rs"
 lz = ["sys/sys/param.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
+notes = "N9.0.10b: the limits, NODEV, PZERO, ALIGNBYTES, MAXBSIZE and FSCALE, of which the kernel had copies. N9.0.7: c_abi! binds it to its C header. N9.0.1: BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, dbtob and powerof2, moved out of bsd with _DEV_BSHIFT, which dbtob needs; sys/param.rs re-exports them; PAGE_SIZE, PAGE_SHIFT and PAGE_MASK were an inline module of base/mod.rs"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::BLKDEV_IOSIZE"
@@ -22298,7 +22233,7 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::howmany"
-native = ["sys/kernel/file/select.rs::howmany"]
+native = ["sys/lib/sysdefs/file/select.rs::howmany"]
 kind = "moved"
 
 [[module.fn]]
@@ -22410,47 +22345,6 @@ kind = "dropped"
 reason = "a feature macro for programs to test at compile time; the kernel's sources, the C's and these, test none of the three"
 
 [[module.fn]]
-lz = "sys/sys/param.rs::MAXINTERP"
-native = ["sys/kernel/proc/exec_script.rs::MAXINTERP"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::MAXUPRC"
-native = ["sys/kernel/proc/resource.rs::MAXUPRC"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::NCARGS"
-native = ["sys/kernel/proc/exec.rs::NCARGS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::NGROUPS"
-native = ["sys/lib/sysdefs/base/syslimits.rs::NGROUPS_MAX"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::NOFILE"
-native = ["sys/kernel/proc/resource.rs::NOFILE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::NOFILE_MAX"
-native = ["sys/kernel/proc/resource.rs::NOFILE_MAX"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::NOGROUP"
-native = []
-kind = "dropped"
-reason = "the marker of an empty group set member, which nothing in the C's kernel reads, nor here"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::MAXHOSTNAMELEN"
-native = ["sys/kernel/base/sysctl.rs::MAXHOSTNAMELEN"]
-kind = "moved"
-
-[[module.fn]]
 lz = "sys/sys/param.rs::PSWP"
 native = ["sys/hal/sync/sleep.rs::PSWP"]
 kind = "moved"
@@ -22475,11 +22369,6 @@ lz = "sys/sys/param.rs::PVFS"
 native = []
 kind = "dropped"
 reason = "a sleep priority at which nothing in the C sleeps, nor here"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::PZERO"
-native = ["sys/kernel/sched/mod.rs::PZERO"]
-kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/param.rs::PSOCK"
@@ -22532,53 +22421,13 @@ native = ["sys/hal/sync/rwlock.rs::WriteWitness::into_sleep_nsec"]
 kind = "merged"
 
 [[module.fn]]
-lz = "sys/sys/param.rs::NODEV"
-native = ["sys/kernel/fs/bio.rs::NODEV"]
-kind = "moved"
-
-[[module.fn]]
 lz = "sys/sys/param.rs::PGOFSET"
 native = ["PAGE_MASK"]
 kind = "merged"
 
 [[module.fn]]
-lz = "sys/sys/param.rs::ALIGNBYTES"
-native = ["sys/kernel/base/init.rs::ALIGNBYTES"]
-kind = "moved"
-
-[[module.fn]]
 lz = "sys/sys/param.rs::MAXPHYS"
 native = ["sys/kernel/fs/buf.rs::MAXPHYS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::MAXBSIZE"
-native = ["sys/kernel/vm/io.rs::MAXBSIZE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::MAXPATHLEN"
-native = ["sys/kernel/fs/namei.rs::MAXPATHLEN"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::MAXSYMLINKS"
-native = ["sys/lib/sysdefs/base/syslimits.rs::SYMLOOP_MAX"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::_FSHIFT"
-native = ["sys/kernel/sched/mod.rs::FSHIFT"]
-kind = "merged"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::FSHIFT"
-native = ["sys/kernel/sched/mod.rs::FSHIFT"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/param.rs::FSCALE"
-native = ["sys/kernel/sched/mod.rs::FSCALE"]
 kind = "moved"
 
 [[module.fn]]
@@ -22649,7 +22498,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/proc/resource.rs"
 lz = ["sys/sys/resource.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
+notes = "N9.0.10b: PRIO_*, RUSAGE_*, RLIMIT_*, RLIM_*, struct rusage and struct rlimit, taken from kernel::proc::resource (and its copies in kernel::sched and kernel::vm::proc). N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/sched.rs"
@@ -22667,7 +22516,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/time/timetc.rs"
 lz = ["sys/sys/timetc.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
+notes = "N9.0.10b: the times of struct timekeep are time_'s Bintime, the header's one struct bintime; TkBintime is gone. N9.0.7: c_abi! binds it to its C header. N4.8a: struct timekeep (the ABI's record, Timekeep with TkBintime) and TimekeepAtomic, the same 88 bytes as atomics (offsets asserted), the view kernel::time::tc writes the page shared with userland through, with the C's generation protocol; TK_VERSION. struct timecounter is kernel::time::tc's (the Timecounter trait and TcEntry)"
 
 [[module]]
 rust = "sys/lib/sysdefs/sig/siginfo.rs"
@@ -22748,7 +22597,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/file/stat.rs"
 lz = ["sys/sys/stat.rs"]
 status = "redesigned"
-notes = "N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so kernel::fs::vnops fills the one struct stat; its times are hal's ABI Timespec (kernel::time::clock::Timespec converts into it with From); bsd's sys/sys/mod.rs re-exports it"
+notes = "N9.0.10b: struct timespec is its own header's, sysdefs::time::_time. N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so kernel::fs::vnops fills the one struct stat; its times are hal's ABI Timespec (kernel::time::clock::Timespec converts into it with From); bsd's sys/sys/mod.rs re-exports it"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/swap.rs"
@@ -22818,9 +22667,9 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disk.h>'s constant
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/disklabel.rs"
-lz = ["sys/sys/disklabel.rs"]
+lz = ["sys/sys/disklabel.rs", "sys/arch/arm64/include/disklabel.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
+notes = "N9.0.10b: arm64's <machine/disklabel.h> (LABELSECTOR, LABELOFFSET, MAXPARTITIONS) too, hal's unused copy gone. N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
 
 [[module.fn]]
 lz = "sys/sys/disklabel.rs::Disklabel::as_bytes"
@@ -24633,6 +24482,41 @@ crate = "kernel"
 lz = ["sys/ufs/ext2fs/ext2fs_dir.rs"]
 status = "redesigned"
 notes = "N5.6c1: <ufs/ext2fs/ext2fs_dir.h> in the kernel with LZ's shape (the entries read and written as little-endian bytes at their offsets, no unsafe)"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_FIFO"
+native = ["E2DT_FIFO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_CHR"
+native = ["E2DT_CHR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_DIR"
+native = ["E2DT_DIR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_BLK"
+native = ["E2DT_BLK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_REG"
+native = ["E2DT_REG"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_LNK"
+native = ["E2DT_LNK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_SOCK"
+native = ["E2DT_SOCK"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/fs/ufs/ext2fs/ext2fs_extents.rs"
@@ -27024,6 +26908,21 @@ lz = "sys/sys/namei.rs::Namecache::default"
 native = []
 kind = "dropped"
 reason = "N5.3: an entry is made with its directory, its vnode and its name (Namecache::new, cache_enter's pool item), never zeroed"
+
+[[module.fn]]
+lz = "sys/sys/namei.rs::Nchstats::snapshot"
+native = ["NchstatsAtomic::snapshot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/namei.rs::Nchstats::default"
+native = ["NchstatsAtomic::default"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/namei.rs::Nchstats::new"
+native = ["NchstatsAtomic::new"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/fs/getcwd.rs"
@@ -33079,32 +32978,18 @@ rust = "sys/kernel/time/clock.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_clock.rs", "sys/sys/time.rs"]
 status = "redesigned"
-notes = "N9.5: statclock (kern_clock.c) over the CPU's SchedCpu, looked up once, and profclock_period; N4.1: ticks (TICKS, ticks()) moved from kern_clock.c's port, which re-exports them; the kernel's Timespec (timespecadd/sub/cmp, NSEC_TO_TIMESPEC as methods and Ord); nanouptime(9) over the Uptime bridge (bridges.toml, bsd's kern_tc until N4.8; N5.0: the bridge is gone, nanouptime, getnanouptime, nanotime and nanoboottime are kernel::time::tc's readers re-exported). N4.8a (decision 8): the kernel's one struct timespec, timeval and bintime, repr(C) and AbiPod (hal::abi_pod!), the time.h macros as methods (bintimeadd/sub/addfrac, TIMECOUNT_TO_BINTIME, BINTIME_TO_*, TIMESPEC_TO_*, *_TO_NSEC, timerisset/isvalid, ...); kernel::proc::resource::Timeval and kernel::file::pipe::Timespec re-export them"
+notes = "N9.0.10b: struct timeval and bintime are sysdefs'; their macros' arithmetic is TimevalExt and BintimeExt here, as Timespec's is TimespecExt. N9.5: statclock (kern_clock.c) over the CPU's SchedCpu, looked up once, and profclock_period; N4.1: ticks (TICKS, ticks()) moved from kern_clock.c's port, which re-exports them; the kernel's Timespec (timespecadd/sub/cmp, NSEC_TO_TIMESPEC as methods and Ord); nanouptime(9) over the Uptime bridge (bridges.toml, bsd's kern_tc until N4.8; N5.0: the bridge is gone, nanouptime, getnanouptime, nanotime and nanoboottime are kernel::time::tc's readers re-exported). N4.8a (decision 8): the kernel's one struct timespec, timeval and bintime, repr(C) and AbiPod (hal::abi_pod!), the time.h macros as methods (bintimeadd/sub/addfrac, TIMECOUNT_TO_BINTIME, BINTIME_TO_*, TIMESPEC_TO_*, *_TO_NSEC, timerisset/isvalid, ...); kernel::proc::resource::Timeval and kernel::file::pipe::Timespec re-export them"
 
 [[module.fn]]
 lz = "sys/sys/time.rs::Timespec"
-native = ["sys/lib/sysdefs/file/stat.rs::Timespec"]
+native = ["sys/lib/sysdefs/time/_time.rs::Timespec"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/time.rs::Timespec::new"
-native = ["sys/lib/sysdefs/file/stat.rs::Timespec::new"]
+native = ["sys/lib/sysdefs/time/_time.rs::Timespec::new"]
 kind = "moved"
 
-[[module.fn]]
-lz = "sys/sys/time.rs::Timezone"
-native = ["sys/kernel/time/mod.rs::Timezone"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/time.rs::Itimerval"
-native = ["sys/kernel/time/mod.rs::Itimerval"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/time.rs::Clockinfo"
-native = ["sys/kernel/time/mod.rs::Clockinfo"]
-kind = "moved"
 [[module.fn]]
 lz = "sys/kern/kern_clock.rs::tvtohz"
 native = ["tstohz"]
@@ -33270,21 +33155,6 @@ kind = "dropped"
 reason = "the conversions of clock chips with BCD registers: mc146818 is amd64's (sys/frozen, which has its own bcdtobin and bintobcd) and no driver of this kernel on arm64 reads one; the C's arm64 GENERIC has clocks at iic(4) that use them (ds1307, ds3231, isl1208, pcf8523 and others), which LZ never ported: a port of one brings the conversion back"
 
 [[module.fn]]
-lz = "sys/sys/time.rs::ITIMER_REAL"
-native = ["sys/kernel/time/mod.rs::ITIMER_REAL"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/time.rs::ITIMER_VIRTUAL"
-native = ["sys/kernel/time/mod.rs::ITIMER_VIRTUAL"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/sys/time.rs::ITIMER_PROF"
-native = ["sys/kernel/time/mod.rs::ITIMER_PROF"]
-kind = "moved"
-
-[[module.fn]]
 lz = "sys/sys/time.rs::POSIX_BASE_YEAR"
 native = ["sys/kernel/dev/clock_subr.rs::POSIX_BASE_YEAR"]
 kind = "moved"
@@ -33357,7 +33227,7 @@ rust = "sys/kernel/proc/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs", "sys/sys/user.rs"]
 status = "redesigned"
-notes = "N9.8: a thread and a group have no members of the glue (ThreadG, PgrpG and the two Derefs gone); ProcGlue lost cold_yield, assertwaitok, spl0 (kernel::sched), pmap_activate, pmap_deactivate, pmap_purge (kernel::vm::pmap), cpu_info_alloc (kernel::dev::arm64::cpu::CpuInfos) and scdebug_call, scdebug_ret (kernel::syscall); N9.8: ProcGlue::start_init gone (kernel::base::init); N9.8a: p_vmspace is the slot its thread owns (hal::cpu::thread::OwnSlot): with_vmspace and set_vmspace alone, the glue's with_user_vmspace in place of user_vmspace, pmap_activate given the space; N8.9c: ProcGlue's thirteen pledge legs gone (kernel::proc::pledge); N8.9a: unveil(2)'s members are Process's (ps_uvpaths, ps_uvactive, ps_uvvcount, ps_uvncount, ps_uvdone); the glue's process_forked, unveil_* and UnveilState are gone; N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues); N8.8c: s_verauthto the Session's own Timeout, holding its session while armed, in process context (verauth_set, verauth_clear; no lookup of the session by address); killjobc hangs up and revokes the terminal itself; ProcGlue::SessionG gone"
+notes = "N9.0.10b: PS_*, P_*, the thread states and THREAD_PID_OFFSET are sysdefs::proc::proc_'s. N9.8: a thread and a group have no members of the glue (ThreadG, PgrpG and the two Derefs gone); ProcGlue lost cold_yield, assertwaitok, spl0 (kernel::sched), pmap_activate, pmap_deactivate, pmap_purge (kernel::vm::pmap), cpu_info_alloc (kernel::dev::arm64::cpu::CpuInfos) and scdebug_call, scdebug_ret (kernel::syscall); N9.8: ProcGlue::start_init gone (kernel::base::init); N9.8a: p_vmspace is the slot its thread owns (hal::cpu::thread::OwnSlot): with_vmspace and set_vmspace alone, the glue's with_user_vmspace in place of user_vmspace, pmap_activate given the space; N8.9c: ProcGlue's thirteen pledge legs gone (kernel::proc::pledge); N8.9a: unveil(2)'s members are Process's (ps_uvpaths, ps_uvactive, ps_uvvcount, ps_uvncount, ps_uvdone); the glue's process_forked, unveil_* and UnveilState are gone; N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues); N8.8c: s_verauthto the Session's own Timeout, holding its session while armed, in process context (verauth_set, verauth_clear; no lookup of the session by address); killjobc hangs up and revokes the terminal itself; ProcGlue::SessionG gone"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::PInentry"
@@ -33494,6 +33364,12 @@ lz = "sys/sys/proc.rs::refreshcreds"
 native = ["sys/kernel/syscall.rs::refreshcreds"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/sys/user.rs::_"
+native = []
+kind = "dropped"
+reason = "BootUarea is an array of USPACE bytes: there is no size left to assert"
+
 [[module]]
 rust = "sys/kernel/proc/fork.rs"
 crate = "kernel"
@@ -33535,7 +33411,7 @@ rust = "sys/kernel/proc/acct.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_acct.rs", "sys/sys/acct.rs"]
 status = "redesigned"
-notes = "N4.6a: acct(2), acct_process, encode_comp_t, acct_start/acct_thread/acct_shutdown, struct acct (abi_pod!) and the A* flags; acctp/savacctp owned by Rwlocked acctlk as Box<dyn AcctSink> from the AcctFile bridge (N5); ac_tty from the session (decision 15); N5.3: the AcctFile bridge gone, the sink is the kernel's AcctVnode<G> over kernel::fs (acct_open: vn_open, the VREG check; vn_rdwr, VFS_STATFS, vn_close)"
+notes = "N9.0.10b: struct acct, comp_t, the flags and AHZ are sysdefs::proc::acct's. N4.6a: acct(2), acct_process, encode_comp_t, acct_start/acct_thread/acct_shutdown, struct acct (abi_pod!) and the A* flags; acctp/savacctp owned by Rwlocked acctlk as Box<dyn AcctSink> from the AcctFile bridge (N5); ac_tty from the session (decision 15); N5.3: the AcctFile bridge gone, the sink is the kernel's AcctVnode<G> over kernel::fs (acct_open: vn_open, the VREG check; vn_rdwr, VFS_STATFS, vn_close)"
 
 [[module.fn]]
 lz = "sys/kern/kern_acct.rs::AcctVnodes"
@@ -33670,7 +33546,7 @@ rust = "sys/kernel/proc/resource.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_resource.rs", "sys/sys/resource.rs", "sys/sys/resourcevar.rs"]
 status = "redesigned"
-notes = "N9.5: the pc_lock protocol of kern_lock.c, one copy (sprod_enter/leave, cons_enter/leave), which Tusage and a CPU's cp_time share; N4.2: struct rlimit, struct plimit as plain data placed in plimitpl (PlimitRef: Clone = lim_fork's refcnt_take, Drop = lim_free; lim_write_begin copies always, a stated deviation), a thread's p_limit as a read copy of the values (LimitCache, a stated deviation: no lock, no reference on lim_cur's path), struct rusage/tusage counters as relaxed atomic words keeping get()/set() (Word, TimevalWord, TimespecWord), tu_enter/tu_leave and tuagg_sumup's pc_lock protocol over hal's PcLock, lim_startup, calctsru, calcru, ruadd; the functions over a process come with kernel::proc, the five syscalls stay in bsd's kern_resource.rs until N4.6"
+notes = "N9.0.10b: the ABI's names are sysdefs'; the live counters of struct rusage are RusageAtomic, whose snapshot() is sysdefs' Rusage; the system calls copy the records themselves. N9.5: the pc_lock protocol of kern_lock.c, one copy (sprod_enter/leave, cons_enter/leave), which Tusage and a CPU's cp_time share; N4.2: struct rlimit, struct plimit as plain data placed in plimitpl (PlimitRef: Clone = lim_fork's refcnt_take, Drop = lim_free; lim_write_begin copies always, a stated deviation), a thread's p_limit as a read copy of the values (LimitCache, a stated deviation: no lock, no reference on lim_cur's path), struct rusage/tusage counters as relaxed atomic words keeping get()/set() (Word, TimevalWord, TimespecWord), tu_enter/tu_leave and tuagg_sumup's pc_lock protocol over hal's PcLock, lim_startup, calctsru, calcru, ruadd; the functions over a process come with kernel::proc, the five syscalls stay in bsd's kern_resource.rs until N4.6"
 
 [[module.fn]]
 lz = "sys/kern/kern_resource.rs::tuagg_clear"
@@ -33724,6 +33600,44 @@ lz = "sys/sys/resourcevar.rs::lim_read_leave"
 native = []
 kind = "dropped"
 reason = "empty in the C but for a PL_READ assertion: the thread reads its own copy of the limits (Thread::lim_cur), nothing is entered or left"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::longs"
+native = ["RusageAtomic::longs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::new"
+native = ["RusageAtomic::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/kern_resource.rs::rlimit_from_bytes"
+native = []
+kind = "dropped"
+reason = "sysdefs' struct rlimit is the image itself: getrlimit and setrlimit copy it out and in"
+
+[[module.fn]]
+lz = "sys/kern/kern_resource.rs::rlimit_to_bytes"
+native = []
+kind = "dropped"
+reason = "sysdefs' struct rlimit is the image itself: getrlimit and setrlimit copy it out and in"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::RUSAGE_SIZE"
+native = []
+kind = "dropped"
+reason = "the size of sysdefs' record, which the C compiler holds to the header (c_abi!)"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::to_bytes"
+native = ["RusageAtomic::snapshot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/sys/resource.rs::Rusage::copy_from"
+native = ["RusageAtomic::copy_from"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/file/select.rs"
@@ -34426,6 +34340,11 @@ lz = "sys/conf/param.rs::bufpages"
 native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
 kind = "moved"
 
+[[module.fn]]
+lz = "sys/conf/param.rs::HZ"
+native = ["sys/lib/sysdefs/base/kernel.rs::HZ"]
+kind = "merged"
+
 [[module]]
 rust = "sys/kernel/base/pool.rs"
 crate = "kernel"
@@ -34658,7 +34577,7 @@ rust = "sys/kernel/sig/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sig.rs", "sys/sys/signalvar.rs"]
 status = "redesigned"
-notes = "N4.5b: signals over kernel::proc and kernel::sched: struct sigacts (its [m] members a Guarded cell of the process's ps_mtx, a BoxPool sigapl item or process 0's static, held by Process), the generation (cansignal, killpg1, pgsignal, prsignal, psignal, ptsignal, ptsignal_locked over pinned threads, trapsignal), the delivery (setsigctx, cursig, postsig, postsig_done, sigexit, userret), job control and the debugger (process_stop, process_continue, proc_stop_setup/finish, process_suspend_signal, proc_trap), single-threading (proc_suspend_check[_locked], single_thread_set/clear), sigaltstack's words, and the system calls' bodies (sigaction, sigprocmask, sigsuspend, sigaltstack, kill, thrkill, thrsigdivert, nosys); exit1, coredump, sendsig, signotify, PROC_STACK, TCB_GET and initprocess through ProcGlue. bsd's kern_sig.rs keeps the sysent rows, coredump (until N8.9d: sigexit calls kernel::proc::coredump) and (until b2) the sigio registrations; N4.8b: sendsig (the SigDelivery of the running thread for hal::cpu::sig::sendsig), signotify (aston on the thread's machine slot and the glue's cpu_unidle of its CPU) and sys_sigreturn (the PROC_PC check, hal::cpu::sig::sigreturn, sigexit for a bad cookie, the mask less sigcantmask, EJUSTRETURN): ProcGlue::sendsig, signotify and proc_stack are gone"
+notes = "N9.0.10b: UserTimespec, a second struct timespec, is sysdefs' Timespec. N4.5b: signals over kernel::proc and kernel::sched: struct sigacts (its [m] members a Guarded cell of the process's ps_mtx, a BoxPool sigapl item or process 0's static, held by Process), the generation (cansignal, killpg1, pgsignal, prsignal, psignal, ptsignal, ptsignal_locked over pinned threads, trapsignal), the delivery (setsigctx, cursig, postsig, postsig_done, sigexit, userret), job control and the debugger (process_stop, process_continue, proc_stop_setup/finish, process_suspend_signal, proc_trap), single-threading (proc_suspend_check[_locked], single_thread_set/clear), sigaltstack's words, and the system calls' bodies (sigaction, sigprocmask, sigsuspend, sigaltstack, kill, thrkill, thrsigdivert, nosys); exit1, coredump, sendsig, signotify, PROC_STACK, TCB_GET and initprocess through ProcGlue. bsd's kern_sig.rs keeps the sysent rows, coredump (until N8.9d: sigexit calls kernel::proc::coredump) and (until b2) the sigio registrations; N4.8b: sendsig (the SigDelivery of the running thread for hal::cpu::sig::sendsig), signotify (aston on the thread's machine slot and the glue's cpu_unidle of its CPU) and sys_sigreturn (the PROC_PC check, hal::cpu::sig::sigreturn, sigexit for a bad cookie, the mask less sigcantmask, EJUSTRETURN): ProcGlue::sendsig, signotify and proc_stack are gone"
 [[module.fn]]
 lz = "sys/kern/kern_sig.rs::WCOREFLAG"
 native = ["sys/lib/sysdefs/proc/wait.rs::WCOREFLAG"]
@@ -35063,6 +34982,11 @@ native = []
 kind = "dropped"
 reason = "cond(9): each barrier has its own call (hal::sync::smr's, kernel::time::timeout's barrier function, kernel::net::ifq's barrier task); the C's other callers are not in this kernel: kern_xcall.c (psp(4) alone needs it, not on arm64) and ixl(4), not ported"
 
+[[module.fn]]
+lz = "sys/sys/sched.rs::PRIO_MAX"
+native = ["sys/lib/sysdefs/proc/resource.rs::PRIO_MAX"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/sched/futex.rs"
 crate = "kernel"
@@ -35402,7 +35326,7 @@ rust = "sys/kernel/file/uio.rs"
 crate = "kernel"
 lz = ["sys/sys/uio.rs", "sys/kern/sys_generic.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there); N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove; N9.7: kern_subr.c's uiomove and ureadc, with uiomove_out (a read out of shared bytes), three legs and ureadc over one walk; hal's KcopyToken taken here at boot (kcopy_take), private, no accessor (decision 74, D3)"
+notes = "N9.0.10b: Iovec, UioRw, UioSeg and UIO_MAXIOV are sysdefs::file::uio's. N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there); N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove; N9.7: kern_subr.c's uiomove and ureadc, with uiomove_out (a read out of shared bytes), three legs and ureadc over one walk; hal's KcopyToken taken here at boot (kcopy_take), private, no accessor (decision 74, D3)"
 
 [[module.fn]]
 lz = "sys/kern/kern_subr.rs::uio_next_iov"
@@ -35594,7 +35518,7 @@ rust = "sys/kernel/file/event.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_event.rs", "sys/sys/event.rs", "sys/sys/eventvar.rs"]
 status = "redesigned"
-notes = "N9.7: KqueueFileOps and KQUEUEOPS, from bsd's kern_event.rs; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
+notes = "N9.0.10b: struct kevent, EVFILT_*, EV_* and NOTE_* are sysdefs::file::event's; what the header keeps under _KERNEL stays here; UserTimespec is sysdefs' Timespec. N9.7: KqueueFileOps and KQUEUEOPS, from bsd's kern_event.rs; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N4.4: kern_event.c, event.h and eventvar.h over Knote<G>/Kqueue<G>/Klist<G>: knotes owned by their kqueue's chains (hal OwnedList per knlist slot and hash bucket, taken back through the KnHold SecondaryRef a processing holder keeps), kq_head and the klists hal PinLists, klists of three kinds (kernel lock, owner's witness, own IPL_HIGH mutex for bsd's legacy-locked owners), the kqueue a counted kqueuepl item (KqRef), the timer a kqtimerpl item whose timeout holds it as an erased argument; pools knotepl 288, kqueuepl 328, kqtimerpl 88 bytes; N4.4b: struct filterops is the Filter<G> trait, the nine kernel filters (kqread, proc, sig, file, timer, user, seltrue, dead, badfd) unit-struct impls, Filterops<G> the erased table Filterops::of builds at compile time, which kn_fop and bsd's statics keep"
 
 [[module.fn]]
 lz = "sys/kern/kern_event.rs::kqueue_read"
@@ -36081,7 +36005,7 @@ rust = "sys/kernel/base/log.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_log.rs", "sys/sys/msgbuf.rs", "sys/sys/syslog.rs"]
 status = "redesigned"
-notes = "N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch"
+notes = "N9.0.10b: <sys/syslog.h>'s names are sysdefs::base::syslog's, but LOG_PRINTF (_KERNEL). N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch"
 [[module.fn]]
 lz = "sys/kern/subr_log.rs::init_static_msgbuf"
 native = ["initmsgbuf"]
@@ -36300,6 +36224,11 @@ kind = "renamed"
 lz = "sys/kern/tty_subr.rs::q_to_b"
 native = ["Clist::q_to_b"]
 kind = "renamed"
+
+[[module.fn]]
+lz = "sys/kern/tty_subr.rs::NBBY"
+native = ["sys/lib/sysdefs/file/select.rs::NBBY"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/tty/mod.rs"
@@ -38149,6 +38078,11 @@ crate = "kernel"
 lz = ["sys/net/toeplitz.rs"]
 status = "redesigned"
 notes = "N6.6a1 (D-14): toeplitz.h and toeplitz.c in the kernel; the system cache a hal::sync::once::OnceStatic set once by stoeplitz_init (LZ's StaticCell and its two unsafe go), read by stoeplitz_cache (an all-zero cache before, as the C's static); the flow ids set by the kernel's in_pcbconnect, in_pcbset_addr, in6_pcbconnect and in6_pcbset_addr (in6_pcb_newflow, LZ's item, back in the kernel); bsd's sys/net/toeplitz.rs deleted, its importers (pf, if_vmx, main) reach this one through sys/net/mod.rs's re-export"
+
+[[module.fn]]
+lz = "sys/net/toeplitz.rs::NBBY"
+native = ["sys/lib/sysdefs/file/select.rs::NBBY"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/in4_cksum.rs"
@@ -44150,6 +44084,60 @@ rust = "sys/lib/sysdefs/dev/sensors.rs"
 lz = ["sys/sys/sensors.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N7.1b: <sys/sensors.h>'s ABI half: enum sensor_type and sensor_status (with from_i32), the SENSOR_DRIVE_* values and flags, struct sensor and struct sensordev by abi_pod! (tv is struct timeval's image IfTimeval), their layout checks; 0 unsafe"
+
+[[module]]
+rust = "sys/lib/sysdefs/time/time_.rs"
+lz = ["sys/sys/time.rs"]
+status = "redesigned"
+notes = "N9.0.10b: what <sys/time.h> shows a program (struct timeval, timezone, itimerval, clockinfo and bintime, ITIMER_*), taken from kernel::time and bound to the C header by c_abi!; the arithmetic of a timeval and a bintime is kernel::time::clock's TimevalExt and BintimeExt"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/event.rs"
+lz = ["sys/sys/event.rs"]
+status = "redesigned"
+notes = "N9.0.10b: what <sys/event.h> shows a program (struct kevent, EVFILT_*, EV_*, NOTE_*, EV_SET), taken from kernel::file::event and bound to the C header by c_abi!"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/uio.rs"
+lz = ["sys/sys/uio.rs"]
+status = "redesigned"
+notes = "N9.0.10b: <sys/uio.h>'s struct iovec, enum uio_rw, enum uio_seg and UIO_MAXIOV, from kernel::file::uio"
+
+[[module]]
+rust = "sys/lib/sysdefs/base/syslog.rs"
+lz = ["sys/sys/syslog.rs"]
+status = "redesigned"
+notes = "N9.0.10b: <sys/syslog.h>'s priorities, facilities, options and LIOCSFD, from kernel::base::log"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/proc_.rs"
+lz = ["sys/sys/proc.rs"]
+status = "redesigned"
+notes = "N9.0.10b: what <sys/proc.h> shows a program (TU_*, PS_*, the thread states, P_*, THREAD_PID_OFFSET), taken from kernel::proc (and the copies in kernel::vm::meter and hal::cpu::thread) and bound to the C header by c_abi!; PS_BITS and P_BITS with the header's base, \"\\20\" in octal, which LZ wrote as 32"
+
+[[module]]
+rust = "sys/lib/sysdefs/proc/acct.rs"
+lz = ["sys/sys/acct.rs"]
+status = "redesigned"
+notes = "N9.0.10b: <sys/acct.h> whole (struct acct, comp_t, the AFORK..ABTCFI flags, AHZ), taken from kernel::proc::acct (and its copies in kernel::sig) and bound to the C header by c_abi!"
+
+[[module]]
+rust = "sys/lib/sysdefs/fs/namei.rs"
+lz = ["sys/sys/namei.rs"]
+status = "redesigned"
+notes = "N9.0.10b: the KERN_NCHSTATS_* and UNVEIL_* names, moved out of kernel::fs::namei, and struct nchstats as the record kern.nchstats gives"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/pipe.rs"
+lz = ["sys/sys/pipe.rs"]
+status = "redesigned"
+notes = "N9.0.10b: the sizes and the bits of pipe_state, moved out of kernel::file::pipe"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/poll.rs"
+lz = ["sys/sys/poll.rs"]
+status = "redesigned"
+notes = "N9.0.10b: the event bits, INFTIM and struct pollfd, moved out of kernel::file::select"
 
 [[module]]
 rust = "sys/kernel/dev/ofw/fdt.rs"

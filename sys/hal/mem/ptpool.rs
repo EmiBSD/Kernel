@@ -44,11 +44,11 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::ds::link::Link;
 use crate::mem::pool::RawMade;
 use crate::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 
 /// The descriptors of one table: a page of 64-bit words (`VP_IDX*_CNT`).
 pub const PT_ENTRIES: usize = 512;

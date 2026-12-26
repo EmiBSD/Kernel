@@ -154,9 +154,19 @@ use crate::time::clock::TimespecExt;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
+use sysdefs::base::types::{Pid, Uid};
+use sysdefs::proc::proc_::{
+    P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PS_CHROOT, PS_CONTROLT, PS_EMBRYO,
+    PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT,
+    PS_PROFIL, PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, SIDL, THREAD_PID_OFFSET,
+};
+use sysdefs::proc::resource::RLIMIT_NPROC;
 use sysdefs::proc::unistd::Tfork;
-use sysdefs::sig::signal::SIGSEGV;
-use sysdefs::sig::signal::SIGTRAP;
+use sysdefs::sig::signal::{SIGSEGV, SIGTRAP};
+use sysdefs::time::_time::Timespec;
+use sysdefs::vm::vmmeter::Forkstat;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::thread::{SchedHold, UArea};
@@ -168,32 +178,24 @@ use hal::sync::once::OnceStatic;
 use hal::syscall::ChildReturn;
 use hal::user::UserPtr;
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Pid, Uid};
-use sysdefs::vm::vmmeter::Forkstat;
 
 use crate::assert::{kassert, kpanic};
 use crate::file::descrip::{fdcopy, fdcopy_dirs, fdshare};
 use crate::fs::unveil::{unveil_copy_names, unveil_copy_vnodes};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::pledge_fork;
-use crate::proc::resource::{PlimitRef, RLIMIT_NPROC, lim_fork};
+use crate::proc::resource::{PlimitRef, lim_fork};
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
-    FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM,
-    P_THREAD, PID_MAX, PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE,
-    PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL,
-    PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, PinTable, ProcGlue, Process,
-    ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
+    FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, PID_MAX, PinTable, ProcGlue, Process,
+    ProcessRef, TID_MASK, Thread,
 };
-use crate::time::clock::{self, Timespec};
+use crate::time::clock;
 use crate::vm::map::Vmspace;
 use crate::vm::pmap::pmap_activate;
 
 /// `PWAIT` (`<sys/param.h>`).
 const PWAIT: i32 = 32;
-/// `LOG_ERR` (`<sys/syslog.h>`).
-pub const LOG_ERR: i32 = 3;
 
 /// `nprocesses`: process 0.
 pub static NPROCESSES: AtomicI32 = AtomicI32::new(1);
@@ -905,7 +907,7 @@ pub fn fork1_with<G: ProcGlue>(
 
     // For new processes, set accounting bits and mark as complete.
     pr.ps_start.set(clock::nanouptime());
-    pr.ps_acflag.set(crate::proc::acct::AFORK);
+    pr.ps_acflag.set(sysdefs::proc::acct::AFORK);
     pr.ps_flags.fetch_and(!PS_EMBRYO, Ordering::Relaxed);
 
     // The process owns its main thread from here on; an idle thread is only assigned to its
@@ -1182,13 +1184,14 @@ mod tests {
     use crate::proc::cred::Ucred;
     use crate::proc::pledge::{pledge_flock, pledge_kill, pledge_syscall, restrict};
     use crate::proc::prot::sys_setresuid;
-    use crate::proc::resource::{RLIM_INFINITY, RLIMIT_CORE, RLIMIT_CPU, Rlimit, dosetrlimit};
+    use crate::proc::resource::dosetrlimit;
     use crate::sched::tests::{SchedGlue, VCPUS, run_as, setup, thread};
     use crate::vm::map::InentryCache;
     use hal::syscall::Gpr;
     use sysdefs::proc::pledge::{
         PLEDGE_ERROR, PLEDGE_FLOCK, PLEDGE_PROC, PLEDGE_RPATH, PLEDGE_STDIO,
     };
+    use sysdefs::proc::resource::{RLIM_INFINITY, RLIMIT_CORE, RLIMIT_CPU, Rlimit};
     use sysdefs::proc::syscall::SYS_getpid;
     use sysdefs::sig::siginfo::Sigval;
 

@@ -98,9 +98,11 @@ use hal::sync::rwlock::Rwlocked;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{pod_to_bytes, zeroed};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::types::{Dev, minor};
 use sysdefs::dev::usb::usb::{USB_GET_DEVICEINFO, UsbDeviceInfo};
 use sysdefs::dev::usb::usbhid::UHID_OUTPUT_REPORT;
+use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE};
 use sysdefs::file::filio::FIOASYNC;
 
 use crate::assert::kpanic;
@@ -115,16 +117,14 @@ use crate::dev::usb::usb_subr::usbd_fill_deviceinfo;
 use crate::dev::usb::usbdi::{IPL_USB, UMATCH_IFACECLASS_GENERIC, UMATCH_NONE, usbd_is_dying};
 use crate::dev::usb::usbdi_util::{usb_detach_wait, usb_detach_wakeup};
 use crate::dev::usb::usbdivar::M_USBDEV;
-use crate::file::event::{
-    EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter,
-};
+use crate::file::event::{FILTEROP_ISFD, Filter, Filterops, Knote, seltrue_kqfilter};
 use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::{Uio, UioMove};
 use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::{IO_NDELAY, VCHR};
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::{PZERO, sleep_finish, sleep_setup, wakeup_all};
+use crate::sched::{sleep_finish, sleep_setup, wakeup_all};
 use crate::tty::clist::Clist;
 
 /// `UHID_ASLP`: waiting for device data (`sc_state`).
@@ -633,8 +633,9 @@ mod tests {
     use crate::dev::device::Typed;
     use crate::dev::usb::uhidev::tests::{HidDev, ONE_ID, child_dev, deliver, hdev_of};
     use crate::file::event::tests::{Kg, new_kqueue, setup};
-    use crate::file::event::{EVFILT_TIMER, test_knote, test_knote_drop};
+    use crate::file::event::{test_knote, test_knote_drop};
     use crate::testutil::printf_count;
+    use sysdefs::file::event::EVFILT_TIMER;
 
     /// The rows' uhid.
     static UHID: Typed<UhidDriver<Kg>> = Typed::NEW;

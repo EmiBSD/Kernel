@@ -61,13 +61,16 @@
 //!   or layout to the header's in every build.
 //! - N9.0.7: the words of [`AtomicTkBintime`] are `pub`, as the other members of the page are, so
 //!   the check compares them with `struct bintime`'s. The header is libc's alone (`libc`).
+//! - N9.0.10b: the page's bintimes are [`Bintime`], `<sys/time.h>`'s; `TkBintime` was a
+//!   second definition of it.
 
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
+
+use crate::time::time_::Bintime;
 
 crate::c_abi! {
     after "sys/types.h", "sys/time.h";
     libc;
-    struct bintime = TkBintime;
     struct timekeep = Timekeep;
     struct bintime = AtomicTkBintime;
     struct timekeep = TimekeepAtomic;
@@ -75,16 +78,6 @@ crate::c_abi! {
 
 /// `TK_VERSION`.
 pub const TK_VERSION: u32 = 0;
-
-/// `struct bintime` as the page lays it out: seconds, then the fraction in units of 2^-64.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TkBintime {
-    /// `sec`.
-    pub sec: i64,
-    /// `frac`.
-    pub frac: u64,
-}
 
 /// `struct timekeep`: the timehands and timecounter state shared with userland, as the ABI
 /// lays it out (the record; the kernel writes the page through [`TimekeepAtomic`]).
@@ -101,11 +94,11 @@ pub struct Timekeep {
     /// `tk_offset_count`.
     pub tk_offset_count: u32,
     /// `tk_offset`.
-    pub tk_offset: TkBintime,
+    pub tk_offset: Bintime,
     /// `tk_naptime`.
-    pub tk_naptime: TkBintime,
+    pub tk_naptime: Bintime,
     /// `tk_boottime`.
-    pub tk_boottime: TkBintime,
+    pub tk_boottime: Bintime,
     /// `tk_generation` (volatile).
     pub tk_generation: u32,
 
@@ -145,8 +138,8 @@ impl AtomicTkBintime {
 
     /// The value.
     #[inline]
-    pub fn get(&self) -> TkBintime {
-        TkBintime {
+    pub fn get(&self) -> Bintime {
+        Bintime {
             sec: self.sec.load(Ordering::Relaxed),
             frac: self.frac.load(Ordering::Relaxed),
         }

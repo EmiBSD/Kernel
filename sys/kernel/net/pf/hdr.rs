@@ -91,6 +91,7 @@ use hal::sync::netlock::NetHeld;
 use hal::user::{bytes_of, bytes_of_mut, pod_from_bytes, zeroed};
 use sysdefs::base::endian::{htons, ntohl, ntohs};
 use sysdefs::base::pod::AbiPod;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFT_ENC;
 use sysdefs::net::pfvar::{
@@ -122,7 +123,6 @@ use sysdefs::netinet6::in6::{
 };
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_NOTICE;
 use crate::net::mbuf::{Mbuf, MbufBox, m_copydata};
 use crate::net::pf::pd::{
     PF_OPT_JUMBO, PF_OPT_OTHER, PF_OPT_ROUTER_ALERT, PF_VPROTO_FRAGMENT, PfLoc, PfPdesc,

@@ -208,6 +208,8 @@ use hal::sync::rwlock::Guarded;
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Dev, Gid, Mode, Nlink, Uid};
+use sysdefs::file::stat::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
+use sysdefs::time::_time::Timespec;
 
 use super::bio::VnodeBufs;
 use super::mount::Mount;
@@ -216,7 +218,6 @@ use super::vops::Vnops;
 use crate::assert::kpanic;
 use crate::file::event::Klist;
 use crate::proc::ProcGlue;
-use crate::time::clock::Timespec;
 use crate::vm::vnode::Uvn;
 
 /// `enum vtype`: vnode types. `VNON` means no type.
@@ -520,8 +521,6 @@ pub const REVOKEALL: i32 = 0x0001;
 /// `GETCWD_CHECK_ACCESS`: `vfs_getcwd_common` checks search (and then read) access on the
 /// way up.
 pub const GETCWD_CHECK_ACCESS: i32 = 0x0001;
-
-use sysdefs::file::stat::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 /// `iftovt_tab[]`: the vnode type of each inode format (`IFTOVT`).
 pub const IFTOVT_TAB: [Vtype; 16] = [
@@ -1265,7 +1264,7 @@ mod tests {
         // NODEV is all ones: bit 31 and the low half read back whole, apart from the mark.
         for dev in [
             sysdefs::base::types::makedev(4, 2),
-            super::super::bio::NODEV,
+            sysdefs::base::param::NODEV,
         ] {
             let Some(si) = MBox::new(M_VNODE, M_WAITOK, Specinfo::new(dev, 0, None)) else {
                 panic!("no memory for a specinfo");

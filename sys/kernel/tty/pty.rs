@@ -107,11 +107,23 @@ use hal::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::types::{Dev, major, makedev, minor};
+use sysdefs::dev::termios::{
+    B115200, EXTPROC, ICANON, IXON, NOFLSH, NOKERNINFO, TIOCCBRK, TIOCEXT, TIOCGPGRP, TIOCPKT,
+    TIOCPKT_DOSTOP, TIOCPKT_IOCTL, TIOCPKT_NOSTOP, TIOCPKT_START, TIOCPKT_STOP, TIOCREMOTE,
+    TIOCSBRK, TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSETD, TIOCSIG, TIOCUCNTL, TIOCUCNTL_CBRK,
+    TIOCUCNTL_SBRK, TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, VSTART, VSTOP, cceq,
+    ctrl, uioccmd,
+};
+use sysdefs::dev::tty::{
+    PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_GID,
+};
+use sysdefs::file::event::{EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE, NOTE_OOB};
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::FIONREAD;
 use sysdefs::file::stat::{ALLPERMS, S_IRUSR, S_IWGRP, S_IWUSR};
 use sysdefs::fs::mount::MNT_RDONLY;
 use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
+use sysdefs::proc::proc_::PS_PPWAIT;
 use sysdefs::sig::signal::{NSIG, SIGINFO, SIGTTIN};
 
 use crate::assert::kpanic;
@@ -119,8 +131,7 @@ use crate::base::sysctl::SysctlReq;
 use crate::dev::conf::{CharDevice, DevKind};
 use crate::file::descrip::{closef, falloc, fdinsert, fdplock, fdpunlock, fdremove};
 use crate::file::event::{
-    __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_OOB,
+    __EV_HUP, __EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote,
 };
 use crate::file::select::{Selinfo, selwakeup};
 use crate::file::uio::{Uio, UioMove};
@@ -132,23 +143,13 @@ use crate::fs::subr::{vattr_null, vput, vrele};
 use crate::fs::vnode::{REVOKEALL, VA_UTIMES_NULL, VALIASED, VCHR, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_open, vop_revoke, vop_setattr, vop_unlock};
 use crate::proc::cred::crget;
-use crate::proc::{I32Word, PS_PPWAIT, ProcGlue, Thread, U8Word, suser};
+use crate::proc::{I32Word, ProcGlue, Thread, U8Word, suser};
 use crate::sig::{pgsignal, sigismasked};
 use crate::time::tc::getnanotime;
 use crate::tty::{
     IO_NDELAY, TTOPEN, TTYBG, TTYIN, TTYOUT, Tty, TtyDriver, TtyRef, isbackground, linesw, ttioctl,
     ttkqfilter_row, ttsetwater, ttwakeup, ttwakeupwr, ttychars, ttyclose, ttyflush, ttyinfo,
     ttymalloc, ttysleep, ttysleep_nsec,
-};
-use sysdefs::dev::termios::TIOCGPGRP;
-use sysdefs::dev::termios::{
-    B115200, EXTPROC, ICANON, IXON, NOFLSH, NOKERNINFO, TIOCCBRK, TIOCEXT, TIOCPKT, TIOCPKT_DOSTOP,
-    TIOCPKT_IOCTL, TIOCPKT_NOSTOP, TIOCPKT_START, TIOCPKT_STOP, TIOCREMOTE, TIOCSBRK, TIOCSETA,
-    TIOCSETAF, TIOCSETAW, TIOCSETD, TIOCSIG, TIOCUCNTL, TIOCUCNTL_CBRK, TIOCUCNTL_SBRK,
-    TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, VSTART, VSTOP, cceq, ctrl, uioccmd,
-};
-use sysdefs::dev::tty::{
-    PTMGET, Ptmget, TS_CARR_ON, TS_ISOPEN, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_GID,
 };
 
 /// Chunk size iomoved to/from user.
@@ -333,7 +334,7 @@ pub fn check_pty<G: ProcGlue>(dev: Dev) -> Result<(), Errno> {
             drop(w);
             // tablefull("pty"): log(LOG_ERR, "%s: table is full\n", tab)
             crate::base::prf::log(
-                crate::base::log::LOG_ERR,
+                sysdefs::base::syslog::LOG_ERR,
                 format_args!("pty: table is full\n"),
             );
             return Err(Errno::ENXIO);

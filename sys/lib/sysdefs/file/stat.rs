@@ -71,54 +71,21 @@
 //! - N5.3 (D-N5.3-3, the user's decision): the header moves from `bsd` to `hal`, so the
 //!   kernel's `vn_stat` (`kernel::fs::vnops`) fills the one `struct stat` `fstat(2)` copies
 //!   out; `bsd`'s `crate::file::stat` re-exports it. The times are [`Timespec`], the C's
-//!   `struct timespec` as the structure embeds it (two `i64`, `#[repr(C)]`): `hal` cannot name
-//!   the kernel's `kernel::time::clock::Timespec`, which is this type (decision 54). The layout,
-//!   the offsets the `const` block asserts and `to_bytes` are LZ's.
+//!   `struct timespec` as the structure embeds it (two `i64`, `#[repr(C)]`), which sat here
+//!   until N9.0.10b and is now its header's, `<sys/_time.h>`'s. The layout, the offsets the
+//!   `const` block asserts and `to_bytes` are LZ's.
 //! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
 use core::mem::offset_of;
 
 use crate::base::types::{Blkcnt, Blksize, Dev, Gid, Ino, Mode, Nlink, Off, Uid};
+use crate::time::_time::Timespec;
 
 crate::c_abi! {
-    struct timespec = Timespec;
     struct stat = Stat;
     kernel OPAQUE, APPEND, IMMUTABLE;
-    rust Timespec::ZERO, Stat::SIZE;
-}
-
-/// `struct timespec` (`<sys/_timespec.h>`): seconds and nanoseconds, the layout userland shares
-/// (`#[repr(C)]`, two `i64`: `time_t` and `long` on both machines). The one definition of the
-/// system: `struct stat` embeds it (`st_atim`, `st_mtim`, `st_ctim`, `__st_birthtim`) and the
-/// kernel's `kernel::time::clock::Timespec` is this type, whose arithmetic (`timespecadd`,
-/// `timespecsub`, `TIMESPEC_TO_NSEC`, ...) is `kernel::time::clock::TimespecExt`. Ordered as
-/// `timespeccmp` orders: seconds, then nanoseconds.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Timespec {
-    /// `tv_sec`: seconds.
-    pub tv_sec: i64,
-    /// `tv_nsec`: and nanoseconds.
-    pub tv_nsec: i64,
-}
-
-crate::abi_pod!(Timespec {
-    tv_sec: i64,
-    tv_nsec: i64
-});
-
-impl Timespec {
-    /// Zero (`timespecclear`).
-    pub const ZERO: Timespec = Timespec::new(0, 0);
-
-    /// `{ sec, nsec }`. `#[inline]`: a non-generic function of another crate is never inlined
-    /// in an incremental (dev) build without it, and every time read (`getnanotime`, the
-    /// timeout wheel's clock arithmetic) builds its result here.
-    #[inline]
-    pub const fn new(tv_sec: i64, tv_nsec: i64) -> Self {
-        Self { tv_sec, tv_nsec }
-    }
+    rust Stat::SIZE;
 }
 
 /// `S_ISUID`: set user id on execution.

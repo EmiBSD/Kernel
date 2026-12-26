@@ -198,6 +198,7 @@ use hal::mem::malloc::{M_NOWAIT, MArray};
 use hal::mem::pool::{AnyArc, PoolArc, TypedPool};
 use hal::sync::sleep::wakeup;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::dev::usb::usb::{
     UC_BUS_POWERED, UC_SELF_POWERED, UDCLASS_HUB, UDESC_CONFIG, UDESC_DEVICE, UDESC_ENDPOINT,
     UDESC_INTERFACE, UDESC_OTHER_SPEED_CONFIGURATION, UDESC_SS_HUB, UDESC_STRING, UDPROTO_HSHUBMTT,
@@ -277,7 +278,6 @@ use crate::dev::usb::xhcivar::{
     XHCI_MAX_XFER, XHCI_NOCSS, Xhci, XhciHw, XhciPipeBox, XhciPipeSt, XhciRing, XhciScratchpad,
     XhciSoftDev, XhciState,
 };
-use crate::sched::PZERO;
 use crate::time::clock::delay;
 use crate::time::timeout::KCLOCK_NONE;
 

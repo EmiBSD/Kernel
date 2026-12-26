@@ -146,12 +146,10 @@ use hal::random::arc4random;
 use hal::sync::once::OnceStatic;
 
 use crate::assert::kassert;
+use sysdefs::file::select::NBBY;
 
 /// `STOEPLITZ_KEYSEED`: the system key before [`stoeplitz_init`] draws a random one.
 pub const STOEPLITZ_KEYSEED: StoeplitzKey = 0x6d5a;
-
-/// `NBBY`: bits in a byte (`<sys/select.h>`'s, here for the cache's eight columns).
-const NBBY: u32 = u8::BITS;
 
 /// `stoeplitz_key`: the 16-bit key that generates the Toeplitz matrix.
 pub type StoeplitzKey = u16;
@@ -348,8 +346,8 @@ pub fn stoeplitz_init() {
 /// (H * hi) ^ swap16(H * lo), and H * val is cached for every byte value.
 pub fn stoeplitz_cache_init(scache: &mut StoeplitzCache, skey: StoeplitzKey) {
     // Calculate the first eight columns H of the Toeplitz matrix T.
-    let mut column = [0u16; NBBY as usize];
-    for (b, col) in (0..NBBY).zip(column.iter_mut()) {
+    let mut column = [0u16; NBBY];
+    for (b, col) in (0..NBBY as u32).zip(column.iter_mut()) {
         // skey << b | skey >> (NBSK - b), in 16 bits.
         *col = skey.rotate_left(b);
     }
@@ -357,8 +355,8 @@ pub fn stoeplitz_cache_init(scache: &mut StoeplitzCache, skey: StoeplitzKey) {
     // Cache the results of H * val for all possible values of a byte.
     for (val, entry) in scache.bytes.iter_mut().enumerate() {
         let mut res = 0u16;
-        for (b, col) in (0..NBBY).zip(column.iter()) {
-            let shift = NBBY - b - 1;
+        for (b, col) in (0..NBBY as u32).zip(column.iter()) {
+            let shift = NBBY as u32 - b - 1;
             if val & (1 << shift) != 0 {
                 res ^= *col;
             }

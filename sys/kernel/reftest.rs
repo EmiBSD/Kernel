@@ -340,23 +340,25 @@ mod tests {
             ("PPAUSE", crate::proc::acct::PPAUSE as i64),
             ("PPAUSE", crate::fs::sync::PPAUSE as i64),
             ("PPAUSE", crate::dev::sdmmc::sdmmc_io::PPAUSE as i64),
-            ("PZERO", sched::PZERO as i64),
+            ("PZERO", sysdefs::base::param::PZERO as i64),
             ("PUSER", sched::PUSER as i64),
             ("MAXPRI", sched::MAXPRI as i64),
-            ("FSHIFT", sched::FSHIFT as i64),
-            ("FSCALE", sched::FSCALE as i64),
-            ("NOFILE", resource::NOFILE as i64),
-            ("NOFILE_MAX", resource::NOFILE_MAX as i64),
-            ("MAXUPRC", resource::MAXUPRC as i64),
-            ("MAXHOSTNAMELEN", crate::base::sysctl::MAXHOSTNAMELEN as i64),
-            ("MAXPATHLEN", crate::fs::namei::MAXPATHLEN as i64),
+            ("FSHIFT", sysdefs::base::param::FSHIFT as i64),
+            ("FSCALE", sysdefs::base::param::FSCALE as i64),
+            ("NOFILE", sysdefs::base::param::NOFILE as i64),
+            ("NOFILE_MAX", sysdefs::base::param::NOFILE_MAX as i64),
+            ("MAXUPRC", sysdefs::base::param::MAXUPRC as i64),
+            (
+                "MAXHOSTNAMELEN",
+                sysdefs::base::param::MAXHOSTNAMELEN as i64,
+            ),
+            ("MAXPATHLEN", sysdefs::base::param::MAXPATHLEN as i64),
             ("MAXPHYS", crate::fs::buf::MAXPHYS as i64),
             ("DEV_BSHIFT", sysdefs::base::param::DEV_BSHIFT as i64),
-            ("MAXBSIZE", crate::vm::io::MAXBSIZE as i64),
+            ("MAXBSIZE", sysdefs::base::param::MAXBSIZE as i64),
         ] {
             assert_eq!(int(&defs, name), Some(value), "{name}");
         }
-        assert_eq!(crate::vm::io::MAXBSIZE, crate::vm::pager::MAXBSIZE);
     }
 
     #[test]
@@ -366,9 +368,9 @@ mod tests {
         let mut defs = defines("sys/arch/amd64/include/param.h");
         defs.extend(defines("sys/arch/amd64/include/_types.h"));
         for (name, value) in [
-            ("PAGE_SHIFT", param::PAGE_SHIFT as i64),
-            ("PAGE_SIZE", param::PAGE_SIZE as i64),
-            ("PAGE_MASK", param::PAGE_MASK as i64),
+            ("PAGE_SHIFT", sysdefs::base::param::PAGE_SHIFT as i64),
+            ("PAGE_SIZE", sysdefs::base::param::PAGE_SIZE as i64),
+            ("PAGE_MASK", sysdefs::base::param::PAGE_MASK as i64),
             ("KERNBASE", param::KERNBASE as i64),
             ("NMBCLUSTERS", param::NMBCLUSTERS as i64),
             ("MSGBUFSIZE", param::MSGBUFSIZE as i64),

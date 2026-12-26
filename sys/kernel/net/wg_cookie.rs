@@ -89,11 +89,12 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_wg::WgPeerEndpoint;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
+use sysdefs::time::_time::Timespec;
 
 use super::if_::M_DEVBUF;
 use super::wg_noise::Secret;
 use crate::fs::subr::siphash_key;
-use crate::time::clock::{Timespec, TimespecExt};
+use crate::time::clock::TimespecExt;
 use crate::time::tc::getnanouptime;
 
 /// `COOKIE_MAC_SIZE`.

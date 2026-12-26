@@ -173,8 +173,9 @@ use sysdefs::netinet::ip_esp::{
 };
 use sysdefs::netinet::ip_icmp::ICMP_MINLEN;
 use sysdefs::netinet::ip_ipcomp::{IPCOMPCTL_ENABLE, IPCOMPCTL_STATS, IpcompCounters, Ipcompstat};
+use sysdefs::netinet::ip_ipsp as mib;
 use sysdefs::netinet::ip_ipsp::{
-    self as mib, IPSEC_AUTH_HMAC_SHA1, IPSEC_COMP_DEFLATE, IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT,
+    IPSEC_AUTH_HMAC_SHA1, IPSEC_COMP_DEFLATE, IPSEC_DEFAULT_EMBRYONIC_SA_TIMEOUT,
     IPSEC_DEFAULT_EXP_ALLOCATIONS, IPSEC_DEFAULT_EXP_BYTES, IPSEC_DEFAULT_EXP_FIRST_USE,
     IPSEC_DEFAULT_EXP_TIMEOUT, IPSEC_DEFAULT_EXPIRE_ACQUIRE, IPSEC_DEFAULT_PFS,
     IPSEC_DEFAULT_SOFT_ALLOCATIONS, IPSEC_DEFAULT_SOFT_BYTES, IPSEC_DEFAULT_SOFT_FIRST_USE,
@@ -1322,7 +1323,7 @@ mod tests {
 
     use super::*;
     use crate::crypto::xform::{auth_hash_hmac_sha1_96, enc_xform_aes, enc_xform_null};
-    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::spec::CLONE_SHIFT;
     use crate::fs::vnode::IO_NDELAY;
     use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
@@ -1357,6 +1358,7 @@ mod tests {
     use crate::netinet6::ip6_input::{ip6_input_if, ip6intr};
     use crate::netinet6::raw_ip6::{RIP6COUNTERS, Rip6statCounters};
     use crate::testutil::{USER_BASE, fail_pool, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     const V6: i32 = INET6;
 

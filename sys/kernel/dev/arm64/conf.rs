@@ -100,13 +100,13 @@ use crate::dev::wscons::wskbd::WskbdDev;
 use crate::dev::wscons::wsmouse::WsmouseDev;
 use crate::dev::wscons::wsmux::WsmuxDev;
 use crate::file::descrip::FiledescDev;
-use crate::fs::bio::NODEV;
 use crate::fs::spec::{DevSwitch, register_devsw};
 use crate::net::bpf::BpfDev;
 use crate::net::pf::pf_ioctl::PfDev;
 use crate::proc::ProcGlue;
 use crate::tty::pty::{PtcDev, PtmDev, PtsDev};
 use crate::tty::tty_tty::CttyDev;
+use sysdefs::base::param::NODEV;
 
 /// fuse(4)'s row, `cdev_fuse_init(NFUSE,fuse)`.
 #[cfg(feature = "fuse")]
@@ -334,10 +334,10 @@ mod tests {
     };
     use crate::dev::disk::blktochr;
     use crate::file::event::{
-        EVFILT_READ, EVFILT_WRITE, KnHold, KqRef, fd_kqlist_insert, kqueue_alloc, kqueue_init,
-        kqueue_purge, kqueue_terminate, test_knote, test_knote_drop,
+        KnHold, KqRef, fd_kqlist_insert, kqueue_alloc, kqueue_init, kqueue_purge, kqueue_terminate,
+        test_knote, test_knote_drop,
     };
-    use crate::file::uio::{Uio, UioRw, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::bio::{biowait_buf, brelse_parked, geteblk};
     use crate::fs::buf::{B_RAW, B_READ};
     use crate::fs::spec;
@@ -347,7 +347,9 @@ mod tests {
     use crate::fs::vops::IoBuf;
     use crate::proc::Thread;
     use sysdefs::base::errno::Errno;
+    use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE};
     use sysdefs::file::stat::{S_IFBLK, S_IFCHR};
+    use sysdefs::file::uio::{UioRw, UioSeg};
 
     /// The switch of the tests' glue, its serial slot free: the rows of this file, which every
     /// question of [`spec`] then asks (the test thread's switch, registered before the test
@@ -1237,7 +1239,6 @@ mod tests {
     use crate::file::{DTYPE_VNODE, FileGlue, FileRef, fnew};
     use crate::fs::spec::CLONE_SHIFT;
     use crate::fs::vnode::VBLK;
-    use crate::proc::PS_PLEDGE;
     use crate::proc::pledge::pledge_ioctl;
     use sysdefs::dev::audioio::{
         AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
@@ -1253,6 +1254,7 @@ mod tests {
         PLEDGE_AUDIO, PLEDGE_BPF, PLEDGE_DISKLABEL, PLEDGE_ERROR, PLEDGE_PF, PLEDGE_RPATH,
         PLEDGE_STDIO, PLEDGE_TTY, PLEDGE_WPATH,
     };
+    use sysdefs::proc::proc_::PS_PLEDGE;
 
     /// A thread of a process pledged to `promises` (plus "error").
     fn pledged(promises: u64) -> &'static Thread<TestGlue> {

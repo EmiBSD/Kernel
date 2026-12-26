@@ -72,7 +72,8 @@ use hal::sync::smr::{self, CpuWalk};
 
 use crate::assert::kpanic;
 use crate::proc::ProcGlue;
-use crate::time::clock::Timeval;
+use crate::time::clock::TimevalExt;
+use sysdefs::time::time_::Timeval;
 
 /// `smr_logintvl`: how often a slow round is reported.
 const SMR_LOGINTVL: Timeval = Timeval::new(300, 0);

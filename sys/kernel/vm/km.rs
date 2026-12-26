@@ -420,7 +420,12 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
+use sysdefs::base::types::{Paddr, Vaddr, Vsize};
+use sysdefs::vm::mman::{
+    MADV_NORMAL, MADV_RANDOM, MAP_INHERIT_NONE, PROT_NONE, PROT_READ, PROT_WRITE,
+};
 
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg};
 #[cfg(target_arch = "aarch64")]
@@ -438,11 +443,6 @@ use hal::vm::param::round_page;
 pub use hal::vm::pmap::PMAP_NOCACHE;
 use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Paddr, Vaddr, Vsize};
-use sysdefs::vm::mman::{
-    MADV_NORMAL, MADV_RANDOM, MAP_INHERIT_NONE, PROT_NONE, PROT_READ, PROT_WRITE,
-};
 
 use super::amap::AMAP_REFALL;
 use super::aobj::{Aobj, UAO_FLAG_KERNOBJ, uao_create, uao_dropswap, uao_init};

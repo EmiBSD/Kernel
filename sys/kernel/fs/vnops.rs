@@ -134,12 +134,13 @@ use crate::file::LockOwner;
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::Off;
+use sysdefs::dev::termios::TIOCSCTTY;
 use sysdefs::file::fcntl::{
     F_FLOCK, F_UNLCK, FFSYNC, FNONBLOCK, FREAD, FWRITE, Flock, O_APPEND, O_CREAT, O_DIRECTORY,
     O_EXCL, O_NOFOLLOW, O_TRUNC,
@@ -148,7 +149,10 @@ use sysdefs::file::filio::{FIOASYNC, FIONREAD};
 use sysdefs::file::stat::{
     S_BLKSIZE, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG, S_IFSOCK, Stat,
 };
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::fs::mount::{MNT_RDONLY, MNT_SYNCHRONOUS};
+use sysdefs::proc::proc_::PS_SINGLEEXIT;
+use sysdefs::proc::resource::RLIMIT_FSIZE;
 use sysdefs::proc::unistd::{SEEK_CUR, SEEK_END, SEEK_SET};
 use sysdefs::sig::signal::SIGXFSZ;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
@@ -156,8 +160,7 @@ use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 use super::getcwd::vfs_getcwd_common;
 use super::lookup::namei;
 use super::namei::{
-    BYPASSUNVEIL, CREATE, FOLLOW, KERNELPATH, LOCKLEAF, LOCKPARENT, LOOKUP, MAXPATHLEN, NOFOLLOW,
-    Nameidata,
+    BYPASSUNVEIL, CREATE, FOLLOW, KERNELPATH, LOCKLEAF, LOCKPARENT, LOOKUP, NOFOLLOW, Nameidata,
 };
 use super::subr::{vattr_null, vput, vref, vrele};
 use super::vnode::{
@@ -171,18 +174,14 @@ use super::vops::{
 };
 use crate::assert::{kassert, kpanic};
 use crate::file::event::Knote;
-use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg};
+use crate::file::uio::{IovBuf, Uio};
 use crate::file::{FIF_HASLOCK, FO_POSITION, File, FileGlue, FileOps};
 use crate::proc::coredump::core_killed;
 use crate::proc::exec::M_TEMP;
-use crate::proc::resource::RLIMIT_FSIZE;
-use crate::proc::{
-    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, PS_SINGLEEXIT, ProcGlue, Thread,
-};
+use crate::proc::{COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, ProcGlue, Thread};
 use crate::syscall::uvm_user_fault;
 use crate::vm::fault::uvm_fault_pause;
 use crate::vm::map::Vmspace;
-use sysdefs::dev::termios::TIOCSCTTY;
 
 /// The file operations of a `DTYPE_VNODE` file ([`VNOPS`]).
 pub struct VnodeFileOps {
@@ -1354,8 +1353,8 @@ mod tests {
         let (_g, p) = test_thread();
         let mut limits = crate::proc::resource::Plimit::new();
         for l in &mut limits.pl_rlimit {
-            l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-            l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+            l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+            l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
         }
         limits.pl_rlimit[RLIMIT_FSIZE].rlim_cur = 1000;
         drop(
@@ -2192,8 +2191,8 @@ mod tests {
         set_write_limited(true);
         let mut limits = crate::proc::resource::Plimit::new();
         for l in &mut limits.pl_rlimit {
-            l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-            l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+            l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+            l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
         }
         limits.pl_rlimit[RLIMIT_FSIZE].rlim_cur = 2 * PIECE as u64;
         let limits = crate::proc::resource::PlimitRef::new(limits);

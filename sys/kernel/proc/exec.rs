@@ -147,7 +147,6 @@
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::arch::current::param::PAGE_MASK;
 use hal::arch::current::vmparam::{
     MAXSSIZ, MAXTSIZ, STACKGAP_RANDOM, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS,
 };
@@ -159,14 +158,25 @@ use hal::sync::once::OnceStatic;
 use hal::user::UserPtr;
 use hal::vm::param::{atop, round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{ALIGNBYTES, MAXPATHLEN, NCARGS, PAGE_MASK};
 use sysdefs::base::syslimits::{ARG_MAX, PATH_MAX};
 use sysdefs::base::types::Vsize;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOEXEC, MNT_NOSUID};
+use sysdefs::fs::namei::UNVEIL_EXEC;
+use sysdefs::proc::acct::AFORK;
 use sysdefs::proc::exec::PsStrings;
 use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
 use sysdefs::proc::pledge::PLEDGE_EXEC;
+use sysdefs::proc::proc_::{
+    PS_EXEC, PS_EXECPLEDGE, PS_INEXEC, PS_ISPWAIT, PS_PLEDGE, PS_PPWAIT, PS_SUGID, PS_SUGIDEXEC,
+    PS_TRACED, PS_WAITEVENT,
+};
+use sysdefs::proc::resource::RLIMIT_DATA;
 use sysdefs::sig::signal::{SIGABRT, SIGTRAP};
+use sysdefs::time::_time::Timespec;
 use sysdefs::vm::mman::{
     MADV_RANDOM, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
 };
@@ -178,14 +188,13 @@ use crate::file::descrip::{
     closef, falloc, fd_getfile, fdinsert, fdplock, fdprepforexec, fdpunlock, fdremove,
 };
 use crate::file::event::knote_processexec;
-use crate::file::uio::UioRw;
 use crate::file::{DTYPE_VNODE, File, FileGlue};
 use crate::fs::getcwd::vfs_getcwd_common;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
-    BYPASSUNVEIL, EXECPATH, FOLLOW, LOCKLEAF, LOOKUP, MAXPATHLEN, NOFOLLOW, Nameidata, NiDirp,
-    PathBuf, SAVENAME, UNVEIL_EXEC, pathbuf_get,
+    BYPASSUNVEIL, EXECPATH, FOLLOW, LOCKLEAF, LOOKUP, NOFOLLOW, Nameidata, NiDirp, PathBuf,
+    SAVENAME, pathbuf_get,
 };
 use crate::fs::spec::devsw;
 use crate::fs::subr::{cdevvp, vput, vref, vrele};
@@ -193,23 +202,19 @@ use crate::fs::unveil::unveil_destroy;
 use crate::fs::vnode::{GETCWD_CHECK_ACCESS, VEXEC, VREG, VSGID, VSUID, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_rdwr};
 use crate::fs::vops::{Cred, vop_access, vop_getattr, vop_open, vop_unlock};
-use crate::proc::acct::AFORK;
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::exec_elf::{Elf64, exec_elf_fixup};
 use crate::proc::exec_script::{FakeArgs, FdName, Script, ScriptFd};
 use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds};
 use crate::proc::pledge::pledge_refresh;
 use crate::proc::prot::proc_cansugid;
-use crate::proc::resource::RLIMIT_DATA;
 use crate::proc::{
-    EXIT_NORMAL, PS_EXEC, PS_EXECPLEDGE, PS_INEXEC, PS_ISPWAIT, PS_PLEDGE, PS_PPWAIT, PS_SUGID,
-    PS_SUGIDEXEC, PS_TRACED, PS_WAITEVENT, PSI_NOBTCFI, PSI_PROFILE, PSI_WXNEEDED, PinTable,
-    ProcGlue, Process, SINGLE_DEEP, SINGLE_EXIT, SINGLE_UNWIND, Thread,
+    EXIT_NORMAL, PSI_NOBTCFI, PSI_PROFILE, PSI_WXNEEDED, PinTable, ProcGlue, Process, SINGLE_DEEP,
+    SINGLE_EXIT, SINGLE_UNWIND, Thread,
 };
 use crate::sched::wakeup_n;
 use crate::sig::{execsigs, psignal, single_thread_clear, single_thread_set};
 use crate::syscall::refreshcreds;
-use crate::time::clock::Timespec;
 use crate::time::tc::timekeep_object;
 use crate::vm::aobj::{uao_create, uao_reference};
 use crate::vm::km::uvm_map_object_window;
@@ -218,7 +223,6 @@ use crate::vm::map::{
 };
 use crate::vm::object::ObjRef;
 use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
-use sysdefs::file::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
 
 /// `M_EXEC` (`<sys/malloc.h>`): argument lists and other memory used by exec.
 pub use sysdefs::base::malloc::M_EXEC;
@@ -239,9 +243,6 @@ pub const EXEC_WXNEEDED: u32 = 0x0020;
 pub const EXEC_NOBTCFI: u32 = 0x0040;
 /// `EXEC_PROFILE`: `NT_OPENBSD_PROF`.
 pub const EXEC_PROFILE: u32 = 0x0080;
-
-/// `NCARGS` (`<sys/param.h>`): bytes of arguments and environment an exec takes.
-const NCARGS: usize = ARG_MAX;
 
 /// `_STACKALIGNBYTES` (`<machine/_types.h>`): both machines keep the stack pointer 16-byte
 /// aligned.
@@ -1434,8 +1435,6 @@ pub fn stackgap_random() -> i32 {
 /// `sysctl_kern`'s `KERN_STACKGAPRANDOM`: a new `stackgap_random`: 0, or a power of two of at
 /// least a word's alignment and under `MAXSSIZ`; anything else is `EINVAL`.
 pub fn set_stackgap_random(stackgap: i32) -> Result<(), Errno> {
-    /// `ALIGNBYTES`.
-    const ALIGNBYTES: usize = size_of::<usize>() - 1;
     let fits = match usize::try_from(stackgap) {
         Ok(0) => true,
         Ok(gap) => gap >= ALIGNBYTES && gap.is_power_of_two() && gap < MAXSSIZ,
@@ -1527,10 +1526,10 @@ pub(crate) mod testexec {
         pub(crate) fn limits(&self, set: &[(usize, u64)]) {
             let mut lim = crate::proc::resource::Plimit::new();
             for l in &mut lim.pl_rlimit {
-                l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-                l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+                l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+                l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
             }
-            lim.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
+            lim.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
             for &(which, cur) in set {
                 lim.pl_rlimit[which].rlim_cur = cur;
             }
@@ -1589,7 +1588,6 @@ mod tests {
 
     use super::testexec::{Fx, nid};
     use super::*;
-    use crate::file::descrip::UF_EXCLOSE;
     use crate::fs::testfs::{
         self, B, F, TEST_NULLDEV, TestGlue, UBUF, UBUF_LEN, set_attr, set_contents, up,
     };
@@ -1598,9 +1596,10 @@ mod tests {
     use crate::proc::exec_elf::testelf::static_pie;
     use crate::proc::pledge::restrict;
     use crate::proc::prot::sys_setresuid;
-    use crate::proc::resource::RLIMIT_STACK;
-    use crate::proc::{P_SUSPSINGLE, SSLEEP, SSTOP};
     use crate::testutil;
+    use sysdefs::file::filedesc::UF_EXCLOSE;
+    use sysdefs::proc::proc_::{P_SUSPSINGLE, SSLEEP, SSTOP};
+    use sysdefs::proc::resource::RLIMIT_STACK;
 
     const W: usize = size_of::<usize>();
 

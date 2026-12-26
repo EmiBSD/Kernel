@@ -206,12 +206,12 @@ use core::ptr;
 use core::slice;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::assert::hal_panic;
 use crate::vm::pmap::{
     self, HAVE_PMAP_DIRECT, KernelMapper, PMAP_CANFAIL, PMAP_NOMMU, PMAP_WIRED, PageMd, VmProt,
 };
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
 use sysdefs::time::timetc::TimekeepAtomic;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};

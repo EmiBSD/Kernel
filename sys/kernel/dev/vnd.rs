@@ -144,18 +144,9 @@
 
 use core::marker::PhantomData;
 use core::mem;
-use sysdefs::base::param::DEV_BSIZE;
-
-use hal::cpu::intr::IPL_NONE;
-use hal::mem::explicit_bzero;
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
-use hal::mem::pod;
-use hal::sync::mutex::Mutexed;
-use hal::sync::once::OnceStatic;
-use hal::user::{UserPtr, bytes_of_mut};
-use libkern::string::strlcpy::strlcpy;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::base::param::DEV_BSIZE;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev, Off, major};
 use sysdefs::dev::disklabel::{
@@ -166,6 +157,17 @@ use sysdefs::dev::dkio::{
 };
 use sysdefs::dev::vndioctl::{VNDIOCCLR, VNDIOCGET, VNDIOCSET, VNDNLEN, VndIoctl, VndUser};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::uio::UioRw;
+use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
+
+use hal::cpu::intr::IPL_NONE;
+use hal::mem::explicit_bzero;
+use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
+use hal::mem::pod;
+use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
+use hal::user::{UserPtr, bytes_of_mut};
+use libkern::string::strlcpy::strlcpy;
 
 use crate::assert::kpanic;
 use crate::base::prf::{printf, snprintf};
@@ -176,11 +178,11 @@ use crate::dev::disk::{
     disk_detach, disk_openpart, dkcksum, initdisklabel, setdisklabel,
 };
 use crate::dev::disksubr::{readdisklabel, writedisklabel};
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::fs::bio::{VnodeBufs, biodone, biowait};
 use crate::fs::buf::{B_ERROR, B_READ, B_WRITE, BufRef};
 use crate::fs::lookup::ndinit;
-use crate::fs::namei::{NiDirp, UNVEIL_READ, UNVEIL_WRITE};
+use crate::fs::namei::NiDirp;
 use crate::fs::physio::{minphys, physio};
 use crate::fs::vnode::{IO_NOCACHE, IO_NOLIMIT, IO_SYNC, VBLK, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};

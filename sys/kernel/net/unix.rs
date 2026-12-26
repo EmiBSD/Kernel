@@ -229,7 +229,10 @@ use hal::sync::rwlock::{Guarded, RawRwlock, WriteWitness};
 use hal::user::{bytes_of, pod_from_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
+use sysdefs::base::param::NODEV;
+use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE, UF_PLEDGED, UF_PLEDGEOPEN};
 use sysdefs::file::stat::{ACCESSPERMS, Stat};
+use sysdefs::fs::namei::{UNVEIL_CREATE, UNVEIL_WRITE};
 use sysdefs::net::socket::{
     AF_UNIX, Cmsghdr, MSG_CMSG_CLOEXEC, MSG_CMSG_CLOFORK, NET_UNIX_DEFERRED, NET_UNIX_INFLIGHT,
     PF_UNIX, SCM_RIGHTS, SO_ACCEPTCONN, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
@@ -238,21 +241,18 @@ use sysdefs::net::socket::{
 use sysdefs::net::un::SockaddrUn;
 use sysdefs::proc::pledge::PLEDGE_UNIX;
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, bounded_arr, rdint};
 use crate::base::task::{Task, Taskq, task_add};
-use crate::file::descrip::{
-    UF_EXCLOSE, UF_FORKCLOSE, UF_PLEDGED, UF_PLEDGEOPEN, closef, fd_getfile_flags, fdalloc,
-    fdexpand, fdplock, fdremove,
-};
+use crate::file::descrip::{closef, fd_getfile_flags, fdalloc, fdexpand, fdplock, fdremove};
 use crate::file::{
     DTYPE_KQUEUE, DTYPE_SOCKET, DTYPE_VMM, DTYPE_VNODE, FDUP_MAX_COUNT, File, FileGlue, FileRef,
     FileSlot,
 };
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{CREATE, FOLLOW, LOCKLEAF, LOCKPARENT, LOOKUP, NOFOLLOW, NiDirp};
-use crate::fs::namei::{UNVEIL_CREATE, UNVEIL_WRITE};
 use crate::fs::subr::{vattr_null, vput, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, VBLK, VDIR, VSOCK, VWRITE, Vattr, Vnode};
 use crate::fs::vnops::vn_isunder;
@@ -272,7 +272,6 @@ use crate::net::socket::{
 };
 use crate::proc::pledge::{pledge_recvfd, pledge_sendfd};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 
 /// Both send and receive buffers are allocated `PIPSIZ` bytes of buffering for stream
 /// sockets, although the total for sender and receiver is actually only `PIPSIZ`.
@@ -1323,12 +1322,12 @@ fn uipc_sense<G: ProcGlue>(so: &Socket<G>, w: &mut SoLocked<'_>, sb: &mut Stat) 
     let unp = unp_of(so);
 
     sb.st_blksize = so.so_snd.hiwat() as _;
-    sb.st_dev = -1; // NODEV
+    sb.st_dev = NODEV;
     let s = st(&unp, w);
     if s.ino == 0 {
         s.ino = unp_ino_next(tables::<G>());
     }
-    let t: sysdefs::file::stat::Timespec = unp.ctime;
+    let t: sysdefs::time::_time::Timespec = unp.ctime;
     sb.st_atim = t;
     sb.st_mtim = t;
     sb.st_ctim = t;
@@ -2827,7 +2826,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::file::descrip::{falloc, fd_getfile, fdinsert, sys_close};
-    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::testfs::{TestFiles, TestGlue, test_thread_cached};
     use crate::net::domain::{domaininit, soinit};
     use crate::net::mbuf::{MT_SONAME, MT_SOOPTS, m_get, mbinit, nmbclust_update};
@@ -2836,6 +2835,7 @@ pub(crate) mod tests {
         solisten, solock_shared, soreceive, sosend, soshutdown,
     };
     use crate::testutil::{self, TestFileData, USER_BASE, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     pub(crate) type G = TestGlue;
     pub(crate) type So = SocketRef<G>;

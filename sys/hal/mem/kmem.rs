@@ -149,7 +149,6 @@
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicUsize, Ordering};
 
-use crate::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use crate::assert::{hal_panic, kassert};
 use crate::cpu::intr::IPL_VM;
 use crate::mem::memhost::{PoolPages, mem_host};
@@ -171,6 +170,7 @@ use sysdefs::base::malloc::{
 };
 #[cfg(feature = "diagnostic")]
 use sysdefs::base::malloc::{M_FREE, MINALLOCSIZE};
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 
 /// `option KMEMSTATS`: whether the types are counted and limited.
 pub const KMEMSTATS: bool = cfg!(feature = "kmemstats");

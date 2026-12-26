@@ -206,6 +206,7 @@ use hal::random::arc4random;
 use hal::sync::mutex::MutexedGuard;
 use hal::sync::sleep::{INFSLP, cold, sleep_finish, sleep_setup, tsleep_nsec, wakeup};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::dev::usb::usb::{
     UC_BUS_POWERED, UC_SELF_POWERED, UDCLASS_HUB, UDESC_CONFIG, UDESC_DEVICE,
     UDESC_DEVICE_QUALIFIER, UDESC_ENDPOINT, UDESC_HUB, UDESC_INTERFACE,
@@ -282,7 +283,6 @@ use crate::dev::usb::usbdivar::{
     DeviceRef, M_USBHC, PipeRef, URQ_REQUEST, USB_DMA_COHERENT, USBREV_2_0, UsbBus, UsbPipe,
     UsbdBus, UsbdXfer, XferRef, usbd_xfer_isread, usbd_xfer_pool_get,
 };
-use crate::sched::PZERO;
 use crate::time::clock::delay;
 use crate::time::timeout::KCLOCK_NONE;
 

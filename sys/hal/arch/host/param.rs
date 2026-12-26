@@ -17,21 +17,17 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The host double's `<machine/param.h>` and `<machine/vmparam.h>`: amd64's page geometry and
-//! address-space bounds, so the host tests see the numbers of a real architecture
+//! The host double's `<machine/param.h>` and `<machine/vmparam.h>`: amd64's address-space
+//! bounds, so the host tests see the numbers of a real architecture
 //! (`just test-ref` holds them to its header). Not an OpenBSD file.
+
+use sysdefs::base::param::PAGE_SIZE;
 
 /// The machine's name: the host is none of OpenBSD's.
 pub const MACHINE: &str = "host";
 /// The processor architecture's name.
 pub const MACHINE_ARCH: &str = "host";
 
-/// log2 of the page size.
-pub const PAGE_SHIFT: usize = 12;
-/// Bytes per page.
-pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
-/// Byte offset mask within a page.
-pub const PAGE_MASK: usize = PAGE_SIZE - 1;
 /// Start of kernel virtual space (amd64's).
 pub const KERNBASE: usize = 0xffff_ffff_8000_0000;
 /// Pages of a thread's u-area (amd64's).

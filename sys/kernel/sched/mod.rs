@@ -369,7 +369,17 @@ use core::marker::PhantomData;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use sysdefs::base::syslimits::NZERO;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{FSCALE, FSHIFT, PZERO};
+use sysdefs::base::syslimits::{_MAXCOMLEN, NZERO};
+use sysdefs::proc::proc_::{
+    P_CPUPEG, P_INSCHED, P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER,
+    PS_PROFIL, PS_STOPPING, SONPROC, SRUN, SSLEEP, SSTOP,
+};
+use sysdefs::proc::resource::PRIO_MAX;
+use sysdefs::proc::sched::CPUSTATES;
+use sysdefs::time::_time::Timespec;
+use sysdefs::time::pclock::PcLock;
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
@@ -380,9 +390,6 @@ use hal::sync::mutex::{Mutexed, SharedMutex};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::{INFSLP, PCATCH, PRIMASK, PWAIT};
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::proc::sched::CPUSTATES;
-use sysdefs::time::pclock::PcLock;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::snprintf;
@@ -391,14 +398,11 @@ use crate::proc::fork::{Start, fork1_with};
 use crate::proc::resource::{cons_enter, cons_leave, sprod_enter, sprod_leave, tuagg_add_process};
 use crate::proc::thread::kthread_create_deferred;
 use crate::proc::{
-    FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, P_CPUPEG, P_INSCHED,
-    P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER, PS_PROFIL, PS_STOPPING,
-    ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
+    FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, ProcGlue, SINGLE_SUSPEND,
+    Thread,
 };
 use crate::sig::{self, Sigctx};
-use crate::time::clock::{
-    Timespec, TimespecExt, hardclock_period, profclock_period, statclock, stathz,
-};
+use crate::time::clock::{TimespecExt, hardclock_period, profclock_period, statclock, stathz};
 use crate::time::clockintr::{
     Clockintr, Clockrequest, Slot, clockintr_advance, clockintr_bind, clockintr_cancel,
     clockrequest_advance,
@@ -407,7 +411,6 @@ use crate::time::itimer::itimer_update;
 use crate::time::prof::profclock;
 use crate::time::tc::nsecuptime;
 use crate::time::timeout::{TIMEOUT_PROC, Timeout};
-use sysdefs::base::syslimits::_MAXCOMLEN;
 
 /// `TABLESIZE`: we're only looking at 7 bits of the address; everything is aligned to 4,
 /// lots of things are aligned to greater powers of 2. Shift right by 8, i.e. drop the bottom
@@ -420,14 +423,10 @@ pub const SCHED_NQS: usize = 32;
 pub const SCHED_PPQ: u32 = 128 / SCHED_NQS as u32;
 /// `NICE_WEIGHT`: priorities per nice level.
 pub const NICE_WEIGHT: u32 = 2;
-/// `PRIO_MAX` (`<sys/resource.h>`): the largest nice value.
-const PRIO_MAX: u32 = 20;
 /// `PUSER` (`<sys/param.h>`): the first user priority.
 pub const PUSER: u32 = 50;
 /// `MAXPRI` (`<sys/param.h>`): the worst priority.
 pub const MAXPRI: u32 = 127;
-/// `PZERO` (`<sys/param.h>`): no sleep with a signal below it.
-pub const PZERO: i32 = 22;
 
 /// `SPCF_SEENRR`: process has seen `roundrobin()`.
 pub const SPCF_SEENRR: i32 = 0x0001;
@@ -453,14 +452,9 @@ pub const CPUTYP_E: i32 = 0x04;
 /// `CPUTYP_L`: Lethargic, Low Power Efficiency core.
 pub const CPUTYP_L: i32 = 0x08;
 
-/// `FSHIFT` (`<sys/param.h>`): bits to the right of the fixed binary point.
-pub const FSHIFT: u32 = 11;
-/// `FSCALE`.
-pub const FSCALE: u32 = 1 << FSHIFT;
-
 /// `ESTCPULIM(e)`.
 pub const fn estcpulim(e: u32) -> u32 {
-    let lim = NICE_WEIGHT * PRIO_MAX - SCHED_PPQ;
+    let lim = NICE_WEIGHT * PRIO_MAX as u32 - SCHED_PPQ;
     if e < lim { e } else { lim }
 }
 
@@ -2437,7 +2431,7 @@ pub fn sleep_setup<G: ProcGlue>(ident: usize, prio: i32, wmesg: &'static str) {
 
         #[cfg(feature = "diagnostic")]
         {
-            if p.p_flag.load(Ordering::Relaxed) & crate::proc::P_CANTSLEEP != 0 {
+            if p.p_flag.load(Ordering::Relaxed) & sysdefs::proc::proc_::P_CANTSLEEP != 0 {
                 kpanic(format_args!(
                     "sleep: {} failed insomnia",
                     core::str::from_utf8(&p.process().comm()).unwrap_or("?")
@@ -3155,7 +3149,7 @@ pub(crate) mod tests {
         setpriority(&h, p.get_ref(), 500, 40);
         assert_eq!(p.p_usrpri.get(), MAXPRI as u8);
         drop(h);
-        assert_eq!(estcpulim(1000), NICE_WEIGHT * PRIO_MAX - SCHED_PPQ);
+        assert_eq!(estcpulim(1000), NICE_WEIGHT * PRIO_MAX as u32 - SCHED_PPQ);
         // No load: a long sleep forgets everything, a short one decays.
         AVERUNNABLE[0].store(FSCALE, Ordering::Relaxed);
         assert_eq!(decay_aftersleep(100, 1000), 0);

@@ -175,6 +175,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Dev, Gid, Uid};
 use sysdefs::file::stat::{S_IFDIR, S_IFREG, S_IRGRP, S_IROTH, S_IRUSR, S_IXGRP, S_IXOTH, S_IXUSR};
 use sysdefs::fs::mount::ISOFSMNT_EXTATT;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::fs::bio::brelse;
@@ -191,7 +192,6 @@ use crate::fs::vnode::{LK_EXCLUSIVE, VT_ISOFS, Vnode};
 use crate::fs::vops::{vop_lock, vop_unlock};
 use crate::fs::word::{I64Word, U32Word, U64Word};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 
 /// `M_ISOFSNODE`: ISOFS vnode private part (`<sys/malloc.h>`).
 pub use sysdefs::base::malloc::M_ISOFSNODE;

@@ -160,7 +160,7 @@
 
 use crate::ddb::usrreq::ddb_sysctl;
 use crate::ddb::var::ddb;
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{TimespecExt, TimevalExt};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 use hal::user::AbiBytes;
@@ -177,11 +177,17 @@ use hal::vm::param::atop;
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::SHRT_MAX;
-use sysdefs::base::param::OpenBSD;
-use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX, PATH_MAX};
+use sysdefs::base::param::{MAXHOSTNAMELEN, MAXPATHLEN, NODEV, OpenBSD, PAGE_MASK, PAGE_SIZE};
+use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX};
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::dev::disklabel::{MAXPARTITIONS, RAW_PART};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
+use sysdefs::proc::proc_::{
+    PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_INEXEC, PS_NOBROADCASTKILL, PS_PLEDGE, PS_SYSTEM,
+    PS_ZOMBIE, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP, THREAD_PID_OFFSET, TU_ITICKS, TU_STICKS,
+    TU_UTICKS,
+};
+use sysdefs::proc::resource::RLIMIT_RSS;
 use sysdefs::proc::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use sysdefs::proc::sysctl::{
     CTL_DDB, CTL_HW, CTL_KERN, CTL_MACHDEP, CTL_MAXNAME, CTL_NET, CTL_VFS, CTL_VM, EPROC_CTTY,
@@ -215,12 +221,8 @@ use crate::assert::kpanic;
 use crate::base::vers;
 use crate::file::uio::UioMove;
 use crate::proc::pledge::pledge_sysctl;
-use crate::proc::resource::{RLIMIT_RSS, TU_ITICKS, TU_STICKS, TU_UTICKS, Tusage};
-use crate::proc::{
-    PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_INEXEC, PS_NOBROADCASTKILL, PS_PLEDGE, PS_SYSTEM,
-    PS_ZOMBIE, ProcGlue, Process, PsMtx, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP,
-    THREAD_PID_OFFSET, Thread, prfind, suser,
-};
+use crate::proc::resource::Tusage;
+use crate::proc::{ProcGlue, Process, PsMtx, Thread, prfind, suser};
 use crate::sched::SchedCpu;
 use crate::time::{UTC_OFFSET, resettodr};
 use crate::vm::map::{VmMap, VmspaceRef};
@@ -539,19 +541,12 @@ fn ptrtoint64<T: ?Sized>(x: &T) -> u64 {
     ptr::from_ref(x).cast::<u8>().addr() as u64
 }
 
-/// `MAXHOSTNAMELEN` (`<sys/param.h>`): the size of `hostname` and `domainname`, the NUL
-/// included.
-pub const MAXHOSTNAMELEN: usize = 256;
 /// `KERN_PROCSLOP`: try over estimating by 5 procs.
 const KERN_PROCSLOP: usize = 5;
 /// `MAXPHYS` (`<sys/param.h>`): the largest raw I/O transfer.
 const MAXPHYS: usize = 64 * 1024;
 /// `VMMAP_MAXLEN`: arbitrary but reasonable limit for one iteration.
 const VMMAP_MAXLEN: usize = MAXPHYS;
-/// `MAXPATHLEN` (`<sys/param.h>`).
-const MAXPATHLEN: usize = PATH_MAX;
-/// `NODEV` (`<sys/param.h>`): a non-existent device.
-const NODEV: Dev = -1;
 /// `M_SYSCTL` (`<sys/malloc.h>`): sysctl buffers (persistent storage).
 pub(crate) use sysdefs::base::malloc::M_SYSCTL;
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.
@@ -724,7 +719,7 @@ static MAXPARTITIONS_VAR: AtomicI32 = AtomicI32::new(MAXPARTITIONS as i32);
 /// `raw_part`: the 'c' partition.
 static RAW_PART_VAR: AtomicI32 = AtomicI32::new(RAW_PART as i32);
 /// `fscale`, read-only: the scheduler's constant.
-static FSCALE: AtomicI32 = AtomicI32::new(crate::sched::FSCALE as i32);
+static FSCALE: AtomicI32 = AtomicI32::new(sysdefs::base::param::FSCALE as i32);
 
 /// `kern_vars[]`: the `kern` integers `sysctl_bounded_arr` serves. Two of the C's entries are
 /// arms of the dispatcher, whose variables each glue has its own (`maxvnodes`, `tty_count`).
@@ -1439,7 +1434,7 @@ pub fn hw_sysctl<G: ProcGlue>(
         return Err(Errno::ENOTDIR); // overloaded
     }
 
-    let page = hal::arch::current::param::PAGE_SIZE as i64;
+    let page = sysdefs::base::param::PAGE_SIZE as i64;
     let wired = i64::from(UVMEXP.wired.load(Ordering::Relaxed));
 
     match top {
@@ -1908,11 +1903,9 @@ pub fn fill_kproc<G: ProcGlue>(
         ki.p_vmspace = pr.vmspace_word() as u64;
         ki.p_sigacts = pr.sigacts_opt().map_or(0, ptrtoint64);
         ki.p_sess = s.map_or(0, ptrtoint64);
-        ki.p_ru = pr
-            .ps_ru
-            .get(r)
-            .as_ref()
-            .map_or(0, |ru| ptrtoint64::<crate::proc::resource::Rusage>(ru));
+        ki.p_ru = pr.ps_ru.get(r).as_ref().map_or(0, |ru| {
+            ptrtoint64::<crate::proc::resource::RusageAtomic>(ru)
+        });
     }
     ki.p_stats = 0;
     ki.p_exitsig = 0;
@@ -2205,11 +2198,6 @@ pub fn sysctl_proc_args<G: ProcGlue>(
     drop(buf);
     error
 }
-
-/// `PAGE_SIZE` of the machine.
-const PAGE_SIZE: usize = hal::arch::current::param::PAGE_SIZE;
-/// `PAGE_MASK` of the machine.
-const PAGE_MASK: usize = hal::arch::current::param::PAGE_MASK;
 
 /// `uvm_io`'s uio for a read of another address space into a kernel buffer (the C's
 /// `UIO_SYSSPACE`, `UIO_READ` uio over one iovec): `uiomove` fills the buffer in order.
@@ -2593,13 +2581,13 @@ mod tests {
     use std::vec::Vec;
 
     use crate::ddb::var::DBCTL_RADIX;
-    use crate::time::clock::Timeval;
     use hal::mem::pool::PoolBox;
     use sysdefs::base::pool::KERN_POOL_NPOOLS;
     use sysdefs::base::types::Uid;
     use sysdefs::proc::sysctl::{
         CTL_DEBUG, KERN_PROC_SHOW_THREADS, KinfoFile, SYSCTL_INT_READONLY,
     };
+    use sysdefs::time::time_::Timeval;
 
     use super::*;
     use crate::proc::cred::{CredRef, Ucred};
@@ -4221,7 +4209,7 @@ mod tests {
         let answers = [HW_PHYSMEM64, HW_USERMEM64].map(|id| ask(id, 8));
         let int = ask(HW_PHYSMEM, 4);
         crate::vm::page::PHYSMEM.store(pages, Ordering::Relaxed);
-        let page = hal::arch::current::param::PAGE_SIZE as i64;
+        let page = sysdefs::base::param::PAGE_SIZE as i64;
         let all = (3i64 << 20) * page;
         assert_eq!(answers[0], (Ok(()), all.to_ne_bytes().to_vec()));
         assert_eq!(
@@ -4239,7 +4227,7 @@ mod tests {
     fn kern_proc_readers_give_back_only_the_reference_they_took() {
         use crate::vm::map::{uvm_map_init, uvm_mapanon, uvmspace_alloc};
         use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
-        use hal::arch::current::param::PAGE_SIZE;
+        use sysdefs::base::param::PAGE_SIZE;
         use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
 
         let _mem = testutil::pages_install(1024 * 4096);

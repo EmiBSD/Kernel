@@ -214,9 +214,10 @@
 //!   (`kernel::dev::conf::CharDevice`) hands its uio straight to the kernel's driver, which
 //!   moves bytes through `dyn UioMove`. `nonblock` is `false`: a device entry reads `IO_NDELAY` from
 //!   its `ioflag`, never the file's flags.
+//! - N9.0.10b: `struct iovec`, `enum uio_rw` and `enum uio_seg` are `sysdefs::file::uio`'s;
+//!   what the header keeps under `_KERNEL` (`struct uio`, `UIO_SMALLIOV`) stays here.
 
 use core::ffi::c_void;
-use core::ptr;
 
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::once::OnceStatic;
@@ -225,80 +226,15 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::SSIZE_MAX;
 use sysdefs::base::syslimits::IOV_MAX;
 use sysdefs::base::types::Off;
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
 use crate::proc::{ProcGlue, Thread};
 
 /// `UIO_SMALLIOV`: 8 on stack, else malloc.
 pub const UIO_SMALLIOV: usize = 8;
 
-/// `UIO_MAXIOV`: deprecated, use `IOV_MAX` instead.
-pub const UIO_MAXIOV: usize = 1024;
-
 /// `M_IOV`: the malloc type of large iovec arrays.
 pub use sysdefs::base::malloc::M_IOV;
-
-/// `struct iovec`: one segment of a scatter/gather list.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Iovec {
-    /// `iov_base`: base address (a user address under `UIO_USERSPACE`).
-    pub iov_base: *mut c_void,
-    /// `iov_len`: length.
-    pub iov_len: usize,
-}
-
-impl Iovec {
-    /// The structure's size in user space.
-    pub const SIZE: usize = size_of::<Iovec>();
-
-    /// An empty iovec.
-    pub const fn new() -> Self {
-        Self {
-            iov_base: ptr::null_mut(),
-            iov_len: 0,
-        }
-    }
-
-    /// The iovec read from its user-space bytes (`copyin`).
-    pub fn from_bytes(b: &[u8; Self::SIZE]) -> Self {
-        let mut base = [0u8; size_of::<usize>()];
-        let mut len = [0u8; size_of::<usize>()];
-        base.copy_from_slice(&b[..size_of::<usize>()]);
-        len.copy_from_slice(&b[size_of::<usize>()..]);
-        Self {
-            iov_base: ptr::without_provenance_mut(usize::from_ne_bytes(base)),
-            iov_len: usize::from_ne_bytes(len),
-        }
-    }
-}
-
-impl Default for Iovec {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// `enum uio_rw`: the direction of a transfer.
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(non_camel_case_types, clippy::upper_case_acronyms)] // OpenBSD names, verbatim
-pub enum UioRw {
-    /// `UIO_READ`: from the kernel buffer to the iovecs.
-    UIO_READ,
-    /// `UIO_WRITE`: from the iovecs to the kernel buffer.
-    UIO_WRITE,
-}
-
-/// `enum uio_seg`: segment flag values.
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(non_camel_case_types, clippy::upper_case_acronyms)] // OpenBSD names, verbatim
-pub enum UioSeg {
-    /// `UIO_USERSPACE`: from user data space.
-    UIO_USERSPACE,
-    /// `UIO_SYSSPACE`: from system space.
-    UIO_SYSSPACE,
-}
 
 /// `struct uio`: a scatter/gather transfer in progress, for a thread of the glue `G`.
 ///
@@ -870,8 +806,9 @@ mod tests {
     use crate::vm::aobj::{uao_create, uao_detach, uao_reference};
     use crate::vm::km::{ObjectWindow, uvm_map_object_window};
     use crate::vm::object::ObjRef;
-    use hal::arch::current::param::PAGE_SIZE;
+    use sysdefs::base::param::PAGE_SIZE;
     use sysdefs::base::types::Vsize;
+    use sysdefs::file::uio::UIO_MAXIOV;
 
     /// Where each test keeps its user iovec arrays (the double's user memory is one space,
     /// shared by the tests running in parallel: each test has its own range, `0x4000` and
