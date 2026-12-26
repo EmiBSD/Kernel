@@ -921,7 +921,7 @@ pub fn fork1_with<G: ProcGlue>(
 
     // For new processes, set accounting bits and mark as complete.
     pr.ps_start.set(clock::nanouptime());
-    pr.ps_acflag.set(crate::proc::acct::AFORK);
+    pr.ps_acflag.set(sysdefs::proc::acct::AFORK);
     pr.ps_flags.fetch_and(!PS_EMBRYO, Ordering::Relaxed);
 
     // The process owns its main thread from here on; an idle thread is only assigned to its

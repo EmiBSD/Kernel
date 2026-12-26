@@ -148,6 +148,7 @@ use sysdefs::netinet6::in6_var::{
     SIOCAIFADDR_IN6, SIOCDIFADDR_IN6, SIOCGIFAFLAG_IN6, SIOCGIFALIFETIME_IN6, SIOCGIFDSTADDR_IN6,
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
+use sysdefs::proc::acct::APLEDGE;
 use sysdefs::proc::machdep::MachdepNames;
 #[allow(
     clippy::wildcard_imports,
@@ -172,7 +173,6 @@ use sysdefs::vm::mman::PROT_EXEC;
 use sysdefs::vm::swap::{SWAP_NSWAP, SWAP_STATS};
 use sysdefs::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 
-use super::acct::APLEDGE;
 use super::cred::groupmember;
 use super::exec::M_TEMP;
 use super::{

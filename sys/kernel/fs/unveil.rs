@@ -106,6 +106,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::fs::namei::{
     UNVEIL_CREATE, UNVEIL_EXEC, UNVEIL_MASK, UNVEIL_READ, UNVEIL_USERSET, UNVEIL_WRITE,
 };
+use sysdefs::proc::acct::AUNVEIL;
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
 
 use super::init::rootvnode;
@@ -114,7 +115,6 @@ use super::subr::{vget, vput, vref, vrele};
 use super::vnode::{LK_EXCLUSIVE, LK_RETRY, VDIR, VROOT, Vnode};
 use super::vops::{Cred, vop_lookup};
 use crate::assert::{kassert, kpanic};
-use crate::proc::acct::AUNVEIL;
 use crate::proc::{I16Word, M_PROC, ProcGlue, Process, Thread, U8Word};
 
 /// `UNVEIL_MAX_VNODES`: the slots of a process's table.

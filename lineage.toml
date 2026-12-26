@@ -21607,6 +21607,12 @@ status = "redesigned"
 notes = "N9.0.10b: PRIO_*, RUSAGE_*, RLIMIT_*, RLIM_*, struct rusage and struct rlimit, taken from kernel::proc::resource (and its copies in kernel::sched and kernel::vm::proc). N9.0.7: c_abi! binds it to its C header. N9.0.1: struct loadavg as an abi_pod! image, moved out of bsd, whose sys/resource.rs re-exports it"
 
 [[module]]
+rust = "sys/lib/sysdefs/proc/acct.rs"
+lz = ["sys/sys/acct.rs"]
+status = "redesigned"
+notes = "N9.0.10b: <sys/acct.h> whole (struct acct, comp_t, the AFORK..ABTCFI flags, AHZ), taken from kernel::proc::acct (and its copies in kernel::sig) and bound to the C header by c_abi!"
+
+[[module]]
 rust = "sys/lib/sysdefs/fs/namei.rs"
 lz = ["sys/sys/namei.rs"]
 status = "redesigned"
@@ -29605,7 +29611,7 @@ rust = "sys/kernel/proc/acct.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_acct.rs", "sys/sys/acct.rs"]
 status = "redesigned"
-notes = "N4.6a: acct(2), acct_process, encode_comp_t, acct_start/acct_thread/acct_shutdown, struct acct (abi_pod!) and the A* flags; acctp/savacctp owned by Rwlocked acctlk as Box<dyn AcctSink> from the AcctFile bridge (N5); ac_tty from the session (decision 15); N5.3: the AcctFile bridge gone, the sink is the kernel's AcctVnode<G> over kernel::fs (acct_open: vn_open, the VREG check; vn_rdwr, VFS_STATFS, vn_close)"
+notes = "N9.0.10b: struct acct, comp_t, the flags and AHZ are sysdefs::proc::acct's. N4.6a: acct(2), acct_process, encode_comp_t, acct_start/acct_thread/acct_shutdown, struct acct (abi_pod!) and the A* flags; acctp/savacctp owned by Rwlocked acctlk as Box<dyn AcctSink> from the AcctFile bridge (N5); ac_tty from the session (decision 15); N5.3: the AcctFile bridge gone, the sink is the kernel's AcctVnode<G> over kernel::fs (acct_open: vn_open, the VREG check; vn_rdwr, VFS_STATFS, vn_close)"
 
 [[module.fn]]
 lz = "sys/kern/kern_acct.rs::AcctVnodes"

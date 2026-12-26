@@ -15585,6 +15585,58 @@ const _: () = {
     }
 };
 
+// proc/acct.rs: sys/acct.h
+const _: () = {
+    use crate::proc::acct::*;
+
+    c_value! {
+        AFORK = 1;
+        AMAP = 4;
+        ACORE = 8;
+        AXSIG = 16;
+        APLEDGE = 32;
+        ATRAP = 64;
+        AUNVEIL = 128;
+        APINSYS = 512;
+        ABTCFI = 1024;
+        AHZ = 64;
+    }
+    c_sign! {
+        Comp: unsigned;
+    }
+    // comp_t
+    c_layout! { Comp: 2, 2 {} }
+    // struct acct
+    c_layout! { Acct: 64, 8 {
+        ac_comm: 0, 24;
+        ac_utime: 24, 2;
+        ac_stime: 26, 2;
+        ac_etime: 28, 2;
+        ac_io: 30, 2;
+        ac_btime: 32, 8;
+        ac_uid: 40, 4;
+        ac_gid: 44, 4;
+        ac_mem: 48, 4;
+        ac_tty: 52, 4;
+        ac_pid: 56, 4;
+        ac_flag: 60, 4;
+    } }
+    c_field_sign! {
+        Acct.ac_comm: unsigned;
+        Acct.ac_utime: unsigned;
+        Acct.ac_stime: unsigned;
+        Acct.ac_etime: unsigned;
+        Acct.ac_io: unsigned;
+        Acct.ac_btime: signed;
+        Acct.ac_uid: unsigned;
+        Acct.ac_gid: unsigned;
+        Acct.ac_mem: unsigned;
+        Acct.ac_tty: signed;
+        Acct.ac_pid: signed;
+        Acct.ac_flag: unsigned;
+    }
+};
+
 // proc/exec.rs: sys/exec.h
 const _: () = {
     use crate::proc::exec::*;

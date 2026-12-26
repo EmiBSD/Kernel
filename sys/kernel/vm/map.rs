@@ -4101,7 +4101,7 @@ pub fn uvm_map_inentry<G: ProcGlue>(
             let report = InentryReport::of(&p, what, addr, ie, reason);
             crate::tty::uprintf(pr, format_args!("{report}"));
             pr.ps_acflag
-                .set(pr.ps_acflag.get() | crate::proc::acct::AMAP);
+                .set(pr.ps_acflag.get() | sysdefs::proc::acct::AMAP);
             // sv.sival_ptr = (void *)PROC_PC(p)
             let sv = sysdefs::sig::siginfo::Sigval::from_ptr(hal::cpu::trap::proc_pc());
             crate::sig::trapsignal(
@@ -8800,7 +8800,7 @@ pub(crate) mod tests {
         ));
         assert_eq!((ie.start, ie.end), (stk, stk + len));
         assert!(hal::cpu::sig::take_sent().is_empty());
-        assert_eq!(pr.ps_acflag.get() & crate::proc::acct::AMAP, 0);
+        assert_eq!(pr.ps_acflag.get() & sysdefs::proc::acct::AMAP, 0);
 
         let bad = plain + PAGE_SIZE + 0x20;
         assert!(!uvm_map_inentry(
@@ -8818,7 +8818,7 @@ pub(crate) mod tests {
             (stk, stk + len),
             "a failure leaves the cache"
         );
-        assert_ne!(pr.ps_acflag.get() & crate::proc::acct::AMAP, 0, "AMAP");
+        assert_ne!(pr.ps_acflag.get() & sysdefs::proc::acct::AMAP, 0, "AMAP");
         let sent = hal::cpu::sig::take_sent();
         assert_eq!(sent.len(), 1, "SIGSEGV");
         assert_eq!(sent[0].sig, SIGSEGV);

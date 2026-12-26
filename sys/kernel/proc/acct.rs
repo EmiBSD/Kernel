@@ -133,6 +133,8 @@
 //!   `acct_shutdown` close it with `NOCRED` and the running thread (the watcher, or the
 //!   thread shutting down), as the C's `vn_close(vp, FWRITE, NOCRED, p)` with
 //!   `p = curproc`.
+//! - N9.0.10b: the record and its flags (`<sys/acct.h>`) are `sysdefs::proc::acct`'s; so
+//!   are the three flags `kernel::sig` had copies of.
 
 use crate::time::clock::TimespecExt;
 use alloc::boxed::Box;
@@ -143,10 +145,11 @@ use hal::sync::rwlock::Rwlocked;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::_MAXCOMLEN;
-use sysdefs::base::types::{Dev, Gid, Pid, Uid};
+use sysdefs::base::types::{Dev, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_APPEND};
 use sysdefs::fs::mount::Statfs;
 use sysdefs::fs::namei::UNVEIL_WRITE;
+use sysdefs::proc::acct::{AHZ, Acct, Comp};
 
 use crate::assert::kpanic;
 use crate::fs::lookup::ndinit;
@@ -157,78 +160,6 @@ use crate::fs::vops::{Cred, VFS_STATFS, vop_unlock};
 use crate::proc::resource::{Tusage, calctsru, tuagg_get_process};
 use crate::proc::{PS_CONTROLT, ProcGlue, Process, Thread};
 use crate::time::clock;
-
-/// `comp_t`: a 3 bits base 8 exponent, 13 bit fraction "floating point" number; units are
-/// 1/[`AHZ`] seconds.
-pub type Comp = u16;
-
-/// `struct acct`: one accounting record, written to the file as its 64 bytes.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Acct {
-    /// `ac_comm`: command name, incl NUL.
-    pub ac_comm: [u8; _MAXCOMLEN],
-    /// `ac_utime`: user time.
-    pub ac_utime: Comp,
-    /// `ac_stime`: system time.
-    pub ac_stime: Comp,
-    /// `ac_etime`: elapsed time.
-    pub ac_etime: Comp,
-    /// `ac_io`: count of IO blocks.
-    pub ac_io: Comp,
-    /// `ac_btime`: starting time.
-    pub ac_btime: i64,
-    /// `ac_uid`: user id.
-    pub ac_uid: Uid,
-    /// `ac_gid`: group id.
-    pub ac_gid: Gid,
-    /// `ac_mem`: average memory usage.
-    pub ac_mem: u32,
-    /// `ac_tty`: controlling tty, or -1.
-    pub ac_tty: Dev,
-    /// `ac_pid`: process id.
-    pub ac_pid: Pid,
-    /// `ac_flag`: accounting flags.
-    pub ac_flag: u32,
-}
-
-sysdefs::abi_pod!(Acct {
-    ac_comm: [u8; _MAXCOMLEN],
-    ac_utime: Comp,
-    ac_stime: Comp,
-    ac_etime: Comp,
-    ac_io: Comp,
-    ac_btime: i64,
-    ac_uid: Uid,
-    ac_gid: Gid,
-    ac_mem: u32,
-    ac_tty: Dev,
-    ac_pid: Pid,
-    ac_flag: u32,
-});
-
-/// `AFORK`: fork'd but not exec'd.
-pub const AFORK: u32 = 0x0000_0001;
-/// `AMAP`: killed by syscall or stack mapping violation.
-pub const AMAP: u32 = 0x0000_0004;
-/// `ACORE`: dumped core.
-pub const ACORE: u32 = 0x0000_0008;
-/// `AXSIG`: killed by a signal.
-pub const AXSIG: u32 = 0x0000_0010;
-/// `APLEDGE`: killed due to pledge violation.
-pub const APLEDGE: u32 = 0x0000_0020;
-/// `ATRAP`: memory access violation.
-pub const ATRAP: u32 = 0x0000_0040;
-/// `AUNVEIL`: unveil access violation.
-pub const AUNVEIL: u32 = 0x0000_0080;
-/// `APINSYS`: killed by syscall pin violation.
-pub const APINSYS: u32 = 0x0000_0200;
-/// `ABTCFI`: BT CFI violation.
-pub const ABTCFI: u32 = 0x0000_0400;
-
-/// `AHZ`: 1/AHZ is the granularity of the data encoded in the `comp_t` fields. This is not
-/// necessarily equal to hz.
-pub const AHZ: u32 = 64;
 
 /// `MANTSIZE`: 13 bit mantissa.
 const MANTSIZE: u32 = 13;

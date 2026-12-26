@@ -153,6 +153,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::Pid;
+use sysdefs::proc::acct::{ABTCFI, ATRAP, AXSIG};
 use sysdefs::proc::wait::WCOREFLAG;
 use sysdefs::sig::siginfo::{ILL_BTCFI, SI_USER, Siginfo, Sigval};
 use sysdefs::sig::signal::{
@@ -184,13 +185,6 @@ const NSIG_LEN: usize = NSIG as usize;
 
 /// `PPAUSE` (`<sys/param.h>`): the priority of a pause (`sigsuspend`, `sigwait`).
 const PPAUSE: i32 = 40;
-
-/// `AXSIG` (`<sys/acct.h>`): killed by a signal.
-const AXSIG: u32 = 0x0000_0010;
-/// `ATRAP` (`<sys/acct.h>`): memory access violation.
-const ATRAP: u32 = 0x0000_0040;
-/// `ABTCFI` (`<sys/acct.h>`): BT CFI violation.
-const ABTCFI: u32 = 0x0000_0400;
 
 /// `SAS_NOCLDSTOP`: No SIGCHLD when children stop.
 pub const SAS_NOCLDSTOP: i32 = 0x01;
