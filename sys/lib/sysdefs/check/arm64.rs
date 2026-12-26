@@ -15689,6 +15689,9 @@ const _: () = {
         ND6_LLINFO_STALE = 2;
         ND6_LLINFO_DELAY = 3;
         ND6_LLINFO_PROBE = 4;
+        MAX_RTR_SOLICITATION_DELAY = 1;
+        RTR_SOLICITATION_INTERVAL = 4;
+        MAX_RTR_SOLICITATIONS = 3;
         ND6_INFINITE_LIFETIME = 0xffffffff;
     }
     // struct nd_ifinfo

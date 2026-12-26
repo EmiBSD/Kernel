@@ -288,15 +288,6 @@ const ND6_RECALC_REACHTM_INTERVAL: i32 = 60 * 120;
 /// `nd6_gctimer`: 1 day: garbage collection timer.
 pub const ND6_GCTIMER: i32 = 60 * 60 * 24;
 
-// protocol constants
-
-/// 1sec.
-pub const MAX_RTR_SOLICITATION_DELAY: i32 = 1;
-/// 4sec.
-pub const RTR_SOLICITATION_INTERVAL: i32 = 4;
-/// `MAX_RTR_SOLICITATIONS`.
-pub const MAX_RTR_SOLICITATIONS: i32 = 3;
-
 /// `LN_HOLD_QUEUE`: packets held per neighbor until resolved.
 pub const LN_HOLD_QUEUE: u32 = 10;
 /// `LN_HOLD_TOTAL`: packets held in all of the nd6 queues.
@@ -2073,6 +2064,9 @@ pub(crate) mod tests {
     use crate::time::tc::TIME_UPTIME;
     use sysdefs::net::mbuf::{M_DONTWAIT, MT_DATA};
     use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
+    use sysdefs::netinet6::nd6::{
+        MAX_RTR_SOLICITATION_DELAY, MAX_RTR_SOLICITATIONS, RTR_SOLICITATION_INTERVAL,
+    };
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x01];
     pub(crate) const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x02];

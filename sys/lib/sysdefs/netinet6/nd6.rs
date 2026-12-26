@@ -77,7 +77,7 @@
 /* <CODE> */
 //! Neighbor Discovery, `<netinet6/nd6.h>`'s userland part: the reachability states, the
 //! interface's ND parameters and the requests of `SIOCGIFINFO_IN6` and `SIOCGNBRINFO_IN6`
-//! (read by ndp(8)). The `_KERNEL` part is `bsd`'s `sys/netinet6/nd6.rs` until N6.5b.
+//! (read by ndp(8)). The `_KERNEL` part is `kernel::netinet6::nd6`'s.
 //!
 //! Upstream: sys/netinet6/nd6.h @ 3ce1f3f79392
 //! Upstream: sys/netinet6/nd6.c @ 3ce1f3f79392
@@ -88,6 +88,8 @@
 //!   with its `const` size; `bsd` keeps its copies until ND moves (N6.5b).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
+//! - N9.0.11: the three protocol constants of router solicitation, from
+//!   `kernel::netinet6::nd6`, values and types unchanged.
 
 use core::mem::size_of;
 
@@ -118,6 +120,15 @@ pub const ND6_LLINFO_STALE: i16 = 2;
 pub const ND6_LLINFO_DELAY: i16 = 3;
 /// `ND6_LLINFO_PROBE`.
 pub const ND6_LLINFO_PROBE: i16 = 4;
+
+// protocol constants
+
+/// 1sec.
+pub const MAX_RTR_SOLICITATION_DELAY: i32 = 1;
+/// 4sec.
+pub const RTR_SOLICITATION_INTERVAL: i32 = 4;
+/// `MAX_RTR_SOLICITATIONS`.
+pub const MAX_RTR_SOLICITATIONS: i32 = 3;
 
 /// `struct nd_ifinfo`: the Neighbor Discovery state of an interface.
 #[repr(C)]
