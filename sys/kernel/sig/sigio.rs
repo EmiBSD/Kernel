@@ -142,10 +142,11 @@ use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::proc::proc_::{PS_CONTROLT, PS_EXITING};
 
 use crate::assert::kpanic;
 use crate::proc::cred::CredRef;
-use crate::proc::{PS_CONTROLT, PS_EXITING, Pgrp, ProcGlue, Process, pgfind, prfind};
+use crate::proc::{Pgrp, ProcGlue, Process, pgfind, prfind};
 use crate::sig::{cansigio, prsignal};
 
 /// `M_SIGIO` (`<sys/malloc.h>`): sigio structures.

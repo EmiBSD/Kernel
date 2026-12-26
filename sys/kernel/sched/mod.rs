@@ -372,6 +372,10 @@ use core::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{FSCALE, FSHIFT, PZERO};
 use sysdefs::base::syslimits::{_MAXCOMLEN, NZERO};
+use sysdefs::proc::proc_::{
+    P_CPUPEG, P_INSCHED, P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER,
+    PS_PROFIL, PS_STOPPING, SONPROC, SRUN, SSLEEP, SSTOP,
+};
 use sysdefs::proc::resource::PRIO_MAX;
 use sysdefs::proc::sched::CPUSTATES;
 use sysdefs::time::_time::Timespec;
@@ -394,9 +398,8 @@ use crate::proc::fork::{Start, fork1_with};
 use crate::proc::resource::{cons_enter, cons_leave, sprod_enter, sprod_leave, tuagg_add_process};
 use crate::proc::thread::kthread_create_deferred;
 use crate::proc::{
-    FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, P_CPUPEG, P_INSCHED,
-    P_SINTR, P_SUSPSIG, P_TIMEOUT, P_TIMEOUTRAN, P_WEXIT, PS_ITIMER, PS_PROFIL, PS_STOPPING,
-    ProcGlue, SINGLE_SUSPEND, SONPROC, SRUN, SSLEEP, SSTOP, Thread,
+    FORK_IDLE, FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM, ProcGlue, SINGLE_SUSPEND,
+    Thread,
 };
 use crate::sig::{self, Sigctx};
 use crate::time::clock::{TimespecExt, hardclock_period, profclock_period, statclock, stathz};
@@ -2428,7 +2431,7 @@ pub fn sleep_setup<G: ProcGlue>(ident: usize, prio: i32, wmesg: &'static str) {
 
         #[cfg(feature = "diagnostic")]
         {
-            if p.p_flag.load(Ordering::Relaxed) & crate::proc::P_CANTSLEEP != 0 {
+            if p.p_flag.load(Ordering::Relaxed) & sysdefs::proc::proc_::P_CANTSLEEP != 0 {
                 kpanic(format_args!(
                     "sleep: {} failed insomnia",
                     core::str::from_utf8(&p.process().comm()).unwrap_or("?")

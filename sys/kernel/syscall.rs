@@ -161,6 +161,7 @@ use core::sync::atomic::Ordering;
 use hal::syscall::{Register, Rval};
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::acct::APINSYS;
+use sysdefs::proc::proc_::{P_OWEUPC, PS_PLEDGE};
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_sigreturn};
 
 use crate::assert::kpanic;
@@ -168,8 +169,8 @@ use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::proc::pledge::{pledge_fail_pinned, pledge_syscall};
 use crate::proc::{
-    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, COPYFAULT_TRIPPED, P_OWEUPC, PS_PLEDGE,
-    PinTable, ProcGlue, SINGLE_DEEP, SINGLE_UNWIND, Thread,
+    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, COPYFAULT_TRIPPED, PinTable, ProcGlue,
+    SINGLE_DEEP, SINGLE_UNWIND, Thread,
 };
 use crate::vm::fault::{FaultError, FaultWait, uvm_fault_pause, uvm_fault_with};
 use crate::vm::map::{Vmspace, uvm_map_inentry, uvm_map_inentry_sp};

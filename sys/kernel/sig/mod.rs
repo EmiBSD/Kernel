@@ -154,6 +154,12 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::Pid;
 use sysdefs::proc::acct::{ABTCFI, ATRAP, AXSIG};
+use sysdefs::proc::proc_::{
+    P_ALRMPEND, P_INSCHED, P_PROFPEND, P_SIGSUSPEND, P_SINTR, P_SUSPSIG, P_SUSPSINGLE,
+    P_TRACESINGLE, P_WEXIT, PS_CONTINUED, PS_CONTROLT, PS_COREDUMP, PS_EXITING, PS_NOBROADCASTKILL,
+    PS_PPWAIT, PS_SINGLEEXIT, PS_SINGLEUNWIND, PS_STOPPED, PS_STOPPING, PS_SUGID, PS_SYSTEM,
+    PS_TRACED, PS_TRAPPED, PS_WAITED, PS_WAITEVENT, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP,
+};
 use sysdefs::proc::wait::WCOREFLAG;
 use sysdefs::sig::siginfo::{ILL_BTCFI, SI_USER, Siginfo, Sigval};
 use sysdefs::sig::signal::{
@@ -169,12 +175,8 @@ use crate::assert::{kassert, kpanic};
 use crate::file::event::{NOTE_SIGNAL, knote_process_locked};
 use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::{
-    EXIT_NORMAL, EXIT_THREAD_NOCHECK, P_ALRMPEND, P_INSCHED, P_PROFPEND, P_SIGSUSPEND, P_SINTR,
-    P_SUSPSIG, P_SUSPSINGLE, P_TRACESINGLE, P_WEXIT, PS_CONTINUED, PS_CONTROLT, PS_COREDUMP,
-    PS_EXITING, PS_NOBROADCASTKILL, PS_PPWAIT, PS_SINGLEEXIT, PS_SINGLEUNWIND, PS_STOPPED,
-    PS_STOPPING, PS_SUGID, PS_SYSTEM, PS_TRACED, PS_TRAPPED, PS_WAITED, PS_WAITEVENT, Pgrp,
-    ProcGlue, Process, PsMtx, SDEAD, SIDL, SINGLE_DEEP, SINGLE_EXIT, SINGLE_MASK, SINGLE_SUSPEND,
-    SINGLE_UNWIND, SONPROC, SRUN, SSLEEP, SSTOP, Thread, pgfind, prfind, tfind_user_pinned,
+    EXIT_NORMAL, EXIT_THREAD_NOCHECK, Pgrp, ProcGlue, Process, PsMtx, SINGLE_DEEP, SINGLE_EXIT,
+    SINGLE_MASK, SINGLE_SUSPEND, SINGLE_UNWIND, Thread, pgfind, prfind, tfind_user_pinned,
     zombiefind,
 };
 use crate::sched::{self, NOWAKE, PUSER};

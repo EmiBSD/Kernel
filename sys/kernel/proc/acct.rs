@@ -145,11 +145,12 @@ use hal::sync::rwlock::Rwlocked;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::_MAXCOMLEN;
-use sysdefs::base::types::{Dev, Pid};
+use sysdefs::base::types::Dev;
 use sysdefs::file::fcntl::{FWRITE, O_APPEND};
 use sysdefs::fs::mount::Statfs;
 use sysdefs::fs::namei::UNVEIL_WRITE;
 use sysdefs::proc::acct::{AHZ, Acct, Comp};
+use sysdefs::proc::proc_::PS_CONTROLT;
 
 use crate::assert::kpanic;
 use crate::fs::lookup::ndinit;
@@ -158,7 +159,7 @@ use crate::fs::vnode::{IO_APPEND, IO_NOLIMIT, IO_UNIT, VBAD, VREG, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_close, vn_open, vn_rdwr};
 use crate::fs::vops::{Cred, VFS_STATFS, vop_unlock};
 use crate::proc::resource::{Tusage, calctsru, tuagg_get_process};
-use crate::proc::{PS_CONTROLT, ProcGlue, Process, Thread};
+use crate::proc::{ProcGlue, Process, Thread};
 use crate::time::clock;
 
 /// `MANTSIZE`: 13 bit mantissa.
@@ -580,6 +581,7 @@ mod tests {
     use std::sync::atomic::AtomicI64;
 
     use super::*;
+    use sysdefs::base::types::Pid;
 
     #[test]
     fn comp_t_encoding() {

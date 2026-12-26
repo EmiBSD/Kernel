@@ -104,8 +104,9 @@ use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::proc::pledge::PLEDGE_ERROR;
+use sysdefs::proc::proc_::PS_PLEDGE;
 
-use crate::proc::{PS_PLEDGE, ProcGlue, Thread};
+use crate::proc::{ProcGlue, Thread};
 use crate::vm::km::{KvMap, LegacyLend};
 use crate::vm::page::{
     PHYS_PAGES, SegPolicy, SegStrat, uvm_page_init, uvm_page_physload, uvm_page_test_reset,

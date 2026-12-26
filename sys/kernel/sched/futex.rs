@@ -582,7 +582,7 @@ mod tests {
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 
     use super::*;
-    use crate::proc::{P_INSCHED, Process, SSLEEP};
+    use crate::proc::Process;
     use crate::sched::tests::{SchedGlue, T, TABLES, VCPUS, run_as, setup, thread};
     use crate::testutil;
     use crate::vm::amap::amap_init;
@@ -594,6 +594,7 @@ mod tests {
         uvmspace_free,
     };
     use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
+    use sysdefs::proc::proc_::{P_INSCHED, SSLEEP};
 
     type G = SchedGlue;
 

@@ -147,9 +147,10 @@ use crate::base::panic;
 use crate::ddb::output::db_printf;
 use crate::ddb::var::ddb;
 use crate::dev::cons::cnputc;
-use crate::proc::{PS_CONTROLT, ProcGlue, SessionRef, Thread};
+use crate::proc::{ProcGlue, SessionRef, Thread};
 use crate::tty::{Tty, constty, session_tty, set_constty, tputchar, tputchar_try, ttycheckoutq};
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::proc_::PS_CONTROLT;
 
 // flags for kprintf
 

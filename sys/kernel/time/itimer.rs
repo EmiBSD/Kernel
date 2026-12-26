@@ -83,15 +83,13 @@ use hal::sync::klock;
 use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::Guarded;
 use sysdefs::base::types::Pid;
+use sysdefs::proc::proc_::{P_ALRMPEND, P_PROFPEND, P_SYSTEM, P_WEXIT, PS_EXITING, PS_ITIMER};
 use sysdefs::sig::signal::SIGALRM;
 use sysdefs::time::_time::{Itimerspec, Timespec};
 use sysdefs::time::time_::{ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, Itimerval, Timeval};
 
 use crate::assert::kassert;
-use crate::proc::{
-    P_ALRMPEND, P_PROFPEND, P_SYSTEM, P_WEXIT, PS_EXITING, PS_ITIMER, ProcGlue, Process, Thread,
-    prfind,
-};
+use crate::proc::{ProcGlue, Process, Thread, prfind};
 use crate::sig::prsignal;
 use crate::time::clock::{TimespecExt, TimevalExt, hardclock_period};
 use crate::time::clockintr::{Clockrequest, clockrequest_advance};

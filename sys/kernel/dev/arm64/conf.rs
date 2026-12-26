@@ -1240,7 +1240,6 @@ mod tests {
     use crate::file::{DTYPE_VNODE, FileGlue, FileRef, fnew};
     use crate::fs::spec::CLONE_SHIFT;
     use crate::fs::vnode::VBLK;
-    use crate::proc::PS_PLEDGE;
     use crate::proc::pledge::pledge_ioctl;
     use sysdefs::dev::audioio::{
         AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
@@ -1256,6 +1255,7 @@ mod tests {
         PLEDGE_AUDIO, PLEDGE_BPF, PLEDGE_DISKLABEL, PLEDGE_ERROR, PLEDGE_PF, PLEDGE_RPATH,
         PLEDGE_STDIO, PLEDGE_TTY, PLEDGE_WPATH,
     };
+    use sysdefs::proc::proc_::PS_PLEDGE;
 
     /// A thread of a process pledged to `promises` (plus "error").
     fn pledged(promises: u64) -> &'static Thread<TestGlue> {

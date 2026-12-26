@@ -230,6 +230,7 @@ use sysdefs::file::filedesc::{
 };
 use sysdefs::file::filio::{FIOASYNC, FIOCLEX, FIOGETOWN, FIONBIO, FIONCLEX, FIOSETOWN};
 use sysdefs::file::stat::Stat;
+use sysdefs::proc::proc_::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC};
 use sysdefs::proc::resource::RLIMIT_NOFILE;
 use sysdefs::proc::unistd::{_PC_PIPE_BUF, SEEK_CUR, SEEK_SET};
 
@@ -247,7 +248,7 @@ use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VCHR, VFIFO, VISTTY, Vnode, vn_lo
 use crate::fs::vops::{vop_advlock, vop_pathconf, vop_unlock};
 use crate::net::sockbuf::SS_DNS;
 use crate::proc::pledge::{pledge_fcntl, pledge_flock, pledge_ioctl};
-use crate::proc::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Process, Thread, suser};
+use crate::proc::{ProcGlue, Process, Thread, suser};
 
 /// `NDREDUCE(x)`: the number of 32-bit words `x` bits need.
 pub const fn ndreduce(x: usize) -> usize {

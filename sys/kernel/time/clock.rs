@@ -151,8 +151,8 @@ use hal::bridges::AlreadyRegistered;
 pub use crate::time::tc::{getnanouptime, nanoboottime, nanotime, nanouptime};
 
 use crate::assert::{kassert, kpanic};
-use crate::proc::resource::{TU_ITICKS, TU_STICKS, TU_UTICKS, UWord};
-use crate::proc::{P_SYSTEM, ProcGlue, Thread};
+use crate::proc::resource::UWord;
+use crate::proc::{ProcGlue, Thread};
 use crate::time::clockintr::{Clockrequest, clockrequest_advance, clockrequest_advance_random};
 use hal::arch::current::param::PAGE_SHIFT;
 use hal::cpu::clock::ClockFrame;
@@ -160,6 +160,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::kernel::HZ;
 use sysdefs::base::syslimits::NZERO;
+use sysdefs::proc::proc_::{P_SYSTEM, TU_ITICKS, TU_STICKS, TU_UTICKS};
 use sysdefs::proc::sched::{CP_IDLE, CP_INTR, CP_NICE, CP_SPIN, CP_SYS, CP_USER};
 use sysdefs::time::_time::Timespec;
 use sysdefs::time::time_::{Bintime, Timeval};

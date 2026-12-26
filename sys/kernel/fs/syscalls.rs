@@ -192,6 +192,7 @@ use sysdefs::proc::pledge::{
     PLEDGE_CHOWN, PLEDGE_CPATH, PLEDGE_DPATH, PLEDGE_FATTR, PLEDGE_RPATH, PLEDGE_TTY,
     PLEDGE_UNVEIL, PLEDGE_WPATH,
 };
+use sysdefs::proc::proc_::{PS_CHROOT, PS_PLEDGE};
 use sysdefs::proc::resource::RLIMIT_FSIZE;
 use sysdefs::proc::unistd::{R_OK, SEEK_SET, W_OK, X_OK};
 use sysdefs::sig::signal::SIGXFSZ;
@@ -241,7 +242,7 @@ use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileRef, LockOwner, 
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_refresh};
 use crate::proc::resource::lim_cur_proc;
-use crate::proc::{PS_CHROOT, PS_PLEDGE, ProcGlue, SINGLE_UNWIND, Thread, suser};
+use crate::proc::{ProcGlue, SINGLE_UNWIND, Thread, suser};
 use crate::sig::{psignal, single_thread_clear, single_thread_set};
 use crate::syscall::refreshcreds;
 use crate::vm::vnode::{uvm_vnp_sync, uvm_vnp_uncache};

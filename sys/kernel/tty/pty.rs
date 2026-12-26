@@ -123,6 +123,7 @@ use sysdefs::file::filio::FIONREAD;
 use sysdefs::file::stat::{ALLPERMS, S_IRUSR, S_IWGRP, S_IWUSR};
 use sysdefs::fs::mount::MNT_RDONLY;
 use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
+use sysdefs::proc::proc_::PS_PPWAIT;
 use sysdefs::sig::signal::{NSIG, SIGINFO, SIGTTIN};
 
 use crate::assert::kpanic;
@@ -142,7 +143,7 @@ use crate::fs::subr::{vattr_null, vput, vrele};
 use crate::fs::vnode::{REVOKEALL, VA_UTIMES_NULL, VALIASED, VCHR, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_open, vop_revoke, vop_setattr, vop_unlock};
 use crate::proc::cred::crget;
-use crate::proc::{I32Word, PS_PPWAIT, ProcGlue, Thread, U8Word, suser};
+use crate::proc::{I32Word, ProcGlue, Thread, U8Word, suser};
 use crate::sig::{pgsignal, sigismasked};
 use crate::time::tc::getnanotime;
 use crate::tty::{

@@ -15984,6 +15984,73 @@ const _: () = {
     }
 };
 
+// proc/proc_.rs: sys/proc.h
+const _: () = {
+    use crate::proc::proc_::*;
+
+    c_value! {
+        TU_UTICKS = 0;
+        TU_STICKS = 1;
+        TU_ITICKS = 2;
+        TU_TICKS_COUNT = 3;
+        PS_CONTROLT = 1;
+        PS_EXEC = 2;
+        PS_INEXEC = 4;
+        PS_EXITING = 8;
+        PS_SUGID = 16;
+        PS_SUGIDEXEC = 32;
+        PS_PPWAIT = 64;
+        PS_ISPWAIT = 128;
+        PS_PROFIL = 256;
+        PS_TRACED = 512;
+        PS_WAITED = 1024;
+        PS_COREDUMP = 2048;
+        PS_SINGLEEXIT = 4096;
+        PS_SINGLEUNWIND = 8192;
+        PS_NOZOMBIE = 16384;
+        PS_STOPPING = 32768;
+        PS_SYSTEM = 0x10000;
+        PS_EMBRYO = 0x20000;
+        PS_ZOMBIE = 0x40000;
+        PS_NOBROADCASTKILL = 0x80000;
+        PS_PLEDGE = 0x100000;
+        PS_EXECPLEDGE = 0x400000;
+        PS_ORPHAN = 0x800000;
+        PS_CHROOT = 0x1000000;
+        PS_ITIMER = 0x4000000;
+        PS_WAITEVENT = 0x10000000;
+        PS_CONTINUED = 0x20000000;
+        PS_STOPPED = 0x40000000;
+        PS_TRAPPED = 0x80000000;
+        PS_FLAGS_INHERITED_ON_FORK = 0x1500030;
+        SIDL = 1;
+        SRUN = 2;
+        SSLEEP = 3;
+        SSTOP = 4;
+        SZOMB = 5;
+        SDEAD = 6;
+        SONPROC = 7;
+        P_INKTR = 1;
+        P_PROFPEND = 2;
+        P_ALRMPEND = 4;
+        P_SIGSUSPEND = 8;
+        P_CANTSLEEP = 16;
+        P_INSCHED = 32;
+        P_SINTR = 128;
+        P_SYSTEM = 512;
+        P_TIMEOUT = 1024;
+        P_TIMEOUTRAN = 2048;
+        P_TRACESINGLE = 4096;
+        P_WEXIT = 8192;
+        P_OWEUPC = 32768;
+        P_SUSPSINGLE = 0x80000;
+        P_THREAD = 0x4000000;
+        P_SUSPSIG = 0x8000000;
+        P_CPUPEG = 0x40000000;
+        THREAD_PID_OFFSET = 0x186a0;
+    }
+};
+
 // proc/reboot.rs: sys/reboot.h
 const _: () = {
     use crate::proc::reboot::*;

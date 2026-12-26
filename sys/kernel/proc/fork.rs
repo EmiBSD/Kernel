@@ -159,6 +159,11 @@ use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Pid, Uid};
+use sysdefs::proc::proc_::{
+    P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM, P_THREAD, PS_CHROOT, PS_CONTROLT, PS_EMBRYO,
+    PS_EXECPLEDGE, PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT,
+    PS_PROFIL, PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, SIDL, THREAD_PID_OFFSET,
+};
 use sysdefs::proc::resource::RLIMIT_NPROC;
 use sysdefs::proc::unistd::Tfork;
 use sysdefs::sig::signal::{SIGSEGV, SIGTRAP};
@@ -184,11 +189,8 @@ use crate::proc::pledge::pledge_fork;
 use crate::proc::resource::{PlimitRef, lim_fork};
 use crate::proc::{
     FORK_FORK, FORK_IDLE, FORK_NOZOMBIE, FORK_PPWAIT, FORK_PTRACE, FORK_SHAREFILES, FORK_SHAREVM,
-    FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, P_CPUPEG, P_SUSPSIG, P_SUSPSINGLE, P_SYSTEM,
-    P_THREAD, PID_MAX, PS_CHROOT, PS_CONTROLT, PS_EMBRYO, PS_EXECPLEDGE,
-    PS_FLAGS_INHERITED_ON_FORK, PS_ISPWAIT, PS_NOZOMBIE, PS_PLEDGE, PS_PPWAIT, PS_PROFIL,
-    PS_STOPPING, PS_SUGID, PS_SUGIDEXEC, PS_SYSTEM, PS_TRACED, PinTable, ProcGlue, Process,
-    ProcessRef, SIDL, THREAD_PID_OFFSET, TID_MASK, Thread,
+    FORK_SYSTEM, FORK_VFORK, MAXPROCESS, MAXTHREAD, PID_MAX, PinTable, ProcGlue, Process,
+    ProcessRef, TID_MASK, Thread,
 };
 use crate::time::clock;
 use crate::vm::map::Vmspace;

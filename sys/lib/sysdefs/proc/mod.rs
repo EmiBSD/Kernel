@@ -32,6 +32,8 @@ pub mod machdep;
 #[forbid(unsafe_code)]
 pub mod pledge;
 #[forbid(unsafe_code)]
+pub mod proc_;
+#[forbid(unsafe_code)]
 pub mod reboot;
 #[forbid(unsafe_code)]
 pub mod resource;

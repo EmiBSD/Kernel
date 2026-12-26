@@ -237,8 +237,8 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
 use sysdefs::file::event::{
     EV_ADD, EV_CLEAR, EV_DELETE, EV_DISABLE, EV_DISPATCH, EV_ENABLE, EV_EOF, EV_ERROR, EV_FLAG1,
-    EV_ONESHOT, EV_RECEIPT, EV_SYSFLAGS, EVFILT_EXCEPT, EVFILT_READ, EVFILT_SYSCOUNT, EVFILT_USER,
-    EVFILT_WRITE, Kevent, NOTE_ABSTIME, NOTE_CHILD, NOTE_EXEC, NOTE_EXIT, NOTE_FFAND, NOTE_FFCOPY,
+    EV_ONESHOT, EV_RECEIPT, EV_SYSFLAGS, EVFILT_EXCEPT, EVFILT_READ, EVFILT_SYSCOUNT, EVFILT_WRITE,
+    Kevent, NOTE_ABSTIME, NOTE_CHILD, NOTE_EXEC, NOTE_EXIT, NOTE_FFAND, NOTE_FFCOPY,
     NOTE_FFCTRLMASK, NOTE_FFLAGSMASK, NOTE_FFNOP, NOTE_FFOR, NOTE_FORK, NOTE_MSECONDS,
     NOTE_NSECONDS, NOTE_PCTRLMASK, NOTE_SECONDS, NOTE_TRACK, NOTE_TRACKERR, NOTE_TRIGGER,
     NOTE_USECONDS,
@@ -247,6 +247,7 @@ use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC};
 use sysdefs::file::filedesc::UF_EXCLOSE;
 use sysdefs::file::stat::{S_IFIFO, Stat};
 use sysdefs::proc::pledge::PLEDGE_PROC;
+use sysdefs::proc::proc_::PS_EXITING;
 use sysdefs::proc::wait::w_exitcode;
 use sysdefs::sig::signal::NSIG;
 use sysdefs::time::_time::Timespec;
@@ -271,8 +272,8 @@ use crate::file::uio::Uio;
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
 use crate::proc::pledge::{pledge_fail, pledged};
 use crate::proc::{
-    I16Word, I64Word, PID_MAX, PS_EXITING, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word,
-    UidCounts, UsizeWord, prfind, uid_counts,
+    I16Word, I64Word, PID_MAX, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word, UidCounts,
+    UsizeWord, prfind, uid_counts,
 };
 use crate::time::clock;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -3846,7 +3847,7 @@ pub fn test_knote<G: ProcGlue>(kq: &KqRef<G>, ident: usize) -> KnHold<G> {
     *kn.status_mut(&mut g) = KN_PROCESSING;
     kn.kn_fop.set(Some(&Kqueue::<G>::TEST_FILTOPS));
     kn.kn_kevent.ident.set(ident);
-    kn.kn_kevent.filter.set(EVFILT_USER);
+    kn.kn_kevent.filter.set(sysdefs::file::event::EVFILT_USER);
     knote_attach(&mut g, kn)
 }
 
@@ -3879,6 +3880,7 @@ pub(crate) mod tests {
     use crate::proc::resource::{Plimit, PlimitRef};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData};
+    use sysdefs::file::event::EVFILT_USER;
     use sysdefs::file::event::{EVFILT_AIO, EVFILT_PROC, EVFILT_SIGNAL, EVFILT_TIMER, ev_set};
     use sysdefs::proc::pledge::PLEDGE_STDIO;
     use sysdefs::proc::resource::RLIMIT_NOFILE;

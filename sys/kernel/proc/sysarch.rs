@@ -86,9 +86,10 @@
 use core::sync::atomic::Ordering;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::proc_::PS_PLEDGE;
 
 use crate::proc::pledge::pledge_fail;
-use crate::proc::{PS_PLEDGE, ProcGlue, Thread};
+use crate::proc::{ProcGlue, Thread};
 
 /// `sys_sysarch` (`sys_machdep.c`): the machine-dependent operations of `sysarch(2)`. A
 /// pledged process is refused through `pledge_fail` before `op` is looked at; arm64 has no

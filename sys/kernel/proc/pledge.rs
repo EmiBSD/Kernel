@@ -155,6 +155,7 @@ use sysdefs::proc::machdep::MachdepNames;
     reason = "pledge.h's promises, named as the C names them"
 )]
 use sysdefs::proc::pledge::*;
+use sysdefs::proc::proc_::{PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE};
 #[allow(
     clippy::wildcard_imports,
     reason = "syscall.h's numbers, named as the C names them"
@@ -175,10 +176,7 @@ use sysdefs::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, V
 
 use super::cred::groupmember;
 use super::exec::M_TEMP;
-use super::{
-    PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread,
-    U64Word,
-};
+use super::{ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread, U64Word};
 use crate::assert::kpanic;
 use crate::base::prf::Str;
 use crate::dev::audio::AudioDev;
@@ -1543,8 +1541,7 @@ pub(crate) mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::sysarch::sys_sysarch;
     use crate::proc::{
-        P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP, enternewpgrp, pgrp_alloc,
-        process_alloc, procinit, session_alloc, thread_alloc,
+        enternewpgrp, pgrp_alloc, process_alloc, procinit, session_alloc, thread_alloc,
     };
     use crate::sig::{setsigvec, siginit, test_sigacts};
     use crate::testutil::{self, TestFileData, test_vnode};
@@ -1552,6 +1549,7 @@ pub(crate) mod tests {
     use crate::tty::{TtyRef, ttioctl, ttsetwater, ttychars, ttymalloc};
     use sysdefs::dev::termios::{TIOCOUTQ, TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
     use sysdefs::dev::tty::{TS_CARR_ON, TS_ISOPEN};
+    use sysdefs::proc::proc_::{P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP};
 
     /// A glue that pins its threads, as `bsd`'s does.
     mod glue {

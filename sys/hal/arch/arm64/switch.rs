@@ -173,11 +173,12 @@ use crate::arch::arm64::include::tcb::__aarch64_set_tcb;
 use crate::arch::arm64::pmap::Backend;
 use crate::arch::arm64::syscall::set_return;
 use crate::assert::hal_panic;
-use crate::cpu::thread::{MachineSlot, SONPROC, UserStart};
+use crate::cpu::thread::{MachineSlot, UserStart};
 use crate::cpu::usertrap::UserExit;
 use crate::cpu::{CORE_CURPCB, CORE_CURPROC};
 use crate::vm::pmap::{Pmap, PmapBackend};
 use sysdefs::base::types::Register;
+use sysdefs::proc::proc_::SONPROC;
 
 /// `UPAGES`: the u-area's pages (arm64 `<machine/param.h>`; `bsd`'s `param.rs` asserts it).
 pub const UPAGES: usize = 6;

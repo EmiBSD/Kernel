@@ -291,6 +291,7 @@ use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
 use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
+use sysdefs::proc::proc_::{P_WEXIT, PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_PPWAIT, SONPROC, SRUN};
 use sysdefs::sig::signal::{
     SIGHUP, SIGINFO, SIGINT, SIGIO, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
 };
@@ -312,8 +313,8 @@ use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VREAD, vn_lock};
 use crate::fs::vops::{Cred, vop_access, vop_unlock};
 use crate::proc::resource::{Tusage, calctsru, tuagg_sumup};
 use crate::proc::{
-    I16Word, I32Word, I64Word, NO_PID, P_WEXIT, PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_PPWAIT,
-    PgrpRef, ProcGlue, Process, SONPROC, SRUN, SessionRef, Thread, U8Word, pgfind, prfind,
+    I16Word, I32Word, I64Word, NO_PID, PgrpRef, ProcGlue, Process, SessionRef, Thread, U8Word,
+    pgfind, prfind,
 };
 use crate::sched::NOWAKE;
 use crate::sig::{pgsignal, prsignal, sigismasked, sigpending};

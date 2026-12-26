@@ -184,6 +184,11 @@ use sysdefs::base::syslimits::{ARG_MAX, NGROUPS_MAX};
 use sysdefs::base::types::{Dev, Pid};
 use sysdefs::dev::disklabel::{MAXPARTITIONS, RAW_PART};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
+use sysdefs::proc::proc_::{
+    PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_INEXEC, PS_NOBROADCASTKILL, PS_PLEDGE, PS_SYSTEM,
+    PS_ZOMBIE, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP, THREAD_PID_OFFSET, TU_ITICKS, TU_STICKS,
+    TU_UTICKS,
+};
 use sysdefs::proc::resource::RLIMIT_RSS;
 use sysdefs::proc::sched::{CPUSTATES, CPUSTATS_ONLINE, Cpustats};
 use sysdefs::proc::sysctl::{
@@ -218,12 +223,8 @@ use crate::assert::kpanic;
 use crate::base::vers;
 use crate::file::uio::UioMove;
 use crate::proc::pledge::pledge_sysctl;
-use crate::proc::resource::{TU_ITICKS, TU_STICKS, TU_UTICKS, Tusage};
-use crate::proc::{
-    PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_INEXEC, PS_NOBROADCASTKILL, PS_PLEDGE, PS_SYSTEM,
-    PS_ZOMBIE, ProcGlue, Process, PsMtx, SDEAD, SIDL, SONPROC, SRUN, SSLEEP, SSTOP,
-    THREAD_PID_OFFSET, Thread, prfind, suser,
-};
+use crate::proc::resource::Tusage;
+use crate::proc::{ProcGlue, Process, PsMtx, Thread, prfind, suser};
 use crate::sched::SchedCpu;
 use crate::time::{UTC_OFFSET, resettodr};
 use crate::vm::map::{VmMap, VmspaceRef};

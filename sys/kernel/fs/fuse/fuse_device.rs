@@ -884,12 +884,12 @@ mod tests {
         stats,
     };
     use crate::fs::testfs::TestGlue;
-    use crate::proc::THREAD_PID_OFFSET;
     use sysdefs::file::event::EVFILT_VNODE;
     use sysdefs::fs::fusebuf::{
         FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPEN, FUSE_READ, FuseAttrOut, FuseEntryOut, FuseForgetIn,
         FuseGetattrIn, FuseInitIn, FuseOpenOut, FuseReadIn,
     };
+    use sysdefs::proc::proc_::THREAD_PID_OFFSET;
 
     type G = TestGlue;
 

@@ -170,6 +170,10 @@ use sysdefs::proc::acct::AFORK;
 use sysdefs::proc::exec::PsStrings;
 use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
 use sysdefs::proc::pledge::PLEDGE_EXEC;
+use sysdefs::proc::proc_::{
+    PS_EXEC, PS_EXECPLEDGE, PS_INEXEC, PS_ISPWAIT, PS_PLEDGE, PS_PPWAIT, PS_SUGID, PS_SUGIDEXEC,
+    PS_TRACED, PS_WAITEVENT,
+};
 use sysdefs::proc::resource::RLIMIT_DATA;
 use sysdefs::sig::signal::{SIGABRT, SIGTRAP};
 use sysdefs::time::_time::Timespec;
@@ -206,9 +210,8 @@ use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds};
 use crate::proc::pledge::pledge_refresh;
 use crate::proc::prot::proc_cansugid;
 use crate::proc::{
-    EXIT_NORMAL, PS_EXEC, PS_EXECPLEDGE, PS_INEXEC, PS_ISPWAIT, PS_PLEDGE, PS_PPWAIT, PS_SUGID,
-    PS_SUGIDEXEC, PS_TRACED, PS_WAITEVENT, PSI_NOBTCFI, PSI_PROFILE, PSI_WXNEEDED, PinTable,
-    ProcGlue, Process, SINGLE_DEEP, SINGLE_EXIT, SINGLE_UNWIND, Thread,
+    EXIT_NORMAL, PSI_NOBTCFI, PSI_PROFILE, PSI_WXNEEDED, PinTable, ProcGlue, Process, SINGLE_DEEP,
+    SINGLE_EXIT, SINGLE_UNWIND, Thread,
 };
 use crate::sched::wakeup_n;
 use crate::sig::{execsigs, psignal, single_thread_clear, single_thread_set};
@@ -1596,9 +1599,9 @@ mod tests {
     use crate::proc::exec_elf::testelf::static_pie;
     use crate::proc::pledge::restrict;
     use crate::proc::prot::sys_setresuid;
-    use crate::proc::{P_SUSPSINGLE, SSLEEP, SSTOP};
     use crate::testutil;
     use sysdefs::file::filedesc::UF_EXCLOSE;
+    use sysdefs::proc::proc_::{P_SUSPSINGLE, SSLEEP, SSTOP};
     use sysdefs::proc::resource::RLIMIT_STACK;
 
     const W: usize = size_of::<usize>();

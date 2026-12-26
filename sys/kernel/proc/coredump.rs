@@ -103,12 +103,13 @@ use sysdefs::base::types::{Off, Pid};
 use sysdefs::file::fcntl::{FWRITE, O_CREAT, O_NOFOLLOW, O_NONBLOCK};
 use sysdefs::file::stat::{S_IRUSR, S_IWUSR};
 use sysdefs::proc::acct::ACORE;
+use sysdefs::proc::proc_::{PS_COREDUMP, PS_SUGID, PS_SUGIDEXEC};
 use sysdefs::proc::resource::RLIMIT_CORE;
 use sysdefs::sig::signal::{SIGKILL, sigmask};
 
 use super::coredump_elf::{CoreImage, coredump_elf};
 use super::cred::CredRef;
-use super::{PS_COREDUMP, PS_SUGID, PS_SUGIDEXEC, ProcGlue, Thread, suser};
+use super::{ProcGlue, Thread, suser};
 use crate::base::log::LOG_ERR;
 use crate::base::prf::{Str, snprintf};
 use crate::file::uio::UioRw;
@@ -514,12 +515,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::fs::testfs::{self, Kind, ROOT, TestGlue, tree_add, tree_find};
     use crate::fs::vops::vop_unlock;
-    use crate::proc::P_WEXIT;
     use crate::proc::cred::Ucred;
     use crate::proc::exec::testexec::Fx;
     use crate::sig::sigexit_dump;
     use crate::testutil::USER_BASE;
     use sysdefs::proc::acct::AXSIG;
+    use sysdefs::proc::proc_::P_WEXIT;
 
     std::thread_local! {
         /// What this thread's `core_yield` runs: the other threads' work meanwhile.

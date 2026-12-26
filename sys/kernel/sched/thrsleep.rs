@@ -460,9 +460,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::proc::{P_INSCHED, Process, SSLEEP};
+    use crate::proc::Process;
     use crate::sched::tests::{SchedGlue, T, TABLES, VCPUS, run_as, setup, thread};
     use crate::testutil;
+    use sysdefs::proc::proc_::{P_INSCHED, SSLEEP};
     use sysdefs::time::_time::CLOCK_MONOTONIC;
 
     type G = SchedGlue;

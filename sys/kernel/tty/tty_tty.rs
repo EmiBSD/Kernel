@@ -94,6 +94,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Dev;
 use sysdefs::dev::termios::{TIOCCHKVERAUTH, TIOCCLRVERAUTH, TIOCNOTTY, TIOCSCTTY, TIOCSETVERAUTH};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::proc::proc_::PS_CONTROLT;
 
 use super::Tty;
 use crate::dev::conf::{CharDevice, DevKind};
@@ -102,7 +103,7 @@ use crate::file::uio::Uio;
 use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, Vnode, vn_lock};
 use crate::fs::vops::{Cred, vop_ioctl, vop_kqfilter, vop_open, vop_read, vop_unlock, vop_write};
-use crate::proc::{PS_CONTROLT, ProcGlue, Thread, suser, verauth_clear, verauth_set};
+use crate::proc::{ProcGlue, Thread, suser, verauth_clear, verauth_set};
 
 /// `/dev/tty`'s row of the device switch, `cdev_ctty_init(1,ctty)`.
 pub struct CttyDev<G>(PhantomData<fn() -> G>);

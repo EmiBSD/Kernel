@@ -152,6 +152,7 @@ use sysdefs::file::stat::{
     S_BLKSIZE, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG, S_IFSOCK, Stat,
 };
 use sysdefs::fs::mount::{MNT_RDONLY, MNT_SYNCHRONOUS};
+use sysdefs::proc::proc_::PS_SINGLEEXIT;
 use sysdefs::proc::resource::RLIMIT_FSIZE;
 use sysdefs::proc::unistd::{SEEK_CUR, SEEK_END, SEEK_SET};
 use sysdefs::sig::signal::SIGXFSZ;
@@ -178,9 +179,7 @@ use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg};
 use crate::file::{FIF_HASLOCK, FO_POSITION, File, FileGlue, FileOps};
 use crate::proc::coredump::core_killed;
 use crate::proc::exec::M_TEMP;
-use crate::proc::{
-    COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, PS_SINGLEEXIT, ProcGlue, Thread,
-};
+use crate::proc::{COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, ProcGlue, Thread};
 use crate::syscall::uvm_user_fault;
 use crate::vm::fault::uvm_fault_pause;
 use crate::vm::map::Vmspace;

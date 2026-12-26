@@ -69,6 +69,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::sync::klock;
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::proc_::PS_CONTROLT;
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use super::machine::db_enter;
@@ -80,7 +81,7 @@ use super::var::{
 use crate::base::panic::{DB_CONSOLE, DB_PANIC};
 use crate::base::sysctl::{SECURELEVEL, SysctlReq, bounded_arr, int_bounded, int_lower, rdint};
 use crate::dev::cons::cn_tab;
-use crate::proc::{PS_CONTROLT, ProcGlue, Thread};
+use crate::proc::{ProcGlue, Thread};
 use crate::tty::session_tty;
 
 /// `ddb.panic` and `ddb.console`: once the securelevel is raised the value can only be lowered,

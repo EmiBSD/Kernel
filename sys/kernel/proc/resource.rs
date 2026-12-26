@@ -176,6 +176,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{MAXUPRC, NOFILE, NOFILE_MAX};
 use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::{Id, Pid, Rlim};
+use sysdefs::proc::proc_::{TU_ITICKS, TU_STICKS, TU_TICKS_COUNT, TU_UTICKS};
 use sysdefs::proc::resource::{
     PRIO_MAX, PRIO_MIN, PRIO_PGRP, PRIO_PROCESS, PRIO_USER, RLIM_INFINITY, RLIM_NLIMITS,
     RLIMIT_CPU, RLIMIT_DATA, RLIMIT_MEMLOCK, RLIMIT_NOFILE, RLIMIT_NPROC, RLIMIT_RSS, RLIMIT_STACK,
@@ -196,15 +197,6 @@ use hal::vm::param::{round_page, trunc_page};
 
 use crate::assert::{kassert, kpanic};
 use crate::proc::{MAXPROCESS, ProcGlue, Process, ProcessRef, PsMtx, Thread};
-
-/// `TU_UTICKS`: statclock hits in user mode.
-pub const TU_UTICKS: usize = 0;
-/// `TU_STICKS`: statclock hits in system mode.
-pub const TU_STICKS: usize = 1;
-/// `TU_ITICKS`: statclock hits processing intr.
-pub const TU_ITICKS: usize = 2;
-/// `TU_TICKS_COUNT`.
-pub const TU_TICKS_COUNT: usize = 3;
 
 /// `struct plimit`: the limits a process and its threads read, shared copy-on-write after
 /// fork. Plain data: built as a value and placed ([`PlimitRef::new`]), never written once

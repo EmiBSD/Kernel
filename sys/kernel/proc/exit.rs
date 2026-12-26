@@ -97,6 +97,11 @@ use core::ptr;
 use core::sync::atomic::Ordering;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
+use sysdefs::proc::proc_::{
+    P_SYSTEM, P_THREAD, P_WEXIT, PS_CONTINUED, PS_EXITING, PS_ISPWAIT, PS_NOZOMBIE, PS_ORPHAN,
+    PS_PPWAIT, PS_PROFIL, PS_STOPPED, PS_STOPPING, PS_TRACED, PS_TRAPPED, PS_WAITED, PS_WAITEVENT,
+    PS_ZOMBIE, SDEAD,
+};
 use sysdefs::proc::resource::Rusage;
 use sysdefs::proc::wait::{
     _WCONTINUED, Idtype, P_ALL, P_PGID, P_PID, WAIT_ANY, WAIT_MYPGRP, WCONTINUED, WEXITED, WNOHANG,
@@ -115,10 +120,7 @@ use crate::assert::{kassert, kpanic};
 use crate::proc::fork::{NPROCESSES, NTHREADS, freepid};
 use crate::proc::resource::{RusageAtomic, calcru, ruadd};
 use crate::proc::{
-    EXIT_NORMAL, EXIT_THREAD, P_SYSTEM, P_THREAD, P_WEXIT, PS_CONTINUED, PS_EXITING, PS_ISPWAIT,
-    PS_NOZOMBIE, PS_ORPHAN, PS_PPWAIT, PS_PROFIL, PS_STOPPED, PS_STOPPING, PS_TRACED, PS_TRAPPED,
-    PS_WAITED, PS_WAITEVENT, PS_ZOMBIE, ProcGlue, Process, ProcessRef, PsMtx, SDEAD, SINGLE_EXIT,
-    Thread,
+    EXIT_NORMAL, EXIT_THREAD, ProcGlue, Process, ProcessRef, PsMtx, SINGLE_EXIT, Thread,
 };
 use crate::sig::{SAS_NOCLDWAIT, SignalType};
 
