@@ -49,8 +49,9 @@
 //!   of `kernel` only `kernel::base::init::start` and its two argument types (`AbiInfo` and
 //!   `kernel::base::vers::Vers`); of `hal` only `hal::boot::LoaderArgs` and `KernelStartFn`; no
 //!   other crate but `core` and, for the host's `main`, `std`. No `as` in a `use`, no glob.
-//! - S3: no `loop`, `while` or `for`, no cell, atomic or lock type, no `dyn`, no `static` but of
-//!   type `AbiInfo` or `Vers`.
+//! - S3: no `loop`, `while` or `for`; no `if`, `match` or `else` but in the host's `main` (the one
+//!   under `#[cfg(not(target_os = "none"))]`, in no kernel image); no cell, atomic or lock type, no
+//!   `dyn`, no `static` but of type `AbiInfo` or `Vers`.
 //! - S4: the image depends on `abi`, `entry`, `hal` and `kernel` only, and no crate under `sys/`
 //!   depends on it. `build.rs`, a program of the build's host, is outside S1 to S3.
 //! - H7 (`hal-check`, R1): `Arrival`, `SyncTrap` and `IdRead` are named outside `sys/hal/` only
@@ -408,6 +409,29 @@ fn check_image_manifest(path: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
+/// The tokens of the host's `main` of the image's root, `#[cfg(not(target_os = "none"))] fn main`:
+/// it is in no kernel image, so S3 lets it branch. Empty when `path` has none.
+fn host_main(path: &str, toks: &[Tok]) -> std::ops::Range<usize> {
+    if path != IMAGE_MAIN {
+        return 0..0;
+    }
+    let head = lex_pos("#[cfg(not(target_os = \"none\"))]\nfn main() {").toks;
+    let Some(start) = toks.windows(head.len()).position(|w| w == head) else {
+        return 0..0;
+    };
+    let mut depth = 1;
+    let mut end = start + head.len();
+    while end < toks.len() && depth > 0 {
+        match toks[end] {
+            Tok::Punct('{') => depth += 1,
+            Tok::Punct('}') => depth -= 1,
+            _ => {}
+        }
+        end += 1;
+    }
+    start..end
+}
+
 /// S1 to S3 on one of the image's `.rs` files.
 fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
     let lx = lex_pos(text);
@@ -421,6 +445,7 @@ fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
             "S1: the root has no #![deny(unsafe_code)]",
         ));
     }
+    let host_main = host_main(path, toks);
     let mut in_use = false;
     for (k, t) in toks.iter().enumerate() {
         match t {
@@ -465,6 +490,9 @@ fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
             }
             "as" if in_use => Some("S2: a renamed import in the image".into()),
             "loop" | "while" | "for" => Some(format!("S3: `{w}` in the image (no logic)")),
+            "if" | "match" | "else" if !host_main.contains(&k) => {
+                Some(format!("S3: `{w}` in the image (no logic)"))
+            }
             "dyn" | "Cell" | "RefCell" | "UnsafeCell" | "OnceStatic" | "Mutexed" | "Rwlocked" => {
                 Some(format!("S3: `{w}` in the image (no state)"))
             }
@@ -1763,6 +1791,29 @@ mod tests {
         ] {
             image_fails("S3", "fn main() {", to);
         }
+        // A branch in the function the machine starts, of each kind.
+        for to in [
+            "-> ! {\n if args.x { start(args, &ABI, &VERS) }",
+            "-> ! {\n match args.x { _ => {} }",
+            "-> ! {\n let Some(_) = args.x else { start(args, &ABI, &VERS) };",
+        ] {
+            image_fails("S3", "-> ! {", to);
+        }
+        // The host's `main` is in no image and may branch; a `main` without its `cfg` may not,
+        // nor may what follows the host's.
+        let branches = "fn main() { if true { match 1 { _ => {} } }";
+        let host = format!("#[cfg(not(target_os = \"none\"))]\n{branches}");
+        let mut t = good();
+        t.insert(
+            IMAGE_MAIN.into(),
+            GOOD_IMAGE.replacen("fn main() {", &host, 1),
+        );
+        assert_eq!(rules(&t), Vec::<String>::new());
+        image_fails("S3", "fn main() {", branches);
+        fails("S3", |t| {
+            let text = GOOD_IMAGE.replacen("fn main() {", &host, 1);
+            t.insert(IMAGE_MAIN.into(), text + "fn f() { if true {} }\n");
+        });
         // The build script is a program of the host.
         let mut t = good();
         t.insert(

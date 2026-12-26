@@ -302,7 +302,7 @@ one other crate whose root is `deny` and not `forbid`:
 |---|---|
 | S1 | One `allow(unsafe_code)`, on `#[unsafe(no_mangle)] pub extern "C" fn kernel_start(LoaderArgs) -> !`, whose type `const _: KernelStartFn = kernel_start;` pins; no other `unsafe`, no assembly, no `extern` block |
 | S2 | Of `abi` it names only `sysent::INFO` and `arch::current::CHILD_RETURN`; of `kernel`, `base::init`'s `start` and `AbiInfo` and `base::vers::Vers`; of `hal`, `boot`'s `LoaderArgs` and `KernelStartFn`; `entry` in the one `extern crate`. No glob import |
-| S3 | No state and no logic: its statics are the two values it gives, `AbiInfo` and `Vers` |
+| S3 | No state and no logic: its statics are the two values it gives, `AbiInfo` and `Vers`; no loop, and no `if`, `match` or `else` but in the host's `main`, which is in no kernel image |
 | S4 | It depends on `abi`, `entry`, `hal` and `kernel`, and nothing depends on it |
 
 What `entry-check` no longer has: E6 (the symbols `entry`'s assembly may reference), E7 (the
