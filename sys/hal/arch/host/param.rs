@@ -54,7 +54,8 @@ pub const VM_MIN_KERNEL_ADDRESS: usize = 0xffff_8000_0000_0000;
 /// `VM_MAX_KERNEL_ADDRESS`: where it ends (amd64's).
 pub const VM_MAX_KERNEL_ADDRESS: usize = 0xffff_8080_0000_0000;
 
-// The user layout and the default limits (`vmparam.h`, amd64's; N3.5 S1, for the kernel's map and its limits).
+// The user layout and the default limits (`vmparam.h`, amd64's; N3.5 S1, for the kernel's map and
+// its limits).
 
 /// `USRSTACK`: the top (end) of the user stack.
 pub const USRSTACK: usize = VM_MAXUSER_ADDRESS;

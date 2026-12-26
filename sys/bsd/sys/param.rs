@@ -56,8 +56,8 @@
 //! Upstream: sys/sys/param.h @ 3ce1f3f79392
 //!
 //! The machine-dependent half (`<machine/param.h>`: `PAGE_SIZE`, `KERNBASE`, `MSGBUFSIZE`, ...)
-//! is `hal`'s (`hal::arch::current::param`) and re-exported here, so `sys::param` is the one place to
-//! import from, as `<sys/param.h>` is in C.
+//! is `hal`'s (`hal::arch::current::param`) and re-exported here, so `sys::param` is the one place
+//! to import from, as `<sys/param.h>` is in C.
 //!
 //! ## Deviations
 //! - `<sys/param.h>` also includes `errno.h`, `time.h`, `resource.h`, `ucred.h`, `uio.h`,

@@ -149,6 +149,10 @@
 //! - Every range of a `no-map` node of `/reserved-memory` is taken out of the memory, where the
 //!   C takes the first alone (row 1261), and a page that is reserved in part is not used, where
 //!   the C uses the last page of a region that ends inside it (row 1262).
+//! - `physmem` (`real mem` at boot, `hw.physmem`) counts the pages uvm is given; the C counts
+//!   the kernel's whole 64 MB block (`pmap.c:2114`) and each other range (`machdep.c:1092`).
+//!   Ours is smaller by what the block holds up to the end of the kernel's symbols, and moves
+//!   with the size of the image (inherited).
 //! - The message buffer is a static of `kernel::base::log`, not reserved physical pages, and
 //!   works before the console does: what the C's `initarm` prints before `consinit` is lost, and
 //!   here it is in `dmesg(8)`.
@@ -182,7 +186,7 @@
 //! - `memreg[]` and `nmemreg`, file statics, are [`Memreg`], a local, and the walk of the
 //!   firmware's descriptors an iterator that yields ranges already checked ([`EfiMap::ranges`]).
 //! - `proc0tf`, the dummy trap frame of `proc0`, is in `hal`'s u-area of `proc0`, set with its
-//!   pcb (`hal::arch::arm64::switch`, `set_boot_pcb`): [`cpu_startup`] writes no pcb.
+//!   pcb (`hal`'s `switch.rs`, `set_boot_pcb`): [`cpu_startup`] writes no pcb.
 //! - `fdt_find_cons` answers the console's node and its `OF_*` name, which `consinit` hands to the
 //!   driver; LZ, as the C, left the second in a global (`stdout_node`) for the drivers.
 //! - `sysctl(2)`'s dispatcher (`kernel::base::sysctl`) calls [`cpu_sysctl`] by its name, as the
@@ -1579,7 +1583,9 @@ mod tests {
     fn the_memory_numbers_match_the_c_headers() {
         let mut defs = crate::reftest::defines("sys/arch/arm64/include/vmparam.h");
         defs.extend(crate::reftest::defines("sys/arch/arm64/include/exec.h"));
+        defs.extend(crate::reftest::defines("sys/arch/arm64/include/param.h"));
         for (name, value) in [
+            ("USPACE_ALIGN", VM_MACHINE.uspace_align),
             ("VM_PHYSSEG_MAX", VM_MACHINE.segs.max),
             ("USRIOSIZE", USRIOSIZE),
             ("__LDPGSZ", VM_MACHINE.ldpgsz),
