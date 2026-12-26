@@ -998,7 +998,8 @@ mod tests {
     use std::boxed::Box;
     use std::vec::Vec;
     #[cfg(feature = "kmemstats")]
-    use sysdefs::base::malloc::{M_DEVBUF, M_FREE, M_PCB, M_TEMP};
+    use sysdefs::base::malloc::M_DEVBUF;
+    use sysdefs::base::malloc::{M_FREE, M_PCB, M_TEMP};
 
     /// The numbers of the C's `BUCKETINDX`, and every size to three pages: the smallest power
     /// of two that holds it, 16 at least.
