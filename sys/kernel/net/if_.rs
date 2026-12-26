@@ -1662,12 +1662,12 @@ fn if_hooks_run(ifp: &Ifnet, list: &PinList<TaskChain>) {
 }
 
 /// `if_addrhook_add(ifp, t)`: an address change hook, at the tail.
-pub fn if_addrhook_add(ifp: &Ifnet, t: Pin<&AddrHook>) {
+pub(crate) fn if_addrhook_add(ifp: &Ifnet, t: Pin<&AddrHook>) {
     if_hooks_add(ifp, &ifp.rt().if_addrhooks, true, t);
 }
 
 /// `if_addrhook_del(ifp, t)`.
-pub fn if_addrhook_del(ifp: &Ifnet, t: &AddrHook) {
+pub(crate) fn if_addrhook_del(ifp: &Ifnet, t: &AddrHook) {
     if_hooks_del(ifp, &ifp.rt().if_addrhooks, t);
 }
 

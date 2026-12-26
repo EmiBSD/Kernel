@@ -863,7 +863,12 @@ pub fn ether_output(
 /// reads what the net lock guards and no proof of it is asked. RARP's request, which the C
 /// sends without the lock (`if_ether.c:960`, the diskless boot's `revarpwhoarewe`), goes this
 /// way; `ENETDOWN` for an interface that is not running, as `ether_resolve`'s.
-pub fn ether_output_frame(ifp: &'static Ifnet, m: MbufBox, eh: &EtherHeader) -> Result<(), Errno> {
+#[cfg(feature = "nfsclient")]
+pub(crate) fn ether_output_frame(
+    ifp: &'static Ifnet,
+    m: MbufBox,
+    eh: &EtherHeader,
+) -> Result<(), Errno> {
     if ifp.if_flags.get() & IFF_RUNNING == 0 {
         return Err(Errno::ENETDOWN);
     }

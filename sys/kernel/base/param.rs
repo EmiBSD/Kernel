@@ -79,21 +79,21 @@ use sysdefs::base::kernel::HZ as DEFAULT_HZ;
 use crate::proc::{MAXUSERS, NPROCESS};
 
 /// `hz`: the system clock's frequency, in ticks per second.
-pub const HZ: i32 = DEFAULT_HZ;
+pub(crate) const HZ: i32 = DEFAULT_HZ;
 /// `tick`: microseconds per tick.
-pub const TICK: i32 = 1_000_000 / HZ;
+pub(crate) const TICK: i32 = 1_000_000 / HZ;
 /// `tick_nsec`: nanoseconds per tick.
-pub const TICK_NSEC: i32 = 1_000_000_000 / HZ;
+pub(crate) const TICK_NSEC: i32 = 1_000_000_000 / HZ;
 
 /// `NTEXT`: actually the object cache.
 const NTEXT: i32 = 80 + NPROCESS / 8;
 /// `NVNODE`.
 const NVNODE: i32 = NPROCESS * 2 + NTEXT + 100;
 /// `initialvnodes`: the number of vnodes to start with (the vnode and name cache sizes).
-pub const INITIALVNODES: i32 = NVNODE;
+pub(crate) const INITIALVNODES: i32 = NVNODE;
 
 /// \[a\] `nmbclust`: the limit on the number of mbuf clusters.
-pub static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
+pub(crate) static NMBCLUST: AtomicI64 = AtomicI64::new(NMBCLUSTERS as i64);
 
 // `maxfiles` starts at the C's value, computed from this file's two.
 const _: () = assert!(crate::file::MAXFILES_DEFAULT == 5 * (NPROCESS + MAXUSERS) + 80);

@@ -602,7 +602,7 @@ pub struct PfiKif {
     /// `pfik_tzero`, `pfik_flags_new` and the five counts (PF).
     pub run: ExclGuarded<PfiKifRun>,
     /// `pfik_ah_cookie`: the address hook (PF).
-    pub pfik_ah_cookie: ExclGuarded<Option<MBox<AddrHook>>>,
+    pub(crate) pfik_ah_cookie: ExclGuarded<Option<MBox<AddrHook>>>,
     /// `pfik_ifp` (PF).
     pub pfik_ifp: ExclGuarded<Option<&'static Ifnet>>,
     /// `pfik_group` (PF).

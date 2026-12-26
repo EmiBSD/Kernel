@@ -824,12 +824,12 @@ pub fn link_rtrequest(
 
 /// The function of an address hook: its argument, lent for the call, and the proof of the net
 /// lock every caller of `if_addrhooks_run` holds.
-pub type AddrHookFn = fn(&AnyArc, &NetHeld<'_>);
+pub(crate) type AddrHookFn = fn(&AnyArc, &NetHeld<'_>);
 
 /// An address change hook: the C's `struct task` on `if_addrhooks`, which no task queue ever
 /// runs, so its function is given what its caller has, the proof of the net lock (N9.14). Its
 /// function and its argument are fixed when it is made.
-pub struct AddrHook {
+pub(crate) struct AddrHook {
     /// `t_entry`: the link on the interface's list.
     entry: PinEntry<AddrHook>,
     /// `t_func` and `t_arg`; `None` in a walk's cursor alone.
@@ -838,12 +838,12 @@ pub struct AddrHook {
 
 hal::pin_adapter!(
     /// An interface's address hooks, through `AddrHook::entry`.
-    pub AddrHookChain: AddrHook, entry
+    pub(crate) AddrHookChain: AddrHook, entry
 );
 
 impl AddrHook {
     /// `task_set(t, func, arg)`: a hook that calls `func` with `arg`, which it holds.
-    pub const fn new(func: AddrHookFn, arg: AnyArc) -> Self {
+    pub(crate) const fn new(func: AddrHookFn, arg: AnyArc) -> Self {
         Self {
             entry: PinEntry::new(),
             body: Some((func, arg)),
@@ -851,8 +851,8 @@ impl AddrHook {
     }
 
     /// Whether the hook is on an interface's list.
-    #[cfg(any(test, feature = "doubles"))]
-    pub fn is_linked(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_linked(&self) -> bool {
         self.entry.is_linked()
     }
 
