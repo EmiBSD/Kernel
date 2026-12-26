@@ -2105,7 +2105,6 @@ fn status_name(s: Status) -> &'static str {
 /// redesigned, non-core, forbid) and how many modules the core and the frozen tree hold
 /// (`sys/frozen/`, the row `frozen`: in no crate, so neither core nor to be made `forbid`).
 fn status_table(
-    root: &Path,
     modules: &[Module],
     core: &crate::unsafereport::CoreList,
     forbid: &HashSet<&str>,
@@ -2114,7 +2113,7 @@ fn status_table(
     let [mut core_modules, mut frozen_modules] = [0usize; 2];
     for m in modules {
         let row = table
-            .entry(crate::unsafereport::subsystem(root, &m.rust))
+            .entry(crate::unsafereport::subsystem(&m.rust))
             .or_default();
         match m.status {
             Status::Inherited => row[0] += 1,
@@ -2164,7 +2163,7 @@ pub(crate) fn status(root: &Path, write: bool) -> Result<()> {
         .map(|f| f.rel.as_str())
         .collect();
     let (md, [_, _, _, non_core, forbid_n], [core_modules, frozen_modules]) =
-        status_table(root, &lineage.modules, &measured.core, &forbid);
+        status_table(&lineage.modules, &measured.core, &forbid);
     let core_line = format!(
         "Core (`unsafe-core.toml`): {core_modules} modules, {} `unsafe`, budget {}.\n",
         measured.groups.core,
@@ -3683,8 +3682,7 @@ mod tests {
                 .unwrap();
         // A core module is never counted as forbid, even with the attribute.
         let forbid: HashSet<&str> = ["sys/kern/b.rs", "sys/kern/kern_lock.rs"].into();
-        let (md, totals, core_and_frozen) =
-            status_table(Path::new("/w"), &l.module, &core, &forbid);
+        let (md, totals, core_and_frozen) = status_table(&l.module, &core, &forbid);
         assert_eq!(totals, [3, 1, 2, 3, 1]);
         assert_eq!(core_and_frozen, [1, 2]);
         assert_eq!(

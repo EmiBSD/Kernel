@@ -5,21 +5,17 @@
 # (.claude/rules/unsafe-budget.md). Names are unsafe-report's row names.
 #
 # [ratchet] (docs/ZERO_UNSAFE.md, section 5): the `forbid` modules may not fall below
-# forbid_floor, and the `unsafe` outside unsafe-core.toml may not rise above
-# legacy_ceiling; `--write` only raises the floor and lowers the ceiling.
-# legacy_baseline is the legacy total on baseline_date, the day the plan was adopted;
-# /progress measures its pace from them. Written once by hand; `--write` keeps them.
+# forbid_floor, nor the `unsafe` of the crate hal rise above hal_ceiling; `--write` only
+# raises the floor and lowers the ceiling. Outside unsafe-core.toml only init/ may hold
+# `unsafe`, under its row's budget.
+# legacy_baseline is the `unsafe` outside unsafe-core.toml on baseline_date, the day the plan
+# was adopted; /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
 forbid_floor = 873
-legacy_ceiling = 11
 legacy_baseline = 8748
 hal_ceiling = 600
 baseline_date = "2026-10-10"
-
-[[subsystem]]
-name = "(crate root)"
-total = 0
 
 [[subsystem]]
 name = "arch/amd64"
