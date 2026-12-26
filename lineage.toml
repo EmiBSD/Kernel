@@ -28370,13 +28370,13 @@ kind = "merged"
 lz = "sys/kern/subr_tree.rs::_rb_poison"
 native = []
 kind = "dropped"
-reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+reason = "RBT_POISON and RBT_CHECK, by which uvm_map.c finds an entry inserted while it is still in the address tree: that tree owns its entries (sys/kernel/vm/map.rs), so an insert consumes the entry's box and uvm_mapent_addr_remove gives it back, and an entry in the tree has no box to insert"
 
 [[module.fn]]
 lz = "sys/kern/subr_tree.rs::_rb_check"
 native = []
 kind = "dropped"
-reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+reason = "RBT_POISON and RBT_CHECK, by which uvm_map.c finds an entry inserted while it is still in the address tree: that tree owns its entries (sys/kernel/vm/map.rs), so an insert consumes the entry's box and uvm_mapent_addr_remove gives it back, and an entry in the tree has no box to insert"
 
 [[module.fn]]
 lz = "sys/sys/tree.rs::RB_BLACK"
@@ -28775,13 +28775,13 @@ kind = "merged"
 lz = "sys/sys/tree.rs::RbtHead::poison"
 native = []
 kind = "dropped"
-reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+reason = "RBT_POISON and RBT_CHECK, by which uvm_map.c finds an entry inserted while it is still in the address tree: that tree owns its entries (sys/kernel/vm/map.rs), so an insert consumes the entry's box and uvm_mapent_addr_remove gives it back, and an entry in the tree has no box to insert"
 
 [[module.fn]]
 lz = "sys/sys/tree.rs::RbtHead::check"
 native = []
 kind = "dropped"
-reason = "RBT_POISON and RBT_CHECK, the pool's use-after-free check of a tree's links: hal's pool(9) poisons the whole item, and an entry records the tree it is in"
+reason = "RBT_POISON and RBT_CHECK, by which uvm_map.c finds an entry inserted while it is still in the address tree: that tree owns its entries (sys/kernel/vm/map.rs), so an insert consumes the entry's box and uvm_mapent_addr_remove gives it back, and an entry in the tree has no box to insert"
 
 [[module.fn]]
 lz = "sys/sys/tree.rs::RbtHead::iter"
@@ -31717,13 +31717,13 @@ reason = "a flag of witness(4)'s lock order checker, which is not configured"
 lz = "sys/sys/rwlock.rs::DT_RWLOCK_IDX_NETLOCK"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/rwlock.rs::DT_RWLOCK_IDX_SOLOCK"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/rwlock.rs::Rwlock"
@@ -31826,49 +31826,49 @@ kind = "renamed"
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_ETHMULTI"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_IFADDR"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_IFMADDR"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_INPCB"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_RTENTRY"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_SOCKET"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_SYNCACHE"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[module.fn]]
 lz = "sys/sys/refcnt.rs::DT_REFCNT_IDX_TDB"
 native = []
 kind = "dropped"
-reason = "dt(4)'s trace indexes: dt(4) is not configured, and hal's locks and counts carry no index"
+reason = "dt(4)'s trace indexes: dt(4) is not ported, and hal's locks and counts carry no index"
 
 [[extra]]
 rust = "sys/hal/mem/kmbuf.rs"
