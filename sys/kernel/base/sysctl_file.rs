@@ -1477,7 +1477,7 @@ mod tests {
         assert_eq!(kfp.so_pcb, PoolArc::as_ptr(&inp).addr() as u64);
         assert_eq!(kfp.inp_ppcb, 0, "a UDP pcb has no per-protocol block");
         assert_eq!(PoolArc::count(&inp), count, "the fills counted nothing");
-        assert_eq!(inp.legacy_count(), 1, "the socket's count only");
+        assert_eq!(inp.refcnt(), 1, "the socket's count only");
         drop(inp);
         testudp::close(so);
         teardown();

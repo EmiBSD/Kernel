@@ -38864,8 +38864,8 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/netinet/in_pcb.rs::in_pcbref"
-native = ["Inpcb::legacy_ref"]
-kind = "renamed"
+native = ["InpcbRef"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/netinet/in_pcb.rs::in_flowid"
@@ -38896,8 +38896,8 @@ reason = "it made a &'static Inpcb of a borrow in unsafe for the C-style holders
 
 [[module.fn]]
 lz = "sys/netinet/in_pcb.rs::in_pcbunref"
-native = ["Inpcb::legacy_rele"]
-kind = "renamed"
+native = ["InpcbRef"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet6/in6_cksum.rs"

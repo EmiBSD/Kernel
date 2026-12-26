@@ -211,16 +211,13 @@
 //!   table's guard (D-6: the C reads them unlocked under the socket lock on the transports'
 //!   paths; a 16-byte IPv6 address read without either lock can tear as the C's can), the
 //!   flags and the small scalars [`AtomicCell`]s, the header prototypes atomic words.
-//! - The C's `inp_refcnt` is two counts until the transports move (N6.6, R2): the handles
-//!   (`PoolArc`'s count: the iterator's, the lookups' answers, the anchor) and `inp_refcnt`
-//!   itself, the count of `bsd`'s holders of a `&'static Inpcb` (the tcpcb, the timers, the
-//!   syn cache, pf's state key and packets, the lookups `bsd`'s adapters answer). While that
-//!   count is above zero the pcb keeps a handle to itself, its anchor; the count starts at one
-//!   (the socket's, the C's `refcnt_init`), which [`in_pcbdetach`] drops; `bsd` takes more with
-//!   [`Inpcb::legacy_ref`] and drops them with [`Inpcb::legacy_rele`], which takes the
-//!   [`LegacyKey`] only `bsd`'s boot holds, so no safe kernel code can drop a count `bsd`'s
-//!   `&'static` rests on. docs/SCAFFOLDING.md row; docs/IDIOMS.md row. Since N9.6 `bsd` has no
-//!   holder left (its adapter of this file is gone): only the socket's count is ever taken.
+//! - The C's `inp_refcnt` is the handles' own count here (`PoolArc`'s: the iterator's, the
+//!   lookups' answers, the timers'), an answer's taken before the table's mutex goes, as the
+//!   C's `in_pcbref` before `mtx_leave`. The member itself is left with the socket's one count
+//!   (the C's `refcnt_init`), which [`in_pcbdetach`] drops: while it stands the pcb keeps a
+//!   handle to itself, its anchor. `bsd`'s holders of a `&'static Inpcb` took more of it until
+//!   N9.6; how they took and dropped them went at N9.15. The word and the anchor stay, since
+//!   the item's size is what `vmstat -m` prints (docs/SCAFFOLDING.md row).
 //! - The \[s\] route cache is a `hal::sync::slot::ReadMostly` (the kernel's pcb must be `Sync`; LZ's
 //!   was a `Cell`) lent out and back as LZ's `RouteCell` was ([`Inpcb::route`]), checked
 //!   against the socket lock at run time as LZ checked it (D-5's fallback, R1: the brief's
@@ -334,8 +331,8 @@
 //! |---|---|
 //! | `in_pcballoc`'s `refcnt_init` (the socket's) | `inp_refcnt` 1 and the anchor, dropped by [`in_pcbdetach`] |
 //! | `in_pcb_iterator`'s `in_pcbref`/`in_pcbunref` | the handle it answers, dropped by the next call |
-//! | `in_pcblookup*`'s answers | an [`InpcbRef`]; `bsd`'s adapters take the guard, call the `_held` lookups and turn the answer into a legacy count with [`Inpcb::legacy_ref_locked`] before they let the guard go (the C's `in_pcbref` before `mtx_leave`; review 1's B1: after it, a concurrent close and last `in_pcbunref` could free the pcb first) |
-//! | divert, raw and udp deliveries, tcp timers and syn cache, pf (`sk_inp`, `pf.inp`) | legacy counts, `bsd`'s, until N6.6 and N8 |
+//! | `in_pcblookup*`'s answers | an [`InpcbRef`], made under the guard (the C's `in_pcbref` before `mtx_leave`: after it, a concurrent close and last `in_pcbunref` could free the pcb first) |
+//! | divert, raw and udp deliveries, tcp timers and syn cache, pf (`sk_inp`, `pf.inp`) | an [`InpcbRef`] each |
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -933,28 +930,6 @@ impl SeclevelCell {
     }
 }
 
-/// The capability to drop a count of `bsd`'s ([`Inpcb::legacy_rele`]): one per kernel, taken
-/// by `bsd`'s `in_init` at boot, so no code of the kernel crate can drop a count a `bsd`
-/// `&'static Inpcb` rests on.
-pub struct LegacyKey(());
-
-/// The one [`LegacyKey`].
-static LEGACY_KEY: LegacyKey = LegacyKey(());
-/// Whether [`LegacyKey::take`] gave it.
-static LEGACY_KEY_TAKEN: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
-
-impl LegacyKey {
-    /// The key, to its first taker only; `None` afterwards.
-    pub fn take() -> Option<&'static LegacyKey> {
-        if LEGACY_KEY_TAKEN.swap(true, Ordering::AcqRel) {
-            None
-        } else {
-            Some(&LEGACY_KEY)
-        }
-    }
-}
-
 /// `struct inpcb`: common structure pcb for internet protocol implementation. Here are
 /// stored pointers to local and foreign host table entries, local and foreign socket numbers,
 /// and pointers up (to a socket structure) and down (to a protocol-specific) control block.
@@ -994,7 +969,7 @@ pub struct Inpcb<G: ProcGlue> {
     /// \[s\] `inp_route`: cached route, reached only through [`Inpcb::route`] and
     /// [`Inpcb::set_route`], which check the socket lock.
     inp_route: ReadMostly<Route>,
-    /// `inp_refcnt`: the references of `bsd`'s holders (the module's Redesign).
+    /// `inp_refcnt`: the socket's reference, 1 until [`in_pcbdetach`] (the module's Redesign).
     inp_refcnt: AtomicU32,
     /// The handle that keeps the item while `inp_refcnt` is above zero.
     inp_anchor: ReadMostly<Option<InpcbRef<G>>>,
@@ -1400,37 +1375,9 @@ impl<G: ProcGlue> Inpcb<G> {
         self.inp_rtableid.set(r);
     }
 
-    /// `in_pcbref(inp)` of a lookup's or a walk's answer, before `mtx_leave(&table->inpt_mtx)`
-    /// (in_pcb.c:1220-1221, :1304-1305): the count `bsd` holds the answer by, taken with the
-    /// table's guard `g` held. A pcb on the table's lists still holds its socket's count
-    /// (`in_pcbdetach` takes it off them, under this mutex, before it drops that count), so
-    /// the count is never taken from zero here; taken after the guard is let go, another
-    /// CPU's detach and last `in_pcbunref` could run first. `panic(9)` for another table's
-    /// guard.
-    pub fn legacy_ref_locked(&self, g: &InpGuard<'_, G>) {
-        self.check_guard(g);
-        self.legacy_ref();
-    }
-
-    /// `refcnt_take(&inp->inp_refcnt)` of `bsd`'s holders: one more count of the C's, for a
-    /// holder that has one already. The count is never taken from zero (`refcnt_take` of a
-    /// freed pcb): `panic(9)`.
-    pub fn legacy_ref(&self) {
-        let old = self.inp_refcnt.fetch_add(1, Ordering::Relaxed);
-        if old == 0 || old == u32::MAX {
-            kpanic(format_args!("in_pcbref: inpcb {self:p} count {old}"));
-        }
-    }
-
-    /// `refcnt_rele(&inp->inp_refcnt)` of `bsd`'s holders, with the key only `bsd` holds:
-    /// one count fewer; the last gives back the anchor, the handle that kept the item, which
-    /// the caller drops once nothing borrowed from the pcb is in use (its drop may free the
-    /// pcb: `sorele` and `pool_put` of the C's last `in_pcbunref`).
-    pub fn legacy_rele(&self, _key: &LegacyKey) -> Option<InpcbRef<G>> {
-        self.rele()
-    }
-
-    /// One count of `inp_refcnt` fewer; the anchor back at zero.
+    /// One count of `inp_refcnt` fewer (`in_pcbdetach`'s `in_pcbunref`); at zero the anchor
+    /// back, the handle that kept the item, which the caller drops once nothing borrowed from
+    /// the pcb is in use.
     fn rele(&self) -> Option<InpcbRef<G>> {
         // Release: what this holder wrote happens before the last one's drop (its Acquire).
         let old = self.inp_refcnt.fetch_sub(1, Ordering::Release);
@@ -1444,8 +1391,9 @@ impl<G: ProcGlue> Inpcb<G> {
         }
     }
 
-    /// `inp->inp_refcnt`, the count of `bsd`'s holders (a snapshot).
-    pub fn legacy_count(&self) -> u32 {
+    /// `inp->inp_refcnt` (a snapshot).
+    #[cfg(test)]
+    pub(crate) fn refcnt(&self) -> u32 {
         self.inp_refcnt.load(Ordering::Relaxed)
     }
 }
@@ -3629,7 +3577,6 @@ mod tests {
     // need, and the counts a pcb shows.
 
     use core::pin::pin;
-    use std::sync::OnceLock;
     use std::vec::Vec;
 
     use hal::sync::netlock::NETLOCK;
@@ -3911,19 +3858,12 @@ mod tests {
         testinet::release(so2, inp2);
     }
 
-    /// The pcb key `bsd`'s boot takes (no boot here: the first test that asks).
-    fn key() -> &'static LegacyKey {
-        static KEY: OnceLock<&'static LegacyKey> = OnceLock::new();
-        KEY.get_or_init(|| LegacyKey::take().expect("the key, untaken in this binary"))
-    }
-
     #[test]
     fn the_counts_a_pcb_shows_are_the_cs() {
         // The one count userland sees is `vmstat -m`'s in use of "inpcb": one item per pcb,
         // whatever handles exist (the anchor that keeps it while `inp_refcnt` is above zero,
         // a lookup's answer, a walk's). `inp_refcnt` (the C's refcount, which no userland
-        // interface reports) starts at the C's 1, the socket's, and counts `bsd`'s holders
-        // only: neither the anchor nor the kernel's handles are in it. kern.file reports the
+        // interface reports) is the C's 1, the socket's, until the detach: neither the anchor nor the kernel's handles are in it. kern.file reports the
         // pcb's address (`so_pcb`), not a count.
         let (_g, _p) = testinet::setup();
         let t = testinet::table(16);
@@ -3935,7 +3875,7 @@ mod tests {
             Some(552),
             "vmstat -m's size of an \"inpcb\" item: the value and the counted item's header"
         );
-        assert_eq!(inp.legacy_count(), 1, "refcnt_init: the socket's");
+        assert_eq!(inp.refcnt(), 1, "refcnt_init: the socket's");
         assert_eq!(so.legacy_pcb(), at(&inp).addr(), "so_pcb names the pcb");
 
         let (l, lp, f, fp) = (a([10, 0, 0, 1]), htons(7), a([10, 0, 0, 2]), htons(9));
@@ -3946,19 +3886,12 @@ mod tests {
             before + 1,
             "a lookup's answer is a handle, not an item"
         );
-        assert_eq!(inp.legacy_count(), 1, "nor a count of inp_refcnt");
-
-        // bsd's in_pcbref and in_pcbunref.
-        inp.legacy_ref();
-        assert_eq!(inp.legacy_count(), 2);
-        assert!(inp.legacy_rele(key()).is_none(), "not the last");
-        assert_eq!(inp.legacy_count(), 1);
-        assert_eq!(nout(), before + 1);
+        assert_eq!(inp.refcnt(), 1, "nor a count of inp_refcnt");
 
         // The detach drops the socket's count; the lookup's handle keeps the item until it
         // goes (the C's in_pcbunref after in_pcbdetach, its pool_put at the last).
         testinet::release(so, inp);
-        assert_eq!(hit.legacy_count(), 0);
+        assert_eq!(hit.refcnt(), 0);
         assert_eq!(nout(), before + 1);
         drop(hit);
         assert_eq!(nout(), before);
@@ -3970,80 +3903,41 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_counted_under_the_mutex_survives_a_detach_and_the_last_other_unref() {
+    fn a_lookup_s_handle_survives_a_detach_and_every_other_unref() {
         // tcp_input's lookup of a TIME_WAIT pcb against tcp_timer_2msl's close of it on
-        // another CPU (review 1's B1): the answer's count is taken before the table mutex is
-        // let go (bsd's adapters, in_pcb.c:1220-1221), so the detach and the timer's
-        // in_pcbunref leave it the last count, and in_pcbsolock finds the socket gone (the C
-        // drops the segment).
+        // another CPU: the answer is counted before the table mutex is let go
+        // (in_pcb.c:1220-1221), so the detach and the timer's in_pcbunref leave it the last
+        // handle, and in_pcbsolock finds the socket gone (the C drops the segment).
         let (_g, _p) = testinet::setup();
         let t = testinet::table(16);
         let before = nout();
         let (so, inp) = testinet::pcb(t);
         let (l, lp, f, fp) = race_quad();
         place(&inp, l, lp, f, fp);
-        let keep = inp.clone();
-        // The timer's count (tcp_timer's in_pcbref).
-        inp.legacy_ref();
+        // The timer's reference (tcp_timer's in_pcbref).
+        let timer = inp.clone();
 
-        // The lookup, its count under the guard.
-        {
+        // The lookup, its answer made under the guard.
+        let hit = {
             let mut g = t.lock();
-            let h = in_pcblookup_held(&mut g, t, f, fp, l, lp, 0).expect("found");
-            h.legacy_ref_locked(&g);
-            drop(h);
-            drop(g);
-        }
-        assert_eq!(keep.legacy_count(), 3);
+            in_pcblookup_held(&mut g, t, f, fp, l, lp, 0).expect("found")
+        };
 
         // The other CPU: the close's detach, then the timer's in_pcbunref.
         testinet::release(so, inp);
-        assert!(
-            keep.legacy_rele(key()).is_none(),
-            "the lookup's count is left"
-        );
-        assert_eq!(keep.legacy_count(), 1);
+        drop(timer);
+        assert_eq!(hit.refcnt(), 0, "the socket's count is gone");
+        assert_eq!(nout(), before + 1, "the lookup's handle keeps the item");
         {
             let r = NETLOCK.read();
             let net = NetHeld::of(&r).expect("the net lock's witness");
             assert!(
-                in_pcbsolock(&keep, &net).is_none(),
+                in_pcbsolock(&hit, &net).is_none(),
                 "the socket is gone: drop the segment"
             );
         }
-        // The lookup's caller lets go: the last count, the item freed with the last handle.
-        drop(keep.legacy_rele(key()).expect("the anchor"));
-        assert_eq!(nout(), before + 1, "the test's own handle");
-        drop(keep);
+        drop(hit);
         assert_eq!(nout(), before);
-    }
-
-    #[test]
-    #[should_panic(expected = "in_pcbref: inpcb")]
-    fn a_count_taken_after_the_mutex_can_find_the_pcb_released() {
-        // The order bsd's adapters had before review 1's B1: the lookup lets the mutex go, the
-        // close and the timer's unref run, then the count is taken from zero: panic(9).
-        let (_g, _p) = testinet::setup();
-        let t = testinet::table(16);
-        let (so, inp) = testinet::pcb(t);
-        let (l, lp, f, fp) = race_quad();
-        place(&inp, l, lp, f, fp);
-        inp.legacy_ref();
-        let h = in_pcblookup(t, f, fp, l, lp, 0).expect("found");
-        testinet::release(so, inp);
-        let _ = h.legacy_rele(key());
-        h.legacy_ref();
-    }
-
-    #[test]
-    #[should_panic(expected = "another table's mutex")]
-    fn a_lookup_count_needs_its_own_table_s_guard() {
-        let (_g, _p) = testinet::setup();
-        let t = testinet::table(16);
-        let other = testinet::table(16);
-        let (_so, inp) = testinet::pcb(t);
-        let g = other.lock();
-        inp.legacy_ref_locked(&g);
     }
 
     #[test]
