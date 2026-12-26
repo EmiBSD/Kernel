@@ -128,6 +128,10 @@ pub use hal::arch::host::copy::{
 #[repr(C, align(4096))]
 struct Page([u8; TEST_PAGE]);
 
+/// Whether [`on_sched_pause`] was ever called in this process: until then (a bench never calls
+/// it) a pause looks at no thread's hook. The thread that has one made the store itself.
+static SCHED_PAUSE_HOOKED: AtomicBool = AtomicBool::new(false);
+
 std::thread_local! {
 
     static PROC: u8 = const { 0 };
@@ -268,8 +272,9 @@ impl Sleep for TestSleep {
     }
 
     fn wakeup(&self, ident: *const ()) {
-        let hook = WAKEUP_HOOK.with(|h| h.borrow().clone());
-        if let Some(f) = hook {
+        if WAKEUP_HOOKED.load(Ordering::Relaxed)
+            && let Some(f) = WAKEUP_HOOK.with(|h| h.borrow().clone())
+        {
             f();
         }
         let mut q = lock(&QUEUES);
@@ -299,11 +304,13 @@ impl Sleep for TestSleep {
     /// Counts this thread's pauses ([`sched_pauses`]); never asked to yield.
     fn sched_pause(&self) {
         SCHED_PAUSES.with(|c| c.set(c.get() + 1));
-        SCHED_PAUSE_HOOK.with(|h| {
-            if let Some(f) = &*h.borrow() {
-                f();
-            }
-        });
+        if SCHED_PAUSE_HOOKED.load(Ordering::Relaxed) {
+            SCHED_PAUSE_HOOK.with(|h| {
+                if let Some(f) = &*h.borrow() {
+                    f();
+                }
+            });
+        }
     }
 }
 
@@ -1670,6 +1677,7 @@ pub fn sched_pauses() -> u32 {
 /// What this thread's pauses do from now on, beside being counted (`None`: nothing): a test's
 /// checks of what is held there.
 pub fn on_sched_pause(f: Option<Box<dyn Fn()>>) {
+    SCHED_PAUSE_HOOKED.store(true, Ordering::Relaxed);
     SCHED_PAUSE_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
@@ -2144,17 +2152,28 @@ pub fn pinned_thread<G: ProcGlue>(p: &Thread<G>) -> Option<core::pin::Pin<&'stat
     })
 }
 
+/// Whether a leg of this process's `uiomove` doubles was ever told to fault, to wait or to run
+/// a hook ([`set_uiomove_fault`], [`set_uiomove_busy`], [`set_uiomove_served`],
+/// [`set_uiomove_hook`]): until then (a bench never tells one) a leg looks at no thread's. The
+/// thread that tells made the store itself.
+static UIOMOVE_TOLD: AtomicBool = AtomicBool::new(false);
+
 /// Makes the `n`th iovec leg the test glues' `uiomove` and `uiomove_out` move on this thread
 /// from now on (0 the next one) fault: `EFAULT` with that iovec untouched and the earlier legs
 /// moved, as `uiomove(9)` answers a user page that is not mapped (nfs's tests of the C's
 /// ignored copy errors, N6.7a0); `None` (the default, and after the fault) faults none.
 pub fn set_uiomove_fault(n: Option<usize>) {
+    UIOMOVE_TOLD.store(true, Ordering::Relaxed);
     UIOMOVE_FAULT.with(|c| c.set(n));
 }
+
+/// Whether [`set_wakeup_hook`] was ever called in this process: as [`SCHED_PAUSE_HOOKED`].
+static WAKEUP_HOOKED: AtomicBool = AtomicBool::new(false);
 
 /// Runs `f` at each `wakeup(9)` of this thread, before anybody wakes; `None` (the default) runs
 /// nothing.
 pub fn set_wakeup_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
+    WAKEUP_HOOKED.store(true, Ordering::Relaxed);
     WAKEUP_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
@@ -2162,11 +2181,15 @@ pub fn set_wakeup_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
 /// thread may run while the page is fetched; `None` (the default) runs nothing. What `f` does
 /// may move other legs, for which it runs again.
 pub fn set_uiomove_hook(f: Option<std::rc::Rc<dyn Fn()>>) {
+    UIOMOVE_TOLD.store(true, Ordering::Relaxed);
     UIOMOVE_HOOK.with(|h| *h.borrow_mut() = f);
 }
 
 /// Whether the leg about to be moved faults ([`set_uiomove_fault`]); counts it down.
 fn uiomove_fault_now() -> bool {
+    if !UIOMOVE_TOLD.load(Ordering::Relaxed) {
+        return false;
+    }
     let hook = UIOMOVE_HOOK.with(|h| h.borrow().clone());
     if let Some(f) = hook {
         f();
@@ -2189,12 +2212,14 @@ fn uiomove_fault_now() -> bool {
 /// `times`. A thread whose word is armed (`Thread::p_copyfault`) backs out of it, as
 /// `uvm_user_fault` does; another waits and is served ([`uiomove_waits`]).
 pub fn set_uiomove_busy(skip: usize, times: usize) {
+    UIOMOVE_TOLD.store(true, Ordering::Relaxed);
     UIOMOVE_BUSY.with(|c| c.set((skip, times, crate::proc::COPYFAULT_TRIPPED)));
 }
 
 /// [`set_uiomove_busy`], the page one that a process has to bring in, which waits for a vnode
 /// this thread may have locked.
 pub fn set_uiomove_served(skip: usize, times: usize) {
+    UIOMOVE_TOLD.store(true, Ordering::Relaxed);
     UIOMOVE_BUSY.with(|c| c.set((skip, times, crate::proc::COPYFAULT_SERVED)));
 }
 
@@ -2209,7 +2234,7 @@ fn uiomove_busy_now<G: crate::proc::ProcGlue>(
     p: Option<&crate::proc::Thread<G>>,
 ) -> bool {
     use crate::proc::COPYFAULT_OFF;
-    if seg != sysdefs::file::uio::UioSeg::UIO_USERSPACE {
+    if seg != sysdefs::file::uio::UioSeg::UIO_USERSPACE || !UIOMOVE_TOLD.load(Ordering::Relaxed) {
         return false;
     }
     match UIOMOVE_BUSY.with(Cell::get) {

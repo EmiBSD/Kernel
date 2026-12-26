@@ -438,6 +438,9 @@ fn vioblk_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
     };
     cdb.length = ((VIOBLK_RW_LEN / 512) as u16).to_be_bytes();
 
+    // The transfers recycled, as `pool(9)` does: the double's own get is a fresh page of the
+    // host's, zeroed and leaked, which was most of the row and moved with the host's memory.
+    testutil::set_pool_recycle_here(true);
     hal::sync::klock::kernel_lock();
     report(
         VIOBLK_RW,
@@ -468,6 +471,7 @@ fn vioblk_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f
             Duration::from_millis(300),
         ),
     );
+    testutil::set_pool_recycle_here(false);
     hal::sync::klock::kernel_unlock();
 }
 

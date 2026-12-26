@@ -129,10 +129,15 @@ std::thread_local! {
     static UNMAPPED: RefCell<Option<Vec<usize>>> = const { RefCell::new(None) };
 }
 
+/// Whether [`pages_unmapped`] was ever called in this process: until then a page that loses its
+/// mappings looks at no thread's record (a bench never calls it).
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
 /// The pages that `f` takes out of every pmap on this thread (`page_protect(.., PROT_NONE)`),
 /// in order, each by the address of its [`PageMd`]. The host has no pv chain, so the mappings
 /// stay in their pmaps: this is how a test sees that a machine would have none left.
 pub fn pages_unmapped(f: impl FnOnce()) -> Vec<usize> {
+    WATCHED.store(true, Ordering::Relaxed);
     let outer = UNMAPPED.replace(Some(Vec::new()));
     f();
     UNMAPPED.replace(outer).unwrap_or_default()
@@ -183,18 +188,17 @@ impl Backend {
 
     /// Removes the pages of `[sva, eva)` from `pmap`.
     fn remove_range(pmap: &Pmap, sva: Vaddr, eva: Vaddr) {
-        let mut map = pmap.md.map();
-        // Both bounds as plain words, read once before the walk, which visits every mapping
-        // of the pmap: `Vaddr::as_usize` lives in `sysdefs`, and a dev build (incremental)
-        // inlines no function of another crate that lacks `#[inline]`, so the walk makes no
-        // call per mapping.
         let (from, to) = (sva.trunc_page().as_usize(), eva.as_usize());
+        if from >= to {
+            return; // what `BTreeMap`'s range refuses with a panic
+        }
+        let mut map = pmap.md.map();
+        // The mappings of the range alone, as a machine's pmap walks its tables: a map of many
+        // entries unmapped one by one asked every mapping there was, once for each entry.
         let mut wired = 0;
-        map.retain(|&va, pa| {
-            let keep = va < from || va >= to;
-            wired += usize::from(!keep) * (*pa & WIRED);
-            keep
-        });
+        for (_, pa) in map.extract_if(from..to, |_, _| true) {
+            wired += pa & WIRED;
+        }
         let c = &pmap.stats.wired_count;
         c.set(c.get() - wired as i64);
         Self::account(pmap, &map);
@@ -322,7 +326,8 @@ impl PmapBackend for Backend {
     /// Mappings have no protection and pages no pv chain on the host: nothing but the record
     /// of [`pages_unmapped`].
     fn page_protect(md: &PageMd, prot: VmProt) {
-        if prot == PROT_NONE {
+        // The thread that watches made the store itself: no other's order matters.
+        if prot == PROT_NONE && WATCHED.load(Ordering::Relaxed) {
             UNMAPPED.with_borrow_mut(|u| {
                 if let Some(u) = u {
                     u.push(core::ptr::from_ref(md).addr());

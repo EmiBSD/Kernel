@@ -377,14 +377,13 @@ pub fn crypto_freereq(crp: Option<PoolBox<Cryptop>>) {
 /// embeds; `None` when out of memory.
 pub fn crypto_getreq(num: i32) -> Option<PoolBox<Cryptop>> {
     let num = usize::try_from(num).ok()?;
-    let ldesc = if num > CRP_SDESC {
-        Some(MArray::new(M_CRYPTO_DATA, M_NOWAIT, num, |_| {
-            Cryptodesc::EMPTY
-        })?)
-    } else {
-        None
-    };
-    CRYPTOP_POOL.get(PR_NOWAIT, || Cryptop::new(num, ldesc))
+    // One get for each kind: the common request, all zeroes but for `num`, is then written
+    // straight into the item, with no copy of it made on the stack first.
+    if num <= CRP_SDESC {
+        return CRYPTOP_POOL.get(PR_NOWAIT, || Cryptop::new(num));
+    }
+    let ldesc = MArray::new(M_CRYPTO_DATA, M_NOWAIT, num, |_| Cryptodesc::EMPTY)?;
+    CRYPTOP_POOL.get(PR_NOWAIT, || Cryptop::new(0).with_ldesc(ldesc))
 }
 
 /// `crypto_init`: make the requests' pool. A pool made already stays (the host tests call this

@@ -344,6 +344,22 @@ fn pin_entry(pin: &PinTable, code: Register) -> Option<u32> {
         .and_then(|c| pin.pins.as_ref()?.get(c).copied())
 }
 
+/// Whether `addr` is in the region of the table `pin`, which has one.
+#[inline]
+fn pin_covers(pin: &PinTable, addr: usize) -> bool {
+    pin.pins.is_some() && addr >= pin.start && addr < pin.end
+}
+
+/// Whether `pin`, whose region has `addr`, lets system call `code` be made there.
+#[inline]
+fn pin_allows(pin: &PinTable, addr: usize, code: Register) -> bool {
+    match pin_entry(pin, code) {
+        None | Some(0) => false,
+        // correct location, or multiple locations, hopefully a boring operation
+        Some(off) => (off as usize).wrapping_add(pin.start) == addr || off == u32::MAX,
+    }
+}
+
 /// `pin_check`'s decision for system call `code` whose call instruction is at `addr`, the
 /// thread's `PROC_PC` being `pc` and its process's `ps_sigcoderet` `sigcoderet`, against
 /// `libc` (`ps_libcpin`) and `prog` (`ps_pin`): `Ok` when the call may proceed, else the error
@@ -356,16 +372,14 @@ fn pin_verdict<'t>(
     libc: &'t PinTable,
     prog: &'t PinTable,
 ) -> Result<(), (Errno, Option<&'t PinTable>)> {
-    let within = |pin: &PinTable| pin.pins.is_some() && addr >= pin.start && addr < pin.end;
-
     // System calls come from the following places, checks are ordered by most common case:
     // 1) dynamic binary: syscalls in libc.so (in the ps_libcpin region)
     // 2a) static binary: syscalls in main program (in the ps_pin region)
     // 2b) dynamic binary: syscalls in ld.so (in the ps_pin region)
     // 3) sigtramp, containing only sigreturn(2)
-    let pin = if within(libc) {
+    let pin = if pin_covers(libc, addr) {
         libc
-    } else if within(prog) {
+    } else if pin_covers(prog, addr) {
         prog
     } else if pc == sigcoderet {
         if code == SYS_sigreturn as Register {
@@ -375,13 +389,10 @@ fn pin_verdict<'t>(
     } else {
         return Err((Errno::ENOSYS, None));
     };
-    match pin_entry(pin, code) {
-        None | Some(0) => Err((Errno::ENOSYS, Some(pin))),
-        // correct location
-        Some(off) if (off as usize).wrapping_add(pin.start) == addr => Ok(()),
-        // multiple locations, hopefully a boring operation
-        Some(u32::MAX) => Ok(()),
-        Some(_) => Err((Errno::ENOSYS, Some(pin))),
+    if pin_allows(pin, addr, code) {
+        Ok(())
+    } else {
+        Err((Errno::ENOSYS, Some(pin)))
     }
 }
 
@@ -400,9 +411,13 @@ fn pin_check_at<G: ProcGlue>(p: Pin<&Thread<G>>, code: Register, pc: usize) -> R
     // point at start of syscall instruction
     let addr = pc.wrapping_sub(SVC_LEN);
     // The two tables, borrowed for the check (`hal::sync::slot::ReadMostly`: exec and exit
-    // replace them only when no thread reads them).
-    let ppin = pr.ps_pin.read();
+    // replace them only when no thread reads them). libc's comes first, as in pin_verdict, and
+    // a call it allows never borrows the program's: each borrow is two atomic operations.
     let plibcpin = pr.ps_libcpin.read();
+    if pin_covers(&plibcpin, addr) && pin_allows(&plibcpin, addr, code) {
+        return Ok(());
+    }
+    let ppin = pr.ps_pin.read();
 
     let (error, pin) = match pin_verdict(addr, pc, pr.ps_sigcoderet.get(), code, &plibcpin, &ppin) {
         Ok(()) => return Ok(()),
@@ -925,6 +940,40 @@ mod tests {
         });
         assert_eq!(w.p.p_pledge_syscall.get(), 0);
         let _ = hal::cpu::sig::take_sent();
+    }
+
+    /// A call that libc's table allows is let by from that table alone: the program's, which
+    /// nobody may read while it is replaced (here for as long as the check runs), is not
+    /// borrowed. Were it, this test would wait for itself for ever. One that libc's covers and
+    /// does not allow is refused, and one outside libc's is looked for in the program's.
+    #[test]
+    fn a_call_from_libc_borrows_one_pin_table() {
+        let w = on_stack(4345);
+        let pr = w.p.process();
+        // Away from the region of `on_stack`'s own table, which is libc's: here it becomes the
+        // program's, so that each has one.
+        const LIBC: usize = 0x2000_0000;
+        let mut pins = [0u32; 32];
+        pins[SYS_getpid as usize] = 0x40;
+        pins[SYS_read as usize] = u32::MAX;
+        let prog = pr.ps_libcpin.replace(table(LIBC, &pins));
+        drop(pr.ps_pin.replace(prog));
+        let check = |code: i32, addr: usize| pin_check_at(w.p, code as Register, addr + SVC_LEN);
+
+        pr.ps_pin.update(|_| {
+            for (code, at) in [(SYS_getpid, 0x40), (SYS_read, 0x100)] {
+                assert_eq!(check(code, LIBC + at), Ok(()), "{code}");
+            }
+        });
+        // The program's own calls are found in its table.
+        assert_eq!(check(SYS_getpid, PC_GETPID - SVC_LEN), Ok(()));
+        // libc's covers these two and allows neither: another place, and no place at all.
+        for (code, at) in [(SYS_getpid, 0x44), (SYS_open, 0x40)] {
+            assert_eq!(check(code, LIBC + at), Err(Errno::ENOSYS), "{code}");
+        }
+        let _ = hal::cpu::sig::take_sent();
+        drop(pr.ps_libcpin.replace(PinTable::NONE));
+        drop(pr.ps_pin.replace(PinTable::NONE));
     }
 
     /// The prologue's `MAP_STACK` check on the thread's own map: a stack pointer in a

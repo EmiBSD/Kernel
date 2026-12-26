@@ -410,22 +410,38 @@ pub struct Cryptop {
     crp_ndesc: usize,
 }
 
+/// `panic(9)`: a request of `n` descriptors that has `have`.
+#[cold]
+fn too_many(n: usize, have: usize) -> ! {
+    kpanic(format_args!("cryptop: {n} descriptors of {have}"))
+}
+
 impl Cryptop {
-    /// A zeroed request of `num` descriptors, `ldesc` being its array when they are more than
-    /// the two it embeds.
-    pub(super) fn new(num: usize, ldesc: Option<MArray<Cryptodesc>>) -> Self {
-        let mut crp = Self {
+    /// A zeroed request of `num` descriptors, of the two it embeds; `panic(9)` for more. Made
+    /// whole in one expression, with nothing in it that is copied from elsewhere, so that its
+    /// 264 bytes are written once, into the pool's item: a request per packet pays each copy.
+    #[inline]
+    pub(super) fn new(num: usize) -> Self {
+        if num > CRP_SDESC {
+            too_many(num, CRP_SDESC);
+        }
+        Self {
             crp_sid: 0,
             crp_ilen: 0,
             crp_olen: 0,
             crp_alloctype: 0,
             crp_flags: 0,
             crp_sdesc: [Cryptodesc::EMPTY; CRP_SDESC],
-            crp_ldesc: ldesc,
-            crp_ndesc: 0,
-        };
-        crp.set_ndesc(num);
-        crp
+            crp_ldesc: None,
+            crp_ndesc: num,
+        }
+    }
+
+    /// The request with the descriptors `ldesc`, all in use, in place of those it embeds.
+    pub(super) fn with_ldesc(mut self, ldesc: MArray<Cryptodesc>) -> Self {
+        self.crp_ndesc = ldesc.len();
+        self.crp_ldesc = Some(ldesc);
+        self
     }
 
     /// `crp_ndescalloc`: amount of descriptors allocated.
@@ -441,10 +457,7 @@ impl Cryptop {
     /// Sets `crp_ndesc`; `panic(9)` above the descriptors allocated.
     pub fn set_ndesc(&mut self, n: usize) {
         if n > self.crp_ndescalloc() {
-            kpanic(format_args!(
-                "cryptop: {n} descriptors of {}",
-                self.crp_ndescalloc()
-            ));
+            too_many(n, self.crp_ndescalloc());
         }
         self.crp_ndesc = n;
     }
@@ -551,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_request_lends_the_descriptors_in_use() {
-        let mut crp = Cryptop::new(2, None);
+        let mut crp = Cryptop::new(2);
         assert_eq!((crp.crp_ndesc(), crp.crp_ndescalloc()), (2, 2));
         crp.desc_mut()[1].crd_skip = 7;
         crp.set_ndesc(1);
@@ -567,7 +580,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "cryptop: 3 descriptors of 2")]
     fn a_request_never_uses_more_descriptors_than_it_has() {
-        Cryptop::new(2, None).set_ndesc(3);
+        Cryptop::new(2).set_ndesc(3);
+    }
+
+    #[test]
+    #[should_panic(expected = "cryptop: 3 descriptors of 2")]
+    fn a_request_is_never_made_with_more_descriptors_than_it_has() {
+        let _ = Cryptop::new(3);
     }
 
     #[test]

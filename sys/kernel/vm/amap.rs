@@ -1510,7 +1510,7 @@ pub fn amap_unadd(amap: &Amap, w: &mut WriteWitness<'_>, pageoff: i32, offset: u
 }
 
 /// `amap_adjref_anons`: adjust the reference count(s) on amap and its anons, then unlock
-/// (`w` is consumed).
+/// (`w` is consumed). Whether it followed the amap's counts (`ppref`), from its first slot.
 fn amap_adjref_anons(
     amap: &Amap,
     mut w: WriteWitness<'_>,
@@ -1518,7 +1518,7 @@ fn amap_adjref_anons(
     len: usize,
     refv: i32,
     all: bool,
-) {
+) -> bool {
     // We must establish the ppref array before changing am_ref so that the ppref values
     // match the current amap refcount.
     if matches!(amap.state.get(&w).ppref, Ppref::None) && !all && len != amap.nslot() as usize {
@@ -1526,7 +1526,8 @@ fn amap_adjref_anons(
     }
     amap.set_refs(amap.refs() + refv);
 
-    if matches!(amap.state.get(&w).ppref, Ppref::Some(_)) {
+    let counted = matches!(amap.state.get(&w).ppref, Ppref::Some(_));
+    if counted {
         if all {
             amap_pp_adjref(amap, &mut w, 0, amap.nslot() as usize, refv);
         } else {
@@ -1534,6 +1535,7 @@ fn amap_adjref_anons(
         }
     }
     drop(w);
+    counted
 }
 
 /// `amap_ref`: gain a reference to an amap, `len` pages from page `offset` (all of it with
@@ -1547,7 +1549,7 @@ pub fn amap_ref(amap: &Amap, offset: usize, len: usize, flags: i32) {
     if flags & AMAP_SHARED != 0 {
         amap.set_flags(amap.flags() | AMAP_SHARED);
     }
-    amap_adjref_anons(amap, w, offset, len, 1, flags & AMAP_REFALL != 0);
+    let _ = amap_adjref_anons(amap, w, offset, len, 1, flags & AMAP_REFALL != 0);
 }
 
 /// `amap_unref`: remove a reference to an amap, `len` pages from page `offset` (`all` of
@@ -1555,8 +1557,9 @@ pub fn amap_ref(amap: &Amap, offset: usize, len: usize, flags: i32) {
 ///
 /// All pmap-level references to this amap must be already removed. Called from
 /// `uvm_unmap_detach()`; the entry is already removed from the map. We will lock the amap, so
-/// it must be unlocked.
-pub fn amap_unref(amap: &Amap, offset: usize, len: usize, all: bool) {
+/// it must be unlocked. Whether it followed the amap's counts (`ppref`), which is work for as
+/// many parts as the amap is in, whatever `len`.
+pub fn amap_unref(amap: &Amap, offset: usize, len: usize, all: bool) -> bool {
     let w = amap.lock.write();
 
     kassert!(amap.refs() > 0);
@@ -1566,14 +1569,14 @@ pub fn amap_unref(amap: &Amap, offset: usize, len: usize, all: bool) {
         // the module's notes).
         amap.set_refs(0);
         amap_wipeout(amap, w);
-        return;
+        return false;
     }
 
     // Otherwise, drop the reference count(s) on anons.
     if amap.refs() == 2 && amap.flags() & AMAP_SHARED != 0 {
         amap.set_flags(amap.flags() & !AMAP_SHARED);
     }
-    amap_adjref_anons(amap, w, offset, len, -1, all);
+    amap_adjref_anons(amap, w, offset, len, -1, all)
 }
 
 /// The amap pool's and the chunk pool's items out (`pr_nout`), for the tests.
