@@ -414,7 +414,7 @@ impl BintimeExt for Bintime {
 
     #[inline]
     fn from_timecount(count: u32, scale: u64) -> Bintime {
-        let count = count as u64;
+        let count = u64::from(count);
         let hi64 = count.wrapping_mul(scale >> 32);
         let bt = Bintime {
             sec: (hi64 >> 32) as i64,
@@ -425,14 +425,14 @@ impl BintimeExt for Bintime {
 
     #[inline]
     fn to_timespec(&self) -> Timespec {
-        Timespec::new(self.sec, frac_to_nsec(self.frac) as i64)
+        Timespec::new(self.sec, i64::from(frac_to_nsec(self.frac)))
     }
 
     #[inline]
     fn to_timeval(&self) -> Timeval {
         Timeval::new(
             self.sec,
-            ((1_000_000u64 * ((self.frac >> 32) as u32 as u64)) >> 32) as i64,
+            ((1_000_000u64 * u64::from((self.frac >> 32) as u32)) >> 32) as i64,
         )
     }
 
@@ -440,7 +440,7 @@ impl BintimeExt for Bintime {
     fn to_nsec(&self) -> u64 {
         (self.sec as u64)
             .wrapping_mul(NSEC_PER_SEC as u64)
-            .wrapping_add(frac_to_nsec(self.frac) as u64)
+            .wrapping_add(u64::from(frac_to_nsec(self.frac)))
     }
 }
 

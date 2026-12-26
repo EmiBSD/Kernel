@@ -128,7 +128,9 @@ use hal::mem::pool::AnyArc;
 use hal::sync::sleep::tsleep_nsec;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::{MAXBSIZE, NODEV};
+use sysdefs::base::param::MAXBSIZE;
+#[cfg(feature = "nfsclient")] // read by the diskless boot only
+use sysdefs::base::param::NODEV;
 use sysdefs::base::types::{Ino, Uid};
 use sysdefs::file::dirent::MAXNAMLEN;
 use sysdefs::fs::mount::{

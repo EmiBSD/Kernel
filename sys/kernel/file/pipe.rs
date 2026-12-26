@@ -190,7 +190,6 @@ use crate::file::{DTYPE_PIPE, File, FileGlue, FileOps, int_arg, set_int_arg};
 use crate::kern::Kern;
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
-/// `struct timespec` as the pipe keeps its times: the kernel's one (`kernel::time::clock`, N4.8a).
 
 /// `MINPIPESIZE`: below this many buffered bytes a reader wakes a blocked writer (write
 /// blocking hysteresis).
