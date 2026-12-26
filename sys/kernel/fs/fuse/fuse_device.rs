@@ -256,8 +256,7 @@ fn tables<G: ProcGlue>() -> &'static FuseTables<G> {
     &vfs::<G>().fuse
 }
 
-/// `uiomove(buf, n, uio)` of the kernel bytes `buf` (`bsd`'s, the `FileGlue::uiomove`
-/// bridge): the device's copies and `fuse_vnops`'.
+/// `uiomove(buf, n, uio)` of the kernel bytes `buf`: the device's copies and `fuse_vnops`'.
 pub(crate) fn uiomove<G: ProcGlue>(buf: &mut [u8], uio: &mut Uio<'_, G>) -> Result<(), Errno> {
     <G::FileGlue as FileGlue>::uiomove(buf, uio)
 }

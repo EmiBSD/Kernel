@@ -489,8 +489,7 @@ pub fn in6_clearscope(addr: &mut In6Addr) {
 #[cfg(test)]
 mod tests {
     // Host tests for the scope helpers and the destination-driven source choices over the
-    // kernel's interfaces (LZ's tests of the pcb paths stay in bsd's adapter, over its
-    // fixture).
+    // kernel's interfaces (the pcb paths are tested in `in6_pcb.rs`).
 
     use hal::sync::netlock::NETLOCK;
 

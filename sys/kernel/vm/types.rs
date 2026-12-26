@@ -94,8 +94,7 @@
 //! ## Redesign
 //! - LZ's `uvm_extern.rs` is one module for the whole header; its items are split by owner
 //!   (N3.2, DECISIONS G1): those that name only `hal`'s types are here, in the kernel crate,
-//!   so the kernel's `km` can use them; the map's and the address space's stay in `bsd` with
-//!   the map. `bsd`'s module re-exports these by name, so its 49 users compile unchanged.
+//!   so the kernel's `km` can use them; the map's and the address space's are with the map.
 //! - `vm_prot_t` is one type, `hal::vm::pmap::VmProt` (the pmap's, N3.1); this alias names it.
 //! - N3.5 S1: the kernel's `uvm_coredump_walkmap` (`vm::unix`) takes its callback as a
 //!   `&mut dyn FnMut` closure over a [`CoredumpSeg`]: the `void *cookie` the C threads through

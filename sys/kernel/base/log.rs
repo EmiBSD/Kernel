@@ -1333,7 +1333,7 @@ fn putc_until_nul(kbuf: &[u8]) {
 }
 
 /// The log device's state and the stash forgotten (not freed: an earlier test's memory),
-/// for `bsd`'s host tests, whose glue's tables live for the run (`testing.md`). The buffers
+/// for the host tests whose glue's tables live for the run (`testing.md`). The buffers
 /// hold no kernel memory.
 #[cfg(any(test, feature = "doubles"))]
 pub fn log_test_reset<G: ProcGlue>() {

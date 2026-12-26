@@ -158,7 +158,7 @@
 //! mutex at `IPL_NET`, as `if_hooks_mtx` is each interface's: the C's one global mutex keeps
 //! per-media lists, at the same level, taken by no other path).
 //!
-//! An [`Ifmedia`] lives in a driver's softc, which `bsd` zero-fills (`malloc(M_ZERO)`,
+//! An [`Ifmedia`] lives in a driver's softc, which the C zero-fills (`malloc(M_ZERO)`,
 //! `config_attach`'s): every member is valid all zero (the embed idiom, docs/IDIOMS.md):
 //!
 //! | member | type | all zero |

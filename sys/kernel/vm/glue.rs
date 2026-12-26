@@ -436,8 +436,8 @@ pub fn uvm_uarea_free(va: Vaddr) {
 
 /// The kernel's u-areas as `hal::cpu::thread`'s provider (`UAreaMemory`, its E4): [`uvm_uarea_alloc`]
 /// and [`uvm_uarea_free`], zeroed wired `USPACE` bytes of `kernel_map` (`kv_uarea`,
-/// `KP_ZERO`), each given out once until it comes back. Registered by the boot (`bsd`'s
-/// `uvm_init`).
+/// `KP_ZERO`), each given out once until it comes back. Registered by the boot
+/// (`uvm_init`).
 pub struct UAreas;
 
 impl hal::cpu::thread::UAreaMemory for UAreas {

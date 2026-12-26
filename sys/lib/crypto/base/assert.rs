@@ -21,8 +21,8 @@
 //!
 //! The primitives name nothing of the kernel, so the `kassert!` of `kernel`'s `assert.rs` is
 //! out of reach. The shape is `hal`'s (`sys/hal/assert.rs`): active
-//! under feature `diagnostic` (OpenBSD's `option DIAGNOSTIC`, which `kernel`'s and `bsd`'s
-//! features of the same name turn on here), where a failed check panics with the message
+//! under feature `diagnostic` (OpenBSD's `option DIAGNOSTIC`, which `kernel`'s
+//! feature of the same name turns on here), where a failed check panics with the message
 //! `__assert` prints (`kernel diagnostic assertion "e" failed: file "f", line n`), and through
 //! the image's panic handler that is `panic(9)`; without the feature the expression is
 //! type-checked and not evaluated, as the C's empty macro.

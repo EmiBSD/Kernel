@@ -1904,8 +1904,7 @@ pub fn ufs_islocked<G: ProcGlue>(vp: &'static Vnode<G>) -> i32 {
 }
 
 /// The token of the buffer `VOP_STRATEGY` was given: the kernel's file systems pass their
-/// own (`IoBuf::Token`), and since N5.6c3 no `bsd` file system lends a buffer to a UFS
-/// vnode (bsd's `VOP_STRATEGY` callers name device vnodes, `spec_strategy`'s): a lent one is
+/// own (`IoBuf::Token`), and nothing lends a buffer to a UFS vnode: a lent one is
 /// a buffer that cannot reach here, `panic(9)`.
 fn strategy_token(bp: IoBuf) -> BufRef {
     match bp.into_token() {

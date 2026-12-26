@@ -1045,8 +1045,8 @@ const _: () = {
     assert!(VM_MAXUSER_ADDRESS > 0);
 };
 
-/// ELF images for the loader's tests and benches, shared with `bsd`'s differential test
-/// (which reaches them through the `doubles` feature): three small binaries built from
+/// ELF images for the loader's tests and benches (which reach them through the `doubles`
+/// feature): three small binaries built from
 /// parts, and a seeded generator (no crate, U17) of mutations of an image.
 #[cfg(any(test, feature = "doubles"))]
 pub mod testelf {

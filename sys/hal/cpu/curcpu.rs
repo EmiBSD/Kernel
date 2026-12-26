@@ -123,8 +123,7 @@ pub struct CpuCore {
     want_resched: AtomicI32,
     /// `ci_mutex_level` (`DIAGNOSTIC`): the mutexes this CPU holds.
     mutex_level: AtomicI32,
-    /// `spc_spinning` of the runtime's locks: this CPU spins for a lock (the legacy locks
-    /// count in `bsd`'s `spc_spinning` until they move, N4.5c).
+    /// `spc_spinning` of the runtime's locks: this CPU spins for a lock.
     spinning: AtomicU32,
     /// `ci_cpuid` as [`attach`] recorded it: [`cpu_number`] on this CPU.
     number: AtomicU32,

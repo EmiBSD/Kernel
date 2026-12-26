@@ -611,7 +611,7 @@ impl Disk {
         words_write_bytes(&self.dk_label, LABEL, 0, lp.as_bytes());
     }
 
-    /// The in-core label's address, for `DIOCGPART`'s `struct partinfo` only (`bsd`'s, N7.3c):
+    /// The in-core label's address, for `DIOCGPART`'s `struct partinfo` only (N7.3c):
     /// the words are the label's bytes in memory order. A reader through it races the
     /// stores, as the C's reader of `pi.disklab` does.
     pub fn label_ptr(&self) -> *mut Disklabel {

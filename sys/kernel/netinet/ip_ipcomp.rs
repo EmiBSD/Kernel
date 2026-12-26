@@ -330,7 +330,6 @@ const _: () = assert!(size_of::<Ipcompstat>() == IPCOMPS_NCOUNTERS * size_of::<u
 mod tests {
     // The header; and the whole transform: what compresses, what does not and what saves too
     // little (row 756), what is refused and what a refusal leaves, `init`, enc(4)'s copy.
-    // `bsd`'s `sys/bsd/netinet/ip_esp.rs` compares both directions with the running one.
 
     use core::sync::atomic::Ordering;
     use std::vec::Vec;

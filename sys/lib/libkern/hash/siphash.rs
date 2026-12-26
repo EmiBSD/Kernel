@@ -389,8 +389,8 @@ impl AtomicSiphashKey {
         ctx.end()
     }
 
-    /// The key's words, `[k0, k1]`: for the tests of this crate and of its users (`bsd`'s
-    /// pf SYN-cookie rotation tests), never in a kernel image (feature `doubles`).
+    /// The key's words, `[k0, k1]`: for the tests of this crate and of its users (pf's
+    /// SYN-cookie rotation tests), never in a kernel image (feature `doubles`).
     #[cfg(any(test, feature = "doubles"))]
     pub fn words(&self) -> [u64; 2] {
         [

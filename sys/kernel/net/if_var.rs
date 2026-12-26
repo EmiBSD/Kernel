@@ -559,8 +559,7 @@ pub fn counters_pkt(c: &IfCounterArray, pc: IfCounters, bc: IfCounters, v: u64) 
 
 /// `struct netstack`: the packet lists a softnet thread works through (`if_input_process`).
 /// Owned by its softnet thread, lent `&mut` to the input functions it calls (the module's
-/// redesign); `ns_route`, `route.c`'s `struct route`, is the kernel's `Route` since N6.3b1
-/// (`bsd`'s `ip_input`/`ip6_input` use it from N6.3b2).
+/// redesign); `ns_route`, `route.c`'s `struct route`, is the kernel's `Route`.
 pub struct Netstack {
     /// `ns_input`: packets to give to an interface's `if_input` again (`if_vinput`).
     pub ns_input: MbufList,
@@ -634,10 +633,7 @@ pub fn niq_drops(q: &Niqueue) -> u32 {
 /// `if_wol`, `if_qstart`), one object per interface, registered before `if_attach`
 /// ([`Ifnet::if_driver`]). Each default method is what the C does with a NULL handle (or the
 /// default `if_attach_common` installs). `if_rtrequest` is not one: the kernel never calls
-/// it (`route.c`'s, N6.3b); nor are `if_output` and `if_ll_output` yet: their callers
-/// (`if_output_ml`, `if_output_tso`, `if_output_mq`, the protocols' outputs) pass `bsd`'s
-/// route and socket address and stay `bsd`'s with routing until N6.3b (D-N6.3a-9), so the
-/// kernel calls neither in N6.3a. Decision 46: a native driver implements this trait (or
+/// it (`route.c`'s, N6.3b). Decision 46: a native driver implements this trait (or
 /// `NetDevice` absorbs it); amd64's four in `sys/frozen/` do at N10 (bridges.toml's
 /// `NetDriver` row).
 pub trait NetDriver: Sync + 'static {
@@ -689,9 +685,8 @@ pub trait NetDriver: Sync + 'static {
         crate::net::bpf::bpf_mtap_ether(if_bpf, m, dir)
     }
 
-    /// The object behind the trait, named by downcasting: `bsd`'s table finds itself again
-    /// through it (docs/SCAFFOLDING.md, N7), and a native cloner's requests find their softc
-    /// (vlan(4), the C's `ifp->if_softc`); `None` for a driver that needs neither.
+    /// The object behind the trait, named by downcasting: a cloner's requests find their softc
+    /// through it (vlan(4), the C's `ifp->if_softc`); `None` for a driver that needs none.
     fn as_any(&self) -> Option<&(dyn Any + Send + Sync)> {
         None
     }
@@ -1019,7 +1014,7 @@ pub struct Ifnet {
     /// \[N\] `if_groups`: the groups the interface is a member of (a snapshot replaced whole
     /// by `if_addgroup` and `if_delgroup`; readers through [`Ifnet::groups`]).
     pub(crate) if_groups: ReadMostly<IfgSet>,
-    /// The driver, registered before `if_attach` (`bsd`'s table, D-N6.3a-8).
+    /// The driver, registered before `if_attach` (D-N6.3a-8).
     pub if_driver: OnceStatic<&'static dyn NetDriver>,
     /// The link layer (`ether_ifattach`'s, the loopback's): the C's `if_output`, `if_input`
     /// and `if_rtrequest` as the link layer fills them, which [`NetDriver`]'s defaults call.
@@ -1029,7 +1024,7 @@ pub struct Ifnet {
     /// [`DETACHED_QSTART`], [`DETACHED_IOCTL`]: what `if_detach` swapped.
     pub(crate) detached: AtomicU8,
     /// Not in the C: the `struct arpcom` whose `ac_if` this is, set by `ether_ifattach` (the
-    /// module's deviations); lent `'static` from `bsd`'s softcs as the interface is.
+    /// module's deviations); lent `'static` from the driver's softc as the interface is.
     pub if_arpcom: Link<crate::net::if_ethersubr::Arpcom>,
 }
 

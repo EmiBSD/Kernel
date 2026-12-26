@@ -651,9 +651,8 @@ impl Inpaddru {
     }
 }
 
-/// An IPv6 address as the pcb stores it: its 16 bytes. `hal`'s image and `bsd`'s
-/// (`netinet6/in6.rs`, until N6.5) both are one, so the IPv6 members' readers name the type
-/// they want.
+/// An IPv6 address as the pcb stores it: its 16 bytes, read as an [`In6Addr`] or as the
+/// bytes themselves: the IPv6 members' readers name the type they want.
 pub trait Addr6: Copy {
     /// The address of bytes `b`.
     fn from_bytes(b: [u8; 16]) -> Self;
@@ -683,8 +682,7 @@ impl Addr6 for [u8; 16] {
     }
 }
 
-/// An IPv6 header as the pcb's prototype stores it: its 40 bytes (`hal`'s image and `bsd`'s
-/// `netinet/ip6.rs` copy until N6.5).
+/// An IPv6 header as the pcb's prototype stores it: its 40 bytes.
 pub trait Hdr6: Copy {
     /// The header of bytes `b`.
     fn from_bytes(b: [u8; 40]) -> Self;
@@ -2246,9 +2244,8 @@ pub fn in_pcbdisconnect<G: ProcGlue>(inp: &Inpcb<G>) -> bool {
 }
 
 /// `in_pcbdetach`: unlinks `inp` from its socket and its table and drops the socket's
-/// reference; `free_opts` frees what `bsd` keeps of an IPv4 pcb (its IPv4 options), at the
-/// C's point, before the multicast options; an IPv6 pcb's packet and multicast options are
-/// freed here (`ip6_freepcbopts`, `ip6_freemoptions`).
+/// reference. The options are freed at the C's point: an IPv4 pcb's before its multicast
+/// options, an IPv6 pcb's packet and multicast options (`ip6_freepcbopts`, `ip6_freemoptions`).
 pub fn in_pcbdetach<G: ProcGlue>(inp: InpcbRef<G>, net: &NetHeld<'_>) {
     let so = inp.socket();
     let table = inp.table();
@@ -2288,11 +2285,10 @@ pub fn in_pcbdetach<G: ProcGlue>(inp: InpcbRef<G>, net: &NetHeld<'_>) {
 
 /// `in_pcbsolock(inp)`: the socket of `inp` locked under the caller's net lock (`net`, either
 /// mode); `None` when it is detached (a close ran first: its socket has no pcb any more). The
-/// lock is `so_lock`, taken as the socket's protocol takes it (`solock_net`): a witness for
-/// the kernel's protocols, whose `[s]` cells [`SoLocked::inet`] opens, a detached holding for
-/// `bsd`'s. Its drop is `in_pcbsounlock`. Lock order: the net lock, then `so_lock`; the
-/// caller holds no other socket's lock and not this one's (a second holding would wait for
-/// itself, N6.6a0's S2).
+/// lock is `so_lock`, taken as the socket's protocol takes it (`solock_net`): a witness, whose
+/// `[s]` cells [`SoLocked::inet`] opens. Its drop is `in_pcbsounlock`. Lock order: the net
+/// lock, then `so_lock`; the caller holds no other socket's lock and not this one's (a second
+/// holding would wait for itself, N6.6a0's S2).
 pub fn in_pcbsolock<'a, G: ProcGlue>(
     inp: &'a Inpcb<G>,
     net: &'a NetHeld<'a>,
@@ -2309,7 +2305,7 @@ pub fn in_pcbsolock<'a, G: ProcGlue>(
 
 /// `in_pcbref(sotoinpcb(so))` of a kernel protocol's socket: its pcb (`so_pcb`, the slot
 /// [`in_pcballoc`] fills and `in_pcbdetach` empties), counted for the caller; `None` once
-/// detached, and for a `bsd` protocol's socket (whose `so_pcb` is an address only). It takes
+/// detached. It takes
 /// no witness and counts the handle (brief 3.2 had a witness and no count): the C's
 /// `soassertlocked` is the caller's, who holds the socket's lock so the slot does not change
 /// meanwhile, and the count is one atomic increment per call: once per connection in
@@ -4075,8 +4071,8 @@ mod tests {
 
     #[test]
     fn the_hash_computed_before_the_mutex_finds_the_same_pcb() {
-        // bsd's adapters hash before they take the table mutex (in_pcb.c:1208-1212,
-        // :1292-1294), then walk the bucket under the guard: the same answer as the lookups
+        // As the C, which hashes before it takes the table mutex (in_pcb.c:1208-1212,
+        // :1292-1294): walk the bucket under the guard: the same answer as the lookups
         // that hash under it.
         let (_g, _p) = testinet::setup();
         let t = testinet::table(16);

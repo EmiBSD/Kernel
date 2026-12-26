@@ -526,7 +526,7 @@ pub struct UserStart {
 
 /// What the context switch needs of a thread type: the slot the machine reaches, which the
 /// kernel's thread keeps first (`#[repr(C)]`; generic, so `kernel::proc`'s tests check the offset
-/// 0 and `bsd`'s concrete thread asserts it at compile time, so the thread's
+/// 0), so the thread's
 /// address is the slot's for the assembly that reads `ci_curproc` by offset).
 pub trait ThreadLayout: Sync + 'static {
     /// The thread's [`MachineSlot`].

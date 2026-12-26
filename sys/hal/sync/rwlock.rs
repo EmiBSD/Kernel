@@ -249,9 +249,8 @@
 //!   code keys data to it (the net lock: `NET_LOCK()` in the socket layer, `NET_UNLOCK()`
 //!   in the interface layer, `[N]` members guarded by it): `hal::sync::netlock` takes and releases
 //!   it without a witness through the crate-private raw paths (`write_wait`, `exit_write`,
-//!   `read_wait`, `exit_read`, `sleep_released`, `rw_self`) and marks those holdings as its
-//!   own, so its release never touches a holding a witness owns; no witness is ever rebuilt
-//!   from the lock word.
+//!   `rw_self`) and marks that holding as its own, so its release never touches a holding a
+//!   witness owns; no witness is ever rebuilt from the lock word.
 //! - N6.5e: the `[N]` members kernel code reaches under every kind of net lock holding,
 //!   detached ones included (an interface's address list, a route's `rt_ifa`), are net cells
 //!   ([`Guarded::new_net`], keyed to `hal::sync::netlock`'s own identity, a word no lock owns, as

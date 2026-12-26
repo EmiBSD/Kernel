@@ -30,8 +30,7 @@ pub(crate) mod efi;
 pub mod cpufunc;
 // The exception entry, the trap handlers and the system call entry (N4.8b).
 pub mod exception;
-// The context switch and the FP state (N4.5a; the switch's assembly calls two symbols of
-// `bsd`'s, `switch.rs`).
+// The context switch and the FP state (N4.5a; `switch.rs`).
 pub mod fpu;
 // The GICv3 CPU interface's system registers (N7.2a3), `hal::cpu::icc`'s.
 pub(crate) mod icc;

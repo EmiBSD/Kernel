@@ -411,7 +411,7 @@ pub struct ClockCpu {
     randseed: AtomicU32,
     /// `&cq->cq_running` as a wait channel (`clockintr_unbind`'s barrier).
     barrier: AtomicU8,
-    /// Feature `qemu` of `bsd`: the last uptime the dispatch read, the checks, the behinds.
+    /// Feature `qemu`: the last uptime the dispatch read, the checks, the behinds.
     last_uptime: AtomicU64,
     uptime_checks: AtomicU64,
     uptime_behind: AtomicU64,

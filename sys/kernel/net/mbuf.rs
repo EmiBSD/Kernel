@@ -1478,7 +1478,7 @@ pub fn mbstat_read() -> Mbstat {
 }
 
 /// `mbinit`: initialize the mbuf allocator. `nmbclust` is the cluster limit's variable
-/// (`conf/param.c`'s, `bsd`'s until `kern.maxclusters` moves), whose value sets the memory
+/// (`conf/param.c`'s), whose value sets the memory
 /// limit.
 pub fn mbinit(nmbclust: &'static AtomicI64) {
     MBUF_MEM_ALLOC.store(0, Ordering::Relaxed);

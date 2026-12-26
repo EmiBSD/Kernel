@@ -19,8 +19,8 @@
 /* <CODE> */
 //! The host double of `hal`'s machine code. Not an OpenBSD architecture.
 //!
-//! Compiled whenever `target_os != "none"`, so that `hal`'s host tests and `bsd`'s host build
-//! (`cargo test`, on macOS or Linux) have a machine under `hal::arch::current`. It may use
+//! Compiled whenever `target_os != "none"`, so that the host tests of `hal` and of the crates
+//! above it (`cargo test`, on macOS or Linux) have a machine under `hal::arch::current`. It may use
 //! `std` (rust-kernel.md: the host doubles); it must not grow logic: behaviour belongs in the
 //! generic code it stands under. Its page geometry and address-space bounds are amd64's
 //! (`param`, which also serves as `vmparam`); its pmap (`pmap`, behind `hal::vm::pmap`) is a

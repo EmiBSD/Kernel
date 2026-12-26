@@ -2417,7 +2417,7 @@ pub fn bpf_mfilter(
 pub fn bpf_test_reset() {
     bpf_bufsize.store(BPF_BUFSIZE, Ordering::Relaxed);
     bpf_maxbufsize.store(BPF_MAXBUFSIZE, Ordering::Relaxed);
-    // The lists are the kernel lock's; `bsd`'s tests reset without it.
+    // The lists are the kernel lock's; the callers reset without it.
     klock::kernel_lock();
     {
         let mut kw = klock::witness();

@@ -167,7 +167,7 @@ const LOCK_PART: u8 = 1;
 /// The two pools need no `*_test_reset` (testing.md), as the process-wide pools of
 /// `kernel::proc` (`ucredpl`, `zombiepl`): in the host tests they are the heap doubles
 /// (`testutil::memory_is_the_doubles`, which the tests assert), so no item comes from the
-/// memory `bsd`'s `setup_real_memory` replaces; and nothing global names an item past its
+/// memory a test loads and replaces; and nothing global names an item past its
 /// test (a state lives in its vnode's slot, a lock on its state's lists, both the test's).
 static LOCKF_STATE_POOL: BoxPool<LockfState> = BoxPool::new();
 /// `lockf_pool` (`"lockfpl"`), as [`LOCKF_STATE_POOL`].

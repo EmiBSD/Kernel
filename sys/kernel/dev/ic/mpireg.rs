@@ -67,8 +67,7 @@
 //! - The `#if notyet` block of `MPI_SCSIIO_ERR_STATUS_*` (macros with no value) is not ported.
 //!
 //! ## Redesign
-//! - Written into the kernel (`sys/kernel/dev/ic/`) from LZ's file, which stays in `bsd` until
-//!   the mpi(4) driver moves (N7.7c part B). Constants and the five `const fn`s are LZ's.
+//! - Constants and the five `const fn`s are LZ's.
 //! - Every structure is a wire structure the driver writes into and reads from a `DmaBuf` or a
 //!   configuration page's bytes, so each is declared `sysdefs::abi_pod!`, which proves at compile
 //!   time that its fields tile it with no padding and are all integers, arrays or other pods. The

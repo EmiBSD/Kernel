@@ -3176,10 +3176,8 @@ pub fn audioprint(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
 }
 
 /// Host tests: forgets the volume keys' table, whose handles are an earlier test's softcs
-/// (its memory, when a test of `bsd`'s gives each test fresh kernel memory, its
-/// `setup_real_memory`): never dropped, as their tasks would be queued from it. Called by
-/// audio(4)'s tests, by wskbd(4)'s tests that press a volume key and by `bsd`'s
-/// `setup_real_memory`.
+/// (its memory): never dropped, as their tasks would be queued from it. Called by
+/// audio(4)'s tests, and by wskbd(4)'s tests that press a volume key.
 #[cfg(any(test, feature = "doubles"))]
 pub fn audio_test_reset() {
     let mut lk = AUDIO_LOCK.lock();

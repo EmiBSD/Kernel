@@ -1553,7 +1553,7 @@ pub(crate) mod tests {
     use sysdefs::dev::termios::{TIOCOUTQ, TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
     use sysdefs::dev::tty::{TS_CARR_ON, TS_ISOPEN};
 
-    /// A glue that pins its threads, as `bsd`'s does.
+    /// A glue that pins its threads, as the kernel's does.
     mod glue {
         use core::pin::Pin;
 

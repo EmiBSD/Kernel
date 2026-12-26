@@ -1977,9 +1977,8 @@ pub fn msdosfs_bmaparray<G: ProcGlue>(
 }
 
 /// The token of the buffer `VOP_STRATEGY` was given: the kernel's file systems pass their
-/// own (`IoBuf::Token`), and no `bsd` caller of `VOP_STRATEGY` names a msdosfs vnode (they
-/// name device vnodes, `spec_strategy`'s, and NFS's own): a lent one is a buffer that cannot
-/// reach here, `panic(9)`.
+/// own (`IoBuf::Token`), and nothing lends a buffer to a msdosfs vnode: a lent one is a buffer
+/// that cannot reach here, `panic(9)`.
 fn strategy_token(bp: IoBuf) -> crate::fs::buf::BufRef {
     match bp.into_token() {
         Some(t) => t,

@@ -1601,8 +1601,7 @@ fn vlan_multi_apply(sc: &Vlan, ifp0: &'static Ifnet, cmd: u64) {
 
     // struct ifreq with room for a struct sockaddr_storage, a union aligned as both
     // (if_vlan.c:1200-1207): words of 8 lent as bytes, so a parent that views the request as
-    // its structure (`bsd`'s drivers through their bridge, which refuses an unaligned
-    // request over 64 bytes) gets it aligned wherever the frame puts the buffer.
+    // its structure gets it aligned wherever the frame puts the buffer.
     let mut words = [0u64; VLAN_MC_REQ_WORDS];
     let ifr = hal::user::bytes_of_mut(&mut words[..]);
     ifr[..IFNAMSIZ].copy_from_slice(&ifp0.if_xname.get());
@@ -1667,7 +1666,8 @@ mod tests {
         multi: Mutex<Vec<(u64, Vec<u8>)>>,
         fail: AtomicBool,
         fail_flags: AtomicBool,
-        /// Multicast requests refused for their alignment, as `bsd`'s bridge refuses them.
+        /// Multicast requests refused for their alignment, as a driver that views the request
+        /// as its structure would have to.
         unaligned: Mutex<u32>,
     }
 
@@ -1678,8 +1678,8 @@ mod tests {
     impl NetDriver for Parent {
         fn ioctl(&self, _ifp: &'static Ifnet, cmd: u64, data: &mut [u8]) -> Result<(), Errno> {
             if cmd == SIOCADDMULTI || cmd == SIOCDELMULTI {
-                // `bsd`'s drivers view the request as their structure: their bridge refuses
-                // one over 64 bytes that is not aligned to 8 (sys/bsd/net/if_.rs).
+                // A driver that views the request as its structure: one over 64 bytes that is
+                // not aligned to 8 is refused (LZ's bridge did, sys/net/if_.rs).
                 if data.len() > 64 && !data.as_ptr().addr().is_multiple_of(align_of::<u64>()) {
                     *lock(&self.unaligned) += 1;
                     return Err(Errno::EINVAL);

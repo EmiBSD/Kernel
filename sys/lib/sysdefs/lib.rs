@@ -19,8 +19,8 @@
 /* <CODE> */
 //! `sysdefs`: OpenBSD's basic types, constants and `#[repr(C)]` structures, the ABI edge's
 //! data shapes (`errno.h`, `types.h`, `syscall.h`, the network headers, ...), in one leaf
-//! crate under every layer (decision 54, the user, 2026-11-26): `hal`, `kernel`, `abi` and
-//! `bsd` depend on it and it depends on nothing. `#![forbid(unsafe_code)]`, no state and no
+//! crate under every layer (decision 54, the user, 2026-11-26): `hal`, `kernel` and
+//! `abi` depend on it and it depends on nothing. `#![forbid(unsafe_code)]`, no state and no
 //! logic; a byte reinterpretation of one of its types is `hal`'s (`hal::user::AbiBytes`,
 //! `hal::sysbytes`), and `AbiPod`/`abi_pod!` (the marker those trust) are [`pod`].
 //!

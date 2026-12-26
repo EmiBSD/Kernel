@@ -1017,7 +1017,7 @@ pub fn udf_readlink() -> Result<(), Errno> {
 }
 
 /// The token of a buffer handed to `udf_strategy` (`panic(9)` on a lent buffer with none:
-/// no `bsd` caller lends one to a UDF vnode, the module's deviations).
+/// nothing lends one to a UDF vnode, the module's deviations).
 fn strategy_token(bp: IoBuf) -> BufRef {
     match bp.into_token() {
         Some(t) => t,

@@ -225,12 +225,11 @@
 //!
 //! ## Deviations
 //! - The lock carries no `dt(4)` trace index (`rw_init_flags_trace(.., DT_RWLOCK_IDX_NETLOCK)`):
-//!   `dt(4)` is not ported (`sys/dev/dt` is absent; `bsd`'s `rwl_traceidx` is never read).
+//!   `dt(4)` is not ported (`sys/dev/dt` is absent).
 //! - `NET_ASSERT_LOCKED()`, `NET_ASSERT_LOCKED_EXCLUSIVE()` and `NET_ASSERT_UNLOCKED()` are not
 //!   here: the C reports a failure through `splassert_fail()` under `splassert_ctl`, both
-//!   the kernel's (`kernel::base::panic`), above `hal`; `bsd`'s three wrappers
-//!   (`sys/sys/systm.rs`) make the C's tests over [`status`] and report through them. The
-//!   kernel's first caller (N6.2) decides their shape.
+//!   the kernel's (`kernel::base::panic`), above `hal`. The kernel's functions take the lock's
+//!   proof or its witness instead.
 //! - The vnode pager lets go of a *detached* write holding only ([`held_detached`]), where the C
 //!   lets go of any: a holding that a witness owns cannot be released behind it, nor one that is
 //!   lent to a proof. So nobody copies to or from a process with such a holding ([`held_fast`],
@@ -242,7 +241,7 @@
 //!   the kernel crate through the `NetLock` bridge (N3.4c-N5) -> `hal`'s [`RawRwlock`], so
 //!   the kernel's network code (N6.1-N6.7) and `bsd`'s 50 callers share one lock and one
 //!   protocol, and the kernel's cells can key to it; the bridge and its registration are
-//!   gone. `bsd`'s seven `NET_*` wrappers keep their names over this module.
+//!   gone.
 //! - `rwsleep_nsec(ident, &netlock, ..)` (`sosleep_nsec`) is the witnesses' `sleep_nsec`;
 //!   `NET_LOCK_SHARED()` and `NET_UNLOCK_SHARED()` are `NETLOCK.read()` and the witness's drop.
 //!   Their detached forms, which `bsd`'s callers used, went at N9.15.
@@ -336,7 +335,7 @@ impl<'a> NetHeld<'a> {
     }
 
     /// The proof again, for a borrow of this one: it cannot outlive this proof, so it cannot
-    /// outlive the holding (a socket lock that carries the proof `bsd`'s caller lent and hands
+    /// outlive the holding (a socket lock that carries the proof its caller lent and hands
     /// it to the parts it opens, `kernel::net::socket::SoLocked::inet`). No atomic.
     #[inline]
     pub fn reborrow(&self) -> NetHeld<'_> {

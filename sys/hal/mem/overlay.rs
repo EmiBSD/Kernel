@@ -33,10 +33,10 @@
 //! bytes as a value they do not hold.
 //!
 //! [`Bytes`] is the storage of a cluster: `N` bytes of a pool item, lent shared or mutably by
-//! the borrow of the handle, and by address ([`Bytes::as_raw`]) to `bsd`'s legacy code, which
-//! writes packets in place through `mtod` (the C's convention: one owner of a packet at a
-//! time), so the bytes are an `UnsafeCell`'s. [`crate::mem::pool::BoxPool::get_bytes`] hands one
-//! out as the C's `pool_get` does, unwritten.
+//! the borrow of the handle. [`Bytes::as_raw`] gives the address alone. The bytes are an
+//! `UnsafeCell`'s since LZ's code wrote packets in place through `mtod`.
+//! [`crate::mem::pool::BoxPool::get_bytes`] hands one out as the C's `pool_get` does,
+//! unwritten.
 //!
 //! Both are written for the mbuf and have no second user: the C's equivalent is the union and
 //! the cluster pool item themselves.
@@ -181,8 +181,8 @@ impl<P: 'static, E: 'static, X: 'static, const PBIT: u16, const EBIT: u16, const
         &self.x
     }
 
-    /// The storage's first byte, for what names the bytes by address (`bsd`'s `mtod`); never
-    /// dereferenced here.
+    /// The storage's first byte, for what names the bytes by address (the mbuf's data
+    /// pointer); never dereferenced here.
     #[inline]
     pub fn as_raw(&self) -> *mut u8 {
         self.storage.get().cast::<u8>()
@@ -263,7 +263,8 @@ impl<P: 'static, E: 'static, X: 'static, const PBIT: u16, const EBIT: u16, const
         // `e_mut`, `set_*` and `take_*` all need `&mut self`, which this borrow of `self`
         // excludes for its lifetime. A live `P` may change through its own `Cell`s meanwhile,
         // in its own region only. What `as_raw`'s users write by address is theirs to keep
-        // apart from this borrow (the owner's one-owner convention, `bsd`'s `unsafe`).
+        // apart from this borrow: that write takes an `unsafe`, which only `hal` may hold (the
+        // crates above it forbid it), and none of `hal`'s writes through it.
         Some(unsafe {
             slice::from_raw_parts(self.as_raw().wrapping_add(start).cast_const(), N - start)
         })
@@ -376,8 +377,8 @@ impl<P: 'static, E: 'static, X: 'static, const PBIT: u16, const EBIT: u16, const
 
 /// `N` bytes of a pool item (an mbuf cluster), aligned to 64 as the C's cluster pools are
 /// (`m_pool_init(.., 64, ..)`), so `size_of` is the C's item size, `roundup(N, 64)`: the
-/// `Size` column of `vmstat -m`. Lent by the borrow of whoever owns the item, and by address
-/// to `bsd` ([`Bytes::as_raw`]).
+/// `Size` column of `vmstat -m`. Lent by the borrow of whoever owns the item; its address
+/// alone is [`Bytes::as_raw`].
 #[repr(C, align(64))]
 pub struct Bytes<const N: usize>(UnsafeCell<[u8; N]>);
 
@@ -389,8 +390,9 @@ impl<const N: usize> Bytes<N> {
         // item's RAM by `BoxPool::get_bytes`, every byte of which is a valid `u8`, and only
         // ever written as bytes), and safe code writes them only through `bytes_mut`, which
         // needs `&mut self`, excluded by this borrow for the slice's lifetime. What `as_raw`'s
-        // users write by address is theirs to keep apart from this borrow (the owner's
-        // one-owner convention, `bsd`'s `unsafe`).
+        // users write by address is theirs to keep apart from this borrow: that write takes an
+        // `unsafe`, which only `hal` may hold (the crates above it forbid it), and none of
+        // `hal`'s writes through it.
         unsafe { &*self.0.get() }
     }
 
@@ -400,7 +402,7 @@ impl<const N: usize> Bytes<N> {
         self.0.get_mut()
     }
 
-    /// The first byte's address, for what names the bytes by address (`bsd`'s `mtod`, a
+    /// The first byte's address, for what names the bytes by address (an alignment test, a
     /// driver's DMA map); never dereferenced here.
     #[inline]
     pub fn as_raw(&self) -> *mut u8 {
@@ -410,9 +412,8 @@ impl<const N: usize> Bytes<N> {
 
 // SAFETY: a shared `Bytes` gives only `&[u8]` (`bytes`) and a raw pointer (`as_raw`), which
 // safe code cannot write through; every write by safe code needs `&mut Bytes`. So sharing one
-// across CPUs shares a read-only byte array, as `[u8; N]` (which is `Sync`) would; the raw
-// writes `bsd` makes are under its own `unsafe` and its one-owner convention, as in LZ, where
-// a cluster was memory behind a raw pointer.
+// across CPUs shares a read-only byte array, as `[u8; N]` (which is `Sync`) would; a
+// write through the raw pointer takes an `unsafe` of `hal`'s own, and `hal` has none.
 unsafe impl<const N: usize> Sync for Bytes<N> {}
 /* </CODE> */
 

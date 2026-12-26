@@ -45,7 +45,7 @@
 //!
 //! ## Redesign
 //! - A row names its driver, a `Typed` static, and nothing else names it (LZ: a `cfattach` and a
-//!   `cfdriver` per row, the second kept in `bsd` as a stub for the name UKC prints).
+//!   `cfdriver` per row, the second a stub for the name UKC prints).
 //! - The tables are constant and lent as one [`Ioconf`]: `boot -c` edits a copy
 //!   (`autoconf::user_config`), where the C and LZ write `cfdata[]` itself; only `cf_unit` and
 //!   `cf_fstate`, which attaching writes, are atomics. `config(8)`'s eight free slots are the

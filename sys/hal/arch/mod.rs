@@ -18,9 +18,9 @@
 
 /* <CODE> */
 //! Machine-dependent code moved into the HAL, one directory per architecture (N2.2), and the
-//! host double (`host/`, N3.1) that the host tests and `bsd`'s host build run on.
+//! host double (`host/`, N3.1) that the host tests run on.
 //!
-//! Exactly one is compiled in and re-exported as `current`, as `bsd`'s `sys/arch/mod.rs` does;
+//! Exactly one is compiled in and re-exported as `current`;
 //! each provides `param` and `vmparam` (`<machine/param.h>`'s page geometry and
 //! `<machine/vmparam.h>`'s address-space bounds), which `hal`'s generic code (the page
 //! arithmetic, the pmap) reads through `current`.

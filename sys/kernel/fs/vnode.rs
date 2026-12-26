@@ -179,14 +179,13 @@
 //!   the word: a pool item's counted handle with its type erased (`hal::mem::pool::AnyArc`), set by
 //!   the file system's `vget` ([`Vnode::set_node`]), lent to who names its type
 //!   ([`Vnode::node_with`]: the UFS inode's `VTOI`, a type's check where LZ's cast trusted the
-//!   tag) and taken by its reclaim ([`Vnode::take_node`]). The word stays for the file systems
-//!   still in `bsd` (nfs, ntfs; fuse moved at N5.9f2) and goes with the last
-//!   of them. `getnewvnode` clears both (fs::subr): a node a reclaim left in a recycled vnode
-//!   is caught first by `DIAGNOSTIC`'s "cleaned vnode isn't" panic, which tests the slot as
-//!   the word; without it, where the C overwrites `v_data` and so forgets the old pointer, the
-//!   kernel drops the leftover handle, and a still-hashed inode stops the kernel there (its
-//!   `PinEntry`'s drop panics while linked) instead of being left dangling. No second check
-//!   is added: the first is the C's.
+//!   tag) and taken by its reclaim ([`Vnode::take_node`]). The word stays for ntfs (`sys/frozen/`)
+//!   and goes when it moves (N10). `getnewvnode` clears both (fs::subr): a node a reclaim left
+//!   in a recycled vnode is caught first by `DIAGNOSTIC`'s "cleaned vnode isn't" panic, which
+//!   tests the slot as the word; without it, where the C overwrites `v_data` and so forgets
+//!   the old pointer, the kernel drops the leftover handle, and a still-hashed inode stops the
+//!   kernel there (its `PinEntry`'s drop panics while linked) instead of being left dangling.
+//!   No second check is added: the first is the C's.
 //! - N6.2a: `v_socket` is the kernel's ([`VnodeUn::Socket`], the socket counted), set by
 //!   the UNIX domain's `uipc_bind` and cleared by its `unp_detach` under the vnode lock, read
 //!   by `unp_connect` after `namei` locked the vnode (`kernel::net::unix`); `getnewvnode`'s
@@ -696,7 +695,8 @@ pub struct Vnode<G: ProcGlue> {
     rdev: AtomicU64,
     /// `si_specnext`: the special-device alias chain.
     pub(super) specnext: ListEntry<Vnode<G>>,
-    /// `v_data`: private data for fs, as the file systems still in `bsd` keep it.
+    /// `v_data` as the C's word: only ntfs (`sys/frozen/`, N10) keeps its node behind it;
+    /// `kern.file` prints it.
     data: AtomicPtr<c_void>,
     /// `v_data` as the kernel's file systems keep it: their node's counted handle, its type
     /// erased (the UFS inode). Read on every operation (a reader count), replaced at `vget`
@@ -753,7 +753,7 @@ impl<G: ProcGlue> Vnode<G> {
         }
     }
 
-    /// A vnode outside the vnode pool, for a test double (`bsd`'s file systems' unit tests
+    /// A vnode outside the vnode pool, for a test double (the file systems' unit tests
     /// build one by hand): deadfs's operations, on no list, no buffers' owner.
     #[cfg(any(test, feature = "doubles"))]
     pub fn new_unpooled() -> Self {

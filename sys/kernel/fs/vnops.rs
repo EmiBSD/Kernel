@@ -122,8 +122,7 @@
 //! - The file table's operations are [`VnodeFileOps`], `struct fileops` as the kernel's
 //!   `FileOps` (decision 46); the file's vnode is the glue's answer for its object
 //!   ([`FileGlue::vnode_of`]: `(struct vnode *)fp->f_data`); each keeps the C's
-//!   `KERNEL_LOCK()`/`KERNEL_UNLOCK()` (`hal::sync::klock`). `bsd`'s `vnops` table is the same
-//!   operations over these functions.
+//!   `KERNEL_LOCK()`/`KERNEL_UNLOCK()` (`hal::sync::klock`).
 //! - `vn_ioctl`'s `TIOCSCTTY` keeps the controlling terminal's vnode in the kernel's
 //!   `Session::ttyvp` (D-N5.2-9).
 //! - `vn_fsizechk`'s `psignal(uio->uio_procp, SIGXFSZ)` goes to a pinned thread: the glue pins

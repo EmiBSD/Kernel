@@ -45,9 +45,9 @@
 //! [`pluartcnputc`], [`pluartcnpollc`]) touches only its own mapping, at `splhigh()`, with no
 //! lock and no softc: it works from the first `printf` after `consinit`, from `panic(9)`, from
 //! ddb on any CPU and under any lock. The port ([`Pluart`]) attaches later
-//! (`kernel::dev::fdt::pluart_fdt`, `bsd`'s `pluart_acpi`); its first open gives it a tty,
-//! fed by the receive interrupt ([`Pluart::intr`]) through a ring its soft interrupt drains
-//! into the line discipline, and drained by the tty's start ([`TtyDriver::start`]).
+//! (`kernel::dev::fdt::pluart_fdt`, `kernel::dev::acpi::pluart_acpi`); its first open gives it
+//! a tty, fed by the receive interrupt ([`Pluart::intr`]) through a ring its soft interrupt
+//! drains into the line discipline, and drained by the tty's start ([`TtyDriver::start`]).
 //!
 //! Locking, as the C's: the port's words are written under the kernel lock (the interrupt and
 //! the soft interrupt are not `MPSAFE`, so their dispatch takes it; read, write and ioctl come

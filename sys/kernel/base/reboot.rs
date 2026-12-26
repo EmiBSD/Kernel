@@ -234,8 +234,8 @@ static POWERDOWNFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 static POWERDOWN_TASK: Task = Task::unset();
 
 /// The machine's `boot(9)` where it is not the kernel's yet (amd64's, until N10): the sync,
-/// the halt, power-down or reset `howto` asks for. Nothing implements it since N9.0.4 but a
-/// dead item of `bsd` (`NEVER_SET` in its `build.rs`). The arm64 target compiles none: its
+/// the halt, power-down or reset `howto` asks for. Nothing implements it since N9.0.4:
+/// amd64's will. The arm64 target compiles none: its
 /// `boot` is the kernel's (N7.boot9).
 #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 pub trait MachineBoot: Sync {

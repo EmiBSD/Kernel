@@ -465,13 +465,11 @@ impl FaultObject for ObjRef {
 }
 
 /*
- * The map, as the fault sees it: bsd's VmMap until N3.5 (bridges.toml FaultMap), the
- * kernel's own map after.
+ * The map, as the fault sees it.
  */
 
-/// A map the fault resolves addresses in (`struct vm_map`): `bsd`'s `VmMap` implements it
-/// (bridges.toml `FaultMap`, paid by N3.5, when the map moves into the kernel), the tests a
-/// double. Every method is one call of the map's; none decides anything.
+/// A map the fault resolves addresses in (`struct vm_map`): `kernel::vm::map`'s `VmMap`
+/// implements it, the tests a double. Every method is one call of the map's; none decides anything.
 pub trait FaultMap: Sized + 'static {
     /// The objects its entries map.
     type Object: FaultObject;

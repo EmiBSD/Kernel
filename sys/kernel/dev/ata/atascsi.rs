@@ -87,8 +87,8 @@
 //!   FLUSH CACHE went to, carried in the transfer; the C looks the port up again
 //!   (`atascsi_xs_port`) and ends the transfer `XS_DRIVER_STUFFUP` if it is gone, which
 //!   cannot happen while a command of the LUN is outstanding.
-//! - VPD page 89h's SAT revision is the release, `8.0`: the kernel crate holds no
-//!   `osrelease` yet (it is `bsd`'s `conf/vers.rs`, which this value equals).
+//! - VPD page 89h's SAT revision is the release, `8.0`, a constant here ([`SAT_REVISION`]), equal
+//!   to `kernel::base::vers`'s `osrelease`.
 //!
 //! ## Redesign
 //! - `struct atascsi_methods` and its `void *` cookie -> the trait [`AtaHost`] (decision 46's

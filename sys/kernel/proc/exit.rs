@@ -61,8 +61,8 @@
 //! Upstream: sys/kern/kern_exit.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_exit.rs@3c62ede68802
 //!
-//! What is still `bsd`'s is reached through the process glue ([`ProcGlue`]): `init`'s death
-//! (`init_exited`, the QEMU exit of the smokes), the machine's pmap (`pmap_deactivate`, `pmap_purge`, N4.8/N10).
+//! `init`'s death is the process glue's ([`ProcGlue::init_exited`], the QEMU exit of the
+//! smokes).
 //!
 //! ## Deviations
 //! - `stopprofclock`/`prof_write` (`subr_prof.c`) are reported once.
