@@ -31266,7 +31266,7 @@ rust = "sys/hal/sync/netlock.rs"
 crate = "hal"
 lz = ["sys/net/if_.rs", "sys/sys/systm.rs"]
 status = "redesigned"
-notes = "N3.4c: the NetLock bridge (NET_LOCK, NET_UNLOCK, rw_status(&netlock) of net/if.rs) for the kernel crate's vnode pager, an [[extra]] until N6.0; N6.0: the net lock itself, if.c's netlock as hal's static RawRwlock (NETLOCK, moved out of sys/net/if_.rs) with systm.h's paired forms as detached holdings over RawRwlock's crate-private raw paths (lock/unlock marked by the writer word, lock_shared/unlock_shared by a count; a witness's holding never released by them, no witness rebuilt from the lock word: the review's fix), rw_status(&netlock) (status, write_held, held_detached) and rwsleep_nsec on it (sleep_nsec); the bridge gone, bsd's seven NET_* wrappers (sys/sys/systm.rs) adapters over it; the NET_ASSERT_* stay bsd's (splassert_fail and splassert_ctl are bsd's); no dt(4) trace index (dt(4) not ported); N6.3a review 2: NetHeld, the proof of the net lock for readers that are not Guarded cells (from a witness of NETLOCK, or by hal::ds::link::SaToken::net_held); N6.5e: the net cells' witnesses, NetHeld::reader (NetReader, shared: NET_ASSERT_LOCKED()) and NetHeld::writer (NetWriter, exclusive: NET_ASSERT_LOCKED_EXCLUSIVE()), each borrowing its proof, kept apart on the write holding by the borrow word NET_BORROW (readers nest, the writer alone, the other kind panic(9)), nothing counted on a read holding; NET_CELLS_ID, the net cells' identity (a word no lock owns); unlock and sleep_nsec refuse a witness left out; N6.5e review 1 (B1): every proof exact: lend_held and its NetLend guard (SaToken::lend_net's) lend the running process's write holding (LENT, checked by unlock, sleep_nsec and before_write_release, which a write witness of NETLOCK calls on every release) or a read share joined for the guard (RawRwlock::join_read); unlock checks its ownership first; review 2: sleep_nsec checks its ownership first too, the per-packet lend sites of bsd and their exits named in the notes with the per-thread alternative (not written), a read lend spanning the lender's own read release documented as a possible self-deadlock; N6.6a0: NetHeld::reborrow (the proof again for a borrow of it, 0 unsafe, no atomic), for the kernel's socket lock carrying bsd's lent proof (SoLocked::inet); N9.14: NetLend, lend_held and the read share it joined gone (a proof is a witness's or lend_detached's)"
+notes = "N3.4c: the NetLock bridge (NET_LOCK, NET_UNLOCK, rw_status(&netlock) of net/if.rs) for the kernel crate's vnode pager, an [[extra]] until N6.0; N6.0: the net lock itself, if.c's netlock as hal's static RawRwlock (NETLOCK, moved out of sys/net/if_.rs) with systm.h's paired forms as detached holdings over RawRwlock's crate-private raw paths (lock/unlock marked by the writer word, lock_shared/unlock_shared by a count; a witness's holding never released by them, no witness rebuilt from the lock word: the review's fix), rw_status(&netlock) (status, write_held, held_detached) and rwsleep_nsec on it (sleep_nsec); the bridge gone, bsd's seven NET_* wrappers (sys/sys/systm.rs) adapters over it; the NET_ASSERT_* stay bsd's (splassert_fail and splassert_ctl are bsd's); no dt(4) trace index (dt(4) not ported); N6.3a review 2: NetHeld, the proof of the net lock for readers that are not Guarded cells (from a witness of NETLOCK, or by hal::ds::link::SaToken::net_held); N6.5e: the net cells' witnesses, NetHeld::reader (NetReader, shared: NET_ASSERT_LOCKED()) and NetHeld::writer (NetWriter, exclusive: NET_ASSERT_LOCKED_EXCLUSIVE()), each borrowing its proof, kept apart on the write holding by the borrow word NET_BORROW (readers nest, the writer alone, the other kind panic(9)), nothing counted on a read holding; NET_CELLS_ID, the net cells' identity (a word no lock owns); unlock and sleep_nsec refuse a witness left out; N6.5e review 1 (B1): every proof exact: lend_held and its NetLend guard (SaToken::lend_net's) lend the running process's write holding (LENT, checked by unlock, sleep_nsec and before_write_release, which a write witness of NETLOCK calls on every release) or a read share joined for the guard (RawRwlock::join_read); unlock checks its ownership first; review 2: sleep_nsec checks its ownership first too, the per-packet lend sites of bsd and their exits named in the notes with the per-thread alternative (not written), a read lend spanning the lender's own read release documented as a possible self-deadlock; N6.6a0: NetHeld::reborrow (the proof again for a borrow of it, 0 unsafe, no atomic), for the kernel's socket lock carrying bsd's lent proof (SoLocked::inet); N9.14: NetLend, lend_held and the read share it joined gone (a proof is a witness's or lend_detached's); N9.15: lock_shared, unlock_shared, their count and sleep_nsec gone (no caller: NETLOCK.read() and the witnesses' sleep_nsec)"
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::MountrootFn"
@@ -31297,13 +31297,13 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::net_lock_shared"
-native = ["lock_shared"]
-kind = "renamed"
+native = ["sys/hal/sync/rwlock.rs::RawRwlock::read"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::net_unlock_shared"
-native = ["unlock_shared"]
-kind = "renamed"
+native = ["sys/hal/sync/rwlock.rs::ReadWitness"]
+kind = "merged"
 [[module.fn]]
 lz = "sys/sys/systm.rs::net_lock"
 native = ["lock"]
