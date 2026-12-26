@@ -70,7 +70,8 @@
 //!   with no device name does nothing, as in the C without it.
 //! - `mfs_start`'s `p_siglist` update clears the signal's bit only when a signal was taken: a
 //!   `cursig` of 0 (woken without one) clears nothing, where the C's `sigmask(0)` is a shift
-//!   by -1 (LZ's).
+//!   by -1 (LZ's). A `SIGKILL` is cleared where it is pending here, on the process
+//!   (`kernel::sig`'s `drop_signal`; docs/OPENBSD_BUGS.md 1363).
 //! - `mfs_checkexp` takes the mount alone (the client's address is not read): `EXPORTMFS`
 //!   is not configured, so it refuses every client; `Vfs::checkexp` calls it.
 //!
@@ -108,7 +109,7 @@ use sysdefs::fs::mount::{
     Fid, MNAMELEN, MNT_FORCE, MNT_RDONLY, MNT_UPDATE, MNT_WANTRDWR, MfsArgs, Statfs, VB_NOWAIT,
     VB_WRITE,
 };
-use sysdefs::sig::signal::{SIGKILL, sigmask};
+use sysdefs::sig::signal::SIGKILL;
 
 use super::mfs_vnops::mfs_serve;
 use super::mfsnode::{Mfsnode, vtomfs};
@@ -130,7 +131,7 @@ use crate::fs::vops::{Cred, Nd, Vfs};
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::tsleep_nsec;
-use crate::sig::{Sigctx, cursig};
+use crate::sig::{Sigctx, cursig, drop_signal};
 
 /// The memory file system of the glue `G`: `mfs_vfsops` ([`Mfs::VFS`]).
 pub struct Mfs<G>(PhantomData<fn() -> G>);
@@ -249,7 +250,7 @@ pub fn mfs_signalled<G: ProcGlue>(mp: &'static Mount<G>, p: &Thread<G>) {
     let failed = vfs_busy(mp, VB_WRITE | VB_NOWAIT).is_err()
         || dounmount(mp, if sig == SIGKILL { MNT_FORCE } else { 0 }, p).is_err();
     if failed && sig != 0 {
-        p.p_siglist.fetch_and(!sigmask(sig), Ordering::Relaxed);
+        drop_signal(p, sig);
     }
 }
 
@@ -592,7 +593,7 @@ mod tests {
     use std::vec::Vec;
 
     use sysdefs::fs::mount::MNT_RDONLY;
-    use sysdefs::sig::signal::SIGTERM;
+    use sysdefs::sig::signal::{SIGTERM, sigmask};
 
     use super::fixture::{
         FSPEC, TEST_MFS_CONF, UFSPEC, UIMAGE, attach, image, mfs_args, mount, mount_root,
@@ -604,7 +605,7 @@ mod tests {
     use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
     use crate::fs::subr::vgone;
     use crate::fs::syscalls::sys_sync;
-    use crate::fs::testfs::TestGlue;
+    use crate::fs::testfs::{TestGlue, another_thread};
     use crate::fs::ufs::ffs::fs::FS_UFS1_MAGIC;
     use crate::fs::ufs::ffs::testffs::newfs::{FFS1_4M, Image, Params, check};
     use crate::fs::ufs::mfs::mfsnode::{M_MFSNODE, mfstov};
@@ -830,10 +831,27 @@ mod tests {
             sysdefs::fs::mount::VB_READ | sysdefs::fs::mount::VB_WAIT,
         )
         .unwrap();
-        p.p_siglist.fetch_or(sigmask(SIGTERM), Ordering::Relaxed);
-        mfs_signalled(mp, p);
-        assert_eq!(p.p_siglist.load(Ordering::Relaxed) & sigmask(SIGTERM), 0);
-        assert!(mp.has_node(), "still mounted");
+        // Not process 1, where `cursig` drops them.
+        let server = another_thread(2);
+        crate::sig::test_sigacts(server.process());
+        TestGlue::set_curproc(Some(server));
+        let ofproc = &server.process().ps_siglist;
+        for (list, sig) in [
+            (&server.p_siglist, SIGTERM),
+            (ofproc, SIGTERM),
+            (ofproc, SIGKILL),
+        ] {
+            list.fetch_or(sigmask(sig), Ordering::Relaxed);
+            mfs_signalled(mp, server);
+            let left = server.p_siglist.load(Ordering::Relaxed) | ofproc.load(Ordering::Relaxed);
+            assert_eq!(
+                left & sigmask(sig),
+                0,
+                "signal {sig}: its sleep would end at once"
+            );
+            assert!(mp.has_node(), "still mounted");
+        }
+        TestGlue::set_curproc(Some(p));
         vfs_unbusy(mp);
 
         // Free: the signal unmounts it, and the close of the device shuts the server down.
