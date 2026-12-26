@@ -1149,11 +1149,11 @@ mod tests {
     /// and it ends at the first page no one can have, however long the buffer says it is.
     #[test]
     fn a_buffer_is_brought_in_as_far_as_it_can_be() {
-        use crate::file::uio::{Iovec, UioRw};
         use crate::fs::vnops::vn_fault_in;
         use crate::vm::map::uvm_map;
         use crate::vm::types::{UVM_FLAG_FIXED, uvm_mapflag};
         use crate::vm::vnode::{uvn_attach, uvn_init};
+        use sysdefs::file::uio::{Iovec, UioRw};
         use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_SHARE, PROT_READ};
 
         let w = on_stack(4346);

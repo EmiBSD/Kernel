@@ -4936,7 +4936,7 @@ pub(crate) mod tests {
         assert_eq!(fp.ops().stat(&fp, &mut st, p), Ok(()));
         assert_eq!((st.st_mode, st.st_size, st.st_blksize), (S_IFIFO, 1, 32));
         assert_eq!(fp.ops().ioctl(&fp, 0, &mut [], p), Err(Errno::ENOTTY));
-        let mut iov = [crate::file::uio::Iovec::default()];
+        let mut iov = [sysdefs::file::uio::Iovec::default()];
         let mut buf = [0u8; 4];
         let mut uio = Uio::kernel_read(&mut iov, &mut buf, Some(p));
         assert_eq!(fp.ops().read(&fp, &mut uio, 0), Err(Errno::ENXIO));

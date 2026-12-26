@@ -205,6 +205,7 @@ use sysdefs::base::types::{Dev, Pid};
 use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::file::event::{EVFILT_READ, Kevent};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::sig::signal::SIGIO;
 
 use crate::base::prf::snprintf;
@@ -212,7 +213,7 @@ use crate::dev::conf::CharDevice;
 use crate::file::event::{
     FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
-use crate::file::uio::{Iovec, Uio, UioMove, UioRw, UioSeg};
+use crate::file::uio::{Uio, UioMove};
 use crate::file::{FileRef, FileSlot};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_init};

@@ -35336,7 +35336,7 @@ rust = "sys/kernel/file/uio.rs"
 crate = "kernel"
 lz = ["sys/sys/uio.rs", "sys/kern/sys_generic.rs", "sys/kern/kern_subr.rs"]
 status = "redesigned"
-notes = "N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there); N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove; N9.7: kern_subr.c's uiomove and ureadc, with uiomove_out (a read out of shared bytes), three legs and ureadc over one walk; hal's KcopyToken taken here at boot (kcopy_take), private, no accessor (decision 74, D3)"
+notes = "N9.0.10b: Iovec, UioRw, UioSeg and UIO_MAXIOV are sysdefs::file::uio's. N4.3: uio.h's types in the kernel crate, Uio<'a, G: ProcGlue> generic over the glue (uio_procp an Option<&Thread<G>>), and sys_generic.c's iovec_copyin over an IovBuf (the stack eight or an owned MArray<Iovec>, M_IOV) that frees itself; UioMove moved here from kernel::file::pipe (re-exported there); N5.9t1: uiomove_window, kern_subr.c's uiomove walk over a kernel window of an object (tmpfs), each iovec chunk copied straight between the window and the iovec through ForeignWindow's raw legs; N8.8a: Uio<'_, G> is itself a UioMove (FileGlue::uiomove, nonblock false), for a device role's read or write handed to a driver written over dyn UioMove; N9.7: kern_subr.c's uiomove and ureadc, with uiomove_out (a read out of shared bytes), three legs and ureadc over one walk; hal's KcopyToken taken here at boot (kcopy_take), private, no accessor (decision 74, D3)"
 
 [[module.fn]]
 lz = "sys/kern/kern_subr.rs::uio_next_iov"
@@ -44095,6 +44095,12 @@ rust = "sys/lib/sysdefs/file/event.rs"
 lz = ["sys/sys/event.rs"]
 status = "redesigned"
 notes = "N9.0.10b: what <sys/event.h> shows a program (struct kevent, EVFILT_*, EV_*, NOTE_*, EV_SET), taken from kernel::file::event and bound to the C header by c_abi!"
+
+[[module]]
+rust = "sys/lib/sysdefs/file/uio.rs"
+lz = ["sys/sys/uio.rs"]
+status = "redesigned"
+notes = "N9.0.10b: <sys/uio.h>'s struct iovec, enum uio_rw, enum uio_seg and UIO_MAXIOV, from kernel::file::uio"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/proc_.rs"

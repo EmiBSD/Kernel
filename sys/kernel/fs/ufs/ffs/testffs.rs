@@ -1137,7 +1137,7 @@ pub mod crafted {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_pread, sys_pwrite, sys_read, sys_write};
-    use crate::file::uio::{Iovec, Uio};
+    use crate::file::uio::Uio;
     use crate::fs::bio::{BCSTATS, bread, brelse};
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NOFOLLOW, NiDirp};
@@ -1153,6 +1153,7 @@ pub mod crafted {
     use crate::fs::vops::{VFS_SYNC, vop_read, vop_setattr};
     use crate::vm::vnode::tests::{gone, store};
     use crate::vm::vnode::{uvn_attach, uvn_init};
+    use sysdefs::file::uio::Iovec;
     use sysdefs::time::_time::Timespec;
 
     /// The file system the disks are of.

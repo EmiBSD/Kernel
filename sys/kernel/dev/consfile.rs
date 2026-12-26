@@ -280,8 +280,8 @@ mod tests {
     use super::*;
     use crate::file::descrip::{fd_getfile, fdrelease};
     use crate::file::event::tests::{Kg, setup};
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::testutil::{USER_BASE, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     type Kf = <Kg as ProcGlue>::FileGlue;
 

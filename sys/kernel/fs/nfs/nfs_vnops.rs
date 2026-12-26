@@ -177,6 +177,7 @@ use sysdefs::base::types::{Daddr, Register, major, minor};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, dirent_recsize, iftodt};
 use sysdefs::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_LINK, NOTE_TRUNCATE, NOTE_WRITE};
 use sysdefs::file::fcntl::{FREAD, FWRITE, Flock, O_EXCL};
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{
     MNT_RDONLY, MNT_WAIT, NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3,
     NFSMNT_RDIRPLUS,
@@ -218,7 +219,7 @@ use super::nfsproto::{
 use super::xdr_subs::{fxdr_hyper, fxdr_unsigned, txdr_hyper, txdr_unsigned};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner};
 use crate::fs::bio::{
     BCSTATS, DirtyPick, DirtyScan, biodone, biowait, brelse, buf_undirty_done, buf_undirty_output,
@@ -4571,7 +4572,6 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::namei::Componentname;
     use crate::fs::nfs::nfs_subs::nfs_vfs_init;
     use crate::fs::nfs::nfsproto::{NFDIR, NFLNK, NFREG};
@@ -4580,6 +4580,7 @@ mod tests {
     use crate::fs::testfs::{lock_pairs, watch_locks};
     use crate::fs::vnode::IO_PAGER;
     use crate::net::mbuf::MBUFPL;
+    use sysdefs::file::uio::Iovec;
     use sysdefs::net::socket::SOCK_DGRAM;
 
     /// The silly name is `.nfs` and the two words in upper-case hex, 20 bytes.
@@ -5458,8 +5459,8 @@ mod tests {
                 uio_iov: &mut iov,
                 uio_offset: 250,
                 uio_resid: 200,
-                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
-                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: sysdefs::file::uio::UioRw::UIO_WRITE,
                 uio_procp: Some(nt.fx.user),
             };
             let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));
@@ -5523,8 +5524,8 @@ mod tests {
                 uio_iov: &mut iov,
                 uio_offset: 250,
                 uio_resid: 200,
-                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
-                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: sysdefs::file::uio::UioRw::UIO_WRITE,
                 uio_procp: Some(nt.fx.user),
             };
             let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));

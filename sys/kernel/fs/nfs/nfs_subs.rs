@@ -157,7 +157,7 @@ use crate::assert::kassert;
 use crate::assert::kpanic;
 use crate::crypto::idgen::Idgen32Ctx;
 use crate::file::FileGlue;
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::fs::bio::vnode_dirty_for_each;
 use crate::fs::buf::{B_BUSY, B_DELWRI, B_NEEDCOMMIT, Buf};
 use crate::fs::cache::cache_purge;
@@ -176,6 +176,7 @@ use crate::vm::vnode::uvm_vnp_setsize;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{DEV_BSIZE, MAXBSIZE};
 use sysdefs::base::types::{Dev, Gid, Mode, Off, Uid, makedev};
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::NFSMNT_NFSV3;
 use sysdefs::fs::nfs::rpcv2::{
     RPC_AUTHERR, RPC_CALL, RPC_MISMATCH, RPC_MSGACCEPTED, RPC_MSGDENIED, RPC_REPLY, RPC_VER2,
@@ -1082,10 +1083,11 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use crate::file::uio::{Iovec, Uio, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::nfs::nfsm_subs::{TestRng, nfsm_rndup, test_bytes, test_chain, test_lens};
     use crate::fs::vnode::Vattr;
     use crate::net::mbuf::tests::setup;
+    use sysdefs::file::uio::{Iovec, UioSeg};
 
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);

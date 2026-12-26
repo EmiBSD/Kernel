@@ -274,7 +274,6 @@ mod tests {
 
     use super::*;
     use crate::file::event::{KqRef, kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
-    use crate::file::uio::Iovec;
     use crate::fs::subr::{cdevvp, checkalias, getnewvnode_id, vfs};
     use crate::fs::testfs::{self, TestGlue};
     use crate::fs::vnode::{IO_NDELAY, REVOKEALL, VT_NON, VnodeKind, VopsId, Vtype::VCHR};
@@ -291,6 +290,7 @@ mod tests {
     use sysdefs::dev::termios::{TIOCGPGRP, TIOCGWINSZ};
     use sysdefs::dev::tty::TS_ISOPEN;
     use sysdefs::file::event::EVFILT_READ;
+    use sysdefs::file::uio::Iovec;
 
     type G = TestGlue;
     type T = &'static Thread<G>;

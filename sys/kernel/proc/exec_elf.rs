@@ -140,6 +140,7 @@ use hal::user::{UserPtr, bytes_of_mut, zeroed};
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::MNT_NOEXEC;
 use sysdefs::fs::namei::UNVEIL_READ;
 use sysdefs::proc::exec_elf::aux_id::{
@@ -158,7 +159,6 @@ use sysdefs::proc::pledge::PLEDGE_RPATH;
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_kbind};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
-use crate::file::uio::UioRw;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, Nameidata, NiDirp, PathBuf, pathbuf_get};
 use crate::fs::subr::vput;

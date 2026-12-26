@@ -1639,11 +1639,11 @@ mod tests {
     use crate::file::event::tests::Kf;
     use crate::file::event::tests::Kg;
     use crate::file::select::{sys_poll, sys_pselect};
-    use crate::file::uio::Iovec;
     use crate::testutil;
     use sysdefs::file::event::{EV_ADD, EV_DELETE, EV_ONESHOT, ev_set};
     use sysdefs::file::poll::{POLLHUP, POLLIN, POLLNVAL, POLLOUT, Pollfd};
     use sysdefs::file::select::FdMask;
+    use sysdefs::file::uio::Iovec;
 
     /// A process `pid` of `Kg` with its actions, `SIGIO` caught, and one thread on its list,
     /// the test thread's `curproc`: an owner `sigio_setown` accepts and `pgsigio` signals.

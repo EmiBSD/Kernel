@@ -164,6 +164,7 @@ use sysdefs::base::syslimits::{ARG_MAX, PATH_MAX};
 use sysdefs::base::types::Vsize;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::stat::{S_IXGRP, S_IXOTH, S_IXUSR};
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOEXEC, MNT_NOSUID};
 use sysdefs::fs::namei::UNVEIL_EXEC;
 use sysdefs::proc::acct::AFORK;
@@ -188,7 +189,6 @@ use crate::file::descrip::{
     closef, falloc, fd_getfile, fdinsert, fdplock, fdprepforexec, fdpunlock, fdremove,
 };
 use crate::file::event::knote_processexec;
-use crate::file::uio::UioRw;
 use crate::file::{DTYPE_VNODE, File, FileGlue};
 use crate::fs::getcwd::vfs_getcwd_common;
 use crate::fs::lookup::{namei, ndinit};

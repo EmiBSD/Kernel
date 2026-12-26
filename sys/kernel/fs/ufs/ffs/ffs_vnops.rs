@@ -175,7 +175,7 @@ pub fn ffs_read<G: ProcGlue>(
 
     #[cfg(feature = "diagnostic")]
     {
-        if uio.uio_rw != crate::file::uio::UioRw::UIO_READ {
+        if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_READ {
             kpanic(format_args!("ffs_read: mode"));
         }
 
@@ -273,7 +273,7 @@ pub fn ffs_write<G: ProcGlue>(
     let ip = vtoi(vp);
 
     #[cfg(feature = "diagnostic")]
-    if uio.uio_rw != crate::file::uio::UioRw::UIO_WRITE {
+    if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_WRITE {
         kpanic(format_args!("ffs_write: mode"));
     }
 
@@ -524,7 +524,6 @@ mod tests {
     use sysdefs::base::types::Off;
 
     use super::*;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::subr::{vinvalbuf, vput};
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ffs::fs::fsbtodb;
@@ -533,6 +532,7 @@ mod tests {
     use crate::fs::ufs::ufs::dinode::IFREG;
     use crate::fs::vops::VFS_VGET;
     use crate::proc::cred::Ucred;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     use sysdefs::base::param::DEV_BSIZE;
 

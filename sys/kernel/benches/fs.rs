@@ -290,10 +290,11 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::makedev;
 use sysdefs::file::fcntl::{F_POSIX, F_SETLK, F_UNLCK, F_WRLCK, FREAD, Flock, O_RDONLY};
+use sysdefs::file::uio::Iovec;
 use sysdefs::proc::unistd::SEEK_SET;
 
 use hal::sync::rwlock::RecursiveRwlock;
-use kernel::file::uio::{Iovec, Uio};
+use kernel::file::uio::Uio;
 use kernel::fs::spec::spec_read;
 use kernel::fs::subr::{cdevvp, getnewvnode, vdrop, vfinddev, vfs, vget, vhold, vput, vref, vrele};
 use kernel::fs::testfs::{TestGlue, setup_root};
@@ -1772,7 +1773,7 @@ fn nfs_srv_proc_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
 )]
 fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use core::sync::atomic::Ordering::Relaxed;
-    use kernel::file::uio::{Iovec, Uio};
+    use kernel::file::uio::Uio;
     use kernel::fs::namei::{Componentname, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY};
     use kernel::fs::nfs::nfs_bio::nfs_write;
     use kernel::fs::nfs::nfs_node::nfs_nget;
@@ -1790,6 +1791,7 @@ fn nfs_client_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f6
     use kernel::fs::subr::vput;
     use kernel::fs::vnode::{VDIR, VREG};
     use kernel::fs::vops::Cred;
+    use sysdefs::file::uio::Iovec;
     use sysdefs::fs::mount::{NFSMNT_DUMBTIMR, NFSMNT_GOTFSINFO, NFSMNT_NFSV3};
     use sysdefs::net::socket::{SOCK_DGRAM, SOCK_STREAM};
 

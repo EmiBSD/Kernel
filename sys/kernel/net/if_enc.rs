@@ -770,11 +770,12 @@ mod tests {
         };
         use sysdefs::net::if_enc::Enchdr;
 
-        use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+        use crate::file::uio::Uio;
         use crate::fs::spec::CLONE_SHIFT;
         use crate::fs::vnode::IO_NDELAY;
         use crate::net::bpf::{bpf_mtap_hdr, bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
         use crate::net::unix::tests::G;
+        use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
         /// The tests' user memory bpf's own tests read into (they hold the same lock).
         const UBUF: usize = crate::testutil::USER_BASE + 0x2_9000;

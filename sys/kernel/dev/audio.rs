@@ -4622,7 +4622,7 @@ mod tests {
     #[test]
     fn the_audio_row_reads_and_writes_through_the_uio() {
         use crate::dev::conf::CharDevice;
-        use crate::file::uio::Iovec;
+        use sysdefs::file::uio::Iovec;
         let _m = machine();
         crate::testutil::set_copy_kernel(true);
         let fake = FakeState::new(caps());

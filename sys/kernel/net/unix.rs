@@ -2826,7 +2826,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::file::descrip::{falloc, fd_getfile, fdinsert, sys_close};
-    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::testfs::{TestFiles, TestGlue, test_thread_cached};
     use crate::net::domain::{domaininit, soinit};
     use crate::net::mbuf::{MT_SONAME, MT_SOOPTS, m_get, mbinit, nmbclust_update};
@@ -2835,6 +2835,7 @@ pub(crate) mod tests {
         solisten, solock_shared, soreceive, sosend, soshutdown,
     };
     use crate::testutil::{self, TestFileData, USER_BASE, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     pub(crate) type G = TestGlue;
     pub(crate) type So = SocketRef<G>;

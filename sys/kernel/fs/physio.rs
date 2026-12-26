@@ -98,14 +98,14 @@
 //!   (`ProcGlue::with_user_vmspace`): no reference of it is taken.
 
 use core::ptr;
-use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE};
+use sysdefs::base::types::{Daddr, Dev, Off};
+use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
 use hal::ds::owned::{OwnedList, SecondaryRef};
 use hal::mem::pool::PR_WAITOK;
 use hal::sync::sleep::{INFSLP, PRIBIO};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Daddr, Dev, Off};
-use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
 use super::bio::{CACHE, brelvp_buf};
 use super::buf::{
@@ -116,7 +116,6 @@ use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread};
 use crate::vm::glue::{uvm_vslock_device, uvm_vsunlock_device};
 use crate::vm::map::Vmspace;
-use sysdefs::base::param::DEV_BSHIFT;
 
 /// Do "physical I/O" on behalf of the user thread `p`: transfer `uio` (user space, at a
 /// `DEV_BSIZE` multiple offset) to or from `dev` through `strategy`, at most `minphys` bytes
@@ -362,12 +361,12 @@ mod tests {
 
     use super::*;
     use crate::file::event::tests::Kg;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::bio::biodone;
     use crate::fs::buf::B_ASYNC;
     use crate::vm::map::tests::{setup, thread, user_vmspace};
     use crate::vm::map::uvm_mapanon;
     use crate::vm::types::{UVM_FLAG_COPYONW, UVM_FLAG_FIXED, uvm_mapflag};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     fn uio_over<'a>(iov: &'a mut [Iovec], offset: Off) -> Uio<'a, Kg> {
         let resid = iov.iter().map(|v| v.iov_len).sum();

@@ -89,13 +89,13 @@
 use hal::mem::pool::{PR_WAITOK, PoolBox};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::file::uio::UioSeg;
 
 use super::unveil::UvIdx;
 use super::vnode::Vnode;
 use super::vops::Cred;
 use crate::assert::{kassert, kpanic};
 use crate::file::FileGlue;
-use crate::file::uio::UioSeg;
 use crate::proc::{ProcGlue, Thread};
 
 pub use sysdefs::file::fcntl::AT_FDCWD;

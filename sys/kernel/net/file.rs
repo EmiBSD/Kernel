@@ -539,12 +539,12 @@ mod tests {
     use crate::file::event::{
         KqRef, kqueue_init, kqueue_register, kqueue_scan, kqueue_scan_setup, sys_kqueue,
     };
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::testfs::TestFiles;
     use crate::net::socket::soshutdown;
     use crate::net::unix::tests::{G, So, pair, recv, send, setup, teardown};
     use crate::testutil::{USER_BASE, user_bytes};
     use sysdefs::file::event::{EV_ADD, EV_ONESHOT, EVFILT_VNODE, ev_set};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
     use sysdefs::time::_time::Timespec;
 
     /// The file of descriptor `fd` of `p`.

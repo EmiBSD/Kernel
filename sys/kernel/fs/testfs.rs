@@ -2123,7 +2123,7 @@ pub(crate) mod races {
         up, watch_locks,
     };
     use crate::file::descrip::sys_close;
-    use crate::file::uio::{Iovec, Uio, UioRw};
+    use crate::file::uio::Uio;
     use crate::fs::cache::cache_purge;
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::mount::{Mount, vfs_busy, vfs_rename_busy};
@@ -2144,6 +2144,7 @@ pub(crate) mod races {
     };
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
+    use sysdefs::file::uio::{Iovec, UioRw};
 
     /// The test's thread.
     pub(crate) type P = &'static Thread<TestGlue>;

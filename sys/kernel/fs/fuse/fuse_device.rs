@@ -876,7 +876,6 @@ mod tests {
 
     use super::*;
     use crate::file::event::{kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
-    use crate::file::uio::Iovec;
     use crate::fs::fuse::fuse_vfsops::PENDING;
     use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
     use crate::fs::fuse::testfuse::{
@@ -885,6 +884,7 @@ mod tests {
     };
     use crate::fs::testfs::TestGlue;
     use sysdefs::file::event::EVFILT_VNODE;
+    use sysdefs::file::uio::Iovec;
     use sysdefs::fs::fusebuf::{
         FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPEN, FUSE_READ, FuseAttrOut, FuseEntryOut, FuseForgetIn,
         FuseGetattrIn, FuseInitIn, FuseOpenOut, FuseReadIn,

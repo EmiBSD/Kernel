@@ -212,6 +212,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::param::NODEV;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Uid, major, makedev, minor};
 use sysdefs::file::stat;
+use sysdefs::file::uio::Iovec;
 use sysdefs::fs::mount::{
     Fsid, MFSNAMELEN, MNAMELEN, MNT_ASYNC, MNT_FORCE, MNT_NOPERM, MNT_RDONLY, MNT_STALLED,
     MNT_WAIT, Statfs, VB_DUPOK, VB_NOWAIT, VB_WAIT, VB_WRITE,
@@ -242,7 +243,7 @@ use super::vops::{
     vop_unlock, vop_write,
 };
 use crate::assert::{kassert, kpanic};
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, VFS_STALLING};
 use crate::proc::cred::{Ucred, groupmember};
 use crate::proc::{ProcGlue, Thread};

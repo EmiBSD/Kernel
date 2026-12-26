@@ -142,6 +142,7 @@ use sysdefs::file::fcntl::{FWRITE, Flock, O_APPEND};
 use sysdefs::file::stat::{
     ACCESSPERMS, ALLPERMS, APPEND, IMMUTABLE, S_ISTXT, SF_APPEND, SF_IMMUTABLE,
 };
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_RDONLY, MNT_WAIT};
 use sysdefs::proc::unistd::_PC_TIMESTAMP_RESOLUTION;
 use sysdefs::time::_time::Timespec;
@@ -162,7 +163,7 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
 use crate::file::event::Knote;
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner};
 use crate::fs::cache::cache_purge;
 use crate::fs::default;
@@ -1872,9 +1873,9 @@ mod tests {
     use super::super::testext2fs::newfs::{self, HELLO};
     use super::super::testext2fs::{attach, mount, new_file, root, vget};
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::subr::{vattr_null, vfs, vops_id};
     use crate::fs::testfs::TestGlue;
+    use sysdefs::file::uio::Iovec;
 
     /// A `struct vattr` with every member `VNOVAL` (`vattr_null`).
     fn novals() -> Vattr {

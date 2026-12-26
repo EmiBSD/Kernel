@@ -6239,6 +6239,31 @@ const _: () = {
     }
 };
 
+// file/uio.rs: sys/uio.h
+const _: () = {
+    use crate::file::uio::*;
+
+    c_value! {
+        UIO_MAXIOV = 1024;
+        UioRw::UIO_READ = 0;
+        UioRw::UIO_WRITE = 1;
+        UioSeg::UIO_USERSPACE = 0;
+        UioSeg::UIO_SYSSPACE = 1;
+    }
+    // struct iovec
+    c_layout! { Iovec: 16, 8 {
+        iov_base: 0, 8;
+        iov_len: 8, 8;
+    } }
+    // enum uio_rw
+    c_layout! { UioRw: 4, _ {} }
+    // enum uio_seg
+    c_layout! { UioSeg: 4, _ {} }
+    c_field_sign! {
+        Iovec.iov_len: unsigned;
+    }
+};
+
 // fs/fusebuf.rs: sys/fusebuf.h
 const _: () = {
     use crate::fs::fusebuf::*;

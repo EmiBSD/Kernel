@@ -37,4 +37,6 @@ pub mod poll;
 pub mod select;
 #[forbid(unsafe_code)]
 pub mod stat;
+#[forbid(unsafe_code)]
+pub mod uio;
 /* </CODE> */

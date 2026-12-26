@@ -2484,7 +2484,6 @@ impl<G: ProcGlue> Vnops<G> for MsdosfsVnops<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::msdosfs::denode::MSDOSFSROOT_OFS;
     use crate::fs::msdosfs::msdosfs_denode::deget;
     use crate::fs::msdosfs::testmsdosfs::full_root;
@@ -2493,6 +2492,7 @@ mod tests {
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ufs::testufs::{cn, vattr};
     use std::vec::Vec;
+    use sysdefs::file::uio::Iovec;
 
     /// `getdents(2)` of `vp` from `offset` into a buffer of `len` bytes: the result, the
     /// entries' names and cookies, the offset after, the end-of-file flag.
@@ -2702,7 +2702,7 @@ mod tests {
         use super::super::*;
         use crate::file::descrip::{sys_close, sys_read, sys_write};
         use crate::file::event::{sys_kevent, sys_kqueue};
-        use crate::file::uio::{Iovec, Uio, UioRw};
+        use crate::file::uio::Uio;
         use crate::fs::lookup::{namei, ndinit};
         use crate::fs::mount::Mount;
         use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
@@ -2718,6 +2718,7 @@ mod tests {
             vop_access, vop_getattr, vop_islocked, vop_pathconf, vop_readdir, vop_setattr,
         };
         use sysdefs::file::event::{EV_ADD, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, Kevent};
+        use sysdefs::file::uio::{Iovec, UioRw};
         use sysdefs::time::_time::Timespec;
 
         /// The long-named file of the smoke image, and its DOS name.
@@ -3184,7 +3185,7 @@ mod tests {
                     uio_iov: &mut iov,
                     uio_offset: bpc as Off,
                     uio_resid: bpc,
-                    uio_segflg: crate::file::uio::UioSeg::UIO_SYSSPACE,
+                    uio_segflg: sysdefs::file::uio::UioSeg::UIO_SYSSPACE,
                     uio_rw: UioRw::UIO_WRITE,
                     uio_procp: Some(p),
                 };
@@ -3226,7 +3227,7 @@ mod tests {
                 uio_iov: &mut iov,
                 uio_offset: 0,
                 uio_resid: bpc,
-                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_USERSPACE,
                 uio_rw: UioRw::UIO_WRITE,
                 uio_procp: Some(p),
             };

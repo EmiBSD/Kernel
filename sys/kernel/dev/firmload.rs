@@ -69,10 +69,11 @@ use hal::mem::malloc::{M_NOWAIT, MArray};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::param::MAXPATHLEN;
+use sysdefs::file::uio::Iovec;
 use sysdefs::proc::pledge::PLEDGE_RPATH;
 
 use crate::dev::device::{FIRMWARE_MAX, M_DEVBUF};
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::fs::init::rootvp;
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, NOFOLLOW, NiDirp};

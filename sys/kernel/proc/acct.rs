@@ -197,7 +197,7 @@ impl<G: ProcGlue> AcctSink for AcctVnode<G> {
         G::with_curproc(|p| {
             let cred = p.map_or(Cred::NOCRED, |p| Cred::real(p.ucred()));
             vn_rdwr(
-                crate::file::uio::UioRw::UIO_WRITE,
+                sysdefs::file::uio::UioRw::UIO_WRITE,
                 self.0,
                 RdwrBuf::KernelRead(rec),
                 0,

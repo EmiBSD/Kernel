@@ -659,7 +659,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::file::uio::{Iovec, Uio};
+    use crate::file::uio::Uio;
     use crate::fs::namei::Componentname;
     use crate::fs::subr::{vput, vrele};
     use crate::fs::testfs::TestGlue;
@@ -676,6 +676,7 @@ mod tests {
     use crate::testutil::{malloc_out, malloc_requests};
     use sysdefs::base::types::{Dev, Off};
     use sysdefs::file::dirent::Dirent;
+    use sysdefs::file::uio::Iovec;
 
     type P = &'static Thread<TestGlue>;
 

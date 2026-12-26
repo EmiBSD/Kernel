@@ -2689,7 +2689,6 @@ mod tests {
     use super::*;
     use crate::file::descrip::{sys_close, sys_read, sys_write};
     use crate::file::event::{kqueue_init, sys_kevent, sys_kqueue};
-    use crate::file::uio::{Iovec, UioRw};
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
     use crate::fs::subr::{vfs, vops_id};
@@ -2708,6 +2707,7 @@ mod tests {
         vop_getattr, vop_kqfilter, vop_open, vop_pathconf, vop_readdir, vop_setattr,
     };
     use sysdefs::file::event::{EV_ADD, Kevent, NOTE_DELETE};
+    use sysdefs::file::uio::{Iovec, UioRw};
 
     type V = &'static Vnode<TestGlue>;
     type P = &'static Thread<TestGlue>;

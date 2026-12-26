@@ -144,13 +144,14 @@ use sysdefs::file::event::{
     EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_EOF, NOTE_REVOKE,
 };
 use sysdefs::file::stat::ALLPERMS;
+use sysdefs::file::uio::{Iovec, UioSeg};
 use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC, _PC_TIMESTAMP_RESOLUTION,
 };
 
 use crate::assert::kpanic;
 use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
-use crate::file::uio::{Iovec, Uio, UioSeg};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, foffset};
 use crate::fs::bio::{biodone, bread, bread_whole, breadn, brelse, valid_len};
 use crate::fs::buf::{B_ERROR, BufRef};

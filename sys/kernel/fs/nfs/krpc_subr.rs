@@ -122,6 +122,7 @@ use hal::sync::mutex::Mutexed;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::file::uio::{UioRw, UioSeg};
 use sysdefs::net::mbuf::{MT_DATA, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{AF_INET, SO_BROADCAST, SO_RCVTIMEO, SOCK_DGRAM, SOL_SOCKET};
 use sysdefs::netinet::in_::{
@@ -135,7 +136,7 @@ use super::rpcv2::{RPC_REPLY, RPCAUTH_MAXSIZ, RPCAUTH_UNIX};
 use super::xdr_subs::txdr_unsigned;
 use crate::base::prf::printf;
 use crate::crypto::idgen::Idgen32Ctx;
-use crate::file::uio::{Uio, UioRw, UioSeg};
+use crate::file::uio::Uio;
 use crate::net::mbuf::{
     M_COPYALL, M_WAIT, MCLBYTES, Mbuf, MbufBox, m_adj, m_calchdrlen, m_cat, m_copym, m_get,
     m_gethdr,
@@ -483,7 +484,7 @@ fn krpc_exchange<G: ProcGlue>(
         while secs > 0 {
             let mut from: Option<MbufBox> = None;
             let mut m: Option<MbufBox> = None;
-            let mut iov: [crate::file::uio::Iovec; 0] = [];
+            let mut iov: [sysdefs::file::uio::Iovec; 0] = [];
             let mut auio = Uio::<G> {
                 uio_iov: &mut iov,
                 uio_offset: 0,

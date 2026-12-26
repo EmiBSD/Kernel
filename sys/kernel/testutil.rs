@@ -1264,7 +1264,7 @@ pub fn test_uiomove_out<G: crate::proc::ProcGlue>(
     buf: &[u8],
     uio: &mut crate::file::uio::Uio<'_, G>,
 ) -> Result<(), sysdefs::base::errno::Errno> {
-    use crate::file::uio::{UioRw, UioSeg};
+    use sysdefs::file::uio::{UioRw, UioSeg};
     if uio.uio_rw != UioRw::UIO_READ {
         let mut copy = buf.to_vec();
         return test_uiomove(&mut copy, uio);
@@ -1311,7 +1311,7 @@ pub fn test_uiomove<G: crate::proc::ProcGlue>(
     buf: &mut [u8],
     uio: &mut crate::file::uio::Uio<'_, G>,
 ) -> Result<(), sysdefs::base::errno::Errno> {
-    use crate::file::uio::{UioRw, UioSeg};
+    use sysdefs::file::uio::{UioRw, UioSeg};
     let mut done = 0;
     while done < buf.len() && uio.uio_resid > 0 {
         let Some(iov) = uio.uio_iov.first_mut() else {
@@ -2217,11 +2217,11 @@ pub fn uiomove_waits() -> usize {
 
 /// Whether the leg about to be moved backs out ([`set_uiomove_busy`]); counts it down.
 fn uiomove_busy_now<G: crate::proc::ProcGlue>(
-    seg: crate::file::uio::UioSeg,
+    seg: sysdefs::file::uio::UioSeg,
     p: Option<&crate::proc::Thread<G>>,
 ) -> bool {
     use crate::proc::COPYFAULT_OFF;
-    if seg != crate::file::uio::UioSeg::UIO_USERSPACE {
+    if seg != sysdefs::file::uio::UioSeg::UIO_USERSPACE {
         return false;
     }
     match UIOMOVE_BUSY.with(Cell::get) {

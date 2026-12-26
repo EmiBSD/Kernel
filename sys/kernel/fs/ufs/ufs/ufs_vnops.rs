@@ -187,6 +187,7 @@ use sysdefs::file::stat::{
     ALLPERMS, APPEND, IMMUTABLE, S_ISTXT, S_IXGRP, S_IXOTH, S_IXUSR, SF_APPEND, SF_IMMUTABLE,
     SF_SETTABLE, UF_SETTABLE,
 };
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_RDONLY};
 use sysdefs::proc::unistd::{
     _PC_2_SYMLINKS, _PC_ALLOC_SIZE_MIN, _PC_CHOWN_RESTRICTED, _PC_FILESIZEBITS, _PC_LINK_MAX,
@@ -217,7 +218,7 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
 use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{biodone, brelse};
 use crate::fs::buf::{B_CLRBUF, B_ERROR, BufRef};
@@ -2563,7 +2564,6 @@ mod tests {
     use super::*;
     use crate::fs::testfs::TestGlue;
 
-    use crate::file::uio::Iovec;
     use crate::fs::namei::{CREATE, DELETE, LOCKPARENT, LOOKUP, RENAME, SAVENAME, WANTPARENT};
     use crate::fs::subr::vgone;
     use crate::fs::ufs::ufs::testufs::{self, BSIZE, cn, create, lookup, setup, vattr};
@@ -2573,6 +2573,7 @@ mod tests {
         vop_remove, vop_rename, vop_rmdir, vop_setattr, vop_symlink,
     };
     use crate::proc::cred::Ucred;
+    use sysdefs::file::uio::Iovec;
 
     /// A credential of `uid` (group 0), not root's when `uid` is not 0.
     fn user(uid: u32) -> Ucred {

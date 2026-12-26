@@ -115,6 +115,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::syslimits::{NAME_MAX, SYMLOOP_MAX};
 use sysdefs::file::fcntl::AT_FDCWD;
+use sysdefs::file::uio::{Iovec, UioSeg};
 use sysdefs::fs::mount::{VB_READ, VB_WAIT};
 use sysdefs::proc::pledge::PLEDGE_UNVEIL;
 
@@ -135,7 +136,7 @@ use super::vops::{Cred, VFS_ROOT, vop_lookup, vop_readlink, vop_unlock};
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::descrip::fd_getfile;
-use crate::file::uio::{Iovec, Uio, UioSeg};
+use crate::file::uio::Uio;
 use crate::file::{DTYPE_VNODE, FileGlue};
 use crate::proc::pledge::{checkzoneinfopath, pledge_namei};
 use crate::proc::{ProcGlue, Thread};

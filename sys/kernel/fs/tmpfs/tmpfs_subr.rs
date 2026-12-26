@@ -1476,13 +1476,13 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::subr::vput;
     use crate::fs::testfs::{TestGlue, UBUF};
     use crate::fs::tmpfs::testtmpfs;
     use crate::fs::tmpfs::tmpfs_vfsops::{tmpfs_root, tmpfs_unmount};
     use crate::vm::km::kernel_map;
     use hal::user::UserPtr;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     type P = &'static Thread<TestGlue>;
 

@@ -144,6 +144,7 @@ use sysdefs::base::param::{MAXHOSTNAMELEN, MAXPATHLEN};
 use sysdefs::base::syslimits::IOV_MAX;
 use sysdefs::file::fcntl::{F_GETLK, F_POSIX, F_UNLCK, F_WRLCK, FNONBLOCK, FREAD, FWRITE, Flock};
 use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE};
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, Cmsghdr, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_OOB, MSG_WAITFORONE,
     Mmsghdr, Msghdr, SO_ACCEPTCONN, SOCK_CLOEXEC, SOCK_CLOFORK, SOCK_DGRAM, SOCK_DNS,
@@ -161,7 +162,7 @@ use hal::user::UserPtr;
 use crate::assert::kpanic;
 use crate::base::sysctl::with_domainname;
 use crate::file::descrip::{closef, falloc, fd_getfile, fdinsert, fdplock, fdpunlock, fdremove};
-use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg, iovec_resid};
+use crate::file::uio::{IovBuf, Uio, iovec_resid};
 use crate::file::{DTYPE_SOCKET, File, FileGlue, FileRef, LockOwner};
 use crate::fs::lookup::{namei, ndinit};
 use crate::fs::namei::{KERNELPATH, LOCKLEAF, LOOKUP, NOFOLLOW, NiDirp, pathbuf_get};

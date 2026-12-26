@@ -151,6 +151,7 @@ use sysdefs::file::filio::{FIOASYNC, FIONREAD};
 use sysdefs::file::stat::{
     S_BLKSIZE, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG, S_IFSOCK, Stat,
 };
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::fs::mount::{MNT_RDONLY, MNT_SYNCHRONOUS};
 use sysdefs::proc::proc_::PS_SINGLEEXIT;
 use sysdefs::proc::resource::RLIMIT_FSIZE;
@@ -175,7 +176,7 @@ use super::vops::{
 };
 use crate::assert::{kassert, kpanic};
 use crate::file::event::Knote;
-use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg};
+use crate::file::uio::{IovBuf, Uio};
 use crate::file::{FIF_HASLOCK, FO_POSITION, File, FileGlue, FileOps};
 use crate::proc::coredump::core_killed;
 use crate::proc::exec::M_TEMP;

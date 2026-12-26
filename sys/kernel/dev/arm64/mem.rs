@@ -124,12 +124,13 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Dev, Off, Paddr, minor};
 use sysdefs::file::filio::FIOASYNC;
+use sysdefs::file::uio::UioRw;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::base::sysctl::{ALLOWKMEM, SECURELEVEL};
 use crate::dev::conf::CharDevice;
-use crate::file::uio::{Uio, UioRw, uiomove};
+use crate::file::uio::{Uio, uiomove};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::vm::page::PHYSMEM;
 
@@ -331,11 +332,11 @@ mod tests {
 
     use super::*;
     use crate::dev::conf::DevKind;
-    use crate::file::uio::Iovec;
     use crate::fs::testfs::{TestGlue, test_thread};
     use crate::proc::cred::{CredRef, Ucred};
     use hal::sync::rwlock::RW_NOSLEEP;
     use sysdefs::base::types::makedev;
+    use sysdefs::file::uio::Iovec;
 
     /// `cdevsw[2]`'s device numbers.
     const fn mm(m: u32) -> Dev {

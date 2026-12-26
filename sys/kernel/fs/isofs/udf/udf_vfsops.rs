@@ -1154,7 +1154,7 @@ mod tests {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_read};
-    use crate::file::uio::{Iovec, Uio};
+    use crate::file::uio::Uio;
     use crate::fs::bio::biodone;
     use crate::fs::buf::{B_ERROR, BufRef};
     use crate::fs::isofs::udf::ecma167_udf::UDF_FILE_CHAR_PAR;
@@ -1176,6 +1176,7 @@ mod tests {
     use crate::fs::vnode::{VWRITE, Vattr};
     use crate::fs::vops::{Vnops, vop_access, vop_bmap, vop_getattr, vop_read, vop_readdir};
     use crate::testutil::{malloc_out, malloc_requests, pool_requests, printf_count, watch_pool};
+    use sysdefs::file::uio::Iovec;
 
     /// The whole file `path`, read through `open(2)` and `read(2)` in small pieces.
     fn read_file(p: &Thread<TestGlue>, path: &[u8]) -> Result<Vec<u8>, Errno> {

@@ -230,6 +230,7 @@ use sysdefs::file::filedesc::{
 };
 use sysdefs::file::filio::{FIOASYNC, FIOCLEX, FIOGETOWN, FIONBIO, FIONCLEX, FIOSETOWN};
 use sysdefs::file::stat::Stat;
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::proc::proc_::{PS_PLEDGE, PS_SUGID, PS_SUGIDEXEC};
 use sysdefs::proc::resource::RLIMIT_NOFILE;
 use sysdefs::proc::unistd::{_PC_PIPE_BUF, SEEK_CUR, SEEK_SET};
@@ -237,7 +238,7 @@ use sysdefs::proc::unistd::{_PC_PIPE_BUF, SEEK_CUR, SEEK_SET};
 use crate::assert::{kassert, kpanic};
 use crate::dev::conf::CharDevice;
 use crate::file::event::Knote;
-use crate::file::uio::{IovBuf, Iovec, Uio, UioRw, UioSeg, iovec_copyin};
+use crate::file::uio::{IovBuf, Uio, iovec_copyin};
 use crate::file::{
     DTYPE_KQUEUE, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_VNODE, FDUP_MAX_COUNT, FIF_HASLOCK, FIF_INSERTED,
     FO_POSITION, File, FileGlue, FileRef, FileSlot, LockOwner, VFS_STALLING, fnew, foffset,

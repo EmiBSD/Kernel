@@ -2454,12 +2454,12 @@ pub(crate) mod tests {
     use sysdefs::net::bpf::{BPF_F_DIR_IN, BPF_F_DIR_MASK, BPF_K, BPF_RET, bpf_stmt};
 
     use super::*;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::net::if_::{if_test_reset, test_ifnet, test_ifnet_with};
     use crate::net::if_var::NetDriver;
     use crate::net::mbuf::{M_DONTWAIT, m_cat, m_get};
     use crate::net::unix::tests::G;
     use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     /// The tests' user memory (the user-copy double's map, `hal/arch/host/copy.rs`): a program
     /// at `UPROG`, a read or write buffer of up to 8 KiB at `UBUF`, words at `UWORD`.

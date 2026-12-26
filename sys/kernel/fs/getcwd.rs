@@ -88,6 +88,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::file::dirent::{Dirent, dirent_recsize};
+use sysdefs::file::uio::Iovec;
 
 use super::cache::cache_revlookup;
 use super::init::rootvnode;
@@ -99,7 +100,7 @@ use super::vnode::{
 };
 use super::vops::{Cred, vop_access, vop_getattr, vop_lookup, vop_readdir, vop_unlock};
 use crate::assert::kpanic;
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread};
 
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.

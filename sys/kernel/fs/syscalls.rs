@@ -181,6 +181,7 @@ use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE, UF_PLEDGEOPEN};
 use sysdefs::file::stat::{
     ACCESSPERMS, ALLPERMS, S_IFBLK, S_IFCHR, S_IFIFO, S_IFMT, S_ISTXT, Stat, UTIME_NOW, UTIME_OMIT,
 };
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::fs::mount::{
     Fhandle, Fsid, MFSNAMELEN, MNAMELEN, MNT_ASYNC, MNT_DOOMED, MNT_FORCE, MNT_LAZY, MNT_NOATIME,
     MNT_NODEV, MNT_NOEXEC, MNT_NOPERM, MNT_NOSUID, MNT_NOWAIT, MNT_OP_FLAGS, MNT_RDONLY,
@@ -237,7 +238,7 @@ use crate::assert::kpanic;
 use crate::file::descrip::{
     closef, dupfdopen, falloc, fd_getfile, fdinsert, fdplock, fdpunlock, fdremove,
 };
-use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+use crate::file::uio::Uio;
 use crate::file::{DTYPE_VNODE, FIF_HASLOCK, File, FileGlue, FileRef, LockOwner, foffset};
 use crate::proc::cred::CredRef;
 use crate::proc::pledge::{pledge_chown, pledge_flock, pledge_refresh};

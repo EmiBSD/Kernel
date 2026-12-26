@@ -148,7 +148,7 @@ fn ext2_ind_read<G: ProcGlue>(
 ) -> Result<(), Errno> {
     #[cfg(feature = "diagnostic")]
     {
-        if uio.uio_rw != crate::file::uio::UioRw::UIO_READ {
+        if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_READ {
             kpanic(format_args!("ext2fs_read: mode"));
         }
 
@@ -321,7 +321,7 @@ pub fn ext2fs_write<G: ProcGlue>(
     let ip = vtoi(vp);
 
     #[cfg(feature = "diagnostic")]
-    if uio.uio_rw != crate::file::uio::UioRw::UIO_WRITE {
+    if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_WRITE {
         kpanic(format_args!("ext2fs_write: mode"));
     }
 
@@ -501,11 +501,11 @@ mod tests {
     use super::super::testext2fs::newfs::{self, BIG_SIZE, EXT_SIZE, HELLO_DATA};
     use super::super::testext2fs::{attach, mount, new_file, vget};
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::subr::vput;
     use crate::fs::testfs::TestGlue;
     use crate::proc::Thread;
     use crate::proc::cred::Ucred;
+    use sysdefs::file::uio::Iovec;
 
     /// The first `len` bytes of `vp` from `offset`, read with `ext2fs_read`, and the result.
     fn read(
@@ -643,8 +643,8 @@ mod tests {
                 uio_iov: &mut iovs,
                 uio_offset: 0,
                 uio_resid: newfs::B + 10,
-                uio_segflg: crate::file::uio::UioSeg::UIO_SYSSPACE,
-                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_SYSSPACE,
+                uio_rw: sysdefs::file::uio::UioRw::UIO_WRITE,
                 uio_procp: None,
             };
             let r = ext2fs_write(vp, &mut uio, ioflag, cred);

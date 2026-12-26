@@ -137,6 +137,7 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::user::UserPtr;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::file::uio::UioRw;
 use sysdefs::proc::resource::RLIMIT_STACK;
 use sysdefs::vm::mman::{
     MADV_NORMAL, MAP_INHERIT_COPY, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
@@ -146,7 +147,6 @@ use crate::dev::rnd::{
     arc4random, arc4random_buf, arc4random_ctx_buf, arc4random_ctx_free, arc4random_ctx_new,
     arc4random_uniform,
 };
-use crate::file::uio::UioRw;
 use crate::fs::subr::{vref, vrele};
 use crate::fs::vnode::{IO_UNIT, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_rdwr};

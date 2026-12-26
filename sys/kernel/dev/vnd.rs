@@ -157,6 +157,7 @@ use sysdefs::dev::dkio::{
 };
 use sysdefs::dev::vndioctl::{VNDIOCCLR, VNDIOCGET, VNDIOCSET, VNDNLEN, VndIoctl, VndUser};
 use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
 
 use hal::cpu::intr::IPL_NONE;
@@ -177,7 +178,7 @@ use crate::dev::disk::{
     disk_detach, disk_openpart, dkcksum, initdisklabel, setdisklabel,
 };
 use crate::dev::disksubr::{readdisklabel, writedisklabel};
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::fs::bio::{VnodeBufs, biodone, biowait};
 use crate::fs::buf::{B_ERROR, B_READ, B_WRITE, BufRef};
 use crate::fs::lookup::ndinit;

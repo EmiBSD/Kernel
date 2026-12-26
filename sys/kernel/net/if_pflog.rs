@@ -453,7 +453,7 @@ pub(crate) mod tests {
     use sysdefs::net::sockio::SIOCSIFMTU;
 
     use super::*;
-    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::spec::CLONE_SHIFT;
     use crate::fs::vnode::IO_NDELAY;
     use crate::net::bpf::tests::test_revoke_install;
@@ -471,6 +471,7 @@ pub(crate) mod tests {
     use crate::netinet::tcp_subr::testtcp;
     use crate::netinet::udp_usrreq::{testudp, udp_init};
     use crate::proc::Thread;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     type G = testinet::G;
 

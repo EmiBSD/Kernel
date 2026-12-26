@@ -2103,7 +2103,6 @@ mod tests {
 
     use super::*;
     use crate::file::event::{kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::fuse::fuse_device::fuseclose;
     use crate::fs::fuse::fuse_vfsops::fusefs_unmount;
     use crate::fs::fuse::testfuse::{
@@ -2123,6 +2122,7 @@ mod tests {
         vop_rmdir, vop_symlink,
     };
     use sysdefs::file::event::EVFILT_USER;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
     use sysdefs::fs::fusebuf::{
         FUSE_LOOKUP, FUSE_OPEN, FUSE_OPENDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FuseOpenIn,
         FuseOpenOut, FuseReleaseIn,

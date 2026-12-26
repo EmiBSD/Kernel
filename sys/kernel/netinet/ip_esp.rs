@@ -1067,7 +1067,7 @@ pub(crate) mod testxform {
         CRYPTO_ALG_FLAG_SUPPORTED, CRYPTO_ALGORITHM_MAX, CrpData, CryptoDriver, Cryptoini, Cryptop,
     };
     use crate::crypto::cryptosoft::swcr_init;
-    use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+    use crate::file::uio::Uio;
     use crate::fs::spec::CLONE_SHIFT;
     use crate::fs::vnode::IO_NDELAY;
     use crate::net::bpf::{bpf_test_reset, bpfclose, bpfioctl, bpfopen, bpfread};
@@ -1082,6 +1082,7 @@ pub(crate) mod testxform {
     use crate::proc::Thread;
     use crate::testutil::{USER_BASE, crypto_serial, user_bytes};
     use crate::time::timeout;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     /// The tests' turns, taken in the order every test takes them, and the kernel lock, under
     /// which the framework calls a transform.
