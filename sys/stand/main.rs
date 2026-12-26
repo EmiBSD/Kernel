@@ -39,9 +39,6 @@
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 
-#[forbid(unsafe_code)]
-mod vers;
-
 // The crate that classifies a trap from userland (decisions 56 and 58): named here, by the image
 // alone, so the crate is linked; hal's assembly's `bl entry_user_trap` pulls its object in.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
@@ -49,8 +46,6 @@ extern crate entry as _;
 
 use hal::boot::{KernelStartFn, LoaderArgs};
 use kernel::base::init::{AbiInfo, start};
-
-use crate::vers::VERS;
 
 /// What the ABI's table of system calls holds (decision 47: the ABI is linked into the image;
 /// decision 56: it registers nothing).
@@ -73,7 +68,7 @@ static ABI: AbiInfo = AbiInfo {
 // hal's `start.S`. Its type is the one that caller assumes (the constant below).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
-    start(args, &ABI, &VERS)
+    start(args, &ABI)
 }
 
 /// `hal`'s assembly calls it by its name alone: its type is held here.

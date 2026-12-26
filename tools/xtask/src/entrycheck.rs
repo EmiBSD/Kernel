@@ -89,14 +89,13 @@ const IMAGE_BUILD: &str = "sys/stand/build.rs";
 /// The dependencies the image may have (S4).
 const IMAGE_DEPS: [&str; 4] = ["abi", "entry", "hal", "kernel"];
 /// The paths of the other crates the image may name (S2).
-const IMAGE_PATHS: [&str; 9] = [
+const IMAGE_PATHS: [&str; 8] = [
     "abi::sysent::INFO",
     "abi::sysent::INFO::syscalls",
     "abi::sysent::INFO::native",
     "abi::arch::current::CHILD_RETURN",
     "kernel::base::init::start",
     "kernel::base::init::AbiInfo",
-    "kernel::base::vers::Vers",
     "hal::boot::LoaderArgs",
     "hal::boot::KernelStartFn",
 ];
