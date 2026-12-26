@@ -354,27 +354,16 @@ pub fn kthread_create<G: crate::proc::ProcGlue>(
     name: &[u8],
     start: crate::proc::fork::Start,
 ) -> Result<sysdefs::base::types::Pid, Errno> {
-    kthread_create_with::<G>(name, start, &mut |_| {})
-}
-
-/// [`kthread_create`] that lends the new thread to `child` once it is linked and before it
-/// can run (`bsd`'s `kthread_create`, whose callers keep the thread, the C's `*newpp`).
-pub fn kthread_create_with<G: crate::proc::ProcGlue>(
-    name: &[u8],
-    start: crate::proc::fork::Start,
-    child: &mut dyn FnMut(core::pin::Pin<&crate::proc::Thread<G>>),
-) -> Result<sysdefs::base::types::Pid, Errno> {
     use crate::proc::{FORK_NOZOMBIE, FORK_SHAREFILES, FORK_SHAREVM, FORK_SYSTEM};
 
     hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
 
     // First, create the new process. Share the memory, file descriptors and don't leave the
     // exit status around for the parent to wait for.
-    let child = match crate::proc::fork::fork1_with(
+    let child = match crate::proc::fork::fork1(
         G::tables().proc0(),
         FORK_SHAREVM | FORK_SHAREFILES | FORK_NOZOMBIE | FORK_SYSTEM,
         start,
-        child,
     ) {
         Ok(c) => c,
         Err(error) => {
