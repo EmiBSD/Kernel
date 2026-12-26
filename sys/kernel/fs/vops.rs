@@ -606,11 +606,6 @@ pub trait Vnops<G: ProcGlue>: Sync + 'static {
     fn bwrite(&self, bp: IoBuf) -> Result<(), Errno> {
         Err(Errno::EOPNOTSUPP)
     }
-    /// The table as `bsd` knows it (its `Vops`), for `bsd`'s adapters; the kernel's own
-    /// tables answer `None`.
-    fn as_any(&self) -> Option<&dyn core::any::Any> {
-        None
-    }
 }
 
 /// `struct vfsops`: the operations a file system type supports on its mounts (the type's

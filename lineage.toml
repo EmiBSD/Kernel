@@ -42531,6 +42531,12 @@ status = "redesigned"
 notes = "N7.9b3: the mux of wscons's event sources in the kernel, 0 unsafe, uncalled until the image flips to it (N7.9b5; bsd's copies stay until then, U59): struct wssrcops and the casts between struct device, struct wsevsrc and the softcs -> WsevsrcRef, a child as a value (Mux: a never-freed &'static mux whose functions are called directly; Dev: a device's softc as a counted erased handle with a monomorphised view of the WsSource trait, wskbd's and wsmouse's from N7.9b4); struct wsevsrc's links (me_evp a counted queue, me_dispdv a DevRef, me_parent) in a Mutexed at IPL_TTY; sc_cld and sc_lock one Rwlocked<Vec>; wsmuxdevs a Mutexed array of erased &'static muxes named back by type; sc_p dropped (never read); WSMUXIO_ADD_DEVICE of a keyboard or mouse answers ENXIO until N7.9b4"
 
 [[module.fn]]
+lz = "sys/dev/wscons/wsmux.rs::wsmux_test_reset"
+native = []
+kind = "dropped"
+reason = "a host-test hook that bsd's setup_real_memory called between memories (gone at N9.4): the kernel's tests run side by side over one table and number their muxes apart"
+
+[[module.fn]]
 lz = "sys/dev/wscons/wsmux.rs::NWSMUX"
 native = []
 kind = "dropped"
