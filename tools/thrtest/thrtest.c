@@ -694,7 +694,9 @@ stop_and_kill(pid_t pid, int round)
 		spin(turns);
 	}
 	kill(pid, SIGSTOP);
-	told = comes(pid, &status, WUNTRACED) && WIFSTOPPED(status);
+	told = comes(pid, &status, WUNTRACED);
+	if (told && !WIFSTOPPED(status))
+		return OTHER;		/* dead already */
 	kill(pid, SIGCONT);
 	spin(turns);
 	/* a stop that has no time to end, and one that comes too late */

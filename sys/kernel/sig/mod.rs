@@ -1754,7 +1754,7 @@ pub fn cursig<G: ProcGlue>(p: &Thread<G>, sctx: &mut Sigctx, deep: bool) -> i32 
                         pr.ps_pid, signum
                     ));
                     if signum == SIGKILL {
-                        pr.ps_siglist.fetch_and(!mask, Ordering::Relaxed);
+                        drop_signal(p, signum);
                     }
                     continue; // == ignore
                 }
@@ -1811,6 +1811,17 @@ pub fn cursig<G: ProcGlue>(p: &Thread<G>, sctx: &mut Sigctx, deep: bool) -> i32 
     p.p_siglist
         .fetch_or((mask & !sigmask(SIGKILL)) | keep, Ordering::Relaxed);
     signum
+}
+
+/// Forgets the signal `signum` that `cursig` has just found for `p` and that nobody will act
+/// on: `p` goes on in the kernel, and would find it again in every sleep.
+pub fn drop_signal<G: ProcGlue>(p: &Thread<G>, signum: i32) {
+    let mask = sigmask(signum);
+    p.p_siglist.fetch_and(!mask, Ordering::Relaxed);
+    if signum == SIGKILL {
+        // cursig leaves it with the process.
+        p.process().ps_siglist.fetch_and(!mask, Ordering::Relaxed);
+    }
 }
 
 /// The stop signals that `pr` does not catch.
@@ -2986,6 +2997,8 @@ mod tests {
         // The sibling finds it, as its sleep ends or on its way to its program, and leaves it
         // pending: no stop starts before the process is dead, whoever sleeps.
         w.p.p_flag.fetch_or(P_SINTR, Ordering::Relaxed);
+        // On its way out: a signal to the process finds the other thread, asleep.
+        q.p_flag.fetch_or(P_WEXIT, Ordering::Relaxed);
         for deep in [true, false] {
             Sg::set_curproc(Some(q.get_ref()));
             assert_eq!(cursig(&q, &mut Sigctx::default(), deep), SIGKILL);
@@ -2995,8 +3008,9 @@ mod tests {
             prsignal(w.pr, SIGSTOP);
             assert!(!stopping());
             assert_eq!(w.p.stat(), SSLEEP);
+            assert_eq!(pending(), kill | sigmask(SIGSTOP));
+            w.pr.ps_siglist.store(kill, Ordering::Relaxed);
         }
-        w.pr.ps_siglist.store(0, Ordering::Relaxed);
     }
 
     /// A `SIGKILL` that a running thread sends to its own process leaves no sibling stopped by
