@@ -235,7 +235,7 @@ const EXPSIZE: u32 = 3;
 /// `MAXFRACT`: maximum fractional value.
 const MAXFRACT: u64 = (1 << MANTSIZE) - 1;
 /// `PPAUSE`.
-const PPAUSE: i32 = 40;
+pub(crate) const PPAUSE: i32 = 40;
 /// `LOG_NOTICE`.
 const LOG_NOTICE: i32 = 5;
 

@@ -180,7 +180,7 @@ use crate::sched::{self, NOWAKE, NZERO, PUSER};
 const NSIG_LEN: usize = NSIG as usize;
 
 /// `PPAUSE` (`<sys/param.h>`): the priority of a pause (`sigsuspend`, `sigwait`).
-const PPAUSE: i32 = 40;
+pub(crate) const PPAUSE: i32 = 40;
 
 /// `AXSIG` (`<sys/acct.h>`): killed by a signal.
 const AXSIG: u32 = 0x0000_0010;
