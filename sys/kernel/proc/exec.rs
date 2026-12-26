@@ -107,7 +107,7 @@
 //! ## Deviations
 //! - `prof_exec` and `stopprofclock` (`subr_prof.c`) are not ported: the first is reported
 //!   (LZ's gap, kept), the second has nothing to stop.
-//! - `KTRACE` is not configured: no `KTR_EXECARGS`, `KTR_EXECENV` records and no
+//! - `KTRACE` is not ported: no `KTR_EXECARGS`, `KTR_EXECENV` records and no
 //!   `ktrcleartrace`.
 //! - `sigobject`'s permanent read-only mapping in `kernel_map` is not made: only `coredump_elf`
 //!   reads it (`sigcode_va`, `sigcode_sz`), and it writes the same bytes from the kernel's own

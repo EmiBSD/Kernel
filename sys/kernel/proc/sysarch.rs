@@ -67,7 +67,7 @@
 //! `mi_syscall`'s test, before the call (`kernel::api::proc::sysarch`).
 //!
 //! ## Deviations
-//! - None. `KTRACE` (not configured) is `pledge_fail`'s.
+//! - None. `KTRACE` (not ported) is `pledge_fail`'s.
 //!
 //! ## Redesign
 //! - Into the kernel crate (an `lz-sync` of LZ's port): generic over the process glue instead

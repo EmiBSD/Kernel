@@ -126,7 +126,7 @@
 //! older calls are dropped lazily by later scans.
 //!
 //! ## Deviations
-//! - `KTRACE` is not configured (`ktrfdset`, `ktrpollfd`, `ktrreltimespec`).
+//! - `KTRACE` is not ported (`ktrfdset`, `ktrpollfd`, `ktrreltimespec`).
 //! - `kqpoll_init` can fail (`ENOMEM`: the kqueue pool or `malloc(9)` gives nothing), which
 //!   fails the call where the C cannot fail (LZ's).
 //! - The signal mask of `pselect(2)`/`ppoll(2)` is installed by the caller's closure
@@ -243,7 +243,7 @@ pub fn sys_select<G: ProcGlue>(
     let mut tsp = None;
     if !tv.is_null() {
         let [sec, usec] = tv.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if sec < 0 || !(0..1_000_000).contains(&usec) {
             return Err(Errno::EINVAL);
         }
@@ -273,7 +273,7 @@ pub fn copyin_timespec(ts: UserPtr<[i64; 2]>) -> Result<Option<Timespec>, Errno>
         return Ok(None);
     }
     let [sec, nsec] = ts.copyin()?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return Err(Errno::EINVAL);
     }
@@ -348,7 +348,7 @@ pub fn dopselect<G: ProcGlue>(
                 break 'done Err(e);
             }
         }
-        // KTRACE: not configured.
+        // KTRACE: not ported.
 
         if let Some(sigsuspend) = sigsuspend {
             sigsuspend();
@@ -414,7 +414,7 @@ pub fn dopselect<G: ProcGlue>(
                 error = Err(error2);
             }
         }
-        // KTRACE: not configured.
+        // KTRACE: not ported.
     }
 
     kqpoll_done(p, nd as u32);
@@ -683,7 +683,7 @@ pub fn doppoll<G: ProcGlue>(
         Err(Errno::EWOULDBLOCK) | Ok(()) => pollout(pl, fds),
         other => other,
     };
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     kqpoll_done(p, nfds);
 

@@ -55,7 +55,7 @@
 //! `ECANCELED` (a signal: `ERESTART` becomes `ECANCELED`), `ENOSYS` (an unknown operation).
 //!
 //! ## Deviations
-//! - `KTRACE` is not configured (`ktrreltimespec`).
+//! - `KTRACE` is not ported (`ktrreltimespec`).
 //!
 //! ## Redesign
 //! - LZ's `struct futex` on the stack linked through raw `TailqEntry` links, inserted and
@@ -372,7 +372,7 @@ fn futex_wait<G: ProcGlue>(
 
     if !timeout.is_null() {
         let ts = timeout.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if ts.tv_sec < 0 || !ts.is_valid() {
             return Err(Errno::EINVAL);
         }

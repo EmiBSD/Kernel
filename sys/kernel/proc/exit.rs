@@ -272,10 +272,10 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
         crate::time::itimer::cancel_all_itimers(p);
 
         pr.ps_rucheck_to.del();
-        // SYSVSEM: not configured.
+        // SYSVSEM: not ported.
         crate::proc::killjobc(&pr);
         let _ = crate::proc::acct::acct_process(p);
-        // KTRACE: not configured.
+        // KTRACE: not ported.
 
         crate::fs::unveil::unveil_destroy(&pr);
 
@@ -835,7 +835,7 @@ pub fn sys_wait4<G: ProcGlue>(
     }
     if r > 0 && !rusage.is_null() {
         rusage.copyout(&ru.snapshot())?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
     }
     Ok(r)
 }
@@ -863,7 +863,7 @@ pub fn sys_waitid<G: ProcGlue>(
 
     dowait6(q, idtype, id, None, options, None, Some(&mut si))?;
     info.copyout(&si)
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 }
 
 /// `proc_finish_wait`: the waiter collected the zombie `pr`: give a ptrace-attached child

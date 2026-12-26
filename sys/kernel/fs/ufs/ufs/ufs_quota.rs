@@ -85,7 +85,7 @@
 //!   `ufsmount.rs`'s [`vfstoufs`]): `qsync`, `quotaon` and `quotaoff` take one as the C
 //!   casts, and `ufs_quotactl` one per command that reads the structure (`setquota`,
 //!   `setuse`, `getquota`); the internal functions borrow it.
-//! - `KTRACE` is not configured: `ktrquota` is not called.
+//! - `KTRACE` is not ported: `ktrquota` is not called.
 //! - The `DIAGNOSTIC` checks (`chkdquot`, the `vfs_isbusy` and `VOP_ISLOCKED` panics) are
 //!   under feature `diagnostic`.
 //!
@@ -862,7 +862,7 @@ fn getquota<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let dq = dqget(None, id, ump, type_)?;
     let error = UserPtr::<Dqblk>::new(addr).copyout(&dq.dqb());
-    // KTRACE (KTR_STRUCT, ktrquota): not configured.
+    // KTRACE (KTR_STRUCT, ktrquota): not ported.
 
     dqrele(None, Some(dq));
     error
@@ -929,7 +929,7 @@ fn setquota<G: ProcGlue>(
     addr: usize,
 ) -> Result<(), Errno> {
     let newlim = UserPtr::<Dqblk>::new(addr).copyin()?;
-    // KTRACE (KTR_STRUCT, ktrquota): not configured.
+    // KTRACE (KTR_STRUCT, ktrquota): not ported.
 
     let dq = dqget(None, id, ump, type_)?;
     dqwait(dq, PINOD + 1, "setquota");
@@ -989,7 +989,7 @@ pub fn setuse_dqblk(
 /// `addr`.
 fn setuse<G: ProcGlue>(ump: &Ufsmount<G>, id: u32, type_: usize, addr: usize) -> Result<(), Errno> {
     let usage = UserPtr::<Dqblk>::new(addr).copyin()?;
-    // KTRACE (KTR_STRUCT, ktrquota): not configured.
+    // KTRACE (KTR_STRUCT, ktrquota): not ported.
 
     let dq = dqget(None, id, ump, type_)?;
     dqwait(dq, PINOD + 1, "setuse");

@@ -95,7 +95,7 @@
 //!   but for [`PipePair::filter`], which the filters call back with the lock held by their
 //!   caller: there it is a `KASSERT` on `rw_status` under `diagnostic`, as the C's.
 //! - `pipe_rundown` returns `bool` (the C's "non-zero if a rundown is ongoing").
-//! - `KTRACE` is not configured (`ktrfds`), as in LZ.
+//! - `KTRACE` is not ported (`ktrfds`), as in LZ.
 //! - A pipe's klist (`kernel::file::event`'s, N4.4) is locked by its own `IPL_HIGH` mutex
 //!   (`KlistKind::Own`), taken inside the pair's write lock, where the C locks it with
 //!   `pipe_lock` itself (`klist_init_rwlock`): the pair's `Rwlocked` write guard is no
@@ -638,7 +638,7 @@ impl<G: ProcGlue> Pipes<G> {
         let error = ufds.copyout_slice(&fds);
         if error.is_ok() {
             drop(g); // fdpunlock
-        // KTRACE (ktrfds): not configured.
+        // KTRACE (ktrfds): not ported.
         } else {
             // fdrelease() unlocks fdp.
             let _ = fdrelease(p, g, fd0);

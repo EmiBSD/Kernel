@@ -38,9 +38,10 @@
 //! `--check` regenerates in memory and fails if the files on
 //! disk differ (`just ci`). Of the kernel options the master file tests, `ACCOUNTING`,
 //! `NFSCLIENT` and `NFSSERVER` are configured (as in GENERIC); for `PTRACE`, `KTRACE` and
-//! `SYSV*` the `#else` branches are taken. `NFSCLIENT` and `NFSSERVER` are cargo features of
-//! the kernel (`nfsclient`, `nfsserver`), so an entry they guard (`nfssvc`) is in [`GATED`]: its
-//! flags are `cfg`-selected between the call's and the `#else` branch's `SY_NOSYS`.
+//! `SYSV*`, not ported, the `#else` branches are taken. `NFSCLIENT` and `NFSSERVER` are cargo
+//! features of the kernel (`nfsclient`, `nfsserver`), so an entry they guard (`nfssvc`) is in
+//! [`GATED`]: its flags are `cfg`-selected between the call's and the `#else` branch's
+//! `SY_NOSYS`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -78,7 +79,8 @@ enum Kind {
 }
 
 /// Kernel options the master file may test that the kernel configures: `ACCOUNTING`
-/// (`kern_acct.c`, in GENERIC). `KTRACE`, `PTRACE`, `NFS*` and `SYSV*` are not.
+/// (`kern_acct.c`) and `NFS*`. `KTRACE`, `PTRACE` and `SYSV*`, in GENERIC too, are not
+/// ported.
 const CONFIGURED_OPTIONS: &[&str] = &["ACCOUNTING", "NFSCLIENT", "NFSSERVER"];
 
 /// Syscalls whose `sys_*` function exists only with a cargo feature (the C kernel option):

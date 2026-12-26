@@ -79,7 +79,7 @@
 //! its frame go; the sleeper reads its link without the mutex.
 //!
 //! ## Deviations
-//! - `KTRACE` is not configured (`ktrabstimespec`).
+//! - `KTRACE` is not ported (`ktrabstimespec`).
 //! - [`thrsleep`] takes the arguments `sys___thrsleep` copied in and checked (the timeout as
 //!   an `Option<Timespec>`) instead of pointing `SCARG(uap, tp)` at the kernel copy, and
 //!   returns `Result<(), Errno>`; the system calls still answer with the error as their value
@@ -295,7 +295,7 @@ fn thrsleep<G: ProcGlue>(
     }
     if let Some(tsp) = tsp {
         let now = clock_gettime(p, clock_id)?;
-        // KTRACE (ktrabstimespec): not configured.
+        // KTRACE (ktrabstimespec): not ported.
 
         if tsp <= now {
             // Already passed: still do the unlock.

@@ -150,7 +150,7 @@
 //!   chunk on the stack, then moved out with the mutex released: the same bytes, never a byte
 //!   a writer is changing.
 //! - The stash's cursors are indices into its ring, not pointers (LZ's).
-//! - `KTRACE` is not configured (LZ's): `sendsyslog(2)` records no `ktrgenio`.
+//! - `KTRACE` is not ported (LZ's): `sendsyslog(2)` records no `ktrgenio`.
 //! - `struct syslog_data`, the `SYSLOG_NAMES` tables and the userland prototypes of
 //!   `<sys/syslog.h>` are not kernel material (LZ's).
 //!
@@ -1171,7 +1171,7 @@ pub fn dosendsyslog<G: ProcGlue>(
         }
     };
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     match fp {
         Some(fp) => {
             let _ = fp.frele(Some(p));

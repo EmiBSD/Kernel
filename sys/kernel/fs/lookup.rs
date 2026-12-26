@@ -69,7 +69,7 @@
 //! - No root file system yet: when there is no `rootvnode` (or no current directory for a
 //!   relative path) `namei` fails with `ENOENT`, where the C cannot get there (`main`
 //!   panics first when it cannot mount root) (LZ's).
-//! - `KTRACE` is not configured; `NAMEI_DIAGNOSTIC` neither (LZ's).
+//! - `KTRACE` is not ported; `NAMEI_DIAGNOSTIC` is not configured (LZ's).
 //! - [`lookup_dotdot`] and [`lookup_relock`] are not in the C, whose file systems lock the
 //!   parent with the directory held when a path that ends in `..` is to be removed or renamed,
 //!   and which wait for the directory with the parent held after any other lookup of `..` that
@@ -382,7 +382,7 @@ pub fn namei<G: ProcGlue>(ndp: &mut Nameidata<'_, G>) -> Result<(), Errno> {
         Err(e) => return namei_fail(ndp, e),
     };
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     // Strip trailing slashes, as requested
     if ndp.ni_cnd.cn_flags & STRIPSLASHES != 0 {

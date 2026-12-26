@@ -53,7 +53,7 @@
 //!   of the promises, and the C reads that as no promise at all: a narrow check that it meets
 //!   later in the call kills a process that keeps them. Here such a thread is held to the
 //!   promises of the process.
-//! - `KTRACE` is not configured: nothing is traced of the promises nor of a violation.
+//! - `KTRACE` is not ported: nothing is traced of the promises nor of a violation.
 //! - The devices this kernel does not configure have no class in [`pledge_ioctl`], as the C
 //!   built with a count of zero: `NVIDEO`, `NDRM`, `NVMM` and `NPSP`. The promises exist.
 //! - `AF_FRAME` (`net/frame.h`) is not ported: `pledge_sockopt`'s "mcast" class for its
@@ -707,7 +707,7 @@ fn parsepledges(promises: UserPtr<u8>) -> Result<u64, Errno> {
         kpanic(format_args!("pledge: out of memory (M_WAITOK)"))
     };
     let rbuflen = promises.copyinstr(&mut rbuf)?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     parse_promises(&rbuf[..rbuflen.saturating_sub(1)])
 }
 
@@ -880,7 +880,7 @@ pub fn pledge_fail_pinned<G: ProcGlue>(p: Pin<&Thread<G>>, error: Errno, code: u
         .iter()
         .find(|&&(bits, _)| bits & code != 0)
         .map_or(&b""[..], |&(_, name)| name);
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     if promised_error(&p) {
         return Errno::ENOSYS;

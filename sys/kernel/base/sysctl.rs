@@ -140,9 +140,10 @@
 //!   `hw.setperf`/`hw.perfpolicy` (`sched_bsd.c`). `kern.proc_cwd` of a process without a
 //!   current directory (none has one before a root file system is mounted) is `ENOENT`.
 //! - Options this kernel does not configure are compiled out as in C: `DEBUG_SYSCTL`
-//!   (`CTL_DEBUG` is `EOPNOTSUPP`), `SYSVMSG`/`SYSVSEM`/`SYSVSHM` (0), `NDT` (`kern.allowdt`),
-//!   `GPROF`, `WITNESS`, `PTRACE` (`kern.global_ptrace`), `KTRACE` (the trace members of
-//!   `kinfo_proc` stay zero). `SMALL_KERNEL` is not set.
+//!   (`CTL_DEBUG` is `EOPNOTSUPP`), `NDT` (`kern.allowdt`), `GPROF`, `WITNESS`.
+//!   `SMALL_KERNEL` is not set.
+//! - `PTRACE` (`kern.global_ptrace`), `KTRACE` (the trace members of `kinfo_proc` stay zero)
+//!   and `SYSVMSG`/`SYSVSEM`/`SYSVSHM` (0), which GENERIC has, are not ported.
 //! - N4.2 (`kernel::proc`): `sysctl_doproc` reads a process's threads one at a time, by
 //!   position, each under the process's `ps_mtx` (dropped for the copyout), where the C
 //!   walks `ps_threads` under the kernel lock alone; a thread that joins or leaves between
@@ -756,7 +757,7 @@ static KERN_VARS: [SysctlBoundedArgs; 28] = [
         3,
     ),
     SysctlBoundedArgs::readonly(KERN_FSYNC, &INT_ONE),
-    // SYSVMSG, SYSVSEM, SYSVSHM: not configured.
+    // SYSVMSG, SYSVSEM, SYSVSHM: not ported.
     SysctlBoundedArgs::readonly(KERN_SYSVMSG, &INT_ZERO),
     SysctlBoundedArgs::readonly(KERN_SYSVSEM, &INT_ZERO),
     SysctlBoundedArgs::readonly(KERN_SYSVSHM, &INT_ZERO),
@@ -772,7 +773,7 @@ static KERN_VARS: [SysctlBoundedArgs; 28] = [
     ),
     SysctlBoundedArgs::new(KERN_WXABORT, &crate::vm::mmap::UVM_WXABORT, 0, 1),
     SysctlBoundedArgs::readonly(KERN_NETLIVELOCKS, &INT_ZERO),
-    // KERN_GLOBAL_PTRACE: PTRACE is not configured.
+    // KERN_GLOBAL_PTRACE: PTRACE is not ported.
     SysctlBoundedArgs::readonly(KERN_AUTOCONF_SERIAL, &crate::dev::autoconf::AUTOCONF_SERIAL),
 ];
 
@@ -1944,7 +1945,7 @@ pub fn fill_kproc<G: ProcGlue>(
     ki.p_iticks = tu.tu_ticks[TU_ITICKS].get();
     ki.p_cpticks = p.p_cpticks.get() as i32;
 
-    // p_tracep, p_traceflag: KTRACE is not configured.
+    // p_tracep, p_traceflag: KTRACE is not ported.
 
     ki.p_siglist =
         (p.p_siglist.load(Ordering::Relaxed) | pr.ps_siglist.load(Ordering::Relaxed)) as i32;
@@ -3888,7 +3889,7 @@ mod tests {
             Ok([vers::OSVERSION.as_bytes(), b"\0"].concat())
         );
         assert_eq!(ask(&[KERN_OSREV], 4), Ok(202_610i32.to_ne_bytes().to_vec()));
-        // PTRACE is not configured: kern.global_ptrace is nobody's.
+        // PTRACE is not ported: kern.global_ptrace is nobody's.
         assert_eq!(ask(&[KERN_GLOBAL_PTRACE], 4), Err(Errno::EOPNOTSUPP));
         // A size query counts the NUL; a new value is refused.
         let mut len = 0;

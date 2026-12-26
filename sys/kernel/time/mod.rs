@@ -339,7 +339,7 @@ pub fn sys_clock_gettime<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let ats = clock_gettime(p, clock_id)?;
     tp.copyout(&ats)
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 }
 
 /// `clock_settime(2)`: root only; only `CLOCK_REALTIME` can be set, through `settime` and
@@ -417,7 +417,7 @@ pub fn sys_clock_getres<G: ProcGlue>(
     if error.is_ok() && !tp.is_null() {
         ts.tv_nsec = ts.tv_nsec.max(1);
         tp.copyout(&ts)?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
     }
 
     error
@@ -431,7 +431,7 @@ pub fn sys_nanosleep<G: ProcGlue>(
     rmtp: UserPtr<Timespec>,
 ) -> Result<(), Errno> {
     let mut request = rqtp.copyin()?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     if request.tv_sec < 0 || !request.is_valid() {
         return Err(Errno::EINVAL);
@@ -460,7 +460,7 @@ pub fn sys_nanosleep<G: ProcGlue>(
         error = Ok(());
     }
 
-    // KTRACE of the remainder: not configured.
+    // KTRACE of the remainder: not ported.
     if !rmtp.is_null()
         && let Err(copyout_error) = rmtp.copyout(&request)
     {
@@ -479,7 +479,7 @@ pub fn sys_gettimeofday<G: ProcGlue>(
 ) -> Result<(), Errno> {
     if !tp.is_null() {
         tp.copyout(&microtime())?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
     }
     if !tzp.is_null() {
         tzp.copyout(&Timezone::default())?;
@@ -516,7 +516,7 @@ fn settimeofday_secure<G: ProcGlue>(
         let _atz = tzp.copyin()?;
     }
     if let Some(atv) = atv {
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if !atv.is_valid() {
             return Err(Errno::EINVAL);
         }
@@ -581,7 +581,7 @@ pub fn sys_adjtime<G: ProcGlue>(
     if !delta.is_null() {
         suser(p)?;
         let atv = delta.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if !atv.is_valid() {
             return Err(Errno::EINVAL);
         }
@@ -640,7 +640,7 @@ pub fn sys_getitimer<G: ProcGlue>(
     itimer::setitimer(p, which, None, Some(&mut aitv));
 
     itv.copyout(&aitv)
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 }
 
 /// `setitimer(2)`: the calling process's interval timer `which` (`EINVAL` outside
@@ -661,7 +661,7 @@ pub fn sys_setitimer<G: ProcGlue>(
         None
     } else {
         let mut aitv = itv.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         itimerfix(&mut aitv)?;
         Some(aitv)
     };
@@ -679,7 +679,7 @@ pub fn sys_setitimer<G: ProcGlue>(
 
     if !oitv.is_null() {
         return oitv.copyout(&olditv);
-        // KTRACE: not configured.
+        // KTRACE: not ported.
     }
 
     Ok(())

@@ -441,7 +441,7 @@ pub fn sys___tfork<G: ProcGlue>(
     }
     UserPtr::<u8>::new(param).copyin_slice(&mut raw[..psize])?;
     let tf = tfork_from_bytes(&raw);
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     if hal::cpu::thread::tcb_invalid(tf.tf_tcb) {
         return Err(Errno::EINVAL);
     }
@@ -872,7 +872,7 @@ pub fn fork1_with<G: ProcGlue>(
         curpr.ps_flags.fetch_or(PS_ISPWAIT, Ordering::Relaxed);
     }
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     // Finish creating the child thread: cpu_fork copies and updates the pcb and makes the
     // child ready to run. A user fork exits to user mode via child_return on its first time

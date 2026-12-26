@@ -101,7 +101,7 @@
 //! - `option FIFO` is not configured (`miscfs/fifofs` is not ported): `mkfifo` answers
 //!   `EOPNOTSUPP` as the C does without it (`tools/xtask/diff-openbsd/expected.toml`,
 //!   `syscalls/probes#6`).
-//! - `KTRACE` is not configured.
+//! - `KTRACE` is not ported.
 //! - `getdents(2)` and `readlink(2)` copy to the caller's memory with the vnode locked; a
 //!   fault of that copy that would wait for another thread, for ever in the C, ends it
 //!   instead: the lock is dropped, the buffer brought in and the call restarted, with the
@@ -1052,7 +1052,7 @@ pub fn sys___realpath<G: ProcGlue>(
     let rp = nd.ni_cnd.rpbuf().map_or(&[][..], |rp| &rp[..]);
     let error = resolved.copyoutstr(rp).map(|_| ());
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     drop(nd.ni_cnd.take_pnbuf());
     error
 }
@@ -1115,7 +1115,7 @@ fn unveil_path<G: ProcGlue>(
     let pathlen = path.copyinstr(&mut pathname[..])?;
     let pathname = &pathname[..];
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     if pathlen < 2 {
         return Err(Errno::EINVAL);
     }
@@ -2086,7 +2086,7 @@ pub fn dofstatat<G: ProcGlue>(
     if suser(p).is_err() {
         sb.st_gen = 0;
     }
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     buf.copyout_slice(&sb.to_bytes())
 }
 
@@ -2543,7 +2543,7 @@ fn utimes_times(tptr: UserPtr<[Timeval; 2]>) -> Result<[Timespec; 2], Errno> {
         ts[1].tv_nsec = UTIME_NOW;
     } else {
         let tv = tptr.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if !tv[0].is_valid() || !tv[1].is_valid() {
             return Err(Errno::EINVAL);
         }
@@ -2566,7 +2566,7 @@ fn utimens_times(tsp: UserPtr<[Timespec; 2]>) -> Result<[Timespec; 2], Errno> {
             if t.tv_nsec == UTIME_NOW || t.tv_nsec == UTIME_OMIT {
                 continue;
             }
-            // KTRACE: not configured.
+            // KTRACE: not ported.
             if !t.is_valid() {
                 return Err(Errno::EINVAL);
             }
@@ -2629,7 +2629,7 @@ pub fn dovutimens<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let mut vattr = Vattr::new();
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     vattr_null(&mut vattr);
 

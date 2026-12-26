@@ -62,7 +62,7 @@
 //! - `DIRBLKSIZ` is `ufs/ufs/dir.h`'s (`DEV_BSIZE`) (LZ's).
 //! - With no root file system (no `rootvnode`) or no current directory, the walk fails with
 //!   `ENOENT`, as `namei` does (LZ's).
-//! - `KTRACE` is not configured.
+//! - `KTRACE` is not ported.
 //!
 //! ## Redesign
 //! - The directory buffer and the path buffer are `MArray<u8>`s of `M_TEMP` (the C's
@@ -502,7 +502,7 @@ pub fn sys___getcwd<G: ProcGlue>(p: &Thread<G>, buf: usize, len: usize) -> Resul
     let end = len.min(bp + MAXPATHLEN);
     UserPtr::<u8>::new(buf).copyoutstr(&path[bp..end])?;
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     Ok(())
 }
 /* </CODE> */

@@ -1120,7 +1120,7 @@ pub fn sys_setrlimit<G: ProcGlue>(
     rlp: UserPtr<Rlimit>,
 ) -> Result<(), Errno> {
     let lim = rlp.copyin()?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     dosetrlimit(p, which, lim)
 }
 
@@ -1228,7 +1228,7 @@ pub fn sys_getrlimit<G: ProcGlue>(
     // lim_read_enter: the thread's copy, refreshed when its process's limits changed.
     let _ = p.lim_cur(RLIMIT_CPU);
     let alimp = p.p_limit.get(which as usize);
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     rlp.copyout(&alimp)
 }
 
@@ -1240,7 +1240,7 @@ pub fn sys_getrusage<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let ru = RusageAtomic::new();
     dogetrusage(p, who, &ru)?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     rusage.copyout(&ru.snapshot())
 }
 

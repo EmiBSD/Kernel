@@ -150,8 +150,8 @@
 //! - `filt_procattach` asks the promises that hold the thread for "proc": in a call older than
 //!   the first `pledge(2)` those of its process, where the C reads a copy that was never taken
 //!   and kills a process that promised it (`docs/OPENBSD_BUGS.md` 1000).
-//! - `KQUEUE_DEBUG` (`kqueue_check`) and `KTRACE` (`ktrevent`, `ktrreltimespec`) are not
-//!   configured. `KLIST_ASSERT_LOCKED` is the witness each klist operation takes.
+//! - `KQUEUE_DEBUG` (`kqueue_check`) is not configured, and `KTRACE` (`ktrevent`,
+//!   `ktrreltimespec`) is not ported. `KLIST_ASSERT_LOCKED` is the witness each klist operation takes.
 //! - A thread's poll kqueue stays allocated, emptied and terminated, from `kqpoll_exit` until
 //!   the thread's own memory goes (`p_kq` is set once, [`Thread::p_kq`]), where the C's
 //!   `KQRELE` frees it at once (`vmstat -m kqueuepl` only).
@@ -2622,7 +2622,7 @@ pub fn sys_kevent<G: ProcGlue>(
                 Ok(ts) => ts,
                 Err(error) => break 'done Err(error),
             };
-            // KTRACE (ktrreltimespec): not configured.
+            // KTRACE (ktrreltimespec): not ported.
             if ts.tv_sec < 0 || !(0..1_000_000_000).contains(&ts.tv_nsec) {
                 break 'done Err(Errno::EINVAL);
             }
@@ -2641,7 +2641,7 @@ pub fn sys_kevent<G: ProcGlue>(
             if let Err(error) = changelist.copyin_slice(&mut kev[..n]) {
                 break 'done Err(error);
             }
-            // KTRACE (ktrevent): not configured.
+            // KTRACE (ktrevent): not ported.
             for kevp in &mut kev[..n] {
                 kevp.flags &= !EV_SYSFLAGS;
                 let error = kqueue_register(&kq, kevp, 0, Some(p));
@@ -2689,7 +2689,7 @@ pub fn sys_kevent<G: ProcGlue>(
                 Some(u) => u.copyout_slice(&kev[..ready]),
                 None => Err(Errno::EFAULT),
             };
-            // KTRACE (ktrevent): not configured.
+            // KTRACE (ktrevent): not ported.
             total += ready;
             if error.is_err() || ready < n {
                 break;

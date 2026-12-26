@@ -96,7 +96,7 @@
 //!   only the macro, so its walk goes on, each copy to the same address, which fails again:
 //!   the answer is the same `EFAULT`, unless another thread maps that address meanwhile
 //!   (docs/OPENBSD_BUGS.md, row 1180).
-//! - `ps_tracevp` does not exist (`KTRACE` is not configured), so no `KERN_FILE_TRACE` row is
+//! - `ps_tracevp` does not exist (`KTRACE` is not ported), so no `KERN_FILE_TRACE` row is
 //!   made.
 //! - The TCP members of a TCP socket without a control block stay zero (the C would follow
 //!   NULL).
@@ -388,7 +388,7 @@ impl<G: ProcGlue> FileWalk<'_, G> {
             let fd = KERN_FILE_RDIR;
             self.fillit(Subject::Vnode { vp, fd }, row)?;
         }
-        // ps_tracevp (KERN_FILE_TRACE) does not exist: KTRACE is not configured.
+        // ps_tracevp (KERN_FILE_TRACE) does not exist: KTRACE is not ported.
         let (mut next, mut nfiles) = (0, 0);
         loop {
             if next >= nfiles {

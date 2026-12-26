@@ -111,8 +111,8 @@
 //! (`process_suspend_signal` signals the parent under the child's).
 //!
 //! ## Deviations
-//! - `KTRACE`, `WITNESS` and `SMALL_KERNEL` are not configured; dt(4) (`TRACEPOINT`) is not
-//!   ported.
+//! - `WITNESS` and `SMALL_KERNEL` are not configured; `KTRACE` and dt(4) (`TRACEPOINT`) are
+//!   not ported.
 //! - `sigactsinit` copies the parent's actions under the parent's `ps_mtx`, a lock the C's
 //!   `memcpy` does without (the actions are `[m]`; holding it costs one uncontended
 //!   mutex pair on `fork(2)`).
@@ -678,11 +678,11 @@ pub fn sigaction<G: ProcGlue>(
         }
         sa.sa_mask &= !bit;
         osa.copyout(&sa)?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
     }
     if !nsa.is_null() {
         let mut sa = nsa.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         setsigvec(p, signum, &mut sa);
     }
     Ok(())
@@ -1144,7 +1144,7 @@ pub fn trapsignal<G: ProcGlue>(
         && p.p_sigmask.get() & mask == 0
     {
         let si = initsiginfo(signum, trapno, code, sigval);
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if sendsig(
             &p,
             ctx.sig_action,
@@ -1986,7 +1986,7 @@ pub fn postsig<G: ProcGlue>(p: &Thread<G>, signum: i32, sctx: &Sigctx) {
     };
     let si = initsiginfo(signum, trapno, code, sigval);
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     if sctx.sig_action == SIG_DFL {
         // Default action, where the default is to kill the process. (Other cases were
         // ignored above.)
@@ -2153,7 +2153,7 @@ pub fn thrsigdivert<G: ProcGlue>(
 
     if !timeout.is_null() {
         let ts = timeout.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if ts.is_valid() {
             nsecs = ts.to_nsec();
         } else {
@@ -2193,7 +2193,7 @@ pub fn thrsigdivert<G: ProcGlue>(
         Ok(()) => {
             if !info.is_null() {
                 info.copyout(&si)?;
-                // KTRACE: not configured.
+                // KTRACE: not ported.
             }
             Ok(si.si_signo)
         }

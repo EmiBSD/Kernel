@@ -68,7 +68,7 @@
 //! calls; every one is `NOLOCK`).
 //!
 //! ## Deviations
-//! - `KTRACE` is not configured (`ktrsockaddr`, `ktrmsghdr`, `ktrmmsghdr`, `ktriovec`,
+//! - `KTRACE` is not ported (`ktrsockaddr`, `ktrmsghdr`, `ktrmmsghdr`, `ktriovec`,
 //!   `ktrgenio`, `ktrfds`, `ktrcmsghdr`, `ktrreltimespec`), as in LZ.
 //! - `m_get(M_WAIT)` and `mallocarray(M_WAITOK)` answer `None` when the pool or the malloc
 //!   type cannot give one (the C's sleep for it): `ENOBUFS` for an mbuf, `ENOMEM` for an
@@ -340,7 +340,7 @@ fn bind_file<G: ProcGlue>(
     }
     pledge_socket(p, so.dom_family(), so.state())?;
     let nam = sockargs(name, namelen as usize, MT_SONAME)?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     let mut w = solock_shared(so);
     let error = sobind(so, &mut w, &nam, p);
     drop(w);
@@ -528,7 +528,7 @@ fn connect_file<G: ProcGlue>(
     }
     pledge_socket(p, so.dom_family(), so.state())?;
     let nam = sockargs(name, namelen as usize, MT_SONAME)?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     let mut w = solock_shared(so);
     if isdnssocket(so) {
         dns_portcheck(p, so, nam.data(), nam.m_len().get() as usize)?;
@@ -637,7 +637,7 @@ pub fn sys_socketpair<G: ProcGlue>(
             fdinsert(&mut g, sv0, fdflags, &fp1);
             fdinsert(&mut g, sv1, fdflags, &fp2);
             fdpunlock(g);
-            // KTRACE: not configured.
+            // KTRACE: not ported.
             let _ = fp1.frele(Some(p));
             let _ = fp2.frele(Some(p));
             Ok(())
@@ -688,14 +688,14 @@ pub fn sys_sendmsg<G: ProcGlue>(
     flags: i32,
 ) -> Result<usize, Errno> {
     let mut m = msg.copyin()?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     if m.msg_iovlen as usize > IOV_MAX {
         return Err(Errno::EMSGSIZE);
     }
     let mut buf = IovBuf::new();
     let iov = buf.copyin(UserPtr::new(m.msg_iov), m.msg_iovlen as usize)?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     m.msg_flags = 0;
     sendit(p, s, &m, iov, flags)
 }
@@ -743,7 +743,7 @@ fn sendmmsg_one<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let at = mmsg.checked_add(i as usize).ok_or(Errno::EFAULT)?;
     let mut m = at.copyin()?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     if m.msg_hdr.msg_iovlen as usize > IOV_MAX {
         return Err(Errno::EMSGSIZE);
@@ -752,7 +752,7 @@ fn sendmmsg_one<G: ProcGlue>(
         UserPtr::new(m.msg_hdr.msg_iov),
         m.msg_hdr.msg_iovlen as usize,
     )?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
 
     m.msg_hdr.msg_flags = 0;
     let retsnd = sendit(p, s, &m.msg_hdr, iov, flags)?;
@@ -810,7 +810,7 @@ fn sendit_file<G: ProcGlue>(
         if isdnssocket(so) {
             dns_portcheck(p, so, to.data(), mp.msg_namelen as usize)?;
         }
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         Some(to)
     } else {
         None
@@ -819,7 +819,7 @@ fn sendit_file<G: ProcGlue>(
         if (mp.msg_controllen as usize) < cmsg_align(size_of::<Cmsghdr>()) {
             return Err(Errno::EINVAL);
         }
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         Some(sockargs(
             UserPtr::new(mp.msg_control),
             mp.msg_controllen as usize,
@@ -828,7 +828,7 @@ fn sendit_file<G: ProcGlue>(
     } else {
         None
     };
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     let len = auio.uio_resid;
     let mut error = sosend(so, to.as_deref(), Some(&mut auio), None, control, flags);
     if let Err(e) = error {
@@ -848,7 +848,7 @@ fn sendit_file<G: ProcGlue>(
         st.f_wxfer += 1;
         st.f_wbytes += retsize as u64;
     }
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     Ok(retsize)
 }
 
@@ -901,7 +901,7 @@ pub fn sys_recvmsg<G: ProcGlue>(
     m.msg_flags = flags;
     let iov = buf.copyin(UserPtr::new(m.msg_iov), m.msg_iovlen as usize)?;
     let n = recvit(p, s, &mut m, iov, UserPtr::new(0))?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     msg.copyout(&m)?;
     Ok(n)
 }
@@ -923,7 +923,7 @@ pub fn sys_recvmmsg<G: ProcGlue>(
         None
     } else {
         let ts = timeout.copyin()?;
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         if !ts.is_valid() {
             return Err(Errno::EINVAL);
         }
@@ -1007,7 +1007,7 @@ fn recvmmsg_one<G: ProcGlue>(
     m.msg_hdr.msg_flags = flags & !MSG_WAITFORONE;
     let retrec = recvit(p, s, &mut m.msg_hdr, iov, UserPtr::new(0))?;
     m.msg_len = retrec as u32;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     at.copyout(&m)?;
     Ok(m.msg_hdr.msg_flags & MSG_OOB != 0)
 }
@@ -1048,7 +1048,7 @@ fn recvit_file<G: ProcGlue>(
         uio_rw: UioRw::UIO_READ,
         uio_procp: Some(p),
     };
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     let len = auio.uio_resid;
     if fp.flag() & FNONBLOCK != 0 {
         mp.msg_flags |= MSG_DONTWAIT;
@@ -1071,7 +1071,7 @@ fn recvit_file<G: ProcGlue>(
     {
         error = Ok(());
     }
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     error?;
     let retsize = len - auio.uio_resid;
     if mp.msg_name != 0 {
@@ -1081,7 +1081,7 @@ fn recvit_file<G: ProcGlue>(
                 let alen = f.m_len().get();
                 let n = alen.min(mp.msg_namelen) as usize;
                 UserPtr::<u8>::new(mp.msg_name).copyout_slice(&f.data()[..n])?;
-                // KTRACE: not configured.
+                // KTRACE: not ported.
                 alen
             }
         };
@@ -1124,7 +1124,7 @@ fn copyout_control(first: &Mbuf, mp: &mut Msghdr, clen: &mut usize) -> Result<()
             i = *clen;
         }
         let error = UserPtr::<u8>::new(cp).copyout_slice(&m.data()[..i]);
-        // KTRACE: not configured.
+        // KTRACE: not ported.
         let next = m.m_next().get();
         if next.is_some() {
             i = cmsg_align(i);
@@ -1363,7 +1363,7 @@ pub fn copyaddrout(
 
     // SHOULD COPY OUT A CHAIN HERE
     sa.copyout_slice(&name.data()[..buflen.min(namelen) as usize])?;
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     outlen.copyout(&namelen)
 }
 
@@ -1441,7 +1441,7 @@ pub fn sys_ypconnect<G: ProcGlue>(p: &Thread<G>, type_: i32) -> Result<i32, Errn
         }
     };
 
-    // KTRACE: not configured.
+    // KTRACE: not ported.
     let mut w = solock(&so);
 
     // Secure YP maps require reserved ports

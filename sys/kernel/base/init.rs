@@ -503,7 +503,7 @@ fn main() -> ! {
         crate::selftest::time::clock_check();
     }
 
-    // SYSVSHM / SYSVSEM / SYSVMSG: not configured.
+    // SYSVSHM / SYSVSEM / SYSVMSG: not ported.
 
     // Create default routing table before attaching lo0.
     crate::net::rtable::rtable_init(&crate::net::domain::DOMAINS);

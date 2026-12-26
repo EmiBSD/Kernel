@@ -325,8 +325,8 @@
 //! - `uvm_map_splitentry` takes the pager reference under `KERNEL_LOCK`, as the C (M11a).
 //! - `uvm_map_fill_vmmap` (`kinfo_vmentry`, sysctl) and the `ddb` printers
 //!   (`uvm_map_printit`, `uvm_object_printit`, `uvm_page_printit`) wait for their
-//!   subsystems; `PMAP_CHECK_COPYIN`, `SYSVSHM` and `DEADBEEF0` are not configured;
-//!   dt(4) (`TRACEPOINT`) is not ported.
+//!   subsystems; `PMAP_CHECK_COPYIN` and `DEADBEEF0` are not configured;
+//!   `SYSVSHM` and dt(4) (`TRACEPOINT`) are not ported.
 //! - `uvm_map_fix_space` reuses a free-only entry that already starts at the address where
 //!   the C would allocate a new one (a kernel map whose first entry is free space at
 //!   `uvm_maxkaddr`: amd64 reserves nothing at `uvm_km_init`, its image lives outside the
@@ -2242,7 +2242,7 @@ pub struct Vmspace {
     pub vm_map: VmMap,
     /// \[a\] `vm_refcnt`: number of references (processes, kthreads, `kern.proc_args`).
     pub vm_refcnt: AtomicI32,
-    // vm_shm: SYSVSHM is not configured.
+    // vm_shm: SYSVSHM is not ported.
 }
 
 impl Vmspace {
@@ -5775,7 +5775,7 @@ pub fn uvmspace_exec(vm: &Vmspace, start: usize, end: usize) -> Option<VmspaceRe
         // If pr is the only process using its vmspace then we can safely recycle that
         // vmspace for the program that is being exec'd.
 
-        // SYSVSHM is not configured: no segments to kill.
+        // SYSVSHM is not ported: no segments to kill.
 
         // POSIX 1003.1b -- "lock future mappings" is revoked when a process execs another
         // program image.
@@ -5839,7 +5839,7 @@ pub fn uvmspace_addref(vm: &Vmspace) {
 /// `uvmspace_purge`: tears the address space down: locks the map, to wait out all other
 /// references to it, and deletes all of the mappings and pages they hold.
 pub fn uvmspace_purge(vm: &Vmspace) {
-    // SYSVSHM is not configured: no shared memory segments to get rid of.
+    // SYSVSHM is not ported: no shared memory segments to get rid of.
     uvm_map_teardown(&vm.vm_map);
 }
 
@@ -6371,7 +6371,7 @@ pub fn uvmspace_fork(vm1: &Vmspace) -> VmspaceRef {
     // was inherited.
     uvm_unmap_detach(&mut dead, 0);
 
-    // SYSVSHM is not configured: no shmfork.
+    // SYSVSHM is not ported: no shmfork.
 
     vm2
 }

@@ -104,7 +104,7 @@
 //! `kernel::trap` serves a trap from user mode and a kernel access to a user address with.
 //!
 //! ## Deviations
-//! - `KTRACE` is not configured and dt(4) is not ported; `SYSCALL_DEBUG` is the feature
+//! - `KTRACE` and dt(4) are not ported; `SYSCALL_DEBUG` is the feature
 //!   `syscall_debug`.
 //! - `SY_NOLOCK` is honoured as in C for the system calls whose bodies are audited for
 //!   `MULTIPROCESSOR`; one not audited yet would be listed in [`SY_NOLOCK_DEFERRED`] and run
@@ -429,7 +429,7 @@ fn pin_check_at<G: ProcGlue>(p: Pin<&Thread<G>>, code: Register, pc: usize) -> R
     drop(ppin);
     drop(plibcpin);
 
-    // KTRACE (KTR_PINSYSCALL): not configured.
+    // KTRACE (KTR_PINSYSCALL): not ported.
     hal::sync::klock::kernel_lock(); // KERNEL_LOCK()
     // XXX remove or simplify this uprintf() call after OpenBSD 7.5 release
     let comm = pr.comm();
@@ -581,7 +581,7 @@ fn mi_syscall_prologue<G: ProcGlue>(p: Pin<&Thread<G>>, code: Register) -> Resul
 
     #[cfg(feature = "syscall_debug")]
     scdebug_call(&p, code);
-    // dt(4): not ported; KTRACE: not configured.
+    // dt(4): not ported; KTRACE: not ported.
 
     // PROC_PC and PROC_STACK, in one access to the frame.
     let (pc, sp) = hal::cpu::trap::proc_regs();
@@ -637,14 +637,14 @@ pub fn mi_syscall_return<G: ProcGlue>(
     scdebug_ret(&p, code, error, retval);
     #[cfg(not(feature = "syscall_debug"))]
     let _ = (code, error, retval);
-    // dt(4): not ported; KTRACE: not configured.
+    // dt(4): not ported; KTRACE: not ported.
     crate::sig::userret(p);
 }
 
 /// `mi_child_return`: finish MI stuff for a new process/thread to return.
 #[inline]
 pub fn mi_child_return<G: ProcGlue>(p: Pin<&Thread<G>>) {
-    // TRACEPOINT(sched, on__cpu, NULL): dt(4), not ported. SYSCALL_DEBUG, KTRACE: not
+    // TRACEPOINT(sched, on__cpu, NULL): dt(4), not ported, nor is KTRACE. SYSCALL_DEBUG: not
     // configured.
     crate::sig::userret(p);
 }

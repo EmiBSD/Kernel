@@ -170,7 +170,7 @@
 //! - `fdcopy` copies a table without its root and current directories, which the C's takes
 //!   first: a new process gets them last, when it is listed ([`fdcopy_dirs`],
 //!   docs/OPENBSD_BUGS.md 1023 and 1026).
-//! - `KTRACE` is not configured: `utrace(2)` succeeds and records nothing (the C's `#else`),
+//! - `KTRACE` is not ported: `utrace(2)` succeeds and records nothing (the C's `#else`),
 //!   and the read and write paths trace nothing. `KASSERTMSG` is `kassert!`.
 //!
 //! ## Redesign
@@ -2275,7 +2275,7 @@ pub fn sys_ioctl<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     error
 }
 
-/// `utrace(2)`: `KTRACE` is not configured, so it succeeds and records nothing (the C's
+/// `utrace(2)`: `KTRACE` is not ported, so it succeeds and records nothing (the C's
 /// `#else`).
 pub fn sys_utrace<P: ProcGlue<FileGlue = G>, G: FileGlue<Proc = P>>(
     _p: &Thread<P>,
