@@ -26,6 +26,11 @@
  * were ported. Every check prints one line; the last is
  * "thrtest: all ok" or "thrtest: N failures".
  *
+ * It then stops, continues and kills a process with two threads, one of
+ * which keeps stopping the other for an execve(2) that fails
+ * (docs/OPENBSD_BUGS.md 1362 and 1363): whoever sends the signals must be
+ * told of a stop, and one SIGKILL must do.
+ *
  * As root it then races fork(2) and execve(2) against a setresuid(2)
  * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027), and execve(2)
  * against a pledge(2) that drops "exec" (1044): whoever knows that the
@@ -33,7 +38,7 @@
  * A failure proves the bug. Each race says in how many rounds the two
  * calls met, and fails when they are too few to have shown it.
  *
- * usage: thrtest [rounds [races]]   (300 and 100 when not given)
+ * usage: thrtest [rounds [races [stops]]]   (300, 100 and 100 when not given)
  */
 
 #include <sys/types.h>
@@ -75,6 +80,9 @@ pid_t	_thread_sys_vfork(void) __attribute__((__returns_twice__));
 #define TRIES		20000	/* 1 ms apart: 20 s before giving up */
 #define NDROPS		100	/* rounds of each of the three races */
 #define METMIN		20	/* one in so many must have met the call */
+#define NSTOPS		100	/* rounds of stops() */
+#define NPAIRS		20	/* the stops that nobody waits for, of a round */
+#define STOPWAIT	10	/* seconds until a stop or a death is missed */
 #define HELDSZ		(4 << 20)	/* what map_holder() protects */
 #define HOLDS		200	/* how many times, at most */
 #define DELAYMAX	(1 << 14)	/* of delay_of(), in turns of spin() */
@@ -596,6 +604,115 @@ delay_of(int round)
 	return n == 0 ? 0 : (n % 2 ? 1 : -1) * (DELAYMAX >> ((n - 1) / 2));
 }
 
+static void *
+caller(void *arg)
+{
+	__sync_fetch_and_add(&sh->ready, 1);
+	while (getppid() != 1)
+		;
+	_exit(0);
+	return arg;
+}
+
+/* Every execve(2) stops the other thread before it looks for the file. */
+static void *
+execer(void *arg)
+{
+	char *argv[] = { SELF, NULL };
+
+	__sync_fetch_and_add(&sh->ready, 1);
+	for (;;)
+		execv("/nonexistent", argv);
+	return arg;
+}
+
+/* Whether pid, or its stop with WUNTRACED, comes to waitpid(2) in time. */
+static int
+comes(pid_t pid, int *status, int options)
+{
+	struct timespec now, end;
+
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	end.tv_sec += STOPWAIT;
+	do {
+		if (waitpid(pid, status, options | WNOHANG) == pid)
+			return 1;
+		sched_yield();
+		clock_gettime(CLOCK_MONOTONIC, &now);
+	} while (now.tv_sec < end.tv_sec);
+	return 0;
+}
+
+/* What became of a process that was stopped and killed. */
+enum { DIED, UNTOLD, TWICE, NEVER, NENDS };
+
+static int
+stop_and_kill(pid_t pid, int round)
+{
+	int i, status, told, turns = abs(delay_of(round));
+
+	for (i = 0; i < NPAIRS; i++) {
+		kill(pid, SIGSTOP);
+		spin(abs(delay_of(i)));
+		kill(pid, SIGCONT);
+		spin(turns);
+	}
+	kill(pid, SIGSTOP);
+	told = comes(pid, &status, WUNTRACED) && WIFSTOPPED(status);
+	kill(pid, SIGCONT);
+	spin(turns);
+	/* a stop that has no time to end */
+	kill(pid, SIGSTOP);
+	spin(turns / 8);
+	kill(pid, SIGKILL);
+	if (comes(pid, &status, 0))
+		return told ? DIED : UNTOLD;
+	kill(pid, SIGKILL);
+	return comes(pid, &status, 0) ? TWICE : NEVER;
+}
+
+/*
+ * Whichever thread is the younger is the one that a signal to the process
+ * looks for, so the two change places from round to round. A process that
+ * nothing ends stays behind: one is enough.
+ */
+static void
+stops(int rounds)
+{
+	int n[NENDS] = { 0 }, i, r = DIED;
+	char what[64];
+	pthread_t t;
+	pid_t pid;
+
+	for (i = 0; i < rounds && r != NEVER; i++) {
+		memset(sh, 0, sizeof(*sh));
+		if ((pid = fork()) == 0) {
+			if (pthread_create(&t, NULL, i % 2 ? caller : execer,
+			    NULL) != 0) {
+				sh->ready = 2;
+				_exit(1);
+			}
+			(i % 2 ? execer : caller)(NULL);
+		}
+		if (pid == -1) {
+			check("stophold fork", errno, 0);
+			return;
+		}
+		await(&sh->ready, 2);
+		n[r = stop_and_kill(pid, i)]++;
+		if (r != DIED)
+			printf("thrtest: stophold round %d: %s\n", i,
+			    r == UNTOLD ? "nobody was told of the stop" :
+			    r == TWICE ? "it took a second SIGKILL" :
+			    "no SIGKILL ends it");
+	}
+	printf("thrtest: stophold ended %d of %d rounds: %d not told, "
+	    "%d killed twice, %d not killed\n", n[DIED], i, n[UNTOLD],
+	    n[TWICE], n[NEVER]);
+	snprintf(what, sizeof(what), "stophold %d rounds", rounds);
+	check(what, n[UNTOLD] + n[TWICE] + n[NEVER], 0);
+}
+
 static void
 drops(int rounds)
 {
@@ -606,12 +723,6 @@ drops(int rounds)
 
 	if (geteuid() != 0) {
 		printf("thrtest: the drops skipped: not root\n");
-		return;
-	}
-	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE,
-	    MAP_ANON | MAP_SHARED, -1, 0);
-	if (sh == MAP_FAILED) {
-		check("drops ran", 1, 0);
 		return;
 	}
 	for (i = 0; i < 3 * rounds; i++) {
@@ -651,7 +762,7 @@ drops(int rounds)
 int
 main(int argc, char *argv[])
 {
-	int rounds = 300, races = NDROPS;
+	int rounds = 300, races = NDROPS, nstops = NSTOPS;
 
 	if (argc > 1 && strcmp(argv[1], IDS) == 0)
 		return has_root() ? KEPT : HELD;
@@ -661,10 +772,19 @@ main(int argc, char *argv[])
 		rounds = atoi(argv[1]);
 	if (argc > 2)
 		races = atoi(argv[2]);
+	if (argc > 3)
+		nstops = atoi(argv[3]);
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_SHARED, -1, 0);
+	if (sh == MAP_FAILED) {
+		printf("thrtest: mmap: %s\n", strerror(errno));
+		return 1;
+	}
 
 	calls();
 	stress(rounds);
+	stops(nstops);
 	drops(races);
 
 	if (failures == 0)

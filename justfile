@@ -3584,7 +3584,10 @@ fuse_steps := disk_login + " " + \
 # the calls met and fails under 6 of 100, so a pass has looked: measured on 2026-12-23 on two CPUs,
 # 40 to 53 for forkdrop, 90 to 94 for the others, none wrong. With the sys/kernel of 54165d9b1,
 # before the fixes, `thrtest 3 10` met in 4, 8 and 9 rounds and 4, 8 and 7 were wrong; the whole
-# recipe ends there in the panic of row 1027, `chgproccnt: procs < 0`. MP, `{{smp}}`; LZ's
+# recipe ends there in the panic of row 1027, `chgproccnt: procs < 0`. Before those races, 100 rounds
+# of stophold (1362 and 1363): SIGSTOP, SIGCONT and SIGKILL to a process whose one thread keeps
+# stopping the other for an execve(2) that fails. The sender must be told of a stop and need no
+# second SIGKILL. MP, `{{smp}}`; LZ's
 # `--timeout 400`. Part of `smoke`.
 smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/thrtest" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/thrtest" } else { "" } }} || \
@@ -3600,6 +3603,7 @@ thrsleep_steps := disk_login + " " + \
     "--expect 'thrtest: thrsleep abort EINTR ok' --expect 'thrtest: thrsleep woken 0 ok' " + \
     "--expect 'thrtest: thrwakeup n=1 each ok' --expect 'thrtest: thrwakeup -1 broadcast ok' " + \
     "--expect 'thrtest: 300 rounds' --expect 'thrtest: stress 300 rounds ok' " + \
+    "--expect 'thrtest: stophold 100 rounds ok' " + \
     "--expect 'thrtest: forkdrop met ok' --expect 'thrtest: forkdrop 100 rounds ok' --expect 'thrtest: execdrop met ok' --expect 'thrtest: execdrop 100 rounds ok' " + \
     "--expect 'thrtest: execpledge met ok' --expect 'thrtest: execpledge 100 rounds ok' --expect 'thrtest: all ok' " + \
     "--expect 'thrtest-done-42' --reject 'Bad system call' --reject ' FAILED: '"
