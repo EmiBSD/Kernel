@@ -1443,7 +1443,7 @@ pub fn hw_sysctl<G: ProcGlue>(
     let wired = i64::from(UVMEXP.wired.load(Ordering::Relaxed));
 
     match top {
-        HW_MACHINE => rdstring(req, vers::get().machine.as_bytes()),
+        HW_MACHINE => rdstring(req, hal::arch::current::param::MACHINE.as_bytes()),
         HW_SENSORS => crate::dev::sensors::SensorsNode.sysctl(&name[1..], req),
         HW_MODEL => {
             let model = *CPU_MODEL.read();

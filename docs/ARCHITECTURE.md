@@ -25,7 +25,8 @@ draws them.
 | 2 | `kernel` | | `sys/kernel/` | 0, `#![forbid(unsafe_code)]` at the root; the compiler refuses one | every decision the operating system makes: memory, processes, the scheduler, signals, descriptors, kqueue, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first. Reaches what has not moved out of `bsd` only through a bridge trait registered in `hal` (`bridges.toml`, no open row at N9 but those only amd64's frozen tree uses, N10's) |
 | 3 | `hal` | Hardware Abstraction Layer | `sys/hal/` | the only `unsafe` of the system, under `hal_ceiling`, every site with a soundness proof, Miri on its host tests | the hardware (page tables and the pmaps, traps, the syscall entry, the context switch, the interrupt level, MMIO, caches, early boot) and the runtime written new (locks that own their data, typed pools, owned memory, `OnceStatic`, the typed user copy, per-CPU data, the bridge registry, the system call trap's registration and `UserRegs`, the view of the trap frame it hands `abi`, decision 53). Its API towards `kernel` is safe: `cargo xtask hal-check` refuses a `pub unsafe fn` |
 | 3' | `lib` | | `sys/lib/libkern/`, `sys/lib/libz/` | 0 (`unsafe-report`, 141 files at 701f187b; 10 at N1) | the leaf crates below `hal`: `libkern`, what the C kernel takes from libc (string and memory routines, `strlcpy`, `crc32`, siphash; `StaticCell` is the frozen files', `sys/frozen/sys/staticcell.rs`, and `explicit_bzero` is `hal`'s, decision 55), and `libz`, what the kernel compiles of zlib (crc32, adler32, deflate, inflate). Both depend on nothing of ours; `hal` depends on `libkern` |
-| legacy | `bsd` | | `sys/bsd/` (`sys/` itself until 2026-11-26), named after OpenBSD's kernel image `/bsd` | 9,490 at the N4 close, 0 files at N9 | the LandingZone tree: OpenBSD's kernel ported file by file, the kernel that boots and passes every smoke while its subsystems move into `kernel` and `hal`. Calls down into the three crates, never the reverse; registers the bridge implementations in `hal` at boot and hands `KernelApi` to `abi::abi_init` |
+| legacy | `bsd` | | `sys/bsd/` (`sys/` itself until 2026-11-26), named after OpenBSD's kernel image `/bsd` | 9,490 at the N4 close, 0 files at N9 | the LandingZone tree: OpenBSD's kernel ported file by file, the kernel that boots and passes every smoke while its subsystems move into `kernel` and `hal`. Calls down into the three crates, never the reverse. Empty since N9.14: an empty library that no crate names, deleted at N9.15 |
+| image | `stand` | OpenBSD's name for what runs with no kernel under it (`sys/stand`) | `sys/stand/`, the binary `bsd` (N9.14, decision 74) | 1 (the attribute that exports `kernel_start`), `#![deny(unsafe_code)]` at the root | what links `abi`, `entry`, `hal` and `kernel` into `/bsd`, and its first function, which `hal`'s `_start` calls. It gives `kernel::base::init::start` what `kernel` cannot name, as values: the facts of the ABI's table and the build's strings; no logic, no state (`cargo xtask entry-check`, S1 to S4) |
 | frozen | | | `sys/frozen/` (N9.0.4) | counted apart, gates nothing | amd64's half of the LandingZone tree and ntfs(4), which only amd64's GENERIC has: in no crate, not compiled, not one byte changed (decision 44). N10 redesigns it into `hal` and `kernel` |
 | 4 | hardware | | | | QEMU amd64 and arm64, real machines |
 
@@ -44,13 +45,24 @@ userland interface, linked into the kernel image (decision 47), `forbid`, transl
 userland, linked into the image, `deny(unsafe_code)` with one allowed attribute and no assembly
 (decisions 56 and 58, "The user door" below); and
 `bsd` at `sys/bsd/` (OpenBSD's kernel image is `/bsd`; `sys/` itself until 2026-11-26), the LZ tree with its subsystems as
-modules (`kern`, `uvm`, `dev`, `sys`, `machine`, `arch`), replaced subsystem by subsystem
-and deleted at N9. Under all four, the leaf crate `sys/lib/sysdefs/` (decision 54, 2026-11-26)
+modules (`kern`, `uvm`, `dev`, `sys`, `machine`, `arch`), replaced subsystem by subsystem,
+empty since N9.14 and deleted at N9.15. The kernel image is a small crate of its own since N9.14, `sys/stand/`
+("The image", below). Under all four, the leaf crate `sys/lib/sysdefs/` (decision 54, 2026-11-26)
 holds OpenBSD's basic types, constants and `#[repr(C)]` ABI structures (what `hal::sys` was),
-`#![forbid(unsafe_code)]`, data only. Dependencies go one way: `bsd -> abi -> kernel -> hal`
-and `bsd -> kernel` (only the image crate names `abi`, which calls the kernel through
+`#![forbid(unsafe_code)]`, data only. Dependencies go one way: `stand -> entry -> abi -> kernel -> hal`
+(only the image crate, `stand`, and `entry` name `abi`, which calls the kernel through
 `kernel::api` alone, decision 52), and every one of them `-> sysdefs`; `hal` depends on nothing
 of ours but `libkern` and `sysdefs`.
+
+### The image (N9.14, decision 74)
+
+`sys/stand/` is what no other crate can be: the one that names both the kernel and the ABI. Its
+`main.rs` exports `kernel_start`, which `hal`'s `_start` calls, and gives `kernel::base::init::start`
+two values, `AbiInfo` (`abi::sysent::INFO` and the constant a forked child returns with) and `Vers` (the
+strings `build.rs` and `vers.rs` make, which change with every build and would compile the kernel's
+crate again). It names `entry` so that it is linked, and holds nothing else. The boot's registrations and `main()`
+are the kernel's. The package is `stand` and its binary `bsd`, so the kernel file keeps its name.
+`cargo xtask entry-check` holds it to one `unsafe`, those names and those four dependencies.
 
 The cycles OpenBSD resolves at link time (`trap → uvm_fault → pmap → tsleep → sched`) were the
 reason `bsd` was one crate until 2026-10-16 (v1: a module could become a crate only if it used
@@ -67,15 +79,14 @@ No `src/` directory (`[lib] path = "lib.rs"`), so C and Rust paths differ only b
 
 ### Repository layout (2026-11-26)
 
-`sys/` holds seven purpose directories (the user's decision of 2026-11-26, `entry/` added by decisions 56 and 58) and, since N9.0.4, `frozen/` (below): `abi/`, `entry/`, `hal/`,
-`kernel/` and `lib/` (`sysdefs`, `libkern`, `libz`), the crates of the design; `bsd/`, the
-whole LZ tree, legacy, deleted at N9; and `boot/`, the boot loaders, separate binaries outside
+`sys/` holds eight purpose directories (the user's decision of 2026-11-26, `entry/` added by decisions 56 and 58, `stand/` by decision 74) and, since N9.0.4, `frozen/` (below): `abi/`, `entry/`, `hal/`,
+`kernel/` and `lib/` (`sysdefs`, `libkern`, `libz`, `crypto`), the crates of the design; `stand/`, the kernel image;
+`bsd/`, what is left of the LZ tree (an empty library since N9.14, deleted at N9.15); and `boot/`, the boot loaders, separate binaries outside
 the zero-unsafe plan: `libsa/`, `efi/`, `loader/` (boot(8)), `arm64/` and `amd64/` (the efiboot crates, amd64's with
 its three libsa files; frozen, decision 44). Package names did not change but `boot`, now `loader`
-(`bsd`, `libsa`, `efi`, `efiboot-arm64`, `efiboot-amd64`), nor did any module path. `bsd/stand/` is not
-a loader: it is the kernel binary's own boot entry (`bsd`'s `mod stand`: `hal`'s `_start` calls its `kernel_start`, then `start_kernel`; `mod.rs` and `bootarg.rs`
-are all that is left), and `unsafe-report` counts it with `bsd` since decision 57, because it is
-compiled into the kernel image. `init/` stays at the root.
+(`bsd`, `libsa`, `efi`, `efiboot-arm64`, `efiboot-amd64`), nor did any module path. `stand/` is not
+a loader: it is the kernel image (LZ's `sys/main.rs`, `sys/build.rs`, `sys/stand/bootarg.rs` and
+`sys/conf/vers.rs`; `bsd`'s until N9.14), and `unsafe-report` counts it as a crate of its own. `init/` stays at the root.
 
 `frozen/` is what N9 leaves of LZ's tree for N10 (N9.0.4, 2026-12-24): amd64's `arch/amd64/`, the
 drivers and machine files only it compiled, and `ntfs/`. No crate names it, no cfg reaches it and
@@ -182,8 +193,8 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 | `sys/arch/amd64/include/pte.h` | `sys/frozen/arch/amd64/include/pte.rs` |
 | `sys/lib/libkern/strlcpy.c` | `sys/lib/libkern/strlcpy.rs` |
 | `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/kernel/net/if_.rs`, `sys/kernel/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
-| `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/bsd/stand/` (the kernel's own entry from them: `bootarg.rs`). Limine, the stand-in used until M14, was removed (decision 57) |
-| `sys/conf/`, `config(8)`, Makefiles, `newvers.sh` | Cargo features and `tools/xtask`; `ioconf.c` is the kernel's `dev/<arch>/ioconf.rs`, by hand (M7b; the kernel's since N9.1, amd64's in `sys/frozen/` until N10); the `vers.c` that `newvers.sh` generates is `sys/bsd/conf/vers.rs`, fed by `sys/bsd/build.rs` ("The system's identity", below); not ported |
+| `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/stand/main.rs` (the kernel's own entry from them). Limine, the stand-in used until M14, was removed (decision 57) |
+| `sys/conf/`, `config(8)`, Makefiles, `newvers.sh` | Cargo features and `tools/xtask`; `ioconf.c` is the kernel's `dev/<arch>/ioconf.rs`, by hand (M7b; the kernel's since N9.1, amd64's in `sys/frozen/` until N10); the `vers.c` that `newvers.sh` generates is `sys/stand/vers.rs`, fed by `sys/stand/build.rs` ("The system's identity", below); not ported |
 
 Types live where the **header** is; functions live where the **`.c`** is. Rust allows inherent
 `impl` blocks in any module of the defining crate, which is exactly the header/implementation split.
@@ -254,7 +265,7 @@ QEMU -> EDK2 -> `BOOTAA64.EFI` (`sys/boot/arm64/efiboot`, OpenBSD's efiboot) -> 
 from the FFS root of the boot disk -> `hal`'s `_start` (`sys/hal/arch/arm64/start.S`; MMU on, an
 identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s landing
 (`sys/hal/arch/arm64/boot.rs`: the vectors, the device tree mapped and named) -> `kernel_start` in
-`sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
+`sys/stand/main.rs`, the image, called by name (decision 74) with what the loader left
 (`hal::boot::LoaderArgs`, the only way to it above `hal`) -> `kernel::base::init::start` with it, the
 facts of the ABI's table and the build's strings -> the first registrations
 (`register_early`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
@@ -496,7 +507,6 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 
 | Feature | OpenBSD | Effect |
 |---|---|---|
-| `alloc` | — | `extern crate alloc` and the `GlobalAlloc` over `malloc(9)`; default since M3 |
 | `diagnostic` | `option DIAGNOSTIC` | `kassert!` active |
 | `debug` | `option DEBUG` | `kdassert!` active |
 | `kmemstats` | `option KMEMSTATS` | `malloc(9)` statistics and per-type limits |
@@ -504,22 +514,26 @@ syscalls/entry#1-#4. The design, the flows, the rules and the coverage are in
 | `ffs` | `option FFS` | the fast file system (`sys/ufs`) and its `vfsconflist[]` entry; default |
 | `ffs2` | `option FFS2` | FFS2 (UFS2 dinodes, the 64 KB super-block) in ffs; default |
 | `qemu` | — | QEMU-only exits (`isa-debug-exit`, semihosting), the boot self-tests, the TSC under TCG and the `uptime went backwards` check |
-| `multiprocessor` | `option MULTIPROCESSOR` | a default since decision 40 (the user, 2026-10-17): the MULTIPROCESSOR kernel is the only one built (every recipe, image, smoke and host test; `hal`, `kernel` and `abi` have no such option, their code is MULTIPROCESSOR only), and `bsd`'s `lib.rs` refuses a build without it. Until then it was off by default and `smoke-up` booted a kernel built without it; now `smoke-up` boots this one with `-smp 1`. The uniprocessor branches still in `bsd`'s inherited and adapted modules are unbuilt and go when N4 redesigns those files. Since M11e every `just smoke` recipe boots it, since 2026-10-07 with `-smp 2` but for the `smp4` group ("Parallel smokes"). M11a: `MAXCPUS` 255/256, the kernel lock and the spinning mutex (`kern_lock.c`), the Limine MP request and the application processors' start (see "Deviations"); `just smoke-mp` boots it with `-smp 4`. M11d: `NET_TASKQ` 8 softnet queues, `softnet_percpu` keeps one per CPU; `just smoke-net-mp` runs both VMs of the two-VM smokes on it |
 | `fuse` | `option FUSE` | FUSE (`sys/miscfs/fuse`), its `vfsconflist[]` entry, `cdevsw[]` 92 (`/dev/fuse0`) and `fuseattach` in `pdevinit[]`; default, as in GENERIC |
 
-More appear as they are needed (`small_kernel`, ...), one per `option(4)`.
+More appear as they are needed (`small_kernel`, ...), one per `option(4)`. The image's crate has them
+all (`sys/stand/Cargo.toml`, the configuration) and forwards each to the crate that reads it.
+
+`option MULTIPROCESSOR` is no feature: the MULTIPROCESSOR kernel is the only one built (decision 40, the
+user, 2026-10-17), and since N9.14 no crate has an option for it. `smoke-up` boots that kernel with `-smp 1`,
+every other smoke with `-smp 2` but the `smp4` group ("Parallel smokes"). Nor is `alloc`, which every
+crate that allocates has.
 
 IPv6 (`option INET6`, in GENERIC) is no feature since N9.1: `kernel` always has it, and `bsd`'s
 `inet6` gated the protocol tables that are now the kernel's constants.
 
 An `option` that only some architectures' GENERIC sets (`option NTFS`, in amd64's alone), a driver
 `files.<arch>` lists only for amd64 (the ISA stack, VT-d, the VGA console) and amd64 GENERIC's
-commented-out `viocon` were cfgs and cargo features of `bsd` until N9.0.4: `sys/bsd/build.rs`
+commented-out `viocon` were cfgs and cargo features of `bsd` until N9.0.4: its build script
 played `config(8)`'s part with `ARCH_OPTIONS` (`option_ntfs`, `bsd_machine_*`) and `ARCH_MACHINE`
 (`machine_pci_chipset`, `machine_x86`). arm64 is the only machine built until N10 (decision 44) and
-what those cfgs gated is in `sys/frozen/`, in no crate, so the tables, the cfgs' settings and the two features
-are gone; the build script only declares, unset, the names that dead text of files later N9
-slices delete still carries (`NEVER_SET`). N10 decides, crate by crate, how an amd64-only driver is
+what those cfgs gated is in `sys/frozen/`, in no crate, so the tables, the cfgs and the two features
+are gone. N10 decides, crate by crate, how an amd64-only driver is
 selected. `docs/SCAFFOLDING.md` has the rows.
 
 ## Dependencies
@@ -1189,9 +1203,9 @@ amd64 is not booted before N10).
   `assym.h`): saves boot(8)'s arguments, copies the `bootarg` list into `bootinfo[]`, probes
   the CPU, builds the bootstrap page tables (the kernel at `KERNBASE`, the first 4 GB of the
   direct map at `PDIR_SLOT_DIRECT`, the recursive slot), enters long mode and calls
-  `bootarg_main` in `sys/bsd/stand/bootarg.rs` on a 64 KiB `.bss` boot stack, where the C calls
+  `bootarg_main` (LZ's `sys/stand/bootarg.rs`; N10 writes amd64's `kernel_start`) on a 64 KiB `.bss` boot stack, where the C calls
   `init_x86_64` and `main`.
-- The glue: `sys/bsd/stand/bootarg.rs`, ending in `stand::start_kernel`
+- The glue, as LZ has it: `sys/stand/bootarg.rs`, ending in `stand::start_kernel`
   (boothowto, DUID, `early_init`, the banner, `main`). The facts come from a machine trait
   method, `Cpu::getbootinfo` (amd64's `machdep.c` `getbootinfo` with the boot(8) half of
   `init_x86_64`; arm64 and host return an error until track A3), so `stand` names no arch
@@ -1274,8 +1288,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   root file system still says `cannot mount root` (`setroot`'s `RB_ASKNAME` prompt is not
   ported, an LZ gap); no boot runs that mode any more.
 - boot(8)'s `BOOTARG_BOOTDUID` (efiboot's `openbsd,bootduid` on arm64), the DUID of the disk
-  the kernel came from, is the kernel's `bootduid`, written by `sys/bsd/stand` before `main`
-  from `BootInfo`. `setroot` finds the boot disk by its label's DUID, as in OpenBSD, and
+  the kernel came from, is the kernel's `bootduid`, written by `initarm` before `main`
+  from `/chosen`. `setroot` finds the boot disk by its label's DUID, as in OpenBSD, and
   mounts its `a` partition (`root on sd1a (454649424f4f5430.a)`); the fstab names it by the
   same DUID, as the installer writes it. History: under Limine the DUID was a `bootduid=` word
   of its command line and the kernel sat on a FAT image, not on that disk.

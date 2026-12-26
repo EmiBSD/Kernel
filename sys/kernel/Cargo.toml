@@ -11,7 +11,7 @@ publish = false
 path = "lib.rs"
 
 [features]
-# Forwarded by `bsd`'s features of the same names (sys/Cargo.toml), OpenBSD's options:
+# Forwarded by the image's features of the same names (sys/stand/Cargo.toml), OpenBSD's options:
 diagnostic = ["hal/diagnostic", "crypto/diagnostic"] # `option DIAGNOSTIC` -> the kernel's KASSERT(9)s are active (and the crypto primitives')
 debug = []                      # `option DEBUG` -> the kernel's KDASSERT(9)s are active (uvm_pmr_assertvalid)
 tmpfs = []                      # `option TMPFS` -> vm::aobj's uao_grow/uao_shrink (tmpfs's regular files)

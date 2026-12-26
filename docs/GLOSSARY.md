@@ -90,7 +90,7 @@ explaining, and a new directory under `sys/`, is a new row here, in the same com
 | `kernel` | The crate `sys/kernel/`: every decision the operating system makes (memory, processes, the scheduler, signals, descriptors, kqueue, VFS, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec), its own types, ownership first, `#![forbid(unsafe_code)]` at the root. Reaches `bsd` only through a bridge. Layer 2 |
 | `KernelApi` | Until decision 52 (2026-11-26): the table of function pointers (the type was `hal::api`'s) the image's boot glue handed `abi::abi_init`, one entry per `Native` syscall, the handler's registration and the `Legacy` path. Gone: `abi` calls `kernel::api` directly |
 | `kernel::api` | The kernel's one door for `abi` (decision 52): one plain function per syscall, over the one prologue `run`, grouped as the kernel is (`proc`, `sig`, `vm`, `file`, `event`, `time`, `base`, `fs`, `net`), and `nosys` for a number that has none; the only `kernel` path `abi-check` lets `abi` name |
-| `kernel_start` | The kernel image's first function in Rust (`sys/bsd/stand/bootarg.rs` until N9.14's `sys/stand/`): `hal`'s `_start` ends with a `bl` to it, the second and last symbol above `hal` that its assembly names (decision 74; `hal-check` H8). It does what the C's `locore0.S` does by calling `initarm` and `main` |
+| `kernel_start` | The kernel image's first function in Rust (`sys/stand/main.rs`): `hal`'s `_start` ends with a `bl` to it, the second and last symbol above `hal` that its assembly names (decision 74; `hal-check` H8). It calls `kernel::base::init::start`, which does what the C's `locore0.S` does by calling `initarm` and `main` |
 | `LoaderArgs` | What the boot loader left (`hal::boot`): made once by `hal`'s landing on the boot CPU and given to `kernel_start`; the image's sections, the end of its symbols, its 64 MB block, the direct map until `pmap_bootstrap`, and copies out of the loader's memory. Who has one is the boot (N9.10) |
 | `Kern` | The kernel's own glue (`kernel::kern::Kern`, N9.8): the one type the kernel that boots gives every generic process, file, VFS and network type for its `G: ProcGlue` parameter; it names the tables and process 0's statics. Each host test and bench has a glue of its own |
 | KPTI | **Kernel Page-Table Isolation.** Userland runs on page tables that do not map the kernel, so a speculative-execution leak (Meltdown) finds nothing; the trampolines of N4.8d, OpenBSD's `pmap_tramp` on arm64 |
@@ -200,7 +200,7 @@ OpenBSD and LZ lay them out: since 2026-11-26 this tree keeps the legacy ones un
 
 | Directory | Name | What it is |
 |---|---|---|
-| `sys/bsd/` | | the legacy package `bsd`: LZ's whole tree (its `sys/<x>`), the kernel that boots while its subsystems move into `kernel` and `hal`; deleted at N9 |
+| `sys/bsd/` | | the legacy package `bsd`: LZ's whole tree (its `sys/<x>`), the kernel that booted until N9.14 while its subsystems moved into `kernel` and `hal`; deleted at N9 |
 | `sys/boot/` | | the boot loaders, separate binaries outside the zero-unsafe plan: `libsa/`, `efi/`, `loader/` (`boot(8)`), `arm64/` and `amd64/` (the efiboot crates, amd64's with its libsa files) (LZ's `sys/lib/libsa/`, `sys/stand/{efi,boot}/`, `sys/arch/<arch>/stand/{efiboot,libsa}/`) |
 
 ### The core
@@ -305,7 +305,7 @@ driver's own structures.
 
 | Directory | Name | What it is |
 |---|---|---|
-| `sys/stand/` | standalone | the boot loaders' common code (here `sys/boot/loader/`, `sys/boot/efi/` and, the kernel's own boot entry, `sys/bsd/stand/`): `boot` (OpenBSD's `boot(8)`: the prompt, `boot.conf`, loading `/bsd`), `efi` (the UEFI glue), `bootarg` (what the loader passes the kernel), `fdtfb` (a framebuffer from the device tree), `limine` and `limine.conf` (the Limine scaffolding) |
+| `stand`, `sys/stand/` | standalone | the kernel image's crate (N9.14): it links `abi`, `entry`, `hal` and `kernel` into `/bsd` (its binary is named `bsd`) and exports `kernel_start`. In OpenBSD and LZ, `sys/stand/` is the boot loaders' common code (here `sys/boot/loader/` and `sys/boot/efi/`): `boot` (OpenBSD's `boot(8)`: the prompt, `boot.conf`, loading `/bsd`), `efi` (the UEFI glue), `bootarg` (what the loader passes the kernel), `fdtfb` (a framebuffer from the device tree), `limine` and `limine.conf` (the Limine scaffolding) |
 | `sys/lib/libsa/` | standalone library | the loaders' libc (`libsa(9)`; here `sys/boot/libsa/`): a tiny `alloc`, `printf`, `open`/`read`/`stat` over `ufs`/`ufs2`/`cd9660`, `loadfile`/`loadfile_elf` (loading the kernel), the network boot (`arp`, `ether`, `netif`, `netudp`, `tftp`, `in_cksum`), `disklabel`, `cons` |
 | `sys/lib/libkern/` | kernel library | what the kernel takes from libc (`libkern(9)`): `strlcpy`, `strlcat`, `strnlen`, `strncasecmp`, `scanc`, `skpc`, `getsn`, `crc32c`, `explicit_bzero`, `timingsafe_bcmp` (constant-time compare), `random` (the kernel's `arc4random`), `staticcell` |
 | `sys/lib/libz/` | zlib | what the kernel compiles of zlib: crc32, adler32, deflate, inflate (compressed kernels and `ipcomp`) |

@@ -4,80 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "The OpenBSD kernel, re-implemented in Rust"
-build = "build.rs"
+description = "What is left of the LZ tree: nothing; the crate goes at N9.15"
 publish = false
 
-# No src/: reference/openbsd-src/sys/kern/foo.c <-> sys/bsd/kern/foo.rs differ by the bsd/
-# directory (LZ's sys/kern/foo.rs: the legacy tree sits in sys/bsd/ since 2026-11-26) and the extension.
 [lib]
 path = "lib.rs"
-
-[[bin]]
-name = "bsd"
-path = "main.rs"
-test = false
-bench = false
-doc = false
-
-[features]
-# `multiprocessor` is always on: the MULTIPROCESSOR kernel is the only one built (decision 40).
-default = ["alloc", "boot_config", "multiprocessor", "ffs", "ffs2", "kmemstats", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
-alloc = []        # enables `extern crate alloc`, whose allocator is hal's (malloc(9), N9.3)
-boot_config = ["alloc", "kernel/boot_config"] # OpenBSD `option BOOT_CONFIG` -> `boot -c`, the UKC> prompt (kernel::dev::userconf, over kernel::dev::arm64::ioconf's tables); default (both GENERICs have it)
-diagnostic = ["hal/diagnostic", "kernel/diagnostic", "crypto/diagnostic"]   # OpenBSD `option DIAGNOSTIC` -> kassert! active (and hal's, the kernel crate's and the crypto primitives')
-debug = ["kernel/debug"] # OpenBSD `option DEBUG` -> kdassert! active (and the kernel crate's)
-kmemstats = ["hal/kmemstats"] # OpenBSD `option KMEMSTATS` -> malloc(9) statistics (hal's since N9.3); default (GENERIC has it)
-pool_debug = ["hal/pool_debug"] # OpenBSD `option POOL_DEBUG` -> pool_debug = 1 (hal's pool(9))
-vmmap_debug = []  # OpenBSD `option VMMAP_DEBUG` -> uvm_tree_sanity, uvm_tree_size_chk, vmspace_validate
-ffs = ["kernel/ffs"] # OpenBSD `option FFS`  -> the fast file system (the kernel's fs::ufs::ffs), in vfsconflist[]
-ffs2 = ["ffs", "kernel/ffs2"]    # OpenBSD `option FFS2` -> FFS2 (UFS2 dinodes) support in ffs
-quota = ["ffs", "kernel/quota"]   # OpenBSD `option QUOTA` -> disk quotas (ufs_quota.c, quotactl(2)); default (GENERIC has it)
-ufs_dirhash = ["ffs", "kernel/ufs_dirhash"] # OpenBSD `option UFS_DIRHASH` -> hashed lookups in large directories; default (GENERIC)
-mfs = ["ffs", "kernel/mfs"] # OpenBSD `option MFS` -> the memory file system (the kernel's fs::ufs::mfs since N5.5b3), in vfsconflist[]; default (GENERIC)
-tmpfs = ["kernel/tmpfs"] # OpenBSD `option TMPFS`   -> tmpfs: the kernel's fs::tmpfs since N5.9t2 (and its vm::aobj's uao_grow/uao_shrink), whose feature this forwards, in vfsconflist[]; default here, commented out in GENERIC (M10c needs it)
-msdosfs = ["kernel/msdosfs"] # OpenBSD `option MSDOSFS` -> the MS-DOS FAT file system (the kernel's fs::msdosfs since N5.7c3, whose feature this forwards), in vfsconflist[]
-cd9660 = ["kernel/cd9660"] # OpenBSD `option CD9660` -> the ISO 9660 file system: the kernel's fs::isofs::cd9660 since N5.8c2, whose feature this forwards (bsd keeps its label spoof's shell, kern/subr_disk.rs)
-udf = ["kernel/udf"] # OpenBSD `option UDF`     -> the UDF file system: the kernel's fs::isofs::udf since N5.8u2, whose feature this forwards (bsd keeps its label spoof's shell, kern/subr_disk.rs)
-nfsclient = ["kernel/nfsclient"]    # OpenBSD `option NFSCLIENT` -> the NFS client (the kernel's fs::nfs since N6.7a), in vfsconflist[], and the reverse ARP client (the kernel's netinet::if_ether since N6.4b, whose feature this forwards); default (GENERIC)
-nfsserver = ["kernel/nfsserver"]    # OpenBSD `option NFSSERVER` -> the NFS server (the kernel's fs::nfs since N6.7b, nfssvc(2)) and file system exports; default (GENERIC)
-ext2fs = ["ffs", "kernel/ext2fs"]  # OpenBSD `option EXT2FS`  -> the second extended file system: the kernel's fs::ufs::ext2fs since N5.6c3 (vfsconflist's "ext2fs", dk_mountroot), on the ufs layer `ffs` compiles
-fuse = ["kernel/fuse"] # OpenBSD `option FUSE`    -> FUSE and /dev/fuse0: the kernel's fs::fuse (N5.9f2; vfsconflist[] and arm64's cdevsw[92]/pdevinit name it)
-syscall_debug = ["kernel/syscall_debug"] # OpenBSD `option SYSCALL_DEBUG` -> scdebug_call/scdebug_ret print system calls (the kernel crate's)
-qemu = ["kernel/qemu"] # QEMU-only exits (isa-debug-exit; semihosting, hal's since N7.boot9, which this forwards through the kernel's) and shortcuts
-tcp_sack_debug = ["kernel/tcp_sack_debug"] # OpenBSD `option TCP_SACK_DEBUG` -> tcp_print_holes in tcp_output (bsd's and, since N6.6a3, the kernel's)
-wdcdebug = []     # OpenBSD `option WDCDEBUG` -> wdc(4)/wd(4) debug messages (WDCDEBUG_PRINT) and the event trace ring (wdcevent.h, wdc_log, ATAIOGETTRACE)
-multiprocessor = [] # OpenBSD `option MULTIPROCESSOR` -> the kernel lock, the spinning mutex, the APs (M11a), the TSC sync test (M11b), the audited MP paths (M11e); a default since decision 40 (2026-10-17): the one kernel every recipe, smoke (`smoke-up` on one processor), image and host test builds, as GENERIC.MP; lib.rs refuses a build without it (the uniprocessor branches still in bsd's inherited and adapted modules are not maintained and go when N4 redesigns them; hal, kernel and abi have no such option: they are MULTIPROCESSOR code only)
-scsiterse = ["kernel/scsiterse"] # OpenBSD `option SCSITERSE` -> sense codes printed as numbers, no adesc[] table (bsd's scsi_base and, since N7.4a1, the kernel's)
-miniroot = ["hal/miniroot"]     # OpenBSD `option MINIROOTSIZE` -> the ramdisk image compiled in (bsd.rd): rd_root_image/rd_root_size, sized by $EMIBSD_MINIROOTSIZE (sectors), filled by `cargo xtask rdsetroot`; roots on rd0a
-wsemul_dumb = ["kernel/wsemul_dumb"]  # OpenBSD `option WSEMUL_DUMB` -> the kernel's wsemul table offers the dumb terminal emulation (kernel::dev::wscons::wsemul_dumb, compiled on every build for its host tests; bsd's copy went at N7.9b5)
-wsemul_no_vt100 = ["kernel/wsemul_no_vt100"] # OpenBSD `option WSEMUL_NO_VT100` -> the kernel's wsemul table does not offer the vt100 emulation (compiled on every build for its host tests)
-wsdisplay_compat_usl = ["kernel/wsdisplay_compat_usl"] # OpenBSD `option WSDISPLAY_COMPAT_USL` -> wsdisplay(4)'s VT_*/KD* ioctls and process-controlled screen switching (kernel::dev::wscons::wsdisplay_compat_usl); default (both GENERICs have it)
-wsdisplay_compat_rawkbd = ["kernel/wsdisplay_compat_rawkbd"] # OpenBSD `option WSDISPLAY_COMPAT_RAWKBD` -> raw scancodes through wsdisplay (WSKBDIO_SETMODE per screen), needed for X11; default (both GENERICs have it)
-
-[dependencies]
-# The crates of docs/ZERO_UNSAFE.md section 0: bsd calls down into them, never the reverse.
-# `abi` is linked into the image (decision 47): bsd's boot glue reads its constants
-# (sys/bsd/stand/mod.rs), until N9's image is kernel + abi + hal; `abi` calls the kernel
-# through `kernel::api` (decision 52).
-abi = { path = "../abi" }
-# `entry` (decisions 56 and 58): the classification of a trap from userland, whose one symbol
-# hal's assembly calls; the kernel binary names it (main.rs, `extern crate entry as _`) so the
-# crate is linked, and nothing else does.
-entry = { path = "../entry" }
-hal = { path = "../hal" }
-kernel = { path = "../kernel" }
-libkern.workspace = true
-sysdefs.workspace = true
-libz.workspace = true
-# The cryptographic primitives (decision 59, N8.1): only the feature `diagnostic` names them.
-crypto.workspace = true
-
-# The host tests register the kernel crate's doubles of hal's bridges (never the real ones):
-# the same dependency with its `doubles` feature, for tests only.
-[dev-dependencies]
-kernel = { path = "../kernel", features = ["doubles"] }
-libkern = { workspace = true, features = ["doubles"] }
 
 [lints]
 workspace = true

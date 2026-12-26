@@ -43,8 +43,8 @@ Steps 1 to 4 below are from before the switch and are no longer needed for the k
 just rust-bin                      # ~/devel/emibsd/toolchains/rust-<pin>-aarch64-apple-darwin-arm64/bin
 just cargo --version               # cargo <version> (EmiBSD DevTools)
 ls "$(brew --prefix qemu)/share/qemu/"edk2-{x86_64,aarch64}-code.fd
-just cargo check && just test      # host build of bsd + libkern
-just cargo check -p bsd --target aarch64-emibsd-none-softfloat --features qemu
+just cargo check && just test      # host build of every crate
+just cargo check -p stand --target aarch64-emibsd-none-softfloat --features qemu
 just smoke                         # after milestone M0
 ```
 

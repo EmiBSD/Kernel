@@ -17,34 +17,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `bsd`: what is left of the LZ tree, the boot of the image: `main()` and what it starts the
-//! kernel with (`kern`, `net`), the configuration and the version (`conf`); the kernel binary's
-//! entry is `stand/`. The kernel is `kernel`, the machine `hal`'s and
-//! `kernel::{base, dev}::arm64`'s. It goes at N9 (`docs/ROADMAP.md`).
+//! `bsd`: what is left of the LZ tree, nothing. The kernel is `kernel`, the machine `hal`'s, the
+//! image `sys/stand/`; no crate depends on this one, which goes at N9.15 (`docs/ROADMAP.md`).
 
 #![no_std]
-// No `unsafe` in what is left (N9.4): the locks, lists and trees of LZ, which held it, are gone.
 #![forbid(unsafe_code)]
-// Whether an mbuf may cross CPUs is proved through the state key its header names, so through all
-// of pf's objects; behind a socket or a process that proof is deeper than the default, 128.
-#![recursion_limit = "256"]
-
-// The host build (the tests) links std; bare-metal never does.
-#[cfg(not(target_os = "none"))]
-extern crate std;
-
-#[cfg(feature = "alloc")]
-extern crate alloc;
-
-// Decision 40 (2026-10-17): the MULTIPROCESSOR kernel is the only one built and maintained.
-// `multiprocessor` is a default feature (sys/Cargo.toml); a build that turns it off is refused
-// here rather than compiling the uniprocessor branches bsd's inherited modules still carry,
-// unbuilt, until N4 redesigns them.
-#[cfg(not(feature = "multiprocessor"))]
-compile_error!(
-    "the uniprocessor kernel is not maintained (decision 40): keep `multiprocessor`, a default feature of bsd"
-);
-
-pub mod conf;
-pub mod kern;
 /* </CODE> */

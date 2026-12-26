@@ -19,7 +19,7 @@
 /* <CODE> */
 //! Build script: what `conf/newvers.sh` and the kernel Makefile do around the compiler.
 //!
-//! - Every build: the facts `conf/vers.rs` puts into the `version` string, as
+//! - Every build: the facts `vers.rs` puts into the `version` string, as
 //!   `EMIBSD_VERS_*` compile-time environment variables. They come from the environment only
 //!   (no clock, no counter file, no network), so the same inputs give the same kernel:
 //!   `EMIBSD_BUILD` (the build number; the justfile passes the commit count),
@@ -27,8 +27,8 @@
 //!   `USER`, `EMIBSD_BUILD_HOST` (the justfile passes `hostname -s`) and `EMIBSD_BUILD_DIR`
 //!   (the source directory: `sys/`, the parent of `CARGO_MANIFEST_DIR`, when unset;
 //!   `just dist-arm64` names a neutral `build@emibsd:/usr/src/sys`).
-//! - Bare-metal builds only: the per-architecture linker script. Host builds (tests,
-//!   `cargo check`, the `sys/arch/host` double) never link a kernel.
+//! - Bare-metal builds only: the linker script, `hal`'s, beside the assembly whose labels it
+//!   orders. Host builds (the tests, `cargo check`) never link a kernel.
 
 use std::env;
 use std::path::Path;
@@ -92,8 +92,7 @@ fn newvers() {
     let epoch = input("SOURCE_DATE_EPOCH", "0").parse::<i64>().unwrap_or(0);
     let user = input("USER", "unknown");
     let host = input("EMIBSD_BUILD_HOST", "localhost");
-    // The source directory is `sys/`, the parent of the package's own `sys/bsd/` (the legacy
-    // tree's directory since 2026-11-26), as it was before the move.
+    // The source directory is `sys/`, the parent of this package's own.
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let sys_dir = Path::new(&manifest_dir).parent().map_or_else(
         || manifest_dir.clone(),
@@ -114,24 +113,21 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     newvers();
 
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os != "none" {
+    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
         return;
     }
-    let arch = match env::var("CARGO_CFG_TARGET_ARCH")
+    match env::var("CARGO_CFG_TARGET_ARCH")
         .unwrap_or_default()
         .as_str()
     {
-        "aarch64" => "arm64",
-        "x86_64" => panic!("bsd: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/"),
-        other => panic!("bsd: unsupported target_arch `{other}`; expected aarch64"),
-    };
+        "aarch64" => {}
+        "x86_64" => {
+            panic!("stand: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/")
+        }
+        other => panic!("stand: unsupported target_arch `{other}`; expected aarch64"),
+    }
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    // arm64's script is `hal`'s, beside the assembly whose labels it orders (N9.10).
-    let ld = match arch {
-        "arm64" => format!("{manifest_dir}/../hal/arch/arm64/kernel.ld"),
-        _ => format!("{manifest_dir}/arch/{arch}/conf/kernel.ld"),
-    };
+    let ld = format!("{manifest_dir}/../hal/arch/arm64/kernel.ld");
     println!("cargo:rustc-link-arg-bins=-T{ld}");
     println!("cargo:rerun-if-changed={ld}");
 }

@@ -295,6 +295,16 @@ branches to `hal_user_first_return` (`sys/hal/arch/arm64/exception.S:279-281`).
 | R7. The save and the restore of the program's registers agree | They are in one file of one crate, as in the C. Measured, not scanned: the register round trip of `diff-openbsd` (section 8), equal to OpenBSD before anything moves and at the close. It replaces the first design's `entry-check` E8 |
 | R8. On a trap from userland `hal` calls upward only what is listed | Deleted: the registrations that reach `abi` and the kernel's seven trap methods. Left, each with its date: `entry`'s one symbol (permanent, a link-time call); `bsd`'s branch predictor hook and interrupt dispatch (N7); the registered interrupt handlers, the kernel-mode fault handler and the thread start (permanent) |
 
+The image, `sys/stand/`, has its own four rules in `entry-check` (N9.14, decision 74), since it is the
+one other crate whose root is `deny` and not `forbid`:
+
+| Rule | What it holds |
+|---|---|
+| S1 | One `allow(unsafe_code)`, on `#[unsafe(no_mangle)] pub extern "C" fn kernel_start(LoaderArgs) -> !`, whose type `const _: KernelStartFn = kernel_start;` pins; no other `unsafe`, no assembly, no `extern` block |
+| S2 | Of `abi` it names only `sysent::INFO` and `arch::current::CHILD_RETURN`; of `kernel`, `base::init`'s `start` and `AbiInfo` and `base::vers::Vers`; of `hal`, `boot`'s `LoaderArgs` and `KernelStartFn`; `entry` in the one `extern crate`. No glob import |
+| S3 | No state and no logic: its statics are the two values it gives, `AbiInfo` and `Vers` |
+| S4 | It depends on `abi`, `entry`, `hal` and `kernel`, and nothing depends on it |
+
 What `entry-check` no longer has: E6 (the symbols `entry`'s assembly may reference), E7 (the
 order of `entry`'s tables against `hal`'s `BhbMitigation`) and E8. `entry` has no assembly, so
 there is nothing for them to read.
@@ -677,8 +687,8 @@ N9.10 `hal`'s assembly names one more above it, `kernel_start`, the image's firs
   `tramp_return`, between `hal`'s own labels (`sys/hal/arch/arm64/exception.rs:158-186`).
   `entry` contributes nothing to them, and its code is not mapped while a program runs.
 - The image keeps `entry` without help: `hal`'s object holds an undefined reference to the
-  symbol, and the image crate names the crate (`extern crate entry as _;`, a row of
-  `docs/SCAFFOLDING.md` until N9's image). No `EXTERN` and no `KEEP` in the linker script.
+  symbol, and the image crate, `stand`, names the crate (`extern crate entry as _;` in
+  `sys/stand/main.rs`). No `EXTERN` and no `KEEP` in the linker script.
   Built so at E2: `llvm-nm` of the dev kernel shows `entry_user_trap` defined once (`T`).
 - `entry` has no host form (there is no trap on the host): off the machine the crate is
   empty, and `hal`'s reference exists only in arm64 assembly, so the host builds see no

@@ -80,7 +80,7 @@ const PAGES: &[(&str, &str)] = &[
     ),
     (
         "options(4)",
-        "Kernel options are Cargo features of the bsd crate (sys/Cargo.toml), not config(8) \
+        "Kernel options are Cargo features of the image's crate (sys/stand/Cargo.toml), not config(8) \
          options; arm64 ships one MP kernel (decision 40), so no option selects a \
          uniprocessor kernel.",
     ),

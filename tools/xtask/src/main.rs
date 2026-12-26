@@ -682,18 +682,33 @@ const LINK_SCRIPT: (&str, &str) = (
     "sys/arch/arm64/conf/kernel.ld",
 );
 
+/// The image crate's files, native and in LZ (N9.14), whose kernel package held them: its manifest,
+/// binary, build script and the identity's strings. `sys/stand/` itself is no home: LZ's is the
+/// loaders' and the boot entries'.
+const IMAGE_HOMES: [(&str, &str); 4] = [
+    ("sys/stand/Cargo.toml", "sys/Cargo.toml"),
+    ("sys/stand/main.rs", "sys/main.rs"),
+    ("sys/stand/build.rs", "sys/build.rs"),
+    ("sys/stand/vers.rs", "sys/conf/vers.rs"),
+];
+
 /// A native path as LZ's tree lays it out (LZ's `sys/` is one flat tree): `sys/bsd/<x>`, the
 /// legacy package `bsd`, is LZ's `sys/<x>`, and so is `sys/frozen/<x>`, amd64's and ntfs's files in no
 /// crate until N10 (N9.0.4); `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
 /// `sys/lib/libsa/`, `sys/stand/efi/` and `sys/stand/boot/`; `sys/boot/<arch>/<x>` is LZ's
 /// `sys/arch/<arch>/stand/efiboot/<x>`, except amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`,
-/// which are LZ's `sys/arch/amd64/stand/libsa/`; arm64's link script is [`LINK_SCRIPT`]. Every other path is returned as it is. Each rule replaces a
-/// prefix and keeps the rest, so the file's path below its directory is the same in both trees.
+/// which are LZ's `sys/arch/amd64/stand/libsa/`; arm64's link script is
+/// [`LINK_SCRIPT`] and the image crate's files are [`IMAGE_HOMES`]. Every other path is returned as
+/// it is. Each rule for a directory replaces a prefix and keeps the rest, so the file's path below its directory is the same in both trees.
 /// The tools that name a file by LZ's layout (the lineage's homes, the unsafe report's rows and
 /// crates, the structure that is not ported) read a native path through it.
 pub(crate) fn lz_flat(rel: &str) -> String {
-    if rel == LINK_SCRIPT.0 {
-        return LINK_SCRIPT.1.to_string();
+    if let Some((_, lz)) = IMAGE_HOMES
+        .iter()
+        .chain([&LINK_SCRIPT])
+        .find(|(native, _)| *native == rel)
+    {
+        return (*lz).to_string();
     }
     for tree in ["sys/bsd/", FROZEN_DIR] {
         if let Some(rest) = rel.strip_prefix(tree) {
@@ -724,12 +739,17 @@ pub(crate) fn lz_flat(rel: &str) -> String {
 /// `sys/arch/amd64/stand/libsa/` are the loaders' `sys/boot/...`; LZ's `sys/lib/libkern/` and `sys/lib/libz/` stay (the leaf crates, grouped
 /// by purpose since, are found by hand as before); a file of the frozen tree is `sys/frozen/<x>`,
 /// where `is_file` finds it there, and so is any file of amd64's tree or of ntfs, which freeze
-/// whole, so a file new in LZ lands beside its siblings (N9.0.4); every other `sys/<x>` is the
+/// whole, so a file new in LZ lands beside its siblings (N9.0.4); the four of [`IMAGE_HOMES`] are the
+/// image crate's; every other `sys/<x>` is the
 /// legacy tree's `sys/bsd/<x>`. A path outside `sys/` (LZ's justfile, `tools/`) is the same in
 /// both trees. `is_file` answers for a native path, relative to the root ([`in_tree`]).
 pub(crate) fn native_of_lz(lz: &str, is_file: &dyn Fn(&str) -> bool) -> String {
-    if lz == LINK_SCRIPT.1 {
-        return LINK_SCRIPT.0.to_string();
+    if let Some((native, _)) = IMAGE_HOMES
+        .iter()
+        .chain([&LINK_SCRIPT])
+        .find(|(_, home)| *home == lz)
+    {
+        return (*native).to_string();
     }
     for (native, home) in BOOT_HOMES {
         if let Some(rest) = lz.strip_prefix(home) {
@@ -835,6 +855,10 @@ mod tests {
             ("sys/bsd/kern/kern_exec.rs", "sys/kern/kern_exec.rs"),
             ("sys/bsd/lib.rs", "sys/lib.rs"),
             ("sys/bsd/stand/bootarg.rs", "sys/stand/bootarg.rs"),
+            ("sys/stand/main.rs", "sys/main.rs"),
+            ("sys/stand/vers.rs", "sys/conf/vers.rs"),
+            // LZ's own: the image's directory is no home.
+            ("sys/stand/bootarg.rs", "sys/stand/bootarg.rs"),
             (
                 "sys/bsd/arch/arm64/arm64/machdep.rs",
                 "sys/arch/arm64/arm64/machdep.rs",
@@ -881,7 +905,9 @@ mod tests {
         };
         for (lz, native) in [
             ("sys/kern/kern_exec.rs", "sys/bsd/kern/kern_exec.rs"),
-            ("sys/Cargo.toml", "sys/bsd/Cargo.toml"),
+            ("sys/Cargo.toml", "sys/stand/Cargo.toml"),
+            ("sys/main.rs", "sys/stand/main.rs"),
+            ("sys/build.rs", "sys/stand/build.rs"),
             ("sys/stand/bootarg.rs", "sys/bsd/stand/bootarg.rs"),
             (
                 "sys/arch/arm64/arm64/machdep.rs",
@@ -918,7 +944,7 @@ mod tests {
             ("sys/ntfs/ntfs_subr.rs", "sys/frozen/ntfs/ntfs_subr.rs"),
             ("sys/dev/pci/pciide.rs", "sys/frozen/dev/pci/pciide.rs"),
             ("sys/machine/x86.rs", "sys/frozen/machine/x86.rs"),
-            ("sys/conf/vers.rs", "sys/bsd/conf/vers.rs"),
+            ("sys/conf/vers.rs", "sys/stand/vers.rs"),
             ("justfile", "justfile"),
             ("tools/xtask/src/main.rs", "tools/xtask/src/main.rs"),
         ] {
@@ -940,6 +966,8 @@ mod tests {
             "sys/frozen/machine/x86.rs",
             "sys/bsd/arch/host/alloc.rs",
             "sys/bsd/stand/bootarg.rs",
+            "sys/stand/main.rs",
+            "sys/stand/build.rs",
             "sys/boot/loader/cmd.rs",
             "sys/boot/efi/include/efiapi.rs",
             "sys/machine/cpu.rs",
@@ -950,6 +978,8 @@ mod tests {
         }
         for rel in [
             "sys/bsd/kern/kern_exec.rs",
+            // The image's strings are a port (`newvers.sh`), whatever the directory is called.
+            "sys/stand/vers.rs",
             "sys/boot/libsa/open.rs",
             "sys/boot/arm64/efiboot.rs",
             "sys/frozen/ntfs/ntfs_subr.rs",

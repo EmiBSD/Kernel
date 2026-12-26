@@ -3861,11 +3861,6 @@ lz = ["sys/arch/arm64/stand/efiboot/start.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/conf/vers.rs"
-lz = ["sys/conf/vers.rs"]
-status = "redesigned"
-
-[[module]]
 rust = "sys/lib/crypto/cipher/aes.rs"
 lz = ["sys/crypto/aes.rs"]
 status = "redesigned"
@@ -13389,13 +13384,6 @@ kind = "merged"
 lz = "sys/sys/proc.rs::sess_leader"
 native = ["sys/kernel/proc/mod.rs::Process::sess_leader"]
 kind = "moved"
-
-[[module]]
-rust = "sys/bsd/kern/kern_sysctl.rs"
-lz = ["sys/kern/kern_sysctl.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/base/sysctl.rs", "sys/kernel/base/sysctl_file.rs", "sys/kernel/base/vers.rs", "sys/kernel/proc/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/usrreq.rs", "sys/hal/mem/kmem.rs"]
-notes = "N9.6: the helpers (sysctl_int, sysctl_rdint, sysctl_rdstruct, ...) and the sysctl_vslock wrapper are gone, their users call kernel::base::sysctl's; what is left is one node or row per slice of the file's head; N9.6: the variables, the identity strings, kern.boottime, stackgap_random, pfstatus, utc_offset and hw.ucomnames are the kernel's; the strings go to kernel::base::vers; N9.6: kern.file is kernel::base::sysctl_file's; N9.5: the CPU statistics' nodes, hw.smt and hw.blockcpu are the kernel's; N8.9d: kern.nosuidcoredump left KERN_VARS for the kernel's table; N8.9b: kern.stackgap_random reads and sets kernel::proc::exec's value, which checks it; N4.6b: the bsd half of sysctl(2): the helpers over bsd copyin/copyout for the nodes still in bsd, and sysctl_register_legacy (Node/ProcNode adapters, the CTL_* trees, the kern/hw leaves, directories and kern_vars/hw_vars entries whose state is bsd's, hw.machine, physmem), BsdDiskExport (the DiskExport bridge), native_sysctl (the KernelApi entry); the dispatcher, the vslock and kern.proc moved into sys/kernel/base/sysctl.rs; N4.8a: kern.clockintr and kern.timecounter are the kernel's ClockintrNode and TcNode in KERN_NODES (LZ's kern.clockintr unported! closed); N9.14: sysctl_register_legacy gone, the boot gives VERS to register_late"
 
 [[module]]
 rust = "sys/frozen/kern/tty_conf.rs"
@@ -36428,6 +36416,13 @@ kind = "renamed"
 lz = "sys/kern/kern_sysctl.rs::file_skips"
 native = ["allprocess_foreach"]
 kind = "merged"
+
+[[module]]
+rust = "sys/stand/vers.rs"
+crate = "stand"
+lz = ["sys/conf/vers.rs"]
+status = "redesigned"
+notes = "N9.14: the image crate's (bsd's conf/vers.rs until then), with VERS, the strings together as kernel::base::vers takes them, which was bsd's kern/kern_sysctl.rs's; the machine's name left it (kernel::base::sysctl reads hal's param)"
 
 [[module]]
 rust = "sys/kernel/base/vers.rs"
