@@ -36444,18 +36444,11 @@ native = ["allprocess_foreach"]
 kind = "merged"
 
 [[module]]
-rust = "sys/stand/vers.rs"
-crate = "stand"
-lz = ["sys/conf/vers.rs"]
-status = "redesigned"
-notes = "N9.14: the image crate's (bsd's conf/vers.rs until then), with VERS, the strings together as kernel::base::vers takes them, which was bsd's kern/kern_sysctl.rs's; the machine's name left it (kernel::base::sysctl reads hal's param)"
-
-[[module]]
 rust = "sys/kernel/base/vers.rs"
 crate = "kernel"
 lz = ["sys/conf/vers.rs"]
 status = "redesigned"
-notes = "N9.6: the identity the kernel's sysctl nodes read (ostype, osrelease, osversion, version, MACHINE), which the image's conf/vers.rs builds and hands over once (vers::set)"
+notes = "N9.14b (decision 75): the strings themselves (ostype, osrelease, osversion, sccs, version, CODENAME), constants built from the crate's build.rs; N9.14 had them in the image's crate, which handed them over at boot (vers::set); N9.6: what the kernel's sysctl nodes and the banner read"
 
 [[module]]
 rust = "sys/kernel/base/sysctl.rs"
@@ -36659,6 +36652,11 @@ kind = "split"
 lz = "sys/arch/arm64/arm64/trap.rs::do_el0_sync"
 native = ["do_el0_sync", "sys/hal/arch/arm64/usertrap.rs::Arrival::begin", "sys/kernel/trap.rs::begin"]
 kind = "split"
+
+[[extra]]
+rust = "sys/entry/boot.rs"
+crate = "entry"
+reason = "decision 75 (N9.14b): kernel_start, the first function above hal, which hal's _start calls by name: one call of kernel::base::init::start with the loader's arguments and the ABI's facts; LZ's sys/stand/ is structure and has no row"
 
 [[module]]
 rust = "sys/kernel/syscall.rs"

@@ -34,11 +34,10 @@ Everything in this repository (code, comments, docs, commits) is in English.
   2026-10-16, decisions 20-24): `sys/kernel/` and `sys/abi/` with
   `#![forbid(unsafe_code)]` at their roots (the compiler refuses one `unsafe`), `sys/entry/`
   (decisions 56 and 58, `docs/ENTRY.md`) safe Rust under `#![deny(unsafe_code)]` with exactly
-  one allowed item, the `#[unsafe(no_mangle)]` symbol `hal`'s trap assembly calls (`unsafe` 1,
-  `asm` 0, held by `unsafe-report --check` and `entry-check`), `sys/hal/` the only crate with
+  two allowed items, the `#[unsafe(no_mangle)]` symbols `hal`'s assembly calls, one for a trap and
+  one for the boot (decision 75; `unsafe` 2, `asm` 0, held by `unsafe-report --check` and `entry-check`), `sys/hal/` the only crate with
   `unsafe` blocks and assembly (the hardware and the runtime, every site with a `// SAFETY:`
-  proof, a ceiling that only the user raises), `sys/stand/` (decision 74) the image, whose one
-  `unsafe` is the attribute of `kernel_start` (`entry-check`), and `sys/bsd/`, an empty crate since
+  proof, a ceiling that only the user raises), and `sys/bsd/`, an empty crate since
   N9.14, deleted at N9. `abi` is linked into the kernel image
   (decision 47) and holds no logic (`.claude/rules/abi.md`). Section 0 of that document and its one diagram are the
   only description of the architecture; `unsafe-core.toml` and the per-module `forbid` of v1
@@ -62,18 +61,17 @@ lz/PINNED.md                 the LZ commit this tree is synced to (machine-read 
 lineage.toml                 native module -> LZ files and items, the source of truth for provenance
 lz-sync.toml                 one triage record per LZ commit after the pin
 unsafe-budget.toml           per-subsystem unsafe totals that `just ci` enforces
-sys/                         nine purpose directories (the user's layout of 2026-11-26, entry, frozen and stand)
+sys/                         eight purpose directories (the user's layout of 2026-11-26, entry, and frozen)
   hal/                       crate `hal`: the hardware (arch/amd64, arch/arm64, moved here at N2) and the runtime; the ONLY unsafe
                              groups: sync/ mem/ ds/ cpu/ vm/ dev/ (docs/ARCHITECTURE.md)
   kernel/                    crate `kernel`: every decision of the OS, #![forbid(unsafe_code)] at the root
                              groups: proc/ sched/ sig/ time/ file/ tty/ base/ dev/ vm/ fs/ net/ crypto/
   abi/                       crate `abi`: OpenBSD's userland interface, linked into the kernel image, forbid, no logic
-  entry/                     crate `entry`: classifies every trap from userland and calls down (abi, kernel::trap, hal); safe Rust, one exported symbol, no state, nothing registered (decisions 56, 58)
+  entry/                     crate `entry`: the one door from `hal`'s assembly: classifies every trap from userland and calls down (abi, kernel::trap, hal), and starts the kernel at boot; builds `/bsd`; safe Rust, two exported symbols, no state, nothing registered (decisions 56, 58, 75)
   lib/libkern/ lib/libz/     leaf crates, forbid(unsafe_code) at their roots (decision 55)
   lib/crypto/                crate `crypto`: OpenBSD's cryptographic primitives, one copy for crypto(9), IPsec, WireGuard and softraid (decision 59, N8.1); forbid, no state, no allocation; of `hal` only the wipe (hal-check C1); groups base/ cipher/ hash/ mac/ aead/ dh/
   lib/sysdefs/               crate `sysdefs`: OpenBSD's basic types, constants and #[repr(C)] ABI structures, the data under every layer (decision 54); forbid, no logic
                              the three leaf crates are grouped by purpose, root = lib.rs only (hal-check L1): sysdefs base/proc/sig/time/vm/file/fs/dev/net/netinet/netinet6, libkern string/mem/hash/rand, libz base/deflate/inflate/check
-  stand/                     crate `stand`: the kernel image: `kernel_start`, which `hal`'s entry calls by name, and vers.rs, the build's identity; one `unsafe` attribute, no state, no branch (N9.14)
   bsd/                       package `bsd`: what is left of the LZ tree, an empty lib.rs since N9.14, deleted by N9.15; LZ's sys/<x> was sys/bsd/<x>
   frozen/                    LZ's amd64 tree, ntfs(4) and the drivers arm64 does not configure: in no crate, not compiled, unchanged until N10 redesigns them (N9.0.4, decision 74); LZ's sys/<x> is sys/frozen/<x>
   boot/                      the boot loaders, separate binaries outside the zero-unsafe plan: libsa/ efi/ loader/ (boot(8)) arm64/ amd64/ (efiboot, with amd64's libsa files)
@@ -108,7 +106,7 @@ Two provenance rules:
 | `just check-hal` | `cargo xtask hal-check`: no `pub unsafe fn`, a `// SAFETY:` on every block, no `static mut`, `hal` under `hal_ceiling`; C1: `sys/lib/crypto/` names of `hal` only `hal::mem::explicit_bzero` and `explicit_bzero_pod`, and depends on `sysdefs`, `libkern` and `hal` alone |
 | `just check-abi` | `cargo xtask abi-check`: `sys/abi/` holds no logic (decision 25) and names `kernel` only through `kernel::api`, `hal` only through `hal::syscall`'s passive types (it registers nothing, decision 56), `sysdefs` freely (R6, decisions 47, 52 and 54); every translation passes its registers in `syscalls.master`'s order (R7) |
 | `just check-headers` | `cargo xtask abi-headers --check`: every module of `sysdefs` agrees with the C headers of the pin, by a C compiler; `just abi-headers` regenerates its file |
-| `just check-entry` | `cargo xtask entry-check`: `sys/entry/` holds no assembly, state, macro or registration, one allowed item (the export, pinned to `hal`'s `UserTrapFn`), the closed class list with each class's callee, and names only `abi`'s svc function, `kernel::trap`'s functions and `hal`'s trap tokens (decisions 56 and 58, `docs/ENTRY.md` section 5) |
+| `just check-entry` | `cargo xtask entry-check`: `sys/entry/` holds no assembly, state, macro or registration, two allowed items (the exports, each in its file and pinned to `hal`'s type, decision 75), the closed class list with each class's callee, and names only `abi`'s svc function, `kernel::trap`'s functions and `hal`'s trap tokens (decisions 56 and 58, `docs/ENTRY.md` section 5) |
 | `just check` | build (arm64), clippy, fmt, `lz check`, `unsafe-report --check`, `just test`: no QEMU; runs at the milestone close, not per commit (the user's decision of 2026-10-16: develop first, compile later) |
 | `just ci` | all of the above plus the smokes, drift and `diff-openbsd`; run at the milestone close, not per slice (the user's decision of 2026-10-16) |
 | `just ci-full` | `ci` with every smoke on `-smp 4` (not 2), then the installer end to end on the archs of `EMIBSD_ARCHS` (`smoke-install-*`, needs `just comp`; amd64's recipes at N10); green before a milestone is met, except N2, whose close runs without it; N3's close runs it for both (decision 24) |
@@ -164,7 +162,7 @@ the session.
 - `unsafe` without a `// SAFETY:` comment; `unsafe fn` without a `# Safety` section.
 - `static mut`. Use atomics, `hal`'s `Mutexed<T>`/`Rwlocked<T>` or `OnceStatic<T>`.
 - `unsafe` in `sys/kernel/` or `sys/abi/` (the build refuses it), or in `sys/entry/` beyond its
-  one exported symbol's attribute; a symbol of `entry` named or stored anywhere but the `bl` of
+  two exported symbols' attributes; a symbol of `entry` named or stored anywhere but the `bl` of
   `hal`'s EL0 handlers; a path added to `hal`'s
   ceiling or a new bridge without a `bridges.toml` row.
 - Raise a subsystem's unsafe budget, bump `lz/PINNED.md` or drop an LZ file without the user.

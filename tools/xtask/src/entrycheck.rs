@@ -17,52 +17,59 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `cargo xtask entry-check`: the rules of the crate `entry` (decisions 56 and 58,
-//! docs/ENTRY.md section 5; the user's lock of 2026-11-27), as token scans of the tree,
-//! arm64's; the rules of the image's crate, `stand` (decision 74); and `hal-check`'s H7 and H8,
-//! the other side of the same door. Each finding prints
-//! `path:line: message`; with no `sys/entry/` the command fails.
+//! `cargo xtask entry-check`: the rules of the crate `entry` (decisions 56, 58 and 75,
+//! docs/ENTRY.md section 5; the user's lock of 2026-11-27, widened on 2026-12-26 by the boot's
+//! symbol and nothing else), as token scans of the tree, arm64's; and `hal-check`'s H7 and H8,
+//! the other side of the same door. Each finding prints `path:line: message`; with no
+//! `sys/entry/` the command fails.
 //!
-//! - E1 (R4): no `.S` file, no `global_asm!`, no `asm!` under `sys/entry/`.
+//! The crate has two doors, a file each: a trap from userland (`arch/arm64/trap.rs`, rules E, L)
+//! and the boot (`boot.rs`, rules S). The root (`main.rs`) declares them and holds the host's
+//! `main`; `build.rs` is a program of the build's host. Any other file is held to the trap's
+//! rules.
+//!
+//! - E1 (R4): no `.S` file, no `global_asm!`, no `asm!` under `sys/entry/`, `build.rs` included.
 //! - E2 (R3): no `pub` item under `sys/entry/`; no `.rs` outside it starts a path with
-//!   `entry::`, and only the image's binary (`sys/stand/main.rs`) writes `extern crate entry`;
-//!   no `Cargo.toml` under `sys/` but the image's names `entry`, whose own depends on `abi`,
-//!   `hal`, `kernel` and `sysdefs` only.
-//! - E3 (R4): the root has `#![deny(unsafe_code)]`; exactly one `allow(unsafe_code)` under
-//!   `sys/entry/`, on the item `#[unsafe(no_mangle)] extern "C" fn entry_user_trap`, pinned by
-//!   `const _: UserTrapFn = entry_user_trap;`; no other `unsafe` token, no `extern` block, no
-//!   `export_name`, `link_section`, `link_name`, `naked` or `used`.
-//! - E4 (R5): no `static`, no `loop`, `while` or `for`, no cell, atomic or lock type.
-//! - E5, L1 (R5, the lock's door): of `abi` only `abi::arch::current::svc`; of `kernel` only
-//!   `kernel::trap`'s functions; of `hal` only `Arrival` (and, as method calls, its `irq`,
-//!   `fiq` and `serror`), `UserVector`, `UserTrapFn`, `UserExit` and the exception classes;
-//!   no other crate but `core` and `sysdefs`.
+//!   `entry::` or writes `extern crate entry`; no `Cargo.toml` under `sys/` names `entry` as a
+//!   dependency, and its own depends on `abi`, `hal` and `kernel` only (S4 of decision 74, in it).
+//! - E3 (R4): the root has `#![deny(unsafe_code)]`; exactly two `allow(unsafe_code)` under
+//!   `sys/entry/`, each in its own file: in `trap.rs` on the item `#[unsafe(no_mangle)] extern "C"
+//!   fn entry_user_trap`, pinned there by `const _: UserTrapFn = entry_user_trap;`, and in
+//!   `boot.rs` S1's; no other `unsafe` token, no `extern` block, no `export_name`,
+//!   `link_section`, `link_name`, `naked` or `used`.
+//! - E4 (R5): no `static`, no `loop`, `while` or `for`, no cell, atomic or lock type (`boot.rs`:
+//!   S3).
+//! - E5, L1 (R5, the lock's door), the trap's files: of `abi` only `abi::arch::current::svc`; of
+//!   `kernel` only `kernel::trap`'s functions; of `hal` only `Arrival` (and, as method calls, its
+//!   `irq`, `fiq` and `serror`), `UserVector`, `UserTrapFn`, `UserExit` and the exception classes;
+//!   no other crate but `core`, no `#[path]`. A path is read the same with a `::` before it.
 //! - L2 (the lock): the class match's catch-all arm is `kernel::trap::unknown` and nothing
 //!   else, every other pattern is exception classes; the vector match has no catch-all.
 //! - L3 (R2): no function pointer type, no `dyn`, no call that registers (`install*`,
 //!   `register*`, `set_*`).
-//! - S1 (N14-D1): the image's root, `sys/stand/main.rs`, has `#![deny(unsafe_code)]`; exactly one
-//!   `allow(unsafe_code)` under `sys/stand/`, on the item `#[unsafe(no_mangle)] pub extern "C" fn
-//!   kernel_start`, pinned by `const _: KernelStartFn = kernel_start;`; no other `unsafe` token, no
-//!   `extern` block, no `export_name`, `link_section`, `link_name`, `naked` or `used`, no assembly.
-//! - S2: of `abi` the image names only `abi::sysent::INFO` and `abi::arch::current::CHILD_RETURN`;
-//!   of `kernel` only `kernel::base::init::start` and its two argument types (`AbiInfo` and
-//!   `kernel::base::vers::Vers`); of `hal` only `hal::boot::LoaderArgs` and `KernelStartFn`; no
-//!   other crate but `core` and, for the host's `main`, `std`. No `as` in a `use`, no glob.
-//! - S3: no `loop`, `while` or `for`; no `if`, `match` or `else` but in the host's `main` (the one
-//!   under `#[cfg(not(target_os = "none"))]`, in no kernel image); no cell, atomic or lock type, no
-//!   `dyn`, no `static` but of type `AbiInfo` or `Vers`.
-//! - S4: the image depends on `abi`, `entry`, `hal` and `kernel` only, and no crate under `sys/`
-//!   depends on it. `build.rs`, a program of the build's host, is outside S1 to S3.
+//! - S1 (N14-D1), `boot.rs`: exactly one `allow(unsafe_code)`, on the item
+//!   `#[unsafe(no_mangle)] extern "C" fn kernel_start`, pinned by `const _: KernelStartFn =
+//!   kernel_start;`; no other `unsafe` token, no `extern` block, no `export_name`,
+//!   `link_section`, `link_name`, `naked` or `used`, no assembly.
+//! - S2: of `abi` it names only `abi::sysent::INFO` and `abi::arch::current::CHILD_RETURN`; of
+//!   `kernel` only `kernel::base::init::start` and `AbiInfo`; of `hal` only
+//!   `hal::boot::LoaderArgs` and `KernelStartFn`; nothing else, not even this crate's own modules. No
+//!   `as` in a `use`, no glob, no `extern crate`, no `#[path]`, no `mod`.
+//! - S3: no `loop`, `while` or `for`, no `if`, `match` or `else`; no cell, atomic or lock type, no
+//!   `dyn`, no macro, no `static` but of type `AbiInfo`.
+//! - M1, the root: its items are `mod arch;`, `mod boot;` and the host's `main`, the one under
+//!   `#[cfg(not(target_os = "none"))]`, in no kernel image; that `main` may branch and name
+//!   `std`, and nothing more.
 //! - H7 (`hal-check`, R1): `Arrival`, `SyncTrap` and `IdRead` are named outside `sys/hal/` only
-//!   under `sys/entry/` and in `sys/kernel/trap.rs`; the registration's names (`set_handler`,
+//!   under `sys/entry/arch/` and in `sys/kernel/trap.rs`; the registration's names (`set_handler`,
 //!   `SyscallFn`, `HandlerInfo`, `abi_init`, `TrapHandler`) nowhere under `sys/`.
 //! - H8 (`hal-check`, R1 and R3): each `handle_el0_*` of `hal`'s `exception.S` holds exactly one
 //!   `bl entry_user_trap`; no `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0`,
 //!   `arm_cpu_fiq_el0` function and no `do_ast` macro under `sys/hal/`; the symbol appears under
 //!   `sys/` only at its definition and as a `bl` operand in `hal`'s `.S` files; it is one of
-//!   the two external symbols `hal`'s assembly references (`HAL_EXTERNALS`), with the image's
-//!   `kernel_start`, which `_start` calls (N9.10, decision 74), each only by `bl`: exactly one
+//!   the two external symbols `hal`'s assembly references (`HAL_EXTERNALS`), with `kernel_start`,
+//!   which `_start` calls (N9.10, decision 74), each only by `bl` and each named in Rust in its own
+//!   file of `sys/entry/` alone (decision 75): exactly one
 //!   `bl kernel_start` in the whole of `hal`, in arm64's `start.S` and outside a macro, and the
 //!   name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
 //!   script. No name above `hal` is reached by a data word (`.quad` and its kin), a literal
@@ -78,40 +85,39 @@ use crate::unsafereport::{Tok, lex_pos, matching};
 
 /// The crate's directory.
 const ENTRY_DIR: &str = "sys/entry/";
-/// The image crate's manifest, the one that may depend on `entry`.
-const IMAGE_MANIFEST: &str = "sys/stand/Cargo.toml";
-/// The image's binary, the one file outside `entry` that names it.
-const IMAGE_MAIN: &str = "sys/stand/main.rs";
-/// The image crate's directory.
-const IMAGE_DIR: &str = "sys/stand/";
-/// The image's build script, a program of the host.
-const IMAGE_BUILD: &str = "sys/stand/build.rs";
-/// The dependencies the image may have (S4).
-const IMAGE_DEPS: [&str; 4] = ["abi", "entry", "hal", "kernel"];
-/// The paths of the other crates the image may name (S2).
-const IMAGE_PATHS: [&str; 9] = [
+/// The crate's root.
+const ROOT_FILE: &str = "sys/entry/main.rs";
+/// The trap's file: the one that exports [`SYMBOL`].
+const TRAP_FILE: &str = "sys/entry/arch/arm64/trap.rs";
+/// The directory of the trap's files, the only ones of the crate that may name a trap's tokens (H7).
+const TRAP_DIR: &str = "sys/entry/arch/";
+/// The boot's file: the one that exports [`START_SYMBOL`].
+const BOOT_FILE: &str = "sys/entry/boot.rs";
+/// The crate's build script, a program of the host.
+const BUILD_FILE: &str = "sys/entry/build.rs";
+/// The paths of the other crates `boot.rs` may name (S2).
+const BOOT_PATHS: [&str; 8] = [
     "abi::sysent::INFO",
     "abi::sysent::INFO::syscalls",
     "abi::sysent::INFO::native",
     "abi::arch::current::CHILD_RETURN",
     "kernel::base::init::start",
     "kernel::base::init::AbiInfo",
-    "kernel::base::vers::Vers",
     "hal::boot::LoaderArgs",
     "hal::boot::KernelStartFn",
 ];
-/// The types a `static` of the image may have (S3): what it gives the kernel.
-const IMAGE_STATICS: [&str; 2] = ["AbiInfo", "Vers"];
-/// The one symbol `hal`'s assembly calls.
+/// The type a `static` of `boot.rs` may have (S3): what it gives the kernel.
+const BOOT_STATIC: &str = "AbiInfo";
+/// The symbol `hal`'s EL0 handlers call, a trap's.
 const SYMBOL: &str = "entry_user_trap";
-/// The image's first function, which `hal`'s `_start` calls (decision 74).
+/// The boot's symbol, which `hal`'s `_start` calls (decision 74).
 const START_SYMBOL: &str = "kernel_start";
 /// The one file of `hal` that calls [`START_SYMBOL`], once.
 const START_FILE: &str = "sys/hal/arch/arm64/start.S";
 /// The symbols above `hal` its assembly may name: two for good, each only as a `bl` operand.
 pub const HAL_EXTERNALS: [&str; 2] = [SYMBOL, START_SYMBOL];
 /// The dependencies `entry` may have.
-const ENTRY_DEPS: [&str; 4] = ["abi", "hal", "kernel", "sysdefs"];
+const ENTRY_DEPS: [&str; 3] = ["abi", "hal", "kernel"];
 /// The paths of `hal` `entry` may name (E5): types and the exception classes (`EXCP_`).
 const HAL_PATHS: [&str; 5] = [
     "hal::arch::arm64::usertrap::Arrival",
@@ -125,8 +131,8 @@ const HAL_METHODS: [&str; 3] = ["irq", "fiq", "serror"];
 /// The one path of `abi` `entry` may name.
 const ABI_PATH: &str = "abi::arch::current::svc";
 /// The roots a path in `entry` may start with.
-const ROOTS: [&str; 10] = [
-    "abi", "kernel", "hal", "sysdefs", "core", "crate", "super", "self", "Self", "clippy",
+const ROOTS: [&str; 9] = [
+    "abi", "kernel", "hal", "core", "crate", "super", "self", "Self", "clippy",
 ];
 /// The lock's table (L2): every exception class the class match names, with the one call its
 /// arm makes (and an argument its body must hold, `true` or `false` for an abort's `exe`).
@@ -189,8 +195,7 @@ pub(crate) fn entry_check(root: &Path) -> Result<()> {
         return Err(format!("entry-check: no {ENTRY_DIR} (decision 56)").into());
     }
     let tree = load(root)?;
-    let mut findings = check_entry(&tree);
-    findings.extend(check_image(&tree));
+    let findings = check_entry(&tree);
     for f in &findings {
         println!("error: {f}");
     }
@@ -199,10 +204,10 @@ pub(crate) fn entry_check(root: &Path) -> Result<()> {
     }
     let n = tree.keys().filter(|k| k.starts_with(ENTRY_DIR)).count();
     println!(
-        "entry-check: {n} files of sys/entry/; E1-E5 and the lock (L1-L3) hold: no assembly, nothing names entry but the image, one exported function and no other unsafe, no state, the matches closed, abi only through svc, kernel only through kernel::trap, hal only through Arrival, UserVector, UserTrapFn, UserExit and the classes"
+        "entry-check: {n} files of sys/entry/; E1-E5, M1 and the lock (L1-L3) hold: no assembly, nothing names entry, two exported functions, each in its own file, and no other unsafe, no state, the matches closed, a trap goes to abi only through svc, to kernel only through kernel::trap, to hal only through Arrival, UserVector, UserTrapFn, UserExit and the classes"
     );
     println!(
-        "entry-check: sys/stand/, the image; S1-S4 hold: kernel_start's attribute its one unsafe, no logic, no state, of the other crates only what kernel::base::init::start takes"
+        "entry-check: {BOOT_FILE}, the boot; S1-S3 hold: kernel_start's attribute its one unsafe, no logic, no state, of the other crates only what kernel::base::init::start takes"
     );
     Ok(())
 }
@@ -254,26 +259,44 @@ fn finding(path: &str, line: usize, message: impl Into<String>) -> Finding {
     }
 }
 
-/// E1 to E5 and L1 to L3 over `tree`.
+/// E1 to E5, M1, L1 to L3 and S1 to S3 over `tree`.
 pub(crate) fn check_entry(tree: &Tree) -> Vec<Finding> {
     let mut out = Vec::new();
     let door = door_fns(tree, &mut out);
     let allows = allows_under(tree, ENTRY_DIR);
-    if allows != 1 {
+    if allows != 2 {
         out.push(finding(
-            "sys/entry/lib.rs",
+            ROOT_FILE,
             1,
-            format!("E3: {allows} allow(unsafe_code) under sys/entry/; exactly one, on the exported item"),
+            format!("E3: {allows} allow(unsafe_code) under sys/entry/; exactly two, on the exported items"),
         ));
     }
-    if !pinned_under(tree, ENTRY_DIR, "UserTrapFn", SYMBOL) {
-        out.push(finding(
-            "sys/entry/lib.rs",
-            1,
-            format!(
-                "E3: no `const _: UserTrapFn = {SYMBOL};` (the signature hal's assembly assumes)"
-            ),
-        ));
+    for (rule, file, ty, symbol) in [
+        ("E3", TRAP_FILE, "UserTrapFn", SYMBOL),
+        ("S1", BOOT_FILE, "KernelStartFn", START_SYMBOL),
+    ] {
+        let allows = allows_under(tree, file);
+        if allows != 1 {
+            out.push(finding(
+                file,
+                1,
+                format!(
+                    "{rule}: {allows} allow(unsafe_code) in {file}; exactly one, on `{symbol}`"
+                ),
+            ));
+        }
+        if !pinned_under(tree, file, ty, symbol) {
+            out.push(finding(
+                file,
+                1,
+                format!(
+                    "{rule}: no `const _: {ty} = {symbol};` (the signature hal's assembly assumes)"
+                ),
+            ));
+        }
+    }
+    if !tree.contains_key(ROOT_FILE) {
+        out.push(finding(ROOT_FILE, 1, "M1: the crate has no root here"));
     }
     for (path, text) in tree {
         let in_entry = path.starts_with(ENTRY_DIR);
@@ -286,17 +309,19 @@ pub(crate) fn check_entry(tree: &Tree) -> Vec<Finding> {
         } else if path.ends_with("Cargo.toml") {
             check_manifest(path, text, &mut out);
         } else if path.ends_with(".rs") {
-            if in_entry {
-                check_entry_rs(path, text, &door, &mut out);
-            } else {
-                check_other_rs(path, text, &mut out);
+            match path.as_str() {
+                BUILD_FILE => check_build_rs(path, text, &mut out),
+                BOOT_FILE => check_boot_rs(path, text, &mut out),
+                ROOT_FILE => check_root_rs(path, text, &door, &mut out),
+                _ if in_entry => check_entry_rs(path, text, &door, &mut out),
+                _ => check_other_rs(path, text, &mut out),
             }
         }
     }
     out
 }
 
-/// The `allow(unsafe_code)`s of the `.rs` files under `dir`.
+/// The `allow(unsafe_code)`s of the `.rs` files under `dir` (or of the file `dir`).
 fn allows_under(tree: &Tree, dir: &str) -> usize {
     tree.iter()
         .filter(|(k, _)| k.starts_with(dir) && k.ends_with(".rs"))
@@ -312,7 +337,7 @@ fn allows_under(tree: &Tree, dir: &str) -> usize {
         .sum()
 }
 
-/// Whether a `.rs` file under `dir` holds the exported function `symbol` to `ty`:
+/// Whether a `.rs` file under `dir` (or the file `dir`) holds the exported function `symbol` to `ty`:
 /// `const _: <ty> = <symbol>;`.
 fn pinned_under(tree: &Tree, dir: &str, ty: &str, symbol: &str) -> bool {
     tree.iter()
@@ -342,79 +367,111 @@ fn denies_unsafe(toks: &[Tok]) -> bool {
     })
 }
 
-/// S1 to S4 over `tree`: the image's crate.
-pub(crate) fn check_image(tree: &Tree) -> Vec<Finding> {
-    let mut out = Vec::new();
-    let allows = allows_under(tree, IMAGE_DIR);
-    if allows != 1 {
-        out.push(finding(
-            IMAGE_MAIN,
-            1,
-            format!("S1: {allows} allow(unsafe_code) under {IMAGE_DIR}; exactly one, on the exported item"),
-        ));
-    }
-    if !pinned_under(tree, IMAGE_DIR, "KernelStartFn", START_SYMBOL) {
-        out.push(finding(
-            IMAGE_MAIN,
-            1,
-            format!("S1: no `const _: KernelStartFn = {START_SYMBOL};` (the signature hal's _start assumes)"),
-        ));
-    }
-    for (path, text) in tree {
-        if path.ends_with("Cargo.toml") {
-            check_image_manifest(path, text, &mut out);
-        } else if path.starts_with(IMAGE_DIR) && path.ends_with(".S") {
-            out.push(finding(
-                path,
-                1,
-                "S1: an assembly file in the image's crate",
-            ));
-        } else if path.starts_with(IMAGE_DIR) && path.ends_with(".rs") && path != IMAGE_BUILD {
-            check_image_rs(path, text, &mut out);
-        }
-    }
-    out
-}
+/// The root's items that are no `main`: its two modules.
+const ROOT_MODS: [&str; 2] = ["arch", "boot"];
 
-/// S4: what the image depends on, and that nothing depends on it.
-fn check_image_manifest(path: &str, text: &str, out: &mut Vec<Finding>) {
-    let mut dependencies = false;
-    for (i, line) in text.lines().enumerate() {
-        let t = line.trim();
-        let key = if let Some(section) = t.strip_prefix('[') {
-            let section = section.trim_matches(['[', ']']);
-            dependencies = section.ends_with("dependencies");
-            match section.rsplit_once("dependencies.") {
-                Some((_, name)) => name,
-                None => continue,
+/// M1 and, outside the host's `main`, E1 to E5 on the crate's root.
+fn check_root_rs(path: &str, text: &str, door: &BTreeSet<String>, out: &mut Vec<Finding>) {
+    let lx = lex_pos(text);
+    let toks = &lx.toks;
+    let line = |k: usize| lx.lines.get(k).copied().unwrap_or(0);
+    if !denies_unsafe(toks) {
+        out.push(finding(
+            path,
+            1,
+            "E3: the root has no #![deny(unsafe_code)]",
+        ));
+    }
+    let main = host_main(toks);
+    if main.is_empty() {
+        out.push(finding(
+            path,
+            1,
+            "M1: the root has no host's `main` under #[cfg(not(target_os = \"none\"))]",
+        ));
+    }
+    // The root without the host's `main` is held as any file of the trap's door is.
+    let mut rest = toks.clone();
+    let mut lines = lx.lines.clone();
+    rest.drain(main.clone());
+    lines.drain(main.clone());
+    check_entry_toks(path, &rest, &lines, door, out);
+    let mut depth = 0i32;
+    for (k, t) in rest.iter().enumerate() {
+        match t {
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => depth -= 1,
+            Tok::Ident(w) if w == "path" => out.push(finding(
+                path,
+                lines.get(k).copied().unwrap_or(0),
+                "M1: a `#[path]` in the root: its modules are this crate's files",
+            )),
+            Tok::Ident(w) if depth == 0 => {
+                let module = |k: usize| ROOT_MODS.iter().any(|m| id_at(&rest, k, m));
+                let ok = w == "mod" && module(k + 1) && rest.get(k + 2) == Some(&Tok::Punct(';'))
+                    || k >= 1 && id(&rest[k - 1], "mod") && module(k);
+                if !ok {
+                    out.push(finding(
+                        path,
+                        lines.get(k).copied().unwrap_or(0),
+                        format!("M1: `{w}`: the root's items are `mod arch;`, `mod boot;` and the host's `main`"),
+                    ));
+                }
             }
-        } else if dependencies && !t.is_empty() && !t.starts_with('#') {
-            t.split(['=', '.', ' ']).next().unwrap_or("")
-        } else {
-            continue;
-        };
-        if path == IMAGE_MANIFEST && !IMAGE_DEPS.contains(&key) {
+            _ => {}
+        }
+    }
+    // The host's `main`: in no kernel image, so it may branch and name `std`; nothing more.
+    for k in main.clone() {
+        let Tok::Ident(w) = &toks[k] else { continue };
+        let bad = matches!(
+            w.as_str(),
+            "unsafe" | "extern" | "allow" | "use" | "static" | "loop" | "while" | "for" | "dyn"
+        ) || matches!(w.as_str(), "asm" | "global_asm" | "include" | "macro_rules")
+            && toks.get(k + 1) == Some(&Tok::Punct('!'));
+        if bad {
             out.push(finding(
                 path,
-                i + 1,
-                format!("S4: the image depends on `{key}`; only abi, entry, hal and kernel"),
+                line(k),
+                format!("M1: `{w}` in the host's `main`"),
             ));
-        } else if path != IMAGE_MANIFEST && key == "stand" {
+        }
+    }
+    for (k, full) in paths(&toks[main.clone()]) {
+        if !full.starts_with("std::") {
             out.push(finding(
                 path,
-                i + 1,
-                "S4: nothing depends on the image's crate",
+                line(main.start + k),
+                format!("M1: `{full}`: the host's `main` names only std"),
             ));
         }
     }
 }
 
-/// The tokens of the host's `main` of the image's root, `#[cfg(not(target_os = "none"))] fn main`:
-/// it is in no kernel image, so S3 lets it branch. Empty when `path` has none.
-fn host_main(path: &str, toks: &[Tok]) -> std::ops::Range<usize> {
-    if path != IMAGE_MAIN {
-        return 0..0;
+/// E1 and E3 on the build script, a program of the host that no rule on the image's code reaches:
+/// no assembly, no `unsafe`, no text of another file compiled in.
+fn check_build_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
+    let lx = lex_pos(text);
+    for (k, t) in lx.toks.iter().enumerate() {
+        let Tok::Ident(w) = t else { continue };
+        let bang = lx.toks.get(k + 1) == Some(&Tok::Punct('!'));
+        let rule = match w.as_str() {
+            "asm" | "global_asm" if bang => "E1",
+            "unsafe" => "E3",
+            "include" if bang => "E3",
+            _ => continue,
+        };
+        out.push(finding(
+            path,
+            lx.lines.get(k).copied().unwrap_or(0),
+            format!("{rule}: `{w}` in entry's build script"),
+        ));
     }
+}
+
+/// The tokens of the host's `main` of the root, `#[cfg(not(target_os = "none"))] fn main`: it is
+/// in no kernel image, so M1 lets it branch. Empty when there is none.
+fn host_main(toks: &[Tok]) -> std::ops::Range<usize> {
     let head = lex_pos("#[cfg(not(target_os = \"none\"))]\nfn main() {").toks;
     let Some(start) = toks.windows(head.len()).position(|w| w == head) else {
         return 0..0;
@@ -432,31 +489,28 @@ fn host_main(path: &str, toks: &[Tok]) -> std::ops::Range<usize> {
     start..end
 }
 
-/// S1 to S3 on one of the image's `.rs` files.
-fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
+/// E2's `pub` and S1 to S3 on the boot's file.
+fn check_boot_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
     let lx = lex_pos(text);
     let toks = &lx.toks;
     let line = |k: usize| lx.lines.get(k).copied().unwrap_or(0);
     let p = |k: usize, c: char| toks.get(k) == Some(&Tok::Punct(c));
-    if path == IMAGE_MAIN && !denies_unsafe(toks) {
-        out.push(finding(
-            path,
-            1,
-            "S1: the root has no #![deny(unsafe_code)]",
-        ));
-    }
-    let host_main = host_main(path, toks);
     let mut in_use = false;
     for (k, t) in toks.iter().enumerate() {
         match t {
             Tok::Punct(';') => in_use = false,
             Tok::Punct('*') if in_use => {
-                out.push(finding(path, line(k), "S2: a glob import in the image"));
+                out.push(finding(
+                    path,
+                    line(k),
+                    "S2: a glob import in the boot's file",
+                ));
             }
             _ => {}
         }
         let Tok::Ident(w) = t else { continue };
         let msg = match w.as_str() {
+            "pub" => Some("E2: a `pub` item in the boot's file (nothing names it)".into()),
             "use" => {
                 in_use = true;
                 None
@@ -466,7 +520,10 @@ fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
                     && id_at(toks, k + 2, "no_mangle")
                     && exports(toks, k, START_SYMBOL)) =>
             {
-                Some("S1: `unsafe` in the image but the export's `#[unsafe(no_mangle)]`".into())
+                Some(
+                    "S1: `unsafe` in the boot's file but the export's `#[unsafe(no_mangle)]`"
+                        .into(),
+                )
             }
             "allow" if p(k + 1, '(') && id_at(toks, k + 2, "unsafe_code") => {
                 (!exports(toks, k, START_SYMBOL)).then(|| {
@@ -477,32 +534,38 @@ fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
                 if p(k + 1, '{')
                     || matches!(toks.get(k + 1), Some(Tok::Str(_))) && p(k + 2, '{') =>
             {
-                Some("S1: an extern block in the image".into())
+                Some("S1: an extern block in the boot's file".into())
             }
             "export_name" | "link_section" | "link_name" | "naked" | "used"
                 if k >= 1 && (p(k - 1, '[') || p(k - 1, '(')) =>
             {
-                Some(format!("S1: `{w}` in the image"))
+                Some(format!("S1: `{w}` in the boot's file"))
             }
-            "global_asm" | "asm" if p(k + 1, '!') => Some(format!("S1: {w}! in the image")),
-            "extern" if id_at(toks, k + 1, "crate") && !id_at(toks, k + 2, "entry") => {
-                Some("S2: an `extern crate` but entry's in the image".into())
+            "global_asm" | "asm" if p(k + 1, '!') => Some(format!("S1: {w}! in the boot's file")),
+            "path" if p(k + 1, '=') => Some("S2: a `#[path]` in the boot's file".into()),
+            // Its file would be held to the trap's rules, and could name `super::start`.
+            "mod" => Some("S2: a `mod` in the boot's file (its one file)".into()),
+            "macro_rules" => Some("S3: `macro_rules` in the boot's file (no macro)".into()),
+            _ if p(k + 1, '!') && matches!(toks.get(k + 2), Some(Tok::Punct('(' | '[' | '{'))) => {
+                Some(format!(
+                    "S3: the macro `{w}!` in the boot's file (no macro)"
+                ))
             }
-            "as" if in_use => Some("S2: a renamed import in the image".into()),
-            "loop" | "while" | "for" => Some(format!("S3: `{w}` in the image (no logic)")),
-            "if" | "match" | "else" if !host_main.contains(&k) => {
-                Some(format!("S3: `{w}` in the image (no logic)"))
+            "extern" if id_at(toks, k + 1, "crate") => {
+                Some("S2: an `extern crate` in the boot's file".into())
+            }
+            "as" if in_use => Some("S2: a renamed import in the boot's file".into()),
+            "loop" | "while" | "for" | "if" | "match" | "else" => {
+                Some(format!("S3: `{w}` in the boot's file (no logic)"))
             }
             "dyn" | "Cell" | "RefCell" | "UnsafeCell" | "OnceStatic" | "Mutexed" | "Rwlocked" => {
-                Some(format!("S3: `{w}` in the image (no state)"))
+                Some(format!("S3: `{w}` in the boot's file (no state)"))
             }
-            a if a.starts_with("Atomic") => Some(format!("S3: `{w}` in the image (no state)")),
-            "static"
-                if !(p(k + 2, ':')
-                    && IMAGE_STATICS.iter().any(|ty| id_at(toks, k + 3, ty))
-                    && p(k + 4, '=')) =>
-            {
-                Some("S3: a `static` in the image but of type AbiInfo or Vers".into())
+            a if a.starts_with("Atomic") => {
+                Some(format!("S3: `{w}` in the boot's file (no state)"))
+            }
+            "static" if !(p(k + 2, ':') && id_at(toks, k + 3, BOOT_STATIC) && p(k + 4, '=')) => {
+                Some("S3: a `static` in the boot's file but of type AbiInfo".into())
             }
             _ => None,
         };
@@ -511,16 +574,11 @@ fn check_image_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
         }
     }
     for (k, full) in paths(toks) {
-        let ok = match full.split("::").next().unwrap_or("") {
-            "abi" | "kernel" | "hal" => IMAGE_PATHS.contains(&full.as_str()),
-            "core" | "std" | "crate" | "super" | "self" | "clippy" => true,
-            _ => false,
-        };
-        if !ok {
+        if !BOOT_PATHS.contains(&full.as_str()) {
             out.push(finding(
                 path,
                 line(k),
-                format!("S2: `{full}`: the image names only what kernel::base::init::start takes and hal's two boot types"),
+                format!("S2: `{full}`: boot.rs names only what kernel::base::init::start takes and hal's two boot types"),
             ));
         }
     }
@@ -530,45 +588,48 @@ fn id(t: &Tok, s: &str) -> bool {
     matches!(t, Tok::Ident(w) if w == s)
 }
 
-/// E2: who depends on `entry`, and what `entry` depends on.
+/// E2: nothing depends on `entry`, under its name, a renamed one or by its path; and what `entry`
+/// depends on, in a `[dependencies]` table of any kind or a table of its own.
 fn check_manifest(path: &str, text: &str, out: &mut Vec<Finding>) {
-    let mut section = String::new();
+    let own = path == "sys/entry/Cargo.toml";
+    let mut dependencies = false;
     for (i, line) in text.lines().enumerate() {
         let t = line.trim();
-        if t.starts_with('[') {
-            section = t.trim_matches(|c| c == '[' || c == ']').to_string();
-            if section.ends_with("dependencies.entry") && path != IMAGE_MANIFEST {
-                out.push(finding(
-                    path,
-                    i + 1,
-                    "E2: only the image crate depends on entry",
-                ));
+        let key = if let Some(section) = t.strip_prefix('[') {
+            let section = section.trim_matches(['[', ']']);
+            match section.rsplit_once("dependencies.") {
+                Some((_, name)) => {
+                    dependencies = false;
+                    name
+                }
+                None => {
+                    dependencies = section.ends_with("dependencies");
+                    continue;
+                }
             }
+        } else if t.is_empty() || t.starts_with('#') {
             continue;
-        }
-        if !section.ends_with("dependencies") || t.starts_with('#') || t.is_empty() {
-            continue;
-        }
-        let key = t.split(['=', '.', ' ']).next().unwrap_or("");
-        if path == "sys/entry/Cargo.toml" {
-            if !ENTRY_DEPS.contains(&key) {
-                out.push(finding(
-                    path,
-                    i + 1,
-                    format!("E2: entry depends on `{key}`; only abi, hal, kernel and sysdefs"),
-                ));
-            }
-        } else if key == "entry" && path != IMAGE_MANIFEST {
+        } else if dependencies {
+            t.split(['=', '.', ' ']).next().unwrap_or("")
+        } else {
+            ""
+        };
+        let named = key == "entry"
+            || t.contains("package = \"entry\"")
+            || t.contains("path") && t.contains("/entry\"");
+        if own && !key.is_empty() && !ENTRY_DEPS.contains(&key) {
             out.push(finding(
                 path,
                 i + 1,
-                "E2: only the image crate depends on entry",
+                format!("E2: entry depends on `{key}`; only abi, hal and kernel"),
             ));
+        } else if !own && named {
+            out.push(finding(path, i + 1, "E2: nothing depends on entry"));
         }
     }
 }
 
-/// E2 outside `entry`: no `entry::` path, no `extern crate entry` but the image's.
+/// E2 outside `entry`: no `entry::` path, no `extern crate entry`.
 fn check_other_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
     let lx = lex_pos(text);
     let toks = &lx.toks;
@@ -581,17 +642,16 @@ fn check_other_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
         }
         let path_start = !(k >= 2 && sep(k - 2)) && sep(k + 1);
         let extern_crate = k >= 2 && id(&toks[k - 1], "crate") && id(&toks[k - 2], "extern");
-        if path_start || extern_crate && path != IMAGE_MAIN {
+        if path_start || extern_crate {
             out.push(finding(
                 path,
                 lx.lines.get(k).copied().unwrap_or(0),
-                "E2: entry is named outside sys/entry/ (only the image's binary may, `extern crate entry as _`)",
+                "E2: entry is named outside sys/entry/",
             ));
         }
     }
 }
 
-/// E1 to E5 and the lock on one of `entry`'s `.rs` files.
 /// The `pub fn`s of `kernel::trap` (`sys/kernel/trap.rs`), the only kernel functions `entry`
 /// may name (b); a `pub use` there, which would widen the door, is a finding.
 fn door_fns(tree: &Tree, out: &mut Vec<Finding>) -> BTreeSet<String> {
@@ -619,18 +679,25 @@ fn door_fns(tree: &Tree, out: &mut Vec<Finding>) -> BTreeSet<String> {
     fns
 }
 
+/// E1 to E5 and the lock on one of the trap's `.rs` files.
 fn check_entry_rs(path: &str, text: &str, door: &BTreeSet<String>, out: &mut Vec<Finding>) {
     let lx = lex_pos(text);
-    let toks = &lx.toks;
-    let line = |k: usize| lx.lines.get(k).copied().unwrap_or(0);
-    let p = |k: usize, c: char| toks.get(k) == Some(&Tok::Punct(c));
-    if path == "sys/entry/lib.rs" && !denies_unsafe(toks) {
-        out.push(finding(
-            path,
-            1,
-            "E3: the root has no #![deny(unsafe_code)]",
-        ));
+    check_entry_toks(path, &lx.toks, &lx.lines, door, out);
+    if path.ends_with("/trap.rs") {
+        check_matches(path, &lx.toks, &lx.lines, out);
     }
+}
+
+/// E1 to E5, L1 and L3 on `toks`, each token's line in `lines`.
+fn check_entry_toks(
+    path: &str,
+    toks: &[Tok],
+    lines: &[usize],
+    door: &BTreeSet<String>,
+    out: &mut Vec<Finding>,
+) {
+    let line = |k: usize| lines.get(k).copied().unwrap_or(0);
+    let p = |k: usize, c: char| toks.get(k) == Some(&Tok::Punct(c));
     for (k, t) in toks.iter().enumerate() {
         let Tok::Ident(w) = t else { continue };
         let msg = match w.as_str() {
@@ -667,6 +734,10 @@ fn check_entry_rs(path: &str, text: &str, door: &BTreeSet<String>, out: &mut Vec
                 })
             }
             "as" => Some("E5: `as` in entry (no alias of a token, no cast)".to_string()),
+            // Another file's rules are not this one's: the build script has almost none.
+            "path" if p(k + 1, '=') => {
+                Some("E5: a `#[path]` in entry (a module is the file of its name)".to_string())
+            }
             "macro_use" | "macro_rules" => Some(format!("E5: `{w}` in entry (no macro)")),
             m if p(k + 1, '!')
                 && matches!(toks.get(k + 2), Some(Tok::Punct('(' | '[' | '{')))
@@ -709,9 +780,6 @@ fn check_entry_rs(path: &str, text: &str, door: &BTreeSet<String>, out: &mut Vec
     for (k, full) in paths(toks) {
         check_path(path, line(k), &full, door, out);
     }
-    if path.ends_with("/trap.rs") {
-        check_matches(path, toks, &lx.lines, out);
-    }
 }
 
 fn id_at(toks: &[Tok], k: usize, s: &str) -> bool {
@@ -737,8 +805,13 @@ fn exports(toks: &[Tok], mut k: usize, symbol: &str) -> bool {
         && id_at(toks, k + 3, symbol)
 }
 
-/// Every path a file names, with the index of its first token: plain `a::b::c` and the leaves
-/// of `use` trees (`use a::{b, c::d}` gives `a::b` and `a::c::d`).
+/// The keywords that a path from the crates' root may follow, `return ::a::b`: no part of it.
+const BEFORE_A_PATH: [&str; 7] = ["return", "break", "in", "if", "else", "match", "while"];
+
+/// Every path a file names, with the index of its first token: plain `a::b::c`, also with a `::`
+/// before it, which is the same path here, and the leaves of `use` trees (`use a::{b, c::d}` gives
+/// `a::b` and `a::c::d`). A name after a type in angle brackets, `<T>::f`, is `<_>::f`: the type's
+/// own path is read by itself.
 fn paths(toks: &[Tok]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let sep = |k: usize| {
@@ -756,8 +829,16 @@ fn paths(toks: &[Tok]) -> Vec<(usize, String)> {
             continue;
         }
         if let Tok::Ident(w) = &toks[k]
+            && !sep(k + 1)
+            && k >= 3
+            && sep(k - 2)
+            && toks[k - 3] == Tok::Punct('>')
+        {
+            out.push((k, format!("<_>::{w}")));
+        }
+        if let Tok::Ident(w) = &toks[k]
             && sep(k + 1)
-            && !(k >= 2 && sep(k - 2))
+            && !BEFORE_A_PATH.contains(&w.as_str())
         {
             let mut full = w.clone();
             let mut j = k + 1;
@@ -832,7 +913,7 @@ fn check_path(
 ) {
     let root = full.split("::").next().unwrap_or("");
     if !ROOTS.contains(&root) {
-        if root.chars().next().is_some_and(char::is_uppercase) && !TYPE_PATHS.contains(&full) {
+        if root.starts_with(|c: char| c == '<' || c.is_uppercase()) && !TYPE_PATHS.contains(&full) {
             out.push(finding(
                 path,
                 line,
@@ -842,7 +923,7 @@ fn check_path(
             out.push(finding(
                 path,
                 line,
-                format!("E5: `{full}`: entry names abi, kernel, hal, sysdefs and core only"),
+                format!("E5: `{full}`: entry names abi, kernel, hal and core only"),
             ));
         }
         return;
@@ -1048,6 +1129,16 @@ fn catch_all_pat(pat: &[Tok]) -> bool {
             || matches!(&pat[0], Tok::Ident(w) if w.chars().next().is_some_and(char::is_lowercase)))
 }
 
+/// The file of `sys/entry/` that defines `symbol`, one of [`HAL_EXTERNALS`], the only Rust that
+/// names it.
+fn home_of(symbol: &str) -> &'static str {
+    if symbol == START_SYMBOL {
+        BOOT_FILE
+    } else {
+        TRAP_FILE
+    }
+}
+
 /// H7 and H8 over `tree`.
 pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -1076,7 +1167,7 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                     Tok::Ident(w)
                         if !in_hal
                             && TOKENS.contains(&w.as_str())
-                            && !path.starts_with(ENTRY_DIR)
+                            && !path.starts_with(TRAP_DIR)
                             && path != "sys/kernel/trap.rs" =>
                     {
                         out.push(finding(
@@ -1098,18 +1189,15 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                         ));
                     }
                     Tok::Ident(w)
-                        if w == SYMBOL
-                            && !(path.starts_with(ENTRY_DIR)
+                        if HAL_EXTERNALS.contains(&w.as_str())
+                            && !(path == home_of(w)
                                 && k >= 1
-                                && id(&toks[k - 1], "fn"))
-                            && !(path.starts_with(ENTRY_DIR)
-                                && k >= 1
-                                && toks[k - 1] == Tok::Punct('=')) =>
+                                && (id(&toks[k - 1], "fn") || toks[k - 1] == Tok::Punct('='))) =>
                     {
                         out.push(finding(
                             path,
                             line,
-                            format!("H8: `{SYMBOL}` named in Rust outside its definition"),
+                            format!("H8: `{w}` named in Rust outside its definition"),
                         ));
                     }
                     Tok::Str(s) if s.contains(SYMBOL) => {
@@ -1117,13 +1205,6 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                             path,
                             line,
                             format!("H8: a string names `{SYMBOL}`"),
-                        ));
-                    }
-                    Tok::Ident(w) if in_hal && w == START_SYMBOL => {
-                        out.push(finding(
-                            path,
-                            line,
-                            format!("H8: `{START_SYMBOL}` named in hal's Rust"),
                         ));
                     }
                     Tok::Str(s) if in_hal && s.contains(START_SYMBOL) => {
@@ -1432,24 +1513,30 @@ mod tests {
     /// `hal`'s `start.S`, with its one call and the names its data words may have.
     const GOOD_START: &str = "/* calls kernel_start */\n_start:\n\tadrp\tx0, pagetable\n\tadd\tx0, x0, :lo12:pagetable\n\tbl\tkernel_start\n.Lbss:\n\t.quad\t__bss_start\nesym:\t.xword\tend\n\t.quad\t{MAIR}, 0x10\npagetable:\n\t.byte\t\\c, 0, 0\n";
 
-    /// The image's root, with its one export.
-    const GOOD_IMAGE: &str = "#![cfg_attr(target_os = \"none\", no_std)]\n#![deny(unsafe_code)]\nmod vers;\nextern crate entry as _;\n\
-        use hal::boot::{KernelStartFn, LoaderArgs};\nuse kernel::base::init::{AbiInfo, start};\nuse crate::vers::VERS;\n\
-        static ABI: AbiInfo = AbiInfo { syscalls: abi::sysent::INFO.syscalls, child_return: abi::arch::current::CHILD_RETURN };\n\
-        #[allow(unsafe_code, reason = \"x\")]\n#[unsafe(no_mangle)]\npub extern \"C\" fn kernel_start(args: LoaderArgs) -> ! {\n start(args, &ABI, &VERS)\n}\n\
-        const _: KernelStartFn = kernel_start;\nfn main() { std::process::exit(2); }\n";
+    /// The crate's root: two modules and the host's `main`.
+    const GOOD_ROOT: &str = "#![cfg_attr(target_os = \"none\", no_std)]\n#![cfg_attr(target_os = \"none\", no_main)]\n#![deny(unsafe_code)]\n\
+        #[cfg(all(target_os = \"none\", target_arch = \"aarch64\"))]\nmod arch;\nmod boot;\n\
+        #[cfg(not(target_os = \"none\"))]\nfn main() {\n eprintln!(\"bsd\");\n std::process::exit(2);\n}\n";
 
-    /// A tree that holds every rule: entry's root, its exported function and match, the image,
-    /// hal's handler.
+    /// The boot's file, with its one export.
+    const GOOD_BOOT: &str = "use hal::boot::{KernelStartFn, LoaderArgs};\nuse kernel::base::init::{AbiInfo, start};\n\
+        static ABI: AbiInfo = AbiInfo { syscalls: abi::sysent::INFO.syscalls, child_return: abi::arch::current::CHILD_RETURN };\n\
+        #[allow(unsafe_code, reason = \"x\")]\n#[unsafe(no_mangle)]\nextern \"C\" fn kernel_start(args: LoaderArgs) -> ! {\n start(args, &ABI)\n}\n\
+        const _: KernelStartFn = kernel_start;\n";
+
+    /// The crate's build script.
+    const GOOD_BUILD: &str = "#[allow(clippy::panic)]\nfn main() { for x in std::env::vars() { if true { panic!() } } }\n";
+
+    /// A tree that holds every rule: entry's root, its two exported functions and the
+    /// match, hal's handlers.
     fn good() -> Tree {
         let mut t = Tree::new();
-        t.insert(
-            "sys/entry/lib.rs".into(),
-            "#![no_std]\n#![deny(unsafe_code)]\nmod arch;\n".into(),
-        );
+        t.insert(ROOT_FILE.into(), GOOD_ROOT.into());
+        t.insert(BOOT_FILE.into(), GOOD_BOOT.into());
+        t.insert(BUILD_FILE.into(), GOOD_BUILD.into());
         t.insert(
             "sys/entry/Cargo.toml".into(),
-            "[package]\nname = \"entry\"\n[dependencies]\nabi = { path = \"../abi\" }\nhal = { path = \"../hal\" }\nkernel = { path = \"../kernel\" }\nsysdefs.workspace = true\n".into(),
+            "[package]\nname = \"entry\"\n[dependencies]\nabi = { path = \"../abi\" }\nhal = { path = \"../hal\" }\nkernel = { path = \"../kernel\" }\n[lints]\nworkspace = true\n".into(),
         );
         t.insert(
             "sys/entry/arch/arm64/trap.rs".into(),
@@ -1466,14 +1553,9 @@ mod tests {
                 .into(),
         );
         t.insert(
-            IMAGE_MANIFEST.into(),
-            "[dependencies]\nabi = { path = \"../abi\" }\nentry = { path = \"../entry\" }\nhal.workspace = true\nkernel = { path = \"../kernel\" }\n[lints]\nworkspace = true\n".into(),
-        );
-        t.insert(
             "sys/kernel/trap.rs".into(),
             "pub fn begin() {}\npub fn undefined() {}\npub fn sve() {}\npub fn fpu() {}\npub fn bti() {}\npub fn msr() {}\npub fn fpac() {}\npub fn svc() {}\npub fn udata_abort() {}\npub fn pc_align() {}\npub fn sp_align() {}\npub fn breakpoint() {}\npub fn single_step() {}\npub fn unknown() {}\npub fn leave() {}\npub fn exit() {}\nfn hidden() {}\n".into(),
         );
-        t.insert(IMAGE_MAIN.into(), GOOD_IMAGE.into());
         t.insert(
             "sys/hal/arch/arm64/exception.S".into(),
             "handle_el0_sync:\n\tmov\tx0, sp\n\tbl\tentry_user_trap\n\tb\thal_user_return\nhal_user_return:\n\tbl\thal_user_return\n\tb\t1f\n1:\n".into(),
@@ -1489,7 +1571,6 @@ mod tests {
     fn rules(t: &Tree) -> Vec<String> {
         check_entry(t)
             .into_iter()
-            .chain(check_image(t))
             .chain(check_hal(t))
             .map(|f| f.message.split(':').next().unwrap_or("").to_string())
             .collect()
@@ -1536,22 +1617,49 @@ mod tests {
         fails("E2", |t| {
             t.insert("sys/kernel/x.rs".into(), "fn f() { entry::x(); }\n".into());
         });
-        fails("E2", |t| {
-            t.insert(
-                "sys/hal/Cargo.toml".into(),
-                "[dependencies]\nentry = { path = \"../entry\" }\n".into(),
-            );
-        });
-        fails("E2", |t| {
-            let s = t.get_mut("sys/entry/Cargo.toml").unwrap();
-            s.push_str("libkern.workspace = true\n");
-        });
+        // No file outside the crate names it any more, whoever builds the image.
+        for path in ["sys/kernel/x.rs", "sys/stand/main.rs"] {
+            fails("E2", |t| {
+                t.insert(path.into(), "extern crate entry as _;\n".into());
+            });
+        }
+        for text in [
+            "[dependencies]\nentry = { path = \"../entry\" }\n",
+            "[dependencies]\nentry.workspace = true\n",
+            "[dependencies.entry]\npath = \"../x\"\n",
+            "[dependencies.x]\npath = \"../entry\"\n",
+            "[build-dependencies]\nx = { package = \"entry\", path = \"../y\" }\n",
+        ] {
+            for path in ["sys/hal/Cargo.toml", "sys/stand/Cargo.toml"] {
+                fails("E2", |t| {
+                    t.insert(path.into(), text.into());
+                });
+            }
+        }
+    }
+
+    /// What the crate depends on: S4 of decision 74's image, now its own.
+    #[test]
+    fn e2_the_crates_dependencies() {
+        for text in [
+            "[dependencies]\nlibkern.workspace = true\n",
+            "[dependencies]\nbsd = { path = \"../bsd\" }\n",
+            "[dependencies]\nsysdefs.workspace = true\n",
+            "[dependencies.sysdefs]\npath = \"../x\"\n",
+            "[build-dependencies]\ncc = \"1\"\n",
+            "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n",
+        ] {
+            fails("E2", |t| {
+                let s = t.get_mut("sys/entry/Cargo.toml").unwrap();
+                s.push_str(text);
+            });
+        }
     }
 
     #[test]
     fn e3_one_unsafe_the_export() {
         fails("E3", |t| {
-            let s = t.get_mut("sys/entry/lib.rs").unwrap();
+            let s = t.get_mut(ROOT_FILE).unwrap();
             *s = s.replace("#![deny(unsafe_code)]", "#![forbid(missing_docs)]");
         });
         fails("E3", |t| {
@@ -1616,6 +1724,74 @@ mod tests {
                 "fn h() { libkern::x(); }\nfn do_el0_sync(a",
             )
         });
+    }
+
+    /// The path from the crates' root, `::kernel::..`, is the path without the `::`, wherever it
+    /// is, and a call through a type in brackets is no way round the names either.
+    #[test]
+    fn e5_a_path_from_the_root_is_the_path() {
+        for body in [
+            "::kernel::base::init::main();",
+            "let _ = 1 > ::kernel::base::init::main();",
+            "match 1 { _ => ::kernel::base::init::main() }",
+            "return ::kernel::base::init::main();",
+            "::abi::sysent::INFO;",
+            "::hal::cpu::intr::intr_disable();",
+            "<Arrival>::new(1);",
+            "<::hal::arch::arm64::usertrap::Arrival>::new(1);",
+        ] {
+            fails("E5/L1", |t| {
+                let s = t.entry("sys/entry/arch/arm64/x.rs".into()).or_default();
+                s.push_str(&format!("fn g() {{ {body} }}\n"));
+            });
+        }
+        fails("E5/L1", |t| {
+            edit_trap(
+                t,
+                "fn do_el0_sync(a",
+                "use ::kernel::base::init::main;\nfn do_el0_sync(a",
+            )
+        });
+        fails("E5", |t| {
+            edit_trap(
+                t,
+                "fn do_el0_sync(a",
+                "fn h() { ::sysdefs::x(); }\nfn do_el0_sync(a",
+            )
+        });
+        fails("E5", |t| {
+            edit_trap(
+                t,
+                "fn do_el0_sync(a",
+                "fn h() { sysdefs::x(); }\nfn do_el0_sync(a",
+            )
+        });
+        // What the door has stays open with the `::`.
+        let mut t = good();
+        t.insert(
+            "sys/entry/arch/arm64/x.rs".into(),
+            "fn g() { ::kernel::trap::leave(); }\n".into(),
+        );
+        assert_eq!(rules(&t), Vec::<String>::new());
+    }
+
+    /// No file of the trap's door takes another file in under its own rules.
+    #[test]
+    fn e5_no_path_attribute() {
+        for (path, attr) in [
+            (TRAP_FILE, "#[path = \"../../build.rs\"]"),
+            ("sys/entry/arch/mod.rs", "#[path = \"../build.rs\"]"),
+            (
+                "sys/entry/arch/arm64/x.rs",
+                "#[cfg_attr(all(), path = \"../../boot.rs\")]",
+            ),
+        ] {
+            fails("E5", |t| {
+                t.entry(path.into())
+                    .or_default()
+                    .push_str(&format!("{attr}\nmod b;\n"));
+            });
+        }
     }
 
     #[test]
@@ -1730,123 +1906,245 @@ mod tests {
         });
     }
 
-    /// `good()` with `from` replaced by `to` in the image's root breaks `rule`.
-    fn image_fails(rule: &str, from: &str, to: &str) {
-        fails(rule, |t| {
-            assert!(GOOD_IMAGE.contains(from), "{from}");
-            t.insert(IMAGE_MAIN.into(), GOOD_IMAGE.replacen(from, to, 1));
-        });
-    }
-
+    /// Two `allow(unsafe_code)`, each on its own export in its own file: a third anywhere, a
+    /// missing one, or either export in the other's file fails.
     #[test]
-    fn s1_the_images_one_unsafe_is_its_export() {
-        image_fails("S1", "#![deny(unsafe_code)]\n", "");
-        image_fails("S1", "#[allow(unsafe_code, reason = \"x\")]\n", "");
-        image_fails(
-            "S1",
-            "fn main() {",
-            "#[allow(unsafe_code)]\nfn main() { unsafe { x() };",
-        );
-        image_fails("S1", "fn main() {", "fn main() { unsafe { x() };");
-        image_fails("S1", "fn main() {", "#[unsafe(no_mangle)]\nfn main() {");
-        image_fails("S1", "const _: KernelStartFn = kernel_start;", "");
-        image_fails("S1", "fn main() {", "extern \"C\" { fn f(); }\nfn main() {");
-        image_fails("S1", "fn main() {", "#[used]\nfn main() {");
-        image_fails("S1", "fn main() {", "global_asm!(\"nop\");\nfn main() {");
-        fails("S1", |t| {
-            t.insert("sys/stand/x.S".into(), "nop\n".into());
-        });
-    }
-
-    #[test]
-    fn s2_the_images_names() {
-        for to in [
-            "fn main() { kernel::base::init::main();",
-            "fn main() { kernel::base::vers::set(&VERS);",
-            "fn main() { abi::sysent::SYSENT;",
-            "fn main() { hal::cpu::intr::disable();",
-            "fn main() { sysdefs::base::param::PAGE_SIZE;",
-            "use kernel::base::init as i;\nfn main() {",
-            "use kernel::base::init::*;\nfn main() {",
-            "extern crate kernel as k;\nfn main() {",
+    fn e3_each_export_in_its_own_file() {
+        // A third, in each file of the crate, a new one included.
+        for path in [
+            ROOT_FILE,
+            BOOT_FILE,
+            BUILD_FILE,
+            TRAP_FILE,
+            "sys/entry/arch/arm64/mod.rs",
+            "sys/entry/x.rs",
         ] {
-            image_fails("S2", "fn main() {", to);
+            fails("E3", |t| {
+                t.entry(path.into())
+                    .or_default()
+                    .push_str("#[allow(unsafe_code)]\nfn g() {}\n");
+            });
         }
-        fails("S2", |t| {
-            t.insert(
-                "sys/stand/vers.rs".into(),
-                "use kernel::base::vers::{Vers, get};\n".into(),
-            );
+        // A third export, of a third name, in either file.
+        let third = "#[allow(unsafe_code)]\n#[unsafe(no_mangle)]\nextern \"C\" fn third() {}\n";
+        for (rule, path) in [("E3", TRAP_FILE), ("S1", BOOT_FILE)] {
+            fails(rule, |t| t.get_mut(path).unwrap().push_str(third));
+        }
+        // Either export moved into the other file (still two in the crate).
+        let boot = "#[allow(unsafe_code)]\n#[unsafe(no_mangle)]\nextern \"C\" fn kernel_start(args: LoaderArgs) -> ! { x(args) }\nconst _: KernelStartFn = kernel_start;\n";
+        let mut t = good();
+        t.get_mut(TRAP_FILE).unwrap().push_str(boot);
+        t.insert(BOOT_FILE.into(), String::new());
+        let r = rules(&t);
+        for rule in ["E3", "S1", "H8"] {
+            assert!(r.iter().any(|x| x == rule), "{rule}: {r:?}");
+        }
+        let trap = "#[allow(unsafe_code)]\n#[unsafe(no_mangle)]\nextern \"C\" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit { x(a) }\nconst _: UserTrapFn = entry_user_trap;\n";
+        let mut t = good();
+        t.get_mut(BOOT_FILE).unwrap().push_str(trap);
+        t.insert(TRAP_FILE.into(), String::new());
+        let r = rules(&t);
+        for rule in ["E3", "S1", "H7", "H8"] {
+            assert!(r.iter().any(|x| x == rule), "{rule}: {r:?}");
+        }
+        // The two exchanged, each whole: two in the crate, one in each file.
+        let mut t = good();
+        let (a, b) = (t[BOOT_FILE].clone(), t[TRAP_FILE].clone());
+        t.insert(TRAP_FILE.into(), a);
+        t.insert(BOOT_FILE.into(), b);
+        let r = rules(&t);
+        for rule in ["E3", "S1", "H8"] {
+            assert!(r.iter().any(|x| x == rule), "{rule}: {r:?}");
+        }
+        // One of them missing.
+        fails("S1", |t| {
+            t.remove(BOOT_FILE);
+        });
+        fails("E3", |t| {
+            t.remove(TRAP_FILE);
+        });
+    }
+
+    /// `good()` with `text` at the end of the boot's file breaks `rule`.
+    fn boot_fails(rule: &str, text: &str) {
+        fails(rule, |t| t.get_mut(BOOT_FILE).unwrap().push_str(text));
+    }
+
+    /// `good()` with `from` replaced by `to` in `path` breaks `rule`.
+    fn edit_fails(rule: &str, path: &str, from: &str, to: &str) {
+        fails(rule, |t| {
+            let s = t.get_mut(path).unwrap();
+            assert!(s.contains(from), "{from}");
+            *s = s.replacen(from, to, 1);
         });
     }
 
     #[test]
-    fn s3_the_image_has_no_state_and_no_logic() {
-        for to in [
-            "fn main() { loop {}",
-            "static N: u32 = 0;\nfn main() {",
-            "static N: Vers<Cell<u8>> = X;\nfn main() {",
-            "fn f(x: &dyn Fn()) {}\nfn main() {",
-            "fn f(x: AtomicU32) {}\nfn main() {",
+    fn s1_the_boots_one_unsafe_is_its_export() {
+        edit_fails(
+            "S1",
+            BOOT_FILE,
+            "#[allow(unsafe_code, reason = \"x\")]\n",
+            "",
+        );
+        edit_fails(
+            "S1",
+            BOOT_FILE,
+            "const _: KernelStartFn = kernel_start;",
+            "",
+        );
+        for text in [
+            "#[allow(unsafe_code)]\nfn g() { unsafe { x() }; }\n",
+            "fn g() { unsafe { x() }; }\n",
+            "#[unsafe(no_mangle)]\nfn g() {}\n",
+            "extern \"C\" { fn f(); }\n",
+            "#[used]\nfn g() {}\n",
+            "global_asm!(\"nop\");\n",
         ] {
-            image_fails("S3", "fn main() {", to);
+            boot_fails("S1", text);
+        }
+        fails("E1", |t| {
+            t.insert("sys/entry/x.S".into(), "nop\n".into());
+        });
+        boot_fails("E2", "pub fn g() {}\n");
+        boot_fails("E2", "pub(crate) fn g() {}\n");
+    }
+
+    #[test]
+    fn s2_the_boots_names() {
+        for text in [
+            "fn g() { kernel::base::init::main(); }\n",
+            "fn g() { kernel::base::vers::VERSION; }\n",
+            "fn g() { kernel::trap::leave(); }\n",
+            "fn g() { abi::sysent::SYSENT; }\n",
+            "fn g() { abi::arch::current::svc(x); }\n",
+            "fn g() { hal::cpu::intr::disable(); }\n",
+            "use hal::arch::arm64::usertrap::Arrival;\n",
+            "fn g() { sysdefs::base::param::PAGE_SIZE; }\n",
+            "fn g() { std::process::exit(2); }\n",
+            "fn g() { crate::arch::x(); }\n",
+            "use super::arch;\n",
+            "use kernel::base::init as i;\n",
+            "use kernel::base::init::*;\n",
+            "extern crate kernel as k;\n",
+            "extern crate entry as _;\n",
+            "#[path = \"../x.rs\"]\nmod x;\n",
+            "mod x;\n",
+            "mod x { }\n",
+            "fn g() { ::kernel::base::init::main(); }\n",
+            "fn g() -> u32 { match 1 { _ => ::kernel::base::init::main() } }\n",
+            "fn g() { <LoaderArgs>::new(1); }\n",
+        ] {
+            boot_fails("S2", text);
+        }
+    }
+
+    #[test]
+    fn s3_the_boot_has_no_state_and_no_logic() {
+        for text in [
+            "fn g() { loop {} }\n",
+            "static N: u32 = 0;\n",
+            "static N: AbiInfo<Cell<u8>> = X;\n",
+            "static mut N: AbiInfo = X;\n",
+            "fn f(x: &dyn Fn()) {}\n",
+            "fn f(x: AtomicU32) {}\n",
+            "fn g() { if true {} }\n",
+            "fn g() { boom!(); }\n",
+            "macro_rules! m { () => {} }\n",
+        ] {
+            boot_fails("S3", text);
         }
         // A branch in the function the machine starts, of each kind.
         for to in [
-            "-> ! {\n if args.x { start(args, &ABI, &VERS) }",
+            "-> ! {\n if args.x { start(args, &ABI) }",
             "-> ! {\n match args.x { _ => {} }",
-            "-> ! {\n let Some(_) = args.x else { start(args, &ABI, &VERS) };",
+            "-> ! {\n let Some(_) = args.x else { start(args, &ABI) };",
         ] {
-            image_fails("S3", "-> ! {", to);
+            edit_fails("S3", BOOT_FILE, "-> ! {", to);
         }
-        // The host's `main` is in no image and may branch; a `main` without its `cfg` may not,
-        // nor may what follows the host's.
-        let branches = "fn main() { if true { match 1 { _ => {} } }";
-        let host = format!("#[cfg(not(target_os = \"none\"))]\n{branches}");
-        let mut t = good();
-        t.insert(
-            IMAGE_MAIN.into(),
-            GOOD_IMAGE.replacen("fn main() {", &host, 1),
+        // The host's `main` is the root's: under the same `cfg`, the boot's file has none.
+        boot_fails(
+            "S3",
+            "#[cfg(not(target_os = \"none\"))]\nfn main() { if true {} }\n",
         );
-        assert_eq!(rules(&t), Vec::<String>::new());
-        image_fails("S3", "fn main() {", branches);
-        fails("S3", |t| {
-            let text = GOOD_IMAGE.replacen("fn main() {", &host, 1);
-            t.insert(IMAGE_MAIN.into(), text + "fn f() { if true {} }\n");
-        });
-        // The build script is a program of the host.
-        let mut t = good();
-        t.insert(
-            IMAGE_BUILD.into(),
-            "fn main() { for x in std::env::vars() {} }\n".into(),
-        );
-        assert_eq!(rules(&t), Vec::<String>::new());
     }
 
+    /// The root: two modules and the host's `main`, which is in no image and may branch.
     #[test]
-    fn s4_the_images_dependencies() {
-        for (path, text) in [
-            (
-                IMAGE_MANIFEST,
-                "[dependencies]\nbsd = { path = \"../bsd\" }\n",
-            ),
-            (IMAGE_MANIFEST, "[dependencies.sysdefs]\npath = \"../x\"\n"),
-            (
-                "sys/kernel/Cargo.toml",
-                "[dependencies]\nstand = { path = \"../stand\" }\n",
-            ),
+    fn m1_the_root() {
+        let cfg = "#[cfg(not(target_os = \"none\"))]\n";
+        let mut t = good();
+        *t.get_mut(ROOT_FILE).unwrap() = GOOD_ROOT.replacen(
+            "fn main() {",
+            "fn main() { if true { match 1 { _ => {} } }",
+            1,
+        );
+        assert_eq!(rules(&t), Vec::<String>::new());
+        // Without its `cfg` it is an image's function; and there must be one.
+        edit_fails("M1", ROOT_FILE, cfg, "");
+        edit_fails("M1", ROOT_FILE, "mod boot;", "mod boot;\nmod more;");
+        edit_fails("M1", ROOT_FILE, "mod boot;", "mod boot { }");
+        edit_fails(
+            "M1",
+            ROOT_FILE,
+            "mod boot;",
+            "#[path = \"../x.rs\"]\nmod boot;",
+        );
+        for text in [
+            "fn f() {}\n",
+            "use kernel::trap::leave;\n",
+            "const N: u32 = 0;\n",
+            "extern crate kernel;\n",
+            "#[cfg(not(target_os = \"none\"))]\nfn f() {}\n",
         ] {
-            fails("S4", |t| {
-                t.insert(path.into(), text.into());
-            });
+            fails("M1", |t| t.get_mut(ROOT_FILE).unwrap().push_str(text));
+        }
+        for (rule, text) in [
+            ("E1", "core::arch::global_asm!(\"nop\");\n"),
+            ("E2", "pub fn f() {}\n"),
+            ("E3", "fn f() { unsafe { x() } }\n"),
+            ("E4/L3", "static N: u32 = 0;\n"),
+            ("E4", "fn f() { loop {} }\n"),
+            ("E5", "include!(\"../x.rs\");\n"),
+            ("E5/L1", "fn f() { kernel::base::init::start(x); }\n"),
+        ] {
+            fails(rule, |t| t.get_mut(ROOT_FILE).unwrap().push_str(text));
+        }
+        // The host's `main` does nothing else.
+        for to in [
+            "fn main() { unsafe { x() };",
+            "fn main() { loop {}",
+            "fn main() { kernel::trap::leave();",
+            "fn main() { global_asm!(\"nop\");",
+        ] {
+            edit_fails("M1", ROOT_FILE, "fn main() {", to);
+        }
+        fails("M1", |t| {
+            t.remove(ROOT_FILE);
+        });
+    }
+
+    /// The build script is a program of the host, with no assembly and no `unsafe`.
+    #[test]
+    fn the_build_script() {
+        for (rule, text) in [
+            ("E1", "fn f() { asm!(\"nop\") }\n"),
+            ("E3", "fn f() { unsafe { x() } }\n"),
+            ("E3", "include!(\"../x.rs\");\n"),
+        ] {
+            fails(rule, |t| t.get_mut(BUILD_FILE).unwrap().push_str(text));
         }
     }
 
     #[test]
     fn h7_the_tokens_and_the_registration() {
-        fails("H7", |t| {
-            t.insert("sys/kernel/sig/x.rs".into(), "fn f(a: Arrival) {}\n".into());
-        });
+        for path in ["sys/kernel/sig/x.rs", "sys/entry/boot.rs", "sys/entry/x.rs"] {
+            fails("H7", |t| {
+                t.entry(path.into())
+                    .or_default()
+                    .push_str("fn f(a: Arrival) {}\n");
+            });
+        }
         fails("H7", |t| {
             t.insert(
                 "sys/hal/syscall.rs".into(),
@@ -1909,9 +2207,9 @@ mod tests {
         rules(&t)
     }
 
-    /// `_start`'s call of the image is `hal`'s one mention of `kernel_start`.
+    /// `_start`'s call is `hal`'s one mention of `kernel_start`.
     #[test]
-    fn h8_the_images_first_function_is_called_once() {
+    fn h8_the_boots_function_is_called_once() {
         let mut t = good();
         t.insert(
             START_FILE.into(),
@@ -1972,8 +2270,19 @@ mod tests {
             )
             .is_empty()
         );
-        // Outside hal, the image defines it.
-        assert!(h8_with(IMAGE_MAIN, "fn kernel_start() {}\n").is_empty());
+        // In Rust, its own file alone names it, where it is defined; so with the trap's.
+        for name in HAL_EXTERNALS {
+            for path in ["sys/kernel/x.rs", "sys/abi/lib.rs", ROOT_FILE] {
+                let r = h8_with(path, &format!("fn f() {{ {name}(); }}\n"));
+                assert!(r.iter().any(|x| x == "H8"), "{path}: {r:?}");
+                let r = h8_with(path, &format!("fn {name}() {{}}\n"));
+                assert!(r.iter().any(|x| x == "H8"), "{path}: {r:?}");
+            }
+        }
+        for (path, name) in [(BOOT_FILE, SYMBOL), (TRAP_FILE, START_SYMBOL)] {
+            let r = h8_with(path, &format!("const _: X = {name};\n"));
+            assert!(r.iter().any(|x| x == "H8"), "{path}: {r:?}");
+        }
     }
 
     /// No name above `hal` has its address stored or computed by `hal`'s assembly, the two it

@@ -4,16 +4,55 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "EmiBSD entry: the classification of a trap from userland behind the one symbol hal's EL0 handlers call, calling abi, kernel::trap and hal downward; safe Rust with no assembly, one #[unsafe(no_mangle)] its only unsafe, no pub item, no state, no registration (decisions 56 and 58, docs/ENTRY.md)"
+description = "EmiBSD entry: the kernel's binary (/bsd) and the one door by which hal's assembly enters Rust above it, for a trap from userland (its classification, calling abi, kernel::trap and hal downward) and for the boot (one call of kernel::base::init::start); safe Rust with no assembly, two #[unsafe(no_mangle)] its only unsafe, no pub item, no logic beyond the trap's match, no registration (decisions 56, 58 and 75, docs/ENTRY.md)"
+build = "build.rs"
 publish = false
 
-[lib]
-path = "lib.rs"
+# The kernel file keeps OpenBSD's name: target/<triple>/<profile>/bsd is what every recipe boots.
+[[bin]]
+name = "bsd"
+path = "main.rs"
+bench = false
+doc = false
+
+# OpenBSD's options as this configuration (GENERIC) has them: each one is a forward to the crate
+# that reads it, whose Cargo.toml says what it changes. No `multiprocessor`: the kernel is
+# MULTIPROCESSOR code only (decision 40).
+[features]
+default = ["boot_config", "ffs", "ffs2", "kmemstats", "quota", "ufs_dirhash", "mfs", "tmpfs", "msdosfs", "cd9660", "udf", "nfsclient", "nfsserver", "fuse", "ext2fs", "wsdisplay_compat_usl", "wsdisplay_compat_rawkbd"]
+boot_config = ["kernel/boot_config"]         # `option BOOT_CONFIG` -> `boot -c`, the UKC> prompt
+diagnostic = ["kernel/diagnostic"]           # `option DIAGNOSTIC` -> KASSERT(9) in the kernel, hal and the crypto primitives
+debug = ["kernel/debug"]                     # `option DEBUG` -> KDASSERT(9)
+kmemstats = ["hal/kmemstats"]                # `option KMEMSTATS` -> malloc(9)'s statistics
+pool_debug = ["hal/pool_debug"]              # `option POOL_DEBUG` -> pool(9)'s pool_debug = 1
+ffs = ["kernel/ffs"]                         # `option FFS`
+ffs2 = ["ffs", "kernel/ffs2"]                # `option FFS2`
+quota = ["ffs", "kernel/quota"]              # `option QUOTA`
+ufs_dirhash = ["ffs", "kernel/ufs_dirhash"]  # `option UFS_DIRHASH`
+mfs = ["ffs", "kernel/mfs"]                  # `option MFS`
+ext2fs = ["ffs", "kernel/ext2fs"]            # `option EXT2FS`
+tmpfs = ["kernel/tmpfs"]                     # `option TMPFS` (commented out in GENERIC, on here)
+msdosfs = ["kernel/msdosfs"]                 # `option MSDOSFS`
+cd9660 = ["kernel/cd9660"]                   # `option CD9660`
+udf = ["kernel/udf"]                         # `option UDF`
+fuse = ["kernel/fuse"]                       # `option FUSE`
+nfsclient = ["kernel/nfsclient"]             # `option NFSCLIENT`
+nfsserver = ["kernel/nfsserver"]             # `option NFSSERVER`
+syscall_debug = ["kernel/syscall_debug"]     # `option SYSCALL_DEBUG`
+tcp_sack_debug = ["kernel/tcp_sack_debug"]   # `option TCP_SACK_DEBUG`
+scsiterse = ["kernel/scsiterse"]             # `option SCSITERSE`
+wsemul_dumb = ["kernel/wsemul_dumb"]         # `option WSEMUL_DUMB`
+wsemul_no_vt100 = ["kernel/wsemul_no_vt100"] # `option WSEMUL_NO_VT100`
+wsdisplay_compat_usl = ["kernel/wsdisplay_compat_usl"]       # `option WSDISPLAY_COMPAT_USL`
+wsdisplay_compat_rawkbd = ["kernel/wsdisplay_compat_rawkbd"] # `option WSDISPLAY_COMPAT_RAWKBD`
+miniroot = ["hal/miniroot"]                  # `option MINIROOTSIZE` -> bsd.rd's ramdisk image ($EMIBSD_MINIROOTSIZE sectors, filled by `cargo xtask rdsetroot`)
+qemu = ["kernel/qemu"]                       # not OpenBSD's: the emulator's exits and the boot self-tests
 
 [dependencies]
-# Decisions 56 and 58: entry calls down into abi (a system call), kernel (kernel::trap) and hal
-# (the Arrival's interrupt, FIQ and SError, the exit token); only the image crate names entry
-# (`cargo xtask entry-check` E2).
+# Decisions 56, 58 and 75: entry calls down into abi (a system call; the table's facts for the
+# boot), kernel (kernel::trap, kernel::base::init) and hal (the Arrival's interrupt, FIQ and
+# SError, the exit token, the boot's two types). These three and nothing else, and no crate names
+# entry (`cargo xtask entry-check`, E2).
 abi = { path = "../abi" }
 hal = { path = "../hal" }
 kernel = { path = "../kernel" }

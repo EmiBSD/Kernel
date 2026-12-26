@@ -31,7 +31,7 @@
 - The inside changes, subsystem by subsystem. The goal is zero `unsafe` in the kernel: the
   crates `sys/kernel/` and `sys/abi/` carry `#![forbid(unsafe_code)]` at their roots, `sys/hal/`
   is the only crate with `unsafe` blocks and assembly (the hardware and the runtime, every site
-  proved; `sys/entry/` carries one `unsafe` attribute, on the symbol it exports), and the LZ
+  proved; `sys/entry/` carries two `unsafe` attributes, on the symbols it exports), and the LZ
   tree is replaced and deleted ([docs/ZERO_UNSAFE.md](docs/ZERO_UNSAFE.md) section 0, the
   plan since 2026-10-16), with idiomatic ownership and measured performance. N1 settled
   the type idioms on leaves that were already almost free of `unsafe` (libkern 10 -> 10, libz
@@ -50,7 +50,7 @@
   | `kernel` | every decision of the operating system, its own types | 0 |
   | `hal` | Hardware Abstraction Layer: the hardware and the runtime (locks, pools, owned memory, the user copy), with a safe API | the only one |
   | `lib` | `libkern` and `libz`, the leaves below `hal` | 10 |
-  | `stand` | the kernel image: the function that the boot entry calls, and the build's identity | 1 attribute |
+  | `entry` | the kernel image, `/bsd`, and the one door by which `hal`'s assembly enters Rust above it: a trap from userland, classified, and the boot | 2 attributes |
   | `bsd` | what is left of the LandingZone tree: an empty crate since N9.14, deleted by N9.15 | 0 |
 
 ## Where it sits
@@ -73,7 +73,7 @@ whole picture, and every decision that crosses repositories, is in
 
 The module view of the one architecture diagram ([docs/ZERO_UNSAFE.md](docs/ZERO_UNSAFE.md)
 section 0.1, which stays the source), as the tree is laid out since 2026-11-26 (`entry/` added by
-decisions 56 and 58): `sys/` holds nine directories, each one purpose. The dependencies point down only; `bsd` (the LZ tree, empty since N9.14) is deleted
+decisions 56 and 58, the kernel image since decision 75): `sys/` holds eight directories, each one purpose. The dependencies point down only; `bsd` (the LZ tree, empty since N9.14) is deleted
 at N9 and the bridges reach zero. Each `kernel` group names the milestone that moves its code
 (section 0.8); `arch/amd64` is frozen from N4 and homologated at N10.
 
@@ -88,9 +88,10 @@ flowchart TB
         A3["bytes ⇄ the kernel's types · errno from Result"]
     end
 
-    subgraph ENTRY["sys/entry · entry · safe Rust, deny(unsafe) · one exported symbol, its attribute the one allowed unsafe · classification only, no state, nothing registered"]
+    subgraph ENTRY["sys/entry · entry · the kernel image, /bsd · safe Rust, deny(unsafe) · two exported symbols, their attributes the only unsafe allowed · no state, nothing registered"]
         direction LR
         E1["entry_user_trap: the vector slot, then the closed match on the exception class"]
+        E2["kernel_start: the boot, one call of the kernel's start"]
     end
 
     subgraph K["sys/kernel · kernel · forbid(unsafe) · every decision of the OS"]
@@ -128,9 +129,9 @@ flowchart TB
     M["hardware · QEMU arm64 / amd64, real machines"]
 
     U -->|"svc, fault, interrupt: the trap"| HAL
-    HAL -->|"one link-time symbol, from its assembly"| ENTRY
+    HAL -->|"two link-time symbols, from its assembly: a trap, the boot"| ENTRY
     ENTRY -->|"a system call"| ABI
-    ENTRY -->|"kernel::trap: fault, signal, the work before the return"| K
+    ENTRY -->|"kernel::trap: fault, signal, the work before the return · the kernel's start, once"| K
     ENTRY -->|"interrupt · the exit token"| HAL
     ABI -->|"kernel::api"| K
     K -->|"safe API"| HAL
@@ -144,7 +145,7 @@ flowchart TB
 The trap enters in `hal`'s vectors, because they are assembly: `hal` saves the program's
 registers, interprets nothing userland sends, and its four EL0 handlers call one symbol of
 `entry`, resolved when the image is linked; `hal` stores no pointer to it (decisions 56 and
-58). `entry` classifies the trap and calls down: `abi` for a system call, `kernel::trap` for a
+58). `hal`'s boot code calls the crate's other symbol, `kernel_start`, once (decision 75). `entry` classifies the trap and calls down: `abi` for a system call, `kernel::trap` for a
 fault, a signal and the work before the return, `hal` for an interrupt, and it returns the exit
 token `hal` gave the kernel, with which `hal` restores the registers. Nothing on that path is
 registered by `abi`. `abi` reads OpenBSD's convention and calls `kernel::api`, and the kernel
@@ -478,7 +479,7 @@ The test image's root password is in docs/SETUP.md ("The test image's login").
 - Generic code reaches the hardware only through `hal`'s safe functions; what a machine decides
   is in `sys/kernel/{base,dev,ddb}/arm64/`, picked by `target_arch` at compile time.
 - One kernel crate, `kernel`, because its subsystems call each other; the hardware (`hal`), the
-  ABI (`abi`), the trap entry (`entry`), the image (`stand`) and the leaves (`sys/lib/`) are crates of their own.
+  ABI (`abi`), the image with the trap's and the boot's entry (`entry`) and the leaves (`sys/lib/`) are crates of their own.
 - The userland is OpenBSD's C, cross-compiled unmodified with clang, on an ffs ramdisk
   made by OpenBSD's own makefs(8). So the kernel must speak OpenBSD's system call ABI exactly.
 - `#![no_std]`, stable Rust only. No `static mut`. Every `unsafe` block has a `// SAFETY:` comment.
@@ -500,7 +501,7 @@ its call sites changed; `redesigned`), and the `unsafe` totals against the basel
 `lz-origin` ([unsafe-budget.toml](unsafe-budget.toml), which `just ci` enforces).
 
 <!-- lz:begin -->
-_Generated by `cargo xtask lz status --write` against LandingZone e8249449d905: 1222 modules (795 `forbid` of 795 non-core, 190 core, 237 frozen), 8651 function rows, 140 extras, 0 dropped._
+_Generated by `cargo xtask lz status --write` against LandingZone e8249449d905: 1221 modules (794 `forbid` of 794 non-core, 190 core, 237 frozen), 8651 function rows, 141 extras, 0 dropped._
 
 | Subsystem | inherited | adapted | redesigned | total | non-core | forbid |
 |---|---:|---:|---:|---:|---:|---:|
@@ -516,8 +517,8 @@ _Generated by `cargo xtask lz status --write` against LandingZone e8249449d905: 
 | lib/libsa | 35 | 7 | 0 | 42 | 0 | 0 |
 | lib/libz | 2 | 2 | 10 | 14 | 14 | 14 |
 | lib/sysdefs | 0 | 0 | 118 | 118 | 118 | 118 |
-| stand | 16 | 3 | 1 | 20 | 1 | 1 |
-| **total** | 279 | 82 | 861 | 1222 | 795 | 795 |
+| stand | 16 | 3 | 0 | 19 | 0 | 0 |
+| **total** | 279 | 82 | 860 | 1221 | 794 | 794 |
 
 Core (`unsafe-core.toml`): 190 modules, 888 `unsafe`, budget 888.
 <!-- lz:end -->
@@ -568,12 +569,12 @@ sys/                    nine directories, one purpose each
   kernel/               crate `kernel`: every decision of the OS, #![forbid(unsafe_code)]
                         proc/ sched/ sig/ time/ file/ tty/ base/ dev/ vm/ fs/ net/ netinet/ netinet6/ crypto/
   abi/                  crate `abi`: OpenBSD's system call interface, translation only, forbid
-  entry/                crate `entry`: classifies every trap from userland and calls down; one exported symbol, no assembly
+  entry/                crate `entry`: the kernel image, and the one door from hal's assembly: classifies every trap from
+                        userland and calls down (arch/), starts the kernel at the boot (boot.rs); two exported symbols, no assembly
   hal/                  crate `hal`: the hardware and the runtime, the only `unsafe`
                         sync/ mem/ ds/ cpu/ vm/ dev/ arch/
   lib/                  leaf crates, forbid: sysdefs/ (OpenBSD's types, constants and
                         shared structures), libkern/, libz/
-  stand/                crate `stand`: the kernel image, `kernel_start` and the build's identity
   bsd/                  package `bsd`: what is left of the LandingZone tree, an empty crate, deleted by N9.15
   frozen/               LZ's amd64 tree, ntfs and the drivers arm64 does not configure, in no crate until N10
   boot/                 the boot loaders, outside the zero-unsafe plan

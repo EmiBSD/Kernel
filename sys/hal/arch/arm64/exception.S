@@ -201,7 +201,7 @@ handle_el1h_error:
 
 /*
  * The EL0 handlers (decision 58): the save, then one call to entry's
- * entry_user_trap, the one symbol of a crate above hal that hal's assembly
+ * entry_user_trap, the one symbol of a crate above hal that this file
  * names, resolved when the image is linked (no pointer is stored), with x0
  * the frame just saved (the Arrival) and x1 the vector the CPU took (a
  * UserVector); it classifies the trap, calls down and returns the exit gate's

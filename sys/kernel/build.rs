@@ -17,18 +17,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Build script: what `conf/newvers.sh` and the kernel Makefile do around the compiler.
+//! Build script: what `conf/newvers.sh` does around the compiler.
 //!
-//! - Every build: the facts `vers.rs` puts into the `version` string, as
-//!   `EMIBSD_VERS_*` compile-time environment variables. They come from the environment only
-//!   (no clock, no counter file, no network), so the same inputs give the same kernel:
-//!   `EMIBSD_BUILD` (the build number; the justfile passes the commit count),
-//!   `SOURCE_DATE_EPOCH` (the build date; the justfile passes the last commit's time),
-//!   `USER`, `EMIBSD_BUILD_HOST` (the justfile passes `hostname -s`) and `EMIBSD_BUILD_DIR`
-//!   (the source directory: `sys/`, the parent of `CARGO_MANIFEST_DIR`, when unset;
-//!   `just dist-arm64` names a neutral `build@emibsd:/usr/src/sys`).
-//! - Bare-metal builds only: the linker script, `hal`'s, beside the assembly whose labels it
-//!   orders. Host builds (the tests, `cargo check`) never link a kernel.
+//! The facts `base/vers.rs` puts into the `version` string, as `EMIBSD_VERS_*` compile-time
+//! environment variables. They come from the environment only (no clock, no counter file, no
+//! network), so the same inputs give the same kernel: `EMIBSD_BUILD` (the build number; the
+//! justfile passes the commit count), `SOURCE_DATE_EPOCH` (the build date; the justfile passes
+//! the last commit's time), `USER`, `EMIBSD_BUILD_HOST` (the justfile passes `hostname -s`) and
+//! `EMIBSD_BUILD_DIR` (the source directory: `sys/`, the parent of `CARGO_MANIFEST_DIR`, when
+//! unset; `just dist-arm64` names a neutral `build@emibsd:/usr/src/sys`).
 
 use std::env;
 use std::path::Path;
@@ -107,28 +104,8 @@ fn newvers() {
     println!("cargo:rustc-env=EMIBSD_VERS_DIR={dir}");
 }
 
-// A build script that cannot determine its target has nothing sensible to do but stop.
-#[allow(clippy::panic)]
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     newvers();
-
-    if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
-        return;
-    }
-    match env::var("CARGO_CFG_TARGET_ARCH")
-        .unwrap_or_default()
-        .as_str()
-    {
-        "aarch64" => {}
-        "x86_64" => {
-            panic!("stand: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/")
-        }
-        other => panic!("stand: unsupported target_arch `{other}`; expected aarch64"),
-    }
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let ld = format!("{manifest_dir}/../hal/arch/arm64/kernel.ld");
-    println!("cargo:rustc-link-arg-bins=-T{ld}");
-    println!("cargo:rerun-if-changed={ld}");
 }
 /* </CODE> */

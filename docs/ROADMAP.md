@@ -82,7 +82,8 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.1 | the device switch, `cfdata[]` and the protocols' tables (done 2026-12-25) | N9.7, N9.8, N9.11 |
 | N9.12 | machdep and autoconf's glue (done 2026-12-25) | N9.1, N9.3, N9.5, N9.11 |
 | N9.13 | the self-tests (done 2026-12-25) | N9.1, N9.2, N9.7 |
-| N9.14 | `main` and the image crate `sys/stand/` (done 2026-12-26) | all above |
+| N9.14 | `main`, the registrations and the machine's parameters (done 2026-12-26) | all above |
+| N9.14b | nothing: `kernel_start` in `sys/entry/`, which builds `/bsd`, and the version in `kernel` (decision 75; done 2026-12-26) | N9.14 |
 | N9.15 | the crate itself | N9.14 |
 | N9.0.10 | the ABI's names that `kernel` and `hal` define, in `sysdefs`: a, tty, fuse, quota, uvmexp and the duplicates (done 2026-12-25); b, the headers of processes, files and time; may follow the deletion | N9.0.8; b, N9.1 |
 | N9.0.11 | the checks that the generated one repeats, removed | N9.0.10 |
