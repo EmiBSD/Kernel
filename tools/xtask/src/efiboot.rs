@@ -47,7 +47,7 @@
 //!   [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK]
 //!   (--shared | --out FILE)`:
 //!   one such image. `--selftest WORD` writes `selftest=WORD` into the self-test preset of
-//!   the image's copy of the kernel (`sys/bsd/kern/selftest.rs`, feature `qemu`), as
+//!   the image's copy of the kernel (`sys/kernel/selftest/mod.rs`, feature `qemu`), as
 //!   rdsetroot(8) writes a ramdisk into `bsd.rd`: boot(8) passes the kernel only its flags,
 //!   so the word Limine's command line carried has no other channel. `--boot-die MARK` writes
 //!   the mark of a zone of the boot into `BOOT_DIE` (`sys/hal/boot.rs`) the same way: the CPU
@@ -84,8 +84,8 @@ const ESP_SECTORS: u64 = 16384;
 /// The DUID of the efiboot images' label (`EFIBOOT0` in ASCII, `454649424f4f5430`).
 pub(crate) const DUID: [u8; 8] = *b"EFIBOOT0";
 
-/// The magic of the kernel's self-test preset (`sys/bsd/kern/selftest.rs`, `PRESET`, feature
-/// `qemu`): the same 16 bytes, which a host test checks against that file.
+/// The magic of the kernel's self-test preset (`sys/kernel/selftest/mod.rs`, `PRESET`,
+/// feature `qemu`): the same 16 bytes, which a host test checks against that file.
 const PRESET_MAGIC: [u8; 16] = *b"EMIBSD-SELFTEST\0";
 /// The preset's slot after the magic, which [`write_preset`] fills.
 const PRESET_SLOT: usize = 48;
@@ -1183,7 +1183,8 @@ mod tests {
 
     #[test]
     fn the_preset_magic_is_the_kernels() {
-        let selftest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sys/bsd/kern/selftest.rs");
+        let selftest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sys/kernel/selftest/mod.rs");
         let text = fs::read_to_string(&selftest).unwrap();
         assert!(text.contains("const PRESET_MAGIC: [u8; 16] = *b\"EMIBSD-SELFTEST\\0\";"));
         assert!(text.contains(&format!("const PRESET_SLOT: usize = {PRESET_SLOT};")));

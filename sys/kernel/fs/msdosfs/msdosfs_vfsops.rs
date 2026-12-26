@@ -125,7 +125,7 @@
 //! ## Redesign
 //! - LZ's `MSDOSFS_VFSOPS` (a `bsd` `Vfsops` of function pointers over `bsd`'s mount, its
 //!   `vfs_checkexp` LZ's `msdosfs_check_export`) -> `impl Vfs<G> for MsdosfsVfs<G>` and its
-//!   constant [`MsdosfsVfs::VFS`], which `bsd`'s `vfsconflist[]` names
+//!   constant [`MsdosfsVfs::VFS`], which `vfsconflist[]` names
 //!   (`&MsdosfsVfs::<BsdProcGlue>::VFS`, N5.7c3); the functions are the C's, generic over the
 //!   glue, in its order, each `Vfs` method calling its function (ext2fs's `Ext2fsVfs` shape).
 //! - LZ's `msdosfs_mountfs` `malloc`ed the zeroed `struct msdosfsmount`, wrote it with

@@ -264,7 +264,7 @@ mod tests {
 
     fn window() -> ForeignWindow<'static> {
         testutil::install();
-        let _ = testutil::pmap_boot();
+        testutil::pmap_boot();
         super::super::km::test_window(
             sysdefs::base::types::Vaddr::new(testutil::FOREIGN_BASE),
             testutil::FOREIGN_LEN,
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn a_fault_in_the_window_is_efault() {
         testutil::install();
-        let _ = testutil::pmap_boot();
+        testutil::pmap_boot();
         // A window past the double's foreign memory: every copy faults.
         let w = super::super::km::test_window(
             sysdefs::base::types::Vaddr::new(testutil::FOREIGN_BASE + testutil::FOREIGN_LEN),
@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn a_read_fault_mid_chunk_moves_nothing() {
         testutil::install();
-        let _ = testutil::pmap_boot();
+        testutil::pmap_boot();
         let base = testutil::FOREIGN_BASE + testutil::FOREIGN_LEN - PAGE_SIZE;
         let w =
             super::super::km::test_window(sysdefs::base::types::Vaddr::new(base), 2 * PAGE_SIZE);

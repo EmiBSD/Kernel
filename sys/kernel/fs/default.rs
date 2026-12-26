@@ -202,3 +202,63 @@ pub fn vop_generic_lookup<G: ProcGlue>(vpp: &mut Option<&'static Vnode<G>>) -> R
     Err(Errno::ENOTDIR)
 }
 /* </CODE> */
+
+/* <TESTS> */
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::namei::{Componentname, LOOKUP};
+    use crate::fs::subr::{getnewvnode, vrele};
+    use crate::fs::testfs::{TestGlue, name_in_buffer, setup, test_thread};
+    use crate::fs::vnode::VT_NON;
+    use crate::fs::vops::{Cred, Vnops};
+
+    /// A file system with no operation of its own.
+    struct Nothing;
+
+    static NOTHING: Nothing = Nothing;
+
+    impl Vnops<TestGlue> for Nothing {}
+
+    #[test]
+    fn a_block_maps_to_itself_and_every_answer_is_optional() {
+        let _g = setup();
+        let vp = getnewvnode(VT_NON, None, &NOTHING).unwrap();
+        let (mut vpp, mut bn, mut run) = (None, 0, 7);
+        assert_eq!(
+            vop_generic_bmap(vp, 42, Some(&mut vpp), Some(&mut bn), Some(&mut run)),
+            Ok(())
+        );
+        assert!(vpp.is_some_and(|v| ptr::eq(v, vp)));
+        assert_eq!((bn, run), (42, 0));
+        assert_eq!(vop_generic_bmap(vp, 42, None, None, None), Ok(()));
+        let _ = vrele(vp);
+    }
+
+    #[test]
+    fn a_lookup_in_what_is_no_directory_finds_nothing() {
+        let _g = setup();
+        let vp = getnewvnode(VT_NON, None, &NOTHING).unwrap();
+        let mut vpp = Some(vp);
+        assert_eq!(vop_generic_lookup(&mut vpp), Err(Errno::ENOTDIR));
+        assert!(vpp.is_none());
+        let _ = vrele(vp);
+    }
+
+    #[test]
+    fn an_abort_gives_the_name_back_unless_the_caller_saved_the_start() {
+        let (_g, p) = test_thread();
+        let mut cn = Componentname::new(LOOKUP, 0, p, Cred::NULL);
+        // Nothing to give back: no HASBUF.
+        assert_eq!(vop_generic_abortop(&mut cn), Ok(()));
+        cn.cn_flags = SAVESTART;
+        name_in_buffer(&mut cn, b"name");
+        assert_eq!(cn.cn_flags & HASBUF, HASBUF);
+        assert_eq!(vop_generic_abortop(&mut cn), Ok(()));
+        assert!(cn.pnbuf().is_some(), "SAVESTART keeps it");
+        cn.cn_flags &= !SAVESTART;
+        assert_eq!(vop_generic_abortop(&mut cn), Ok(()));
+        assert!(cn.pnbuf().is_none(), "the buffer went back to its pool");
+    }
+}
+/* </TESTS> */

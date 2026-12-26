@@ -118,8 +118,7 @@
 //!   `PinEntry` for the C's 16-byte `LIST_ENTRY` (+16), the kernel's `MbufQueue` is 56 with
 //!   its unlocked length beside the list for the C's 48 (+8), and `la_refcnt` is gone (-8))
 //!   owned by the route's word,
-//!   `hal::ds::link::TaggedLink`'s first kind (D-4; not `Parkable`: no lent record can be made a box
-//!   by the park protocol, review 1's B1): the word
+//!   `hal::ds::link::TaggedLink`'s first kind (D-4; no lent record can be made a box, review 1's B1): the word
 //!   lends the record only to a guard of [`ARP_MTX`] (the C's "rt_llinfo and RTF_LLINFO are
 //!   protected by arp_mtx", now a type: `LlinfoArp`'s `Tagged::LOCK`), and gives the box back
 //!   only to the whole guard borrowed mutably (`RTM_DELETE`). Its one owner is the word, so

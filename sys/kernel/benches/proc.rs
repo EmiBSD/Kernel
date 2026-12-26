@@ -703,6 +703,7 @@ fn main() {
         osversion: "GENERIC#0",
         version: "EmiBSD 8.0",
         machine: "host",
+        codename: "",
     };
     let _ = kernel::base::vers::set(&VERS);
     let ubuf = testutil::USER_BASE + 0x7000;

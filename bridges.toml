@@ -34,8 +34,7 @@
 
 # frozen: a console driver as an entry of the kernel's console table (kernel::dev::cons,
 # `struct consdev`'s routines, N7.9b1): sys/frozen/dev/ic/com.rs's comcons since N9.1 (arm64
-# configures no com), and the host tests' double (sys/bsd/arch/host's HOSTCONS), which goes with
-# bsd's tests; each registered with cn_register and selected by its cnattach. The kernel's
+# configures no com), registered with cn_register and selected by its cnattach. The kernel's
 # pluart(4) and, since N7.9b5, its wsdisplay(4) (wsdisplay_cons, selected by the kernel's
 # wsdisplay_cnattach) are entries with no bsd code behind them. hal::cons::Console, the row this
 # one replaces, is the kernel's own console since N7.9b1 (KernelCons; bsd only registers it,
@@ -49,12 +48,14 @@ frozen = true
 
 # bsd: CPU_INFO_FOREACH, cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with
 # LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB and wbinvd_on_all_cpus (sys/arch/amd64/amd64/{cpu,ipi}.rs),
-# for amd64's TLB shootdown and cache flush, implemented by sys/kern/hal_bridges.rs
-# (BsdTlbCpus); arm64 broadcasts tlbi and registers none. Re-dated N10 by the user's decision
-# 11 of N4.6 (N4.5's decision 8: amd64 is frozen until N10, decision 44); paid_by stays N4
+# for amd64's TLB shootdown and cache flush. Nothing implements it since N9.12 (bsd's BsdTlbCpus
+# went with struct cpu_info): amd64's cpu(4) will at N10; arm64 broadcasts tlbi and registers
+# none. Re-dated N10 by the user's decision 11 of N4.6 (N4.5's decision 8: amd64 is frozen until
+# N10, decision 44); paid_by stays N4
 # until xtask's schema accepts N10 (it takes N2..N9).
 # hal::vm::pmap::TlbCpus
-# Re-dated N10 at the N4 close (the user, 2026-10-24; decision 11 of N4.6): amd64's, frozen until N10 (decision 44); bridges.rs accepts N10 since.
+# Re-dated N10 at the N4 close (the user, 2026-10-24; decision 11 of N4.6): amd64's, frozen until
+# N10 (decision 44); bridges.rs accepts N10 since.
 [[bridge]]
 trait = "TlbCpus"
 for = ["sys/hal/arch/amd64/pmap/tlb.rs", "sys/hal/arch/amd64/pmap/backend.rs"]
@@ -62,13 +63,10 @@ paid_by = "N10"
 frozen = true
 
 # bsd: the machine's clock hardware (crate::machine::cpu's cpu_initclocks, cpu_startclock,
-# setstatclockrate, delay), implemented by sys/kern/hal_bridges.rs (BsdClockHardware), for
-# kernel::time::clock's initclocks; registered only where Cpu::KERNEL_CLOCK is false. N10 (U14):
-# amd64's machine::cpu and the host double keep BsdClockHardware; arm64: paid at N7.2b2b (the
-# kernel's agtimer is its ClockHardware, installed by agtimer_init and its attach; bsd's
-# arm_clock_func and early_init went), and since U14a (N7) arm64 compiles no implementer:
-# BsdClockHardware and its registration are under sys/bsd/build.rs's bsd_machine_clock, which
-# nothing sets since N9.0.4 (NEVER_SET).
+# setstatclockrate, delay), for kernel::time::clock's initclocks. arm64: paid at N7.2b2b (the
+# kernel's agtimer is its ClockHardware, installed by agtimer_init and its attach). bsd's
+# implementer, BsdClockHardware, compiled nowhere since N9.0.4, went with machine::cpu's clock
+# functions at N9.12; the row waits for amd64's clock at N10 (U14).
 # kernel::time::clock::ClockHardware
 [[bridge]]
 trait = "ClockHardware"
@@ -77,12 +75,11 @@ paid_by = "N10"
 frozen = true
 
 # bsd: the machine's boot(9) (machdep's: the sync, the devices' power-down, the halt, power-off
-# or reset), implemented by sys/bsd/kern/hal_bridges.rs (BsdMachineBoot), for
+# or reset), for
 # kernel::base::reboot::reboot. N10 (U21, N7): arm64 paid at N7.boot9 (its boot() is the
 # kernel's, kernel::base::boot, which reboot calls directly on the arm64 target, where neither
-# the trait nor an implementer is compiled). BsdMachineBoot and its registration are under
-# sys/bsd/build.rs's bsd_machine_boot, which nothing sets since N9.0.4 (NEVER_SET): bsd
-# registers no implementer any more, and the row waits for amd64's boot()
+# the trait nor an implementer is compiled). bsd's implementer, BsdMachineBoot, compiled
+# nowhere since N9.0.4, went with machine::cpu::boot at N9.12: the row waits for amd64's boot()
 # (sys/frozen/arch/amd64/amd64/machdep.rs) at N10.
 # kernel::base::reboot::MachineBoot
 [[bridge]]
@@ -161,17 +158,6 @@ trait = "Vfs"
 for = ["sys/kernel/fs/vops.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/init.rs"]
 paid_by = "N10"
 frozen = true
-
-# bsd: the machine's sysctl(2) tree, machdep, registered with kernel::base::sysctl's dispatcher
-# (register_machdep) by sys/bsd/kern/kern_sysctl.rs's sysctl_register_legacy (from
-# hal_bridges_register, N4.6b); it goes with machdep (N9.12). Every other name is the
-# dispatcher's own since N9.6, net since N9.1: it names the kernel's functions and variables, as
-# the C's switch does. Decision 46: the C's sysctlfn dispatch as one trait.
-# kernel::base::sysctl::SysctlNode
-[[bridge]]
-trait = "SysctlNode"
-for = ["sys/kernel/base/sysctl.rs"]
-paid_by = "N9"
 
 # bsd: an interface's driver (if_var.h's procedure handles: if_input, if_enqueue, if_start,
 # if_qstart, if_ioctl, if_watchdog, if_wol, if_bpf_mtap; if_output and if_ll_output stay in bsd's

@@ -116,7 +116,7 @@ use crate::dev::sdmmc::sdmmcvar::{
 pub static SDMMC_VERBOSE: AtomicI32 = AtomicI32::new(0);
 
 /// `PPAUSE`, the priority of `sdmmc_io_function_enable`'s pause.
-const PPAUSE: i32 = 40;
+pub(crate) const PPAUSE: i32 = 40;
 
 /// The wait channel of that pause (the C's `nowake`): nothing wakes it.
 static NOWAKE: u8 = 0;

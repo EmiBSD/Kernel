@@ -612,18 +612,39 @@ mod tests {
     }
 
     /// The last `KERNEL_UNLOCK` and `__mp_release_all` with a witness out are `panic(9)`
-    /// (LZ's `kernel_lock_release_check`).
+    /// (LZ's `kernel_lock_release_check`), before the lock is touched; the witness dropped,
+    /// both release it.
     #[test]
     fn a_release_with_a_witness_out_panics() {
+        fn message<T>(got: std::thread::Result<T>) -> std::string::String {
+            got.err()
+                .and_then(|e| e.downcast_ref::<std::string::String>().cloned())
+                .unwrap_or_default()
+        }
         std::thread::spawn(|| {
             kernel_lock();
             let r = reader();
-            let caught = std::panic::catch_unwind(kernel_unlock);
-            assert!(caught.is_err());
-            assert_eq!(depth(), 1);
-            let caught = std::panic::catch_unwind(release_all);
-            assert!(caught.is_err());
+            let msg = message(std::panic::catch_unwind(kernel_unlock));
+            assert!(
+                msg.contains("KERNEL_UNLOCK: the kernel lock released with a witness out (1)"),
+                "{msg}"
+            );
+            assert_eq!(depth(), 1, "nothing was released");
             drop(r);
+            kernel_unlock();
+            assert_eq!(depth(), 0);
+            kernel_lock();
+            let w = witness();
+            let msg = message(std::panic::catch_unwind(release_all));
+            assert!(
+                msg.contains("__mp_release_all: the kernel lock released with a witness out"),
+                "{msg}"
+            );
+            assert_eq!(depth(), 1, "nothing was released");
+            drop(w);
+            assert_eq!(release_all(), 1);
+            assert_eq!(depth(), 0);
+            acquire_count(1);
             // Inner levels are not the release: no check.
             kernel_lock();
             let r = reader();

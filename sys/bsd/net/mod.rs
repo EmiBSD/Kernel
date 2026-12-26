@@ -17,24 +17,9 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Network interfaces, routing and the link layer: OpenBSD `sys/net/`.
-//!
-//! Headers become modules as in `sys/sys` (`if_types.h` → `if_types.rs`), and a `.c` file
-//! is the module of its name (`route.c` → `route.rs`, with `route.h`). `if.h` and `if.c` are
-//! `if_.rs` because `if` is a Rust keyword (`docs/C_TO_RUST.md`).
-//!
-//! The modules the kernel's `kernel::net` absorbed keep their LZ paths here as re-exports,
-//! for `bsd`'s importers (docs/SCAFFOLDING.md): `toeplitz` (N6.6a1). pf(4), pflog(4), pflow(4), pfsync(4)
-//! and the send queues' conditioners are the kernel's alone since N8.7.
+//! The network's part of the boot: `if.h` and `if.c` are `if_.rs` because `if` is a Rust
+//! keyword (`docs/C_TO_RUST.md`). Everything else of OpenBSD's `sys/net/` is `kernel::net`'s.
 
-pub use kernel::net::toeplitz;
-
-#[forbid(unsafe_code)]
-pub mod ethertypes;
 pub mod if_;
-pub mod if_loop;
-#[forbid(unsafe_code)]
-pub mod if_types;
 pub mod if_var;
-pub mod route;
 /* </CODE> */

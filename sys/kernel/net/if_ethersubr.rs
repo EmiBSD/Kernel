@@ -1603,7 +1603,7 @@ const _: () = {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::boxed::Box;
     use std::sync::MutexGuard;
     use std::vec::Vec;
@@ -1627,7 +1627,7 @@ mod tests {
 
     /// A zeroed `struct arpcom` with a test driver, attached and `ether_ifattach`ed under the
     /// kernel lock (bpfattach asserts it), up and running.
-    fn test_arpcom(name: &[u8]) -> &'static Arpcom {
+    pub(crate) fn test_arpcom(name: &[u8]) -> &'static Arpcom {
         test_arpcom_with(name, Box::leak(Box::new(TestDriver::new())))
     }
 

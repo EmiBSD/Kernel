@@ -167,10 +167,9 @@
 //!   next address, cloned under a reader of their own so that the body may take the writer;
 //!   **T3** the predecessor that [`IfaList::insert_tail`] and [`IfaList::remove`] open
 //!   through a clone (a reference `get` lends cannot be held while `get_mut` borrows the
-//!   witness); **T4** a counted record handed to `bsd`'s legacy code (`bsd`'s
-//!   `ifa_ifwithaddr`, `ifa_ifwithdstaddr` and `ifaof_ifpforaddr` wrappers), until those
-//!   callers move (N8), and enc(4)'s, which `enc_getifa` hands to the route's request. Each is
-//!   dropped before the function that took it returns, and a clone that may be a linked
+//!   witness); **T4** enc(4)'s address, counted, which `enc_getifa` hands to the route's
+//!   request (`bsd`'s wrappers, the letter's other users, went at N9.13). Each is dropped
+//!   before the function that took it returns, and a clone that may be a linked
 //!   (enc(4)) address before the net lock holding it was taken under ends: enc(4)'s destroy
 //!   checks that address's count once the lock is free (`refcnt_rele` after `if_detach`), so
 //!   a clone kept past the holding would make it panic (5e1's review, N2: `rtm_output`'s
@@ -2190,6 +2189,19 @@ mod tests {
         let b = crate::net::if_::test_ifnet_with(b"tml2", &D);
         let r = b.rt().if_maddrlock.read();
         let _ = a.if_maddrlist().first(&r);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn values_match_the_c_header() {
+        use crate::reftest::{assert_complete, assert_defines};
+        let defs = crate::reftest::defines("sys/net/if_var.h");
+        let ours = assert_defines!(defs;
+            IF_TXMIT_MIN, IF_TXMIT_DEFAULT, IF_WIRED_DEFAULT_PRIORITY,
+            IF_WIRELESS_DEFAULT_PRIORITY, IF_WWAN_DEFAULT_PRIORITY, IF_CARP_DEFAULT_PRIORITY);
+        assert_complete(&defs, "IF_", &ours);
+        assert_defines!(defs; IFNET_SLOWTIMO, IFA_ROUTE);
+        assert_eq!(IFC_NCOUNTERS, 12);
     }
 }
 /* </TESTS> */

@@ -18,8 +18,8 @@
 
 /* <CODE> */
 //! The frame buffer self-tests, `selftest=fb` and `selftest=wscons` (QEMU only, feature
-//! `qemu`): `bsd`'s `kern/selftest.rs`'s `fb_attached`, `fb_check` and `wscons_grid`, moved
-//! with the displays at N7.9a/c (U80).
+//! `qemu`): the frame buffer's half of `kernel::selftest`, beside its drivers since N7.9a/c
+//! (U80).
 //!
 //! A display driver of the kernel (simplefb, viogpu) records its device and its rasops info
 //! once `rasops_init` has laid the screen out ([`fb_attached`]; the first one wins), where it

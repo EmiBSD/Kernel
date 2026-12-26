@@ -43,7 +43,7 @@
 //!   both numbers) and `close(2)` of both descriptors.
 //! - `uio.move-4k` (N9.7): `kernel::file::uio::uiomove` of 4 KiB to one user iovec (`UIO_READ`),
 //!   the `Uio` built each time; the copy is `hal`'s host double of `copyout` (a lock and a
-//!   memcpy). It was a row of `sys/bsd/benches/legacy_mem.rs`, over `bsd`'s `uiomove`, whose
+//!   memcpy). It was a row of `bsd`'s bench `legacy_mem`, over `bsd`'s `uiomove`, whose
 //!   numbers are N9's baseline.
 //! - `uio.move-4k.kernel`: the same to a kernel iovec (`UIO_SYSSPACE`, the kcopy token).
 

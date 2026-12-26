@@ -3163,6 +3163,9 @@ mod tests {
 
     #[test]
     fn the_register_offsets_priorities_and_encodings_are_the_cs() {
+        // Five priority bits: PRIbits reads 4.
+        assert_eq!(icc_ctlr_el1_pribits(0x0000_0400), 4);
+        assert_eq!(icc_ctlr_el1_pribits(!0x0000_0700), 0);
         assert_eq!(gicd_isenabler(32), 0x104);
         assert_eq!(gicd_icenabler(64), 0x188);
         assert_eq!(gicd_ipriorityr(33), 0x421);

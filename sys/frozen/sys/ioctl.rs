@@ -72,7 +72,7 @@ pub use crate::sys::ttycom::*;
 use core::mem::{MaybeUninit, size_of};
 use core::ptr;
 
-use crate::machine::copy::AbiPod;
+use sysdefs::base::pod::AbiPod;
 
 /// `*(T *)data`: the command's argument read out of the kernel copy `data`, all zeros if the
 /// copy is shorter than a `T` (`sys_ioctl` sizes it from the command, so it never is).

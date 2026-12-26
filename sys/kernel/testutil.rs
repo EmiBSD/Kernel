@@ -107,7 +107,7 @@ use sysdefs::proc::pledge::PLEDGE_ERROR;
 use sysdefs::proc::proc_::PS_PLEDGE;
 
 use crate::proc::{ProcGlue, Thread};
-use crate::vm::km::{KvMap, LegacyLend};
+use crate::vm::km::KvMap;
 use crate::vm::page::{
     PHYS_PAGES, SegPolicy, SegStrat, uvm_page_init, uvm_page_physload, uvm_page_test_reset,
     uvm_setpagesize,
@@ -756,7 +756,7 @@ struct TestUAreas;
 
 impl hal::cpu::thread::UAreaMemory for TestUAreas {
     fn alloc(&self) -> Option<core::num::NonZeroUsize> {
-        let pages = TEST_VM_MACHINE.uspace.div_ceil(4096);
+        let pages = crate::vm::init::machine().uspace.div_ceil(4096);
         let v: Vec<TestPage> = (0..pages).map(|_| TestPage([0; 4096])).collect();
         let b: &'static mut [TestPage] = Box::leak(v.into_boxed_slice());
         core::num::NonZeroUsize::new(b.as_ptr().expose_provenance())
@@ -1377,7 +1377,6 @@ pub fn install() {
         if cfg!(test) {
             crate::proc::thread::kthread_run_deferred_queue();
         }
-        crate::vm::init::uvm_machine_init(&TEST_VM_MACHINE);
         // The host's data abort for kernel-map addresses (N5.9t1): a kernel copy through a
         // window onto an object's pages faults them in, as kdata_abort does.
         hal::arch::host::copy::set_kernel_fault_hook(kernel_fault);
@@ -1848,15 +1847,13 @@ static DMA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
 /// The host's `uvm_md_constraints[]` (the ISA and DMA ranges, as `bsd`'s host double has them).
 pub static HOST_CONSTRAINTS: [&UvmConstraintRange; 2] = [&ISA_CONSTRAINT, &DMA_CONSTRAINT];
 
-/// The lend of the kernel map's token the shared bootstrap gave.
-static LEND: OnceLock<LegacyLend> = OnceLock::new();
-
 /// The host pmap, bootstrapped once per process with the kernel's page provider
 /// (`vm::page::PHYS_PAGES`, which reads the page system afresh on every call), its kernel map
-/// token adopted by `vm::km` (the lend kept here): every test module of the crate shares it, a
+/// token adopted by `vm::km`: every test module of the crate shares it, a
 /// second bootstrap panics. Registers the doubles first.
-pub fn pmap_boot() -> &'static LegacyLend {
-    LEND.get_or_init(|| {
+pub fn pmap_boot() {
+    static BOOT: Once = Once::new();
+    BOOT.call_once(|| {
         install();
         let b = hal::vm::pmap::bootstrap(
             &BootstrapParams {
@@ -1868,13 +1865,10 @@ pub fn pmap_boot() -> &'static LegacyLend {
             },
             &PHYS_PAGES,
         );
-        match crate::vm::km::adopt_mapper(b.mapper) {
-            Ok(lend) => lend,
-            Err(_) => {
-                crate::assert::kpanic(format_args!("the kernel map's token was adopted already"))
-            }
+        if crate::vm::km::adopt_mapper(b.mapper).is_err() {
+            crate::assert::kpanic(format_args!("the kernel map's token was adopted already"));
         }
-    })
+    });
 }
 
 /// The page system forgotten (`uvm_page_test_reset`), SMR's queued calls and the host pmap's
@@ -1889,7 +1883,7 @@ pub fn pages_reset() -> MutexGuard<'static, ()> {
 /// [`pages_reset`] for a test that holds [`MEMORY`] already (`held`, the guard of an
 /// autoconf machine's `setup_root`, whose drivers map their devices).
 pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
-    let _ = pmap_boot();
+    pmap_boot();
     uvm_page_test_reset();
     crate::vm::vnode::uvn_test_reset();
     hal::sync::smr::smr_test_reset();
@@ -1942,16 +1936,6 @@ pub fn pages_install_held(held: &MutexGuard<'static, ()>, bytes: usize) {
     }
     uvm_page_init(&[]);
 }
-
-/// The machine's constants of `vm::init` for the host tests: amd64's numbers, no DMA
-/// constraint.
-static TEST_VM_MACHINE: crate::vm::init::VmMachine = crate::vm::init::VmMachine {
-    ldpgsz: TEST_PAGE,
-    uspace: 5 * TEST_PAGE,
-    uspace_align: 0,
-    have_uspace_guard: true,
-    dma_constraint: &crate::vm::km::NO_CONSTRAINT,
-};
 
 /// The object of a test glue's file ([`test_file_glue!`](crate::test_file_glue)): an id
 /// (`kinfo_file.f_data`'s address stand-in), what the vnode and socket hooks answer, and a

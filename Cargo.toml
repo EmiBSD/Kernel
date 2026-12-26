@@ -30,8 +30,8 @@ loader = { path = "sys/boot/loader" }
 # No `limine` crate: the kernel boots only through OpenBSD's efiboot since 2026-11-26
 # (docs/ARCHITECTURE.md, "Dependencies").
 bitflags = { version = "2", default-features = false }                  # typed flag sets for #define groups
-# No `intrusive-collections`: queue.h and tree.h are ported as our own intrusive structures
-# (sys/bsd/sys/queue.rs, sys/bsd/sys/tree.rs); see docs/ARCHITECTURE.md, "Dependencies".
+# No `intrusive-collections`: queue.h and tree.h are our own intrusive structures
+# (sys/hal/ds/); see docs/ARCHITECTURE.md, "Dependencies".
 # host tooling only (tools/xtask)
 serde = { version = "1", features = ["derive"] }
 toml = "1"

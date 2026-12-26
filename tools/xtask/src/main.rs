@@ -771,7 +771,6 @@ fn is_structural(rel: &str) -> bool {
     matches!(name, "mod.rs" | "lib.rs" | "main.rs" | "build.rs")
         || rel.starts_with("sys/machine/")
         || rel.starts_with("sys/arch/host/")
-        || rel.starts_with("sys/hal/machine/")
         || rel.starts_with("sys/hal/arch/host/")
         || rel.starts_with("sys/stand/")
 }
@@ -918,8 +917,7 @@ mod tests {
             ("sys/ntfs/ntfs_subr.rs", "sys/frozen/ntfs/ntfs_subr.rs"),
             ("sys/dev/pci/pciide.rs", "sys/frozen/dev/pci/pciide.rs"),
             ("sys/machine/x86.rs", "sys/frozen/machine/x86.rs"),
-            ("sys/dev/pci/pciidereg.rs", "sys/bsd/dev/pci/pciidereg.rs"),
-            ("sys/machine/bus.rs", "sys/bsd/machine/bus.rs"),
+            ("sys/conf/vers.rs", "sys/bsd/conf/vers.rs"),
             ("justfile", "justfile"),
             ("tools/xtask/src/main.rs", "tools/xtask/src/main.rs"),
         ] {

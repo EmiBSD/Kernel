@@ -61,13 +61,12 @@
 //!   address spaces moved here at N3.1 (decision 27's pattern): `hal`'s pmap refuses a user
 //!   mapping at or above `VM_MAXUSER_ADDRESS` and places the kernel's managed space by
 //!   `VM_MIN/MAX_KERNEL_ADDRESS`; `USER_SPACE_BITS` sizes the user half's tables (`TCR_T0SZ`).
-//!   `bsd`'s file keeps the user limits and the physical segment policy (`VM_PSTRAT_*` is
-//!   `uvm_page`'s) and re-exports these; `sys/machine/mod.rs` asserts that the two agree.
-//! - N3.5 S1: the user layout and the default limits of `vmparam.h` (`USRSTACK`, `MAXTSIZ`,
-//!   `DFLDSIZ`, `MAXDSIZ`, `BRKSIZ`, `DFLSSIZ`, `MAXSSIZ`, `STACKGAP_RANDOM`,
-//!   `VM_MIN_STACK_ADDRESS`) are here too, for the kernel's map (`uvm_map_hint`, the brk
-//!   area) and its limits; `bsd`'s file keeps its own copies, and `sys/machine/mod.rs`
-//!   asserts at compile time that the two agree.
+//! - N3.5 S1: the user layout and the default limits (`USRSTACK`, `MAXTSIZ`, `DFLDSIZ`,
+//!   `MAXDSIZ`, `BRKSIZ`, `DFLSSIZ`, `MAXSSIZ`, `STACKGAP_RANDOM`, `VM_MIN_STACK_ADDRESS`),
+//!   for the kernel's map (`uvm_map_hint`, the brk area) and its limits. LZ gives them to
+//!   generic code through a trait (`VmParam`); they are plain constants.
+//! - The physical segment policy (`VM_PHYSSEG_*`) and the physio map's size are the kernel's
+//!   (`kernel::base::arm64::machdep`), which alone reads them.
 
 use super::param::PAGE_SIZE;
 

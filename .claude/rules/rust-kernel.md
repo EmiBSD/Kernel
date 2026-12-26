@@ -6,7 +6,7 @@ paths:
 # Kernel Rust
 
 - `#![no_std]` everywhere under `sys/`. `extern crate std` only in `sys/bsd/lib.rs` for the host
-  build, in `sys/bsd/arch/host/` and `sys/hal/arch/host/` (the host doubles), under `#[cfg(test)]`, and in the host benchmark targets under
+  build, in `sys/hal/arch/host/` (the host double), under `#[cfg(test)]`, and in the host benchmark targets under
   `sys/*/benches/` (`harness = false`, never linked into a kernel image; the user, 2026-10-18). `alloc` only behind `feature = "alloc"`
   until M3.
 - Workspace lints are law: `unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks`,
@@ -22,10 +22,11 @@ paths:
   C name) until their shape changes; a rename is a `[[module.fn]]` row of `lineage.toml`
   (`lineage.md`), the one record of it, so the old name stays greppable. Types CamelCase
   (`Proc`, `VmMapEntry`), constants unchanged (`PAGE_SIZE`, `MAXCOMLEN`).
-- Arch access only via `crate::machine::*`. Naming `crate::arch::amd64` or `crate::arch::arm64`
-  outside `sys/bsd/arch/` and `sys/bsd/machine/` is a bug.
-- `static mut` is forbidden. Use atomics, the ported `Mutex<T>`, or `StaticCell<T>` with a
-  documented invariant.
+- Arch access: `hal`'s modules, `hal::arch::current`'s constants and the kernel's machine modules
+  (`arch.md`). Naming `hal::arch::arm64` or `hal::arch::amd64` outside `sys/hal/` and
+  `sys/entry/arch/` is a bug.
+- `static mut` is forbidden. Use atomics, `hal`'s `Mutexed<T>`/`Rwlocked<T>` or
+  `OnceStatic<T>`.
 - `#[repr(C)]` only where layout matters (hardware, ABI, bootloader). Otherwise let Rust lay it out.
 - Pointers: `&T`/`&mut T` where aliasing is clear; the `queue.h`/`tree.h` entries hold typed links,
   `Cell<Option<NonNull<T>>>` (`None` is NULL), made only from references and dereferenced in one
@@ -43,26 +44,18 @@ paths:
   `unsafe` in `hal` carries a soundness argument, not a reference to the C
   (`unsafe-budget.md`), and `hal` exposes safe APIs only: an `unsafe fn` there is
   `pub(crate)`, since no caller outside `hal` may be `unsafe` (`cargo xtask hal-check`).
-- `Adapter` (`sys/bsd/sys/queue.rs`) is implemented only by `bsd`'s `queue_adapter!` and
-  `tree_adapter!` (`crate::tree_adapter!` of `sys/bsd/sys/tree.rs`); never write an impl by hand,
-  rename the trait, or impl a trait passed through a macro variable (`lz check` refuses all
-  three). The element's field must be exactly the entry type, never a pointer to it (the
-  macro checks it at compile time).
-- `hal`'s lists and trees (N3.3) are a second family, for elements that live for ever
+- `hal`'s lists and trees (N3.3; `bsd`'s own went at N9.4) are for elements that live for ever
   (`&'static`, the page array and the pmemranges): `hal::ds::list::List` (TAILQ) and
   `hal::ds::tree::Tree` (RBT), whose links are `hal::ds::link::Link`s and whose mutators are safe.
   Their adapters are the safe traits `hal::ds::list::ListAdapter` and `hal::ds::tree::TreeAdapter`,
-  written by `hal::list_adapter!` and `hal::tree_adapter!` (`sys/hal/ds/tree.rs`: a different
-  macro from `bsd`'s `tree_adapter!` of the same name; say `hal::tree_adapter!` or
-  `crate::tree_adapter!` to tell them apart). No premise rests on these adapters (an `entry`
+  written by `hal::list_adapter!` and `hal::tree_adapter!` (`sys/hal/ds/tree.rs`). No premise rests on these adapters (an `entry`
   that names the wrong field scrambles that list or tree, it never makes a reference
   dangle), so `lz check` does not police them; write them only through the macros all the
-  same. Code in `sys/kernel/` uses this family; `bsd` keeps `sys/bsd/sys/queue.rs` and
-  `sys/bsd/sys/tree.rs` until their last user moves.
+  same. Code in `sys/kernel/` uses this family.
 - Dependencies allowed in `sys/`: `libkern`, `libz`, `sysdefs` (our own leaf crate, decision 54), `crypto` (our own leaf crate of primitives, `sys/lib/crypto/`, decision 59), `bitflags`; dev-only `proptest`. The boot
   loaders' crates (M14) may also use `libsa`, `boot` and `efi` (ours, OpenBSD code); the kernel
   does not depend on them. Lists and trees
-  are our own (`sys/bsd/sys/queue.rs`, `sys/bsd/sys/tree.rs`), not `intrusive-collections`. Not allowed: `limine` (Limine itself is gone, decision 57), `x86_64`, `aarch64-cpu`,
+  are our own (`sys/hal/ds/`), not `intrusive-collections`. Not allowed: `limine` (Limine itself is gone, decision 57), `x86_64`, `aarch64-cpu`,
   `spin`, `uart_16550`, `fdt`, `linked_list_allocator`, `buddy_system_allocator`, or any crate that
   replaces code OpenBSD has. Porting that code is the project.
 - Every `pub` item has a doc comment (`missing_docs` is warn; `just clippy` uses `-D warnings`).
@@ -101,5 +94,4 @@ paths:
   9. `#[cfg(test)]` helpers other tests share (`pub(crate) fn foo_reset()`, `mod testutil;`):
      in CODE, not in TESTS.
   Within a section keep the C file's order; the OpenBSD header/implementation split is the
-  interface/implementation split (in `bsd`: types in `sys/bsd/sys/<header>.rs`, functions in the `.c`'s module,
-  traits in `sys/bsd/machine/<header>.rs`).
+  interface/implementation split.

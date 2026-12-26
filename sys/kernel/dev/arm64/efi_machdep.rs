@@ -61,7 +61,7 @@
 //!
 //! ## Deviations
 //! - The memory map is `machdep.c`'s (`mmap`, `mmap_size`, `mmap_desc_size`, externs in the
-//!   C too): `bsd`'s `initarm` hands its relocated copy to `hal` once, as a boot record
+//!   C too): `initarm` (`machdep`) has it copied once into `hal`'s boot record
 //!   (`hal::cpu::efi::set_boot_memory_map`), which `EfiRuntime::install` reads.
 //!   The system table's address is read from `/chosen`, as the C's.
 //! - Runtime calls are serialised (`hal::cpu::efi`'s lock) where the C shares one `efi_jmpbuf`

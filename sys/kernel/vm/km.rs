@@ -305,9 +305,7 @@
 //! (`super::page`: `uvm_pglistalloc`, `uvm_pglistfree`, `uvm_pagefree`, since N3.3). The kernel pmap
 //! changes only through `hal::vm::pmap::KernelMapper`, the token `pmap_bootstrap` hands out once:
 //! it is kept here ([`adopt_mapper`]), the owner of the fact it stands for (the caller owns the
-//! kernel virtual addresses it maps), and lent to `machine::pmap` alone, the holder of the one
-//! [`LegacyLend`], until the last caller of its kernel-pmap wrappers moves ([`legacy_mapper`],
-//! N3.3 to N7).
+//! kernel virtual addresses it maps), and nothing outside `kernel::vm` borrows it.
 //!
 //! No lock of its own, as the C with `__HAVE_PMAP_DIRECT`: the map's lock is the map's
 //! (`super::map::VmMap`), the free pages' inside the page system; the callers raise the interrupt level
@@ -815,13 +813,6 @@ impl KernelWindow {
     }
 }
 
-/// The one lend of the kernel map's token to `bsd`: [`adopt_mapper`] makes it, once, and the
-/// holder (`machine::pmap`, in a private static) shows it to [`legacy_mapper`]. Not `Clone`,
-/// not `Copy`, no public constructor: code without it cannot reach the token.
-pub struct LegacyLend {
-    _private: (),
-}
-
 /// The buffer cache's kernel virtual arena (`vfs_biomem.c`'s `buf_kva_start`, `buf_kva_end`):
 /// `kernel_map` space reserved once ([`BufArena::reserve`], `buf_mem_init`) and handed out in
 /// order as [`BufSlot`]s of `MAXPHYS` bytes until it is used up. The only maker of a slot, so
@@ -1048,11 +1039,9 @@ fn free_frames(who: &str, frames: impl Iterator<Item = Paddr>) {
 }
 
 /// Adopts the kernel map's token from the boot glue's `pmap_bootstrap` (once, on the boot
-/// CPU, before anything maps) and returns the one [`LegacyLend`] for the caller to keep; a
-/// second token is handed back, and no second lend exists.
-pub fn adopt_mapper(m: KernelMapper) -> Result<LegacyLend, KernelMapper> {
-    MAPPER.set(m)?;
-    Ok(LegacyLend { _private: () })
+/// CPU, before anything maps); a second token is handed back.
+pub fn adopt_mapper(m: KernelMapper) -> Result<(), KernelMapper> {
+    MAPPER.set(m)
 }
 
 /// The kernel map's token (also the pager's, for its window: `vm::pager::uvm_pagermapin`);
@@ -1060,7 +1049,7 @@ pub fn adopt_mapper(m: KernelMapper) -> Result<LegacyLend, KernelMapper> {
 /// whoever reaches a path that maps (the map path, `km_free`'s wired path,
 /// [`uvm_km_pgremove_intrsafe`], the fault handler's
 /// `pmap_enter` on `kernel_map`, `kernel::vm::fault`) has bootstrapped the pmap first: the
-/// kernel's tests in their set-up, `bsd`'s in `uvm_km_test_init`.
+/// tests in their set-up (`testutil::pmap_boot`).
 ///
 /// The holders keep the token's contract (`hal::mem::mapped`): no live pager window is overlaid.
 /// The fault handler enters pages only at addresses of an entry with an amap or an object, and
@@ -1091,19 +1080,6 @@ pub(super) fn mapper() -> VmMapper {
 /// frame for good and makes the view once per boot (`None` otherwise).
 pub(crate) fn timekeep_view(va: Vaddr) -> Option<&'static sysdefs::time::timetc::TimekeepAtomic> {
     token().timekeep_view(va)
-}
-
-/// The token, lent to the holder of the [`LegacyLend`]: `machine::pmap`, for its wrappers
-/// over the kernel pmap. Those are the three `unsafe fn`s (`pmap_kenter_pa`, `pmap_kremove`,
-/// arm64's `pmap_kenter_cache`), whose callers keep their `unsafe` blocks as the proof the
-/// token stands for, and the safe `pmap_enter`, `pmap_remove` and `pmap_protect` on
-/// `pmap_kernel()` and amd64's `pmap_prealloc_lowmem_ptps`, whose callers are the kernel map's
-/// own paths (`uvm_map`, `uvm_fault`, `uvm_glue`, the boot glue). A documented trust boundary
-/// that shrinks as they move (N3.3 `uvm_page`, N3.5 `uvm_glue` and `uvm_map`, N4 the
-/// machines' `cpu` and `vm_machdep`, N7 `bus_space`, `rnd`, `vfs_biomem`) and goes with the
-/// last one. Panics before [`adopt_mapper`].
-pub fn legacy_mapper(_lend: &LegacyLend) -> &'static KernelMapper {
-    token()
 }
 
 /// `uvm_km_init`'s bounds of the kernel map: the first address past its bootstrap reservation
@@ -1906,14 +1882,6 @@ pub fn unmap_device<R: RegBlock>(m: Mmio<R>) {
     }
 }
 
-/// Whether `va` is device space that no allocator owns (the window, or what was stolen after
-/// it before uvm took the range: `KernelMapper::in_device_window`), so an unmap gives it
-/// nothing back.
-#[cfg(target_arch = "aarch64")]
-pub fn in_device_window(va: Vaddr) -> bool {
-    token().in_device_window(va)
-}
-
 /// The DMA memory of a bus with no IOMMU, whose bus address is the physical address
 /// (`hal::dev::dma::DmaMemory`; arm64's `_dmamem_*` of `bus_dma.c`), for a tag that keeps DMA
 /// coherent or not.
@@ -2428,14 +2396,13 @@ mod tests {
     }
 
     #[test]
-    fn the_lend_reaches_the_token() {
+    fn the_adopted_token_maps_and_unmaps_a_page() {
         let _g = setup();
-        let lend = testutil::pmap_boot();
         let va = Vaddr::new(testutil::KM_VA_END - PAGE_SIZE);
         let pa = Paddr::new(0x4321_0000);
-        legacy_mapper(lend).kenter(va, pa, PROT_READ);
+        token().kenter(va, pa, PROT_READ);
         assert_eq!(extract(va.as_usize()), Some(pa));
-        legacy_mapper(lend).kremove(va, Vsize::new(PAGE_SIZE));
+        token().kremove(va, Vsize::new(PAGE_SIZE));
         assert_eq!(extract(va.as_usize()), None);
     }
 

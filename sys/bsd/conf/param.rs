@@ -66,8 +66,8 @@
 //! - A variable is where it is used (N5.1 to N9.6): `maxprocess` and `maxthread` in
 //!   `kernel::proc`, `maxfiles` in `kernel::file`, `utc_offset` in `kernel::time`, `fscale` in
 //!   `kernel::base::sysctl`, `bufcachepercent` and `bufpages` in `kernel::fs::bio`. Left here:
-//!   `hz`, `tick` and `tick_nsec`, which `main` hands to `timeout_startup` (N9.14; the
-//!   selftests read `hz`, N9.13), `nmbclust` and `initialvnodes`, which it hands to `mbinit`
+//!   `hz`, `tick` and `tick_nsec`, which `main` hands to `timeout_startup` (N9.14),
+//!   `nmbclust` and `initialvnodes`, which it hands to `mbinit`
 //!   and `vfsinit` (N9.14).
 //!
 //! ## Deviations
@@ -77,8 +77,8 @@
 
 use core::sync::atomic::{AtomicI32, AtomicI64};
 
-use crate::sys::kernel::HZ as DEFAULT_HZ;
-use crate::sys::param::NMBCLUSTERS;
+use hal::arch::current::param::NMBCLUSTERS;
+use sysdefs::base::kernel::HZ as DEFAULT_HZ;
 
 /// `hz`: the system clock's frequency, in ticks per second.
 pub static HZ: AtomicI32 = AtomicI32::new(DEFAULT_HZ);

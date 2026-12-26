@@ -97,7 +97,7 @@
 //!   kernel's tty is counted, and a borrowed pointer would have to leak a count per call.
 //! - `d_dump` takes the bytes as a slice where the C takes an address and a length.
 //! - `d_strategy` takes the buffer as the vnode layer passes it on ([`IoBuf`]: its owner's
-//!   token or a lent buffer, which only `bsd`'s boot self-test still passes).
+//!   token or a lent buffer, which only `bsd`'s `VOP_STRATEGY` still makes).
 //! - `pluartcnattach`'s `cdevsw[maj] = pluartdev` (a console driver that is not com(4) takes
 //!   com's slot) is [`SerialSlot`], the one row of a table that changes: a row that passes
 //!   every entry on, to com's row until a console driver gives it its own, once. The table is

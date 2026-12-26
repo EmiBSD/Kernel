@@ -53,47 +53,18 @@
 /* <CODE> */
 //! The `sysctl(2)` system call's `bsd` half: `kern/kern_sysctl.c` is the kernel crate's
 //! (`kernel::base::sysctl`: the dispatcher, the helpers, the vslock, `kern` and `hw`;
-//! `kernel::base::sysctl_file`: `kern.file`). What is left here reaches a subsystem still in
-//! `bsd`, and goes with it:
-//! - the `machdep` tree: N9.12;
-//! - the image's identity (`VERS`), handed to `kernel::base::vers`: N9.14.
-//!
-//! `ProcNode` and [`sysctl_register_legacy`] go with the last of the nodes.
+//! `kernel::base::sysctl_file`: `kern.file`). What is left here is the image's identity
+//! (`VERS`), handed to `kernel::base::vers`, until the image is a crate of its own (N9.14).
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
 //!
 //! ## Redesign
-//! - N4.6b: the dispatch is `kernel::base::sysctl`'s. The nodes here are registered with it
-//!   ([`sysctl_register_legacy`], called from the bridges' registration) as `SysctlNode`s:
-//!   `ProcNode`, a function that wants the calling thread.
-//! - N9.6: the nodes are written with the kernel's helpers (`kernel::base::sysctl::rdint`,
-//!   `rdstruct`, `bounded_arr`, ...) over a `SysctlReq`; their copies over `bsd`'s `copyin`
-//!   and `copyout` are gone, and so is the wrapper of `sysctl_vslock`, which `net_sysctl`
-//!   calls in the kernel.
+//! - N4.6b: the dispatch is `kernel::base::sysctl`'s, and since N9.12 it names every tree
+//!   itself, the machine's too: nothing is registered with it any more.
 
-use crate::conf::vers::{OSRELEASE, OSTYPE, OSVERSION, VERSION};
-use crate::machine::Machine;
-use crate::machine::cpu::curproc;
-use crate::machine::param::MachineInfo;
-use crate::sys::errno::Errno;
-use crate::sys::sysctl::*;
-use kernel::assert::kpanic;
-use kernel::base::sysctl::{SysctlNode, SysctlReq};
+use crate::conf::vers::{CODENAME, OSRELEASE, OSTYPE, OSVERSION, VERSION};
 use kernel::base::vers::Vers;
-
-/// A `sysctlfn` of a subsystem still in `bsd` (`cpu_sysctl`), a node
-/// (`kernel::base::sysctl::SysctlNode`): it takes the calling thread, `curproc`.
-struct ProcNode(Sysctlfn);
-
-impl SysctlNode for ProcNode {
-    fn sysctl(&self, name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-        let Some(p) = curproc() else {
-            kpanic(format_args!("sysctl: no curproc"));
-        };
-        (self.0)(name, req.oldp, req.oldlenp, req.newp, req.newlen, p)
-    }
-}
 
 /// The system's identity, for the kernel's sysctl nodes: the strings the build wrote into
 /// `conf/vers.rs`, and the machine's name.
@@ -102,14 +73,13 @@ static VERS: Vers = Vers {
     osrelease: OSRELEASE,
     osversion: OSVERSION,
     version: VERSION,
-    machine: <Machine as MachineInfo>::MACHINE,
+    codename: CODENAME,
+    machine: hal::arch::current::param::MACHINE,
 };
 
-/// Registers the machine's sysctl node with the kernel's dispatcher (`kernel::base::sysctl`)
-/// and tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with
-/// the other bridges); a second call changes nothing.
+/// Tells the kernel the system's identity, once, before the first `sysctl(2)` (`main`, with the
+/// bridges); a second call changes nothing.
 pub fn sysctl_register_legacy() {
-    let _ = kernel::base::sysctl::register_machdep(&ProcNode(crate::machine::cpu::cpu_sysctl));
     let _ = kernel::base::vers::set(&VERS);
 }
 
@@ -118,54 +88,11 @@ pub fn sysctl_register_legacy() {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `kern_sysctl.rs`: the image's identity, and `sysctl(2)` itself over
-    // `bsd`'s nodes. The helpers' tests are `kernel::base::sysctl`'s.
+    // `sysctl(2)` over the identity is `kernel::base::sysctl`'s to test.
 
     use std::assert_eq;
-    use std::sync::MutexGuard;
 
     use super::*;
-    use crate::kern::testmem::procinit;
-    use crate::kern::testmem::setup_real_memory;
-    use crate::kern::testmem::{test_process, test_setsid, test_thread};
-    use crate::sys::proc::Proc;
-    use hal::user::UserPtr;
-    use kernel::proc::cred::CredRef;
-    use kernel::proc::cred::Ucred;
-
-    /// A thread of a fresh process with credentials `uid`, in its own session and process
-    /// group, as `fork1` would leave it.
-    fn thread(uid: u32) -> &'static Proc {
-        let mut v = Ucred::new();
-        v.cr_uid.set(uid);
-        v.cr_ruid.set(uid);
-        let cr = CredRef::new(v);
-        let pr = test_process(42);
-        let p = test_thread(pr);
-        drop(p.set_cred(cr.clone()));
-        drop(pr.set_ucred(cr));
-        pr.set_main_static(hal::ds::pin::pin_static(p));
-        // The group (pgid 42) and the session it leads: the test's references are leaked
-        // with the process.
-        core::mem::forget(test_setsid(pr));
-        pr.set_comm(b"test");
-        p
-    }
-
-    fn setup() -> MutexGuard<'static, ()> {
-        let guard = setup_real_memory();
-        crate::machine::cons::consinit();
-        procinit();
-        guard
-    }
-
-    /// This module's range of the kernel's user-copy double (the kernel dispatcher's copies).
-    const UB: usize = kernel::testutil::USER_BASE + 0x4000;
-
-    /// `n` bytes at the double's user address `at`.
-    fn user(at: usize, n: usize) -> std::vec::Vec<u8> {
-        kernel::testutil::user_bytes(at, n).unwrap()
-    }
 
     /// The kernel's identity is the image's: the strings the build wrote and the machine.
     #[test]
@@ -175,39 +102,6 @@ mod tests {
         assert_eq!((v.ostype, v.osrelease), ("EmiBSD", "8.0"));
         assert_eq!((v.osversion, v.version), (OSVERSION, VERSION));
         assert_eq!(v.machine, "host");
-    }
-
-    /// `sysctl(2)` over the nodes registered here, the kernel's dispatcher behind it.
-    #[test]
-    fn sysctl_2_reads_kern_ostype() {
-        let _g = setup();
-        sysctl_register_legacy();
-        let p = thread(1000);
-
-        let name = UB + 0x100;
-        let out = UB + 0x140;
-        let oldlenp = UB + 0x180;
-        let put = |at: usize, b: &[u8]| UserPtr::<u8>::new(at).copyout_slice(b).unwrap();
-        let sysctl = |namelen: u32, old: usize, oldlenp: usize, new: usize, newlen: usize| {
-            let (name, oldlenp) = (UserPtr::new(name), UserPtr::new(oldlenp));
-            kernel::base::sysctl::sys_sysctl(p, name, namelen, old, oldlenp, new, newlen)
-        };
-        let mut ids = [0u8; 8];
-        ids[..4].copy_from_slice(&CTL_KERN.to_ne_bytes());
-        ids[4..].copy_from_slice(&KERN_OSTYPE.to_ne_bytes());
-        put(name, &ids);
-        put(oldlenp, &16usize.to_ne_bytes());
-        assert_eq!(sysctl(2, out, oldlenp, 0, 0), Ok(()));
-        assert_eq!(user(oldlenp, 8), 7usize.to_ne_bytes().to_vec());
-        assert_eq!(user(out, 7), b"EmiBSD\0".to_vec());
-
-        // One component is not enough; a new value needs root.
-        assert_eq!(sysctl(1, 0, 0, 0, 0), Err(Errno::EINVAL));
-        assert_eq!(sysctl(2, 0, 0, out, 4), Err(Errno::EPERM));
-        let mut ids = [0u8; 8];
-        ids[..4].copy_from_slice(&CTL_DEBUG.to_ne_bytes());
-        put(name, &ids);
-        assert_eq!(sysctl(2, 0, 0, 0, 0), Err(Errno::EOPNOTSUPP));
     }
 }
 /* </TESTS> */

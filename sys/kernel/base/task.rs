@@ -530,7 +530,7 @@ pub fn taskq_destroy(tq: TaskqRef) {
 /// (`PoolArc::leak`): its threads stopped and waited for as by `taskq_destroy`; its memory
 /// stays, since no handle is left to give it back. Only for the softnets
 /// (`kernel::net::if_`), which hand their queues out as `&'static Taskq` to readers running
-/// beside the destroyer (`sys/bsd/sys/task.rs`'s deviations), and no safe cell can empty
+/// beside the destroyer, and no safe cell can empty
 /// while such a reference may live; every other caller holds a [`TaskqRef`], softraid's
 /// disciplines (N7.7f) and wsdisplay's screens (N7.9b) included.
 pub fn taskq_destroy_leaked(tq: &'static Taskq) {
@@ -923,7 +923,7 @@ pub(crate) fn systqmp_hold() -> SystqmpHeld {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // The worklist bookkeeping is tested without threads (`taskq_next_work` called as a
     // worker would); the workers, the destroy and the barrier with the thread double
     // (`testutil`'s host threads), each on a queue of its own.
@@ -946,7 +946,7 @@ mod tests {
     }
 
     /// `taskq_init` once per process (the pool, the system queues' creators).
-    fn init() {
+    pub(crate) fn init() {
         testutil::install();
         taskq_init_once();
     }

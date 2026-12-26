@@ -24,6 +24,15 @@
 //! the binary operators `|`, `<<`, `+`, `-` and `*` between such operands (with C's precedence
 //! and associativity); anything richer is parsing C, which is not the point. A test that needs
 //! more compares the raw text.
+//!
+//! Not an OpenBSD file.
+//!
+//! LZ: sys/reftest.rs@e8249449d905
+//!
+//! ## Redesign
+//! - LZ's helper as it was, for the kernel's modules: `bsd`'s copy went at N9.4 with the last
+//!   reference test there. Its tests now also hold `<sys/param.h>`'s constants, and the host
+//!   machine's, to the C.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -306,6 +315,68 @@ mod tests {
         assert_eq!(int(&d, "INOUT"), Some(0xc000_0000));
         assert_eq!(int(&d, "NEG"), Some(1519));
         assert_eq!(int(&d, "MISSING"), None);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_parameters_match_param_h() {
+        // `<sys/param.h>`, whose constants are each in the module that uses it most.
+        use crate::proc::resource;
+        use crate::sched;
+        use hal::sync::sleep;
+        let mut defs = defines("sys/sys/param.h");
+        defs.extend(defines("sys/sys/syslimits.h"));
+        for (name, value) in [
+            ("PSWP", sleep::PSWP as i64),
+            ("PVM", sleep::PVM as i64),
+            ("PRIBIO", sleep::PRIBIO as i64),
+            ("PWAIT", sleep::PWAIT as i64),
+            ("PLOCK", sleep::PLOCK as i64),
+            ("PRIMASK", sleep::PRIMASK as i64),
+            ("PCATCH", sleep::PCATCH as i64),
+            ("PINOD", crate::fs::vnode::PINOD as i64),
+            ("PSOCK", crate::net::sockbuf::PSOCK as i64),
+            ("PPAUSE", crate::sig::PPAUSE as i64),
+            ("PPAUSE", crate::proc::acct::PPAUSE as i64),
+            ("PPAUSE", crate::fs::sync::PPAUSE as i64),
+            ("PPAUSE", crate::dev::sdmmc::sdmmc_io::PPAUSE as i64),
+            ("PZERO", sysdefs::base::param::PZERO as i64),
+            ("PUSER", sched::PUSER as i64),
+            ("MAXPRI", sched::MAXPRI as i64),
+            ("FSHIFT", sysdefs::base::param::FSHIFT as i64),
+            ("FSCALE", sysdefs::base::param::FSCALE as i64),
+            ("NOFILE", sysdefs::base::param::NOFILE as i64),
+            ("NOFILE_MAX", sysdefs::base::param::NOFILE_MAX as i64),
+            ("MAXUPRC", sysdefs::base::param::MAXUPRC as i64),
+            (
+                "MAXHOSTNAMELEN",
+                sysdefs::base::param::MAXHOSTNAMELEN as i64,
+            ),
+            ("MAXPATHLEN", sysdefs::base::param::MAXPATHLEN as i64),
+            ("MAXPHYS", crate::fs::buf::MAXPHYS as i64),
+            ("DEV_BSHIFT", sysdefs::base::param::DEV_BSHIFT as i64),
+            ("MAXBSIZE", sysdefs::base::param::MAXBSIZE as i64),
+        ] {
+            assert_eq!(int(&defs, name), Some(value), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_host_machine_is_amd64_s_in_its_parameters() {
+        use hal::arch::current::param;
+        let mut defs = defines("sys/arch/amd64/include/param.h");
+        defs.extend(defines("sys/arch/amd64/include/_types.h"));
+        for (name, value) in [
+            ("PAGE_SHIFT", param::PAGE_SHIFT as i64),
+            ("PAGE_SIZE", param::PAGE_SIZE as i64),
+            ("PAGE_MASK", param::PAGE_MASK as i64),
+            ("KERNBASE", param::KERNBASE as i64),
+            ("NMBCLUSTERS", param::NMBCLUSTERS as i64),
+            ("MSGBUFSIZE", param::MSGBUFSIZE as i64),
+        ] {
+            assert_eq!(int(&defs, name), Some(value), "{name}");
+        }
     }
 }
 /* </TESTS> */

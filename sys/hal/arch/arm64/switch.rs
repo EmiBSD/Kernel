@@ -167,7 +167,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::arch::arm64::fpu;
 use crate::arch::arm64::include::frame::{SWITCHFRAME_SZ, Switchframe, Trapframe};
-use crate::arch::arm64::include::param::PAGE_SIZE;
+use crate::arch::arm64::include::param::USPACE;
 use crate::arch::arm64::include::pcb::{PCB_FPU, Pcb};
 use crate::arch::arm64::include::tcb::__aarch64_set_tcb;
 use crate::arch::arm64::pmap::Backend;
@@ -179,11 +179,6 @@ use crate::cpu::{CORE_CURPCB, CORE_CURPROC};
 use crate::vm::pmap::{Pmap, PmapBackend};
 use sysdefs::base::types::Register;
 use sysdefs::proc::proc_::SONPROC;
-
-/// `UPAGES`: the u-area's pages (arm64 `<machine/param.h>`; `bsd`'s `param.rs` asserts it).
-pub const UPAGES: usize = 6;
-/// `USPACE`: the u-area's size, the `struct user` at its bottom and the kernel stack above.
-pub const USPACE: usize = UPAGES * PAGE_SIZE;
 
 /// `STACKALIGN(p)`: a stack pointer rounded down to 16 bytes.
 const fn stackalign(p: usize) -> usize {
@@ -206,9 +201,24 @@ pub(crate) fn boot_uarea_word() -> usize {
 }
 
 /// `curpcb = &proc0paddr->u_pcb` on this CPU (`hal::cpu::thread::boot_uarea`): the pcb at the
-/// bottom of `proc0`'s u-area, zero bytes as `Pcb::new()` makes it.
+/// bottom of `proc0`'s u-area, zero bytes as `Pcb::new()` makes it, and `curpcb->pcb_tf =
+/// &proc0tf`: the dummy trap frame a fork from `proc0` copies, zero bytes at the top of the
+/// same u-area, every other thread's place for it ([`trapframe_addr`]; the C has a static of its
+/// own). Nothing else is there: `proc0` runs on `initstack`.
 pub(crate) fn set_boot_pcb() {
-    crate::cpu::curcpu().set_curpcb(ptr::with_exposed_provenance::<()>(boot_uarea_word()));
+    let uarea = boot_uarea_word();
+    crate::cpu::curcpu().set_curpcb(ptr::with_exposed_provenance::<()>(uarea));
+    with_curpcb(|pcb| {
+        if let Some(pcb) = pcb {
+            pcb.pcb_tf
+                .set(ptr::with_exposed_provenance_mut(trapframe_addr(uarea)));
+        }
+    });
+}
+
+/// Where the trap frame of the thread whose u-area is at `uarea` is: at its top.
+const fn trapframe_addr(uarea: usize) -> usize {
+    stackalign(uarea + USPACE - size_of::<Trapframe>() - 0x10)
 }
 
 global_asm!(
@@ -424,8 +434,7 @@ fn build_frames(
     arg: usize,
 ) {
     let uarea = slot.addr.load(Ordering::Relaxed);
-    let tf_addr = stackalign(uarea + USPACE - size_of::<Trapframe>() - 0x10);
-    let tf = ptr::with_exposed_provenance_mut::<Trapframe>(tf_addr);
+    let tf = ptr::with_exposed_provenance_mut::<Trapframe>(trapframe_addr(uarea));
     let sf = tf.cast::<Switchframe>().wrapping_sub(1);
     pcb.pcb_tf.set(tf);
     let trampoline = hal_proc_trampoline as *const () as usize;
@@ -437,7 +446,8 @@ fn build_frames(
     // its CPU starts it), so no reference into those bytes exists; both are aligned (16 bytes,
     // `stackalign`, and `Switchframe` is twelve words). The copied trap frame is the parent's
     // `pcb_tf`, which names its trap frame (the one of the system call that forks, on its own
-    // kernel stack while it runs `fork1`, or `proc0`'s static one) and is only read here.
+    // kernel stack while it runs `fork1`, or `proc0`'s, zero bytes of its static u-area) and is
+    // only read here.
     unsafe {
         match copy {
             Some((from, user)) => {

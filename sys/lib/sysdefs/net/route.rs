@@ -152,8 +152,8 @@
 //! the images the routing socket and `sysctl(2)`'s `net.route` share with userland (route(8),
 //! netstat(1), routed daemons): `struct rt_msghdr` and its `struct rt_metrics`, `struct
 //! rtstat`, `struct rt_tableinfo`, and the label, DNS, static-route and search-path socket
-//! addresses. The kernel's routing (`kernel::net::route`, `rtable`, `art`, `rtsock`) and
-//! `bsd`'s legacy callers share them from here.
+//! addresses. The kernel's routing (`kernel::net::route`, `rtable`, `art`, `rtsock`)
+//! names them from here.
 //!
 //! Upstream: sys/net/route.h @ 3ce1f3f79392
 //! Upstream: sys/net/route.c @ 3ce1f3f79392
@@ -762,6 +762,52 @@ mod tests {
         assert_eq!(route_filter(RTM_ADD), 0x2);
         assert_eq!(route_filter(RTM_IFINFO), 1 << 14);
         assert_eq!(route_filter(RTM_SOURCE), 1 << 22);
+    }
+
+    /// The headers' check goes from the names here to the C's; this one comes back: a name the
+    /// C adds to one of these families fails it. (`RT_RESOLVE` is the kernel's, checked there.)
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn every_name_of_the_c_header_is_here() {
+        use crate::base::reftest::{assert_complete, assert_defines, defines};
+
+        let defs = defines("sys/net/route.h");
+        let rtf = assert_defines!(defs;
+        RTF_UP, RTF_GATEWAY, RTF_HOST, RTF_REJECT, RTF_DYNAMIC, RTF_MODIFIED, RTF_DONE,
+        RTF_CLONING, RTF_MULTICAST, RTF_LLINFO, RTF_STATIC, RTF_BLACKHOLE, RTF_PROTO3,
+        RTF_PROTO2, RTF_ANNOUNCE, RTF_PROTO1, RTF_CLONED, RTF_CACHED, RTF_MPATH, RTF_MPLS,
+        RTF_LOCAL, RTF_BROADCAST, RTF_CONNECTED, RTF_BFD);
+        // RTF_FMASK spans lines in the C.
+        assert_eq!(RTF_FMASK, 0x0110_fc08);
+        assert_complete(&defs, "RTF_", &[&rtf[..], &["RTF_FMASK"]].concat());
+        let rtp = assert_defines!(defs;
+        RTP_NONE, RTP_LOCAL, RTP_CONNECTED, RTP_STATIC, RTP_EIGRP, RTP_OSPF, RTP_ISIS,
+        RTP_RIP, RTP_BGP, RTP_DEFAULT, RTP_PROPOSAL_STATIC, RTP_PROPOSAL_DHCLIENT,
+        RTP_PROPOSAL_SLAAC, RTP_PROPOSAL_UMB, RTP_PROPOSAL_PPP, RTP_PROPOSAL_SOLICIT,
+        RTP_MAX, RTP_ANY, RTP_MASK, RTP_DOWN);
+        assert_complete(&defs, "RTP_", &rtp);
+        let rtm = assert_defines!(defs;
+        RTM_RTTUNIT, RTM_VERSION, RTM_MAXSIZE, RTM_ADD, RTM_DELETE, RTM_CHANGE, RTM_GET,
+        RTM_LOSING, RTM_REDIRECT, RTM_MISS, RTM_RESOLVE, RTM_NEWADDR, RTM_DELADDR,
+        RTM_IFINFO, RTM_IFANNOUNCE, RTM_DESYNC, RTM_INVALIDATE, RTM_BFD, RTM_PROPOSAL,
+        RTM_CHGADDRATTR, RTM_80211INFO, RTM_SOURCE);
+        assert_complete(&defs, "RTM_", &rtm);
+        let rtv = assert_defines!(defs;
+        RTV_MTU, RTV_HOPCOUNT, RTV_EXPIRE, RTV_RPIPE, RTV_SPIPE, RTV_SSTHRESH, RTV_RTT,
+        RTV_RTTVAR);
+        assert_complete(&defs, "RTV_", &rtv);
+        let rta = assert_defines!(defs;
+        RTA_DST, RTA_GATEWAY, RTA_NETMASK, RTA_GENMASK, RTA_IFP, RTA_IFA, RTA_AUTHOR,
+        RTA_BRD, RTA_SRC, RTA_SRCMASK, RTA_LABEL, RTA_BFD, RTA_DNS, RTA_STATIC, RTA_SEARCH);
+        assert_complete(&defs, "RTA_", &rta);
+        let rtax = assert_defines!(defs;
+        RTAX_DST, RTAX_GATEWAY, RTAX_NETMASK, RTAX_GENMASK, RTAX_IFP, RTAX_IFA, RTAX_AUTHOR,
+        RTAX_BRD, RTAX_SRC, RTAX_SRCMASK, RTAX_LABEL, RTAX_BFD, RTAX_DNS, RTAX_STATIC,
+        RTAX_SEARCH, RTAX_MAX);
+        assert_complete(&defs, "RTAX_", &rtax);
+        let route = assert_defines!(defs;
+        ROUTE_MSGFILTER, ROUTE_TABLEFILTER, ROUTE_PRIOFILTER, ROUTE_FLAGFILTER);
+        assert_complete(&defs, "ROUTE_", &route);
     }
 }
 /* </TESTS> */

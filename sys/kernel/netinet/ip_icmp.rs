@@ -149,8 +149,7 @@
 //!   mbuf's bytes as a `sysdefs::netinet::ip_icmp::Icmp` image (`pod::at`, its 28 bytes or
 //!   fewer, zero-filled past the message: every read is behind the C's length check of that
 //!   member) and the members it changes written back at their offsets ([`icmp_put`]: in
-//!   place, or through `m_copyback` for a read-only cluster). `bsd` keeps `IcmpPkt` for its
-//!   own readers (TCP's path MTU, pf) until they move.
+//!   place, or through `m_copyback` for a read-only cluster).
 //! - The packets are owned (`MbufBox`): `icmp_reflect` answers the packet back or `None`
 //!   when it freed it (the C's `EHOSTUNREACH`/`ELOOP`), its options through `op`;
 //!   `icmp_send` takes the options' bytes.

@@ -77,9 +77,10 @@
 //!   itself before its ping-pong (the run ends there), and every run prints `selftest: N
 //!   cpus running` after `cpu_boot_secondary_processors`, then checks that every CPU
 //!   dispatches its clock interrupts with a monotonic uptime (M11b,
-//!   `selftest::clockintr_percpu`); `selftest=mpstress` starts them before the pool and
-//!   pmemrange stress on every CPU (M11a's exit test). The network self-test of every
-//!   `qemu` boot (`selftest::ping_gateway`) runs after the secondary processors boot (M13).
+//!   `kernel::selftest::time::clockintr_percpu`); `selftest=mpstress` starts them before the
+//!   pool and pmemrange stress on every CPU (M11a's exit test). The network self-test of every
+//!   `qemu` boot (`kernel::selftest::net::ping_gateway`) runs after the secondary processors
+//!   boot (M13).
 //! - `main()` takes no `framep` (unused in C) and never returns, as the C's loop never does.
 //! - With feature `qemu` the run ends when init exits (`exit1`), with the status `xtask smoke`
 //!   checks; proc0 goes back to sleep as in C.
@@ -96,85 +97,79 @@
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use crate::dev::rnd::{arc4random, random_start};
-use crate::kern::kern_clockintr::clockqueue_init;
-use crate::kern::kern_descrip::{fdinit, filedesc_init};
-use crate::kern::kern_kthread::{kthread_create, kthread_run_deferred_queue};
-use crate::kern::kern_sig::{siginit, signal_init};
-use crate::kern::kern_synch::tsleep_nsec;
-use crate::kern::kern_task::taskq_init;
-use crate::kern::kern_timeout::{timeout_proc_init, timeout_startup};
-use crate::kern::proc_glue::BsdProcGlue;
-use crate::kern::uipc_mbuf::{mbcpuinit, mbinit};
-use crate::kern::uipc_socket::soinit;
-use crate::kern::vfs_init::{set_rootvnode, vfsinit};
-use crate::kern::vfs_vops::VOP_UNLOCK;
-use crate::machine::cons::consinit;
-use crate::machine::cpu::{Cpu, cpu_configure, cpu_startup, curcpu};
-use crate::sys::buf::buf_daemon;
-use crate::sys::vnode::vref;
+use crate::conf::param::{HZ, INITIALVNODES, NMBCLUST, TICK, TICK_NSEC};
+use crate::net::if_::ifinit;
+use crate::unported;
+use hal::arch::current::param::PAGE_SIZE;
+use hal::ds::pin::pin_static;
+use hal::sync::klock::{self, kernel_lock, kernel_unlock};
+use hal::sync::sleep::{INFSLP, PVM, PWAIT};
+use hal::vm::param::{ptoa, round_page, trunc_page};
+use hal::vm::uvmexp::UVMEXP;
+use kernel::Kern;
 use kernel::assert::kpanic;
+use kernel::base::arm64::machdep::{consinit, cpu_startup};
 use kernel::base::prf::printf;
-use kernel::dev::arm64::autoconf::{KERN_CONFIG, ioconf};
+use kernel::base::reboot::BOOTHOWTO;
+use kernel::base::task::taskq_init;
+use kernel::dev::arm64::autoconf::{KERN_CONFIG, cpu_configure, diskconf, ioconf};
 use kernel::dev::autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
 use kernel::dev::device::Aux;
 use kernel::dev::disk::disk_init;
+use kernel::dev::rnd::{arc4random, random_start};
+use kernel::file::descrip::{fdinit, filedesc_init};
+use kernel::file::event::{kqueue_init, kqueue_init_percpu};
+use kernel::fs::init::{VFSCONFLIST, set_rootvnode, vfsinit};
 use kernel::fs::lockf::lf_init;
-
-use crate::kern::vm_bsd::uvm_init;
-use crate::kern::vm_bsd::uvm_init_limits;
-use crate::machine::{Machine, VmParam};
-use crate::net::if_::{ifinit, softnet_init, softnet_percpu};
-use crate::sys::mount::{MNT_ROOTFS, VFS_ROOT};
-use crate::sys::param::{NZERO, PAGE_SIZE, PVM, PWAIT};
-use crate::sys::proc::{
-    FORK_FORK, P_SYSTEM, PS_SYSTEM, PgrpRef, Proc, Process, SONPROC, SessionRef,
-};
-use crate::sys::reboot::RB_GOODRANDOM;
-use crate::sys::resourcevar::PlimitRef;
-use crate::sys::systm::{INFSLP, kernel_lock, kernel_lock_init, kernel_unlock};
-use crate::unported;
-use hal::ds::pin::pin_static;
-use hal::sync::klock;
-use hal::vm::param::{ptoa, round_page, trunc_page};
-use hal::vm::uvmexp::UVMEXP;
+use kernel::fs::mount::mountlist_first;
+use kernel::fs::subr::vref;
+use kernel::fs::vops::{VFS_ROOT, vop_unlock};
+use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
+use kernel::net::domain::soinit;
+use kernel::net::if_::{softnet_init, softnet_percpu};
+use kernel::net::mbuf::{mbcpuinit, mbinit};
 use kernel::proc::cred::{CredRef, Ucred};
 use kernel::proc::fork::Start;
-use kernel::proc::{MAXPROCESS, MAXTHREAD, ProcGlue as _};
-use kernel::sig::SigactsRef;
+use kernel::proc::resource::PlimitRef;
+use kernel::proc::thread::{kthread_create, kthread_run_deferred_queue};
+use kernel::proc::{
+    FORK_FORK, MAXPROCESS, MAXTHREAD, PgrpRef, ProcGlue as _, Process, SessionRef, Thread,
+};
+use kernel::sched::tsleep_nsec;
+use kernel::sig::{SigactsRef, siginit, signal_init};
+use kernel::time::clockintr::clockqueue_init;
+use kernel::vm::glue::uvm_init_limits;
+use kernel::vm::init::uvm_init;
 use kernel::vm::map::uvmspace_alloc_kernel;
+use sysdefs::base::syslimits::NZERO;
+use sysdefs::base::types::Rlim;
+use sysdefs::fs::mount::MNT_ROOTFS;
+use sysdefs::proc::proc_::{P_SYSTEM, PS_SYSTEM, SONPROC};
+use sysdefs::proc::reboot::RB_GOODRANDOM;
 
 #[cfg(feature = "qemu")]
-use crate::machine::{Exit, ExitStatus};
+use hal::cpu::qemu::{ExitStatus, exit};
 
 /// `copyright`: printed right after the console comes up.
 pub const COPYRIGHT: &str = "Copyright (c) 1982, 1986, 1989, 1991, 1993\n\
 \tThe Regents of the University of California.  All rights reserved.\n\
 Copyright (c) 1995-2026 OpenBSD. All rights reserved.  https://www.OpenBSD.org\n";
 
-/// `boothowto`: the `RB_*` flags the bootloader passed (`sys/sys/reboot.rs`): the kernel's
-/// since N7.boot9 (its `boot(9)` stores the flags of the way down), under its `bsd` path for
-/// `bsd`'s readers (scaffolding until N9).
-pub use kernel::base::reboot::BOOTHOWTO;
-/// `ncpusfound`: number of CPUs we find: the kernel's (arm64's mainbus counts it there since
-/// N7.2b1b), under its `bsd` path for `bsd`'s readers (scaffolding until N9).
-pub use kernel::base::sysctl::NCPUSFOUND;
-
-/// `proc0`, `process0`, `pgrp0`, `session0`, `sigacts0`: the kernel's.
-pub use kernel::kern::{PGRP0, PROC0, PROCESS0, SESSION0, SIGACTS0};
-
 /// `main`: the machine-independent entry point, called by each architecture's early init once
 /// the machine is set up.
 pub fn main() -> ! {
     // Initialize the current process pointer (curproc) before any possible traps/probes to
     // simplify trap processing.
-    let ci = curcpu();
-    let p: &'static Proc = &PROC0;
-    Machine::set_curproc(ci, Some(p));
+    let p: &'static Thread<Kern> = &PROC0;
+    hal::cpu::thread::set_current_static(Some(pin_static(p)));
     kernel::sched::set_thread_cpu(p, hal::cpu::cpu_number());
 
     // Initialize timeouts.
-    timeout_startup();
+    kernel::time::timeout::startup(
+        HZ.load(Ordering::Relaxed),
+        TICK.load(Ordering::Relaxed),
+        TICK_NSEC.load(Ordering::Relaxed),
+    );
 
     // Attempt to find console and initialize in case of early panic or other messages.
     config_init(&KERN_CONFIG); // init autoconfiguration data structures
@@ -184,7 +179,9 @@ pub fn main() -> ! {
 
     // KUBSAN and WITNESS are kernel options this configuration does not have.
 
-    kernel_lock_init(); // KERNEL_LOCK_INIT()
+    // KERNEL_LOCK_INIT(), and what a mutex(9) that waits asks of the CPUs.
+    klock::init();
+    hal::sync::mutex::init_parking();
     // SCHED_LOCK_INIT(): hal::cpu::thread::SCHED_LOCK is made at IPL_SCHED.
 
     // rw_obj_init(): the lock objects are hal's (`"rwobjpl"`, hal::sync::rwlock::SharedRwlock).
@@ -194,21 +191,22 @@ pub fn main() -> ! {
     uvm_init();
     #[cfg(feature = "qemu")]
     {
-        crate::kern::selftest::pmap_kernel_mapping();
-        crate::kern::selftest::malloc_pool_stress();
-        if crate::kern::selftest::trap_requested() {
-            crate::kern::selftest::trap_bad_access();
+        #[cfg(target_os = "none")]
+        kernel::selftest::mem::pmap_kernel_mapping();
+        kernel::selftest::mem::malloc_pool_stress();
+        if kernel::selftest::trap_requested() {
+            kernel::selftest::dev::trap_bad_access();
         }
     }
     disk_init(); // must come before autoconfiguration
-    kernel::tty::tty_init::<BsdProcGlue>(); // initialise tty's
+    kernel::tty::tty_init::<Kern>(); // initialise tty's
     cpu_startup();
     #[cfg(feature = "qemu")]
     {
         // The buffer cache is the kernel lock's; `main` does not hold it yet.
         kernel_lock();
-        crate::kern::selftest::buffer_cache();
-        crate::kern::selftest::pager_map();
+        kernel::selftest::mem::buffer_cache();
+        kernel::selftest::mem::pager_map();
         kernel_unlock();
     }
 
@@ -216,16 +214,16 @@ pub fn main() -> ! {
 
     // Initialize mbuf's. Do this now because we might attempt to allocate mbufs or mbuf
     // clusters during autoconfiguration.
-    mbinit();
+    mbinit(&NMBCLUST);
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::mbuf_chains();
+    kernel::selftest::mem::mbuf_chains();
 
     // NSTOEPLITZ > 0 (`pf` needs `stoeplitz`): draw the system Toeplitz key and fill its cache
     // before sockets, pf and the drivers can hash with it.
-    crate::net::toeplitz::stoeplitz_init();
+    kernel::net::toeplitz::stoeplitz_init();
 
     // Initialize sockets.
-    soinit();
+    soinit::<Kern>();
 
     // Initialize SRP subsystem.
     let _ = unported!("srp_startup");
@@ -234,7 +232,7 @@ pub fn main() -> ! {
     // nothing left to do, `hal::sync::smr`'s queues being statics (N6.0).
 
     // Initialize process and pgrp structures.
-    kernel::proc::procinit::<BsdProcGlue>(
+    kernel::proc::procinit::<Kern>(
         MAXTHREAD.load(Ordering::Relaxed),
         MAXPROCESS.load(Ordering::Relaxed),
     );
@@ -243,13 +241,17 @@ pub fn main() -> ! {
     lf_init();
 
     // Initialize filedescriptors.
-    filedesc_init();
+    if filedesc_init::<Kern>().is_err() {
+        kpanic(format_args!("filedesc_init: cannot make the pools"));
+    }
 
     // Initialize pipes.
     kernel::file::pipe::pipe_init();
 
     // Initialize kqueues.
-    crate::kern::kern_event::kqueue_init();
+    if kqueue_init::<Kern>().is_err() {
+        kpanic(format_args!("kqueue_init: cannot make the pools"));
+    }
 
     // Initialize futexes.
     kernel::sched::futex::futex_init();
@@ -261,16 +263,16 @@ pub fn main() -> ! {
     drop(p.set_cred(CredRef::new(cr)));
 
     // Create process 0 (the swapper).
-    let pr: &'static Process = &PROCESS0;
+    let pr: &'static Process<Kern> = &PROCESS0;
     kernel::proc::fork::process_initialize(pr, pin_static(p));
     pr.set_main_static(pin_static(p));
-    BsdProcGlue::tables().set_process0(pr, pin_static(p));
+    Kern::tables().set_process0(pr, pin_static(p));
 
     // The lists are the kernel lock's: `main` takes it around them (one CPU runs).
     kernel_lock();
     {
         let mut w = klock::witness();
-        let t = BsdProcGlue::tables();
+        let t = Kern::tables();
         t.allprocess.insert_head(&mut w, pin_static(pr));
         t.pidhash(0).insert_head(&mut w, pin_static(pr));
     }
@@ -281,7 +283,7 @@ pub fn main() -> ! {
 
     {
         let mut w = klock::witness();
-        let t = BsdProcGlue::tables();
+        let t = Kern::tables();
         t.allproc.insert_head(&mut w, pin_static(p));
         drop(pr.set_pgrp(&mut w, Some(PgrpRef::Static(&PGRP0))));
         t.tidhash(0).insert_head(&mut w, pin_static(p));
@@ -309,7 +311,7 @@ pub fn main() -> ! {
     drop(
         pr.set_limit(PlimitRef::new(kernel::proc::resource::lim_startup(
             kernel::file::MAXFILES.load(Ordering::Relaxed) as usize,
-            free as crate::sys::types::Rlim,
+            free as Rlim,
             PAGE_SIZE,
         ))),
     );
@@ -317,7 +319,7 @@ pub fn main() -> ! {
     // kernel's vmspaces have one constructor), which process 0 holds for ever.
     let vm0 = uvmspace_alloc_kernel(
         round_page(0),
-        trunc_page(<Machine as VmParam>::VM_MAX_ADDRESS),
+        trunc_page(hal::arch::current::vmparam::VM_MAX_ADDRESS),
     );
     drop(p.set_vmspace(Some(vm0.clone())));
     let prev = PROCESS0.set_vmspace(Some(vm0));
@@ -326,20 +328,19 @@ pub fn main() -> ! {
     hal::cpu::thread::boot_uarea(pin_static(p)); // XXX (hal's proc0 u-area, E4)
 
     // Charge root for one process.
-    kernel::proc::chgproccnt::<BsdProcGlue>(0, 1);
+    kernel::proc::chgproccnt::<Kern>(0, 1);
 
     // Initialize run queues
-    kernel::sched::sched_init::<BsdProcGlue>();
+    kernel::sched::sched_init::<Kern>();
     // sleep_queue_init(): the sleep queues are kernel::sched's, empty when made.
     let cpu = hal::cpu::cpu_number();
     clockqueue_init(cpu, kernel::sched::cpu_is_primary(cpu));
-    kernel::sched::sched_init_cpu::<BsdProcGlue>(cpu);
-    Machine::ci_randseed(ci).set((arc4random() & 0x7fff_ffff) + 1);
-    // The randomized statclock's seed, the queue's own (N4.8a).
-    kernel::time::clockintr::set_randseed(cpu, Machine::ci_randseed(ci).get());
+    kernel::sched::sched_init_cpu::<Kern>(cpu);
+    // ci->ci_randseed, the randomized statclock's, which its queue keeps.
+    kernel::time::clockintr::set_randseed(cpu, (arc4random() & 0x7fff_ffff) + 1);
 
     // Initialize timeouts in process context.
-    timeout_proc_init();
+    kernel::time::timeout::proc_init();
 
     // Initialize task queues
     taskq_init();
@@ -356,8 +357,8 @@ pub fn main() -> ! {
     // Configure the devices
     cpu_configure();
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::uart_requested() {
-        crate::kern::selftest::uart_echo();
+    if kernel::selftest::uart_requested() {
+        kernel::selftest::dev::uart_echo();
     }
 
     // Configure virtual memory system, set vm rlimits: process 0's limits, which nothing
@@ -376,14 +377,14 @@ pub fn main() -> ! {
 
     // Initialize the file systems.
     #[cfg(any(feature = "nfsserver", feature = "nfsclient"))]
-    kernel::fs::nfs::nfs_subs::nfs_init::<BsdProcGlue>(); // initialize server/shared data
-    vfsinit();
+    kernel::fs::nfs::nfs_subs::nfs_init::<Kern>(); // initialize server/shared data
+    vfsinit(&VFSCONFLIST, INITIALVNODES.load(Ordering::Relaxed));
 
     // Start real time and statistics clocks.
     kernel::time::clock::initclocks();
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::clock_requested() {
-        crate::kern::selftest::clock_check();
+    if kernel::selftest::clock_requested() {
+        kernel::selftest::time::clock_check();
     }
 
     // SYSVSHM / SYSVSEM / SYSVMSG: not configured.
@@ -398,8 +399,6 @@ pub fn main() -> ! {
         }
     }
     kernel::net::if_::PDEVINIT_DONE.store(true, Ordering::Relaxed);
-    #[cfg(feature = "qemu")]
-    crate::kern::selftest::rd_check();
 
     // CRYPTO (option CRYPTO in GENERIC)
     kernel::crypto::crypto::crypto_init();
@@ -414,7 +413,7 @@ pub fn main() -> ! {
 
     // Enable per-CPU data.
     mbcpuinit();
-    crate::kern::kern_event::kqueue_init_percpu();
+    kqueue_init_percpu::<Kern>();
     hal::vm::pmap::init_percpu();
     kernel::vm::init::uvm_init_percpu();
     kernel::dev::evcount::evcount_init_percpu();
@@ -423,14 +422,14 @@ pub fn main() -> ! {
     // constant table here, so exec_maxhdrsz is a const fn (sys/exec.rs).
 
     // Start the scheduler
-    kernel::sched::scheduler_start::<BsdProcGlue>();
+    kernel::sched::scheduler_start::<Kern>();
 
     // Create process 1 (init(8)). We do this now, as Unix has historically had init be
     // process 1, and changing this would probably upset a lot of people.
     let Ok(initproc) = kernel::proc::fork::fork1(pin_static(&PROC0), FORK_FORK, Start::Init) else {
         kpanic(format_args!("fork init"));
     };
-    if BsdProcGlue::tables()
+    if Kern::tables()
         .initprocess
         .set(initproc.process.clone())
         .is_err()
@@ -446,7 +445,12 @@ pub fn main() -> ! {
     // autoconfiguration. Note we don't need to lock this semaphore, since we haven't booted
     // any secondary processors, yet.
     while CONFIG_PENDING.load(Ordering::Relaxed) != 0 {
-        let _ = tsleep_nsec(ptr::from_ref(&CONFIG_PENDING), PWAIT, "cfpend", INFSLP);
+        let _ = tsleep_nsec::<Kern>(
+            ptr::from_ref(&CONFIG_PENDING).addr(),
+            PWAIT,
+            "cfpend",
+            INFSLP,
+        );
     }
 
     let _ = unported!("dostartuphooks");
@@ -456,13 +460,13 @@ pub fn main() -> ! {
     let _ = kernel::dev::autoconf::config_rootfound(b"softraid", &Aux::Typed(&()));
 
     // Configure root/swap devices
-    crate::machine::autoconf::diskconf();
+    diskconf();
 
     // Make debug symbols available in ddb.
     let _ = unported!("db_ctf_init");
 
     // (*mountroot)(): the kernel's root choice (`kernel::dev::disk`).
-    let mounted = match kernel::dev::disk::mountroot::<crate::kern::proc_glue::BsdProcGlue>() {
+    let mounted = match kernel::dev::disk::mountroot::<Kern>() {
         None => {
             // The C panics "cannot mount root" here; this kernel says so and goes on (see
             // the module's deviations): with no root, `start_init` finds no init and panics.
@@ -478,7 +482,7 @@ pub fn main() -> ! {
     };
 
     if mounted {
-        let Some(rootmp) = crate::sys::mount::mountlist_first(false) else {
+        let Some(rootmp) = mountlist_first::<Kern>(false) else {
             kpanic(format_args!("cannot mount root"));
         };
         rootmp.set_flag(rootmp.flag() | MNT_ROOTFS);
@@ -490,7 +494,7 @@ pub fn main() -> ! {
         set_rootvnode(Some(root));
         p.fd().set_cdir(Some(root));
         vref(root);
-        let _ = VOP_UNLOCK(root);
+        let _ = vop_unlock(root);
         p.fd().set_rdir(None);
 
         // Now that root is mounted, we can fixup initprocess's CWD info. All other
@@ -510,20 +514,24 @@ pub fn main() -> ! {
     if kernel::vm::pdaemon::start().is_err() {
         kpanic(format_args!("fork pagedaemon"));
     }
-    if kernel::proc::exit::start_reaper::<BsdProcGlue>().is_err() {
+    if kernel::proc::exit::start_reaper::<Kern>().is_err() {
         kpanic(format_args!("fork reaper"));
     }
     // Create the cleaner daemon kernel thread (`cleanerproc`: the thread names itself to the
     // cache, `kernel::fs::bio::buf_daemon`).
-    if kthread_create(buf_daemon, core::ptr::null_mut(), b"cleaner").is_err() {
+    if kthread_create::<Kern>(
+        b"cleaner",
+        Start::Legacy(|_| kernel::fs::bio::buf_daemon(), 0),
+    )
+    .is_err()
+    {
         kpanic(format_args!("fork cleaner"));
     }
     // Create the update daemon kernel thread (`syncerproc`: the thread names itself to the
     // cache, `kernel::fs::sync::syncer_thread`).
-    if kthread_create(
-        |_| kernel::fs::sync::syncer_thread::<BsdProcGlue>(),
-        core::ptr::null_mut(),
+    if kthread_create::<Kern>(
         b"update",
+        Start::Legacy(|_| kernel::fs::sync::syncer_thread::<Kern>(), 0),
     )
     .is_err()
     {
@@ -531,56 +539,56 @@ pub fn main() -> ! {
     }
     let _ = unported!("kthread_create (aiodoned, zerothread: M7)");
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::kthread_requested() {
+    if kernel::selftest::kthread_requested() {
         // The M5 exit criterion: the run ends here, before init gets to exec. With
         // MULTIPROCESSOR the secondary processors start first (main's own call below is not
         // reached), so that the two threads can ping-pong across CPUs (M11a).
         #[cfg(feature = "multiprocessor")]
         {
-            crate::machine::cpu::cpu_boot_secondary_processors();
-            crate::kern::selftest::cpus_running();
+            kernel::dev::arm64::cpu::cpu_boot_secondary_processors();
+            kernel::selftest::sched::cpus_running();
         }
-        crate::kern::selftest::kthread_pingpong();
-        Machine::exit(ExitStatus::Success);
+        kernel::selftest::sched::kthread_pingpong();
+        exit(ExitStatus::Success);
     }
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::mpstress_requested() {
+    if kernel::selftest::mpstress_requested() {
         // M11a's exit test: pool(9) and uvm_pmemrange on every CPU at once. With
         // MULTIPROCESSOR the secondary processors start first, as for selftest=kthread.
         #[cfg(feature = "multiprocessor")]
         {
-            crate::machine::cpu::cpu_boot_secondary_processors();
-            crate::kern::selftest::cpus_running();
+            kernel::dev::arm64::cpu::cpu_boot_secondary_processors();
+            kernel::selftest::sched::cpus_running();
         }
-        if crate::kern::selftest::mpstress() {
-            Machine::exit(ExitStatus::Success);
+        if kernel::selftest::sched::mpstress() {
+            exit(ExitStatus::Success);
         }
-        Machine::exit(ExitStatus::Failure);
+        exit(ExitStatus::Failure);
     }
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::vio_requested() {
+    if kernel::selftest::vio_requested() {
         // The M7b network card check: the softnet thread exists since
         // kthread_run_deferred_queue.
-        crate::kern::selftest::vio_check();
-        Machine::exit(ExitStatus::Success);
+        kernel::selftest::net::vio_check();
+        exit(ExitStatus::Success);
     }
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::taskq_requested() {
+    if kernel::selftest::taskq_requested() {
         // The systq and systqmp threads exist since kthread_run_deferred_queue.
-        crate::kern::selftest::taskq_check();
-        Machine::exit(ExitStatus::Success);
+        kernel::selftest::sched::taskq_check();
+        exit(ExitStatus::Success);
     }
     // Kernel pages reused under a user pmap.
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::pmap_reuse();
+    kernel::selftest::mem::pmap_reuse();
 
     // Boot the secondary processors.
     #[cfg(feature = "multiprocessor")]
-    crate::machine::cpu::cpu_boot_secondary_processors();
+    kernel::dev::arm64::cpu::cpu_boot_secondary_processors();
     #[cfg(all(feature = "multiprocessor", feature = "qemu"))]
     {
-        crate::kern::selftest::cpus_running();
-        crate::kern::selftest::clockintr_percpu();
+        kernel::selftest::sched::cpus_running();
+        kernel::selftest::time::clockintr_percpu();
     }
 
     // The network self-test of every default boot, once every CPU runs (M13): the softnet
@@ -588,32 +596,32 @@ pub fn main() -> ! {
     // whose queue interrupts sit on the application processors (vmx(4) through intrmap(9))
     // can pass intr_barrier, which waits for the handler's CPU to go through the scheduler.
     #[cfg(feature = "qemu")]
-    crate::kern::selftest::ping_gateway();
+    kernel::selftest::net::ping_gateway();
 
     // Now that all CPUs partake in scheduling, start SMR thread.
-    kernel::base::smr::start::<crate::kern::proc_glue::BsdProcGlue>();
+    kernel::base::smr::start::<Kern>();
 
     config_process_deferred_mountroot();
 
     // The frame buffers have attached (arm64's simplefb waits for the root, as above):
     // selftest=fb draws on the first one as wsdisplay would (M13).
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::fb_requested() {
+    if kernel::selftest::fb_requested() {
         kernel::dev::rasops::fbtest::fb_check();
     }
     // selftest=wscons reports where wsdisplay's screens draw (M13).
     #[cfg(feature = "qemu")]
-    if crate::kern::selftest::wscons_requested() {
+    if kernel::selftest::wscons_requested() {
         kernel::dev::rasops::fbtest::wscons_grid();
     }
     // selftest=tpm sends tpm0 a TPM2_SelfTest through the driver's command path (M16e).
     #[cfg(all(feature = "qemu", machine_x86))]
-    if crate::kern::selftest::tpm_requested() {
+    if kernel::selftest::tpm_requested() {
         crate::dev::acpi::tpm::tpm_selftest();
     }
 
     // Okay, now we can let init(8) exec! It's off to userland!
-    kernel::base::init::init_may_exec::<BsdProcGlue>();
+    kernel::base::init::init_may_exec::<Kern>();
 
     // Start the idle pool page garbage collector
     #[cfg(feature = "multiprocessor")]
@@ -623,7 +631,7 @@ pub fn main() -> ! {
 
     // proc0: nothing to do, back to sleep
     loop {
-        let _ = tsleep_nsec(ptr::from_ref(p), PVM, "scheduler", INFSLP);
+        let _ = tsleep_nsec::<Kern>(ptr::from_ref(p).addr(), PVM, "scheduler", INFSLP);
     }
 }
 /* </CODE> */

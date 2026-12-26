@@ -30,7 +30,7 @@ starting point, and what userland sees never changes.
   the amd64 C and writes the brief's "amd64 constraints" paragraph, and the redesigner
   implements arm64's side only.
 - Redesign with ownership first: data inside the lock that guards it, `Result<T, Errno>` and
-  slices at the API, the `machine` contract untouched (`arch.md`), the ABI edge byte-identical
+  slices at the API, the ABI edge byte-identical
   (`sys/sys/syscall.rs`, the sysctl MIBs, ioctls, device majors, every `#[repr(C)]` shared with
   userland). An idiom used for the first time is a new row of `docs/IDIOMS.md` in the same
   commit.

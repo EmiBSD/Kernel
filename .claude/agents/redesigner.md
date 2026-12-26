@@ -44,8 +44,8 @@ the loop), and `docs/IDIOMS.md`. Then merge the branch your prompt names.
    `docs/IDIOMS.md`) and copy its idioms before inventing one. An idiom used for the first time
    is a new row of `docs/IDIOMS.md` in the same commit (LZ shape | native shape | why).
 5. Redesign with ownership first: data inside the lock that guards it, `Result<T, Errno>` and
-   slices at the API, typed handles where the C has raw links, `crate::machine` untouched
-   (generic code never names `crate::arch::*`), the ABI edge byte-identical
+   slices at the API, typed handles where the C has raw links, generic code that names
+   the machine by function (`arch.md`; never `hal::arch::arm64`), the ABI edge byte-identical
    (`sys/sys/syscall.rs`, the sysctl MIBs, ioctls, device majors, every `#[repr(C)]` shared with
    userland). Re-express the semantics; never copy C verbatim or translate it line by line.
    Never `todo!()`, `unimplemented!()`, an empty body or a silently dropped path; an inherited

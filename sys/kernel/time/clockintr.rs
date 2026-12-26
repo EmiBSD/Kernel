@@ -70,7 +70,7 @@
 //!   behind its own `start` when a clock interrupt is held off longer than the timecounter's
 //!   period (amd64's 15-bit i8254 behind the LAPIC timer wraps every 27.46 ms); OpenBSD on
 //!   the same counter does the same, and checked arithmetic would panic where the C goes on.
-//! - Under `bsd`'s feature `qemu` only (not in C; [`set_uptime_check`]): the dispatch checks
+//! - Under the feature `qemu` only (not in C; `UPTIME_CHECK`): the dispatch checks
 //!   every uptime it reads against the previous one of the same CPU and prints `uptime went
 //!   backwards by <n> ns`, which the smoke tests reject, counting the checks and the readings
 //!   behind per CPU ([`uptime_check_counts`], the MP self-test's proof that every CPU
@@ -525,8 +525,9 @@ impl ClockCpu {
 /// `ci_queue` of every CPU.
 pub static CPUS: PerCpu<ClockCpu> = PerCpu::new();
 
-/// Whether the dispatch checks that the uptime never steps back (`bsd`'s feature `qemu`).
-static UPTIME_CHECK: AtomicBool = AtomicBool::new(false);
+/// Whether the dispatch checks that the uptime never steps back: in the smokes' kernel (feature
+/// `qemu`), and in the one test that turns it on.
+static UPTIME_CHECK: AtomicBool = AtomicBool::new(cfg!(feature = "qemu"));
 
 /// `struct intrclock`: the local interrupt clock a machine installs per CPU (`ic_cookie` is
 /// `self`).
@@ -1027,11 +1028,6 @@ pub fn cpu_is_primary() -> bool {
     this().primary.load(Ordering::Relaxed)
 }
 
-/// Turns the dispatch's backward-uptime check on (`bsd`'s feature `qemu`, at boot).
-pub fn set_uptime_check(on: bool) {
-    UPTIME_CHECK.store(on, Ordering::Relaxed);
-}
-
 /// Feature `qemu`: how many uptimes the dispatch checked on CPU `cpu`, and how many were
 /// behind the previous one.
 pub fn uptime_check_counts(cpu: usize) -> (u64, u64) {
@@ -1321,11 +1317,11 @@ pub(crate) mod tests {
     fn the_uptime_check_counts_and_reports_a_step_back() {
         as_cpu(205);
         let cq = this();
-        set_uptime_check(true);
+        UPTIME_CHECK.store(true, Ordering::Relaxed);
         cq.uptime_check(1000);
         cq.uptime_check(2000);
         cq.uptime_check(1500);
-        set_uptime_check(false);
+        UPTIME_CHECK.store(false, Ordering::Relaxed);
         assert_eq!(uptime_check_counts(205), (3, 1));
         assert!(testutil::printf_count("uptime went backwards by 500 ns (2000 -> 1500)") >= 1);
     }
