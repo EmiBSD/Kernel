@@ -489,7 +489,7 @@ pub fn lock() {
 }
 
 /// The proof of the running process's detached write holding ([`lock`]), lent to `f`: for
-/// kernel code under the C's `NET_LOCK()` taken detached (kept across `bsd`'s driver requests,
+/// kernel code under the C's `NET_LOCK()` taken detached (kept across the drivers' requests,
 /// which may let it go and take it again: wg(4)'s `wg_up`) that reads what the net lock
 /// guards outside those requests. `panic(9)` unless the running process holds the lock
 /// detached; while `f` runs the holding cannot be let go ([`unlock`] and [`sleep_nsec`] of it

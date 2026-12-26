@@ -39,7 +39,7 @@ scsiterse = []                  # `option SCSITERSE` -> dev::scsi::scsi_base pri
 # No `multiprocessor`: the kernel crate is MULTIPROCESSOR code only (decision 40,
 # 2026-10-17): vm::pmemrange always has its per-CPU page caches.
 # Host tests only, never a kernel image: `kernel::testutil`, the safe doubles of hal's bridges,
-# for the tests of a crate that uses the kernel's pieces (bsd's [dev-dependencies]).
+# for the tests of a crate that uses the kernel's pieces (abi's [dev-dependencies]).
 doubles = []
 
 [dependencies]

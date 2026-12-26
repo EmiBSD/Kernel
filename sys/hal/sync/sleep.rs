@@ -20,9 +20,9 @@
 //! The sleep queues, as the runtime reaches them: `tsleep(9)`, `wakeup(9)` and the two halves
 //! `sleep_setup`/`sleep_finish` that the sleeping locks use.
 //!
-//! The sleep queues and the scheduler stay in `bsd` until N4 (`sys/kern/kern_synch.rs`), so
-//! they arrive through the [`Sleep`] bridge, registered by `bsd` at boot (bridges.toml; paid by
-//! N4). A wait channel is an address and nothing more: it is compared, never dereferenced, so
+//! The sleep queues and the scheduler are the kernel's (`kernel::sched`), which `hal` cannot
+//! name, so they arrive through the [`Sleep`] bridge, registered by the kernel's boot
+//! (`kernel::base::init`). A wait channel is an address and nothing more: it is compared, never dereferenced, so
 //! it travels as `*const ()` and any object's address serves, as in the C.
 //!
 //! **Before registration** (the boot CPU before `main()` registers the bridges, the host tests

@@ -93,7 +93,7 @@ frozen = true
 # kernel::time::tc::tc_init through their TcEntry. N10 (U14): amd64's tsc and i8254, and
 # acpitimer and acpihpet; arm64: paid at N7.2b2b (the kernel's agtimer implements Timecounter
 # natively), and since U14a (N7) arm64 compiles no implementer: acpitimer and acpihpet are
-# under sys/bsd/build.rs's acpi_x86_timers, as OpenBSD's GENERICs configure them, and
+# amd64's alone, as OpenBSD's GENERICs configure them (bsd's build script said so, until N9.0.4), and
 # timetc.rs's impl, its tc_entry link and kern_tc.rs's tc_init path (ENTRIES) were under its
 # bsd_machine_clock. N9.0.5 deleted both files (their drivers are in
 # sys/frozen): bsd implements it no more, and the row waits for N10's drivers.
