@@ -694,9 +694,9 @@ fn in_force<G: ProcGlue>(pr: &Process<G>) -> u64 {
 ///
 /// A call refused here ends as one refused when it starts. With "error" it is `ENOSYS`, and
 /// the other threads go on. Without, `p` has killed its process ([`pledge_fail`]), and they
-/// stay stopped until `exit1` ends them: let go, one of them could take the `SIGABRT`, sent to
-/// the process, before `p` looks for it, and `p` would go back to its program. Either way the
-/// caller has no stop left to clear.
+/// stay stopped until `exit1` ends them, as after any other kill: let go, they would run on in
+/// a killed process, and one that calls `_exit(2)`, which needs no promise, before `p` is dead
+/// would end it with a status of its own. Either way the caller has no stop left to clear.
 ///
 /// One of them may have been refused itself, and have killed the process, while `p` waited for
 /// it to stop. No promise is left then, but the program gave up none: `p` dies as well, and
@@ -1738,7 +1738,7 @@ pub(crate) mod tests {
             let left = pr.ps_pledge.load(Ordering::Relaxed);
             let accounted = pr.ps_acflag.get() & APLEDGE != 0;
             let bit = sigmask(SIGABRT);
-            // `psignal` posts to the process, whichever thread takes it.
+            // `sigabort` posts to the process and to `p`; the process's says it was killed.
             if pr.ps_siglist.load(Ordering::Relaxed) & bit == 0 {
                 assert_eq!((shown.as_str(), accounted, left), ("", false, promises));
                 return r.map_or_else(Refused, |()| Allowed);
@@ -1763,6 +1763,7 @@ pub(crate) mod tests {
                 });
 
             pr.ps_siglist.fetch_and(!bit, Ordering::Relaxed);
+            p.p_siglist.fetch_and(!bit, Ordering::Relaxed);
             pr.ps_acflag.set(pr.ps_acflag.get() & !APLEDGE);
             pr.ps_pledge.store(promises, Ordering::Relaxed);
             Killed(r.unwrap_err(), name)
