@@ -187,6 +187,11 @@ use sysdefs::netinet::tcp::{
     TCPOPT_SACK_PERMIT_HDR, TCPOPT_SIGNATURE, TCPOPT_TSTAMP_HDR, TCPOPT_WINDOW, TH_ACK, TH_CWR,
     TH_ECE, TH_FIN, TH_PUSH, TH_RST, TH_SYN, TH_URG, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::{
+    TCP_RTT_BASE_SHIFT, TF_ACKNOW, TF_DISABLE_ECN, TF_ECN_PERMIT, TF_LASTIDLE, TF_NODELAY,
+    TF_NOOPT, TF_NOPUSH, TF_RCVD_CE, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP,
+    TF_SACK_PERMIT, TF_SEND_CWR, TF_SENTFIN, TF_SIGNATURE,
+};
 
 use crate::assert::{kassert, kpanic};
 use crate::net::mbuf::{MAX_LINKHDR, Mbuf, MbufBox, m_clget, m_gethdr, m_trailingspace};
@@ -211,10 +216,7 @@ use crate::netinet::tcp_timer::{
 };
 use crate::netinet::tcp_usrreq::tcp_update_sndspace;
 use crate::netinet::tcp_var::{
-    Sackhole, TCP_RTT_BASE_SHIFT, TF_ACKNOW, TF_DISABLE_ECN, TF_ECN_PERMIT, TF_LASTIDLE,
-    TF_NODELAY, TF_NOOPT, TF_NOPUSH, TF_RCVD_CE, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE,
-    TF_REQ_TSTMP, TF_SACK_PERMIT, TF_SEND_CWR, TF_SENTFIN, TF_SIGNATURE, TcpState, Tcpcb,
-    TcpstatCounters, Tp, tcp_now, tcpstat_inc, tcpstat_pkt,
+    Sackhole, TcpState, Tcpcb, TcpstatCounters, Tp, tcp_now, tcpstat_inc, tcpstat_pkt,
 };
 use crate::netinet6::in6_src::in6_selecthlim;
 use crate::netinet6::ip6_output::ip6_output;
@@ -1400,9 +1402,10 @@ mod tests {
     use super::*;
     use crate::netinet::tcp_fsm::TCPS_SYN_SENT;
     use crate::netinet::tcp_subr::testtcp::{self, estab, last, pattern, queue, sent, stat};
-    use crate::netinet::tcp_var::{TF_NODELAY, TcpstatCounters as C, Tp};
+    use crate::netinet::tcp_var::{TcpstatCounters as C, Tp};
     use hal::mem::pool::PoolArc;
     use hal::sync::netlock::NetHeld;
+    use sysdefs::netinet::tcp_var::TF_NODELAY;
 
     type G = testtcp::G;
 

@@ -225,6 +225,10 @@ use sysdefs::netinet::tcp::{
     TCPOPT_SIGNATURE, TCPOPT_TSTAMP_HDR, TCPOPT_WINDOW, TH_ACK, TH_CWR, TH_ECE, TH_RST, TH_SYN,
     TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::{
+    TF_ECN_PERMIT, TF_NODELAY, TF_NOPUSH, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP,
+    TF_SACK_PERMIT, TF_SIGNATURE,
+};
 use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6, in6_is_addr_unspecified};
 
 use crate::assert::{kassert, kpanic};
@@ -252,9 +256,7 @@ use crate::netinet::tcp_timer::{
 use crate::netinet::tcp_var::{
     SCF_ECN_PERMIT, SCF_SACK_PERMIT, SCF_SIGNATURE, SCF_TIMESTAMP, SCF_UNREACH, ScListener, ScTpq,
     SynCache, SynCacheHead, SynCacheInit, SynCacheSa, SynCaches, TCP_SYN_BUCKET_SIZE,
-    TCP_SYN_HASH_SIZE, TF_ECN_PERMIT, TF_NODELAY, TF_NOPUSH, TF_RCVD_SCALE, TF_RCVD_TSTMP,
-    TF_REQ_SCALE, TF_REQ_TSTMP, TF_SACK_PERMIT, TF_SIGNATURE, TcpOptInfo, TcpState,
-    TcpstatCounters, Tp, intotcpcb, tcp_now, tcpstat_inc,
+    TCP_SYN_HASH_SIZE, TcpOptInfo, TcpState, TcpstatCounters, Tp, intotcpcb, tcp_now, tcpstat_inc,
 };
 use crate::netinet6::in6_pcb::in6_pcbset_addr;
 use crate::netinet6::in6_src::in6_selecthlim;

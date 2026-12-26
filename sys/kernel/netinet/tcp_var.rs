@@ -143,6 +143,8 @@
 //!   entry's lock identity, the `[T]` cell's key, the shared argument beside the raw one), the
 //!   `PinRing`'s 32 over a `LIST_HEAD` and the state cell's 16-byte key (docs/ROADMAP.md's N12
 //!   row).
+//! - N9.0.11: `TF_*`, `TCPOOB_*` and `TCP_RTT_*` are `sysdefs::netinet::tcp_var`'s, bound
+//!   to the header; what it keeps under `_KERNEL` (`TCP_SYN_*`, `SCF_*`) stays here.
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicI32, AtomicU64};
@@ -158,6 +160,7 @@ use hal::sync::percpu::Counters;
 use hal::sync::rwlock::{ExclGuarded, Guarded, LockId, WitnessPart};
 use sysdefs::base::errno::Errno;
 use sysdefs::netinet::tcp::{MAX_SACK_BLKS, TcpSeq, Tcphdr};
+use sysdefs::netinet::tcp_var::{TCP_RTT_BASE_SHIFT, TCP_RTT_SHIFT};
 use sysdefs::netinet6::in6::SockaddrIn6;
 
 use crate::assert::kpanic;
@@ -169,64 +172,6 @@ use crate::netinet::tcp_subr::{SACKHL_POOL, TCP_STARTTIME, TCPQE_POOL};
 use crate::netinet::tcp_timer::TCPT_NTIMERS;
 use crate::proc::ProcGlue;
 use crate::time::timeout::Timeout;
-
-// t_flags.
-
-/// Ack peer immediately.
-pub const TF_ACKNOW: u32 = 0x0001;
-/// Don't delay packets to coalesce.
-pub const TF_NODELAY: u32 = 0x0004;
-/// Don't use tcp options.
-pub const TF_NOOPT: u32 = 0x0008;
-/// Have sent FIN.
-pub const TF_SENTFIN: u32 = 0x0010;
-/// Have/will request window scaling.
-pub const TF_REQ_SCALE: u32 = 0x0020;
-/// Other side has requested scaling.
-pub const TF_RCVD_SCALE: u32 = 0x0040;
-/// Have/will request timestamps.
-pub const TF_REQ_TSTMP: u32 = 0x0080;
-/// A timestamp was received in SYN.
-pub const TF_RCVD_TSTMP: u32 = 0x0100;
-/// Other side said I could SACK.
-pub const TF_SACK_PERMIT: u32 = 0x0200;
-/// Require TCP MD5 signature.
-pub const TF_SIGNATURE: u32 = 0x0400;
-/// Other side said I could ECN (`TCP_ECN`).
-pub const TF_ECN_PERMIT: u32 = 0x0000_8000;
-/// Send ECE in subsequent segs (`TCP_ECN`).
-pub const TF_RCVD_CE: u32 = 0x0001_0000;
-/// Send CWR in next seg (`TCP_ECN`).
-pub const TF_SEND_CWR: u32 = 0x0002_0000;
-/// Disable ECN for this connection (`TCP_ECN`).
-pub const TF_DISABLE_ECN: u32 = 0x0004_0000;
-/// No outstanding ACK on last send.
-pub const TF_LASTIDLE: u32 = 0x0010_0000;
-/// Path MTU Discovery pending.
-pub const TF_PMTUD_PEND: u32 = 0x0040_0000;
-/// Call tcp_output after tcp_input.
-pub const TF_NEEDOUTPUT: u32 = 0x0080_0000;
-/// Don't push.
-pub const TF_NOPUSH: u32 = 0x0200_0000;
-/// Retransmit timer armed.
-pub const TF_TMR_REXMT: u32 = 0x0400_0000;
-/// Retransmit persistence timer armed.
-pub const TF_TMR_PERSIST: u32 = 0x0800_0000;
-/// Keep alive timer armed.
-pub const TF_TMR_KEEP: u32 = 0x1000_0000;
-/// 2*msl quiet time timer armed.
-pub const TF_TMR_2MSL: u32 = 0x2000_0000;
-/// Delayed ack timer armed.
-pub const TF_TMR_DELACK: u32 = 0x4000_0000;
-/// Used to shift with TCPT values.
-pub const TF_TIMER: u32 = TF_TMR_REXMT;
-
-// t_oobflags.
-
-/// `TCPOOB_HAVEDATA`.
-pub const TCPOOB_HAVEDATA: u8 = 0x01;
-/// `TCPOOB_HADDATA`.
-pub const TCPOOB_HADDATA: u8 = 0x02;
 
 /// `TCP_SYN_HASH_SIZE`.
 pub const TCP_SYN_HASH_SIZE: i32 = 293;
@@ -243,21 +188,6 @@ pub const SCF_SACK_PERMIT: u16 = 0x0020;
 pub const SCF_ECN_PERMIT: u16 = 0x0040;
 /// Enforce tcp signatures.
 pub const SCF_SIGNATURE: u16 = 0x0080;
-
-// The smoothed round-trip time and estimated variance are stored as fixed point numbers
-// scaled by the values below. For convenience, these scales are also used in smoothing the
-// average (smoothed = (1/scale)sample + ((scale-1)/scale)smoothed). With these scales, srtt
-// has 5 bits to the right of the binary point, and thus an "ALPHA" of 0.875. rttvar has 4
-// bits to the right of the binary point, and is smoothed with an ALPHA of 0.75.
-
-/// Shift for srtt; 5 bits frac.
-pub const TCP_RTT_SHIFT: i32 = 3;
-/// Shift for rttvar; 4 bits.
-pub const TCP_RTTVAR_SHIFT: i32 = 2;
-/// Remaining 2 bit shift.
-pub const TCP_RTT_BASE_SHIFT: i32 = 2;
-/// Maximum rtt.
-pub const TCP_RTT_MAX: i32 = 1 << 18;
 
 /// `struct sackblk`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1260,6 +1190,13 @@ pub fn kinfo<G: ProcGlue>(inp: &Inpcb<G>, w: &mut SoLocked<'_>) -> Option<TcpKin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sysdefs::netinet::tcp_var::{
+        TCP_RTT_MAX, TCP_RTTVAR_SHIFT, TCPOOB_HADDATA, TCPOOB_HAVEDATA, TF_ACKNOW, TF_DISABLE_ECN,
+        TF_ECN_PERMIT, TF_LASTIDLE, TF_NEEDOUTPUT, TF_NODELAY, TF_NOOPT, TF_NOPUSH, TF_PMTUD_PEND,
+        TF_RCVD_CE, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP, TF_SACK_PERMIT,
+        TF_SEND_CWR, TF_SENTFIN, TF_SIGNATURE, TF_TIMER, TF_TMR_2MSL, TF_TMR_DELACK, TF_TMR_KEEP,
+        TF_TMR_PERSIST, TF_TMR_REXMT,
+    };
 
     #[test]
     fn counters_cover_the_structure() {

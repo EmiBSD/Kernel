@@ -202,6 +202,10 @@ use sysdefs::netinet::tcp::{
     TCP_MAX_WINSHIFT, TCP_MAXWIN, TCP_MSS, TCPOLEN_TSTAMP_APPA, TCPOPT_TSTAMP_HDR, TH_ACK, TH_RST,
     TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::{
+    TCP_RTT_BASE_SHIFT, TCP_RTTVAR_SHIFT, TF_NOOPT, TF_PMTUD_PEND, TF_RCVD_TSTMP, TF_REQ_SCALE,
+    TF_REQ_TSTMP,
+};
 use sysdefs::netinet6::in6::{
     In6Addr, SA6_ANY, SockaddrIn6, in6_is_addr_unspecified, in6_is_addr_v4mapped,
 };
@@ -238,9 +242,8 @@ use crate::netinet::tcp_timer::{
     tcp_timer_init, tcpt_rangeset,
 };
 use crate::netinet::tcp_var::{
-    Sackhole, SynCacheSa, TCP_RTT_BASE_SHIFT, TCP_RTTVAR_SHIFT, TF_NOOPT, TF_PMTUD_PEND,
-    TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP, TcpState, Tcpcb, Tcpqent, TcpstatCounters, Tp,
-    intotcpcb, tcp_rexmtval, tcpstat_inc,
+    Sackhole, SynCacheSa, TcpState, Tcpcb, Tcpqent, TcpstatCounters, Tp, intotcpcb, tcp_rexmtval,
+    tcpstat_inc,
 };
 use crate::netinet6::icmp6::{icmp6_mtudisc_callback_register, icmp6_mtudisc_update};
 use crate::netinet6::in6_pcb::{in6_pcblookup, in6_pcbnotify};
@@ -1932,7 +1935,7 @@ pub(crate) mod testtcp {
         crate::net::socket::soreserve(&so, 16384, 16384).expect("the buffers");
         with_tp(&inp, |mut tp| {
             tp.st
-                .clear_flags(crate::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
+                .clear_flags(sysdefs::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
             let m = tcp_template(&mut tp).expect("a template");
             tp.st.t_template = Some(m);
             let _ = crate::netinet::tcp_input::tcp_mss(&mut tp, 0);
@@ -2045,7 +2048,7 @@ pub(crate) mod testtcp {
         crate::net::socket::soreserve(&so, 16384, 16384).expect("the buffers");
         with_tp(&inp, |mut tp| {
             tp.st
-                .clear_flags(crate::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
+                .clear_flags(sysdefs::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
             let m = tcp_template(&mut tp).expect("a template");
             tp.st.t_template = Some(m);
             let _ = crate::netinet::tcp_input::tcp_mss(&mut tp, 0);
@@ -2433,7 +2436,7 @@ mod tests {
     #[test]
     fn a_control_block_starts_as_the_cs_and_closes_back_to_the_pools() {
         use crate::netinet::tcp_timer::{TCPT_REXMT, tcp_timer_arm, tcp_timer_isarmed};
-        use crate::netinet::tcp_var::TF_REQ_SCALE;
+        use sysdefs::netinet::tcp_var::TF_REQ_SCALE;
         let (_g, _p) = testtcp::setup();
         let tcpcbs = testtcp::tcpcbs();
         let (so, inp) = testtcp::conn();
@@ -2500,7 +2503,7 @@ mod tests {
 
     #[test]
     fn a_template_and_a_keepalive_carry_the_connection() {
-        use crate::netinet::tcp_var::TF_RCVD_TSTMP;
+        use sysdefs::netinet::tcp_var::TF_RCVD_TSTMP;
         let (_g, _p) = testtcp::setup();
         let (_ifp, d) = testinet::iface(b"ttpl0", [10, 9, 1, 1]);
         let (so, inp) = testtcp::conn();

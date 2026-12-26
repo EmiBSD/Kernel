@@ -236,6 +236,12 @@ use sysdefs::netinet::tcp::{
     TCPOPT_TIMESTAMP, TCPOPT_TSTAMP_HDR, TCPOPT_WINDOW, TH_ACK, TH_CWR, TH_ECE, TH_FIN, TH_PUSH,
     TH_RST, TH_SYN, TH_URG, TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::{
+    TCP_RTT_BASE_SHIFT, TCP_RTT_MAX, TCP_RTT_SHIFT, TCP_RTTVAR_SHIFT, TCPOOB_HADDATA,
+    TCPOOB_HAVEDATA, TF_ACKNOW, TF_DISABLE_ECN, TF_ECN_PERMIT, TF_NEEDOUTPUT, TF_NOOPT,
+    TF_PMTUD_PEND, TF_RCVD_CE, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP,
+    TF_SACK_PERMIT, TF_SEND_CWR, TF_SIGNATURE,
+};
 use sysdefs::netinet6::in6::{
     SockaddrIn6, in6_are_addr_equal, in6_is_addr_multicast, in6_is_addr_unspecified,
 };
@@ -287,11 +293,8 @@ use crate::netinet::tcp_timer::{
 };
 use crate::netinet::tcp_usrreq::{tcp_update_rcvspace, tcp_update_sndspace};
 use crate::netinet::tcp_var::{
-    SynCacheSa, TCP_RTT_BASE_SHIFT, TCP_RTT_MAX, TCP_RTT_SHIFT, TCP_RTTVAR_SHIFT, TCPOOB_HADDATA,
-    TCPOOB_HAVEDATA, TF_ACKNOW, TF_DISABLE_ECN, TF_ECN_PERMIT, TF_NEEDOUTPUT, TF_NOOPT,
-    TF_PMTUD_PEND, TF_RCVD_CE, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP,
-    TF_SACK_PERMIT, TF_SEND_CWR, TF_SIGNATURE, TcpOptInfo, TcpState, Tcpcb, TcpstatCounters, Tp,
-    intotcpcb, tcp_now, tcp_rexmtval, tcp_time, tcpstat_add, tcpstat_inc, tcpstat_pkt,
+    SynCacheSa, TcpOptInfo, TcpState, Tcpcb, TcpstatCounters, Tp, intotcpcb, tcp_now, tcp_rexmtval,
+    tcp_time, tcpstat_add, tcpstat_inc, tcpstat_pkt,
 };
 use crate::netinet6::in6_cksum::in6_cksum;
 use crate::netinet6::in6_pcb::{in6_pcblookup, in6_pcblookup_listen};
@@ -3096,7 +3099,7 @@ mod tests {
     use super::*;
     use crate::netinet::ipsec_output::testout;
     use crate::netinet::tcp_subr::testtcp::{self, estab, last, pattern, queue, sent};
-    use crate::netinet::tcp_var::TF_RCVD_TSTMP;
+    use sysdefs::netinet::tcp_var::TF_RCVD_TSTMP;
 
     #[test]
     fn xmit_timer_smooths_as_the_cs_fixed_point() {
@@ -3326,9 +3329,10 @@ mod tests {
     };
     use crate::netinet::tcp_output::tcp_output;
     use crate::netinet::tcp_subr::testtcp::{SIG_KEY, SIG_NET, stat};
-    use crate::netinet::tcp_var::{TCPOOB_HADDATA, TcpstatCounters as C};
+    use crate::netinet::tcp_var::TcpstatCounters as C;
     use ::crypto::hash::md5::Md5Ctx;
     use sysdefs::net::mbuf::{M_COPYALL, MT_DATA};
+    use sysdefs::netinet::tcp_var::TCPOOB_HADDATA;
 
     /// An IPv4 packet from `src` to `dst` carrying the TCP header `th` (network order, its
     /// `th_off` set here from `opts`), the options `opts` (a multiple of 4 bytes) and `data`,
@@ -4918,7 +4922,7 @@ mod tests {
     use crate::netinet::in_pcb::INP_IPV6;
     use crate::netinet::tcp_fsm::{TCPS_CLOSING, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2, TCPS_LAST_ACK};
     use crate::netinet::tcp_timer::TCP_KEEPINTVL;
-    use crate::netinet::tcp_var::TF_SENTFIN;
+    use sysdefs::netinet::tcp_var::TF_SENTFIN;
 
     /// The bytes of an IPv6 packet from `src` to `dst` (hop limit 64) carrying the TCP header
     /// `th` (network order, its `th_off` set here from `opts`), the options `opts` (a multiple

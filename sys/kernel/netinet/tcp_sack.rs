@@ -128,6 +128,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::netinet::tcp::{
     MAX_SACK_BLKS, TCP_SACKHOLE_LIMIT, TCPOLEN_SACK, TH_ACK, TH_FIN, TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::TF_NEEDOUTPUT;
 
 use crate::assert::kpanic;
 use crate::net::mbuf::{MbufBox, m_adj};
@@ -138,8 +139,7 @@ use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_leq, seq_lt};
 use crate::netinet::tcp_subr::{SACKHL_POOL, TCPQE_POOL, tcp_freeq};
 use crate::netinet::tcp_timer::{TCPT_REXMT, tcp_timer_disarm};
 use crate::netinet::tcp_var::{
-    Sackblk, Sackhole, TF_NEEDOUTPUT, TcpState, Tcpqent, TcpstatCounters, Tp, tcpstat_inc,
-    tcpstat_pkt,
+    Sackblk, Sackhole, TcpState, Tcpqent, TcpstatCounters, Tp, tcpstat_inc, tcpstat_pkt,
 };
 use crate::proc::ProcGlue;
 

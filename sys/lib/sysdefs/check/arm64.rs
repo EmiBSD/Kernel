@@ -14590,6 +14590,36 @@ const _: () = {
     use crate::netinet::tcp_var::*;
 
     c_value! {
+        TF_ACKNOW = 1;
+        TF_NODELAY = 4;
+        TF_NOOPT = 8;
+        TF_SENTFIN = 16;
+        TF_REQ_SCALE = 32;
+        TF_RCVD_SCALE = 64;
+        TF_REQ_TSTMP = 128;
+        TF_RCVD_TSTMP = 256;
+        TF_SACK_PERMIT = 512;
+        TF_SIGNATURE = 1024;
+        TF_ECN_PERMIT = 32768;
+        TF_RCVD_CE = 0x10000;
+        TF_SEND_CWR = 0x20000;
+        TF_DISABLE_ECN = 0x40000;
+        TF_LASTIDLE = 0x100000;
+        TF_PMTUD_PEND = 0x400000;
+        TF_NEEDOUTPUT = 0x800000;
+        TF_NOPUSH = 0x2000000;
+        TF_TMR_REXMT = 0x4000000;
+        TF_TMR_PERSIST = 0x8000000;
+        TF_TMR_KEEP = 0x10000000;
+        TF_TMR_2MSL = 0x20000000;
+        TF_TMR_DELACK = 0x40000000;
+        TF_TIMER = 0x4000000;
+        TCPOOB_HAVEDATA = 1;
+        TCPOOB_HADDATA = 2;
+        TCP_RTT_SHIFT = 3;
+        TCP_RTTVAR_SHIFT = 2;
+        TCP_RTT_BASE_SHIFT = 2;
+        TCP_RTT_MAX = 0x40000;
         TCPCTL_RFC1323 = 1;
         TCPCTL_KEEPINITTIME = 2;
         TCPCTL_KEEPIDLE = 3;
