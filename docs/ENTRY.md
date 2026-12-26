@@ -1,4 +1,9 @@
-# The userland door: `sys/entry` (decision 56 as amended by decision 58)
+# The one door above `hal`: `sys/entry` (decisions 56, 58 and 75)
+
+`entry` is the one door by which `hal`'s assembly enters Rust above it: `entry_user_trap` for a
+trap from userland, `kernel_start` for the boot (decision 75, N9.14b). Both are symbols the linker
+resolves. The crate is also the kernel's binary, `/bsd`: nothing is above it. Most of this document
+is about the trap, which has the rules and the history; the boot is the second part of section 3.
 
 **Status: decision 56 as amended by decision 58, which the user signed on 2026-11-27. E0
 (coverage, the bench row) and E1 (the way out) are built and on `main` (`8b030374`,
@@ -9,7 +14,9 @@ that was never merged (tip `400c1071`); on 2026-11-27 the user changed its desig
 10) and it was built again on a fresh branch. Decision 20 is not amended. Sections 1 and 6
 describe the tree before E2 (`c46ea94e`), the problem and what moved; the rest describes the
 tree as built.
-Nothing here changes what userland sees. arm64 only (decision 44).
+Nothing here changes what userland sees. arm64 only (decision 44). Decision 75 (2026-12-26) put the
+boot's function and the image's link in the same crate and changed no line of the trap's code
+(section 10).
 
 ## 1. The problem
 
@@ -89,8 +96,13 @@ the code that undoes it. Everything after it can be ordinary safe Rust.
 
 ## 3. What `entry` is
 
-`entry` is the crate that decides where a trap from userland goes. It is safe Rust with no
-assembly. It does two things and nothing else:
+`entry` is what `hal`'s assembly calls: with every trap from userland, and once with the boot. It is
+safe Rust with no assembly, and each of the two has a file of its own.
+
+### The trap
+
+`sys/entry/arch/arm64/trap.rs` decides where a trap from userland goes. It does two things and
+nothing else:
 
 1. **Classifies the event.** `hal`'s assembly calls it with the `Arrival` (the trap frame, in
    a type nothing else can make) and the vector slot the CPU took. `entry` matches on the
@@ -119,13 +131,38 @@ Every arrow between crates points down but one: the call `hal`'s assembly makes 
 It is a `bl` to a symbol, resolved when the image is linked. Nothing is registered for it and
 no address of `entry` is stored anywhere.
 
-### Inside `entry`
+### The boot
+
+`sys/entry/boot.rs` is one function (decisions 74 and 75). `hal`'s `_start` ends with
+`bl kernel_start`, with what the boot loader left as a `LoaderArgs` that only `hal` can make.
+`kernel_start` calls the kernel's start with that and with what `kernel` cannot name, the facts of
+the ABI's table:
+
+```mermaid
+flowchart LR
+    B["boot(8)"] --> HAL["hal<br/>_start: the MMU, the boot stack, the device tree"]
+    HAL -.->|"bl kernel_start, once"| E["entry<br/>boot.rs"]
+    E -->|"start(args, the ABI's facts)"| K["kernel<br/>base::init, then main()"]
+    E -->|"names two constants"| ABI["abi"]
+```
+
+Why here. The first function above `hal` is called by name, because nothing can be registered before
+it, and the attribute that exports a name is an `unsafe` one. `kernel` forbids even that, and cannot
+name `abi`, which depends on it. `entry` already was the crate above every other, with one export
+for `hal`'s assembly. From N9.14 to N9.14b a crate of its own, `sys/stand/`, held this function and
+linked the image: a second crate for the same job.
+
+`sys/entry/main.rs` is the root of the binary `bsd`: `deny(unsafe_code)`, the two modules, and a
+`main` for the host that says what the file is. `sys/entry/build.rs` gives the linker `hal`'s
+script, and `sys/entry/Cargo.toml` has the kernel's options.
+
+### Inside the trap's half
 
 ```mermaid
 flowchart TB
     T["the CPU traps from userland"] --> V["hal · assembly: vector table,<br/>Spectre mitigation, switch to the kernel's page tables"]
     V --> S["hal · assembly: save the registers in the trap frame"]
-    S --> C["bl to entry's one symbol: the Arrival and the vector slot"]
+    S --> C["bl entry_user_trap: the Arrival and the vector slot"]
     C --> W{"which slot?<br/>entry · safe Rust"}
     W -->|"IRQ, FIQ"| I["hal: interrupt dispatch"]
     W -->|"SError"| P2["hal: report, panic"]
@@ -188,7 +225,7 @@ Three at run time and one at link time; none of them is an address of `abi`, and
    and in a system call's arguments (the buffer of a `write`). `entry` never sees them;
    `abi` wraps the arguments in typed user pointers and `kernel` asks `hal` to copy.
 
-At link time `hal`'s assembly names one symbol of `entry`, the function it calls after the
+For a trap `hal`'s assembly names one symbol of `entry`, the function it calls after the
 save. The linker writes the call's offset into the `bl` instruction. `entry` names `abi`,
 `kernel` and `hal` the way any Rust function names another: direct calls the linker resolves.
 No pointer to `abi`, `kernel` or `entry` is stored anywhere. That is the change: `hal` used to
@@ -267,7 +304,7 @@ flowchart LR
 ```
 
 The child's return value (0, error flag clear) is OpenBSD's convention, so `abi` owns it, as
-a constant (`CHILD_RETURN`: which register, which value, the flag). The image's boot glue
+a constant (`CHILD_RETURN`: which register, which value, the flag). `entry`'s boot file
 hands it to the kernel once; at each fork of a child that returns to userland the kernel
 passes it to `hal`, which writes it into the child's saved registers while it builds them.
 No call goes upward. Built so in E1 and unchanged by decision 58:
@@ -284,26 +321,30 @@ branches to `hal_user_first_return` (`sys/hal/arch/arm64/exception.S:279-281`).
 `entry_user_trap`, `UserVector` and `UserTrapFn` are the names E2 built (`sys/entry/arch/arm64/trap.rs`,
 `sys/hal/arch/arm64/usertrap.rs`).
 
+R1 to R8 are the trap's. `entry-check` applies them to every file of the crate but the three with
+rules of their own, below: a file added to `sys/entry/` is held to the trap's.
+
 | Rule | Enforced by |
 |---|---|
 | R1 (the user's rule 1). Every trap from userland is classified and dispatched by `entry` alone | `hal`'s four EL0 handlers do nothing between the save and the restore but call `entry`'s symbol. `hal-check` H8 (new): each `handle_el0_*` holds exactly one `bl entry_user_trap`; no function `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0` or `arm_cpu_fiq_el0` and no macro `do_ast` is defined under `sys/hal/`. H7 (new): `Arrival`, `SyncTrap` and `IdRead` are named outside `sys/hal/` only under `sys/entry/` and in `sys/kernel/trap.rs` |
 | R2 (rule 1, second half). The calls go down and nothing is registered for them | `set_handler`, `SyscallFn`, `HandlerInfo`, `abi_init` and `TrapHandler` are deleted and `hal-check` refuses their return anywhere under `sys/`. `entry-check` L3: no `static`, no function pointer type, no `dyn`, no registration under `sys/entry/` |
-| R3 (the user's rule 2). `kernel` never calls `entry`; `hal` reaches it through one symbol resolved at link time, from its assembly, and stores no pointer | Cargo: nothing depends on `entry` but the image crate. `entry-check` E2: no `pub` item, no path `entry::` outside it. `hal-check` H8: the symbol appears under `sys/` only at its definition and as the operand of `bl` in `hal`'s `.S` files; never in an `adr`, `adrp` or `ldr`, a Rust `extern` block, a `link_name`, a string or a linker script. The external symbols `hal`'s assembly may reference are a list (`HAL_EXTERNALS`), each only a `bl` operand: this one and, since N9.10, the image's `kernel_start`, which `_start` calls once at boot (section 9, Gap 6) |
-| R4. The only `unsafe` in `entry` is the attribute that exports that symbol | The compiler: `#![deny(unsafe_code)]` at the root, one `#[allow(unsafe_code)]` on the exported item. `entry-check` E1: no `.S` file, no `global_asm!`, no `asm!` under `sys/entry/`. E3: one `allow(unsafe_code)`; the item is `#[unsafe(no_mangle)] extern "C" fn entry_user_trap(Arrival, UserVector) -> UserExit`; no other `unsafe` token, no `extern` block, no `export_name`, `link_section`, `link_name`, `naked` or `used`. `unsafe-report --check`: `entry` `unsafe` at most 1, `asm` 0 |
+| R3 (the user's rule 2). `kernel` never calls `entry`; `hal` reaches it through one symbol resolved at link time, from its assembly, and stores no pointer | Cargo: `entry` is a binary, and nothing depends on it. `entry-check` E2: no `pub` item, no path `entry::` and no dependency on it anywhere, under any name, without exception; its own are `abi`, `hal` and `kernel`. `hal-check` H8: the symbol appears under `sys/` only at its definition and as the operand of `bl` in `hal`'s `.S` files; never in an `adr`, `adrp` or `ldr`, a Rust `extern` block, a `link_name`, a string or a linker script. The external symbols `hal`'s assembly may reference are a list (`HAL_EXTERNALS`), each only a `bl` operand: this one and, since N9.10, `kernel_start`, which `_start` calls once at boot (section 9, Gap 6). Each is defined in its own file of `entry` and named in Rust nowhere else |
+| R4. The only `unsafe` in the trap's file is the attribute that exports that symbol | The compiler: `#![deny(unsafe_code)]` at the root, one `#[allow(unsafe_code)]` on the exported item of each of the two files. `entry-check` E1: no `.S` file, no `global_asm!`, no `asm!` under `sys/entry/`. E3: one `allow(unsafe_code)` in the file, two in the crate; the item is `#[unsafe(no_mangle)] extern "C" fn entry_user_trap(Arrival, UserVector) -> UserExit`; no other `unsafe` token, no `extern` block, no `export_name`, `link_section`, `link_name`, `naked` or `used`. `unsafe-report --check`: `entry` `unsafe` at most 2, `asm` 0 |
 | R5. `entry` decides nothing and remembers nothing | `entry-check` E4: no `static`, no lock, no cell, no `loop`, `while` or `for`. E5: it names `abi` only as `abi::arch::current::svc`, `kernel` only as `kernel::trap`, `hal` only as the `Arrival` with its `irq`, `fiq` and `serror`, `UserVector`, `UserExit`, and the exception class constants |
 | R6. The lock (the user, 2026-11-27). The `match` on the exception class is closed and fixed when the kernel is built. `svc` goes to `abi`'s one entry function; a fault, `udf`, `brk`, a single step, an alignment fault, an identification register's read, the FPU and SVE traps, BTI and FPAC go to `kernel::trap`'s function of that class; an IRQ, an FIQ and an SError go to `hal`. A class the list does not name takes `trap.c`'s `default:` through `kernel::trap`. No table, no function pointer, no registration: a new system call or identification register changes `abi` or `kernel`, never `entry` | `entry-check`, one failing fixture per rule: (a) L1, the door of E5; (b) L2, the `_` arm of the class match is `kernel::trap::unknown` and nothing else, and the slot match has no `_` arm; (c) L3, as R2 |
 | R7. The save and the restore of the program's registers agree | They are in one file of one crate, as in the C. Measured, not scanned: the register round trip of `diff-openbsd` (section 8), equal to OpenBSD before anything moves and at the close. It replaces the first design's `entry-check` E8 |
-| R8. On a trap from userland `hal` calls upward only what is listed | Deleted: the registrations that reach `abi` and the kernel's seven trap methods. Left, each with its date: `entry`'s one symbol (permanent, a link-time call); `bsd`'s branch predictor hook and interrupt dispatch (N7); the registered interrupt handlers, the kernel-mode fault handler and the thread start (permanent) |
+| R8. On a trap from userland `hal` calls upward only what is listed | Deleted: the registrations that reach `abi` and the kernel's seven trap methods. Left: `entry_user_trap` (permanent, a link-time call; `bsd`'s branch predictor hook and interrupt dispatch went at N7); the registered interrupt handlers, the kernel-mode fault handler and the thread start (permanent) |
 
-The image, `sys/stand/`, has its own four rules in `entry-check` (N9.14, decision 74), since it is the
-one other crate whose root is `deny` and not `forbid`:
+The other three files have rules of their own in `entry-check`. S1 to S3 were the crate `stand`'s from
+N9.14 to N9.14b (decisions 74 and 75); its S4, the dependencies, is E2's now:
 
 | Rule | What it holds |
 |---|---|
-| S1 | One `allow(unsafe_code)`, on `#[unsafe(no_mangle)] pub extern "C" fn kernel_start(LoaderArgs) -> !`, whose type `const _: KernelStartFn = kernel_start;` pins; no other `unsafe`, no assembly, no `extern` block |
-| S2 | Of `abi` it names only `sysent::INFO` and `arch::current::CHILD_RETURN`; of `kernel`, `base::init`'s `start` and `AbiInfo` and `base::vers::Vers`; of `hal`, `boot`'s `LoaderArgs` and `KernelStartFn`; `entry` in the one `extern crate`. No glob import |
-| S3 | No state and no logic: its statics are the two values it gives, `AbiInfo` and `Vers`; no loop, and no `if`, `match` or `else` but in the host's `main`, which is in no kernel image |
-| S4 | It depends on `abi`, `entry`, `hal` and `kernel`, and nothing depends on it |
+| S1, `boot.rs` | One `allow(unsafe_code)`, on `#[unsafe(no_mangle)] extern "C" fn kernel_start(LoaderArgs) -> !`, whose type `const _: KernelStartFn = kernel_start;` pins; no other `unsafe`, no assembly, no `extern` block, no `pub` item |
+| S2, `boot.rs` | Of `abi` it names only `sysent::INFO` and `arch::current::CHILD_RETURN`; of `kernel`, `base::init`'s `start` and `AbiInfo`; of `hal`, `boot`'s `LoaderArgs` and `KernelStartFn`. No glob import, no `extern crate`, no `mod`, no other path; a path means the same with a `::` before it, here and in E5 |
+| S3, `boot.rs` | No state and no logic: its one static is the `AbiInfo` it gives; no loop, no `if`, `match` or `else`, no macro, no `#[path]` |
+| M1, `main.rs` | Its modules are `arch` and `boot`, and the trap's rules hold for the rest; the host's `main` is its one function, and is in no kernel image |
+| `build.rs` | No assembly, no `unsafe`, no `include!` |
 
 What `entry-check` no longer has: E6 (the symbols `entry`'s assembly may reference), E7 (the
 order of `entry`'s tables against `hal`'s `BhbMitigation`) and E8. `entry` has no assembly, so
@@ -326,16 +367,18 @@ No assembly changes crate. Against `main` before E2 (`c46ea94e`), what E2 did:
 | `trap.rs`: `emulate_msr` (`:472`) | three pieces (section 9, Gap 5) |
 | `syscall.rs`: `svc_handler`'s machine half | stays in `hal`, behind the trap's token (`SyncTrap::svc`) |
 | `hal::syscall`: `SyscallFn`, `HandlerInfo`, the static, `set_handler` and `enter` (`sys/hal/syscall.rs:167`, `:191-234`) | deleted; `ChildReturn` (`:176`) stays |
-| `cpu/trap.rs`: `TrapHandler`'s six methods for a trap from userland and `syscall_return` (`sys/hal/cpu/trap.rs:91-111`) | become `kernel::trap`, the kernel's own door, reached through a table `bsd` installs until N9; the kernel-mode page fault stays in `hal`'s trait, renamed `KernelFault` |
+| `cpu/trap.rs`: `TrapHandler`'s six methods for a trap from userland and `syscall_return` (`sys/hal/cpu/trap.rs:91-111`) | become `kernel::trap`, the kernel's own door, reached through a table that `bsd` filled until N9.9; the kernel-mode page fault stays in `hal`'s trait, renamed `KernelFault` |
 
-`sys/abi/lib.rs` loses `abi_init`; its handler is a function `entry` calls.
-`sys/kernel/trap.rs` grows into the door. The linker script is not touched. `sys/` holds
-seven directories: `entry`, `abi`, `kernel`, `hal`, `lib`, `bsd`, `boot`.
+`sys/abi/lib.rs` lost `abi_init`; its handler is a function `entry` calls.
+`sys/kernel/trap.rs` grows into the door. The linker script is not touched. The crate as
+it is since N9.14b (until then a library, `lib.rs`, with neither `boot.rs` nor `build.rs`):
 
 ```
 sys/entry/
-  Cargo.toml        depends on abi, kernel, hal, sysdefs; only the image names it
-  lib.rs            #![no_std], #![deny(unsafe_code)]; no pub item
+  Cargo.toml        the binary `bsd`; depends on abi, kernel, hal; nothing names it
+  build.rs          gives the linker hal's script
+  main.rs           the root: #![no_std], #![deny(unsafe_code)]; no pub item
+  boot.rs           kernel_start, the other allowed item: one call of the kernel's start
   arch/arm64/
     trap.rs         the exported function (the one allowed item), the slot match,
                     the class match: abi, kernel::trap or hal; then the kernel's exit loop
@@ -375,8 +418,8 @@ still finds it.
 - The trap frame's layout, the Spectre-BHB mitigations, the page-table switch on every
   crossing, the trampoline's pages and how `hal` maps them, the linker script.
 - Decision 20: `hal` is the only crate with assembly and with `unsafe` blocks. `kernel` and
-  `abi` stay `#![forbid(unsafe_code)]`. `entry` is `deny` with one allowed attribute and no
-  `unsafe` block, function, impl or assembly.
+  `abi` stay `#![forbid(unsafe_code)]`. `entry` is `deny` with one allowed attribute (two since
+  decision 75) and no `unsafe` block, function, impl or assembly.
 - `Arrival`, the exit gate and `UserExit`, `kernel::trap`, the child's return as data: as
   decision 56 designed them, and as E1 and the E2 branch built them.
 - The bench criterion (+10 %, decision 43) and the coverage criterion (the new steps equal to
@@ -384,8 +427,8 @@ still finds it.
 
 ## 8. Cost, risk and how it is measured
 
-- `unsafe`: `entry` `unsafe 1` (the `no_mangle` attribute, counted as kind Other,
-  `tools/xtask/src/unsafereport.rs:94-95`) and `asm 0`, held by `unsafe-report --check`;
+- `unsafe`: `entry` `unsafe 1` at E2 (the `no_mangle` attribute, counted as kind Other; 2 since
+  N9.14b, the second moved from `stand`) and `asm 0`, held by `unsafe-report --check`;
   `kernel` 0, `abi` 0. `hal` 236, the same before and after E2, under its ceiling of 600:
   the export adds nothing to `hal`. Bridges open: 38.
 - Rules: `.claude/rules/abi.md` (the registration goes), a new `entry-check`, two new rules of
@@ -513,7 +556,7 @@ commit; it found none: equal to OpenBSD on both CPU models.
 | 3. The child's return value | resolved (E1, built) | `abi`'s constant, written while the child's registers are built | kept |
 | 4. amd64 | simpler; two events left to N10 | every stub stays in `hal`; the user arm calls `entry` | kept as written; the first design's caveat is gone |
 | 5. The identification registers | resolved (E2, built, under the lock) | `entry` classifies, `kernel` holds the list and the values, `hal` decodes and writes | kept |
-| 6. `bsd` in the path | resolved for `entry`, not for `bsd` | `kernel::trap`, a door that is not generic | rule 1 holds for `entry`'s own calls; three registrations remain below it, each with its date |
+| 6. `bsd` in the path | resolved: `bsd` is out of it since N9.9, and gone since N9.15 | `kernel::trap`, a door that is not generic | rule 1 holds for `entry`'s own calls; what is registered below it is the kernel's own (Gap 6) |
 | 7. Measurement | resolved, with the coverage gaps named | section 8 | not applicable |
 
 ### Gap 1: nothing is cut
@@ -666,32 +709,31 @@ kernel's own boot since N9.14). What becomes of each upward entry point:
 | `TrapHandler`: the user page fault, the signal, the exit, the credentials, the return work, the AST, the system call return | `kernel::trap`, called down by `entry` or by the kernel's own loop | done: the table `bsd` filled went at N9.9 |
 | `TrapHandler`: the kernel-mode page fault | stays in `hal`, as `KernelFault` (a kernel-mode trap) | permanent |
 | `CpuHooks` (branch predictor flush, SError) | gone (N7.2c c2): the flush is the kernel `cpu(4)`'s direct call, `entry -> kernel` | N7 (paid) |
-| The interrupt dispatch | stays: `entry -> hal -> bsd` on an interrupt from userland | N7.2a2/a3; the drivers' handlers are permanent |
+| The interrupt dispatch | stays: `entry -> hal ->` the kernel's registered handlers on an interrupt from userland (`bsd`'s until N7.2a3) | the drivers' handlers are permanent |
 | The debugger, the thread start | unchanged: not the way in from userland | N9, permanent |
 | `pmap_setttb` (a symbol of `bsd` that `hal`'s context switch called) | gone (N9.10): the thread's slot keeps its pmap (`hal::cpu::thread::set_space`), which `hal`'s `switch_pmap` loads | N9.10 (paid) |
-| new: `entry`'s one symbol | a link-time call from `hal`'s assembly; no registration | permanent |
+| new: `entry_user_trap` | a link-time call from `hal`'s assembly; no registration | permanent |
 
-Stated plainly, as built and while `bsd` exists. Rule 1's "nothing is registered at run
-time" holds for what `entry` calls: three direct calls. Below them three registrations
-remain. `kernel::trap`'s functions reach the kernel's own code through the table `bsd`
-installs, until N9. On a trap from userland `hal` still calls up to `bsd` (the branch
-predictor hook and the interrupt dispatch, until N7; after that to the registered interrupt
-handlers, for ever). Every system call runs `kernel -> bsd` (the row) `-> kernel`, until N9.
+Stated plainly, as built. Rule 1's "nothing is registered at run
+time" holds for what `entry` calls: three direct calls. Below them, on a trap from userland,
+`hal` calls up to one kind of thing, the interrupt handlers the kernel's drivers registered,
+for ever. `kernel::trap`'s functions call the kernel's own code, and a system call is `abi ->
+kernel`; while `bsd` lived (deleted at N9.15) a table of its own stood in both ways, until N9.9.
 None of these calls `entry` or `abi`. Rule 2's "one symbol" holds for `entry`. Since
-N9.10 `hal`'s assembly names one more above it, `kernel_start`, the image's first function, which
-`_start` calls once at boot (decision 74): no trap reaches it.
+N9.10 `hal`'s assembly names one more above it, `kernel_start`, which `_start` calls once at boot
+(decision 74): no trap reaches it. It is `entry`'s too since N9.14b (decision 75), so what `hal`'s
+assembly calls above it is one crate.
 
 ### Other points
 
 - The pages mapped while a user program runs are `hal`'s, as today: the tables and
   `tramp_return`, between `hal`'s own labels (`sys/hal/arch/arm64/exception.rs:158-186`).
   `entry` contributes nothing to them, and its code is not mapped while a program runs.
-- The image keeps `entry` without help: `hal`'s object holds an undefined reference to the
-  symbol, and the image crate, `stand`, names the crate (`extern crate entry as _;` in
-  `sys/stand/main.rs`). No `EXTERN` and no `KEEP` in the linker script.
-  Built so at E2: `llvm-nm` of the dev kernel shows `entry_user_trap` defined once (`T`).
-- `entry` has no host form (there is no trap on the host): off the machine the crate is
-  empty, and `hal`'s reference exists only in arm64 assembly, so the host builds see no
+- `entry` is the image, so both symbols are the binary's own and no crate has to name it (until
+  N9.14b the crate above it did, with an `extern crate`). No `EXTERN` and no `KEEP` in the linker
+  script: `hal`'s object holds the undefined references.
+- The trap has no host form: off the machine `arch` is not compiled and the binary is a `main` that
+  says what it is. `hal`'s references exist only in arm64 assembly, so the host builds see no
   undefined symbol. The kernel's half is tested on the host; the classification is tested on
   the machine by `diff-openbsd`.
 - Checked with DevTools' rustc while building E2: `extern "C" fn(Arrival) -> UserExit` compiles
@@ -714,6 +756,11 @@ and the design of this document: all the assembly stays in `hal`; `entry` is saf
 one exported symbol; decision 20 is not amended; the register round trip replaces
 `entry-check` E8. The user's words: "Cambio de rumbo para E2 de docs/ENTRY.md. E0 y E1 quedan
 como están construidos." The full row is `docs/PHASE2.md`'s.
+
+**Decision 75 (2026-12-26).** The user: "sí, mueve kernel_start a entry y borra stand". It widens the
+lock by this and nothing else: `entry` exports two symbols, each in its own file, and its boot file
+names the two facts of the ABI's table. The trap's file, its rules and R6 are as they were. The
+build's strings went to `kernel` (`kernel::base::vers`). The full row is `docs/PHASE2.md`'s.
 
 What became of the ten points:
 
@@ -791,7 +838,7 @@ user's reason in section 1. Three of its commits are reused as they are (section
 | vector slot | Which of the table's entries the CPU took: synchronous, IRQ, FIQ or SError. `hal`'s assembly passes it to `entry` |
 | trap frame | The saved copy of the interrupted program's registers, on the thread's kernel stack |
 | `Arrival` | The value `hal`'s assembly passes to `entry` with a trap from userland: the trap frame, in a type nothing else can make |
-| the one symbol | The exported function of `entry` that `hal`'s assembly calls. The linker resolves it; no pointer to it exists |
+| the one symbol | `entry_user_trap`, the exported function of `entry` that `hal`'s assembly calls on a trap. The linker resolves it; no pointer to it exists. `kernel_start` is the boot's (section 3) |
 | the lock | The closed `match` on the exception class in `entry`: every class has one destination, fixed when the kernel is built |
 | exit gate | `hal`'s check, with interrupts off, that no work is pending before the return to a program |
 | exit token | What the gate returns when it is clear; `entry` returns it to `hal`'s assembly |

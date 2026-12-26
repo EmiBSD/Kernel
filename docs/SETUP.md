@@ -44,7 +44,7 @@ just rust-bin                      # ~/devel/emibsd/toolchains/rust-<pin>-aarch6
 just cargo --version               # cargo <version> (EmiBSD DevTools)
 ls "$(brew --prefix qemu)/share/qemu/"edk2-{x86_64,aarch64}-code.fd
 just cargo check && just test      # host build of every crate
-just cargo check -p stand --target aarch64-emibsd-none-softfloat --features qemu
+just cargo check -p entry --target aarch64-emibsd-none-softfloat --features qemu
 just smoke                         # after milestone M0
 ```
 
