@@ -130,6 +130,9 @@
 //! - A `SIGKILL` is always the process's, and pending until the process is dead: it ends a stop
 //!   that is under way, and none starts after it (docs/OPENBSD_BUGS.md 1363). In the C the
 //!   thread that takes it stops with the others, and the signal is lost.
+//! - `SIGCONT` ends a stop that is under way whichever thread it finds
+//!   (docs/OPENBSD_BUGS.md 1364), and takes the stop signals back that a thread has moved to
+//!   its own list (1365). In the C the process stops after the `SIGCONT` in either case.
 //!
 //! ## Redesign
 //! - `struct sigacts *ps_sigacts` (a `pool_get` written in place, `&'static` for ever, its
@@ -1399,6 +1402,15 @@ pub fn ptsignal_locked<G: ProcGlue>(
 
     let mut h = sched_lock();
 
+    // The stop is not complete, and `p` is one that has not stopped yet: the signal ends the
+    // stop all the same, and then does to `p` what it does to any thread that runs or sleeps.
+    let flags = pr.ps_flags.load(Ordering::Relaxed);
+    if prop & SA_CONT != 0 && p.stat() != SSTOP && flags & (PS_TRACED | PS_STOPPING) == PS_STOPPING
+    {
+        end_stop(pr, g, &mut h);
+        wakeparent = true;
+    }
+
     'out: {
         match p.stat() {
             SSTOP => {
@@ -1434,11 +1446,6 @@ pub fn ptsignal_locked<G: ProcGlue>(
                     // is held, we continue the process and leave the signal in p_siglist. If
                     // the process catches SIGCONT, let it handle the signal itself. At the
                     // end continue the process.
-                    pr.ps_flags.fetch_or(PS_CONTINUED, Ordering::Relaxed);
-                    pr.ps_flags.fetch_and(
-                        !(PS_WAITED | PS_STOPPED | PS_STOPPING | PS_TRAPPED),
-                        Ordering::Relaxed,
-                    );
                     if action == SIG_DFL {
                         mask = 0;
                     }
@@ -1450,7 +1457,7 @@ pub fn ptsignal_locked<G: ProcGlue>(
                         sched::unsleep(&mut h, &p);
                     }
 
-                    process_continue(pr, P_SUSPSIG, g, &mut h);
+                    end_stop(pr, g, &mut h);
                     wakeparent = true;
                     break 'out;
                 }
@@ -1569,6 +1576,10 @@ pub fn ptsignal_locked<G: ProcGlue>(
     }
     if prop & SA_CONT != 0 {
         siglist.fetch_and(!STOPSIGMASK, Ordering::Relaxed);
+        // And from a thread that took one as its sleep ended (cursig), to stop on its way out.
+        for q in pr.ps_threads.iter_pinned(g) {
+            q.p_siglist.fetch_and(!STOPSIGMASK, Ordering::Relaxed);
+        }
     }
     if prop & SA_STOP != 0 {
         siglist.fetch_and(!CONTSIGMASK, Ordering::Relaxed);
@@ -1791,6 +1802,16 @@ pub fn cursig<G: ProcGlue>(p: &Thread<G>, sctx: &mut Sigctx, deep: bool) -> i32 
     signum
 }
 
+/// `SIGCONT`'s part for the whole process `pr`: its stop, complete or under way, is over.
+fn end_stop<G: ProcGlue>(pr: &Process<G>, g: &PsGuard<'_, G>, h: &mut SchedHold) {
+    pr.ps_flags.fetch_or(PS_CONTINUED, Ordering::Relaxed);
+    pr.ps_flags.fetch_and(
+        !(PS_WAITED | PS_STOPPED | PS_STOPPING | PS_TRAPPED),
+        Ordering::Relaxed,
+    );
+    process_continue(pr, P_SUSPSIG, g, h);
+}
+
 /// Whether a stop signal must stay pending for now: a thread holds the process single-threaded,
 /// or waits until it does, or the process has a `SIGKILL` pending. `ps_suspendcnt` is the
 /// holder's: a stop would count it anew, the holder with the others, and the holder, which
@@ -1883,6 +1904,8 @@ pub fn process_continue<G: ProcGlue>(
 
     for q in pr.ps_threads.iter_pinned(g) {
         if me == Some(ptr::from_ref::<Thread<G>>(&q).addr()) {
+            // It runs, and need not stop any more.
+            q.p_flag.fetch_and(!flag, Ordering::Relaxed);
             continue;
         }
         if q.p_flag.load(Ordering::Relaxed) & flag == 0 {
@@ -2977,6 +3000,59 @@ mod tests {
         ptsignal(q, SIGKILL, SignalType::STHREAD);
         assert_eq!(q.p_siglist.load(Ordering::Relaxed), 0);
         assert_eq!(w.pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGKILL));
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1364, fixed: a `SIGCONT` ends a stop that still waits for the
+    /// thread that it finds, sent by that thread or from outside.
+    #[test]
+    fn a_continue_ends_a_stop_that_is_under_way() {
+        let w = world(25);
+        siginit(w.pr);
+        let q = sibling(&w);
+        q.p_flag.fetch_or(P_SINTR, Ordering::Relaxed);
+        q.p_wchan.set(1);
+        w.p.set_stat(SONPROC);
+        let has = |flag| w.pr.ps_flags.load(Ordering::Relaxed) & flag != 0;
+        for inside in [true, false] {
+            q.set_stat(SSLEEP);
+            q.p_sigmask.set(0);
+            Sg::set_curproc(None);
+            prsignal(w.pr, SIGSTOP);
+            assert!(has(PS_STOPPING));
+            assert_eq!(q.stat(), SSTOP);
+
+            // With the signal blocked in the sibling, it finds the one that runs.
+            q.p_sigmask.set(sigmask(SIGCONT));
+            Sg::set_curproc(inside.then_some(w.p.get_ref()));
+            prsignal(w.pr, SIGCONT);
+            assert!(!has(PS_STOPPING) && has(PS_CONTINUED), "inside: {inside}");
+            assert_eq!(q.stat(), SSLEEP);
+            for t in [w.p, q] {
+                assert_eq!(t.p_flag.load(Ordering::Relaxed) & P_SUSPSIG, 0);
+            }
+        }
+        q.p_wchan.set(0);
+    }
+
+    /// `docs/OPENBSD_BUGS.md` 1365, fixed: a stop signal that a thread took as its sleep ended
+    /// is pending for that thread, and a `SIGCONT` takes it back from there too.
+    #[test]
+    fn a_continue_takes_back_the_stop_that_a_thread_has_taken() {
+        let w = world(26);
+        siginit(w.pr);
+        let q = sibling(&w);
+        w.p.set_stat(SONPROC);
+        q.set_stat(SONPROC);
+        let usr1 = sigmask(SIGUSR1);
+        prsignal(w.pr, SIGSTOP);
+        Sg::set_curproc(Some(q.get_ref()));
+        assert_eq!(cursig(&q, &mut Sigctx::default(), true), SIGSTOP);
+        assert_eq!(q.p_siglist.load(Ordering::Relaxed), sigmask(SIGSTOP));
+        q.p_siglist.fetch_or(usr1, Ordering::Relaxed);
+
+        Sg::set_curproc(None);
+        prsignal(w.pr, SIGCONT);
+        assert_eq!(q.p_siglist.load(Ordering::Relaxed), usr1);
     }
 
     /// What a thread that has taken a stop signal does with it, once it has `ps_mtx`: another
