@@ -123,7 +123,8 @@
 //!   to the saved uid that returns meanwhile counts too, as if the exec had come after it.
 //! - The promises that hold an exec are taken again at that same point. The C asks those of
 //!   when the system call started: after a sibling's `pledge(2)` without "exec" the exec goes
-//!   on, and the new program has no promises at all (docs/OPENBSD_BUGS.md 1044).
+//!   on, and the new program has no promises at all (docs/OPENBSD_BUGS.md 1044). Refused
+//!   there, the exec ends as the C's does when the call starts: its other threads stay stopped.
 //! - Closed (LZ's): a set-id program started with descriptor 0, 1 or 2 closed gets `/dev/null`
 //!   there; LZ had no `getnulldev` and killed it.
 //!
@@ -178,6 +179,7 @@ use sysdefs::proc::proc_::{
     PS_TRACED, PS_WAITEVENT, PSI_NOBTCFI, PSI_PROFILE, PSI_WXNEEDED,
 };
 use sysdefs::proc::resource::RLIMIT_DATA;
+use sysdefs::proc::syscall::SYS_execve;
 use sysdefs::sig::signal::{SIGABRT, SIGTRAP};
 use sysdefs::time::_time::Timespec;
 use sysdefs::vm::mman::{
@@ -209,7 +211,7 @@ use crate::proc::cred::{CredRef, Ucred};
 use crate::proc::exec_elf::{Elf64, exec_elf_fixup};
 use crate::proc::exec_script::{FakeArgs, FdName, Script, ScriptFd};
 use crate::proc::exec_subr::{VmcmdSet, exec_process_vmcmds};
-use crate::proc::pledge::pledge_refresh;
+use crate::proc::pledge::pledge_recheck;
 use crate::proc::prot::proc_cansugid;
 use crate::proc::{
     EXIT_NORMAL, PinTable, ProcGlue, Process, SINGLE_DEEP, SINGLE_EXIT, SINGLE_UNWIND, Thread,
@@ -442,12 +444,13 @@ impl<'a, P: ProcGlue> ExecTurn<'a, P> {
     ///
     /// The thread's credentials and promises are the process's from here on: those that could
     /// change them have stopped at the kernel's edge. Nothing of an exec reads them before
-    /// this but the system call's own check, whose "exec" the file's lookup asks for again.
+    /// this but the system call's own check, which is made again. Refused, there is no turn,
+    /// whose end would let the other threads of a killed process go.
     fn take(p: &'a Thread<P>) -> Result<Self, Errno> {
         single_thread_set(p, SINGLE_UNWIND | SINGLE_DEEP).map_err(|_| Errno::ERESTART)?;
-        p.process().ps_flags.fetch_or(PS_INEXEC, Ordering::Relaxed);
         refreshcreds(p);
-        pledge_refresh(p);
+        pledge_recheck(p, SYS_execve)?;
+        p.process().ps_flags.fetch_or(PS_INEXEC, Ordering::Relaxed);
         Ok(ExecTurn(p))
     }
 
@@ -1568,6 +1571,7 @@ mod tests {
     // guard of `PS_INEXEC`; an exec that dies past its point of no return; the process's
     // state, its credentials and descriptors 0 to 2 after one; the sysctl's validation.
 
+    use core::pin::Pin;
     use std::string::String;
     use std::vec::Vec;
     use std::{assert, assert_eq, vec};
@@ -1587,6 +1591,7 @@ mod tests {
     use crate::proc::exec_elf::testelf::static_pie;
     use crate::proc::pledge::restrict;
     use crate::proc::prot::sys_setresuid;
+    use crate::sig::{Sigctx, cursig};
     use crate::testutil;
     use sysdefs::file::filedesc::UF_EXCLOSE;
     use sysdefs::proc::proc_::{P_SUSPSINGLE, SSLEEP, SSTOP};
@@ -2346,6 +2351,9 @@ mod tests {
     /// while the exec waits ends it as one that came first: `SIGABRT`, or `ENOSYS` in "error"
     /// mode. The C looks the file up and runs it, with no promises left. With the promises
     /// unchanged, or none, the exec goes on to the file, which is not there.
+    ///
+    /// Killed, the thread finds the signal on its way out: a sibling, which could be there first
+    /// and take it, is still stopped.
     #[test]
     fn an_exec_is_held_to_the_promises_its_process_was_left_with() {
         const HELD: u64 = PLEDGE_STDIO | PLEDGE_EXEC;
@@ -2409,10 +2417,21 @@ mod tests {
             assert_eq!(got, Err(error), "{at_start:?} {sibling_s:?}");
             assert_eq!(p.p_pledge.get(), copy);
             assert_eq!(abort(), killed, "{at_start:?} {sibling_s:?}");
-            assert!(pr.ps_single.get().is_null(), "the siblings go on");
+            // `userret` of the sibling, if it may run, and then of the thread. (`deep`: the
+            // default action spares process 1, which the test's is.)
+            let held = sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE != 0;
+            let takes = |t: Pin<&'static Thread<TestGlue>>| {
+                TestGlue::set_curproc(Some(t.get_ref()));
+                cursig(&t, &mut Sigctx::default(), true)
+            };
+            let first = if held { 0 } else { takes(sibling) };
+            let then = takes(pin_static::<Thread<TestGlue>>(p));
+            let want = if killed { (0, SIGABRT) } else { (0, 0) };
+            assert_eq!((first, then), want, "{at_start:?} {sibling_s:?}");
+            assert_eq!(held, killed, "{at_start:?} {sibling_s:?}");
+            assert_eq!(pr.ps_single.get().is_null(), !killed);
             assert_eq!(pr.ps_suspendcnt.get(), 0);
-            assert_eq!(sibling.stat(), SSLEEP);
-            assert_eq!(sibling.p_flag.load(Ordering::Relaxed) & P_SUSPSINGLE, 0);
+            assert_eq!(sibling.stat(), if killed { SSTOP } else { SSLEEP });
             assert_eq!(pr.ps_flags.load(Ordering::Relaxed) & PS_INEXEC, 0);
         }
     }

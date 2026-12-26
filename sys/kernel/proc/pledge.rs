@@ -687,17 +687,28 @@ fn in_force<G: ProcGlue>(pr: &Process<G>) -> u64 {
     pr.ps_pledge.load(Ordering::Relaxed)
 }
 
-/// Holds `p`, for the rest of its system call, to the promises its process has now, where the
-/// call's own check took those of when it started. For a caller that waited until the
-/// process's other threads stopped (`single_thread_set`, under `ps_mtx`, as each of them did):
-/// nobody is inside [`restrict`], so the flag and the promises are of one piece without the
-/// lock (one that stopped later in its `pledge(2)` has stored both). A process that pledged
-/// nothing is left alone.
-pub(crate) fn pledge_refresh<G: ProcGlue>(p: &Thread<G>) {
-    let pr = p.process();
-    if pr.ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
-        p.p_pledge.set(Some(pr.ps_pledge.load(Ordering::Relaxed)));
+/// The check of the system call `code` again, for a `p` that has waited in it until the other
+/// threads of its process stopped (`single_thread_set`): one of them may have called
+/// `pledge(2)` since the call's own check. The promises of now hold `p` for the rest of the
+/// call. A process that pledged nothing is left alone.
+///
+/// A call refused here ends as one refused when it starts. With "error" it is `ENOSYS`, and
+/// the other threads go on. Without, `p` has killed its process ([`pledge_fail`]), and they
+/// stay stopped until `exit1` ends them: let go, one of them could take the `SIGABRT`, sent to
+/// the process, before `p` looks for it, and `p` would go back to its program. Either way the
+/// caller has no stop left to clear.
+pub(crate) fn pledge_recheck<G: ProcGlue>(p: &Thread<G>, code: i32) -> Result<(), Errno> {
+    if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE == 0 {
+        return Ok(());
     }
+    let Err((error, covers)) = pledge_syscall(p, code) else {
+        return Ok(());
+    };
+    // Alone, there is nobody to keep stopped.
+    if promised_error(p) || !p.has_sibling() {
+        single_thread_clear(p);
+    }
+    Err(pledge_fail(p, error, covers))
 }
 
 /// `parsepledges`: the flags of the promises at the user address `promises`; `EINVAL` for a
