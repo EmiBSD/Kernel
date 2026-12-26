@@ -127,6 +127,8 @@ use core::sync::atomic::{AtomicI32, Ordering};
 
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
+use sysdefs::file::dirent::MAXNAMLEN;
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::dinode::{IFDIR, IFMT, ISVTX, ROOTINO, Ufsino};
@@ -145,7 +147,6 @@ use super::ufs_vnops::ucred;
 use super::ufsmount::{ufs_contradiction, ufs_has_links};
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::file::uio::UioRw;
 use crate::fs::bio::{bdwrite, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
@@ -163,7 +164,6 @@ use crate::fs::vnops::{RdwrBuf, vn_rdwr};
 use crate::fs::vops::{Cred, IoBuf, VFS_VGET, vop_access, vop_bwrite, vop_unlock};
 use crate::proc::ProcGlue;
 use crate::vm::vnode::uvm_vnp_setsize;
-use sysdefs::file::dirent::MAXNAMLEN;
 
 /// `dirchk`: full validation of directory entries during lookups (1 with `DIAGNOSTIC`).
 pub static DIRCHK: AtomicI32 = AtomicI32::new(if cfg!(feature = "diagnostic") { 1 } else { 0 });

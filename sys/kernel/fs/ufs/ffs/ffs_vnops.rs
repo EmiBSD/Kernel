@@ -100,6 +100,7 @@
 use hal::cpu::intr::{IPL_BIO, splraise_raw, splx};
 use hal::sync::sleep::INFSLP;
 use sysdefs::base::errno::Errno;
+use sysdefs::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use sysdefs::file::stat::APPEND;
 use sysdefs::fs::mount::{MNT_NOATIME, MNT_WAIT};
 
@@ -107,7 +108,6 @@ use super::ffs_vfsops::Ffs;
 use super::fs::{blkoff, blksize, lblkno, lblktosize};
 use crate::assert::kpanic;
 use crate::file::FileGlue;
-use crate::file::event::{NOTE_EXTEND, NOTE_WRITE};
 use crate::file::uio::Uio;
 use crate::fs::bio::{DirtyPick, DirtyScan, bawrite, bdwrite, bread, bread_cluster, brelse};
 use crate::fs::bio::{bwrite, vnode_dirty_for_each, vnode_dirty_scan};
@@ -175,7 +175,7 @@ pub fn ffs_read<G: ProcGlue>(
 
     #[cfg(feature = "diagnostic")]
     {
-        if uio.uio_rw != crate::file::uio::UioRw::UIO_READ {
+        if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_READ {
             kpanic(format_args!("ffs_read: mode"));
         }
 
@@ -273,7 +273,7 @@ pub fn ffs_write<G: ProcGlue>(
     let ip = vtoi(vp);
 
     #[cfg(feature = "diagnostic")]
-    if uio.uio_rw != crate::file::uio::UioRw::UIO_WRITE {
+    if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_WRITE {
         kpanic(format_args!("ffs_write: mode"));
     }
 
@@ -524,7 +524,6 @@ mod tests {
     use sysdefs::base::types::Off;
 
     use super::*;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::subr::{vinvalbuf, vput};
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ffs::fs::fsbtodb;
@@ -533,6 +532,7 @@ mod tests {
     use crate::fs::ufs::ufs::dinode::IFREG;
     use crate::fs::vops::VFS_VGET;
     use crate::proc::cred::Ucred;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     use sysdefs::base::param::DEV_BSIZE;
 

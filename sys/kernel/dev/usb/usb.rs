@@ -196,6 +196,7 @@ use sysdefs::dev::usb::usb::{
 };
 use sysdefs::file::fcntl::FWRITE;
 use sysdefs::net::bpf::{BPF_DIRECTION_IN, BPF_DIRECTION_OUT, DLT_USBPCAP};
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
@@ -231,7 +232,7 @@ use crate::net::if_var::AtomicCell;
 use crate::proc::thread::{self, Start};
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::SCHED_BARRIER;
-use crate::time::clock::Timeval;
+use crate::time::clock::TimevalExt;
 use crate::time::tc::getmicrouptime;
 
 /// `usb_tap`'s header: `hlen`.

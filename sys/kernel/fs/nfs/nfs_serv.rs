@@ -176,7 +176,7 @@ use super::xdr_subs::{
     fxdr_nfsv2time, fxdr_nfsv3time, fxdr_unsigned, txdr_hyper, txdr_unsigned, xdr_bytes,
 };
 use crate::assert::kpanic;
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::fs::lookup::{ndinit, vfs_lookup};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
@@ -199,7 +199,6 @@ use crate::net::mbuf::{
 };
 use crate::proc::cred::{Ucred, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
 use crate::time::tc::microboottime;
 use crate::vm::vnode::uvm_vnp_uncache;
 use hal::mem::malloc::{M_WAITOK, MArray};
@@ -207,9 +206,11 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::types::{Dev, Mode, Off, Register, Uid, makedev};
 use sysdefs::file::dirent::Dirent;
+use sysdefs::file::uio::Iovec;
 use sysdefs::fs::mount::{Fhandle, Fid, MNT_RDONLY, MNT_WAIT, Statfs};
 use sysdefs::net::socket::SOCK_DGRAM;
 use sysdefs::proc::unistd::{_PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC};
+use sysdefs::time::_time::Timespec;
 
 /// `va_size` of a `vattr_null`ed `struct vattr` (`(u_quad_t)VNOVAL`): no size given.
 const VNOVAL_SIZE: u64 = u64::MAX;

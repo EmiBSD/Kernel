@@ -245,7 +245,7 @@
 //!   shares neither the pages nor the lock (`tmpfs_subr.c`'s `#if 0`), so the wired path's
 //!   `KASSERT(uobj->vmobjlock == pg->uobject->vmobjlock)` is the page's owner being `uobj`.
 //! - `curproc->p_ru` (`ru_minflt`, `ru_majflt`, `ru_maxrss`) is the record the caller names:
-//!   [`uvm_fault`] and [`uvm_fault_wire`] take `ru: Option<&Rusage>`, the faulting thread's
+//!   [`uvm_fault`] and [`uvm_fault_wire`] take `ru: Option<&RusageAtomic>`, the faulting thread's
 //!   `p_ru` (the trap's, `mlock(2)`'s, `sysctl(2)`'s wiring), kept in the [`FaultInfo`] and
 //!   bumped where the C bumps `curproc`'s; `None` for a fault no thread takes (N5.0: until
 //!   then the map's notes asked the `VmProc` bridge for `curproc`).
@@ -267,7 +267,6 @@
 use core::ptr;
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::mem::malloc::M_NOWAIT;
 use hal::mem::pool::PR_WAITOK;
 use hal::sync::rwlock::{RwMode, RwWitness, SharedRwlock, Witness, WriteWitness};
@@ -276,6 +275,7 @@ use hal::vm::param::{atop, trunc_page};
 use hal::vm::pmap::{PMAP_CANFAIL, PMAP_WC, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::{UVMEXP, UvmExpCounters, counters_inc};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::vm::mman::{MADV_NORMAL, MADV_SEQUENTIAL, PROT_WRITE};
 
@@ -303,7 +303,7 @@ use super::types::{MADV_MASK, PROT_MASK, UVM_PGA_ZERO, VmFault, VmProt, Voff};
 use super::vnode::VM_PAGER_SERVED;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
-use crate::proc::resource::Rusage;
+use crate::proc::resource::RusageAtomic;
 
 /// `VM_FAULT_INVALID`: invalid mapping.
 pub const VM_FAULT_INVALID: VmFault = 0x0;
@@ -597,12 +597,17 @@ pub struct FaultInfo<'m, M: FaultMap> {
     /// Size of interest.
     size: usize,
     /// `curproc->p_ru`: the faulting thread's counters (`None`: no thread's).
-    ru: Option<&'m Rusage>,
+    ru: Option<&'m RusageAtomic>,
 }
 
 impl<'m, M: FaultMap> FaultInfo<'m, M> {
     /// The IN parameters (`orig_*`) and the counters' record, before [`uvmfault_lookup`].
-    fn new(orig_map: &'m M, orig_rvaddr: usize, orig_size: usize, ru: Option<&'m Rusage>) -> Self {
+    fn new(
+        orig_map: &'m M,
+        orig_rvaddr: usize,
+        orig_size: usize,
+        ru: Option<&'m RusageAtomic>,
+    ) -> Self {
         Self {
             orig_map,
             orig_rvaddr,
@@ -1251,7 +1256,7 @@ pub fn uvm_fault<M: FaultMap>(
     vaddr: usize,
     fault_type: VmFault,
     access_type: VmProt,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     match uvm_fault_with(
         orig_map,
@@ -1279,7 +1284,7 @@ pub fn uvm_fault_with<M: FaultMap>(
     vaddr: usize,
     fault_type: VmFault,
     access_type: VmProt,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
     wait: FaultWait,
 ) -> Result<(), FaultError> {
     counters_inc(UvmExpCounters::Faults);
@@ -2478,7 +2483,7 @@ pub fn uvm_fault_wire<M: FaultMap>(
     start: usize,
     end: usize,
     access_type: VmProt,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     // now fault it in a page at a time. if the fault fails then we have to undo what we have
     // done. note that in uvm_fault PROT_NONE is replaced with the max protection if
@@ -3247,7 +3252,7 @@ mod tests {
         state: Rwlocked<FakeState>,
         pmap: PmapRef,
         /// The faulting thread's counters, given to every fault on this map.
-        ru: Rusage,
+        ru: RusageAtomic,
     }
 
     /// A map of `entries` (in address order) over a new user pmap, leaked (its pmap keeps the
@@ -3262,7 +3267,7 @@ mod tests {
                 },
             ),
             pmap: hal::vm::pmap::create().expect("a pmap"),
-            ru: Rusage::new(),
+            ru: RusageAtomic::new(),
         }))
     }
 

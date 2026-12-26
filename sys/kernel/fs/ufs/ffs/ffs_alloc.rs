@@ -121,7 +121,9 @@ use hal::random::arc4random;
 use hal::random::arc4random_uniform;
 use hal::sync::mutex::Mutexed;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::{Daddr, Ino, Mode, Uid};
+use sysdefs::time::_time::Timespec;
 
 use super::ffs_subr::{ffs_clrblock, ffs_fragacct, ffs_isblock, ffs_isfreeblock, ffs_setblock};
 use super::fs::{
@@ -133,7 +135,6 @@ use super::fs::{
 #[cfg(feature = "ffs2")]
 use super::fs::{ino_to_fsba, inopb};
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
 #[cfg(feature = "ffs2")]
 use crate::fs::bio::{bawrite, getblk_whole};
@@ -149,7 +150,6 @@ use crate::fs::vnode::{VROOT, Vnode};
 use crate::fs::vops::{Cred, VFS_VGET};
 use crate::proc::ProcGlue;
 use crate::proc::fork::ratecheck;
-use crate::time::clock::Timespec;
 use crate::vm::vnode::uvm_vnp_uncache;
 use libkern::mem::scanc::scanc;
 use libkern::mem::skpc::skpc;
@@ -2201,7 +2201,7 @@ mod tests {
     }
 
     /// An in-core super-block of one group of 64 fragments, 8 per block, and `contig`.
-    fn small_fs(contig: i32) -> Superblock {
+    fn small_fs(contig: i32) -> super::super::testffs::newfs::Incore {
         let mut f = super::super::fs::Fs::zeroed();
         f.fs_ncg = 1;
         f.fs_frag = 8;
@@ -2214,6 +2214,7 @@ mod tests {
 
     #[test]
     fn clusteracct_counts_the_runs_and_lowers_maxcluster() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         let fs = small_fs(4);
         // Blocks 0 and 1 free: one run of 2.
@@ -2249,6 +2250,7 @@ mod tests {
 
     #[test]
     fn mapsearch_finds_the_c_fragment_and_moves_frotor() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         let fs = small_fs(0);
         // (free map's 8 bytes, bpref, allocsiz, the fragment found, cg_frotor after).

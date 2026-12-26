@@ -95,6 +95,7 @@ use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::base::types::{Gid, Pid, Uid, major};
 use sysdefs::dev::audioio::{
     AUDIO_GETDEV, AUDIO_GETPAR, AUDIO_GETPOS, AUDIO_MIXER_DEVINFO, AUDIO_MIXER_READ,
@@ -103,9 +104,16 @@ use sysdefs::dev::audioio::{
 use sysdefs::dev::biovar::{BIOCDISK, BIOCINQ, BIOCINSTALLBOOT, BIOCVOL};
 use sysdefs::dev::dkio::{DIOCGDINFO, DIOCGPDINFO, DIOCMAP, DIOCRLDINFO, DIOCWDINFO};
 use sysdefs::dev::mtio::{MTIOCGET, MTIOCTOP};
+use sysdefs::dev::termios::{
+    TIOCCBRK, TIOCCDTR, TIOCEXCL, TIOCEXT, TIOCFLUSH, TIOCGETA, TIOCGPGRP, TIOCGWINSZ, TIOCSBRK,
+    TIOCSCTTY, TIOCSDTR, TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSPGRP, TIOCSTART, TIOCSTAT,
+    TIOCSWINSZ, TIOCUCNTL,
+};
+use sysdefs::dev::tty::PTMGET;
 use sysdefs::file::fcntl::F_SETOWN;
 use sysdefs::file::filio::{FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
 use sysdefs::fs::mount::{VFS_BCACHESTAT, VFS_GENERIC};
+use sysdefs::fs::namei::UNVEIL_PLEDGEOPEN;
 use sysdefs::net::bpf::BIOCGSTATS;
 use sysdefs::net::pfvar::{
     DIOCADDRULE, DIOCGETSTATUS, DIOCKILLSRCNODES, DIOCNATLOOK, DIOCRADDTABLES, DIOCRCLRADDRS,
@@ -140,12 +148,14 @@ use sysdefs::netinet6::in6_var::{
     SIOCAIFADDR_IN6, SIOCDIFADDR_IN6, SIOCGIFAFLAG_IN6, SIOCGIFALIFETIME_IN6, SIOCGIFDSTADDR_IN6,
     SIOCGIFINFO_IN6, SIOCGIFNETMASK_IN6, SIOCGNBRINFO_IN6,
 };
+use sysdefs::proc::acct::APLEDGE;
 use sysdefs::proc::machdep::MachdepNames;
 #[allow(
     clippy::wildcard_imports,
     reason = "pledge.h's promises, named as the C names them"
 )]
 use sysdefs::proc::pledge::*;
+use sysdefs::proc::proc_::{PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE};
 #[allow(
     clippy::wildcard_imports,
     reason = "syscall.h's numbers, named as the C names them"
@@ -164,13 +174,9 @@ use sysdefs::vm::mman::PROT_EXEC;
 use sysdefs::vm::swap::{SWAP_NSWAP, SWAP_STATS};
 use sysdefs::vm::uvmexp::{VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_PSSTRINGS, VM_UVMEXP};
 
-use super::acct::APLEDGE;
 use super::cred::groupmember;
 use super::exec::M_TEMP;
-use super::{
-    PS_COREDUMP, PS_EXECPLEDGE, PS_PLEDGE, ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread,
-    U64Word,
-};
+use super::{ProcGlue, Process, SINGLE_DEEP, SINGLE_UNWIND, Thread, U64Word};
 use crate::assert::kpanic;
 use crate::base::prf::Str;
 use crate::dev::audio::AudioDev;
@@ -179,9 +185,7 @@ use crate::dev::diskmap::DiskmapDev;
 use crate::file::{
     DTYPE_DMABUF, DTYPE_PIPE, DTYPE_SOCKET, DTYPE_SYNC, DTYPE_VNODE, File, FileGlue,
 };
-use crate::fs::namei::{
-    BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, MAXPATHLEN, Nameidata, UNVEIL_PLEDGEOPEN,
-};
+use crate::fs::namei::{BPU_LOCALTIME, BPU_ZONEINFO, BYPASSUNVEIL, Nameidata};
 use crate::fs::spec::{cdev_is, try_devsw};
 use crate::fs::unveil::unveil_destroy;
 use crate::fs::vnode::Vtype::{VBAD, VBLK, VCHR, VDIR};
@@ -194,12 +198,6 @@ use crate::net::sockbuf::SS_DNS;
 use crate::sig::{PsGuard, sigabort, single_thread_clear, single_thread_set};
 use crate::tty::pty::{PtcDev, PtmDev};
 use crate::vm::types::VmProt;
-use sysdefs::dev::termios::{
-    TIOCCBRK, TIOCCDTR, TIOCEXCL, TIOCEXT, TIOCFLUSH, TIOCGETA, TIOCGPGRP, TIOCGWINSZ, TIOCSBRK,
-    TIOCSCTTY, TIOCSDTR, TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSPGRP, TIOCSTART, TIOCSTAT,
-    TIOCSWINSZ, TIOCUCNTL,
-};
-use sysdefs::dev::tty::PTMGET;
 
 /// `AF_INET` as the checks take a family (an `int`).
 const INET: i32 = AF_INET as i32;
@@ -1543,8 +1541,7 @@ pub(crate) mod tests {
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::sysarch::sys_sysarch;
     use crate::proc::{
-        P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP, enternewpgrp, pgrp_alloc,
-        process_alloc, procinit, session_alloc, thread_alloc,
+        enternewpgrp, pgrp_alloc, process_alloc, procinit, session_alloc, thread_alloc,
     };
     use crate::sig::{setsigvec, siginit, test_sigacts};
     use crate::testutil::{self, TestFileData, test_vnode};
@@ -1552,6 +1549,7 @@ pub(crate) mod tests {
     use crate::tty::{TtyRef, ttioctl, ttsetwater, ttychars, ttymalloc};
     use sysdefs::dev::termios::{TIOCOUTQ, TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
     use sysdefs::dev::tty::{TS_CARR_ON, TS_ISOPEN};
+    use sysdefs::proc::proc_::{P_SUSPSINGLE, PS_CONTROLT, PS_SINGLEUNWIND, SSLEEP, SSTOP};
 
     /// A glue that pins its threads, as `bsd`'s does.
     mod glue {

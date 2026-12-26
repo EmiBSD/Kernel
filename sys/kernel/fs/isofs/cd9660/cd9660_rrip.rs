@@ -150,13 +150,15 @@
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 
+use sysdefs::base::param::{DEV_BSHIFT, MAXHOSTNAMELEN, MAXPATHLEN};
 use sysdefs::base::syslimits::NAME_MAX;
 use sysdefs::base::types::{Daddr, Dev, Off, major, makedev, minor};
 use sysdefs::fs::mount::MNAMELEN;
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::base::sysctl::{HOSTNAMELEN, MAXHOSTNAMELEN, with_hostname};
+use crate::base::sysctl::{HOSTNAMELEN, with_hostname};
 use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::isofs::cd9660::cd9660_extern::IsoMnt;
@@ -172,11 +174,8 @@ use crate::fs::isofs::cd9660::iso_rrip::{
     ISO_SUSP_EXTREF, ISO_SUSP_IDFLAG, ISO_SUSP_PLINK, ISO_SUSP_RELDIR, ISO_SUSP_SLINK,
     ISO_SUSP_STOP, ISO_SUSP_TSTAMP, IsoRripAnalyze,
 };
-use crate::fs::namei::MAXPATHLEN;
 use crate::fs::pod::pod_view;
 use crate::proc::ProcGlue;
-use crate::time::clock::Timespec;
-use sysdefs::base::param::DEV_BSHIFT;
 
 /// The longest chain of continuation areas a walk follows (the user's decision D-N5.8-U1:
 /// 64 areas of a logical block each for one record is beyond any writer; makefs, mkhybrid

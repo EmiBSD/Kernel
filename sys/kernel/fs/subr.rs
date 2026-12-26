@@ -209,14 +209,16 @@ use hal::sync::rwlock::{Guarded, RW_READ, RW_WRITE, SplitRwlock};
 use hal::sync::sleep::INFSLP;
 use libkern::hash::siphash::SiphashKey;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::NODEV;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Uid, major, makedev, minor};
 use sysdefs::file::stat;
+use sysdefs::file::uio::Iovec;
 use sysdefs::fs::mount::{
     Fsid, MFSNAMELEN, MNAMELEN, MNT_ASYNC, MNT_FORCE, MNT_NOPERM, MNT_RDONLY, MNT_STALLED,
     MNT_WAIT, Statfs, VB_DUPOK, VB_NOWAIT, VB_WAIT, VB_WRITE,
 };
 
-use super::bio::{self, BufVnode, DirtyPick, DirtyScan, NODEV};
+use super::bio::{self, BufVnode, DirtyPick, DirtyScan};
 use super::buf::{B_BUSY, B_DELWRI, Buf, BufRef};
 use super::init::vfs_byname;
 use super::mount::{
@@ -241,7 +243,7 @@ use super::vops::{
     vop_unlock, vop_write,
 };
 use crate::assert::{kassert, kpanic};
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, VFS_STALLING};
 use crate::proc::cred::{Ucred, groupmember};
 use crate::proc::{ProcGlue, Thread};
@@ -275,7 +277,7 @@ pub type ListsGuard<'a, G> = MutexedGuard<'a, FreeLists<G>>;
 /// The vnode and mount tables of one glue's processes: `bsd`'s `static`, or a test thread's.
 pub struct VfsTables<G: ProcGlue> {
     /// `namei_pool` (`"namei"`): the pathname buffers.
-    pub namei: BoxPool<[u8; super::namei::MAXPATHLEN]>,
+    pub namei: BoxPool<[u8; sysdefs::base::param::MAXPATHLEN]>,
     /// `vnode_pool`.
     pub vnodes: BoxPool<Vnode<G>>,
     /// `nch_pool` (`"nchpl"`): the name cache's entries.
@@ -284,7 +286,7 @@ pub struct VfsTables<G: ProcGlue> {
     /// `fs::cache::NCLOCK`.
     pub namecache: Guarded<super::cache::NameCache<G>>,
     /// `nchstats`: cache effectiveness statistics (racy, as the C's).
-    pub nchstats: super::cache::Nchstats,
+    pub nchstats: super::cache::NchstatsAtomic,
     /// The file systems' operations tables (ids `VopsId::FIRST_FS..`).
     vops: [OnceStatic<&'static dyn Vnops<G>>; (VopsId::MAX - VopsId::FIRST_FS) as usize],
     /// The free and hold lists, at `IPL_BIO`.
@@ -372,7 +374,7 @@ impl<G: ProcGlue> VfsTables<G> {
                 &super::cache::NCLOCK,
                 super::cache::NameCache::new(),
             ),
-            nchstats: super::cache::Nchstats::new(),
+            nchstats: super::cache::NchstatsAtomic::new(),
             vops: [const { OnceStatic::new() }; (VopsId::MAX - VopsId::FIRST_FS) as usize],
             lists: Mutexed::new(
                 IPL_BIO,
@@ -1343,7 +1345,7 @@ pub fn vclean<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32, p: Option<&Thread<
 
     // Done with purge, notify sleepers of the grim news.
     vp.set_ops_id(VopsId::DEAD);
-    VN_KNOTE(vp, crate::file::event::NOTE_REVOKE);
+    VN_KNOTE(vp, sysdefs::file::event::NOTE_REVOKE);
     vp.set_tag(VT_NON);
     // VFSLCKDEBUG: not configured.
     {

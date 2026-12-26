@@ -95,16 +95,14 @@
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::Ordering;
-use sysdefs::sig::signal::SIGCHLD;
-use sysdefs::sig::signal::SIGCONT;
-use sysdefs::sig::signal::SIGKILL;
-use sysdefs::sig::signal::SIGSEGV;
-
-use hal::mem::pool::PoolBox;
-use hal::sync::klock;
-use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Pid;
+use sysdefs::proc::proc_::{
+    P_SYSTEM, P_THREAD, P_WEXIT, PS_CONTINUED, PS_EXITING, PS_ISPWAIT, PS_NOZOMBIE, PS_ORPHAN,
+    PS_PPWAIT, PS_PROFIL, PS_STOPPED, PS_STOPPING, PS_TRACED, PS_TRAPPED, PS_WAITED, PS_WAITEVENT,
+    PS_ZOMBIE, SDEAD,
+};
+use sysdefs::proc::resource::Rusage;
 use sysdefs::proc::wait::{
     _WCONTINUED, Idtype, P_ALL, P_PGID, P_PID, WAIT_ANY, WAIT_MYPGRP, WCONTINUED, WEXITED, WNOHANG,
     WNOWAIT, WSTOPPED, WTRAPPED, WUNTRACED, w_exitcode, w_stopcode, wcoredump, wstatus,
@@ -112,15 +110,17 @@ use sysdefs::proc::wait::{
 use sysdefs::sig::siginfo::{
     CLD_CONTINUED, CLD_DUMPED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, CLD_TRAPPED, Siginfo,
 };
+use sysdefs::sig::signal::{SIGCHLD, SIGCONT, SIGKILL, SIGSEGV};
+
+use hal::mem::pool::PoolBox;
+use hal::sync::klock;
+use hal::user::UserPtr;
 
 use crate::assert::{kassert, kpanic};
 use crate::proc::fork::{NPROCESSES, NTHREADS, freepid};
-use crate::proc::resource::{Rusage, calcru, ruadd};
+use crate::proc::resource::{RusageAtomic, calcru, ruadd};
 use crate::proc::{
-    EXIT_NORMAL, EXIT_THREAD, P_SYSTEM, P_THREAD, P_WEXIT, PS_CONTINUED, PS_EXITING, PS_ISPWAIT,
-    PS_NOZOMBIE, PS_ORPHAN, PS_PPWAIT, PS_PROFIL, PS_STOPPED, PS_STOPPING, PS_TRACED, PS_TRAPPED,
-    PS_WAITED, PS_WAITEVENT, PS_ZOMBIE, ProcGlue, Process, ProcessRef, PsMtx, SDEAD, SINGLE_EXIT,
-    Thread,
+    EXIT_NORMAL, EXIT_THREAD, ProcGlue, Process, ProcessRef, PsMtx, SINGLE_EXIT, Thread,
 };
 use crate::sig::{SAS_NOCLDWAIT, SignalType};
 
@@ -646,7 +646,7 @@ pub fn dowait6<G: ProcGlue>(
     id: i64,
     mut statusp: Option<&mut i32>,
     options: i32,
-    rusage: Option<&Rusage>,
+    rusage: Option<&RusageAtomic>,
     mut info: Option<&mut Siginfo>,
 ) -> Result<Pid, Errno> {
     let qr = q.process();
@@ -711,7 +711,7 @@ pub fn dowait6<G: ProcGlue>(
                     }
                     drop(g);
                     if let Some(rusage) = rusage {
-                        rusage.copy_from(&Rusage::new());
+                        rusage.copy_from(&RusageAtomic::new());
                     }
                     break 'scan Found::Reported(pr.ps_pid);
                 }
@@ -731,7 +731,7 @@ pub fn dowait6<G: ProcGlue>(
                     }
                     drop(g);
                     if let Some(rusage) = rusage {
-                        rusage.copy_from(&Rusage::new());
+                        rusage.copy_from(&RusageAtomic::new());
                     }
                     break 'scan Found::Reported(pr.ps_pid);
                 }
@@ -747,7 +747,7 @@ pub fn dowait6<G: ProcGlue>(
                         *statusp = _WCONTINUED;
                     }
                     if let Some(rusage) = rusage {
-                        rusage.copy_from(&Rusage::new());
+                        rusage.copy_from(&RusageAtomic::new());
                     }
                     break 'scan Found::Reported(pr.ps_pid);
                 }
@@ -801,9 +801,9 @@ pub fn sys_wait4<G: ProcGlue>(
     pid: Pid,
     status: UserPtr<i32>,
     options: i32,
-    rusage: UserPtr<u8>,
+    rusage: UserPtr<Rusage>,
 ) -> Result<Pid, Errno> {
-    let ru = Rusage::new();
+    let ru = RusageAtomic::new();
     let mut st = 0i32;
 
     if options & !(WUNTRACED | WNOHANG | WCONTINUED) != 0 {
@@ -835,7 +835,7 @@ pub fn sys_wait4<G: ProcGlue>(
         status.copyout(&st)?;
     }
     if r > 0 && !rusage.is_null() {
-        rusage.copyout_slice(&ru.to_bytes())?;
+        rusage.copyout(&ru.snapshot())?;
         // KTRACE: not configured.
     }
     Ok(r)
@@ -1084,7 +1084,7 @@ mod tests {
     fn wait4_takes_three_options_and_wants_a_child() {
         let (_pr, q) = thread(700);
         let null = UserPtr::<i32>::new(0);
-        let none = UserPtr::<u8>::new(0);
+        let none = UserPtr::<Rusage>::new(0);
         for bad in [
             WEXITED,
             WNOWAIT,
@@ -1151,7 +1151,7 @@ mod tests {
             pr.ps_children.insert_head(&mut w, child.as_pin());
         }
         let null = UserPtr::<i32>::new(0);
-        let none = UserPtr::<u8>::new(0);
+        let none = UserPtr::<Rusage>::new(0);
         assert_eq!(sys_wait4(&q, WAIT_ANY, null, WNOHANG, none), Ok(0));
         assert_eq!(sys_wait4(&q, 721, null, WNOHANG, none), Ok(0));
         assert_eq!(sys_wait4(&q, 722, null, WNOHANG, none), Err(Errno::ECHILD));

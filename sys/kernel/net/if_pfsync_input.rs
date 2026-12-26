@@ -162,6 +162,7 @@ use hal::sync::smr;
 use sysdefs::base::endian::{betoh64, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::base::syslog::LOG_WARNING;
 use sysdefs::net::if_pfsync::{
     PFSYNC_ACT_BUS, PFSYNC_ACT_CLR, PFSYNC_ACT_DEL, PFSYNC_ACT_DEL_C, PFSYNC_ACT_INS,
     PFSYNC_ACT_INS_ACK, PFSYNC_ACT_MAX, PFSYNC_ACT_TDB, PFSYNC_ACT_UPD, PFSYNC_ACT_UPD_C,
@@ -178,7 +179,6 @@ use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_TCP};
 use sysdefs::netinet::ip::Ip;
 use sysdefs::netinet::ip_ipsp::{SPI_RESERVED_MAX, SockaddrUnion};
 
-use crate::base::log::LOG_WARNING;
 use crate::net::if_pfsync::{
     PFSYNC_MINPKT, PFSYNCIF, Pfsync, PfsyncBulkReqEvent, PfsyncCounters, pfsync_bulk_req_evt,
     pfsync_bulk_snd_start, pfsync_bytes, pfsync_deferred, pfsync_encap, pfsync_mbuf,

@@ -120,6 +120,7 @@ use sysdefs::net::un::SockaddrUn;
 use sysdefs::netinet::in_::IPPROTO_TCP;
 use sysdefs::netinet::ip6::Ip6Hdr;
 use sysdefs::netinet6::in6::In6Addr;
+use sysdefs::proc::proc_::{PS_EMBRYO, PS_EXITING, PS_SYSTEM};
 use sysdefs::proc::sysctl::{
     KERN_FILE_BYFILE, KERN_FILE_BYPID, KERN_FILE_BYUID, KERN_FILE_CDIR, KERN_FILE_RDIR,
     KERN_FILE_TEXT, KERN_FILE_TRACE, KERN_FILESLOP, KI_UNPPATHLEN, KinfoFile,
@@ -140,7 +141,7 @@ use crate::netinet::in_pcb::{
 };
 use crate::netinet::tcp_var::{self, TcpKinfo};
 use crate::proc::cred::CredRef;
-use crate::proc::{PS_EMBRYO, PS_EXITING, PS_SYSTEM, ProcGlue, Process, ProcessRef, Thread, suser};
+use crate::proc::{ProcGlue, Process, ProcessRef, Thread, suser};
 
 /// What a `kinfo_file` is of (the C's `fp`, `vp` and `so`, one of them not NULL).
 enum Subject<'a, 'w, G: ProcGlue> {
@@ -850,7 +851,7 @@ mod tests {
     use sysdefs::netinet::in_::{IPPROTO_UDP, InAddr};
 
     use super::*;
-    use crate::file::descrip::{UF_EXCLOSE, falloc, fdfree, fdinsert};
+    use crate::file::descrip::{falloc, fdfree, fdinsert};
     use crate::file::event::{Knote, kqueue_init, sys_kqueue};
     use crate::file::pipe::Pipes;
     use crate::file::uio::Uio;
@@ -863,6 +864,7 @@ mod tests {
     use crate::netinet::udp_usrreq::testudp;
     use crate::proc::cred::Ucred;
     use crate::testutil::{self, TestFileData, USER_BASE, user_bytes};
+    use sysdefs::file::filedesc::UF_EXCLOSE;
 
     type G = TestGlue;
     type Fp = FileRef<TestFiles>;

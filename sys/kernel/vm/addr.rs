@@ -91,12 +91,12 @@
 use core::cmp::Ordering;
 use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::cpu::intr::IPL_VM;
 use hal::ds::owned::{OwnedTree, SecondaryRef, SecondaryTree};
 use hal::mem::pool::{BoxPool, PR_WAITOK, PoolBox};
 use hal::random::{arc4random, arc4random_uniform};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 
 use super::map::{
     ByAddr, Owners, Slot, UVM_MAXKADDR, VM_MAP_GUARDPAGES, VM_MAP_ISVMSPACE, VmMap, VmMapEntry,

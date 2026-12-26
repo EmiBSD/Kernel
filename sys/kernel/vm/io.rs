@@ -79,20 +79,18 @@
 //! - The `struct uio *` is the kernel's `UioMove` (its direction is `is_write`), the
 //!   address in the map (`uio_offset`) a parameter.
 
-use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
 use hal::arch::current::vmparam::VM_MAXUSER_ADDRESS;
 use hal::mem::kmbuf::KmBuf;
 use hal::user::ForeignWindow;
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 
 use super::km::{page_memory, uvm_map_extract_window};
 use super::map::{UVM_EXTRACT_FIXPROT, VmMap};
 use super::types::UVM_IO_FIXPROT;
 use crate::file::uio::UioMove;
-
-/// `MAXBSIZE` (`<sys/param.h>`): the largest chunk `uvm_io` extracts at once.
-pub const MAXBSIZE: usize = 64 * 1024;
 
 /// The start of a transfer (`io_range`): its first page, the bytes to move, the offset into
 /// the first page.

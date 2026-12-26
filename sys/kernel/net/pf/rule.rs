@@ -152,6 +152,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Divisible, WitnessPart};
 use sysdefs::base::endian::{ntohl, ntohs};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::pfvar::{
     PF_ADDR_ADDRMASK, PF_ADDR_DYNIFTL, PF_ADDR_NONE, PF_ADDR_NOROUTE, PF_ADDR_RANGE,
@@ -174,7 +175,6 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::tcp::{TH_ACK, TH_CWR, TH_ECE, TH_FIN, TH_PUSH, TH_RST, TH_SYN, TH_URG};
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pd::pf_aneq;
 use crate::net::pf::pf_if::{pfi_dynaddr_remove, pfi_kif_unref};

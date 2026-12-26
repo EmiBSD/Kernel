@@ -174,15 +174,15 @@ use hal::sync::sleep::{INFSLP, cold, sleep_finish, sleep_setup, wakeup};
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
+use sysdefs::base::param::PZERO;
 pub use sysdefs::dev::sensors::*;
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdstruct};
 use crate::base::task::{SYSTQ, Task, Taskq, TaskqRef, task_add, taskq_create};
 use crate::net::if_var::{AtomicBytes, AtomicCell};
-use crate::sched::PZERO;
-use crate::time::clock::Timeval;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
 /// An `enum sensor_type` member: a relaxed atomic word with `Cell`'s `get` and `set`, valid

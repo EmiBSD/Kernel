@@ -222,25 +222,25 @@ pub const fn e2iftodt(mode: u16) -> u16 {
     (mode & 0o170000) >> 12
 }
 
-const DT_FIFO: u16 = e2iftodt(EXT2_IFIFO);
-const DT_CHR: u16 = e2iftodt(EXT2_IFCHR);
-const DT_DIR: u16 = e2iftodt(EXT2_IFDIR);
-const DT_BLK: u16 = e2iftodt(EXT2_IFBLK);
-const DT_REG: u16 = e2iftodt(EXT2_IFREG);
-const DT_LNK: u16 = e2iftodt(EXT2_IFLNK);
-const DT_SOCK: u16 = e2iftodt(EXT2_IFSOCK);
+const E2DT_FIFO: u16 = e2iftodt(EXT2_IFIFO);
+const E2DT_CHR: u16 = e2iftodt(EXT2_IFCHR);
+const E2DT_DIR: u16 = e2iftodt(EXT2_IFDIR);
+const E2DT_BLK: u16 = e2iftodt(EXT2_IFBLK);
+const E2DT_REG: u16 = e2iftodt(EXT2_IFREG);
+const E2DT_LNK: u16 = e2iftodt(EXT2_IFLNK);
+const E2DT_SOCK: u16 = e2iftodt(EXT2_IFSOCK);
 
 /// `inot2ext2dt(type)`: the directory entry file type (`EXT2_FT_*`) of an [`e2iftodt`] file
 /// type.
 pub fn inot2ext2dt(r#type: u16) -> u8 {
     match r#type {
-        DT_FIFO => EXT2_FT_FIFO,
-        DT_CHR => EXT2_FT_CHRDEV,
-        DT_DIR => EXT2_FT_DIR,
-        DT_BLK => EXT2_FT_BLKDEV,
-        DT_REG => EXT2_FT_REG_FILE,
-        DT_LNK => EXT2_FT_SYMLINK,
-        DT_SOCK => EXT2_FT_SOCK,
+        E2DT_FIFO => EXT2_FT_FIFO,
+        E2DT_CHR => EXT2_FT_CHRDEV,
+        E2DT_DIR => EXT2_FT_DIR,
+        E2DT_BLK => EXT2_FT_BLKDEV,
+        E2DT_REG => EXT2_FT_REG_FILE,
+        E2DT_LNK => EXT2_FT_SYMLINK,
+        E2DT_SOCK => EXT2_FT_SOCK,
         _ => 0,
     }
 }

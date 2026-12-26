@@ -160,6 +160,7 @@ use sysdefs::dev::usb::usb::{
     UsbEndpointDescriptor, UsbInterfaceDescriptor, UsbStatus, UsbStringDescriptor, ue_get_xfertype,
     ugetw, usetw, usetw2,
 };
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
@@ -173,7 +174,7 @@ use crate::dev::usb::usbdivar::{
     USBTAP_DIR_IN, USBTAP_DIR_OUT, UsbdDevice, UsbdInterface, UsbdXfer, XFER_FREE, XFER_ONQU,
     XferRef, cdesc_at,
 };
-use crate::time::clock::{Timeval, sec_to_nsec};
+use crate::time::clock::sec_to_nsec;
 use crate::time::ratecheck;
 
 /// `usbd_status`.

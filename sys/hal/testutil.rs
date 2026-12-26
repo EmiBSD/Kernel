@@ -550,7 +550,7 @@ impl PageSource for HostPages {
     }
 
     fn sizes(&self) -> usize {
-        ((1 << 21) - 1) & !(crate::arch::current::param::PAGE_SIZE - 1) | 1
+        ((1 << 21) - 1) & !(sysdefs::base::param::PAGE_SIZE - 1) | 1
     }
 }
 

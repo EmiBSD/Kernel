@@ -135,20 +135,20 @@
 use core::marker::PhantomData;
 use core::mem::{MaybeUninit, offset_of};
 use core::ptr;
-use sysdefs::base::param::DEV_BSIZE;
-use sysdefs::dev::cdio::CDIOREADMSADDR;
-
-use hal::mem::malloc::{M_WAITOK, MArc};
-use hal::sync::sleep::INFSLP;
-use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE, MAXBSIZE};
 use sysdefs::base::syslimits::NAME_MAX;
 use sysdefs::base::types::{Daddr, Dev, Ino, Uid, major};
+use sysdefs::dev::cdio::CDIOREADMSADDR;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::fs::mount::{
     Fid, ISOFSMNT_EXTATT, ISOFSMNT_GENS, ISOFSMNT_NOJOLIET, ISOFSMNT_NORRIP, ISOFSMNT_SESS,
     IsoArgs, MNAMELEN, MNT_FORCE, MNT_LOCAL, MNT_RDONLY, MNT_UPDATE, Statfs,
 };
+
+use hal::mem::malloc::{M_WAITOK, MArc};
+use hal::sync::sleep::INFSLP;
+use hal::user::UserPtr;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -188,9 +188,7 @@ use crate::fs::vops::{Cred, Nd, VFS_VGET, Vfs, vop_close, vop_ioctl, vop_open, v
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
-use crate::vm::io::MAXBSIZE;
 use crate::vm::vnode::uvm_vnp_setsize;
-use sysdefs::base::param::DEV_BSHIFT;
 
 /// `btodb(ISO_DEFAULT_BLOCK_SIZE)`: the disk blocks of a volume descriptor.
 const VD_DBLOCKS: i32 = (ISO_DEFAULT_BLOCK_SIZE >> DEV_BSHIFT) as i32;
@@ -1206,7 +1204,7 @@ mod tests {
 
     use super::*;
     use crate::file::descrip::{sys_close, sys_read};
-    use crate::fs::bio::{NODEV, biodone};
+    use crate::fs::bio::biodone;
     use crate::fs::buf::B_ERROR;
     use crate::fs::isofs::cd9660::testcd9660::mkiso::{BS, Iso, record, ucs2};
     use crate::fs::isofs::cd9660::testcd9660::{
@@ -1221,6 +1219,7 @@ mod tests {
     use crate::fs::vnode::Vattr;
     use crate::fs::vops::vop_getattr;
     use crate::testutil::{malloc_out, malloc_requests, printf_count};
+    use sysdefs::base::param::NODEV;
 
     /// The whole file `path`, read through `open(2)` and `read(2)` in small pieces.
     fn read_file(p: &Thread<TestGlue>, path: &[u8]) -> Result<Vec<u8>, Errno> {

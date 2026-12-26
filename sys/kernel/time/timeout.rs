@@ -146,7 +146,7 @@
 //!   gets its object back by naming its type. The C's `fn(void *)` stays for the callers that
 //!   pass an address or nothing (`TimeoutFn`, the legacy adapter's).
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{self, TICKS, TimespecExt};
 use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
@@ -164,7 +164,7 @@ use hal::sync::sleep::{INFSLP, PSWP, PWAIT};
 
 use crate::assert::{kassert, kpanic};
 use crate::proc::thread::{self, Start};
-use crate::time::clock::{self, TICKS, Timespec};
+use sysdefs::time::_time::Timespec;
 
 /// `void (*to_func)(void *)`: the function a timeout calls, with its argument (which the
 /// kernel never dereferences: it is the caller's).

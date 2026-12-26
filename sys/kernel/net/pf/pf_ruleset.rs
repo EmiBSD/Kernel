@@ -136,9 +136,9 @@ use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::mem::pool::{PR_LIMITFAIL, PR_WAITOK, PoolArc};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslimits::PATH_MAX;
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::net::pfvar::{PF_ANCHOR_MAXPATH, PF_ANCHOR_NAME_SIZE};
 
-use crate::base::log::LOG_NOTICE;
 use crate::base::prf::Str;
 use crate::net::pf::pfvar::{
     M_PF, PF_ANCHOR_PL, PF_ANCHORS, PF_MAIN_ANCHOR, PF_STATUS, PfAnchor, PfAnchorRef, PfRule, cstr,

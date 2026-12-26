@@ -226,11 +226,11 @@ pub fn sysctl_malloc(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno>
 mod tests {
     use super::*;
     use crate::testutil;
-    use hal::arch::current::param::PAGE_SIZE;
     use hal::mem::malloc::MBox;
     use hal::vm::uvmexp::UVMEXP;
     use std::string::String;
     use sysdefs::base::malloc::{Kmembuckets, Kmemstats, M_NOWAIT, M_TEMP};
+    use sysdefs::base::param::PAGE_SIZE;
 
     /// This module's range of the user-copy double, used under the memory's lock.
     const U: usize = testutil::USER_BASE + 0x2_C100;

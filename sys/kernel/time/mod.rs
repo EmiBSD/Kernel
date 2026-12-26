@@ -129,6 +129,8 @@
 //!   `pledge_adjtime` before anything in `adjtime(2)`, the copyins before any change,
 //!   `settime`'s two securelevel gates, `getitimer(2)`/`setitimer(2)`'s range check before
 //!   any copy.
+//! - N9.0.10b: the ABI's names (`CLOCK_*`, `ITIMER_*`, `struct itimerspec`, `itimerval`,
+//!   `timezone`, `clockinfo`) are `sysdefs::time`'s.
 
 pub mod clock;
 pub mod clockintr;
@@ -137,11 +139,18 @@ pub mod prof;
 pub mod tc;
 pub mod timeout;
 
-use crate::time::clock::TimespecExt;
+use crate::time::clock::{BintimeExt, STATHZ, TimespecExt, TimevalExt};
 use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::OpenBSD;
+use sysdefs::time::_time::{
+    CLOCK_BOOTTIME, CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID, CLOCK_REALTIME,
+    CLOCK_THREAD_CPUTIME_ID, CLOCK_UPTIME, Itimerspec, Timespec, clock_ptid, clock_type,
+};
+use sysdefs::time::time_::{Bintime, ITIMER_PROF, ITIMER_REAL, Itimerval, Timeval, Timezone};
 
 use hal::cpu::intr::IPL_HIGH;
 use hal::ds::pin::pin_static;
@@ -157,34 +166,12 @@ use crate::proc::pledge::pledge_adjtime;
 use crate::proc::resource::{Tusage, tuagg_get_proc, tuagg_get_process};
 use crate::proc::{ProcGlue, Thread, suser, tfind_user};
 use crate::sched::{NOWAKE, tsleep_nsec};
-use crate::time::clock::{Bintime, STATHZ, Timespec, Timeval};
 use crate::time::tc::{
     TC_LOCK, getmicrouptime, getnanouptime, microtime, microuptime, nanoruntime, nanotime,
     nanouptime, tc_adjfreq, tc_adjtime, tc_getfrequency, tc_getprecision, tc_setclock,
     tc_setrealtimeclock,
 };
 use crate::time::timeout::Timeout;
-use sysdefs::base::errno::Errno;
-
-/// `CLOCK_REALTIME`.
-pub const CLOCK_REALTIME: i32 = 0;
-/// `CLOCK_PROCESS_CPUTIME_ID`.
-pub const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
-/// `CLOCK_MONOTONIC`.
-pub const CLOCK_MONOTONIC: i32 = 3;
-/// `CLOCK_THREAD_CPUTIME_ID`.
-pub const CLOCK_THREAD_CPUTIME_ID: i32 = 4;
-/// `CLOCK_UPTIME`.
-pub const CLOCK_UPTIME: i32 = 5;
-/// `CLOCK_BOOTTIME`.
-pub const CLOCK_BOOTTIME: i32 = 6;
-
-/// `ITIMER_REAL`: real time.
-pub const ITIMER_REAL: i32 = 0;
-/// `ITIMER_VIRTUAL`: virtual time.
-pub const ITIMER_VIRTUAL: i32 = 1;
-/// `ITIMER_PROF`: profiling.
-pub const ITIMER_PROF: i32 = 2;
 
 /// `MAXTSLP`: the longest sleep `nanosleep(2)` asks for at once (`<sys/systm.h>`).
 const MAXTSLP: u64 = u64::MAX - 1;
@@ -193,10 +180,8 @@ const MAXTSLP: u64 = u64::MAX - 1;
 const SECDAY: i64 = 86400;
 /// `SECYR`: seconds in a (non-leap) year.
 const SECYR: i64 = SECDAY * 365;
-/// `OpenBSD` (`<sys/param.h>`): the version, year and month, at the pin.
-const OPENBSD: i64 = 202_610;
 /// `MINYEAR`: the minimum plausible year (`OpenBSD / 100 - 1`).
-const MINYEAR: i64 = OPENBSD / 100 - 1;
+const MINYEAR: i64 = OpenBSD as i64 / 100 - 1;
 
 /// `ADJFREQ_MAX`: `adjfreq(2)`'s bound, 500 ppm in units of 2^-32 ns per second.
 pub const ADJFREQ_MAX: i64 = 500_000_000i64 << 32;
@@ -205,82 +190,6 @@ pub const ADJFREQ_MIN: i64 = -ADJFREQ_MAX;
 
 /// `RESETTODR_PERIOD`: seconds between the periodic writes of the clock chip.
 const RESETTODR_PERIOD: i32 = 1800;
-
-/// `struct itimerspec`: an interval timer as timespecs.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Itimerspec {
-    /// `it_interval`: timer interval.
-    pub it_interval: Timespec,
-    /// `it_value`: timer expiration.
-    pub it_value: Timespec,
-}
-
-impl Itimerspec {
-    /// All zero.
-    pub const fn new() -> Self {
-        Self {
-            it_interval: Timespec::ZERO,
-            it_value: Timespec::ZERO,
-        }
-    }
-}
-
-sysdefs::abi_pod!(Itimerspec {
-    it_interval: Timespec,
-    it_value: Timespec
-});
-
-/// `struct itimerval`: an interval timer as timevals (`getitimer(2)`, `setitimer(2)`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Itimerval {
-    /// `it_interval`: timer interval.
-    pub it_interval: Timeval,
-    /// `it_value`: current value.
-    pub it_value: Timeval,
-}
-
-sysdefs::abi_pod!(Itimerval {
-    it_interval: Timeval,
-    it_value: Timeval
-});
-
-/// `struct timezone` (`gettimeofday(2)`'s second argument, always zero).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Timezone {
-    /// `tz_minuteswest`: minutes west of Greenwich.
-    pub tz_minuteswest: i32,
-    /// `tz_dsttime`: type of dst correction.
-    pub tz_dsttime: i32,
-}
-
-sysdefs::abi_pod!(Timezone {
-    tz_minuteswest: i32,
-    tz_dsttime: i32
-});
-
-/// `struct clockinfo` (`kern.clockrate`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Clockinfo {
-    /// `hz`: clock frequency.
-    pub hz: i32,
-    /// `tick`: micro-seconds per hz tick.
-    pub tick: i32,
-    /// `stathz`: statistics clock frequency.
-    pub stathz: i32,
-    /// `profhz`: profiling clock frequency.
-    pub profhz: i32,
-}
-
-sysdefs::abi_pod!(Clockinfo {
-    hz: i32,
-    tick: i32,
-    stathz: i32,
-    profhz: i32
-});
 
 /// `ppsratecheck_mtx` held, and the precise uptime read just before taking it: what
 /// [`ppsratecheck_locked`] hands its closure, the proof [`ppsratecheck_held`] takes.
@@ -420,16 +329,6 @@ pub fn clock_gettime<G: ProcGlue>(p: &Thread<G>, clock_id: i32) -> Result<Timesp
         }
         _ => Err(Errno::EINVAL),
     }
-}
-
-/// `__CLOCK_TYPE(c)`: the clock of a `pthread_getcpuclockid()` id.
-const fn clock_type(c: i32) -> i32 {
-    c & 0xfff
-}
-
-/// `__CLOCK_PTID(c)`: the thread of a `pthread_getcpuclockid()` id.
-const fn clock_ptid(c: i32) -> i32 {
-    (c >> 12) & 0xfffff
 }
 
 /// `clock_gettime(2)`: the time of `clock_id` copied out to `tp`.
@@ -1055,6 +954,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::testutil;
     use crate::time::clock::TimespecExt;
+    use sysdefs::time::time_::ITIMER_VIRTUAL;
 
     /// The chip handle and the clock are global: the tests that attach a chip serialise. It is
     /// taken before the clock's lock.

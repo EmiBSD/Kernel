@@ -160,10 +160,10 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, Ordering};
 use core::{ptr, slice};
 
-use crate::arch::current::param::PAGE_SIZE;
 #[cfg(target_os = "none")]
 use crate::assert::hal_panic;
 use crate::vm::pmap;
+use sysdefs::base::param::PAGE_SIZE;
 #[cfg(target_os = "none")]
 use sysdefs::base::types::{Paddr, Vaddr};
 

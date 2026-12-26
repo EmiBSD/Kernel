@@ -192,8 +192,13 @@
 use core::marker::PhantomData;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::base::types::{Daddr, Dev, Gid, Mode, Nlink, Off, Register, Uid};
 use sysdefs::file::dirent::{DT_DIR, DT_REG, Dirent, MAXNAMLEN, dirent_size};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_EXTEND, NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
+};
 use sysdefs::file::fcntl::Flock;
 use sysdefs::file::stat::{
     S_IFDIR, S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWOTH, S_IWUSR, S_IXGRP, S_IXOTH, S_IXUSR,
@@ -207,11 +212,7 @@ use sysdefs::proc::unistd::{
 };
 
 use crate::assert::kpanic;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_EXTEND,
-    NOTE_LINK, NOTE_RENAME, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner, foffset};
 use crate::fs::bio::{
@@ -263,7 +264,6 @@ use crate::fs::vops::{
 use crate::proc::cred::{groupmember, suser_ucred};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::getnanotime;
-use crate::vm::io::MAXBSIZE;
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
 
 /// `sizeof(struct direntry)`.
@@ -2484,7 +2484,6 @@ impl<G: ProcGlue> Vnops<G> for MsdosfsVnops<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::msdosfs::denode::MSDOSFSROOT_OFS;
     use crate::fs::msdosfs::msdosfs_denode::deget;
     use crate::fs::msdosfs::testmsdosfs::full_root;
@@ -2493,6 +2492,7 @@ mod tests {
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ufs::testufs::{cn, vattr};
     use std::vec::Vec;
+    use sysdefs::file::uio::Iovec;
 
     /// `getdents(2)` of `vp` from `offset` into a buffer of `len` bytes: the result, the
     /// entries' names and cookies, the offset after, the end-of-file flag.
@@ -2701,9 +2701,8 @@ mod tests {
         use super::super::super::testmsdosfs::{attach, mount_root, try_mount};
         use super::super::*;
         use crate::file::descrip::{sys_close, sys_read, sys_write};
-        use crate::file::event::{EV_ADD, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, Kevent};
         use crate::file::event::{sys_kevent, sys_kqueue};
-        use crate::file::uio::{Iovec, Uio, UioRw};
+        use crate::file::uio::Uio;
         use crate::fs::lookup::{namei, ndinit};
         use crate::fs::mount::Mount;
         use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
@@ -2718,7 +2717,9 @@ mod tests {
         use crate::fs::vops::{
             vop_access, vop_getattr, vop_islocked, vop_pathconf, vop_readdir, vop_setattr,
         };
-        use crate::time::clock::Timespec;
+        use sysdefs::file::event::{EV_ADD, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, Kevent};
+        use sysdefs::file::uio::{Iovec, UioRw};
+        use sysdefs::time::_time::Timespec;
 
         /// The long-named file of the smoke image, and its DOS name.
         const FATNAME: &[u8] = b"m10c-fat.txt";
@@ -3184,7 +3185,7 @@ mod tests {
                     uio_iov: &mut iov,
                     uio_offset: bpc as Off,
                     uio_resid: bpc,
-                    uio_segflg: crate::file::uio::UioSeg::UIO_SYSSPACE,
+                    uio_segflg: sysdefs::file::uio::UioSeg::UIO_SYSSPACE,
                     uio_rw: UioRw::UIO_WRITE,
                     uio_procp: Some(p),
                 };
@@ -3226,7 +3227,7 @@ mod tests {
                 uio_iov: &mut iov,
                 uio_offset: 0,
                 uio_resid: bpc,
-                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_USERSPACE,
                 uio_rw: UioRw::UIO_WRITE,
                 uio_procp: Some(p),
             };

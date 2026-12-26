@@ -22,13 +22,21 @@
 #[forbid(unsafe_code)]
 pub mod dirent;
 #[forbid(unsafe_code)]
+pub mod event;
+#[forbid(unsafe_code)]
 pub mod fcntl;
 #[forbid(unsafe_code)]
 pub mod filedesc;
 #[forbid(unsafe_code)]
 pub mod filio;
 #[forbid(unsafe_code)]
+pub mod pipe;
+#[forbid(unsafe_code)]
+pub mod poll;
+#[forbid(unsafe_code)]
 pub mod select;
 #[forbid(unsafe_code)]
 pub mod stat;
+#[forbid(unsafe_code)]
+pub mod uio;
 /* </CODE> */

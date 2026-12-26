@@ -105,13 +105,13 @@ use core::ops::Deref;
 use core::sync::atomic::{AtomicI32, Ordering};
 use core::{mem, ptr};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::ds::tree::Tree;
 use hal::mem::pool::PoolArc;
 use hal::sync::rwlock::{
     LockId, RW_READ, RW_WRITE, RawRwlock, SharedRwlock, Witness, WriteWitness,
 };
 use hal::sync::sleep::PVM;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::vm::mman::{MADV_SEQUENTIAL, PROT_READ, PROT_WRITE};
 
 use super::aobj::{

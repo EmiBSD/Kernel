@@ -125,6 +125,7 @@ use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::syslimits::PATH_MAX;
+use sysdefs::base::syslog::{LOG_ERR, LOG_NOTICE};
 #[allow(
     clippy::wildcard_imports,
     reason = "pfvar.h's constants and structures, named as the C names them"
@@ -132,7 +133,6 @@ use sysdefs::base::syslimits::PATH_MAX;
 use sysdefs::net::pfvar::*;
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_ERR, LOG_NOTICE};
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pf_ruleset::{
     dpfprintf, pf_find_or_create_ruleset, pf_find_ruleset, pf_main_ruleset,

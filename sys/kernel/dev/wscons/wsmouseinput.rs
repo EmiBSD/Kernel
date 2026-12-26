@@ -78,11 +78,11 @@ use sysdefs::dev::wscons::io::{
     WSCONS_EVENT_MOUSE_DELTA_Z, WSCONS_EVENT_MOUSE_DOWN, WSCONS_EVENT_MOUSE_UP, WSCONS_EVENT_SYNC,
     WSCONS_EVENT_TOUCH_CONTACTS, WSCONS_EVENT_TOUCH_PRESSURE, WSCONS_EVENT_VSCROLL,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::dev::wscons::wsevent::WsBatch;
 use crate::dev::wscons::wsmouse::{WSMOUSEHW_CLICKPAD, WSMOUSEHW_TOUCHPAD, Wsmousehw};
 use crate::dev::wscons::wstpad::Tpad;
-use crate::time::clock::Timespec;
 
 /// `struct position`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -157,11 +157,20 @@ use hal::mem::pool::{AnyArc, PoolArc};
 use hal::sync::once::OnceStatic;
 use hal::sync::sleep::PCATCH;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_WARNING;
 use sysdefs::base::types::{Dev, Paddr, makedev, minor};
+use sysdefs::dev::termios::{
+    B38400, CLOCAL, CRTSCTS, CS5, CS6, CSIZE, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCGFLAGS, TIOCMBIC,
+    TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS, TTYDEF_CFLAG, TTYDEF_IFLAG,
+    TTYDEF_LFLAG, TTYDEF_OFLAG, Tcflag, Termios,
+};
+use sysdefs::dev::tty::{
+    TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
+    TTOPRI,
+};
 use sysdefs::file::fcntl::O_NONBLOCK;
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_WARNING;
 use crate::base::prf::printf;
 use crate::ddb::trap::console_break;
 use crate::dev::arm64::intr::IntrHandle;
@@ -177,15 +186,6 @@ use crate::time::timeout::{KCLOCK_NONE, Timeout};
 use crate::tty::{
     TTOPEN, Tty, TtyDriver, TtyRef, linesw, ttioctl, ttkqfilter_row, ttsetwater, ttwakeupwr,
     ttychars, ttyclose, ttymalloc, ttysleep,
-};
-use sysdefs::dev::termios::{
-    B38400, CLOCAL, CRTSCTS, CS5, CS6, CSIZE, MDMBUF, TIOCCBRK, TIOCCDTR, TIOCGFLAGS, TIOCMBIC,
-    TIOCMBIS, TIOCMGET, TIOCMSET, TIOCSBRK, TIOCSDTR, TIOCSFLAGS, TTYDEF_CFLAG, TTYDEF_IFLAG,
-    TTYDEF_LFLAG, TTYDEF_OFLAG, Tcflag, Termios,
-};
-use sysdefs::dev::tty::{
-    TS_BUSY, TS_CARR_ON, TS_FLUSH, TS_ISOPEN, TS_TIMEOUT, TS_TTSTOP, TS_WOPEN, TS_XCLUDE, TTIPRI,
-    TTOPRI,
 };
 
 /// `pluartdev`, `cdev_tty_init(3/*XXX NUART */ ,pluart)`: pluart(4)'s row of the device switch,
@@ -1370,10 +1370,10 @@ mod tests {
         Aux, Bus, ConfigRow, DV_TTY, DevRef, Devclass, Driver, DriverOps, Ident, Match, Typed,
     };
     use crate::file::event::tests::{Kg, T, setup, thread_of};
-    use crate::file::uio::Iovec;
     use crate::fs::vnode::IO_NDELAY;
     use crate::testutil;
     use sysdefs::dev::termios::{B115200, TTYDEF_CFLAG};
+    use sysdefs::file::uio::Iovec;
 
     const PAGE: usize = 4096;
 
@@ -1850,7 +1850,7 @@ mod tests {
         port(31, Hw::default()).attach_common(true);
         let cn = crate::dev::cons::cn_entry(id);
         assert_eq!(cn.cn_dev.get(), tty_dev(31));
-        cn.cn_dev.set(crate::fs::bio::NODEV);
+        cn.cn_dev.set(sysdefs::base::param::NODEV);
     }
 
     #[test]

@@ -107,24 +107,25 @@ use hal::sync::sleep::{INFSLP, tsleep_nsec, wakeup};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Nlink, Pid};
+use sysdefs::file::event::{
+    EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE, NOTE_ATTRIB, NOTE_DELETE,
+    NOTE_EOF, NOTE_EXTEND, NOTE_LINK, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
+};
+use sysdefs::fs::nfs::nfs::NFS_MINATTRTIMO;
+use sysdefs::time::_time::Timespec;
 
 use super::nfs_subs::nfs_getattrcache;
 use super::nfsmount::vfstonfs;
 use super::nfsnode::{nfs_invalidate_attrcache, vtonfs};
 use crate::assert::kpanic;
-use crate::file::event::{
-    __EV_POLL, __EV_SELECT, EV_EOF, EV_ONESHOT, EVFILT_READ, EVFILT_VNODE, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote, NOTE_ATTRIB, NOTE_DELETE, NOTE_EOF, NOTE_EXTEND,
-    NOTE_LINK, NOTE_REVOKE, NOTE_TRUNCATE, NOTE_WRITE,
-};
+use crate::file::event::{__EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::foffset;
 use crate::fs::subr::vfs;
 use crate::fs::vnode::{VN_KNOTE, Vattr, Vnode};
 use crate::fs::vops::{Cred, vop_getattr};
 use crate::net::sockbuf::PSOCK;
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::{Timespec, sec_to_nsec};
-use sysdefs::fs::nfs::nfs::NFS_MINATTRTIMO;
+use crate::time::clock::sec_to_nsec;
 
 /// `KEVQ_BUSY`: currently being processed.
 const KEVQ_BUSY: u32 = 0x01;
@@ -754,11 +755,11 @@ mod tests {
         let mut changed = va;
         changed.va_size = 20;
         changed.va_nlink = 3;
-        changed.va_mtime = crate::time::clock::Timespec {
+        changed.va_mtime = sysdefs::time::_time::Timespec {
             tv_sec: 5,
             tv_nsec: 6,
         };
-        changed.va_ctime = crate::time::clock::Timespec {
+        changed.va_ctime = sysdefs::time::_time::Timespec {
             tv_sec: 7,
             tv_nsec: 8,
         };

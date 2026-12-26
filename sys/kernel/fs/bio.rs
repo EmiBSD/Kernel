@@ -205,7 +205,10 @@
 
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering as Mem};
-use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, NODEV, PAGE_SIZE};
+use sysdefs::base::types::{Daddr, Dev};
+use sysdefs::fs::mount::Bcachestats;
 
 use hal::cpu::intr::IPL_BIO;
 use hal::ds::owned::{Member, OwnedList, SecondaryList, SecondaryRef, SecondaryTree};
@@ -217,10 +220,6 @@ use hal::sync::sleep::{INFSLP, PRIBIO, curproc_word, sched_pause, wakeup};
 use hal::sync::slot::LoanSlot;
 use hal::vm::param::{atop, round_page};
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
-use sysdefs::base::types::{Daddr, Dev};
-use sysdefs::fs::mount::Bcachestats;
 
 #[cfg(any(test, feature = "doubles"))]
 use super::biomem::BUF_NEEDVA;
@@ -240,9 +239,6 @@ use crate::vm::km::{NO_CONSTRAINT, VM_KERNEL_SPACE_SIZE};
 use crate::vm::page::{Owner, uvm_pagecount, uvm_pagelookup, uvm_pagerealloc};
 use crate::vm::types::Voff;
 use crate::vm::vnode::VType;
-
-/// `NODEV` (`<sys/param.h>`): no device.
-pub const NODEV: Dev = -1;
 
 /// `btodb(bytes)` (`<sys/param.h>`): bytes to `DEV_BSIZE` disk blocks, rounded down.
 #[inline]

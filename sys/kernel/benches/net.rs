@@ -413,7 +413,7 @@ use hal::mem::pool::{
 use hal::sync::netlock::{self, NETLOCK};
 use hal::sync::rwlock::RawRwlock;
 use hal::sync::smr::{self, CpuWalk, SmrLink, SmrLinked, SmrPtr};
-use kernel::file::uio::{Iovec, Uio, UioRw, UioSeg};
+use kernel::file::uio::Uio;
 use kernel::net::domain::Domain;
 use kernel::net::mbuf::{
     M_COPYALL, M_DONTWAIT, MT_DATA, MbufBox, PACKET_TAG_DLT, PACKET_TAG_GRE, m_adj, m_copydata,
@@ -426,6 +426,8 @@ use kernel::net::pf::pfvar_priv::{PF_STATE_KEY_PL, PfStateKey, PfStateKeyRef};
 use kernel::net::unix::Unix;
 use kernel::net::wg_noise;
 use kernel::testutil;
+use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+use sysdefs::netinet::ip::Ip;
 
 /// Ops per repetition.
 const OPS: usize = 100_000;
@@ -693,34 +695,6 @@ static MBUFS: BoxPool<[u8; MSIZE]> = BoxPool::new();
 
 /// The pool of `pool.get_put.sourced`: the same items, their pages from a source.
 static SOURCED: BoxPool<[u8; MSIZE]> = BoxPool::new();
-
-/// `struct ip` (netinet/ip.h): 20 bytes, its two 4-bit fields as one byte.
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct Ip {
-    ip_vhl: u8,
-    ip_tos: u8,
-    ip_len: u16,
-    ip_id: u16,
-    ip_off: u16,
-    ip_ttl: u8,
-    ip_p: u8,
-    ip_sum: u16,
-    ip_src: u32,
-    ip_dst: u32,
-}
-sysdefs::abi_pod!(Ip {
-    ip_vhl: u8,
-    ip_tos: u8,
-    ip_len: u16,
-    ip_id: u16,
-    ip_off: u16,
-    ip_ttl: u8,
-    ip_p: u8,
-    ip_sum: u16,
-    ip_src: u32,
-    ip_dst: u32
-});
 
 /// Where the header starts in the packet's bytes (an aligned offset: the C's `ETHER_ALIGN`
 /// puts the IP header on a 4-byte boundary).
@@ -4654,8 +4628,7 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
         IFXF_MPSAFE,
     };
     use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
-    use sysdefs::netinet6::in6_var::In6Aliasreq;
-    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
+    use sysdefs::netinet6::in6_var::{In6Aliasreq, SIOCAIFADDR_IN6};
     use sysdefs::netinet6::nd6::ND6_INFINITE_LIFETIME;
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x01];
@@ -4821,8 +4794,7 @@ fn inet6_output_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
     use kernel::netinet6::ip6_output::ip6_output;
     use kernel::netinet6::ip6_var::Ip6Pktopts;
     use sysdefs::netinet6::in6::{IN6MASK128, In6Addr, SockaddrIn6};
-    use sysdefs::netinet6::in6_var::In6Aliasreq;
-    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
+    use sysdefs::netinet6::in6_var::{In6Aliasreq, SIOCAIFADDR_IN6};
     use sysdefs::netinet6::nd6::ND6_INFINITE_LIFETIME;
 
     if !INET6_OUTPUT_ROWS.iter().any(|n| wanted(n)) {
@@ -4958,8 +4930,7 @@ fn inet6_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f
     use kernel::netinet6::ip6_input::{ip6_init, ipv6_input};
     use sysdefs::netinet::in_::{IPPROTO_FRAGMENT, IPPROTO_UDP};
     use sysdefs::netinet6::in6::{IN6MASK128, In6Addr, SockaddrIn6};
-    use sysdefs::netinet6::in6_var::In6Aliasreq;
-    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
+    use sysdefs::netinet6::in6_var::{In6Aliasreq, SIOCAIFADDR_IN6};
     use sysdefs::netinet6::nd6::ND6_INFINITE_LIFETIME;
 
     if !INET6_INPUT_ROWS.iter().any(|n| wanted(n)) {

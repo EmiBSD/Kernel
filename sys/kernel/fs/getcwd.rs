@@ -86,19 +86,21 @@ use core::ptr;
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXPATHLEN;
 use sysdefs::file::dirent::{Dirent, dirent_recsize};
+use sysdefs::file::uio::Iovec;
 
 use super::cache::cache_revlookup;
 use super::init::rootvnode;
 use super::mount::Mount;
-use super::namei::{Componentname, MAXPATHLEN};
+use super::namei::Componentname;
 use super::subr::{vget, vput, vref, vrele};
 use super::vnode::{
     GETCWD_CHECK_ACCESS, LK_EXCLUSIVE, LK_RETRY, VDIR, VEXEC, VREAD, VROOT, Vattr, Vnode, vn_lock,
 };
 use super::vops::{Cred, vop_access, vop_getattr, vop_lookup, vop_readdir, vop_unlock};
 use crate::assert::kpanic;
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread};
 
 /// `M_TEMP` (`<sys/malloc.h>`): misc temporary data buffers.

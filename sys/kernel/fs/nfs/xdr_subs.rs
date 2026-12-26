@@ -80,10 +80,9 @@ use core::slice;
 
 use hal::user::{bytes_of, bytes_of_mut, zeroed};
 use sysdefs::base::pod::AbiPod;
-
-use crate::time::clock::Timespec;
 use sysdefs::base::types::Time;
 use sysdefs::fs::nfs::nfsproto::{Nfsv2Time, Nfsv3Time};
+use sysdefs::time::_time::Timespec;
 
 pub use super::nfs_subs::txdr_nfsv2time;
 

@@ -92,6 +92,7 @@ use hal::ds::pin::project;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::net::if_::{
     IFF_UP, LINK_STATE_DOWN, LINK_STATE_FULL_DUPLEX, LINK_STATE_HALF_DUPLEX, LINK_STATE_UNKNOWN,
 };
@@ -123,7 +124,6 @@ use crate::dev::mii::miivar::{
 };
 use crate::net::if_::if_link_state_change;
 use crate::net::if_media::{ifmedia_add, ifmedia_baudrate, ifmedia_delete_instance};
-use crate::sched::PZERO;
 use crate::time::clock::delay;
 use crate::time::timeout::KCLOCK_NONE;
 

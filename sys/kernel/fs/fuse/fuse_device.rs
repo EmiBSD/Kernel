@@ -156,14 +156,19 @@ use hal::user::bytes_of_mut;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::types::{Dev, minor};
+use sysdefs::file::event::{EVFILT_READ, EVFILT_WRITE, Kevent};
 use sysdefs::file::fcntl::O_EXCL;
+use sysdefs::fs::fusebuf::{
+    FUSE_FORGET, FUSE_INIT, FUSE_KERNEL_VERSION, FUSEBUFMAXSIZE, FuseInHeader, FuseInitOut,
+    FuseOutHeader,
+};
 
 use crate::assert::{kassert, kpanic};
 use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::file::FileGlue;
 use crate::file::event::{
-    EVFILT_READ, EVFILT_WRITE, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist,
-    Knote, knote_modify, knote_process, seltrue_kqfilter,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
+    seltrue_kqfilter,
 };
 use crate::file::uio::Uio;
 use crate::fs::fuse::fusebuf::FusebufRef;
@@ -173,10 +178,6 @@ use crate::fs::subr::vfs;
 use crate::fs::vnode::IO_NDELAY;
 use crate::fs::word::U32Word;
 use crate::proc::{ProcGlue, Thread};
-use sysdefs::fs::fusebuf::{
-    FUSE_FORGET, FUSE_INIT, FUSE_KERNEL_VERSION, FUSEBUFMAXSIZE, FuseInHeader, FuseInitOut,
-    FuseOutHeader,
-};
 
 /// `NFUSE`: the number of fuse pseudo-devices (`pseudo-device fuse` in GENERIC: 1).
 pub const NFUSE: i32 = 1;
@@ -874,10 +875,7 @@ mod tests {
     use sysdefs::file::fcntl::FREAD;
 
     use super::*;
-    use crate::file::event::{
-        EVFILT_VNODE, kqueue_alloc, kqueue_init, test_knote, test_knote_drop,
-    };
-    use crate::file::uio::Iovec;
+    use crate::file::event::{kqueue_alloc, kqueue_init, test_knote, test_knote_drop};
     use crate::fs::fuse::fuse_vfsops::PENDING;
     use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
     use crate::fs::fuse::testfuse::{
@@ -885,11 +883,13 @@ mod tests {
         stats,
     };
     use crate::fs::testfs::TestGlue;
-    use crate::proc::THREAD_PID_OFFSET;
+    use sysdefs::file::event::EVFILT_VNODE;
+    use sysdefs::file::uio::Iovec;
     use sysdefs::fs::fusebuf::{
         FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPEN, FUSE_READ, FuseAttrOut, FuseEntryOut, FuseForgetIn,
         FuseGetattrIn, FuseInitIn, FuseOpenOut, FuseReadIn,
     };
+    use sysdefs::proc::proc_::THREAD_PID_OFFSET;
 
     type G = TestGlue;
 

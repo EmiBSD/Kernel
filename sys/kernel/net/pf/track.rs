@@ -116,6 +116,7 @@ use core::mem::offset_of;
 
 use hal::mem::pool::{PoolArc, ThinArc};
 use sysdefs::base::endian::{htonl, ntohl, ntohs};
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_ERR, LOG_NOTICE};
 use sysdefs::net::pfvar::{
     FCNT_STATE_SEARCH, PF_AFRT, PF_DROP, PF_IN, PF_OUT, PF_PASS, PF_PEER_BOTH, PF_PEER_DST,
     PF_PEER_SRC, PF_SK_STACK, PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PF_TCPS_PROXY_SRC,
@@ -131,7 +132,6 @@ use sysdefs::netinet::tcp_fsm::{
     TCPS_CLOSING, TCPS_ESTABLISHED, TCPS_FIN_WAIT_2, TCPS_SYN_SENT, TCPS_TIME_WAIT,
 };
 
-use crate::base::log::{LOG_DEBUG, LOG_ERR, LOG_NOTICE};
 use crate::dev::rnd::arc4random;
 use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_copyback};
 use crate::net::pf::cksum::{pf_patch_16, pf_patch_32};

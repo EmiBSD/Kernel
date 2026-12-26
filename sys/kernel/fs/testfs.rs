@@ -2031,11 +2031,11 @@ pub fn another_thread(pid: sysdefs::base::types::Pid) -> &'static Thread<TestGlu
     )));
     let mut limits = crate::proc::resource::Plimit::new();
     for l in &mut limits.pl_rlimit {
-        l.rlim_cur = crate::proc::resource::RLIM_INFINITY;
-        l.rlim_max = crate::proc::resource::RLIM_INFINITY;
+        l.rlim_cur = sysdefs::proc::resource::RLIM_INFINITY;
+        l.rlim_max = sysdefs::proc::resource::RLIM_INFINITY;
     }
-    limits.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
-    limits.pl_rlimit[crate::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
+    limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_cur = 512;
+    limits.pl_rlimit[sysdefs::proc::resource::RLIMIT_NOFILE].rlim_max = 512;
     drop(pr.set_limit(crate::proc::resource::PlimitRef::new(limits)));
     pr.set_fd(crate::file::descrip::fdinit());
     let t = crate::proc::thread_alloc::<TestGlue>(&pr);
@@ -2123,7 +2123,7 @@ pub(crate) mod races {
         up, watch_locks,
     };
     use crate::file::descrip::sys_close;
-    use crate::file::uio::{Iovec, Uio, UioRw};
+    use crate::file::uio::Uio;
     use crate::fs::cache::cache_purge;
     use crate::fs::lookup::{namei, ndinit};
     use crate::fs::mount::{Mount, vfs_busy, vfs_rename_busy};
@@ -2144,6 +2144,7 @@ pub(crate) mod races {
     };
     use crate::proc::cred::{CredRef, Ucred};
     use crate::proc::{ProcGlue, Thread};
+    use sysdefs::file::uio::{Iovec, UioRw};
 
     /// The test's thread.
     pub(crate) type P = &'static Thread<TestGlue>;

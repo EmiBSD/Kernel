@@ -75,7 +75,6 @@ use core::marker::PhantomData;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::bridges::AlreadyRegistered;
 use hal::cpu::intr::{IPL_VM, splraise};
 use hal::cpu::ncpus;
@@ -87,6 +86,7 @@ use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::sleep;
 use hal::user::AbiBytes;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pool::{
     KERN_POOL_CACHE, KERN_POOL_CACHE_CPUS, KERN_POOL_NAME, KERN_POOL_NPOOLS, KERN_POOL_POOL,
     KinfoPoolCacheCpu,

@@ -283,6 +283,7 @@ use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Off;
 use sysdefs::net::socket::{PF_INET, PF_INET6, SO_ACCEPTCONN, SOMAXCONN};
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::task::Task;
@@ -296,7 +297,7 @@ use crate::net::sockbuf::{
 };
 use crate::proc::{ProcGlue, Thread, UidCounts};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_copy, sigio_free, sigio_init};
-use crate::time::clock::Timeval;
+use crate::time::clock::TimevalExt;
 use crate::time::timeout::Timeout;
 
 /// `SOMINCONN`: the smallest backlog `listen(2)` grants.
@@ -4451,9 +4452,10 @@ mod tests {
 
     #[test]
     fn what_a_write_takes_is_known_before() {
-        use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+        use crate::file::uio::Uio;
         use crate::net::mbuf::{MAXMCLBYTES, MHLEN, MINCLSIZE, MLEN};
         use crate::testutil::USER_BASE;
+        use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
         let _g = net_setup();
         let sizes = [
             0,
@@ -4821,7 +4823,8 @@ mod tests {
         // reads again from sb_mb, the buffer's start, so the read goes on with "AB" and waits
         // again; the receive side shut wakes it, it reads "AB" from the start once more and
         // stops: "AABAB", a short count (uipc_socket.c's sbwait under MSG_WAITALL).
-        use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
+        use crate::file::uio::Uio;
+        use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
         use sysdefs::net::socket::{MSG_PEEK, MSG_WAITALL};
         let _g = net_setup();
         let so = socket(0);

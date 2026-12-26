@@ -121,24 +121,17 @@
 //!   `uvm_unmap_remove` of the page from `kernel_map`. LZ's `unsafe` `kcopy` is gone.
 
 use core::sync::atomic::{AtomicI32, Ordering};
-use sysdefs::file::fcntl::FREAD;
-use sysdefs::file::fcntl::FWRITE;
-use sysdefs::file::stat::{APPEND, IMMUTABLE};
-use sysdefs::proc::unistd::KBIND_BLOCK_MAX;
-use sysdefs::proc::unistd::KBIND_DATA_MAX;
-use sysdefs::sig::signal::SIGABRT;
-use sysdefs::sig::signal::SIGILL;
-
-use hal::arch::current::param::{PAGE_MASK, PAGE_SIZE};
-use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
-use hal::mem::malloc::{M_WAITOK, MArray};
-use hal::sync::klock::{kernel_lock, kernel_unlock};
-use hal::user::UserPtr;
-use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
+use sysdefs::base::syslog::LOG_NOTICE;
 use sysdefs::base::types::Off;
+use sysdefs::file::fcntl::{FREAD, FWRITE};
+use sysdefs::file::stat::{APPEND, IMMUTABLE};
 use sysdefs::fs::mount::MNT_WXALLOWED;
+use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_MEMLOCK};
 use sysdefs::proc::syscall::SYS_MAXSYSCALL;
+use sysdefs::proc::unistd::{KBIND_BLOCK_MAX, KBIND_DATA_MAX};
+use sysdefs::sig::signal::{SIGABRT, SIGILL};
 use sysdefs::vm::mman::{
     __MAP_NOFAULT, __MAP_NOREPLACE, MADV_DONTNEED, MADV_FREE, MADV_NORMAL, MADV_RANDOM,
     MADV_SEQUENTIAL, MADV_SPACEAVAIL, MADV_WILLNEED, MAP_ANON, MAP_CONCEAL, MAP_FIXED,
@@ -146,6 +139,12 @@ use sysdefs::vm::mman::{
     MCL_CURRENT, MCL_FUTURE, MS_ASYNC, MS_INVALIDATE, MS_SYNC, PROT_EXEC, PROT_NONE, PROT_READ,
     PROT_WRITE,
 };
+
+use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
+use hal::mem::malloc::{M_WAITOK, MArray};
+use hal::sync::klock::{kernel_lock, kernel_unlock};
+use hal::user::UserPtr;
+use hal::vm::param::{round_page, trunc_page};
 
 use super::init::machine;
 use super::km::uvm_map_extract_window;
@@ -157,7 +156,7 @@ use super::map::{
     uvm_unmap_remove, wire_limits_ok,
 };
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_SYNCIO};
-use super::proc::{BOGO_PC, KbindSlot, LOG_NOTICE, RLIMIT_DATA, RLIMIT_MEMLOCK};
+use super::proc::{BOGO_PC, KbindSlot};
 use super::types::{
     PROT_MASK, UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_NOFAULT,
     UVM_FLAG_OVERLAY, UVM_FLAG_STACK, UVM_FLAG_UNMAP, UVM_UNKNOWN_OFFSET, VmProt, Voff,
@@ -168,7 +167,7 @@ use crate::base::prf::unported;
 use crate::file::descrip::fd_getfile;
 use crate::file::{DTYPE_VNODE, FileGlue, FileRef};
 use crate::proc::pledge::pledge_protexec;
-use crate::proc::resource::Rusage;
+use crate::proc::resource::RusageAtomic;
 use crate::proc::{PSI_WXNEEDED, ProcGlue, Thread};
 
 /// `M_PINSYSCALL`: pinsyscall (`<sys/malloc.h>`).
@@ -255,7 +254,7 @@ fn align_range(addr: usize, size: usize) -> Result<(usize, usize), Errno> {
 /// cannot hold it beside what the process uses already (`vm_dused`, read without the map
 /// lock, as the C's).
 fn data_limit_check<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, size: usize) -> Result<(), Errno> {
-    let limit = p.lim_cur(RLIMIT_DATA as usize);
+    let limit = p.lim_cur(RLIMIT_DATA);
     if !data_limit_ok(limit, size, vm.vm_dused.load(Ordering::Relaxed)) {
         return Err(Errno::ENOMEM);
     }
@@ -441,7 +440,7 @@ pub fn sys_mmap<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, a: MmapArgs) -> Result
     }
 
     let maxprot = PROT_MASK;
-    let locklimit = p.lim_cur(RLIMIT_MEMLOCK as usize) as usize;
+    let locklimit = p.lim_cur(RLIMIT_MEMLOCK) as usize;
     uvm_mmapanon(
         &vm.vm_map,
         &mut addr,
@@ -567,7 +566,7 @@ fn mmap_vnode<G: ProcGlue>(
     if *flags & __MAP_NOFAULT != 0 || (*flags & MAP_PRIVATE != 0 && prot & PROT_WRITE != 0) {
         data_limit_check(p, vm, size)?;
     }
-    let locklimit = p.lim_cur(RLIMIT_MEMLOCK as usize) as usize;
+    let locklimit = p.lim_cur(RLIMIT_MEMLOCK) as usize;
     uvm_mmapfile(
         &vm.vm_map,
         addr,
@@ -861,7 +860,7 @@ pub fn sys_mlock<G: ProcGlue>(
     let map = &vm.vm_map;
     // pmap_wired_count exists on both machines: the limit is lim_cur(RLIMIT_MEMLOCK) itself
     // (an infinite one is a limit no wiring passes).
-    let limit = p.lim_cur(RLIMIT_MEMLOCK as usize);
+    let limit = p.lim_cur(RLIMIT_MEMLOCK);
     if !wire_limits_ok(size, map.pmap().wired_count(), limit) {
         return Err(Errno::EAGAIN);
     }
@@ -885,7 +884,7 @@ pub fn sys_mlockall<G: ProcGlue>(p: &Thread<G>, vm: &Vmspace, flags: i32) -> Res
     }
 
     // pmap_wired_count exists: no suser check.
-    let limit = p.lim_cur(RLIMIT_MEMLOCK as usize) as usize;
+    let limit = p.lim_cur(RLIMIT_MEMLOCK) as usize;
     match uvm_map_pageable_all(&vm.vm_map, flags, limit, Some(&p.p_ru)) {
         Err(e) if e != Errno::ENOMEM => Err(Errno::EAGAIN),
         r => r,
@@ -907,7 +906,7 @@ pub fn uvm_mmaplock(
     size: usize,
     prot: VmProt,
     locklimit: usize,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     // POSIX 1003.1b -- if our address space was configured to lock all future mappings,
     // wire the one we just made.
@@ -979,7 +978,7 @@ pub fn uvm_mmapanon(
     maxprot: VmProt,
     flags: i32,
     locklimit: usize,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     let advice = MADV_NORMAL;
     let mut align = 0; // userland page size
@@ -1024,7 +1023,7 @@ pub fn uvm_mmapfile(
     vp: &'static dyn VnodeOps,
     foff: Voff,
     locklimit: usize,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     let advice = MADV_NORMAL;
     let align = 0; // userland page size
@@ -1508,7 +1507,7 @@ mod tests {
 
         // RLIMIT_DATA is the thread's: one page fits, then none does.
         let mut l = crate::proc::resource::Plimit::new();
-        l.pl_rlimit[RLIMIT_DATA as usize].rlim_cur = PAGE_SIZE as u64;
+        l.pl_rlimit[RLIMIT_DATA].rlim_cur = PAGE_SIZE as u64;
         drop(pr.set_limit(crate::proc::resource::PlimitRef::new(l)));
         assert_eq!(mmap(rw, anon), Err(Errno::ENOMEM), "past the data limit");
         let _ = super::super::map::uvmspace_free(vm);

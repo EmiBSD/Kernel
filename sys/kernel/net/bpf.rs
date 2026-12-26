@@ -286,6 +286,8 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::file::event::{EVFILT_READ, Kevent};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::net::bpf::{
     BIOCDWTIMEOUT, BIOCFLUSH, BIOCGBLEN, BIOCGDIRFILT, BIOCGDLT, BIOCGDLTLIST, BIOCGETIF,
@@ -306,6 +308,7 @@ use sysdefs::net::socket::{
 };
 use sysdefs::netinet::if_ether::{ETHER_HDR_LEN, EtherVlanHeader};
 use sysdefs::sig::signal::{NSIG, SIGIO};
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, int_bounded};
@@ -313,8 +316,7 @@ use crate::base::task::{SYSTQ, Task, task_add, task_del};
 use crate::dev::conf::{CharDevice, D_CLONE};
 use crate::file::FileGlue;
 use crate::file::event::{
-    EVFILT_READ, FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Kevent, Klist, Knote,
-    knote_modify, knote_process,
+    FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
 };
 use crate::file::uio::Uio;
 use crate::fs::spec::{CLONE_SHIFT, DevSwitch, chr_major_of, try_devsw};
@@ -330,10 +332,9 @@ use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
 use crate::net::proto::SockaddrView;
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
-use crate::time::clock::{Timeval, sec_to_nsec};
+use crate::time::clock::{TimevalExt, sec_to_nsec};
 use crate::time::tc::{microtime, nsecuptime};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `MALLOC_MAX` (`<sys/malloc.h>`): the largest `malloc(9)` request, `net.bpf.maxbufsize`'s
 /// upper bound.
@@ -2455,12 +2456,12 @@ pub(crate) mod tests {
     use sysdefs::net::bpf::{BPF_F_DIR_IN, BPF_F_DIR_MASK, BPF_K, BPF_RET, bpf_stmt};
 
     use super::*;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::net::if_::{if_test_reset, test_ifnet, test_ifnet_with};
     use crate::net::if_var::NetDriver;
     use crate::net::mbuf::{M_DONTWAIT, m_cat, m_get};
     use crate::net::unix::tests::G;
     use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     /// The tests' user memory (the user-copy double's map, `hal/arch/host/copy.rs`): a program
     /// at `UPROG`, a read or write buffer of up to 8 KiB at `UBUF`, words at `UWORD`.

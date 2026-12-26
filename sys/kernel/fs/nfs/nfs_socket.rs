@@ -148,9 +148,8 @@ use super::nfsm_subs::{XdrReader, XdrWriter, nfsm_rndup};
 use super::nfsmount::NfsMount;
 use super::nfsproto::{NFS_MAXPACKET, NFS_MAXPKTHDR, NFS_NPROCS, NFSERR_TRYLATER, NFSX_UNSIGNED};
 use crate::assert::{kassert, kpanic};
-use crate::base::log::{LOG_ERR, LOG_INFO};
 use crate::base::prf::{Str, log, printf, tprintf, tprintf_close, tprintf_open};
-use crate::file::uio::{Uio, UioRw, UioSeg};
+use crate::file::uio::Uio;
 use crate::fs::cache::cache_purge;
 use crate::fs::vnode::Vnode;
 use crate::net::mbuf::{
@@ -164,11 +163,14 @@ use crate::net::socket::{
 };
 use crate::proc::cred::Ucred;
 use crate::proc::{ProcGlue, Thread, tfind};
-use crate::sched::{NOWAKE, PZERO};
+use crate::sched::NOWAKE;
 use crate::sig::{sigignore, sigpending};
 use crate::time::clock::sec_to_nsec;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
+use sysdefs::base::syslog::{LOG_ERR, LOG_INFO};
 use sysdefs::base::types::Pid;
+use sysdefs::file::uio::{UioRw, UioSeg};
 use sysdefs::fs::mount::{
     NFSMNT_DUMBTIMR, NFSMNT_INT, NFSMNT_NFSV3, NFSMNT_NOCONN, NFSMNT_RCVLOCK, NFSMNT_SNDLOCK,
     NFSMNT_SOFT, NFSMNT_WANTRCV, NFSMNT_WANTSND,
@@ -854,7 +856,7 @@ fn nfs_receive_record<G: ProcGlue>(
 ) -> Result<Option<MbufBox>, Errno> {
     let nmp = rep.nmp;
     let mut mark = [0u8; NFSX_UNSIGNED];
-    let mut aio = [crate::file::uio::Iovec::new()];
+    let mut aio = [sysdefs::file::uio::Iovec::new()];
     let short = {
         let mut auio = Uio::kernel_read(&mut aio, &mut mark, p);
         let mut error;

@@ -33,15 +33,15 @@
 
 use hal::cpu::qemu::fault_read;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{NODEV, PAGE_SIZE};
 use sysdefs::base::types::major;
 use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
 use sysdefs::file::stat::S_IFCHR;
+use sysdefs::file::uio::Iovec;
 
 use crate::base::prf::{Str, printf};
 use crate::dev::cons::cn_tab;
-use crate::file::uio::{Iovec, Uio};
-use crate::fs::bio::NODEV;
+use crate::file::uio::Uio;
 use crate::fs::spec::devsw;
 use crate::fs::vnode::IO_NDELAY;
 use crate::kern::{Kern, PROC0};

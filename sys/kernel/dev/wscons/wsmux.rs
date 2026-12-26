@@ -181,6 +181,7 @@ use hal::sync::rwlock::{Rwlocked, WriteGuard};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 #[cfg(feature = "wsdisplay_compat_rawkbd")]
 use sysdefs::dev::wscons::io::WSKBDIO_SETMODE;
 use sysdefs::dev::wscons::io::{
@@ -202,7 +203,6 @@ use crate::file::uio::{Uio, UioMove};
 use crate::proc::{ProcGlue, Thread};
 use crate::sig::sigio::{sigio_getown, sigio_setown};
 use crate::time::tc::nanotime;
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `WSMUX_MAXDEPTH`: the most muxes stacked on each other.
 const WSMUX_MAXDEPTH: i32 = 8;
@@ -1255,7 +1255,7 @@ mod tests {
     use crate::fs::vnode::IO_NDELAY;
     use crate::testutil;
     use sysdefs::dev::wscons::ksym::{KB_DE, KB_US};
-    use sysdefs::file::stat::Timespec;
+    use sysdefs::time::_time::Timespec;
 
     type Mux = WsmuxSoftc<Kg>;
 

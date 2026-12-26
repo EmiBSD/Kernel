@@ -124,21 +124,21 @@ use hal::cpu::intr::IPL_NONE;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::NODEV;
 use sysdefs::base::types::Dev;
+use sysdefs::dev::termios::TIOCCONS;
 
 use crate::assert::kpanic;
 use crate::base::sysctl::{SysctlNode, SysctlReq, rdstruct};
 use crate::dev::conf::{CharDevice, DevKind};
 use crate::file::event::Knote;
 use crate::file::uio::Uio;
-use crate::fs::bio::NODEV;
 use crate::fs::spec::devsw;
 use crate::fs::subr::{cdevvp, vcount, vfinddev, vrele};
 use crate::fs::vnode::{VCHR, Vnode};
 use crate::net::if_var::AtomicCell;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::tty::{Tty, constty, set_constty};
-use sysdefs::dev::termios::TIOCCONS;
 
 /// Values for `cn_pri`: policy for console selection.
 ///

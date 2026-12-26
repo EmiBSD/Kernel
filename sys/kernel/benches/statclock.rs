@@ -54,12 +54,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::cpu::clock::ClockFrame;
 use kernel::Kern;
 use kernel::base::malloc::kmeminit;
-use kernel::proc::SONPROC;
-use kernel::proc::resource::TU_UTICKS;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
     Clockintr, ClockintrFn, Clockrequest, Slot, clockintr_bind, clockintr_cancel,
@@ -68,6 +65,8 @@ use kernel::time::clockintr::{
 };
 use kernel::time::tc;
 use kernel::vm::page::PHYSMEM;
+use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::proc::proc_::{SONPROC, TU_UTICKS};
 use sysdefs::proc::sched::CP_USER;
 
 type Proc = kernel::proc::Thread<Kern>;

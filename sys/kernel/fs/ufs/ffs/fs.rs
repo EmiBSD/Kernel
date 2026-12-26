@@ -138,17 +138,17 @@ use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::slot::ReadMostly;
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::DEV_BSHIFT;
 use sysdefs::base::types::{Daddr, Off};
+use sysdefs::file::select::howmany;
 
 use crate::assert::kpanic;
-use crate::file::select::howmany;
 use crate::fs::ufs::ufs::dinode::{NDADDR, Ufsino};
 use crate::fs::ufs::ufs::inode::{
     DinField, Inode, words_get, words_read_bytes, words_set, words_write_bytes,
 };
 use crate::fs::ufs::ufs::ufsmount::{M_UFSMNT, UfsmntHold};
 use crate::proc::ProcGlue;
-use sysdefs::base::param::DEV_BSHIFT;
 
 pub use super::ffs_tables::{AROUND, FRAGTBL, INSIDE};
 
@@ -1917,6 +1917,7 @@ mod tests {
 
     #[test]
     fn the_accessors_read_and_write_each_member_at_its_offset() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let want = fs2();
@@ -1961,6 +1962,7 @@ mod tests {
 
     #[test]
     fn a_name_without_its_nul_stops_at_the_member() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let mut f = fs2();
@@ -1973,6 +1975,7 @@ mod tests {
 
     #[test]
     fn a_short_super_block_is_held_in_struct_fs() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let f = fs2();
@@ -1984,6 +1987,7 @@ mod tests {
 
     #[test]
     fn the_summaries_and_the_cluster_counters_share_one_space() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let mut f = fs2();
@@ -2014,6 +2018,7 @@ mod tests {
 
     #[test]
     fn summaries_that_malloc_cannot_hold_are_refused() {
+        let _mem = crate::testutil::memory();
         // docs/OPENBSD_BUGS.md, 1046: what `ffs_validate` lets through because the file system
         // says that it is large enough for it.
         let _locked = crate::testutil::kernel_locked();
@@ -2054,6 +2059,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "fs_cs: cg 256")]
     fn a_summary_past_the_area_is_refused() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
@@ -2063,6 +2069,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "fs_maxcluster: cg 0 of 0")]
     fn no_cluster_counters_without_a_cluster_summary() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
@@ -2071,6 +2078,7 @@ mod tests {
 
     #[test]
     fn contigdirs_come_and_go_with_a_read_write_mount() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();
@@ -2115,6 +2123,7 @@ mod tests {
 
     #[test]
     fn a_cylinder_group_is_read_and_changed_in_its_buffer() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         let mut b = cg_block(256);
         {
@@ -2176,6 +2185,7 @@ mod tests {
 
     #[test]
     fn each_number_of_a_cylinder_group_is_checked() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         // docs/OPENBSD_BUGS.md, 1046.
@@ -2242,6 +2252,7 @@ mod tests {
 
     #[test]
     fn an_old_cylinder_group_has_no_cluster_map() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         // docs/OPENBSD_BUGS.md, 1046: numbers that would do for the new layout's offsets.
@@ -2293,6 +2304,7 @@ mod tests {
 
     #[test]
     fn the_macros_compute_the_c_addresses() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
         let fs = Superblock::new(&sb_bytes(&fs2(), 2048)).unwrap();

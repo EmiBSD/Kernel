@@ -124,12 +124,16 @@
 use core::cmp::{max, min};
 use core::ptr;
 use core::sync::atomic::Ordering;
-use sysdefs::base::param::DEV_BSIZE;
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, DEV_BSIZE};
+use sysdefs::base::types::{Daddr, Off};
+use sysdefs::file::event::{NOTE_EXTEND, NOTE_TRUNCATE, NOTE_WRITE};
+use sysdefs::file::uio::Iovec;
+use sysdefs::fs::mount::{NFSMNT_GOTFSINFO, NFSMNT_INT, NFSMNT_NFSV3};
+use sysdefs::sig::signal::SIGKILL;
 
 use hal::sync::klock;
 use hal::sync::sleep::{INFSLP, PCATCH, PRIBIO, tsleep_nsec, wakeup, wakeup_one};
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Daddr, Off};
 
 use super::nfs::{B_INVAFTERWRITE, NfsError, nfs_isv3};
 use super::nfs_socket::nfs_sigintr;
@@ -152,8 +156,7 @@ use super::nfsproto::{
 };
 use crate::assert::kpanic;
 use crate::file::FileGlue;
-use crate::file::event::{NOTE_EXTEND, NOTE_TRUNCATE, NOTE_WRITE};
-use crate::file::uio::{Iovec, Uio};
+use crate::file::uio::Uio;
 use crate::fs::bio::{
     BCSTATS, bdwrite, biodone, biowait, brelse, buf_dirty, getblk, getblk_wait, incore,
 };
@@ -172,9 +175,6 @@ use crate::fs::vops::Cred;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::sec_to_nsec;
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::fs::mount::{NFSMNT_GOTFSINFO, NFSMNT_INT, NFSMNT_NFSV3};
-use sysdefs::sig::signal::SIGKILL;
 
 /// The cache block of a file offset for blocks of `biosize` bytes (a power of two):
 /// `(lbn, on, bn)`, the logical block (`uio_offset / biosize`), the offset in it
@@ -267,7 +267,7 @@ pub fn nfs_bioread<G: ProcGlue>(
     cred: Cred<'_>,
 ) -> Result<(), Errno> {
     #[cfg(feature = "diagnostic")]
-    if uio.uio_rw != crate::file::uio::UioRw::UIO_READ {
+    if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_READ {
         kpanic(format_args!("nfs_read mode"));
     }
     if uio.uio_resid == 0 {
@@ -452,7 +452,7 @@ pub fn nfs_write<G: ProcGlue>(
     cred: Cred<'_>,
 ) -> Result<(), Errno> {
     #[cfg(feature = "diagnostic")]
-    if uio.uio_rw != crate::file::uio::UioRw::UIO_WRITE {
+    if uio.uio_rw != sysdefs::file::uio::UioRw::UIO_WRITE {
         kpanic(format_args!("nfs_write mode"));
     }
     if vp.vtype() != VREG {

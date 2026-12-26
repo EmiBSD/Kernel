@@ -75,11 +75,11 @@
 
 use crate::base::ioccom::_iowr;
 use crate::base::types::{InPort, SaFamily};
-use crate::file::stat::Timespec;
 use crate::net::if_::{IFDESCRSIZE, IFNAMSIZ};
 use crate::net::socket::Sockaddr;
 use crate::netinet::in_::{InAddr, SockaddrIn};
 use crate::netinet6::in6::{In6Addr, SockaddrIn6};
+use crate::time::_time::Timespec;
 
 crate::c_abi! {
     after "sys/types.h", "sys/ioctl.h", "sys/socket.h", "netinet/in.h";

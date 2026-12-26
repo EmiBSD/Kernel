@@ -73,8 +73,8 @@
 //! - N6.2a: moved from `bsd`'s `sys/sys/socket.rs` with the socket layer's redesign
 //!   (`kernel::net`), so the kernel and `bsd` name one copy (the N6.1 `mbuf.h` precedent).
 //!   `CMSG_ALIGN` is the C's `_ALIGN`, `(p + _ALIGNBYTES) & ~_ALIGNBYTES` with
-//!   `_ALIGNBYTES` = `sizeof(long) - 1` (both machines' `<machine/_types.h>`), so `hal`
-//!   needs no machine parameter; `bsd`'s `sys::param::ALIGNBYTES` test pins it.
+//!   `_ALIGNBYTES` = `sizeof(long) - 1` (both machines' `<machine/_types.h>`):
+//!   [`ALIGNBYTES`], which `<sys/param.h>` names.
 //! - N6.2b: `struct msghdr` and `struct mmsghdr` as the system calls copy them ([`Msghdr`],
 //!   [`Mmsghdr`]): their user addresses (`msg_name`, `msg_iov`, `msg_control`) as `usize`,
 //!   which the kernel only hands to `UserPtr`, and the holes the C compiler leaves named
@@ -84,8 +84,7 @@
 //! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-use core::ffi::c_long;
-
+use crate::base::param::ALIGNBYTES;
 use crate::base::types::{Gid, Pid, SaFamily, Socklen, Uid};
 
 crate::c_abi! {
@@ -694,9 +693,6 @@ crate::abi_pod!(Mmsghdr {
     msg_len: u32,
     _pad: u32,
 });
-
-/// `_ALIGNBYTES`: `sizeof(long) - 1` on both machines (`<machine/_types.h>`).
-const ALIGNBYTES: usize = size_of::<c_long>() - 1;
 
 /// `SA_LEN(x)`: the total length of a socket address.
 #[inline]

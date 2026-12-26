@@ -154,12 +154,14 @@ use hal::mem::pool::{PR_WAITOK, PoolBox};
 use hal::user::bytes_of_mut;
 use sysdefs::base::endian::{letoh16, letoh32, letoh64};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, MAXBSIZE};
 use sysdefs::base::syslimits::NAME_MAX;
 use sysdefs::base::types::{Daddr, Ino, Mode, Nlink, Off, Register};
 use sysdefs::file::dirent::{DT_DIR, DT_UNKNOWN, Dirent, MAXNAMLEN, dirent_size};
 use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_NAME_MAX, _PC_NO_TRUNC, _PC_TIMESTAMP_RESOLUTION,
 };
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -175,8 +177,8 @@ use crate::fs::isofs::udf::ecma167_udf::{
     UDF_ICB_TAG_FLAGS_STICKY, UdfSparingTable, geticblen,
 };
 use crate::fs::isofs::udf::udf::{
-    M_UDFFID, MAXBSIZE, UDF_MNT_USES_META, UdfData, UdfDirstream, Udfino, Umount, Unode, UnodeRef,
-    VTOU, lblk_bytes, udf_getid, udf_readlblks,
+    M_UDFFID, UDF_MNT_USES_META, UdfData, UdfDirstream, Udfino, Umount, Unode, UnodeRef, VTOU,
+    lblk_bytes, udf_getid, udf_readlblks,
 };
 use crate::fs::isofs::udf::udf_subr::udf_rawnametounicode;
 use crate::fs::isofs::udf::udf_vfsops::{udf_checktag, udf_vget};
@@ -192,8 +194,6 @@ use crate::fs::vnode::{
 };
 use crate::fs::vops::{Cn, Cred, IoBuf, Vnops, vop_access, vop_bmap, vop_strategy, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timespec;
-use sysdefs::base::param::DEV_BSHIFT;
 
 /// `UDF_INVALID_BMAP`: the C's -1, `ERESTART`'s value (the module's deviations).
 pub const UDF_INVALID_BMAP: Errno = Errno::ERESTART;
@@ -528,7 +528,7 @@ pub fn udf_read<G: ProcGlue>(vp: &'static Vnode<G>, uio: &mut Uio<'_, G>) -> Res
 
     while uio.uio_offset < fsize && uio.uio_resid > 0 {
         let offset = uio.uio_offset;
-        let mut size = uio.uio_resid.min(MAXBSIZE as usize) as i32;
+        let mut size = uio.uio_resid.min(MAXBSIZE) as i32;
         if Off::from(size) > fsize - offset {
             size = (fsize - offset) as i32;
         }

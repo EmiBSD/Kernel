@@ -163,21 +163,22 @@
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr;
-use sysdefs::base::param::DEV_BSIZE;
-use sysdefs::dev::dkio::DIOCCACHESYNC;
-
-use hal::cpu::intr::{IPL_BIO, splraise};
-use hal::mem::malloc::{M_WAITOK, MArc};
-use hal::sync::sleep::INFSLP;
-use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSIZE, MAXBSIZE};
 use sysdefs::base::types::{Ino, Uid, major};
+use sysdefs::dev::disk::DM_OPENBLCK;
+use sysdefs::dev::dkio::DIOCCACHESYNC;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::fs::mount::{
     Fid, MNAMELEN, MNT_FORCE, MNT_LAZY, MNT_LOCAL, MNT_RDONLY, MNT_RELOAD, MNT_SYNCHRONOUS,
     MNT_UPDATE, MNT_WAIT, MNT_WANTRDWR, MSDOSFSMNT_LONGNAME, MSDOSFSMNT_NOWIN95,
     MSDOSFSMNT_SHORTNAME, MsdosfsArgs, Statfs,
 };
+
+use hal::cpu::intr::{IPL_BIO, splraise};
+use hal::mem::malloc::{M_WAITOK, MArc};
+use hal::sync::sleep::INFSLP;
+use hal::user::UserPtr;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
@@ -219,8 +220,6 @@ use crate::fs::vops::{Cred, Nd, Vfs, vop_close, vop_fsync, vop_ioctl, vop_open, 
 use crate::fs::word::U32Word;
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
-use crate::vm::io::MAXBSIZE;
-use sysdefs::dev::disk::DM_OPENBLCK;
 
 /// The msdos file system of the glue `G`: `msdosfs_vfsops` ([`MsdosfsVfs::VFS`]). Its vnode
 /// table is the glue's `MsdosfsTables::vops` (`msdosfs_vnops.rs`).

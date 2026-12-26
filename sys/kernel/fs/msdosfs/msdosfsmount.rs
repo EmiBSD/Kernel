@@ -138,6 +138,7 @@ use core::sync::atomic::AtomicU32;
 
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArc, MArray};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXBSIZE;
 use sysdefs::base::types::Dev;
 use sysdefs::fs::mount::{MSDOSFSMNT_LONGNAME, MSDOSFSMNT_NOWIN95, MSDOSFSMNT_SHORTNAME};
 
@@ -148,7 +149,6 @@ use crate::fs::msdosfs::fat::{CLUST_FIRST, MSDOSFSROOT};
 use crate::fs::vnode::Vnode;
 use crate::fs::word::U32Word;
 use crate::proc::ProcGlue;
-use crate::vm::io::MAXBSIZE;
 
 /// `M_MSDOSFSFAT`: the malloc type of the in-use bitmaps (`vmstat -m`'s `MSDOSFS fat`).
 pub use sysdefs::base::malloc::M_MSDOSFSFAT;

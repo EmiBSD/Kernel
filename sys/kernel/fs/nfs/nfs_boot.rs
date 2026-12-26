@@ -117,6 +117,8 @@ use hal::cpu::intr::IPL_NONE;
 use hal::sync::mutex::Mutexed;
 use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::user::{bytes_of_mut, zeroed};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXHOSTNAMELEN, MAXPATHLEN};
 use sysdefs::base::pod::AbiPod;
 use sysdefs::fs::mount::{MNAMELEN, NFSMNT_NFSV3, NfsArgs};
 use sysdefs::net::if_::{IFF_UP, IFNAMSIZ, Ifreq};
@@ -137,10 +139,8 @@ use super::rpcv2::{RPCMNT_MOUNT, RPCPROG_MNT};
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::base::sysctl::{
-    DOMAINNAMELEN, HOSTNAMELEN, MAXHOSTNAMELEN, with_domainname_mut, with_hostname,
-    with_hostname_mut,
+    DOMAINNAMELEN, HOSTNAMELEN, with_domainname_mut, with_hostname, with_hostname_mut,
 };
-use crate::fs::namei::MAXPATHLEN;
 use crate::net::if_::{if_put, if_unit, ifioctl};
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{Mbuf, MbufBox};
@@ -148,7 +148,6 @@ use crate::net::socket::{soclose, socreate};
 use crate::netinet::if_ether::{InAddrFmt, revarpwhoami};
 use crate::netinet::in_var::InIfaddr;
 use crate::proc::{ProcGlue, Thread};
-use sysdefs::base::errno::Errno;
 
 /// `nfsbootdevname`: the name of the root device when booting from the network (a NUL-padded
 /// copy of `rootdv->dv_xname`), set by `setroot()` through [`set_nfsbootdevname`].

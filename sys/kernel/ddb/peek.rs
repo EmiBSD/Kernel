@@ -55,7 +55,9 @@ pub(crate) mod tests {
     use hal::mem::peek::Peek;
 
     use super::*;
-    use crate::file::uio::{Iovec, Uio, UioRw::UIO_WRITE, UioSeg::UIO_SYSSPACE, uiomove};
+    use crate::file::uio::{Uio, uiomove};
+    use sysdefs::file::uio::Iovec;
+    use sysdefs::file::uio::{UioRw::UIO_WRITE, UioSeg::UIO_SYSSPACE};
 
     crate::test_file_glue!(Pf, Pg);
     crate::test_proc_glue!(Pg, Pf);

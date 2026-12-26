@@ -109,6 +109,7 @@
 //!   descriptor: the configuration's bytes are atomic, so the C's pointer into them is an
 //!   offset and a read.
 
+use sysdefs::base::param::PZERO;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::dev::usb::usb::{
     UDESC_HUB, UDESC_INTERFACE, UDESC_SS_HUB, UR_CLEAR_FEATURE, UR_GET_CONFIG, UR_GET_DESCRIPTOR,
@@ -125,7 +126,6 @@ use crate::base::prf::printf;
 use crate::dev::device::Device;
 use crate::dev::usb::usbdi::{UsbdStatus, usbd_do_request};
 use crate::dev::usb::usbdivar::{DeviceRef, UsbdDevice, UsbdInterface, cdesc_at};
-use crate::sched::PZERO;
 use crate::time::clock::sec_to_nsec;
 
 /// The largest structure a typed request reads (`usb_hub_descriptor_t`'s 40 bytes, and room).

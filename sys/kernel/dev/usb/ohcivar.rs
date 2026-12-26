@@ -116,8 +116,8 @@ use crate::dev::usb::ohcireg::{
 use crate::dev::usb::usb_mem::UsbDma;
 use crate::dev::usb::usbdi::IPL_USB;
 use crate::dev::usb::usbdivar::{BusRef, XferRef};
-use crate::time::clock::Timeval;
 use crate::time::timeout::Timeout;
+use sysdefs::time::time_::Timeval;
 
 /// The OHCI register window: the operational registers, all 32 bits wide, the root hub's
 /// port registers last (`OHCI_RH_PORT_STATUS(15)` at most).

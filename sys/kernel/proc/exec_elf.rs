@@ -132,14 +132,16 @@
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hal::arch::current::param::PAGE_SIZE;
 use hal::arch::current::vmparam::{BRKSIZ, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::mem::pod;
 use hal::user::{UserPtr, bytes_of_mut, zeroed};
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXPATHLEN, PAGE_SIZE};
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::MNT_NOEXEC;
+use sysdefs::fs::namei::UNVEIL_READ;
 use sysdefs::proc::exec_elf::aux_id::{
     AUX_base, AUX_entry, AUX_flags, AUX_hwcap, AUX_hwcap2, AUX_null, AUX_openbsd_execpath,
     AUX_openbsd_timekeep, AUX_pagesz, AUX_phdr, AUX_phent, AUX_phnum,
@@ -156,11 +158,8 @@ use sysdefs::proc::pledge::PLEDGE_RPATH;
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_kbind};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
-use crate::file::uio::UioRw;
 use crate::fs::lookup::{namei, ndinit};
-use crate::fs::namei::{
-    FOLLOW, LOCKLEAF, LOOKUP, MAXPATHLEN, Nameidata, NiDirp, PathBuf, UNVEIL_READ, pathbuf_get,
-};
+use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, Nameidata, NiDirp, PathBuf, pathbuf_get};
 use crate::fs::subr::vput;
 use crate::fs::vnode::{VREAD, VREG, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_marktext, vn_rdwr};
@@ -1311,8 +1310,8 @@ mod tests {
     use std::vec::Vec;
     use std::{assert, assert_eq, eprintln, fs, vec};
 
-    use hal::arch::current::param::PAGE_MASK;
     use hal::arch::current::vmparam::MAXDSIZ;
+    use sysdefs::base::param::PAGE_MASK;
     use sysdefs::proc::exec_elf::ELF_AUX_WORDS;
     use sysdefs::proc::syscall::{SYS_exit, SYS_getentropy, SYS_mmap, SYS_write};
     use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY};
@@ -1322,11 +1321,11 @@ mod tests {
     use crate::fs::testfs::{self, F, TestGlue, UBUF, set_contents};
     use crate::proc::exec::testexec::{Fx, nid, package};
     use crate::proc::exec::{check_exec, map_image};
-    use crate::proc::resource::RLIMIT_STACK;
     use crate::vm::fault::{VM_FAULT_INVALID, uvm_fault};
     use crate::vm::map::{uvm_map_protect, uvm_mapanon, uvm_unmap, uvmspace_exec};
     use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
     use crate::vm::unix::sys_obreak;
+    use sysdefs::proc::resource::RLIMIT_STACK;
 
     type T = Thread<TestGlue>;
 
@@ -2223,7 +2222,7 @@ mod tests {
         let fx = Fx::with_vm();
         fx.limits(&[
             (RLIMIT_STACK, 8 << 20),
-            (crate::proc::resource::RLIMIT_DATA, MAXDSIZ as u64),
+            (sysdefs::proc::resource::RLIMIT_DATA, MAXDSIZ as u64),
         ]);
         let mut rng = Rng(0x9b);
         let images = [ldso(), no_copy(dynamic_pie()), no_copy(fixed())];

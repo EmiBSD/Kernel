@@ -265,7 +265,6 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::exception::trampoline_range;
-use super::super::include::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use super::super::include::pte::{
     ATTR_AF, ATTR_GP, ATTR_PXN, ATTR_UXN, ATTR_nG, L2_SIZE, L3_P, Lx_PT_PXN, Lx_PT_XN,
     Lx_TYPE_MASK, Lx_TYPE_PT, Lx_TYPE_S, MAIR_CI, MAIR_DEV_NGNRNE, MAIR_WT, PTE_ATTR_CI,
@@ -290,6 +289,10 @@ use super::layout::{
     image_layout_ok, image_page_prot, image_ptps, kernel_leaf, kernel_map_slot, tcr_t1sz,
     tlbi_asid, tlbi_page, vp_idx,
 };
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
+use sysdefs::base::types::{Paddr, Vaddr, Vsize};
+use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
 // pmap_postinit's.
 use super::layout::{VP_ENTRIES, VP_IDX0_POS, VP_IDX1_POS, VP_IDX2_POS, VP_IDX3_POS};
 use super::vp::{
@@ -307,9 +310,6 @@ use crate::vm::pmap::{
     BootstrapParams, KernelImage, PG_PMAP_MOD, PG_PMAP_REF, PMAP_CANFAIL, PMAP_WIRED, PageMd,
     PhysPages, Pmap, PmapBackend, PmapCounter, PmapRef, PmapStatistics, VmProt,
 };
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Paddr, Vaddr, Vsize};
-use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
 
 /// The size of the `vmmap` window (see the deviations): large enough for the devices, wholly
 /// below `virtual_avail`, out of `kernel_map`'s way.

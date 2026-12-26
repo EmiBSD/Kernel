@@ -236,6 +236,7 @@ use sysdefs::netinet::tcp::{
 use sysdefs::netinet6::in6::{
     SockaddrIn6, in6_are_addr_equal, in6_is_addr_multicast, in6_is_addr_unspecified,
 };
+use sysdefs::time::time_::Timeval;
 
 use crate::assert::{kassert, kpanic};
 use crate::net::if_::{IfRef, unhandled_af};
@@ -295,7 +296,6 @@ use crate::netinet6::in6_pcb::{in6_pcblookup, in6_pcblookup_listen};
 use crate::netinet6::ip6_input::{ip6_exthdr_bytes, ip6_exthdr_get};
 use crate::netinet6::ip6_output::ip6_load;
 use crate::proc::ProcGlue;
-use crate::time::clock::Timeval;
 use crate::time::timeout::hz;
 use crate::time::{PPSRATECHECK_MTX, ppsratecheck_held, ppsratecheck_locked};
 use ::crypto::hash::md5::MD5_DIGEST_LENGTH;

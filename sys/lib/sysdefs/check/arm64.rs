@@ -456,10 +456,27 @@ const _: () = {
         BSD = 0x30a8a;
         OpenBSD = 0x31772;
         MAXCOMLEN = 23;
+        MAXINTERP = 128;
         MAXLOGNAME = 32;
+        MAXUPRC = 80;
+        NCARGS = 0x80000;
+        NGROUPS = 16;
+        NOFILE = 64;
+        NOFILE_MAX = 1024;
+        NOGROUP = 65535;
+        MAXHOSTNAMELEN = 256;
+        PZERO = 22;
+        NODEV = -1;
+        ALIGNBYTES = 7;
         PAGE_SHIFT = 12;
         PAGE_SIZE = 4096;
         PAGE_MASK = 4095;
+        MAXBSIZE = 0x10000;
+        MAXPATHLEN = 1024;
+        MAXSYMLINKS = 32;
+        _FSHIFT = 11;
+        FSHIFT = 11;
+        FSCALE = 2048;
         _DEV_BSHIFT = 9;
         DEV_BSHIFT = 9;
         DEV_BSIZE = 512;
@@ -577,6 +594,56 @@ const _: () = {
         HOST_NAME_MAX = 255;
         GETENTROPY_MAX = 256;
         _MAXCOMLEN = 24;
+    }
+};
+
+// base/syslog.rs: sys/syslog.h
+const _: () = {
+    use crate::base::syslog::*;
+
+    c_value! {
+        LIOCSFD = 0x80046c7f;
+        LOG_MAXLINE = 8192;
+        LOG_EMERG = 0;
+        LOG_ALERT = 1;
+        LOG_CRIT = 2;
+        LOG_ERR = 3;
+        LOG_WARNING = 4;
+        LOG_NOTICE = 5;
+        LOG_INFO = 6;
+        LOG_DEBUG = 7;
+        LOG_PRIMASK = 7;
+        LOG_KERN = 0;
+        LOG_USER = 8;
+        LOG_MAIL = 16;
+        LOG_DAEMON = 24;
+        LOG_AUTH = 32;
+        LOG_SYSLOG = 40;
+        LOG_LPR = 48;
+        LOG_NEWS = 56;
+        LOG_UUCP = 64;
+        LOG_CRON = 72;
+        LOG_AUTHPRIV = 80;
+        LOG_FTP = 88;
+        LOG_LOCAL0 = 128;
+        LOG_LOCAL1 = 136;
+        LOG_LOCAL2 = 144;
+        LOG_LOCAL3 = 152;
+        LOG_LOCAL4 = 160;
+        LOG_LOCAL5 = 168;
+        LOG_LOCAL6 = 176;
+        LOG_LOCAL7 = 184;
+        LOG_NFACILITIES = 24;
+        LOG_FACMASK = 1016;
+        LOG_PID = 1;
+        LOG_CONS = 2;
+        LOG_ODELAY = 4;
+        LOG_NDELAY = 8;
+        LOG_NOWAIT = 16;
+        LOG_PERROR = 32;
+    }
+    c_string! {
+        _PATH_LOG.as_bytes() => b"/dev/log";
     }
 };
 
@@ -1786,7 +1853,7 @@ const _: () = {
     }
 };
 
-// dev/disklabel.rs: sys/disklabel.h
+// dev/disklabel.rs: sys/disklabel.h, machine/disklabel.h
 const _: () = {
     use crate::dev::disklabel::*;
 
@@ -5862,6 +5929,85 @@ const _: () = {
     }
 };
 
+// file/event.rs: sys/event.h
+const _: () = {
+    use crate::file::event::*;
+
+    c_value! {
+        EVFILT_READ = -1;
+        EVFILT_WRITE = -2;
+        EVFILT_AIO = -3;
+        EVFILT_VNODE = -4;
+        EVFILT_PROC = -5;
+        EVFILT_SIGNAL = -6;
+        EVFILT_TIMER = -7;
+        EVFILT_DEVICE = -8;
+        EVFILT_EXCEPT = -9;
+        EVFILT_USER = -10;
+        EVFILT_SYSCOUNT = 10;
+        EV_ADD = 1;
+        EV_DELETE = 2;
+        EV_ENABLE = 4;
+        EV_DISABLE = 8;
+        EV_ONESHOT = 16;
+        EV_CLEAR = 32;
+        EV_RECEIPT = 64;
+        EV_DISPATCH = 128;
+        EV_SYSFLAGS = 63488;
+        EV_FLAG1 = 8192;
+        EV_EOF = 32768;
+        EV_ERROR = 16384;
+        NOTE_LOWAT = 1;
+        NOTE_EOF = 2;
+        NOTE_OOB = 4;
+        NOTE_DELETE = 1;
+        NOTE_WRITE = 2;
+        NOTE_EXTEND = 4;
+        NOTE_ATTRIB = 8;
+        NOTE_LINK = 16;
+        NOTE_RENAME = 32;
+        NOTE_REVOKE = 64;
+        NOTE_TRUNCATE = 128;
+        NOTE_EXIT = 0x80000000;
+        NOTE_FORK = 0x40000000;
+        NOTE_EXEC = 0x20000000;
+        NOTE_PCTRLMASK = 0xf0000000;
+        NOTE_PDATAMASK = 0xfffff;
+        NOTE_TRACK = 1;
+        NOTE_TRACKERR = 2;
+        NOTE_CHILD = 4;
+        NOTE_CHANGE = 1;
+        NOTE_MSECONDS = 0;
+        NOTE_SECONDS = 1;
+        NOTE_USECONDS = 2;
+        NOTE_NSECONDS = 3;
+        NOTE_ABSTIME = 16;
+        NOTE_FFNOP = 0;
+        NOTE_FFAND = 0x40000000;
+        NOTE_FFOR = 0x80000000;
+        NOTE_FFCOPY = 0xc0000000;
+        NOTE_FFCTRLMASK = 0xc0000000;
+        NOTE_FFLAGSMASK = 0xffffff;
+        NOTE_TRIGGER = 0x1000000;
+    }
+    // struct kevent
+    c_layout! { Kevent: 32, 8 {
+        ident: 0, 8;
+        filter: 8, 2;
+        flags: 10, 2;
+        fflags: 12, 4;
+        data: 16, 8;
+        udata: 24, 8;
+    } }
+    c_field_sign! {
+        Kevent.ident: unsigned;
+        Kevent.filter: signed;
+        Kevent.flags: unsigned;
+        Kevent.fflags: unsigned;
+        Kevent.data: signed;
+    }
+};
+
 // file/fcntl.rs: sys/fcntl.h
 const _: () = {
     use crate::file::fcntl::*;
@@ -5952,6 +6098,16 @@ const _: () = {
     use crate::file::filedesc::*;
 
     c_value! {
+        NDFILE = 20;
+        NDEXTENT = 50;
+        NDENTRIES = 32;
+        NDENTRYMASK = 31;
+        NDENTRYSHIFT = 5;
+        UF_EXCLOSE = 1;
+        UF_PLEDGED = 2;
+        UF_FORKCLOSE = 4;
+        UF_PLEDGEOPEN = 8;
+        FD_ADVLOCK = 1;
         OFILESIZE = 9;
     }
 };
@@ -5968,6 +6124,59 @@ const _: () = {
         FIOASYNC = 0x8004667d;
         FIOSETOWN = 0x8004667c;
         FIOGETOWN = 0x4004667b;
+    }
+};
+
+// file/pipe.rs: sys/pipe.h
+const _: () = {
+    use crate::file::pipe::*;
+
+    c_value! {
+        PIPE_SIZE = 16384;
+        BIG_PIPE_SIZE = 0x10000;
+        PIPE_ASYNC = 4;
+        PIPE_WANTR = 8;
+        PIPE_WANTW = 16;
+        PIPE_WANTD = 32;
+        PIPE_EOF = 128;
+        PIPE_LOCK = 256;
+        PIPE_LWANT = 512;
+    }
+};
+
+// file/poll.rs: sys/poll.h
+const _: () = {
+    use crate::file::poll::*;
+
+    c_value! {
+        POLLIN = 1;
+        POLLPRI = 2;
+        POLLOUT = 4;
+        POLLERR = 8;
+        POLLHUP = 16;
+        POLLNVAL = 32;
+        POLLRDNORM = 64;
+        POLLNORM = 64;
+        POLLWRNORM = 4;
+        POLLRDBAND = 128;
+        POLLWRBAND = 256;
+        INFTIM = -1;
+    }
+    c_sign! {
+        Nfds: unsigned;
+    }
+    // nfds_t
+    c_layout! { Nfds: 4, 4 {} }
+    // struct pollfd
+    c_layout! { Pollfd: 8, 4 {
+        fd: 0, 4;
+        events: 4, 2;
+        revents: 6, 2;
+    } }
+    c_field_sign! {
+        Pollfd.fd: signed;
+        Pollfd.events: signed;
+        Pollfd.revents: signed;
     }
 };
 
@@ -6045,11 +6254,6 @@ const _: () = {
         UTIME_NOW = -2;
         UTIME_OMIT = -1;
     }
-    // struct timespec
-    c_layout! { Timespec: 16, 8 {
-        tv_sec: 0, 8;
-        tv_nsec: 8, 8;
-    } }
     // struct stat
     c_layout! { Stat: 128, 8 {
         st_mode: 0, 4;
@@ -6070,8 +6274,6 @@ const _: () = {
         __st_birthtim: 112, 16;
     } }
     c_field_sign! {
-        Timespec.tv_sec: signed;
-        Timespec.tv_nsec: signed;
         Stat.st_mode: unsigned;
         Stat.st_dev: signed;
         Stat.st_ino: unsigned;
@@ -6084,6 +6286,31 @@ const _: () = {
         Stat.st_blksize: signed;
         Stat.st_flags: unsigned;
         Stat.st_gen: unsigned;
+    }
+};
+
+// file/uio.rs: sys/uio.h
+const _: () = {
+    use crate::file::uio::*;
+
+    c_value! {
+        UIO_MAXIOV = 1024;
+        UioRw::UIO_READ = 0;
+        UioRw::UIO_WRITE = 1;
+        UioSeg::UIO_USERSPACE = 0;
+        UioSeg::UIO_SYSSPACE = 1;
+    }
+    // struct iovec
+    c_layout! { Iovec: 16, 8 {
+        iov_base: 0, 8;
+        iov_len: 8, 8;
+    } }
+    // enum uio_rw
+    c_layout! { UioRw: 4, _ {} }
+    // enum uio_seg
+    c_layout! { UioSeg: 4, _ {} }
+    c_field_sign! {
+        Iovec.iov_len: unsigned;
     }
 };
 
@@ -6845,6 +7072,64 @@ const _: () = {
         FusefsArgs.fd: signed;
         FusefsArgs.max_read: signed;
         FusefsArgs.allow_other: signed;
+    }
+};
+
+// fs/namei.rs: sys/namei.h
+const _: () = {
+    use crate::fs::namei::*;
+
+    c_value! {
+        NAMECACHE_MAXLEN = 31;
+        KERN_NCHSTATS_GOODHITS = 1;
+        KERN_NCHSTATS_NEGHITS = 2;
+        KERN_NCHSTATS_BADHITS = 3;
+        KERN_NCHSTATS_FALSEHITS = 4;
+        KERN_NCHSTATS_MISS = 5;
+        KERN_NCHSTATS_LONG = 6;
+        KERN_NCHSTATS_PASS2 = 7;
+        KERN_NCHSTATS_2PASSES = 8;
+        KERN_NCHSTATS_REVHITS = 9;
+        KERN_NCHSTATS_REVMISS = 10;
+        KERN_NCHSTATS_DOTHITS = 11;
+        KERN_NCHSTATS_DOTDOTHITS = 12;
+        KERN_NCHSTATS_MAXID = 13;
+        UNVEIL_READ = 1;
+        UNVEIL_WRITE = 2;
+        UNVEIL_CREATE = 4;
+        UNVEIL_EXEC = 8;
+        UNVEIL_USERSET = 16;
+        UNVEIL_PLEDGEOPEN = 32;
+        UNVEIL_MASK = 15;
+    }
+    // struct nchstats
+    c_layout! { Nchstats: 96, 8 {
+        ncs_goodhits: 0, 8;
+        ncs_neghits: 8, 8;
+        ncs_badhits: 16, 8;
+        ncs_falsehits: 24, 8;
+        ncs_miss: 32, 8;
+        ncs_long: 40, 8;
+        ncs_pass2: 48, 8;
+        ncs_2passes: 56, 8;
+        ncs_revhits: 64, 8;
+        ncs_revmiss: 72, 8;
+        ncs_dothits: 80, 8;
+        ncs_dotdothits: 88, 8;
+    } }
+    c_field_sign! {
+        Nchstats.ncs_goodhits: unsigned;
+        Nchstats.ncs_neghits: unsigned;
+        Nchstats.ncs_badhits: unsigned;
+        Nchstats.ncs_falsehits: unsigned;
+        Nchstats.ncs_miss: unsigned;
+        Nchstats.ncs_long: unsigned;
+        Nchstats.ncs_pass2: unsigned;
+        Nchstats.ncs_2passes: unsigned;
+        Nchstats.ncs_revhits: unsigned;
+        Nchstats.ncs_revmiss: unsigned;
+        Nchstats.ncs_dothits: unsigned;
+        Nchstats.ncs_dotdothits: unsigned;
     }
 };
 
@@ -15375,6 +15660,58 @@ const _: () = {
     }
 };
 
+// proc/acct.rs: sys/acct.h
+const _: () = {
+    use crate::proc::acct::*;
+
+    c_value! {
+        AFORK = 1;
+        AMAP = 4;
+        ACORE = 8;
+        AXSIG = 16;
+        APLEDGE = 32;
+        ATRAP = 64;
+        AUNVEIL = 128;
+        APINSYS = 512;
+        ABTCFI = 1024;
+        AHZ = 64;
+    }
+    c_sign! {
+        Comp: unsigned;
+    }
+    // comp_t
+    c_layout! { Comp: 2, 2 {} }
+    // struct acct
+    c_layout! { Acct: 64, 8 {
+        ac_comm: 0, 24;
+        ac_utime: 24, 2;
+        ac_stime: 26, 2;
+        ac_etime: 28, 2;
+        ac_io: 30, 2;
+        ac_btime: 32, 8;
+        ac_uid: 40, 4;
+        ac_gid: 44, 4;
+        ac_mem: 48, 4;
+        ac_tty: 52, 4;
+        ac_pid: 56, 4;
+        ac_flag: 60, 4;
+    } }
+    c_field_sign! {
+        Acct.ac_comm: unsigned;
+        Acct.ac_utime: unsigned;
+        Acct.ac_stime: unsigned;
+        Acct.ac_etime: unsigned;
+        Acct.ac_io: unsigned;
+        Acct.ac_btime: signed;
+        Acct.ac_uid: unsigned;
+        Acct.ac_gid: unsigned;
+        Acct.ac_mem: unsigned;
+        Acct.ac_tty: signed;
+        Acct.ac_pid: signed;
+        Acct.ac_flag: unsigned;
+    }
+};
+
 // proc/exec.rs: sys/exec.h
 const _: () = {
     use crate::proc::exec::*;
@@ -15722,6 +16059,77 @@ const _: () = {
     }
 };
 
+// proc/proc_.rs: sys/proc.h
+const _: () = {
+    use crate::proc::proc_::*;
+
+    c_value! {
+        TU_UTICKS = 0;
+        TU_STICKS = 1;
+        TU_ITICKS = 2;
+        TU_TICKS_COUNT = 3;
+        PS_CONTROLT = 1;
+        PS_EXEC = 2;
+        PS_INEXEC = 4;
+        PS_EXITING = 8;
+        PS_SUGID = 16;
+        PS_SUGIDEXEC = 32;
+        PS_PPWAIT = 64;
+        PS_ISPWAIT = 128;
+        PS_PROFIL = 256;
+        PS_TRACED = 512;
+        PS_WAITED = 1024;
+        PS_COREDUMP = 2048;
+        PS_SINGLEEXIT = 4096;
+        PS_SINGLEUNWIND = 8192;
+        PS_NOZOMBIE = 16384;
+        PS_STOPPING = 32768;
+        PS_SYSTEM = 0x10000;
+        PS_EMBRYO = 0x20000;
+        PS_ZOMBIE = 0x40000;
+        PS_NOBROADCASTKILL = 0x80000;
+        PS_PLEDGE = 0x100000;
+        PS_EXECPLEDGE = 0x400000;
+        PS_ORPHAN = 0x800000;
+        PS_CHROOT = 0x1000000;
+        PS_ITIMER = 0x4000000;
+        PS_WAITEVENT = 0x10000000;
+        PS_CONTINUED = 0x20000000;
+        PS_STOPPED = 0x40000000;
+        PS_TRAPPED = 0x80000000;
+        PS_FLAGS_INHERITED_ON_FORK = 0x1500030;
+        SIDL = 1;
+        SRUN = 2;
+        SSLEEP = 3;
+        SSTOP = 4;
+        SZOMB = 5;
+        SDEAD = 6;
+        SONPROC = 7;
+        P_INKTR = 1;
+        P_PROFPEND = 2;
+        P_ALRMPEND = 4;
+        P_SIGSUSPEND = 8;
+        P_CANTSLEEP = 16;
+        P_INSCHED = 32;
+        P_SINTR = 128;
+        P_SYSTEM = 512;
+        P_TIMEOUT = 1024;
+        P_TIMEOUTRAN = 2048;
+        P_TRACESINGLE = 4096;
+        P_WEXIT = 8192;
+        P_OWEUPC = 32768;
+        P_SUSPSINGLE = 0x80000;
+        P_THREAD = 0x4000000;
+        P_SUSPSIG = 0x8000000;
+        P_CPUPEG = 0x40000000;
+        THREAD_PID_OFFSET = 0x186a0;
+    }
+    c_string! {
+        PS_BITS => b"\x10\x01CONTROLT\x02EXEC\x03INEXEC\x04EXITING\x05SUGID\x06SUGIDEXEC\x07PPWAIT\x08ISPWAIT\tPROFIL\nTRACED\x0bWAITED\x0cCOREDUMP\rSINGLEEXIT\x0eSINGLEUNWIND\x0fNOZOMBIE\x10STOPPING\x11SYSTEM\x12EMBRYO\x13ZOMBIE\x14NOBROADCASTKILL\x15PLEDGE\x17EXECPLEDGE\x18ORPHAN\x19CHROOT\x1bITIMER\x1dWAITEVENT\x1eCONTINUED\x1fSTOPPED TRAPPED";
+        P_BITS => b"\x10\x01INKTR\x02PROFPEND\x03ALRMPEND\x04SIGSUSPEND\x05CANTSLEEP\x06INSCHED\x08SINTR\nSYSTEM\x0bTIMEOUT\x0cTIMEOUTRAN\rTRACESINGLE\x0eWEXIT\x10OWEUPC\x14SUSPSINGLE\x1bTHREAD\x1cSUSPSIG\x1fCPUPEG";
+    }
+};
+
 // proc/reboot.rs: sys/reboot.h
 const _: () = {
     use crate::proc::reboot::*;
@@ -15766,12 +16174,75 @@ const _: () = {
 const _: () = {
     use crate::proc::resource::*;
 
+    c_value! {
+        PRIO_MIN = -20;
+        PRIO_MAX = 20;
+        PRIO_PROCESS = 0;
+        PRIO_PGRP = 1;
+        PRIO_USER = 2;
+        RUSAGE_SELF = 0;
+        RUSAGE_CHILDREN = -1;
+        RUSAGE_THREAD = 1;
+        RLIMIT_CPU = 0;
+        RLIMIT_FSIZE = 1;
+        RLIMIT_DATA = 2;
+        RLIMIT_STACK = 3;
+        RLIMIT_CORE = 4;
+        RLIMIT_RSS = 5;
+        RLIMIT_MEMLOCK = 6;
+        RLIMIT_NPROC = 7;
+        RLIMIT_NOFILE = 8;
+        RLIM_NLIMITS = 9;
+        RLIM_INFINITY = 0x7fffffffffffffff;
+        RLIM_SAVED_MAX = 0x7fffffffffffffff;
+        RLIM_SAVED_CUR = 0x7fffffffffffffff;
+    }
+    // struct rusage
+    c_layout! { Rusage: 144, 8 {
+        ru_utime: 0, 16;
+        ru_stime: 16, 16;
+        ru_maxrss: 32, 8;
+        ru_ixrss: 40, 8;
+        ru_idrss: 48, 8;
+        ru_isrss: 56, 8;
+        ru_minflt: 64, 8;
+        ru_majflt: 72, 8;
+        ru_nswap: 80, 8;
+        ru_inblock: 88, 8;
+        ru_oublock: 96, 8;
+        ru_msgsnd: 104, 8;
+        ru_msgrcv: 112, 8;
+        ru_nsignals: 120, 8;
+        ru_nvcsw: 128, 8;
+        ru_nivcsw: 136, 8;
+    } }
+    // struct rlimit
+    c_layout! { Rlimit: 16, 8 {
+        rlim_cur: 0, 8;
+        rlim_max: 8, 8;
+    } }
     // struct loadavg
     c_layout! { Loadavg: 24, 8 {
         ldavg: 0, 12;
         fscale: 16, 8;
     } }
     c_field_sign! {
+        Rusage.ru_maxrss: signed;
+        Rusage.ru_ixrss: signed;
+        Rusage.ru_idrss: signed;
+        Rusage.ru_isrss: signed;
+        Rusage.ru_minflt: signed;
+        Rusage.ru_majflt: signed;
+        Rusage.ru_nswap: signed;
+        Rusage.ru_inblock: signed;
+        Rusage.ru_oublock: signed;
+        Rusage.ru_msgsnd: signed;
+        Rusage.ru_msgrcv: signed;
+        Rusage.ru_nsignals: signed;
+        Rusage.ru_nvcsw: signed;
+        Rusage.ru_nivcsw: signed;
+        Rlimit.rlim_cur: unsigned;
+        Rlimit.rlim_max: unsigned;
         Loadavg.ldavg: unsigned;
         Loadavg.fscale: signed;
     }
@@ -16872,6 +17343,26 @@ const _: () = {
 
     c_value! {
         CLOCKS_PER_SEC = 100;
+        CLOCK_REALTIME = 0;
+        CLOCK_PROCESS_CPUTIME_ID = 2;
+        CLOCK_MONOTONIC = 3;
+        CLOCK_THREAD_CPUTIME_ID = 4;
+        CLOCK_UPTIME = 5;
+        CLOCK_BOOTTIME = 6;
+    }
+    // struct timespec
+    c_layout! { Timespec: 16, 8 {
+        tv_sec: 0, 8;
+        tv_nsec: 8, 8;
+    } }
+    // struct itimerspec
+    c_layout! { Itimerspec: 32, 8 {
+        it_interval: 0, 16;
+        it_value: 16, 16;
+    } }
+    c_field_sign! {
+        Timespec.tv_sec: signed;
+        Timespec.tv_nsec: signed;
     }
 };
 
@@ -16888,6 +17379,56 @@ const _: () = {
     }
 };
 
+// time/time_.rs: sys/time.h
+const _: () = {
+    use crate::time::time_::*;
+
+    c_value! {
+        ITIMER_REAL = 0;
+        ITIMER_VIRTUAL = 1;
+        ITIMER_PROF = 2;
+    }
+    // struct timeval
+    c_layout! { Timeval: 16, 8 {
+        tv_sec: 0, 8;
+        tv_usec: 8, 8;
+    } }
+    // struct timezone
+    c_layout! { Timezone: 8, 4 {
+        tz_minuteswest: 0, 4;
+        tz_dsttime: 4, 4;
+    } }
+    // struct itimerval
+    c_layout! { Itimerval: 32, 8 {
+        it_interval: 0, 16;
+        it_value: 16, 16;
+    } }
+    // struct clockinfo
+    c_layout! { Clockinfo: 16, 4 {
+        hz: 0, 4;
+        tick: 4, 4;
+        stathz: 8, 4;
+        profhz: 12, 4;
+    } }
+    // struct bintime
+    c_layout! { Bintime: 16, 8 {
+        sec: 0, 8;
+        frac: 8, 8;
+    } }
+    c_field_sign! {
+        Timeval.tv_sec: signed;
+        Timeval.tv_usec: signed;
+        Timezone.tz_minuteswest: signed;
+        Timezone.tz_dsttime: signed;
+        Clockinfo.hz: signed;
+        Clockinfo.tick: signed;
+        Clockinfo.stathz: signed;
+        Clockinfo.profhz: signed;
+        Bintime.sec: signed;
+        Bintime.frac: unsigned;
+    }
+};
+
 // time/timetc.rs: sys/timetc.h
 const _: () = {
     use crate::time::timetc::*;
@@ -16895,11 +17436,6 @@ const _: () = {
     c_value! {
         TK_VERSION = 0;
     }
-    // struct bintime
-    c_layout! { TkBintime: 16, 8 {
-        sec: 0, 8;
-        frac: 8, 8;
-    } }
     // struct timekeep
     c_layout! { Timekeep: 88, 8 {
         tk_version: 0, 4;
@@ -16930,8 +17466,6 @@ const _: () = {
         tk_counter_mask: 80, 4;
     } }
     c_field_sign! {
-        TkBintime.sec: signed;
-        TkBintime.frac: unsigned;
         Timekeep.tk_version: unsigned;
         Timekeep.tk_scale: unsigned;
         Timekeep.tk_offset_count: unsigned;

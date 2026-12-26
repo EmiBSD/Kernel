@@ -488,10 +488,10 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::arch::current::param::PAGE_SIZE;
     use crate::dev::dma::{DmaBlock, DmaMemory, DmaReq};
     use core::ptr::NonNull;
     use sysdefs::base::errno::Errno;
+    use sysdefs::base::param::PAGE_SIZE;
 
     /// A page of the double's memory.
     #[derive(Clone, Copy)]

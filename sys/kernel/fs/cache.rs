@@ -141,6 +141,9 @@
 //! - `cache_purgevfs`'s `TAILQ_FOREACH_SAFE` holds the successor through a counted link
 //!   across the zap (docs/IDIOMS.md, "a walk that changes an owned tree under it"); O(1) a
 //!   step, as the C.
+//! - N9.0.10b: the live counters are `NchstatsAtomic`, and `kern.nchstats` gives them as
+//!   `sysdefs`'s record `Nchstats`, the image of the C's `struct nchstats`, instead of
+//!   twelve words written into a byte array: the same 96 bytes, one copy fewer.
 
 use core::cmp::Ordering;
 use core::marker::PhantomData;
@@ -155,13 +158,13 @@ use hal::ds::owned::{
 use hal::mem::pool::PR_WAITOK;
 use hal::sync::mutex::Mutexed;
 use hal::sync::rwlock::{Divisible, Guarded, WitnessPart};
+use hal::user::AbiBytes;
 use sysdefs::base::errno::Errno;
+use sysdefs::fs::namei::{NAMECACHE_MAXLEN, Nchstats};
 
 use super::lookup::lookup_relock;
 use super::mount::Mount;
-use super::namei::{
-    CREATE, Componentname, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, NAMECACHE_MAXLEN, PDIRUNLOCK,
-};
+use super::namei::{CREATE, Componentname, ISDOTDOT, ISLASTCN, LOCKPARENT, MAKEENTRY, PDIRUNLOCK};
 use super::subr::{vdrop, vfs, vget, vhold, vput, vref};
 use super::vnode::{LK_EXCLUSIVE, VDIR, Vnode, vn_lock};
 use super::vops::vop_unlock;
@@ -334,9 +337,9 @@ impl<G: ProcGlue> Default for NameCache<G> {
     }
 }
 
-/// `struct nchstats`: stats on usefulness of namei caches, `AtomicU64`s bumped without a
-/// lock, as the C's.
-pub struct Nchstats {
+/// The live `struct nchstats`, `AtomicU64`s bumped without a lock, as the C's; what
+/// `kern.nchstats` gives is [`Nchstats`].
+pub struct NchstatsAtomic {
     /// `ncs_goodhits`: hits that we can really use.
     pub ncs_goodhits: AtomicU64,
     /// `ncs_neghits`: negative hits that we can use.
@@ -363,7 +366,7 @@ pub struct Nchstats {
     pub ncs_dotdothits: AtomicU64,
 }
 
-impl Nchstats {
+impl NchstatsAtomic {
     /// All counters zero.
     pub const fn new() -> Self {
         Self {
@@ -382,24 +385,23 @@ impl Nchstats {
         }
     }
 
-    /// The counters in the C's member order, as the `u_int64_t`s user space reads
-    /// (`kern.nchstats`).
-    pub fn snapshot(&self) -> [u64; 12] {
-        [
-            &self.ncs_goodhits,
-            &self.ncs_neghits,
-            &self.ncs_badhits,
-            &self.ncs_falsehits,
-            &self.ncs_miss,
-            &self.ncs_long,
-            &self.ncs_pass2,
-            &self.ncs_2passes,
-            &self.ncs_revhits,
-            &self.ncs_revmiss,
-            &self.ncs_dothits,
-            &self.ncs_dotdothits,
-        ]
-        .map(|c| c.load(Mem::Relaxed))
+    /// The counters as the record user space reads (`kern.nchstats`).
+    pub fn snapshot(&self) -> Nchstats {
+        let read = |c: &AtomicU64| c.load(Mem::Relaxed);
+        Nchstats {
+            ncs_goodhits: read(&self.ncs_goodhits),
+            ncs_neghits: read(&self.ncs_neghits),
+            ncs_badhits: read(&self.ncs_badhits),
+            ncs_falsehits: read(&self.ncs_falsehits),
+            ncs_miss: read(&self.ncs_miss),
+            ncs_long: read(&self.ncs_long),
+            ncs_pass2: read(&self.ncs_pass2),
+            ncs_2passes: read(&self.ncs_2passes),
+            ncs_revhits: read(&self.ncs_revhits),
+            ncs_revmiss: read(&self.ncs_revmiss),
+            ncs_dothits: read(&self.ncs_dothits),
+            ncs_dotdothits: read(&self.ncs_dotdothits),
+        }
     }
 }
 
@@ -413,7 +415,7 @@ impl<G: ProcGlue> NchstatsNode<G> {
     pub const NODE: NchstatsNode<G> = NchstatsNode(PhantomData);
 }
 
-impl Default for Nchstats {
+impl Default for NchstatsAtomic {
     fn default() -> Self {
         Self::new()
     }
@@ -855,12 +857,7 @@ impl<G: ProcGlue> crate::base::sysctl::SysctlNode for NchstatsNode<G> {
         _name: &[i32],
         req: &mut crate::base::sysctl::SysctlReq<'_>,
     ) -> Result<(), Errno> {
-        let mut bytes = [0u8; 12 * size_of::<u64>()];
-        let (words, _) = bytes.as_chunks_mut::<{ size_of::<u64>() }>();
-        for (w, v) in words.iter_mut().zip(vfs::<G>().nchstats.snapshot()) {
-            *w = v.to_ne_bytes();
-        }
-        crate::base::sysctl::rdstruct(req, &bytes)
+        crate::base::sysctl::rdstruct(req, vfs::<G>().nchstats.snapshot().as_bytes())
     }
 }
 
@@ -924,7 +921,7 @@ mod tests {
         let b = crate::testutil::user_bytes(ubuf, 96).unwrap();
         let word = |i: usize| u64::from_ne_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
         assert_eq!((word(0), word(9), word(11)), (7, 9, 11));
-        assert_eq!(word(0), st.snapshot()[0]);
+        assert_eq!(word(0), st.snapshot().ncs_goodhits);
         let mut len = 95;
         let mut req = SysctlReq {
             oldp: ubuf,
@@ -965,7 +962,7 @@ mod tests {
     }
 
     /// The test glue's statistics.
-    fn stats() -> &'static Nchstats {
+    fn stats() -> &'static NchstatsAtomic {
         &vfs::<G>().nchstats
     }
 

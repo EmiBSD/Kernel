@@ -49,7 +49,7 @@
 //!   in `pmap_bootstrap`, and the indices below follow that layout. `PTE_MEMATTR_*` (the
 //!   stage-2 encodings for vmm) are the C's.
 
-use crate::arch::arm64::include::param::PAGE_MASK;
+use sysdefs::base::param::PAGE_MASK;
 
 /// `Lx_TYPE_MASK`: mask of type bits.
 #[allow(non_upper_case_globals)] // the C name

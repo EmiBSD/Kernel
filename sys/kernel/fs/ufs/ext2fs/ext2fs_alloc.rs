@@ -94,13 +94,13 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::{Daddr, Ino, Mode, Uid};
 use sysdefs::file::select::{NBBY, howmany};
 
 use super::ext2fs::{Ext2Superblock, dtog, dtogd, freespace, fsbtodb, ino_to_cg};
 use super::ext2fs_dinode::EXT2_FIRSTINO;
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
 use crate::base::prf::{log, printf};
 use crate::fs::bio::{bdwrite, bread_whole, brelse, btodb};
 use crate::fs::subr::vput;

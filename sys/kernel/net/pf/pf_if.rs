@@ -148,6 +148,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::ExclGuarded;
 use libkern::string::strlcat::strlcat;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::net::if_::{IFF_BROADCAST, IFF_LOOPBACK, IFF_POINTOPOINT, IFG_ALL, IFNAMSIZ};
 use sysdefs::net::pfvar::{
     PF_ADDR_DYNIFTL, PF_RESERVED_ANCHOR, PF_TABLE_NAME_SIZE, PFI_AFLAG_BROADCAST,
@@ -160,7 +161,6 @@ use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet6::in6::{in6_is_addr_linklocal, in6_is_scope_embed};
 
 use crate::assert::{kassert, kpanic};
-use crate::base::log::LOG_ERR;
 use crate::base::prf::{Str, snprintf};
 use crate::net::if_::{if_addrhook_add, if_addrhook_del};
 use crate::net::if_var::{AddrHook, AtomicCell, IfaddrRef, IfgGroup, IfgRef, IfgSet, Ifnet};

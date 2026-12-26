@@ -49,8 +49,8 @@
 use core::alloc::Layout;
 use core::mem::{align_of, size_of};
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::assert::hal_panic;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Vsize;
 
 /// `n` values of `T`, `init(i)` the `i`th, in memory stolen from the page system before it is

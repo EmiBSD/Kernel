@@ -102,13 +102,13 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::super::include::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use super::super::include::pte::{
     ATTR_AF, ATTR_PXN, ATTR_UXN, ATTR_nG, L1_BLOCK, L3_P, PTE_ATTR_WB, PTE_RPGN, SH_INNER, attr_ap,
     attr_idx, attr_sh,
 };
 use super::super::include::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use crate::vm::pmap::{KernelImage, PG_PMAP2, PMAP_MD0, PMAP_MD1, PMAP_MD2, PMAP_MD3, VmProt};
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
 // V->P mapping data

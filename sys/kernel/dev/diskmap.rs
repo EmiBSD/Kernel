@@ -64,10 +64,12 @@ use core::sync::atomic::Ordering;
 
 use hal::mem::malloc::{M_WAITOK, MArray};
 use hal::user::{UserPtr, pod_from_bytes};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::base::syslimits::PATH_MAX;
 use sysdefs::base::types::Dev;
 use sysdefs::dev::dkio::{DIOCMAP, DkDiskmap};
+use sysdefs::fs::namei::UNVEIL_READ;
 use sysdefs::proc::pledge::PLEDGE_RPATH;
 
 use crate::assert::{kassert, kpanic};
@@ -77,12 +79,11 @@ use crate::file::descrip::{closef, fdinsert, fdplock, fdpunlock};
 use crate::file::uio::Uio;
 use crate::file::{DTYPE_VNODE, FileGlue, FileRef, fnew};
 use crate::fs::lookup::ndinit;
-use crate::fs::namei::{NiDirp, UNVEIL_READ};
+use crate::fs::namei::NiDirp;
 use crate::fs::syscalls::getvnode;
 use crate::fs::vnops::{vn_close, vn_open};
 use crate::fs::vops::{Cred, vop_unlock};
 use crate::proc::{ProcGlue, Thread};
-use sysdefs::base::errno::Errno;
 
 /// diskmap(4)'s row of the device switch, `cdev_disk_init(1,diskmap)`: the character row alone
 /// (`/dev/diskmap` has no block side).

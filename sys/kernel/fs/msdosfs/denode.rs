@@ -161,6 +161,7 @@ use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::sync::rwlock::RecursiveRwlock;
 use sysdefs::base::types::Dev;
 use sysdefs::fs::mount::{Fid, MSDOSFSMNT_NOWIN95};
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::fs::lockf::LockfSlot;
@@ -174,7 +175,6 @@ use crate::fs::msdosfs::msdosfsmount::{Msdosfsmount, MsdosfsmountRef};
 use crate::fs::vnode::{VT_MSDOSFS, Vnode};
 use crate::fs::word::{I32Word, I64Word, U8Word, U16Word, U32Word, U64Word};
 use crate::proc::ProcGlue;
-use crate::time::clock::Timespec;
 
 /// `M_MSDOSFSNODE`: the malloc type of the denodes (`<sys/malloc.h>`; `vmstat -m`'s
 /// `MSDOSFS node`).

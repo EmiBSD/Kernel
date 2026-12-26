@@ -264,51 +264,20 @@ use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::{pod_from_bytes, pod_to_bytes};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_SYSCTL;
+use sysdefs::base::param::{FSCALE, FSHIFT, PZERO};
 use sysdefs::base::types::{Dev, Pid, major};
-use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
-use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
-use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
-use sysdefs::sig::signal::{
-    SIGHUP, SIGINFO, SIGINT, SIGIO, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
-};
-
-use crate::assert::kpanic;
-use crate::base::sysctl::{SysctlNode, SysctlReq, rdquad, rdstruct};
-use crate::dev::conf::CharDevice;
-use crate::file::event::{
-    __EV_HUP, __EV_POLL, __EV_SELECT, EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE,
-    FILTEROP_ISFD, Filter, Filterops, Knote,
-};
-use crate::file::select::{Selinfo, selwakeup};
-use crate::file::uio::UioMove;
-use crate::fs::lookup::{namei, ndinit};
-use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp, UNVEIL_READ, UNVEIL_WRITE};
-use crate::fs::spec::try_devsw;
-use crate::fs::subr::vrele;
-use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VREAD, vn_lock};
-use crate::fs::vops::{Cred, vop_access, vop_unlock};
-use crate::proc::resource::{Timeval, Tusage, calctsru, tuagg_sumup};
-use crate::proc::{
-    I16Word, I32Word, I64Word, NO_PID, P_WEXIT, PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_PPWAIT,
-    PgrpRef, ProcGlue, Process, SONPROC, SRUN, SessionRef, Thread, U8Word, pgfind, prfind,
-};
-use crate::sched::{FSCALE, FSHIFT, NOWAKE, PZERO};
-use crate::sig::{pgsignal, prsignal, sigismasked, sigpending};
-use crate::time::timeout::{KCLOCK_NONE, Timeout};
-use crate::tty::clist::Clist;
 use sysdefs::dev::termios::{
     _POSIX_VDISABLE, ALTWERASE, BRKINT, CEOT, CHWFLOW, CIGNORE, CLOCAL, CREAD, Cc, ECHO, ECHOCTL,
     ECHOE, ECHOK, ECHOKE, ECHONL, ECHOPRT, EXTPROC, FLUSHO, ICANON, ICRNL, IEXTEN, IGNBRK, IGNCR,
     IGNPAR, IMAXBEL, INLCR, INPCK, ISIG, ISTRIP, IUCLC, IXANY, IXOFF, IXON, MDMBUF, NCCS, NOFLSH,
     NOKERNINFO, OCRNL, OLCUC, ONLCR, ONLRET, ONOCR, ONOEOT, OPOST, OXTABS, PARMRK, PENDIN,
-    TIOCCBRK, TIOCCONS, TIOCDRAIN, TIOCEXCL, TIOCFLUSH, TIOCGETA, TIOCGETD, TIOCGSID, TIOCGTSTAMP,
-    TIOCGWINSZ, TIOCM_CAR, TIOCM_CTS, TIOCNXCL, TIOCOUTQ, TIOCSBRK, TIOCSCTTY, TIOCSETA, TIOCSETAF,
-    TIOCSETAW, TIOCSETD, TIOCSTART, TIOCSTAT, TIOCSTOP, TIOCSTSTAMP, TIOCSWINSZ, TOSTOP,
-    TTYDEFCHARS, Tcflag, Termios, Tstamps, VDISCARD, VDSUSP, VEOF, VEOL, VEOL2, VERASE, VINTR,
-    VKILL, VLNEXT, VMIN, VQUIT, VREPRINT, VSTART, VSTATUS, VSTOP, VSUSP, VTIME, VWERASE, Winsize,
-    XCASE, ctrl,
+    TIOCCBRK, TIOCCONS, TIOCDRAIN, TIOCEXCL, TIOCFLUSH, TIOCGETA, TIOCGETD, TIOCGPGRP, TIOCGSID,
+    TIOCGTSTAMP, TIOCGWINSZ, TIOCM_CAR, TIOCM_CTS, TIOCNXCL, TIOCOUTQ, TIOCSBRK, TIOCSCTTY,
+    TIOCSETA, TIOCSETAF, TIOCSETAW, TIOCSETD, TIOCSPGRP, TIOCSTART, TIOCSTAT, TIOCSTOP,
+    TIOCSTSTAMP, TIOCSWINSZ, TOSTOP, TTYDEFCHARS, Tcflag, Termios, Tstamps, VDISCARD, VDSUSP, VEOF,
+    VEOL, VEOL2, VERASE, VINTR, VKILL, VLNEXT, VMIN, VQUIT, VREPRINT, VSTART, VSTATUS, VSTOP,
+    VSUSP, VTIME, VWERASE, Winsize, XCASE, ctrl,
 };
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::dev::tty::{
     BACKSPACE, CONTROL, Itty, KERN_TTY_INFO, KERN_TTY_TKCANCC, KERN_TTY_TKNIN, KERN_TTY_TKNOUT,
     KERN_TTY_TKRAWCC, NEWLINE, OBUFSIZ, ORDINARY, Ptmget, RETURN, TAB, TS_ASLEEP, TS_ASYNC,
@@ -317,6 +286,41 @@ use sysdefs::dev::tty::{
     TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_CHARMASK, TTY_ERRORMASK, TTY_FE, TTY_PE, TTY_QUOTE,
     VTAB,
 };
+use sysdefs::file::event::{EV_EOF, EVFILT_EXCEPT, EVFILT_READ, EVFILT_WRITE};
+use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE};
+use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
+use sysdefs::fs::namei::{UNVEIL_READ, UNVEIL_WRITE};
+use sysdefs::proc::pledge::{PLEDGE_RPATH, PLEDGE_WPATH};
+use sysdefs::proc::proc_::{P_WEXIT, PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_PPWAIT, SONPROC, SRUN};
+use sysdefs::sig::signal::{
+    SIGHUP, SIGINFO, SIGINT, SIGIO, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
+};
+use sysdefs::time::time_::Timeval;
+
+use crate::assert::kpanic;
+use crate::base::sysctl::{SysctlNode, SysctlReq, rdquad, rdstruct};
+use crate::dev::conf::CharDevice;
+use crate::file::event::{
+    __EV_HUP, __EV_POLL, __EV_SELECT, FILTEROP_ISFD, Filter, Filterops, Knote,
+};
+use crate::file::select::{Selinfo, selwakeup};
+use crate::file::uio::UioMove;
+use crate::fs::lookup::{namei, ndinit};
+use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
+use crate::fs::spec::try_devsw;
+use crate::fs::subr::vrele;
+use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VREAD, vn_lock};
+use crate::fs::vops::{Cred, vop_access, vop_unlock};
+use crate::proc::resource::{Tusage, calctsru, tuagg_sumup};
+use crate::proc::{
+    I16Word, I32Word, I64Word, NO_PID, PgrpRef, ProcGlue, Process, SessionRef, Thread, U8Word,
+    pgfind, prfind,
+};
+use crate::sched::NOWAKE;
+use crate::sig::{pgsignal, prsignal, sigismasked, sigpending};
+use crate::time::clock::TimevalExt;
+use crate::time::timeout::{KCLOCK_NONE, Timeout};
+use crate::tty::clist::Clist;
 
 /// `IO_NDELAY` (`<sys/vnode.h>`): an I/O that must not block (`FNONBLOCK` on the file).
 pub const IO_NDELAY: i32 = 0x10;
@@ -3802,8 +3806,8 @@ enum Info {
         comm: crate::proc::Name,
         pid: Pid,
         state: &'static str,
-        utime: crate::time::clock::Timespec,
-        stime: crate::time::clock::Timespec,
+        utime: sysdefs::time::_time::Timespec,
+        stime: sysdefs::time::_time::Timespec,
         pctcpu: i64,
         rss: i64,
     },

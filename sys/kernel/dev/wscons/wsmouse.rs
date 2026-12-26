@@ -282,8 +282,10 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PZERO;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, minor};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 use sysdefs::dev::wscons::io::{
     WSCONS_EVENT_SYNC, WSCONS_EVENT_TOUCH_RESET, WSCONS_EVENT_TOUCH_WIDTH, WSMOUSE_COMPAT,
     WSMOUSE_NATIVE, WSMOUSECFG_DECELERATION, WSMOUSECFG_DX_MAX, WSMOUSECFG_DX_SCALE,
@@ -296,6 +298,7 @@ use sysdefs::dev::wscons::io::{
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
+use sysdefs::time::_time::Timespec;
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
@@ -328,11 +331,9 @@ use crate::fs::spec::{chr_major_of, try_devsw};
 use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::{PZERO, tsleep_nsec, wakeup_all};
+use crate::sched::{tsleep_nsec, wakeup_all};
 use crate::sig::sigio::{sigio_getown, sigio_setown};
-use crate::time::clock::Timespec;
 use crate::time::tc::getnanotime;
-use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `WSMOUSE_DEFAULT_PRESSURE`: drivers for touchpads that don't report pressure values can
 /// pass it to `wsmouse_touch` or `wsmouse_mtstate`. Use a synaptics-compatible value.

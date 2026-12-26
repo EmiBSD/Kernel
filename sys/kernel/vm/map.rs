@@ -525,11 +525,19 @@ use core::sync::atomic::{
 };
 
 use core::ptr::NonNull;
-use hal::arch::current::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 use hal::arch::current::vmparam::{
     BRKSIZ, MAXDSIZ, VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS, VM_MIN_KERNEL_ADDRESS,
 };
 use hal::cpu::intr::{IPL_NONE, IPL_VM, splassert};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
+use sysdefs::base::types::{Rlim, Vaddr};
+use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_MEMLOCK};
+use sysdefs::vm::mman::{
+    MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MAP_INHERIT_COPY, MAP_INHERIT_NONE,
+    MAP_INHERIT_SHARE, MAP_INHERIT_ZERO, MCL_CURRENT, MCL_FUTURE, PROT_EXEC, PROT_NONE, PROT_READ,
+    PROT_WRITE,
+};
 
 use hal::ds::owned::{OwnedEntry, OwnedList, OwnedTree, SecondaryEntry, SecondaryRef};
 use hal::mem::kmbuf::{KmBuf, PageKind, PageMemory};
@@ -545,13 +553,6 @@ use hal::sync::sleep::{INFSLP, PVM, cold, curproc_word, sched_pause, wakeup};
 use hal::vm::param::{atop, ptoa, round_page, trunc_page};
 use hal::vm::pmap::PmapRef;
 use hal::vm::uvmexp::UVMEXP;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::{Rlim, Vaddr};
-use sysdefs::vm::mman::{
-    MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MAP_INHERIT_COPY, MAP_INHERIT_NONE,
-    MAP_INHERIT_SHARE, MAP_INHERIT_ZERO, MCL_CURRENT, MCL_FUTURE, PROT_EXEC, PROT_NONE, PROT_READ,
-    PROT_WRITE,
-};
 
 use super::addr::{
     Selector, uaddr_kbootstrap, uaddr_rnd_create, uaddr_stack_brk_create, uvm_addr_destroy,
@@ -574,7 +575,6 @@ use super::km::{
 use super::object::ObjRef;
 use super::page::{Owner, PQ_ANON, unwired_by_copy, uvm_pagedeactivate};
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE};
-use super::proc::{RLIMIT_DATA, RLIMIT_MEMLOCK};
 use super::types::{
     PROT_MASK, UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_HOLE, UVM_FLAG_NOFAULT,
     UVM_FLAG_NOMERGE, UVM_FLAG_OVERLAY, UVM_FLAG_QUERY, UVM_FLAG_SIGALTSTACK, UVM_FLAG_STACK,
@@ -583,7 +583,7 @@ use super::types::{
 };
 use super::vnode::ratecheck;
 use crate::assert::{kassert, kdassert, kpanic};
-use crate::proc::resource::Rusage;
+use crate::proc::resource::RusageAtomic;
 use crate::proc::{ProcGlue, Thread};
 
 /// `VM_MAP_PAGEABLE`: ro: entries are pageable.
@@ -4101,7 +4101,7 @@ pub fn uvm_map_inentry<G: ProcGlue>(
             let report = InentryReport::of(&p, what, addr, ie, reason);
             crate::tty::uprintf(pr, format_args!("{report}"));
             pr.ps_acflag
-                .set(pr.ps_acflag.get() | crate::proc::acct::AMAP);
+                .set(pr.ps_acflag.get() | sysdefs::proc::acct::AMAP);
             // sv.sival_ptr = (void *)PROC_PC(p)
             let sv = sysdefs::sig::siginfo::Sigval::from_ptr(hal::cpu::trap::proc_pc());
             crate::sig::trapsignal(
@@ -4553,7 +4553,7 @@ fn uvm_map_pageable_wire<'a>(
     start_addr: usize,
     end_addr: usize,
     keep: bool,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> (Option<MapWriteGuard<'a>>, Result<(), Errno>) {
     // Wire pages in two passes:
     //
@@ -4739,7 +4739,7 @@ pub fn uvm_map_pageable(
     start: usize,
     end: usize,
     new_pageable: bool,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     let (start, end) = (trunc_page(start), round_page(end));
     pageable_checks(map, start, end)?;
@@ -4756,7 +4756,7 @@ pub fn uvm_map_pageable_locked(
     start: usize,
     end: usize,
     new_pageable: bool,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     let (start, end) = (trunc_page(start), round_page(end));
     pageable_checks(g.map(), start, end)?;
@@ -4773,7 +4773,7 @@ pub fn uvm_map_pageable_keep<'a>(
     start: usize,
     end: usize,
     new_pageable: bool,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> (MapWriteGuard<'a>, Result<(), Errno>) {
     let (start, end) = (trunc_page(start), round_page(end));
     if let Err(e) = pageable_checks(g.map(), start, end) {
@@ -4817,7 +4817,7 @@ fn uvm_map_pageable_core<'a>(
     end: usize,
     new_pageable: bool,
     keep: bool,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> (Option<MapWriteGuard<'a>>, Result<(), Errno>) {
     let map = g.map();
 
@@ -4921,7 +4921,7 @@ pub fn uvm_map_pageable_all(
     map: &VmMap,
     flags: i32,
     limit: usize,
-    ru: Option<&Rusage>,
+    ru: Option<&RusageAtomic>,
 ) -> Result<(), Errno> {
     kassert!(map.is_pageable());
     let mut g = map.lock();
@@ -5552,20 +5552,14 @@ fn uvm_map_protect_locked<'a, G: ProcGlue>(
     if opens
         && map.is_vmspace()
         && !data_limit_ok(
-            p.lim_cur(RLIMIT_DATA as usize),
+            p.lim_cur(RLIMIT_DATA),
             ptoa(dused),
             map.vm().vm_dused.load(Mem::Relaxed),
         )
     {
         return (g, Err(Errno::ENOMEM), etype);
     }
-    if wiring > 0
-        && !wire_limits_ok(
-            wiring,
-            map.pmap().wired_count(),
-            p.lim_cur(RLIMIT_MEMLOCK as usize),
-        )
-    {
+    if wiring > 0 && !wire_limits_ok(wiring, map.pmap().wired_count(), p.lim_cur(RLIMIT_MEMLOCK)) {
         return (g, Err(Errno::ENOMEM), etype);
     }
 
@@ -8228,7 +8222,7 @@ pub(crate) mod tests {
     /// `p`'s `RLIMIT_DATA` soft limit set to `cur`, as `setrlimit(2)` leaves it.
     fn data_limit(p: &Thread<crate::file::event::tests::Kg>, cur: u64) {
         let mut l = crate::proc::resource::Plimit::new();
-        l.pl_rlimit[RLIMIT_DATA as usize].rlim_cur = cur;
+        l.pl_rlimit[RLIMIT_DATA].rlim_cur = cur;
         drop(
             p.process()
                 .set_limit(crate::proc::resource::PlimitRef::new(l)),
@@ -8628,7 +8622,7 @@ pub(crate) mod tests {
         for r in &mut l.pl_rlimit {
             r.rlim_cur = u64::MAX;
         }
-        l.pl_rlimit[RLIMIT_MEMLOCK as usize].rlim_cur = lock;
+        l.pl_rlimit[RLIMIT_MEMLOCK].rlim_cur = lock;
         drop(
             p.process()
                 .set_limit(crate::proc::resource::PlimitRef::new(l)),
@@ -8806,7 +8800,7 @@ pub(crate) mod tests {
         ));
         assert_eq!((ie.start, ie.end), (stk, stk + len));
         assert!(hal::cpu::sig::take_sent().is_empty());
-        assert_eq!(pr.ps_acflag.get() & crate::proc::acct::AMAP, 0);
+        assert_eq!(pr.ps_acflag.get() & sysdefs::proc::acct::AMAP, 0);
 
         let bad = plain + PAGE_SIZE + 0x20;
         assert!(!uvm_map_inentry(
@@ -8824,7 +8818,7 @@ pub(crate) mod tests {
             (stk, stk + len),
             "a failure leaves the cache"
         );
-        assert_ne!(pr.ps_acflag.get() & crate::proc::acct::AMAP, 0, "AMAP");
+        assert_ne!(pr.ps_acflag.get() & sysdefs::proc::acct::AMAP, 0, "AMAP");
         let sent = hal::cpu::sig::take_sent();
         assert_eq!(sent.len(), 1, "SIGSEGV");
         assert_eq!(sent[0].sig, SIGSEGV);
@@ -11137,7 +11131,7 @@ pub(crate) mod tests {
         let vm = vmspace_with_anon(va, PAGE_SIZE);
         // The counters the caller names (the faulting thread's p_ru): a zero fill is a minor
         // fault, and maxrss follows the pmap's resident pages, in kilobytes.
-        let ru = crate::proc::resource::Rusage::new();
+        let ru = crate::proc::resource::RusageAtomic::new();
         uvm_fault(&vm.vm_map, va, VM_FAULT_INVALID, PROT_WRITE, Some(&ru)).expect("fault");
         assert_eq!(ru.ru_minflt.get(), 1, "ru_minflt");
         assert_eq!(ru.ru_majflt.get(), 0, "ru_majflt");

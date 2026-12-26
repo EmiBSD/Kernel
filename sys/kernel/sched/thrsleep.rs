@@ -120,6 +120,8 @@
 use crate::time::clock::TimespecExt;
 use core::pin::{Pin, pin};
 use core::ptr;
+use sysdefs::base::errno::Errno;
+use sysdefs::time::_time::Timespec;
 
 use hal::cpu::intr::IPL_MPFLOOR;
 use hal::cpu::thread::sched_lock;
@@ -128,11 +130,9 @@ use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::sleep::{INFSLP, PCATCH, PWAIT};
 use hal::sync::spinlock::{_ATOMIC_LOCK_UNLOCKED, AtomicLock};
 use hal::user::UserPtr;
-use sysdefs::base::errno::Errno;
 
 use crate::proc::{ProcGlue, Thread};
 use crate::sched::{sleep_finish, sleep_setup, wakeup_n_locked};
-use crate::time::clock::Timespec;
 use crate::time::clock_gettime;
 
 /// `TSLP_BUCKET_BITS`.
@@ -460,10 +460,11 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::proc::{P_INSCHED, Process, SSLEEP};
+    use crate::proc::Process;
     use crate::sched::tests::{SchedGlue, T, TABLES, VCPUS, run_as, setup, thread};
     use crate::testutil;
-    use crate::time::CLOCK_MONOTONIC;
+    use sysdefs::proc::proc_::{P_INSCHED, SSLEEP};
+    use sysdefs::time::_time::CLOCK_MONOTONIC;
 
     type G = SchedGlue;
 

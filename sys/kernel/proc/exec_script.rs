@@ -116,6 +116,7 @@
 use core::sync::atomic::Ordering;
 
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::MAXINTERP;
 use sysdefs::file::fcntl::{AT_FDCWD, FREAD};
 
 use crate::file::FileRef;
@@ -131,8 +132,6 @@ use crate::proc::{ProcGlue, Thread};
 pub const EXEC_SCRIPT_MAGIC: &[u8; EXEC_SCRIPT_MAGICLEN] = b"#!";
 /// `EXEC_SCRIPT_MAGICLEN`: the length of the magic.
 pub const EXEC_SCRIPT_MAGICLEN: usize = 2;
-/// `MAXINTERP` (`<sys/param.h>`): the longest interpreter line, with its magic and newline.
-pub const MAXINTERP: usize = 128;
 /// `EXEC_SCRIPT_HDRSZ`: the header the exec switch reads for a script: the magic, a space,
 /// the interpreter line (`MAXINTERP`) and its newline.
 pub const EXEC_SCRIPT_HDRSZ: usize = EXEC_SCRIPT_MAGICLEN + 1 + MAXINTERP + 1;
@@ -436,7 +435,7 @@ mod tests {
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
     use crate::proc::exec::testexec::{Fx, nid};
     use crate::proc::exec_elf::testelf;
-    use crate::proc::resource::RLIMIT_DATA;
+    use sysdefs::proc::resource::RLIMIT_DATA;
 
     fn parse(hdr: &[u8]) -> Result<(&[u8], Option<&[u8]>), Errno> {
         exec_script_parse(hdr).map(|l| (l.shellname, l.shellarg))

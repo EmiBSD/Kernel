@@ -120,20 +120,23 @@
 use hal::cpu::intr::IPL_NONE;
 use hal::sync::mutex::Mutexed;
 use hal::user::bytes_of;
+use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::file::uio::{UioRw, UioSeg};
 use sysdefs::net::mbuf::{MT_DATA, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{AF_INET, SO_BROADCAST, SO_RCVTIMEO, SOCK_DGRAM, SOL_SOCKET};
 use sysdefs::netinet::in_::{
     INADDR_ANY, IP_PORTRANGE, IP_PORTRANGE_DEFAULT, IP_PORTRANGE_LOW, IPPROTO_IP, IPPROTO_UDP,
     InAddr, SockaddrIn,
 };
+use sysdefs::time::time_::Timeval;
 
 use super::nfsm_subs::{XdrReader, XdrWriter, nfsm_rndup};
 use super::rpcv2::{RPC_REPLY, RPCAUTH_MAXSIZ, RPCAUTH_UNIX};
 use super::xdr_subs::txdr_unsigned;
 use crate::base::prf::printf;
 use crate::crypto::idgen::Idgen32Ctx;
-use crate::file::uio::{Uio, UioRw, UioSeg};
+use crate::file::uio::Uio;
 use crate::net::mbuf::{
     M_COPYALL, M_WAIT, MCLBYTES, Mbuf, MbufBox, m_adj, m_calchdrlen, m_cat, m_copym, m_get,
     m_gethdr,
@@ -143,8 +146,6 @@ use crate::net::socket::{
 };
 use crate::netinet::if_ether::InAddrFmt;
 use crate::proc::{ProcGlue, Thread};
-use crate::time::clock::Timeval;
-use sysdefs::base::errno::Errno;
 
 /// `PMAPPORT`: RPC definitions for the portmapper.
 pub const PMAPPORT: u16 = 111;
@@ -483,7 +484,7 @@ fn krpc_exchange<G: ProcGlue>(
         while secs > 0 {
             let mut from: Option<MbufBox> = None;
             let mut m: Option<MbufBox> = None;
-            let mut iov: [crate::file::uio::Iovec; 0] = [];
+            let mut iov: [sysdefs::file::uio::Iovec; 0] = [];
             let mut auio = Uio::<G> {
                 uio_iov: &mut iov,
                 uio_offset: 0,

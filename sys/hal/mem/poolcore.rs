@@ -130,7 +130,6 @@ use core::pin::{Pin, pin};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::assert::{hal_panic, kassert};
 use crate::cpu::intr::{IPL_HIGH, IPL_VM, splraise};
 use crate::ds::list::{List, ListEntry};
@@ -147,6 +146,7 @@ use crate::sync::once::OnceStatic;
 use crate::sync::rwlock::{Rwlocked, WriteGuard};
 use crate::sync::sleep::{PSWP, assertwaitok, wakeup_one};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pool::{KinfoPool, KinfoPoolCache, KinfoPoolCacheCpu};
 
 /// `POOL_WAIT_FREE`: a put frees an empty page over `pr_maxpages` that has been idle this long.

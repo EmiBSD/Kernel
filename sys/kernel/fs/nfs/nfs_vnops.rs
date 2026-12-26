@@ -171,12 +171,17 @@ use hal::random::arc4random_buf;
 use hal::sync::klock;
 use hal::sync::sleep::{INFSLP, PCATCH};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{DEV_BSIZE, MAXPATHLEN, PAGE_SIZE};
 use sysdefs::base::syslimits::{LINK_MAX, NAME_MAX};
 use sysdefs::base::types::{Daddr, Register, major, minor};
 use sysdefs::file::dirent::{DT_UNKNOWN, Dirent, dirent_recsize, iftodt};
+use sysdefs::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_LINK, NOTE_TRUNCATE, NOTE_WRITE};
 use sysdefs::file::fcntl::{FREAD, FWRITE, Flock, O_EXCL};
-use sysdefs::fs::mount::{MNT_RDONLY, MNT_WAIT};
+use sysdefs::file::uio::UioRw;
+use sysdefs::fs::mount::{
+    MNT_RDONLY, MNT_WAIT, NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3,
+    NFSMNT_RDIRPLUS,
+};
 use sysdefs::proc::unistd::{
     _PC_2_SYMLINKS, _PC_ALLOC_SIZE_MIN, _PC_CHOWN_RESTRICTED, _PC_FILESIZEBITS, _PC_LINK_MAX,
     _PC_NAME_MAX, _PC_NO_TRUNC, _PC_REC_INCR_XFER_SIZE, _PC_REC_MAX_XFER_SIZE,
@@ -214,8 +219,7 @@ use super::nfsproto::{
 use super::xdr_subs::{fxdr_hyper, fxdr_unsigned, txdr_hyper, txdr_unsigned};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
-use crate::file::event::{NOTE_ATTRIB, NOTE_DELETE, NOTE_LINK, NOTE_TRUNCATE, NOTE_WRITE};
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::file::{FileGlue, LockOwner};
 use crate::fs::bio::{
     BCSTATS, DirtyPick, DirtyScan, biodone, biowait, brelse, buf_undirty_done, buf_undirty_output,
@@ -231,7 +235,6 @@ use crate::fs::getcwd::M_TEMP;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{lookup_dotdot, lookup_relock};
 use crate::fs::mount::Mount;
-use crate::fs::namei::MAXPATHLEN;
 use crate::fs::namei::{
     CREATE, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK, RENAME,
     SAVENAME, WANTPARENT,
@@ -250,10 +253,6 @@ use crate::proc::cred::{CredRef, Ucred, crdup};
 use crate::proc::{ProcGlue, Thread};
 use crate::time::tc::{getnanotime, gettime};
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
-use sysdefs::base::param::DEV_BSIZE;
-use sysdefs::fs::mount::{
-    NFSMNT_GOTFSINFO, NFSMNT_HASWRITEVERF, NFSMNT_INT, NFSMNT_NFSV3, NFSMNT_RDIRPLUS,
-};
 
 /// `NFSV3_WCCRATTR`: `*flagp` of `nfsm_wcc_data`: answer the post-op attribute flag.
 const NFSV3_WCCRATTR: i32 = 0;
@@ -3155,7 +3154,7 @@ fn readdirplus_pack<G: ProcGlue>(
                             }
                             let vtype = np.n_vattr.read().va_type;
                             pack.set_type(iftodt(vttoif(vtype)));
-                            if pack.name().len() <= crate::fs::namei::NAMECACHE_MAXLEN {
+                            if pack.name().len() <= sysdefs::fs::namei::NAMECACHE_MAXLEN {
                                 cache_purge(vp);
                                 nfs_cache_enter(vp, dnp, Some(np), pack.name());
                             }
@@ -4573,7 +4572,6 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::file::uio::Iovec;
     use crate::fs::namei::Componentname;
     use crate::fs::nfs::nfs_subs::nfs_vfs_init;
     use crate::fs::nfs::nfsproto::{NFDIR, NFLNK, NFREG};
@@ -4582,6 +4580,7 @@ mod tests {
     use crate::fs::testfs::{lock_pairs, watch_locks};
     use crate::fs::vnode::IO_PAGER;
     use crate::net::mbuf::MBUFPL;
+    use sysdefs::file::uio::Iovec;
     use sysdefs::net::socket::SOCK_DGRAM;
 
     /// The silly name is `.nfs` and the two words in upper-case hex, 20 bytes.
@@ -4792,7 +4791,7 @@ mod tests {
         let dnp = nfs_nget(fx.mp, &ROOTFH).expect("the root");
         nfstov(&dnp).set_vtype(VDIR);
         // The modification time the servers' directory attributes carry.
-        let _ = dnp.n_mtime.replace(crate::time::clock::Timespec {
+        let _ = dnp.n_mtime.replace(sysdefs::time::_time::Timespec {
             tv_sec: 1000,
             tv_nsec: 0,
         });
@@ -5460,8 +5459,8 @@ mod tests {
                 uio_iov: &mut iov,
                 uio_offset: 250,
                 uio_resid: 200,
-                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
-                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: sysdefs::file::uio::UioRw::UIO_WRITE,
                 uio_procp: Some(nt.fx.user),
             };
             let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));
@@ -5525,8 +5524,8 @@ mod tests {
                 uio_iov: &mut iov,
                 uio_offset: 250,
                 uio_resid: 200,
-                uio_segflg: crate::file::uio::UioSeg::UIO_USERSPACE,
-                uio_rw: crate::file::uio::UioRw::UIO_WRITE,
+                uio_segflg: sysdefs::file::uio::UioSeg::UIO_USERSPACE,
+                uio_rw: sysdefs::file::uio::UioRw::UIO_WRITE,
                 uio_procp: Some(nt.fx.user),
             };
             let backout = crate::fs::vnops::CopyBackout::arm(Some(nt.fx.user));
@@ -5568,7 +5567,7 @@ mod tests {
         let nt = setup(NFSMNT_NFSV3 | NFSMNT_GOTFSINFO);
         let np = file(&nt, 0);
         let vp = nfstov(&np);
-        let _ = np.n_mtime.replace(crate::time::clock::Timespec {
+        let _ = np.n_mtime.replace(sysdefs::time::_time::Timespec {
             tv_sec: 1000,
             tv_nsec: 0,
         });

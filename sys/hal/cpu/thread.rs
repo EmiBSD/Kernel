@@ -494,10 +494,6 @@ pub fn boot_uarea<T: ThreadLayout>(t: Pin<&'static T>) {
     crate::arch::current::switch::set_boot_pcb();
 }
 
-/// `SONPROC`: the `p_stat` the switch stores in the new thread's slot (`<sys/proc.h>`; the
-/// kernel's `proc.rs` asserts it equals its own).
-pub const SONPROC: u8 = 7;
-
 /// A thread's context state (E6): no frame on its u-area yet.
 pub const CTX_NONE: u8 = 0;
 /// Its first frames built (`thread_setup`, `thread_restart`), never run.

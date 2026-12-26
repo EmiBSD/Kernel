@@ -42,9 +42,9 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
 
-use crate::arch::current::param::PAGE_SIZE;
 use crate::mem::kmem::Kmem;
 use sysdefs::base::malloc::{M_CANFAIL, M_NOWAIT, M_TEMP, M_ZERO};
+use sysdefs::base::param::PAGE_SIZE;
 
 /// The `GlobalAlloc` over an allocator: the kernel's, or a test's own.
 struct KernelAllocator(&'static Kmem);

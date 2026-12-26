@@ -138,6 +138,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::rwlock::ExclGuarded;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::net::pfvar::{
     PF_REASS_ENABLED, PF_SOURCELIM_ID_MAX, PF_SOURCELIM_ID_MIN, PF_STATELIM_ID_MAX,
     PF_STATELIM_ID_MIN, PF_STATELIM_LIMIT_MAX, PF_STATELIM_LIMIT_MIN, PfAddr, PfStatusWire,
@@ -145,7 +146,6 @@ use sysdefs::net::pfvar::{
 };
 
 use crate::assert::kpanic;
-use crate::base::log::LOG_ERR;
 use crate::dev::rnd::arc4random;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::limiter::{pf_source_untable, pf_sourcelim_find, pf_statelim_find};

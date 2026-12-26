@@ -200,26 +200,27 @@ use crate::file::LockOwner;
 use core::any::TypeId;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
-use sysdefs::base::param::DEV_BSHIFT;
-use sysdefs::file::stat;
-
-use hal::ds::link::Link;
-use hal::ds::list::ListEntry;
-use hal::mem::pool::PoolArc;
-use hal::user::AbiBytes;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{DEV_BSHIFT, NODEV};
 use sysdefs::base::syslimits::{LINK_MAX, MAX_CANON, MAX_INPUT};
 use sysdefs::base::types::{Daddr, Dev, Register, major, makedev, minor};
 use sysdefs::dev::disklabel::{Disklabel, FS_BSDFFS, Partition, diskpart};
 use sysdefs::dev::dkio::DIOCGDINFO;
 use sysdefs::file::fcntl::{FREAD, FWRITE, Flock};
+use sysdefs::file::stat;
+use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::{MNT_NODEV, MNT_WAIT};
 use sysdefs::proc::unistd::{
     _PC_CHOWN_RESTRICTED, _PC_LINK_MAX, _PC_MAX_CANON, _PC_MAX_INPUT, _PC_TIMESTAMP_RESOLUTION,
     _PC_VDISABLE, _POSIX_VDISABLE,
 };
 
-use super::bio::{self, DirtyPick, DirtyScan, NODEV};
+use hal::ds::link::Link;
+use hal::ds::list::ListEntry;
+use hal::mem::pool::PoolArc;
+use hal::user::AbiBytes;
+
+use super::bio::{self, DirtyPick, DirtyScan};
 use super::buf::{B_BUSY, B_DELWRI, Buf, BufRef, MAXPHYS};
 use super::default;
 use super::mount::Mount;
@@ -238,7 +239,7 @@ use crate::dev::conf::{BlockDevice, CharDevice, NotDef};
 pub use crate::dev::conf::{D_CLONE, D_DISK, D_TTY};
 use crate::file::FileGlue;
 use crate::file::event::{__EV_POLL, __EV_SELECT, Knote, seltrue_kqfilter};
-use crate::file::uio::{Uio, UioRw};
+use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread};
 
 /// `CLONE_SHIFT`: we use the upper 16 bits of the minor to record the clone instance. This
@@ -1562,12 +1563,12 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use super::*;
-    use crate::file::uio::{Iovec, UioRw, UioSeg};
     use crate::fs::subr::getnewvnode_id;
     use crate::fs::testfs::{TestGlue, setup_root};
     use crate::fs::ufs::ffs::testffs::{self, attach, crafted, devvp, pattern, set_disk};
     use crate::fs::vnode::{LK_EXCLUSIVE, LK_RETRY, VT_NON, VopsId, vn_lock};
     use crate::fs::vops::vop_unlock;
+    use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 
     #[test]
     fn a_cloning_device_s_aliases_share_its_bitmap() {

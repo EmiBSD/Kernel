@@ -124,13 +124,13 @@ use core::mem::offset_of;
 use super::include::_types::_STACKALIGNBYTES;
 use super::include::armreg::{PSR_BTYPE, PSR_F, PSR_I, PSR_M_EL0t, PSR_M_MASK};
 use super::include::frame::{Sigframe, Trapframe};
-use super::include::param::PAGE_MASK;
 use super::include::signal::Sigcontext;
 use crate::cpu::sig::{SigDelivery, SigreturnError};
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use crate::user::UserPtr;
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_MASK;
 use sysdefs::base::types::Register;
 use sysdefs::sig::signal::SS_DISABLE;
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]

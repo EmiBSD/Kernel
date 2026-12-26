@@ -282,7 +282,6 @@
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE};
 use hal::ds::list::{List, ListEntry};
 use hal::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -292,6 +291,8 @@ use hal::sync::rwlock::{RW_NOSLEEP, RW_WRITE, Rwlocked, Witness, WriteWitness};
 use hal::sync::sleep::{INFSLP, PVM, sched_pause, tsleep_nsec, wakeup};
 use hal::vm::param::{round_page, trunc_page};
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::{MAXBSIZE, PAGE_SHIFT, PAGE_SIZE};
+use sysdefs::file::uio::UioRw;
 use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 use super::object::{ObjKind, ObjRef, Object, pagewait_relock, slot_page};
@@ -301,8 +302,8 @@ use super::page::{
     uvm_pagedequeue, uvm_pagefree, uvm_pagelookup, uvm_pagewait,
 };
 use super::pager::{
-    MAXBSIZE, PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_DOACTCLUST, PGO_FREE, PGO_LOCKED,
-    PGO_NOWAIT, PGO_PDFREECLUST, PGO_SYNCIO, PageSlot, UVMPAGER_MAPIN_READ, UVMPAGER_MAPIN_WAITOK,
+    PGO_ALLPAGES, PGO_CLEANIT, PGO_DEACTIVATE, PGO_DOACTCLUST, PGO_FREE, PGO_LOCKED, PGO_NOWAIT,
+    PGO_PDFREECLUST, PGO_SYNCIO, PageSlot, UVMPAGER_MAPIN_READ, UVMPAGER_MAPIN_WAITOK,
     UVMPAGER_MAPIN_WRITE, VM_PAGER_AGAIN, VM_PAGER_BAD, VM_PAGER_ERROR, VM_PAGER_OK, VM_PAGER_PEND,
     VM_PAGER_UNLOCK, uvm_pager_put, uvm_pagermapin, uvm_pagermapout,
 };
@@ -536,15 +537,6 @@ impl Uvn {
     fn flags_chan(&self) -> *const () {
         ptr::from_ref(&self.flags).cast()
     }
-}
-
-/// Which way `uvn_io` moves the bytes (`UIO_READ`, `UIO_WRITE`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UioRw {
-    /// `UIO_READ`: from the vnode into the pages.
-    Read,
-    /// `UIO_WRITE`: from the pages to the vnode.
-    Write,
 }
 
 /// `enum vtype` (`<sys/vnode.h>`), as `mmap(2)` asks it of a vnode ([`VnodeOps::vtype`]):
@@ -1418,7 +1410,7 @@ pub fn uvn_put(
         return VM_PAGER_AGAIN;
     }
 
-    let retval = uvn_io(uvn, w, &pps[..npages as usize], flags, UioRw::Write);
+    let retval = uvn_io(uvn, w, &pps[..npages as usize], flags, UioRw::UIO_WRITE);
 
     // what is known of the pages now. of a cluster without room for some page nothing is, until
     // each has been tried.
@@ -1624,7 +1616,13 @@ pub fn uvn_get_sync(
         } else {
             PGO_SYNCIO | PGO_NOWAIT
         };
-        let result = uvn_io(uvn, &mut w, &[PageSlot::Page(ptmp)], ioflags, UioRw::Read);
+        let result = uvn_io(
+            uvn,
+            &mut w,
+            &[PageSlot::Page(ptmp)],
+            ioflags,
+            UioRw::UIO_READ,
+        );
 
         // I/O done. AGAIN is the vnode's lock, another's (or, with PGO_NOWAIT, any wait).
         if result != VM_PAGER_OK {
@@ -1708,7 +1706,7 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
     loop {
         // the vnode is being recycled by the thread that has it locked: a get is made again
         // when that is over, as one that finds the lock taken (`## Deviations`).
-        if rw == UioRw::Read && uvn.flags() & UVM_VNODE_VNISLOCKED != 0 {
+        if rw == UioRw::UIO_READ && uvn.flags() & UVM_VNODE_VNISLOCKED != 0 {
             return VM_PAGER_AGAIN;
         }
         if uvn.flags() & UVM_VNODE_IOSYNC == 0 {
@@ -1727,7 +1725,7 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
     }
 
     // first try and map the pages in (without waiting)
-    let mapinflags = if rw == UioRw::Read {
+    let mapinflags = if rw == UioRw::UIO_READ {
         UVMPAGER_MAPIN_READ
     } else {
         UVMPAGER_MAPIN_WRITE
@@ -1776,7 +1774,7 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
                 return Err(e);
             }
             // NOTE: vnode now locked!
-            let result = if rw == UioRw::Read {
+            let result = if rw == UioRw::UIO_READ {
                 vn.read(file_offset, &mut kva.as_slice_mut()[..wanted], 0)
             } else {
                 let mut ioflag = IO_PAGER;
@@ -1805,11 +1803,11 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
         let result = result.and_then(|got| {
             if wanted != 0 && got == 0 {
                 Err(Errno::EIO) // XXX: error?
-            } else if got < wanted && rw == UioRw::Write {
+            } else if got < wanted && rw == UioRw::UIO_WRITE {
                 // it ended at the writer's limit (`vn_fsizechk`), where the next one fails
                 Err(Errno::EFBIG)
             } else {
-                if got < PAGE_SIZE * npages && rw == UioRw::Read {
+                if got < PAGE_SIZE * npages && rw == UioRw::UIO_READ {
                     kva.as_slice_mut()[got..].fill(0);
                 }
                 Ok(())
@@ -1829,19 +1827,19 @@ fn uvn_io(uvn: &Uvn, w: &mut WriteWitness<'_>, pps: &[PageSlot], flags: i32, rw:
 
     match result {
         Ok(()) => VM_PAGER_OK,
-        Err(_) if vnbusy && rw == UioRw::Write => {
+        Err(_) if vnbusy && rw == UioRw::UIO_WRITE => {
             kassert!(flags & PGO_NOWAIT != 0);
             VM_PAGER_VNBUSY
         }
-        Err(Errno::EBUSY) if rw == UioRw::Read => {
+        Err(Errno::EBUSY) if rw == UioRw::UIO_READ => {
             kassert!(flags & PGO_NOWAIT != 0);
             VM_PAGER_AGAIN
         }
         // whoever writes is told, also when the machine is going down: it may be the thread that
         // takes it down (`## Deviations`).
-        Err(Errno::ENOSPC | Errno::EDQUOT) if rw == UioRw::Write => VM_PAGER_NOSPC,
-        Err(e) if rw == UioRw::Write && is_the_writers(e) => VM_PAGER_WRITER,
-        Err(_) if rw == UioRw::Write => VM_PAGER_ERROR,
+        Err(Errno::ENOSPC | Errno::EDQUOT) if rw == UioRw::UIO_WRITE => VM_PAGER_NOSPC,
+        Err(e) if rw == UioRw::UIO_WRITE && is_the_writers(e) => VM_PAGER_WRITER,
+        Err(_) if rw == UioRw::UIO_WRITE => VM_PAGER_ERROR,
         Err(_) => {
             if crate::base::reboot::rebooting() {
                 kernel_lock();

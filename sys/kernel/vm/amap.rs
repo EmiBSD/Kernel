@@ -143,12 +143,12 @@
 use core::mem;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::arch::current::param::{PAGE_SHIFT, PAGE_SIZE};
 use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, M_WAITOK, MArray};
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PR_WAITOK, PoolArc, PoolBox, TypedPool};
 use hal::sync::rwlock::{Guarded, RW_WRITE, SharedRwlock, Witness, WriteWitness};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 use sysdefs::vm::mman::PROT_NONE;
 
 use super::anon::{AnonRef, uvm_analloc, uvm_anfree, uvm_anon_pagein};

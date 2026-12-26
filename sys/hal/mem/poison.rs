@@ -52,7 +52,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::arch::current::param::PAGE_SIZE;
+use sysdefs::base::param::PAGE_SIZE;
 
 /// `POISON0`.
 const POISON0: u32 = 0xdead_beef;

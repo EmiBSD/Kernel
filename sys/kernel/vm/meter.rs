@@ -94,6 +94,7 @@ use hal::sync::mutex::Mutexed;
 use hal::user::bytes_of;
 use hal::vm::uvmexp::{UVMEXP, UvmExpCounters, counters_read};
 use sysdefs::base::errno::Errno;
+use sysdefs::proc::proc_::{SIDL, SONPROC, SRUN, SSLEEP, SSTOP};
 use sysdefs::vm::uvmexp::{
     UvmexpCopy, VM_ANONMIN, VM_LOADAVG, VM_MALLOC_CONF, VM_MAXSLP, VM_METER, VM_NKMEMPAGES,
     VM_PSSTRINGS, VM_SWAPENCRYPT, VM_USPACE, VM_UVMEXP, VM_VNODEMIN, VM_VTEXTMIN,
@@ -112,22 +113,11 @@ use crate::proc::{ProcGlue, Thread};
 /// patience and other factors which don't really change over time.
 pub const MAXSLP: i32 = 20;
 
-/// `SIDL`: thread being created by fork (`<sys/proc.h>`).
-pub const SIDL: i32 = 1;
-/// `SRUN`: currently runnable.
-pub const SRUN: i32 = 2;
-/// `SSLEEP`: sleeping on an address.
-pub const SSLEEP: i32 = 3;
-/// `SSTOP`: debugging or suspension.
-pub const SSTOP: i32 = 4;
-/// `SONPROC`: thread is currently on a CPU.
-pub const SONPROC: i32 = 7;
-
 /// What `uvm_total` reads of one thread of `allproc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcState {
     /// `p_stat`.
-    pub stat: i32,
+    pub stat: u8,
     /// `p == p->p_cpu->ci_schedstate.spc_idleproc`.
     pub idle: bool,
 }
@@ -164,7 +154,10 @@ pub fn uvm_sysctl<G: ProcGlue>(
     match top {
         VM_LOADAVG => rdstruct(
             req,
-            &loadavg_bytes((crate::sched::averunnable(), i64::from(crate::sched::FSCALE))),
+            &loadavg_bytes((
+                crate::sched::averunnable(),
+                i64::from(sysdefs::base::param::FSCALE),
+            )),
         ),
 
         VM_METER => rdstruct(req, &vmtotal_bytes(&uvm_total::<G>())),
@@ -282,7 +275,7 @@ pub fn uvm_total<G: ProcGlue>() -> Vmtotal {
     let r = hal::sync::klock::reader();
     for p in G::tables().allproc.iter(&r) {
         let state = ProcState {
-            stat: i32::from(p.stat()),
+            stat: p.stat(),
             idle: crate::sched::is_idle_thread(p),
         };
         total_count(&mut total, state);

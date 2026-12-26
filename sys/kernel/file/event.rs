@@ -224,6 +224,8 @@
 //!   vnode, which is never freed and so needs no count ([`Knote::set_hook_vnode`],
 //!   [`Knote::hook_vnode`]: N5.5a3's UFS filters, whose inode a count would keep past its
 //!   reclaim).
+//! - N9.0.10b: what `<sys/event.h>` shows a program (`struct kevent`, `EVFILT_*`, `EV_*`,
+//!   `NOTE_*`) is `sysdefs::file::event`'s; what it keeps under `_KERNEL` stays here.
 
 use crate::time::clock::TimespecExt;
 use core::cell::Cell;
@@ -231,7 +233,24 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, Ordering};
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::Pid;
+use sysdefs::file::event::{
+    EV_ADD, EV_CLEAR, EV_DELETE, EV_DISABLE, EV_DISPATCH, EV_ENABLE, EV_EOF, EV_ERROR, EV_FLAG1,
+    EV_ONESHOT, EV_RECEIPT, EV_SYSFLAGS, EVFILT_EXCEPT, EVFILT_READ, EVFILT_SYSCOUNT, EVFILT_WRITE,
+    Kevent, NOTE_ABSTIME, NOTE_CHILD, NOTE_EXEC, NOTE_EXIT, NOTE_FFAND, NOTE_FFCOPY,
+    NOTE_FFCTRLMASK, NOTE_FFLAGSMASK, NOTE_FFNOP, NOTE_FFOR, NOTE_FORK, NOTE_MSECONDS,
+    NOTE_NSECONDS, NOTE_PCTRLMASK, NOTE_SECONDS, NOTE_TRACK, NOTE_TRACKERR, NOTE_TRIGGER,
+    NOTE_USECONDS,
+};
+use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC};
+use sysdefs::file::filedesc::UF_EXCLOSE;
+use sysdefs::file::stat::{S_IFIFO, Stat};
+use sysdefs::proc::pledge::PLEDGE_PROC;
+use sysdefs::proc::proc_::PS_EXITING;
+use sysdefs::proc::wait::w_exitcode;
 use sysdefs::sig::signal::NSIG;
+use sysdefs::time::_time::Timespec;
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_SOFTCLOCK};
 use hal::ds::link::Link;
@@ -245,143 +264,22 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Divisible, Guarded, RW_WRITE, RawRwlock, Witness};
 use hal::sync::sleep::{INFSLP, PCATCH};
 use hal::user::UserPtr;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Pid;
-use sysdefs::file::fcntl::{FNONBLOCK, FREAD, FWRITE, O_CLOEXEC};
-use sysdefs::file::stat::{S_IFIFO, Stat};
-use sysdefs::proc::pledge::PLEDGE_PROC;
-use sysdefs::proc::wait::w_exitcode;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::task::{SYSTQMP, Task, task_add, taskq_del_barrier};
-use crate::file::descrip::{
-    FdRef, UF_EXCLOSE, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock,
-};
+use crate::file::descrip::{FdRef, fd_checkclosed, fd_getfile, fdinsert, fdpassertlocked, fdplock};
 use crate::file::uio::Uio;
 use crate::file::{DTYPE_KQUEUE, File, FileGlue, FileOps, FileRef, FileSlot};
 use crate::proc::pledge::{pledge_fail, pledged};
 use crate::proc::{
-    I16Word, I64Word, PID_MAX, PS_EXITING, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word,
-    UidCounts, UsizeWord, prfind, uid_counts,
+    I16Word, I64Word, PID_MAX, ProcGlue, Process, ProcessRef, Thread, U16Word, U32Word, UidCounts,
+    UsizeWord, prfind, uid_counts,
 };
-use crate::time::clock::{self, Timespec};
+use crate::time::clock;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 
 /// The file glue of a process glue's threads.
 type Files<G> = <G as ProcGlue>::FileGlue;
-
-/// `EVFILT_READ`.
-pub const EVFILT_READ: i16 = -1;
-/// `EVFILT_WRITE`.
-pub const EVFILT_WRITE: i16 = -2;
-/// `EVFILT_AIO`: attached to aio requests.
-pub const EVFILT_AIO: i16 = -3;
-/// `EVFILT_VNODE`: attached to vnodes.
-pub const EVFILT_VNODE: i16 = -4;
-/// `EVFILT_PROC`: attached to struct process.
-pub const EVFILT_PROC: i16 = -5;
-/// `EVFILT_SIGNAL`: attached to struct process.
-pub const EVFILT_SIGNAL: i16 = -6;
-/// `EVFILT_TIMER`: timers.
-pub const EVFILT_TIMER: i16 = -7;
-/// `EVFILT_DEVICE`: devices.
-pub const EVFILT_DEVICE: i16 = -8;
-/// `EVFILT_EXCEPT`: exceptional conditions.
-pub const EVFILT_EXCEPT: i16 = -9;
-/// `EVFILT_USER`: user event.
-pub const EVFILT_USER: i16 = -10;
-/// `EVFILT_SYSCOUNT`.
-pub const EVFILT_SYSCOUNT: i32 = 10;
-
-/// `EV_ADD`: add event to kq (implies enable).
-pub const EV_ADD: u16 = 0x0001;
-/// `EV_DELETE`: delete event from kq.
-pub const EV_DELETE: u16 = 0x0002;
-/// `EV_ENABLE`: enable event.
-pub const EV_ENABLE: u16 = 0x0004;
-/// `EV_DISABLE`: disable event (not reported).
-pub const EV_DISABLE: u16 = 0x0008;
-/// `EV_ONESHOT`: only report one occurrence.
-pub const EV_ONESHOT: u16 = 0x0010;
-/// `EV_CLEAR`: clear event state after reporting.
-pub const EV_CLEAR: u16 = 0x0020;
-/// `EV_RECEIPT`: force `EV_ERROR` on success, data=0.
-pub const EV_RECEIPT: u16 = 0x0040;
-/// `EV_DISPATCH`: disable event after reporting.
-pub const EV_DISPATCH: u16 = 0x0080;
-/// `EV_SYSFLAGS`: reserved by system.
-pub const EV_SYSFLAGS: u16 = 0xf800;
-/// `EV_FLAG1`: filter-specific flag.
-pub const EV_FLAG1: u16 = 0x2000;
-/// `EV_EOF`: EOF detected.
-pub const EV_EOF: u16 = 0x8000;
-/// `EV_ERROR`: error, data contains errno.
-pub const EV_ERROR: u16 = 0x4000;
-
-/// `NOTE_LOWAT`: low water mark.
-pub const NOTE_LOWAT: u32 = 0x0001;
-/// `NOTE_EOF`: return on EOF.
-pub const NOTE_EOF: u32 = 0x0002;
-/// `NOTE_OOB`: OOB data on a socket.
-pub const NOTE_OOB: u32 = 0x0004;
-/// `NOTE_DELETE`: vnode was removed.
-pub const NOTE_DELETE: u32 = 0x0001;
-/// `NOTE_WRITE`: data contents changed.
-pub const NOTE_WRITE: u32 = 0x0002;
-/// `NOTE_EXTEND`: size increased.
-pub const NOTE_EXTEND: u32 = 0x0004;
-/// `NOTE_ATTRIB`: attributes changed.
-pub const NOTE_ATTRIB: u32 = 0x0008;
-/// `NOTE_LINK`: link count changed.
-pub const NOTE_LINK: u32 = 0x0010;
-/// `NOTE_RENAME`: vnode was renamed.
-pub const NOTE_RENAME: u32 = 0x0020;
-/// `NOTE_REVOKE`: vnode access was revoked.
-pub const NOTE_REVOKE: u32 = 0x0040;
-/// `NOTE_TRUNCATE`: vnode was truncated.
-pub const NOTE_TRUNCATE: u32 = 0x0080;
-/// `NOTE_EXIT`: process exited.
-pub const NOTE_EXIT: u32 = 0x8000_0000;
-/// `NOTE_FORK`: process forked.
-pub const NOTE_FORK: u32 = 0x4000_0000;
-/// `NOTE_EXEC`: process exec'd.
-pub const NOTE_EXEC: u32 = 0x2000_0000;
-/// `NOTE_PCTRLMASK`: mask for hint bits.
-pub const NOTE_PCTRLMASK: u32 = 0xf000_0000;
-/// `NOTE_PDATAMASK`: mask for pid.
-pub const NOTE_PDATAMASK: u32 = 0x000f_ffff;
-/// `NOTE_TRACK`: follow across forks.
-pub const NOTE_TRACK: u32 = 0x0000_0001;
-/// `NOTE_TRACKERR`: could not track child.
-pub const NOTE_TRACKERR: u32 = 0x0000_0002;
-/// `NOTE_CHILD`: am a child process.
-pub const NOTE_CHILD: u32 = 0x0000_0004;
-/// `NOTE_CHANGE`: device change event.
-pub const NOTE_CHANGE: u32 = 0x0000_0001;
-/// `NOTE_MSECONDS`: data is milliseconds.
-pub const NOTE_MSECONDS: u32 = 0x0000_0000;
-/// `NOTE_SECONDS`: data is seconds.
-pub const NOTE_SECONDS: u32 = 0x0000_0001;
-/// `NOTE_USECONDS`: data is microseconds.
-pub const NOTE_USECONDS: u32 = 0x0000_0002;
-/// `NOTE_NSECONDS`: data is nanoseconds.
-pub const NOTE_NSECONDS: u32 = 0x0000_0003;
-/// `NOTE_ABSTIME`: timeout is absolute.
-pub const NOTE_ABSTIME: u32 = 0x0000_0010;
-/// `NOTE_FFNOP`: ignore input fflags.
-pub const NOTE_FFNOP: u32 = 0x0000_0000;
-/// `NOTE_FFAND`: AND fflags.
-pub const NOTE_FFAND: u32 = 0x4000_0000;
-/// `NOTE_FFOR`: OR fflags.
-pub const NOTE_FFOR: u32 = 0x8000_0000;
-/// `NOTE_FFCOPY`: copy fflags.
-pub const NOTE_FFCOPY: u32 = 0xc000_0000;
-/// `NOTE_FFCTRLMASK`: masks for operations.
-pub const NOTE_FFCTRLMASK: u32 = 0xc000_0000;
-/// `NOTE_FFLAGSMASK`.
-pub const NOTE_FFLAGSMASK: u32 = 0x00ff_ffff;
-/// `NOTE_TRIGGER`: trigger the event.
-pub const NOTE_TRIGGER: u32 = 0x0100_0000;
 
 /// `__EV_SELECT`: match behavior of select (kernel only).
 pub const __EV_SELECT: u16 = 0x0800;
@@ -456,65 +354,6 @@ const SEC_NSEC: u64 = 1_000_000_000;
 
 /// `NOTE_TIMER_UNITMASK`: the unit bits of an `EVFILT_TIMER`'s `fflags`.
 const NOTE_TIMER_UNITMASK: u32 = NOTE_SECONDS | NOTE_MSECONDS | NOTE_USECONDS | NOTE_NSECONDS;
-
-/// `struct kevent`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Kevent {
-    /// `ident`: identifier for this event.
-    pub ident: usize,
-    /// `filter`: filter for event.
-    pub filter: i16,
-    /// `flags`: action flags for kqueue.
-    pub flags: u16,
-    /// `fflags`: filter flag value.
-    pub fflags: u32,
-    /// `data`: filter data value.
-    pub data: i64,
-    /// `udata`: opaque user data identifier (a user pointer the kernel never follows).
-    pub udata: usize,
-}
-
-sysdefs::abi_pod!(Kevent {
-    ident: usize,
-    filter: i16,
-    flags: u16,
-    fflags: u32,
-    data: i64,
-    udata: usize
-});
-
-/// `EV_SET(kevp, a, b, c, d, e, f)`.
-pub const fn ev_set(
-    ident: usize,
-    filter: i16,
-    flags: u16,
-    fflags: u32,
-    data: i64,
-    udata: usize,
-) -> Kevent {
-    Kevent {
-        ident,
-        filter,
-        flags,
-        fflags,
-        data,
-        udata,
-    }
-}
-
-/// `struct timespec` as `kevent(2)` reads it from userland.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct UserTimespec {
-    tv_sec: i64,
-    tv_nsec: i64,
-}
-
-sysdefs::abi_pod!(UserTimespec {
-    tv_sec: i64,
-    tv_nsec: i64
-});
 
 /// The function types of `struct filterops`.
 pub type FAttach<G> = fn(&Knote<G>) -> Result<(), Errno>;
@@ -2812,7 +2651,7 @@ pub fn sys_kevent<G: ProcGlue>(
 
         let mut tsp: Option<Timespec> = None;
         if timeout != 0 {
-            let ts = match UserPtr::<UserTimespec>::new(timeout).copyin() {
+            let ts = match UserPtr::<Timespec>::new(timeout).copyin() {
                 Ok(ts) => ts,
                 Err(error) => break 'done Err(error),
             };
@@ -2820,7 +2659,7 @@ pub fn sys_kevent<G: ProcGlue>(
             if ts.tv_sec < 0 || !(0..1_000_000_000).contains(&ts.tv_nsec) {
                 break 'done Err(Errno::EINVAL);
             }
-            tsp = Some(Timespec::new(ts.tv_sec, ts.tv_nsec));
+            tsp = Some(ts);
         }
 
         let kq = fp_kqueue::<G>(&fp);
@@ -4008,7 +3847,7 @@ pub fn test_knote<G: ProcGlue>(kq: &KqRef<G>, ident: usize) -> KnHold<G> {
     *kn.status_mut(&mut g) = KN_PROCESSING;
     kn.kn_fop.set(Some(&Kqueue::<G>::TEST_FILTOPS));
     kn.kn_kevent.ident.set(ident);
-    kn.kn_kevent.filter.set(EVFILT_USER);
+    kn.kn_kevent.filter.set(sysdefs::file::event::EVFILT_USER);
     knote_attach(&mut g, kn)
 }
 
@@ -4038,10 +3877,13 @@ pub(crate) mod tests {
     use super::*;
     use crate::file::descrip::{fdinit, fdrelease, filedesc_init};
     use crate::proc::cred::{CredRef, Ucred};
-    use crate::proc::resource::{Plimit, PlimitRef, RLIMIT_NOFILE};
+    use crate::proc::resource::{Plimit, PlimitRef};
     use crate::proc::{process_alloc, procinit, thread_alloc};
     use crate::testutil::{self, TestFileData};
+    use sysdefs::file::event::EVFILT_USER;
+    use sysdefs::file::event::{EVFILT_AIO, EVFILT_PROC, EVFILT_SIGNAL, EVFILT_TIMER, ev_set};
     use sysdefs::proc::pledge::PLEDGE_STDIO;
+    use sysdefs::proc::resource::RLIMIT_NOFILE;
 
     crate::test_file_glue!(Kf, Kg);
     crate::test_proc_glue!(Kg, Kf, {
@@ -4666,8 +4508,8 @@ pub(crate) mod tests {
             Err(Errno::EBADF)
         );
         // A bad timeout, a descriptor that is not a kqueue, a closed one.
-        UserPtr::<UserTimespec>::new(base)
-            .copyout(&UserTimespec {
+        UserPtr::<Timespec>::new(base)
+            .copyout(&Timespec {
                 tv_sec: 0,
                 tv_nsec: 1_000_000_000,
             })
@@ -4687,8 +4529,8 @@ pub(crate) mod tests {
             Err(Errno::EBADF)
         );
         // A zero timeout collects what is pending: the user event 2 was added, not triggered.
-        UserPtr::<UserTimespec>::new(base)
-            .copyout(&UserTimespec::default())
+        UserPtr::<Timespec>::new(base)
+            .copyout(&Timespec::default())
             .unwrap();
         assert_eq!(
             sys_kevent(p, kfd, UserPtr::new(0), 0, events, 8, base),
@@ -5094,7 +4936,7 @@ pub(crate) mod tests {
         assert_eq!(fp.ops().stat(&fp, &mut st, p), Ok(()));
         assert_eq!((st.st_mode, st.st_size, st.st_blksize), (S_IFIFO, 1, 32));
         assert_eq!(fp.ops().ioctl(&fp, 0, &mut [], p), Err(Errno::ENOTTY));
-        let mut iov = [crate::file::uio::Iovec::default()];
+        let mut iov = [sysdefs::file::uio::Iovec::default()];
         let mut buf = [0u8; 4];
         let mut uio = Uio::kernel_read(&mut iov, &mut buf, Some(p));
         assert_eq!(fp.ops().read(&fp, &mut uio, 0), Err(Errno::ENXIO));

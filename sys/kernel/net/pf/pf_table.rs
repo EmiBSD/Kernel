@@ -134,6 +134,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Divisible, ExclGuarded, Rwlocked, Witness};
 use hal::sync::sleep::sched_pause;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::syslog::{LOG_DEBUG, LOG_ERR};
 use sysdefs::net::if_::IFNAMSIZ;
 #[allow(
     clippy::wildcard_imports,
@@ -144,7 +145,6 @@ use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use sysdefs::netinet6::in6::in6_is_addr_linklocal;
 
 use crate::assert::kpanic;
-use crate::base::log::{LOG_DEBUG, LOG_ERR};
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::AtomicCell;
 use crate::net::pf::pf_if::{pfi_kif_get, pfi_kif_ref, pfi_kif_unref};

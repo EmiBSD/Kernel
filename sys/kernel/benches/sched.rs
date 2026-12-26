@@ -60,8 +60,8 @@ use hal::cpu::intr::IPL_SCHED;
 use hal::cpu::thread::sched_lock;
 use hal::sync::sleep::{INFSLP, PWAIT};
 use kernel::Kern;
-use kernel::proc::{P_INSCHED, SONPROC};
 use kernel::sched::{remrunqueue, setrunqueue, sleep_finish, sleep_setup, unsleep, wakeup_all};
+use sysdefs::proc::proc_::{P_INSCHED, SONPROC};
 
 type Proc = kernel::proc::Thread<Kern>;
 type Process = kernel::proc::Process<Kern>;
