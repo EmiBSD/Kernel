@@ -156,7 +156,7 @@ use hal::cpu::intr::IPL_HIGH;
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::rwlock::RwMode;
-use hal::sync::sleep::{PCATCH, PWAIT};
+use hal::sync::sleep::{MAXTSLP, PCATCH, PWAIT};
 use hal::user::UserPtr;
 
 use crate::base::prf::printf;
@@ -172,9 +172,6 @@ use crate::time::tc::{
     tc_setrealtimeclock,
 };
 use crate::time::timeout::Timeout;
-
-/// `MAXTSLP`: the longest sleep `nanosleep(2)` asks for at once (`<sys/systm.h>`).
-const MAXTSLP: u64 = u64::MAX - 1;
 
 /// `SECDAY`: seconds in a day.
 const SECDAY: i64 = 86400;

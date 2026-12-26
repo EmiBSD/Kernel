@@ -148,7 +148,7 @@ use core::ptr;
 
 use hal::mem::malloc::{M_CANFAIL, M_WAITOK, MArray};
 use hal::sync::mutex::Mutexed;
-use hal::sync::sleep::{INFSLP, PCATCH};
+use hal::sync::sleep::{INFSLP, MAXTSLP, PCATCH};
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_TEMP;
@@ -177,8 +177,6 @@ pub const POLL_NOHUP: i16 = 0x1000;
 
 /// `PSOCK`: the priority of the sleep for nothing.
 const PSOCK: i32 = 24;
-/// `MAXTSLP`: the longest sleep that is not `INFSLP`.
-const MAXTSLP: u64 = u64::MAX - 1;
 
 /// `struct selinfo`: the knotes of the threads that wish to be notified when I/O becomes
 /// possible on one of a driver's objects (`select(2)`, `poll(2)` or `kevent(2)`); its klist is

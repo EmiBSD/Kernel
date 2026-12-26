@@ -340,9 +340,9 @@ use crate::time::timeout::{KCLOCK_NONE, Timeout};
 const MALLOC_MAX: i32 = hal::mem::kmem::MALLOC_MAX as i32;
 
 /// `MAXTSLP` (`<sys/systm.h>`): the longest sleep.
-const MAXTSLP: u64 = u64::MAX - 1;
+const MAXTSLP: u64 = hal::sync::sleep::MAXTSLP;
 
-/// `PRINET` (`<sys/param.h>`): the priority of a sleep for the network.
+/// `PRINET` (`bpf.c`'s own): the priority of a sleep for the network.
 const PRINET: i32 = 26;
 
 /// `INFSLP`: no timeout.

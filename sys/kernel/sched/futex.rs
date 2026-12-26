@@ -98,7 +98,7 @@ use core::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use hal::cpu::thread::sched_lock;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::sync::rwlock::{RawRwlock, WriteWitness};
-use hal::sync::sleep::{INFSLP, PCATCH, PWAIT};
+use hal::sync::sleep::{INFSLP, MAXTSLP, PCATCH, PWAIT};
 use hal::user::UserPtr;
 use hal::vm::param::ptoa;
 use sysdefs::base::errno::Errno;
@@ -125,9 +125,6 @@ const FUTEX_SLPQUES_BITS: u32 = 6;
 const FUTEX_SLPQUES_SIZE: usize = 1 << FUTEX_SLPQUES_BITS;
 /// `FUTEX_SLPQUES_MASK`.
 const FUTEX_SLPQUES_MASK: u32 = FUTEX_SLPQUES_SIZE as u32 - 1;
-
-/// `MAXTSLP`: the longest sleep that is not `INFSLP`.
-const MAXTSLP: u64 = u64::MAX - 1;
 
 /// The userland address a futex waits on (`ft_ps`, `ft_obj`, `ft_amap`, `ft_off`): the
 /// process (private), or the object or amap and the offset (a shared mapping), or the address

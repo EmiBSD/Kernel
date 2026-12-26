@@ -31246,8 +31246,8 @@ reason = "cond(9): each barrier that waited on a cond marks its own link or time
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::MAXTSLP"
-native = ["sys/kernel/time/mod.rs::MAXTSLP", "sys/kernel/file/select.rs::MAXTSLP", "sys/kernel/file/event.rs::MAXTSLP", "sys/kernel/net/bpf.rs::MAXTSLP", "sys/kernel/sched/thrsleep.rs::MAXTSLP", "sys/kernel/sched/futex.rs::MAXTSLP"]
-kind = "split"
+native = ["sys/hal/sync/sleep.rs::MAXTSLP"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/sys/systm.rs::net_lock_shared"

@@ -260,7 +260,7 @@ use hal::sync::klock;
 use hal::sync::mutex::{Mutexed, MutexedGuard, SharedMutex};
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{Divisible, Guarded, RW_WRITE, RawRwlock, Witness};
-use hal::sync::sleep::{INFSLP, PCATCH};
+use hal::sync::sleep::{INFSLP, MAXTSLP, PCATCH};
 use hal::user::UserPtr;
 
 use crate::assert::{kassert, kpanic};
@@ -345,8 +345,6 @@ pub use sysdefs::base::malloc::M_KEVENT;
 
 /// `PSOCK`: the priority of a sleep for events.
 const PSOCK: i32 = 24;
-/// `MAXTSLP`: the longest sleep that is not `INFSLP`.
-const MAXTSLP: u64 = u64::MAX - 1;
 /// One second in nanoseconds (`SEC_TO_NSEC(1)`).
 const SEC_NSEC: u64 = 1_000_000_000;
 

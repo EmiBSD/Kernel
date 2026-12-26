@@ -127,7 +127,7 @@ use hal::cpu::intr::IPL_MPFLOOR;
 use hal::cpu::thread::sched_lock;
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::sync::mutex::{Mutexed, MutexedGuard};
-use hal::sync::sleep::{INFSLP, PCATCH, PWAIT};
+use hal::sync::sleep::{INFSLP, MAXTSLP, PCATCH, PWAIT};
 use hal::sync::spinlock::{_ATOMIC_LOCK_UNLOCKED, AtomicLock};
 use hal::user::UserPtr;
 
@@ -141,9 +141,6 @@ const TSLP_BUCKET_BITS: u32 = 6;
 const TSLP_BUCKET_SIZE: usize = 1 << TSLP_BUCKET_BITS;
 /// `TSLP_BUCKET_MASK`.
 const TSLP_BUCKET_MASK: isize = TSLP_BUCKET_SIZE as isize - 1;
-
-/// `MAXTSLP`: the longest sleep that is not `INFSLP`.
-const MAXTSLP: u64 = u64::MAX - 1;
 
 /// `struct tslpentry`: a thread sleeping in `__thrsleep(2)`, pinned on its stack while it is
 /// on a bucket.

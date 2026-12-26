@@ -64,6 +64,8 @@ pub const PRIMASK: i32 = 0x0ff;
 pub const PCATCH: i32 = 0x100;
 /// `INFSLP`: no timeout.
 pub const INFSLP: u64 = u64::MAX;
+/// `MAXTSLP` (`<sys/systm.h>`): the longest sleep that is not `INFSLP`.
+pub const MAXTSLP: u64 = u64::MAX - 1;
 
 /// The sleep queues of the scheduler, as the kernel's boot registers them (`kernel::sched::KernelSleep`).
 pub trait Sleep: Sync {
