@@ -120,6 +120,10 @@
 //!   through its process's thread list (the pinned handle the scheduler needs), a walk the C
 //!   does not make; a process has one thread unless it uses threads.
 //!
+//! - The `SIGABRT` of `sigabort` is pending for its thread as well as for the process
+//!   (docs/OPENBSD_BUGS.md 1361): in the C a sibling that was not stopped can take it, and the
+//!   thread that the kernel refused goes back to its program.
+//!
 //! ## Redesign
 //! - `struct sigacts *ps_sigacts` (a `pool_get` written in place, `&'static` for ever, its
 //!   `[m]` members `Cell`s under an `unsafe impl Sync` saying "`ps_mtx`") -> a
@@ -2099,7 +2103,9 @@ pub fn sys_sigreturn<G: ProcGlue>(p: &Thread<G>, scp: usize) -> Result<(), Errno
     }
 }
 
-/// `sigabort`: send uncatchable SIGABRT for coredump.
+/// `sigabort`: send uncatchable SIGABRT for coredump. The process gets it, as in the C, and
+/// `p` itself too: a sibling that `p` could not stop may take the process's, and `p` must die
+/// all the same before it is back in its program.
 pub fn sigabort<G: ProcGlue>(p: Pin<&Thread<G>>) {
     kassert!(is_curproc(&p) || hal::cpu::past_caring());
 
@@ -2110,6 +2116,7 @@ pub fn sigabort<G: ProcGlue>(p: Pin<&Thread<G>>) {
     setsigvec(&p, SIGABRT, &mut sa);
     p.p_sigmask.set(p.p_sigmask.get() & !sigmask(SIGABRT));
     psignal(p, SIGABRT);
+    p.p_siglist.fetch_or(sigmask(SIGABRT), Ordering::Relaxed);
 }
 
 /// `sigismasked`: return `true` if `sig`, a given signal, is ignored or masked for `p`, a

@@ -2399,6 +2399,28 @@ pub(crate) mod tests {
         assert_eq!(takes(p), SIGABRT);
     }
 
+    /// `docs/OPENBSD_BUGS.md` 1361, fixed: a thread that broke its promises while a sibling had
+    /// the process stopped dies on its way out, though the sibling, which is there first, takes
+    /// the process's `SIGABRT`. The C's goes back to its program.
+    #[test]
+    fn a_violation_during_a_sibling_s_stop_kills_its_thread() {
+        let w = World::new();
+        let (p, pr) = (w.pledged(PLEDGE_STDIO).p, w.process());
+        let sibling = stopped_sibling(&w);
+        // The sibling waits for `p` to stop, in a `pledge(2)` that drops the unveils.
+        pr.ps_single.set(core::ptr::from_ref(sibling));
+        pr.ps_flags.fetch_or(PS_SINGLEUNWIND, Ordering::Relaxed);
+        assert_eq!(pledge_fail(p, Errno::EPERM, 0), Errno::EPERM);
+        assert!(core::ptr::eq(pr.ps_single.get(), sibling));
+
+        // Its end lets `p` go, and both leave the kernel, the sibling first.
+        pr.ps_single.set(core::ptr::null());
+        pr.ps_flags.fetch_and(!PS_SINGLEUNWIND, Ordering::Relaxed);
+        assert_eq!(takes(sibling), SIGABRT);
+        assert_eq!(takes(p), SIGABRT);
+        assert_eq!(pr.ps_siglist.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     #[should_panic(expected = "the glue pins no thread")]
     fn a_glue_that_cannot_kill_panics() {
