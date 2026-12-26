@@ -683,8 +683,8 @@ As built in E2, under the lock (which sends the class to `kernel::trap` and so
 amended decision 56's U7, where `abi` held the list): `entry`'s match has one arm,
 `EXCP_MSR => kernel::trap::msr`. `kernel` holds what is announced, the list and the values
 in one `match (crm, op2)`, as `trap.c`'s `switch` (`kernel::trap::id_value`, `None` for a read
-not answered; the five computed values are the kernel's statics, which `bsd`'s CPU code fills
-until its slice; `MIDR_EL1` is read live through the closure `msr` passes). `hal` holds the
+not answered; the five computed values are the kernel's statics, which its CPU code fills,
+`bsd`'s until N7; `MIDR_EL1` is read live through the closure `msr` passes). `hal` holds the
 instruction: the decode of the trapped `mrs` (`SyncTrap::id_read`), the write of its
 destination register and the pc's advance (`id_answer`, which consumes the trap's token), and
 the live read of the CPU's model (`midr`). A read that is not on the list falls to the FPAC
@@ -697,8 +697,8 @@ are refused, against OpenBSD. As built, `diff-openbsd` is equal on both CPU mode
 
 ### Gap 6: `bsd` in the path
 
-`entry` cannot name `bsd`'s glue, and the kernel's functions are generic over it. So the
-kernel has a door that is not generic, `kernel::trap`, as `kernel::api` is for `abi`: plain
+`entry` could not name `bsd`'s glue, and the kernel's functions were generic over it (they still
+are over a glue, the kernel's own). So the kernel has a door that is not generic, `kernel::trap`, as `kernel::api` is for `abi`: plain
 functions, which since N9.9 call the kernel's code over its own glue directly (a table the
 kernel owned and `bsd` filled before, `UserTraps`; `KernelFault` stays, registered by the
 kernel's own boot since N9.14). What becomes of each upward entry point:
@@ -771,7 +771,7 @@ What became of the ten points:
 | U3 | A separate `asm` number per crate; `entry` `unsafe 0, asm 1` | The `asm` column stands. `entry` is `unsafe 1, asm 0` (the user, 2026-11-27) |
 | U4 | Coverage before the move | Stands, built (E0); the register round trip joins it |
 | U5 | The forked child's return value is `abi`'s constant | Stands, built (E1) |
-| U6 | `bridges.toml` rows for the two tables `bsd` fills | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9.14: the kernel registers it, `kernel::base::init`) |
+| U6 | `bridges.toml` rows for the two tables `bsd` filled | Stands (`UserTraps`, paid at N9.9; `KernelFault`, paid at N9.14: the kernel registers it, `kernel::base::init`) |
 | U7 | The identification registers: the list in `abi` | Amended by the lock: the list is the kernel's |
 | U8 | `bsd`'s raw write of `exec`'s registers fixed | Stands, built (E1) |
 | U9 | The benches run at this work's own close | Stands |

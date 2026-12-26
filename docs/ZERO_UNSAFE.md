@@ -207,8 +207,8 @@ record of the method, and N10 uses it again for amd64's files, whose starting pl
 build failed), `hal` (the hardware and the runtime, under its ceiling in
 `unsafe-budget.toml`), and the ones below. Until N9.15 there was a line `bsd` too, the
 `unsafe` still in the LZ tree, and a row of the ROADMAP was complete when its files there were 0.
-It ended at 0: what the line still counted, 11 in `init/`, the kernel's self-test program, has
-a line of its own, `init`, since then, and the `[ratchet]`'s `legacy_ceiling` is gone. `--check`
+It ended at 0: what the line still counted, 11 in `init/`, the smokes'
+stand-in for init(8), has a line of its own, `init`, since then, and the `[ratchet]`'s `legacy_ceiling` is gone. `--check`
 refuses an `unsafe` outside `hal`, `init/`, the boot loaders and the attributes of the exported
 symbols.
 
@@ -666,7 +666,7 @@ adds an operation the C's switch lacks.
 | `struct uvm_pagerops` | `uvm/uvm_pager.h` | `PageObject`, `FaultObject`; the vnode pager behind `VnodeOps` until N5 | N3 | done |
 | `struct consdev` | `dev/cons.h` | `Console` | N2 | done, `hal` |
 | `struct sysent`, `KernelApi` | `sys/systm.h` | the `Native`/`Nosys` table (`abi`'s); `abi` calls the kernel through `KernelApi` until decision 52, through `kernel::api` since (N7), which runs the kernel's function itself since N9.9 (the rows were `bsd`'s until then) | N2 | done, `abi` |
-| `struct filterops` | `sys/event.h:234` | `Filter<G>`; `Filterops<G>` stays as the erased table for `bsd`'s 41 statics (44 at N4.4b; the pipe's three are `kernel::file::pipe`'s impls since N5.0) | N4.4b | **corrective slice** (below) |
+| `struct filterops` | `sys/event.h:234` | `Filter<G>`; `Filterops<G>` stays as the erased table a knote's link names, built from an impl (`bsd`'s 41 statics, 44 at N4.4b, were impls by N9; its entries are plain `fn` since N9.15) | N4.4b | **corrective slice** (below) |
 | `struct arm_intr_func` (`raise`, `lower`, `x`, `setipl`, the wakeup hooks) | `arch/arm64/include/intr.h` | `hal::cpu::intr::IntrHardware` (default methods: the `arm_dflt_*`); `bsd`'s `ArmIntrHardware` over the table the GIC drivers fill, registered by `initarm`; since N7.2a2 the slot is `hal::cpu::intr::install`'s, the kernel's `ampintc` implements the trait and installs itself, `ArmIntrHardware` is installed by `bsd`'s `arm_set_intr_handler` for the legacy `agintc` | N4.5c | done, `hal` (the bridge is paid N7.2a3) |
 | `struct interrupt_controller` (`ic_establish`, `ic_disestablish`, `ic_route`, `ic_barrier`, ...) | `arch/arm64/include/intr.h` | `kernel::dev::arm64::intr::InterruptController` (default methods: the C's `NULL` entries; `barrier` answers the CPU, `intr_barrier::<G>` waits), registered as an `IcDesc`, the handle `IntrHandle` by value; implemented by the pre-registration (`PreregIc`) by the kernel's `ampintc` and its GICv2m frames (N7.2a2; `has_msi` and `IcReg::establish`/`establish_msi` with them), and by `bsd`'s `LegacyIc` over the legacy tables (`agintc` until N7.2a3, pciecam until N7.5d, acpipci until N7.11a) | N7.2a1 | done, `kernel` |
 | psci(4)'s `sc_callfn`, `cpuresetfn`/`powerdownfn`, `EFI_RUNTIME_SERVICES` | `dev/fdt/psci.c`, `arch/arm64/arm64/machdep.c`, `dev/efi/efi.h` | not traits: `hal::cpu::smccc::Conduit` (two instructions held by value), two replaceable slots of `kernel::base::reboot`, and `hal::cpu::efi::EfiRuntime`'s typed methods for the two entries the C calls | N7.2b2a | done |
@@ -882,7 +882,8 @@ statics in 20 `bsd` files. N4.4b adds `Filter<G>` above it: the six kernel filte
 impls, `Filterops::of::<F>()` builds the erased table from an impl at compile time, and
 `kn_fop: Link<Filterops<G>>` and every `bsd` static stay as they are; `bsd`'s owners move
 their filters to impls in N5 (vnodes), N6 (sockets) and N7 (devices), and `Filterops` goes
-with the last one. No behaviour changes; `sys/kernel/benches/event.rs` runs before and after
+with the last one (as built, N9.15: it stays, one word in the knote, and its entries are no
+longer `Option`). No behaviour changes; `sys/kernel/benches/event.rs` runs before and after
 (decision 43); one review. Runs after N4.5 lands and before N4.6. Estimate: 0.5 d.
 
 ## 10. Decisions
