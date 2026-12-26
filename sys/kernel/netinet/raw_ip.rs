@@ -153,6 +153,7 @@ use hal::sync::netlock::NetHeld;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, PF_TAG_DIVERTED};
 use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::socket::{AF_INET, SO_BINDANY, SO_TIMESTAMP};
 use sysdefs::netinet::in_::{
@@ -172,9 +173,7 @@ use crate::assert::{kassert, kpanic};
 use crate::net::domain::net;
 use crate::net::if_::ifa_ifwithaddr;
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, Mbuf, MbufBox, PF_TAG_DIVERTED, m_copym, m_prepend, m_pullup,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copym, m_prepend, m_pullup};
 use crate::net::pf::divert::pf_find_divert;
 use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::proto::{PRCO_SETOPT, Usrreqs};
@@ -831,11 +830,12 @@ pub(crate) mod testraw {
 
     use super::*;
     use crate::net::domain::Domain;
-    use crate::net::mbuf::{M_WAIT, MT_CONTROL, MT_SONAME, m_devget, m_get};
+    use crate::net::mbuf::{m_devget, m_get};
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol};
     use crate::net::sockbuf::SS_NOFDREF;
     use crate::net::socket::{SoInit, SocketRef, soalloc, solock};
     use crate::netinet::in_pcb::{sotoinpcb, testinet};
+    use sysdefs::net::mbuf::{M_WAIT, MT_CONTROL, MT_SONAME};
 
     /// The fixture's glue.
     pub(crate) type G = testinet::G;
@@ -1103,10 +1103,11 @@ mod tests {
         self, G, RAW, close, ip4, ips, locked, nam, nam4, pkt, recv, socket, with_net,
     };
     use super::*;
-    use crate::net::mbuf::{M_WAIT, MT_SOOPTS, m_get};
+    use crate::net::mbuf::m_get;
     use crate::net::proto::PRCO_GETOPT;
     use crate::net::socket::socantrcvmore;
     use crate::netinet::in_pcb::testinet;
+    use sysdefs::net::mbuf::{M_WAIT, MT_SOOPTS};
 
     /// An option mbuf of `bytes`.
     fn optm(bytes: &[u8]) -> MbufBox {

@@ -1280,7 +1280,7 @@ pub(crate) fn soalloc_for<G: ProcGlue>(
     init: SoInit,
     uidc: Option<MArc<UidCounts>>,
 ) -> Option<SocketRef<G>> {
-    let flags = if wait == crate::net::mbuf::M_WAIT {
+    let flags = if wait == sysdefs::net::mbuf::M_WAIT {
         hal::mem::pool::PR_WAITOK
     } else {
         hal::mem::pool::PR_NOWAIT
@@ -1597,7 +1597,7 @@ pub fn soreserve<G: ProcGlue>(so: &Socket<G>, sndcc: u64, rcvcc: u64) -> Result<
     sg.sbreserve(sndcc)?;
     sg.set_wat(sndcc);
     if so.so_snd.lowat() == 0 {
-        sg.set_lowat(crate::net::mbuf::MCLBYTES as i64);
+        sg.set_lowat(sysdefs::net::mbuf::MCLBYTES as i64);
     }
     if so.so_snd.lowat() > so.so_snd.hiwat() as i64 {
         sg.set_lowat(so.so_snd.hiwat() as i64);
@@ -1654,7 +1654,7 @@ pub fn socreate_for<G: ProcGlue>(
     };
     let Some(so) = soalloc_for(
         prp,
-        crate::net::mbuf::M_WAIT,
+        sysdefs::net::mbuf::M_WAIT,
         SoInit {
             so_type: type_,
             state,
@@ -1678,7 +1678,7 @@ pub fn socreate_for<G: ProcGlue>(
     let mut w = solock_shared(&so);
     if let Err(error) = so
         .usrreqs()
-        .attach(&so, &mut w, proto, crate::net::mbuf::M_WAIT)
+        .attach(&so, &mut w, proto, sysdefs::net::mbuf::M_WAIT)
     {
         so.st_set(SS_NOFDREF);
         // sofree() calls sounlock().
@@ -2269,7 +2269,7 @@ fn sosend_top<G: ProcGlue>(
                             if flags & MSG_EOR != 0
                                 && let Some(t) = top.as_ref()
                             {
-                                t.m_flags().set(t.flags() | crate::net::mbuf::M_EOR);
+                                t.m_flags().set(t.flags() | sysdefs::net::mbuf::M_EOR);
                             }
                         }
                         Some(uio) => {
@@ -2288,7 +2288,7 @@ fn sosend_top<G: ProcGlue>(
                             space -= i64::from(t.pkthdr().map_or(0, |h| h.len.get()));
                             resid = uio.uio_resid;
                             if flags & MSG_EOR != 0 {
-                                t.m_flags().set(t.flags() | crate::net::mbuf::M_EOR);
+                                t.m_flags().set(t.flags() | sysdefs::net::mbuf::M_EOR);
                             }
                             *top = Some(t);
                         }
@@ -2299,7 +2299,7 @@ fn sosend_top<G: ProcGlue>(
                     if let Some(t) = top.as_ref()
                         && so.has_options(SO_ZEROIZE)
                     {
-                        t.m_flags().set(t.flags() | crate::net::mbuf::M_ZEROIZE);
+                        t.m_flags().set(t.flags() | sysdefs::net::mbuf::M_ZEROIZE);
                     }
                     drop(g);
                     let error = {
@@ -2343,7 +2343,8 @@ fn sosend_top<G: ProcGlue>(
 /// `space`: full clusters of the largest size and one for the rest. Without a large cluster it
 /// takes smaller ones, up to a seventh more, which the append counts.
 fn getuio_mbcnt(space: i64, resid: usize) -> i64 {
-    use crate::net::mbuf::{MAXMCLBYTES, MCL_ITEM, MHLEN, MINCLSIZE, MSIZE, m_clpool};
+    use crate::net::mbuf::{MCL_ITEM, m_clpool};
+    use sysdefs::net::mbuf::{MAXMCLBYTES, MHLEN, MINCLSIZE, MSIZE};
 
     let len = resid.min(space.max(0) as usize);
     let (full, rest) = (len / MAXMCLBYTES, len % MAXMCLBYTES);
@@ -2367,9 +2368,9 @@ pub fn m_getuio<G: ProcGlue>(
     space: i64,
     uio: &mut crate::file::uio::Uio<'_, G>,
 ) -> Result<MbufBox, Errno> {
-    use crate::net::mbuf::{
-        M_DONTWAIT, M_EXT, M_WAIT, MAX_HDR, MAXMCLBYTES, MCLBYTES, MHLEN, MINCLSIZE, MLEN, MT_DATA,
-        m_align, m_get, m_gethdr, mclgetl,
+    use crate::net::mbuf::{MAX_HDR, m_align, m_get, m_gethdr, mclgetl};
+    use sysdefs::net::mbuf::{
+        M_DONTWAIT, M_EXT, M_WAIT, MAXMCLBYTES, MCLBYTES, MHLEN, MINCLSIZE, MLEN, MT_DATA,
     };
 
     let mut chain: hal::ds::owned::OwnedSlist<crate::net::mbuf::MNext> =
@@ -2491,7 +2492,7 @@ impl RcvRecord {
             return None;
         }
         let len = self.rec.first()?.m_len().get() as i32;
-        rcv_copy_front(&mut self.rec, len, crate::net::mbuf::M_DONTWAIT)
+        rcv_copy_front(&mut self.rec, len, sysdefs::net::mbuf::M_DONTWAIT)
     }
 
     /// What the senders appended to the record while it was out moved to its end
@@ -2535,8 +2536,8 @@ pub fn soreceive<G: ProcGlue>(
     mut flagsp: Option<&mut i32>,
     controllen: u32,
 ) -> Result<(), Errno> {
-    use crate::net::mbuf::{M_BCAST, M_EOR, M_MCAST, M_WAIT, MT_CONTROL, MT_OOBDATA};
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, PR_CONNREQUIRED, PR_WANTRCVD};
+    use sysdefs::net::mbuf::{M_BCAST, M_EOR, M_MCAST, M_WAIT, MT_CONTROL, MT_OOBDATA};
     use sysdefs::net::socket::{
         MSG_BCAST, MSG_DONTWAIT, MSG_EOR, MSG_MCAST, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL,
         SCM_RIGHTS,
@@ -2560,7 +2561,7 @@ pub fn soreceive<G: ProcGlue>(
         None => 0,
     };
     if flags & MSG_OOB != 0 {
-        let Some(mut m) = crate::net::mbuf::m_get(M_WAIT, crate::net::mbuf::MT_DATA) else {
+        let Some(mut m) = crate::net::mbuf::m_get(M_WAIT, sysdefs::net::mbuf::MT_DATA) else {
             return Err(Errno::ENOBUFS);
         };
         let mut error = {
@@ -2668,7 +2669,7 @@ pub fn soreceive<G: ProcGlue>(
         if pr.flags() & PR_ADDR != 0 {
             if cfg!(feature = "diagnostic")
                 && r.m()
-                    .is_none_or(|m| i32::from(m.m_type().get()) != crate::net::mbuf::MT_SONAME)
+                    .is_none_or(|m| i32::from(m.m_type().get()) != sysdefs::net::mbuf::MT_SONAME)
             {
                 kpanic(format_args!(
                     "receive 1a: so {so:p}, so_type {}",
@@ -3194,7 +3195,7 @@ pub fn sosplice<G: ProcGlue>(
         drop(w1);
         drop(sl);
 
-        if somove(so, crate::net::mbuf::M_WAIT) {
+        if somove(so, sysdefs::net::mbuf::M_WAIT) {
             let mut gr = so.so_rcv.lock();
             let mut gs = sosp.so_snd.lock();
             gr.set_flags(SB_SPLICE);
@@ -3306,7 +3307,7 @@ fn sotask<G: ProcGlue>(arg: &AnyArc) {
         return;
     };
     if so.so_rcv.has_flags(SB_SPLICE) {
-        let _ = somove(so, crate::net::mbuf::M_DONTWAIT);
+        let _ = somove(so, sysdefs::net::mbuf::M_DONTWAIT);
     }
     drop(rl);
 }
@@ -3376,11 +3377,9 @@ fn soclose_unsplice<G: ProcGlue>(so: &Socket<G>, sp: &Sosplice<G>) {
 /// implementation. Returns `false` when splicing has been finished, `true` to continue. The
 /// caller holds `sblock(so_rcv)`.
 pub fn somove<G: ProcGlue>(so: &Socket<G>, wait: i32) -> bool {
-    use crate::net::mbuf::{
-        M_BCAST, M_LOOP, M_MAXLOOP, M_MCAST, M_PKTHDR, MT_CONTROL, MT_DATA, m_adj, m_get,
-        m_resethdr, m_split,
-    };
+    use crate::net::mbuf::{M_MAXLOOP, m_adj, m_get, m_resethdr, m_split};
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, PR_WANTRCVD};
+    use sysdefs::net::mbuf::{M_BCAST, M_LOOP, M_MCAST, M_PKTHDR, MT_CONTROL, MT_DATA};
     use sysdefs::net::socket::SO_OOBINLINE;
 
     let Some(sp) = so.splice() else {
@@ -3548,7 +3547,7 @@ pub fn somove<G: ProcGlue>(so: &Socket<G>, wait: i32) -> bool {
             let size = len - off;
             if cfg!(feature = "diagnostic") {
                 let t = i32::from(cur.m_type().get());
-                if t != MT_DATA && t != crate::net::mbuf::MT_HEADER {
+                if t != MT_DATA && t != sysdefs::net::mbuf::MT_HEADER {
                     kpanic(format_args!("somove type: so {so:p}, m_type {t}"));
                 }
             }
@@ -3559,7 +3558,7 @@ pub fn somove<G: ProcGlue>(so: &Socket<G>, wait: i32) -> bool {
                     len -= size;
                     break;
                 }
-                let copy = if wait == crate::net::mbuf::M_WAIT {
+                let copy = if wait == sysdefs::net::mbuf::M_WAIT {
                     drop(gs);
                     drop(gr);
                     let c = rcv_copy_front(&mut rec, size as i32, wait);
@@ -3811,7 +3810,7 @@ fn upcall<G: ProcGlue>(so: &Socket<G>) {
         && let Some(f) = net::<G>().upcall.get()
         && let Some(arg) = so.upcall_arg()
     {
-        f(so, &arg, crate::net::mbuf::M_DONTWAIT);
+        f(so, &arg, sysdefs::net::mbuf::M_DONTWAIT);
     }
 }
 
@@ -4417,7 +4416,7 @@ mod tests {
     fn socket(state: u32) -> SocketRef<Procs> {
         let so = soalloc(
             &TestProto,
-            crate::net::mbuf::M_WAIT,
+            sysdefs::net::mbuf::M_WAIT,
             SoInit {
                 so_type: sysdefs::net::socket::SOCK_STREAM,
                 state,
@@ -4444,9 +4443,9 @@ mod tests {
     #[test]
     fn what_a_write_takes_is_known_before() {
         use crate::file::uio::Uio;
-        use crate::net::mbuf::{MAXMCLBYTES, MHLEN, MINCLSIZE, MLEN};
         use crate::testutil::USER_BASE;
         use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+        use sysdefs::net::mbuf::{MAXMCLBYTES, MHLEN, MINCLSIZE, MLEN};
         let _g = net_setup();
         let sizes = [
             0,
@@ -4493,7 +4492,7 @@ mod tests {
                 // A short rest after a full cluster may fit one mbuf where two are counted.
                 let spare = want - took as i64;
                 let slack =
-                    i64::from(space.min(len) > MAXMCLBYTES) * crate::net::mbuf::MSIZE as i64;
+                    i64::from(space.min(len) > MAXMCLBYTES) * sysdefs::net::mbuf::MSIZE as i64;
                 assert!((0..=slack).contains(&spare), "{len} in {space}: {spare}");
             }
         }
@@ -4531,7 +4530,7 @@ mod tests {
         let _g = net_setup();
         register_upcall::<Procs>(|so, arg, how| {
             assert!(arg.downcast_ref::<Socket<Procs>>().is_some());
-            assert_eq!(how, crate::net::mbuf::M_DONTWAIT);
+            assert_eq!(how, sysdefs::net::mbuf::M_DONTWAIT);
             // Neither buffer's mutex is held: a second entry would panic.
             drop((so.so_rcv.lock(), so.so_snd.lock()));
             UPCALLS.with(|u| u.set(u.get() + 1));
@@ -4576,7 +4575,7 @@ mod tests {
         let _g = net_setup();
         let head = socket(0);
         head.qlimit.store(5, Ordering::Relaxed);
-        let child = sonewconn(&head, 0, crate::net::mbuf::M_WAIT, None).expect("a connection");
+        let child = sonewconn(&head, 0, sysdefs::net::mbuf::M_WAIT, None).expect("a connection");
         sounlock_detached(&child);
         assert_eq!(head.qlens(), (1, 0));
         assert_eq!(PoolArc::count(&child), 3);
@@ -4621,7 +4620,7 @@ mod tests {
         let head = socket(0);
         head.qlimit.store(5, Ordering::Relaxed);
         ATTACH_FAILS.store(true, Ordering::Relaxed);
-        let child = sonewconn(&head, 0, crate::net::mbuf::M_WAIT, None);
+        let child = sonewconn(&head, 0, sysdefs::net::mbuf::M_WAIT, None);
         ATTACH_FAILS.store(false, Ordering::Relaxed);
         assert!(child.is_none());
         assert_eq!(head.qlens(), (0, 0));
@@ -4643,9 +4642,9 @@ mod tests {
             solisten(&head, &mut w, 5).expect("listen");
         }
         assert!(head.has_options(SO_ACCEPTCONN));
-        let a = sonewconn(&head, 0, crate::net::mbuf::M_WAIT, None).expect("a");
+        let a = sonewconn(&head, 0, sysdefs::net::mbuf::M_WAIT, None).expect("a");
         sounlock_detached(&a);
-        let b = sonewconn(&head, SS_ISCONNECTED, crate::net::mbuf::M_WAIT, None).expect("b");
+        let b = sonewconn(&head, SS_ISCONNECTED, sysdefs::net::mbuf::M_WAIT, None).expect("b");
         sounlock_detached(&b);
         assert_eq!(head.qlens(), (1, 1));
         drop(a);
@@ -4669,7 +4668,7 @@ mod tests {
     /// reference: `SS_NOFDREF` cleared; the test protocol has no `pru_accept`, so its answer
     /// is the C's EOPNOTSUPP), the connection or the error.
     fn accept(head: &Socket<Procs>, nonblock: bool) -> Result<SocketRef<Procs>, Errno> {
-        let mut nam = crate::net::mbuf::m_get(crate::net::mbuf::M_WAIT, 3).expect("an mbuf");
+        let mut nam = crate::net::mbuf::m_get(sysdefs::net::mbuf::M_WAIT, 3).expect("an mbuf");
         soaccept_take(head, solock_shared(head), nonblock, |so, w| {
             soaccept(so, w, &mut nam)
         })
@@ -4682,7 +4681,7 @@ mod tests {
 
     /// A complete connection on `head`'s queue (sonewconn, then promoted).
     fn connection(head: &Socket<Procs>) -> SocketRef<Procs> {
-        let c = sonewconn(head, 0, crate::net::mbuf::M_WAIT, None).expect("a connection");
+        let c = sonewconn(head, 0, sysdefs::net::mbuf::M_WAIT, None).expect("a connection");
         sounlock_detached(&c);
         soisconnected(&c);
         c
@@ -4744,7 +4743,7 @@ mod tests {
             let so = std::thread::scope(|sc| {
                 let t = sc.spawn(|| {
                     let mut nam =
-                        crate::net::mbuf::m_get(crate::net::mbuf::M_WAIT, 3).expect("an mbuf");
+                        crate::net::mbuf::m_get(sysdefs::net::mbuf::M_WAIT, 3).expect("an mbuf");
                     soaccept_take(&head, solock_shared(&head), false, |so, w| {
                         let seen = changed.load(Ordering::Relaxed);
                         let _ = soaccept(so, w, &mut nam);
@@ -4786,7 +4785,7 @@ mod tests {
         let before = nout();
         for round in 0..200 {
             let head = listener(5);
-            let c = sonewconn(&head, 0, crate::net::mbuf::M_WAIT, None).expect("a connection");
+            let c = sonewconn(&head, 0, sysdefs::net::mbuf::M_WAIT, None).expect("a connection");
             sounlock_detached(&c);
             // Both sides start together.
             let start = std::sync::Barrier::new(2);
@@ -4824,7 +4823,7 @@ mod tests {
         // socreate's untimed waits (the test socket is soalloc's, its timeouts 0).
         so.so_rcv.lock().set_timeo_nsecs(INFSLP);
         let byte = |c: u8| {
-            let mut m = crate::net::mbuf::m_get(crate::net::mbuf::M_WAIT, 1).expect("an mbuf");
+            let mut m = crate::net::mbuf::m_get(sysdefs::net::mbuf::M_WAIT, 1).expect("an mbuf");
             m.m_len().set(1);
             m.data_mut().expect("writable")[0] = c;
             m
@@ -4968,7 +4967,7 @@ mod tests {
     fn inet_socket(prp: &'static dyn Protocol<Procs>) -> SocketRef<Procs> {
         soalloc(
             prp,
-            crate::net::mbuf::M_WAIT,
+            sysdefs::net::mbuf::M_WAIT,
             SoInit {
                 so_type: sysdefs::net::socket::SOCK_STREAM,
                 state: 0,
@@ -5045,7 +5044,7 @@ mod tests {
             sonewconn(
                 &head,
                 SS_ISCONNECTED,
-                crate::net::mbuf::M_WAIT,
+                sysdefs::net::mbuf::M_WAIT,
                 net.as_ref(),
             )
         }
@@ -5129,7 +5128,7 @@ mod tests {
     fn the_options_and_their_values_round_trip() {
         let _g = net_setup();
         let so = socket(0);
-        let mut m = crate::net::mbuf::m_get(crate::net::mbuf::M_WAIT, 4).expect("an mbuf");
+        let mut m = crate::net::mbuf::m_get(sysdefs::net::mbuf::M_WAIT, 4).expect("an mbuf");
         sogetopt(
             &so,
             sysdefs::net::socket::SOL_SOCKET,

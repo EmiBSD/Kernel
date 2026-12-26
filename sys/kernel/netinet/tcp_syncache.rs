@@ -214,7 +214,7 @@ use hal::sync::rwlock::WitnessPart;
 use sysdefs::base::endian::{htonl, htons, ntohl};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_SYNCACHE;
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_OUT, MCLBYTES, MHLEN, MT_DATA, PF_TAG_DIVERTED};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, SockaddrIn};
 use sysdefs::netinet::ip::Ip;
@@ -225,14 +225,15 @@ use sysdefs::netinet::tcp::{
     TCPOPT_SIGNATURE, TCPOPT_TSTAMP_HDR, TCPOPT_WINDOW, TH_ACK, TH_CWR, TH_ECE, TH_RST, TH_SYN,
     TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::{
+    TF_ECN_PERMIT, TF_NODELAY, TF_NOPUSH, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP,
+    TF_SACK_PERMIT, TF_SIGNATURE,
+};
 use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6, in6_is_addr_unspecified};
 
 use crate::assert::{kassert, kpanic};
 use crate::net::domain::net;
-use crate::net::mbuf::{
-    M_DONTWAIT, M_TCP_CSUM_OUT, MAX_LINKHDR, MCLBYTES, MHLEN, Mbuf, MbufBox, PF_TAG_DIVERTED,
-    m_clget, m_gethdr,
-};
+use crate::net::mbuf::{MAX_LINKHDR, Mbuf, MbufBox, m_clget, m_gethdr};
 use crate::net::pf::divert::pf_find_divert;
 use crate::net::rtable::rtable_l2;
 use crate::net::sockbuf::{SB_MAX_VAR, SS_ISCONNECTED};
@@ -255,9 +256,7 @@ use crate::netinet::tcp_timer::{
 use crate::netinet::tcp_var::{
     SCF_ECN_PERMIT, SCF_SACK_PERMIT, SCF_SIGNATURE, SCF_TIMESTAMP, SCF_UNREACH, ScListener, ScTpq,
     SynCache, SynCacheHead, SynCacheInit, SynCacheSa, SynCaches, TCP_SYN_BUCKET_SIZE,
-    TCP_SYN_HASH_SIZE, TF_ECN_PERMIT, TF_NODELAY, TF_NOPUSH, TF_RCVD_SCALE, TF_RCVD_TSTMP,
-    TF_REQ_SCALE, TF_REQ_TSTMP, TF_SACK_PERMIT, TF_SIGNATURE, TcpOptInfo, TcpState,
-    TcpstatCounters, Tp, intotcpcb, tcp_now, tcpstat_inc,
+    TCP_SYN_HASH_SIZE, TcpOptInfo, TcpState, TcpstatCounters, Tp, intotcpcb, tcp_now, tcpstat_inc,
 };
 use crate::netinet6::in6_pcb::in6_pcbset_addr;
 use crate::netinet6::in6_src::in6_selecthlim;

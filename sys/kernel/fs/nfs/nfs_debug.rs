@@ -257,7 +257,8 @@ mod tests {
     use crate::fs::nfs::nfs_node::{test_mount, test_node};
     use crate::fs::testfs::TestGlue as G;
     use crate::fs::vnode::VREG;
-    use crate::net::mbuf::{M_WAIT, MT_DATA, m_get};
+    use crate::net::mbuf::m_get;
+    use sysdefs::net::mbuf::{M_WAIT, MT_DATA};
 
     /// The short line has the xid, flags, retransmissions, procedure and thread; the full
     /// one adds the chains, the mount, the vnode, the timer and the RTT.

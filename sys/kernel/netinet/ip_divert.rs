@@ -89,6 +89,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use hal::sync::percpu::Counters;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{M_ICMP_CSUM_OUT, M_TCP_CSUM_OUT, M_UDP_CSUM_OUT, PF_TAG_DIVERTED_PACKET};
 use sysdefs::net::pfvar::{PF_IN, PF_OUT};
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::AF_INET;
@@ -107,10 +108,7 @@ use crate::base::sysctl::{SysctlReq, bounded_arr, rdstruct};
 use crate::net::domain::net;
 use crate::net::if_::{if_get, if_put};
 use crate::net::if_var::Ifnet;
-use crate::net::mbuf::{
-    M_ICMP_CSUM_OUT, M_TCP_CSUM_OUT, M_UDP_CSUM_OUT, Mbuf, MbufBox, PF_TAG_DIVERTED_PACKET,
-    m_pullup,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_pullup};
 
 use crate::net::proto::{SockaddrView, Usrreqs};
 use crate::net::route::{rtalloc, rtisvalid};
@@ -625,7 +623,12 @@ mod tests {
         assert_eq!(so.so_rcv.hiwat(), DIVERT_RECVSPACE as u64);
         // so->so_pcb != NULL: EINVAL (the C's, not a panic).
         assert_eq!(
-            locked(&so, |w| divert_attach(&so, w, 0, crate::net::mbuf::M_WAIT)),
+            locked(&so, |w| divert_attach(
+                &so,
+                w,
+                0,
+                sysdefs::net::mbuf::M_WAIT
+            )),
             Err(Errno::EINVAL)
         );
         close(so);

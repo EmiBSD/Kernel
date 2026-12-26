@@ -126,6 +126,7 @@ use hal::user::{bytes_of, bytes_of_mut};
 use sysdefs::base::endian::ntohs;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Gid, Pid, SaFamily, Uid};
+use sysdefs::net::mbuf::M_DONTWAIT;
 use sysdefs::net::pfvar::{PFRES_FRAG, PFRES_MAX, PFRES_SHORT, PfAddr};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{Icmp6Hdr, MldHdr, NdNeighborSolicit};
@@ -138,7 +139,7 @@ use sysdefs::netinet::udp::Udphdr;
 
 use crate::assert::kpanic;
 use crate::net::if_::unhandled_af;
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, MbufBox, m_copyback, m_copydata};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copyback, m_copydata};
 use crate::net::pf::pfvar::{PF_STATUS, PfiKif};
 use crate::net::toeplitz::stoeplitz_n32;
 
@@ -630,13 +631,12 @@ pub(crate) mod testpd {
     use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP};
 
     use super::{PfLoc, PfPdesc, PfPdescHdr};
-    use crate::net::mbuf::{
-        M_DONTWAIT, MT_DATA, MbufBox, m_copyback, m_copydata, m_gethdr, mclgetl,
-    };
+    use crate::net::mbuf::{MbufBox, m_copyback, m_copydata, m_gethdr, mclgetl};
     use crate::net::pf::pfvar_priv::testpf;
     use crate::netinet::in_cksum::in_cksum;
     use crate::netinet::in4_cksum::in4_cksum;
     use crate::netinet6::in6_cksum::in6_cksum;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MT_DATA};
 
     /// The protocols as the `u8` a header holds.
     pub(crate) const TCP: u8 = IPPROTO_TCP as u8;
@@ -844,7 +844,8 @@ mod tests {
 
     use super::testpd::{ICMP, ICMP6, Rng, TCP, UDP, contents, desc, ip, mbuf, setup};
     use super::*;
-    use crate::net::mbuf::{M_COPYALL, m_copym};
+    use crate::net::mbuf::m_copym;
+    use sysdefs::net::mbuf::M_COPYALL;
 
     const A4: [u8; 16] = [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const B4: [u8; 16] = [192, 168, 7, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

@@ -219,6 +219,10 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::base::malloc::M_PCB;
 use sysdefs::net::if_::{IFF_UP, IFXF_AUTOCONF6, SDL_DATA_OFFSET};
+use sysdefs::net::mbuf::{
+    M_BCAST, M_COPYALL, M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_MCAST, MHLEN, MT_HEADER,
+    PF_TAG_DIVERTED, PF_TAG_GENERATED,
+};
 use sysdefs::net::route::{
     RTAX_DST, RTAX_GATEWAY, RTAX_LABEL, RTF_BLACKHOLE, RTF_DYNAMIC, RTF_GATEWAY, RTF_HOST,
     RTF_LLINFO, RTF_LOCAL, RTF_REJECT, RTM_ADD, RTV_MTU, SockaddrRtlabel,
@@ -262,9 +266,8 @@ use crate::net::domain::pfctlinput;
 use crate::net::if_::{if_get, if_put, ifa_ifwithaddr};
 use crate::net::if_var::Netstack;
 use crate::net::mbuf::{
-    M_BCAST, M_COPYALL, M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_MAXLOOP, M_MCAST, MHLEN, MT_HEADER,
-    Mbuf, MbufBox, PF_TAG_DIVERTED, PF_TAG_GENERATED, m_adj, m_cat, m_copym, m_gethdr,
-    m_move_pkthdr, m_prepend, m_pullup, m_resethdr, m_trailingspace, mclget,
+    M_MAXLOOP, Mbuf, MbufBox, m_adj, m_cat, m_copym, m_gethdr, m_move_pkthdr, m_prepend, m_pullup,
+    m_resethdr, m_trailingspace, mclget,
 };
 use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::proto::{

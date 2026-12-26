@@ -128,6 +128,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::netinet::tcp::{
     MAX_SACK_BLKS, TCP_SACKHOLE_LIMIT, TCPOLEN_SACK, TH_ACK, TH_FIN, TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::TF_NEEDOUTPUT;
 
 use crate::assert::kpanic;
 use crate::net::mbuf::{MbufBox, m_adj};
@@ -138,8 +139,7 @@ use crate::netinet::tcp_seq::{seq_geq, seq_gt, seq_leq, seq_lt};
 use crate::netinet::tcp_subr::{SACKHL_POOL, TCPQE_POOL, tcp_freeq};
 use crate::netinet::tcp_timer::{TCPT_REXMT, tcp_timer_disarm};
 use crate::netinet::tcp_var::{
-    Sackblk, Sackhole, TF_NEEDOUTPUT, TcpState, Tcpqent, TcpstatCounters, Tp, tcpstat_inc,
-    tcpstat_pkt,
+    Sackblk, Sackhole, TcpState, Tcpqent, TcpstatCounters, Tp, tcpstat_inc, tcpstat_pkt,
 };
 use crate::proc::ProcGlue;
 
@@ -762,10 +762,11 @@ mod tests {
     use sysdefs::netinet::tcp::{TCPOPT_SACK, TH_PUSH};
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, m_gethdr};
+    use crate::net::mbuf::m_gethdr;
     use crate::net::sockbuf::SS_CANTRCVMORE;
     use crate::netinet::tcp_fsm::TCPS_ESTABLISHED;
     use crate::netinet::tcp_subr::testtcp;
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     /// A header with `flags`, `seq` and `ack`, host order.
     fn th(flags: u8, seq: TcpSeq, ack: TcpSeq) -> Tcphdr {
@@ -934,7 +935,7 @@ mod tests {
 
     /// A segment of `len` bytes, each its sequence number's low byte.
     fn data(seq: TcpSeq, len: usize) -> MbufBox {
-        let mut m = m_gethdr(M_DONTWAIT, crate::net::mbuf::MT_DATA).expect("an mbuf");
+        let mut m = m_gethdr(M_DONTWAIT, sysdefs::net::mbuf::MT_DATA).expect("an mbuf");
         m.m_len().set(len as u32);
         for (i, b) in m.data_mut().expect("writable").iter_mut().enumerate() {
             *b = seq.wrapping_add(i as u32) as u8;

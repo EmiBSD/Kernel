@@ -226,6 +226,7 @@ use sysdefs::base::endian::{htonl, htons, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslog::{LOG_DEBUG, LOG_INFO};
 use sysdefs::net::if_::{IFF_MULTICAST, IFT_CARP, IFT_ETHER, IFT_IEEE80211, SockaddrDl};
+use sysdefs::net::mbuf::M_MCAST;
 use sysdefs::net::route::{
     RTAX_DST, RTAX_GATEWAY, RTF_ANNOUNCE, RTF_CACHED, RTF_CLONING, RTF_GATEWAY, RTF_HOST,
     RTF_LLINFO, RTF_LOCAL, RTF_MPLS, RTF_MULTICAST, RTF_REJECT, RTF_STATIC, RTM_ADD, RTM_DELETE,
@@ -257,7 +258,7 @@ use crate::net::if_::{IFNETLIST, IfRef, if_output_ml, ifaof_ifpforaddr, net_tq};
 use crate::net::if_ethersubr::{ether_map_ipv6_multicast, ether_sprintf};
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
-    M_MCAST, MbufBox, MbufList, MbufQueue, ml_dequeue, ml_len, mq_delist, mq_len, mq_purge, mq_push,
+    MbufBox, MbufList, MbufQueue, ml_dequeue, ml_len, mq_delist, mq_len, mq_purge, mq_push,
 };
 use crate::net::proto::SockaddrView;
 use crate::net::route::{
@@ -286,15 +287,6 @@ const ND6_SLOWTIMER_INTERVAL: i32 = 60 * 60;
 const ND6_RECALC_REACHTM_INTERVAL: i32 = 60 * 120;
 /// `nd6_gctimer`: 1 day: garbage collection timer.
 pub const ND6_GCTIMER: i32 = 60 * 60 * 24;
-
-// protocol constants
-
-/// 1sec.
-pub const MAX_RTR_SOLICITATION_DELAY: i32 = 1;
-/// 4sec.
-pub const RTR_SOLICITATION_INTERVAL: i32 = 4;
-/// `MAX_RTR_SOLICITATIONS`.
-pub const MAX_RTR_SOLICITATIONS: i32 = 3;
 
 /// `LN_HOLD_QUEUE`: packets held per neighbor until resolved.
 pub const LN_HOLD_QUEUE: u32 = 10;
@@ -2059,7 +2051,7 @@ pub(crate) mod tests {
     use crate::net::if_ethersubr::{Arpcom, ether_ifattach};
     use crate::net::if_var::IfaddrRef;
     use crate::net::ifq::ifq_dequeue;
-    use crate::net::mbuf::{M_DONTWAIT, MT_DATA, m_copydata, m_devget, m_get, m_gethdr};
+    use crate::net::mbuf::{m_copydata, m_devget, m_get, m_gethdr};
     use crate::net::route::tests::{take_icmp6_errors, testroutes_setup};
     use crate::netinet6::in6::in6_ioctl;
     use crate::netinet6::in6::tests::{a6, add, aliasreq, zoned};
@@ -2070,7 +2062,11 @@ pub(crate) mod tests {
         nd6_dad_stop, nd6_ifptomac, nd6_na_input, nd6_ns_input,
     };
     use crate::time::tc::TIME_UPTIME;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MT_DATA};
     use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
+    use sysdefs::netinet6::nd6::{
+        MAX_RTR_SOLICITATION_DELAY, MAX_RTR_SOLICITATIONS, RTR_SOLICITATION_INTERVAL,
+    };
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x01];
     pub(crate) const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x02];

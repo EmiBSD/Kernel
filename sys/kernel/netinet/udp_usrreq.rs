@@ -210,6 +210,10 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{
+    M_BCAST, M_COPYALL, M_DONTWAIT, M_FLOWID, M_MCAST, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
+    M_UDP_CSUM_OUT, PF_TAG_DIVERTED,
+};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, CMSG_DATA_OFFSET, Cmsghdr, PF_INET6, SO_BROADCAST, SO_REUSEADDR,
     SO_REUSEPORT, SO_TIMESTAMP, cmsg_align, cmsg_len,
@@ -238,11 +242,7 @@ use crate::base::sysctl::{SysctlReq, bounded_arr, rdstruct};
 use crate::net::domain::net;
 use crate::net::if_::unhandled_af;
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::mbuf::{
-    M_BCAST, M_COPYALL, M_DONTWAIT, M_FLOWID, M_MCAST, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
-    M_UDP_CSUM_OUT, Mbuf, MbufBox, PF_TAG_DIVERTED, m_adj, m_copydata, m_copym, m_prepend,
-    m_pullup,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_adj, m_copydata, m_copym, m_prepend, m_pullup};
 use crate::net::pf::link::{PfInp, pf_inp_link, pf_inp_lookup, pf_mbuf_link_inpcb};
 use crate::net::proto::{
     CtlArg, PRC_HOSTDEAD, PRC_MSGSIZE, PRC_NCMDS, SockaddrView, Usrreqs, prc_is_redirect,
@@ -1682,11 +1682,12 @@ pub(crate) mod testudp {
     use sysdefs::net::socket::SOCK_DGRAM;
 
     use super::*;
-    use crate::net::mbuf::{M_WAIT, m_get, m_gethdr};
+    use crate::net::mbuf::{m_get, m_gethdr};
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, PR_SPLICE, Protocol};
     use crate::net::sockbuf::SS_NOFDREF;
     use crate::net::socket::{SoInit, SocketRef, soalloc, solock};
     use crate::netinet::in_pcb::testinet;
+    use sysdefs::net::mbuf::M_WAIT;
 
     /// The fixture's glue.
     pub(crate) type G = testinet::G;
@@ -1959,7 +1960,7 @@ mod tests {
     };
     use super::*;
     use crate::crypto::xform::enc_xform_null;
-    use crate::net::mbuf::{M_WAIT, m_get, ml_dequeue};
+    use crate::net::mbuf::{m_get, ml_dequeue};
     use crate::net::pf::link::{pf_inp_unlink, pf_mbuf_link_state_key, pf_state_key_link_inpcb};
     use crate::net::pf::pfvar_priv::{PfStateKeyRef, testpf};
     use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, Protocol};
@@ -1972,6 +1973,7 @@ mod tests {
     use crate::netinet::tcp_subr::testtcp::{a6, iface6};
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use hal::user::UserPtr;
+    use sysdefs::net::mbuf::M_WAIT;
 
     /// The counter `c`'s sum.
     fn stat(c: UdpstatCounters) -> u64 {

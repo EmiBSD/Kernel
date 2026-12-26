@@ -59,7 +59,7 @@
 //! Upstream: sys/sys/proc.h @ 3ce1f3f79392
 //! LZ: sys/sys/proc.rs@e8249449d905
 //!
-//! `struct process`, `struct proc` and what the header keeps for the kernel (`PSI_*`, `PID_MAX`,
+//! `struct process`, `struct proc` and what the header keeps for the kernel (`PID_MAX`,
 //! `TID_MASK`, `FORK_*`, `SINGLE_*`, ...) are `kernel::proc`'s.
 //!
 //! ## Redesign
@@ -71,10 +71,15 @@
 //!   wrote 32. Their one reader in the C, ddb's `proc_printit`, is a stub here.
 //! - `c_abi!` binds every public item to its C name, and `crate::check` holds its value to the
 //!   header's in every build.
+//! - N9.0.11: `PSI_*` and `BOGO_PC`, which the header shows a program that defines
+//!   `__need_process`, from `kernel::proc` and `kernel::vm::proc` (two definitions of the
+//!   second), values and types unchanged.
 
 use crate::base::types::Pid;
 
 crate::c_abi! {
+    // What kvm(3) and pstat(8) define to see `struct process`, with `PSI_*` and `BOGO_PC`.
+    defines "__need_process";
     after "sys/param.h";
 }
 
@@ -157,6 +162,18 @@ pub const PS_BITS: &[u8] =
 /// `PS_FLAGS_INHERITED_ON_FORK`.
 pub const PS_FLAGS_INHERITED_ON_FORK: u32 =
     PS_SUGID | PS_SUGIDEXEC | PS_PLEDGE | PS_EXECPLEDGE | PS_CHROOT;
+
+// Flags set at exec time (`ps_iflags`).
+
+/// `PSI_WXNEEDED`: process allowed to violate W^X (`ps_iflags`).
+pub const PSI_WXNEEDED: u16 = 0x0001;
+/// `PSI_NOBTCFI`: no Branch Target CFI.
+pub const PSI_NOBTCFI: u16 = 0x0002;
+/// `PSI_PROFILE`: linked with -pg: allow profile(2).
+pub const PSI_PROFILE: u16 = 0x0004;
+
+/// `BOGO_PC`: an address that can't be in userspace or kernelspace (`ps_kbind_addr`).
+pub const BOGO_PC: usize = usize::MAX;
 
 /// `SIDL`: thread being created by fork.
 pub const SIDL: u8 = 1;

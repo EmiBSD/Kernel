@@ -112,6 +112,7 @@ use core::mem::size_of;
 use hal::mem::pod;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_FLOWID, M_UDP_CSUM_OUT};
 use sysdefs::netinet::in_::IPPROTO_UDP;
 use sysdefs::netinet::ip6::{IPV6_FLOWINFO_MASK, IPV6_VERSION, IPV6_VERSION_MASK, Ip6Hdr};
 use sysdefs::netinet::udp::Udphdr;
@@ -120,7 +121,7 @@ use sysdefs::netinet6::in6::{
 };
 
 use crate::assert::kpanic;
-use crate::net::mbuf::{M_DONTWAIT, M_FLOWID, M_UDP_CSUM_OUT, Mbuf, MbufBox, m_prepend};
+use crate::net::mbuf::{Mbuf, MbufBox, m_prepend};
 use crate::net::pf::link::pf_mbuf_link_inpcb;
 use crate::net::sockbuf::{SS_ISCONNECTED, SS_PRIV};
 use crate::netinet::in_pcb::{IN6P_MINMTU, Inpcb, in_pcbbind, with_curproc};

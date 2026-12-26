@@ -123,6 +123,10 @@ use sysdefs::base::endian::{htons, ntohl};
 use sysdefs::base::syslog::{LOG_ERR, LOG_NOTICE};
 use sysdefs::base::types::{Gid, SaFamily, Uid};
 use sysdefs::net::if_::IFT_ENC;
+use sysdefs::net::mbuf::{
+    M_FLOWID, PF_TAG_DIVERTED, PF_TAG_DIVERTED_PACKET, PF_TAG_GENERATED, PF_TAG_PROCESSED,
+    PF_TAG_REFRAGMENTED, PF_TAG_REROUTE, PF_TAG_TRANSLATE_LOCALHOST,
+};
 use sysdefs::net::pfvar::{
     PF_AFRT, PF_DEFER, PF_DIVERT, PF_DIVERT_PACKET, PF_DIVERT_REPLY, PF_DIVERT_TO, PF_DROP,
     PF_DUPTO, PF_FWD, PF_IN, PF_LOG_ALL, PF_LOG_FORCE, PF_MATCH, PF_OUT, PF_PASS, PF_PEER_SRC,
@@ -145,11 +149,7 @@ use crate::assert::kassert;
 use crate::net::if_pflog::pflog_packet;
 use crate::net::if_pfsync::{pfsync_defer, pfsync_tell, pfsync_update_state};
 use crate::net::if_var::{AtomicCell, Ifnet};
-use crate::net::mbuf::{
-    M_FLOWID, MbufBox, PACKET_TAG_IPSEC_IN_DONE, PACKET_TAG_PF_REASSEMBLED, PF_TAG_DIVERTED,
-    PF_TAG_DIVERTED_PACKET, PF_TAG_GENERATED, PF_TAG_PROCESSED, PF_TAG_REFRAGMENTED,
-    PF_TAG_REROUTE, PF_TAG_TRANSLATE_LOCALHOST,
-};
+use crate::net::mbuf::{MbufBox, PACKET_TAG_IPSEC_IN_DONE, PACKET_TAG_PF_REASSEMBLED};
 use crate::net::mbuf2::m_tag_find;
 use crate::net::pf::divert::{PfDivert, pf_set_divert, pf_tag_packet};
 use crate::net::pf::hdr::pf_setup_pdesc;
@@ -2200,8 +2200,8 @@ mod whole {
             let copy = crate::net::mbuf::m_copym(
                 &mut m,
                 0,
-                crate::net::mbuf::M_COPYALL,
-                crate::net::mbuf::M_DONTWAIT,
+                sysdefs::net::mbuf::M_COPYALL,
+                sysdefs::net::mbuf::M_DONTWAIT,
             );
             let before = counted(PFRES_MEMORY);
             if !room {

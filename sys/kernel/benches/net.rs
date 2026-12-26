@@ -416,8 +416,8 @@ use hal::sync::smr::{self, CpuWalk, SmrLink, SmrLinked, SmrPtr};
 use kernel::file::uio::Uio;
 use kernel::net::domain::Domain;
 use kernel::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, MT_DATA, MbufBox, PACKET_TAG_DLT, PACKET_TAG_GRE, m_adj, m_copydata,
-    m_copym, m_dup_pkthdr, m_get, m_gethdr, m_pullup, mbinit, mclget, mclgetl,
+    MbufBox, PACKET_TAG_DLT, PACKET_TAG_GRE, m_adj, m_copydata, m_copym, m_dup_pkthdr, m_get,
+    m_gethdr, m_pullup, mbinit, mclget, mclgetl,
 };
 use kernel::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use kernel::net::pf::link::{PfInp, pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
@@ -427,6 +427,7 @@ use kernel::net::unix::Unix;
 use kernel::net::wg_noise;
 use kernel::testutil;
 use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MSIZE, MT_DATA};
 use sysdefs::netinet::ip::Ip;
 
 /// Ops per repetition.
@@ -686,9 +687,6 @@ static BENCH_POOLS: BenchPools = BenchPools;
 
 // ---------------------------------------------------------------------------------------
 // The items.
-
-/// An mbuf's size (`MSIZE`).
-const MSIZE: usize = 256;
 
 /// The pool of `pool.get_put`: items of an mbuf's size.
 static MBUFS: BoxPool<[u8; MSIZE]> = BoxPool::new();
@@ -1770,8 +1768,9 @@ fn if_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))
     };
     use kernel::net::if_var::{IfCounters, IfaddrRef, counters_pkt};
     use kernel::net::ifq::{ifiq_input, ifiq_test_take, ifq_dequeue, ifq_enqueue, ifq_serialize};
-    use kernel::net::mbuf::{M_FLOWID, MbufList, ml_dequeue, ml_enqueue};
+    use kernel::net::mbuf::{MbufList, ml_dequeue, ml_enqueue};
     use sysdefs::net::if_::{IFF_RUNNING, IFXF_CLONED};
+    use sysdefs::net::mbuf::M_FLOWID;
 
     if !IF_ROWS.iter().any(|n| wanted(n)) {
         return;
@@ -2869,7 +2868,7 @@ fn ether_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
         if family == sysdefs::net::socket::AF_INET {
             sa[4..8].copy_from_slice(&[224, 0, 0, 1]);
             if let Some(p) = m.as_ref() {
-                p.m_flags().set(p.flags() | kernel::net::mbuf::M_MCAST);
+                p.m_flags().set(p.flags() | sysdefs::net::mbuf::M_MCAST);
             }
         } else {
             sa[2..8].copy_from_slice(&PEER);
@@ -3605,7 +3604,7 @@ fn inpcb_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
         let so = need(
             soalloc(
                 &kernel::netinet::in_proto::UdpProtocol::<G>::NEW,
-                kernel::net::mbuf::M_WAIT,
+                sysdefs::net::mbuf::M_WAIT,
                 SoInit {
                     so_type: sysdefs::net::socket::SOCK_DGRAM,
                     state: 0,
@@ -3621,7 +3620,10 @@ fn inpcb_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f6
             ),
             "a socket",
         );
-        let inp = need(in_pcballoc(&so, t, kernel::net::mbuf::M_WAIT).ok(), "a pcb");
+        let inp = need(
+            in_pcballoc(&so, t, sysdefs::net::mbuf::M_WAIT).ok(),
+            "a pcb",
+        );
         let (l, lp, f, fp) = quad(i);
         {
             let mut g = t.lock();
@@ -3712,7 +3714,7 @@ fn syncache_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64,
     let so = need(
         soalloc(
             &kernel::netinet::in_proto::UdpProtocol::<G>::NEW,
-            kernel::net::mbuf::M_WAIT,
+            sysdefs::net::mbuf::M_WAIT,
             SoInit {
                 so_type: sysdefs::net::socket::SOCK_DGRAM,
                 state: 0,
@@ -3728,7 +3730,10 @@ fn syncache_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64,
         ),
         "a socket",
     );
-    let inp = need(in_pcballoc(&so, t, kernel::net::mbuf::M_WAIT).ok(), "a pcb");
+    let inp = need(
+        in_pcballoc(&so, t, sysdefs::net::mbuf::M_WAIT).ok(),
+        "a pcb",
+    );
     let sa = |a: [u8; 4], port: u16| {
         let mut s = [0u8; 28];
         s[0] = 16;
@@ -3744,7 +3749,7 @@ fn syncache_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64,
     let mut solocked = need(in_pcbsolock(&inp, &net), "the listener's lock");
     let mut il = need(solocked.inet(), "a kernel protocol's lock");
     let tp = need(
-        tcp_newtcpcb(&inp, &mut il, kernel::net::mbuf::M_WAIT),
+        tcp_newtcpcb(&inp, &mut il, sysdefs::net::mbuf::M_WAIT),
         "a control block",
     );
     let init = SynCacheInit {
@@ -3803,7 +3808,7 @@ fn tcp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     use hal::sync::netlock::NetHeld;
     use kernel::net::if_loop::{LOOP_CLONER, loop_clone_create};
     use kernel::net::ifq::ifiq_test_take;
-    use kernel::net::mbuf::{M_WAIT, MT_DATA, m_gethdr, ml_dequeue};
+    use kernel::net::mbuf::{m_gethdr, ml_dequeue};
     use kernel::net::socket::{SoInit, soalloc, soreserve};
     use kernel::netinet::in_pcb::{
         Inpcbtable, in_init, in_pcballoc, in_pcbinit, in_pcbrehash, in_pcbsolock,
@@ -3816,6 +3821,7 @@ fn tcp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     use kernel::netinet::tcp_usrreq::tcp_send;
     use kernel::netinet::tcp_var::intotcpcb;
     use sysdefs::base::endian::htons;
+    use sysdefs::net::mbuf::{M_WAIT, MT_DATA};
     use sysdefs::net::sockio::SIOCAIFADDR;
     use sysdefs::netinet::in_::InAddr;
 
@@ -4025,8 +4031,8 @@ const UDP_ROWS: [&str; 4] = [
 
 /// A kernel UDP socket (`UdpProtocol`'s, attached through its requests).
 fn udp_socket() -> kernel::net::socket::SocketRef<G> {
-    use kernel::net::mbuf::M_WAIT;
     use kernel::net::socket::{SoInit, soalloc, solock};
+    use sysdefs::net::mbuf::M_WAIT;
 
     let so = need(
         soalloc(
@@ -4058,7 +4064,8 @@ fn udp_socket() -> kernel::net::socket::SocketRef<G> {
 
 /// A `sockaddr_in` of `a`:`port` in a name mbuf.
 fn udp_nam(a: [u8; 4], port: u16) -> MbufBox {
-    use kernel::net::mbuf::{M_WAIT, MT_SONAME, m_get};
+    use kernel::net::mbuf::m_get;
+    use sysdefs::net::mbuf::{M_WAIT, MT_SONAME};
     let mut m = need(m_get(M_WAIT, MT_SONAME), "an mbuf");
     m.m_len().set(16);
     let b = need(m.data_mut(), "a writable mbuf");
@@ -4072,11 +4079,10 @@ fn udp_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     use hal::sync::netlock::NetHeld;
     use kernel::net::if_loop::{LOOP_CLONER, loop_clone_create};
     use kernel::net::ifq::ifiq_test_take;
-    use kernel::net::mbuf::{
-        M_BCAST, M_UDP_CSUM_IN_OK, M_WAIT, MT_DATA, m_devget, m_gethdr, ml_dequeue,
-    };
+    use kernel::net::mbuf::{m_devget, m_gethdr, ml_dequeue};
     use kernel::net::socket::solock;
     use kernel::netinet::udp_usrreq::{udp_bind, udp_connect, udp_input, udp_send};
+    use sysdefs::net::mbuf::{M_BCAST, M_UDP_CSUM_IN_OK, M_WAIT, MT_DATA};
     use sysdefs::net::sockio::SIOCAIFADDR;
     use sysdefs::netinet::in_::IPPROTO_UDP;
 
@@ -4263,8 +4269,8 @@ fn raw_socket(
     pr: &'static dyn kernel::net::proto::Protocol<G>,
     proto: i32,
 ) -> kernel::net::socket::SocketRef<G> {
-    use kernel::net::mbuf::M_WAIT;
     use kernel::net::socket::{SoInit, soalloc, solock};
+    use sysdefs::net::mbuf::M_WAIT;
 
     let so = need(
         soalloc(
@@ -4317,13 +4323,14 @@ fn raw_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     use hal::sync::netlock::NetHeld;
     use kernel::net::if_loop::{LOOP_CLONER, loop_clone_create};
     use kernel::net::ifq::ifiq_test_take;
-    use kernel::net::mbuf::{M_WAIT, MT_DATA, m_devget, m_gethdr, ml_dequeue};
+    use kernel::net::mbuf::{m_devget, m_gethdr, ml_dequeue};
     use kernel::net::socket::solock;
     use kernel::netinet::in_proto::{DivertProtocol, RipProtocol};
     use kernel::netinet::ip_divert::{divert_bind, divert_init, divert_packet, divert_send};
     use kernel::netinet::raw_ip::{rip_init, rip_input, rip_send};
     use kernel::netinet6::in6_proto::Rip6Protocol;
     use kernel::netinet6::raw_ip6::{rip6_init, rip6_input};
+    use sysdefs::net::mbuf::{M_WAIT, MT_DATA};
     use sysdefs::net::pfvar::PF_IN;
     use sysdefs::net::socket::{AF_INET, AF_INET6};
     use sysdefs::net::sockio::SIOCAIFADDR;

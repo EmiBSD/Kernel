@@ -789,7 +789,7 @@ mod tests {
         let hdr = Enchdr {
             af: 2,
             spi: 0x0102_0304u32.to_be(),
-            flags: u32::from(crate::net::mbuf::M_CONF),
+            flags: u32::from(sysdefs::net::mbuf::M_CONF),
         };
         let d = makedev(23, 9 << CLONE_SHIFT);
         let buf = klocked(|| {

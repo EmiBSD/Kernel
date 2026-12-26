@@ -123,7 +123,7 @@ use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::file::uio::{UioRw, UioSeg};
-use sysdefs::net::mbuf::{MT_DATA, MT_SONAME, MT_SOOPTS};
+use sysdefs::net::mbuf::{M_COPYALL, M_WAIT, MCLBYTES, MT_DATA, MT_SONAME, MT_SOOPTS};
 use sysdefs::net::socket::{AF_INET, SO_BROADCAST, SO_RCVTIMEO, SOCK_DGRAM, SOL_SOCKET};
 use sysdefs::netinet::in_::{
     INADDR_ANY, IP_PORTRANGE, IP_PORTRANGE_DEFAULT, IP_PORTRANGE_LOW, IPPROTO_IP, IPPROTO_UDP,
@@ -137,10 +137,7 @@ use super::xdr_subs::txdr_unsigned;
 use crate::base::prf::printf;
 use crate::crypto::idgen::Idgen32Ctx;
 use crate::file::uio::Uio;
-use crate::net::mbuf::{
-    M_COPYALL, M_WAIT, MCLBYTES, Mbuf, MbufBox, m_adj, m_calchdrlen, m_cat, m_copym, m_get,
-    m_gethdr,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_adj, m_calchdrlen, m_cat, m_copym, m_get, m_gethdr};
 use crate::net::socket::{
     Socket, sobind, soclose, socreate, solock_shared, soreceive, sosend, sosetopt,
 };
@@ -667,7 +664,7 @@ pub fn xdr_inaddr_decode(r: &mut XdrReader<'_>) -> Result<InAddr, Errno> {
 
 const _: () = {
     assert!(size_of::<RpcCall>() == 15 * 4);
-    assert!(size_of::<RpcCall>() <= crate::net::mbuf::MHLEN);
+    assert!(size_of::<RpcCall>() <= sysdefs::net::mbuf::MHLEN);
 };
 /// The diskless boot's test fixture (`cfg(test)`), shared by this module's tests and
 /// `nfs_boot`'s: chains and XDR bytes, and a scripted UDP peer behind a test interface (the
@@ -688,14 +685,13 @@ pub(crate) mod testkrpc {
     use super::RPC_REPLY;
     use crate::fs::nfs::nfsm_subs::nfsm_rndup;
     use crate::net::if_var::{Ifnet, NetDriver};
-    use crate::net::mbuf::{
-        M_UDP_CSUM_IN_OK, M_WAIT, MChainBuilder, MHLEN, MT_DATA, MbufBox, m_get, m_gethdr, mclget,
-    };
+    use crate::net::mbuf::{MChainBuilder, MbufBox, m_get, m_gethdr, mclget};
     use crate::net::route::Rtentry;
     use crate::netinet::in_pcb::testinet;
     use crate::netinet::udp_usrreq::testudp::{self, G};
     use crate::proc::{ProcGlue, Thread};
     use sysdefs::base::errno::Errno;
+    use sysdefs::net::mbuf::{M_UDP_CSUM_IN_OK, M_WAIT, MHLEN, MT_DATA};
 
     /// The segments `segs` as one chain, its first mbuf a packet header's (the total length
     /// in it), the others plain mbufs.

@@ -202,6 +202,7 @@ use sysdefs::net::if_::{
     IFF_POINTOPOINT, IfAnnouncemsghdr, IfData, IfIeee80211Data, IfIeee80211Msghdr, IfMsghdr,
     IfNameindexMsg, IfaMsghdr,
 };
+use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, M_EXT, M_PKTHDR, MCLBYTES, MHLEN, MSIZE, MT_DATA};
 use sysdefs::net::route::{
     ROUTE_FLAGFILTER, ROUTE_MSGFILTER, ROUTE_PRIOFILTER, ROUTE_TABLEFILTER, RTA_DNS, RTA_IFA,
     RTA_NETMASK, RTA_SEARCH, RTA_STATIC, RTABLE_ANY, RTAX_BRD, RTAX_DNS, RTAX_DST, RTAX_GATEWAY,
@@ -231,8 +232,7 @@ use crate::net::if_::{
 use crate::net::if_enc::enc_getifa;
 use crate::net::if_var::{IfTmplist, IfaddrRef, Ifnet};
 use crate::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, M_EXT, M_PKTHDR, MCLBYTES, MHLEN, MSIZE, MT_DATA, Mbuf, MbufBox, m_adj,
-    m_copyback, m_copydata, m_copym, m_gethdr, m_pullup, mclget,
+    Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_copym, m_gethdr, m_pullup, mclget,
 };
 use crate::net::proto::{
     PR_ADDR, PR_ATOMIC, PR_WANTRCVD, PRCO_GETOPT, PRCO_SETOPT, Protocol, SockaddrView, Usrreqs,
@@ -560,7 +560,7 @@ fn route_attach<G: ProcGlue>(
     // The control block is a routing one of its own (the C's raw socket fields are not
     // needed): this code works on the socket itself.
     let t = tables::<G>();
-    let flags = if wait == crate::net::mbuf::M_WAIT {
+    let flags = if wait == sysdefs::net::mbuf::M_WAIT {
         PR_WAITOK
     } else {
         PR_NOWAIT
@@ -2928,7 +2928,7 @@ mod tests {
     use super::*;
     use crate::fs::testfs::TestGlue as G;
     use crate::net::if_::tests::as_user;
-    use crate::net::mbuf::{M_WAIT, MBUFPL, MT_SOOPTS, m_get};
+    use crate::net::mbuf::{MBUFPL, m_get};
     use crate::net::route::tests::{grace, iface, sin, testroutes_setup};
     use crate::net::route::{rt_ifa_add, rt_ifa_addlocal, rt_ifa_purge};
     use crate::net::socket::{soclose, socreate, sogetopt, sosetopt};
@@ -2936,6 +2936,7 @@ mod tests {
     use crate::netinet::if_ether::tests::{ether, sent};
     use crate::proc::Thread;
     use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
+    use sysdefs::net::mbuf::{M_WAIT, MT_SOOPTS};
 
     /// Where the sysctl answers go in the user-copy double: a range of this module's own.
     const UDUMP: usize = USER_BASE + 0x7000;

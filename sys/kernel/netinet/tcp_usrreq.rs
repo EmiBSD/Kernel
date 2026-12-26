@@ -182,6 +182,7 @@ use hal::user::{UserPtr, bytes_of};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::file::stat::Stat;
+use sysdefs::net::mbuf::{M_WAIT, MLEN};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, MSG_PEEK, PF_INET, PF_INET6, SO_ACCEPTCONN, SO_DEBUG, SO_LINGER,
     SO_OOBINLINE,
@@ -192,12 +193,14 @@ use sysdefs::netinet::tcp::{
     TCPI_OPT_ECN, TCPI_OPT_SACK, TCPI_OPT_TIMESTAMPS, TCPI_OPT_WSCALE, TcpInfo,
 };
 use sysdefs::netinet::tcp_var::{
-    TCPCTL_ACK_ON_PUSH, TCPCTL_ALWAYS_KEEPALIVE, TCPCTL_BADDYNAMIC, TCPCTL_DROP, TCPCTL_ECN,
-    TCPCTL_IDENT, TCPCTL_KEEPIDLE, TCPCTL_KEEPINITTIME, TCPCTL_KEEPINTVL, TCPCTL_MSSDFLT,
-    TCPCTL_REASS_LIMIT, TCPCTL_RFC1323, TCPCTL_RFC3390, TCPCTL_ROOTONLY, TCPCTL_RSTPPSLIMIT,
-    TCPCTL_SACK, TCPCTL_SACKHOLE_LIMIT, TCPCTL_STATS, TCPCTL_SYN_BUCKET_LIMIT,
-    TCPCTL_SYN_CACHE_LIMIT, TCPCTL_SYN_HASH_SIZE, TCPCTL_SYN_USE_LIMIT, TCPCTL_TSO,
-    TcpIdentMapping, Tcpstat,
+    TCP_RTT_BASE_SHIFT, TCP_RTT_SHIFT, TCP_RTTVAR_SHIFT, TCPCTL_ACK_ON_PUSH,
+    TCPCTL_ALWAYS_KEEPALIVE, TCPCTL_BADDYNAMIC, TCPCTL_DROP, TCPCTL_ECN, TCPCTL_IDENT,
+    TCPCTL_KEEPIDLE, TCPCTL_KEEPINITTIME, TCPCTL_KEEPINTVL, TCPCTL_MSSDFLT, TCPCTL_REASS_LIMIT,
+    TCPCTL_RFC1323, TCPCTL_RFC3390, TCPCTL_ROOTONLY, TCPCTL_RSTPPSLIMIT, TCPCTL_SACK,
+    TCPCTL_SACKHOLE_LIMIT, TCPCTL_STATS, TCPCTL_SYN_BUCKET_LIMIT, TCPCTL_SYN_CACHE_LIMIT,
+    TCPCTL_SYN_HASH_SIZE, TCPCTL_SYN_USE_LIMIT, TCPCTL_TSO, TCPOOB_HADDATA, TCPOOB_HAVEDATA,
+    TF_ECN_PERMIT, TF_NODELAY, TF_NOPUSH, TF_RCVD_SCALE, TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP,
+    TF_SACK_PERMIT, TF_SIGNATURE, TcpIdentMapping, Tcpstat,
 };
 use sysdefs::netinet6::in6::{
     In6Addr, SockaddrIn6, in6_is_addr_multicast, in6_is_addr_unspecified,
@@ -208,7 +211,7 @@ use crate::assert::kpanic;
 use crate::base::sysctl::{SYSCTL_LOCK, SysctlReq, bounded_arr, int, int_bounded, rdstruct};
 use crate::net::domain::net;
 use crate::net::if_var::Ifnet;
-use crate::net::mbuf::{M_WAIT, MLEN, Mbuf, MbufBox, mclgetl};
+use crate::net::mbuf::{Mbuf, MbufBox, mclgetl};
 use crate::net::proto::{
     PRCO_GETOPT, PRCO_SETOPT, PRU_ABORT, PRU_ACCEPT, PRU_ATTACH, PRU_BIND, PRU_CONNECT, PRU_DETACH,
     PRU_DISCONNECT, PRU_LISTEN, PRU_PEERADDR, PRU_RCVD, PRU_RCVOOB, PRU_SEND, PRU_SENDOOB,
@@ -249,10 +252,8 @@ use crate::netinet::tcp_timer::{
     TCPTV_KEEPINIT, TCPTV_KEEPINTVL, tcp_maxidle, tcp_timer_arm,
 };
 use crate::netinet::tcp_var::{
-    TCP_RTT_BASE_SHIFT, TCP_RTT_SHIFT, TCP_RTTVAR_SHIFT, TCPCOUNTERS, TCPOOB_HADDATA,
-    TCPOOB_HAVEDATA, TCPS_NCOUNTERS, TF_ECN_PERMIT, TF_NODELAY, TF_NOPUSH, TF_RCVD_SCALE,
-    TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP, TF_SACK_PERMIT, TF_SIGNATURE, TcpState,
-    TcpstatCounters, Tp, intotcpcb, intotcpcb_parts, tcp_now, tcp_time, tcpstat_inc,
+    TCPCOUNTERS, TCPS_NCOUNTERS, TcpState, TcpstatCounters, Tp, intotcpcb, intotcpcb_parts,
+    tcp_now, tcp_time, tcpstat_inc,
 };
 use crate::netinet6::in6::{in6_control, in6_nam2sin6};
 use crate::netinet6::in6_pcb::{
@@ -1868,13 +1869,14 @@ mod tests {
 
     use super::*;
     use crate::base::sysctl::SECURELEVEL;
-    use crate::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_IN_OK, MT_DATA, MT_SONAME, m_get, m_gethdr};
+    use crate::net::mbuf::{m_get, m_gethdr};
     use crate::net::sockbuf::SS_CANTRCVMORE;
     use crate::netinet::in_pcb::{BADDYNAMICPORTS, DP_MAPSIZE, sotoinpcb, testinet};
     use crate::netinet::tcp_fsm::TCPS_TIME_WAIT;
     use crate::netinet::tcp_input::tcp_input;
     use crate::netinet::tcp_subr::testtcp::{self, TcpProto, estab, last, stat};
     use crate::netinet::tcp_var::TcpstatCounters as C;
+    use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_IN_OK, MT_DATA, MT_SONAME};
 
     /// A `sockaddr_in` of `addr`:`port` in a name mbuf (`MT_SONAME`).
     fn nam4(addr: [u8; 4], port: u16) -> MbufBox {
@@ -2256,7 +2258,7 @@ mod tests {
 
     /// An option mbuf (`MT_SOOPTS`) holding `bytes`.
     fn optm(bytes: &[u8]) -> MbufBox {
-        let mut m = m_get(M_WAIT, crate::net::mbuf::MT_SOOPTS).expect("an mbuf");
+        let mut m = m_get(M_WAIT, sysdefs::net::mbuf::MT_SOOPTS).expect("an mbuf");
         m.m_len().set(bytes.len() as u32);
         m.data_mut().expect("writable").copy_from_slice(bytes);
         m

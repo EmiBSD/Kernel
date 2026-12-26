@@ -178,6 +178,7 @@ use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_XDATA;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::mbuf::{M_AUTH, M_DONTWAIT};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_HOPOPTS, IPPROTO_ROUTING};
 use sysdefs::netinet::ip::{
@@ -191,9 +192,7 @@ use sysdefs::netinet6::in6::{IPV6_RTHDR_TYPE_0, In6Addr, in6_is_scope_embed};
 use crate::crypto::crypto::crypto_getreq;
 use crate::crypto::cryptodev::{CRD_F_ESN, CRYPTO_ESN, CrpKey, Cryptoini, Cryptop};
 use crate::crypto::xform::AuthHash;
-use crate::net::mbuf::{
-    M_AUTH, M_DONTWAIT, Mbuf, MbufBox, m_copyback, m_copydata, m_pullup, m_writable,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_copyback, m_copydata, m_pullup, m_writable};
 use crate::netinet::ip_esp::{
     Replay, ipsec_check_replay, ipsec_crypt, ipsec_freesession, ipsec_hmac, ipsec_icv_matches,
     ipsec_makespace, ipsec_maxpacket, ipsec_newsession, ipsec_next_seq, ipsec_output_tap,
@@ -770,9 +769,10 @@ mod tests {
     use std::{assert, assert_eq, vec};
 
     use super::*;
+    use crate::net::mbuf::m_copym;
     use crate::net::mbuf::tests::{all_back, contents, packet, setup};
-    use crate::net::mbuf::{M_COPYALL, m_copym};
     use crate::testutil::{fail_pages, fail_pool, malloc_out};
+    use sysdefs::net::mbuf::M_COPYALL;
 
     /// An IPv4 header with every field set, and `opts`.
     fn ip4(opts: &[u8]) -> Vec<u8> {

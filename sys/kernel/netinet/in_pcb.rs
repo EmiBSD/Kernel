@@ -354,6 +354,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_PCB;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::net::if_::IFF_UP;
+use sysdefs::net::mbuf::{M_WAIT, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
 use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::route::{RTF_DYNAMIC, RTF_GATEWAY};
 use sysdefs::net::socket::{
@@ -374,7 +375,7 @@ use crate::base::sysctl::{M_SYSCTL, SECURELEVEL, SysctlReq, structure};
 use crate::fs::subr::{hashinit, siphash_key};
 use crate::net::if_::{IfRef, ifa_ifwithaddr};
 use crate::net::if_var::AtomicCell;
-use crate::net::mbuf::{M_WAIT, Mbuf, MbufBox, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
+use crate::net::mbuf::{Mbuf, MbufBox};
 use crate::net::pf::divert::pf_find_divert;
 use crate::net::pf::link::{PfInp, pf_inp_unlink, pf_remove_divert_state};
 use crate::net::pf::pfvar_priv::PfStateKey;
@@ -3958,7 +3959,8 @@ mod tests {
         // N6.6a0 (D-15): inp_options is the kernel's cell, a LoanSlot of the chain: lent
         // under the socket lock (here the exclusive net lock, soassertlocked's first case),
         // put back by the loan's drop, and freed by in_pcbdetach (the C's m_freem there).
-        use crate::net::mbuf::{M_WAIT, MT_SOOPTS, m_get, mbstat_read};
+        use crate::net::mbuf::{m_get, mbstat_read};
+        use sysdefs::net::mbuf::{M_WAIT, MT_SOOPTS};
 
         let (_g, _p) = testinet::setup();
         let (so, inp) = testinet::pcb(testinet::table(16));

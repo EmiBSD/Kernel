@@ -153,6 +153,10 @@ use hal::sync::percpu::Counters;
 use sysdefs::base::endian::{htonl, htons, ntohl};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_LOOPBACK;
+use sysdefs::net::mbuf::{
+    M_AUTH, M_CONF, M_DONTWAIT, M_ICMP_CSUM_IN_BAD, M_ICMP_CSUM_IN_OK, M_IPV4_CSUM_IN_BAD,
+    M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
+};
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{IPPROTO_DONE, IPPROTO_IPIP, IPPROTO_IPV4, IPPROTO_IPV6, in_nullhost};
@@ -167,11 +171,7 @@ use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, int_bounded, rdstruct};
 use crate::net::if_::{IfRef, unhandled_af};
 use crate::net::if_var::{Ifnet, Netstack};
-use crate::net::mbuf::{
-    M_AUTH, M_CONF, M_DONTWAIT, M_ICMP_CSUM_IN_BAD, M_ICMP_CSUM_IN_OK, M_IPV4_CSUM_IN_BAD,
-    M_IPV4_CSUM_IN_OK, M_TCP_CSUM_IN_BAD, M_TCP_CSUM_IN_OK, M_UDP_CSUM_IN_BAD, M_UDP_CSUM_IN_OK,
-    Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_adj, m_copyback, m_copydata, m_prepend, m_pullup};
 use crate::net::pf::link::pf_pkt_addr_changed;
 use crate::net::route::rtalloc;
 use crate::netinet::in_::{sin_bytes, sin_of, sin_view};
@@ -755,15 +755,14 @@ mod tests {
 
     use super::*;
     use crate::net::if_::if_test_reset;
-    use crate::net::mbuf::{
-        M_COPYALL, M_PKTHDR, MBUFPL, MT_DATA, m_copym, m_devget, m_get, m_gethdr,
-    };
+    use crate::net::mbuf::{MBUFPL, m_copym, m_devget, m_get, m_gethdr};
     use crate::netinet::ip_input::tests::{G, bytes, cksum, ips};
     use crate::netinet::ip_ipsp::tdb_init;
     use crate::netinet::ip_ipsp::testipsec::{self, su};
     use crate::netinet6::in6::tests::a6;
     use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::testutil::{USER_BASE, user_bytes};
+    use sysdefs::net::mbuf::{M_COPYALL, M_PKTHDR, MT_DATA};
 
     const V4: i32 = AF_INET as i32;
     const V6: i32 = AF_INET6 as i32;
@@ -1131,8 +1130,9 @@ mod tests {
         let inner = v4(2, [192, 168, 9, 9], IPPROTO_UDP, &[5; 900]);
         let (p, off) = tunnel(V4, 3, IPPROTO_IPV4, &inner);
         let mut orig = m_devget(&p, 0).expect("a packet");
-        let copy = crate::net::mbuf::m_copym(&mut orig, 0, crate::net::mbuf::M_COPYALL, M_DONTWAIT)
-            .expect("a copy");
+        let copy =
+            crate::net::mbuf::m_copym(&mut orig, 0, sysdefs::net::mbuf::M_COPYALL, M_DONTWAIT)
+                .expect("a copy");
         assert!(copy.is_readonly(), "the copy shares the cluster");
         let m = locked(|net| decapsulate(copy, off, IPPROTO_IPV4, V4, true, net)).expect("kept");
         assert_eq!(bytes(&m)[1], 3, "CE");

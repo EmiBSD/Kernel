@@ -289,23 +289,6 @@ pub const MAXUSERS: i32 = 80;
 /// `NPROCESS` (`conf/param.c`): `maxprocess`' value at boot, half of `maxthread`'s.
 pub const NPROCESS: i32 = 30 + 16 * MAXUSERS;
 
-/*
- * These flags are kept in ps_flags.
- *
- * When adding a new flag, carefully consider whether it should be
- * added to PS_FLAGS_INHERITED_ON_FORK.
- */
-
-/// `PSI_WXNEEDED`: process allowed to violate W^X (`ps_iflags`).
-pub const PSI_WXNEEDED: u16 = 0x0001;
-/// `PSI_NOBTCFI`: no Branch Target CFI.
-pub const PSI_NOBTCFI: u16 = 0x0002;
-/// `PSI_PROFILE`: linked with -pg: allow profile(2).
-pub const PSI_PROFILE: u16 = 0x0004;
-
-/// `BOGO_PC`: an address that can't be in userspace or kernelspace (`ps_kbind_addr`).
-pub const BOGO_PC: usize = usize::MAX;
-
 /// `Thread::p_copyfault`: a fault waits for whom it must, as the C's.
 pub const COPYFAULT_OFF: i32 = 0;
 /// A vnode lock is held across a copy: a fault that would wait for another thread fails.

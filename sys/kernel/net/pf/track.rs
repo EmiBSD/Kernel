@@ -117,6 +117,7 @@ use core::mem::offset_of;
 use hal::mem::pool::{PoolArc, ThinArc};
 use sysdefs::base::endian::{htonl, ntohl, ntohs};
 use sysdefs::base::syslog::{LOG_DEBUG, LOG_ERR, LOG_NOTICE};
+use sysdefs::net::mbuf::M_DONTWAIT;
 use sysdefs::net::pfvar::{
     FCNT_STATE_SEARCH, PF_AFRT, PF_DROP, PF_IN, PF_OUT, PF_PASS, PF_PEER_BOTH, PF_PEER_DST,
     PF_PEER_SRC, PF_SK_STACK, PF_SK_WIRE, PF_SYNPROXY_DROP, PF_TCPS_PROXY_DST, PF_TCPS_PROXY_SRC,
@@ -133,7 +134,7 @@ use sysdefs::netinet::tcp_fsm::{
 };
 
 use crate::dev::rnd::arc4random;
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_copyback};
+use crate::net::mbuf::{Mbuf, m_copyback};
 use crate::net::pf::cksum::{pf_patch_16, pf_patch_32};
 use crate::net::pf::link::{PfInp, pf_inp_with_key, pf_pkt_addr_changed, pf_state_key_link_inpcb};
 use crate::net::pf::pd::{PfLoc, PfPdesc, pf_aneq, reason_set};
@@ -1180,7 +1181,7 @@ mod tests {
     use sysdefs::netinet::tcp_fsm::TCPS_CLOSED;
 
     use super::*;
-    use crate::net::mbuf::{M_COPYALL, MbufBox, PF_TAG_GENERATED, m_copym, ml_dequeue};
+    use crate::net::mbuf::{MbufBox, m_copym, ml_dequeue};
     use crate::net::pf::hdr::pf_setup_pdesc;
     use crate::net::pf::link::testinp::{self, TestInp};
     use crate::net::pf::link::{pf_mbuf_link_inpcb, pf_mbuf_link_state_key};
@@ -1198,6 +1199,7 @@ mod tests {
     use crate::netinet::ip_input::ip_send_test_take;
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use crate::testutil::fail_pool;
+    use sysdefs::net::mbuf::{M_COPYALL, PF_TAG_GENERATED};
 
     const A4: [u8; 16] = [192, 168, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     const B4: [u8; 16] = [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

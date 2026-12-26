@@ -124,6 +124,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_DEVBUF;
 use sysdefs::net::bpf::BPF_DIRECTION_IN;
 use sysdefs::net::if_::{IFF_RUNNING, IFQ_MAXPRIO, IFQ_NQUEUES, IFXF_MONITOR, IfData};
+use sysdefs::net::mbuf::{M_FLOWID, M_MCAST};
 
 use crate::assert::{kassert, kpanic};
 use crate::base::task::{Task, TaskChain, Taskq, task_add, task_del, taskq_del_barrier};
@@ -131,8 +132,7 @@ use crate::net::fq_codel::Fqcodel;
 use crate::net::hfsc::HfscIf;
 use crate::net::if_var::{AtomicCell, Ifnet};
 use crate::net::mbuf::{
-    M_FLOWID, M_MCAST, Mbuf, MbufBox, MbufList, ml_dequeue, ml_empty, ml_enlist, ml_enqueue,
-    ml_len, ml_purge,
+    Mbuf, MbufBox, MbufList, ml_dequeue, ml_empty, ml_enlist, ml_enqueue, ml_len, ml_purge,
 };
 
 /// `IFQ_MAXLEN`: the default length of a send queue.

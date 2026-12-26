@@ -54,15 +54,15 @@ use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::malloc::{M_NOWAIT, M_TEMP};
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr};
-use sysdefs::net::mbuf::MT_DATA;
+use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA};
 use sysdefs::vm::mman::PROT_READ;
 
 use crate::base::prf::printf;
 use crate::fs::bio::{BCSTATS, BUFPAGES, brelse, geteblk};
 use crate::fs::buf::MAXPHYS;
 use crate::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, MBUF_MEM_ALLOC, MBUF_MEM_LIMIT, MBUFPL, MTAGPL, PACKET_TAG_GRE, m_adj,
-    m_copyback, m_copydata, m_copym, m_dup_pkt, m_freem, m_gethdr, m_pullup, m_split, mcl_nout,
+    MBUF_MEM_ALLOC, MBUF_MEM_LIMIT, MBUFPL, MTAGPL, PACKET_TAG_GRE, m_adj, m_copyback, m_copydata,
+    m_copym, m_dup_pkt, m_freem, m_gethdr, m_pullup, m_split, mcl_nout,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
 use crate::vm::km::page_memory;

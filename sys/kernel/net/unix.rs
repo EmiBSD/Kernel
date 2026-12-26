@@ -233,6 +233,7 @@ use sysdefs::base::param::NODEV;
 use sysdefs::file::filedesc::{UF_EXCLOSE, UF_FORKCLOSE, UF_PLEDGED, UF_PLEDGEOPEN};
 use sysdefs::file::stat::{ACCESSPERMS, Stat};
 use sysdefs::fs::namei::{UNVEIL_CREATE, UNVEIL_WRITE};
+use sysdefs::net::mbuf::{M_EXT, M_WAIT, MCLBYTES, MLEN, MT_CONTROL};
 use sysdefs::net::socket::{
     AF_UNIX, Cmsghdr, MSG_CMSG_CLOEXEC, MSG_CMSG_CLOFORK, NET_UNIX_DEFERRED, NET_UNIX_INFLIGHT,
     PF_UNIX, SCM_RIGHTS, SO_ACCEPTCONN, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
@@ -258,9 +259,7 @@ use crate::fs::vnode::{LK_EXCLUSIVE, VBLK, VDIR, VSOCK, VWRITE, Vattr, Vnode};
 use crate::fs::vnops::vn_isunder;
 use crate::fs::vops::{Cred, vop_abortop, vop_access, vop_create, vop_lock, vop_unlock};
 use crate::net::domain::{Domain, net};
-use crate::net::mbuf::{
-    M_EXT, M_WAIT, MCLBYTES, MLEN, MT_CONTROL, Mbuf, MbufBox, m_purge, m_trailingspace, mclget,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_purge, m_trailingspace, mclget};
 use crate::net::proto::{
     PR_ADDR, PR_ATOMIC, PR_CONNREQUIRED, PR_RIGHTS, PR_WANTRCVD, Protocol, Usrreqs,
 };
@@ -2829,13 +2828,14 @@ pub(crate) mod tests {
     use crate::file::uio::Uio;
     use crate::fs::testfs::{TestFiles, TestGlue, test_thread_cached};
     use crate::net::domain::{domaininit, soinit};
-    use crate::net::mbuf::{MT_SONAME, MT_SOOPTS, m_get, mbinit, nmbclust_update};
+    use crate::net::mbuf::{m_get, mbinit, nmbclust_update};
     use crate::net::socket::{
         soaccept, soaccept_take, sobind, soconnect, soconnect2, socreate, socreate_for, sogetopt,
         solisten, solock_shared, soreceive, sosend, soshutdown,
     };
     use crate::testutil::{self, TestFileData, USER_BASE, user_bytes};
     use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+    use sysdefs::net::mbuf::{MT_SONAME, MT_SOOPTS};
 
     pub(crate) type G = TestGlue;
     pub(crate) type So = SocketRef<G>;
@@ -3500,7 +3500,7 @@ pub(crate) mod tests {
         let r = send(p, &ends[0].0.0, &[0; LEN], 0);
         testutil::set_uiomove_hook(None);
         assert_eq!(r, Ok(LEN));
-        let one = (crate::net::mbuf::MSIZE + crate::net::mbuf::MAXMCLBYTES) as i64;
+        let one = (sysdefs::net::mbuf::MSIZE + sysdefs::net::mbuf::MAXMCLBYTES) as i64;
         let base = share - 100_000;
         // The innermost write answers first. The third found the share passed and copied
         // nothing, so there is no fourth.

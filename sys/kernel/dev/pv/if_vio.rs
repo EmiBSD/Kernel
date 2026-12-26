@@ -191,6 +191,10 @@ use sysdefs::net::if_::{
     LINK_STATE_DOWN, LINK_STATE_FULL_DUPLEX, link_state_is_up,
 };
 use sysdefs::net::if_media::{IFM_ACTIVE, IFM_AUTO, IFM_AVALID, IFM_ETHER, IFM_FDX};
+use sysdefs::net::mbuf::{
+    M_DONTWAIT, M_FLOWID, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO, M_UDP_CSUM_IN_OK,
+    M_UDP_CSUM_OUT, MAXMCLBYTES, MCLBYTES,
+};
 use sysdefs::net::sockio::{
     SIOCGIFMEDIA, SIOCGIFRXR, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMEDIA, SIOCSIFXFLAGS,
 };
@@ -234,9 +238,8 @@ use crate::net::ifq::{
     ifq_is_oactive, ifq_purge, ifq_restart, ifq_set_oactive,
 };
 use crate::net::mbuf::{
-    M_DONTWAIT, M_FLOWID, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO, M_UDP_CSUM_IN_OK,
-    M_UDP_CSUM_OUT, MAXMCLBYTES, MCLBYTES, MChainBuilder, Mbuf, MbufBox, MbufList, m_adj,
-    m_clget_hdr, m_copyback, m_defrag, m_getptr_mut, m_removehdr, ml_enqueue,
+    MChainBuilder, Mbuf, MbufBox, MbufList, m_adj, m_clget_hdr, m_copyback, m_defrag, m_getptr_mut,
+    m_removehdr, ml_enqueue,
 };
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_add, tcpstat_inc};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -3005,7 +3008,8 @@ mod tests {
     use crate::dev::device::{Aux, ConfigRow, Device, DriverOps};
     use crate::dev::intrmap::testcpus;
     use crate::dev::pv::virtio::{FakeEvent, FakeTransport, fake_transport, test_node};
-    use crate::net::mbuf::{MT_DATA, m_gethdr};
+    use crate::net::mbuf::m_gethdr;
+    use sysdefs::net::mbuf::MT_DATA;
 
     #[test]
     fn the_net_header_round_trips_through_its_bytes() {

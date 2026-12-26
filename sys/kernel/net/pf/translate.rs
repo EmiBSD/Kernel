@@ -104,6 +104,9 @@ use hal::user::bytes_of;
 use sysdefs::base::endian::{htonl, htons, ntohl};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::mbuf::{
+    M_COPYALL, M_DONTWAIT, M_TCP_CSUM_OUT, M_UDP_CSUM_OUT, MT_HEADER, PF_TAG_GENERATED,
+};
 use sysdefs::net::pfvar::{PF_IN, PF_OUT, PFRES_MEMORY, PFSTATE_SETPRIO, PfAddr};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{
@@ -134,8 +137,7 @@ use sysdefs::netinet::tcp::{
 
 use crate::net::if_::unhandled_af;
 use crate::net::mbuf::{
-    M_COPYALL, M_DONTWAIT, M_TCP_CSUM_OUT, M_UDP_CSUM_OUT, MAX_LINKHDR, MT_HEADER, Mbuf, MbufBox,
-    PF_TAG_GENERATED, m_adj, m_cat, m_copyback, m_copym, m_gethdr, m_prepend, m_split,
+    MAX_LINKHDR, Mbuf, MbufBox, m_adj, m_cat, m_copyback, m_copym, m_gethdr, m_prepend, m_split,
 };
 use crate::net::pf::cksum::{
     PF_HI, PF_LO, pf_algnmnt, pf_cksum_cover, pf_cksum_fixup, pf_cksum_fixup_a, pf_cksum_uncover,
@@ -958,9 +960,7 @@ mod tests {
     use sysdefs::netinet::icmp6::ND_ROUTER_ADVERT;
 
     use super::*;
-    use crate::net::mbuf::{
-        MChainBuilder, MHLEN, MT_DATA, MbufList, m_get, m_gethdr, m_leadingspace, mclgetl,
-    };
+    use crate::net::mbuf::{MChainBuilder, MbufList, m_get, m_gethdr, m_leadingspace, mclgetl};
     use crate::net::pf::pd::testpd::{
         ICMP, ICMP6, Rng, TCP, UDP, cksum, contents, desc, flush, ip, ip_len, mbuf, port, setup,
     };
@@ -969,6 +969,7 @@ mod tests {
     use crate::netinet::ip_output::in_proto_cksum_out;
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use crate::netinet6::ip6_output::in6_proto_cksum_out;
+    use sysdefs::net::mbuf::{MHLEN, MT_DATA};
 
     const A: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0xff, 0xfe];
     const B: [u8; 16] = [0x20, 1, 0xd, 0xb8, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 0x12, 0x34];

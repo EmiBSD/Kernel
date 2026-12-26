@@ -108,12 +108,12 @@ use hal::ds::owned::SlistLink;
 use hal::mem::malloc::M_WAITOK;
 use hal::mem::pool::{PR_NOWAIT, PR_WAITOK, PoolBox};
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{M_DONTWAIT, MAXMCLBYTES, MHLEN, MLEN, MbstatCounters};
 
 use crate::assert::{kassert, kpanic};
 use crate::net::mbuf::{
-    M_DONTWAIT, MAXMCLBYTES, MHLEN, MLEN, MTAGPL, MTag, MbstatCounters, Mbuf, MbufBox,
-    PACKET_TAG_MAXSIZE, m_adj, m_copydata, m_dup_pkthdr, m_get, m_gethdr, m_leadingspace,
-    m_trailingspace, mbstat_inc, mclgetl,
+    MTAGPL, MTag, Mbuf, MbufBox, PACKET_TAG_MAXSIZE, m_adj, m_copydata, m_dup_pkthdr, m_get,
+    m_gethdr, m_leadingspace, m_trailingspace, mbstat_inc, mclgetl,
 };
 
 /// An owned packet tag (`struct m_tag *` from `m_tag_get`, before `m_tag_prepend`).

@@ -111,6 +111,7 @@ use libkern::hash::siphash::{AtomicSiphashKey, SIPHASH_KEY_LENGTH, SiphashKey};
 use sysdefs::base::endian::ntohl;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::syslog::LOG_WARNING;
+use sysdefs::net::mbuf::PF_TAG_SYNCOOKIE_RECREATED;
 use sysdefs::net::pfvar::{
     LCNT_SYNCOOKIES_SENT, LCNT_SYNCOOKIES_VALID, LCNT_SYNFLOODS, PF_SYNCOOKIES_ADAPTIVE,
     PF_SYNCOOKIES_ALWAYS, PF_SYNCOOKIES_HIWATPCT, PF_SYNCOOKIES_LOWATPCT, PF_SYNCOOKIES_MODE_MAX,
@@ -122,7 +123,7 @@ use sysdefs::netinet::tcp::{TH_ACK, TH_SYN};
 
 use crate::assert::{kassert, kpanic};
 use crate::dev::rnd::arc4random_buf;
-use crate::net::mbuf::{MbufBox, PF_TAG_SYNCOOKIE_RECREATED};
+use crate::net::mbuf::MbufBox;
 use crate::net::pf::pd::PfPdesc;
 use crate::net::pf::pf_ruleset::dpfprintf;
 use crate::net::pf::pfvar::PF_STATUS;
@@ -479,13 +480,14 @@ mod tests {
     use sysdefs::netinet::tcp::{TCPOPT_MAXSEG, TCPOPT_NOP, TCPOPT_WINDOW};
 
     use super::*;
-    use crate::net::mbuf::{PF_TAG_GENERATED, ml_dequeue};
+    use crate::net::mbuf::ml_dequeue;
     use crate::net::pf::hdr::pf_setup_pdesc;
     use crate::net::pf::pd::testpd::{self, TCP, contents, ip, mbuf, port};
     use crate::net::pf::pfvar_priv::pf_lock;
     use crate::netinet::ip_input::ip_send_test_take;
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use crate::time::timeout;
+    use sysdefs::net::mbuf::PF_TAG_GENERATED;
 
     /// The wheel's and the packets' turns; the cookies as at boot, before and after.
     struct Fix(

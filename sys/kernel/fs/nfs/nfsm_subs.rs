@@ -129,13 +129,12 @@
 use core::slice;
 
 use hal::user::{bytes_of_mut, zeroed};
+use sysdefs::base::errno::Errno;
 use sysdefs::base::pod::AbiPod;
+use sysdefs::net::mbuf::{M_WAIT, MLEN, MT_DATA};
 
 use crate::assert::kpanic;
-use crate::net::mbuf::{
-    M_WAIT, MChainBuilder, MLEN, MT_DATA, Mbuf, MbufBox, m_get, m_trailingspace,
-};
-use sysdefs::base::errno::Errno;
+use crate::net::mbuf::{MChainBuilder, Mbuf, MbufBox, m_get, m_trailingspace};
 
 /// A reply's dissection cursor (the C's `nmi_md` and `nmi_dpos`): the mbuf it is in and the
 /// offset of the next byte in that mbuf's data, over a chain it borrows and never changes.

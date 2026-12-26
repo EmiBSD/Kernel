@@ -50,7 +50,10 @@
 /* <CODE> */
 //! The part of `<netinet/tcp_var.h>` userland reads: the `net.inet.tcp` sysctl names
 //! (`TCPCTL_*`), `struct tcpstat` (`net.inet.tcp.stats`, netstat(1)'s `-s`) and `struct
-//! tcp_ident_mapping` (`net.inet.tcp.ident` and `drop`, tcpdrop(8)).
+//! tcp_ident_mapping` (`net.inet.tcp.ident` and `drop`, tcpdrop(8));
+//! and the flags and scales the header shows beside its `struct tcpcb` (`TF_*`, `TCPOOB_*`,
+//! `TCP_RTT_*`). The control block itself is the kernel's inside, with a shape of its own
+//! (`kernel::netinet::tcp_var`).
 //!
 //! Upstream: sys/netinet/tcp_var.h @ 3ce1f3f79392
 //! LZ: sys/netinet/tcp_var.rs@3c62ede68802
@@ -63,18 +66,95 @@
 //!   C's trailing padding of `struct tcp_ident_mapping` is the named member `_pad` (LZ's).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
+//! - N9.0.11: `TF_*`, `TCPOOB_*` and `TCP_RTT_*`, from `kernel::netinet::tcp_var`, values
+//!   and types unchanged.
 
 use core::mem::size_of;
 
 use crate::net::socket::SockaddrStorage;
 
 crate::c_abi! {
+    // The four `TF_*` of ECN are under this option of GENERIC.
+    defines "TCP_ECN";
     after "sys/types.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h", "netinet/in.h", "netinet/tcp.h", "netinet/tcp_timer.h";
     kernel after "sys/param.h", "sys/mbuf.h", "sys/socket.h", "sys/queue.h", "sys/timeout.h",
         "sys/refcnt.h", "net/if.h", "net/if_var.h", "netinet/in.h", "netinet/tcp.h", "netinet/tcp_timer.h", "sys/percpu.h";
     struct tcpstat = Tcpstat;
     struct tcp_ident_mapping = TcpIdentMapping;
 }
+
+// t_flags.
+
+/// Ack peer immediately.
+pub const TF_ACKNOW: u32 = 0x0001;
+/// Don't delay packets to coalesce.
+pub const TF_NODELAY: u32 = 0x0004;
+/// Don't use tcp options.
+pub const TF_NOOPT: u32 = 0x0008;
+/// Have sent FIN.
+pub const TF_SENTFIN: u32 = 0x0010;
+/// Have/will request window scaling.
+pub const TF_REQ_SCALE: u32 = 0x0020;
+/// Other side has requested scaling.
+pub const TF_RCVD_SCALE: u32 = 0x0040;
+/// Have/will request timestamps.
+pub const TF_REQ_TSTMP: u32 = 0x0080;
+/// A timestamp was received in SYN.
+pub const TF_RCVD_TSTMP: u32 = 0x0100;
+/// Other side said I could SACK.
+pub const TF_SACK_PERMIT: u32 = 0x0200;
+/// Require TCP MD5 signature.
+pub const TF_SIGNATURE: u32 = 0x0400;
+/// Other side said I could ECN (`TCP_ECN`).
+pub const TF_ECN_PERMIT: u32 = 0x0000_8000;
+/// Send ECE in subsequent segs (`TCP_ECN`).
+pub const TF_RCVD_CE: u32 = 0x0001_0000;
+/// Send CWR in next seg (`TCP_ECN`).
+pub const TF_SEND_CWR: u32 = 0x0002_0000;
+/// Disable ECN for this connection (`TCP_ECN`).
+pub const TF_DISABLE_ECN: u32 = 0x0004_0000;
+/// No outstanding ACK on last send.
+pub const TF_LASTIDLE: u32 = 0x0010_0000;
+/// Path MTU Discovery pending.
+pub const TF_PMTUD_PEND: u32 = 0x0040_0000;
+/// Call tcp_output after tcp_input.
+pub const TF_NEEDOUTPUT: u32 = 0x0080_0000;
+/// Don't push.
+pub const TF_NOPUSH: u32 = 0x0200_0000;
+/// Retransmit timer armed.
+pub const TF_TMR_REXMT: u32 = 0x0400_0000;
+/// Retransmit persistence timer armed.
+pub const TF_TMR_PERSIST: u32 = 0x0800_0000;
+/// Keep alive timer armed.
+pub const TF_TMR_KEEP: u32 = 0x1000_0000;
+/// 2*msl quiet time timer armed.
+pub const TF_TMR_2MSL: u32 = 0x2000_0000;
+/// Delayed ack timer armed.
+pub const TF_TMR_DELACK: u32 = 0x4000_0000;
+/// Used to shift with TCPT values.
+pub const TF_TIMER: u32 = TF_TMR_REXMT;
+
+// t_oobflags.
+
+/// `TCPOOB_HAVEDATA`.
+pub const TCPOOB_HAVEDATA: u8 = 0x01;
+/// `TCPOOB_HADDATA`.
+pub const TCPOOB_HADDATA: u8 = 0x02;
+
+// The smoothed round-trip time and estimated variance are stored as fixed point numbers
+// scaled by the values below. For convenience, these scales are also used in smoothing the
+// average (smoothed = (1/scale)sample + ((scale-1)/scale)smoothed). With these scales, srtt
+// has 5 bits to the right of the binary point, and thus an "ALPHA" of 0.875. rttvar has 4
+// bits to the right of the binary point, and is smoothed with an ALPHA of 0.75.
+
+/// Shift for srtt; 5 bits frac.
+pub const TCP_RTT_SHIFT: i32 = 3;
+/// Shift for rttvar; 4 bits.
+pub const TCP_RTTVAR_SHIFT: i32 = 2;
+/// Remaining 2 bit shift.
+pub const TCP_RTT_BASE_SHIFT: i32 = 2;
+/// Maximum rtt.
+pub const TCP_RTT_MAX: i32 = 1 << 18;
 
 // Names for TCP sysctl objects.
 

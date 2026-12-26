@@ -189,7 +189,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::WitnessPart;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
-use sysdefs::net::mbuf::MT_HEADER;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_TCP_CSUM_OUT, M_WAIT, MT_HEADER};
 use sysdefs::net::route::{RTF_HOST, RTV_MTU};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::in_::{INADDR_ANY, IPPROTO_TCP, InAddr, SockaddrIn};
@@ -202,15 +202,16 @@ use sysdefs::netinet::tcp::{
     TCP_MAX_WINSHIFT, TCP_MAXWIN, TCP_MSS, TCPOLEN_TSTAMP_APPA, TCPOPT_TSTAMP_HDR, TH_ACK, TH_RST,
     TcpSeq, Tcphdr,
 };
+use sysdefs::netinet::tcp_var::{
+    TCP_RTT_BASE_SHIFT, TCP_RTTVAR_SHIFT, TF_NOOPT, TF_PMTUD_PEND, TF_RCVD_TSTMP, TF_REQ_SCALE,
+    TF_REQ_TSTMP,
+};
 use sysdefs::netinet6::in6::{
     In6Addr, SA6_ANY, SockaddrIn6, in6_is_addr_unspecified, in6_is_addr_v4mapped,
 };
 
 use crate::assert::{kassert, kpanic};
-use crate::net::mbuf::{
-    M_DONTWAIT, M_TCP_CSUM_OUT, M_WAIT, MAX_LINKHDR, Mbuf, MbufBox, m_apply, m_copydata, m_get,
-    m_gethdr,
-};
+use crate::net::mbuf::{MAX_LINKHDR, Mbuf, MbufBox, m_apply, m_copydata, m_get, m_gethdr};
 use crate::net::proto::{
     CtlArg, PRC_HOSTDEAD, PRC_MSGSIZE, PRC_MTUINC, PRC_NCMDS, PRC_QUENCH, SockaddrView,
     prc_is_redirect,
@@ -241,9 +242,8 @@ use crate::netinet::tcp_timer::{
     tcp_timer_init, tcpt_rangeset,
 };
 use crate::netinet::tcp_var::{
-    Sackhole, SynCacheSa, TCP_RTT_BASE_SHIFT, TCP_RTTVAR_SHIFT, TF_NOOPT, TF_PMTUD_PEND,
-    TF_RCVD_TSTMP, TF_REQ_SCALE, TF_REQ_TSTMP, TcpState, Tcpcb, Tcpqent, TcpstatCounters, Tp,
-    intotcpcb, tcp_rexmtval, tcpstat_inc,
+    Sackhole, SynCacheSa, TcpState, Tcpcb, Tcpqent, TcpstatCounters, Tp, intotcpcb, tcp_rexmtval,
+    tcpstat_inc,
 };
 use crate::netinet6::icmp6::{icmp6_mtudisc_callback_register, icmp6_mtudisc_update};
 use crate::netinet6::in6_pcb::{in6_pcblookup, in6_pcbnotify};
@@ -365,7 +365,7 @@ pub fn tcp_init<G: ProcGlue>() {
     if crate::net::mbuf::MAX_PROTOHDR.load(Ordering::Relaxed) < hdrs {
         crate::net::mbuf::MAX_PROTOHDR.store(hdrs, Ordering::Relaxed);
     }
-    if (MAX_LINKHDR.load(Ordering::Relaxed) + hdrs) as usize > crate::net::mbuf::MHLEN {
+    if (MAX_LINKHDR.load(Ordering::Relaxed) + hdrs) as usize > sysdefs::net::mbuf::MHLEN {
         kpanic(format_args!("tcp_init"));
     }
 
@@ -1934,7 +1934,7 @@ pub(crate) mod testtcp {
         crate::net::socket::soreserve(&so, 16384, 16384).expect("the buffers");
         with_tp(&inp, |mut tp| {
             tp.st
-                .clear_flags(crate::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
+                .clear_flags(sysdefs::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
             let m = tcp_template(&mut tp).expect("a template");
             tp.st.t_template = Some(m);
             let _ = crate::netinet::tcp_input::tcp_mss(&mut tp, 0);
@@ -2047,7 +2047,7 @@ pub(crate) mod testtcp {
         crate::net::socket::soreserve(&so, 16384, 16384).expect("the buffers");
         with_tp(&inp, |mut tp| {
             tp.st
-                .clear_flags(crate::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
+                .clear_flags(sysdefs::netinet::tcp_var::TF_REQ_SCALE | TF_REQ_TSTMP);
             let m = tcp_template(&mut tp).expect("a template");
             tp.st.t_template = Some(m);
             let _ = crate::netinet::tcp_input::tcp_mss(&mut tp, 0);
@@ -2085,7 +2085,7 @@ pub(crate) mod testtcp {
     /// Appends `bytes` to the send buffer of `so`, as `sosend` leaves them for `tcp_output`.
     pub(crate) fn queue(so: &crate::net::socket::Socket<G>, bytes: &[u8]) {
         let mut m = m_gethdr(M_WAIT, sysdefs::net::mbuf::MT_DATA).expect("an mbuf");
-        if bytes.len() > crate::net::mbuf::MHLEN {
+        if bytes.len() > sysdefs::net::mbuf::MHLEN {
             assert!(
                 crate::net::mbuf::m_clget(&mut m, M_WAIT, bytes.len() as u32),
                 "a cluster"
@@ -2198,8 +2198,9 @@ mod tests {
     use sysdefs::netinet6::in6::In6Addr;
 
     use super::*;
-    use crate::net::mbuf::{MT_DATA, m_gethdr};
+    use crate::net::mbuf::m_gethdr;
     use crate::netinet::in_pcb::testinet;
+    use sysdefs::net::mbuf::MT_DATA;
 
     #[test]
     fn rscale_requests_the_smallest_sufficient_shift() {
@@ -2434,7 +2435,7 @@ mod tests {
     #[test]
     fn a_control_block_starts_as_the_cs_and_closes_back_to_the_pools() {
         use crate::netinet::tcp_timer::{TCPT_REXMT, tcp_timer_arm, tcp_timer_isarmed};
-        use crate::netinet::tcp_var::TF_REQ_SCALE;
+        use sysdefs::netinet::tcp_var::TF_REQ_SCALE;
         let (_g, _p) = testtcp::setup();
         let tcpcbs = testtcp::tcpcbs();
         let (so, inp) = testtcp::conn();
@@ -2501,7 +2502,7 @@ mod tests {
 
     #[test]
     fn a_template_and_a_keepalive_carry_the_connection() {
-        use crate::netinet::tcp_var::TF_RCVD_TSTMP;
+        use sysdefs::netinet::tcp_var::TF_RCVD_TSTMP;
         let (_g, _p) = testtcp::setup();
         let (_ifp, d) = testinet::iface(b"ttpl0", [10, 9, 1, 1]);
         let (so, inp) = testtcp::conn();

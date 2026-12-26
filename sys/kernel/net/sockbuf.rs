@@ -212,14 +212,16 @@ use hal::sync::rwlock::{RW_INTR, RW_NOSLEEP, RawRwlock, WriteWitness};
 use hal::sync::sleep::PCATCH;
 use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{
+    M_DONTWAIT, M_EOR, M_EXT, M_ZEROIZE, MAXMCLBYTES, MCLBYTES, MLEN, MSIZE, MT_CONTROL, MT_SONAME,
+};
 use sysdefs::net::socket::{Cmsghdr, cmsg_align, cmsg_len, cmsg_space};
 
 use crate::assert::{kassert, kpanic};
 use crate::ddb::peek::Stopped;
 use crate::file::event::Klist;
 use crate::net::mbuf::{
-    Ext, M_DONTWAIT, M_EOR, M_EXT, M_ZEROIZE, MAXMCLBYTES, MBUF_MEM_LIMIT, MCLBYTES, MLEN, MNext,
-    MSIZE, MT_CONTROL, MT_SONAME, Mbuf, MbufBox, MbufList, m_free, m_get, m_pool_used,
+    Ext, MBUF_MEM_LIMIT, MNext, Mbuf, MbufBox, MbufList, m_free, m_get, m_pool_used,
     m_trailingspace, mclget,
 };
 use crate::proc::{ProcGlue, UidCounts};
@@ -1651,7 +1653,7 @@ impl<'a, G: ProcGlue> SbGuard<'a, G> {
         }
         // The last record: the mbufs of `last` the copy reaches, and its final one when the
         // copy goes that far, linked into one chain.
-        let want = if len == crate::net::mbuf::M_COPYALL {
+        let want = if len == sysdefs::net::mbuf::M_COPYALL {
             u64::MAX
         } else {
             u64::from(off.unsigned_abs()) + u64::from(len.unsigned_abs())
@@ -1967,8 +1969,9 @@ mod tests {
     use std::{assert, assert_eq};
 
     use super::*;
+    use crate::net::mbuf::m_gethdr;
     use crate::net::mbuf::tests::setup;
-    use crate::net::mbuf::{M_COPYALL, M_WAIT, MT_DATA, m_gethdr};
+    use sysdefs::net::mbuf::{M_COPYALL, M_WAIT, MT_DATA};
 
     crate::test_file_glue!(Files, Procs);
     crate::test_proc_glue!(Procs, Files);

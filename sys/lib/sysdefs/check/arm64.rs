@@ -9778,6 +9778,53 @@ const _: () = {
     use crate::net::mbuf::*;
 
     c_value! {
+        MSIZE = 256;
+        MLEN = 224;
+        MHLEN = 144;
+        MAXMCLBYTES = 0x10000;
+        MINCLSIZE = 369;
+        MCLSHIFT = 11;
+        MCLBYTES = 2048;
+        PF_TAG_GENERATED = 1;
+        PF_TAG_SYNCOOKIE_RECREATED = 2;
+        PF_TAG_TRANSLATE_LOCALHOST = 4;
+        PF_TAG_DIVERTED = 8;
+        PF_TAG_DIVERTED_PACKET = 16;
+        PF_TAG_REROUTE = 32;
+        PF_TAG_REFRAGMENTED = 64;
+        PF_TAG_PROCESSED = 128;
+        M_EXT = 1;
+        M_PKTHDR = 2;
+        M_EOR = 4;
+        M_EXTWR = 8;
+        M_PROTO1 = 16;
+        M_VLANTAG = 32;
+        M_LOOP = 64;
+        M_BCAST = 256;
+        M_MCAST = 512;
+        M_CONF = 1024;
+        M_AUTH = 2048;
+        M_TUNNEL = 4096;
+        M_ZEROIZE = 8192;
+        M_COMP = 16384;
+        M_LINK0 = 32768;
+        M_COPYFLAGS = 65398;
+        M_IPV4_CSUM_OUT = 1;
+        M_TCP_CSUM_OUT = 2;
+        M_UDP_CSUM_OUT = 4;
+        M_IPV4_CSUM_IN_OK = 8;
+        M_IPV4_CSUM_IN_BAD = 16;
+        M_TCP_CSUM_IN_OK = 32;
+        M_TCP_CSUM_IN_BAD = 64;
+        M_UDP_CSUM_IN_OK = 128;
+        M_UDP_CSUM_IN_BAD = 256;
+        M_ICMP_CSUM_OUT = 512;
+        M_ICMP_CSUM_IN_OK = 1024;
+        M_ICMP_CSUM_IN_BAD = 2048;
+        M_IPV6_DF_OUT = 4096;
+        M_TIMESTAMP = 8192;
+        M_FLOWID = 16384;
+        M_TCP_TSO = 32768;
         MT_FREE = 0;
         MT_DATA = 1;
         MT_HEADER = 2;
@@ -9787,7 +9834,22 @@ const _: () = {
         MT_CONTROL = 6;
         MT_OOBDATA = 7;
         MT_NTYPES = 8;
+        M_DONTWAIT = 2;
+        M_WAIT = 1;
+        M_COPYALL = 0x3b9aca00;
+        MbstatCounters::MbsDrops = 8;
+        MbstatCounters::MbsWait = 9;
+        MbstatCounters::MbsDrain = 10;
+        MbstatCounters::MbsDefragAlloc = 11;
+        MbstatCounters::MbsPrependAlloc = 12;
+        MbstatCounters::MbsPullupAlloc = 13;
+        MbstatCounters::MbsPullupCopy = 14;
+        MbstatCounters::MbsPulldownAlloc = 15;
+        MbstatCounters::MbsPulldownCopy = 16;
+        MbstatCounters::MbsNcounters = 17;
     }
+    // enum mbstat_counters
+    c_layout! { MbstatCounters: 4, _ {} }
     // struct mbstat
     c_layout! { Mbstat: 136, 8 {
         m_drops: 0, 8;
@@ -14528,6 +14590,36 @@ const _: () = {
     use crate::netinet::tcp_var::*;
 
     c_value! {
+        TF_ACKNOW = 1;
+        TF_NODELAY = 4;
+        TF_NOOPT = 8;
+        TF_SENTFIN = 16;
+        TF_REQ_SCALE = 32;
+        TF_RCVD_SCALE = 64;
+        TF_REQ_TSTMP = 128;
+        TF_RCVD_TSTMP = 256;
+        TF_SACK_PERMIT = 512;
+        TF_SIGNATURE = 1024;
+        TF_ECN_PERMIT = 32768;
+        TF_RCVD_CE = 0x10000;
+        TF_SEND_CWR = 0x20000;
+        TF_DISABLE_ECN = 0x40000;
+        TF_LASTIDLE = 0x100000;
+        TF_PMTUD_PEND = 0x400000;
+        TF_NEEDOUTPUT = 0x800000;
+        TF_NOPUSH = 0x2000000;
+        TF_TMR_REXMT = 0x4000000;
+        TF_TMR_PERSIST = 0x8000000;
+        TF_TMR_KEEP = 0x10000000;
+        TF_TMR_2MSL = 0x20000000;
+        TF_TMR_DELACK = 0x40000000;
+        TF_TIMER = 0x4000000;
+        TCPOOB_HAVEDATA = 1;
+        TCPOOB_HADDATA = 2;
+        TCP_RTT_SHIFT = 3;
+        TCP_RTTVAR_SHIFT = 2;
+        TCP_RTT_BASE_SHIFT = 2;
+        TCP_RTT_MAX = 0x40000;
         TCPCTL_RFC1323 = 1;
         TCPCTL_KEEPINITTIME = 2;
         TCPCTL_KEEPIDLE = 3;
@@ -15597,6 +15689,9 @@ const _: () = {
         ND6_LLINFO_STALE = 2;
         ND6_LLINFO_DELAY = 3;
         ND6_LLINFO_PROBE = 4;
+        MAX_RTR_SOLICITATION_DELAY = 1;
+        RTR_SOLICITATION_INTERVAL = 4;
+        MAX_RTR_SOLICITATIONS = 3;
         ND6_INFINITE_LIFETIME = 0xffffffff;
     }
     // struct nd_ifinfo
@@ -15716,6 +15811,19 @@ const _: () = {
 const _: () = {
     use crate::proc::exec::*;
 
+    c_value! {
+        VMCMD_RELATIVE = 1;
+        VMCMD_BASE = 2;
+        VMCMD_STACK = 4;
+        VMCMD_IMMUTABLE = 16;
+        VMCMD_TEXTREL = 32;
+        EXEC_DEFAULT_VMCMD_SETSIZE = 12;
+        EXEC_INDIR = 1;
+        EXEC_DESTR = 16;
+        EXEC_WXNEEDED = 32;
+        EXEC_NOBTCFI = 64;
+        EXEC_PROFILE = 128;
+    }
     // struct ps_strings
     c_layout! { PsStrings: 32, 8 {
         ps_argvstr: 0, 8;
@@ -15747,6 +15855,7 @@ const _: () = {
         ELFCLASS64 = 2;
         ELFDATA2LSB = 1;
         EV_CURRENT = 1;
+        ELF_TARG_VER = 1;
         ELFOSABI_SYSV = 0;
         ELFOSABI_OPENBSD = 12;
         ET_EXEC = 2;
@@ -16008,8 +16117,19 @@ const _: () = {
     use crate::proc::machdep::*;
 
     c_value! {
+        arm64::CPU_COMPATIBLE = 1;
         arm64::CPU_ID_AA64ISAR0 = 2;
         arm64::CPU_ID_AA64ISAR1 = 3;
+        arm64::CPU_ID_AA64ISAR2 = 4;
+        arm64::CPU_ID_AA64MMFR0 = 5;
+        arm64::CPU_ID_AA64MMFR1 = 6;
+        arm64::CPU_ID_AA64MMFR2 = 7;
+        arm64::CPU_ID_AA64PFR0 = 8;
+        arm64::CPU_ID_AA64PFR1 = 9;
+        arm64::CPU_ID_AA64SMFR0 = 10;
+        arm64::CPU_ID_AA64ZFR0 = 11;
+        arm64::CPU_LIDACTION = 12;
+        arm64::CPU_LED_BLINK = 13;
     }
 };
 
@@ -16098,6 +16218,10 @@ const _: () = {
         PS_STOPPED = 0x40000000;
         PS_TRAPPED = 0x80000000;
         PS_FLAGS_INHERITED_ON_FORK = 0x1500030;
+        PSI_WXNEEDED = 1;
+        PSI_NOBTCFI = 2;
+        PSI_PROFILE = 4;
+        BOGO_PC = 0xffffffffffffffff;
         SIDL = 1;
         SRUN = 2;
         SSLEEP = 3;

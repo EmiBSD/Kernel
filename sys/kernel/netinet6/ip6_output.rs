@@ -221,6 +221,11 @@ use sysdefs::base::malloc::M_IPMOPTS;
 use sysdefs::net::if_::{
     IFCAP_CSUM_TCPv6, IFCAP_CSUM_UDPv6, IFCAP_TSOv6, IFF_LOOPBACK, IFF_MULTICAST,
 };
+use sysdefs::net::mbuf::{
+    M_BCAST, M_COPYALL, M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
+    M_TCP_TSO, M_UDP_CSUM_OUT, M_WAIT, MCLBYTES, MLEN, MT_DATA, MT_HEADER, PF_TAG_GENERATED,
+    PF_TAG_REROUTE,
+};
 use sysdefs::net::pfvar::{PF_OUT, PF_PASS};
 use sysdefs::net::route::{RTF_GATEWAY, RTF_LOCAL, RTV_MTU};
 use sysdefs::net::socket::{AF_INET6, Cmsghdr, SO_RTABLE, cmsg_align, cmsg_len};
@@ -250,17 +255,16 @@ use sysdefs::netinet6::in6::{
     SockaddrIn6, in6_are_addr_equal, in6_is_addr_mc_intfacelocal, in6_is_addr_mc_linklocal,
     in6_is_addr_multicast, in6_is_addr_unspecified, in6_is_scope_embed,
 };
+use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 use crate::assert::kpanic;
 use crate::crypto::idgen::Idgen32Ctx;
 use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso};
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_BCAST, M_COPYALL, M_DONTWAIT, M_EXT, M_ICMP_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
-    M_TCP_TSO, M_UDP_CSUM_OUT, M_WAIT, MAX_LINKHDR, MCLBYTES, MLEN, MT_DATA, MT_HEADER, Mbuf,
-    MbufBox, MbufList, PACKET_TAG_IPSEC_IN_DONE, PF_TAG_GENERATED, PF_TAG_REROUTE, m_align,
-    m_copyback, m_copydata, m_copym, m_dup_pkthdr, m_get, m_gethdr, m_move_pkthdr, m_pullup,
-    m_trailingspace, mclget, ml_enqueue, ml_init, ml_len, ml_purge,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufList, PACKET_TAG_IPSEC_IN_DONE, m_align, m_copyback,
+    m_copydata, m_copym, m_dup_pkthdr, m_get, m_gethdr, m_move_pkthdr, m_pullup, m_trailingspace,
+    mclget, ml_enqueue, ml_init, ml_len, ml_purge,
 };
 use crate::net::pf::pf_test::pf_test_net;
 use crate::net::proto::{PRCO_GETOPT, PRCO_SETOPT, SockaddrView};
@@ -292,7 +296,6 @@ use crate::netinet6::ip6_var::{
     Ip6Moptions, Ip6OutOpts, Ip6Pktopts, M_IP6OPT, ip6stat_add, ip6stat_inc,
 };
 use crate::proc::{ProcGlue, Thread, suser};
-use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 /// `ip6_id_ctx`: the context of the non-repeating fragment identifications, inside its mutex
 /// (the module's deviations). [`ip6_randomid_init`] seeds it.
@@ -2682,7 +2685,7 @@ mod tests {
     use crate::net::domain::Domain;
     use crate::net::if_::{IFNETLIST, test_ifnet_with};
     use crate::net::if_var::NetDriver;
-    use crate::net::mbuf::{M_PKTHDR, MT_SOOPTS, ml_dequeue};
+    use crate::net::mbuf::ml_dequeue;
     use crate::net::proto::{PR_ADDR, PR_ATOMIC, Protocol, Usrreqs};
     use crate::net::route::tests::testroutes_setup;
     use crate::net::socket::{SoInit, soalloc};
@@ -2691,6 +2694,7 @@ mod tests {
     use crate::netinet6::ip6_var::IP6COUNTERS;
     use crate::netinet6::mld6::MLD6_HBH;
     use crate::proc::cred::{CredRef, Ucred};
+    use sysdefs::net::mbuf::{M_PKTHDR, MT_SOOPTS};
 
     type Tg = testinet::G;
 

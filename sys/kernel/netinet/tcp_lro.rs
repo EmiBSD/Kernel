@@ -141,6 +141,10 @@ use core::mem::size_of;
 use core::sync::atomic::Ordering;
 
 use sysdefs::net::if_::IFXF_LRO;
+use sysdefs::net::mbuf::{
+    M_FLOWID, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
+    M_VLANTAG,
+};
 use sysdefs::netinet::if_ether::{ETHER_HDR_LEN, EtherVlanHeader, evl_prioftag, evl_vlanoftag};
 use sysdefs::netinet::ip::{IP_MAXPACKET, Ip};
 use sysdefs::netinet::ip6::IPV6_MAXPACKET;
@@ -152,9 +156,7 @@ use crate::assert::kpanic;
 use crate::net::if_ethersubr::{EtherExtracted, ether_extract_headers};
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_FLOWID, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_TCP_TSO,
-    M_VLANTAG, MAX_LINKHDR, Mbuf, MbufBox, MbufList, m_adj, m_getptr, m_getptr_mut, m_removehdr,
-    ml_enqueue,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufList, m_adj, m_getptr, m_getptr_mut, m_removehdr, ml_enqueue,
 };
 use crate::netinet::tcp_var::{TcpstatCounters, tcpstat_inc};
 
@@ -673,10 +675,10 @@ mod tests {
     use sysdefs::net::mbuf::MT_DATA;
 
     use crate::net::mbuf::{
-        M_COPYALL, M_DONTWAIT, MCLBYTES, m_clget, m_clget_hdr, m_copydata, m_copym, m_get,
-        m_gethdr, ml_dequeue, ml_len,
+        m_clget, m_clget_hdr, m_copydata, m_copym, m_get, m_gethdr, ml_dequeue, ml_len,
     };
     use crate::netinet::tcp_var::TCPCOUNTERS;
+    use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MCLBYTES};
 
     const SRC: [u8; 4] = [10, 0, 0, 1];
     const DST: [u8; 4] = [10, 0, 0, 2];

@@ -69,6 +69,8 @@
 //!   process's name, which the kernel keeps as bytes; the layout is the same, the sign is not.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
+//! - N9.0.11: `ELF_TARG_VER`, from `kernel::proc::exec_elf`. `ELF_TARG_CLASS`,
+//!   `ELF_TARG_DATA` and `ELF_TARG_MACH` are `<machine/exec.h>`'s, and stay there.
 
 crate::c_abi! {
     after "sys/types.h";
@@ -147,6 +149,8 @@ pub const ELFCLASS64: u8 = 2;
 pub const ELFDATA2LSB: u8 = 1;
 /// `EV_CURRENT`: the current version.
 pub const EV_CURRENT: u32 = 1;
+/// `ELF_TARG_VER`: the version the kernel loads.
+pub const ELF_TARG_VER: u32 = 1;
 /// `ELFOSABI_SYSV`: UNIX System V ABI.
 pub const ELFOSABI_SYSV: u8 = 0;
 /// `ELFOSABI_OPENBSD`.

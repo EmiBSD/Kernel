@@ -80,6 +80,7 @@ use sysdefs::base::endian::{htons, ntohl};
 use sysdefs::base::syslog::LOG_ERR;
 use sysdefs::base::types::SaFamily;
 use sysdefs::net::if_::IFF_LOOPBACK;
+use sysdefs::net::mbuf::M_DONTWAIT;
 use sysdefs::net::pfvar::{PF_DUPTO, PF_IN, PF_PASS, PF_REPLYTO, PfAddr};
 use sysdefs::net::socket::{AF_INET, AF_INET6};
 use sysdefs::netinet::icmp6::{
@@ -98,7 +99,7 @@ use sysdefs::netinet6::ip6_var::Ip6statCounters;
 use crate::net::if_::{IfRef, if_output_ml, if_output_tso};
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_DONTWAIT, MAX_LINKHDR, Mbuf, MbufBox, MbufList, PACKET_TAG_PF_REASSEMBLED, m_dup_pkt,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufList, PACKET_TAG_PF_REASSEMBLED, m_dup_pkt,
 };
 use crate::net::mbuf2::m_tag_find;
 use crate::net::pf::pd::PfPdesc;
@@ -455,7 +456,7 @@ mod tests {
 
     use super::testwire::{Wire, wire};
     use super::*;
-    use crate::net::mbuf::{M_COPYALL, m_copym, ml_dequeue};
+    use crate::net::mbuf::{m_copym, ml_dequeue};
     use crate::net::pf::pd::testpd::{UDP, contents, ip, mbuf, sum4};
     use crate::net::pf::pfvar_priv::{
         PF_STATE_PL, PfStateConf, PfStateHandles, PfStateRef, PfStateRt, testpf,
@@ -466,6 +467,7 @@ mod tests {
     use crate::netinet6::icmp6::seen;
     use crate::netinet6::ip6_input::ip6_send_test_take;
     use crate::testutil::fail_pool;
+    use sysdefs::net::mbuf::M_COPYALL;
 
     /// A network with one interface, 10.7.0.1/24 and fd07::1/64, pf's turn and the memory's.
     struct Net {

@@ -71,6 +71,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use hal::sync::percpu::Counters;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::PF_TAG_DIVERTED_PACKET;
 use sysdefs::net::pfvar::{PF_IN, PF_OUT};
 use sysdefs::net::socket::AF_INET6;
 use sysdefs::netinet::icmp6::Icmp6Hdr;
@@ -83,7 +84,7 @@ use crate::assert::kpanic;
 use crate::net::domain::net;
 use crate::net::if_::{if_get, if_put};
 use crate::net::if_var::Ifnet;
-use crate::net::mbuf::{Mbuf, MbufBox, PF_TAG_DIVERTED_PACKET, m_pullup};
+use crate::net::mbuf::{Mbuf, MbufBox, m_pullup};
 
 use crate::net::proto::{SockaddrView, Usrreqs};
 use crate::net::rtable::rtable_l2;

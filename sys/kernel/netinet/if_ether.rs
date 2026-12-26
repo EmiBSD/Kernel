@@ -206,6 +206,7 @@ use sysdefs::net::if_::{IFF_NOARP, IFF_STATICARP, SDL_DATA_OFFSET, SockaddrDl};
 #[cfg(feature = "nfsclient")]
 use sysdefs::net::if_arp::ARPOP_REVREQUEST;
 use sysdefs::net::if_arp::{ARPHRD_ETHER, ARPOP_REPLY, ARPOP_REQUEST, ARPOP_REVREPLY, Arphdr};
+use sysdefs::net::mbuf::{M_BCAST, M_DONTWAIT, M_MCAST, MT_DATA};
 use sysdefs::net::route::{
     RTF_ANNOUNCE, RTF_BROADCAST, RTF_CACHED, RTF_CLONING, RTF_GATEWAY, RTF_LLINFO, RTF_LOCAL,
     RTF_MPLS, RTF_MULTICAST, RTF_REJECT, RTF_STATIC, RTM_ADD, RTM_DELETE, RTM_INVALIDATE,
@@ -226,8 +227,8 @@ use crate::net::if_ethersubr::{
 };
 use crate::net::if_var::{AtomicCell, Ifnet, Netstack, Niqueue, niq_delist};
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_MCAST, MT_DATA, MbufBox, MbufList, MbufQueue, m_align, m_gethdr,
-    m_pullup, m_resethdr, ml_dequeue, ml_len, mq_delist, mq_len, mq_purge, mq_push,
+    MbufBox, MbufList, MbufQueue, m_align, m_gethdr, m_pullup, m_resethdr, ml_dequeue, ml_len,
+    mq_delist, mq_len, mq_purge, mq_push,
 };
 use crate::net::netisr::NETISR_ARP;
 use crate::net::proto::SockaddrView;
@@ -1537,10 +1538,11 @@ pub(crate) mod tests {
     use crate::net::if_::{TestDriver, if_attach};
     use crate::net::if_ethersubr::{Arpcom, ether_ifattach};
     use crate::net::ifq::ifq_dequeue;
-    use crate::net::mbuf::{M_DONTWAIT, m_copydata, m_devget};
+    use crate::net::mbuf::{m_copydata, m_devget};
     use crate::net::route::tests::{sin, testroutes_setup};
     use crate::net::route::{RtAddrinfo, rtrequest};
     use crate::time::tc::TIME_UPTIME;
+    use sysdefs::net::mbuf::M_DONTWAIT;
 
     pub(crate) const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
     pub(crate) const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];

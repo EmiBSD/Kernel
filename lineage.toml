@@ -15807,7 +15807,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/proc/exec_elf.rs"
 lz = ["sys/sys/exec_elf.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
+notes = "N9.0.11: ELF_TARG_VER, from kernel::proc::exec_elf. N9.0.7: c_abi! binds it to its C header. N8.9d: what a core file is made of: Elf64Shdr, ElfcoreProcinfo (cpi_name bytes, the C's int8_t), ET_CORE, ELFOSABI_SYSV, PN_XNUM, SHT_NULL/SHT_STRTAB, ELF_SHSTRTAB, PF_ISVNODE, NT_OPENBSD_PACMASK, ELFCORE_PROCINFO_VERSION; N8.9b: Elf64Ehdr, Elf64Phdr, Elf64Note, Elf64Dyn and Aux64Info AbiPod through abi_pod! (read with hal::mem::pod::at, copied out with hal::user::bytes_of); elf_trunc, elf_round and elfround wrap as the C's unsigned arithmetic (LZ's panicked under overflow checks on a crafted p_align or p_vaddr); M6-b: Elf64 Ehdr/Phdr/Note, EI_*, ELFMAG, ELFCLASS64/ELFDATA2LSB/EV_CURRENT/ELFOSABI_OPENBSD, ET_*, EM_AMD64/EM_AARCH64, PT_* (with the OpenBSD ones), PF_*, NT_OPENBSD_*, elfround, IS_ELF/ELF_TRUNC/ELF_ROUND, ELF_MAX_VALID_PHDR; sections, symbols, relocations, dynamic entries, AuxInfo and the 32-bit types are M7; M8: Elf64_Dyn, DT_NULL/DT_TEXTREL, Elf64_Shalf, Aux64Info (to_bytes; the hole after au_id is a named zero field), the AUX_* ids in aux_id, ELF_AUX_ENTRIES, ELF_AUX_WORDS"
 [[module.fn]]
 lz = "sys/sys/exec_elf.rs::Aux64Info::to_bytes"
 native = []
@@ -15818,7 +15818,7 @@ reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole aft
 rust = "sys/lib/sysdefs/proc/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
+notes = "N9.0.11: EXEC_* and VMCMD_*, which the header shows a program, from kernel::proc::exec and exec_subr. N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
 [[module.fn]]
 lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []
@@ -22045,7 +22045,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N6.5a: netinet6/mld6.h whole: 
 rust = "sys/lib/sysdefs/netinet6/nd6.rs"
 lz = ["sys/netinet6/nd6.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N6.5a: netinet6/nd6.h's userland part: ND6_LLINFO_*, ND6_INFINITE_LIFETIME, nd_ifinfo (8), in6_nbrinfo (56), in6_ndireq (24) as abi_pod! images (ndp(8)'s requests); bsd's nd6.rs keeps its copies until N6.5b"
+notes = "N9.0.11: the router solicitation constants, from kernel::netinet6::nd6. N9.0.7: c_abi! binds it to its C header. N6.5a: netinet6/nd6.h's userland part: ND6_LLINFO_*, ND6_INFINITE_LIFETIME, nd_ifinfo (8), in6_nbrinfo (56), in6_ndireq (24) as abi_pod! images (ndp(8)'s requests); bsd's nd6.rs keeps its copies until N6.5b"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet6/raw_ip6.rs"
@@ -22152,7 +22152,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N6.6a0: tcp_fsm.h's TCP_NSTATE
 rust = "sys/lib/sysdefs/netinet/tcp_var.rs"
 lz = ["sys/netinet/tcp_var.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N6.6a0: tcp_var.h's userland part: TCPCTL_* (net.inet.tcp's names), struct tcpstat (net.inet.tcp.stats, an abi_pod! with the C's five 4-byte holes named _pad0.._pad4, zero as the C's memset leaves them) and struct tcp_ident_mapping (ident and drop, an abi_pod! whose trailing hole is LZ's _pad; LZ's hand-written unsafe impl AbiPod goes); sizes and offsets pinned against the C (clang static asserts, aarch64-unknown-openbsd); bsd's tcp_var.rs re-exports them"
+notes = "N9.0.11: TF_*, TCPOOB_* and TCP_RTT_*, from kernel::netinet::tcp_var. N9.0.7: c_abi! binds it to its C header. N6.6a0: tcp_var.h's userland part: TCPCTL_* (net.inet.tcp's names), struct tcpstat (net.inet.tcp.stats, an abi_pod! with the C's five 4-byte holes named _pad0.._pad4, zero as the C's memset leaves them) and struct tcp_ident_mapping (ident and drop, an abi_pod! whose trailing hole is LZ's _pad; LZ's hand-written unsafe impl AbiPod goes); sizes and offsets pinned against the C (clang static asserts, aarch64-unknown-openbsd); bsd's tcp_var.rs re-exports them"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/udp.rs"
@@ -22212,7 +22212,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N6.3a: net/if_media.h's IFM_* 
 rust = "sys/lib/sysdefs/net/mbuf.rs"
 lz = ["sys/sys/mbuf.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N6.1: mbuf.h's userland part moved into hal so kernel::net::mbuf, kernel::base::sysctl and bsd share one copy: MT_* and MT_NTYPES, struct mbstat AbiPod through hal::abi_pod! (kern.mbstat's bytes)"
+notes = "N9.0.11: MSIZE and its kin, PF_TAG_*, M_* and enum mbstat_counters, from kernel::net::mbuf. N9.0.7: c_abi! binds it to its C header. N6.1: mbuf.h's userland part moved into hal so kernel::net::mbuf, kernel::base::sysctl and bsd share one copy: MT_* and MT_NTYPES, struct mbstat AbiPod through hal::abi_pod! (kern.mbstat's bytes)"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/mman.rs"
@@ -22450,7 +22450,7 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 rust = "sys/lib/sysdefs/proc/machdep.rs"
 lz = ["sys/arch/arm64/include/cpu.rs"]
 status = "redesigned"
-notes = "N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
+notes = "N9.0.11: the rest of CTL_MACHDEP's names, from kernel::base::arm64::machdep. N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR0"
 native = ["arm64::CPU_ID_AA64ISAR0"]
@@ -22458,6 +22458,61 @@ kind = "moved"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR1"
 native = ["arm64::CPU_ID_AA64ISAR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_COMPATIBLE"
+native = ["arm64::CPU_COMPATIBLE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR2"
+native = ["arm64::CPU_ID_AA64ISAR2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64MMFR0"
+native = ["arm64::CPU_ID_AA64MMFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64MMFR1"
+native = ["arm64::CPU_ID_AA64MMFR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64MMFR2"
+native = ["arm64::CPU_ID_AA64MMFR2"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64PFR0"
+native = ["arm64::CPU_ID_AA64PFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64PFR1"
+native = ["arm64::CPU_ID_AA64PFR1"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64SMFR0"
+native = ["arm64::CPU_ID_AA64SMFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ZFR0"
+native = ["arm64::CPU_ID_AA64ZFR0"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_LIDACTION"
+native = ["arm64::CPU_LIDACTION"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/cpu.rs::CPU_LED_BLINK"
+native = ["arm64::CPU_LED_BLINK"]
 kind = "moved"
 
 [[module]]
@@ -33227,7 +33282,7 @@ rust = "sys/kernel/proc/mod.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_proc.rs", "sys/sys/proc.rs", "sys/sys/user.rs"]
 status = "redesigned"
-notes = "N9.0.10b: PS_*, P_*, the thread states and THREAD_PID_OFFSET are sysdefs::proc::proc_'s. N9.8: a thread and a group have no members of the glue (ThreadG, PgrpG and the two Derefs gone); ProcGlue lost cold_yield, assertwaitok, spl0 (kernel::sched), pmap_activate, pmap_deactivate, pmap_purge (kernel::vm::pmap), cpu_info_alloc (kernel::dev::arm64::cpu::CpuInfos) and scdebug_call, scdebug_ret (kernel::syscall); N9.8: ProcGlue::start_init gone (kernel::base::init); N9.8a: p_vmspace is the slot its thread owns (hal::cpu::thread::OwnSlot): with_vmspace and set_vmspace alone, the glue's with_user_vmspace in place of user_vmspace, pmap_activate given the space; N8.9c: ProcGlue's thirteen pledge legs gone (kernel::proc::pledge); N8.9a: unveil(2)'s members are Process's (ps_uvpaths, ps_uvactive, ps_uvvcount, ps_uvncount, ps_uvdone); the glue's process_forked, unveil_* and UnveilState are gone; N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues); N8.8c: s_verauthto the Session's own Timeout, holding its session while armed, in process context (verauth_set, verauth_clear; no lookup of the session by address); killjobc hangs up and revokes the terminal itself; ProcGlue::SessionG gone"
+notes = "N9.0.11: PSI_* and BOGO_PC are sysdefs::proc::proc_'s. N9.0.10b: PS_*, P_*, the thread states and THREAD_PID_OFFSET are sysdefs::proc::proc_'s. N9.8: a thread and a group have no members of the glue (ThreadG, PgrpG and the two Derefs gone); ProcGlue lost cold_yield, assertwaitok, spl0 (kernel::sched), pmap_activate, pmap_deactivate, pmap_purge (kernel::vm::pmap), cpu_info_alloc (kernel::dev::arm64::cpu::CpuInfos) and scdebug_call, scdebug_ret (kernel::syscall); N9.8: ProcGlue::start_init gone (kernel::base::init); N9.8a: p_vmspace is the slot its thread owns (hal::cpu::thread::OwnSlot): with_vmspace and set_vmspace alone, the glue's with_user_vmspace in place of user_vmspace, pmap_activate given the space; N8.9c: ProcGlue's thirteen pledge legs gone (kernel::proc::pledge); N8.9a: unveil(2)'s members are Process's (ps_uvpaths, ps_uvactive, ps_uvvcount, ps_uvncount, ps_uvdone); the glue's process_forked, unveil_* and UnveilState are gone; N8.9b: ProcGlue::sigcode_svc_offset gone (hal::cpu::sig's offsets); N4.2: struct process/proc/pgrp/session/uidinfo generic over ProcGlue (bsd's members in a glue value each type derefs to; p_runq the glue's entry type), the lists and hashes as hal PinLists under the kernel lock's witnesses (adapters declared by the glue, proc_glue_links!), ProcTables per glue (hashes from procinit, procpl/processpl/pgrppl/sessionpl), a process's threads owned by its OwnedTree under ps_mtx, credentials/vmspace/limits as handles under ps_mtx with address words, a thread's own credential copy (shape A), words for the plain members, StrSlot p_wmesg, MachineSlot first (P1); kern_proc.c's functions (procinit, uid_find as with_uidinfo, chgproccnt, inferior, tfind/tfind_user/prfind/pgfind/zombiefind under a witness, enternewpgrp/enterthispgrp/leavepgrp/pgdelete/zapverauth/fixjobc/killjobc/orphanpg); proc_printit/db_*/pgrpdump not ported (LZ's); N4.8b: ProcGlue gains the prologue's calls out: proc_pc, sigcode_svc_offset, user_vmspace (None fails the MAP_STACK check), pledge_syscall (required), scdebug_call, scdebug_ret; N4.8b: ProcGlue loses sendsig, signotify, proc_stack and proc_pc (hal::cpu::sig, kernel::sig's signotify, hal::cpu::trap::proc_pc/proc_stack); N4.8b b3c: ProcGlue loses tcb_get, tcb_set and tcb_invalid (hal::cpu::thread); N5.3: ProcGlue's namei hooks (pledge_namei, checkzoneinfopath, unveil_start_relative, unveil_check_component, unveil_check_final); Session's s_ttyvp a kernel vnode (SyncLink); N7.2c c2: ProcGlue::cpu_info_alloc(unit) -> &'static CpuCore (cpu_attach's malloc of an AP's cpu_info, cpu_info[unit], cpu_info_list's tail, ncpus++; bsd's struct cpu_info until N9; the default leaks a core) and ProcGlue::md_sched_init_cpu(n) (kern_sched.c's sched_init_cpu, bsd's clocks and idle thread; the default the run queues); N8.8c: s_verauthto the Session's own Timeout, holding its session while armed, in process context (verauth_set, verauth_clear; no lookup of the session by address); killjobc hangs up and revokes the terminal itself; ProcGlue::SessionG gone"
 
 [[module.fn]]
 lz = "sys/sys/proc.rs::PInentry"
@@ -35116,7 +35171,7 @@ rust = "sys/kernel/proc/exec.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_exec.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "hardening: the credentials and the promises are the process's once its other threads have stopped (ExecTurn::take; OPENBSD_BUGS 1027, 1044); N8 pointer authentication keys: the seed is drawn with arc4random_buf where the C's setregs draws it and wiped once the pmap has it; N8.9d: sigcode_image, the bytes of the trampoline's object, for the core dump, which cannot read an execute-only page; N8.9a: unveil_destroy and ps_uvdone directly, no glue; N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
+notes = "N9.0.11: EXEC_* are sysdefs::proc::exec's. hardening: the credentials and the promises are the process's once its other threads have stopped (ExecTurn::take; OPENBSD_BUGS 1027, 1044); N8 pointer authentication keys: the seed is drawn with arc4random_buf where the C's setregs draws it and wiped once the pmap has it; N8.9d: sigcode_image, the bytes of the trampoline's object, for the core dump, which cannot read an execute-only page; N8.9a: unveil_destroy and ps_uvdone directly, no glue; N8.9b review: map_image, the first half of replace_image, run by the ELF loader's tests too; N8.9b: execve(2) in two halves, prepare and commit, whose error past the point of no return is Dead, a type without an errno; struct exec_package owns the open file, the header, the vmcmds, the interpreter's name, the pin table and the script's descriptor; execsw[] the trait ExecFormat and two static calls; PS_INEXEC with the single-threaded state a guard, ExecTurn; /dev/null on descriptors 0 to 2 of a set-id program (LZ's gap, closed)"
 
 [[module.fn]]
 lz = "sys/kern/kern_exec.rs::execve_common"
@@ -35207,7 +35262,7 @@ rust = "sys/kernel/proc/exec_elf.rs"
 crate = "kernel"
 lz = ["sys/kern/exec_elf.rs"]
 status = "redesigned"
-notes = "N8.9b: the first command of the base segment alone is VMCMD_BASE (docs/OPENBSD_BUGS.md 642); N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf, which LZ never ported, is coredump_elf.rs (N8.9d)"
+notes = "N9.0.11: ELF_TARG_VER is sysdefs::proc::exec_elf's. N8.9b: the first command of the base segment alone is VMCMD_BASE (docs/OPENBSD_BUGS.md 642); N8.9b: the ELF format over one bounded read into owned buffers, the notes an iterator, the pin table owned (PinTable), wrapping arithmetic checked by clippy::arithmetic_side_effects; coredump_elf, which LZ never ported, is coredump_elf.rs (N8.9d)"
 
 [[module.fn]]
 lz = "sys/kern/exec_elf.rs::elf_read_from"
@@ -35246,6 +35301,11 @@ lz = "sys/kern/exec_elf.rs::exec_elf_makecmds_inner"
 native = ["makecmds", "read_interp", "has_textrel", "load_other", "grow"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/kern/exec_elf.rs::ELF_TARG_VER"
+native = ["sys/lib/sysdefs/proc/exec_elf.rs::ELF_TARG_VER"]
+kind = "moved"
+
 [[module]]
 rust = "sys/kernel/proc/exec_script.rs"
 crate = "kernel"
@@ -35269,7 +35329,7 @@ rust = "sys/kernel/proc/exec_subr.rs"
 crate = "kernel"
 lz = ["sys/kern/exec_subr.rs", "sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N8.9b review: vmcmd_map_zero answers EINVAL for an address inside a page, as its siblings, where the C asserts (docs/OPENBSD_BUGS.md 647); N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
+notes = "N9.0.11: VMCMD_* and EXEC_DEFAULT_VMCMD_SETSIZE are sysdefs::proc::exec's. N8.9b review: vmcmd_map_zero answers EINVAL for an address inside a page, as its siblings, where the C asserts (docs/OPENBSD_BUGS.md 647); N8.9b: the vmcmds a closed enum whose file legs own the vnode's reference, the set twelve inline commands and a doubled malloc(M_EXEC) array, exec_setup_stack; vmcmd_randomize wipes its buffer"
 
 [[module.fn]]
 lz = "sys/sys/exec.rs::VmcmdProc"
@@ -37725,7 +37785,7 @@ rust = "sys/kernel/net/mbuf.rs"
 crate = "kernel"
 lz = ["sys/kern/uipc_mbuf.rs", "sys/sys/mbuf.rs"]
 status = "redesigned"
-notes = "N6.1: struct mbuf as an owned pool item (MbufBox = PoolBox<Mbuf> of mbufpl, 256 bytes, align 64): m_next/m_nextpkt owned SlistLinks, m_data an offset (m_off) into the data storage (data()/data_mut() bounds-checked slices, data_raw() for bsd's mtod), the two unions a hal::mem::overlay::Body (Pkthdr live by M_PKTHDR, Ext by M_EXT; MFlags keeps the tag bits); clusters BoxPool<Bytes<N>> x8 (mcl2k..mcl64k, the C's names and item sizes) as ClusterBox, shared through PoolArc<ExtRefs> of mextrefs (64-byte item) made on the first share; the drop is m_free's (mbstat at splnet, M_ZEROIZE carried, the chain and the packet list freed one at a time); MbufPages the PageSource of m_pool_allocator (the memory limit, kp_dma_contig until m_pool_noconstraints); mbstat a hal::sync::percpu::Counters from boot (mbstat_read for kern.mbstat); MbufList = OwnedSlist<MPkt> (struct mbuf_queue, the mq_* and sysctl_mq stay bsd's until N6.3a, review S4); the pf legs through the Pf bridge (N8.5g0: the header's two pf words are counted handles of the kernel's pf, dropped with the header; N8.7: each a Cell of an Option, hal's HandleWord and bsd's raw words gone); m_copyback into a shared cluster takes a copy of its own (Deviations); MEXTADD of a driver's own storage not implemented (no user: D-N6.1-2)"
+notes = "N9.0.11: the constants <sys/mbuf.h> shows a program are sysdefs::net::mbuf's. N6.1: struct mbuf as an owned pool item (MbufBox = PoolBox<Mbuf> of mbufpl, 256 bytes, align 64): m_next/m_nextpkt owned SlistLinks, m_data an offset (m_off) into the data storage (data()/data_mut() bounds-checked slices, data_raw() for bsd's mtod), the two unions a hal::mem::overlay::Body (Pkthdr live by M_PKTHDR, Ext by M_EXT; MFlags keeps the tag bits); clusters BoxPool<Bytes<N>> x8 (mcl2k..mcl64k, the C's names and item sizes) as ClusterBox, shared through PoolArc<ExtRefs> of mextrefs (64-byte item) made on the first share; the drop is m_free's (mbstat at splnet, M_ZEROIZE carried, the chain and the packet list freed one at a time); MbufPages the PageSource of m_pool_allocator (the memory limit, kp_dma_contig until m_pool_noconstraints); mbstat a hal::sync::percpu::Counters from boot (mbstat_read for kern.mbstat); MbufList = OwnedSlist<MPkt> (struct mbuf_queue, the mq_* and sysctl_mq stay bsd's until N6.3a, review S4); the pf legs through the Pf bridge (N8.5g0: the header's two pf words are counted handles of the kernel's pf, dropped with the header; N8.7: each a Cell of an Option, hal's HandleWord and bsd's raw words gone); m_copyback into a shared cluster takes a copy of its own (Deviations); MEXTADD of a driver's own storage not implemented (no user: D-N6.1-2)"
 
 [[module.fn]]
 lz = "sys/sys/mbuf.rs::MTag::data"
@@ -38656,7 +38716,7 @@ rust = "sys/kernel/netinet/tcp_var.rs"
 crate = "kernel"
 lz = ["sys/netinet/tcp_var.rs"]
 status = "redesigned"
-notes = "N6.6a1: tcp_var.h's constants (TF_*, TCPOOB_*, the SYN cache's sizes and SCF_*, the RTT scales), TCP_TIME, enum tcpstat_counters and tcpcounters as a hal::sync::percpu::Counters (D-16; LZ's TCPCOUNTERS, a static array of shared atomics in sys/netinet/tcp_subr.rs, moved here: its row waits for the kernel's tcp_subr at N6.6a2, since lz check refuses a row for a file this module does not list); bsd's tcp_var.rs re-exports them and keeps the structures until N6.6a2; N6.6a2 (D-12, D-13, D-15): the structures: Tcpcb<G> (a tcpcb BoxPool item the pcb's slot Inpcb::inp_tcpcb owns; t_timer and t_sc outside, every other member a plain field of TcpState in one ExclGuarded keyed to so_lock part TCP; t_inpcb gone, the Tp the functions take carries the pcb), the reassembly entries and SACK holes as owned SlistLink chains of tcpqe/sackhl BoxPool items, SynCache<G> a counted syncache item ([I] plain in SynCacheInit, [S] one Guarded ScState keyed to syn_cache_mtx with the set and bucket by index and the listener counted, [s] one ExclGuarded ScListener keyed to the listener's so_lock part SYN), SynCacheSet/SynCaches the data of the glue's Mutexed, TcpTables<G> the glue's TCP globals; intotcpcb(inp, &mut InetLocked) -> Option<Tp>; bsd's tcp_var.rs keeps LZ's structures for bsd's TCP until N6.6a5"
+notes = "N9.0.11: TF_*, TCPOOB_* and TCP_RTT_* are sysdefs::netinet::tcp_var's. N6.6a1: tcp_var.h's constants (TF_*, TCPOOB_*, the SYN cache's sizes and SCF_*, the RTT scales), TCP_TIME, enum tcpstat_counters and tcpcounters as a hal::sync::percpu::Counters (D-16; LZ's TCPCOUNTERS, a static array of shared atomics in sys/netinet/tcp_subr.rs, moved here: its row waits for the kernel's tcp_subr at N6.6a2, since lz check refuses a row for a file this module does not list); bsd's tcp_var.rs re-exports them and keeps the structures until N6.6a2; N6.6a2 (D-12, D-13, D-15): the structures: Tcpcb<G> (a tcpcb BoxPool item the pcb's slot Inpcb::inp_tcpcb owns; t_timer and t_sc outside, every other member a plain field of TcpState in one ExclGuarded keyed to so_lock part TCP; t_inpcb gone, the Tp the functions take carries the pcb), the reassembly entries and SACK holes as owned SlistLink chains of tcpqe/sackhl BoxPool items, SynCache<G> a counted syncache item ([I] plain in SynCacheInit, [S] one Guarded ScState keyed to syn_cache_mtx with the set and bucket by index and the listener counted, [s] one ExclGuarded ScListener keyed to the listener's so_lock part SYN), SynCacheSet/SynCaches the data of the glue's Mutexed, TcpTables<G> the glue's TCP globals; intotcpcb(inp, &mut InetLocked) -> Option<Tp>; bsd's tcp_var.rs keeps LZ's structures for bsd's TCP until N6.6a5"
 
 [[module.fn]]
 lz = "sys/netinet/tcp_var.rs::Sackhole::default"
@@ -38965,7 +39025,7 @@ rust = "sys/kernel/netinet6/nd6.rs"
 crate = "kernel"
 lz = ["sys/netinet6/nd6.rs"]
 status = "redesigned"
-notes = "N6.5b: nd6.c and nd6.h's kernel half in the kernel: struct llinfo_nd6 a BoxPool item (pool \"nd6\", 128 bytes against the C's 112 and LZ's 120, D-4 flagged: its PinEntry 16 bytes over TAILQ_ENTRY and its 56-byte MbufQueue, no ln_refcnt) owned by the route's rt_llinfo as hal::ds::link::TaggedLink's second kind (D-5), lent under ND6_MTX (Mutexed<nd6_inuse>), ln_rt a counted route handle rt_refcnt subtracts; nd6_list a PinList beside the mutex, walked by nd6_timer and nd6_purge with a stack marker (step_over), nd6_resolve's LRU move TaggedLink::move_b_to_head, nd6_rtrequest's GC PinList::move_last_to_head; if_nd an embedded NdIfinfoCell (D-6, M_IP6NDP's 8 bytes per interface gone, 16 in its malloc bucket); nd6_resolve over MbufBox and SockaddrView called by ether_resolve, nd6_rtrequest by ether_rtrequest, nd6_ifattach/ifdetach by the interface layer (the Inet legs and decision 82's second unsafe block gone); nd6_cache_lladdr's and nd6_llinfo_timer's record under one ND6_MTX section where the C reads it under the exclusive net lock alone (one pair above the C, N6.4b's R5 class, N12); the held packets' icmp6_error through a temporary Inet leg until N6.5d; nd6_ioctl over the request's bytes, called by the kernel's in6_ioctl; 24 tests over a kernel Ethernet interface (LZ's 5 of nd6.rs and, since the review's B1, nd6_nbr.rs's 5 re-expressed, the brief's, and the review's: the expiry past INT_MAX seconds, the forced garbage collection, proxy ND's join and leave)"
+notes = "N9.0.11: the router solicitation constants are sysdefs::netinet6::nd6's. N6.5b: nd6.c and nd6.h's kernel half in the kernel: struct llinfo_nd6 a BoxPool item (pool \"nd6\", 128 bytes against the C's 112 and LZ's 120, D-4 flagged: its PinEntry 16 bytes over TAILQ_ENTRY and its 56-byte MbufQueue, no ln_refcnt) owned by the route's rt_llinfo as hal::ds::link::TaggedLink's second kind (D-5), lent under ND6_MTX (Mutexed<nd6_inuse>), ln_rt a counted route handle rt_refcnt subtracts; nd6_list a PinList beside the mutex, walked by nd6_timer and nd6_purge with a stack marker (step_over), nd6_resolve's LRU move TaggedLink::move_b_to_head, nd6_rtrequest's GC PinList::move_last_to_head; if_nd an embedded NdIfinfoCell (D-6, M_IP6NDP's 8 bytes per interface gone, 16 in its malloc bucket); nd6_resolve over MbufBox and SockaddrView called by ether_resolve, nd6_rtrequest by ether_rtrequest, nd6_ifattach/ifdetach by the interface layer (the Inet legs and decision 82's second unsafe block gone); nd6_cache_lladdr's and nd6_llinfo_timer's record under one ND6_MTX section where the C reads it under the exclusive net lock alone (one pair above the C, N6.4b's R5 class, N12); the held packets' icmp6_error through a temporary Inet leg until N6.5d; nd6_ioctl over the request's bytes, called by the kernel's in6_ioctl; 24 tests over a kernel Ethernet interface (LZ's 5 of nd6.rs and, since the review's B1, nd6_nbr.rs's 5 re-expressed, the brief's, and the review's: the expiry past INT_MAX seconds, the forced garbage collection, proxy ND's join and leave)"
 
 [[module.fn]]
 lz = "sys/netinet6/nd6.rs::rt_ln"
@@ -44113,7 +44173,7 @@ notes = "N9.0.10b: <sys/syslog.h>'s priorities, facilities, options and LIOCSFD,
 rust = "sys/lib/sysdefs/proc/proc_.rs"
 lz = ["sys/sys/proc.rs"]
 status = "redesigned"
-notes = "N9.0.10b: what <sys/proc.h> shows a program (TU_*, PS_*, the thread states, P_*, THREAD_PID_OFFSET), taken from kernel::proc (and the copies in kernel::vm::meter and hal::cpu::thread) and bound to the C header by c_abi!; PS_BITS and P_BITS with the header's base, \"\\20\" in octal, which LZ wrote as 32"
+notes = "N9.0.11: PSI_* and BOGO_PC, from kernel::proc and kernel::vm::proc. N9.0.10b: what <sys/proc.h> shows a program (TU_*, PS_*, the thread states, P_*, THREAD_PID_OFFSET), taken from kernel::proc (and the copies in kernel::vm::meter and hal::cpu::thread) and bound to the C header by c_abi!; PS_BITS and P_BITS with the header's base, \"\\20\" in octal, which LZ wrote as 32"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/acct.rs"
@@ -44912,7 +44972,7 @@ rust = "sys/kernel/base/arm64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/machdep.rs", "sys/arch/arm64/include/cpu.rs", "sys/arch/arm64/include/vmparam.rs", "sys/arch/arm64/include/exec.rs"]
 status = "redesigned"
-notes = "N9.12: initarm over hal's LoaderArgs (LZ's getbootinfo and early_init in one, the BootInfo record gone), consinit, cpu_startup, the memory gathered by PhysMemory::gather over Memreg and the firmware's map; VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
+notes = "N9.0.11: CPU_* are sysdefs::proc::machdep::arm64's. N9.12: initarm over hal's LoaderArgs (LZ's getbootinfo and early_init in one, the BootInfo record gone), consinit, cpu_startup, the memory gathered by PhysMemory::gather over Memreg and the firmware's map; VM_MACHINE, the machine's numbers for uvm (vmparam.h, exec.h and cpu_startup's maps), read by kernel::vm::init::machine(); cpu_sysctl (machdep.*) with the CPU_* names it switches on, led_blink and cpuctl_vars[], called by kernel::base::sysctl's dispatcher by its name: no node registered through a bridge"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CTL_MACHDEP_NAMES"
 native = []

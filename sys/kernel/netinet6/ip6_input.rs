@@ -185,6 +185,10 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::net::if_::{IFF_LOOPBACK, IFT_ENC};
+use sysdefs::net::mbuf::{
+    M_BCAST, M_DONTWAIT, M_EXT, M_LOOP, M_MCAST, M_PKTHDR, MLEN, MT_DATA, PF_TAG_PROCESSED,
+    PF_TAG_TRANSLATE_LOCALHOST,
+};
 use sysdefs::net::pfvar::{PF_IN, PF_PASS};
 use sysdefs::net::route::RTF_LOCAL;
 use sysdefs::net::socket::{AF_INET6, AF_UNSPEC, SCM_TIMESTAMP, SO_TIMESTAMP, SOL_SOCKET};
@@ -220,9 +224,8 @@ use crate::base::task::{Task, task_add};
 use crate::net::if_::{niq_enqueue, sysctl_niq};
 use crate::net::if_var::{Ifnet, Netstack, Niqueue, niq_dequeue};
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_EXT, M_LOOP, M_MCAST, M_PKTHDR, MLEN, MT_DATA, Mbuf, MbufBox,
-    PACKET_TAG_IP6_OFFNXT, PF_TAG_PROCESSED, PF_TAG_TRANSLATE_LOCALHOST, m_adj, m_copyback,
-    m_copydata, m_get, m_microtime, m_pullup, m_trailingspace, mclget,
+    Mbuf, MbufBox, PACKET_TAG_IP6_OFFNXT, m_adj, m_copyback, m_copydata, m_get, m_microtime,
+    m_pullup, m_trailingspace, mclget,
 };
 use crate::net::mbuf::{MbufQueue, ml_dequeue, ml_empty, mq_delist, mq_enqueue};
 use crate::net::mbuf2::{m_pulldown, m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
@@ -2008,9 +2011,10 @@ mod tests {
     use sysdefs::netinet::in_::IPPROTO_TCP;
     use sysdefs::netinet6::in6::In6Addr;
 
-    use crate::net::mbuf::{M_COPYALL, m_copym, m_split};
+    use crate::net::mbuf::{m_copym, m_split};
     use crate::netinet6::icmp6::tests::{net6, packet as packet6, with_net};
     use crate::netinet6::nd6::tests::{ether_bare, ours6, peer6};
+    use sysdefs::net::mbuf::M_COPYALL;
 
     type G = crate::fs::testfs::TestGlue;
 

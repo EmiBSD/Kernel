@@ -50,6 +50,9 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::types::{Ino, Uid};
 use sysdefs::fs::mount::{Fid, Statfs};
+use sysdefs::net::mbuf::{
+    M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_WAIT, MHLEN, MT_DATA,
+};
 use sysdefs::net::socket::{AF_INET, MSG_DONTWAIT, SO_LINGER, SOCK_DGRAM, SOCK_STREAM};
 use sysdefs::net::sockio::SIOCAIFADDR;
 use sysdefs::netinet::in_::{IPPROTO_TCP, IPPROTO_UDP, InAddr, SockaddrIn};
@@ -67,10 +70,7 @@ use crate::fs::vops::{Cred, Nd, Vfs, Vnops};
 use crate::net::domain::{Domain, domains_set, soinit};
 use crate::net::if_var::Ifnet;
 use crate::net::ifq::{Ifiqueue, ifiq_test_take};
-use crate::net::mbuf::{
-    M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT, M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_WAIT, MHLEN, MT_DATA,
-    MbufBox, m_copydata, m_gethdr, ml_dequeue,
-};
+use crate::net::mbuf::{MbufBox, m_copydata, m_gethdr, ml_dequeue};
 use crate::net::proto::Protocol;
 use crate::net::socket::{SocketRef, sobind, soclose, socreate, solock, soreceive, sosend};
 use crate::netinet::in_proto::{InetDomain, RipProtocol, TcpProtocol, UdpProtocol, inetsw_set};
@@ -549,7 +549,7 @@ impl Peer {
 /// `addr` in a name mbuf.
 pub fn name(addr: &SockaddrIn) -> MbufBox {
     let b = super::xdr_subs::xdr_bytes(addr);
-    let mut m = crate::net::mbuf::m_get(M_WAIT, crate::net::mbuf::MT_SONAME).expect("an mbuf");
+    let mut m = crate::net::mbuf::m_get(M_WAIT, sysdefs::net::mbuf::MT_SONAME).expect("an mbuf");
     m.m_len().set(b.len() as u32);
     m.data_mut().expect("room").copy_from_slice(b);
     m
@@ -662,7 +662,7 @@ pub(crate) fn accept(so: &SocketRef<G>) -> Option<SocketRef<G>> {
         &c,
         crate::net::socket::Onq::Q,
     ));
-    let mut nam = crate::net::mbuf::m_get(M_WAIT, crate::net::mbuf::MT_SONAME)?;
+    let mut nam = crate::net::mbuf::m_get(M_WAIT, sysdefs::net::mbuf::MT_SONAME)?;
     let mut w = solock(&c);
     crate::net::socket::soaccept(&c, &mut w, &mut nam).ok()?;
     drop(w);

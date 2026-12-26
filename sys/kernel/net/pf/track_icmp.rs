@@ -103,6 +103,7 @@ use hal::mem::pool::PoolArc;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::syslog::{LOG_DEBUG, LOG_NOTICE};
 use sysdefs::base::types::SaFamily;
+use sysdefs::net::mbuf::M_DONTWAIT;
 use sysdefs::net::pfvar::{
     PF_AFRT, PF_DROP, PF_IN, PF_OUT, PF_PASS, PF_SK_STACK, PF_SK_WIRE, PF_WSCALE_MASK,
     PFRES_BADSTATE, PFRES_FRAG, PFRES_MEMORY, PFRES_NORM, PFSTATE_SLOPPY, PFTM_ICMP_ERROR_REPLY,
@@ -118,7 +119,7 @@ use sysdefs::netinet::udp::Udphdr;
 
 use crate::assert::kpanic;
 use crate::net::if_::unhandled_af;
-use crate::net::mbuf::{M_DONTWAIT, Mbuf, m_copyback};
+use crate::net::mbuf::{Mbuf, m_copyback};
 use crate::net::pf::cksum::{pf_patch_16, pf_patch_16_at, pf_patch_32_at};
 use crate::net::pf::hdr::{pf_walk_header, pf_walk_header6, pull};
 use crate::net::pf::link::PfInp;
@@ -760,7 +761,7 @@ mod tests {
     use sysdefs::netinet::ip_icmp::{ICMP_ECHOREPLY, ICMP_UNREACH, ICMP_UNREACH_PORT};
 
     use super::*;
-    use crate::net::mbuf::{M_COPYALL, m_copym};
+    use crate::net::mbuf::m_copym;
     use crate::net::pf::hdr::pf_setup_pdesc;
     use crate::net::pf::link::testinp::TestInp;
     use crate::net::pf::pd::testpd::{
@@ -774,6 +775,7 @@ mod tests {
     use crate::net::pf::state::{pf_alloc_state_key, pf_test_reset};
     use crate::net::pf::translate::pf_translate_af;
     use crate::testutil::fail_pool;
+    use sysdefs::net::mbuf::M_COPYALL;
 
     type Addr = [u8; 16];
 

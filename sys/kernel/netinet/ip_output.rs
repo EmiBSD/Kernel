@@ -163,18 +163,16 @@
 use core::convert::Infallible;
 use core::mem::size_of;
 use core::sync::atomic::Ordering;
-use sysdefs::netinet::ip_icmp::ICMP_CKSUM_OFFSET;
-
-use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
-use hal::mem::pod;
-use hal::mem::pool::PoolArc;
-use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::{htonl, htons, ntohl, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::M_IPMOPTS;
 use sysdefs::net::if_::{
     IFCAP_CSUM_IPv4, IFCAP_CSUM_TCPv4, IFCAP_CSUM_UDPv4, IFCAP_TSOv4, IFF_BROADCAST, IFF_LOOPBACK,
     IFF_MULTICAST, IFF_SIMPLEX,
+};
+use sysdefs::net::mbuf::{
+    M_BCAST, M_DONTWAIT, M_ICMP_CSUM_OUT, M_IPV4_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
+    M_TCP_TSO, M_UDP_CSUM_OUT, MT_HEADER, MT_SOOPTS, PF_TAG_GENERATED, PF_TAG_REROUTE,
 };
 use sysdefs::net::pfvar::{PF_FWD, PF_OUT, PF_PASS};
 use sysdefs::net::route::{RTF_BROADCAST, RTF_GATEWAY, RTF_HOST, RTF_LOCAL, RTV_MTU};
@@ -195,18 +193,22 @@ use sysdefs::netinet::ip::{
     IP_DF, IP_MAXPACKET, IP_MF, IPOPT_EOL, IPOPT_LSRR, IPOPT_MINOFF, IPOPT_NOP, IPOPT_OFFSET,
     IPOPT_OLEN, IPOPT_OPTVAL, IPOPT_SSRR, IPVERSION, Ip, MAXTTL, ipopt_copied,
 };
+use sysdefs::netinet::ip_icmp::ICMP_CKSUM_OFFSET;
 use sysdefs::netinet::ip_ipsp::IPSP_DIRECTION_OUT;
 use sysdefs::netinet::ip_var::{Ipoption, MAX_IPOPTLEN};
 use sysdefs::netinet::tcp::Tcphdr;
 use sysdefs::netinet::udp::Udphdr;
 
+use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
+use hal::mem::pod;
+use hal::mem::pool::PoolArc;
+use hal::sync::netlock::NetHeld;
+
 use crate::assert::kpanic;
 use crate::net::if_::{IfRef, if_input_local, if_output_ml, if_output_tso, ifa_ifwithaddr};
 use crate::net::if_var::Ifnet;
 use crate::net::mbuf::{
-    M_BCAST, M_DONTWAIT, M_ICMP_CSUM_OUT, M_IPV4_CSUM_OUT, M_IPV6_DF_OUT, M_MCAST, M_TCP_CSUM_OUT,
-    M_TCP_TSO, M_UDP_CSUM_OUT, MAX_LINKHDR, MT_HEADER, MT_SOOPTS, Mbuf, MbufBox, MbufList,
-    PACKET_TAG_IPSEC_IN_DONE, PF_TAG_GENERATED, PF_TAG_REROUTE, m_adj, m_copyback, m_copym,
+    MAX_LINKHDR, Mbuf, MbufBox, MbufList, PACKET_TAG_IPSEC_IN_DONE, m_adj, m_copyback, m_copym,
     m_dup_pkt, m_dup_pkthdr, m_get, m_gethdr, m_move_hdr, ml_enlist, ml_enqueue, ml_init, ml_len,
 };
 use crate::net::pf::pf_test::pf_test_net;
@@ -1882,9 +1884,10 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::net::if_var::NetDriver;
-    use crate::net::mbuf::{M_PKTHDR, m_copydata, m_devget, m_pullup, ml_dequeue};
+    use crate::net::mbuf::{m_copydata, m_devget, m_pullup, ml_dequeue};
     use crate::net::route::tests::testroutes_setup;
     use crate::netinet::ip_var::IPCOUNTERS;
+    use sysdefs::net::mbuf::M_PKTHDR;
 
     /// A packet of `len` bytes: an IP header of `hlen` (options from `opts`, padded with NOPs)
     /// from 10.0.2.15 to `dst`, UDP, and a patterned payload, in a chain of clusters with the

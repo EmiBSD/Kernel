@@ -161,6 +161,9 @@ use sysdefs::net::route::{RTF_HOST, RTV_MTU};
 use sysdefs::net::socket::{AF_INET, SO_DEBUG, SO_KEEPALIVE};
 use sysdefs::netinet::in_::SockaddrIn;
 use sysdefs::netinet::ip::Ip;
+use sysdefs::netinet::tcp_var::{
+    TCP_RTT_SHIFT, TF_ACKNOW, TF_DISABLE_ECN, TF_PMTUD_PEND, TF_SEND_CWR, TF_TIMER,
+};
 
 use crate::assert::{kassert, kpanic};
 use crate::net::proto::PR_SLOWHZ;
@@ -182,8 +185,7 @@ use crate::netinet::tcp_subr::{
     tcp_respond,
 };
 use crate::netinet::tcp_var::{
-    TCP_RTT_SHIFT, TF_ACKNOW, TF_DISABLE_ECN, TF_PMTUD_PEND, TF_SEND_CWR, TF_TIMER, TcpState,
-    Tcpcb, TcpstatCounters, Tp, intotcpcb, tcp_now, tcp_rexmtval, tcp_time, tcpstat_inc,
+    TcpState, Tcpcb, TcpstatCounters, Tp, intotcpcb, tcp_now, tcp_rexmtval, tcp_time, tcpstat_inc,
 };
 use crate::proc::ProcGlue;
 use crate::time::timeout::{KCLOCK_NONE, SharedFn, TIMEOUT_MPSAFE, TIMEOUT_PROC};
@@ -961,7 +963,8 @@ mod tests {
         use crate::net::sockbuf::SS_NOFDREF;
         use crate::netinet::tcp_debug::{RING_TEST, TCP_DEBUG, TCP_NDEBUG, TcpDebugCb};
         use crate::netinet::tcp_fsm::TCPS_ESTABLISHED;
-        use crate::netinet::tcp_var::{Sackhole, TF_TMR_2MSL};
+        use crate::netinet::tcp_var::Sackhole;
+        use sysdefs::netinet::tcp_var::TF_TMR_2MSL;
 
         let (_g, _p) = testtcp::setup();
         let _ring = RING_TEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -1049,7 +1052,8 @@ mod tests {
 
     #[test]
     fn the_retransmit_timer_backs_off_and_sends_again_from_snd_una() {
-        use crate::netinet::tcp_var::{TF_SEND_CWR, TcpstatCounters as C};
+        use crate::netinet::tcp_var::TcpstatCounters as C;
+        use sysdefs::netinet::tcp_var::TF_SEND_CWR;
         let (_g, _p) = testtcp::setup();
         let (so, inp, d) = testtcp::estab(b"ttmr0", 30);
         let data = testtcp::pattern(300);

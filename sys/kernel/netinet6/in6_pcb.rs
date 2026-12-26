@@ -178,6 +178,7 @@ use hal::mem::pool::PoolArc;
 use hal::sync::netlock::NetHeld;
 use sysdefs::base::endian::htonl;
 use sysdefs::base::errno::Errno;
+use sysdefs::net::mbuf::{PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
 use sysdefs::net::pfvar::{PF_DIVERT_REPLY, PF_DIVERT_TO};
 use sysdefs::net::route::RTF_HOST;
 use sysdefs::net::socket::{SO_BINDANY, SO_REUSEADDR, SO_REUSEPORT};
@@ -193,7 +194,7 @@ use sysdefs::netinet6::in6_var::{
 use crate::assert::kassert;
 use crate::assert::kpanic;
 use crate::net::if_::ifa_ifwithaddr;
-use crate::net::mbuf::{Mbuf, PF_TAG_DIVERTED, PF_TAG_TRANSLATE_LOCALHOST};
+use crate::net::mbuf::Mbuf;
 use crate::net::pf::divert::pf_find_divert;
 use crate::net::proto::{PRC_HOSTDEAD, PRC_NCMDS, prc_is_redirect};
 use crate::net::route::Rtentry;
@@ -879,11 +880,12 @@ mod tests {
     use sysdefs::net::socket::AF_INET6;
 
     use super::*;
-    use crate::net::mbuf::{M_DONTWAIT, MT_SONAME, MbufBox, m_get};
+    use crate::net::mbuf::{MbufBox, m_get};
     use crate::net::proto::{PRC_MSGSIZE, PRC_REDIRECT_HOST};
     use crate::net::socket::SocketRef;
     use crate::netinet::in_pcb::{in_pcbbind, testinet};
     use crate::netinet6::in6::tests::{a6, iface, test_ia6};
+    use sysdefs::net::mbuf::{M_DONTWAIT, MT_SONAME};
 
     type Tg = testinet::G;
 

@@ -128,6 +128,7 @@ use sysdefs::base::types::Off;
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::stat::{APPEND, IMMUTABLE};
 use sysdefs::fs::mount::MNT_WXALLOWED;
+use sysdefs::proc::proc_::{BOGO_PC, PSI_WXNEEDED};
 use sysdefs::proc::resource::{RLIMIT_DATA, RLIMIT_MEMLOCK};
 use sysdefs::proc::syscall::SYS_MAXSYSCALL;
 use sysdefs::proc::unistd::{KBIND_BLOCK_MAX, KBIND_DATA_MAX};
@@ -156,7 +157,7 @@ use super::map::{
     uvm_unmap_remove, wire_limits_ok,
 };
 use super::pager::{PGO_CLEANIT, PGO_DEACTIVATE, PGO_FREE, PGO_SYNCIO};
-use super::proc::{BOGO_PC, KbindSlot};
+use super::proc::KbindSlot;
 use super::types::{
     PROT_MASK, UVM_FLAG_CONCEAL, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_FLAG_NOFAULT,
     UVM_FLAG_OVERLAY, UVM_FLAG_STACK, UVM_FLAG_UNMAP, UVM_UNKNOWN_OFFSET, VmProt, Voff,
@@ -168,7 +169,7 @@ use crate::file::descrip::fd_getfile;
 use crate::file::{DTYPE_VNODE, FileGlue, FileRef};
 use crate::proc::pledge::pledge_protexec;
 use crate::proc::resource::RusageAtomic;
-use crate::proc::{PSI_WXNEEDED, ProcGlue, Thread};
+use crate::proc::{ProcGlue, Thread};
 
 /// `M_PINSYSCALL`: pinsyscall (`<sys/malloc.h>`).
 pub use sysdefs::base::malloc::M_PINSYSCALL;

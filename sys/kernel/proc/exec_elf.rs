@@ -142,19 +142,24 @@ use sysdefs::base::param::{MAXPATHLEN, PAGE_SIZE};
 use sysdefs::file::uio::UioRw;
 use sysdefs::fs::mount::MNT_NOEXEC;
 use sysdefs::fs::namei::UNVEIL_READ;
+use sysdefs::proc::exec::{
+    EXEC_NOBTCFI, EXEC_PROFILE, EXEC_WXNEEDED, VMCMD_BASE, VMCMD_IMMUTABLE, VMCMD_RELATIVE,
+    VMCMD_TEXTREL,
+};
 use sysdefs::proc::exec_elf::aux_id::{
     AUX_base, AUX_entry, AUX_flags, AUX_hwcap, AUX_hwcap2, AUX_null, AUX_openbsd_execpath,
     AUX_openbsd_timekeep, AUX_pagesz, AUX_phdr, AUX_phent, AUX_phnum,
 };
 use sysdefs::proc::exec_elf::{
     AuxInfo, DT_TEXTREL, EI_CLASS, EI_DATA, EI_VERSION, ELF_AUX_ENTRIES, ELF_MAX_VALID_PHDR,
-    ELF_NO_ADDR, ELFCLASS64, ELFDATA2LSB, EM_AARCH64, EM_AMD64, ET_DYN, ET_EXEC, EV_CURRENT,
+    ELF_NO_ADDR, ELF_TARG_VER, ELFCLASS64, ELFDATA2LSB, EM_AARCH64, EM_AMD64, ET_DYN, ET_EXEC,
     ElfDyn, ElfEhdr, ElfNote, ElfPhdr, NT_OPENBSD_PROF, PF_OPENBSD_MUTABLE, PF_R, PF_W, PF_X,
     PT_DYNAMIC, PT_GNU_RELRO, PT_INTERP, PT_LOAD, PT_NOTE, PT_OPENBSD_MUTABLE, PT_OPENBSD_NOBTCFI,
     PT_OPENBSD_RANDOMIZE, PT_OPENBSD_SYSCALLS, PT_OPENBSD_WXNEEDED, PT_PHDR, PT_SHLIB, elf_round,
     elf_trunc, elfround, is_elf,
 };
 use sysdefs::proc::pledge::PLEDGE_RPATH;
+use sysdefs::proc::proc_::BOGO_PC;
 use sysdefs::proc::syscall::{SYS_MAXSYSCALL, SYS_kbind};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 
@@ -164,14 +169,11 @@ use crate::fs::subr::vput;
 use crate::fs::vnode::{VREAD, VREG, Vattr, Vnode};
 use crate::fs::vnops::{RdwrBuf, vn_marktext, vn_rdwr};
 use crate::fs::vops::{Cred, vop_access, vop_getattr};
-use crate::proc::exec::{
-    ELF_RANDOMIZE_LIMIT, EXEC_NOBTCFI, EXEC_PROFILE, EXEC_WXNEEDED, ExecFormat, ExecPackage, M_TEMP,
-};
+use crate::proc::exec::{ELF_RANDOMIZE_LIMIT, ExecFormat, ExecPackage, M_TEMP};
 use crate::proc::exec_subr::{
-    ExecVmcmd, VMCMD_BASE, VMCMD_IMMUTABLE, VMCMD_RELATIVE, VMCMD_TEXTREL, Vmcmd, VmcmdFile,
-    VmcmdSet, exec_process_vmcmds, exec_setup_stack,
+    ExecVmcmd, Vmcmd, VmcmdFile, VmcmdSet, exec_process_vmcmds, exec_setup_stack,
 };
-use crate::proc::{BOGO_PC, PinTable, ProcGlue, Thread};
+use crate::proc::{PinTable, ProcGlue, Thread};
 use crate::vm::map::{VM_MAP_PINSYSCALL_ONCE, Vmspace, uvm_map_hint, uvm_map_mquery, uvm_map_pie};
 use crate::vm::mmap::M_PINSYSCALL;
 use crate::vm::types::{UVM_UNKNOWN_OFFSET, VmProt};
@@ -199,8 +201,6 @@ pub(crate) const ELF_TARG_MACH: u16 = if cfg!(target_arch = "aarch64") {
 } else {
     EM_AMD64
 };
-/// `ELF_TARG_VER`: their version.
-const ELF_TARG_VER: u32 = EV_CURRENT;
 
 /// `__HAVE_CPU_HWCAP`, `__HAVE_CPU_HWCAP2` (`<machine/elf.h>`): arm64's; amd64 has neither.
 const HAVE_CPU_HWCAP: bool = cfg!(target_arch = "aarch64");

@@ -55,8 +55,13 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<sys/exec.h>`'s one structure userland reads: `struct ps_strings`, at the top of every
-//! process's stack. The rest of the header is the kernel's (`kernel::proc::exec`).
+//! `<sys/exec.h>`: `struct ps_strings`, at the top of every process's stack, which programs
+//! read, and the flags of the kernel's exec that the header shows them too.
+//!
+//! `struct exec_package` and `struct exec_vmcmd` are the kernel's insides, shown too, and have
+//! shapes of their own in `kernel::proc::exec` and `kernel::proc::exec_subr`;
+//! `ELF_RANDOMIZE_LIMIT`, under `_KERNEL`, is `kernel::proc::exec`'s. `EXEC_HASFD`,
+//! `EXEC_HASARGL` and `EXEC_SKIPARG` have no user in the kernel.
 //!
 //! Upstream: sys/sys/exec.h @ 3ce1f3f79392
 //! LZ: sys/sys/exec.rs@e8249449d905
@@ -67,6 +72,8 @@
 //!   bytes are zero (LZ's `to_bytes` built them by hand).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
+//! - N9.0.11: `VMCMD_*`, `EXEC_DEFAULT_VMCMD_SETSIZE` and `EXEC_*`, from
+//!   `kernel::proc::exec_subr` and `kernel::proc::exec`, values and types unchanged.
 
 crate::c_abi! {
     after "sys/types.h";
@@ -100,6 +107,35 @@ crate::abi_pod!(PsStrings {
     ps_nenvstr: i32,
     _pad1: u32,
 });
+
+// An exec command's flags (`struct exec_vmcmd`'s `ev_flags`).
+
+/// `VMCMD_RELATIVE`: `ev_addr` is relative to the base entry.
+pub const VMCMD_RELATIVE: u32 = 0x0001;
+/// `VMCMD_BASE`: marks the base entry.
+pub const VMCMD_BASE: u32 = 0x0002;
+/// `VMCMD_STACK`: create with `UVM_FLAG_STACK`.
+pub const VMCMD_STACK: u32 = 0x0004;
+/// `VMCMD_IMMUTABLE`: immutable mapping.
+pub const VMCMD_IMMUTABLE: u32 = 0x0010;
+/// `VMCMD_TEXTREL`: text relocations.
+pub const VMCMD_TEXTREL: u32 = 0x0020;
+
+/// `EXEC_DEFAULT_VMCMD_SETSIZE`: the commands a set holds before it allocates.
+pub const EXEC_DEFAULT_VMCMD_SETSIZE: usize = 12;
+
+// An exec package's flags (`struct exec_package`'s `ep_flags`).
+
+/// `EXEC_INDIR`: script handling already done.
+pub const EXEC_INDIR: u32 = 0x0001;
+/// `EXEC_DESTR`: destructive ops performed.
+pub const EXEC_DESTR: u32 = 0x0010;
+/// `EXEC_WXNEEDED`: executable will violate W^X.
+pub const EXEC_WXNEEDED: u32 = 0x0020;
+/// `EXEC_NOBTCFI`: no branch CFI.
+pub const EXEC_NOBTCFI: u32 = 0x0040;
+/// `EXEC_PROFILE`: `NT_OPENBSD_PROF`.
+pub const EXEC_PROFILE: u32 = 0x0080;
 
 const _: () = {
     assert!(size_of::<PsStrings>() == 32);

@@ -166,9 +166,7 @@ use crate::fs::spec::BLKDEV_IOSIZE;
 use crate::fs::subr::{checkalias, vfs, vgone, vops_id, vrele};
 use crate::fs::vnode::Vtype::{self, VBLK, VCHR, VDIR, VFIFO, VLNK, VNON, VREG, VSOCK};
 use crate::fs::vnode::{VNOVAL, Vattr, Vnode, VopsId, iftovt};
-use crate::net::mbuf::{
-    M_WAIT, MLEN, MT_DATA, MbufBox, m_align, m_calchdrlen, m_get, m_gethdr, mclget,
-};
+use crate::net::mbuf::{MbufBox, m_align, m_calchdrlen, m_get, m_gethdr, mclget};
 use crate::proc::ProcGlue;
 use crate::proc::cred::Ucred;
 use crate::time::tc::gettime;
@@ -182,6 +180,7 @@ use sysdefs::fs::nfs::rpcv2::{
     RPC_AUTHERR, RPC_CALL, RPC_MISMATCH, RPC_MSGACCEPTED, RPC_MSGDENIED, RPC_REPLY, RPC_VER2,
     RPCAUTH_NULL, RPCAUTH_UNIX,
 };
+use sysdefs::net::mbuf::{M_WAIT, MLEN, MT_DATA};
 use sysdefs::time::_time::Timespec;
 
 /// `nfs_xdrneg1`: the XDR word of -1. Data items converted to xdr at startup, since they are

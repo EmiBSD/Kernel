@@ -153,7 +153,12 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::limits::INT_MAX;
 use sysdefs::base::malloc::M_NOWAIT;
 use sysdefs::net::if_::{IFF_LOOPBACK, IFT_ENC};
+use sysdefs::net::mbuf::{
+    M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_EXT, M_IPV4_CSUM_IN_BAD, M_IPV4_CSUM_IN_OK, M_MCAST,
+    M_PKTHDR, MT_DATA, MT_SOOPTS, PF_TAG_DIVERTED, PF_TAG_GENERATED, PF_TAG_TRANSLATE_LOCALHOST,
+};
 use sysdefs::net::pfvar::{PF_IN, PF_PASS};
+use sysdefs::net::route::{RTF_BROADCAST, RTF_DYNAMIC, RTF_GATEWAY, RTF_LOCAL, RTF_MODIFIED};
 use sysdefs::net::socket::{
     AF_INET, AF_INET6, AF_LINK, AF_UNSPEC, SCM_TIMESTAMP, SO_TIMESTAMP, SOL_SOCKET,
 };
@@ -183,6 +188,7 @@ use sysdefs::netinet::ip_icmp::{
     ICMP_UNREACH, ICMP_UNREACH_HOST, ICMP_UNREACH_NEEDFRAG, ICMP_UNREACH_SRCFAIL,
 };
 use sysdefs::netinet::ip_var::{Ipstat, MAX_IPOPTLEN};
+use sysdefs::netinet6::ip6_var::Ip6statCounters;
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use crate::assert::{kassert, kpanic};
@@ -191,18 +197,15 @@ use crate::net::if_::{
 };
 use crate::net::if_var::{Ifnet, Netstack, Niqueue, niq_dequeue};
 use crate::net::mbuf::{
-    M_BCAST, M_COPYFLAGS, M_DONTWAIT, M_EXT, M_IPV4_CSUM_IN_BAD, M_IPV4_CSUM_IN_OK, M_MCAST,
-    M_PKTHDR, MT_DATA, MT_SOOPTS, Mbuf, MbufBox, MbufList, MbufQueue, PACKET_TAG_IP_OFFNXT,
-    PACKET_TAG_IPSEC_FLOWINFO, PACKET_TAG_SRCROUTE, PF_TAG_DIVERTED, PF_TAG_GENERATED,
-    PF_TAG_TRANSLATE_LOCALHOST, m_adj, m_calchdrlen, m_cat, m_copyback, m_copydata, m_get,
-    m_gethdr, m_microtime, m_pullup, m_removehdr, ml_dequeue, ml_empty, mq_delist, mq_enqueue,
+    Mbuf, MbufBox, MbufList, MbufQueue, PACKET_TAG_IP_OFFNXT, PACKET_TAG_IPSEC_FLOWINFO,
+    PACKET_TAG_SRCROUTE, m_adj, m_calchdrlen, m_cat, m_copyback, m_copydata, m_get, m_gethdr,
+    m_microtime, m_pullup, m_removehdr, ml_dequeue, ml_empty, mq_delist, mq_enqueue,
 };
 use crate::net::mbuf2::{m_tag_delete, m_tag_find, m_tag_get, m_tag_prepend};
 use crate::net::netisr::NETISR_IP;
 use crate::net::pf::divert::{pf_find_divert, pf_ouraddr};
 use crate::net::pf::pf_test::pf_test;
 use crate::net::proto::{PR_MPINPUT, PRC_NCMDS};
-use sysdefs::net::route::{RTF_BROADCAST, RTF_DYNAMIC, RTF_GATEWAY, RTF_LOCAL, RTF_MODIFIED};
 
 use crate::base::sysctl::{
     SYSCTL_LOCK, SysctlReq, bounded_arr, int_bounded, rdint, rdstruct, securelevel_int,
@@ -242,7 +245,6 @@ use crate::netinet6::in6_proto::inet6_protocol;
 use crate::netinet6::ip6_input::ip6_ours_enqueue;
 use crate::netinet6::ip6_var::{IP6_HDRNESTLIMIT, ip6stat_dec, ip6stat_inc};
 use crate::proc::ProcGlue;
-use sysdefs::netinet6::ip6_var::Ip6statCounters;
 
 /// `sizeof(struct ip)`.
 const IP_HDR_LEN: usize = size_of::<Ip>();
@@ -2579,8 +2581,9 @@ pub(crate) mod tests {
         let mut p = header(0x45, 1200, 1, 0, 17, 0).to_vec();
         p.resize(1200, 0xa5);
         let mut orig = m_devget(&p, 0).expect("a packet");
-        let copy = crate::net::mbuf::m_copym(&mut orig, 0, crate::net::mbuf::M_COPYALL, M_DONTWAIT)
-            .expect("a copy");
+        let copy =
+            crate::net::mbuf::m_copym(&mut orig, 0, sysdefs::net::mbuf::M_COPYALL, M_DONTWAIT)
+                .expect("a copy");
         assert!(copy.is_readonly(), "the copy shares the cluster");
         let (mut m, ip) = ipv4_check(ifp, copy).expect("accepted");
         assert!(!m.is_readonly(), "a cluster of its own");
@@ -3312,7 +3315,7 @@ pub(crate) mod tests {
         let m = packet(&p, 20);
         m.m_pkthdr()
             .csum_flags
-            .set(crate::net::mbuf::M_ICMP_CSUM_OUT);
+            .set(sysdefs::net::mbuf::M_ICMP_CSUM_OUT);
         assert_eq!(
             locked(|net| crate::netinet::ip_output::ip_output(
                 m, None, None, 0, None, None, 0, net

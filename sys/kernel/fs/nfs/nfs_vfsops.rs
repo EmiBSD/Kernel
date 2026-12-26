@@ -139,6 +139,7 @@ use sysdefs::fs::mount::{
     NFSMNT_NFSV3, NFSMNT_NOCONN, NFSMNT_RDIRPLUS, NFSMNT_READAHEAD, NFSMNT_READDIRSIZE,
     NFSMNT_RETRANS, NFSMNT_RSIZE, NFSMNT_SOFT, NFSMNT_TIMEO, NFSMNT_WSIZE, NfsArgs, Statfs,
 };
+use sysdefs::net::mbuf::MT_SONAME;
 use sysdefs::net::socket::SOCK_DGRAM;
 
 use super::nfs::{
@@ -167,7 +168,7 @@ use crate::fs::vnode::{
     FORCECLOSE, LK_EXCLUSIVE, LK_RETRY, VDIR, VNON, VROOT, Vattr, Vnode, vn_lock,
 };
 use crate::fs::vops::{Cred, Nd, Vfs, vop_fsync, vop_getattr, vop_islocked, vop_unlock};
-use crate::net::mbuf::{MT_SONAME, Mbuf};
+use crate::net::mbuf::Mbuf;
 use crate::net::sockbuf::PSOCK;
 use crate::net::syscalls::sockargs;
 use crate::proc::cred::{Ucred, crget};
@@ -1493,7 +1494,7 @@ mod tests {
         assert_eq!(v.vget(tm.mp, 2).err(), Some(Errno::EOPNOTSUPP));
         let fid = hal::user::zeroed::<Fid>();
         assert_eq!(v.fhtovp(tm.mp, &fid).err(), Some(Errno::EINVAL));
-        let m = crate::net::mbuf::m_get(crate::net::mbuf::M_WAIT, MT_SONAME).expect("an mbuf");
+        let m = crate::net::mbuf::m_get(sysdefs::net::mbuf::M_WAIT, MT_SONAME).expect("an mbuf");
         assert_eq!(v.checkexp(tm.mp, &m).err(), Some(Errno::EOPNOTSUPP));
     }
 

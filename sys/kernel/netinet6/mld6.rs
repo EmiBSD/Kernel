@@ -157,6 +157,7 @@ use hal::sync::netlock::{NETLOCK, NetHeld};
 use hal::sync::rwlock::{Witness, WriteWitness};
 use sysdefs::base::endian::{htons, ntohs};
 use sysdefs::net::if_::IFF_LOOPBACK;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_ICMP_CSUM_OUT, M_LOOP, MT_DATA, MT_HEADER};
 use sysdefs::netinet::icmp6::{
     Icmp6Hdr, Icmp6statCounters, MLD_LISTENER_DONE, MLD_LISTENER_QUERY, MLD_LISTENER_REPORT, MldHdr,
 };
@@ -176,10 +177,7 @@ use sysdefs::netinet6::mld6::{MLD_TIMER_SCALE, MLD_V1_MAX_RI};
 use crate::assert::{kassert, kpanic};
 use crate::net::if_::{IFNETLIST, IfRef};
 use crate::net::if_var::Ifnet;
-use crate::net::mbuf::{
-    M_DONTWAIT, M_ICMP_CSUM_OUT, M_LOOP, MT_DATA, MT_HEADER, Mbuf, MbufBox, m_align, m_copydata,
-    m_get, m_gethdr,
-};
+use crate::net::mbuf::{Mbuf, MbufBox, m_align, m_copydata, m_get, m_gethdr};
 use crate::net::proto::PR_FASTHZ;
 use crate::netinet::igmp::M_MRTABLE;
 use crate::netinet6::in6::{in6_lookupmulti, in6ifa_ifpforlinklocal};

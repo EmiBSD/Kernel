@@ -770,8 +770,9 @@ mod tests {
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::net::mbuf::tests::setup;
-    use crate::net::mbuf::{M_DONTWAIT, MCLBYTES, MChainBuilder, MT_DATA, m_clget_hdr, m_get};
+    use crate::net::mbuf::{MChainBuilder, m_clget_hdr, m_get};
     use crate::testutil;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES, MT_DATA};
 
     /// The virtual pages the tests load (never dereferenced: a load reads addresses only).
     const VA: usize = 0x10_0000;

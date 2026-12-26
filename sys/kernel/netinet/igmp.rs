@@ -182,6 +182,7 @@ use hal::sync::rwlock::{Witness, WriteWitness};
 use sysdefs::base::endian::{htons, ntohs};
 use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::IFF_LOOPBACK;
+use sysdefs::net::mbuf::{M_DONTWAIT, M_EXT, M_WAIT, MT_DATA, MT_HEADER};
 use sysdefs::netinet::igmp::{
     IGMP_AGE_THRESHOLD, IGMP_AWAKENING_MEMBER, IGMP_DELAYING_MEMBER, IGMP_HOST_LEAVE_MESSAGE,
     IGMP_HOST_MEMBERSHIP_QUERY, IGMP_IDLE_MEMBER, IGMP_LAZY_MEMBER, IGMP_MAX_HOST_REPORT_DELAY,
@@ -199,10 +200,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::sysctl::{SysctlReq, rdstruct};
 use crate::net::if_::{IFNETLIST, IfRef};
 use crate::net::if_var::Ifnet;
-use crate::net::mbuf::{
-    M_DONTWAIT, M_EXT, M_WAIT, MAX_LINKHDR, MT_DATA, MT_HEADER, MbufBox, m_copyback, m_get,
-    m_gethdr, m_pullup,
-};
+use crate::net::mbuf::{MAX_LINKHDR, MbufBox, m_copyback, m_get, m_gethdr, m_pullup};
 use crate::net::proto::PR_FASTHZ;
 use crate::netinet::igmp_var::{
     IGPS_NCOUNTERS, IgmpPktinfo, IgmpstatCounters, igmp_random_delay, igmpstat_inc,

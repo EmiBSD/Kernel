@@ -182,14 +182,6 @@
 use core::any::Any;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use sysdefs::netinet::ip_icmp::ICMP_CKSUM_OFFSET;
-
-use hal::cpu::intr::{IPL_NET, splraise};
-use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
-use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
-use hal::mem::pool::AnyArc;
-use hal::sync::mutex::Mutexed;
-use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::net::bpf::BPF_DIRECTION_OUT;
 use sysdefs::net::if_::{
@@ -201,9 +193,21 @@ use sysdefs::net::if_media::{
     IFM_10_T, IFM_100_TX, IFM_1000_T, IFM_ACTIVE, IFM_AUTO, IFM_AVALID, IFM_ETHER, IFM_IMASK,
     IFM_INST_ANY, IFM_NONE, ifm_subtype,
 };
+use sysdefs::net::mbuf::{
+    M_DONTWAIT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT,
+    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG,
+};
 use sysdefs::net::sockio::{SIOCGIFMEDIA, SIOCGIFRXR, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMEDIA};
 use sysdefs::netinet::if_ether::{ETHER_ADDR_LEN, ETHER_CRC_LEN, ETHER_HDR_LEN};
 use sysdefs::netinet::in_::{IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP};
+use sysdefs::netinet::ip_icmp::ICMP_CKSUM_OFFSET;
+
+use hal::cpu::intr::{IPL_NET, splraise};
+use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
+use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
+use hal::mem::pool::AnyArc;
+use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
@@ -243,9 +247,8 @@ use crate::net::ifq::{
     ifq_restart, ifq_serialize, ifq_set_oactive,
 };
 use crate::net::mbuf::{
-    M_DONTWAIT, M_IPV4_CSUM_IN_OK, M_IPV4_CSUM_OUT, M_TCP_CSUM_IN_OK, M_TCP_CSUM_OUT,
-    M_UDP_CSUM_IN_OK, M_UDP_CSUM_OUT, M_VLANTAG, MChainBuilder, Mbuf, MbufBox, MbufList,
-    m_clget_hdr, m_copyback, m_copydata, m_defrag, m_removehdr, ml_enqueue,
+    MChainBuilder, Mbuf, MbufBox, MbufList, m_clget_hdr, m_copyback, m_copydata, m_defrag,
+    m_removehdr, ml_enqueue,
 };
 use crate::netinet::in4_cksum::in4_cksum;
 use crate::time::clock::delay;

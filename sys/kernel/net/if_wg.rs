@@ -191,7 +191,9 @@ use sysdefs::net::if_wg::{
     WG_PEER_SET_DESCRIPTION, WG_PEER_UPDATE, WgAipIo, WgDataIo, WgInterfaceIo, WgPeerEndpoint,
     WgPeerIo,
 };
-use sysdefs::net::mbuf::{MT_DATA, MT_SONAME, MT_SOOPTS};
+use sysdefs::net::mbuf::{
+    M_BCAST, M_DONTWAIT, M_MCAST, M_WAIT, MHLEN, MLEN, MT_DATA, MT_SONAME, MT_SOOPTS,
+};
 use sysdefs::net::socket::{AF_INET, AF_INET6, AF_UNSPEC, SO_RTABLE, SOCK_DGRAM, SOL_SOCKET};
 use sysdefs::net::sockio::{SIOCADDMULTI, SIOCDELMULTI, SIOCSIFADDR, SIOCSIFFLAGS, SIOCSIFMTU};
 use sysdefs::netinet::in_::{
@@ -213,10 +215,9 @@ use super::if_::{
 use super::if_var::{Cloner, IfCounters, Ifnet, NetDriver, Netstack, counters_inc, counters_pkt};
 use super::ifq::{Ifqueue, ifq_dequeue};
 use super::mbuf::{
-    M_BCAST, M_DONTWAIT, M_MAXLOOP, M_MCAST, M_WAIT, MAX_HDR, MHLEN, MLEN, Mbuf, MbufBox, MbufList,
-    MbufQueue, PACKET_TAG_WIREGUARD, m_adj, m_align, m_clget, m_clget_hdr, m_copydata, m_get,
-    m_gethdr, m_pullup, m_writable, ml_dequeue, ml_empty, ml_enqueue, ml_len, ml_purge, mq_delist,
-    mq_empty, mq_enqueue, mq_purge, mq_push,
+    M_MAXLOOP, MAX_HDR, Mbuf, MbufBox, MbufList, MbufQueue, PACKET_TAG_WIREGUARD, m_adj, m_align,
+    m_clget, m_clget_hdr, m_copydata, m_get, m_gethdr, m_pullup, m_writable, ml_dequeue, ml_empty,
+    ml_enqueue, ml_len, ml_purge, mq_delist, mq_empty, mq_enqueue, mq_purge, mq_push,
 };
 use super::mbuf2::{m_tag_find, m_tag_find_mut, m_tag_get, m_tag_prepend};
 use super::pf::link::pf_pkt_addr_changed;
@@ -3930,7 +3931,7 @@ mod tests {
     use super::*;
     use crate::net::if_::tests::{UBUF, as_user};
     use crate::net::if_::{if_ioctl, if_put, if_unit, with_smr_thread};
-    use crate::net::mbuf::{M_COPYALL, m_cat, m_copym, m_devget, m_split, mq_len};
+    use crate::net::mbuf::{m_cat, m_copym, m_devget, m_split, mq_len};
     use crate::net::route::tests::grace;
     use crate::net::wg_cookie::ratelimit_nout;
     use crate::net::wg_noise::noise_remote_test_roles;
@@ -3943,6 +3944,7 @@ mod tests {
     use crate::proc::Thread;
     use crate::testutil;
     use crate::time::timeout;
+    use sysdefs::net::mbuf::M_COPYALL;
 
     type G = testinet::G;
 

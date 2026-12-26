@@ -102,10 +102,11 @@ use super::nfsproto::NFSX_V3WRITEVERF;
 use crate::assert::kpanic;
 use crate::fs::mount::Mount;
 use crate::fs::vnode::Vnode;
-use crate::net::mbuf::{MLEN, MT_SONAME, Mbuf, MbufBox, m_get};
+use crate::net::mbuf::{Mbuf, MbufBox, m_get};
 use crate::net::socket::SocketRef;
 use crate::proc::ProcGlue;
 use crate::time::timeout::Timeout;
+use sysdefs::net::mbuf::{MLEN, MT_SONAME};
 
 /// `M_NFSMNT`: the NFS mount structures (`<sys/malloc.h>`'s 23, "NFS mount").
 pub use sysdefs::base::malloc::M_NFSMNT;
@@ -317,7 +318,7 @@ mod tests {
         let nam = NfsNam::new(&sa).expect("an address");
         assert_eq!(nam.family(), 2);
         assert_eq!(nam.bytes(), &sa);
-        let m = nam.mbuf(crate::net::mbuf::M_WAIT).expect("an mbuf");
+        let m = nam.mbuf(sysdefs::net::mbuf::M_WAIT).expect("an mbuf");
         assert_eq!(m.data(), &sa);
         assert_eq!(i32::from(m.m_type().get()), MT_SONAME);
         assert!(NfsNam::new(&[0u8; 256]).is_none(), "past UCHAR_MAX");
