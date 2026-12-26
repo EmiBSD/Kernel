@@ -295,7 +295,7 @@ fn main() -> ! {
     config_init(&KERN_CONFIG); // init autoconfiguration data structures
     consinit();
 
-    printf(format_args!("{}\n", COPYRIGHT));
+    printf(format_args!("{COPYRIGHT}\n"));
 
     // KUBSAN and WITNESS are kernel options this configuration does not have.
 

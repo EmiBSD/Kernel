@@ -495,10 +495,6 @@ pub fn lock() {
 /// detached; while `f` runs the holding cannot be let go ([`unlock`] and [`sleep_nsec`] of it
 /// are `panic(9)`), so the proof, which `f` only borrows, lives no longer than the holding.
 pub fn lend_detached<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
-    if !held_detached() {
-        not_held("lend", status());
-    }
-
     /// The lend's end, on the closure's return or its unwinding (a host test's panic).
     struct Lend;
     impl Drop for Lend {
@@ -507,6 +503,9 @@ pub fn lend_detached<R>(f: impl FnOnce(&NetHeld<'_>) -> R) -> R {
         }
     }
 
+    if !held_detached() {
+        not_held("lend", status());
+    }
     LENT.fetch_add(1, Ordering::AcqRel);
     let _lend = Lend;
     f(&NetHeld::new())
