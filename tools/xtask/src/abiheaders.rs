@@ -47,17 +47,19 @@
 //! `sys/`. The reference tree must be at its pin with no local change under those two
 //! directories, since the release's headers are copied from that working tree.
 //!
-//! And one text on our side per name that a module binds ([`REQUIRED`], [`copies`]): the
-//! headers the modules bind are listed, none missing and none more, and no constant or type a
-//! module of `sysdefs` binds outside `_KERNEL` is defined again in `sys/kernel/`, `sys/hal/`,
-//! `sys/abi/` or `sys/entry/`. A `static` is the kernel's variable, not the header's name, and
-//! test code may write a value down to compare it. What has the name and is another thing is a
-//! row of [`HOMONYMS`] with its reason; a row that names nothing is an error.
+//! And one text on our side per name ([`REQUIRED`], [`copies`]): the headers the modules bind
+//! are listed, none missing and none more, and two kinds of name are defined in `sysdefs` or
+//! nowhere (`sys/kernel/`, `sys/hal/`, `sys/abi/`, `sys/entry/`): a constant or type that a
+//! module binds outside `_KERNEL`, and a constant that a listed header shows a program, bound or
+//! not ([`shown`]: the object-like macros with a value and the enumerators of the preprocessed
+//! headers, N9.0.11). So a constant of the ABI that the kernel needs goes to `sysdefs`, where it
+//! is compared. A `static` is the kernel's variable, not the header's name, and test code may
+//! write a value down to compare it. What has the name and stays is a row of [`HOMONYMS`] with
+//! its reason; a row that names nothing is an error.
 //!
-//! What this does not see: a name of a listed header that no module of `sysdefs` binds. The
-//! kernel still defines such names itself (`MCLBYTES` and `M_*` of `<sys/mbuf.h>`, `TF_*` of
-//! `<netinet/tcp_var.h>`, `EXEC_*` and `VMCMD_*` of `<sys/exec.h>`, ...), and neither their
-//! values nor a second definition of one is compared with anything here.
+//! What this does not see: a type that a listed header shows a program and no module binds. Most
+//! are the kernel's insides, shown for kvm(3) (`struct mbuf`, `struct tcpcb`, `struct proc`), and
+//! have a shape of their own here under the C's name.
 //!
 //! No side is taken at its word. A hole of ours, or a field called ours, that lies where the C
 //! has a member is an error (clang's list of each type's members says so, [`cover`]); so is a
@@ -87,7 +89,7 @@ const EXPECTATIONS: &str = "sys/lib/sysdefs/check/arm64.rs";
 const TARGET: &str = "aarch64-unknown-openbsd";
 
 /// The headers the modules of `sysdefs` bind names of. A name that a module of `sysdefs` binds
-/// is defined there alone ([`copies`]); the other names of these headers are not compared. A
+/// is defined there alone ([`copies`]), and so is a constant they show a program ([`shown`]). A
 /// header joins the list in the commit that binds the first of its names.
 const REQUIRED: &[&str] = &[
     "dev/biovar.h",
@@ -235,13 +237,18 @@ const READERS: &[&str] = &["sys/kernel", "sys/hal", "sys/abi", "sys/entry"];
 /// amd64's half of `hal` is frozen until N10 (decision 44).
 const FROZEN: &str = "sys/hal/arch/amd64/";
 
-/// Definitions of [`READERS`] that have the name of a header's and are another thing: the file,
-/// the names and what they are.
+/// Definitions of [`READERS`] that have the name of a header's and stay: the file, the names and
+/// what they are.
 const HOMONYMS: &[(&str, &[&str], &str)] = &[
     (
         "sys/hal/sync/rwlock.rs",
         &["Key"],
         "what a guarded cell is keyed to",
+    ),
+    (
+        "sys/hal/syscall.rs",
+        &["ENOSYS"],
+        "sysdefs' Errno::ENOSYS as the number a system call returns: abi may name it",
     ),
     (
         "sys/kernel/dev/fdt/gpiokeys.rs",
@@ -279,9 +286,19 @@ const HOMONYMS: &[(&str, &[&str], &str)] = &[
         "the cipher's key schedule",
     ),
     (
+        "sys/kernel/fs/nfs/nfs.rs",
+        &["B_INVAFTERWRITE"],
+        "B_INVAL of <sys/buf.h>, a header of the kernel's insides",
+    ),
+    (
         "sys/kernel/fs/nfs/nfs_srvsubs.rs",
         &["NODEV"],
         "NFSERR_NODEV in the table of NFSv2's errors",
+    ),
+    (
+        "sys/kernel/fs/vops.rs",
+        &["NOCRED", "FSCRED"],
+        "variants of Cred, where the C's are the pointers -1 and -2",
     ),
     (
         "sys/kernel/net/pfkeyv2.rs",
@@ -1327,8 +1344,9 @@ fn required(bound: &[Module], required: &[&str]) -> Vec<String> {
     missing.chain(unlisted).collect()
 }
 
-/// The constant or the type a line defines, public or not, at any depth.
-fn defined(line: &str) -> Option<&str> {
+/// The constant or the type a line defines, public or not, at any depth, and whether it is a
+/// constant.
+fn defined(line: &str) -> Option<(&str, bool)> {
     let mut l = line.trim_start();
     if let Some(rest) = l.strip_prefix("pub") {
         l = match rest.strip_prefix('(') {
@@ -1339,9 +1357,9 @@ fn defined(line: &str) -> Option<&str> {
     let (name, rest) = ["const ", "struct ", "enum ", "union ", "type "]
         .iter()
         .find_map(|p| decl(l, p))?;
+    let constant = l.starts_with("const ");
     // `const fn f()` is a function and `const _: () = ..` an assertion.
-    let constant = !l.starts_with("const ") || rest.starts_with(':');
-    (constant && name != "_").then_some(name)
+    ((!constant || rest.starts_with(':')) && name != "_").then_some((name, constant))
 }
 
 /// The names the modules bind outside `_KERNEL`, each with its module. The constants of an
@@ -1367,10 +1385,88 @@ fn header_names(bound: &[Module]) -> BTreeMap<&str, &str> {
     names
 }
 
-/// The definitions of `files` (path and text, code zones only) that repeat a name of the
-/// headers, but the `homonyms`, and the homonyms that name nothing.
+/// The enumerators in `code`, a header's text without its preprocessor's lines.
+fn enumerators(code: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for (at, _) in code.match_indices("enum") {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let after = &code[at + "enum".len()..];
+        if code[..at].ends_with(word) || after.starts_with(word) {
+            continue;
+        }
+        // `enum tag {`, `enum {`; `enum tag x;` has no body.
+        let after = after.trim_start();
+        let Some(body) = after[ident(after).len()..].trim_start().strip_prefix('{') else {
+            continue;
+        };
+        let body = body.split('}').next().unwrap_or(body);
+        let mut depth = 0;
+        let mut first = true;
+        for (i, c) in body.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => first = true,
+                c if first && word(c) => {
+                    names.push(ident(&body[i..]));
+                    first = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
+/// The constants that the headers `listed` show in `text`, clang's preprocessed text with its
+/// `#define` lines ([`DEFINES`]), each with its header: the object-like macros that have a value
+/// and are defined at the end, and the enumerators. `header` is the `#include` name of a file.
+fn shown(
+    text: &str,
+    listed: &[&str],
+    header: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let mut code: BTreeMap<String, String> = BTreeMap::new();
+    let mut at: Option<String> = None;
+    for line in text.lines() {
+        if let Some(marker) = line.strip_prefix("# ") {
+            let file = marker.split('"').nth(1).unwrap_or_default();
+            at = header(file).filter(|h| listed.contains(&h.as_str()));
+        } else if let Some(name) = line.strip_prefix("#undef ") {
+            names.remove(name.trim());
+        } else if let Some(rest) = line.strip_prefix("#define ") {
+            let name = ident(rest);
+            // A function-like macro's `(` follows its name.
+            let value = rest[name.len()..].strip_prefix(' ').unwrap_or_default();
+            match &at {
+                Some(h) if !value.trim().is_empty() => {
+                    names.insert(name.to_string(), h.clone());
+                }
+                _ => {
+                    names.remove(name);
+                }
+            }
+        } else if let Some(h) = at.as_ref().filter(|_| !line.starts_with('#')) {
+            let code = code.entry(h.clone()).or_default();
+            code.push_str(line);
+            code.push('\n');
+        }
+    }
+    for (header, code) in &code {
+        for name in enumerators(code) {
+            names.insert(name.to_string(), header.clone());
+        }
+    }
+    names
+}
+
+/// The definitions of `files` (path and text, code zones only) that repeat a name the modules
+/// bind or a constant the headers show a program (`shown`, with its header), but the `homonyms`,
+/// and the homonyms that name nothing.
 fn copies(
     bound: &[Module],
+    shown: &BTreeMap<String, String>,
     files: &[(String, String)],
     homonyms: &[(&str, &[&str], &str)],
 ) -> Vec<String> {
@@ -1388,18 +1484,22 @@ fn copies(
                 "/* </CODE> */" => in_code = false,
                 _ => {}
             }
-            let Some(name) = defined(line).filter(|_| in_code) else {
+            let Some((name, constant)) = defined(line).filter(|_| in_code) else {
                 continue;
             };
-            let Some(module) = names.get(name) else {
+            let slip = if let Some(module) = names.get(name) {
+                format!("is defined again: it is sysdefs' ({module}); import it")
+            } else if let Some(header) = shown.get(name).filter(|_| constant) {
+                format!("is <{header}>'s, which shows it to a program: define it in sysdefs")
+            } else {
                 continue;
             };
             if allowed.contains(&(path.as_str(), name)) {
                 unused.remove(&(path.as_str(), name));
             } else {
                 errors.push(format!(
-                    "{path}:{}: `{name}` is defined again: it is sysdefs' ({module}); import it, \
-                     or give what is another thing another name or a row of HOMONYMS",
+                    "{path}:{}: `{name}` {slip}, or give what is another thing another name or a \
+                     row of HOMONYMS",
                     n + 1
                 ));
             }
@@ -1993,6 +2093,8 @@ const IR: &[&str] = &["-S", "-emit-llvm", "-O0", "-o", "-"];
 const LAYOUTS: &[&str] = &["-fsyntax-only", "-Xclang", "-fdump-record-layouts"];
 /// The preprocessed text: its line markers name every header that was read.
 const PREPROCESSED: &[&str] = &["-E"];
+/// The same with every `#define` and `#undef` in its place.
+const DEFINES: &[&str] = &["-E", "-dD"];
 
 impl Clang {
     /// What clang writes for the C file `c`: `what` is `IR` or `LAYOUTS`.
@@ -2035,6 +2137,20 @@ impl Clang {
         }
         fed?;
         Ok(String::from_utf8(out.stdout)?)
+    }
+
+    /// The constants that the headers `listed` show a program that includes `m`'s ([`shown`]).
+    fn shown(&self, m: &Module, listed: &[&str]) -> Result<BTreeMap<String, String>> {
+        let text = self
+            .emit(&preamble(m, false), false, DEFINES)
+            .map_err(|e| format!("{}: its headers, as a program reads them:\n{e}", m.path))?;
+        Ok(shown(&text, listed, |file| {
+            let file = Path::new(file);
+            let name = [&self.include, &self.libc]
+                .iter()
+                .find_map(|dir| file.strip_prefix(dir).ok())?;
+            Some(name.to_string_lossy().into_owned())
+        }))
     }
 
     /// Asks the plain constants of `m` under `_KERNEL` too, where the module has `_KERNEL`
@@ -2526,11 +2642,11 @@ fn reference_is_the_pins(root: &Path) -> Result<()> {
     }
 }
 
-/// Asks clang for every module, a few at a time, in the modules' order.
-fn ask_all<'a>(
-    clang: &Clang,
-    modules: &'a [Module],
-) -> Result<Vec<(&'a Module, BTreeMap<String, Value>)>> {
+/// What `ask` gets of clang for every module, a few at a time, in the modules' order.
+fn ask_all<T: Send>(
+    modules: &[Module],
+    ask: impl Fn(&Module) -> Result<T> + Sync,
+) -> Result<Vec<(&Module, T)>> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let answers = std::sync::Mutex::new(BTreeMap::new());
@@ -2540,7 +2656,7 @@ fn ask_all<'a>(
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(m) = modules.get(i) else { break };
-                    let answer = clang.ask(m).map_err(|e| e.to_string());
+                    let answer = ask(m).map_err(|e| e.to_string());
                     if let Ok(mut a) = answers.lock() {
                         a.insert(i, answer);
                     }
@@ -2791,16 +2907,6 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
     )?;
     reference_is_the_pins(root)?;
     let (bound, unbound) = scan(&root.join(SYSDEFS))?;
-    let mut twice = required(&bound, REQUIRED);
-    twice.extend(copies(&bound, &readers(root)?, HOMONYMS));
-    if !twice.is_empty() {
-        return Err(format!(
-            "{} slips against one definition per name:\n  {}",
-            twice.len(),
-            twice.join("\n  ")
-        )
-        .into());
-    }
     let include = root.join("target/abi-headers/arm64/include");
     crate::manual::copy_headers(root, &include)?;
     let reference = root.join(crate::REFERENCE_DIR);
@@ -2810,7 +2916,21 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
         libc: reference.join("include"),
         sys: reference.join("sys"),
     };
-    let answers = ask_all(&clang, &bound)?;
+    let mut seen = BTreeMap::new();
+    for (_, names) in ask_all(&bound, |m| clang.shown(m, REQUIRED))? {
+        seen.extend(names);
+    }
+    let mut twice = required(&bound, REQUIRED);
+    twice.extend(copies(&bound, &seen, &readers(root)?, HOMONYMS));
+    if !twice.is_empty() {
+        return Err(format!(
+            "{} slips against one definition per name:\n  {}",
+            twice.len(),
+            twice.join("\n  ")
+        )
+        .into());
+    }
+    let answers = ask_all(&bound, |m| clang.ask(m))?;
     let text = expectations(&answers)?;
     print!(
         "{}{}{}",
@@ -3000,6 +3120,12 @@ struct fix_head { u_int tag; u_int _pad; };
         header: &str,
     ) -> std::result::Result<(Module, BTreeMap<String, Value>), String> {
         let m = module(text).map_err(|e| e.join("\n"))?;
+        let answer = over(name, header, |clang| clang.ask(&m)).map_err(|e| e.to_string())?;
+        Ok((m, answer))
+    }
+
+    /// `ask` of a clang whose only headers are the fixture's, `<sys/fix.h>` being `header`.
+    fn over<T>(name: &str, header: &str, ask: impl FnOnce(&Clang) -> T) -> T {
         let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
         let dir = std::env::temp_dir().join(format!("emi-hdr-{}-{name}", std::process::id()));
         fs::create_dir_all(dir.join("sys")).unwrap();
@@ -3020,10 +3146,9 @@ struct fix_head { u_int tag; u_int _pad; };
             sys: dir.clone(),
         };
         fs::write(dir.join("sys/other.h"), "#define FIX_X 1\n").unwrap();
-        let answer = clang.ask(&m);
+        let answer = ask(&clang);
         fs::remove_dir_all(&dir).unwrap();
-        let answer = answer.map_err(|e| e.to_string())?;
-        Ok((m, answer))
+        answer
     }
 
     /// The generated file for the fixture `text`, over its header as it is.
@@ -3149,7 +3274,7 @@ struct fix_head { u_int tag; u_int _pad; };
             "enum FixKind {",
             "pub type FixT = u32;",
         ] {
-            let errors = copies(&bound, &file(copy), &[]);
+            let errors = copies(&bound, &BTreeMap::new(), &file(copy), &[]);
             assert_eq!(errors.len(), 1, "{copy}: {errors:?}");
             assert!(errors[0].starts_with("sys/kernel/a.rs:2: "), "{errors:?}");
         }
@@ -3164,7 +3289,75 @@ struct fix_head { u_int tag; u_int _pad; };
             "const FIX_KERNEL: u32 = 3;",
             "const FIX_OURS: u32 = 4;",
         ] {
-            assert_eq!(copies(&bound, &file(fine), &[]), [""; 0], "{fine}");
+            assert_eq!(
+                copies(&bound, &BTreeMap::new(), &file(fine), &[]),
+                [""; 0],
+                "{fine}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_constant_the_headers_show_a_program_is_sysdefs_to_define() {
+        let bound = [module(&fixture()).unwrap()];
+        let more = r#"
+#define FIX_FREE 5
+#define FIX_ROUND(x) ((x) + 1)
+#define FIX_GUARD
+#define FIX_GONE 1
+#undef FIX_GONE
+#ifdef _KERNEL
+#define FIX_HIDDEN 7
+#endif
+typedef enum { FE_ONE = (sizeof(int) + (1, 2)),
+#define FE_ONE FE_ONE
+	FE_TWO } fix_enum_t;
+struct enumerated { int FE_NOT; };
+enum fix_kind fix_find(enum fix_kind FE_ARG);
+"#;
+        let shown = over("shown", &format!("{HEADER}{more}"), |clang| {
+            let seen = clang.shown(&bound[0], &["sys/fix.h"]).unwrap();
+            // Nothing of a header that is not listed.
+            let none = clang.shown(&bound[0], &["sys/types.h"]).unwrap();
+            assert!(none.is_empty(), "{none:?}");
+            seen
+        });
+        for name in ["FIX_FREE", "FIX_MAX", "FE_ONE", "FE_TWO", "FIX_LAST"] {
+            assert_eq!(
+                shown.get(name).map(String::as_str),
+                Some("sys/fix.h"),
+                "{name}"
+            );
+        }
+        for name in [
+            "FIX_ROUND",
+            "FIX_GUARD",
+            "FIX_GONE",
+            "FIX_HIDDEN",
+            "FIX_KERNEL",
+            "FE_NOT",
+            "FE_ARG",
+        ] {
+            assert!(!shown.contains_key(name), "{name}");
+        }
+
+        let file = |code: &str| {
+            let text = format!("/* <CODE> */\n{code}\n/* </CODE> */\n");
+            [("sys/kernel/a.rs".to_string(), text)]
+        };
+        for slip in ["pub const FIX_FREE: u32 = 5;", "    const FE_TWO: i32 = 1;"] {
+            let errors = copies(&bound, &shown, &file(slip), &[]);
+            assert_eq!(errors.len(), 1, "{slip}: {errors:?}");
+            assert!(errors[0].contains("is <sys/fix.h>'s"), "{errors:?}");
+        }
+        // A type of the kernel's own, what the header keeps for the kernel, a row's exception.
+        let row: (&str, &[&str], &str) = ("sys/kernel/a.rs", &["FIX_FREE"], "another five");
+        for (fine, rows) in [
+            ("struct FIX_FREE;", &[][..]),
+            ("const FIX_HIDDEN: u32 = 7;", &[]),
+            ("const FIX_FREE: u32 = 5;", &[row]),
+        ] {
+            assert_eq!(copies(&bound, &shown, &file(fine), rows), [""; 0], "{fine}");
         }
     }
 
@@ -3174,9 +3367,9 @@ struct fix_head { u_int tag; u_int _pad; };
         let text = "/* <CODE> */\nstruct Fix;\n/* </CODE> */\n".to_string();
         let files = [("sys/kernel/a.rs".to_string(), text)];
         let row: (&str, &[&str], &str) = ("sys/kernel/a.rs", &["Fix"], "a repair");
-        assert!(copies(&bound, &files, &[row]).is_empty());
+        assert!(copies(&bound, &BTreeMap::new(), &files, &[row]).is_empty());
         let elsewhere = ("sys/kernel/b.rs", row.1, row.2);
-        let errors = copies(&bound, &files, &[elsewhere]);
+        let errors = copies(&bound, &BTreeMap::new(), &files, &[elsewhere]);
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(errors[1].contains("sys/kernel/b.rs defines no `Fix`"));
     }

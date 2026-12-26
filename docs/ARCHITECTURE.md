@@ -461,9 +461,13 @@ A name that a module of `sysdefs` binds has one definition on our side too (N9.0
 `tools/xtask/src/abiheaders.rs` lists the headers the modules bind names of; the command fails when
 one of them is not bound, when a bound one is not listed, and when `sys/kernel/`, `sys/hal/` (amd64's half apart, until N10), `sys/abi/`
 or `sys/entry/` defines again, outside test code, a constant or a type that a module binds outside
-`_KERNEL`. What only shares the name is a row of `HOMONYMS` with its reason. The names of a listed
-header that no module binds are not seen: `kernel` still defines over a hundred of them itself (`M_*`
-and `MCLBYTES` of `<sys/mbuf.h>`, `TF_*`, `EXEC_*`, `VMCMD_*`, ...), and nothing compares those.
+`_KERNEL`. Since N9.0.11 it also fails when one of them defines a constant that a listed header shows
+a program and that no module binds: clang's preprocessed text of each module's headers, with its
+`#define` lines, gives the object-like macros that have a value and the enumerators. So a constant of
+the ABI that the kernel comes to need goes to `sysdefs`, where it is compared. What stays is a row of
+`HOMONYMS` with its reason. Types are not in that second rule: a header shows a program most of the
+kernel's own structures too (`struct mbuf`, `struct tcpcb`, for kvm(3)), and those have a shape of
+their own here.
 
 What our side says it leaves out is asked of the C too. clang's own list of each type's members
 (`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
