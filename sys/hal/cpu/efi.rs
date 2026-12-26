@@ -59,7 +59,8 @@
 //! LZ: sys/arch/arm64/include/efivar.rs@e8249449d905
 //!
 //! The firmware's memory map is a boot record ([`set_boot_memory_map`], decision 30's kind):
-//! `initarm` has it copied here once, as it found it in `/chosen`. Then
+//! `initarm` has it copied here once, as it found it in `/chosen`. The record closes, full or
+//! empty, in the step that checks it, so what is mapped is what was checked. Then
 //! [`EfiRuntime::install`] runs once per machine (its first call closes the door whatever its
 //! result): it makes the runtime services' pmap (the EFI pmap of
 //! `hal::vm::pmap::create_efi`), fills it from that map with the C's policy (`efi_map_runtime`: only the `EFI_MEMORY_RUNTIME` descriptors, identity-mapped when
@@ -110,8 +111,9 @@
 //!   [`EfiRuntime`]'s pmap handle and table address, and the transaction's interrupt guard.
 //! - N9.12: the C keeps `mmap`, stolen pages with the relocated map, and LZ a buffer of its
 //!   `machdep.rs` that it wrote through a raw pointer and lent for ever ->
-//!   [`BOOT_MAP`], filled in place under its lock by the boot ([`set_boot_memory_map`]), so
-//!   what `install` reads has one owner and no `&'static` view of it is needed.
+//!   [`BOOT_MAP`], filled in place under its lock by the boot ([`set_boot_memory_map`]) and
+//!   closed under the same lock by `install` ([`BootMap::close`]), so what `install` reads has
+//!   one owner and no `&'static` view of it is needed.
 //! - `efi_enter_check(sc)`, the call and `efi_leave(sc)` (LZ's `efi_call(sc, slot, a0, a1)`:
 //!   any slot, any two integers) -> the typed methods above, each one transaction.
 
@@ -190,24 +192,52 @@ struct BootMap {
     len: usize,
     /// The distance between two descriptors.
     desc_size: u32,
+    /// Set by [`BootMap::close`]: nothing fills the record any more.
+    closed: bool,
 }
 
 impl BootMap {
+    /// A record without a map, open.
+    const fn new() -> Self {
+        Self {
+            bytes: [0; BOOT_MAP_MAX],
+            len: 0,
+            desc_size: 0,
+            closed: false,
+        }
+    }
+
     /// The descriptors' bytes.
     fn map(&self) -> &[u8] {
         &self.bytes[..self.len]
     }
+
+    /// [`set_boot_memory_map`]'s work on the record.
+    fn record<E>(
+        &mut self,
+        len: usize,
+        desc_size: u32,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        if self.closed || len == 0 || len > BOOT_MAP_MAX || self.len != 0 {
+            return Ok(false);
+        }
+        fill(&mut self.bytes[..len])?;
+        self.len = len;
+        self.desc_size = desc_size;
+        Ok(true)
+    }
+
+    /// Closes the record, full or empty, and checks what it holds ([`check_map`]): the
+    /// descriptors read from now on are the ones this checked.
+    fn close(&mut self, limit: u64, kernel_memory: impl Fn(u64) -> bool) -> Result<(), Errno> {
+        self.closed = true;
+        check_map(self.map(), self.desc_size, limit, kernel_memory)
+    }
 }
 
 /// The one record.
-static BOOT_MAP: Mutexed<BootMap> = Mutexed::new(
-    IPL_NONE,
-    BootMap {
-        bytes: [0; BOOT_MAP_MAX],
-        len: 0,
-        desc_size: 0,
-    },
-);
+static BOOT_MAP: Mutexed<BootMap> = Mutexed::new(IPL_NONE, BootMap::new());
 
 /// Set by the first [`EfiRuntime::install`], whatever its result: the door closes there.
 static INSTALL_TRIED: OnceStatic<()> = OnceStatic::new();
@@ -221,22 +251,15 @@ static RUNTIME: OnceStatic<EfiRuntime> = OnceStatic::new();
 /// Records the firmware's memory map as the boot path found it, `len` bytes with entries
 /// `desc_size` apart, for [`EfiRuntime::install`]: `fill` copies it into the record's own
 /// memory, and its error leaves the record empty. `false`, with nothing copied, for a map longer
-/// than [`BOOT_MAP_MAX`], for an empty one and for a second one: the first stays. The boot
-/// record's trust is the boot path's (decision 30): what it hands over is the firmware's,
-/// untouched.
+/// than [`BOOT_MAP_MAX`], for an empty one, for a second one (the first stays) and for any once
+/// `install` closed the record. The boot record's trust is the boot path's (decision 30): what
+/// it hands over is the firmware's, untouched.
 pub fn set_boot_memory_map<E>(
     len: usize,
     desc_size: u32,
     fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
 ) -> Result<bool, E> {
-    let mut rec = BOOT_MAP.lock();
-    if len == 0 || len > BOOT_MAP_MAX || rec.len != 0 {
-        return Ok(false);
-    }
-    fill(&mut rec.bytes[..len])?;
-    rec.len = len;
-    rec.desc_size = desc_size;
-    Ok(true)
+    BOOT_MAP.lock().record(len, desc_size, fill)
 }
 
 /// The frames a runtime region may not hold: RAM the page system was loaded with, a page it
@@ -359,12 +382,9 @@ impl EfiRuntime {
         }
         let pm = crate::vm::pmap::create_efi().ok_or(Errno::ENOMEM)?;
         let limit = pm.va_limit().as_usize() as u64;
-        {
-            let rec = BOOT_MAP.lock();
-            check_map(rec.map(), rec.desc_size, limit, kernel_memory)?;
-        }
-        // One descriptor at a time: the record's lock is not held into the pmap. Nothing
-        // changes a filled record, and an empty one is only filled while the system boots.
+        BOOT_MAP.lock().close(limit, kernel_memory)?;
+        // One descriptor at a time: the record's lock is not held into the pmap. Each is one
+        // that `close` checked: `record` alone writes the record, and refuses a closed one.
         let nth = |i| {
             let rec = BOOT_MAP.lock();
             descriptor(rec.map(), rec.desc_size, i)
@@ -680,6 +700,38 @@ mod tests {
         EfiRuntime::get().expect("installed")
     }
 
+    #[test]
+    fn a_closed_record_takes_no_map() {
+        let m = map(&[desc(
+            EfiRuntimeServicesCode,
+            CODE_PA,
+            0,
+            1,
+            EFI_MEMORY_RUNTIME | EFI_MEMORY_WB,
+        )]);
+        let fill = |b: &mut [u8]| -> Result<(), ()> {
+            b.copy_from_slice(&m);
+            Ok(())
+        };
+        // Closed empty: a map set after that, which nothing checked, is refused uncopied.
+        let mut rec = std::boxed::Box::new(BootMap::new());
+        assert_eq!(rec.close(LIMIT, |_| true), Ok(()));
+        assert_eq!(rec.record(m.len(), 48, fill), Ok(false));
+        assert!(rec.map().is_empty());
+        assert_eq!(rec.record(m.len(), 48, |_| Err(())), Ok(false), "not asked");
+        // Closed full: the map stays the one that was checked.
+        let mut rec = std::boxed::Box::new(BootMap::new());
+        assert_eq!(rec.record(m.len(), 48, fill), Ok(true));
+        assert_eq!(rec.close(LIMIT, |_| false), Ok(()));
+        assert_eq!(rec.record(m.len(), 48, |_| Err(())), Ok(false), "not asked");
+        assert_eq!(rec.map(), &m[..]);
+        // A map that the check refuses closes the record too.
+        let mut rec = std::boxed::Box::new(BootMap::new());
+        assert_eq!(rec.record(m.len(), 48, fill), Ok(true));
+        assert_eq!(rec.close(LIMIT, |_| true), Err(Errno::EINVAL));
+        assert!(rec.closed);
+    }
+
     fn time(year: u16, month: u8, day: u8) -> EfiTime {
         EfiTime {
             Year: year,
@@ -697,8 +749,8 @@ mod tests {
         let rt = runtime();
         assert_eq!(rt.extract(CODE_PA), Some(CODE_PA));
         assert_eq!(rt.extract(CODE_PA + 0x1000), None, "not runtime memory");
-        // The boot record is set once, and a second install maps nothing: the pmap stays as
-        // the first left it.
+        // A map set after `install` is refused, and a second install maps nothing: the pmap
+        // stays as the first left it.
         let more = map(&[desc(
             EfiRuntimeServicesCode,
             0x7e00_0000,
