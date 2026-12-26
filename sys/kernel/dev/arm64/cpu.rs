@@ -2577,7 +2577,7 @@ pub fn cpu_init_secondary<G: ProcGlue>(n: usize) -> ! {
     // Re-create the switchframe for this CPUs idle process: `sched_kthreads_create` forked
     // it before the boot CPU set CPUF_GO, and it never exits. The frames are
     // `hal::cpu::thread`'s (N4.5a): `sched_idle` with the CPU's number.
-    let (start, arg) = crate::proc::fork::Start::Idle(n).words(0);
+    let (start, arg) = crate::proc::fork::Start::Idle(n).words();
     let restarted = crate::sched::with_idleproc::<G, _>(n, |h, p| {
         hal::cpu::thread::thread_restart(h, p, start, arg);
     });
