@@ -3072,8 +3072,14 @@ fn map_pmap_protect(map: &VmMap, locked: Option<&Handles>, sva: usize, eva: usiz
 /// are as much as one [`PMAP_PIECE`].
 const ENTRY_PIECE: usize = PMAP_PIECE / 16;
 
-/// The pauses of a walk over the entries of a user's map. Small entries share one: a pause for
-/// each cost `mprotect` and `fork` about as much as the entry's own work.
+/// The pauses of a walk over the entries of a user's map. Small entries share one: a pause asks
+/// this CPU's scheduler whether the thread should give it up, and sixteen small entries are
+/// little work between two answers.
+///
+/// A fork may do more than the range says at an entry that has a part of an amap whose pages are
+/// counted one by one (`ppref`): `amap_ref` follows the counts from the amap's first slot to the
+/// entry's. How many there are is known only under the amap's lock, so an entry of those costs
+/// as any other here.
 struct Pace {
     /// What was worked on since the last pause: the range, and [`ENTRY_PIECE`] for each entry.
     spent: usize,
