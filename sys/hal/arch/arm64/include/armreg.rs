@@ -102,9 +102,11 @@
 //! - N7.2c c2: the bits `cpu_init` sets on the running CPU (`SCTLR_EL1`'s PAN, pointer
 //!   authentication and BTI bits, `TCR_A1`, the `CPACR_EL1` trap values, `DBG_MDSCR_TDCC`),
 //!   `CSSELR_EL1`'s fields (the cache geometry), and the `ID_AA64*` fields `hal` checks
-//!   itself before it sets a feature or reads `RNDR` (`arch/arm64/ident.rs`). The kernel's
-//!   CPU driver reads the rest of the header's identification fields from its own copy
-//!   (`kernel::dev::arm64::armreg`). Values are the C's.
+//!   itself before it sets a feature or reads `RNDR` (`arch/arm64/ident.rs`), with the
+//!   identification fields the kernel's CPU driver reads. Values are the C's.
+//! - N9.12: what no code reads is not here (the names of the fields' other values, the
+//!   registers of an EL2 kernel); the timer's and the GIC's bits are their drivers'
+//!   (`kernel::dev::arm64::{agtimer, agintc}`).
 //! - N9.11: `PSR_SS` and `DBG_MDSCR_KDE`, for the software step the debugger asks for
 //!   (`arch/arm64/trap.rs`, `single_step`).
 
@@ -1021,6 +1023,8 @@ mod tests {
     fn syndrome_fields() {
         assert_eq!(esr_elx_exception(0x5600_0000), EXCP_SVC);
         assert_eq!(esr_elx_exception(0x9200_0021), EXCP_DATA_ABORT_L);
+        assert_eq!(esr_elx_exception(0x9600_0045), EXCP_DATA_ABORT);
+        assert_eq!(esr_elx_exception(0), EXCP_UNKNOWN);
         assert_eq!(esr_elx_exception(0xf200_f000), EXCP_BRK);
         // mrs x3, midr_el1: op0 3, op1 0, CRn 0, CRm 0, op2 0, Rt 3, a read.
         let esr = (3 << ISS_MSR_OP0_SHIFT) | (3 << ISS_MSR_RT_SHIFT) | ISS_MSR_DIR;
@@ -1055,6 +1059,50 @@ mod tests {
         assert_eq!(accesstype(0, false), PROT_READ);
         assert_eq!(accesstype(ISS_DATA_WNR, false), PROT_WRITE);
         assert_eq!(accesstype(ISS_DATA_WNR | ISS_DATA_CM, false), PROT_READ);
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_trap_s_bits_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/arch/arm64/include/armreg.h");
+        for (name, value) in [
+            ("INSN_SIZE", INSN_SIZE as i64),
+            ("ISS_DATA_CM", ISS_DATA_CM as i64),
+            ("ISS_DATA_WnR", ISS_DATA_WNR as i64),
+            ("ISS_DATA_DFSC_MASK", ISS_DATA_DFSC_MASK as i64),
+            ("ISS_BRK_COMMENT_MASK", ISS_BRK_COMMENT_MASK as i64),
+            ("ESR_ELx_EC_SHIFT", ESR_ELX_EC_SHIFT as i64),
+            ("EXCP_INSN_ABORT", EXCP_INSN_ABORT as i64),
+            ("EXCP_DATA_ABORT", EXCP_DATA_ABORT as i64),
+            ("EXCP_BRK", EXCP_BRK as i64),
+            ("EXCP_WATCHPT_EL1", EXCP_WATCHPT_EL1 as i64),
+            ("EXCP_SOFTSTP_EL1", EXCP_SOFTSTP_EL1 as i64),
+            ("PSR_D", PSR_D as i64),
+            ("PSR_SS", PSR_SS as i64),
+            ("DBG_MDSCR_KDE", DBG_MDSCR_KDE as i64),
+        ] {
+            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_hypervisor_s_bits_match_the_c_header() {
+        let defs = crate::reftest::defines("sys/arch/arm64/include/hypervisor.h");
+        for (name, value) in [
+            ("CPTR_RES1", CPTR_RES1),
+            ("HCR_TGE", HCR_TGE),
+            ("HCR_RW", HCR_RW),
+            ("HCR_E2H", HCR_E2H),
+            ("HCR_APK", HCR_APK),
+            ("HCR_API", HCR_API),
+        ] {
+            assert_eq!(
+                crate::reftest::int(&defs, name),
+                Some(value as i64),
+                "{name}"
+            );
+        }
     }
 }
 /* </TESTS> */

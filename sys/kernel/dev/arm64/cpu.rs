@@ -134,10 +134,10 @@
 //!   `PerCpu` array ([`CPUS`], slot `n` CPU `n`'s): no allocation, no list, no pointer. The
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
 //!   CPUs, in number order, which is attach order (`cpu.c:1647-1650` appends): O(1) a step,
-//!   as the C's `ci_next`. `bsd`'s `struct cpu_info` keeps the members other files read
-//!   (the panic buffer, ...) until N9; an
-//!   application processor's is a box `bsd` allocates, by the function its machdep gives
-//!   ([`cpu_info_alloc_set`], scaffolding until N9.12).
+//!   as the C's `ci_next`. What the runtime and the assembly
+//!   read of the structure is `hal`'s [`CpuCore`]: the boot CPU's is [`CPU_INFO_PRIMARY`], an
+//!   application processor's a box `cpu_attach_secondary` allocates and never frees (N9.12;
+//!   until then both were the first member of `bsd`'s `struct cpu_info`).
 //! - `ci_flush_bp` (a per-CPU function pointer the identification assigns, PSCI's
 //!   `psci_flush_bp` rewrites on its first call, and every trap from user mode calls) ->
 //!   [`FlushBp`], one byte of the record and a `match` ([`flush_bp`], called by the kernel's
@@ -621,17 +621,9 @@ impl Cpu {
     }
 }
 
-/// `cpu_attach`'s `ci = malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, `cpu_info[unit] =
-/// ci`, and its link at `cpu_info_list`'s tail (`cpu.c:1645-1651`): the `struct cpu_info` of
-/// the application processor `unit`, which lives for ever, as its core ([`CpuCore`], the head
-/// the runtime reaches). `bsd`'s until N9.12 (scaffolding, docs/SCAFFOLDING.md).
-static CPU_INFO_ALLOC: OnceStatic<fn(usize) -> &'static CpuCore> = OnceStatic::new();
-
-/// Names the allocator of the `struct cpu_info`s: the machine's `cpu_startup`, before
-/// autoconfiguration.
-pub fn cpu_info_alloc_set(alloc: fn(usize) -> &'static CpuCore) {
-    let _ = CPU_INFO_ALLOC.set(alloc);
-}
+/// `cpu_info_primary`: the boot CPU's core. `initarm` installs it first thing
+/// (`hal::cpu::set_current`), and `cpu_attach` gives it its number, 0.
+pub static CPU_INFO_PRIMARY: CpuCore = CpuCore::new();
 
 /// `cpu_ca` with `cpu_cd`'s constants, over the glue `G` of the threads the CPUs run; the
 /// machine's table has its one `Typed` static, which both `cpu` rows name.
@@ -2180,21 +2172,21 @@ pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
     let primary = hwid == mpidr & MPIDR_AFF;
     let core: &'static CpuCore = if primary {
         c.set_flags(CPUF_RUNNING | CPUF_PRESENT | CPUF_PRIMARY);
-        // `cpu_info_primary`, whose `ci_cpuid` stays 0 (`bsd`'s): the boot CPU is unit 0
-        // because mainbus attaches it first (`mainbus.c:135`, `mainbus_attach_cpus` with the
+        // `cpu_info_primary`, whose `ci_cpuid` stays 0: the boot CPU is unit 0 because mainbus
+        // attaches it first (`mainbus.c:135`, `mainbus_attach_cpus` with the
         // primary's pass before the others'), so its unit and its number agree. The scheduler
         // asks for the boot CPU by that number.
         kassert!(crate::sched::cpu_is_primary(n));
         hal::cpu::curcpu()
     } else {
-        // `malloc(sizeof(*ci))`, `cpu_info[dev->dv_unit] = ci`, `cpu_info_list`'s tail.
-        let Some(alloc) = CPU_INFO_ALLOC.get() else {
-            kpanic(format_args!("{}: no cpu_info", dev.xname()));
+        // `malloc(sizeof(*ci), M_DEVBUF, M_WAITOK | M_ZERO)`, never freed; its places in
+        // `cpu_info[]` and at `cpu_info_list`'s tail are `hal::cpu::attach`'s, below.
+        let Some(ci) = MBox::new(M_DEVBUF, M_WAITOK, CpuCore::new()) else {
+            kpanic(format_args!("cpu_attach: no memory for cpu_info"));
         };
-        let core = alloc(n);
         c.set_flags(CPUF_AP);
         NCPUS.fetch_add(1, Ordering::Relaxed);
-        core
+        MBox::leak(ci)
     };
 
     let _ = c.dev.set(dev.clone());

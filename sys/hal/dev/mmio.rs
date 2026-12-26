@@ -119,9 +119,7 @@
 //!   in `bsd`; the mapping loop is [`KernelMapper::map_device`] here (with the managed-frame
 //!   check the C does not make), its virtual range chosen by the token's holder
 //!   (`kernel::vm::km::map_device`, the C's `km_alloc(kv_any, kp_none)` and LZ's `vmmap`
-//!   window). `bsd`'s `generic_space_map` keeps its name and signature over it and takes the
-//!   address out ([`Mmio::into_legacy_va`]); its reads and writes stay its own (163 modules name
-//!   `machine::bus`) until the drivers move.
+//!   window).
 //! - Not here, each with its first kernel user: `bus_space_subregion` (`generic_space_region`),
 //!   the region and multi accessors, `bus_space_mmap` and amd64's port space (a `PortIo<R>`
 //!   with the same four methods at N10). `bus_space_vaddr`'s one user, a frame buffer drawn
@@ -133,6 +131,7 @@ use core::mem::{align_of, size_of};
 use core::ptr;
 
 use crate::arch::current::param::PAGE_SIZE;
+use crate::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::assert::hal_panic;
 use crate::vm::pmap::{self, KernelMapper, PMAP_NOMMU};
 use sysdefs::base::errno::Errno;
@@ -168,7 +167,7 @@ pub trait RegBlock: 'static {
 }
 
 /// The block with no layout (`SIZE` 0): no [`Reg`] can name a register of it, so it is read
-/// and written only at computed offsets ([`Mmio::read_at`]); `bsd`'s handles.
+/// and written only at computed offsets ([`Mmio::read_at`]): the handles of `bus_space(9)`.
 #[derive(Clone, Copy, Debug)]
 pub struct Untyped;
 
@@ -330,14 +329,6 @@ impl<R: RegBlock> Mmio<R> {
         self.len == 0
     }
 
-    /// The block's address, for `bsd`'s `BusSpaceHandle`, whose readers dereference it in
-    /// their own `unsafe` blocks: the mapping stays, never unmapped through this value again
-    /// (`bsd`'s `generic_space_unmap` removes it). Scaffolding (docs/SCAFFOLDING.md): goes with
-    /// `bsd`'s last `bus_space` reader (N7.14).
-    pub fn into_legacy_va(self) -> usize {
-        self.base
-    }
-
     /// The block's first byte, for [`crate::dev::fb::FrameBuf`], which holds this value (and so
     /// the mapping) for as long as it reaches the bytes through the address.
     pub(crate) fn addr(&self) -> usize {
@@ -404,9 +395,12 @@ impl KernelMapper {
     /// `off` bytes into the first page as a value. `va` is kernel virtual space the caller
     /// owns ([`KernelMapper::device_va`], or its `km_alloc(kv_any, kp_none)`), unmapped.
     ///
-    /// `EINVAL` when `va` or `pa` is not page-aligned, `off` is not inside the first page, the
-    /// range wraps, `len` is shorter than `R::SIZE`, or a typed block (`R::SIZE` above 0)
-    /// starts at an address not aligned for a `u64`. `panic(9)` when a frame is a managed page,
+    /// `EINVAL` when `va` is no kernel address (below `VM_MIN_KERNEL_ADDRESS` and outside the
+    /// device window; the lower half's register changes under every device address, as the
+    /// pmap's `init_lower_half` relies on), `va` or `pa` is not page-aligned, `off` is not
+    /// inside the first page, the range wraps, `len` is shorter than `R::SIZE`, or a typed
+    /// block (`R::SIZE` above 0) starts at an address not aligned for a `u64`. `panic(9)` when
+    /// a frame is a managed page,
     /// before the page system is up a frame of a segment it was given (`PhysPages::loaded`:
     /// no frame has a `PageMd` then), or holds the kernel image, before any page is entered.
     /// The token exists from `pmap_bootstrap` on, so this works from there, before `pmap_init`:
@@ -432,7 +426,8 @@ impl KernelMapper {
                     && pa.as_usize().checked_add(size).is_some()
             })
             .ok_or(Errno::EINVAL)?;
-        if !va.as_usize().is_multiple_of(PAGE_SIZE)
+        if (va.as_usize() < VM_MIN_KERNEL_ADDRESS && !self.in_device_window(va))
+            || !va.as_usize().is_multiple_of(PAGE_SIZE)
             || !pa.as_usize().is_multiple_of(PAGE_SIZE)
             || len < R::SIZE
         {
@@ -646,6 +641,26 @@ mod tests {
         ));
         // An untyped block may start anywhere in its page.
         assert!(map::<Untyped>(3, 5).is_ok());
+    }
+
+    /// The pmap leaves the boot's identity map on the strength of this: no register block is
+    /// mapped at an address the lower half's tables translate.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_device_is_never_mapped_below_the_kernel() {
+        let m = mapper();
+        let pa = device_frame();
+        for va in [0, PAGE_SIZE, 0x0900_0000, 1 << 47] {
+            assert!(matches!(
+                m.map_device::<Untyped>(Vaddr::new(va), pa, 0, 8, DevCache::Device),
+                Err(Errno::EINVAL)
+            ));
+        }
+        let va = m.device_va(PAGE_SIZE).unwrap();
+        assert!(
+            m.map_device::<Untyped>(va, pa, 0, 8, DevCache::Device)
+                .is_ok()
+        );
     }
 
     #[cfg(all(target_arch = "aarch64", feature = "diagnostic"))]

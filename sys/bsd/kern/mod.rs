@@ -44,8 +44,6 @@ pub mod kern_rwlock;
 #[forbid(unsafe_code)]
 pub mod kern_sig;
 #[forbid(unsafe_code)]
-pub mod kern_softintr;
-#[forbid(unsafe_code)]
 pub mod kern_synch;
 pub mod kern_sysctl;
 // task(9) moved into the kernel crate (N4.1): its legacy API is `sys/sys/task.rs`, still

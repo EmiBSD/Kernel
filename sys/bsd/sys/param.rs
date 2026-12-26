@@ -56,8 +56,8 @@
 //! Upstream: sys/sys/param.h @ 3ce1f3f79392
 //!
 //! The machine-dependent half (`<machine/param.h>`: `PAGE_SIZE`, `KERNBASE`, `MSGBUFSIZE`, ...)
-//! is reached through [`MachineParam`] and re-exported here, so `sys::param` is the one place to
-//! import from, as `<sys/param.h>` is in C.
+//! is `hal`'s (`hal::arch::current::param`) and re-exported here, so `sys::param` is the one place
+//! to import from, as `<sys/param.h>` is in C.
 //!
 //! ## Deviations
 //! - `<sys/param.h>` also includes `errno.h`, `time.h`, `resource.h`, `ucred.h`, `uio.h`,
@@ -73,7 +73,6 @@
 //! - `NBPG`, `PGSHIFT`, `PGOFSET` are defined here once; every OpenBSD architecture defines
 //!   them identically from `PAGE_*`.
 
-use crate::machine::{Machine, MachineParam};
 use crate::sys::syslimits::{ARG_MAX, CHILD_MAX, NGROUPS_MAX, OPEN_MAX, PATH_MAX, SYMLOOP_MAX};
 use crate::sys::types::{Dev, Fixpt, Gid};
 
@@ -158,31 +157,16 @@ pub const PNORELOCK: i32 = 0x200;
 /// Non-existent device.
 pub const NODEV: Dev = -1;
 
-// Machine type dependent parameters: <machine/param.h> through the machine contract.
+// Machine type dependent parameters: <machine/param.h>.
+pub use hal::arch::current::param::{
+    KERNBASE, MSGBUFSIZE, NMBCLUSTERS, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE,
+};
 
-/// log2 of the page size.
-pub const PAGE_SHIFT: usize = <Machine as MachineParam>::PAGE_SHIFT;
-/// Bytes per page.
-pub const PAGE_SIZE: usize = <Machine as MachineParam>::PAGE_SIZE;
-/// Byte offset mask within a page.
-pub const PAGE_MASK: usize = <Machine as MachineParam>::PAGE_MASK;
-/// Start of kernel virtual address space.
-pub const KERNBASE: usize = <Machine as MachineParam>::KERNBASE;
 /// Byte offset into page.
 pub const PGOFSET: usize = PAGE_MASK;
-/// Pages of u-area.
-pub const UPAGES: usize = <Machine as MachineParam>::UPAGES;
-/// Total size of the u-area.
-pub const USPACE: usize = <Machine as MachineParam>::USPACE;
-/// u-area alignment, 0 for none.
-pub const USPACE_ALIGN: usize = <Machine as MachineParam>::USPACE_ALIGN;
-/// Max mbuf cluster allocation.
-pub const NMBCLUSTERS: usize = <Machine as MachineParam>::NMBCLUSTERS;
-/// Default message buffer size.
-pub const MSGBUFSIZE: usize = <Machine as MachineParam>::MSGBUFSIZE;
 
-/// Rounding mask that aligns an address for every data type.
-pub const ALIGNBYTES: usize = <Machine as MachineParam>::ALIGNBYTES;
+/// Rounding mask that aligns an address for every data type (`_ALIGNBYTES`, both machines').
+pub const ALIGNBYTES: usize = size_of::<usize>() - 1;
 
 /*
  * File system parameters and macros.
@@ -321,19 +305,8 @@ mod tests {
             ("PAGE_SIZE", PAGE_SIZE as i64),
             ("PAGE_MASK", PAGE_MASK as i64),
             ("KERNBASE", KERNBASE as i64),
-            ("UPAGES", UPAGES as i64),
-            ("USPACE", USPACE as i64),
-            ("USPACE_ALIGN", USPACE_ALIGN as i64),
             ("NMBCLUSTERS", NMBCLUSTERS as i64),
             ("MSGBUFSIZE", MSGBUFSIZE as i64),
-            (
-                "_STACKALIGNBYTES",
-                <Machine as MachineParam>::STACKALIGNBYTES as i64,
-            ),
-            (
-                "_MAX_PAGE_SHIFT",
-                <Machine as MachineParam>::MAX_PAGE_SHIFT as i64,
-            ),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

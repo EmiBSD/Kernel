@@ -152,7 +152,8 @@ pub(crate) fn parked_regs(_h: &SchedHold, slot: &MachineSlot) -> Option<(Reg, Fp
         // SAFETY: valid: `pcb_tf` of a thread that ran is its user frame, a whole, aligned
         // `struct trapframe` at the top of its own u-area (`build_frames` wrote one there
         // before the thread's first run and every entry from user mode writes the same place,
-        // `UserFrame::make_current`; `proc0`'s is `bsd`'s static one), and the u-area cannot be
+        // `UserFrame::make_current`; `proc0`'s is that place of its static u-area, whose bytes
+        // are zero, `switch.rs`'s `set_boot_pcb`), and the u-area cannot be
         // given back meanwhile: `take_uarea` needs the scheduler's lock, which `_h` holds, and
         // refuses a live context (E4, E6 of `hal::cpu::thread`). Not written meanwhile, and no
         // `&mut` to it alive: only the thread itself touches its frame (the entry's assembly,

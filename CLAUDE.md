@@ -15,8 +15,9 @@ Everything in this repository (code, comments, docs, commits) is in English.
   N10 homologates it (decision 44, 2026-10-18): no amd64 code is written, fixed, built or booted
   before then, and a `hal` boundary type is still designed with the amd64 C in view (the
   planner's "amd64 constraints" paragraph).
-- Generic code (`kern/`, `uvm/`, `dev/`, `sys/`) reaches arch code ONLY through `crate::machine`.
-  `crate::arch::amd64` / `crate::arch::arm64` are never named outside `sys/bsd/arch/` and `sys/bsd/machine/`.
+- Generic code names the machine by function: `hal`'s modules, the constants of `hal::arch::current`,
+  and the kernel's machine modules (`kernel::{base,dev,ddb}::arm64`). `hal::arch::arm64` and
+  `hal::arch::amd64` are never named outside `sys/hal/` and `sys/entry/arch/`.
 - The system-call ABI and the behaviour OpenBSD's userland sees never change: the ABI equals
   LZ's at the pin, and additions arrive only through `lz-sync:` commits (`.claude/rules/lz-sync.md`).
   One exception, decision 48: `exec_elf` also accepts the ELF note name "EmiBSD" (same id as
@@ -61,7 +62,7 @@ lineage.toml                 native module -> LZ files and items, the source of 
 lz-sync.toml                 one triage record per LZ commit after the pin
 unsafe-budget.toml           per-subsystem unsafe totals that `just ci` enforces
 sys/                         eight purpose directories (the user's layout of 2026-11-26, entry, and frozen)
-  hal/                       crate `hal`: the hardware (arch/amd64, arch/arm64, machine, moved here at N2) and the runtime; the ONLY unsafe
+  hal/                       crate `hal`: the hardware (arch/amd64, arch/arm64, moved here at N2) and the runtime; the ONLY unsafe
                              groups: sync/ mem/ ds/ cpu/ vm/ dev/ (docs/ARCHITECTURE.md)
   kernel/                    crate `kernel`: every decision of the OS, #![forbid(unsafe_code)] at the root
                              groups: proc/ sched/ sig/ time/ file/ tty/ base/ dev/ vm/ fs/ net/ crypto/
@@ -127,7 +128,7 @@ Tool installation lives in `docs/SETUP.md` and needs the user's explicit go-ahea
 2. Measure: `cargo xtask unsafe-report` for the subsystem, the smokes that cover the module, the
    `diff-openbsd` scenarios, a benchmark when performance is the point.
 3. Read the LZ module(s) completely (the `<CODE>` zone) and the C they ported. No skimming.
-4. Redesign with ownership first; the ABI edge and `crate::machine` untouched. A new idiom is a
+4. Redesign with ownership first; the ABI edge untouched. A new idiom is a
    row of `docs/IDIOMS.md` in the same commit.
 5. Prove: `// SAFETY:` soundness arguments for what stays, tests in `<TESTS>` for what changed,
    the smokes, `just diff-openbsd`; `.claude/rules/security-review.md` for its areas.

@@ -19,19 +19,15 @@
 /* <CODE> */
 //! The PCI bus: OpenBSD `sys/dev/pci/`.
 //!
-//! What is left of it in `bsd`: the register headers only amd64's drivers name (`cy82c693reg`,
-//! `cy82c693var`, `eapreg`, `ichreg`, `piixreg`, `pciidereg` and the chip headers
-//! `pciide_*_reg`), and the old paths of the kernel's `pcireg`, `ppbreg`, `pcidevs`, `pci_subr`
-//! and `pci_quirks`. The bus, its virtio transport and every front end arm64 configures are the
-//! kernel's (`kernel::dev::pci`, N7). The drivers only amd64's GENERIC configures (decision 51:
+//! What is left of it in `bsd`: register headers only amd64's drivers name (`eapreg`, `ichreg`,
+//! `piixreg` and the chip headers `pciide_*_reg` but Cypress's), and the old paths of the
+//! kernel's `pcireg`, `ppbreg`, `pcidevs`, `pci_subr` and `pci_quirks`. The bus, its virtio
+//! transport and every front end arm64 configures are the kernel's (`kernel::dev::pci`, N7). The
+//! drivers only amd64's GENERIC configures (decision 51:
 //! auich, eap, ichiic, if_dc_pci, if_fxp_pci, if_ne_pci, if_pcn, pciide with cy82c693 and the
 //! chip headers that call into it, piixpm, puc, siop_pci, vmwpvs, vga_pci) are frozen until N10
 //! in `sys/frozen/dev/pci/`, in no crate (N9.0.4).
 
-#[forbid(unsafe_code)]
-pub mod cy82c693reg;
-#[forbid(unsafe_code)]
-pub mod cy82c693var;
 #[forbid(unsafe_code)]
 pub mod eapreg;
 #[forbid(unsafe_code)]
@@ -50,8 +46,6 @@ pub mod pciide_apollo_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_cmd_reg;
 #[forbid(unsafe_code)]
-pub mod pciide_cy693_reg;
-#[forbid(unsafe_code)]
 pub mod pciide_hpt_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_ite_reg;
@@ -69,8 +63,6 @@ pub mod pciide_piix_reg;
 pub mod pciide_rdc_reg;
 #[forbid(unsafe_code)]
 pub mod pciide_sis_reg;
-#[forbid(unsafe_code)]
-pub mod pciidereg;
 pub use kernel::dev::pci::pcireg; // moved into the kernel (N7.5a)
 #[forbid(unsafe_code)]
 pub mod piixreg;

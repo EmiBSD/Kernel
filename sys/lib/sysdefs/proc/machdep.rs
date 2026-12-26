@@ -44,9 +44,9 @@
 //! machine, and a host test covers each of its arms.
 //!
 //! ## Redesign
-//! - Two constants of LZ's `sys/arch/arm64/include/cpu.rs`, which re-exports them (`bsd`'s),
-//!   with the values they have there. The rest of `CTL_MACHDEP`'s names stay with `bsd`'s
-//!   `cpu_sysctl`.
+//! - Two constants of LZ's `sys/arch/arm64/include/cpu.rs`, with the values they have there.
+//!   The rest of `CTL_MACHDEP`'s names are where they are read, the kernel's `cpu_sysctl`
+//!   (`kernel::base::arm64::machdep`).
 //! - [`MachdepNames`] is LZ's four `Option<i32>` constants of `machine::Cpu` as one value: the
 //!   kernel crate has no machine trait and picks its machine's module.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value

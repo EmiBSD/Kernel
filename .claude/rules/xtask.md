@@ -53,7 +53,7 @@ console the serial line cannot show), `--sendkey-after LINE --sendkeys KEYS` (re
   `schema` together with `/progress`'s script): `totals` {`kernel_unsafe`, `test_unsafe`,
   `core_unsafe`, `core_unsafe_files`, `legacy_unsafe`, `legacy_unsafe_files` (the files that
   hold any), `modules` (the files the forbid ratchet counts: under `sys/`, apart from crate
-  roots, `mod.rs`, `build.rs`, `sys/bsd/machine/`, `sys/bsd/arch/host/`, `sys/bsd/stand/`,
+  roots, `mod.rs`, `build.rs`, `sys/bsd/arch/host/`, `sys/bsd/stand/`,
   `sys/boot/loader/` and `sys/boot/efi/`),
   `forbid_modules`, `core_budget` (over the rows that hold core files, each row's budget
   minus its legacy)} (the v1 groups stay until N9, the pace baseline reads `legacy`); `crates` (additive,

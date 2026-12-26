@@ -57,21 +57,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
+use bsd::arch::host::consinit;
 use bsd::kern::proc_glue::BsdProcGlue;
-use bsd::kern::vm_bsd::{uvm_page_init, uvm_page_physload};
-use bsd::machine::cons::consinit;
-use bsd::machine::cpu::curcpu;
-use bsd::machine::intr::{splclock, splx};
-use bsd::machine::pmap::Pmap;
-use bsd::machine::{Cpu, Machine};
 use bsd::sys::clockintr::Clockrequest;
-use bsd::sys::param::{PAGE_MASK, PAGE_SIZE};
+use bsd::sys::param::PAGE_SIZE;
 use bsd::sys::proc::{Proc, Process, SONPROC, TU_UTICKS};
-use bsd::sys::systm::PHYSMEM;
-use bsd::sys::types::Vaddr;
 use hal::cpu::clock::ClockFrame;
-use hal::vm::param::atop;
-use hal::vm::uvmexp::UVMEXP;
 use kernel::base::malloc::kmeminit;
 use kernel::time::clock::{STATCLOCK_IS_RANDOMIZED, STATCLOCK_MASK, STATCLOCK_MIN, statclock};
 use kernel::time::clockintr::{
@@ -79,6 +70,7 @@ use kernel::time::clockintr::{
     clockintr_schedule, clockintr_unbind, clockqueue_init, clockrequest_advance_random,
 };
 use kernel::time::tc;
+use kernel::vm::page::PHYSMEM;
 use sysdefs::proc::sched::CP_USER;
 
 /// Ops per measurement.
@@ -139,17 +131,9 @@ fn report(name: &str, (min, med, max): (f64, f64, f64)) {
 /// A block of host memory as the physical memory, the page system and `kmeminit`, as bsd's
 /// host tests bring them up (`setup_real_memory`), once for the process.
 fn host_memory() {
-    kernel::testutil::install();
-    UVMEXP.pagesize.store(PAGE_SIZE as i32, Ordering::Relaxed);
-    kernel::vm::page::uvm_setpagesize();
-    let block: &'static mut [u8] = std::vec![0u8; BLOCK_BYTES + PAGE_SIZE].leak();
-    let base = (block.as_ptr() as usize + PAGE_MASK) & !PAGE_MASK;
-    let (start, end) = (atop(base), atop(base + BLOCK_BYTES));
-    uvm_page_physload(start, end, start, end, 0);
-    PHYSMEM.store(end - start, Ordering::Relaxed);
-    let (mut s, mut e) = (Vaddr::new(0), Vaddr::new(0));
-    uvm_page_init(&mut s, &mut e);
-    <Machine as Pmap>::pmap_bootstrap_lazy();
+    // The lock of the page system's tests, held for the run.
+    std::mem::forget(kernel::testutil::pages_install(BLOCK_BYTES));
+    PHYSMEM.store(BLOCK_BYTES / PAGE_SIZE, Ordering::Relaxed);
     kmeminit();
     consinit();
 }
@@ -179,7 +163,7 @@ fn running_thread() -> &'static Proc {
         false,
     ))));
     p.set_stat(SONPROC);
-    Machine::set_curproc(curcpu(), Some(p));
+    hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
     p
 }
 
@@ -195,14 +179,14 @@ fn clock_run(cl: Clockintr) -> Duration {
     for _ in 0..OPS / DISPATCHES {
         tc::tc_windup(&mut tc::WINDUP.lock(), None, None, None, None);
         clockintr_schedule(cl, tc::nsecuptime() + 500);
-        let s = splclock();
+        let s = hal::cpu::intr::splraise_raw(hal::cpu::intr::IPL_CLOCK);
         let mut ran = 0;
         let t = Instant::now();
         for _ in 0..DISPATCHES {
             ran += usize::from(clockintr_dispatch(black_box(&frame)));
         }
         time += t.elapsed();
-        splx(s);
+        hal::cpu::intr::splx(s);
         check(
             "dispatches that ran the event",
             ran as u64,
@@ -254,7 +238,7 @@ fn clock_rows(names: [&str; 2], wanted: impl Fn(&str) -> bool) {
     if wanted(names[1]) {
         report(names[1], clock_row(advance_only));
     }
-    Machine::set_curproc(curcpu(), None);
+    hal::cpu::thread::set_current_static::<Proc>(None);
 }
 
 fn main() {

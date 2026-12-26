@@ -80,7 +80,7 @@ They do not go in the order of their numbers: what each one needs is in the last
 | N9.11a | printf, log and panic in the kernel (done 2026-12-25) | N9.10 |
 | N9.11b | ddb in the kernel (done 2026-12-25) | N9.11a |
 | N9.1 | the device switch, `cfdata[]` and the protocols' tables (done 2026-12-25) | N9.7, N9.8, N9.11 |
-| N9.12 | machdep and autoconf's glue | N9.1, N9.3, N9.5, N9.11 |
+| N9.12 | machdep and autoconf's glue (done 2026-12-25) | N9.1, N9.3, N9.5, N9.11 |
 | N9.13 | the self-tests | N9.1, N9.2, N9.7 |
 | N9.14 | `main` and the image crate `sys/stand/` | all above |
 | N9.15 | the crate itself | N9.14 |

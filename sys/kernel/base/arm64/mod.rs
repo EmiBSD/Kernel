@@ -17,9 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The machine traits MachineParam, VmParam and MachineExec (OpenBSD `<machine/param.h>`, `vmparam.h`, `exec.h`) moved into the HAL.
+//! The machine itself, arm64: `machdep.c`. Its devices are `kernel::dev::arm64`'s, its half of
+//! the debugger `kernel::ddb::arm64`'s.
 
-pub mod exec;
-pub mod param;
-pub mod vmparam;
+pub mod machdep;
 /* </CODE> */

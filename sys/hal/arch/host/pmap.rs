@@ -386,6 +386,16 @@ impl PmapBackend for Backend {
         )
     }
 
+    fn stolen_bounds() -> (Vaddr, Vaddr) {
+        Self::virtual_space()
+    }
+
+    /// The host has no lower half to give to user space.
+    fn init_lower_half() {}
+
+    /// The host returns to no user mode.
+    fn postinit() {}
+
     /// The host's page tables never run out.
     fn growkernel(maxkvaddr: Vaddr) -> Vaddr {
         maxkvaddr

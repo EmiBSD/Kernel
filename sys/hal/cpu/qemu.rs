@@ -22,8 +22,8 @@
 //! end of a run (init's last check, a panic's "Please press any key to reboot") is the
 //! emulator's process exit instead, with [`ExitStatus::qemu_status`] as its status.
 //!
-//! [`ExitStatus`] is always compiled (`bsd`'s `machine::Exit` names it on every build);
-//! [`exit`] only under feature `qemu`, so an image built without it holds no exit
+//! [`ExitStatus`] is always compiled (the kernel's `reboot` and its boot code name it on every
+//! build); [`exit`] only under feature `qemu`, so an image built without it holds no exit
 //! instruction. arm64's is the semihosting `SYS_EXIT` (`arch/arm64/qemu.rs`); the host's
 //! double panics with the status (`arch/host/qemu.rs`); amd64's, `isa-debug-exit`'s one port
 //! write, is N10's (decision 44). Nothing in the name or the type says semihosting: both

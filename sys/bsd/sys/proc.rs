@@ -68,10 +68,7 @@
 //! `Thread`, `Process`, `Pgrp`, `Session`, `Uidinfo`, the `S*`, `P_*`, `PS_*`, `FORK_*`,
 //! `EXIT_*`, `SINGLE_*` constants) instantiated with the kernel's glue (`kernel::Kern`); this header keeps their LZ names
 //! (`Proc`, `Process`, ...), `struct pinsyscall`, `struct cond`, `struct cpuset`,
-//! `tu_enter`/`tu_leave`, `refreshcreds`, and [`ProcExt`]: the one read of a thread's
-//! words that `bsd` still turns into a reference (`pcb()`), LZ's `unsafe` deref, and the
-//! thread's address space for the callers that cannot do without one (`with_space()`: its
-//! own slot since N9.8a, no deref). A thread is named by its pin (N9.8a): the running
+//! `tu_enter`/`tu_leave`, and `refreshcreds`. A thread is named by its pin (N9.8a): the running
 //! one's is [`curproc_pin`]'s, any other's its caller's.
 //!
 //! ## Deviations
@@ -80,14 +77,7 @@
 //! - A thread's `p_wchan` is the sleep address as a number (`kernel::proc`'s word), compared,
 //!   never followed.
 
-use core::ptr;
-
-use kernel::vm::map::Vmspace;
-
 use crate::kern::proc_glue::BsdProcGlue;
-use crate::machine::proc::Pcb;
-use crate::sys::user::User;
-use kernel::kassert;
 
 pub use kernel::kern::{
     PgrpHashLink as PgrpHash, ProcessHashLink as ProcessHash, ProcessListLink as ProcessList,
@@ -130,40 +120,6 @@ pub type ProcessRef = kernel::proc::ProcessRef<BsdProcGlue>;
 pub type PgrpRef = kernel::proc::PgrpRef<BsdProcGlue>;
 /// A counted reference to a session (`SESSHOLD`).
 pub type SessionRef = kernel::proc::SessionRef<BsdProcGlue>;
-
-/// What `bsd` reads of a thread beside what the kernel's `Thread` gives it: `pcb()` turns an
-/// address the thread holds into a reference, LZ's `unsafe` deref.
-pub trait ProcExt {
-    /// `p->p_vmspace` of the running thread, lent to `f` (`Thread::with_vmspace`); `panic(9)`
-    /// for a thread without one, whose null the C would follow.
-    fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R;
-    /// `p->p_addr->u_pcb`: the thread's process control block.
-    fn pcb(&self) -> &Pcb;
-}
-
-impl ProcExt for Proc {
-    fn with_space<R>(&self, f: impl FnOnce(&Vmspace) -> R) -> R {
-        self.with_vmspace(|vm| match vm {
-            Some(vm) => f(vm),
-            None => kernel::assert::kpanic(format_args!(
-                "thread {} has no address space",
-                self.p_tid.get()
-            )),
-        })
-    }
-
-    fn pcb(&self) -> &Pcb {
-        let u = ptr::with_exposed_provenance::<User>(self.addr_word());
-        kassert!(!u.is_null());
-        // SAFETY: `p_addr` is the exposed address of the u-area the thread's slot owns
-        // (`hal::cpu::thread`'s E4: a `UArea` installed by `thread_new`, `hal`'s static one for
-        // `proc0`), zeroed memory whose bottom is a `struct user` (`u_pcb` first); it is given
-        // back only by the reaper's `uvm_uarea_free` (`take_uarea`), which `hal` refuses while
-        // the thread's context lives (E6: only once it switched away for good, dead); the
-        // borrow is the thread's, so the thread is alive and its u-area is too.
-        unsafe { &(*u).u_pcb }
-    }
-}
 
 /*
  * functions to handle sets of cpus.

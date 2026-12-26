@@ -755,7 +755,7 @@ struct TestUAreas;
 
 impl hal::cpu::thread::UAreaMemory for TestUAreas {
     fn alloc(&self) -> Option<core::num::NonZeroUsize> {
-        let pages = TEST_VM_MACHINE.uspace.div_ceil(4096);
+        let pages = crate::vm::init::machine().uspace.div_ceil(4096);
         let v: Vec<TestPage> = (0..pages).map(|_| TestPage([0; 4096])).collect();
         let b: &'static mut [TestPage] = Box::leak(v.into_boxed_slice());
         core::num::NonZeroUsize::new(b.as_ptr().expose_provenance())
@@ -1376,7 +1376,6 @@ pub fn install() {
         if cfg!(test) {
             crate::proc::thread::kthread_run_deferred_queue();
         }
-        crate::vm::init::uvm_machine_init(&TEST_VM_MACHINE);
         // The host's data abort for kernel-map addresses (N5.9t1): a kernel copy through a
         // window onto an object's pages faults them in, as kdata_abort does.
         hal::arch::host::copy::set_kernel_fault_hook(kernel_fault);
@@ -1941,16 +1940,6 @@ pub fn pages_install_held(held: &MutexGuard<'static, ()>, bytes: usize) {
     }
     uvm_page_init(&[]);
 }
-
-/// The machine's constants of `vm::init` for the host tests: amd64's numbers, no DMA
-/// constraint.
-static TEST_VM_MACHINE: crate::vm::init::VmMachine = crate::vm::init::VmMachine {
-    ldpgsz: TEST_PAGE,
-    uspace: 5 * TEST_PAGE,
-    uspace_align: 0,
-    have_uspace_guard: true,
-    dma_constraint: &crate::vm::km::NO_CONSTRAINT,
-};
 
 /// The object of a test glue's file ([`test_file_glue!`](crate::test_file_glue)): an id
 /// (`kinfo_file.f_data`'s address stand-in), what the vnode and socket hooks answer, and a

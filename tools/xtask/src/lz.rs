@@ -497,9 +497,8 @@ pub(crate) fn lz_home(rust: &str) -> String {
             return format!("sys/lib/{leaf}/{file}");
         }
     }
-    const MOVED: [(&str, &str); 5] = [
+    const MOVED: [(&str, &str); 4] = [
         ("sys/hal/arch/", "sys/arch/"),
-        ("sys/hal/machine/", "sys/machine/"),
         ("sys/abi/sys/", "sys/sys/"),
         ("sys/kernel/crypto/", "sys/crypto/"),
         ("sys/kernel/dev/", "sys/dev/"),
@@ -2781,7 +2780,7 @@ mod tests {
         assert!(frozen_problems(&r).is_empty());
         r.modules = vec!["sys/frozen/dev/pci/pciide.rs".to_string()];
         assert!(frozen_problems(&r).is_empty());
-        r.modules = vec!["sys/bsd/dev/pci/pciidereg.rs".to_string()];
+        r.modules = vec!["sys/bsd/dev/pci/piixreg.rs".to_string()];
         assert_eq!(frozen_problems(&r).len(), 1);
         r.modules = vec!["sys/hal/arch/amd64/y.rs".to_string()];
         r.status = SyncStatus::DeferredToN10;
@@ -2863,7 +2862,6 @@ mod tests {
             "sys/dev/acpi/acpireg.rs"
         );
         assert_eq!(lz_home("sys/abi/sys/errno.rs"), "sys/sys/errno.rs");
-        assert_eq!(lz_home("sys/hal/machine/mod.rs"), "sys/machine/mod.rs");
         assert_eq!(lz_home("sys/lib/sysdefs/base/types.rs"), "sys/sys/types.rs");
         assert_eq!(lz_home("sys/kern/kern_sched.rs"), "sys/kern/kern_sched.rs");
         assert_eq!(

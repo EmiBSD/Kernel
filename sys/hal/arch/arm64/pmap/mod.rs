@@ -26,15 +26,9 @@
 //! `window`, the ABI module's executable window beside the image, went with the module at the
 //! N5 close (decision 47).
 //!
-//! What arm64's own code (`bsd`'s `sys/arch/arm64/`, until it moves with its owners) names by
-//! path: [`VMMAP_SIZE`] (`bus_space`'s device window, whose cursor only the kernel map's token
-//! hands out since N7.0); the cache modes and the
-//! vp geometry of [`layout`] (`bus_space`, `bus_dma`, `smmu`); [`init_lower_half`] (the boot
-//! glue's `pmap_init`, after the pools); [`stolen_bounds`] (`pmap_steal_memory`'s
-//! out-parameters); [`kernel_pt0pa`] (`cpu_init` and the secondary processors' start);
-//! [`switch_mmu_kernel_table`] (the secondary processors' start, onto the kernel's tables);
-//! [`postinit`] (`cpu_startup`'s `pmap_postinit`: the trampoline's tables, N4.8d);
-//! [`asid_width`] (the probe's answer, never printed at boot).
+//! The kernel reaches all of it through `hal::vm::pmap`. What arm64's other files in `hal` name
+//! by path: the cache modes and the vp geometry of [`layout`]; `kernel_pt0pa` (`cpu_init`);
+//! `kernel_ttbr1` (the secondary processors' start).
 
 mod asid;
 pub(crate) mod backend;
@@ -42,14 +36,9 @@ pub(crate) mod cpufunc;
 pub mod layout;
 mod vp;
 
-pub use asid::asid_width;
 pub(crate) use asid::is_curpm;
-pub use backend::postinit;
-pub(crate) use backend::{Backend, PmapMd, pauth_claim, setpauthkeys_current};
+pub(crate) use backend::{Backend, PmapMd, kernel_pt0pa, pauth_claim, setpauthkeys_current};
 // `VMMAP`, the device window's cursor, is the backend's alone since N7.0: only the kernel map's
 // token hands its space out (`hal::vm::pmap::KernelMapper::device_va`).
-pub use backend::{
-    VMMAP_SIZE, init_lower_half, kernel_pt0pa, stolen_bounds, switch_mmu_kernel_table,
-};
 pub(crate) use vp::PvHead;
 /* </CODE> */

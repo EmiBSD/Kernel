@@ -118,7 +118,7 @@
 //!   Rust). Loads and stores stay separate, so the counts are as approximate as the C's.
 //!
 //! ## Redesign
-//! - LZ's `machine::Pmap` trait (`sys/machine/pmap.rs`) is implemented in `bsd` by each
+//! - LZ's `machine::Pmap` trait (`sys/machine/pmap.rs`) was implemented by each
 //!   machine over its `struct pmap`, handed out as `&'static Pmap` from a pool
 //!   (`pmap_create`), freed by `pmap_destroy(&'static Pmap)`. Here a user pmap is a
 //!   [`PmapRef`], a counted handle with a static arm for the kernel pmap
@@ -1127,6 +1127,12 @@ pub(crate) trait PmapBackend {
     fn steal_memory(pages: &'static dyn PhysPages, size: Vsize) -> Vaddr;
     /// `pmap_virtual_space`.
     fn virtual_space() -> (Vaddr, Vaddr);
+    /// [`stolen_bounds`].
+    fn stolen_bounds() -> (Vaddr, Vaddr);
+    /// [`init_lower_half`].
+    fn init_lower_half();
+    /// [`postinit`].
+    fn postinit();
     /// `pmap_growkernel`.
     fn growkernel(maxkvaddr: Vaddr) -> Vaddr;
     /// `PMAP_DIRECT_MAP`.
@@ -1409,6 +1415,20 @@ pub fn copy_page(src: Paddr, dst: Paddr) {
     s.release_view();
 }
 
+/// The end of `pmap_init`, a step of its own: the boot's identity map is left behind and the
+/// lower half gets its registers for user space (arm64's `TTBR0_EL1` and `TCR_EL1`). Once, on
+/// the boot CPU, after [`init`]. Nothing on a machine whose pmap has no such step (the host).
+pub fn init_lower_half() {
+    Backend::init_lower_half();
+}
+
+/// `pmap_postinit`: what the pmap sets up once the virtual memory system runs, before the first
+/// return to user mode (arm64's trampoline tables). Once, on the boot CPU; a second call
+/// panics. Nothing on a machine without one (the host).
+pub fn postinit() {
+    Backend::postinit();
+}
+
 /// `pmap_steal_memory(size, ..)`: `size` bytes of physical memory taken from the provider the
 /// kernel pmap was given, before the page system is up, mapped and zeroed; their kernel
 /// address. [`virtual_space`] then answers the kernel virtual space still free (the C's
@@ -1431,6 +1451,13 @@ pub fn steal_memory(size: Vsize) -> Vaddr {
 /// `pmap_virtual_space`: the kernel virtual range still free, `(start, end)`.
 pub fn virtual_space() -> (Vaddr, Vaddr) {
     Backend::virtual_space()
+}
+
+/// `pmap_steal_memory`'s out-parameters: the kernel virtual range still free, as
+/// [`virtual_space`], for who asks after the page system stole its memory and before uvm has
+/// the range. It is uvm's from this call on: no device space is stolen from it any more.
+pub fn stolen_bounds() -> (Vaddr, Vaddr) {
+    Backend::stolen_bounds()
 }
 
 /// `pmap_growkernel(maxkvaddr)`: grows the kernel page tables to cover `maxkvaddr`; how far

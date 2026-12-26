@@ -68,16 +68,6 @@ use crate::machine::bus::{
     bus_dmamap_load, bus_dmamap_load_mbuf, bus_dmamap_load_raw, bus_dmamap_sync, bus_dmamap_unload,
     bus_dmamem_alloc, bus_dmamem_free, bus_dmamem_mmap,
 };
-use crate::machine::copy::copyin;
-#[cfg(feature = "multiprocessor")]
-use crate::machine::cpu::CpuInfo;
-use crate::machine::cpu::{cpu_number, curproc};
-use crate::machine::intr::{IPL_NONE, IPL_VM};
-use crate::machine::pmap::{
-    MachinePmap, pmap_enter, pmap_extract, pmap_kenter_pa, pmap_kernel, pmap_kremove,
-    pmap_map_direct, pmap_remove, pmap_update,
-};
-use crate::machine::{Machine, VmParam};
 use crate::net::ethertypes::{ETHERTYPE_ARP, ETHERTYPE_IP};
 use crate::net::if_::{
     IFF_RUNNING, IFF_UP, Ifreq, if_enqueue, if_put, if_unit, ifioctl, link_state_is_up,
@@ -100,12 +90,14 @@ use crate::sys::timeout::Timeout;
 use crate::sys::types::{Paddr, Vaddr, Vsize, major};
 use crate::sys::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::sys::vnode::IO_NDELAY;
+use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
+use hal::cpu::intr::{IPL_NONE, IPL_VM};
 #[cfg(machine_x86)]
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::mem::malloc::MArray;
 use hal::mem::pool::{self, BoxPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PoolBox};
 use hal::sync::mutex::Mutexed;
-use hal::vm::pmap::PMAP_WIRED;
+use hal::vm::pmap::{PMAP_WIRED, Pmap};
 use hal::vm::uvmexp::UVMEXP;
 use kernel::base::prf::{Str, printf};
 use kernel::dev::cons::cn_tab;
@@ -116,13 +108,14 @@ use kernel::time::tc::{getuptime, nsecuptime};
 use kernel::vm::fault::{VM_FAULT_INVALID, uvm_fault};
 #[cfg(machine_x86)]
 use kernel::vm::km::bus_dma_memory;
-use kernel::vm::km::{KD_NOWAIT, KD_WAITOK, KP_NONE, KP_PAGEABLE, KV_ANY};
+use kernel::vm::km::{KD_NOWAIT, KD_WAITOK, KP_NONE, KP_PAGEABLE, KV_ANY, legacy_mapper};
 use kernel::vm::map::Vmspace;
 use kernel::vm::map::{uvm_mapanon, uvm_unmap, uvmspace_alloc, uvmspace_free};
 use kernel::vm::page::{
-    Owner, PHYS_TO_VM_PAGE, Pglist, uvm_pagefree, uvm_pglistalloc, uvm_pglistfree, vm_page_to_phys,
+    Owner, PHYS_TO_VM_PAGE, Pglist, VmPage, uvm_pagefree, uvm_pglistalloc, uvm_pglistfree,
+    vm_page_to_phys,
 };
-use kernel::vm::pmap::{pmap_activate, pmap_deactivate};
+use kernel::vm::pmap::{pmap_activate, pmap_deactivate, selftest_lend};
 use kernel::vm::types::{
     PROT_MASK, UVM_FLAG_COPYONW, UVM_FLAG_FIXED, UVM_PGA_ZERO, UVM_PLA_NOWAIT, UVM_PLA_WAITOK,
     UVM_PLA_ZERO, uvm_mapflag,
@@ -303,6 +296,13 @@ pub fn trap_requested() -> bool {
 /// writes through the mapping, reads back through the direct map, checks `pmap_extract`
 /// before and after `pmap_kremove`.
 pub fn pmap_kernel_mapping() {
+    let Some(lend) = selftest_lend() else {
+        printf(format_args!(
+            "selftest: pmap kernel mapping FAILED: no token of the kernel pmap\n"
+        ));
+        return;
+    };
+    let mapper = legacy_mapper(&lend);
     let Some(vp) = km_alloc(PAGE_SIZE, &KV_ANY, &KP_NONE, &KD_NOWAIT) else {
         printf(format_args!(
             "selftest: pmap kernel mapping FAILED: no kernel virtual space\n"
@@ -319,22 +319,19 @@ pub fn pmap_kernel_mapping() {
     };
     let pa = vm_page_to_phys(pg);
 
-    // SAFETY: `va` is kernel virtual space km_alloc reserved for this test, and `pa` is the
-    // page just taken from the free list.
-    unsafe { pmap_kenter_pa(va, pa, PROT_READ | PROT_WRITE) };
-    pmap_update(pmap_kernel());
+    // `va` is kernel virtual space km_alloc reserved for this test, and `pa` is the page just
+    // taken from the free list.
+    mapper.kenter(va, pa, PROT_READ | PROT_WRITE);
 
     // SAFETY: `va` is mapped read-write to `pa`, a page this test owns.
     unsafe { ptr::write_volatile(va.as_usize() as *mut u64, PATTERN) };
     // SAFETY: the direct map covers every page the allocator hands out.
     let seen = unsafe { ptr::read_volatile(pmap_map_direct(pg).as_usize() as *const u64) };
     let probe = Vaddr::new(va.as_usize() + 0x10);
-    let extracted = pmap_extract(pmap_kernel(), probe);
+    let extracted = hal::vm::pmap::kernel().extract(probe);
 
-    // SAFETY: the range was entered just above and is not used afterwards.
-    unsafe { pmap_kremove(va, Vsize::new(PAGE_SIZE)) };
-    pmap_update(pmap_kernel());
-    let gone = pmap_extract(pmap_kernel(), va).is_none();
+    mapper.kremove(va, Vsize::new(PAGE_SIZE));
+    let gone = hal::vm::pmap::kernel().extract(va).is_none();
     uvm_pagefree(pg, Owner::None);
     km_free(vp, PAGE_SIZE, &KV_ANY, &KP_NONE);
 
@@ -349,6 +346,11 @@ pub fn pmap_kernel_mapping() {
             gone
         ));
     }
+}
+
+/// `pmap_map_direct`: a page's address in the direct map.
+fn pmap_map_direct(pg: &VmPage) -> Vaddr {
+    hal::vm::pmap::direct_map(vm_page_to_phys(pg))
 }
 
 /// The word at physical address `pa`, read through the direct map; `None` when `pa` is not a
@@ -380,7 +382,9 @@ fn pmap_reuse_kernel() -> Result<(), &'static str> {
             let pattern = PATTERN ^ (round << 8 | i as u64);
             // SAFETY: a page of the pageable allocation just made; the write faults it in.
             unsafe { ptr::write_volatile(va as *mut u64, pattern) };
-            let seen = pmap_extract(pmap_kernel(), Vaddr::new(va)).and_then(read_phys);
+            let seen = hal::vm::pmap::kernel()
+                .extract(Vaddr::new(va))
+                .and_then(read_phys);
             if seen != Some(pattern) {
                 printf(format_args!(
                     "selftest: pmap reuse: round {} page {}: wrote {:#x}, the mapped page holds {:?}\n",
@@ -397,8 +401,8 @@ fn pmap_reuse_kernel() -> Result<(), &'static str> {
 
 /// A user page mapped, unmapped (which frees the page-table pages that held it, on amd64)
 /// and replaced by another at the same address: `copyin` must read the new page.
-fn pmap_reuse_user(pm: &MachinePmap) -> Result<(), &'static str> {
-    let uva = <Machine as VmParam>::VM_MIN_ADDRESS + 0x1000_0000;
+fn pmap_reuse_user(pm: &Pmap) -> Result<(), &'static str> {
+    let uva = VM_MIN_ADDRESS + 0x1000_0000;
     let mut pages = [None; 2];
     let mut result = Ok(());
 
@@ -413,16 +417,19 @@ fn pmap_reuse_user(pm: &MachinePmap) -> Result<(), &'static str> {
         unsafe { ptr::write_volatile(pmap_map_direct(pg).as_usize() as *mut u64, pattern) };
 
         let pa = vm_page_to_phys(pg);
-        if pmap_enter(pm, Vaddr::new(uva), pa, PROT_READ, PROT_READ | PMAP_WIRED).is_err() {
+        if pm
+            .enter(Vaddr::new(uva), pa, PROT_READ, PROT_READ | PMAP_WIRED)
+            .is_err()
+        {
             result = Err("pmap_enter");
             break;
         }
-        pmap_update(pm);
         let mut word = [0u8; 8];
-        let read = copyin(uva, &mut word).map(|()| u64::from_ne_bytes(word));
-        let extracted = pmap_extract(pm, Vaddr::new(uva));
-        pmap_remove(pm, Vaddr::new(uva), Vaddr::new(uva + PAGE_SIZE));
-        pmap_update(pm);
+        let read = hal::user::UserPtr::<u8>::new(uva)
+            .copyin_slice(&mut word)
+            .map(|()| u64::from_ne_bytes(word));
+        let extracted = pm.extract(Vaddr::new(uva));
+        pm.remove(Vaddr::new(uva), Vaddr::new(uva + PAGE_SIZE));
         if read != Ok(pattern) || extracted != Some(pa) {
             printf(format_args!(
                 "selftest: pmap reuse: user round {}: copyin {:?}, extract {:?}, want {:#x} at {:#x}\n",
@@ -448,16 +455,11 @@ fn pmap_reuse_user(pm: &MachinePmap) -> Result<(), &'static str> {
 /// entered (`selftest: pmap reuse ok`). proc0 borrows a fresh address space for the test,
 /// switching in and out of it as `uvmspace_exec` does.
 pub fn pmap_reuse() {
-    let Some(p) = curproc() else {
+    let Some(p) = main_thread() else {
         printf(format_args!("selftest: pmap reuse FAILED: no curproc\n"));
         return;
     };
-    let vm = uvmspace_alloc(
-        <Machine as VmParam>::VM_MIN_ADDRESS,
-        <Machine as VmParam>::VM_MAXUSER_ADDRESS,
-        true,
-        true,
-    );
+    let vm = uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, true);
     pmap_deactivate(p);
     let ovm = p.set_vmspace(Some(vm.clone()));
     pmap_activate(p, Some(&vm));
@@ -1068,9 +1070,8 @@ pub fn trap_bad_access() {
 /// agintc(4)'s attach puts back the state it found, as in C (ampintc(4)'s enables them), and
 /// no thread trampoline has run yet (M16f).
 fn early_intr_enable() {
-    // SAFETY: `cpu_configure` has set up the interrupt controller, and `main` may be
-    // interrupted here (the level is `spl0`'s after `cpu_configure`).
-    unsafe { crate::machine::cpu::intr_enable() };
+    // `cpu_configure` has set up the interrupt controller, and the level is `spl0`'s after it.
+    hal::cpu::intr_enable();
 }
 
 /// Opens the console's tty through the device switch, as `/dev/console` would, then reads
@@ -1214,20 +1215,10 @@ static PINGPONG_CPU: [AtomicU32; 2] = [const { AtomicU32::new(PINGPONG_NOCPU) };
 #[cfg(feature = "multiprocessor")]
 fn pingpong_peg(me: u32) {
     use crate::kern::proc_glue::BsdProcGlue;
-    use crate::machine::cpu::{Cpu, CpuInfo, cpu_info_foreach, cpu_is_running};
 
-    let mut running: [Option<&'static CpuInfo>; 2] = [None; 2];
-    let mut n = 0;
-    cpu_info_foreach(&mut |ci| {
-        if n < running.len() && cpu_is_running(ci) {
-            running[n] = Some(ci);
-            n += 1;
-        }
-    });
-    if n == running.len()
-        && let Some(ci) = running[me as usize]
-    {
-        kernel::sched::sched_peg_curproc::<BsdProcGlue>(Machine::ci_cpuid(ci) as usize);
+    let mut cpus = running_cpus();
+    if let (Some(first), Some(second)) = (cpus.next(), cpus.next()) {
+        kernel::sched::sched_peg_curproc::<BsdProcGlue>(if me == 0 { first } else { second });
     }
 }
 
@@ -1257,7 +1248,7 @@ fn pingpong_thread(arg: *mut core::ffi::c_void) {
             continue;
         }
         PINGPONG_TURN.store(turn + 1, Ordering::Relaxed);
-        PINGPONG_CPU[me as usize].store(cpu_number(), Ordering::Relaxed);
+        PINGPONG_CPU[me as usize].store(hal::cpu::cpu_number() as u32, Ordering::Relaxed);
         wakeup(ptr::addr_of!(PINGPONG_TURN));
     }
     if PINGPONG_DONE.fetch_add(1, Ordering::Relaxed) + 1 == 2 {
@@ -1364,19 +1355,28 @@ pub fn kthread_pingpong() {
     }
 }
 
+/// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
+/// `CPU_IS_RUNNING`).
+fn running_cpus() -> impl Iterator<Item = usize> {
+    hal::cpu::cores()
+        .map(hal::cpu::CpuCore::number)
+        .filter(|&n| kernel::sched::cpu_is_running(n))
+}
+
+/// `curproc`, proc0, for the self-tests `main` runs on its own thread; `None` on another.
+fn main_thread() -> Option<&'static Proc> {
+    let p: &'static Proc = &kernel::kern::PROC0;
+    (hal::cpu::thread::current_addr() == ptr::from_ref(p).addr()).then_some(p)
+}
+
 /// `MULTIPROCESSOR`: right after `cpu_boot_secondary_processors`, how many CPUs report
 /// `CPU_IS_RUNNING` (`selftest: N cpus running`).
 #[cfg(feature = "multiprocessor")]
 pub fn cpus_running() {
-    use crate::machine::cpu::{cpu_info_foreach, cpu_is_running};
-
-    let mut n = 0u32;
-    cpu_info_foreach(&mut |ci| {
-        if cpu_is_running(ci) {
-            n += 1;
-        }
-    });
-    printf(format_args!("selftest: {} cpus running\n", n));
+    printf(format_args!(
+        "selftest: {} cpus running\n",
+        running_cpus().count()
+    ));
 }
 
 /// What [`clockintr_percpu`] sleeps on; nothing wakes it.
@@ -1391,22 +1391,17 @@ static CLOCKINTR_PERCPU_WCHAN: u8 = 0;
 #[cfg(feature = "multiprocessor")]
 pub fn clockintr_percpu() {
     use crate::kern::kern_clockintr::uptime_check_counts;
-    use crate::machine::cpu::{Cpu, cpu_info_foreach, cpu_is_running};
 
     const MORE: u64 = 20;
 
     // (cpu_number, checks so far) for every running CPU.
-    let mut cpus: Vec<(u32, u64)> = Vec::new();
-    cpu_info_foreach(&mut |ci| {
-        if cpu_is_running(ci) {
-            let id = Machine::ci_cpuid(ci);
-            cpus.push((id, uptime_check_counts(id as usize).0));
-        }
-    });
+    let cpus: Vec<(usize, u64)> = running_cpus()
+        .map(|id| (id, uptime_check_counts(id).0))
+        .collect();
     for _ in 0..200 {
         if cpus
             .iter()
-            .all(|&(id, base)| uptime_check_counts(id as usize).0 >= base + MORE)
+            .all(|&(id, base)| uptime_check_counts(id).0 >= base + MORE)
         {
             break;
         }
@@ -1421,7 +1416,7 @@ pub fn clockintr_percpu() {
     let mut ticking = 0;
     let mut behind_total = 0;
     for &(id, base) in &cpus {
-        let (checks, behind) = uptime_check_counts(id as usize);
+        let (checks, behind) = uptime_check_counts(id);
         printf(format_args!(
             "selftest: cpu{} clockintr: {} uptime checks, {} behind\n",
             id,
@@ -1468,7 +1463,9 @@ fn taskq_selftest_task(arg: *mut core::ffi::c_void) {
     let bit = arg as usize;
     mtx_enter(&TASKQ_MTX);
     TASKQ_RUNNER[bit].store(
-        curproc().map_or(ptr::null_mut(), |p| ptr::from_ref(p).cast_mut()),
+        hal::cpu::thread::try_with_current::<Proc, _>(|p| {
+            p.map_or(ptr::null_mut(), |p| ptr::from_ref(p.get_ref()).cast_mut())
+        }),
         Ordering::Relaxed,
     );
     TASKQ_RAN.fetch_or(1 << bit, Ordering::Relaxed);
@@ -1637,7 +1634,7 @@ pub fn ping_gateway() {
         return;
     };
     let xname = ifp.if_xname.get();
-    let Some(p) = curproc() else {
+    let Some(p) = main_thread() else {
         printf(format_args!(
             "selftest: ping 10.0.2.2: FAILED: no process context\n"
         ));
@@ -1818,7 +1815,7 @@ pub fn vio_check() {
         printf(format_args!("selftest: vio FAILED: no vio0\n"));
         return;
     };
-    let Some(p) = curproc() else {
+    let Some(p) = main_thread() else {
         printf(format_args!("selftest: vio FAILED: no process\n"));
         return;
     };
@@ -2033,8 +2030,8 @@ static MPSTRESS_FAILED: AtomicUsize = AtomicUsize::new(usize::MAX);
 static MPSTRESS_NTHREADS: AtomicU32 = AtomicU32::new(0);
 /// The CPU each thread is pegged to (`MULTIPROCESSOR`).
 #[cfg(feature = "multiprocessor")]
-static MPSTRESS_CPUS: [AtomicPtr<CpuInfo>; MPSTRESS_MAXCPUS] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; MPSTRESS_MAXCPUS];
+static MPSTRESS_CPUS: [AtomicUsize; MPSTRESS_MAXCPUS] =
+    [const { AtomicUsize::new(usize::MAX) }; MPSTRESS_MAXCPUS];
 /// The CPU number each thread saw itself on.
 static MPSTRESS_RAN_ON: [AtomicU32; MPSTRESS_MAXCPUS] =
     [const { AtomicU32::new(u32::MAX) }; MPSTRESS_MAXCPUS];
@@ -2367,7 +2364,7 @@ fn mpstress_pmr_phase(me: usize, rand: &mut u64) {
 
 /// Where the shared anonymous map of the uvm phase starts.
 fn mpstress_uva() -> usize {
-    <Machine as VmParam>::VM_MIN_ADDRESS + 0x1000_0000
+    VM_MIN_ADDRESS + 0x1000_0000
 }
 
 /// The flags of the shared anonymous map and of each slice mapped again: private
@@ -2445,7 +2442,9 @@ fn mpstress_uvm_phase(me: usize, rand: &mut u64) {
                     ptr::read_volatile((va + PAGE_SIZE - 8) as *const u64),
                 )
             };
-            let phys = pmap_extract(pmap_kernel(), Vaddr::new(va)).and_then(read_phys);
+            let phys = hal::vm::pmap::kernel()
+                .extract(Vaddr::new(va))
+                .and_then(read_phys);
             if first != want || last != !want || phys != Some(want) {
                 mpstress_fail(6);
             }
@@ -2455,26 +2454,30 @@ fn mpstress_uvm_phase(me: usize, rand: &mut u64) {
 
         // The thread's slice of the shared anonymous map; the faults count on this kernel
         // thread's p_ru (the C's curproc).
-        let ru = crate::machine::cpu::curproc().map(|p| &p.p_ru);
+        let fault = |va, prot| {
+            hal::cpu::thread::with_current::<Proc, _>(|p| {
+                uvm_fault(map, va, VM_FAULT_INVALID, prot, Some(&p.p_ru))
+            })
+        };
         let mut pas = [None; MPSTRESS_UVM_PAGES];
         for (i, slot) in pas.iter_mut().enumerate() {
             let va = slice + i * PAGE_SIZE;
-            if uvm_fault(map, va, VM_FAULT_INVALID, PROT_READ | PROT_WRITE, ru).is_err() {
+            if fault(va, PROT_READ | PROT_WRITE).is_err() {
                 mpstress_fail(9);
                 continue;
             }
-            *slot = pmap_extract(pm, Vaddr::new(va));
+            *slot = pm.extract(Vaddr::new(va));
             if !slot.is_some_and(|pa| mpstress_write_phys(pa, tag ^ (0x100 + i as u64))) {
                 mpstress_fail(8);
             }
         }
         for (i, pa) in pas.iter().enumerate() {
             let va = slice + i * PAGE_SIZE;
-            if uvm_fault(map, va, VM_FAULT_INVALID, PROT_READ, ru).is_err() {
+            if fault(va, PROT_READ).is_err() {
                 mpstress_fail(9);
                 continue;
             }
-            let now = pmap_extract(pm, Vaddr::new(va));
+            let now = pm.extract(Vaddr::new(va));
             if pa.is_none()
                 || now != *pa
                 || now.and_then(read_phys) != Some(tag ^ (0x100 + i as u64))
@@ -2503,16 +2506,14 @@ fn mpstress_thread(arg: *mut core::ffi::c_void) {
 
     #[cfg(feature = "multiprocessor")]
     {
-        let ci = MPSTRESS_CPUS[me].load(Ordering::Relaxed);
-        // SAFETY: a non-null entry is a `cpu_info` the boot code made, alive forever.
-        if let Some(ci) = unsafe { ci.as_ref() } {
-            kernel::sched::sched_peg_curproc::<crate::kern::proc_glue::BsdProcGlue>(
-                <Machine as crate::machine::cpu::Cpu>::ci_cpuid(ci) as usize,
-            );
+        // `usize::MAX`: no CPU was running (the one thread of that run is not pegged).
+        let n = MPSTRESS_CPUS[me].load(Ordering::Relaxed);
+        if n != usize::MAX {
+            kernel::sched::sched_peg_curproc::<crate::kern::proc_glue::BsdProcGlue>(n);
         }
     }
     crate::sys::systm::kernel_unlock();
-    MPSTRESS_RAN_ON[me].store(cpu_number(), Ordering::Relaxed);
+    MPSTRESS_RAN_ON[me].store(hal::cpu::cpu_number() as u32, Ordering::Relaxed);
 
     let mut rand = 0x9e37_79b9_7f4a_7c15u64 ^ ((me as u64 + 1) << 17);
 
@@ -2524,7 +2525,7 @@ fn mpstress_thread(arg: *mut core::ffi::c_void) {
     mpstress_uvm_phase(me, &mut rand);
     mpstress_barrier(3, 4, mpstress_uvm_done);
 
-    if MPSTRESS_RAN_ON[me].load(Ordering::Relaxed) != cpu_number() {
+    if MPSTRESS_RAN_ON[me].load(Ordering::Relaxed) != hal::cpu::cpu_number() as u32 {
         mpstress_fail(5);
     }
     // This CPU's caches go back to the pools, which mpstress() then destroys.
@@ -2550,14 +2551,11 @@ fn mpstress_thread(arg: *mut core::ffi::c_void) {
 pub fn mpstress() -> bool {
     #[cfg(feature = "multiprocessor")]
     let ncpus = {
-        use crate::machine::cpu::{cpu_info_foreach, cpu_is_running};
         let mut n = 0usize;
-        cpu_info_foreach(&mut |ci| {
-            if n < MPSTRESS_MAXCPUS && cpu_is_running(ci) {
-                MPSTRESS_CPUS[n].store(ptr::from_ref(ci).cast_mut(), Ordering::Relaxed);
-                n += 1;
-            }
-        });
+        for (slot, cpu) in MPSTRESS_CPUS.iter().zip(running_cpus()) {
+            slot.store(cpu, Ordering::Relaxed);
+            n += 1;
+        }
         n.max(1)
     };
     #[cfg(not(feature = "multiprocessor"))]
@@ -2581,12 +2579,7 @@ pub fn mpstress() -> bool {
     MPSTRESS_32.pool.cache_init();
     MPSTRESS_2K.pool.cache_init();
     // The uvm phase's shared anonymous map: one slice of MPSTRESS_UVM_PAGES pages per thread.
-    let vm = uvmspace_alloc(
-        <Machine as VmParam>::VM_MIN_ADDRESS,
-        <Machine as VmParam>::VM_MAXUSER_ADDRESS,
-        true,
-        true,
-    );
+    let vm = uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, true);
     let mut uva = mpstress_uva();
     if uvm_mapanon(
         &vm.vm_map,

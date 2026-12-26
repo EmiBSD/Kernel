@@ -20,8 +20,7 @@
 //! `bsd`'s implementations of the `hal` runtime's bridges, and their registration.
 //!
 //! The runtime in `hal` (docs/ZERO_UNSAFE.md 0.1) names nothing of `bsd`: what it needs from
-//! the code still here (`curcpu()`, the sleep queues, and for the pmap (N3.1) amd64's CPUs of
-//! the TLB shootdown) arrives as one `&'static dyn Trait` per bridge, registered once. This
+//! the code still here arrives as one `&'static dyn Trait` per bridge, registered once. This
 //! file is those implementations: each method is one call into the legacy function of the same
 //! name and nothing else (a bridge carries no logic, section 0.3.2), with the C's modes spelled
 //! out; the console, `printf(9)` and `arc4random(9)` are the kernel's own, only registered
@@ -49,122 +48,19 @@
 //! kernel's GIC driver installs itself at its attach (`hal::cpu::intr::install`).
 //! Registering does not call them; a bridge is used only by a piece whose subsystem is up.
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use kernel::base::prf::KernPrintf;
 use kernel::ddb::machine::KernDebugger;
-
-/// The CPUs as amd64's TLB shootdown and cache flush need them (`hal::vm::pmap::TlbCpus`):
-/// `CPU_INFO_FOREACH`, `cpu_is_running`, `ci_proc_pmap`, `x86_fast_ipi`,
-/// `wbinvd_on_all_cpus` and `ci_cflushsz` of `sys/arch/amd64/amd64/{cpu,ipi}.rs`.
-#[cfg(all(machine_x86, feature = "multiprocessor"))]
-struct BsdTlbCpus;
-
-#[cfg(all(machine_x86, feature = "multiprocessor"))]
-impl hal::vm::pmap::TlbCpus for BsdTlbCpus {
-    fn for_each_other_running(&self, f: &mut dyn FnMut(usize, *const hal::vm::pmap::Pmap)) {
-        let me = crate::machine::cpu::curcpu();
-        crate::machine::cpu::cpu_info_foreach(&mut |ci| {
-            if !core::ptr::eq(ci, me) && crate::machine::cpu::cpu_is_running(ci) {
-                f(
-                    ci.ci_cpuid.get() as usize,
-                    ci.ci_proc_pmap.load(Ordering::Relaxed).cast_const(),
-                );
-            }
-        });
-    }
-
-    fn send(&self, cpuid: usize, ipi: hal::vm::pmap::TlbIpi) -> bool {
-        use crate::machine::x86::{LAPIC_IPI_INVLPG, LAPIC_IPI_INVLRANGE, LAPIC_IPI_INVLTLB};
-        let vector = match ipi {
-            hal::vm::pmap::TlbIpi::Page => LAPIC_IPI_INVLPG,
-            hal::vm::pmap::TlbIpi::Range => LAPIC_IPI_INVLRANGE,
-            hal::vm::pmap::TlbIpi::Tlb => LAPIC_IPI_INVLTLB,
-        };
-        let mut sent = false;
-        crate::machine::cpu::cpu_info_foreach(&mut |ci| {
-            if ci.ci_cpuid.get() as usize == cpuid {
-                sent = crate::machine::x86::x86_fast_ipi(ci, vector).is_ok();
-            }
-        });
-        sent
-    }
-
-    fn wbinvd_all(&self) {
-        let _ = crate::machine::x86::wbinvd_on_all_cpus();
-    }
-
-    fn cflushsz(&self) -> usize {
-        crate::machine::cpu::curcpu().ci_cflushsz.get() as usize
-    }
-}
 
 /// The kernel's scheduler as `hal::sync::sleep`'s sleeps (`kernel::sched::KernelSleep`).
 static KERNEL_SLEEP: kernel::sched::KernelSleep<crate::kern::proc_glue::BsdProcGlue> =
     kernel::sched::KernelSleep::new();
 /// What `hal`'s trap code asks for a kernel-mode fault (`hal::cpu::trap::KernelFault`, N4.8b):
 /// the kernel's answer, over its threads.
-#[cfg(not(machine_x86))]
 static KERNEL_TRAP: kernel::trap::KernelTrap<crate::kern::proc_glue::BsdProcGlue> =
     kernel::trap::KernelTrap::new();
 /// The kernel's `printf(9)`, `log(9)` and `panic(9)`; `bsd` only registers them while the
 /// kernel cannot (N9).
 static KERN_PRINTF: KernPrintf<crate::kern::proc_glue::BsdProcGlue> = KernPrintf::NEW;
-#[cfg(all(machine_x86, feature = "multiprocessor"))]
-static BSD_TLB_CPUS: BsdTlbCpus = BsdTlbCpus;
-
-/// The machine's clock hardware where `bsd`'s machine code is the clock
-/// (`crate::machine::cpu`'s `cpu_initclocks`, `cpu_startclock`, `setstatclockrate` and
-/// `delay`: amd64's); registered only where `Cpu::KERNEL_CLOCK` is false (arm64's clock is the
-/// kernel's agtimer, which installs itself, N7.2b2b), and compiled nowhere since N9.0.4
-/// (`bsd_machine_clock`, `build.rs`'s `NEVER_SET`; N7, U14: the arm64 image holds no `bsd`
-/// side of the `ClockHardware` bridge).
-#[cfg(bsd_machine_clock)]
-struct BsdClockHardware;
-
-#[cfg(bsd_machine_clock)]
-impl kernel::time::clock::ClockHardware for BsdClockHardware {
-    fn initclocks(&self) {
-        crate::machine::cpu::cpu_initclocks();
-    }
-
-    fn startclock(&self) {
-        crate::machine::cpu::cpu_startclock();
-    }
-
-    fn setstatclockrate(&self, newhz: i32) {
-        crate::machine::cpu::setstatclockrate(newhz);
-    }
-
-    fn delay(&self, usecs: u32) {
-        crate::machine::cpu::delay(usecs);
-    }
-}
-
-#[cfg(bsd_machine_clock)]
-static BSD_CLOCK_HARDWARE: BsdClockHardware = BsdClockHardware;
-
-/// The machine's `boot(9)` where it is still machdep's (`crate::machine::cpu::boot`, amd64's),
-/// for `kernel::base::reboot::reboot`. Nothing sets `bsd_machine_boot` since N9.0.4 (`build.rs`'s
-/// `NEVER_SET`), so nothing registers it, on the host either: the bridge waits for amd64 at N10.
-/// arm64's is the kernel's (`kernel::base::boot`, N7.boot9), which `reboot` calls directly.
-#[cfg(bsd_machine_boot)]
-struct BsdMachineBoot;
-
-#[cfg(bsd_machine_boot)]
-impl kernel::base::reboot::MachineBoot for BsdMachineBoot {
-    fn boot(&self, howto: i32) -> ! {
-        crate::machine::cpu::boot(howto)
-    }
-}
-
-#[cfg(bsd_machine_boot)]
-static BSD_MACHINE_BOOT: BsdMachineBoot = BsdMachineBoot;
-
-/// Whether `hal`'s `TlbCpus` slot holds `bsd`'s CPUs (amd64's processors are started only
-/// then: `Machine::cpu_boot_secondary_processors`).
-static TLB_CPUS_REGISTERED: AtomicBool = AtomicBool::new(false);
-
 /// The first group (the module docs), before the machine reads what the loader left: nothing
 /// here reads anything, takes a lock or needs `curcpu()`. A second call changes nothing: a
 /// token stays with its holder and each slot keeps its first implementation.
@@ -218,7 +114,6 @@ pub fn hal_bridges_register() {
     let _ = kernel::base::pool::install::<crate::kern::proc_glue::BsdProcGlue>();
     // What the machine's trap code asks for a kernel-mode fault (N4.8b), before the first
     // thread runs.
-    #[cfg(not(machine_x86))]
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
     // `arc4random(9)` (N7.13): the kernel's generator, which `hal`'s own users (the ASID
     // allocator) reach through the slot; `bsd` only registers it while the kernel cannot (N9).
@@ -228,36 +123,11 @@ pub fn hal_bridges_register() {
     let _ = kernel::proc::fork::init::<crate::kern::proc_glue::BsdProcGlue>(
         abi::arch::current::CHILD_RETURN,
     );
-    // The kernel crate's own bridges (N4.1): slots only, used from `main()` on.
-    // N4.8a: the machine's clock hardware and boot(9), for kernel::time::clock and kernel::base::reboot.
-    // N7.2b2b: not on arm64, whose clock is the kernel's agtimer (installed by its
-    // agtimer_init and attach); the machine's clock functions forward there. N7 (U14): not
-    // compiled there either.
-    #[cfg(bsd_machine_clock)]
-    if !<crate::machine::Machine as crate::machine::Cpu>::KERNEL_CLOCK {
-        let _ = kernel::time::clock::install_clock_hardware(&BSD_CLOCK_HARDWARE);
-    }
-    // N7.boot9: boot(9) is the kernel's on arm64, which compiles no MachineBoot.
-    #[cfg(bsd_machine_boot)]
-    let _ = kernel::base::reboot::install_machine_boot(&BSD_MACHINE_BOOT);
     // The device switch (the machine's cdevsw[] and bdevsw[]) for the special files, before the
     // first device vnode (cdevvp of the console, the root's bdevvp).
     let _ = kernel::dev::arm64::conf::conf_init();
-    // sysctl(2)'s nodes still in bsd, its bounded variables, the disk list's export and
-    // physmem, for kernel::base::sysctl's dispatcher (N4.6b).
+    // The system's identity, for kernel::base::sysctl's `kern.*` and `hw.*` strings.
     crate::kern::kern_sysctl::sysctl_register_legacy();
-    // amd64's shootdowns; a machine that broadcasts its TLB invalidations (arm64) has none.
-    #[cfg(all(machine_x86, feature = "multiprocessor"))]
-    {
-        let _ = hal::bridges::register_tlb_cpus(&BSD_TLB_CPUS);
-        TLB_CPUS_REGISTERED.store(true, Ordering::Release);
-    }
-}
-
-/// Whether the TLB shootdown's CPUs are registered (always, once [`hal_bridges_register`]
-/// ran, on a machine that has them), for the check before the application processors start.
-pub fn tlb_cpus_registered() -> bool {
-    TLB_CPUS_REGISTERED.load(Ordering::Acquire)
 }
 /* </CODE> */
 

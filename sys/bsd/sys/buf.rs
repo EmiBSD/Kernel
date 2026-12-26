@@ -80,16 +80,13 @@
 //! - `b_error` is `Option<Errno>`: `None` is the C's 0. `b_iodone` is the kernel's `Iodone`
 //!   (no `bsd` driver sets one since `bsd`'s softraid went, N7.7f part D). `b_flags` is an
 //!   `i64` (the C's `volatile long`), the `B_*` flags `i64` constants.
-//! - `bufinit` takes the machine's `physmem` from `sys/systm.rs`.
 
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::Ordering;
 
 use kernel::fs::bio;
 
 use crate::sys::errno::Errno;
-use crate::sys::systm::PHYSMEM;
 
 pub use kernel::fs::bio::{
     BCSTATS, BUFHIGHPAGES, BUFKVM, BUFLOWPAGES, Bcstats, bufadjust, unclean_pages,
@@ -186,11 +183,6 @@ pub fn token_of(bp: &'static Buf) -> BufRef {
         Some(t) => t,
         None => BufRef::foreign(bp),
     }
-}
-
-/// `bufinit()`: the cache over the machine's memory (`physmem`).
-pub fn bufinit() {
-    bio::bufinit(PHYSMEM.load(Ordering::Relaxed));
 }
 
 /// `bwrite(bp)`: writes the busy buffer; a synchronous write waits and releases it.

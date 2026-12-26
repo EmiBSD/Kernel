@@ -31,9 +31,6 @@ paths = [
     # The crate that classifies a trap from userland (decisions 56 and 58): the module whose one
     # item exports the symbol hal's assembly calls, #[unsafe(no_mangle)], its only `unsafe`.
     "sys/entry/arch/arm64/trap.rs",
-    # Hardware: MMIO, page tables, traps, context switch, copyin/copyout, atomics.
-    "sys/bsd/arch/arm64/**",
-    "sys/bsd/machine/**",
     # Boot: the boot loaders, a separate binary that runs before the kernel, and the kernel
     # binary's boot entry (bsd's `mod stand`).
     "sys/boot/**",

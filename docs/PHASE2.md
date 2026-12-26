@@ -26,7 +26,7 @@ repository: the dependency points one way.
 - Licences: every file keeps the whole licence blocks of every LZ file it derives from (the RCS
   ident lines are not licence text and were dropped at N0), with the author's ISC block before
   them (the authorship rule of 2026-10-09); new code is ISC; code from outside OpenBSD's tree is the user's decision.
-- The `machine` contract and the two architectures.
+- The two architectures.
 
 ## Goals, in priority order
 

@@ -41,8 +41,9 @@
 //! Upstream: sys/arch/arm64/include/cpu.h @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/include/cpu.rs@3c62ede68802
 //!
-//! A machine's `struct cpu_info` (`bsd`'s until its hardware moves, N4.8 and N7) holds a
-//! [`CpuCore`] as its first member (`#[repr(C)]`, checked at compile time there), so the
+//! A [`CpuCore`] is what is left of `struct cpu_info` here: arm64's cpu(4) (the kernel's) makes
+//! one per CPU and keeps the members only it names beside, by CPU number. A machine that keeps
+//! a record around it (amd64's, until N10) holds it first (`#[repr(C)]`), so in both the
 //! CPU's address is its core's: `TPIDR_EL1` (arm64) keeps naming the `cpu_info`, as
 //! `curcpu()` reads it in the C, and the assembly reaches `ci_curproc` and `ci_curpcb` at
 //! `offset_of!(CpuCore, ..)`, the same whether the code naming them is `bsd`'s or `hal`'s.
@@ -82,8 +83,9 @@
 //!   interrupts on, its saved word only the dispatch's masked state to restore), and a lifted
 //!   mask in any of them would cost a nested interrupt's deadlock, never memory safety.
 //! - N7.2a3: `ci_mpidr` and `ci_midr` are the core's too ([`CpuCore::hwid`],
-//!   [`CpuCore::midr`]), recorded by `bsd`'s `cpu_attach` and `cpu_identify` beside their own
-//!   copies, for the kernel's GICv3 (its redistributors, routes and SGIs name a CPU by its
+//!   [`CpuCore::midr`]), recorded when the kernel's `cpu(4)` attaches the CPU and identifies it
+//!   (`kernel::dev::arm64::cpu`), for the kernel's GICv3 (its redistributors, routes and SGIs
+//!   name a CPU by its
 //!   affinity) and the ITS's Oryon test.
 //! - N9.11: `ci_panicbuf` is the core's ([`crate::panic::PanicBuf`]), with how deep the CPU's
 //!   panics are nested; LZ had it in `bsd`'s `cpu_info`, written through an `UnsafeCell`.
@@ -102,7 +104,8 @@ use crate::sync::once::OnceStatic;
 pub const MAXCPUS: usize = 256;
 
 /// The members of a CPU's `struct cpu_info` the runtime, the context switch and the
-/// assembly reach, first in the machine's `cpu_info` (`#[repr(C)]`).
+/// assembly reach (`#[repr(C)]`): the whole of what a CPU's register names on arm64 (N9.12),
+/// first in amd64's `cpu_info` until N10.
 ///
 /// Who touches what: `curproc` and `curpcb` are written by the CPU itself (the context
 /// switch, `main`'s `curproc = &proc0`, a secondary CPU's start) and read by other CPUs
@@ -388,7 +391,7 @@ impl Default for CpuCore {
 }
 
 /// `CI_CURPROC` within the core: where the assembly finds `ci_curproc`
-/// (`offset_of!(cpu_info, core)` plus this, the core being first).
+/// (from the address in the CPU's register, which is the core's).
 pub const CORE_CURPROC: usize = core::mem::offset_of!(CpuCore, curproc);
 
 /// `CI_CURPCB` within the core.

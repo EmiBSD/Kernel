@@ -274,8 +274,6 @@ pub(crate) mod tests {
     use core::ptr;
 
     use super::*;
-    use crate::machine::Machine;
-    use crate::machine::cpu::Cpu;
 
     // net/if.c
 
@@ -342,7 +340,7 @@ pub(crate) mod tests {
         kernel::net::route::route_init();
         crate::kern::testmem::procinit();
         let p = crate::kern::testmem::test_proc(1, kernel::proc::cred::crget());
-        Machine::set_curproc(Machine::curcpu(), Some(p));
+        hal::cpu::thread::set_current_static(Some(hal::ds::pin::pin_static(p)));
         crate::kern::uipc_socket::soinit();
         kernel::net::domain::kern_domains_set();
         kernel::netinet::in_pcb::in_init::<BsdProcGlue>();
@@ -351,7 +349,7 @@ pub(crate) mod tests {
 
     /// Undoes what outlives the reset memory: `curproc`.
     pub(crate) fn teardown() {
-        Machine::set_curproc(Machine::curcpu(), None);
+        hal::cpu::thread::set_current_static::<Proc>(None);
     }
 
     #[test]

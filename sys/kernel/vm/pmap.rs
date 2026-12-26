@@ -33,7 +33,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The thread's half of the machine's pmap switch: `pmap_activate(p)`, `pmap_deactivate(p)`
+//! What the kernel asks of the machine's pmap beside its maps: the start ([`pmap_bootstrap`],
+//! [`pmap_init`]) and the thread's half of the switch: `pmap_activate(p)`, `pmap_deactivate(p)`
 //! and `pmap_purge(p)`, what `fork`, `exec` and `exit` ask of the MMU for a thread's address
 //! space.
 //!
@@ -52,32 +53,85 @@
 //! ## Redesign
 //! - N9.8: these were hooks of the processes' glue over `bsd`'s `machine::pmap`, which kept
 //!   `hal::vm::pmap::Switcher`, the token a load takes; they are functions, and the token is
-//!   this module's ([`adopt_switcher`], from the boot glue's `pmap_bootstrap`), which nothing
-//!   else can borrow.
+//!   this module's, which nothing else can borrow.
+//! - N9.12: `pmap_bootstrap` is here too (it was `bsd`'s adapter over the pmap, with `unsafe`
+//!   wrappers of the kernel map's changes): it hands the two tokens the pmap gives once to
+//!   their owners, the kernel map's to `vm::km` and the switch's to this file.
 //! - [`pmap_activate`] is given the space: the child's `p_vmspace` is the child's alone to read.
 //! - The machine's bodies are arm64's (amd64's `ci_proc_pmap` and `pcb_cr3` are N10's); the
 //!   host, which switches nothing, does nothing.
 
+#[cfg(feature = "qemu")]
+use hal::cpu::intr::IPL_NONE;
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use hal::cpu::thread::current_pin_of;
+#[cfg(feature = "qemu")]
+use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
-use hal::vm::pmap::Switcher;
+use hal::vm::pmap::{BootstrapParams, Switcher};
+use sysdefs::base::types::{Paddr, Vaddr};
 
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-use crate::assert::{kassert, kpanic};
+use crate::assert::kassert;
+use crate::assert::kpanic;
 use crate::proc::{ProcGlue, Thread};
+#[cfg(feature = "qemu")]
+use crate::vm::km::LegacyLend;
 use crate::vm::map::Vmspace;
 
-/// The context switch's token, from the boot glue's `pmap_bootstrap`.
+/// The context switch's token, from [`pmap_bootstrap`].
 static SWITCHER: OnceStatic<Switcher> = OnceStatic::new();
 
-/// Adopts the context switch's token from the boot glue's `pmap_bootstrap` (once, on the boot
-/// CPU, before any thread is given a space); a second token is handed back.
-pub fn adopt_switcher(s: Switcher) -> Result<(), Switcher> {
-    SWITCHER.set(s)
+/// The kernel map's token as the smokes' self-test borrows it, until it takes it
+/// ([`selftest_lend`]).
+#[cfg(feature = "qemu")]
+static LEND: Mutexed<Option<LegacyLend>> = Mutexed::new(IPL_NONE, None);
+
+/// `pmap_bootstrap`: starts the machine's pmap over the kernel's page system, and gives the two
+/// tokens it makes to their owners. The machine's boot code calls it once, on the boot
+/// processor, after it loaded the physical memory and before anything maps. The answer is the
+/// first free physical page and the first free kernel virtual address.
+pub fn pmap_bootstrap(params: &BootstrapParams) -> (Paddr, Vaddr) {
+    let b = hal::vm::pmap::bootstrap(params, &crate::vm::page::PHYS_PAGES);
+    let lend = crate::vm::km::adopt_mapper(b.mapper);
+    if lend.is_err() || SWITCHER.set(b.switcher).is_err() {
+        kpanic(format_args!("pmap_bootstrap: the tokens were kept already"));
+    }
+    #[cfg(feature = "qemu")]
+    {
+        *LEND.lock() = lend.ok();
+    }
+    (b.first_avail, b.virtual_avail)
 }
 
-/// The context switch's token; panics before [`adopt_switcher`].
+/// The kernel map's lend, for the self-test of the kernel pmap, which `bsd` runs until N9.13:
+/// there is one, and who takes it has it.
+#[cfg(feature = "qemu")]
+pub fn selftest_lend() -> Option<LegacyLend> {
+    LEND.lock().take()
+}
+
+/// `pmap_init`: the pmap's own pools, once the page system is up. The boot's identity map is
+/// then left behind: every device is mapped in the kernel's half since [`pmap_bootstrap`], so
+/// the lower half gets its registers for user space (arm64).
+pub fn pmap_init() {
+    hal::vm::pmap::init();
+    hal::vm::pmap::init_lower_half();
+}
+
+/// `pmap_postinit`: what the pmap sets up once the virtual memory system runs, before the first
+/// return to user mode: arm64's trampoline tables. The machine's `cpu_startup` calls it once.
+pub fn pmap_postinit() {
+    hal::vm::pmap::postinit();
+}
+
+/// `pmap_virtual_space`: the kernel's virtual space the pmap has not used, once the page
+/// system has stolen its memory; it is uvm's from this call on.
+pub fn pmap_virtual_space() -> (Vaddr, Vaddr) {
+    hal::vm::pmap::stolen_bounds()
+}
+
+/// The context switch's token; panics before [`pmap_bootstrap`].
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 fn switcher() -> &'static Switcher {
     match SWITCHER.get() {

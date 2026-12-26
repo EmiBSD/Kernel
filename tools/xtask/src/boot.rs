@@ -148,7 +148,7 @@ pub fn skip_disabled(who: &str, arch: Arch) -> Result<bool> {
 }
 
 /// Exit status QEMU reports when the kernel leaves with `ExitStatus::Success`
-/// (`sys/bsd/machine/cpu.rs`).
+/// (`hal::cpu::qemu`).
 pub const QEMU_SUCCESS_STATUS: i32 = 33;
 /// Longest a smoke boot may take, EDK2 and efiboot included, under TCG.
 pub(crate) const SMOKE_TIMEOUT: Duration = Duration::from_secs(180);

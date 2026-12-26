@@ -100,8 +100,7 @@
 //!   them, here, and `bsd`'s `uvm_param.rs` re-exports it beside what it keeps
 //!   (`VM_KERNEL_SPACE_SIZE`, over the `VmParam` trait `hal` has no implementor of).
 //! - The page geometry comes from `crate::arch::current::param` (the machine's
-//!   `<machine/param.h>` in `hal`) instead of `sys::param` over the `MachineParam` trait: the
-//!   same values, which `bsd`'s `sys/machine/param.rs` users still read through the trait.
+//!   `<machine/param.h>` in `hal`) instead of `sys::param` over LZ's `MachineParam` trait.
 
 use crate::arch::current::param::{PAGE_MASK, PAGE_SHIFT};
 

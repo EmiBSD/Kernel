@@ -146,7 +146,7 @@
 //!   `MachineBoot` bridge (bridges.toml), which the arm64 target does not compile and which
 //!   nothing registers since N9.0.4: it waits for amd64's `boot` at N10, and on the host
 //!   `reboot` ends in `machine_boot`'s `panic(9)`. LZ called
-//!   `crate::machine::cpu::boot` directly. `reboot` is generic over the process glue for
+//!   its machine trait's `boot` directly. `reboot` is generic over the process glue for
 //!   the kernel's `boot`'s `vfs_shutdown(curproc)`.
 //! - `rebooting` is read by the kernel crate here ([`rebooting`]), not through `SysInfo`.
 //! - The C's `KASSERT((howto & RB_NOSYNC) || curproc != NULL)` is kept over
