@@ -255,13 +255,14 @@ from the FFS root of the boot disk -> `hal`'s `_start` (`sys/hal/arch/arm64/star
 identity map, `x0` the end of the symbols, `x2` the device tree) -> `hal`'s landing
 (`sys/hal/arch/arm64/boot.rs`: the vectors, the device tree mapped and named) -> `kernel_start` in
 `sys/bsd/stand/bootarg.rs`, called by name (decision 74) with what the loader left
-(`hal::boot::LoaderArgs`, the only way to it above `hal`) -> the first registrations
-(`kernel::base::init::register_early`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
+(`hal::boot::LoaderArgs`, the only way to it above `hal`) -> `kernel::base::init::start` with it, the
+facts of the ABI's table and the build's strings -> the first registrations
+(`register_early`: the take-once tokens, the console table, `printf(9)`, the debugger) ->
 `kernel::base::arm64::machdep::initarm` (OpenBSD's: the message buffer, softraid's boot key taken and
 wiped, the device tree adopted, `/chosen` (the kernel's arguments, `boothowto`, the boot DUID, the UEFI memory map:
 efiboot's `openbsd,*` properties), the memory gathered and given to uvm, `pmap_bootstrap`, `consinit`,
 `db_enter()` for `boot -d`, the `bsd: booted on` banner; it consumes the `LoaderArgs`) -> the other registrations
-(`register_late`) and the ABI's boot line -> `kern::init_main::main` (OpenBSD's `main()` in the C's order; every step whose subsystem
+(`register_late`) and the ABI's boot line -> `kernel::base::init`'s `main` (OpenBSD's `main()` in the C's order; every step whose subsystem
 is not here yet reports itself with `unported!`). Under feature `qemu`, `main` ends with the success
 exit where proc0 would go to sleep. The root is the boot disk's, found by the DUID efiboot
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
@@ -397,7 +398,7 @@ missing; decision 47 records what went with it. The pieces now:
   indirect call per system call that the direct calls remove, and the kernel's trampoline
   (`abi_syscall`) with it.
 - **No registration** (decision 56's E2, as amended by decision 58). The boot
-  prints its line from the constant `abi::sysent::INFO` right after
+  prints its line from the constant `abi::sysent::INFO`, which the image gives it, right after
   `kernel::base::init::register_late`, before `main()`; `register_late` hands `abi`'s
   `CHILD_RETURN` to `kernel::proc::fork::init`.
   `abi` registers nothing: `abi_init`, `set_handler`, `SyscallFn` and `HandlerInfo` are gone,

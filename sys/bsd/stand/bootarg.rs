@@ -25,18 +25,22 @@
 //! nothing can be registered before it, so this is one of the two symbols above `hal` that its
 //! assembly names (decision 74; `cargo xtask hal-check`, H8). Its argument is what the loader
 //! left, as `hal` lends it ([`LoaderArgs`]), and goes whole to the machine's own function, as in
-//! the C, where `_start` calls `initarm`: arm64's is
-//! [`kernel::base::arm64::machdep::initarm`]; amd64's, `init_x86_64`, is N10's (its frozen
-//! `locore0.S` still calls this function `bootarg_main`). Around it are the kernel's two groups of
-//! registrations (`kernel::base::init`) and the image's own line about the ABI, before `main`.
+//! the C, where `_start` calls `initarm`, to the kernel's start (`kernel::base::init::start`),
+//! with what the kernel cannot name: the facts of the ABI's table of system calls and the
+//! build's strings. amd64's `locore0.S`, frozen until N10, still calls this function
+//! `bootarg_main`.
 
-use bsd::kern::init_main;
 use bsd::kern::kern_sysctl::VERS;
 use hal::boot::{KernelStartFn, LoaderArgs};
-use kernel::assert::kpanic;
-use kernel::base::arm64::machdep::initarm;
-use kernel::base::init::{register_early, register_late};
-use kernel::base::prf::printf;
+use kernel::base::init::{AbiInfo, start};
+
+/// What the ABI's table of system calls holds (decision 47: the ABI is linked into the image;
+/// decision 56: it registers nothing).
+static ABI: AbiInfo = AbiInfo {
+    syscalls: abi::sysent::INFO.syscalls,
+    native: abi::sysent::INFO.native,
+    child_return: abi::arch::current::CHILD_RETURN,
+};
 
 /// The image's first function, called once by the machine's entry code (arm64: `_start`'s last
 /// instruction) on the boot CPU and its boot stack, with the bootstrap page tables loaded and the
@@ -44,28 +48,7 @@ use kernel::base::prf::printf;
 /// made by `hal`'s landing alone.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
-    // The first group of registrations, before anything reads what the loader left.
-    register_early();
-    // boot(8) passes only its flags: a self-test word is the preset the image builder wrote
-    // into this kernel file (`xtask efiboot-image --selftest`).
-    #[cfg(feature = "qemu")]
-    kernel::selftest::preset_apply();
-    if let Err(why) = initarm(args) {
-        // `initarm`'s `panic(9)`s, all before the console: the text is in the message buffer,
-        // and under feature `qemu` on the emulator's error output (`hal::boot::early_write`).
-        kpanic(format_args!("{why}"));
-    }
-    // The second group, before main() and so before any user of a hal piece, on the boot CPU
-    // with interrupts off, with what the ABI and the build say.
-    register_late(abi::arch::current::CHILD_RETURN, &VERS);
-    // What the ABI's table of system calls holds (decision 47: the ABI is linked into the
-    // image; decision 56: it registers nothing).
-    let info = abi::sysent::INFO;
-    printf(format_args!(
-        "abi: {} syscalls, {} native\n",
-        info.syscalls, info.native
-    ));
-    init_main::main()
+    start(args, &ABI, &VERS)
 }
 
 /// `hal`'s assembly calls it by its name alone: its type is held here.

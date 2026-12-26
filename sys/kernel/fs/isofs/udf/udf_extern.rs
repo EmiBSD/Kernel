@@ -40,8 +40,8 @@
 //!   glue's VFS tables (a static generic over the glue cannot exist), made by `udf_init` with
 //!   the C's names and flags (D-N5.8-7), and the C's `extern struct vops udf_vops`
 //!   (`UdfVnops`, `udf_vnops.rs`: one address per glue). The name buffer's item is the C's,
-//!   512 bytes 8-aligned: `bsd`'s pool backend gives `pool_init` the C's alignment 0 for an
-//!   element of alignment 8 or less (`sys/kern/hal_bridges.rs`, N5.8u2's review 1; the
+//!   512 bytes 8-aligned: the pools' backend gave `pool_init` the C's alignment 0 for an
+//!   element of alignment 8 or less (N5.8u2's review 1; the
 //!   switch's first `smoke-fs` had found the array's own alignment, 2, misaligning the
 //!   pool's item headers). 0 `unsafe` (LZ: 0).
 

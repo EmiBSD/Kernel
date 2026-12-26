@@ -32,6 +32,7 @@ pub mod init;
 pub mod log;
 pub mod malloc;
 pub mod panic;
+pub mod param;
 pub mod pool;
 pub mod prf;
 pub mod reboot;

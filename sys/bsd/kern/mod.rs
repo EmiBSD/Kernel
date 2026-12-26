@@ -17,10 +17,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! What boots the kernel: `main()` (`init_main`), the image's identity (`kern_sysctl`) and the visible stubs of the parts of
-//! `main()` not ported (`unported`, an `[[extra]]`).
+//! The image's identity (`kern_sysctl`), until the image is a crate of its own.
 
-pub mod init_main;
 pub mod kern_sysctl;
-pub mod unported;
 /* </CODE> */

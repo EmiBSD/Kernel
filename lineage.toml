@@ -3861,57 +3861,6 @@ lz = ["sys/arch/arm64/stand/efiboot/start.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/bsd/conf/param.rs"
-lz = ["sys/conf/param.rs"]
-status = "redesigned"
-notes = "N9.6: maxprocess, maxthread, utc_offset and fscale are the kernel's (maxfiles since N9.7, bufcachepercent and bufpages since N5.1); left: hz, tick, tick_nsec, nmbclust and initialvnodes, which main hands over"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXUSERS"
-native = ["sys/kernel/proc/mod.rs::MAXUSERS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::NPROCESS"
-native = ["sys/kernel/proc/mod.rs::NPROCESS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXPROCESS"
-native = ["sys/kernel/proc/mod.rs::MAXPROCESS"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXTHREAD"
-native = ["sys/kernel/proc/mod.rs::MAXTHREAD"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::MAXFILES"
-native = ["sys/kernel/file/mod.rs::MAXFILES"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::UTC_OFFSET"
-native = ["sys/kernel/time/mod.rs::UTC_OFFSET"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::FSCALE"
-native = ["sys/kernel/base/sysctl.rs::FSCALE"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::bufcachepercent"
-native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT"]
-kind = "moved"
-
-[[module.fn]]
-lz = "sys/conf/param.rs::bufpages"
-native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
-kind = "moved"
-
-[[module]]
 rust = "sys/bsd/conf/vers.rs"
 lz = ["sys/conf/vers.rs"]
 status = "redesigned"
@@ -13039,13 +12988,6 @@ kind = "merged"
 lz = "sys/dev/wsfont/wsfont.rs::wsfont_revbyte"
 native = ["wsfont_reversed"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/kern/init_main.rs"
-lz = ["sys/kern/init_main.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/mod.rs", "sys/kernel/kern.rs", "sys/kernel/base/init.rs", "sys/kernel/base/sysctl.rs", "sys/hal/syscall.rs", "sys/kernel/file/pipe.rs", "sys/hal/sync/rwlock.rs", "sys/hal/vm/param.rs", "sys/kernel/vm/init.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/pdaemon.rs", "sys/kernel/vm/types.rs", "sys/hal/ds/list.rs", "sys/kernel/proc/mod.rs", "sys/kernel/proc/cred.rs", "sys/kernel/proc/resource.rs", "sys/kernel/file/mod.rs", "sys/kernel/file/descrip.rs", "sys/hal/cpu/thread.rs", "sys/kernel/sched/mod.rs", "sys/kernel/file/event.rs", "sys/kernel/sig/mod.rs", "sys/kernel/time/clockintr.rs", "sys/kernel/fs/bio.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/fs/mount.rs", "sys/kernel/fs/sync.rs", "sys/kernel/fs/namei.rs", "sys/kernel/fs/lookup.rs", "sys/kernel/fs/lockf.rs", "sys/kernel/base/smr.rs", "sys/kernel/sched/thrsleep.rs", "sys/kernel/fs/nfs/nfs_subs.rs", "sys/kernel/dev/evcount.rs", "sys/kernel/dev/disk.rs", "sys/kernel/base/reboot.rs", "sys/kernel/dev/rasops/rasops.rs", "sys/kernel/dev/softraid.rs", "sys/hal/mem/randomdata.rs", "sys/kernel/crypto/crypto.rs", "sys/kernel/crypto/cryptosoft.rs", "sys/kernel/proc/exec.rs", "sys/hal/mem/poolcore.rs", "sys/kernel/fs/init.rs", "sys/hal/panic.rs", "sys/kernel/base/prf.rs", "sys/kernel/vm/glue.rs", "sys/kernel/proc/thread.rs", "sys/kernel/proc/fork.rs", "sys/kernel/base/task.rs", "sys/kernel/dev/rnd.rs", "sys/kernel/fs/subr.rs", "sys/kernel/fs/vops.rs", "sys/kernel/net/domain.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/time/timeout.rs", "sys/hal/sync/klock.rs", "sys/hal/sync/mutex.rs"]
-notes = "N9.4: main names the kernel's and hal's functions themselves, at the same places and in the same order (bsd's adapters went); N9.8: start_init, check_console and initpaths[] are kernel::base::init's, proc0, process0, pgrp0, session0 and sigacts0 kernel::kern's; LIMIT0 gone (kernel::proc::resource::lim_startup returns the limits); procinit, chgproccnt and the tables named as the kernel's; M2: main() skeleton in the C's order (consinit, copyright, then every step reports itself unported until its subsystem lands), copyright, boothowto, db_active, ncpus, ncpusfound; main takes no framep and never returns; proc0/process0, start_init, check_console, kthreads are M5; M5-a: timeout_startup, SCHED_LOCK_INIT, sched_init, clockqueue_init, sched_init_cpu and timeout_proc_init are called; initclocks runs (the LAPIC timer on amd64, agtimer on arm64) and selftest=clock checks it; M5-b1: proc0/process0/pgrp0/session0 are statics here; main sets curproc first, calls procinit, builds process 0 as the C does (process_initialize, the lists and hashes, PS_SYSTEM/P_SYSTEM, SONPROC, nice, the name), p_addr = proc0paddr, chgproccnt(0, 1), ci_randseed; crget, the p_sleep_to timeout (endtsleep, M5-b2), signal_init/siginit, fdinit, lim_startup and uvmspace_init stay reported; M5-b2: proc0 p_sleep_to (endtsleep), sleep_queue_init, scheduler_start, kthread_run_deferred_queue (idle and softclock threads), the proc0 tsleep loop (without feature qemu) and selftest=kthread; M6-b: initprocess (null until start_init), the reaper kthread, the boot modules printed (init as a Limine module); the kthread selftest runs after the reaper exists; M6-b2: vmspace0 (uvmspace_init over pmap_kernel, process0/proc0 point at it), fork1 of init (FORK_FORK, start_init) sets initprocess, start_init_exec with its wakeup, start_init (waits for main, check_console reported, execs the init module through exec_image and returns to user mode; 'init: not found' panics as in C), set_init_module from stand; proc0 sleeps in its tsleep loop under qemu too (init's exit ends the run); the kthread selftest still exits early; M7a: rw_obj_init runs; M7a-3b: limit0 with lim_startup and uvm_init_limits; M7b: taskq_init runs (systq and systqmp threads from kthread_run_deferred_queue), selftest=taskq after the reaper exists; kern_prot.c: proc0's credentials (crget, cr_ngroups = 1) are real; M7b: mbinit runs (followed by selftest mbufs under feature qemu), mbcpuinit runs; M7b: config_init, the config_pending wait (tsleep on config_pending) and config_process_deferred_mountroot run (subr_autoconf.c); kern_descrip.c: filedesc_init runs, process 0 gets fdinit() as ps_fd/p_fd, start_init installs the console stand-in (dev/consfile.rs) at descriptors 0, 1 and 2 before the exec, where init(8) would open /dev/console; kern_sig.c: sigacts0, signal_init, siginit(&sigacts0), process 0's ps_sigacts; start_init clears init's ps_sigflags; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot; M8: pty, NPTY 16), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: tty_init runs (tty.c); M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; ffs: rootvp and swapdev_vp (AtomicPtr with rootvp()/set_rootvp() and swapdev_vp()/set_swapdev_vp()), set by ffs_mountroot; M8: disk_init runs (subr_disk.c), rd(4) attaches from pdevinit and selftest rd_check (feature qemu) opens rd0a through bdevsw and reads the ffs superblock right after; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M7b: ifinit, softnet_init and softnet_percpu run (net/if.c), the pseudo-devices attach from machine::autoconf::pdevinit() (the ioconf.rs tables: loop, so lo0 attaches at boot), pdevinit_done is an atomic flag; vfs stage 1: vfsinit runs; mountroot (systm.h's MOUNTROOT, NULL: setroot is subr_disk.c) is checked where the C does: with none, main prints 'cannot mount root: no root file system' instead of panicking and goes on without rootvnode (init still execs its boot module); with one, MNT_ROOTFS, VFS_ROOT into rootvnode and the current directories of process 0 and init as in C; check_console looks /dev/console up with namei and warns ('warning: /dev/console does not exist' in smoke); M7b IPv4: rtable_init before the pseudo-devices and domaininit after them (inetdomain, routedomain); selftest ping (feature qemu) after the taskq selftest; vfs stage 2: lf_init; the cleaner (buf_daemon) and update (syncer_thread) kthreads, recorded in cleanerproc/syncerproc; aiodoned and zerothread reported; sys_pipe.c: pipe_init runs; M8: start_init is the C's (the argument page at USRSTACK - PAGE_SIZE, the boot flags and path copied out, sys_execve of each initpaths[] entry), then exec_image of the init boot module with the same arguments while no root file system exists; init_exec is not needed (exec_maxhdrsz is a const fn); uvmpd_tune where the page daemon would start; M8: futex_init; M8: start_periodic_resettodr; M8: diskconf runs (machine::autoconf::diskconf, setroot); with a ramdisk the root is mounted from rd0a and start_init execs OpenBSD's /sbin/init from it, without one main still says it cannot mount root and execs the init boot module; sockets: soinit runs; domaininit initialises unixdomain too; kern_event.c: kqueue_init and kqueue_init_percpu are called; M9b: CRYPTO (GENERIC's option) is configured: crypto_init and swcr_init run after the pseudo-devices, wg attaches from pdevinit; M9d: NSTOEPLITZ: stoeplitz_init runs before the pseudo-devices; pf and pflog attach from pdevinit; M10e: main calls nfs_init (nfs_subs.rs) before vfsinit under nfsserver or nfsclient, as the C; M11a: KERNEL_LOCK_INIT and KERNEL_LOCK (sys::systm functions, nothing without MULTIPROCESSOR) and cpu_boot_secondary_processors (MULTIPROCESSOR) in their places; M11a: smr_startup, smr_startup_thread, start_init's KERNEL_UNLOCK before init's first return to user mode; with MULTIPROCESSOR and qemu `selftest: N cpus running` after cpu_boot_secondary_processors (selftest=kthread boots the APs itself first); pool_gc_pages (MULTIPROCESSOR) reported until the per-CPU pool caches; M13 (vmx): the qemu network self-test (selftest::ping_gateway) runs after cpu_boot_secondary_processors and the per-CPU checks, so intr_barrier reaches queue interrupts on the APs; M16d: random_start(boothowto & RB_GOODRANDOM) is called (was an unported! report); __guard_local is GUARD_LOCAL (export_name __guard_local) in .openbsd.randomdata, read by random_start; N3.5 S2: LZ's static VMSPACE0 (vmspace0) is gone: process 0's vmspace is an item of vmsppl made by kernel::vm::map::uvmspace_alloc_kernel (the C's uvmspace_init(&vmspace0, pmap_kernel(), ..)), held by PROCESS0's ps_vmspace; the removal of Limine (2026-11-26, the user): INIT_MODULE and set_init_module are deleted with Limine's boot modules: start_init tries only the initpaths (init is /sbin/init on the root; without a root it panics no init); no [[module.fn]] rows: no redesigned module lists sys/kern/init_main.rs, so lz check asks for none and an adapted module holds none (P5); their rows come with init_main's redesign at N9; N7.boot9: boothowto is the kernel's (kernel::base::reboot::BOOTHOWTO, which its boot(9) stores), re-exported here under its path for bsd's readers; N7.13: __guard_local (GUARD_LOCAL) moved to hal::mem::randomdata, which lists init_main.rs for it; random_start asks guard_filled"
 
 [[module]]
 rust = "sys/hal/mem/galloc.rs"
@@ -27690,10 +27632,6 @@ status = "redesigned"
 license = "none"
 notes = "N9.13: the clock (clock_check, clockintr_percpu)"
 
-[[extra]]
-rust = "sys/bsd/kern/unported.rs"
-reason = "project helper: unported!(name) prints the gap once and yields ENOSYS (scope-and-stubs.md)"
-
 [[module]]
 rust = "sys/frozen/sys/staticcell.rs"
 lz = ["sys/lib/libkern/staticcell.rs"]
@@ -34437,6 +34375,68 @@ kind = "dropped"
 reason = "the drop of the PoolBox that dma_alloc returns"
 
 [[module]]
+rust = "sys/kernel/base/param.rs"
+crate = "kernel"
+lz = ["sys/conf/param.rs"]
+status = "redesigned"
+notes = "N9.6: maxprocess, maxthread, utc_offset and fscale are where they are used (maxfiles since N9.7, bufcachepercent and bufpages since N5.1); N9.14: the rest, what main hands over, in the kernel: hz, tick, tick_nsec and initialvnodes are constants, nmbclust a word"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXUSERS"
+native = ["sys/kernel/proc/mod.rs::MAXUSERS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::NPROCESS"
+native = ["sys/kernel/proc/mod.rs::NPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXPROCESS"
+native = ["sys/kernel/proc/mod.rs::MAXPROCESS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXTHREAD"
+native = ["sys/kernel/proc/mod.rs::MAXTHREAD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::MAXFILES"
+native = ["sys/kernel/file/mod.rs::MAXFILES"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::UTC_OFFSET"
+native = ["sys/kernel/time/mod.rs::UTC_OFFSET"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::FSCALE"
+native = ["sys/kernel/base/sysctl.rs::FSCALE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::BUFCACHEPERCENT"
+native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT_DEFAULT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::BUFPAGES"
+native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufcachepercent"
+native = ["sys/kernel/fs/bio.rs::BUFCACHEPERCENT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/conf/param.rs::bufpages"
+native = ["sys/kernel/fs/bio.rs::BUFPAGES"]
+kind = "moved"
+
+[[module]]
 rust = "sys/kernel/base/pool.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_pool.rs"]
@@ -34448,7 +34448,7 @@ rust = "sys/kernel/base/init.rs"
 crate = "kernel"
 lz = ["sys/kern/init_main.rs"]
 status = "redesigned"
-notes = "N9.8: start_init, check_console and initpaths[] out of bsd's init_main.rs, generic over ProcGlue; fork.rs's thread_start calls start_init (ProcGlue::start_init is gone); start_init_exec is private to init_may_exec (main's store and wakeup) and the wait; the boot flags are a parameter of init_args. main and the rest of init_main.c stay bsd's until N9.14; N9.14: the boot's registrations, bsd's hal_bridges_first and hal_bridges_register (kern/hal_bridges.rs, this repository's own file), as register_early and register_late over Kern"
+notes = "N9.8: start_init, check_console and initpaths[] out of bsd's init_main.rs, generic over ProcGlue; fork.rs's thread_start calls start_init (ProcGlue::start_init is gone); start_init_exec is private to init_may_exec (main's store and wakeup) and the wait; the boot flags are a parameter of init_args. N9.14: the boot's registrations, bsd's hal_bridges_first and hal_bridges_register (kern/hal_bridges.rs, this repository's own file), as register_early and register_late over Kern; main itself, as it was, with start (the image's one call: the two groups around initarm, the abi line) and AbiInfo, what the image says of the ABI; the tpm(4) arm of main, amd64's, went to N10 with its driver"
 [[module.fn]]
 lz = "sys/kern/init_main.rs::start_init_args"
 native = ["init_args"]
@@ -40657,7 +40657,7 @@ reason = "decision 42, phase 1: host microbenchmarks of kernel::vm's hot paths (
 [[module]]
 rust = "sys/kernel/base/prf.rs"
 crate = "kernel"
-lz = ["sys/kern/subr_prf.rs", "sys/sys/tprintf.rs"]
+lz = ["sys/kern/subr_prf.rs", "sys/sys/tprintf.rs", "sys/kern/unported.rs"]
 status = "redesigned"
 notes = "N9.11: printf(9) and log(9)'s printers, 0 unsafe: KernPrintf<G> (the implementation of hal::prf's slot, for the instance's glue until N9.8), kprintf over core::fmt with the C's destinations TOCONS, TOTTY and TOLOG, kputchar under kprintf_mutex, db_printf without a glue, Str and Bitmask (%s, %b), snprintf (log.rs's copy merged); the debugger is the kernel's own, called by name (N9.11b: DdbOut and set_ddb_out are gone); what panic(9) does after hal keeps the message is base/panic.rs. N3.3 fix-up: unported!(name) for the kernel crate (once per site, yields ENOSYS; scope-and-stubs.md). N6.7a0 (D-4): tprintf_open, tprintf and tprintf_close and tprintf.h's tpr_t (Tpr<G>)"
 

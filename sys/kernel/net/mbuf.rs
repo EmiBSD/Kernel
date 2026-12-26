@@ -1428,8 +1428,9 @@ static MBUF_PAGES: MbufPages = MbufPages;
 /// of `kp_dma_contig`).
 static NOCONSTRAINTS: AtomicBool = AtomicBool::new(false);
 
-/// \[a\] `nmbclust`: the limit on the number of mbuf clusters, `bsd`'s variable (`conf/param.c`'s,
-/// read by `kern.maxclusters` and pf), given by `mbinit`.
+/// \[a\] `nmbclust`: the limit on the number of mbuf clusters, `kernel::base::param`'s variable
+/// (`conf/param.c`'s, read by `kern.maxclusters` and pf), which `main` gives to `mbinit` and
+/// each test has of its own.
 static NMBCLUST: OnceStatic<&'static AtomicI64> = OnceStatic::new();
 
 impl Pooled for Mbuf {
