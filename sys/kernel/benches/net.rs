@@ -427,6 +427,7 @@ use kernel::net::unix::Unix;
 use kernel::net::wg_noise;
 use kernel::testutil;
 use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
+use sysdefs::netinet::ip::Ip;
 
 /// Ops per repetition.
 const OPS: usize = 100_000;
@@ -694,34 +695,6 @@ static MBUFS: BoxPool<[u8; MSIZE]> = BoxPool::new();
 
 /// The pool of `pool.get_put.sourced`: the same items, their pages from a source.
 static SOURCED: BoxPool<[u8; MSIZE]> = BoxPool::new();
-
-/// `struct ip` (netinet/ip.h): 20 bytes, its two 4-bit fields as one byte.
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct Ip {
-    ip_vhl: u8,
-    ip_tos: u8,
-    ip_len: u16,
-    ip_id: u16,
-    ip_off: u16,
-    ip_ttl: u8,
-    ip_p: u8,
-    ip_sum: u16,
-    ip_src: u32,
-    ip_dst: u32,
-}
-sysdefs::abi_pod!(Ip {
-    ip_vhl: u8,
-    ip_tos: u8,
-    ip_len: u16,
-    ip_id: u16,
-    ip_off: u16,
-    ip_ttl: u8,
-    ip_p: u8,
-    ip_sum: u16,
-    ip_src: u32,
-    ip_dst: u32
-});
 
 /// Where the header starts in the packet's bytes (an aligned offset: the C's `ETHER_ALIGN`
 /// puts the IP header on a 4-byte boundary).

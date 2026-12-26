@@ -47,6 +47,14 @@
 //! `sys/`. The reference tree must be at its pin with no local change under those two
 //! directories, since the release's headers are copied from that working tree.
 //!
+//! And one text per name on our side ([`REQUIRED`], [`copies`]): the headers whose names are
+//! `sysdefs`' are listed, each bound by a module and none bound without being listed, and no
+//! constant or type such a module binds to the header outside `_KERNEL` is defined again in
+//! `sys/kernel/`, `sys/hal/`, `sys/abi/` or `sys/entry/`. A `static` is the kernel's variable,
+//! not the header's name, and test code may write a value down to compare it. What has the
+//! name and is another thing is a row of [`HOMONYMS`] with its reason; a row that names
+//! nothing is an error.
+//!
 //! No side is taken at its word. A hole of ours, or a field called ours, that lies where the C
 //! has a member is an error (clang's list of each type's members says so, [`cover`]); so is a
 //! `rust` name the headers define, and a public item the scanner does not read. Every run prints
@@ -73,6 +81,219 @@ const EXPECTATIONS: &str = "sys/lib/sysdefs/check/arm64.rs";
 
 /// clang's name of the architecture's OpenBSD.
 const TARGET: &str = "aarch64-unknown-openbsd";
+
+/// The headers whose names the kernel takes from `sysdefs` alone. A header joins the list in
+/// the commit that binds it.
+const REQUIRED: &[&str] = &[
+    "dev/biovar.h",
+    "dev/efi/efi.h",
+    "dev/ic/nvmeio.h",
+    "dev/ipmi.h",
+    "dev/softraidvar.h",
+    "dev/usb/usb.h",
+    "dev/usb/usbcdc.h",
+    "dev/usb/usbhid.h",
+    "dev/vndioctl.h",
+    "dev/wscons/wsconsio.h",
+    "dev/wscons/wsdisplay_usl_io.h",
+    "dev/wscons/wsksymdef.h",
+    "dev/wscons/wsksymvar.h",
+    "machine/cpu.h",
+    "machine/disklabel.h",
+    "net/bpf.h",
+    "net/ethertypes.h",
+    "net/fq_codel.h",
+    "net/hfsc.h",
+    "net/if.h",
+    "net/if_arp.h",
+    "net/if_dl.h",
+    "net/if_enc.h",
+    "net/if_media.h",
+    "net/if_pflog.h",
+    "net/if_pflow.h",
+    "net/if_pfsync.h",
+    "net/if_types.h",
+    "net/if_vlan_var.h",
+    "net/if_wg.h",
+    "net/pfkeyv2.h",
+    "net/pfvar.h",
+    "net/route.h",
+    "netinet/icmp6.h",
+    "netinet/icmp_var.h",
+    "netinet/if_ether.h",
+    "netinet/igmp.h",
+    "netinet/igmp_var.h",
+    "netinet/in.h",
+    "netinet/in_var.h",
+    "netinet/ip.h",
+    "netinet/ip6.h",
+    "netinet/ip_ah.h",
+    "netinet/ip_divert.h",
+    "netinet/ip_esp.h",
+    "netinet/ip_icmp.h",
+    "netinet/ip_ipcomp.h",
+    "netinet/ip_ipip.h",
+    "netinet/ip_ipsp.h",
+    "netinet/ip_mroute.h",
+    "netinet/ip_var.h",
+    "netinet/tcp.h",
+    "netinet/tcp_fsm.h",
+    "netinet/tcp_var.h",
+    "netinet/udp.h",
+    "netinet/udp_var.h",
+    "netinet6/in6.h",
+    "netinet6/in6_var.h",
+    "netinet6/ip6_var.h",
+    "netinet6/mld6.h",
+    "netinet6/nd6.h",
+    "netinet6/raw_ip6.h",
+    "nfs/nfs.h",
+    "nfs/nfsproto.h",
+    "nfs/rpcv2.h",
+    "sys/_endian.h",
+    "sys/_time.h",
+    "sys/_types.h",
+    "sys/acct.h",
+    "sys/ataio.h",
+    "sys/audioio.h",
+    "sys/cdio.h",
+    "sys/dirent.h",
+    "sys/disk.h",
+    "sys/disklabel.h",
+    "sys/dkio.h",
+    "sys/endian.h",
+    "sys/errno.h",
+    "sys/event.h",
+    "sys/exec.h",
+    "sys/exec_elf.h",
+    "sys/fcntl.h",
+    "sys/filedesc.h",
+    "sys/filio.h",
+    "sys/fusebuf.h",
+    "sys/futex.h",
+    "sys/gpio.h",
+    "sys/intrmap.h",
+    "sys/ioccom.h",
+    "sys/kernel.h",
+    "sys/limits.h",
+    "sys/malloc.h",
+    "sys/mbuf.h",
+    "sys/mman.h",
+    "sys/mount.h",
+    "sys/mtio.h",
+    "sys/namei.h",
+    "sys/param.h",
+    "sys/pclock.h",
+    "sys/pipe.h",
+    "sys/pledge.h",
+    "sys/poll.h",
+    "sys/pool.h",
+    "sys/proc.h",
+    "sys/reboot.h",
+    "sys/resource.h",
+    "sys/sched.h",
+    "sys/scsiio.h",
+    "sys/select.h",
+    "sys/sensors.h",
+    "sys/siginfo.h",
+    "sys/signal.h",
+    "sys/socket.h",
+    "sys/sockio.h",
+    "sys/softintr.h",
+    "sys/stat.h",
+    "sys/swap.h",
+    "sys/syscall.h",
+    "sys/sysctl.h",
+    "sys/syslimits.h",
+    "sys/syslog.h",
+    "sys/termios.h",
+    "sys/time.h",
+    "sys/timetc.h",
+    "sys/tty.h",
+    "sys/ttycom.h",
+    "sys/ttydefaults.h",
+    "sys/types.h",
+    "sys/ucred.h",
+    "sys/uio.h",
+    "sys/un.h",
+    "sys/unistd.h",
+    "sys/uuid.h",
+    "sys/vmmeter.h",
+    "sys/wait.h",
+    "ufs/ufs/quota.h",
+    "uvm/uvmexp.h",
+];
+
+/// Where a name of a [`REQUIRED`] header may not be defined again.
+const READERS: &[&str] = &["sys/kernel", "sys/hal", "sys/abi", "sys/entry"];
+
+/// amd64's half of `hal` is frozen until N10 (decision 44).
+const FROZEN: &str = "sys/hal/arch/amd64/";
+
+/// Definitions of [`READERS`] that have the name of a header's and are another thing: the file,
+/// the names and what they are.
+const HOMONYMS: &[(&str, &[&str], &str)] = &[
+    (
+        "sys/hal/sync/rwlock.rs",
+        &["Key"],
+        "what a guarded cell is keyed to",
+    ),
+    (
+        "sys/kernel/dev/fdt/gpiokeys.rs",
+        &["Key"],
+        "a button of the device tree",
+    ),
+    (
+        "sys/kernel/dev/pci/azalia.rs",
+        &["VMIN"],
+        "the controller's minor version register",
+    ),
+    (
+        "sys/kernel/dev/rasops/rasops.rs",
+        &["Mode"],
+        "how a frame buffer's text is drawn",
+    ),
+    (
+        "sys/kernel/dev/rasops/rasops_masks.rs",
+        &["BIG_ENDIAN"],
+        "whether the target is",
+    ),
+    (
+        "sys/kernel/dev/usb/ukbd.rs",
+        &["KB_NONE"],
+        "ukbd.c's (kbd_t)-1, no layout, where wsksymdef.h's is 0",
+    ),
+    (
+        "sys/kernel/dev/usb/usb_subr.rs",
+        &["Dev"],
+        "a device of the bus",
+    ),
+    (
+        "sys/kernel/dev/vnd.rs",
+        &["Key"],
+        "the cipher's key schedule",
+    ),
+    (
+        "sys/kernel/fs/nfs/nfs_srvsubs.rs",
+        &["NODEV"],
+        "NFSERR_NODEV in the table of NFSv2's errors",
+    ),
+    (
+        "sys/kernel/net/pfkeyv2.rs",
+        &["Mode"],
+        "how a message's reply is made",
+    ),
+    (
+        "sys/kernel/netinet/ipsec_input.rs",
+        &["Stat"],
+        "which counter of a protocol",
+    ),
+    (
+        "sys/kernel/proc/resource.rs",
+        &["UWord"],
+        "a counter of struct tusage",
+    ),
+];
 
 /// Rust's keywords that are fine names in C: a field `type_` is the C's `type`.
 const KEYWORDS: &[&str] = &[
@@ -1086,6 +1307,120 @@ fn scan(dir: &Path) -> Result<(Vec<Module>, Vec<Unbound>)> {
         )
         .into())
     }
+}
+
+/// What is wrong with [`REQUIRED`] against the headers the modules of `sysdefs` name.
+fn required(bound: &[Module], required: &[&str]) -> Vec<String> {
+    let named: BTreeSet<&str> = (bound.iter())
+        .flat_map(|m| m.headers.iter().map(String::as_str))
+        .collect();
+    let listed: BTreeSet<&str> = required.iter().copied().collect();
+    let missing = (listed.difference(&named))
+        .map(|h| format!("<{h}> is in REQUIRED and no module of sysdefs binds it"));
+    let unlisted = (named.difference(&listed))
+        .map(|h| format!("<{h}> is bound by a module of sysdefs and is not in REQUIRED"));
+    missing.chain(unlisted).collect()
+}
+
+/// The constant or the type a line defines, public or not, at any depth.
+fn defined(line: &str) -> Option<&str> {
+    let mut l = line.trim_start();
+    if let Some(rest) = l.strip_prefix("pub") {
+        l = match rest.strip_prefix('(') {
+            Some(scope) => scope.split_once(')')?.1.trim_start(),
+            None => rest.strip_prefix(' ')?,
+        };
+    }
+    let (name, rest) = ["const ", "struct ", "enum ", "union ", "type "]
+        .iter()
+        .find_map(|p| decl(l, p))?;
+    // `const fn f()` is a function and `const _: () = ..` an assertion.
+    let constant = !l.starts_with("const ") || rest.starts_with(':');
+    (constant && name != "_").then_some(name)
+}
+
+/// The names the modules bind outside `_KERNEL`, each with its module. The constants of an
+/// inline module or of a type have a path of their own, and no bare name.
+fn header_names(bound: &[Module]) -> BTreeMap<&str, &str> {
+    let mut names = BTreeMap::new();
+    for m in bound {
+        let consts = m.consts.iter().filter(|k| {
+            !k.name.contains("::")
+                && !matches!(
+                    k.class,
+                    Class::Kernel
+                        | Class::KernelValue
+                        | Class::UncheckedKernel(_)
+                        | Class::Compound(_, _, true)
+                        | Class::Rust
+                )
+        });
+        names.extend(consts.map(|k| (k.name.as_str(), m.path.as_str())));
+        let types = m.types.iter().filter(|t| !t.kernel);
+        names.extend(types.map(|t| (t.rust.as_str(), m.path.as_str())));
+    }
+    names
+}
+
+/// The definitions of `files` (path and text, code zones only) that repeat a name of the
+/// headers, but the `homonyms`, and the homonyms that name nothing.
+fn copies(
+    bound: &[Module],
+    files: &[(String, String)],
+    homonyms: &[(&str, &[&str], &str)],
+) -> Vec<String> {
+    let names = header_names(bound);
+    let mut unused: BTreeSet<(&str, &str)> = (homonyms.iter())
+        .flat_map(|(path, names, _)| names.iter().map(move |n| (*path, *n)))
+        .collect();
+    let allowed = unused.clone();
+    let mut errors = Vec::new();
+    for (path, text) in files {
+        let mut in_code = false;
+        for (n, line) in text.lines().enumerate() {
+            match line {
+                "/* <CODE> */" => in_code = true,
+                "/* </CODE> */" => in_code = false,
+                _ => {}
+            }
+            let Some(name) = defined(line).filter(|_| in_code) else {
+                continue;
+            };
+            let Some(module) = names.get(name) else {
+                continue;
+            };
+            if allowed.contains(&(path.as_str(), name)) {
+                unused.remove(&(path.as_str(), name));
+            } else {
+                errors.push(format!(
+                    "{path}:{}: `{name}` is defined again: it is sysdefs' ({module}); import it, \
+                     or give what is another thing another name or a row of HOMONYMS",
+                    n + 1
+                ));
+            }
+        }
+    }
+    errors.extend(unused.iter().map(|(path, name)| {
+        format!("HOMONYMS: {path} defines no `{name}` of a header's name: the row goes")
+    }));
+    errors
+}
+
+/// The files of [`READERS`], amd64's apart: their paths and texts.
+fn readers(root: &Path) -> Result<Vec<(String, String)>> {
+    let mut files = Vec::new();
+    for dir in READERS {
+        crate::walk_rs(&root.join(dir), &mut files)?;
+    }
+    files.sort();
+    let mut read = Vec::new();
+    for file in files {
+        let path = file.strip_prefix(root)?.to_string_lossy().into_owned();
+        if !path.starts_with(FROZEN) {
+            read.push((path, fs::read_to_string(&file)?));
+        }
+    }
+    Ok(read)
 }
 
 /// A name as part of a C identifier.
@@ -2451,6 +2786,16 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
     )?;
     reference_is_the_pins(root)?;
     let (bound, unbound) = scan(&root.join(SYSDEFS))?;
+    let mut twice = required(&bound, REQUIRED);
+    twice.extend(copies(&bound, &readers(root)?, HOMONYMS));
+    if !twice.is_empty() {
+        return Err(format!(
+            "{} slips against one definition per name:\n  {}",
+            twice.len(),
+            twice.join("\n  ")
+        )
+        .into());
+    }
     let include = root.join("target/abi-headers/arm64/include");
     crate::manual::copy_headers(root, &include)?;
     let reference = root.join(crate::REFERENCE_DIR);
@@ -2768,6 +3113,67 @@ struct fix_head { u_int tag; u_int _pad; };
             ]
         );
         assert_eq!(m.our_types, ["FixOurs"]);
+    }
+
+    #[test]
+    fn the_headers_bound_are_the_ones_required() {
+        let bound = [module(&fixture()).unwrap()];
+        assert!(required(&bound, &["sys/fix.h"]).is_empty());
+        let errors = required(&bound, &["sys/gone.h"]);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].starts_with("<sys/gone.h> is in REQUIRED"));
+        assert!(errors[1].starts_with("<sys/fix.h> is bound"));
+        // The real list is in order, with no header twice.
+        assert!(REQUIRED.is_sorted_by(|a, b| a < b));
+    }
+
+    #[test]
+    fn a_header_s_name_defined_again_is_an_error() {
+        let bound = [module(&fixture()).unwrap()];
+        let file = |code: &str| {
+            let text = format!(
+                "/* <CODE> */\n{code}\n/* </CODE> */\n/* <TESTS> */\nconst FIX_MAX: u8 = 1;\n"
+            );
+            [("sys/kernel/a.rs".to_string(), text)]
+        };
+        for copy in [
+            "const FIX_MAX: usize = 9;",
+            "pub const FIX_MAX: usize = 9;",
+            "    pub(crate) const FIX_NEG: i32 = -2;",
+            "pub(in crate::net) struct Fix {",
+            "enum FixKind {",
+            "pub type FixT = u32;",
+        ] {
+            let errors = copies(&bound, &file(copy), &[]);
+            assert_eq!(errors.len(), 1, "{copy}: {errors:?}");
+            assert!(errors[0].starts_with("sys/kernel/a.rs:2: "), "{errors:?}");
+        }
+        for fine in [
+            // The kernel's variable, a function, an assertion, a longer name, a use of it.
+            "static FIX_MAX: AtomicU32 = AtomicU32::new(9);",
+            "pub const fn FIX_MAX() -> usize {",
+            "const _: () = assert!(FIX_MAX == 9);",
+            "const FIX_MAXIMUM: usize = FIX_MAX;",
+            "use sysdefs::net::fix::FIX_MAX;",
+            // What the header keeps for the kernel, and what is sysdefs' own.
+            "const FIX_KERNEL: u32 = 3;",
+            "const FIX_OURS: u32 = 4;",
+        ] {
+            assert_eq!(copies(&bound, &file(fine), &[]), [""; 0], "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_homonym_has_its_row_and_a_row_its_homonym() {
+        let bound = [module(&fixture()).unwrap()];
+        let text = "/* <CODE> */\nstruct Fix;\n/* </CODE> */\n".to_string();
+        let files = [("sys/kernel/a.rs".to_string(), text)];
+        let row: (&str, &[&str], &str) = ("sys/kernel/a.rs", &["Fix"], "a repair");
+        assert!(copies(&bound, &files, &[row]).is_empty());
+        let elsewhere = ("sys/kernel/b.rs", row.1, row.2);
+        let errors = copies(&bound, &files, &[elsewhere]);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[1].contains("sys/kernel/b.rs defines no `Fix`"));
     }
 
     #[test]

@@ -24582,6 +24582,41 @@ lz = ["sys/ufs/ext2fs/ext2fs_dir.rs"]
 status = "redesigned"
 notes = "N5.6c1: <ufs/ext2fs/ext2fs_dir.h> in the kernel with LZ's shape (the entries read and written as little-endian bytes at their offsets, no unsafe)"
 
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_FIFO"
+native = ["E2DT_FIFO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_CHR"
+native = ["E2DT_CHR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_DIR"
+native = ["E2DT_DIR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_BLK"
+native = ["E2DT_BLK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_REG"
+native = ["E2DT_REG"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_LNK"
+native = ["E2DT_LNK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/ufs/ext2fs/ext2fs_dir.rs::DT_SOCK"
+native = ["E2DT_SOCK"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/kernel/fs/ufs/ext2fs/ext2fs_extents.rs"
 crate = "kernel"

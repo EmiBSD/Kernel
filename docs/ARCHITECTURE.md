@@ -444,6 +444,12 @@ header text is OpenBSD's own, kept, and each definition here is proved equal to 
   the headers say. A public item with no binding, one the command does not read, or a row that
   names nothing, stops both.
 
+A name has one definition on our side too (N9.0.10b). `REQUIRED` in `tools/xtask/src/abiheaders.rs`
+lists the headers whose names are `sysdefs`'; the command fails when one of them is not bound, when a
+bound one is not listed, and when `sys/kernel/`, `sys/hal/` (amd64's half apart, until N10), `sys/abi/`
+or `sys/entry/` defines again, outside test code, a constant or a type that a module binds outside
+`_KERNEL`. What only shares the name is a row of `HOMONYMS` with its reason.
+
 What our side says it leaves out is asked of the C too. clang's own list of each type's members
 (`-fdump-record-layouts`) shows a member under a hole, or under a field called ours, and places the
 bit-fields an integer here holds; a name called ours, or the kernel's alone, must not be in the
