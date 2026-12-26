@@ -1808,14 +1808,6 @@ pub fn memory() -> MutexGuard<'static, ()> {
     }
 }
 
-/// Whether this test holds [`MEMORY`], for a reset that takes off what the other tests left
-/// running under it.
-pub fn holds_memory() -> bool {
-    let holder = lock(&HOLDER);
-    *holder == Some(std::thread::current().id())
-        && matches!(MEMORY.try_lock(), Err(std::sync::TryLockError::WouldBlock))
-}
-
 /// The crypto tests' turn: crypto(9)'s driver table and the software driver's sessions are the
 /// process's (`kernel::crypto::crypto::crypto_test_reset` forgets them under it). Taken after
 /// [`MEMORY`] by a test that takes both.
@@ -2250,13 +2242,6 @@ pub fn set_copy_kernel(on: bool) {
         install();
     }
     COPY_KERNEL.with(|c| c.set(on));
-}
-
-/// Records the call of a hot hook of this thread's test glues while [`file_log_on`].
-pub fn hook_log(what: &str) {
-    if file_log_on() {
-        file_log_push(std::string::String::from(what));
-    }
 }
 
 /// Whether this thread's test glues record their hot hooks (`knote_fdclose`): on for the tests,
