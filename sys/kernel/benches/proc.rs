@@ -697,14 +697,6 @@ fn main() {
         listed.join_locked(&mut g, lt.as_pin());
         listed.set_main_locked(&mut g, lt);
     }
-    static VERS: kernel::base::vers::Vers = kernel::base::vers::Vers {
-        ostype: "EmiBSD",
-        osrelease: "8.0",
-        osversion: "GENERIC#0",
-        version: "EmiBSD 8.0",
-        codename: "",
-    };
-    let _ = kernel::base::vers::set(&VERS);
     let ubuf = testutil::USER_BASE + 0x7000;
     benches.push(Bench {
         name: "prim.copyout-int",

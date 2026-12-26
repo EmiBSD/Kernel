@@ -28,12 +28,11 @@ paths = [
     # `unsafe` may live under v2; listed here so the v1 tool counts it as core until the
     # crate groups of unsafe-report v2 (N2.4) replace this file.
     "sys/hal/**",
-    # The crate that classifies a trap from userland (decisions 56 and 58): the module whose one
-    # item exports the symbol hal's assembly calls, #[unsafe(no_mangle)], its only `unsafe`.
+    # The crate by which hal's assembly enters Rust above it (decisions 56, 58 and 75): two files,
+    # each with one item that exports a symbol hal's assembly calls, #[unsafe(no_mangle)], its only
+    # `unsafe`: a trap from userland (entry_user_trap) and the boot (kernel_start).
     "sys/entry/arch/arm64/trap.rs",
-    # The kernel image (decision 74): the attribute that exports kernel_start, the function hal's
-    # _start calls, its only `unsafe`.
-    "sys/stand/main.rs",
+    "sys/entry/boot.rs",
     # Boot: the boot loaders, separate binaries that run before the kernel.
     "sys/boot/**",
 ]

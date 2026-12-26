@@ -107,8 +107,8 @@
 //!   words. `SCHED_LOCK_INIT`, `smr_startup`, `tslp_init`, `sleep_queue_init` and `init_exec`
 //!   have nothing left to run (statics and constants made whole). The first list inserts take
 //!   the kernel lock for a moment, for the lists are its.
-//! - The image's crate gives the kernel what it cannot name, as values: the facts of the table
-//!   of system calls ([`AbiInfo`]) and the build's strings (`kernel::base::vers::Vers`).
+//! - The crate above gives the kernel what it cannot name, as a value: the facts of the table
+//!   of system calls ([`AbiInfo`]).
 //! - `start_init` (N9.8) was `bsd`'s, reached through a method of the processes' glue; it is a
 //!   function over the glue, which `kernel::proc::fork`'s first step of process 1 calls.
 //! - `start_init_exec`, a word that `main` stores and wakes, is private to [`init_may_exec`]
@@ -146,7 +146,6 @@ use crate::base::param::{INITIALVNODES, NMBCLUST, TICK, TICK_NSEC};
 use crate::base::prf::{KernPrintf, Str, printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::task::taskq_init;
-use crate::base::vers::{self, Vers};
 use crate::ddb::machine::KernDebugger;
 use crate::dev::arm64::autoconf::{KERN_CONFIG, cpu_configure, diskconf, ioconf};
 use crate::dev::autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
@@ -224,8 +223,8 @@ fn register_early() {
 }
 
 /// The second group (the module docs), once, before `main()`: what `fork` returns in a child is
-/// the ABI's, `child`, and `vers` says who the image is. A second call changes nothing.
-fn register_late(child: ChildReturn, vers: &'static Vers) {
+/// the ABI's, `child`. A second call changes nothing.
+fn register_late(child: ChildReturn) {
     let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
     // What hal's pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
     // before the first of either.
@@ -239,8 +238,6 @@ fn register_late(child: ChildReturn, vers: &'static Vers) {
     // The device switch (the machine's cdevsw[] and bdevsw[]) for the special files, before the
     // first device vnode (cdevvp of the console, the root's bdevvp).
     let _ = crate::dev::arm64::conf::conf_init();
-    // The system's identity, for the `kern.*` strings of sysctl(2) and the boot's banner.
-    let _ = vers::set(vers);
 }
 
 /// What the kernel takes from the crate of the system calls, which it never names (decision 52):
@@ -257,7 +254,7 @@ pub struct AbiInfo {
 /// The kernel's start: the image's first function calls it with what the loader left, on the
 /// boot CPU and its boot stack. `initarm` between the two groups of registrations, a line about
 /// the system calls, and [`main`], which never returns.
-pub fn start(args: LoaderArgs, abi: &'static AbiInfo, vers: &'static Vers) -> ! {
+pub fn start(args: LoaderArgs, abi: &'static AbiInfo) -> ! {
     register_early();
     // boot(8) passes only its flags: a self-test word is the preset the image builder wrote
     // into this kernel file (`xtask efiboot-image --selftest`).
@@ -268,7 +265,7 @@ pub fn start(args: LoaderArgs, abi: &'static AbiInfo, vers: &'static Vers) -> ! 
         // and under feature `qemu` on the emulator's error output (`hal::boot::early_write`).
         kpanic(format_args!("{why}"));
     }
-    register_late(abi.child_return, vers);
+    register_late(abi.child_return);
     printf(format_args!(
         "abi: {} syscalls, {} native\n",
         abi.syscalls, abi.native

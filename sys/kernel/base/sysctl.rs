@@ -81,7 +81,7 @@
 //! - N9.6: the variables of `conf/param.c` are where they are used: `maxprocess` and
 //!   `maxthread` in `kernel::proc`, `utc_offset` in `kernel::time`, `physmem` in
 //!   `kernel::vm::page`; `ncpus` is here, with `ncpusfound`, and cpu(4) counts it. The
-//!   version strings and the machine's name are [`vers`]'s, which the image hands over once.
+//!   version strings are [`vers`]'s.
 //! - The vslock rule is the dispatcher's data, not a node's property: which top-level trees
 //!   are vslocked (`vm`, `vfs`, `machdep`, `ddb`; not `kern`, `hw`, `net`), which `kern`
 //!   leaves and directories are served without the lock and which inside it (`kern_sysctl`
@@ -1157,10 +1157,10 @@ fn kern_leaf_unlocked<G: ProcGlue>(
             }
         }
         // KERN_ALLOWDT: NDT is 0.
-        KERN_OSTYPE => rdstring(req, vers::get().ostype.as_bytes()),
-        KERN_OSRELEASE => rdstring(req, vers::get().osrelease.as_bytes()),
-        KERN_OSVERSION => rdstring(req, vers::get().osversion.as_bytes()),
-        KERN_VERSION => rdstring(req, vers::get().version.as_bytes()),
+        KERN_OSTYPE => rdstring(req, vers::OSTYPE.as_bytes()),
+        KERN_OSRELEASE => rdstring(req, vers::OSRELEASE.as_bytes()),
+        KERN_OSVERSION => rdstring(req, vers::OSVERSION.as_bytes()),
+        KERN_VERSION => rdstring(req, vers::VERSION.as_bytes()),
         KERN_NUMVNODES => crate::fs::subr::NumvnodesNode::<G>::NODE.sysctl(&[], req),
         KERN_BOOTTIME => rdstruct(req, crate::time::tc::microboottime().as_bytes()),
         KERN_HOSTID => int(req, &HOSTID),
@@ -3344,12 +3344,6 @@ mod tests {
         );
     }
 
-    /// The system these tests are, said once per process.
-    fn named() {
-        // vers's own test may have said it already, the same one.
-        let _ = vers::set(&vers::tests::TEST);
-    }
-
     /// `sysctl(2)` with the name `mib` (put at `at`), the old buffer `old` (room `len`, put
     /// at `at + 0x80`) and the new value `new`: the error and the length given back.
     fn sysctl(
@@ -3384,7 +3378,6 @@ mod tests {
     fn the_socket_and_mbuf_leaves_are_the_kernels() {
         // The page system's guard, as the registry's test: its range of the user memory.
         let _mem = testutil::pages_reset();
-        named();
         let (_pr, p) = caller(4802, 0);
         let at = testutil::USER_BASE + 0x5800;
         let old = at + 0x100;
@@ -3416,7 +3409,6 @@ mod tests {
         // uvmpd_tune never runs), so a concurrent test's wired pages made its EFAULT below an
         // ENOMEM.
         let _mem = testutil::pages_reset();
-        named();
         let (_pr, p) = caller(4800, 0);
         let at = testutil::USER_BASE + 0x5800;
         let old = at + 0x100;
@@ -3563,7 +3555,6 @@ mod tests {
 
     #[test]
     fn machdep_and_ddb_are_locked() {
-        named();
         let (_pr, p) = caller(4900, 0);
         let at = testutil::USER_BASE + 0x5c00;
         // machdep: the machine's own tree (12 is arm64's `machdep.lidaction`, an `int`, whose
@@ -3675,7 +3666,6 @@ mod tests {
 
         let _g = testutil::bufcache_install(1 << 20, 64);
         crate::dev::disk::disk_test_reset();
-        named();
         setup();
         let out = testutil::USER_BASE + 0x5e00;
         let sd0 = Disk::new(b"sd0", 0);
@@ -3832,7 +3822,6 @@ mod tests {
 
     #[test]
     fn hw_nodes_without_hardware() {
-        named();
         let (_pr, p) = caller(5100, 0);
         let out = testutil::USER_BASE + 0x5f00;
         let mut len = 4;
@@ -3887,7 +3876,6 @@ mod tests {
     /// The identity: EmiBSD 8.0, whose revision is the `OpenBSD` date that programs test.
     #[test]
     fn the_system_reports_emibsd_8_0() {
-        named();
         let (_pr, p) = caller(5200, 1000);
         let ask = |name: &[i32], room: usize| {
             let mut len = room;
@@ -3895,7 +3883,10 @@ mod tests {
         };
         assert_eq!(ask(&[KERN_OSTYPE], 32), Ok(b"EmiBSD\0".to_vec()));
         assert_eq!(ask(&[KERN_OSRELEASE], 32), Ok(b"8.0\0".to_vec()));
-        assert_eq!(ask(&[KERN_OSVERSION], 32), Ok(b"GENERIC#0\0".to_vec()));
+        assert_eq!(
+            ask(&[KERN_OSVERSION], 32),
+            Ok([vers::OSVERSION.as_bytes(), b"\0"].concat())
+        );
         assert_eq!(ask(&[KERN_OSREV], 4), Ok(202_610i32.to_ne_bytes().to_vec()));
         // PTRACE is not configured: kern.global_ptrace is nobody's.
         assert_eq!(ask(&[KERN_GLOBAL_PTRACE], 4), Err(Errno::EOPNOTSUPP));
@@ -3905,7 +3896,7 @@ mod tests {
             kern_sysctl(&p, &[KERN_VERSION], &mut req(0, &mut len, 0, 0)),
             Ok(())
         );
-        assert_eq!(len, vers::tests::TEST.version.len() + 1);
+        assert_eq!(len, vers::VERSION.len() + 1);
         put(V, b"x\0");
         for id in [KERN_OSTYPE, KERN_OSRELEASE, KERN_OSVERSION, KERN_VERSION] {
             assert_eq!(
@@ -4056,7 +4047,6 @@ mod tests {
             KERN_TIMECOUNTER,
         ];
         let _mem = testutil::pages_reset();
-        named();
         let (_pr, p) = caller(5202, 0);
         // One byte of room: too little for every value.
         let kern = |name: &[i32]| kern_sysctl(&p, name, &mut req(V + 0x40, &mut 1, 0, 0));
@@ -4300,7 +4290,6 @@ mod tests {
     fn hw_model_answers_cpu_model() {
         // `sysctl_rdstring(.., cpu_model)`: the string the CPU driver set, its NUL counted;
         // cut to 63 bytes; the last write wins.
-        named();
         let (_pr, p) = caller(5101, 0);
         // Not 0x5f00: hw_nodes_without_hardware runs beside this and writes there.
         let out = testutil::USER_BASE + 0x5f40;

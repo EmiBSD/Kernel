@@ -22,16 +22,15 @@ kernel at N9", 2026-10-21); it follows this section and 0.8, never the reverse.
 ```mermaid
 flowchart TB
     L0["0 · USERLAND of OpenBSD<br/>binaries unchanged · ABI byte-identical"]
-    LE["1' · entry · sys/entry/ · linked into the kernel image (decisions 56 and 58)<br/>#![deny(unsafe_code)] · one #[allow(unsafe_code)] item, the exported symbol (unsafe 1, asm 0)<br/>classifies every trap from userland: the vector slot, then a closed match on the exception class · no state, nothing registered"]
+    LE["1' · entry · sys/entry/ · the kernel image, /bsd, and the one door by which hal's assembly enters Rust above it (decisions 56, 58 and 75)<br/>#![deny(unsafe_code)] · two #[allow(unsafe_code)] items, the exported symbols, each in its own file (unsafe 2, asm 0)<br/>a trap from userland: the vector slot, then a closed match on the exception class · the boot: one call of the kernel's start with the ABI's facts · no state, nothing registered"]
     L1["1 · abi · sys/abi/ · linked into the kernel image (decision 47)<br/>#![forbid(unsafe_code)] · 0 unsafe · translation only, no logic<br/>syscall table (Native | Legacy) · bytes ⇄ the kernel's types · errno from Result"]
     L2["2 · kernel · sys/kernel/<br/>#![forbid(unsafe_code)] at the root · 0 unsafe, the compiler refuses one<br/>every decision of the OS · kernel::api: one function per syscall, abi's only door (decision 52)<br/>bridge traits for what has not moved yet (bridges.toml → 0 at N9)"]
     L3["3 · hal · sys/hal/ · the ONLY unsafe blocks and assembly · hal_ceiling lowered to the count at each close (35 at N2, 100 at N3), raised only by the user<br/>hardware moved from LZ by owner: the pmaps behind hal::Pmap (N3.1), then arch/amd64, arch/arm64, machine, arch/host<br/>runtime written new: Mutexed, Rwlocked, SharedRwlock + Guarded, TypedPool/PoolArc/PoolBox, MBox, MArray, KmBuf, MappedBytes, OnceStatic, List/Tree and their owned forms, UserPtr + abi_pod!, PerCpu, Refcnt, Smr, Mmio, DmaBuf<br/>the registry, the vectors, the register save and restore, the exit gate: all the assembly"]
     L4["4 · hardware · QEMU amd64 / arm64, real machines"]
     L0 -->|"trap: svc, fault, interrupt"| L3
-    L3 -->|"one link-time symbol, from hal's assembly"| LE
-    L3 -->|"kernel_start, once, from _start (decision 74)"| B
-    LE -->|"a system call"| L1
-    LE -->|"kernel::trap: fault, signal, the work before the return"| L2
+    L3 -->|"two link-time symbols, from hal's assembly: entry_user_trap, and kernel_start once, from _start"| LE
+    LE -->|"a system call · two constants, for the boot"| L1
+    LE -->|"kernel::trap: fault, signal, the work before the return · kernel::base::init::start, once"| L2
     LE -->|"interrupt · the exit token"| L3
     L1 -->|"kernel::api, one function per syscall"| L2
     L1 -->|"hal::syscall's types"| L3
@@ -45,17 +44,14 @@ flowchart TB
     L2 -->|"primitives"| C
     C -->|"the wipe, nothing else"| L3
     C -->|"data"| S
-    B["stand · sys/stand/ · the kernel image, /bsd (decision 74, N9.14)<br/>#![deny(unsafe_code)] · 1 unsafe, the attribute that exports kernel_start<br/>links the four crates · gives the kernel the ABI's facts and the build's strings · no logic, no state, held by entry-check"]
-    B -->|"kernel::base::init::start, once"| L2
-    B -->|"two constants"| L1
-    B -->|"extern crate, so that it is linked"| LE
 ```
 
 The arrows go down only, but for two. A trap from userland enters `hal`'s vectors
 (assembly) and `hal`'s four EL0 handlers `bl` one symbol of `entry`, resolved when the image
 is linked, which `hal` never stores (decision 56 as amended by decision 58, `docs/ENTRY.md`).
-The other arrow up is the boot's: `hal`'s `_start` ends with a `bl` to `kernel_start`, the image's
-first function (decision 74), before which nothing can be registered.
+The other arrow up is the boot's: `hal`'s `_start` ends with a `bl` to `kernel_start` (decision 74),
+before which nothing can be registered. It is `entry`'s too, in a file of its own (decision 75), so
+both arrows end in one crate.
 A trap goes on `entry` -> `abi` -> `kernel` -> `hal` (decision 52). `entry` classifies and calls
 down: `abi` for a system call, `kernel::trap` for a fault, a signal and the work before the
 return, `hal` for an interrupt, and it returns the exit token `hal`'s gate gave the kernel.
@@ -70,9 +66,8 @@ sequenceDiagram
     participant K as kernel
     participant E as entry
     participant A as abi (linked in)
-    participant B as stand (the image)
-    HAL->>B: _start: bl kernel_start (the LoaderArgs)
-    B->>K: kernel::base::init::start (the ABI's facts and the build's strings)
+    HAL->>E: _start: bl kernel_start (the LoaderArgs)
+    E->>K: kernel::base::init::start (the ABI's facts)
     K->>HAL: register_early, initarm, register_late (dyn Trait in OnceStatic), then main
     Note over HAL: abi registers nothing. From here every trap from userland: hal's vectors save the registers and bl entry_user_trap (no pointer)
     HAL->>E: the Arrival and the vector slot
@@ -83,16 +78,16 @@ sequenceDiagram
 ```
 
 
-Dependencies, one direction: `stand → entry → abi → kernel → hal`, and every one of
-these crates `→ sysdefs` (decision 54, the user, 2026-11-26: the basic types in one leaf crate under every
+Dependencies, one direction: `entry → abi → kernel → hal`, and each of the last three
+`→ sysdefs` (decision 54, the user, 2026-11-26: the basic types in one leaf crate under every
 layer, instead of each layer inventing its own; `abi` names it freely, and `hal` holds only mechanism);
-`entry → abi, kernel, hal` (calls down only; nothing depends on `entry` but the image crate, and `hal`
-reaches it by the one link-time symbol, never by a dependency);
+`entry → abi, kernel, hal` (calls down only; nothing depends on `entry`, which is a binary, and `hal`
+reaches it by the two link-time symbols, never by a dependency);
 `abi` calls the kernel directly, and only through `kernel::api`, one function per system
 call (decision 52: the `KernelApi` table of `hal::api`, needed while `abi` was a loadable
-module, is gone, so a system call is a direct call where it was an indirect one). Only the
-image crate names `abi` and `entry` (`stand`, `sys/stand/`; `bsd` until N9.14); `kernel`
-and `hal` never name `abi` or `entry`, and nothing names `bsd` or `stand`. Arrows up exist only as
+module, is gone, so a system call is a direct call where it was an indirect one). Only
+`entry` names `abi`, and nothing names `entry` (decision 75; the image was `bsd` until N9.14 and
+`stand` until N9.14b); `kernel` and `hal` never name `abi`, and nothing names `bsd`. Arrows up exist only as
 registrations that `kernel::base::init` makes before `main()` (0.2) and the two link-time calls,
 `entry_user_trap` and `kernel_start`.
 
@@ -103,12 +98,11 @@ registrations that `kernel::base::init` makes before `main()` (0.2) and the two 
 | `kernel` | `sys/kernel/` | **0**, `#![forbid(unsafe_code)]` at the root: the compiler refuses any | every decision the operating system makes: memory (vm), processes, scheduler, signals, descriptors, kqueue, pipes, VFS and the file systems, the network stack, the drivers' logic, crypto, pf, pledge, unveil, exec. Its own types, ownership first, no C shape |
 | `sysdefs` | `sys/lib/sysdefs/` | **0**, `#![forbid(unsafe_code)]` at the root; depends on nothing | OpenBSD's basic types, constants and `#[repr(C)]` ABI structures (what was `hal::sys`, 72 modules), `AbiPod` and `abi_pod!` (`pod`), the page geometry (`param`): data shapes only, no logic, no state; the byte views of them (`bytes_of`, `pod_from_bytes`, `AbiBytes`, `hal::sysbytes`) are `hal`'s, because a reinterpretation of bytes is `unsafe` |
 | `crypto` | `sys/lib/crypto/` (decision 59, U5 and U6; built by N8.1) | **0**, `#![forbid(unsafe_code)]` at the root; depends on `sysdefs`, `libkern` and, for the wipe alone, `hal` | the cryptographic primitives, one copy for crypto(9), IPsec, WireGuard, softraid and TCP's signatures: ciphers, hashes, MACs, the AEAD and curve25519, grouped `cipher/ hash/ mac/ aead/ dh/`, with their vectors; no state, no allocation, no dispatch (the framework and `xform` are `kernel`'s); every secret wiped through `hal::mem::explicit_bzero` or `explicit_bzero_pod`, never `black_box` |
-| `entry` | `sys/entry/`, linked into the kernel image (decisions 56 and 58, 2026-11-27) | **1**, `asm` **0**: `#![deny(unsafe_code)]` at the root and one `#[allow(unsafe_code)]` item, the `#[unsafe(no_mangle)]` function `entry_user_trap(Arrival, UserVector) -> UserExit` that `hal`'s assembly calls; held by `unsafe-report --check` and `entry-check` | the door of userland: the classification of every trap from a user program, nothing else. A match on the vector slot and a closed match on the exception class, fixed when the kernel is built (the user's lock); it calls `abi` for a system call, `kernel::trap` for the rest of what a program can cause, `hal` for an interrupt. No assembly (the vectors and the register save and restore stay in `hal`), no state, no registration, no loop; the `unsafe` budget is `entry`'s own number, the one `unsafe` that is not in `hal` |
+| `entry` | `sys/entry/`, the kernel image, its binary `bsd` (decisions 56 and 58, 2026-11-27; the image and the boot, decision 75, 2026-12-26) | **2**, `asm` **0**: `#![deny(unsafe_code)]` at the root and two `#[allow(unsafe_code)]` items, the `#[unsafe(no_mangle)]` functions that `hal`'s assembly calls, `entry_user_trap(Arrival, UserVector) -> UserExit` in the trap's file and `kernel_start(LoaderArgs) -> !` in `boot.rs`; held by `unsafe-report --check` and `entry-check` | the one door by which `hal`'s assembly enters Rust above it, and what links the other crates into `/bsd`. For the boot, one call: `kernel::base::init::start` with the facts of the ABI's table, which `kernel` cannot name. For userland, the classification of every trap from a user program, nothing else. A match on the vector slot and a closed match on the exception class, fixed when the kernel is built (the user's lock); it calls `abi` for a system call, `kernel::trap` for the rest of what a program can cause, `hal` for an interrupt. No assembly (the vectors and the register save and restore stay in `hal`), no state, no registration, no loop; the `unsafe` budget is `entry`'s own number, the one `unsafe` that is not in `hal` |
 | `abi` | `sys/abi/`, linked into the kernel image (decision 47; the loadable module of decision 22 until the N5 close) | **0**, `#![forbid(unsafe_code)]` (the user allowed `unsafe` here; none is needed: `UserPtr` is safe) | OpenBSD's userland interface, byte-identical: the syscall table, the `#[repr(C)]` structs (`stat`, `kevent`, `sockaddr`, `kinfo_*`, ...), ioctl and sysctl encodings, errno (the constant headers through `hal`, decision 27). Translation only (decision 21): bytes to the kernel's types, one kernel entry point per syscall, the `Result` to an errno; no check on what a value means, no state |
 | `bsd` | `sys/bsd/` (the LZ tree, today's crate; `sys/` until 2026-11-26) | 10,196 in 1,069 files at the N3 close (`unsafe-report`, 2026-10-18; 10,583 in 1,103 at the N2 close, 10,604 in 1,161 before N2): 1,538 of them the hardware, the host double and the lists and trees that have not moved yet, the other 8,658 legacy (8,501 outside `unsafe-core.toml`) (a file counts as `hal` only once it compiles there), **0 files at N9** | what gets replaced. It keeps booting, running every smoke and `diff-openbsd` throughout; it links the crates and calls down into them; the kernel crate never calls it except through a registered bridge (0.3) |
-| `stand` | `sys/stand/`, the kernel image (decision 74, N9.14), its binary `bsd` | **1**, `asm` **0**: `#![deny(unsafe_code)]` at the root and one `#[allow(unsafe_code)]` item, `kernel_start`; held by `unsafe-report --check` and `entry-check` (S1 to S4) | what links the other crates into `/bsd` and what only it can say: the facts of the ABI's table and the build's strings, given to `kernel::base::init::start` as values; no logic, no state |
 
-The boot loaders (`sys/boot/`, LZ's `sys/stand`, `sys/lib/libsa` and `sys/arch/*/stand`, the kernel's own boot entry is the image's, `sys/stand/`: 574 `unsafe` in the crates block) are separate
+The boot loaders (`sys/boot/`, LZ's `sys/stand`, `sys/lib/libsa` and `sys/arch/*/stand`; the kernel's own boot entry is `sys/entry/boot.rs`: 574 `unsafe` in the crates block) are separate
 binaries that run before the kernel; they are outside the crates of the design and unchanged. `libkern`,
 `libz` and `sysdefs` stay crates of their own, leaves below `hal`, and since decision 55 (the
 user, 2026-11-26) each is `#![forbid(unsafe_code)]` at its root: `explicit_bzero` is
@@ -117,8 +111,8 @@ user left, and N10 replaces the last) and `libsa`'s (the boot loaders' own copy;
 2026-11-26 and `sys/boot/libsa` since, keeps `unsafe`, as the boot loaders' exception). `hal::OnceStatic` replaces
 `StaticCell`'s uses one by one.
 
-Dependencies, one direction: `stand -> entry, abi, kernel, hal`; `abi -> kernel` (`kernel::api` alone)
-and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -> abi, kernel, hal`; only the image crate names `abi` and `entry`; plus `libkern`/`libz` under `kernel`; and `abi`, `kernel` and `hal` `-> sysdefs` (`entry` names no data of its own). `hal` depends on nothing of ours but `libkern` and `sysdefs`. `crypto` (decision 59, U5 option C and U6; N8.1) is the one leaf crate above `hal`: `kernel -> crypto`, `crypto -> sysdefs, libkern`, and `crypto -> hal` for the wipe alone (`hal::mem::explicit_bzero`, `explicit_bzero_pod`; a `hal-check` rule refuses any other `hal` path there). No cycle: a kernel-to-legacy call is a bridge.
+Dependencies, one direction: `abi -> kernel` (`kernel::api` alone)
+and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -> abi, kernel, hal`; only `entry` names `abi`, and nothing names `entry`; plus `libkern`/`libz` under `kernel`; and `abi`, `kernel` and `hal` `-> sysdefs` (`entry` names no data of its own). `hal` depends on nothing of ours but `libkern` and `sysdefs`. `crypto` (decision 59, U5 option C and U6; N8.1) is the one leaf crate above `hal`: `kernel -> crypto`, `crypto -> sysdefs, libkern`, and `crypto -> hal` for the wipe alone (`hal::mem::explicit_bzero`, `explicit_bzero_pod`; a `hal-check` rule refuses any other `hal` path there). No cycle: a kernel-to-legacy call is a bridge.
 
 ### 0.2 What the compiler guarantees
 
@@ -138,12 +132,14 @@ and `abi -> hal` (`hal::syscall`'s passive types, decisions 52 and 56); `entry -
   `UserRegs`, `Gpr` and `ChildFn` (`ChildReturn` since decision 56's E1), with which `abi::arch::<arch>` owns the system call
   convention and `hal`'s trap interprets nothing userland sends).
 - `entry` holds only the door: `cargo xtask entry-check` fails `just check` on assembly, a
-  `static`, a lock, a loop, a function pointer or a registration under `sys/entry/`, on a
-  second `unsafe` item or a signature other than `hal`'s `UserTrapFn`, on a name of `abi`,
-  `kernel` or `hal` outside its list, and on a catch-all arm that is not `trap.c`'s `default:`;
+  `static`, a lock, a loop, a function pointer or a registration in the trap's files, on an
+  `unsafe` item that is not the one export of its file or whose signature is not `hal`'s
+  (`UserTrapFn`, `KernelStartFn`), on a name of `abi`, `kernel` or `hal` outside the file's list,
+  on a catch-all arm that is not `trap.c`'s `default:`, on logic in the boot's file, and on any
+  crate that depends on `entry`;
   `hal-check` H7 and H8 hold the other end: `Arrival` is named outside `hal` only in `entry` and
-  `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and the
-  image's `kernel_start`, each only by `bl` (`bsd`'s `pmap_setttb` went at N9.10). `unsafe-report --check` holds `entry` at `unsafe` 1 and `asm` 0.
+  `kernel::trap`, and `hal`'s assembly names two symbols above it, `entry_user_trap` and
+  `kernel_start`, both `entry`'s, each only by `bl` (`bsd`'s `pmap_setttb` went at N9.10). `unsafe-report --check` holds `entry` at `unsafe` 2 and `asm` 0.
 
 What `hal` still calls upward, and who registers it. These are for good, not scaffolding: each is a call
 the C resolves at link time from its lowest layer, and the kernel makes it once, on the boot CPU
@@ -1469,7 +1465,7 @@ recommended, under the user's standing order):
     reads only the files under `sys/abi/`, so a `#[path]` module or an `include!`d file
     outside them would go unread (none exists). The rule: `.claude/rules/abi.md`. What it lost:
     one image instead of two files (22's "una biblioteca dinámica"); "nothing names `abi`"
-    (the image crate does: `bsd`'s boot glue then, `sys/stand/` since N9.14); a second ABI
+    (the image crate does: `bsd`'s boot glue then, `sys/entry/` since N9.14b); a second ABI
     swapped at boot (it would be a second crate linked in); the boot-time refusal of a module
     built against another table (`ApiPrefix`, `AbiModuleHeader`: the compiler's type check is
     that check, and `KernelApi` is a plain Rust struct, no version, no `#[repr(C)]`). The

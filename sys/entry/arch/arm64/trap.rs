@@ -99,11 +99,11 @@
 //! `irq`, `fiq`, `serror`). No table, no function pointer, no registration: a new system call
 //! or identification register changes the ABI or the kernel, never this file.
 //!
-//! **The export.** `entry_user_trap` is the one symbol of this crate `hal`'s assembly names
+//! **The export.** `entry_user_trap` is the one symbol of this file `hal`'s assembly names
 //! (`bl entry_user_trap` in its four EL0 handlers, resolved when the image is linked; nothing
 //! stores its address). It is not `pub`: rustc gives a `#[no_mangle]` function external
 //! linkage whatever its visibility, so the linker finds it and no Rust code can call it. Its
-//! attribute is the crate's only `unsafe` (decision 58), and its signature is pinned to the
+//! attribute is the file's only `unsafe` (decision 58), and its signature is pinned to the
 //! one the assembly assumes, `hal`'s `UserTrapFn`. It returns the token of `hal`'s exit gate
 //! (`hal::cpu::usertrap::UserExit`), which only the kernel's AST loop hands out
 //! (`kernel::trap::leave` after a synchronous trap, `kernel::trap::exit` after an interrupt);
@@ -133,10 +133,10 @@ use hal::arch::arm64::usertrap::{Arrival, UserTrapFn, UserVector};
 use hal::cpu::usertrap::UserExit;
 
 /// The trap `hal`'s EL0 handlers took (`handle_el0_sync`, `_irq`, `_fiq`, `_error`), after
-/// the save: the vector's destination, then the exit token for the restore. The crate's one
+/// the save: the vector's destination, then the exit token for the restore. The file's one
 /// exported symbol (the module's export).
-// The one item the root's `deny(unsafe_code)` allows (decision 58): its attribute exports the
-// symbol `hal`'s assembly calls.
+// The one item of this file the root's `deny(unsafe_code)` allows (decision 58): its attribute
+// exports the symbol `hal`'s assembly calls.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit {

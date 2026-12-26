@@ -224,16 +224,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stand"
-version = "0.0.1"
-dependencies = [
- "abi",
- "entry",
- "hal",
- "kernel",
-]
-
-[[package]]
 name = "syn"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

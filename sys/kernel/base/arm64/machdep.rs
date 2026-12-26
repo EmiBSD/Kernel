@@ -936,8 +936,7 @@ pub fn cpu_startup() {
     pmap_postinit();
 
     // Identify ourselves for the msgbuf (everything printed earlier will not be buffered).
-    let vers = vers::get();
-    printf(format_args!("{}{}\n", vers.version, vers.codename));
+    printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
 
     let physmem = ptoa(PHYSMEM.load(Ordering::Relaxed));
     printf(format_args!(
