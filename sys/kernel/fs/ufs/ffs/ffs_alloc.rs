@@ -2201,7 +2201,7 @@ mod tests {
     }
 
     /// An in-core super-block of one group of 64 fragments, 8 per block, and `contig`.
-    fn small_fs(contig: i32) -> Superblock {
+    fn small_fs(contig: i32) -> super::super::testffs::newfs::Incore {
         let mut f = super::super::fs::Fs::zeroed();
         f.fs_ncg = 1;
         f.fs_frag = 8;
@@ -2214,6 +2214,7 @@ mod tests {
 
     #[test]
     fn clusteracct_counts_the_runs_and_lowers_maxcluster() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         let fs = small_fs(4);
         // Blocks 0 and 1 free: one run of 2.
@@ -2249,6 +2250,7 @@ mod tests {
 
     #[test]
     fn mapsearch_finds_the_c_fragment_and_moves_frotor() {
+        let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         let fs = small_fs(0);
         // (free map's 8 bytes, bpref, allocsiz, the fragment found, cg_frotor after).

@@ -161,14 +161,37 @@ pub mod newfs {
         31 - v.leading_zeros() as i32
     }
 
+    /// An in-core super-block with the memory's lock, held from before it is made until after it
+    /// is dropped: what the mounts hold (`UfsmntHold`) is counted for the process, and an image
+    /// is made before its fixture takes that lock.
+    pub struct Incore {
+        /// The super-block: before the guard, so dropped under it.
+        sb: Superblock,
+        /// The lock.
+        _mem: MutexGuard<'static, ()>,
+    }
+
+    impl core::ops::Deref for Incore {
+        type Target = Superblock;
+
+        fn deref(&self) -> &Superblock {
+            &self.sb
+        }
+    }
+
     /// The in-core copy of `fs` (for the kernel's macros and map functions), made under the
-    /// kernel lock as a mount makes it.
-    pub fn incore(fs: &Fs) -> Superblock {
+    /// kernel lock as a mount makes it. The memory's lock comes before the kernel's: a test that
+    /// holds the kernel's alone takes the memory's first.
+    pub fn incore(fs: &Fs) -> Incore {
+        let mem = crate::testutil::memory();
         crate::testutil::install();
         let _locked = crate::testutil::kernel_locked();
         let mut b = vec![0u8; size_of::<Fs>()];
         assert!(pod_to_bytes(fs, &mut b));
-        Superblock::new(&b).unwrap()
+        Incore {
+            sb: Superblock::new(&b).unwrap(),
+            _mem: mem,
+        }
     }
 
     impl Image {
