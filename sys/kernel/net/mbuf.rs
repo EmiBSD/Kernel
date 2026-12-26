@@ -1266,7 +1266,9 @@ impl Mbuf {
         }
     }
 
-    /// `mtod(m, caddr_t)`'s address, for the drivers' DMA loads; never dereferenced here.
+    /// `mtod(m, caddr_t)`'s address, to be asked its alignment (vmx(4)'s receive buffers) or
+    /// printed (ddb's `show mbuf`); never dereferenced here. A DMA load takes the bytes
+    /// ([`Mbuf::data`]), not this.
     #[inline]
     pub fn data_raw(&self) -> *mut u8 {
         self.storage_raw().wrapping_add(self.data_off())

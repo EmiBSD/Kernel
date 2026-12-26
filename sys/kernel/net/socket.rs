@@ -642,9 +642,11 @@ impl<G: ProcGlue> Socket<G> {
         &self.so_lock
     }
 
-    /// `so->so_options |= bits` (or `&= ~bits`) by a protocol that holds
-    /// the socket's lock without its witness at hand (tcp's keepalive timers).
-    pub fn set_options_legacy(&self, bits: i32, on: bool) {
+    /// `so->so_options |= bits` (or `&= ~bits`) for a test that has the socket alone, without
+    /// its lock (tcp's timers: `SO_DEBUG`, `SO_KEEPALIVE`); the kernel's own writes hold the
+    /// lock's witness.
+    #[cfg(test)]
+    pub(crate) fn set_options_for_test(&self, bits: i32, on: bool) {
         if on {
             self.options.fetch_or(bits, Ordering::Relaxed);
         } else {
