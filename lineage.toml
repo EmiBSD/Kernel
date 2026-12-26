@@ -13613,13 +13613,7 @@ notes = "N4.7b: struct linesw is kernel::tty::LineDiscipline; LINESW stays a tab
 rust = "sys/bsd/kern/uipc_mbuf.rs"
 lz = ["sys/kern/uipc_mbuf.rs"]
 status = "adapted"
-adapted_by = ["sys/bsd/kern/vm_bsd.rs", "sys/kernel/vm/km.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/base/prf.rs"]
-
-[[module]]
-rust = "sys/bsd/kern/uipc_mbuf2.rs"
-lz = ["sys/kern/uipc_mbuf2.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf2.rs"]
+adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/if_.rs", "sys/kernel/base/prf.rs"]
 
 [[module]]
 rust = "sys/bsd/kern/uipc_socket.rs"
@@ -14056,25 +14050,11 @@ status = "redesigned"
 license = "zlib"
 
 [[module]]
-rust = "sys/bsd/net/ethertypes.rs"
-lz = ["sys/net/ethertypes.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/net/ethertypes.rs"]
-notes = "N6.3c1: a re-export of hal::sys::net_ethertypes, where LZ's constants moved whole, for bsd's nine importers"
-
-[[module]]
 rust = "sys/bsd/net/if_.rs"
 lz = ["sys/net/if_.rs"]
 status = "adapted"
-adapted_by = ["sys/kernel/kern.rs", "sys/kernel/proc/cred.rs", "sys/kernel/base/task.rs", "sys/kernel/sched/mod.rs", "sys/hal/sync/netlock.rs", "sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/net/domain.rs", "sys/kernel/net/file.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/ifq.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/bpf.rs", "sys/kernel/net/if_loop.rs", "sys/kernel/net/if_ethersubr.rs", "sys/kernel/netinet/ip_output.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/igmp.rs", "sys/kernel/netinet/in_var.rs", "sys/kernel/netinet/if_ether.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet6/ip6_var.rs", "sys/kernel/netinet6/in6_ifattach.rs", "sys/kernel/netinet6/in6_var.rs", "sys/kernel/netinet6/nd6.rs", "sys/kernel/netinet6/ip6_output.rs", "sys/kernel/netinet6/icmp6.rs", "sys/kernel/netinet6/ip6_input.rs", "sys/kernel/netinet6/in6_proto.rs", "sys/kernel/netinet/in_proto.rs", "sys/kernel/netinet/tcp_subr.rs", "sys/kernel/netinet/udp_usrreq.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/net/pf/pf_if.rs", "sys/kernel/base/prf.rs"]
+adapted_by = ["sys/kernel/net/if_.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/ifq.rs", "sys/hal/sync/netlock.rs"]
 notes = "M7b: module if_ (if is a Rust keyword); every constant, if_nameindex, if_clonereq, if_rxring(_info), if_rxrinfo, if_data, if_status_description with LINK_STATE_DESCRIPTIONS (a slice, no NULL terminator), if_msghdr, ifa_msghdr, if_announcemsghdr, if_ieee80211_data/msghdr, if_nameindex_msg, ifg_req, ifg_attrib, ifgroupreq, ifreq, ifaliasreq, ifmediareq, ifkalivereq, ifconf, if_laddrreq, if_afreq, if_parent, if_sffpage; the unions are #[repr(C)] unions with safe accessors for the ifr_*/ifgr_*/ifc_*/ifra_* shorthands; IF_Kbps/Mbps/Gbps, IFQ_PRIO2TOS/TOS2PRIO, LINK_STATE_IS_UP, LINK_STATE_DESC_MATCH as const fns; CTL_IFQ_NAMES waits for sys/sysctl.h; the prototypes are net/if.c's functions in the same module (M7b)"
-
-[[module]]
-rust = "sys/bsd/net/if_loop.rs"
-lz = ["sys/net/if_loop.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_loop.rs"]
-notes = "N6.3c2: a re-export of kernel::net::if_loop (LOMTU, LOOP_CLONER, loop_clone_create, loopattach) for the configurations' pdevinit tables and bsd's tests"
 
 [[module]]
 rust = "sys/bsd/net/if_types.rs"
@@ -14434,32 +14414,6 @@ kind = "dropped"
 reason = "the offset of sadb_ext_type, asserted for a raw read of it: the parser reads a header as sysdefs's abi_pod SadbExt, whose layout is asserted there"
 
 [[module]]
-rust = "sys/bsd/net/route.rs"
-lz = ["sys/net/route.rs"]
-status = "adapted"
-adapted_by = ["sys/bsd/sys/sysctl.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/rtsock.rs", "sys/hal/sync/netlock.rs", "sys/kernel/base/prf.rs"]
-notes = "N6.3b2: the adapter, of no logic, of bsd callers over kernel::net::{route, rtable, rtsock}: a lent or parked route as the &'static Rtentry LZ code keeps (as_static, the one unsafe, D-N6.3b-19; park/unpark of PoolArc::forget/adopt for rtalloc/rtref/rtfree), the socket addresses as byte slices (sa_of, sa_view), the net lock's proof made through the SaToken (net_held, a panic without the lock); route.h's constants and structures re-exported from hal::sys::net_route; M7b's notes (Cells, the zeroed rtentry) superseded"
-
-[[module]]
-rust = "sys/bsd/netinet/icmp_var.rs"
-lz = ["sys/netinet/icmp_var.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/netinet/icmp_var.rs", "sys/kernel/netinet/icmp_var.rs"]
-
-[[module]]
-rust = "sys/bsd/netinet/in_.rs"
-lz = ["sys/netinet/in_.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/lib/sysdefs/netinet/in_.rs", "sys/kernel/netinet/in_.rs", "sys/kernel/netinet/in_var.rs", "sys/hal/sync/netlock.rs"]
-notes = "M7b: module in_ (in is a Rust keyword), with in.c; every constant, the kernel's __IPADDR as htonl so INADDR_*/IN_CLASS*_NET/HOST are network order; in_addr (s_addr u32), sockaddr_in, ip_opts, ip_mreq, ip_mreqn; IN_CLASSA..D, IN_MULTICAST, IN_RFC3021_SUBNET, IN_EXPERIMENTAL, IN_BADCLASS, IN_LOCAL_GROUP, IN_CLASSFULBROADCAST, in_hosteq, in_nullhost as const fns; satosin/satosin_const/sintosa pointer casts; inetctlerrmap and the ip_* globals are netinet/ip_input.rs; CTL_IPPROTO_NAMES/IPCTL_NAMES wait for sys/sysctl.h (so wip); INADDR_NONE and bindresvport are userland"
-
-[[module]]
-rust = "sys/bsd/netinet/ip_icmp.rs"
-lz = ["sys/netinet/ip_icmp.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/netinet/ip_icmp.rs", "sys/kernel/base/sysctl.rs", "sys/kernel/net/if_var.rs", "sys/kernel/net/if_.rs", "sys/kernel/net/route.rs", "sys/kernel/net/rtable.rs", "sys/kernel/net/rtsock.rs", "sys/kernel/netinet/ip_icmp.rs", "sys/kernel/netinet/in_proto.rs", "sys/hal/sync/netlock.rs", "sys/kernel/base/prf.rs"]
-
-[[module]]
 rust = "sys/kernel/netinet/ip_ipsp.rs"
 crate = "kernel"
 lz = ["sys/netinet/ip_ipsp.rs"]
@@ -14809,13 +14763,6 @@ reason = "each site wraps its errno (SpdError::Errno), so a drop is never made b
 lz = "sys/netinet/ip_spd.rs::_"
 native = ["SEN_TYPE_OFF"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/netinet/ip_var.rs"
-lz = ["sys/netinet/ip_var.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/netinet/ip_var.rs", "sys/lib/sysdefs/netinet/ip_var.rs", "sys/kernel/netinet/ip_input.rs", "sys/kernel/netinet/raw_ip.rs", "sys/kernel/base/prf.rs"]
-notes = "N6.4a: the userland half re-exported from hal::sys::netinet_ip_var, the counters and ip_output flags from kernel::netinet::ip_var; ipqent, ipq, ipoffnxt and LZ's mtod_ip (safe now, over hal::mem::pod::at) and mtod_ip_store stay until their slices; N6.4c1: ip_moptions the kernel's, re-exported; N6.4c2: ipqent, ipq and ipoffnxt the kernel's (re-exported), mtod_ip and mtod_ip_store stay for bsd's own readers (pf, the transports)"
 
 [[module]]
 rust = "sys/lib/sysdefs/fs/nfs/nfs.rs"
@@ -16331,12 +16278,6 @@ kind = "merged"
 lz = "sys/sys/malloc.rs::Kmembuckets::to_bytes"
 native = ["Kmembuckets"]
 kind = "merged"
-
-[[module]]
-rust = "sys/bsd/sys/mbuf.rs"
-lz = ["sys/sys/mbuf.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/netinet/in_pcb.rs", "sys/kernel/base/prf.rs"]
 
 [[module]]
 rust = "sys/lib/sysdefs/net/socket.rs"
@@ -21545,6 +21486,10 @@ reason = "a counted reference of a route is a clone of its handle (hal::mem::poo
 lz = "sys/net/route.rs::route6_mpath"
 native = ["Route::mpath6"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/net/route.rs::rtfree"
+native = ["Rtentry::drop"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/rtsock.rs"
@@ -22920,13 +22865,6 @@ rust = "sys/bsd/sys/socketvar.rs"
 lz = ["sys/sys/socketvar.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/net/mbuf.rs", "sys/kernel/net/socket.rs", "sys/kernel/net/sockbuf.rs", "sys/kernel/base/prf.rs"]
-
-[[module]]
-rust = "sys/bsd/sys/sockio.rs"
-lz = ["sys/sys/sockio.rs"]
-status = "adapted"
-adapted_by = ["sys/lib/sysdefs/net/sockio.rs"]
-notes = "M7b: the 106 socket and interface ioctls whose argument structures are ported (ifreq, ifconf, ifaliasreq, ifmediareq, if_sffpage, if_laddrreq, if_clonereq, ifgroupreq, ifkalivereq, if_afreq, if_parent, int); SIOCBRDG* wait for net/if_bridge.h, SIOCGETVIFCNT/SIOCGETSGCNT for netinet/ip_mroute.h"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/wscons/io.rs"
@@ -27164,9 +27102,214 @@ reason = "N9.7: in the kernel, generic over the process glue; stand-in until /de
 rust = "sys/bsd/kern/testmem.rs"
 reason = "test helper of bsd's host tests: setup_real_memory, the kernel's page system, its maps and hal's malloc(9) (kmeminit, N9.3) over fresh host memory with the resets every global needs (testing.md); it was pool(9)'s test module's until N9.2 took that file out of bsd, and it goes with bsd's last test (N9.12)"
 
-[[extra]]
-rust = "sys/bsd/kern/selftest.rs"
-reason = "project helper: boot-time self-tests under feature qemu, one line per subsystem for xtask smoke; selftest=trap asks for the deliberate bad access, selftest=uart for the console echo (M4; since M8 it opens the console's tty through cdevsw and reads a line through the line discipline) and selftest=clock for hz clock interrupts plus a timeout (M5); mbuf_chains after mbinit (M7b); bus_dma_check, called by each cpu_configure after bus_dma_init with the machine's tag (M7b); selftest=vio: vio_check brings vio0 up through ifioctl, sends a hand-built ARP request and waits for a frame through the rx interrupt (M7b); the kernel ping to 10.0.2.2 (M7b); buffer_cache (mapped anonymous buffers after bufinit) and pager_map (a three-page cluster through uvm_pagermapin) after cpu_startup (vfs stage 2); M11b: clockintr_percpu (MULTIPROCESSOR: every running CPU checks 20 more uptimes in clockintr_dispatch, none behind); M13: selftest=fb and (wsdisplay) selftest=wscons, whose drawing and printing (fb_attached, fb_check, wscons_grid) moved into the kernel at N7.9a/c (sys/kernel/dev/rasops/fbtest.rs, U80): this file keeps their requests (fb_requested, wscons_requested); N7.0: bus_dma_check also allocates two pages of hal::dev::dma::DmaBuf from kernel::vm::km::bus_dma_memory(true) (zeroed, the first and last words and a copy across the page boundary written and read back, each sync, the drop), then the same on bus_dma_memory(false), whose syncs run the cache operations (review S2), before its unchanged line selftest: bus_dma ok; the removal of Limine (2026-11-26, S0): PRESET, 64 atomic bytes (the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, as rdsetroot writes bsd.rd (boot(8) passes only its flags), and preset_apply, which the boot glue's boot_init calls (since S3, 2026-11-27, without reading the command line first: boot(8) passes only its flags) and which hands the slot's words to parse_bootargs, so the requests are those a command line's words would make; host tests under --features qemu"
+[[module]]
+rust = "sys/kernel/selftest/dev.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the fatal kernel fault and the console's echo (trap_bad_access, uart_echo)"
+
+[[module]]
+rust = "sys/kernel/selftest/mem.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the memory checks of the boot (pmap_kernel_mapping, malloc_pool_stress, buffer_cache, pager_map, mbuf_chains, pmap_reuse); mod.rs holds the preset and the requests, sched.rs, time.rs, dev.rs and net.rs the other checks"
+
+[[module]]
+rust = "sys/kernel/selftest/mod.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: bsd's boot-time self-tests in the kernel, one cfg(feature = qemu) on this directory's declaration; the preset (64 atomic bytes: the magic EMIBSD-SELFTEST and a 48-byte slot) that xtask's efiboot-image --selftest WORD fills with selftest=WORD in an image's copy of the kernel, since boot(8) passes only its flags, and the requests it makes"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TRAP_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::UART_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::CLOCK_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::KTHREAD_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::VIO_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FB_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::WSCONS_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TPM_REQUESTED"
+native = ["REQUESTED"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FbAttached"
+native = ["sys/kernel/dev/rasops/fbtest.rs::FbAttached"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FB_ATTACHED"
+native = ["sys/kernel/dev/rasops/fbtest.rs::FB_ATTACHED"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::FB_TEXT"
+native = ["sys/kernel/dev/rasops/fbtest.rs::FB_TEXT"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::fb_attached"
+native = ["sys/kernel/dev/rasops/fbtest.rs::fb_attached"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::fb_check"
+native = ["sys/kernel/dev/rasops/fbtest.rs::fb_check"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::wscons_grid"
+native = ["sys/kernel/dev/rasops/fbtest.rs::wscons_grid"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::bus_dma_check"
+native = ["sys/kernel/dev/bus_dma.rs::bus_dma_selftest"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::early_intr_enable"
+native = ["sys/hal/cpu/curcpu.rs::intr_enable"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::rd_check"
+native = []
+kind = "dropped"
+reason = "no smoke read its line, and every boot of bsd.rd mounts the ramdisk it looked at as its root (N13-D1, decision 74)"
+
+[[module]]
+rust = "sys/kernel/selftest/net.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the ping of every boot, which also configures the first Ethernet interface, and vio(4)'s receive interrupt"
+
+[[module]]
+rust = "sys/kernel/selftest/sched.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: threads and CPUs (kthread_pingpong, cpus_running, taskq_check, mpstress)"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::PINGPONG_MTX"
+native = ["PINGPONG"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::PINGPONG_NOCPU"
+native = ["PINGPONG"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::PINGPONG_CPU"
+native = ["PINGPONG"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::pingpong_peg"
+native = ["pingpong_thread"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_MTX"
+native = ["TASKQ"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_RUNNER"
+native = ["TASKQ"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_SYS_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_DEL_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_MP_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::TASKQ_NEW_TASK"
+native = ["TASKQ_TASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_SIZES"
+native = ["MpstressPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_POOLS"
+native = ["MPSTRESS_32", "MPSTRESS_256", "MPSTRESS_2K"]
+kind = "split"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_SLOTS"
+native = ["MpstressPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_MTX"
+native = ["MPSTRESS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_ARRIVED"
+native = ["MPSTRESS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_FREE"
+native = ["MPSTRESS_MARKS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_UVM_NS"
+native = ["MPSTRESS_MARKS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::MPSTRESS_PCP"
+native = ["MPSTRESS_MARKS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::mpstress_words"
+native = ["MpstressPool"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::mpstress_fill"
+native = ["MpstressPool::take"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/kern/selftest.rs::mpstress_check"
+native = ["MpstressPool::intact"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/selftest/time.rs"
+crate = "kernel"
+lz = ["sys/kern/selftest.rs"]
+status = "redesigned"
+license = "none"
+notes = "N9.13: the clock (clock_check, clockintr_percpu)"
 
 [[extra]]
 rust = "sys/bsd/kern/unported.rs"
@@ -29287,6 +29430,14 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/sys/systm.rs::net_unlock_shared"
 native = ["unlock_shared"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_lock"
+native = ["lock"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/sys/systm.rs::net_unlock"
+native = ["unlock"]
 kind = "renamed"
 
 [[module]]
@@ -35461,6 +35612,42 @@ kind = "renamed"
 lz = "sys/kern/uipc_mbuf.rs::IFQ_DEFPRIO"
 native = ["sys/lib/sysdefs/net/if_.rs::IFQ_DEFPRIO"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::mtod"
+native = ["Mbuf::data"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::mbuf_list_first"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::mbuf_list_next"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::MbufListIter"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::MbufListIter::Item"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::MbufListIter::next"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::MbufList::new"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::MbufList::iter"
+native = ["MbufList"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/sys/mbuf.rs::MbufList::default"
+native = ["MbufList"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/net/mbuf2.rs"
@@ -35624,6 +35811,14 @@ crate = "kernel"
 lz = ["sys/netinet/ip_var.rs"]
 status = "redesigned"
 notes = "N6.4a: ip_var.h's kernel half: the ip_output flags, IPMTUDISCTIMEOUT, enum ipstat_counters and ipcounters (ip_input.c's; LZ's static array of atomics in bsd's ip_input.rs) as a hal::sync::percpu::Counters with #[inline] ipstat_inc/add/dec; struct ip_moptions as the part ip_output reads (IpMoptions: ifidx, ttl, loop; the memberships stay bsd's until N6.4c1); ip_mtudisc and ipmultipath (ip_input.c's atomics, extern in the header) for the kernel's ip_output and routes (N6.4a's 4', the ip_multipath leg gone; bsd's ip_input.rs re-exports them; LZ items sys/netinet/ip_input.rs::IPCOUNTERS, ::ip_mtudisc and ::IPMULTIPATH, whose `moved` rows wait for the kernel module that lists ip_input.rs, N6.4c2: lz check refuses rows under bsd's adapted ip_input.rs); ipqent, ipq and ipoffnxt moved here at N6.4c2 (Ipqent with its header fields in cells, Ipq, the IpqentList/IpqList adapters, the Ipoffnxt image), mtod_ip stays bsd's; tests: the counters per index and the reference-backed flags; N6.4c1: struct ip_moptions whole (IpMoptions with its memberships, an MArray of M_IPMOPTS, imo_max_memberships its length, IpMoptions::output for a set made for one ip_output call) and ip_defttl (IP_DEFTTL, moved from bsd's ip_input.rs)"
+[[module.fn]]
+lz = "sys/netinet/ip_var.rs::mtod_ip"
+native = ["sys/kernel/netinet/ip_output.rs::ip_load"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_var.rs::mtod_ip_store"
+native = ["sys/kernel/netinet/ip_output.rs::ip_store"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/tcp_debug.rs"
@@ -37024,6 +37219,134 @@ kind = "merged"
 lz = "sys/netinet/ip_icmp.rs::icmp_v6advlen_of"
 native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::icmp_v6advlen"]
 kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::ICMP_HUN"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::ICMP_DUN"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::new"
+native = ["icmp_at"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::of"
+native = ["icmp_at"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::at"
+native = ["icmp_at"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::get"
+native = ["icmp_at"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set"
+native = ["icmp_bytes"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::as_ptr"
+native = ["icmp_bytes"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_type"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_type"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_code"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_code"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_cksum"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_pptr"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_pptr"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_length"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::icmp_length"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_length"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_length"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_gwaddr"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::icmp_gwaddr"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_gwaddr"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_gwaddr"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_id"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::icmp_id"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_id"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_id"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_seq"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::icmp_seq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_seq"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_seq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_void"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_void"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_nextmtu"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::icmp_nextmtu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_nextmtu"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::set_icmp_nextmtu"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_ip"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp::icmp_ip"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_ip_ptr"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::icmp_rtime"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_rtime"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_ttime"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/netinet/ip_icmp.rs::IcmpPkt::set_icmp_mask"
+native = ["sys/lib/sysdefs/netinet/ip_icmp.rs::Icmp"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/ip_input.rs"
@@ -37417,6 +37740,10 @@ lz = "sys/netinet/in_.rs::satosin_const"
 native = []
 kind = "dropped"
 reason = "a pointer cast between sockaddr types; its last bsd caller went at N8.7, and the kernel reads a socket address through its bytes (kernel::net::proto::SockaddrView)"
+[[module.fn]]
+lz = "sys/netinet/in_.rs::sintosa"
+native = ["sin_bytes"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/netinet/igmp_var.rs"

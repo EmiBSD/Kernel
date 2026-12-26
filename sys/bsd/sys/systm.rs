@@ -120,17 +120,6 @@ pub fn kernel_assert_locked() {
     kernel::kassert!(crate::kern::kern_lock::_kernel_lock_held());
 }
 
-/// `NET_LOCK()`: network stack data structures are, unless stated otherwise, protected by the
-/// net lock. It's a single non-recursive lock for the whole subsystem.
-pub fn net_lock() {
-    hal::sync::netlock::lock();
-}
-
-/// `NET_UNLOCK()`.
-pub fn net_unlock() {
-    hal::sync::netlock::unlock();
-}
-
 /// `NET_ASSERT_LOCKED()` (`DIAGNOSTIC`): the net lock is held, shared or exclusive.
 pub fn net_assert_locked(func: &str) {
     #[cfg(feature = "diagnostic")]

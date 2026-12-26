@@ -139,7 +139,7 @@ pub(crate) const DIE_SLOT: usize = 16;
 
 /// The zone this image dies in: the magic, then its mark, 0 in every image but one made with
 /// `--boot-die`. A static of its own, not a byte of the self-test preset
-/// (`bsd`'s `selftest.rs`): `start.S` reads it before the MMU is on, and an image may ask for
+/// (`kernel::selftest`): `start.S` reads it before the MMU is on, and an image may ask for
 /// both. Atomics, and `start.S` names it, so no load of the slot is folded into the 0 the
 /// compiler sees.
 #[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]

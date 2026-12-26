@@ -92,6 +92,8 @@ pub mod netinet;
 pub mod netinet6;
 pub mod proc;
 pub mod sched;
+#[cfg(feature = "qemu")]
+pub mod selftest;
 pub mod sig;
 pub mod syscall;
 #[cfg(any(test, feature = "doubles"))]

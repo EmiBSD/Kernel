@@ -219,7 +219,8 @@ OpenBSD and LZ lay them out: since 2026-11-26 this tree keeps the legacy ones un
 | `exec_*` | | program loading: `exec_elf` (the ELF loader), `exec_script` (`#!`), `exec_subr` (mapping the image) |
 | `spec_vnops` | special files | the vnode operations of device nodes (`/dev/*`): I/O goes to the driver's `cdevsw`/`bdevsw` |
 | `init_main` | | `main()`, the boot sequence after the machine is up |
-| `vm_bsd`, `hal_bridges`, `unported`, `selftest` | | this repository's own files in `kern/` (`[[extra]]` rows): the `bsd` side of the bridges to `kernel`'s vm, the registrations in `hal`, the `unported!` macro, the boot self-tests the smokes assert |
+| `vm_bsd`, `hal_bridges`, `unported` | | this repository's own files in `kern/` (`[[extra]]` rows): the `bsd` side of the bridges to `kernel`'s vm, the registrations in `hal`, the `unported!` macro |
+| `kernel::selftest` | | the boot's self-tests, compiled only under feature `qemu`: the checks `main` runs at every boot of a smoke and the ones a preset word asks for (`selftest=mpstress`); the smokes assert their lines |
 | `sys/sys/` | system headers | OpenBSD's `<sys/*.h>` as Rust modules: the shared types and constants (`proc`, `vnode`, `mbuf`, `socket`, `stat`, `signal`, `termios`, `ioctl`, `syscall`, `errno` ...). The constant headers of the ABI edge moved to `sys/hal/sys/` (decision 27); the rest follow their subsystem |
 | `sys/conf/` | configuration | `param` (the tunables `maxproc`, `nmbclust`, ... as `param.c`), `vers` (the version string `dmesg` prints first) |
 | `sys/kernel/ddb/` | DDB | the in-kernel debugger (`ddb(4)`, LZ's `sys/ddb/`): `command` (its commands), `expr`/`lex`/`input`/`output` (its parser and console), `run` (breakpoints, single step), `trap` (how a panic enters it), `usrreq` (`ddb.*` sysctls), `variables`, `var` (its state), `arm64/` (the machine's half) |

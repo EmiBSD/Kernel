@@ -120,12 +120,12 @@
 //!   serial line contains LINE, `screendump` writes `screen.ppm` there, and once the serial
 //!   expectations passed ([`after_smoke`]) the picture is checked against that line, which
 //!   must read `x=X y=Y w=W h=H ink=N fg=RRGGBB bg=RRGGBB` (the kernel's `selftest=fb`,
-//!   `kern/selftest.rs`): inside the box every pixel is `fg` or `bg`, exactly `N` are `fg`
-//!   (the set bits of the glyphs drawn), and the box lies inside the picture.
+//!   `kernel::dev::rasops::fbtest`): inside the box every pixel is `fg` or `bg`, exactly `N`
+//!   are `fg` (the set bits of the glyphs drawn), and the box lies inside the picture.
 //! - `--screen-text ROW:COL:TEXT` (`smoke`, M13, with `--screenshot-after`): the picture is
 //!   checked for TEXT on wsdisplay's character grid instead, at row ROW and column COL of the
 //!   grid the kernel's `selftest=wscons` line describes (`selftest: wscons grid x=X y=Y
-//!   cw=W ch=H cols=C rows=R`, `kern/selftest.rs`): every character cell of TEXT holds
+//!   cw=W ch=H cols=C rows=R`, the same module's): every character cell of TEXT holds
 //!   exactly two colours, its background and the same text colour as the others, with some
 //!   text pixels for a character and none for a space, and the cell after TEXT is blank
 //!   ([`check_screen_text`]). `smoke-wscons` writes TEXT to `/dev/ttyC0` from the shell.

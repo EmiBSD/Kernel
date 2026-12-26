@@ -148,10 +148,10 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// The host's device window: arm64's `vmmap` size, below the kernel crate's test maps
 /// (`0xffff_7000_0000_0000`) and its fake buffer arenas (`0xffff_6000_0000_0000`).
 #[cfg(target_arch = "aarch64")]
-const DEVICE_BASE: usize = 0xffff_5000_0000_0000;
+pub(crate) const DEVICE_BASE: usize = 0xffff_5000_0000_0000;
 /// Its size.
 #[cfg(target_arch = "aarch64")]
-const DEVICE_SIZE: usize = 1024 * PAGE_SIZE;
+pub(crate) const DEVICE_SIZE: usize = 1024 * PAGE_SIZE;
 /// Its cursor.
 #[cfg(target_arch = "aarch64")]
 static DEVICE_NEXT: AtomicUsize = AtomicUsize::new(DEVICE_BASE);

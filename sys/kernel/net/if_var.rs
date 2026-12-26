@@ -167,10 +167,9 @@
 //!   next address, cloned under a reader of their own so that the body may take the writer;
 //!   **T3** the predecessor that [`IfaList::insert_tail`] and [`IfaList::remove`] open
 //!   through a clone (a reference `get` lends cannot be held while `get_mut` borrows the
-//!   witness); **T4** a counted record handed to `bsd`'s legacy code (`bsd`'s
-//!   `ifa_ifwithaddr`, `ifa_ifwithdstaddr` and `ifaof_ifpforaddr` wrappers), until those
-//!   callers move (N8), and enc(4)'s, which `enc_getifa` hands to the route's request. Each is
-//!   dropped before the function that took it returns, and a clone that may be a linked
+//!   witness); **T4** enc(4)'s address, counted, which `enc_getifa` hands to the route's
+//!   request (`bsd`'s wrappers, the letter's other users, went at N9.13). Each is dropped
+//!   before the function that took it returns, and a clone that may be a linked
 //!   (enc(4)) address before the net lock holding it was taken under ends: enc(4)'s destroy
 //!   checks that address's count once the lock is free (`refcnt_rele` after `if_detach`), so
 //!   a clone kept past the holding would make it panic (5e1's review, N2: `rtm_output`'s

@@ -181,7 +181,7 @@ implement them. Each is a row of `bridges.toml`; `lz check` counts them.
 | `sys/arch/amd64/amd64/pmap.c` | `sys/frozen/arch/amd64/amd64/pmap.rs` |
 | `sys/arch/amd64/include/pte.h` | `sys/frozen/arch/amd64/include/pte.rs` |
 | `sys/lib/libkern/strlcpy.c` | `sys/lib/libkern/strlcpy.rs` |
-| `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/bsd/net/if_.rs`, `sys/bsd/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
+| `sys/net/if.h`, `sys/netinet/in.h` (Rust keywords) | `sys/kernel/net/if_.rs`, `sys/kernel/netinet/in_.rs` (`docs/C_TO_RUST.md`) |
 | `sys/arch/*/stand/`, `boot(8)`, `efiboot` | `sys/boot/` (the loaders, ported at M14 by the user's decision of 2026-10-03; all of them in `sys/boot/` since 2026-11-26) and `sys/bsd/stand/` (the kernel's own entry from them: `bootarg.rs`). Limine, the stand-in used until M14, was removed (decision 57) |
 | `sys/conf/`, `config(8)`, Makefiles, `newvers.sh` | Cargo features and `tools/xtask`; `ioconf.c` is the kernel's `dev/<arch>/ioconf.rs`, by hand (M7b; the kernel's since N9.1, amd64's in `sys/frozen/` until N10); the `vers.c` that `newvers.sh` generates is `sys/bsd/conf/vers.rs`, fed by `sys/bsd/build.rs` ("The system's identity", below); not ported |
 
@@ -2032,7 +2032,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (transmit spreads over them by flow id; QEMU receives on queue 0 only). `kstat(4)` is
   compiled out (`NKSTAT` 0), its `NVLAN` blocks stay out (vlan(4) tags in software over it
   since N7.8d, U84). Its `init` calls `intr_barrier` for each queue vector, which waits for that vector's CPU to go through the
-  scheduler; so the kernel's `qemu` network self-test (`selftest::ping_gateway`, which
+  scheduler; so the kernel's `qemu` network self-test (`kernel::selftest::net::ping_gateway`, which
   configures the first Ethernet interface) runs after `cpu_boot_secondary_processors`, as
   OpenBSD's netstart(8) runs with every processor up.
 - `disklabel(8)` and `fdisk(8)` embed their manual page in a generated `manual.c` rendered
@@ -2081,7 +2081,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   configured. Since then TCP, UDP, raw IP, IGMP and IPv6 are the kernel's (N6), and so are
   IPsec, `pf` and divert (N8.7); `carp` and multicast routing are not ported. ARP's `rt_expire` 0 means
   "permanent", so an entry made while `time_uptime` is still 0 never expires and never
-  re-asks; the boot ping selftest (`kern/selftest.rs`, feature `qemu`) waits for the first
+  re-asks; the boot ping selftest (`kernel::selftest::net`, feature `qemu`) waits for the first
   second of uptime before it configures `10.0.2.15/24` on the first Ethernet interface,
   adds the default route through `10.0.2.2` and sends an ICMP echo.
 - `unported!("name")` (`sys/kern/unported.rs`) marks every call into a subsystem that is not here
@@ -2110,7 +2110,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   and `pmap_growkernel` populates the first GiB that the C's `pmap_bootstrap` pre-allocates.
   The level-2/3 tables of the kernel image and of the direct map stay the bootloader's on both
   archs. `pg_nx` comes from `EFER.NXE` as the bootloader left it. `uvm_km_init` only records the
-  kernel map's bounds until `uvm_map.c`; `kern/selftest.rs` (feature `qemu`) maps a page there
+  kernel map's bounds until `uvm_map.c`; `kernel::selftest::mem` (feature `qemu`) maps a page there
   at boot and `smoke` asserts `selftest: pmap kernel mapping ok` on both archs.
 - Kernel allocators (M3, part 3): `km_alloc` has no `kernel_map`/`kmem_map` yet (`uvm_map.c`
   is M6), so every request is served physically contiguous through the direct map, which the C

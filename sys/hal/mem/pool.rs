@@ -130,14 +130,15 @@
 //!   (N6.1's mbuf pages, their limit and DMA constraint its own), a safe trait over pages as
 //!   values; a double that cannot take one makes no pool (the default), so a source is never
 //!   ignored. `PoolBox::pool` (crate-private) lets `hal::sync::smr` check an item's pool.
-//! - N6.0: an item `bsd`'s legacy code holds by address for a while (N6.1's mbufs: a chain
-//!   handed to `bsd`'s `ip_output` and freed by `bsd`'s `m_freem`) is *parked*:
+//! - N6.0: an item that `bsd`'s legacy code held by address for a while (N6.1's mbufs: a chain
+//!   handed to `bsd`'s `ip_output` and freed by `bsd`'s `m_freem`; nothing parks one since
+//!   N9.13) is *parked*:
 //!   [`PoolBox::park`] gives the one handle up for the item's pointer and marks the item's
 //!   [`ParkWord`]; [`PoolBox::unpark`] makes the handle again from a reference to the item,
 //!   once, by a compare-and-swap of that word ([`Parkable`]: the type's one pool and its word,
 //!   which lies within the item). `park` returns a pointer, never a reference: safe code holds
 //!   none to a parked item, so the only references to it are those `bsd`'s own `unsafe` code
-//!   makes from the pointer (the `Buf` token's parking of N5.1, generalised).
+//!   made from the pointer (the `Buf` token's parking of N5.1, generalised).
 //! - N6.1: [`Pooled`], a type's one pool, split out of [`Parkable`] (which now extends it):
 //!   `hal::ds::owned::SlistLink` keeps an element by its pointer alone and rebuilds the box with
 //!   `T::POOL`. Neither asks `Sync`: an mbuf is changed through `Cell`s by its one owner, as
@@ -2052,10 +2053,11 @@ pub trait Pooled: Send + Sized + 'static {
     const POOL: &'static BoxPool<Self>;
 }
 
-/// An item that crosses into `bsd`'s legacy code by address and comes back
-/// ([`PoolBox::park`], [`PoolBox::unpark`]): its type's one pool ([`Pooled::POOL`], checked at
-/// [`PoolBox::park`], which the handle [`PoolBox::unpark`] makes puts it back into), and its
-/// [`ParkWord`] (which must lie within the item: checked).
+/// An item that can be given up for its address and taken back, as `bsd`'s legacy code kept
+/// mbufs until N9.13 (docs/SCAFFOLDING.md; [`PoolBox::park`], [`PoolBox::unpark`]): its type's
+/// one pool ([`Pooled::POOL`], checked at [`PoolBox::park`], which the handle
+/// [`PoolBox::unpark`] makes puts it back into), and its [`ParkWord`] (which must lie within
+/// the item: checked).
 pub trait Parkable: Pooled {
     /// The item's own mark.
     fn park_word(&self) -> &ParkWord;
@@ -2499,8 +2501,8 @@ impl<T: 'static> PoolBox<T> {
 }
 
 impl<T: Parkable> PoolBox<T> {
-    /// Parks the item: the handle given up for the item's pointer, which `bsd`'s legacy code
-    /// keeps by address (a `struct mbuf *`), the item marked parked so that one
+    /// Parks the item: the handle given up for the item's pointer, for a holder that keeps it
+    /// by address (`bsd`'s legacy code did, until N9.13), the item marked parked so that one
     /// [`PoolBox::unpark`] can make the handle again. `panic(9)` for an item of another pool
     /// than `T::POOL`, or whose mark lies outside it.
     pub fn park(this: Self) -> NonNull<T> {
@@ -4112,7 +4114,7 @@ mod tests {
         );
     }
 
-    /// The `&'static` `bsd`'s legacy code makes of a parked pointer, by its own `unsafe`.
+    /// The `&'static` a holder by address makes of a parked pointer, by its own `unsafe`.
     fn leak_ref(p: NonNull<Pk>) -> &'static Pk {
         // SAFETY: (test) `p` is the pointer `park` returned for an item of `PKS`, alive (the
         // pool's double frees only on `put`) and reached by no other reference.

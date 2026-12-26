@@ -854,7 +854,7 @@ pub(crate) mod tests {
     const SEEDED: usize = 0x7000_0000;
 
     /// Real page memory, the lock objects, and psegs 0 and 1 seeded and free.
-    fn setup() -> MutexGuard<'static, ()> {
+    pub(crate) fn setup() -> MutexGuard<'static, ()> {
         let guard = testutil::pages_install(256 * 4096);
         crate::testutil::init_shared_once();
         seed_segments();

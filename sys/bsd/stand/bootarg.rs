@@ -48,7 +48,7 @@ pub extern "C" fn kernel_start(args: LoaderArgs) -> ! {
     // boot(8) passes only its flags: a self-test word is the preset the image builder wrote
     // into this kernel file (`xtask efiboot-image --selftest`).
     #[cfg(feature = "qemu")]
-    bsd::kern::selftest::preset_apply();
+    kernel::selftest::preset_apply();
     if let Err(why) = initarm(args) {
         // `initarm`'s `panic(9)`s, all before the console: the text is in the message buffer,
         // and under feature `qemu` on the emulator's error output (`hal::boot::early_write`).

@@ -51,6 +51,6 @@ pub use kernel::time::clockintr::{
     clockintr_advance, clockintr_bind, clockintr_cancel, clockintr_cpu_init, clockintr_dispatch,
     clockintr_hardclock, clockintr_schedule, clockintr_stagger, clockintr_trigger,
     clockintr_unbind, clockqueue_init, clockqueue_intrclock_install, clockrequest_advance,
-    clockrequest_advance_random, nsec_advance, sysctl_clockintr, uptime_check_counts,
+    clockrequest_advance_random, nsec_advance, sysctl_clockintr,
 };
 /* </CODE> */

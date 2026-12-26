@@ -48,7 +48,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Ethernet protocol types: `<net/ethertypes.h>`, the kernel's and `bsd`'s.
+//! Ethernet protocol types: `<net/ethertypes.h>`, the kernel's.
 //!
 //! Upstream: sys/net/ethertypes.h @ 3ce1f3f79392
 //! LZ: sys/net/ethertypes.rs@3c62ede68802
@@ -67,8 +67,8 @@
 //!
 //! ## Redesign
 //! - LZ's `sys/net/ethertypes.rs` moved whole into `hal` (N6.3c), so `kernel::net`'s
-//!   Ethernet layer and bpf name the types; `bsd`'s `sys/net/ethertypes.rs` re-exports them
-//!   for its importers. The constants and the reference-backed test are LZ's.
+//!   Ethernet layer and bpf name the types (`bsd`'s re-export of them went at N9.13). The
+//!   constants and the reference-backed test are LZ's.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 

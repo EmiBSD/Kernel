@@ -453,9 +453,10 @@
 //!   gone since N9.9: `kernel::api::vm`'s functions call `kernel::vm::mmap`/`unix`.
 //! - `uvm_init_limits`, over `struct plimit`. `uvm_init` is the kernel's since N9.12
 //!   (`kernel::vm::init`), with the machine's numbers.
-//! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here: `uvm_pagealloc`
-//!   with the `(obj, anon)` pair (N5.1: `uvm_pagealloc_multi` is the kernel's `vm::page`'s,
-//!   with the buffer cache; N7.boot9: `uvm_shutdown` too, for the kernel's `boot(9)`),
+//! - What `sys/uvm/`'s adapters kept for `bsd` (N3.3 to N3.4e), now here (N5.1:
+//!   `uvm_pagealloc_multi` is the kernel's `vm::page`'s, with the buffer cache; N7.boot9:
+//!   `uvm_shutdown` too, for the kernel's `boot(9)`; N9.13: `uvm_pagealloc` went with the
+//!   self-tests:
 //!   `paddr_is_dma_reachable`, `uvm_pmr_print`); the vnode as the
 //!   kernel's pager reaches it (`uvm_vnode.c`: `impl VnodeOps for Vnode`; N5.0: `BsdSysInfo` is
 //!   gone, the pager reads `kernel::time::tc` and `kernel::base::reboot` itself) and the
@@ -494,14 +495,9 @@
 
 use core::ptr::NonNull;
 
-use kernel::kassert;
 use kernel::proc::resource::{RLIMIT_DATA, RLIMIT_RSS, RLIMIT_STACK};
-use kernel::vm::anon::Anon;
 use kernel::vm::km::{KmemDynMode, KmemPaMode, KmemVaMode};
 use kernel::vm::map::{Vmspace as KVmspace, VmspaceRef};
-use kernel::vm::object::Object;
-use kernel::vm::page::{Owner, VmPage};
-use kernel::vm::types::Voff;
 
 use crate::sys::resourcevar::Plimit;
 use crate::sys::types::{Rlim, Vaddr};
@@ -520,28 +516,6 @@ pub fn uvm_init_limits(limit0: &mut Plimit) {
     set(RLIMIT_STACK, l.stack.0 as Rlim, Some(l.stack.1 as Rlim));
     set(RLIMIT_DATA, l.data.0 as Rlim, Some(l.data.1 as Rlim));
     set(RLIMIT_RSS, l.rss_cur as Rlim, None);
-}
-
-/// The C's `(obj, anon)` pair (at most one of them) as the kernel's [`Owner`].
-pub fn owner<'a>(obj: Option<&'a Object>, anon: Option<&'a Anon>) -> Owner<'a> {
-    kassert!(obj.is_none() || anon.is_none());
-    match (obj, anon) {
-        (Some(o), _) => Owner::Object(o),
-        (None, Some(a)) => Owner::Anon(a),
-        (None, None) => Owner::None,
-    }
-}
-
-/// `uvm_pagealloc`: allocate vm_page from a particular free list. Returns `None` if no pages
-/// free; only one of obj or anon can be non-null; caller must activate/deactivate page if it
-/// is not wired.
-pub fn uvm_pagealloc(
-    obj: Option<&Object>,
-    off: Voff,
-    anon: Option<&Anon>,
-    flags: i32,
-) -> Option<&'static VmPage> {
-    kernel::vm::page::uvm_pagealloc(owner(obj, anon), off, flags)
 }
 
 const _: () = {

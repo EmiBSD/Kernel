@@ -101,9 +101,4 @@ pub fn kthread_create(func: fn(*mut c_void), arg: *mut c_void, name: &[u8]) -> R
     }
 }
 
-/// `kthread_exit`: cause a kernel thread to exit. Assumes the exiting thread is the current
-/// context.
-pub fn kthread_exit(ecode: i32) -> ! {
-    kernel::proc::thread::kthread_exit::<BsdProcGlue>(ecode)
-}
 /* </CODE> */

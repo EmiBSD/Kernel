@@ -48,48 +48,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! Socket operations: `kern/uipc_socket.c`, the kernel's (`kernel::net::socket`) under LZ's
-//! names and signatures for `bsd`'s host tests, with `soinit` for the boot.
+//! Socket operations: `kern/uipc_socket.c`, the kernel's (`kernel::net::socket`); `soinit` for
+//! the boot is what is left here.
 //!
 //! Upstream: sys/kern/uipc_socket.c @ 3ce1f3f79392
-//!
-pub use kernel::net::socket::{
-    SOMAXCONN_VAR as somaxconn, SOMINCONN_VAR as sominconn, sohasoutofband, sorwakeup, sowwakeup,
-};
 
 use crate::kern::proc_glue::BsdProcGlue as G;
-#[cfg(test)]
-use crate::sys::socketvar::SocketRef;
 
 /// `soinit`: the socket and splice pools.
 pub fn soinit() {
     kernel::net::domain::soinit::<G>();
 }
-
-/// `soalloc(prp, wait)` of `bsd`'s protocol tests: a socket of `prp` of type `so_type` (the
-/// kernel's sets the type at allocation, which LZ's tests wrote after), the caller's.
-#[cfg(test)]
-pub(crate) fn soalloc(
-    prp: &'static dyn kernel::net::proto::Protocol<G>,
-    so_type: i32,
-    wait: i32,
-) -> Option<SocketRef> {
-    kernel::net::socket::soalloc(
-        prp,
-        wait,
-        kernel::net::socket::SoInit {
-            so_type,
-            state: 0,
-            options: 0,
-            linger: 0,
-            timeo: 0,
-            euid: 0,
-            ruid: 0,
-            egid: 0,
-            rgid: 0,
-            cpid: 0,
-        },
-    )
-}
-
 /* </CODE> */

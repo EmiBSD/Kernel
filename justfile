@@ -4567,7 +4567,7 @@ smoke-ipmi: (build-amd64 "--features qemu")
 # swtpm of the run's own (docs/SETUP.md) and puts QEMU's tpm-tis, then tpm-crb, on q35 with it
 # as the backend: a MSFT0101 device at 0xfed40000 and a TPM2 table naming the interface. tpm0
 # attaches through the TIS FIFO, then through the Command Response Buffer (the C never reads
-# TPM_ID there, hence device 0). `selftest=tpm` (kern/selftest.rs) then sends TPM2_SelfTest
+# TPM_ID there, hence device 0). `selftest=tpm` (dev/acpi/tpm.rs) then sends TPM2_SelfTest
 # through the driver's own write and read functions, the path tpm_suspend uses, and prints the
 # response header: rc 0x0 comes from swtpm (QEMU answers TPM_RC_FAILURE when its backend fails).
 # swtpm is stopped after each run (`pgrep swtpm` finds none). Part of `smoke`.
@@ -5402,8 +5402,8 @@ test:
     cargo test -p kernel --lib --features hal/kmemstats,kernel/diagnostic,kernel/quota,kernel/ufs_dirhash,kernel/ffs2,kernel/mfs,kernel/ext2fs,kernel/msdosfs,kernel/cd9660,kernel/udf,kernel/tmpfs,kernel/fuse,kernel/nfsclient,kernel/nfsserver,kernel/boot_config,kernel/wsdisplay_compat_rawkbd,kernel/wsdisplay_compat_usl
     # The kernel with none of those options: the modules that they change (no image is built so).
     cargo test -p kernel --lib -- fs:: netinet::if_ether:: vm::aobj:: dev::disk dev::vnd:: dev::rd:: dev::wscons:: dev::hid::
-    # The boot self-tests' own tests (the selftest preset): `selftest` is feature `qemu`'s.
-    cargo test -p bsd --features qemu --lib kern::selftest
+    # The boot self-tests that need no machine: `kernel::selftest` is feature `qemu`'s.
+    cargo test -p kernel --features qemu --lib -- selftest::
     cargo test -p libsa -p loader -p efi
     cargo test -p efiboot-arm64
 
