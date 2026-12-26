@@ -71,9 +71,8 @@
 //!   `bl_name`, `bc_dev_list`, `bc_opaque`, `bd_data`, `bb_bootblk`, `bb_bootldr`) a `usize`,
 //!   so each structure is [`crate::abi_pod!`]: copied to and from the ioctl's bytes whole, with
 //!   no `unsafe` (LZ's readers cast the bytes or read at `offset_of!`). A cookie or a user
-//!   address is compared and handed to `copyin`/`copyout`, never dereferenced here. Sizes,
-//!   alignments, offsets and the ioctl numbers are pinned by table tests against the C
-//!   compiler's values for arm64 (LP64).
+//!   address is compared and handed to `copyin`/`copyout`, never dereferenced here. A
+//!   table test pins the ioctl numbers against the C compiler's values for arm64 (LP64).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -768,8 +767,6 @@ pub const BIOC_DEVLIST: u32 = 0x10000;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
-
     use super::*;
 
     /// A row of a layout or ioctl table: the expression as written, its value, the C's.
@@ -777,80 +774,6 @@ mod tests {
         ($e:expr, $c:expr) => {
             (stringify!($e), $e, $c)
         };
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64)
-        let table: &[(&str, usize, usize)] = &[
-            c!(size_of::<BioMsg>(), 132),
-            c!(align_of::<BioMsg>(), 4),
-            c!(size_of::<BioStatus>(), 684),
-            c!(offset_of!(BioStatus, bs_status), 16),
-            c!(offset_of!(BioStatus, bs_msg_count), 20),
-            c!(offset_of!(BioStatus, bs_msgs), 24),
-            c!(size_of::<Bio>(), 696),
-            c!(align_of::<Bio>(), 8),
-            c!(offset_of!(Bio, bio_status), 8),
-            c!(size_of::<BioLocate>(), 704),
-            c!(offset_of!(BioLocate, bl_name), 696),
-            c!(size_of::<BiocInq>(), 720),
-            c!(offset_of!(BiocInq, bi_dev), 696),
-            c!(offset_of!(BiocInq, bi_novol), 712),
-            c!(offset_of!(BiocInq, bi_nodisk), 716),
-            c!(size_of::<BiocDisk>(), 816),
-            c!(offset_of!(BiocDisk, bd_channel), 696),
-            c!(offset_of!(BiocDisk, bd_volid), 704),
-            c!(offset_of!(BiocDisk, bd_status), 712),
-            c!(offset_of!(BiocDisk, bd_size), 720),
-            c!(offset_of!(BiocDisk, bd_vendor), 728),
-            c!(offset_of!(BiocDisk, bd_serial), 760),
-            c!(offset_of!(BiocDisk, bd_procdev), 792),
-            c!(offset_of!(BiocDisk, bd_patrol), 808),
-            c!(size_of::<BiocVol>(), 784),
-            c!(offset_of!(BiocVol, bv_volid), 696),
-            c!(offset_of!(BiocVol, bv_percent), 700),
-            c!(offset_of!(BiocVol, bv_seconds), 702),
-            c!(offset_of!(BiocVol, bv_status), 704),
-            c!(offset_of!(BiocVol, bv_size), 712),
-            c!(offset_of!(BiocVol, bv_level), 720),
-            c!(offset_of!(BiocVol, bv_cache), 728),
-            c!(offset_of!(BiocVol, bv_dev), 732),
-            c!(offset_of!(BiocVol, bv_vendor), 748),
-            c!(size_of::<BiocAlarm>(), 704),
-            c!(offset_of!(BiocAlarm, ba_status), 700),
-            c!(size_of::<BiocBlink>(), 704),
-            c!(offset_of!(BiocBlink, bb_status), 700),
-            c!(size_of::<BiocSetstate>(), 720),
-            c!(offset_of!(BiocSetstate, bs_other_id), 704),
-            c!(offset_of!(BiocSetstate, bs_volid), 712),
-            c!(size_of::<BiocCreateraid>(), 744),
-            c!(offset_of!(BiocCreateraid, bc_dev_list), 696),
-            c!(offset_of!(BiocCreateraid, bc_dev_list_len), 704),
-            c!(offset_of!(BiocCreateraid, bc_key_disk), 708),
-            c!(offset_of!(BiocCreateraid, bc_level), 712),
-            c!(offset_of!(BiocCreateraid, bc_flags), 716),
-            c!(offset_of!(BiocCreateraid, bc_opaque_size), 720),
-            c!(offset_of!(BiocCreateraid, bc_opaque_status), 728),
-            c!(offset_of!(BiocCreateraid, bc_opaque), 736),
-            c!(size_of::<BiocDeleteraid>(), 720),
-            c!(offset_of!(BiocDeleteraid, bd_flags), 696),
-            c!(offset_of!(BiocDeleteraid, bd_dev), 700),
-            c!(size_of::<BiocDiscipline>(), 728),
-            c!(offset_of!(BiocDiscipline, bd_cmd), 712),
-            c!(offset_of!(BiocDiscipline, bd_size), 716),
-            c!(offset_of!(BiocDiscipline, bd_data), 720),
-            c!(size_of::<BiocInstallboot>(), 736),
-            c!(offset_of!(BiocInstallboot, bb_bootblk), 712),
-            c!(offset_of!(BiocInstallboot, bb_bootldr), 720),
-            c!(offset_of!(BiocInstallboot, bb_bootblk_size), 728),
-            c!(offset_of!(BiocInstallboot, bb_bootldr_size), 732),
-            c!(size_of::<BiocPatrol>(), 720),
-            c!(offset_of!(BiocPatrol, bp_autonow), 716),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 
     #[test]

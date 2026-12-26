@@ -378,20 +378,14 @@ crate::abi_pod!(Nfsstats {
     srvvop_writes: u64,
 });
 
-const _: () = {
-    assert!(Nfsstats::NWORDS == 78);
-    assert!(size_of::<Nfsstats>() == 624);
-    // LP64's `struct nfsd_args` and `struct nfsd_srvargs`, the same on both machines.
-    assert!(size_of::<NfsdArgs>() == 24);
-    assert!(size_of::<NfsdSrvargs>() == 144);
-};
+const _: () = assert!(Nfsstats::NWORDS == 78);
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `<nfs/nfs.h>`'s userland part: the statistics' layout and, against the
-    // C header, the constants.
+    // Host tests for `<nfs/nfs.h>`'s userland part: the statistics' layout and the
+    // name table against the C header's.
 
     use core::mem::offset_of;
 
@@ -399,33 +393,11 @@ mod tests {
 
     #[test]
     fn nfsstats_members_sit_at_the_c_offsets() {
-        assert_eq!(offset_of!(Nfsstats, attrcache_hits), 0);
         assert_eq!(offset_of!(Nfsstats, rpccnt), 16 * 8);
         assert_eq!(offset_of!(Nfsstats, rpcretries), (16 + NFS_NPROCS) * 8);
         assert_eq!(offset_of!(Nfsstats, srvrpccnt), (17 + NFS_NPROCS) * 8);
         assert_eq!(offset_of!(Nfsstats, srvvop_writes), 77 * 8);
         assert_eq!(Nfsstats::new(), Nfsstats::default());
-    }
-
-    #[test]
-    fn the_nfssvc_arguments_sit_at_the_c_offsets() {
-        // struct nfsd_args { int sock; caddr_t name; int namelen; } on LP64.
-        assert_eq!(offset_of!(NfsdArgs, sock), 0);
-        assert_eq!(offset_of!(NfsdArgs, name), 8);
-        assert_eq!(offset_of!(NfsdArgs, namelen), 16);
-        assert_eq!(size_of::<NfsdArgs>(), 24);
-        // struct nfsd_srvargs: the pointer, two words, the 76-byte xucred, then the auth
-        // string's length and address, the verifier's, the timeval and the ttl.
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_uid), 8);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_haddr), 12);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_cr), 16);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_authlen), 92);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_authstr), 96);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_verflen), 104);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_verfstr), 112);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_timestamp), 120);
-        assert_eq!(offset_of!(NfsdSrvargs, nsd_ttl), 136);
-        assert_eq!(size_of::<NfsdSrvargs>(), 144);
     }
 
     #[test]
@@ -451,41 +423,6 @@ mod tests {
             })
             .collect();
         assert_eq!(ours, theirs);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn constants_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/nfs/nfs.h");
-        let ours: &[(&str, i64)] = &[
-            ("NFS_TICKINTVL", NFS_TICKINTVL.into()),
-            ("NFS_TIMEOUTMUL", NFS_TIMEOUTMUL.into()),
-            ("NFS_MAXREXMIT", NFS_MAXREXMIT.into()),
-            ("NFS_RETRANS", NFS_RETRANS.into()),
-            ("NFS_MAXGRPS", NFS_MAXGRPS.into()),
-            ("NFS_MINATTRTIMO", NFS_MINATTRTIMO.into()),
-            ("NFS_MAXATTRTIMO", NFS_MAXATTRTIMO.into()),
-            ("NFS_WSIZE", NFS_WSIZE.into()),
-            ("NFS_RSIZE", NFS_RSIZE.into()),
-            ("NFS_READDIRSIZE", NFS_READDIRSIZE.into()),
-            ("NFS_DEFRAHEAD", NFS_DEFRAHEAD.into()),
-            ("NFS_MAXRAHEAD", NFS_MAXRAHEAD.into()),
-            ("NFS_MAXASYNCDAEMON", NFS_MAXASYNCDAEMON.into()),
-            ("NFS_DIRBLKSIZ", NFS_DIRBLKSIZ.into()),
-            ("NFS_READDIRBLKSIZ", NFS_READDIRBLKSIZ.into()),
-            ("NFSSVC_NFSD", NFSSVC_NFSD.into()),
-            ("NFSSVC_ADDSOCK", NFSSVC_ADDSOCK.into()),
-            ("NFS_NFSSTATS", NFS_NFSSTATS.into()),
-            ("NFS_NIOTHREADS", NFS_NIOTHREADS.into()),
-            ("NFS_MAXID", NFS_MAXID.into()),
-        ];
-        for (name, value) in ours {
-            assert_eq!(
-                crate::base::reftest::int(&defs, name),
-                Some(*value),
-                "{name}"
-            );
-        }
     }
 }
 /* </TESTS> */

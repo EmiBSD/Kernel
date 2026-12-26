@@ -262,34 +262,4 @@ pub enum EspstatCounters {
     EspsNcounters,
 }
 
-// The layout of `struct espstat` on LP64 (amd64 and arm64 alike).
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Espstat>() == 192 && align_of::<Espstat>() == 8);
-    assert!(offset_of!(Espstat, esps_hdrops) == 0);
-    assert!(offset_of!(Espstat, esps_nopf) == 8);
-    assert!(offset_of!(Espstat, esps_notdb) == 16);
-    assert!(offset_of!(Espstat, esps_badkcr) == 24);
-    assert!(offset_of!(Espstat, esps_qfull) == 32);
-    assert!(offset_of!(Espstat, esps_noxform) == 40);
-    assert!(offset_of!(Espstat, esps_badilen) == 48);
-    assert!(offset_of!(Espstat, esps_wrap) == 56);
-    assert!(offset_of!(Espstat, esps_badenc) == 64);
-    assert!(offset_of!(Espstat, esps_badauth) == 72);
-    assert!(offset_of!(Espstat, esps_replay) == 80);
-    assert!(offset_of!(Espstat, esps_input) == 88);
-    assert!(offset_of!(Espstat, esps_output) == 96);
-    assert!(offset_of!(Espstat, esps_invalid) == 104);
-    assert!(offset_of!(Espstat, esps_ibytes) == 112);
-    assert!(offset_of!(Espstat, esps_obytes) == 120);
-    assert!(offset_of!(Espstat, esps_toobig) == 128);
-    assert!(offset_of!(Espstat, esps_pdrops) == 136);
-    assert!(offset_of!(Espstat, esps_crypto) == 144);
-    assert!(offset_of!(Espstat, esps_udpencin) == 152);
-    assert!(offset_of!(Espstat, esps_udpencout) == 160);
-    assert!(offset_of!(Espstat, esps_udpinval) == 168);
-    assert!(offset_of!(Espstat, esps_udpneeded) == 176);
-    assert!(offset_of!(Espstat, esps_outfail) == 184);
-};
 /* </CODE> */

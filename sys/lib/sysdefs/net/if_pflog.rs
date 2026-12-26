@@ -90,8 +90,7 @@
 //!   re-exports them under LZ's path, so that the kernel's pflog(4) (N8.5) and `bsd`'s speak
 //!   one format. Nothing was renamed and no size or offset changed.
 //! - [`Pfloghdr`] is `abi_pod!` (LZ had no `AbiPod` impl; `pflog_packet` views its bytes
-//!   through `unsafe`), with compile-time checks of its size, alignment and every field
-//!   offset, the literals of the C header on LP64 (checked against it with clang).
+//!   through `unsafe`).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -187,30 +186,6 @@ pub const PFLOG_OLD_HDRLEN: usize = core::mem::offset_of!(Pfloghdr, pad);
 
 // The layout of `struct pfloghdr` on LP64 (amd64 and arm64 alike).
 const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Pfloghdr>() == 100 && align_of::<Pfloghdr>() == 4);
-    assert!(offset_of!(Pfloghdr, length) == 0);
-    assert!(offset_of!(Pfloghdr, af) == 1);
-    assert!(offset_of!(Pfloghdr, action) == 2);
-    assert!(offset_of!(Pfloghdr, reason) == 3);
-    assert!(offset_of!(Pfloghdr, ifname) == 4);
-    assert!(offset_of!(Pfloghdr, ruleset) == 20);
-    assert!(offset_of!(Pfloghdr, rulenr) == 36);
-    assert!(offset_of!(Pfloghdr, subrulenr) == 40);
-    assert!(offset_of!(Pfloghdr, uid) == 44);
-    assert!(offset_of!(Pfloghdr, pid) == 48);
-    assert!(offset_of!(Pfloghdr, rule_uid) == 52);
-    assert!(offset_of!(Pfloghdr, rule_pid) == 56);
-    assert!(offset_of!(Pfloghdr, dir) == 60);
-    assert!(offset_of!(Pfloghdr, rewritten) == 61);
-    assert!(offset_of!(Pfloghdr, naf) == 62);
-    assert!(offset_of!(Pfloghdr, pad) == 63);
-    assert!(offset_of!(Pfloghdr, saddr) == 64);
-    assert!(offset_of!(Pfloghdr, daddr) == 80);
-    assert!(offset_of!(Pfloghdr, sport) == 96);
-    assert!(offset_of!(Pfloghdr, dport) == 98);
-
     assert!(PFLOG_HDRLEN == 100 && PFLOG_OLD_HDRLEN == 63);
 };
 /* </CODE> */

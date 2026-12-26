@@ -144,14 +144,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpustats_has_the_c_layout() {
-        use core::mem::offset_of;
-        assert_eq!((size_of::<Cpustats>(), align_of::<Cpustats>()), (56, 8));
-        assert_eq!(offset_of!(Cpustats, cs_time), 0);
-        assert_eq!(offset_of!(Cpustats, cs_flags), 48);
-    }
-
-    #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_header() {
         use crate::base::reftest::{assert_complete, assert_defines, defines};

@@ -168,29 +168,6 @@ mod tests {
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn constants_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/ufs/ufs/quota.h");
-        for (name, value) in [
-            ("MAXQUOTAS", MAXQUOTAS as i64),
-            ("USRQUOTA", USRQUOTA as i64),
-            ("GRPQUOTA", GRPQUOTA as i64),
-            ("SUBCMDMASK", i64::from(SUBCMDMASK)),
-            ("SUBCMDSHIFT", i64::from(SUBCMDSHIFT)),
-            ("Q_QUOTAON", i64::from(Q_QUOTAON)),
-            ("Q_QUOTAOFF", i64::from(Q_QUOTAOFF)),
-            ("Q_GETQUOTA", i64::from(Q_GETQUOTA)),
-            ("Q_SETQUOTA", i64::from(Q_SETQUOTA)),
-            ("Q_SETUSE", i64::from(Q_SETUSE)),
-            ("Q_SYNC", i64::from(Q_SYNC)),
-            ("MAX_DQ_TIME", MAX_DQ_TIME),
-            ("MAX_IQ_TIME", MAX_IQ_TIME),
-        ] {
-            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
-        }
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn quota_file_names_match_the_c_header() {
         let path = crate::reftest::openbsd_src().join("sys/ufs/ufs/quota.h");
         let text = std::fs::read_to_string(path).unwrap();

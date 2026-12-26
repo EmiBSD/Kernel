@@ -38,8 +38,8 @@
 //!   `scsireq_t`, `struct scsi_addr` and `struct sbioc_device` are `AbiPod` through
 //!   [`crate::abi_pod!`] (LZ: three `unsafe impl AbiPod`). `sd_cookie` is a `usize` (LZ: a
 //!   `*mut c_void`): the bio(4) cookie is compared as an address, never dereferenced through
-//!   this structure. Sizes, alignments, member offsets and the ioctl numbers are pinned by
-//!   table tests against the C compiler's values for arm64 (LP64).
+//!   this structure. A table test pins the ioctl numbers against the C compiler's
+//!   values for arm64 (LP64).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -234,8 +234,6 @@ pub const SBIOCDETACH: u64 = _iowr::<SbiocDevice>(b'Q', 128);
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
-
     use super::*;
 
     /// A row of a layout or ioctl table: the expression as written, its value, the C's.
@@ -243,42 +241,6 @@ mod tests {
         ($e:expr, $c:expr) => {
             (stringify!($e), $e, $c)
         };
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
-        let table: &[(&str, usize, usize)] = &[
-            c!(size_of::<Scsireq>(), 120),
-            c!(align_of::<Scsireq>(), 8),
-            c!(offset_of!(Scsireq, flags), 0),
-            c!(offset_of!(Scsireq, timeout), 8),
-            c!(offset_of!(Scsireq, cmd), 16),
-            c!(offset_of!(Scsireq, cmdlen), 32),
-            c!(offset_of!(Scsireq, databuf), 40),
-            c!(offset_of!(Scsireq, datalen), 48),
-            c!(offset_of!(Scsireq, datalen_used), 56),
-            c!(offset_of!(Scsireq, sense), 64),
-            c!(offset_of!(Scsireq, senselen), 112),
-            c!(offset_of!(Scsireq, senselen_used), 113),
-            c!(offset_of!(Scsireq, status), 114),
-            c!(offset_of!(Scsireq, retsts), 115),
-            c!(offset_of!(Scsireq, error), 116),
-            c!(size_of::<ScsiAddr>(), 16),
-            c!(align_of::<ScsiAddr>(), 4),
-            c!(offset_of!(ScsiAddr, r#type), 0),
-            c!(offset_of!(ScsiAddr, scbus), 4),
-            c!(offset_of!(ScsiAddr, target), 8),
-            c!(offset_of!(ScsiAddr, lun), 12),
-            c!(size_of::<SbiocDevice>(), 16),
-            c!(align_of::<SbiocDevice>(), 8),
-            c!(offset_of!(SbiocDevice, sd_cookie), 0),
-            c!(offset_of!(SbiocDevice, sd_target), 8),
-            c!(offset_of!(SbiocDevice, sd_lun), 12),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 
     #[test]

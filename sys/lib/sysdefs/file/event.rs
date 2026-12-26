@@ -237,26 +237,7 @@ pub const NOTE_TRIGGER: u32 = 0x0100_0000;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{offset_of, size_of};
-
     use super::*;
-
-    /// `struct kevent` on LP64: 32 bytes with no hole, so none is copied out by accident.
-    #[test]
-    fn kevent_is_thirty_two_bytes_without_a_hole() {
-        assert_eq!(size_of::<Kevent>(), 32);
-        assert_eq!(
-            [
-                offset_of!(Kevent, ident),
-                offset_of!(Kevent, filter),
-                offset_of!(Kevent, flags),
-                offset_of!(Kevent, fflags),
-                offset_of!(Kevent, data),
-                offset_of!(Kevent, udata),
-            ],
-            [0, 8, 10, 12, 16, 24]
-        );
-    }
 
     #[test]
     fn ev_set_fills_the_record_in_the_macro_s_order() {

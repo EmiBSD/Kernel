@@ -439,11 +439,6 @@ mod tests {
 
     #[test]
     fn lp64_widths() {
-        assert_eq!(core::mem::size_of::<Cpuid>(), 8);
-        assert_eq!(core::mem::size_of::<Key>(), 8);
-        assert_eq!(core::mem::size_of::<Register>(), 8);
-        assert_eq!(core::mem::size_of::<Dev>(), 4);
-        assert_eq!(core::mem::size_of::<Off>(), 8);
         assert_eq!(core::mem::size_of::<Vaddr>(), core::mem::size_of::<usize>());
     }
 

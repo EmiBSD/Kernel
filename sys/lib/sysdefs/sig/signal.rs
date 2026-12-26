@@ -301,11 +301,6 @@ pub const SIGSTKSZ: usize = if MAX_PAGE_SHIFT < 14 {
     MINSIGSTKSZ + (1 << MAX_PAGE_SHIFT) * 2
 };
 
-const _: () = {
-    assert!(size_of::<Sigaction>() == 16);
-    assert!(size_of::<Sigaltstack>() == 24);
-    assert!(size_of::<Sigvec>() == 16);
-};
 /* </CODE> */
 
 /* <TESTS> */
@@ -319,42 +314,6 @@ mod tests {
         assert_eq!(sigmask(SIGKILL), 0x100);
         assert_eq!(sigmask(SIGTHR), 0x8000_0000);
         assert_eq!(sigmask(SIGUSR1) | sigmask(SIGUSR2), 0x6000_0000);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/sys/signal.h");
-        let ours: &[(&str, i64)] = &[
-            ("SIGHUP", SIGHUP as i64),
-            ("SIGABRT", SIGABRT as i64),
-            ("SIGKILL", SIGKILL as i64),
-            ("SIGSEGV", SIGSEGV as i64),
-            ("SIGCHLD", SIGCHLD as i64),
-            ("SIGUSR1", SIGUSR1 as i64),
-            ("SIGUSR2", SIGUSR2 as i64),
-            ("SIGTHR", SIGTHR as i64),
-            ("_NSIG", _NSIG as i64),
-            ("SA_ONSTACK", SA_ONSTACK as i64),
-            ("SA_RESTART", SA_RESTART as i64),
-            ("SA_RESETHAND", SA_RESETHAND as i64),
-            ("SA_NODEFER", SA_NODEFER as i64),
-            ("SA_NOCLDWAIT", SA_NOCLDWAIT as i64),
-            ("SA_NOCLDSTOP", SA_NOCLDSTOP as i64),
-            ("SA_SIGINFO", SA_SIGINFO as i64),
-            ("SIG_BLOCK", SIG_BLOCK as i64),
-            ("SIG_UNBLOCK", SIG_UNBLOCK as i64),
-            ("SIG_SETMASK", SIG_SETMASK as i64),
-            ("SS_ONSTACK", SS_ONSTACK as i64),
-            ("SS_DISABLE", SS_DISABLE as i64),
-        ];
-        for (name, value) in ours {
-            assert_eq!(
-                crate::base::reftest::int(&defs, name),
-                Some(*value),
-                "{name}"
-            );
-        }
     }
 }
 /* </TESTS> */

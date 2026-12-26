@@ -48,8 +48,7 @@
 //!   `bsd::dev::ic::nvmeio` goes. `struct nvme_pt_status` and `struct nvme_pt_cmd` are
 //!   `AbiPod` through [`crate::abi_pod!`], which proves the tiling; LZ's
 //!   `NvmePtStatus::to_bytes` (the 20 bytes in member order, by hand) is
-//!   `hal::user::bytes_of` at the copyout. The sizes and member offsets are pinned by a
-//!   table test against the C compiler's values for arm64 (LZ: compile-time asserts).
+//!   `hal::user::bytes_of` at the copyout.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -154,16 +153,7 @@ crate::abi_pod!(NvmePtCmd {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
-
     use super::*;
-
-    /// A row of a layout or ioctl table: the expression as written, its value, the C's.
-    macro_rules! c {
-        ($e:expr, $c:expr) => {
-            (stringify!($e), $e, $c)
-        };
-    }
 
     #[test]
     fn passthrough_ioctl_number() {
@@ -172,45 +162,6 @@ mod tests {
             NVME_PASSTHROUGH_CMD,
             0xc000_0000 | (760 << 16) | (0x6e << 8)
         );
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
-        let table: &[(&str, usize, usize)] = &[
-            c!(size_of::<Bio>(), 696),
-            c!(size_of::<NvmePtCmd>(), 760),
-            c!(align_of::<NvmePtCmd>(), 8),
-            c!(offset_of!(NvmePtCmd, pt_opcode), 696),
-            c!(offset_of!(NvmePtCmd, pt_nsid), 700),
-            c!(offset_of!(NvmePtCmd, pt_cdw10), 704),
-            c!(offset_of!(NvmePtCmd, pt_cdw15), 724),
-            c!(offset_of!(NvmePtCmd, pt_status), 728),
-            c!(offset_of!(NvmePtCmd, pt_statuslen), 736),
-            c!(offset_of!(NvmePtCmd, pt_databuf), 744),
-            c!(offset_of!(NvmePtCmd, pt_databuflen), 752),
-            c!(size_of::<NvmePtStatus>(), 20),
-            c!(align_of::<NvmePtStatus>(), 4),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
-    }
-
-    #[test]
-    fn status_members_are_in_c_order() {
-        // LZ's `status_bytes_are_in_member_order`: the 20 bytes copied out are the five
-        // members in declaration order, 4 bytes each.
-        let table: &[(&str, usize, usize)] = &[
-            c!(offset_of!(NvmePtStatus, ps_dv_unit), 0),
-            c!(offset_of!(NvmePtStatus, ps_nsid), 4),
-            c!(offset_of!(NvmePtStatus, ps_flags), 8),
-            c!(offset_of!(NvmePtStatus, ps_csts), 12),
-            c!(offset_of!(NvmePtStatus, ps_cc), 16),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 }
 /* </TESTS> */

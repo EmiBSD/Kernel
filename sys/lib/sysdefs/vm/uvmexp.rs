@@ -374,8 +374,6 @@ mod tests {
 
     #[test]
     fn the_members_are_in_the_c_order() {
-        assert_eq!(core::mem::offset_of!(UvmexpCopy, pagesize), 0);
-        assert_eq!(core::mem::offset_of!(UvmexpCopy, pagemask), 4);
         assert_eq!(core::mem::offset_of!(UvmexpCopy, kmapent), 85 * 4);
         assert_eq!(VM_MAXID, 13);
     }

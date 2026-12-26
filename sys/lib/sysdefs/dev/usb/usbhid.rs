@@ -148,9 +148,7 @@ crate::usb_wire! {
 }
 
 const _: () = {
-    assert!(size_of::<UsbHidDescr>() == 3);
     assert!(size_of::<UsbHidDescriptor>() == usb_hid_descriptor_size(0));
-    assert!(align_of::<UsbHidDescriptor>() == 1);
 };
 /* </CODE> */
 

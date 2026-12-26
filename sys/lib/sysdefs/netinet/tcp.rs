@@ -479,9 +479,6 @@ crate::abi_pod!(TcpInfo {
 
 // Sizes of the C structures.
 const _: () = {
-    assert!(size_of::<Tcphdr>() == 20);
-    assert!(core::mem::offset_of!(Tcphdr, th_x2_off) == 12);
-    assert!(core::mem::offset_of!(Tcphdr, th_flags) == 13);
     assert!(size_of::<TcpInfo>() == 8 + 51 * 4);
     assert!(TCPOLEN_SACK as usize == 2 * size_of::<TcpSeq>());
 };

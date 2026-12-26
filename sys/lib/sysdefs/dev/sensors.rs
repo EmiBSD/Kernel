@@ -296,8 +296,6 @@ crate::abi_pod!(Sensordev {
 
 const _: () = {
     assert!(core::mem::size_of::<Sensor>() == 32 + 16 + 8 + 4 * 4);
-    assert!(core::mem::offset_of!(Sensor, tv) == 32);
-    assert!(core::mem::offset_of!(Sensor, value) == 48);
     assert!(core::mem::size_of::<Sensordev>() == 4 + 16 + 4 * SENSOR_MAX_TYPES + 4);
     assert!(SENSOR_MAX_TYPES == 23);
 };
@@ -321,17 +319,6 @@ mod tests {
             assert_eq!(SensorStatus::from_i32(i as i32), Some(*s));
         }
         assert_eq!(SensorStatus::from_i32(5), None);
-    }
-
-    #[test]
-    fn user_layouts() {
-        assert_eq!(core::mem::size_of::<Sensor>(), 72);
-        assert_eq!(core::mem::size_of::<Sensordev>(), 116);
-        assert_eq!(core::mem::offset_of!(Sensor, r#type), 56);
-        assert_eq!(core::mem::offset_of!(Sensor, flags), 68);
-        assert_eq!(core::mem::offset_of!(Sensordev, xname), 4);
-        assert_eq!(core::mem::offset_of!(Sensordev, maxnumt), 20);
-        assert_eq!(core::mem::offset_of!(Sensordev, sensors_count), 112);
     }
 }
 /* </TESTS> */

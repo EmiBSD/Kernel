@@ -77,8 +77,6 @@
 //! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-use core::mem::size_of;
-
 use crate::netinet::in_::InAddr;
 
 crate::c_abi! {
@@ -483,13 +481,6 @@ pub const fn ipopt_number(o: u8) -> u8 {
     o & 0x1f
 }
 
-// Sizes of the C structures.
-const _: () = {
-    assert!(size_of::<Ip>() == 20);
-    assert!(size_of::<IptTa>() == 8);
-    assert!(size_of::<IpTimestamp>() == 12);
-    assert!(size_of::<Ippseudo>() == 12);
-};
 /* </CODE> */
 
 /* <TESTS> */

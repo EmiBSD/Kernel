@@ -113,8 +113,6 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-use core::mem::size_of;
-
 use crate::net::if_arp::Arphdr;
 use crate::net::route::{RTF_PROTO1, RTF_PROTO3};
 use crate::netinet::in_::InAddr;
@@ -399,13 +397,6 @@ pub const fn eth64_is_8021_rsvd(e64: u64) -> bool {
 }
 
 const _: () = {
-    assert!(size_of::<EtherAddr>() == 6);
-    assert!(size_of::<EtherHeader>() == 14);
-    assert!(align_of::<EtherHeader>() == 2);
-    assert!(size_of::<EtherVlanHeader>() == 18);
-    assert!(size_of::<EtherArp>() == 28);
-    assert!(core::mem::offset_of!(EtherArp, arp_sha) == 8);
-    assert!(size_of::<SockaddrInarp>() == 16);
     assert!(ETHER_HDR_LEN == 14);
     assert!(ETHERMTU == 1500);
     assert!(ETHERMIN == 46);

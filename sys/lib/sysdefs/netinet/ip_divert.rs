@@ -44,8 +44,8 @@
 //! ## Redesign
 //! - N6.6b1: the ABI items of LZ's `sys/netinet/ip_divert.rs` move into `hal::sys`, where the
 //!   kernel's divert(4) (`kernel::netinet::ip_divert`) names them; [`Divstat`] is an
-//!   `abi_pod!` image (five `u_long`s, 64 bits on both machines), its size pinned by a test
-//!   and by a compile-time check. `DIVERTCTL_NAMES` (sysctl(8)'s table) is userland's.
+//!   `abi_pod!` image (five `u_long`s, 64 bits on both machines), its size pinned by a
+//!   compile-time check. `DIVERTCTL_NAMES` (sysctl(8)'s table) is userland's.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 

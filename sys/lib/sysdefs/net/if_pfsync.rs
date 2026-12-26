@@ -561,58 +561,6 @@ crate::abi_pod!(Pfsyncreq {
 const _: () = {
     use core::mem::{align_of, offset_of};
 
-    assert!(size_of::<PfsyncHeader>() == 20 && align_of::<PfsyncHeader>() == 1);
-    assert!(offset_of!(PfsyncHeader, version) == 0);
-    assert!(offset_of!(PfsyncHeader, _pad) == 1);
-    assert!(offset_of!(PfsyncHeader, len) == 2);
-    assert!(offset_of!(PfsyncHeader, spare) == 4);
-
-    assert!(size_of::<PfsyncSubheader>() == 4 && align_of::<PfsyncSubheader>() == 1);
-    assert!(offset_of!(PfsyncSubheader, action) == 0);
-    assert!(offset_of!(PfsyncSubheader, len) == 1);
-    assert!(offset_of!(PfsyncSubheader, count) == 2);
-
-    assert!(size_of::<PfsyncClr>() == 20 && align_of::<PfsyncClr>() == 1);
-    assert!(offset_of!(PfsyncClr, ifname) == 0);
-    assert!(offset_of!(PfsyncClr, creatorid) == 16);
-
-    assert!(size_of::<PfsyncInsAck>() == 12 && align_of::<PfsyncInsAck>() == 1);
-    assert!(offset_of!(PfsyncInsAck, id) == 0);
-    assert!(offset_of!(PfsyncInsAck, creatorid) == 8);
-
-    assert!(size_of::<PfsyncUpdC>() == 84 && align_of::<PfsyncUpdC>() == 1);
-    assert!(offset_of!(PfsyncUpdC, id) == 0);
-    assert!(offset_of!(PfsyncUpdC, src) == 8);
-    assert!(offset_of!(PfsyncUpdC, dst) == 40);
-    assert!(offset_of!(PfsyncUpdC, creatorid) == 72);
-    assert!(offset_of!(PfsyncUpdC, expire) == 76);
-    assert!(offset_of!(PfsyncUpdC, timeout) == 80);
-    assert!(offset_of!(PfsyncUpdC, state_flags) == 81);
-    assert!(offset_of!(PfsyncUpdC, _pad) == 82);
-
-    assert!(size_of::<PfsyncUpdReq>() == 12 && align_of::<PfsyncUpdReq>() == 4);
-    assert!(offset_of!(PfsyncUpdReq, id) == 0);
-    assert!(offset_of!(PfsyncUpdReq, creatorid) == 8);
-
-    assert!(size_of::<PfsyncDelC>() == 12 && align_of::<PfsyncDelC>() == 1);
-    assert!(offset_of!(PfsyncDelC, id) == 0);
-    assert!(offset_of!(PfsyncDelC, creatorid) == 8);
-
-    assert!(size_of::<PfsyncBus>() == 12 && align_of::<PfsyncBus>() == 1);
-    assert!(offset_of!(PfsyncBus, creatorid) == 0);
-    assert!(offset_of!(PfsyncBus, endtime) == 4);
-    assert!(offset_of!(PfsyncBus, status) == 8);
-    assert!(offset_of!(PfsyncBus, _pad) == 9);
-
-    assert!(size_of::<PfsyncTdb>() == 52 && align_of::<PfsyncTdb>() == 1);
-    assert!(offset_of!(PfsyncTdb, spi) == 0);
-    assert!(offset_of!(PfsyncTdb, dst) == 4);
-    assert!(offset_of!(PfsyncTdb, rpl) == 32);
-    assert!(offset_of!(PfsyncTdb, cur_bytes) == 40);
-    assert!(offset_of!(PfsyncTdb, sproto) == 48);
-    assert!(offset_of!(PfsyncTdb, updates) == 49);
-    assert!(offset_of!(PfsyncTdb, rdomain) == 50);
-
     assert!(size_of::<PfsyncSubhClr>() == 24 && align_of::<PfsyncSubhClr>() == 1);
     assert!(offset_of!(PfsyncSubhClr, subh) == 0);
     assert!(offset_of!(PfsyncSubhClr, clr) == 4);
@@ -620,32 +568,6 @@ const _: () = {
     assert!(size_of::<PfsyncSubhBus>() == 16 && align_of::<PfsyncSubhBus>() == 1);
     assert!(offset_of!(PfsyncSubhBus, subh) == 0);
     assert!(offset_of!(PfsyncSubhBus, bus) == 4);
-
-    assert!(size_of::<Pfsyncstats>() == 128 && align_of::<Pfsyncstats>() == 8);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_ipackets) == 0);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_ipackets6) == 8);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badif) == 16);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badttl) == 24);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_hdrops) == 32);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badver) == 40);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badact) == 48);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badlen) == 56);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badauth) == 64);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_stale) == 72);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badval) == 80);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_badstate) == 88);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_opackets) == 96);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_opackets6) == 104);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_onomem) == 112);
-    assert!(offset_of!(Pfsyncstats, pfsyncs_oerrors) == 120);
-
-    assert!(size_of::<Pfsyncreq>() == 28 && align_of::<Pfsyncreq>() == 4);
-    assert!(offset_of!(Pfsyncreq, pfsyncr_syncdev) == 0);
-    assert!(offset_of!(Pfsyncreq, pfsyncr_syncpeer) == 16);
-    assert!(offset_of!(Pfsyncreq, pfsyncr_maxupdates) == 20);
-    assert!(offset_of!(Pfsyncreq, pfsyncr_defer) == 24);
-
-    assert!(size_of::<SockaddrIn6>() == 28);
 };
 /* </CODE> */
 

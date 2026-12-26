@@ -951,11 +951,8 @@ pub struct DosMbr {
 
 // The layouts the C's casts and sector I/O rely on.
 const _: () = {
-    assert!(core::mem::size_of::<Partition>() == 16);
     assert!(DISKLABEL_PARTITIONS_OFFSET == 148);
     assert!(DISKLABEL_SIZE == 148 + 16 * MAXPARTITIONSUNIT as usize);
-    assert!(core::mem::size_of::<DosPartition>() == 16);
-    assert!(core::mem::size_of::<DosMbr>() == 512);
     assert!(MAXPARTITIONS <= MAXPARTITIONSUNIT as usize);
 };
 /* </CODE> */
@@ -963,8 +960,8 @@ const _: () = {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests for `<sys/disklabel.h>`: the device number split, the `DL_*` accessors, the
-    // label's byte layout and the constants (against the C header).
+    // Host tests for `<sys/disklabel.h>`: the device number split, the `DL_*` accessors and
+    // the label's byte layout.
 
     use super::*;
 
@@ -1036,61 +1033,6 @@ mod tests {
         assert_eq!(u32::from_le(dp[1].dp_start), 64);
         assert_eq!(u32::from_le(dp[1].dp_size), 1000);
         assert_eq!(dp[0], DosPartition::default());
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/sys/disklabel.h");
-        let ours: &[(&str, i64)] = &[
-            ("MAXPARTITIONSUNIT", MAXPARTITIONSUNIT.into()),
-            ("MAXPARTITIONS16", MAXPARTITIONS16 as i64),
-            ("RAW_PART", RAW_PART.into()),
-            ("DISKMAGIC", DISKMAGIC.into()),
-            ("NDDATA", NDDATA as i64),
-            ("NSPARE", NSPARE as i64),
-            ("DTYPE_SCSI", DTYPE_SCSI.into()),
-            ("DTYPE_VND", DTYPE_VND.into()),
-            ("DTYPE_RDROOT", DTYPE_RDROOT.into()),
-            ("FS_UNUSED", FS_UNUSED.into()),
-            ("FS_SWAP", FS_SWAP.into()),
-            ("FS_BSDFFS", FS_BSDFFS.into()),
-            ("FS_MSDOS", FS_MSDOS.into()),
-            ("FS_OTHER", FS_OTHER.into()),
-            ("FS_EXT2FS", FS_EXT2FS.into()),
-            ("FS_NTFS", FS_NTFS.into()),
-            ("FS_UDF", FS_UDF.into()),
-            ("D_VENDOR", D_VENDOR.into()),
-            ("GPTSECTOR", GPTSECTOR as i64),
-            ("GPTREVISION", GPTREVISION.into()),
-            ("NGPTPARTITIONS", NGPTPARTITIONS.into()),
-            ("GPTMINHDRSIZE", GPTMINHDRSIZE.into()),
-            ("GPTMINPARTSIZE", GPTMINPARTSIZE.into()),
-            ("GPTPARTNAMESIZE", GPTPARTNAMESIZE as i64),
-            ("DOS_LABELSECTOR", DOS_LABELSECTOR),
-            ("DOSBBSECTOR", DOSBBSECTOR as i64),
-            ("DOSPARTOFF", DOSPARTOFF as i64),
-            ("DOSDISKOFF", DOSDISKOFF as i64),
-            ("NDOSPART", NDOSPART as i64),
-            ("DOSACTIVE", DOSACTIVE.into()),
-            ("DOSMBR_SIGNATURE", DOSMBR_SIGNATURE.into()),
-            ("DOSMBR_SIGNATURE_OFF", DOSMBR_SIGNATURE_OFF as i64),
-            ("DOS_MAXEBR", DOS_MAXEBR.into()),
-            ("DOSPTYP_UNUSED", DOSPTYP_UNUSED.into()),
-            ("DOSPTYP_EXTEND", DOSPTYP_EXTEND.into()),
-            ("DOSPTYP_EXTENDL", DOSPTYP_EXTENDL.into()),
-            ("DOSPTYP_LINUX", DOSPTYP_LINUX.into()),
-            ("DOSPTYP_OPENBSD", DOSPTYP_OPENBSD.into()),
-            ("DOSPTYP_EFI", DOSPTYP_EFI.into()),
-            ("DOSPTYP_EFISYS", DOSPTYP_EFISYS.into()),
-        ];
-        for (name, value) in ours {
-            assert_eq!(
-                crate::base::reftest::int(&defs, name),
-                Some(*value),
-                "{name}"
-            );
-        }
     }
 
     #[test]

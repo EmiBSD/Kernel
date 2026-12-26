@@ -859,13 +859,8 @@ crate::abi_pod!(Nfsv3Pathconf {
 const _: () = {
     assert!(size_of::<Nfsfh>() == NFS_MAXFHSIZE);
     assert!(NFSX_V3FH <= NFS_MAXFHSIZE);
-    assert!(size_of::<Nfsv2Time>() == 8);
-    assert!(size_of::<Nfsv3Time>() == 8);
-    assert!(size_of::<Nfsuint64>() == 8);
-    assert!(size_of::<Nfsv3Spec>() == 8);
     assert!(size_of::<NfsFattr>() == NFSX_V3FATTR);
     assert!(size_of::<Nfsv2Sattr>() == NFSX_V2SATTR);
-    assert!(size_of::<Nfsv3Sattr>() == 44);
     assert!(size_of::<NfsStatfs>() == NFSX_V3STATFS);
     assert!(size_of::<Nfsv3Fsinfo>() == NFSX_V3FSINFO);
     assert!(size_of::<Nfsv3Pathconf>() == NFSX_V3PATHCONF);

@@ -72,7 +72,7 @@
 //!
 //! ## Deviations
 //! - `struct diskstats` has an explicit `ds_pad0` where the C compiler inserts four bytes of
-//!   padding before `ds_rxfer`: the layout is the C's (checked below) with no uninitialised
+//!   padding before `ds_rxfer`: the layout is the C's (`crate::check`) with no uninitialised
 //!   bytes, so `hw.diskstats` copies it out as bytes. Its three `struct timeval`s are
 //!   [`IfTimeval`], `hal`'s image of the kernel's `Timeval` (16 bytes on LP64).
 //!
@@ -166,41 +166,4 @@ pub const DM_OPENPART: i32 = 0x1;
 /// `DM_OPENBLCK`: Open block device.
 pub const DM_OPENBLCK: i32 = 0x2;
 
-// The C layout (amd64 and arm64 are both LP64) `hw.diskstats` copies out.
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<Diskstats>() == 112);
-    assert!(offset_of!(Diskstats, ds_rxfer) == 24);
-    assert!(offset_of!(Diskstats, ds_attachtime) == 64);
-};
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::base::reftest::defines("sys/sys/disk.h");
-        let ours: &[(&str, i64)] = &[
-            ("DS_DISKNAMELEN", DS_DISKNAMELEN as i64),
-            ("DKF_CONSTRUCTED", DKF_CONSTRUCTED.into()),
-            ("DKF_OPENED", DKF_OPENED.into()),
-            ("DKF_NOLABELREAD", DKF_NOLABELREAD.into()),
-            ("DK_CLOSED", DK_CLOSED.into()),
-            ("DK_OPENRAW", DK_OPENRAW.into()),
-            ("DM_OPENPART", DM_OPENPART.into()),
-            ("DM_OPENBLCK", DM_OPENBLCK.into()),
-        ];
-        for (name, value) in ours {
-            assert_eq!(
-                crate::base::reftest::int(&defs, name),
-                Some(*value),
-                "{name}"
-            );
-        }
-    }
-}
-/* </TESTS> */

@@ -65,7 +65,7 @@
 //! ## Redesign
 //! - N7.12b: the header is `sysdefs`' (decision 54), the data under `bsd`'s vnd(4) and the
 //!   kernel's; `bsd`'s `dev/vndioctl.rs` re-exports it. The layouts are as the C compiler's for
-//!   LP64, checked at compile time by [`crate::abi_pod!`] and by table tests.
+//!   LP64, checked at compile time by [`crate::abi_pod!`] and `crate::check`.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 //!
@@ -77,8 +77,6 @@
 //! - `char *vnd_file` and `u_char *vnd_key` are `usize`s: user addresses, only handed to
 //!   `copyinstr`/`copyin` (`docs/C_TO_RUST.md`). `size_t` is `usize`, `off_t` [`Off`],
 //!   `dev_t` [`Dev`], `ino_t` [`Ino`].
-
-use core::mem::{offset_of, size_of};
 
 use crate::base::ioccom::{_iow, _iowr};
 use crate::base::types::{Dev, Ino, Off};
@@ -180,17 +178,6 @@ pub const VNDIOCCLR: u64 = _iow::<VndIoctl>(b'F', 1);
 /// `VNDIOCGET`: get disk info.
 pub const VNDIOCGET: u64 = _iowr::<VndUser>(b'F', 3);
 
-const _: () = {
-    assert!(size_of::<VndIoctl>() == 56);
-    assert!(offset_of!(VndIoctl, vnd_size) == 32);
-    assert!(offset_of!(VndIoctl, vnd_key) == 40);
-    assert!(offset_of!(VndIoctl, vnd_keylen) == 48);
-    assert!(offset_of!(VndIoctl, vnd_type) == 52);
-    assert!(size_of::<VndUser>() == 1040);
-    assert!(offset_of!(VndUser, vnu_unit) == 1024);
-    assert!(offset_of!(VndUser, vnu_dev) == 1028);
-    assert!(offset_of!(VndUser, vnu_ino) == 1032);
-};
 /* </CODE> */
 
 /* <TESTS> */
@@ -198,31 +185,6 @@ const _: () = {
 mod tests {
     use super::*;
     use crate::base::ioccom::{IOC_IN, IOC_INOUT, IOCPARM_MASK};
-
-    #[test]
-    fn layouts_match_the_c() {
-        use core::mem::align_of;
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64)
-        let table: &[(&str, usize, usize)] = &[
-            ("size_of VndIoctl", size_of::<VndIoctl>(), 56),
-            ("align_of VndIoctl", align_of::<VndIoctl>(), 8),
-            ("vnd_secsize", offset_of!(VndIoctl, vnd_secsize), 8),
-            ("vnd_nsectors", offset_of!(VndIoctl, vnd_nsectors), 16),
-            ("vnd_ntracks", offset_of!(VndIoctl, vnd_ntracks), 24),
-            ("vnd_size", offset_of!(VndIoctl, vnd_size), 32),
-            ("vnd_key", offset_of!(VndIoctl, vnd_key), 40),
-            ("vnd_keylen", offset_of!(VndIoctl, vnd_keylen), 48),
-            ("vnd_type", offset_of!(VndIoctl, vnd_type), 52),
-            ("size_of VndUser", size_of::<VndUser>(), 1040),
-            ("align_of VndUser", align_of::<VndUser>(), 8),
-            ("vnu_unit", offset_of!(VndUser, vnu_unit), 1024),
-            ("vnu_dev", offset_of!(VndUser, vnu_dev), 1028),
-            ("vnu_ino", offset_of!(VndUser, vnu_ino), 1032),
-        ];
-        for (what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
-    }
 
     #[test]
     fn commands_have_openbsd_values() {

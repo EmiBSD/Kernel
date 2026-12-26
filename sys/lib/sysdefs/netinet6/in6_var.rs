@@ -471,19 +471,15 @@ pub const IN6_IFF_TEMPORARY: i32 = 0x80;
 
 // LP64 sizes of the C structures.
 const _: () = {
-    assert!(size_of::<In6Addrlifetime>() == 24);
     assert!(size_of::<In6Ifstat>() == 20 * 8);
     assert!(size_of::<Icmp6Ifstat>() == 34 * 8);
     assert!(size_of::<In6Ifreq>() == IFNAMSIZ + 34 * 8);
-    assert!(core::mem::align_of::<In6Ifreq>() == 8);
-    assert!(size_of::<In6Aliasreq>() == 128);
 };
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     #[test]

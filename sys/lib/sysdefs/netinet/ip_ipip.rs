@@ -188,20 +188,4 @@ pub enum IpipstatCounters {
     IpipsNcounters,
 }
 
-// The layout of `struct ipipstat` on LP64 (amd64 and arm64 alike).
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<Ipipstat>() == 80 && align_of::<Ipipstat>() == 8);
-    assert!(offset_of!(Ipipstat, ipips_ipackets) == 0);
-    assert!(offset_of!(Ipipstat, ipips_opackets) == 8);
-    assert!(offset_of!(Ipipstat, ipips_hdrops) == 16);
-    assert!(offset_of!(Ipipstat, ipips_qfull) == 24);
-    assert!(offset_of!(Ipipstat, ipips_ibytes) == 32);
-    assert!(offset_of!(Ipipstat, ipips_obytes) == 40);
-    assert!(offset_of!(Ipipstat, ipips_pdrops) == 48);
-    assert!(offset_of!(Ipipstat, ipips_spoof) == 56);
-    assert!(offset_of!(Ipipstat, ipips_family) == 64);
-    assert!(offset_of!(Ipipstat, ipips_unspec) == 72);
-};
 /* </CODE> */

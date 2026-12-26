@@ -3904,251 +3904,26 @@ const _: () = {
     use core::mem::{align_of, offset_of, size_of};
 
     assert!(size_of::<PfAddr>() == 16 && align_of::<PfAddr>() == 1);
-    assert!(offset_of!(PfAddr, addr8) == 0);
 
-    assert!(size_of::<PfOsfpIoctl>() == 136 && align_of::<PfOsfpIoctl>() == 8);
-    assert!(offset_of!(PfOsfpIoctl, fp_os) == 0);
-    assert!(offset_of!(PfOsfpIoctl, fp_tcpopts) == 112);
-    assert!(offset_of!(PfOsfpIoctl, fp_wsize) == 120);
-    assert!(offset_of!(PfOsfpIoctl, fp_psize) == 122);
-    assert!(offset_of!(PfOsfpIoctl, fp_mss) == 124);
-    assert!(offset_of!(PfOsfpIoctl, fp_flags) == 126);
-    assert!(offset_of!(PfOsfpIoctl, fp_optcnt) == 128);
-    assert!(offset_of!(PfOsfpIoctl, fp_wscale) == 129);
-    assert!(offset_of!(PfOsfpIoctl, fp_ttl) == 130);
     assert!(offset_of!(PfOsfpIoctl, _pad) == 131);
-    assert!(offset_of!(PfOsfpIoctl, fp_getnum) == 132);
-
-    assert!(size_of::<PfOsfpIoctlEntry>() == 112 && align_of::<PfOsfpIoctlEntry>() == 8);
-    assert!(offset_of!(PfOsfpIoctlEntry, fp_entry) == 0);
-    assert!(offset_of!(PfOsfpIoctlEntry, fp_os) == 8);
-    assert!(offset_of!(PfOsfpIoctlEntry, fp_enflags) == 12);
-    assert!(offset_of!(PfOsfpIoctlEntry, fp_class_nm) == 16);
-    assert!(offset_of!(PfOsfpIoctlEntry, fp_version_nm) == 48);
-    assert!(offset_of!(PfOsfpIoctlEntry, fp_subtype_nm) == 80);
-
-    assert!(size_of::<PfsyncStateScrub>() == 8 && align_of::<PfsyncStateScrub>() == 1);
-    assert!(offset_of!(PfsyncStateScrub, pfss_flags) == 0);
-    assert!(offset_of!(PfsyncStateScrub, pfss_ttl) == 2);
-    assert!(offset_of!(PfsyncStateScrub, scrub_flag) == 3);
-    assert!(offset_of!(PfsyncStateScrub, pfss_ts_mod) == 4);
-
-    assert!(size_of::<PfsyncStatePeer>() == 32 && align_of::<PfsyncStatePeer>() == 1);
-    assert!(offset_of!(PfsyncStatePeer, scrub) == 0);
-    assert!(offset_of!(PfsyncStatePeer, seqlo) == 8);
-    assert!(offset_of!(PfsyncStatePeer, seqhi) == 12);
-    assert!(offset_of!(PfsyncStatePeer, seqdiff) == 16);
-    assert!(offset_of!(PfsyncStatePeer, max_win) == 20);
-    assert!(offset_of!(PfsyncStatePeer, mss) == 22);
-    assert!(offset_of!(PfsyncStatePeer, state) == 24);
-    assert!(offset_of!(PfsyncStatePeer, wscale) == 25);
-    assert!(offset_of!(PfsyncStatePeer, pad) == 26);
 
     assert!(size_of::<PfsyncStateKey>() == 40 && align_of::<PfsyncStateKey>() == 2);
-    assert!(offset_of!(PfsyncStateKey, addr) == 0);
-    assert!(offset_of!(PfsyncStateKey, port) == 32);
-    assert!(offset_of!(PfsyncStateKey, rdomain) == 36);
-    assert!(offset_of!(PfsyncStateKey, af) == 38);
-    assert!(offset_of!(PfsyncStateKey, pad) == 39);
 
-    assert!(size_of::<PfsyncState>() == 264 && align_of::<PfsyncState>() == 1);
-    assert!(offset_of!(PfsyncState, id) == 0);
-    assert!(offset_of!(PfsyncState, ifname) == 8);
-    assert!(offset_of!(PfsyncState, key) == 24);
-    assert!(offset_of!(PfsyncState, src) == 104);
-    assert!(offset_of!(PfsyncState, dst) == 136);
-    assert!(offset_of!(PfsyncState, rt_addr) == 168);
-    assert!(offset_of!(PfsyncState, rule) == 184);
-    assert!(offset_of!(PfsyncState, anchor) == 188);
-    assert!(offset_of!(PfsyncState, nat_rule) == 192);
-    assert!(offset_of!(PfsyncState, creation) == 196);
-    assert!(offset_of!(PfsyncState, expire) == 200);
-    assert!(offset_of!(PfsyncState, packets) == 204);
-    assert!(offset_of!(PfsyncState, bytes) == 220);
-    assert!(offset_of!(PfsyncState, creatorid) == 236);
-    assert!(offset_of!(PfsyncState, rtableid) == 240);
-    assert!(offset_of!(PfsyncState, max_mss) == 248);
-    assert!(offset_of!(PfsyncState, af) == 250);
-    assert!(offset_of!(PfsyncState, proto) == 251);
-    assert!(offset_of!(PfsyncState, direction) == 252);
-    assert!(offset_of!(PfsyncState, log) == 253);
-    assert!(offset_of!(PfsyncState, rt) == 254);
-    assert!(offset_of!(PfsyncState, timeout) == 255);
-    assert!(offset_of!(PfsyncState, sync_flags) == 256);
-    assert!(offset_of!(PfsyncState, updates) == 257);
-    assert!(offset_of!(PfsyncState, min_ttl) == 258);
-    assert!(offset_of!(PfsyncState, set_tos) == 259);
-    assert!(offset_of!(PfsyncState, state_flags) == 260);
-    assert!(offset_of!(PfsyncState, set_prio) == 262);
-
-    assert!(size_of::<PfrAddr>() == 52 && align_of::<PfrAddr>() == 4);
-    assert!(offset_of!(PfrAddr, pfra_u) == 0);
-    assert!(offset_of!(PfrAddr, pfra_ifname) == 16);
-    assert!(offset_of!(PfrAddr, pfra_states) == 32);
-    assert!(offset_of!(PfrAddr, pfra_weight) == 36);
-    assert!(offset_of!(PfrAddr, pfra_af) == 38);
-    assert!(offset_of!(PfrAddr, pfra_net) == 39);
-    assert!(offset_of!(PfrAddr, pfra_not) == 40);
-    assert!(offset_of!(PfrAddr, pfra_fback) == 41);
-    assert!(offset_of!(PfrAddr, pfra_type) == 42);
-    assert!(offset_of!(PfrAddr, pad) == 43);
     assert!(offset_of!(PfrAddr, _pad) == 50);
 
-    assert!(size_of::<PfrAstats>() == 160 && align_of::<PfrAstats>() == 8);
-    assert!(offset_of!(PfrAstats, pfras_a) == 0);
     assert!(offset_of!(PfrAstats, _pad) == 52);
-    assert!(offset_of!(PfrAstats, pfras_packets) == 56);
-    assert!(offset_of!(PfrAstats, pfras_bytes) == 104);
-    assert!(offset_of!(PfrAstats, pfras_tzero) == 152);
 
-    assert!(size_of::<PfrTable>() == 1064 && align_of::<PfrTable>() == 4);
-    assert!(offset_of!(PfrTable, pfrt_anchor) == 0);
-    assert!(offset_of!(PfrTable, pfrt_name) == 1024);
-    assert!(offset_of!(PfrTable, pfrt_flags) == 1056);
-    assert!(offset_of!(PfrTable, pfrt_fback) == 1060);
     assert!(offset_of!(PfrTable, _pad) == 1061);
 
-    assert!(size_of::<PfrTstats>() == 1232 && align_of::<PfrTstats>() == 8);
-    assert!(offset_of!(PfrTstats, pfrts_t) == 0);
-    assert!(offset_of!(PfrTstats, pfrts_packets) == 1064);
-    assert!(offset_of!(PfrTstats, pfrts_bytes) == 1128);
-    assert!(offset_of!(PfrTstats, pfrts_match) == 1192);
-    assert!(offset_of!(PfrTstats, pfrts_nomatch) == 1200);
-    assert!(offset_of!(PfrTstats, pfrts_tzero) == 1208);
-    assert!(offset_of!(PfrTstats, pfrts_cnt) == 1216);
-    assert!(offset_of!(PfrTstats, pfrts_refcnt) == 1220);
     assert!(offset_of!(PfrTstats, _pad) == 1228);
 
     assert!(size_of::<PfiocNatlook>() == 80 && align_of::<PfiocNatlook>() == 2);
-    assert!(offset_of!(PfiocNatlook, saddr) == 0);
-    assert!(offset_of!(PfiocNatlook, daddr) == 16);
-    assert!(offset_of!(PfiocNatlook, rsaddr) == 32);
-    assert!(offset_of!(PfiocNatlook, rdaddr) == 48);
-    assert!(offset_of!(PfiocNatlook, rdomain) == 64);
-    assert!(offset_of!(PfiocNatlook, rrdomain) == 66);
-    assert!(offset_of!(PfiocNatlook, sport) == 68);
-    assert!(offset_of!(PfiocNatlook, dport) == 70);
-    assert!(offset_of!(PfiocNatlook, rsport) == 72);
-    assert!(offset_of!(PfiocNatlook, rdport) == 74);
-    assert!(offset_of!(PfiocNatlook, af) == 76);
-    assert!(offset_of!(PfiocNatlook, proto) == 77);
-    assert!(offset_of!(PfiocNatlook, direction) == 78);
     assert!(offset_of!(PfiocNatlook, _pad) == 79);
 
-    assert!(size_of::<PfiocState>() == 264 && align_of::<PfiocState>() == 1);
-    assert!(offset_of!(PfiocState, state) == 0);
-
-    assert!(size_of::<PfiocStates>() == 16 && align_of::<PfiocStates>() == 8);
-    assert!(offset_of!(PfiocStates, ps_len) == 0);
-    assert!(offset_of!(PfiocStates, ps_buf) == 8);
-
-    assert!(size_of::<PfiocSrcNodes>() == 16 && align_of::<PfiocSrcNodes>() == 8);
-    assert!(offset_of!(PfiocSrcNodes, psn_len) == 0);
-    assert!(offset_of!(PfiocSrcNodes, psn_buf) == 8);
-
-    assert!(size_of::<PfiocTm>() == 8 && align_of::<PfiocTm>() == 4);
-    assert!(offset_of!(PfiocTm, timeout) == 0);
-    assert!(offset_of!(PfiocTm, seconds) == 4);
-
-    assert!(size_of::<PfiocLimit>() == 8 && align_of::<PfiocLimit>() == 4);
-    assert!(offset_of!(PfiocLimit, index) == 0);
-    assert!(offset_of!(PfiocLimit, limit) == 4);
-
-    assert!(size_of::<PfiocRuleset>() == 1092 && align_of::<PfiocRuleset>() == 4);
-    assert!(offset_of!(PfiocRuleset, nr) == 0);
-    assert!(offset_of!(PfiocRuleset, path) == 4);
-    assert!(offset_of!(PfiocRuleset, name) == 1028);
-
-    assert!(size_of::<PfiocTrans>() == 16 && align_of::<PfiocTrans>() == 8);
-    assert!(offset_of!(PfiocTrans, size) == 0);
-    assert!(offset_of!(PfiocTrans, esize) == 4);
-    assert!(offset_of!(PfiocTrans, array) == 8);
-
-    assert!(size_of::<PfiocTransE>() == 1032 && align_of::<PfiocTransE>() == 4);
-    assert!(offset_of!(PfiocTransE, type_) == 0);
-    assert!(offset_of!(PfiocTransE, anchor) == 4);
-    assert!(offset_of!(PfiocTransE, ticket) == 1028);
-
-    assert!(size_of::<PfiocIface>() == 40 && align_of::<PfiocIface>() == 8);
-    assert!(offset_of!(PfiocIface, pfiio_name) == 0);
-    assert!(offset_of!(PfiocIface, pfiio_buffer) == 16);
-    assert!(offset_of!(PfiocIface, pfiio_esize) == 24);
-    assert!(offset_of!(PfiocIface, pfiio_size) == 28);
-    assert!(offset_of!(PfiocIface, pfiio_nzero) == 32);
-    assert!(offset_of!(PfiocIface, pfiio_flags) == 36);
-
-    assert!(size_of::<PfiocSynflwats>() == 8 && align_of::<PfiocSynflwats>() == 4);
-    assert!(offset_of!(PfiocSynflwats, hiwat) == 0);
-    assert!(offset_of!(PfiocSynflwats, lowat) == 4);
-
-    assert!(size_of::<PfiocRate>() == 8 && align_of::<PfiocRate>() == 4);
-    assert!(offset_of!(PfiocRate, limit) == 0);
-    assert!(offset_of!(PfiocRate, seconds) == 4);
-
-    assert!(size_of::<PfiocStatelim>() == 128 && align_of::<PfiocStatelim>() == 8);
-    assert!(offset_of!(PfiocStatelim, ticket) == 0);
-    assert!(offset_of!(PfiocStatelim, name) == 4);
-    assert!(offset_of!(PfiocStatelim, id) == 20);
-    assert!(offset_of!(PfiocStatelim, limit) == 24);
-    assert!(offset_of!(PfiocStatelim, rate) == 28);
-    assert!(offset_of!(PfiocStatelim, description) == 36);
-    assert!(offset_of!(PfiocStatelim, inuse) == 100);
-    assert!(offset_of!(PfiocStatelim, admitted) == 104);
-    assert!(offset_of!(PfiocStatelim, hardlimited) == 112);
-    assert!(offset_of!(PfiocStatelim, ratelimited) == 120);
-
-    assert!(size_of::<PfiocSourcelim>() == 208 && align_of::<PfiocSourcelim>() == 8);
-    assert!(offset_of!(PfiocSourcelim, ticket) == 0);
-    assert!(offset_of!(PfiocSourcelim, name) == 4);
-    assert!(offset_of!(PfiocSourcelim, id) == 20);
-    assert!(offset_of!(PfiocSourcelim, entries) == 24);
-    assert!(offset_of!(PfiocSourcelim, limit) == 28);
-    assert!(offset_of!(PfiocSourcelim, rate) == 32);
-    assert!(offset_of!(PfiocSourcelim, overload_tblname) == 40);
-    assert!(offset_of!(PfiocSourcelim, overload_hwm) == 72);
-    assert!(offset_of!(PfiocSourcelim, overload_lwm) == 76);
-    assert!(offset_of!(PfiocSourcelim, inet_prefix) == 80);
-    assert!(offset_of!(PfiocSourcelim, inet6_prefix) == 84);
-    assert!(offset_of!(PfiocSourcelim, description) == 88);
-    assert!(offset_of!(PfiocSourcelim, nentries) == 152);
-    assert!(offset_of!(PfiocSourcelim, inuse) == 156);
-    assert!(offset_of!(PfiocSourcelim, addrallocs) == 160);
-    assert!(offset_of!(PfiocSourcelim, addrnomem) == 168);
-    assert!(offset_of!(PfiocSourcelim, admitted) == 176);
-    assert!(offset_of!(PfiocSourcelim, addrlimited) == 184);
-    assert!(offset_of!(PfiocSourcelim, hardlimited) == 192);
-    assert!(offset_of!(PfiocSourcelim, ratelimited) == 200);
-
-    assert!(size_of::<PfiocSourceEntry>() == 56 && align_of::<PfiocSourceEntry>() == 8);
-    assert!(offset_of!(PfiocSourceEntry, af) == 0);
     assert!(offset_of!(PfiocSourceEntry, _pad0) == 1);
-    assert!(offset_of!(PfiocSourceEntry, rdomain) == 4);
-    assert!(offset_of!(PfiocSourceEntry, addr) == 8);
-    assert!(offset_of!(PfiocSourceEntry, inuse) == 24);
     assert!(offset_of!(PfiocSourceEntry, _pad1) == 28);
-    assert!(offset_of!(PfiocSourceEntry, admitted) == 32);
-    assert!(offset_of!(PfiocSourceEntry, hardlimited) == 40);
-    assert!(offset_of!(PfiocSourceEntry, ratelimited) == 48);
 
-    assert!(size_of::<PfiocSource>() == 64 && align_of::<PfiocSource>() == 8);
-    assert!(offset_of!(PfiocSource, name) == 0);
-    assert!(offset_of!(PfiocSource, id) == 16);
-    assert!(offset_of!(PfiocSource, inet_prefix) == 20);
-    assert!(offset_of!(PfiocSource, inet6_prefix) == 24);
-    assert!(offset_of!(PfiocSource, limit) == 28);
-    assert!(offset_of!(PfiocSource, entry_size) == 32);
-    assert!(offset_of!(PfiocSource, key) == 40);
-    assert!(offset_of!(PfiocSource, entries) == 48);
-    assert!(offset_of!(PfiocSource, entrieslen) == 56);
-
-    assert!(size_of::<PfiocSourceKill>() == 48 && align_of::<PfiocSourceKill>() == 4);
-    assert!(offset_of!(PfiocSourceKill, name) == 0);
-    assert!(offset_of!(PfiocSourceKill, id) == 16);
-    assert!(offset_of!(PfiocSourceKill, rdomain) == 20);
-    assert!(offset_of!(PfiocSourceKill, af) == 24);
     assert!(offset_of!(PfiocSourceKill, _pad) == 25);
-    assert!(offset_of!(PfiocSourceKill, addr) == 28);
-    assert!(offset_of!(PfiocSourceKill, rmstates) == 44);
 
     assert!(DIOCSTART == 0x20004401);
     assert!(DIOCSTOP == 0x20004402);
@@ -4196,324 +3971,50 @@ const _: () = {
 // structures inside them, complete: every size and member's offset, padding included, worked out
 // from the declarations of `<net/pfvar.h>` on LP64.
 const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
+    use core::mem::offset_of;
 
-    assert!(size_of::<PfAddrWrapV>() == 32);
-    assert!(offset_of!(PfAddrWrapV, bytes) == 0);
-
-    assert!(size_of::<PfAddrWrapWire>() == 48 && align_of::<PfAddrWrapWire>() == 8);
-    assert!(offset_of!(PfAddrWrapWire, v) == 0);
-    assert!(offset_of!(PfAddrWrapWire, p) == 32);
-    assert!(offset_of!(PfAddrWrapWire, type_) == 40);
-    assert!(offset_of!(PfAddrWrapWire, iflags) == 41);
     assert!(offset_of!(PfAddrWrapWire, _pad) == 42);
 
-    assert!(size_of::<PfRuleUid>() == 12 && align_of::<PfRuleUid>() == 4);
-    assert!(offset_of!(PfRuleUid, uid) == 0);
-    assert!(offset_of!(PfRuleUid, op) == 8);
     assert!(offset_of!(PfRuleUid, _pad) == 9);
 
-    assert!(size_of::<PfRuleGid>() == 12 && align_of::<PfRuleGid>() == 4);
-    assert!(offset_of!(PfRuleGid, gid) == 0);
-    assert!(offset_of!(PfRuleGid, op) == 8);
     assert!(offset_of!(PfRuleGid, _pad) == 9);
 
-    assert!(size_of::<PfRuleAddrWire>() == 56 && align_of::<PfRuleAddrWire>() == 8);
-    assert!(offset_of!(PfRuleAddrWire, addr) == 0);
-    assert!(offset_of!(PfRuleAddrWire, port) == 48);
-    assert!(offset_of!(PfRuleAddrWire, neg) == 52);
-    assert!(offset_of!(PfRuleAddrWire, port_op) == 53);
-    assert!(offset_of!(PfRuleAddrWire, weight) == 54);
-
-    assert!(size_of::<PfThreshold>() == 16 && align_of::<PfThreshold>() == 4);
-    assert!(offset_of!(PfThreshold, limit) == 0);
-    assert!(offset_of!(PfThreshold, seconds) == 4);
-    assert!(offset_of!(PfThreshold, count) == 8);
-    assert!(offset_of!(PfThreshold, last) == 12);
-
-    assert!(size_of::<PfPoolhashkey>() == 16);
-    assert!(offset_of!(PfPoolhashkey, key8) == 0);
-
-    assert!(size_of::<PfPoolWire>() == 136 && align_of::<PfPoolWire>() == 8);
-    assert!(offset_of!(PfPoolWire, addr) == 0);
-    assert!(offset_of!(PfPoolWire, key) == 48);
-    assert!(offset_of!(PfPoolWire, counter) == 64);
-    assert!(offset_of!(PfPoolWire, ifname) == 80);
-    assert!(offset_of!(PfPoolWire, kif) == 96);
-    assert!(offset_of!(PfPoolWire, tblidx) == 104);
     assert!(offset_of!(PfPoolWire, _pad0) == 108);
-    assert!(offset_of!(PfPoolWire, states) == 112);
-    assert!(offset_of!(PfPoolWire, curweight) == 120);
-    assert!(offset_of!(PfPoolWire, weight) == 124);
-    assert!(offset_of!(PfPoolWire, proxy_port) == 126);
-    assert!(offset_of!(PfPoolWire, port_op) == 130);
-    assert!(offset_of!(PfPoolWire, opts) == 131);
     assert!(offset_of!(PfPoolWire, _pad1) == 132);
 
-    assert!(size_of::<PfRuleConnRate>() == 8 && align_of::<PfRuleConnRate>() == 4);
-    assert!(offset_of!(PfRuleConnRate, limit) == 0);
-    assert!(offset_of!(PfRuleConnRate, seconds) == 4);
-
-    assert!(size_of::<PfRuleLimiter>() == 8 && align_of::<PfRuleLimiter>() == 4);
-    assert!(offset_of!(PfRuleLimiter, id) == 0);
     assert!(offset_of!(PfRuleLimiter, _pad) == 1);
-    assert!(offset_of!(PfRuleLimiter, limiter_action) == 4);
 
-    assert!(size_of::<PfRuleDivert>() == 20);
-    assert!(offset_of!(PfRuleDivert, addr) == 0);
-    assert!(offset_of!(PfRuleDivert, port) == 16);
-    assert!(offset_of!(PfRuleDivert, type_) == 18);
     assert!(offset_of!(PfRuleDivert, _pad) == 19);
 
-    assert!(size_of::<PfRuleWire>() == 1360 && align_of::<PfRuleWire>() == 8);
-    assert!(offset_of!(PfRuleWire, src) == 0);
-    assert!(offset_of!(PfRuleWire, dst) == 56);
-    assert!(offset_of!(PfRuleWire, skip) == 112);
-    assert!(offset_of!(PfRuleWire, label) == 184);
-    assert!(offset_of!(PfRuleWire, ifname) == 248);
-    assert!(offset_of!(PfRuleWire, rcv_ifname) == 264);
-    assert!(offset_of!(PfRuleWire, qname) == 280);
-    assert!(offset_of!(PfRuleWire, pqname) == 344);
-    assert!(offset_of!(PfRuleWire, tagname) == 408);
-    assert!(offset_of!(PfRuleWire, match_tagname) == 472);
-    assert!(offset_of!(PfRuleWire, overload_tblname) == 536);
-    assert!(offset_of!(PfRuleWire, entries) == 568);
-    assert!(offset_of!(PfRuleWire, nat) == 584);
-    assert!(offset_of!(PfRuleWire, rdr) == 720);
-    assert!(offset_of!(PfRuleWire, route) == 856);
-    assert!(offset_of!(PfRuleWire, pktrate) == 992);
-    assert!(offset_of!(PfRuleWire, evaluations) == 1008);
-    assert!(offset_of!(PfRuleWire, packets) == 1016);
-    assert!(offset_of!(PfRuleWire, bytes) == 1032);
-    assert!(offset_of!(PfRuleWire, kif) == 1048);
-    assert!(offset_of!(PfRuleWire, rcv_kif) == 1056);
-    assert!(offset_of!(PfRuleWire, anchor) == 1064);
-    assert!(offset_of!(PfRuleWire, overload_tbl) == 1072);
-    assert!(offset_of!(PfRuleWire, os_fingerprint) == 1080);
-    assert!(offset_of!(PfRuleWire, rtableid) == 1084);
-    assert!(offset_of!(PfRuleWire, onrdomain) == 1088);
-    assert!(offset_of!(PfRuleWire, timeout) == 1092);
-    assert!(offset_of!(PfRuleWire, states_cur) == 1172);
-    assert!(offset_of!(PfRuleWire, states_tot) == 1176);
-    assert!(offset_of!(PfRuleWire, max_states) == 1180);
-    assert!(offset_of!(PfRuleWire, src_nodes) == 1184);
-    assert!(offset_of!(PfRuleWire, max_src_nodes) == 1188);
-    assert!(offset_of!(PfRuleWire, max_src_states) == 1192);
-    assert!(offset_of!(PfRuleWire, max_src_conn) == 1196);
-    assert!(offset_of!(PfRuleWire, max_src_conn_rate) == 1200);
-    assert!(offset_of!(PfRuleWire, qid) == 1208);
-    assert!(offset_of!(PfRuleWire, pqid) == 1212);
-    assert!(offset_of!(PfRuleWire, rt_listid) == 1216);
-    assert!(offset_of!(PfRuleWire, nr) == 1220);
-    assert!(offset_of!(PfRuleWire, prob) == 1224);
-    assert!(offset_of!(PfRuleWire, cuid) == 1228);
-    assert!(offset_of!(PfRuleWire, cpid) == 1232);
-    assert!(offset_of!(PfRuleWire, return_icmp) == 1236);
-    assert!(offset_of!(PfRuleWire, return_icmp6) == 1238);
-    assert!(offset_of!(PfRuleWire, max_mss) == 1240);
-    assert!(offset_of!(PfRuleWire, tag) == 1242);
-    assert!(offset_of!(PfRuleWire, match_tag) == 1244);
-    assert!(offset_of!(PfRuleWire, scrub_flags) == 1246);
-    assert!(offset_of!(PfRuleWire, delay) == 1248);
     assert!(offset_of!(PfRuleWire, _pad0) == 1250);
-    assert!(offset_of!(PfRuleWire, uid) == 1252);
-    assert!(offset_of!(PfRuleWire, gid) == 1264);
-    assert!(offset_of!(PfRuleWire, rule_flag) == 1276);
-    assert!(offset_of!(PfRuleWire, action) == 1280);
-    assert!(offset_of!(PfRuleWire, direction) == 1281);
-    assert!(offset_of!(PfRuleWire, log) == 1282);
-    assert!(offset_of!(PfRuleWire, logif) == 1283);
-    assert!(offset_of!(PfRuleWire, quick) == 1284);
-    assert!(offset_of!(PfRuleWire, ifnot) == 1285);
-    assert!(offset_of!(PfRuleWire, match_tag_not) == 1286);
-    assert!(offset_of!(PfRuleWire, keep_state) == 1287);
-    assert!(offset_of!(PfRuleWire, af) == 1288);
-    assert!(offset_of!(PfRuleWire, proto) == 1289);
-    assert!(offset_of!(PfRuleWire, type_) == 1290);
-    assert!(offset_of!(PfRuleWire, code) == 1292);
-    assert!(offset_of!(PfRuleWire, flags) == 1294);
-    assert!(offset_of!(PfRuleWire, flagset) == 1295);
-    assert!(offset_of!(PfRuleWire, min_ttl) == 1296);
-    assert!(offset_of!(PfRuleWire, allow_opts) == 1297);
-    assert!(offset_of!(PfRuleWire, rt) == 1298);
-    assert!(offset_of!(PfRuleWire, return_ttl) == 1299);
-    assert!(offset_of!(PfRuleWire, tos) == 1300);
-    assert!(offset_of!(PfRuleWire, set_tos) == 1301);
-    assert!(offset_of!(PfRuleWire, anchor_relative) == 1302);
-    assert!(offset_of!(PfRuleWire, anchor_wildcard) == 1303);
-    assert!(offset_of!(PfRuleWire, flush) == 1304);
-    assert!(offset_of!(PfRuleWire, prio) == 1305);
-    assert!(offset_of!(PfRuleWire, set_prio) == 1306);
-    assert!(offset_of!(PfRuleWire, naf) == 1308);
-    assert!(offset_of!(PfRuleWire, rcvifnot) == 1309);
     assert!(offset_of!(PfRuleWire, _pad1) == 1310);
-    assert!(offset_of!(PfRuleWire, statelim) == 1312);
-    assert!(offset_of!(PfRuleWire, sourcelim) == 1320);
-    assert!(offset_of!(PfRuleWire, divert) == 1328);
     assert!(offset_of!(PfRuleWire, _pad2) == 1348);
-    assert!(offset_of!(PfRuleWire, exptime) == 1352);
 
-    assert!(size_of::<PfSrcNodeWire>() == 152 && align_of::<PfSrcNodeWire>() == 8);
-    assert!(offset_of!(PfSrcNodeWire, entry) == 0);
-    assert!(offset_of!(PfSrcNodeWire, addr) == 32);
-    assert!(offset_of!(PfSrcNodeWire, raddr) == 48);
-    assert!(offset_of!(PfSrcNodeWire, rule) == 64);
-    assert!(offset_of!(PfSrcNodeWire, kif) == 72);
-    assert!(offset_of!(PfSrcNodeWire, bytes) == 80);
-    assert!(offset_of!(PfSrcNodeWire, packets) == 96);
-    assert!(offset_of!(PfSrcNodeWire, states) == 112);
-    assert!(offset_of!(PfSrcNodeWire, conn) == 116);
-    assert!(offset_of!(PfSrcNodeWire, conn_rate) == 120);
-    assert!(offset_of!(PfSrcNodeWire, creation) == 136);
-    assert!(offset_of!(PfSrcNodeWire, expire) == 140);
-    assert!(offset_of!(PfSrcNodeWire, af) == 144);
-    assert!(offset_of!(PfSrcNodeWire, naf) == 145);
-    assert!(offset_of!(PfSrcNodeWire, type_) == 146);
     assert!(offset_of!(PfSrcNodeWire, _pad) == 147);
 
-    assert!(size_of::<PfiKifWire>() == 256 && align_of::<PfiKifWire>() == 8);
-    assert!(offset_of!(PfiKifWire, pfik_name) == 0);
-    assert!(offset_of!(PfiKifWire, pfik_tree) == 16);
-    assert!(offset_of!(PfiKifWire, pfik_packets) == 48);
-    assert!(offset_of!(PfiKifWire, pfik_bytes) == 112);
-    assert!(offset_of!(PfiKifWire, pfik_tzero) == 176);
-    assert!(offset_of!(PfiKifWire, pfik_flags) == 184);
-    assert!(offset_of!(PfiKifWire, pfik_flags_new) == 188);
-    assert!(offset_of!(PfiKifWire, pfik_ah_cookie) == 192);
-    assert!(offset_of!(PfiKifWire, pfik_ifp) == 200);
-    assert!(offset_of!(PfiKifWire, pfik_group) == 208);
-    assert!(offset_of!(PfiKifWire, pfik_states) == 216);
-    assert!(offset_of!(PfiKifWire, pfik_rules) == 220);
-    assert!(offset_of!(PfiKifWire, pfik_routes) == 224);
-    assert!(offset_of!(PfiKifWire, pfik_srcnodes) == 228);
-    assert!(offset_of!(PfiKifWire, pfik_flagrefs) == 232);
     assert!(offset_of!(PfiKifWire, _pad) == 236);
-    assert!(offset_of!(PfiKifWire, pfik_dynaddrs) == 240);
 
-    assert!(size_of::<PfStatusWire>() == 520 && align_of::<PfStatusWire>() == 8);
-    assert!(offset_of!(PfStatusWire, counters) == 0);
-    assert!(offset_of!(PfStatusWire, lcounters) == 136);
-    assert!(offset_of!(PfStatusWire, fcounters) == 216);
-    assert!(offset_of!(PfStatusWire, scounters) == 240);
-    assert!(offset_of!(PfStatusWire, ncounters) == 264);
-    assert!(offset_of!(PfStatusWire, pcounters) == 288);
-    assert!(offset_of!(PfStatusWire, bcounters) == 384);
-    assert!(offset_of!(PfStatusWire, stateid) == 416);
-    assert!(offset_of!(PfStatusWire, syncookies_inflight) == 424);
-    assert!(offset_of!(PfStatusWire, since) == 440);
-    assert!(offset_of!(PfStatusWire, running) == 448);
-    assert!(offset_of!(PfStatusWire, states) == 452);
-    assert!(offset_of!(PfStatusWire, states_halfopen) == 456);
-    assert!(offset_of!(PfStatusWire, src_nodes) == 460);
-    assert!(offset_of!(PfStatusWire, fragments) == 464);
-    assert!(offset_of!(PfStatusWire, debug) == 468);
-    assert!(offset_of!(PfStatusWire, hostid) == 472);
-    assert!(offset_of!(PfStatusWire, reass) == 476);
-    assert!(offset_of!(PfStatusWire, syncookies_active) == 480);
-    assert!(offset_of!(PfStatusWire, syncookies_mode) == 481);
-    assert!(offset_of!(PfStatusWire, pad) == 482);
-    assert!(offset_of!(PfStatusWire, ifname) == 484);
-    assert!(offset_of!(PfStatusWire, pf_chksum) == 500);
     assert!(offset_of!(PfStatusWire, _pad) == 516);
 
-    assert!(size_of::<PfQueueBwspec>() == 16 && align_of::<PfQueueBwspec>() == 8);
-    assert!(offset_of!(PfQueueBwspec, absolute) == 0);
-    assert!(offset_of!(PfQueueBwspec, percent) == 8);
     assert!(offset_of!(PfQueueBwspec, _pad) == 12);
 
-    assert!(size_of::<PfQueueScspec>() == 40 && align_of::<PfQueueScspec>() == 8);
-    assert!(offset_of!(PfQueueScspec, m1) == 0);
-    assert!(offset_of!(PfQueueScspec, m2) == 16);
-    assert!(offset_of!(PfQueueScspec, d) == 32);
     assert!(offset_of!(PfQueueScspec, _pad) == 36);
-
-    assert!(size_of::<PfQueueFqspec>() == 16 && align_of::<PfQueueFqspec>() == 4);
-    assert!(offset_of!(PfQueueFqspec, flows) == 0);
-    assert!(offset_of!(PfQueueFqspec, quantum) == 4);
-    assert!(offset_of!(PfQueueFqspec, target) == 8);
-    assert!(offset_of!(PfQueueFqspec, interval) == 12);
-
-    assert!(size_of::<PfQueuespecWire>() == 320 && align_of::<PfQueuespecWire>() == 8);
-    assert!(offset_of!(PfQueuespecWire, entries) == 0);
-    assert!(offset_of!(PfQueuespecWire, qname) == 16);
-    assert!(offset_of!(PfQueuespecWire, parent) == 80);
-    assert!(offset_of!(PfQueuespecWire, ifname) == 144);
-    assert!(offset_of!(PfQueuespecWire, realtime) == 160);
-    assert!(offset_of!(PfQueuespecWire, linkshare) == 200);
-    assert!(offset_of!(PfQueuespecWire, upperlimit) == 240);
-    assert!(offset_of!(PfQueuespecWire, flowqueue) == 280);
-    assert!(offset_of!(PfQueuespecWire, kif) == 296);
-    assert!(offset_of!(PfQueuespecWire, flags) == 304);
-    assert!(offset_of!(PfQueuespecWire, qlimit) == 308);
-    assert!(offset_of!(PfQueuespecWire, qid) == 312);
-    assert!(offset_of!(PfQueuespecWire, parent_qid) == 316);
 };
 // The seven structures of pf's ioctls that carry a wire image, and the 28 `DIOC*` numbers of
 // them and of `struct pf_status` (N8.5h), complete: every member's offset, the literals of the C
 // header on LP64 (checked against it with clang).
 const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
+    use core::mem::offset_of;
 
-    assert!(size_of::<PfStateCmp>() == 16 && align_of::<PfStateCmp>() == 8);
-    assert!(offset_of!(PfStateCmp, id) == 0);
-    assert!(offset_of!(PfStateCmp, creatorid) == 8);
-    assert!(offset_of!(PfStateCmp, direction) == 12);
-    assert!(offset_of!(PfStateCmp, pad) == 13);
-
-    assert!(size_of::<PfiocRule>() == 3424 && align_of::<PfiocRule>() == 8);
-    assert!(offset_of!(PfiocRule, action) == 0);
-    assert!(offset_of!(PfiocRule, ticket) == 4);
-    assert!(offset_of!(PfiocRule, nr) == 8);
-    assert!(offset_of!(PfiocRule, anchor) == 12);
-    assert!(offset_of!(PfiocRule, anchor_call) == 1036);
     assert!(offset_of!(PfiocRule, _pad) == 2060);
-    assert!(offset_of!(PfiocRule, rule) == 2064);
 
-    assert!(size_of::<PfiocSrcNodeKill>() == 128 && align_of::<PfiocSrcNodeKill>() == 8);
-    assert!(offset_of!(PfiocSrcNodeKill, psnk_af) == 0);
     assert!(offset_of!(PfiocSrcNodeKill, _pad0) == 1);
-    assert!(offset_of!(PfiocSrcNodeKill, psnk_src) == 8);
-    assert!(offset_of!(PfiocSrcNodeKill, psnk_dst) == 64);
-    assert!(offset_of!(PfiocSrcNodeKill, psnk_killed) == 120);
     assert!(offset_of!(PfiocSrcNodeKill, _pad1) == 124);
 
-    assert!(size_of::<PfiocStateKill>() == 224 && align_of::<PfiocStateKill>() == 8);
-    assert!(offset_of!(PfiocStateKill, psk_pfcmp) == 0);
-    assert!(offset_of!(PfiocStateKill, psk_af) == 16);
     assert!(offset_of!(PfiocStateKill, _pad0) == 17);
-    assert!(offset_of!(PfiocStateKill, psk_proto) == 20);
-    assert!(offset_of!(PfiocStateKill, psk_src) == 24);
-    assert!(offset_of!(PfiocStateKill, psk_dst) == 80);
-    assert!(offset_of!(PfiocStateKill, psk_ifname) == 136);
-    assert!(offset_of!(PfiocStateKill, psk_label) == 152);
-    assert!(offset_of!(PfiocStateKill, psk_killed) == 216);
-    assert!(offset_of!(PfiocStateKill, psk_rdomain) == 220);
     assert!(offset_of!(PfiocStateKill, _pad1) == 222);
 
-    assert!(size_of::<PfiocQueue>() == 328 && align_of::<PfiocQueue>() == 8);
-    assert!(offset_of!(PfiocQueue, ticket) == 0);
-    assert!(offset_of!(PfiocQueue, nr) == 4);
-    assert!(offset_of!(PfiocQueue, queue) == 8);
-
-    assert!(size_of::<PfiocQstats>() == 344 && align_of::<PfiocQstats>() == 8);
-    assert!(offset_of!(PfiocQstats, ticket) == 0);
-    assert!(offset_of!(PfiocQstats, nr) == 4);
-    assert!(offset_of!(PfiocQstats, queue) == 8);
-    assert!(offset_of!(PfiocQstats, buf) == 328);
-    assert!(offset_of!(PfiocQstats, nbytes) == 336);
     assert!(offset_of!(PfiocQstats, _pad) == 340);
-
-    assert!(size_of::<PfiocTable>() == 1104 && align_of::<PfiocTable>() == 8);
-    assert!(offset_of!(PfiocTable, pfrio_table) == 0);
-    assert!(offset_of!(PfiocTable, pfrio_buffer) == 1064);
-    assert!(offset_of!(PfiocTable, pfrio_esize) == 1072);
-    assert!(offset_of!(PfiocTable, pfrio_size) == 1076);
-    assert!(offset_of!(PfiocTable, pfrio_size2) == 1080);
-    assert!(offset_of!(PfiocTable, pfrio_nadd) == 1084);
-    assert!(offset_of!(PfiocTable, pfrio_ndel) == 1088);
-    assert!(offset_of!(PfiocTable, pfrio_nchange) == 1092);
-    assert!(offset_of!(PfiocTable, pfrio_flags) == 1096);
-    assert!(offset_of!(PfiocTable, pfrio_ticket) == 1100);
 
     assert!(DIOCADDRULE == 0xcd604404);
     assert!(DIOCGETRULES == 0xcd604406);

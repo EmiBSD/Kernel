@@ -67,8 +67,8 @@
 //! - N7.4d: the header is `sysdefs`' (decision 54), for the kernel's sd and cd (`MTIOCTOP`)
 //!   and pledge; `bsd`'s `sys/mtio.rs` re-exports it until the SCSI flip deletes it.
 //!   `struct mtop` and `struct mtget` are `AbiPod` through [`crate::abi_pod!`] (LZ: plain
-//!   structures, read by hand from the ioctl bytes); sizes, alignments, member offsets and the
-//!   ioctl numbers are pinned by table tests against the C compiler's values for arm64.
+//!   structures, read by hand from the ioctl bytes); a table test pins the ioctl numbers
+//!   against the C compiler's values for arm64.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -279,8 +279,6 @@ pub const T_BADBPI: i32 = 0o030;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{align_of, offset_of, size_of};
-
     use super::*;
 
     /// A row of a layout or ioctl table: the expression as written, its value, the C's.
@@ -288,32 +286,6 @@ mod tests {
         ($e:expr, $c:expr) => {
             (stringify!($e), $e, $c)
         };
-    }
-
-    #[test]
-    fn layouts_match_the_c() {
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd)
-        let table: &[(&str, usize, usize)] = &[
-            c!(size_of::<Mtop>(), 8),
-            c!(align_of::<Mtop>(), 4),
-            c!(offset_of!(Mtop, mt_op), 0),
-            c!(offset_of!(Mtop, mt_count), 4),
-            c!(size_of::<Mtget>(), 32),
-            c!(align_of::<Mtget>(), 4),
-            c!(offset_of!(Mtget, mt_type), 0),
-            c!(offset_of!(Mtget, mt_dsreg), 2),
-            c!(offset_of!(Mtget, mt_erreg), 4),
-            c!(offset_of!(Mtget, mt_resid), 6),
-            c!(offset_of!(Mtget, mt_fileno), 8),
-            c!(offset_of!(Mtget, mt_blkno), 12),
-            c!(offset_of!(Mtget, mt_blksiz), 16),
-            c!(offset_of!(Mtget, mt_density), 20),
-            c!(offset_of!(Mtget, mt_mblksiz), 24),
-            c!(offset_of!(Mtget, mt_mdensity), 28),
-        ];
-        for &(what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
     }
 
     #[test]

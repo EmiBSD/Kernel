@@ -301,18 +301,3 @@ pub const TTY_FE: i32 = 0x0100_0000;
 /// Parity error.
 pub const TTY_PE: i32 = 0x0200_0000;
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn layouts_and_commands() {
-        assert_eq!(core::mem::size_of::<Ptmget>(), 40);
-        assert_eq!(core::mem::size_of::<Itty>(), 40);
-        assert_eq!(PTMGET, 0x4028_7401);
-        assert_eq!(TS_LOCAL, 0x0f800);
-    }
-}
-/* </TESTS> */

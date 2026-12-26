@@ -61,8 +61,7 @@
 //! - N8.5d: the header's data written here for the kernel's hfsc (`kernel::net::hfsc`), whose
 //!   statistics are a value of this type.
 //! - The structures are `abi_pod!`: the listed fields are proved at compile time to tile each
-//!   one, so the holes the C compiler leaves are named members, zero in a zeroed image. Every
-//!   size and offset is checked below against the literals of the C header on LP64.
+//!   one, so the holes the C compiler leaves are named members, zero in a zeroed image.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -256,48 +255,4 @@ crate::abi_pod!(HfscClassStats {
     _pad1: u32,
 });
 
-const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
-
-    assert!(size_of::<HfscPktcntr>() == 16 && align_of::<HfscPktcntr>() == 8);
-    assert!(offset_of!(HfscPktcntr, packets) == 0);
-    assert!(offset_of!(HfscPktcntr, bytes) == 8);
-
-    assert!(size_of::<HfscSc>() == 24 && align_of::<HfscSc>() == 8);
-    assert!(offset_of!(HfscSc, m1) == 0);
-    assert!(offset_of!(HfscSc, m2) == 8);
-    assert!(offset_of!(HfscSc, d) == 16);
-
-    assert!(size_of::<HfscClassStats>() == 272 && align_of::<HfscClassStats>() == 8);
-    assert!(offset_of!(HfscClassStats, xmit_cnt) == 0);
-    assert!(offset_of!(HfscClassStats, drop_cnt) == 16);
-    assert!(offset_of!(HfscClassStats, qlength) == 32);
-    assert!(offset_of!(HfscClassStats, qlimit) == 36);
-    assert!(offset_of!(HfscClassStats, period) == 40);
-    assert!(offset_of!(HfscClassStats, class_id) == 44);
-    assert!(offset_of!(HfscClassStats, class_handle) == 48);
-    assert!(offset_of!(HfscClassStats, rsc) == 56);
-    assert!(offset_of!(HfscClassStats, fsc) == 80);
-    assert!(offset_of!(HfscClassStats, usc) == 104);
-    assert!(offset_of!(HfscClassStats, total) == 128);
-    assert!(offset_of!(HfscClassStats, cumul) == 136);
-    assert!(offset_of!(HfscClassStats, d) == 144);
-    assert!(offset_of!(HfscClassStats, e) == 152);
-    assert!(offset_of!(HfscClassStats, vt) == 160);
-    assert!(offset_of!(HfscClassStats, f) == 168);
-    assert!(offset_of!(HfscClassStats, initvt) == 176);
-    assert!(offset_of!(HfscClassStats, vtoff) == 184);
-    assert!(offset_of!(HfscClassStats, cvtmax) == 192);
-    assert!(offset_of!(HfscClassStats, myf) == 200);
-    assert!(offset_of!(HfscClassStats, cfmin) == 208);
-    assert!(offset_of!(HfscClassStats, cvtmin) == 216);
-    assert!(offset_of!(HfscClassStats, myfadj) == 224);
-    assert!(offset_of!(HfscClassStats, vtadj) == 232);
-    assert!(offset_of!(HfscClassStats, cur_time) == 240);
-    assert!(offset_of!(HfscClassStats, machclk_freq) == 248);
-    assert!(offset_of!(HfscClassStats, vtperiod) == 252);
-    assert!(offset_of!(HfscClassStats, parentperiod) == 256);
-    assert!(offset_of!(HfscClassStats, nactive) == 260);
-    assert!(offset_of!(HfscClassStats, qtype) == 264);
-};
 /* </CODE> */

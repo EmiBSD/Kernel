@@ -137,8 +137,4 @@ pub const EXEC_NOBTCFI: u32 = 0x0040;
 /// `EXEC_PROFILE`: `NT_OPENBSD_PROF`.
 pub const EXEC_PROFILE: u32 = 0x0080;
 
-const _: () = {
-    assert!(size_of::<PsStrings>() == 32);
-    assert!(core::mem::offset_of!(PsStrings, ps_envstr) == 16);
-};
 /* </CODE> */

@@ -1072,48 +1072,20 @@ crate::abi_pod!(FusefsArgs {
 
 // The amd64/arm64 layout of the `*_args` (both LP64), as `sys/sys/mount.rs` pinned it.
 const _: () = {
-    use core::mem::offset_of;
-    assert!(size_of::<Xucred>() == 76);
-    assert!(offset_of!(Xucred, cr_groups) == 12);
-    assert!(size_of::<ExportArgs>() == 120);
-    assert!(offset_of!(ExportArgs, ex_addr) == 88);
-    assert!(offset_of!(ExportArgs, ex_mask) == 104);
     assert!(UfsArgs::SIZE == 128);
     assert!(MfsArgs::SIZE == 144);
-    assert!(offset_of!(MfsArgs, base) == 128);
-    assert!(offset_of!(MfsArgs, size) == 136);
     assert!(MfsArgs::SIZE <= size_of::<MountInfo>());
     assert!(IsoArgs::SIZE == 136);
     assert!(NfsArgs::SIZE == 112);
-    assert!(offset_of!(NfsArgs, fh) == 32);
-    assert!(offset_of!(NfsArgs, hostname) == 88);
     assert!(NfsArgs::SIZE <= size_of::<MountInfo>());
     assert!(MsdosfsArgs::SIZE == 144);
     assert!(NtfsArgs::SIZE == 152);
-    assert!(offset_of!(NtfsArgs, uid) == 128);
-    assert!(offset_of!(NtfsArgs, flag) == 144);
     assert!(NtfsArgs::SIZE <= size_of::<MountInfo>());
     assert!(UdfArgs::SIZE == 16);
     assert!(TmpfsArgs::SIZE == 40);
-    assert!(offset_of!(TmpfsArgs, ta_root_uid) == 24);
     assert!(FusefsArgs::SIZE == 24);
-    assert!(offset_of!(FusefsArgs, fd) == 8);
-    assert!(offset_of!(FusefsArgs, allow_other) == 16);
 };
 
 const _: () = assert!(size_of::<Bcachestats>() == 13 * 8);
 
-// The amd64/arm64 layout of `struct statfs` and its neighbours (both LP64).
-const _: () = {
-    use core::mem::offset_of;
-    assert!(offset_of!(Statfs, f_blocks) == 16);
-    assert!(offset_of!(Statfs, f_fsid) == 96);
-    assert!(offset_of!(Statfs, f_ctime) == 112);
-    assert!(offset_of!(Statfs, f_fstypename) == 120);
-    assert!(offset_of!(Statfs, f_mntfromspec) == 316);
-    assert!(offset_of!(Statfs, mount_info) == 408);
-    assert!(size_of::<Statfs>() == 568);
-    assert!(size_of::<Fhandle>() == 28);
-    assert!(size_of::<VfsconfAbi>() == 48);
-};
 /* </CODE> */

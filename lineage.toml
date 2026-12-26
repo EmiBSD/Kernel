@@ -15825,11 +15825,21 @@ native = []
 kind = "dropped"
 reason = "PsStrings is AbiPod: hal::user::bytes_of gives its bytes, the holes zero as before"
 
+[[module.fn]]
+lz = "sys/sys/exec.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/file/fcntl.rs"
 lz = ["sys/sys/fcntl.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
+
+[[module.fn]]
+lz = "sys/sys/fcntl.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/file/filedesc.rs"
@@ -15963,6 +15973,11 @@ lz = ["sys/net/fq_codel.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N8.5d: <net/fq_codel.h>'s struct fqcodel_stats and fqcodel_pktcntr, abi_pod! with every offset checked, for the kernel's fq_codel"
 
+[[module.fn]]
+lz = "sys/net/fq_codel.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/net/hfsc.rs"
 lz = ["sys/net/hfsc.rs"]
@@ -15974,6 +15989,11 @@ lz = "sys/net/hfsc.rs::ifq_hif"
 native = []
 kind = "dropped"
 reason = "read struct hfsc_if out of ifq_q's untyped pointer; since N6.3 the kernel's ifq hands a discipline its own state, so bsd's hfsc takes it as an argument and the kernel's owns it inside the ifq's mutex"
+
+[[module.fn]]
+lz = "sys/net/hfsc.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip_ipsp.rs"
@@ -16040,6 +16060,11 @@ rust = "sys/lib/sysdefs/net/pfkeyv2.rs"
 lz = ["sys/net/pfkeyv2.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N8.0d: <net/pfkeyv2.h>'s 23 sadb_* structures and its 127 userland constants moved from bsd's pfkeyv2.rs, which re-exports them; every structure abi_pod! with compile-time layout checks (LP64 literals, verified against the C header); SADB_X_GETSPROTO and the _KERNEL PFKEYV2_* constants stay in bsd; N8.7: bsd's copy is gone"
+
+[[module.fn]]
+lz = "sys/net/pfkeyv2.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/net/if_wg.rs"
@@ -21972,6 +21997,16 @@ native = []
 kind = "dropped"
 reason = "a cast between socket address types: an address is read as a view of its bytes (hal::mem::pod)"
 
+[[module.fn]]
+lz = "sys/net/if_.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/net/if_dl.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/net/route.rs"
 lz = ["sys/net/route.rs"]
@@ -22001,6 +22036,11 @@ rust = "sys/lib/sysdefs/netinet/in_var.rs"
 lz = ["sys/netinet/in_var.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N6.4a: netinet/in_var.h's userland part, struct in_aliasreq (64) as an abi_pod! whose ifra_addr is the union's address member (the union's int only aligns it), with a layout test; the _KERNEL part is kernel::netinet::in_var's"
+
+[[module.fn]]
+lz = "sys/netinet/in_var.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet6/in6.rs"
@@ -22080,6 +22120,11 @@ lz = "sys/netinet/ip.rs::IptTimestamp"
 native = ["IpTimestamp::ipt_time", "IpTimestamp::ipt_ta"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/netinet/ip.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/netinet/ip6.rs"
 lz = ["sys/netinet/ip6.rs"]
@@ -22154,11 +22199,21 @@ lz = ["sys/netinet/tcp_var.rs"]
 status = "redesigned"
 notes = "N9.0.11: TF_*, TCPOOB_* and TCP_RTT_*, from kernel::netinet::tcp_var. N9.0.7: c_abi! binds it to its C header. N6.6a0: tcp_var.h's userland part: TCPCTL_* (net.inet.tcp's names), struct tcpstat (net.inet.tcp.stats, an abi_pod! with the C's five 4-byte holes named _pad0.._pad4, zero as the C's memset leaves them) and struct tcp_ident_mapping (ident and drop, an abi_pod! whose trailing hole is LZ's _pad; LZ's hand-written unsafe impl AbiPod goes); sizes and offsets pinned against the C (clang static asserts, aarch64-unknown-openbsd); bsd's tcp_var.rs re-exports them"
 
+[[module.fn]]
+lz = "sys/netinet/tcp_var.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/netinet/udp.rs"
 lz = ["sys/netinet/udp.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N6.3c2 (D-N6.3c-21, early for N6.4-N6.6): the image the kernel's Ethernet layer reads, as an abi_pod! with its const size assert: struct udphdr (8); bsd keeps its copy until the protocol moves"
+
+[[module.fn]]
+lz = "sys/netinet/udp.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/udp_var.rs"
@@ -22171,6 +22226,11 @@ rust = "sys/lib/sysdefs/net/if_arp.rs"
 lz = ["sys/net/if_arp.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header. N6.4b: LZ's net/if_arp.h moved whole into hal (struct arphdr an abi_pod with its const size assert, the ARPHRD_*/ARPOP_* constants, the reference-backed test), for the kernel's ARP and, through bsd's re-export, bsd's importers"
+
+[[module.fn]]
+lz = "sys/net/if_arp.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/netinet/if_ether.rs"
@@ -22590,6 +22650,11 @@ native = []
 kind = "dropped"
 reason = "ucontext_t is the machine's struct sigcontext (hal's per-arch Sigcontext), which hal cannot name; nothing used the alias, and userland's ucontext_t is libc's"
 
+[[module.fn]]
+lz = "sys/sys/signal.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/wscons/io.rs"
 lz = ["sys/dev/wscons/wsconsio.rs"]
@@ -22605,6 +22670,11 @@ kind = "merged"
 lz = "sys/dev/wscons/wsconsio.rs::WsdisplayFont::name"
 native = ["sys/kernel/dev/wsfont/wsfont.rs::WsFont::name"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/wscons/wsconsio.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/wscons/ksym.rs"
@@ -22642,6 +22712,11 @@ status = "redesigned"
 license = "none"
 notes = "N9.0.7: c_abi! binds it to its C header. N7.9b1: <dev/wscons/wsdisplay_usl_io.h>; vt_mode, vt_stat, kbentry AbiPod through abi_pod!"
 
+[[module.fn]]
+lz = "sys/dev/wscons/wsdisplay_usl_io.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/softintr.rs"
 lz = ["sys/sys/softintr.rs"]
@@ -22653,6 +22728,11 @@ rust = "sys/lib/sysdefs/file/stat.rs"
 lz = ["sys/sys/stat.rs"]
 status = "redesigned"
 notes = "N9.0.10b: struct timespec is its own header's, sysdefs::time::_time. N5.3 (D-N5.3-3, the user's decision): stat.h moved from bsd into hal so kernel::fs::vnops fills the one struct stat; its times are hal's ABI Timespec (kernel::time::clock::Timespec converts into it with From); bsd's sys/sys/mod.rs re-exports it"
+
+[[module.fn]]
+lz = "sys/sys/stat.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/swap.rs"
@@ -22848,7 +22928,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <sys/gpio.h> in sysd
 lz = "sys/sys/gpio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time asserts of the structures' sizes: sysdefs::dev::gpio keeps its own and its test layouts_match_the_c pins every size and offset"
+reason = "LZ's compile-time asserts of the structures' sizes: sysdefs::check pins every size and offset of sysdefs::dev::gpio's to the C header's"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/vndioctl.rs"
@@ -22859,7 +22939,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.12b A: <dev/vndioctl.h> in 
 lz = "sys/dev/vndioctl.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time asserts of the structures' sizes and offsets: sysdefs::dev::vndioctl keeps its own and its test layouts_match_the_c pins them"
+reason = "LZ's compile-time asserts of the structures' sizes and offsets: sysdefs::check pins sysdefs::dev::vndioctl's to the C header's"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/ipmi.rs"
@@ -22889,7 +22969,7 @@ kind = "merged"
 lz = "sys/sys/scsiio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/ataio.rs"
@@ -22902,7 +22982,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/ataio.h> in sysdef
 lz = "sys/sys/ataio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/nvmeio.rs"
@@ -22914,13 +22994,13 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.7a: <dev/ic/nvmeio.h> in sy
 lz = "sys/dev/ic/nvmeio.rs::NvmePtStatus::to_bytes"
 native = []
 kind = "dropped"
-reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; the layout test pins the member offsets"
+reason = "the structure is AbiPod (abi_pod!), so its 20 bytes in member order are hal::user::bytes_of's at the copyout; sysdefs::check holds the member offsets to the C header's"
 
 [[module.fn]]
 lz = "sys/dev/ic/nvmeio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/mtio.rs"
@@ -22932,7 +23012,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.4d: <sys/mtio.h> in sysdefs
 lz = "sys/sys/mtio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and the module's table test pins every size, alignment and member offset against the C compiler's values"
+reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/cdio.rs"
@@ -22994,7 +23074,7 @@ kind = "split"
 lz = "sys/sys/cdio.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time size assertions are the module's layout test, layouts_match_the_c (every structure's size and alignment against the C's, on the host and the target); N7.4f, when bsd's copy went"
+reason = "LZ's compile-time size assertions are sysdefs::check's (every structure's size and alignment, and every member's offset, against the C header's, on the host and the target); N7.4f, when bsd's copy went"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/audioio.rs"
@@ -23030,6 +23110,11 @@ lz = "sys/sys/audioio.rs::view_mut"
 native = ["Image"]
 kind = "merged"
 
+[[module.fn]]
+lz = "sys/sys/audioio.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/biovar.rs"
 lz = ["sys/dev/biovar.rs"]
@@ -23039,7 +23124,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.7f A1: <dev/biovar.h> in sy
 lz = "sys/dev/biovar.rs::_"
 native = []
 kind = "dropped"
-reason = "LZ's compile-time asserts of the LP64 sizes and offsets of its structures: the structures are sysdefs::dev::biovar's since N7.7f part D, whose test layouts_match_the_c pins every size and offset against the C compiler's"
+reason = "LZ's compile-time asserts of the LP64 sizes and offsets of its structures: the structures are sysdefs::dev::biovar's since N7.7f part D, and sysdefs::check pins every size and offset to the C header's"
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/softraidvar.rs"
@@ -27218,6 +27303,11 @@ rust = "sys/lib/sysdefs/base/uuid.rs"
 lz = ["sys/sys/uuid.rs"]
 status = "redesigned"
 notes = "N9.0.7: c_abi! binds it to its C header"
+
+[[module.fn]]
+lz = "sys/sys/uuid.rs::_"
+native = ["sys/lib/sysdefs/check/arm64.rs::_"]
+kind = "merged"
 
 [[module]]
 rust = "sys/lib/sysdefs/vm/vmmeter.rs"

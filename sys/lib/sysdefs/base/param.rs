@@ -183,14 +183,5 @@ mod tests {
         }
         assert_eq!((MAXCOMLEN, MAXLOGNAME), (23, 32));
     }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        use crate::base::reftest::{assert_defines, defines};
-        let mut defs = defines("sys/sys/param.h");
-        defs.extend(defines("sys/sys/syslimits.h"));
-        assert_defines!(defs; BSD, OpenBSD, MAXCOMLEN, MAXLOGNAME, _DEV_BSHIFT);
-    }
 }
 /* </TESTS> */

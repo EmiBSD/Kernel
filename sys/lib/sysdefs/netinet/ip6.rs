@@ -519,27 +519,14 @@ pub const fn ip6opt_type(o: u8) -> u8 {
 
 // The sizes of the C's `__packed` structures.
 const _: () = {
-    assert!(size_of::<Ip6Hdr>() == 40);
-    assert!(size_of::<Ip6HdrPseudo>() == 40);
-    assert!(size_of::<Ip6Ext>() == 2);
-    assert!(size_of::<Ip6Hbh>() == 2);
-    assert!(size_of::<Ip6Dest>() == 2);
-    assert!(size_of::<Ip6Opt>() == 2);
     assert!(size_of::<Ip6OptJumbo>() == IP6OPT_JUMBO_LEN);
-    assert!(size_of::<Ip6OptNsap>() == 4);
-    assert!(size_of::<Ip6OptTunnel>() == 3);
     assert!(size_of::<Ip6OptRouter>() == IP6OPT_RTALERT_LEN);
-    assert!(size_of::<Ip6Rthdr>() == 4);
-    assert!(size_of::<Ip6Rthdr0>() == 8);
-    assert!(size_of::<Ip6Frag>() == 8);
 };
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::offset_of;
-
     use super::*;
     use crate::base::reftest::{assert_complete, assert_defines};
 
@@ -556,19 +543,6 @@ mod tests {
         assert_eq!(ip6.ip6_flow & IPV6_FLOWINFO_MASK, htonl(0x0f23_4567));
         ip6.ip6_hlim = 64;
         assert_eq!(ip6.ip6_hops(), 64);
-    }
-
-    #[test]
-    fn layout_matches_the_wire() {
-        assert_eq!(offset_of!(Ip6Hdr, ip6_plen), 4);
-        assert_eq!(offset_of!(Ip6Hdr, ip6_nxt), 6);
-        assert_eq!(offset_of!(Ip6Hdr, ip6_hlim), 7);
-        assert_eq!(offset_of!(Ip6Hdr, ip6_src), 8);
-        assert_eq!(offset_of!(Ip6Hdr, ip6_dst), 24);
-        assert_eq!(offset_of!(Ip6Frag, ip6f_offlg), 2);
-        assert_eq!(offset_of!(Ip6Frag, ip6f_ident), 4);
-        assert_eq!(offset_of!(Ip6HdrPseudo, ip6ph_len), 32);
-        assert_eq!(offset_of!(Ip6HdrPseudo, ip6ph_nxt), 39);
     }
 
     #[test]

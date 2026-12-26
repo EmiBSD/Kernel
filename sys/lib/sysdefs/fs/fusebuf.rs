@@ -53,8 +53,6 @@
 //!   `c_abi!` binds every public item and `crate::check` holds it to the header's.
 //! - LZ's `fuse_abi!` `unsafe impl AbiPod`s are `crate::abi_pod!`s (N5.9f1).
 
-use core::mem::offset_of;
-
 use crate::base::types::Ino;
 
 crate::c_abi! {
@@ -798,40 +796,6 @@ pub const fn fuse_dirent_size(d: &FuseDirent) -> usize {
 }
 
 const _: () = {
-    assert!(size_of::<FuseAttr>() == 88);
-    assert!(size_of::<FuseEntryOut>() == 128);
-    assert!(offset_of!(FuseEntryOut, attr) == 40);
-    assert!(size_of::<FuseForgetIn>() == 8);
-    assert!(size_of::<FuseGetattrIn>() == 16);
-    assert!(size_of::<FuseAttrOut>() == 104);
-    assert!(offset_of!(FuseAttrOut, attr) == 16);
-    assert!(size_of::<FuseMknodIn>() == 16);
-    assert!(size_of::<FuseMkdirIn>() == 8);
-    assert!(size_of::<FuseRenameIn>() == 8);
-    assert!(size_of::<FuseLinkIn>() == 8);
-    assert!(size_of::<FuseSetattrIn>() == 88);
-    assert!(offset_of!(FuseSetattrIn, atimensec) == 56);
-    assert!(offset_of!(FuseSetattrIn, mode) == 68);
-    assert!(offset_of!(FuseSetattrIn, uid) == 76);
-    assert!(size_of::<FuseOpenIn>() == 8);
-    assert!(size_of::<FuseOpenOut>() == 16);
-    assert!(size_of::<FuseReleaseIn>() == 24);
-    assert!(size_of::<FuseFlushIn>() == 24);
-    assert!(size_of::<FuseReadIn>() == 40);
-    assert!(size_of::<FuseWriteIn>() == 40);
-    assert!(size_of::<FuseWriteOut>() == 8);
-    assert!(size_of::<FuseKstatfs>() == 80);
-    assert!(size_of::<FuseStatfsOut>() == 80);
-    assert!(size_of::<FuseFsyncIn>() == 16);
-    assert!(size_of::<FuseInitIn>() == 16);
-    assert!(size_of::<FuseInitOut>() == 24);
-    assert!(offset_of!(FuseInitOut, max_write) == 20);
-    assert!(size_of::<FuseInHeader>() == 40);
-    assert!(offset_of!(FuseInHeader, unique) == 8);
-    assert!(offset_of!(FuseInHeader, nodeid) == 16);
-    assert!(offset_of!(FuseInHeader, pid) == 32);
-    assert!(size_of::<FuseOutHeader>() == 16);
-    assert!(size_of::<FuseDirent>() == 24);
     assert!(FUSE_NAME_OFFSET == 24);
 };
 /* </CODE> */
@@ -840,57 +804,11 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     // The protocol structures' layout (the bytes libfuse reads and writes: every member's
-    // offset), the dirent helpers, and the constants against the C header (`just test-ref`).
+    // offset) and the dirent helpers.
 
     use core::mem::offset_of;
 
     use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/fusebuf.h");
-        for (name, value) in [
-            ("FUSEBUFMAXSIZE", FUSEBUFMAXSIZE as i64),
-            ("FUSE_KERNEL_VERSION", i64::from(FUSE_KERNEL_VERSION)),
-            (
-                "FUSE_KERNEL_MINOR_VERSION",
-                i64::from(FUSE_KERNEL_MINOR_VERSION),
-            ),
-            ("FUSE_FATTR_MODE", i64::from(FUSE_FATTR_MODE)),
-            ("FUSE_FATTR_UID", i64::from(FUSE_FATTR_UID)),
-            ("FUSE_FATTR_GID", i64::from(FUSE_FATTR_GID)),
-            ("FUSE_FATTR_SIZE", i64::from(FUSE_FATTR_SIZE)),
-            ("FUSE_FATTR_ATIME", i64::from(FUSE_FATTR_ATIME)),
-            ("FUSE_FATTR_MTIME", i64::from(FUSE_FATTR_MTIME)),
-            ("FUSE_LOOKUP", i64::from(FUSE_LOOKUP)),
-            ("FUSE_GETATTR", i64::from(FUSE_GETATTR)),
-            ("FUSE_SETATTR", i64::from(FUSE_SETATTR)),
-            ("FUSE_READLINK", i64::from(FUSE_READLINK)),
-            ("FUSE_SYMLINK", i64::from(FUSE_SYMLINK)),
-            ("FUSE_MKNOD", i64::from(FUSE_MKNOD)),
-            ("FUSE_MKDIR", i64::from(FUSE_MKDIR)),
-            ("FUSE_UNLINK", i64::from(FUSE_UNLINK)),
-            ("FUSE_RMDIR", i64::from(FUSE_RMDIR)),
-            ("FUSE_RENAME", i64::from(FUSE_RENAME)),
-            ("FUSE_LINK", i64::from(FUSE_LINK)),
-            ("FUSE_OPEN", i64::from(FUSE_OPEN)),
-            ("FUSE_READ", i64::from(FUSE_READ)),
-            ("FUSE_WRITE", i64::from(FUSE_WRITE)),
-            ("FUSE_STATFS", i64::from(FUSE_STATFS)),
-            ("FUSE_RELEASE", i64::from(FUSE_RELEASE)),
-            ("FUSE_FSYNC", i64::from(FUSE_FSYNC)),
-            ("FUSE_FLUSH", i64::from(FUSE_FLUSH)),
-            ("FUSE_INIT", i64::from(FUSE_INIT)),
-            ("FUSE_OPENDIR", i64::from(FUSE_OPENDIR)),
-            ("FUSE_READDIR", i64::from(FUSE_READDIR)),
-            ("FUSE_RELEASEDIR", i64::from(FUSE_RELEASEDIR)),
-            ("FUSE_DESTROY", i64::from(FUSE_DESTROY)),
-            ("FUSE_FORGET", i64::from(FUSE_FORGET)),
-        ] {
-            assert_eq!(crate::reftest::int(&defs, name), Some(value), "{name}");
-        }
-    }
 
     /// Every member's offset in the bytes the daemon reads and writes (`<sys/fusebuf.h>`'s
     /// LP64 layout, the same on both machines: fixed-width members only), beyond the

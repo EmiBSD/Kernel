@@ -586,13 +586,6 @@ pub const ELF_AUX_ENTRIES: usize = 12;
 pub const ELF_AUX_WORDS: usize = size_of::<AuxInfo>() * ELF_AUX_ENTRIES / size_of::<usize>();
 
 const _: () = {
-    assert!(size_of::<Elf64Ehdr>() == 64);
-    assert!(size_of::<Elf64Phdr>() == 56);
-    assert!(size_of::<Elf64Shdr>() == 64);
-    assert!(size_of::<ElfcoreProcinfo>() == 104);
-    assert!(size_of::<Elf64Note>() == 12);
-    assert!(size_of::<Elf64Dyn>() == 16);
-    assert!(size_of::<Aux64Info>() == 16);
     assert!(ELF_AUX_WORDS == 24);
 };
 /* </CODE> */

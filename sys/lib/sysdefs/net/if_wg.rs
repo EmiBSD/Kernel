@@ -438,47 +438,13 @@ const fn ne_u32(b: &[u8; WG_PEER_ENDPOINT_LEN], o: usize) -> u32 {
 
 // The layouts of `<net/if_wg.h>` on LP64 (amd64 and arm64 alike) and the two ioctl numbers.
 const _: () = {
-    use core::mem::{align_of, offset_of, size_of};
+    use core::mem::offset_of;
 
-    assert!(size_of::<WgAipAddr>() == 16 && align_of::<WgAipAddr>() == 4);
-    assert!(offset_of!(WgAipAddr, addr_bytes) == 0);
-
-    assert!(size_of::<WgAipIo>() == 24 && align_of::<WgAipIo>() == 4);
-    assert!(offset_of!(WgAipIo, a_af) == 0);
     assert!(offset_of!(WgAipIo, _pad0) == 1);
-    assert!(offset_of!(WgAipIo, a_cidr) == 4);
-    assert!(offset_of!(WgAipIo, a_addr) == 8);
 
-    assert!(size_of::<WgPeerEndpoint>() == 28 && align_of::<WgPeerEndpoint>() == 4);
-    assert!(offset_of!(WgPeerEndpoint, sa_bytes) == 0);
-
-    assert!(size_of::<WgPeerIo>() == 208 && align_of::<WgPeerIo>() == 8);
-    assert!(offset_of!(WgPeerIo, p_flags) == 0);
-    assert!(offset_of!(WgPeerIo, p_protocol_version) == 4);
-    assert!(offset_of!(WgPeerIo, p_public) == 8);
-    assert!(offset_of!(WgPeerIo, p_psk) == 40);
-    assert!(offset_of!(WgPeerIo, p_pka) == 72);
     assert!(offset_of!(WgPeerIo, _pad0) == 74);
-    assert!(offset_of!(WgPeerIo, p_endpoint) == 76);
-    assert!(offset_of!(WgPeerIo, p_txbytes) == 104);
-    assert!(offset_of!(WgPeerIo, p_rxbytes) == 112);
-    assert!(offset_of!(WgPeerIo, p_last_handshake) == 120);
-    assert!(offset_of!(WgPeerIo, p_description) == 136);
-    assert!(offset_of!(WgPeerIo, p_aips_count) == 200);
 
-    assert!(size_of::<WgInterfaceIo>() == 80 && align_of::<WgInterfaceIo>() == 8);
-    assert!(offset_of!(WgInterfaceIo, i_flags) == 0);
     assert!(offset_of!(WgInterfaceIo, _pad0) == 1);
-    assert!(offset_of!(WgInterfaceIo, i_port) == 2);
-    assert!(offset_of!(WgInterfaceIo, i_rtable) == 4);
-    assert!(offset_of!(WgInterfaceIo, i_public) == 8);
-    assert!(offset_of!(WgInterfaceIo, i_private) == 40);
-    assert!(offset_of!(WgInterfaceIo, i_peers_count) == 72);
-
-    assert!(size_of::<WgDataIo>() == 32 && align_of::<WgDataIo>() == 8);
-    assert!(offset_of!(WgDataIo, wgd_name) == 0);
-    assert!(offset_of!(WgDataIo, wgd_size) == 16);
-    assert!(offset_of!(WgDataIo, wgd_interface) == 24);
 
     assert!(SIOCSWG == 0xc020_69d2);
     assert!(SIOCGWG == 0xc020_69d3);

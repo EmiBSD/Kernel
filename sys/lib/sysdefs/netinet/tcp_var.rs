@@ -69,8 +69,6 @@
 //! - N9.0.11: `TF_*`, `TCPOOB_*` and `TCP_RTT_*`, from `kernel::netinet::tcp_var`, values
 //!   and types unchanged.
 
-use core::mem::size_of;
-
 use crate::net::socket::SockaddrStorage;
 
 crate::c_abi! {
@@ -608,22 +606,6 @@ impl TcpIdentMapping {
     }
 }
 
-// The sizes and offsets the C compiler gives these structures for `aarch64-unknown-openbsd`
-// (clang's `_Static_assert`s over `reference/openbsd-src`, N6.6a0).
-const _: () = {
-    assert!(size_of::<TcpIdentMapping>() == 528);
-    assert!(core::mem::offset_of!(TcpIdentMapping, laddr) == 256);
-    assert!(core::mem::offset_of!(TcpIdentMapping, euid) == 512);
-    assert!(core::mem::offset_of!(TcpIdentMapping, rdomain) == 520);
-    assert!(align_of::<TcpIdentMapping>() == 8);
-    assert!(core::mem::offset_of!(Tcpstat, tcps_sndbyte) == 72);
-    assert!(core::mem::offset_of!(Tcpstat, tcps_sc_added) == 352);
-    assert!(core::mem::offset_of!(Tcpstat, tcps_conndrained) == 504);
-    assert!(core::mem::offset_of!(Tcpstat, tcps_outswtso) == 560);
-    assert!(core::mem::offset_of!(Tcpstat, tcps_inbadlro) == 588);
-    assert!(size_of::<Tcpstat>() == 592);
-    assert!(align_of::<Tcpstat>() == 8);
-};
 /* </CODE> */
 
 /* <TESTS> */

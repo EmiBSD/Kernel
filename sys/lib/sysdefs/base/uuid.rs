@@ -130,7 +130,6 @@ impl Uuid {
     }
 }
 
-const _: () = assert!(size_of::<Uuid>() == 16);
 /* </CODE> */
 
 /* <TESTS> */

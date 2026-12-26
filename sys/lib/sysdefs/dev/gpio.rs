@@ -44,8 +44,8 @@
 //!
 //! ## Redesign
 //! - N7.12b: the header is `sysdefs`' (decision 54), the data under `bsd`'s gpio(4) and the
-//!   kernel's GPIO controllers; `bsd`'s `sys/gpio.rs` re-exports it. Sizes, offsets and the
-//!   `GPIO*` numbers are pinned by table tests against the C compiler's values (LP64).
+//!   kernel's GPIO controllers; `bsd`'s `sys/gpio.rs` re-exports it. The `GPIO*` numbers
+//!   are pinned by a table test against the C compiler's values (LP64).
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
@@ -184,42 +184,12 @@ pub const GPIOATTACH: u64 = _iowr::<GpioAttach>(b'G', 6);
 /// `GPIODETACH`: `_IOWR('G', 7, struct gpio_attach)`.
 pub const GPIODETACH: u64 = _iowr::<GpioAttach>(b'G', 7);
 
-const _: () = {
-    assert!(size_of::<GpioInfo>() == 4);
-    assert!(size_of::<GpioPinOp>() == 72);
-    assert!(size_of::<GpioPinSet>() == 140);
-    assert!(size_of::<GpioAttach>() == 28);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn layouts_match_the_c() {
-        use core::mem::{align_of, offset_of, size_of};
-        // (what, ours, the C compiler's for aarch64-unknown-openbsd, LP64)
-        let table: &[(&str, usize, usize)] = &[
-            ("size_of GpioInfo", size_of::<GpioInfo>(), 4),
-            ("align_of GpioInfo", align_of::<GpioInfo>(), 4),
-            ("size_of GpioPinOp", size_of::<GpioPinOp>(), 72),
-            ("gp_pin", offset_of!(GpioPinOp, gp_pin), 64),
-            ("gp_value", offset_of!(GpioPinOp, gp_value), 68),
-            ("size_of GpioPinSet", size_of::<GpioPinSet>(), 140),
-            ("gp_caps", offset_of!(GpioPinSet, gp_caps), 68),
-            ("gp_flags", offset_of!(GpioPinSet, gp_flags), 72),
-            ("gp_name2", offset_of!(GpioPinSet, gp_name2), 76),
-            ("size_of GpioAttach", size_of::<GpioAttach>(), 28),
-            ("ga_offset", offset_of!(GpioAttach, ga_offset), 16),
-            ("ga_mask", offset_of!(GpioAttach, ga_mask), 20),
-            ("ga_flags", offset_of!(GpioAttach, ga_flags), 24),
-        ];
-        for (what, ours, c) in table {
-            assert_eq!(ours, c, "{what}");
-        }
-    }
 
     #[test]
     fn ioctl_numbers() {
@@ -229,18 +199,6 @@ mod tests {
         assert_eq!(GPIOPINREAD, 0xc048_4701);
         assert_eq!(GPIOPINSET, 0xc08c_4704);
         assert_eq!(GPIODETACH, 0xc01c_4707);
-    }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/gpio.h");
-        crate::reftest::assert_defines!(defs;
-            GPIO_PIN_LOW, GPIO_PIN_HIGH, GPIOPINMAXNAME, GPIO_PIN_INPUT, GPIO_PIN_OUTPUT,
-            GPIO_PIN_INOUT, GPIO_PIN_OPENDRAIN, GPIO_PIN_PUSHPULL, GPIO_PIN_TRISTATE,
-            GPIO_PIN_PULLUP, GPIO_PIN_PULLDOWN, GPIO_PIN_INVIN, GPIO_PIN_INVOUT, GPIO_PIN_USER,
-            GPIO_PIN_SET,
-        );
     }
 }
 /* </TESTS> */

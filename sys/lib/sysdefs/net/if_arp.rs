@@ -73,8 +73,6 @@
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-use core::mem::size_of;
-
 crate::c_abi! {
     after "sys/types.h";
     struct arphdr = Arphdr;
@@ -125,9 +123,6 @@ crate::abi_pod!(Arphdr {
     ar_pln: u8,
     ar_op: u16,
 });
-
-// Size of the C structure.
-const _: () = assert!(size_of::<Arphdr>() == 8);
 /* </CODE> */
 
 /* <TESTS> */

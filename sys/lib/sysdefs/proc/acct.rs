@@ -151,7 +151,7 @@ pub const AHZ: u32 = 64;
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    use core::mem::{offset_of, size_of};
+    use core::mem::offset_of;
 
     use super::*;
 
@@ -159,11 +159,7 @@ mod tests {
     /// and `sa(8)` read.
     #[test]
     fn the_record_is_sixty_four_bytes() {
-        assert_eq!(size_of::<Acct>(), 64);
         assert_eq!(offset_of!(Acct, ac_utime), _MAXCOMLEN);
-        assert_eq!(offset_of!(Acct, ac_btime), 32);
-        assert_eq!(offset_of!(Acct, ac_tty), 52);
-        assert_eq!(offset_of!(Acct, ac_flag), 60);
     }
 
     #[test]

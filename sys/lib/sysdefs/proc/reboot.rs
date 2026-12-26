@@ -196,48 +196,5 @@ mod tests {
         assert_eq!(b_partition(dev), 5);
         assert_eq!(dev & B_MAGICMASK, B_DEVMAGIC);
     }
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/sys/reboot.h");
-        let ours: &[(&str, i64)] = &[
-            ("RB_AUTOBOOT", RB_AUTOBOOT as i64),
-            ("RB_ASKNAME", RB_ASKNAME as i64),
-            ("RB_SINGLE", RB_SINGLE as i64),
-            ("RB_NOSYNC", RB_NOSYNC as i64),
-            ("RB_HALT", RB_HALT as i64),
-            ("RB_INITNAME", RB_INITNAME as i64),
-            ("RB_DFLTROOT", RB_DFLTROOT as i64),
-            ("RB_KDB", RB_KDB as i64),
-            ("RB_RDONLY", RB_RDONLY as i64),
-            ("RB_DUMP", RB_DUMP as i64),
-            ("RB_MINIROOT", RB_MINIROOT as i64),
-            ("RB_CONFIG", RB_CONFIG as i64),
-            ("RB_TIMEBAD", RB_TIMEBAD as i64),
-            ("RB_POWERDOWN", RB_POWERDOWN as i64),
-            ("RB_SERCONS", RB_SERCONS as i64),
-            ("RB_USERREQ", RB_USERREQ as i64),
-            ("RB_RESET", RB_RESET as i64),
-            ("RB_GOODRANDOM", RB_GOODRANDOM as i64),
-            ("RB_UNHIBERNATE", RB_UNHIBERNATE as i64),
-            ("RB_COCOVM", RB_COCOVM as i64),
-            ("B_ADAPTORSHIFT", B_ADAPTORSHIFT as i64),
-            ("B_ADAPTORMASK", B_ADAPTORMASK as i64),
-            ("B_CONTROLLERSHIFT", B_CONTROLLERSHIFT as i64),
-            ("B_CONTROLLERMASK", B_CONTROLLERMASK as i64),
-            ("B_UNITSHIFT", B_UNITSHIFT as i64),
-            ("B_UNITMASK", B_UNITMASK as i64),
-            ("B_PARTITIONSHIFT", B_PARTITIONSHIFT as i64),
-            ("B_PARTITIONMASK", B_PARTITIONMASK as i64),
-            ("B_TYPESHIFT", B_TYPESHIFT as i64),
-            ("B_TYPEMASK", B_TYPEMASK as i64),
-            ("B_MAGICMASK", B_MAGICMASK as i64),
-            ("B_DEVMAGIC", B_DEVMAGIC as i64),
-        ];
-        for (name, value) in ours {
-            assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
-        }
-    }
 }
 /* </TESTS> */

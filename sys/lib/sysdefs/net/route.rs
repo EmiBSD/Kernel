@@ -164,7 +164,7 @@
 //! (indices into `rti_info`), `RTP_*` `u8` (`rt_priority`), `RTV_*` `u32` (`rtm_inits`),
 //! `ROUTE_*` socket options `i32`. The structures are the C's images on LP64 (amd64 and arm64
 //! alike), `AbiPod` by [`crate::abi_pod!`] (no padding: each is tiled by its fields) and their
-//! sizes asserted at compile time.
+//! layouts held to the header's by `crate::check`.
 //!
 //! ## Deviations
 //! - `ROUTE_FILTER(m)` is the `const fn` [`route_filter`].
@@ -183,8 +183,6 @@
 //!   uninitialised; LZ's size asserts (route.rs's) are `const` here.
 //! - N9.0.7: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
-
-use core::mem::size_of;
 
 use crate::base::types::{Pid, SaFamily};
 
@@ -739,17 +737,6 @@ pub const fn route_filter(m: u8) -> u32 {
     1 << m
 }
 
-// The C's sizes on LP64 (amd64 and arm64 alike).
-const _: () = {
-    assert!(size_of::<RtMetrics>() == 56);
-    assert!(size_of::<Rtstat>() == 20);
-    assert!(size_of::<RtTableinfo>() == 4);
-    assert!(size_of::<RtMsghdr>() == 96);
-    assert!(size_of::<SockaddrRtlabel>() == 34);
-    assert!(size_of::<SockaddrRtdns>() == 130);
-    assert!(size_of::<SockaddrRtstatic>() == 130);
-    assert!(size_of::<SockaddrRtsearch>() == 130);
-};
 /* </CODE> */
 
 /* <TESTS> */
