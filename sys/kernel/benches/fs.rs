@@ -2233,9 +2233,9 @@ fn fuse_rows(
 ) {
     use kernel::fs::fuse::fuse_device::{fuseclose, fuseread, fusewrite};
     use kernel::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
-    use kernel::fs::fuse::fusebuf_h::{FUSE_GETATTR, FuseAttrOut, FuseInHeader, FuseOutHeader};
     use kernel::fs::fuse::testfuse;
     use sysdefs::base::types::Dev;
+    use sysdefs::fs::fusebuf::{FUSE_GETATTR, FuseAttrOut, FuseInHeader, FuseOutHeader};
 
     /// The bench's daemon: reads the one request queued into a buffer and answers it with a
     /// `fuse_attr_out` written from another, no allocation.

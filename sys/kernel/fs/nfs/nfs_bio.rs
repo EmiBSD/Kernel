@@ -95,6 +95,11 @@
 //!   size is set right before the copy, where the C sets it before it writes a dirty part that
 //!   the new one does not touch: what is put back is what the server last said, even when that
 //!   write's reply said it.
+//! - A write of the vnode pager's (`IO_PAGER`: msync(2), sync(2), the page daemon, the end of a
+//!   mapping) is made with the node's write credential, not with that of whoever flushes, which
+//!   the C makes the node's (row 1099): the server hears of the file's writes and commits, those
+//!   that were waiting too, only from who opened it to write it, or from whoever last wrote it.
+//!   A node with none, which nobody has opened to write, is `EACCES`, and nothing is sent.
 //!
 //! ## Redesign
 //! - LZ's functions took the vnode and found the node and the mount again (`VTONFS`,
@@ -119,6 +124,7 @@
 use core::cmp::{max, min};
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::sync::klock;
 use hal::sync::sleep::{INFSLP, PCATCH, PRIBIO, tsleep_nsec, wakeup, wakeup_one};
@@ -133,8 +139,8 @@ use super::nfs_subs::{
 };
 use super::nfs_vfsops::nfs_fsinfo;
 use super::nfs_vnops::{
-    buf_vnode, errno_of, nfs_getattr_np, nfs_readlinkrpc, nfs_readrpc, nfs_setcred, nfs_writebp,
-    nfs_writerpc, ucred, vmount, with_thread,
+    buf_vnode, errno_of, nfs_getattr_np, nfs_readlinkrpc, nfs_readrpc, nfs_setcred, nfs_wcred,
+    nfs_writebp, nfs_writerpc, ucred, vmount, with_thread,
 };
 use super::nfsmount::{NfsMount, vfstonfs};
 use super::nfsnode::{
@@ -149,7 +155,7 @@ use crate::file::FileGlue;
 use crate::file::event::{NOTE_EXTEND, NOTE_TRUNCATE, NOTE_WRITE};
 use crate::file::uio::{Iovec, Uio};
 use crate::fs::bio::{
-    BCSTATS, DEV_BSHIFT, bdwrite, biodone, biowait, brelse, buf_dirty, getblk, getblk_wait, incore,
+    BCSTATS, bdwrite, biodone, biowait, brelse, buf_dirty, getblk, getblk_wait, incore,
 };
 use crate::fs::buf::{
     B_ASYNC, B_DELWRI, B_DONE, B_EINTR, B_ERROR, B_INVAL, B_NEEDCOMMIT, B_NOCACHE, B_PHYS, B_READ,
@@ -158,17 +164,17 @@ use crate::fs::buf::{
 use crate::fs::bufq::{BufqDiscipline, bufq_park};
 use crate::fs::subr::{vfs, vinvalbuf};
 use crate::fs::vnode::Vtype::{VLNK, VREG};
-use crate::fs::vnode::{IO_APPEND, IO_SYNC, V_SAVE, VN_KNOTE, VROOT, VTEXT, Vattr, Vnode};
+use crate::fs::vnode::{
+    IO_APPEND, IO_PAGER, IO_SYNC, V_SAVE, VN_KNOTE, VROOT, VTEXT, Vattr, Vnode,
+};
 use crate::fs::vnops::vn_fsizechk;
 use crate::fs::vops::Cred;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::clock::sec_to_nsec;
 use crate::vm::vnode::{uvm_vnp_setsize, uvm_vnp_uncache};
+use sysdefs::base::param::DEV_BSHIFT;
 use sysdefs::fs::mount::{NFSMNT_GOTFSINFO, NFSMNT_INT, NFSMNT_NFSV3};
 use sysdefs::sig::signal::SIGKILL;
-
-/// `DEV_BSIZE` (`<sys/param.h>`): the block size `b_blkno` counts in.
-pub const DEV_BSIZE: i32 = 1 << DEV_BSHIFT;
 
 /// The cache block of a file offset for blocks of `biosize` bytes (a power of two):
 /// `(lbn, on, bn)`, the logical block (`uio_offset / biosize`), the offset in it
@@ -178,7 +184,7 @@ pub fn nfs_bioblk(offset: Off, biosize: i32) -> (Daddr, i32, Daddr) {
     let lbn = offset / Off::from(biosize);
     // The mask keeps the value below `biosize`, an `int`.
     let on = (offset & Off::from(biosize - 1)) as i32;
-    let bn = lbn * Daddr::from(biosize / DEV_BSIZE);
+    let bn = lbn * Daddr::from(biosize / (DEV_BSIZE as i32));
     (lbn, on, bn)
 }
 
@@ -311,7 +317,8 @@ pub fn nfs_bioread<G: ProcGlue>(
                     while nra < readahead
                         && nfs_ra_starts(lbn, nra, biosize) < np.n_size.load(Ordering::Relaxed)
                     {
-                        let rabn = (lbn + 1 + Daddr::from(nra)) * Daddr::from(biosize / DEV_BSIZE);
+                        let rabn = (lbn + 1 + Daddr::from(nra))
+                            * Daddr::from(biosize / (DEV_BSIZE as i32));
                         if !incore(&vp.bufs, rabn) {
                             let Some(rabp) = nfs_getcacheblk(&nmp, vp, rabn, biosize, p) else {
                                 return Err(Errno::EINTR);
@@ -458,7 +465,14 @@ pub fn nfs_write<G: ProcGlue>(
     }
     let nmp = vfstonfs(vmount(vp));
     let p = uio.uio_procp;
-    let cr = ucred(cred);
+    // A pager's credential is the flusher's, and says nothing of who wrote (`## Deviations`).
+    let held;
+    let cr = if ioflag & IO_PAGER == 0 {
+        ucred(cred)
+    } else {
+        held = nfs_wcred(&np).ok_or(Errno::EACCES)?;
+        &held
+    };
     if nmp.flag() & (NFSMNT_NFSV3 | NFSMNT_GOTFSINFO) == NFSMNT_NFSV3 {
         let _ = nfs_fsinfo(&nmp, vp, cr, p);
     }
@@ -485,7 +499,9 @@ pub fn nfs_write<G: ProcGlue>(
     let overrun = vn_fsizechk(vp, uio, ioflag)?;
 
     // update the cache write creds for this node.
-    nfs_setcred(&np, cr, true);
+    if ioflag & IO_PAGER == 0 {
+        nfs_setcred(&np, cr, true);
+    }
 
     // I use nm_rsize, not nm_wsize so that all buffer cache blocks will be the same size
     // within a filesystem. nfs_writerpc will still use nm_wsize when sizing the rpc's.
@@ -892,7 +908,7 @@ fn nfs_doio_np<G: ProcGlue>(
             usize::try_from(dirtyoff).unwrap_or(0),
             usize::try_from(dirtyend).unwrap_or(0),
         );
-        let off = blkno.wrapping_mul(Off::from(DEV_BSIZE)) + Off::from(dirtyoff);
+        let off = blkno.wrapping_mul(DEV_BSIZE as Off) + Off::from(dirtyoff);
         NFSSTATS.write_bios.fetch_add(1, Ordering::Relaxed);
         BCSTATS.pendingwrites.fetch_add(1, Ordering::Relaxed);
         BCSTATS.numwrites.fetch_add(1, Ordering::Relaxed);
@@ -1006,7 +1022,7 @@ mod tests {
             let (lbn, on, bn) = nfs_bioblk(offset, biosize);
             assert!(on >= 0 && on < biosize);
             assert_eq!(lbn * i64::from(biosize) + i64::from(on), offset);
-            assert_eq!(bn * i64::from(DEV_BSIZE), lbn * i64::from(biosize));
+            assert_eq!(bn * DEV_BSIZE as i64, lbn * i64::from(biosize));
         }
     }
 

@@ -125,8 +125,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The terminal: `kern/tty.c` (the termios line discipline), `<sys/tty.h>` (`struct tty`,
-//! the `TS_*` state, the character classes, `struct itty`, `struct ptmget`) and
+//! The terminal: `kern/tty.c` (the termios line discipline), `<sys/tty.h>` (`struct tty` and
+//! what the kernel alone uses of it; the userland interface is `sysdefs::dev::tty`'s) and
 //! `kern/tty_conf.c` (the line discipline switch).
 //!
 //! Upstream: sys/kern/tty.c @ 3ce1f3f79392
@@ -169,7 +169,7 @@
 //! - `cc = tp->t_cc` (a pointer to the live array) is a copy taken where the C takes the
 //!   pointer, read again where a sleep or a call out could have changed it (LZ's).
 //! - `CCEQ` and `TTBREAKC` compare the `int` character, `TTY_QUOTE` included, as the C does
-//!   (`cceq` on an `int`); `kernel::tty::termios::cceq` takes bytes and is for the drivers (LZ's).
+//!   (`cceq` on an `int`); `sysdefs::dev::termios::cceq` takes bytes and is for the drivers (LZ's).
 //! - `ttread`'s `VMIN`/`VTIME` timer is a `struct timeout` on `ttread`'s stack instead of a
 //!   `malloc(M_TEMP)` one (its argument is the channel it wakes, never followed); it is
 //!   deleted on every way out, as the C frees it (LZ's).
@@ -235,6 +235,9 @@
 //!   are the kernel's console table's (`kernel::dev::cons`, N7.9b1); `enqueue_randomness`
 //!   through hal's `Random` bridge.
 //! - The `t_sc` member (`net/if_sl.c`'s softc, no user) is gone, with SLIP.
+//! - N9.0.10a: `<sys/tty.h>`'s MIBs, `struct ptmget`, `struct itty`, the `t_state` bits, the
+//!   character classes and the modem and input flags are `sysdefs::dev::tty`'s, and
+//!   `termios.h`'s family `sysdefs::dev::termios`'s (decision 54).
 //! - `ttyrub` learns where the cursor was before a TAB from [`echoed_line`], which works the
 //!   flushed echo out ([`EchoModes`]) instead of running `ttyecho` under `FLUSHO` and
 //!   `TS_CNTTB` (a bit nothing sets now); [`ttyrub_while`] remembers it over a run of erasures
@@ -243,7 +246,6 @@
 
 pub mod clist;
 pub mod pty;
-pub mod termios;
 pub mod tty_tty;
 
 use core::fmt;
@@ -291,12 +293,10 @@ use crate::proc::{
     PgrpRef, ProcGlue, Process, SONPROC, SRUN, SessionRef, Thread, U8Word, pgfind, prfind,
 };
 use crate::sched::{FSCALE, FSHIFT, NOWAKE, PZERO};
-use crate::sig::sigio::{TIOCGPGRP, TIOCSPGRP};
 use crate::sig::{pgsignal, prsignal, sigismasked, sigpending};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
 use crate::tty::clist::Clist;
-pub use crate::tty::clist::TTY_QUOTE;
-use crate::tty::termios::{
+use sysdefs::dev::termios::{
     _POSIX_VDISABLE, ALTWERASE, BRKINT, CEOT, CHWFLOW, CIGNORE, CLOCAL, CREAD, Cc, ECHO, ECHOCTL,
     ECHOE, ECHOK, ECHOKE, ECHONL, ECHOPRT, EXTPROC, FLUSHO, ICANON, ICRNL, IEXTEN, IGNBRK, IGNCR,
     IGNPAR, IMAXBEL, INLCR, INPCK, ISIG, ISTRIP, IUCLC, IXANY, IXOFF, IXON, MDMBUF, NCCS, NOFLSH,
@@ -308,38 +308,18 @@ use crate::tty::termios::{
     VKILL, VLNEXT, VMIN, VQUIT, VREPRINT, VSTART, VSTATUS, VSTOP, VSUSP, VTIME, VWERASE, Winsize,
     XCASE, ctrl,
 };
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
+use sysdefs::dev::tty::{
+    BACKSPACE, CONTROL, Itty, KERN_TTY_INFO, KERN_TTY_TKCANCC, KERN_TTY_TKNIN, KERN_TTY_TKNOUT,
+    KERN_TTY_TKRAWCC, NEWLINE, OBUFSIZ, ORDINARY, Ptmget, RETURN, TAB, TS_ASLEEP, TS_ASYNC,
+    TS_BKSL, TS_BUSY, TS_CARR_ON, TS_ERASE, TS_ISOPEN, TS_LNCH, TS_LOCAL, TS_TBLOCK, TS_TIMEOUT,
+    TS_TSTAMPCTSCLR, TS_TSTAMPCTSSET, TS_TSTAMPDCDCLR, TS_TSTAMPDCDSET, TS_TTSTOP, TS_TYPEN,
+    TS_WOPEN, TS_XCLUDE, TTIPRI, TTOPRI, TTY_CHARMASK, TTY_ERRORMASK, TTY_FE, TTY_PE, TTY_QUOTE,
+    VTAB,
+};
 
 /// `IO_NDELAY` (`<sys/vnode.h>`): an I/O that must not block (`FNONBLOCK` on the file).
 pub const IO_NDELAY: i32 = 0x10;
-
-/// Quad: input chars.
-pub const KERN_TTY_TKNIN: i32 = 1;
-/// Quad: output chars.
-pub const KERN_TTY_TKNOUT: i32 = 2;
-/// Quad: input chars, raw mode.
-pub const KERN_TTY_TKRAWCC: i32 = 3;
-/// Quad: input char, cooked mode.
-pub const KERN_TTY_TKCANCC: i32 = 4;
-/// Struct: tty stats.
-pub const KERN_TTY_INFO: i32 = 5;
-// was KERN_TTY_MAXPTYS 6, was KERN_TTY_NPTYS 7
-/// Number of `kern.tty` names.
-pub const KERN_TTY_MAXID: usize = 8;
-
-/// Get ptys (`PTMGET`, `/dev/ptm`'s ioctl).
-pub const PTMGET: u64 = sysdefs::base::ioccom::_ior::<Ptmget>(b't', 1);
-/// The cloning pty device.
-pub const PATH_PTMDEV: &[u8] = b"/dev/ptm";
-/// XXX evil hardcoding of tty gid.
-pub const TTY_GID: u32 = 4;
-
-/// Sleep priority for tty reads.
-pub const TTIPRI: i32 = 25;
-/// Sleep priority for tty writes.
-pub const TTOPRI: i32 = 26;
-
-/// `OBUFSIZ`.
-pub const OBUFSIZ: usize = 512;
 
 /// `TTMAXLOWAT`.
 pub const TTMAXLOWAT: i32 = 256;
@@ -349,94 +329,6 @@ pub const TTMINLOWAT: i32 = 32;
 pub const TTMINHIWAT: i32 = 100;
 /// Min space above hiwat.
 pub const TTHIWATMINSPACE: i32 = 200;
-
-// These flags are kept in t_state.
-
-/// Process waiting for tty.
-pub const TS_ASLEEP: i32 = 0x00001;
-/// Tty in async I/O mode.
-pub const TS_ASYNC: i32 = 0x00002;
-/// Draining output.
-pub const TS_BUSY: i32 = 0x00004;
-/// Carrier is present.
-pub const TS_CARR_ON: i32 = 0x00008;
-/// Outq has been flushed during DMA.
-pub const TS_FLUSH: i32 = 0x00010;
-/// Open has completed.
-pub const TS_ISOPEN: i32 = 0x00020;
-/// Further input blocked.
-pub const TS_TBLOCK: i32 = 0x00040;
-/// Wait for output char processing.
-pub const TS_TIMEOUT: i32 = 0x00080;
-/// Output paused.
-pub const TS_TTSTOP: i32 = 0x00100;
-/// Open in progress.
-pub const TS_WOPEN: i32 = 0x00200;
-/// Tty requires exclusivity.
-pub const TS_XCLUDE: i32 = 0x00400;
-
-// State for intra-line fancy editing work.
-
-/// State for lowercase \ work.
-pub const TS_BKSL: i32 = 0x00800;
-/// Counting tab width, ignore FLUSHO.
-pub const TS_CNTTB: i32 = 0x01000;
-/// Within a \.../ for PRTRUB.
-pub const TS_ERASE: i32 = 0x02000;
-/// Next character is literal.
-pub const TS_LNCH: i32 = 0x04000;
-/// Retyping suspended input (PENDIN).
-pub const TS_TYPEN: i32 = 0x08000;
-/// The editing state.
-pub const TS_LOCAL: i32 = TS_BKSL | TS_CNTTB | TS_ERASE | TS_LNCH | TS_TYPEN;
-
-/// Update timestamp on DCD set.
-pub const TS_TSTAMPDCDSET: i32 = 0x10000;
-/// Update timestamp on DCD clr.
-pub const TS_TSTAMPDCDCLR: i32 = 0x20000;
-/// Update timestamp on CTS set.
-pub const TS_TSTAMPCTSSET: i32 = 0x40000;
-/// Update timestamp on CTS clr.
-pub const TS_TSTAMPCTSCLR: i32 = 0x80000;
-
-// Character type information.
-
-/// Ordinary character.
-pub const ORDINARY: u8 = 0;
-/// Control character.
-pub const CONTROL: u8 = 1;
-/// Backspace.
-pub const BACKSPACE: u8 = 2;
-/// Newline.
-pub const NEWLINE: u8 = 3;
-/// Horizontal tab.
-pub const TAB: u8 = 4;
-/// Vertical tab.
-pub const VTAB: u8 = 5;
-/// Carriage return.
-pub const RETURN: u8 = 6;
-
-// Modem control commands (driver).
-
-/// Set the modem lines.
-pub const DMSET: i32 = 0;
-/// Set bits.
-pub const DMBIS: i32 = 1;
-/// Clear bits.
-pub const DMBIC: i32 = 2;
-/// Get the modem lines.
-pub const DMGET: i32 = 3;
-
-// Flags on a character passed to ttyinput.
-
-/// Character mask.
-pub const TTY_CHARMASK: i32 = 0x0000_00ff;
-/// Error mask.
-pub const TTY_ERRORMASK: i32 = 0xff00_0000_u32 as i32;
-/// Framing error or BREAK condition.
-pub const TTY_FE: i32 = 0x0100_0000;
-/// Parity error.
-pub const TTY_PE: i32 = 0x0200_0000;
 
 // Symbolic sleep message strings.
 
@@ -619,76 +511,6 @@ pub const CHAR_TYPE: [u8; 256] = {
 
 /// `nlinesw`: the line discipline slots.
 pub const NLINESW: usize = 10;
-
-/// `struct ptmget`, for `/dev/ptm`'s pty getting ioctl `PTMGET`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Ptmget {
-    /// The controlling (master) side's descriptor.
-    pub cfd: i32,
-    /// The slave side's descriptor.
-    pub sfd: i32,
-    /// The master's path, NUL-terminated.
-    pub cn: [u8; 16],
-    /// The slave's path, NUL-terminated.
-    pub sn: [u8; 16],
-}
-
-sysdefs::abi_pod!(Ptmget {
-    cfd: i32,
-    sfd: i32,
-    cn: [u8; 16],
-    sn: [u8; 16],
-});
-
-/// `struct itty`: small version of `struct tty` exported via sysctl `KERN_TTY_INFO`. The C
-/// compiler's padding is named, so the copy-out sends zeros there.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Itty {
-    /// `t_dev`.
-    pub t_dev: Dev,
-    /// `t_rawq_c_cc`.
-    pub t_rawq_c_cc: i32,
-    /// `t_canq_c_cc`.
-    pub t_canq_c_cc: i32,
-    /// `t_outq_c_cc`.
-    pub t_outq_c_cc: i32,
-    /// `t_hiwat`.
-    pub t_hiwat: i16,
-    /// `t_lowat`.
-    pub t_lowat: i16,
-    /// `t_column`.
-    pub t_column: i16,
-    /// The padding before `t_state`.
-    pub _pad0: i16,
-    /// `t_state`.
-    pub t_state: i32,
-    /// `t_session_id`.
-    pub t_session_id: Pid,
-    /// `t_pgrp_pg_id`.
-    pub t_pgrp_pg_id: Pid,
-    /// `t_line`.
-    pub t_line: u8,
-    /// The tail padding.
-    pub _pad1: [u8; 3],
-}
-
-sysdefs::abi_pod!(Itty {
-    t_dev: Dev,
-    t_rawq_c_cc: i32,
-    t_canq_c_cc: i32,
-    t_outq_c_cc: i32,
-    t_hiwat: i16,
-    t_lowat: i16,
-    t_column: i16,
-    _pad0: i16,
-    t_state: i32,
-    t_session_id: Pid,
-    t_pgrp_pg_id: Pid,
-    t_line: u8,
-    _pad1: [u8; 3],
-});
 
 /// `struct speedtab`: a speed and the driver's code for it; a table ends with `sp_speed`
 /// -1.
@@ -4661,7 +4483,40 @@ pub(crate) mod tests {
     use crate::fs::spec::DevSwitch;
     use crate::proc::{Pgrp, enternewpgrp, enterthispgrp, pgrp_alloc, session_alloc};
     use crate::testutil;
-    use crate::tty::termios::{TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG};
+    use sysdefs::dev::termios::{
+        TTYDEF_CFLAG, TTYDEF_IFLAG, TTYDEF_LFLAG, TTYDEF_OFLAG, TTYDEF_SPEED,
+    };
+    use sysdefs::dev::tty::PTMGET;
+
+    #[test]
+    fn a_termios_is_the_bytes_userland_passes() {
+        let mut t = Termios::zeroed();
+        t.c_iflag = TTYDEF_IFLAG;
+        t.c_oflag = TTYDEF_OFLAG;
+        t.c_cflag = TTYDEF_CFLAG;
+        t.c_lflag = TTYDEF_LFLAG;
+        t.c_cc = TTYDEFCHARS;
+        t.c_ispeed = TTYDEF_SPEED as i32;
+        t.c_ospeed = TTYDEF_SPEED as i32;
+        let mut b = [0u8; 44];
+        assert!(hal::user::pod_to_bytes(&t, &mut b));
+        assert_eq!(&b[0..4], &TTYDEF_IFLAG.to_ne_bytes());
+        assert_eq!(&b[12..16], &TTYDEF_LFLAG.to_ne_bytes());
+        assert_eq!(&b[16..36], &TTYDEFCHARS);
+        assert_eq!(&b[40..44], &9600i32.to_ne_bytes());
+        assert_eq!(hal::user::pod_from_bytes::<Termios>(&b), Some(t));
+        let ws = Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 1,
+            ws_ypixel: 2,
+        };
+        let mut wb = [0u8; 8];
+        assert!(hal::user::pod_to_bytes(&ws, &mut wb));
+        assert_eq!(&wb[0..2], &24u16.to_ne_bytes());
+        assert_eq!(&wb[2..4], &80u16.to_ne_bytes());
+        assert_eq!(hal::user::pod_from_bytes::<Winsize>(&wb), Some(ws));
+    }
 
     /// The major of the tests' ttys.
     const TTY_MAJOR: u32 = 12;

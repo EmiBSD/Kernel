@@ -2172,7 +2172,8 @@ pub fn cpu_attach<G: ProcGlue>(dev: &DevRef, fa: &FdtArgs) {
     let primary = hwid == mpidr & MPIDR_AFF;
     let core: &'static CpuCore = if primary {
         c.set_flags(CPUF_RUNNING | CPUF_PRESENT | CPUF_PRIMARY);
-        // `cpu_info_primary`, whose `ci_cpuid` stays 0: the boot CPU is unit 0 because mainbus attaches it first (`mainbus.c:135`, `mainbus_attach_cpus` with the
+        // `cpu_info_primary`, whose `ci_cpuid` stays 0: the boot CPU is unit 0 because mainbus
+        // attaches it first (`mainbus.c:135`, `mainbus_attach_cpus` with the
         // primary's pass before the others'), so its unit and its number agree. The scheduler
         // asks for the boot CPU by that number.
         kassert!(crate::sched::cpu_is_primary(n));

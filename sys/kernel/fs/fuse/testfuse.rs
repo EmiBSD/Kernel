@@ -49,16 +49,6 @@ use crate::file::uio::{Iovec, Uio, UioRw, UioSeg};
 use crate::file::{DTYPE_VNODE, FileGlue};
 use crate::fs::fuse::fuse_device::{fuse_device_set_fmp, fuseopen, fuseread, fusewrite};
 use crate::fs::fuse::fuse_vfsops::{FusefsVfs, PENDING, fusefs_init, fusefs_mount};
-use crate::fs::fuse::fusebuf_h::{
-    FUSE_DESTROY, FUSE_FATTR_SIZE, FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_INIT,
-    FUSE_LINK, FUSE_LOOKUP, FUSE_MKDIR, FUSE_MKNOD, FUSE_OPEN, FUSE_OPENDIR, FUSE_READ,
-    FUSE_READDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FUSE_RENAME, FUSE_ROOT_ID, FUSE_SETATTR,
-    FUSE_STATFS, FUSE_WRITE, FuseAttr, FuseAttrOut, FuseDirent, FuseEntryOut, FuseFlushIn,
-    FuseForgetIn, FuseFsyncIn, FuseGetattrIn, FuseInHeader, FuseInitIn, FuseInitOut, FuseKstatfs,
-    FuseLinkIn, FuseMkdirIn, FuseMknodIn, FuseOpenIn, FuseOpenOut, FuseOutHeader, FuseReadIn,
-    FuseReleaseIn, FuseRenameIn, FuseSetattrIn, FuseStatfsOut, FuseWriteIn, FuseWriteOut,
-    fuse_dirent_size,
-};
 use crate::fs::fuse::fusefs::{FusefsMnt, FusefsMntRef, M_FUSEFS};
 use crate::fs::fuse::fusefs_node::{
     FUFH_INVALID, FufhKind, FusefsFilehandle, FusefsNode, FusefsNodeRef,
@@ -71,6 +61,16 @@ use crate::fs::testfs::{TEST_CONF, TestGlue};
 use crate::fs::vnode::{IO_NDELAY, VT_FUSEFS, Vnode};
 use crate::fs::vops::{Cred, VFS_ROOT, vop_read, vop_readdir, vop_write};
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::fs::fusebuf::{
+    FUSE_DESTROY, FUSE_FATTR_SIZE, FUSE_FLUSH, FUSE_FORGET, FUSE_FSYNC, FUSE_GETATTR, FUSE_INIT,
+    FUSE_LINK, FUSE_LOOKUP, FUSE_MKDIR, FUSE_MKNOD, FUSE_OPEN, FUSE_OPENDIR, FUSE_READ,
+    FUSE_READDIR, FUSE_RELEASE, FUSE_RELEASEDIR, FUSE_RENAME, FUSE_ROOT_ID, FUSE_SETATTR,
+    FUSE_STATFS, FUSE_WRITE, FuseAttr, FuseAttrOut, FuseDirent, FuseEntryOut, FuseFlushIn,
+    FuseForgetIn, FuseFsyncIn, FuseGetattrIn, FuseInHeader, FuseInitIn, FuseInitOut, FuseKstatfs,
+    FuseLinkIn, FuseMkdirIn, FuseMknodIn, FuseOpenIn, FuseOpenOut, FuseOutHeader, FuseReadIn,
+    FuseReleaseIn, FuseRenameIn, FuseSetattrIn, FuseStatfsOut, FuseWriteIn, FuseWriteOut,
+    fuse_dirent_size,
+};
 
 /// fuse(4)'s character major (`cdevsw[92]`).
 pub const FUSE_MAJOR: u32 = 92;
@@ -539,6 +539,7 @@ pub fn dirents(all: &[(u64, &[u8], u32)], offset: u64, size: usize) -> Vec<u8> {
             off: i as u64 + 1,
             namelen: name.len() as u32,
             r#type: *ty,
+            name: [],
         };
         let len = fuse_dirent_size(&d);
         if out.len() + len > size {

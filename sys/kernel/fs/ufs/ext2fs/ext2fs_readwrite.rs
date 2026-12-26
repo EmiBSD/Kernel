@@ -59,6 +59,10 @@
 //! ## Deviations
 //! - A block that the disk's end cuts is read as far as its buffer goes, where the C copies out
 //!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
+//! - A file of a type that nobody writes to, which only a damaged inode has, answers `EIO`
+//!   where the C panics ("ext2fs_write: type"), and nothing is written to a file system that was
+//!   found damaged ([`ufs_contradiction`], docs/OPENBSD_BUGS.md, row 1070), but the `..` of a
+//!   directory that a rename has moved by then (row 1285).
 //! - `ext4_ext_read` looks each block up with a fresh path, and releases the leaf buffer
 //!   `ext4_ext_find_extent` may hold also when no extent covers the block (the C returns
 //!   `EIO` with the buffer still busy). The C's path is reused across iterations, and only
@@ -110,6 +114,7 @@ use crate::fs::bio::{bawrite, bdwrite, bread, breadn, brelse, bwrite};
 use crate::fs::buf::{B_CLRBUF, B_DELWRI, B_DONE, B_INVAL, B_NOCACHE, B_SYNC};
 use crate::fs::ufs::ufs::dinode::{ISGID, ISUID};
 use crate::fs::ufs::ufs::inode::{IN_ACCESS, IN_CHANGE, IN_UPDATE, Inode, vtoi};
+use crate::fs::ufs::ufs::ufsmount::{ufs_contradiction, ufs_undamaged};
 use crate::fs::vnode::Vnode;
 use crate::fs::vnode::{IO_APPEND, IO_NOCACHE, IO_SYNC, IO_UNIT, VDIR, VLNK, VN_KNOTE, VREG};
 use crate::fs::vnops::vn_fsizechk;
@@ -152,7 +157,10 @@ fn ext2_ind_read<G: ProcGlue>(
                 kpanic(format_args!("ext2fs_read: short symlink"));
             }
         } else if vp.vtype() != VREG && vp.vtype() != VDIR {
-            kpanic(format_args!("ext2fs_read: type {}", vp.vtype() as i32));
+            return Err(ufs_contradiction(
+                ip,
+                format_args!("inode {} is of no type", ip.i_number),
+            ));
         }
     }
     if uio.uio_offset < 0 {
@@ -323,6 +331,12 @@ pub fn ext2fs_write<G: ProcGlue>(
         return Ok(());
     }
 
+    // What a directory has may still change: the `..` of one that a rename has moved.
+    let end = (uio.uio_offset as u64).saturating_add(uio.uio_resid as u64);
+    if vp.vtype() != VDIR || end > ext2fs_size(&ip) {
+        ufs_undamaged(&ip)?;
+    }
+
     match vp.vtype() {
         VREG => {
             if ioflag & IO_APPEND != 0 {
@@ -340,7 +354,12 @@ pub fn ext2fs_write<G: ProcGlue>(
                 kpanic(format_args!("ext2fs_write: nonsync dir write"));
             }
         }
-        _ => kpanic(format_args!("ext2fs_write: type")),
+        _ => {
+            return Err(ufs_contradiction(
+                &ip,
+                format_args!("inode {} is of no type", ip.i_number),
+            ));
+        }
     }
 
     let fs = ip.i_e2fs();

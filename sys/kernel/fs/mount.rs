@@ -103,6 +103,12 @@
 //! - A mount has a rename lock ([`vfs_rename_enter`]), which the C does not (OpenBSD's own is
 //!   an `#if 0` of `tmpfs_vnops.c`): two renames of directories at once each pass the other's
 //!   ancestor check and detach a cycle from the tree (docs/OPENBSD_BUGS.md, row 1019).
+//! - A mount can be found damaged ([`Mount::found_damage`], docs/OPENBSD_BUGS.md, row 1070):
+//!   where the C's ffs and ext2fs panic over a disk that contradicts itself, the operation
+//!   fails and the mount is read-only (`MNT_RDONLY`, which statfs(2) shows) until it is
+//!   unmounted or updated; what it had changed until then is still written
+//!   ([`Mount::takes_updates`]). So it is while a `mount -ur` ends the writes, after `mount(2)`
+//!   has set the flag ([`Mount::set_ending_writes`]; row 1281).
 //!
 //! ## Redesign
 //! - A mount is never freed (D-N5.2-2, the user's): `vfs_mount_alloc` takes a mount from the
@@ -160,7 +166,8 @@ use hal::sync::rwlock::{RW_NOSLEEP, RW_READ, RW_WRITE, SplitRwlock};
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
 use sysdefs::fs::mount::{
-    Fsid, MFSNAMELEN, MNAMELEN, MNT_UNMOUNT, Statfs, VB_NOWAIT, VB_READ, VB_WAIT, VB_WRITE,
+    Fsid, MFSNAMELEN, MNAMELEN, MNT_RDONLY, MNT_UNMOUNT, Statfs, VB_NOWAIT, VB_READ, VB_WAIT,
+    VB_WRITE,
 };
 
 use super::export::Netexport;
@@ -287,6 +294,13 @@ pub struct Mount<G: ProcGlue> {
     refs: Refcnt,
     /// `mnt_flag`: flags.
     flag: AtomicI32,
+    /// Whether the file system contradicted itself while it was writable, so that it takes no
+    /// more changes ([`Mount::found_damage`]).
+    damaged: AtomicBool,
+    /// Whether the console was told of its damage.
+    told_damage: AtomicBool,
+    /// Whether a `mount -ur` is writing what there is ([`Mount::set_ending_writes`]).
+    ending_writes: AtomicBool,
     /// `mnt_stat`: cache of filesystem stats (but the four I/O counters).
     stat: Mutexed<Statfs>,
     /// `mnt_stat.f_syncwrites`, `f_syncreads`, `f_asyncwrites`, `f_asyncreads`.
@@ -320,6 +334,9 @@ impl<G: ProcGlue> Mount<G> {
             rename: SplitRwlock::new("vfsren"),
             refs: Refcnt::new(),
             flag: AtomicI32::new(0),
+            damaged: AtomicBool::new(false),
+            told_damage: AtomicBool::new(false),
+            ending_writes: AtomicBool::new(false),
             stat: Mutexed::new(IPL_NONE, Statfs::new()),
             io: [const { AtomicU64::new(0) }; 4],
             words: [const { AtomicU32::new(0) }; 6],
@@ -382,6 +399,62 @@ impl<G: ProcGlue> Mount<G> {
     #[inline]
     pub fn flag_clr(&self, f: i32) {
         self.flag.fetch_and(!f, Ordering::Relaxed);
+    }
+
+    /// What is on the disk contradicts itself (docs/OPENBSD_BUGS.md, row 1070): from now on the
+    /// file system is read-only to all that would change it, and keeps what was changed until
+    /// now moving to the disk ([`Mount::takes_updates`]), until it is unmounted or `mount -u`
+    /// settles it ([`Mount::damage_settled`]). `writable` is whether the file system still
+    /// writes, which one that a `mount -ur` is about to make read-only does. Whether the console
+    /// is to be told: each time that a writable file system ends so, and once of one that was
+    /// mounted read-only.
+    pub fn found_damage(&self, writable: bool) -> bool {
+        let told = self.told_damage.swap(true, Ordering::Relaxed);
+        if !writable {
+            return !told;
+        }
+        let first = !self.damaged.swap(true, Ordering::Relaxed);
+        self.flag_set(MNT_RDONLY);
+        first
+    }
+
+    /// Whether [`Mount::found_damage`] made the mount read-only.
+    #[inline]
+    pub fn is_damaged(&self) -> bool {
+        self.damaged.load(Ordering::Relaxed)
+    }
+
+    /// Whether what is in core still goes to the disk: always but on a file system mounted
+    /// read-only, on which nothing was changed. One found damaged has what it changed before.
+    #[inline]
+    pub fn takes_updates(&self) -> bool {
+        self.flag() & MNT_RDONLY == 0 || self.is_damaged() || self.ending_writes()
+    }
+
+    /// Whether a `mount -ur` is writing what there is before the file system is read-only
+    /// ([`super::subr::vfs_end_writes`]).
+    fn ending_writes(&self) -> bool {
+        self.ending_writes.load(Ordering::Relaxed)
+    }
+
+    /// Such a `mount -ur` begins, or is over.
+    pub(super) fn set_ending_writes(&self, on: bool) {
+        self.ending_writes.store(on, Ordering::Relaxed);
+    }
+
+    /// `mount -u` made the damaged file system one mounted read-only, or, by force, one mounted
+    /// read-write.
+    pub(super) fn damage_settled(&self) {
+        self.damaged.store(false, Ordering::Relaxed);
+    }
+
+    /// `mp->mnt_flag = f`, the flags of before an update that failed: a file system found
+    /// damaged stays read-only.
+    pub(super) fn restore_flag(&self, f: i32) {
+        self.set_flag(f);
+        if self.is_damaged() {
+            self.flag_set(MNT_RDONLY);
+        }
     }
 
     /// `mp->mnt_vnodecovered`.
@@ -672,6 +745,8 @@ impl<G: ProcGlue> Mount<G> {
         }
         self.refs.init();
         self.flag.store(0, Ordering::Relaxed);
+        self.damaged.store(false, Ordering::Relaxed);
+        self.told_damage.store(false, Ordering::Relaxed);
         *self.stat.lock() = Statfs::new();
         for c in &self.io {
             c.store(0, Ordering::Relaxed);

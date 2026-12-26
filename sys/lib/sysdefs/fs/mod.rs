@@ -20,7 +20,11 @@
 //! Group `fs` of `sysdefs`: file systems: mounting and the nfs wire formats.
 
 #[forbid(unsafe_code)]
+pub mod fusebuf;
+#[forbid(unsafe_code)]
 pub mod mount;
 #[forbid(unsafe_code)]
 pub mod nfs;
+#[forbid(unsafe_code)]
+pub mod quota;
 /* </CODE> */

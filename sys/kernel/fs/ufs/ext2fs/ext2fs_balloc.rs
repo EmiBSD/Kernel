@@ -61,6 +61,9 @@
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
 //!   (docs/OPENBSD_BUGS.md, row 1046).
+//! - An indirect block that cannot be read back to undo a failed allocation leaves the blocks
+//!   with the file, and the first error is the answer: the C panics ("Could not unwind indirect
+//!   block") over a disk that failed (row 1070). It is read before anything is given back.
 //! - The buffer comes back as the `Ok` value (the C's `*bpp`).
 //! - The block pointers of an indirect block are read and written at their index in the
 //!   buffer's bytes (`bap[i]`), little-endian (`letoh32`/`htole32`).
@@ -83,6 +86,7 @@ use sysdefs::base::types::Daddr;
 use super::ext2fs::fsbtodb;
 use super::ext2fs_alloc::{ext2fs_alloc, ext2fs_blkfree, ext2fs_blkpref};
 use super::ext2fs_dinode::{NDADDR, NIADDR};
+#[cfg(feature = "diagnostic")]
 use crate::assert::kpanic;
 use crate::fs::bio::getblk_wait;
 use crate::fs::bio::{bdwrite, bread_whole, brelse, btodb, bwrite};
@@ -284,9 +288,21 @@ pub fn ext2fs_buf_alloc<G: ProcGlue>(
     // fail:
     // If we have failed part way through block allocation, we have to deallocate any
     // indirect blocks that we have allocated.
+    let mut top = if unwindidx > 0 {
+        let (t, r) = bread_whole(&vp.bufs, indirs[unwindidx as usize].in_lbn, bsize);
+        if r.is_err() {
+            // The file has the blocks, and cannot be told otherwise.
+            brelse(t);
+            return Err(error);
+        }
+        Some(t)
+    } else {
+        None
+    };
     let mut deallocated: u32 = 0;
     for &blk in &allociblk[..nalloc] {
-        ext2fs_blkfree(ip, blk);
+        // Allocated above, so none is free.
+        let _ = ext2fs_blkfree(ip, blk);
         deallocated += bsize as u32;
     }
     if unwindidx >= 0 {
@@ -295,14 +311,7 @@ pub fn ext2fs_buf_alloc<G: ProcGlue>(
             if let Some(slot) = allocib {
                 d.set_i_e2fs_block(slot, 0);
             }
-        } else {
-            let (mut t, r) = bread_whole(&vp.bufs, indirs[unwindidx].in_lbn, bsize);
-            if let Err(r) = r {
-                kpanic(format_args!(
-                    "Could not unwind indirect block, error {}",
-                    r as i32
-                ));
-            }
+        } else if let Some(mut t) = top.take() {
             bap_set(t.data(), indirs[unwindidx].in_off as usize, 0);
             write_or_delay(t, flags);
         }

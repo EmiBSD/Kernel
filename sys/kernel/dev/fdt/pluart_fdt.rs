@@ -98,10 +98,10 @@ use crate::dev::ofw::ofw_clock::{clock_enable_all, clock_get_frequency};
 use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
 use crate::kern::Kern;
 use crate::proc::ProcGlue;
-use crate::tty::termios::{B115200, TTYDEF_CFLAG};
 use hal::cpu::intr::IPL_TTY;
 use hal::dev::mmio::DevCache;
 use hal::sync::once::OnceStatic;
+use sysdefs::dev::termios::{B115200, TTYDEF_CFLAG};
 
 /// `pluart_fdt_ca` with `pluart_cd`: pluart(4) on the device tree, over `G`'s processes (the
 /// tty's); the machine's table has its `Typed` static.

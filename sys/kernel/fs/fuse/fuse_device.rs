@@ -167,15 +167,16 @@ use crate::file::event::{
 };
 use crate::file::uio::Uio;
 use crate::fs::fuse::fusebuf::FusebufRef;
-use crate::fs::fuse::fusebuf_h::{
-    FUSE_FORGET, FUSE_INIT, FUSE_KERNEL_VERSION, FUSEBUF_OP_SIZE, FUSEBUFMAXSIZE, FbLink,
-    FuseInHeader, FuseInitOut, FuseOutHeader, Fusebuf,
-};
+use crate::fs::fuse::fusebuf_h::{FUSEBUF_OP_SIZE, FbLink, Fusebuf};
 use crate::fs::fuse::fusefs::{FuseTables, FusefsMntRef, M_FUSEFS};
 use crate::fs::subr::vfs;
 use crate::fs::vnode::IO_NDELAY;
 use crate::fs::word::U32Word;
 use crate::proc::{ProcGlue, Thread};
+use sysdefs::fs::fusebuf::{
+    FUSE_FORGET, FUSE_INIT, FUSE_KERNEL_VERSION, FUSEBUFMAXSIZE, FuseInHeader, FuseInitOut,
+    FuseOutHeader,
+};
 
 /// `NFUSE`: the number of fuse pseudo-devices (`pseudo-device fuse` in GENERIC: 1).
 pub const NFUSE: i32 = 1;
@@ -879,16 +880,16 @@ mod tests {
     use crate::file::uio::Iovec;
     use crate::fs::fuse::fuse_vfsops::PENDING;
     use crate::fs::fuse::fusebuf::{fb_delete, fb_queue, fb_setup};
-    use crate::fs::fuse::fusebuf_h::{
-        FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPEN, FUSE_READ, FuseAttrOut, FuseEntryOut, FuseForgetIn,
-        FuseGetattrIn, FuseInitIn, FuseOpenOut, FuseReadIn,
-    };
     use crate::fs::fuse::testfuse::{
         dev_read, dev_write, fusedev, mount_fmp, open_dev, read_req, reply, set_daemon, setup,
         stats,
     };
     use crate::fs::testfs::TestGlue;
     use crate::proc::THREAD_PID_OFFSET;
+    use sysdefs::fs::fusebuf::{
+        FUSE_GETATTR, FUSE_LOOKUP, FUSE_OPEN, FUSE_READ, FuseAttrOut, FuseEntryOut, FuseForgetIn,
+        FuseGetattrIn, FuseInitIn, FuseOpenOut, FuseReadIn,
+    };
 
     type G = TestGlue;
 

@@ -796,6 +796,8 @@ pub struct MemVnode {
     unwritable: Mutex<Vec<(usize, Errno)>>,
     /// Where a write is cut short ([`cut_writes`](Self::cut_writes)).
     cut: std::sync::atomic::AtomicUsize,
+    /// The `ioflag` of the last write asked for.
+    last_ioflag: std::sync::atomic::AtomicI32,
     last_read: Mutex<Option<ReadSeen>>,
     /// Being recycled ([`recycle`](Self::recycle)).
     recycling: std::sync::atomic::AtomicBool,
@@ -818,12 +820,19 @@ pub struct MemVnode {
     at_last_vrele: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// `v_type` (`VREG` unless a test sets another).
     vtype: Mutex<crate::vm::vnode::VType>,
+    /// `va_flags`, for `VOP_GETATTR`.
+    va_flags: std::sync::atomic::AtomicU32,
 }
 
 impl MemVnode {
     /// Sets `v_type` (`vgone` makes it `VBAD`).
     pub fn set_vtype(&self, t: crate::vm::vnode::VType) {
         *lock_any(&self.vtype) = t;
+    }
+
+    /// Sets `va_flags` (`chflags(2)`), what `VOP_GETATTR` reports.
+    pub fn set_va_flags(&self, flags: u32) {
+        self.va_flags.store(flags, Ordering::Relaxed);
     }
 
     /// `v_usecount`.
@@ -860,9 +869,14 @@ impl MemVnode {
 
     /// Has a write that goes past the byte `end` of the file write what comes before it and say
     /// so, and one that begins there or later answer `EFBIG`: the writer's `RLIMIT_FSIZE`
-    /// (`vn_fsizechk`).
+    /// (`vn_fsizechk`), which a write with `IO_NOLIMIT` is not under.
     pub fn cut_writes(&self, end: usize) {
         self.cut.store(end, Ordering::Relaxed);
+    }
+
+    /// The `ioflag` of the last write asked for, done or not.
+    pub fn last_ioflag(&self) -> i32 {
+        self.last_ioflag.load(Ordering::Relaxed)
     }
 
     /// How many writes have been asked for since the last call.
@@ -959,7 +973,7 @@ impl VnodeOps for MemVnode {
     }
 
     fn attr_flags(&'static self) -> Result<u64, Errno> {
-        Ok(0)
+        Ok(u64::from(self.va_flags.load(Ordering::Relaxed)))
     }
 
     fn served_by_process(&self) -> bool {
@@ -1083,17 +1097,24 @@ impl VnodeOps for MemVnode {
         Ok(n)
     }
 
-    fn write(&'static self, off: Voff, buf: &[u8], _ioflag: i32) -> Result<usize, Errno> {
+    fn write(&'static self, off: Voff, buf: &[u8], ioflag: i32) -> Result<usize, Errno> {
         let during = lock_any(&self.during_write).take();
         if let Some(f) = during {
             f();
         }
         self.asked.fetch_add(1, Ordering::Relaxed);
+        self.last_ioflag.store(ioflag, Ordering::Relaxed);
         if self.fail.load(Ordering::Relaxed) {
             return Err(Errno::EIO);
         }
         let off = usize::try_from(off).unwrap_or(0);
-        let room = self.cut.load(Ordering::Relaxed).saturating_sub(off);
+        let limited = ioflag & crate::fs::vnode::IO_NOLIMIT == 0;
+        let cut = if limited {
+            self.cut.load(Ordering::Relaxed)
+        } else {
+            usize::MAX
+        };
+        let room = cut.saturating_sub(off);
         if room == 0 {
             return Err(Errno::EFBIG);
         }
@@ -1134,6 +1155,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         asked: std::sync::atomic::AtomicU32::new(0),
         unwritable: Mutex::new(Vec::new()),
         cut: std::sync::atomic::AtomicUsize::new(usize::MAX),
+        last_ioflag: std::sync::atomic::AtomicI32::new(0),
         last_read: Mutex::new(None),
         recycling: std::sync::atomic::AtomicBool::new(false),
         recycle_waits: std::sync::atomic::AtomicU32::new(0),
@@ -1146,6 +1168,7 @@ pub fn mem_vnode(contents: Vec<u8>) -> &'static MemVnode {
         served: std::sync::atomic::AtomicBool::new(false),
         at_last_vrele: Mutex::new(None),
         vtype: Mutex::new(crate::vm::vnode::VType::VREG),
+        va_flags: std::sync::atomic::AtomicU32::new(0),
     }))
 }
 static TEST_INTR: TestIntr = TestIntr;
@@ -2562,7 +2585,7 @@ pub struct BufTestVnode {
 impl BufTestVnode {
     /// A vnode over a disk of `blocks` sectors, sector `i` holding the byte `i`, leaked.
     pub fn new(blocks: usize) -> &'static BufTestVnode {
-        let bsize = 1usize << crate::fs::bio::DEV_BSHIFT;
+        let bsize = 1usize << sysdefs::base::param::DEV_BSHIFT;
         let mut disk = vec![0u8; blocks * bsize];
         for (i, s) in disk.chunks_mut(bsize).enumerate() {
             s.fill(i as u8);
@@ -2597,7 +2620,7 @@ impl crate::fs::bio::BufVnode for BufTestVnode {
 
     fn strategy(&'static self, mut bp: crate::fs::buf::BufRef) -> Result<(), Errno> {
         use crate::fs::buf::{B_ERROR, B_READ};
-        let bsize = 1usize << crate::fs::bio::DEV_BSHIFT;
+        let bsize = 1usize << sysdefs::base::param::DEV_BSHIFT;
         let blk = bp.buf().blkno();
         let off = blk as usize * bsize;
         let len = bp.buf().bcount() as usize;

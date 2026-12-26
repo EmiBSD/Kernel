@@ -146,9 +146,7 @@
 //! - `IFQ_DEFPRIO` (`<net/if.h>`) and `CACHELINESIZE` (`<sys/percpu.h>`) are private
 //!   constants here until those headers move (N6.3a; inherited).
 //! - `mq_init` is not here: the kernel's queues are made whole by [`MbufQueue::new`]
-//!   (`MBUF_QUEUE_INITIALIZER`), their level fixed then (the mutex's); `bsd` keeps LZ's
-//!   `MbufQueue` (`sys/sys/mbuf.rs`) with its run-time `mq_init` for its own queues (a softc's
-//!   zero-allocated one, nd6's) until they move.
+//!   (`MBUF_QUEUE_INITIALIZER`), their level fixed then (the mutex's).
 //! - Where the C overruns an mbuf, the kernel stops or splits instead: an offset or a length
 //!   that leaves the data storage is `panic(9)` ([`Mbuf::data`]'s bounds); `m_copym` of a
 //!   packet whose first mbuf is empty into a header mbuf (the C writes up to `MLEN` bytes into
@@ -294,6 +292,7 @@ use core::fmt;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use sysdefs::net::if_::IFQ_DEFPRIO;
 
 use hal::cpu::intr::{IPL_NET, splraise};
 use hal::cpu::trap::Faulted;
@@ -522,9 +521,6 @@ pub const MTAG_BITS: &[u8] = b"\x10\x01IPSEC_IN_DONE\x02IPSEC_OUT_DONE\x03IPSEC_
 /// packet tag type or when adding a new one that has payload larger than the value below.
 pub const PACKET_TAG_MAXSIZE: usize = 80;
 
-/// `IFQ_DEFPRIO` (`<net/if.h>`, not moved yet): the default packet priority.
-const IFQ_DEFPRIO: u8 = 3;
-
 /// `CACHELINESIZE` (`<sys/percpu.h>`, not moved yet): the `mextrefs` items' alignment.
 const CACHELINESIZE: usize = 64;
 
@@ -612,7 +608,7 @@ pub struct MTag {
     /// `m_tag_len`: length of data.
     pub m_tag_len: Cell<u16>,
     _r: [u8; 4],
-    /// `(t + 1)`: the tag's data, written in place by `bsd` through [`MTag::data`].
+    /// `(t + 1)`: the tag's data ([`MTag::bytes`], [`MTag::data_mut`]).
     data: Cell<[u8; PACKET_TAG_MAXSIZE]>,
 }
 
@@ -626,12 +622,6 @@ impl MTag {
             _r: [0; 4],
             data: Cell::new([0; PACKET_TAG_MAXSIZE]),
         }
-    }
-
-    /// `(t + 1)`'s address: the tag's data, which `bsd` reads and writes as its own structure
-    /// (`struct tdb_ident`, `struct pf_fragment_tag`, ...); never dereferenced here.
-    pub fn data(&self) -> *mut u8 {
-        self.data.as_ptr().cast::<u8>()
     }
 
     /// The tag's data, a copy (`m_tag_copy`'s source).
@@ -792,7 +782,7 @@ impl Pkthdr {
             ph_mss: Cell::new(0),
             ph_loopcnt: Cell::new(0),
             ph_family: Cell::new(0),
-            pf: PkthdrPf::new(IFQ_DEFPRIO),
+            pf: PkthdrPf::new(IFQ_DEFPRIO as u8),
         }
     }
 
@@ -3689,7 +3679,7 @@ pub(crate) mod tests {
         let mut h = m_gethdr(M_WAIT, MT_HEADER).expect("a header mbuf");
         assert_eq!(h.m_flags().get(), M_PKTHDR);
         assert_eq!(h.storage_len(), MHLEN);
-        assert_eq!(h.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO);
+        assert_eq!(h.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO as u8);
         assert_eq!(h.m_pkthdr().len.get(), 0);
         assert!(h.m_pkthdr().ph_tags.get().is_none());
         assert_eq!(m_trailingspace(&h), MHLEN as i32);
@@ -4455,7 +4445,7 @@ pub(crate) mod tests {
         m_tag_prepend(&mut m, t);
         m_resethdr(&mut m);
         assert!(m.m_pkthdr().ph_tags.get().is_none());
-        assert_eq!(m.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO);
+        assert_eq!(m.m_pkthdr().pf.prio.get(), IFQ_DEFPRIO as u8);
         drop(m);
         all_back();
     }

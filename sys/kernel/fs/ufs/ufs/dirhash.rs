@@ -106,8 +106,9 @@ use hal::mem::malloc::MArray;
 use hal::mem::pool::PoolBox;
 use hal::sync::rwlock::Rwlocked;
 
-use super::dir::{Doff, MAXNAMLEN, directsiz};
+use super::dir::{Doff, directsiz};
 use crate::assert::kpanic;
+use sysdefs::file::dirent::MAXNAMLEN;
 
 /// `DIRHASH_EMPTY`: entry unused.
 pub const DIRHASH_EMPTY: Doff = -1;

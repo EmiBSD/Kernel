@@ -45,7 +45,7 @@ userland interface, linked into the kernel image (decision 47), `forbid`, transl
 userland, linked into the image, `deny(unsafe_code)` with one allowed attribute and no assembly
 (decisions 56 and 58, "The user door" below); and
 `bsd` at `sys/bsd/` (OpenBSD's kernel image is `/bsd`; `sys/` itself until 2026-11-26), the LZ tree with its subsystems as
-modules (`kern`, `uvm`, `dev`, `sys`, `machine`, `arch`), replaced subsystem by subsystem,
+modules (`kern`, `uvm`, `dev`, `sys`, `arch`), replaced subsystem by subsystem,
 empty since N9.14 and deleted at N9.15. The kernel image is a small crate of its own since N9.14, `sys/stand/`
 ("The image", below). Under all four, the leaf crate `sys/lib/sysdefs/` (decision 54, 2026-11-26)
 holds OpenBSD's basic types, constants and `#[repr(C)]` ABI structures (what `hal::sys` was),
@@ -111,7 +111,7 @@ the legacy tree or a loader is that LZ layout: read it through the same map.
 
 `sys/hal/` is grouped by purpose, one directory per group, so a driver or a subsystem names only
 the groups it needs (the user approved the layout on 2026-11-26). The root keeps what other
-rules name by path (`syscall`, `sysbytes`, `user`, `machine`, `arch`) and the small leaves
+rules name by path (`syscall`, `sysbytes`, `user`, `arch`) and the small leaves
 (`sys` is the leaf crate `sysdefs` since decision 54). `api`,
 the `KernelApi` table, is no longer there: decision 52 deleted it (`abi` calls `kernel::api`).
 
@@ -224,7 +224,8 @@ its last implementation in `bsd`. A caller now names the function, as the C does
 places for it:
 
 - `hal`: what touches the hardware or needs `unsafe`. `sys/hal/arch/<arch>/` is reached inside
-  `hal` alone, through its own modules (`hal::cpu`, `hal::vm::pmap`, `hal::cpu::intr`,
+  `hal` alone (and by `sys/entry/arch/`, `docs/ENTRY.md`); everything else goes through `hal`'s
+  modules (`hal::cpu`, `hal::vm::pmap`, `hal::cpu::intr`,
   `hal::dev::mmio`, ...), whose functions are the same on every machine, or, for the constants of
   `<machine/param.h>` and `<machine/vmparam.h>`, as `hal::arch::current::{param, vmparam}`. The
   host's half is `sys/hal/arch/host/`.
@@ -1206,10 +1207,9 @@ amd64 is not booted before N10).
   `bootarg_main` (LZ's `sys/stand/bootarg.rs`; N10 writes amd64's `kernel_start`) on a 64 KiB `.bss` boot stack, where the C calls
   `init_x86_64` and `main`.
 - The glue, as LZ has it: `sys/stand/bootarg.rs`, ending in `stand::start_kernel`
-  (boothowto, DUID, `early_init`, the banner, `main`). The facts come from a machine trait
-  method, `Cpu::getbootinfo` (amd64's `machdep.c` `getbootinfo` with the boot(8) half of
-  `init_x86_64`; arm64 and host return an error until track A3), so `stand` names no arch
-  module. `BootInfo` gained `howto` and `duid`, boot(8)'s own `boothowto` and
+  (boothowto, DUID, `early_init`, the banner, `main`). amd64's facts come from the frozen
+  `machdep.c`'s `getbootinfo` (N10). `BootInfo` gained `howto` and `duid`, boot(8)'s own
+  `boothowto` and
   `BOOTARG_BOOTDUID`.
 - Processors: the MADT's enabled LAPIC entries
   (`cpu.rs` `mp_madt_cpus`, standing for acpimadt0, which is not ported) and the C's start:
@@ -1243,7 +1243,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (`bootconfig.h`), and `kernel_start` with the landing's `LoaderArgs`: the image's sections,
   the symbols' end, the 64 MB block, the direct map until `pmap_bootstrap`, and a copy out of
   the loader's memory.
-- `Cpu::getbootinfo` (`machdep.rs`'s `getbootinfo`, the `/chosen` half of `initarm`) reads
+- `initarm` (`kernel::base::arm64::machdep`) reads
   `bootargs`, `openbsd,boothowto`, `openbsd,bootduid`, `openbsd,bootmac`, the softraid boot
   volume and key, `openbsd,uefi-mmap-*`, `openbsd,uefi-system-table` and
   `openbsd,dma-constraint`, and the memory as `initarm` loads it (the EFI map's conventional
@@ -1367,7 +1367,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   map, with no `%cr3` borrow); pmap and `uvm_object` reference counts are atomics. The per-CPU
   page cache (`__HAVE_UVM_PERCPU`, `uvm_pmr_cache_*`) is ported, its magazines in an array
   indexed by `cpu_number()` rather than in `struct cpu_info`. arm64's `pmap_purge`
-  (`__HAVE_PMAP_PURGE`) is a `machine::Pmap` method, a no-op on amd64. amd64's mainbus counts every application processor in `ncpusfound`, as `acpimadt` does.
+  (`__HAVE_PMAP_PURGE`) is `kernel::vm::pmap`'s, a no-op on amd64. amd64's mainbus counts every application processor in `ncpusfound`, as `acpimadt` does.
 - arm64 turns on the generic timer's event stream (`CNTKCTL_EL1.EVNTEN`, a `wfe` wake-up
   about every 130 us) on every CPU, which OpenBSD does not (M11e). Reason: QEMU's TCG can lose
   the `sev` that ends a `wfe` wait (its sev helper kicks the halted vCPU without the global
@@ -1465,13 +1465,13 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (`kern.timecounter.choice=i8254(0) acpihpet0(1000) tsc(2000) acpitimer0(1000)`: since acpimadt
   attaches the CPUs from acpi0, the TSC registers between the HPET and the PM timer). arm64 attaches `agtimer` from the device tree (through mainbus
   since M7b) and takes the virtual timer's PPI through `ampintc`. The `selftest=clock` boot waits for
-  `hz` hardclocks and a `timeout(9)`. The host double owns a `cpu_info` of its own so the
+  `hz` hardclocks and a `timeout(9)`. The host double owns a `CpuCore` of its own so the
   clock queue and the wheel are unit-tested over the dummy timecounter.
 - Processes (M5-b, part 1): `struct proc`/`struct process` are OpenBSD's with the members
   the scheduler and the kernel threads use; the machine-dependent parts (`mdproc`, `pcb`)
-  come through `machine::proc` (associated types with associated-constant initialisers, so
-  `proc0` is a `static`). `proc0paddr` is a static u-area per arch (`Uarea`, `USPACE` bytes,
-  page aligned, as `locore` reserves it in C): proc0's kernel stack stays the boot stack
+  are `hal`'s (constant initialisers, so `proc0` is a `static`). `proc0paddr` is a static u-area
+  per arch (`Uarea`, `USPACE` bytes, page aligned, as `locore` reserves it in C): proc0's
+  kernel stack stays the boot stack
   the loader gave us, its pcb and the trap frame `cpu_fork` copies live in the static. `main`
   sets `curproc` first and builds process 0 as `init_main.c` does.
 - Processes (M5-b, part 2, the scheduler): the sleep queues, `mi_switch`, the run queues,
@@ -1506,7 +1506,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (`ps_pin`) or `pinsyscalls(2)` (`ps_libcpin`) names for its number, or be `sigreturn` from
   the trampoline (`hal::cpu::sig`'s `sigcodecall_offset`/`sigcoderet_offset` give the
   instruction's length), else the process gets `SIGABRT`. `copyin(9)` is each arch's
-  `copy.S` behind the `machine::copy` contract, with `pcb_onfault` recovery in both page fault
+  `copy.S` behind `hal::user`, with `pcb_onfault` recovery in both page fault
   handlers (amd64 validates it against the `.nofault` table the linker script collects);
   amd64 runs without SMAP's `stac`/`clac` (no `codepatch`, `CR4.SMAP` not set).
 - The first user program (M6-b): `init/` is a freestanding Rust crate (`#![no_std]`, static ELF at
@@ -1532,8 +1532,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   which pins the pages of each `minphys`-sized piece of the user buffer with
   `uvm_vslock_device`
   (bouncing it through `dma_constraint` pages when the device cannot reach them), maps it
-  into `phys_map` with the machine's `vmapbuf` (`machine::cpu::Cpu`, `vm_machdep.c` on each
-  arch) and runs one private buffer through the strategy routine. `phys_map`, like
+  into `phys_map` with `vmapbuf` (`vm_machdep.c` on each arch) and runs one private buffer
+  through the strategy routine. `phys_map`, like
   `exec_map`, is a static in `uvm_extern.rs` (`PHYS_MAP`) that each machine's `cpu_startup`
   sets (`VM_PHYS_SIZE` = `USRIOSIZE` pages).
 - Exec (M8; the kernel's since N8.9b, `sys/kernel/proc/exec.rs`, `exec_elf.rs`,
@@ -1849,8 +1849,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   the caches of those managed pages first (`cpu_idcache_wbinv_range`), as in C. agintc's
   attach puts back the boot CPU's interrupt mask as it found it (ampintc's unmasks), so the
   `qemu` self-tests that wait for an interrupt before the first context switch
-  (`selftest=uart`, `selftest=clock`) unmask it themselves through `machine::cpu::intr_enable`
-  (`intr_enable()`, new in the machine contract). The extents are absent
+  (`selftest=uart`, `selftest=clock`) unmask it themselves through `hal::cpu::intr_enable`.
+  The extents are absent
   there too, so BARs must be assigned by the firmware (EDK2 does). `virtio* at pci?` is
   configured on arm64 as in GENERIC. PCI-PCI bridges (M16e, `ppb.c`, both archs): with no
   extents, a bridge needs its bus numbers and windows from the firmware too (EDK2 and OVMF
@@ -2037,8 +2037,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   changed against LZ. One deviation fixes a race QEMU exposes: `re_init`
   acknowledges `RL_ISR` before it starts the simulated-moderation timer, which can expire
   into the C's later acknowledgement and leave the timer-only interrupt mask silent.
-  `__STRICT_ALIGNMENT` became `MachineParam::STRICT_ALIGNMENT` (arm64 true), for
-  `RE_ETHER_ALIGN`.
+  `__STRICT_ALIGNMENT` (arm64's) is decided in `rtl81x9reg.rs`, for `RE_ETHER_ALIGN`.
 - `vmx(4)` (M13): `dev/pci/if_vmx.c` and `if_vmxreg.h` whole, for QEMU's `vmxnet3`. As in
   em(4) and re(4), the descriptors are read and written whole and volatile, the shared
   structures member by member, and the transmit ring's producer and consumer (the send
@@ -2048,7 +2047,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   (transmit spreads over them by flow id; QEMU receives on queue 0 only). `kstat(4)` is
   compiled out (`NKSTAT` 0), its `NVLAN` blocks stay out (vlan(4) tags in software over it
   since N7.8d, U84). Its `init` calls `intr_barrier` for each queue vector, which waits for that vector's CPU to go through the
-  scheduler; so the kernel's `qemu` network self-test (`selftest::ping_gateway`, which
+  scheduler; so the kernel's `qemu` network self-test (`kernel::selftest::net::ping_gateway`, which
   configures the first Ethernet interface) runs after `cpu_boot_secondary_processors`, as
   OpenBSD's netstart(8) runs with every processor up.
 - `disklabel(8)` and `fdisk(8)` embed their manual page in a generated `manual.c` rendered
@@ -2103,11 +2102,12 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 - `unported!("name")` (`sys/kern/unported.rs`) marks every call into a subsystem that is not here
   yet: it prints once per site and yields `ENOSYS`. The serial transcript of a boot is therefore an
   honest list of what the kernel skipped.
-- Physical memory and the direct map (M3): the memory handed to `uvm_page_physload` is the boot
-  protocol's usable regions (already without the kernel, the firmware and the bootloader's data),
-  so the BIOS/EFI map walks, `avail_end`, the ISA hole and arm64's `memreg_*` bookkeeping have
-  nothing to do. Both pmaps use the bootloader's higher-half direct map (`BootInfo::hhdm_offset`)
-  as `__HAVE_PMAP_DIRECT` until the kernel owns its page tables: `pmap_direct_base` is that
+- Physical memory and the direct map (M3): on arm64 `initarm` walks the firmware's map with
+  `Memreg`, the C's `memreg_*`, for the memory handed to `uvm_page_physload`; the direct map is
+  `start.S`'s, extended by `LoaderArgs::direct_map`. amd64's memory (frozen until N10) is the boot
+  protocol's usable regions, already without the kernel, the firmware and the loader's data, so its
+  BIOS/EFI map walks, `avail_end` and the ISA hole have nothing to do, and its direct map is the
+  loader's. Both pmaps use that map as `__HAVE_PMAP_DIRECT`: `pmap_direct_base` is its
   offset, `pmap_bootstrap` does not build the direct map's tables, and `virtual_avail` on amd64
   starts above the direct map when the loader places it at `VM_MIN_KERNEL_ADDRESS`. OpenBSD arm64 has
   no direct map and no `PMAP_STEAL_MEMORY` (it uses `pmap_steal_avail` and maps page by page);
@@ -2139,7 +2139,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `arc4random`, which pools and `XSIMPLEQ` need for their cookies, until M16d ported `rnd.c`
   whole (the entropy pool, ChaCha20, `random_start`, `/dev/random`). The Rust `GlobalAlloc` over `malloc(9)`
   (`M_TEMP`, `M_NOWAIT`) was `kern/rust_alloc.rs`, and is `hal::mem::galloc` since N9.3; feature `alloc` is on by default. `physmem` lives in `sys/systm.rs`
-  (the C defines it per arch) and `<machine/intr.h>`'s `IPL_*` are the `machine::Intr` contract.
+  (the C defines it per arch) and `<machine/intr.h>`'s `IPL_*` are `hal::cpu::intr`'s.
 - `uvmexp` is a static of atomics (exported under its C name so the amd64 interrupt stubs can
   count `V_INTR`) and the page-queue locks (`uvm_lock_pageq`, `uvm_lock_fpageq`) are no-ops
   until the pools and uvm take the mutex (M5): the boot CPU is alone. `wakeup` and `uvm_wait` report
@@ -2279,7 +2279,7 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
 
 ## Testing architecture
 
-See `.claude/rules/testing.md`. Host tests exist because of `arch/host`. QEMU smoke tests exist
+See `.claude/rules/testing.md`. Host tests exist because of `sys/hal/arch/host`. QEMU smoke tests exist
 because `custom_test_frameworks` is unstable. Reference-backed tests exist because constants copied
 by hand drift.
 
@@ -2305,8 +2305,10 @@ already 0, so amd64 boots gain nothing measurable there.
 
 ### Host tests of arch code
 
-`sys/arch/amd64` and `sys/arch/arm64` are compiled for their bare targets only, so the tests
-in their files do not run under `just test`. Where an arch file holds plain logic worth
+arm64's machine code in `kernel` (`sys/kernel/{base,dev,ddb}/arm64/`) is compiled on an arm64
+Mac too, so its tests run; `sys/hal/arch/arm64` is compiled for the bare target only (its pure
+parts apart, as the pmap's `layout`), so the tests in its other files do not run under
+`just test`. Where an arch file holds plain logic worth
 testing that has no machine-independent home in OpenBSD, the host double compiles that file
 for its tests (M16e: amd64's `bios.c`, the SMBIOS structure-table walk and its strings, which
 OpenBSD writes again in arm64's `dev/smbios.c`): `sys/arch/host/mod.rs` has a `#[cfg(test)]`

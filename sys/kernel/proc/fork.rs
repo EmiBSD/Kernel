@@ -157,6 +157,9 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering, fence};
+use sysdefs::proc::unistd::Tfork;
+use sysdefs::sig::signal::SIGSEGV;
+use sysdefs::sig::signal::SIGTRAP;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::thread::{SchedHold, UArea};
@@ -190,10 +193,6 @@ use crate::time::clock::{self, Timespec};
 use crate::vm::map::Vmspace;
 use crate::vm::pmap::pmap_activate;
 
-/// `SIGSEGV`.
-const SIGSEGV: i32 = 11;
-/// `SIGTRAP`.
-const SIGTRAP: i32 = 5;
 /// `PWAIT` (`<sys/param.h>`).
 const PWAIT: i32 = 32;
 /// `LOG_ERR` (`<sys/syslog.h>`).
@@ -358,24 +357,6 @@ pub struct ForkChild<G: ProcGlue> {
     /// The new process, counted.
     pub process: ProcessRef<G>,
 }
-
-/// `struct __tfork`: `__tfork(2)`'s parameters, as userland lays them out.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Tfork {
-    /// `tf_tcb`: the TCB address.
-    pub tf_tcb: usize,
-    /// `tf_tid`: where the new thread's id is copied out.
-    pub tf_tid: usize,
-    /// `tf_stack`: the new thread's stack.
-    pub tf_stack: usize,
-}
-
-sysdefs::abi_pod!(Tfork {
-    tf_tcb: usize,
-    tf_tid: usize,
-    tf_stack: usize
-});
 
 /// `kernel::proc::fork`'s registration: [`thread_start`] is the start of every new thread
 /// (`hal::cpu::thread::register_start`), this glue makes the kernel's own threads

@@ -81,6 +81,16 @@
 //!   directory (the C allocates it first): nothing else can see the tables meanwhile, so they
 //!   are filled without `dh_mtx`; both answer -1 to an `M_NOWAIT` failure, the C before
 //!   reading the directory.
+//! - `ufsdirhash_build` also takes for corrupt, and leaves to the linear search, a directory with
+//!   an entry shorter than its name, or whose length is no multiple of four: the table has room for the entries that a sound directory of
+//!   its size may have, and the C looks for a free slot for ever in one that is full, or counts
+//!   more room in a block than it has and panics ("free mismatch"; docs/OPENBSD_BUGS.md, row
+//!   1280).
+//! - A hash that its directory's blocks, or its size, disagree with is freed, and the search is
+//!   linear, where the C panics ("free mismatch", "bad offset in hash array", "not found",
+//!   "blocks in use", "first free corrupt"; row 1070): on a damaged disk a file may name a block
+//!   of the directory too, and a write of the file changes it under the hash. What the C asks
+//!   of the hash alone stays a panic.
 //! - `ufsdirhash_lookup`'s unlocked `TAILQ_NEXT(dh, dh_list) != NULL` is read as "on the list
 //!   and not its last element", the last one's address kept in a word written under
 //!   `ufsdirhash_mtx` (a hint, as the C's read is).
@@ -268,8 +278,13 @@ pub fn ufsdirhash_build<G: ProcGlue>(ip: &Inode<G>) -> bool {
         return false;
     }
 
+    // Smaller than a block, which `vfs.ffs.dirhash_dirsize` may let through, or larger than an
+    // offset counts.
+    if !(DIRBLKSIZ as i64..=i64::from(Doff::MAX - DIRBLK)).contains(&size) {
+        return false;
+    }
+
     // Allocate 50% more entries than this dir size could ever need.
-    kassert!(size >= DIRBLKSIZ as i64);
     let mut nslots = (size / directsiz(1) as i64) as i32;
     nslots = (nslots * 3 + 1) / 2;
     let narrays = (nslots + DH_NBLKOFF - 1) / DH_NBLKOFF;
@@ -373,7 +388,15 @@ fn build_tables<G: ProcGlue>(
         // Add this entry to the hash.
         let ep = (pos & bmask) as usize;
         let reclen = i32::from(d_reclen(data, ep));
-        if reclen == 0 || reclen > DIRBLK - (pos & (DIRBLK - 1)) {
+        let namlen = if d_ino(data, ep) != 0 {
+            d_namlen(data, ep)
+        } else {
+            0
+        };
+        if reclen < dirsiz(namlen) as i32
+            || reclen % DIRALIGN != 0
+            || reclen > DIRBLK - (pos & (DIRBLK - 1))
+        {
             // Corrupted directory.
             if let Some(b) = bp.take() {
                 brelse(b);
@@ -382,14 +405,15 @@ fn build_tables<G: ProcGlue>(
         }
         if d_ino(data, ep) != 0 {
             // Add the entry (simplified ufsdirhash_add).
-            let namlen = d_namlen(data, ep);
             let mut slot = ufsdirhash_hash(t.hlen, d_name(data, ep, usize::from(namlen)));
             while t.arrays().entry(slot) != DIRHASH_EMPTY {
                 slot = wrapincr(slot, t.hlen);
             }
             t.hused += 1;
             t.arrays_mut().set_entry(slot, pos);
-            ufsdirhash_adjfree(&mut t, pos, -(dirsiz(namlen) as i32));
+            if ufsdirhash_adjfree(&mut t, pos, -(dirsiz(namlen) as i32)).is_none() {
+                kpanic(format_args!("ufsdirhash_build: free mismatch"));
+            }
         }
         pos += reclen;
     }
@@ -519,8 +543,17 @@ pub fn ufsdirhash_lookup<G: ProcGlue>(
             }
             drop(t);
 
+            // The hash of what the directory was: searched linearly, and hashed again later.
+            let stale = |bp: Option<BufRef>| {
+                if let Some(b) = bp {
+                    brelse(b);
+                }
+                Err(Errno::EJUSTRETURN)
+            };
             if offset < 0 || u64::from(offset as u32) >= ip.dip_size() {
-                kpanic(format_args!("ufsdirhash_lookup: bad offset in hash array"));
+                drop(r);
+                ufsdirhash_free(ip);
+                return stale(bp);
             }
             if offset & !bmask != blkoff {
                 if let Some(b) = bp.take() {
@@ -538,12 +571,11 @@ pub fn ufsdirhash_lookup<G: ProcGlue>(
             let data = b.bytes();
             let dp = (offset & bmask) as usize;
             let reclen = i32::from(d_reclen(data, dp));
-            if reclen == 0 || reclen > DIRBLK - (offset & (DIRBLK - 1)) {
-                // Corrupted directory.
-                if let Some(b) = bp.take() {
-                    brelse(b);
-                }
-                return Err(Errno::EJUSTRETURN);
+            if reclen == 0 || reclen > DIRBLK - (offset & (DIRBLK - 1)) || d_ino(data, dp) == 0 {
+                // Corrupted directory, or a name that is gone from it.
+                drop(r);
+                ufsdirhash_free(ip);
+                return stale(bp);
             }
             let namlen = d_namlen(data, dp);
             if usize::from(namlen) == name.len() && d_name(data, dp, name.len()) == name {
@@ -551,10 +583,9 @@ pub fn ufsdirhash_lookup<G: ProcGlue>(
                 if let Some(prevoffp) = prevoffp.take() {
                     let prevoff = if offset & (DIRBLK - 1) != 0 {
                         let Some(prevoff) = ufsdirhash_getprev(data, dp, offset) else {
-                            if let Some(b) = bp.take() {
-                                brelse(b);
-                            }
-                            return Err(Errno::EJUSTRETURN);
+                            drop(r);
+                            ufsdirhash_free(ip);
+                            return stale(bp);
                         };
                         prevoff
                     } else {
@@ -640,7 +671,8 @@ fn locked<G: ProcGlue, R>(
 /// spanning that many bytes.
 ///
 /// Returns `None` (-1) if no space was found, indicating that the directory must be
-/// extended.
+/// extended, or if the block is not what the hash says: the hash is freed then, and the caller's
+/// linear search looks for the space too.
 pub fn ufsdirhash_findfree<G: ProcGlue>(ip: &Inode<G>, slotneeded: i32) -> Option<(Doff, i32)> {
     // Find a directory block with the desired free space.
     let need = (slotneeded as usize).div_ceil(DIRALIGN as usize);
@@ -675,6 +707,7 @@ pub fn ufsdirhash_findfree<G: ProcGlue>(ip: &Inode<G>, slotneeded: i32) -> Optio
     }
     if bad || i > DIRBLK {
         brelse(bp);
+        ufsdirhash_free(ip);
         return None;
     }
     let slotstart = pos + i;
@@ -694,14 +727,11 @@ pub fn ufsdirhash_findfree<G: ProcGlue>(ip: &Inode<G>, slotneeded: i32) -> Optio
         }
         i += reclen;
     }
-    if bad || i > DIRBLK {
-        brelse(bp);
+    brelse(bp);
+    if bad || i > DIRBLK || freebytes < slotneeded {
+        ufsdirhash_free(ip);
         return None;
     }
-    if freebytes < slotneeded {
-        kpanic(format_args!("ufsdirhash_findfree: free mismatch"));
-    }
-    brelse(bp);
     Some((slotstart, pos + i - slotstart))
 }
 
@@ -710,7 +740,7 @@ pub fn ufsdirhash_findfree<G: ProcGlue>(ip: &Inode<G>, slotneeded: i32) -> Optio
 pub fn ufsdirhash_enduseful<G: ProcGlue>(ip: &Inode<G>) -> Option<Doff> {
     locked(ip, |_, t| {
         let empty = (DIRBLK / DIRALIGN) as u8;
-        if t.blkfree(t.dirblks - 1) != empty {
+        if t.dirblks < 1 || t.blkfree(t.dirblks - 1) != empty {
             return Some(None);
         }
         let mut i = t.dirblks - 1;
@@ -722,10 +752,10 @@ pub fn ufsdirhash_enduseful<G: ProcGlue>(ip: &Inode<G>) -> Option<Doff> {
 }
 
 /// `ufsdirhash_add`: insert information into the hash about a new directory entry, the
-/// entry named `name` at `offset`.
+/// entry named `name` at `offset`. Freed, as by the others that tell the hash of a change, when
+/// the directory is not the one it was made from.
 pub fn ufsdirhash_add<G: ProcGlue>(ip: &Inode<G>, name: &[u8], offset: Doff) {
     let _ = locked(ip, |_, t| {
-        kassert!(offset < t.dirblks * DIRBLK);
         // Normal hash usage is < 66%. If the usage gets too high then remove the hash
         // entirely and let it be rebuilt later.
         if t.hused >= (t.hlen * 3) / 4 {
@@ -743,8 +773,7 @@ pub fn ufsdirhash_add<G: ProcGlue>(ip: &Inode<G>, name: &[u8], offset: Doff) {
         t.arrays_mut().set_entry(slot, offset);
 
         // Update the per-block summary info.
-        ufsdirhash_adjfree(t, offset, -(namesiz(name) as i32));
-        Some(())
+        ufsdirhash_adjfree(t, offset, -(namesiz(name) as i32))
     });
 }
 
@@ -758,16 +787,14 @@ fn namesiz(name: &[u8]) -> usize {
 /// the directory.
 pub fn ufsdirhash_remove<G: ProcGlue>(ip: &Inode<G>, name: &[u8], offset: Doff) {
     let _ = locked(ip, |_, t| {
-        kassert!(offset < t.dirblks * DIRBLK);
         // Find the entry
-        let slot = ufsdirhash_findslot(t, name, offset);
+        let slot = ufsdirhash_findslot(t, name, offset)?;
 
         // Remove the hash entry.
         ufsdirhash_delslot(t, slot);
 
         // Update the per-block summary info.
-        ufsdirhash_adjfree(t, offset, namesiz(name) as i32);
-        Some(())
+        ufsdirhash_adjfree(t, offset, namesiz(name) as i32)
     });
 }
 
@@ -775,9 +802,8 @@ pub fn ufsdirhash_remove<G: ProcGlue>(ip: &Inode<G>, name: &[u8], offset: Doff) 
 /// when compacting directory blocks.
 pub fn ufsdirhash_move<G: ProcGlue>(ip: &Inode<G>, name: &[u8], oldoff: Doff, newoff: Doff) {
     let _ = locked(ip, |_, t| {
-        kassert!(oldoff < t.dirblks * DIRBLK && newoff < t.dirblks * DIRBLK);
         // Find the entry, and update the offset.
-        let slot = ufsdirhash_findslot(t, name, oldoff);
+        let slot = ufsdirhash_findslot(t, name, oldoff)?;
         t.arrays_mut().set_entry(slot, newoff);
         Some(())
     });
@@ -787,9 +813,8 @@ pub fn ufsdirhash_move<G: ProcGlue>(ip: &Inode<G>, name: &[u8], oldoff: Doff, ne
 /// begins at `offset` (i.e. the new length is `offset + DIRBLKSIZ`).
 pub fn ufsdirhash_newblk<G: ProcGlue>(ip: &Inode<G>, offset: Doff) {
     let _ = locked(ip, |_, t| {
-        kassert!(offset == t.dirblks * DIRBLK);
         let block = offset / DIRBLK;
-        if block >= t.nblk {
+        if offset != t.dirblks * DIRBLK || block >= t.nblk {
             // Out of space; must rebuild.
             return None;
         }
@@ -807,7 +832,6 @@ pub fn ufsdirhash_newblk<G: ProcGlue>(ip: &Inode<G>, offset: Doff) {
 /// `ufsdirhash_dirtrunc`: inform dirhash that the directory is being truncated.
 pub fn ufsdirhash_dirtrunc<G: ProcGlue>(ip: &Inode<G>, offset: Doff) {
     let _ = locked(ip, |_, t| {
-        kassert!(offset <= t.dirblks * DIRBLK);
         let block = (offset as usize).div_ceil(DIRBLKSIZ) as i32;
         // If the directory shrinks to less than 1/8 of dh_nblk blocks (about 20% of its
         // original size due to the 50% extra added in ufsdirhash_build) then free it, and
@@ -818,18 +842,15 @@ pub fn ufsdirhash_dirtrunc<G: ProcGlue>(ip: &Inode<G>, offset: Doff) {
 
         // Remove any `first free' information pertaining to the truncated blocks. All
         // blocks we're removing should be completely unused.
+        let unused = (DIRBLK / DIRALIGN) as u8;
+        if block > t.dirblks || (block..t.dirblks).any(|i| t.blkfree(i) != unused) {
+            return None;
+        }
         if t.firstfree[DH_NFSTATS] >= block {
             t.firstfree[DH_NFSTATS] = -1;
         }
-        for i in block..t.dirblks {
-            if t.blkfree(i) != (DIRBLK / DIRALIGN) as u8 {
-                kpanic(format_args!("ufsdirhash_dirtrunc: blocks in use"));
-            }
-        }
-        for i in 0..DH_NFSTATS {
-            if t.firstfree[i] >= block {
-                kpanic(format_args!("ufsdirhash_dirtrunc: first free corrupt"));
-            }
+        if t.firstfree[..DH_NFSTATS].iter().any(|&b| b >= block) {
+            return None;
         }
         t.dirblks = block;
         Some(())
@@ -869,9 +890,11 @@ pub fn ufsdirhash_checkblock<G: ProcGlue>(ip: &Inode<G>, buf: &[u8], offset: Dof
                 continue;
             }
 
-            // Check that the entry exists (will panic if it doesn't).
+            // Check that the entry exists.
             let namlen = d_namlen(buf, dp);
-            ufsdirhash_findslot(t, d_name(buf, dp, usize::from(namlen)), offset + i);
+            if ufsdirhash_findslot(t, d_name(buf, dp, usize::from(namlen)), offset + i).is_none() {
+                kpanic(format_args!("ufsdirhash_checkblock: entry not found"));
+            }
 
             nfree += reclen - dirsiz(namlen) as i32;
             i += reclen;
@@ -912,14 +935,21 @@ fn ufsdirhash_hash(hlen: i32, name: &[u8]) -> i32 {
 /// by the value specified by `diff`.
 ///
 /// The caller must ensure we have exclusive access to the tables: `dh_mtx` held, or a hash
-/// `ufsdirhash_build` is filling.
-fn ufsdirhash_adjfree(t: &mut DhTables, offset: Doff, diff: i32) {
+/// `ufsdirhash_build` is filling. `None`, and nothing changed, when the hash counts no such
+/// block or would count more room in it than there is, or less than none.
+fn ufsdirhash_adjfree(t: &mut DhTables, offset: Doff, diff: i32) -> Option<()> {
     // Update the per-block summary info.
     let block = offset / DIRBLK;
-    kassert!(block < t.nblk && block < t.dirblks);
-    let ofidx = blkfree2idx(i32::from(t.blkfree(block)));
-    t.set_blkfree(block, (i32::from(t.blkfree(block)) + diff / DIRALIGN) as u8);
-    let nfidx = blkfree2idx(i32::from(t.blkfree(block)));
+    let old = (0..t.dirblks)
+        .contains(&block)
+        .then(|| i32::from(t.blkfree(block)))?;
+    let new = old + diff / DIRALIGN;
+    if !(0..=DIRBLK / DIRALIGN).contains(&new) {
+        return None;
+    }
+    let ofidx = blkfree2idx(old);
+    t.set_blkfree(block, new as u8);
+    let nfidx = blkfree2idx(new);
 
     // Update the `first free' list if necessary.
     if ofidx != nfidx {
@@ -935,11 +965,12 @@ fn ufsdirhash_adjfree(t: &mut DhTables, offset: Doff, diff: i32) {
             t.firstfree[nfidx] = block;
         }
     }
+    Some(())
 }
 
 /// `ufsdirhash_findslot`: find the specified name which should have the specified offset.
-/// Returns a slot number, and panics on failure. The tables are locked.
-fn ufsdirhash_findslot(t: &DhTables, name: &[u8], offset: Doff) -> i32 {
+/// Returns a slot number, or `None` when it is not there. The tables are locked.
+fn ufsdirhash_findslot(t: &DhTables, name: &[u8], offset: Doff) -> Option<i32> {
     // Find the entry.
     kassert!(t.hused < t.hlen);
     let a = t.arrays();
@@ -947,14 +978,7 @@ fn ufsdirhash_findslot(t: &DhTables, name: &[u8], offset: Doff) -> i32 {
     while a.entry(slot) != offset && a.entry(slot) != DIRHASH_EMPTY {
         slot = wrapincr(slot, t.hlen);
     }
-    if a.entry(slot) != offset {
-        kpanic(format_args!(
-            "ufsdirhash_findslot: '{}' not found",
-            core::str::from_utf8(name).unwrap_or("?")
-        ));
-    }
-
-    slot
+    (a.entry(slot) == offset).then_some(slot)
 }
 
 /// `ufsdirhash_delslot`: remove the entry corresponding to the specified slot from the hash
@@ -1148,7 +1172,7 @@ mod tests {
         let c = add(&mut t, b"c", 24);
         assert_eq!(t.hused, 3);
         for (n, off, slot) in [(&b"a"[..], 0, a), (b"b", 12, b), (b"c", 24, c)] {
-            assert_eq!(ufsdirhash_findslot(&t, n, off), slot);
+            assert_eq!(ufsdirhash_findslot(&t, n, off), Some(slot));
         }
 
         // Deleting an entry inside a chain leaves a DIRHASH_DEL marker that keeps the chain
@@ -1167,7 +1191,7 @@ mod tests {
                 12 => b"b",
                 _ => b"c",
             };
-            assert_eq!(ufsdirhash_findslot(&t, name, off), s);
+            assert_eq!(ufsdirhash_findslot(&t, name, off), Some(s));
         }
         ufsdirhash_delslot(&mut t, chain[2]);
         assert_eq!(t.arrays().entry(chain[2]), DIRHASH_EMPTY);
@@ -1245,6 +1269,7 @@ mod tests {
     // under MEMORY as every test that mounts an image.
 
     use sysdefs::file::fcntl::{O_CREAT, O_RDONLY, O_RDWR};
+    use sysdefs::fs::mount::MNT_RDONLY;
 
     use crate::file::descrip::sys_close;
     use crate::fs::mount::Mount;
@@ -1254,7 +1279,7 @@ mod tests {
     };
     use crate::fs::testfs::TestGlue;
     use crate::fs::ufs::ffs::testffs::newfs::{FFS1_4M, FFS2_4M, Image, check};
-    use crate::fs::ufs::ffs::testffs::{attach, disk, mount_root, unmount_root};
+    use crate::fs::ufs::ffs::testffs::{attach, disk, mount_root, set_disk, unmount_root};
     use crate::fs::ufs::ufs::inode::vtoi;
     use crate::fs::vops::VFS_VGET;
     use crate::proc::Thread;
@@ -1523,6 +1548,42 @@ mod tests {
         assert_eq!(list_dir(p, "/d"), left);
         assert_eq!(ino_of(p, "/d/target"), Ok(target));
         unmount_root(p, mp);
+    }
+
+    #[test]
+    fn a_directory_of_entries_too_short_for_a_name_is_not_hashed() {
+        // docs/OPENBSD_BUGS.md, 1280: more of them than the hash has slots.
+        let ufs2 = cfg!(feature = "ffs2");
+        let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
+        let _sysctls = Sysctls::kept();
+        let mp = mount_root(p, 0);
+        create(p, "/target");
+        sys_mkdir(p, up(0, "/d"), 0o755).expect("mkdir");
+        for i in 0..60 {
+            let n = format!("/d/marker-{i:060}");
+            assert_eq!(link(p, "/target", &n), Ok(()));
+        }
+        assert!(hashed(p, mp, "/d"));
+        sys_sync(p).expect("sync");
+        unmount_root(p, mp);
+        // Each word is a file's number, and the length of the entry before it.
+        let mut d = disk();
+        for b in d.chunks_mut(DIRBLKSIZ) {
+            if b.windows(7).any(|w| w == b"marker-") {
+                for w in b.chunks_mut(4) {
+                    w.copy_from_slice(&4u32.to_ne_bytes());
+                }
+            }
+        }
+        set_disk(d);
+        // Read-write, the walk that finds the damage is an error (row 1070).
+        for (flags, e) in [(MNT_RDONLY, Errno::ENOENT), (0, Errno::EIO)] {
+            let mp = mount_root(p, flags);
+            assert_eq!(ino_of(p, "/d/nothere"), Err(e));
+            assert!(!hashed(p, mp, "/d"));
+            assert_eq!(dirhash_mem(), 0);
+            unmount_root(p, mp);
+        }
     }
 
     #[test]

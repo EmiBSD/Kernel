@@ -461,6 +461,8 @@ const _: () = {
         PAGE_SIZE = 4096;
         PAGE_MASK = 4095;
         _DEV_BSHIFT = 9;
+        DEV_BSHIFT = 9;
+        DEV_BSIZE = 512;
     }
 };
 
@@ -3128,6 +3130,381 @@ const _: () = {
     }
 };
 
+// dev/termios.rs: sys/termios.h, sys/ttycom.h, sys/ttydefaults.h
+const _: () = {
+    use crate::dev::termios::*;
+
+    c_value! {
+        VEOF = 0;
+        VEOL = 1;
+        VEOL2 = 2;
+        VERASE = 3;
+        VWERASE = 4;
+        VKILL = 5;
+        VREPRINT = 6;
+        VINTR = 8;
+        VQUIT = 9;
+        VSUSP = 10;
+        VDSUSP = 11;
+        VSTART = 12;
+        VSTOP = 13;
+        VLNEXT = 14;
+        VDISCARD = 15;
+        VMIN = 16;
+        VTIME = 17;
+        VSTATUS = 18;
+        NCCS = 20;
+        _POSIX_VDISABLE = 255;
+        IGNBRK = 1;
+        BRKINT = 2;
+        IGNPAR = 4;
+        PARMRK = 8;
+        INPCK = 16;
+        ISTRIP = 32;
+        INLCR = 64;
+        IGNCR = 128;
+        ICRNL = 256;
+        IXON = 512;
+        IXOFF = 1024;
+        IXANY = 2048;
+        IUCLC = 4096;
+        IMAXBEL = 8192;
+        OPOST = 1;
+        ONLCR = 2;
+        TABDLY = 4;
+        TAB0 = 0;
+        TAB3 = 4;
+        OXTABS = 4;
+        ONOEOT = 8;
+        OCRNL = 16;
+        OLCUC = 32;
+        ONOCR = 64;
+        ONLRET = 128;
+        CIGNORE = 1;
+        CSIZE = 768;
+        CS5 = 0;
+        CS6 = 256;
+        CS7 = 512;
+        CS8 = 768;
+        CSTOPB = 1024;
+        CREAD = 2048;
+        PARENB = 4096;
+        PARODD = 8192;
+        HUPCL = 16384;
+        CLOCAL = 32768;
+        CRTSCTS = 0x10000;
+        CRTS_IFLOW = 0x10000;
+        CCTS_OFLOW = 0x10000;
+        MDMBUF = 0x100000;
+        CHWFLOW = 0x110000;
+        ECHOKE = 1;
+        ECHOE = 2;
+        ECHOK = 4;
+        ECHO = 8;
+        ECHONL = 16;
+        ECHOPRT = 32;
+        ECHOCTL = 64;
+        ISIG = 128;
+        ICANON = 256;
+        ALTWERASE = 512;
+        IEXTEN = 1024;
+        EXTPROC = 2048;
+        TOSTOP = 0x400000;
+        FLUSHO = 0x800000;
+        XCASE = 0x1000000;
+        NOKERNINFO = 0x2000000;
+        PENDIN = 0x20000000;
+        NOFLSH = 0x80000000;
+        TCSANOW = 0;
+        TCSADRAIN = 1;
+        TCSAFLUSH = 2;
+        TCSASOFT = 16;
+        B0 = 0;
+        B50 = 50;
+        B75 = 75;
+        B110 = 110;
+        B134 = 134;
+        B150 = 150;
+        B200 = 200;
+        B300 = 300;
+        B600 = 600;
+        B1200 = 1200;
+        B1800 = 1800;
+        B2400 = 2400;
+        B4800 = 4800;
+        B9600 = 9600;
+        B19200 = 19200;
+        B38400 = 38400;
+        B7200 = 7200;
+        B14400 = 14400;
+        B28800 = 28800;
+        B57600 = 57600;
+        B76800 = 0x12c00;
+        B115200 = 0x1c200;
+        B230400 = 0x38400;
+        EXTA = 19200;
+        EXTB = 38400;
+        TCIFLUSH = 1;
+        TCOFLUSH = 2;
+        TCIOFLUSH = 3;
+        TCOOFF = 1;
+        TCOON = 2;
+        TCIOFF = 3;
+        TCION = 4;
+        TIOCM_LE = 1;
+        TIOCM_DTR = 2;
+        TIOCM_RTS = 4;
+        TIOCM_ST = 8;
+        TIOCM_SR = 16;
+        TIOCM_CTS = 32;
+        TIOCM_CAR = 64;
+        TIOCM_CD = 64;
+        TIOCM_RNG = 128;
+        TIOCM_RI = 128;
+        TIOCM_DSR = 256;
+        TIOCEXCL = 0x2000740d;
+        TIOCNXCL = 0x2000740e;
+        TIOCFLUSH = 0x80047410;
+        TIOCGETA = 0x402c7413;
+        TIOCSETA = 0x802c7414;
+        TIOCSETAW = 0x802c7415;
+        TIOCSETAF = 0x802c7416;
+        TIOCGETD = 0x4004741a;
+        TIOCSETD = 0x8004741b;
+        TIOCSETVERAUTH = 0x8004741c;
+        TIOCCLRVERAUTH = 0x2000741d;
+        TIOCCHKVERAUTH = 0x2000741e;
+        TIOCSBRK = 0x2000747b;
+        TIOCCBRK = 0x2000747a;
+        TIOCSDTR = 0x20007479;
+        TIOCCDTR = 0x20007478;
+        TIOCGPGRP = 0x40047477;
+        TIOCSPGRP = 0x80047476;
+        TIOCOUTQ = 0x40047473;
+        TIOCNOTTY = 0x20007471;
+        TIOCPKT = 0x80047470;
+        TIOCPKT_DATA = 0;
+        TIOCPKT_FLUSHREAD = 1;
+        TIOCPKT_FLUSHWRITE = 2;
+        TIOCPKT_STOP = 4;
+        TIOCPKT_START = 8;
+        TIOCPKT_NOSTOP = 16;
+        TIOCPKT_DOSTOP = 32;
+        TIOCPKT_IOCTL = 64;
+        TIOCSTOP = 0x2000746f;
+        TIOCSTART = 0x2000746e;
+        TIOCMSET = 0x8004746d;
+        TIOCMBIS = 0x8004746c;
+        TIOCMBIC = 0x8004746b;
+        TIOCMGET = 0x4004746a;
+        TIOCREMOTE = 0x80047469;
+        TIOCGWINSZ = 0x40087468;
+        TIOCSWINSZ = 0x80087467;
+        TIOCUCNTL = 0x80047466;
+        TIOCUCNTL_SBRK = 123;
+        TIOCUCNTL_CBRK = 122;
+        TIOCSTAT = 0x20007465;
+        TIOCGSID = 0x40047463;
+        TIOCCONS = 0x80047462;
+        TIOCSCTTY = 0x20007461;
+        TIOCEXT = 0x80047460;
+        TIOCSIG = 0x8004745f;
+        TIOCDRAIN = 0x2000745e;
+        TIOCGFLAGS = 0x4004745d;
+        TIOCSFLAGS = 0x8004745c;
+        TIOCFLAG_SOFTCAR = 1;
+        TIOCFLAG_CLOCAL = 2;
+        TIOCFLAG_CRTSCTS = 4;
+        TIOCFLAG_MDMBUF = 8;
+        TIOCFLAG_PPS = 16;
+        TIOCGTSTAMP = 0x4010745b;
+        TIOCSTSTAMP = 0x8008745a;
+        TIOCMODG = 0x4004746a;
+        TIOCMODS = 0x8004746d;
+        TTYDISC = 0;
+        TABLDISC = 3;
+        SLIPDISC = 4;
+        PPPDISC = 5;
+        STRIPDISC = 6;
+        NMEADISC = 7;
+        MSTSDISC = 8;
+        ENDRUNDISC = 9;
+        TTYDEF_IFLAG = 11010;
+        TTYDEF_OFLAG = 3;
+        TTYDEF_LFLAG = 1483;
+        TTYDEF_CFLAG = 19200;
+        TTYDEF_SPEED = 9600;
+        CEOF = 4;
+        CEOL = 255;
+        CERASE = 127;
+        CINTR = 3;
+        CSTATUS = 255;
+        CKILL = 21;
+        CMIN = 1;
+        CQUIT = 28;
+        CSUSP = 26;
+        CTIME = 0;
+        CDSUSP = 25;
+        CSTART = 17;
+        CSTOP = 19;
+        CLNEXT = 22;
+        CDISCARD = 15;
+        CWERASE = 23;
+        CREPRINT = 18;
+        CEOT = 4;
+        CBRK = 255;
+        CRPRNT = 18;
+        CFLUSH = 15;
+    }
+    c_sign! {
+        Tcflag: unsigned;
+        Cc: unsigned;
+        Speed: unsigned;
+    }
+    // tcflag_t
+    c_layout! { Tcflag: 4, 4 {} }
+    // cc_t
+    c_layout! { Cc: 1, 1 {} }
+    // speed_t
+    c_layout! { Speed: 4, 4 {} }
+    // struct termios
+    c_layout! { Termios: 44, 4 {
+        c_iflag: 0, 4;
+        c_oflag: 4, 4;
+        c_cflag: 8, 4;
+        c_lflag: 12, 4;
+        c_cc: 16, 20;
+        c_ispeed: 36, 4;
+        c_ospeed: 40, 4;
+    } }
+    // struct winsize
+    c_layout! { Winsize: 8, 2 {
+        ws_row: 0, 2;
+        ws_col: 2, 2;
+        ws_xpixel: 4, 2;
+        ws_ypixel: 6, 2;
+    } }
+    // struct tstamps
+    c_layout! { Tstamps: 8, 4 {
+        ts_set: 0, 4;
+        ts_clr: 4, 4;
+    } }
+    c_field_sign! {
+        Termios.c_iflag: unsigned;
+        Termios.c_oflag: unsigned;
+        Termios.c_cflag: unsigned;
+        Termios.c_lflag: unsigned;
+        Termios.c_cc: unsigned;
+        Termios.c_ispeed: signed;
+        Termios.c_ospeed: signed;
+        Winsize.ws_row: unsigned;
+        Winsize.ws_col: unsigned;
+        Winsize.ws_xpixel: unsigned;
+        Winsize.ws_ypixel: unsigned;
+        Tstamps.ts_set: signed;
+        Tstamps.ts_clr: signed;
+    }
+};
+
+// dev/tty.rs: sys/tty.h
+const _: () = {
+    use crate::dev::tty::*;
+
+    c_value! {
+        KERN_TTY_TKNIN = 1;
+        KERN_TTY_TKNOUT = 2;
+        KERN_TTY_TKRAWCC = 3;
+        KERN_TTY_TKCANCC = 4;
+        KERN_TTY_INFO = 5;
+        KERN_TTY_MAXID = 8;
+        PTMGET = 0x40287401;
+        TTY_GID = 4;
+        TTIPRI = 25;
+        TTOPRI = 26;
+        OBUFSIZ = 512;
+        TS_ASLEEP = 1;
+        TS_ASYNC = 2;
+        TS_BUSY = 4;
+        TS_CARR_ON = 8;
+        TS_FLUSH = 16;
+        TS_ISOPEN = 32;
+        TS_TBLOCK = 64;
+        TS_TIMEOUT = 128;
+        TS_TTSTOP = 256;
+        TS_WOPEN = 512;
+        TS_XCLUDE = 1024;
+        TS_BKSL = 2048;
+        TS_CNTTB = 4096;
+        TS_ERASE = 8192;
+        TS_LNCH = 16384;
+        TS_TYPEN = 32768;
+        TS_LOCAL = 63488;
+        TS_TSTAMPDCDSET = 0x10000;
+        TS_TSTAMPDCDCLR = 0x20000;
+        TS_TSTAMPCTSSET = 0x40000;
+        TS_TSTAMPCTSCLR = 0x80000;
+        ORDINARY = 0;
+        CONTROL = 1;
+        BACKSPACE = 2;
+        NEWLINE = 3;
+        TAB = 4;
+        VTAB = 5;
+        RETURN = 6;
+        DMSET = 0;
+        DMBIS = 1;
+        DMBIC = 2;
+        DMGET = 3;
+        TTY_CHARMASK = 255;
+        TTY_QUOTE = 256;
+        TTY_FE = 0x1000000;
+        TTY_PE = 0x2000000;
+    }
+    c_string! {
+        PATH_PTMDEV => b"/dev/ptm";
+    }
+    c_same_bits! {
+        TTY_ERRORMASK = 0xff000000;
+    }
+    // struct ptmget
+    c_layout! { Ptmget: 40, 4 {
+        cfd: 0, 4;
+        sfd: 4, 4;
+        cn: 8, 16;
+        sn: 24, 16;
+    } }
+    // struct itty
+    c_layout! { Itty: 40, 4 {
+        t_dev: 0, 4;
+        t_rawq_c_cc: 4, 4;
+        t_canq_c_cc: 8, 4;
+        t_outq_c_cc: 12, 4;
+        t_hiwat: 16, 2;
+        t_lowat: 18, 2;
+        t_column: 20, 2;
+        t_state: 24, 4;
+        t_session_id: 28, 4;
+        t_pgrp_pg_id: 32, 4;
+        t_line: 36, 1;
+    } }
+    c_field_sign! {
+        Ptmget.cfd: signed;
+        Ptmget.sfd: signed;
+        Ptmget.cn: unsigned;
+        Ptmget.sn: unsigned;
+        Itty.t_dev: signed;
+        Itty.t_rawq_c_cc: signed;
+        Itty.t_canq_c_cc: signed;
+        Itty.t_outq_c_cc: signed;
+        Itty.t_hiwat: signed;
+        Itty.t_lowat: signed;
+        Itty.t_column: signed;
+        Itty.t_state: signed;
+        Itty.t_session_id: signed;
+        Itty.t_pgrp_pg_id: signed;
+        Itty.t_line: unsigned;
+    }
+};
+
 // dev/usb/usb.rs: dev/usb/usb.h
 const _: () = {
     use crate::dev::usb::usb::*;
@@ -5710,6 +6087,376 @@ const _: () = {
     }
 };
 
+// fs/fusebuf.rs: sys/fusebuf.h
+const _: () = {
+    use crate::fs::fusebuf::*;
+
+    c_value! {
+        FUSEBUFMAXSIZE = 0x400000;
+        FUSE_KERNEL_VERSION = 7;
+        FUSE_KERNEL_MINOR_VERSION = 19;
+        FUSE_ROOT_ID = 1;
+        FUSE_FATTR_MODE = 1;
+        FUSE_FATTR_UID = 2;
+        FUSE_FATTR_GID = 4;
+        FUSE_FATTR_SIZE = 8;
+        FUSE_FATTR_ATIME = 16;
+        FUSE_FATTR_MTIME = 32;
+        FUSE_LOOKUP = 1;
+        FUSE_GETATTR = 3;
+        FUSE_SETATTR = 4;
+        FUSE_READLINK = 5;
+        FUSE_SYMLINK = 6;
+        FUSE_MKNOD = 8;
+        FUSE_MKDIR = 9;
+        FUSE_UNLINK = 10;
+        FUSE_RMDIR = 11;
+        FUSE_RENAME = 12;
+        FUSE_LINK = 13;
+        FUSE_OPEN = 14;
+        FUSE_READ = 15;
+        FUSE_WRITE = 16;
+        FUSE_STATFS = 17;
+        FUSE_RELEASE = 18;
+        FUSE_FSYNC = 20;
+        FUSE_FLUSH = 25;
+        FUSE_INIT = 26;
+        FUSE_OPENDIR = 27;
+        FUSE_READDIR = 28;
+        FUSE_RELEASEDIR = 29;
+        FUSE_DESTROY = 38;
+        FUSE_FORGET = 2;
+        FUSE_NAME_OFFSET = 24;
+    }
+    // struct fuse_attr
+    c_layout! { FuseAttr: 88, 8 {
+        ino: 0, 8;
+        size: 8, 8;
+        blocks: 16, 8;
+        atime: 24, 8;
+        mtime: 32, 8;
+        ctime: 40, 8;
+        atimensec: 48, 4;
+        mtimensec: 52, 4;
+        ctimensec: 56, 4;
+        mode: 60, 4;
+        nlink: 64, 4;
+        uid: 68, 4;
+        gid: 72, 4;
+        rdev: 76, 4;
+        blksize: 80, 4;
+        padding: 84, 4;
+    } }
+    // struct fuse_entry_out
+    c_layout! { FuseEntryOut: 128, 8 {
+        nodeid: 0, 8;
+        generation: 8, 8;
+        entry_valid: 16, 8;
+        attr_valid: 24, 8;
+        entry_valid_nsec: 32, 4;
+        attr_valid_nsec: 36, 4;
+        attr: 40, 88;
+    } }
+    // struct fuse_forget_in
+    c_layout! { FuseForgetIn: 8, 8 {
+        nlookup: 0, 8;
+    } }
+    // struct fuse_getattr_in
+    c_layout! { FuseGetattrIn: 16, 8 {
+        getattr_flags: 0, 4;
+        dummy: 4, 4;
+        fh: 8, 8;
+    } }
+    // struct fuse_attr_out
+    c_layout! { FuseAttrOut: 104, 8 {
+        attr_valid: 0, 8;
+        attr_valid_nsec: 8, 4;
+        dummy: 12, 4;
+        attr: 16, 88;
+    } }
+    // struct fuse_mknod_in
+    c_layout! { FuseMknodIn: 16, 4 {
+        mode: 0, 4;
+        rdev: 4, 4;
+        umask: 8, 4;
+        padding: 12, 4;
+    } }
+    // struct fuse_mkdir_in
+    c_layout! { FuseMkdirIn: 8, 4 {
+        mode: 0, 4;
+        umask: 4, 4;
+    } }
+    // struct fuse_rename_in
+    c_layout! { FuseRenameIn: 8, 8 {
+        newdir: 0, 8;
+    } }
+    // struct fuse_link_in
+    c_layout! { FuseLinkIn: 8, 8 {
+        oldnodeid: 0, 8;
+    } }
+    // struct fuse_setattr_in
+    c_layout! { FuseSetattrIn: 88, 8 {
+        valid: 0, 4;
+        padding: 4, 4;
+        fh: 8, 8;
+        size: 16, 8;
+        lock_owner: 24, 8;
+        atime: 32, 8;
+        mtime: 40, 8;
+        unused2: 48, 8;
+        atimensec: 56, 4;
+        mtimensec: 60, 4;
+        unused3: 64, 4;
+        mode: 68, 4;
+        unused4: 72, 4;
+        uid: 76, 4;
+        gid: 80, 4;
+        unused5: 84, 4;
+    } }
+    // struct fuse_open_in
+    c_layout! { FuseOpenIn: 8, 4 {
+        flags: 0, 4;
+        unused: 4, 4;
+    } }
+    // struct fuse_open_out
+    c_layout! { FuseOpenOut: 16, 8 {
+        fh: 0, 8;
+        open_flags: 8, 4;
+        padding: 12, 4;
+    } }
+    // struct fuse_release_in
+    c_layout! { FuseReleaseIn: 24, 8 {
+        fh: 0, 8;
+        flags: 8, 4;
+        release_flags: 12, 4;
+        lock_owner: 16, 8;
+    } }
+    // struct fuse_flush_in
+    c_layout! { FuseFlushIn: 24, 8 {
+        fh: 0, 8;
+        unused: 8, 4;
+        padding: 12, 4;
+        lock_owner: 16, 8;
+    } }
+    // struct fuse_read_in
+    c_layout! { FuseReadIn: 40, 8 {
+        fh: 0, 8;
+        offset: 8, 8;
+        size: 16, 4;
+        read_flags: 20, 4;
+        lock_owner: 24, 8;
+        flags: 32, 4;
+        padding: 36, 4;
+    } }
+    // struct fuse_write_in
+    c_layout! { FuseWriteIn: 40, 8 {
+        fh: 0, 8;
+        offset: 8, 8;
+        size: 16, 4;
+        write_flags: 20, 4;
+        lock_owner: 24, 8;
+        flags: 32, 4;
+        padding: 36, 4;
+    } }
+    // struct fuse_write_out
+    c_layout! { FuseWriteOut: 8, 4 {
+        size: 0, 4;
+        padding: 4, 4;
+    } }
+    // struct fuse_kstatfs
+    c_layout! { FuseKstatfs: 80, 8 {
+        blocks: 0, 8;
+        bfree: 8, 8;
+        bavail: 16, 8;
+        files: 24, 8;
+        ffree: 32, 8;
+        bsize: 40, 4;
+        namelen: 44, 4;
+        frsize: 48, 4;
+        padding: 52, 4;
+        spare: 56, 24;
+    } }
+    // struct fuse_statfs_out
+    c_layout! { FuseStatfsOut: 80, 8 {
+        st: 0, 80;
+    } }
+    // struct fuse_fsync_in
+    c_layout! { FuseFsyncIn: 16, 8 {
+        fh: 0, 8;
+        fsync_flags: 8, 4;
+        padding: 12, 4;
+    } }
+    // struct fuse_init_in
+    c_layout! { FuseInitIn: 16, 4 {
+        major: 0, 4;
+        minor: 4, 4;
+        max_readahead: 8, 4;
+        flags: 12, 4;
+    } }
+    // struct fuse_init_out
+    c_layout! { FuseInitOut: 24, 4 {
+        major: 0, 4;
+        minor: 4, 4;
+        max_readahead: 8, 4;
+        flags: 12, 4;
+        max_background: 16, 2;
+        congestion_threshold: 18, 2;
+        max_write: 20, 4;
+    } }
+    // struct fuse_in_header
+    c_layout! { FuseInHeader: 40, 8 {
+        len: 0, 4;
+        opcode: 4, 4;
+        unique: 8, 8;
+        nodeid: 16, 8;
+        uid: 24, 4;
+        gid: 28, 4;
+        pid: 32, 4;
+        padding: 36, 4;
+    } }
+    // struct fuse_out_header
+    c_layout! { FuseOutHeader: 16, 8 {
+        len: 0, 4;
+        error: 4, 4;
+        unique: 8, 8;
+    } }
+    // struct fuse_dirent
+    c_layout! { FuseDirent: 24, 8 {
+        ino: 0, 8;
+        off: 8, 8;
+        namelen: 16, 4;
+        r#type: 20, 4;
+        name: 24, 0;
+    } }
+    c_field_sign! {
+        FuseAttr.ino: unsigned;
+        FuseAttr.size: unsigned;
+        FuseAttr.blocks: unsigned;
+        FuseAttr.atime: unsigned;
+        FuseAttr.mtime: unsigned;
+        FuseAttr.ctime: unsigned;
+        FuseAttr.atimensec: unsigned;
+        FuseAttr.mtimensec: unsigned;
+        FuseAttr.ctimensec: unsigned;
+        FuseAttr.mode: unsigned;
+        FuseAttr.nlink: unsigned;
+        FuseAttr.uid: unsigned;
+        FuseAttr.gid: unsigned;
+        FuseAttr.rdev: unsigned;
+        FuseAttr.blksize: unsigned;
+        FuseAttr.padding: unsigned;
+        FuseEntryOut.nodeid: unsigned;
+        FuseEntryOut.generation: unsigned;
+        FuseEntryOut.entry_valid: unsigned;
+        FuseEntryOut.attr_valid: unsigned;
+        FuseEntryOut.entry_valid_nsec: unsigned;
+        FuseEntryOut.attr_valid_nsec: unsigned;
+        FuseForgetIn.nlookup: unsigned;
+        FuseGetattrIn.getattr_flags: unsigned;
+        FuseGetattrIn.dummy: unsigned;
+        FuseGetattrIn.fh: unsigned;
+        FuseAttrOut.attr_valid: unsigned;
+        FuseAttrOut.attr_valid_nsec: unsigned;
+        FuseAttrOut.dummy: unsigned;
+        FuseMknodIn.mode: unsigned;
+        FuseMknodIn.rdev: unsigned;
+        FuseMknodIn.umask: unsigned;
+        FuseMknodIn.padding: unsigned;
+        FuseMkdirIn.mode: unsigned;
+        FuseMkdirIn.umask: unsigned;
+        FuseRenameIn.newdir: unsigned;
+        FuseLinkIn.oldnodeid: unsigned;
+        FuseSetattrIn.valid: unsigned;
+        FuseSetattrIn.padding: unsigned;
+        FuseSetattrIn.fh: unsigned;
+        FuseSetattrIn.size: unsigned;
+        FuseSetattrIn.lock_owner: unsigned;
+        FuseSetattrIn.atime: unsigned;
+        FuseSetattrIn.mtime: unsigned;
+        FuseSetattrIn.unused2: unsigned;
+        FuseSetattrIn.atimensec: unsigned;
+        FuseSetattrIn.mtimensec: unsigned;
+        FuseSetattrIn.unused3: unsigned;
+        FuseSetattrIn.mode: unsigned;
+        FuseSetattrIn.unused4: unsigned;
+        FuseSetattrIn.uid: unsigned;
+        FuseSetattrIn.gid: unsigned;
+        FuseSetattrIn.unused5: unsigned;
+        FuseOpenIn.flags: unsigned;
+        FuseOpenIn.unused: unsigned;
+        FuseOpenOut.fh: unsigned;
+        FuseOpenOut.open_flags: unsigned;
+        FuseOpenOut.padding: unsigned;
+        FuseReleaseIn.fh: unsigned;
+        FuseReleaseIn.flags: unsigned;
+        FuseReleaseIn.release_flags: unsigned;
+        FuseReleaseIn.lock_owner: unsigned;
+        FuseFlushIn.fh: unsigned;
+        FuseFlushIn.unused: unsigned;
+        FuseFlushIn.padding: unsigned;
+        FuseFlushIn.lock_owner: unsigned;
+        FuseReadIn.fh: unsigned;
+        FuseReadIn.offset: unsigned;
+        FuseReadIn.size: unsigned;
+        FuseReadIn.read_flags: unsigned;
+        FuseReadIn.lock_owner: unsigned;
+        FuseReadIn.flags: unsigned;
+        FuseReadIn.padding: unsigned;
+        FuseWriteIn.fh: unsigned;
+        FuseWriteIn.offset: unsigned;
+        FuseWriteIn.size: unsigned;
+        FuseWriteIn.write_flags: unsigned;
+        FuseWriteIn.lock_owner: unsigned;
+        FuseWriteIn.flags: unsigned;
+        FuseWriteIn.padding: unsigned;
+        FuseWriteOut.size: unsigned;
+        FuseWriteOut.padding: unsigned;
+        FuseKstatfs.blocks: unsigned;
+        FuseKstatfs.bfree: unsigned;
+        FuseKstatfs.bavail: unsigned;
+        FuseKstatfs.files: unsigned;
+        FuseKstatfs.ffree: unsigned;
+        FuseKstatfs.bsize: unsigned;
+        FuseKstatfs.namelen: unsigned;
+        FuseKstatfs.frsize: unsigned;
+        FuseKstatfs.padding: unsigned;
+        FuseKstatfs.spare: unsigned;
+        FuseFsyncIn.fh: unsigned;
+        FuseFsyncIn.fsync_flags: unsigned;
+        FuseFsyncIn.padding: unsigned;
+        FuseInitIn.major: unsigned;
+        FuseInitIn.minor: unsigned;
+        FuseInitIn.max_readahead: unsigned;
+        FuseInitIn.flags: unsigned;
+        FuseInitOut.major: unsigned;
+        FuseInitOut.minor: unsigned;
+        FuseInitOut.max_readahead: unsigned;
+        FuseInitOut.flags: unsigned;
+        FuseInitOut.max_background: unsigned;
+        FuseInitOut.congestion_threshold: unsigned;
+        FuseInitOut.max_write: unsigned;
+        FuseInHeader.len: unsigned;
+        FuseInHeader.opcode: unsigned;
+        FuseInHeader.unique: unsigned;
+        FuseInHeader.nodeid: unsigned;
+        FuseInHeader.uid: unsigned;
+        FuseInHeader.gid: unsigned;
+        FuseInHeader.pid: unsigned;
+        FuseInHeader.padding: unsigned;
+        FuseOutHeader.len: unsigned;
+        FuseOutHeader.error: signed;
+        FuseOutHeader.unique: unsigned;
+        FuseDirent.ino: unsigned;
+        FuseDirent.off: unsigned;
+        FuseDirent.namelen: unsigned;
+        FuseDirent.r#type: unsigned;
+        FuseDirent.name: unsigned;
+    }
+    c_element! {
+        FuseDirent.name = 1;
+    }
+};
+
 // fs/mount.rs: sys/mount.h, sys/ucred.h
 const _: () = {
     use crate::fs::mount::*;
@@ -6554,6 +7301,52 @@ const _: () = {
         RPCMNT_NAMELEN = 255;
         RPCMNT_PATHLEN = 1024;
         RPCPROG_NFS = 0x186a3;
+    }
+};
+
+// fs/quota.rs: ufs/ufs/quota.h
+const _: () = {
+    use crate::fs::quota::*;
+
+    c_value! {
+        MAX_IQ_TIME = 0x93a80;
+        MAX_DQ_TIME = 0x93a80;
+        MAXQUOTAS = 2;
+        USRQUOTA = 0;
+        GRPQUOTA = 1;
+        SUBCMDMASK = 255;
+        SUBCMDSHIFT = 8;
+        Q_QUOTAON = 256;
+        Q_QUOTAOFF = 512;
+        Q_GETQUOTA = 768;
+        Q_SETQUOTA = 1024;
+        Q_SETUSE = 1280;
+        Q_SYNC = 1536;
+    }
+    c_string! {
+        QUOTAFILENAME.as_bytes() => b"quota";
+        QUOTAGROUP.as_bytes() => b"operator";
+    }
+    // struct dqblk
+    c_layout! { Dqblk: 32, 4 {
+        dqb_bhardlimit: 0, 4;
+        dqb_bsoftlimit: 4, 4;
+        dqb_curblocks: 8, 4;
+        dqb_ihardlimit: 12, 4;
+        dqb_isoftlimit: 16, 4;
+        dqb_curinodes: 20, 4;
+        dqb_btime: 24, 4;
+        dqb_itime: 28, 4;
+    } }
+    c_field_sign! {
+        Dqblk.dqb_bhardlimit: unsigned;
+        Dqblk.dqb_bsoftlimit: unsigned;
+        Dqblk.dqb_curblocks: unsigned;
+        Dqblk.dqb_ihardlimit: unsigned;
+        Dqblk.dqb_isoftlimit: unsigned;
+        Dqblk.dqb_curinodes: unsigned;
+        Dqblk.dqb_btime: unsigned;
+        Dqblk.dqb_itime: unsigned;
     }
 };
 
@@ -16235,6 +17028,204 @@ const _: () = {
         Swapent.se_inuse: signed;
         Swapent.se_priority: signed;
         Swapent.se_path: unsigned;
+    }
+};
+
+// vm/uvmexp.rs: uvm/uvmexp.h
+const _: () = {
+    use crate::vm::uvmexp::*;
+
+    c_value! {
+        VM_METER = 1;
+        VM_LOADAVG = 2;
+        VM_PSSTRINGS = 3;
+        VM_UVMEXP = 4;
+        VM_SWAPENCRYPT = 5;
+        VM_NKMEMPAGES = 6;
+        VM_ANONMIN = 7;
+        VM_VTEXTMIN = 8;
+        VM_VNODEMIN = 9;
+        VM_MAXSLP = 10;
+        VM_USPACE = 11;
+        VM_MALLOC_CONF = 12;
+        VM_MAXID = 13;
+    }
+    // struct uvmexp
+    c_layout! { UvmexpCopy: 344, 4 {
+        pagesize: 0, 4;
+        pagemask: 4, 4;
+        pageshift: 8, 4;
+        npages: 12, 4;
+        free: 16, 4;
+        active: 20, 4;
+        inactive: 24, 4;
+        paging: 28, 4;
+        wired: 32, 4;
+        zeropages: 36, 4;
+        reserve_pagedaemon: 40, 4;
+        reserve_kernel: 44, 4;
+        percpucaches: 48, 4;
+        vnodepages: 52, 4;
+        vtextpages: 56, 4;
+        freemin: 60, 4;
+        freetarg: 64, 4;
+        inactarg: 68, 4;
+        wiredmax: 72, 4;
+        anonmin: 76, 4;
+        vtextmin: 80, 4;
+        vnodemin: 84, 4;
+        anonminpct: 88, 4;
+        vtextminpct: 92, 4;
+        vnodeminpct: 96, 4;
+        nswapdev: 100, 4;
+        swpages: 104, 4;
+        swpginuse: 108, 4;
+        swpgonly: 112, 4;
+        nswget: 116, 4;
+        nanon: 120, 4;
+        unused05: 124, 4;
+        unused06: 128, 4;
+        faults: 132, 4;
+        traps: 136, 4;
+        intrs: 140, 4;
+        swtch: 144, 4;
+        softs: 148, 4;
+        syscalls: 152, 4;
+        pageins: 156, 4;
+        pcphit: 160, 4;
+        pcpmiss: 164, 4;
+        pgswapin: 168, 4;
+        pgswapout: 172, 4;
+        forks: 176, 4;
+        forks_ppwait: 180, 4;
+        forks_sharevm: 184, 4;
+        pga_zerohit: 188, 4;
+        pga_zeromiss: 192, 4;
+        unused09: 196, 4;
+        fltnoram: 200, 4;
+        fltnoanon: 204, 4;
+        fltnoamap: 208, 4;
+        fltpgwait: 212, 4;
+        fltpgrele: 216, 4;
+        fltrelck: 220, 4;
+        fltnorelck: 224, 4;
+        fltanget: 228, 4;
+        fltanretry: 232, 4;
+        fltamcopy: 236, 4;
+        fltnamap: 240, 4;
+        fltnomap: 244, 4;
+        fltlget: 248, 4;
+        fltget: 252, 4;
+        flt_anon: 256, 4;
+        flt_acow: 260, 4;
+        flt_obj: 264, 4;
+        flt_prcopy: 268, 4;
+        flt_przero: 272, 4;
+        fltup: 276, 4;
+        fltnoup: 280, 4;
+        pdwoke: 284, 4;
+        pdrevs: 288, 4;
+        pdswout: 292, 4;
+        pdfreed: 296, 4;
+        pdscans: 300, 4;
+        pdanscan: 304, 4;
+        pdobscan: 308, 4;
+        pdreact: 312, 4;
+        pdbusy: 316, 4;
+        pdpageouts: 320, 4;
+        pdpending: 324, 4;
+        pddeact: 328, 4;
+        swpskip: 332, 4;
+        fpswtch: 336, 4;
+        kmapent: 340, 4;
+    } }
+    c_field_sign! {
+        UvmexpCopy.pagesize: signed;
+        UvmexpCopy.pagemask: signed;
+        UvmexpCopy.pageshift: signed;
+        UvmexpCopy.npages: signed;
+        UvmexpCopy.free: signed;
+        UvmexpCopy.active: signed;
+        UvmexpCopy.inactive: signed;
+        UvmexpCopy.paging: signed;
+        UvmexpCopy.wired: signed;
+        UvmexpCopy.zeropages: signed;
+        UvmexpCopy.reserve_pagedaemon: signed;
+        UvmexpCopy.reserve_kernel: signed;
+        UvmexpCopy.percpucaches: signed;
+        UvmexpCopy.vnodepages: signed;
+        UvmexpCopy.vtextpages: signed;
+        UvmexpCopy.freemin: signed;
+        UvmexpCopy.freetarg: signed;
+        UvmexpCopy.inactarg: signed;
+        UvmexpCopy.wiredmax: signed;
+        UvmexpCopy.anonmin: signed;
+        UvmexpCopy.vtextmin: signed;
+        UvmexpCopy.vnodemin: signed;
+        UvmexpCopy.anonminpct: signed;
+        UvmexpCopy.vtextminpct: signed;
+        UvmexpCopy.vnodeminpct: signed;
+        UvmexpCopy.nswapdev: signed;
+        UvmexpCopy.swpages: signed;
+        UvmexpCopy.swpginuse: signed;
+        UvmexpCopy.swpgonly: signed;
+        UvmexpCopy.nswget: signed;
+        UvmexpCopy.nanon: signed;
+        UvmexpCopy.unused05: signed;
+        UvmexpCopy.unused06: signed;
+        UvmexpCopy.faults: signed;
+        UvmexpCopy.traps: signed;
+        UvmexpCopy.intrs: signed;
+        UvmexpCopy.swtch: signed;
+        UvmexpCopy.softs: signed;
+        UvmexpCopy.syscalls: signed;
+        UvmexpCopy.pageins: signed;
+        UvmexpCopy.pcphit: signed;
+        UvmexpCopy.pcpmiss: signed;
+        UvmexpCopy.pgswapin: signed;
+        UvmexpCopy.pgswapout: signed;
+        UvmexpCopy.forks: signed;
+        UvmexpCopy.forks_ppwait: signed;
+        UvmexpCopy.forks_sharevm: signed;
+        UvmexpCopy.pga_zerohit: signed;
+        UvmexpCopy.pga_zeromiss: signed;
+        UvmexpCopy.unused09: signed;
+        UvmexpCopy.fltnoram: signed;
+        UvmexpCopy.fltnoanon: signed;
+        UvmexpCopy.fltnoamap: signed;
+        UvmexpCopy.fltpgwait: signed;
+        UvmexpCopy.fltpgrele: signed;
+        UvmexpCopy.fltrelck: signed;
+        UvmexpCopy.fltnorelck: signed;
+        UvmexpCopy.fltanget: signed;
+        UvmexpCopy.fltanretry: signed;
+        UvmexpCopy.fltamcopy: signed;
+        UvmexpCopy.fltnamap: signed;
+        UvmexpCopy.fltnomap: signed;
+        UvmexpCopy.fltlget: signed;
+        UvmexpCopy.fltget: signed;
+        UvmexpCopy.flt_anon: signed;
+        UvmexpCopy.flt_acow: signed;
+        UvmexpCopy.flt_obj: signed;
+        UvmexpCopy.flt_prcopy: signed;
+        UvmexpCopy.flt_przero: signed;
+        UvmexpCopy.fltup: signed;
+        UvmexpCopy.fltnoup: signed;
+        UvmexpCopy.pdwoke: signed;
+        UvmexpCopy.pdrevs: signed;
+        UvmexpCopy.pdswout: signed;
+        UvmexpCopy.pdfreed: signed;
+        UvmexpCopy.pdscans: signed;
+        UvmexpCopy.pdanscan: signed;
+        UvmexpCopy.pdobscan: signed;
+        UvmexpCopy.pdreact: signed;
+        UvmexpCopy.pdbusy: signed;
+        UvmexpCopy.pdpageouts: signed;
+        UvmexpCopy.pdpending: signed;
+        UvmexpCopy.pddeact: signed;
+        UvmexpCopy.swpskip: signed;
+        UvmexpCopy.fpswtch: signed;
+        UvmexpCopy.kmapent: signed;
     }
 };
 

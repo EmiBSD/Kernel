@@ -36,6 +36,8 @@
  *        mmapstress memhog dir
  *        mmapstress full dir
  *        mmapstress leave dir
+ *        mmapstress flush file
+ *        mmapstress update file mountpoint
  * prints "mmapstress: ok <file> rounds=N" or "mmapstress: FAILED ..."
  * and exits 0 or 1.
  *
@@ -92,6 +94,18 @@
  * dirty pages behind with nobody to map them, and whose page daemon then
  * waits for itself, hangs (docs/OPENBSD_BUGS.md, row 1095, which says why
  * none does).  Give the machine little memory here too.
+ *
+ * The flush form writes to four pages of a mapped file under an RLIMIT_FSIZE
+ * of one: msync(2) must answer EIO, and munmap(2) keep what msync could not
+ * write, with no SIGXFSZ, in a file as long as it was (docs/OPENBSD_BUGS.md,
+ * row 1098).  Then msync(2) of a range with a hole must be ENOMEM (row 1092).
+ *
+ * The update form maps the file, of the file system mounted read-write at
+ * mountpoint, to write it, and closes it (row 1281).  "mount -ur" must be
+ * refused as it is for an open file; by force it must be done, with what was
+ * stored in the file, and the next store a SIGBUS.  Read-write again,
+ * "mount -ur" must be accepted once the mapping is gone, with the file mapped
+ * by a descriptor open only for reading, and privately to be written.
  */
 
 #include <sys/types.h>
@@ -1216,6 +1230,124 @@ full(const char *dir)
 	return 0;
 }
 
+static int
+flush(const char *file)
+{
+	struct rlimit rl, one;
+	size_t len = 4 * pagesz, off;
+	struct stat st;
+	uint64_t v;
+	char *m;
+	int fd;
+
+	must("open", fd = open(file, O_RDWR | O_CREAT | O_TRUNC, 0644));
+	must("ftruncate", ftruncate(fd, (off_t)len));
+	m = must_map("flush", len, PROT_READ | PROT_WRITE, MAP_SHARED, fd);
+	for (off = 0; off < len; off += pagesz)
+		*(uint64_t *)(m + off) = hog_word(off);
+	must("getrlimit", getrlimit(RLIMIT_FSIZE, &rl));
+	one = rl;
+	one.rlim_cur = pagesz;
+	must("setrlimit", setrlimit(RLIMIT_FSIZE, &one));
+	signal(SIGXFSZ, SIG_IGN);
+	full_msync(m, len);
+	signal(SIGXFSZ, SIG_DFL);
+	must("munmap", munmap(m, len));
+	must("limit back", setrlimit(RLIMIT_FSIZE, &rl));
+	must("fstat", fstat(fd, &st));
+	errno = 0;
+	if (st.st_size != (off_t)len)
+		failed("the file is not as long as it was");
+	for (off = 0; off < len; off += pagesz)
+		if (pread(fd, &v, sizeof(v), (off_t)off) != sizeof(v) ||
+		    v != hog_word(off))
+			failed("munmap lost what was past the limit");
+	close(fd);
+	must("unlink", unlink(file));
+
+	m = must_map("hole", 3 * pagesz, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANON, -1);
+	must("msync", msync(m, 3 * pagesz, MS_SYNC));
+	must("munmap", munmap(m + pagesz, pagesz));
+	errno = 0;
+	if (msync(m, 3 * pagesz, MS_SYNC) != -1 || errno != ENOMEM)
+		failed("msync over a hole is not ENOMEM");
+	printf("mmapstress: flush ok\n");
+	return 0;
+}
+
+/* The exit status of mount(8) with the flags how on dir. */
+static int
+mount8(const char *how, const char *dir)
+{
+	int status;
+	pid_t pid;
+
+	fflush(stdout);
+	must("fork", pid = fork());
+	if (pid == 0) {
+		execl("/sbin/mount", "mount", how, dir, (char *)NULL);
+		_exit(127);
+	}
+	must("waitpid", waitpid(pid, &status, 0));
+	errno = 0;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) == 127)
+		failed("mount(8) did not run");
+	return WEXITSTATUS(status);
+}
+
+static int
+update(const char *file, const char *dir)
+{
+	char *m, *ro, *priv, c;
+	int fd;
+
+	must("open", fd = open(file, O_RDWR | O_CREAT | O_TRUNC, 0644));
+	must("ftruncate", ftruncate(fd, (off_t)pagesz));
+	m = must_map("update", pagesz, PROT_READ | PROT_WRITE, MAP_SHARED, fd);
+	must("close", close(fd));
+	m[0] = 'a';
+	if (mount8("-ur", dir) == 0)
+		failed("mount -ur with a file mapped to be written");
+	m[0] = 'b';
+	if (mount8("-urf", dir) != 0)
+		failed("mount -urf");
+	signal(SIGBUS, vsigbus);
+	if (sigsetjmp(vbus, 1) == 0) {
+		m[0] = 'c';
+		failed("a store in a file of a file system read-only by force");
+	}
+	signal(SIGBUS, SIG_DFL);
+	must("munmap", munmap(m, pagesz));
+	must("open", fd = open(file, O_RDONLY));
+	if (pread(fd, &c, 1, 0) != 1 || c != 'b')
+		failed("mount -urf lost what was stored");
+	must("close", close(fd));
+
+	if (mount8("-uw", dir) != 0)
+		failed("mount -uw");
+	must("open", fd = open(file, O_RDWR));
+	m = must_map("update", pagesz, PROT_READ | PROT_WRITE, MAP_SHARED, fd);
+	must("close", close(fd));
+	must("open", fd = open(file, O_RDONLY));
+	ro = must_map("update", pagesz, PROT_READ, MAP_SHARED, fd);
+	priv = must_map("update", pagesz, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+	    fd);
+	must("close", close(fd));
+	m[0] = priv[0] = 'd';
+	must("munmap", munmap(m, pagesz));
+	if (mount8("-ur", dir) != 0)
+		failed("mount -ur with no file mapped to be written");
+	priv[0] = 'e';
+	if (ro[0] != 'd')
+		failed("mount -ur lost what was stored");
+	if (mount8("-uw", dir) != 0)
+		failed("mount -uw");
+	must("unlink", unlink(file));
+	printf("mmapstress: update ok\n");
+	return 0;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1230,6 +1362,10 @@ main(int argc, char *argv[])
 		pagesz = sysconf(_SC_PAGESIZE);
 		return vnlock(argv[2], argc == 4 ? atoi(argv[3]) : 200);
 	}
+	if (argc == 4 && strcmp(argv[1], "update") == 0) {
+		pagesz = sysconf(_SC_PAGESIZE);
+		return update(argv[2], argv[3]);
+	}
 	if (argc < 2 || argc > 3) {
 		fprintf(stderr, "usage: mmapstress file [rounds]\n"
 		    "       mmapstress vnlock dir [rounds]\n"
@@ -1237,7 +1373,9 @@ main(int argc, char *argv[])
 		    "       mmapstress forks\n"
 		    "       mmapstress memhog dir\n"
 		    "       mmapstress full dir\n"
-		    "       mmapstress leave dir\n");
+		    "       mmapstress leave dir\n"
+		    "       mmapstress flush file\n"
+		    "       mmapstress update file mountpoint\n");
 		return 2;
 	}
 	if (argc == 3 && strcmp(argv[1], "limits") == 0) {
@@ -1255,6 +1393,10 @@ main(int argc, char *argv[])
 	if (argc == 3 && strcmp(argv[1], "leave") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);
 		return leave(argv[2]);
+	}
+	if (argc == 3 && strcmp(argv[1], "flush") == 0) {
+		pagesz = sysconf(_SC_PAGESIZE);
+		return flush(argv[2]);
 	}
 	if (argc == 2 && strcmp(argv[1], "forks") == 0) {
 		pagesz = sysconf(_SC_PAGESIZE);

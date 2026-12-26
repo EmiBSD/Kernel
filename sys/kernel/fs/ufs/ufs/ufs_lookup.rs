@@ -72,6 +72,18 @@
 //! - `dirchk` is the atomic [`DIRCHK`].
 //! - `ufs_dirbadentry` returns `bool` (`true` for the C's 1, a bad entry) and takes the block
 //!   and the entry's offset; `ufs_dirempty` returns `bool`.
+//! - A damaged directory of a file system mounted read-write is an `EIO` of the lookup, and the
+//!   file system takes no more changes, where the C's [`ufs_dirbad`] panics ("bad dir"); the
+//!   next ones there are errors too, and no size is corrected; one of a file system mounted
+//!   read-only is passed over with the C's line, as there. [`ufs_direnter`] looks at
+//!   the entries of the slot that the lookup found before it moves the first: when they do not
+//!   leave the room (the C's "compact1" and "compact2", or a write past the block, since the
+//!   lookup checks them only with `dirchk`) it answers the same and changes nothing
+//!   (`ufs_contradiction`, docs/OPENBSD_BUGS.md, row 1070). A directory that could not be written
+//!   or shortened as asked loses its hash.
+//! - [`ufs_direnter`] answers success once the entry is written, also when the directory cannot be
+//!   shortened to its last one then: the C answers that error, and its callers take back the inode
+//!   or the link of a name that is there (docs/OPENBSD_BUGS.md, row 1285).
 //! - [`ufs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk) is
 //!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
 //!   (docs/OPENBSD_BUGS.md, row 1019).
@@ -119,8 +131,8 @@ use sysdefs::fs::mount::MNT_RDONLY;
 
 use super::dinode::{IFDIR, IFMT, ISVTX, ROOTINO, Ufsino};
 use super::dir::{
-    DIR_ROUNDUP, DIRBLKSIZ, Direct, Dirtemplate, Doff, MAXNAMLEN, d_ino, d_name, d_namlen,
-    d_reclen, dirsiz, set_d_ino, set_d_reclen, set_d_type,
+    DIR_ROUNDUP, DIRBLKSIZ, Direct, Dirtemplate, Doff, d_ino, d_name, d_namlen, d_reclen, dirsiz,
+    set_d_ino, set_d_reclen, set_d_type,
 };
 use super::inode::{IN_CHANGE, IN_UPDATE, Inode, doingasync, vtoi};
 #[cfg(feature = "ufs_dirhash")]
@@ -130,13 +142,14 @@ use super::ufs_dirhash::{
     ufsdirhash_newblk, ufsdirhash_remove,
 };
 use super::ufs_vnops::ucred;
+use super::ufsmount::{ufs_contradiction, ufs_has_links};
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::file::uio::UioRw;
 use crate::fs::bio::{bdwrite, brelse, bwrite};
 use crate::fs::buf::BufRef;
 use crate::fs::cache::{cache_enter, cache_lookup};
-use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled};
+use crate::fs::lookup::{DotdotGuard, lookup_parent, lookup_settled, rename_is_written};
 use crate::fs::mount::Mount;
 use crate::fs::namei::{
     CREATE, Componentname, DELETE, ISDOTDOT, ISLASTCN, LOCKPARENT, LOOKUP, MAKEENTRY, PDIRUNLOCK,
@@ -150,6 +163,7 @@ use crate::fs::vnops::{RdwrBuf, vn_rdwr};
 use crate::fs::vops::{Cred, IoBuf, VFS_VGET, vop_access, vop_bwrite, vop_unlock};
 use crate::proc::ProcGlue;
 use crate::vm::vnode::uvm_vnp_setsize;
+use sysdefs::file::dirent::MAXNAMLEN;
 
 /// `dirchk`: full validation of directory entries during lookups (1 with `DIAGNOSTIC`).
 pub static DIRCHK: AtomicI32 = AtomicI32::new(if cfg!(feature = "diagnostic") { 1 } else { 0 });
@@ -277,6 +291,7 @@ fn lookup_round<G: ProcGlue>(
     if flags & ISLASTCN != 0
         && vmount(vdp).flag() & MNT_RDONLY != 0
         && (nameiop == DELETE || nameiop == RENAME)
+        && !rename_is_written(vdp, cnp)
     {
         return Err(Errno::EROFS);
     }
@@ -419,7 +434,12 @@ fn lookup_round<G: ProcGlue>(
             // be run by patching "dirchk" to be true.
             let reclen = d_reclen(data, ep);
             if reclen == 0 || (DIRCHK.load(Ordering::Relaxed) != 0 && ufs_dirbadentry(data, ep)) {
-                ufs_dirbad(&dp, dp.i_offset.get(), "mangled entry");
+                if let Err(e) = ufs_dirbad(&dp, dp.i_offset.get(), "mangled entry") {
+                    if let Some(b) = bp.take() {
+                        brelse(b);
+                    }
+                    return Err(e);
+                }
                 let i = DIRBLKSIZ as i32 - (entryoffsetinblock & (DIRBLKSIZ as i32 - 1));
                 dp.i_offset.set(dp.i_offset.get() + i);
                 entryoffsetinblock += i;
@@ -552,7 +572,12 @@ fn lookup_round<G: ProcGlue>(
     }
     // Check that directory length properly reflects presence of this entry.
     if dp.i_offset.get() as u64 + ep_dirsiz as u64 > dp.dip_size() {
-        ufs_dirbad(&dp, dp.i_offset.get(), "i_ffs_size too small");
+        if let Err(e) = ufs_dirbad(&dp, dp.i_offset.get(), "i_ffs_size too small") {
+            if let Some(b) = bp {
+                brelse(b);
+            }
+            return Err(e);
+        }
         dp.dip_set_size(dp.i_offset.get() as u64 + ep_dirsiz as u64);
         dp.set_flag(IN_CHANGE | IN_UPDATE);
     }
@@ -575,7 +600,9 @@ fn lookup_round<G: ProcGlue>(
     // ndp->ni_dvp), otherwise we go on and lock the inode, being careful with ".".
     if nameiop == DELETE && flags & ISLASTCN != 0 {
         // Write access to directory required to delete files.
-        vop_access(vdp, VWRITE, cred, p)?;
+        if !rename_is_written(vdp, cnp) {
+            vop_access(vdp, VWRITE, cred, p)?;
+        }
         // Return pointer to current entry in dp->i_offset, and distance past previous entry
         // (if there is a previous entry in this block) in dp->i_count. Save directory inode
         // pointer in ndp->ni_dvp for dirremove().
@@ -669,9 +696,18 @@ fn lookup_round<G: ProcGlue>(
     Ok(())
 }
 
-/// `ufs_dirbad`: report a bad directory entry; fatal on a read-write file system.
-pub fn ufs_dirbad<G: ProcGlue>(ip: &Inode<G>, offset: Doff, how: &str) {
+/// `ufs_dirbad`: report a bad directory entry: an error on a read-write file system, whose
+/// contents contradict each other, or on one that was found so ([`Mount::is_damaged`]), where
+/// nothing is corrected any more; on a read-only one the caller goes on past it.
+#[cold]
+pub fn ufs_dirbad<G: ProcGlue>(ip: &Inode<G>, offset: Doff, how: &str) -> Result<(), Errno> {
     let mp = vmount(ip.itov());
+    if mp.flag() & MNT_RDONLY == 0 || mp.is_damaged() {
+        return Err(ufs_contradiction(
+            ip,
+            format_args!("bad dir ino {} at offset {offset}: {how}", ip.i_number),
+        ));
+    }
 
     let (name, len) = mp.mntonname();
     let name = core::str::from_utf8(&name[..len]).unwrap_or("?");
@@ -679,9 +715,32 @@ pub fn ufs_dirbad<G: ProcGlue>(ip: &Inode<G>, offset: Doff, how: &str) {
         "{}: bad dir ino {} at offset {}: {}\n",
         name, ip.i_number, offset, how
     ));
-    if mp.stat_flags() & MNT_RDONLY as u32 == 0 {
-        kpanic(format_args!("bad dir"));
+    Ok(())
+}
+
+/// Whether the entries of the slot that a lookup found for a new entry, `count` bytes with
+/// `left` to the end of their directory block, follow each other through it and leave `need`
+/// bytes free (row 1070). `entry` is the length of the record at an offset of the slot, and how
+/// much of it its entry takes: nothing when it is of no file.
+pub(in crate::fs::ufs) fn ufs_slot_is_sound(
+    count: usize,
+    left: usize,
+    need: usize,
+    entry: impl Fn(usize) -> (usize, usize),
+) -> bool {
+    if count > left {
+        return false;
     }
+    let (mut at, mut free) = (0, 0);
+    while at < count {
+        let (reclen, used) = entry(at);
+        if reclen == 0 || !reclen.is_multiple_of(DIR_ROUNDUP) || reclen < used {
+            return false;
+        }
+        at += reclen;
+        free += reclen - used;
+    }
+    at == count && free >= need
 }
 
 /// `ufs_dirbadentry`: do consistency checking on the directory entry at `off` in `b`:
@@ -781,6 +840,10 @@ pub fn ufs_direnter<G: ProcGlue>(
         }
 
         let error = vop_bwrite::<G>(IoBuf::Token(bp));
+        #[cfg(feature = "ufs_dirhash")]
+        if error.is_err() {
+            ufsdirhash_free(&dp);
+        }
         let ret = dp.vtbl().update(&dp, 1);
         error?;
         return ret;
@@ -795,11 +858,36 @@ pub fn ufs_direnter<G: ProcGlue>(
     // size past a new multiple of DIRBLKSIZE.
     //
     // N.B. - THIS IS AN ARTIFACT OF 4.2 AND SHOULD NEVER HAPPEN.
+    let osize = dp.dip_size();
     if (dp.i_offset.get() + dp.i_count.get()) as u64 > dp.dip_size() {
         dp.dip_set_size((dp.i_offset.get() + dp.i_count.get()) as u64);
     }
     // Get the block containing the space for the new directory entry.
     let (mut bp, off) = bufatoff(&dp, Off::from(dp.i_offset.get()))?;
+    let sound = {
+        let data = bp.bytes();
+        let left = (DIRBLKSIZ - off % DIRBLKSIZ).min(data.len().saturating_sub(off));
+        ufs_slot_is_sound(dp.i_count.get() as usize, left, newentrysize, |at| {
+            let used = if d_ino(data, off + at) != 0 {
+                dirsiz(d_namlen(data, off + at))
+            } else {
+                0
+            };
+            (usize::from(d_reclen(data, off + at)), used)
+        })
+    };
+    if !sound {
+        brelse(bp);
+        dp.dip_set_size(osize);
+        return Err(ufs_contradiction(
+            &dp,
+            format_args!(
+                "bad dir ino {} at offset {}: no room for an entry",
+                dp.i_number,
+                dp.i_offset.get()
+            ),
+        ));
+    }
     {
         let data = bp.data();
         let dirbuf = &mut data[off..];
@@ -891,23 +979,38 @@ pub fn ufs_direnter<G: ProcGlue>(
         }
     }
 
-    let mut error = vop_bwrite::<G>(IoBuf::Token(bp));
+    let error = vop_bwrite::<G>(IoBuf::Token(bp));
     dp.set_flag(IN_CHANGE | IN_UPDATE);
+    // The hash has what the disk has not: it is made again.
+    #[cfg(feature = "ufs_dirhash")]
+    if error.is_err() {
+        ufsdirhash_free(&dp);
+    }
 
     // If all went well, and the directory can be shortened, proceed with the truncation.
     // Note that we have to unlock the inode for the entry that we just entered, as the
     // truncation may need to lock other inodes which can lead to deadlock if we also hold a
     // lock on the newly entered node.
+    //
+    // The name is there, whatever the truncation answers: a directory that is longer than it
+    // needs to be is no error of the call (docs/OPENBSD_BUGS.md, row 1285).
     if error.is_ok() && dp.i_endoff.get() != 0 && (dp.i_endoff.get() as u64) < dp.dip_size() {
         if let Some(tvp) = tvp {
             let _ = vop_unlock(tvp);
         }
-        error = dp
+        let cut = dp
             .vtbl()
             .truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cr);
+        #[cfg(not(feature = "ufs_dirhash"))]
+        let _ = cut;
         #[cfg(feature = "ufs_dirhash")]
-        if error.is_ok() && dp.i_dirhash.read().is_some() {
-            ufsdirhash_dirtrunc(&dp, dp.i_endoff.get());
+        match cut {
+            Ok(()) if dp.i_dirhash.read().is_some() => {
+                ufsdirhash_dirtrunc(&dp, dp.i_endoff.get());
+            }
+            Ok(()) => {}
+            // As short or as long as it was: the hash does not know.
+            Err(_) => ufsdirhash_free(&dp),
         }
         if let Some(tvp) = tvp {
             let _ = vn_lock(tvp, LK_EXCLUSIVE | LK_RETRY);
@@ -930,6 +1033,9 @@ pub fn ufs_dirremove<G: ProcGlue>(
     _isrmdir: i32,
 ) -> Result<(), Errno> {
     let dp = vtoi(dvp);
+    if let Some(ip) = ip {
+        ufs_has_links(ip)?;
+    }
 
     let (mut bp, off) = bufatoff(&dp, Off::from(dp.i_offset.get() - dp.i_count.get()))?;
     {
@@ -1000,6 +1106,7 @@ pub fn ufs_dirrewrite<G: ProcGlue>(
     _isrmdir: i32,
 ) -> Result<(), Errno> {
     let vdp = dp.itov();
+    ufs_has_links(oip)?;
 
     let (mut bp, off) = bufatoff(dp, Off::from(dp.i_offset.get()))?;
     {
@@ -1210,6 +1317,10 @@ mod tests {
 
     #[test]
     fn dirchk_follows_the_diagnostic_option() {
+        // The sweeps of crafted disks change it, under the clock's lock.
+        let _clock = crate::time::tc::tests::LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             DIRCHK.load(Ordering::Relaxed),
             i32::from(cfg!(feature = "diagnostic"))

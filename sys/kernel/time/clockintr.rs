@@ -109,6 +109,7 @@
 //!   (`clockqueue_init`'s `primary`, written before that CPU's clock starts).
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use sysdefs::proc::sysctl::KERN_CLOCKINTR_STATS;
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::IPL_CLOCK;
@@ -144,9 +145,6 @@ pub const CL_FLAG_MASK: u32 = 0x0000_0001;
 
 /// `CR_RESCHEDULE`: reschedule upon return.
 pub const CR_RESCHEDULE: u32 = 0x0000_0001;
-
-/// `KERN_CLOCKINTR_STATS`: struct: stats.
-pub const KERN_CLOCKINTR_STATS: i32 = 1;
 
 /// The binders' slots of a queue.
 const NSLOTS: usize = 5;

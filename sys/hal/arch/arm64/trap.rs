@@ -302,7 +302,8 @@ impl UserFrame {
         // `Arrival`, which `entry` cannot open, and every access in `hal` goes through this
         // function; the kernel's AST loop reaches it only through `hal`'s functions; the kernel-mode
         // handlers' `&mut Trapframe` are their own frames, below it on the stack; `exec`'s
-        // `setregs` writes it through `set_exec_regs`, here (decision 56's U8); the ABI's handler (another crate's code) never gets this
+        // `setregs` writes it through `set_exec_regs`, here (decision 56's U8); the ABI's
+        // handler (another crate's code) never gets this
         // function or a closure over the frame, only `syscall::UserRegs`, whose three
         // methods each borrow the frame here for a closure of `hal`'s own that indexes,
         // reads and writes the frame and calls nothing; the assembly reads it only after the

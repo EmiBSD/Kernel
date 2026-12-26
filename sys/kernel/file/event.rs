@@ -231,6 +231,7 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, AtomicU32, Ordering};
+use sysdefs::sig::signal::NSIG;
 
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, IPL_SOFTCLOCK};
 use hal::ds::link::Link;
@@ -450,8 +451,6 @@ pub use sysdefs::base::malloc::M_KEVENT;
 const PSOCK: i32 = 24;
 /// `MAXTSLP`: the longest sleep that is not `INFSLP`.
 const MAXTSLP: u64 = u64::MAX - 1;
-/// `NSIG`: the number of signals, signal 0 included.
-const NSIG: usize = 33;
 /// One second in nanoseconds (`SEC_TO_NSEC(1)`).
 const SEC_NSEC: u64 = 1_000_000_000;
 
@@ -2085,7 +2084,7 @@ impl<G: ProcGlue> Filter<G> for SigFilter {
             None => kpanic(format_args!("filt_sigattach: no curproc")),
         });
 
-        if kn.kn_id().get() >= NSIG {
+        if kn.kn_id().get() >= NSIG as usize {
             return Err(Errno::EINVAL);
         }
 
@@ -4333,7 +4332,7 @@ pub(crate) mod tests {
         Kg::set_curproc(Some(p));
         let del = ev_set(5, EVFILT_SIGNAL, EV_DELETE, 0, 0, 0);
         assert_eq!(reg(p, &kq1, del), Ok(()));
-        assert_eq!(reg(p, &kq1, sig_add(NSIG)), Err(Errno::EINVAL));
+        assert_eq!(reg(p, &kq1, sig_add(NSIG as usize)), Err(Errno::EINVAL));
         assert_eq!(c.knotes.get(), 31);
         assert_eq!(reg(p, &kq2, sig_add(13)), Ok(()));
         assert_eq!(reg(p, &kq2, sig_add(14)), Err(Errno::ENOMEM));
@@ -4549,7 +4548,7 @@ pub(crate) mod tests {
                 Err(Errno::EINVAL),
             ),
             (
-                ev_set(NSIG, EVFILT_SIGNAL, EV_ADD, 0, 0, 0),
+                ev_set(NSIG as usize, EVFILT_SIGNAL, EV_ADD, 0, 0, 0),
                 Err(Errno::EINVAL),
             ),
             (

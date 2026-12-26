@@ -130,6 +130,8 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::base::limits::INT_MAX;
+use sysdefs::base::limits::LONG_MAX;
 
 use libkern::string::getsn::GetsnCons;
 
@@ -180,12 +182,6 @@ const USERCONF_HISTSZ: usize = 1024;
 
 /// `sizeof(userconf_cmdbuf)`, `sizeof(userconf_argbuf)`.
 const USERCONF_BUFSZ: usize = 40;
-
-/// `INT_MAX`, the limit most numbers are read with.
-const INT_MAX: i64 = i32::MAX as i64;
-
-/// `LONG_MAX`, the limit of a locator.
-const LONG_MAX: i64 = i64::MAX;
 
 /// `printf(...)` on the editor's console.
 macro_rules! uc_printf {
@@ -918,7 +914,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
                     self.userconf_hist_int(l);
                 }
                 let mut tmp = i64::from(self.t.flags(dev));
-                self.userconf_modify(b"flags", &mut tmp, INT_MAX);
+                self.userconf_modify(b"flags", &mut tmp, i64::from(INT_MAX));
                 self.userconf_hist_int(tmp);
                 self.t.set_flags(dev, tmp as i32);
 
@@ -946,7 +942,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
                 self.userconf_hist_int(devno);
 
                 let mut tmp = i64::from(self.t.pdev_count(p));
-                self.userconf_modify(b"count", &mut tmp, INT_MAX);
+                self.userconf_modify(b"count", &mut tmp, i64::from(INT_MAX));
                 self.userconf_hist_int(tmp);
                 self.t.set_pdev_count(p, tmp as i32);
 
@@ -1186,7 +1182,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
         if at(cmd, c) == 0 {
             self.userconf_common_attr_val(attr, None, UC_SHOW);
         } else {
-            match userconf_number(from(cmd, c), INT_MAX) {
+            match userconf_number(from(cmd, c), i64::from(INT_MAX)) {
                 Ok(a) => self.userconf_common_attr_val(attr, Some(a), UC_SHOW),
                 Err(_) => uc_printf!(self, "Unknown argument\n"),
             }
@@ -1253,7 +1249,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
             return;
         }
 
-        match userconf_number(from(cmd, c), INT_MAX) {
+        match userconf_number(from(cmd, c), i64::from(INT_MAX)) {
             Ok(a) => self.userconf_common_attr_val(attr, Some(a), routine),
             Err(_) => uc_printf!(self, "Unknown argument\n"),
         }
@@ -1280,7 +1276,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
             if at(arg, c) == 0 {
                 return None;
             }
-            if let Ok(a) = userconf_number(from(arg, c), INT_MAX) {
+            if let Ok(a) = userconf_number(from(arg, c), i64::from(INT_MAX)) {
                 if a > self.maxdev || a < 0 {
                     uc_printf!(self, "Unknown devno (max is {})\n", self.maxdev);
                 } else if strncasecmp(dev, self.t.name(a as usize), len) != 0 && field == b'a' {
@@ -1429,7 +1425,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
             b'L' => {
                 if none {
                     uc_printf!(self, "Argument expected\n");
-                } else if let Ok(a) = userconf_number(c, INT_MAX) {
+                } else if let Ok(a) = userconf_number(c, i64::from(INT_MAX)) {
                     self.lines = a;
                 } else {
                     uc_printf!(self, "Unknown argument\n");
@@ -1447,7 +1443,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
             b'b' => {
                 if none {
                     uc_printf!(self, "8|10|16 expected\n");
-                } else if let Ok(a) = userconf_number(c, INT_MAX) {
+                } else if let Ok(a) = userconf_number(c, i64::from(INT_MAX)) {
                     if a == 8 || a == 10 || a == 16 {
                         self.base = a;
                     } else {
@@ -1460,7 +1456,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
             b'c' => {
                 if none {
                     uc_printf!(self, "DevNo or Dev expected\n");
-                } else if let Ok(a) = userconf_number(c, INT_MAX) {
+                } else if let Ok(a) = userconf_number(c, i64::from(INT_MAX)) {
                     self.userconf_change(a);
                 } else if let Some((len, unit, state)) = userconf_device(c) {
                     self.userconf_common_dev(c, len, unit, state, UC_CHANGE);
@@ -1479,7 +1475,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
                     uc_printf!(self, "Attr, DevNo or Dev expected\n");
                 } else if let Some(a) = self.userconf_attr(c) {
                     self.userconf_common_attr(c, a, routine);
-                } else if let Ok(a) = userconf_number(c, INT_MAX) {
+                } else if let Ok(a) = userconf_number(c, i64::from(INT_MAX)) {
                     one(self, a);
                 } else if let Some((len, unit, state)) = userconf_device(c) {
                     self.userconf_common_dev(c, len, unit, state, routine);
@@ -1490,7 +1486,7 @@ impl<'a, C: UkcCons> Userconf<'a, C> {
             b'f' => {
                 if none {
                     uc_printf!(self, "DevNo or Dev expected\n");
-                } else if let Ok(a) = userconf_number(c, INT_MAX) {
+                } else if let Ok(a) = userconf_number(c, i64::from(INT_MAX)) {
                     self.userconf_pdev(a);
                 } else if let Some((len, unit, state)) = userconf_device(c) {
                     self.userconf_common_dev(c, len, unit, state, UC_FIND);
@@ -2042,13 +2038,13 @@ mod tests {
 
     #[test]
     fn numbers_and_device_names_parse_as_in_c() {
-        assert_eq!(userconf_number(b"0x10", INT_MAX), Ok(16));
-        assert_eq!(userconf_number(b"010", INT_MAX), Ok(8));
-        assert_eq!(userconf_number(b"-5 x", INT_MAX), Ok(-5));
-        assert_eq!(userconf_number(b"08", INT_MAX), Ok(8)); // the C's `cc > base`
-        assert_eq!(userconf_number(b"1g", INT_MAX), Err(-1));
-        assert_eq!(userconf_number(b"-0x80000000", INT_MAX), Err(1));
-        assert_eq!(userconf_number(b"", INT_MAX), Ok(0));
+        assert_eq!(userconf_number(b"0x10", i64::from(INT_MAX)), Ok(16));
+        assert_eq!(userconf_number(b"010", i64::from(INT_MAX)), Ok(8));
+        assert_eq!(userconf_number(b"-5 x", i64::from(INT_MAX)), Ok(-5));
+        assert_eq!(userconf_number(b"08", i64::from(INT_MAX)), Ok(8)); // the C's `cc > base`
+        assert_eq!(userconf_number(b"1g", i64::from(INT_MAX)), Err(-1));
+        assert_eq!(userconf_number(b"-0x80000000", i64::from(INT_MAX)), Err(1));
+        assert_eq!(userconf_number(b"", i64::from(INT_MAX)), Ok(0));
         assert_eq!(userconf_device(b"com0"), Some((3, 0, FSTATE_NOTFOUND)));
         assert_eq!(userconf_device(b"com12 "), Some((3, 12, FSTATE_NOTFOUND)));
         assert_eq!(userconf_device(b"vio*"), Some((3, 0, FSTATE_STAR)));

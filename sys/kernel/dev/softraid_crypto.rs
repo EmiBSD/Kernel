@@ -233,11 +233,11 @@ use crate::dev::scsi::scsiconf::{
     SCSI_DATA_IN, SCSI_DATA_OUT, ScsiXfer, XS_DRIVER_STUFFUP, XS_NOERROR,
 };
 use crate::dev::softraid::{
-    DEV_BSHIFT, DEV_BSIZE, M_DEVBUF, sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum,
-    sr_chunk_in_use, sr_error, sr_getlabel, sr_hotplug_register, sr_hotplug_unregister,
-    sr_meta_getdevname, sr_meta_native_read, sr_meta_native_write, sr_meta_opt_load, sr_meta_save,
-    sr_meta_save_chunks, sr_meta_validate, sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io,
-    sr_wu_alloc, sr_wu_enqueue_ccb, sr_wu_free, sr_wu_set_ext,
+    M_DEVBUF, sr_ccb_alloc, sr_ccb_free, sr_ccb_rw, sr_checksum, sr_chunk_in_use, sr_error,
+    sr_getlabel, sr_hotplug_register, sr_hotplug_unregister, sr_meta_getdevname,
+    sr_meta_native_read, sr_meta_native_write, sr_meta_opt_load, sr_meta_save, sr_meta_save_chunks,
+    sr_meta_validate, sr_schedule_wu, sr_scsi_done, sr_softc, sr_validate_io, sr_wu_alloc,
+    sr_wu_enqueue_ccb, sr_wu_free, sr_wu_set_ext,
 };
 use crate::dev::softraidvar::{
     CcbData, CcbOpaque, Chunk, Discipline, DisciplineKind, KeyDisk, SR_CAP_AUTO_ASSEMBLE,
@@ -253,6 +253,8 @@ use crate::proc::ProcGlue;
 use ::crypto::cipher::rijndael::{AES_MAXKEYBYTES, RijndaelCtx};
 use ::crypto::hash::sha1::{SHA1_DIGEST_LENGTH, Sha1Ctx};
 use ::crypto::mac::hmac::HmacSha1Ctx;
+use sysdefs::base::param::DEV_BSHIFT;
+use sysdefs::base::param::DEV_BSIZE;
 
 /// The number of descriptors a request of `MAXPHYS` bytes needs (one per sector).
 const SR_CRYPTO_NDESC: usize = MAXPHYS >> DEV_BSHIFT;
@@ -2289,7 +2291,7 @@ mod tests {
     use crate::testutil::{USER_BASE, USER_LEN, user_bytes};
 
     /// A sector's bytes (`DEV_BSIZE`).
-    const SECTOR: usize = DEV_BSIZE as usize;
+    const SECTOR: usize = DEV_BSIZE;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())

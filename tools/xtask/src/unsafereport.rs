@@ -463,7 +463,7 @@ fn frozen_path_at(toks: &[Tok]) -> Option<(String, &str)> {
     }
 }
 
-/// A `bsd` file that N2 moves into `hal`: the hardware (`sys/bsd/arch/`, `sys/bsd/machine/`)
+/// A `bsd` file that N2 moves into `hal`: the hardware (`sys/bsd/arch/`)
 /// and the lists and trees (`sys/bsd/sys/queue.rs`, `sys/bsd/sys/tree.rs`,
 /// `sys/bsd/kern/subr_tree.rs`), matched in LZ's layout (`crate::lz_flat`). Informative: it
 /// counts as `bsd` until it moves.
@@ -630,8 +630,8 @@ pub(crate) struct FileMeasure {
     /// Its module is `#[forbid(unsafe_code)]` ([`forbid_files`]).
     pub(crate) forbid: bool,
     /// One of the modules the forbid ratchet counts: under `sys/` and not structure (a crate
-    /// root, `mod.rs`, `build.rs`, or a file of `sys/bsd/machine/`, `sys/bsd/arch/host/`,
-    /// `sys/boot/{loader,efi}/`: LZ's `sys/machine/`, `sys/arch/host/`, `sys/stand/`).
+    /// root, `mod.rs`, `build.rs`, or a file of `sys/bsd/arch/host/`,
+    /// `sys/boot/{loader,efi}/`, `sys/frozen/machine/`: LZ's `sys/machine/`, `sys/arch/host/`, `sys/stand/`).
     pub(crate) module: bool,
     /// Its `unsafe` in kernel code.
     pub(crate) kernel: Counts,
@@ -937,7 +937,7 @@ pub(crate) fn unsafe_report(
         );
         if c == "bsd" {
             println!(
-                "    of which {} unsafe in {} files are the hardware (sys/bsd/arch, sys/bsd/machine) and the lists and trees (sys/sys/queue.rs, sys/sys/tree.rs, sys/kern/subr_tree.rs) that N2 moves into hal: a move, not a reduction",
+                "    of which {} unsafe in {} files are the hardware (sys/bsd/arch) and the lists and trees (sys/sys/queue.rs, sys/sys/tree.rs, sys/kern/subr_tree.rs) that N2 moves into hal: a move, not a reduction",
                 groups.to_hal.unsafe_n, groups.to_hal.files
             );
         }

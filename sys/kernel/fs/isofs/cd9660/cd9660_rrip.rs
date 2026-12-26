@@ -157,7 +157,7 @@ use sysdefs::fs::mount::MNAMELEN;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::{HOSTNAMELEN, MAXHOSTNAMELEN, with_hostname};
-use crate::fs::bio::{DEV_BSHIFT, bread_whole, brelse};
+use crate::fs::bio::{bread_whole, brelse};
 use crate::fs::buf::BufRef;
 use crate::fs::isofs::cd9660::cd9660_extern::IsoMnt;
 use crate::fs::isofs::cd9660::cd9660_node::{
@@ -176,6 +176,7 @@ use crate::fs::namei::MAXPATHLEN;
 use crate::fs::pod::pod_view;
 use crate::proc::ProcGlue;
 use crate::time::clock::Timespec;
+use sysdefs::base::param::DEV_BSHIFT;
 
 /// The longest chain of continuation areas a walk follows (the user's decision D-N5.8-U1:
 /// 64 areas of a logical block each for one record is beyond any writer; makefs, mkhybrid

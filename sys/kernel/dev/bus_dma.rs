@@ -674,12 +674,12 @@ impl DmaMap for Forgotten {
 }
 
 /// The boot's check of `bus_dma(9)` over the machine's own tag (arm64's `mainbus_dma_tag`,
-/// called by `cpu_configure` once it exists): four pages of DMA memory aligned to their size, loaded raw by maps of
-/// different shapes (coalesced into one segment, split at `maxsegsz` and at a boundary,
-/// refused when the map has too few segments); two pages of kernel memory from an odd
-/// offset through `_dmamap_load`, synced; an mbuf chain through an [`MbufMap`], synced; the
-/// coherent copy's map synced; the tag's memory and its coherent copy's, written and read
-/// back through each sync. Prints `selftest: bus_dma ok (..)` or the first failure.
+/// called by `cpu_configure` once it exists): four pages of DMA memory aligned to their size,
+/// loaded raw by maps of different shapes (coalesced into one segment, split at `maxsegsz`
+/// and at a boundary, refused when the map has too few segments); two pages of kernel
+/// memory from an odd offset through `_dmamap_load`, synced; an mbuf chain through an
+/// [`MbufMap`], synced; the coherent copy's map synced; the tag's memory and its coherent
+/// copy's, written and read back through each sync. Prints `selftest: bus_dma ok (..)` or the first failure.
 #[cfg(any(test, feature = "qemu"))]
 pub fn bus_dma_selftest(tag: DmaRef) {
     use alloc::vec::Vec;

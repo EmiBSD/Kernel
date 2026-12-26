@@ -62,6 +62,15 @@
 //!   (`fs.rs`'s deviations): `ffs_sbupdate` writes 0 in `fs_csp`, `fs_contigdirs` and, with a
 //!   cluster summary, `fs_maxcluster` (fsck ignores them); `ffs_reload` keeps the slots of the
 //!   copy in core as the C restores its pointers.
+//! - An update to read-only finds the files that are mapped to be written too, and frees those
+//!   with no name that it closes by force (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//! - An update to read-only takes the super-block for written (`fs_fmod`) when it sets
+//!   `fs_ronly`, before the write that ends it, and a sync that slept meanwhile leaves both as
+//!   the update set them: the C has a read-only file system with a changed super-block for as
+//!   long as that write sleeps, or for good if it fails, and ffs_sync's panic is for one
+//!   (docs/OPENBSD_BUGS.md, row 1287).
+//! - A reload throws the hashes of the directories away with the inodes that it reads again: the
+//!   C keeps those of the directories as they were (docs/OPENBSD_BUGS.md, row 1284).
 //! - `ffs_mount` looks the device name up in a `Nameidata` of its own (`ndinit` around the
 //!   kernel copy of the name) instead of reinitialising the caller's `ndp`, whose lifetime
 //!   cannot hold a local name (LZ's).
@@ -167,6 +176,7 @@ use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::Ordering;
+use sysdefs::base::param::DEV_BSIZE;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
 use hal::mem::malloc::MArc;
@@ -198,7 +208,7 @@ use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::{SysctlReq, bounded_arr};
 use crate::fs::bio::getblk_whole;
-use crate::fs::bio::{DEV_BSHIFT, bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
+use crate::fs::bio::{bawrite, bread, bread_whole, brelse, bwrite, has_bytes};
 use crate::fs::buf::{B_INVAL, B_NOCACHE, BufRef};
 use crate::fs::export::{ExportGrant, check, vfs_export};
 use crate::fs::init::{rootvp, set_rootvp, set_swapdev_vp};
@@ -207,13 +217,13 @@ use crate::fs::mount::{Mount, Vfsconf, mountlist_insert_tail, vfs_mount_free, vf
 use crate::fs::namei::{FOLLOW, LOOKUP, NiDirp};
 use crate::fs::spec::devsw;
 use crate::fs::subr::{
-    bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_mount_foreach_vnode,
-    vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput, vref, vrele,
+    bdevvp, copy_statfs_info, getnewvnode, vcount, vflush, vfs, vfs_end_writes,
+    vfs_mount_foreach_vnode, vfs_mountedon, vfs_rootmountalloc, vget, vgonel, vinvalbuf, vput,
+    vref, vrele,
 };
 use crate::fs::ufs::ufs::dinode::{
     MAXSYMLINKLEN_UFS1, MAXSYMLINKLEN_UFS2, NDADDR, NIADDR, ROOTINO, Ufs1Dinode, Ufs2Dinode, Ufsino,
 };
-use crate::fs::ufs::ufs::dir::MAXNAMLEN;
 #[cfg(feature = "ffs2")]
 use crate::fs::ufs::ufs::inode::Ufs2Din;
 use crate::fs::ufs::ufs::inode::dinode2_at;
@@ -221,7 +231,9 @@ use crate::fs::ufs::ufs::inode::{
     Dinode, IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, Inode, InodeInit, InodeOps,
     Ufid, Ufs1Din, dinode1_at, size_counts, vtoi,
 };
-use crate::fs::ufs::ufs::quota::{MAXQUOTAS, qsync, quotaoff, ufs_quotactl};
+use crate::fs::ufs::ufs::quota::{qsync, quotaoff, ufs_quotactl};
+#[cfg(feature = "ufs_dirhash")]
+use crate::fs::ufs::ufs::ufs_dirhash::ufsdirhash_free;
 use crate::fs::ufs::ufs::ufs_ihash::{ufs_ihashget, ufs_ihashins};
 use crate::fs::ufs::ufs::ufs_vfsops::{ufs_fhtovp, ufs_init, ufs_root, ufs_start};
 #[cfg(feature = "ffs2")]
@@ -229,20 +241,20 @@ use crate::fs::ufs::ufs::ufsmount::UM_UFS2;
 use crate::fs::ufs::ufs::ufsmount::{UM_UFS1, Ufsmount, UfsmountRef, vfstoufs};
 use crate::fs::vnode::{
     FORCECLOSE, IGNORECLEAN, LK_EXCLUSIVE, LK_NOWAIT, LK_RETRY, SKIPSYSTEM, V_SAVE, VBLK, VNON,
-    VT_UFS, Vnode, WRITECLOSE, vn_lock,
+    VT_UFS, Vnode, vn_lock,
 };
 use crate::fs::vops::{
-    Cred, IoBuf, Nd, VFS_STATFS, VFS_SYNC, Vfs, vop_close, vop_fsync, vop_open, vop_unlock,
+    Cred, IoBuf, Nd, VFS_STATFS, Vfs, vop_close, vop_fsync, vop_open, vop_unlock,
 };
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
 use crate::time::inittodr;
 use crate::time::tc::gettime;
 use crate::vm::pager::MAXBSIZE;
+use sysdefs::base::param::DEV_BSHIFT;
 use sysdefs::dev::disk::DM_OPENBLCK;
-
-/// `DEV_BSIZE`.
-const DEV_BSIZE: i64 = 1 << DEV_BSHIFT;
+use sysdefs::file::dirent::MAXNAMLEN;
+use sysdefs::fs::quota::MAXQUOTAS;
 
 /// `sbtry[]`: possible locations for the super-block.
 pub const SBTRY: [i32; 4] = SBLOCKSEARCH;
@@ -436,18 +448,9 @@ pub fn ffs_mount<G: ProcGlue>(
                 let mut error = Ok(());
 
                 if ronly == 0 && mp.flag() & MNT_RDONLY != 0 {
-                    // Flush any dirty data
-                    let _ = VFS_SYNC(mp, MNT_WAIT, 0, Cred::real(p.ucred()), p);
-
-                    // Get rid of files open for writing.
-                    let mut flags = WRITECLOSE;
-                    if args.is_none() {
-                        flags |= IGNORECLEAN;
-                    }
-                    if mp.flag() & MNT_FORCE != 0 {
-                        flags |= FORCECLOSE;
-                    }
-                    error = ffs_flushfiles(mp, flags, p);
+                    // Flush any dirty data, and get rid of files open for writing.
+                    let clean = if args.is_none() { IGNORECLEAN } else { 0 };
+                    error = vfs_end_writes(mp, p, |flags| ffs_flushfiles(mp, flags | clean, p));
                     mp.set_flag(mp.flag() | MNT_RDONLY);
                     ronly = 1;
                 }
@@ -592,6 +595,7 @@ pub fn ffs_mount<G: ProcGlue>(
                 fs.set_fs_ronly(ronly);
                 fs.set_fs_clean(i8::from(ronly != 0 && fs.fs_flags() & FS_UNCLEAN == 0));
                 if ronly != 0 {
+                    fs.set_fs_fmod(0);
                     fs.contigdirs_free();
                 }
             }
@@ -669,6 +673,9 @@ fn ffs_reload_vnode<G: ProcGlue>(
     }
     ip.i_effnlink.set(ip.dip_nlink());
     brelse(t);
+    // Of the directory as it was (docs/OPENBSD_BUGS.md, row 1284).
+    #[cfg(feature = "ufs_dirhash")]
+    ufsdirhash_free(&ip);
     drop(ip);
     vput(vp);
     Ok(())
@@ -705,7 +712,11 @@ pub fn ffs_reload<G: ProcGlue>(
     // Step 2: re-read superblock from disk.
     let fs = ump.um_fs();
 
-    let (mut t, error) = bread(&devvp.bufs, fs.fs_sblockloc() / DEV_BSIZE, SBSIZE as i32);
+    let (mut t, error) = bread(
+        &devvp.bufs,
+        fs.fs_sblockloc() / (DEV_BSIZE as Daddr),
+        SBSIZE as i32,
+    );
     if let Err(e) = error {
         brelse(t);
         return Err(e);
@@ -994,7 +1005,11 @@ pub fn ffs_mountfs<G: ProcGlue>(
                 brelse(b);
             }
 
-            let (b, error) = bread(&devvp.bufs, i64::from(SBTRY[i]) / DEV_BSIZE, SBSIZE as i32);
+            let (b, error) = bread(
+                &devvp.bufs,
+                i64::from(SBTRY[i]) / (DEV_BSIZE as Daddr),
+                SBSIZE as i32,
+            );
             let b = bp.insert(b);
             if let Err(e) = error {
                 break 'out e;
@@ -1514,8 +1529,10 @@ pub fn ffs_sync<G: ProcGlue>(
     {
         allerror = Err(e);
     }
-    fs.set_fs_clean(clean);
-    fs.set_fs_fmod(fmod);
+    if fs.fs_ronly() == 0 {
+        fs.set_fs_clean(clean);
+        fs.set_fs_fmod(fmod);
+    }
 
     allerror
 }
@@ -1905,7 +1922,7 @@ impl<G: ProcGlue> InodeOps<G> for Ffs<G> {
     /// `iv_truncate`: `ffs_truncate`.
     fn truncate(&self, ip: &Inode<G>, off: Off, flags: i32, cred: Cred<'_>) -> Result<(), Errno> {
         #[cfg(test)]
-        super::testffs::truncate_fails()?;
+        super::testffs::truncate_fails(ip)?;
         ffs_truncate(ip, off, flags, cred)
     }
 
@@ -2269,14 +2286,7 @@ mod tests {
             let d = full(params);
             let edits = super_block_edits(&d, params.ufs2);
             for flags in [0, MNT_RDONLY] {
-                let refused = crafted::sweep(
-                    KIND,
-                    flags | MNT_FORCE,
-                    FILES,
-                    &d,
-                    &edits,
-                    crafted::CONTRADICTIONS,
-                );
+                let refused = crafted::sweep(KIND, flags | MNT_FORCE, FILES, &d, &edits);
                 assert!((100..edits.len() / 2).contains(&refused), "{refused}");
             }
         }
@@ -2298,7 +2308,7 @@ mod tests {
                     crafted::words(&std::format!("cg{cg}+{off}"), at, word, &mut edits);
                 }
             }
-            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits, crafted::CONTRADICTIONS);
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits);
         }
     }
 
@@ -2317,14 +2327,508 @@ mod tests {
                 let what = std::format!("ino{}+{}", off / size, off % size);
                 crafted::words(&what, at + off, word, &mut edits);
             }
-            crafted::sweep(
-                KIND,
-                MNT_FORCE,
-                FILES,
-                &d,
-                &edits,
-                crafted::INODE_CONTRADICTIONS,
-            );
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits);
+        }
+    }
+
+    /// What a test does to the directory `/many` that its hash is older than.
+    #[cfg(feature = "ufs_dirhash")]
+    struct Older {
+        /// The directory's bytes, written over by a file that names its block too.
+        rewrite: fn(&mut [u8]),
+        /// The use of it, once the disk is read again.
+        then: fn(&'static Thread<TestGlue>),
+    }
+
+    #[test]
+    #[cfg(feature = "ufs_dirhash")]
+    fn a_directory_that_changed_under_its_hash_is_searched_without_it() {
+        // docs/OPENBSD_BUGS.md, 1070: "free mismatch" and "not found".
+        use crate::fs::lookup::{namei, ndinit};
+        use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
+        /// Of the directory, and of the file over it.
+        const LEN: usize = 6 * 512;
+        fn each(b: &mut [u8], f: fn(&mut [u8])) {
+            let mut at = 0;
+            while at < b.len() {
+                let reclen = usize::from(u16::from_ne_bytes([b[at + 4], b[at + 5]]));
+                f(&mut b[at..at + reclen]);
+                at += reclen;
+            }
+        }
+        fn create(p: &Thread<TestGlue>, name: &str) {
+            let fd = sys_open(p, up(0, name.as_bytes()), O_RDWR | O_CREAT, 0o644).unwrap();
+            sys_close(p, fd).unwrap();
+            let fd = sys_open(p, up(0, name.as_bytes()), O_RDWR, 0).unwrap();
+            sys_close(p, fd).unwrap();
+        }
+        let cases = [
+            // Each block full, which the hash has room in.
+            Older {
+                rewrite: |b| {
+                    for blk in b.chunks_mut(512) {
+                        each(blk, |e| {
+                            let n = e.len() - 9;
+                            e[7] = n as u8;
+                            e[8..8 + n].iter_mut().for_each(|c| *c = (*c).max(b'0'));
+                        });
+                    }
+                },
+                then: |p| create(p, &std::format!("/many/{:0100}", 1)),
+            },
+            // Other names in it, to be moved for one that needs the room between them.
+            Older {
+                rewrite: |b| {
+                    each(b, |e| {
+                        if e[7] == 60 {
+                            e[8] = b'x';
+                        }
+                    })
+                },
+                then: |p| create(p, &std::format!("/many/{:0125}", 1)),
+            },
+            // Its names are of no file any more.
+            Older {
+                rewrite: |b| {
+                    each(b, |e| {
+                        if e[7] == 60 {
+                            e[..4].fill(0);
+                        }
+                    })
+                },
+                then: |p| {
+                    let name = std::format!("/many/{:060}", 20);
+                    let r = sys_unlink(p, up(0, name.as_bytes()));
+                    assert_eq!(r, Err(Errno::ENOENT));
+                },
+            },
+        ];
+        for &params in FORMATS {
+            let mut d = crafted::with_mounted(KIND, full(params), &|p, _| {
+                sys_mkdir(p, up(0, b"/many"), 0o755).unwrap();
+                for i in 0..40 {
+                    create(p, &std::format!("/many/{i:060}"));
+                }
+                // Room in a block, in two pieces.
+                for i in [16, 18] {
+                    sys_unlink(p, up(0, std::format!("/many/{i:060}").as_bytes())).unwrap();
+                }
+                write_file(p, b"/dup", &[7; LEN]).unwrap();
+            });
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let ino = |name| crafted::entry_ino(&d[root..], name);
+            let (from, many) = inode_at(&d, params.ufs2, ino(b"many"), 0);
+            let to = inode_at(&d, params.ufs2, ino(b"dup"), 0).0;
+            let (base, len) = if params.ufs2 { (112, 8) } else { (40, 4) };
+            d.copy_within(from + base..from + base + len, to + base);
+            for case in &cases {
+                let mut bytes = d[many..many + LEN].to_vec();
+                (case.rewrite)(&mut bytes);
+                crafted::with_mounted(KIND, d.clone(), &|p, _| {
+                    // The hash is made by a lookup.
+                    assert_eq!(
+                        sys_open(p, up(0, b"/many/none"), O_RDONLY, 0),
+                        Err(Errno::ENOENT)
+                    );
+                    let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(b"/many"), p);
+                    namei(&mut nd).unwrap();
+                    let vp = nd.ni_vp.unwrap();
+                    let hashed = || vtoi(vp).i_dirhash.read().is_some();
+                    assert!(hashed());
+                    let _ = vop_unlock(vp);
+                    let fd = sys_open(p, up(0, b"/dup"), O_RDWR, 0).unwrap();
+                    UserPtr::<u8>::new(UBUF).copyout_slice(&bytes).unwrap();
+                    assert_eq!(sys_write(p, fd, UBUF, LEN), Ok(LEN));
+                    sys_fsync(p, fd).unwrap();
+                    sys_close(p, fd).unwrap();
+                    // The directory's buffer leaves the cache, as under any load.
+                    let _ = vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+                    vinvalbuf(vp, V_SAVE, Cred::NOCRED, Some(p), 0, INFSLP).unwrap();
+                    let _ = vop_unlock(vp);
+                    (case.then)(p);
+                    vrele(vp);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_goes_from_an_inode_of_any_link_count() {
+        // docs/OPENBSD_BUGS.md, 1070: "ffs_update: bad link cnt".
+        for &params in FORMATS {
+            let d = full(params);
+            let at = |ino| inode_at(&d, params.ufs2, ino, 0);
+            let ino = |dir, name| crafted::entry_ino(&d[at(dir).1..], name);
+            let dir = ino(2, b"dir");
+            let counts = [
+                ("/", 2),
+                ("/dir", dir),
+                ("/old", ino(2, b"old")),
+                ("/dir/old", ino(dir, b"old")),
+                ("/link5", ino(2, b"link5")),
+            ]
+            .map(|(what, ino)| (what, at(ino).0 + 2));
+            crafted::no_link_goes(KIND, &d, counts[2].1);
+            crafted::sweep_links(KIND, &d, &counts);
+        }
+    }
+
+    #[test]
+    fn a_block_of_pointers_to_itself_is_walked_once() {
+        // docs/OPENBSD_BUGS.md, 1070: at three levels, a step for each block of a file of
+        // terabytes. In the file system, and past its end on a longer device.
+        for &params in FORMATS {
+            let mut disks = Vec::new();
+            let d = full(params);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let old = crafted::entry_ino(&d[root..], b"old");
+            let (base, w) = if params.ufs2 { (112, 8) } else { (40, 4) };
+            let bsize = params.bsize as usize;
+            for levels in 1..=3 {
+                for block in [inode_at(&d, params.ufs2, old, 12).1, d.len()] {
+                    let ino = inode_at(&d, params.ufs2, old, 0).0;
+                    let mut d = d.clone();
+                    d.resize(d.len().max(block + bsize), 0);
+                    let frag = (block / params.fsize as usize).to_ne_bytes();
+                    for at in (block..block + bsize).step_by(w) {
+                        d[at..at + w].copy_from_slice(&frag[..w]);
+                    }
+                    let at = ino + base + w * 12;
+                    d[at..at + 3 * w].fill(0);
+                    let at = at + w * (levels - 1);
+                    d[at..at + w].copy_from_slice(&frag[..w]);
+                    disks.push((std::format!("{levels} levels at {block:#x}"), d));
+                }
+            }
+            crafted::cut_a_loop(KIND, disks);
+        }
+    }
+
+    /// [`KIND`] with every check of a directory's entries (`dirchk`).
+    const CHECKED: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, flags| {
+            crate::fs::ufs::ufs::ufs_lookup::DIRCHK.store(1, Ordering::Relaxed);
+            mount(p, flags)
+        },
+    };
+
+    /// [`KIND`] with every directory hashed.
+    const HASHED: crafted::Kind = crafted::Kind {
+        attach,
+        mount: |p, flags| {
+            // Until the next `attach`.
+            #[cfg(feature = "ufs_dirhash")]
+            crate::fs::ufs::ufs::ufs_dirhash::UFS_MINDIRHASHSIZE.store(512, Ordering::Relaxed);
+            mount(p, flags)
+        },
+    };
+
+    /// Where a disk has the inode `ino`, and where it says that the inode's block `lbn` is, one
+    /// of the 12 it names or the indirect ones after them.
+    fn inode_at(d: &[u8], ufs2: bool, ino: usize, lbn: usize) -> (usize, usize) {
+        let fs = super_block(d, ufs2);
+        let size = (fs.fs_bsize / fs.fs_inopb as i32) as usize;
+        assert_eq!(fs.fs_cgoffset, 0);
+        let (cg, ino) = (ino / fs.fs_ipg as usize, ino % fs.fs_ipg as usize);
+        let at = (cg * fs.fs_fpg as usize + fs.fs_iblkno as usize) * fs.fs_fsize as usize;
+        let at = at + ino * size;
+        let block = if ufs2 {
+            let at = at + 112 + 8 * lbn;
+            i64::from_ne_bytes(d[at..at + 8].try_into().unwrap())
+        } else {
+            let at = at + 40 + 4 * lbn;
+            i64::from(i32::from_ne_bytes(d[at..at + 4].try_into().unwrap()))
+        };
+        (at, (block * i64::from(fs.fs_fsize)) as usize)
+    }
+
+    #[test]
+    fn a_directory_with_any_number_changed_is_used() {
+        // docs/OPENBSD_BUGS.md, 1070 and 1280: the entries of the root and of `/dir`.
+        for &params in FORMATS {
+            let d = full(params);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let dir = crafted::entry_ino(&d[root..], b"dir");
+            let dir = inode_at(&d, params.ufs2, dir, 0).1;
+            let mut edits = Vec::new();
+            crafted::all_words(&d, "/", root..root + 224, &mut edits);
+            crafted::all_words(&d, "/dir", dir..dir + 48, &mut edits);
+            for kind in [KIND, CHECKED, HASHED] {
+                for flags in [MNT_FORCE, MNT_RDONLY] {
+                    crafted::sweep(kind, flags, FILES, &d, &edits);
+                }
+            }
+        }
+    }
+
+    /// `d` with the block `lbn` of the root directory's file `name` free in its group's map.
+    fn free_a_block(d: &mut [u8], ufs2: bool, name: &[u8], lbn: usize) {
+        let fs = super_block(d, ufs2);
+        let fsize = fs.fs_fsize as usize;
+        let root = inode_at(d, ufs2, 2, 0).1;
+        let ino = crafted::entry_ino(&d[root..], name);
+        let frag = inode_at(d, ufs2, ino, lbn).1 / fsize;
+        let fpg = fs.fs_fpg as usize;
+        let cg = (frag / fpg * fpg + fs.fs_cblkno as usize) * fsize;
+        let off = cg + offset_of!(Cg, cg_freeoff);
+        let map = cg + u32::from_ne_bytes(d[off..off + 4].try_into().unwrap()) as usize;
+        for bit in frag % fpg..frag % fpg + fs.fs_frag as usize {
+            assert_eq!(d[map + bit / 8] & 1 << (bit % 8), 0, "in use until now");
+            d[map + bit / 8] |= 1 << (bit % 8);
+        }
+    }
+
+    #[test]
+    fn a_suspend_syncs_a_read_only_one_too() {
+        for &params in FORMATS {
+            crafted::stall_read_only(KIND, full(params));
+        }
+    }
+
+    #[test]
+    fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1283.
+        for &params in FORMATS {
+            crafted::sync_read_only(KIND, full(params));
+        }
+    }
+
+    #[test]
+    fn an_update_that_is_refused_changes_nothing() {
+        // docs/OPENBSD_BUGS.md, 1286: sound in the C.
+        for &params in FORMATS {
+            let left = crafted::update_refused(KIND, full(params));
+            assert_eq!(super_block(&left, params.ufs2).fs_clean, 1);
+        }
+    }
+
+    std::thread_local! {
+        /// What [`beside`] does, once, at the next write that it is for.
+        static BESIDE: core::cell::Cell<Option<fn(&'static Mount<TestGlue>) -> bool>> =
+            const { core::cell::Cell::new(None) };
+        /// The mount of [`beside`].
+        static MOUNT: core::cell::Cell<Option<&'static Mount<TestGlue>>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    /// The disk's strategy, with another process that runs while the transfer's sleeps.
+    fn beside(t: crate::fs::buf::BufRef) {
+        if !t.buf().isset(crate::fs::buf::B_READ)
+            && let (Some(f), Some(mp)) = (BESIDE.get(), MOUNT.get())
+            && f(mp)
+        {
+            BESIDE.set(None);
+        }
+        crate::fs::ufs::ffs::testffs::disk_strategy(t);
+    }
+
+    #[test]
+    fn a_sync_beside_an_update_to_read_only_is_no_panic() {
+        // docs/OPENBSD_BUGS.md, 1287.
+        for &params in FORMATS {
+            crafted::with_mounted(KIND, full(params), &|p, mp| {
+                let ump = vfstoufs(mp);
+                let fs = ump.um_fs();
+                let cred = Cred::real(p.ucred());
+                MOUNT.set(Some(mp));
+                crate::fs::testfs::set_bdev_strategy(Some(beside));
+                // The syncer, while the update writes the super-block.
+                BESIDE.set(Some(|mp| {
+                    let ronly = vfstoufs(mp).um_fs().fs_ronly() != 0;
+                    if ronly {
+                        TestGlue::with_curproc(|p| {
+                            let p = p.unwrap();
+                            ffs_sync(mp, MNT_LAZY, 0, Cred::real(p.ucred()), p).unwrap();
+                        });
+                    }
+                    ronly
+                }));
+                // As an allocation has it.
+                fs.set_fs_fmod(1);
+                assert_eq!(crafted::update(p, mp, MNT_RDONLY), Ok(()));
+                assert!(BESIDE.get().is_none(), "synced");
+                assert_eq!((fs.fs_ronly(), fs.fs_fmod(), fs.fs_clean()), (1, 0, 1));
+                assert_eq!(crafted::update(p, mp, 0), Ok(()));
+
+                // The update, while a sync writes the super-block.
+                fs.set_fs_fmod(1);
+                assert_eq!(fs.fs_clean(), 0);
+                BESIDE.set(Some(|mp| {
+                    let ump = vfstoufs(mp);
+                    let fs = ump.um_fs();
+                    fs.set_fs_ronly(1);
+                    fs.set_fs_clean(1);
+                    fs.set_fs_fmod(0);
+                    true
+                }));
+                ffs_sync(mp, MNT_LAZY, 0, cred, p).unwrap();
+                assert!(BESIDE.get().is_none(), "updated");
+                assert_eq!((fs.fs_ronly(), fs.fs_fmod(), fs.fs_clean()), (1, 0, 1));
+                fs.set_fs_ronly(0);
+                MOUNT.set(None);
+            });
+        }
+    }
+
+    #[test]
+    fn a_symbolic_link_takes_no_size() {
+        // docs/OPENBSD_BUGS.md, 1282.
+        for &params in FORMATS {
+            crafted::size_a_link(KIND, full(params));
+        }
+    }
+
+    #[test]
+    fn no_directory_is_mended_on_a_damaged_one() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        for &params in FORMATS {
+            let mut d = full(params);
+            free_a_block(&mut d, params.ufs2, b"old", 1);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let dir = crafted::entry_ino(&d[root..], b"dir");
+            let size = inode_at(&d, params.ufs2, dir, 0).0 + if params.ufs2 { 16 } else { 8 };
+            crafted::no_size_is_mended(KIND, d, size);
+        }
+    }
+
+    #[test]
+    fn a_mapping_that_stores_keeps_its_file_system_writable() {
+        // docs/OPENBSD_BUGS.md, 1281.
+        for &params in FORMATS {
+            let left = crafted::update_mapped(KIND, full(params));
+            assert_eq!(super_block(&left, params.ufs2).fs_clean, 1);
+        }
+    }
+
+    /// `then` with `/dir`, of forty names, and what says whether it is hashed, which it is.
+    #[cfg(feature = "ufs_dirhash")]
+    fn with_a_hash(
+        then: fn(&'static Thread<TestGlue>, &'static Mount<TestGlue>, &dyn Fn() -> bool),
+    ) {
+        use crate::fs::lookup::{namei, ndinit};
+        use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
+        for &params in FORMATS {
+            crafted::with_mounted(HASHED, full(params), &|p, mp| {
+                for i in 0..40 {
+                    let name = std::format!("/dir/{i:060}");
+                    let fd = sys_open(p, up(0, name.as_bytes()), O_RDWR | O_CREAT, 0o644).unwrap();
+                    sys_close(p, fd).unwrap();
+                }
+                let none = sys_open(p, up(0, b"/dir/none"), O_RDONLY, 0);
+                assert_eq!(none, Err(Errno::ENOENT));
+                let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(b"/dir"), p);
+                namei(&mut nd).unwrap();
+                let vp = nd.ni_vp.unwrap();
+                let _ = vop_unlock(vp);
+                let hashed = || vtoi(vp).i_dirhash.read().is_some();
+                assert!(hashed());
+                then(p, mp, &hashed);
+                vrele(vp);
+            });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ufs_dirhash")]
+    fn a_directory_that_was_not_cut_as_asked_is_hashed_again() {
+        // docs/OPENBSD_BUGS.md, 1070 and 1285.
+        with_a_hash(|p, _, hashed| {
+            for i in 10..40 {
+                let name = std::format!("/dir/{i:060}");
+                sys_unlink(p, up(0, name.as_bytes())).unwrap();
+            }
+            assert!(hashed());
+            super::super::testffs::fail_truncate(Errno::EIO);
+            assert_eq!(sys_mkdir(p, up(0, b"/dir/new"), 0o755), Ok(()));
+            assert!(!hashed());
+            let name = std::format!("/dir/{:060}", 9);
+            assert_eq!(sys_unlink(p, up(0, name.as_bytes())), Ok(()));
+            assert!(hashed());
+        });
+    }
+
+    #[test]
+    fn a_rename_ends_on_a_file_system_that_it_found_damaged() {
+        // docs/OPENBSD_BUGS.md, 1285.
+        for &params in FORMATS {
+            crafted::rename_into_a_damaged_directory(KIND, full(params), &|d| {
+                free_a_block(d, params.ufs2, b"dir", 1);
+            });
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ufs_dirhash")]
+    fn a_reload_leaves_no_hash_of_a_directory_as_it_was() {
+        // docs/OPENBSD_BUGS.md, 1284.
+        with_a_hash(|p, mp, hashed| {
+            assert_eq!(crafted::update(p, mp, MNT_RDONLY), Ok(()));
+            assert!(hashed());
+            assert_eq!(crafted::update(p, mp, MNT_RDONLY | MNT_RELOAD), Ok(()));
+            assert!(!hashed());
+        });
+    }
+
+    #[test]
+    fn a_file_system_found_damaged_takes_no_more_changes_and_stays_unclean() {
+        // docs/OPENBSD_BUGS.md, 1070.
+        for &params in FORMATS {
+            let mut d = full(params);
+            free_a_block(&mut d, params.ufs2, b"old", 1);
+            let left = crafted::damage(KIND, d.clone(), &|p, mp| {
+                let ump = vfstoufs(mp);
+                let fs = ump.um_fs();
+                let update = |flags| crafted::update(p, mp, flags);
+                // `mount -uw` before fsck(8), and `mount -ur`, after which nothing is left to
+                // be written.
+                assert_eq!(update(0), Err(Errno::EROFS));
+                assert_eq!(fs.fs_ronly(), 0);
+                assert_eq!(update(MNT_RDONLY), Ok(()));
+                assert_eq!((fs.fs_ronly(), fs.fs_clean(), fs.fs_fmod()), (1, 0, 0));
+                assert_eq!(update(0), Err(Errno::EROFS));
+                // By force.
+                assert_eq!(update(MNT_FORCE), Ok(()));
+                assert_eq!((fs.fs_ronly(), fs.fs_clean()), (0, 0));
+            });
+            // Without an update too, and found by a `mount -ur`.
+            let same = crafted::damage(KIND, d.clone(), &|_, _| ());
+            let down = crafted::damage_going_down(KIND, d);
+            for d in [left, same, down] {
+                let fs = super_block(&d, params.ufs2);
+                assert_eq!(fs.fs_clean, 0);
+                assert_ne!(fs.fs_flags & FS_UNCLEAN, 0);
+                let (_g, p) = attach(d);
+                assert_eq!(mount(p, 0).err(), Some(Errno::EROFS), "until fsck(8) runs");
+            }
+        }
+    }
+
+    #[test]
+    fn a_map_or_an_indirect_block_with_any_number_changed_is_used() {
+        // docs/OPENBSD_BUGS.md, 1070: the first words of the first group's maps, and the block
+        // pointers behind `/old`'s indirect blocks.
+        for &params in FORMATS {
+            let d = full(params);
+            let fs = super_block(&d, params.ufs2);
+            let mut edits = Vec::new();
+            let cg = fs.fs_cblkno as usize * fs.fs_fsize as usize;
+            let off = |of: usize| {
+                let at = cg + of;
+                cg + u32::from_ne_bytes(d[at..at + 4].try_into().unwrap()) as usize
+            };
+            let inodes = off(offset_of!(Cg, cg_iusedoff));
+            let blocks = off(offset_of!(Cg, cg_freeoff));
+            crafted::all_words(&d, "inodes", inodes..inodes + 8, &mut edits);
+            crafted::all_words(&d, "blocks", blocks..blocks + 128, &mut edits);
+            let root = inode_at(&d, params.ufs2, 2, 0).1;
+            let old = crafted::entry_ino(&d[root..], b"old");
+            for lbn in [12, 13] {
+                let at = inode_at(&d, params.ufs2, old, lbn).1;
+                assert_ne!(at, 0);
+                crafted::all_words(&d, &std::format!("indirect {lbn}"), at..at + 32, &mut edits);
+            }
+            crafted::sweep(KIND, MNT_FORCE, FILES, &d, &edits);
         }
     }
 
@@ -2335,7 +2839,7 @@ mod tests {
             let d = full(params);
             let edits = crafted::cut_edits(&d);
             for flags in [MNT_FORCE, MNT_RDONLY] {
-                crafted::sweep(KIND, flags, FILES, &d, &edits, crafted::CONTRADICTIONS);
+                crafted::sweep(KIND, flags, FILES, &d, &edits);
             }
         }
     }
@@ -2478,7 +2982,7 @@ mod tests {
         // docs/OPENBSD_BUGS.md, 1072.
         for &params in FORMATS {
             let (_g, p, mp) = setup(Image::new(params).finish());
-            let sb = sbloc(params.ufs2) as Daddr / DEV_BSIZE;
+            let sb = sbloc(params.ufs2) as Daddr / (DEV_BSIZE as Daddr);
             fail_block(Some(sb));
             assert_eq!(
                 ffs_unmount(mp, MNT_FORCE, p),
@@ -2634,7 +3138,7 @@ mod tests {
             let sb = written_super_block(&ump);
             assert_eq!(&d[at..at + sb.len()], &sb[..]);
             assert_eq!(super_block(&d, params.ufs2).fs_clean, 0);
-            let cs = (fsbtodb(fs, fs.fs_csaddr()) * DEV_BSIZE) as usize;
+            let cs = (fsbtodb(fs, fs.fs_csaddr()) * (DEV_BSIZE as Daddr)) as usize;
             let mut sums = vec![0u8; fs.csum_len()];
             fs.read_csum_bytes(0, &mut sums);
             assert_eq!(&d[cs..cs + sums.len()], &sums[..]);
@@ -2805,7 +3309,7 @@ mod tests {
                 let off = offset_of!(Fs, fs_ffs1_cstotal.cs_nffree);
                 poke(&mut img, false, off, &(v as i32).to_ne_bytes());
             }
-            let cs = (fsbtodb(fs, fs.fs_csaddr()) * DEV_BSIZE) as usize + 12;
+            let cs = (fsbtodb(fs, fs.fs_csaddr()) * (DEV_BSIZE as Daddr)) as usize + 12;
             img[cs..cs + 4].copy_from_slice(&(cs0 + 1).to_ne_bytes());
             set_disk(img);
 
@@ -3030,7 +3534,7 @@ mod tests {
             if params.ufs2 {
                 // FFS2's lazily initialised inode blocks: past cg 0's cg_initediblk.
                 let fsb = fs.um_fs();
-                let at = (fsbtodb(fsb, cgtod(fsb, 0)) * DEV_BSIZE) as usize;
+                let at = (fsbtodb(fsb, cgtod(fsb, 0)) * (DEV_BSIZE as Daddr)) as usize;
                 let mut d = disk();
                 let initediblk =
                     CgView::new(&mut d[at..at + fsb.fs_cgsize() as usize]).cg_initediblk();

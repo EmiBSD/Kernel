@@ -329,12 +329,11 @@ use crate::net::mbuf::{
 use crate::net::mbuf2::{m_tag_get, m_tag_prepend};
 use crate::net::proto::SockaddrView;
 use crate::proc::{ProcGlue, Thread};
-use crate::sig::sigio::{
-    SigioRef, TIOCGPGRP, TIOCSPGRP, pgsigio, sigio_free, sigio_getown, sigio_setown,
-};
+use crate::sig::sigio::{SigioRef, pgsigio, sigio_free, sigio_getown, sigio_setown};
 use crate::time::clock::{Timeval, sec_to_nsec};
 use crate::time::tc::{microtime, nsecuptime};
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
+use sysdefs::dev::termios::{TIOCGPGRP, TIOCSPGRP};
 
 /// `MALLOC_MAX` (`<sys/malloc.h>`): the largest `malloc(9)` request, `net.bpf.maxbufsize`'s
 /// upper bound.

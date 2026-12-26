@@ -68,6 +68,11 @@
 //!   until then `ffs_vinit` refuses a fifo with `EOPNOTSUPP`, as a kernel without `FIFO`
 //!   does.
 //! - `pool_put(&namei_pool, cnp->cn_pnbuf)` is [`pnbuf_free`].
+//! - The times of what was changed before a file system was found damaged are still set, a
+//!   read's no more (`Mount::is_damaged`; docs/OPENBSD_BUGS.md, row 1070). A name or a
+//!   directory does not go from an inode that has no link to lose (`ufs_has_links`).
+//! - A size asked of a symbolic link is `EINVAL` ([`ufs_setattr`]): only an NFS client asks it,
+//!   and the C truncates the link, or panics (docs/OPENBSD_BUGS.md, row 1282).
 //! - Credentials that the C dereferences (`cred->cr_uid`) go through [`ucred`], which panics
 //!   on `NOCRED`/`FSCRED`, where the C would follow a bad pointer.
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_rmdir` is under feature `ufs_dirhash`.
@@ -92,7 +97,9 @@
 //!     ([`rename_target`]): a chmod(2) or a chflags(2) of that directory is the call's error
 //!     with nothing done, or waits for the call. The C asks when both names are on the disk,
 //!     and leaves both. What can still end step 3 is an I/O error, a mount(2) that makes the
-//!     file system read-only, or root's chown(2) of a plain file in a sticky directory;
+//!     file system read-only, or root's chown(2) of a plain file in a sticky directory: a file
+//!     system that is found damaged when the new name is written, and is read-only from then on,
+//!     does not (`rename_is_written`, row 1285);
 //!   - the root of a file system mounted in the source's directory is `EINVAL`, after what the C
 //!     asks of the target and of the source;
 //!   - a directory that was replaced and cannot be emptied is the call's error, as in the C,
@@ -200,6 +207,7 @@ use super::ufs_lookup::{
     buf_alloc, bufatoff, ufs_checkpath, ufs_dirempty, ufs_direnter, ufs_dirremove, ufs_dirrewrite,
     ufs_lookup, ufs_makedirentry, ufs_sticky, vmount,
 };
+use super::ufsmount::ufs_has_links;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::base::sysctl::SECURELEVEL;
@@ -217,7 +225,7 @@ use crate::fs::default;
 use crate::fs::lockf::lf_advlock;
 use crate::fs::lookup::{opt_eq, vfs_rename_lock, vfs_rename_source, vfs_rename_target_with};
 use crate::fs::mount::vfs_rename_enter;
-use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, SAVESTART};
+use crate::fs::namei::{Componentname, ISDOTDOT, MAXPATHLEN, RENAMED, SAVESTART};
 use crate::fs::spec::{spec_close, spec_read, spec_write};
 use crate::fs::subr::{vaccess, vgone, vnoperm, vput, vref, vrele};
 #[cfg(feature = "ext2fs")]
@@ -380,11 +388,16 @@ pub fn ufs_itimes<G: ProcGlue>(vp: &'static Vnode<G>) {
 /// [`ufs_itimes`] of the inode `ip` of `vp` a caller holds already (`ufs_getattr`,
 /// `ufs_setattr`: one handle per operation, as the C's one `VTOI`).
 pub(in crate::fs::ufs) fn itimes<G: ProcGlue>(vp: &'static Vnode<G>, ip: &Inode<G>) {
+    let mp = vmount(vp);
+    if mp.is_damaged() {
+        // What was changed until now has its times; a read leaves none (row 1070).
+        ip.clr_flag(IN_ACCESS);
+    }
     if ip.i_flag.get() & (IN_ACCESS | IN_CHANGE | IN_UPDATE) == 0 {
         return;
     }
 
-    if !rdonly(vp) {
+    if mp.takes_updates() {
         #[cfg(feature = "ext2fs")]
         if is_ext2_vnode(vp) {
             ext2fs_itimes(ip);
@@ -560,7 +573,7 @@ pub fn ufs_getattr<G: ProcGlue>(vp: &'static Vnode<G>, vap: &mut Vattr) -> Resul
         VCHR => crate::vm::pager::MAXBSIZE as i64,
         _ => i64::from(vmount(vp).iosize()),
     };
-    vap.va_bytes = (ip.dip_blocks() as u64) << crate::fs::bio::DEV_BSHIFT;
+    vap.va_bytes = (ip.dip_blocks() as u64) << sysdefs::base::param::DEV_BSHIFT;
     vap.va_type = vp.vtype();
     vap.va_filerev = ip.i_modrev.get();
     Ok(())
@@ -646,6 +659,8 @@ fn ufs_setattr_at<G: ProcGlue>(
         match vp.vtype() {
             VDIR => return Err(Errno::EISDIR),
             VLNK | VREG if rdonly(vp) => return Err(Errno::EROFS),
+            // Not in the C (docs/OPENBSD_BUGS.md, row 1282).
+            VLNK => return Err(Errno::EINVAL),
             _ => {}
         }
         ip.vtbl().truncate(&ip, vap.va_size as i64, 0, cred)?;
@@ -1140,9 +1155,12 @@ fn rename_source<G: ProcGlue>(
 
     let ip = vtoi(fvp);
     let done = 'checks: {
-        // The name is there, and its inode is not (a damaged disk).
-        if ip.i_effnlink.get() == 0 {
+        // Removed since it was looked up, by a name that is not looked up again.
+        if dots && ip.i_effnlink.get() == 0 {
             break 'checks Err(Errno::ENOENT);
+        }
+        if let Err(e) = ufs_has_links(&ip) {
+            break 'checks Err(e);
         }
         if ip.dip_nlink() as Nlink >= LINK_MAX {
             break 'checks Err(Errno::EMLINK);
@@ -1230,7 +1248,7 @@ fn rename_target<G: ProcGlue>(
     }
 
     // tdvp and tvp locked, and the source
-    if let Err(e) = rename_source_access(ip, fdvp, fcnp)
+    if let Err(e) = rename_source_access(ip, fdvp, fcnp, newparent)
         .and_then(|()| rename_enter(ip, tdvp, tvp, tcnp, newparent))
     {
         for &vp in source {
@@ -1264,15 +1282,20 @@ fn rename_target<G: ProcGlue>(
 
 /// Whether step 3 may remove the source's name, asked before anything of the target is written:
 /// what the lookup of a name to delete asks of its directory, `fdvp`, whose flags were last read
-/// before it was unlocked. `fdvp` is locked, and stays locked until that name is removed, so the
+/// before it was unlocked, and that `fdvp` has a link to lose with a directory that leaves it for
+/// `newparent`. `fdvp` is locked, and stays locked until that name is removed, so the
 /// answer holds. A plain file is not locked, and in a sticky directory its owner may still
 /// change (chown(2) by root).
 fn rename_source_access<G: ProcGlue>(
     ip: &Inode<G>,
     fdvp: &'static Vnode<G>,
     fcnp: &Cn<'_, G>,
+    newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
     let dp = vtoi(fdvp);
+    if newparent.is_some() {
+        ufs_has_links(&dp)?;
+    }
     vop_access(fdvp, VEXEC, fcnp.cn_cred, fcnp.proc())?;
     if vmount(fdvp).flag() & MNT_RDONLY != 0 {
         return Err(Errno::EROFS);
@@ -1386,6 +1409,9 @@ fn rename_enter<G: ProcGlue>(
         return Err(Errno::EISDIR);
     }
 
+    if doingdirectory && newparent.is_none() {
+        ufs_has_links(&dp)?;
+    }
     let isrmdir = match newparent {
         Some(ino) => ino as i32,
         None => i32::from(doingdirectory),
@@ -1417,6 +1443,7 @@ fn rename_unlink<G: ProcGlue>(
     newparent: Option<Ufsino>,
 ) -> Result<(), Errno> {
     let doingdirectory = ip.dip_mode() & IFMT == IFDIR;
+    fcnp.cn_flags |= RENAMED;
     let done = match vfs_rename_source(fdvp, fvp, fcnp) {
         Ok(()) => {
             // If the source is a directory with a new parent, the link count of the old
@@ -1628,6 +1655,9 @@ pub fn ufs_rmdir<G: ProcGlue>(
         }
         if dp.dip_flags() & APPEND != 0 || ip.dip_flags() & (IMMUTABLE | APPEND) != 0 {
             break 'out Err(Errno::EPERM);
+        }
+        if let Err(e) = ufs_has_links(&dp) {
+            break 'out Err(e);
         }
         // Delete reference to directory before purging inode. If we crash in between, the
         // directory will be reattached to lost+found,
@@ -2740,11 +2770,44 @@ mod tests {
         races::check_mount_point(&w, Errno::EINVAL);
         races::check_rmdir_dotdot(&w);
         races::check_cycle(&w, races::ufs_dotdot);
-        races::check_not_emptied(&w, Errno::EIO, || testffs::fail_truncate(Errno::EIO));
+        races::check_not_emptied(&w, Errno::EIO, &["/d/b", "/e/b"], || {
+            testffs::fail_truncate(Errno::EIO)
+        });
         races::check_entry_not_written(&w, 40, testffs::fail_block);
         w.end();
         testffs::unmount_root(p, mp);
         newfs::check(&testffs::disk(), false);
+    }
+
+    #[test]
+    fn a_name_that_is_written_is_no_error_when_its_directory_is_not_cut() {
+        // docs/OPENBSD_BUGS.md, 1285.
+        use crate::fs::testfs::races;
+        use crate::fs::ufs::ffs::testffs::{self, newfs};
+        for call in races::CUTS {
+            for damage in [false, true] {
+                let (_g, p) = testffs::attach(newfs::Image::new(newfs::FFS1_4M).finish());
+                let mp = testffs::mount_root(p, 0);
+                let w = races::World::new(p, mp);
+                let broken = || match damage {
+                    true => testffs::damage_truncate(),
+                    false => testffs::fail_truncate(Errno::EIO),
+                };
+                races::check_not_cut(&w, call, broken, damage);
+                w.end();
+                testffs::unmount_root(p, mp);
+                newfs::check(&testffs::disk(), false);
+            }
+        }
+        // Nor does the rename end before its last step when a replaced directory is not emptied.
+        for to in ["/d/b", "/e/b"] {
+            let (_g, p) = testffs::attach(newfs::Image::new(newfs::FFS1_4M).finish());
+            let mp = testffs::mount_root(p, 0);
+            let w = races::World::new(p, mp);
+            races::check_not_emptied(&w, Errno::EIO, &[to], testffs::damage_truncate);
+            w.end();
+            testffs::unmount_root(p, mp);
+        }
     }
 
     #[test]

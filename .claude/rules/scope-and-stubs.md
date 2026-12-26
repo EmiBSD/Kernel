@@ -62,8 +62,8 @@ LZ ports OpenBSD incrementally, and this tree inherits its gaps. These rules kee
     (`lineage.md`); `cargo xtask lz check` compares them with the C at the OpenBSD pin.
   - A module with `license = "none"`, an `[[extra]]` without `upstream`, and every `.rs`
     outside `lineage.toml`
-    (crate roots, `mod.rs`, `sys/bsd/machine/`, `sys/bsd/stand/`, `sys/boot/{loader,efi}/`,
-    `sys/bsd/arch/host/`, `tools/`): the
+    (crate roots, `mod.rs`, `sys/bsd/stand/`, `sys/boot/{loader,efi}/`,
+    `tools/`): the
     author's block is the only block of the zone, and the zone is the file's first.
   - New files carry it from their first commit; generated files carry it from the generator
     (`gen-syscalls`). The canonical text is `AUTHOR_BLOCK` in `tools/xtask/src/layout.rs`;

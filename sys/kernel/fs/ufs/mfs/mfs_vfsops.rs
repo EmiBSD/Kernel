@@ -64,6 +64,8 @@
 //! - `mfs_minor` is an atomic; `mfs_args` is `sysdefs::fs::mount::MfsArgs`, read from the kernel
 //!   copy of the arguments. A new mount whose arguments are missing (the C's NULL `data`)
 //!   answers `EINVAL` where the C dereferences it (only an in-kernel caller passes none).
+//! - An update to read-only writes what is pending and finds the files that are mapped to be
+//!   written too (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
 //! - `EXPORTMFS` (the update that only changes the export list) is not configured: an update
 //!   with no device name does nothing, as in the C without it.
 //! - `mfs_start`'s `p_siglist` update clears the signal's bit only when a signal was taken: a
@@ -113,7 +115,7 @@ use super::mfsnode::{Mfsnode, vtomfs};
 use crate::assert::kpanic;
 use crate::fs::export::ExportGrant;
 use crate::fs::mount::{Mount, Vfsconf, vfs_busy};
-use crate::fs::subr::{checkalias, getnewvnode, vfs, vrele};
+use crate::fs::subr::{checkalias, getnewvnode, vfs, vfs_end_writes, vrele};
 use crate::fs::syscalls::dounmount;
 use crate::fs::ufs::ffs::ffs_vfsops::{
     ffs_fhtovp, ffs_flushfiles, ffs_init, ffs_mountfs, ffs_statfs, ffs_sync, ffs_sysctl,
@@ -123,7 +125,7 @@ use crate::fs::ufs::ffs::fs::Fs;
 use crate::fs::ufs::ufs::quota::ufs_quotactl;
 use crate::fs::ufs::ufs::ufs_vfsops::ufs_root;
 use crate::fs::ufs::ufs::ufsmount::vfstoufs;
-use crate::fs::vnode::{FORCECLOSE, VBLK, VT_MFS, Vnode, WRITECLOSE};
+use crate::fs::vnode::{VBLK, VT_MFS, Vnode};
 use crate::fs::vops::{Cred, Nd, Vfs};
 use crate::net::mbuf::Mbuf;
 use crate::proc::{ProcGlue, Thread};
@@ -158,11 +160,7 @@ pub fn mfs_mount<G: ProcGlue>(
         let ump = vfstoufs(mp);
         let fs = ump.um_fs();
         if fs.fs_ronly() == 0 && mp.flag() & MNT_RDONLY != 0 {
-            let mut flags = WRITECLOSE;
-            if mp.flag() & MNT_FORCE != 0 {
-                flags |= FORCECLOSE;
-            }
-            ffs_flushfiles(mp, flags, p)?;
+            vfs_end_writes(mp, p, |flags| ffs_flushfiles(mp, flags, p))?;
         }
         if fs.fs_ronly() != 0 && mp.flag() & MNT_WANTRDWR != 0 {
             fs.set_fs_ronly(0);

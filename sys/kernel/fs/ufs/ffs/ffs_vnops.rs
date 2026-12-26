@@ -59,6 +59,10 @@
 //! ## Deviations
 //! - A block that the disk's end cuts is read as far as its buffer goes, where the C copies out
 //!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
+//! - A file of a type that nobody writes to, which only a damaged inode has, answers `EIO`
+//!   where the C panics ("ffs_write: type"), and nothing is written to a file system that was
+//!   found damaged, but the quota files' records, which the kernel keeps in step with what it
+//!   gives back ([`ufs_contradiction`], docs/OPENBSD_BUGS.md, row 1070).
 //! - `option FIFO` is in GENERIC but `miscfs/fifofs` is not ported: `ffs_fifovops` and
 //!   `ffsfifo_reclaim` come with it, and `ffs_vinit` refuses fifos meanwhile
 //!   (`ffs_subr.rs`).
@@ -115,8 +119,9 @@ use crate::fs::ufs::ufs::dinode::{ISGID, ISUID, NIADDR};
 use crate::fs::ufs::ufs::inode::{IN_ACCESS, IN_CHANGE, IN_UPDATE, vtoi};
 use crate::fs::ufs::ufs::ufs_lookup::buf_alloc;
 use crate::fs::ufs::ufs::ufs_vnops::UfsFs;
+use crate::fs::ufs::ufs::ufsmount::{ufs_contradiction, ufs_undamaged};
 use crate::fs::vnode::{
-    IO_APPEND, IO_NOCACHE, IO_SYNC, IO_UNIT, VDIR, VLNK, VN_KNOTE, VREG, Vnode,
+    IO_APPEND, IO_NOCACHE, IO_SYNC, IO_UNIT, VDIR, VLNK, VN_KNOTE, VREG, VSYSTEM, Vnode,
 };
 use crate::fs::vnops::vn_fsizechk;
 use crate::fs::vops::Cred;
@@ -179,7 +184,10 @@ pub fn ffs_read<G: ProcGlue>(
                 kpanic(format_args!("ffs_read: short symlink"));
             }
         } else if vp.vtype() != VREG && vp.vtype() != VDIR {
-            kpanic(format_args!("ffs_read: type {}", vp.vtype() as i32));
+            return Err(ufs_contradiction(
+                &ip,
+                format_args!("inode {} is of no type", ip.i_number),
+            ));
         }
     }
     let fs = ip.i_fs();
@@ -275,6 +283,10 @@ pub fn ffs_write<G: ProcGlue>(
         return Ok(());
     }
 
+    if vp.flag() & VSYSTEM == 0 {
+        ufs_undamaged(&ip)?;
+    }
+
     match vp.vtype() {
         VREG => {
             if ioflag & IO_APPEND != 0 {
@@ -290,7 +302,12 @@ pub fn ffs_write<G: ProcGlue>(
                 kpanic(format_args!("ffs_write: nonsync dir write"));
             }
         }
-        t => kpanic(format_args!("ffs_write: type {}", t as i32)),
+        _ => {
+            return Err(ufs_contradiction(
+                &ip,
+                format_args!("inode {} is of no type", ip.i_number),
+            ));
+        }
     }
 
     let fs = ip.i_fs();
@@ -517,7 +534,7 @@ mod tests {
     use crate::fs::vops::VFS_VGET;
     use crate::proc::cred::Ucred;
 
-    const DEV_BSIZE: usize = 512;
+    use sysdefs::base::param::DEV_BSIZE;
 
     /// The image: FFS2's with `option FFS2`, FFS1's without (ffs_mountfs refuses an FFS2
     /// super-block without it, as the C's ffs_validate does).

@@ -739,8 +739,8 @@ adds an operation the C's switch lacks.
 | rnd(4)'s `randomread_filtops` and `randomwrite_filtops`, and `cdevsw[45]` | `sys/event.h`, `sys/conf.h` | `Filter<G>` (`RandomRead`, `RandomWrite`; the tables `RndFiltops<G>::READ` and `WRITE`); the switch's row is the native `RandomDev<G>` since N8.8b | N7.13 | done (the switch's row in N8.8b) |
 
 Not traits: the per-architecture backends of `hal` (the pmaps, `bus_space`, `cpu_switch`) are
-`cfg`, one implementation per machine; only the host double needs a trait, and `MachineExec`,
-`MachineParam`, `VmParam` already are. `struct emul` and `execsw`'s emulation hooks are gone
+`cfg`, one implementation per machine; only the host double needs one, chosen as
+`hal::arch::current`. `struct emul` and `execsw`'s emulation hooks are gone
 from the C at the pin.
 
 **The sketches.** `Errno` results, slices and owned handles at the API; the `void *` argument

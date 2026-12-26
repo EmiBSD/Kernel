@@ -174,7 +174,8 @@ use crate::proc::{
     SINGLE_UNWIND, SONPROC, SRUN, SSLEEP, SSTOP, Thread, pgfind, prfind, tfind_user_pinned,
     zombiefind,
 };
-use crate::sched::{self, NOWAKE, NZERO, PUSER};
+use crate::sched::{self, NOWAKE, PUSER};
+use sysdefs::base::syslimits::NZERO;
 
 /// `NSIG` as an array length.
 const NSIG_LEN: usize = NSIG as usize;
@@ -1389,7 +1390,7 @@ pub fn ptsignal_locked<G: ProcGlue>(
         } else {
             action = SIG_DFL;
 
-            if prop & SA_KILL != 0 && u32::from(pr.ps_nice.get()) > NZERO {
+            if prop & SA_KILL != 0 && u32::from(pr.ps_nice.get()) > NZERO as u32 {
                 pr.ps_nice.set(NZERO as u8);
             }
 
@@ -1505,7 +1506,7 @@ pub fn ptsignal_locked<G: ProcGlue>(
                     action = altaction;
 
                     if action == SIG_DFL {
-                        if prop & SA_KILL != 0 && u32::from(pr.ps_nice.get()) > NZERO {
+                        if prop & SA_KILL != 0 && u32::from(pr.ps_nice.get()) > NZERO as u32 {
                             pr.ps_nice.set(NZERO as u8);
                         }
 

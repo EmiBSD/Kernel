@@ -466,8 +466,8 @@ struct Marks {
 }
 
 /// The failure messages: the pool's first, two, then the pmemrange's three, then the CPU's,
-/// then the uvm phase's five.
-static MPSTRESS_MSG: [&str; 11] = [
+/// then the uvm phase's six.
+static MPSTRESS_MSG: [&str; 12] = [
     "pool_get(PR_WAITOK) returned nothing",
     "a pool item's contents changed while it was out",
     "a page list's page is outside its constraint or misaligned",
@@ -479,6 +479,7 @@ static MPSTRESS_MSG: [&str; 11] = [
     "an anonymous page is not mapped where it was faulted in, or does not hold its tag",
     "uvm_fault on the shared anonymous map failed",
     "the shared anonymous map (or a thread's slice of it) could not be mapped",
+    "uvm_pagealloc failed",
 ];
 
 /// Records the first failure.
@@ -833,7 +834,7 @@ fn mpstress_uvm_phase(me: usize, rand: &mut u64) {
         return;
     };
     let Some(own) = uvm_pagealloc(Owner::None, 0, 0) else {
-        mpstress_fail(8);
+        mpstress_fail(11);
         return;
     };
     mpstress_uvm_rounds(me, rand, &vm, own);

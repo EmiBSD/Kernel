@@ -132,6 +132,7 @@ use hal::vm::param::{ptoa, round_page, trunc_page};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::syslimits::NZERO;
 use sysdefs::base::types::Rlim;
 use sysdefs::fs::mount::MNT_ROOTFS;
 use sysdefs::proc::reboot::{RB_GOODRANDOM, RB_SINGLE};
@@ -173,7 +174,7 @@ use crate::proc::{
     FORK_FORK, MAXPROCESS, MAXTHREAD, P_SYSTEM, PS_SYSTEM, PgrpRef, ProcGlue, Process, SONPROC,
     SessionRef, Thread,
 };
-use crate::sched::{KernelSleep, NZERO, tsleep_nsec, wakeup_n};
+use crate::sched::{KernelSleep, tsleep_nsec, wakeup_n};
 use crate::sig::{SigactsRef, siginit, signal_init};
 use crate::time::clockintr::clockqueue_init;
 use crate::trap::KernelTrap;

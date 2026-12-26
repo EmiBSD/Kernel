@@ -632,7 +632,7 @@ pub(crate) mod tests {
         assert!(constty::<Kg>().is_some());
 
         // Closed: tputchar answers -1, constty goes and the same character is the console's.
-        tp.t_state_clr(crate::tty::TS_ISOPEN);
+        tp.t_state_clr(sysdefs::dev::tty::TS_ISOPEN);
         vprintf::<Kg>(format_args!("gone"));
         assert!(constty::<Kg>().is_none());
         assert_eq!(printed(), b"gone");

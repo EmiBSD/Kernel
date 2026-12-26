@@ -114,5 +114,25 @@ mod tests {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
         }
     }
+
+    /// `<machine/_types.h>`'s two numbers that `<machine/param.h>` gives names of its own; the
+    /// file that holds them is LZ's as it was, so they are checked here.
+    #[test]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
+    fn the_stack_alignment_and_the_page_shift_match_types_h() {
+        use super::super::_types::{_MAX_PAGE_SHIFT, _STACKALIGNBYTES};
+        let defs = crate::reftest::defines("sys/arch/arm64/include/_types.h");
+        for (name, value) in [
+            ("_STACKALIGNBYTES", _STACKALIGNBYTES),
+            ("_MAX_PAGE_SHIFT", _MAX_PAGE_SHIFT),
+        ] {
+            assert_eq!(
+                crate::reftest::int(&defs, name),
+                Some(value as i64),
+                "{name}"
+            );
+        }
+        assert_eq!(_MAX_PAGE_SHIFT, PAGE_SHIFT);
+    }
 }
 /* </TESTS> */

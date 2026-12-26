@@ -182,6 +182,7 @@
 use core::any::Any;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use sysdefs::netinet::ip_icmp::ICMP_CKSUM_OFFSET;
 
 use hal::cpu::intr::{IPL_NET, splraise};
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
@@ -261,8 +262,6 @@ const IP_SUM_OFFSET: usize = 10;
 const TCPHDR_TH_SUM: usize = 16;
 /// `offsetof(struct udphdr, uh_sum)`.
 const UDPHDR_UH_SUM: usize = 6;
-/// `offsetof(struct icmp, icmp_cksum)`.
-const ICMP_CKSUM_OFFSET: usize = 2;
 /// `sizeof(struct rl_desc)`.
 const DESC: usize = size_of::<RlDesc>();
 

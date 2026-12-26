@@ -98,13 +98,12 @@ use core::sync::atomic::Ordering;
 use hal::sync::klock;
 use hal::user::UserPtr;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::syslimits::NGROUPS_MAX;
+use sysdefs::base::syslimits::{_MAXCOMLEN, LOGIN_NAME_MAX, NGROUPS_MAX};
 use sysdefs::base::types::{Gid, Pid, Uid};
 
 use crate::proc::cred::{CredRef, Ucred, crset};
 use crate::proc::{
-    _MAXCOMLEN, LOGIN_NAME_MAX, PS_EXEC, PS_SUGID, PS_SUGIDEXEC, PS_TRACED, ProcGlue, Process,
-    THREAD_PID_OFFSET, Thread,
+    PS_EXEC, PS_SUGID, PS_SUGIDEXEC, PS_TRACED, ProcGlue, Process, THREAD_PID_OFFSET, Thread,
 };
 
 pub use crate::proc::suser;

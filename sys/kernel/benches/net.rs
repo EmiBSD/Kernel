@@ -4644,7 +4644,7 @@ const ND6_ROWS: [&str; 2] = ["nd6.resolve.hit", "nd6.resolve.miss"];
 /// The ND rows (N6.5b): see the file's documentation.
 fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::sync::netlock::NetHeld;
-    use kernel::net::if_::{SIOCAIFADDR_IN6, if_attach, if_test_reset};
+    use kernel::net::if_::{if_attach, if_test_reset};
     use kernel::net::if_ethersubr::{Arpcom, ether_ifattach};
     use kernel::net::route::{RT_RESOLVE, rtalloc};
     use kernel::netinet6::nd6::{nd6_init, nd6_resolve, nd6_test_reset};
@@ -4655,6 +4655,7 @@ fn nd6_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     };
     use sysdefs::netinet6::in6::{In6Addr, SockaddrIn6};
     use sysdefs::netinet6::in6_var::In6Aliasreq;
+    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
     use sysdefs::netinet6::nd6::ND6_INFINITE_LIFETIME;
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0xbb, 0x00, 0x01];
@@ -4812,7 +4813,7 @@ const INET6_OUTPUT_ROWS: [&str; 1] = ["ip6.output.lo"];
 /// The IPv6 output row (N6.5c): see the file's documentation.
 fn inet6_output_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::sync::netlock::NetHeld;
-    use kernel::net::if_::{SIOCAIFADDR_IN6, if_test_reset};
+    use kernel::net::if_::if_test_reset;
     use kernel::net::if_loop::{LOOP_CLONER, loop_clone_create};
     use kernel::net::ifq::ifiq_test_take;
     use kernel::net::mbuf::{m_devget, ml_dequeue};
@@ -4821,6 +4822,7 @@ fn inet6_output_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, 
     use kernel::netinet6::ip6_var::Ip6Pktopts;
     use sysdefs::netinet6::in6::{IN6MASK128, In6Addr, SockaddrIn6};
     use sysdefs::netinet6::in6_var::In6Aliasreq;
+    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
     use sysdefs::netinet6::nd6::ND6_INFINITE_LIFETIME;
 
     if !INET6_OUTPUT_ROWS.iter().any(|n| wanted(n)) {
@@ -4949,7 +4951,7 @@ fn loop6_packet(nxt: u8, rest: &[u8]) -> Vec<u8> {
 /// The IPv6 input rows (N6.5d): see the file's documentation.
 fn inet6_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use hal::sync::netlock::NetHeld;
-    use kernel::net::if_::{SIOCAIFADDR_IN6, if_test_reset};
+    use kernel::net::if_::if_test_reset;
     use kernel::net::if_loop::{LOOP_CLONER, loop_clone_create};
     use kernel::net::if_var::Netstack;
     use kernel::net::mbuf::m_devget;
@@ -4957,6 +4959,7 @@ fn inet6_input_rows(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f
     use sysdefs::netinet::in_::{IPPROTO_FRAGMENT, IPPROTO_UDP};
     use sysdefs::netinet6::in6::{IN6MASK128, In6Addr, SockaddrIn6};
     use sysdefs::netinet6::in6_var::In6Aliasreq;
+    use sysdefs::netinet6::in6_var::SIOCAIFADDR_IN6;
     use sysdefs::netinet6::nd6::ND6_INFINITE_LIFETIME;
 
     if !INET6_INPUT_ROWS.iter().any(|n| wanted(n)) {

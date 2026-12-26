@@ -129,7 +129,6 @@ use hal::mem::pool::PR_WAITOK;
 use hal::sync::mutex::Mutexed;
 
 use super::nfs::{NFS_TICKINTVL, NfsCounters};
-use super::nfs_bio::DEV_BSIZE;
 use super::nfs_node::nfs_nhashinit;
 use super::nfsm_subs::{XdrReader, XdrWriter, nfsm_padlen};
 use super::nfsmount::NfsMount;
@@ -177,6 +176,7 @@ use crate::time::tc::gettime;
 use crate::vm::io::MAXBSIZE;
 use crate::vm::vnode::uvm_vnp_setsize;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::DEV_BSIZE;
 use sysdefs::base::types::{Dev, Gid, Mode, Off, Uid, makedev};
 use sysdefs::fs::mount::NFSMNT_NFSV3;
 use sysdefs::fs::nfs::rpcv2::{
@@ -908,7 +908,7 @@ pub fn nfs_merge_commit_ranges<G: ProcGlue>(np: &NfsNode<G>) {
 /// The byte range of a buffer's dirty data: `(off_t)bp->b_blkno * DEV_BSIZE` to that plus
 /// `b_dirtyend`.
 fn commit_range(bp: &Buf) -> (Off, Off) {
-    let lo = bp.blkno().wrapping_mul(Off::from(DEV_BSIZE));
+    let lo = bp.blkno().wrapping_mul(DEV_BSIZE as Off);
     (lo, lo.wrapping_add(Off::from(bp.dirtyend())))
 }
 

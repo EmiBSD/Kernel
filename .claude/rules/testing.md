@@ -3,25 +3,25 @@
 Four tiers. Every change lands with the tier it belongs to.
 
 1. **Host unit tests**: `just test` (`cargo test -p libkern -p bsd`). Pure logic (libkern, errno,
-   page-allocator math, queue adapters, formatting) runs on macOS through `sys/bsd/arch/host`.
+   page-allocator math, queue adapters, formatting) runs on macOS through `hal`'s host double (`sys/hal/arch/host`).
    Every new `pub fn` with testable logic gets a test in the same file: an inline
    `#[cfg(test)] mod tests` in the `<TESTS>` zone at the end, whatever its length (there is no
    `tests.rs`; `rust-kernel.md`, file layout). `cargo xtask lz check` rejects a `tests.rs`, a
    `mod tests` outside `<TESTS>` and a `<TESTS>` zone without one.
    Table-driven tests for C-compatible behaviour (`strlcpy` return values, `crc32` vectors).
-   The host tests share one process, and `setup_real_memory` (under
-   `kernel::testutil::MEMORY`, the page system's lock since N3.3) gives each test fresh kernel
+   The host tests share one process, and `kernel::testutil::pages_install` (or `pages_setup`; under
+   `kernel::testutil::MEMORY`, the page system's lock since N3.3; `bsd`'s `setup_real_memory` went at N9.4) gives each test fresh kernel
    memory, leaking the old one. So a global that test code touches and that holds kernel
-   memory or pool items gets a `*_test_reset` called from `setup_real_memory` (or from the
+   memory or pool items gets a `*_test_reset` called from there (or from the
    subsystem's shared setup), which
    forgets the old state without freeing it: freeing into, or growing from, an earlier test's
    memory or a pool initialised again since crashes a later test, and a panic inside
    `config_attach` or under a kernel lock then hangs the rest of the run (rule of
    2026-10-08, after the M16e close found it). Known resets (`rn_test_reset` went with `bsd`'s radix at N6.7b1: the kernel's
    trees keep no global),
-   the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone, called by
-   `setup_real_memory` with the kernel's `wsdisplay_test_reset`, `wskbd_test_reset`,
-   `wsmouse_test_reset`, (N7.10b) `ukbd_test_reset` (`kernel::dev::usb::ukbd`: the USB
+   the kernel's `wsmux_test_reset` (the mux table; since N7.9b5, `bsd`'s copy gone; it and
+   `wsdisplay_test_reset` have had no caller since N9.4), `wskbd_test_reset`,
+   `wsmouse_test_reset` (each called by its module's tests), (N7.10b) `ukbd_test_reset` (`kernel::dev::usb::ukbd`: the USB
    console keyboard's slot forgotten, not dropped, and `hidkbd_test_reset`'s console flag
    and bell hook; `bsd`'s `legacy_test_reset` went with the legacy input adapter at
    N7.10b),
@@ -33,7 +33,7 @@ Four tiers. Every change lands with the tier it belongs to.
    and `pages_setup`; every test that maps a device holds `MEMORY`): the window is never
    given back by design, and agintc's tests alone take 964 of its pages, so the tests that
    mapped last found it full (`vm::km`'s device tests, ENOMEM, after N7.5b's pci tests);
-   (N7.1d) the kernel's `disk_test_reset` (`kernel::dev::disk`: the disk list emptied, its handles forgotten, the counters zeroed; called by the disk tests' setup, the kernel's `hw.disknames` test and `bsd`'s shared VFS test setup, `kern::vfs_subr::tests::setup`, whose drivers' tests attach disks); (N7.7f) `bsd`'s `bio_test_reset` (`dev::bio`: the kernel's `bio_test_reset`, `kernel::dev::bio`'s registry forgotten, the devices' handles not dropped; the legacy controllers' table went with `bsd`'s softraid in N7.7f part D), called by `setup_real_memory`; (N7.5a) the kernel's `pci_vga_test_reset` (`kernel::dev::pci::pci`: `PCI_VGA`'s bus handle forgotten, never dropped, and its tag cleared), called by pci(4)'s attach test before it drives `pciattach`; (N7.11b) the kernel's `ofw_misc_test_reset` (`kernel::dev::ofw::ofw_misc`: the register maps' and the IOMMUs' registries unlinked, their records forgotten, not freed), called by the tree's fixture `testfdt::install` (and `empty`) under the tree's lock, since the records name an earlier tree's nodes and phandles; (N7.1b) the kernel's
+   (N7.1d) the kernel's `disk_test_reset` (`kernel::dev::disk`: the disk list emptied, its handles forgotten, the counters zeroed; called by the disk tests' setup, the kernel's `hw.disknames` test and the tests of rd(4) and vnd(4)); (N7.7f) the kernel's `bio_test_reset` (`kernel::dev::bio`: the registry forgotten, the devices' handles not dropped), called by nvme(4)'s tests; (N7.5a) the kernel's `pci_vga_test_reset` (`kernel::dev::pci::pci`: `PCI_VGA`'s bus handle forgotten, never dropped, and its tag cleared), called by pci(4)'s attach test before it drives `pciattach`; (N7.11b) the kernel's `ofw_misc_test_reset` (`kernel::dev::ofw::ofw_misc`: the register maps' and the IOMMUs' registries unlinked, their records forgotten, not freed), called by the tree's fixture `testfdt::install` (and `empty`) under the tree's lock, since the records name an earlier tree's nodes and phandles; (N7.1b) the kernel's
    `evcount_test_reset`, `sensors_test_reset` and `wdog_test_reset` (the counters' and
    devices' lists unlinked and the per-CPU slots freed, the watchdog's driver and timeout
    forgotten), called by their own modules' test setups; `sensors_test_reset` keeps the
@@ -52,9 +52,8 @@ Four tiers. Every change lands with the tier it belongs to.
    after wsfont's, under wsfont's lock (a rotated font's cookie names a font of the list
    that wsfont's reset forgot); (N7.12a) the kernel's `audio_test_reset`
    (`kernel::dev::audio`: the volume keys' table forgotten, its softcs' handles never
-   dropped), called by audio(4)'s tests' `machine`, by wskbd(4)'s tests that press a volume
-   key (under `testutil::MEMORY`: an unknown cookie falls back to audio unit 0) and by
-   `bsd`'s `setup_real_memory`; (N7.11a) the kernel's `aml_test_reset`
+   dropped), called by audio(4)'s tests' `machine` and by wskbd(4)'s tests that press a volume
+   key (under `testutil::MEMORY`: an unknown cookie falls back to audio unit 0); (N7.11a) the kernel's `aml_test_reset`
    (`kernel::dev::acpi::dsdt`: the AML namespace's slab, its notify list, region handlers
    and last scope forgotten, not freed, and the parser's counters zeroed), called by dsdt's
    tests' `fresh` under their own lock (`NS_LOCK`) with the witness of acpi(4)'s lock;
@@ -70,7 +69,8 @@ Four tiers. Every change lands with the tier it belongs to.
    itself: the nfs fixture's `Drop` drains `lo0`, takes its addresses and routes off
    (`in_ifdetach`, `in6_ifdetach`) and runs SMR's releases (the mbuf pools' `nout`, `rttrash`
    and routing table 0 outlive every test), and registers the TCP tests' glue for the
-   softnet's `tcp_input_mlist` before its own `tcp_init` (set once, the first glue's); in `setup_net`,
+   softnet's `tcp_input_mlist` before its own `tcp_init` (set once, the first glue's); called by
+   the kernel's interface tests' `setup` and by its pcb fixture (`bsd`'s `setup_net` went at N9.13),
    `pfi_test_reset`, `bpf_test_reset`, `enc_test_reset`, the interface lists and (N6.4) the
    kernel's `igmp_test_reset` and `arp_test_reset`, (N6.5b) `nd6_test_reset` (the neighbor
    cache list, the hold total, ND's timeouts) and `dad_test_reset` (the DAD records' lists),
@@ -81,10 +81,10 @@ Four tiers. Every change lands with the tier it belongs to.
    pcb fixture (`kernel::netinet::in_pcb`'s tests); `frag6_test_reset` also in frag6's
    tests, `icmp6_test_reset` in icmp6's, `ip6_test_reset` in icmp6's and `in6_proto`'s;
    (N7.8d) the kernel's `vlan_test_reset` (vlan(4)'s and svlan(4)'s tag tables: the chains'
-   records forgotten, never retired), in `setup_net`, in the kernel's interface tests'
+   records forgotten, never retired), in the kernel's interface tests'
    `setup` and `ioctl_setup` (`kernel::net::if_`) and in vlan's own tests;
    (N8.6c2a) the kernel's `enc_test_reset` (`kernel::net::if_enc`: enc(4)'s tables of
-   interfaces by routing domain and by unit forgotten, never freed), in `setup_net` and in
+   interfaces by routing domain and by unit forgotten, never freed), in
    the kernel's interface tests' `setup` and `ioctl_setup`;
    (N8.5i) the kernel's `pflog_test_reset` (`kernel::net::if_pflog`: the table of units
    emptied, its softcs' handles never dropped), called by pflog(4)'s tests' `setup`, and
@@ -103,8 +103,7 @@ Four tiers. Every change lands with the tier it belongs to.
    not dropped), called by ucom's `Port` and uftdi's `Adapter` fixtures before a port attaches;
    (N8.5a) the kernel's `pf_tag_test_reset` (`kernel::net::pf::tag`: the tag and queue-id
    tables' lists forgotten, their `pf_tag_pl` items never given back), called by the tag
-   tests' `setup` under their own lock and, since N8.7 made it `bsd`'s table too, by
-   `setup_net`; (N8.5a) the kernel's `pf_test_reset`
+   tests' `setup` under their own lock; (N8.5a) the kernel's `pf_test_reset`
    (`kernel::net::pf::state`: the purge's cursor `PF_PURGE` forgotten, its state handle
    never dropped; since N8.5g1 also the state ids started as `DIOCSTART` starts them, since a
    state of id 0 and creator 0 is one that has none yet), called by the state tests' `setup`,
@@ -175,7 +174,7 @@ Four tiers. Every change lands with the tier it belongs to.
    `pages_install` and `pages_setup`;
    (N8.7) the system's flow hash key (`kernel::testutil::stoeplitz_key`) has no reset: it is
    drawn once for the process, and before it every hash is 0, so every fixture whose records
-   keep a hash (`testpf::setup`, `bsd`'s `setup_net`) draws it first: drawn by another test in
+   keep a hash (`testpf::setup`) draws it first: drawn by another test in
    the middle of `diff_pfsync`, it put the two copies of one state in two slices;
    (N8.5b) the kernel's `pfr_test_reset` (`kernel::net::pf::pf_table_ioctl`: the tables taken
    off `PFR_KTABLES`, their handles never dropped, the count 0), called by the table tests'
@@ -225,18 +224,16 @@ Four tiers. Every change lands with the tier it belongs to.
    last, so `in_var_test_reset` and `in6_var_test_reset`, which forgot their free lists, are
    gone);
    in `ip_input`'s test setup, `ipq_test_reset` (reassembly) and
-   `icmp_test_reset`; (N8.5g2) `ipq_test_reset` also in `bsd`'s `setup_net` (what pf's tests leave on
-   IPv4's send queue); (N6.6b1) `ipq_test_reset` also in the kernel's pcb fixture
+   `icmp_test_reset`; (N6.6b1) `ipq_test_reset` also in the kernel's pcb fixture
    (`testinet::setup`: an earlier test's packets left on IPv4's send queue were freed into
    another test's memory by a UDP test's `ip_send_test_take`); (N6.6a2) `kernel::netinet::tcp_subr::tcp_test_reset` (the SYN cache's
    sets forgotten, the debug ring zeroed), called by the kernel's TCP fixture (`testtcp::setup`)
-   before `tcp_init`, and (N6.6a5, `bsd`'s tests run the kernel's TCP over their glue) by
-   `bsd`'s `setup_net` (`pub` under the `doubles` feature, as `igmp_test_reset`); the server cache by `nfsrv_initcache` in the nfs tests' setup; (N6.7a2) the kernel's `nfs_test_reset` (the nfs client's queues and kq list; the node hash's chains are fixed and not reset), called by `vfs_test_reset`; (N6.7b2) the kernel's nfs server tables by `kernel::fs::nfs::nfssvc::nfsrv_test_reset` (its sockets and nfsds unlinked and forgotten, the flags and counts, and the duplicate request cache's `nfsrv_cache_test_reset`), called by `vfs_test_reset` under `nfsserver`; (N6.7b4) the kernel's `nfs_init` makes the server's tables (`nfsrv_init(0)`, `nfsrv_initcache`), so a fixture that calls it without `vfs_test_reset` (the nfs client's mount fixture in `kernel::fs::nfs::nfs_socket`'s tests) calls `nfsrv_test_reset` first: otherwise the new tables would drop an earlier test's records and hash table into that test's memory.
+   before `tcp_init`; the server cache by `nfsrv_initcache` in the nfs tests' setup; (N6.7a2) the kernel's `nfs_test_reset` (the nfs client's queues and kq list; the node hash's chains are fixed and not reset), called by `vfs_test_reset`; (N6.7b2) the kernel's nfs server tables by `kernel::fs::nfs::nfssvc::nfsrv_test_reset` (its sockets and nfsds unlinked and forgotten, the flags and counts, and the duplicate request cache's `nfsrv_cache_test_reset`), called by `vfs_test_reset` under `nfsserver`; (N6.7b4) the kernel's `nfs_init` makes the server's tables (`nfsrv_init(0)`, `nfsrv_initcache`), so a fixture that calls it without `vfs_test_reset` (the nfs client's mount fixture in `kernel::fs::nfs::nfs_socket`'s tests) calls `nfsrv_test_reset` first: otherwise the new tables would drop an earlier test's records and hash table into that test's memory.
    (N9.6) A test that attaches a time-of-day chip takes `kernel::time::tests::LOCK` first, then
    the clock's (`tc::tests::LOCK`), and calls `todr_test_reset` before it attaches the chip and
    when it ends. (N9.8) `kernel::Kern`'s process, scheduler and open file tables are each host
-   thread's own under `doubles`; `bsd`'s tests make fresh ones with `testmem::procinit()`
-   (`kernel::kern::proc_test_reset`) and `filedesc_init()` (`kernel::kern::file_test_reset`),
+   thread's own under `doubles`; a test makes fresh ones with
+   `kernel::kern::proc_test_reset` and `kernel::kern::file_test_reset`,
    which forget the old ones and never free them.
    Process 0 is recorded once per test thread for a test glue that needs it (`set_process0`
    behind a `thread_local!` flag: a `test_proc_glue!` glue's process tables are the

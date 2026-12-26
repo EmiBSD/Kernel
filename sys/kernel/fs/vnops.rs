@@ -181,9 +181,9 @@ use crate::proc::{
     COPYFAULT_ARMED, COPYFAULT_OFF, COPYFAULT_SERVED, PS_SINGLEEXIT, ProcGlue, Thread,
 };
 use crate::syscall::uvm_user_fault;
-use crate::tty::termios::TIOCSCTTY;
 use crate::vm::fault::uvm_fault_pause;
 use crate::vm::map::Vmspace;
+use sysdefs::dev::termios::TIOCSCTTY;
 
 /// The file operations of a `DTYPE_VNODE` file ([`VNOPS`]).
 pub struct VnodeFileOps {

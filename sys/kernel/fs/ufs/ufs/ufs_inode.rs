@@ -61,6 +61,8 @@
 //! LZ: sys/ufs/ufs/ufs_inode.rs@3c62ede68802
 //!
 //! ## Deviations
+//! - The unlinked files of a file system found damaged are freed when their last user goes, as
+//!   on a writable one (`Mount::takes_updates`; docs/OPENBSD_BUGS.md, row 1070).
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_reclaim` is under feature `ufs_dirhash`.
 //! - The quota calls are `quota.rs`'s: `ufs_quota.rs`'s with feature `quota` (`option QUOTA`),
 //!   the no-quota answers of `ufs_quota_stub.c` without it.
@@ -80,11 +82,11 @@
 //! [`InodeOps`]: super::inode::InodeOps
 
 use sysdefs::base::errno::Errno;
-use sysdefs::fs::mount::MNT_RDONLY;
 
-use super::inode::{IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, vtoi};
+use super::inode::{IN_ACCESS, IN_CHANGE, IN_LAZYMOD, IN_MODIFIED, IN_UPDATE, Inode, vtoi};
 use super::quota::{getinoquota, ufs_quota_delete, ufs_quota_free_inode};
 use super::ufs_ihash::ufs_ihashrem;
+use super::ufsmount::ufs_contradiction;
 use crate::fs::cache::cache_purge;
 use crate::fs::subr::{vrecycle, vrele};
 use crate::fs::vnode::Vnode;
@@ -104,6 +106,64 @@ pub(crate) fn pushing_active<G: ProcGlue>(vp: &'static Vnode<G>, what: &str) {
     }
 }
 
+/// What the truncation of a file has given back, and whether it goes on: the `*countp` and the
+/// `allerror` of the C's `ffs_indirtrunc` and `ext2fs_indirtrunc`, one for all their levels.
+pub(in crate::fs::ufs) struct Truncated {
+    /// The `DEV_BSIZE` blocks released.
+    pub blocks: i64,
+    /// The last error.
+    pub error: Result<(), Errno>,
+    /// A block that the file names cannot be given back (docs/OPENBSD_BUGS.md, row 1070): no
+    /// other is looked at, and those left stay allocated for fsck(8). Every indirect block is
+    /// freed once it was walked, so a walk that goes on while they are visits no more of them
+    /// than the file system has blocks, whatever they name.
+    pub stopped: bool,
+}
+
+impl Truncated {
+    /// Nothing released, and the error of what came before.
+    pub fn new(error: Result<(), Errno>) -> Self {
+        Self {
+            blocks: 0,
+            error,
+            stopped: false,
+        }
+    }
+
+    /// `blocks` leave the file `ip`, a block of pointers when `indirect`; `freed` is what the
+    /// file system said when it was asked to free it.
+    pub fn release<G: ProcGlue>(
+        &mut self,
+        ip: &Inode<G>,
+        blocks: i64,
+        indirect: bool,
+        freed: Result<bool, Errno>,
+    ) {
+        self.blocks += blocks;
+        let freed = match freed {
+            Ok(false) if indirect => Err(ufs_contradiction(
+                ip,
+                format_args!("an indirect block of inode {} cannot be freed", ip.i_number),
+            )),
+            freed => freed,
+        };
+        if let Err(e) = freed {
+            self.error = Err(e);
+            self.stopped = true;
+        }
+    }
+
+    /// The blocks that `ip`, which counts `counted`, has no more now that it is `length` bytes
+    /// long: those released, and, of an empty file, all.
+    pub fn gone(&self, length: i64, counted: i64) -> i64 {
+        if self.stopped && length == 0 {
+            self.blocks.max(counted)
+        } else {
+            self.blocks
+        }
+    }
+}
+
 /// `ufs_inactive` (`vop_inactive`): last reference to an inode. If necessary, write or
 /// delete it.
 pub fn ufs_inactive<G: ProcGlue>(
@@ -118,7 +178,7 @@ pub fn ufs_inactive<G: ProcGlue>(
 
     // Ignore inodes related to stale file handles.
     if !(ip.din_is_null() || ip.dip_mode() == 0) {
-        let rdonly = vp.mount().is_some_and(|mp| mp.flag() & MNT_RDONLY != 0);
+        let rdonly = vp.mount().is_some_and(|mp| !mp.takes_updates());
         if ip.dip_nlink() <= 0 && !rdonly {
             if getinoquota(&ip).is_ok() {
                 let _ = ufs_quota_free_inode(&ip, Cred::NOCRED);
