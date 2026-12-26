@@ -109,19 +109,6 @@ struct Module {
     /// v2: `hal`, `kernel` or `abi`, agreeing with the path prefix (`bridges.rs`).
     #[serde(default, rename = "crate")]
     krate: Option<String>,
-    /// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` that is not `forbid` lists
-    /// here every item that still holds `unsafe` and the milestone that removes it
-    /// ([`unsafe_left_errors`]).
-    #[serde(default)]
-    unsafe_left: Vec<UnsafeLeft>,
-}
-
-/// One item of a redesigned `bsd` module that keeps `unsafe` (U34): its name (a `fn`, a
-/// `static`, ... of the file) and the `N` row of docs/ROADMAP.md that removes it.
-#[derive(Deserialize, Debug)]
-struct UnsafeLeft {
-    item: String,
-    paid_by: String,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -341,9 +328,9 @@ impl Lz {
 /// The LZ commit each module is synced to (`lz-sync.md`): the newest `applied` record of
 /// `lz-sync.toml` that names it in `modules`, by LZ history order (`Lz::history`); a module
 /// no applied record names stays at the pin. `lz check` compares a module with its own
-/// commit, so a sync is green before the pin catches up. A record names a module of the legacy
-/// tree or a boot loader by LZ's path (the records before 2026-11-26 do) or by its native one
-/// under `sys/bsd/` or `sys/boot/`: both are read as LZ's (`crate::lz_flat`), the key
+/// commit, so a sync is green before the pin catches up. A record names a boot loader or a file
+/// of the frozen tree by LZ's path (the records before 2026-11-26 do) or by its native one
+/// under `sys/boot/` or `sys/frozen/`: both are read as LZ's (`crate::lz_flat`), the key
 /// `lz_home` looks up.
 fn synced_commits(records: &[Record], history: &[String]) -> HashMap<String, String> {
     let mut newest: HashMap<String, (usize, String)> = HashMap::new();
@@ -471,8 +458,9 @@ fn rel_of(root: &Path, f: &Path) -> String {
 /// every other module has the same path in both trees. `sysdefs` is grouped by purpose
 /// (`sys/lib/sysdefs/<group>/<header>.rs`), and a header's LZ file is `sys/sys/<header>.rs`;
 /// `libkern` and `libz` are grouped the same way, their LZ files `sys/lib/<crate>/<file>.rs`;
-/// so is `crypto` (decision 59), whose LZ files are `sys/crypto/<file>.rs`. The legacy tree (`sys/bsd/`) and the boot loaders (`sys/boot/`) are LZ's paths under
-/// directories of their own (`crate::lz_flat`).
+/// so is `crypto` (decision 59), whose LZ files are `sys/crypto/<file>.rs`. The frozen tree (`sys/frozen/`)
+/// and the boot loaders (`sys/boot/`) are LZ's paths under directories of their own
+/// (`crate::lz_flat`).
 pub(crate) fn lz_home(rust: &str) -> String {
     let flat = crate::lz_flat(rust);
     if flat != rust {
@@ -1243,18 +1231,12 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         errors.extend(author);
     }
 
-    // The zero-unsafe rules (docs/ZERO_UNSAFE.md, sections 3 and 5): only the adapter macros
-    // implement `Adapter`, whose `OFFSET` the core's `container_of` trusts; and "redesigned"
-    // means "compiles with forbid" outside the core.
+    // The zero-unsafe rules (docs/ZERO_UNSAFE.md, sections 3 and 5): only its macro implements a
+    // trait that an `unsafe` block of `hal` trusts; and "redesigned" means "compiles with
+    // forbid" outside the core.
     let lexed = crate::unsafereport::lex_tree(root)?;
     for (f, toks) in &lexed {
         let rel = rel_of(root, f);
-        let n = adapter_impls(&rel, toks);
-        if n > 0 {
-            errors.push(format!(
-                "{rel}: {n} hand-written `impl Adapter`, rename of the trait, or `impl $t for` with the trait in a macro variable; only queue_adapter! and tree_adapter! implement sys/sys/queue.rs's Adapter, whose OFFSET the core's container_of trusts (docs/ZERO_UNSAFE.md, section 3)"
-            ));
-        }
         let n = abi_pod_impls(&rel, toks);
         if n > 0 {
             errors.push(format!(
@@ -1263,7 +1245,7 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         }
         for (name, n) in hal_macro_trait_impls(&rel, toks) {
             errors.push(format!(
-                "{rel}: {n} hand-written `impl {name}` or rename `{name} as`; only its macro in hal implements hal's {name}, whose purity an unsafe block of hal trusts (N6.0's review)"
+                "{rel}: {n} hand-written `impl {name}`, rename `{name} as`, or `impl $t for` with the trait in a macro variable; only its macro in hal implements hal's {name}, whose purity an unsafe block of hal trusts (N6.0's review)"
             ));
         }
     }
@@ -1273,20 +1255,6 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         .map(|f| rel_of(root, f))
         .collect();
     errors.extend(redesigned_not_forbid(&lineage.modules, &core, &forbid));
-    let milestones = roadmap_milestones(
-        &fs::read_to_string(root.join("docs/ROADMAP.md"))
-            .map_err(|e| format!("docs/ROADMAP.md: {e}"))?,
-    );
-    for m in lineage.modules.iter().filter(|m| !m.unsafe_left.is_empty()) {
-        let src = fs::read_to_string(root.join(&m.rust)).unwrap_or_default();
-        let lexed = crate::unsafereport::lex_pos(&src);
-        errors.extend(unsafe_left_errors(
-            m,
-            forbid.contains(&m.rust),
-            &lexed,
-            &milestones,
-        ));
-    }
 
     for w in &warnings {
         println!("warning: {w}");
@@ -1442,9 +1410,7 @@ fn upstream_errors(
 
 /// "Redesigned" means "compiles with `forbid`" (docs/ZERO_UNSAFE.md, section 5): one error
 /// per `redesigned` module outside the core whose `mod` declaration (or an ancestor's) does
-/// not carry `#[forbid(unsafe_code)]`. U34 (the user, 2026-11-28): a module of `bsd` whose
-/// row lists its remaining `unsafe` (`unsafe_left`) is let through here and checked by
-/// [`unsafe_left_errors`] instead. A module of the frozen tree has no `mod` declaration to carry
+/// not carry `#[forbid(unsafe_code)]`. A module of the frozen tree has no `mod` declaration to carry
 /// the attribute and is compiled by nothing: N10 redesigns it again, or makes it `forbid`.
 fn redesigned_not_forbid(
     modules: &[Module],
@@ -1455,7 +1421,6 @@ fn redesigned_not_forbid(
         .iter()
         .filter(|m| m.status == Status::Redesigned && !crate::unsafereport::is_frozen(&m.rust))
         .filter(|m| !core.contains(&m.rust) && !forbid.contains(&m.rust))
-        .filter(|m| !(m.rust.starts_with("sys/bsd/") && !m.unsafe_left.is_empty()))
         .map(|m| {
             format!(
                 "[[module]] rust = \"{}\": redesigned outside unsafe-core.toml but its mod declaration is not #[forbid(unsafe_code)]; a redesigned module compiles with forbid (docs/ZERO_UNSAFE.md, section 5)",
@@ -1465,458 +1430,6 @@ fn redesigned_not_forbid(
         .collect()
 }
 
-/// The `N` rows of docs/ROADMAP.md's milestone table (`| **N9 Close** | ...`): `N9`, `N9.0`,
-/// `N10`, ...
-fn roadmap_milestones(roadmap: &str) -> HashSet<String> {
-    roadmap
-        .lines()
-        .filter_map(|l| l.strip_prefix("| **N"))
-        .filter_map(|rest| {
-            let id: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.')
-                .collect();
-            let id = id.trim_end_matches('.');
-            (!id.is_empty()).then(|| format!("N{id}"))
-        })
-        .collect()
-}
-
-/// The header of the `impl` block at token `q`: its trait's name (the last segment, `None`
-/// for an inherent impl), its type's name (the last segment, generics left out) and the
-/// indices of its body's `{` and `}` (`None` when it is not an `impl` with a body).
-fn impl_header(toks: &[Tok], q: usize) -> Option<(Option<String>, String, usize, usize)> {
-    use crate::unsafereport::matching;
-    if toks.get(q) != Some(&Tok::Ident("impl".into())) {
-        return None;
-    }
-    // The header's tokens at angle depth 0, up to the body's `{` (a `where` clause left out).
-    let mut k = q + 1;
-    let mut depth = 0usize;
-    let mut idents: Vec<(usize, String)> = Vec::new();
-    let mut for_at = None;
-    let mut in_where = false;
-    while k < toks.len() {
-        match &toks[k] {
-            Tok::Punct('<') => depth += 1,
-            // `->` inside the generics (`F: Fn() -> u8`) is no closing bracket.
-            Tok::Punct('>') if k > 0 && toks[k - 1] != Tok::Punct('-') => {
-                depth = depth.saturating_sub(1);
-            }
-            Tok::Punct('{') if depth == 0 => break,
-            Tok::Punct(';') => return None,
-            Tok::Ident(w) if depth == 0 && w == "where" => in_where = true,
-            Tok::Ident(f) if depth == 0 && !in_where && f == "for" => for_at = Some(idents.len()),
-            Tok::Ident(x)
-                if depth == 0 && !in_where && !matches!(x.as_str(), "dyn" | "mut" | "const") =>
-            {
-                idents.push((k, x.clone()));
-            }
-            _ => {}
-        }
-        k += 1;
-    }
-    let open = k;
-    let close = matching(toks, open)?;
-    let (trait_, ty) = match for_at {
-        Some(f) => (
-            idents[..f].last().map(|(_, t)| t.clone()),
-            idents.get(f..)?.last()?.1.clone(),
-        ),
-        None => (None, idents.last()?.1.clone()),
-    };
-    Some((trait_, ty, open, close))
-}
-
-/// The type whose `impl` block's body holds token `p` (the innermost one), for the name of a
-/// method (`Type::method`).
-fn impl_type_at(toks: &[Tok], p: usize) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
-    for q in 0..p {
-        if let Some((_, ty, open, close)) = impl_header(toks, q)
-            && open < p
-            && p < close
-            && best.as_ref().is_none_or(|(b, _)| q > *b)
-        {
-            best = Some((q, ty));
-        }
-    }
-    best.map(|(_, t)| t)
-}
-
-/// The name of the innermost `fn` whose signature or body holds token `i` (`Type::method`
-/// for a method of an `impl` block, inherent or of a trait), or of the `static`/`const`
-/// whose declaration does, of the `type` alias whose definition does (an `unsafe fn(..)`
-/// pointer type), of the `struct`/`union`/`enum` whose body does (a field of such a type),
-/// of the `trait` whose declaration or body does (an `unsafe trait`, a default method's
-/// block), of the `macro_rules!` whose body does (the `unsafe impl` it writes), or of an
-/// `unsafe impl Trait for Name`, named `impl Trait for Name` (`None` outside all).
-/// A struct's name never covers its `impl` blocks: their methods are named by their type.
-fn enclosing_item(toks: &[Tok], i: usize) -> Option<String> {
-    use crate::unsafereport::matching;
-    let mut best: Option<(usize, String)> = None;
-    let mut trait_span: Option<(usize, usize)> = None;
-    // A macro's body is the macro's, whatever items it writes.
-    let mut in_macro: Option<String> = None;
-    for (p, t) in toks.iter().enumerate().take(i + 3) {
-        let Tok::Ident(kw) = t else { continue };
-        // `unsafe impl [<..>] Trait for Name [<..>] { .. }`: the item is `Name`, the span the
-        // `unsafe` keyword to the block's end (or the `;` of an empty one).
-        if kw == "impl" && p > 0 && toks[p - 1] == Tok::Ident("unsafe".into()) {
-            let name = impl_header(toks, p)
-                .and_then(|(t, ty, _, close)| t.map(|t| (format!("impl {t} for {ty}"), close)));
-            if let Some((name, end)) = name
-                && p - 1 <= i
-                && i <= end
-                && best.as_ref().is_none_or(|(b, _)| p > *b)
-            {
-                best = Some((p, name));
-            }
-            continue;
-        }
-        // `macro_rules! name { .. }`: the item is `name`, the span its body (an `unsafe impl`
-        // a macro writes for each type it is given is the macro's).
-        if kw == "macro_rules"
-            && toks.get(p + 1) == Some(&Tok::Punct('!'))
-            && let Some(Tok::Ident(name)) = toks.get(p + 2)
-            && let Some(open) = toks[p + 3..]
-                .iter()
-                .position(|t| matches!(t, Tok::Punct('{' | '(' | '[')))
-                .map(|d| p + 3 + d)
-            && let Some(end) = matching(toks, open)
-            && p <= i
-            && i <= end
-        {
-            in_macro = Some(name.clone());
-            continue;
-        }
-        let Some(Tok::Ident(name)) = toks.get(p + 1) else {
-            continue;
-        };
-        let end = match kw.as_str() {
-            // The body: the first `{` after the name outside the signature's brackets, or a
-            // `;` first (no body). `unsafe trait Name: Bound { .. }`: the same, so a bound's
-            // parentheses (`Fn(u8)`) or a generic's are skipped, never taken for the body; the
-            // span is the declaration and its body, default methods included (a method is the
-            // trait's, since no `impl` encloses it).
-            "fn" | "trait" => {
-                let mut k = p + 2;
-                let mut end = None;
-                while k < toks.len() {
-                    match toks[k] {
-                        Tok::Punct('(' | '[') => k = matching(toks, k).unwrap_or(toks.len()),
-                        Tok::Punct('{') => {
-                            end = matching(toks, k);
-                            break;
-                        }
-                        Tok::Punct(';') => {
-                            end = Some(k);
-                            break;
-                        }
-                        _ => {}
-                    }
-                    k += 1;
-                }
-                end
-            }
-            // A declaration, `static NAME:`; never `*const T` (a raw pointer type) or
-            // `const fn`.
-            "static" | "const" if toks.get(p + 2) == Some(&Tok::Punct(':')) => toks[p..]
-                .iter()
-                .position(|t| *t == Tok::Punct(';'))
-                .map(|d| p + d),
-            // `type Name = ..;` (an alias; an associated `type Name;` spans nothing unsafe).
-            "type" => toks[p..]
-                .iter()
-                .position(|t| *t == Tok::Punct(';'))
-                .map(|d| p + d),
-            // `struct Name { .. }`, `struct Name(..);`, `union`, `enum`: the body, after any
-            // generics (`<..>` holds no bracket these bodies open).
-            "struct" | "union" | "enum" => {
-                let mut k = p + 2;
-                let mut end = None;
-                while k < toks.len() {
-                    match toks[k] {
-                        Tok::Punct('{' | '(') => {
-                            end = matching(toks, k);
-                            break;
-                        }
-                        Tok::Punct(';') => {
-                            end = Some(k);
-                            break;
-                        }
-                        _ => {}
-                    }
-                    k += 1;
-                }
-                end
-            }
-            _ => None,
-        };
-        // `unsafe fn name`: the keyword sits right before the item it introduces.
-        let start = if p > 0 && toks[p - 1] == Tok::Ident("unsafe".into()) {
-            p - 1
-        } else {
-            p
-        };
-        if let Some(end) = end
-            && start <= i
-            && i <= end
-            && best.as_ref().is_none_or(|(b, _)| p > *b)
-        {
-            let ty = impl_type_at(toks, p);
-            // A default method of a trait (a `fn` in the trait's body, no `impl` around it)
-            // stays the trait's.
-            if kw == "fn" && ty.is_none() && trait_span.is_some_and(|(s, e)| s < p && p < e) {
-                continue;
-            }
-            if kw == "trait" {
-                trait_span = Some((p, end));
-            }
-            let name = match (kw.as_str(), ty) {
-                ("fn", Some(ty)) => format!("{ty}::{name}"),
-                _ => name.clone(),
-            };
-            best = Some((p, name));
-        }
-    }
-    in_macro.or(best.map(|(_, n)| n))
-}
-
-/// Every name [`enclosing_item`] can give in `toks`: the items it names, methods as
-/// `Type::method` and `unsafe impl`s as `impl Trait for Name`.
-fn item_names(toks: &[Tok]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for (p, w) in toks.windows(2).enumerate() {
-        let (Tok::Ident(kw), Tok::Ident(name)) = (&w[0], &w[1]) else {
-            continue;
-        };
-        match kw.as_str() {
-            "fn" => {
-                names.insert(match impl_type_at(toks, p) {
-                    Some(ty) => format!("{ty}::{name}"),
-                    None => name.clone(),
-                });
-            }
-            "static" | "const" | "struct" | "enum" | "type" | "trait" | "union" => {
-                names.insert(name.clone());
-            }
-            _ => {}
-        }
-    }
-    for w in toks.windows(3) {
-        if let (Tok::Ident(kw), Tok::Punct('!'), Tok::Ident(name)) = (&w[0], &w[1], &w[2])
-            && kw == "macro_rules"
-        {
-            names.insert(name.clone());
-        }
-    }
-    for p in 1..toks.len() {
-        if toks[p - 1] == Tok::Ident("unsafe".into())
-            && let Some((Some(t), ty, _, _)) = impl_header(toks, p)
-        {
-            names.insert(format!("impl {t} for {ty}"));
-        }
-    }
-    names
-}
-
-/// The name of the item an outer attribute decorates when the `unsafe` at `i` opens that
-/// attribute's argument (`#[unsafe(no_mangle)]`, `#[unsafe(export_name = "..")]`): past its
-/// `]`, any further attributes and the visibility, the keyword and its name; a method of an
-/// `impl` block as `Type::method`, as [`enclosing_item`] names it, so a free item of the
-/// same name never covers it.
-fn attributed_item(toks: &[Tok], i: usize) -> Option<String> {
-    if i < 2 || toks[i - 1] != Tok::Punct('[') || toks[i - 2] != Tok::Punct('#') {
-        return None;
-    }
-    let mut k = crate::unsafereport::matching(toks, i - 1)? + 1;
-    loop {
-        match toks.get(k)? {
-            Tok::Punct('#') if toks.get(k + 1) == Some(&Tok::Punct('[')) => {
-                k = crate::unsafereport::matching(toks, k + 1)? + 1;
-            }
-            Tok::Ident(w) if w == "pub" => {
-                k += 1;
-                if toks.get(k) == Some(&Tok::Punct('(')) {
-                    k = crate::unsafereport::matching(toks, k)? + 1;
-                }
-            }
-            Tok::Ident(w) if matches!(w.as_str(), "unsafe" | "extern" | "mut") => k += 1,
-            Tok::Str(_) => k += 1,
-            Tok::Ident(kw)
-                if matches!(kw.as_str(), "static" | "fn" | "const" | "struct" | "enum") =>
-            {
-                let name = match toks.get(k + 1)? {
-                    Tok::Ident(name) if name == "mut" => match toks.get(k + 2)? {
-                        Tok::Ident(name) => name.clone(),
-                        _ => return None,
-                    },
-                    Tok::Ident(name) => name.clone(),
-                    _ => return None,
-                };
-                return match (kw.as_str(), impl_type_at(toks, k)) {
-                    ("fn", Some(ty)) => Some(format!("{ty}::{name}")),
-                    _ => Some(name),
-                };
-            }
-            _ => return None,
-        }
-    }
-}
-
-/// U34 (the user, 2026-11-28): a `redesigned` module of `bsd` may keep `unsafe` when its row
-/// lists every item that still holds it, with the milestone that removes it. Errors when the
-/// row is on a module that may not carry one (not `bsd`, not `redesigned`, or `forbid`, which
-/// has nothing to list); when an `unsafe` of the file's code (tests apart) is covered by no
-/// listed item (an item covers the `unsafe` inside its own `fn` or declaration, an `unsafe fn
-/// item` it introduces, and, a free item only, an `unsafe { .. }` block that names it; a
-/// method is listed as `Type::method` and covers that method alone, an `unsafe impl` as
-/// `impl Trait for Name`); when a listed item is not defined in the file or covers no
-/// `unsafe` any more; and when `paid_by` is not an `N` row of docs/ROADMAP.md.
-fn unsafe_left_errors(
-    m: &Module,
-    is_forbid: bool,
-    lexed: &crate::unsafereport::Lexed,
-    milestones: &HashSet<String>,
-) -> Vec<String> {
-    let rel = &m.rust;
-    let mut errors = Vec::new();
-    if !rel.starts_with("sys/bsd/") || m.status != Status::Redesigned || is_forbid {
-        errors.push(format!(
-            "[[module]] rust = \"{rel}\": unsafe_left is only for a redesigned module of bsd that is not forbid (U34)"
-        ));
-        return errors;
-    }
-    let toks = &lexed.toks;
-    let listed: HashSet<&str> = m.unsafe_left.iter().map(|u| u.item.as_str()).collect();
-    let mut covering: HashSet<&str> = HashSet::new();
-    let scan = crate::unsafereport::scan(toks, false);
-    for &(i, kind, in_test) in &scan.sites {
-        if in_test {
-            continue;
-        }
-        let mut covers: Vec<&str> = Vec::new();
-        if let Some(item) = enclosing_item(toks, i)
-            && let Some(l) = listed.get(item.as_str())
-        {
-            covers.push(l);
-        }
-        // An outer attribute (`#[unsafe(export_name = ..)]`) is part of the item it
-        // decorates, as Rust's grammar has it: that item covers it.
-        if let Some(item) = attributed_item(toks, i)
-            && let Some(l) = listed.get(item.as_str())
-        {
-            covers.push(l);
-        }
-        if kind == crate::unsafereport::Kind::Block
-            && let Some(open) = (i + 1 < toks.len()).then_some(i + 1)
-            && toks[open] == Tok::Punct('{')
-            && let Some(close) = crate::unsafereport::matching(toks, open)
-        {
-            // A block names a free item (a `static`, a free `fn`); a method or an impl is
-            // covered by its own name only.
-            for t in &toks[open..=close] {
-                if let Tok::Ident(x) = t
-                    && let Some(l) = listed.get(x.as_str())
-                    && !l.contains("::")
-                    && !l.starts_with("impl ")
-                {
-                    covers.push(l);
-                }
-            }
-        }
-        if covers.is_empty() {
-            let line = lexed.lines.get(i).copied().unwrap_or(0);
-            errors.push(format!(
-                "{rel}:{line}: unsafe not covered by the module's unsafe_left (U34: list its item, the fn or static it sits in or names, with paid_by)"
-            ));
-        }
-        covering.extend(covers);
-    }
-    let names = item_names(toks);
-    for u in &m.unsafe_left {
-        if !names.contains(&u.item) {
-            errors.push(format!(
-                "[[module]] rust = \"{rel}\": unsafe_left item {} is not defined in the file",
-                u.item
-            ));
-        } else if !covering.contains(u.item.as_str()) {
-            errors.push(format!(
-                "[[module]] rust = \"{rel}\": unsafe_left item {} holds no unsafe any more; drop it",
-                u.item
-            ));
-        }
-        if !milestones.contains(&u.paid_by) {
-            errors.push(format!(
-                "[[module]] rust = \"{rel}\": unsafe_left item {}: paid_by = \"{}\" is not an N row of docs/ROADMAP.md",
-                u.item, u.paid_by
-            ));
-        }
-    }
-    errors
-}
-
-/// The files where the adapter macros are defined, with the macros whose bodies may write
-/// `impl Adapter`; by LZ's path, which a native file is read as (`crate::lz_flat`: the
-/// legacy tree's `sys/bsd/sys/queue.rs` is `sys/sys/queue.rs`).
-const ADAPTER_MACROS: [(&str, &str); 2] = [
-    ("sys/sys/queue.rs", "queue_adapter"),
-    ("sys/sys/tree.rs", "tree_adapter"),
-];
-
-/// How many `impl .. Adapter for` (and renames `Adapter as`) the file `rel`, lexed as `toks`,
-/// writes outside the bodies of `macro_rules! queue_adapter` and `macro_rules! tree_adapter`
-/// in the files that define them, plus the `impl $t for` whose trait is a macro variable (any
-/// `$name` but `$crate` in the trait path), which the rule cannot see through. `Adapter` is
-/// the safe trait of sys/sys/queue.rs; its contract (`OFFSET` is the offset of the field
-/// `entry` returns) is kept by those macros alone, so a hand-written impl is refused
-/// (docs/ZERO_UNSAFE.md, decision 7). Raw identifiers count as the plain name
-/// (`r#Adapter`). No other macro of the tree names a trait through a variable (none did when
-/// the rule was written), so there is no allowlist beyond the two adapter macros.
-pub(crate) fn adapter_impls(rel: &str, toks: &[Tok]) -> usize {
-    let ident = |i: usize, s: &str| matches!(toks.get(i), Some(Tok::Ident(x)) if unraw(x) == s);
-    let mut allowed = vec![false; toks.len()];
-    for (file, mac) in ADAPTER_MACROS {
-        if crate::lz_flat(rel) != file {
-            continue;
-        }
-        for i in 0..toks.len() {
-            if ident(i, "macro_rules")
-                && toks.get(i + 1) == Some(&Tok::Punct('!'))
-                && ident(i + 2, mac)
-                && let Some(open) = (i + 3 < toks.len()).then_some(i + 3)
-                && matches!(toks[open], Tok::Punct('{' | '(' | '['))
-                && let Some(end) = closing(toks, open)
-            {
-                allowed[open..=end].iter_mut().for_each(|a| *a = true);
-            }
-        }
-    }
-    let mut n = 0;
-    for i in 0..toks.len() {
-        if allowed[i] {
-            continue;
-        }
-        let renamed = ident(i, "Adapter") && ident(i + 1, "as");
-        let hand_impl = ident(i, "impl")
-            && impl_trait_path(&toks[i + 1..]).is_some_and(|path| {
-                let last = path.iter().rev().find_map(|t| match t {
-                    Tok::Ident(x) => Some(unraw(x)),
-                    _ => None,
-                });
-                let via_var = path
-                    .windows(2)
-                    .any(|w| matches!(w, [Tok::Punct('$'), Tok::Ident(v)] if v != "crate"));
-                last == Some("Adapter") || via_var
-            });
-        if renamed || hand_impl {
-            n += 1;
-        }
-    }
-    n
-}
-
 /// The file where `hal`'s safe `AbiPod` lives with the only code allowed to implement it:
 /// `abi_pod!` (which checks the type at compile time), `abi_pod_primitive!` and the impl for
 /// arrays (docs/ZERO_UNSAFE.md, decision 17).
@@ -1924,13 +1437,12 @@ const ABI_POD_FILES: [&str; 1] = ["sys/lib/sysdefs/base/pod.rs"];
 
 /// How many hand-written impls of `hal`'s safe `AbiPod` the file `rel`, lexed as `toks`,
 /// writes: an `impl .. AbiPod for` not preceded by `unsafe`, an `impl $t for` with the trait
-/// in a macro variable (as [`adapter_impls`] refuses it), and any rename `AbiPod as`,
+/// in a macro variable (which the rule cannot see through), and any rename `AbiPod as`,
 /// whatever path precedes it (`use hal::user::{AbiPod as P}` names the trait with no path
-/// before it; the legacy trait of sys/machine/copy.rs is never renamed in the tree), anywhere
-/// but in [`ABI_POD_FILES`]. The byte views of `hal::user::UserPtr` rest on every impl having
+/// before it), anywhere but in [`ABI_POD_FILES`]. The byte views of `hal::user::UserPtr` rest on every impl having
 /// passed `abi_pod!`'s checks, so a hand-written one is refused. An `unsafe impl .. AbiPod`
-/// is the legacy trait (the compiler refuses an `unsafe impl` of a safe trait), so it is not
-/// counted. Raw identifiers count as the plain name.
+/// is not counted: the compiler refuses one of a safe trait, and only `sys/frozen/`, which it
+/// does not read, writes any, of LZ's own unsafe trait of that name. Raw identifiers count as the plain name.
 pub(crate) fn abi_pod_impls(rel: &str, toks: &[Tok]) -> usize {
     if ABI_POD_FILES.contains(&rel) {
         return 0;
@@ -1959,30 +1471,21 @@ pub(crate) fn abi_pod_impls(rel: &str, toks: &[Tok]) -> usize {
 }
 
 /// `hal`'s safe traits whose impls only a macro of `hal` writes, because an `unsafe` block of
-/// `hal` trusts what the impl returns: the trait, the file that defines the macro, the macro,
-/// and the legacy file that defines a trait of the same name of its own (whose impls are not
-/// `hal`'s). `SlistAdapter` (N6.0): `OwnedSlist`'s raw tail rests on `link` and `link_mut`
-/// naming the same field of the element, which `slist_adapter!` alone guarantees;
-/// `sys/sys/queue.rs` has a `SlistAdapter` of its own (the `SLIST` adapters' blanket impl).
-/// The legacy file is named by LZ's path (`crate::lz_flat`), the other by its native one.
-const HAL_MACRO_TRAITS: [(&str, &str, &str, &str); 1] = [(
-    "SlistAdapter",
-    "sys/hal/ds/owned.rs",
-    "slist_adapter",
-    "sys/sys/queue.rs",
-)];
+/// `hal` trusts what the impl returns: the trait, the file that defines the macro, the macro.
+/// `SlistAdapter` (N6.0): `OwnedSlist`'s raw tail rests on `link` and `link_mut` naming the
+/// same field of the element, which `slist_adapter!` alone guarantees.
+const HAL_MACRO_TRAITS: [(&str, &str, &str); 1] =
+    [("SlistAdapter", "sys/hal/ds/owned.rs", "slist_adapter")];
 
 /// The hand-written impls (`impl .. T for`) and renames (`T as`) of each trait of
 /// [`HAL_MACRO_TRAITS`] that the file `rel`, lexed as `toks`, writes outside the body of the
-/// trait's macro in the file that defines it; the traits with a count above 0. An impl through
-/// a macro variable is [`adapter_impls`]'s refusal. Raw identifiers count as the plain name.
+/// trait's macro in the file that defines it, plus the `impl $t for` whose trait is a macro
+/// variable (any `$name` but `$crate` in the trait path), which the rule cannot see through;
+/// the traits with a count above 0. Raw identifiers count as the plain name.
 pub(crate) fn hal_macro_trait_impls(rel: &str, toks: &[Tok]) -> Vec<(&'static str, usize)> {
     let ident = |i: usize, s: &str| matches!(toks.get(i), Some(Tok::Ident(x)) if unraw(x) == s);
     let mut out = Vec::new();
-    for (name, file, mac, legacy) in HAL_MACRO_TRAITS {
-        // In the legacy file an unqualified name is its own trait; a path through `hal` or
-        // `owned` is still hal's.
-        let in_legacy = crate::lz_flat(rel) == legacy;
+    for (name, file, mac) in HAL_MACRO_TRAITS {
         let mut allowed = vec![false; toks.len()];
         if rel == file {
             for i in 0..toks.len() {
@@ -2005,16 +1508,15 @@ pub(crate) fn hal_macro_trait_impls(rel: &str, toks: &[Tok]) -> Vec<(&'static st
             let renamed = ident(i, name) && ident(i + 1, "as");
             let hand_impl = ident(i, "impl")
                 && impl_trait_path(&toks[i + 1..]).is_some_and(|path| {
-                    let names_hal = path
-                        .iter()
-                        .any(|t| matches!(t, Tok::Ident(x) if matches!(unraw(x), "hal" | "owned")));
-                    path.iter().rev().find_map(|t| match t {
+                    let last = path.iter().rev().find_map(|t| match t {
                         Tok::Ident(x) => Some(unraw(x)),
                         _ => None,
-                    }) == Some(name)
-                        && (!in_legacy || names_hal)
+                    });
+                    let via_var = path
+                        .windows(2)
+                        .any(|w| matches!(w, [Tok::Punct('$'), Tok::Ident(v)] if v != "crate"));
+                    last == Some(name) || via_var
                 });
-            let renamed = renamed && !in_legacy;
             if renamed || hand_impl {
                 n += 1;
             }
@@ -2026,7 +1528,7 @@ pub(crate) fn hal_macro_trait_impls(rel: &str, toks: &[Tok]) -> Vec<(&'static st
     out
 }
 
-/// An identifier without its `r#`: `r#Adapter` names `Adapter`.
+/// An identifier without its `r#`: `r#AbiPod` names `AbiPod`.
 fn unraw(x: &str) -> &str {
     x.strip_prefix("r#").unwrap_or(x)
 }
@@ -2283,8 +1785,8 @@ pub(crate) fn drift(
         }
     }
     let dropped: HashSet<&str> = lineage.dropped.iter().map(|d| d.lz.as_str()).collect();
-    // A record names a module by its native path or, for the legacy tree and the boot loaders
-    // (`sys/bsd/`, `sys/boot/`), by LZ's (`crate::lz_flat`).
+    // A record names a module by its native path or, for the frozen tree and the boot loaders
+    // (`sys/frozen/`, `sys/boot/`), by LZ's (`crate::lz_flat`).
     let known: HashSet<String> = lineage
         .modules
         .iter()
@@ -2533,9 +2035,11 @@ fn resolve_lz_item(
 /// `cargo xtask lz trace <lz path>:<item>` | `--rust <path>:<item>` | `--c <c path>:<item>`.
 /// `cargo xtask lz patch <commit>`: the LZ commit's `git format-patch` mail on stdout, with the
 /// paths of its file headers (`diff --git`, `---`, `+++`, `rename`/`copy from`/`to`) in this
-/// tree's layout (`crate::native_of_lz`: the legacy tree's `sys/bsd/`, the loaders'
-/// `sys/boot/`, the frozen tree's `sys/frozen/`), so `cargo xtask lz patch <hash> | git am -3` applies it where the files are
-/// (docs/SYNC.md). The message and the hunks are LZ's, untouched.
+/// tree's layout (`crate::native_of_lz`: the loaders' `sys/boot/`, the frozen tree's
+/// `sys/frozen/`), so `cargo xtask lz patch <hash> | git am -3` applies it where the files are
+/// (docs/SYNC.md). A file the kernel absorbed keeps LZ's path, which this tree does not have:
+/// `git am` refuses it, and the change is re-implemented. The message and the hunks are LZ's,
+/// untouched.
 pub(crate) fn patch(root: &Path, commit: &str) -> Result<()> {
     let lz = open_lz(root)?;
     let mail = git_raw(&lz.repo, &["format-patch", "-1", "--stdout", commit])?;
@@ -2618,8 +2122,8 @@ pub(crate) fn trace(root: &Path, args: &[&str]) -> Result<()> {
     match args {
         ["--rust", spec] => {
             let (file, item) = split(spec)?;
-            // The native path, or LZ's for a module of the legacy tree or a boot loader
-            // (`sys/kern/x.rs` for `sys/bsd/kern/x.rs`, `crate::lz_flat`).
+            // The native path, or LZ's for a module of the frozen tree or a boot loader
+            // (`sys/ntfs/x.rs` for `sys/frozen/ntfs/x.rs`, `crate::lz_flat`).
             let Some(m) = lineage.modules.iter().find(|m| m.rust == file).or_else(|| {
                 lineage.modules.iter().find(|m| {
                     let flat = crate::lz_flat(&m.rust);
@@ -2779,7 +2283,7 @@ mod tests {
         assert!(frozen_problems(&r).is_empty());
         r.modules = vec!["sys/frozen/dev/pci/pciide.rs".to_string()];
         assert!(frozen_problems(&r).is_empty());
-        r.modules = vec!["sys/bsd/conf/vers.rs".to_string()];
+        r.modules = vec!["sys/kernel/conf/vers.rs".to_string()];
         assert_eq!(frozen_problems(&r).len(), 1);
         r.modules = vec!["sys/hal/arch/amd64/y.rs".to_string()];
         r.status = SyncStatus::DeferredToN10;
@@ -2819,10 +2323,10 @@ mod tests {
                     \n\
                     \x20sys/kern/a.rs | 2 +-\n\
                     \n\
-                    diff --git a/sys/bsd/kern/a.rs b/sys/bsd/kern/a.rs\n\
+                    diff --git a/sys/kern/a.rs b/sys/kern/a.rs\n\
                     index 1..2 100644\n\
-                    --- a/sys/bsd/kern/a.rs\n\
-                    +++ b/sys/bsd/kern/a.rs\n\
+                    --- a/sys/kern/a.rs\n\
+                    +++ b/sys/kern/a.rs\n\
                     @@ -1,2 +1,2 @@\n\
                     --- a/sys/kern/not_a_header.rs\n\
                     +x\n\
@@ -2864,14 +2368,9 @@ mod tests {
         assert_eq!(lz_home("sys/lib/sysdefs/base/types.rs"), "sys/sys/types.rs");
         assert_eq!(lz_home("sys/kern/kern_sched.rs"), "sys/kern/kern_sched.rs");
         assert_eq!(
-            lz_home("sys/bsd/kern/kern_sched.rs"),
-            "sys/kern/kern_sched.rs"
-        );
-        assert_eq!(
             lz_home("sys/frozen/dev/pci/pciide.rs"),
             "sys/dev/pci/pciide.rs"
         );
-        assert_eq!(lz_home("sys/bsd/stand/bootarg.rs"), "sys/stand/bootarg.rs");
         assert_eq!(lz_home("sys/boot/libsa/open.rs"), "sys/lib/libsa/open.rs");
         assert_eq!(
             lz_home("sys/boot/arm64/fdt.rs"),
@@ -3078,23 +2577,27 @@ mod tests {
         );
         let users = "hal::slist_adapter!(pub MChain: Mbuf, m_next); crate::slist_adapter!(SlChain: Sl, next);";
         assert!(hal_macro_trait_impls("sys/kernel/x.rs", &lex(users)).is_empty());
-        // bsd's own SlistAdapter of sys/sys/queue.rs is not hal's.
-        let legacy =
-            "impl<A: Adapter<Entry = SlistEntry<<A as Adapter>::Elem>>> SlistAdapter for A {}";
-        assert!(hal_macro_trait_impls("sys/sys/queue.rs", &lex(legacy)).is_empty());
-        // ... but hal's trait named there is still refused.
-        assert_eq!(
-            hal_macro_trait_impls(
-                "sys/sys/queue.rs",
-                &lex("impl hal::ds::owned::SlistAdapter for X {}")
-            ),
-            [("SlistAdapter", 1)]
-        );
+        // A trait named by `$crate` is not a variable; other traits and inherent impls pass.
+        for src in [
+            "macro_rules! m { () => { impl $crate::ds::tree::TreeAdapter for X {} } }",
+            "macro_rules! m { ($s:ty) => { impl core::ops::Add<$s> for A { } } }",
+            "impl<F: Fn() -> u8> Wrap<F> { fn f() {} }",
+            "impl SlistAdapterX for Mine {}",
+        ] {
+            assert!(
+                hal_macro_trait_impls("sys/kernel/x.rs", &lex(src)).is_empty(),
+                "{src}"
+            );
+        }
         for src in [
             "impl SlistAdapter for Mine { type Elem = u8; }",
             "impl hal::ds::owned::SlistAdapter for Mine {}",
             "impl<T> r#SlistAdapter for W<T> {}",
             "use hal::ds::owned::SlistAdapter as S;",
+            "impl<F: Fn() -> u8> SlistAdapter for Wrap<F> {}",
+            "macro_rules! mk { ($t:path) => { impl $t for Mine {} } }",
+            "macro_rules! mk { ($t:path) => { unsafe impl $t for Mine {} } }",
+            "macro_rules! mk { ($t:ident) => { impl<T> hal::ds::owned::$t for W<T> {} } }",
         ] {
             assert_eq!(
                 hal_macro_trait_impls("sys/kernel/x.rs", &lex(src)),
@@ -3104,68 +2607,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn adapter_impls_only_inside_the_macros() {
-        use crate::unsafereport::lex;
-        let queue = r#"
-        macro_rules! queue_adapter {
-            ($name:ident: $elem:ty, $field:ident => $entry:ty) => {
-                impl $crate::sys::queue::Adapter for $name {
-                    type Elem = $elem;
-                }
-            };
-        }
-        pub trait Adapter { type Elem; }
-        pub trait SlistAdapter: Adapter<Entry = SlistEntry<<Self as Adapter>::Elem>> {}
-        impl<A: Adapter<Entry = SlistEntry<<A as Adapter>::Elem>>> SlistAdapter for A {}
-        impl<A: Adapter> Step<A::Elem> for NextStep<A> {}
-    "#;
-        assert_eq!(adapter_impls("sys/sys/queue.rs", &lex(queue)), 0);
-        // The same macro body in another file is not the one the check trusts.
-        assert_eq!(adapter_impls("sys/kern/x.rs", &lex(queue)), 1);
-        let tree = r#"
-        macro_rules! tree_adapter {
-            ($name:ident: $elem:ty, $field:ident => $entry:ty, $cmp:expr) => {
-                $crate::queue_adapter!($name: $elem, $field => $entry);
-                impl $crate::sys::tree::TreeAdapter for $name {}
-            };
-        }
-        impl<A: TreeAdapter<Entry = RbtEntry>> RbtAdapter for A {}
-    "#;
-        assert_eq!(adapter_impls("sys/sys/tree.rs", &lex(tree)), 0);
-        let users = r#"
-        queue_adapter!(pub ProcList: Proc, p_list => ListEntry<Proc>);
-        tree_adapter!(VmMapTree: VmMapEntry, rb_entry => RbtEntry, cmp);
-        impl TreeAdapter for Mine {}
-        impl<A: Adapter<Entry = SmrSlistEntry<<A as Adapter>::Elem>>> SmrSlistAdapter for A {}
-    "#;
-        assert_eq!(adapter_impls("sys/kern/kern_proc.rs", &lex(users)), 0);
-        let by_hand = [
-            "impl Adapter for Mine { type Elem = u8; }",
-            "unsafe impl Adapter for Mine {}",
-            "impl crate::sys::queue::Adapter for Mine {}",
-            "impl<T> queue::Adapter for Wrap<T> where T: Sized {}",
-            "use crate::sys::queue::Adapter as Q;",
-            "impl r#Adapter for Mine {}",
-            "impl queue::r#Adapter for Mine {}",
-            "use crate::sys::queue::r#Adapter as Q;",
-            "impl<F: Fn() -> u8> Adapter for Wrap<F> {}",
-            "macro_rules! mk { ($t:path) => { impl $t for Mine {} } }",
-            "macro_rules! mk { ($t:ident) => { impl<T> crate::sys::queue::$t for W<T> {} } }",
-        ];
-        // A trait named by `$crate` is not a variable; other traits and inherent impls pass.
-        for src in [
-            "macro_rules! m { () => { impl $crate::sys::tree::TreeAdapter for X {} } }",
-            "macro_rules! m { ($s:ty) => { impl core::ops::Add<$s> for A { } } }",
-            "impl<F: Fn() -> u8> Wrap<F> { fn f() {} }",
-            "impl AdapterX for Mine {}",
-        ] {
-            assert_eq!(adapter_impls("sys/net/if.rs", &lex(src)), 0, "{src}");
-        }
-        for src in by_hand {
-            assert_eq!(adapter_impls("sys/net/if.rs", &lex(src)), 1, "{src}");
-        }
-    }
     #[test]
     fn forbid_attributes_on_declarations_are_not_a_change() {
         let lz = "#![no_std]\npub mod crc32c;\n#[cfg(test)]\nmod t;\n    pub(crate) mod x;\n";
@@ -3223,7 +2664,8 @@ mod tests {
         .unwrap();
         let forbid: HashSet<String> = ["sys/crypto/sha2.rs".to_string()].into();
         let errors = redesigned_not_forbid(&l.module, &core, &forbid);
-        // The core may hold unsafe, the frozen tree is in no crate; inherited and adapted modules are legacy until redesigned.
+        // The core may hold unsafe, the frozen tree is in no crate; an inherited or adapted
+        // module is as LZ has it.
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains("sys/kern/sys_pipe.rs"));
         let forbid: HashSet<String> = [
@@ -3232,420 +2674,6 @@ mod tests {
         ]
         .into();
         assert!(redesigned_not_forbid(&l.module, &core, &forbid).is_empty());
-    }
-
-    /// U34: a redesigned `bsd` module that lists its remaining `unsafe` passes the forbid
-    /// rule, and the list is checked: every `unsafe` covered, every item real and still
-    /// unsafe, `paid_by` a ROADMAP row; the row is refused outside `bsd` or on a forbid file.
-    #[test]
-    fn unsafe_left_lists_every_remaining_unsafe_item_with_its_milestone() {
-        #[derive(Deserialize)]
-        struct L {
-            module: Vec<Module>,
-        }
-        let l: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/ddb/db_x.rs"
-            status = "redesigned"
-            unsafe_left = [{ item = "peek", paid_by = "N9" }, { item = "LAST", paid_by = "N9" }, { item = "walk", paid_by = "N9" }]
-            [[module]]
-            rust = "sys/kernel/x.rs"
-            status = "redesigned"
-            unsafe_left = [{ item = "peek", paid_by = "N9" }]
-            [[module]]
-            rust = "sys/bsd/ddb/db_x.rs"
-            status = "redesigned"
-            unsafe_left = [
-                { item = "peek", paid_by = "N9" },
-                { item = "LAST", paid_by = "N9" },
-                { item = "walk", paid_by = "N9" },
-                { item = "other", paid_by = "N9" },
-                { item = "gone", paid_by = "N99" },
-            ]
-        "#,
-        )
-        .unwrap();
-        let core = crate::unsafereport::CoreList::parse("[core]\npaths = []\n").unwrap();
-        // The forbid rule lets the listed bsd module through, not the kernel one.
-        let errors = redesigned_not_forbid(&l.module, &core, &HashSet::new());
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("sys/kernel/x.rs"));
-
-        let milestones = roadmap_milestones(
-            "| Milestone | Scope |\n|---|---|\n| **N9 Close** | x |\n| **N9.0 The ABI** | y |\n| **N10 amd64** (d) | z |\n",
-        );
-        assert_eq!(
-            milestones,
-            ["N9", "N9.0", "N10"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        );
-        let src = "
-            static LAST: Cell<u8> = Cell::new(0);
-            /// # Safety
-            unsafe fn peek(a: usize) -> u8 {
-                // SAFETY: x
-                unsafe { *(a as *const u8) }
-            }
-            fn show(a: usize) {
-                // SAFETY: x
-                let v = unsafe { peek(a) };
-                // SAFETY: x
-                unsafe { LAST.write(v) };
-            }
-            // A raw pointer type in the signature is no `const` item.
-            fn walk(v: *const u8, w: *const u8) {
-                // SAFETY: x
-                let _ = unsafe { &*v };
-            }
-            fn other() {}
-            #[cfg(test)]
-            mod tests {
-                fn t() { unsafe { other() } }
-            }
-        ";
-        let m = &l.module[0];
-        let lexed = crate::unsafereport::lex_pos(src);
-        assert!(
-            unsafe_left_errors(m, false, &lexed, &milestones).is_empty(),
-            "{:?}",
-            unsafe_left_errors(m, false, &lexed, &milestones)
-        );
-        // An unsafe no listed item covers (in `other`, outside the tests).
-        let more = src.replace(
-            "fn other() {}",
-            "fn other() { unsafe { core::hint::unreachable_unchecked() } }",
-        );
-        let e = unsafe_left_errors(m, false, &crate::unsafereport::lex_pos(&more), &milestones);
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // A listed item that no longer holds unsafe, one not defined, a milestone not in the
-        // ROADMAP.
-        let e = unsafe_left_errors(&l.module[2], false, &lexed, &milestones);
-        assert_eq!(e.len(), 3, "{e:?}");
-        assert!(
-            e.iter().any(|x| x.contains("other holds no unsafe")),
-            "{e:?}"
-        );
-        assert!(e.iter().any(|x| x.contains("gone is not defined")), "{e:?}");
-        assert!(e.iter().any(|x| x.contains("N99")), "{e:?}");
-        // Refused outside bsd and on a forbid module.
-        assert_eq!(
-            unsafe_left_errors(&l.module[1], false, &lexed, &milestones).len(),
-            1
-        );
-        assert_eq!(unsafe_left_errors(m, true, &lexed, &milestones).len(), 1);
-    }
-
-    /// U34's items also cover an `unsafe fn` pointer type in a `type` alias or a struct's
-    /// field, and an `unsafe impl Trait for Name` (listed as `impl Trait for Name`); nothing
-    /// else is let through.
-    #[test]
-    fn unsafe_left_covers_aliases_fields_and_unsafe_impls() {
-        #[derive(Deserialize)]
-        struct L {
-            module: Vec<Module>,
-        }
-        let l: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/dev/x/legacy.rs"
-            status = "redesigned"
-            unsafe_left = [
-                { item = "CursorFn", paid_by = "N7" },
-                { item = "Ops", paid_by = "N7" },
-                { item = "impl Send for Descr", paid_by = "N7" },
-                { item = "Tuple", paid_by = "N7" },
-            ]
-        "#,
-        )
-        .unwrap();
-        let milestones = roadmap_milestones("| **N7 Devices** | x |\n");
-        let src = "
-            pub type CursorFn = unsafe fn(c: *mut u8, on: i32) -> i32;
-            pub struct Ops {
-                pub cursor: Option<CursorFn>,
-                pub detach: unsafe fn(*mut u8),
-            }
-            pub struct Descr<T> { pub p: *const T }
-            // SAFETY: x
-            unsafe impl<T> Send for Descr<T> {}
-            pub struct Tuple(pub unsafe fn());
-        ";
-        let lexed = crate::unsafereport::lex_pos(src);
-        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
-        assert!(e.is_empty(), "{e:?}");
-        // An `unsafe impl` for a type no item lists is not covered.
-        let more =
-            format!("{src}\npub struct Other;\n// SAFETY: x\nunsafe impl Sync for Other {{}}\n");
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&more),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-    }
-
-    /// N7.12b: an outer `#[unsafe(..)]` attribute is covered by the item it decorates, as
-    /// the item's own `unsafe`; an unlisted one is not.
-    #[test]
-    fn unsafe_left_covers_an_items_unsafe_attribute() {
-        #[derive(Deserialize)]
-        struct L {
-            module: Vec<Module>,
-        }
-        let l: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/dev/x/legacy.rs"
-            status = "redesigned"
-            unsafe_left = [
-                { item = "ROOT_IMAGE", paid_by = "N9" },
-                { item = "entry", paid_by = "N9" },
-            ]
-        "#,
-        )
-        .unwrap();
-        let milestones = roadmap_milestones("| **N9 Delete bsd** | x |\n");
-        let src = r#"
-            /// The image.
-            #[cfg(feature = "miniroot")]
-            #[unsafe(export_name = "rd_root_image")]
-            static ROOT_IMAGE: [u64; 4] = [0; 4];
-            #[unsafe(no_mangle)]
-            #[inline(never)]
-            pub(crate) extern "C" fn entry() {}
-        "#;
-        let lexed = crate::unsafereport::lex_pos(src);
-        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
-        assert!(e.is_empty(), "{e:?}");
-        let more = format!("{src}\n#[unsafe(export_name = \"x\")]\nstatic OTHER: u32 = 0;\n");
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&more),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // A method's attribute is the method's, `Type::method`: the free `entry` listed
-        // above does not cover a method of the same name (N7.12b part E review).
-        let method = format!(
-            "{src}\nstruct S;\nimpl S {{\n    #[unsafe(no_mangle)]\n    extern \"C\" fn entry() {{}}\n}}\n"
-        );
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&method),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // Listed as `S::entry`, the method covers its own attribute.
-        let with_method: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/dev/x/legacy.rs"
-            status = "redesigned"
-            unsafe_left = [
-                { item = "ROOT_IMAGE", paid_by = "N9" },
-                { item = "entry", paid_by = "N9" },
-                { item = "S::entry", paid_by = "N9" },
-            ]
-        "#,
-        )
-        .unwrap();
-        let e = unsafe_left_errors(
-            &with_method.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&method),
-            &milestones,
-        );
-        assert!(e.is_empty(), "{e:?}");
-    }
-
-    /// N7.4f: a listed `unsafe trait` covers its declaration and its default methods' blocks,
-    /// and a listed `macro_rules!` the `unsafe impl` its body writes; a method of an `impl`
-    /// of that trait is still named by its type, and an unlisted macro covers nothing.
-    #[test]
-    fn unsafe_left_covers_traits_and_macros() {
-        #[derive(Deserialize)]
-        struct L {
-            module: Vec<Module>,
-        }
-        let l: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/scsi/x.rs"
-            status = "redesigned"
-            unsafe_left = [
-                { item = "Wire", paid_by = "N7" },
-                { item = "wire", paid_by = "N7" },
-            ]
-            [[module]]
-            rust = "sys/bsd/scsi/x.rs"
-            status = "redesigned"
-            unsafe_left = [{ item = "Wire", paid_by = "N7" }]
-        "#,
-        )
-        .unwrap();
-        let milestones = roadmap_milestones("| **N7 Devices** | x |\n");
-        let src = "
-            /// # Safety
-            pub unsafe trait Wire: Copy {
-                fn zeroed() -> Self {
-                    // SAFETY: x
-                    unsafe { core::mem::zeroed() }
-                }
-            }
-            macro_rules! wire {
-                ($($t:ty),*) => {
-                    $(
-                        // SAFETY: x
-                        unsafe impl Wire for $t {}
-                    )*
-                };
-            }
-            wire!(A, B);
-        ";
-        let lexed = crate::unsafereport::lex_pos(src);
-        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
-        assert!(e.is_empty(), "{e:?}");
-        // A method of an `impl` of the trait is not the trait's.
-        let more = format!(
-            "{src}\nimpl Other for A {{\n fn zeroed() -> Self {{\n // SAFETY: x\n unsafe {{ core::mem::zeroed() }}\n }}\n }}\n"
-        );
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&more),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // Unlisted, the macro's `unsafe impl` is not covered.
-        let e = unsafe_left_errors(&l.module[1], false, &lexed, &milestones);
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // A supertrait's parentheses are not the trait's body: the default method's block,
-        // after `Fn(u8)` and a generic's own bound, is still the trait's.
-        let bounded = "
-            pub trait Call<T: Fn(u8)>: Fn(u8) -> u8 {
-                fn f() -> u8 {
-                    // SAFETY: x
-                    unsafe { core::mem::zeroed() }
-                }
-            }
-        ";
-        let l: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/scsi/x.rs"
-            status = "redesigned"
-            unsafe_left = [{ item = "Call", paid_by = "N7" }]
-        "#,
-        )
-        .unwrap();
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(bounded),
-            &milestones,
-        );
-        assert!(e.is_empty(), "{e:?}");
-    }
-
-    /// A method is listed as `Type::method` and covers that method alone: not the same name
-    /// on another type, not the type's other methods; a listed struct covers its body, not
-    /// its `impl` blocks; and a block that calls a method does not cover it by the name.
-    #[test]
-    fn unsafe_left_names_methods_by_their_type() {
-        #[derive(Deserialize)]
-        struct L {
-            module: Vec<Module>,
-        }
-        let l: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/dev/x/legacy.rs"
-            status = "redesigned"
-            unsafe_left = [
-                { item = "Display::ioctl", paid_by = "N7" },
-                { item = "List", paid_by = "N7" },
-            ]
-        "#,
-        )
-        .unwrap();
-        let milestones = roadmap_milestones("| **N7 Devices** | x |\n");
-        let src = "
-            pub struct List { pub f: unsafe fn() }
-            pub struct Display;
-            pub struct Kbd;
-            impl Ioctl for Display {
-                fn ioctl(&self) {
-                    // SAFETY: x
-                    unsafe { (self.f)() }
-                }
-            }
-            impl Ioctl for Kbd {
-                fn ioctl(&self) {}
-            }
-        ";
-        let lexed = crate::unsafereport::lex_pos(src);
-        let e = unsafe_left_errors(&l.module[0], false, &lexed, &milestones);
-        assert!(e.is_empty(), "{e:?}");
-        // The same name on another type is not covered.
-        let other = src.replace(
-            "impl Ioctl for Kbd {\n                fn ioctl(&self) {}",
-            "impl Ioctl for Kbd {\n                fn ioctl(&self) { unsafe { (self.f)() } }",
-        );
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&other),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // The listed struct does not cover its inherent impl's methods.
-        let inherent =
-            format!("{src}\nimpl List {{ fn call(&self) {{ unsafe {{ (self.f)() }} }} }}\n");
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&inherent),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("not covered"), "{e:?}");
-        // Nor does a block that calls the listed method by its bare name.
-        let caller = format!("{src}\nfn use_it(d: &Display) {{ unsafe {{ ioctl(d) }} }}\n");
-        let e = unsafe_left_errors(
-            &l.module[0],
-            false,
-            &crate::unsafereport::lex_pos(&caller),
-            &milestones,
-        );
-        assert_eq!(e.len(), 1, "{e:?}");
-        // A bare method name is not an item of the file.
-        let bare: L = toml::from_str(
-            r#"
-            [[module]]
-            rust = "sys/bsd/dev/x/legacy.rs"
-            status = "redesigned"
-            unsafe_left = [{ item = "ioctl", paid_by = "N7" }, { item = "List", paid_by = "N7" }]
-        "#,
-        )
-        .unwrap();
-        let e = unsafe_left_errors(&bare.module[0], false, &lexed, &milestones);
-        assert!(
-            e.iter().any(|x| x.contains("ioctl is not defined")),
-            "{e:?}"
-        );
     }
 
     #[test]

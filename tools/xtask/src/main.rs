@@ -30,7 +30,7 @@
 //! cargo xtask lz trace <lz path>:<item> | --rust <path>:<item> | --c <c path>:<item>
 //!                                          where an item's code is now, or came from (lz.rs)
 //! cargo xtask lz patch <commit>            an LZ commit's patch with its paths in this tree's
-//!                                          layout (sys/bsd/, sys/boot/), for `git am -3`
+//!                                          layout (sys/boot/, sys/frozen/), for `git am -3`
 //! cargo xtask qemu --arch A (--image tree|init | --kernel K --root ...) [--disk-fresh] [--disks N]
 //!                                          boot an efiboot image (below), serial and
 //!                                          monitor on stdio;
@@ -130,15 +130,14 @@
 //!                                          unsafe-budget.toml and moves its [ratchet] the
 //!                                          good way only (its baseline never); --check fails
 //!                                          when a subsystem exceeds its budget, the forbid
-//!                                          modules fall below the floor or legacy rises
-//!                                          above the ceiling; --shapes lists the shapes per
-//!                                          module; a `crates` block (kernel, abi, entry, hal,
-//!                                          bsd with the part that moves into hal, boot: files, `unsafe`
+//!                                          modules fall below the floor, a file of sys/ is in
+//!                                          no crate, or a file unsafe-core.toml does not list
+//!                                          holds `unsafe` (init/ and sys/frozen/ apart);
+//!                                          --shapes lists the shapes per module; a `crates`
+//!                                          block (kernel, abi, entry, hal, init, boot, ...: files, `unsafe`
 //!                                          and `global_asm!` blocks) and --check's rules for it
 //!                                          (kernel and abi 0, entry at most 1 (the export) and no global_asm!, hal
-//!                                          under hal_ceiling, bsd outside the core under
-//!                                          legacy_ceiling: the hardware is in unsafe-core.toml,
-//!                                          so it is already outside) (unsafereport.rs)
+//!                                          under hal_ceiling) (unsafereport.rs)
 //! cargo xtask unsafe-report --json         the same measure as one JSON document: every
 //!                                          kernel file with its lineage status, group,
 //!                                          `unsafe` and shapes, the totals, the ratchet and
@@ -171,7 +170,7 @@
 //!                                          has its row and every native row names a typed
 //!                                          or a counted hand-written DriverOps, the
 //!                                          DriverOps ceiling only falls, the directory of
-//!                                          the sources' name, no bsd and only hal's
+//!                                          the sources' name, only hal's
 //!                                          allow-list; --untested: the drivers no smoke's
 //!                                          --expect names (drivers.rs, decision 45)
 //! cargo xtask symbolize --arch A [--kernel K]
@@ -692,9 +691,8 @@ const IMAGE_HOMES: [(&str, &str); 4] = [
     ("sys/stand/vers.rs", "sys/conf/vers.rs"),
 ];
 
-/// A native path as LZ's tree lays it out (LZ's `sys/` is one flat tree): `sys/bsd/<x>`, the
-/// legacy package `bsd`, is LZ's `sys/<x>`, and so is `sys/frozen/<x>`, amd64's and ntfs's files in no
-/// crate until N10 (N9.0.4); `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
+/// A native path as LZ's tree lays it out (LZ's `sys/` is one flat tree): `sys/frozen/<x>`,
+/// amd64's and ntfs's files in no crate until N10 (N9.0.4), is LZ's `sys/<x>`; `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
 /// `sys/lib/libsa/`, `sys/stand/efi/` and `sys/stand/boot/`; `sys/boot/<arch>/<x>` is LZ's
 /// `sys/arch/<arch>/stand/efiboot/<x>`, except amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`,
 /// which are LZ's `sys/arch/amd64/stand/libsa/`; arm64's link script is
@@ -710,10 +708,8 @@ pub(crate) fn lz_flat(rel: &str) -> String {
     {
         return (*lz).to_string();
     }
-    for tree in ["sys/bsd/", FROZEN_DIR] {
-        if let Some(rest) = rel.strip_prefix(tree) {
-            return format!("sys/{rest}");
-        }
+    if let Some(rest) = rel.strip_prefix(FROZEN_DIR) {
+        return format!("sys/{rest}");
     }
     for (native, lz) in BOOT_HOMES {
         if let Some(rest) = rel.strip_prefix(native) {
@@ -740,9 +736,11 @@ pub(crate) fn lz_flat(rel: &str) -> String {
 /// by purpose since, are found by hand as before); a file of the frozen tree is `sys/frozen/<x>`,
 /// where `is_file` finds it there, and so is any file of amd64's tree or of ntfs, which freeze
 /// whole, so a file new in LZ lands beside its siblings (N9.0.4); the four of [`IMAGE_HOMES`] are the
-/// image crate's; every other `sys/<x>` is the
-/// legacy tree's `sys/bsd/<x>`. A path outside `sys/` (LZ's justfile, `tools/`) is the same in
-/// both trees. `is_file` answers for a native path, relative to the root ([`in_tree`]).
+/// image crate's. Every other `sys/<x>` is returned
+/// as it is: the kernel absorbed that file (`cargo xtask lz trace` says where), so a patch to it
+/// finds no file and is refused, and a file new in LZ lands in no crate, which `unsafe-report
+/// --check` refuses until it is placed. A path outside `sys/` (LZ's justfile, `tools/`) is the
+/// same in both trees. `is_file` answers for a native path, relative to the root ([`in_tree`]).
 pub(crate) fn native_of_lz(lz: &str, is_file: &dyn Fn(&str) -> bool) -> String {
     if let Some((native, _)) = IMAGE_HOMES
         .iter()
@@ -774,7 +772,7 @@ pub(crate) fn native_of_lz(lz: &str, is_file: &dyn Fn(&str) -> bool) -> String {
     if rest.starts_with("arch/amd64/") || rest.starts_with("ntfs/") || is_file(&frozen) {
         return frozen;
     }
-    format!("sys/bsd/{rest}")
+    lz.to_string()
 }
 
 /// [`native_of_lz`]'s `is_file` over the working tree at `root`.
@@ -849,19 +847,12 @@ mod tests {
     }
 
     #[test]
-    fn lz_flat_reads_the_bsd_and_boot_directories_as_lz_lays_them_out() {
+    fn lz_flat_reads_the_frozen_and_boot_directories_as_lz_lays_them_out() {
         for (native, lz) in [
-            ("sys/bsd/kern/kern_exec.rs", "sys/kern/kern_exec.rs"),
-            ("sys/bsd/lib.rs", "sys/lib.rs"),
-            ("sys/bsd/stand/bootarg.rs", "sys/stand/bootarg.rs"),
             ("sys/stand/main.rs", "sys/main.rs"),
             ("sys/stand/vers.rs", "sys/conf/vers.rs"),
             // LZ's own: the image's directory is no home.
             ("sys/stand/bootarg.rs", "sys/stand/bootarg.rs"),
-            (
-                "sys/bsd/arch/arm64/arm64/machdep.rs",
-                "sys/arch/arm64/arm64/machdep.rs",
-            ),
             (
                 "sys/frozen/arch/amd64/amd64/machdep.rs",
                 "sys/arch/amd64/amd64/machdep.rs",
@@ -895,7 +886,7 @@ mod tests {
 
     #[test]
     fn native_of_lz_is_lz_flat_inverse() {
-        // Of dev/, only these two are frozen here: the rest is the legacy tree's.
+        // Outside amd64's tree and ntfs's, only these two are frozen here.
         let is_file = |rel: &str| {
             matches!(
                 rel,
@@ -903,15 +894,9 @@ mod tests {
             )
         };
         for (lz, native) in [
-            ("sys/kern/kern_exec.rs", "sys/bsd/kern/kern_exec.rs"),
             ("sys/Cargo.toml", "sys/stand/Cargo.toml"),
             ("sys/main.rs", "sys/stand/main.rs"),
             ("sys/build.rs", "sys/stand/build.rs"),
-            ("sys/stand/bootarg.rs", "sys/bsd/stand/bootarg.rs"),
-            (
-                "sys/arch/arm64/arm64/machdep.rs",
-                "sys/bsd/arch/arm64/arm64/machdep.rs",
-            ),
             (
                 "sys/arch/arm64/conf/kernel.ld",
                 "sys/hal/arch/arm64/kernel.ld",
@@ -950,21 +935,23 @@ mod tests {
             assert_eq!(native_of_lz(lz, &is_file), native, "{lz}");
             assert_eq!(lz_flat(native), lz, "{native}");
         }
-        // The leaf crates stay where LZ has them (their groups are found by hand).
-        assert_eq!(
-            native_of_lz("sys/lib/libkern/strlcpy.rs", &is_file),
-            "sys/lib/libkern/strlcpy.rs"
-        );
+        // The leaf crates stay where LZ has them (their groups are found by hand), and so do the
+        // files the kernel absorbed and one new in LZ: no native file has their path.
+        for lz in [
+            "sys/lib/libkern/strlcpy.rs",
+            "sys/kern/kern_exec.rs",
+            "sys/arch/arm64/arm64/machdep.rs",
+            "sys/dev/pci/new_in_lz.rs",
+        ] {
+            assert_eq!(native_of_lz(lz, &is_file), lz);
+        }
     }
 
     #[test]
     fn structure_is_read_in_lz_layout() {
         for rel in [
-            "sys/bsd/machine/mod.rs",
-            "sys/bsd/machine/cpu.rs",
             "sys/frozen/machine/x86.rs",
-            "sys/bsd/arch/host/alloc.rs",
-            "sys/bsd/stand/bootarg.rs",
+            "sys/arch/host/alloc.rs",
             "sys/stand/main.rs",
             "sys/stand/build.rs",
             "sys/boot/loader/cmd.rs",
@@ -976,7 +963,7 @@ mod tests {
             assert!(is_structural(rel), "{rel}");
         }
         for rel in [
-            "sys/bsd/kern/kern_exec.rs",
+            "sys/kern/kern_exec.rs",
             // The image's strings are a port (`newvers.sh`), whatever the directory is called.
             "sys/stand/vers.rs",
             "sys/boot/libsa/open.rs",
