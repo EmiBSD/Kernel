@@ -152,7 +152,8 @@
 //!   a release of it is queued, is released once per reference, never early.
 //!
 //! ## Deviations
-//! - `WITNESS` and `dt(4)` are not configured (the C's `smr_lock_obj` and `TRACEPOINT`s).
+//! - `WITNESS` is not configured and `dt(4)` is not ported (the C's `smr_lock_obj` and
+//!   `TRACEPOINT`s).
 //! - The read-section depth is counted always, not only under `DIAGNOSTIC`, and [`idle`]
 //!   inside a read section is `panic(9)` always: a safe reader's reference must not outlive
 //!   its protection (S3). One relaxed load and store per enter and leave.

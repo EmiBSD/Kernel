@@ -155,8 +155,8 @@
 //! `uvm_anon.c`, `uvm_object.c`).
 //!
 //! ## Deviations
-//! - `WITNESS`, `RWDIAG` and the `dt(4)` tracepoints (`TRACEINDEX`, `rwl_traceidx`) are not
-//!   configured, as in LZ.
+//! - `WITNESS` and `RWDIAG` are not configured, as in LZ; dt(4) is not ported
+//!   (`TRACEINDEX`, `rwl_traceidx`).
 //! - `rw_enter` with `RW_DOWNGRADE`/`RW_UPGRADE` are [`WriteGuard::downgrade`] and
 //!   [`ReadGuard::try_upgrade`] (and the witnesses' of the same names); `PNORELOCK` exists
 //!   only as a witness's [`WriteWitness::into_sleep`], which consumes the witness (a guard of

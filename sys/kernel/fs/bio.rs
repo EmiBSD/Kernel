@@ -155,7 +155,7 @@
 //!   `vfs.generic.bcachestat` (as `nchstats`); the tunables (`lodirtypages`, `targetpages`,
 //!   ...) are atomics, written under the cache's lock.
 //! - `getblk` and `buf_get` return `Option` (the C's NULL); `incore` is a `bool`.
-//! - The cleaner's `TRACEPOINT`s (`dt(4)`) are not configured, nor is `HIBERNATE`
+//! - The cleaner's `TRACEPOINT`s (`dt(4)`) are not ported; `HIBERNATE` is not configured
 //!   (`hibernate_suspend_bufcache`); the DDB printer `bcstats_print` waits for the ddb
 //!   command loop (`db_command.c`).
 //! - `buf_get` returns NULL when `pool_get(PR_WAITOK)` fails (at the pool's hard limit), which
@@ -2099,7 +2099,7 @@ pub fn buf_daemon() -> ! {
             let Some(r) = g.dirty.first().map(counted) else {
                 break;
             };
-            // TRACEPOINT(vfs, cleaner, ...): dt(4), not configured.
+            // TRACEPOINT(vfs, cleaner, ...): dt(4), not ported.
 
             if unclean_pages() < LODIRTYPAGES.load(Mem::Relaxed)
                 && BCSTATS.kvaslots_avail.load(Mem::Relaxed) > 2 * RESERVE_SLOTS
@@ -2403,7 +2403,7 @@ pub fn bufcache_take(g: &mut Cache, bp: &Buf) {
 
     let pages = bufpages_of(bp);
 
-    // TRACEPOINT(vfs, bufcache_take, ...): dt(4), not configured.
+    // TRACEPOINT(vfs, bufcache_take, ...): dt(4), not ported.
 
     let m = if bp.isset(B_DELWRI) {
         bc_add(&BCSTATS.numdirtypages, -pages);
@@ -2465,7 +2465,7 @@ pub fn bufcache_release(g: &mut Cache, bp: &Buf) {
     kassert!(bp.isset(B_BC));
     let pages = bufpages_of(bp);
 
-    // TRACEPOINT(vfs, bufcache_rel, ...): dt(4), not configured.
+    // TRACEPOINT(vfs, bufcache_rel, ...): dt(4), not ported.
 
     let m = Member::counted(bp);
     if bp.isset(B_DELWRI) {

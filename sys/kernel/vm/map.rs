@@ -326,7 +326,7 @@
 //! - `uvm_map_fill_vmmap` (`kinfo_vmentry`, sysctl) and the `ddb` printers
 //!   (`uvm_map_printit`, `uvm_object_printit`, `uvm_page_printit`) wait for their
 //!   subsystems; `PMAP_CHECK_COPYIN`, `SYSVSHM` and `DEADBEEF0` are not configured;
-//!   `TRACEPOINT` (dt) is not configured.
+//!   dt(4) (`TRACEPOINT`) is not ported.
 //! - `uvm_map_fix_space` reuses a free-only entry that already starts at the address where
 //!   the C would allocate a new one (a kernel map whose first entry is free space at
 //!   `uvm_maxkaddr`: amd64 reserves nothing at `uvm_km_init`, its image lives outside the
@@ -2719,7 +2719,7 @@ fn uvm_mapent_addr_insert<'s>(
     kdassert!(entry.start() <= entry.end());
     kdassert!(entry.start() & PAGE_MASK == 0 && entry.end() & PAGE_MASK == 0);
 
-    // TRACEPOINT(uvm, map_insert, ...): dt is not configured.
+    // TRACEPOINT(uvm, map_insert, ...): dt(4) is not ported.
 
     let MapState {
         addr,
@@ -2764,7 +2764,7 @@ fn addr_collision(map: &VmMap, back: &PoolBox<VmMapEntry>, res: &VmMapEntry) -> 
 
 /// `uvm_mapent_addr_remove`: handle address tree removal; the entry's box.
 fn uvm_mapent_addr_remove(st: &mut MapState, key: usize) -> PoolBox<VmMapEntry> {
-    // TRACEPOINT(uvm, map_remove, ...): dt is not configured.
+    // TRACEPOINT(uvm, map_remove, ...): dt(4) is not ported.
     match st.addr.take_by(|n| key.cmp(&n.start())) {
         Some(b) => b,
         None => kpanic(format_args!("uvm_mapent_addr_remove")),

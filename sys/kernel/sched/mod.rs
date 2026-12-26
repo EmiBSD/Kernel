@@ -321,7 +321,7 @@
 //! - `cpu_setperf` and what sets a CPU's performance (`perflevel`, `perfpolicy_*`,
 //!   `setperf_auto`, `sysctl_hwsetperf`, `sysctl_hwperfpolicy`) are not here, as in LZ:
 //!   `hw.setperf` and `hw.perfpolicy` report themselves unported (`kernel::base::sysctl`).
-//! - dt(4) is not configured: the `TRACEPOINT`s are comments, as in LZ.
+//! - dt(4) is not ported: the `TRACEPOINT`s are comments, as in LZ.
 //! - The CPUs' `spc_deadproc` lists share `deadproc_mutex` (`DEAD_LOCK`) with the reaper's
 //!   `deadproc` (the C's per-CPU list is the CPU's own, touched without a lock), so the
 //!   queues are bound to one lock; and `exit2`'s accounting of a dead thread
@@ -1213,7 +1213,7 @@ fn toidle<G: ProcGlue>(old: Option<Pin<&Thread<G>>>) -> ! {
     let next = idle_next(spc, &h);
 
     UVMEXP.swtch.fetch_add(1, Ordering::Relaxed);
-    // TRACEPOINT(sched, off__cpu, ...): dt(4), not configured.
+    // TRACEPOINT(sched, off__cpu, ...): dt(4), not ported.
     hal::cpu::thread::exit_to_idle(h, old, next)
 }
 
@@ -1306,7 +1306,7 @@ fn queue_place<G: ProcGlue>(
 
     let spc = cpu_of::<G>(n);
     spc.nrun.fetch_add(1, Ordering::Relaxed);
-    // TRACEPOINT(sched, enqueue, ...): dt(4), not configured.
+    // TRACEPOINT(sched, enqueue, ...): dt(4), not ported.
     spc
 }
 
@@ -1338,7 +1338,7 @@ pub fn remrunqueue<G: ProcGlue>(h: &mut SchedHold, p: &Thread<G>) {
     };
     let spc = cpu_of::<G>(n);
     spc.nrun.fetch_sub(1, Ordering::Relaxed);
-    // TRACEPOINT(sched, dequeue, ...): dt(4), not configured.
+    // TRACEPOINT(sched, dequeue, ...): dt(4), not ported.
 
     spc.qs[queue].remove(h, p);
     dequeued(h, spc, queue);
@@ -1576,7 +1576,7 @@ fn sched_steal_proc<G: ProcGlue>(h: &mut SchedHold, me: &SchedCpu<G>) -> Option<
     let (n, queue, addr) = best?;
     let next = next?;
 
-    // TRACEPOINT(sched, steal, ...): dt(4), not configured.
+    // TRACEPOINT(sched, steal, ...): dt(4), not ported.
 
     // remrunqueue(best) and `best->p_cpu = self`, in the one walk that takes it off.
     let spc = cpu_of::<G>(n);
@@ -2202,7 +2202,7 @@ pub fn mi_switch<G: ProcGlue>(p: Pin<&Thread<G>>, mut h: SchedHold) {
         p.set_stat(SONPROC);
     } else {
         UVMEXP.swtch.fetch_add(1, Ordering::Relaxed);
-        // TRACEPOINT(sched, off__cpu, ...): dt(4), not configured.
+        // TRACEPOINT(sched, off__cpu, ...): dt(4), not ported.
         hal::cpu::thread::switch_to(&mut h, p, next);
         switched_in();
         // TRACEPOINT(sched, on__cpu, NULL).
@@ -2272,7 +2272,7 @@ fn runnable_prio<G: ProcGlue>(h: &SchedHold, p: &Thread<G>) -> Option<u8> {
 
     match p.stat() {
         SSTOP => {
-            // TRACEPOINT(sched, unstop, ...): dt(4), not configured.
+            // TRACEPOINT(sched, unstop, ...): dt(4), not ported.
             // If not yet stopped or asleep, unstop but don't add to runq
             if p.p_flag.load(Ordering::Relaxed) & P_INSCHED != 0 {
                 if p.p_wchan.get() != 0 {
@@ -2285,7 +2285,7 @@ fn runnable_prio<G: ProcGlue>(h: &SchedHold, p: &Thread<G>) -> Option<u8> {
             Some(p.p_usrpri.get())
         }
         SSLEEP => {
-            // TRACEPOINT(sched, wakeup, ...): dt(4), not configured.
+            // TRACEPOINT(sched, wakeup, ...): dt(4), not ported.
             // if not yet asleep, don't add to runqueue
             if p.p_flag.load(Ordering::Relaxed) & P_INSCHED != 0 {
                 return None;
@@ -2460,7 +2460,7 @@ pub fn sleep_setup<G: ProcGlue>(ident: usize, prio: i32, wmesg: &'static str) {
 
         let mut h = sched_lock();
 
-        // TRACEPOINT(sched, sleep, NULL): dt(4), not configured.
+        // TRACEPOINT(sched, sleep, NULL): dt(4), not ported.
 
         p.p_wchan.set(ident);
         p.p_wmesg.set(Some(wmesg));
@@ -2728,7 +2728,7 @@ pub fn unsleep<G: ProcGlue>(h: &mut SchedHold, p: &Thread<G>) {
         tables::<G>().slpque[lookup(wchan)].remove(h, p);
         p.p_wchan.set(0);
         p.p_wmesg.set(None);
-        // TRACEPOINT(sched, unsleep, ...): dt(4), not configured.
+        // TRACEPOINT(sched, unsleep, ...): dt(4), not ported.
     }
 }
 
@@ -2772,7 +2772,7 @@ pub fn wakeup_n_locked<G: ProcGlue>(h: &mut SchedHold, ident: usize, n: i32) {
     while let Some(place) = wakeq.first(&*h).map(|p| {
         p.p_wchan.set(0);
         p.p_wmesg.set(None);
-        // TRACEPOINT(sched, unsleep, ...): dt(4), not configured.
+        // TRACEPOINT(sched, unsleep, ...): dt(4), not ported.
         if p.stat() != SSLEEP {
             return None;
         }

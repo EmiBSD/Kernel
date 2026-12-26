@@ -111,7 +111,8 @@
 //! (`process_suspend_signal` signals the parent under the child's).
 //!
 //! ## Deviations
-//! - `KTRACE`, `WITNESS`, dt(4)'s `TRACEPOINT` and `SMALL_KERNEL` are not configured.
+//! - `KTRACE`, `WITNESS` and `SMALL_KERNEL` are not configured; dt(4) (`TRACEPOINT`) is not
+//!   ported.
 //! - `sigactsinit` copies the parent's actions under the parent's `ps_mtx`, a lock the C's
 //!   `memcpy` does without (the actions are `[m]`; holding it costs one uncontended
 //!   mutex pair on `fork(2)`).
@@ -1944,7 +1945,7 @@ pub fn proc_stop_setup<G: ProcGlue>(p: &Thread<G>) {
     // fixed.
     kassert!(hal::cpu::thread::sched_locked());
 
-    // TRACEPOINT(sched, stop, NULL): dt(4), not configured.
+    // TRACEPOINT(sched, stop, NULL): dt(4), not ported.
 
     p.p_flag.fetch_or(P_INSCHED, Ordering::Relaxed);
     p.set_stat(SSTOP);

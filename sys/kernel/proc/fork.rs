@@ -1017,7 +1017,7 @@ fn cpu_fork<G: ProcGlue>(
 fn fork_thread_start<G: ProcGlue>(p: Pin<&Thread<G>>) {
     let cpu = fork_cpu::<G>();
     let mut h = hal::cpu::thread::sched_lock();
-    // TRACEPOINT(sched, fork, ...): dt(4), not configured.
+    // TRACEPOINT(sched, fork, ...): dt(4), not ported.
     crate::sched::setrunqueue(&mut h, Some(cpu), p, p.p_usrpri.get());
     drop(h);
 }
