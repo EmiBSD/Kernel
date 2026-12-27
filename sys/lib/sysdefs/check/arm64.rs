@@ -2639,6 +2639,25 @@ const _: () = {
     }
 };
 
+// dev/memrange.rs: sys/memrange.h
+const _: () = {
+    use crate::dev::memrange::*;
+
+    c_value! {
+        MEMRANGE_GET = 0xc0106d32;
+        MEMRANGE_SET = 0x80106d33;
+        MEMRANGE_WC_RANGE = 0x4000000000000000;
+    }
+    // struct mem_range_op
+    c_layout! { MemRangeOp: 16, 8 {
+        mo_desc: 0, 8;
+        mo_arg: 8, 8;
+    } }
+    c_field_sign! {
+        MemRangeOp.mo_arg: signed;
+    }
+};
+
 // dev/mtio.rs: sys/mtio.h
 const _: () = {
     use crate::dev::mtio::*;

@@ -23375,6 +23375,11 @@ native = []
 kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
+[[extra]]
+rust = "sys/lib/sysdefs/dev/memrange.rs"
+reason = "memrange.h, which LZ never ported, written here from the C (N10.4.4): the ioctl(2)s of amd64's mem(4) and the offset of a write combining mapping"
+upstream = ["sys/sys/memrange.h"]
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/mtio.rs"
 lz = ["sys/sys/mtio.rs"]

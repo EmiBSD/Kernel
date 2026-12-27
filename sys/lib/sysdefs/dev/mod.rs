@@ -21,7 +21,7 @@
 //! UEFI tables (`efi`), wscons's ABI data (`wscons`) and the SCSI, CD, tape and ATA ioctls
 //! (`scsiio`, `cdio`, `mtio`, `ataio`), the audio(4) and mixer ioctls (`audioio`), bio(4)'s ioctls
 //! (`biovar`), amd64's boot arguments (`biosvar`), nvme(4)'s passthrough ioctl (`nvmeio`) and softraid(4)'s on-disk metadata
-//! (`softraidvar`).
+//! (`softraidvar`), mem(4)'s memory ranges (`memrange`).
 
 #[forbid(unsafe_code)]
 pub mod ataio;
@@ -47,6 +47,8 @@ pub mod gpio;
 pub mod intrmap;
 #[forbid(unsafe_code)]
 pub mod ipmi;
+#[forbid(unsafe_code)]
+pub mod memrange;
 #[forbid(unsafe_code)]
 pub mod mtio;
 #[forbid(unsafe_code)]
