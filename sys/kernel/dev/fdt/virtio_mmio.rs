@@ -134,11 +134,10 @@ use crate::dev::bus_dma::{DmaRef, DmaTag};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{IntrHandler, intr_barrier_wait};
 use crate::dev::machine::fdt::{Fdt, FdtArgs};
 use crate::dev::machine::intr::{
     IntrHandle, arm_intr_disestablish_fdt, arm_intr_establish_fdt, intr_barrier_target,
-    intr_barrier_wait,
 };
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::dev::pv::virtio::{

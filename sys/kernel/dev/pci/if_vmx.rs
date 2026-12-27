@@ -189,10 +189,10 @@ use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::UnitTable;
 use crate::dev::device::{DV_IFNET, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed};
 #[cfg(target_arch = "aarch64")]
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{IntrHandler, intr_barrier_wait};
 use crate::dev::intrmap::{Intrmap, intrmap_create};
 #[cfg(target_arch = "aarch64")]
-use crate::dev::machine::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
+use crate::dev::machine::intr::{IntrHandle, intr_barrier_target};
 use crate::dev::pci::if_vmxreg::{
     UPT1_F_CSUM, UPT1_F_LRO, UPT1_F_RSS, UPT1_F_VLAN, UPT1_IMOD_ADAPTIVE,
     UPT1_RSS_HASH_FUNC_TOEPLITZ, UPT1_RSS_HASH_TYPE_IPV4, UPT1_RSS_HASH_TYPE_IPV6,

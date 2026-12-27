@@ -221,7 +221,8 @@ use crate::dev::device::{DevRef, M_DEVBUF};
 )]
 use crate::dev::ic::rtl81x9reg::*;
 #[cfg(target_arch = "aarch64")]
-use crate::dev::machine::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
+use crate::dev::intr::intr_barrier_wait;
+use crate::dev::machine::intr::{IntrHandle, intr_barrier_target};
 use crate::dev::mii::mii::{
     BMCR_ISO, BMCR_LOOP, MII_ANAR, MII_ANER, MII_ANLPAR, MII_BMCR, MII_BMSR, MII_PHYIDR1,
     MII_PHYIDR2, mii_attach, mii_detach, mii_down, mii_mediachg, mii_pollstat, mii_tick,

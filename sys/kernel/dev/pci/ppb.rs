@@ -178,9 +178,9 @@ use crate::dev::device::{
     Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{IntrHandler, intr_barrier_wait};
 #[cfg(target_arch = "aarch64")]
-use crate::dev::machine::intr::{intr_barrier_target, intr_barrier_wait};
+use crate::dev::machine::intr::intr_barrier_target;
 use crate::dev::ofw::fdt::OF_getpropintarray;
 use crate::dev::pci::pci::{
     PCI_DOPM, PciSoftc, pci_detach_devices, pci_enumerate_bus, pci_get_capability,
@@ -1846,12 +1846,12 @@ mod tests {
         fn barrier(
             &self,
             _ih: crate::dev::machine::intr::IcCookie,
-        ) -> crate::dev::machine::intr::BarrierWait {
+        ) -> crate::dev::intr::BarrierWait {
             self.barriers.fetch_add(1, Ordering::Relaxed);
             if self.disestablished.load(Ordering::Relaxed) == 0 {
-                crate::dev::machine::intr::BarrierWait::Cpu(1)
+                crate::dev::intr::BarrierWait::Cpu(1)
             } else {
-                crate::dev::machine::intr::BarrierWait::Nothing
+                crate::dev::intr::BarrierWait::Nothing
             }
         }
     }

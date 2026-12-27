@@ -16,6 +16,22 @@
  */
 
 /*
+ * Copyright (c) 2011 Dale Rahn <drahn@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
  * Copyright (c) 2001-2004 Opsycon AB  (www.opsycon.se / www.opsycon.com)
  *
  * Redistribution and use in source and binary forms, with or without
@@ -44,9 +60,11 @@
 
 /* <CODE> */
 //! An interrupt handler, as every interrupt controller is handed one: the machine-independent
-//! half of `<machine/intr.h>`'s establish interface.
+//! half of `<machine/intr.h>`'s establish interface; and the wait of `intr_barrier`.
 //!
+//! Upstream: sys/arch/arm64/arm64/intr.c @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/include/intr.h @ 3ce1f3f79392
+//! LZ: sys/arch/arm64/arm64/intr.rs@e8249449d905
 //! LZ: sys/arch/arm64/include/intr.rs@e8249449d905
 //!
 //! The C hands a controller `int (*func)(void *)` and its `void *arg`; a controller that
@@ -80,10 +98,16 @@
 //!   (`arch/arm64/arm64/intr.rs`'s `raw`, and the PCI edge's): every handler is a native one,
 //!   so [`IntrHandler::call`] is a match of two arms, the C's `ih_arg ? ih_arg : frame` read
 //!   from the arm the handler was established with, and no address is exposed any more.
+//! - N10.2: [`BarrierWait`] and [`intr_barrier_wait`] are here, not in arm64's `intr`: every
+//!   machine's `intr_barrier` is a `sched_barrier` on the handler's CPU (amd64's `intr.c:724`
+//!   on `ih_cpu`, arm64's controllers on `ih_ci`). Which CPU that is stays the machine's
+//!   (`intr_barrier_target`).
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::InIrq;
 use hal::mem::pool::AnyArc;
+
+use crate::assert::kpanic;
 
 /// What a controller calls when its interrupt arrives (`ih_func` and `ih_arg`).
 #[derive(Clone)]
@@ -106,6 +130,34 @@ impl IntrHandler {
         }
     }
 }
+
+/// What `intr_barrier` waits for (`sched_barrier(ih->ih_ci)`), as the machine's
+/// `intr_barrier_target` answers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarrierWait {
+    /// Nothing: the handler is on no CPU yet, or the controller waited itself.
+    Nothing,
+    /// The primary CPU (the C's `ih_ci == NULL`).
+    Primary,
+    /// That CPU, by number.
+    Cpu(usize),
+}
+
+/// `intr_barrier`'s second half, for a caller with no glue: waits on the CPU the machine's
+/// `intr_barrier_target` named, through the scheduler's barrier `sched_init` published
+/// (`crate::sched::SCHED_BARRIER`; docs/SCAFFOLDING.md). Panics when there is a CPU to wait
+/// for and the scheduler was never initialised, which no driver's detach can see.
+pub fn intr_barrier_wait(target: BarrierWait) {
+    let wait = match target {
+        BarrierWait::Nothing => return,
+        BarrierWait::Primary => None,
+        BarrierWait::Cpu(n) => Some(n),
+    };
+    match crate::sched::SCHED_BARRIER.get() {
+        Some(barrier) => barrier(wait),
+        None => kpanic(format_args!("intr_barrier: no scheduler")),
+    }
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -118,6 +170,12 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// A handler that runs on no CPU is waited for nowhere: no scheduler is asked for.
+    #[test]
+    fn nothing_to_wait_for_is_no_wait() {
+        intr_barrier_wait(BarrierWait::Nothing);
+    }
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
     /// What the first test's handlers saw: their own slots, so the tests run in parallel.

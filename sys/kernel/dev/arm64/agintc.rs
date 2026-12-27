@@ -205,8 +205,8 @@ use crate::base::prf::{Str, printf};
 use crate::ddb::machine::db_ipi_enter;
 use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::{
-    ARM_IPI_DDB, ARM_IPI_HALT, ARM_IPI_NOP, BarrierWait, IST_EDGE_RISING, IST_LEVEL_HIGH, IcCookie,
-    IcDesc, InterruptController, arm_intr_register_fdt, intr_set_send_ipi,
+    ARM_IPI_DDB, ARM_IPI_HALT, ARM_IPI_NOP, IST_EDGE_RISING, IST_LEVEL_HIGH, IcCookie, IcDesc,
+    InterruptController, arm_intr_register_fdt, intr_set_send_ipi,
 };
 use crate::dev::arm64::mainbus::MPIDR_AFF;
 use crate::dev::arm64::simplebus::simplebus_attach;
@@ -215,7 +215,7 @@ use crate::dev::device::{
     DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::evcount::{Evcount, evcount_attach, evcount_detach};
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{BarrierWait, IntrHandler};
 use crate::dev::ofw::fdt::{
     OF_getpropint, OF_getpropint64, OF_getpropintarray, OF_getproplen, OF_is_compatible, OF_peer,
 };

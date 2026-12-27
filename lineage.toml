@@ -44802,9 +44802,9 @@ reason = "the Sync wrapper of LZ's static lists: the lists are hal::ds::list::Li
 [[module]]
 rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
-lz = ["sys/arch/arm64/include/intr.rs"]
+lz = ["sys/arch/arm64/arm64/intr.rs", "sys/arch/arm64/include/intr.rs"]
 status = "redesigned"
-notes = "N7.14a: IntrHandler is two arms, Frame (a native handler of the C's NULL argument, which reads the frame) and Shared (a native handler and its softc's counted handle, named back by type, lent the dispatch's InIrq token, N7.2a3); IntrHandler::call is a two-arm match, the C's NULL-argument rule (the frame instead) read from the arm, once for both machines; IntrFn and Raw (a bsd handler and its void * as an exposed address, N7.2a1) went with their last maker, bsd's establish half; raw_arg went at N7.2a2"
+notes = "N10.2: BarrierWait and intr_barrier_wait, the second half of every machine's intr_barrier, are here (from sys/kernel/dev/arm64/intr.rs), one for every machine; N7.14a: IntrHandler is two arms, Frame (a native handler of the C's NULL argument, which reads the frame) and Shared (a native handler and its softc's counted handle, named back by type, lent the dispatch's InIrq token, N7.2a3); IntrHandler::call is a two-arm match, the C's NULL-argument rule (the frame instead) read from the arm, once for both machines; IntrFn and Raw (a bsd handler and its void * as an exposed address, N7.2a1) went with their last maker, bsd's establish half; raw_arg went at N7.2a2"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/intr.rs::IntrFn"

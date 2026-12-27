@@ -677,7 +677,8 @@ mod tests {
     use hal::cpu::timer::{TimerRegs, regs, set_regs};
 
     use super::*;
-    use crate::dev::arm64::intr::{BarrierWait, IcCookie, IcDesc, InterruptController};
+    use crate::dev::arm64::intr::{IcCookie, IcDesc, InterruptController};
+    use crate::dev::intr::BarrierWait;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::testutil;

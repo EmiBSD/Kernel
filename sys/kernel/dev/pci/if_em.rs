@@ -200,9 +200,9 @@ use crate::dev::device::{
     UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{IntrHandler, intr_barrier_wait};
 #[cfg(target_arch = "aarch64")]
-use crate::dev::machine::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
+use crate::dev::machine::intr::{IntrHandle, intr_barrier_target};
 #[allow(
     clippy::wildcard_imports,
     reason = "if_em_hw.h's registers, bits, MAC types and functions, named as the C names them"
