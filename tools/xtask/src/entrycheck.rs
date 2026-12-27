@@ -19,12 +19,13 @@
 /* <CODE> */
 //! `cargo xtask entry-check`: the rules of the crate `entry` (decisions 56, 58 and 75,
 //! docs/ENTRY.md section 5; the user's lock of 2026-11-27, widened on 2026-12-26 by the boot's
-//! symbol and nothing else), as token scans of the tree, arm64's; and `hal-check`'s H7 and H8,
+//! symbol and nothing else), as token scans of the tree, every machine's; and `hal-check`'s H7 and H8,
 //! the other side of the same door. Each finding prints `path:line: message`; with no
 //! `sys/entry/` the command fails.
 //!
-//! The crate has two doors, a file each: a trap from userland (`arch/arm64/trap.rs`, rules E, L)
-//! and the boot (`boot.rs`, rules S). The root (`main.rs`) declares them and holds the host's
+//! The crate has two doors, a file each: a trap from userland (`arch/trap.rs`, the exported
+//! function, whose body is the call of the machine's `user_trap`, `arch/<machine>/trap.rs`; rules
+//! E, L) and the boot (`boot.rs`, rules S). The root (`main.rs`) declares them and holds the host's
 //! `main`; `build.rs` is a program of the build's host. Any other file is held to the trap's
 //! rules.
 //!
@@ -33,7 +34,7 @@
 //!   `entry::` or writes `extern crate entry`; no `Cargo.toml` under `sys/` names `entry` as a
 //!   dependency, and its own depends on `abi`, `hal` and `kernel` only (S4 of decision 74, in it).
 //! - E3 (R4): the root has `#![deny(unsafe_code)]`; exactly two `allow(unsafe_code)` under
-//!   `sys/entry/`, each in its own file: in `trap.rs` on the item `#[unsafe(no_mangle)] extern "C"
+//!   `sys/entry/`, whatever the machines are, each in its own file: in `arch/trap.rs` on the item `#[unsafe(no_mangle)] extern "C"
 //!   fn entry_user_trap`, pinned there by `const _: UserTrapFn = entry_user_trap;`, and in
 //!   `boot.rs` S1's; no other `unsafe` token, no `extern` block, no `export_name`,
 //!   `link_section`, `link_name`, `naked` or `used`.
@@ -41,10 +42,14 @@
 //!   S3).
 //! - E5, L1 (R5, the lock's door), the trap's files: of `abi` only `abi::arch::current::svc`; of
 //!   `kernel` only `kernel::trap`'s functions; of `hal` only `Arrival` (and, as method calls, its
-//!   `irq`, `fiq` and `serror`), `UserVector`, `UserTrapFn`, `UserExit` and the exception classes;
-//!   no other crate but `core`, no `#[path]`. A path is read the same with a `::` before it.
-//! - L2 (the lock): the class match's catch-all arm is `kernel::trap::unknown` and nothing
-//!   else, every other pattern is exception classes; the vector match has no catch-all.
+//!   destinations, arm64's `irq`, `fiq` and `serror`), `UserVector`, `UserExit` and arm64's
+//!   exception classes, each file its own machine's ([`Machine`]), and `UserTrapFn` in the
+//!   export's; no other crate but `core`, no `#[path]`. A path is read the same with a `::` before
+//!   it. The export's body is the one call of `user_trap`.
+//! - L2 (the lock): the vector match has one arm for each vector and no catch-all, and each arm
+//!   calls exactly what the lock's table says, in its order. arm64's class match: its catch-all
+//!   arm is `kernel::trap::unknown` and nothing else, every other pattern is exception classes.
+//!   amd64 has none: the number of the exception is `kernel::trap::usertrap`'s argument.
 //! - L3 (R2): no function pointer type, no `dyn`, no call that registers (`install*`,
 //!   `register*`, `set_*`).
 //! - S1 (N14-D1), `boot.rs`: exactly one `allow(unsafe_code)`, on the item
@@ -87,8 +92,10 @@ use crate::unsafereport::{Tok, lex_pos, matching};
 const ENTRY_DIR: &str = "sys/entry/";
 /// The crate's root.
 const ROOT_FILE: &str = "sys/entry/main.rs";
-/// The trap's file: the one that exports [`SYMBOL`].
-const TRAP_FILE: &str = "sys/entry/arch/arm64/trap.rs";
+/// The trap's file: the one that exports [`SYMBOL`], for every machine.
+const TRAP_FILE: &str = "sys/entry/arch/trap.rs";
+/// The function of a machine's `trap.rs` that the export calls, and all it calls.
+const MACHINE_FN: &str = "user_trap";
 /// The directory of the trap's files, the only ones of the crate that may name a trap's tokens (H7).
 const TRAP_DIR: &str = "sys/entry/arch/";
 /// The boot's file: the one that exports [`START_SYMBOL`].
@@ -121,23 +128,59 @@ const AMD64_DIR: &str = "sys/hal/arch/amd64/";
 pub const HAL_EXTERNALS: [&str; 2] = [SYMBOL, START_SYMBOL];
 /// The dependencies `entry` may have.
 const ENTRY_DEPS: [&str; 3] = ["abi", "hal", "kernel"];
-/// The paths of `hal` `entry` may name (E5): types and the exception classes (`EXCP_`).
-const HAL_PATHS: [&str; 5] = [
-    "hal::arch::arm64::usertrap::Arrival",
-    "hal::arch::arm64::usertrap::UserVector",
-    "hal::arch::arm64::usertrap::UserTrapFn",
-    "hal::cpu::usertrap::UserExit",
-    "hal::arch::arm64::include::armreg::EXCP_",
+/// What the lock fixes for one machine.
+struct Machine {
+    /// Its directory under `sys/entry/arch/`, and its name in `hal::arch`.
+    name: &'static str,
+    /// The `Arrival`'s methods it may call (R6's destinations in `hal`).
+    methods: &'static [&'static str],
+    /// The vector match's arms (L2): each `UserVector`, and the functions its arm calls, in order.
+    vectors: &'static [(&'static str, &'static [&'static str])],
+    /// The class match's arms (L2), empty for a machine whose vectors say it all.
+    classes: &'static [(&'static str, &'static str, &'static str)],
+}
+/// The machines `entry` is built for.
+const MACHINES: [Machine; 2] = [
+    Machine {
+        name: "amd64",
+        methods: &["intr", "nmi", "double_fault", "machine_check"],
+        vectors: &[
+            ("Syscall", &["svc", "svc", "leave"]),
+            ("Trap", &["begin", "usertrap", "leave"]),
+            ("Intr", &["intr", "exit"]),
+            ("Nmi", &["nmi", "exit"]),
+            ("DoubleFault", &["double_fault"]),
+            ("MachineCheck", &["machine_check"]),
+        ],
+        classes: &[],
+    },
+    Machine {
+        name: "arm64",
+        methods: &["irq", "fiq", "serror"],
+        vectors: &[
+            ("Sync", &["do_el0_sync"]),
+            ("Irq", &["irq", "exit"]),
+            ("Fiq", &["fiq", "exit"]),
+            ("SError", &["serror"]),
+        ],
+        classes: &CLASSES,
+    },
 ];
-/// The `Arrival`'s methods `entry` may call (R6's destinations in `hal`).
-const HAL_METHODS: [&str; 3] = ["irq", "fiq", "serror"];
+/// The path of `hal` that any file of the trap's may name (E5).
+const HAL_EXIT: &str = "hal::cpu::usertrap::UserExit";
+/// The paths of `hal` the export's file may name (E5): what its signature is made of.
+const HAL_EXPORT: [&str; 3] = [
+    "hal::arch::current::usertrap::Arrival",
+    "hal::arch::current::usertrap::UserTrapFn",
+    "hal::arch::current::usertrap::UserVector",
+];
 /// The one path of `abi` `entry` may name.
 const ABI_PATH: &str = "abi::arch::current::svc";
 /// The roots a path in `entry` may start with.
 const ROOTS: [&str; 9] = [
     "abi", "kernel", "hal", "core", "crate", "super", "self", "Self", "clippy",
 ];
-/// The lock's table (L2): every exception class the class match names, with the one call its
+/// arm64's half of the lock's table (L2): every exception class the class match names, with the one call its
 /// arm makes (and an argument its body must hold, `true` or `false` for an abort's `exe`).
 const CLASSES: [(&str, &str, &str); 14] = [
     ("EXCP_UNKNOWN", "kernel::trap::undefined", ""),
@@ -155,22 +198,8 @@ const CLASSES: [(&str, &str, &str); 14] = [
     ("EXCP_BRK", "kernel::trap::breakpoint", ""),
     ("EXCP_SOFTSTP_EL0", "kernel::trap::single_step", ""),
 ];
-/// The vector match's arms: each `UserVector` and the call its arm makes.
-const VECTORS: [(&str, &str); 4] = [
-    ("Sync", "do_el0_sync"),
-    ("Irq", "irq"),
-    ("Fiq", "fiq"),
-    ("SError", "serror"),
-];
 /// The macros `entry` may invoke: none.
 const MACROS: [&str; 0] = [];
-/// The paths with a type's name first `entry` may write (a), the vector's variants.
-const TYPE_PATHS: [&str; 4] = [
-    "UserVector::Sync",
-    "UserVector::Irq",
-    "UserVector::Fiq",
-    "UserVector::SError",
-];
 /// The kernel's door for a trap (`kernel::trap`).
 const DOOR_DIR: &str = "sys/kernel/trap/";
 /// The trap tokens only `entry` and the kernel's door may name outside `hal` (H7).
@@ -209,7 +238,7 @@ pub(crate) fn entry_check(root: &Path) -> Result<()> {
     }
     let n = tree.keys().filter(|k| k.starts_with(ENTRY_DIR)).count();
     println!(
-        "entry-check: {n} files of sys/entry/; E1-E5, M1 and the lock (L1-L3) hold: no assembly, nothing names entry, two exported functions, each in its own file, and no other unsafe, no state, the matches closed, a trap goes to abi only through svc, to kernel only through kernel::trap, to hal only through Arrival, UserVector, UserTrapFn, UserExit and the classes"
+        "entry-check: {n} files of sys/entry/; E1-E5, M1 and the lock (L1-L3) hold: no assembly, nothing names entry, two exported functions, each in its own file, and no other unsafe, no state, the matches closed for each machine, a trap goes to abi only through svc, to kernel only through kernel::trap, to hal only through Arrival, UserVector, UserTrapFn, UserExit and the classes"
     );
     println!(
         "entry-check: {BOOT_FILE}, the boot; S1-S3 hold: kernel_start's attribute its one unsafe, no logic, no state, of the other crates only what kernel::base::init::start takes"
@@ -302,6 +331,16 @@ pub(crate) fn check_entry(tree: &Tree) -> Vec<Finding> {
     }
     if !tree.contains_key(ROOT_FILE) {
         out.push(finding(ROOT_FILE, 1, "M1: the crate has no root here"));
+    }
+    for m in &MACHINES {
+        let file = m.trap_file();
+        if !tree.contains_key(&file) {
+            out.push(finding(
+                &file,
+                1,
+                format!("L2: {} has no `trap.rs`, its closed match", m.name),
+            ));
+        }
     }
     for (path, text) in tree {
         let in_entry = path.starts_with(ENTRY_DIR);
@@ -707,8 +746,74 @@ fn door_fns(tree: &Tree, out: &mut Vec<Finding>) -> BTreeSet<String> {
 fn check_entry_rs(path: &str, text: &str, door: &BTreeSet<String>, out: &mut Vec<Finding>) {
     let lx = lex_pos(text);
     check_entry_toks(path, &lx.toks, &lx.lines, door, out);
-    if path.ends_with("/trap.rs") {
-        check_matches(path, &lx.toks, &lx.lines, out);
+    if path == TRAP_FILE {
+        check_export(path, &lx.toks, out);
+    } else if let Some(m) = machine_of(path)
+        && path == m.trap_file()
+    {
+        check_matches(path, m, &lx.toks, &lx.lines, out);
+    }
+}
+
+impl Machine {
+    /// The file of its closed match.
+    fn trap_file(&self) -> String {
+        format!("{TRAP_DIR}{}/trap.rs", self.name)
+    }
+
+    /// Whether its files may name `full`, a path of `hal` (E5).
+    fn names(&self, full: &str) -> bool {
+        let Some(rest) = full
+            .strip_prefix("hal::arch::")
+            .and_then(|r| r.strip_prefix(self.name))
+            .and_then(|r| r.strip_prefix("::"))
+        else {
+            return false;
+        };
+        let class = |c: &str| c.starts_with("EXCP_") && c.len() > "EXCP_".len();
+        rest == "usertrap::Arrival"
+            || rest == "usertrap::UserVector"
+            || rest
+                .strip_prefix("usertrap::UserVector::")
+                .is_some_and(|v| self.vectors.iter().any(|(name, _)| *name == v))
+            || !self.classes.is_empty() && rest.strip_prefix("include::armreg::").is_some_and(class)
+    }
+}
+
+/// The machine whose file `path` is.
+fn machine_of(path: &str) -> Option<&'static Machine> {
+    let (dir, _) = path.strip_prefix(TRAP_DIR)?.split_once('/')?;
+    MACHINES.iter().find(|m| m.name == dir)
+}
+
+/// The functions `body` calls, by their last names, in the order written.
+fn calls(body: &[Tok]) -> Vec<&str> {
+    body.windows(2)
+        .filter_map(|w| match w {
+            [Tok::Ident(f), Tok::Punct('(')] if f != "let" => Some(f.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// L1 on the export's file: the body of `entry_user_trap` is the call of the machine's
+/// [`MACHINE_FN`], and the file has no other function.
+fn check_export(path: &str, toks: &[Tok], out: &mut Vec<Finding>) {
+    let fns = toks.iter().filter(|t| id(t, "fn")).count();
+    let body = toks
+        .windows(2)
+        .position(|w| id(&w[0], "fn") && id(&w[1], SYMBOL))
+        .and_then(|k| (k..toks.len()).find(|&j| toks[j] == Tok::Punct('{')))
+        .and_then(|open| Some(&toks[open + 1..matching(toks, open)?]));
+    let one_call = body.is_some_and(|b| {
+        calls(b) == [MACHINE_FN] && id_at(b, 0, MACHINE_FN) && b.last() == Some(&Tok::Punct(')'))
+    });
+    if fns != 1 || !one_call {
+        out.push(finding(
+            path,
+            1,
+            format!("L1: `{SYMBOL}` is the file's one function, and its body the one call of the machine's `{MACHINE_FN}`"),
+        ));
     }
 }
 
@@ -722,6 +827,7 @@ fn check_entry_toks(
 ) {
     let line = |k: usize| lines.get(k).copied().unwrap_or(0);
     let p = |k: usize, c: char| toks.get(k) == Some(&Tok::Punct(c));
+    let methods = machine_of(path).map_or(&[][..], |m| m.methods);
     for (k, t) in toks.iter().enumerate() {
         let Tok::Ident(w) = t else { continue };
         let msg = match w.as_str() {
@@ -789,10 +895,11 @@ fn check_entry_toks(
             m if k >= 1
                 && p(k - 1, '.')
                 && (p(k + 1, '(') || p(k + 1, ':'))
-                && !HAL_METHODS.contains(&m) =>
+                && !methods.contains(&m) =>
             {
                 Some(format!(
-                    "L1: `.{w}(`: entry calls no method but the Arrival's irq, fiq and serror"
+                    "L1: `.{w}(`: entry calls no method but the Arrival's own destinations ({})",
+                    methods.join(", ")
                 ))
             }
             _ => None,
@@ -936,12 +1043,18 @@ fn check_path(
     out: &mut Vec<Finding>,
 ) {
     let root = full.split("::").next().unwrap_or("");
+    let machine = machine_of(path);
+    // The one path with a type's name first `entry` may write (a): a vector of its machine's.
+    let vector = || {
+        let v = full.strip_prefix("UserVector::");
+        machine.is_some_and(|m| m.vectors.iter().any(|(name, _)| Some(*name) == v))
+    };
     if !ROOTS.contains(&root) {
-        if root.starts_with(|c: char| c == '<' || c.is_uppercase()) && !TYPE_PATHS.contains(&full) {
+        if root.starts_with(|c: char| c == '<' || c.is_uppercase()) && !vector() {
             out.push(finding(
                 path,
                 line,
-                format!("E5/L1: `{full}`: a call through a type's path; entry calls only kernel::trap's functions, abi's svc and the Arrival's irq, fiq and serror"),
+                format!("E5/L1: `{full}`: a call through a type's path; entry calls only kernel::trap's functions, abi's svc and the Arrival's own destinations"),
             ));
         } else if root.chars().next().is_some_and(char::is_lowercase) {
             out.push(finding(
@@ -958,31 +1071,28 @@ fn check_path(
             .strip_prefix("kernel::trap::")
             .is_some_and(|f| door.contains(f)),
         "hal" => {
-            HAL_PATHS.iter().any(|p| {
-                if p.ends_with('_') {
-                    full.starts_with(p) && full.len() > p.len()
-                } else {
-                    full == *p
-                }
-            }) || full.starts_with("hal::arch::arm64::usertrap::UserVector::")
-                && full.matches("::").count() == 5
+            full == HAL_EXIT
+                || path == TRAP_FILE && HAL_EXPORT.contains(&full)
+                || machine.is_some_and(|m| m.names(full))
         }
         _ => true,
     };
     if !ok {
-        out.push(finding(path, line, format!("E5/L1: `{full}`: of abi entry names only {ABI_PATH}, of kernel only kernel::trap's functions, of hal only Arrival, UserVector, UserTrapFn, UserExit and the exception classes")));
+        out.push(finding(path, line, format!("E5/L1: `{full}`: of abi entry names only {ABI_PATH}, of kernel only kernel::trap's functions, of hal only its machine's Arrival, UserVector and exception classes, UserExit, and UserTrapFn in {TRAP_FILE}")));
     }
 }
 
-/// L2: the matches of `trap.rs`: the vector match without a catch-all, the class match's
-/// catch-all `kernel::trap::unknown` and its other patterns exception classes.
-fn check_matches(path: &str, toks: &[Tok], lines: &[usize], out: &mut Vec<Finding>) {
+/// L2: the matches of `m`'s `trap.rs`: the vector match without a catch-all, each arm's calls the
+/// table's; the class match's catch-all `kernel::trap::unknown` and its other patterns exception
+/// classes.
+fn check_matches(path: &str, m: &Machine, toks: &[Tok], lines: &[usize], out: &mut Vec<Finding>) {
     let line = |k: usize| lines.get(k).copied().unwrap_or(0);
-    let mut seen = 0;
+    let Machine {
+        vectors, classes, ..
+    } = *m;
     let mut classes_seen: Vec<&str> = Vec::new();
     let mut vectors_seen: Vec<&str> = Vec::new();
     for m in (0..toks.len()).filter(|&k| id(&toks[k], "match")) {
-        seen += 1;
         let Some(open) = (m..toks.len()).find(|&k| toks[k] == Tok::Punct('{')) else {
             continue;
         };
@@ -1043,7 +1153,7 @@ fn check_matches(path: &str, toks: &[Tok], lines: &[usize], out: &mut Vec<Findin
                     let callee = first_path(body);
                     for t in pat {
                         let Tok::Ident(c) = t else { continue };
-                        match CLASSES.iter().find(|(name, _, _)| name == c) {
+                        match classes.iter().find(|(name, _, _)| name == c) {
                             Some((name, dest, arg)) => {
                                 classes_seen.push(name);
                                 let arg_ok = arg.is_empty() || body.iter().any(|t| id(t, arg));
@@ -1069,19 +1179,20 @@ fn check_matches(path: &str, toks: &[Tok], lines: &[usize], out: &mut Vec<Findin
                 out.push(finding(
                     path,
                     line(start),
-                    "L2: the vector match has a catch-all arm (four vectors, four arms)",
+                    "L2: the vector match has a catch-all arm (one arm for each vector)",
                 ));
             } else if let [Tok::Ident(ty), _, _, Tok::Ident(v)] = pat
                 && ty == "UserVector"
             {
-                match VECTORS.iter().find(|(name, _)| name == v) {
-                    Some((name, call)) => {
+                match vectors.iter().find(|(name, _)| name == v) {
+                    Some((name, lock)) => {
                         vectors_seen.push(name);
-                        if !body.iter().any(|t| id(t, call)) {
+                        let made = calls(body);
+                        if made != *lock {
                             out.push(finding(
                                 path,
                                 line(start),
-                                format!("L2: `UserVector::{v}` does not call `{call}`"),
+                                format!("L2: `UserVector::{v}` calls {made:?}; the lock's table says {lock:?}"),
                             ));
                         }
                     }
@@ -1094,11 +1205,8 @@ fn check_matches(path: &str, toks: &[Tok], lines: &[usize], out: &mut Vec<Findin
             }
         }
     }
-    if seen == 0 {
-        out.push(finding(path, 1, "L2: no class match in trap.rs"));
-    }
-    for (name, _, _) in CLASSES {
-        let n = classes_seen.iter().filter(|c| **c == name).count();
+    for (name, _, _) in classes {
+        let n = classes_seen.iter().filter(|c| *c == name).count();
         if n != 1 {
             out.push(finding(
                 path,
@@ -1109,8 +1217,8 @@ fn check_matches(path: &str, toks: &[Tok], lines: &[usize], out: &mut Vec<Findin
             ));
         }
     }
-    for (name, _) in VECTORS {
-        let n = vectors_seen.iter().filter(|c| **c == name).count();
+    for (name, _) in vectors {
+        let n = vectors_seen.iter().filter(|c| *c == name).count();
         if n != 1 {
             out.push(finding(
                 path,
@@ -1616,7 +1724,7 @@ mod tests {
 
     /// The crate's root: two modules and the host's `main`.
     const GOOD_ROOT: &str = "#![cfg_attr(target_os = \"none\", no_std)]\n#![cfg_attr(target_os = \"none\", no_main)]\n#![deny(unsafe_code)]\n\
-        #[cfg(all(target_os = \"none\", target_arch = \"aarch64\"))]\nmod arch;\nmod boot;\n\
+        #[cfg(target_os = \"none\")]\nmod arch;\nmod boot;\n\
         #[cfg(not(target_os = \"none\"))]\nfn main() {\n eprintln!(\"bsd\");\n std::process::exit(2);\n}\n";
 
     /// The boot's file, with its one export.
@@ -1624,6 +1732,23 @@ mod tests {
         static ABI: AbiInfo = AbiInfo { syscalls: abi::sysent::INFO.syscalls, child_return: abi::arch::current::CHILD_RETURN };\n\
         #[allow(unsafe_code, reason = \"x\")]\n#[unsafe(no_mangle)]\nextern \"C\" fn kernel_start(args: LoaderArgs) -> ! {\n start(args, &ABI)\n}\n\
         const _: KernelStartFn = kernel_start;\n";
+
+    /// The trap's export, one for every machine.
+    const GOOD_EXPORT: &str = "use hal::arch::current::usertrap::{Arrival, UserTrapFn, UserVector};\nuse hal::cpu::usertrap::UserExit;\n\
+        #[cfg(target_arch = \"x86_64\")]\nuse super::amd64::trap::user_trap;\n#[cfg(target_arch = \"aarch64\")]\nuse super::arm64::trap::user_trap;\n\
+        #[allow(unsafe_code)]\n#[unsafe(no_mangle)]\nextern \"C\" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit {\n user_trap(a, v)\n}\n\
+        const _: UserTrapFn = entry_user_trap;\n";
+
+    const ARM64_TRAP: &str = "sys/entry/arch/arm64/trap.rs";
+    const AMD64_TRAP: &str = "sys/entry/arch/amd64/trap.rs";
+
+    /// amd64's match: a vector for each way in, no class.
+    const GOOD_AMD64: &str = "use hal::arch::amd64::usertrap::{Arrival, UserVector};\nuse hal::cpu::usertrap::UserExit;\n\
+        pub(crate) fn user_trap(a: Arrival, v: UserVector) -> UserExit {\n match v {\n\
+        UserVector::Syscall => { abi::arch::current::svc(&kernel::trap::svc(a)); kernel::trap::leave() }\n\
+        UserVector::Trap => { let (t, s) = kernel::trap::begin(a); kernel::trap::usertrap(t, s); kernel::trap::leave() }\n\
+        UserVector::Intr => { a.intr(); kernel::trap::exit() }\n UserVector::Nmi => { a.nmi(); kernel::trap::exit() }\n\
+        UserVector::DoubleFault => a.double_fault(),\n UserVector::MachineCheck => a.machine_check(),\n }\n}\n";
 
     /// The crate's build script.
     const GOOD_BUILD: &str = "#[allow(clippy::panic)]\nfn main() { for x in std::env::vars() { if true { panic!() } } }\n";
@@ -1640,26 +1765,27 @@ mod tests {
             "[package]\nname = \"entry\"\n[dependencies]\nabi = { path = \"../abi\" }\nhal = { path = \"../hal\" }\nkernel = { path = \"../kernel\" }\n[lints]\nworkspace = true\n".into(),
         );
         t.insert(
-            "sys/entry/arch/arm64/trap.rs".into(),
+            ARM64_TRAP.into(),
             "use hal::arch::arm64::include::armreg::{EXCP_BRANCH_TGT, EXCP_BRK, EXCP_DATA_ABORT_L, EXCP_FP_SIMD, EXCP_FPAC, EXCP_INSN_ABORT_L, EXCP_MSR, EXCP_PC_ALIGN, EXCP_SOFTSTP_EL0, EXCP_SP_ALIGN, EXCP_SVC, EXCP_SVE, EXCP_TRAP_FP, EXCP_UNKNOWN};\n\
-             use hal::arch::arm64::usertrap::{Arrival, UserTrapFn, UserVector};\n\
+             use hal::arch::arm64::usertrap::{Arrival, UserVector};\n\
              use hal::cpu::usertrap::UserExit;\n\
-             #[allow(unsafe_code)]\n#[unsafe(no_mangle)]\n\
-             extern \"C\" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit {\n\
+             #[inline]\n\
+             pub(crate) fn user_trap(a: Arrival, v: UserVector) -> UserExit {\n\
              match v { UserVector::Sync => do_el0_sync(a), UserVector::Irq => { a.irq(); kernel::trap::exit() } UserVector::Fiq => { a.fiq(); kernel::trap::exit() } UserVector::SError => a.serror(), }\n}\n\
-             const _: UserTrapFn = entry_user_trap;\n\
              fn do_el0_sync(a: Arrival) -> UserExit {\n let (t, s) = kernel::trap::begin(a);\n\
              match s.class { EXCP_UNKNOWN => kernel::trap::undefined(t, s), EXCP_SVE => kernel::trap::sve(t), EXCP_FP_SIMD | EXCP_TRAP_FP => kernel::trap::fpu(t), EXCP_BRANCH_TGT => kernel::trap::bti(t, s), EXCP_MSR => kernel::trap::msr(t, s), EXCP_FPAC => kernel::trap::fpac(t, s), EXCP_SVC => abi::arch::current::svc(&kernel::trap::svc(t)), EXCP_INSN_ABORT_L => kernel::trap::udata_abort(t, s, true), EXCP_PC_ALIGN => kernel::trap::pc_align(t, s), EXCP_SP_ALIGN => kernel::trap::sp_align(t, s), EXCP_DATA_ABORT_L => kernel::trap::udata_abort(t, s, false), EXCP_BRK => kernel::trap::breakpoint(t, s), EXCP_SOFTSTP_EL0 => kernel::trap::single_step(t, s), _ => kernel::trap::unknown(t, s), }\n\
              kernel::trap::leave()\n}\n"
                 .into(),
         );
+        t.insert(TRAP_FILE.into(), GOOD_EXPORT.into());
+        t.insert(AMD64_TRAP.into(), GOOD_AMD64.into());
         t.insert(
             "sys/kernel/trap/mod.rs".into(),
             "mod mi;\npub use mi::*;\n".into(),
         );
         t.insert(
             "sys/kernel/trap/mi.rs".into(),
-            "pub fn begin() {}\npub fn undefined() {}\npub fn sve() {}\npub fn fpu() {}\npub fn bti() {}\npub fn msr() {}\npub fn fpac() {}\npub fn svc() {}\npub fn udata_abort() {}\npub fn pc_align() {}\npub fn sp_align() {}\npub fn breakpoint() {}\npub fn single_step() {}\npub fn unknown() {}\npub fn leave() {}\npub fn exit() {}\nfn hidden() {}\n".into(),
+            "pub fn begin() {}\npub fn usertrap() {}\npub fn undefined() {}\npub fn sve() {}\npub fn fpu() {}\npub fn bti() {}\npub fn msr() {}\npub fn fpac() {}\npub fn svc() {}\npub fn udata_abort() {}\npub fn pc_align() {}\npub fn sp_align() {}\npub fn breakpoint() {}\npub fn single_step() {}\npub fn unknown() {}\npub fn leave() {}\npub fn exit() {}\nfn hidden() {}\n".into(),
         );
         t.insert(
             "sys/hal/arch/arm64/exception.S".into(),
@@ -1691,7 +1817,7 @@ mod tests {
     }
 
     fn edit_trap(t: &mut Tree, from: &str, to: &str) {
-        let s = t.get_mut("sys/entry/arch/arm64/trap.rs").unwrap();
+        let s = t.get_mut(ARM64_TRAP).unwrap();
         assert!(s.contains(from), "{from}");
         *s = s.replacen(from, to, 1);
     }
@@ -1768,9 +1894,12 @@ mod tests {
             let s = t.get_mut(ROOT_FILE).unwrap();
             *s = s.replace("#![deny(unsafe_code)]", "#![forbid(missing_docs)]");
         });
-        fails("E3", |t| {
-            edit_trap(t, "const _: UserTrapFn = entry_user_trap;\n", "")
-        });
+        edit_fails(
+            "E3",
+            TRAP_FILE,
+            "const _: UserTrapFn = entry_user_trap;\n",
+            "",
+        );
         fails("E3", |t| {
             edit_trap(
                 t,
@@ -1982,8 +2111,8 @@ mod tests {
         fails("E5", |t| {
             edit_trap(
                 t,
-                "const _:",
-                "#[macro_use]\nextern crate kernel;\nconst _:",
+                "#[inline]",
+                "#[macro_use]\nextern crate kernel;\n#[inline]",
             )
         });
         // (d)
@@ -2020,6 +2149,103 @@ mod tests {
                 1,
             );
         });
+    }
+
+    /// amd64's half of the lock: its six vectors, each with the calls of the table and no others,
+    /// and nothing of arm64's.
+    #[test]
+    fn the_lock_of_amd64() {
+        let bad = |rule: &str, from: &str, to: &str| edit_fails(rule, AMD64_TRAP, from, to);
+        // An arm that is missing, a default, a vector that is not there.
+        bad("L2", "UserVector::DoubleFault => a.double_fault(),\n", "");
+        bad(
+            "L2",
+            "UserVector::MachineCheck => a.machine_check()",
+            "_ => a.machine_check()",
+        );
+        bad("L2", "UserVector::Nmi =>", "UserVector::Fiq =>");
+        // Another destination, one more call, one less, another order.
+        bad("L2", "kernel::trap::usertrap(t, s); ", "");
+        bad(
+            "L2",
+            "a.nmi(); kernel::trap::exit()",
+            "a.nmi(); kernel::trap::leave()",
+        );
+        bad("L2", "a.intr(); ", "a.intr(); a.intr(); ");
+        bad(
+            "L2",
+            "a.nmi(); kernel::trap::exit()",
+            "a.intr(); kernel::trap::exit()",
+        );
+        bad(
+            "L2",
+            "abi::arch::current::svc(&kernel::trap::svc(a)); kernel::trap::leave()",
+            "kernel::trap::leave(); abi::arch::current::svc(&kernel::trap::svc(a))",
+        );
+        bad("E5/L1", "abi::arch::current::svc", "abi::sysent::dispatch");
+        // arm64's names, in amd64's file, and the export's in either.
+        bad("L1", "a.intr();", "a.irq();");
+        bad(
+            "E5/L1",
+            "hal::arch::amd64::usertrap::{Arrival",
+            "hal::arch::arm64::usertrap::{Arrival",
+        );
+        bad(
+            "E5/L1",
+            "use hal::cpu",
+            "use hal::arch::amd64::include::armreg::EXCP_SVC;\nuse hal::cpu",
+        );
+        bad("E5/L1", "::{Arrival,", "::{Arrival, UserTrapFn,");
+        bad("E5/L1", "::{Arrival,", "::{Arrival, SyncTrap,");
+        // No state, no loop, no `unsafe`, no public item: the same rules as arm64's.
+        bad("E4", "match v {", "loop {}\nmatch v {");
+        bad("E4/L3", "pub(crate)", "static X: u8 = 0;\npub(crate)");
+        bad("E3", "match v {", "unsafe { x() };\nmatch v {");
+        bad("E2", "pub(crate) fn", "pub fn");
+        // The file itself.
+        fails("L2", |t| {
+            t.remove(AMD64_TRAP);
+        });
+        fails("L2", |t| {
+            t.remove(ARM64_TRAP);
+        });
+    }
+
+    /// The export hands the trap to its machine's match and does nothing else.
+    #[test]
+    fn the_export_is_one_call() {
+        let bad = |rule: &str, from: &str, to: &str| edit_fails(rule, TRAP_FILE, from, to);
+        bad("L1", " user_trap(a, v)", " kernel::trap::exit()");
+        bad(
+            "L1",
+            " user_trap(a, v)",
+            " kernel::trap::enter(); user_trap(a, v)",
+        );
+        bad(
+            "L1",
+            " user_trap(a, v)",
+            " user_trap(a, v); kernel::trap::exit()",
+        );
+        bad(
+            "L1",
+            " user_trap(a, v)",
+            " match v { _ => user_trap(a, v) }",
+        );
+        bad("L1", "const _:", "fn g() {}\nconst _:");
+        bad("L1", " user_trap(a, v)", " a.irq(); user_trap(a, v)");
+        bad(
+            "E5/L1",
+            "hal::arch::current::usertrap::{Arrival",
+            "hal::arch::arm64::usertrap::{Arrival",
+        );
+        // A second export in a machine's own file.
+        for file in [ARM64_TRAP, AMD64_TRAP] {
+            fails("E3", |t| {
+                t.get_mut(file).unwrap().push_str(
+                    "#[allow(unsafe_code)]\n#[unsafe(no_mangle)]\nextern \"C\" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit { user_trap(a, v) }\n",
+                );
+            });
+        }
     }
 
     /// Two `allow(unsafe_code)`, each on its own export in its own file: a third anywhere, a

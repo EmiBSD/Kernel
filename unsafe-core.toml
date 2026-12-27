@@ -31,7 +31,7 @@ paths = [
     # The crate by which hal's assembly enters Rust above it (decisions 56, 58 and 75): two files,
     # each with one item that exports a symbol hal's assembly calls, #[unsafe(no_mangle)], its only
     # `unsafe`: a trap from userland (entry_user_trap) and the boot (kernel_start).
-    "sys/entry/arch/arm64/trap.rs",
+    "sys/entry/arch/trap.rs",
     "sys/entry/boot.rs",
     # Boot: the boot loaders, separate binaries that run before the kernel.
     "sys/boot/**",

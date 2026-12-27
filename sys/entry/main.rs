@@ -21,13 +21,13 @@
 //! binary, `/bsd`. `hal` calls it by two names resolved at link time and stores no pointer; the
 //! crate calls down, and nothing is registered:
 //!
-//! - **a trap from userland** (`arch::<machine>::trap`; decision 56 as amended by decision 58,
+//! - **a trap from userland** (`arch::trap`, then `arch::<machine>::trap`; decision 56 as amended by decision 58,
 //!   the user, 2026-11-27: every trap from userland is classified and dispatched by `entry`
-//!   alone, and `kernel` never calls `entry`). `hal`'s EL0 handlers save the registers and call
+//!   alone, and `kernel` never calls `entry`). `hal`'s stubs save the registers and call
 //!   `entry_user_trap` with the frame, as `hal`'s `Arrival`, and the vector the CPU took; it
 //!   classifies the event in a closed `match` and hands it down: `abi` for a system call,
 //!   `kernel` (`kernel::trap`) for everything else a program can cause, `hal` for an interrupt
-//!   and an `SError`; then it returns the exit token the kernel's AST loop got from `hal`'s gate,
+//!   (and the machine's own errors); then it returns the exit token the kernel's AST loop got from `hal`'s gate,
 //!   and `hal`'s assembly restores the registers;
 //! - **the boot** (`boot`; decision 75, the user, 2026-12-26): `_start` calls `kernel_start` once,
 //!   which calls the kernel's start. It is here and not in `kernel` because `kernel` holds no
@@ -46,7 +46,7 @@
 // 2026-10-29).
 #![warn(clippy::pedantic)]
 
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 mod arch;
 mod boot;
 

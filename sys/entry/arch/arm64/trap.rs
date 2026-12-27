@@ -77,8 +77,8 @@
 /* <CODE> */
 //! A trap from user mode, classified (decision 56 under decision 58): the C's `do_el0_sync`
 //! `switch`, `do_el0_error`, and the IRQ and FIQ from user mode, behind the one function
-//! `hal`'s EL0 handlers call, `entry_user_trap`, with the frame they saved as a
-//! `hal::arch::arm64::usertrap::Arrival` and the vector the CPU took.
+//! `hal`'s EL0 handlers call (`entry_user_trap`, the file `arch/trap.rs`), with the frame they
+//! saved as a `hal::arch::arm64::usertrap::Arrival` and the vector the CPU took.
 //!
 //! Upstream: sys/arch/arm64/arm64/trap.c @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/arm64/syscall.c @ 3ce1f3f79392
@@ -99,15 +99,9 @@
 //! `irq`, `fiq`, `serror`). No table, no function pointer, no registration: a new system call
 //! or identification register changes the ABI or the kernel, never this file.
 //!
-//! **The export.** `entry_user_trap` is the one symbol of this file `hal`'s assembly names
-//! (`bl entry_user_trap` in its four EL0 handlers, resolved when the image is linked; nothing
-//! stores its address). It is not `pub`: rustc gives a `#[no_mangle]` function external
-//! linkage whatever its visibility, so the linker finds it and no Rust code can call it. Its
-//! attribute is the file's only `unsafe` (decision 58), and its signature is pinned to the
-//! one the assembly assumes, `hal`'s `UserTrapFn`. It returns the token of `hal`'s exit gate
-//! (`hal::cpu::usertrap::UserExit`), which only the kernel's AST loop hands out
-//! (`kernel::trap::leave` after a synchronous trap, `kernel::trap::exit` after an interrupt);
-//! an `SError` does not return.
+//! It returns the token of `hal`'s exit gate (`hal::cpu::usertrap::UserExit`), which only the
+//! kernel's AST loop hands out (`kernel::trap::leave` after a synchronous trap,
+//! `kernel::trap::exit` after an interrupt); an `SError` does not return.
 //!
 //! ## Redesign
 //! - Decision 56 (E2) under decision 58: LZ's `do_el0_sync` (and `hal`'s from N4.8b) read the
@@ -129,17 +123,13 @@ use hal::arch::arm64::include::armreg::{
     EXCP_MSR, EXCP_PC_ALIGN, EXCP_SOFTSTP_EL0, EXCP_SP_ALIGN, EXCP_SVC, EXCP_SVE, EXCP_TRAP_FP,
     EXCP_UNKNOWN,
 };
-use hal::arch::arm64::usertrap::{Arrival, UserTrapFn, UserVector};
+use hal::arch::arm64::usertrap::{Arrival, UserVector};
 use hal::cpu::usertrap::UserExit;
 
 /// The trap `hal`'s EL0 handlers took (`handle_el0_sync`, `_irq`, `_fiq`, `_error`), after
-/// the save: the vector's destination, then the exit token for the restore. The file's one
-/// exported symbol (the module's export).
-// The one item of this file the root's `deny(unsafe_code)` allows (decision 58): its attribute
-// exports the symbol `hal`'s assembly calls.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-extern "C" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit {
+/// the save: the vector's destination, then the exit token for the restore.
+#[inline]
+pub(crate) fn user_trap(a: Arrival, v: UserVector) -> UserExit {
     match v {
         UserVector::Sync => do_el0_sync(a),
         UserVector::Irq => {
@@ -153,10 +143,6 @@ extern "C" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit {
         UserVector::SError => a.serror(),
     }
 }
-
-// The signature `hal`'s assembly assumes (the frame first, the vector second, the exit token
-// back): the compiler refuses another (decision 58). A coercion, not a stored pointer.
-const _: UserTrapFn = entry_user_trap;
 
 /// `do_el0_sync`: a synchronous exception from user mode: the prologue, the class's
 /// destination (the lock), then `userret` and the AST loop, whose token goes back to `hal`.

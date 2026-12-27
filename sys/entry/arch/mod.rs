@@ -17,8 +17,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The machine's vectors and classification, one directory per architecture (arm64; amd64's
-//! is N10's, decision 44 and the entry brief's Gap 4).
+//! The door of a trap from user mode: the function `hal`'s assembly calls (`trap`), the same for
+//! every machine, and each machine's classification behind it, one directory per machine.
 
+#[cfg(target_arch = "x86_64")]
+mod amd64;
+#[cfg(target_arch = "aarch64")]
 mod arm64;
+mod trap;
 /* </CODE> */

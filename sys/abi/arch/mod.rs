@@ -24,13 +24,16 @@
 //! `hal::syscall::UserRegs` and interprets none of them; the file of the machine the kernel
 //! is built for is `current`, whose handler the crate `entry` calls (decision 56).
 //!
-//! The host build (the tests) has arm64's: `hal`'s host double has arm64's registers.
-//! amd64's file (`rax` whole, the arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, the
-//! carry in `rflags`) is N10's (decision 44).
+//! The host build (the tests) has arm64's: `hal`'s host double has arm64's registers. amd64's is
+//! the image's alone.
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub mod amd64;
 #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
 pub mod arm64;
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub use self::amd64 as current;
 #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
 pub use self::arm64 as current;
 /* </CODE> */
