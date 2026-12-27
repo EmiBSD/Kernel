@@ -385,10 +385,10 @@ and `#[unsafe(link_section)]` are stable; `core` and `alloc` ship precompiled fo
 
 ## Linking
 
-arm64's script is `sys/hal/arch/arm64/kernel.ld`, beside the assembly whose labels it orders
-(N9.10; `sys/entry/build.rs` names it); amd64's is its tree's `conf/kernel.ld` (arm64: base `0xffffffff80000000` with physical addresses
-from 0 and the entry at `_start`'s offset, from M14; amd64: OpenBSD's layout from
-M14, `KERNTEXTOFF` with physical addresses from `0x1000000`, "Boot loaders"),
+Each machine's script is `sys/hal/arch/<machine>/kernel.ld`, beside the assembly whose labels it orders
+(N9.10, amd64's since N10.4.1; `sys/entry/build.rs` names it). arm64: base `0xffffffff80000000` with
+physical addresses from 0 and the entry at `_start`'s offset. amd64: OpenBSD's layout, `KERNTEXTOFF`
+with physical addresses from `0x1000000` ("Boot loaders").
 `PHDRS` text/rodata/data, `.eh_frame`/`.note` discarded.
 M16d: both scripts add OpenBSD's `openbsd_randomize` header (`PT_OPENBSD_RANDOMIZE`) over
 `.openbsd.randomdata`, page-aligned inside the rodata segment, which boot(8)'s loadfile fills
@@ -1246,8 +1246,7 @@ output `target/efiboot/arm64/BOOTAA64.EFI`, which `installboot` copies from `/us
 
 ### The kernel's boot(8) entry (amd64, M14 track A2)
 
-The kernel ELF boots from efiboot (Limine, which booted it too until decision 57, is gone;
-amd64 is not booted before N10).
+The kernel ELF boots from efiboot, since N10.4.1 as far as its first line.
 
 - Link: amd64's `kernel.ld` is OpenBSD's layout (`conf/ld.script`): linked at
   `KERNTEXTOFF` (`0xffffffff81000000`), physical addresses from `0x1000000` (`AT()`), so
@@ -1255,22 +1254,21 @@ amd64 is not booted before N10).
   entry is `locore0.S`'s 32-bit `start`. `.got` is kept in `.data`:
   nothing may follow `end`, where `locore0.S` puts its tables. arm64's `kernel.ld` has its
   own layout (next section).
-- `sys/arch/amd64/amd64/locore0.S` (`global_asm!`, AT&T, `const`/`sym` placeholders for
-  `assym.h`): saves boot(8)'s arguments, copies the `bootarg` list into `bootinfo[]`, probes
-  the CPU, builds the bootstrap page tables (the kernel at `KERNBASE`, the first 4 GB of the
-  direct map at `PDIR_SLOT_DIRECT`, the recursive slot), enters long mode and calls
-  `bootarg_main` (LZ's `sys/stand/bootarg.rs`; N10 writes amd64's `kernel_start`) on a 64 KiB `.bss` boot stack, where the C calls
-  `init_x86_64` and `main`.
-- The glue, as LZ has it: its `sys/stand/bootarg.rs`, ending in `stand::start_kernel`
-  (boothowto, DUID, `early_init`, the banner, `main`). amd64's facts come from the frozen
-  `machdep.c`'s `getbootinfo` (N10). `BootInfo` gained `howto` and `duid`, boot(8)'s own
-  `boothowto` and
-  `BOOTARG_BOOTDUID`.
-- Processors: the MADT's enabled LAPIC entries
+- `sys/hal/arch/amd64/start.S` (`locore0.S`; `hal`'s since N10.4.1): copies boot(8)'s words and
+  the `bootarg` list out of the loader's memory, probes the CPU, builds the bootstrap page tables
+  (the kernel at `KERNBASE`, the first 4 GB of the direct map at a random slot, the recursive
+  slot), enters long mode on a boot stack of `.bss` and calls `boot_landing`
+  (`sys/hal/arch/amd64/boot.rs`: the loader's version and the list's size checked) and
+  `kernel_start` with the landing's `LoaderArgs`, where the C calls `init_x86_64` and `main`.
+- `base::init` calls the machine's start by one name, `machine_init`: amd64's is `init_x86_64`
+  (`sys/kernel/base/amd64/machdep.rs`), which reads the list (`getbootinfo`,
+  `sys/kernel/base/bootinfo.rs`), takes the I/O ports and probes the console by the loader's
+  word. Until N10.4.3 there is no interrupt table: an exception resets the machine.
+- Processors (LZ's, in `sys/frozen/` until N10.4.15): the MADT's enabled LAPIC entries
   (`cpu.rs` `mp_madt_cpus`, standing for acpimadt0, which is not ported) and the C's start:
   `map_tramps` copies `mptramp.S` to `MP_TRAMPOLINE`, `pmap_prealloc_lowmem_ptps` maps the
   low 2 MB in the kernel pmap, `mp_cpu_start` sends INIT and two STARTUP IPIs.
-- Known limits: no Meltdown/SEV probe (`pg_g_kern` 0), no `pmap_direct_rand`, the direct map
+- Known limits: no Meltdown/SEV probe (`pg_g_kern` 0), the direct map
   stops at 4 GB (pmap_bootstrap's extension is not ported; more memory is reported and left
   out), `dkcsum.c` is not ported (the root is found by the DUID, not by `bootdev`).
 

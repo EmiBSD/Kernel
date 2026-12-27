@@ -221,6 +221,10 @@ fn register_early() {
     // The console table, whose `cn_tab` the machine's attach code selects.
     let _ = hal::bridges::register_console(&crate::dev::cons::CONSOLE);
     let _ = hal::bridges::register_printf(&KERN_PRINTF);
+    // What hal's pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
+    // before the first of either: amd64's start makes the extent of its I/O ports, of records of
+    // its own.
+    let _ = crate::base::pool::install::<Kern>();
     // ddb's entry (`db_ktrap`) for the machine's trap code: a panic or `boot -d` in the early
     // init enters it.
     let _ = hal::cpu::trap::install_debugger(&KernDebugger);
@@ -230,9 +234,6 @@ fn register_early() {
 /// the ABI's, `child`. A second call changes nothing.
 fn register_late(child: ChildReturn) {
     let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
-    // What hal's pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
-    // before the first of either.
-    let _ = crate::base::pool::install::<Kern>();
     // What the machine's trap code asks for a kernel-mode fault, before the first thread runs.
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
     // arc4random(9), which hal's own users (the ASID allocator) reach through the slot.

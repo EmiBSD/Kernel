@@ -194,17 +194,17 @@ efiboot-images-arm64: (build-arm64 "--features qemu") build-init-arm64 efiboot-a
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --shared
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --shared
 
-# amd64's two images, as arm64's (N10.0); its kernel builds again at N10.4.
+# amd64's two images, as arm64's (N10.0).
 efiboot-images-amd64: (build-amd64 "--features qemu") build-init-amd64 efiboot-amd64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
         { echo "efiboot-images-amd64: no amd64 makefs or staged root; run just userland first"; exit 1; }
     {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --shared
     {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --shared
 
-# amd64's loader boots (`just boot-openbsd-amd64`), but there is no amd64 kernel to run until
-# N10.4 builds one.
-run-amd64:
-    @echo "run-amd64: no amd64 kernel until N10.4 builds one" >&2; exit 1
+# As run-arm64, with `EMIBSD_ARCHS=amd64`. The kernel goes as far as N10.4 has brought it, which
+# its last line says.
+run-amd64: efiboot-images-amd64
+    {{ if has_amd64 == "true" { "" } else { "echo 'run-amd64: amd64 SKIPPED (decision 44)' # " } }}{{xtask}} qemu --arch amd64 --image tree
 
 # OpenBSD's makefs for the host, which `just userland` builds and every efiboot image needs:
 # listed first among a recipe's dependencies, so the recipe stops before any build without it.
@@ -216,6 +216,18 @@ _makefs-arm64:
 # go when QEMU stops); type `boot` at efiboot's `boot> ` (boot(8)'s flags too: `boot -s`).
 run-arm64: _makefs-arm64 efiboot-images-arm64
     {{xtask}} qemu --arch arm64 --image tree
+
+bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the University of California' " + \
+    "--expect 'EmiBSD 8.0 (GENERIC) #' " + \
+    "--expect 'panic: amd64 gap N10.4.2: the memory map and pmap_bootstrap'"
+# amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image with the
+# stand-in init, on one CPU and on `{{smp}}`. The lines are those of smoke-boot's amd64 command, up
+# to the last one the steps of N10.4 have reached; then the gap that stops it, which names the step
+# that writes what is missing, and a panic's exit status (35). N10.5 gives the boot back to
+# smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
+smoke-amd64-bringup: efiboot-images-amd64
+    {{xtask}} smoke {{reject}} --smp 1 --arch amd64 --image init --status 35 {{bringup_amd64}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --status 35 {{bringup_amd64}}
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;

@@ -330,7 +330,7 @@ fn getbootinfo(args: &LoaderArgs) {
 pub fn memory_gap() {
     printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
     kpanic(format_args!(
-        "amd64 gap N10.4.2: the memory map, pmap_bootstrap and what uvm_init needs"
+        "amd64 gap N10.4.2: the memory map and pmap_bootstrap"
     ));
 }
 
