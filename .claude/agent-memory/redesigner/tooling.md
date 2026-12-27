@@ -1033,3 +1033,6 @@ metadata:
 - (N10.4.2) A recipe's CPU count is the variable `smp`: `just smp="--smp 2 --memory 6G" smoke-amd64-bringup` boots the same expectations with more memory, with no new recipe.
 - (N10.4.2) `unsafe-report`'s row `arch/amd64` is the boot loader (`sys/boot/amd64`); amd64's `hal` is in the row `hal`. Read the row's files before a trailer names it.
 - (N10.4.2) The bug register is private: write a deviation as our rule ("ranges that overlap are used once") with its number from the first draft; a branch cleaned afterwards costs as much as a slice.
+- (N10.4.3) `just cargo xtask smoke ... --send 'a b'` loses the quotes (the recipe splits them) and an unquoted `>` of `ddb{0}> ` makes a file: run `target/debug/xtask` itself, with `EMIBSD_LLVM_BIN=$(just --evaluate devtools_llvm_bin_amd64)` when it makes an image.
+- (N10.4.3) The guard hook refuses a command that both reads `reference/` and writes anywhere: a grep of the C is a call of its own.
+- (N10.4.3) An `[[extra]]` with `upstream` needs every leading comment of the C before its first code that names an author, the module's description too: `lz check` says which notice is missing.

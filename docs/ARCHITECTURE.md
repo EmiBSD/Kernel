@@ -1567,8 +1567,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   the trampoline (`hal::cpu::sig`'s `sigcodecall_offset`/`sigcoderet_offset` give the
   instruction's length), else the process gets `SIGABRT`. `copyin(9)` is each arch's
   `copy.S` behind `hal::user`, with `pcb_onfault` recovery in both page fault
-  handlers (amd64 validates it against the `.nofault` table the linker script collects);
-  amd64 runs without SMAP's `stac`/`clac` (no `codepatch`, `CR4.SMAP` not set).
+  handlers (amd64 checks it against `copy.S`'s two ends, where the C has the `.nofault` table);
+  amd64's `stac` and `clac` are patch sites that N10.7 turns on (`CR4.SMAP` is not set).
 - The first user program (M6-b): `init/` is a freestanding Rust crate (`#![no_std]`, static ELF at
   `0x400000`, raw `syscall`/`svc` with OpenBSD's carry-flag convention) built for the two
   bare targets by `just build-init-*`; it is not OpenBSD code and lives outside `sys/`.
