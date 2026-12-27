@@ -98,7 +98,10 @@
 	TRAP	\a
 .endm
 
-/* IDTVEC(name): before the entry point of vector `name', whose label comes next. */
+/*
+ * IDTVEC(name): before the entry point of vector `name', whose label comes next, and then its
+ * endbr64: a CPU that tracks indirect branches (CET) accepts an entry that begins with one.
+ */
 .macro	IDTVEC	name
 	.p2align 4, 0xcc
 	.type	\name,@function
@@ -153,9 +156,11 @@
 	.text
 IDTVEC	Xtrap00
 Xtrap00:
+	endbr64
 	ZTRAP	{T_DIVIDE}
 IDTVEC	Xtrap01
 Xtrap01:
+	endbr64
 	ZTRAP	{T_TRCTRAP}
 /*
  * NMIs can happen at any time, so there's no simple way to tell which GS.base is in place at the
@@ -163,71 +168,92 @@ Xtrap01:
  */
 IDTVEC	Xtrap02
 Xtrap02:
+	endbr64
 	pushq	$0
 	pushq	${T_NMI}
 	jmp	alltraps_special
 IDTVEC	Xtrap03
 Xtrap03:
+	endbr64
 	ZTRAP	{T_BPTFLT}
 IDTVEC	Xtrap04
 Xtrap04:
+	endbr64
 	ZTRAP	{T_OFLOW}	/* impossible: INTO instruction invalid in amd64 */
 IDTVEC	Xtrap05
 Xtrap05:
+	endbr64
 	ZTRAP	{T_BOUND}	/* impossible: BOUND instruction invalid in amd64 */
 IDTVEC	Xtrap06
 Xtrap06:
+	endbr64
 	ZTRAP	{T_PRIVINFLT}
 IDTVEC	Xtrap07
 Xtrap07:
+	endbr64
 	ZTRAP	{T_DNA}		/* impossible: we don't do lazy FPU */
 IDTVEC	Xtrap08
 Xtrap08:
+	endbr64
 	pushq	${T_DOUBLEFLT}
 	jmp	alltraps_special
 IDTVEC	Xtrap09
 Xtrap09:
+	endbr64
 	ZTRAP	{T_FPOPFLT}	/* impossible: not generated on amd64 */
 IDTVEC	Xtrap0a
 Xtrap0a:
+	endbr64
 	TRAP	{T_TSSFLT}
 IDTVEC	Xtrap0b
 Xtrap0b:
+	endbr64
 	TRAP	{T_SEGNPFLT}
 IDTVEC	Xtrap0c
 Xtrap0c:
+	endbr64
 	TRAP	{T_STKFLT}
 IDTVEC	Xtrap0d
 Xtrap0d:
+	endbr64
 	TRAP	{T_PROTFLT}
 IDTVEC	Xtrap0e
 Xtrap0e:
+	endbr64
 	TRAP	{T_PAGEFLT}
 IDTVEC	Xintrspurious
 Xintrspurious:
+	endbr64
 	iretq
 IDTVEC	Xtrap10
 Xtrap10:
+	endbr64
 	ZTRAP	{T_ARITHTRAP}
 IDTVEC	Xtrap11
 Xtrap11:
+	endbr64
 	TRAP	{T_ALIGNFLT}
 IDTVEC	Xtrap12
 Xtrap12:
+	endbr64
 	pushq	$0
 	pushq	${T_MCA}
 	jmp	alltraps_special
 IDTVEC	Xtrap13
 Xtrap13:
+	endbr64
 	ZTRAP	{T_XMM}
 IDTVEC	Xtrap14
 Xtrap14:
+	endbr64
 	ZTRAP	{T_VE}
 IDTVEC	Xtrap15
 Xtrap15:
+	endbr64
 	TRAP	{T_CP}
 IDTVEC	Xtrap1f
 Xtrap1f:
+	endbr64
 	/* 22 - 31 reserved for future exp */
 	ZTRAP	{T_RESERVED}
 

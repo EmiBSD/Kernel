@@ -36,10 +36,12 @@
 //! ## Deviations
 //! - The special path restores every register from its own member of the frame, and `%cr2` too
 //!   (OPENBSD_BUGS 1537, 1538).
-//! - The machine check takes the special path. In the C it takes the ordinary one.
-//! - An exception taken on the NMI's stack ends without `iretq`, so the CPU keeps the next NMI
-//!   out until the first is served (OPENBSD_BUGS 1542). While that code is single-stepped the
-//!   return is `iretq`, which alone restores the step's flag.
+//! - The machine check takes the special path, on a stack of its own (`gdt.rs`).
+//! - An exception taken on the NMI's stack that comes by `kerntrap` ends without `iretq`, so the
+//!   CPU keeps the next NMI out until the first is served (OPENBSD_BUGS 1542). Two cases do leave
+//!   by `iretq`: while that code is single-stepped, since `iretq` alone restores the step's flag;
+//!   and a double fault or a machine check there, whose way out is the special path's, and
+//!   which is fatal unless the debugger goes on from it.
 //! - `sti` is the handler's (`trap.rs`), and so is the check that the priority level is as it was.
 //! - Not here: the traps from user mode and the interrupts (N10.4.7, N10.4.11), with the
 //!   protection fault's special cases, each of an instruction that comes with its step
