@@ -868,22 +868,20 @@ fn attach(unit: &str, bytes: u64) -> String {
     format!("{unit}: {}MB,", bytes >> 20)
 }
 
-/// How long a typed character may take to come back on the console before it is typed again.
-const ECHO_WAIT: Duration = Duration::from_secs(10);
-
 /// Types `line` at a prompt as a person at a serial terminal does: a character at a time,
 /// each one again when its echo does not come back (the Enter at the end is not echoed).
 /// After `set tty com0`, efiboot reads the port through the firmware's serial protocol
 /// (`efi_com_getc`), and under load a line typed at once has come back as its first
 /// character only, the rest never reaching the prompt (`boot> b`, a `smoke-cd80` run of
-/// 2026-10-09, four smokes at a time); efiboot then waits for the rest of the line forever.
+/// 2026-10-09, four smokes at a time); efiboot then waits for the rest of the line forever. The
+/// smokes' boot line is typed so too (`efiboot::BootTypist`).
 fn type_echoed(vm: &mut Vm, line: &str) -> Result<()> {
     for c in line.chars() {
         let s = c.to_string();
         let mut tries = 0;
         loop {
             vm.send(&s)?;
-            match vm.wait_for(&s, boot::time_limit(ECHO_WAIT)) {
+            match vm.wait_for(&s, boot::time_limit(crate::efiboot::ECHO_WAIT)) {
                 Ok(()) => break,
                 Err(_) if tries < 3 && !vm.exited() => tries += 1,
                 Err(e) => return Err(e),
