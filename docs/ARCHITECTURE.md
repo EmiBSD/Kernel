@@ -121,7 +121,7 @@ the `KernelApi` table, is no longer there: decision 52 deleted it (`abi` calls `
 | `hal::ds` | list, pinlist, pinqueue, pintree, pin, link, tree, owned | `kernel::fs`, `kernel::net`, `kernel::dev` |
 | `hal::cpu` | the running CPU (`curcpu`), thread, trap, intr, softintr, clock, sig | proc, sched, signals; `kernel::dev` only for spl and interrupts |
 | `hal::vm` | the page arithmetic, uvmexp and the pmap | `kernel::vm` |
-| `hal::dev` | mmio, dma: the only driver-facing group (N7 adds the GIC system registers and the SMCCC call) | `kernel::dev` and the drivers |
+| `hal::dev` | mmio, dma, fb, regs and, on amd64, pio: the only driver-facing group (N7 adds the GIC system registers and the SMCCC call) | `kernel::dev` and the drivers |
 | root | syscall, sys, user, machine, arch, bridges, assert, prf, cons, random | as before |
 
 `cpu`'s own file is `cpu/curcpu.rs`, re-exported by `cpu/mod.rs`: its `#[forbid(unsafe_code)]`

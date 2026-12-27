@@ -1411,9 +1411,11 @@ license = "none"
 notes = "M4: struct pic (pic_dev reduced to pic_name, no pic_mutex without MULTIPROCESSOR, the stub tables reached through a function since they live in assembly), PIC_*; the header has no copyright block; msi_pic is M5"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/pio.rs"
+rust = "sys/hal/arch/amd64/pio.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/pio.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.3.2: the six port instructions and their six string forms as safe crate-private functions behind hal::dev::pio's ranges, one asm! each (12 unsafe; LZ: 12 unsafe fn and their 12 blocks); no nomem, so no memory access moves across one; compiled from N10.4.1 on, the host's double is sys/hal/arch/host/pio.rs"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/proc.rs"
@@ -29402,6 +29404,16 @@ reason = "hal runtime, written new (N4.8a): the clock frame as the kernel's cloc
 rust = "sys/hal/cpu/start.rs"
 crate = "hal"
 reason = "hal runtime, written new (N7.2c c1): the start of a secondary CPU, start_secondary(hwid, StartMethod::{Psci, SpinTable}, ApStart { core, stack, main }) -> Result<(), StartError>: CPU_ON only (smccc::is_cpu_on: PSCI's in either width or a 0.1 node's), a registered core that is not the running CPU's and is started once (AP_SLOTS, a ReadMostly of claims holding main and the stack for good), a wired stack of at least USPACE, the release offset inside its mapping; a firmware error releases the claim and frees the stack; landing() is the arm64 landing's registry lookup; the machine half is sys/hal/arch/arm64/start.rs, the host's double sys/hal/arch/host/start.rs; cpu.c's cpu_start_secondary and locore.S's entry are what the machine half implements; N7.2c c2: event_publish (dsb sy; sev), event_wait (wfe), barrier (dsb sy), the CPUF handshake's three over the machine's dsb_sy and wfe (the spin-table release shares the block); STACK, the size a caller allocates; StartMethod is Copy"
+
+[[extra]]
+rust = "sys/hal/dev/pio.rs"
+crate = "hal"
+reason = "hal runtime, written new (N10.3.2): bus_space(9)'s I/O space as a value: PortIo<R>, a range of ports read and written through mmio's Reg<R, T> (read, write, read_at, write_at, read_multi, write_multi), made only by the one PortSpace (take, map, unmap); the instructions are the machine's (sys/hal/arch/amd64/pio.rs; the host's per-thread port space, sys/hal/arch/host/pio.rs); compiled for amd64 and the host; forbid, 0 unsafe"
+
+[[extra]]
+rust = "sys/hal/dev/regs.rs"
+crate = "hal"
+reason = "hal runtime, written new (N10.3.2): BusRegs<R>, a device's registers behind either kind of address, Mmio<R> or, where the machine has ports, PortIo<R>: what the C's bus_space_tag_t says at run time as a closed enum; PortWord, the widths both spaces have (u8, u16, u32); forbid, 0 unsafe"
 
 [[extra]]
 rust = "sys/hal/cpu/smccc.rs"

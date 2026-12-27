@@ -172,6 +172,11 @@
 //! whose bytes Rust objects occupy. The `// SAFETY:` of `Mmio`'s load and store rests on both: the
 //! accesses touch memory outside every Rust allocation, and do not trap. The boundary narrows
 //! when the boot memory map is a type (N9).
+//! A range of I/O ports (`hal::dev::pio::PortIo`, N10.3.2) is the same boundary with less to take
+//! on trust: a port is not memory, so no range of ports can reach what a Rust object occupies.
+//! The holder of the one `PortSpace` is believed that the ports are the device's that the layout
+//! describes; `hal` checks that the range ends inside the space. What a device then does with
+//! what it is told, a DMA transfer above all, is its driver's, as with a mapped register.
 //!
 //! A bus's DMA memory provider (`hal::dev::dma::DmaMemory`, N7.0) is a seventh, a value the kernel
 //! passes (`kernel::vm::km::bus_dma_memory`; the kernel's bus tags,

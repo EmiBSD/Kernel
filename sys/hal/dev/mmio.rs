@@ -121,8 +121,10 @@
 //!   (`kernel::vm::km::map_device`, the C's `km_alloc(kv_any, kp_none)` and LZ's `vmmap`
 //!   window).
 //! - Not here, each with its first kernel user: `bus_space_subregion` (`generic_space_region`),
-//!   the region and multi accessors, `bus_space_mmap` and amd64's port space (a `PortIo<R>`
-//!   with the same four methods at N10). `bus_space_vaddr`'s one user, a frame buffer drawn
+//!   the region and multi accessors and `bus_space_mmap`. amd64's port space is
+//!   `hal::dev::pio::PortIo<R>`, with the same four methods and the same [`Reg`]s, and a driver
+//!   whose registers may be in either holds a [`BusRegs<R>`](crate::dev::regs::BusRegs)
+//!   (N10.3.2). `bus_space_vaddr`'s one user, a frame buffer drawn
 //!   in runs, takes the mapping whole (`crate::dev::fb::FrameBuf`, N7.9a/c), which reads the
 //!   block's address through the crate-private [`Mmio::addr`].
 

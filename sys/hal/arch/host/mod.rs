@@ -59,6 +59,8 @@ pub(crate) mod icc;
 pub(crate) mod ident;
 pub(crate) mod klock;
 pub mod param;
+/// The CPU's I/O ports' double: a per-thread port space (`hal::dev::pio`).
+pub mod pio;
 pub(crate) mod pmap;
 /// The emulator exit's double: a panic with the status (`hal::cpu::qemu`, feature `qemu`).
 #[cfg(feature = "qemu")]
