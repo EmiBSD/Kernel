@@ -9,7 +9,7 @@ export SOURCE_DATE_EPOCH := `git log -1 --format=%ct 2>/dev/null || echo 0`
 _build_host := `hostname -s 2>/dev/null || echo localhost`
 export EMIBSD_BUILD_HOST := env_var_or_default("EMIBSD_BUILD_HOST", _build_host)
 
-amd64 := "x86_64-unknown-none"
+amd64 := "x86_64-emibsd-none-softfloat"
 arm64 := "aarch64-emibsd-none-softfloat"
 # DevTools' Rust for the Mac (the pinned release `devtools_rust`, unpacked by `just toolchain`):
 # every recipe runs its cargo, rustc, clippy and rustfmt straight from `toolchain_dir`, first
@@ -27,10 +27,21 @@ export RUSTC_WRAPPER := justfile_directory() + "/tools/rustc-remap.sh"
 # the kernel's linker (DevTools' Rust has no rust-lld), efiboot's llvm-objcopy, and the
 # userland's and the comp set's compiler, linker and binutils (`EMIBSD_LLVM_BIN`, read by
 # xtask: clang, ld.lld, llvm-ar, ...; the user's decision of 2026-11-11, replacing Apple
-# clang and swiftly's LLD). amd64's userland takes the amd64 release's bin/ at N10.
+# clang and swiftly's LLD).
 devtools_llvm_bin_arm64 := toolchain_dir + "/" + devtools_llvm + "-aarch64-apple-darwin-arm64/bin"
 export CARGO_TARGET_AARCH64_EMIBSD_NONE_SOFTFLOAT_LINKER := devtools_llvm_bin_arm64 + "/ld.lld"
 export EMIBSD_LLVM_BIN := devtools_llvm_bin_arm64
+# amd64's toolchain (N10.0). DevTools releases one tree per target machine: the amd64 Rust
+# alone has a `core` for amd64's targets, the arm64 one for arm64's. What a recipe runs by
+# default is arm64's, exported above; a command that builds, lints or cross-compiles for amd64
+# starts with `for_amd64`, which puts amd64's cargo, rustc and LLVM in their place for that one
+# command (`env` looks the program up in the PATH it was given). The two releases' `rustc` and
+# host `std` are the same files, so build scripts and xtask are not built twice.
+devtools_rust_bin_amd64 := toolchain_dir + "/" + devtools_rust + "-aarch64-apple-darwin-amd64/bin"
+devtools_llvm_bin_amd64 := toolchain_dir + "/" + devtools_llvm + "-aarch64-apple-darwin-amd64/bin"
+export CARGO_TARGET_X86_64_EMIBSD_NONE_SOFTFLOAT_LINKER := devtools_llvm_bin_amd64 + "/ld.lld"
+for_amd64 := 'env PATH="' + devtools_rust_bin_amd64 + ':$PATH" RUSTC="' + devtools_rust_bin_amd64 + \
+    '/rustc" EMIBSD_LLVM_BIN="' + devtools_llvm_bin_amd64 + '" '
 
 # Decision 44 (2026-10-18): from N4 to N9 only arm64 is built, booted and measured. `archs`
 # (`EMIBSD_ARCHS`, a comma-separated list of `amd64` and `arm64`, `arm64` when unset or empty)
@@ -125,7 +136,7 @@ default:
 # build is the MULTIPROCESSOR kernel (decision 40). The package is `entry`; its
 # binary is named `bsd`, as OpenBSD's kernel file.
 build-amd64 features="":
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p entry --target {{amd64}} {{features}}
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-amd64: amd64 SKIPPED (decision 44)' # " } }}{{for_amd64}}cargo build -p entry --target {{amd64}} {{features}}
 
 build-arm64 features="":
     cargo build -p entry --target {{arm64}} {{features}}
@@ -133,7 +144,7 @@ build-arm64 features="":
 # The freestanding init(8) stand-in (init/), a static user ELF (M6): `/sbin/init` on the
 # efiboot images of `--root init` (`emibsd-init.img`, efiboot.rs).
 build-init-amd64:
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-init-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p init --target {{amd64}}
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-init-amd64: amd64 SKIPPED (decision 44)' # " } }}{{for_amd64}}cargo build -p init --target {{amd64}}
 
 build-init-arm64:
     cargo build -p init --target {{arm64}}
@@ -147,8 +158,8 @@ build: build-amd64 build-arm64 build-init-amd64 build-init-arm64 efiboot-amd64 e
 # made a PE32+ image with `llvm-objcopy -O binary` (cargo xtask efiboot): target/efiboot/
 # amd64/BOOTX64.EFI. docs/ARCHITECTURE.md, "Boot loaders".
 efiboot-amd64:
-    {{ if has_amd64 == "true" { "" } else { "echo 'efiboot-amd64: amd64 SKIPPED (decision 44)' # " } }}RUSTFLAGS="-C relocation-model=pie" cargo build -p efiboot-amd64 --target {{amd64}} --target-dir target/efiboot
-    {{no_amd64}}{{xtask}} efiboot --arch amd64 --elf target/efiboot/{{amd64}}/debug/bootx64
+    {{ if has_amd64 == "true" { "" } else { "echo 'efiboot-amd64: amd64 SKIPPED (decision 44)' # " } }}RUSTFLAGS="-C relocation-model=pie" {{for_amd64}}cargo build -p efiboot-amd64 --target {{amd64}} --target-dir target/efiboot
+    {{no_amd64}}{{for_amd64}}{{xtask}} efiboot --arch amd64 --elf target/efiboot/{{amd64}}/debug/bootx64
 
 # M14 track A3: arm64's BOOTAA64.EFI (sys/boot/arm64), built as amd64's:
 # target/efiboot/arm64/BOOTAA64.EFI, its PE header OpenBSD's own (`.peheader`, start.S).
@@ -4697,7 +4708,7 @@ symbolize arch:
 # toolchain"). Slow and tool-dependent, so not part of `ci`. For the architectures of `archs`
 # only (the user's decision of 2026-11-07: amd64's waits for N10, as its kernel does).
 userland:
-    {{ if has_amd64 == "true" { "" } else { "echo 'userland: amd64 SKIPPED (decision 44)' # " } }}{{xtask}} userland --arch amd64
+    {{ if has_amd64 == "true" { "" } else { "echo 'userland: amd64 SKIPPED (decision 44)' # " } }}{{for_amd64}}{{xtask}} userland --arch amd64
     {{xtask}} userland --arch arm64
 
 # --- toolchain (DevTools T3, the user's decision of 2026-10-31) -----------------------------
@@ -4707,9 +4718,10 @@ userland:
 # "latest", checked against the pinned sha256 before unpacking, and used in place, unmodified,
 # from `toolchain_dir` (outside every repository, so `cargo clean` never removes it). The arm64
 # Rust's bin/ is what every recipe runs (`devtools_rust_bin_arm64`, top of this file; no rustup
-# link since decision 49), the amd64 one waits for N10 (decision 44); each LLVM's bin/ is that
-# arch's `EMIBSD_LLVM_BIN` (ld.lld, llvm-objcopy, clang). A directory already unpacked is left
-# as it is. Needs `gh` (logged in) and `zstd` (docs/SETUP.md, "DevTools toolchain").
+# link since decision 49), the amd64 one what a command for amd64 does (`for_amd64`, there);
+# each LLVM's bin/ is that arch's `EMIBSD_LLVM_BIN` (ld.lld, llvm-objcopy, clang). A directory
+# already unpacked is left as it is. Needs `gh` (logged in) and `zstd` (docs/SETUP.md, "DevTools
+# toolchain").
 toolchain_dir := env_var_or_default("EMIBSD_TOOLCHAINS", env_var("HOME") + "/devel/emibsd/toolchains")
 devtools_llvm := "llvm-23.1.4+emibsd.7"
 devtools_rust := "rust-1.99.1+emibsd.6"
@@ -4722,6 +4734,11 @@ devtools_rust_sha256_amd64 := "7f705ae8589b63b89270ded8ad293086dc3643387e40086c4
 # recipe has them): `just cargo check -p kernel --tests`, `just cargo xtask lz check`.
 cargo *args:
     cargo {{args}}
+
+# The same with amd64's toolchain: `just cargo-amd64 check -p hal --target
+# x86_64-emibsd-none-softfloat`.
+cargo-amd64 *args:
+    {{for_amd64}}cargo {{args}}
 
 # The directory of DevTools' cargo and rustc, for a script that needs the path itself
 # (`.claude/hooks/pre-commit-check.sh`, `/progress`).
@@ -5333,7 +5350,7 @@ bench: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-ini
 # Reports go to target/bench-release/<arch>/ unless EMIBSD_RUN_DIR says otherwise; ARGS go to
 # `cargo xtask bench` (`--arch amd64`, ...). Under the machine lock, as `bench`.
 build-release-amd64 features="":
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-release-amd64: amd64 SKIPPED (decision 44)' # " } }}cargo build -p entry --release --target {{amd64}} {{features}}
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-release-amd64: amd64 SKIPPED (decision 44)' # " } }}{{for_amd64}}cargo build -p entry --release --target {{amd64}} {{features}}
 
 build-release-arm64 features="":
     cargo build -p entry --release --target {{arm64}} {{features}}
@@ -5359,7 +5376,7 @@ comp_jobs := env("COMP_JOBS", "6")
 # architectures of `archs` only, as `userland` (the user's decision of 2026-11-07).
 # COMP_JOBS=N overrides the job count.
 comp:
-    {{ if has_amd64 == "true" { "" } else { "echo 'comp: amd64 SKIPPED (decision 44)' # " } }}{{xtask}} comp --arch amd64 --jobs {{comp_jobs}}
+    {{ if has_amd64 == "true" { "" } else { "echo 'comp: amd64 SKIPPED (decision 44)' # " } }}{{for_amd64}}{{xtask}} comp --arch amd64 --jobs {{comp_jobs}}
     {{xtask}} comp --arch arm64 --jobs {{comp_jobs}}
 
 # M14: the compiler inside EmiBSD, without the installer. Boots the smokes' kernel (arm64: the
@@ -5431,16 +5448,16 @@ test-ref:
 # bare targets with `--features qemu`: a superset of the plain build, which `just build` covers;
 # Every build is the MULTIPROCESSOR kernel (a default feature since decision 40).
 clippy:
-    {{ if has_amd64 == "true" { "" } else { "echo 'clippy: amd64 SKIPPED (decision 44)' # " } }}cargo clippy -p entry --target {{amd64}} --features qemu -- -D warnings
+    {{ if has_amd64 == "true" { "" } else { "echo 'clippy: amd64 SKIPPED (decision 44)' # " } }}{{for_amd64}}cargo clippy -p entry --target {{amd64}} --features qemu -- -D warnings
     cargo clippy -p entry --target {{arm64}} --features qemu -- -D warnings
-    {{no_amd64}}cargo clippy -p init --target {{amd64}} -- -D warnings
+    {{no_amd64}}{{for_amd64}}cargo clippy -p init --target {{amd64}} -- -D warnings
     cargo clippy -p init --target {{arm64}} -- -D warnings
     cargo clippy -p libkern -p libz -p crypto -p hal -p entry -p xtask -- -D warnings
     cargo clippy -p hal --features diagnostic -- -D warnings
     cargo clippy -p crypto --features diagnostic -- -D warnings
     cargo clippy -p libsa -p loader -p efi -- -D warnings
     cargo clippy -p libsa -p loader -p efi --target {{arm64}} -- -D warnings
-    {{no_amd64}}cargo clippy -p efiboot-amd64 --target {{amd64}} -- -D warnings
+    {{no_amd64}}{{for_amd64}}cargo clippy -p efiboot-amd64 --target {{amd64}} -- -D warnings
     cargo clippy -p efiboot-arm64 --target {{arm64}} -- -D warnings
     cargo clippy -p hal -p kernel -p abi -- -D warnings
 
@@ -5522,7 +5539,7 @@ miniroot_sectors := "65536"
 build-bsdrd: build-bsdrd-amd64 build-bsdrd-arm64
 
 build-bsdrd-amd64:
-    {{ if has_amd64 == "true" { "" } else { "echo 'build-bsdrd-amd64: amd64 SKIPPED (decision 44)' # " } }}EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p entry --target {{amd64}} --features qemu,miniroot --target-dir target/bsdrd
+    {{ if has_amd64 == "true" { "" } else { "echo 'build-bsdrd-amd64: amd64 SKIPPED (decision 44)' # " } }}EMIBSD_MINIROOTSIZE={{miniroot_sectors}} {{for_amd64}}cargo build -p entry --target {{amd64}} --features qemu,miniroot --target-dir target/bsdrd
 
 build-bsdrd-arm64:
     EMIBSD_MINIROOTSIZE={{miniroot_sectors}} cargo build -p entry --target {{arm64}} --features qemu,miniroot --target-dir target/bsdrd
