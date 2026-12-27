@@ -386,17 +386,7 @@ impl CpuTables {
     /// `cpu_enter_pages`).
     fn fill(&'static self) {
         let mem = |sel: u16, limit: usize, type_: u8, dpl: u16| {
-            let d = MemSegmentDescriptor::pack(
-                0,
-                limit as u32,
-                type_,
-                dpl as u8,
-                true,
-                false,
-                true,
-                false,
-                true,
-            );
+            let d = MemSegmentDescriptor::long(limit as u32, type_, dpl as u8);
             self.gdt[gdt_addr_mem(sel)].store(d.0, Ordering::Relaxed);
         };
         let user = (VM_MAXUSER_ADDRESS >> PAGE_SHIFT) - 1;

@@ -38,8 +38,8 @@
 //!   (OPENBSD_BUGS 1537, 1538).
 //! - The machine check takes the special path. In the C it takes the ordinary one.
 //! - An exception taken on the NMI's stack ends without `iretq`, so the CPU keeps the next NMI
-//!   out until the first is served. While that code is single-stepped the return is `iretq`, which alone restores the
-//!   step's flag.
+//!   out until the first is served (OPENBSD_BUGS 1542). While that code is single-stepped the
+//!   return is `iretq`, which alone restores the step's flag.
 //! - `sti` is the handler's (`trap.rs`), and so is the check that the priority level is as it was.
 //! - Not here: the traps from user mode and the interrupts (N10.4.7, N10.4.11), with the
 //!   protection fault's special cases, each of an instruction that comes with its step

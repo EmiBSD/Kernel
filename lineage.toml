@@ -1679,8 +1679,13 @@ notes = "pd_entry_t/pt_entry_t, the level shifts, masks and frames, NBPD_*, the 
 rust = "sys/hal/arch/amd64/include/segments.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/segments.rs"]
-status = "inherited"
-notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, the GDT layout (NGDT_*, SYSSEL_START, GDT_SIZE, G*_SEL, GDT_ADDR_MEM/SYS), the descriptors as u64 packers (sys/mem segment, gate, region), SDT_*, SEGEX_*, NIDT/NRSVIDT; the bit-field structs are replaced by pack() builders (docs/C_TO_RUST.md); the LDT selectors and the gdt/ldt helpers that need processes are M6"
+status = "redesigned"
+notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, the GDT layout (NGDT_*, SYSSEL_START, GDT_SIZE, G*_SEL, GDT_ADDR_MEM/SYS), the descriptors as u64 packers (sys/mem segment, gate, region), SDT_*, SEGEX_*, NIDT/NRSVIDT; the bit-field structs are replaced by builders (docs/C_TO_RUST.md), the memory segment's with the flags its callers all set alike inside (N10.4.3); the LDT selectors and the gdt/ldt helpers that need processes are M6"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/segments.rs::MemSegmentDescriptor::pack"
+native = ["MemSegmentDescriptor::long"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/signal.rs"
