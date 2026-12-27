@@ -129,6 +129,14 @@ must not cover `thread.rs`, and a group's own name as a module trips `clippy::mo
 The paths `hal::cpu::cpu_number` and the others did not change. `cargo xtask hal-check` keeps
 drivers and devices apart (rules D1 and D2, `.claude/rules/xtask.md`).
 
+`kernel::{base,dev,ddb}` each hold one directory per machine (`arm64/`; amd64's come at N10.4)
+and one alias, `machine`, for the one being built (`pub use self::arm64 as machine`, under the
+machine's `cfg`). The shared code names `kernel::dev::machine::intr`, never
+`kernel::dev::arm64::intr` (`hal-check` rule M1; comments are free, and so is `sysdefs`'
+`proc::machdep::arm64`), so a second machine adds its directory and one line to each parent, and
+what it does not have yet is a name that does not compile. What two machines would write alike
+is in the shared modules (`dev::intr`, `dev::pci::pci`, `dev::acpi::acpi`, `dev::autoconf`).
+
 ### The leaf crates' groups (2026-11-26)
 
 `sys/lib/sysdefs/`, `libkern/` and `libz/` are grouped by purpose too, and their roots hold
@@ -233,16 +241,17 @@ places for it:
   `kernel::base::boot`. They are not device services (rule D2 of `hal-check`), so they may name
   `hal::boot` and `hal::vm`.
 - `kernel::dev::arm64`: the machine's half of the devices: `conf` holds the device switch of
-  `conf.c`, `ioconf` the tables of config(8), `autoconf` what `autoconf.c` gives
-  `subr_autoconf.c` with `cpu_configure` and `diskconf`; `cpu`, `intr`, `mainbus`, `pci_machdep`,
+  `conf.c`, `ioconf` the tables of config(8), `autoconf` has
+  `cpu_configure` and `diskconf` (what the machine gives `subr_autoconf.c` is in the shared
+  `kernel::dev::autoconf` since N10.2); `cpu`, `intr`, `mainbus`, `pci_machdep`,
   `acpi_machdep`, `bus_dma` and the rest are their files' (`readdisklabel` and `writedisklabel` are
   `kernel::dev::disksubr`'s).
 
 Both are compiled for the host on an arm64 Mac too, so their tests run there.
 
 A second machine (amd64, N10) writes the same names in `kernel::base::amd64` and
-`kernel::dev::amd64`, and the few callers (`main`, `sysctl(2)`'s dispatcher, the image's first
-function, `vm::init::machine`) choose by `target_arch`: a missing one does not compile. Nothing is
+`kernel::dev::amd64`, and the shared code reaches them by the alias `machine` (N10.2, above): a
+missing one does not compile. Nothing is
 registered at run time for it. Its device tables, tag types and boot argument list are its own: no
 trait asks for them. The halves of the contract only it used are in `sys/frozen/machine/`.
 
@@ -1650,7 +1659,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   `acpi0 at bios0` (M13) and `pci* at mainbus0` on amd64; `mainbus0 at
   root`, `ampintc* at fdt? early 1` and `agtimer* at fdt?` on arm64. The tables, the
   root's unit table and `device_register` reach `kernel::dev::autoconf` through the
-  `ConfigGlue` that `main` gives `config_init` (`kernel::dev::arm64::autoconf::KERN_CONFIG`), so
+  `ConfigGlue` that `main` gives `config_init` (`kernel::dev::autoconf::KERN_CONFIG`), so
   autoconfiguration never names an arch; a test gives it tables of its own. A device that
   GENERIC configures but whose driver is not ported is reported with `unported!` where its bus
   would probe or attach it (amd64's `efi0`, `mpbios0`, ...); on arm64 every device-tree node
@@ -1665,7 +1674,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 - UKC, `boot -c` (M16e; N9.1): the C's `subr_userconf.c` edits `ioconf.c`'s tables in place
   before autoconfiguration. Here the machine's tables (`Ioconf`: `cfdata[]`, `cfroots[]`,
   `pdevinit[]`, the locators' names and `nam2blk[]`) are constant, and `cpu_startup` calls
-  `kernel::dev::arm64::autoconf::user_config` when `boothowto` has `RB_CONFIG`: it copies the
+  `kernel::dev::autoconf::user_config` when `boothowto` has `RB_CONFIG`: it copies the
   first three with `config(8)`'s eight free slots at the end (`IoconfEdit`), lends the copy to
   the editor (`kernel::dev::userconf`, N7.1c) as a `UkcTables` and publishes it, frozen, as the
   tables `ioconf()` answers from then on. A row's locators and parents stay the machine's own
