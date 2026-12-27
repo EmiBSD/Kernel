@@ -383,6 +383,13 @@ impl Pmap {
 
     /// `setregs`' half of the machine secret: `seed`'s bytes as this process's. Panics on the
     /// kernel pmap, whose words are zero for ever, and for a seed nobody drew.
+    #[cfg_attr(
+        all(target_os = "none", target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "the user frame of an exec alone calls it (amd64's: N10.4.11)"
+        )
+    )]
     pub(crate) fn set_exec_seed(&self, seed: &ExecSeed) {
         let Some(bytes) = seed.drawn().filter(|_| !self.is_kernel()) else {
             hal_panic(format_args!(
@@ -417,8 +424,13 @@ impl Pmap {
         }
     }
 
-    /// The machine secret's words, for the machine's code that loads them.
+    /// The machine secret's words, for the machine's code that loads them. amd64 has no key to
+    /// load.
     #[inline]
+    #[cfg_attr(
+        all(target_os = "none", target_arch = "x86_64"),
+        allow(dead_code, reason = "no pointer authentication")
+    )]
     pub(crate) fn exec_keys(&self) -> [u64; EXEC_SEED_WORDS] {
         core::array::from_fn(|i| self.keys[i].load(Ordering::Relaxed))
     }
@@ -930,6 +942,7 @@ impl KernelMapper {
 
     /// `pmap_kenter_cache(va, pa, prot, cacheable)`: as [`KernelMapper::kenter`] with the
     /// memory type `cacheable` (`PMAP_CACHE_*`: device, uncached, write-through, write-back).
+    /// arm64's: the C's amd64 pmap has no such function.
     #[cfg(target_arch = "aarch64")]
     pub fn kenter_cache(&self, va: Vaddr, pa: Paddr, prot: VmProt, cacheable: i32) {
         Backend::kenter_cache(va, pa, prot, cacheable);
@@ -1176,7 +1189,7 @@ pub(crate) fn kernel_text() -> Option<(Vaddr, Vaddr)> {
 static BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
 
 /// [`BOOTSTRAPPED`]: what the boot may do to its own tables, and read through them, ends here.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 pub(crate) fn bootstrapped() -> bool {
     BOOTSTRAPPED.load(Ordering::Acquire)
 }

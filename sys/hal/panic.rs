@@ -325,7 +325,7 @@ fn begin<'a>(panicstr: &Panicstr, core: &'a CpuCore, args: fmt::Arguments<'a>) -
 /// polled console. Formatting `args` may be what panics, and then the console: one deeper says
 /// a fixed line, and the next nothing.
 #[cfg_attr(
-    not(any(all(target_os = "none", target_arch = "aarch64"), test)),
+    not(any(target_os = "none", test)),
     allow(
         dead_code,
         reason = "the panic handler and the machine's trap code call it"
@@ -349,16 +349,11 @@ fn last_words(depth: u32, args: fmt::Arguments<'_>) {
 /// (feature `qemu`), else the machine reset by its firmware, else the CPU parked with its
 /// interrupts masked.
 pub(crate) fn stop() -> ! {
-    #[cfg(all(
-        feature = "qemu",
-        any(not(target_os = "none"), target_arch = "aarch64")
-    ))]
+    #[cfg(feature = "qemu")]
     crate::cpu::qemu::exit(crate::cpu::qemu::ExitStatus::Failure);
-    #[cfg(not(all(
-        feature = "qemu",
-        any(not(target_os = "none"), target_arch = "aarch64")
-    )))]
+    #[cfg(not(feature = "qemu"))]
     {
+        // amd64 has no firmware call; its `cpu_reset` is N10.4.14's, so the CPU is parked.
         #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
         crate::cpu::smccc::reset();
         let _masked = crate::cpu::intr_disable();
@@ -375,7 +370,10 @@ pub(crate) fn stop() -> ! {
 /// would: the debugger that would take it is what faults.
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
+    allow(
+        dead_code,
+        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
+    )
 )]
 pub(crate) fn fault(args: fmt::Arguments<'_>) {
     let core = curcpu();

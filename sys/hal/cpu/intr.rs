@@ -211,7 +211,7 @@ mod arm64_levels {
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use arm64_levels as levels;
 
-/// The levels of amd64 (`<machine/intrdefs.h>`): its `spl(9)` is N10's.
+/// The levels of amd64 (`<machine/intrdefs.h>`): its `spl(9)` is N10.4.7's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 mod levels {
     /// `IPL_SOFTCLOCK`.
@@ -338,7 +338,8 @@ pub trait IntrHardware: Sync {
     /// `(*arm_irq_dispatch)(frame)`: the controller's IRQ dispatch, which `arm_cpu_irq` (the
     /// machine's trap code) calls with `ci_idepth` raised and this CPU's interrupts masked
     /// (`irq`, the proof [`unmasked`] asks for); the default is `arm_dflt_irq`, whose
-    /// `panic(9)` is what an interrupt before a controller attached meets.
+    /// `panic(9)` is what an interrupt before a controller attached meets. amd64 has no such
+    /// call: each of its vectors enters its own handlers (`vector.S`'s `INTRSTUB`, N10.4.7).
     #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
     fn dispatch_irq(&self, frame: &mut crate::cpu::clock::ClockFrame, irq: &InIrq) {
         let _ = (frame, irq);
@@ -370,8 +371,11 @@ pub struct InIrq {
 impl InIrq {
     /// The token of a dispatch `hal`'s IRQ entry makes.
     #[cfg_attr(
-        not(target_os = "none"),
-        allow(dead_code, reason = "the machine's IRQ entry alone makes one")
+        not(all(target_os = "none", target_arch = "aarch64")),
+        allow(
+            dead_code,
+            reason = "the machine's IRQ entry alone makes one (amd64's: N10.4.7)"
+        )
     )]
     fn entry() -> InIrq {
         InIrq {

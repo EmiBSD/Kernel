@@ -1,0 +1,137 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*-
+ * Copyright (c) 1998 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Charles M. Hannum.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! amd64 `<machine/cpufunc.h>`: the instructions that give access to special registers, the
+//! ones this kernel uses outside its pmap (whose own are `pmap/tlb.rs`'s).
+//!
+//! Upstream: sys/arch/amd64/include/cpufunc.h @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/include/cpufunc.rs@e8249449d905
+//!
+//! ## Redesign
+//! - The C has one inline function for each instruction, `rdmsr` and `wrmsr` of any register
+//!   among them, and LZ kept them as `pub unsafe fn`s whose callers argued each use. Here a
+//!   register has its own function, which says why the value it writes is one the kernel can run
+//!   with; no "write any model specific register" and no "write any control register" exists,
+//!   inside `hal` or out of it. A function comes with its first user.
+//!
+//! ## Deviations
+//! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
+//!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
+//! - Not here until the step that uses them: `rdmsr` and `wrmsr` of the CPU's setup, `lcr0`,
+//!   `lcr4`, `lidt`, `ltr`, `xsetbv`, `rdtsc`, `monitor` and `mwait`, `wbinvd_on_all_cpus`'s IPI
+//!   (N10.4.3 to N10.4.15).
+
+use core::arch::asm;
+
+use super::include::psl::PSL_I;
+use crate::cpu::CpuCore;
+
+/// `MSR_GSBASE`: the base of the `%gs` segment, where the running CPU's core is
+/// (`<machine/specialreg.h>`).
+const MSR_GSBASE: u32 = 0xc000_0101;
+
+/// `wrmsr(MSR_GSBASE, ci)`: `%gs` names `core` on this CPU from now on.
+pub(super) fn set_gsbase(core: &'static CpuCore) {
+    let base = core::ptr::from_ref(core).expose_provenance() as u64;
+    // SAFETY: the instruction is ring 0's, where the kernel runs, and the register exists on
+    // every CPU in long mode. What it changes is what a `%gs:` access of this CPU names, and
+    // the only ones in the kernel are `super::cpu::current`'s, which this value is for: `core`
+    // lives for ever. The address is canonical, as every reference's is, so it does not fault.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") MSR_GSBASE,
+            in("eax") base as u32,
+            in("edx") (base >> 32) as u32,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// `read_rflags()` and `intr_disable()`: the flags as they were, the interrupts of this CPU
+/// masked.
+#[inline]
+pub(super) fn intr_disable() -> u64 {
+    let rflags: u64;
+    // SAFETY: `pushfq` and `pop` use one word below the stack pointer, which the block says it
+    // uses (no `nostack`), and leave it where it was; `cli` masks the maskable interrupts, which
+    // makes nothing else unsound. No flag that the compiler tracks changes.
+    unsafe {
+        asm!("pushfq", "pop {}", "cli", out(reg) rflags, options(preserves_flags));
+    }
+    rflags
+}
+
+/// `intr_restore(rflags)`: the interrupts as `intr_disable` found them.
+#[inline]
+pub(super) fn intr_restore(rflags: u64) {
+    if rflags & PSL_I != 0 {
+        intr_enable();
+    } else {
+        // SAFETY: as in `intr_disable`: it masks the interrupts of this CPU and nothing else.
+        unsafe { asm!("cli", options(nostack, preserves_flags)) };
+    }
+}
+
+/// `intr_enable()`: `sti`.
+#[inline]
+pub(super) fn intr_enable() {
+    // SAFETY: an interrupt runs the kernel's own handler on this CPU, which is code as sound as
+    // what it interrupts and shares data with it through locks that mask interrupts. Memory
+    // accesses stay on their side of the instruction: the block does not say `nomem`.
+    unsafe { asm!("sti", options(nostack, preserves_flags)) };
+}
+
+/// `halt()`: the CPU sleeps until its next interrupt; with the interrupts masked, for ever
+/// (a non-maskable one apart).
+#[inline]
+pub(super) fn hlt() {
+    // SAFETY: the instruction stops the CPU and changes no register and no memory.
+    unsafe { asm!("hlt", options(nostack, preserves_flags)) };
+}
+/* </CODE> */

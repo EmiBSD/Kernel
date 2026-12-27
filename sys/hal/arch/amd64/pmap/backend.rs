@@ -247,9 +247,9 @@ use super::tlb::{
     cflushsz, clflush, lcr3, mfence, pmap_tlb_shootpage, pmap_tlb_shootrange, pmap_tlb_shoottlb,
     pmap_tlb_shootwait, rcr3, tlbflush, wbinvd_on_all_cpus,
 };
-use super::window;
 use crate::assert::{hal_panic, kassert};
 use crate::cpu::intr::IPL_VM;
+use crate::dev::mmio::DevCache;
 use crate::mem::pool::{BoxPool, PR_NOWAIT, PoolArc, PoolBox};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
 use crate::vm::param::{atop, round_page};
@@ -1374,8 +1374,8 @@ impl PmapBackend for Backend {
 
     /// `pmap_bootstrap`: get the system in a state where it can run with VM properly enabled
     /// (called before `main()`): the kernel pmap adopts `%cr3`'s PML4 (Limine's, or
-    /// `locore0.S`'s after boot(8)), the recursive slot is installed or checked, the module
-    /// window linked. Allocates nothing.
+    /// `locore0.S`'s after boot(8)), the recursive slot is installed or checked. Allocates
+    /// nothing.
     fn bootstrap(p: &BootstrapParams) -> (Paddr, Vaddr) {
         set_direct_map(p.direct_base, p.direct_end);
         let kva_start = VM_MIN_KERNEL_ADDRESS;
@@ -1425,8 +1425,6 @@ impl PmapBackend for Backend {
             ));
         }
         tlbflush();
-
-        window::init();
 
         (p.first_avail, Vaddr::new(virtual_avail))
     }
@@ -1745,12 +1743,38 @@ impl PmapBackend for Backend {
         mfence();
     }
 
-    fn module_window() -> Option<(Vaddr, usize)> {
-        Some(window::window())
+    /// `pmap_steal_memory`'s `start` and `end` answers.
+    fn stolen_bounds() -> (Vaddr, Vaddr) {
+        hal_panic(format_args!(
+            "amd64 gap N10.4.2: pmap_steal_memory's bounds"
+        ))
     }
 
-    fn module_enter(va: Vaddr, pa: Paddr, prot: VmProt) -> bool {
-        window::enter(va, pa, prot)
+    /// No such step: `start.S` took the identity map away as soon as the kernel ran at its own
+    /// addresses (`locore0.S:749`, "There's no need anymore for the identity mapping").
+    fn init_lower_half() {}
+
+    /// None in the C's `pmap.c`.
+    fn postinit() {}
+
+    fn kenter_device(va: Vaddr, _pa: Paddr, _cache: DevCache) {
+        hal_panic(format_args!("amd64 gap N10.4.5: a device's page at {va:?}"))
+    }
+
+    /// No device window: `bus_space_map` takes `km_alloc` space for every mapping, as the C's
+    /// (`bus_space.c`'s `x86_mem_add_mapping`).
+    fn device_va(_len: usize) -> Option<Vaddr> {
+        None
+    }
+
+    fn in_device_window(_va: Vaddr) -> bool {
+        false
+    }
+
+    fn in_kernel_image(pa: Paddr) -> bool {
+        hal_panic(format_args!(
+            "amd64 gap N10.4.5: is {pa:?} the kernel's image"
+        ))
     }
 
     /// `pcb_cr3`: the root's physical address (PCID off: `cr3_pcid_proc` is 0).

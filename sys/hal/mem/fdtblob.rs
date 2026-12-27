@@ -272,7 +272,7 @@ fn with_bytes_mut<R>(p: *mut u8, len: usize, f: impl FnOnce(&mut [u8]) -> R) -> 
     f(unsafe { core::slice::from_raw_parts_mut(p, len) })
 }
 
-/// The device tree at `p`, as the boot CPU's landing names it with only its header mapped: its
+/// The device tree at `p`, as the boot CPU's landing (arm64's: amd64 has no tree) names it with only its header mapped: its
 /// size (the header's `fh_size`) when the magic is FDT's, 0 otherwise or when `p` is null.
 /// The first pointer recorded is the kernel's tree: another one later is `panic(9)`. The pointer
 /// keeps the provenance the landing made it with, which must allow writes (never one made from

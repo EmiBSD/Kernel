@@ -18,10 +18,43 @@
 
 /* <CODE> */
 //! amd64 machine code moved into the HAL.
+//!
+//! The files have arm64's names where the thing is the same. A function that no boot reaches
+//! yet is a panic whose text names the step that writes it (`amd64 gap N10.4.<k>: ...`).
 
+// The boot CPU's landing and what the loader left, `hal::boot`'s.
+pub(crate) mod boot;
+// The user copies: N10.4.3's.
+pub(crate) mod copy;
+pub(crate) mod cpu;
+// The instructions that touch a special register, one function each.
+mod cpufunc;
+// A fault as data and what the C prints for it, `hal::cpu::trap`'s.
+pub mod fault;
+// The general registers by name, which the ABI's system call convention reads (decision 53).
+pub mod gpr;
 pub mod include;
 pub(crate) mod pio;
 pub mod pmap;
+// A thread's user-visible registers, `hal::cpu::thread::read_regs`'s: N10.4.12's.
+pub(crate) mod process_machdep;
+// The emulator's exit, `hal::cpu::qemu::exit`'s, and the first console's port.
+#[cfg(feature = "qemu")]
+pub(crate) mod qemu;
+// The signal frame, `hal::cpu::sig`'s: N10.4.12's.
+#[forbid(unsafe_code)]
+pub(crate) mod sig;
+// The signal trampoline `exec` maps into every process, `hal::cpu::sig`'s.
+pub(crate) mod sigcode;
+// From boot(8)'s jump to the landing: protected mode, the first page tables, long mode.
+mod start;
+pub mod switch;
+pub mod syscall;
+// The clock interrupt's frame, `hal::cpu::clock`'s.
+pub(crate) mod timer;
+pub mod trap;
+// A trap from user mode, behind the token the entry stubs pass (decision 56): N10.4.11's.
+pub mod usertrap;
 
 /// `<machine/param.h>` and `<machine/vmparam.h>` as `hal::arch::current` names them.
 pub use self::include::{param, vmparam};

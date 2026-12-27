@@ -223,10 +223,7 @@ pub fn fault_read(va: sysdefs::base::types::Vaddr) -> Option<u64> {
 /// Ends the emulator, whose process exits with `status`'s [`ExitStatus::qemu_status`]. Never
 /// returns: a machine without the emulator's handler is left parked with its interrupts
 /// masked.
-#[cfg(all(
-    feature = "qemu",
-    any(not(target_os = "none"), target_arch = "aarch64")
-))]
+#[cfg(feature = "qemu")]
 pub fn exit(status: ExitStatus) -> ! {
     crate::arch::current::qemu::exit(status.qemu_status())
 }

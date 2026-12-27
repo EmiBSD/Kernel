@@ -103,13 +103,12 @@
  */
 
 /*
- * EmiBSD: assembled by global_asm! (locore0.rs) in AT&T syntax, without the C preprocessor:
- * the braced NAME placeholders are what assym.h and the headers provide in C, RELOC(x) is written
- * out as `x - KERNBASE`, the fillkpt macros are .macro, #if is .if. Deviations (locore0.rs
- * lists them): no Meltdown or SEV probe, no #VC handler beyond the termination request, no
- * pmap_direct_rand, no proc0 stack in the bootstrap tables (a 64 KiB boot stack in .bss),
- * no atdevbase relocation, and the C's `call init_x86_64; call main` is `call bootarg_main`
- * (sys/stand/bootarg.rs).
+ * EmiBSD: the kernel's way from boot(8) to Rust, locore0.S whole (start.rs fills the operands
+ * written as a name between braces: assym.h and the headers in C). AT&T syntax, without the C
+ * preprocessor: RELOC(x) is written out as `x - KERNBASE`, the fillkpt macros are .macro.
+ * What boot(8) passes goes to one record, BOOT_WORDS, and to BOOTINFO (boot.rs). start.rs
+ * lists what is not here. The one symbol above hal that this file names is kernel_start, the
+ * image's first function.
  */
 
 	.section .text.locore0,"ax",@progbits
@@ -124,9 +123,9 @@ start:	movw	$0x1234,0x472			# warm boot
 	 * (howto, bootdev, bootapiver, esym, extmem (unused), cnvmem, ac, av)
 	 */
 	movl	4(%esp),%eax
-	movl	%eax, {BOOTHOWTO} - {KERNBASE}
+	movl	%eax, {BOOT_WORDS} + {W_HOWTO} - {KERNBASE}
 	movl	8(%esp),%eax
-	movl	%eax, {BOOTDEV} - {KERNBASE}
+	movl	%eax, {BOOT_WORDS} + {W_BOOTDEV} - {KERNBASE}
 
 	/*
 	 * Syms are placed after last load and bss of the kernel.
@@ -136,33 +135,33 @@ start:	movw	$0x1234,0x472			# warm boot
 	testl	%eax,%eax
 	jz	1f
 	addl	${KERNBASE_LO},%eax
-	movl	${ESYM} - {KERNBASE},%ebp
+	movl	${BOOT_WORDS} + {W_ESYM} - {KERNBASE},%ebp
 	movl	%eax,(%ebp)
 	movl	${KERNBASE_HI},4(%ebp)
 1:
 	movl	24(%esp), %eax
-	movl	%eax, {BIOSBASEMEM} - {KERNBASE}
+	movl	%eax, {BOOT_WORDS} + {W_CNVMEM} - {KERNBASE}
 
 	movl	12(%esp), %eax
-	movl	%eax, {BOOTAPIVER} - {KERNBASE}
+	movl	%eax, {BOOT_WORDS} + {W_APIVER} - {KERNBASE}
 
 	/*
-	 * Copy the boot arguments to bootinfo[] in machdep.c.
+	 * Copy the boot arguments to BOOTINFO (boot.rs).
 	 *
 	 * We are passed the size of the data /boot passed to us in
 	 * 28(%esp). We copy up to bootinfo_size bytes of data into
-	 * bootinfo and report back how much we copied in bootinfo_size.
+	 * bootinfo and report back in bootinfo_size how much there was.
 	 *
-	 * machdep.c can then take action if bootinfo_size >= bootinfo[]
-	 * (which would meant that we may have been passed too much data).
+	 * The landing takes action if bootinfo_size >= bootinfo[]
+	 * (we may have been passed too much data).
 	 */
 	movl	28(%esp), %eax
 	movl	%eax, %ecx
-	cmpl	{BOOTINFO_SIZE} - {KERNBASE}, %ecx	/* Too much? */
+	cmpl	${BOOTINFO_MAX}, %ecx	/* Too much? */
 	jb	bi_size_ok
-	movl	{BOOTINFO_SIZE} - {KERNBASE}, %ecx	/* Only copy this much */
+	movl	${BOOTINFO_MAX}, %ecx	/* Only copy this much */
 bi_size_ok:
-	movl	%eax, {BOOTINFO_SIZE} - {KERNBASE}	/* Report full amount */
+	movl	%eax, {BOOT_WORDS} + {W_INFO_SIZE} - {KERNBASE}	/* Report full amount */
 
 	movl	${BOOTINFO} - {KERNBASE}, %edi		/* Destination */
 	movl	32(%esp), %esi			/* Source */
@@ -174,8 +173,8 @@ bi_size_ok:
 
 	/*
 	 * Setup temporary #VC trap handler, in case we are running
-	 * on an AMD CPU in SEV-ES guest mode.  Will be reset by
-	 * init_x86_64().
+	 * on an AMD CPU in SEV-ES guest mode.  The kernel's own IDT
+	 * replaces it (N10.4.3).
 	 */
 	movl	$early_idt - {KERNBASE}, %ecx
 	movl	${T_VC}, %edx
@@ -203,26 +202,11 @@ bi_size_ok:
 	movl	%eax,%dr6
 	movl	%eax,%dr7
 
-	/* %eax still zero from above */
-	cpuid
-	movl	%eax, {CPUID_LEVEL} - {KERNBASE}
-	movl	${CPU_VENDOR} - {KERNBASE},%ebp
-	movl	%ebx,(%ebp)
-	movl	%edx,4(%ebp)
-	movl	%ecx,8(%ebp)
-	movl	$0, 12(%ebp)
-
 	/*
-	 * The Meltdown probe (cpu_meltdown, pg_g_kern) is not here: pg_g_kern stays 0, as
-	 * for an insecure CPU (locore0.rs).
+	 * The C keeps the CPUID leaves 0 and 1 here for identcpu.c. CPUID answers the same to
+	 * whoever asks later, so nothing of them is stored. Nor is the Meltdown probe
+	 * (cpu_meltdown, pg_g_kern) here: pg_g_kern stays 0, as for an insecure CPU (start.rs).
 	 */
-
-	movl	$1,%eax
-	cpuid
-	movl	%eax, {CPU_ID} - {KERNBASE}
-	movl	%ebx, {CPU_EBXFEATURE} - {KERNBASE}
-	movl	%ecx, {CPU_ECXFEATURE} - {KERNBASE}
-	movl	%edx, {CPU_FEATURE} - {KERNBASE}
 
 	movl	$0x80000001, %eax
 	cpuid
@@ -240,11 +224,10 @@ bi_size_ok:
 	movl	%edx, {PG_NX} - {KERNBASE} + 4
 	popl	%edx
 cont:
-	orl	%edx, {CPU_FEATURE} - {KERNBASE}
 
 	/*
 	 * The AMD SEV probe (cpu_sev_guestmode, pg_crypt, the page frame masks) is not here:
-	 * AMDSEV is not configured, pg_crypt stays 0 (locore0.rs).
+	 * AMDSEV is not configured, pg_crypt stays 0 (start.rs).
 	 */
 
 	/*
@@ -268,7 +251,7 @@ cont:
  *			      0          1       2      3
  *
  * (EmiBSD: no proc0 kstack in the tables; the PROC0_*_OFF and TABLESIZE placeholders
- * are computed in locore0.rs.)
+ * are computed in start.rs.)
  */
 
 .macro fillkpt
@@ -295,9 +278,9 @@ cont:
 .endm
 
 	/* Find end of kernel image. */
-	movl	$end - {KERNBASE},%edi
+	movl	$_end - {KERNBASE},%edi
 	/* Save the symbols (if loaded). */
-	movl	{ESYM} - {KERNBASE},%eax
+	movl	{BOOT_WORDS} + {W_ESYM} - {KERNBASE},%eax
 	testl	%eax,%eax
 	jz	1f
 	subl	${KERNBASE_LO},%eax	/* XXX */
@@ -326,7 +309,7 @@ cont:
 	 * with it anyway, since we can't load it in 32 bit mode. So use
 	 * the bottom 32 bits.
 	 */
-	movl	$etext - {KERNBASE},%edx
+	movl	$_etext - {KERNBASE},%edx
 	addl	${PGOFSET},%edx
 	andl	$~{PGOFSET},%edx
 
@@ -347,7 +330,7 @@ cont:
 
 	/* Map .rodata RO, NX */
 	movl	$__rodata_start - {KERNBASE}, %eax
-	movl	$erodata - {KERNBASE}, %ecx
+	movl	$_erodata - {KERNBASE}, %ecx
 	addl	${PGOFSET}, %ecx
 	andl	$~{PGOFSET}, %ecx
 	subl	%eax, %ecx
@@ -367,7 +350,7 @@ cont:
 
 	/* Map "hole" at end of BSS RO, NX */
 	movl	$__kernel_bss_end - {KERNBASE}, %eax
-	movl	$end - {KERNBASE}, %ecx
+	movl	$_end - {KERNBASE}, %ecx
 	addl	${PGOFSET}, %ecx
 	andl	$~{PGOFSET}, %ecx
 	cmpl	%eax, %ecx
@@ -379,7 +362,7 @@ cont:
 
 map_syms:
 	/* Map symbol space RO, NX */
-	movl	$end - {KERNBASE}, %eax
+	movl	$_end - {KERNBASE}, %eax
 	movl	%esi, %ecx
 	addl	${PGOFSET}, %ecx
 	andl	$~{PGOFSET}, %ecx
@@ -412,15 +395,6 @@ map_tables:
 	movl	$({NKL2_KIMG_ENTRIES}+1),%ecx
 	fillkpt
 
-.if {L2_SLOT_KERNBASE} > 0
-	/* If needed, set up L2 entries for actual kernel mapping (RWX) */
-	leal	({PROC0_PTP2_OFF}+ {L2_SLOT_KERNBASE}*8)(%esi),%ebx
-	leal	{PROC0_PTP1_OFF}(%esi),%eax
-	orl	$({PG_V}|{PG_KW}), %eax
-	movl	$({NKL2_KIMG_ENTRIES}+1),%ecx
-	fillkpt
-.endif
-
 	/* Set up level 3 pages (RWX) */
 	leal	{PROC0_PTP3_OFF}(%esi),%ebx
 	leal	{PROC0_PTP2_OFF}(%esi),%eax
@@ -428,14 +402,12 @@ map_tables:
 	movl	${NKL3_KIMG_ENTRIES},%ecx
 	fillkpt
 
-.if {L3_SLOT_KERNBASE} > 0
-	/* If needed, set up L3 entries for actual kernel mapping (RWX) */
+	/* Set up L3 entries for actual kernel mapping (RWX) */
 	leal	({PROC0_PTP3_OFF}+ {L3_SLOT_KERNBASE}*8)(%esi),%ebx
 	leal	{PROC0_PTP2_OFF}(%esi),%eax
 	orl	$({PG_V}|{PG_KW}), %eax
 	movl	${NKL3_KIMG_ENTRIES},%ecx
 	fillkpt
-.endif
 
 	/* Set up top level entries for identity mapping (RWX) */
 	leal	{PROC0_PML4_OFF}(%esi),%ebx
@@ -486,8 +458,12 @@ store_pte:
 	movl	${NDML2_ENTRIES}, %ecx
 	fillkpt_nx
 
-	/* No pmap_direct_rand: the direct map starts at PDIR_SLOT_DIRECT itself. */
+	/* Up to DIRECT_MAP_START_MASK slots after PDIR_SLOT_DIRECT, as boot(8)'s random byte says. */
 	leal	({PROC0_PML4_OFF} + {PDIR_SLOT_DIRECT} * 8)(%esi), %ebx
+	movb	{DIRECT_RAND} - {KERNBASE}, %al
+	andl	${DIRECT_MAP_START_MASK}, %eax
+	shll	$0x3, %eax
+	addl	%eax, %ebx
 	leal	{PROC0_DMP3_OFF}(%esi), %eax
 	orl	$({PG_V}|{PG_KW}), %eax
 	movl	${NDML3_ENTRIES}, %ecx
@@ -580,23 +556,12 @@ longmode_hi:
 	 */
 	movabsq	${KERNBASE},%r8
 
-.if {L2_SLOT_KERNBASE} > 0
-	movq	$({NKL2_KIMG_ENTRIES}+1),%rcx
-	leaq	{PROC0_PTP2_OFF}(%rsi),%rbx
-	addq	%r8, %rbx
-1:	movq	$0 ,(%rbx)
-	addq	$8,%rbx
-	loop	1b
-.endif
-
-.if {L3_SLOT_KERNBASE} > 0
 	movq	${NKL3_KIMG_ENTRIES},%rcx
 	leaq	{PROC0_PTP3_OFF}(%rsi),%rbx
 	addq	%r8, %rbx
 1:	movq	$0 ,(%rbx)
 	addq	$8,%rbx
 	loop	1b
-.endif
 
 	movq	${NKL4_KIMG_ENTRIES},%rcx
 	leaq	{PROC0_PML4_OFF}(%rsi),%rbx	# old, phys address of PML4
@@ -605,15 +570,11 @@ longmode_hi:
 	addq	$8,%rbx
 	loop	1b
 
-	/* atdevbase is the direct map's ISA hole here (bus_space.rs): nothing to relocate. */
-
-	/* Record start of symbols */
-	movq	$__kernel_bss_end, {SSYM}(%rip)
+	/* atdevbase is the direct map's ISA hole here: nothing to relocate. */
 
 	/*
-	 * Set up bootstrap stack: the kernel's boot stack (locore0_bootstk, 64 KiB as
-	 * Limine's), not proc0's u-area: proc0paddr is machdep.rs's static PROC0_UAREA and
-	 * x86_64_proc0_tss_ldt_init sets its pcb_cr3 from %cr3.
+	 * Set up bootstrap stack: the kernel's boot stack, not proc0's
+	 * u-area, which is a static of the kernel's.
 	 */
 	leaq	locore0_bootstk_end(%rip),%rsp
 
@@ -626,12 +587,13 @@ longmode_hi:
 	leaq	{TABLESIZE}(%rsi),%rdi
 	subq	$({NBPG}*5), %rdi
 
-	/* init_x86_64 and main: the boot glue's entry for boot(8) (sys/stand/bootarg.rs). */
-	call	bootarg_main
+	/* hal's landing (boot.rs), then the image's first function: init_x86_64 and main. */
+	call	{BOOT_LANDING}
+	movq	%rax,%rdi
+	call	kernel_start
 	ud2
 
 	.code32
-	.globl	locore_vc_trap32
 locore_vc_trap32:
 	/* !AMDSEV: graceful termination */
 

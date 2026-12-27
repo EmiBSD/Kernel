@@ -70,8 +70,8 @@
 //!   the two external symbols `hal`'s assembly references (`HAL_EXTERNALS`), with `kernel_start`,
 //!   which `_start` calls (N9.10, decision 74), each only by `bl` and each named in Rust in its own
 //!   file of `sys/entry/` alone (decision 75): exactly one
-//!   `bl kernel_start` in the whole of `hal`, in arm64's `start.S` and outside a macro, and the
-//!   name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
+//!   `bl kernel_start` in each machine's `start.S` (amd64's `bl` is `call`), outside a macro, and
+//!   no other in `hal`, and the name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
 //!   script. No name above `hal` is reached by a data word (`.quad` and its kin), a literal
 //!   (`ldr x0, =name`) or a relocation (`:lo12:name`) either: those would store its address.
 
@@ -112,8 +112,11 @@ const BOOT_STATIC: &str = "AbiInfo";
 const SYMBOL: &str = "entry_user_trap";
 /// The boot's symbol, which `hal`'s `_start` calls (decision 74).
 const START_SYMBOL: &str = "kernel_start";
-/// The one file of `hal` that calls [`START_SYMBOL`], once.
-const START_FILE: &str = "sys/hal/arch/arm64/start.S";
+/// The files of `hal` that call [`START_SYMBOL`], once each: a machine's own.
+const START_FILES: [&str; 2] = ["sys/hal/arch/arm64/start.S", "sys/hal/arch/amd64/start.S"];
+/// amd64's assembly of `hal`, in AT&T syntax: a name is an operand without a `%`, a comment starts
+/// with `#` too, and the call is `call`.
+const AMD64_DIR: &str = "sys/hal/arch/amd64/";
 /// The symbols above `hal` its assembly may name: two for good, each only as a `bl` operand.
 pub const HAL_EXTERNALS: [&str; 2] = [SYMBOL, START_SYMBOL];
 /// The dependencies `entry` may have.
@@ -1249,25 +1252,39 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                 }
             }
         } else if path.ends_with(".S") && in_hal {
-            check_hal_s(path, text, &hal_labels, &mut out);
+            if path.starts_with(AMD64_DIR) {
+                check_hal_s_amd64(path, text, &hal_labels, &mut out);
+            } else {
+                check_hal_s(path, text, &hal_labels, &mut out);
+            }
             starts.extend(start_calls(text).into_iter().map(|n| (path.as_str(), n)));
         }
     }
-    match starts[..] {
-        [(START_FILE, _)] => {}
-        [] => out.push(finding(
-            START_FILE,
-            1,
-            format!("H8: no `bl {START_SYMBOL}` in hal; exactly one, here"),
-        )),
-        _ => {
-            for (path, line) in starts {
-                out.push(finding(
+    for file in START_FILES {
+        let here = starts.iter().filter(|(p, _)| *p == file);
+        match here.clone().count() {
+            1 => {}
+            0 => out.push(finding(
+                file,
+                1,
+                format!("H8: no call of `{START_SYMBOL}`; exactly one, here"),
+            )),
+            _ => out.extend(here.map(|&(path, line)| {
+                finding(
                     path,
                     line,
-                    format!("H8: a `bl {START_SYMBOL}`; exactly one in hal, in {START_FILE}"),
-                ));
-            }
+                    format!("H8: a call of `{START_SYMBOL}`; exactly one in the file"),
+                )
+            })),
+        }
+    }
+    for (path, line) in starts {
+        if !START_FILES.contains(&path) {
+            out.push(finding(
+                path,
+                line,
+                format!("H8: a call of `{START_SYMBOL}` outside a machine's start.S"),
+            ));
         }
     }
     out
@@ -1310,7 +1327,7 @@ fn statements(code: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-/// The lines of a `.S` with a `bl kernel_start`; one in a macro's or a repeat's body counts
+/// The lines of a `.S` with a `bl kernel_start` (amd64's: `call kernel_start`); one in a macro's or a repeat's body counts
 /// twice, since the assembler may write it any number of times.
 fn start_calls(text: &str) -> Vec<usize> {
     let mut in_comment = false;
@@ -1324,7 +1341,8 @@ fn start_calls(text: &str) -> Vec<usize> {
                 ".endm" | ".endr" => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            if ws == ["bl", START_SYMBOL] {
+            // A label may be on the line, before the instruction.
+            if ws.ends_with(&["bl", START_SYMBOL]) || ws.ends_with(&["call", START_SYMBOL]) {
                 out.push(i + 1);
                 if depth > 0 {
                     out.push(i + 1);
@@ -1414,7 +1432,63 @@ fn code_of(line: &str, in_comment: &mut bool) -> String {
     code
 }
 
-/// H8 on one of `hal`'s `.S` files.
+/// The instruction or the directive of an AT&T statement of `.S` code (`code` without its
+/// comments), and the names among its operands: a register (`%rax`), a number, an operand of
+/// `global_asm!` (between braces) and a macro's argument are none.
+fn att_names(code: &str) -> (&str, Vec<&str>) {
+    let word = |c: char| c.is_ascii_alphanumeric() || "_.\\{}%".contains(c);
+    let mut words = code
+        .split(|c: char| !word(c))
+        .filter(|w| !w.is_empty())
+        .skip_while(|w| code.contains(&format!("{w}:")) || ["rep", "lock"].contains(w));
+    let op = words.next().unwrap_or("");
+    let names = words
+        .filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '.'))
+        .collect();
+    (op, names)
+}
+
+/// H8 on one of amd64's `.S` files of `hal`: every name an instruction or a data word uses is
+/// `hal`'s own, or one of the two symbols above it as the operand of a `call`.
+fn check_hal_s_amd64(
+    path: &str,
+    text: &str,
+    hal_labels: &BTreeSet<String>,
+    out: &mut Vec<Finding>,
+) {
+    /// The directives whose words name nothing the image holds.
+    const NO_NAME: [&str; 14] = [
+        ".section", ".text", ".data", ".bss", ".globl", ".type", ".size", ".align", ".balign",
+        ".p2align", ".macro", ".code32", ".code64", ".org",
+    ];
+    let mut in_comment = false;
+    for (i, line) in text.lines().enumerate() {
+        let code = code_of(line, &mut in_comment);
+        let code = code.split('#').next().unwrap_or("");
+        for statement in code.split(';') {
+            let (op, names) = att_names(statement);
+            if NO_NAME.contains(&op) {
+                continue;
+            }
+            for name in names {
+                let external = HAL_EXTERNALS.contains(&name);
+                if external && op == "call" || !external && is_hals(hal_labels, name) {
+                    continue;
+                }
+                out.push(finding(
+                    path,
+                    i + 1,
+                    format!(
+                        "H8: hal's assembly names `{name}`, above hal; only {}, each by `call`",
+                        HAL_EXTERNALS.join(" and ")
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// H8 on one of `hal`'s `.S` files, arm64's.
 fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut Vec<Finding>) {
     let mut in_comment = false;
     let mut handler: Option<(String, usize, usize)> = None;
@@ -1531,8 +1605,14 @@ fn check_hal_s(path: &str, text: &str, hal_labels: &BTreeSet<String>, out: &mut 
 mod tests {
     use super::*;
 
+    /// arm64's.
+    const START_FILE: &str = START_FILES[0];
+
     /// `hal`'s `start.S`, with its one call and the names its data words may have.
     const GOOD_START: &str = "/* calls kernel_start */\n_start:\n\tadrp\tx0, pagetable\n\tadd\tx0, x0, :lo12:pagetable\n\tbl\tkernel_start\n.Lbss:\n\t.quad\t__bss_start\nesym:\t.xword\tend\n\t.quad\t{MAIR}, 0x10\npagetable:\n\t.byte\t\\c, 0, 0\n";
+
+    /// amd64's, in its syntax.
+    const GOOD_START_AMD64: &str = "/* calls kernel_start */\n\t.section .text.locore0,\"ax\"\nstart:\tmovw\t$0x1234,0x472\t# warm kern_foo\n1:\tmovl\t$tmpstk - {KERNBASE},%esp\n\trep movsb\n\tjz\t1b\n\tcall\t{BOOT_LANDING}\n\tcall\tkernel_start\n\t.long\tstart - {KERNBASE}\ntmpstk:\n";
 
     /// The crate's root: two modules and the host's `main`.
     const GOOD_ROOT: &str = "#![cfg_attr(target_os = \"none\", no_std)]\n#![cfg_attr(target_os = \"none\", no_main)]\n#![deny(unsafe_code)]\n\
@@ -1586,6 +1666,7 @@ mod tests {
             "handle_el0_sync:\n\tmov\tx0, sp\n\tbl\tentry_user_trap\n\tb\thal_user_return\nhal_user_return:\n\tbl\thal_user_return\n\tb\t1f\n1:\n".into(),
         );
         t.insert(START_FILE.into(), GOOD_START.into());
+        t.insert(START_FILES[1].into(), GOOD_START_AMD64.into());
         t.insert(
             "sys/hal/arch/arm64/kernel.ld".into(),
             "PROVIDE(end = .);\n__bss_start = .;\n".into(),
@@ -2298,7 +2379,7 @@ mod tests {
             "sys/hal/arch/arm64/copy.S".into(),
             "g:\n\tbl\tkernel_start\n".into(),
         );
-        assert_eq!(rules(&t), ["H8"], "another file");
+        assert_eq!(rules(&t), ["H8", "H8"], "none here, one in another file");
         let mut t = good();
         t.insert(
             START_FILE.into(),
@@ -2357,6 +2438,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// amd64's `start.S` calls `kernel_start` once, and no name above `hal` is an operand of
+    /// anything else there.
+    #[test]
+    fn h8_amd64s_assembly_names_nothing_above_hal() {
+        let file = START_FILES[1];
+        let mut t = good();
+        t.insert(
+            file.into(),
+            GOOD_START_AMD64.replace("\tcall\tkernel_start\n", ""),
+        );
+        assert_eq!(rules(&t), ["H8"], "no call");
+        for name in [SYMBOL, START_SYMBOL, "kern_foo"] {
+            for line in [
+                format!("\tjmp\t{name}\n"),
+                format!("\tmovq\t${name},%rax\n"),
+                format!("\tmovl\t{name} - {{KERNBASE}},%eax\n"),
+                format!("\tleaq\t{name}(%rip),%rax\n"),
+                format!("2:\tpushq\t${name}; ret\n"),
+                format!("\t.quad\t{name}\n"),
+                format!("x:\t.long 0, {name} - {{KERNBASE}}\n"),
+            ] {
+                let r = h8_with(file, &line);
+                assert_eq!(r, ["H8"], "{line:?}");
+            }
+        }
+        for line in [
+            "\tcall\tkernel_start\n",
+            "\tcall\tkern_foo\n",
+            "\t.macro G\n\tcall\tkernel_start\n\t.endm\n",
+        ] {
+            assert!(!h8_with(file, line).is_empty(), "{line:?}");
+        }
+        let r = h8_with("sys/hal/arch/amd64/copy.S", "f:\tcall\tkernel_start\n");
+        assert_eq!(r, ["H8"], "another file");
+        assert!(h8_with(file, "\tcall\tentry_user_trap\n\tret\n").is_empty());
     }
 }
 /* </TESTS> */

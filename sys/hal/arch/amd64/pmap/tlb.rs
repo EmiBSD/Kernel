@@ -225,7 +225,7 @@ pub(super) fn invlpg(va: usize) {
 }
 
 /// `mfence`: orders every load and store before it against those after it.
-pub(super) fn mfence() {
+pub(crate) fn mfence() {
     // SAFETY: a fence changes no state; memory is a clobber (not `nomem`), as the C's.
     unsafe { asm!("mfence", options(nostack, preserves_flags)) };
 }

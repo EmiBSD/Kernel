@@ -49,21 +49,46 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64 `<machine/param.h>`: the kernel's base, the part `hal` needs.
+//! amd64 `<machine/param.h>`: the kernel's base and the machine's sizes, the part `hal` needs.
 //!
 //! Upstream: sys/arch/amd64/include/param.h @ 3ce1f3f79392
-//! LZ: sys/arch/amd64/include/param.rs@3c62ede68802
+//! LZ: sys/arch/amd64/include/param.rs@e8249449d905
 //!
 //! ## Redesign
-//! - LZ's `include/param.rs` holds every constant of the header and the `MachineParam`
-//!   implementation. `KERNBASE` moved here at N3.1 (decision 27's pattern), since `hal`'s pmap
-//!   needs it; the frozen file (`sys/frozen/arch/amd64/include/param.rs`) keeps the rest until
-//!   N10 redesigns it.
+//! - LZ gives the header's constants to generic code through a trait (`MachineParam`) that each
+//!   machine implements. Here they are plain constants of the machine's module, which `hal`
+//!   and the kernel read as `hal::arch::current::param`, as arm64's (N3.1 to N9.12, N10.4.1).
 //! - N10.1: the page geometry is `sysdefs::base::param`'s, which a C compiler holds to this
 //!   header too, as arm64's is since N9.0.10b; no copy of it stays here.
+//!
+//! ## Deviations
+//! - `_MACHINE` and `_MACHINE_ARCH` (unquoted tokens for the preprocessor), `MID_MACHINE`
+//!   (a.out), `USPACE_ALIGN` (0, none) and the `NBPG` family, which `PAGE_SIZE` replaces, have
+//!   no counterpart; `STACKALIGN` is with the code that builds a stack.
+
+use sysdefs::base::param::PAGE_SIZE;
+
+/// `MACHINE`: the machine's name (`hw.machine`).
+pub const MACHINE: &str = "amd64";
+/// `MACHINE_ARCH`: the processor architecture's name.
+pub const MACHINE_ARCH: &str = "amd64";
 
 /// Start of kernel virtual space.
 pub const KERNBASE: usize = 0xffff_ffff_8000_0000;
+/// Start of the kernel's text: the 16 MB below it hold the first megabytes of memory, where the
+/// ISA hole and the loaders are.
+pub const KERNTEXTOFF: usize = KERNBASE + 0x0100_0000;
+
+/// Pages of a thread's u-area: the `struct user` at its bottom and the kernel stack above.
+pub const UPAGES: usize = 6;
+/// Bytes of a thread's u-area.
+pub const USPACE: usize = UPAGES * PAGE_SIZE;
+
+/// Mbuf clusters at most, before `kern.maxclusters` changes it.
+pub const NMBCLUSTERS: usize = 256 * 1024;
+
+/// Default message buffer size.
+pub const MSGBUFSIZE: usize = 32 * PAGE_SIZE;
 /* </CODE> */
 
 /* <TESTS> */

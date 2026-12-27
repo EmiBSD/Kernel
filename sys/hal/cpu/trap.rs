@@ -207,7 +207,8 @@ impl DbCallToken {
     }
 }
 
-/// What the trap does with a fault while `pcb_onfault` holds a ddb call's fault target.
+/// What the trap does with a fault while `pcb_onfault` holds a ddb call's fault target. arm64's:
+/// amd64's recovery is N10.4.3's.
 #[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DbRecovery {
@@ -248,8 +249,11 @@ pub(crate) const fn db_call_recovery(
 /// The registered kernel-mode fault handler, `None` before registration: the machine's trap
 /// code alone asks it.
 #[cfg_attr(
-    not(target_os = "none"),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
+    not(all(target_os = "none", target_arch = "aarch64")),
+    allow(
+        dead_code,
+        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
+    )
 )]
 #[inline]
 pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
@@ -260,8 +264,11 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
 /// without `DDB`): a breakpoint, a watchpoint or a step. What the CPU's panics counted in the
 /// debugger ends with it (`crate::panic`'s bound).
 #[cfg_attr(
-    not(target_os = "none"),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
+    not(all(target_os = "none", target_arch = "aarch64")),
+    allow(
+        dead_code,
+        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
+    )
 )]
 pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     let d = DEBUGGER.get()?;
@@ -271,8 +278,11 @@ pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
 /// [`debugger_ktrap`] of a fault that `crate::panic::fault` said, which counts as one more of the
 /// CPU's nested panics for as long as the debugger runs.
 #[cfg_attr(
-    not(target_os = "none"),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
+    not(all(target_os = "none", target_arch = "aarch64")),
+    allow(
+        dead_code,
+        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
+    )
 )]
 pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     let d = DEBUGGER.get()?;
@@ -282,6 +292,13 @@ pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
 /// `d`'s `ktrap` with `core`'s panics `more` deeper, and as deep as before after it: it goes on
 /// with the count of the panic it was entered from, so a debugger that faults before its prompt
 /// meets the bound; [`DbCallToken::answered`] starts the count again.
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    allow(
+        dead_code,
+        reason = "the machine's trap code alone reaches it (amd64's: N10.4.3)"
+    )
+)]
 fn ktrap_counted(
     d: &dyn Debugger,
     core: &crate::cpu::CpuCore,
@@ -301,7 +318,8 @@ fn ktrap_counted(
 
 /// The rule of the end of `db_ktrap`: the frame's saved status and `MDSCR_EL1` once the debugger
 /// has returned, from what they were. A step (`PSR_SS`, `db_set_single_step`) needs the kernel's
-/// debug exceptions enabled in both; without one they are off in both.
+/// debug exceptions enabled in both; without one they are off in both. arm64's alone: amd64's step
+/// is the trap flag of the frame, which the C sets and clears before the return.
 #[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
 pub(crate) const fn step_state(spsr: u64, mdscr: u64) -> (u64, u64) {
     if spsr & PSR_SS != 0 {
@@ -329,8 +347,11 @@ pub fn frame_address() -> usize {
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
 #[cfg_attr(
-    not(target_os = "none"),
-    allow(dead_code, reason = "the machine's trap code alone calls it")
+    not(all(target_os = "none", target_arch = "aarch64")),
+    allow(
+        dead_code,
+        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
+    )
 )]
 pub(crate) fn have_debugger() -> bool {
     DEBUGGER.is_set()
@@ -367,6 +388,13 @@ impl ExecSeed {
     }
 
     /// The bytes, once they are drawn.
+    #[cfg_attr(
+        all(target_os = "none", target_arch = "x86_64"),
+        allow(
+            dead_code,
+            reason = "the user frame of an exec alone reads them (amd64's: N10.4.11)"
+        )
+    )]
     pub(crate) fn drawn(&self) -> Option<&[u8; EXEC_SEED_BYTES]> {
         self.drawn.then_some(&self.bytes)
     }
