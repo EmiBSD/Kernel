@@ -372,7 +372,8 @@ ppb(4) is the example (`sys/kernel/dev/pci/ppb.rs`).
 ## 6. What a driver never opens
 
 A driver names, of `hal`, only the safe surfaces `cargo xtask drivers --check` allows:
-`hal::dev::mmio` (registers), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
+`hal::dev::mmio` (registers), `hal::dev::regs` (registers behind either a memory or an I/O
+BAR, N10.3.2), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
 (locks, `OnceStatic`), `hal::mem` (`MBox`, `MArc`, `AnyArc`, `malloc` types), `hal::ds`
 (lists, trees, `pin`), `hal::cpu::intr` (IPLs, `InIrq`), `hal::cpu::barrier` and
 `hal::random`. The user added three more on 2026-12-12 (N7.4) and a fourth on 2026-12-17 (N7.10c), each
