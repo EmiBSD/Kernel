@@ -91,6 +91,11 @@
 //! C's). Nothing refuses a user address either: a CPU without PAN reads a mapped one, as the
 //! C's does.
 //!
+//! amd64's debugger writes too, by the same token (`hal::arch::current::trap::db_store`,
+//! `hal::arch::current::pmap::write_text`): the bytes and the address that its operator typed after
+//! `write`, anywhere in the kernel, its text included. It is no more than what a `call` may do, and
+//! as the C's `db_write_bytes` nothing here checks what they hold.
+//!
 //! The debugger itself (`hal::cpu::trap::Debugger`, registered once by the same boot step) is
 //! trusted with more than that token: `ktrap` lends it the trap's frame, and the CPU resumes at
 //! EL1 from whatever pc, stack pointer, status and registers it leaves there. That is what `set

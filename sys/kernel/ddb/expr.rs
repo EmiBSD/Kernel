@@ -70,7 +70,8 @@
 //!   here"), `Err` a `db_error`.
 //! - Identifiers go through `db_symbol_by_name` (`db_sym.c`, not ported): a visible stub that
 //!   finds nothing, so a symbol is "Symbol not found". `*` reads memory through
-//!   `db_get_value` (`db_access.c`, not ported), a visible stub that fails the command.
+//!   `db_get_value`, whose machine half arm64 does not have: a visible stub that fails the
+//!   command there.
 //! - The arithmetic wraps, as C's does on these machines; shifts by more than the width of
 //!   the operand (undefined in C) give 0.
 //! - An expression nested deeper than [`NEST_MAX`] is a syntax error: a line of `(`, `-` or `*`
@@ -80,7 +81,8 @@
 //! - Each rule takes the debugger it reads from ([`Ddb`]: the line, the location, the
 //!   variables), so a test evaluates on one of its own; the grammar is unchanged.
 
-use super::command::{DbResult, db_error, db_get_value};
+use super::access::db_get_value;
+use super::command::{DbResult, db_error};
 use super::lex::{
     db_read_token, db_tok_number, db_tok_string, db_unread_token, tDITTO, tDOLLAR, tDOT, tDOTDOT,
     tHASH, tIDENT, tLPAREN, tMINUS, tNUMBER, tPCT, tPLUS, tRPAREN, tSHIFT_L, tSHIFT_R, tSLASH,
@@ -347,7 +349,7 @@ mod tests {
         assert!(eval(ddb, b"4/0\n").is_err());
         assert!(eval(ddb, b"(1+2\n").is_err());
         assert!(eval(ddb, b"1+\n").is_err());
-        // indirection needs db_get_value, which is not ported
+        // indirection reads memory, which arm64's half does not do
         assert!(eval(ddb, b"*1000\n").is_err());
     }
 }

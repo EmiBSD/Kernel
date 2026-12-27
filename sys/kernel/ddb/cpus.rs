@@ -122,6 +122,14 @@
 //!   ddbcpu` would have resumed every CPU with `db_switch_cpu` left set; and with U17's rule
 //!   the C would have opened its own second, concurrent session on the other CPU (`EXITING`
 //!   turned into `NOT_RUNNING`), which breaks `ddb_regs`' one CPU at a time.
+//! - [`db_ktrap_session`] stays at `splhigh` for its whole `db_enter_ddb` loop,
+//!   where the C drops back to the trapped level between iterations. A CPU that handed the
+//!   debugger to another one (`machine ddbcpu`) waits in `db_enter_ddb` with interrupts on;
+//!   at a low level it would run the console's interrupt and eat the active CPU's input.
+//!   `db_active` is a session of `hal`'s token (`DbCallToken::session`), not a counter.
+//! - amd64's C switches the console display to its ddb screen (`wsdisplay_enter_ddb`) as the
+//!   first thing of `db_ktrap`, with the other CPUs running. Here it does once this CPU has the
+//!   debugger, where the display's mutex excludes nobody.
 //!
 //! ## Redesign
 //! - `db_machine_init` is gone: every CPU's state starts as running ([`DbCpus::new`]).
@@ -133,16 +141,25 @@
 //!   the same turns and the same four commands, and sends `X86_IPI_DDB` where arm64's sends
 //!   `ARM_IPI_DDB`. What a nested level sets aside and gives back is [`DbCpus::nested`].
 //!   `DDB_STATE_*` are here too, equal in both machines' `<machine/db_machdep.h>`.
+//! - N10.4.3: the session of a trap ([`db_ktrap_session`]) is here too, out of the same file: a
+//!   machine's `db_ktrap` decides whether a trap is the debugger's and calls it.
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
+use hal::cpu::intr::splhigh;
+use hal::cpu::trap::Trapframe;
 use hal::cpu::{by_number, cpu_number, ncpus};
 use hal::sync::mutex::DbMutex;
 use hal::sync::percpu::PerCpu;
 
-use crate::ddb::machine::{DbExpr, db_enter, db_send_ipi};
+use crate::ddb::command::db_call_token;
+use crate::ddb::machine::{DbExpr, DbRegs, db_enter, db_send_ipi};
 use crate::ddb::output::db_printf;
+use crate::ddb::trap::db_trap;
 use crate::ddb::var::Ddb;
+use crate::dev::cons::cnpollc;
+#[cfg(target_arch = "x86_64")]
+use crate::{dev::wscons::wsdisplay::wsdisplay_enter_ddb, kern::Kern};
 
 /// `DDB_STATE_NOT_RUNNING`: no CPU is in ddb.
 const DDB_STATE_NOT_RUNNING: i32 = 0;
@@ -402,6 +419,55 @@ const fn db_nested_exit(asked: bool, pending_switch: bool, pending_done: bool) -
     } else {
         (pending_switch, pending_done)
     }
+}
+
+/// A trap that is the debugger's, from the machine's `db_ktrap`: this CPU's turns in the debugger
+/// with the registers of `frame`, until the session is over; `ipi_entry` says that the trap is
+/// the debugger IPI's ([`take_ipi_entry`]).
+pub(super) fn db_ktrap_session(ddb: &Ddb, kind: i32, frame: &mut Trapframe, ipi_entry: bool) {
+    let cpus = &DB_CPUS;
+    let (stale, nested) = cpus.trapped(ipi_entry);
+    // Held across the loop, not only around db_trap (see the module's deviations).
+    let _s = splhigh();
+    if nested {
+        cpus.nested(ddb, || db_ktrap_inddb(ddb, kind, frame, true));
+    } else {
+        while !stale && cpus.enter_ddb() {
+            db_ktrap_inddb(ddb, kind, frame, false);
+            cpus.left();
+        }
+    }
+}
+
+/// The part of `db_ktrap` the C repeats inside its `MULTIPROCESSOR` loop: this CPU is the one
+/// in the debugger, with the exception frame in `ddb_regs`, at `splhigh`, with the console
+/// polled. A `nested` trap (`db_trap_nested`) gives the outer level its `ddb_regs` back on
+/// the way out; any other writes nothing to it after its session.
+fn db_ktrap_inddb(ddb: &Ddb, kind: i32, frame: &mut Trapframe, nested: bool) {
+    // Should switch to kdb`s own stack here.
+
+    let entered = DbRegs::load(frame);
+    let outer = ddb.with(|s| core::mem::replace(&mut s.regs, entered));
+
+    let s = splhigh();
+    // A nested trap leaves the outer level in the debugger (the module's deviations).
+    let session = db_call_token().session();
+    #[cfg(target_arch = "x86_64")]
+    wsdisplay_enter_ddb::<Kern>();
+    cnpollc(true);
+    db_trap(ddb, kind);
+    cnpollc(false);
+    drop(session);
+    drop(s);
+
+    let ours = ddb.with(|s| {
+        let ours = s.regs;
+        if nested {
+            s.regs = outer;
+        }
+        ours
+    });
+    ours.store(frame);
 }
 
 /// `db_enter()` of the debugger IPI (its handler in the machine's interrupt code): the

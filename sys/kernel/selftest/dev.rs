@@ -18,7 +18,8 @@
 
 /* <CODE> */
 //! The trap's and the console's checks of the boot's self-tests: a fatal kernel fault
-//! (`selftest=trap`) and a line typed at the console (`selftest=uart`).
+//! (`selftest=trap`), amd64's traps with a stack of their own (`selftest=special`) and a line
+//! typed at the console (`selftest=uart`).
 //!
 //! LZ: sys/kern/selftest.rs@e8249449d905
 //!
@@ -67,6 +68,22 @@ pub fn trap_bad_access() {
     printf(format_args!(
         "selftest: trap FAILED: read {seen:#x} without a fault\n"
     ));
+}
+
+/// The two traps of amd64 that take a stack of their own: a non-maskable interrupt, which is served
+/// and goes back (through the debugger, where `smoke` makes a fault on that stack before it
+/// continues), and a double fault, from a push into the page under the boot stack, which is fatal.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub fn special_stacks() {
+    printf(format_args!(
+        "selftest: nmi and back {}\n",
+        if hal::cpu::qemu::nmi_and_back() {
+            "ok"
+        } else {
+            "FAILED"
+        }
+    ));
+    hal::cpu::qemu::push_on_guard()
 }
 
 /// Opens the console's tty through the device switch, as `/dev/console` would, then reads

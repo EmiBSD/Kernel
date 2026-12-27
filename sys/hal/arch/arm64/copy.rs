@@ -41,10 +41,9 @@
 //!
 //! ## Deviations
 //! - No retguard.
-//! - `kcopy` (`kcopy_in`, `kcopy_out`, `copy_raw`) with no thread running on the CPU
-//!   (`ci_curpcb` null) answers `EFAULT` without entering the routine, which would store its
-//!   fault handler through the null pcb; the C faults there (U28's review). `copyin` and
-//!   `copyout` run only for a user process, never without a thread.
+//! - A copy with no thread running on the CPU (`ci_curpcb` null) answers `EFAULT` without
+//!   entering the routine, which stores its fault handler in the thread's pcb (U28's review for
+//!   `kcopy`, N10.4.3 for the others).
 //!
 //! ## Redesign
 //! - N4.8b: from `bsd` (`sys/arch/arm64/arm64/copy.rs`, `copystr.rs`, reached by `hal` through
@@ -103,8 +102,7 @@ mod sym {
 
 /// `EFAULT` when no thread runs on this CPU (`ci_curpcb` null: early boot, a CPU before its
 /// idle thread): the routines arm the running thread's `pcb_onfault`, which a null pcb has
-/// not, so they are not entered (U28's review: the C's `kcopy` stores through
-/// `curcpu()->ci_curpcb` unchecked and faults at `pcb_onfault`'s offset instead).
+/// not, so they are not entered.
 fn no_thread_efault() -> Result<(), Errno> {
     if with_curpcb(|pcb| pcb.is_none()) {
         Err(Errno::EFAULT)
@@ -124,18 +122,21 @@ fn errno(rc: i32) -> Result<(), Errno> {
 
 /// `copyin(uaddr, kbuf, kbuf.len())`: `EFAULT` when the user range is not mapped user memory.
 pub(crate) fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
+    no_thread_efault()?;
     let ua = core::ptr::with_exposed_provenance::<u8>(uaddr);
     // SAFETY: the kernel side is `kbuf`, valid for writes of its length and borrowed
     // exclusively for the call; the routine writes only inside it. The user side is checked
     // by the routine to lie in the user half without overflow before it is read, and read only
     // with `ldtr` (user rights), and any fault there exits through `pcb_onfault` with
     // `EFAULT` (the module's checks); user memory holds no Rust object, so no reference is
-    // invalidated by the read.
+    // invalidated by the read. What the routine stores besides is its fault handler, in the
+    // running thread's `pcb_onfault`, a `Cell` of this CPU's: the test above found the pcb.
     errno(unsafe { sym::copyin(ua, kbuf.as_mut_ptr(), kbuf.len()) })
 }
 
 /// `copyin32(uaddr, &v)`: the aligned 32-bit word at `uaddr`, read in one access.
 pub(crate) fn copyin32(uaddr: usize) -> Result<u32, Errno> {
+    no_thread_efault()?;
     let mut word = 0u32;
     let ua = core::ptr::with_exposed_provenance::<u32>(uaddr);
     // SAFETY: as for `copyin`; the kernel side is `word`, a local the routine writes once
@@ -146,6 +147,7 @@ pub(crate) fn copyin32(uaddr: usize) -> Result<u32, Errno> {
 
 /// `copyout(kbuf, uaddr, kbuf.len())`.
 pub(crate) fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
+    no_thread_efault()?;
     let ua = core::ptr::with_exposed_provenance_mut::<u8>(uaddr);
     // SAFETY: as for `copyin`, the kernel side `kbuf` only read; the user side written only
     // with `sttr` after the same range checks, a fault being `EFAULT`.
@@ -154,6 +156,7 @@ pub(crate) fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
 
 /// `copyinstr(uaddr, kbuf, kbuf.len(), &done)`: the bytes copied, the NUL included.
 pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
+    no_thread_efault()?;
     let mut done = 0usize;
     let ua = core::ptr::with_exposed_provenance::<u8>(uaddr);
     // SAFETY: as for `copyin`: the routine writes at most `kbuf.len()` bytes into `kbuf`
@@ -165,6 +168,7 @@ pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
 
 /// `copyoutstr(kbuf, uaddr, kbuf.len(), &done)`: the bytes copied, the NUL included.
 pub(crate) fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
+    no_thread_efault()?;
     let mut done = 0usize;
     let ua = core::ptr::with_exposed_provenance_mut::<u8>(uaddr);
     // SAFETY: as for `copyinstr`, with the kernel side `kbuf` only read (at most its length)

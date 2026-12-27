@@ -89,7 +89,8 @@
 //! ## Redesign
 //! - What `kpageflttrap` and `kerntrap` say of a fault, as a value (arm64's `fault.rs` is the
 //!   same for its own trap). `hal::cpu::trap` re-exports the types; what makes one is
-//!   the trap code (N10.4.3).
+//!   `trap.rs`. It prints what the C prints when a command of ddb's faults: `kpageflttrap`'s line
+//!   for a user address, then `db_ktrap`'s [`db_printtrap`]. ddb says that it goes on.
 //!
 //! ## Deviations
 //! - The C's `trap_type[]` has the name of `T_VC` at 22, and its trap is 29 (`<machine/trap.h>`),
@@ -175,20 +176,24 @@ pub struct Faulted {
 
 impl fmt::Display for Faulted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.cause {
-            FaultCause::UserAddress { exe } => writeln!(
+        if let FaultCause::UserAddress { exe } = self.cause {
+            writeln!(
                 f,
                 "attempt to {} user address {:#x} in supervisor mode",
                 if exe { "execute" } else { "access" },
                 self.cr2
-            ),
-            FaultCause::Abort => Ok(()),
-            FaultCause::Exception(k) => write!(
-                f,
-                "{k}\ntrap type {} code {:x} rip {:x} cr2 {:x}",
-                self.trapno, self.err, self.rip, self.cr2
-            ),
+            )?;
         }
+        db_printtrap(f, KernelException(self.trapno as u32), self.err)
+    }
+}
+
+/// `db_printtrap(type, code)` (db_interface.c:96): the trap that ddb was entered with, or took,
+/// as one line of `out`.
+pub fn db_printtrap(out: &mut dyn fmt::Write, kind: KernelException, code: u64) -> fmt::Result {
+    match kind.name() {
+        Some(name) => writeln!(out, "kernel: {name} trap, code={code:x}"),
+        None => writeln!(out, "kernel: type {} trap, code={code:x}", kind.0),
     }
 }
 /* </CODE> */

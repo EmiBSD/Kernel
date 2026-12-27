@@ -35,9 +35,8 @@
 //! `pcb_onfault` recovery, else `panic(9)`, as an unserved `uvm_fault`); the hooks do nothing
 //! and no debugger answers (`db_ktrap` returns 0, as the C without `DDB`).
 //!
-//! What is still one machine's here is arm64's rule of a software step and of ddb's checkpoint
-//! (`step_state`, `db_call_recovery`, under its `cfg`): each has one user, and where they go is
-//! decided with the second (N10.4). The rest names no machine: `debug` and `user_regs` are the
+//! What is one machine's here is arm64's rule of a software step (`step_state`, under its `cfg`):
+//! amd64's step is a flag of the frame alone. The rest names no machine: `debug` and `user_regs` are the
 //! machine's trap code, [`Faulted`] its fault.
 //!
 //! ## Redesign
@@ -147,7 +146,9 @@ pub use crate::arch::current::fault::{FaultCause, Faulted, KernelException};
 /// [`DbCallToken::call`] is the one the debugger's operator typed after `call`, and every
 /// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, the
 /// address typed after `trace` or `show mbuf`, `socket` and `route`, or one read there), which ddb trusts, as the C; nothing here checks that a
-/// `call` address names a function of ten `long`s, or what a read address holds.
+/// `call` address names a function of ten `long`s, or what a read address holds. The same goes for
+/// the reads and writes that a machine's own half of ddb asks by this token, whose addresses are
+/// the operator's (amd64's `write`).
 pub struct DbCallToken {
     _private: (),
 }
@@ -207,9 +208,8 @@ impl DbCallToken {
     }
 }
 
-/// What the trap does with a fault while `pcb_onfault` holds a ddb call's fault target. arm64's:
-/// amd64's recovery is N10.4.3's.
-#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+/// What the trap does with a fault while `pcb_onfault` holds a ddb call's fault target.
+#[cfg(any(test, target_os = "none"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DbRecovery {
     /// Resume at the target: the call's checkpoint is a frame above the fault on this stack.
@@ -229,7 +229,7 @@ pub(crate) enum DbRecovery {
 /// the calling thread's (its pcb's, per thread), and it must lie above the fault's trap frame
 /// on the same stack, 16-byte aligned, as the trampoline's frame is: the frames of the called
 /// function, then the trap's, are pushed below it.
-#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(any(test, target_os = "none"))]
 pub(crate) const fn db_call_recovery(
     idepth: u32,
     call_idepth: u32,
@@ -246,15 +246,24 @@ pub(crate) const fn db_call_recovery(
     DbRecovery::Resume
 }
 
+/// Whether a kernel fault at interrupt depth `idepth` is a user copy's: where the copy resumes,
+/// when `onfault`, the running thread's `pcb_onfault`, is armed and is not the debugger's
+/// (`db_target`, [`db_call_recovery`]'s). An interrupt that arrives in the middle of a copy finds
+/// the recovery armed, and what it touches is not the copy's.
+#[cfg(any(test, all(target_os = "none", target_arch = "x86_64")))]
+pub(crate) const fn copy_recovery(idepth: u32, onfault: usize, db_target: usize) -> Option<usize> {
+    if idepth == 0 && onfault != 0 && onfault != db_target {
+        Some(onfault)
+    } else {
+        None
+    }
+}
+
 /// The registered kernel-mode fault handler, `None` before registration: the machine's trap
 /// code alone asks it.
 #[cfg_attr(
     not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
-)]
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 #[inline]
 pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
@@ -268,10 +277,6 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
     not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
-)]
 pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     let d = DEBUGGER.get()?;
     Some(ktrap_counted(*d, crate::cpu::curcpu(), 0, kind, frame))
@@ -283,10 +288,6 @@ pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
-)]
 pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     let d = DEBUGGER.get()?;
     Some(ktrap_counted(*d, crate::cpu::curcpu(), 1, kind, frame))
@@ -295,13 +296,6 @@ pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
 /// `d`'s `ktrap` with `core`'s panics `more` deeper, and as deep as before after it: it goes on
 /// with the count of the panic it was entered from, so a debugger that faults before its prompt
 /// meets the bound; [`DbCallToken::answered`] starts the count again.
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(
-        dead_code,
-        reason = "the machine's trap code alone reaches it: N10.4.3"
-    )
-)]
 fn ktrap_counted(
     d: &dyn Debugger,
     core: &crate::cpu::CpuCore,
@@ -350,12 +344,11 @@ pub fn frame_address() -> usize {
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
 #[cfg_attr(
-    not(target_os = "none"),
+    not(all(
+        target_os = "none",
+        any(target_arch = "aarch64", feature = "diagnostic")
+    )),
     allow(dead_code, reason = "the machine's trap code alone calls it")
-)]
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 pub(crate) fn have_debugger() -> bool {
     DEBUGGER.is_set()
@@ -537,6 +530,29 @@ mod tests {
             line(t.peek(0x8).unwrap_err()),
             "attempt to access user address 0x8 from EL1\n"
         );
+    }
+
+    /// A copy's recovery is a fault's of the copy itself: not one of an interrupt that arrived
+    /// during it, and not the debugger's.
+    #[test]
+    fn a_copy_recovers_only_its_own_faults() {
+        const DB: usize = 0xffff_ffff_8000_1000;
+        const COPY: usize = 0xffff_ffff_8000_2000;
+        for (idepth, onfault, want) in [
+            (0, COPY, Some(COPY)),
+            (1, COPY, None),
+            (2, COPY, None),
+            (0, 0, None),
+            (1, 0, None),
+            (0, DB, None),
+            (1, DB, None),
+        ] {
+            assert_eq!(
+                copy_recovery(idepth, onfault, DB),
+                want,
+                "{idepth} {onfault:#x}"
+            );
+        }
     }
 
     /// U28 (B2): a ddb call's checkpoint is honoured only at the call's own depth, and only

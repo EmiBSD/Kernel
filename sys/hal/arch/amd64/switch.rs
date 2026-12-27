@@ -71,13 +71,14 @@
 //!
 //! ## Deviations
 //! - [`set_boot_pcb`] sets `ci_curpcb` alone. The rest of the C's `proc0` (`pcb_kstack`,
-//!   `md_regs`, the FPU's save area) comes with `struct pcb` (N10.4.6): no thread switches and
-//!   none has a frame before it.
+//!   `md_regs`, the FPU's save area) is N10.4.6's: no thread switches and none has a frame before
+//!   it.
 
 use core::ptr::{self, NonNull};
 use core::sync::atomic::AtomicU8;
 
 use super::include::param::USPACE;
+use super::include::pcb::Pcb;
 use crate::assert::hal_panic;
 use crate::cpu::thread::{MachineSlot, UserStart};
 use crate::vm::pmap::Pmap;
@@ -102,6 +103,20 @@ pub(crate) fn boot_uarea_word() -> usize {
 /// `curpcb = &proc0paddr->u_pcb`.
 pub(crate) fn set_boot_pcb() {
     crate::cpu::curcpu().set_curpcb(ptr::with_exposed_provenance::<()>(boot_uarea_word()));
+}
+
+/// The running thread's pcb (`ci_curpcb`), for `f`; `None` before the first thread.
+pub(crate) fn with_curpcb<R>(f: impl FnOnce(Option<&Pcb>) -> R) -> R {
+    let pcb = crate::cpu::curcpu().curpcb().cast::<Pcb>();
+    // SAFETY: `ci_curpcb` is null or the running thread's pcb, at the bottom of its u-area, where
+    // every address stored there points: `set_boot_pcb` stores `PROC0_UAREA`'s, a static whose
+    // zero bytes are a `Pcb` with every member zero, page-aligned and larger than one, and
+    // `clear_current_pcb` null; nothing else stores one before the switch (N10.4.6). This CPU
+    // alone writes it. The running thread's u-area is not given back while it runs. A pcb is only
+    // ever shared, its members cells that this thread writes, so the reference aliases no `&mut`;
+    // it ends with `f`.
+    let pcb = unsafe { pcb.as_ref() };
+    f(pcb)
 }
 
 /// `TCB_GET(p)` (`pcb_fsbase`).

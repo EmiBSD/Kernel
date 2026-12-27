@@ -57,23 +57,112 @@
 //!   among them, and LZ kept them as `pub unsafe fn`s whose callers argued each use. Here a
 //!   register has its own function, which says why the value it writes is one the kernel can run
 //!   with; no "write any model specific register" and no "write any control register" exists,
-//!   inside `hal` or out of it. A function comes with its first user.
+//!   inside `hal` or out of it. A function comes with its first user. What only a person reads is
+//!   one copy, [`Sysregs`]; `lgdt`, `lidt`, `lldt` and `ltr` are one act, `gdt.rs`'s.
 //!
 //! ## Deviations
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
 //! - Not here until the step that uses them: `rdmsr` and `wrmsr` of the CPU's setup, `lcr0`,
-//!   `lcr4`, `lidt`, `ltr`, `xsetbv`, `rdtscp`, `rdtsc_lfence`, `monitor` and `mwait`, `wbinvd_on_all_cpus`'s IPI
-//!   (N10.4.3 to N10.4.15).
+//!   `lcr4`, `xsetbv`, `rdtscp`, `rdtsc_lfence`, `monitor` and `mwait`, `wbinvd_on_all_cpus`'s IPI
+//!   (N10.4.5 to N10.4.15).
 
 use core::arch::asm;
+use core::mem::offset_of;
 
 use super::include::psl::PSL_I;
 use crate::cpu::CpuCore;
 
 /// `MSR_GSBASE`: the base of the `%gs` segment, where the running CPU's core is
 /// (`<machine/specialreg.h>`).
-const MSR_GSBASE: u32 = 0xc000_0101;
+pub(super) const MSR_GSBASE: u32 = 0xc000_0101;
+/// `MSR_KERNELGSBASE`: the base that `swapgs` exchanges for it.
+const MSR_KERNELGSBASE: u32 = 0xc000_0102;
+
+/// `struct region_descriptor`, as `sidt` and `sgdt` store it: after six bytes of nothing, so that
+/// the address is where a `u64` may be.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default)]
+struct Region {
+    _pad: [u16; 3],
+    limit: u16,
+    base: u64,
+}
+
+/// The CPU's own registers, as a debugger or a fatal trap shows them (`db_sysregs_cmd`,
+/// `trap_print`): a copy, which nothing reads back.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(missing_docs, reason = "each is the register of its name")]
+pub struct Sysregs {
+    /// The address and the limit.
+    pub idtr: (u64, u16),
+    /// The address and the limit.
+    pub gdtr: (u64, u16),
+    pub ldtr: u16,
+    pub tr: u16,
+    pub cr0: u64,
+    pub cr2: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub gsbase: u64,
+    pub kgsbase: u64,
+    pub dr6: u64,
+    pub dr7: u64,
+}
+
+impl Sysregs {
+    /// This CPU's.
+    pub fn read() -> Self {
+        let mut r = Self::default();
+        let (mut idtr, mut gdtr) = (Region::default(), Region::default());
+        let (gs_lo, gs_hi, kgs_lo, kgs_hi): (u32, u32, u32, u32);
+        // SAFETY: each instruction copies a register of this CPU, which the kernel's ring may
+        // read, into a register the block declares or, `sidt` and `sgdt`, into the ten bytes from
+        // `limit` on of a local, a limit and then the address: they are the end of the `Region`,
+        // whose whole the pointer is of. The two model specific registers exist on every CPU in
+        // long mode, and a read of a debug register traps only while `%dr7`'s general detect bit
+        // is set, which nothing in the kernel sets. No register is written but the block's
+        // outputs, and no flag is.
+        unsafe {
+            asm!(
+                "sidt [{idtr} + {limit}]",
+                "sgdt [{gdtr} + {limit}]",
+                "sldt {ldtr:x}",
+                "str {tr:x}",
+                idtr = in(reg) &raw mut idtr,
+                gdtr = in(reg) &raw mut gdtr,
+                limit = const offset_of!(Region, limit),
+                ldtr = out(reg) r.ldtr,
+                tr = out(reg) r.tr,
+                options(nostack, preserves_flags)
+            );
+            asm!(
+                "mov {cr0}, cr0",
+                "mov {cr2}, cr2",
+                "mov {cr3}, cr3",
+                "mov {cr4}, cr4",
+                "mov {dr6}, dr6",
+                "mov {dr7}, dr7",
+                cr0 = out(reg) r.cr0,
+                cr2 = out(reg) r.cr2,
+                cr3 = out(reg) r.cr3,
+                cr4 = out(reg) r.cr4,
+                dr6 = out(reg) r.dr6,
+                dr7 = out(reg) r.dr7,
+                options(nomem, nostack, preserves_flags)
+            );
+            asm!("rdmsr", in("ecx") MSR_GSBASE, out("eax") gs_lo, out("edx") gs_hi,
+                options(nomem, nostack, preserves_flags));
+            asm!("rdmsr", in("ecx") MSR_KERNELGSBASE, out("eax") kgs_lo, out("edx") kgs_hi,
+                options(nomem, nostack, preserves_flags));
+        }
+        r.idtr = (idtr.base, idtr.limit);
+        r.gdtr = (gdtr.base, gdtr.limit);
+        r.gsbase = u64::from(gs_hi) << 32 | u64::from(gs_lo);
+        r.kgsbase = u64::from(kgs_hi) << 32 | u64::from(kgs_lo);
+        r
+    }
+}
 
 /// `wrmsr(MSR_GSBASE, ci)`: `%gs` names `core` on this CPU from now on.
 pub(super) fn set_gsbase(core: &'static CpuCore) {

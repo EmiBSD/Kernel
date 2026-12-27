@@ -166,6 +166,25 @@ impl SymbolTable {
         out.push_str(rest);
         out
     }
+
+    /// Whether a stack trace in `text` has a frame (`...) at 0x<address>`, as ddb's print) inside
+    /// the function `name`: its last path component (`db_enter`) or its whole demangled path. An
+    /// address anywhere else, as after ddb's `Stopped at`, is no frame.
+    pub fn text_names(&self, text: &str, name: &str) -> bool {
+        text.split(") at 0x").skip(1).any(|tail| {
+            let end = tail
+                .find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(tail.len());
+            u64::from_str_radix(&tail[..end], 16)
+                .ok()
+                .filter(|_| end >= 8)
+                .and_then(|addr| self.lookup(addr))
+                .is_some_and(|found| {
+                    let path = found.split('+').next().unwrap_or(&found);
+                    path == name || path.rsplit("::").next() == Some(name)
+                })
+        })
+    }
 }
 
 type Result16 = std::result::Result<u16, &'static str>;
@@ -741,6 +760,32 @@ mod tests {
         );
         assert_eq!(t.annotate("0x10 short"), "0x10 short");
         assert_eq!(t.annotate("no addresses"), "no addresses");
+    }
+
+    #[test]
+    fn a_trace_names_the_functions_its_addresses_are_in() {
+        let mut syms = BTreeMap::new();
+        for (start, size, name) in [
+            (0xffff_ffff_8000_1000, 0x40, "kernel::ddb::run::db_enter"),
+            (0xffff_ffff_8000_2000, 0x10, "main"),
+        ] {
+            let name = name.into();
+            syms.insert(start, Symbol { size, name });
+        }
+        let t = SymbolTable { syms };
+        let trace = "ffffffff80001010(0,1) at 0xffffffff80001010\nend trace frame: 0x0, count: 1";
+        assert!(t.text_names(trace, "db_enter"));
+        assert!(t.text_names(trace, "kernel::ddb::run::db_enter"));
+        // Part of a name is not the name, and an argument, with no `0x`, is not a caller.
+        assert!(!t.text_names(trace, "enter"));
+        assert!(!t.text_names(trace, "main"));
+        assert!(!t.text_names("ffffffff80002000(0)", "main"));
+        assert!(t.text_names("0) at 0xffffffff80002000", "main"));
+        assert!(!t.text_names("0) at 0xffffffff80002011", "main"));
+        // Where the debugger stopped is not a trace, nor is a register's value.
+        assert!(!t.text_names("Stopped at      0xffffffff80002000", "main"));
+        assert!(!t.text_names("rip  0xffffffff80002000", "main"));
+        assert!(!t.text_names("", "main"));
     }
 }
 /* </TESTS> */

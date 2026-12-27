@@ -29,11 +29,10 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::cpufunc;
+use super::cpufunc::{self, Sysregs};
+use super::gdt::boot_guard;
 use super::pio::{inb, outb};
-use crate::assert::hal_panic;
 use crate::cpu::qemu::probe_allowed;
-use crate::vm::pmap::direct_unmap;
 use sysdefs::base::types::Vaddr;
 
 /// The port xtask gives the device (`-device isa-debug-exit,iobase=0xf4,iosize=0x04`).
@@ -126,28 +125,35 @@ pub(crate) fn write_window(va: usize, word: u32) {
 }
 
 /// The eight bytes at `va`, read by one load instruction, for `hal::cpu::qemu`'s `phys_word` and
-/// `fault_read`. `None` when `va` is not a multiple of eight. `phys_word`'s are in the direct map,
-/// where no load faults; `fault_read`'s are not mapped, and wait for the trap that serves one.
+/// `fault_read`, whose checks are its premise: `va` is either inside the direct map or a kernel
+/// address that nothing is mapped at. `None` when it is not a multiple of eight or is in the device
+/// window (`probe_allowed`).
 pub(crate) fn probe_word(va: usize) -> Option<u64> {
     if !probe_allowed(Vaddr::new(va)) {
         return None;
     }
-    if direct_unmap(Vaddr::new(va)).is_none() {
-        hal_panic(format_args!(
-            "amd64 gap N10.4.3: the self-tests' load at {va:#x}"
-        ));
-    }
     let v: u64;
     // SAFETY: the load is the machine's, not a Rust access: it makes no reference, asserts nothing
-    // about the bytes' type or initialisation, and what it returns is only a number. `va` is in the
-    // direct map (checked above), which `start.S` and the bootstrap mapped and nothing unmaps, and
-    // the whole word is, since a page's end is a multiple of eight: it does not fault. An aligned
-    // `mov` of eight bytes is atomic, so a store to the word by another CPU, or by code that holds
-    // a `&mut` to it, gives the old or the new word and nothing else. The caller asks for managed
-    // pages alone (`kernel::selftest::mem`'s `read_phys`); for one that does not, a hole of a
-    // gigabyte that has memory answers whatever the bus gives, still a number. It writes nothing
-    // (`readonly`; without `pure`, so it is made even if the value goes unused), uses no stack and
-    // leaves the flags alone.
+    // about the bytes' type or initialisation, and what it returns is only a number. An aligned
+    // `mov` of eight bytes (checked above) is atomic, so a store to the word by another CPU, or by
+    // code that holds a `&mut` to it, gives the old or the new word and nothing else.
+    //
+    // In the direct map (`phys_word`: `direct_unmap` gives the address back) the mapping is never
+    // taken down, and the whole word is in it, since a page's end is a multiple of eight. The
+    // caller asks for managed pages alone (`kernel::selftest::mem`'s `read_phys`); for one that
+    // does not, a hole of a gigabyte that has memory answers whatever the bus gives, still a
+    // number.
+    //
+    // At a kernel address the pmap does not translate (`fault_read`: `extract` found none just
+    // before) the load is a page fault: the trap serves it if it is pageable kernel memory, as any
+    // first touch of it, and `panic(9)`s if not, so no value is made up. That nobody maps the
+    // address between `extract` and the load is its owner's: the caller reserved it
+    // (`km_alloc(kv_any, kp_none)`), and a holder of the kernel's mapping token enters pages only
+    // at addresses it owns (`KernelMapper`'s contract). For a caller that broke this the load
+    // would return a word of the page mapped meanwhile, still only a number.
+    //
+    // It writes nothing (`readonly`; without `pure`, so it is made even if the value goes unused),
+    // uses no stack and leaves the flags alone.
     unsafe {
         asm!(
             "mov {v}, qword ptr [{a}]",
@@ -157,6 +163,56 @@ pub(crate) fn probe_word(va: usize) -> Option<u64> {
         );
     }
     Some(v)
+}
+
+/// A non-maskable interrupt asked for (`int 2`), and whether what it interrupted has everything back:
+/// the general registers, `%gs`'s base and `%cr2`. Its handler may enter the debugger.
+pub(crate) fn nmi_and_back() -> bool {
+    let want: [u64; 13] = core::array::from_fn(|i| 0x1111_1111_1111_1111 * (i as u64 + 1));
+    let mut got = want;
+    let before = Sysregs::read();
+    // SAFETY: the gate of vector 2 is present from the landing on, and its stub runs on the NMI's own
+    // stack, so nothing is pushed on this one, and gives back every register it interrupts
+    // (`vector.S`); each that is named is an output all the same. `rbx` is the compiler's: its value
+    // waits in `r15`, which the stub gives back too, while `rbx` has `r15`'s pattern, and `xchg` puts
+    // each in its place before the block ends. The handler is Rust code, which may read and write
+    // memory as any call may: neither `nomem` nor `readonly` is said, nor that the flags stay.
+    unsafe {
+        asm!(
+            "xchg rbx, r15",
+            "int 2",
+            "xchg rbx, r15",
+            inout("rax") got[0],
+            inout("rcx") got[1],
+            inout("rdx") got[2],
+            inout("rsi") got[3],
+            inout("rdi") got[4],
+            inout("r8") got[5],
+            inout("r9") got[6],
+            inout("r10") got[7],
+            inout("r11") got[8],
+            inout("r12") got[9],
+            inout("r13") got[10],
+            inout("r14") got[11],
+            inout("r15") got[12],
+        );
+    }
+    let after = Sysregs::read();
+    got == want && (after.gsbase, after.cr2) == (before.gsbase, before.cr2)
+}
+
+/// A push into the boot stack's guard page, as of a stack that ran over: the page fault cannot push
+/// its frame either, so the CPU takes a double fault, on that one's stack.
+pub(crate) fn push_on_guard() -> ! {
+    // SAFETY: the block never ends, so what it leaves behind (the stack pointer) is nobody's again;
+    // the locals of its callers stay where they are, unused. Every push of its own and of the CPU's
+    // for the fault goes to the guard page, which is out of the kernel's map (`guard_stacks`) and
+    // whose bytes nothing reads or writes, so while it is mapped no object is written either. Should
+    // the debugger go on from the double fault, the push is made again.
+    unsafe {
+        asm!("mov rsp, {guard}", "2:", "push rax", "jmp 2b", guard = in(reg) boot_guard(),
+            options(noreturn));
+    }
 }
 
 /// Ends the emulator, whose process exits with `status`: an odd number, the only ones the device

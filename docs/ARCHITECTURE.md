@@ -1263,7 +1263,14 @@ The kernel ELF boots from efiboot, since N10.4.1 as far as its first line.
 - `base::init` calls the machine's start by one name, `machine_init`: amd64's is `init_x86_64`
   (`sys/kernel/base/amd64/machdep.rs`), which reads the list (`getbootinfo`,
   `sys/kernel/base/bootinfo.rs`), takes the I/O ports and probes the console by the loader's
-  word. Until N10.4.3 there is no interrupt table: an exception resets the machine.
+  word.
+- `boot_landing`'s first act loads the boot CPU's GDT, TSS and the IDT
+  (`sys/hal/arch/amd64/gdt.rs`), so an exception from the first line of Rust on says what it was.
+  The gates name `vector.S`'s stubs: a trap from the kernel's own code runs `trap.rs`'s `kerntrap`
+  on the stack it interrupts; the double fault, the NMI and the machine check run on a stack of
+  their own each. Every such stack, and the boot stack, has an unmapped page under it from
+  `pmap_bootstrap` on. ddb writes the kernel's text through one page that names its frame
+  (`pmap::write_text`): no page is ever writable and executable.
 - Processors (LZ's, in `sys/frozen/` until N10.4.15): the MADT's enabled LAPIC entries
   (`cpu.rs` `mp_madt_cpus`, standing for acpimadt0, which is not ported) and the C's start:
   `map_tramps` copies `mptramp.S` to `MP_TRAMPOLINE`, `pmap_prealloc_lowmem_ptps` maps the
@@ -1560,8 +1567,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   the trampoline (`hal::cpu::sig`'s `sigcodecall_offset`/`sigcoderet_offset` give the
   instruction's length), else the process gets `SIGABRT`. `copyin(9)` is each arch's
   `copy.S` behind `hal::user`, with `pcb_onfault` recovery in both page fault
-  handlers (amd64 validates it against the `.nofault` table the linker script collects);
-  amd64 runs without SMAP's `stac`/`clac` (no `codepatch`, `CR4.SMAP` not set).
+  handlers (amd64 checks it against `copy.S`'s two ends, where the C has the `.nofault` table);
+  amd64's `stac` and `clac` are patch sites that N10.7 turns on (`CR4.SMAP` is not set).
 - The first user program (M6-b): `init/` is a freestanding Rust crate (`#![no_std]`, static ELF at
   `0x400000`, raw `syscall`/`svc` with OpenBSD's carry-flag convention) built for the two
   bare targets by `just build-init-*`; it is not OpenBSD code and lives outside `sys/`.

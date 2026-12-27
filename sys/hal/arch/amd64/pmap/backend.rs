@@ -161,8 +161,8 @@
 //!   none, so the first four gigabytes keep `start.S`'s, and only in memory that the loader calls
 //!   free (OPENBSD_BUGS 1536).
 //! - The bootstrap maps no page of the kernel's window: the message buffer is seen through the
-//!   direct map, as the C's `cpu_startup` sees it in the end, and the interrupt table's pages and
-//!   the page of `lo32` are their steps' (N10.4.3, N10.4.15). Protection keys (`CR4_PKE`), like
+//!   direct map, as the C's `cpu_startup` sees it in the end, and the interrupt table is a
+//!   static of the image (`gdt.rs`) and the page of `lo32` its step's (N10.4.15). Protection keys (`CR4_PKE`), like
 //!   PCID, are N10.7's.
 //! - PCID is off; `cpu_meltdown` is not configured (no `pm_pdir_intel`); vmm's nested pmaps are
 //!   not configured.
@@ -189,6 +189,9 @@
 //!   the pin, so nothing enters an EFI runtime mapping, whose PTE the C makes without `PG_u`.
 //!
 //! ## Redesign
+//! - `db_write_text` (db_memrw.c) is here ([`write_text`]), with the page tables that it needs. The
+//!   C makes the text's page writable where it runs; here another page names its frame, so no page
+//!   is ever writable and executable.
 //! - `struct pmap` is `hal::vm::pmap::Pmap` around [`PmapMd`]: `pm_mtx` as a `Mutexed<()>` whose
 //!   guard is the [`Locked`] witness every walk of a user pmap takes, the root
 //!   (`pm_pdirpa`), the count of page-table pages in `resident_count` (so the last drop can
@@ -212,9 +215,10 @@
 //!   needs.
 
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::boot::started;
+use super::super::gdt::{GuardPage, guard_stacks};
 use super::super::include::pte::{
     NBPD_L2, NBPD_L3, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
@@ -233,10 +237,11 @@ use super::tables::{
 };
 use super::tlb::{
     cflushsz, clflush, lcr3, mfence, pmap_tlb_shootpage, pmap_tlb_shootrange, pmap_tlb_shoottlb,
-    pmap_tlb_shootwait, rcr3, tlbflush, wbinvd_on_all_cpus,
+    pmap_tlb_shootwait, pmap_update_pg, rcr3, tlbflush, wbinvd_on_all_cpus,
 };
 use crate::assert::{hal_panic, kassert};
 use crate::cpu::intr::IPL_VM;
+use crate::cpu::trap::DbCallToken;
 use crate::dev::mmio::DevCache;
 use crate::mem::pool::{BoxPool, PR_NOWAIT, PoolArc, PoolBox};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
@@ -246,7 +251,7 @@ use crate::vm::pmap::{
     PhysPages, Pmap, PmapBackend, PmapRef, PmapStatistics, VmProt,
 };
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
 
@@ -256,6 +261,11 @@ const PMAP_REMOVE_ALL: i32 = 0;
 /// How many page-table pages one removal collects before it waits for the shootdowns and
 /// frees them (the C's unbounded `empty_ptps` list, bounded on a small kernel stack).
 const FREE_BATCH: usize = 32;
+
+/// A page of bytes by itself, whose own frame holds nothing: what is read and written at its
+/// address is what its entry names at the time.
+#[repr(C, align(4096))]
+struct TextWindow([AtomicU8; PAGE_SIZE]);
 
 /// The machine part of `struct pmap`.
 ///
@@ -406,6 +416,8 @@ static PMAP_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static USER_PMAP_CREATED: AtomicBool = AtomicBool::new(false);
 /// `virtual_avail`: the first free kernel virtual address.
 static VIRTUAL_AVAIL: AtomicUsize = AtomicUsize::new(0);
+/// The page that [`write_text`] sees the kernel's text through.
+static TEXT_WINDOW: TextWindow = TextWindow([const { AtomicU8::new(0) }; PAGE_SIZE]);
 /// The kernel's text, `[start, end)`, at the addresses it runs at.
 static KERNEL_TEXT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 /// The frames of the kernel's image, its symbols and its first page tables, `[start, end)`.
@@ -1303,6 +1315,53 @@ pub fn find_pte(va: Vaddr) -> (usize, u64) {
     (level, entry(table, offs).load(Ordering::Relaxed))
 }
 
+/// `g` out of the kernel's map: what runs over the stack above it faults there.
+pub(in crate::arch::amd64) fn remove_guard(g: &'static GuardPage) {
+    Backend::kremove(Vaddr::new(ptr::from_ref(g).addr()), Vsize::new(PAGE_SIZE));
+}
+
+/// Whether `va` is in the kernel's text, at the address it runs at.
+pub fn is_text(va: usize) -> bool {
+    Backend::kernel_text()
+        .is_some_and(|(start, end)| (start.as_usize()..end.as_usize()).contains(&va))
+}
+
+/// `db_write_text(addr, size, data)` (db_memrw.c:97): `bytes` written in the kernel's text at `va`,
+/// for ddb, by whose token it is asked: which bytes the kernel runs from there on is the operator's
+/// word (`sys/hal/mem/trust.rs`). `Err` is the first address that is not one of a page of the text,
+/// before which all is written.
+///
+/// The text stays read-only at the address it runs at and in the direct map. [`TEXT_WINDOW`] names
+/// its frame, writable and never executable, for as long as it takes. Only this CPU looks through
+/// the window, since ddb runs on one CPU at a time, and it drops the window's old translation each
+/// time the entry changes; a trap that comes back here in the middle (an NMI) puts back the entry
+/// it found. The new instructions are seen once a CPU serializes: this one does with `invlpg`, and
+/// each other one does with the `iretq` out of ddb's trap that holds it.
+pub fn write_text(_token: &DbCallToken, va: usize, bytes: &[u8]) -> Result<(), usize> {
+    let window = ptr::from_ref(&TEXT_WINDOW).addr();
+    let window_pte = kernel_pte(window);
+    let (mut at, mut rest) = (va, bytes);
+    while !rest.is_empty() {
+        let (level, pte) = find_pte(Vaddr::new(at));
+        let pa = leaf_pa(level, pte, at).filter(|_| is_text(at)).ok_or(at)?;
+        let offs = at & PAGE_MASK;
+        let (now, later) = rest.split_at(rest.len().min(PAGE_SIZE - offs));
+
+        let old = window_pte.load(Ordering::Relaxed);
+        let new = kenter_pte(window, pa.as_usize() & !PAGE_MASK, PROT_READ | PROT_WRITE);
+        window_pte.store(new, Ordering::Release);
+        pmap_update_pg(window);
+        for (byte, new) in TEXT_WINDOW.0[offs..].iter().zip(now) {
+            byte.store(*new, Ordering::Relaxed);
+        }
+        window_pte.store(old, Ordering::Release);
+        pmap_update_pg(window);
+
+        (at, rest) = (at.wrapping_add(now.len()), later);
+    }
+    Ok(())
+}
+
 /// The rest of the direct map (`pmap_bootstrap`): `start.S` mapped the first 4 GB, and here every
 /// other gigabyte that has memory is mapped, read-write and never executable, in 2 MB pages. The
 /// tables are made in `[p.first_avail, p.free_end)`, seen through the first 4 GB. The first free
@@ -1444,6 +1503,7 @@ impl PmapBackend for Backend {
         record(&KERNEL_TEXT, start, text_end);
         let frames = start.wrapping_add(image.phys_off);
         record(&KERNEL_FRAMES, frames, first_avail.as_usize());
+        guard_stacks();
 
         (first_avail, Vaddr::new(kva_start))
     }

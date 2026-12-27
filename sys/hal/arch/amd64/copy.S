@@ -35,15 +35,19 @@
  */
 
 /*
- * The symbols written as NAME between braces are filled in by copy.rs
- * (assym.h in C). SMAP_STAC/SMAP_CLAC (code patches) and retguard are not
- * here: see copy.rs.
+ * The routines of copy.S (see copy.rs, which gives the names written between braces). STAC opens
+ * user memory and CLAC closes it: places of the .codepatch table, lfence until somebody patches
+ * them (<machine/codepatch.h>; N10.7).
  */
-
-.macro	DECLARE_ONFAULT	x
-	.pushsection .nofault.0, "a"
-	.quad	\x
-	.popsection
+.macro	SMAP	tag
+998:	lfence
+999:
+	.section .codepatch,"a",@progbits
+	.quad	998b
+	.short	999b - 998b
+	.short	\tag
+	.long	0
+	.text
 .endm
 
 /*
@@ -128,6 +132,7 @@ copyout:
 	movq	%gs:{CI_CURPCB},%rdx
 	leaq	copy_fault(%rip),%r11
 	movq	%r11,{PCB_ONFAULT}(%rdx)
+	SMAP {CPTAG_STAC}
 	movq	%rax,%rcx
 	shrq	$3,%rcx
 	rep
@@ -141,20 +146,22 @@ copyout:
 	andb	$3,%cl
 	rep
 	movsb
+	SMAP {CPTAG_CLAC}
 	popq	{PCB_ONFAULT}(%rdx)
 	xorl	%eax,%eax
 	ret
 	lfence
 	.size	copyout, . - copyout
 
-	.globl	_copyin
-	.type	_copyin,@function
+	.globl	copyin
+	.type	copyin,@function
 	.p2align 4, 0x90
-_copyin:
+copyin:
 	movq	%gs:{CI_CURPCB},%rax
 	pushq	{PCB_ONFAULT}(%rax)
 	leaq	copy_fault(%rip),%r11
 	movq	%r11,{PCB_ONFAULT}(%rax)
+	SMAP {CPTAG_STAC}
 	xchgq	%rdi,%rsi
 	movq	%rdx,%rax
 
@@ -180,19 +187,20 @@ _copyin:
 	rep
 	movsb
 
+	SMAP {CPTAG_CLAC}
 	movq	%gs:{CI_CURPCB},%rdx
 	popq	{PCB_ONFAULT}(%rdx)
 	xorl	%eax,%eax
 	ret
 	lfence
-	.size	_copyin, . - _copyin
+	.size	copyin, . - copyin
 
 	.globl	copy_fault
 	.type	copy_fault,@function
 	.p2align 4, 0x90
 copy_fault:
-DECLARE_ONFAULT copy_fault
 	cld
+	SMAP {CPTAG_CLAC}
 	movq	%gs:{CI_CURPCB},%rdx
 	popq	{PCB_ONFAULT}(%rdx)
 	movl	${EFAULT},%eax
@@ -212,6 +220,7 @@ copyoutstr:
 	pushq	{PCB_ONFAULT}(%rax)
 	leaq	copystr_fault(%rip),%r11
 	movq	%r11,{PCB_ONFAULT}(%rax)
+	SMAP {CPTAG_STAC}
 	/*
 	 * Get min(%rdx, VM_MAXUSER_ADDRESS-%rdi).
 	 */
@@ -245,10 +254,10 @@ copyoutstr:
 	jmp	copystr_return
 	.size	copyoutstr, . - copyoutstr
 
-	.globl	_copyinstr
-	.type	_copyinstr,@function
+	.globl	copyinstr
+	.type	copyinstr,@function
 	.p2align 4, 0x90
-_copyinstr:
+copyinstr:
 	xchgq	%rdi,%rsi
 	movq	%rdx,%r8
 	movq	%rcx,%r9
@@ -257,6 +266,7 @@ _copyinstr:
 	pushq	{PCB_ONFAULT}(%rcx)
 	leaq	copystr_fault(%rip),%r11
 	movq	%r11,{PCB_ONFAULT}(%rcx)
+	SMAP {CPTAG_STAC}
 
 	/*
 	 * Get min(%rdx, VM_MAXUSER_ADDRESS-%rsi).
@@ -289,15 +299,15 @@ _copyinstr:
 	jae	copystr_fault
 	movl	${ENAMETOOLONG},%eax
 	jmp	copystr_return
-	.size	_copyinstr, . - _copyinstr
+	.size	copyinstr, . - copyinstr
 
 	.globl	copystr_fault
 	.type	copystr_fault,@function
 	.p2align 4, 0x90
 copystr_fault:
-DECLARE_ONFAULT copystr_fault
 	movl	${EFAULT},%eax
 copystr_return:
+	SMAP {CPTAG_CLAC}
 	/* Set *lencopied and return %eax. */
 	movq	%gs:{CI_CURPCB},%rcx
 	popq	{PCB_ONFAULT}(%rcx)

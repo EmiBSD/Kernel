@@ -41,7 +41,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::cpu::intr::IPL_NONE;
@@ -49,8 +49,10 @@ use hal::cpu::qemu::phys_word;
 use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::MArray;
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PoolBox};
+use hal::user::UserPtr;
 use hal::vm::pmap::{PMAP_WIRED, Pmap};
 use hal::vm::uvmexp::UVMEXP;
+use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::{M_NOWAIT, M_TEMP};
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr};
@@ -58,6 +60,7 @@ use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA};
 use sysdefs::vm::mman::PROT_READ;
 
 use crate::base::prf::printf;
+use crate::ddb::command::db_probe;
 use crate::fs::bio::{BCSTATS, BUFPAGES, brelse, geteblk};
 use crate::fs::buf::MAXPHYS;
 use crate::net::mbuf::{
@@ -65,7 +68,7 @@ use crate::net::mbuf::{
     m_copym, m_dup_pkt, m_freem, m_gethdr, m_pullup, m_split, mcl_nout,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::vm::km::page_memory;
+use crate::vm::km::{KD_NOWAIT, KP_NONE, KV_ANY, km_alloc, page_memory};
 use crate::vm::map::{uvmspace_alloc, uvmspace_free};
 use crate::vm::page::{
     Owner, PG_BUSY, PHYS_TO_VM_PAGE, VmPage, uvm_pagealloc, uvm_pagefree, vm_page_to_phys,
@@ -146,6 +149,47 @@ pub fn pmap_kernel_mapping() {
             seen,
             extracted.map(Paddr::as_usize),
             gone
+        ));
+    }
+}
+
+/// The faults that the kernel goes on from: ddb's read of a kernel address with nothing behind it,
+/// and the copies to and from a user address that is not mapped, or that is not a user's. Each
+/// comes back with its error; ddb's read of memory that is there comes back with the word.
+/// It proves the refusal and the way back, not a copy that succeeds: process 0 has no user memory,
+/// and no process has before the first `execve(2)`, whose copies are the proof of that.
+/// The recovery is kept in the running thread's pcb, so `main` calls it once process 0 has its own.
+#[cfg(target_os = "none")]
+pub fn faults_come_back() {
+    static WORD: AtomicU64 = AtomicU64::new(PATTERN);
+    /// A user address that no thread has mapped at boot.
+    const USER: usize = VM_MIN_ADDRESS + PAGE_SIZE;
+
+    let Some(hole) = km_alloc(PAGE_SIZE, &KV_ANY, &KP_NONE, &KD_NOWAIT) else {
+        printf(format_args!(
+            "selftest: faults FAILED: no kernel virtual space\n"
+        ));
+        return;
+    };
+    let hole = hole.as_usize();
+    let mut buf = [0u8; 16];
+    let copies = [
+        UserPtr::<u8>::new(USER).copyin_slice(&mut buf),
+        UserPtr::<u8>::new(USER).copyout_slice(&buf),
+        UserPtr::<u8>::new(USER).copyinstr(&mut buf).map(|_| ()),
+        UserPtr::<u8>::new(USER).copyoutstr(b"word\0").map(|_| ()),
+        UserPtr::<u32>::new(USER).copyin32().map(|_| ()),
+        UserPtr::<u8>::new(hole).copyin_slice(&mut buf),
+        UserPtr::<u8>::new(hole).copyout_slice(&buf),
+    ];
+    let seen = db_probe(WORD.as_ptr().addr());
+    let fault = db_probe(hole);
+    let ok = seen == Some(PATTERN) && fault.is_none() && copies == [Err(Errno::EFAULT); 7];
+    if ok {
+        printf(format_args!("selftest: faults that come back ok\n"));
+    } else {
+        printf(format_args!(
+            "selftest: faults FAILED: read {seen:x?}, {fault:x?}, copies {copies:?}\n"
         ));
     }
 }

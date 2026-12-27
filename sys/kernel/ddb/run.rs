@@ -64,7 +64,7 @@
 //!   `db_clear_breakpoints`) and watchpoints (`db_watch.c`: `db_set_watchpoints`,
 //!   `db_clear_watchpoints`) are not ported: visible stubs with an empty table, so no
 //!   breakpoint is ever found, set or cleared.
-//! - `db_get_value` (`db_access.c`) is not ported: `STEP_RETURN` and `STEP_CALLT` (`next`,
+//! - arm64's `db_read_bytes` is not ported: there `STEP_RETURN` and `STEP_CALLT` (`next`,
 //!   `match`, `until`), which read the instruction at the PC, stop at the first instruction
 //!   instead. `db_restart_at_pc`'s read of the instruction is only used by `SOFTWARE_SSTEP`,
 //!   so it only counts it. `db_print_loc_and_inst` (`db_examine.c`) prints the address.
@@ -83,7 +83,8 @@
 
 use core::sync::atomic::Ordering;
 
-use super::command::{db_get_value, db_print_loc_and_inst};
+use super::access::db_get_value;
+use super::command::db_print_loc_and_inst;
 use super::machine::{DbExpr, inst_call, inst_return, inst_trap_return};
 use super::output::db_printf;
 use super::var::Ddb;
@@ -278,7 +279,7 @@ pub fn db_stop_at_pc(ddb: &Ddb, is_breakpoint: &mut bool) -> bool {
     });
     *is_breakpoint = false;
 
-    // The instruction at `pc`: `db_get_value` is not ported, so it cannot be read.
+    // The instruction at `pc`, where the machine reads it.
     let ins = if reads_inst {
         db_get_value(ddb, pc, size_of::<i32>(), false).ok()
     } else {

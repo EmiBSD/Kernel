@@ -857,3 +857,5 @@ metadata:
 - (N10.4.1) The console table is one for the test process: with one more kind of console the tests overflowed its 8 rows; it has 32 off the machine.
 - (N10.4.2) `kernel` has no `proptest`: a property over random memory maps uses a small xorshift with a fixed seed, against a naive page-by-page model.
 - (N10.4.2) `BootSegs::remove` panics when the last segment is used up: a test that steals pages leaves one frame.
+- (N10.4.3) `hal`'s amd64 code and `kernel::ddb::amd64` have no host build on an arm64 Mac: their proof is a boot that asserts (a self-test line, a typed ddb session, `--expect-fn`), so write that expectation with the code.
+- (N10.4.3) A boot self-test that every machine runs is booted on every machine before its commit: arm64 has no running thread's pcb (`ci_curpcb` null) until `boot_uarea` in `main`, amd64 has one from the landing, and arm64's `copyin` arms its recovery through it with no guard.

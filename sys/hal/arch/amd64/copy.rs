@@ -17,76 +17,229 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64's copies to and from user memory (`copy.S`), whose faults come back as `EFAULT`.
+//! amd64's copies to and from user memory, `copy.S`, behind `hal::user`'s typed copies, and the
+//! places a fault in one resumes at.
+//!
+//! Upstream: sys/arch/amd64/amd64/copy.S @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/amd64/copy.rs@e8249449d905
+//!
+//! **What the assembly checks**, the C's, each kept: the user range's end does not overflow
+//! (`jc`) and is not above `VM_MAXUSER_ADDRESS` (`ja`) before the first access, for `copyin` and
+//! `copyout`; `copyinstr` and `copyoutstr` stop at `VM_MAXUSER_ADDRESS`, and at `len` with
+//! `ENAMETOOLONG`; `pcb_onfault` (the running thread's pcb, `ci_curpcb`) is saved, pointed at the
+//! routine's fault exit for the copy and put back on every exit, so a page fault that nobody
+//! serves is `EFAULT` (`trap.rs`'s recovery). `copyin32` also refuses an address that is not a
+//! multiple of 4, and its four bytes are one access. The kernel side is a slice here, so only the
+//! user address can be wrong; but for [`copy_raw`], whose kernel side is its caller's to answer
+//! for.
+//!
+//! **User memory is open** only between `STAC` and `CLAC`, where the C has them, for a CPU with
+//! SMAP. Both are places of the `.codepatch` table: until N10.7 patches them each is the `lfence`
+//! the C has before `cpu_attach`, and `CR4.SMAP` is off.
 //!
 //! ## Deviations
-//! - The contract alone (N10.4.1): every copy is a panic that names its step, N10.4.3, where
-//!   the kernel's page fault recovers them. Before it `hal::user` answered `EFAULT` for amd64,
-//!   which its caller could take for the user's mistake.
+//! - No retguard.
+//! - A copy with no thread's pcb on the CPU answers `EFAULT` without entering the routine
+//!   (`no_thread_efault`), as arm64's.
+//!
+//! ## Redesign
+//! - As arm64's `copy.rs`: safe functions over slices, `kcopy` by direction, [`copy_raw`] for a
+//!   window's legs.
+//! - LZ had the C's `.nofault` table; [`is_copy_fault`] is its two rows.
 
-use crate::assert::hal_panic;
+use core::arch::global_asm;
+use core::mem::offset_of;
+
+use super::include::pcb::Pcb;
+use super::include::vmparam::VM_MAXUSER_ADDRESS;
+use super::switch::with_curpcb;
+use super::vector::CPTAG_CLAC;
+use crate::cpu::CORE_CURPCB;
 use crate::user::RawCopy;
 use sysdefs::base::errno::Errno;
 
-/// The copy nobody recovers yet.
-fn gap(what: &str) -> ! {
-    hal_panic(format_args!("amd64 gap N10.4.3: {what}"))
+/// `CPTAG_STAC` (`<machine/codepatch.h>`): where user memory is opened.
+const CPTAG_STAC: u32 = 1;
+
+global_asm!(
+    include_str!("copy.S"),
+    CI_CURPCB = const CORE_CURPCB,
+    PCB_ONFAULT = const offset_of!(Pcb, pcb_onfault),
+    VM_MAXUSER_ADDRESS = const VM_MAXUSER_ADDRESS,
+    CPTAG_STAC = const CPTAG_STAC,
+    CPTAG_CLAC = const CPTAG_CLAC,
+    EFAULT = const Errno::EFAULT.as_i32(),
+    ENAMETOOLONG = const Errno::ENAMETOOLONG.as_i32(),
+    options(att_syntax)
+);
+
+/// The C entry points; every one returns 0 or an errno.
+mod sym {
+    // SAFETY: the items name the routines defined above in this crate (`copy.S`) by their symbols,
+    // with the C prototypes they implement (System V: the arguments in `%rdi`, `%rsi`, `%rdx`
+    // and `%rcx`, the `int` result in `%eax`, the direction flag clear on every exit); each call
+    // site states what its arguments must be. The two fault exits are declared for their
+    // addresses and never called.
+    unsafe extern "C" {
+        pub(super) fn copyin(uaddr: *const u8, kaddr: *mut u8, len: usize) -> i32;
+        pub(super) fn copyout(kaddr: *const u8, uaddr: *mut u8, len: usize) -> i32;
+        pub(super) fn kcopy(src: *const u8, dst: *mut u8, len: usize) -> i32;
+        pub(super) fn copyinstr(
+            uaddr: *const u8,
+            kaddr: *mut u8,
+            len: usize,
+            done: *mut usize,
+        ) -> i32;
+        pub(super) fn copyoutstr(
+            kaddr: *const u8,
+            uaddr: *mut u8,
+            len: usize,
+            done: *mut usize,
+        ) -> i32;
+        pub(super) fn copy_fault();
+        pub(super) fn copystr_fault();
+    }
 }
 
-/// `copyin`.
-pub(crate) fn copyin(_uaddr: usize, _kbuf: &mut [u8]) -> Result<(), Errno> {
-    gap("copyin")
+/// Whether a copy may resume at `onfault` (`__nofault_start[]`): it is one of the two exits.
+pub(super) fn is_copy_fault(onfault: usize) -> bool {
+    onfault == sym::copy_fault as *const () as usize
+        || onfault == sym::copystr_fault as *const () as usize
 }
 
-/// `copyin32`.
-pub(crate) fn copyin32(_uaddr: usize) -> Result<u32, Errno> {
-    gap("copyin32")
+/// `EFAULT` when `ci_curpcb` is null: every routine arms its fault exit through it, which is a write
+/// to the pcb. Once it is not null it stays so for the copy: a thread that sleeps in one comes back
+/// with its own.
+fn no_thread_efault() -> Result<(), Errno> {
+    if with_curpcb(|pcb| pcb.is_none()) {
+        Err(Errno::EFAULT)
+    } else {
+        Ok(())
+    }
 }
 
-/// `copyout`.
-pub(crate) fn copyout(_kbuf: &[u8], _uaddr: usize) -> Result<(), Errno> {
-    gap("copyout")
+/// An assembly routine's `int` as a `Result`.
+fn errno(rc: i32) -> Result<(), Errno> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(Errno::from_raw(rc).unwrap_or(Errno::EFAULT))
+    }
 }
 
-/// `copyinstr`.
-pub(crate) fn copyinstr(_uaddr: usize, _kbuf: &mut [u8]) -> Result<usize, Errno> {
-    gap("copyinstr")
+/// `copyin(uaddr, kbuf, kbuf.len())`: `EFAULT` when the user range is not mapped user memory.
+pub(crate) fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
+    no_thread_efault()?;
+    let ua = core::ptr::with_exposed_provenance::<u8>(uaddr);
+    // SAFETY: the kernel side is `kbuf`, valid for writes of its length and borrowed exclusively
+    // for the call; the routine writes only inside it. The user side is checked by the routine to
+    // end at or below `VM_MAXUSER_ADDRESS`, without overflow, before it is read, and a fault there
+    // exits with `EFAULT` (the module's checks); user memory holds no Rust object, so the read
+    // invalidates no reference. What the routine stores besides is its fault exit, in the running
+    // thread's `pcb_onfault`, a `Cell` of this CPU's: the test above found the pcb.
+    errno(unsafe { sym::copyin(ua, kbuf.as_mut_ptr(), kbuf.len()) })
 }
 
-/// `copyoutstr`.
-pub(crate) fn copyoutstr(_kbuf: &[u8], _uaddr: usize) -> Result<usize, Errno> {
-    gap("copyoutstr")
+/// `copyin32(uaddr, &v)`: the aligned 32-bit word at `uaddr`, read in one access.
+pub(crate) fn copyin32(uaddr: usize) -> Result<u32, Errno> {
+    if !uaddr.is_multiple_of(size_of::<u32>()) {
+        return Err(Errno::EFAULT);
+    }
+    // copyin(9) is implemented as a single operation for four aligned bytes: one `movsl`.
+    let mut word = [0u8; 4];
+    copyin(uaddr, &mut word)?;
+    Ok(u32::from_ne_bytes(word))
 }
 
-/// `kcopy(kaddr, kbuf, len)`.
+/// `copyout(kbuf, uaddr, kbuf.len())`.
+pub(crate) fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
+    no_thread_efault()?;
+    let ua = core::ptr::with_exposed_provenance_mut::<u8>(uaddr);
+    // SAFETY: as for `copyin`, the kernel side `kbuf` only read and the user side written after
+    // the same checks.
+    errno(unsafe { sym::copyout(kbuf.as_ptr(), ua, kbuf.len()) })
+}
+
+/// `copyinstr(uaddr, kbuf, kbuf.len(), &done)`: the bytes copied, the NUL included.
+pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
+    no_thread_efault()?;
+    let mut done = 0usize;
+    let ua = core::ptr::with_exposed_provenance::<u8>(uaddr);
+    // SAFETY: as for `copyin`: the routine writes at most `kbuf.len()` bytes into `kbuf` and reads
+    // no user address from `VM_MAXUSER_ADDRESS` on; `done` is a local it writes once.
+    errno(unsafe { sym::copyinstr(ua, kbuf.as_mut_ptr(), kbuf.len(), &raw mut done) })?;
+    Ok(done)
+}
+
+/// `copyoutstr(kbuf, uaddr, kbuf.len(), &done)`: the bytes copied, the NUL included.
+pub(crate) fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
+    no_thread_efault()?;
+    let mut done = 0usize;
+    let ua = core::ptr::with_exposed_provenance_mut::<u8>(uaddr);
+    // SAFETY: as for `copyinstr`, with the kernel side `kbuf` only read, at most its length, and
+    // the user side written.
+    errno(unsafe { sym::copyoutstr(kbuf.as_ptr(), ua, kbuf.len(), &raw mut done) })?;
+    Ok(done)
+}
+
+/// `kcopy(kaddr, kbuf, len)`: the bytes at the kernel address `kaddr`; a fault that nobody serves
+/// is `EFAULT` instead of a panic.
 ///
 /// # Safety
 ///
-/// `[kaddr, kaddr + kbuf.len())` holds no Rust object that anything writes during the copy.
-pub(crate) unsafe fn kcopy_in(_kaddr: usize, _kbuf: &mut [u8]) -> Result<(), Errno> {
-    gap("kcopy")
+/// `[kaddr, kaddr + kbuf.len())` holds no Rust object that anything writes during the copy (a page
+/// of it that is not mapped is allowed: that fault is the `EFAULT`).
+pub(crate) unsafe fn kcopy_in(kaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
+    no_thread_efault()?;
+    let s = core::ptr::with_exposed_provenance::<u8>(kaddr);
+    // SAFETY: the routine reads the caller's range, by its guarantee no Rust object that is written
+    // meanwhile, and writes `kbuf`, borrowed exclusively for the call, never past its length.
+    errno(unsafe { sym::kcopy(s, kbuf.as_mut_ptr(), kbuf.len()) })
 }
 
 /// `kcopy(kbuf, kaddr, len)`.
 ///
 /// # Safety
 ///
-/// `[kaddr, kaddr + kbuf.len())` holds no Rust object that anything references during the copy.
-pub(crate) unsafe fn kcopy_out(_kbuf: &[u8], _kaddr: usize) -> Result<(), Errno> {
-    gap("kcopy")
+/// `[kaddr, kaddr + kbuf.len())` holds no Rust object that anything references during the copy (a
+/// page of it that is not mapped is allowed).
+pub(crate) unsafe fn kcopy_out(kbuf: &[u8], kaddr: usize) -> Result<(), Errno> {
+    no_thread_efault()?;
+    let d = core::ptr::with_exposed_provenance_mut::<u8>(kaddr);
+    // SAFETY: the routine reads `kbuf`, borrowed for the call, never past its length, and writes the
+    // caller's range, by its guarantee no Rust object's memory.
+    errno(unsafe { sym::kcopy(kbuf.as_ptr(), d, kbuf.len()) })
 }
 
-/// The routine `kind` names over two addresses.
+/// `copyout(src, dst, len)`, `copyin(src, dst, len)` or `kcopy(src, dst, len)`, as `kind` says,
+/// between raw addresses: a `hal::user::ForeignWindow`'s legs to and from a uio's iovecs, where
+/// neither side is a slice. A fault that nobody serves on either side is `EFAULT`.
 ///
 /// # Safety
 ///
-/// Each kernel side is `len` bytes that hold no Rust object anything references during the copy.
+/// Each kernel side (`src` of `Out`, `dst` of `In`, both of `Kernel`) is `len` bytes that hold no
+/// Rust object anything references during the copy (a page of it that is not mapped is allowed). A
+/// user side may be any address: the routine checks it.
 pub(crate) unsafe fn copy_raw(
-    _kind: RawCopy,
-    _src: usize,
-    _dst: usize,
-    _len: usize,
+    kind: RawCopy,
+    src: usize,
+    dst: usize,
+    len: usize,
 ) -> Result<(), Errno> {
-    gap("a window's copy")
+    no_thread_efault()?;
+    let s = core::ptr::with_exposed_provenance::<u8>(src);
+    let d = core::ptr::with_exposed_provenance_mut::<u8>(dst);
+    // SAFETY: the kernel sides are the caller's: by its guarantee no Rust object is referenced
+    // there during the copy, so reading or writing them invalidates no reference. A user side is
+    // checked by the routine to end at or below `VM_MAXUSER_ADDRESS`, without overflow, before
+    // the first access, and holds no Rust object. A fault on either side exits with `EFAULT`. No
+    // slice or reference of either is made here.
+    errno(unsafe {
+        match kind {
+            RawCopy::Out => sym::copyout(s, d, len),
+            RawCopy::In => sym::copyin(s, d, len),
+            RawCopy::Kernel => sym::kcopy(s, d, len),
+        }
+    })
 }
 /* </CODE> */

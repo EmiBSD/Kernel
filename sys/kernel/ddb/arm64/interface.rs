@@ -52,9 +52,8 @@
 //! Upstream: sys/arch/arm64/arm64/db_interface.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/db_interface.rs@e8249449d905
 //!
-//! [`db_ktrap`] is the debugger's entry from an exception: it stops the other CPUs
-//! (`DbCpus::enter_ddb`), copies the trap's registers into the debugger's state, runs
-//! `db_trap` with the console polled, and hands the registers back. The CPUs' turns and the
+//! [`db_ktrap`] is the debugger's entry from an exception: it says which are the debugger's. What
+//! it does with one (the CPUs' turns, the registers in the debugger's state, `db_trap`) and the
 //! `machine` commands are every machine's, [`crate::ddb::cpus`]; [`db_send_ipi`] is how arm64
 //! asks a CPU to stop.
 //! `db_validate_address`, `db_read_bytes`/`db_write_bytes`, `db_write_text` and
@@ -64,14 +63,9 @@
 //! - A fault while a command loop runs (`db_recover`) cannot `longjmp` back into
 //!   `db_command_loop`: `db_ktrap` prints `Faulted in DDB` and returns at once (before the
 //!   loop over `db_enter_ddb`, where the C checks inside it), and `do_el1h_sync` panics.
-//!   `db_active` is a session of `hal`'s token (`DbCallToken::session`), not a counter.
-//! - `db_ktrap` stays at `splhigh` for its whole `db_enter_ddb` loop,
-//!   where the C drops back to the trapped level between iterations. A CPU that handed the
-//!   debugger to another one (`machine ddbcpu`) waits in `db_enter_ddb` with interrupts on;
-//!   at a low level it would run the console's interrupt and eat the active CPU's input.
 //! - `db_regs[]`'s `x30` is `tf_lr`: the C's `tf_x[30]` is one past the end of `tf_x`.
 //! - The deviations of the CPUs' turns (a stale debugger IPI, a trap nested in its own CPU's
-//!   session) are [`crate::ddb::cpus`]'s.
+//!   session, the level the loop runs at) are [`crate::ddb::cpus`]'s.
 //!
 //! ## Redesign
 //! - `ddb_regs` is a member of the debugger's state: a nested trap keeps the outer level's
@@ -83,21 +77,20 @@
 use core::sync::atomic::Ordering;
 
 use hal::cpu::ident::armreg::{EXCP_BRK, EXCP_SOFTSTP_EL1, EXCP_WATCHPT_EL1};
-use hal::cpu::intr::splhigh;
 use hal::cpu::trap::{Debugger, Trapframe, breakpoint};
 
-use super::machdep::{DbExpr, DbRegs, Reg};
-use crate::ddb::command::{DbRow, db_call_token};
+use super::machdep::{DbExpr, Reg};
+use crate::base::prf::unported;
+use crate::ddb::command::{DbResult, DbRow, db_error};
 use crate::ddb::cpus::{
-    DB_CPUS, db_cpuinfo_cmd, db_ddbproc_cmd, db_startproc_cmd, db_stopproc_cmd, take_ipi_entry,
+    db_cpuinfo_cmd, db_ddbproc_cmd, db_ktrap_session, db_startproc_cmd, db_stopproc_cmd,
+    take_ipi_entry,
 };
 use crate::ddb::output::db_printf;
-use crate::ddb::trap::db_trap;
 use crate::ddb::var::{Ddb, ddb};
 use crate::ddb::variables::{DbVar, DbVariable};
 use crate::dev::arm64::cpu::arm_send_ipi;
 use crate::dev::arm64::intr::ARM_IPI_DDB;
-use crate::dev::cons::cnpollc;
 
 /// The kernel debugger, as `hal`'s trap code enters it (`hal::cpu::trap::install_debugger`).
 pub struct KernDebugger;
@@ -188,48 +181,8 @@ pub fn db_ktrap(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> bool {
         return false;
     }
 
-    let cpus = &DB_CPUS;
-    let (stale, nested) = cpus.trapped(take_ipi_entry());
-    // Held across the loop, not only around db_trap (see the module's deviations).
-    let _s = splhigh();
-    if nested {
-        cpus.nested(ddb, || db_ktrap_inddb(ddb, kind, frame, true));
-    } else {
-        while !stale && cpus.enter_ddb() {
-            db_ktrap_inddb(ddb, kind, frame, false);
-            cpus.left();
-        }
-    }
+    db_ktrap_session(ddb, kind, frame, take_ipi_entry());
     true
-}
-
-/// The part of `db_ktrap` the C repeats inside its `MULTIPROCESSOR` loop: this CPU is the one
-/// in the debugger, with the exception frame in `ddb_regs`, at `splhigh`, with the console
-/// polled. A `nested` trap (`db_trap_nested`) gives the outer level its `ddb_regs` back on
-/// the way out; any other writes nothing to it after its session.
-fn db_ktrap_inddb(ddb: &Ddb, kind: i32, frame: &mut Trapframe, nested: bool) {
-    // Should switch to kdb`s own stack here.
-
-    let entered = DbRegs::load(frame);
-    let outer = ddb.with(|s| core::mem::replace(&mut s.regs, entered));
-
-    let s = splhigh();
-    // A nested trap leaves the outer level in the debugger (`ddb::cpus`'s deviations).
-    let session = db_call_token().session();
-    cnpollc(true);
-    db_trap(ddb, kind);
-    cnpollc(false);
-    drop(session);
-    drop(s);
-
-    let ours = ddb.with(|s| {
-        let ours = s.regs;
-        if nested {
-            s.regs = outer;
-        }
-        ours
-    });
-    ours.store(frame);
 }
 
 /// `db_enter`: enters the debugger with a breakpoint, which the trap code hands to `db_ktrap`
@@ -237,6 +190,29 @@ fn db_ktrap_inddb(ddb: &Ddb, kind: i32, frame: &mut Trapframe, nested: bool) {
 #[inline(always)]
 pub fn db_enter() {
     breakpoint();
+}
+
+/// `db_read_bytes`: not ported, a visible stub that fails the command.
+pub(in crate::ddb) fn db_read_bytes(ddb: &Ddb, _addr: usize, _size: usize) -> DbResult<u64> {
+    let _ = unported!("db_read_bytes (db_interface.c)");
+    Err(db_error(
+        ddb,
+        Some("db_get_value: memory access is not ported\n"),
+    ))
+}
+
+/// `db_write_bytes`: not ported, a visible stub that fails the command.
+pub(in crate::ddb) fn db_write_bytes(
+    ddb: &Ddb,
+    _addr: usize,
+    _size: usize,
+    _value: DbExpr,
+) -> DbResult {
+    let _ = unported!("db_write_bytes (db_interface.c)");
+    Err(db_error(
+        ddb,
+        Some("db_put_value: memory access is not ported\n"),
+    ))
 }
 
 /// `arm_send_ipi(ci, ARM_IPI_DDB)`: asks `cpu` to enter the debugger ([`crate::ddb::cpus`]);

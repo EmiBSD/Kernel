@@ -118,3 +118,6 @@ metadata:
 - (N10.4.2) amd64's direct map has the kernel image's 2 MB pages read-only (`start.S`), and the image's writable data is written through its own addresses: what clears a seed in read-only data needs a mapping of its own for the time of the write.
 - (N10.4.2) `random_start` reads the CPU's counter before any device attaches: a machine's counter comes with its memory, not with its clocks.
 - (N10.4.2) To show W^X, walk the four levels of the kernel's page tables at the last gap and print the runs of equal rights (a patch never committed): `PG_U` is the "used" bit, `PG_u` the user bit.
+- (N10.4.3) hal-check H8 reads `.S` labels literally: a label made by a macro is a finding, so each stub's label is written out.
+- (N10.4.3) How deep a special stack goes: count its untouched zero words from the bottom at the emulator's exit, after an `int 2` and a push into the boot stack's guard page with ddb's commands typed on each (a patch never committed; 4.7 KB on the debug build).
+- (N10.4.3) ddb pages its output at 24 lines (`--db_more--`): a scripted session starts with `set $lines = 0`; it answers `boot reboot`, not `boot reset`; a hex number that starts with a letter needs a 0 (`0cc`).

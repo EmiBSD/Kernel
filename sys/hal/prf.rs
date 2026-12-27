@@ -97,7 +97,7 @@ pub fn printf(args: fmt::Arguments<'_>) {
 
 /// [`Printf::fault`]; dropped (and counted) before `printf` is registered.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
+    not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn fault(args: fmt::Arguments<'_>) {

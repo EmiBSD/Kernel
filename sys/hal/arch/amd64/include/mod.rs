@@ -27,12 +27,15 @@ pub mod i8259;
 pub mod mplock;
 pub mod mutex;
 pub mod param;
+pub mod pcb;
 pub mod pci_machdep;
 pub mod proc;
 pub mod psl;
 pub mod pte;
+pub mod segments;
 pub mod tcb;
 pub mod timetc;
+pub mod trap;
 pub mod tss;
 pub mod vmparam;
 

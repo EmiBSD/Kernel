@@ -51,30 +51,11 @@ status = "inherited"
 notes = "M8: bdevsw[] (20 slots) and cdevsw[] (102 slots) at the C's major numbers, as Devsw tables of Cells behind machine::conf (nblkdev/nchrdev are their lengths, cdevsw_set lets a console driver take a slot over); the drivers present: cn 0, ctty 1, mm 2, pts 5, ptc 6, com 8 (NCOM 4), filedesc 22, ptm 81; M8: rd 17 (bdev_disk_init) and 47 (cdev_disk_init), NRD 1; every other slot is cdev_notdef()/bdev_notdef() (ENODEV, d_type 0) until its driver is ported (log 7 waits for subr_log.c's entry points, random 45 for rnd.c); mem_no, chrtoblktbl[], swapdev, iskmemdev, iszerodev, getnulldev; constab[] (cninit) and findblkmajor/dev_rawpart (dk_mountroot) are not used: the console is attached directly (consinit.rs) and there is no disk; APERTURE, MTRR and the <machine/conf.h> drivers are not configured; M9d: cdevsw 73 is pf (cdev_pf_init); M10a: sd 4 (bdev_disk_init) and 13 (cdev_disk_init), NSD 1 (scsi/sd.rs); M13: cd 6 (bdev_disk_init) and 15 (cdev_disk_init), NCD 1 (scsi/cd.rs); M10c: vnd 14 (bdev_disk_init) and 41 (cdev_disk_init), NVND 4 (dev/vnd.rs); M10f: cdevsw 79 is bio (cdev_bio_init, NBIO 1; dev/bio.rs) M10d: cdevsw 92 is cdev_fuse_init(NFUSE, fuse) under feature fuse (cnotdef without it).; M12: cdevsw 61 is usb (cdev_usb_init: usbopen, usbclose, usbioctl); M12: cdevsw 42 is audio (cdev_audio_init: open, close, read, write, ioctl, kqfilter); M14: cdevsw 90 is diskmap (cdev_disk_init(1, diskmap), dev/diskmap.rs); M13: cdevsw 12 is wsdisplay (cdev_wsdisplay_init, NWSDISPLAY 1: wsdisplayopen .. wsdisplaykqfilter, dev/wscons/wsdisplay.rs); M13 (wskbd): wskbd 67 and wsmux 69 (cdev_mouse_init, NWSKBD/NWSMUX 1); M16d: cdevsw 45 is random (cdev_random_init(1, random): randomopen .. randomkqfilter, dev/rnd.rs)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/copy.rs"
-lz = ["sys/arch/amd64/amd64/copy.rs"]
-status = "inherited"
-license = "none"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/cpu.rs"
 lz = ["sys/arch/amd64/amd64/cpu.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/vm/pmap.rs", "sys/kernel/vm/km.rs"]
 notes = "M4: cpu_info_full_primary (its static initialiser is cpu_info_primary_init), cpu_info_list, cpu_init_msrs (MSR_STAR/LSTAR/CSTAR/SFMASK as in C and EFER.SCE, which the C's locore0 sets at boot; patinit reported), cpu_enter_pages (the TSS stacks; pmap_enter_special is M6); identifycpu, cpu_match/cpu_attach, cpu_init, cpu_boot_secondary, cpu_hatch, the MDS/TSX/ucode work are M4-b to M6; M7b: struct cpu_softc, cpu_ca/cpu_cd (CD_COCOVM, no cpu_activate), cpu_match (name and MAXCPUS; the SEV-ES check only concerns units MAXCPUS already refuses), cpu_attach for CPU_ROLE_SP and CPU_ROLE_BP (ci_self, sc_info, ci_dev, the ids, ci_handled_intr_level, the CPUF_* flags, cpu_intr_init; BP: lapic_enable and lapic_calibrate_timer); identifycpu, cpu_fix_msrs, mem_range_attach, cpu_init, cpu_init_mwait and cpu_init_vmm reported, an AP is reported (no km_alloc'd cpu_info_full without MULTIPROCESSOR); M8: cpu_init (CR4_DEFAULT with OSFXSR/OSXMMEXCPT, fpu_cleandata from the initial control words through xrstor_user/fpusave; SMEP/SMAP/UMIP/PKE/PCIDE and the XSAVE setup reported: they need identifycpu), called from cpu_attach for SP/BP; TSC: cpuid_level, cpu_vendor (StaticCell, written by init_x86_64), cpu_id, cpu_ebxfeature, cpu_ecxfeature, cpu_feature, ecpu_ecxfeature; cpu_attach calls identifycpu (cpu_fix_msrs and mem_range_attach still reported); M11a (MULTIPROCESSOR): cpu_info[], mp_cpu_funcs (mp_cpu_start is BootMp::start, mptramp.S replaced-by-limine; mp_cpu_start_cleanup has no NVRAM byte), the AP's cpu_attach (km_alloc'd cpu_info_full, idle pcb, sched_init_cpu, ncpus, cpu_info_list), cpu_boot_secondary_processors, cpu_start_secondary, cpu_boot_secondary, cpu_hatch (cpu_hatch_entry does mptramp.S's cpu_spinup_finish), cpu_init's CPUF_RUNNING and TLB flush, wbinvd_on_all_cpus; feature qemu: x86_ipi_selftest after cpu_boot_secondary_processors; M11b: tsc_test_sync_bp (cpu_start_secondary; cpu_boot_secondary while cold) and tsc_test_sync_ap (cpu_hatch; cpu_init while cold) run as in C; feature qemu: a verdict line per AP after the test (tsc.c's tsc_report_verdict); still reported: cpu_ucode_apply, cpu_tsx_disable, cpu_fix_msrs, mem_range_attach, cpu_init_mwait, cpu_init_vmm, patinit; M13: ioapic_bsp_id set by the CPU_ROLE_BP attach (NIOAPIC > 0); M14 (A2): after a boot by boot(8) the C's mp_cpu_start (NVRAM_RESET_JUMP, the 40:67 warm reset vector written through the direct map, INIT, two STARTUP IPIs to MP_TRAMPOLINE) is the BootMp::start of mp_madt_cpus (the enabled LAPIC/x2APIC entries of the MADT, standing for acpimadt0), cpu_start_secondary maps and unmaps the trampoline pages, mp_cpu_start_cleanup restores NVRAM_RESET_RST, and the processor enters cpu_hatch from mptramp.S's cpu_spinup_finish; under Limine as before; M16e: cpu_mwait_size, cpu_mwait_states, cpu_idle_mwait_cycle and cpu_init_mwait (called from cpu_attach for SP and BP, as in C; nothing under QEMU's qemu64, which has no MONITOR); M16d: rdrand and rdrand_tmo (RDSEED, else RDRAND, XORed with the TSC, two enqueue_randomness every 10 ms; the sample is 0 where the C reads an uninitialised one)"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/db_interface.rs"
-lz = ["sys/arch/amd64/amd64/db_interface.rs"]
-status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
-notes = "M2: db_enter; M4: ddb_regs (StaticCell), db_printtrap, db_ktrap (no db_recover, splhigh reported, db_active is a bool), db_enter = breakpoint() (int3); M11c: db_sysregs_cmd, db_machine_command_table (sysregs; the acpi commands need NACPI > 0, not configured) as a const, db_machine_init (its body is MULTIPROCESSOR only); db_read_bytes/db_write_bytes are not ported; M11c (MULTIPROCESSOR): ddb_mp_mutex (DbMutex), ddb_state, ddb_active_cpu, db_switch_cpu (AtomicBool), db_switch_to_cpu, db_ktrap's db_enter_ddb loop (the body the C repeats is db_ktrap_inddb), db_enter_ddb, db_startcpu, db_stopcpu, x86_ipi_db (X86_IPI_DDB: db_enter), the MP commands (db_cpuinfo_cmd, db_startproc_cmd, db_stopproc_cmd, db_ddbproc_cmd: cpuinfo, startcpu, stopcpu, ddbcpu first in the table) and db_machine_init's body; splhigh/splx around db_trap; a fault while a command loop runs (db_recover) prints 'Faulted in DDB' and kerntrap panics (no longjmp)"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/db_trace.rs"
-lz = ["sys/arch/amd64/amd64/db_trace.rs"]
-status = "inherited"
-notes = "M2: db_stack_trace_print from a given frame (db_stack_dump); M4: the trace from ddb_regs with db_reg_args[] and the breakpoint-before-the-frame case; M11c: db_regs[] (db_reg_var! entries over DDB_REGS); no symbols (addresses printed, six words below the frame as arguments, xtask symbolize offline), db_get_value is an unaligned plain read, SMAP not touched; /t (tfind), stacktrace_save_at/utrace are M5"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/amd64/disksubr.rs"
@@ -91,11 +72,6 @@ adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/layout.rs"]
 [[module]]
 rust = "sys/frozen/arch/amd64/amd64/fpu.rs"
 lz = ["sys/arch/amd64/amd64/fpu.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/gdt.rs"
-lz = ["sys/arch/amd64/amd64/gdt.rs"]
 status = "inherited"
 
 [[module]]
@@ -176,7 +152,7 @@ rust = "sys/hal/arch/amd64/pmap/backend.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs", "sys/arch/amd64/include/pmap.rs"]
 status = "redesigned"
-notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams"
+notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams; N10.4.3: remove_guard, the page under a kernel stack unmapped; is_text and write_text, ddb's window onto a page of the kernel's text"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::NORMAL_PDES"
@@ -1218,11 +1194,6 @@ adapted_by = ["sys/hal/vm/pmap.rs"]
 notes = "M4: struct cpu_info (the fields the trap and interrupt paths use, in C order, Cells; ci_isources, ci_ipending as an AtomicU64 the stubs and softintr share), ci_PAGEALIGN, CPUPF_*, CPUF_*, CI_DDB_*, curcpu (%%gs:ci_self), cpu_number, cpu_info_primary, CPU_IS_PRIMARY/RUNNING; the CPU identification fields, the scheduler state, the sensors, vmm, CTL_MACHDEP and the cpu_functions come with M4-b2 to M6; M5: ci_schedstate, ci_queue, MAXCPUS (1), CPU_INFO_UNIT (0 until struct device), struct clockframe = intrframe, CLKF_USERMODE/PC/INTR; M5-b1: ci_curproc/ci_curpcb/ci_idle_pcb typed; M7a-3b: PROC_PC/PROC_STACK through Cpu::proc_pc/proc_stack; M8: need_proftick (aston) behind machine::cpu; TSC: enum cpu_vendor (CpuVendor) and ci_vendor, ci_cpuid_level, ci_feature_flags, ci_feature_eflags, ci_pnfeatset, ci_efeature_eax/ecx, ci_brand, ci_signature, ci_family, ci_model; M11a (contract): MAXCPUS 255 with MULTIPROCESSOR; M11a: ci_func (struct cpu_functions), CPU_STARTUP/CPU_START_CLEANUP (cpu_startup_ci/cpu_start_cleanup), CPU_BUSY_CYCLE (pause with MULTIPROCESSOR), CPU_INFO_UNIT over ci_dev->dv_unit; the fields other CPUs write are atomics: ci_want_resched (AtomicI32), ci_proc_pmap (AtomicPtr, read by the shootdowns), with ci_flags/ci_ipis; the [I] fields are written by the boot CPU before the CPU runs, ordered by the CPUF_GO release; M11c: ci_ddb_paused is an AtomicI32 (volatile, written by the CPUs entering and leaving ddb); M16e: ci_feature_tpmflags, ci_acpicpudev (AtomicPtr), ci_mwait (AtomicU32), MWAIT_IN_IDLE/KEEP_IDLING/ONLY/IDLING; M16d: cpu_rnd_messybits (rdtsc's halves XORed), machine::Cpu::cpu_rnd_messybits"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/cpu_full.rs"
-lz = ["sys/arch/amd64/include/cpu_full.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/include/cpufunc.rs"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "inherited"
@@ -1232,12 +1203,6 @@ notes = "read_rflags/write_rflags/intr_enable/intr_disable/intr_restore (M0), rc
 rust = "sys/frozen/arch/amd64/include/cpuvar.rs"
 lz = ["sys/arch/amd64/include/cpuvar.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/db_machdep.rs"
-lz = ["sys/arch/amd64/include/db_machdep.rs"]
-status = "inherited"
-notes = "M4: db_regs_t, PC_REGS/SET_PC_REGS, BKPT_*, SSF_*, FIXUP_PC_AFTER_BREAK, db_clear/set_single_step, IS_BREAKPOINT_TRAP/IS_WATCHPOINT_TRAP; M11c: db_expr_t (DbExpr = i64, and DbAddr = usize), I_CALL/I_CALLI/I_RET/I_IRET and the inst_* classifiers; DB_MACHINE_COMMANDS is the machine table in db_interface.rs; DDB_STATE_NOT_RUNNING/RUNNING/EXITING; the ddb-wide contract is sys/machine/db_machdep.rs"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/efifbvar.rs"
@@ -1349,6 +1314,69 @@ status = "inherited"
 license = "none"
 
 [[module]]
+rust = "sys/hal/arch/amd64/gdt.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/gdt.rs", "sys/arch/amd64/include/cpu_full.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/amd64/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's, the interrupt vectors N10.4.7's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/gdt.rs::gdt_init_cpu"
+native = ["CpuTables::fill", "CpuTables::load"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::TRAMP_STACK_WORDS"
+native = ["SPECIAL_STACK", "STACK_WORDS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::DBLFLT_STACK_WORDS"
+native = ["SPECIAL_STACK", "STACK_WORDS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::NMI_STACK_WORDS"
+native = ["SPECIAL_STACK", "STACK_WORDS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::RO_PAD"
+native = []
+kind = "dropped"
+reason = "the padding to a page of the TSS and the GDT is the alignment of SpecialStack, whose offset a const assertion checks"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::CpuInfoFull"
+native = ["CpuTables"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::CpuInfoFull::new"
+native = ["CpuTables::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu_full.rs::CpuInfoFull::default"
+native = ["CpuTables::new"]
+kind = "merged"
+
+[[module]]
+rust = "sys/hal/arch/amd64/vector.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/vector.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; the interrupts' stubs are N10.4.7's and stay in the frozen file"
+
+[[module]]
+rust = "sys/hal/arch/amd64/include/pcb.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/pcb.rs"]
+status = "redesigned"
+notes = "N10.4.3: struct pcb, with ddb's checkpoint and fault as arm64's; no unsafe: the FPU's area is words, which N10.4.6 writes"
+
+[[module]]
 rust = "sys/hal/arch/amd64/boot.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
@@ -1367,14 +1395,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: a kernel fault as data, with the C's trap names; who makes one is N10.4.3"
+notes = "N10.4.1: a kernel fault as data, with the C's trap names; N10.4.3: the trap's line for ddb (db_printtrap) and Faulted's text"
 
 [[module]]
 rust = "sys/hal/arch/amd64/sigcode.rs"
@@ -1390,7 +1418,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/locore0.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: locore0.S whole (start.S beside it) from boot(8)'s jump to the landing, with pmap_direct_rand; the CPUID variables, atdevbase and ssym are not stored"
+notes = "N10.4.1: locore0.S whole (start.S beside it) from boot(8)'s jump to the landing, with pmap_direct_rand; the CPUID variables, atdevbase and ssym are not stored; N10.4.3: the boot stack has a guard page"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/locore0.rs::L2_SLOT_KERNBASE"
@@ -1403,7 +1431,7 @@ rust = "sys/hal/arch/amd64/switch.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/vm_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the boot thread's u-area and pcb; the switch and a new thread's frames are gaps of N10.4.6"
+notes = "N10.4.1: the boot thread's u-area and pcb; the switch and a new thread's frames are gaps of N10.4.6; N10.4.3: with_curpcb over include/pcb.rs"
 
 [[module]]
 rust = "sys/hal/arch/amd64/syscall.rs"
@@ -1424,7 +1452,7 @@ rust = "sys/hal/arch/amd64/trap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) and ddb's machine calls (N10.4.3) are gaps"
+notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/usertrap.rs"
@@ -1433,10 +1461,18 @@ lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
 notes = "N10.4.1: the types of a trap from user mode, as the image matches them; its functions are gaps of N10.4.11"
 
-[[extra]]
+[[module]]
 rust = "sys/hal/arch/amd64/copy.rs"
 crate = "hal"
-reason = "amd64's copies to and from user space: the contract's functions, every one a gap of N10.4.3"
+lz = ["sys/arch/amd64/amd64/copy.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.3: copyin, copyin32, copyout, copyinstr, copyoutstr, kcopy and copy_raw with their recovery (copy.S beside it); is_copy_fault for vector.S's .nofault table"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/copy.rs::kcopy"
+native = ["kcopy_in", "kcopy_out", "copy_raw"]
+kind = "split"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/gpr.rs"
@@ -1454,7 +1490,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/qemu.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map"
+notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map; N10.4.3: probe_word of any address, whose fault is the kernel's"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/sig.rs"
@@ -1600,13 +1636,6 @@ kind = "dropped"
 reason = "read by nobody: _aligned_pointer says it"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/pcb.rs"
-lz = ["sys/arch/amd64/include/pcb.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs"]
-notes = "M5: struct pcb (Cells; the save area an UnsafeCell), copy_from for cpu_fork; reset_segs is M6"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/pci_machdep.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/pci_machdep.rs"]
@@ -1647,10 +1676,16 @@ status = "inherited"
 notes = "pd_entry_t/pt_entry_t, the level shifts, masks and frames, NBPD_*, the PG_* bits, PG_UCMINUS, x86_round_pdr, the PGEX_* error-code bits; the EPT bits and PGK_VALUE come with vmm; M14: PG_KR, PG_KW (locore0.S)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/segments.rs"
+rust = "sys/hal/arch/amd64/include/segments.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/segments.rs"]
-status = "inherited"
-notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, the GDT layout (NGDT_*, SYSSEL_START, GDT_SIZE, G*_SEL, GDT_ADDR_MEM/SYS), the descriptors as u64 packers (sys/mem segment, gate, region), SDT_*, SEGEX_*, NIDT/NRSVIDT; the bit-field structs are replaced by pack() builders (docs/C_TO_RUST.md); the LDT selectors and the gdt/ldt helpers that need processes are M6"
+status = "redesigned"
+notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, the GDT layout (NGDT_*, SYSSEL_START, GDT_SIZE, G*_SEL, GDT_ADDR_MEM/SYS), the descriptors as u64 packers (sys/mem segment, gate, region), SDT_*, SEGEX_*, NIDT/NRSVIDT; the bit-field structs are replaced by builders (docs/C_TO_RUST.md), the memory segment's with the flags its callers all set alike inside (N10.4.3); the LDT selectors and the gdt/ldt helpers that need processes are M6"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/segments.rs::MemSegmentDescriptor::pack"
+native = ["MemSegmentDescriptor::long"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/signal.rs"
@@ -1681,7 +1716,8 @@ lz = ["sys/arch/amd64/include/timetc.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/trap.rs"
+rust = "sys/hal/arch/amd64/include/trap.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/trap.rs"]
 status = "inherited"
 
@@ -2056,7 +2092,7 @@ rust = "sys/kernel/ddb/arm64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the registers as variables, the machine command table, db_enter; the MDSCR single step is hal since the first commit of N9.11b; N10.3: the debugger IPI sender (db_send_ipi); the CPUs turns and the commands are ddb/cpus.rs"
+notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the registers as variables, the machine command table, db_enter; the MDSCR single step is hal since the first commit of N9.11b; N10.3: the debugger IPI sender (db_send_ipi); the CPUs turns and the commands are ddb/cpus.rs; N10.4.3: db_ktrap's session is cpus.rs's; db_read_bytes and db_write_bytes are visible stubs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_REGS"
@@ -2068,7 +2104,7 @@ rust = "sys/kernel/ddb/cpus.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "N10.3: the CPUs turns in the debugger (DbCpus), the machine commands and the debugger IPI entry with its mark, out of ddb/arm64/interface.rs for every machine, which gives the IPI (ddb::machine::db_send_ipi)"
+notes = "N10.3: the CPUs turns in the debugger (DbCpus), the machine commands and the debugger IPI entry with its mark, out of ddb/arm64/interface.rs for every machine, which gives the IPI (ddb::machine::db_send_ipi); N10.4.3: the session of a trap (db_ktrap_session, db_ktrap_inddb), out of ddb/arm64/interface.rs for both machines"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_MP_MUTEX"
@@ -2134,7 +2170,7 @@ notes = "N9.11b: db_stack_trace_print from a frame or from the debugger register
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_trace.rs::db_get_value"
-native = ["sys/kernel/ddb/command.rs::db_get_value"]
+native = ["sys/kernel/ddb/access.rs::db_get_value"]
 kind = "merged"
 
 [[module]]
@@ -5070,12 +5106,18 @@ lz = ["sys/crypto/xform_ipcomp.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/libz/base/zlib.rs", "sys/lib/libz/inflate/inflate.rs", "sys/lib/libz/deflate/deflate.rs"]
 
+[[extra]]
+rust = "sys/kernel/ddb/access.rs"
+crate = "kernel"
+reason = "db_access.c, which LZ never ported: db_get_value and db_put_value over the machine's db_read_bytes and db_write_bytes"
+upstream = ["sys/ddb/db_access.c"]
+
 [[module]]
 rust = "sys/kernel/ddb/command.rs"
 crate = "kernel"
 lz = ["sys/ddb/db_command.rs"]
 status = "redesigned"
-notes = "N9.11b: the command tables (static rows, DbRow over the DbCommand trait), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken"
+notes = "N9.11b: the command tables (static rows, DbRow over the DbCommand trait), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken; N10.4.3: db_get_value and db_put_value are access.rs's, and db_probe is the self-test's read"
 license = "Mach notice"
 
 [[module.fn]]
@@ -5149,6 +5191,16 @@ lz = "sys/ddb/db_command.rs::DbFncallFn"
 native = []
 kind = "dropped"
 reason = "U28: the type db_fncall transmuted the operator's address into; the call goes through hal::cpu::trap::DbCallToken::call, which calls the address with the same ten words, so nothing casts it any more (userland sees no difference)"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_get_value"
+native = ["sys/kernel/ddb/access.rs::db_get_value"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_put_value"
+native = ["sys/kernel/ddb/access.rs::db_put_value"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/ddb/expr.rs"
@@ -27788,7 +27840,7 @@ crate = "kernel"
 lz = ["sys/kern/selftest.rs"]
 status = "redesigned"
 license = "none"
-notes = "N9.13: the memory checks of the boot (pmap_kernel_mapping, malloc_pool_stress, buffer_cache, pager_map, mbuf_chains, pmap_reuse); mod.rs holds the preset and the requests, sched.rs, time.rs, dev.rs and net.rs the other checks"
+notes = "N9.13: the memory checks of the boot (pmap_kernel_mapping, malloc_pool_stress, buffer_cache, pager_map, mbuf_chains, pmap_reuse); mod.rs holds the preset and the requests, sched.rs, time.rs, dev.rs and net.rs the other checks; N10.4.3: faults_come_back, ddb's read and the user copies of addresses that are not mapped"
 
 [[module]]
 rust = "sys/kernel/selftest/mod.rs"
@@ -52592,7 +52644,7 @@ rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
@@ -52622,21 +52674,213 @@ rust = "sys/kernel/ddb/amd64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/db_interface.rs", "sys/arch/amd64/amd64/db_trace.rs"]
 status = "redesigned"
-notes = "N10.4.1: ddb's registers and db_enter; the debugger's machine half is N10.4.3's, a visible gap; the frozen file keeps the rest"
+notes = "N10.4.1: ddb's registers and db_enter; N10.4.3: db_ktrap (ddb.panic, the NMI without the debugger IPI's mark), machine sysregs and the machine's commands; machine acpi is N10.4.5's, the debugger IPI N10.4.15's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::DDB_REGS"
+native = ["sys/kernel/ddb/var.rs::DbState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::DDB_MP_MUTEX"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::DDB_STATE"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::DDB_ACTIVE_CPU"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::DB_SWITCH_CPU"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::DB_SWITCH_TO_CPU"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::cpu_info"
+native = ["sys/kernel/ddb/cpus.rs::cpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::cpu_infos"
+native = ["sys/kernel/ddb/cpus.rs::cpus"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_printtrap"
+native = ["sys/hal/arch/amd64/fault.rs::db_printtrap"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_ktrap_inddb"
+native = ["sys/kernel/ddb/cpus.rs::db_ktrap_inddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_other_cpu"
+native = ["sys/kernel/ddb/cpus.rs::db_other_cpu"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_cpuinfo_cmd"
+native = ["sys/kernel/ddb/cpus.rs::db_cpuinfo_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_startproc_cmd"
+native = ["sys/kernel/ddb/cpus.rs::db_startproc_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_stopproc_cmd"
+native = ["sys/kernel/ddb/cpus.rs::db_stopproc_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_ddbproc_cmd"
+native = ["sys/kernel/ddb/cpus.rs::db_ddbproc_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_enter_ddb"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus::enter_ddb"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_startcpu"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus::startcpu"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_stopcpu"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus::stopcpu"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::x86_ipi_db"
+native = ["sys/kernel/ddb/cpus.rs::db_ipi_enter"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_interface.rs::db_machine_init"
+native = ["sys/kernel/ddb/cpus.rs::DbCpus::new"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/include/db_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: db_machdep.h: the registers of a trap as DbRegs, the breakpoint and the instructions ddb steps over; the frozen file keeps the rest"
+notes = "N10.4.1: db_machdep.h: the registers of a trap as DbRegs, the breakpoint and the instructions ddb steps over; N10.4.3: DbRegs's stack pointer and argument registers, cs and ss masked"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::DbAddr"
+native = []
+kind = "dropped"
+reason = "an alias of usize; the addresses of the kernel debugger are usize"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::pc_regs"
+native = ["DbRegs::pc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::set_pc_regs"
+native = ["DbRegs::set_pc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::fixup_pc_after_break"
+native = ["DbRegs::fixup_pc_after_break"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::db_clear_single_step"
+native = ["DbRegs::clear_single_step"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::db_set_single_step"
+native = ["DbRegs::set_single_step"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::bkpt_addr"
+native = []
+kind = "dropped"
+reason = "ddb's breakpoints (db_break.c) are not ported, its only users: the visible stubs of ddb/run.rs; breakpoint() of hal/arch/amd64/trap.rs is the int3"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::BKPT_INST"
+native = []
+kind = "dropped"
+reason = "ddb's breakpoints (db_break.c) are not ported, its only users: the visible stubs of ddb/run.rs; breakpoint() of hal/arch/amd64/trap.rs is the int3"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::bkpt_set"
+native = []
+kind = "dropped"
+reason = "ddb's breakpoints (db_break.c) are not ported, its only users: the visible stubs of ddb/run.rs; breakpoint() of hal/arch/amd64/trap.rs is the int3"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::SSF_INST"
+native = []
+kind = "dropped"
+reason = "its one user, the kprobes of dt(4) (dt_prov_kprobe.c), is not ported"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::SSF_SIZE"
+native = []
+kind = "dropped"
+reason = "its one user, the kprobes of dt(4) (dt_prov_kprobe.c), is not ported"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::DDB_STATE_NOT_RUNNING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_NOT_RUNNING"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::DDB_STATE_RUNNING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_RUNNING"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/db_machdep.rs::DDB_STATE_EXITING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_EXITING"]
+kind = "merged"
+
+[[extra]]
+rust = "sys/kernel/ddb/amd64/memrw.rs"
+crate = "kernel"
+reason = "amd64's db_memrw.c, which LZ never ported: ddb's reads and writes of memory, the kernel's text through hal's window"
+upstream = ["sys/arch/amd64/amd64/db_memrw.c"]
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/trace.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/db_trace.rs"]
 status = "redesigned"
-notes = "N10.4.1: the stack trace, a visible gap until N10.4.3; the frozen file keeps the rest"
+notes = "N10.4.3: db_stack_trace_print whole: from ddb's registers, a frame or an address, the function that has no frame yet, the walk through trap frames; no symbols, so addresses"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_trace.rs::db_get_value"
+native = ["sys/kernel/ddb/access.rs::db_get_value"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/db_trace.rs::db_reg_args"
+native = ["sys/kernel/ddb/amd64/machdep.rs::DbRegs::args"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpi_machdep.rs"

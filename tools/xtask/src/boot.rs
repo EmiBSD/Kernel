@@ -829,6 +829,11 @@ pub fn qemu(
 pub struct SmokeOptions<'a> {
     /// Serial lines that must appear.
     pub expects: &'a [&'a str],
+    /// `--expect-fn`: functions of the kernel that a stack trace on the console must name, by an
+    /// address inside them (the kernel has no symbol table of its own to print names from).
+    pub functions: &'a [&'a str],
+    /// The kernel whose symbols say where those addresses are.
+    pub kernel: &'a Path,
     /// `--reject`: serial lines that must not appear; any of them fails the run.
     pub rejects: &'a [&'a str],
     /// The QEMU exit status expected.
@@ -910,6 +915,8 @@ fn smoke_once(
 ) -> Result<()> {
     let SmokeOptions {
         expects,
+        functions,
+        kernel,
         rejects,
         status,
         marks,
@@ -921,6 +928,12 @@ fn smoke_once(
     } = *opts;
     let image = &efiboot.image;
     let expected_status = status;
+    // Read before the boot: a kernel without symbols says so at once.
+    let symbols = if functions.is_empty() {
+        None
+    } else {
+        Some(crate::symbolize::SymbolTable::load(kernel)?)
+    };
     let limit = time_limit(timeout.unwrap_or(SMOKE_TIMEOUT));
     // M16e (hwopts.rs): `--tpm`'s swtpm, stopped when this returns, after QEMU.
     let _swtpm = crate::hwopts::start_swtpm()?;
@@ -1059,11 +1072,15 @@ fn smoke_once(
         .unwrap_or_default();
     let diagnostics = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).into_owned();
 
-    let missing: Vec<&str> = all_expects
+    let mut missing: Vec<&str> = all_expects
         .iter()
         .copied()
         .filter(|e| !serial.contains(e))
         .collect();
+    if let Some(symbols) = &symbols {
+        let unnamed = functions.iter().filter(|f| !symbols.text_names(&serial, f));
+        missing.extend(unnamed);
+    }
     let seen_rejects = rejected(&serial, rejects);
     let code = exit.and_then(|s| s.code());
     let reached = zone_marks(&diagnostics);
@@ -1091,7 +1108,7 @@ fn smoke_once(
         println!(
             "smoke {}: ok in {elapsed:.1}s ({} expected line(s) seen, {})",
             arch.name(),
-            all_expects.len(),
+            all_expects.len() + functions.len(),
             if stopped_when_seen {
                 "stopped once all were seen".to_string()
             } else {

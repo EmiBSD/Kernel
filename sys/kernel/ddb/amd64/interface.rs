@@ -79,24 +79,45 @@
 //! LZ: sys/arch/amd64/amd64/db_interface.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/db_trace.rs@e8249449d905
 //!
+//! [`db_ktrap`] is the debugger's entry from a trap: it says which are the debugger's. What it does
+//! with one and the four commands of `MULTIPROCESSOR` are every machine's, [`crate::ddb::cpus`].
+//!
 //! ## Deviations
-//! - N10.4.1 has the registers and the commands' table. The entry from a trap (`db_ktrap`) and
-//!   the interrupt that stops the other CPUs are a `panic(9)` that names its step (N10.4.3,
-//!   N10.4.15).
-//! - Of `db_machine_command_table[]`, `machine sysregs` (N10.4.3) and `machine acpi` (N10.4.5)
-//!   have no row yet: ddb answers that there is no such command.
+//! - A fault of the debugger's own while a command loop runs (`db_recover`) cannot `longjmp` back
+//!   into `db_command_loop`: [`db_ktrap`] prints `Faulted in DDB` and returns, and the trap
+//!   panics. What a command calls, reads or writes is recovered before it gets here
+//!   (`DbCallToken`).
+//! - The mark of the debugger's interrupt is not an NMI's to take: an NMI may come between the
+//!   interrupt and its breakpoint ([`crate::ddb::cpus`]).
+//! - The console display changes to its ddb screen (`wsdisplay_enter_ddb`) once this CPU has the
+//!   debugger ([`crate::ddb::cpus`]'s deviations).
+//! - Of `db_machine_command_table[]`, `machine acpi` has no row yet (N10.4.5): ddb answers that
+//!   there is no such command. The interrupt that stops the other CPUs is a `panic(9)` that names
+//!   its step (N10.4.15).
 //!
 //! ## Redesign
 //! - As arm64's: `ddb_regs` is a member of the debugger's state, a register is a variable of
 //!   its own, and `db_ktrap` is the one method of `hal`'s `Debugger` ([`KernDebugger`]).
+//! - `db_ktrap`'s `code` is the trap frame's own (`tf_err`), as at its every call in the C.
+//! - `machine sysregs` prints a copy of the registers that `hal` reads at once (`Sysregs`).
 
-use hal::cpu::trap::{Debugger, Trapframe, breakpoint};
+use core::sync::atomic::Ordering;
+
+use hal::arch::current::cpufunc::Sysregs;
+use hal::arch::current::fault::db_printtrap;
+use hal::arch::current::include::trap::{T_BPTFLT, T_NMI, T_TRCTRAP};
+use hal::cpu::trap::{Debugger, KernelException, Trapframe, breakpoint};
 
 use super::machdep::{DbExpr, Reg};
 use crate::assert::kpanic;
-use crate::ddb::command::DbRow;
-use crate::ddb::cpus::{db_cpuinfo_cmd, db_ddbproc_cmd, db_startproc_cmd, db_stopproc_cmd};
-use crate::ddb::var::Ddb;
+use crate::base::panic::DB_PANIC;
+use crate::ddb::command::{DbOut, DbRow};
+use crate::ddb::cpus::{
+    db_cpuinfo_cmd, db_ddbproc_cmd, db_ktrap_session, db_startproc_cmd, db_stopproc_cmd,
+    take_ipi_entry,
+};
+use crate::ddb::output::db_printf;
+use crate::ddb::var::{Ddb, ddb};
 use crate::ddb::variables::{DbVar, DbVariable};
 
 /// The kernel debugger, as `hal`'s trap code enters it (`hal::cpu::trap::install_debugger`).
@@ -148,11 +169,57 @@ pub const DB_MACHINE_COMMAND_TABLE: &[DbRow] = &[
     DbRow::new("startcpu", 0, &db_startproc_cmd),
     DbRow::new("stopcpu", 0, &db_stopproc_cmd),
     DbRow::new("ddbcpu", 0, &db_ddbproc_cmd),
+    DbRow::new("sysregs", 0, &db_sysregs_cmd),
 ];
 
 impl Debugger for KernDebugger {
-    fn ktrap(&self, _kind: i32, _frame: &mut Trapframe) -> bool {
-        kpanic(format_args!("amd64 gap N10.4.3: db_ktrap"))
+    fn ktrap(&self, kind: i32, frame: &mut Trapframe) -> bool {
+        db_ktrap(ddb(), kind, frame)
+    }
+}
+
+/// `db_ktrap`: field a trap of `kind`: whether the kernel goes on with the registers of `frame`,
+/// which the debugger may have changed. A breakpoint, a step, an NMI and the keyboard interrupt are
+/// always the debugger's; any other trap is one that ends the kernel, and the debugger's when
+/// `ddb.panic` says so.
+pub fn db_ktrap(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> bool {
+    if !matches!(kind, T_BPTFLT | T_TRCTRAP | T_NMI | -1) {
+        if !DB_PANIC.load(Ordering::Relaxed) {
+            return false;
+        }
+        let _ = db_printtrap(
+            &mut DbOut(ddb),
+            KernelException(kind as u32),
+            frame.tf_err as u64,
+        );
+        if ddb.recover.load(Ordering::Relaxed) {
+            // The C goes back to the command loop (see the module's deviations).
+            db_printf(ddb, format_args!("Faulted in DDB\n"));
+            return false;
+        }
+    }
+    db_ktrap_session(ddb, kind, frame, kind != T_NMI && take_ipi_entry());
+    true
+}
+
+/// `db_sysregs_cmd`: `machine sysregs`, the registers of this CPU that a trap does not save.
+fn db_sysregs_cmd(ddb: &Ddb, _: DbExpr, _: bool, _: DbExpr, _: &[u8]) {
+    let r = Sysregs::read();
+    for (name, (base, limit)) in [("idtr:", r.idtr), ("gdtr:", r.gdtr)] {
+        db_printf(ddb, format_args!("{name:<8}0x{base:08x}/{limit:04x}\n"));
+    }
+    for (name, selector) in [("ldtr:", r.ldtr), ("tr:", r.tr)] {
+        db_printf(ddb, format_args!("{name:<8}0x{selector:04x}\n"));
+    }
+    for (name, value) in [
+        ("cr0:", r.cr0),
+        ("cr2:", r.cr2),
+        ("cr3:", r.cr3),
+        ("cr4:", r.cr4),
+        ("gsb:", r.gsbase),
+        ("kgsb:", r.kgsbase),
+    ] {
+        db_printf(ddb, format_args!("{name:<8}0x{value:016x}\n"));
     }
 }
 

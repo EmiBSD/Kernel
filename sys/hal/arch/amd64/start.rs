@@ -41,16 +41,18 @@
 //!   frame masks keep their values. The `#VC` handler `locore_vc_trap32` is its `!AMDSEV`
 //!   half, the termination request, and there is no GHCB remap.
 //! - The bootstrap tables hold no proc0 stack (`UPAGES` pages in C): proc0's u-area is a static
-//!   of the kernel's, and the boot stack is `locore0_bootstk` in `.bss`, 64 KiB, where `main`
-//!   runs. `proc0paddr` and its `pcb_cr3` are not set here (N10.4.6).
+//!   of the kernel's, and the boot stack is [`BOOTSTACK`] in `.bss`, 64 KiB over a guard page,
+//!   where `main` runs. `proc0paddr` and its `pcb_cr3` are not set here (N10.4.6).
 //! - The variables CPUID fills (`cpuid_level`, `cpu_vendor`, `cpu_id`, `cpu_feature`, ...) are
 //!   not stored: the instruction answers the same later, to who names the CPU (N10.4.5).
 //! - `atdevbase` is not relocated: the ISA hole is read through the direct map.
 //! - `ssym` is not stored: it is the script's `__kernel_bss_end`.
 //! - Not in the C's `#if`s: `KERNBASE` is slot 510 of its level-3 table and slot 0 of its
 //!   level-2 one, checked at the end of this file, so the test of each is written out.
-//! - No long-mode IDT until N10.4.3: an exception from `start` on resets the machine.
-//! - No `.codepatch` sections: there is no codepatch (N10.4.11).
+//! - From the jump to long mode to the landing's first line, which loads the tables of `gdt.rs`,
+//!   no long-mode IDT is there: an exception among those few instructions resets the machine, as
+//!   in the C.
+//! - The code patches of this file (`stac` and `clac` have none here) are N10.7's.
 //!
 //! ## Redesign
 //! - LZ's `start` wrote to nine `bsd` statics, one symbol each; here to one record of `hal`'s.
@@ -62,9 +64,12 @@ use core::arch::global_asm;
 use core::mem::offset_of;
 
 use super::boot::{BOOT_WORDS, BOOTARGC_MAX, BOOTINFO, BootWords, DIRECT_RAND, boot_landing};
+use super::gdt::GuardedStack;
 use super::include::param::{KERNBASE, KERNTEXTOFF};
 use super::include::psl::PSL_MBO;
 use super::include::pte::{NBPD_L2, PG_KR, PG_KW, PG_PS, PG_V};
+use super::include::segments::{GCODE_SEL, NIDT, SDT_SYS386IGT, SEL_KPL, gsel};
+use super::include::trap::T_VC;
 use super::pmap::layout::{
     DIRECT_MAP_START_MASK, L4_SLOT_KERNBASE, NDML2_ENTRIES, NDML3_ENTRIES, NKL2_KIMG_ENTRIES,
     NKL3_KIMG_ENTRIES, NKL4_KIMG_ENTRIES, NPDPG, PDIR_SLOT_DIRECT, PDIR_SLOT_PTE, pl2_pi, pl3_pi,
@@ -107,17 +112,9 @@ const TABLESIZE: usize = (NKL4_KIMG_ENTRIES
     + SPARE_PAGES)
     * PAGE_SIZE;
 
-/// The boot stack the landing and the kernel's `main` run on.
-const BOOTSTACK_SIZE: usize = 64 * 1024;
+/// The bytes of the boot stack.
+pub(super) const BOOTSTACK_SIZE: usize = 64 * 1024;
 
-/// `T_VC` (`<machine/trap.h>`): the vector of `#VC`, the exception of an SEV-ES guest.
-const T_VC: usize = 29;
-/// `NIDT` (`<machine/segments.h>`): the vectors there are.
-const NIDT: usize = 256;
-/// `SDT_SYS386IGT` (`<machine/segments.h>`): a 32-bit interrupt gate.
-const SDT_SYS386IGT: usize = 14;
-/// `GSEL(GCODE_SEL, SEL_KPL)` (`<machine/segments.h>`): the kernel's code selector.
-const GSEL_KCODE: usize = 1 << 3;
 /// `CPUID_NXE` (`<machine/specialreg.h>`): leaf `0x80000001`'s bit of the no-execute pages.
 const CPUID_NXE: u32 = 0x0010_0000;
 /// `CR0_DEFAULT`: `CR0_PE`, `CR0_PG`, `CR0_NE` and `CR0_WP`.
@@ -139,6 +136,9 @@ const MSR_SEV_GHCB: u32 = 0xc001_0130;
 /// `MSR_PROTO_TERMINATION_REQ` (`<machine/ghcb.h>`): the GHCB MSR protocol's termination
 /// request.
 const MSR_PROTO_TERMINATION_REQ: u32 = 0x100;
+
+/// `locore0_bootstk`: the boot stack the landing and the kernel's `main` run on.
+pub(super) static BOOTSTACK: GuardedStack<BOOTSTACK_SIZE> = GuardedStack::new();
 
 global_asm!(
     include_str!("start.S"),
@@ -200,10 +200,11 @@ global_asm!(
     EFER_LMA = const EFER_LMA,
     EFER_NXE = const EFER_NXE,
     CR0_DEFAULT = const CR0_DEFAULT,
-    GSEL_KCODE = const GSEL_KCODE,
+    GSEL_KCODE = const gsel(GCODE_SEL, SEL_KPL),
     MSR_PROTO_TERMINATION_REQ = const MSR_PROTO_TERMINATION_REQ,
     MSR_SEV_GHCB = const MSR_SEV_GHCB,
-    BOOTSTACK_SIZE = const BOOTSTACK_SIZE,
+    BOOTSTACK = sym BOOTSTACK,
+    BOOTSTACK_TOP = const size_of::<GuardedStack<BOOTSTACK_SIZE>>(),
     options(att_syntax)
 );
 

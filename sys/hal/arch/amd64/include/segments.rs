@@ -58,6 +58,7 @@
 //! Jolitz, 6/20/1989), adapted for NetBSD/amd64 by fvdl@wasabisystems.com.
 //!
 //! Upstream: sys/arch/amd64/include/segments.h @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/include/segments.rs@e8249449d905
 //!
 //! Status: `wip`. Milestone M4 ports the selectors, the descriptor types, the gate and
 //! segment type numbers and the GDT/IDT layout; `idt_vec_alloc_range` and the user selector
@@ -67,6 +68,12 @@
 //! - The C's bit-field structs are one or two `u64` words here, with `const fn` builders that
 //!   place each field where the hardware reads it; `GDT_ADDR_MEM`/`GDT_ADDR_SYS` are index
 //!   helpers over the GDT's words.
+//!
+//! ## Redesign
+//! - A memory descriptor is made by [`MemSegmentDescriptor::long`], which takes what its callers
+//!   choose (the limit, the type, the privilege) and nothing else. LZ's `pack` took every field
+//!   of the C's struct, five of them flags side by side; the kernel's four are all present,
+//!   64-bit, of page granularity and based at 0 (`set_mem_segment`'s callers).
 
 // Selectors
 
@@ -169,32 +176,25 @@ impl SysSegmentDescriptor {
 pub struct MemSegmentDescriptor(pub u64);
 
 impl MemSegmentDescriptor {
-    /// Packs the fields: `sd_lolimit`/`sd_hilimit` from `limit`, `sd_lobase`/`sd_hibase` from
-    /// `base`, `sd_type`, `sd_dpl`, `sd_p`, `sd_avl`, `sd_long`, `sd_def32` and `sd_gran`.
-    #[allow(clippy::too_many_arguments)] // the C struct's fields
-    pub const fn pack(
-        base: u64,
-        limit: u32,
-        type_: u8,
-        dpl: u8,
-        p: bool,
-        avl: bool,
-        long: bool,
-        def32: bool,
-        gran: bool,
-    ) -> Self {
+    /// `sd_p`: the segment is present.
+    const PRESENT: u64 = 1 << 47;
+    /// `sd_long`: a code segment runs 64-bit code (`sd_def32` is then 0).
+    const LONG: u64 = 1 << 53;
+    /// `sd_gran`: the limit counts pages.
+    const PAGES: u64 = 1 << 55;
+
+    /// `set_mem_segment` as every caller of the C uses it: a present 64-bit segment at base 0,
+    /// whose last page is number `limit` (its low 20 bits are kept), of type `type_`
+    /// (`SDT_MEM*`) and privilege `dpl`.
+    pub const fn long(limit: u32, type_: u8, dpl: u8) -> Self {
         Self(
             (limit as u64 & 0xffff)
-                | ((base & 0x00ff_ffff) << 16)
                 | ((type_ as u64 & 0x1f) << 40)
                 | ((dpl as u64 & 0x3) << 45)
-                | ((p as u64) << 47)
                 | (((limit >> 16) as u64 & 0xf) << 48)
-                | ((avl as u64) << 52)
-                | ((long as u64) << 53)
-                | ((def32 as u64) << 54)
-                | ((gran as u64) << 55)
-                | (((base >> 24) & 0xff) << 56),
+                | Self::PRESENT
+                | Self::LONG
+                | Self::PAGES,
         )
     }
 }
@@ -390,10 +390,16 @@ mod tests {
 
     #[test]
     fn descriptor_packing() {
-        // A 64-bit kernel code segment: base 0, limit 0xfffff, page granular, long.
-        let cs =
-            MemSegmentDescriptor::pack(0, 0xfffff, SDT_MEMERA, 0, true, false, true, false, true);
-        assert_eq!(cs.0, 0x00af_9b00_0000_ffff);
+        // The kernel's code and data, and a user's: base 0, page granular, long. A limit of more
+        // than 20 bits keeps the low ones, as the C's bit fields do.
+        for (limit, type_, dpl, word) in [
+            (0xf_ffff, SDT_MEMERA, 0, 0x00af_9b00_0000_ffff),
+            (0xf_ffff, SDT_MEMRWA, 0, 0x00af_9300_0000_ffff),
+            (0x7_fffe, SDT_MEMRWA, 3, 0x00a7_f300_0000_fffe),
+            (0x7fff_fffe, SDT_MEMERA, 3, 0x00af_fb00_0000_fffe),
+        ] {
+            assert_eq!(MemSegmentDescriptor::long(limit, type_, dpl).0, word);
+        }
         let gate = GateDescriptor::pack(0xffff_ffff_8010_2030, 0x08, 2, SDT_SYS386IGT, 0, true);
         assert_eq!(gate.lo & 0xffff, 0x2030);
         assert_eq!((gate.lo >> 16) & 0xffff, 0x08);
