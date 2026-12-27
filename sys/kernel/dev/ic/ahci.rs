@@ -136,8 +136,8 @@
 use alloc::boxed::Box;
 use core::cmp::max;
 
+use hal::cpu::barrier;
 use hal::cpu::intr::{IPL_BIO, splraise};
-use hal::cpu::start::barrier;
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;

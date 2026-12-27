@@ -198,6 +198,11 @@ pub(crate) fn cpu_wfi() {
     super::cpufunc::cpu_wfi();
 }
 
+/// `__asm volatile("dsb sy")` (`hal::cpu::barrier`).
+pub(crate) fn barrier() {
+    super::start::dsb_sy(false);
+}
+
 /// `READ_SPECIALREG(mpidr_el1)`: the executing CPU's Multiprocessor Affinity Register, the
 /// identifier the device tree's `/cpus` nodes and ACPI's MADT give it (`hal::cpu::hwid`).
 #[inline]

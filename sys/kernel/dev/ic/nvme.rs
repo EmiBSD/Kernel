@@ -371,7 +371,7 @@ impl Regs {
     /// `nvme_barrier(sc, o, l, f)`: a read and write barrier over the registers (arm64's
     /// `bus_space_barrier` is one `dsb sy` whatever the range).
     fn barrier() {
-        hal::cpu::start::barrier();
+        hal::cpu::barrier();
     }
 }
 

@@ -207,8 +207,8 @@ use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use core::{ptr, slice};
 
+use hal::cpu::barrier;
 use hal::cpu::intr::IPL_BIO;
-use hal::cpu::start::barrier;
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg, DmaSync};
 use hal::dev::mmio::{Mmio, RegBlock};
 use hal::ds::pin::project;

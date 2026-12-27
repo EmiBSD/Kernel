@@ -245,6 +245,11 @@ pub(crate) fn cpu_wfi() {
     core::hint::spin_loop();
 }
 
+/// `hal::cpu::barrier` of the host double: a fence.
+pub(crate) fn barrier() {
+    super::start::dsb_sy(false);
+}
+
 /// `MPIDR_EL1` of the host double: the value the calling thread's test set ([`set_hwid`]).
 #[inline]
 pub(crate) fn hwid() -> u64 {

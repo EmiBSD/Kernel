@@ -3997,7 +3997,7 @@ fn em_flush_tx_ring(sc: &EmCore, que: &EmQueue, tx: &mut EmTx) {
     );
 
     // flush descriptors to memory before notifying the HW
-    hal::cpu::start::barrier();
+    hal::cpu::barrier();
 
     head += 1;
     if head == sc.sc_tx_slots {
@@ -4006,7 +4006,7 @@ fn em_flush_tx_ring(sc: &EmCore, que: &EmQueue, tx: &mut EmTx) {
     tx.head = head;
 
     em_write_reg(regs, e1000_tdt(me), head);
-    hal::cpu::start::barrier();
+    hal::cpu::barrier();
     usec_delay(250);
 }
 

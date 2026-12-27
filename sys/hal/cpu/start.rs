@@ -236,11 +236,6 @@ pub fn stops_after_go() -> bool {
     crate::boot::zone(crate::boot::Zone::ApGo)
 }
 
-/// `__asm volatile("dsb sy")`: the caller's stores complete before anything after it.
-pub fn barrier() {
-    machine::dsb_sy(false);
-}
-
 /// Whether `core` is claimed (started, or being started): `set_current` refuses to install
 /// it.
 pub(crate) fn claimed(core: &CpuCore) -> bool {

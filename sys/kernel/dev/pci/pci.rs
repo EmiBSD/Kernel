@@ -144,7 +144,7 @@
 //!   `pci_msix_table_unmap` is the mapping handed back to `km::unmap_device` by its callers,
 //!   the table's size being the mapping's own.
 //! - `bus_space_barrier(.., BUS_SPACE_BARRIER_WRITE)` around a table entry's unmask is
-//!   `hal::cpu::start::barrier`, the full system barrier arm64's C has there (`dsb sy`).
+//!   `hal::cpu::barrier`, the full system barrier arm64's C has there (`dsb sy`).
 //! - N10.2: `pci_msi_enable`, `pci_msix_enable` and `pci_msix_table_map` came here from
 //!   arm64's `pci_machdep`: amd64 programs a function's MSI and MSI-X with the same writes
 //!   (its `msi_addroute` and `msix_addroute`, `arch/amd64/pci/pci_machdep.c`, whose message
@@ -1494,9 +1494,9 @@ pub fn pci_resume_msix(pc: &dyn PciChipset, tag: Pcitag, mc: Pcireg, pd: &PciDev
         memh.write_at::<u32>(pci_msix_md(i), v.mv_md);
         // bus_space_barrier(BUS_SPACE_BARRIER_WRITE): arm64's is `dsb sy`. Later work: a
         // write barrier of `Mmio` itself, so the map's owner orders its own writes.
-        hal::cpu::start::barrier();
+        hal::cpu::barrier();
         memh.write_at::<u32>(pci_msix_vc(i), v.mv_vc);
-        hal::cpu::start::barrier();
+        hal::cpu::barrier();
     }
 
     km::unmap_device(memh);
@@ -1564,7 +1564,7 @@ pub fn pci_msix_enable(pc: &dyn PciChipset, tag: Pcitag, vec: u32, addr: u64, da
     memh.write_at::<u32>(pci_msix_mau32(vec), (addr >> 32) as u32);
     memh.write_at::<u32>(pci_msix_md(vec), data);
     // bus_space_barrier(BUS_SPACE_BARRIER_WRITE).
-    hal::cpu::start::barrier();
+    hal::cpu::barrier();
     let ctrl = memh.read_at::<u32>(pci_msix_vc(vec));
     memh.write_at::<u32>(pci_msix_vc(vec), ctrl & !PCI_MSIX_VC_MASK);
 

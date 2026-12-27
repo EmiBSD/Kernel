@@ -29832,7 +29832,7 @@ status = "redesigned"
 notes = "N4.5a: curcpu()'s TPIDR_EL1 read as hal::cpu's arm64 backend (the core at the head of the cpu_info the register names), installed by set_current on the boot CPU (initarm), written by the entry code on a secondary CPU (the module's premise); N7.2c c2: cpu_wfi, hal::cpu::cpu_wfi's machine half"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::cpu_rnd_messybits"
-native = ["sys/kernel/dev/rnd.rs::cpu_rnd_messybits"]
+native = ["sys/kernel/dev/arm64/cpu.rs::rnd_messybits"]
 kind = "moved"
 
 [[module.fn]]
@@ -32108,7 +32108,7 @@ reason = "a frame buffer's copies are hal::dev::fb::FrameBuf's; no other driver 
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::bus_space_barrier"
-native = ["sys/hal/cpu/start.rs::barrier"]
+native = ["sys/hal/cpu/curcpu.rs::barrier"]
 kind = "merged"
 
 [[module]]
