@@ -398,7 +398,7 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --expect "EmiBSD 8.0 (GENERIC) #" --expect "Arica" \
         --expect "real mem  = " --expect "avail mem = " --expect "selftest: pmap kernel mapping ok" \
         --expect "selftest: malloc/pool stress ok" --expect "selftest: mbufs ok" \
-        --expect "selftest: buffer cache ok" --expect "selftest: pager map ok" \
+        --expect "selftest: faults that come back ok" --expect "selftest: buffer cache ok" --expect "selftest: pager map ok" \
         --expect "mainbus0 at root" --expect "{{gic_attach}}" \
         --expect "agtimer0 at mainbus0: " --expect "selftest: bus_dma ok" \
         --expect "efi0 at mainbus0: UEFI 2." --expect "efi0: EDK II rev 0x" \

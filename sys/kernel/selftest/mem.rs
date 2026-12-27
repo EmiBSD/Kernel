@@ -156,6 +156,7 @@ pub fn pmap_kernel_mapping() {
 /// The faults that the kernel goes on from: ddb's read of a kernel address with nothing behind it,
 /// and the copies to and from a user address that is not mapped, or that is not a user's. Each
 /// comes back with its error; ddb's read of memory that is there comes back with the word.
+/// The recovery is kept in the running thread's pcb, so `main` calls it once process 0 has its own.
 #[cfg(target_os = "none")]
 pub fn faults_come_back() {
     static WORD: AtomicU64 = AtomicU64::new(PATTERN);

@@ -318,8 +318,6 @@ fn main() -> ! {
         #[cfg(target_os = "none")]
         crate::selftest::mem::pmap_kernel_mapping();
         crate::selftest::mem::malloc_pool_stress();
-        #[cfg(target_os = "none")]
-        crate::selftest::mem::faults_come_back();
         if crate::selftest::trap_requested() {
             crate::selftest::dev::trap_bad_access();
         }
@@ -449,6 +447,9 @@ fn main() -> ! {
     crate::kassert!(prev.is_none()); // process 0 had none
 
     hal::cpu::thread::boot_uarea(pin_static(p)); // XXX (hal's proc0 u-area, E4)
+    // A copy's recovery is the running thread's, which exists on every machine from here on.
+    #[cfg(all(feature = "qemu", target_os = "none"))]
+    crate::selftest::mem::faults_come_back();
 
     // Charge root for one process.
     crate::proc::chgproccnt::<Kern>(0, 1);

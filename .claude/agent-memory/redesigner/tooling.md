@@ -1036,3 +1036,4 @@ metadata:
 - (N10.4.3) `just cargo xtask smoke ... --send 'a b'` loses the quotes (the recipe splits them) and an unquoted `>` of `ddb{0}> ` makes a file: run `target/debug/xtask` itself, with `EMIBSD_LLVM_BIN=$(just --evaluate devtools_llvm_bin_amd64)` when it makes an image.
 - (N10.4.3) The guard hook refuses a command that both reads `reference/` and writes anywhere: a grep of the C is a call of its own.
 - (N10.4.3) An `[[extra]]` with `upstream` needs every leading comment of the C before its first code that names an author, the module's description too: `lz check` says which notice is missing.
+- (N10.4.3) TaskStop on a script that holds the machine lock leaves the lock behind, and a removal in a command with zsh-only syntax is denied whole and may not be sent again: release a lock in a plain `rm FILE && rmdir DIR` command of its own, or trap EXIT in the script.
