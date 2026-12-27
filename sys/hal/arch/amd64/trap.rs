@@ -147,7 +147,7 @@ use super::start::BOOTSTACK_SIZE;
 use super::switch::with_curpcb;
 use crate::assert::hal_panic;
 use crate::cpu::thread::with_current_slot;
-use crate::cpu::trap::{DbRecovery, ExecSeed, FaultSource, db_call_recovery};
+use crate::cpu::trap::{DbCallToken, DbRecovery, ExecSeed, FaultSource, db_call_recovery};
 use crate::cpu::{MAXCPUS, cpu_number, curcpu};
 use crate::panic::{DEPTH_MAX, fault};
 use crate::vm::param::trunc_page;
@@ -686,16 +686,49 @@ global_asm!(
     "    ret",
     "    lfence",
     ".size hal_db_fault, . - hal_db_fault",
-    // hal_db_peek(addr): the word at `addr`, one load (ddb's read, called only through
-    // hal_db_call, so a fault in the load is recovered there).
+    // hal_db_peek(addr, size): the `size` bytes at `addr` (1, 2, 4, and 8 for any other), one load;
+    // hal_db_poke(addr, size, value): the low `size` bytes of `value` at `addr`, one store. ddb's
+    // accesses, called only through hal_db_call, so a fault in one is recovered there.
     ".balign 16",
     ".globl hal_db_peek",
     ".type hal_db_peek, @function",
     "hal_db_peek:",
+    "    cmp rsi, 1",
+    "    je 1f",
+    "    cmp rsi, 2",
+    "    je 2f",
+    "    cmp rsi, 4",
+    "    je 4f",
     "    mov rax, [rdi]",
+    "    ret",
+    "1:  movzx eax, byte ptr [rdi]",
+    "    ret",
+    "2:  movzx eax, word ptr [rdi]",
+    "    ret",
+    "4:  mov eax, [rdi]",
     "    ret",
     "    lfence",
     ".size hal_db_peek, . - hal_db_peek",
+    ".balign 16",
+    ".globl hal_db_poke",
+    ".type hal_db_poke, @function",
+    "hal_db_poke:",
+    "    cmp rsi, 1",
+    "    je 1f",
+    "    cmp rsi, 2",
+    "    je 2f",
+    "    cmp rsi, 4",
+    "    je 4f",
+    "    mov [rdi], rdx",
+    "    ret",
+    "1:  mov [rdi], dl",
+    "    ret",
+    "2:  mov [rdi], dx",
+    "    ret",
+    "4:  mov [rdi], edx",
+    "    ret",
+    "    lfence",
+    ".size hal_db_poke, . - hal_db_poke",
     db_link = const offset_of!(Pcb, db_link),
     pcb_onfault = const offset_of!(Pcb, pcb_onfault),
 );
@@ -709,23 +742,27 @@ global_asm!(
 // the target only with the stack pointer at that frame, which it found linked in the running
 // thread's pcb above the fault, at the call's depth. The kernel is softfloat and keeps nothing in
 // the vector registers. The caller-saved registers are dead across the call, as an `extern "C"`
-// call says. The call site states what its arguments must be. `hal_db_fault` and `hal_db_peek`
-// are declared for their addresses only and never called from Rust.
+// call says. The call site states what its arguments must be. The other three are declared for
+// their addresses only and never called from Rust.
 unsafe extern "C" {
     /// The trampoline above: `fn_va(args[0], .., args[9])` with the checkpoint taken.
     fn hal_db_call(fn_va: u64, args: *const u64, pcb: *const ()) -> DbCallResult;
     /// The trampoline's fault target; its address only.
     fn hal_db_fault();
-    /// ddb's one-word read; its address only, called by the trampoline.
+    /// ddb's read; its address only, called by the trampoline.
     fn hal_db_peek();
+    /// ddb's write; its address only, called by the trampoline.
+    fn hal_db_poke();
 }
 
-/// ddb's `call` (`hal::cpu::trap::DbCallToken::call`) and its read ([`peek_recoverable`]): the
+/// ddb's `call` (`hal::cpu::trap::DbCallToken::call`) and its accesses ([`db_load`], [`db_store`],
+/// [`peek_recoverable`]): the
 /// function at `fn_va` called with `args` (ten `long`s, as the C's `db_fncall`), its value
 /// returned; a fault in it that the trap recovers into the trampoline's target
 /// ([`onfault_target`], at the depth the call started at) ends the call with [`Faulted`] instead
 /// of a panic. The running thread's previous `pcb_onfault` and call depth are put back on both
-/// ways. Its two callers are the only ones: `fn_va` is the operator's address or `hal_db_peek`'s.
+/// ways. Its callers are the only ones: `fn_va` is the operator's address or one of this file's
+/// two functions.
 pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Faulted> {
     let idepth = curcpu().idepth();
     with_curpcb(|pcb| {
@@ -737,14 +774,16 @@ pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Fa
             )
         });
         let at = pcb.map_or(ptr::null(), |pcb| ptr::from_ref(pcb).cast::<()>());
-        // SAFETY: `fn_va` is one of two (this function's two callers, both reached only through
+        // SAFETY: `fn_va` is one of three (this function's callers, all reached only through
         // the `DbCallToken`, whose one holder is ddb). Either the address the debugger's operator
         // typed (`db_fncall`, ddb's `call`): the C calls it as a function of ten `long`s, and
         // whether it names one, and what that function does, is the operator's (the token's
-        // contract, `sys/hal/mem/trust.rs`). Or `hal_db_peek`, hal's own function of one
-        // argument: the address ddb reads, which the contract leaves to ddb; the load reads the
-        // word into a register, never as a Rust object, and a page that is not mapped is a fault
-        // recovered below. `args` is ten words, borrowed for the call, which the trampoline only
+        // contract, `sys/hal/mem/trust.rs`). Or `hal_db_peek`, hal's own function of the
+        // address ddb reads, which the contract leaves to ddb, and a size; the load reads the
+        // bytes into a register, never as a Rust object, and a page that is not mapped is a fault
+        // recovered below. Or `hal_db_poke`, the same with a value that it stores: the operator's
+        // address again (`write`), whose memory is as much the operator's as what a called
+        // function writes. `args` is ten words, borrowed for the call, which the trampoline only
         // reads. `at` is null or the running thread's pcb, alive for the call (`with_curpcb`; the
         // thread does not end inside a debugger's command), whose two members the trampoline
         // writes are cells. The trampoline links its checkpoint before it arms the target, and
@@ -755,7 +794,7 @@ pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Fa
         // function pushed below the trampoline's (the operator's choice, as the C's `longjmp`
         // abandons them; their locks and levels stay as the fault left them, and their
         // destructors never run); no frame of the debugger is among them, since the debugger
-        // never runs with a recovery armed ([`unarmed`]); `hal_db_peek` pushes none.
+        // never runs with a recovery armed ([`unarmed`]); hal's two functions push none.
         let r = unsafe { hal_db_call(fn_va as u64, args.as_ptr(), at) };
         let recorded = pcb
             .zip(previous)
@@ -781,9 +820,28 @@ pub(crate) fn call_recoverable(fn_va: usize, args: &[u64; 10]) -> Result<u64, Fa
 /// through [`call_recoverable`], so a fault in the load comes back as [`Faulted`], as the C's
 /// `db_read_bytes` fault comes back through `db_recover`.
 pub(crate) fn peek_recoverable(addr: usize) -> Result<u64, Faulted> {
-    let mut args = [0u64; 10];
-    args[0] = addr as u64;
-    call_recoverable(hal_db_peek as *const () as usize, &args)
+    access(hal_db_peek, addr, size_of::<u64>(), 0)
+}
+
+/// ddb's read (`db_read_bytes`): the `size` bytes at `addr` by one load, of 8 bytes when `size` is
+/// none of 1, 2 and 4. The address is one that ddb reads, by the token's contract, and a fault
+/// comes back.
+pub fn db_load(_token: &DbCallToken, addr: usize, size: usize) -> Result<u64, Faulted> {
+    access(hal_db_peek, addr, size, 0)
+}
+
+/// ddb's write (`db_write_bytes`): the low `size` bytes of `value` at `addr` by one store, as
+/// [`db_load`] reads them. The address is one that the operator typed after `write`, by the token's
+/// contract. The kernel's text faults: it is `pmap::write_text`'s.
+pub fn db_store(_token: &DbCallToken, addr: usize, size: usize, value: u64) -> Result<(), Faulted> {
+    access(hal_db_poke, addr, size, value).map(|_| ())
+}
+
+/// `f`, one of `hal_db_peek` and `hal_db_poke`, of `addr`, `size` and `value`, run through
+/// [`call_recoverable`].
+fn access(f: unsafe extern "C" fn(), addr: usize, size: usize, value: u64) -> Result<u64, Faulted> {
+    let args = [addr as u64, size as u64, value, 0, 0, 0, 0, 0, 0, 0];
+    call_recoverable(f as *const () as usize, &args)
 }
 
 /// The end of a debugger's step: nothing on amd64. The trap flag that `db_set_single_step` sets

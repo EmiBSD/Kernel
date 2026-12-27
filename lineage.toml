@@ -176,7 +176,7 @@ rust = "sys/hal/arch/amd64/pmap/backend.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs", "sys/arch/amd64/include/pmap.rs"]
 status = "redesigned"
-notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams; N10.4.3: remove_guard, the page under a kernel stack unmapped"
+notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams; N10.4.3: remove_guard, the page under a kernel stack unmapped; is_text and write_text, ddb's window onto a page of the kernel's text"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::NORMAL_PDES"
@@ -1396,7 +1396,7 @@ rust = "sys/hal/arch/amd64/fault.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: a kernel fault as data, with the C's trap names"
+notes = "N10.4.1: a kernel fault as data, with the C's trap names; N10.4.3: the trap's line for ddb (db_printtrap) and Faulted's text"
 
 [[module]]
 rust = "sys/hal/arch/amd64/sigcode.rs"
@@ -1446,7 +1446,7 @@ rust = "sys/hal/arch/amd64/trap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen"
+notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/usertrap.rs"
@@ -1479,7 +1479,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/qemu.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map"
+notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map; N10.4.3: probe_word of any address, whose fault is the kernel's"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/sig.rs"
@@ -2083,7 +2083,7 @@ rust = "sys/kernel/ddb/arm64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the registers as variables, the machine command table, db_enter; the MDSCR single step is hal since the first commit of N9.11b; N10.3: the debugger IPI sender (db_send_ipi); the CPUs turns and the commands are ddb/cpus.rs"
+notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the registers as variables, the machine command table, db_enter; the MDSCR single step is hal since the first commit of N9.11b; N10.3: the debugger IPI sender (db_send_ipi); the CPUs turns and the commands are ddb/cpus.rs; N10.4.3: db_ktrap's session is cpus.rs's; db_read_bytes and db_write_bytes are visible stubs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_REGS"
@@ -2095,7 +2095,7 @@ rust = "sys/kernel/ddb/cpus.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "N10.3: the CPUs turns in the debugger (DbCpus), the machine commands and the debugger IPI entry with its mark, out of ddb/arm64/interface.rs for every machine, which gives the IPI (ddb::machine::db_send_ipi)"
+notes = "N10.3: the CPUs turns in the debugger (DbCpus), the machine commands and the debugger IPI entry with its mark, out of ddb/arm64/interface.rs for every machine, which gives the IPI (ddb::machine::db_send_ipi); N10.4.3: the session of a trap (db_ktrap_session, db_ktrap_inddb), out of ddb/arm64/interface.rs for both machines"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_MP_MUTEX"
@@ -2161,7 +2161,7 @@ notes = "N9.11b: db_stack_trace_print from a frame or from the debugger register
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_trace.rs::db_get_value"
-native = ["sys/kernel/ddb/command.rs::db_get_value"]
+native = ["sys/kernel/ddb/access.rs::db_get_value"]
 kind = "merged"
 
 [[module]]
@@ -5097,12 +5097,18 @@ lz = ["sys/crypto/xform_ipcomp.rs"]
 status = "adapted"
 adapted_by = ["sys/lib/libz/base/zlib.rs", "sys/lib/libz/inflate/inflate.rs", "sys/lib/libz/deflate/deflate.rs"]
 
+[[extra]]
+rust = "sys/kernel/ddb/access.rs"
+crate = "kernel"
+reason = "db_access.c, which LZ never ported: db_get_value and db_put_value over the machine's db_read_bytes and db_write_bytes"
+upstream = ["sys/ddb/db_access.c"]
+
 [[module]]
 rust = "sys/kernel/ddb/command.rs"
 crate = "kernel"
 lz = ["sys/ddb/db_command.rs"]
 status = "redesigned"
-notes = "N9.11b: the command tables (static rows, DbRow over the DbCommand trait), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken"
+notes = "N9.11b: the command tables (static rows, DbRow over the DbCommand trait), db_command, the loop, call, boot, dmesg, trace, show registers and write; the 33 commands whose code is not ported stay visible stubs; the printers of an operator address read it through hal::mem::peek; db_call_token, the one hal::cpu::trap::DbCallToken; N10.4.3: db_get_value and db_put_value are access.rs's, and db_probe is the self-test's read"
 license = "Mach notice"
 
 [[module.fn]]
@@ -5176,6 +5182,16 @@ lz = "sys/ddb/db_command.rs::DbFncallFn"
 native = []
 kind = "dropped"
 reason = "U28: the type db_fncall transmuted the operator's address into; the call goes through hal::cpu::trap::DbCallToken::call, which calls the address with the same ten words, so nothing casts it any more (userland sees no difference)"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_get_value"
+native = ["sys/kernel/ddb/access.rs::db_get_value"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/ddb/db_command.rs::db_put_value"
+native = ["sys/kernel/ddb/access.rs::db_put_value"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/ddb/expr.rs"
@@ -27815,7 +27831,7 @@ crate = "kernel"
 lz = ["sys/kern/selftest.rs"]
 status = "redesigned"
 license = "none"
-notes = "N9.13: the memory checks of the boot (pmap_kernel_mapping, malloc_pool_stress, buffer_cache, pager_map, mbuf_chains, pmap_reuse); mod.rs holds the preset and the requests, sched.rs, time.rs, dev.rs and net.rs the other checks"
+notes = "N9.13: the memory checks of the boot (pmap_kernel_mapping, malloc_pool_stress, buffer_cache, pager_map, mbuf_chains, pmap_reuse); mod.rs holds the preset and the requests, sched.rs, time.rs, dev.rs and net.rs the other checks; N10.4.3: faults_come_back, ddb's read and the user copies of addresses that are not mapped"
 
 [[module]]
 rust = "sys/kernel/selftest/mod.rs"
@@ -52619,7 +52635,7 @@ rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
@@ -52649,21 +52665,27 @@ rust = "sys/kernel/ddb/amd64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/db_interface.rs", "sys/arch/amd64/amd64/db_trace.rs"]
 status = "redesigned"
-notes = "N10.4.1: ddb's registers and db_enter; the debugger's machine half is N10.4.3's, a visible gap; the frozen file keeps the rest"
+notes = "N10.4.1: ddb's registers and db_enter; N10.4.3: db_ktrap (ddb.panic, the NMI without the debugger IPI's mark), machine sysregs and the machine's commands; machine acpi is N10.4.5's, the debugger IPI N10.4.15's"
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/include/db_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: db_machdep.h: the registers of a trap as DbRegs, the breakpoint and the instructions ddb steps over; the frozen file keeps the rest"
+notes = "N10.4.1: db_machdep.h: the registers of a trap as DbRegs, the breakpoint and the instructions ddb steps over; N10.4.3: DbRegs's stack pointer and argument registers, cs and ss masked"
+
+[[extra]]
+rust = "sys/kernel/ddb/amd64/memrw.rs"
+crate = "kernel"
+reason = "amd64's db_memrw.c, which LZ never ported: ddb's reads and writes of memory, the kernel's text through hal's window"
+upstream = ["sys/arch/amd64/amd64/db_memrw.c"]
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/trace.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/db_trace.rs"]
 status = "redesigned"
-notes = "N10.4.1: the stack trace, a visible gap until N10.4.3; the frozen file keeps the rest"
+notes = "N10.4.3: db_stack_trace_print whole: from ddb's registers, a frame or an address, the function that has no frame yet, the walk through trap frames; no symbols, so addresses"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpi_machdep.rs"

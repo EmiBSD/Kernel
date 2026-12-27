@@ -103,7 +103,8 @@
 //!   then panics; the C recovers it through `db_recover`). `trace ADDR` (its own deviation) and
 //!   the printers of an address the operator typed (`show mbuf`, `socket`, `route`: `peek.rs`)
 //!   read through the same checkpoint (`DbCallToken::peek`); faults in other commands are not
-//!   recovered: `x` and `w` do not read memory (`db_get_value`/`db_put_value` not ported).
+//!   recovered: `x` does not read memory, and `w` and `*` do on amd64 alone, through the same
+//!   checkpoint (`access.rs`).
 //! - N4.2 (`kernel::proc`): `show proc /t` answers "kernel lock in use" when ddb stopped its
 //!   CPU in the middle of a change under the kernel lock (the tid hash opens only through the
 //!   lock's reader).
@@ -129,9 +130,8 @@
 //!   `all mounts`, `all vnodes`, `all bufs`), the `uvm` ones (`map`, `object`, `page`,
 //!   `swap`), `malloc`, `extents`, `bcstats`. `WITNESS` is not configured: its commands are
 //!   left out, as the C's `#ifdef` does.
-//! - `db_access.c`, `db_sym.c` and `db_examine.c` are not ported: [`db_get_value`],
-//!   [`db_put_value`], [`db_printsym`] and [`db_print_loc_and_inst`] are visible stand-ins
-//!   (the first two fail the command, the last two print the address as a number);
+//! - `db_sym.c` and `db_examine.c` are not ported: [`db_printsym`] and
+//!   [`db_print_loc_and_inst`] are visible stand-ins, which print the address as a number;
 //!   `db_find_xtrn_sym_and_offset` finds no symbol, as the C does with an empty table.
 //! - `db_fncall` refuses the address 0 ("Bad function"); any other
 //!   address is called as C does, with ten `long` arguments.
@@ -161,6 +161,7 @@ use sysdefs::proc::reboot::{
     RB_AUTOBOOT, RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
 
+use super::access::{db_get_value, db_put_value};
 use super::expr::db_expression;
 use super::lex::tokens::{tCOMMA, tEOL, tEXCL, tIDENT, tLPAREN, tRPAREN, tSLASH};
 use super::lex::{
@@ -597,7 +598,7 @@ fn db_peeked(
 }
 
 /// A fault of what a command called or read, recovered: the C's lines, then its `db_error`.
-fn db_faulted(ddb: &Ddb, fault: Faulted) -> DbError {
+pub(super) fn db_faulted(ddb: &Ddb, fault: Faulted) -> DbError {
     db_printf(ddb, format_args!("{fault}"));
     db_error(ddb, Some("Faulted in DDB; continuing...\n"))
 }
@@ -995,6 +996,13 @@ pub fn db_call_take() {
     let _ = db_call_token();
 }
 
+/// The word at `addr` as ddb reads one, `None` when the read faults: the boot's self-test of the
+/// recovery (`kernel::selftest::mem::faults_come_back`), which gives an address of its own.
+#[cfg(all(feature = "qemu", target_os = "none"))]
+pub(crate) fn db_probe(addr: usize) -> Option<u64> {
+    db_call_token().peek(addr).ok()
+}
+
 /// The token [`db_call_take`] stored at boot (the host tests, which have no boot, take it
 /// here): `call`'s, the trace's and the reads'.
 pub(super) fn db_call_token() -> &'static DbCallToken {
@@ -1222,31 +1230,8 @@ fn db_write_cmd(ddb: &Ddb, address: DbExpr, _: bool, _: DbExpr, modif: &[u8]) ->
     db_skip_to_eol(ddb)
 }
 
-// Stand-ins for the ddb files that are not ported yet (db_access.c, db_sym.c, db_examine.c).
-// Each is a visible stub: it reports the gap, and fails the command where the C would have
-// read or written memory.
-
-/// `db_get_value` (`db_access.c`): reads `size` bytes at `addr`. Not ported: fails the
-/// command.
-pub fn db_get_value(ddb: &Ddb, addr: usize, size: usize, is_signed: bool) -> DbResult<DbExpr> {
-    let _ = (addr, size, is_signed);
-    let _ = unported!("db_get_value (db_access.c)");
-    Err(db_error(
-        ddb,
-        Some("db_get_value: memory access is not ported\n"),
-    ))
-}
-
-/// `db_put_value` (`db_access.c`): writes `size` bytes of `value` at `addr`. Not ported:
-/// fails the command.
-fn db_put_value(ddb: &Ddb, addr: usize, size: usize, value: DbExpr) -> DbResult {
-    let _ = (addr, size, value);
-    let _ = unported!("db_put_value (db_access.c)");
-    Err(db_error(
-        ddb,
-        Some("db_put_value: memory access is not ported\n"),
-    ))
-}
+// Stand-ins for the ddb files that are not ported yet (db_sym.c, db_examine.c). Each is a visible
+// stub: it reports the gap.
 
 /// `db_printsym(off, DB_STGY_ANY, db_printf)` (`db_sym.c`): the symbol for `off`. Not ported: no
 /// symbol table, so the address as a number, as the C prints an address without a symbol.

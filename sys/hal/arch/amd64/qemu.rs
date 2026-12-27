@@ -31,9 +31,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::cpufunc;
 use super::pio::{inb, outb};
-use crate::assert::hal_panic;
 use crate::cpu::qemu::probe_allowed;
-use crate::vm::pmap::direct_unmap;
 use sysdefs::base::types::Vaddr;
 
 /// The port xtask gives the device (`-device isa-debug-exit,iobase=0xf4,iosize=0x04`).
@@ -126,28 +124,35 @@ pub(crate) fn write_window(va: usize, word: u32) {
 }
 
 /// The eight bytes at `va`, read by one load instruction, for `hal::cpu::qemu`'s `phys_word` and
-/// `fault_read`. `None` when `va` is not a multiple of eight. `phys_word`'s are in the direct map,
-/// where no load faults; `fault_read`'s are not mapped, and wait for the trap that serves one.
+/// `fault_read`, whose checks are its premise: `va` is either inside the direct map or a kernel
+/// address that nothing is mapped at. `None` when it is not a multiple of eight or is in the device
+/// window (`probe_allowed`).
 pub(crate) fn probe_word(va: usize) -> Option<u64> {
     if !probe_allowed(Vaddr::new(va)) {
         return None;
     }
-    if direct_unmap(Vaddr::new(va)).is_none() {
-        hal_panic(format_args!(
-            "amd64 gap N10.4.3: the self-tests' load at {va:#x}"
-        ));
-    }
     let v: u64;
     // SAFETY: the load is the machine's, not a Rust access: it makes no reference, asserts nothing
-    // about the bytes' type or initialisation, and what it returns is only a number. `va` is in the
-    // direct map (checked above), which `start.S` and the bootstrap mapped and nothing unmaps, and
-    // the whole word is, since a page's end is a multiple of eight: it does not fault. An aligned
-    // `mov` of eight bytes is atomic, so a store to the word by another CPU, or by code that holds
-    // a `&mut` to it, gives the old or the new word and nothing else. The caller asks for managed
-    // pages alone (`kernel::selftest::mem`'s `read_phys`); for one that does not, a hole of a
-    // gigabyte that has memory answers whatever the bus gives, still a number. It writes nothing
-    // (`readonly`; without `pure`, so it is made even if the value goes unused), uses no stack and
-    // leaves the flags alone.
+    // about the bytes' type or initialisation, and what it returns is only a number. An aligned
+    // `mov` of eight bytes (checked above) is atomic, so a store to the word by another CPU, or by
+    // code that holds a `&mut` to it, gives the old or the new word and nothing else.
+    //
+    // In the direct map (`phys_word`: `direct_unmap` gives the address back) the mapping is never
+    // taken down, and the whole word is in it, since a page's end is a multiple of eight. The
+    // caller asks for managed pages alone (`kernel::selftest::mem`'s `read_phys`); for one that
+    // does not, a hole of a gigabyte that has memory answers whatever the bus gives, still a
+    // number.
+    //
+    // At a kernel address the pmap does not translate (`fault_read`: `extract` found none just
+    // before) the load is a page fault: the trap serves it if it is pageable kernel memory, as any
+    // first touch of it, and `panic(9)`s if not, so no value is made up. That nobody maps the
+    // address between `extract` and the load is its owner's: the caller reserved it
+    // (`km_alloc(kv_any, kp_none)`), and a holder of the kernel's mapping token enters pages only
+    // at addresses it owns (`KernelMapper`'s contract). For a caller that broke this the load
+    // would return a word of the page mapped meanwhile, still only a number.
+    //
+    // It writes nothing (`readonly`; without `pure`, so it is made even if the value goes unused),
+    // uses no stack and leaves the flags alone.
     unsafe {
         asm!(
             "mov {v}, qword ptr [{a}]",

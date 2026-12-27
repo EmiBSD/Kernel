@@ -29,7 +29,7 @@
 //! write (`arch/amd64/qemu.rs`). Nothing in the name or the type says semihosting: both
 //! machines share this boundary.
 //!
-//! [`TlbWindow`] (feature `qemu`, N7.2c c2; amd64's loads and stores are gaps of N10.4) is the kernel's self-check of the
+//! [`TlbWindow`] (feature `qemu`, N7.2c c2) is the kernel's self-check of the
 //! secondary CPUs' TLB shootdown (`kernel::dev::arm64::cpu`'s `selfcheck`, LZ's M11a exit
 //! criterion, not OpenBSD's): a page of kernel space mapped to one of two pages, read by a
 //! secondary CPU while the boot CPU moves it to the other, so the second read sees the new

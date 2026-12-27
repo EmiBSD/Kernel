@@ -174,7 +174,7 @@ bi_size_ok:
 	/*
 	 * Setup temporary #VC trap handler, in case we are running
 	 * on an AMD CPU in SEV-ES guest mode.  The kernel's own IDT
-	 * replaces it (N10.4.3).
+	 * replaces it (gdt.rs).
 	 */
 	movl	$early_idt - {KERNBASE}, %ecx
 	movl	${T_VC}, %edx

@@ -131,20 +131,21 @@
 //! mode with the direct map of the first 4 GB, copied boot(8)'s argument list and refused a
 //! loader that is not boot(8) ("invalid /boot", "boot args too big"). Then [`init_x86_64`]: the
 //! CPU's record, the message buffer, the I/O ports, the page size, the argument list, the console,
-//! the boot banner, the memory ([`memory`]). What comes after it, the descriptor tables and the
-//! interrupts, is the next steps'.
+//! the boot banner, the memory ([`memory`]). The descriptor tables are `hal`'s, loaded before
+//! all that; the interrupts are the next steps'.
 //!
 //! ## Deviations
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it; the first, which
 //!   the C does before the console, are said after it. `cpu_set_vendor`, `cpu_init_msrs` and
 //!   `cpu_init_extents`, which gives the clusters to the extent of the machine's addresses
 //!   (N10.4.5); `i8254_startclock` (N10.4.8); the bounce buffer of a crash dump, taken from the
-//!   memory under 4 GB when there is more (N10.4.10); the descriptor tables, `cpu_init_idt` and
-//!   `ddb_init` (N10.4.3); `fpuinit` (N10.4.6); `intr_default_setup`, `softintr_init` and the first
+//!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`, `softintr_init` and the first
 //!   `intr_enable` (N10.4.7).
 //! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode and `cpu_tsx_disable` N10.4.5's, its
-//!   pages for user mode's page tables N10.4.3's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
+//!   pages that user mode's page tables share with the kernel, on a CPU with Meltdown
+//!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
 //!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
+//! - `ddb_init` (the symbols that boot(8) loads) is not ported, as on arm64.
 //! - `early_pte_pages`, the three pages that the C keeps at `first_avail` for efifb's first mapping
 //!   of the screen, are not kept: they are free memory. The console on the firmware's screen, which
 //!   maps it in `cninit`, before [`memory`], takes its own (N10.6.2).
@@ -320,10 +321,10 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 
     memory(&args);
 
-    let _ = unported!("amd64 gap N10.4.3: the GDT, the IDT, cpu_init_idt and ddb_init");
     let _ = unported!("amd64 gap N10.4.7: intr_default_setup, softintr_init, intr_enable");
     let _ = unported!("amd64 gap N10.4.6: fpuinit");
 
+    // ddb_init(): the symbols that boot(8) loads are not read (see the module's deviations).
     if BOOTHOWTO.load(Ordering::Relaxed) & RB_KDB != 0 {
         crate::ddb::machine::db_enter();
     }
@@ -539,7 +540,9 @@ pub fn cpu_startup() {
     mallocok();
 
     let _ = unported!("amd64 gap N10.4.5: cpu_ucode_setup, cpu_ucode_apply and cpu_tsx_disable");
-    let _ = unported!("amd64 gap N10.4.3: enter_shared_special_pages and cpu_enter_pages");
+    // enter_shared_special_pages() and cpu_enter_pages(): the TSS has its stacks and its empty I/O
+    // map since `hal` loaded it; what is left is the pages that user mode's tables would share.
+    let _ = unported!("amd64 gap N10.7: pmap_enter_special, for a CPU with Meltdown");
     // HIBERNATE: not configured.
 }
 

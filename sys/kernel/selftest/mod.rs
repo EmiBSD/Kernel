@@ -28,7 +28,7 @@
 //!
 //! | File | Checks |
 //! |---|---|
-//! | [`mem`] | the kernel pmap, malloc(9) and pool(9), mappings used again, the buffer cache, the pager map, the mbuf pools |
+//! | [`mem`] | the kernel pmap, the faults that the kernel goes on from, malloc(9) and pool(9), mappings used again, the buffer cache, the pager map, the mbuf pools |
 //! | [`sched`] | threads that hand each other a turn, the CPUs that run, the task queues, the pools and uvm under every CPU (`mpstress`) |
 //! | [`time`] | `hz`, a timeout, each CPU's clock interrupt |
 //! | [`dev`] | a fatal kernel fault, the console's tty and its receive interrupt |

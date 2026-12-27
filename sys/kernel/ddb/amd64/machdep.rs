@@ -48,31 +48,20 @@
 //! Upstream: sys/arch/amd64/include/db_machdep.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/include/db_machdep.rs@e8249449d905
 //!
-//! ## Deviations
-//! - A watchpoint is a debug trap whose code, the low bits of `%dr6`, names one. The shared
-//!   debugger passes no code, so a debug trap is a `panic(9)` that names its step
-//!   ([`is_watchpoint_trap`], N10.4.3) and is not taken for a single step by mistake.
-//!
 //! ## Redesign
 //! - `db_regs_t` is [`DbRegs`], the debugger's own copy of the registers, not a trap frame, as
 //!   arm64's: nothing of the frame is reached from a command.
 //! - A register is a [`Reg`], which the debugger's variables read and write.
 
 use hal::arch::current::include::psl::PSL_T;
+use hal::arch::current::include::trap::T_BPTFLT;
 use hal::cpu::trap::Trapframe;
-
-use crate::assert::kpanic;
 
 /// `db_expr_t`: expression - signed (`long`).
 pub type DbExpr = i64;
 
 /// `BKPT_SIZE`: size of the breakpoint instruction, `int3`.
 const BKPT_SIZE: DbExpr = 1;
-
-/// `T_BPTFLT` of `<machine/trap.h>`: a breakpoint.
-const T_BPTFLT: i32 = 1;
-/// `T_TRCTRAP`: a debug trap, a single step or a watchpoint.
-const T_TRCTRAP: i32 = 5;
 
 /// `I_CALL`: `call rel32`.
 const I_CALL: DbExpr = 0xe8;
@@ -122,7 +111,7 @@ impl DbRegs {
         Self([0; NREGS])
     }
 
-    /// The registers of `frame`.
+    /// The registers of `frame`; of the segments' words, the selectors.
     pub fn load(frame: &Trapframe) -> Self {
         Self([
             frame.tf_rdi,
@@ -141,10 +130,10 @@ impl DbRegs {
             frame.tf_r14,
             frame.tf_r15,
             frame.tf_rip,
-            frame.tf_cs,
+            frame.tf_cs & 0xffff,
             frame.tf_rflags,
             frame.tf_rsp,
-            frame.tf_ss,
+            frame.tf_ss & 0xffff,
         ])
     }
 
@@ -189,6 +178,17 @@ impl DbRegs {
         *self.reg(Reg::Rip) = value as DbExpr;
     }
 
+    /// The stack pointer, `%rsp`: at the return address of a function that has pushed nothing.
+    pub(super) const fn sp(&self) -> usize {
+        self.0[Reg::Rsp as usize] as usize
+    }
+
+    /// The registers that carry a call's first six arguments (`db_reg_args[]`, db_trace.c:77).
+    pub(super) fn args(&self) -> [DbExpr; 6] {
+        use Reg::{R8, R9, Rcx, Rdi, Rdx, Rsi};
+        [Rdi, Rsi, Rdx, Rcx, R8, R9].map(|reg| self.0[reg as usize])
+    }
+
     /// The frame pointer, `%rbp`: where a trace from these registers starts.
     pub const fn frame(&self) -> usize {
         self.0[Reg::Rbp as usize] as usize
@@ -215,11 +215,10 @@ pub const fn is_breakpoint_trap(kind: i32) -> bool {
     kind == T_BPTFLT
 }
 
-/// `IS_WATCHPOINT_TRAP(type, code)`: a debug trap with one of `%dr6`'s `B0` to `B3`.
-pub fn is_watchpoint_trap(kind: i32) -> bool {
-    if kind == T_TRCTRAP {
-        kpanic(format_args!("amd64 gap N10.4.3: a debug trap's code"));
-    }
+/// `IS_WATCHPOINT_TRAP(type, code)`: a debug trap (`T_TRCTRAP`) whose code has one of `%dr6`'s
+/// `B0` to `B3`. The code is the trap frame's, and a debug trap has none, so the C's `db_ktrap`
+/// passes a 0 and it is never one; nor is a hardware watchpoint ever set.
+pub const fn is_watchpoint_trap(_kind: i32) -> bool {
     false
 }
 

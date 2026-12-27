@@ -23,18 +23,12 @@
 //! [`cpus`] whose turn it is, [`trap`] what a trap does, [`command`] the commands. `hal` calls [`machine::KernDebugger`]
 //! from its trap code; nothing else of the kernel is called from there.
 
+pub mod access;
 #[cfg(target_arch = "x86_64")]
 pub mod amd64;
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
 pub mod command;
-#[cfg_attr(
-    target_arch = "x86_64",
-    expect(
-        dead_code,
-        reason = "amd64 gap N10.4.3: its trap into ddb is the caller"
-    )
-)]
 pub mod cpus;
 pub mod expr;
 pub mod input;

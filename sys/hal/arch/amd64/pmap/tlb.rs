@@ -264,7 +264,7 @@ pub(super) fn cflushsz() -> usize {
 }
 
 /// `pmap_update_pg(va)`: drops the TLB entry of one page.
-fn pmap_update_pg(va: usize) {
+pub(super) fn pmap_update_pg(va: usize) {
     invlpg(va);
 }
 

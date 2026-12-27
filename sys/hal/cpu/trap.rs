@@ -146,7 +146,9 @@ pub use crate::arch::current::fault::{FaultCause, Faulted, KernelException};
 /// [`DbCallToken::call`] is the one the debugger's operator typed after `call`, and every
 /// address it passes to [`DbCallToken::peek`] is one ddb reads (a trace's frame chain, the
 /// address typed after `trace` or `show mbuf`, `socket` and `route`, or one read there), which ddb trusts, as the C; nothing here checks that a
-/// `call` address names a function of ten `long`s, or what a read address holds.
+/// `call` address names a function of ten `long`s, or what a read address holds. The same goes for
+/// the reads and writes that a machine's own half of ddb asks by this token, whose addresses are
+/// the operator's (amd64's `write`).
 pub struct DbCallToken {
     _private: (),
 }

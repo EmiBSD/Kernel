@@ -318,6 +318,8 @@ fn main() -> ! {
         #[cfg(target_os = "none")]
         crate::selftest::mem::pmap_kernel_mapping();
         crate::selftest::mem::malloc_pool_stress();
+        #[cfg(target_os = "none")]
+        crate::selftest::mem::faults_come_back();
         if crate::selftest::trap_requested() {
             crate::selftest::dev::trap_bad_access();
         }

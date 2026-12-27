@@ -25,8 +25,8 @@ pub mod interface;
 pub mod machdep;
 pub mod trace;
 
-pub(in crate::ddb) use interface::db_send_ipi;
 pub use interface::{DB_MACHINE_COMMAND_TABLE, DB_REGS, KernDebugger, db_enter, db_ktrap};
+pub(in crate::ddb) use interface::{db_read_bytes, db_send_ipi, db_write_bytes};
 pub use machdep::{
     DbExpr, DbRegs, inst_call, inst_return, inst_trap_return, is_breakpoint_trap,
     is_watchpoint_trap,
