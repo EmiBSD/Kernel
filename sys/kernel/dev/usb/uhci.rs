@@ -93,8 +93,11 @@
 //! - `uhci_device_intr_done` requeues with `uhci_alloc_std_chain`, which "cannot fail since
 //!   we freed the chain above"; should it fail anyway the kernel panics, where the C would
 //!   use the uninitialised `data` (LZ's).
-//! - `UBARR`, the bus space barrier before a register read, is absent: the registers are
-//!   device memory, which the CPU reads and writes in program order (xhci's).
+//! - `UBARR`, the bus space barrier before a register read, is absent. Registers in
+//!   device memory are read and written in program order by the CPU (xhci's). Behind I/O ports
+//!   the C's barrier is an `mfence`, which an `in` or an `out` does not need: the CPU runs them in
+//!   program order and only once the stores before them are done, and `hal`'s keep the compiler
+//!   from moving such a store past them (`hal::arch::amd64::pio`).
 //! - The interrupt list is a vector of pipes (see the Redesign); the soft interrupt examines
 //!   them in the vector's order, not newest first, so two transfers that end in the same
 //!   frame on two pipes may complete in the other order.

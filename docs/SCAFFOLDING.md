@@ -169,11 +169,6 @@ there today is LZ's, or `bsd`'s before N9.15.
 |---|---|---|---|
 | The kernel's `MachineBoot` items under `not(all(target_os = "none", target_arch = "aarch64"))`, with no implementer since N9.12 | `sys/kernel/base/reboot.rs` | amd64's `boot()` is still the frozen machdep's; on the host, where nothing boots, `reboot` ends at its panic | N10 (the `MachineBoot` row of `bridges.toml`) |
 
-## ddb's recoverable call and trace (U28)
-
-| What | Where | Why | Removed by |
-|---|---|---|---|
-
 ## pluart's legacy edge (N7.3c)
 
 | What | Where | Why | Removed by |

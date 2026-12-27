@@ -70,8 +70,8 @@
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every
 //!   function) is refused with `": no DMA tag"`, as xhci(4)'s; the C reads `pa_dmat`
 //!   unchecked.
-//! - `bus_space_barrier` before a register write is absent: the registers are device
-//!   memory, which the CPU reads and writes in program order (uhci.rs's `UBARR`).
+//! - `bus_space_barrier` before a register write is absent: uhci.rs's `UBARR` says why, for
+//!   registers in device memory and for I/O ports.
 //!
 //! ## Redesign
 //! - LZ's `UhciPciSoftc` with the machine-independent softc embedded first and cast back
