@@ -47,21 +47,57 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! mainbus(4), the root of amd64's devices.
+//! mainbus(4), the root of amd64's devices: what is found without a bus that says it, in the C's
+//! order.
 //!
 //! Upstream: sys/arch/amd64/amd64/mainbus.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/mainbus.rs@e8249449d905
 //!
 //! ## Deviations
-//! - N10.4.1 has the driver, whose attach is a `panic(9)` that names its step (N10.4.4).
+//! - Of the children, bios0 attaches. The others are each a visible gap where the C has it, which
+//!   names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), the boot CPU, when ACPI
+//!   has not attached it (N10.4.5), PCI, by ACPI's list or from bus 0 (N10.4.9), isa0 (N10.4.13);
+//!   `replacemds` and `codepatch_disable` are N10.7's.
+//! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
+//!   one line says it.
+//! - `mp_busses`, `mp_intrs` and the rest of the MP configuration, which acpi(4) and mpbios(4) fill
+//!   for the interrupt controllers, are N10.4.5's and N10.4.7's.
 //!
 //! ## Redesign
 //! - A [`Driver`] at the tree's [`Root`], as arm64's.
+//! - `union mainbus_attach_args` is [`MainbusArgs`], a child by its kind: what the C tells by the name
+//!   in the union's first word is its variant, and the arguments that only that child has are in it.
 
 use crate::assert::kpanic;
+use crate::base::prf::{Str, printf, unported};
+use crate::dev::autoconf::config_found;
 use crate::dev::device::{
-    CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UnitTable,
+    Aux, Bus, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UNCONF,
+    UnitTable,
 };
+
+/// `union mainbus_attach_args`: what mainbus offers its drivers.
+pub enum MainbusArgs {
+    /// `mba_bios`: the firmware.
+    Bios,
+}
+
+impl MainbusArgs {
+    /// `mba_busname`.
+    fn busname(&self) -> &'static [u8] {
+        match self {
+            Self::Bios => b"bios",
+        }
+    }
+}
+
+/// mainbus, as its children's bus.
+pub struct MainbusBus;
+
+impl Bus for MainbusBus {
+    type Args = MainbusArgs;
+    const MISS: &'static str = "not at mainbus";
+}
 
 /// `mainbus_ca` with `mainbus_cd`'s constants (mainbus.c:81-87).
 pub struct MainbusDriver;
@@ -87,8 +123,50 @@ impl Driver for MainbusDriver {
     fn probe(_parent: Option<&DevRef>, _m: &Match, _args: &()) -> i32 {
         1
     }
-    fn attach(_parent: Option<&DevRef>, _dev: &DevRef, _sc: &(), _args: &()) {
-        kpanic(format_args!("amd64 gap N10.4.4: mainbus_attach"))
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &(), _args: &()) {
+        mainbus_attach(dev);
     }
+}
+
+/// `mainbus_attach`: the children, in the C's order.
+fn mainbus_attach(dev: &DevRef) {
+    printf(format_args!("\n"));
+
+    let _ = unported!("amd64 gap N10.6.2: efifb_cnremap");
+    found(dev, &MainbusArgs::Bios);
+    let _ = unported!("amd64 gap N10.6.13: ipmi0 at mainbus0");
+    cpu_attach_primary();
+    // All CPUs are attached, handle MDS
+    let _ = unported!("amd64 gap N10.7: replacemds");
+    let _ = unported!("setperf_setup, mp_setperf_init and pvbus0 at mainbus0");
+    pci_attach();
+    let _ = unported!("amd64 gap N10.4.13: isa0 at mainbus0");
+    let _ = unported!("vmm0 at mainbus0");
+    let _ = unported!("amd64 gap N10.6.2: efifb0 at mainbus0");
+    let _ = unported!("amd64 gap N10.7: codepatch_disable");
+}
+
+/// `config_found(self, &mba, mainbus_print)`.
+fn found(dev: &DevRef, args: &MainbusArgs) {
+    let print = |_: &Aux<'_>, pnp: Option<&[u8]>| mainbus_print(args, pnp);
+    let _ = config_found(dev, &Aux::Typed(args), Some(&print));
+}
+
+/// The boot CPU, unless acpi0 has attached it (`CPUF_PRESENT`).
+fn cpu_attach_primary() {
+    kpanic(format_args!("amd64 gap N10.4.5: cpu0 at mainbus0"))
+}
+
+/// The PCI busses that ACPI lists, or else bus 0.
+fn pci_attach() {
+    kpanic(format_args!("amd64 gap N10.4.9: pci0 at mainbus0"))
+}
+
+/// `mainbus_print`: names a child that no driver took.
+fn mainbus_print(args: &MainbusArgs, pnp: Option<&[u8]>) -> i32 {
+    if let Some(pnp) = pnp {
+        printf(format_args!("{} at {}", Str(args.busname()), Str(pnp)));
+    }
+    UNCONF
 }
 /* </CODE> */

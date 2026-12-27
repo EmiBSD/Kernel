@@ -21,16 +21,52 @@
 //! Not an OpenBSD file; arm64's (`kernel::dev::arm64::ioconf`) says how the tables are laid out.
 //!
 //! ## Deviations
-//! - N10.4.1 has the root's one row, `mainbus0 at root`. A row comes with its driver, from
-//!   N10.4.4 on; LZ's table, whole, stays in the frozen tree until the last one is here.
+//! - The rows are those of the drivers that N10.4 has brought, in the order in which `config(8)` puts
+//!   GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen tree until the
+//!   last one is here.
 
-use super::mainbus::MAINBUS;
+use crate::dev::amd64::bios::BIOS;
+use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, Ioconf};
+use crate::dev::disk::Nam2blk;
+
+/// `pv[]` for children of `mainbus0` (`cfdata[0]`).
+const PV_MAINBUS: &[i16] = &[0];
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 1] = [
+static CFDATA: [Cfdata; 2] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
+    // 1: bios0 at mainbus0
+    Cfdata::new(&BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
+];
+
+/// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.
+static NAM2BLK: [Nam2blk; 6] = [
+    Nam2blk {
+        name: b"wd",
+        maj: 0,
+    },
+    Nam2blk {
+        name: b"fd",
+        maj: 2,
+    },
+    Nam2blk {
+        name: b"sd",
+        maj: 4,
+    },
+    Nam2blk {
+        name: b"cd",
+        maj: 6,
+    },
+    Nam2blk {
+        name: b"vnd",
+        maj: 14,
+    },
+    Nam2blk {
+        name: b"rd",
+        maj: 17,
+    },
 ];
 
 /// The tables `kernel::dev::autoconf` reads.
@@ -41,6 +77,6 @@ pub static IOCONF: Ioconf = Ioconf {
     locnames: &[],
     // No row has a locator: one empty run.
     locnamp: &[-1],
-    nam2blk: &[],
+    nam2blk: &NAM2BLK,
 };
 /* </CODE> */

@@ -75,9 +75,11 @@ const TOP_DIRS: [(&str, &str); 1] = [("sys/scsi/", "scsi")];
 /// hand-written one.
 const DEVICE_RS: &str = "sys/kernel/dev/device.rs";
 
-/// Every architecture's `cfdata[]`.
-const IOCONFS: [(&str, &str); 2] = [
-    ("amd64", "sys/frozen/arch/amd64/conf/ioconf.rs"),
+/// Every architecture's `cfdata[]`, and, until its last row has a native driver, LZ's table for
+/// amd64 in the frozen tree.
+const IOCONFS: [(&str, &str); 3] = [
+    ("amd64", "sys/kernel/dev/amd64/ioconf.rs"),
+    ("frozen", "sys/frozen/arch/amd64/conf/ioconf.rs"),
     ("arm64", "sys/kernel/dev/arm64/ioconf.rs"),
 ];
 

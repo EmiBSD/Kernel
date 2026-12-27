@@ -222,7 +222,9 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'real mem = ' --expect 'avail mem = ' --expect 'selftest: pmap kernel mapping ok' " + \
     "--expect 'selftest: malloc/pool stress ok' --expect 'selftest: faults that come back ok' " + \
     "--expect 'selftest: buffer cache ok' --expect 'selftest: pager map ok' --expect 'selftest: mbufs ok' " + \
-    "--expect 'panic: amd64 gap N10.4.4: cpu_configure'"
+    "--expect 'mainbus0 at root' --expect 'bios0 at mainbus0: SMBIOS rev. 2.8 @ 0x' " + \
+    "--expect 'bios0: QEMU Standard PC (Q35 + ICH9, 2009)' " + \
+    "--expect 'panic: amd64 gap N10.4.5: acpi0 at bios0'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. The panic

@@ -108,8 +108,9 @@ table's end, so no `pv[]` index moves, and the array's length grows by one; the 
 order is already not `config(8)`'s (N7.14c's `77: acpige* at acpi?`). The comment
 `// N: name* at parent?` is how `cargo xtask drivers` reads the row's driver; `&VIORND` is its
 attachment, whose `NAME` is what UKC lists. A driver generic over the process glue has its
-`static X: Typed<D<Kern>>` in the table's file, since a static is not generic. amd64's table is
-not touched before N10 (decision 44).
+`static X: Typed<D<Kern>>` in the table's file, since a static is not generic. amd64's table
+(`sys/kernel/dev/amd64/ioconf.rs`) has the rows of the drivers that N10 has brought, in the order of
+LZ's whole one, which stays in the frozen tree until its last row is here.
 
 **The test.** Host tests in the file's `<TESTS>` zone drive the driver through its
 attachment, as autoconf does, over a fake bus (`sys/kernel/dev/pv/viornd.rs`, `mod tests`):
@@ -446,8 +447,8 @@ second mapping or a copy of LZ's code.
 ## 8. The checklist
 
 `cargo xtask drivers` lists the drivers per architecture, bus and row (`native`: the row
-names the kernel's attachment; `legacy`: the row is a legacy driver's of that name, amd64's
-frozen table).
+names the kernel's attachment; `legacy`: the row is a legacy driver's of that name, in LZ's table
+for amd64, listed as `frozen`).
 `--check` fails on:
 
 1. an `impl Driver` with no `static X: Typed<D>` under `sys/kernel/dev/` or with no row of
