@@ -321,8 +321,13 @@ pub trait PciChipset: Sync + 'static {
     ) -> Option<PciEstablished>;
     /// `pci_intr_disestablish(pc, cookie)`.
     fn intr_disestablish(&self, e: PciEstablished);
+    /// Whether the host's I/O space is the CPU's I/O ports (amd64: `pa_iot` is
+    /// `X86_BUS_SPACE_IO`), so that an I/O BAR holds a port number; `false` where it is a window
+    /// of memory, which [`PciChipset::translate`] knows. Each host says it: there is no default.
+    fn io_is_ports(&self) -> bool;
     /// The step of the host's `_space_map` override: the CPU's physical address of
-    /// `[addr, addr + size)` of `space` on the bus; `ENXIO` when no window holds it.
+    /// `[addr, addr + size)` of `space` on the bus; `ENXIO` when no window holds it, and always
+    /// for the I/O space of a host whose I/O space is ports: a port has no physical address.
     fn translate(&self, space: PciSpace, addr: u64, size: u64) -> Result<Paddr, Errno>;
 }
 
@@ -635,6 +640,8 @@ pub(crate) struct FakeChipset {
     pub(crate) ic: Option<crate::dev::machine::intr::IcRef>,
     /// The MSI-X vectors that do not map although the bus enabled MSI.
     pub(crate) msix_unmapped: std::vec::Vec<u32>,
+    /// Whether the I/O space is the CPU's ports, as amd64's is (`false`: a window of `ranges`).
+    pub(crate) io_ports: bool,
 }
 
 #[cfg(any(test, feature = "doubles"))]
@@ -649,6 +656,7 @@ impl FakeChipset {
             hooks: core::sync::atomic::AtomicUsize::new(0),
             ic: None,
             msix_unmapped: std::vec::Vec::new(),
+            io_ports: false,
         }
     }
 
@@ -818,7 +826,13 @@ impl PciChipset for FakeChipset {
         let (ih, _) = e.into_parts();
         ih.controller().ops().disestablish(ih.cookie());
     }
+    fn io_is_ports(&self) -> bool {
+        self.io_ports
+    }
     fn translate(&self, space: PciSpace, addr: u64, size: u64) -> Result<Paddr, Errno> {
+        if space == PciSpace::Io && self.io_ports {
+            return Err(Errno::ENXIO);
+        }
         self.ranges
             .iter()
             .find(|&&(s, base, _, len)| {

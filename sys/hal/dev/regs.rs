@@ -128,8 +128,8 @@ mod tests {
     use sysdefs::base::types::Paddr;
 
     use super::*;
-    use crate::arch::host::pio::{peek, port_test_reset};
     use crate::dev::mmio::DevCache;
+    use crate::dev::pio::{peek, port_test_reset};
     use crate::testutil;
 
     /// A test device's layout.

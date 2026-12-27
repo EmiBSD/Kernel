@@ -71,8 +71,7 @@
 //!   `bus_space_map` that failed; every caller tests the answer against 0 only. Stricter
 //!   than the C: a BAR (or `maxsize`) shorter than the registers `R` names (`R::SIZE`) is
 //!   refused with `EINVAL` before any space is taken (`km::map_device`), where the C maps it
-//!   and the driver reads past the mapping. An I/O BAR is mapped where the host's window puts
-//!   it in memory (arm64's); amd64's are ports, which arrive with N10.
+//!   and the driver reads past the mapping (or, for ports, past the range).
 //!
 //! ## Redesign
 //! - N7.5a: written in the kernel beside `bsd`'s (which the image uses until N7.5d). The
@@ -93,9 +92,17 @@
 //!   `*sizep`) and the BAR's base; the C's `flags` are the mapping's cache attribute
 //!   (`DevCache`: `BUS_SPACE_MAP_PREFETCHABLE` is `Uncached`, 0 `Device`). The caller gives
 //!   the mapping back with `km::unmap_device` (`bus_space_unmap`).
+//! - `pci_mapreg_map_regs` (N10.3.2; uhci(4) first) is the same call for a driver whose
+//!   registers may be behind an I/O BAR: the C's tag says at run time whether the handle is
+//!   memory or a port, so the answer here is either (`hal::dev::regs::BusRegs`). An I/O BAR is a
+//!   range of ports where the host says that its I/O space is the CPU's ports
+//!   ([`PciChipset::io_is_ports`], amd64), and a mapping of the host's window everywhere else.
+//!   [`pci_mapreg_map`] stays for registers that are memory on every machine; of an I/O BAR
+//!   behind ports it is refused, by the host's `translate` (`ENXIO`).
 
 use hal::cpu::intr::splhigh;
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
+use hal::dev::regs::BusRegs;
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
@@ -110,6 +117,8 @@ use crate::dev::pci::pcireg::{
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciArgs, PciChipset, PciSpace, Pcireg, Pcitag,
 };
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::dev::pio;
 use crate::vm::km;
 
 /// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default, arm64's).
@@ -350,21 +359,15 @@ pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, 
     Ok((base, size))
 }
 
-/// `pci_mapreg_map(pa, reg, type, flags, &tag, &handle, &base, &size, maxsize)`: the BAR at
-/// `reg` assigned ([`pci_mapreg_assign`]: placed if the firmware left it at 0, decoding and
-/// bus mastering enabled), translated by the host in the space `type_` names and mapped as
-/// `R`'s registers with the cache attribute `cache`, at most `maxsize` bytes of it (0: all);
-/// the mapping (whose length is the size mapped) and the BAR's base. `EINVAL` when the bus
-/// does not decode that space (`PCI_FLAGS_IO_ENABLED`, `PCI_FLAGS_MEM_ENABLED`), when the BAR
-/// cannot be assigned, or when it is shorter than `R`; the host's `ENXIO` and the mapping's
-/// `ENOMEM` otherwise (the module's deviations).
-pub fn pci_mapreg_map<R: RegBlock>(
+/// What of a BAR [`pci_mapreg_map`] and [`pci_mapreg_map_regs`] map: the BAR at `reg` assigned
+/// ([`pci_mapreg_assign`]), its space, its base and how much of it, at most `maxsize` bytes (0:
+/// all). `EINVAL` when the bus does not decode that space, asked after the assignment as in C.
+fn pci_mapreg_window(
     pa: &PciArgs,
     reg: i32,
     type_: Pcireg,
-    cache: DevCache,
     maxsize: u64,
-) -> Result<(Mmio<R>, u64), Errno> {
+) -> Result<(PciSpace, u64, u64), Errno> {
     let (base, mut size) = pci_mapreg_assign(pa, reg, type_)?;
 
     let (space, enabled) = if PCI_MAPREG_TYPE(type_) == PCI_MAPREG_TYPE_IO {
@@ -385,11 +388,62 @@ pub fn pci_mapreg_map<R: RegBlock>(
         );
         size = maxsize;
     }
+    Ok((space, base, size))
+}
 
+/// `pci_mapreg_map(pa, reg, type, flags, &tag, &handle, &base, &size, maxsize)`: the BAR at
+/// `reg` assigned ([`pci_mapreg_assign`]: placed if the firmware left it at 0, decoding and
+/// bus mastering enabled), translated by the host in the space `type_` names and mapped as
+/// `R`'s registers with the cache attribute `cache`, at most `maxsize` bytes of it (0: all);
+/// the mapping (whose length is the size mapped) and the BAR's base. `EINVAL` when the bus
+/// does not decode that space (`PCI_FLAGS_IO_ENABLED`, `PCI_FLAGS_MEM_ENABLED`), when the BAR
+/// cannot be assigned, or when it is shorter than `R`; the host's `ENXIO` and the mapping's
+/// `ENOMEM` otherwise (the module's deviations).
+pub fn pci_mapreg_map<R: RegBlock>(
+    pa: &PciArgs,
+    reg: i32,
+    type_: Pcireg,
+    cache: DevCache,
+    maxsize: u64,
+) -> Result<(Mmio<R>, u64), Errno> {
+    let (space, base, size) = pci_mapreg_window(pa, reg, type_, maxsize)?;
+    let m = map_window::<R>(pa, space, base, size, cache)?;
+    Ok((m, base))
+}
+
+/// [`pci_mapreg_map`] for registers that may be behind an I/O BAR: a range of ports when
+/// `type_` is the I/O space and the host's is the CPU's ports ([`PciChipset::io_is_ports`];
+/// `cache` says nothing of a port), the mapping otherwise. The same errors; `EINVAL` too for a
+/// BAR past the last port.
+pub fn pci_mapreg_map_regs<R: RegBlock>(
+    pa: &PciArgs,
+    reg: i32,
+    type_: Pcireg,
+    cache: DevCache,
+    maxsize: u64,
+) -> Result<(BusRegs<R>, u64), Errno> {
+    let (space, base, size) = pci_mapreg_window(pa, reg, type_, maxsize)?;
+    // Ports are amd64's alone; the hosts of the other machines answer `false`.
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    if space == PciSpace::Io && pa.pc.io_is_ports() {
+        let len = usize::try_from(size).map_err(|_| Errno::EINVAL)?;
+        return Ok((BusRegs::Port(pio::map(base, len)?), base));
+    }
+    let m = map_window::<R>(pa, space, base, size, cache)?;
+    Ok((BusRegs::Mem(m), base))
+}
+
+/// The host's translation of `[base, base + size)` of `space`, mapped as `R`'s registers.
+fn map_window<R: RegBlock>(
+    pa: &PciArgs,
+    space: PciSpace,
+    base: u64,
+    size: u64,
+    cache: DevCache,
+) -> Result<Mmio<R>, Errno> {
     let len = usize::try_from(size).map_err(|_| Errno::EINVAL)?;
     let phys = pa.pc.translate(space, base, size)?;
-    let m = km::map_device::<R>(phys, len, cache)?;
-    Ok((m, base))
+    km::map_device::<R>(phys, len, cache)
 }
 /* </CODE> */
 
@@ -671,6 +725,114 @@ mod tests {
             Err(Errno::EINVAL)
         ));
         drop(pa);
+    }
+
+    /// uhci(4)'s registers' size, the fake device's I/O BAR.
+    struct IoRegs;
+    impl RegBlock for IoRegs {
+        const SIZE: usize = 0x20;
+    }
+
+    // An I/O BAR of a host whose I/O space is a window of memory, and a memory BAR: mapped,
+    // whichever call the driver makes; the registers are the frames the window names.
+    #[test]
+    fn an_io_bar_behind_a_window_is_memory() {
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        let frames = device_frames();
+        let mut fake = virtio_like();
+        let cpu = frames.as_usize() as u64;
+        fake.ranges.push((PciSpace::Io, 0xc000, cpu, 0x1000));
+        fake.ranges.push((PciSpace::Mem, 0xfebd_0000, cpu, 0x2000));
+        let pa = args(fake.leak(), 3);
+
+        for (reg, type_, base, size) in [
+            (0x10, PCI_MAPREG_TYPE_IO, 0xc040, 0x20),
+            (0x14, PCI_MAPREG_TYPE_MEM, 0xfebd_1000, 0x1000),
+        ] {
+            let Ok((regs, at)) =
+                pci_mapreg_map_regs::<IoRegs>(&pa, reg, type_, DevCache::Device, 0)
+            else {
+                panic!("the BAR at {reg:#x} not mapped");
+            };
+            assert_eq!((at, regs.len()), (base, size));
+            regs.write_at::<u16>(4, 0xbeef);
+            let BusRegs::Mem(m) = regs else {
+                panic!("the BAR at {reg:#x} is not memory");
+            };
+            let Ok((own, _)) = pci_mapreg_map::<IoRegs>(&pa, reg, type_, DevCache::Device, 0)
+            else {
+                panic!("the BAR at {reg:#x} not mapped again");
+            };
+            assert_eq!(own.read_at::<u16>(4), 0xbeef);
+            km::unmap_device(own);
+            km::unmap_device(m);
+        }
+    }
+
+    // The same I/O BAR where the host's I/O space is the CPU's ports: a range of ports at the
+    // BAR's base, `maxsize` and the bus's flag as ever, a memory BAR still memory, and no way to
+    // map a port number as if it were a physical address.
+    #[test]
+    fn an_io_bar_of_a_host_with_ports_is_ports() {
+        use hal::dev::mmio::Untyped;
+        use hal::dev::pio::{peek, port_test_reset};
+
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        crate::dev::pio::port_space_take();
+        port_test_reset();
+        let frames = device_frames();
+        let mut fake = virtio_like();
+        fake.add(0, 5, 0, 0x1000_1af4, 0)
+            .bar(0, 0x20, PCI_MAPREG_TYPE_IO, 0x1_c040);
+        fake.io_ports = true;
+        fake.ranges
+            .push((PciSpace::Mem, 0xfebd_0000, frames.as_usize() as u64, 0x2000));
+        let pc = fake.leak();
+        let mut pa = args(pc, 3);
+
+        let map = |pa: &PciArgs, max| {
+            pci_mapreg_map_regs::<Untyped>(pa, 0x10, PCI_MAPREG_TYPE_IO, DevCache::Device, max)
+        };
+        let Ok((regs, base)) = map(&pa, 0) else {
+            panic!("the I/O BAR not mapped");
+        };
+        assert!(matches!(regs, BusRegs::Port(_)));
+        assert_eq!((base, regs.len()), (0xc040, 0x20));
+        assert_eq!(
+            pc.reg(0, 3, 0, 0x4),
+            Some(PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MASTER_ENABLE),
+            "assigned first"
+        );
+        regs.write_at::<u16>(0x1e, 0x1234);
+        assert_eq!((peek(0xc05e), peek(0xc05f)), (0x34, 0x12));
+        assert!(matches!(map(&pa, 0x10), Ok((r, _)) if r.len() == 0x10));
+
+        // Registers longer than the BAR, and a BAR past the last port.
+        struct Long;
+        impl RegBlock for Long {
+            const SIZE: usize = 0x40;
+        }
+        assert!(matches!(
+            pci_mapreg_map_regs::<Long>(&pa, 0x10, PCI_MAPREG_TYPE_IO, DevCache::Device, 0),
+            Err(Errno::EINVAL)
+        ));
+        assert!(matches!(map(&args(pc, 5), 0), Err(Errno::EINVAL)));
+
+        let mem =
+            pci_mapreg_map_regs::<IoRegs>(&pa, 0x14, PCI_MAPREG_TYPE_MEM, DevCache::Device, 0);
+        let Ok((BusRegs::Mem(m), 0xfebd_1000)) = mem else {
+            panic!("the memory BAR is not memory");
+        };
+        km::unmap_device(m);
+
+        assert!(matches!(
+            pci_mapreg_map::<IoRegs>(&pa, 0x10, PCI_MAPREG_TYPE_IO, DevCache::Device, 0),
+            Err(Errno::ENXIO)
+        ));
+        pa.flags &= !PCI_FLAGS_IO_ENABLED;
+        assert!(matches!(map(&pa, 0), Err(Errno::EINVAL)));
     }
 }
 /* </TESTS> */

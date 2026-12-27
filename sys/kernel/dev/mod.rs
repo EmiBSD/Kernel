@@ -63,6 +63,9 @@ pub mod mii;
 pub mod mulaw;
 pub mod ofw;
 pub mod pci;
+// The CPU's I/O ports (N10.3.2): amd64's, and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod pio;
 pub mod pv;
 pub mod rasops;
 pub mod rd;

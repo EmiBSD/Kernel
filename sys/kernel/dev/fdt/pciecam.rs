@@ -642,6 +642,11 @@ impl PciChipset for PciecamHost {
         }
     }
 
+    /// The host's I/O space is a window of memory, one of its ranges.
+    fn io_is_ports(&self) -> bool {
+        false
+    }
+
     /// `pciecam_bs_map`'s translation (and `pciecam_bs_mmap`'s, for one byte): the first
     /// range that holds `[addr, addr + size)`, then the parent bus's; `ENXIO` when no range
     /// holds it.

@@ -52,6 +52,10 @@ use crate::assert::hal_panic;
 use crate::dev::mmio::{Reg, RegBlock};
 use crate::dev::regs::PortWord;
 
+/// The host double's per-thread port space, for the tests of the drivers.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::current::pio::{peek, poke, port_test_reset, written};
+
 /// The size of the port space: the ports are 16 bits (the C's `ioport_ex` goes from 0 to
 /// `0xffff`).
 pub const PORT_SPACE_SIZE: usize = 0x1_0000;
@@ -238,7 +242,6 @@ pub(crate) mod tests {
     use std::vec;
 
     use super::*;
-    use crate::arch::host::pio::{peek, poke, port_test_reset, written};
     use crate::dev::mmio::Untyped;
 
     /// A test device's layout: 0x20 ports.

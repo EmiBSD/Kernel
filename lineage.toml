@@ -8173,7 +8173,7 @@ rust = "sys/kernel/dev/pci/pci_map.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/pci_map.rs"]
 status = "redesigned"
-notes = "N7.10a.h: pci_mapreg_map (arm64's, km::map_device being so; amd64's I/O ports at N10), the first native BAR user: pci_mapreg_assign, the PCI_FLAGS_*_ENABLED test, maxsize, the host's translate in the type's space, km::map_device as R's registers with the caller's DevCache (the C's flags); answers the typed Mmio (its len the C's *sizep) and the base; the C's 1 for a failed bus_space_map is the host's or the mapping's errno"
+notes = "N10.3.2: pci_mapreg_map_regs, the same call answering BusRegs<R>, an I/O BAR a range of ports where PciChipset::io_is_ports says so; the C's steps before the mapping are pci_mapreg_window, shared by both calls; N7.10a.h: pci_mapreg_map (km::map_device; of an I/O BAR behind ports, the host's ENXIO), the first native BAR user: pci_mapreg_assign, the PCI_FLAGS_*_ENABLED test, maxsize, the host's translate in the type's space, km::map_device as R's registers with the caller's DevCache (the C's flags); answers the typed Mmio (its len the C's *sizep) and the base; the C's 1 for a failed bus_space_map is the host's or the mapping's errno"
 
 [[module]]
 rust = "sys/kernel/dev/pci/pci_quirks.rs"
@@ -40903,6 +40903,11 @@ kind = "merged"
 lz = "sys/kern/kern_unveil.rs::unveil_copy"
 native = ["unveil_copy_names", "unveil_copy_vnodes"]
 kind = "split"
+
+[[extra]]
+rust = "sys/kernel/dev/pio.rs"
+crate = "kernel"
+reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; the C's extent of the ports (ioport_ex, amd64/bus_space.c) joins it at N10.4"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"
