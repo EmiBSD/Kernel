@@ -46,6 +46,11 @@ SECTIONS
 
     .rodata : AT(ADDR(.rodata) - __kernel_base) {
         *(.rodata .rodata.*)
+        /* The code patches' table (<machine/codepatch.h>), which N10.7 reads. */
+        . = ALIGN(8);
+        PROVIDE(codepatch_begin = .);
+        *(.codepatch .codepatch.*)
+        PROVIDE(codepatch_end = .);
     } :rodata
 
     /* dev/rnd.c's boot seed, init_main.c's __guard_local and pmap.c's pmap_direct_rand, which

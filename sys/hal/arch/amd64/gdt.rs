@@ -1,0 +1,551 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*-
+ * Copyright (c) 1996, 1997 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by John T. Kohl and Charles M. Hannum.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * Copyright (c) 2018 Philip Guenther <guenther@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*-
+ * Copyright (c) 1996, 1997, 1998, 2000 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Charles M. Hannum and by Jason R. Thorpe of the Numerical Aerospace
+ * Simulation Facility, NASA Ames Research Center.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*-
+ * Copyright (c) 1982, 1987, 1990 The Regents of the University of California.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to Berkeley by
+ * William Jolitz.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)machdep.c	7.4 (Berkeley) 6/3/91
+ */
+
+/*-
+ * Copyright (c) 2000 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by RedBack Networks Inc.
+ *
+ * Author: Bill Sommerfeld
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * Copyright (c) 1999 Stefan Grefen
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *      This product includes software developed by the NetBSD
+ *      Foundation, Inc. and its contributors.
+ * 4. Neither the name of The NetBSD Foundation nor the names of its
+ *    contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! A CPU's descriptor tables on amd64: its GDT, its TSS with the stacks of the exceptions that
+//! cannot trust the one they interrupt, and the IDT that every CPU shares.
+//!
+//! Upstream: sys/arch/amd64/amd64/gdt.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/cpu_full.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/cpu.c @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/amd64/gdt.rs@e8249449d905
+//! LZ: sys/arch/amd64/include/cpu_full.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/cpu.rs@e8249449d905
+//!
+//! **The premise.** The CPU reads these tables on its own, at any instruction: what it finds
+//! there says where the kernel goes on and on which stack. So every word of them is written here
+//! alone, from this file's constants, the addresses of `vector.S`'s stubs and those of the stacks
+//! below; nothing outside the module can write a gate, a descriptor or a stack's address, and the
+//! three functions the rest of `hal` calls take none.
+//!
+//! **The special stacks.** The double fault, the non-maskable interrupt and the machine check
+//! change to a stack of their own whatever they interrupt, and so does, from ring 3, every trap.
+//! The word above the frame the CPU pushes there names the CPU's core ([`SpecialStack::core`]):
+//! the stub makes it `%gs`'s base, since the interrupted code may have had any other.
+//!
+//! **Guard pages.** The page under each of them, and under the boot stack, is never written;
+//! [`guard_stacks`] takes it out of the kernel's map as soon as there is a pmap. A stack that
+//! runs over then faults: a double fault, on its own stack, which says so; and the double
+//! fault's own would end the machine, not write over what lies below it.
+//!
+//! ## Deviations
+//! - The machine check has a stack (`gd_ist` 3); in the C it runs on the one it interrupts.
+//! - The stacks are of [`SPECIAL_STACK`] bytes, where the C's are 1 KB (double fault) and 2 KB
+//!   (NMI) of the page they share: ddb runs on them, and a frame of this kernel's debug build is
+//!   larger than the C's.
+//! - The IDT is written once, before it is loaded. The C loads none before the console and the
+//!   memory (but for an AMD SEV guest); here the landing does, first of all.
+//! - The pages that a user's page table shares with the kernel (`pmap_enter_special`, only on a
+//!   CPU with the Meltdown defect) are N10.7's, and who receives a trap from ring 3 N10.4.11's:
+//!   until then its stack (`cif_tramp_stack`) is as large as the others.
+//!
+//! ## Redesign
+//! - `struct cpu_info_full` had the TSS, the GDT, the stacks and `struct cpu_info` in one block.
+//!   The last is the kernel's now; [`CpuTables`] is the rest, `hal`'s, of atomic words, so that
+//!   they are written without `unsafe`: the only `unsafe` is the one block that loads them.
+//! - `lgdt`, `ltr`, `lldt` and `cpu_init_idt`, four functions in three files with a `RegionDescriptor`
+//!   from the caller, are [`CpuTables::load`].
+
+use core::arch::asm;
+use core::mem::offset_of;
+use core::ptr;
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use super::include::frame::FRAMESIZE;
+use super::include::segments::{
+    GCODE_SEL, GDATA_SEL, GDT_SIZE, GPROC0_SEL, GUCODE_SEL, GUDATA_SEL, GateDescriptor,
+    MemSegmentDescriptor, NIDT, NRSVIDT, RegionDescriptor, SDT_MEMERA, SDT_MEMRWA, SDT_SYS386IGT,
+    SDT_SYS386TSS, SEL_KPL, SEL_UPL, SysSegmentDescriptor, gdt_addr_mem, gdt_addr_sys, gsel,
+    gsyssel,
+};
+use super::include::tss::X86_64Tss;
+use super::include::vmparam::VM_MAXUSER_ADDRESS;
+use super::pmap::remove_guard;
+use super::start::BOOTSTACK;
+use super::vector::exception_stub;
+use crate::cpu::CpuCore;
+use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
+
+/// The bytes of a special stack. ddb is what needs most: entered from an NMI, a command that
+/// faults inside it; measured on the debug build, with room for as much again.
+const SPECIAL_STACK: usize = 8 * PAGE_SIZE;
+
+/// The words of a special stack that a frame may use: all but the two above it.
+const STACK_WORDS: usize = SPECIAL_STACK / size_of::<u64>() - 2;
+
+/// `gd_ist` of the double fault, as the C's.
+const IST_DBLFLT: u8 = 1;
+/// `gd_ist` of the non-maskable interrupt, as the C's.
+const IST_NMI: u8 = 2;
+/// `gd_ist` of the machine check.
+const IST_MCHECK: u8 = 3;
+
+/// The vectors that have one: `trap02`, `trap08` and `trap12`.
+const VEC_NMI: usize = 2;
+const VEC_BPT: usize = 3;
+const VEC_DBLFLT: usize = 8;
+const VEC_MCHECK: usize = 18;
+
+/// A page of the image that nothing reads or writes, so it may leave the kernel's map
+/// ([`remove_guard`]): its bytes are this type's alone, which has no function that reaches them.
+#[repr(C, align(4096))]
+pub(super) struct GuardPage([AtomicU8; PAGE_SIZE]);
+
+impl GuardPage {
+    const fn new() -> Self {
+        Self([const { AtomicU8::new(0) }; PAGE_SIZE])
+    }
+}
+
+/// A stack in pages of its own, over a [`GuardPage`].
+#[repr(C, align(4096))]
+pub(super) struct GuardedStack<const SIZE: usize> {
+    guard: GuardPage,
+    _stack: [AtomicU8; SIZE],
+}
+
+impl<const SIZE: usize> GuardedStack<SIZE> {
+    /// Zero, as all of `.bss`.
+    pub(super) const fn new() -> Self {
+        Self {
+            guard: GuardPage::new(),
+            _stack: [const { AtomicU8::new(0) }; SIZE],
+        }
+    }
+}
+
+/// The stack of an exception that cannot trust the one it interrupts (`SETUP_IST_SPECIAL_STACK`).
+#[repr(C, align(4096))]
+struct SpecialStack {
+    guard: GuardPage,
+    stack: [AtomicU64; STACK_WORDS],
+    /// The CPU's core ([`CpuCore::word`]), 0 before it is installed: the first word over a trap
+    /// frame, `FRAMESIZE(%rsp)` in the stub.
+    core: AtomicUsize,
+    /// The hardware pushes a frame from an address that is a multiple of 16.
+    _pad: AtomicUsize,
+}
+
+impl SpecialStack {
+    const fn new() -> Self {
+        Self {
+            guard: GuardPage::new(),
+            stack: [const { AtomicU64::new(0) }; STACK_WORDS],
+            core: AtomicUsize::new(0),
+            _pad: AtomicUsize::new(0),
+        }
+    }
+
+    /// The address the TSS has for it: where the CPU starts to push.
+    fn top(&self) -> u64 {
+        ptr::from_ref(&self.core).expose_provenance() as u64
+    }
+}
+
+/// A CPU's own tables (`struct cpu_info_full`, but its `cpu_info`): the TSS and the GDT in the
+/// first page, then the stacks.
+#[repr(C, align(4096))]
+struct CpuTables {
+    /// `cif_tss`: a [`X86_64Tss`], by words.
+    tss: [AtomicU32; size_of::<X86_64Tss>() / size_of::<u32>()],
+    /// `cif_gdt`.
+    gdt: [AtomicU64; GDT_SIZE / size_of::<u64>()],
+    /// `cif_tramp_stack`: where a trap from ring 3 arrives.
+    tramp: SpecialStack,
+    /// `cif_dblflt_stack`.
+    dblflt: SpecialStack,
+    /// `cif_nmi_stack`.
+    nmi: SpecialStack,
+    /// Not in the C: the machine check's.
+    mcheck: SpecialStack,
+}
+
+/// `idt`: a gate for each vector, two words each.
+#[repr(C, align(4096))]
+struct Idt([AtomicU64; 2 * NIDT]);
+
+/// The boot CPU's tables. A second CPU's are allocated (N10.4.15).
+static BOOT_TABLES: CpuTables = CpuTables::new();
+
+/// The IDT of every CPU. The gates over [`NRSVIDT`] are not present: the interrupts' (N10.4.7).
+static IDT: Idt = Idt([const { AtomicU64::new(0) }; 2 * NIDT]);
+
+impl CpuTables {
+    const fn new() -> Self {
+        Self {
+            tss: [const { AtomicU32::new(0) }; size_of::<X86_64Tss>() / size_of::<u32>()],
+            gdt: [const { AtomicU64::new(0) }; GDT_SIZE / size_of::<u64>()],
+            tramp: SpecialStack::new(),
+            dblflt: SpecialStack::new(),
+            nmi: SpecialStack::new(),
+            mcheck: SpecialStack::new(),
+        }
+    }
+
+    fn stacks(&'static self) -> [&'static SpecialStack; 4] {
+        [&self.tramp, &self.dblflt, &self.nmi, &self.mcheck]
+    }
+
+    /// The 64-bit member at byte `at` of the TSS, which is a multiple of 4 and no more.
+    fn set_tss64(&self, at: usize, value: u64) {
+        self.tss[at / 4].store(value as u32, Ordering::Relaxed);
+        self.tss[at / 4 + 1].store((value >> 32) as u32, Ordering::Relaxed);
+    }
+
+    /// The gates of memory segments, the TSS and its descriptor (`init_x86_64`,
+    /// `cpu_enter_pages`).
+    fn fill(&'static self) {
+        let mem = |sel: u16, limit: usize, type_: u8, dpl: u16| {
+            let d = MemSegmentDescriptor::pack(
+                0,
+                limit as u32,
+                type_,
+                dpl as u8,
+                true,
+                false,
+                true,
+                false,
+                true,
+            );
+            self.gdt[gdt_addr_mem(sel)].store(d.0, Ordering::Relaxed);
+        };
+        let user = (VM_MAXUSER_ADDRESS >> PAGE_SHIFT) - 1;
+        mem(GCODE_SEL, 0xf_ffff, SDT_MEMERA, SEL_KPL);
+        mem(GDATA_SEL, 0xf_ffff, SDT_MEMRWA, SEL_KPL);
+        mem(GUDATA_SEL, user, SDT_MEMRWA, SEL_UPL);
+        mem(GUCODE_SEL, user, SDT_MEMERA, SEL_UPL);
+
+        self.set_tss64(offset_of!(X86_64Tss, tss_rsp0), self.tramp.top());
+        for (ist, stack) in [
+            (IST_DBLFLT, &self.dblflt),
+            (IST_NMI, &self.nmi),
+            (IST_MCHECK, &self.mcheck),
+        ] {
+            let at = offset_of!(X86_64Tss, tss_ist) + (usize::from(ist) - 1) * size_of::<u64>();
+            self.set_tss64(at, stack.top());
+        }
+        // An empty I/O map, by setting its offset to the TSS's limit: the upper half of the last
+        // word (`tss_iobase`).
+        self.tss[offset_of!(X86_64Tss, tss_reserved6) / 4]
+            .store((size_of::<X86_64Tss>() as u32) << 16, Ordering::Relaxed);
+
+        let d = SysSegmentDescriptor::pack(
+            ptr::from_ref(&self.tss).expose_provenance() as u64,
+            size_of::<X86_64Tss>() as u32 - 1,
+            SDT_SYS386TSS,
+            SEL_KPL as u8,
+            true,
+            false,
+        );
+        let sys = gdt_addr_sys(GPROC0_SEL);
+        self.gdt[sys].store(d.lo, Ordering::Relaxed);
+        self.gdt[sys + 1].store(d.hi, Ordering::Relaxed);
+    }
+
+    /// `gdt_init_cpu`, `lldt(0)` and `cpu_init_idt`: this CPU uses these tables and the IDT from
+    /// now on. Its own alone, and once: a TSS is loaded on one CPU.
+    fn load(&'static self, idt: &'static Idt) {
+        let gdtr = RegionDescriptor {
+            rd_limit: GDT_SIZE as u16 - 1,
+            rd_base: ptr::from_ref(&self.gdt).expose_provenance() as u64,
+        };
+        let idtr = RegionDescriptor {
+            rd_limit: size_of::<Idt>() as u16 - 1,
+            rd_base: ptr::from_ref(idt).expose_provenance() as u64,
+        };
+        // SAFETY: the kernel runs in ring 0, where these instructions are allowed. The two
+        // operands are locals of the hardware's layout (a limit, then an address) and name `self`
+        // and `idt`, which live for ever and which `fill` and `fill_idt` have written: `new` is
+        // private, and this function's one caller calls both first. `GCODE_SEL` is a present
+        // 64-bit code segment of ring 0 and `GDATA_SEL` a writable data segment of ring 0, both
+        // of base 0: the ones `start.S` runs with, so the far return goes to the next line and
+        // `%rsp` keeps its meaning. `%fs` and `%gs` are not loaded, so their bases stay.
+        // The TSS's descriptor is of a TSS that is available, since nothing loaded it before, as
+        // `ltr` asks, and `ltr` marks it busy in a word that is an atomic.
+        // Every gate that is present names a stub of `vector.S` that saves and restores what it
+        // uses, on the stack it interrupts or on one that the TSS has. The far return uses two
+        // words of the stack, as the block says by not having `nostack`.
+        unsafe {
+            asm!(
+                "lgdt [{gdtr}]",
+                "mov ds, {data:e}",
+                "mov es, {data:e}",
+                "mov ss, {data:e}",
+                "push {code}",
+                "lea {next}, [rip + 2f]",
+                "push {next}",
+                "retfq",
+                "2:",
+                "ltr {tss:x}",
+                "lldt {null:x}",
+                "lidt [{idtr}]",
+                gdtr = in(reg) &raw const gdtr,
+                idtr = in(reg) &raw const idtr,
+                data = in(reg) u32::from(gsel(GDATA_SEL, SEL_KPL)),
+                code = in(reg) u64::from(gsel(GCODE_SEL, SEL_KPL)),
+                tss = in(reg) gsyssel(GPROC0_SEL, SEL_KPL),
+                null = in(reg) 0u16,
+                next = out(reg) _,
+                options(preserves_flags)
+            );
+        }
+    }
+}
+
+/// The exceptions' gates (`setgate`): interrupts masked, ring 0, and ring 3 may ask for the
+/// breakpoint alone.
+fn fill_idt() {
+    for vec in 0..NRSVIDT {
+        let ist = match vec {
+            VEC_NMI => IST_NMI,
+            VEC_DBLFLT => IST_DBLFLT,
+            VEC_MCHECK => IST_MCHECK,
+            _ => 0,
+        };
+        let dpl = if vec == VEC_BPT { SEL_UPL } else { SEL_KPL };
+        let gate = GateDescriptor::pack(
+            exception_stub(vec),
+            gsel(GCODE_SEL, SEL_KPL),
+            ist,
+            SDT_SYS386IGT,
+            dpl as u8,
+            true,
+        );
+        IDT.0[2 * vec].store(gate.lo, Ordering::Relaxed);
+        IDT.0[2 * vec + 1].store(gate.hi, Ordering::Relaxed);
+    }
+}
+
+/// The boot CPU's tables, made and loaded: the landing's first act, so an exception from there on
+/// says what it was instead of resetting the machine.
+pub(super) fn init_boot_cpu() {
+    BOOT_TABLES.fill();
+    fill_idt();
+    BOOT_TABLES.load(&IDT);
+}
+
+/// This CPU's core is `core`: what the stub of a special stack makes `%gs`'s base. Before the
+/// register names it ([`super::cpu::set_current`]), so that an NMI in between puts back what it
+/// finds and reads a core that lives. The boot CPU's; a second one has its own when it starts
+/// (N10.4.15).
+pub(super) fn name_core(core: &'static CpuCore) {
+    for stack in BOOT_TABLES.stacks() {
+        stack.core.store(core.word(), Ordering::Release);
+    }
+}
+
+/// Whether `rsp` is in the NMI's stack of the boot CPU: the interrupted code is the NMI's own, and
+/// an `iretq` to it would let the next NMI in, onto the frame of the first.
+pub(super) fn on_nmi_stack(rsp: u64) -> bool {
+    let nmi = &BOOT_TABLES.nmi;
+    (ptr::from_ref(&nmi.stack).addr() as u64..=nmi.top()).contains(&rsp)
+}
+
+/// The page under each stack taken out of the kernel's map, once there is a pmap to take it from.
+pub(super) fn guard_stacks() {
+    remove_guard(&BOOTSTACK.guard);
+    for stack in BOOT_TABLES.stacks() {
+        remove_guard(&stack.guard);
+    }
+}
+
+const _: () = {
+    // The TSS and the GDT are in one page, which the CPU reads without a translation of its own.
+    assert!(offset_of!(CpuTables, gdt) + GDT_SIZE < PAGE_SIZE);
+    // The word the stub reads is the first over the frame, and the CPU pushes from a multiple
+    // of 16.
+    assert!(offset_of!(SpecialStack, core).is_multiple_of(16) && FRAMESIZE.is_multiple_of(16));
+    assert!(size_of::<SpecialStack>() == PAGE_SIZE + SPECIAL_STACK);
+    // `tss_iobase` is the upper half of the TSS's last word.
+    assert!(offset_of!(X86_64Tss, tss_iobase) == offset_of!(X86_64Tss, tss_reserved6) + 2);
+};
+/* </CODE> */

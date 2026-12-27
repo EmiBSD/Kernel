@@ -35,6 +35,7 @@ pub mod tables;
 pub mod tlb;
 
 pub use backend::find_pte;
+pub(super) use backend::remove_guard;
 pub(crate) use backend::{Backend, PmapMd, PvHead};
 pub use tables::{PG_CRYPT, PG_G_KERN, PG_NX_BIT};
 pub(super) use tlb::mfence;

@@ -576,7 +576,7 @@ longmode_hi:
 	 * Set up bootstrap stack: the kernel's boot stack, not proc0's
 	 * u-area, which is a static of the kernel's.
 	 */
-	leaq	locore0_bootstk_end(%rip),%rsp
+	leaq	{BOOTSTACK}+{BOOTSTACK_TOP}(%rip),%rsp
 
 	xorq	%rbp,%rbp		# mark end of frames
 
@@ -640,11 +640,5 @@ farjmp64:
 	.align 8, 0xcc
 	.space 512
 tmpstk:
-
-	.bss
-	.balign	16
-locore0_bootstk:
-	.space	{BOOTSTACK_SIZE}
-locore0_bootstk_end:
 
 	.text

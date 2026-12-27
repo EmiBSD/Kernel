@@ -24,13 +24,15 @@
 
 // The boot CPU's landing and what the loader left, `hal::boot`'s.
 pub(crate) mod boot;
-// The user copies: N10.4.3's.
+// The user copies.
 pub(crate) mod copy;
 pub(crate) mod cpu;
 // The instructions that touch a special register, one function each.
 pub(crate) mod cpufunc;
 // A fault as data and what the C prints for it, `hal::cpu::trap`'s.
 pub mod fault;
+// The descriptor tables: where each exception goes, and on which stack.
+pub(crate) mod gdt;
 // The general registers by name, which the ABI's system call convention reads (decision 53).
 pub mod gpr;
 pub mod include;
@@ -55,6 +57,8 @@ pub(crate) mod timer;
 pub mod trap;
 // A trap from user mode, behind the token the entry stubs pass (decision 56): N10.4.11's.
 pub mod usertrap;
+// The exceptions' entry points.
+mod vector;
 
 /// `<machine/param.h>` and `<machine/vmparam.h>` as `hal::arch::current` names them.
 pub use self::include::{param, vmparam};

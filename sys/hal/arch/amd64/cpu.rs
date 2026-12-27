@@ -105,7 +105,9 @@ pub(crate) fn current() -> Option<&'static CpuCore> {
     }
 }
 
-/// Installs `c` as the running CPU's core. Once: a second core on the same CPU panics, the same
+/// Installs `c` as the running CPU's core, with the boot thread's pcb as its `ci_curpcb`
+/// (`cpu_info_primary.ci_curpcb = &proc0.p_addr->u_pcb`), which the debugger's recovery needs before
+/// there is a thread. Once: a second core on the same CPU panics, the same
 /// one again is nothing.
 pub(crate) fn set_current(c: &'static CpuCore) {
     if let Some(cur) = current() {
@@ -117,9 +119,11 @@ pub(crate) fn set_current(c: &'static CpuCore) {
         ));
     }
     c.set_this();
+    super::gdt::name_core(c);
     cpufunc::set_gsbase(c);
     INSTALLED_CORE.store(c.word(), Ordering::Release);
     INSTALLED.store(true, Ordering::Release);
+    super::switch::set_boot_pcb();
 }
 
 /// Whether `c` is the core [`set_current`] installed.

@@ -176,7 +176,7 @@ rust = "sys/hal/arch/amd64/pmap/backend.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs", "sys/arch/amd64/include/pmap.rs"]
 status = "redesigned"
-notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams"
+notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams; N10.4.3: remove_guard, the page under a kernel stack unmapped"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::NORMAL_PDES"
@@ -1349,6 +1349,28 @@ status = "inherited"
 license = "none"
 
 [[module]]
+rust = "sys/hal/arch/amd64/gdt.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/gdt.rs", "sys/arch/amd64/include/cpu_full.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/amd64/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's, the interrupt vectors N10.4.7's"
+
+[[module]]
+rust = "sys/hal/arch/amd64/vector.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/vector.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; the interrupts' stubs are N10.4.7's and stay in the frozen file"
+
+[[module]]
+rust = "sys/hal/arch/amd64/include/pcb.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/pcb.rs"]
+status = "redesigned"
+notes = "N10.4.3: struct pcb, with ddb's checkpoint and fault as arm64's; no unsafe: the FPU's area is words, which N10.4.6 writes"
+
+[[module]]
 rust = "sys/hal/arch/amd64/boot.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
@@ -1367,14 +1389,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: a kernel fault as data, with the C's trap names; who makes one is N10.4.3"
+notes = "N10.4.1: a kernel fault as data, with the C's trap names"
 
 [[module]]
 rust = "sys/hal/arch/amd64/sigcode.rs"
@@ -1390,7 +1412,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/locore0.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: locore0.S whole (start.S beside it) from boot(8)'s jump to the landing, with pmap_direct_rand; the CPUID variables, atdevbase and ssym are not stored"
+notes = "N10.4.1: locore0.S whole (start.S beside it) from boot(8)'s jump to the landing, with pmap_direct_rand; the CPUID variables, atdevbase and ssym are not stored; N10.4.3: the boot stack has a guard page"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/locore0.rs::L2_SLOT_KERNBASE"
@@ -1403,7 +1425,7 @@ rust = "sys/hal/arch/amd64/switch.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/vm_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the boot thread's u-area and pcb; the switch and a new thread's frames are gaps of N10.4.6"
+notes = "N10.4.1: the boot thread's u-area and pcb; the switch and a new thread's frames are gaps of N10.4.6; N10.4.3: with_curpcb over include/pcb.rs"
 
 [[module]]
 rust = "sys/hal/arch/amd64/syscall.rs"
@@ -1424,7 +1446,7 @@ rust = "sys/hal/arch/amd64/trap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) and ddb's machine calls (N10.4.3) are gaps"
+notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen"
 
 [[module]]
 rust = "sys/hal/arch/amd64/usertrap.rs"
@@ -1433,10 +1455,13 @@ lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
 notes = "N10.4.1: the types of a trap from user mode, as the image matches them; its functions are gaps of N10.4.11"
 
-[[extra]]
+[[module]]
 rust = "sys/hal/arch/amd64/copy.rs"
 crate = "hal"
-reason = "amd64's copies to and from user space: the contract's functions, every one a gap of N10.4.3"
+lz = ["sys/arch/amd64/amd64/copy.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.3: copyin, copyin32, copyout, copyinstr, copyoutstr, kcopy and copy_raw with their recovery (copy.S beside it); is_copy_fault for vector.S's .nofault table"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/gpr.rs"

@@ -218,10 +218,14 @@ pub struct BootRecord {
 /// The one record, made by [`boot_landing`].
 static BOOT: OnceStatic<BootRecord> = OnceStatic::new();
 
-/// The first Rust code (the module's premise): boot(8)'s version and list checked, the record.
+/// The first Rust code (the module's premise): the CPU's descriptor tables, boot(8)'s version and
+/// list checked, the record.
 /// Its value is `kernel_start`'s argument. Any failure is `panic(9)`: there is no kernel without
 /// a memory map, which only that list has.
 pub(super) extern "C" fn boot_landing(first_avail: u64) -> LoaderArgs {
+    // First, so that an exception from here on says what it was.
+    super::gdt::init_boot_cpu();
+
     // We require the "new" vector form, as well as memory ranges to be given in bytes rather
     // than KB.
     let want = BAPIV_VECTOR | BAPIV_BMEMMAP;

@@ -161,8 +161,8 @@
 //!   none, so the first four gigabytes keep `start.S`'s, and only in memory that the loader calls
 //!   free (OPENBSD_BUGS 1536).
 //! - The bootstrap maps no page of the kernel's window: the message buffer is seen through the
-//!   direct map, as the C's `cpu_startup` sees it in the end, and the interrupt table's pages and
-//!   the page of `lo32` are their steps' (N10.4.3, N10.4.15). Protection keys (`CR4_PKE`), like
+//!   direct map, as the C's `cpu_startup` sees it in the end, and the interrupt table is a
+//!   static of the image (`gdt.rs`) and the page of `lo32` its step's (N10.4.15). Protection keys (`CR4_PKE`), like
 //!   PCID, are N10.7's.
 //! - PCID is off; `cpu_meltdown` is not configured (no `pm_pdir_intel`); vmm's nested pmaps are
 //!   not configured.
@@ -215,6 +215,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::boot::started;
+use super::super::gdt::{GuardPage, guard_stacks};
 use super::super::include::pte::{
     NBPD_L2, NBPD_L3, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
@@ -1303,6 +1304,11 @@ pub fn find_pte(va: Vaddr) -> (usize, u64) {
     (level, entry(table, offs).load(Ordering::Relaxed))
 }
 
+/// `g` out of the kernel's map: what runs over the stack above it faults there.
+pub(in crate::arch::amd64) fn remove_guard(g: &'static GuardPage) {
+    Backend::kremove(Vaddr::new(ptr::from_ref(g).addr()), Vsize::new(PAGE_SIZE));
+}
+
 /// The rest of the direct map (`pmap_bootstrap`): `start.S` mapped the first 4 GB, and here every
 /// other gigabyte that has memory is mapped, read-write and never executable, in 2 MB pages. The
 /// tables are made in `[p.first_avail, p.free_end)`, seen through the first 4 GB. The first free
@@ -1444,6 +1450,7 @@ impl PmapBackend for Backend {
         record(&KERNEL_TEXT, start, text_end);
         let frames = start.wrapping_add(image.phys_off);
         record(&KERNEL_FRAMES, frames, first_avail.as_usize());
+        guard_stacks();
 
         (first_avail, Vaddr::new(kva_start))
     }

@@ -372,10 +372,6 @@ pub fn stop() -> ! {
     not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
-)]
 pub(crate) fn fault(args: fmt::Arguments<'_>) {
     let core = curcpu();
     let depth = core.panic_depth() + 1;
