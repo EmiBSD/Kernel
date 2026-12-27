@@ -369,11 +369,12 @@ pub fn stop() -> ! {
 /// `panicstr` set. A fault as deep as [`DEPTH_MAX`] in the CPU's panics ends as a panic there
 /// would: the debugger that would take it is what faults.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(
-        dead_code,
-        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
-    )
+    not(target_os = "none"),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 pub(crate) fn fault(args: fmt::Arguments<'_>) {
     let core = curcpu();

@@ -385,9 +385,9 @@ impl Pmap {
     /// kernel pmap, whose words are zero for ever, and for a seed nobody drew.
     #[cfg_attr(
         all(target_os = "none", target_arch = "x86_64"),
-        allow(
+        expect(
             dead_code,
-            reason = "the user frame of an exec alone calls it (amd64's: N10.4.11)"
+            reason = "the user frame of an exec alone calls it: N10.4.11"
         )
     )]
     pub(crate) fn set_exec_seed(&self, seed: &ExecSeed) {
@@ -429,7 +429,7 @@ impl Pmap {
     #[inline]
     #[cfg_attr(
         all(target_os = "none", target_arch = "x86_64"),
-        allow(dead_code, reason = "no pointer authentication")
+        expect(dead_code, reason = "no pointer authentication")
     )]
     pub(crate) fn exec_keys(&self) -> [u64; EXEC_SEED_WORDS] {
         core::array::from_fn(|i| self.keys[i].load(Ordering::Relaxed))

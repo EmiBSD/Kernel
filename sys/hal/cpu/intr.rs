@@ -371,11 +371,12 @@ pub struct InIrq {
 impl InIrq {
     /// The token of a dispatch `hal`'s IRQ entry makes.
     #[cfg_attr(
-        not(all(target_os = "none", target_arch = "aarch64")),
-        allow(
-            dead_code,
-            reason = "the machine's IRQ entry alone makes one (amd64's: N10.4.7)"
-        )
+        not(target_os = "none"),
+        allow(dead_code, reason = "the machine's IRQ entry alone makes one")
+    )]
+    #[cfg_attr(
+        all(target_os = "none", target_arch = "x86_64"),
+        expect(dead_code, reason = "the machine's IRQ entry alone makes one: N10.4.7")
     )]
     fn entry() -> InIrq {
         InIrq {

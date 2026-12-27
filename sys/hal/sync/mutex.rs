@@ -405,9 +405,9 @@ impl Mutexed<()> {
     /// exclusion its caller argues (one live guard per CPU that holds the lock).
     #[cfg_attr(
         all(target_os = "none", target_arch = "x86_64"),
-        allow(
+        expect(
             dead_code,
-            reason = "a new thread's first instructions alone call it (amd64's: N10.4.6)"
+            reason = "a new thread's first instructions alone call it: N10.4.6"
         )
     )]
     pub(crate) fn adopt(&self) -> MutexedGuard<'_, ()> {

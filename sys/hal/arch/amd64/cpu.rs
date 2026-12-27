@@ -123,7 +123,7 @@ pub(crate) fn set_current(c: &'static CpuCore) {
 }
 
 /// Whether `c` is the core [`set_current`] installed.
-#[allow(dead_code, reason = "hal::cpu::start's question, N10.4.15")]
+#[expect(dead_code, reason = "hal::cpu::start's question, N10.4.15")]
 pub(crate) fn is_installed(c: &CpuCore) -> bool {
     INSTALLED_CORE.load(Ordering::Acquire) == c.word()
 }

@@ -687,9 +687,9 @@ impl SchedHold {
     /// level. Panics unless this CPU holds the lock.
     #[cfg_attr(
         all(target_os = "none", target_arch = "x86_64"),
-        allow(
+        expect(
             dead_code,
-            reason = "a new thread's first instructions alone call it (amd64's: N10.4.6)"
+            reason = "a new thread's first instructions alone call it: N10.4.6"
         )
     )]
     pub(crate) fn adopt() -> SchedHold {
@@ -1307,9 +1307,9 @@ fn fresh(slot: &MachineSlot, what: &str) {
 /// with it and the two words; its token when it returns, for the first return to user mode.
 #[cfg_attr(
     all(target_os = "none", target_arch = "x86_64"),
-    allow(
+    expect(
         dead_code,
-        reason = "a new thread's first instructions alone call it (amd64's: N10.4.6)"
+        reason = "a new thread's first instructions alone call it: N10.4.6"
     )
 )]
 pub(crate) fn trampoline(start: usize, arg: usize) -> UserExit {

@@ -637,7 +637,8 @@ only once it stopped itself, and `hal`'s accessor refuses a thread that has not 
 ### Gap 4: amd64 (N10)
 
 Settled: N10.4.1 has amd64's match, `sys/entry/arch/amd64/trap.rs`, six vectors and no exception to
-rule 1; the stubs of `hal` that call it are N10.4.11's. The rest of this section is how it was put.
+rule 1; the stubs of `hal` that call it are N10.4.11's, and until they exist `entry-check` (H8)
+refuses the symbol in amd64's assembly. The rest of this section is how it was put.
 
 Facts, in the C and in this tree's ports (`sys/frozen/arch/amd64/amd64/`): one interrupt table
 serves both rings. Every exception stub goes through `alltraps`, which tests the ring the CPU

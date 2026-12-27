@@ -249,11 +249,12 @@ pub(crate) const fn db_call_recovery(
 /// The registered kernel-mode fault handler, `None` before registration: the machine's trap
 /// code alone asks it.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(
-        dead_code,
-        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
-    )
+    not(target_os = "none"),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 #[inline]
 pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
@@ -264,11 +265,12 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
 /// without `DDB`): a breakpoint, a watchpoint or a step. What the CPU's panics counted in the
 /// debugger ends with it (`crate::panic`'s bound).
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(
-        dead_code,
-        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
-    )
+    not(target_os = "none"),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     let d = DEBUGGER.get()?;
@@ -278,11 +280,12 @@ pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
 /// [`debugger_ktrap`] of a fault that `crate::panic::fault` said, which counts as one more of the
 /// CPU's nested panics for as long as the debugger runs.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(
-        dead_code,
-        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
-    )
+    not(target_os = "none"),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
     let d = DEBUGGER.get()?;
@@ -294,9 +297,9 @@ pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
 /// meets the bound; [`DbCallToken::answered`] starts the count again.
 #[cfg_attr(
     all(target_os = "none", target_arch = "x86_64"),
-    allow(
+    expect(
         dead_code,
-        reason = "the machine's trap code alone reaches it (amd64's: N10.4.3)"
+        reason = "the machine's trap code alone reaches it: N10.4.3"
     )
 )]
 fn ktrap_counted(
@@ -347,11 +350,12 @@ pub fn frame_address() -> usize {
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(
-        dead_code,
-        reason = "the machine's trap code alone calls it (amd64's: N10.4.3)"
-    )
+    not(target_os = "none"),
+    allow(dead_code, reason = "the machine's trap code alone calls it")
+)]
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "the machine's trap code alone calls it: N10.4.3")
 )]
 pub(crate) fn have_debugger() -> bool {
     DEBUGGER.is_set()
@@ -390,9 +394,9 @@ impl ExecSeed {
     /// The bytes, once they are drawn.
     #[cfg_attr(
         all(target_os = "none", target_arch = "x86_64"),
-        allow(
+        expect(
             dead_code,
-            reason = "the user frame of an exec alone reads them (amd64's: N10.4.11)"
+            reason = "the user frame of an exec alone reads them: N10.4.11"
         )
     )]
     pub(crate) fn drawn(&self) -> Option<&[u8; EXEC_SEED_BYTES]> {

@@ -453,7 +453,7 @@ pub fn set_current(core: &'static CpuCore) {
 /// none was installed). `hal::cpu::start` starts nothing from a CPU without one.
 #[cfg_attr(
     all(target_os = "none", target_arch = "x86_64"),
-    allow(dead_code, reason = "hal::cpu::start alone asks (amd64's: N10.4.15)")
+    expect(dead_code, reason = "hal::cpu::start alone asks: N10.4.15")
 )]
 pub(crate) fn installed_here() -> bool {
     machine::current().is_some()
@@ -463,7 +463,7 @@ pub(crate) fn installed_here() -> bool {
 /// the host: a core installed on a live thread). `hal::cpu::start` refuses such a core.
 #[cfg_attr(
     all(target_os = "none", target_arch = "x86_64"),
-    allow(dead_code, reason = "hal::cpu::start alone asks (amd64's: N10.4.15)")
+    expect(dead_code, reason = "hal::cpu::start alone asks: N10.4.15")
 )]
 pub(crate) fn is_installed(core: &CpuCore) -> bool {
     machine::is_installed(core)

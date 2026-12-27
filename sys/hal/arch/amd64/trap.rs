@@ -184,7 +184,7 @@ pub(crate) fn peek_recoverable(_addr: usize) -> Result<u64, Faulted> {
 /// The end of a debugger's step: nothing on amd64. The trap flag that `db_set_single_step` sets
 /// in the frame is the whole of it (`<machine/db_machdep.h>`, db_machdep.h:62), and there is no
 /// register beside it, as arm64's `MDSCR_EL1` is.
-#[allow(dead_code, reason = "the end of the debugger's trap entry, N10.4.3")]
+#[expect(dead_code, reason = "the end of the debugger's trap entry, N10.4.3")]
 pub(crate) fn single_step(_frame: &mut Trapframe) {}
 
 /// `breakpoint()`: `int3`, which has nobody to take it yet.

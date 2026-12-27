@@ -76,7 +76,8 @@
 //!   which `_start` calls (N9.10, decision 74), each only by `bl` and each named in Rust in its own
 //!   file of `sys/entry/` alone (decision 75): exactly one
 //!   `bl kernel_start` in each machine's `start.S` (amd64's `bl` is `call`), outside a macro, and
-//!   no other in `hal`, and the name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
+//!   no other in `hal`. amd64's `.S` files call `entry_user_trap` nowhere until N10.4.11 writes the
+//!   user arm of its stubs, and a rule of those arms with them; `kernel_start`'s name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
 //!   script. No name above `hal` is reached by a data word (`.quad` and its kin), a literal
 //!   (`ldr x0, =name`) or a relocation (`:lo12:name`) either: those would store its address.
 
@@ -1557,7 +1558,10 @@ fn att_names(code: &str) -> (&str, Vec<&str>) {
 }
 
 /// H8 on one of amd64's `.S` files of `hal`: every name an instruction or a data word uses is
-/// `hal`'s own, or one of the two symbols above it as the operand of a `call`.
+/// `hal`'s own, or `kernel_start` as the operand of a `call`. `entry_user_trap` is refused, called
+/// or not: no stub of amd64's has a user arm yet, and one that called it from anywhere else would
+/// hand `entry` a frame that is not a user's. N10.4.11 writes the arms and, in this refusal's
+/// place, the rule that ties the call to them, exactly one in each, as [`check_hal_s`]'s.
 fn check_hal_s_amd64(
     path: &str,
     text: &str,
@@ -1579,7 +1583,18 @@ fn check_hal_s_amd64(
                 continue;
             }
             for name in names {
-                let external = HAL_EXTERNALS.contains(&name);
+                if name == SYMBOL {
+                    out.push(finding(
+                        path,
+                        i + 1,
+                        format!(
+                            "H8: `{SYMBOL}` in amd64's assembly, whose stubs have no user arm \
+                             before N10.4.11"
+                        ),
+                    ));
+                    continue;
+                }
+                let external = name == START_SYMBOL;
                 if external && op == "call" || !external && is_hals(hal_labels, name) {
                     continue;
                 }
@@ -1587,8 +1602,8 @@ fn check_hal_s_amd64(
                     path,
                     i + 1,
                     format!(
-                        "H8: hal's assembly names `{name}`, above hal; only {}, each by `call`",
-                        HAL_EXTERNALS.join(" and ")
+                        "H8: hal's assembly names `{name}`, above hal; only `{START_SYMBOL}`, by \
+                         `call`"
                     ),
                 ));
             }
@@ -2700,7 +2715,26 @@ mod tests {
         }
         let r = h8_with("sys/hal/arch/amd64/copy.S", "f:\tcall\tkernel_start\n");
         assert_eq!(r, ["H8"], "another file");
-        assert!(h8_with(file, "\tcall\tentry_user_trap\n\tret\n").is_empty());
+    }
+
+    /// No stub of amd64's has a user arm before N10.4.11, so nothing calls `entry_user_trap`: once
+    /// or twice, in a macro, behind a label or in any file.
+    #[test]
+    fn h8_amd64s_assembly_has_no_user_arm_yet() {
+        for file in [START_FILES[1], "sys/hal/arch/amd64/vector.S"] {
+            for lines in [
+                "\tcall\tentry_user_trap\n\tret\n",
+                "x:\tcall entry_user_trap\n",
+                "\t.macro G\n\tcall\tentry_user_trap\n\t.endm\n",
+                "\tcli; call\tentry_user_trap\n",
+            ] {
+                assert_eq!(h8_with(file, lines), ["H8"], "{file}: {lines:?}");
+            }
+            let twice = "\tcall\tentry_user_trap\n\tcall\tentry_user_trap\n";
+            assert_eq!(h8_with(file, twice), ["H8", "H8"], "{file}");
+            let r = h8_with(file, "/* call entry_user_trap */\n# call entry_user_trap\n");
+            assert!(r.is_empty(), "{file}: a comment");
+        }
     }
 }
 /* </TESTS> */

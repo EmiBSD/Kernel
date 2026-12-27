@@ -103,7 +103,7 @@ use crate::cpu::usertrap::UserExit;
 
 /// A trap from user mode, not classified yet: the frame its stub saved. Made by the stubs alone.
 #[repr(transparent)]
-pub struct Arrival(#[allow(dead_code, reason = "N10.4.11's stubs make one")] UserFrame);
+pub struct Arrival(UserFrame);
 
 /// How the CPU entered the kernel.
 #[repr(u64)]
@@ -127,7 +127,7 @@ pub enum UserVector {
 pub type UserTrapFn = extern "C" fn(Arrival, UserVector) -> UserExit;
 
 /// An exception from user mode under way: its frame is the running thread's.
-pub struct SyncTrap(#[allow(dead_code, reason = "N10.4.11's `begin` makes one")] UserFrame);
+pub struct SyncTrap(#[expect(dead_code, reason = "N10.4.11's `begin` makes one")] UserFrame);
 
 /// What the CPU said of the exception.
 #[derive(Clone, Copy, Debug)]
