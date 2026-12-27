@@ -1415,7 +1415,7 @@ rust = "sys/hal/arch/amd64/pio.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/pio.rs"]
 status = "redesigned"
-notes = "N10.3.2: the six port instructions and their six string forms as safe crate-private functions behind hal::dev::pio's ranges, one asm! each (12 unsafe; LZ: 12 unsafe fn and their 12 blocks); no nomem, so no memory access moves across one; compiled from N10.4.1 on, the host's double is sys/hal/arch/host/pio.rs"
+notes = "N10.3.2: the six port instructions and their six string forms as safe crate-private functions behind hal::dev::pio's ranges, one asm! each (12 unsafe; LZ: 12 unsafe fn and their 12 blocks); neither nomem nor readonly, so the compiler moves no access to memory that something else can reach across one; compiled from N10.4.1 on, the host's double is sys/hal/arch/host/pio.rs"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/proc.rs"
@@ -29408,7 +29408,7 @@ reason = "hal runtime, written new (N7.2c c1): the start of a secondary CPU, sta
 [[extra]]
 rust = "sys/hal/dev/pio.rs"
 crate = "hal"
-reason = "hal runtime, written new (N10.3.2): bus_space(9)'s I/O space as a value: PortIo<R>, a range of ports read and written through mmio's Reg<R, T> (read, write, read_at, write_at, read_multi, write_multi), made only by the one PortSpace (take, map, unmap); the instructions are the machine's (sys/hal/arch/amd64/pio.rs; the host's per-thread port space, sys/hal/arch/host/pio.rs); compiled for amd64 and the host; forbid, 0 unsafe"
+reason = "hal runtime, written new (N10.3.2): bus_space(9)'s I/O space as a value: PortIo<R>, a range of ports read and written through mmio's Reg<R, T> (read, write, read_at, write_at, read_multi, write_multi), made only by the one PortSpace (take, map, unmap); the instructions of each width, which a bound on PortWord reaches from other crates, take word::Port, which only a range makes; the instructions are the machine's (sys/hal/arch/amd64/pio.rs; the host's per-thread port space, sys/hal/arch/host/pio.rs); compiled for amd64 and the host; forbid, 0 unsafe"
 
 [[extra]]
 rust = "sys/hal/dev/regs.rs"

@@ -52,6 +52,8 @@ use crate::assert::hal_panic;
 use crate::dev::mmio::{Reg, RegBlock};
 use crate::dev::regs::PortWord;
 
+use word::Port;
+
 /// The host double's per-thread port space, for the tests of the drivers.
 #[cfg(not(target_os = "none"))]
 pub use crate::arch::current::pio::{peek, poke, port_test_reset, written};
@@ -64,16 +66,23 @@ pub const PORT_SPACE_SIZE: usize = 0x1_0000;
 pub(crate) mod word {
     use super::machine;
 
+    /// The number of a port inside a [`PortIo`](super::PortIo), which alone makes one, at each
+    /// access. [`PortInsn`]'s functions can be called by whoever can write the bound
+    /// [`PortWord`](super::PortWord), so what they take is not a number but this: no code
+    /// outside `hal::dev::pio` can have one. Nothing but its field makes it (no `Clone`,
+    /// `Default` or `From`), and at run time it is the number.
+    pub struct Port(pub(super) u16);
+
     /// The four port instructions of one width.
     pub trait PortInsn: Sized {
         /// `in`.
-        fn input(port: u16) -> Self;
+        fn input(port: Port) -> Self;
         /// `out`.
-        fn output(port: u16, v: Self);
+        fn output(port: Port, v: Self);
         /// `rep ins`: as many as `dst` holds, all from `port`.
-        fn input_multi(port: u16, dst: &mut [Self]);
+        fn input_multi(port: Port, dst: &mut [Self]);
         /// `rep outs`: all of `src`, all to `port`.
-        fn output_multi(port: u16, src: &[Self]);
+        fn output_multi(port: Port, src: &[Self]);
     }
 
     /// `PortInsn` of `$t` by the machine's four functions of that width.
@@ -81,20 +90,20 @@ pub(crate) mod word {
         ($t:ty, $in:ident, $out:ident, $ins:ident, $outs:ident) => {
             impl PortInsn for $t {
                 #[inline(always)]
-                fn input(port: u16) -> Self {
-                    machine::$in(port)
+                fn input(port: Port) -> Self {
+                    machine::$in(port.0)
                 }
                 #[inline(always)]
-                fn output(port: u16, v: Self) {
-                    machine::$out(port, v);
+                fn output(port: Port, v: Self) {
+                    machine::$out(port.0, v);
                 }
                 #[inline(always)]
-                fn input_multi(port: u16, dst: &mut [Self]) {
-                    machine::$ins(port, dst);
+                fn input_multi(port: Port, dst: &mut [Self]) {
+                    machine::$ins(port.0, dst);
                 }
                 #[inline(always)]
-                fn output_multi(port: u16, src: &[Self]) {
-                    machine::$outs(port, src);
+                fn output_multi(port: Port, src: &[Self]) {
+                    machine::$outs(port.0, src);
                 }
             }
         };
@@ -108,6 +117,46 @@ pub(crate) mod word {
 /// the I/O space in one value. Made only by [`PortSpace::map`] and consumed by
 /// [`PortSpace::unmap`]. `Send` and `Sync` by its fields: an access is one instruction, which
 /// threads may run at once (as the C's CPUs do).
+///
+/// Its registers are read and written through it:
+///
+/// ```
+/// use hal::dev::{mmio::Untyped, pio::PortIo, regs::PortWord};
+/// fn outp<T: PortWord>(p: &PortIo<Untyped>, off: usize, v: T) {
+///     p.write_at(off, v);
+/// }
+/// ```
+///
+/// There is no other way to a port. The instructions are functions of the widths, which the
+/// bound [`PortWord`] brings with it, and they take a port that only a range makes, so the
+/// number of one does not compile (E0308, mismatched types):
+///
+/// ```compile_fail,E0308
+/// use hal::dev::regs::PortWord;
+/// fn outp<T: PortWord>(p: u16, v: T) {
+///     T::output(p, v);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use hal::dev::regs::PortWord;
+/// fn inp<T: PortWord>(p: u16) -> T {
+///     T::input(p)
+/// }
+/// ```
+///
+/// The number is all that is wrong there: with the port left for the compiler to infer, the same
+/// calls compile, as functions that nobody has a port to call with.
+///
+/// ```
+/// use hal::dev::regs::PortWord;
+/// fn outp<T: PortWord>(v: T) {
+///     let _never_called = |p| T::output(p, v);
+/// }
+/// fn inp<T: PortWord>() {
+///     let _never_called = |p| -> T { T::input(p) };
+/// }
+/// ```
 pub struct PortIo<R: RegBlock> {
     /// The first port.
     base: u16,
@@ -174,8 +223,8 @@ impl<R: RegBlock> PortIo<R> {
     /// inside `R::SIZE`, or [`PortIo::check`]): `base + off` is below [`PORT_SPACE_SIZE`], so the
     /// 16-bit sum does not wrap.
     #[inline(always)]
-    fn port(&self, off: usize) -> u16 {
-        self.base.wrapping_add(off as u16)
+    fn port(&self, off: usize) -> Port {
+        Port(self.base.wrapping_add(off as u16))
     }
 
     /// Panics unless a `T` at `off` lies inside the range.

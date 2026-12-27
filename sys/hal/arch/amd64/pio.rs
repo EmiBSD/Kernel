@@ -57,11 +57,12 @@
 //!   `in al, imm8` encoding when the port is a constant below 256. The port here is always in
 //!   `dx`, so there is one function per width: one byte of code and one register more.
 //! - The string forms take slices instead of a pointer and a count.
-//! - No access says `nomem` (LZ's did): an access to memory that something else can reach (a
-//!   DMA buffer) stays on its side of a port access, so what a driver wrote for its device is
-//!   written before the port that tells it so. The C relies on GCC keeping an `asm volatile` in
-//!   order with the volatile accesses around it; with `nomem` Rust promises no order. The CPU
-//!   itself keeps an `in` and an `out` in program order.
+//! - No access says `nomem` (LZ's did) or `readonly`: the compiler takes each for one that may
+//!   read and write any memory that something else can reach (a DMA buffer). So what a driver
+//!   stored there before the access is stored when the access runs, and what it loads after it is
+//!   loaded then, not kept from before. That is said of the compiler and of such memory alone: a
+//!   store to a local that nobody else can reach may still be moved or removed. The C relies on
+//!   GCC keeping an `asm volatile` in order with the volatile accesses around it.
 //!
 //! ## Redesign
 //! - LZ's functions were `pub unsafe fn`, their contract "the caller knows the device at the
@@ -70,7 +71,8 @@
 //!   machine is what a store to a device's register can, the trust of `sys/hal/mem/trust.rs`.
 //!   The one way to them from outside `hal` is a range of ports,
 //!   [`PortIo`](crate::dev::pio::PortIo), which only the one
-//!   [`PortSpace`](crate::dev::pio::PortSpace) makes.
+//!   [`PortSpace`](crate::dev::pio::PortSpace) makes: the widths' trait, which other crates can
+//!   call through a bound, takes a port that only that range makes (`hal::dev::pio::word::Port`).
 
 use core::arch::asm;
 
@@ -82,7 +84,11 @@ pub(crate) fn inb(port: u16) -> u8 {
     // Any byte is a `u8`. What reading the port does to its device is the device's contract
     // with the driver that holds the range (`sys/hal/mem/trust.rs`), as for the volatile load
     // of a device's register; it cannot reach memory Rust knows of, but by the DMA that same
-    // contract covers. The kernel runs at ring 0, so the instruction does not fault.
+    // contract covers. The kernel runs at ring 0, where the instruction does not fault, but for
+    // a guest with encrypted registers (SEV-ES): there it is a #VC, a trap the kernel has to
+    // take. That leaves this block true, since the trap gives `al` its value or does not
+    // return, but nothing here answers it: the C uses the hypervisor's calls there
+    // (`sev_ghcb_bus_space_io_ops`, `amd64/bus_space.c`), and amd64's machine owes them (N10.4).
     unsafe {
         asm!("in al, dx", in("dx") port, out("al") data, options(nostack, preserves_flags));
     }
@@ -165,8 +171,8 @@ pub(crate) fn insl(port: u16, buf: &mut [u32]) {
 pub(crate) fn outb(port: u16, data: u8) {
     // SAFETY: `out` reads `dx` and `al`, the inputs named, and writes no register, memory, stack
     // or flag. What the store does to the device is the contract of the driver that holds the
-    // range (`sys/hal/mem/trust.rs`), as for the volatile store to a device's register. The
-    // kernel runs at ring 0, so the instruction does not fault.
+    // range (`sys/hal/mem/trust.rs`), as for the volatile store to a device's register. When
+    // it traps is as for [`inb`].
     unsafe {
         asm!("out dx, al", in("dx") port, in("al") data, options(nostack, preserves_flags));
     }
@@ -195,15 +201,15 @@ pub(crate) fn outl(port: u16, data: u32) {
 pub(crate) fn outsb(port: u16, buf: &[u8]) {
     // SAFETY: `rep outsb` loads `rcx` bytes from `rsi` upwards, the direction flag being clear
     // at the entry of every `asm!`: exactly `buf`, which is borrowed for the call, and it
-    // stores nothing in memory (`readonly`). `rsi` and `rcx`, which it moves, are named as
-    // clobbered; it uses no stack and changes no flag. The port's side is as for [`outb`].
+    // stores nothing in memory. `rsi` and `rcx`, which it moves, are named as clobbered; it uses
+    // no stack and changes no flag. The port's side is as for [`outb`].
     unsafe {
         asm!(
             "rep outsb",
             in("dx") port,
             inout("rsi") buf.as_ptr() => _,
             inout("rcx") buf.len() => _,
-            options(nostack, preserves_flags, readonly)
+            options(nostack, preserves_flags)
         );
     }
 }
@@ -218,7 +224,7 @@ pub(crate) fn outsw(port: u16, buf: &[u16]) {
             in("dx") port,
             inout("rsi") buf.as_ptr() => _,
             inout("rcx") buf.len() => _,
-            options(nostack, preserves_flags, readonly)
+            options(nostack, preserves_flags)
         );
     }
 }
@@ -233,7 +239,7 @@ pub(crate) fn outsl(port: u16, buf: &[u32]) {
             in("dx") port,
             inout("rsi") buf.as_ptr() => _,
             inout("rcx") buf.len() => _,
-            options(nostack, preserves_flags, readonly)
+            options(nostack, preserves_flags)
         );
     }
 }

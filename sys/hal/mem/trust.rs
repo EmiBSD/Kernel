@@ -172,8 +172,10 @@
 //! whose bytes Rust objects occupy. The `// SAFETY:` of `Mmio`'s load and store rests on both: the
 //! accesses touch memory outside every Rust allocation, and do not trap. The boundary narrows
 //! when the boot memory map is a type (N9).
-//! A range of I/O ports (`hal::dev::pio::PortIo`, N10.3.2) is the same boundary with less to take
-//! on trust: a port is not memory, so no range of ports can reach what a Rust object occupies.
+//! A range of I/O ports (`hal::dev::pio::PortIo`, N10.3.2) is the same boundary. A port is not
+//! memory, so an access itself reaches nothing that a Rust object occupies, but a device can: ports
+//! 0xcf8 and 0xcfc write the configuration space of every PCI function, where a transfer into
+//! any memory can be allowed and a BAR moved over it.
 //! The holder of the one `PortSpace` is believed that the ports are the device's that the layout
 //! describes; `hal` checks that the range ends inside the space. What a device then does with
 //! what it is told, a DMA transfer above all, is its driver's, as with a mapped register.
