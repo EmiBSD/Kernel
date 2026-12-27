@@ -136,7 +136,8 @@ machine's `cfg`). The shared code names `kernel::dev::machine::intr`, never
 `proc::machdep::arm64`), so a second machine adds its directory and one line to each parent, and
 what it does not have yet is a name that does not compile. What two machines would write alike
 is in the shared modules (`dev::intr`, `dev::pci::pci`, `dev::acpi::acpi`, `dev::autoconf`,
-`ddb::cpus`).
+`ddb::cpus`). `hal`'s own machines have no name in `sys/kernel/` at all: a machine's file says
+`hal::arch::current` too (the same rule).
 
 `kernel::trap` holds one file per machine and no alias (N10.3): `trap/mi.rs` is what the
 machines' traps share, `trap/arm64.rs` the classes of its exceptions and the CPU identification
