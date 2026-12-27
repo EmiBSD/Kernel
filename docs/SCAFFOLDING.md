@@ -173,7 +173,6 @@ there today is LZ's, or `bsd`'s before N9.15.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `hal::cpu::trap::DbCallToken::call` and `peek` have no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; ddb's `call` (`sys/kernel/ddb/command.rs`'s `db_fncall`) on amd64 does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
 
 ## pluart's legacy edge (N7.3c)
 

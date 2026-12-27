@@ -48,6 +48,9 @@ pub(crate) mod efi;
 /// double's machine identifies as arm64 (`hal::cpu::ident`).
 #[path = "../arm64/include/elf.rs"]
 pub mod elf;
+/// arm64's fault as data (`hal::cpu::trap::Faulted`): the host double's machine is arm64.
+#[path = "../arm64/fault.rs"]
+pub mod fault;
 /// arm64's register names (`hal::syscall::Gpr`): the host double's machine has arm64's
 /// general registers, so the ABI's arm64 system call convention runs in its host tests
 /// (decision 53; amd64's names join at N10).
@@ -71,6 +74,8 @@ pub(crate) mod qemu;
 #[path = "../arm64/include/reg.rs"]
 pub mod reg;
 pub mod sig;
+/// The signal trampoline's double: none (`hal::cpu::sig`), beside the signal frame's.
+pub(crate) use self::sig as sigcode;
 /// The SMCCC conduit's double: a per-thread fake firmware (`hal::cpu::smccc`).
 pub(crate) mod smccc;
 /// The secondary CPUs' start's double: the fake firmware gets the call (`hal::cpu::start`).

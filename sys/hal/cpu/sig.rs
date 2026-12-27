@@ -44,19 +44,10 @@ use sysdefs::base::errno::Errno;
 use sysdefs::sig::siginfo::Siginfo;
 use sysdefs::sig::signal::{Sig, Sigaltstack, Sigset};
 
-/// The machine's signal trampoline (arm64's `locore.S`).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-use crate::arch::arm64::sigcode as trampoline;
-/// The host's double: no trampoline.
-#[cfg(not(target_os = "none"))]
-use crate::arch::host::sig as trampoline;
-
-/// The machine's signal frame (arm64's `sig_machdep.c`).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-use crate::arch::arm64::sig as machine;
-/// The host's double.
-#[cfg(not(target_os = "none"))]
-use crate::arch::host::sig as machine;
+/// The machine's signal frame (arm64's `sig_machdep.c`), and the host's double.
+use crate::arch::current::sig as machine;
+/// The machine's signal trampoline (arm64's `locore.S`); the host's is empty.
+use crate::arch::current::sigcode as trampoline;
 
 /// What `sendsig(catcher, sig, mask, ksip, info, onstack)` delivers to the running thread,
 /// with the members of its process and thread the C reads from `curproc`.
