@@ -156,6 +156,8 @@ pub fn pmap_kernel_mapping() {
 /// The faults that the kernel goes on from: ddb's read of a kernel address with nothing behind it,
 /// and the copies to and from a user address that is not mapped, or that is not a user's. Each
 /// comes back with its error; ddb's read of memory that is there comes back with the word.
+/// It proves the refusal and the way back, not a copy that succeeds: process 0 has no user memory,
+/// and no process has before the first `execve(2)`, whose copies are the proof of that.
 /// The recovery is kept in the running thread's pcb, so `main` calls it once process 0 has its own.
 #[cfg(target_os = "none")]
 pub fn faults_come_back() {

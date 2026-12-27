@@ -29,7 +29,8 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::cpufunc;
+use super::cpufunc::{self, Sysregs};
+use super::gdt::boot_guard;
 use super::pio::{inb, outb};
 use crate::cpu::qemu::probe_allowed;
 use sysdefs::base::types::Vaddr;
@@ -162,6 +163,56 @@ pub(crate) fn probe_word(va: usize) -> Option<u64> {
         );
     }
     Some(v)
+}
+
+/// A non-maskable interrupt asked for (`int 2`), and whether what it interrupted has everything back:
+/// the general registers, `%gs`'s base and `%cr2`. Its handler may enter the debugger.
+pub(crate) fn nmi_and_back() -> bool {
+    let want: [u64; 13] = core::array::from_fn(|i| 0x1111_1111_1111_1111 * (i as u64 + 1));
+    let mut got = want;
+    let before = Sysregs::read();
+    // SAFETY: the gate of vector 2 is present from the landing on, and its stub runs on the NMI's own
+    // stack, so nothing is pushed on this one, and gives back every register it interrupts
+    // (`vector.S`); each that is named is an output all the same. `rbx` is the compiler's: its value
+    // waits in `r15`, which the stub gives back too, while `rbx` has `r15`'s pattern, and `xchg` puts
+    // each in its place before the block ends. The handler is Rust code, which may read and write
+    // memory as any call may: neither `nomem` nor `readonly` is said, nor that the flags stay.
+    unsafe {
+        asm!(
+            "xchg rbx, r15",
+            "int 2",
+            "xchg rbx, r15",
+            inout("rax") got[0],
+            inout("rcx") got[1],
+            inout("rdx") got[2],
+            inout("rsi") got[3],
+            inout("rdi") got[4],
+            inout("r8") got[5],
+            inout("r9") got[6],
+            inout("r10") got[7],
+            inout("r11") got[8],
+            inout("r12") got[9],
+            inout("r13") got[10],
+            inout("r14") got[11],
+            inout("r15") got[12],
+        );
+    }
+    let after = Sysregs::read();
+    got == want && (after.gsbase, after.cr2) == (before.gsbase, before.cr2)
+}
+
+/// A push into the boot stack's guard page, as of a stack that ran over: the page fault cannot push
+/// its frame either, so the CPU takes a double fault, on that one's stack.
+pub(crate) fn push_on_guard() -> ! {
+    // SAFETY: the block never ends, so what it leaves behind (the stack pointer) is nobody's again;
+    // the locals of its callers stay where they are, unused. Every push of its own and of the CPU's
+    // for the fault goes to the guard page, which is out of the kernel's map (`guard_stacks`) and
+    // whose bytes nothing reads or writes, so while it is mapped no object is written either. Should
+    // the debugger go on from the double fault, the push is made again.
+    unsafe {
+        asm!("mov rsp, {guard}", "2:", "push rax", "jmp 2b", guard = in(reg) boot_guard(),
+            options(noreturn));
+    }
 }
 
 /// Ends the emulator, whose process exits with `status`: an odd number, the only ones the device

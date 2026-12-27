@@ -68,6 +68,7 @@
 //!   (N10.4.5 to N10.4.15).
 
 use core::arch::asm;
+use core::mem::offset_of;
 
 use super::include::psl::PSL_I;
 use crate::cpu::CpuCore;
@@ -116,19 +117,21 @@ impl Sysregs {
         let (mut idtr, mut gdtr) = (Region::default(), Region::default());
         let (gs_lo, gs_hi, kgs_lo, kgs_hi): (u32, u32, u32, u32);
         // SAFETY: each instruction copies a register of this CPU, which the kernel's ring may
-        // read, into a register the block declares or, `sidt` and `sgdt`, into the ten bytes at
-        // `limit` of a local, which are inside it (a limit, then the address). The two model
-        // specific registers exist on every CPU in long mode, and a read of a debug register
-        // traps only while `%dr7`'s general detect bit is set, which nothing in the kernel
-        // sets. No register is written but the block's outputs, and no flag is.
+        // read, into a register the block declares or, `sidt` and `sgdt`, into the ten bytes from
+        // `limit` on of a local, a limit and then the address: they are the end of the `Region`,
+        // whose whole the pointer is of. The two model specific registers exist on every CPU in
+        // long mode, and a read of a debug register traps only while `%dr7`'s general detect bit
+        // is set, which nothing in the kernel sets. No register is written but the block's
+        // outputs, and no flag is.
         unsafe {
             asm!(
-                "sidt [{idtr}]",
-                "sgdt [{gdtr}]",
+                "sidt [{idtr} + {limit}]",
+                "sgdt [{gdtr} + {limit}]",
                 "sldt {ldtr:x}",
                 "str {tr:x}",
-                idtr = in(reg) &raw mut idtr.limit,
-                gdtr = in(reg) &raw mut gdtr.limit,
+                idtr = in(reg) &raw mut idtr,
+                gdtr = in(reg) &raw mut gdtr,
+                limit = const offset_of!(Region, limit),
                 ldtr = out(reg) r.ldtr,
                 tr = out(reg) r.tr,
                 options(nostack, preserves_flags)

@@ -107,9 +107,11 @@ const WSCONS: u32 = 1 << 8;
 /// `selftest=tpm`: `tpm_selftest`, a `TPM2_SelfTest` through tpm0's own command path, whose
 /// response code `smoke-tpm` checks (amd64's, N10).
 const TPM: u32 = 1 << 9;
+/// `selftest=special`: `dev::special_stacks`, amd64's.
+const SPECIAL: u32 = 1 << 10;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 10] = [
+const REQUESTS: [(&[u8], u32); 11] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -120,6 +122,7 @@ const REQUESTS: [(&[u8], u32); 10] = [
     (b"selftest=fb", FB),
     (b"selftest=wscons", WSCONS),
     (b"selftest=tpm", TPM),
+    (b"selftest=special", SPECIAL),
 ];
 
 /// The checks this boot was asked for.
@@ -218,6 +221,11 @@ pub fn trap_requested() -> bool {
     requested(TRAP)
 }
 
+/// Whether the preset asked for `dev::special_stacks`.
+pub fn special_requested() -> bool {
+    requested(SPECIAL)
+}
+
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
 /// `CPU_IS_RUNNING`).
 fn running_cpus() -> impl Iterator<Item = usize> {
@@ -275,7 +283,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 10] = [
+        let asked: [(&str, fn() -> bool); 11] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -286,6 +294,7 @@ mod tests {
             ("fb", fb_requested),
             ("wscons", wscons_requested),
             ("tpm", tpm_requested),
+            ("special", special_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

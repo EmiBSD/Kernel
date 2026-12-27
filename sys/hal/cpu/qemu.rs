@@ -45,6 +45,9 @@
 //! fatal trap. Both are one load instruction (`arch/arm64/qemu.rs`) at an address checked
 //! here, never one of the device window's (`probe_allowed`), whose registers a load could
 //! change. An image built without the feature holds neither.
+//!
+//! [`nmi_and_back`] and [`push_on_guard`] (feature `qemu`, amd64, N10.4.3) are the two traps that
+//! take a stack of their own, provoked: one that is served and one that ends the kernel.
 
 /// The outcome a test kernel reports through [`exit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +213,20 @@ pub fn fault_read(va: sysdefs::base::types::Vaddr) -> Option<u64> {
         return None;
     }
     crate::arch::current::qemu::probe_word(va.as_usize())
+}
+
+/// Takes a non-maskable interrupt, whose stack and way out are its own, and says whether the code it
+/// interrupted has its registers back. Its handler goes to the debugger, when there is one.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn nmi_and_back() -> bool {
+    crate::arch::current::qemu::nmi_and_back()
+}
+
+/// Ends this kernel by a stack that runs over: a push into the page under the boot stack, which is
+/// not mapped, is a double fault, and a double fault is fatal.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn push_on_guard() -> ! {
+    crate::arch::current::qemu::push_on_guard()
 }
 
 /// Ends the emulator, whose process exits with `status`'s [`ExitStatus::qemu_status`]. Never

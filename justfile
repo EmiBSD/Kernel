@@ -225,8 +225,9 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'panic: amd64 gap N10.4.4: cpu_configure'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
-# back; one step; a write to an address that is not mapped, which ddb survives; and a trace whose
-# addresses are in the functions that were running (`--expect-fn`).
+# back; one step; a write to an address that is not mapped, which ddb survives; and a trace. The panic
+# at the end of the boot prints a trace too: only ddb's has a frame of `init_x86_64`, and only its
+# count is negative, since it has no limit.
 bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
     "--send-after 'ddb{0}> ' --send 'w/b $rip-1 90\n' --send-after 'ddb{0}> ' --send 'w/b $rip-1 0cc\n' " + \
     "--send-after 'ddb{0}> ' --send 'step\n' --send-after 'ddb{0}> ' --send 'w/q 0x1000 1\n' " + \
@@ -234,10 +235,12 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
     "--expect 'Stopped at ' --expect 'rflags  ' " + \
     "--expect '    cc        =             90' --expect '    90        =             cc' " + \
     "--expect 'kernel: page fault trap, code=0' --expect 'Faulted in DDB; continuing...' " + \
-    "--expect 'end trace frame: 0x0, count: ' --expect-fn init_x86_64 --expect-fn start"
+    "--expect 'end trace frame: 0x0, count: -' --expect-fn init_x86_64"
 # amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image with the
-# stand-in init, on one CPU and on `{{smp}}`, plain and into the debugger (`boot -d`), and once
-# with a fault of the kernel's own (`selftest=trap`). The lines are those of smoke-boot's amd64 command, up
+# stand-in init, on one CPU and on `{{smp}}`, plain and into the debugger (`boot -d`); once with a
+# fault of the kernel's own (`selftest=trap`); and once with the traps that have a stack of their own
+# (`selftest=special`): an NMI, a fault that ddb survives on its stack, the way back, and a double
+# fault from a push into a guard page. The lines are those of smoke-boot's amd64 command, up
 # to the last one the steps of N10.4 have reached; then the gap that stops it, which names the step
 # that writes what is missing, and a panic's exit status (35). N10.5 gives the boot back to
 # smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
@@ -249,6 +252,10 @@ smoke-amd64-bringup: efiboot-images-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest trap --status 35 \
         --expect "fatal page fault in supervisor mode" --expect "trap type 6 code" --expect-fn trap_bad_access \
         --expect "panic: trap type 6, code=" --expect "Starting stack trace..." --expect "End of stack trace."
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest special --status 35 \
+        --send-after "ddb{0}> " --send 'w/q 0x1000 1\n' --send-after "ddb{0}> " --send 'continue\n' \
+        --expect "NMI ... going to debugger" --expect "Faulted in DDB; continuing..." --expect "selftest: nmi and back ok" \
+        --expect "fatal double fault in supervisor mode" --expect "panic: trap type 13, code=0"
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;

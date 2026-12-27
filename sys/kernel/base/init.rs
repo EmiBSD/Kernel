@@ -321,6 +321,10 @@ fn main() -> ! {
         if crate::selftest::trap_requested() {
             crate::selftest::dev::trap_bad_access();
         }
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        if crate::selftest::special_requested() {
+            crate::selftest::dev::special_stacks();
+        }
     }
     disk_init(); // must come before autoconfiguration
     crate::tty::tty_init::<Kern>(); // initialise tty's

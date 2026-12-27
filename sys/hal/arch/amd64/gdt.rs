@@ -218,7 +218,7 @@
 //! fault's own would end the machine, not write over what lies below it.
 //!
 //! ## Deviations
-//! - The machine check has a stack (`gd_ist` 3); in the C it runs on the one it interrupts.
+//! - The machine check has a stack of its own (`gd_ist` 3).
 //! - The stacks are of [`SPECIAL_STACK`] bytes, where the C's are 1 KB (double fault) and 2 KB
 //!   (NMI) of the page they share: ddb runs on them, and a frame of this kernel's debug build is
 //!   larger than the C's.
@@ -519,6 +519,12 @@ pub(super) fn name_core(core: &'static CpuCore) {
 pub(super) fn on_nmi_stack(rsp: u64) -> bool {
     let nmi = &BOOT_TABLES.nmi;
     (ptr::from_ref(&nmi.stack).addr() as u64..=nmi.top()).contains(&rsp)
+}
+
+/// An address in the middle of the boot stack's guard page, for the self-test that pushes there.
+#[cfg(feature = "qemu")]
+pub(super) fn boot_guard() -> u64 {
+    ptr::from_ref(&BOOTSTACK.guard).addr() as u64 + PAGE_SIZE as u64 / 2
 }
 
 /// The page under each stack taken out of the kernel's map, once there is a pmap to take it from.

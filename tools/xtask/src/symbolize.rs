@@ -167,10 +167,11 @@ impl SymbolTable {
         out
     }
 
-    /// Whether an address that `text` prints (`0x...`, as ddb's stack traces do) is inside the
-    /// function `name`: its last path component (`db_enter`) or its whole demangled path.
+    /// Whether a stack trace in `text` has a frame (`...) at 0x<address>`, as ddb's print) inside
+    /// the function `name`: its last path component (`db_enter`) or its whole demangled path. An
+    /// address anywhere else, as after ddb's `Stopped at`, is no frame.
     pub fn text_names(&self, text: &str, name: &str) -> bool {
-        text.split("0x").skip(1).any(|tail| {
+        text.split(") at 0x").skip(1).any(|tail| {
             let end = tail
                 .find(|c: char| !c.is_ascii_hexdigit())
                 .unwrap_or(tail.len());
@@ -779,8 +780,11 @@ mod tests {
         assert!(!t.text_names(trace, "enter"));
         assert!(!t.text_names(trace, "main"));
         assert!(!t.text_names("ffffffff80002000(0)", "main"));
-        assert!(t.text_names("at 0xffffffff80002000", "main"));
-        assert!(!t.text_names("at 0xffffffff80002011", "main"));
+        assert!(t.text_names("0) at 0xffffffff80002000", "main"));
+        assert!(!t.text_names("0) at 0xffffffff80002011", "main"));
+        // Where the debugger stopped is not a trace, nor is a register's value.
+        assert!(!t.text_names("Stopped at      0xffffffff80002000", "main"));
+        assert!(!t.text_names("rip  0xffffffff80002000", "main"));
         assert!(!t.text_names("", "main"));
     }
 }
