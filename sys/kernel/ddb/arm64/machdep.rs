@@ -72,13 +72,6 @@ pub const BKPT_INST: u32 = 0xd420_0000;
 /// `BKPT_SIZE`: size of breakpoint inst.
 pub const BKPT_SIZE: usize = 4;
 
-/// `DDB_STATE_NOT_RUNNING`: no CPU is in ddb.
-pub const DDB_STATE_NOT_RUNNING: i32 = 0;
-/// `DDB_STATE_RUNNING`: one CPU runs ddb, the others are held.
-pub const DDB_STATE_RUNNING: i32 = 1;
-/// `DDB_STATE_EXITING`: the ddb CPU is leaving; the others resume.
-pub const DDB_STATE_EXITING: i32 = 2;
-
 /// A register of [`DbRegs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reg {

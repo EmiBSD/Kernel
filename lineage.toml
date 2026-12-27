@@ -1849,12 +1849,19 @@ rust = "sys/kernel/ddb/arm64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the CPUs turns in the debugger (DbCpus), the registers as variables, the machine commands, db_enter and the IPI entry with its mark; the MDSCR single step is hal since the first commit of N9.11b"
+notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the registers as variables, the machine command table, db_enter; the MDSCR single step is hal since the first commit of N9.11b; N10.3: the debugger IPI sender (db_send_ipi); the CPUs turns and the commands are ddb/cpus.rs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_REGS"
 native = ["sys/kernel/ddb/var.rs::DbState"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/ddb/cpus.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/db_interface.rs"]
+status = "redesigned"
+notes = "N10.3: the CPUs turns in the debugger (DbCpus), the machine commands and the debugger IPI entry with its mark, out of ddb/arm64/interface.rs for every machine, which gives the IPI (ddb::machine::db_send_ipi)"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_MP_MUTEX"
@@ -2117,6 +2124,21 @@ crate = "kernel"
 lz = ["sys/arch/arm64/include/db_machdep.rs"]
 status = "redesigned"
 notes = "N9.11b: DbRegs, the registers the debugger works on, a copy of the trap frame; the trap tests and the inst_ classifiers"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DDB_STATE_NOT_RUNNING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_NOT_RUNNING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DDB_STATE_RUNNING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_RUNNING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DDB_STATE_EXITING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_EXITING"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/db_machdep.rs::DbAddr"
@@ -29837,27 +29859,27 @@ kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_RUNNING"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_RUNNING"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_RUNNING"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_SHOULDSTOP"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_SHOULDSTOP"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_SHOULDSTOP"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_STOPPED"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_STOPPED"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_STOPPED"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_ENTERDDB"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_ENTERDDB"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_ENTERDDB"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_INDDB"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_INDDB"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_INDDB"]
 kind = "moved"
 
 [[extra]]

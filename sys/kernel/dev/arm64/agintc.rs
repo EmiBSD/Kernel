@@ -202,7 +202,7 @@ use sysdefs::base::param::PAGE_SIZE;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
-use crate::ddb::machine::db_ipi_enter;
+use crate::ddb::cpus::db_ipi_enter;
 use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::arm64::intr::{
     ARM_IPI_DDB, ARM_IPI_HALT, ARM_IPI_NOP, IST_EDGE_RISING, IST_LEVEL_HIGH, IcCookie, IcDesc,
