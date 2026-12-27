@@ -870,7 +870,6 @@ pub(crate) fn pmap_boot() -> &'static Bootstrapped {
         let params = BootstrapParams {
             direct_base: Vaddr::new(0),
             direct_end: Vaddr::new(0),
-            nx: true,
             first_avail: Paddr::new(0x20_0000),
             image: None,
         };

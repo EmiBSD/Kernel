@@ -419,47 +419,7 @@ pub const fn protection_code(prot: VmProt, pg_nx: u64, pg_xo: u64) -> u64 {
     }
 }
 
-/// The managed kernel window `[virtual_avail, end)`: `pmap_bootstrap`'s `virtual_avail` and
-/// the end `pmap_virtual_space` reports, for a direct map `[direct_base, direct_end)`.
-///
-/// The C's window is `[VM_MIN_KERNEL_ADDRESS, VM_MAX_KERNEL_ADDRESS)`, PML4 slot
-/// `L4_SLOT_KERN`, and so is this one while the direct map lies elsewhere (`locore0.S`'s
-/// `L4_SLOT_DIRECT`). When the direct map overlaps that slot (Limine's HHDM starts there),
-/// the window is the first whole PML4 slot after the direct map's end
-/// (`roundup(direct_end, NBPD_L4)`): always exactly the C's size (one slot, asserted below,
-/// which `VM_KERNEL_SPACE_SIZE` and the sizes derived from it assume), never a second
-/// top-level entry (`NKL4_MAX_ENTRIES`), never over the direct map. `None` when no window is
-/// left: an empty or wrapping direct map, or a slot outside the kernel slots before
-/// `KERNBASE`'s (the recursive slot 255 below them; slot 511, the image and the module
-/// window, above).
-pub const fn kernel_window(direct_base: usize, direct_end: usize) -> Option<(usize, usize)> {
-    if direct_end <= direct_base {
-        return None;
-    }
-    let start = if direct_base < VM_MAX_KERNEL_ADDRESS && direct_end > VM_MIN_KERNEL_ADDRESS {
-        // roundup(direct_end, NBPD_L4); a wrap to 0 lands below the kernel slots, refused.
-        let down = direct_end & !(NBPD_L4 - 1);
-        if down == direct_end {
-            down
-        } else {
-            down.wrapping_add(NBPD_L4)
-        }
-    } else {
-        VM_MIN_KERNEL_ADDRESS
-    };
-    let slot = pl_i(start, PTP_LEVELS);
-    if slot < L4_SLOT_KERN || slot >= L4_SLOT_KERNBASE || slot == L4_SLOT_PTE {
-        return None;
-    }
-    let end = start + NBPD_L4;
-    if direct_base < end && start < direct_end {
-        return None;
-    }
-    Some((start, end))
-}
-
-// The C's kernel window is exactly one PML4 slot, and so is every window [`kernel_window`]
-// returns.
+// The managed kernel window is one PML4 slot, `L4_SLOT_KERN`: `NKL4_MAX_ENTRIES` is 1.
 const _: () = assert!(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS == NBPD_L4);
 const _: () = assert!(pl_i(VM_MIN_KERNEL_ADDRESS, PTP_LEVELS) == L4_SLOT_KERN);
 /* </CODE> */
@@ -551,84 +511,6 @@ mod tests {
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_kernel_window_is_one_slot_after_the_direct_map() {
-        const SLOT: usize = NBPD_L4;
-        let kern = VM_MIN_KERNEL_ADDRESS;
-        // (direct_base, direct_end) -> the window.
-        let cases: [((usize, usize), Option<(usize, usize)>); 13] = [
-            // boot(8): locore0.S's direct map at L4_SLOT_DIRECT, the C's window.
-            (
-                (
-                    va_sign_neg(L4_SLOT_DIRECT * SLOT),
-                    va_sign_neg(L4_SLOT_DIRECT * SLOT) + (4 << 30),
-                ),
-                Some((kern, VM_MAX_KERNEL_ADDRESS)),
-            ),
-            // Limine, 4 GiB of memory: the HHDM ends inside slot 256, the window is 257.
-            (
-                (kern, kern + (4 << 30)),
-                Some((kern + SLOT, kern + 2 * SLOT)),
-            ),
-            // Limine, memory ending at 511 GiB (QEMU -m 509G): a 1 GiB rest of slot 256
-            // would starve kmeminit; the window is the whole of 257.
-            (
-                (kern, kern + (511 << 30)),
-                Some((kern + SLOT, kern + 2 * SLOT)),
-            ),
-            // A direct map ending exactly at a slot boundary: the next slot, whole.
-            ((kern, kern + SLOT), Some((kern + SLOT, kern + 2 * SLOT))),
-            // Limine, QEMU's map reaching 1 TiB: the HHDM ends where slot 258 starts, and the
-            // window is that whole slot (the N3 integration's boot, inverted by 4b's clamp).
-            (
-                (kern, 0xffff_8100_0000_0000),
-                Some((0xffff_8100_0000_0000, 0xffff_8180_0000_0000)),
-            ),
-            // An HHDM ending inside slot 257: the window is 258.
-            (
-                (kern, kern + SLOT + (8 << 30)),
-                Some((kern + 2 * SLOT, kern + 3 * SLOT)),
-            ),
-            // A direct map starting above slot 256 leaves the C's window whole.
-            (
-                (kern + SLOT, kern + 2 * SLOT),
-                Some((kern, VM_MAX_KERNEL_ADDRESS)),
-            ),
-            // A direct map inside slot 256, not at its start: the window is the next slot.
-            (
-                (kern + (1 << 30), kern + (5 << 30)),
-                Some((kern + SLOT, kern + 2 * SLOT)),
-            ),
-            // A direct map up to KERNBASE's slot, or ending inside slot 510 (rounded up to
-            // 511), leaves nothing.
-            ((kern, va_sign_neg(L4_SLOT_KERNBASE * SLOT)), None),
-            ((kern, va_sign_neg(510 * SLOT) + (1 << 30)), None),
-            // A direct map to the top of the address space wraps the round-up: refused.
-            ((kern, usize::MAX), None),
-            // Empty and wrapping direct maps are refused.
-            ((kern, kern), None),
-            ((kern + SLOT, 0), None),
-        ];
-        for ((base, end), want) in cases {
-            let got = kernel_window(base, end);
-            assert_eq!(got, want, "direct map [{base:#x}, {end:#x})");
-            if let Some((s, e)) = got {
-                assert_eq!(s % SLOT, 0, "slot-aligned");
-                assert_eq!(
-                    e - s,
-                    VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS,
-                    "the C's size"
-                );
-                assert!(!(base < e && s < end), "no overlap with the direct map");
-                let slot = pl_i(s, PTP_LEVELS);
-                assert!(
-                    (L4_SLOT_KERN..L4_SLOT_KERNBASE).contains(&slot),
-                    "a kernel slot below KERNBASE's"
-                );
-            }
         }
     }
 }

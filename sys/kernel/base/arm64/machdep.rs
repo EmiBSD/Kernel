@@ -842,7 +842,6 @@ pub fn initarm(args: LoaderArgs) -> Result<(), &'static str> {
     pmap_bootstrap(&BootstrapParams {
         direct_base: Vaddr::new(direct_base),
         direct_end: Vaddr::new(direct_end),
-        nx: false,
         first_avail: Paddr::new(0),
         image: Some(image),
     });

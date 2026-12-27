@@ -1860,7 +1860,6 @@ pub fn pmap_boot() {
             &BootstrapParams {
                 direct_base: Vaddr::new(0),
                 direct_end: Vaddr::new(usize::MAX),
-                nx: false,
                 first_avail: Paddr::new(0),
                 image: None,
             },

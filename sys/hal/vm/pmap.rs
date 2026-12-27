@@ -185,7 +185,7 @@
 //!   `uvm_pagefree`, `PHYS_TO_VM_PAGE`, `uvm_page_physsteal`. `pmap_steal_memory` reads the
 //!   kernel pmap's, so no other provider can be handed in.
 //! - `pmap_bootstrap`'s inputs, which machdep wrote into the pmap's statics (`PMAP_DIRECT_*`,
-//!   `PMAP_KERNEL_IMAGE_*`, `EFER.NXE` read inside the pmap), are a [`BootstrapParams`]; its
+//!   `PMAP_KERNEL_IMAGE_*`), are a [`BootstrapParams`]; its
 //!   answers (amd64 the first free page, arm64 the first free kernel address) are both in
 //!   [`Bootstrapped`], with the token.
 //! - `pmap_virtual_space(&start, &end)` returns the pair; `pmap_steal_memory(size, &start,
@@ -871,9 +871,6 @@ pub struct BootstrapParams {
     pub direct_base: Vaddr,
     /// Its end (`PMAP_DIRECT_END`).
     pub direct_end: Vaddr,
-    /// amd64: the boot loader enabled no-execute (`EFER.NXE`, so `pg_nx` is `PG_NX`); ignored
-    /// elsewhere.
-    pub nx: bool,
     /// The first free physical page (amd64's `first_avail` argument).
     pub first_avail: Paddr,
     /// The kernel image (arm64; `None` elsewhere).
@@ -885,8 +882,7 @@ pub struct BootstrapParams {
 pub struct Bootstrapped {
     /// The first free physical page after the bootstrap (amd64's return value).
     pub first_avail: Paddr,
-    /// The first free kernel virtual address (arm64's return value; amd64's `virtual_avail`,
-    /// which its boot glue stores as the kernel map's base).
+    /// The first free kernel virtual address (arm64's return value; amd64's `virtual_avail`).
     pub virtual_avail: Vaddr,
     /// The kernel map's authority, handed out this once.
     pub mapper: KernelMapper,
@@ -1194,7 +1190,7 @@ pub(crate) fn bootstrapped() -> bool {
     BOOTSTRAPPED.load(Ordering::Acquire)
 }
 
-/// `pmap_bootstrap`: adopts the page tables the boot loader left (amd64 `%cr3`'s PML4 and its
+/// `pmap_bootstrap`: adopts the page tables `start.S` made (amd64 `%cr3`'s PML4 and its
 /// recursive slot, arm64 `TTBR1_EL1`'s tables copied into the kernel's own), with `p` and the
 /// page provider `pages`, which the kernel pmap keeps and every user pmap copies. Once, on
 /// the boot CPU, before anything maps; a second call panics. The boot glue's facts in `p` are
@@ -1690,7 +1686,6 @@ mod tests {
         let params = BootstrapParams {
             direct_base: Vaddr::new(0),
             direct_end: Vaddr::new(0),
-            nx: false,
             first_avail: Paddr::new(0),
             image: None,
         };

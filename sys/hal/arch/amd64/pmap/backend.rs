@@ -156,28 +156,8 @@
 //! wait.
 //!
 //! ## Deviations
-//! - After a boot by Limine the kernel runs on the boot loader's PML4 (`%cr3`), which the
-//!   bootstrap adopts and in which it installs the recursive slot (`PDIR_SLOT_PTE`) where the
-//!   C's `locore0.S` does; after a boot by boot(8) both are `locore0.S`'s, as in C. The direct
-//!   map is the boot loader's (Limine's HHDM, or `locore0.S`'s first 4 GB): its page tables
-//!   are not built here.
-//! - The managed kernel range is one whole PML4 slot, the C's size, but not always the C's
-//!   slot 256: when the direct map overlaps `[VM_MIN_KERNEL_ADDRESS, VM_MAX_KERNEL_ADDRESS)`,
-//!   as Limine's default placement does, it is the first whole slot after the direct map's
-//!   end (`kernel_window` in `layout.rs`: `virtual_avail = roundup(direct_end, NBPD_L4)`, its
-//!   end one slot further, which `pmap_virtual_space` reports). Limine's HHDM over 4 GiB of
-//!   memory gives slot 257; QEMU's map reaching 1 TiB puts it over slots 256-257 and the
-//!   window in slot 258. So the window always equals the C's size (what `VM_KERNEL_SPACE_SIZE`
-//!   and `kmeminit`'s clamp assume), never lies over the direct map, and never needs a second
-//!   top-level entry (LZ's window could straddle two slots under Limine and grow into the
-//!   second without one); a direct map that leaves no whole slot below `KERNBASE`'s panics at
-//!   bootstrap. `pmap_growkernel` counts its PTPs from `virtual_avail` (`pmap_kva_start`),
-//!   keeps the page-table pages the boot loader installed on the way, and panics on a large
-//!   page there. The boot glue moves uvm's runtime `vm_min_kernel_address` to `virtual_avail`
-//!   ([`crate::vm::pmap::Bootstrapped`]).
-//! - `pg_nx` comes from `EFER.NXE` as the boot loader left it (`BootstrapParams::nx`); the
-//!   C's `locore0.S` probes CPUID. PCID is off; `cpu_meltdown` is not configured (no
-//!   `pm_pdir_intel`); vmm's nested pmaps are not configured.
+//! - PCID is off; `cpu_meltdown` is not configured (no `pm_pdir_intel`); vmm's nested pmaps are
+//!   not configured.
 //! - The PDP of a user pmap comes from the page provider rather than `pmap_pdp_pool`
 //!   (`pmap_pdp_ctor` copies the kernel's whole upper half of the PML4, where the C copies the
 //!   kernel VM, direct-map and `KERNBASE` slots one by one).
@@ -227,7 +207,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::include::pte::{
-    NBPD_L2, PG_M, PG_N, PG_NX, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
+    NBPD_L2, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
 use super::super::include::vmparam::{
     VM_MAX_ADDRESS, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
@@ -235,13 +215,12 @@ use super::super::include::vmparam::{
 use super::layout::{
     L2_BASE, L3_BASE, L4_BASE, NKPTP_INITIALIZER, NKPTPMAX_INITIALIZER, NTOPLEVEL_PDES,
     PDIR_SLOT_PTE, PG_PMAP_WC, PG_PVLIST, PG_W, PMAP_EFI, PMAP_NOCACHE, PMAP_NOCRYPT, PMAP_PA_MASK,
-    PMAP_WC, PTE_BASE, PTP_LEVELS, PTP_SHIFTS, kernel_window, pl_i, pl_pi, pmap_valid_entry,
-    protection_code, va_sign_neg,
+    PMAP_WC, PTE_BASE, PTP_LEVELS, PTP_SHIFTS, pl_i, pl_pi, pmap_valid_entry, protection_code,
+    va_sign_neg,
 };
 use super::tables::{
-    PG_NX_BIT, PG_XO, PMAP_PG_WC, copy_frame, direct_map, direct_unmap, entry, entry_pa,
-    find_pte_from, frame, leaf_pa, pg_crypt, pg_frame, pg_g_kern, pg_nx, set_direct_map,
-    table_from, zero_frame,
+    PG_XO, PMAP_PG_WC, copy_frame, direct_map, direct_unmap, entry, entry_pa, find_pte_from, frame,
+    leaf_pa, pg_crypt, pg_frame, pg_g_kern, pg_nx, set_direct_map, table_from, zero_frame,
 };
 use super::tlb::{
     cflushsz, clflush, lcr3, mfence, pmap_tlb_shootpage, pmap_tlb_shootrange, pmap_tlb_shoottlb,
@@ -420,12 +399,6 @@ static USER_PMAP_CREATED: AtomicBool = AtomicBool::new(false);
 static VIRTUAL_AVAIL: AtomicUsize = AtomicUsize::new(0);
 /// `pmap_maxkvaddr`: how far the kernel page tables reach.
 static PMAP_MAXKVADDR: AtomicUsize = AtomicUsize::new(VM_MIN_KERNEL_ADDRESS);
-/// Where the managed kernel range begins: `VM_MIN_KERNEL_ADDRESS` in the C (see the
-/// deviations).
-static PMAP_KVA_START: AtomicUsize = AtomicUsize::new(VM_MIN_KERNEL_ADDRESS);
-/// Where the managed kernel range ends: `VM_MAX_KERNEL_ADDRESS` in the C, one PML4 slot
-/// after `pmap_kva_start` here (see the deviations).
-static PMAP_KVA_END: AtomicUsize = AtomicUsize::new(VM_MAX_KERNEL_ADDRESS);
 /// `nkptp[]`: how many page-table pages the kernel has at each level.
 static NKPTP: [AtomicUsize; PTP_LEVELS] = [
     AtomicUsize::new(NKPTP_INITIALIZER[0]),
@@ -605,7 +578,6 @@ fn pmap_alloc_level(kva: usize, lvl: usize, needed_ptps: &[isize; PTP_LEVELS]) {
             let e = entry(table, pl_pi(va, level));
             let pde = e.load(Ordering::Relaxed);
             if pmap_valid_entry(pde) {
-                // The boot loader's page-table pages are kept (see the deviations).
                 if pde & PG_PS != 0 {
                     hal_panic(format_args!(
                         "pmap_alloc_level: large page at level {level} index {i}"
@@ -622,12 +594,6 @@ fn pmap_alloc_level(kva: usize, lvl: usize, needed_ptps: &[isize; PTP_LEVELS]) {
             i += 1;
         }
     }
-}
-
-/// The end of the managed kernel window, set by the bootstrap: one PML4 slot after
-/// `pmap_kva_start` (see the deviations).
-fn kernel_virtual_end() -> usize {
-    PMAP_KVA_END.load(Ordering::Relaxed)
 }
 
 /// `pmap_freepage` + `pmap_free_ptp`: frees the level-1 PTP `ptp` of `va` (which no longer
@@ -1328,8 +1294,7 @@ impl KernelMapper {
     /// `pmap_prealloc_lowmem_ptps`: the PTPs that map the first 2 MB in the kernel pmap, taken
     /// from the low pages at `first_avail` (three: levels 3, 2 and 1), so that the trampoline
     /// code can be entered (the application processors' `mptramp.S`); the next free page.
-    /// Only after a boot by boot(8): Limine starts the processors itself. The three pages
-    /// are the caller's (Reserved in the boot memory map), below 4 GB, inside the direct map.
+    /// The three pages are the caller's, below 4 GB, inside the direct map.
     pub fn prealloc_lowmem_ptps(&self, first_avail: Paddr) -> Paddr {
         let mut next = first_avail.as_usize();
         let mut table = KERNEL_PMAP.md.root_pa();
@@ -1372,30 +1337,13 @@ impl PmapBackend for Backend {
     }
 
     /// `pmap_bootstrap`: get the system in a state where it can run with VM properly enabled
-    /// (called before `main()`): the kernel pmap adopts `%cr3`'s PML4 (Limine's, or
-    /// `locore0.S`'s after boot(8)), the recursive slot is installed or checked. Allocates
-    /// nothing.
+    /// (called before `main()`): the kernel pmap adopts `start.S`'s PML4, whose recursive slot is
+    /// checked. Allocates nothing.
     fn bootstrap(p: &BootstrapParams) -> (Paddr, Vaddr) {
         set_direct_map(p.direct_base, p.direct_end);
+        // The boundary of the managed kernel virtual address space: the first free KVA.
         let kva_start = VM_MIN_KERNEL_ADDRESS;
-        // define the boundaries of the managed kernel virtual address space: one whole PML4
-        // slot, the first after the direct map when it overlaps the C's (see the deviations).
-        let (direct_base, direct_end) = (p.direct_base.as_usize(), p.direct_end.as_usize());
-        let Some((virtual_avail, virtual_end)) = kernel_window(direct_base, direct_end) else {
-            hal_panic(format_args!(
-                "pmap_bootstrap: no kernel virtual space beside the direct map \
-                 [{direct_base:#x}, {direct_end:#x})"
-            ));
-        };
-        VIRTUAL_AVAIL.store(virtual_avail, Ordering::Relaxed); // first free KVA
-        PMAP_KVA_START.store(virtual_avail, Ordering::Relaxed);
-        PMAP_KVA_END.store(virtual_end, Ordering::Relaxed);
-        PMAP_MAXKVADDR.store(virtual_avail, Ordering::Relaxed);
-
-        // pg_nx: whether the boot loader enabled NX (the C's locore0.S does, after CPUID).
-        if p.nx {
-            PG_NX_BIT.store(PG_NX, Ordering::Relaxed);
-        }
+        VIRTUAL_AVAIL.store(kva_start, Ordering::Relaxed);
 
         // now we init the kernel's pmap
         let kpm = &KERNEL_PMAP;
@@ -1409,23 +1357,15 @@ impl PmapBackend for Backend {
         // the above is just a rough estimate and not critical to the proper operation of the
         // system.
 
-        // The recursive mapping: the C's locore0.S installs it, and so does ours after a boot
-        // by boot(8); under Limine it is installed here (see the deviations).
-        let slot = entry(pdirpa, PDIR_SLOT_PTE);
-        let pde = slot.load(Ordering::Relaxed);
-        if !pmap_valid_entry(pde) {
-            slot.store(
-                pdirpa.as_usize() as u64 | PG_V | PG_RW | pg_nx() | pg_crypt(),
-                Ordering::Release,
-            );
-        } else if pde & pg_frame() != pdirpa.as_usize() as u64 {
+        let recursive = entry(pdirpa, PDIR_SLOT_PTE).load(Ordering::Relaxed);
+        if !pmap_valid_entry(recursive) || entry_pa(recursive) != pdirpa {
             hal_panic(format_args!(
-                "pmap_bootstrap: PML4 slot {PDIR_SLOT_PTE} is in use"
+                "pmap_bootstrap: PML4 slot {PDIR_SLOT_PTE} is not the recursive mapping"
             ));
         }
         tlbflush();
 
-        (p.first_avail, Vaddr::new(virtual_avail))
+        (p.first_avail, Vaddr::new(kva_start))
     }
 
     /// `pmap_init`: the pv entries' pool (the C's `pmap_bootstrap` makes it with the pmap
@@ -1678,11 +1618,11 @@ impl PmapBackend for Backend {
         direct_map(pa)
     }
 
-    /// `pmap_virtual_space`: the free kernel virtual range (see the deviations).
+    /// `pmap_virtual_space`: the free kernel virtual range.
     fn virtual_space() -> (Vaddr, Vaddr) {
         (
             Vaddr::new(VIRTUAL_AVAIL.load(Ordering::Relaxed)),
-            Vaddr::new(kernel_virtual_end()),
+            Vaddr::new(VM_MAX_KERNEL_ADDRESS),
         )
     }
 
@@ -1693,11 +1633,10 @@ impl PmapBackend for Backend {
             return Vaddr::new(cur);
         }
         let maxkvaddr = x86_round_pdr(maxkvaddr.as_usize());
-        let kva_start = PMAP_KVA_START.load(Ordering::Relaxed);
         // This loop could be optimized more, but pmap_growkernel() is called infrequently.
         let mut needed_kptp = [0isize; PTP_LEVELS];
         for i in (1..PTP_LEVELS).rev() {
-            let target_nptp = pl_i(maxkvaddr, i + 1) - pl_i(kva_start, i + 1);
+            let target_nptp = pl_i(maxkvaddr, i + 1) - pl_i(VM_MIN_KERNEL_ADDRESS, i + 1);
             // XXX only need to check toplevel.
             if target_nptp > NKPTPMAX_INITIALIZER[i] {
                 hal_panic(format_args!("pmap_growkernel: out of KVA space"));

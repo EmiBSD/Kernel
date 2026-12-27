@@ -110,7 +110,7 @@
 //! - Nothing reads through the recursive slot (`pmap_pdes_valid`, `normal_pdes` and
 //!   `kvtopte` are gone): every walk starts at a pmap's root in the direct map.
 //! - `PG_NX_BIT`, `PG_CRYPT` and `PG_G_KERN` stay `pub static AtomicU64`s: `locore0.S` writes
-//!   and reads them by symbol (`bsd`'s `sys/arch/amd64/amd64/locore0.rs`), the trap code reads
+//!   and reads them by symbol (`sys/hal/arch/amd64/start.S`), the trap code reads
 //!   `pg_nx`. `pmap_direct_base`/`_end` are this module's, set once by the bootstrap.
 
 use core::ptr;
@@ -129,8 +129,7 @@ static DIRECT_BASE: AtomicUsize = AtomicUsize::new(0);
 /// `pmap_direct_end`: the end of the direct map.
 static DIRECT_END: AtomicUsize = AtomicUsize::new(0);
 
-/// `pg_nx`: NX PTE bit (if CPU supports). `locore0.S` sets it by symbol after a boot by
-/// boot(8); the bootstrap sets it from `BootstrapParams::nx`.
+/// `pg_nx`: NX PTE bit (if CPU supports): `start.S` sets it by symbol from what CPUID says.
 pub static PG_NX_BIT: AtomicU64 = AtomicU64::new(0);
 /// `pg_g_kern`: PG_G if global pages should be used in kernel mappings, 0 otherwise (for
 /// insecure CPUs). Read by `locore0.S` by symbol.
