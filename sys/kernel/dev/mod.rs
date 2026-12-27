@@ -32,6 +32,8 @@
 //! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b).
 
 pub mod acpi;
+#[cfg(target_arch = "x86_64")]
+pub mod amd64;
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
 pub mod ata;
@@ -53,7 +55,6 @@ pub mod evcount;
 pub mod fdt;
 pub mod firmload;
 pub mod hid;
-#[cfg(target_arch = "aarch64")]
 pub mod ic;
 pub mod intr;
 pub mod intrmap;
@@ -91,6 +92,8 @@ pub mod wscons;
 pub mod wsfont;
 
 /// The machine that is built, by function: what the shared code calls a machine's module by.
+#[cfg(target_arch = "x86_64")]
+pub use self::amd64 as machine;
 #[cfg(target_arch = "aarch64")]
 pub use self::arm64 as machine;
 /* </CODE> */

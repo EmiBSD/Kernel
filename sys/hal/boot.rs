@@ -37,7 +37,9 @@
 //! ([`zone`] answers `true` and its caller does it). The `smoke-bootdie-*` recipes.
 //!
 //! Under `--accel hvf` the CPU is the host's and has no semihosting: nothing is written there,
-//! and an image still dies where it was told to. Without the feature nothing is written,
+//! and an image still dies where it was told to. amd64 has no such channel: [`early_write`]
+//! writes on the first serial port until the console takes it, and there are neither marks nor
+//! images that die on purpose. Without the feature nothing is written,
 //! [`zone`] is a constant `false` and the kernel holds neither the marks nor the slot.
 
 use core::fmt;
@@ -65,6 +67,12 @@ impl LoaderArgs {
     #[cfg(target_os = "none")]
     pub(crate) fn new(r: &'static BootRecord) -> Self {
         Self(r)
+    }
+
+    /// The record itself, for what one machine's loader alone passes (`arch/amd64/boot.rs`).
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pub(crate) fn record(&self) -> &'static BootRecord {
+        self.0
     }
 
     /// The kernel image by section, as the link script places it and the loader loaded it.
@@ -168,7 +176,16 @@ pub fn zone(z: Zone) -> bool {
         // A read-modify-write: the compiler sees no store to the slot.
         BOOT_DIE[DIE_SLOT].fetch_or(0, Ordering::Relaxed) == z as u8
     }
-    #[cfg(not(all(feature = "qemu", target_os = "none", target_arch = "aarch64")))]
+    // amd64's marks would go to the console's own port: none there. The console ends the early
+    // line, which is that port too.
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    {
+        if matches!(z, Zone::Console) {
+            crate::arch::current::qemu::close_early_line();
+        }
+        false
+    }
+    #[cfg(not(all(feature = "qemu", target_os = "none")))]
     {
         let _ = z;
         false
@@ -179,7 +196,7 @@ pub fn zone(z: Zone) -> bool {
 /// cut at 255 bytes: what `panic(9)` says before `consinit` reaches no other place. A NUL in
 /// the text ends it.
 pub fn early_write(args: fmt::Arguments<'_>) {
-    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+    #[cfg(all(feature = "qemu", target_os = "none"))]
     {
         let mut line = Line {
             buf: [0; 256],
@@ -189,24 +206,18 @@ pub fn early_write(args: fmt::Arguments<'_>) {
         let _ = fmt::Write::write_fmt(&mut line, args);
         crate::arch::current::qemu::write0(&line.buf);
     }
-    #[cfg(not(all(feature = "qemu", target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(all(feature = "qemu", target_os = "none")))]
     let _ = args;
 }
 
 /// A line cut at its buffer's length less the NUL that ends it.
-#[cfg(any(
-    test,
-    all(feature = "qemu", target_os = "none", target_arch = "aarch64")
-))]
+#[cfg(any(test, all(feature = "qemu", target_os = "none")))]
 struct Line {
     buf: [u8; 256],
     len: usize,
 }
 
-#[cfg(any(
-    test,
-    all(feature = "qemu", target_os = "none", target_arch = "aarch64")
-))]
+#[cfg(any(test, all(feature = "qemu", target_os = "none")))]
 impl fmt::Write for Line {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let room = self.buf.len() - 1 - self.len;

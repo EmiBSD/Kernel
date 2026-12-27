@@ -17,8 +17,11 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The machine itself, arm64: `machdep.c`. Its devices are `kernel::dev::arm64`'s, its half of
+//! The machine itself, arm64: `machdep.c`; its first function is [`machine_init`] for the shared
+//! code. Its devices are `kernel::dev::arm64`'s, its half of
 //! the debugger `kernel::ddb::arm64`'s.
 
 pub mod machdep;
+
+pub use machdep::initarm as machine_init;
 /* </CODE> */

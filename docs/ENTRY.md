@@ -101,8 +101,10 @@ safe Rust with no assembly, and each of the two has a file of its own.
 
 ### The trap
 
-`sys/entry/arch/arm64/trap.rs` decides where a trap from userland goes. It does two things and
-nothing else:
+`sys/entry/arch/trap.rs` holds the function `hal`'s assembly calls, one for every machine, whose body
+is one call: the machine's own `trap.rs` (`arch/arm64`, `arch/amd64`), which decides where a trap from
+userland goes. It does two things and nothing else (arm64's, below; amd64's has a vector for each way
+in and no class, section 9, Gap 4):
 
 1. **Classifies the event.** `hal`'s assembly calls it with the `Arrival` (the trap frame, in
    a type nothing else can make) and the vector slot the CPU took. `entry` matches on the
@@ -318,8 +320,8 @@ branches to `hal_user_first_return` (`sys/hal/arch/arm64/exception.S:279-281`).
 
 ## 5. The rules, and what enforces them
 
-`entry_user_trap`, `UserVector` and `UserTrapFn` are the names E2 built (`sys/entry/arch/arm64/trap.rs`,
-`sys/hal/arch/arm64/usertrap.rs`).
+`entry_user_trap`, `UserVector` and `UserTrapFn` are the names E2 built (`sys/entry/arch/trap.rs`,
+`sys/hal/arch/<machine>/usertrap.rs`).
 
 R1 to R8 are the trap's. `entry-check` applies them to every file of the crate but the three with
 rules of their own, below: a file added to `sys/entry/` is held to the trap's.
@@ -330,8 +332,8 @@ rules of their own, below: a file added to `sys/entry/` is held to the trap's.
 | R2 (rule 1, second half). The calls go down and nothing is registered for them | `set_handler`, `SyscallFn`, `HandlerInfo`, `abi_init` and `TrapHandler` are deleted and `hal-check` refuses their return anywhere under `sys/`. `entry-check` L3: no `static`, no function pointer type, no `dyn`, no registration under `sys/entry/` |
 | R3 (the user's rule 2). `kernel` never calls `entry`; `hal` reaches it through one symbol resolved at link time, from its assembly, and stores no pointer | Cargo: `entry` is a binary, and nothing depends on it. `entry-check` E2: no `pub` item, no path `entry::` and no dependency on it anywhere, under any name, without exception; its own are `abi`, `hal` and `kernel`. `hal-check` H8: the symbol appears under `sys/` only at its definition and as the operand of `bl` in `hal`'s `.S` files; never in an `adr`, `adrp` or `ldr`, a Rust `extern` block, a `link_name`, a string or a linker script. The external symbols `hal`'s assembly may reference are a list (`HAL_EXTERNALS`), each only a `bl` operand: this one and, since N9.10, `kernel_start`, which `_start` calls once at boot (section 9, Gap 6). Each is defined in its own file of `entry` and named in Rust nowhere else |
 | R4. The only `unsafe` in the trap's file is the attribute that exports that symbol | The compiler: `#![deny(unsafe_code)]` at the root, one `#[allow(unsafe_code)]` on the exported item of each of the two files. `entry-check` E1: no `.S` file, no `global_asm!`, no `asm!` under `sys/entry/`. E3: one `allow(unsafe_code)` in the file, two in the crate; the item is `#[unsafe(no_mangle)] extern "C" fn entry_user_trap(Arrival, UserVector) -> UserExit`; no other `unsafe` token, no `extern` block, no `export_name`, `link_section`, `link_name`, `naked` or `used`. `unsafe-report --check`: `entry` `unsafe` at most 2, `asm` 0 |
-| R5. `entry` decides nothing and remembers nothing | `entry-check` E4: no `static`, no lock, no cell, no `loop`, `while` or `for`. E5: it names `abi` only as `abi::arch::current::svc`, `kernel` only as `kernel::trap`, `hal` only as the `Arrival` with its `irq`, `fiq` and `serror`, `UserVector`, `UserExit`, and the exception class constants |
-| R6. The lock (the user, 2026-11-27). The `match` on the exception class is closed and fixed when the kernel is built. `svc` goes to `abi`'s one entry function; a fault, `udf`, `brk`, a single step, an alignment fault, an identification register's read, the FPU and SVE traps, BTI and FPAC go to `kernel::trap`'s function of that class; an IRQ, an FIQ and an SError go to `hal`. A class the list does not name takes `trap.c`'s `default:` through `kernel::trap`. No table, no function pointer, no registration: a new system call or identification register changes `abi` or `kernel`, never `entry` | `entry-check`, one failing fixture per rule: (a) L1, the door of E5; (b) L2, the `_` arm of the class match is `kernel::trap::unknown` and nothing else, and the slot match has no `_` arm; (c) L3, as R2 |
+| R5. `entry` decides nothing and remembers nothing | `entry-check` E4: no `static`, no lock, no cell, no `loop`, `while` or `for`. E5: it names `abi` only as `abi::arch::current::svc`, `kernel` only as `kernel::trap`, `hal` only as its machine's `Arrival` with its destinations (arm64's `irq`, `fiq` and `serror`; amd64's `intr`, `nmi`, `double_fault` and `machine_check`), `UserVector`, `UserExit`, and arm64's exception class constants. L1: the exported function's body is the one call of the machine's `user_trap` |
+| R6. The lock (the user, 2026-11-27). The `match` on the exception class is closed and fixed when the kernel is built. `svc` goes to `abi`'s one entry function; a fault, `udf`, `brk`, a single step, an alignment fault, an identification register's read, the FPU and SVE traps, BTI and FPAC go to `kernel::trap`'s function of that class; an IRQ, an FIQ and an SError go to `hal`. A class the list does not name takes `trap.c`'s `default:` through `kernel::trap`. No table, no function pointer, no registration: a new system call or identification register changes `abi` or `kernel`, never `entry` | `entry-check`, one failing fixture per rule: (a) L1, the door of E5; (b) L2, the `_` arm of the class match is `kernel::trap::unknown` and nothing else, and the slot match has one arm for each vector of its machine, each with exactly the calls of the lock's table, and no `_` arm; (c) L3, as R2 |
 | R7. The save and the restore of the program's registers agree | They are in one file of one crate, as in the C. Measured, not scanned: the register round trip of `diff-openbsd` (section 8), equal to OpenBSD before anything moves and at the close. It replaces the first design's `entry-check` E8 |
 | R8. On a trap from userland `hal` calls upward only what is listed | Deleted: the registrations that reach `abi` and the kernel's seven trap methods. Left: `entry_user_trap` (permanent, a link-time call; `bsd`'s branch predictor hook and interrupt dispatch went at N7); the registered interrupt handlers, the kernel-mode fault handler and the thread start (permanent) |
 
@@ -379,10 +381,11 @@ sys/entry/
   build.rs          gives the linker hal's script
   main.rs           the root: #![no_std], #![deny(unsafe_code)]; no pub item
   boot.rs           kernel_start, the other allowed item: one call of the kernel's start
-  arch/arm64/
-    trap.rs         the exported function (the one allowed item), the slot match,
-                    the class match: abi, kernel::trap or hal; then the kernel's exit loop
-  arch/amd64/       at N10
+  arch/
+    trap.rs         the exported function (the one allowed item): one call of user_trap
+    arm64/trap.rs   user_trap: the slot match, the class match: abi, kernel::trap or hal;
+                    then the kernel's exit loop
+    amd64/trap.rs   user_trap: the vector match (N10.4.1)
 ```
 
 The shape of the export, in `entry` and in `hal`:
@@ -390,10 +393,14 @@ The shape of the export, in `entry` and in `hal`:
 ```rust
 // hal, sys/hal/arch/arm64/usertrap.rs
 #[repr(u64)] pub enum UserVector { Sync = 0, Irq = 1, Fiq = 2, SError = 3 }
-// entry, sys/entry/arch/arm64/trap.rs
+// entry, sys/entry/arch/trap.rs
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "C" fn entry_user_trap(a: Arrival, v: UserVector) -> UserExit {
+    user_trap(a, v)
+}
+// entry, sys/entry/arch/arm64/trap.rs
+pub(crate) fn user_trap(a: Arrival, v: UserVector) -> UserExit {
     match v {
         UserVector::Sync => sync(a),                              // the class match, then leave()
         UserVector::Irq => { a.irq(); kernel::trap::exit() }
@@ -627,10 +634,13 @@ a core dump reads them only after every thread suspended itself
 dumps are not ported; when they are, the invariant is: another thread's registers are read
 only once it stopped itself, and `hal`'s accessor refuses a thread that has not run.
 
-### Gap 4: amd64 (N10; nothing of amd64 is built, decision 44)
+### Gap 4: amd64 (N10)
 
-Facts, in the C and in this tree's ports (all frozen until N10, `sys/frozen/arch/amd64/amd64/`;
-`sys/hal/arch/amd64/` holds `include/`, `pmap/` and `mod.rs` only): one interrupt table
+Settled: N10.4.1 has amd64's match, `sys/entry/arch/amd64/trap.rs`, six vectors and no exception to
+rule 1; the stubs of `hal` that call it are N10.4.11's, and until they exist `entry-check` (H8)
+refuses the symbol in amd64's assembly. The rest of this section is how it was put.
+
+Facts, in the C and in this tree's ports (`sys/frozen/arch/amd64/amd64/`): one interrupt table
 serves both rings. Every exception stub goes through `alltraps`, which tests the ring the CPU
 came from (`reference/openbsd-src/sys/arch/amd64/amd64/vector.S:478-479`) and whose user arm
 calls `usertrap` and leaves through `intr_user_exit` (`:489-499`). Every interrupt stub
@@ -654,7 +664,8 @@ only its user arm calls `entry`. The two rules for amd64:
    named only in the user arm of its stubs and in `Xsyscall`, and stores no pointer to it:
    the IDT's gates and `LSTAR` hold `hal`'s stubs, never an address of `entry`.
 
-Left for the user at N10: the non-maskable interrupt and the double fault. The C serves both
+Asked of the user at N10, who answered with N10 itself that no trap from userland is an exception
+to rule 1: the non-maskable interrupt and the double fault. The C serves both
 on a path of their own, on dedicated stacks, with no ring test and `kerntrap` for either ring
 (`vector.S:122-149`, `:288-289`). Either they stay outside rule 1 (the C's model: a
 non-maskable or abort event is not a trap from userland), or their stubs gain a ring test and

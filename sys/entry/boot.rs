@@ -19,12 +19,12 @@
 /* <CODE> */
 //! The boot's door: `kernel_start`, the kernel's first function in Rust above `hal`.
 //!
-//! OpenBSD's own boot loader (boot(8)/efiboot) starts `hal`'s entry code (arm64's `_start`,
-//! `sys/hal/arch/arm64/start.S`, with the device tree), which calls [`kernel_start`] by name:
+//! OpenBSD's own boot loader (boot(8)/efiboot) starts `hal`'s entry code (arm64's `_start` with
+//! the device tree, amd64's `start` with boot(8)'s arguments: `sys/hal/arch/<machine>/start.S`),
+//! which calls [`kernel_start`] by name:
 //! nothing can be registered before it, so this is one of the two symbols above `hal` that its
 //! assembly names (decisions 74 and 75; `cargo xtask hal-check`, H8), and both are this crate's.
-//! Its argument is what the loader left, as `hal` lends it ([`LoaderArgs`]). amd64's `locore0.S`,
-//! frozen until N10, still calls it `bootarg_main`.
+//! Its argument is what the loader left, as `hal` lends it ([`LoaderArgs`]).
 //!
 //! It makes one call, into the kernel's start, with what `kernel` cannot say itself, as a value:
 //! the facts of the ABI's table of system calls (`kernel` never names `abi`). No logic, no state:
@@ -42,7 +42,7 @@ static ABI: AbiInfo = AbiInfo {
     child_return: abi::arch::current::CHILD_RETURN,
 };
 
-/// The first function above `hal`, called once by the machine's entry code (arm64: `_start`'s last
+/// The first function above `hal`, called once by the machine's entry code (its last
 /// instruction) on the boot CPU and its boot stack, with the bootstrap page tables loaded and the
 /// frame pointer zeroed (the end of `ddb`'s frame chain). Nobody else can: a [`LoaderArgs`] is
 /// made by `hal`'s landing alone, and the function is not `pub`: rustc gives a `#[no_mangle]`
@@ -53,8 +53,8 @@ static ABI: AbiInfo = AbiInfo {
     reason = "the exported name, which hal's `_start` calls: the file's one unsafe"
 )]
 // SAFETY: `kernel_start` is defined once in the image: the linker refuses a second definition,
-// and hal-check's H8 and entry-check's S1 keep the name to this function and to the one `bl` of
-// hal's `start.S`. Its type is the one that caller assumes (the constant below).
+// and hal-check's H8 and entry-check's S1 keep the name to this function and to the one call of
+// each machine's `start.S`. Its type is the one that caller assumes (the constant below).
 #[unsafe(no_mangle)]
 extern "C" fn kernel_start(args: LoaderArgs) -> ! {
     start(args, &ABI)

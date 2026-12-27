@@ -29,9 +29,13 @@ pub mod mutex;
 pub mod param;
 pub mod pci_machdep;
 pub mod proc;
+pub mod psl;
 pub mod pte;
 pub mod tcb;
 pub mod timetc;
 pub mod tss;
 pub mod vmparam;
+
+/// `<machine/reg.h>`: the register sets a program sees, `sysdefs`'.
+pub use sysdefs::proc::amd64 as reg;
 /* </CODE> */

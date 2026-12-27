@@ -26,10 +26,10 @@
 //! build); [`exit`] only under feature `qemu`, so an image built without it holds no exit
 //! instruction. arm64's is the semihosting `SYS_EXIT` (`arch/arm64/qemu.rs`); the host's
 //! double panics with the status (`arch/host/qemu.rs`); amd64's, `isa-debug-exit`'s one port
-//! write, is N10's (decision 44). Nothing in the name or the type says semihosting: both
+//! write (`arch/amd64/qemu.rs`). Nothing in the name or the type says semihosting: both
 //! machines share this boundary.
 //!
-//! [`TlbWindow`] (feature `qemu`, arm64, N7.2c c2) is the kernel's self-check of the
+//! [`TlbWindow`] (feature `qemu`, N7.2c c2; amd64's loads and stores are gaps of N10.4) is the kernel's self-check of the
 //! secondary CPUs' TLB shootdown (`kernel::dev::arm64::cpu`'s `selfcheck`, LZ's M11a exit
 //! criterion, not OpenBSD's): a page of kernel space mapped to one of two pages, read by a
 //! secondary CPU while the boot CPU moves it to the other, so the second read sees the new
@@ -72,7 +72,7 @@ impl ExitStatus {
 /// first and to `new` after [`TlbWindow::remap`] (a replacement of the entry, never a gap:
 /// `KernelMapper::kenter` replaces a valid entry and shoots it down); only the drop, which
 /// owns the value, removes it. Both pages live for ever (leaked slices).
-#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+#[cfg(all(feature = "qemu", target_os = "none"))]
 pub struct TlbWindow {
     /// The kernel's mapping token, which owns the window's space (`kernel::vm::km`).
     mapper: &'static crate::vm::pmap::KernelMapper,
@@ -82,7 +82,7 @@ pub struct TlbWindow {
     new: sysdefs::base::types::Paddr,
 }
 
-#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+#[cfg(all(feature = "qemu", target_os = "none"))]
 impl TlbWindow {
     /// The window at `va`, a page of kernel space the token's holder reserved with nothing
     /// mapped there (`km_alloc(PAGE_SIZE, &kv_any, &kp_none, &kd_waitok)`), mapped read-write
@@ -145,7 +145,7 @@ impl TlbWindow {
     }
 }
 
-#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+#[cfg(all(feature = "qemu", target_os = "none"))]
 impl Drop for TlbWindow {
     /// `pmap_kremove(va, PAGE_SIZE)`: the window's space stays reserved (a boot-time test).
     fn drop(&mut self) {
@@ -184,10 +184,7 @@ pub(crate) fn probe_allowed(va: sysdefs::base::types::Vaddr) -> bool {
 /// one, is mapped with nothing behind it, and a load there is an external abort, `panic(9)`
 /// in the trap. The answer may be out of date as soon as it is given, if someone else writes
 /// the page. The host's double answers `None`.
-#[cfg(all(
-    feature = "qemu",
-    any(not(target_os = "none"), target_arch = "aarch64")
-))]
+#[cfg(feature = "qemu")]
 pub fn phys_word(pa: sysdefs::base::types::Paddr) -> Option<u64> {
     use crate::vm::pmap::{direct_map, direct_unmap};
 
@@ -206,10 +203,7 @@ pub fn phys_word(pa: sysdefs::base::types::Paddr) -> Option<u64> {
 /// maps it between the question and the load; for one that does not, the answer may be a
 /// number out of whatever page, or device, was mapped there meanwhile. The host's double
 /// answers `None`.
-#[cfg(all(
-    feature = "qemu",
-    any(not(target_os = "none"), target_arch = "aarch64")
-))]
+#[cfg(feature = "qemu")]
 pub fn fault_read(va: sysdefs::base::types::Vaddr) -> Option<u64> {
     use crate::arch::current::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 
@@ -223,10 +217,7 @@ pub fn fault_read(va: sysdefs::base::types::Vaddr) -> Option<u64> {
 /// Ends the emulator, whose process exits with `status`'s [`ExitStatus::qemu_status`]. Never
 /// returns: a machine without the emulator's handler is left parked with its interrupts
 /// masked.
-#[cfg(all(
-    feature = "qemu",
-    any(not(target_os = "none"), target_arch = "aarch64")
-))]
+#[cfg(feature = "qemu")]
 pub fn exit(status: ExitStatus) -> ! {
     crate::arch::current::qemu::exit(status.qemu_status())
 }

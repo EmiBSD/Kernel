@@ -927,7 +927,7 @@ fn smoke_once(
     let mut typist = efiboot
         .boot_line
         .as_deref()
-        .map(crate::efiboot::BootTypist::new);
+        .map(|line| crate::efiboot::BootTypist::new(arch, line));
     // A `{break}` in a send needs the serial multiplexer's escape (`hwopts::sends_break`).
     let serial = if crate::hwopts::sends_break(sends) {
         "mon:stdio"
@@ -973,15 +973,20 @@ fn smoke_once(
         // An efiboot boot: the boot line at each new `boot> ` (efiboot.rs); the typist
         // looks only at the bytes that arrived since its last poll.
         if let Some(typist) = typist.as_mut() {
-            let due = transcript.lock().is_ok_and(|t| typist.poll(&t));
-            if let (true, Some(stdin)) = (due, stdin.as_mut()) {
-                send_paced(stdin, typist.line())?;
-                println!(
-                    "xtask: typed {:?} at {:?} after {:.1}s",
-                    typist.line(),
-                    crate::efiboot::BOOT_PROMPT,
-                    started.elapsed().as_secs_f32()
-                );
+            let due = transcript
+                .lock()
+                .ok()
+                .and_then(|t| typist.poll(&t, Instant::now()));
+            if let (Some(text), Some(stdin)) = (due, stdin.as_mut()) {
+                send_paced(stdin, &text)?;
+                if text.ends_with('\n') {
+                    println!(
+                        "xtask: typed {:?} at {:?} after {:.1}s",
+                        typist.line(),
+                        crate::efiboot::BOOT_PROMPT,
+                        started.elapsed().as_secs_f32()
+                    );
+                }
             }
         }
         if let Some((after, text)) = sends.get(next_send).copied() {

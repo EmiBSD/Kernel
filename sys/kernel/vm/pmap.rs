@@ -156,7 +156,8 @@ pub fn pmap_deactivate<G: ProcGlue>(p: &Thread<G>) {
 }
 
 /// `pmap_purge(p)` (`__HAVE_PMAP_PURGE`): the last thread of a dying process, on its CPU, is
-/// about to tear its address space down (`uvm_purge`); the process's ASID goes first.
+/// about to tear its address space down (`uvm_purge`); the process's ASID goes first. Nothing on
+/// amd64, whose `pmap.h` does not define it.
 pub fn pmap_purge<G: ProcGlue>(p: &Thread<G>) {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     {

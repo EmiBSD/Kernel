@@ -808,6 +808,12 @@ mod tests {
         );
         regs.write_at::<u16>(0x1e, 0x1234);
         assert_eq!((peek(0xc05e), peek(0xc05f)), (0x34, 0x12));
+        // The ports are one device's until it gives them back.
+        assert!(matches!(map(&pa, 0x10), Err(Errno::EAGAIN)));
+        let BusRegs::Port(io) = regs else {
+            panic!("the I/O BAR is not ports");
+        };
+        pio::unmap(io);
         assert!(matches!(map(&pa, 0x10), Ok((r, _)) if r.len() == 0x10));
 
         // Registers longer than the BAR, and a BAR past the last port.

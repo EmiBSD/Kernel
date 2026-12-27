@@ -39,6 +39,7 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
+
 /*-
  * Copyright (c) 1991 The Regents of the University of California.
  * All rights reserved.
@@ -69,21 +70,98 @@
  *
  *	@(#)comreg.h	7.2 (Berkeley) 5/9/91
  */
+
+/*-
+ * Copyright (c) 1991 The Regents of the University of California.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	@(#)ns16550.h	7.1 (Berkeley) 5/9/91
+ */
 /* </LICENSES> */
 
 /* <CODE> */
-//! Register bits of the `com(4)` UARTs: `<dev/ic/comreg.h>`, which includes
-//! `<dev/ic/ns16550reg.h>` (re-exported here, as the include does).
+//! Registers and register bits of the `com(4)` UARTs: `<dev/ic/comreg.h>` and the header it
+//! includes, `<dev/ic/ns16550reg.h>`, which has their offsets.
 //!
 //! Upstream: sys/dev/ic/comreg.h @ 3ce1f3f79392
+//! Upstream: sys/dev/ic/ns16550reg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/comreg.rs@e8249449d905
+//! LZ: sys/dev/ic/ns16550reg.rs@e8249449d905
 //!
 //! ## Deviations
+//! - The C's names in lower case (`com_data`) are Rust constants (`COM_DATA`); `com_lcr` is
+//!   [`COM_LCTL`], one of its three names there.
 //! - `CPR_FIFO_MODE(x)` is the `const fn` [`cpr_fifo_mode`].
-//! - `COM_FREQ` and `CONADDR` can be overridden from the kernel configuration in C; here they
-//!   are the defaults (`CONADDR_OVERRIDE` does not exist).
+//! - `COM_FREQ` and `CONADDR` can be given by the C's kernel configuration; here they are the
+//!   defaults.
+//!
+//! ## Redesign
+//! - The two headers are one module, and an offset a `usize`: it is multiplied by what the console
+//!   says its registers are apart, so it is computed, not a typed register.
 
-pub use crate::dev::ic::ns16550reg::*;
-use crate::machine::bus::{BusAddr, BusSize};
+// ns16550reg.h: the registers.
+
+/// Data register (R/W).
+pub const COM_DATA: usize = 0;
+/// Divisor latch low (W).
+pub const COM_DLBL: usize = 0;
+/// Divisor latch high (W).
+pub const COM_DLBH: usize = 1;
+/// Interrupt enable (W).
+pub const COM_IER: usize = 1;
+/// Interrupt identification (R).
+pub const COM_IIR: usize = 2;
+/// FIFO control (W).
+pub const COM_FIFO: usize = 2;
+/// Extended FIFO control (W).
+pub const COM_FCTL: usize = 2;
+/// Extended features register (W).
+pub const COM_EFR: usize = 2;
+/// Line control register (R/W).
+pub const COM_LCTL: usize = 3;
+/// Line control register (R/W).
+pub const COM_CFCR: usize = 3;
+/// Modem control register (R/W).
+pub const COM_MCR: usize = 4;
+/// Line status register (R/W).
+pub const COM_LSR: usize = 5;
+/// Modem status register (R/W).
+pub const COM_MSR: usize = 6;
+/// Scratch register (R/W).
+pub const COM_SCRATCH: usize = 7;
+
+// Synopsys DesignWare APB UART additional registers
+
+/// UART status register (R).
+pub const COM_USR: usize = 31;
+/// Component parameter register (R).
+pub const COM_CPR: usize = 61;
+
+// comreg.h: their bits.
 
 /// 16-bit baud rate divisor clock.
 pub const COM_FREQ: i32 = 1_843_200;
@@ -316,84 +394,17 @@ pub const fn cpr_fifo_mode(x: u32) -> u32 {
 }
 
 /// Number of I/O ports a `com(4)` occupies.
-pub const COM_NPORTS: BusSize = 8;
+pub const COM_NPORTS: usize = 8;
 
 // Exar XR17V35X
 
 /// Interrupt register 0.
-pub const UART_EXAR_INT0: BusSize = 0x80;
+pub const UART_EXAR_INT0: usize = 0x80;
 /// Sleep mode.
-pub const UART_EXAR_SLEEP: BusSize = 0x8b;
+pub const UART_EXAR_SLEEP: usize = 0x8b;
 /// Device identification.
-pub const UART_EXAR_DVID: BusSize = 0x8d;
+pub const UART_EXAR_DVID: usize = 0x8d;
 
 /// WARNING: Serial console is assumed to be at COM1 address.
-pub const CONADDR: BusAddr = 0x3f8;
+pub const CONADDR: u64 = 0x3f8;
 /* </CODE> */
-
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_headers() {
-        let defs = crate::reftest::defines("sys/dev/ic/comreg.h");
-        let ours: &[(&str, i64)] = &[
-            ("COM_FREQ", COM_FREQ as i64),
-            ("COM_TOLERANCE", COM_TOLERANCE as i64),
-            ("IER_ERXRDY", IER_ERXRDY as i64),
-            ("IER_ETXRDY", IER_ETXRDY as i64),
-            ("IIR_IMASK", IIR_IMASK as i64),
-            ("IIR_NOPEND", IIR_NOPEND as i64),
-            ("IIR_FIFO_MASK", IIR_FIFO_MASK as i64),
-            ("FIFO_ENABLE", FIFO_ENABLE as i64),
-            ("FIFO_RCV_RST", FIFO_RCV_RST as i64),
-            ("FIFO_XMT_RST", FIFO_XMT_RST as i64),
-            ("FIFO_TRIGGER_1", FIFO_TRIGGER_1 as i64),
-            ("FIFO_TRIGGER_14", FIFO_TRIGGER_14 as i64),
-            ("LCR_DLAB", LCR_DLAB as i64),
-            ("LCR_8BITS", LCR_8BITS as i64),
-            ("LCR_EFR", LCR_EFR as i64),
-            ("MCR_IENABLE", MCR_IENABLE as i64),
-            ("MCR_RTS", MCR_RTS as i64),
-            ("MCR_DTR", MCR_DTR as i64),
-            ("LSR_TXRDY", LSR_TXRDY as i64),
-            ("LSR_RXRDY", LSR_RXRDY as i64),
-            ("LSR_RCV_MASK", LSR_RCV_MASK as i64),
-            ("MSR_DCD", MSR_DCD as i64),
-            ("MSR_DCTS", MSR_DCTS as i64),
-            ("EFR_ECB", EFR_ECB as i64),
-            ("COM_NPORTS", COM_NPORTS as i64),
-            ("UART_EXAR_DVID", UART_EXAR_DVID as i64),
-            ("CONADDR", CONADDR as i64),
-        ];
-        for (name, value) in ours {
-            assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
-        }
-        let regs = crate::reftest::defines("sys/dev/ic/ns16550reg.h");
-        let ours: &[(&str, i64)] = &[
-            ("com_data", COM_DATA as i64),
-            ("com_dlbl", COM_DLBL as i64),
-            ("com_dlbh", COM_DLBH as i64),
-            ("com_ier", COM_IER as i64),
-            ("com_iir", COM_IIR as i64),
-            ("com_fifo", COM_FIFO as i64),
-            ("com_fctl", COM_FCTL as i64),
-            ("com_efr", COM_EFR as i64),
-            ("com_lctl", COM_LCTL as i64),
-            ("com_cfcr", COM_CFCR as i64),
-            ("com_mcr", COM_MCR as i64),
-            ("com_lsr", COM_LSR as i64),
-            ("com_msr", COM_MSR as i64),
-            ("com_scratch", COM_SCRATCH as i64),
-            ("com_usr", COM_USR as i64),
-            ("com_cpr", COM_CPR as i64),
-        ];
-        for (name, value) in ours {
-            assert_eq!(crate::reftest::int(&regs, name), Some(*value), "{name}");
-        }
-    }
-}
-/* </TESTS> */

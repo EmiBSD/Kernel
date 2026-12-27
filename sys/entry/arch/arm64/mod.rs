@@ -20,5 +20,6 @@
 //! arm64: the classification of a trap from user mode (`trap`), behind the one function
 //! `hal`'s EL0 handlers call.
 
-mod trap;
+#[forbid(unsafe_code)]
+pub(super) mod trap;
 /* </CODE> */

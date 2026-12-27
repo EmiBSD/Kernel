@@ -560,6 +560,27 @@ impl Extent {
         extent_free(self, start, size, flags)
     }
 
+    /// Host tests: frees every region, for the process's one extent of the ports
+    /// (`kernel::dev::pio::pio_test_reset`).
+    #[cfg(not(target_os = "none"))]
+    pub fn test_clear(&self) {
+        loop {
+            let first = self
+                .st
+                .lock()
+                .regions
+                .iter()
+                .next()
+                .map(|r| (r.start(), r.end()));
+            let Some((start, end)) = first else {
+                return;
+            };
+            if self.free(start, end - start + 1, EX_NOWAIT).is_err() {
+                kpanic(format_args!("test_clear: a region that cannot be freed"));
+            }
+        }
+    }
+
     /// `extent_print(ex)`.
     pub fn print(&self) {
         extent_print1(self, printf);

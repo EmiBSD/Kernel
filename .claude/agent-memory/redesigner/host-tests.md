@@ -854,3 +854,4 @@ metadata:
 - (N9.16) A hook of a double (`thread_local!`) that every packet, copy or page asks shows in the benches (about 16 of 269 ns in `ufs.readdir`). Look first at one process-wide flag that the first test to set a hook sets for good, and only then at the thread's own.
 - (N9.16) Do not commit a new test before the run has reached it: a filter that ends green says nothing of a test that comes later in the same run.
 - (N10.3.2) hal-check D2 reads test code too: a driver's test reaches a machine's double through a re-export of `hal::dev::<x>`, never through `hal::arch::current`.
+- (N10.4.1) The console table is one for the test process: with one more kind of console the tests overflowed its 8 rows; it has 32 off the machine.

@@ -24,31 +24,65 @@
 //! [`port_space_take`] and private to this module; a driver gets a range of it as its registers,
 //! through its bus (`pci_mapreg_map_regs`).
 //!
+//! Who holds which ports is the extent `ioport` (`ioport_ex`, `amd64/bus_space.c`): a range that
+//! touches one already mapped is refused, and [`unmap`] gives a range back. It is made with room
+//! for 16 ranges of its own, since the console maps its ports before there is any memory;
+//! [`mallocok`] lets it take more from the pool.
+//!
 //! ## Deviations
-//! - Two drivers that ask for the same ports both get them. The C refuses the second
-//!   (`extent_alloc_region` of `ioport_ex`, `amd64/bus_space.c`): that extent arrives with
-//!   amd64's machine, N10.4. No machine that is built has ports until then.
+//! - A range of no port is refused (`EINVAL`): the C's extent would be asked for a region that
+//!   ends before it starts.
+//! - `iomem_ex`, the extent of what is mapped of the memory, arrives with the mappings, N10.4.5.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use hal::dev::mmio::RegBlock;
-use hal::dev::pio::{PortIo, PortSpace};
+use hal::dev::pio::{PORT_SPACE_SIZE, PortIo, PortSpace};
+
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::malloc::M_DEVBUF;
 
 use crate::assert::kpanic;
+use crate::base::extent::{
+    EX_MALLOCOK, EX_NOCOALESCE, EX_NOWAIT, Extent, ExtentFixed, FixedRegions,
+};
+use crate::base::prf::printf;
 
-/// `hal`'s one [`PortSpace`]: private to this module, never lent.
-static PORTS: OnceStatic<PortSpace> = OnceStatic::new();
+/// The ports as this module holds them.
+struct Ports {
+    /// `hal`'s one [`PortSpace`]: private to this module, never lent.
+    space: PortSpace,
+    /// `ioport_ex`: the ranges that are mapped.
+    ex: &'static Extent,
+}
+
+/// The machine's ports, once the boot took them.
+static PORTS: OnceStatic<Ports> = OnceStatic::new();
+/// `ioport_ex_storage[]`: the descriptors of 16 ranges.
+static IOPORT_EX_STORAGE: ExtentFixed<16> = ExtentFixed::new();
+/// `ioport_malloc_safe`: whether the extent may take memory for its descriptors.
+static IOPORT_MALLOC_SAFE: AtomicBool = AtomicBool::new(false);
 
 /// Takes `hal`'s one [`PortSpace`] for this module: the boot of a machine with ports calls it
-/// before anything maps one, the host tests' doubles in `testutil::install`; another call keeps
-/// what is held. `panic(9)` when the space is gone and was not stored here.
+/// before anything maps one (the ports' half of `x86_bus_space_init`), the host tests' doubles in
+/// `testutil::install`; another call keeps what is held. `panic(9)` when the space is gone and was
+/// not stored here.
 pub fn port_space_take() {
     if PORTS.is_set() {
         return;
     }
     match PortSpace::take() {
-        Some(p) => {
-            let _ = PORTS.set(p);
+        Some(space) => {
+            let Some(ex) = IOPORT_EX_STORAGE.create(
+                b"ioport",
+                0,
+                PORT_SPACE_SIZE as u64 - 1,
+                M_DEVBUF,
+                EX_NOCOALESCE | EX_NOWAIT,
+            ) else {
+                kpanic(format_args!("port_space_take: no extent"));
+            };
+            let _ = PORTS.set(Ports { space, ex });
         }
         None => kpanic(format_args!(
             "port_space_take: the port space was taken by another"
@@ -56,14 +90,65 @@ pub fn port_space_take() {
     }
 }
 
-/// `bus_space_map(X86_BUS_SPACE_IO, base, size, 0, &h)`: the `size` ports from `base` as `R`'s
-/// registers; `EINVAL` when they go past the last port or are fewer than `R::SIZE`. `panic(9)`
-/// when the boot did not take the port space.
-pub fn map<R: RegBlock>(base: u64, size: usize) -> Result<PortIo<R>, Errno> {
+/// `x86_bus_space_mallocok()`: from here on more ranges may be mapped than the extent has room for
+/// of its own. `cpu_startup` calls it, once `malloc(9)` works.
+pub fn mallocok() {
+    IOPORT_MALLOC_SAFE.store(true, Ordering::Relaxed);
+}
+
+/// The machine's ports. `panic(9)` when the boot did not take the port space.
+fn ports() -> &'static Ports {
     let Some(ports) = PORTS.get() else {
         kpanic(format_args!("pio: the port space was not taken at boot"));
     };
-    ports.map(u16::try_from(base).map_err(|_| Errno::EINVAL)?, size)
+    ports
+}
+
+/// The flags of every request to the extent.
+fn ex_flags() -> i32 {
+    if IOPORT_MALLOC_SAFE.load(Ordering::Relaxed) {
+        EX_NOWAIT | EX_MALLOCOK
+    } else {
+        EX_NOWAIT
+    }
+}
+
+/// `bus_space_map(X86_BUS_SPACE_IO, base, size, 0, &h)`: the `size` ports from `base` as `R`'s
+/// registers. `EINVAL` when they go past the last port, are fewer than `R::SIZE` or none;
+/// `EAGAIN` when one of them is mapped already; `ENOMEM` when the extent has no room. `panic(9)`
+/// when the boot did not take the port space.
+pub fn map<R: RegBlock>(base: u64, size: usize) -> Result<PortIo<R>, Errno> {
+    let ports = ports();
+    if size == 0 {
+        return Err(Errno::EINVAL);
+    }
+    let io = ports
+        .space
+        .map(u16::try_from(base).map_err(|_| Errno::EINVAL)?, size)?;
+    ports.ex.alloc_region(base, size as u64, ex_flags())?;
+    Ok(io)
+}
+
+/// `bus_space_unmap(X86_BUS_SPACE_IO, h, size)`: the ports given back, all of the range.
+pub fn unmap<R: RegBlock>(io: PortIo<R>) {
+    let ports = ports();
+    let (base, size) = ports.space.unmap(io);
+    if ports.ex.free(base.into(), size as u64, ex_flags()).is_err() {
+        printf(format_args!(
+            "bus_space_unmap: port 0x{base:x}, size 0x{size:x}\n"
+        ));
+        printf(format_args!("bus_space_unmap: can't free region\n"));
+    }
+}
+
+/// Host tests: every range that an earlier test mapped and did not give back is free again.
+/// Called with the tests' memory held (`testutil::memory`), which every test that maps a port
+/// holds.
+#[cfg(not(target_os = "none"))]
+pub fn pio_test_reset() {
+    if let Some(ports) = PORTS.get() {
+        ports.ex.test_clear();
+    }
 }
 /* </CODE> */
 
@@ -74,19 +159,61 @@ mod tests {
     use hal::dev::mmio::Untyped;
     use hal::dev::pio::{peek, port_test_reset};
 
-    #[test]
-    fn a_range_is_its_ports_and_ends_inside_the_space() {
+    /// No port written, no range mapped, and the lock that every test that maps one holds.
+    fn fresh() -> std::sync::MutexGuard<'static, ()> {
         // It takes the port space, once for the process: a take beside it could find it gone from
         // `hal` and not stored here yet.
         crate::testutil::install();
+        let g = crate::testutil::memory();
+        pio_test_reset();
         port_test_reset();
+        g
+    }
+
+    #[test]
+    fn a_port_has_one_holder() {
+        let _g = fresh();
+        let com1 = map::<Untyped>(0x3f8, 8).unwrap();
+        for (base, size) in [(0x3f8, 8), (0x3ff, 1), (0x3f0, 9), (0x300, 0x200)] {
+            assert!(
+                matches!(map::<Untyped>(base, size), Err(Errno::EAGAIN)),
+                "{base:#x}"
+            );
+        }
+        // Its neighbours are free, and stay apart from it: each is given back alone.
+        let below = map::<Untyped>(0x3f0, 8).unwrap();
+        let above = map::<Untyped>(0x400, 8).unwrap();
+        unmap(com1);
+        let com1 = map::<Untyped>(0x3f8, 8).unwrap();
+        for p in [below, com1, above] {
+            unmap(p);
+        }
+        unmap(map::<Untyped>(0, PORT_SPACE_SIZE).unwrap());
+        // Sixteen ranges before there is memory; the next has no room until one goes.
+        let mut held: std::vec::Vec<_> = (0..16)
+            .map(|i| map::<Untyped>(i * 0x10, 8).unwrap())
+            .collect();
+        assert!(matches!(map::<Untyped>(0x1000, 8), Err(Errno::ENOMEM)));
+        held.drain(..1).for_each(unmap);
+        assert!(map::<Untyped>(0x1000, 8).is_ok());
+    }
+
+    #[test]
+    fn a_range_is_its_ports_and_ends_inside_the_space() {
+        let _g = fresh();
         let p = map::<Untyped>(0xc040, 0x20).unwrap();
         assert_eq!(p.len(), 0x20);
         p.write_at::<u16>(0x1e, 0x1234);
         assert_eq!((peek(0xc05e), peek(0xc05f)), (0x34, 0x12));
         // The last port is 0xffff, and a base past it is not cut to 16 bits.
         assert!(map::<Untyped>(0xffff, 1).is_ok());
-        for (base, size) in [(0xffff, 2), (0x1_0000, 1), (0x1_c040, 0x20), (u64::MAX, 1)] {
+        for (base, size) in [
+            (0xffff, 2),
+            (0x1_0000, 1),
+            (0x1_c040, 0x20),
+            (u64::MAX, 1),
+            (0x300, 0),
+        ] {
             assert!(matches!(map::<Untyped>(base, size), Err(Errno::EINVAL)));
         }
         // Taken already: the second take keeps it.

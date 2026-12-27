@@ -247,9 +247,9 @@ use super::tlb::{
     cflushsz, clflush, lcr3, mfence, pmap_tlb_shootpage, pmap_tlb_shootrange, pmap_tlb_shoottlb,
     pmap_tlb_shootwait, rcr3, tlbflush, wbinvd_on_all_cpus,
 };
-use super::window;
 use crate::assert::{hal_panic, kassert};
 use crate::cpu::intr::IPL_VM;
+use crate::dev::mmio::DevCache;
 use crate::mem::pool::{BoxPool, PR_NOWAIT, PoolArc, PoolBox};
 use crate::sync::mutex::{Mutexed, MutexedGuard};
 use crate::vm::param::{atop, round_page};
@@ -379,7 +379,7 @@ fn other_cpus_off(pmap: &Pmap) {
 /// under the page's `pv_mtx` (`pmap_page_remove`, before it drops the lock); the kernel
 /// pmap's is its static arm.
 fn pmap_reference_pv(e: &PvEntry) -> PmapRef {
-    if ptr::eq(e.pmap.as_ptr(), &KERNEL_PMAP) {
+    if ptr::eq(e.pmap.as_ptr(), &raw const KERNEL_PMAP) {
         return PmapRef::Kernel;
     }
     // SAFETY: `e.pmap` is the address of a user pmap's value inside its item of
@@ -852,7 +852,7 @@ fn pmap_page_remove(md: &PageMd) {
     loop {
         let pmref = {
             let head = md.pv.lock();
-            let Some(e) = first_unspared(md, &head.0) else {
+            let Some(e) = first_unspared(md, head.0.as_deref()) else {
                 break;
             };
             pmap_reference_pv(e)
@@ -869,7 +869,7 @@ fn pmap_page_remove(md: &PageMd) {
         // guard: a view released meanwhile changes what `spares` answers, never which entry
         // goes.
         let mut head = md.pv.lock();
-        let checked = first_unspared(md, &head.0)
+        let checked = first_unspared(md, head.0.as_deref())
             .filter(|e| ptr::eq(e.pmap.as_ptr(), pm))
             .map(|e| e.va);
         let Some(pve) = checked.and_then(|va| unlink_pv(&mut head.0, pm, va)) else {
@@ -926,13 +926,13 @@ fn pmap_page_remove(md: &PageMd) {
 /// Whether the pv entry `e` of the frame `md` is a live byte view's own mapping (a pager
 /// window's entry in the kernel pmap, `PageMd::spares`), which `pmap_page_remove` leaves.
 fn pv_spared(md: &PageMd, e: &PvEntry) -> bool {
-    md.spares(ptr::eq(e.pmap.as_ptr(), &KERNEL_PMAP), e.va)
+    md.spares(ptr::eq(e.pmap.as_ptr(), &raw const KERNEL_PMAP), e.va)
 }
 
 /// The first entry of the chain `pmap_page_remove` takes: the first that is not spared (a
 /// frame has at most one spared entry, its window's).
-fn first_unspared<'h>(md: &PageMd, head: &'h Option<PoolBox<PvEntry>>) -> Option<&'h PvEntry> {
-    let mut cur = head.as_deref();
+fn first_unspared<'h>(md: &PageMd, head: Option<&'h PvEntry>) -> Option<&'h PvEntry> {
+    let mut cur = head;
     while let Some(e) = cur {
         if !pv_spared(md, e) {
             return Some(e);
@@ -1111,16 +1111,15 @@ fn pmap_enter(
     let ptp = if is_kernel {
         None
     } else {
-        match pmap_get_ptp(pmap, &locked, va) {
-            Some(p) => Some(p),
-            None => {
-                if flags & PMAP_CANFAIL != 0 {
-                    drop(locked);
-                    return Err(Errno::ENOMEM);
-                }
-                hal_panic(format_args!("pmap_enter: get ptp failed"));
+        let ptp = pmap_get_ptp(pmap, &locked, va);
+        if ptp.is_none() {
+            if flags & PMAP_CANFAIL != 0 {
+                drop(locked);
+                return Err(Errno::ENOMEM);
             }
+            hal_panic(format_args!("pmap_enter: get ptp failed"));
         }
+        ptp
     };
     let (level, table, offs) = find_pte_from(pmap.md.root_pa(), va);
     if level != 0 {
@@ -1374,8 +1373,8 @@ impl PmapBackend for Backend {
 
     /// `pmap_bootstrap`: get the system in a state where it can run with VM properly enabled
     /// (called before `main()`): the kernel pmap adopts `%cr3`'s PML4 (Limine's, or
-    /// `locore0.S`'s after boot(8)), the recursive slot is installed or checked, the module
-    /// window linked. Allocates nothing.
+    /// `locore0.S`'s after boot(8)), the recursive slot is installed or checked. Allocates
+    /// nothing.
     fn bootstrap(p: &BootstrapParams) -> (Paddr, Vaddr) {
         set_direct_map(p.direct_base, p.direct_end);
         let kva_start = VM_MIN_KERNEL_ADDRESS;
@@ -1425,8 +1424,6 @@ impl PmapBackend for Backend {
             ));
         }
         tlbflush();
-
-        window::init();
 
         (p.first_avail, Vaddr::new(virtual_avail))
     }
@@ -1524,10 +1521,10 @@ impl PmapBackend for Backend {
         if sva >= eva {
             return;
         }
-        if prot != PROT_NONE {
-            pmap_write_protect(pmap, sva.as_usize(), eva.as_usize(), prot);
-        } else {
+        if prot == PROT_NONE {
             pmap_do_remove(pmap, sva.as_usize(), eva.as_usize(), PMAP_REMOVE_ALL);
+        } else {
+            pmap_write_protect(pmap, sva.as_usize(), eva.as_usize(), prot);
         }
     }
 
@@ -1745,12 +1742,38 @@ impl PmapBackend for Backend {
         mfence();
     }
 
-    fn module_window() -> Option<(Vaddr, usize)> {
-        Some(window::window())
+    /// `pmap_steal_memory`'s `start` and `end` answers.
+    fn stolen_bounds() -> (Vaddr, Vaddr) {
+        hal_panic(format_args!(
+            "amd64 gap N10.4.2: pmap_steal_memory's bounds"
+        ))
     }
 
-    fn module_enter(va: Vaddr, pa: Paddr, prot: VmProt) -> bool {
-        window::enter(va, pa, prot)
+    /// No such step: `start.S` took the identity map away as soon as the kernel ran at its own
+    /// addresses (`locore0.S:749`, "There's no need anymore for the identity mapping").
+    fn init_lower_half() {}
+
+    /// None in the C's `pmap.c`.
+    fn postinit() {}
+
+    fn kenter_device(va: Vaddr, _pa: Paddr, _cache: DevCache) {
+        hal_panic(format_args!("amd64 gap N10.4.5: a device's page at {va:?}"))
+    }
+
+    /// No device window: `bus_space_map` takes `km_alloc` space for every mapping, as the C's
+    /// (`bus_space.c`'s `x86_mem_add_mapping`).
+    fn device_va(_len: usize) -> Option<Vaddr> {
+        None
+    }
+
+    fn in_device_window(_va: Vaddr) -> bool {
+        false
+    }
+
+    fn in_kernel_image(pa: Paddr) -> bool {
+        hal_panic(format_args!(
+            "amd64 gap N10.4.5: is {pa:?} the kernel's image"
+        ))
     }
 
     /// `pcb_cr3`: the root's physical address (PCID off: `cr3_pcid_proc` is 0).

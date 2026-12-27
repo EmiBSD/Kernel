@@ -1022,3 +1022,9 @@ metadata:
 - (N10.3) `lz check` does not see an item declared `pub(in crate::x)`: write `pub(super)`, or it answers that the item has no row.
 - (N10.3.2) `just cargo check -p kernel --tests` does not compile `hal`'s own tests: run `just cargo check -p hal --tests` too when a `hal` file changed.
 - (N10.3.2) `just cargo-amd64 check -p hal --target x86_64-emibsd-none-softfloat`, with a target directory of its own, compiles far enough to list what `hal` still lacks for amd64. An asm file is seen whole by the compiler through a scratch project with `#[path]` modules, outside the workspace.
+- (N10.4.1) `EMIBSD_ARCHS=amd64,arm64 just clippy` runs amd64's clippy on the image and its crates: run it before the closing checks, since `just build` shows none of what it refuses (twenty in `hal` and `kernel`).
+- (N10.4.1) `lz check` does not parse `pub(in crate::x) fn`, and `entry-check`'s `calls()` read a `let` as a call: extend the check with its test, never the code around it.
+- (N10.4.1) Two arm64 debug images differ in hundreds of functions of equal size by the linker alone (`adrp+add` or `nop+adr`, by distance): classify the words before reading any; the release image shows the real ones.
+- (N10.4.1) efiboot on com0 loses characters typed at once, since the firmware's terminal polls the same port: type amd64's boot line by its echo. A smoke that fails once in six at `boot> b` is this, not the kernel.
+- (N10.4.1) `db_printf` wraps at 80 columns, as the C: a panic's text that a smoke expects must fit in one line with `panic: ` before it.
+- (N10.4.1) Before writing a machine's `#[repr(C)]` structure in `hal`, look in `sysdefs` for it: `just check-headers` refuses the second definition, and it is not among the checks of a commit.

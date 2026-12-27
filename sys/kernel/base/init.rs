@@ -61,7 +61,8 @@
 //! `cpu_startup` among them); `start_init` is what process 1 runs from its first moment to the
 //! `execve(2)` that makes it `/sbin/init`.
 //!
-//! The registrations, what `hal` calls in the kernel, run in two groups around the machine's early init (`initarm`), both on the
+//! The registrations, what `hal` calls in the kernel, run in two groups around the machine's early init (`machine_init`: arm64's `initarm`,
+//! amd64's `init_x86_64`), both on the
 //! boot CPU, before interrupts and before any other CPU runs:
 //!
 //! - [`register_early`], the first thing the image does: what the early init itself may need
@@ -141,7 +142,8 @@ use sysdefs::proc::reboot::{RB_GOODRANDOM, RB_SINGLE};
 use sysdefs::vm::mman::{MADV_NORMAL, MAP_INHERIT_COPY, PROT_READ, PROT_WRITE};
 
 use crate::assert::kpanic;
-use crate::base::machine::machdep::{consinit, cpu_startup, initarm};
+use crate::base::machine::machdep::{consinit, cpu_startup};
+use crate::base::machine::machine_init;
 use crate::base::param::{INITIALVNODES, NMBCLUST, TICK, TICK_NSEC};
 use crate::base::prf::{KernPrintf, Str, printf, unported};
 use crate::base::reboot::BOOTHOWTO;
@@ -219,6 +221,10 @@ fn register_early() {
     // The console table, whose `cn_tab` the machine's attach code selects.
     let _ = hal::bridges::register_console(&crate::dev::cons::CONSOLE);
     let _ = hal::bridges::register_printf(&KERN_PRINTF);
+    // What hal's pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
+    // before the first of either: amd64's start makes the extent of its I/O ports, of records of
+    // its own.
+    let _ = crate::base::pool::install::<Kern>();
     // ddb's entry (`db_ktrap`) for the machine's trap code: a panic or `boot -d` in the early
     // init enters it.
     let _ = hal::cpu::trap::install_debugger(&KernDebugger);
@@ -228,9 +234,6 @@ fn register_early() {
 /// the ABI's, `child`. A second call changes nothing.
 fn register_late(child: ChildReturn) {
     let _ = hal::bridges::register_sleep(&KERNEL_SLEEP);
-    // What hal's pool(9) and malloc(9) ask of the kernel (their pages, the uptime, yield()),
-    // before the first of either.
-    let _ = crate::base::pool::install::<Kern>();
     // What the machine's trap code asks for a kernel-mode fault, before the first thread runs.
     let _ = hal::cpu::trap::install(&KERNEL_TRAP);
     // arc4random(9), which hal's own users (the ASID allocator) reach through the slot.
@@ -262,8 +265,8 @@ pub fn start(args: LoaderArgs, abi: &'static AbiInfo) -> ! {
     // into this kernel file (`xtask efiboot-image --selftest`).
     #[cfg(feature = "qemu")]
     crate::selftest::preset_apply();
-    if let Err(why) = initarm(args) {
-        // `initarm`'s `panic(9)`s, all before the console: the text is in the message buffer,
+    if let Err(why) = machine_init(args) {
+        // The machine's own `panic(9)`s, all before the console: the text is in the message buffer,
         // and under feature `qemu` on the emulator's error output (`hal::boot::early_write`).
         kpanic(format_args!("{why}"));
     }
@@ -309,6 +312,9 @@ fn main() -> ! {
     if hal::sync::rwlock::init_shared().is_err() {
         kpanic(format_args!("rw_obj_init: cannot make rwobjpl"));
     }
+    // amd64's boot ends here until N10.4.2 finds it memory (docs/SCAFFOLDING.md).
+    #[cfg(target_arch = "x86_64")]
+    crate::base::machine::machdep::memory_gap();
     uvm_init();
     #[cfg(feature = "qemu")]
     {

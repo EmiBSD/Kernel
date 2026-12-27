@@ -212,7 +212,7 @@ pub(super) fn tlbflush() {
     // SAFETY: loading the value `CR3` already holds changes no mapping; it only drops cached
     // translations, which the MMU refetches from the same tables.
     unsafe {
-        asm!("mov {tmp}, cr3", "mov cr3, {tmp}", tmp = out(reg) _, options(nostack, preserves_flags))
+        asm!("mov {tmp}, cr3", "mov cr3, {tmp}", tmp = out(reg) _, options(nostack, preserves_flags));
     };
 }
 
@@ -225,7 +225,7 @@ pub(super) fn invlpg(va: usize) {
 }
 
 /// `mfence`: orders every load and store before it against those after it.
-pub(super) fn mfence() {
+pub(crate) fn mfence() {
     // SAFETY: a fence changes no state; memory is a clobber (not `nomem`), as the C's.
     unsafe { asm!("mfence", options(nostack, preserves_flags)) };
 }
@@ -260,7 +260,7 @@ pub(super) fn wbinvd_on_all_cpus() {
 /// it, through the bridge (0 while it is not registered, as the C's `cpu_info` before
 /// `identifycpu`).
 pub(super) fn cflushsz() -> usize {
-    bridges::tlb_cpus().map_or(0, |b| b.cflushsz())
+    bridges::tlb_cpus().map_or(0, crate::vm::pmap::TlbCpus::cflushsz)
 }
 
 /// `pmap_update_pg(va)`: drops the TLB entry of one page.

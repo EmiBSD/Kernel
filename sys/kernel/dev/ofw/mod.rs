@@ -25,7 +25,8 @@
 //! `cpu_clockspeed` read it); `ofw_gpio`, the GPIO controllers' registry (N7.12b; plgpio(4)
 //! registers in it, gpiokeys(4) reads it), built with the C's `fdt` option, whose interrupt
 //! handles are arm64's; `ofw_misc`, the register maps and the IOMMUs' registry (N7.11b; smmu(4)
-//! registers in it, the FDT buses and pciecam(4) read it), also the `fdt` option's.
+//! registers in it, the FDT buses and pciecam(4) read it), also the `fdt` option's. amd64's
+//! GENERIC has no `fdt`: neither of the last two is built for it.
 
 pub mod fdt;
 pub mod ofw_clock;

@@ -153,6 +153,10 @@ pub struct CpuCore {
     /// Not in the C: how many of the CPU's panics are under way, one inside the other. The
     /// CPU's own.
     panic_depth: AtomicU32,
+    /// `ci_self` (amd64): the core's own address, which `curcpu()` loads from `%gs`, since no
+    /// instruction gives the segment's base.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    this: AtomicUsize,
 }
 
 impl CpuCore {
@@ -174,6 +178,8 @@ impl CpuCore {
             attached: AtomicBool::new(false),
             panicbuf: PanicBuf::new(),
             panic_depth: AtomicU32::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            this: AtomicUsize::new(0),
         }
     }
 
@@ -365,6 +371,13 @@ impl CpuCore {
         &self.panicbuf
     }
 
+    /// `ci->ci_self = ci` (amd64): before the CPU's `%gs` names the core
+    /// (`arch/amd64/cpu.rs`).
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pub(crate) fn set_this(&self) {
+        self.this.store(self.word(), Ordering::Relaxed);
+    }
+
     /// How deep this CPU's panics are nested; 0 when it has not panicked.
     pub(crate) fn panic_depth(&self) -> u32 {
         self.panic_depth.load(Ordering::Relaxed)
@@ -399,6 +412,10 @@ pub const CORE_CURPCB: usize = core::mem::offset_of!(CpuCore, curpcb);
 /// `CI_TRAMPOLINE_VECTORS` within the core (arm64's `exception.S`).
 pub const CORE_TRAMPOLINE_VECTORS: usize = core::mem::offset_of!(CpuCore, trampoline_vectors);
 
+/// `CPU_INFO_SELF` within the core (amd64's `curcpu()`).
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_THIS: usize = core::mem::offset_of!(CpuCore, this);
+
 /// The core that answers before [`set_current`] installed the boot CPU's.
 pub static BOOT_CORE: CpuCore = CpuCore::new();
 
@@ -420,6 +437,7 @@ pub fn curcpu() -> &'static CpuCore {
 /// `arch/<machine>/cpu.rs`). Panics for a core `hal::cpu::start` claimed (started, or being
 /// started, on another CPU): a claimed core is never installed.
 pub fn set_current(core: &'static CpuCore) {
+    // amd64 has no `hal::cpu::start`, so no claim, until N10.4.15.
     #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
     if crate::cpu::start::claimed(core) {
         crate::assert::hal_panic(format_args!(
@@ -433,12 +451,20 @@ pub fn set_current(core: &'static CpuCore) {
 /// Whether the running CPU has a core installed (arm64: `set_current` ran on the boot CPU, or
 /// `start.S` wrote this secondary's; the host: always, a thread runs as its own core when
 /// none was installed). `hal::cpu::start` starts nothing from a CPU without one.
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "hal::cpu::start alone asks: N10.4.15")
+)]
 pub(crate) fn installed_here() -> bool {
     machine::current().is_some()
 }
 
 /// Whether `core` runs on a CPU as [`set_current`] installed it (arm64: the boot CPU's core;
 /// the host: a core installed on a live thread). `hal::cpu::start` refuses such a core.
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(dead_code, reason = "hal::cpu::start alone asks: N10.4.15")
+)]
 pub(crate) fn is_installed(core: &CpuCore) -> bool {
     machine::is_installed(core)
 }
@@ -466,7 +492,7 @@ pub fn attach(core: &'static CpuCore, number: usize) {
     }
     core.set_number(number);
     // `ci->ci_trampoline_vectors = (vaddr_t)trampoline_vectors_none` (`cpu_attach`): the
-    // table without a mitigation, until the CPU's identification chooses one.
+    // table without a mitigation, until the CPU's identification chooses one. amd64 has none.
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     crate::arch::arm64::exception::attached(core);
     if CORES[number].set(core).is_err() {
@@ -496,8 +522,8 @@ pub fn ncpus() -> usize {
 /// The identifier the firmware's tables use for the executing CPU, readable before its
 /// `cpu_info` exists: arm64's `MPIDR_EL1` (`READ_SPECIALREG(mpidr_el1)`, which mainbus
 /// compares with a `/cpus` node's `reg`), N10's local APIC id. The raw register: masking it
-/// (`MPIDR_AFF`) is the caller's. Machines whose trap code exists only (arm64; the host,
-/// where a test sets it per thread, [`set_hwid`]).
+/// (`MPIDR_AFF`) is the caller's. arm64's, and the host's, where a test sets it per thread
+/// ([`set_hwid`]); amd64's comes with its local APIC (N10.4.5).
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[inline]
 pub fn hwid() -> u64 {

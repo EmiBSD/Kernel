@@ -671,12 +671,18 @@ pub(crate) const FROZEN_DIR: &str = "sys/frozen/";
 /// `sys/boot/<arch>/` is LZ's `stand/efiboot/`).
 const AMD64_LIBSA: [&str; 3] = ["disk.rs", "libsa.rs", "mdrandom.rs"];
 
-/// arm64's link script, native and in LZ: `hal`'s, the one file of LZ's `sys/arch/` that is not a
-/// port and moved alone (N9.10).
-const LINK_SCRIPT: (&str, &str) = (
-    "sys/hal/arch/arm64/kernel.ld",
-    "sys/arch/arm64/conf/kernel.ld",
-);
+/// The link scripts, native and in LZ: `hal`'s, the files of LZ's `sys/arch/` that are not ports
+/// and moved alone (N9.10; amd64's N10.4.1).
+const LINK_SCRIPTS: [(&str, &str); 2] = [
+    (
+        "sys/hal/arch/arm64/kernel.ld",
+        "sys/arch/arm64/conf/kernel.ld",
+    ),
+    (
+        "sys/hal/arch/amd64/kernel.ld",
+        "sys/arch/amd64/conf/kernel.ld",
+    ),
+];
 
 /// The files of the package that builds the kernel's binary, native and in LZ, whose one kernel
 /// package held them: its manifest, root and build script (`entry`'s, decision 75).
@@ -690,15 +696,15 @@ const IMAGE_HOMES: [(&str, &str); 3] = [
 /// amd64's and ntfs's files in no crate until N10 (N9.0.4), is LZ's `sys/<x>`; `sys/boot/libsa/`, `efi/` and `loader/` are LZ's
 /// `sys/lib/libsa/`, `sys/stand/efi/` and `sys/stand/boot/`; `sys/boot/<arch>/<x>` is LZ's
 /// `sys/arch/<arch>/stand/efiboot/<x>`, except amd64's `disk.rs`, `libsa.rs` and `mdrandom.rs`,
-/// which are LZ's `sys/arch/amd64/stand/libsa/`; arm64's link script is
-/// [`LINK_SCRIPT`] and the binary's package's files are [`IMAGE_HOMES`]. Every other path is returned as
+/// which are LZ's `sys/arch/amd64/stand/libsa/`; the link scripts are
+/// [`LINK_SCRIPTS`] and the binary's package's files are [`IMAGE_HOMES`]. Every other path is returned as
 /// it is. Each rule for a directory replaces a prefix and keeps the rest, so the file's path below its directory is the same in both trees.
 /// The tools that name a file by LZ's layout (the lineage's homes, the unsafe report's rows and
 /// crates, the structure that is not ported) read a native path through it.
 pub(crate) fn lz_flat(rel: &str) -> String {
     if let Some((_, lz)) = IMAGE_HOMES
         .iter()
-        .chain([&LINK_SCRIPT])
+        .chain(&LINK_SCRIPTS)
         .find(|(native, _)| *native == rel)
     {
         return (*lz).to_string();
@@ -739,7 +745,7 @@ pub(crate) fn lz_flat(rel: &str) -> String {
 pub(crate) fn native_of_lz(lz: &str, is_file: &dyn Fn(&str) -> bool) -> String {
     if let Some((native, _)) = IMAGE_HOMES
         .iter()
-        .chain([&LINK_SCRIPT])
+        .chain(&LINK_SCRIPTS)
         .find(|(_, home)| *home == lz)
     {
         return (*native).to_string();
@@ -899,6 +905,10 @@ mod tests {
             (
                 "sys/arch/arm64/conf/kernel.ld",
                 "sys/hal/arch/arm64/kernel.ld",
+            ),
+            (
+                "sys/arch/amd64/conf/kernel.ld",
+                "sys/hal/arch/amd64/kernel.ld",
             ),
             ("sys/lib/libsa/open.rs", "sys/boot/libsa/open.rs"),
             ("sys/stand/efi/lib.rs", "sys/boot/efi/lib.rs"),

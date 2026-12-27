@@ -419,7 +419,7 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
                 .boot_line
                 .as_deref()
                 .filter(|_| !openbsd)
-                .map(crate::efiboot::BootTypist::new),
+                .map(|line| crate::efiboot::BootTypist::new(arch, line)),
         });
     }
 
@@ -440,9 +440,10 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
             }
             let t = vm.snapshot();
             if let (Some(typist), Some(stdin)) = (vm.typist.as_mut(), vm.stdin.as_mut())
-                && typist.poll(&t)
+                && let Some(text) = typist.poll(&t, Instant::now())
             {
-                match boot::send_paced(stdin, typist.line()) {
+                match boot::send_paced(stdin, &text) {
+                    Ok(()) if !text.ends_with('\n') => {}
                     Ok(()) => println!(
                         "xtask: vm {}: typed {:?} at {:?} after {:.1}s",
                         vm.tag,

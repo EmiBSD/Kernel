@@ -31,18 +31,16 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "none" {
         return;
     }
-    match env::var("CARGO_CFG_TARGET_ARCH")
+    let machine = match env::var("CARGO_CFG_TARGET_ARCH")
         .unwrap_or_default()
         .as_str()
     {
-        "aarch64" => {}
-        "x86_64" => {
-            panic!("entry: amd64 is frozen until N10 (decision 44); its tree is sys/frozen/")
-        }
-        other => panic!("entry: unsupported target_arch `{other}`; expected aarch64"),
-    }
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        other => panic!("entry: unsupported target_arch `{other}`; expected aarch64 or x86_64"),
+    };
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let ld = format!("{manifest_dir}/../hal/arch/arm64/kernel.ld");
+    let ld = format!("{manifest_dir}/../hal/arch/{machine}/kernel.ld");
     println!("cargo:rustc-link-arg-bins=-T{ld}");
     println!("cargo:rerun-if-changed={ld}");
 }

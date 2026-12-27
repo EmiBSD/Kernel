@@ -1811,7 +1811,7 @@ fn dma_alloc_in(nommu: bool, sz: usize, kp: &KmemPaMode, wait: bool) -> Option<V
 /// that `hal` maps, through the token, to `old`'s page and on `remap` to `new`'s (two pages
 /// that live for ever, `KmBuf::leak_slice`); `None` when there is no space or `hal` refuses
 /// the pages. The window's space is never given back (a boot-time test, as LZ's).
-#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+#[cfg(all(feature = "qemu", target_os = "none"))]
 pub fn tlb_window(
     old: &'static [core::sync::atomic::AtomicU32],
     new: &'static [core::sync::atomic::AtomicU32],

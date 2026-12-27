@@ -51,12 +51,6 @@ status = "inherited"
 notes = "M8: bdevsw[] (20 slots) and cdevsw[] (102 slots) at the C's major numbers, as Devsw tables of Cells behind machine::conf (nblkdev/nchrdev are their lengths, cdevsw_set lets a console driver take a slot over); the drivers present: cn 0, ctty 1, mm 2, pts 5, ptc 6, com 8 (NCOM 4), filedesc 22, ptm 81; M8: rd 17 (bdev_disk_init) and 47 (cdev_disk_init), NRD 1; every other slot is cdev_notdef()/bdev_notdef() (ENODEV, d_type 0) until its driver is ported (log 7 waits for subr_log.c's entry points, random 45 for rnd.c); mem_no, chrtoblktbl[], swapdev, iskmemdev, iszerodev, getnulldev; constab[] (cninit) and findblkmajor/dev_rawpart (dk_mountroot) are not used: the console is attached directly (consinit.rs) and there is no disk; APERTURE, MTRR and the <machine/conf.h> drivers are not configured; M9d: cdevsw 73 is pf (cdev_pf_init); M10a: sd 4 (bdev_disk_init) and 13 (cdev_disk_init), NSD 1 (scsi/sd.rs); M13: cd 6 (bdev_disk_init) and 15 (cdev_disk_init), NCD 1 (scsi/cd.rs); M10c: vnd 14 (bdev_disk_init) and 41 (cdev_disk_init), NVND 4 (dev/vnd.rs); M10f: cdevsw 79 is bio (cdev_bio_init, NBIO 1; dev/bio.rs) M10d: cdevsw 92 is cdev_fuse_init(NFUSE, fuse) under feature fuse (cnotdef without it).; M12: cdevsw 61 is usb (cdev_usb_init: usbopen, usbclose, usbioctl); M12: cdevsw 42 is audio (cdev_audio_init: open, close, read, write, ioctl, kqfilter); M14: cdevsw 90 is diskmap (cdev_disk_init(1, diskmap), dev/diskmap.rs); M13: cdevsw 12 is wsdisplay (cdev_wsdisplay_init, NWSDISPLAY 1: wsdisplayopen .. wsdisplaykqfilter, dev/wscons/wsdisplay.rs); M13 (wskbd): wskbd 67 and wsmux 69 (cdev_mouse_init, NWSKBD/NWSMUX 1); M16d: cdevsw 45 is random (cdev_random_init(1, random): randomopen .. randomkqfilter, dev/rnd.rs)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/consinit.rs"
-lz = ["sys/arch/amd64/amd64/consinit.rs"]
-status = "inherited"
-notes = "C is empty (init_x86_64 ran cninit); without constab/cninit this attaches com(4) at CONADDR directly, once; M8: cn_rx_intr_establish is gone: com0 at isa0 (com_isa.c) establishes the console's interrupt and attaches its tty"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/copy.rs"
 lz = ["sys/arch/amd64/amd64/copy.rs"]
 status = "inherited"
@@ -152,14 +146,6 @@ lz = ["sys/arch/amd64/amd64/locore.rs"]
 status = "inherited"
 license = "none"
 notes = "M4: lgdt and intr_fast_exit, in locore.S (AT&T syntax, included by global_asm! with the frame offsets and selectors as placeholders: assym.h), and an intr_user_exit stub that reports a return to user mode (M6); the DIAGNOSTIC interrupts-blocked check of intr_fast_exit is M4-b2; the kernel entry is the boot protocol; cpu_switchto, sigcode, the syscall entry/exit, the Meltdown trampolines, the copy routines and the local_apic page (lapic.rs has it) are M5/M6; M5-b2: cpu_switchto (the kernel-thread subset: stack pointers, curproc/curpcb/p_cpu/p_stat, %cr3; the xstate/segment resets, the Meltdown CR3s, RSB refill and retguard are M6) and proc_trampoline (calls proc_trampoline_run, Rust, with the function and argument; the syscall return is M6); M6-a: Xsyscall (SYSCALL_ENTRY, the .Lsyscall_check_asts AST loop with CHECK/CLEAR_ASTPENDING, the register restore and sysretq; without Xsyscall_meltdown, the xstate/FS.base restores, the IBPB/MDS patches, pku_xonly, the RSB refill and DIAGNOSTIC's SPL check); proc_trampoline returns through .Lsyscall_check_asts; M6-b2: intr_user_exit (the AST loop, the register restore, the iretq frame on the trampoline stack, swapgs, iretq; without the xstate/FS.base restores, IBPB, pku_xonly, MDS and Meltdown), cpu_switchto's user bits (ci_proc_pmap, ci_kern_rsp = pcb_kstack - FRAMESIZE; the CPUPF_USERSEGS/USERXSTATE resets are M6-c); kern_prot.c (the TCB): cpu_switchto's user segment reset (CPUPF_USERSEGS: %ds/%es/%fs/%gs to GUDATA) and the FS.base restore from pcb_fsbase on both exits to user mode (.Lsyscall_restore_fsbase, .Lintr_restore_fsbase); the xstate save/restore (CPUPF_USERXSTATE) waits for the FPU; kern_sig.c: sigcode/sigcodecall/sigcoderet/esigcode/sigfill/sigfillsiz in .rodata (SYS_sigreturn as a placeholder), JMP_RETPOLINE(rax) expanded without the CODEPATCH markers (no codepatch); M8: sigcodecall exported to Rust (machine::signal sigcodecall, for pin_check); M8: the xstate handling: cpu_switchto saves (fxsave64) and resets to proc0's clean state, intr_user_exit and the syscall return reload curproc's (CPUPF_USERXSTATE), xrstor_kern, xrstor_user (xrstor_fault/xrstor_resume), fpusave, fpusavereset; fxsave64/fxrstor64 only (no XSAVE codepatch)"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/locore0.rs"
-lz = ["sys/arch/amd64/amd64/locore0.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/arch/amd64/pmap/tables.rs", "sys/hal/arch/amd64/pmap/layout.rs"]
-license = "none"
-notes = "BSD-4-clause (Wasabi), BSD-2-clause (NetBSD Foundation) and BSD-3-clause blocks. M14 (A2): the kernel's 32-bit entry from boot(8) (efiboot), ELF entry `start` (Limine enters _start through its entry point request): the boot arguments (boothowto, bootdev, esym, biosbasemem, bootapiver, bootinfo[]), the temporary #VC IDT, the CPUID probe (cpuid_level, cpu_vendor, cpu_id, cpu_*feature, pg_nx), the bootstrap tables after the kernel and its symbols (kernel image at KERNBASE, identity map, ISA I/O memory, the first 4 GB of the direct map with the kernel's 2 MB pages read-only, the recursive slot), PAE/LME/SCE/NXE, paging, the far jump to long mode and the higher half, the identity map dropped, ssym; then bootarg_main (sys/stand/bootarg.rs) instead of init_x86_64 + main. Deviations: AT&T through global_asm! (const/sym placeholders, .macro fillkpt, .if); no Meltdown probe (cpu_meltdown not ported, pg_g_kern stays 0) and no AMD SEV probe/GHCB (AMDSEV not configured; locore_vc_trap32 is its !AMDSEV termination request); no pmap_direct_rand; no proc0 stack in the tables (a 64 KiB .bss boot stack, proc0's u-area is PROC0_UAREA); atdevbase not relocated (the direct map's ISA hole)"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/amd64/machdep.rs"
@@ -644,13 +630,6 @@ kind = "split"
 lz = "sys/arch/amd64/include/cpufunc.rs::wbinvd"
 native = ["wbinvd"]
 kind = "split"
-
-[[module]]
-rust = "sys/hal/arch/amd64/pmap/window.rs"
-crate = "hal"
-lz = ["sys/arch/amd64/amd64/pmap.rs"]
-status = "redesigned"
-notes = "N3.1 commit 4: the ABI module's window of bsd's pmap_module.rs (decision 37, option C) in hal: the boot loader's level-2 table through the frame view (no unsafe left), the one-shot link, W^X refused at entry"
 
 [[module]]
 rust = "sys/hal/arch/amd64/pmap/layout.rs"
@@ -1358,17 +1337,124 @@ status = "inherited"
 license = "none"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/param.rs"
-lz = ["sys/arch/amd64/include/param.rs"]
+rust = "sys/hal/arch/amd64/boot.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N3.1: PAGE_SHIFT/PAGE_SIZE/PAGE_MASK/KERNBASE moved into sys/hal/arch/amd64/include/param.rs and re-exported; the MachineParam impl stays"
+notes = "N10.4.1: the landing between start.S and kernel_start: boot(8)'s words and argument list, which getbootinfo reads through LoaderArgs; the frozen machdep.rs keeps the rest"
+
+[[module]]
+rust = "sys/hal/arch/amd64/cpu.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.1: curcpu() by %gs, the interrupt mask, the wait: hal::cpu's machine half"
+
+[[module]]
+rust = "sys/hal/arch/amd64/cpufunc.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/cpufunc.rs"]
+status = "redesigned"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them"
+
+[[module]]
+rust = "sys/hal/arch/amd64/fault.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: a kernel fault as data, with the C's trap names; who makes one is N10.4.3"
+
+[[module]]
+rust = "sys/hal/arch/amd64/sigcode.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/locore.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.1: the signal trampoline (sigcode to esigcode, sigcodecall and sigcoderet in it) and sigfill, from locore.S (sigcode.S beside it)"
+
+[[module]]
+rust = "sys/hal/arch/amd64/start.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/locore0.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.1: locore0.S whole (start.S beside it) from boot(8)'s jump to the landing, with pmap_direct_rand; the CPUID variables, atdevbase and ssym are not stored"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/locore0.rs::L2_SLOT_KERNBASE"
+native = []
+kind = "dropped"
+reason = "always 0 for this KERNBASE, asserted at the end of the file; the C tests it with #if"
+
+[[module]]
+rust = "sys/hal/arch/amd64/switch.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/vm_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: the boot thread's u-area and pcb; the switch and a new thread's frames are gaps of N10.4.6"
+
+[[module]]
+rust = "sys/hal/arch/amd64/syscall.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: UserRegs, the ABI handler's view of the frame (decision 53)"
+
+[[module]]
+rust = "sys/hal/arch/amd64/timer.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.1: the clock interrupt's frame, CLKF_USERMODE and CLKF_PC"
+
+[[module]]
+rust = "sys/hal/arch/amd64/trap.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) and ddb's machine calls (N10.4.3) are gaps"
+
+[[module]]
+rust = "sys/hal/arch/amd64/usertrap.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: the types of a trap from user mode, as the image matches them; its functions are gaps of N10.4.11"
+
+[[extra]]
+rust = "sys/hal/arch/amd64/copy.rs"
+crate = "hal"
+reason = "amd64's copies to and from user space: the contract's functions, every one a gap of N10.4.3"
+
+[[extra]]
+rust = "sys/hal/arch/amd64/gpr.rs"
+crate = "hal"
+reason = "the general registers by name, for the ABI's system call convention (decision 53), as arm64's"
+
+[[extra]]
+rust = "sys/hal/arch/amd64/process_machdep.rs"
+crate = "hal"
+reason = "a thread's registers for ptrace and core dumps: gaps of N10.4.12"
+
+[[module]]
+rust = "sys/hal/arch/amd64/qemu.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/qemu.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code"
+
+[[extra]]
+rust = "sys/hal/arch/amd64/sig.rs"
+crate = "hal"
+reason = "the signal frame: the contract's functions, every one a gap of N10.4.12"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/param.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/param.rs"]
 status = "redesigned"
-notes = "N10.1: PAGE_SHIFT, PAGE_SIZE and PAGE_MASK are sysdefs' (base/param.rs), one definition for both machines, held to amd64's <machine/param.h> too. N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic and pmap"
+notes = "N10.4.1: MACHINE, MACHINE_ARCH, KERNTEXTOFF, UPAGES, USPACE, NMBCLUSTERS and MSGBUFSIZE too, as arm64's; the frozen file is gone. N10.1: PAGE_SHIFT, PAGE_SIZE and PAGE_MASK are sysdefs' (base/param.rs), one definition for both machines, held to amd64's <machine/param.h> too. N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic and pmap"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/param.rs::PAGE_SHIFT"
@@ -1389,6 +1475,117 @@ kind = "moved"
 lz = "sys/arch/amd64/include/param.rs::KERNBASE"
 native = ["KERNBASE"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::NBPG"
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::PGSHIFT"
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::PGOFSET"
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::USPACE_ALIGN"
+native = []
+kind = "dropped"
+reason = "0 and read by nobody: a u-area has no alignment of its own on this machine"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::PAGE_SHIFT"
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::PAGE_SIZE"
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::PAGE_MASK"
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::KERNBASE"
+native = ["KERNBASE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::UPAGES"
+native = ["UPAGES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::USPACE"
+native = ["USPACE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::NMBCLUSTERS"
+native = ["NMBCLUSTERS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::MSGBUFSIZE"
+native = ["MSGBUFSIZE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::STACKALIGNBYTES"
+native = ["sys/hal/arch/amd64/include/_types.rs::_STACKALIGNBYTES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::ALIGNBYTES"
+native = ["sys/hal/arch/amd64/include/_types.rs::_ALIGNBYTES"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::MAX_PAGE_SHIFT"
+native = ["sys/hal/arch/amd64/include/_types.rs::_MAX_PAGE_SHIFT"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::aligned_pointer"
+native = ["sys/hal/arch/amd64/include/_types.rs::_aligned_pointer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::USPACE_ALIGN"
+native = []
+kind = "dropped"
+reason = "read through the machine trait alone, which is gone; the number is VmMachine's field of the kernel (kernel::vm::init)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::HAVE_USPACE_GUARD"
+native = []
+kind = "dropped"
+reason = "read through the machine trait alone, which is gone; the flag is VmMachine's field of the kernel (kernel::vm::init)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::HAVE_ACPI"
+native = []
+kind = "dropped"
+reason = "the kernel asks the machine module, not a flag"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::HAVE_FDT"
+native = []
+kind = "dropped"
+reason = "the kernel asks the machine module, not a flag"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/param.rs::Machine::STRICT_ALIGNMENT"
+native = []
+kind = "dropped"
+reason = "read by nobody: _aligned_pointer says it"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/pcb.rs"
@@ -1421,10 +1618,12 @@ notes = "N10.3.2: the six port instructions and their six string forms as safe c
 rust = "sys/hal/arch/amd64/include/proc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/proc.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.1: md_regs and md_flags are relaxed atomics, so the record is Send and Sync without an unsafe impl (1 unsafe less)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/psl.rs"
+rust = "sys/hal/arch/amd64/include/psl.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/psl.rs"]
 status = "inherited"
 
@@ -5814,11 +6013,6 @@ status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs", "sys/hal/mem/kmem.rs"]
 
 [[module]]
-rust = "sys/frozen/dev/ic/comreg.rs"
-lz = ["sys/dev/ic/comreg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/dev/ic/comvar.rs"
 lz = ["sys/dev/ic/comvar.rs"]
 status = "adapted"
@@ -5960,11 +6154,6 @@ lz = ["sys/dev/ic/nec765reg.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/prf.rs"]
 notes = "M16a: the whole header: main status bits, ST0-ST3 bits with their %b strings as byte strings for Bitmask, NE7CMD_* commands, NE7_SPEC_1/NE7_SPEC_2 as const fn ne7_spec_1/ne7_spec_2; host tests of the %b output (OpenBSD 8.0's \"st0 21<seek_cmplt>\") and the specify bytes, test-ref of every define"
-
-[[module]]
-rust = "sys/frozen/dev/ic/ns16550reg.rs"
-lz = ["sys/dev/ic/ns16550reg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/dev/ic/pcdisplay.rs"
@@ -27571,10 +27760,6 @@ rust = "sys/boot/amd64/bootrec.rs"
 reason = "the bytes of amd64's boot argument records, written field by field, where LZ's biosvar.rs had an unsafe view of each structure"
 
 [[extra]]
-rust = "sys/frozen/arch/amd64/amd64/qemu.rs"
-reason = "M0 bootstrap: QEMU isa-debug-exit under feature qemu; not OpenBSD code"
-
-[[extra]]
 rust = "sys/frozen/arch/amd64/conf/ioconf.rs"
 reason = "replaces config(8)'s generated ioconf.c for amd64 GENERIC: cfdata[] and cfroots[] for the ported devices (mainbus0, cpu0, pci* at mainbus0 with the pcibus locator bus = -1, virtio* at pci? with dev = -1, function = -1, vio* at virtio?; M8: isa0 at mainbus0, com0..com3 at isa0 with GENERIC's port and irq locators, com3 disabled as in GENERIC), pdevinit[] (pf 1, pflog 1, pty 16, loop 1, wg 1), reached through machine::autoconf; M13 (madt): ioapic* at mainbus? (cfdata[32]), acpimadt0 at acpi? (33), acpiprt* at acpi? (34), acpipci* at acpi? (35), PV_ACPI = [31], GENERIC.MP's cpu* now cfdata[36], NCFDATA 36/37"
 
@@ -36876,7 +37061,7 @@ notes = "Decision 56 under decision 58 (E2): the classification of a trap from u
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/trap.rs::do_el0_error"
-native = ["entry_user_trap", "sys/hal/arch/arm64/usertrap.rs::Arrival::serror"]
+native = ["user_trap", "sys/hal/arch/arm64/usertrap.rs::Arrival::serror"]
 kind = "split"
 
 [[module.fn]]
@@ -40912,7 +41097,7 @@ kind = "split"
 [[extra]]
 rust = "sys/kernel/dev/pio.rs"
 crate = "kernel"
-reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; the C's extent of the ports (ioport_ex, amd64/bus_space.c) joins it at N10.4"
+reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; N10.4.1: the C's extent of the ports (ioport_ex, amd64/bus_space.c) beside it: a range is one mapping's until pio::unmap"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"
@@ -52360,3 +52545,146 @@ lz = "sys/dev/sdmmc/sdmmcvar.rs::sdmmc_assert_locked"
 native = []
 kind = "dropped"
 reason = "the functions that assert sc_lock take &mut BusState, which only the write guard lends"
+
+[[module]]
+rust = "sys/abi/arch/amd64.rs"
+crate = "abi"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: amd64's system call convention, as arm64.rs is arm64's (decision 53): svc reads rax whole and rdi, rsi, rdx, r10, r8, r9 through hal::syscall::UserRegs, runs sysent::dispatch, writes rax and the carry as the C's switch, then kernel::api::syscall_return; CHILD_RETURN is child_return's rax = 0, carry clear, as data; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/entry/arch/amd64/trap.rs"
+crate = "entry"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: which way the CPU came in from user mode, a closed match over hal's six vectors with one destination each (decisions 56 and 58); usertrap's choice by number is kernel::trap's; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/trap/amd64.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: amd64's half of the kernel's door for a trap from user mode: begin and svc over hal's tokens; usertrap is a visible gap until N10.4.11; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/base/bootinfo.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: getbootinfo's walk of boot(8)'s argument list as a checked iterator over bytes (BootArgs), and the console it names (com_console), apart from what the machine does with each record; host tests; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/base/amd64/machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
+status = "redesigned"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; what comes after is a visible gap by step; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/base/amd64/boot.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: boot(9) and dumpconf, visible gaps until N10.4.14 and N10.4.10: boot says so and stops the machine; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/ddb/amd64/interface.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/db_interface.rs", "sys/arch/amd64/amd64/db_trace.rs"]
+status = "redesigned"
+notes = "N10.4.1: ddb's registers and db_enter; the debugger's machine half is N10.4.3's, a visible gap; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/ddb/amd64/machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/include/db_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: db_machdep.h: the registers of a trap as DbRegs, the breakpoint and the instructions ddb steps over; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/ddb/amd64/trace.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/db_trace.rs"]
+status = "redesigned"
+notes = "N10.4.1: the stack trace, a visible gap until N10.4.3; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: the names acpi(4) needs of its machine, visible gaps until N10.4.5; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/acpipci.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/pci/acpipci.rs", "sys/arch/amd64/pci/pci_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: the names acpi(4) needs of the machine's PCI, visible gaps until N10.4.9; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/autoconf.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/autoconf.rs"]
+status = "redesigned"
+notes = "N10.4.1: cpu_configure and diskconf, visible gaps until N10.4.4 and N10.4.10; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/conf.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/conf.rs"]
+status = "redesigned"
+notes = "N10.4.1: swapdev; the device switches are a visible gap until N10.4.4; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/cpu.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/intr.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/intr.rs"]
+status = "redesigned"
+notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap until N10.4.7; the frozen file keeps the rest"
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/ioconf.rs"
+crate = "kernel"
+reason = "N10.4.1: the table config(8) would write for amd64, mainbus0's row alone; each step of N10.4 adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/mainbus.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/mainbus.rs"]
+status = "redesigned"
+notes = "N10.4.1: mainbus(4)'s driver; its attach is a visible gap until N10.4.4; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/mem.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/mem.rs"]
+status = "redesigned"
+notes = "N10.4.1: the token by which /dev/mem will reach the kernel's memory; the device is N10.4.4's; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/ic/com.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/com.rs"]
+status = "redesigned"
+notes = "N10.4.1: com(4)'s console half over hal's PortIo: comspeed, comprobe1, cominit, comcnprobe, comcninit, comcngetc, comcnputc, comcnpollc; host tests; the tty and the attachments are N10.4.13's; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/ic/comreg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/comreg.rs", "sys/dev/ic/ns16550reg.rs"]
+status = "redesigned"
+notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
+
+[[extra]]
+rust = "sys/entry/arch/trap.rs"
+crate = "entry"
+reason = "N10.4.1: entry_user_trap, the one symbol of a trap from user mode that hal's assembly calls, for every machine: it calls the machine's user_trap (arch/<machine>/trap.rs, where the C's code is) and does nothing else; one file, so that entry's exported items stay two (decision 58)"

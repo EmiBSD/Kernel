@@ -112,3 +112,6 @@ metadata:
 - (N9.13) A machine function whose host double answers `None` needs a real `None` of its own (`unnecessary_wraps`): put the check that the instruction needs, the alignment, beside the `asm!`, where the `// SAFETY:` can name it.
 - (N10.3.2) An `in` or `out` is written without `nomem`: a driver's stores to a DMA buffer have to stay before the port that announces them. That holds only for memory something else can reach; a store to a local that never escapes is still removed.
 - (N10.3.2) A length that may cover the whole 64 Ki port space does not fit a `u16`: the base is a `u16`, the length a `u32`.
+- (N10.4.1) amd64's first boot died before its first line's gap: `no MemHost registered`. The extent of the I/O ports makes a pool before `main`, so what hal's pool(9) asks of the kernel is registered with the first group (`register_early`). The boot itself (long mode, `%gs`, COM1) was right at once.
+- (N10.4.1) Before amd64 has an interrupt table every exception is a triple fault: with `-no-reboot` QEMU ends and says nothing. Read the emulator's own exception log, not the serial line.
+- (N10.4.1) Removing a `cfg` arm that gave a second value to `let r = ...; r` leaves clippy's `let_and_return` on the other machine too: run arm64's clippy after a gate goes.

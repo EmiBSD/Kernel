@@ -16,8 +16,11 @@
  */
 
 /*-
- * Copyright (c) 1991 The Regents of the University of California.
+ * Copyright (c) 1990 The Regents of the University of California.
  * All rights reserved.
+ *
+ * This code is derived from software contributed to Berkeley by
+ * William Jolitz.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -43,53 +46,40 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- *	@(#)ns16550.h	7.1 (Berkeley) 5/9/91
+ *	@(#)cpu.h	5.4 (Berkeley) 5/9/91
  */
 /* </LICENSES> */
 
 /* <CODE> */
-//! NS16550 (and above) UART registers: `<dev/ic/ns16550reg.h>`.
+//! The clock interrupt's frame on amd64 (`<machine/cpu.h>`'s `clockframe`).
 //!
-//! Upstream: sys/dev/ic/ns16550reg.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/cpu.h @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/include/cpu.rs@e8249449d905
 //!
-//! ## Deviations
-//! - The C names are lowercase (`com_data`); Rust constants are upper-case (`COM_DATA`).
+//! ## Redesign
+//! - The C's `CLKF_USERMODE` and `CLKF_PC` are the two functions that `hal::cpu::clock` asks a
+//!   machine for. The counters themselves (the TSC, the local APIC's timer) are the kernel's
+//!   drivers', over `hal`'s accessors (N10.4.8); arm64's are in this file there.
 
-use crate::machine::bus::BusSize;
+use super::include::frame::Intrframe;
 
-/// Data register (R/W).
-pub const COM_DATA: BusSize = 0;
-/// Divisor latch low (W).
-pub const COM_DLBL: BusSize = 0;
-/// Divisor latch high (W).
-pub const COM_DLBH: BusSize = 1;
-/// Interrupt enable (W).
-pub const COM_IER: BusSize = 1;
-/// Interrupt identification (R).
-pub const COM_IIR: BusSize = 2;
-/// FIFO control (W).
-pub const COM_FIFO: BusSize = 2;
-/// Extended FIFO control (W).
-pub const COM_FCTL: BusSize = 2;
-/// Extended features register (W).
-pub const COM_EFR: BusSize = 2;
-/// Line control register (R/W).
-pub const COM_LCTL: BusSize = 3;
-/// Line control register (R/W).
-pub const COM_CFCR: BusSize = 3;
-/// Modem control register (R/W).
-pub const COM_MCR: BusSize = 4;
-/// Line status register (R/W).
-pub const COM_LSR: BusSize = 5;
-/// Modem status register (R/W).
-pub const COM_MSR: BusSize = 6;
-/// Scratch register (R/W).
-pub const COM_SCRATCH: BusSize = 7;
+/// `struct clockframe`: the interrupt's frame.
+pub type ClockFrame = Intrframe;
 
-// Synopsys DesignWare APB UART additional registers
+/// `SEL_RPL` (`<machine/segments.h>`): the privilege level a selector asks for.
+const SEL_RPL: i64 = 3;
+/// `SEL_UPL`: user mode's.
+const SEL_UPL: i64 = 3;
 
-/// UART status register (R).
-pub const COM_USR: BusSize = 31;
-/// Component parameter register (R).
-pub const COM_CPR: BusSize = 61;
+/// `CLKF_USERMODE(frame)`: the interrupt came from user mode.
+#[inline]
+pub fn clkf_usermode(frame: &ClockFrame) -> bool {
+    frame.if_cs & SEL_RPL == SEL_UPL
+}
+
+/// `CLKF_PC(frame)`.
+#[inline]
+pub fn clkf_pc(frame: &ClockFrame) -> usize {
+    frame.if_rip as usize
+}
 /* </CODE> */

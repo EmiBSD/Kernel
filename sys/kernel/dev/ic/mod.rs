@@ -24,15 +24,22 @@
 //! (`rtl81x9reg`) since N7.8a; its attachment is `kernel::dev::pci::if_re_pci`.
 //! ahci(4) (`ahci`, with `ahcivar` and its port multiplier support `ahci_pmp`) and its
 //! registers (`ahcireg`) since N7.7b; its attachment is `kernel::dev::pci::ahci_pci`.
+//! com(4)'s console half (`com`) and its registers (`comreg`) since N10.4.1: amd64's, whose
+//! ports they are, and the host tests'. pluart(4) is arm64's: its attachments are.
 
 pub mod ahci;
 pub mod ahci_pmp;
 pub mod ahcireg;
 pub mod ahcivar;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod com;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod comreg;
 pub mod mpi;
 pub mod mpireg;
 pub mod nvme;
 pub mod nvmereg;
+#[cfg(target_arch = "aarch64")]
 pub mod pluart;
 pub mod re;
 pub mod rtl81x9reg;

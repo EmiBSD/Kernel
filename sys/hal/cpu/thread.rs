@@ -204,13 +204,13 @@ use crate::sync::once::OnceStatic;
 use crate::sync::rwlock::{Guarded, SchedKey};
 use crate::vm::pmap::{Pmap, PmapRef};
 
-/// `struct mdproc`: the machine's per-thread state (arm64: `md_astpending`).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub use crate::arch::arm64::include::proc::Mdproc;
+/// `struct mdproc`: the machine's per-thread state.
+#[cfg(target_os = "none")]
+pub use crate::arch::current::include::proc::Mdproc;
 
 /// `struct reg` and `struct fpreg` (`<machine/reg.h>`): the machine's register sets.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub use crate::arch::arm64::include::reg::{Fpreg, Reg};
+#[cfg(target_os = "none")]
+pub use crate::arch::current::include::reg::{Fpreg, Reg};
 /// The host double's are arm64's.
 #[cfg(not(target_os = "none"))]
 pub use crate::arch::host::reg::{Fpreg, Reg};
@@ -386,7 +386,7 @@ impl MachineSlot {
     /// the host double's.
     #[inline]
     pub(crate) fn astpending(&self) -> &core::sync::atomic::AtomicI32 {
-        #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+        #[cfg(target_os = "none")]
         let a = &self.md.md_astpending;
         #[cfg(not(target_os = "none"))]
         let a = &self.astpending;
@@ -685,6 +685,13 @@ impl SchedHold {
     /// The hold of a thread that did not take the lock: a new thread's first instructions,
     /// with the lock the switch to it kept (`proc_trampoline_mi`'s `mtx_leave`). Restores no
     /// level. Panics unless this CPU holds the lock.
+    #[cfg_attr(
+        all(target_os = "none", target_arch = "x86_64"),
+        expect(
+            dead_code,
+            reason = "a new thread's first instructions alone call it: N10.4.6"
+        )
+    )]
     pub(crate) fn adopt() -> SchedHold {
         SchedHold {
             _guard: SCHED_LOCK.adopt(),
@@ -813,8 +820,8 @@ impl Next {
 
 /// `process_get_pacmask`: the bits of a user pointer the machine's pointer authentication may
 /// use, for the machine's note of a core dump; `None` on a machine without that note.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub const PACMASK: Option<u64> = crate::arch::arm64::process_machdep::PACMASK;
+#[cfg(target_os = "none")]
+pub const PACMASK: Option<u64> = crate::arch::current::process_machdep::PACMASK;
 /// `process_get_pacmask` of the host's double.
 #[cfg(not(target_os = "none"))]
 pub const PACMASK: Option<u64> = crate::arch::host::switch::PACMASK;
@@ -1106,7 +1113,6 @@ pub fn tcb_get<T: ThreadLayout>(t: &T) -> usize {
 /// thread, whose registers are not in memory to be read: one still running (a thread that
 /// marked itself stopped runs a few more instructions, up to its switch), one that never ran
 /// (its frame is its parent's copy) or a dead one. The walk of the CPUs is the check's cost.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 pub fn read_regs<T: ThreadLayout>(t: &T) -> Option<(Reg, Fpreg)> {
     let slot = slot_of(t);
     if crate::cpu::curcpu().curproc() == core::ptr::from_ref(t).cast() {
@@ -1268,7 +1274,7 @@ pub fn set_space<T: ThreadLayout, V>(
 pub fn clear_current<T: ThreadLayout>() {
     set_current_static::<T>(None);
     // The machine's `clear_current_pcb` (E5's writer, which refuses a CPU running a thread).
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     crate::arch::current::switch::clear_current_pcb();
     #[cfg(not(target_os = "none"))]
     crate::cpu::curcpu().set_curpcb(core::ptr::null());
@@ -1299,6 +1305,13 @@ fn fresh(slot: &MachineSlot, what: &str) {
 /// The trampoline's machine-independent part (`proc_trampoline_mi`'s first step): the hold of
 /// the lock the switch to this new thread kept, adopted, and the registered start called
 /// with it and the two words; its token when it returns, for the first return to user mode.
+#[cfg_attr(
+    all(target_os = "none", target_arch = "x86_64"),
+    expect(
+        dead_code,
+        reason = "a new thread's first instructions alone call it: N10.4.6"
+    )
+)]
 pub(crate) fn trampoline(start: usize, arg: usize) -> UserExit {
     let hold = SchedHold::adopt();
     match START.get() {

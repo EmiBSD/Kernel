@@ -67,7 +67,7 @@ use std::fs;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::Result;
 use crate::boot::{self, Arch};
@@ -1076,48 +1076,111 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     })
 }
 
+/// How long a typed character may take to come back on the console before it is typed again
+/// (scaled by [`boot::time_limit`]).
+pub(crate) const ECHO_WAIT: Duration = Duration::from_secs(10);
+
 /// Types the boot line once at each `boot> ` that appears on a serial transcript (the
 /// prompt of every boot, a `--reboot`'s second one included). It keeps the offset where the
 /// next prompt may start, so each poll scans only the bytes that arrived since the last one.
+///
+/// arm64's efiboot reads the firmware's console, and takes the line whole. amd64's reads the port
+/// through the firmware's serial protocol once its console is com0, and the firmware's own console
+/// reads the same port on a timer: of a line typed at once it may take all but the first character
+/// (`boot> b`), and efiboot waits for the rest for ever. So there the line is typed as
+/// `distrib.rs`'s `type_echoed` does: a character at a time, each one again when its echo does not
+/// come back, and the Enter, which has no echo, again when nothing at all does.
 #[derive(Clone, Debug)]
 pub(crate) struct BootTypist {
     line: String,
     /// Where in the transcript the next prompt is looked for: past the last one answered,
     /// or where a prompt cut by the end of what had arrived may begin.
     from: usize,
+    /// Whether a line is typed by its echo (amd64).
+    echoed: bool,
+    /// The character of the line that waits for its answer.
+    typing: Option<Typing>,
+}
+
+/// A character typed, and not yet answered.
+#[derive(Clone, Copy, Debug)]
+struct Typing {
+    /// Its index in the line.
+    at: usize,
+    /// Where in the transcript its answer may begin.
+    from: usize,
+    /// When it was typed last.
+    since: Instant,
 }
 
 impl BootTypist {
-    pub(crate) fn new(line: &str) -> BootTypist {
+    pub(crate) fn new(arch: Arch, line: &str) -> BootTypist {
         BootTypist {
             line: line.to_string(),
             from: 0,
+            echoed: arch == Arch::Amd64,
+            typing: None,
         }
     }
 
-    /// The line [`poll`](Self::poll) asks to type.
+    /// The line it types.
     pub(crate) fn line(&self) -> &str {
         &self.line
     }
 
-    /// Whether `transcript` (the whole serial output so far) shows a prompt not answered
-    /// yet: then the line is to be typed now. One prompt per call.
-    pub(crate) fn poll(&mut self, transcript: &[u8]) -> bool {
+    /// What is to be typed now, given `transcript` (the whole serial output so far) and the time:
+    /// the line at a prompt not answered yet, one prompt per call, or the character of it whose
+    /// turn it is. The text that ends with the line's Enter ends the line.
+    pub(crate) fn poll(&mut self, transcript: &[u8], now: Instant) -> Option<String> {
+        if let Some(t) = self.typing {
+            return self.next_character(t, transcript, now);
+        }
         let prompt = BOOT_PROMPT.as_bytes();
         let from = self.from.min(transcript.len());
-        match transcript[from..]
+        let Some(i) = transcript[from..]
             .windows(prompt.len())
             .position(|w| w == prompt)
-        {
-            Some(i) => {
-                self.from = from + i + prompt.len();
-                true
-            }
-            None => {
-                self.from = transcript.len().saturating_sub(prompt.len() - 1).max(from);
-                false
-            }
+        else {
+            self.from = transcript.len().saturating_sub(prompt.len() - 1).max(from);
+            return None;
+        };
+        self.from = from + i + prompt.len();
+        if self.echoed {
+            self.type_character(0, transcript.len(), now)
+        } else {
+            Some(self.line.clone())
         }
+    }
+
+    /// The character after `t`'s, once `t`'s was answered; `t`'s again after [`ECHO_WAIT`].
+    fn next_character(&mut self, t: Typing, transcript: &[u8], now: Instant) -> Option<String> {
+        let c = self.line.as_bytes().get(t.at).copied()?;
+        let new = transcript.get(t.from..).unwrap_or_default();
+        let answered = if c == b'\n' {
+            !new.is_empty()
+        } else {
+            new.contains(&c)
+        };
+        if answered && t.at + 1 == self.line.len() {
+            self.typing = None;
+            None
+        } else if answered {
+            self.type_character(t.at + 1, transcript.len(), now)
+        } else if now.duration_since(t.since) >= boot::time_limit(ECHO_WAIT) {
+            self.type_character(t.at, transcript.len(), now)
+        } else {
+            None
+        }
+    }
+
+    fn type_character(&mut self, at: usize, from: usize, now: Instant) -> Option<String> {
+        let c = self.line.as_bytes().get(at).copied()?;
+        self.typing = Some(Typing {
+            at,
+            from,
+            since: now,
+        });
+        Some(char::from(c).to_string())
     }
 }
 /* </CODE> */
@@ -1284,7 +1347,21 @@ mod tests {
 
     #[test]
     fn the_typist_answers_each_prompt_once() {
-        let mut t = BootTypist::new("boot -s\n");
+        let mut typist = BootTypist::new(Arch::Arm64, "boot -s\n");
+        let now = Instant::now();
+        struct Whole<'a>(&'a mut BootTypist, Instant);
+        impl Whole<'_> {
+            fn line(&self) -> &str {
+                self.0.line()
+            }
+            /// Whether the line is typed, whole.
+            fn poll(&mut self, serial: &[u8]) -> bool {
+                let text = self.0.poll(serial, self.1);
+                assert!(text.is_none() || text.as_deref() == Some(self.0.line()));
+                text.is_some()
+            }
+        }
+        let mut t = Whole(&mut typist, now);
         assert_eq!(t.line(), "boot -s\n");
         let mut serial: Vec<u8> =
             b">> EmiBSD/arm64 BOOTAA64 1.26\nefiboot: boot.conf read\nbo".to_vec();
@@ -1301,6 +1378,41 @@ mod tests {
         assert!(t.poll(&serial));
         assert!(t.poll(&serial));
         assert!(!t.poll(&serial));
+    }
+
+    /// amd64: a character waits for the echo of the one before, one that was lost is typed again,
+    /// and so is the Enter, but only while efiboot says nothing.
+    #[test]
+    fn the_typist_types_by_the_echo_on_amd64() {
+        let mut t = BootTypist::new(Arch::Amd64, "boot\n");
+        let start = Instant::now();
+        let late = boot::time_limit(ECHO_WAIT);
+        let mut serial = b"efiboot: boot.conf read\r\n".to_vec();
+        assert_eq!(t.poll(&serial, start), None);
+        serial.extend_from_slice(b"boot> ");
+        // The prompt's own letters are no echo.
+        assert_eq!(t.poll(&serial, start).as_deref(), Some("b"));
+        assert_eq!(t.poll(&serial, start), None);
+        serial.push(b'b');
+        assert_eq!(t.poll(&serial, start).as_deref(), Some("o"));
+        // Lost: nothing until its time is over, then the same one.
+        assert_eq!(t.poll(&serial, start + late / 2), None);
+        assert_eq!(t.poll(&serial, start + late).as_deref(), Some("o"));
+        assert_eq!(t.poll(&serial, start + late), None);
+        serial.push(b'o');
+        assert_eq!(t.poll(&serial, start + late).as_deref(), Some("o"));
+        serial.push(b'o');
+        assert_eq!(t.poll(&serial, start + late).as_deref(), Some("t"));
+        serial.push(b't');
+        assert_eq!(t.poll(&serial, start + late).as_deref(), Some("\n"));
+        assert_eq!(t.poll(&serial, start + late), None);
+        assert_eq!(t.poll(&serial, start + late * 2).as_deref(), Some("\n"));
+        serial.extend_from_slice(b"\r\nbooting hd0a:/bsd: ");
+        assert_eq!(t.poll(&serial, start + late * 9), None);
+        assert_eq!(t.poll(&serial, start + late * 9), None);
+        // The next prompt, a reboot's.
+        serial.extend_from_slice(b"boot> ");
+        assert_eq!(t.poll(&serial, start + late * 9).as_deref(), Some("b"));
     }
 
     #[test]
