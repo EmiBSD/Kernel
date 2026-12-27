@@ -21,7 +21,7 @@
 
 // The machine: `machdep.c` and boot(9) (N7.boot9), arm64's compiled on the arm64 target and, for
 // its tests, on an aarch64 host; amd64's, with the same names, on its target (N10.4.1), and
-// `bootinfo`, the reader of its loader's arguments, for the tests too.
+// `bootinfo` and `memmap`, the readers of its loader's arguments and memory map, for the tests too.
 #[cfg(target_arch = "x86_64")]
 pub mod amd64;
 #[cfg(target_arch = "aarch64")]
@@ -36,6 +36,8 @@ pub mod idxq;
 pub mod init;
 pub mod log;
 pub mod malloc;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod memmap;
 pub mod panic;
 pub mod param;
 pub mod pool;

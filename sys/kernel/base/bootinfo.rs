@@ -178,15 +178,29 @@ impl<'a> BootArgs<'a> {
             .last()
     }
 
+    /// The last record of the type `t`, which is the one the C keeps.
+    pub fn last(self, t: i32) -> Option<BootArg> {
+        self.records().filter(|q| q.ba_type == t).last()
+    }
+
     /// The argument of `a` as a `T`; `None` when the record is shorter or not all in the list.
     pub fn get<T: AbiPod>(self, a: &BootArg) -> Option<T> {
+        self.get_nth(a, 0)
+    }
+
+    /// Element `i` of the argument of `a`, an array of `T`s; `None` past the last that is whole
+    /// in the record and in the list.
+    pub fn get_nth<T: AbiPod>(self, a: &BootArg, i: usize) -> Option<T> {
         const { assert!(size_of::<T>() <= POD_MAX) };
-        if a.len < size_of::<T>() {
+        let from = size_of::<T>().checked_mul(i)?;
+        if a.len.checked_sub(from)? < size_of::<T>() {
             return None;
         }
         let mut b = [0u8; POD_MAX];
         let b = b.get_mut(..size_of::<T>())?;
-        (self.read)(a.at, b).then(|| pod_from_bytes(b)).flatten()
+        (self.read)(a.at.checked_add(from)?, b)
+            .then(|| pod_from_bytes(b))
+            .flatten()
     }
 
     /// A `BOOTARG_BOOTSR`'s argument, softraid(4)'s boot volume and the key that opens it, handed
@@ -247,7 +261,8 @@ mod tests {
     use hal::user::pod_to_bytes;
     use sysdefs::base::types::makedev;
     use sysdefs::dev::biosvar::{
-        BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BiosBootduid, BiosDdb,
+        BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_MEMMAP, BiosBootduid, BiosDdb,
+        BiosMemmap,
     };
 
     use super::*;
@@ -365,6 +380,51 @@ mod tests {
         let args = BootArgs::new(&read);
         let a = args.records().next().unwrap();
         assert!(args.get::<BiosDdb>(&a).is_none());
+    }
+
+    /// The memory map, an array in one record: its elements end with the record, or with the list
+    /// when that is shorter.
+    #[test]
+    fn an_array_ends_with_its_record() {
+        let entry = |addr, t| {
+            let mut b = [0u8; size_of::<BiosMemmap>()];
+            let e = BiosMemmap {
+                addr,
+                size: 0x1000,
+                r#type: t,
+            };
+            assert!(pod_to_bytes(&e, &mut b));
+            b
+        };
+        let two = [entry(0x1000, 1), entry(0x8000, 2)].concat();
+        let addrs = |l: &List| {
+            let read = l.reader();
+            let args = BootArgs::new(&read);
+            let a = args.last(BOOTARG_MEMMAP).unwrap();
+            let e = (0..).map_while(|i| args.get_nth::<BiosMemmap>(&a, i));
+            e.map(|m| m.addr).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            addrs(&List::new().arg(BOOTARG_MEMMAP, &two).end()),
+            [0x1000, 0x8000]
+        );
+        // Bytes after the last whole one.
+        assert_eq!(
+            addrs(&List::new().arg(BOOTARG_MEMMAP, &two[..39])),
+            [0x1000]
+        );
+        // The record says more than the list has.
+        let l = List::new().raw(BOOTARG_MEMMAP, i32::MAX, &two);
+        assert_eq!(addrs(&l), [0x1000, 0x8000]);
+        // Of two maps, the last.
+        let l = List::new().arg(BOOTARG_MEMMAP, &two);
+        let l = l.arg(BOOTARG_MEMMAP, &entry(0x5000, 1)).end();
+        assert_eq!(addrs(&l), [0x5000]);
+        let read = l.reader();
+        let args = BootArgs::new(&read);
+        let a = args.last(BOOTARG_MEMMAP).unwrap();
+        assert!(args.get_nth::<BiosMemmap>(&a, usize::MAX).is_none());
+        assert!(args.last(BOOTARG_DDB).is_none());
     }
 
     #[test]

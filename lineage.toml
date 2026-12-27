@@ -52587,6 +52587,13 @@ status = "redesigned"
 notes = "N10.4.1: getbootinfo's walk of boot(8)'s argument list as a checked iterator over bytes (BootArgs), and the console it names (com_console), apart from what the machine does with each record; host tests; the frozen file keeps the rest"
 
 [[module]]
+rust = "sys/kernel/base/memmap.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, the memory uvm is given of them, as arithmetic over ranges (MemMap, Ranges), apart from who reads the map and who loads it; host tests against the C's loop; the frozen file keeps the rest"
+
+[[module]]
 rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
