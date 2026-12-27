@@ -271,7 +271,6 @@ impl<G: ProcGlue> hal::cpu::trap::KernelFault for KernelTrap<G> {
         // (a kernel fault taken with no thread counts nowhere; the C has always one).
         let kernel_fault = |va, ru: Option<&crate::proc::resource::RusageAtomic>| {
             let map = crate::vm::km::kernel_map();
-            #[cfg(target_arch = "aarch64")]
             if map
                 .pmap()
                 .fault_fixup(sysdefs::base::types::Vaddr::new(va), access)

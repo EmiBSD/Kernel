@@ -387,7 +387,6 @@ impl<R: RegBlock> Mmio<R> {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 impl KernelMapper {
     /// `bus_space_map`'s mapping loop (`generic_space_map`'s `pmap_kenter_cache` per page):
     /// the whole pages that hold `[pa + off, pa + off + len)` entered at `va` in the kernel
@@ -529,12 +528,10 @@ mod tests {
         Paddr::new(Box::into_raw(pages).cast::<DevPage>().expose_provenance())
     }
 
-    #[cfg(target_arch = "aarch64")]
     fn mapper() -> &'static KernelMapper {
         &testutil::pmap_boot().mapper
     }
 
-    #[cfg(target_arch = "aarch64")]
     fn map<R: RegBlock>(off: usize, len: usize) -> Result<Mmio<R>, Errno> {
         let m = mapper();
         let va = m.device_va(PAGE_SIZE).expect("the host's device window");
@@ -565,7 +562,6 @@ mod tests {
         let _ = Reg::<TestRegs, u32>::new(off);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn each_width_round_trips_through_the_mapping() {
         let m = map::<TestRegs>(0x100, TestRegs::SIZE).unwrap();
@@ -586,7 +582,6 @@ mod tests {
         assert_eq!(m.read_at::<u8>(0x01), 0x7e);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn the_mapping_is_entered_and_unmap_removes_it() {
         let mapper = mapper();
@@ -604,7 +599,6 @@ mod tests {
         assert_eq!(pmap::kernel().extract(va + Vsize::new(PAGE_SIZE)), None);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     #[should_panic(expected = "bus_space: a 4-byte access")]
     fn a_computed_offset_past_the_block_panics() {
@@ -612,7 +606,6 @@ mod tests {
         let _ = m.read_at::<u32>(0x0d);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     #[should_panic(expected = "bus_space: a 8-byte access")]
     fn a_misaligned_computed_offset_panics() {
@@ -620,7 +613,6 @@ mod tests {
         m.write_at::<u64>(0x04, 0);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_mapping_shorter_than_its_layout_or_misplaced_is_einval() {
         assert!(matches!(
@@ -645,7 +637,6 @@ mod tests {
 
     /// The pmap leaves the boot's identity map on the strength of this: no register block is
     /// mapped at an address the lower half's tables translate.
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_device_is_never_mapped_below_the_kernel() {
         let m = mapper();
@@ -663,21 +654,20 @@ mod tests {
         );
     }
 
-    #[cfg(all(target_arch = "aarch64", feature = "diagnostic"))]
+    #[cfg(feature = "diagnostic")]
     #[test]
     #[should_panic(expected = "kernel diagnostic assertion")]
     fn an_empty_window_request_fails_the_assertion() {
         let _ = mapper().device_va(0);
     }
 
-    #[cfg(all(target_arch = "aarch64", feature = "diagnostic"))]
+    #[cfg(feature = "diagnostic")]
     #[test]
     #[should_panic(expected = "kernel diagnostic assertion")]
     fn a_ragged_window_request_fails_the_assertion() {
         let _ = mapper().device_va(PAGE_SIZE + 8);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     #[should_panic(expected = "is a managed page")]
     fn a_managed_frame_is_never_device_memory() {
@@ -689,7 +679,6 @@ mod tests {
 
     /// Before the page system is up (the test provider's `page_init_done` is false, as at
     /// `pmap_bootstrap`) a frame of a loaded segment that has no `PageMd` yet is refused.
-    #[cfg(target_arch = "aarch64")]
     #[test]
     #[should_panic(expected = "is a loaded page")]
     fn a_loaded_frame_is_never_device_memory_before_the_page_system() {
@@ -701,7 +690,6 @@ mod tests {
     }
 
     /// The same moment, a frame outside every loaded segment (a device's) is mapped.
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_device_frame_is_mapped_before_the_page_system() {
         let m = mapper();

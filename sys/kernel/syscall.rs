@@ -557,7 +557,6 @@ pub(crate) fn uvm_user_fault<G: ProcGlue>(
     access: hal::vm::pmap::VmProt,
 ) -> Result<(), Errno> {
     // Handle referenced/modified emulation
-    #[cfg(target_arch = "aarch64")]
     if vm
         .vm_map
         .pmap()

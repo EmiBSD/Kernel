@@ -213,7 +213,6 @@ use crate::arch::current::pmap::{Backend, PmapMd, PvHead};
 use crate::assert::hal_panic;
 use crate::cpu::intr::IPL_VM;
 use crate::cpu::trap::{EXEC_SEED_BYTES, ExecSeed};
-#[cfg(target_arch = "aarch64")]
 use crate::dev::mmio::DevCache;
 use crate::mem::explicit_bzero_pod;
 use crate::mem::pool::{PR_WAITOK, PoolArc, TypedPool};
@@ -524,10 +523,10 @@ impl Pmap {
 
     /// `curcpu()->ci_curpm == pm`: whether this is the pmap this CPU loaded last
     /// (`pmap_activate`'s test before it loads one). For the running thread's own pmap the
-    /// answer holds wherever the thread moves: every switch to it loads that one.
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    /// answer holds wherever the thread moves: every switch to it loads that one. A machine
+    /// that keeps no such record answers no, and its `pmap_activate` always loads (amd64's).
     pub fn is_current(&self) -> bool {
-        crate::arch::current::pmap::is_curpm(self)
+        Backend::is_current(self)
     }
 
     /// The pmap's half of `pmap_activate(p)`: one more thread uses it (arm64 `pm_active`;
@@ -565,9 +564,9 @@ impl Pmap {
 
     /// `pmap_fault_fixup(pm, va, ftype)`: completes a fault the pmap emulates (the access
     /// flag, the modified bit, a first execution) by giving the mapping at `va` the
-    /// protection its descriptor records; whether it did (then the fault is handled). Any
+    /// protection its descriptor records; whether it did (then the fault is handled); never on
+    /// a machine whose MMU keeps those bits itself. Any
     /// pmap: it never grants more than the mapping was entered with.
-    #[cfg(target_arch = "aarch64")]
     pub fn fault_fixup(&self, va: Vaddr, ftype: VmProt) -> bool {
         Backend::fault_fixup(self, va, ftype)
     }
@@ -942,7 +941,6 @@ impl KernelMapper {
     /// `pmap_bootstrap_bs_map`, the early console's). `None` when they do not fit (the caller
     /// takes `km_alloc(kv_any, kp_none)` space instead, as the C does for every mapping) or
     /// before `pmap_bootstrap` set the window up.
-    #[cfg(target_arch = "aarch64")]
     pub fn device_va(&self, len: usize) -> Option<Vaddr> {
         // Whole pages, one at least: two empty requests would share an address, and a ragged
         // one would leave every later address off a page.
@@ -952,14 +950,12 @@ impl KernelMapper {
 
     /// Whether `va` lies in the device window or what was stolen after it
     /// ([`KernelMapper::device_va`]'s space, which is never given back to an allocator).
-    #[cfg(target_arch = "aarch64")]
     pub fn in_device_window(&self, va: Vaddr) -> bool {
         Backend::in_device_window(va)
     }
 
     /// [`KernelMapper::map_device`]'s entry of one page: `pa` at `va`, `PROT_READ |
     /// PROT_WRITE` and never executable, with the memory type `cache` (`pmap_kenter_cache`).
-    #[cfg(target_arch = "aarch64")]
     #[allow(
         clippy::unused_self,
         reason = "the entry goes through the kernel mapper so that only its holder enters device pages"
@@ -970,7 +966,6 @@ impl KernelMapper {
 
     /// Whether the frame `pa` holds part of the kernel image (its text, data and BSS), which
     /// [`KernelMapper::map_device`] refuses as it refuses managed frames.
-    #[cfg(target_arch = "aarch64")]
     #[allow(
         clippy::unused_self,
         reason = "asked through the kernel mapper, beside the device mapping it guards"
@@ -1146,20 +1141,22 @@ pub(crate) trait PmapBackend {
     fn kenter_cache(va: Vaddr, pa: Paddr, prot: VmProt, cacheable: i32);
     /// [`KernelMapper::kenter_device`]: `pmap_kenter_cache(va, pa, PROT_READ | PROT_WRITE,
     /// cache)` with the machine's memory type of `cache`.
-    #[cfg(target_arch = "aarch64")]
     fn kenter_device(va: Vaddr, pa: Paddr, cache: DevCache);
     /// [`KernelMapper::device_va`].
-    #[cfg(target_arch = "aarch64")]
     fn device_va(len: usize) -> Option<Vaddr>;
     /// [`KernelMapper::in_device_window`].
-    #[cfg(target_arch = "aarch64")]
     fn in_device_window(va: Vaddr) -> bool;
     /// [`KernelMapper::in_kernel_image`].
-    #[cfg(target_arch = "aarch64")]
     fn in_kernel_image(pa: Paddr) -> bool;
-    /// [`Pmap::fault_fixup`].
-    #[cfg(target_arch = "aarch64")]
-    fn fault_fixup(pmap: &Pmap, va: Vaddr, ftype: VmProt) -> bool;
+    /// [`Pmap::fault_fixup`]: nothing to complete, no, on a machine whose MMU sets the
+    /// referenced and modified bits itself (amd64) and on the host.
+    fn fault_fixup(_pmap: &Pmap, _va: Vaddr, _ftype: VmProt) -> bool {
+        false
+    }
+    /// [`Pmap::is_current`]: no on a machine that keeps no record of the pmap each CPU loaded.
+    fn is_current(_pmap: &Pmap) -> bool {
+        false
+    }
     /// [`kernel_text`]: the image's text as the bootstrap recorded it, `None` on a machine
     /// that keeps no record of its image (the host, amd64 until N10) or before the bootstrap.
     fn kernel_text() -> Option<(Vaddr, Vaddr)> {
