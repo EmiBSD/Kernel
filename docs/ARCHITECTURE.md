@@ -1137,9 +1137,9 @@ M14; track A1 did amd64's efiboot): three crates and one binary.
 - `sys/stand/efi` (package `efi`): the UEFI headers of `sys/stand/efi/include` as
   `#[repr(C)]` types, the specification's names kept, function pointers `extern "efiapi"`.
 - `sys/arch/amd64/stand/efiboot` (package `efiboot-amd64`, binary `bootx64`): efiboot's
-  files; the files of `sys/arch/amd64/stand/libsa` it compiles (`disk.h`, `libsa.h`,
-  `mdrandom.c`) and `<machine/biosvar.h>` (`sys/arch/amd64/include/biosvar.rs`, written
-  self-contained so the kernel can include it too) are modules by `#[path]`.
+  files, with those of `sys/arch/amd64/stand/libsa` it compiles (`disk.h`, `libsa.h`,
+  `mdrandom.c`). `<machine/biosvar.h>`, the boot arguments that the loader writes and the
+  kernel reads, is `sysdefs::dev::biosvar` (N10.0): the loader links neither `hal` nor `kernel`.
 - What a library takes from the program at link time in C (libsa's `file_system[]`,
   `devsw[]`, `constab[]`, `devopen()`, `_rtt()`, `LOADADDR`; boot(8)'s `machdep()`,
   `devboot()`, `run_loadfile()`, the `machine` table...) is one table of `fn` pointers and

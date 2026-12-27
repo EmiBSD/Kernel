@@ -1203,9 +1203,14 @@ lz = ["sys/arch/amd64/include/apicvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/biosvar.rs"
+rust = "sys/lib/sysdefs/dev/biosvar.rs"
 lz = ["sys/arch/amd64/include/biosvar.rs"]
 status = "redesigned"
+notes = "N10.0: <machine/biosvar.h> in sysdefs, which the loader and the kernel link; every structure AbiPod through abi_pod!; as_bytes, one unsafe, is sys/boot/amd64/bootrec.rs's to_bytes, safe. No c_abi! block until abi-headers reads amd64's headers (N10.1)"
+[[module.fn]]
+lz = "sys/arch/amd64/include/biosvar.rs::bootarg_bytes"
+native = ["sys/boot/amd64/bootrec.rs::boot_record"]
+kind = "moved"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/bus.rs"
@@ -1560,7 +1565,7 @@ status = "inherited"
 [[module]]
 rust = "sys/boot/amd64/conf.rs"
 lz = ["sys/arch/amd64/stand/efiboot/conf.rs"]
-status = "redesigned"
+status = "inherited"
 
 [[module]]
 rust = "sys/boot/amd64/dev_i386.rs"
@@ -1571,13 +1576,13 @@ status = "inherited"
 rust = "sys/boot/amd64/diskprobe.rs"
 lz = ["sys/arch/amd64/stand/efiboot/diskprobe.rs"]
 status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
+adapted_by = ["sys/frozen/sys/staticcell.rs", "sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/efiboot.rs"
 lz = ["sys/arch/amd64/stand/efiboot/efiboot.rs"]
 status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
+adapted_by = ["sys/frozen/sys/staticcell.rs", "sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/efidev.rs"
@@ -1598,7 +1603,8 @@ status = "inherited"
 [[module]]
 rust = "sys/boot/amd64/exec_i386.rs"
 lz = ["sys/arch/amd64/stand/efiboot/exec_i386.rs"]
-status = "redesigned"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/heap.rs"
@@ -1613,7 +1619,8 @@ status = "inherited"
 [[module]]
 rust = "sys/boot/amd64/memprobe.rs"
 lz = ["sys/arch/amd64/stand/efiboot/memprobe.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/run_i386.rs"
@@ -27439,6 +27446,10 @@ lz = "sys/arch/arm64/arm64/syscall.rs::svc_handler"
 native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
 lines = "L77-L107"
+
+[[extra]]
+rust = "sys/boot/amd64/bootrec.rs"
+reason = "the bytes of amd64's boot argument records, written field by field, where LZ's biosvar.rs had an unsafe view of each structure"
 
 [[extra]]
 rust = "sys/frozen/arch/amd64/amd64/qemu.rs"
