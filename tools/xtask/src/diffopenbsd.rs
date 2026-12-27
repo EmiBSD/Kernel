@@ -27,7 +27,8 @@
 //!                           [--parallel FILE] [--pcspk]
 //!                           [--audio MODEL] [--sendkey-after LINE --sendkeys KEYS]...
 //!                           [--monitor-after LINE --monitor CMD]... [--machine pc] [--acpi]
-//!                           [--ide|--megasas|...|--floppy FILE]... [--sh CMD] probe
+//!                           [--ide|--megasas|...|--floppy FILE]... [--sh CMD]
+//!                           [--loader FILE] probe
 //! ```
 //!
 //! - `fetch`: the OpenBSD -current snapshot recorded in `tools/xtask/openbsd-snapshot.toml`
@@ -80,7 +81,9 @@
 //!   and what the WAV file of `--audio`/`--pcspk` measures (`openbsd-probe.wav`), without
 //!   requiring anything.
 //!   The probe boots a per-run APFS clone of the snapshot's disk (`cp -c`, removed at the end),
-//!   so probes can run in parallel. After `--sh` it can run the smokes' script: repeatable
+//!   so probes can run in parallel. `--loader FILE` (N10.0) puts an efiboot of ours, FILE, over
+//!   the clone's `EFI/BOOT/BOOT{X64,AA64}.EFI` first: our loader boots OpenBSD's own kernel
+//!   (`just boot-openbsd-amd64`). After `--sh` it can run the smokes' script: repeatable
 //!   `--send-after PROMPT --send TEXT` pairs (the text typed once the prompt appears, for a
 //!   prompt that is only there later, as ddb(4)'s, which polls the console), `--expect LINE`
 //!   (must be on the console at the end) and `--repeat N` (the pairs N times in one boot),
@@ -155,6 +158,7 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
     let mut kernel_dir = None;
     let mut ukc = Vec::new();
     let mut sh = None;
+    let mut loader = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match *a {
@@ -164,6 +168,7 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
             }
             "--kernel-dir" => kernel_dir = Some(*it.next().ok_or("--kernel-dir needs a value")?),
             "--ukc" => ukc.push(*it.next().ok_or("--ukc needs a value")?),
+            "--loader" => loader = Some(Path::new(*it.next().ok_or("--loader needs a value")?)),
             "--sh" => sh = Some(*it.next().ok_or("--sh needs a value")?),
             // `probe`'s script after the login (`ProbeScript`): read from `args` below.
             "--send-after" | "--send" | "--expect" | "--repeat" | "--step-timeout"
@@ -211,6 +216,9 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
         }
         arches = enabled;
     }
+    if loader.is_some() && what != "probe" {
+        return Err(format!("diff-openbsd: --loader is probe's, not {what}'s").into());
+    }
     acpi_probe_only(what, &arches, args.contains(&"--acpi"))?;
     let script = ProbeScript::parse(args)?;
     let snap = load_snapshot(root)?;
@@ -233,7 +241,7 @@ pub(crate) fn diff_openbsd(root: &Path, args: &[&str]) -> Result<()> {
             continue;
         }
         if what == "probe" {
-            probe(root, arch, &ukc, sh, &script)?;
+            probe(root, arch, &ukc, sh, loader, &script)?;
             continue;
         }
         let started = Instant::now();
@@ -456,7 +464,6 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
     };
     let disk = cloned.unwrap_or_else(|| cache_dir(root, arch).join("disk.img"));
     let code = boot::edk2_file(arch.edk2_code())?;
-    let vars_src = boot::edk2_first(arch.edk2_vars())?;
     let link = match mode {
         Boot::Link(l) | Boot::Interop(l) => Some(*l),
         _ => None,
@@ -467,7 +474,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
         Some(l) => boot::run_dir(root).join(format!("openbsd-{}-{}-vars.fd", arch.name(), l.tag)),
         None => work_dir(root, arch)?.join("openbsd-vars.fd"),
     };
-    fs::copy(&vars_src, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
+    arch.new_vars(&vars)?;
     let mut cmd = Command::new(arch.qemu());
     let monitor = match mode {
         Boot::Probe(sock) => format!("unix:{},server=on,wait=off", sock.display()),
@@ -512,7 +519,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
                 Boot::Probe(_) => crate::hwopts::amd64_machine(),
                 _ => "q35",
             };
-            cmd.args(["-M", machine, "-cpu", "qemu64"]);
+            cmd.args(["-M", machine, "-cpu", &crate::hwopts::cpu(arch)?]);
             ("virtio-blk-pci", "virtio-net-pci")
         }
         Arch::Arm64 => {
@@ -523,7 +530,7 @@ pub(crate) fn openbsd_qemu(root: &Path, arch: Arch, mode: &Boot<'_>) -> Result<C
             // exception class 0x18 only on a CPU with FEAT_IDST).
             // `probe --acpi` (N7.14c) boots smoke-acpi's machine; every other mode, and a
             // probe without it, the device-tree `virt`.
-            let cpu = crate::hwopts::arm64_cpu()?;
+            let cpu = crate::hwopts::cpu(arch)?;
             let acpi = matches!(mode, Boot::Probe(_)) && crate::hwopts::acpi();
             let (machine, dev, net) = arm64_board(acpi);
             cmd.args(["-M", &machine, "-cpu", &cpu]);
@@ -1013,6 +1020,7 @@ fn probe(
     arch: Arch,
     ukc: &[&str],
     sh: Option<&str>,
+    loader: Option<&Path>,
     script: &ProbeScript,
 ) -> Result<()> {
     let work = work_dir(root, arch)?;
@@ -1022,7 +1030,10 @@ fn probe(
         std::env::temp_dir().join(format!("emibsd-obsd-{}.sock", std::process::id()))
     });
     let _ = fs::remove_file(&sock);
-    let _clone = DiskClone::make(root, arch, &work)?;
+    let clone = DiskClone::make(root, arch, &work)?;
+    if let Some(efi) = loader {
+        crate::efiboot::replace_loader(&clone.0, arch, efi)?;
+    }
     let mut cmd = openbsd_qemu(root, arch, &Boot::Probe(&sock))?;
     crate::hwopts::add_devices(&mut cmd, root, arch)?;
     // M16a: the storage controllers of `storage.rs`, with their disks in the run directory.

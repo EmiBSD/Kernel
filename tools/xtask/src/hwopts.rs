@@ -108,8 +108,7 @@
 //!   standard VGA (`-display none` only hides the window; OVMF's QemuVideoDxe drives it), so
 //!   nothing is added there; arm64's `virt` has no display, so `-device ramfb` is added
 //!   (ArmVirtQemu's QemuRamfbDxe gives a linear GOP frame buffer in guest RAM; a
-//!   `virtio-gpu` GOP is blit-only, which Limine, the boot loader until 2026-11-26, could not
-//!   use; efiboot hands the kernel ramfb's frame buffer through the device tree's
+//!   `virtio-gpu` GOP is blit-only; efiboot hands the kernel ramfb's frame buffer through the device tree's
 //!   `simplefb` node). `ramfb` is not a PCI device,
 //!   so nothing on the buses moves.
 //! - `--screenshot-after LINE` (`smoke`, M13, implies `--fb` unless `--virtio-gpu` is given,
@@ -225,11 +224,11 @@
 //!   `--root-dev sdNa` names another unit, for a disk that is not the first: `smoke-ahci`'s
 //!   is `sd2a`, as diskmap(4) and DUIDs in fstab are not ported). The two lines have the
 //!   same length, so the file is rewritten in place in the copy. The
-//!   label's DUID is `--duid` (16 hexadecimal digits, [`NVME_ROOT_DUID`] by default). Since
-//!   the removal of Limine (2026-11-26) no arm64 boot takes its root from it: arm64's
+//!   label's DUID is `--duid` (16 hexadecimal digits, [`NVME_ROOT_DUID`] by default). No
+//!   arm64 boot takes its root from it: arm64's
 //!   `smoke-ahci` mounts it as a data disk (EDK2 AArch64 boots no AHCI disk, and `boot -a`'s
-//!   `root device:` prompt is LZ's gap), and amd64's `smoke-nvme` and `smoke-ahci`, which
-//!   named it with Limine's `bootduid=` word, are converted by N10's first step.
+//!   `root device:` prompt is LZ's gap), and N10.15 converts amd64's `smoke-nvme` and
+//!   `smoke-ahci`, whose text still names it with a word of the retired `--cmdline`.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -875,23 +874,27 @@ pub(crate) fn virt_machine_for(acpi: bool) -> String {
     )
 }
 
-/// The `-cpu` model of an arm64 VM: `cortex-a72` (ARMv8.0, what every smoke boots), or the
-/// environment's `EMIBSD_CPU` for a one-off run on another model (for example `neoverse-n2`,
-/// which has BTI, to check that user programs carry their landing pads; DevTools' request of
-/// 2026-11-16). Letters, digits, `-`, `_`, `,` and `=` only; anything else is refused.
-pub(crate) fn arm64_cpu() -> Result<String> {
+/// The `-cpu` model of a VM: what every smoke boots (arm64 `cortex-a72`, ARMv8.0; amd64
+/// `qemu64`), or the environment's `EMIBSD_CPU` for a one-off run of one architecture on another
+/// model (for example `neoverse-n2`, which has BTI, to check that user programs carry their
+/// landing pads, or amd64's `max`, for the protections `qemu64` lacks). Letters, digits, `-`,
+/// `+`, `_`, `,` and `=` only; anything else is refused.
+pub(crate) fn cpu(arch: Arch) -> Result<String> {
     match std::env::var("EMIBSD_CPU") {
         Ok(v) if !v.trim().is_empty() => {
             let v = v.trim();
             if v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ',' | '='))
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '_' | ',' | '='))
             {
                 Ok(v.to_string())
             } else {
                 Err(format!("EMIBSD_CPU: {v:?} is not a QEMU CPU model").into())
             }
         }
-        _ => Ok(String::from("cortex-a72")),
+        _ => Ok(String::from(match arch {
+            Arch::Amd64 => "qemu64",
+            Arch::Arm64 => "cortex-a72",
+        })),
     }
 }
 

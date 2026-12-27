@@ -161,6 +161,17 @@ efiboot-amd64:
     {{ if has_amd64 == "true" { "" } else { "echo 'efiboot-amd64: amd64 SKIPPED (decision 44)' # " } }}RUSTFLAGS="-C relocation-model=pie" {{for_amd64}}cargo build -p efiboot-amd64 --target {{amd64}} --target-dir target/efiboot
     {{no_amd64}}{{for_amd64}}{{xtask}} efiboot --arch amd64 --elf target/efiboot/{{amd64}}/debug/bootx64
 
+# N10.0 (not in `smokes`, not in ci): our BOOTX64.EFI boots OpenBSD's own kernel to `login:`,
+# which tests the loader, the firmware and its variable store with no kernel of ours. The disk
+# is a clone, made for the run, of the installed snapshot (target/openbsd/amd64, `just
+# diff-openbsd`), with our loader over its EFI/BOOT/BOOTX64.EFI and the disk's own boot.conf
+# (`set tty com0`). `sh` runs after the login; `EMIBSD_CPU=max` boots another CPU model than
+# qemu64. The serial log: target/boot-openbsd/amd64/openbsd-probe.log.
+boot-openbsd-amd64 sh="sysctl hw.model machdep.bootdev kern.version": efiboot-amd64
+    {{no_amd64}}EMIBSD_RUN_DIR=target/boot-openbsd {{xtask}} diff-openbsd --arch amd64 --smp 2 \
+        --loader target/efiboot/amd64/BOOTX64.EFI --sh {{quote(sh)}} \
+        --expect ">> EmiBSD/amd64 BOOTX64" probe
+
 # M14 track A3: arm64's BOOTAA64.EFI (sys/boot/arm64), built as amd64's:
 # target/efiboot/arm64/BOOTAA64.EFI, its PE header OpenBSD's own (`.peheader`, start.S).
 efiboot-arm64:
@@ -182,6 +193,13 @@ efiboot-images-arm64: (build-arm64 "--features qemu") build-init-arm64 efiboot-a
         { echo "efiboot-images-arm64: no arm64 makefs or staged root; run just userland first"; exit 1; }
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --shared
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --shared
+
+# amd64's two images, as arm64's (N10.0); its kernel builds again at N10.10.
+efiboot-images-amd64: (build-amd64 "--features qemu") build-init-amd64 efiboot-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "efiboot-images-amd64: no amd64 makefs or staged root; run just userland first"; exit 1; }
+    {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --shared
+    {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --shared
 
 # amd64 has no boot image until N10's first step (decision 44): Limine's, which this recipe
 # booted, went on 2026-11-26, and amd64's efiboot images come with that step.

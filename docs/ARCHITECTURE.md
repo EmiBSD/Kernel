@@ -1177,6 +1177,12 @@ reason:
   holding `/bsd`, made by OpenBSD's makefs; and the EFI system partition holding
   `EFI/BOOT/BOOTX64.EFI`), types at `boot>` and stops once efiboot has loaded the kernel
   and boots the kernel to `login:` (next section).
+- `just boot-openbsd-amd64` (N10.0) boots OpenBSD's own kernel to `login:` with it, on a clone of
+  the installed snapshot's disk whose `EFI/BOOT/BOOTX64.EFI` xtask replaced (`diff-openbsd
+  --loader FILE probe`): the loader and the firmware are tested with no kernel of ours.
+- OVMF's flash holds its variables after its code, and QEMU 11 ships no empty store for it any
+  more. xtask writes one per VM (`tools/xtask/src/varstore.rs`): three headers and erased flash,
+  the bytes of the template that QEMU 10 shipped.
 
 arm64's efiboot, BOOTAA64.EFI (M14 track A3; `just efiboot-arm64`, part of `just build`,
 output `target/efiboot/arm64/BOOTAA64.EFI`, which `installboot` copies from `/usr/mdec`):
