@@ -255,9 +255,10 @@ use super::vector::exception_stub;
 use crate::cpu::CpuCore;
 use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 
-/// The bytes of a special stack. ddb is what needs most: entered from an NMI, a command that
-/// faults inside it; measured on the debug build, with room for as much again.
-const SPECIAL_STACK: usize = 8 * PAGE_SIZE;
+/// The bytes of a special stack: three times what the debug build was seen to use. A session of ddb
+/// from an NMI or a double fault, with commands that fault inside it, takes 4,736 bytes; the lines
+/// of a fatal double fault, its panic and its stack trace 2,304.
+const SPECIAL_STACK: usize = 4 * PAGE_SIZE;
 
 /// The words of a special stack that a frame may use: all but the two above it.
 const STACK_WORDS: usize = SPECIAL_STACK / size_of::<u64>() - 2;
