@@ -832,6 +832,11 @@ pub trait PhysPages: Sync {
     /// it is up, not zeroed; `None` when there are none. Panics once `page_init_done` (as the
     /// C does).
     fn steal(&self, npg: usize) -> Option<Paddr>;
+    /// [`steal`](Self::steal) of the last `npg` frames of the memory (`init_x86_64`'s message
+    /// buffer), as the last boot left them; `None` when the segment that ends there has not as
+    /// many.
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    fn steal_end(&self, npg: usize) -> Option<Paddr>;
     /// `uvm.page_init_done`: whether `uvm_page_init` has run (page-table pages then come from
     /// `alloc_ptp`, before it from `steal`).
     fn page_init_done(&self) -> bool;
@@ -1448,6 +1453,24 @@ pub fn steal_memory(size: Vsize) -> Vaddr {
         hal_panic(format_args!("pmap_steal_memory: size {bytes:#x}"));
     }
     Backend::steal_memory(pages, size)
+}
+
+/// The last `size` bytes of the memory, whole pages of it, taken from the provider as
+/// [`steal_memory`] takes its, but not zeroed; their kernel address, in the direct map, which has
+/// all the memory since [`bootstrap`]. `None` when the memory's last segment is shorter. Panics as
+/// [`steal_memory`] does.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub(crate) fn steal_end(size: Vsize) -> Option<Vaddr> {
+    let pages = kernel().pages();
+    let bytes = size.as_usize();
+    if pages.page_init_done() || bytes == 0 || bytes > isize::MAX.unsigned_abs() {
+        hal_panic(format_args!(
+            "steal_end: size {bytes:#x}, or after uvm_page_init"
+        ));
+    }
+    pages
+        .steal_end(bytes.div_ceil(sysdefs::base::param::PAGE_SIZE))
+        .map(direct_map)
 }
 
 /// `pmap_virtual_space`: the kernel virtual range still free, `(start, end)`.

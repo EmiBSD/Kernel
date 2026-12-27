@@ -137,9 +137,11 @@
 //!
 //! ## Deviations
 //! - The message buffer is a static of the machine's `MSGBUFSIZE` (hal's `<machine/param.h>`)
-//!   in the kernel's image, not memory the machine reserves to survive a warm reboot (LZ's,
-//!   kept): [`initmsgbuf`] finds it zeroed and initialises it, so `dmesg(8)` shows nothing of
-//!   an earlier boot. The header checks and the fresh-line rule stay for the day it does.
+//!   in the kernel's image on arm64, not memory the machine reserves to survive a warm reboot
+//!   (LZ's, kept): [`initmsgbuf`] finds it zeroed and initialises it, so `dmesg(8)` shows nothing
+//!   of an earlier boot. amd64 has it so until its memory is known, and then at the memory's end,
+//!   as the C ([`keep_msgbuf`]): what was printed before is appended there. The static's pages are
+//!   not given back. A last segment shorter than the buffer leaves the static in use.
 //! - After a panic or inside ddb (`panicstr || db_active`) the C's `mtx_enter(&log_mtx)`
 //!   returns without the mutex and writes anyway. Here a writer or reader that finds
 //!   `log_mtx` held then gives up (the byte is dropped, the reader sees no buffer): the
@@ -210,6 +212,8 @@ use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIONREAD, FIOSETOWN};
 use sysdefs::file::uio::{Iovec, UioRw, UioSeg};
 use sysdefs::sig::signal::SIGIO;
 
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::base::prf::printf;
 use crate::base::prf::snprintf;
 use crate::dev::conf::CharDevice;
 use crate::file::event::{
@@ -289,12 +293,19 @@ sysdefs::abi_pod!(MsgbufHeader {
 
 /// `struct msgbuf` with an `N`-byte ring (`msg_bufc`), owned by `log_mtx` ([`LOG_MTX`]).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Msgbuf<const N: usize> {
     /// The header.
     hdr: MsgbufHeader,
     /// \[L\] `msg_bufc`: the ring.
     msg_bufc: [u8; N],
 }
+
+// What the machine's memory may hold of it from an earlier boot is a `Msgbuf`, sane or not.
+sysdefs::abi_pod!(Msgbuf<MSG_RING> {
+    hdr: MsgbufHeader,
+    msg_bufc: [u8; MSG_RING],
+});
 
 impl<const N: usize> Msgbuf<N> {
     /// All zero, as the C's `M_ZERO` allocation or a fresh `.bss` area.
@@ -385,6 +396,16 @@ impl<const N: usize> Msgbuf<N> {
         usize::try_from(len).unwrap_or(0)
     }
 
+    /// Appends what `from` holds that nobody has read.
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    fn append(&mut self, from: &Self) {
+        let ring = &from.msg_bufc[..from.ring_len()];
+        let first = usize::try_from(from.hdr.msg_bufr).unwrap_or(0);
+        for &c in ring.iter().cycle().skip(first).take(from.getlen()) {
+            self.putchar_locked(c);
+        }
+    }
+
     /// Copies ring bytes from `off` on into `out`, as many as the ring holds past `off`
     /// (no wrap); how many.
     fn read_at(&self, off: usize, out: &mut [u8]) -> usize {
@@ -415,8 +436,11 @@ pub enum Buf {
 
 /// The two buffers `log_mtx` owns.
 pub struct LogBufs {
-    /// `*msgbufp`.
+    /// `*msgbufp`, or what it is until [`keep_msgbuf`].
     msgbuf: Msgbuf<MSG_RING>,
+    /// `*msgbufp` in the memory's last pages, where the next boot finds it.
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    kept: Option<&'static mut Msgbuf<MSG_RING>>,
     /// `*consbufp`.
     consbuf: Msgbuf<CONS_RING>,
 }
@@ -426,14 +450,34 @@ impl LogBufs {
     const fn new() -> Self {
         Self {
             msgbuf: Msgbuf::new(),
+            #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+            kept: None,
             consbuf: Msgbuf::new(),
         }
+    }
+
+    /// `*msgbufp`.
+    fn msgbuf(&self) -> &Msgbuf<MSG_RING> {
+        #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+        if let Some(kept) = &self.kept {
+            return kept;
+        }
+        &self.msgbuf
+    }
+
+    /// `*msgbufp`, to write.
+    fn msgbuf_mut(&mut self) -> &mut Msgbuf<MSG_RING> {
+        #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+        if let Some(kept) = &mut self.kept {
+            return kept;
+        }
+        &mut self.msgbuf
     }
 
     /// The header of `which`.
     fn header(&self, which: Buf) -> MsgbufHeader {
         match which {
-            Buf::Msgbuf => self.msgbuf.hdr,
+            Buf::Msgbuf => self.msgbuf().hdr,
             Buf::Consbuf => self.consbuf.hdr,
         }
     }
@@ -441,7 +485,7 @@ impl LogBufs {
     /// `msgbuf_putchar_locked(which, c)`.
     fn putchar_locked(&mut self, which: Buf, c: u8) {
         match which {
-            Buf::Msgbuf => self.msgbuf.putchar_locked(c),
+            Buf::Msgbuf => self.msgbuf_mut().putchar_locked(c),
             Buf::Consbuf => self.consbuf.putchar_locked(c),
         }
     }
@@ -449,7 +493,7 @@ impl LogBufs {
     /// [`Msgbuf::read_at`] of `which`.
     fn read_at(&self, which: Buf, off: usize, out: &mut [u8]) -> usize {
         match which {
-            Buf::Msgbuf => self.msgbuf.read_at(off, out),
+            Buf::Msgbuf => self.msgbuf().read_at(off, out),
             Buf::Consbuf => self.consbuf.read_at(off, out),
         }
     }
@@ -611,6 +655,25 @@ pub fn initmsgbuf() {
     }
     // mark it as ready for use.
     MSGBUFMAPPED.store(true, Ordering::Release);
+}
+
+/// `initmsgbuf` over the memory's last pages, `init_x86_64`'s "steal memory for the message buffer
+/// (at end of core)": the message buffer is there from now on, after what an earlier boot left in
+/// it, with what was printed so far. The boot calls it once, after it loaded the memory. When there
+/// is no room the message buffer stays the static, and the C's warning says so.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub fn keep_msgbuf() {
+    let Some(kept) = hal::mem::bootmem::keep_end::<Msgbuf<MSG_RING>>() else {
+        printf(format_args!(
+            "WARNING: {MSGBUFSIZE} bytes not available for msgbuf in last cluster (0 used)\n"
+        ));
+        return;
+    };
+    kept.init(MSG_RING as i64);
+    if let Some(mut g) = log_mtx() {
+        kept.append(&g.msgbuf);
+        g.kept = Some(kept);
+    }
 }
 
 /// `initconsbuf`: sets up the buffer that collects `/dev/console` output.
@@ -1407,6 +1470,46 @@ pub(crate) mod tests {
         mb.hdr.msg_bufx = 99;
         mb.putchar_locked(b'z');
         assert_eq!((mb.msg_bufc[0], mb.hdr.msg_bufx), (b'z', 1));
+    }
+
+    /// The buffer in the memory's last pages: the earlier boot's text stays, unread, and what this
+    /// boot printed before it follows on a line of its own. A ring that is full loses its oldest.
+    #[test]
+    fn the_kept_buffer_has_the_earlier_boot_s_text_and_this_one_s() {
+        let text = |b: &Msgbuf<24>| {
+            let ring = b.msg_bufc.iter().cycle();
+            ring.skip(b.hdr.msg_bufr as usize)
+                .take(b.getlen())
+                .copied()
+                .collect::<Vec<u8>>()
+        };
+        let mut early = Msgbuf::<24>::new();
+        early.init(24);
+        for &c in b"0123456789abcdefghijklmnop" {
+            early.putchar_locked(c);
+        }
+        early.hdr.msg_bufr = 20;
+        assert_eq!(text(&early), b"klmnop", "it wraps");
+
+        let mut kept = Msgbuf::<24>::new();
+        kept.init(24);
+        for &c in b"earlier" {
+            kept.putchar_locked(c);
+        }
+        kept.init(24);
+        kept.append(&early);
+        assert_eq!(text(&kept), b"earlier\nklmnop");
+        kept.append(&early);
+        kept.append(&early);
+        assert_eq!(text(&kept), b"lier\nklmnopklmnopklmnop");
+        assert_eq!(kept.hdr.msg_bufd, 3);
+
+        // Memory that no boot wrote as a buffer: only this boot's.
+        let mut kept = Msgbuf::<24>::new();
+        kept.msg_bufc = [0xa5; 24];
+        kept.init(24);
+        kept.append(&early);
+        assert_eq!(text(&kept), b"klmnop");
     }
 
     /// The message buffer emptied and set up afresh (the tests share it).

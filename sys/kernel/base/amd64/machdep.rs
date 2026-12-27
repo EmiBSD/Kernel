@@ -154,8 +154,8 @@
 //!   not depend on where the loader's heap, which has the map, ends. One that is longer than the
 //!   static is not kept, and that is said. The firmware's run-time services, `efi_machdep.c`, which
 //!   read it, are not ported.
-//! - The message buffer is a static of `kernel::base::log`, as on arm64: what `init_x86_64` prints
-//!   before `cpu_startup` is in `dmesg(8)` too.
+//! - The message buffer is a static of `kernel::base::log` until the memory is loaded: what
+//!   `init_x86_64` prints before that is in `dmesg(8)` too.
 //! - A `BOOTARG_BOOTSR` is wiped by its own length, whatever it is.
 //! - wsdisplay(4)'s console, the first of the C's `constab[]`, arrives with its drivers: on a
 //!   machine whose loader chose the screen (`tty pc0`) there is no console yet, and what the
@@ -200,7 +200,7 @@ use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use crate::assert::kpanic;
 use crate::base::bootinfo::BootArgs;
-use crate::base::log::initmsgbuf;
+use crate::base::log::{initmsgbuf, keep_msgbuf};
 use crate::base::memmap::{MemMap, VM_PHYSSEG_MAX};
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
@@ -434,6 +434,8 @@ fn memory(args: &LoaderArgs) {
     if clusters.end() > u64::from(u32::MAX) {
         let _ = unported!("amd64 gap N10.4.10: the crash dump's bounce buffer");
     }
+    // Steal memory for the message buffer (at end of core).
+    keep_msgbuf();
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));
 }
