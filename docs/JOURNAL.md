@@ -1171,3 +1171,179 @@ Met 2026-12-24, the day it began (decisions 72 and 73). Boundary: from `526e6d02
   DIAGNOSTIC and msdosfs together, which no line of `just test` ran.
 - Not covered: the mutation check of row 1046 ran 91 of its 139 mutants (72 caught); the page daemon's cost on the
   hot paths is not measured (N12's row of the ROADMAP).
+
+## N9 Close
+
+Met 2026-12-26. Boundary: from `ffca14116` (N9.PRE's last check) to the `docs:` commit that marks N9 met.
+`git rev-list --count --no-merges ffca14116..98e494cc4`: 452 commits; with `--merges --first-parent`: 39 merges
+into `main`. By day (`git log --no-merges --format=%cd --date=format:%m-%d`): 92 on 2026-12-24,
+269 on 2026-12-25, 91 on 2026-12-26.
+
+- What it did: LZ's tree, the crate `bsd`, is deleted. The image is `kernel`, `abi`, `entry`, `hal` and the leaf
+  crates of `sys/lib/`. amd64's tree, ntfs and the drivers that arm64 does not configure are in `sys/frozen/`, in no
+  crate, for N10. The slices and their dates are in `docs/ROADMAP.md`.
+- The order was not that of the numbers. First what deletes nothing: the ABI's names, the benches of what was to be
+  replaced, the tests that only `bsd` had (N9.0.1 to N9.0.3). Then the frozen tree, which alone took 1,749 of `bsd`'s
+  2,360 `unsafe` out of the build: a move, not a reduction; 54 more went with dead code (N9.0.4, N9.0.5). Then the
+  runtime from below (pool(9), malloc(9), the clock, each thread's address space), the glue of files and processes,
+  the system calls, printf and ddb, the tables, machdep, the self-tests, and last `main()` and the crate.
+- Decisions of the user. 74: the whole plan of N9, the deletion included, and `hal_ceiling` 600. 75: no crate for the
+  image alone; `kernel_start` is in `sys/entry/`, which exports two symbols and builds `/bsd`. `forbid_floor` may fall
+  by modules deleted or moved to `sys/frozen/`, each list in the merge that lowers it, and by nothing else: 977 to 881.
+- Went well.
+  - A C compiler holds `sysdefs` to the headers of the pin (N9.0.6, N9.0.7, N9.0.10, N9.0.11): 128 modules, 7004
+    constants and 666 types. It found three pf types with an alignment below the C's, and, while the constants were
+    gathered, a regression of ours since N3: a file marked append-only could be mapped shared and written (962ea63c6).
+  - Writing the tests with no twin before the deletion, and comparing them one by one at each review: assertions that
+    had been left out came back at N9.0.4, N9.7 and N9.0.3.
+  - Ten boots of the release kernel at each slice that changed the boot. Only they showed that init lost its check of
+    `kern.hostname` in 3 of 7 boots: nothing may be wired until the page daemon has run once (row 1360).
+- Failed, and what fixed it.
+  - A merge that type-checked the kernel's tests without the features `just test` turns on left tmpfs's tests not
+    compiling (N9.7, mended in 1bc8b8d5e). Since then a merge checks them with those features.
+  - Two rounds of `just test`, the `diagnostic` one and the one with no options, were red from N9.4 and N9.PRE.8 until
+    N9.15 ran them whole (83320b607, 4d1ac47fc): each slice had run the tests of the modules it touched, with the
+    options. Both faults were in tests.
+  - Commit bodies that listed tests they did not add, or counted them wrong (N9.5, N9.8a, N9.10): the reviews found
+    them, and the merge messages correct them.
+  - The first `just ci-full` of the close was red in one smoke of 81, smoke-thrsleep (rc=1, 2,866 s, at 69b994831),
+    after `just ci` on two CPUs had passed it. The program said only that a round had failed, so it was first made to
+    say why (38763bc44). Then 9,600 rounds under load gave 19 wrong ones, all alike: an exec that pledge refuses
+    could answer the program `EPERM`, and the program exit, before the `SIGABRT` had ended it. The window came with
+    our own fix of row 1044 (N9.PRE.0), not from the C. Now the promises are asked again as
+    soon as the other threads have stopped, a refused exec keeps them stopped, and the signal waits for the refused
+    thread itself too (merge 001058630, rows 1044 and 1361, the second a slip of the C's): 0 of 9,600 rounds after it.
+- Idioms that took several attempts.
+  - A thread's address space (N9.8a): `p_vmspace` as a value that only its own thread reads, by a loan `hal` checks
+    against curproc. It costs a system call 18 instructions of some 520, counted in the release image.
+  - The check of the headers (N9.0.6, N9.0.7): the reviews found five ways to be green without having compared. Each is
+    closed and was tried at the merge with slips planted by hand.
+  - A pool item (N9.2, N9.4): one handle that a get makes and a put consumes. The mark that let a second one exist
+    went once nobody needed it.
+  - The image's crate: `sys/stand/` lived one slice (N9.14 to N9.14b). A new crate is explained to the user before it
+    appears.
+- Rules corrected. `unsafe-report` holds `unsafe` by place: a file that `unsafe-core.toml` does not list may hold none,
+  and a file of `sys/` in no crate is refused. `abi-check` R7 and `gen-syscalls` read the order of every call's
+  arguments. `entry-check` holds the boot's file. `abi-headers` refuses a constant that a header shows a program
+  outside `sysdefs`. The texts of CLAUDE.md and `.claude/rules/` that named `bsd` follow the tree.
+- Added while the close was open, by the user's order, so that `main` held no signal code that a `ci-full` had not
+  seen: stops and continues of a process with several threads (rows 1362 to 1365, fixed; 1366,
+  open; 1367, kept as the C). thrtest's new race, stophold, in four VMs of four CPUs per kernel: without the fixes
+  (`51fce4e52`) 14 of 14 rounds failed, 3 of them with a process that no `SIGKILL` ends; with row 1362's alone
+  (`a294548e4`, cut short) 24 of at least 47 needed a second `SIGKILL`; with the four as first merged (`71c6b04fd`)
+  5 of 2,000; with the last code (`43ebeb043`) 0 of 4,400. Rows 1364 and 1365 no run shows: they are by reading,
+  each with its host test.
+  Two `ci-full` runs begun before that code was in were stopped and count for nothing.
+- A first whole close on `05edaac81` was green: `just ci-full` rc=0, 3,601 s (16,461 host tests, 0 failed; 81 of 101
+  smokes passed, 20 of amd64 skipped); `just diff-openbsd` rc=0, 187 s, 0 unexpected; `just interop-openbsd` rc=0,
+  234 s; `just dist-arm64` rc=0, 460 s; ten of ten boots of the release kernel; the `kern.pool_debug` boot, 284 s, no
+  panic. Its host benches, two rounds, showed 22 release rows and 27 dev rows at least 10 % slower than N8's, and
+  the user ordered them repaired inside N9. So everything ran again on the new hash.
+- The repair (merge a78e52af8, from 05edaac81).
+  - The host said more than the kernel did. The benches run on doubles of the machine (its pmap, its pools), and tests
+    of N9.PRE had made those doubles slower: the pmap's double, which asked every mapping of
+    the pmap to remove a range, had come to count the wired ones too. The
+    real release kernel was asked next, in QEMU, at N8 and at 05edaac81: `just bench`'s seven operations, and five that
+    `tools/bench` had not (`munmap`, `mprotect`, `mlock`, `readdir`, `sockpair`: 23c2d6819), four boots of each kernel.
+    None was slower than N8 by more than the spread but `mlock`, +3.4 %, at its edge.
+  - In the kernel: the program's pin table is borrowed only when libc's does not allow the call; a crypto request is
+    written once; a fault asks whether an entry is being wired only when it is wired; `mprotect` counts an entry's
+    data pages only when its access moves to or from `PROT_NONE`.
+  - Two repairs were undone. Pauses shared by sixteen small entries (39f00b752, out in a93a21e81) weakened what N9.PRE
+    had bought, for little. A shorter way to a pool's other allocator (e17a07346, out in 95fd1af3e) had been measured
+    only on the doubles' rows: pool(9)'s own had risen by up to 29 %.
+  - What stays over N8 is mostly protections: a pause between any two entries of a user's map (rows 1005, 1010, 1093),
+    the count of locked memory (row 1054, by reading) and, for the page fault, 6 to 7 %, 5e90cb3d7 (row 1056, by bisection).
+    The dev rows of `event`, up to 3.4 times N8's at 05edaac81, are at or below N8's on 98e494cc4, cause not found;
+    nor was that of `fork.big`'s 5 %, now 3.5 %.
+  - Row 1368 was found on the way and fixed (ae292be63).
+- `just ci-full` on `fbe82a034` was red (rc=1, 3,333 s): 80 of the 81 arm64 smokes passed, smoke-pfstress did not, and
+  the installer was not run. VM B still had four connections in `FIN_WAIT_1` when its wait for them ended; they went
+  later, and every other check of the smoke passed. It passed when run once alone. The cause is OpenBSD's own behaviour,
+  which the recipe did not allow for (row 1369, kept): after the churn, a pf state that had been flushed can come back
+  by pfsync's bulk update, with old sequence numbers. The other end's FIN is then dropped, and its connection stays in
+  `FIN_WAIT_1` for 511 s, against a wait of 180 tries. With such a state made on purpose: 511.1 s and 14 blocked packets,
+  with ours in both VMs, with OpenBSD 8.0 as the NAT side and with it as the server. That it was this in the red run is
+  inferred: its log does not show VM A's states, but the 113 packets A blocked are 52 bytes each, as those FINs are.
+  The recipe now takes pfsync0 down and flushes the states before the last wait (b4d760109); no expectation or limit
+  moved. Green 10 of 10; with the stale state put in, 2 of 2, where the old recipe is red.
+- Checked on `98e494cc4`, arm64 (decision 44): `just ci-full` rc=0, 2,820 s, on four CPUs (16,468 host tests;
+  81 of 101 smokes passed, 20 of amd64 skipped; the installer with and without ACPI and `install80.img`, each booted after it); `just diff-openbsd`
+  rc=0, 165 s, 343 steps compared, 333 equal, 10 expected differences, 0 unexpected; `just interop-openbsd` rc=0, 234 s (pfsync, ESP and WireGuard); `just dist-arm64` rc=0, 417 s; boots of the release kernel to
+  init's version line: ten of ten; a boot with `kern.pool_debug` 1 and then 2 and some minutes of work: rc=0, 280 s, no panic.
+  Before the last corrections: on two CPUs `just ci` rc=0, 3,387 s, on `f8ce4042e`; `just test-ref` rc=0, 242 tests, on
+  `69b994831`. `lz drift --strict` and `--security`: no commit after the pin, none open.
+- `cargo xtask lz check`: 1229 modules (277 inherited, 83 adapted, 869 redesigned), 8669 fn rows, 141 extras, 0
+  dropped, 0 bridges open, 11 of the frozen tree, 0 errors, 0 warnings.
+- The numbers, before (`ffca14116`) and after (`98e494cc4`):
+
+  | | before | after | from |
+  |---|---|---|---|
+  | `unsafe`: kernel, abi, lib | 0 | 0 | `unsafe-report` |
+  | `unsafe`: entry | 1 | 2 | its symbol for the boot (decision 75) |
+  | `unsafe`: hal (ceiling 600) | 280 | 312 | `unsafe-report` |
+  | `unsafe`: bsd | 2360 | the crate is gone | 1,749 of them moved to `sys/frozen/` at N9.0.4 |
+  | `unsafe`: frozen, in no crate | - | 1859 | `unsafe-report` |
+  | `unsafe`: boot | 574 | 574 | `unsafe-report` |
+  | modules `forbid` (the floor) | 970 | 881 | 977 at its highest; modules deleted or frozen |
+  | register rows / fixed / kept / open | 936 / 835 / 85 / 9 | 972 / 871 / 88 / 6 | the counts line |
+  | `sys/`, lines | - | 83,960 in, 108,196 out, 1,260 files | `git diff --shortstat` |
+- `just bench` against N8's close (`526e6d028`), arm64 in QEMU, the dev kernel, ten runs, each side's worst left out,
+  medians (`docs/bench/n9-after-arm64.toml`; rc=0, 4,889 s for both). No operation is 10 % slower. Of what is beyond
+  the spread, only `munmap` is slower, 2 %.
+
+  | | N8 | N9 | N9 against N8 | OpenBSD beside N8 | OpenBSD beside N9 |
+  |---|---|---|---|---|---|
+  | boot (s) | 8.81 | 8.91 | +1.2 %, in the spread | 33.88 | 33.74 |
+  | pagefault (ns) | 109,418 | 109,544 | +0.1 %, in the spread | 158,880 | 149,684 |
+  | forkexit (ns) | 2,347,654 | 2,285,037 | -2.7 %, in the spread | 2,551,579 | 2,529,102 |
+  | forkexec (ns) | 7,042,985 | 6,900,410 | -2.0 %, in the spread | 7,105,242 | 6,994,508 |
+  | pipe (ns) | 223,027 | 210,853 | -5.5 % | 219,732 | 220,162 |
+  | fileread (ns) | 1,015,585 | 1,019,770 | +0.4 %, in the spread | 1,082,521 | 1,088,361 |
+  | tcpbench (Mbps, more is better) | 92.7 | 93.6 | +0.9 %, in the spread | 69.7 | 71.1 |
+  | filecreate (ns) | 1,318,536 | 1,278,640 | -3.0 %, in the spread | 1,287,940 | 1,294,292 |
+  | nullsys (ns) | 14,512 | 13,364 | -7.9 % | 11,617 | 11,512 |
+  | munmap (ns) | 41,122,799 | 41,946,200 | +2.0 % | 40,504,948 | 39,927,400 |
+  | mprotect (ns) | 14,791,400 | 14,152,920 | -4.3 % | 13,386,709 | 13,238,789 |
+  | mlock (ns) | 6,879,149 | 6,977,090 | +1.4 %, in the spread | 7,128,080 | 6,997,749 |
+  | readdir (ns) | 562,849 | 469,530 | not comparable: N8 spread 16.8 % | 430,149 | 439,250 |
+  | sockpair (ns) | 359,825 | 341,121 | -5.2 % | 392,566 | 389,181 |
+
+  The two kernels ran one after the other, and the Mac was not empty. Firefox and a game launcher (RPGM-Launcher)
+  were open. A sample every 30 s shows Adobe's Creative Cloud Helper at a full core from 22:03 to 22:11, during N8's
+  runs 2 to 4. OpenBSD's tenth run beside N8 took about twice as long as the others in several rows, and is the one
+  left out there. Apart from those, OpenBSD's own medians moved by at most 6 % between the two sessions.
+- The host benches against N8, on the Mac, both trees at once, three rounds: 330 rows, median +0.0 % in release and in
+  dev. The rows at about +10 % or more were run again alone, and that number counts (rc=0, 3,970 s). The same two
+  programs were open from 20:22 and 20:35; nothing sampled the CPU in this part.
+  - Over +10 % in release:
+
+    | row | N8 -> N9, ns | | why |
+    |---|---|---|---|
+    | solock.unlock.unix | 4.7 -> 7.5 | +59.6 % | the same machine code in both, seen at the repair; placement |
+    | virtio_pci.kick | 1.3 -> 1.6 | +23.1 % | cause not found; dev 0.0 % |
+    | prim.rwlock-write | 4.1 -> 4.8 | +17.1 % | cause not found; -4.2 % in the `vm` program |
+    | mlock-munlock.1024 | 86,428 -> 97,646 | +13.0 % | row 1054's fix, by reading; the double's share is not known |
+    | mlock-munlock.64 | 3,746 -> 4,220 | +12.6 % | the same |
+    | futex.wake-none | 5.3 -> 5.9 | +11.3 % | cause not found; dev -5.7 % |
+    | mbuf.data | 0.9 -> 1.0 | +11.1 % | cause not found; one step of what is printed |
+    | prim.cred-copy | 14.9 -> 16.5 | +10.7 % | the bench's pool double, inferred by reading |
+    | pool.get_put, .sourced | 11.6 -> 12.8, 11.5 -> 12.7 | +10.3 %, +10.4 % | the bench's pool double, by reading |
+    | mbuf.header.view | 1.0 -> 1.1 | +10.0 % | cause not found; one step of what is printed |
+  - Over +10 % in dev only, each at most +3.7 % in release but `mbuf.header.view`: `pod.copy` +28.4 % (the bench's
+    header type changed; not shown to be the cause), `prim.getnanotime` +18.2 %, `prim.namecache-mtx` +17.5 %,
+    `mbuf.header.view` +16.7 %, `prim.vnode-mtx` +16.4 %, `prim.vnode-lists` +14.8 %, `fd.copy-20` +12.8 %,
+    `prim.fd-dup-close` +11.6 % and `socket.create.close.unix` +10.1 %: cause not found. `prim.mi-syscall-prologue`
+    +14.2 %: its code changed (407f45684, f6a645455, 94461330c) and its bench too; the shares are not known, and
+    `nullsys`, the same path in QEMU, fell. `mlock-munlock` +11.9 and +12.8 %, as in release.
+  - Against the figures taken before N9 replaced the code (24 December, under load, so weak): `pool.get-put.cached`
+    +25 % release and +41 % dev, the double's, measured (44f13a975); `prim.remrunqueue` +23 % and
+    `uio.move-4k.kernel` +11 % release, cause not found.
+  - Each tree has its own doubles here. With one double for both, as the repair measured, release: `mlock-munlock.64`
+    +6.3 % (+12.6 % here), `munmap.1024` +1.5 % (-66.4 %), `vioblk.rw` +1.7 % (-51.4 %), `mprotect.64` +8.4 %
+    (+8.5 %), `mprotect.1024` +6.2 % (+6.3 %). So the large falls of `munmap` and `vioblk` are of the double and the
+    bench, no gain of the kernel. By reading, so are those of `map.anon`, `map.syscall`, `cmp.map` (-19 to -22 %)
+    and at least part of `pagefault.munmap`'s (-29 %). `futex.wake-shared-none`'s (-27 %) is the kernel's, by reading
+    (f6a645455); `if_input_process.8`'s (-21 %) is not known.
+  - The rows with no cause are in N12's list.
+- Effort / Time: left for the user.

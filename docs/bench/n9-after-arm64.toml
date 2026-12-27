@@ -1,0 +1,1367 @@
+schema = 1
+arch = "arm64"
+date = "2026-12-27T00:56:22Z"
+kernel_commit = "98e494cc433d692d7be1ad6144e03766f9981c0c"
+kernel_tree_clean = true
+kernel_sha256 = "7ae1681cff1db82da9b6c1b2f601e3a589841bb0b6adc4a9b229aa6e9d0a0584"
+reps = 10
+discard_worst = 1
+smp = 4
+memory = "512M"
+spread_limit_percent = 15.0
+file_mib = 256
+tcpbench_seconds = 10
+
+[qemu]
+emibsd = "qemu-system-aarch64 -m 512M -display none -monitor none -no-reboot -serial stdio -boot menu=on,splash-time=0 -smp 4 -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd -drive if=pflash,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/edk2-arm64-vars.fd -netdev user,id=n0 -M virt,acpi=off -cpu cortex-a72 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/emibsd-arm64-bench.img,id=hd0,snapshot=on -device virtio-blk-device,drive=hd0,bootindex=0 -device virtio-net-device,netdev=n0 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/disk-arm64-bench.img,id=sd0 -device virtio-blk-device,drive=sd0 -semihosting-config enable=on,target=native"
+openbsd = "qemu-system-aarch64 -m 512M -display none -monitor none -no-reboot -serial stdio -boot menu=on,splash-time=0 -smp 4 -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd -drive if=pflash,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/arm64/openbsd-vars.fd -netdev user,id=n0 -M virt,acpi=off -cpu cortex-a72 -device virtio-net-device,netdev=n0 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/arm64/openbsd-scratch.img,id=d1 -device virtio-blk-device,drive=d1 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/openbsd/arm64/disk.img,id=d0 -device virtio-blk-device,drive=d0,bootindex=0 -snapshot"
+emibsd_link = ["qemu-system-aarch64 -m 512M -display none -monitor none -no-reboot -serial stdio -boot menu=on,splash-time=0 -smp 4 -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd -drive if=pflash,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/edk2-arm64-a-vars.fd -netdev user,id=n0 -M virt,acpi=off -cpu cortex-a72 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/emibsd-arm64-bench.img,id=hd0,snapshot=on -device virtio-blk-device,drive=hd0,bootindex=0 -netdev dgram,id=n1,local.type=inet,local.host=127.0.0.1,local.port=60074,remote.type=inet,remote.host=127.0.0.1,remote.port=64988 -device virtio-net-device,netdev=n1,mac=52:54:00:bb:00:01 -device virtio-net-device,netdev=n0,mac=52:54:00:aa:00:01 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/disk-arm64-a.img,id=sd0 -device virtio-blk-device,drive=sd0 -semihosting-config enable=on,target=native", "qemu-system-aarch64 -m 512M -display none -monitor none -no-reboot -serial stdio -boot menu=on,splash-time=0 -smp 4 -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd -drive if=pflash,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/edk2-arm64-b-vars.fd -netdev user,id=n0 -M virt,acpi=off -cpu cortex-a72 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/emibsd-arm64-bench.img,id=hd0,snapshot=on -device virtio-blk-device,drive=hd0,bootindex=0 -netdev dgram,id=n1,local.type=inet,local.host=127.0.0.1,local.port=64988,remote.type=inet,remote.host=127.0.0.1,remote.port=60074 -device virtio-net-device,netdev=n1,mac=52:54:00:bb:00:02 -device virtio-net-device,netdev=n0,mac=52:54:00:aa:00:02 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/disk-arm64-b.img,id=sd0 -device virtio-blk-device,drive=sd0 -semihosting-config enable=on,target=native"]
+openbsd_link = ["qemu-system-aarch64 -m 512M -display none -monitor none -no-reboot -serial stdio -boot menu=on,splash-time=0 -smp 4 -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd -drive if=pflash,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/openbsd-arm64-a-vars.fd -netdev user,id=n0 -M virt,acpi=off -cpu cortex-a72 -netdev dgram,id=n1,local.type=inet,local.host=127.0.0.1,local.port=61813,remote.type=inet,remote.host=127.0.0.1,remote.port=56251 -device virtio-net-device,netdev=n1,mac=52:54:00:bb:00:01 -device virtio-net-device,netdev=n0,mac=52:54:00:aa:00:01 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/openbsd/arm64/disk.img,id=d0 -device virtio-blk-device,drive=d0,bootindex=0 -snapshot", "qemu-system-aarch64 -m 512M -display none -monitor none -no-reboot -serial stdio -boot menu=on,splash-time=0 -smp 4 -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd -drive if=pflash,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/bench-n9/openbsd-arm64-b-vars.fd -netdev user,id=n0 -M virt,acpi=off -cpu cortex-a72 -netdev dgram,id=n1,local.type=inet,local.host=127.0.0.1,local.port=56251,remote.type=inet,remote.host=127.0.0.1,remote.port=61813 -device virtio-net-device,netdev=n1,mac=52:54:00:bb:00:02 -device virtio-net-device,netdev=n0,mac=52:54:00:aa:00:02 -drive if=none,format=raw,file=/Users/enavarre/devel/emibsd/Kernel/.claude/worktrees/agent-afcd47dc256b1d384/target/openbsd/arm64/disk.img,id=d0 -device virtio-blk-device,drive=d0,bootindex=0 -snapshot"]
+
+[[measurement]]
+name = "boot"
+unit = "s"
+better = "lower"
+emibsd = [8.915, 8.849, 8.835, 8.92, 8.911, 8.942, 8.931, 9.029, 8.936, 8.829]
+openbsd = [33.807, 34.405, 33.813, 34.004, 33.745, 33.645, 33.649, 33.449, 33.742, 33.346]
+emibsd_discarded = 7
+openbsd_discarded = 1
+ratio = 0.264
+
+[measurement.emibsd_stats]
+median = 8.915
+min = 8.829
+max = 8.942
+spread_percent = 1.268
+
+[measurement.openbsd_stats]
+median = 33.742
+min = 33.346
+max = 34.004
+spread_percent = 1.95
+
+[[measurement]]
+name = "pagefault"
+unit = "ns/op"
+better = "lower"
+emibsd = [110035.0, 109719.0, 110630.0, 109060.0, 111114.0, 109179.0, 109224.0, 109553.0, 109544.0, 109072.0]
+openbsd = [149999.0, 149684.0, 159164.0, 164203.0, 149732.0, 148996.0, 124484.0, 158414.0, 125575.0, 149011.0]
+emibsd_discarded = 4
+openbsd_discarded = 3
+note = "no ratio: spread 1.4 % (EmiBSD), 23.2 % (OpenBSD), over 15 %"
+
+[measurement.emibsd_stats]
+median = 109544.0
+min = 109060.0
+max = 110630.0
+spread_percent = 1.433
+
+[measurement.openbsd_stats]
+median = 149684.0
+min = 124484.0
+max = 159164.0
+spread_percent = 23.169
+
+[[measurement]]
+name = "forkexit"
+unit = "ns/op"
+better = "lower"
+emibsd = [2276706.0, 2285037.0, 2270800.0, 2289527.0, 2285437.0, 2272074.0, 2288550.0, 2355968.0, 2297546.0, 2273896.0]
+openbsd = [2522270.0, 2579602.0, 2560384.0, 2553359.0, 2573799.0, 2529102.0, 2498099.0, 2501006.0, 2518426.0, 2592813.0]
+emibsd_discarded = 7
+openbsd_discarded = 9
+ratio = 0.903
+
+[measurement.emibsd_stats]
+median = 2285037.0
+min = 2270800.0
+max = 2297546.0
+spread_percent = 1.17
+
+[measurement.openbsd_stats]
+median = 2529102.0
+min = 2498099.0
+max = 2579602.0
+spread_percent = 3.223
+
+[[measurement]]
+name = "forkexec"
+unit = "ns/op"
+better = "lower"
+emibsd = [7219370.0, 6785717.0, 6914055.0, 6822558.0, 6900410.0, 6910291.0, 6813642.0, 7003700.0, 6918495.0, 6807828.0]
+openbsd = [7101598.0, 6931388.0, 7044801.0, 7229778.0, 7111860.0, 6994508.0, 6974741.0, 6963733.0, 7010858.0, 6911416.0]
+emibsd_discarded = 0
+openbsd_discarded = 3
+ratio = 0.987
+
+[measurement.emibsd_stats]
+median = 6900410.0
+min = 6785717.0
+max = 7003700.0
+spread_percent = 3.159
+
+[measurement.openbsd_stats]
+median = 6994508.0
+min = 6911416.0
+max = 7111860.0
+spread_percent = 2.866
+
+[[measurement]]
+name = "pipe"
+unit = "ns/op"
+better = "lower"
+emibsd = [213684.0, 211305.0, 210647.0, 210853.0, 212317.0, 210120.0, 210656.0, 211762.0, 211894.0, 209568.0]
+openbsd = [220707.0, 220593.0, 220162.0, 219354.0, 221875.0, 219714.0, 218225.0, 219379.0, 220912.0, 220778.0]
+emibsd_discarded = 0
+openbsd_discarded = 4
+ratio = 0.958
+
+[measurement.emibsd_stats]
+median = 210853.0
+min = 209568.0
+max = 212317.0
+spread_percent = 1.304
+
+[measurement.openbsd_stats]
+median = 220162.0
+min = 218225.0
+max = 220912.0
+spread_percent = 1.22
+
+[[measurement]]
+name = "fileread"
+unit = "ns/op"
+better = "lower"
+emibsd = [1039451.0, 1019770.0, 1024711.0, 1028073.0, 1018203.0, 1017802.0, 1008336.0, 1025917.0, 1022382.0, 1014328.0]
+openbsd = [1094958.0, 1099532.0, 1106421.0, 1068204.0, 1088361.0, 1096497.0, 1077158.0, 1083339.0, 1098202.0, 1074452.0]
+emibsd_discarded = 0
+openbsd_discarded = 2
+ratio = 0.937
+
+[measurement.emibsd_stats]
+median = 1019770.0
+min = 1008336.0
+max = 1028073.0
+spread_percent = 1.935
+
+[measurement.openbsd_stats]
+median = 1088361.0
+min = 1068204.0
+max = 1099532.0
+spread_percent = 2.878
+
+[[measurement]]
+name = "tcpbench"
+unit = "Mbps"
+better = "higher"
+emibsd = [94.415, 93.297, 92.597, 93.076, 92.832, 93.596, 93.752, 92.456, 93.852, 94.655]
+openbsd = [71.069, 72.889, 71.173, 71.211, 71.072, 74.337, 70.096, 70.076, 70.91, 53.252]
+emibsd_discarded = 7
+openbsd_discarded = 9
+ratio = 1.317
+
+[measurement.emibsd_stats]
+median = 93.596
+min = 92.597
+max = 94.655
+spread_percent = 2.199
+
+[measurement.openbsd_stats]
+median = 71.072
+min = 70.076
+max = 74.337
+spread_percent = 5.995
+
+[[measurement]]
+name = "filecreate"
+unit = "ns/op"
+better = "lower"
+emibsd = [1296948.0, 1301261.0, 1301737.0, 1269446.0, 1276726.0, 1280729.0, 1269979.0, 1295912.0, 1278640.0, 1265889.0]
+openbsd = [1325062.0, 1335553.0, 1299050.0, 1270648.0, 1291842.0, 1311238.0, 1294292.0, 1282000.0, 1310843.0, 1282627.0]
+emibsd_discarded = 2
+openbsd_discarded = 1
+ratio = 0.988
+
+[measurement.emibsd_stats]
+median = 1278640.0
+min = 1265889.0
+max = 1301261.0
+spread_percent = 2.766
+
+[measurement.openbsd_stats]
+median = 1294292.0
+min = 1270648.0
+max = 1325062.0
+spread_percent = 4.204
+
+[[measurement]]
+name = "nullsys"
+unit = "ns/op"
+better = "lower"
+emibsd = [13547.0, 13719.0, 13361.0, 13357.0, 13364.0, 13665.0, 13375.0, 13299.0, 13333.0, 13440.0]
+openbsd = [11391.0, 11984.0, 11435.0, 11436.0, 11512.0, 11500.0, 11696.0, 11595.0, 11901.0, 11687.0]
+emibsd_discarded = 1
+openbsd_discarded = 1
+ratio = 1.161
+
+[measurement.emibsd_stats]
+median = 13364.0
+min = 13299.0
+max = 13665.0
+spread_percent = 2.739
+
+[measurement.openbsd_stats]
+median = 11512.0
+min = 11391.0
+max = 11901.0
+spread_percent = 4.43
+
+[[measurement]]
+name = "munmap"
+unit = "ns/op"
+better = "lower"
+emibsd = [42099052.0, 41932699.0, 42481200.0, 41868597.0, 41946200.0, 41857549.0, 42074651.0, 42701548.0, 41785101.0, 42435350.0]
+openbsd = [39976400.0, 39837500.0, 39984448.0, 41824600.0, 40050051.0, 40433148.0, 39927400.0, 39905700.0, 39597649.0, 39775800.0]
+emibsd_discarded = 7
+openbsd_discarded = 3
+ratio = 1.051
+
+[measurement.emibsd_stats]
+median = 41946200.0
+min = 41785101.0
+max = 42481200.0
+spread_percent = 1.66
+
+[measurement.openbsd_stats]
+median = 39927400.0
+min = 39597649.0
+max = 40433148.0
+spread_percent = 2.093
+
+[[measurement]]
+name = "mprotect"
+unit = "ns/op"
+better = "lower"
+emibsd = [14078849.0, 14260340.0, 14172300.0, 14152920.0, 14152820.0, 14059210.0, 14204500.0, 14384580.0, 14220430.0, 13981310.0]
+openbsd = [13284500.0, 13253720.0, 13433889.0, 13006920.0, 13355349.0, 13372540.0, 13160540.0, 13161020.0, 13176520.0, 13238789.0]
+emibsd_discarded = 7
+openbsd_discarded = 2
+ratio = 1.069
+
+[measurement.emibsd_stats]
+median = 14152920.0
+min = 13981310.0
+max = 14260340.0
+spread_percent = 1.972
+
+[measurement.openbsd_stats]
+median = 13238789.0
+min = 13006920.0
+max = 13372540.0
+spread_percent = 2.762
+
+[[measurement]]
+name = "mlock"
+unit = "ns/op"
+better = "lower"
+emibsd = [7008780.0, 6967309.0, 7112920.0, 6902449.0, 6945980.0, 6925840.0, 6999390.0, 7020330.0, 7044789.0, 6977090.0]
+openbsd = [6997749.0, 6973420.0, 7092340.0, 7054620.0, 7099360.0, 7010309.0, 7042749.0, 6966940.0, 6975389.0, 6921280.0]
+emibsd_discarded = 2
+openbsd_discarded = 4
+ratio = 0.997
+
+[measurement.emibsd_stats]
+median = 6977090.0
+min = 6902449.0
+max = 7044789.0
+spread_percent = 2.04
+
+[measurement.openbsd_stats]
+median = 6997749.0
+min = 6921280.0
+max = 7092340.0
+spread_percent = 2.445
+
+[[measurement]]
+name = "readdir"
+unit = "ns/op"
+better = "lower"
+emibsd = [470910.0, 469789.0, 486949.0, 467960.0, 469530.0, 469090.0, 465969.0, 471509.0, 475429.0, 469380.0]
+openbsd = [443289.0, 418480.0, 439250.0, 451860.0, 439329.0, 440409.0, 438960.0, 420840.0, 441760.0, 416480.0]
+emibsd_discarded = 2
+openbsd_discarded = 3
+ratio = 1.069
+
+[measurement.emibsd_stats]
+median = 469530.0
+min = 465969.0
+max = 475429.0
+spread_percent = 2.015
+
+[measurement.openbsd_stats]
+median = 439250.0
+min = 416480.0
+max = 443289.0
+spread_percent = 6.103
+
+[[measurement]]
+name = "sockpair"
+unit = "ns/op"
+better = "lower"
+emibsd = [348914.0, 340664.0, 339974.0, 339046.0, 343504.0, 342585.0, 344069.0, 339899.0, 341121.0, 343456.0]
+openbsd = [391454.0, 392607.0, 391670.0, 389181.0, 388938.0, 383145.0, 387585.0, 382628.0, 396633.0, 390496.0]
+emibsd_discarded = 0
+openbsd_discarded = 8
+ratio = 0.877
+
+[measurement.emibsd_stats]
+median = 341121.0
+min = 339046.0
+max = 344069.0
+spread_percent = 1.472
+
+[measurement.openbsd_stats]
+median = 389181.0
+min = 382628.0
+max = 392607.0
+spread_percent = 2.564
+
+[[host]]
+system = "emibsd"
+run = 1
+load_start = 2.61
+load_end = 2.98
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.3
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.0
+
+[[host.top]]
+name = "socketfilterfw"
+cpu = 11.2
+
+[[host.top]]
+name = "Z-universal"
+cpu = 8.9
+
+[[host.top]]
+name = "Code Helper (Renderer)"
+cpu = 7.5
+
+[[host]]
+system = "openbsd"
+run = 1
+load_start = 2.98
+load_end = 3.06
+
+[[host.top]]
+name = "WindowServer"
+cpu = 17.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 11.4
+
+[[host.top]]
+name = "Z-universal"
+cpu = 8.3
+
+[[host.top]]
+name = "Code Helper (Renderer)"
+cpu = 6.6
+
+[[host.top]]
+name = "plugin-container"
+cpu = 3.0
+
+[[host]]
+system = "openbsd"
+run = 2
+load_start = 3.06
+load_end = 3.6
+
+[[host.top]]
+name = "WindowServer"
+cpu = 23.1
+
+[[host.top]]
+name = "Z-universal"
+cpu = 13.8
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.6
+
+[[host.top]]
+name = "plugin-container"
+cpu = 4.0
+
+[[host.top]]
+name = "plugin-container"
+cpu = 2.1
+
+[[host]]
+system = "emibsd"
+run = 2
+load_start = 3.6
+load_end = 2.82
+
+[[host.top]]
+name = "WindowServer"
+cpu = 23.1
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.1
+
+[[host.top]]
+name = "Z-universal"
+cpu = 12.0
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "EOSWebcamService"
+cpu = 0.6
+
+[[host]]
+system = "emibsd"
+run = 3
+load_start = 2.82
+load_end = 3.53
+
+[[host.top]]
+name = "WindowServer"
+cpu = 21.4
+
+[[host.top]]
+name = "Z-universal"
+cpu = 15.3
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.1
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.9
+
+[[host.top]]
+name = "Finder"
+cpu = 0.7
+
+[[host]]
+system = "openbsd"
+run = 3
+load_start = 3.53
+load_end = 2.77
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.6
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.6
+
+[[host.top]]
+name = "Z-universal"
+cpu = 10.6
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "corespeechd"
+cpu = 0.7
+
+[[host]]
+system = "openbsd"
+run = 4
+load_start = 2.77
+load_end = 3.01
+
+[[host.top]]
+name = "Z-universal"
+cpu = 19.6
+
+[[host.top]]
+name = "WindowServer"
+cpu = 19.1
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 11.7
+
+[[host.top]]
+name = "plugin-container"
+cpu = 1.9
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.6
+
+[[host]]
+system = "emibsd"
+run = 4
+load_start = 3.01
+load_end = 2.72
+
+[[host.top]]
+name = "Z-universal"
+cpu = 23.0
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.8
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.3
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.9
+
+[[host.top]]
+name = "plugin-container"
+cpu = 1.0
+
+[[host]]
+system = "emibsd"
+run = 5
+load_start = 2.72
+load_end = 2.65
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.4
+
+[[host.top]]
+name = "Z-universal"
+cpu = 20.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.2
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "com.apple.DriverKit-AppleBCMWLAN"
+cpu = 0.8
+
+[[host]]
+system = "openbsd"
+run = 5
+load_start = 2.65
+load_end = 2.6
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.6
+
+[[host.top]]
+name = "Z-universal"
+cpu = 22.5
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.4
+
+[[host.top]]
+name = "plugin-container"
+cpu = 2.5
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host]]
+system = "openbsd"
+run = 6
+load_start = 2.6
+load_end = 3.23
+
+[[host.top]]
+name = "Z-universal"
+cpu = 22.9
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.7
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.7
+
+[[host.top]]
+name = "plugin-container"
+cpu = 2.2
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.9
+
+[[host]]
+system = "emibsd"
+run = 6
+load_start = 3.23
+load_end = 2.98
+
+[[host.top]]
+name = "plugin-container"
+cpu = 65.6
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.2
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.7
+
+[[host.top]]
+name = "Z-universal"
+cpu = 8.5
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 2.1
+
+[[host]]
+system = "emibsd"
+run = 7
+load_start = 2.98
+load_end = 2.79
+
+[[host.top]]
+name = "UsageTrackingAgent"
+cpu = 50.0
+
+[[host.top]]
+name = "WindowServer"
+cpu = 22.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.7
+
+[[host.top]]
+name = "Z-universal"
+cpu = 8.7
+
+[[host.top]]
+name = "BiomeAgent"
+cpu = 3.4
+
+[[host]]
+system = "openbsd"
+run = 7
+load_start = 2.79
+load_end = 3.42
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.4
+
+[[host.top]]
+name = "Z-universal"
+cpu = 17.3
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.2
+
+[[host.top]]
+name = "plugin-container"
+cpu = 1.8
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.7
+
+[[host]]
+system = "openbsd"
+run = 8
+load_start = 3.42
+load_end = 3.97
+
+[[host.top]]
+name = "WindowServer"
+cpu = 24.4
+
+[[host.top]]
+name = "Z-universal"
+cpu = 23.5
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.2
+
+[[host.top]]
+name = "socketfilterfw"
+cpu = 1.8
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host]]
+system = "emibsd"
+run = 8
+load_start = 3.97
+load_end = 3.1
+
+[[host.top]]
+name = "Z-universal"
+cpu = 23.3
+
+[[host.top]]
+name = "WindowServer"
+cpu = 21.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.1
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "corespeechd"
+cpu = 0.7
+
+[[host]]
+system = "emibsd"
+run = 9
+load_start = 3.1
+load_end = 2.97
+
+[[host.top]]
+name = "WindowServer"
+cpu = 24.2
+
+[[host.top]]
+name = "Z-universal"
+cpu = 21.1
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.1
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "com.apple.DriverKit-AppleBCMWLAN"
+cpu = 0.7
+
+[[host]]
+system = "openbsd"
+run = 9
+load_start = 2.97
+load_end = 2.84
+
+[[host.top]]
+name = "Code Helper (Renderer)"
+cpu = 47.3
+
+[[host.top]]
+name = "WindowServer"
+cpu = 21.6
+
+[[host.top]]
+name = "Z-universal"
+cpu = 20.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.5
+
+[[host.top]]
+name = "airportd"
+cpu = 3.1
+
+[[host]]
+system = "openbsd"
+run = 10
+load_start = 2.84
+load_end = 3.72
+
+[[host.top]]
+name = "Z-universal"
+cpu = 23.0
+
+[[host.top]]
+name = "WindowServer"
+cpu = 19.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 11.4
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.7
+
+[[host.top]]
+name = "corespeechd"
+cpu = 1.2
+
+[[host]]
+system = "emibsd"
+run = 10
+load_start = 3.72
+load_end = 4.08
+
+[[host.top]]
+name = "Z-universal"
+cpu = 23.4
+
+[[host.top]]
+name = "WindowServer"
+cpu = 23.3
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 12.0
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "wifip2pd"
+cpu = 1.5
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 1
+load_start = 3.74
+load_end = 3.93
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.9
+
+[[host.top]]
+name = "Z-universal"
+cpu = 17.7
+
+[[host.top]]
+name = "securityuploadd"
+cpu = 10.5
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 8.9
+
+[[host.top]]
+name = "runningboardd"
+cpu = 6.7
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 2
+load_start = 3.93
+load_end = 3.87
+
+[[host.top]]
+name = "Z-universal"
+cpu = 18.8
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.0
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.1
+
+[[host.top]]
+name = "socketfilterfw"
+cpu = 2.0
+
+[[host.top]]
+name = "plugin-container"
+cpu = 2.0
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 3
+load_start = 3.87
+load_end = 4.12
+
+[[host.top]]
+name = "Z-universal"
+cpu = 22.3
+
+[[host.top]]
+name = "WindowServer"
+cpu = 17.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 7.7
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.5
+
+[[host.top]]
+name = "Code Helper (Renderer)"
+cpu = 0.7
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 4
+load_start = 4.12
+load_end = 4.11
+
+[[host.top]]
+name = "Z-universal"
+cpu = 20.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 8.5
+
+[[host.top]]
+name = "WindowServer"
+cpu = 7.7
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.4
+
+[[host.top]]
+name = "com.apple.DriverKit-AppleBCMWLAN"
+cpu = 0.8
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 5
+load_start = 4.11
+load_end = 4.31
+
+[[host.top]]
+name = "Z-universal"
+cpu = 19.1
+
+[[host.top]]
+name = "WindowServer"
+cpu = 16.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 8.8
+
+[[host.top]]
+name = "plugin-container"
+cpu = 2.4
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.5
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 6
+load_start = 4.31
+load_end = 4.18
+
+[[host.top]]
+name = "WindowServer"
+cpu = 16.9
+
+[[host.top]]
+name = "Z-universal"
+cpu = 16.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 8.2
+
+[[host.top]]
+name = "plugin-container"
+cpu = 5.8
+
+[[host.top]]
+name = "Spotify"
+cpu = 3.3
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 7
+load_start = 4.18
+load_end = 4.14
+
+[[host.top]]
+name = "Z-universal"
+cpu = 18.0
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.6
+
+[[host.top]]
+name = "WindowServer"
+cpu = 8.0
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.5
+
+[[host.top]]
+name = "socketfilterfw"
+cpu = 0.9
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 8
+load_start = 4.14
+load_end = 4.19
+
+[[host.top]]
+name = "WindowServer"
+cpu = 17.3
+
+[[host.top]]
+name = "Z-universal"
+cpu = 16.7
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.6
+
+[[host.top]]
+name = "socketfilterfw"
+cpu = 2.4
+
+[[host.top]]
+name = "com.apple.DriverKit-AppleBCMWLAN"
+cpu = 2.3
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 9
+load_start = 4.19
+load_end = 4.51
+
+[[host.top]]
+name = "WindowServer"
+cpu = 17.4
+
+[[host.top]]
+name = "Z-universal"
+cpu = 16.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.6
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.5
+
+[[host.top]]
+name = "mediaremoted"
+cpu = 0.6
+
+[[host]]
+system = "emibsd-tcpbench"
+run = 10
+load_start = 4.51
+load_end = 4.6
+
+[[host.top]]
+name = "Z-universal"
+cpu = 23.2
+
+[[host.top]]
+name = "WindowServer"
+cpu = 17.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 8.8
+
+[[host.top]]
+name = "plugin-container"
+cpu = 8.4
+
+[[host.top]]
+name = "mdworker_shared"
+cpu = 2.4
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 1
+load_start = 5.51
+load_end = 5.28
+
+[[host.top]]
+name = "Z-universal"
+cpu = 21.3
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.8
+
+[[host.top]]
+name = "mdworker_shared"
+cpu = 10.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.9
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.6
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 2
+load_start = 5.28
+load_end = 5.3
+
+[[host.top]]
+name = "WindowServer"
+cpu = 19.1
+
+[[host.top]]
+name = "Z-universal"
+cpu = 18.7
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.5
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.6
+
+[[host.top]]
+name = "plugin-container"
+cpu = 1.2
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 3
+load_start = 5.3
+load_end = 5.1
+
+[[host.top]]
+name = "Z-universal"
+cpu = 18.8
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.5
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 8.9
+
+[[host.top]]
+name = "plugin-container"
+cpu = 5.5
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.5
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 4
+load_start = 5.1
+load_end = 5.08
+
+[[host.top]]
+name = "Z-universal"
+cpu = 19.2
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.8
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.1
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.6
+
+[[host.top]]
+name = "wifip2pd"
+cpu = 1.6
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 5
+load_start = 5.08
+load_end = 5.45
+
+[[host.top]]
+name = "WindowServer"
+cpu = 18.6
+
+[[host.top]]
+name = "Z-universal"
+cpu = 18.1
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 10.1
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.8
+
+[[host.top]]
+name = "plugin-container"
+cpu = 1.3
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 6
+load_start = 5.45
+load_end = 5.13
+
+[[host.top]]
+name = "Z-universal"
+cpu = 18.4
+
+[[host.top]]
+name = "WindowServer"
+cpu = 17.6
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.0
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.6
+
+[[host.top]]
+name = "com.apple.DriverKit-AppleBCMWLAN"
+cpu = 1.4
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 7
+load_start = 5.13
+load_end = 5.11
+
+[[host.top]]
+name = "Z-universal"
+cpu = 19.8
+
+[[host.top]]
+name = "WindowServer"
+cpu = 19.4
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 10.1
+
+[[host.top]]
+name = "plugin-container"
+cpu = 7.1
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.5
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 8
+load_start = 5.11
+load_end = 5.23
+
+[[host.top]]
+name = "WindowServer"
+cpu = 9.2
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.2
+
+[[host.top]]
+name = "Z-universal"
+cpu = 7.1
+
+[[host.top]]
+name = "plugin-container"
+cpu = 2.2
+
+[[host.top]]
+name = "WhatsApp"
+cpu = 1.7
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 9
+load_start = 5.23
+load_end = 5.48
+
+[[host.top]]
+name = "spotlightknowledged.updater"
+cpu = 80.0
+
+[[host.top]]
+name = "SetStoreUpdateService"
+cpu = 74.2
+
+[[host.top]]
+name = "WindowServer"
+cpu = 21.9
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 10.5
+
+[[host.top]]
+name = "Z-universal"
+cpu = 8.7
+
+[[host]]
+system = "openbsd-tcpbench"
+run = 10
+load_start = 5.48
+load_end = 5.23
+
+[[host.top]]
+name = "spotlightknowledged.updater"
+cpu = 96.7
+
+[[host.top]]
+name = "WindowServer"
+cpu = 19.6
+
+[[host.top]]
+name = "coreaudiod"
+cpu = 9.8
+
+[[host.top]]
+name = "Z-universal"
+cpu = 8.2
+
+[[host.top]]
+name = "firefox"
+cpu = 2.1

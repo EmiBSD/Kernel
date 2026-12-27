@@ -1216,7 +1216,7 @@ amd64 is not booted before N10).
   direct map at `PDIR_SLOT_DIRECT`, the recursive slot), enters long mode and calls
   `bootarg_main` (LZ's `sys/stand/bootarg.rs`; N10 writes amd64's `kernel_start`) on a 64 KiB `.bss` boot stack, where the C calls
   `init_x86_64` and `main`.
-- The glue, as LZ has it: `sys/stand/bootarg.rs`, ending in `stand::start_kernel`
+- The glue, as LZ has it: its `sys/stand/bootarg.rs`, ending in `stand::start_kernel`
   (boothowto, DUID, `early_init`, the banner, `main`). amd64's facts come from the frozen
   `machdep.c`'s `getbootinfo` (N10). `BootInfo` gained `howto` and `duid`, boot(8)'s own
   `boothowto` and
