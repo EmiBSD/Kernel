@@ -83,9 +83,8 @@ pub(crate) fn empty_amd64() -> Vec<u8> {
     volume.extend((LENGTH as u32 / BLOCK).to_le_bytes());
     volume.extend(BLOCK.to_le_bytes());
     volume.extend([0; 8]); // the block map's end
-    let sum = volume.chunks_exact(2).fold(0u16, |s, w| {
-        s.wrapping_add(u16::from_le_bytes([w[0], w[1]]))
-    });
+    let words = volume.as_chunks().0.iter();
+    let sum = words.fold(0u16, |s, &w| s.wrapping_add(u16::from_le_bytes(w)));
     volume[50..52].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
 
     // VARIABLE_STORE_HEADER: formatted (0x5a) and healthy (0xfe).
