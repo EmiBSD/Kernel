@@ -348,7 +348,7 @@ fn last_words(depth: u32, args: fmt::Arguments<'_>) {
 /// The end of a panic that nothing above can finish: the emulator's exit with a failure
 /// (feature `qemu`), else the machine reset by its firmware, else the CPU parked with its
 /// interrupts masked.
-pub(crate) fn stop() -> ! {
+pub fn stop() -> ! {
     #[cfg(feature = "qemu")]
     crate::cpu::qemu::exit(crate::cpu::qemu::ExitStatus::Failure);
     #[cfg(not(feature = "qemu"))]

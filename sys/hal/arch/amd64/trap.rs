@@ -99,6 +99,7 @@
 //! - N10.4.1 has the frame and its readers. Not here, each a panic that names its step: the
 //!   kernel's traps and the debugger's recovery (N10.4.3), `setregs` (N10.4.11).
 
+use core::arch::asm;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 
@@ -122,7 +123,10 @@ impl UserFrame {
     /// `curproc->p_md.md_regs`; `None` without a running thread or for one that never came from
     /// user mode.
     pub(crate) fn current() -> Option<Self> {
-        with_current_slot(|slot| slot.and_then(|s| NonNull::new(s.md.md_regs.get()))).map(Self)
+        with_current_slot(|slot| {
+            slot.and_then(|s| NonNull::new(s.md.md_regs.load(Ordering::Relaxed)))
+        })
+        .map(Self)
     }
 
     /// Runs `f` on the frame. A second borrow inside `f` panics.
@@ -189,11 +193,15 @@ pub(crate) fn breakpoint() {
     hal_panic(format_args!("amd64 gap N10.4.3: breakpoint"))
 }
 
-/// `__builtin_frame_address(0)`.
+/// `__builtin_frame_address(0)`: `%rbp` of the function this is inlined in, a number: where a
+/// trace starts, whose words are read through ddb's checked loads.
 #[inline(always)]
 pub(crate) fn frame_address() -> usize {
-    hal_panic(format_args!(
-        "amd64 gap N10.4.3: the frame a trace starts at"
-    ))
+    let fp;
+    // SAFETY: copies a register: no memory, no stack, no flags. `force-frame-pointers=yes` makes
+    // it the frame's address in every function, and what it holds is not relied on: it leaves
+    // here as an integer.
+    unsafe { asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+    fp
 }
 /* </CODE> */

@@ -167,7 +167,9 @@ there today is LZ's, or `bsd`'s before N9.15.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| The kernel's `MachineBoot` items under `not(all(target_os = "none", target_arch = "aarch64"))`, with no implementer since N9.12 | `sys/kernel/base/reboot.rs` | amd64's `boot()` is still the frozen machdep's; on the host, where nothing boots, `reboot` ends at its panic | N10 (the `MachineBoot` row of `bridges.toml`) |
+| The kernel's `MachineBoot` items, compiled on the host alone, with no implementer since N9.12 | `sys/kernel/base/reboot.rs` | Each machine's `boot()` is called by name; on the host, where nothing boots, `reboot` ends at its panic. The frozen amd64 `machdep` still names the trait | N10.4.14 (the `MachineBoot` row of `bridges.toml`) |
+| `memory_gap()`, called by `base::init` on amd64 before `uvm_init`: it prints the version and panics with the gap of N10.4.2 | `sys/kernel/base/amd64/machdep.rs`, `sys/kernel/base/init.rs` | The boot says what it is before it stops where the memory begins; `cpu_startup` prints the version as the C does once it runs | N10.4.2 |
+| `expect(dead_code)` on `ddb::cpus` for amd64 | `sys/kernel/ddb/mod.rs` | The other CPUs' stop and restart have no caller on amd64 before its debugger traps | N10.4.3 |
 
 ## pluart's legacy edge (N7.3c)
 

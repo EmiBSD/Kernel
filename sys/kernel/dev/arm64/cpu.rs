@@ -3128,6 +3128,12 @@ pub fn is_primary(n: usize) -> bool {
         .is_some_and(|c| c.flags.load(Ordering::Relaxed) & CPUF_PRIMARY != 0)
 }
 
+/// `ci->ci_smt_id`: 0, since `<machine/cpu.h>` declares it and nothing assigns it
+/// (`reference/openbsd-src/sys/arch/arm64/arm64/cpu.c`): every CPU is its core's first thread.
+pub fn smt_id(_c: &CpuCore) -> u32 {
+    0
+}
+
 /// `CPU_IS_RUNNING(ci)` of CPU `n`.
 pub fn is_running(n: usize) -> bool {
     CPUS.cpu(n)

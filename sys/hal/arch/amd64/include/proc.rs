@@ -51,34 +51,39 @@
 //! amd64 `<machine/proc.h>`: machine-dependent part of the proc structure for amd64.
 //!
 //! Upstream: sys/arch/amd64/include/proc.h @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/include/proc.rs@e8249449d905
 //!
-//! Status: `ported` (M5).
+//! ## Redesign
+//!
+//! - `md_regs` and `md_flags` are atomics, relaxed: a thread's record crosses CPUs, and LZ's
+//!   `Cell` of a pointer needed an `unsafe impl Sync` to say so.
+//!
+//! ## Deviations
+//!
+//! None.
 
-use core::cell::Cell;
 use core::ptr;
-use core::sync::atomic::AtomicI32;
+use core::sync::atomic::{AtomicI32, AtomicPtr};
 
 use crate::arch::amd64::include::frame::Trapframe;
 
 /// `struct mdproc`.
 pub struct Mdproc {
-    /// `md_regs`: registers on current frame.
-    pub md_regs: Cell<*mut Trapframe>,
-    /// `md_flags`.
-    pub md_flags: Cell<i32>,
+    /// `md_regs`: registers on current frame. The thread's own CPU writes it, and `cpu_fork`
+    /// before the thread runs.
+    pub md_regs: AtomicPtr<Trapframe>,
+    /// `md_flags`, as `md_regs`.
+    pub md_flags: AtomicI32,
     /// `md_astpending` (volatile).
     pub md_astpending: AtomicI32,
 }
-
-// SAFETY: a thread's machine state, written by its own CPU (and `cpu_fork` before it runs).
-unsafe impl Sync for Mdproc {}
 
 impl Mdproc {
     /// All zero.
     pub const fn new() -> Self {
         Self {
-            md_regs: Cell::new(ptr::null_mut()),
-            md_flags: Cell::new(0),
+            md_regs: AtomicPtr::new(ptr::null_mut()),
+            md_flags: AtomicI32::new(0),
             md_astpending: AtomicI32::new(0),
         }
     }

@@ -100,7 +100,7 @@ pub(super) fn with_page<R>(pg: &'static VmPage, f: impl FnOnce(&mut [u8]) -> R) 
 /// Maps a page into kernel virtual space reserved with `km_alloc(kv_any, kp_none)`, writes
 /// through the mapping, reads back through the direct map, checks `pmap_extract` before and
 /// after `pmap_kremove`. The page and the space are not given back (a page of each a boot).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 pub fn pmap_kernel_mapping() {
     use core::sync::atomic::AtomicU32;
 

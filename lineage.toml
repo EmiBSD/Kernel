@@ -51,12 +51,6 @@ status = "inherited"
 notes = "M8: bdevsw[] (20 slots) and cdevsw[] (102 slots) at the C's major numbers, as Devsw tables of Cells behind machine::conf (nblkdev/nchrdev are their lengths, cdevsw_set lets a console driver take a slot over); the drivers present: cn 0, ctty 1, mm 2, pts 5, ptc 6, com 8 (NCOM 4), filedesc 22, ptm 81; M8: rd 17 (bdev_disk_init) and 47 (cdev_disk_init), NRD 1; every other slot is cdev_notdef()/bdev_notdef() (ENODEV, d_type 0) until its driver is ported (log 7 waits for subr_log.c's entry points, random 45 for rnd.c); mem_no, chrtoblktbl[], swapdev, iskmemdev, iszerodev, getnulldev; constab[] (cninit) and findblkmajor/dev_rawpart (dk_mountroot) are not used: the console is attached directly (consinit.rs) and there is no disk; APERTURE, MTRR and the <machine/conf.h> drivers are not configured; M9d: cdevsw 73 is pf (cdev_pf_init); M10a: sd 4 (bdev_disk_init) and 13 (cdev_disk_init), NSD 1 (scsi/sd.rs); M13: cd 6 (bdev_disk_init) and 15 (cdev_disk_init), NCD 1 (scsi/cd.rs); M10c: vnd 14 (bdev_disk_init) and 41 (cdev_disk_init), NVND 4 (dev/vnd.rs); M10f: cdevsw 79 is bio (cdev_bio_init, NBIO 1; dev/bio.rs) M10d: cdevsw 92 is cdev_fuse_init(NFUSE, fuse) under feature fuse (cnotdef without it).; M12: cdevsw 61 is usb (cdev_usb_init: usbopen, usbclose, usbioctl); M12: cdevsw 42 is audio (cdev_audio_init: open, close, read, write, ioctl, kqfilter); M14: cdevsw 90 is diskmap (cdev_disk_init(1, diskmap), dev/diskmap.rs); M13: cdevsw 12 is wsdisplay (cdev_wsdisplay_init, NWSDISPLAY 1: wsdisplayopen .. wsdisplaykqfilter, dev/wscons/wsdisplay.rs); M13 (wskbd): wskbd 67 and wsmux 69 (cdev_mouse_init, NWSKBD/NWSMUX 1); M16d: cdevsw 45 is random (cdev_random_init(1, random): randomopen .. randomkqfilter, dev/rnd.rs)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/consinit.rs"
-lz = ["sys/arch/amd64/amd64/consinit.rs"]
-status = "inherited"
-notes = "C is empty (init_x86_64 ran cninit); without constab/cninit this attaches com(4) at CONADDR directly, once; M8: cn_rx_intr_establish is gone: com0 at isa0 (com_isa.c) establishes the console's interrupt and attaches its tty"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/copy.rs"
 lz = ["sys/arch/amd64/amd64/copy.rs"]
 status = "inherited"
@@ -1631,7 +1625,8 @@ notes = "N10.3.2: the six port instructions and their six string forms as safe c
 rust = "sys/hal/arch/amd64/include/proc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/proc.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.1: md_regs and md_flags are relaxed atomics, so the record is Send and Sync without an unsafe impl (1 unsafe less)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/psl.rs"
@@ -52571,3 +52566,113 @@ crate = "kernel"
 lz = ["sys/dev/ic/comreg.rs", "sys/dev/ic/ns16550reg.rs"]
 status = "redesigned"
 notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
+
+[[module]]
+rust = "sys/kernel/base/amd64/boot.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: boot(9) and dumpconf, visible gaps until N10.4.14 and N10.4.10: boot says so and stops the machine; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/base/amd64/machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
+status = "redesigned"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; what comes after is a visible gap by step; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/base/bootinfo.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: getbootinfo's walk of boot(8)'s argument list as a checked iterator over bytes (BootArgs), and the console it names (com_console), apart from what the machine does with each record; host tests; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/ddb/amd64/interface.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/db_interface.rs", "sys/arch/amd64/amd64/db_trace.rs"]
+status = "redesigned"
+notes = "N10.4.1: ddb's registers and db_enter; the debugger's machine half is N10.4.3's, a visible gap; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/ddb/amd64/machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/include/db_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: db_machdep.h: the registers of a trap as DbRegs, the breakpoint and the instructions ddb steps over; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/ddb/amd64/trace.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/db_trace.rs"]
+status = "redesigned"
+notes = "N10.4.1: the stack trace, a visible gap until N10.4.3; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: the names acpi(4) needs of its machine, visible gaps until N10.4.5; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/acpipci.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/pci/acpipci.rs", "sys/arch/amd64/pci/pci_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.1: the names acpi(4) needs of the machine's PCI, visible gaps until N10.4.9; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/autoconf.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/autoconf.rs"]
+status = "redesigned"
+notes = "N10.4.1: cpu_configure and diskconf, visible gaps until N10.4.4 and N10.4.10; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/conf.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/conf.rs"]
+status = "redesigned"
+notes = "N10.4.1: swapdev; the device switches are a visible gap until N10.4.4; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/cpu.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/intr.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/intr.rs"]
+status = "redesigned"
+notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap until N10.4.7; the frozen file keeps the rest"
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/ioconf.rs"
+crate = "kernel"
+reason = "N10.4.1: the table config(8) would write for amd64, mainbus0's row alone; each step of N10.4 adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/mainbus.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/mainbus.rs"]
+status = "redesigned"
+notes = "N10.4.1: mainbus(4)'s driver; its attach is a visible gap until N10.4.4; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/mem.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/mem.rs"]
+status = "redesigned"
+notes = "N10.4.1: the token by which /dev/mem will reach the kernel's memory; the device is N10.4.4's; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/trap/amd64.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/trap.rs"]
+status = "redesigned"
+notes = "N10.4.1: amd64's half of the kernel's door for a trap from user mode: begin and svc over hal's tokens; usertrap is a visible gap until N10.4.11; the frozen file keeps the rest"

@@ -16,8 +16,7 @@
  */
 
 /*
- * Copyright (c) 1998
- *	Matthias Drochner.  All rights reserved.
+ * Copyright (c) 1994, 1995 Charles M. Hannum.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -27,6 +26,11 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *	This product includes software developed by Charles Hannum.
+ * 4. The name of the author may not be used to endorse or promote products
+ *    derived from this software without specific prior written permission.
  *
  * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
  * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
@@ -38,51 +42,33 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
  */
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64 `consinit()`: `arch/amd64/amd64/consinit.c`.
+//! amd64's device switch: which driver each device number is.
 //!
-//! Upstream: sys/arch/amd64/amd64/consinit.c @ 3ce1f3f79392
-//!
-//! Status: `wip`. The console's receive interrupt is `com_isa`'s since M8 (`isa0 at
-//! mainbus0`, `com0 at isa?`).
+//! Upstream: sys/arch/amd64/amd64/conf.c @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/amd64/conf.rs@e8249449d905
 //!
 //! ## Deviations
-//! - In C the function is empty: `init_x86_64` already ran `cninit()`, the `constab[]` probe
-//!   loop of `dev/cons.c`, which picks the best of the consoles `conf.c` lists (`pc`, `com`).
-//!   `constab` and `cninit` are not ported yet, so this attaches `com(4)` at `CONADDR` directly,
-//!   once, with the defaults `comcnprobe`/`comcninit` would use. The machine code that reads the
-//!   bootloader's console description (`comconsrate` and friends) arrives with M4.
+//! - N10.4.1 has no table yet: [`conf_init`] says so on the console and registers none, so a
+//!   device number opened before N10.4.4 is `panic(9)`'s, not another driver's.
+//!
+//! ## Redesign
+//! - The tables are the kernel's, registered in its device switch, as arm64's
+//!   (`kernel::fs::spec`).
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use sysdefs::base::types::{Dev, makedev};
 
-use crate::arch::amd64::amd64::bus_space::X86_BUS_SPACE_IO;
-use crate::dev::ic::com::{COMCONSCFLAG, COMCONSRATE, comcnattach};
-use crate::dev::ic::comreg::{COM_FREQ, CONADDR};
+use crate::base::prf::unported;
 
-/// `consinit`: attaches the console, once.
-pub fn consinit() {
-    static CALLED: AtomicBool = AtomicBool::new(false);
+/// `swapdev`: a fake device, used only inside the kernel to get to `swstrategy`.
+pub const SWAPDEV: Dev = makedev(1, 0);
 
-    if CALLED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    // SAFETY: CONADDR is COM1 of the PC platform, which QEMU's q35 provides, and nothing
-    // else drives it. TODO(M4): take the console from the bootloader/ACPI description.
-    let attached = unsafe {
-        comcnattach(
-            X86_BUS_SPACE_IO,
-            CONADDR,
-            COMCONSRATE.load(Ordering::Relaxed),
-            COM_FREQ,
-            COMCONSCFLAG.load(Ordering::Relaxed),
-        )
-    };
-    // A failure leaves the kernel without a console, which is also what the C's silent
-    // `cninit` does when no constab entry probes; there is nowhere to report it.
-    let _ = attached;
+/// Registers `cdevsw[]` and `bdevsw[]`; whether it did.
+pub fn conf_init() -> bool {
+    let _ = unported!("amd64 gap N10.4.4: cdevsw[] and bdevsw[]");
+    false
 }
 /* </CODE> */

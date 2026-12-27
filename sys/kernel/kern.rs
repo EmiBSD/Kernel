@@ -461,7 +461,7 @@ impl FileGlue for Kern {
 /// The machine's slot is a thread's first member: `ci_curproc` names both (`hal::cpu::thread`).
 const _: () = assert!(core::mem::offset_of!(Thread<Kern>, machine) == 0);
 /// `procpl`'s item is a [`Thread`] and nothing else, of this size on the machine. N9.10: 1176 ->
-/// 1192; N9.8a: 1192 -> 1168.
+/// 1192; N9.8a: 1192 -> 1168. amd64's waits for its pcb, whole at N10.4.6.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 const _: () = assert!(
     size_of::<Thread<Kern>>() == 1168,

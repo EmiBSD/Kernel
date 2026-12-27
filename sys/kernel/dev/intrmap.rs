@@ -68,9 +68,9 @@
 //! ## Deviations
 //! - `__HAVE_CPU_TOPOLOGY` (both machines define it): `ci_smt_id` is 0 for every CPU of
 //!   arm64, which declares the member (`arch/arm64/include/cpu.h:131-134`) and never assigns
-//!   it (`arch/arm64/arm64/cpu.c`), so the set is every attached CPU; amd64's CPUID topology
-//!   (`arch/amd64/amd64/identcpu.c:882-914`) is N10's, whose cpu driver gives `smt_id` its
-//!   answer.
+//!   it (`arch/arm64/arm64/cpu.c`), so the set is every attached CPU; the answer is each
+//!   machine's cpu driver's (`smt_id`), amd64's from its CPUID topology
+//!   (`arch/amd64/amd64/identcpu.c:882-914`, N10.4.5).
 //! - `intrmap_cpu` answers the CPU's number (`ci_cpuid`), what a transport establishes on; a
 //!   legacy driver finds the `cpu_info` by number (`bsd`'s `cpu_info_by_number`).
 //! - `1 << (fls(nintrs) - 1)` (`libkern/fls.c`) is `1 << nintrs.ilog2()`; `nintrs` is never
@@ -166,6 +166,8 @@ static INTRMAP: Rwlocked<IntrmapState> = Rwlocked::new(
 /// The machine as the walk reads it: `ncpus` and `CPU_INFO_FOREACH`.
 #[cfg(not(test))]
 mod machine {
+    use crate::dev::machine::cpu::smt_id;
+
     /// `ncpus`: the attached CPUs. A CPU attaches as the unit of its number, in order
     /// (mainbus attaches them first), so one past the highest number is their count.
     pub(super) fn ncpus() -> usize {
@@ -178,11 +180,6 @@ mod machine {
         hal::cpu::cores()
             .filter(|c| smt_id(c) == 0)
             .map(|c| c.number() as u32)
-    }
-
-    /// `ci->ci_smt_id`: 0 on arm64 (declared, never assigned: the module's deviations).
-    fn smt_id(_c: &hal::cpu::CpuCore) -> u32 {
-        0
     }
 }
 

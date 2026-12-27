@@ -1,0 +1,170 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Mach Operating System
+ * Copyright (c) 1991,1990 Carnegie Mellon University
+ * All Rights Reserved.
+ *
+ * Permission to use, copy, modify and distribute this software and its
+ * documentation is hereby granted, provided that both the copyright
+ * notice and this permission notice appear in all copies of the
+ * software, derivative works or modified versions, and any portions
+ * thereof, and that both notices appear in supporting documentation.
+ *
+ * CARNEGIE MELLON ALLOWS FREE USE OF THIS SOFTWARE IN ITS "AS IS"
+ * CONDITION.  CARNEGIE MELLON DISCLAIMS ANY LIABILITY OF ANY KIND FOR
+ * ANY DAMAGES WHATSOEVER RESULTING FROM THE USE OF THIS SOFTWARE.
+ *
+ * Carnegie Mellon requests users of this software to return to
+ *
+ *  Software Distribution Coordinator  or  Software.Distribution@CS.CMU.EDU
+ *  School of Computer Science
+ *  Carnegie Mellon University
+ *  Pittsburgh PA 15213-3890
+ *
+ * any improvements or extensions that they make and grant Carnegie the
+ * rights to redistribute these changes.
+ *
+ *	db_interface.c,v 2.4 1991/02/05 17:11:13 mrt (CMU)
+ */
+
+/*
+ * Mach Operating System
+ * Copyright (c) 1991,1990 Carnegie Mellon University
+ * All Rights Reserved.
+ *
+ * Permission to use, copy, modify and distribute this software and its
+ * documentation is hereby granted, provided that both the copyright
+ * notice and this permission notice appear in all copies of the
+ * software, derivative works or modified versions, and any portions
+ * thereof, and that both notices appear in supporting documentation.
+ *
+ * CARNEGIE MELLON ALLOWS FREE USE OF THIS SOFTWARE IN ITS "AS IS"
+ * CONDITION.  CARNEGIE MELLON DISCLAIMS ANY LIABILITY OF ANY KIND FOR
+ * ANY DAMAGES WHATSOEVER RESULTING FROM THE USE OF THIS SOFTWARE.
+ *
+ * Carnegie Mellon requests users of this software to return to
+ *
+ *  Software Distribution Coordinator  or  Software.Distribution@CS.CMU.EDU
+ *  School of Computer Science
+ *  Carnegie Mellon University
+ *  Pittsburgh PA 15213-3890
+ *
+ * any improvements or extensions that they make and grant Carnegie the
+ * rights to redistribute these changes.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! Interface to the debugger: `arch/amd64/amd64/db_interface.c`, with the registers' table of
+//! `db_trace.c`.
+//!
+//! Upstream: sys/arch/amd64/amd64/db_interface.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/db_trace.c @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/amd64/db_interface.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/db_trace.rs@e8249449d905
+//!
+//! ## Deviations
+//! - N10.4.1 has the registers and the commands' table. The entry from a trap (`db_ktrap`) and
+//!   the interrupt that stops the other CPUs are a `panic(9)` that names its step (N10.4.3,
+//!   N10.4.15).
+//! - Of `db_machine_command_table[]`, `machine sysregs` (N10.4.3) and `machine acpi` (N10.4.5)
+//!   have no row yet: ddb answers that there is no such command.
+//!
+//! ## Redesign
+//! - As arm64's: `ddb_regs` is a member of the debugger's state, a register is a variable of
+//!   its own, and `db_ktrap` is the one method of `hal`'s `Debugger` ([`KernDebugger`]).
+
+use hal::cpu::trap::{Debugger, Trapframe, breakpoint};
+
+use super::machdep::{DbExpr, Reg};
+use crate::assert::kpanic;
+use crate::ddb::command::DbRow;
+use crate::ddb::cpus::{db_cpuinfo_cmd, db_ddbproc_cmd, db_startproc_cmd, db_stopproc_cmd};
+use crate::ddb::var::Ddb;
+use crate::ddb::variables::{DbVar, DbVariable};
+
+/// The kernel debugger, as `hal`'s trap code enters it (`hal::cpu::trap::install_debugger`).
+pub struct KernDebugger;
+
+/// A machine register as a debugger variable: the registers the debugger was entered with.
+impl DbVariable for Reg {
+    fn get(&self, ddb: &Ddb) -> DbExpr {
+        ddb.with(|s| *s.regs.reg(*self))
+    }
+
+    fn set(&self, ddb: &Ddb, value: DbExpr) {
+        ddb.with(|s| *s.regs.reg(*self) = value);
+    }
+}
+
+/// A row of [`DB_REGS`].
+const fn reg(name: &'static str, reg: &'static Reg) -> DbVar {
+    DbVar { name, var: reg }
+}
+
+/// `db_regs[]` (db_trace.c:48): the registers of `ddb_regs` as debugger variables.
+pub static DB_REGS: [DbVar; 20] = [
+    reg("rdi", &Reg::Rdi),
+    reg("rsi", &Reg::Rsi),
+    reg("rbp", &Reg::Rbp),
+    reg("rbx", &Reg::Rbx),
+    reg("rdx", &Reg::Rdx),
+    reg("rcx", &Reg::Rcx),
+    reg("rax", &Reg::Rax),
+    reg("r8", &Reg::R8),
+    reg("r9", &Reg::R9),
+    reg("r10", &Reg::R10),
+    reg("r11", &Reg::R11),
+    reg("r12", &Reg::R12),
+    reg("r13", &Reg::R13),
+    reg("r14", &Reg::R14),
+    reg("r15", &Reg::R15),
+    reg("rip", &Reg::Rip),
+    reg("cs", &Reg::Cs),
+    reg("rflags", &Reg::Rflags),
+    reg("rsp", &Reg::Rsp),
+    reg("ss", &Reg::Ss),
+];
+
+/// `db_machine_command_table[]`: the `machine` commands (see the module's deviations).
+pub const DB_MACHINE_COMMAND_TABLE: &[DbRow] = &[
+    DbRow::new("cpuinfo", 0, &db_cpuinfo_cmd),
+    DbRow::new("startcpu", 0, &db_startproc_cmd),
+    DbRow::new("stopcpu", 0, &db_stopproc_cmd),
+    DbRow::new("ddbcpu", 0, &db_ddbproc_cmd),
+];
+
+impl Debugger for KernDebugger {
+    fn ktrap(&self, _kind: i32, _frame: &mut Trapframe) -> bool {
+        kpanic(format_args!("amd64 gap N10.4.3: db_ktrap"))
+    }
+}
+
+/// `db_enter`: enters the debugger with a breakpoint, which the trap code hands to `db_ktrap`.
+/// In its caller's frame: ddb's stack trace starts at who entered it.
+#[inline(always)]
+pub fn db_enter() {
+    breakpoint();
+}
+
+/// `x86_send_ipi(ci, X86_IPI_DDB)`: asks `cpu` to enter the debugger ([`crate::ddb::cpus`]).
+pub(in crate::ddb) fn db_send_ipi(_cpu: usize) {
+    kpanic(format_args!("amd64 gap N10.4.15: X86_IPI_DDB"))
+}
+/* </CODE> */

@@ -30,6 +30,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::cpufunc;
 use super::pio::{inb, outb};
+use crate::assert::hal_panic;
 
 /// The port xtask gives the device (`-device isa-debug-exit,iobase=0xf4,iosize=0x04`).
 const ISA_DEBUG_EXIT_PORT: u16 = 0xf4;
@@ -69,6 +70,28 @@ fn put(b: u8) {
 /// The console works, on this port or another.
 pub(crate) fn close_early_line() {
     CLOSED.store(true, Ordering::Relaxed);
+}
+
+/// The first word of the self-check's window (`hal::cpu::qemu::TlbWindow::read`).
+pub(crate) fn read_window(va: usize) -> u32 {
+    hal_panic(format_args!(
+        "amd64 gap N10.4.2: the self-test's read at {va:#x}"
+    ))
+}
+
+/// The same window's first word written (`TlbWindow::write`).
+pub(crate) fn write_window(va: usize, word: u32) {
+    hal_panic(format_args!(
+        "amd64 gap N10.4.2: the self-test's write of {word:#x} at {va:#x}"
+    ))
+}
+
+/// The self-tests' load of a kernel address (`hal::cpu::qemu::{phys_word, fault_read}`), which
+/// may fault: it waits for the trap that serves one.
+pub(crate) fn probe_word(va: usize) -> Option<u64> {
+    hal_panic(format_args!(
+        "amd64 gap N10.4.3: the self-tests' load at {va:#x}"
+    ))
 }
 
 /// Ends the emulator, whose process exits with `status`: an odd number, the only ones the device

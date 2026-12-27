@@ -141,11 +141,10 @@
 //!   false: the machine never suspends, so it never resumes (LZ's deviation, kept).
 //!
 //! ## Redesign
-//! - `reboot` ends in the machine's `boot(9)`: on the arm64 target the kernel's own
-//!   (`kernel::base::boot::boot`, N7.boot9), called directly; elsewhere through the
-//!   `MachineBoot` bridge (bridges.toml), which the arm64 target does not compile and which
-//!   nothing registers since N9.0.4: it waits for amd64's `boot` at N10, and on the host
-//!   `reboot` ends in `machine_boot`'s `panic(9)`. LZ called
+//! - `reboot` ends in the machine's `boot(9)`: on a machine the kernel's own
+//!   (`kernel::base::boot::boot`, N7.boot9 and N10.4.1), called directly; on the host, where
+//!   nothing boots, through the `MachineBoot` bridge (bridges.toml), which nothing registers
+//!   since N9.0.4: `reboot` ends there in `machine_boot`'s `panic(9)`. LZ called
 //!   its machine trait's `boot` directly. `reboot` is generic over the process glue for
 //!   the kernel's `boot`'s `vfs_shutdown(curproc)`.
 //! - `rebooting` is read by the kernel crate here ([`rebooting`]), not through `SysInfo`.
@@ -184,11 +183,11 @@ use core::convert::Infallible;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(not(target_os = "none"))]
 use hal::bridges::AlreadyRegistered;
 use hal::cpu::intr::IPL_HIGH;
 use hal::sync::mutex::Mutexed;
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(not(target_os = "none"))]
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::reboot::RB_NOSYNC;
@@ -216,9 +215,9 @@ pub static COLD: AtomicBool = AtomicBool::new(true);
 /// there).
 pub static BOOTHOWTO: AtomicI32 = AtomicI32::new(0);
 
-/// The machine's `boot(9)`, registered once (not on the arm64 target, whose `boot` is the
-/// kernel's).
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+/// The machine's `boot(9)`, registered once: the host's alone, since a machine's is the
+/// kernel's.
+#[cfg(not(target_os = "none"))]
 static MACHINE_BOOT: OnceStatic<&'static dyn MachineBoot> = OnceStatic::new();
 
 /// `cpuresetfn`: the function `boot(9)` calls to reset the machine, `None` until a driver
@@ -233,18 +232,16 @@ static POWERDOWNFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 /// first [`powerbutton_event`].
 static POWERDOWN_TASK: Task = Task::unset();
 
-/// The machine's `boot(9)` where it is not the kernel's yet (amd64's, until N10): the sync,
-/// the halt, power-down or reset `howto` asks for. Nothing implements it since N9.0.4:
-/// amd64's will. The arm64 target compiles none: its
-/// `boot` is the kernel's (N7.boot9).
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+/// The machine's `boot(9)` where there is no machine, the host: the sync, the halt, power-down
+/// or reset `howto` asks for. Nothing implements it since N9.0.4; no kernel image compiles it.
+#[cfg(not(target_os = "none"))]
 pub trait MachineBoot: Sync {
     /// `boot(howto)`: never returns.
     fn boot(&self, howto: i32) -> !;
 }
 
 /// Registers the machine's `boot(9)`, once; a second call keeps the first and names it.
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(not(target_os = "none"))]
 pub fn install_machine_boot(imp: &'static dyn MachineBoot) -> Result<(), AlreadyRegistered> {
     MACHINE_BOOT
         .set(imp)
@@ -291,16 +288,16 @@ pub fn rebooting() -> bool {
 /// `reboot`: stops the clock bookkeeping, marks the system going down and hands over to the
 /// machine's `boot(9)` with the `RB_*` flags `howto` (`<sys/reboot.h>`).
 pub fn reboot<G: ProcGlue>(howto: i32) -> ! {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     let boot: fn(i32) -> ! = super::boot::boot::<G>;
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let boot: fn(i32) -> ! = machine_boot;
     reboot_flagging(howto, &REBOOTING, boot)
 }
 
 /// The machine's `boot(9)` through the `MachineBoot` bridge, or `panic(9)` before one is
 /// registered.
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+#[cfg(not(target_os = "none"))]
 fn machine_boot(howto: i32) -> ! {
     match MACHINE_BOOT.get() {
         Some(m) => m.boot(howto),

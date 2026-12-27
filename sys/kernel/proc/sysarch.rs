@@ -61,27 +61,26 @@
 //! LZ: sys/arch/arm64/arm64/sys_machdep.rs@0925b8a94390
 //!
 //! arm64 has no operation: the C's `switch` on `op` has only its `default`, so every `op` is
-//! `EINVAL` and `parms` is never read. A pledged process is refused first, before `op` is
-//! looked at, through `pledge_fail(p, EINVAL, 0)`: no promise allows `sysarch` past that
+//! `EINVAL` and `parms` is never read. amd64 has one, `AMD64_IOPL`, in its machine's file
+//! (`base::machine::machdep::sysarch`). A pledged process is refused first, before `op` is looked at, through `pledge_fail(p, EINVAL, 0)`: no promise allows `sysarch` past that
 //! point, and the "prot_exec" promise that lets the call reach this function at all is
 //! `mi_syscall`'s test, before the call (`kernel::api::proc::sysarch`).
 //!
 //! ## Deviations
-//! - None. `KTRACE` (not ported) is `pledge_fail`'s.
+//! - `AMD64_IOPL` (`amd64_iopl`: `suser`, the securelevel test, the `copyin` of
+//!   `struct amd64_iopl_args`, `PSL_IOPL` in the trap frame) is a gap until N10.4.11: it is
+//!   refused, `ENOSYS`, and the console says so.
+//! - `KTRACE` (not ported) is `pledge_fail`'s.
 //!
 //! ## Redesign
 //! - Into the kernel crate (an `lz-sync` of LZ's port): generic over the process glue instead
 //!   of `bsd`'s `Proc`, and the arguments typed (`op`, `parms` as an address) instead of
 //!   `SysArgs`.
-//! - No `match` on `op`: LZ kept the C's one-arm `switch` under a clippy allow; the one
-//!   answer is written as such.
+//! - No `match` on `op`: LZ kept the C's one-arm `switch` under a clippy allow. amd64's `switch`
+//!   is a function of its machine's.
 //! - LZ's `MachineSysarch` trait, its `machine::sys_sysarch` entry and its host double are
 //!   not taken: the C links one `sys_sysarch` by name, not through a table, and the pledge
-//!   test is the same text in both machines' C, so it is written once here, naming no
-//!   architecture. amd64's `AMD64_IOPL` arm (`amd64_iopl`: `suser`, the securelevel test,
-//!   the copyin of `struct amd64_iopl_args`, `PSL_IOPL` in the trap frame) is N10's
-//!   (decision 44): LZ's amd64 file is kept frozen, not compiled, in
-//!   `sys/arch/amd64/amd64/sys_machdep.rs`.
+//!   test is the same text in both machines' C, so it is written once here.
 
 use core::sync::atomic::Ordering;
 
@@ -92,13 +91,21 @@ use crate::proc::pledge::pledge_fail;
 use crate::proc::{ProcGlue, Thread};
 
 /// `sys_sysarch` (`sys_machdep.c`): the machine-dependent operations of `sysarch(2)`. A
-/// pledged process is refused through `pledge_fail` before `op` is looked at; arm64 has no
-/// operation, so every `op` is `EINVAL` and `parms` is never read.
-pub fn sys_sysarch<G: ProcGlue>(p: &Thread<G>, _op: i32, _parms: usize) -> Result<(), Errno> {
+/// pledged process is refused through `pledge_fail` before `op` is looked at; an `op` that the
+/// machine does not have is `EINVAL`, and `parms` is not read for it.
+pub fn sys_sysarch<G: ProcGlue>(p: &Thread<G>, op: i32, _parms: usize) -> Result<(), Errno> {
     if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
         return Err(pledge_fail(p, Errno::EINVAL, 0));
     }
-    Err(Errno::EINVAL)
+    #[cfg(target_arch = "x86_64")]
+    let r = crate::base::machine::machdep::sysarch(op);
+    // arm64 has no operation.
+    #[cfg(not(target_arch = "x86_64"))]
+    let r = {
+        let _ = op;
+        Err(Errno::EINVAL)
+    };
+    r
 }
 /* </CODE> */
 

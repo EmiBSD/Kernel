@@ -211,6 +211,8 @@ const ROUTE: i32 = PF_ROUTE as i32;
 const LLINFO: i32 = RTF_LLINFO as i32;
 
 /// The names of `<machine/cpu.h>` that `pledge_sysctl` knows, this machine's.
+#[cfg(target_arch = "x86_64")]
+const MACHDEP: MachdepNames = sysdefs::proc::machdep::amd64::NAMES;
 #[cfg(target_arch = "aarch64")]
 const MACHDEP: MachdepNames = sysdefs::proc::machdep::arm64::NAMES;
 
