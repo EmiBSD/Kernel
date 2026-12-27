@@ -176,7 +176,7 @@ rust = "sys/hal/arch/amd64/pmap/backend.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs", "sys/arch/amd64/include/pmap.rs"]
 status = "redesigned"
-notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6"
+notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::NORMAL_PDES"
@@ -1353,7 +1353,7 @@ rust = "sys/hal/arch/amd64/boot.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the landing between start.S and kernel_start: boot(8)'s words and argument list, which getbootinfo reads through LoaderArgs; the frozen machdep.rs keeps the rest"
+notes = "N10.4.1: the landing between start.S and kernel_start: boot(8)'s words and argument list, which getbootinfo reads through LoaderArgs; the frozen machdep.rs keeps the rest; N10.4.2: the loader's memory (direct_map, read_phys), the end of the bootstrap tables"
 
 [[module]]
 rust = "sys/hal/arch/amd64/cpu.rs"
@@ -1454,7 +1454,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/qemu.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code"
+notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/sig.rs"
@@ -7377,11 +7377,11 @@ rust = "sys/hal/mem/randomdata.rs"
 crate = "hal"
 lz = ["sys/dev/rnd.rs", "sys/kern/init_main.rs"]
 status = "redesigned"
-notes = "N7.13 (F1-F3, the user, 2026-12-19): the boot loader's random data in the image, out of bsd's dev/rnd.rs and kern/init_main.rs: entropy_pool0 (ENTROPY_POOL0, [AtomicU32; 2048]), rs_buf0 (RS_BUF0, [AtomicU8; 1024]) and __guard_local (GUARD_LOCAL, AtomicI64, export_name __guard_local) in .openbsd.randomdata, private, atomics so no volatile read is needed; pool_seed, rs_seed, guard_filled, clear_seeds (_rs_clearseed of both seeds: atomic stores through the direct map's view of each page, alias, where the C maps a temporary km_alloc page; panics _rs_clearseed on a page with no frame or outside the direct map, LZ's deviation) and text_sample (the words below etext from the pmap's record of the image, KernelImage::text_end in arm64's IMAGE[3], kernel_text, read as bytes: OPENBSD_BUGS row 29 kept); 6 unsafe (3 link_section, 1 export_name, alias, read_text); host: no section, alias the identity, text_sample false"
+notes = "N7.13 (F1-F3, the user, 2026-12-19): the boot loader's random data in the image, out of bsd's dev/rnd.rs and kern/init_main.rs: entropy_pool0 (ENTROPY_POOL0, [AtomicU32; 2048]), rs_buf0 (RS_BUF0, [AtomicU8; 1024]) and __guard_local (GUARD_LOCAL, AtomicI64, export_name __guard_local) in .openbsd.randomdata, private, atomics so no volatile read is needed; pool_seed, rs_seed, guard_filled, clear_seeds (_rs_clearseed of both seeds: atomic stores through the direct map's view of each page, alias, where the C maps a temporary km_alloc page; panics _rs_clearseed on a page with no frame or outside the direct map, LZ's deviation) and text_sample (the words below etext from the pmap's record of the image, KernelImage::text_end in arm64's IMAGE[3], kernel_text, read as bytes: OPENBSD_BUGS row 29 kept); 6 unsafe (3 link_section, 1 export_name, alias, read_text); host: no section, alias the identity, text_sample false; N10.4.2: amd64's seeds, read-only in the direct map too, are cleared through a page of kernel space the caller gives (KernelMapper::clear_seeds), as the C"
 [[module.fn]]
 lz = "sys/dev/rnd.rs::_rs_clearseed"
-native = ["clear_seeds"]
-kind = "renamed"
+native = ["clear_seeds", "KernelMapper::clear_seeds", "sys/kernel/vm/km.rs::clear_boot_seeds"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/dev/rnd.rs"

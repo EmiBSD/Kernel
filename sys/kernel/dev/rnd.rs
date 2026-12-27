@@ -134,9 +134,9 @@
 //!   unchecked, through a `u_int32_t *` that is misaligned when the text ends off a word
 //!   boundary: OPENBSD_BUGS row 29); on a machine whose pmap keeps no record of its
 //!   image (the host) none is mixed.
-//! - The wipe of the boot seed (`_rs_clearseed`) is `hal::mem::randomdata::clear_seeds`, with
-//!   its deviations (a page with no mapping panics; the direct map's view instead of a
-//!   temporary mapping).
+//! - The wipe of the boot seed (`_rs_clearseed`) is `vm::km::clear_boot_seeds`, over
+//!   `hal::mem::randomdata` with its deviations (a page with no mapping panics; on arm64 the
+//!   direct map's view instead of a temporary mapping).
 //! - While `rnd_cold`, `enqueue_randomness` stirs through `rnd_init`, which takes the
 //!   generator's lock: a caller holding it would deadlock in C and panics here
 //!   ("locking against myself"); none does (`RS` is a leaf, and `extract_entropy` feeds the
@@ -897,7 +897,7 @@ pub fn random_start(goodseed: bool) {
         ));
     }
 
-    randomdata::clear_seeds();
+    crate::vm::km::clear_boot_seeds();
 
     // Message buffer may contain data from previous boot
     if let Some(h) = msgbuf_header(Buf::Msgbuf) {

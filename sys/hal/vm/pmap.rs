@@ -842,8 +842,9 @@ pub trait PhysPages: Sync {
     fn loaded(&self, pa: Paddr) -> bool;
 }
 
-/// The kernel image, for a machine whose pmap maps it by section and translates its addresses
-/// (arm64's `pmap_map_stolen` and `pmap_extract` of the image outside the direct map).
+/// The kernel image: arm64's pmap maps it by section and translates its addresses
+/// (`pmap_map_stolen`, and `pmap_extract` of the image outside the direct map), and both machines'
+/// keep where its text and its frames are.
 #[derive(Clone, Copy, Debug)]
 pub struct KernelImage {
     /// The image's first virtual address, where its text starts (`__text_start`,
@@ -869,11 +870,15 @@ pub struct KernelImage {
 pub struct BootstrapParams {
     /// The direct map's first address (`PMAP_DIRECT_BASE`: `locore0`'s `DIRECT_BASE`).
     pub direct_base: Vaddr,
-    /// Its end (`PMAP_DIRECT_END`).
+    /// Its end (`PMAP_DIRECT_END`). On amd64 the end of the memory in it, up to which the bootstrap
+    /// maps what `start.S` did not (`pmap_bootstrap`'s `max_pa`).
     pub direct_end: Vaddr,
     /// The first free physical page (amd64's `first_avail` argument).
     pub first_avail: Paddr,
-    /// The kernel image (arm64; `None` elsewhere).
+    /// The end of the free memory that `first_avail` is in: where the direct map's tables go.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pub free_end: Paddr,
+    /// The kernel image (`None` on the host).
     pub image: Option<KernelImage>,
 }
 
@@ -1162,11 +1167,9 @@ pub(crate) trait PmapBackend {
     fn fault_fixup(pmap: &Pmap, va: Vaddr, ftype: VmProt) -> bool;
     /// [`Pmap::is_current`].
     fn is_current(pmap: &Pmap) -> bool;
-    /// [`kernel_text`]: the image's text as the bootstrap recorded it, `None` on a machine
-    /// that keeps no record of its image (the host, amd64 until N10) or before the bootstrap.
-    fn kernel_text() -> Option<(Vaddr, Vaddr)> {
-        None
-    }
+    /// [`kernel_text`]: the image's text as the bootstrap recorded it, `None` before it and on the
+    /// host, which has no image.
+    fn kernel_text() -> Option<(Vaddr, Vaddr)>;
 }
 
 /// `pmap_kernel()`: the kernel's pmap.

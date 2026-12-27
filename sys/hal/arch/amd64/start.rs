@@ -92,8 +92,11 @@ const PROC0_PTP1_OFF: usize = PROC0_PTP2_OFF + TABLE_L3_ENTRIES * PAGE_SIZE;
 const PROC0_DMP3_OFF: usize = PROC0_PTP1_OFF + TABLE_L2_ENTRIES * PAGE_SIZE;
 /// `PROC0_DMP2_OFF`: the direct map's level-2 pages (4 GB of 2 MB pages).
 const PROC0_DMP2_OFF: usize = PROC0_DMP3_OFF + NDML3_ENTRIES * PAGE_SIZE;
-/// The pages after the tables: the C's early PTE pages and SEV-ES GHCB.
-pub(super) const SPARE_PAGES: usize = 5;
+/// The pages after the tables that `start` zeroes and maps with them, as the C's `TABLESIZE`: two
+/// for SEV-ES's GHCB and the three of `early_pte_pages`, efifb's. Nothing here uses them:
+/// `first_avail` is before them, so they are free memory from the landing on, which the kernel's
+/// own window still shows after the tables, read-write and never executable.
+const SPARE_PAGES: usize = 5;
 /// `TABLESIZE`: the bootstrap tables and the spare pages after them.
 const TABLESIZE: usize = (NKL4_KIMG_ENTRIES
     + TABLE_L3_ENTRIES

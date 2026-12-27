@@ -453,5 +453,9 @@ impl PmapBackend for Backend {
     fn in_kernel_image(_pa: Paddr) -> bool {
         false
     }
+
+    fn kernel_text() -> Option<(Vaddr, Vaddr)> {
+        None
+    }
 }
 /* </CODE> */

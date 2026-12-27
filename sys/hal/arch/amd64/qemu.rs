@@ -26,11 +26,15 @@
 //! ## Redesign
 //! - The status is `hal::cpu::qemu`'s number; LZ took its enum through the machine's contract.
 
+use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::cpufunc;
 use super::pio::{inb, outb};
 use crate::assert::hal_panic;
+use crate::cpu::qemu::probe_allowed;
+use crate::vm::pmap::direct_unmap;
+use sysdefs::base::types::Vaddr;
 
 /// The port xtask gives the device (`-device isa-debug-exit,iobase=0xf4,iosize=0x04`).
 const ISA_DEBUG_EXIT_PORT: u16 = 0xf4;
@@ -72,26 +76,87 @@ pub(crate) fn close_early_line() {
     CLOSED.store(true, Ordering::Relaxed);
 }
 
-/// The first word of the self-check's window (`hal::cpu::qemu::TlbWindow::read`).
+/// The first word at `va`, a page `hal::cpu::qemu::TlbWindow` keeps mapped (the self-check's
+/// window), read once through its translation (an `asm!` load the compiler cannot merge with
+/// another).
 pub(crate) fn read_window(va: usize) -> u32 {
-    hal_panic(format_args!(
-        "amd64 gap N10.4.2: the self-test's read at {va:#x}"
-    ))
+    let v: u32;
+    // SAFETY: `va` is a `TlbWindow`'s: its `new` mapped it, read-write, to one of two pages of
+    // kernel memory that live for ever (leaked slices of `AtomicU32`, initialised), its `remap`
+    // replaces the entry in one store, and only its drop, which owns the value and so has not run
+    // while this `&TlbWindow` read runs, removes it through the object. A holder of the kernel's
+    // `KernelMapper` token could remove the page directly, or enter another there: the token's
+    // contract is that its holder maps only addresses it owns, and this one is the window's alone
+    // (`kernel::vm::km::tlb_window` reserved it and never gives it back). Were it removed, the
+    // load would fault and read nothing. `va` is page-aligned (checked by `new`), so the word is
+    // aligned and inside the page: an aligned `mov` of four bytes is atomic, so a concurrent
+    // atomic store into the slice is no data race. It only reads (`readonly`), uses no stack and
+    // leaves the flags alone.
+    unsafe {
+        asm!(
+            "mov {v:e}, dword ptr [{a}]",
+            a = in(reg) va,
+            v = out(reg) v,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    v
 }
 
-/// The same window's first word written (`TlbWindow::write`).
+/// `word` stored as the first word at `va`, a page `hal::cpu::qemu::TlbWindow` keeps mapped
+/// read-write, through its translation (an `asm!` store, as [`read_window`]'s load).
 pub(crate) fn write_window(va: usize, word: u32) {
-    hal_panic(format_args!(
-        "amd64 gap N10.4.2: the self-test's write of {word:#x} at {va:#x}"
-    ))
+    // SAFETY: `va` is a `TlbWindow`'s, so what [`read_window`] says of it holds: a page-aligned
+    // address, the window's alone by the token's contract, that `new` mapped read-write and only
+    // the drop removes, which cannot run while this call borrows the value. So the store lands in
+    // one of the two pages `new` was given: leaked slices of `AtomicU32`, memory that is shared,
+    // lives for ever and holds integers, so no reference claims that it does not change and every
+    // bit pattern is a value of it. An aligned `mov` of four bytes is atomic, a relaxed store to
+    // the slice's first element, so it races with no atomic access to the slice. The instruction
+    // uses no stack and leaves the flags alone; the compiler is told nothing about memory (neither
+    // `readonly` nor `nomem`), so it keeps no copy of the page across it.
+    unsafe {
+        asm!(
+            "mov dword ptr [{a}], {v:e}",
+            a = in(reg) va,
+            v = in(reg) word,
+            options(nostack, preserves_flags),
+        );
+    }
 }
 
-/// The self-tests' load of a kernel address (`hal::cpu::qemu::{phys_word, fault_read}`), which
-/// may fault: it waits for the trap that serves one.
+/// The eight bytes at `va`, read by one load instruction, for `hal::cpu::qemu`'s `phys_word` and
+/// `fault_read`. `None` when `va` is not a multiple of eight. `phys_word`'s are in the direct map,
+/// where no load faults; `fault_read`'s are not mapped, and wait for the trap that serves one.
 pub(crate) fn probe_word(va: usize) -> Option<u64> {
-    hal_panic(format_args!(
-        "amd64 gap N10.4.3: the self-tests' load at {va:#x}"
-    ))
+    if !probe_allowed(Vaddr::new(va)) {
+        return None;
+    }
+    if direct_unmap(Vaddr::new(va)).is_none() {
+        hal_panic(format_args!(
+            "amd64 gap N10.4.3: the self-tests' load at {va:#x}"
+        ));
+    }
+    let v: u64;
+    // SAFETY: the load is the machine's, not a Rust access: it makes no reference, asserts nothing
+    // about the bytes' type or initialisation, and what it returns is only a number. `va` is in the
+    // direct map (checked above), which `start.S` and the bootstrap mapped and nothing unmaps, and
+    // the whole word is, since a page's end is a multiple of eight: it does not fault. An aligned
+    // `mov` of eight bytes is atomic, so a store to the word by another CPU, or by code that holds
+    // a `&mut` to it, gives the old or the new word and nothing else. The caller asks for managed
+    // pages alone (`kernel::selftest::mem`'s `read_phys`); for one that does not, a hole of a
+    // gigabyte that has memory answers whatever the bus gives, still a number. It writes nothing
+    // (`readonly`; without `pure`, so it is made even if the value goes unused), uses no stack and
+    // leaves the flags alone.
+    unsafe {
+        asm!(
+            "mov {v}, qword ptr [{a}]",
+            a = in(reg) va,
+            v = out(reg) v,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    Some(v)
 }
 
 /// Ends the emulator, whose process exits with `status`: an odd number, the only ones the device

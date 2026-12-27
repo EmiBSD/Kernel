@@ -1806,6 +1806,30 @@ fn dma_alloc_in(nommu: bool, sz: usize, kp: &KmemPaMode, wait: bool) -> Option<V
     Some(sva)
 }
 
+/// `_rs_clearseed` of both boot seeds (`hal::mem::randomdata`), whose pages the image maps
+/// read-only: arm64 zeroes them through the direct map; amd64, whose direct map has them read-only
+/// too, through a page of kernel space, as the C.
+pub fn clear_boot_seeds() {
+    #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+    hal::mem::randomdata::clear_seeds();
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    {
+        let Some(va) = km_alloc(PAGE_SIZE, &KV_ANY, &KP_NONE, &KD_WAITOK) else {
+            kpanic(format_args!("_rs_clearseed"));
+        };
+        token().clear_seeds(va);
+        km_free(va, PAGE_SIZE, &KV_ANY, &KP_NONE);
+    }
+}
+
+/// `pmap_prealloc_lowmem_ptps`: the page tables of the first 2 MB, in the three free pages from
+/// `pages` on, below 640 KB; the other processors start through them (`mptramp.S`). The boot's
+/// one caller, amd64's `init_x86_64`, gives nobody else those pages.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub fn prealloc_lowmem_ptps(pages: Paddr) {
+    token().prealloc_lowmem_ptps(pages);
+}
+
 /// The self-check's window (feature `qemu`, `kernel::dev::arm64::cpu`): a page of
 /// `kernel_map` with nothing mapped (`km_alloc(PAGE_SIZE, &kv_any, &kp_none, &kd_waitok)`)
 /// that `hal` maps, through the token, to `old`'s page and on `remap` to `new`'s (two pages

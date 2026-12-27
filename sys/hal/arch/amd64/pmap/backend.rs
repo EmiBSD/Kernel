@@ -156,6 +156,14 @@
 //! wait.
 //!
 //! ## Deviations
+//! - The direct map has every gigabyte that has memory whole, each with its own level-2 page,
+//!   however much memory there is (OPENBSD_BUGS 1535). A page-table page is made only where there is
+//!   none, so the first four gigabytes keep `start.S`'s, and only in memory that the loader calls
+//!   free (OPENBSD_BUGS 1536).
+//! - The bootstrap maps no page of the kernel's window: the message buffer is seen through the
+//!   direct map, as the C's `cpu_startup` sees it in the end, and the interrupt table's pages and
+//!   the page of `lo32` are their steps' (N10.4.3, N10.4.15). Protection keys (`CR4_PKE`), like
+//!   PCID, are N10.7's.
 //! - PCID is off; `cpu_meltdown` is not configured (no `pm_pdir_intel`); vmm's nested pmaps are
 //!   not configured.
 //! - The PDP of a user pmap comes from the page provider rather than `pmap_pdp_pool`
@@ -206,17 +214,18 @@
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
+use super::super::boot::started;
 use super::super::include::pte::{
-    NBPD_L2, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
+    NBPD_L2, NBPD_L3, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
 use super::super::include::vmparam::{
     VM_MAX_ADDRESS, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
 };
 use super::layout::{
-    L2_BASE, L3_BASE, L4_BASE, NKPTP_INITIALIZER, NKPTPMAX_INITIALIZER, NTOPLEVEL_PDES,
-    PDIR_SLOT_PTE, PG_PMAP_WC, PG_PVLIST, PG_W, PMAP_EFI, PMAP_NOCACHE, PMAP_NOCRYPT, PMAP_PA_MASK,
-    PMAP_WC, PTE_BASE, PTP_LEVELS, PTP_SHIFTS, pl_i, pl_pi, pmap_valid_entry, protection_code,
-    va_sign_neg,
+    L2_BASE, L3_BASE, L4_BASE, NDML2_ENTRIES, NKPTP_INITIALIZER, NKPTPMAX_INITIALIZER, NPDPG,
+    NTOPLEVEL_PDES, PDIR_SLOT_PTE, PG_PMAP_WC, PG_PVLIST, PG_W, PMAP_EFI, PMAP_NOCACHE,
+    PMAP_NOCRYPT, PMAP_PA_MASK, PMAP_WC, PTE_BASE, PTP_LEVELS, PTP_SHIFTS, direct_map_gigabytes,
+    direct_map_tables, pl_i, pl_pi, pmap_valid_entry, protection_code, va_sign_neg,
 };
 use super::tables::{
     PG_XO, PMAP_PG_WC, copy_frame, direct_map, direct_unmap, entry, entry_pa, find_pte_from, frame,
@@ -397,6 +406,10 @@ static PMAP_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static USER_PMAP_CREATED: AtomicBool = AtomicBool::new(false);
 /// `virtual_avail`: the first free kernel virtual address.
 static VIRTUAL_AVAIL: AtomicUsize = AtomicUsize::new(0);
+/// The kernel's text, `[start, end)`, at the addresses it runs at.
+static KERNEL_TEXT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+/// The frames of the kernel's image, its symbols and its first page tables, `[start, end)`.
+static KERNEL_FRAMES: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 /// `pmap_maxkvaddr`: how far the kernel page tables reach.
 static PMAP_MAXKVADDR: AtomicUsize = AtomicUsize::new(VM_MIN_KERNEL_ADDRESS);
 /// `nkptp[]`: how many page-table pages the kernel has at each level.
@@ -1290,6 +1303,61 @@ pub fn find_pte(va: Vaddr) -> (usize, u64) {
     (level, entry(table, offs).load(Ordering::Relaxed))
 }
 
+/// The rest of the direct map (`pmap_bootstrap`): `start.S` mapped the first 4 GB, and here every
+/// other gigabyte that has memory is mapped, read-write and never executable, in 2 MB pages. The
+/// tables are made in `[p.first_avail, p.free_end)`, seen through the first 4 GB. The first free
+/// page after them. Panics when the direct map is not where `start` made it, or that memory is not
+/// free or is too little: every table is read and written through it.
+fn map_direct_rest(root: Paddr, p: &BootstrapParams) -> Paddr {
+    let base = p.direct_base.as_usize();
+    let first = p.first_avail.as_usize();
+    let mapped = NDML2_ENTRIES * NBPD_L3;
+    let after = match started() {
+        Some((made, after)) if made == p.direct_base => after,
+        _ => hal_panic(format_args!("pmap_bootstrap: no direct map at {base:#x}")),
+    };
+    set_direct_map(base, mapped);
+
+    let gigs = direct_map_gigabytes(p.direct_end.as_usize().wrapping_sub(base));
+    let tables = direct_map_tables(gigs);
+    let end = tables
+        .checked_mul(PAGE_SIZE)
+        .and_then(|len| first.checked_add(len));
+    let room = p.free_end.as_usize().min(mapped);
+    if tables != 0
+        && (!first.is_multiple_of(PAGE_SIZE) || after > first || end.is_none_or(|end| end > room))
+    {
+        hal_panic(format_args!(
+            "pmap_bootstrap: no free memory for the direct map at {first:#x}"
+        ));
+    }
+
+    let mut next = first;
+    let mut new_table = || {
+        let pa = Paddr::new(next);
+        next += PAGE_SIZE;
+        zero_frame(pa);
+        pa
+    };
+    let table = PG_RW | PG_V | PG_U | PG_M | pg_nx() | pg_crypt();
+    let page = table | PG_PS | pg_g_kern();
+    for gig in NDML2_ENTRIES..gigs {
+        let pa = gig * NBPD_L3;
+        let top = entry(root, pl_pi(base + pa, PTP_LEVELS));
+        if gig % NPDPG == 0 {
+            top.store(new_table().as_usize() as u64 | table, Ordering::Release);
+        }
+        let l2 = new_table();
+        for (i, e) in frame(l2).iter().enumerate() {
+            e.store((pa + i * NBPD_L2) as u64 | page, Ordering::Relaxed);
+        }
+        entry(entry_pa(top.load(Ordering::Relaxed)), gig % NPDPG)
+            .store(l2.as_usize() as u64 | table, Ordering::Release);
+    }
+    set_direct_map(base, gigs * NBPD_L3);
+    Paddr::new(next)
+}
+
 impl KernelMapper {
     /// `pmap_prealloc_lowmem_ptps`: the PTPs that map the first 2 MB in the kernel pmap, taken
     /// from the low pages at `first_avail` (three: levels 3, 2 and 1), so that the trampoline
@@ -1338,9 +1406,8 @@ impl PmapBackend for Backend {
 
     /// `pmap_bootstrap`: get the system in a state where it can run with VM properly enabled
     /// (called before `main()`): the kernel pmap adopts `start.S`'s PML4, whose recursive slot is
-    /// checked. Allocates nothing.
+    /// checked, and the direct map gets the memory above 4 GB.
     fn bootstrap(p: &BootstrapParams) -> (Paddr, Vaddr) {
-        set_direct_map(p.direct_base, p.direct_end);
         // The boundary of the managed kernel virtual address space: the first free KVA.
         let kva_start = VM_MIN_KERNEL_ADDRESS;
         VIRTUAL_AVAIL.store(kva_start, Ordering::Relaxed);
@@ -1348,6 +1415,7 @@ impl PmapBackend for Backend {
         // now we init the kernel's pmap
         let kpm = &KERNEL_PMAP;
         let pdirpa = Paddr::new(rcr3() as usize & PMAP_PA_MASK);
+        let first_avail = map_direct_rest(pdirpa, p);
         kpm.md
             .root
             .store(pdirpa.as_usize() as u64, Ordering::Release);
@@ -1365,7 +1433,19 @@ impl PmapBackend for Backend {
         }
         tlbflush();
 
-        (p.first_avail, Vaddr::new(kva_start))
+        let Some(image) = p.image else {
+            hal_panic(format_args!("pmap_bootstrap: no kernel image"));
+        };
+        let record = |of: &[AtomicUsize; 2], start: usize, end: usize| {
+            of[0].store(start, Ordering::Relaxed);
+            of[1].store(end, Ordering::Relaxed);
+        };
+        let (start, text_end) = (image.start.as_usize(), image.text_end.as_usize());
+        record(&KERNEL_TEXT, start, text_end);
+        let frames = start.wrapping_add(image.phys_off);
+        record(&KERNEL_FRAMES, frames, first_avail.as_usize());
+
+        (first_avail, Vaddr::new(kva_start))
     }
 
     /// `pmap_init`: the pv entries' pool (the C's `pmap_bootstrap` makes it with the pmap
@@ -1681,11 +1761,10 @@ impl PmapBackend for Backend {
         mfence();
     }
 
-    /// `pmap_steal_memory`'s `start` and `end` answers.
+    /// `pmap_steal_memory`'s `start` and `end` answers: what is stolen is seen through the direct
+    /// map, so the window is whole still.
     fn stolen_bounds() -> (Vaddr, Vaddr) {
-        hal_panic(format_args!(
-            "amd64 gap N10.4.2: pmap_steal_memory's bounds"
-        ))
+        Self::virtual_space()
     }
 
     /// No such step: `start.S` took the identity map away as soon as the kernel ran at its own
@@ -1710,9 +1789,14 @@ impl PmapBackend for Backend {
     }
 
     fn in_kernel_image(pa: Paddr) -> bool {
-        hal_panic(format_args!(
-            "amd64 gap N10.4.5: is {pa:?} the kernel's image"
-        ))
+        let [start, end] = &KERNEL_FRAMES;
+        (start.load(Ordering::Relaxed)..end.load(Ordering::Relaxed)).contains(&pa.as_usize())
+    }
+
+    fn kernel_text() -> Option<(Vaddr, Vaddr)> {
+        let [start, end] = &KERNEL_TEXT;
+        let start = start.load(Ordering::Relaxed);
+        (start != 0).then(|| (Vaddr::new(start), Vaddr::new(end.load(Ordering::Relaxed))))
     }
 
     /// `pcb_cr3`: the root's physical address (PCID off: `cr3_pcid_proc` is 0).

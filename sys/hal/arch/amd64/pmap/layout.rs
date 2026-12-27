@@ -419,6 +419,26 @@ pub const fn protection_code(prot: VmProt, pg_nx: u64, pg_xo: u64) -> u64 {
     }
 }
 
+/// How many gigabytes the direct map has for memory that ends at `end` (`pmap_bootstrap`'s
+/// `ndmpdp`, over all its slots): whole ones, never fewer than `start.S` maps nor more than
+/// [`DIRECT_MAP_SIZE`].
+pub const fn direct_map_gigabytes(end: usize) -> usize {
+    let gigs = end.div_ceil(NBPD_L3);
+    if gigs < NDML2_ENTRIES {
+        NDML2_ENTRIES
+    } else if gigs > DIRECT_MAP_PML4_SLOTS * NPDPG {
+        DIRECT_MAP_PML4_SLOTS * NPDPG
+    } else {
+        gigs
+    }
+}
+
+/// The page-table pages a direct map of `gigs` gigabytes has beside `start.S`'s: a level-2 one
+/// for each gigabyte past its four, a level-3 one for each slot past its first.
+pub const fn direct_map_tables(gigs: usize) -> usize {
+    gigs - NDML2_ENTRIES + gigs.div_ceil(NPDPG) - NDML3_ENTRIES
+}
+
 // The managed kernel window is one PML4 slot, `L4_SLOT_KERN`: `NKL4_MAX_ENTRIES` is 1.
 const _: () = assert!(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS == NBPD_L4);
 const _: () = assert!(pl_i(VM_MIN_KERNEL_ADDRESS, PTP_LEVELS) == L4_SLOT_KERN);
@@ -482,6 +502,30 @@ mod tests {
         );
         // Without NX the machine cannot refuse execution: no code carries the bit.
         assert!((0..8).all(|p| protection_code(p, 0, 0) & PG_NX == 0));
+    }
+
+    #[test]
+    fn the_direct_map_has_every_gigabyte_with_memory() {
+        const G: usize = 1 << 30;
+        // (the memory's end, gigabytes mapped, new page-table pages)
+        for (end, gigs, tables) in [
+            (0, 4, 0),
+            (256 << 20, 4, 0),
+            (4 * G, 4, 0),
+            // One byte into a gigabyte maps it.
+            (4 * G + 1, 5, 1),
+            (8 * G, 8, 4),
+            // The first slot is full; the next needs its own level-3 page.
+            (512 * G, 512, 508),
+            // One page into a gigabyte maps it whole there too (OPENBSD_BUGS 1535).
+            (512 * G + 4096, 513, 510),
+            (513 * G, 513, 510),
+            (DIRECT_MAP_SIZE, 2048, 2044 + 3),
+            (usize::MAX, 2048, 2044 + 3),
+        ] {
+            assert_eq!(direct_map_gigabytes(end), gigs, "{end:#x}");
+            assert_eq!(direct_map_tables(gigs), tables, "{end:#x}");
+        }
     }
 
     #[test]
