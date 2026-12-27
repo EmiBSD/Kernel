@@ -157,12 +157,56 @@ pub(crate) mod word {
 ///     let _never_called = |p| -> T { T::input(p) };
 /// }
 /// ```
+///
+/// A range keeps its layout, as a [`Reg`] does: that a layout is a value of another type whose
+/// `SIZE` is larger does not make its range one of the other's (mismatched types):
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use hal::dev::{mmio::RegBlock, pio::PortIo};
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl RegBlock for Sub {
+///     const SIZE: usize = 8;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl RegBlock for Sup {
+///     const SIZE: usize = 0x1_0000;
+/// }
+/// fn layout(l: Sub) -> Sup {
+///     l
+/// }
+/// fn same(m: PortIo<Sub>) -> PortIo<Sub> {
+///     m
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+/// use hal::dev::{mmio::RegBlock, pio::PortIo};
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl RegBlock for Sub {
+///     const SIZE: usize = 8;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl RegBlock for Sup {
+///     const SIZE: usize = 0x1_0000;
+/// }
+/// fn other(m: PortIo<Sub>) -> PortIo<Sup> {
+///     m
+/// }
+/// ```
 pub struct PortIo<R: RegBlock> {
     /// The first port.
     base: u16,
     /// How many ports; `base + len` is at most [`PORT_SPACE_SIZE`] and `len` at least `R::SIZE`.
     len: u32,
-    _layout: PhantomData<fn() -> R>,
+    /// Invariant in `R`: `len` is at least this layout's `SIZE`, and [`Reg`] says why that is
+    /// not another's.
+    _layout: PhantomData<fn(R) -> R>,
 }
 
 impl<R: RegBlock> PortIo<R> {
@@ -307,6 +351,20 @@ pub(crate) mod tests {
 
     /// The space for a test: the token itself is the process's, taken by one test below.
     pub(crate) const SPACE: PortSpace = PortSpace(());
+
+    #[test]
+    fn a_range_goes_between_threads_whatever_its_layout() {
+        fn shared<T: Send + Sync>() {}
+        // A layout that is neither: the marker holds none.
+        struct Here(#[allow(dead_code, reason = "a layout is never made")] *const u8);
+        impl RegBlock for Here {
+            const SIZE: usize = 1;
+        }
+        shared::<PortIo<Here>>();
+        shared::<crate::dev::mmio::Mmio<Here>>();
+        shared::<Reg<Here, u8>>();
+        shared::<crate::dev::regs::BusRegs<Here>>();
+    }
 
     #[test]
     fn the_port_space_is_taken_once() {

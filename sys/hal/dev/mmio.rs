@@ -178,9 +178,57 @@ impl RegBlock for Untyped {
 }
 
 /// A register of layout `R`, `T` wide, at a fixed offset of the block.
+///
+/// A register is of its own layout for good. Two layouts may be one type but for a lifetime, the
+/// first a subtype of the second, and each have a `SIZE` of its own; the offset was checked against
+/// one of them ([`Reg::new`]) and is not checked again. So the marker takes `R` and gives it, which
+/// makes the type invariant in it, as those of [`Mmio`] and of a range of ports
+/// (`hal::dev::pio::PortIo`) are. Such a layout is itself a value of the other type:
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use hal::dev::mmio::{Mmio, Reg, RegBlock};
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl RegBlock for Sub {
+///     const SIZE: usize = 0x1_0000;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl RegBlock for Sup {
+///     const SIZE: usize = 8;
+/// }
+/// fn layout(l: Sub) -> Sup {
+///     l
+/// }
+/// fn same(r: Reg<Sub, u32>) -> Reg<Sub, u32> {
+///     r
+/// }
+/// ```
+///
+/// and its register is not (mismatched types):
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+/// use hal::dev::mmio::{Mmio, Reg, RegBlock};
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl RegBlock for Sub {
+///     const SIZE: usize = 0x1_0000;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl RegBlock for Sup {
+///     const SIZE: usize = 8;
+/// }
+/// fn other(r: Reg<Sub, u32>) -> Reg<Sup, u32> {
+///     r
+/// }
+/// ```
 pub struct Reg<R: RegBlock, T: MmioWord> {
     off: usize,
-    _layout: PhantomData<fn() -> (R, T)>,
+    /// Invariant in `R` (and `T`): the offset is inside this layout's `SIZE`, no other's.
+    _layout: PhantomData<fn(R, T) -> (R, T)>,
 }
 
 impl<R: RegBlock, T: MmioWord> Reg<R, T> {
@@ -279,6 +327,48 @@ pub enum DevCache {
 /// [`KernelMapper::unmap_device`], so every access lies inside a live mapping of device
 /// frames. `Send` and `Sync` by its fields: every access is one volatile load or store of
 /// memory outside every Rust allocation, which threads may make at once (as the C's CPUs do).
+///
+/// A mapping keeps its layout, as a [`Reg`] does: that a layout is a value of another type
+/// whose `SIZE` is larger does not make its mapping one of the other's (mismatched types):
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use hal::dev::mmio::{Mmio, RegBlock};
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl RegBlock for Sub {
+///     const SIZE: usize = 8;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl RegBlock for Sup {
+///     const SIZE: usize = 0x1_0000;
+/// }
+/// fn layout(l: Sub) -> Sup {
+///     l
+/// }
+/// fn same(m: Mmio<Sub>) -> Mmio<Sub> {
+///     m
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+/// use hal::dev::mmio::{Mmio, RegBlock};
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl RegBlock for Sub {
+///     const SIZE: usize = 8;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl RegBlock for Sup {
+///     const SIZE: usize = 0x1_0000;
+/// }
+/// fn other(m: Mmio<Sub>) -> Mmio<Sup> {
+///     m
+/// }
+/// ```
 pub struct Mmio<R: RegBlock> {
     /// The block's first byte: the mapping plus the block's offset in its first page (the
     /// direct map's address on a machine without an MMU, the host double).
@@ -289,7 +379,9 @@ pub struct Mmio<R: RegBlock> {
     va: Vaddr,
     /// The mapping's length, whole pages.
     size: usize,
-    _layout: PhantomData<fn() -> R>,
+    /// Invariant in `R`: the mapping is as long as this layout's `SIZE`, and [`Reg`] says why
+    /// that is not another's.
+    _layout: PhantomData<fn(R) -> R>,
 }
 
 impl<R: RegBlock> Mmio<R> {
