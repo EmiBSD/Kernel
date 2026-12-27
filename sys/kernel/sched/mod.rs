@@ -288,7 +288,7 @@
 //!
 //! `cold || panicstr` is the process glue's answer (`ProcGlue::cold`), which a test chooses;
 //! a CPU is asked by its number, and the machine's part
-//! (the kick, the idle loop's masking, the topology) is `kernel::dev::arm64::cpu`'s, called
+//! (the kick, the idle loop's masking, the topology) is `kernel::dev::machine::cpu`'s, called
 //! by name. `smr_idle` is `hal::sync::smr::idle` since N6.0, called directly (the glue's
 //! `smr_idle` hook is gone), and the idle thread each CPU gets is named to `hal::sync::smr` for
 //! `smr_cpu_is_idle` (`hal::sync::smr::set_idle_thread`).
@@ -891,7 +891,7 @@ pub fn cpu_is_primary(n: usize) -> bool {
 #[inline]
 pub fn cpu_is_running(n: usize) -> bool {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    let running = crate::dev::arm64::cpu::is_running(n);
+    let running = crate::dev::machine::cpu::is_running(n);
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
     let running = n < MAXCPUS;
     running
@@ -901,7 +901,7 @@ pub fn cpu_is_running(n: usize) -> bool {
 #[inline]
 fn cputype(n: usize) -> i32 {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    let t = crate::dev::arm64::cpu::cputype(n);
+    let t = crate::dev::machine::cpu::cputype(n);
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
     let (_, t) = (n, 0);
     t
@@ -911,7 +911,7 @@ fn cputype(n: usize) -> i32 {
 #[inline]
 pub(crate) fn cpu_unidle(n: usize) {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    crate::dev::arm64::cpu::cpu_unidle(n);
+    crate::dev::machine::cpu::cpu_unidle(n);
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
     let _ = n; // a host CPU sleeps for a moment and looks again
 }
@@ -922,7 +922,7 @@ fn need_resched(h: &SchedHold, n: usize) {
     let runs = core_of(n).is_some_and(|c| hal::cpu::thread::need_resched(h, c));
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     if runs {
-        crate::dev::arm64::cpu::cpu_kick(n);
+        crate::dev::machine::cpu::cpu_kick(n);
     }
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
     let _ = runs;
@@ -932,14 +932,14 @@ fn need_resched(h: &SchedHold, n: usize) {
 #[inline]
 fn cpu_idle_enter() {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    crate::dev::arm64::cpu::cpu_idle_enter();
+    crate::dev::machine::cpu::cpu_idle_enter();
 }
 
 /// `cpu_idle_leave()`.
 #[inline]
 fn cpu_idle_leave() {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    crate::dev::arm64::cpu::cpu_idle_leave();
+    crate::dev::machine::cpu::cpu_idle_leave();
 }
 
 /// The address of `p`, compared, never followed.
@@ -2108,7 +2108,7 @@ pub fn preempt<G: ProcGlue>() {
 #[inline]
 pub(crate) fn switched_in() {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
 }
 
 /// Whether the running CPU's scheduler asks its thread to give the CPU up

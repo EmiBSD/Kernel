@@ -208,7 +208,7 @@ use super::amltypes::*;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
 use crate::base::sysctl::hw_vendor;
-use crate::dev::arm64::acpi_machdep::{acpi_acquire_glk, acpi_release_glk};
+use crate::dev::machine::acpi_machdep::{acpi_acquire_glk, acpi_release_glk};
 use crate::dev::pci::pcireg::{
     PCI_CLASS_BRIDGE, PCI_CLASS_REG, PCI_SUBCLASS_BRIDGE_PCI, pci_class, pci_subclass,
 };

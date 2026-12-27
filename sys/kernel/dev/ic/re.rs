@@ -213,8 +213,6 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
 use crate::base::sysctl::{hw_prod, hw_vendor};
 use crate::base::task::{SYSTQ, Task, task_add};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::arm64::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::{DevRef, M_DEVBUF};
 #[allow(
@@ -222,6 +220,8 @@ use crate::dev::device::{DevRef, M_DEVBUF};
     reason = "rtl81x9reg.h's registers, bits and accessors, named as the C names them"
 )]
 use crate::dev::ic::rtl81x9reg::*;
+#[cfg(target_arch = "aarch64")]
+use crate::dev::machine::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
 use crate::dev::mii::mii::{
     BMCR_ISO, BMCR_LOOP, MII_ANAR, MII_ANER, MII_ANLPAR, MII_BMCR, MII_BMSR, MII_PHYIDR1,
     MII_PHYIDR2, mii_attach, mii_detach, mii_down, mii_mediachg, mii_pollstat, mii_tick,

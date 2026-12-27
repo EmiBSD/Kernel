@@ -1901,7 +1901,7 @@ mod tests {
         let _g = setup();
         let ok = "selftest: bus_dma ok (4 maps, 4 pages at ";
         let before = testutil::printf_count_here(ok);
-        bus_dma_selftest(&crate::dev::arm64::bus_dma::MAINBUS_DMA_TAG);
+        bus_dma_selftest(&crate::dev::machine::bus_dma::MAINBUS_DMA_TAG);
         // The host double models no page contents (`hal`'s host `zero_page`), so the one
         // check it cannot pass is the memory's zeroing, which the boot's run makes.
         let failed = testutil::printf_count_here("selftest: bus_dma FAILED");

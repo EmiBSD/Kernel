@@ -98,10 +98,10 @@ use crate::assert::kpanic;
 use crate::base::prf::{Str, printf, unported};
 use crate::base::reboot::powerbutton_event;
 use crate::base::sysctl::LID_ACTION;
-use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable};
 use crate::dev::fdt::simplefb::simplefb_burn;
 use crate::dev::intr::IntrHandler;
+use crate::dev::machine::fdt::{Fdt, FdtArgs};
 use crate::dev::ofw::fdt::{
     OF_child, OF_getpropint, OF_is_compatible, OF_peer, fdt_node_property, of_fdt_node,
 };
@@ -446,7 +446,7 @@ mod tests {
     use hal::mem::malloc::M_NOWAIT;
 
     use super::*;
-    use crate::dev::arm64::fdt::FdtBus;
+    use crate::dev::machine::fdt::FdtBus;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
     use crate::dev::ofw::ofw_gpio::{GpioController, gpio_controller_register};

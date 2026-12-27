@@ -1201,7 +1201,7 @@ pub(crate) mod tests {
     // fake glue. Every test gets its own drivers and rows (the state lives in them), under the
     // page system's lock (the tree is a global). The machine is the process's one glue
     // (`config_init` keeps the first), so the buses' tests reach it too: `setup_root` and
-    // `add_row` (`kernel::dev::arm64::mainbus`'s, over its native rows).
+    // `add_row` (`kernel::dev::machine::mainbus`'s, over its native rows).
 
     use std::boxed::Box;
     use std::string::String;

@@ -91,12 +91,12 @@ use crate::dev::acpi::acpi::{
 use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
 use crate::dev::acpi::amltypes::{AmlValue, NodeId};
 use crate::dev::acpi::dsdt::aml_evalname;
-use crate::dev::arm64::acpi_machdep::acpi_intr_establish;
-use crate::dev::arm64::intr::IntrHandle;
 use crate::dev::device::{
     DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::intr::IntrHandler;
+use crate::dev::machine::acpi_machdep::acpi_intr_establish;
+use crate::dev::machine::intr::IntrHandle;
 
 /// `acpige_hids[]`.
 pub const ACPIGE_HIDS: [&str; 1] = ["ACPI0013"];

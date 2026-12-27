@@ -106,7 +106,7 @@
 //!   on arm64 (libkern's byte loop): that row's "before" is not the target's.
 //!
 //! The kernel's DMA tag's rows (N7.11c, decision 43: `bus_dmamap_sync` and the loads are on
-//! every I/O path), over mainbus0's tag (`kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG`, not
+//! every I/O path), over mainbus0's tag (`kernel::dev::machine::bus_dma::MAINBUS_DMA_TAG`, not
 //! coherent, so a sync walks its segments). On the host the pmap's direct map answers
 //! `kernel_frame` and the cache operations are empty, so a row measures the tag's own code:
 //! the page lookup and the coalescing test per page of a load, the walk of a sync.
@@ -168,11 +168,11 @@ use hal::dev::fb::FrameBuf;
 use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
-use kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG;
 use kernel::dev::bus_dma::{Dir, FakeDma, FakeDmaTag, MapReq, MbufMap, XsMap};
 use kernel::dev::conf::NotDef;
 use kernel::dev::device::{ConfigRow, DriverOps};
 use kernel::dev::intr::IntrHandler;
+use kernel::dev::machine::bus_dma::MAINBUS_DMA_TAG;
 use kernel::dev::pci::virtio_pci::VirtioPciBench;
 use kernel::dev::pv::if_vio::{
     VIO, VIRTIO_NET_F_CSUM, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, vio_device_use, vio_init,

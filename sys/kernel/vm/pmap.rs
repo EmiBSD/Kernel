@@ -134,7 +134,7 @@ pub fn pmap_activate<G: ProcGlue>(p: &Thread<G>, vm: Option<&Vmspace>) {
         pm.activate();
         if current_pin_of(p).is_some() && !pm.is_current() {
             pm.load(switcher());
-            crate::dev::arm64::cpu::flush_bp();
+            crate::dev::machine::cpu::flush_bp();
         }
     }
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]

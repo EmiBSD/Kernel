@@ -193,8 +193,6 @@ use sysdefs::netinet::ip::Ip;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::arm64::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
 use crate::dev::autoconf::config_defer;
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
 use crate::dev::device::{
@@ -203,6 +201,8 @@ use crate::dev::device::{
 };
 #[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
+#[cfg(target_arch = "aarch64")]
+use crate::dev::machine::intr::{IntrHandle, intr_barrier_target, intr_barrier_wait};
 #[allow(
     clippy::wildcard_imports,
     reason = "if_em_hw.h's registers, bits, MAC types and functions, named as the C names them"

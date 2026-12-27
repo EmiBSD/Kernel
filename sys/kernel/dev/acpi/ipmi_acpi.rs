@@ -83,11 +83,11 @@ use crate::dev::acpi::dsdt::{
     AcpiResource, LR_EXTIRQ, LR_MEM32FIXED, SR_IOPORT, SR_IRQ, aml_crstype, aml_evalinteger,
     aml_evalname, aml_parse_resource,
 };
-use crate::dev::arm64::acpi_machdep::acpi_bus_space_map;
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed};
 use crate::dev::ipmi::{
     IPMI_CD_UNITS, IpmiAttach, IpmiAttachArgs, IpmiCore, ipmi_activate, ipmi_attach_common,
 };
+use crate::dev::machine::acpi_machdep::acpi_bus_space_map;
 
 /// `ipmi_acpi_hids[]`.
 pub const IPMI_ACPI_HIDS: [&str; 1] = [ACPI_DEV_IPMI];

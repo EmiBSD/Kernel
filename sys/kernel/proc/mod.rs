@@ -725,7 +725,7 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// give the host's CPU back instead.
     fn idle_cycle() {
         #[cfg(all(target_os = "none", target_arch = "aarch64"))]
-        crate::dev::arm64::cpu::cpu_idle_cycle();
+        crate::dev::machine::cpu::cpu_idle_cycle();
         #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
         core::hint::spin_loop();
     }

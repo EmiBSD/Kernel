@@ -58,10 +58,10 @@ use hal::user::pod_from_bytes;
 use crate::base::prf::printf;
 use crate::dev::acpi::acpireg::{AcpiMcfg, AcpiMcfgEntry, AcpiTableHeader, MCFG_SIG};
 use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
-use crate::dev::arm64::acpipci::pci_mcfg_init;
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
 };
+use crate::dev::machine::acpipci::pci_mcfg_init;
 
 sysdefs::abi_pod!(AcpiMcfgEntry {
     base_address: u64,

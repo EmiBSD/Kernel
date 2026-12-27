@@ -67,12 +67,12 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
 use crate::dev::ipmi::{
     IPMI_CD_UNITS, IpmiAttach, IpmiAttachArgs, IpmiCore, ipmi_activate, ipmi_attach_common,
 };
 use crate::dev::ipmivar::IPMI_IF_KCS;
+use crate::dev::machine::fdt::{Fdt, FdtArgs, FdtBusRef};
 use crate::dev::ofw::fdt::{OF_getpropint, OF_is_compatible};
 
 /// `ipmi_fdt_ca` with `ipmi_cd`'s constants.

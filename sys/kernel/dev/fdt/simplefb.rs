@@ -73,7 +73,7 @@
 //!   `struct device` first, its `Cell`s, the access cookie and the `ri_hw` back pointer, cast
 //!   back in every accessop; 11 `unsafe`) -> the `DriverOps` of [`SimplefbDriver`]: the
 //!   bus's [`FdtArgs`] read by type, the frame buffer mapped by the bus
-//!   ([`FdtBusRef::map`](crate::dev::arm64::fdt::FdtBusRef::map)) and handed to the kernel's
+//!   ([`FdtBusRef::map`](crate::dev::machine::fdt::FdtBusRef::map)) and handed to the kernel's
 //!   rasops as a [`FrameBuf`]. The softc ([`Simplefb`]) holds a `&'static` [`SimplefbSc`]
 //!   (the rasops info, the screen type and the physical range, leaked once at attach: the
 //!   driver never detaches, as the C's), and `wsdisplay` gets the [`WsDisplay`] of
@@ -99,7 +99,7 @@
 //! - `simplefb_init` returns the layout ([`RasopsCfg`]) or the unknown format; the C fills
 //!   the `rasops_info` and returns the format string, NULL on success.
 //! - N7.14b (U92): `simplefb_ca` is a [`Driver`] on the `Fdt` bus, its `Typed` static the
-//!   machine's (`kernel::dev::arm64::ioconf`); its softc [`Simplefb`] is allocated by `Typed`
+//!   machine's (`kernel::dev::machine::ioconf`); its softc [`Simplefb`] is allocated by `Typed`
 //!   with the C's `M_NOWAIT` and `config_make_softc`'s panic, where the hand-written one slept
 //!   (`M_WAITOK`).
 
@@ -124,11 +124,11 @@ use sysdefs::dev::wscons::io::{
 
 use crate::assert::kpanic;
 use crate::base::prf::{printf, unported};
-use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::autoconf::{config_activate_children, config_found_sm};
 use crate::dev::device::{
     Aux, DV_DULL, DVACT_WAKEUP, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
 };
+use crate::dev::machine::fdt::{Fdt, FdtArgs};
 use crate::dev::ofw::fdt::{FdtReg, OF_getprop, OF_getpropint, OF_is_compatible};
 use crate::dev::rasops::rasops::{
     RI_CENTER, RI_CLEAR, RI_FULLCLEAR, RI_VCONS, RI_WRONLY, RasopsCfg, RasopsInfo,

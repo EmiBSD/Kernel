@@ -250,14 +250,14 @@ use super::dsdt::{
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf, unported};
 use crate::base::reboot::{BOOTHOWTO, COLD};
-use crate::dev::arm64::acpi_machdep::{
+use crate::dev::autoconf::{Print, config_found, config_found_sm};
+use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
+use crate::dev::machine::acpi_machdep::{
     ACPI_PRT, ACPI_SECTWO, PWR_ACTION, acpi_attach_machdep, acpi_bus_space_map,
     acpi_bus_space_unmap, acpi_iommu_device_map, acpi_map, acpi_proc_id_known, acpi_unmap,
 };
-pub use crate::dev::arm64::acpipci::pci_lookup_segment;
-use crate::dev::arm64::cpu::CPU_SUSPENDED;
-use crate::dev::autoconf::{Print, config_found, config_found_sm};
-use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
+pub use crate::dev::machine::acpipci::pci_lookup_segment;
+use crate::dev::machine::cpu::CPU_SUSPENDED;
 use crate::dev::pci::pci::{PCI_DOPM, pci_get_capability, pci_get_powerstate};
 use crate::dev::pci::pcidevs::PCI_VENDOR_INVALID;
 use crate::dev::pci::pcireg::{

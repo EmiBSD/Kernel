@@ -65,10 +65,10 @@ use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::device::{
     DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
+use crate::dev::machine::fdt::{Fdt, FdtArgs};
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::time::{Todr, todr_attach};
 
@@ -217,7 +217,7 @@ mod tests {
     use sysdefs::base::types::Paddr;
 
     use super::*;
-    use crate::dev::arm64::fdt::FdtBus;
+    use crate::dev::machine::fdt::FdtBus;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
     use crate::testutil;

@@ -155,12 +155,12 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::extent::{EX_NOWAIT, Extent};
 use crate::base::prf::{Str, printf};
-use crate::dev::arm64::pci_machdep::pci_msix_table_map;
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found_sm};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass,
     Device, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
+use crate::dev::machine::pci_machdep::pci_msix_table_map;
 use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe};
 use crate::dev::pci::pci_quirks::pci_lookup_quirkdata;
 use crate::dev::pci::pci_subr::pci_devinfo;

@@ -127,19 +127,19 @@ use sysdefs::base::types::Paddr;
 use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_FILLED, EX_NOWAIT, Extent};
 use crate::base::prf::{printf, snprintf};
-use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
-use crate::dev::arm64::intr::{
-    arm_intr_disestablish_fdt, arm_intr_establish_fdt_imap_cpu, arm_intr_establish_fdt_msi_cpu,
-};
-use crate::dev::arm64::pci_machdep::{
-    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix, pci_msi_enable, pci_msix_enable,
-};
 use crate::dev::autoconf::config_found;
 use crate::dev::bus_dma::{DmaMap, MapReq};
 use crate::dev::device::{
     Aux, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::intr::IntrHandler;
+use crate::dev::machine::fdt::{Fdt, FdtArgs, FdtBusRef};
+use crate::dev::machine::intr::{
+    arm_intr_disestablish_fdt, arm_intr_establish_fdt_imap_cpu, arm_intr_establish_fdt_msi_cpu,
+};
+use crate::dev::machine::pci_machdep::{
+    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix, pci_msi_enable, pci_msix_enable,
+};
 use crate::dev::ofw::fdt::{OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible};
 use crate::dev::ofw::ofw_misc::{iommu_device_map_pci, iommu_reserve_region_pci};
 use crate::dev::pci::pci::{PCI_NDOMAINS, pci_requester_id};
@@ -683,8 +683,8 @@ mod tests {
 
     use super::*;
     use crate::base::extent::EXTENT_TEST_LOCK;
-    use crate::dev::arm64::fdt::FdtBus;
     use crate::dev::bus_dma::FakeDmaTag;
+    use crate::dev::machine::fdt::FdtBus;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::dev::ofw::ofw_misc::{Iommu, iommu_device_register};

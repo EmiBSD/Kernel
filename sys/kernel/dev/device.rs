@@ -766,7 +766,7 @@ impl Pdevinit {
 
 /// `ioconf.c`: the tables `config(8)` writes for a machine, with its `nam2blk[]` (the
 /// machine's `autoconf.c`). The machine's are a `static`
-/// (`kernel::dev::arm64::ioconf::IOCONF`); what `boot -c` leaves is another.
+/// (`kernel::dev::machine::ioconf::IOCONF`); what `boot -c` leaves is another.
 #[derive(Clone, Copy)]
 pub struct Ioconf {
     /// `cfdata[]`, in attach order; the first free slot ends it, and a machine's own table has

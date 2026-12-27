@@ -83,9 +83,6 @@ use sysdefs::base::types::{Paddr, makedev};
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::arm64::conf::{SERIAL, SERIAL_MAJOR};
-use crate::dev::arm64::fdt::{Fdt, FdtArgs, FdtBusRef};
-use crate::dev::arm64::intr::arm_intr_establish_fdt;
 use crate::dev::cons::{CN_MIDPRI, cn_entry, cn_register, cn_select};
 use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
 use crate::dev::ic::pluart::{
@@ -93,6 +90,9 @@ use crate::dev::ic::pluart::{
     pluart_intr, pluartcnattach,
 };
 use crate::dev::intr::IntrHandler;
+use crate::dev::machine::conf::{SERIAL, SERIAL_MAJOR};
+use crate::dev::machine::fdt::{Fdt, FdtArgs, FdtBusRef};
+use crate::dev::machine::intr::arm_intr_establish_fdt;
 use crate::dev::ofw::fdt::{FdtNode, OF_getpropint, OF_is_compatible, fdt_get_reg};
 use crate::dev::ofw::ofw_clock::{clock_enable_all, clock_get_frequency};
 use crate::dev::ofw::ofw_pinctrl::pinctrl_byname;
@@ -243,8 +243,8 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::dev::arm64::fdt::FdtBus;
     use crate::dev::ic::pluart::CONS_NODE_LOCK;
+    use crate::dev::machine::fdt::FdtBus;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
     use crate::dev::ofw::fdt::{OF_finddevice, fdt_find_node};
 

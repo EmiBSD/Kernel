@@ -86,4 +86,8 @@ pub mod vnd;
 pub mod watchdog;
 pub mod wscons;
 pub mod wsfont;
+
+/// The machine that is built, by function: what the shared code calls a machine's module by.
+#[cfg(target_arch = "aarch64")]
+pub use self::arm64 as machine;
 /* </CODE> */

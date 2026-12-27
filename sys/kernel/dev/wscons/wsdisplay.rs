@@ -287,7 +287,7 @@
 //!   by type.
 //! - N7.14b (U92, U493): `wsdisplay_ca` is a [`Driver`] on the `wsemuldisplaydev` attribute's
 //!   bus, [`WsEmulDisplayDev`], whose arguments are [`WsDisplayArgs`]; its `Typed` static is
-//!   the machine's (`kernel::dev::arm64::ioconf`). The softc is made in `softc()`: the burner's timeout block
+//!   the machine's (`kernel::dev::machine::ioconf`). The softc is made in `softc()`: the burner's timeout block
 //!   first, `config_make_softc`'s panic when it fails, then `Typed`'s `M_NOWAIT` block, as the
 //!   hand-written `make_softc` did.
 
