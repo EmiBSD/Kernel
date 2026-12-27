@@ -17,16 +17,16 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `cargo xtask abi-headers --arch arm64 [--check]`: the kernel's definitions of the ABI held to
-//! OpenBSD's headers with a C compiler (N9.0.6, decision 74).
+//! `cargo xtask abi-headers --arch arm64|amd64 [--check]`: the kernel's definitions of the ABI held
+//! to OpenBSD's headers with a C compiler (N9.0.6, decision 74; amd64's since N10.1).
 //!
 //! Every fact of the user-visible ABI has two texts: the header in the release's `include/`,
 //! which userland compiles, and a module of `sysdefs` (`sys/lib/sysdefs/`), which the kernel
 //! compiles. The header is the specification. This command reads what each module defines and
 //! its `c_abi!` block (`sys/lib/sysdefs/base/cabi.rs` describes the rows), asks DevTools' clang
 //! for the value of each constant and the layout of each type, and writes the answers as the
-//! `const` assertions of `sys/lib/sysdefs/check/arm64.rs`, a tracked file that every build of
-//! `sysdefs` evaluates. So a slip on the Rust side stops the next `just build`, with no C
+//! `const` assertions of `sys/lib/sysdefs/check/<arch>.rs`, a tracked file that every build of
+//! `sysdefs` for that machine evaluates. So a slip on the Rust side stops the next `just build`, with no C
 //! compiler at hand, and a change of the headers (a pin move) or of the file by hand stops
 //! `--check`, which writes nothing.
 //!
@@ -70,7 +70,18 @@
 //! against its `const fn` (their unit tests are), a field's C type beyond its offset and size,
 //! and the order of the bit-fields within the integer that holds them here.
 //!
-//! arm64 only (decision 44): amd64's run is N10's, over the same rows.
+//! ## Two machines
+//! Each run is one machine's, over the same rows: `--arch` picks clang's target, whose `include/`
+//! is copied, and the file written. What one machine alone has says so by its path
+//! ([`machine_of`]): a module under a directory of the machine's name (`proc/amd64/reg.rs`), or a
+//! constant of an inline module of that name (`amd64::CPU_BIOS` of `proc/machdep.rs`). The other
+//! machine's run leaves it out, and says how much it left out.
+//!
+//! One thing of C's differs between the two and not in ours: plain `char` is unsigned on arm64
+//! and signed on amd64, and a byte of ours is one type for both. So where the compiler's `char`
+//! is signed, a member of plain `char` (an array of them, a pointer to them) is a row `char`,
+//! which takes a byte of ours of either sign; `signed char`, `unsigned char` and every other
+//! integer are held to their sign as on arm64. The run's report counts those rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -80,15 +91,44 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::Result;
+use crate::boot::Arch;
 
 /// The crate whose definitions are checked.
 const SYSDEFS: &str = "sys/lib/sysdefs";
 
-/// The generated file.
-const EXPECTATIONS: &str = "sys/lib/sysdefs/check/arm64.rs";
+/// The generated file of a machine.
+fn expectations_file(arch: Arch) -> String {
+    format!("{SYSDEFS}/check/{}.rs", arch.name())
+}
 
-/// clang's name of the architecture's OpenBSD.
-const TARGET: &str = "aarch64-unknown-openbsd";
+/// clang's name of a machine's OpenBSD.
+fn clang_target(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Amd64 => "x86_64-unknown-openbsd",
+        Arch::Arm64 => "aarch64-unknown-openbsd",
+    }
+}
+
+/// The machine that a path names, of a file or of a name of ours: `proc/amd64/reg.rs`,
+/// `amd64::CPU_BIOS`. What is there is that machine's alone.
+fn machine_of(path: &str) -> Option<Arch> {
+    path.split(['/', ':'])
+        .find_map(|part| Arch::parse(part.trim_end_matches(".rs")).ok())
+}
+
+/// Whether what is at `path` is there for `arch`: every machine's, or its own.
+fn is_for(path: &str, arch: Arch) -> bool {
+    machine_of(path).is_none_or(|m| m == arch)
+}
+
+/// The headers of `<machine/...>` that the modules of one machine alone bind names of, beside
+/// [`REQUIRED`]'s.
+fn required_of(arch: Arch) -> &'static [&'static str] {
+    match arch {
+        Arch::Amd64 => &[],
+        Arch::Arm64 => &[],
+    }
+}
 
 /// The headers the modules of `sysdefs` bind names of. A name that a module of `sysdefs` binds
 /// is defined there alone ([`copies`]), and so is a constant they show a program ([`shown`]). A
@@ -235,9 +275,6 @@ const REQUIRED: &[&str] = &[
 
 /// Where a name of a [`REQUIRED`] header may not be defined again.
 const READERS: &[&str] = &["sys/kernel", "sys/hal", "sys/abi", "sys/entry"];
-
-/// amd64's half of `hal` is frozen until N10 (decision 44).
-const FROZEN: &str = "sys/hal/arch/amd64/";
 
 /// Definitions of [`READERS`] that have the name of a header's and stay: the file, the names and
 /// what they are.
@@ -517,9 +554,12 @@ fn upstream_headers(line: &str) -> Vec<String> {
     files
         .filter_map(|f| f.split(" @").next()?.trim().strip_prefix("sys/"))
         .filter(|p| p.ends_with(".h"))
-        .map(|p| match p.strip_prefix("arch/arm64/include/") {
-            Some(machine) => format!("machine/{machine}"),
-            None => p.to_string(),
+        .map(|p| {
+            let machine = p.strip_prefix("arch/").and_then(|p| p.split_once('/'));
+            match machine.and_then(|(_, p)| p.strip_prefix("include/")) {
+                Some(machine) => format!("machine/{machine}"),
+                None => p.to_string(),
+            }
         })
         .collect()
 }
@@ -560,7 +600,12 @@ fn read_source(text: &str) -> Result<Source> {
             continue;
         }
         src.upstream |= line.starts_with("//! Upstream: ");
-        src.headers.extend(upstream_headers(line));
+        for header in upstream_headers(line) {
+            // Each machine's text of one `<machine/...>` header is one header here.
+            if !src.headers.contains(&header) {
+                src.headers.push(header);
+            }
+        }
         if line.starts_with("//") {
             continue;
         }
@@ -1333,6 +1378,18 @@ fn scan(dir: &Path) -> Result<(Vec<Module>, Vec<Unbound>)> {
     }
 }
 
+/// What of `bound` is there for `arch`.
+fn for_machine(bound: &[Module], arch: Arch) -> Vec<Module> {
+    let mut modules: Vec<Module> = (bound.iter())
+        .filter(|m| is_for(&m.path, arch))
+        .cloned()
+        .collect();
+    for m in &mut modules {
+        m.consts.retain(|k| is_for(&k.name, arch));
+    }
+    modules
+}
+
 /// What is wrong with [`REQUIRED`] against the headers the modules of `sysdefs` name.
 fn required(bound: &[Module], required: &[&str]) -> Vec<String> {
     let named: BTreeSet<&str> = (bound.iter())
@@ -1465,20 +1522,29 @@ fn shown(
 
 /// The definitions of `files` (path and text, code zones only) that repeat a name the modules
 /// bind or a constant the headers show a program (`shown`, with its header), but the `homonyms`,
-/// and the homonyms that name nothing.
+/// and the homonyms that name nothing. It is `arch`'s run: a file of the other machine is not
+/// read, and one of this machine may have the other's names.
 fn copies(
+    arch: Arch,
     bound: &[Module],
     shown: &BTreeMap<String, String>,
     files: &[(String, String)],
     homonyms: &[(&str, &[&str], &str)],
 ) -> Vec<String> {
-    let names = header_names(bound);
+    let of_machine = for_machine(bound, arch);
+    let (every, own) = (header_names(bound), header_names(&of_machine));
     let mut unused: BTreeSet<(&str, &str)> = (homonyms.iter())
+        .filter(|(path, _, _)| is_for(path, arch))
         .flat_map(|(path, names, _)| names.iter().map(move |n| (*path, *n)))
         .collect();
     let allowed = unused.clone();
     let mut errors = Vec::new();
-    for (path, text) in files {
+    for (path, text) in files.iter().filter(|(path, _)| is_for(path, arch)) {
+        let names = if machine_of(path).is_some() {
+            &own
+        } else {
+            &every
+        };
         let mut in_code = false;
         for (n, line) in text.lines().enumerate() {
             match line {
@@ -1513,7 +1579,7 @@ fn copies(
     errors
 }
 
-/// The files of [`READERS`], amd64's apart: their paths and texts.
+/// The files of [`READERS`]: their paths and texts.
 fn readers(root: &Path) -> Result<Vec<(String, String)>> {
     let mut files = Vec::new();
     for dir in READERS {
@@ -1523,9 +1589,7 @@ fn readers(root: &Path) -> Result<Vec<(String, String)>> {
     let mut read = Vec::new();
     for file in files {
         let path = file.strip_prefix(root)?.to_string_lossy().into_owned();
-        if !path.starts_with(FROZEN) {
-            read.push((path, fs::read_to_string(&file)?));
-        }
+        read.push((path, fs::read_to_string(&file)?));
     }
     Ok(read)
 }
@@ -1602,14 +1666,20 @@ const INTEGERS: &[&str] = &[
     "unsigned long long",
 ];
 
+/// The sign of plain `char` as the questions answer it: 2, unsigned, or [`PLAIN_CHAR`].
+const CHAR_SIGN: &str = "((char)-1 < 0 ? 5 : 2)";
+
+/// Plain `char` where the compiler's is signed: no sign of ours is held to it.
+const PLAIN_CHAR: i128 = 5;
+
 /// Asks the sign of the member `at`: 1 signed and 2 unsigned for an integer or an array of
-/// them, 3 and 4 for a pointer to one; 100 for anything else, which is not compared
-/// (`classify` says what it is).
+/// them, [`PLAIN_CHAR`] for a plain `char` that is signed; 2 more for a pointer to one; 100 for
+/// anything else, which is not compared (`classify` says what it is).
 fn sign_of(name: &str, at: &str) -> String {
     let mut arms = String::new();
     for t in INTEGERS {
         let sign = match *t {
-            "char" => "((char)-1 < 0 ? 1 : 2)".to_string(),
+            "char" => CHAR_SIGN.to_string(),
             _ if t.starts_with("unsigned") => "2".to_string(),
             _ => "1".to_string(),
         };
@@ -1805,11 +1875,11 @@ fn probe(m: &Module, kernel: bool) -> String {
             );
         }
         if t.alias && t.c != "_" {
-            // 1 for a signed integer type, 2 for an unsigned one, 0 for any other.
+            // As `sign_of`, and 0 for what is no integer.
             let _ = writeln!(
                 c,
                 "const __int128 emi_g_{r} = _Generic((emi_{r} *)0, \
-                 char *: (char)-1 < 0 ? 1 : 2, signed char *: 1, short *: 1, int *: 1, \
+                 char *: {CHAR_SIGN}, signed char *: 1, short *: 1, int *: 1, \
                  long *: 1, long long *: 1, unsigned char *: 2, unsigned short *: 2, \
                  unsigned int *: 2, unsigned long *: 2, unsigned long long *: 2, default: 0);"
             );
@@ -2084,6 +2154,7 @@ fn cover(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) -> 
 /// The compiler and where it finds the headers.
 struct Clang {
     program: PathBuf,
+    arch: Arch,
     include: PathBuf,
     /// The pin's own `include/` and `sys/`.
     libc: PathBuf,
@@ -2102,7 +2173,7 @@ impl Clang {
     /// What clang writes for the C file `c`: `what` is `IR` or `LAYOUTS`.
     fn emit(&self, c: &str, kernel: bool, what: &[&str]) -> Result<String> {
         let mut cmd = Command::new(&self.program);
-        cmd.arg(format!("--target={TARGET}"))
+        cmd.arg(format!("--target={}", clang_target(self.arch)))
             .args(["-x", "c", "-"])
             .args(what)
             .args([
@@ -2488,6 +2559,7 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
             let sign = match int(format!("emi_g_{r}"))?.as_str() {
                 "1" => "signed",
                 "2" => "unsigned",
+                "5" => "char",
                 _ => "_",
             };
             if sign != "_" && aspect("sign", sign.to_string()) != "_" {
@@ -2536,6 +2608,8 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
                     Some(Value::Int(2)) => Some("unsigned"),
                     Some(Value::Int(3)) => Some("pointer signed"),
                     Some(Value::Int(4)) => Some("pointer unsigned"),
+                    Some(Value::Int(5)) => Some("char"),
+                    Some(Value::Int(7)) => Some("pointer char"),
                     _ => None,
                 };
                 if why.is_some() && held.is_none() {
@@ -2546,7 +2620,13 @@ fn module_text(m: &Module, values: &BTreeMap<String, Value>) -> Result<String> {
                     .into());
                 }
                 if let Some(held) = held {
-                    let not = if why.is_some() { "not " } else { "" };
+                    // A row that says our byte is not of `char`'s sign speaks of a machine whose
+                    // `char` has the other one: a `char` row takes both.
+                    let not = if why.is_some() && !held.ends_with("char") {
+                        "not "
+                    } else {
+                        ""
+                    };
                     let _ = writeln!(field_signs, "        {r}.{}: {not}{held};", written(f));
                 }
                 let f = written(f);
@@ -2601,11 +2681,12 @@ fn c_label(t: &Type) -> String {
 
 /// The whole generated file: the zones of `layout.rs`, the author's block alone, since the
 /// numbers are clang's and no header's text is here.
-fn expectations(modules: &[(&Module, BTreeMap<String, Value>)]) -> Result<String> {
-    let mut code = String::from(
-        "//! The C headers' values and layouts for arm64, asserted of the modules of this crate.\n\
+fn expectations(arch: Arch, modules: &[(&Module, BTreeMap<String, Value>)]) -> Result<String> {
+    let arch = arch.name();
+    let mut code = format!(
+        "//! The C headers' values and layouts for {arch}, asserted of the modules of this crate.\n\
          //!\n\
-         //! DO NOT EDIT: this file is generated by `cargo xtask abi-headers --arch arm64`\n\
+         //! DO NOT EDIT: this file is generated by `cargo xtask abi-headers --arch {arch}`\n\
          //! (`tools/xtask/src/abiheaders.rs`) from the pin's headers, with DevTools' clang, and\n\
          //! from the `c_abi!` rows. An assertion that fails here says that a definition of this\n\
          //! crate is not the header's: fix the definition, never this file.\n\n\
@@ -2698,8 +2779,10 @@ fn notes(answers: &[(&Module, BTreeMap<String, Value>)]) -> String {
 }
 
 /// The run's report: what is bound, everything a binding leaves out of the comparison with its
-/// reason, and what is not bound yet.
-fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
+/// reason, and what is not bound yet. `bound` is every module, the other machine's too.
+fn summary(arch: Arch, bound: &[Module], unbound: &[Unbound]) -> String {
+    let every = bound;
+    let bound = &for_machine(bound, arch);
     let consts = || bound.iter().flat_map(|m| &m.consts);
     let types = || {
         let all = bound.iter().flat_map(|m| &m.types);
@@ -2713,8 +2796,9 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
     };
     let fields = types().flat_map(|t| &t.fields);
     let mut out = format!(
-        "abi-headers: arm64: {} modules bound: {} constants and {} types ({} fields and \
+        "abi-headers: {}: {} modules bound: {} constants and {} types ({} fields and \
          enumerators) held to the C headers, {} constants and {} types of them under _KERNEL\n",
+        arch.name(),
         bound.len(),
         consts().filter(is).count(),
         types().count(),
@@ -2801,6 +2885,13 @@ fn summary(bound: &[Module], unbound: &[Unbound]) -> String {
             note(format!("NOT CHECKED: {h}: a macro makes it"));
         }
     }
+    let constants = |all: &[Module]| all.iter().map(|m| m.consts.len()).sum::<usize>();
+    let _ = writeln!(
+        out,
+        "abi-headers: the other machine's, for its own run: {} modules, {} constants",
+        every.len() - bound.len(),
+        constants(every) - constants(bound)
+    );
     if unbound.is_empty() {
         out.push_str("abi-headers: every module of sysdefs is bound\n");
     } else {
@@ -2846,7 +2937,7 @@ fn classify(t: &Type, members: &[Member], values: &mut BTreeMap<String, Value>) 
 
 /// How many members had their sign compared, and what the others are.
 fn sign_counts(answers: &[(&Module, BTreeMap<String, Value>)]) -> String {
-    let (mut compared, mut pointers, mut bits) = (0, 0, 0);
+    let (mut compared, mut pointers, mut bits, mut chars) = (0, 0, 0, 0);
     let (mut records, mut addresses, mut arrays, mut others) = (0, 0, 0, 0);
     for (m, values) in answers {
         for t in &m.types {
@@ -2858,6 +2949,9 @@ fn sign_counts(answers: &[(&Module, BTreeMap<String, Value>)]) -> String {
                     continue;
                 };
                 match *n {
+                    PLAIN_CHAR => chars += 1,
+                    // A pointer to one.
+                    n if n == PLAIN_CHAR + 2 => chars += 1,
                     1 | 2 => compared += 1,
                     3 | 4 => {
                         compared += 1;
@@ -2874,7 +2968,9 @@ fn sign_counts(answers: &[(&Module, BTreeMap<String, Value>)]) -> String {
     format!(
         "abi-headers: signs of {compared} members compared ({pointers} of them pointers to \
          integers); not asked: {records} structures or unions, {addresses} other pointers, \
-         {arrays} arrays of another kind, {bits} fields that hold bit-fields, {others} others\n"
+         {arrays} arrays of another kind, {bits} fields that hold bit-fields, {others} others\n\
+         abi-headers: {chars} members of plain char, signed on this machine, take a byte of ours of \
+         either sign\n"
     )
 }
 
@@ -2891,39 +2987,42 @@ fn difference(old: &str, new: &str) -> String {
         .join("\n")
 }
 
-/// `cargo xtask abi-headers --arch arm64 [--check]`.
+/// `cargo xtask abi-headers --arch arm64|amd64 [--check]`.
 pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
     // A slip in `--check` must not write the file it was to compare.
-    let check = match args {
-        ["--arch", _] => false,
-        ["--arch", _, "--check"] | ["--check", "--arch", _] => true,
+    let (arch, check) = match args {
+        ["--arch", arch] => (arch, false),
+        ["--arch", arch, "--check"] | ["--check", "--arch", arch] => (arch, true),
         _ => {
             let args = args.join(" ");
-            return Err(format!("abi-headers {args}: usage: --arch arm64 [--check]").into());
+            return Err(format!("abi-headers {args}: usage: --arch arm64|amd64 [--check]").into());
         }
     };
-    crate::manual::arch_arm64(args)?;
+    let arch = Arch::parse(arch)?;
     let bin = std::env::var_os("EMIBSD_LLVM_BIN").ok_or(
         "$EMIBSD_LLVM_BIN is not set: the bin/ of DevTools' LLVM (the justfile sets it: `just \
          abi-headers`)",
     )?;
     reference_is_the_pins(root)?;
-    let (bound, unbound) = scan(&root.join(SYSDEFS))?;
-    let include = root.join("target/abi-headers/arm64/include");
-    crate::manual::copy_headers(root, &include)?;
+    let (every, unbound) = scan(&root.join(SYSDEFS))?;
+    let bound = for_machine(&every, arch);
+    let include = root.join(format!("target/abi-headers/{}/include", arch.name()));
+    crate::manual::copy_headers(root, arch, &include)?;
     let reference = root.join(crate::REFERENCE_DIR);
     let clang = Clang {
         program: PathBuf::from(bin).join("clang"),
+        arch,
         include,
         libc: reference.join("include"),
         sys: reference.join("sys"),
     };
     let mut seen = BTreeMap::new();
-    for (_, names) in ask_all(&bound, |m| clang.shown(m, REQUIRED))? {
+    let listed = [REQUIRED, required_of(arch)].concat();
+    for (_, names) in ask_all(&bound, |m| clang.shown(m, &listed))? {
         seen.extend(names);
     }
-    let mut twice = required(&bound, REQUIRED);
-    twice.extend(copies(&bound, &seen, &readers(root)?, HOMONYMS));
+    let mut twice = required(&bound, &listed);
+    twice.extend(copies(arch, &every, &seen, &readers(root)?, HOMONYMS));
     if !twice.is_empty() {
         return Err(format!(
             "{} slips against one definition per name:\n  {}",
@@ -2933,27 +3032,28 @@ pub fn abi_headers(root: &Path, args: &[&str]) -> Result<()> {
         .into());
     }
     let answers = ask_all(&bound, |m| clang.ask(m))?;
-    let text = expectations(&answers)?;
+    let text = expectations(arch, &answers)?;
     print!(
         "{}{}{}",
-        summary(&bound, &unbound),
+        summary(arch, &every, &unbound),
         sign_counts(&answers),
         notes(&answers)
     );
-    let path = root.join(EXPECTATIONS);
+    let file = expectations_file(arch);
+    let path = root.join(&file);
     let tracked = fs::read_to_string(&path).unwrap_or_default();
     if tracked == text {
-        println!("abi-headers: {EXPECTATIONS} is up to date");
+        println!("abi-headers: {file} is up to date");
     } else if check {
         return Err(format!(
-            "{EXPECTATIONS} is not what the headers say:\n{}\nrun `just abi-headers` and `just \
+            "{file} is not what the headers say:\n{}\nrun `just abi-headers` and `just \
              build`: a definition that fails is the one to look at",
             difference(&tracked, &text)
         )
         .into());
     } else {
         fs::write(&path, text)?;
-        println!("abi-headers: wrote {EXPECTATIONS}; a build of sysdefs evaluates it");
+        println!("abi-headers: wrote {file}; a build of sysdefs evaluates it");
     }
     Ok(())
 }
@@ -3143,6 +3243,7 @@ struct fix_head { u_int tag; u_int _pad; };
         }
         let clang = Clang {
             program: PathBuf::from(bin).join("clang"),
+            arch: Arch::Arm64,
             include: dir.clone(),
             libc: dir.clone(),
             sys: dir.clone(),
@@ -4193,6 +4294,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         }
         let clang = Clang {
             program: PathBuf::from(bin).join("clang"),
+            arch: Arch::Arm64,
             include: dir.clone(),
             libc: dir.clone(),
             sys: dir.clone(),
