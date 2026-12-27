@@ -585,7 +585,9 @@ pub struct TaggedLink<A: Tagged, B: Tagged> {
     /// Invariant in both kinds, whatever a box is: a set writes through `&self`, and the item
     /// is of this type's [`Pooled::POOL`] and lent under this type's [`Tagged::LOCK`], no
     /// other's.
-    _kinds: PhantomData<fn(A, B) -> (A, B)>,
+    _kind_a: PhantomData<fn(A) -> A>,
+    /// As `_kind_a`.
+    _kind_b: PhantomData<fn(B) -> B>,
 }
 
 impl<A: Tagged, B: Tagged> TaggedLink<A, B> {
@@ -608,7 +610,8 @@ impl<A: Tagged, B: Tagged> TaggedLink<A, B> {
         Self {
             word: AtomicPtr::new(ptr::null_mut()),
             _owns: PhantomData,
-            _kinds: PhantomData,
+            _kind_a: PhantomData,
+            _kind_b: PhantomData,
         }
     }
 

@@ -937,7 +937,9 @@ pub struct SmrTaggedWord<A: SmrCounted, B: SmrCounted> {
     /// It owns a reference of one kind or the other: `Send` and `Sync` as both handles are.
     _owns: PhantomData<(PoolArc<A>, PoolArc<B>)>,
     /// Invariant in both kinds: `store` writes through `&self`, and `word` names neither.
-    _kinds: PhantomData<fn(A, B) -> (A, B)>,
+    _kind_a: PhantomData<fn(A) -> A>,
+    /// As `_kind_a`.
+    _kind_b: PhantomData<fn(B) -> B>,
 }
 
 impl<A: SmrCounted, B: SmrCounted> SmrTaggedWord<A, B> {
@@ -946,7 +948,8 @@ impl<A: SmrCounted, B: SmrCounted> SmrTaggedWord<A, B> {
         Self {
             word: AtomicPtr::new(ptr::null_mut()),
             _owns: PhantomData,
-            _kinds: PhantomData,
+            _kind_a: PhantomData,
+            _kind_b: PhantomData,
         }
     }
 

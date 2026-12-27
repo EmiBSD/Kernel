@@ -227,8 +227,10 @@ impl RegBlock for Untyped {
 /// ```
 pub struct Reg<R: RegBlock, T: MmioWord> {
     off: usize,
-    /// Invariant in `R` (and `T`): the offset is inside this layout's `SIZE`, no other's.
-    _layout: PhantomData<fn(R, T) -> (R, T)>,
+    /// Invariant in `R`: the offset is inside this layout's `SIZE`, no other's.
+    _layout: PhantomData<fn(R) -> R>,
+    /// The access's width, invariant as well.
+    _width: PhantomData<fn(T) -> T>,
 }
 
 impl<R: RegBlock, T: MmioWord> Reg<R, T> {
@@ -287,6 +289,7 @@ impl<R: RegBlock, T: MmioWord> Reg<R, T> {
         Self {
             off,
             _layout: PhantomData,
+            _width: PhantomData,
         }
     }
 
