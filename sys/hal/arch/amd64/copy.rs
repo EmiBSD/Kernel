@@ -39,8 +39,8 @@
 //!
 //! ## Deviations
 //! - No retguard.
-//! - `kcopy` (`kcopy_in`, `kcopy_out`, `copy_raw`) with no thread's pcb on the CPU answers `EFAULT`
-//!   without entering the routine, as arm64's.
+//! - A copy with no thread's pcb on the CPU answers `EFAULT` without entering the routine
+//!   (`no_thread_efault`), as arm64's.
 //!
 //! ## Redesign
 //! - As arm64's `copy.rs`: safe functions over slices, `kcopy` by direction, [`copy_raw`] for a
@@ -107,7 +107,9 @@ pub(super) fn is_copy_fault(onfault: usize) -> bool {
         || onfault == sym::copystr_fault as *const () as usize
 }
 
-/// `EFAULT` when `ci_curpcb` is null: the routine would arm its fault exit through it.
+/// `EFAULT` when `ci_curpcb` is null: every routine arms its fault exit through it, which is a write
+/// to the pcb. Once it is not null it stays so for the copy: a thread that sleeps in one comes back
+/// with its own.
 fn no_thread_efault() -> Result<(), Errno> {
     if with_curpcb(|pcb| pcb.is_none()) {
         Err(Errno::EFAULT)
@@ -127,12 +129,14 @@ fn errno(rc: i32) -> Result<(), Errno> {
 
 /// `copyin(uaddr, kbuf, kbuf.len())`: `EFAULT` when the user range is not mapped user memory.
 pub(crate) fn copyin(uaddr: usize, kbuf: &mut [u8]) -> Result<(), Errno> {
+    no_thread_efault()?;
     let ua = core::ptr::with_exposed_provenance::<u8>(uaddr);
     // SAFETY: the kernel side is `kbuf`, valid for writes of its length and borrowed exclusively
     // for the call; the routine writes only inside it. The user side is checked by the routine to
     // end at or below `VM_MAXUSER_ADDRESS`, without overflow, before it is read, and a fault there
     // exits with `EFAULT` (the module's checks); user memory holds no Rust object, so the read
-    // invalidates no reference.
+    // invalidates no reference. What the routine stores besides is its fault exit, in the running
+    // thread's `pcb_onfault`, a `Cell` of this CPU's: the test above found the pcb.
     errno(unsafe { sym::copyin(ua, kbuf.as_mut_ptr(), kbuf.len()) })
 }
 
@@ -149,6 +153,7 @@ pub(crate) fn copyin32(uaddr: usize) -> Result<u32, Errno> {
 
 /// `copyout(kbuf, uaddr, kbuf.len())`.
 pub(crate) fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
+    no_thread_efault()?;
     let ua = core::ptr::with_exposed_provenance_mut::<u8>(uaddr);
     // SAFETY: as for `copyin`, the kernel side `kbuf` only read and the user side written after
     // the same checks.
@@ -157,6 +162,7 @@ pub(crate) fn copyout(kbuf: &[u8], uaddr: usize) -> Result<(), Errno> {
 
 /// `copyinstr(uaddr, kbuf, kbuf.len(), &done)`: the bytes copied, the NUL included.
 pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
+    no_thread_efault()?;
     let mut done = 0usize;
     let ua = core::ptr::with_exposed_provenance::<u8>(uaddr);
     // SAFETY: as for `copyin`: the routine writes at most `kbuf.len()` bytes into `kbuf` and reads
@@ -167,6 +173,7 @@ pub(crate) fn copyinstr(uaddr: usize, kbuf: &mut [u8]) -> Result<usize, Errno> {
 
 /// `copyoutstr(kbuf, uaddr, kbuf.len(), &done)`: the bytes copied, the NUL included.
 pub(crate) fn copyoutstr(kbuf: &[u8], uaddr: usize) -> Result<usize, Errno> {
+    no_thread_efault()?;
     let mut done = 0usize;
     let ua = core::ptr::with_exposed_provenance_mut::<u8>(uaddr);
     // SAFETY: as for `copyinstr`, with the kernel side `kbuf` only read, at most its length, and
