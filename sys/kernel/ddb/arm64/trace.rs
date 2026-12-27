@@ -71,7 +71,7 @@
 //! - `count` is the number of frames. The C decrements it twice a frame (`while (count--)` and
 //!   `--count`), so `trace ,4` prints two and an odd count never meets 0
 //!   (OPENBSD_BUGS, row 1183). A negative count is no limit, as the C's `-1`, and wraps
-//!   around where the C's overflows (row 1167).
+//!   around (row 1167).
 //! - With `/u` a chain goes from the kernel's frames to the user's once: a user's frame that
 //!   leads back to a frame of the kernel's from which the chain comes down again ends the trace
 //!   (`Bad user frame pointer`). The C compares two frames only on the same side, so a user

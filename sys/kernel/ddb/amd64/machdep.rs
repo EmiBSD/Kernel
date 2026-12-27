@@ -216,8 +216,8 @@ pub const fn is_breakpoint_trap(kind: i32) -> bool {
 }
 
 /// `IS_WATCHPOINT_TRAP(type, code)`: a debug trap (`T_TRCTRAP`) whose code has one of `%dr6`'s
-/// `B0` to `B3`. The code is the trap frame's, and a debug trap has none, so the C's `db_ktrap`
-/// passes a 0 and it is never one; nor is a hardware watchpoint ever set.
+/// `B0` to `B3`. The code is the trap frame's, and a debug trap has none, so the answer is no; nor is
+/// a hardware watchpoint ever set.
 pub const fn is_watchpoint_trap(_kind: i32) -> bool {
     false
 }

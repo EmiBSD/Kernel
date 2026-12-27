@@ -63,8 +63,7 @@
 //! - With `/u` a chain goes from the kernel's frames to the user's once, as on arm64
 //!   (OPENBSD_BUGS, row 1183): a user's frame that leads back to the kernel and down again ends
 //!   the trace.
-//! - A negative count is no limit, as the C's `-1`, and wraps around where the C's overflows
-//!   (OPENBSD_BUGS, row 1167).
+//! - A negative count is no limit, as the C's `-1`, and wraps around (OPENBSD_BUGS, row 1167).
 //!
 //! ## Redesign
 //! - As arm64's: the words come through `DbCallToken::peek`, whose fault ends the walk as an
