@@ -45,12 +45,6 @@ adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/backend.rs", "sys/h
 notes = "M2: X86BusSpace enum tag (X86_BUS_SPACE_IO/MEM), BusSpaceHandle, bus_space_map/unmap for I/O space, bus_space_subregion, single-register io/mem accessors, bus_space_barrier; M7b: memory space: bus_space_map (the ISA hole, the direct map before pmap_init, x86_mem_add_mapping), x86_mem_add_mapping (km_alloc(kv_any, kp_none) + pmap_kenter_pa with PMAP_NOCACHE, PMAP_WC for prefetchable, cached for BUS_SPACE_MAP_CACHEABLE), bus_space_unmap (pmap_kremove + km_free), atdevbase (the direct map's address of IOM_BEGIN, locore0.S does not run); the extents (ioport_ex/iomem_ex, subr_extent.c) are comments at their sites; multi/region/copy accessors, alloc/free, _bus_space_map/unmap, vaddr/mmap, SEV-ES variants are not ported yet; M13 (rasops): bus_space_vaddr (the <machine/bus.h> macro: the handle for memory space, NULL for I/O), in the machine BusSpace contract on every arch; M13 (vga): bus_space_map takes the ISA-hole shortcut only for pages mapped at atdevbase (isa_hole_mapped): Limine's direct map covers only its memory map's regions and OVMF's leaves the VGA window 0xa0000-0xbffff out, so vga(4)'s probe of the text memory faulted; the others are mapped like any device memory, uncached; x86_bus_space_io_copy_2/x86_bus_space_mem_copy_2 and bus_space_copy_2 (as a move, as in C); M16e: x86_bus_space_mem_read_8/write_8 (the I/O ones panic as in C) and bus_space_read_8/write_8 (acpidmar)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/conf.rs"
-lz = ["sys/arch/amd64/amd64/conf.rs"]
-status = "inherited"
-notes = "M8: bdevsw[] (20 slots) and cdevsw[] (102 slots) at the C's major numbers, as Devsw tables of Cells behind machine::conf (nblkdev/nchrdev are their lengths, cdevsw_set lets a console driver take a slot over); the drivers present: cn 0, ctty 1, mm 2, pts 5, ptc 6, com 8 (NCOM 4), filedesc 22, ptm 81; M8: rd 17 (bdev_disk_init) and 47 (cdev_disk_init), NRD 1; every other slot is cdev_notdef()/bdev_notdef() (ENODEV, d_type 0) until its driver is ported (log 7 waits for subr_log.c's entry points, random 45 for rnd.c); mem_no, chrtoblktbl[], swapdev, iskmemdev, iszerodev, getnulldev; constab[] (cninit) and findblkmajor/dev_rawpart (dk_mountroot) are not used: the console is attached directly (consinit.rs) and there is no disk; APERTURE, MTRR and the <machine/conf.h> drivers are not configured; M9d: cdevsw 73 is pf (cdev_pf_init); M10a: sd 4 (bdev_disk_init) and 13 (cdev_disk_init), NSD 1 (scsi/sd.rs); M13: cd 6 (bdev_disk_init) and 15 (cdev_disk_init), NCD 1 (scsi/cd.rs); M10c: vnd 14 (bdev_disk_init) and 41 (cdev_disk_init), NVND 4 (dev/vnd.rs); M10f: cdevsw 79 is bio (cdev_bio_init, NBIO 1; dev/bio.rs) M10d: cdevsw 92 is cdev_fuse_init(NFUSE, fuse) under feature fuse (cnotdef without it).; M12: cdevsw 61 is usb (cdev_usb_init: usbopen, usbclose, usbioctl); M12: cdevsw 42 is audio (cdev_audio_init: open, close, read, write, ioctl, kqfilter); M14: cdevsw 90 is diskmap (cdev_disk_init(1, diskmap), dev/diskmap.rs); M13: cdevsw 12 is wsdisplay (cdev_wsdisplay_init, NWSDISPLAY 1: wsdisplayopen .. wsdisplaykqfilter, dev/wscons/wsdisplay.rs); M13 (wskbd): wskbd 67 and wsmux 69 (cdev_mouse_init, NWSKBD/NWSMUX 1); M16d: cdevsw 45 is random (cdev_random_init(1, random): randomopen .. randomkqfilter, dev/rnd.rs)"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/cpu.rs"
 lz = ["sys/arch/amd64/amd64/cpu.rs"]
 status = "adapted"
@@ -52920,7 +52914,62 @@ rust = "sys/kernel/dev/amd64/conf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/conf.rs"]
 status = "redesigned"
-notes = "N10.4.1: swapdev; the device switches are a visible gap until N10.4.4; the frozen file keeps the rest"
+notes = "N10.4.1: swapdev; N10.4.4: cdevsw[] (102) and bdevsw[] (20) as constant arrays of the drivers' rows over any glue, a line per major, chrtoblktbl[], mem_no; a driver of a later step has the C's empty row and conf_init says it once; host tests hold each driver to its major alone, and a reference test the whole order to conf.c"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NCOM"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NLPT"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NSPKR"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NVIOCON"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NWSDISPLAY"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NWD"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NFD"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::bnotdef"
+native = ["sys/kernel/dev/conf.rs::NotDef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::cnotdef"
+native = ["sys/kernel/dev/conf.rs::NotDef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::iskmemdev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::iskmemdev"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::iszerodev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::iszerodev"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::getnulldev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::getnulldev"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/cpu.rs"

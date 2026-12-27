@@ -33,7 +33,7 @@
 //! (`smbios`, N10.4.4).
 
 pub mod acpi;
-// amd64's (N10): for the host tests, its mm(4) alone.
+// amd64's (N10): for the host tests, its device switch and mm(4) alone.
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod amd64;
 #[cfg(target_arch = "aarch64")]

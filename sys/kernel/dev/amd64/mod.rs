@@ -20,10 +20,10 @@
 //! amd64's devices in the kernel, arm64's twins by name (`kernel::dev::machine`). What a boot
 //! does not reach yet is a `panic(9)` whose text names the step that writes it (`amd64 gap
 //! N10.4.<k>: ...`; docs/ROADMAP.md, N10): acpi(4)'s machine half (`acpi_machdep`), the PCI
-//! configuration space (`acpipci`), autoconfiguration (`autoconf`), the device switch (`conf`),
-//! the processors (`cpu`), the interrupt handles (`intr`), `config(8)`'s tables (`ioconf`),
-//! mainbus(4) and mm(4) (`mem`). mm(4) names nothing that only this machine has, so the host
-//! compiles it too, for its tests.
+//! configuration space (`acpipci`), autoconfiguration (`autoconf`), the device
+//! switch (`conf`), the processors (`cpu`), the interrupt handles (`intr`), `config(8)`'s tables
+//! (`ioconf`), mainbus(4) and mm(4) (`mem`). The device switch and mm(4) name nothing that only
+//! this machine has, so the host compiles them too, for their tests.
 
 #[cfg(target_arch = "x86_64")]
 pub mod acpi_machdep;
@@ -31,7 +31,6 @@ pub mod acpi_machdep;
 pub mod acpipci;
 #[cfg(target_arch = "x86_64")]
 pub mod autoconf;
-#[cfg(target_arch = "x86_64")]
 pub mod conf;
 #[cfg(target_arch = "x86_64")]
 pub mod cpu;

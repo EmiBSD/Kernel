@@ -1403,53 +1403,6 @@ impl crate::machine::disklabel::MachineDisklabel for Machine {
     }
 }
 
-/// The device switch tables (`amd64/amd64/conf.c`).
-impl crate::machine::conf::Conf for Machine {
-    fn nchrdev() -> u32 {
-        amd64::conf::CDEVSW.len() as u32
-    }
-
-    fn cdevsw(maj: u32) -> Option<crate::sys::conf::Cdevsw> {
-        amd64::conf::CDEVSW.get(maj)
-    }
-
-    fn cdevsw_set(maj: u32, sw: crate::sys::conf::Cdevsw) {
-        amd64::conf::CDEVSW.set(maj, sw)
-    }
-
-    fn nblkdev() -> u32 {
-        amd64::conf::BDEVSW.len() as u32
-    }
-
-    fn bdevsw(maj: u32) -> Option<crate::sys::conf::Bdevsw> {
-        amd64::conf::BDEVSW.get(maj)
-    }
-
-    fn chrtoblktbl() -> &'static [crate::sys::types::Dev] {
-        &amd64::conf::CHRTOBLKTBL
-    }
-
-    fn swapdev() -> crate::sys::types::Dev {
-        amd64::conf::SWAPDEV
-    }
-
-    fn mem_no() -> u32 {
-        amd64::conf::MEM_NO
-    }
-
-    fn iskmemdev(dev: crate::sys::types::Dev) -> bool {
-        amd64::conf::iskmemdev(dev)
-    }
-
-    fn iszerodev(dev: crate::sys::types::Dev) -> bool {
-        amd64::conf::iszerodev(dev)
-    }
-
-    fn getnulldev() -> crate::sys::types::Dev {
-        amd64::conf::getnulldev()
-    }
-}
-
 impl MachineProc for Machine {
     type Mdproc = include::proc::Mdproc;
     const MDPROC_INIT: include::proc::Mdproc = include::proc::Mdproc::new();
