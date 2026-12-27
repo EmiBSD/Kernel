@@ -171,15 +171,12 @@ use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Paddr;
-use sysdefs::dev::biosvar::{
-    BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_CONSDEV, BOOTARG_DDB, BiosBootduid, BiosConsdev,
-    BiosDdb,
-};
+use sysdefs::dev::biosvar::{BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BiosBootduid, BiosDdb};
 use sysdefs::proc::amd64::AMD64_IOPL;
 use sysdefs::proc::reboot::RB_KDB;
 
 use crate::assert::kpanic;
-use crate::base::bootinfo::{BootArgs, com_console};
+use crate::base::bootinfo::BootArgs;
 use crate::base::log::initmsgbuf;
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
@@ -289,16 +286,12 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 fn getbootinfo(args: &LoaderArgs) {
     let read = |at: usize, dst: &mut [u8]| args.arg_list(at, dst);
     let list = BootArgs::new(&read);
+    // BOOTARG_CONSDEV: the last one's, as the C.
+    if let Some(c) = list.com_console() {
+        comcons_set(c);
+    }
     for q in list.records() {
         match q.ba_type {
-            BOOTARG_CONSDEV => {
-                if let Some(c) = list
-                    .get::<BiosConsdev>(&q)
-                    .and_then(|cdp| com_console(&cdp))
-                {
-                    comcons_set(c);
-                }
-            }
             BOOTARG_DDB => {
                 if let Some(ddb) = list.get::<BiosDdb>(&q) {
                     DB_CONSOLE.store(ddb.db_console, Ordering::Relaxed);
@@ -314,11 +307,12 @@ fn getbootinfo(args: &LoaderArgs) {
                     sr_set_bootuuid(uuid);
                     sr_set_bootkey(key);
                 });
-                let (at, len) = q.place();
+                let (at, len) = q.softraid_place();
                 args.wipe_args(at, len);
             }
-            // BOOTARG_MEMMAP, _DISKINFO, _CKSUMLEN, _BOOTMAC, _EFIINFO and _UCODE stay in the
-            // list for the step that reads each; BOOTARG_APMINFO and _PCIINFO are i386's.
+            // BOOTARG_CONSDEV is above. BOOTARG_MEMMAP, _DISKINFO, _CKSUMLEN, _BOOTMAC, _EFIINFO
+            // and _UCODE stay in the list for the step that reads each; BOOTARG_APMINFO and
+            // _PCIINFO are i386's.
             _ => {}
         }
     }

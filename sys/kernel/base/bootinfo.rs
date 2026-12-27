@@ -108,7 +108,7 @@ use hal::user::pod_from_bytes;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, major, minor};
 use sysdefs::dev::biosvar::{
-    BCD_MMIO, BOOTSR_CRYPTO_MAXKEYBYTES, BOOTSR_UUID_MAX, BiosBootsr, BiosConsdev,
+    BCD_MMIO, BOOTARG_CONSDEV, BOOTSR_CRYPTO_MAXKEYBYTES, BOOTSR_UUID_MAX, BiosBootsr, BiosConsdev,
 };
 
 use crate::dev::ic::com::{COMMAJOR, ComConsole};
@@ -139,9 +139,11 @@ pub struct BootArg {
 }
 
 impl BootArg {
-    /// Where the argument is in the list, `(offset, bytes)`: for who wipes it.
-    pub fn place(&self) -> (usize, usize) {
-        (self.at, self.len)
+    /// What to wipe of the list once a `BOOTARG_BOOTSR` was read, `(offset, bytes)`: a whole
+    /// `bios_bootsr_t`, whatever size the record says, as the C, or the record when it is longer.
+    /// The end may be past the list's.
+    pub fn softraid_place(&self) -> (usize, usize) {
+        (self.at, self.len.max(size_of::<BiosBootsr>()))
     }
 }
 
@@ -166,6 +168,14 @@ impl<'a> BootArgs<'a> {
             q = q.checked_add(size)?;
             Some(BootArg { ba_type, at, len })
         })
+    }
+
+    /// The console of the last `BOOTARG_CONSDEV` that names a com(4) at an address that is known.
+    pub fn com_console(self) -> Option<ComConsole> {
+        self.records()
+            .filter(|q| q.ba_type == BOOTARG_CONSDEV)
+            .filter_map(|q| com_console(&self.get(&q)?))
+            .last()
     }
 
     /// The argument of `a` as a `T`; `None` when the record is shorter or not all in the list.
@@ -204,7 +214,7 @@ impl<'a> BootArgs<'a> {
 }
 
 /// `BOOTARG_CONSDEV`: the console of `cdp`, when it is a com(4) at an address that is known.
-pub fn com_console(cdp: &BiosConsdev) -> Option<ComConsole> {
+fn com_console(cdp: &BiosConsdev) -> Option<ComConsole> {
     /// Where a PC's four ports are.
     const PORTS: [u64; 4] = [0x3f8, 0x2f8, 0x3e8, 0x2e8];
     let dev: Dev = { cdp.consdev };
@@ -237,7 +247,7 @@ mod tests {
     use hal::user::pod_to_bytes;
     use sysdefs::base::types::makedev;
     use sysdefs::dev::biosvar::{
-        BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_CONSDEV, BOOTARG_DDB, BiosBootduid, BiosDdb,
+        BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BiosBootduid, BiosDdb,
     };
 
     use super::*;
@@ -290,7 +300,7 @@ mod tests {
         }
     }
 
-    fn consdev(c: &BiosConsdev) -> Vec<u8> {
+    fn consdev_bytes(c: &BiosConsdev) -> Vec<u8> {
         let mut b = std::vec![0u8; size_of::<BiosConsdev>()];
         assert!(pod_to_bytes(c, &mut b));
         b
@@ -306,7 +316,7 @@ mod tests {
         };
         let l = List::new()
             .arg(BOOTARG_BOOTDUID, &[1, 2, 3, 4, 5, 6, 7, 8])
-            .arg(BOOTARG_CONSDEV, &consdev(&com))
+            .arg(BOOTARG_CONSDEV, &consdev_bytes(&com))
             .arg(BOOTARG_DDB, &1i32.to_le_bytes())
             .end()
             .arg(BOOTARG_DDB, &2i32.to_le_bytes());
@@ -368,13 +378,73 @@ mod tests {
         let mut got = None;
         args.with_softraid(&a, |u, k| got = Some((*u, *k)));
         assert_eq!(got, Some(([0x11; 16], [0x22; 32])));
-        assert_eq!(a.place(), (HEADER, 48));
+        assert_eq!(a.softraid_place(), (HEADER, 48));
         // A short one is nobody's key.
         let l = List::new().arg(BOOTARG_BOOTSR, &arg[..47]).end();
         let read = l.reader();
         let args = BootArgs::new(&read);
         let a = args.records().next().unwrap();
         args.with_softraid(&a, |_, _| panic!("47 bytes"));
+    }
+
+    /// The loader wrote a whole key and the record says less, down to no argument at all: what is
+    /// wiped is the C's `sizeof(bios_bootsr_t)`, so nothing of the key is left; a record that says
+    /// more is wiped whole.
+    #[test]
+    fn no_byte_of_a_key_stays_whatever_the_record_says() {
+        for said in [0, 1, 15, 16, 17, 40, 47, 48, 60] {
+            let mut l = List::new()
+                .arg(BOOTARG_DDB, &1i32.to_le_bytes())
+                .raw(BOOTARG_BOOTSR, (HEADER + said) as i32, &[0x5a; 48])
+                .raw(BOOTARG_END, 0, &[0x5a; 4]);
+            let a = {
+                let read = l.reader();
+                BootArgs::new(&read).records().nth(1).unwrap()
+            };
+            assert_eq!(a.ba_type, BOOTARG_BOOTSR);
+            let (at, len) = a.softraid_place();
+            // As `LoaderArgs::wipe_args`: what the list does not hold is nobody's.
+            for b in l.0.iter_mut().skip(at).take(len) {
+                *b = 0;
+            }
+            assert!(l.0[at..at + 48].iter().all(|&b| b == 0), "{said}");
+            assert_eq!(l.types()[0], BOOTARG_DDB, "what is before it stays");
+            assert_eq!(l.0[at - HEADER], BOOTARG_BOOTSR as u8, "its header stays");
+            assert_eq!(l.0[at + 48], if said > 48 { 0 } else { 0xff }, "{said}");
+        }
+        // One that the end of the list cuts.
+        let l = List::new().raw(BOOTARG_BOOTSR, HEADER as i32, &[0x5a; 20]);
+        let read = l.reader();
+        let a = BootArgs::new(&read).records().next().unwrap();
+        assert_eq!(a.softraid_place(), (HEADER, 48));
+    }
+
+    /// Of several consoles, the last that is one: the C writes over the globals at each.
+    #[test]
+    fn the_last_console_is_the_one() {
+        let c = |consdev| {
+            consdev_bytes(&BiosConsdev {
+                consdev,
+                consaddr: u64::MAX,
+                ..Default::default()
+            })
+        };
+        let unit = |l: List| {
+            let read = l.reader();
+            BootArgs::new(&read).com_console().map(|c| c.unit)
+        };
+        let one = |dev| List::new().arg(BOOTARG_CONSDEV, &c(dev));
+        assert_eq!(unit(one(makedev(8, 0)).end()), Some(0));
+        let two = || one(makedev(8, 0)).arg(BOOTARG_CONSDEV, &c(makedev(8, 1)));
+        assert_eq!(unit(two().end()), Some(1));
+        // wsdisplay's, a com(4) at no known address and a short record change nothing.
+        let l = two()
+            .arg(BOOTARG_CONSDEV, &c(makedev(12, 0)))
+            .arg(BOOTARG_CONSDEV, &c(makedev(8, 9)))
+            .arg(BOOTARG_CONSDEV, &[0; 4]);
+        assert_eq!(unit(l.end()), Some(1));
+        assert_eq!(unit(one(makedev(12, 0)).end()), None);
+        assert_eq!(unit(List::new().end()), None);
     }
 
     #[test]

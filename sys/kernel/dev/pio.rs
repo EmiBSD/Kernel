@@ -135,7 +135,7 @@ pub fn unmap<R: RegBlock>(io: PortIo<R>) {
     let (base, size) = ports.space.unmap(io);
     if ports.ex.free(base.into(), size as u64, ex_flags()).is_err() {
         printf(format_args!(
-            "bus_space_unmap: i/o 0x{base:x}, size 0x{size:x}\n"
+            "bus_space_unmap: port 0x{base:x}, size 0x{size:x}\n"
         ));
         printf(format_args!("bus_space_unmap: can't free region\n"));
     }

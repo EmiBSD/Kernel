@@ -93,7 +93,8 @@
 //!
 //! ## Deviations
 //! - The C's `trap_type[]` has the name of `T_VC` at 22, and its trap is 29 (`<machine/trap.h>`),
-//!   so it calls that trap unknown. Here the trap 29 has its name and 22 has none.
+//!   so it calls that trap unknown. Here the trap 29 has its name and 22 has none
+//!   (OPENBSD_BUGS 1530).
 
 use core::fmt;
 

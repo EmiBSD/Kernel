@@ -185,8 +185,8 @@ pub struct ComCn;
 /// The one [`ComCn`].
 static COMCNS: ComCn = ComCn;
 
-/// Makes `c` the console `cninit` will try: `getbootinfo`, once. A second one is not taken; the C
-/// would keep the last of two `BOOTARG_CONSDEV`, and boot(8) writes one.
+/// Makes `c` the console `cninit` will try: `getbootinfo`, once, with the last that the loader's
+/// list has. A second call changes nothing.
 pub fn comcons_set(c: ComConsole) {
     let _ = COMCONS.set(c);
 }
