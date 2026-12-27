@@ -138,11 +138,11 @@ use sysdefs::base::errno::Errno;
 use sysdefs::base::types::Paddr;
 
 use crate::base::prf::{Str, snprintf};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::arm64::intr::IntrHandle;
 use crate::dev::bus_dma::DmaMap;
 use crate::dev::device::{Aux, Bus, ConfigRow, DevRef};
 use crate::dev::intr::IntrHandler;
+#[cfg(target_arch = "aarch64")]
+use crate::dev::machine::intr::IntrHandle;
 use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
 
 pub use crate::base::extent::ExtentHandle;
@@ -644,7 +644,7 @@ pub(crate) struct FakeChipset {
     pub(crate) hooks: core::sync::atomic::AtomicUsize,
     /// The controller interrupts are established on, when a test registered one.
     #[cfg(target_arch = "aarch64")]
-    pub(crate) ic: Option<crate::dev::arm64::intr::IcRef>,
+    pub(crate) ic: Option<crate::dev::machine::intr::IcRef>,
     /// The MSI-X vectors that do not map although the bus enabled MSI.
     pub(crate) msix_unmapped: std::vec::Vec<u32>,
 }

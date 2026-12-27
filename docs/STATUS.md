@@ -14,7 +14,8 @@ The close, arm64: on `98e494cc4`, `just ci-full` rc=0, 2,820 s (16,468 host test
 C bugs found: OPENBSD_BUGS 1-1369, with gaps; decisions 60 to 72 settle N8's.
 N10.0 done (2026-12-27): the tools and the loader; `just boot-openbsd-amd64` boots OpenBSD's own kernel to `login:` from our BOOTX64.EFI.
 N10.1 done (2026-12-27): a C compiler holds `sysdefs` to amd64's headers too (131 modules, 7,051 constants, 680 types).
-Next: N10.2 (started, paused), N10.3; then the plan of N10.4's steps. Four agents at most (the user).
+N10.2 done (2026-12-27): the kernel's shared code says `machine`, never arm64 (`hal-check` D3).
+Next: N10.3; then the plan of N10.4's steps. Four agents at most (the user).
 Owed: `tcpbench` through pf and the host bench rows over +10 % with no cause (N12).
 Open for the user: the Drop gaps of `PinList` and `PoolHome` (ZERO_UNSAFE 0.2); sec(4); wg(4) under load; acpibtn(4); `nfs.timer.16q`; N12's `nullsys` items.
 <!-- lz:begin -->

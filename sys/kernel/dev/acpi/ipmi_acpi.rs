@@ -56,7 +56,7 @@
 //!   arm64 (`ipmi_attach_common`'s `bus_space_map(..) failed` line and its stop), where the
 //!   C maps through acpi0's `sc_iot`, which arm64's `acpi_machdep.c` leaves NULL, and
 //!   crashes (`OPENBSD_BUGS` 409). A memory one maps through acpi0's memory tag
-//!   (arm64's [`acpi_bus_space_map`]).
+//!   ([`acpi_bus_space_map`]).
 //!
 //! ## Redesign
 //! - `struct ipmi_acpi_softc` (LZ: a `#[repr(C)]` softc of `Cell`s behind the device
@@ -75,7 +75,7 @@ use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 
 use crate::base::prf::printf;
-use crate::dev::acpi::acpi::{acpi_lock, acpi_matchhids};
+use crate::dev::acpi::acpi::{acpi_bus_space_map, acpi_lock, acpi_matchhids};
 use crate::dev::acpi::acpireg::ACPI_DEV_IPMI;
 use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
 use crate::dev::acpi::amltypes::AML_OBJTYPE_BUFFER;
@@ -83,7 +83,6 @@ use crate::dev::acpi::dsdt::{
     AcpiResource, LR_EXTIRQ, LR_MEM32FIXED, SR_IOPORT, SR_IRQ, aml_crstype, aml_evalinteger,
     aml_evalname, aml_parse_resource,
 };
-use crate::dev::arm64::acpi_machdep::acpi_bus_space_map;
 use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed};
 use crate::dev::ipmi::{
     IPMI_CD_UNITS, IpmiAttach, IpmiAttachArgs, IpmiCore, ipmi_activate, ipmi_attach_common,

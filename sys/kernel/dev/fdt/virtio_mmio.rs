@@ -129,17 +129,16 @@ use sysdefs::base::param::PAGE_SIZE;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::{Fdt, FdtArgs};
-use crate::dev::arm64::intr::{
-    IntrHandle, arm_intr_disestablish_fdt, arm_intr_establish_fdt, intr_barrier_target,
-    intr_barrier_wait,
-};
 use crate::dev::autoconf::{config_detach, config_found};
 use crate::dev::bus_dma::{DmaRef, DmaTag};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{IntrHandler, intr_barrier_wait};
+use crate::dev::machine::fdt::{Fdt, FdtArgs};
+use crate::dev::machine::intr::{
+    IntrHandle, arm_intr_disestablish_fdt, arm_intr_establish_fdt, intr_barrier_target,
+};
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::dev::pv::virtio::{
     AllOnes, Attached, ChildRef, ChildState, Features, QueueSetup, VIRTIO_CF_NO_EVENT_IDX,
@@ -890,11 +889,11 @@ mod tests {
     use sysdefs::base::types::{Paddr, Vaddr};
 
     use super::*;
-    use crate::dev::arm64::fdt::FdtBus;
     use crate::dev::autoconf::config_rootfound;
     use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
     use crate::dev::bus_dma::FakeDmaTag;
     use crate::dev::device::FSTATE_STAR;
+    use crate::dev::machine::fdt::FdtBus;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
     use crate::dev::pv::virtio::{VecWork, Virtio, VirtioChild, Virtqueue, virtio_attach_finish};

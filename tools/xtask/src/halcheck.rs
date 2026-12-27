@@ -36,6 +36,12 @@
 //! `random`, `bridges` and `cons` (and the root's `*_adapter!` macros), never `vm`, `arch`,
 //! `machine`, `api` or `syscall`.
 //!
+//! Rule D3 keeps the kernel's shared code off the machines' names (N10.2): in `sys/kernel/`, only
+//! a machine's own directories (`{base,dev,ddb}/<machine>/`) name `arm64` or `amd64` in code, each
+//! its own; any other file says `machine`, the name each of the three parents gives the machine
+//! that is built. Outside the rule: the parents' declarations (`mod arm64;`, `self::arm64 as
+//! machine`) and `sysdefs::proc::machdep::<machine>`, a machine's constants in a crate of data.
+//!
 //! The crate's API is safe and every site is proved, so over every `.rs` under `sys/hal/`:
 //!
 //! 1. **No `pub unsafe fn`.** An `unsafe fn` is `pub(crate)` (or `pub(super)`, `pub(self)`,
@@ -172,6 +178,7 @@ pub(crate) fn hal_check(root: &Path) -> Result<()> {
         };
         findings.extend(check_pin_premise(&rel, &src));
         findings.extend(check_dev_rules(&rel, &src));
+        findings.extend(check_machine_name(&rel, &src));
         findings.extend(check_leaf_layout(&rel));
         findings.extend(check_crypto_leaf(&rel, &src));
     }
@@ -211,7 +218,7 @@ pub(crate) fn hal_check(root: &Path) -> Result<()> {
         return Err(format!("hal-check: {} finding(s)", findings.len()).into());
     }
     println!(
-        "hal-check: {} files, {sites} unsafe sites <= hal_ceiling {}; no pub unsafe fn, every block proved, no static mut; {} files of sys/: PinAdapter only through pin_adapter!, PinTreeAdapter only through pin_tree_adapter!, no impl Unpin in kernel or abi; D1, D2, L1, C1, H7 and H8 hold (hal's assembly names above it: {})",
+        "hal-check: {} files, {sites} unsafe sites <= hal_ceiling {}; no pub unsafe fn, every block proved, no static mut; {} files of sys/: PinAdapter only through pin_adapter!, PinTreeAdapter only through pin_tree_adapter!, no impl Unpin in kernel or abi; D1, D2, D3, L1, C1, H7 and H8 hold (hal's assembly names above it: {})",
         files.len(),
         ceiling.unwrap_or(0),
         all.len(),
@@ -607,6 +614,73 @@ pub(crate) fn check_dev_rules(rel: &str, src: &str) -> Vec<Finding> {
     out
 }
 
+/// The directory of rule D3.
+const KERNEL_DIR: &str = "sys/kernel/";
+
+/// Rule D3: the machines, each the name of its directories.
+const M1_MACHINES: [&str; 2] = ["arm64", "amd64"];
+
+/// Rule D3: the groups of the kernel that have a directory for each machine.
+const M1_GROUPS: [&str; 3] = ["base", "dev", "ddb"];
+
+/// Rule D3 over one file's text (`rel` is its path from the workspace root): the kernel's shared
+/// code names the machine by function. A machine's name in the code of a file under
+/// `sys/kernel/`, in whatever path or import, is a finding on its line, unless the file is in
+/// that machine's own directory, it is a parent's declaration (`mod arm64;`, `self::arm64 as
+/// machine`), or the path is `proc::machdep::<machine>`, `sysdefs`' constants of a machine.
+/// Comments and strings are not code.
+pub(crate) fn check_machine_name(rel: &str, src: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(inside) = rel.strip_prefix(KERNEL_DIR) else {
+        return out;
+    };
+    let mut parts = inside.split('/');
+    let group = parts.next().filter(|g| M1_GROUPS.contains(g));
+    let below = group.and(parts.next());
+    let own = below.filter(|d| M1_MACHINES.contains(d));
+    let parent = below == Some("mod.rs");
+
+    let lexed = lex_pos(src);
+    let toks = &lexed.toks;
+    let ident = |i: Option<usize>| match i.and_then(|i| toks.get(i)) {
+        Some(Tok::Ident(w)) => Some(plain(w)),
+        _ => None,
+    };
+    let punct = |i: Option<usize>, c: char| i.and_then(|i| toks.get(i)) == Some(&Tok::Punct(c));
+    // The identifier before the `::` that ends right before token `i`.
+    let before = |i: usize| {
+        (punct(i.checked_sub(1), ':') && punct(i.checked_sub(2), ':'))
+            .then(|| i.checked_sub(3))
+            .flatten()
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Ident(w) = t else { continue };
+        let w = plain(w);
+        if !M1_MACHINES.contains(&w) || own == Some(w) {
+            continue;
+        }
+        let declared = parent
+            && ((ident(i.checked_sub(1)) == Some("mod") && punct(Some(i + 1), ';'))
+                || (ident(before(i)) == Some("self")
+                    && ident(Some(i + 1)) == Some("as")
+                    && ident(Some(i + 2)) == Some("machine")));
+        let constants = before(i)
+            .filter(|&m| ident(Some(m)) == Some("machdep"))
+            .and_then(before)
+            .is_some_and(|p| ident(Some(p)) == Some("proc"));
+        if !declared && !constants {
+            out.push(Finding {
+                path: rel.to_string(),
+                line: lexed.lines[i],
+                message: format!(
+                    "D3: names `{w}`: the kernel's shared code says `machine` (kernel::{{base,dev,ddb}}::machine), the machine that is built"
+                ),
+            });
+        }
+    }
+    out
+}
+
 /// An identifier as Rust reads it: `r#name` is `name`.
 pub(crate) fn plain(w: &str) -> &str {
     w.strip_prefix("r#").unwrap_or(w)
@@ -764,6 +838,65 @@ mod tests {
             assert_eq!(dev_msgs(k, src), vec!["1:D2"], "{src}");
         }
         assert!(dev_msgs("sys/kernel/proc/x.rs", "use hal::vm::pmap::Pmap;\n").is_empty());
+    }
+
+    #[test]
+    fn m1_keeps_the_machines_names_out_of_the_shared_kernel() {
+        let lines = |rel: &str, src: &str| -> Vec<usize> {
+            check_machine_name(rel, src)
+                .into_iter()
+                .inspect(|f| assert!(f.message.starts_with("D3: "), "{f}"))
+                .map(|f| f.line)
+                .collect()
+        };
+        let shared = "sys/kernel/dev/pci/pci.rs";
+        for ok in [
+            "use crate::dev::machine::intr::IntrHandle;\n",
+            "fn f() { crate::base::machine::machdep::g(); }\n",
+            "// crate::dev::arm64::intr, in words\n",
+            "/// [`crate::dev::arm64::intr`]\nfn f() {}\n",
+            "const P: &str = \"sys/arch/amd64/include/param.h\";\n",
+            "#[cfg(target_arch = \"aarch64\")]\nfn f() {}\n",
+            "const M: N = sysdefs::proc::machdep::arm64::NAMES;\n",
+            "fn arm64_only() {}\n",
+        ] {
+            assert!(lines(shared, ok).is_empty(), "{ok}");
+        }
+        for bad in [
+            "use crate::dev::arm64::intr::IntrHandle;\n",
+            "fn f() { crate::base::amd64::machdep::g(); }\n",
+            "use crate::dev::{device::DevRef, arm64::intr::IcRef};\n",
+            "use crate::ddb::arm64 as m;\n",
+            "use crate::dev::{self, r#arm64};\n",
+            "pub use self::arm64 as machine;\n",
+            "use hal::arch::arm64::include::armreg::X;\n",
+            "use crate::base::arm64::machdep::initarm;\n",
+            "mod arm64;\n",
+        ] {
+            assert_eq!(lines(shared, bad), [1], "{bad}");
+        }
+        // Benchmarks and tests are shared code too; other crates are not this rule's.
+        let used = "\nuse kernel::dev::arm64::bus_dma::MAINBUS_DMA_TAG;\n";
+        assert_eq!(lines("sys/kernel/benches/dev.rs", used), [2]);
+        assert!(lines("sys/entry/arch/arm64/trap.rs", used).is_empty());
+
+        // The three parents declare the machines and name the one that is built.
+        let decl = "pub mod arm64;\npub mod amd64;\npub use self::arm64 as machine;\n";
+        for parent in ["base", "dev", "ddb"] {
+            let rel = format!("sys/kernel/{parent}/mod.rs");
+            assert!(lines(&rel, decl).is_empty(), "{rel}");
+            assert_eq!(lines(&rel, "use self::arm64::intr::IcRef;\n"), [1]);
+            assert_eq!(lines(&rel, "pub use self::arm64 as other;\n"), [1]);
+        }
+        assert_eq!(lines("sys/kernel/vm/mod.rs", decl), [1, 2, 3]);
+
+        // A machine's directory names itself, not the other one.
+        let own = "use crate::dev::arm64::intr::IcRef;\n";
+        for group in ["base", "dev", "ddb"] {
+            assert!(lines(&format!("sys/kernel/{group}/arm64/x.rs"), own).is_empty());
+            assert_eq!(lines(&format!("sys/kernel/{group}/amd64/x.rs"), own), [1]);
+        }
+        assert_eq!(lines("sys/kernel/vm/arm64/x.rs", own), [1]);
     }
 
     #[test]

@@ -33,14 +33,13 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The arm64 half of acpi(4) in the kernel: `arch/arm64/arm64/acpi_machdep.c`. The tables'
-//! mapping (`acpi_map`), the plain `bus_space_map` of acpi0's registers, the global lock
-//! arm64 does not have, `acpi_attach_machdep`, the IOMMU's mapping of a child's DMA tag and
-//! the machine's choices acpi(4)'s core reads (`pwr_action`, the `#ifdef __arm64__` walks,
-//! the processors' ACPI ids), acpi0's attachment to the device tree node efiboot makes for
-//! the ACPI tables (`openbsd,acpi-5.0`, its `reg` the RSDP), and the interrupts of acpi0's
-//! children on the GIC. `cfdata[41]` names [`AcpiFdtDriver`] since N7.11a part D, which
-//! deleted `bsd`'s copy (`arch/arm64/arm64/acpi_machdep.rs`).
+//! The arm64 half of acpi(4) in the kernel: `arch/arm64/arm64/acpi_machdep.c`. The global lock
+//! arm64 does not have, `acpi_attach_machdep`, the IOMMU's mapping of a child's DMA tag and the
+//! machine's choices acpi(4)'s core reads (`pwr_action`, the `#ifdef __arm64__` walks, the
+//! processors' ACPI ids), acpi0's attachment to the device tree node efiboot makes for the ACPI
+//! tables (`openbsd,acpi-5.0`, its `reg` the RSDP), and the interrupts of acpi0's children on
+//! the GIC. `cfdata[41]` names [`AcpiFdtDriver`] since N7.11a part D, which deleted `bsd`'s
+//! copy (`arch/arm64/arm64/acpi_machdep.rs`).
 //!
 //! Upstream: sys/arch/arm64/arm64/acpi_machdep.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/acpi_machdep.rs@e8249449d905
@@ -54,17 +53,8 @@
 //!   row 440).
 //!
 //! ## Redesign
-//! - `acpi_bus_space_map` answers the mapping of the kernel's device memory
-//!   ([`km::map_device`] with [`DevCache::Device`], what arm64's `bus_space_map` on acpi0's
-//!   memory tag gives), `acpi_bus_space_unmap` takes it back: no tag, no handle, no
-//!   `unsafe`. Like every kernel `map_device`, a mapping takes whole pages of the device
-//!   window that the unmap does not give back until the window is spent (LZ's vmmap
-//!   deviation of `bus_space_map`, `dev/arm64/pci_machdep.rs`'s deviations).
-//! - `acpi_map` is [`km::map_device`] with [`DevCache::Cacheable`] (the C's `km_alloc` and
-//!   `pmap_kenter_pa` of normal memory), a typed [`Mmio`] window the caller copies the
-//!   table out of and gives back (`acpi_unmap` is [`km::unmap_device`]); a managed frame is
-//!   refused, as `map_device` refuses every one (the firmware's tables lie in memory uvm
-//!   never manages on arm64). The handle (`struct acpi_mem_map`) is the window itself.
+//! - N10.2: `acpi_map`, `acpi_unmap`, `acpi_bus_space_map` and `acpi_bus_space_unmap` are in
+//!   [`crate::dev::acpi::acpi`], one for every machine.
 //! - `ci->ci_acpi_proc_id`, which arm64's `cpu.c` never sets (0 on every CPU), is
 //!   [`acpi_proc_id_known`]: whether some CPU has that id.
 //! - `acpi_acquire_glk` and `acpi_release_glk` take the FACS mapping as an option (the C
@@ -79,7 +69,8 @@
 //!   the node's DMA tag, the coherent copy [`crate::dev::bus_dma::DmaTag::coherent`] makes, the glue's power
 //!   button) and leaks, because acpi(4) keeps it for the machine's life (`acpi_softc`) and
 //!   its thread and timeouts name it. `sc_memt` is not kept: efiboot puts the node at the
-//!   root, whose tag is the kernel's own device mapping ([`acpi_bus_space_map`]).
+//!   root, whose tag is the kernel's own device mapping
+//!   ([`crate::dev::acpi::acpi::acpi_bus_space_map`]).
 //! - `acpi_intr_establish` takes the kernel's [`IntrHandler`] and answers the kernel's
 //!   [`IntrHandle`] (the controller and its cookie, by value: the C's `struct
 //!   machine_intr_handle`, `malloc`ed); `acpi_intr_disestablish` takes it back through the
@@ -88,11 +79,9 @@
 
 use core::marker::PhantomData;
 
-use hal::dev::mmio::{DevCache, Mmio, Untyped};
+use hal::dev::mmio::{Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::sync::once::OnceStatic;
-use sysdefs::base::errno::Errno;
-use sysdefs::base::types::Paddr;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
@@ -111,7 +100,6 @@ use crate::dev::device::{
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::proc::ProcGlue;
-use crate::vm::km;
 
 /// `pwr_action`: what the power button does (1: power down; 2: suspend).
 pub const PWR_ACTION: i32 = 1;
@@ -200,29 +188,6 @@ impl<G: ProcGlue> Driver for AcpiFdtDriver<G> {
     fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &AcpiFdt, fa: &FdtArgs) {
         acpi_fdt_attach::<G>(dev, sc, fa);
     }
-}
-
-/// `acpi_map(pa, len, &handle)`: `len` bytes of firmware memory at `pa`, as normal memory.
-pub fn acpi_map(pa: u64, len: usize) -> Result<Mmio<Untyped>, Errno> {
-    let pa = usize::try_from(pa).map_err(|_| Errno::EINVAL)?;
-    km::map_device::<Untyped>(Paddr::new(pa), len, DevCache::Cacheable)
-}
-
-/// `acpi_unmap(&handle)`.
-pub fn acpi_unmap(m: Mmio<Untyped>) {
-    km::unmap_device(m);
-}
-
-/// `acpi_bus_space_map(t, addr, size, flags, &bsh)`: `bus_space_map` of acpi0's memory
-/// space, `size` bytes at `addr`, as device memory.
-pub fn acpi_bus_space_map(addr: u64, size: usize) -> Result<Mmio<Untyped>, Errno> {
-    let pa = usize::try_from(addr).map_err(|_| Errno::EINVAL)?;
-    km::map_device::<Untyped>(Paddr::new(pa), size, DevCache::Device)
-}
-
-/// `acpi_bus_space_unmap(t, bsh, size)`.
-pub fn acpi_bus_space_unmap(m: Mmio<Untyped>) {
-    km::unmap_device(m);
 }
 
 /// `acpi_acquire_glk(lock)`: no global lock; always ours.

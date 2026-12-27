@@ -116,7 +116,7 @@
 //! - N8.8b: [`UcomDev`] is its row of the device switch, its entries the functions
 //!   below, `d_stop` and `d_tty` with them.
 //! - N7.10e: ucom(4) is the kernel's, generic over the process glue (`UcomDriver<G>`);
-//!   its `Typed` static, `ucom_cd` with it, is the machine's (`kernel::dev::arm64::ioconf`).
+//!   its `Typed` static, `ucom_cd` with it, is the machine's (`kernel::dev::machine::ioconf`).
 //!   LZ's softc was a `#[repr(C)]` struct with the base
 //!   device first, raw pointers to its pipes, transfers, buffers and tty, the parent's
 //!   methods as a table of function pointers and a `*mut c_void`, and `ucom_cd.cd_devs[]`

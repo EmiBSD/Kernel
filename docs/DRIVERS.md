@@ -144,7 +144,7 @@ in `GENERIC`.
   `:176`). Every access is a method of `Mmio<R>` on a `Reg` of that layout: no address, no
   `read_volatile`, no `unsafe`.
 - **Interrupts**: `arm_intr_establish_fdt(node, level, IntrHandler::Shared(f, arg), name)`
-  (`sys/kernel/dev/arm64/intr.rs:886`, and its `_idx`/`_cpu` forms) returns an `IntrHandle`;
+  (`sys/kernel/dev/arm64/intr.rs:872`, and its `_idx`/`_cpu` forms) returns an `IntrHandle`;
   `f(&AnyArc, &InIrq) -> i32` gets back the counted handle `arg` (the softc or the record
   the handler needs), named by its type with `downcast_ref`. The `name` is `&'static` (the
   interrupt's event counter keeps it): the C's `dv_xname` is a copy of the device's name

@@ -77,10 +77,10 @@ use crate::dev::acpi::acpi::{acpi_lock, acpi_matchhids, acpi_softc};
 use crate::dev::acpi::acpireg::{AcpiGas, AcpiSpcr, AcpiTableHeader, GAS_SYSTEM_MEMORY, SPCR_SIG};
 use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
 use crate::dev::acpi::dsdt::{aml_node, cstr};
-use crate::dev::arm64::acpi_machdep::acpi_intr_establish;
 use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
 use crate::dev::ic::pluart::{Hw, PLUART_UNITS, Pl011, Pluart, PluartDev, pluart_intr};
 use crate::dev::intr::IntrHandler;
+use crate::dev::machine::acpi_machdep::acpi_intr_establish;
 use crate::proc::ProcGlue;
 
 /// `pluart_hids[]`.

@@ -104,9 +104,9 @@ use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::mem::pool::AnyArc;
 
 use crate::assert::kpanic;
-use crate::dev::arm64::intr::{IntrHandle, arm_intr_disestablish_fdt};
 use crate::dev::device::M_DEVBUF;
 use crate::dev::intr::IntrHandler;
+use crate::dev::machine::intr::{IntrHandle, arm_intr_disestablish_fdt};
 use crate::dev::ofw::fdt::{
     OF_child, OF_getpropint, OF_getproplen, OF_peer, fdt_node_property, of_fdt_node,
 };

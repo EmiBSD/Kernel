@@ -98,13 +98,18 @@
 //! - `pci_vpd_read` reads `data.len()` registers (the C's `count`).
 //! - `__HAVE_PCI_MSIX` is defined on both architectures, so the MSI-X versions of the table
 //!   functions are the ones written.
-//! - The MSI-X table's map is arm64's: `pci_msix_table_map` (`arch/arm64/dev/
-//!   pci_machdep.c`, the kernel's `dev::arm64::pci_machdep` since N7.5b) maps through
-//!   `km::map_device`, which only aarch64 has, and each map takes device-window space that is
-//!   never given back (the kernel's `km::unmap_device`, LZ's vmmap deviation; bounded by the
-//!   window, `pci_machdep`'s Deviations). amd64's
-//!   (`arch/amd64/pci/pci_machdep.c`) comes at N10 (decision 44), with its interrupt half
-//!   (`pcivar`'s Deviations).
+//! - `pci_msix_table_map` answers the mapping, or the error of `pci_mapreg_info`, of the
+//!   host's translation or of the map, where the C answers `-1`.
+//! - The "no msi capability", "no msix capability" and "cannot map registers" panics keep
+//!   the C's text, with the function's name where the C prints `__func__`.
+//! - Every map of an MSI-X table (one per MSI-X vector established, and one per suspend and
+//!   per resume of a function that has the capability) takes whole pages of the
+//!   kernel's device window (`km::map_device`), which `km::unmap_device` never gives back
+//!   (LZ's vmmap deviation of `bus_space_map`, kept by the kernel's `km`; the C's
+//!   `bus_space_unmap` frees the space). The cost is bounded: the window is 1,024 pages
+//!   (arm64's `VMMAP_SIZE`), and once it is spent `km::map_device` takes `km_alloc` space,
+//!   which the unmap gives back, so the table maps then stop taking any. A boot of QEMU's
+//!   `virt` with nvme, vio and xhci on MSI-X takes about one page a vector from it.
 //!
 //! ## Redesign
 //! - N7.5a: written in the kernel beside `bsd`'s (which the image uses until N7.5d), over
@@ -133,10 +138,20 @@
 //!   (N7.6; a hand-written `DriverOps` until then), whose attachment is [`PCI`];
 //!   `pciattach` and `pciactivate` are lent the softc the C casts `self` to. `pciprint` and
 //!   `pcisubmatch` take the typed arguments back with `PciArgs::of_aux`.
-//! - The MSI-X table is mapped by translating its BAR through the host
-//!   ([`PciChipset::translate`]) and `km::map_device` (arm64's `pci_msix_table_map`, in
-//!   `dev::arm64::pci_machdep` since N7.5b), and unmapped after the walk; `pci_min_powerstate`, `pci_set_powerstate_md` and
-//!   `pci_dev_postattach` are arm64's (`D3`, nothing, nothing).
+//! - `pci_msix_table_map` translates the BAR through the host ([`PciChipset::translate`],
+//!   the step the C's `memt`, the host's own bus space, took in its `_space_map`) and maps
+//!   it with `km::map_device`, so `pci_msix_enable` takes no bus space tag;
+//!   `pci_msix_table_unmap` is the mapping handed back to `km::unmap_device` by its callers,
+//!   the table's size being the mapping's own.
+//! - `bus_space_barrier(.., BUS_SPACE_BARRIER_WRITE)` around a table entry's unmask is
+//!   `hal::cpu::start::barrier`, the full system barrier arm64's C has there (`dsb sy`).
+//! - N10.2: `pci_msi_enable`, `pci_msix_enable` and `pci_msix_table_map` came here from
+//!   arm64's `pci_machdep`: amd64 programs a function's MSI and MSI-X with the same writes
+//!   (its `msi_addroute` and `msix_addroute`, `arch/amd64/pci/pci_machdep.c`, whose message
+//!   address has no high half). What a machine still answers is the message, and which of a
+//!   function's messages it maps.
+//! - `pci_min_powerstate`, `pci_set_powerstate_md` and `pci_dev_postattach` are arm64's
+//!   (`D3`, nothing, nothing).
 //! - N7.5d: the match function of `pci_probe_device`, `pci_enumerate_bus` and
 //!   `pci_find_device` was a `&dyn Fn`, so `bsd`'s PCI edge (`dev/pci/pci_native.rs`) could
 //!   ask the walk with a closure over a legacy driver's match; N7.14a: the edge is gone and
@@ -145,6 +160,7 @@
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::intr::{IPL_NONE, splhigh};
+use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
@@ -152,16 +168,15 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
 use sysdefs::base::errno::Errno;
 
-use crate::assert::kpanic;
+use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_NOWAIT, Extent};
 use crate::base::prf::{Str, printf};
-use crate::dev::arm64::pci_machdep::pci_msix_table_map;
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found_sm};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass,
     Device, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
-use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe};
+use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe, pci_mapreg_type};
 use crate::dev::pci::pci_quirks::pci_lookup_quirkdata;
 use crate::dev::pci::pci_subr::pci_devinfo;
 use crate::dev::pci::pcidevs::{
@@ -176,7 +191,8 @@ use crate::dev::pci::pcireg::*;
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PCI_FLAGS_MSI_ENABLED, PCI_QUIRK_MONOFUNCTION,
     PCI_QUIRK_MULTIFUNCTION, PCI_UNK_DEV, PCI_UNK_FUNCTION, PCIBUS_UNK_BUS, PciArgs, PciBusArgs,
-    PciChipset, PciMatchid, Pcibus, Pcireg, Pcitag, pcibuscf_bus, pcicf_dev, pcicf_function,
+    PciChipset, PciMatchid, PciSpace, Pcibus, Pcireg, Pcitag, pcibuscf_bus, pcicf_dev,
+    pcicf_function,
 };
 use crate::dev::pci::ppbreg::{
     PPB_BC_VGA_ENABLE, PPB_REG_BRIDGECONTROL, PPB_REG_BUSINFO, PPB_REG_IO_HI, PPB_REG_IOSTATUS,
@@ -1488,6 +1504,75 @@ pub fn pci_resume_msix(pc: &dyn PciChipset, tag: Pcitag, mc: Pcireg, pd: &PciDev
     pc.conf_write(tag, off, mc);
 }
 
+/// `pci_msi_enable`: the function's MSI pointed at `addr` with `data` (its low bits left
+/// for the vectors the function has enabled), in the 64-bit or the 32-bit layout its
+/// capability has, then MSI enabled.
+pub fn pci_msi_enable(pc: &dyn PciChipset, tag: Pcitag, addr: u64, data: u32) {
+    let Some((off, reg)) = pci_get_capability(pc, tag, PCI_CAP_MSI) else {
+        kpanic(format_args!("pci_msi_enable: no msi capability"));
+    };
+
+    let mme = (reg & PCI_MSI_MC_MME_MASK) >> PCI_MSI_MC_MME_SHIFT;
+    let data = data & !((1u32 << mme) - 1);
+
+    if reg & PCI_MSI_MC_C64 != 0 {
+        pc.conf_write(tag, off + PCI_MSI_MA, addr as u32);
+        pc.conf_write(tag, off + PCI_MSI_MAU32, (addr >> 32) as u32);
+        pc.conf_write(tag, off + PCI_MSI_MD64, data);
+    } else {
+        pc.conf_write(tag, off + PCI_MSI_MA, addr as u32);
+        pc.conf_write(tag, off + PCI_MSI_MD32, data);
+    }
+    pc.conf_write(tag, off, reg | PCI_MSI_MC_MSIE);
+}
+
+/// `pci_msix_table_map`: the function's MSI-X table, in the BAR its capability names at the
+/// offset it gives, translated by the host and mapped as device memory; the caller hands it
+/// back to `km::unmap_device` (`pci_msix_table_unmap`).
+pub fn pci_msix_table_map(pc: &dyn PciChipset, tag: Pcitag) -> Result<Mmio<Untyped>, Errno> {
+    let Some((off, reg)) = pci_get_capability(pc, tag, PCI_CAP_MSIX) else {
+        kpanic(format_args!("pci_msix_table_map: no msix capability"));
+    };
+
+    let table = pc.conf_read(tag, off + PCI_MSIX_TABLE);
+    let bir = table & PCI_MSIX_TABLE_BIR;
+    let offset = u64::from(table & PCI_MSIX_TABLE_OFF);
+    let tblsz = pci_msix_mc_tblsz(reg) as usize + 1;
+
+    let bir = PCI_MAPREG_START + bir as i32 * 4;
+    let type_ = pci_mapreg_type(pc, tag, bir);
+    let (base, _, _) = pci_mapreg_info(pc, tag, bir, type_)?;
+    let pa = pc.translate(PciSpace::Mem, base + offset, (tblsz * 16) as u64)?;
+    km::map_device::<Untyped>(pa, tblsz * 16, DevCache::Device)
+}
+
+/// `pci_msix_enable`: MSI-X table entry `vec` pointed at `addr` with `data` and unmasked,
+/// then MSI-X enabled; the table mapped for the writes and unmapped after them.
+pub fn pci_msix_enable(pc: &dyn PciChipset, tag: Pcitag, vec: u32, addr: u64, data: u32) {
+    let Some((off, reg)) = pci_get_capability(pc, tag, PCI_CAP_MSIX) else {
+        kpanic(format_args!("pci_msix_enable: no msix capability"));
+    };
+
+    kassert!(vec <= pci_msix_mc_tblsz(reg));
+
+    let Ok(memh) = pci_msix_table_map(pc, tag) else {
+        kpanic(format_args!("pci_msix_enable: cannot map registers"));
+    };
+
+    let vec = vec as usize;
+    memh.write_at::<u32>(pci_msix_ma(vec), addr as u32);
+    memh.write_at::<u32>(pci_msix_mau32(vec), (addr >> 32) as u32);
+    memh.write_at::<u32>(pci_msix_md(vec), data);
+    // bus_space_barrier(BUS_SPACE_BARRIER_WRITE).
+    hal::cpu::start::barrier();
+    let ctrl = memh.read_at::<u32>(pci_msix_vc(vec));
+    memh.write_at::<u32>(pci_msix_vc(vec), ctrl & !PCI_MSIX_VC_MASK);
+
+    km::unmap_device(memh);
+
+    pc.conf_write(tag, off, reg | PCI_MSIX_MC_MSIXE);
+}
+
 /// `pci_intr_msix_count`: the function's MSI-X vectors, 0 when MSI is off on its bus.
 pub fn pci_intr_msix_count(pa: &PciArgs) -> i32 {
     if pa.flags & PCI_FLAGS_MSI_ENABLED == 0 {
@@ -1518,11 +1603,13 @@ mod tests {
     // the kernel's fake host, the swizzle table-driven, and the C's cases the brief lists:
     // the function's record (BAR masks, the MSI-X save area, VGA decode), a resource conflict
     // printed and cleared, suspend and resume of the saved registers, the VPD's refusals.
+    // The C's MSI and MSI-X programming: the 32-bit and the 64-bit MSI layouts with the
+    // data's vector bits cleared and MSIE set; the MSI-X entry written, unmasked and MSIXE
+    // set through the host's translation of the table's BAR.
 
     use std::sync::Mutex as StdMutex;
     use std::vec::Vec;
 
-    use hal::dev::mmio::{DevCache, Untyped};
     use hal::mem::malloc::M_NOWAIT;
     use sysdefs::base::types::Paddr;
 
@@ -1530,7 +1617,7 @@ mod tests {
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
     use crate::dev::device::{ConfigRow, DriverOps};
     use crate::dev::pci::pcidevs::{PCI_PRODUCT_CIRRUS_CL_PD6729, PCI_VENDOR_CIRRUS};
-    use crate::dev::pci::pcivar::{FakeChipset, PciBridge, PciSpace, fake_bus};
+    use crate::dev::pci::pcivar::{FakeChipset, PciBridge, fake_bus};
     use crate::testutil;
 
     /// A `pci* at ...` row.
@@ -2100,6 +2187,106 @@ mod tests {
         );
         // No VGA function: no bus recorded as the active one's.
         assert!(PCI_VGA.lock().pci.is_none());
+    }
+
+    /// Where [`msi_host`]'s function is.
+    const F: (u32, u32, u32) = (0, 3, 0);
+
+    /// A function at 0:3:0 with an MSI capability at 0x50 (`msi`, its message control and
+    /// ID) and an MSI-X capability at 0x60 (`msix`), its table at 0x100 of BAR 0.
+    fn msi_host(msi: u32, msix: u32) -> FakeChipset {
+        let mut fake = FakeChipset::new();
+        let f = fake.add(F.0, F.1, F.2, pci_id_code(0x1b36, 0x0010), 0x0108_0200);
+        f.regs[1] = PCI_STATUS_CAPLIST_SUPPORT;
+        f.regs[(PCI_CAPLISTPTR_REG / 4) as usize] = 0x50;
+        f.regs[0x50 / 4] = 0x6000 | msi | PCI_CAP_MSI as u32;
+        f.regs[0x60 / 4] = msix | PCI_CAP_MSIX as u32;
+        f.regs[(0x60 + PCI_MSIX_TABLE) as usize / 4] = 0x100;
+        fake
+    }
+
+    fn reg(pc: &FakeChipset, r: i32) -> u32 {
+        pc.reg(F.0, F.1, F.2, r).unwrap()
+    }
+
+    #[test]
+    fn msi_is_programmed_in_the_capability_s_layout() {
+        // 32-bit: address and data at MA and MD32; one vector enabled, the data whole.
+        let pc = msi_host(0, 0).leak();
+        let tag = pc.make_tag(F.0, F.1, F.2);
+        pci_msi_enable(pc, tag, 0x0802_0040, 0x41);
+        assert_eq!(reg(pc, 0x50 + PCI_MSI_MA), 0x0802_0040);
+        assert_eq!(reg(pc, 0x50 + PCI_MSI_MD32), 0x41);
+        assert_eq!(reg(pc, 0x50) & PCI_MSI_MC_MSIE, PCI_MSI_MC_MSIE);
+
+        // 64-bit, four vectors enabled: the high half at MAU32, the data's two low bits
+        // left to the vectors.
+        let pc = msi_host(PCI_MSI_MC_C64 | (2 << PCI_MSI_MC_MME_SHIFT), 0).leak();
+        pci_msi_enable(pc, tag, 0x1_0802_0040, 0x47);
+        assert_eq!(reg(pc, 0x50 + PCI_MSI_MA), 0x0802_0040);
+        assert_eq!(reg(pc, 0x50 + PCI_MSI_MAU32), 0x1);
+        assert_eq!(reg(pc, 0x50 + PCI_MSI_MD64), 0x44);
+        assert_eq!(
+            reg(pc, 0x50),
+            0x6000 | PCI_MSI_MC_C64 | (2 << PCI_MSI_MC_MME_SHIFT) | PCI_MSI_MC_MSIE | 0x05
+        );
+    }
+
+    #[test]
+    fn msix_writes_the_entry_unmasks_it_and_enables_msix() {
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        let frames = device_frames();
+        let mut fake = msi_host(0, 7 << PCI_MSIX_MC_TBLSZ_SHIFT);
+        fake.funcs.get_mut().unwrap().get_mut(&F).unwrap().bar(
+            0,
+            0x1000,
+            PCI_MAPREG_TYPE_MEM,
+            0x1000_1000,
+        );
+        // The host's memory window: bus 0x1000_0000 is the frames' first page.
+        fake.ranges
+            .push((PciSpace::Mem, 0x1000_0000, frames.as_usize() as u64, 0x2000));
+        let pc = fake.leak();
+        let tag = pc.make_tag(F.0, F.1, F.2);
+
+        // The table as the device holds it: every entry masked.
+        let Ok(table) = km::map_device::<Untyped>(
+            Paddr::new(frames.as_usize() + 0x1100),
+            8 * 16,
+            DevCache::Device,
+        ) else {
+            panic!("the table's frames");
+        };
+        for i in 0..8 {
+            table.write_at::<u32>(pci_msix_vc(i), PCI_MSIX_VC_MASK | 0x100);
+        }
+
+        pci_msix_enable(pc, tag, 5, 0x8_0808_0040, 0x2a);
+
+        assert_eq!(table.read_at::<u32>(pci_msix_ma(5)), 0x0808_0040);
+        assert_eq!(table.read_at::<u32>(pci_msix_mau32(5)), 0x8);
+        assert_eq!(table.read_at::<u32>(pci_msix_md(5)), 0x2a);
+        // Unmasked, the other control bits kept; the other entries untouched.
+        assert_eq!(table.read_at::<u32>(pci_msix_vc(5)), 0x100);
+        assert_eq!(
+            table.read_at::<u32>(pci_msix_vc(4)),
+            PCI_MSIX_VC_MASK | 0x100
+        );
+        assert_eq!(table.read_at::<u32>(pci_msix_md(4)), 0);
+        assert_eq!(
+            reg(pc, 0x60),
+            PCI_MSIX_MC_MSIXE | (7 << PCI_MSIX_MC_TBLSZ_SHIFT) | PCI_CAP_MSIX as u32
+        );
+
+        // The table map itself: the BAR translated, the table's offset added.
+        let Ok(m) = pci_msix_table_map(pc, tag) else {
+            panic!("the table's map");
+        };
+        assert_eq!(m.len(), 8 * 16);
+        assert_eq!(m.read_at::<u32>(pci_msix_md(5)), 0x2a);
+        km::unmap_device(m);
+        km::unmap_device(table);
     }
 }
 /* </TESTS> */

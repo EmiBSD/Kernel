@@ -324,7 +324,7 @@ pub fn begin(a: Arrival) -> (SyncTrap, Syndrome) {
     reason = "the SyncTrap is one trap's token: its class's handler spends it, so one trap cannot be handed to two handlers"
 )]
 pub fn undefined(t: SyncTrap, s: Syndrome) {
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
     signal(SIGILL, s.esr, ILL_ILLOPC, t.pc());
 }
 
@@ -357,7 +357,7 @@ pub fn fpu(t: SyncTrap) {
     reason = "the SyncTrap is one trap's token: its class's handler spends it, so one trap cannot be handed to two handlers"
 )]
 pub fn bti(t: SyncTrap, s: Syndrome) {
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
     signal(SIGILL, s.esr, ILL_BTCFI, t.pc());
 }
 
@@ -385,7 +385,7 @@ pub fn msr(t: SyncTrap, s: Syndrome) {
     reason = "the SyncTrap is one trap's token: its class's handler spends it, so one trap cannot be handed to two handlers"
 )]
 pub fn fpac(t: SyncTrap, s: Syndrome) {
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
     signal(SIGILL, s.esr, ILL_ILLOPC, t.pc());
 }
 
@@ -416,7 +416,7 @@ pub fn udata_abort(t: SyncTrap, s: Syndrome, exe: bool) {
 
     let va = trunc_page(addr);
     if va >= VM_MAXUSER_ADDRESS {
-        crate::dev::arm64::cpu::flush_bp();
+        crate::dev::machine::cpu::flush_bp();
     }
 
     if s.esr & ISS_DATA_DFSC_MASK == ISS_DATA_DFSC_ALIGN {
@@ -440,7 +440,7 @@ pub fn udata_abort(t: SyncTrap, s: Syndrome, exe: bool) {
     reason = "the SyncTrap is one trap's token: its class's handler spends it, so one trap cannot be handed to two handlers"
 )]
 pub fn pc_align(t: SyncTrap, s: Syndrome) {
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
     signal(SIGBUS, s.esr, BUS_ADRALN, t.pc());
 }
 
@@ -452,7 +452,7 @@ pub fn pc_align(t: SyncTrap, s: Syndrome) {
     reason = "the SyncTrap is one trap's token: its class's handler spends it, so one trap cannot be handed to two handlers"
 )]
 pub fn sp_align(t: SyncTrap, s: Syndrome) {
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
     signal(SIGBUS, s.esr, BUS_ADRALN, t.sp());
 }
 
@@ -488,7 +488,7 @@ pub fn unknown(t: SyncTrap, s: Syndrome) -> ! {
     // panic("Unknown userland exception %x esr_el1 %lx", exception, esr);
     // only here to debug !?!?
     t.dump(s.class, s.esr);
-    crate::dev::arm64::cpu::flush_bp();
+    crate::dev::machine::cpu::flush_bp();
     kill(SIGILL)
 }
 

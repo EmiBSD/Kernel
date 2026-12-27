@@ -1651,7 +1651,7 @@ rust = "sys/kernel/dev/arm64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N7.11c: acpi0's tags are the node's kernel tag and its coherent copy (FdtArgs::dmat, never absent); N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), pwr_action (PWR_ACTION), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D), acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU); acpi0's FDT attachment (AcpiFdtDriver<G>, a Driver on the Fdt bus over acpi_cd's units, the softc leaked with the node's tag and its coherent copy; no reg: the attach ends, row 440) and acpi_intr_establish/acpi_intr_disestablish over the kernel's registry and IntrHandle. Not named by cfdata[] until part D"
+notes = "N10.2: the four mapping functions are in sys/kernel/dev/acpi/acpi.rs, one for every machine. N7.11c: acpi0's tags are the node's kernel tag and its coherent copy (FdtArgs::dmat, never absent); N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), pwr_action (PWR_ACTION), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D), acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU); acpi0's FDT attachment (AcpiFdtDriver<G>, a Driver on the Fdt bus over acpi_cd's units, the softc leaked with the node's tag and its coherent copy; no reg: the attach ends, row 440) and acpi_intr_establish/acpi_intr_disestablish over the kernel's registry and IntrHandle. Not named by cfdata[] until part D"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/acpi_machdep.rs::ACPI_FDT_CA"
@@ -5209,9 +5209,9 @@ kind = "renamed"
 [[module]]
 rust = "sys/kernel/dev/acpi/acpi.rs"
 crate = "kernel"
-lz = ["sys/dev/acpi/acpi.rs"]
+lz = ["sys/dev/acpi/acpi.rs", "sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it. N7.11b part G: the table copies are M_DEVBUF MArrays kept with MArray::leak (acpi.c:1451's malloc(M_DEVBUF, M_NOWAIT), LZ's Vec of M_TEMP), the header and the RSDP read from their mappings on the stack and the checks made on the table's mapping before the copy (acpi_read, mapped_read, table_check), the id numbered once the entry exists (next_tblid); sc_tables, sc_wakedevs, acpi_pcidevs and acpi_pcirootdevs are hal Lists of leaked M_DEVBUF records (the C's SIMPLEQs and TAILQs; q_enabled an atomic), their unlocked walks stepping with next. N7.14c: AcpiTask::Node(f, node, arg), a driver's own handler (acpige(4)'s acpige_event_task) with its device's namespace node and the C's int, run by acpi_runtask's eighth arm; the item stays the C's 32 bytes"
+notes = "N10.2: acpi_map, acpi_unmap, acpi_bus_space_map and acpi_bus_space_unmap (memory space) are here, one for every machine, from sys/kernel/dev/arm64/acpi_machdep.rs. N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it. N7.11b part G: the table copies are M_DEVBUF MArrays kept with MArray::leak (acpi.c:1451's malloc(M_DEVBUF, M_NOWAIT), LZ's Vec of M_TEMP), the header and the RSDP read from their mappings on the stack and the checks made on the table's mapping before the copy (acpi_read, mapped_read, table_check), the id numbered once the entry exists (next_tblid); sc_tables, sc_wakedevs, acpi_pcidevs and acpi_pcirootdevs are hal Lists of leaked M_DEVBUF records (the C's SIMPLEQs and TAILQs; q_enabled an atomic), their unlocked walks stepping with next. N7.14c: AcpiTask::Node(f, node, arg), a driver's own handler (acpige(4)'s acpige_event_task) with its device's namespace node and the C's int, run by acpi_runtask's eighth arm; the item stays the C's 32 bytes"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::TableCopy"
@@ -5349,7 +5349,7 @@ notes = "N7.11a part B: the constants and types of acpivar.h the interpreter nam
 lz = "sys/dev/acpi/acpivar.rs::AcpiMemMap"
 native = []
 kind = "dropped"
-reason = "acpi_map's handle is the typed window Mmio<Untyped> (arm64's acpi_machdep); acpi_unmap takes it back"
+reason = "acpi_map's handle is the typed window Mmio<Untyped> (sys/kernel/dev/acpi/acpi.rs); acpi_unmap takes it back"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpivar.rs::AcpiQhead"
@@ -8141,7 +8141,7 @@ kind = "dropped"
 reason = "the free of the saved MSI-X table is the drop of the record's MArray, when pci_detach_devices frees the record"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/pci_machdep.rs::pci_msix_table_unmap"
-native = ["pci_suspend_msix", "pci_resume_msix", "sys/kernel/dev/arm64/pci_machdep.rs::pci_msix_enable"]
+native = ["pci_suspend_msix", "pci_resume_msix", "pci_msix_enable"]
 kind = "merged"
 
 [[module]]
@@ -44187,9 +44187,9 @@ reason = "the bounce pages' slot: the kernel's arm64 tag has no bounce buffers (
 [[module]]
 rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
-lz = ["sys/kern/subr_autoconf.rs"]
+lz = ["sys/kern/subr_autoconf.rs", "sys/arch/arm64/arm64/autoconf.rs"]
 status = "redesigned"
-notes = "N9.1: Ioconf is a RowTable; the shim of bsd (LZ's names over a legacy header) went, and the ConfigGlue bridge with it: the trait stays for the tests' machines; N7.1a: autoconfiguration in the kernel crate: config_search/scan/rootsearch/found_sm/rootfound/attach/make_softc/detach/deactivate/defer/mountroot, the deferred queues, config_pending, config_detach_children, config_suspend[_all], config_activate_children, device_lookup, device_mainbus over DevRef nodes; alldevs and the two deferred queues hal::ds::pinlist::PinLists under TREE (a Mutexed<()> at IPL_NONE, never held across a driver's function), autoconf_attdet a Mutexed<i32> at IPL_HIGH slept on with sleep_nsec; a walk carries the next node's handle (unit table or the node's parked slot), the deferred record is the node's slot (no malloc); the machine's table, device_register, boothowto and rootvp through the ConfigGlue bridge; config_mountroot asks root_mounted (LZ's rootvp stub went); config_attach_by_hand for rdattach; hotplug and NMPATH gaps kept"
+notes = "N10.2: what the kernel gives autoconfiguration on every machine: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, empty in the C of arm64 and amd64); from sys/kernel/dev/arm64/autoconf.rs. N9.1: Ioconf is a RowTable; the shim of bsd (LZ's names over a legacy header) went, and the ConfigGlue bridge with it: the trait stays for the tests' machines; N7.1a: autoconfiguration in the kernel crate: config_search/scan/rootsearch/found_sm/rootfound/attach/make_softc/detach/deactivate/defer/mountroot, the deferred queues, config_pending, config_detach_children, config_suspend[_all], config_activate_children, device_lookup, device_mainbus over DevRef nodes; alldevs and the two deferred queues hal::ds::pinlist::PinLists under TREE (a Mutexed<()> at IPL_NONE, never held across a driver's function), autoconf_attdet a Mutexed<i32> at IPL_HIGH slept on with sleep_nsec; a walk carries the next node's handle (unit table or the node's parked slot), the deferred record is the node's slot (no malloc); the machine's table, device_register, boothowto and rootvp through the ConfigGlue bridge; config_mountroot asks root_mounted (LZ's rootvp stub went); config_attach_by_hand for rdattach; hotplug and NMPATH gaps kept"
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::DeferredConfig"
@@ -44234,7 +44234,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::rootvp"
-native = ["sys/kernel/dev/arm64/autoconf.rs::KernConfig::root_mounted"]
+native = ["KernConfig::root_mounted"]
 kind = "moved"
 
 [[module.fn]]
@@ -44802,9 +44802,9 @@ reason = "the Sync wrapper of LZ's static lists: the lists are hal::ds::list::Li
 [[module]]
 rust = "sys/kernel/dev/intr.rs"
 crate = "kernel"
-lz = ["sys/arch/arm64/include/intr.rs"]
+lz = ["sys/arch/arm64/arm64/intr.rs", "sys/arch/arm64/include/intr.rs"]
 status = "redesigned"
-notes = "N7.14a: IntrHandler is two arms, Frame (a native handler of the C's NULL argument, which reads the frame) and Shared (a native handler and its softc's counted handle, named back by type, lent the dispatch's InIrq token, N7.2a3); IntrHandler::call is a two-arm match, the C's NULL-argument rule (the frame instead) read from the arm, once for both machines; IntrFn and Raw (a bsd handler and its void * as an exposed address, N7.2a1) went with their last maker, bsd's establish half; raw_arg went at N7.2a2"
+notes = "N10.2: BarrierWait and intr_barrier_wait, the second half of every machine's intr_barrier, are here (from sys/kernel/dev/arm64/intr.rs), one for every machine; N7.14a: IntrHandler is two arms, Frame (a native handler of the C's NULL argument, which reads the frame) and Shared (a native handler and its softc's counted handle, named back by type, lent the dispatch's InIrq token, N7.2a3); IntrHandler::call is a two-arm match, the C's NULL-argument rule (the frame instead) read from the arm, once for both machines; IntrFn and Raw (a bsd handler and its void * as an exposed address, N7.2a1) went with their last maker, bsd's establish half; raw_arg went at N7.2a2"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/intr.rs::IntrFn"
@@ -45151,11 +45151,11 @@ rust = "sys/kernel/dev/arm64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/autoconf.rs"]
 status = "redesigned"
-notes = "N9.1: what arm64 gives autoconfiguration: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, which the C leaves empty on this machine). N9.12: cpu_configure and diskconf, which main calls here, with the interface the machine booted from (boot_interface over set_bootmac's address); under the feature qemu cpu_configure runs bus_dma's check over MAINBUS_DMA_TAG; unmap_startup stays reported"
+notes = "N10.2: ioconf(), user_config() and KernConfig, written here at N9.1, are in sys/kernel/dev/autoconf.rs, one for every machine. N9.12: cpu_configure and diskconf, which main calls here, with the interface the machine booted from (boot_interface over set_bootmac's address); under the feature qemu cpu_configure runs bus_dma's check over MAINBUS_DMA_TAG; unmap_startup stays reported"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/autoconf.rs::device_register"
-native = ["KernConfig::device_register"]
+native = ["sys/kernel/dev/autoconf.rs::KernConfig::device_register"]
 kind = "moved"
 
 [[module.fn]]
@@ -48029,7 +48029,7 @@ rust = "sys/kernel/dev/arm64/pci_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/dev/pci_machdep.rs"]
 status = "redesigned"
-notes = "N7.5b: arm64's MSI and MSI-X programming beside bsd's (the image uses bsd's until N7.5d): pci_intr_enable_msivec (Result: ENODEV or EINVAL where the C answers 1), pci_msi_enable, pci_msix_enable (the table mapped through the host's PciChipset::translate and km::map_device, no bus space tag) and the _pci_intr_map_msi* functions over the kernel's PciArgs and PciIntr; pci_msix_table_map moved here from the kernel's pci.rs (N7.5a); its unmap is km::unmap_device by each caller (the row under sys/kernel/dev/pci/pci.rs)"
+notes = "N7.5b: arm64's MSI and MSI-X programming beside bsd's (the image uses bsd's until N7.5d): pci_intr_enable_msivec (Result: ENODEV or EINVAL where the C answers 1), pci_msi_enable, pci_msix_enable (the table mapped through the host's PciChipset::translate and km::map_device, no bus space tag) and the _pci_intr_map_msi* functions over the kernel's PciArgs and PciIntr; N10.2: pci_msi_enable, pci_msix_enable and pci_msix_table_map are in sys/kernel/dev/pci/pci.rs, which lists this LZ file too, one for every machine"
 
 [[module]]
 rust = "sys/kernel/dev/pv/virtio.rs"
@@ -51041,7 +51041,7 @@ native = ["Userconf::locnamp_at", "Userconf::nlocs"]
 kind = "split"
 [[module.fn]]
 lz = "sys/kern/subr_userconf.rs::user_config"
-native = ["user_config", "sys/kernel/dev/arm64/autoconf.rs::user_config"]
+native = ["user_config", "sys/kernel/dev/autoconf.rs::user_config"]
 kind = "split"
 [[module.fn]]
 lz = "sys/kern/subr_userconf.rs::INT_MAX"

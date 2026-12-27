@@ -1589,7 +1589,7 @@ mod tests {
     use std::string::String;
 
     use super::*;
-    use crate::dev::arm64::mainbus::MAINBUS;
+    use crate::dev::machine::mainbus::MAINBUS;
     use crate::dev::pv::viornd::VIORND;
 
     /// One `cfdata[]` entry of the fake tables.

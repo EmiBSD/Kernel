@@ -957,7 +957,7 @@ pub fn cpu_startup() {
 
     if BOOTHOWTO.load(Ordering::Relaxed) & RB_CONFIG != 0 {
         #[cfg(feature = "boot_config")]
-        crate::dev::arm64::autoconf::user_config();
+        crate::dev::autoconf::user_config();
         #[cfg(not(feature = "boot_config"))]
         printf(format_args!("kernel does not support -c; continuing..\n"));
     }

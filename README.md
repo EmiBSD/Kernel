@@ -177,7 +177,7 @@ homologates amd64 (`docs/ZERO_UNSAFE.md` section 10).
 | N7 | Devices: bus_space, DMA, the driver model | done |
 | N8 | Security subsystems, last: pf, IPsec, WireGuard, softraid CRYPTO, the crypto framework | done |
 | N9 | Close on arm64: `bsd` deleted, the amd64 tree frozen (decision 44) | done |
-| N10 | amd64 homologation: the frozen tree redesigned into the crates; the same smokes, installer, diff-openbsd and bench on amd64 | under way (N10.0 and N10.1 done) |
+| N10 | amd64 homologation: the frozen tree redesigned into the crates; the same smokes, installer, diff-openbsd and bench on amd64 | under way (N10.0 to N10.2 done) |
 | N11 | Verification: the semantic unsafe count, the idiomaticity rubric, an organic battery from OpenBSD's regress, hvf for arm64 | next |
 | N12 | Performance: what decision 42 left open, closed on both archs with QEMU profiles | under way (N12.1) |
 

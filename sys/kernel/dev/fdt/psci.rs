@@ -107,7 +107,6 @@ use hal::mem::malloc::{M_WAITOK, MBox};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::{set_cpuresetfn, set_powerdownfn};
-use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::device::{
     DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
@@ -116,6 +115,7 @@ use crate::dev::fdt::pscivar::{
     PSCI_METHOD_SMC, PSCI_NOT_SUPPORTED, PSCI_SUCCESS, PSCI_VERSION, SYSTEM_OFF, SYSTEM_RESET,
     SYSTEM_SUSPEND,
 };
+use crate::dev::machine::fdt::{Fdt, FdtArgs};
 use crate::dev::ofw::fdt::{OF_getprop, OF_getpropint, OF_is_compatible};
 
 /// `SMCCC_VERSION`.

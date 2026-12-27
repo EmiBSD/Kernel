@@ -70,10 +70,10 @@ use hal::mem::pool::AnyArc;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::arm64::fdt::{Fdt, FdtArgs};
 use crate::dev::device::{
     DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
+use crate::dev::machine::fdt::{Fdt, FdtArgs};
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::dev::ofw::ofw_gpio::{
     Cells, GPIO_ACTIVE_LOW, GPIO_CONFIG_OUTPUT, GpioController, gpio_controller_register,
@@ -249,7 +249,7 @@ mod tests {
     use sysdefs::base::types::Paddr;
 
     use super::*;
-    use crate::dev::arm64::fdt::FdtBus;
+    use crate::dev::machine::fdt::FdtBus;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, install};
     use crate::dev::ofw::ofw_gpio::{

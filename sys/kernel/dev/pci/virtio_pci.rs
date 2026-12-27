@@ -1549,14 +1549,14 @@ fn disestablish(_pa: &PciArgs, e: PciEstablished) {
 
 /// `intr_barrier`'s first half: the CPU to wait for, asked while the handler is established.
 #[cfg(target_arch = "aarch64")]
-fn barrier_target(e: &PciEstablished) -> crate::dev::arm64::intr::BarrierWait {
-    crate::dev::arm64::intr::intr_barrier_target(e.handle())
+fn barrier_target(e: &PciEstablished) -> crate::dev::intr::BarrierWait {
+    crate::dev::machine::intr::intr_barrier_target(e.handle())
 }
 
 /// `intr_barrier`'s second half.
 #[cfg(target_arch = "aarch64")]
-fn barrier_wait(t: crate::dev::arm64::intr::BarrierWait) {
-    crate::dev::arm64::intr::intr_barrier_wait(t);
+fn barrier_wait(t: crate::dev::intr::BarrierWait) {
+    crate::dev::intr::intr_barrier_wait(t);
 }
 
 /// No interrupt to wait for off arm64 until N10.
@@ -1980,13 +1980,12 @@ mod tests {
         use sysdefs::base::types::{Paddr, Vaddr};
 
         use super::*;
-        use crate::dev::arm64::intr::{
-            BarrierWait, IcCookie, IcDesc, InterruptController, test_register,
-        };
         use crate::dev::autoconf::config_rootfound;
         use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
         use crate::dev::bus_dma::FakeDmaTag;
         use crate::dev::device::FSTATE_STAR;
+        use crate::dev::intr::BarrierWait;
+        use crate::dev::machine::intr::{IcCookie, IcDesc, InterruptController, test_register};
         use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE_IO, PCI_MAPREG_TYPE_MEM};
         use crate::dev::pci::pcivar::{PCI_FLAGS_MSI_ENABLED, PciSpace};
         use crate::dev::pv::virtio::{Virtio, VirtioChild, Virtqueue, virtio_attach_finish};

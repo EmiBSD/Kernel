@@ -81,7 +81,7 @@ use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::acpi::acpi::{acpi_lock, acpi_parsehid};
+use crate::dev::acpi::acpi::{acpi_bus_space_map, acpi_lock, acpi_parsehid};
 use crate::dev::acpi::acpireg::{
     ACPI_IORT_SMMU, ACPI_IORT_SMMU_CAVIUM_THUNDERX, ACPI_IORT_SMMU_COHERENT,
     ACPI_IORT_SMMU_CORELINK_MMU400, ACPI_IORT_SMMU_CORELINK_MMU401, ACPI_IORT_SMMU_CORELINK_MMU500,
@@ -91,7 +91,7 @@ use crate::dev::acpi::acpireg::{
     acpi_iort_smmu_v3_cohacc_override,
 };
 use crate::dev::acpi::dsdt::{LR_EXTIRQ_MODE, aml_find_node, aml_root};
-use crate::dev::arm64::acpi_machdep::{acpi_bus_space_map, acpi_intr_establish};
+use crate::dev::arm64::acpi_machdep::acpi_intr_establish;
 use crate::dev::arm64::acpiiort::{
     AcpiiortAttachArgs, AcpiiortBus, acpiiort_smmu_register, iort_read,
 };

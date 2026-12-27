@@ -172,15 +172,15 @@ use crate::base::extent::{EX_CONFLICTOK, EX_FILLED, EX_NOWAIT, Extent, ExtentHan
 use crate::base::prf::{Str, printf, snprintf};
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add, task_del, taskq_barrier};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::arm64::intr::{intr_barrier_target, intr_barrier_wait};
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found};
 use crate::dev::device::{
     Aux, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef,
     Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
 #[cfg(target_arch = "aarch64")]
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{IntrHandler, intr_barrier_wait};
+#[cfg(target_arch = "aarch64")]
+use crate::dev::machine::intr::intr_barrier_target;
 use crate::dev::ofw::fdt::OF_getpropintarray;
 use crate::dev::pci::pci::{
     PCI_DOPM, PciSoftc, pci_detach_devices, pci_enumerate_bus, pci_get_capability,
@@ -1825,7 +1825,7 @@ mod tests {
     }
 
     #[cfg(target_arch = "aarch64")]
-    impl crate::dev::arm64::intr::InterruptController for KeepingIc {
+    impl crate::dev::machine::intr::InterruptController for KeepingIc {
         fn establish(
             &self,
             _cell: &[u32],
@@ -1833,23 +1833,25 @@ mod tests {
             _cpu: Option<usize>,
             h: crate::dev::intr::IntrHandler,
             _name: &'static str,
-        ) -> Option<crate::dev::arm64::intr::IcCookie> {
+        ) -> Option<crate::dev::machine::intr::IcCookie> {
             let mut handlers = self.handlers.lock().unwrap();
             handlers.push(h);
-            Some(crate::dev::arm64::intr::IcCookie::Word(handlers.len() - 1))
+            Some(crate::dev::machine::intr::IcCookie::Word(
+                handlers.len() - 1,
+            ))
         }
-        fn disestablish(&self, _ih: crate::dev::arm64::intr::IcCookie) {
+        fn disestablish(&self, _ih: crate::dev::machine::intr::IcCookie) {
             self.disestablished.fetch_add(1, Ordering::Relaxed);
         }
         fn barrier(
             &self,
-            _ih: crate::dev::arm64::intr::IcCookie,
-        ) -> crate::dev::arm64::intr::BarrierWait {
+            _ih: crate::dev::machine::intr::IcCookie,
+        ) -> crate::dev::intr::BarrierWait {
             self.barriers.fetch_add(1, Ordering::Relaxed);
             if self.disestablished.load(Ordering::Relaxed) == 0 {
-                crate::dev::arm64::intr::BarrierWait::Cpu(1)
+                crate::dev::intr::BarrierWait::Cpu(1)
             } else {
-                crate::dev::arm64::intr::BarrierWait::Nothing
+                crate::dev::intr::BarrierWait::Nothing
             }
         }
     }
@@ -1905,8 +1907,8 @@ mod tests {
             barriers: core::sync::atomic::AtomicUsize::new(0),
         }));
         let mut fake = slot_fake(1);
-        fake.ic = Some(crate::dev::arm64::intr::test_register(
-            crate::dev::arm64::intr::IcDesc {
+        fake.ic = Some(crate::dev::machine::intr::test_register(
+            crate::dev::machine::intr::IcDesc {
                 node: 0,
                 gic_its_id: 0,
                 ops: ic,

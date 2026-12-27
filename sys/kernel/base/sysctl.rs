@@ -60,7 +60,7 @@
 //! `kern.proc_cwd`, `kern.securelevel`, `kern.hostname`, `kern.forkstat`, `hw.disknames`,
 //! `hw.diskstats`, `hw.cpuspeed`, `hw.battery`, `hw.vendor`, ...) are served here, `kern.file`
 //! by [`sysctl_file`](super::sysctl_file), those of the kernel's other modules by theirs, and
-//! `machdep` by the machine's `cpu_sysctl` (`kernel::base::arm64::machdep`).
+//! `machdep` by the machine's `cpu_sysctl` (`kernel::base::machine::machdep`).
 //!
 //! Upstream: sys/kern/kern_sysctl.c @ 3ce1f3f79392
 //! LZ: sys/kern/kern_sysctl.rs@3c62ede68802
@@ -1048,7 +1048,7 @@ fn top_sysctl<G: ProcGlue>(
         Top::Vfs => crate::fs::subr::VfsSysctl::<G>::NODE.sysctl(name, req),
         Top::Ddb => ddb_sysctl(ddb(), p, name, req),
         Top::Net => crate::net::domain::net_sysctl(p, name, req),
-        Top::Machdep => crate::base::arm64::machdep::cpu_sysctl(name, req),
+        Top::Machdep => crate::base::machine::machdep::cpu_sysctl(name, req),
     }
 }
 

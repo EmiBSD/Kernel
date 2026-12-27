@@ -158,7 +158,7 @@ use hal::sync::once::OnceStatic;
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::printf;
 use crate::dev::device::M_DEVBUF;
-use crate::dev::intr::IntrHandler;
+use crate::dev::intr::{BarrierWait, IntrHandler};
 use crate::dev::ofw::fdt::{
     OF_child, OF_getnodebyphandle, OF_getpropbool, OF_getpropint, OF_getpropintarray,
     OF_getproplen, OF_parent, OF_peer,
@@ -210,18 +210,6 @@ pub enum IcCookie {
     Rec(&'static (dyn Any + Send + Sync)),
     /// A word: a slot's index (an MSI frame's).
     Word(usize),
-}
-
-/// What `intr_barrier` waits for (`sched_barrier(ih->ih_ci)`), as a controller's `barrier`
-/// answers it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BarrierWait {
-    /// Nothing: the handler is on no CPU yet, or the controller waited itself.
-    Nothing,
-    /// The primary CPU (the C's `ih_ci == NULL`).
-    Primary,
-    /// That CPU, by number.
-    Cpu(usize),
 }
 
 /// A controller's registration request: the members of `struct interrupt_controller` the
@@ -1033,29 +1021,14 @@ pub fn intr_barrier<G: ProcGlue>(ih: IntrHandle) {
 }
 
 /// [`intr_barrier`]'s first half, for a caller with no glue (a driver's detach,
-/// `DriverOps` not being generic): the CPU the handler of `ih` runs on, as its controller
-/// tells it. Asked while the handler is established: a controller may forget the record at
+/// `DriverOps` not being generic; the second is
+/// [`intr_barrier_wait`](crate::dev::intr::intr_barrier_wait)): the CPU the handler of `ih`
+/// runs on, as its controller tells it. Asked while the handler is established: a controller may forget the record at
 /// the disestablish (ampintc's v2m frame frees its slot and then answers nothing, as the C's
 /// `ampintc_intr_barrier_msi` reads the cookie its disestablish cleared), so a caller that
 /// disestablishes first and waits after takes the target here, before.
 pub fn intr_barrier_target(ih: IntrHandle) -> BarrierWait {
     ih.ic.ops.barrier(ih.ih)
-}
-
-/// [`intr_barrier`]'s second half, for a caller with no glue: waits on the CPU
-/// [`intr_barrier_target`] named, through the scheduler's barrier `sched_init` published
-/// (`crate::sched::SCHED_BARRIER`; docs/SCAFFOLDING.md). Panics when there is a CPU to wait
-/// for and the scheduler was never initialised, which no driver's detach can see.
-pub fn intr_barrier_wait(target: BarrierWait) {
-    let wait = match target {
-        BarrierWait::Nothing => return,
-        BarrierWait::Primary => None,
-        BarrierWait::Cpu(n) => Some(n),
-    };
-    match crate::sched::SCHED_BARRIER.get() {
-        Some(barrier) => barrier(wait),
-        None => kpanic(format_args!("intr_barrier: no scheduler")),
-    }
 }
 
 /// `intr_set_wakeup`.
