@@ -35,8 +35,8 @@
 /* <CODE> */
 //! arm64's PCI functions every host bridge shares, in the kernel: `arch/arm64/dev/
 //! pci_machdep.c`. The `_pci_intr_map_msi*` functions are what a host bridge answers for
-//! [`PciChipset::intr_map_msi`], [`PciChipset::intr_map_msivec`] and
-//! [`PciChipset::intr_map_msix`]; `pci_intr_enable_msivec` enables a function's MSI vectors.
+//! `PciChipset::intr_map_msi`, `PciChipset::intr_map_msivec` and
+//! `PciChipset::intr_map_msix`; `pci_intr_enable_msivec` enables a function's MSI vectors.
 //! Pointing the function's capability and its MSI-X table at a message (`pci_msi_enable`,
 //! `pci_msix_enable`) is `dev::pci::pci`'s: every machine writes the same registers.
 //!
@@ -69,7 +69,7 @@ use crate::dev::pci::pcireg::{
     pci_msix_mc_tblsz,
 };
 use crate::dev::pci::pcivar::{
-    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciChipset, PciIntr, PciIntrKind,
+    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciIntr, PciIntrKind,
 };
 
 /// `pci_intr_enable_msivec`: `num_vec` MSI vectors of the function enabled (its Multiple
@@ -180,7 +180,7 @@ mod tests {
         PCI_CAPLISTPTR_REG, PCI_COMMAND_MEM_ENABLE, PCI_COMMAND_STATUS_REG, PCI_MAPREG_TYPE_MEM,
         PCI_MSI_MC_MME_SHIFT, PCI_MSIX_MC_TBLSZ_SHIFT, PCI_STATUS_CAPLIST_SUPPORT, pci_id_code,
     };
-    use crate::dev::pci::pcivar::{FakeChipset, fake_bus};
+    use crate::dev::pci::pcivar::{FakeChipset, PciChipset, fake_bus};
 
     const F: (u32, u32, u32) = (0, 3, 0);
 
