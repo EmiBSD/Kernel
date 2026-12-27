@@ -72,10 +72,11 @@
 //!
 //! ## Two machines
 //! Each run is one machine's, over the same rows: `--arch` picks clang's target, whose `include/`
-//! is copied, and the file written. What one machine alone has says so by its path
-//! ([`machine_of`]): a module under a directory of the machine's name (`proc/amd64/reg.rs`), or a
-//! constant of an inline module of that name (`amd64::CPU_BIOS` of `proc/machdep.rs`). The other
-//! machine's run leaves it out, and says how much it left out.
+//! is copied, and the file written. What one machine alone has is read from the source, with no
+//! row for it: a module whose `Upstream:` lines all name that machine's headers
+//! (`dev/biosvar.rs`), and a constant of an inline module of the machine's name
+//! (`amd64::CPU_BIOS` of `proc/machdep.rs`, which names both machines' `<machine/cpu.h>`). The
+//! other machine's run leaves it out, and names the modules left out.
 //!
 //! One thing of C's differs between the two and not in ours: plain `char` is unsigned on arm64
 //! and signed on amd64, and a byte of ours is one type for both. So where the compiler's `char`
@@ -109,7 +110,7 @@ fn clang_target(arch: Arch) -> &'static str {
     }
 }
 
-/// The machine that a path names, of a file or of a name of ours: `proc/amd64/reg.rs`,
+/// The machine that a path names, of a file or of a name of ours: `sys/hal/arch/amd64/cpu.rs`,
 /// `amd64::CPU_BIOS`. What is there is that machine's alone.
 fn machine_of(path: &str) -> Option<Arch> {
     path.split(['/', ':'])
@@ -125,7 +126,13 @@ fn is_for(path: &str, arch: Arch) -> bool {
 /// [`REQUIRED`]'s.
 fn required_of(arch: Arch) -> &'static [&'static str] {
     match arch {
-        Arch::Amd64 => &[],
+        Arch::Amd64 => &[
+            "machine/biosvar.h",
+            "machine/fpu.h",
+            "machine/reg.h",
+            "machine/signal.h",
+            "machine/sysarch.h",
+        ],
         Arch::Arm64 => &[],
     }
 }
@@ -468,6 +475,8 @@ struct Type {
 struct Module {
     /// Relative to the crate: `net/if_.rs`.
     path: String,
+    /// The machine whose headers are the only ones it binds names of; `None` for every machine.
+    machine: Option<Arch>,
     headers: Vec<String>,
     /// The `libc` row: the headers refuse a program that is not libc.
     libc: bool,
@@ -476,6 +485,8 @@ struct Module {
     /// The `through` rows: headers of `headers` that refuse to be included by themselves.
     through: Vec<String>,
     after: Vec<String>,
+    /// The `amd64 after` rows: `after`, in that machine's run alone.
+    after_of: Vec<(Arch, String)>,
     kernel_after: Vec<String>,
     consts: Vec<Const>,
     types: Vec<Type>,
@@ -512,6 +523,8 @@ enum ItemKind {
 #[derive(Debug, Default)]
 struct Source {
     headers: Vec<String>,
+    /// Whose each named header is.
+    machines: Vec<Option<Arch>>,
     /// Name (`aux_id::AUX_null` in an inline module) and type.
     consts: Vec<(String, String)>,
     types: Vec<Item>,
@@ -548,17 +561,21 @@ fn const_decl(line: &str) -> Option<(&str, &str)> {
 }
 
 /// The headers an `//! Upstream: <path> @ <commit>[, <path> @ <commit>]` line names, as C
-/// includes them. A `.c` file and a header outside `sys/` are none.
-fn upstream_headers(line: &str) -> Vec<String> {
+/// includes them, each with the machine whose `<machine/...>` it is. A `.c` file and a header
+/// outside `sys/` are none.
+fn upstream_headers(line: &str) -> Vec<(String, Option<Arch>)> {
     let files = line.strip_prefix("//! Upstream: ").unwrap_or("").split(',');
     files
         .filter_map(|f| f.split(" @").next()?.trim().strip_prefix("sys/"))
         .filter(|p| p.ends_with(".h"))
         .map(|p| {
-            let machine = p.strip_prefix("arch/").and_then(|p| p.split_once('/'));
-            match machine.and_then(|(_, p)| p.strip_prefix("include/")) {
-                Some(machine) => format!("machine/{machine}"),
-                None => p.to_string(),
+            let machine = p.strip_prefix("arch/").and_then(|p| {
+                let (arch, rest) = p.split_once("/include/")?;
+                Some((format!("machine/{rest}"), Arch::parse(arch).ok()?))
+            });
+            match machine {
+                Some((header, arch)) => (header, Some(arch)),
+                None => (p.to_string(), None),
             }
         })
         .collect()
@@ -600,7 +617,8 @@ fn read_source(text: &str) -> Result<Source> {
             continue;
         }
         src.upstream |= line.starts_with("//! Upstream: ");
-        for header in upstream_headers(line) {
+        for (header, machine) in upstream_headers(line) {
+            src.machines.push(machine);
             // Each machine's text of one `<machine/...>` header is one header here.
             if !src.headers.contains(&header) {
                 src.headers.push(header);
@@ -851,6 +869,8 @@ struct Rows {
     /// The `through "X"` rows: a header read through one of `after`, which includes it.
     through: Vec<String>,
     after: Vec<String>,
+    /// The `amd64 after "X"` rows.
+    after_of: Vec<(Arch, String)>,
     kernel_after: Vec<String>,
     /// The `const C = RUST` rows, by our name.
     renamed: BTreeMap<String, String>,
@@ -924,6 +944,13 @@ fn read_row(row: &[Tok], rows: &mut Rows) -> Option<()> {
     let first = word(row.first())?;
     if first == "libc" && row.len() == 1 {
         rows.libc = true;
+        return Some(());
+    }
+    if let (Ok(arch), [_, Tok::Name(a), list @ ..]) = (Arch::parse(&first), row)
+        && a == "after"
+    {
+        let headers = texts(list)?.into_iter().map(|h| (arch, h));
+        rows.after_of.extend(headers);
         return Some(());
     }
     let (kernel, row) = match first.as_str() {
@@ -1103,8 +1130,11 @@ fn bind(path: &str, src: &Source, mut rows: Rows) -> std::result::Result<Module,
             }
         }
     }
+    let first = src.machines.first().copied().flatten();
     let mut m = Module {
         path: path.to_string(),
+        machine: first.filter(|_| src.machines.iter().all(|m| *m == first)),
+        after_of: rows.after_of,
         headers: src.headers.clone(),
         libc: rows.libc,
         defines: rows.defines,
@@ -1381,10 +1411,12 @@ fn scan(dir: &Path) -> Result<(Vec<Module>, Vec<Unbound>)> {
 /// What of `bound` is there for `arch`.
 fn for_machine(bound: &[Module], arch: Arch) -> Vec<Module> {
     let mut modules: Vec<Module> = (bound.iter())
-        .filter(|m| is_for(&m.path, arch))
+        .filter(|m| m.machine.is_none_or(|m| m == arch))
         .cloned()
         .collect();
     for m in &mut modules {
+        let its = m.after_of.iter().filter(|(of, _)| *of == arch);
+        m.after.extend(its.map(|(_, h)| h.clone()));
         m.consts.retain(|k| is_for(&k.name, arch));
     }
     modules
@@ -2885,12 +2917,21 @@ fn summary(arch: Arch, bound: &[Module], unbound: &[Unbound]) -> String {
             note(format!("NOT CHECKED: {h}: a macro makes it"));
         }
     }
-    let constants = |all: &[Module]| all.iter().map(|m| m.consts.len()).sum::<usize>();
+    let names = every.iter().flat_map(|m| m.consts.iter().map(|k| &k.name));
+    let left_out: Vec<&str> = (every.iter())
+        .filter(|m| m.machine.is_some_and(|m| m != arch))
+        .map(|m| m.path.as_str())
+        .collect();
     let _ = writeln!(
         out,
-        "abi-headers: the other machine's, for its own run: {} modules, {} constants",
-        every.len() - bound.len(),
-        constants(every) - constants(bound)
+        "abi-headers: the other machine's, for its own run: {} constants of shared modules; \
+         modules: {}",
+        names.filter(|n| !is_for(n, arch)).count(),
+        if left_out.is_empty() {
+            "none".to_string()
+        } else {
+            left_out.join(", ")
+        }
     );
     if unbound.is_empty() {
         out.push_str("abi-headers: every module of sysdefs is bound\n");
@@ -3211,23 +3252,35 @@ struct fix_head { u_int tag; u_int _pad; };
     /// The generated file of the fixture `text` over the header `header`, or what stopped it.
     /// It asks DevTools' clang, so it needs `$EMIBSD_LLVM_BIN` (`just cargo test`).
     fn ask(name: &str, text: &str, header: &str) -> std::result::Result<String, String> {
-        let (m, answer) = answers(name, text, header)?;
-        expectations(&[(&m, answer)]).map_err(|e| e.to_string())
+        ask_of(Arch::Arm64, name, text, header)
     }
 
-    /// What clang answers to the questions of the fixture `text` over `header`.
+    /// `ask` for the machine `arch`.
+    fn ask_of(
+        arch: Arch,
+        name: &str,
+        text: &str,
+        header: &str,
+    ) -> std::result::Result<String, String> {
+        let (m, answer) = answers(arch, name, text, header)?;
+        expectations(arch, &[(&m, answer)]).map_err(|e| e.to_string())
+    }
+
+    /// What clang answers for `arch` to the questions of the fixture `text` over `header`.
     fn answers(
+        arch: Arch,
         name: &str,
         text: &str,
         header: &str,
     ) -> std::result::Result<(Module, BTreeMap<String, Value>), String> {
         let m = module(text).map_err(|e| e.join("\n"))?;
-        let answer = over(name, header, |clang| clang.ask(&m)).map_err(|e| e.to_string())?;
+        let answer = over(arch, name, header, |clang| clang.ask(&m)).map_err(|e| e.to_string())?;
         Ok((m, answer))
     }
 
-    /// `ask` of a clang whose only headers are the fixture's, `<sys/fix.h>` being `header`.
-    fn over<T>(name: &str, header: &str, ask: impl FnOnce(&Clang) -> T) -> T {
+    /// `ask` of a clang for `arch` whose only headers are the fixture's, `<sys/fix.h>` being
+    /// `header`.
+    fn over<T>(arch: Arch, name: &str, header: &str, ask: impl FnOnce(&Clang) -> T) -> T {
         let bin = std::env::var_os("EMIBSD_LLVM_BIN").expect("$EMIBSD_LLVM_BIN: use `just`");
         let dir = std::env::temp_dir().join(format!("emi-hdr-{}-{name}", std::process::id()));
         fs::create_dir_all(dir.join("sys")).unwrap();
@@ -3243,7 +3296,7 @@ struct fix_head { u_int tag; u_int _pad; };
         }
         let clang = Clang {
             program: PathBuf::from(bin).join("clang"),
-            arch: Arch::Arm64,
+            arch,
             include: dir.clone(),
             libc: dir.clone(),
             sys: dir.clone(),
@@ -3356,8 +3409,87 @@ struct fix_head { u_int tag; u_int _pad; };
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(errors[0].starts_with("<sys/gone.h> is in REQUIRED"));
         assert!(errors[1].starts_with("<sys/fix.h> is bound"));
-        // The real list is in order, with no header twice.
+        // The real lists are in order, with no header twice.
+        for arch in [Arch::Arm64, Arch::Amd64] {
+            assert!(required_of(arch).is_sorted_by(|a, b| a < b));
+            assert!(required_of(arch).iter().all(|h| !REQUIRED.contains(h)));
+        }
         assert!(REQUIRED.is_sorted_by(|a, b| a < b));
+    }
+
+    #[test]
+    fn a_module_of_one_machines_headers_alone_is_that_machines() {
+        const COMMON: &str = "//! Upstream: sys/sys/fix.h @ 3ce1f3f79392\n";
+        let of = |headers: &str| module(&with(&fixture(), COMMON, headers)).unwrap();
+        let amd64 = "//! Upstream: sys/arch/amd64/include/fix.h @ 3ce1f3f79392\n";
+        let arm64 = "//! Upstream: sys/arch/arm64/include/fix.h @ 3ce1f3f79392\n";
+        for (headers, machine) in [
+            (COMMON.to_string(), None),
+            (amd64.to_string(), Some(Arch::Amd64)),
+            (arm64.to_string(), Some(Arch::Arm64)),
+            // One header of both machines, or one that is everybody's: every machine's.
+            (format!("{amd64}{arm64}"), None),
+            (format!("{COMMON}{amd64}"), None),
+        ] {
+            let bound = [of(&headers)];
+            assert!(bound[0].machine == machine, "{headers}");
+            for arch in [Arch::Arm64, Arch::Amd64] {
+                let there = usize::from(machine.is_none_or(|m| m == arch));
+                assert_eq!(for_machine(&bound, arch).len(), there, "{headers}");
+            }
+        }
+        // The other machine's run says which modules it leaves out.
+        let said = summary(Arch::Arm64, &[of(amd64)], &[]);
+        assert!(said.contains("modules: net/fix.rs"), "{said}");
+        // Its names are defined once in that machine's code; the other machine's may have its own.
+        let bound = [of(amd64)];
+        let copy = |path: &str| {
+            let text = "/* <CODE> */\npub const FIX_MAX: i32 = 1;\n/* </CODE> */\n";
+            [(path.to_string(), text.to_string())]
+        };
+        let slips = |arch, path| copies(arch, &bound, &BTreeMap::new(), &copy(path), &[]).len();
+        assert_eq!(slips(Arch::Amd64, "sys/hal/arch/amd64/fix.rs"), 1);
+        assert_eq!(slips(Arch::Arm64, "sys/hal/arch/arm64/fix.rs"), 0);
+        // Each run reads its own machine's directory, and every run the code of both.
+        assert_eq!(slips(Arch::Arm64, "sys/hal/arch/amd64/fix.rs"), 0);
+        for arch in [Arch::Arm64, Arch::Amd64] {
+            assert_eq!(slips(arch, "sys/kernel/net/fix.rs"), 1);
+        }
+    }
+
+    #[test]
+    fn a_constant_in_a_module_of_a_machines_name_is_that_machines() {
+        let text = with(
+            &with(
+                &fixture(),
+                "    after \"sys/types.h\"; // for u_int\n",
+                "    after \"sys/types.h\";\n    amd64 after \"sys/other.h\";\n",
+            ),
+            "mod private {",
+            "pub mod amd64 {\n    pub const FIX_X: i32 = 1;\n}\n\n\
+             pub mod arm64 {\n    pub const FIX_Y: i32 = 2;\n}\n\nmod private {",
+        );
+        let every = [module(&text).unwrap()];
+        let has = |m: &Module, name: &str| m.consts.iter().any(|k| k.name == name);
+        assert!(has(&every[0], "amd64::FIX_X") && has(&every[0], "arm64::FIX_Y"));
+        for (arch, own, other, after) in [
+            (
+                Arch::Amd64,
+                "amd64::FIX_X",
+                "arm64::FIX_Y",
+                &["sys/types.h", "sys/other.h"][..],
+            ),
+            (
+                Arch::Arm64,
+                "arm64::FIX_Y",
+                "amd64::FIX_X",
+                &["sys/types.h"],
+            ),
+        ] {
+            let m = &for_machine(&every, arch)[0];
+            assert!(has(m, own) && !has(m, other) && has(m, "FIX_MAX"));
+            assert_eq!(m.after, after);
+        }
     }
 
     #[test]
@@ -3377,7 +3509,7 @@ struct fix_head { u_int tag; u_int _pad; };
             "enum FixKind {",
             "pub type FixT = u32;",
         ] {
-            let errors = copies(&bound, &BTreeMap::new(), &file(copy), &[]);
+            let errors = copies(Arch::Arm64, &bound, &BTreeMap::new(), &file(copy), &[]);
             assert_eq!(errors.len(), 1, "{copy}: {errors:?}");
             assert!(errors[0].starts_with("sys/kernel/a.rs:2: "), "{errors:?}");
         }
@@ -3393,7 +3525,7 @@ struct fix_head { u_int tag; u_int _pad; };
             "const FIX_OURS: u32 = 4;",
         ] {
             assert_eq!(
-                copies(&bound, &BTreeMap::new(), &file(fine), &[]),
+                copies(Arch::Arm64, &bound, &BTreeMap::new(), &file(fine), &[]),
                 [""; 0],
                 "{fine}"
             );
@@ -3418,7 +3550,7 @@ typedef enum { FE_ONE = (sizeof(int) + (1, 2)),
 struct enumerated { int FE_NOT; };
 enum fix_kind fix_find(enum fix_kind FE_ARG);
 "#;
-        let shown = over("shown", &format!("{HEADER}{more}"), |clang| {
+        let shown = over(Arch::Arm64, "shown", &format!("{HEADER}{more}"), |clang| {
             let seen = clang.shown(&bound[0], &["sys/fix.h"]).unwrap();
             // Nothing of a header that is not listed.
             let none = clang.shown(&bound[0], &["sys/types.h"]).unwrap();
@@ -3449,7 +3581,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
             [("sys/kernel/a.rs".to_string(), text)]
         };
         for slip in ["pub const FIX_FREE: u32 = 5;", "    const FE_TWO: i32 = 1;"] {
-            let errors = copies(&bound, &shown, &file(slip), &[]);
+            let errors = copies(Arch::Arm64, &bound, &shown, &file(slip), &[]);
             assert_eq!(errors.len(), 1, "{slip}: {errors:?}");
             assert!(errors[0].contains("is <sys/fix.h>'s"), "{errors:?}");
         }
@@ -3460,7 +3592,11 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
             ("const FIX_HIDDEN: u32 = 7;", &[]),
             ("const FIX_FREE: u32 = 5;", &[row]),
         ] {
-            assert_eq!(copies(&bound, &shown, &file(fine), rows), [""; 0], "{fine}");
+            assert_eq!(
+                copies(Arch::Arm64, &bound, &shown, &file(fine), rows),
+                [""; 0],
+                "{fine}"
+            );
         }
     }
 
@@ -3470,9 +3606,9 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         let text = "/* <CODE> */\nstruct Fix;\n/* </CODE> */\n".to_string();
         let files = [("sys/kernel/a.rs".to_string(), text)];
         let row: (&str, &[&str], &str) = ("sys/kernel/a.rs", &["Fix"], "a repair");
-        assert!(copies(&bound, &BTreeMap::new(), &files, &[row]).is_empty());
+        assert!(copies(Arch::Arm64, &bound, &BTreeMap::new(), &files, &[row]).is_empty());
         let elsewhere = ("sys/kernel/b.rs", row.1, row.2);
-        let errors = copies(&bound, &BTreeMap::new(), &files, &[elsewhere]);
+        let errors = copies(Arch::Arm64, &bound, &BTreeMap::new(), &files, &[elsewhere]);
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(errors[1].contains("sys/kernel/b.rs defines no `Fix`"));
     }
@@ -3581,7 +3717,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         let m = module(&f).unwrap();
         let two = m.types.iter().find(|t| t.rust == "Two").unwrap();
         assert_eq!(two.fields, [("a".to_string(), Bound::To("a".to_string()))]);
-        let said = summary(&[m], &[]);
+        let said = summary(Arch::Arm64, &[m], &[]);
         assert!(
             said.contains("net/fix.rs: made by a macro: Two: a"),
             "{said}"
@@ -3680,11 +3816,15 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
             &["--arch", "arm64", "--chek"][..],
             &["--arch", "arm64", "--check", "x"],
             &["--check"],
+            &["--arch"],
             &[],
         ] {
             let said = abi_headers(Path::new("/nonexistent"), args).unwrap_err();
             assert!(said.to_string().contains("usage: "), "{args:?}: {said}");
         }
+        // A machine there is not, and never the other one in its place.
+        let said = abi_headers(Path::new("/nonexistent"), &["--arch", "riscv64"]).unwrap_err();
+        assert!(said.to_string().contains("riscv64"), "{said}");
     }
 
     #[test]
@@ -3702,7 +3842,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         fs::remove_dir_all(&dir).unwrap();
         let (bound, unbound) = found.unwrap();
         assert_eq!(unbound, [("a.rs".to_string(), 0)]);
-        assert!(summary(&bound, &unbound).contains("  a.rs (0)\n"));
+        assert!(summary(Arch::Arm64, &bound, &unbound).contains("  a.rs (0)\n"));
     }
 
     #[test]
@@ -3808,7 +3948,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         );
         // A name the kernel does not have is not compared there, and the report says so.
         let header = format!("{HEADER}#ifndef _KERNEL\n#define FIX_LOOP 0x7f000001\n#endif\n");
-        let (m, answer) = answers("user-only", &text, &header).unwrap();
+        let (m, answer) = answers(Arch::Arm64, "user-only", &text, &header).unwrap();
         let said = notes(&[(&m, answer)]);
         assert!(
             said.contains("which refuses the question: FIX_LOOP"),
@@ -3852,6 +3992,118 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
     fn a_module_that_agrees_with_its_header_builds() {
         let f = fixture();
         build("good", &f, &generated("good", &f)).unwrap();
+    }
+
+    /// A header whose plain `char` is what the machines differ in, and the fixture over it.
+    fn plain_char() -> (String, String) {
+        let header = format!(
+            "{HEADER}\nstruct fix_char {{ char c; char n[16]; char *p; signed char sc; \
+             u_char uc; char m[2][4]; int i; }};\n"
+        );
+        let f = with(
+            &fixture(),
+            "/* </CODE> */",
+            "#[repr(C)]\npub struct FixChar {\n    pub c: u8,\n    pub n: [u8; 16],\n    \
+             pub p: *const u8,\n    pub sc: i8,\n    pub uc: u8,\n    pub m: [[u8; 4]; 2],\n    \
+             pub i: i32,\n}\n/* </CODE> */",
+        );
+        let f = with(
+            &f,
+            "    rust FIX_OURS, FixOurs;\n",
+            "    rust FIX_OURS, FixOurs;\n    struct fix_char = FixChar;\n",
+        );
+        (header, f)
+    }
+
+    #[test]
+    fn a_plain_char_takes_a_byte_of_either_sign_where_the_machine_has_it_signed() {
+        let (header, f) = plain_char();
+        // amd64's `char` is signed: a byte of ours, of either sign, and nothing wider.
+        let check = ask_of(Arch::Amd64, "char-amd64", &f, &header).unwrap();
+        build("char-amd64", &f, &check).unwrap();
+        for (i, (from, to)) in [
+            ("pub c: u8", "pub c: i8"),
+            ("pub n: [u8; 16]", "pub n: [i8; 16]"),
+            ("pub p: *const u8", "pub p: *const i8"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            build(&format!("char-either{i}"), &with(&f, from, to), &check).unwrap();
+        }
+        for (i, (from, to)) in [
+            // The very size, another type.
+            ("pub n: [u8; 16]", "pub n: [u16; 8]"),
+            // An address is an unsigned integer. (What a pointer points at is held to its sign
+            // alone, on both machines.)
+            ("pub p: *const u8", "pub p: isize"),
+            // What names its sign keeps it.
+            ("pub sc: i8", "pub sc: u8"),
+            ("pub uc: u8", "pub uc: i8"),
+            ("pub i: i32", "pub i: u32"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bad = with(&f, from, to);
+            assert!(
+                build(&format!("char-bad{i}"), &bad, &check).is_err(),
+                "{to}"
+            );
+        }
+        // They are counted (`m`, an array of arrays, is asked its sign on neither machine). arm64's
+        // `char` is unsigned, and no member there takes that row.
+        let (m, answer) = answers(Arch::Amd64, "char-count", &f, &header).unwrap();
+        let said = sign_counts(&[(&m, answer)]);
+        assert!(said.contains(" 3 members of plain char"), "{said}");
+        let (m, answer) = answers(Arch::Arm64, "char-arm64", &f, &header).unwrap();
+        let said = sign_counts(&[(&m, answer)]);
+        assert!(said.contains(" 0 members of plain char"), "{said}");
+        let check = ask("char-strict", &f, &header).unwrap();
+        build("char-strict", &f, &check).unwrap();
+        let bad = with(&f, "pub c: u8", "pub c: i8");
+        assert!(build("char-arm64-bad", &bad, &check).is_err());
+    }
+
+    #[test]
+    fn amd64s_check_fails_on_a_definition_that_is_not_its_headers() {
+        let header = format!(
+            "{HEADER}\n#ifdef __amd64__\n#define FIX_OF 1\n#else\n#define FIX_OF 2\n#endif\n"
+        );
+        let f = with(
+            &fixture(),
+            "const FIX_PRIVATE",
+            "pub const FIX_OF: i32 = 1;\nconst FIX_PRIVATE",
+        );
+        let check = ask_of(Arch::Amd64, "amd64-row", &f, &header).unwrap();
+        assert!(check.contains("--arch amd64"), "{check}");
+        build("amd64-row", &f, &check).unwrap();
+        for (i, (from, to, says)) in [
+            // The value that arm64's headers have.
+            (
+                "FIX_OF: i32 = 1",
+                "FIX_OF: i32 = 2",
+                "the C header has FIX_OF = 1",
+            ),
+            (
+                "FIX_LAST = 7",
+                "FIX_LAST = 8",
+                "the C header has FixKind::FIX_LAST = 7",
+            ),
+            ("pub limit: u32", "pub limit: u64", "FixRate"),
+            ("pub seconds: u32", "pub seconds: i32", "FixRate.seconds"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bad = with(&f, from, to);
+            let said = build(&format!("amd64-row{i}"), &bad, &check).unwrap_err();
+            assert!(said.contains(says), "{to}: {said}");
+        }
+        // And arm64's check refuses amd64's value.
+        let check = ask("arm64-row", &f, &header).unwrap();
+        let said = build("arm64-row", &f, &check).unwrap_err();
+        assert!(said.contains("the C header has FIX_OF = 2"), "{said}");
     }
 
     #[test]
@@ -4067,7 +4319,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         let (mut ours, mut rows) = (String::new(), String::new());
         for (row, _, item, _) in cases {
             ours.push_str(item);
-            let _ = write!(rows, "    kernel {row};\n");
+            let _ = writeln!(rows, "    kernel {row};");
         }
         let f = with(&fixture(), "/* </CODE> */", &format!("{ours}/* </CODE> */"));
         let f = with(
@@ -4371,7 +4623,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         assert!(check.contains("FIX_EXTRA = 5;"), "{check}");
         build("define", &f, &check).unwrap();
         let m = module(&f).unwrap();
-        assert!(summary(&[m], &[]).contains("asked with FIX_WANT defined"));
+        assert!(summary(Arch::Arm64, &[m], &[]).contains("asked with FIX_WANT defined"));
     }
 
     #[test]
@@ -4529,7 +4781,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         let said = ask("kone", &f("FIX_ONE", 3), &header).unwrap_err();
         assert!(said.contains("one value"), "{said}");
         let m = module(&good).unwrap();
-        assert!(summary(&[m], &[]).contains("userland's is another: FIX_BOTH"));
+        assert!(summary(Arch::Arm64, &[m], &[]).contains("userland's is another: FIX_BOTH"));
     }
 
     #[test]
@@ -4548,7 +4800,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         let check = ask("libc", &f, &header).unwrap();
         build("libc", &f, &check).unwrap();
         let m = module(&f).unwrap();
-        assert!(summary(&[m], &[]).contains("asked with _LIBC defined"));
+        assert!(summary(Arch::Arm64, &[m], &[]).contains("asked with _LIBC defined"));
     }
 
     #[test]
@@ -4645,7 +4897,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
     #[test]
     fn the_modules_with_no_binding_are_named_in_every_report() {
         let bound = [module(&fixture()).unwrap()];
-        let said = summary(&bound, &[("net/other.rs".to_string(), 12)]);
+        let said = summary(Arch::Arm64, &bound, &[("net/other.rs".to_string(), 12)]);
         for line in [
             "1 modules bound: 8 constants and 8 types (11 fields and enumerators)",
             "NOT BOUND, so not checked: 1 modules, 12 public constants and types",
@@ -4659,7 +4911,7 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
         ] {
             assert!(said.contains(line), "{line}\n{said}");
         }
-        assert!(summary(&bound, &[]).contains("every module of sysdefs is bound"));
+        assert!(summary(Arch::Arm64, &bound, &[]).contains("every module of sysdefs is bound"));
     }
 
     #[test]
@@ -4698,7 +4950,8 @@ enum fix_kind fix_find(enum fix_kind FE_ARG);
             ),
             ("//! LZ: sys/net/if_.rs@3c62ede68802", &[]),
         ] {
-            assert_eq!(upstream_headers(line), headers, "{line}");
+            let named: Vec<String> = upstream_headers(line).into_iter().map(|h| h.0).collect();
+            assert_eq!(named, headers, "{line}");
         }
     }
 }
