@@ -1679,27 +1679,27 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR0"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR0"]
+native = ["sys/kernel/trap/mi.rs::CPU_ID_AA64ISAR0"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR1"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR1"]
+native = ["sys/kernel/trap/mi.rs::CPU_ID_AA64ISAR1"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR2"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR2"]
+native = ["sys/kernel/trap/mi.rs::CPU_ID_AA64ISAR2"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR0"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR0"]
+native = ["sys/kernel/trap/mi.rs::CPU_ID_AA64PFR0"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR1"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR1"]
+native = ["sys/kernel/trap/mi.rs::CPU_ID_AA64PFR1"]
 kind = "moved"
 [[module]]
 rust = "sys/hal/arch/arm64/ident.rs"
@@ -27538,7 +27538,7 @@ lines = "L352-L357"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/syscall.rs::svc_handler"
-native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
+native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap/mi.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
 lines = "L77-L107"
 
@@ -36810,7 +36810,7 @@ native = ["structure"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/trap.rs"
+rust = "sys/kernel/trap/mi.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/trap.rs", "sys/arch/arm64/arm64/ast.rs"]
 status = "redesigned"
@@ -36835,7 +36835,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/trap.rs::do_el0_sync"
-native = ["do_el0_sync", "sys/hal/arch/arm64/usertrap.rs::Arrival::begin", "sys/kernel/trap.rs::begin"]
+native = ["do_el0_sync", "sys/hal/arch/arm64/usertrap.rs::Arrival::begin", "sys/kernel/trap/mi.rs::begin"]
 kind = "split"
 
 [[extra]]

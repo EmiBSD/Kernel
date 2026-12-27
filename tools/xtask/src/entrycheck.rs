@@ -61,7 +61,7 @@
 //!   `#[cfg(not(target_os = "none"))]`, in no kernel image; that `main` may branch and name
 //!   `std`, and nothing more.
 //! - H7 (`hal-check`, R1): `Arrival`, `SyncTrap` and `IdRead` are named outside `sys/hal/` only
-//!   under `sys/entry/arch/` and in `sys/kernel/trap.rs`; the registration's names (`set_handler`,
+//!   under `sys/entry/arch/` and in `sys/kernel/trap/`; the registration's names (`set_handler`,
 //!   `SyscallFn`, `HandlerInfo`, `abi_init`, `TrapHandler`) nowhere under `sys/`.
 //! - H8 (`hal-check`, R1 and R3): each `handle_el0_*` of `hal`'s `exception.S` holds exactly one
 //!   `bl entry_user_trap`; no `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0`,
@@ -168,6 +168,8 @@ const TYPE_PATHS: [&str; 4] = [
     "UserVector::Fiq",
     "UserVector::SError",
 ];
+/// The kernel's door for a trap (`kernel::trap`).
+const DOOR_DIR: &str = "sys/kernel/trap/";
 /// The trap tokens only `entry` and the kernel's door may name outside `hal` (H7).
 const TOKENS: [&str; 3] = ["Arrival", "SyncTrap", "IdRead"];
 /// The registration's names, gone (H7, R2).
@@ -652,28 +654,40 @@ fn check_other_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// The `pub fn`s of `kernel::trap` (`sys/kernel/trap.rs`), the only kernel functions `entry`
-/// may name (b); a `pub use` there, which would widen the door, is a finding.
+/// The `pub fn`s of `kernel::trap` (the files of [`DOOR_DIR`]), the only kernel functions
+/// `entry` may name (b). A `pub use` there, which would widen the door, is a finding, but for
+/// the root's `pub use <module>::*;` of a module of its own, whose functions are read here.
 fn door_fns(tree: &Tree, out: &mut Vec<Finding>) -> BTreeSet<String> {
-    let path = "sys/kernel/trap.rs";
     let mut fns = BTreeSet::new();
-    let Some(text) = tree.get(path) else {
-        return fns;
+    let own = |module: &str| {
+        module != "mod"
+            && tree.contains_key(&format!("{DOOR_DIR}{}.rs", crate::halcheck::plain(module)))
     };
-    let lx = lex_pos(text);
-    for (k, w) in lx.toks.windows(3).enumerate() {
-        if id(&w[0], "pub")
-            && id(&w[1], "fn")
-            && let Tok::Ident(name) = &w[2]
-        {
-            fns.insert(name.clone());
-        }
-        if id(&w[0], "pub") && id(&w[1], "use") {
-            out.push(finding(
-                path,
-                lx.lines.get(k).copied().unwrap_or(0),
-                "E5: a `pub use` in kernel::trap would widen entry's door",
-            ));
+    for (path, text) in tree.iter().filter(|(p, _)| p.starts_with(DOOR_DIR)) {
+        let lx = lex_pos(text);
+        for (k, w) in lx.toks.windows(3).enumerate() {
+            if id(&w[0], "pub")
+                && id(&w[1], "fn")
+                && let Tok::Ident(name) = &w[2]
+            {
+                fns.insert(name.clone());
+            }
+            let own_glob = path.strip_prefix(DOOR_DIR) == Some("mod.rs")
+                && matches!(&w[2], Tok::Ident(m) if own(m))
+                && lx.toks.get(k + 3..k + 7)
+                    == Some(&[
+                        Tok::Punct(':'),
+                        Tok::Punct(':'),
+                        Tok::Punct('*'),
+                        Tok::Punct(';'),
+                    ]);
+            if id(&w[0], "pub") && id(&w[1], "use") && !own_glob {
+                out.push(finding(
+                    path,
+                    lx.lines.get(k).copied().unwrap_or(0),
+                    "E5: a `pub use` in kernel::trap would widen entry's door",
+                ));
+            }
         }
     }
     fns
@@ -1168,7 +1182,7 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                         if !in_hal
                             && TOKENS.contains(&w.as_str())
                             && !path.starts_with(TRAP_DIR)
-                            && path != "sys/kernel/trap.rs" =>
+                            && !path.starts_with(DOOR_DIR) =>
                     {
                         out.push(finding(
                             path,
@@ -1553,7 +1567,11 @@ mod tests {
                 .into(),
         );
         t.insert(
-            "sys/kernel/trap.rs".into(),
+            "sys/kernel/trap/mod.rs".into(),
+            "mod mi;\npub use mi::*;\n".into(),
+        );
+        t.insert(
+            "sys/kernel/trap/mi.rs".into(),
             "pub fn begin() {}\npub fn undefined() {}\npub fn sve() {}\npub fn fpu() {}\npub fn bti() {}\npub fn msr() {}\npub fn fpac() {}\npub fn svc() {}\npub fn udata_abort() {}\npub fn pc_align() {}\npub fn sp_align() {}\npub fn breakpoint() {}\npub fn single_step() {}\npub fn unknown() {}\npub fn leave() {}\npub fn exit() {}\nfn hidden() {}\n".into(),
         );
         t.insert(
@@ -1852,9 +1870,19 @@ mod tests {
             edit_trap(t, "kernel::trap::leave()", "kernel::trap::hidden()")
         });
         fails("E5", |t| {
-            let s = t.get_mut("sys/kernel/trap.rs").unwrap();
+            let s = t.get_mut("sys/kernel/trap/mi.rs").unwrap();
             s.push_str("pub use crate::sig::sigexit;\n");
         });
+        for widened in [
+            "pub use crate::sig::*;\n",
+            "pub use sig::*;\n",
+            "pub use mi::leave as go;\n",
+        ] {
+            fails("E5", |t| {
+                let s = t.get_mut("sys/kernel/trap/mod.rs").unwrap();
+                s.push_str(widened);
+            });
+        }
         // (c)
         fails("E5", |t| {
             edit_trap(
