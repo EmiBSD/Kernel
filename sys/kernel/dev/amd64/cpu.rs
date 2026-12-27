@@ -192,7 +192,7 @@
 //! - N10.4.1 has the boot CPU's record and the names the shared code calls. Each one that this
 //!   boot does not reach is a `panic(9)` that names its step: cpu(4) and what it identifies
 //!   (N10.4.5), the idle loop and the interrupt that wakes another CPU (N10.4.6), the time stamp
-//!   counter (N10.4.8), the other processors (N10.4.15).
+//!   timecounter (N10.4.8), the other processors (N10.4.15).
 //!
 //! ## Redesign
 //! - A CPU is its number, not a `struct cpu_info *`; its record is `hal`'s [`CpuCore`].
@@ -262,6 +262,7 @@ pub fn flush_bp() {}
 
 /// `cpu_rnd_messybits()` (cpu.h:348): the time stamp counter's two halves XORed.
 pub fn rnd_messybits() -> u32 {
-    kpanic(format_args!("amd64 gap N10.4.8: cpu_rnd_messybits"))
+    let tsc = hal::cpu::rdtsc();
+    (tsc >> 32) as u32 ^ tsc as u32
 }
 /* </CODE> */

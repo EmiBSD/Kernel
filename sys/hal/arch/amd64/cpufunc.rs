@@ -63,7 +63,7 @@
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
 //! - Not here until the step that uses them: `rdmsr` and `wrmsr` of the CPU's setup, `lcr0`,
-//!   `lcr4`, `lidt`, `ltr`, `xsetbv`, `rdtsc`, `monitor` and `mwait`, `wbinvd_on_all_cpus`'s IPI
+//!   `lcr4`, `lidt`, `ltr`, `xsetbv`, `rdtscp`, `rdtsc_lfence`, `monitor` and `mwait`, `wbinvd_on_all_cpus`'s IPI
 //!   (N10.4.3 to N10.4.15).
 
 use core::arch::asm;
@@ -125,6 +125,19 @@ pub(super) fn intr_enable() {
     // what it interrupts and shares data with it through locks that mask interrupts. Memory
     // accesses stay on their side of the instruction: the block does not say `nomem`.
     unsafe { asm!("sti", options(nostack, preserves_flags)) };
+}
+
+/// `rdtsc()`: the time stamp counter of this CPU.
+#[inline]
+pub fn rdtsc() -> u64 {
+    let (hi, lo): (u32, u32);
+    // SAFETY: the instruction loads the counter into `%edx` and `%eax`, both declared, and touches
+    // no memory, stack or flag. Every amd64 processor has it, and the kernel's code may always run
+    // it: `CR4.TSD` closes it to user mode alone.
+    unsafe {
+        asm!("rdtsc", out("edx") hi, out("eax") lo, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(hi) << 32 | u64::from(lo)
 }
 
 /// `halt()`: the CPU sleeps until its next interrupt; with the interrupts masked, for ever
