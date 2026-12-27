@@ -247,8 +247,17 @@ places for it:
     missing one does not compile. A machine that has nothing to do for one says so in its own
     backend: amd64's `fault_fixup` and `is_current` answer `false`, its `device_va` will answer `None`.
   - A machine's own doors, which only that machine's directories of the kernel name. arm64's are
-    `cpu::{icc, smccc, timer, ident, start, efi}`, and they keep their gate. Shared code asks the
-    machine's kernel module for what it needs of one (`dev::machine::cpu::rnd_messybits`).
+    `cpu::{icc, smccc, timer, ident, start, efi}`, and amd64's is `dev::pio`, its I/O ports. They
+    keep their gate. Shared code asks the machine's kernel module for what it needs of one
+    (`dev::machine::cpu::rnd_messybits`), or its bus: a PCI host says that its I/O space is ports
+    (`PciChipset::io_is_ports`), and `pci_mapreg_map_regs` gives the driver a
+    `hal::dev::regs::BusRegs`, whose second arm exists only where ports do.
+
+  Inside `hal`, a shared module names the machine as `arch::current`, so what a machine has to
+  write is what does not resolve there: `boot`, `cpu`, `fault`, `gpr`, `sig`, `sigcode`,
+  `switch`, `syscall`, `timer`'s clock frame, `trap`, `include` and the pmap's backend, and `pio`
+  where there are ports. `fault` is a fault as data (`Faulted`): the machine's registers and the lines its C
+  prints, which shared code passes along and prints, and never reads.
 - `kernel::base::arm64::machdep`: `machdep.c`, safe code: `initarm`, `cpu_startup`, `consinit`,
   `cpu_sysctl` and the numbers of the virtual memory system, `VM_MACHINE`. Beside it is boot(9),
   `kernel::base::boot`. They are not device services (rule D2 of `hal-check`), so they may name
