@@ -31,6 +31,22 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*
+ * Copyright (c) 2018 Mark Kettenis
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -45,10 +61,12 @@
 //! `cfdata[41]` names the kernel's attachment since N7.11a part D, which deleted `bsd`'s copy.
 //!
 //! Upstream: sys/dev/acpi/acpi.c @ 3ce1f3f79392
+//! Upstream: sys/arch/arm64/arm64/acpi_machdep.c @ 3ce1f3f79392
 //! LZ: sys/dev/acpi/acpi.rs@e8249449d905
+//! LZ: sys/arch/arm64/arm64/acpi_machdep.rs@e8249449d905
 //!
-//! The machine's half (`acpi_map`, `acpi_attach_machdep`, the global lock, ...) is arm64's
-//! `acpi_machdep` ([`crate::dev::arm64::acpi_machdep`]); amd64's is N10's. Options as in
+//! The machine's half (`acpi_attach_machdep`, the global lock, the interrupts, ...) is its
+//! `acpi_machdep` ([`crate::dev::machine::acpi_machdep`]); amd64's is N10.4's. Options as in
 //! arm64 GENERIC: `SMALL_KERNEL` is not defined, `SUSPEND` is; `ACPI_DEBUG` is not
 //! configured (`dnprintf` compiled out); `NACPIPWRRES` and `NWD` are 0.
 //!
@@ -134,6 +152,20 @@
 //!   (`hal::user::pod_from_bytes`), the XSDT's or the RSDT's entries as little-endian
 //!   words of 8 or 4 bytes (`sdt_entries`). No pointer into firmware memory is kept but the
 //!   FACS's window, which the firmware writes.
+//! - N10.2: the mappings are here, one for every machine (`arch/arm64/arm64/acpi_machdep.c`'s;
+//!   amd64's `acpi_machdep.c` has the same four functions). `acpi_map` is
+//!   [`km::map_device`] with [`DevCache::Cacheable`] (the C's `km_alloc` and
+//!   `pmap_kenter_pa` of normal memory), a typed [`Mmio`] window the caller copies the
+//!   table out of and gives back (`acpi_unmap` is [`km::unmap_device`]); a managed frame is
+//!   refused, as `map_device` refuses every one (the firmware's tables lie in memory uvm
+//!   never manages). The handle (`struct acpi_mem_map`) is the window itself.
+//!   `acpi_bus_space_map` answers the mapping of the kernel's device memory
+//!   ([`DevCache::Device`], what `bus_space_map` on acpi0's memory tag gives),
+//!   `acpi_bus_space_unmap` takes it back: no tag, no handle. It is the memory space only:
+//!   acpi0's I/O space, which arm64 does not have, needs the port I/O of N10.3. Like every
+//!   kernel `map_device`, a mapping takes whole pages of the device window that the unmap
+//!   does not give back until the window is spent (LZ's vmmap deviation of
+//!   `bus_space_map`, `dev/pci/pci.rs`'s deviations).
 //! - `acpi_attach_common` publishes acpi0, takes the lock, and runs its first half,
 //!   `acpi_attach_tables` (the tables through acpi0's "wakeup devices" line), which takes
 //!   any softc, published or not: the host tests drive it and compare acpi0's lines with
@@ -196,7 +228,7 @@ use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, splhigh, splraise};
 use hal::cpu::{intr_disable, ncpus};
-use hal::dev::mmio::{Mmio, Untyped};
+use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::ds::list::{List, ListEntry};
 use hal::ds::owned::OwnedSlist;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
@@ -207,6 +239,7 @@ use hal::sync::rwlock::{Guarded, RawRwlock, WriteWitness};
 use hal::sync::sleep::{INFSLP, PWAIT, sleep_finish, sleep_setup, wakeup};
 use hal::user::pod_from_bytes;
 use sysdefs::base::errno::Errno;
+use sysdefs::base::types::Paddr;
 use sysdefs::proc::reboot::RB_POWERDOWN;
 
 use super::acpidev::{STA_BATTERY, STA_DEV_OK, STA_ENABLED, STA_PRESENT, STA_SHOW_UI};
@@ -253,8 +286,8 @@ use crate::base::reboot::{BOOTHOWTO, COLD};
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
 use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
 use crate::dev::machine::acpi_machdep::{
-    ACPI_PRT, ACPI_SECTWO, PWR_ACTION, acpi_attach_machdep, acpi_bus_space_map,
-    acpi_bus_space_unmap, acpi_iommu_device_map, acpi_map, acpi_proc_id_known, acpi_unmap,
+    ACPI_PRT, ACPI_SECTWO, PWR_ACTION, acpi_attach_machdep, acpi_iommu_device_map,
+    acpi_proc_id_known,
 };
 pub use crate::dev::machine::acpipci::pci_lookup_segment;
 use crate::dev::machine::cpu::CPU_SUSPENDED;
@@ -270,6 +303,7 @@ use crate::proc::ProcGlue;
 use crate::proc::thread;
 use crate::sched::sched_peg_curproc;
 use crate::time::clock::delay;
+use crate::vm::km;
 
 /// `printf(...)`, as the C's.
 macro_rules! kprintf {
@@ -1678,6 +1712,29 @@ pub fn acpi_print(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
     }
 
     UNCONF
+}
+
+/// `acpi_map(pa, len, &handle)`: `len` bytes of firmware memory at `pa`, as normal memory.
+pub fn acpi_map(pa: u64, len: usize) -> Result<Mmio<Untyped>, Errno> {
+    let pa = usize::try_from(pa).map_err(|_| Errno::EINVAL)?;
+    km::map_device::<Untyped>(Paddr::new(pa), len, DevCache::Cacheable)
+}
+
+/// `acpi_unmap(&handle)`.
+pub fn acpi_unmap(m: Mmio<Untyped>) {
+    km::unmap_device(m);
+}
+
+/// `acpi_bus_space_map(t, addr, size, flags, &bsh)`: `bus_space_map` of acpi0's memory
+/// space, `size` bytes at `addr`, as device memory.
+pub fn acpi_bus_space_map(addr: u64, size: usize) -> Result<Mmio<Untyped>, Errno> {
+    let pa = usize::try_from(addr).map_err(|_| Errno::EINVAL)?;
+    km::map_device::<Untyped>(Paddr::new(pa), size, DevCache::Device)
+}
+
+/// `acpi_bus_space_unmap(t, bsh, size)`.
+pub fn acpi_bus_space_unmap(m: Mmio<Untyped>) {
+    km::unmap_device(m);
 }
 
 /// `out.len()` bytes of firmware memory at `pa` read through `acpi_map`'s window into the

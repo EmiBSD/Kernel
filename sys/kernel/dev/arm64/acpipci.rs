@@ -113,7 +113,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_FILLED, EX_WAITOK, Extent, ExtentHandle};
 use crate::base::prf::{Str, printf, snprintf};
 use crate::dev::acpi::acpi::{
-    AmlLock, acpi_find_pci, acpi_getsta, acpi_lock, acpi_matchhids, acpi_softc,
+    AmlLock, acpi_bus_space_map, acpi_find_pci, acpi_getsta, acpi_lock, acpi_matchhids, acpi_softc,
 };
 use crate::dev::acpi::acpidev::STA_PRESENT;
 use crate::dev::acpi::acpireg::{
@@ -131,7 +131,7 @@ use crate::dev::acpi::dsdt::{
     LR_TYPE_IO, LR_TYPE_MEMORY, LR_WORD, SR_IRQ, aml_crstype, aml_evalinteger, aml_evalname,
     aml_getname, aml_node, aml_nodevalue, aml_parse_resource, aml_searchrel, cstr,
 };
-use crate::dev::arm64::acpi_machdep::{acpi_bus_space_map, acpi_intr_establish};
+use crate::dev::arm64::acpi_machdep::acpi_intr_establish;
 use crate::dev::arm64::acpiiort::{
     acpiiort_smmu_map, acpiiort_smmu_reserve_region, acpiiort_table, iort_mapping, iort_read,
 };
