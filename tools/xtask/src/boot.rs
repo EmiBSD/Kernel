@@ -22,7 +22,7 @@
 //! The boot image is an efiboot disk (`efiboot.rs`: an OpenBSD partition with `/bsd` and the
 //! root, an EFI system partition with `BOOT{X64,AA64}.EFI`): a shared image of `just
 //! efiboot-images-<arch>` or one made for the run. QEMU boots it with EDK2 firmware, efiboot
-//! loads `/bsd` (the removal of Limine, 2026-11-26: there is no other boot loader); the
+//! loads `/bsd` (there is no other boot loader); the
 //! kernel's serial console is on stdio and, under feature `qemu`, the kernel ends the emulator
 //! with a status `smoke` checks.
 
@@ -83,14 +83,20 @@ impl Arch {
         }
     }
 
-    /// The variable store templates, in the order they are looked for: QEMU 11 ships
-    /// arm64's as `edk2-aarch64-vars.fd` and no longer `edk2-arm-vars.fd`, the name QEMU 10
-    /// and older used for it (same 64 MiB template).
-    pub(crate) fn edk2_vars(self) -> &'static [&'static str] {
-        match self {
-            Arch::Amd64 => &["edk2-i386-vars.fd"],
-            Arch::Arm64 => &["edk2-arm-vars.fd", "edk2-aarch64-vars.fd"],
-        }
+    /// Makes `to` an empty variable store for this machine's EDK2, for one VM to write. arm64's
+    /// is a copy of QEMU's template: QEMU 11 ships it as `edk2-aarch64-vars.fd` and no longer as
+    /// `edk2-arm-vars.fd`, the name QEMU 10 and older used for it (same 64 MiB template).
+    /// amd64's template (`edk2-i386-vars.fd`) is not in QEMU 11, so xtask writes the store
+    /// itself (`varstore.rs`).
+    pub(crate) fn new_vars(self, to: &Path) -> Result<()> {
+        let made = match self {
+            Arch::Amd64 => fs::write(to, crate::varstore::empty_amd64()),
+            Arch::Arm64 => {
+                let from = edk2_first(&["edk2-arm-vars.fd", "edk2-aarch64-vars.fd"])?;
+                fs::copy(from, to).map(|_| ())
+            }
+        };
+        made.map_err(|e| format!("{}: {e}", to.display()).into())
     }
 }
 
@@ -588,13 +594,12 @@ pub(crate) fn qemu_command(
         ensure_disk(disk, disks.fresh)?;
     }
     let code = edk2_file(arch.edk2_code())?;
-    let vars_src = edk2_first(arch.edk2_vars())?;
     let vars = run_dir(root).join(format!(
         "edk2-{}{}-vars.fd",
         arch.name(),
         dash(vm.map(|v| v.tag))
     ));
-    fs::copy(&vars_src, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
+    arch.new_vars(&vars)?;
 
     let mut cmd = Command::new(arch.qemu());
     // M13 (hwopts.rs): `--screenshot-after` and `--sendkey-after` put the monitor on a socket.
@@ -628,7 +633,12 @@ pub(crate) fn qemu_command(
     match arch {
         Arch::Amd64 => {
             // M16e (hwopts.rs): `--machine pc` runs i440fx's `pc` instead of `q35`.
-            cmd.args(["-M", crate::hwopts::amd64_machine(), "-cpu", "qemu64"]);
+            cmd.args([
+                "-M",
+                crate::hwopts::amd64_machine(),
+                "-cpu",
+                &crate::hwopts::cpu(arch)?,
+            ]);
             // M16e (hwopts.rs): `--iommu`, before every PCI device.
             cmd.args(crate::hwopts::iommu_args());
             // M16g: the boot image as a USB stick or a CD (`distrib.rs`), on q35 only.
@@ -639,8 +649,9 @@ pub(crate) fn qemu_command(
                 cmd.args(args);
             } else {
                 cmd.arg("-drive").arg(format!(
-                    "if=none,format=raw,file={},id=hd0",
-                    image.display()
+                    "if=none,format=raw,file={},id=hd0{}",
+                    image.display(),
+                    snapshot_suffix()
                 ));
                 // M16e (hwopts.rs): on `--machine pc` the boot image goes on an AHCI
                 // controller added after every other device (`add_devices`), not on the
@@ -696,11 +707,11 @@ pub(crate) fn qemu_command(
             };
             // `--accel hvf`: Apple's Hypervisor.framework runs the guest on the host's cores,
             // so the CPU model is the host's (`EMIBSD_CPU` names a TCG model and does not
-            // apply); otherwise TCG emulates `hwopts::arm64_cpu`'s model.
+            // apply); otherwise TCG emulates `hwopts::cpu`'s model.
             if accel_hvf() {
                 cmd.args(["-M", &machine, "-accel", "hvf", "-cpu", "host"]);
             } else {
-                let cpu = crate::hwopts::arm64_cpu()?;
+                let cpu = crate::hwopts::cpu(arch)?;
                 cmd.args(["-M", &machine, "-cpu", &cpu]);
             }
             // M16g: the boot image as a USB stick (`distrib.rs`); no CD on arm64.

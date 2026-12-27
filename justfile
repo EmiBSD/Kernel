@@ -75,8 +75,8 @@ both_archs_a := if has_amd64 == "true" { if has_arm64 == "true" { " -a " } else 
 # precondition or file-making step carries `{{no_amd64}}`; the amd64 boots themselves skip in
 # xtask (`boot::skip_disabled`), which prints the `SKIPPED` line `smoke-all` counts. So a tree
 # whose userland has no amd64 build (a fresh worktree) runs the arm64 half of every smoke.
-# amd64's half is its Limine ramdisk until N10's first step converts its recipes; arm64's,
-# since the removal of Limine (2026-11-26), is what its efiboot images are made from: `just
+# amd64's half is still the ramdisk image, until N10.5 converts its recipes; arm64's
+# is what its efiboot images are made from: `just
 # userland`'s makefs and staged root (`efiboot-images-arm64` checks the same), not the
 # ramdisk image no arm64 boot loads.
 ramdisks := (if has_amd64 == "true" { "-f target/userland/amd64/ramdisk.ffs" } else { "" }) + both_archs_a + (if has_arm64 == "true" { "-x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab" } else { "" })
@@ -161,6 +161,17 @@ efiboot-amd64:
     {{ if has_amd64 == "true" { "" } else { "echo 'efiboot-amd64: amd64 SKIPPED (decision 44)' # " } }}RUSTFLAGS="-C relocation-model=pie" {{for_amd64}}cargo build -p efiboot-amd64 --target {{amd64}} --target-dir target/efiboot
     {{no_amd64}}{{for_amd64}}{{xtask}} efiboot --arch amd64 --elf target/efiboot/{{amd64}}/debug/bootx64
 
+# N10.0 (not in `smokes`, not in ci): our BOOTX64.EFI boots OpenBSD's own kernel to `login:`,
+# which tests the loader, the firmware and its variable store with no kernel of ours. The disk
+# is a clone, made for the run, of the installed snapshot (target/openbsd/amd64, `just
+# diff-openbsd`), with our loader over its EFI/BOOT/BOOTX64.EFI and the disk's own boot.conf
+# (`set tty com0`). `sh` runs after the login; `EMIBSD_CPU=max` boots another CPU model than
+# qemu64. The serial log: target/boot-openbsd/amd64/openbsd-probe.log.
+boot-openbsd-amd64 sh="sysctl hw.model kern.version": efiboot-amd64
+    {{no_amd64}}EMIBSD_RUN_DIR=target/boot-openbsd {{xtask}} diff-openbsd --arch amd64 --smp 2 \
+        --loader target/efiboot/amd64/BOOTX64.EFI --sh {{quote(sh)}} \
+        --expect ">> EmiBSD/amd64 BOOTX64" probe
+
 # M14 track A3: arm64's BOOTAA64.EFI (sys/boot/arm64), built as amd64's:
 # target/efiboot/arm64/BOOTAA64.EFI, its PE header OpenBSD's own (`.peheader`, start.S).
 efiboot-arm64:
@@ -169,7 +180,7 @@ efiboot-arm64:
 
 # --- boot images and QEMU ---------------------------------------------------
 
-# The removal of Limine (2026-11-26): the two efiboot images every converted recipe boots
+# The two efiboot images every converted recipe boots
 # (cargo xtask efiboot-image, tools/xtask/src/efiboot.rs): target/efiboot/arm64/emibsd-tree.img,
 # the staged tree of `just userland` as the root on partition `a` (fstab root by the label's
 # DUID, 454649424f4f5430.a), and emibsd-init.img, /sbin/init the stand-in of init/; both with
@@ -183,10 +194,17 @@ efiboot-images-arm64: (build-arm64 "--features qemu") build-init-arm64 efiboot-a
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --shared
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --shared
 
-# amd64 has no boot image until N10's first step (decision 44): Limine's, which this recipe
-# booted, went on 2026-11-26, and amd64's efiboot images come with that step.
+# amd64's two images, as arm64's (N10.0); its kernel builds again at N10.4.
+efiboot-images-amd64: (build-amd64 "--features qemu") build-init-amd64 efiboot-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "efiboot-images-amd64: no amd64 makefs or staged root; run just userland first"; exit 1; }
+    {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --shared
+    {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --shared
+
+# amd64's loader boots (`just boot-openbsd-amd64`), but there is no amd64 kernel to run until
+# N10.4 builds one.
 run-amd64:
-    @echo "run-amd64: no amd64 boot image until N10's first step (Limine's went on 2026-11-26)" >&2; exit 1
+    @echo "run-amd64: no amd64 kernel until N10.4 builds one" >&2; exit 1
 
 # OpenBSD's makefs for the host, which `just userland` builds and every efiboot image needs:
 # listed first among a recipe's dependencies, so the recipe stops before any build without it.
@@ -261,7 +279,7 @@ smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
 # found by the loader's DUID (`--expect-root`), so its vfs checks run against that root
 # (`init: vfs ok`) and `main` mounts it; `boot -d` is typed at `boot> ` (`--boot-flags -d`)
 # and the self-tests are a preset in a per-run image's kernel (`--root init --selftest
-# WORD`); amd64's text is Limine's until N10's first step. Next in `smokes`, `smoke-shell` (M8's exit criterion) boots the ffs ramdisk `just userland`
+# WORD`); amd64's text is the old boot's until N10.5. Next in `smokes`, `smoke-shell` (M8's exit criterion) boots the ffs ramdisk `just userland`
 # makes, booted `-s` (RB_SINGLE; a plain boot goes multi-user, see `smoke-login`): rd(4) reads
 # its superblock, the root is mounted from rd0a, OpenBSD's init(8) runs from it and goes single
 # user, and ksh(1) answers `uname -a`, `uname -sr`, `cat /etc/motd` and `ls /` on the serial
@@ -4115,7 +4133,7 @@ smoke-puc: (build-amd64 "--features qemu")
 
 # M13: the frame buffer, both archs. The firmware's GOP (amd64: q35's standard VGA; arm64:
 # `-device ramfb`, `--fb`, hwopts.rs) reaches the kernel through the boot loader: efifb0
-# attaches at mainbus0 on amd64 (Limine's framebuffer request, until N10's first step),
+# attaches at mainbus0 on amd64 (at N10.6),
 # simplefb0 on arm64 (at the `/chosen/framebuffer` node efiboot's efi_framebuffer writes), each
 # with rasops on top and wsdisplay0 on it (a plain display: the serial line stays the
 # console, as in OpenBSD with a serial console). `selftest=fb` draws "EmiBSD M13" through a

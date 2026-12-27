@@ -7059,6 +7059,7 @@ t_pauth(void)
 #endif
 }
 
+#ifdef __aarch64__
 /*
  * How many movers: twice the CPUs in use, PA_MOVERS at least. With one per
  * CPU each could stay alone on its own, beside the idle thread, which loads
@@ -7077,6 +7078,7 @@ pa_movers(void)
 		return PA_MOVERS_MAX;
 	return 2 * n > PA_MOVERS ? 2 * n : PA_MOVERS;
 }
+#endif
 
 /*
  * `difftest syscalls pauth move`, the smoke's: more movers at once than

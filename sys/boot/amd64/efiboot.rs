@@ -93,6 +93,7 @@ use crate::biosvar::{
     BCD_MMIO, BEI_64BIT, BEI_ESRT, BIOS_MAP_ACPI, BIOS_MAP_END, BIOS_MAP_FREE, BIOS_MAP_NVS,
     BIOS_MAP_RES, BOOTARG_CONSDEV, BOOTARG_EFIINFO, BiosConsdev, BiosEfiinfo, BiosMemmap,
 };
+use crate::bootrec::BootRecord;
 use crate::disk::DiskInfo;
 use crate::efidev::{BIOS_BOOTDEV, efid_init};
 use crate::memprobe::{CNVMEM, EXTMEM};
@@ -1265,7 +1266,7 @@ pub fn efi_makebootargs() {
     ei.system_table = ST.load(Ordering::Relaxed) as u64;
     ei.flags |= BEI_64BIT;
 
-    addbootarg(BOOTARG_EFIINFO, ei.as_bytes());
+    addbootarg(BOOTARG_EFIINFO, &ei.to_bytes());
 }
 
 /// The vendor device path used to indicate the mmio UART on AMD SoCs.
@@ -1335,7 +1336,7 @@ pub fn efi_setconsdev() {
         }
     }
 
-    addbootarg(BOOTARG_CONSDEV, cd.as_bytes());
+    addbootarg(BOOTARG_CONSDEV, &cd.to_bytes());
 }
 
 /// `_rtt()`: reset the machine.
