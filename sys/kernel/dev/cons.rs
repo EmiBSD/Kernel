@@ -63,6 +63,7 @@
 //!
 //! Upstream: sys/dev/cons.h @ 3ce1f3f79392
 //! Upstream: sys/dev/cons.c @ 3ce1f3f79392
+//! Upstream: sys/dev/cninit.c @ 3ce1f3f79392
 //! LZ: sys/dev/cons.rs@e8249449d905
 //!
 //! A console driver implements [`ConsDev`] (the C's six functions of `struct consdev`),
@@ -81,10 +82,9 @@
 //! only so the handle is never torn; no sleep and no call is made with it held.
 //!
 //! ## Deviations
-//! - `cninit` (`dev/cninit.c`, the `constab[]` probe loop) is not ported: no arm64 kernel
-//!   calls it (arm64's `consinit` attaches its console directly, `arm64/machdep.c:198`);
-//!   [`ConsDev`] carries `probe` and `init`, and the entry its `cn_pri`, for amd64's loop
-//!   (N10).
+//! - `constab[]`, the consoles [`cninit`] probes, is its argument: the machine's list
+//!   (`amd64/conf.c`), of entries registered as any other. arm64 has none and does not call it:
+//!   its `consinit` attaches its console directly (`arm64/machdep.c:198`).
 //! - `cnpollc` takes a `bool`; its `int on` is only ever 0 or 1.
 //! - Fixed (C and LZ): `cnopen` tests `cn_devvp == NULL`, then `cdevvp` may sleep
 //!   (`getnewvnode`), then stores (`cons.c:75-78`): two opens that race through the sleep
@@ -157,8 +157,8 @@ pub const CN_FORCED: u32 = 4;
 pub const CONSMAJOR: u32 = 0;
 
 /// The entries of the table: one per console driver object (pluart, wsdisplay, com, the host
-/// double), more than any kernel registers.
-pub const NCONS: usize = 8;
+/// double), more than any kernel registers. The host's process holds every test's.
+pub const NCONS: usize = if cfg!(target_os = "none") { 8 } else { 32 };
 
 /// `/dev/console`'s row of the device switch, `cdev_cn_init(1,cn)`: a terminal whose entries
 /// are this module's `cnopen` .. `cnkqfilter`.
@@ -257,9 +257,9 @@ pub static CONSOLE: KernelCons = KernelCons;
 
 /// `struct consdev`'s routines: a console device's polled interface.
 pub trait ConsDev: Sync {
-    /// `cn_probe`: probe hardware and fill in consdev info (`cninit`'s loop; none on arm64).
+    /// `cn_probe`: probe hardware and fill in consdev info ([`cninit`]'s loop; none on arm64).
     fn probe(&self, _cp: &ConsEntry) {}
-    /// `cn_init`: turn on as console (`cninit`'s; none on arm64).
+    /// `cn_init`: turn on as console ([`cninit`]'s; none on arm64).
     fn init(&self, _cp: &ConsEntry) {}
     /// `cn_getc`: kernel getchar interface.
     fn getc(&self, dev: Dev) -> i32;
@@ -328,6 +328,30 @@ pub fn cn_entry(id: ConsId) -> &'static ConsEntry {
 pub fn cn_select(id: ConsId) {
     let _ = cn_entry(id);
     CN_TAB.store(id.0 + 1, Ordering::Release);
+}
+
+/// `cninit()`: probes the consoles of `constab`, in its order, and turns on the one with the
+/// highest priority, the first of two that are equal. No console is no error: the machine runs
+/// without one.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub fn cninit(constab: &[ConsId]) {
+    // Collect information about all possible consoles and find the one with highest priority.
+    let mut best = CN_DEAD;
+    for &id in constab {
+        let cp = cn_entry(id);
+        cp.ops().probe(cp);
+        let pri = cp.cn_pri.get();
+        if pri > best {
+            best = pri;
+            cn_select(id);
+        }
+    }
+    // Turn on console.
+    if best != CN_DEAD
+        && let Some(cp) = cn_tab()
+    {
+        cp.ops().init(cp);
+    }
 }
 
 /// The console device, if any (`cn_tab`).
@@ -743,6 +767,47 @@ pub(crate) mod tests {
     /// The bytes this thread put on [`recording_console`]'s device since the last call.
     pub(crate) fn printed() -> Vec<u8> {
         out().into_iter().map(|(_, _, c)| c as u8).collect()
+    }
+
+    /// A console that answers `cn_probe` with a priority, and records its `cn_init`.
+    struct Probed(u32);
+
+    impl ConsDev for Probed {
+        fn probe(&self, cp: &ConsEntry) {
+            cp.cn_pri.set(self.0);
+            cp.cn_dev.set(cdev(self.0));
+        }
+        fn init(&self, cp: &ConsEntry) {
+            OUT.with(|o| o.borrow_mut().push((0, cp.cn_dev.get(), 0)));
+        }
+        fn getc(&self, _dev: Dev) -> i32 {
+            0
+        }
+        fn putc(&self, _dev: Dev, _c: i32) {}
+    }
+
+    #[test]
+    fn cninit_turns_on_the_console_with_the_highest_priority() {
+        let _t = cons_test_lock();
+        static CN: [ConsReg; 3] = [const { ConsReg::new() }; 3];
+        static OPS: [Probed; 3] = [Probed(CN_DEAD), Probed(CN_LOWPRI), Probed(CN_HIGHPRI)];
+        let id: Vec<ConsId> = CN
+            .iter()
+            .zip(&OPS)
+            .map(|(r, o)| cn_register(r, o, CN_DEAD))
+            .collect();
+        out();
+        // None is there: no console, and nothing is turned on.
+        cninit(&[]);
+        cninit(&id[..1]);
+        assert!(cn_tab().is_none());
+        assert_eq!(out(), []);
+        // The best one, wherever it is in the table; the others are not turned on.
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            cninit(&order.map(|i| id[i]));
+            assert!(cn_is(&CN[2]));
+            assert_eq!(out(), [(0, cdev(CN_HIGHPRI), 0)]);
+        }
     }
 
     #[test]

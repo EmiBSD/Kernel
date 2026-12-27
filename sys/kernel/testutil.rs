@@ -1891,6 +1891,8 @@ pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
     // The device window back at its start: every test that maps a device holds this lock,
     // and a window that only fills would leave the tests that run last without space.
     hal::arch::host::device_window_test_reset();
+    // No port is mapped either: the ports are the process's (`kernel::dev::pio`).
+    crate::dev::pio::pio_test_reset();
     UVMEXP.pagesize.store(TEST_PAGE as i32, Ordering::Relaxed);
     uvm_setpagesize();
 }

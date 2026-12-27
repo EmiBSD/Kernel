@@ -6025,11 +6025,6 @@ status = "adapted"
 adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs", "sys/hal/mem/kmem.rs"]
 
 [[module]]
-rust = "sys/frozen/dev/ic/comreg.rs"
-lz = ["sys/dev/ic/comreg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/dev/ic/comvar.rs"
 lz = ["sys/dev/ic/comvar.rs"]
 status = "adapted"
@@ -6171,11 +6166,6 @@ lz = ["sys/dev/ic/nec765reg.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/prf.rs"]
 notes = "M16a: the whole header: main status bits, ST0-ST3 bits with their %b strings as byte strings for Bitmask, NE7CMD_* commands, NE7_SPEC_1/NE7_SPEC_2 as const fn ne7_spec_1/ne7_spec_2; host tests of the %b output (OpenBSD 8.0's \"st0 21<seek_cmplt>\") and the specify bytes, test-ref of every define"
-
-[[module]]
-rust = "sys/frozen/dev/ic/ns16550reg.rs"
-lz = ["sys/dev/ic/ns16550reg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/dev/ic/pcdisplay.rs"
@@ -41119,7 +41109,7 @@ kind = "split"
 [[extra]]
 rust = "sys/kernel/dev/pio.rs"
 crate = "kernel"
-reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; the C's extent of the ports (ioport_ex, amd64/bus_space.c) joins it at N10.4"
+reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; N10.4.1: the C's extent of the ports (ioport_ex, amd64/bus_space.c) beside it: a range is one mapping's until pio::unmap"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"
@@ -52567,3 +52557,17 @@ lz = "sys/dev/sdmmc/sdmmcvar.rs::sdmmc_assert_locked"
 native = []
 kind = "dropped"
 reason = "the functions that assert sc_lock take &mut BusState, which only the write guard lends"
+
+[[module]]
+rust = "sys/kernel/dev/ic/com.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/com.rs"]
+status = "redesigned"
+notes = "N10.4.1: com(4)'s console half over hal's PortIo: comspeed, comprobe1, cominit, comcnprobe, comcninit, comcngetc, comcnputc, comcnpollc; host tests; the tty and the attachments are N10.4.13's; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/ic/comreg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/comreg.rs", "sys/dev/ic/ns16550reg.rs"]
+status = "redesigned"
+notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
