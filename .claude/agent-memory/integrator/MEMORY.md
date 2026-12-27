@@ -101,3 +101,10 @@ One line per lesson, appended at the end; task state goes in HANDOFF.md
 - A build script that prints `rerun-if-env-changed` for a per-commit value (the build number, the commit's date) makes every host test build of its crate compile again after each commit; read such values only for the kernel's own target (N9.15, sys/kernel/build.rs) and prove it with two `cargo check` runs that differ in the value.
 - Hand-over patches for `.claude/` built from exact replacements (old text, new text) are cheap to rebuild when main edits the same files first: the script names each text that is gone; keep the script, not the patch.
 - Making a table's `Option<fn>` entries plain breaks the tests of every module that calls one (22 places in 10 files at N9.15): grep the field names with `.unwrap()`, `.expect(` and `.is_some()` before the first compile.
+- At a close run the host benches before ci-full: a rise that gets repaired moves the final hash and voids the ci-full (N9.16 ran it three times).
+- Host benches of two trees use each tree's own doubles: rebuild both with one double before calling a rise or a fall the kernel's (N9.16: munmap.1024 -66 % was +1.5 %).
+- Before a bench ask main to have the user close programs, and sample the CPU from the first round, host part included, not only in QEMU.
+- Host bench rows over +10 % in a side-by-side run: run them again alone; mbuf.header.view dev was +25 % then +17 %.
+- `just cargo` splits its arguments again: a quoted '*' or a filter with spaces reaches cargo expanded.
+- pf states of an earlier step can hold a smoke's TCP back after a rule flush (smoke-pfstress): flush the states too before waiting on a connection.
+- The commit hook's `lz check` may compile xtask first: do not commit during a bench.
