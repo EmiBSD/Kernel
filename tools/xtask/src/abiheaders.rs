@@ -302,6 +302,11 @@ const HOMONYMS: &[(&str, &[&str], &str)] = &[
         "sysdefs' Errno::ENOSYS as the number a system call returns: abi may name it",
     ),
     (
+        "sys/kernel/ddb/amd64/machdep.rs",
+        &["Reg"],
+        "the name of one register, a debugger's variable",
+    ),
+    (
         "sys/kernel/dev/fdt/gpiokeys.rs",
         &["Key"],
         "a button of the device tree",

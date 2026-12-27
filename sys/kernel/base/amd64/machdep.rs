@@ -249,8 +249,7 @@ pub fn cpu_sysctl(_name: &[i32], _req: &mut SysctlReq<'_>) -> Result<(), Errno> 
 /// landing's.
 #[expect(
     clippy::needless_pass_by_value,
-    clippy::unnecessary_wraps,
-    reason = "LoaderArgs is the boot's token, and the shape is `machine_init`'s on every machine"
+    reason = "LoaderArgs is the boot's token: its value ends here"
 )]
 pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     // The per-CPU pointer: this CPU's record is the kernel's from here on, for everything below,

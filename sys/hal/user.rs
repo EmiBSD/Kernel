@@ -229,8 +229,7 @@ impl ForeignWindow<'_> {
         // tolerates (it is the C's `kcopy`, no reference made), and a page not resident yet
         // faults in (`uvm_fault`) or is `EFAULT` (`pcb_onfault`). `buf` is the caller's,
         // borrowed for the copy.
-        let r = unsafe { machine::kcopy_in(kva, buf) };
-        r
+        unsafe { machine::kcopy_in(kva, buf) }
     }
 
     /// `kcopy(src, va + off, src.len())`: `src` into the window from `off`; `EFAULT` when a
@@ -244,8 +243,7 @@ impl ForeignWindow<'_> {
         // extracted range or of an aobj not marked as viewed by `hal`, which no Rust object
         // occupies, mapped while the window lives; another mapping may write them meanwhile
         // (no reference is made), and a page not resident yet faults in or is `EFAULT`.
-        let r = unsafe { machine::kcopy_out(src, kva) };
-        r
+        unsafe { machine::kcopy_out(src, kva) }
     }
 
     /// `copyout(va + off, uaddr, n)`: `n` bytes of the window from `off` to the user address
@@ -300,31 +298,28 @@ impl ForeignWindow<'_> {
             return Ok(());
         }
         kassert!(matches!(leg, WindowLeg::ToKernel | WindowLeg::FromKernel) || !held_fast());
-        let r = {
-            let (kind, src, dst) = match leg {
-                WindowLeg::ToUser => (RawCopy::Out, kva, other),
-                WindowLeg::FromUser => (RawCopy::In, other, kva),
-                WindowLeg::ToKernel => (RawCopy::Kernel, kva, other),
-                WindowLeg::FromKernel => (RawCopy::Kernel, other, kva),
-            };
-            // SAFETY: the window's side, `[kva, kva + n)`, lies inside the window (`at`
-            // checked it), which the kernel map's token minted over a range its holder's
-            // `uvm_map_extract` or `uvm_map` of an aobj not marked as viewed by `hal` put in
-            // the kernel map (the token's
-            // contract, `foreign_window`): pages no Rust object occupies, mapped while the
-            // window lives; another mapping of the same pages may write them meanwhile, which
-            // the copy tolerates (no reference is made), and a page not resident yet faults
-            // in (`uvm_fault`) or is `EFAULT`. The other side is a user address the routine
-            // checks (`ToUser`, `FromUser`), or a kernel buffer of at least `n` bytes that no
-            // Rust reference covers during the copy (`ToKernel`, `FromKernel`): those two legs
-            // are reached only through a `&WindowKcopyToken` (`kcopy_to`, `kcopy_from`), whose
-            // one holder, `kernel::file::uio` (taken once at boot, never lent), passes only a
-            // `UIO_SYSSPACE` iovec's address, whose builder vouches for it (`struct uio`'s
-            // contract, the trust `KcopyToken` documents; `Uio`'s public fields let kernel code
-            // build such an iovec, the same trust `uiomove` rests on, not new in kind).
-            unsafe { machine::copy_raw(kind, src, dst, n) }
+        let (kind, src, dst) = match leg {
+            WindowLeg::ToUser => (RawCopy::Out, kva, other),
+            WindowLeg::FromUser => (RawCopy::In, other, kva),
+            WindowLeg::ToKernel => (RawCopy::Kernel, kva, other),
+            WindowLeg::FromKernel => (RawCopy::Kernel, other, kva),
         };
-        r
+        // SAFETY: the window's side, `[kva, kva + n)`, lies inside the window (`at`
+        // checked it), which the kernel map's token minted over a range its holder's
+        // `uvm_map_extract` or `uvm_map` of an aobj not marked as viewed by `hal` put in
+        // the kernel map (the token's
+        // contract, `foreign_window`): pages no Rust object occupies, mapped while the
+        // window lives; another mapping of the same pages may write them meanwhile, which
+        // the copy tolerates (no reference is made), and a page not resident yet faults
+        // in (`uvm_fault`) or is `EFAULT`. The other side is a user address the routine
+        // checks (`ToUser`, `FromUser`), or a kernel buffer of at least `n` bytes that no
+        // Rust reference covers during the copy (`ToKernel`, `FromKernel`): those two legs
+        // are reached only through a `&WindowKcopyToken` (`kcopy_to`, `kcopy_from`), whose
+        // one holder, `kernel::file::uio` (taken once at boot, never lent), passes only a
+        // `UIO_SYSSPACE` iovec's address, whose builder vouches for it (`struct uio`'s
+        // contract, the trust `KcopyToken` documents; `Uio`'s public fields let kernel code
+        // build such an iovec, the same trust `uiomove` rests on, not new in kind).
+        unsafe { machine::copy_raw(kind, src, dst, n) }
     }
 
     /// The address of `n` bytes at `off`, checked to lie inside the window.
@@ -563,8 +558,7 @@ fn vouched_kcopy_in(kva: usize, buf: &mut [u8]) -> Result<(), Errno> {
     // range, and a page that is not mapped is
     // `EFAULT` (`pcb_onfault`). `buf` is the caller's slice, borrowed exclusively for the
     // copy.
-    let r = unsafe { machine::kcopy_in(kva, buf) };
-    r
+    unsafe { machine::kcopy_in(kva, buf) }
 }
 
 /// The machine's `kcopy(buf, kva, buf.len())` for the holder of a token of this module, as
@@ -583,8 +577,7 @@ fn vouched_kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
     // or with `kern.allowkmem`, chose the physical address (`mmopen`), as somebody at ddb or a
     // device with bus mastership does, and what the memory held is theirs to have spoilt
     // (`sys/hal/mem/trust.rs`, `PhysKcopyToken`).
-    let r = unsafe { machine::kcopy_out(buf, kva) };
-    r
+    unsafe { machine::kcopy_out(buf, kva) }
 }
 
 /// The right to a [`ForeignWindow`]'s kernel-address legs ([`ForeignWindow::kcopy_to`],

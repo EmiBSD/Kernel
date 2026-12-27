@@ -114,8 +114,8 @@ impl DbVariable for Reg {
 }
 
 /// A row of [`DB_REGS`].
-const fn reg(name: &'static str, reg: &'static Reg) -> DbVar {
-    DbVar { name, var: reg }
+const fn reg(name: &'static str, var: &'static dyn DbVariable) -> DbVar {
+    DbVar { name, var }
 }
 
 /// `db_regs[]` (db_trace.c:48): the registers of `ddb_regs` as debugger variables.

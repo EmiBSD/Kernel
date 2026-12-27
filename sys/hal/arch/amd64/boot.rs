@@ -205,6 +205,14 @@ pub struct BootRecord {
     first_avail: u64,
     /// The bytes of the argument list, fewer than [`BOOTARGC_MAX`].
     args: usize,
+    /// `esym`: the end of the loaded symbols, 0 without any.
+    symbols_end: Vaddr,
+    /// `KERNBASE`'s distance to physical 0, wrapping.
+    phys_off: usize,
+    /// Where physical 0 is in the direct map.
+    direct_base: Vaddr,
+    /// The physical memory `start` put in the direct map: from 0 to here.
+    direct_end: u64,
 }
 
 /// The one record, made by [`boot_landing`].
@@ -225,7 +233,14 @@ pub(super) extern "C" fn boot_landing(first_avail: u64) -> LoaderArgs {
         hal_panic(format_args!("boot args too big"));
     }
 
-    let _ = BOOT.set(BootRecord { first_avail, args });
+    let _ = BOOT.set(BootRecord {
+        first_avail,
+        args,
+        symbols_end: Vaddr::new(BOOT_WORDS.esym.load(Ordering::Relaxed) as usize),
+        phys_off: KERNBASE.wrapping_neg(),
+        direct_base: direct_base(),
+        direct_end: DIRECT_BOOT_SIZE,
+    });
     match BOOT.get() {
         Some(r) => LoaderArgs::new(r),
         None => hal_panic(format_args!("boot_landing: no record")),
@@ -242,14 +257,14 @@ impl BootRecord {
             rodata_end: label(&_erodata),
             data_start: label(&__data_start),
             end: label(&_end),
-            phys_off: KERNBASE.wrapping_neg(),
+            phys_off: self.phys_off,
         }
     }
 
     /// [`LoaderArgs::symbols_end`]: `esym`, 0 when boot(8) loaded none. It may be below the
     /// image's end: boot(8) does not know that `_end` is rounded up to 2 MB.
     pub(crate) fn symbols_end(&self) -> Vaddr {
-        Vaddr::new(BOOT_WORDS.esym.load(Ordering::Relaxed) as usize)
+        self.symbols_end
     }
 
     /// [`LoaderArgs::load_block`]: the image, the symbols, the bootstrap tables and their spare
@@ -263,7 +278,7 @@ impl BootRecord {
 
     /// [`LoaderArgs::direct_base`].
     pub(crate) fn direct_base(&self) -> Vaddr {
-        direct_base()
+        self.direct_base
     }
 
     /// [`LoaderArgs::direct_map`]: `start` mapped the first 4 GB.
@@ -273,7 +288,7 @@ impl BootRecord {
                 "direct_map: {start:#x}-{end:#x} after pmap_bootstrap"
             ));
         }
-        if start <= end && end <= DIRECT_BOOT_SIZE {
+        if start <= end && end <= self.direct_end {
             return true;
         }
         hal_panic(format_args!(
@@ -281,8 +296,12 @@ impl BootRecord {
         ))
     }
 
-    /// [`LoaderArgs::read_phys`].
-    pub(crate) fn read_phys(&self, pa: u64, _dst: &mut [u8]) -> Result<(), OutOfReach> {
+    /// [`LoaderArgs::read_phys`]: what the direct map does not have is refused already.
+    pub(crate) fn read_phys(&self, pa: u64, dst: &mut [u8]) -> Result<(), OutOfReach> {
+        let end = pa.checked_add(dst.len() as u64);
+        if bootstrapped() || end.is_none_or(|end| end > self.direct_end) {
+            return Err(OutOfReach);
+        }
         hal_panic(format_args!(
             "amd64 gap N10.4.2: the loader's memory at {pa:#x}"
         ))

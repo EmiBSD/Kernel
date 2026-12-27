@@ -410,13 +410,12 @@ pub const fn pmap_valid_entry(e: PdEntry) -> bool {
 /// (`pg_xo`, the PKU key) for `PROT_EXEC` alone.
 pub const fn protection_code(prot: VmProt, pg_nx: u64, pg_xo: u64) -> u64 {
     match prot & 7 {
-        0 => pg_nx,         // ---
-        1 => PG_RO | pg_nx, // -r-
-        2 => PG_RW | pg_nx, // w--
-        3 => PG_RW | pg_nx, // wr-
-        4 => pg_xo,         // --x
-        5 => PG_RO,         // -rx
-        _ => PG_RW,         // w-x, wrx
+        0 => pg_nx,             // ---
+        1 => PG_RO | pg_nx,     // -r-
+        2 | 3 => PG_RW | pg_nx, // w--, wr-
+        4 => pg_xo,             // --x
+        5 => PG_RO,             // -rx
+        _ => PG_RW,             // w-x, wrx
     }
 }
 
