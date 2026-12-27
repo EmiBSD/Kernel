@@ -19,11 +19,15 @@
 /* <CODE> */
 //! Group `check` of `sysdefs`: this crate's definitions held to the C headers userland
 //! compiles, by assertions a build evaluates (N9.0.6). One generated file per architecture
-//! (`cargo xtask abi-headers`); amd64's comes with N10.
+//! (`cargo xtask abi-headers`), each compiled for its own.
 
 #[macro_use]
 #[forbid(unsafe_code)]
 mod assert;
+#[cfg(target_arch = "x86_64")]
+#[forbid(unsafe_code)]
+mod amd64;
+#[cfg(target_arch = "aarch64")]
 #[forbid(unsafe_code)]
 mod arm64;
 /* </CODE> */

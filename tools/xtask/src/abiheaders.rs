@@ -287,6 +287,11 @@ const READERS: &[&str] = &["sys/kernel", "sys/hal", "sys/abi", "sys/entry"];
 /// what they are.
 const HOMONYMS: &[(&str, &[&str], &str)] = &[
     (
+        "sys/hal/dev/mmio.rs",
+        &["Reg"],
+        "a device's register: its offset and width",
+    ),
+    (
         "sys/hal/sync/rwlock.rs",
         &["Key"],
         "what a guarded cell is keyed to",

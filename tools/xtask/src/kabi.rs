@@ -23,8 +23,9 @@
 //! `DIR` is made afresh with every `.rs` of `sys/lib/sysdefs/` but `base/reftest.rs`, each
 //! with its licence and code zones as they are and its test zone left out, and a
 //! `Cargo.toml` with no dependency, outside any workspace. The declarations of `reftest`,
-//! which exist only in tests, go with it. The generated assertions of `check/arm64.rs` are
-//! part of it, so a build of `kabi` for arm64 holds the headers' values and layouts again.
+//! which exist only in tests, go with it. The generated assertions of `check/arm64.rs`
+//! and `check/amd64.rs` are part of it, so a build of `kabi` holds the values and layouts of its
+//! machine's headers again.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -200,7 +201,9 @@ mod tests {
         let mut files = Vec::new();
         sources(&dir, Path::new(""), &mut files).unwrap();
         assert_eq!(files.len(), count);
-        assert!(files.iter().any(|f| f == Path::new("check/arm64.rs")));
+        for check in ["check/arm64.rs", "check/amd64.rs"] {
+            assert!(files.iter().any(|f| f == Path::new(check)), "{check}");
+        }
         assert!(!dir.join(REFTEST).exists());
         for rel in &files {
             let text = fs::read_to_string(dir.join(rel)).unwrap();

@@ -49,7 +49,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64 `<machine/param.h>`: the page geometry and the kernel's base, the part `hal` needs.
+//! amd64 `<machine/param.h>`: the kernel's base, the part `hal` needs.
 //!
 //! Upstream: sys/arch/amd64/include/param.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/include/param.rs@3c62ede68802
@@ -61,13 +61,8 @@
 //!   pmap need them and `hal` names nothing of `bsd`; `bsd`'s file keeps the rest and the
 //!   trait implementation (the orphan rule pins it to `bsd`) and re-exports these.
 //!   `sys/machine/mod.rs` asserts at compile time that the two agree.
-
-/// log2 of the page size.
-pub const PAGE_SHIFT: usize = 12;
-/// Bytes per page.
-pub const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
-/// Byte offset mask within a page.
-pub const PAGE_MASK: usize = PAGE_SIZE - 1;
+//! - N10.1: the page geometry is `sysdefs::base::param`'s, which a C compiler holds to this
+//!   header too, as arm64's is since N9.0.10b; no copy of it stays here.
 
 /// Start of kernel virtual space.
 pub const KERNBASE: usize = 0xffff_ffff_8000_0000;
@@ -82,19 +77,10 @@ mod tests {
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_header() {
         let defs = crate::reftest::defines("sys/arch/amd64/include/param.h");
-        let ours: &[(&str, i64)] = &[
-            ("PAGE_SHIFT", PAGE_SHIFT as i64),
-            ("KERNBASE", KERNBASE as i64),
-        ];
+        let ours: &[(&str, i64)] = &[("KERNBASE", KERNBASE as i64)];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");
         }
-    }
-
-    #[test]
-    fn page_geometry() {
-        assert_eq!(PAGE_SIZE, 4096);
-        assert_eq!(PAGE_MASK, 0xfff);
     }
 }
 /* </TESTS> */

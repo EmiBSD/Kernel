@@ -5521,16 +5521,19 @@ gen-syscalls:
 check-syscalls:
     {{xtask}} gen-syscalls --check
 
-# Regenerate sys/lib/sysdefs/check/arm64.rs: the pin's C headers' values and layouts, asked of
-# DevTools' clang for every name a `c_abi!` block of sysdefs binds, asserted in every build
+# Regenerate sys/lib/sysdefs/check/{arm64,amd64}.rs: the pin's C headers' values and layouts, asked
+# of DevTools' clang, once per machine, for every name a `c_abi!` block of sysdefs binds, each
+# asserted in every build of sysdefs for its machine
 # (docs/ARCHITECTURE.md, "sysdefs against the C headers"). Rerun after changing a binding, a bound
-# module's items or the OpenBSD pin; then `just build` evaluates it.
+# module's items or the OpenBSD pin; then a build evaluates them.
 abi-headers:
     {{xtask}} abi-headers --arch arm64
+    {{xtask}} abi-headers --arch amd64
 
-# the same, writing nothing: that file is what the headers say; names the modules not bound yet
+# the same, writing nothing: those files are what the headers say; names the modules not bound yet
 check-headers:
     {{xtask}} abi-headers --arch arm64 --check
+    {{xtask}} abi-headers --arch amd64 --check
 
 # the LandingZone commits after the pin and the native modules they touch (no fetch)
 drift:

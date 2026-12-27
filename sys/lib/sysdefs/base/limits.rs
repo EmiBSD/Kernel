@@ -51,9 +51,10 @@
 //! are not kernel material.
 //!
 //! ## Deviations
-//! - `<machine/limits.h>` of amd64 and arm64 both define `SSIZE_MAX` as `LONG_MAX` and
-//!   `SIZE_MAX` as `ULONG_MAX`; with every target 64-bit (`__LP64__`) they are given here
-//!   instead of through a per-architecture module.
+//! - `<machine/limits.h>` of amd64 and arm64 both define `SSIZE_MAX` as `LONG_MAX`; with every
+//!   target 64-bit (`__LP64__`) it is given here instead of through a per-architecture module.
+//!   So is `SIZE_MAX`: arm64's header has it, and on amd64 a program gets the same value from
+//!   `<sys/stdint.h>`, which that machine's check reads too.
 //! - The header asks the compiler whether `char` is signed (`__CHAR_UNSIGNED__`); `CHAR_MAX`
 //!   and `CHAR_MIN` ask `target_arch`: unsigned on arm64, signed elsewhere. Rust's
 //!   `core::ffi::c_char` does not answer for OpenBSD on every host of the unit tests.
@@ -65,7 +66,9 @@
 //! - N9.0.6: `c_abi!` binds every public item to its C name, and `crate::check` holds its value
 //!   or layout to the header's in every build.
 
-crate::c_abi! {}
+crate::c_abi! {
+    amd64 after "sys/stdint.h";
+}
 
 /// `CHAR_BIT`: number of bits in a char.
 pub const CHAR_BIT: u32 = 8;
@@ -127,7 +130,7 @@ pub const WORD_BIT: u32 = 32;
 
 /// `SSIZE_MAX` (`<machine/limits.h>`): max value for a ssize_t.
 pub const SSIZE_MAX: isize = LONG_MAX as isize;
-/// `SIZE_MAX` (`<machine/limits.h>`): max value for a size_t.
+/// `SIZE_MAX` (`<machine/limits.h>`, amd64's `<sys/stdint.h>`): max value for a size_t.
 pub const SIZE_MAX: usize = ULONG_MAX as usize;
 
 const _: () = {

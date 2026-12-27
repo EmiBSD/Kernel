@@ -20,6 +20,8 @@
 //! Group `sig` of `sysdefs`: signals.
 
 #[forbid(unsafe_code)]
+pub mod amd64;
+#[forbid(unsafe_code)]
 pub mod siginfo;
 #[forbid(unsafe_code)]
 pub mod signal;

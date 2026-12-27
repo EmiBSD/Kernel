@@ -61,6 +61,36 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*
+ * Copyright (c) 1994 Christopher G. Demetriou
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *      This product includes software developed by Christopher G. Demetriou.
+ * 4. The name of the author may not be used to endorse or promote products
+ *    derived from this software without specific prior written permission
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -70,12 +100,13 @@
 //!
 //! Upstream: sys/sys/disklabel.h @ 3ce1f3f79392
 //! Upstream: sys/arch/arm64/include/disklabel.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/disklabel.h @ 3ce1f3f79392
 //! LZ: sys/sys/disklabel.rs@e8249449d905
 //! LZ: sys/arch/arm64/include/disklabel.rs@e8249449d905
-//!
+//! LZ: sys/arch/amd64/include/disklabel.rs@e8249449d905
 //! The machine-dependent half (`<machine/disklabel.h>`: `LABELSECTOR`, `LABELOFFSET`,
 //! `MAXPARTITIONS`) is here too, as C includes it from this header: the values
-//! are amd64's and arm64's (1, 0, 16), and `hal` has no copy of arm64's (N9.0.10b). The functions the header declares live where the C
+//! are amd64's and arm64's (1, 0, 16), and `hal` has no copy of either's (N9.0.10b, N10.1). The functions the header declares live where the C
 //! defines them: `kernel::dev::disk` (`dkcksum`, `initdisklabel`, `checkdisklabel`,
 //! `setdisklabel`, `bounds_check_with_label`, `readdisksector`, `readdoslabel`, `diskerr`)
 //! and `kernel::dev::disksubr` (`readdisklabel`, `writedisklabel`).

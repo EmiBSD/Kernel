@@ -69,7 +69,7 @@
 //!   area) and its limits; `bsd`'s file keeps its own copies, and `sys/machine/mod.rs`
 //!   asserts at compile time that the two agree.
 
-use super::param::PAGE_SIZE;
+use sysdefs::base::param::PAGE_SIZE;
 
 /// `VM_MIN_ADDRESS`: the lowest user address.
 pub const VM_MIN_ADDRESS: usize = PAGE_SIZE;
