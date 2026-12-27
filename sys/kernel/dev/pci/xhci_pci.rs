@@ -68,8 +68,6 @@
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every
 //!   function) is refused with `": no DMA tag"`; the C reads `pa_dmat` unchecked.
 //! - `xhci_pci_port_route` returns nothing (the C's constant 0 is never read).
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as ppb(4)'s
-//!   hot-plug interrupt, until N10): elsewhere the establish fails as the C's does.
 //!
 //! ## Redesign
 //! - N7.10a.x, written into the kernel beside `bsd`'s copy, which the image uses until the
@@ -82,10 +80,8 @@
 //! - xhci.c's `xhci_cd` (`"xhci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
 //!   identity: the only `cfattach` of xhci in the arm64 kernel is this one.
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_MPSAFE, InIrq};
 use hal::mem::malloc::{M_WAITOK, MBox};
-#[cfg(target_arch = "aarch64")]
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -98,7 +94,6 @@ use crate::dev::device::{
     Aux, CD_SKIPHIBERNATE, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DevRef, Devclass, Driver, Ident,
     M_DEVBUF, Match, Typed, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{PCI_DOPM, pci_min_powerstate, pci_set_powerstate};
 use crate::dev::pci::pci_map::pci_mapreg_type;
@@ -111,15 +106,12 @@ use crate::dev::pci::pcireg::{
     PCI_CLASS_SERIALBUS, PCI_SUBCLASS_SERIALBUS_USB, pci_class, pci_interface, pci_product,
     pci_subclass, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
-use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, Pcireg, Pcitag};
+use crate::dev::pci::pcivar::{
+    Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg, Pcitag,
+};
 use crate::dev::usb::usb::usbctlprint;
-#[cfg(target_arch = "aarch64")]
 use crate::dev::usb::usbdi::IPL_USB;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::xhci::xhci_intr;
-use crate::dev::usb::xhci::{xhci_activate, xhci_config, xhci_detach, xhci_init};
+use crate::dev::usb::xhci::{xhci_activate, xhci_config, xhci_detach, xhci_init, xhci_intr};
 use crate::dev::usb::xhcireg::{
     PCI_CBMEM, PCI_INTERFACE_XHCI, PCI_XHCI_INTEL_USB3_PSSEN, PCI_XHCI_INTEL_USB3PRM,
     PCI_XHCI_INTEL_XUSB2PR, PCI_XHCI_INTEL_XUSB2PRM, XHCI_HCCPARAMS, XHCI_ID_USB_LEGACY,
@@ -223,7 +215,6 @@ fn xhci_pci_vendor(id: Pcireg) -> [u8; 16] {
 }
 
 /// `xhci_intr` through the softc's counted handle.
-#[cfg(target_arch = "aarch64")]
 fn xhci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<XhciPci>()
         .and_then(XhciPci::core)
@@ -231,7 +222,6 @@ fn xhci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 }
 
 /// `pci_intr_establish(pa->pa_pc, ih, IPL_USB | IPL_MPSAFE, xhci_intr, psc, name)`.
-#[cfg(target_arch = "aarch64")]
 fn xhci_pci_establish(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -314,10 +304,7 @@ pub fn xhci_pci_attach(dev: &DevRef, psc: &XhciPci, pa: &PciArgs) {
     };
     let intrstr = pc.intr_string(ih);
 
-    #[cfg(target_arch = "aarch64")]
     let cookie = xhci_pci_establish(dev, pc, ih, sc.xname());
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = None;
     let Some(cookie) = cookie else {
         printf(format_args!(
             ": couldn't establish interrupt at {intrstr}\n"
@@ -355,7 +342,6 @@ pub fn xhci_pci_attach(dev: &DevRef, psc: &XhciPci, pa: &PciArgs) {
 }
 
 /// `pci_mapreg_map(pa, PCI_CBMEM, reg, 0, ..)`: the registers and their size.
-#[cfg(target_arch = "aarch64")]
 fn xhci_pci_map(
     pa: &PciArgs,
     reg: Pcireg,
@@ -375,30 +361,12 @@ fn xhci_pci_map(
     )
 }
 
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn xhci_pci_map(
-    _pa: &PciArgs,
-    _reg: Pcireg,
-) -> Result<
-    (
-        hal::dev::mmio::Mmio<crate::dev::usb::xhcivar::XhciRegs>,
-        u64,
-    ),
-    Errno,
-> {
-    Err(Errno::ENXIO)
-}
-
 /// `pci_intr_disestablish(psc->sc_pc, psc->sc_ih)`, once.
 fn xhci_pci_disestablish(psc: &XhciPci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(id)) = (cookie, psc.id.get()) {
         id.pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `xhci_pci_detach`: the controller's children and rings first, then the interrupt.

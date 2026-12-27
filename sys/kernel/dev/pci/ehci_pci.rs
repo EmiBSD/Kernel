@@ -70,8 +70,6 @@
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every
 //!   function) is refused with `": no DMA tag"`, before the registers are touched; the C
 //!   reads `pa_dmat` unchecked.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as xhci(4)
-//!   at pci, until N10): elsewhere the establish fails as the C's does.
 //! - `ehci_pci_givecontroller` is under `#if 0` in the C and is not written.
 //! - The arm64 kernel's 16-bit write of `EHCI_USBINTR` (QEMU's ICH9 EHCI refuses it, U122,
 //!   `smoke-ehci`) is the C's `EOWRITE2`, kept: the fault and its panic are what OpenBSD
@@ -100,14 +98,9 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use hal::cpu::intr::IPL_NONE;
-#[cfg(target_arch = "aarch64")]
-use hal::cpu::intr::{IPL_MPSAFE, InIrq};
-#[cfg(target_arch = "aarch64")]
-use hal::dev::mmio::DevCache;
-use hal::dev::mmio::Mmio;
+use hal::cpu::intr::{IPL_MPSAFE, IPL_NONE, InIrq};
+use hal::dev::mmio::{DevCache, Mmio};
 use hal::mem::malloc::{M_WAITOK, MBox};
-#[cfg(target_arch = "aarch64")]
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -120,7 +113,6 @@ use crate::dev::device::{
     Aux, CD_SKIPHIBERNATE, DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match,
     Typed, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::pci_find_device;
 use crate::dev::pci::pci_subr::pci_findvendor;
@@ -132,14 +124,10 @@ use crate::dev::pci::pcireg::{
     PCI_CLASS_SERIALBUS, PCI_SUBCLASS_SERIALBUS_USB, pci_class, pci_interface, pci_product,
     pci_revision, pci_subclass, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
 use crate::dev::pci::pcivar::{
-    Pci, PciArgs, PciChipset, PciChipsetRef, PciEstablished, Pcireg, Pcitag,
+    Pci, PciArgs, PciChipset, PciChipsetRef, PciEstablished, PciIntr, Pcireg, Pcitag,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::ehci::ehci_intr;
-use crate::dev::usb::ehci::{ehci_activate, ehci_detach, ehci_init};
+use crate::dev::usb::ehci::{ehci_activate, ehci_detach, ehci_init, ehci_intr};
 use crate::dev::usb::ehcireg::{
     EHCI_EC_LEGSUP, EHCI_HCCPARAMS, EHCI_LEGSUP_BIOSOWNED, EHCI_LEGSUP_OSOWNED, EHCI_USBINTR,
     PCI_CBMEM, PCI_INTERFACE_EHCI, PCI_USBREV, PCI_USBREV_1_0, PCI_USBREV_1_1, PCI_USBREV_2_0,
@@ -147,9 +135,7 @@ use crate::dev::usb::ehcireg::{
 };
 use crate::dev::usb::ehcivar::{EHCIF_DROPPED_INTR_WORKAROUND, Ehci, EhciRegs};
 use crate::dev::usb::usb::usbctlprint;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::usbdi::IPL_USB;
-use crate::dev::usb::usbdi::splhardusb;
+use crate::dev::usb::usbdi::{IPL_USB, splhardusb};
 use crate::dev::usb::usbdivar::{USBREV_2_0, USBREV_UNKNOWN};
 use crate::time::clock::delay;
 
@@ -289,7 +275,6 @@ fn ehci_pci_quirks(pa: &PciArgs) {
 }
 
 /// `ehci_intr` through the softc's counted handle.
-#[cfg(target_arch = "aarch64")]
 fn ehci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<EhciPci>()
         .and_then(EhciPci::core)
@@ -297,7 +282,6 @@ fn ehci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 }
 
 /// `pci_intr_establish(pc, ih, IPL_USB | IPL_MPSAFE, ehci_intr, sc, devname)`.
-#[cfg(target_arch = "aarch64")]
 fn ehci_pci_establish(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -362,10 +346,7 @@ pub fn ehci_pci_attach(dev: &DevRef, psc: &EhciPci, pa: &PciArgs) {
     };
     let intrstr = pc.intr_string(ih);
 
-    #[cfg(target_arch = "aarch64")]
     let cookie = ehci_pci_establish(dev, pc, ih, sc.xname());
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = None;
     let Some(cookie) = cookie else {
         printf(format_args!(
             ": couldn't establish interrupt at {intrstr}\n"
@@ -403,7 +384,6 @@ pub fn ehci_pci_attach(dev: &DevRef, psc: &EhciPci, pa: &PciArgs) {
 
 /// `pci_mapreg_map(pa, PCI_CBMEM, PCI_MAPREG_TYPE_MEM, 0, ..)`: the registers and their
 /// size.
-#[cfg(target_arch = "aarch64")]
 fn ehci_pci_map(pa: &PciArgs) -> Result<(Mmio<EhciRegs>, u64), Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map(
         pa,
@@ -414,21 +394,12 @@ fn ehci_pci_map(pa: &PciArgs) -> Result<(Mmio<EhciRegs>, u64), Errno> {
     )
 }
 
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn ehci_pci_map(_pa: &PciArgs) -> Result<(Mmio<EhciRegs>, u64), Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `pci_intr_disestablish(sc->sc_pc, sc->sc_ih)`, once.
 fn ehci_pci_disestablish(psc: &EhciPci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(id)) = (cookie, psc.id.get()) {
         id.pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `ehci_pci_activate`: nothing after a failed attach; on resume the controller taken

@@ -49,8 +49,6 @@
 //!   as the C does.
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every function)
 //!   is refused with `"no DMA tag"`; the C reads `pa_dmat` unchecked.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as xhci(4)'s
-//!   and ppb(4)'s, until N10): elsewhere the establish fails as the C's does.
 //! - `nvme_pci_activate` of a function whose attach never made a core activates the
 //!   children alone (the C would shut down a controller it never set up).
 //!
@@ -66,11 +64,8 @@
 //! - nvme.c's `nvme_cd` (`"nvme"`, `DV_DULL`) is this driver's identity: the only
 //!   `cfattach` of nvme in the arm64 kernel is this one.
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_BIO, InIrq};
-use hal::mem::malloc::MArc;
-#[cfg(target_arch = "aarch64")]
-use hal::mem::malloc::{M_NOWAIT, MBox};
+use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -78,13 +73,12 @@ use sysdefs::base::errno::Errno;
 
 use crate::base::prf::printf;
 use crate::dev::autoconf::{config_activate_children, config_detach_children};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::device::M_DEVBUF;
-use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
-use crate::dev::ic::nvme::{Nvme, NvmeRegs, Regs, nvme_activate, nvme_attach};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::ic::nvme::{nvme_intr, nvme_intr_intx};
-#[cfg(target_arch = "aarch64")]
+use crate::dev::device::{
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+};
+use crate::dev::ic::nvme::{
+    Nvme, NvmeRegs, Regs, nvme_activate, nvme_attach, nvme_intr, nvme_intr_intx,
+};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci_map::pci_mapreg_type;
 use crate::dev::pci::pcidevs::{
@@ -94,9 +88,7 @@ use crate::dev::pci::pcireg::{
     PCI_CLASS_MASS_STORAGE, PCI_SUBCLASS_MASS_STORAGE_NVM, pci_class, pci_interface, pci_product,
     pci_subclass, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
-use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, Pcireg};
+use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg};
 use crate::vm::km;
 
 /// `NVME_PCI_BAR`: the register BAR.
@@ -168,26 +160,22 @@ pub fn nvme_pci_match(pa: &PciArgs) -> i32 {
 }
 
 /// The core of the softc behind `arg`, the interrupt's argument.
-#[cfg(target_arch = "aarch64")]
 fn nvme_pci_core(arg: &AnyArc) -> Option<&MArc<Nvme>> {
     arg.downcast_ref::<NvmePci>().and_then(NvmePci::core)
 }
 
 /// `nvme_intr` through the softc's counted handle (MSI-X and MSI).
-#[cfg(target_arch = "aarch64")]
 fn nvme_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     nvme_pci_core(arg).map_or(0, |sc| nvme_intr(sc))
 }
 
 /// `nvme_intr_intx` through the softc's counted handle.
-#[cfg(target_arch = "aarch64")]
 fn nvme_pci_intr_intx(arg: &AnyArc, _irq: &InIrq) -> i32 {
     nvme_pci_core(arg).map_or(0, |sc| nvme_intr_intx(sc))
 }
 
 /// The interrupt's name (`DEVNAME(sc)`), kept for good: an interrupt's name is `&'static`
 /// (its event counter keeps it).
-#[cfg(target_arch = "aarch64")]
 fn nvme_pci_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
@@ -199,7 +187,6 @@ fn nvme_pci_intrname(dev: &DevRef) -> &'static str {
 
 /// `pci_intr_establish(pa->pa_pc, ih, IPL_BIO, msi ? nvme_intr : nvme_intr_intx, sc,
 /// DEVNAME(sc))`.
-#[cfg(target_arch = "aarch64")]
 fn nvme_pci_establish(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -256,13 +243,7 @@ pub fn nvme_pci_attach(dev: &DevRef, psc: &NvmePci, pa: &PciArgs) {
         return;
     };
 
-    #[cfg(target_arch = "aarch64")]
     let cookie = nvme_pci_establish(dev, pc, ih, msi);
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = {
-        let _ = msi;
-        None
-    };
     let Some(cookie) = cookie else {
         printf(format_args!("unable to establish interrupt\n"));
         km::unmap_device(regs);
@@ -291,7 +272,6 @@ pub fn nvme_pci_attach(dev: &DevRef, psc: &NvmePci, pa: &PciArgs) {
 }
 
 /// `pci_mapreg_map(pa, NVME_PCI_BAR, maptype, 0, ..)`: the registers and their size.
-#[cfg(target_arch = "aarch64")]
 fn nvme_pci_map(
     pa: &PciArgs,
     maptype: Pcireg,
@@ -305,24 +285,12 @@ fn nvme_pci_map(
     )
 }
 
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn nvme_pci_map(
-    _pa: &PciArgs,
-    _maptype: Pcireg,
-) -> Result<(hal::dev::mmio::Mmio<NvmeRegs>, u64), Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `pci_intr_disestablish(pa->pa_pc, sc->sc_ih)`, once.
 fn nvme_pci_disestablish(psc: &NvmePci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(pc)) = (cookie, psc.pc.get()) {
         pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `nvme_pci_detach`.

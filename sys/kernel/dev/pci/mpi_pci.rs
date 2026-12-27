@@ -53,8 +53,6 @@
 //!   is refused with `": no DMA tag"`; the C reads `pa_dmat` unchecked.
 //! - `pci_intr_string` always has an answer here, so the establish failure always says
 //!   `" at <intrstr>"`.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, until N10):
-//!   elsewhere the establish fails as the C's does when the controller refuses.
 //! - The detach fails with a child's errno when a child of the adapter (its scsibus and
 //!   the disks below) refuses its own detach, where the C returns 0: the C's `mpi_detach`
 //!   is empty and unmaps the registers under live children (`OPENBSD_BUGS` row
@@ -75,25 +73,20 @@
 //! - mpi.c's `mpi_cd` (`"mpi"`, `DV_DULL`) is this driver's identity: the only `cfattach`
 //!   of mpi in the arm64 kernel is this one.
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_BIO, IPL_MPSAFE, InIrq};
-use hal::mem::malloc::MArc;
-#[cfg(target_arch = "aarch64")]
-use hal::mem::malloc::{M_NOWAIT, MBox};
-#[cfg(target_arch = "aarch64")]
+use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
 
 use crate::base::prf::printf;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::device::M_DEVBUF;
-use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::ic::mpi::mpi_intr;
-use crate::dev::ic::mpi::{MpiAttach, MpiCore, MpiRegs, Regs, mpi_attach, mpi_detach, mpi_ioctl};
-#[cfg(target_arch = "aarch64")]
+use crate::dev::device::{
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+};
+use crate::dev::ic::mpi::{
+    MpiAttach, MpiCore, MpiRegs, Regs, mpi_attach, mpi_detach, mpi_intr, mpi_ioctl,
+};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::pci_matchbyid;
 use crate::dev::pci::pci_map::pci_mapreg_type;
@@ -111,10 +104,8 @@ use crate::dev::pci::pcireg::{
     PCI_ID_REG, PCI_MAPREG_END, PCI_MAPREG_START, PCI_MAPREG_TYPE_MASK, PCI_MAPREG_TYPE_MEM,
     PCI_ROM_ENABLE, PCI_ROM_REG, pci_id_code,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
 use crate::dev::pci::pcivar::{
-    Pci, PciArgs, PciChipsetRef, PciEstablished, PciMatchid, Pcireg, Pcitag,
+    Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, PciMatchid, Pcireg, Pcitag,
 };
 
 /// `struct mpi_pci_softc`.
@@ -204,7 +195,6 @@ fn mpi_pci_membar(pc: PciChipsetRef, tag: Pcitag) -> Option<(i32, Pcireg)> {
 }
 
 /// `mpi_intr` through the softc's counted handle: nothing before the core is set.
-#[cfg(target_arch = "aarch64")]
 fn mpi_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<MpiPci>()
         .and_then(MpiPci::core)
@@ -213,7 +203,6 @@ fn mpi_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 
 /// The interrupt's name (`sc->sc_dev.dv_xname`), kept for good: an interrupt's name is
 /// `&'static` (its event counter keeps it).
-#[cfg(target_arch = "aarch64")]
 fn mpi_pci_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
@@ -224,14 +213,12 @@ fn mpi_pci_intrname(dev: &DevRef) -> &'static str {
 }
 
 /// `pci_intr_establish(psc->psc_pc, ih, IPL_BIO | IPL_MPSAFE, mpi_intr, sc, DEVNAME(sc))`.
-#[cfg(target_arch = "aarch64")]
 fn mpi_pci_establish(dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) -> Option<PciEstablished> {
     let h = IntrHandler::Shared(mpi_pci_intr, dev.softc().clone());
     pc.intr_establish(ih, IPL_BIO | IPL_MPSAFE, None, h, mpi_pci_intrname(dev))
 }
 
 /// `pci_mapreg_map(pa, r, memtype, 0, ..)`: the system interface registers.
-#[cfg(target_arch = "aarch64")]
 fn mpi_pci_map(
     pa: &PciArgs,
     r: i32,
@@ -239,16 +226,6 @@ fn mpi_pci_map(
 ) -> Result<hal::dev::mmio::Mmio<MpiRegs>, Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map(pa, r, memtype, hal::dev::mmio::DevCache::Device, 0)
         .map(|(regs, _size)| regs)
-}
-
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn mpi_pci_map(
-    _pa: &PciArgs,
-    _r: i32,
-    _memtype: Pcireg,
-) -> Result<hal::dev::mmio::Mmio<MpiRegs>, Errno> {
-    Err(Errno::ENXIO)
 }
 
 /// bio(4)'s entry for an mpi device: `mpi_ioctl` on the core of the device's softc.
@@ -293,10 +270,7 @@ pub fn mpi_pci_attach(dev: &DevRef, psc: &MpiPci, pa: &PciArgs) {
         return;
     };
     let intrstr = pc.intr_string(ih);
-    #[cfg(target_arch = "aarch64")]
     let cookie = mpi_pci_establish(dev, pc, ih);
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = None;
     let Some(cookie) = cookie else {
         printf(format_args!(": unable to map interrupt at {intrstr}\n"));
         return;
@@ -332,12 +306,9 @@ pub fn mpi_pci_attach(dev: &DevRef, psc: &MpiPci, pa: &PciArgs) {
 /// `pci_intr_disestablish(psc->psc_pc, psc->psc_ih)`, once.
 fn mpi_pci_disestablish(psc: &MpiPci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let Some((pc, e)) = cookie {
         pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `mpi_pci_detach`: the core's children, bio(4) and sensors first, then the interrupt.

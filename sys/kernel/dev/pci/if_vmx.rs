@@ -95,9 +95,6 @@
 //!   function) is refused with `": no DMA tag"`; the C reads `pa_dmat` unchecked.
 //! - A failed attach frees the DMA memory and maps it made (the C leaks them); the
 //!   interrupts it established stay established, as the C's, their handlers answering 0.
-//! - The registers are mapped and the interrupts established on arm64 only
-//!   (`pci_mapreg_map`, `PciChipset::intr_establish`, until N10): elsewhere the attach
-//!   fails at the map, as the C's does when the BAR cannot be mapped.
 //!
 //! ## Redesign
 //! - N7.8c, written into the kernel from the C with LZ's `sys/dev/pci/if_vmx.rs` as the
@@ -149,9 +146,7 @@ use core::fmt;
 use core::mem::offset_of;
 use core::pin::Pin;
 
-#[cfg(target_arch = "aarch64")]
-use hal::cpu::intr::InIrq;
-use hal::cpu::intr::{IPL_MPSAFE, IPL_NET, splraise};
+use hal::cpu::intr::{IPL_MPSAFE, IPL_NET, InIrq, splraise};
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::dev::mmio::{Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
@@ -186,12 +181,11 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf, snprintf};
 use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::bus_dma::{Dir, MapReq, MbufMap};
-use crate::dev::device::UnitTable;
-use crate::dev::device::{DV_IFNET, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed};
-#[cfg(target_arch = "aarch64")]
+use crate::dev::device::{
+    DV_IFNET, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+};
 use crate::dev::intr::{IntrHandler, intr_barrier_wait};
 use crate::dev::intrmap::{Intrmap, intrmap_create};
-#[cfg(target_arch = "aarch64")]
 use crate::dev::machine::intr::{IntrHandle, intr_barrier_target};
 use crate::dev::pci::if_vmxreg::{
     UPT1_F_CSUM, UPT1_F_LRO, UPT1_F_RSS, UPT1_F_VLAN, UPT1_IMOD_ADAPTIVE,
@@ -485,7 +479,6 @@ pub struct VmxCore {
     /// The handles `vmxnet3_stop`'s `intr_barrier` waits on: each queue's vector with an
     /// interrupt map, else the only one; lent from `intrs` at the core's build so the stop
     /// takes no lock.
-    #[cfg(target_arch = "aarch64")]
     barrier: [Option<IntrHandle>; VMX_MAX_QUEUES],
     /// The reinitialisation a queue error asks for, run on `systq` (bug 305): fixed on
     /// the core once it is leaked.
@@ -768,7 +761,6 @@ fn vmx_intr_map(
 }
 
 /// `pci_intr_establish(pa->pa_pc, ih, IPL_NET | IPL_MPSAFE, isr, sc, self->dv_xname)`.
-#[cfg(target_arch = "aarch64")]
 fn vmx_establish_event(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -785,20 +777,8 @@ fn vmx_establish_event(
     pc.intr_establish(ih, IPL_NET | IPL_MPSAFE, None, h, name)
 }
 
-/// Interrupts are established on arm64 only until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn vmx_establish_event(
-    _dev: &DevRef,
-    _pc: PciChipsetRef,
-    _ih: PciIntr,
-    _isr: VmxIsr,
-) -> Option<PciEstablished> {
-    None
-}
-
 /// `pci_intr_establish_cpu(pa->pa_pc, ih, IPL_NET | IPL_MPSAFE, intrmap_cpu(sc->sc_intrmap,
 /// i), vmxnet3_intr_queue, q, q->intrname)`.
-#[cfg(target_arch = "aarch64")]
 fn vmx_establish_queue(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -821,21 +801,7 @@ fn vmx_establish_queue(
     pc.intr_establish(ih, IPL_NET | IPL_MPSAFE, Some(cpu), h, name)
 }
 
-/// Interrupts are established on arm64 only until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn vmx_establish_queue(
-    _dev: &DevRef,
-    _pc: PciChipsetRef,
-    _ih: PciIntr,
-    _cpu: usize,
-    _q: usize,
-    _name: &'static str,
-) -> Option<PciEstablished> {
-    None
-}
-
 /// `pci_mapreg_map(pa, reg, memtype, 0, ..)`.
-#[cfg(target_arch = "aarch64")]
 fn vmx_map(pa: &PciArgs, reg: i32, memtype: Pcireg) -> Result<Mmio<Untyped>, Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map::<Untyped>(
         pa,
@@ -845,12 +811,6 @@ fn vmx_map(pa: &PciArgs, reg: i32, memtype: Pcireg) -> Result<Mmio<Untyped>, Err
         0,
     )
     .map(|(m, _)| m)
-}
-
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn vmx_map(_pa: &PciArgs, _reg: i32, _memtype: Pcireg) -> Result<Mmio<Untyped>, Errno> {
-    Err(Errno::ENXIO)
 }
 
 /// What `vmxnet3_dma_init` made: the shared memory and each queue's rings.
@@ -1144,7 +1104,6 @@ fn vmx_core_new(
     }) else {
         kpanic(format_args!("vmx: malloc(M_WAITOK) failed"));
     };
-    #[cfg(target_arch = "aarch64")]
     let barrier = vmx_barrier_handles(&intrs);
     let Some(core) = MBox::new(
         M_DEVBUF,
@@ -1158,7 +1117,6 @@ fn vmx_core_new(
             qshared: dma.qshared,
             queues,
             intrs: Mutexed::new(IPL_NET, intrs),
-            #[cfg(target_arch = "aarch64")]
             barrier,
             reinit: Task::unset(),
         },
@@ -1535,7 +1493,6 @@ fn vmx_event(sc: &VmxCore) -> u32 {
 }
 
 /// `vmxnet3_intr_intx`: a shared line, the device's status register read first.
-#[cfg(target_arch = "aarch64")]
 fn vmxnet3_intr_intx(arg: &AnyArc, irq: &InIrq) -> i32 {
     let Some(sc) = vmx_core(arg) else {
         return 0;
@@ -1547,7 +1504,6 @@ fn vmxnet3_intr_intx(arg: &AnyArc, irq: &InIrq) -> i32 {
 }
 
 /// `vmxnet3_intr`: the events, then queue 0's completions.
-#[cfg(target_arch = "aarch64")]
 fn vmxnet3_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     let Some(sc) = vmx_core(arg) else {
         return 0;
@@ -1577,7 +1533,6 @@ fn vmx_intr(sc: &'static VmxCore) -> i32 {
 }
 
 /// `vmxnet3_intr_event`: the event vector of a device whose queues have their own.
-#[cfg(target_arch = "aarch64")]
 fn vmxnet3_intr_event(arg: &AnyArc, _irq: &InIrq) -> i32 {
     let Some(sc) = vmx_core(arg) else {
         return 0;
@@ -1594,7 +1549,6 @@ fn vmxnet3_intr_event(arg: &AnyArc, _irq: &InIrq) -> i32 {
 }
 
 /// `vmxnet3_intr_queue`: a queue's own vector.
-#[cfg(target_arch = "aarch64")]
 fn vmxnet3_intr_queue(arg: &AnyArc, _irq: &InIrq) -> i32 {
     let Some(v) = arg.downcast_ref::<VmxVec>() else {
         return 0;
@@ -2065,7 +2019,6 @@ pub fn vmxnet3_stop(sc: &VmxCore) {
 
 /// The handles `vmxnet3_stop` waits on: each queue's vector with an interrupt map, else
 /// the only one (`intr_barrier(q->ih)` or `intr_barrier(sc->sc_ih)`).
-#[cfg(target_arch = "aarch64")]
 fn vmx_barrier_handles(intrs: &VmxIntrs) -> [Option<IntrHandle>; VMX_MAX_QUEUES] {
     let mut h = [None; VMX_MAX_QUEUES];
     match &intrs.q {
@@ -2080,16 +2033,11 @@ fn vmx_barrier_handles(intrs: &VmxIntrs) -> [Option<IntrHandle>; VMX_MAX_QUEUES]
 }
 
 /// `intr_barrier` of each queue's vector, or of the only one.
-#[cfg(target_arch = "aarch64")]
 fn vmx_intr_barriers(sc: &VmxCore) {
     for &ih in sc.barrier.iter().flatten() {
         intr_barrier_wait(intr_barrier_target(ih));
     }
 }
-
-/// No interrupt is established before N10 off arm64: nothing to wait for.
-#[cfg(not(target_arch = "aarch64"))]
-fn vmx_intr_barriers(_sc: &VmxCore) {}
 
 /// `vmxnet3_reset`: the C defines it; its only call, in `vmxnet3_init`, is `#if 0`.
 #[allow(dead_code, reason = "the C's vmxnet3_init calls it under #if 0")]

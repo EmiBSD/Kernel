@@ -72,9 +72,6 @@
 //!   unchecked.
 //! - `bus_space_barrier` before a register write is absent: the registers are device
 //!   memory, which the CPU reads and writes in program order (uhci.rs's `UBARR`).
-//! - The registers are mapped and the interrupt established on arm64 only (`pci_mapreg_map`,
-//!   `PciChipset::intr_establish`, as xhci(4)'s, until N10): elsewhere the map fails as the
-//!   C's does.
 //!
 //! ## Redesign
 //! - LZ's `UhciPciSoftc` with the machine-independent softc embedded first and cast back
@@ -91,7 +88,6 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::InIrq;
 use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::mem::pool::AnyArc;
@@ -106,28 +102,23 @@ use crate::dev::device::{
     Aux, CD_SKIPHIBERNATE, DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match,
     Typed, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci_subr::pci_findvendor;
 use crate::dev::pci::pcireg::{
     PCI_CLASS_SERIALBUS, PCI_SUBCLASS_SERIALBUS_USB, pci_class, pci_interface, pci_subclass,
     pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
-use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, Pcireg, Pcitag};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::uhci::uhci_intr;
-use crate::dev::usb::uhci::{uhci_activate, uhci_detach, uhci_init, uhci_run};
+use crate::dev::pci::pcivar::{
+    Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg, Pcitag,
+};
+use crate::dev::usb::uhci::{uhci_activate, uhci_detach, uhci_init, uhci_intr, uhci_run};
 use crate::dev::usb::uhcireg::{
     PCI_CBIO, PCI_INTERFACE_UHCI, PCI_LEGSUP, PCI_LEGSUP_USBPIRQDEN, PCI_USBREV, PCI_USBREV_1_0,
     PCI_USBREV_1_1, PCI_USBREV_MASK, PCI_USBREV_PRE_1_0, UHCI_INTR,
 };
 use crate::dev::usb::uhcivar::Uhci;
 use crate::dev::usb::usb::usbctlprint;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::usbdi::IPL_USB;
-use crate::dev::usb::usbdi::{USBD_NORMAL_COMPLETION, splhardusb};
+use crate::dev::usb::usbdi::{IPL_USB, USBD_NORMAL_COMPLETION, splhardusb};
 use crate::dev::usb::usbdivar::{USBREV_1_0, USBREV_1_1, USBREV_PRE_1_0, USBREV_UNKNOWN};
 
 /// `sc_pc`, `sc_tag` and the bus's `usbrev`, set once by the attach.
@@ -243,7 +234,6 @@ fn uhci_pci_vendor(id: Pcireg) -> [u8; 32] {
 }
 
 /// `uhci_intr` through the softc's counted handle.
-#[cfg(target_arch = "aarch64")]
 fn uhci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<UhciPci>()
         .and_then(UhciPci::core)
@@ -251,7 +241,6 @@ fn uhci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 }
 
 /// `pci_intr_establish(pc, ih, IPL_USB, uhci_intr, sc, devname)`.
-#[cfg(target_arch = "aarch64")]
 fn uhci_pci_establish(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -265,12 +254,9 @@ fn uhci_pci_establish(
 /// `pci_intr_disestablish(sc->sc_pc, sc->sc_ih)`, once.
 fn uhci_pci_disestablish(psc: &UhciPci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(id)) = (cookie, psc.id.get()) {
         id.pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `uhci_pci_attach`.
@@ -324,10 +310,7 @@ pub fn uhci_pci_attach(dev: &DevRef, psc: &UhciPci, pa: &PciArgs) {
             break 'unmap_ret;
         };
         let intrstr = pc.intr_string(ih);
-        #[cfg(target_arch = "aarch64")]
         let cookie = uhci_pci_establish(dev, pc, ih, sc.xname());
-        #[cfg(not(target_arch = "aarch64"))]
-        let cookie: Option<PciEstablished> = None;
         let Some(cookie) = cookie else {
             // The C names the interrupt only when it has a string for it.
             if intrstr.as_bytes().is_empty() {
@@ -360,7 +343,6 @@ pub fn uhci_pci_attach(dev: &DevRef, psc: &UhciPci, pa: &PciArgs) {
 }
 
 /// `pci_mapreg_map(pa, PCI_CBIO, PCI_MAPREG_TYPE_IO, 0, ..)`: the registers and their size.
-#[cfg(target_arch = "aarch64")]
 fn uhci_pci_map(
     pa: &PciArgs,
 ) -> Result<
@@ -377,20 +359,6 @@ fn uhci_pci_map(
         hal::dev::mmio::DevCache::Device,
         0,
     )
-}
-
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn uhci_pci_map(
-    _pa: &PciArgs,
-) -> Result<
-    (
-        hal::dev::mmio::Mmio<crate::dev::usb::uhcivar::UhciRegs>,
-        u64,
-    ),
-    Errno,
-> {
-    Err(Errno::ENXIO)
 }
 
 /// `uhci_pci_attach_deferred`: the controller initialised and usb(4) attached once the

@@ -64,8 +64,6 @@
 //!   not reused. A failure and a detach disestablish the interrupt as the C's.
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every
 //!   function) is refused with `": no DMA tag"`; the C reads `pa_dmat` unchecked.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as xhci(4)'s,
-//!   until N10): elsewhere the establish fails as the C's does.
 //!
 //! ## Redesign
 //! - N7.10a.o: LZ's module moved into the kernel (`bsd`'s copy deleted).
@@ -79,7 +77,6 @@
 //! - ohci.c's `ohci_cd` (`"ohci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
 //!   identity: the only `cfattach` of ohci in the arm64 kernel is this one.
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::InIrq;
 use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::mem::pool::AnyArc;
@@ -94,27 +91,22 @@ use crate::dev::device::{
     Aux, CD_SKIPHIBERNATE, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed,
     UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci_subr::pci_findvendor;
 use crate::dev::pci::pcireg::{
     PCI_CLASS_SERIALBUS, PCI_MAPREG_TYPE_MEM, PCI_SUBCLASS_SERIALBUS_USB, pci_class, pci_interface,
     pci_subclass, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
-use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, Pcireg};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::ohci::ohci_intr;
-use crate::dev::usb::ohci::{ohci_activate, ohci_checkrev, ohci_detach, ohci_handover, ohci_init};
+use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg};
+use crate::dev::usb::ohci::{
+    ohci_activate, ohci_checkrev, ohci_detach, ohci_handover, ohci_init, ohci_intr,
+};
 use crate::dev::usb::ohcireg::{
     OHCI_INTERRUPT_DISABLE, OHCI_INTERRUPT_ENABLE, OHCI_MIE, PCI_CBMEM, PCI_INTERFACE_OHCI,
 };
 use crate::dev::usb::ohcivar::{Ohci, OhciRegs};
 use crate::dev::usb::usb::usbctlprint;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::usb::usbdi::IPL_USB;
-use crate::dev::usb::usbdi::splusb;
+use crate::dev::usb::usbdi::{IPL_USB, splusb};
 
 /// `struct ohci_pci_softc`.
 pub struct OhciPci {
@@ -183,7 +175,6 @@ fn ohci_pci_vendor(id: Pcireg) -> [u8; 16] {
 }
 
 /// `ohci_intr` through the softc's counted handle.
-#[cfg(target_arch = "aarch64")]
 fn ohci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<OhciPci>()
         .and_then(OhciPci::core)
@@ -192,7 +183,6 @@ fn ohci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 
 /// `pci_intr_establish(pc, ih, IPL_USB, ohci_intr, sc, devname)`: not `IPL_MPSAFE`, the
 /// handler runs under the kernel lock.
-#[cfg(target_arch = "aarch64")]
 fn ohci_pci_establish(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -257,10 +247,7 @@ pub fn ohci_pci_attach(dev: &DevRef, psc: &OhciPci, pa: &PciArgs) {
     };
 
     let intrstr = pc.intr_string(ih);
-    #[cfg(target_arch = "aarch64")]
     let cookie = ohci_pci_establish(dev, pc, ih, sc.xname());
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = None;
     let Some(cookie) = cookie else {
         printf(format_args!(
             ": couldn't establish interrupt at {intrstr}\n"
@@ -323,7 +310,6 @@ fn ohci_pci_attach_deferred(dev: &DevRef) {
 
 /// `pci_mapreg_map(pa, PCI_CBMEM, PCI_MAPREG_TYPE_MEM, 0, ..)`: the registers and their
 /// size.
-#[cfg(target_arch = "aarch64")]
 fn ohci_pci_map(pa: &PciArgs) -> Result<(hal::dev::mmio::Mmio<OhciRegs>, u64), Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map(
         pa,
@@ -334,21 +320,12 @@ fn ohci_pci_map(pa: &PciArgs) -> Result<(hal::dev::mmio::Mmio<OhciRegs>, u64), E
     )
 }
 
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn ohci_pci_map(_pa: &PciArgs) -> Result<(hal::dev::mmio::Mmio<OhciRegs>, u64), Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `pci_intr_disestablish(sc->sc_pc, sc->sc_ih)`, once.
 fn ohci_pci_disestablish(psc: &OhciPci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(pc)) = (cookie, psc.pc.get()) {
         pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `ohci_pci_detach`: the controller's children and tasks first, then the interrupt.

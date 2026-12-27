@@ -53,8 +53,6 @@
 //!   `ahci_unmap_regs`), which is kept for the kernel's life once made, as nvme(4)'s front.
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every function)
 //!   is refused with `": no DMA tag"`; the C reads `pa_dmat` unchecked.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as nvme(4)'s
-//!   front, until N10): elsewhere the establish fails as the C's does.
 //! - `ahci_pci_activate` of a function whose attach never made a core activates the
 //!   children alone (the C would resume a controller it never set up).
 //! - `ahci_jmb_ca`, the attachment jmb(4) gives its AHCI function, is not written: jmb(4)
@@ -74,12 +72,8 @@
 //! - ahci.c's `ahci_cd` (`"ahci"`, `DV_DULL`) is this driver's identity: the only
 //!   `cfattach` of ahci in the arm64 kernel is this one.
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_BIO, InIrq};
-use hal::mem::malloc::MArc;
-#[cfg(target_arch = "aarch64")]
-use hal::mem::malloc::{M_NOWAIT, MBox};
-#[cfg(target_arch = "aarch64")]
+use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -87,16 +81,13 @@ use sysdefs::base::errno::Errno;
 
 use crate::base::prf::printf;
 use crate::dev::autoconf::config_activate_children;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::device::M_DEVBUF;
-use crate::dev::device::{DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable};
-#[cfg(target_arch = "aarch64")]
-use crate::dev::ic::ahci::ahci_intr;
-use crate::dev::ic::ahci::{ahci_activate, ahci_attach, ahci_detach};
+use crate::dev::device::{
+    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+};
+use crate::dev::ic::ahci::{ahci_activate, ahci_attach, ahci_detach, ahci_intr};
 use crate::dev::ic::ahcivar::{
     AHCI_F_IPMS_PROBE, AHCI_F_NO_MSI, AHCI_F_NO_NCQ, AHCI_F_NO_PMP, Ahci, AhciRegs, Regs,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci_map::pci_mapreg_type;
 use crate::dev::pci::pcidevs::{
@@ -550,7 +541,6 @@ fn ahci_pci_intr_map(pa: &PciArgs, flags: i32) -> Option<PciIntr> {
 }
 
 /// `ahci_intr` through the softc's counted handle; "not mine" before the core exists.
-#[cfg(target_arch = "aarch64")]
 fn ahci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<AhciPci>()
         .and_then(AhciPci::core)
@@ -559,7 +549,6 @@ fn ahci_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 
 /// The interrupt's name (`DEVNAME(sc)`), kept for good: an interrupt's name is `&'static`
 /// (its event counter keeps it).
-#[cfg(target_arch = "aarch64")]
 fn ahci_pci_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
@@ -570,16 +559,9 @@ fn ahci_pci_intrname(dev: &DevRef) -> &'static str {
 }
 
 /// `ahci_map_intr`'s `pci_intr_establish(psc_pc, ih, IPL_BIO, ahci_intr, sc, DEVNAME(sc))`.
-#[cfg(target_arch = "aarch64")]
 fn ahci_pci_establish(dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) -> Option<PciEstablished> {
     let h = IntrHandler::Shared(ahci_pci_intr, dev.softc().clone());
     pc.intr_establish(ih, IPL_BIO, None, h, ahci_pci_intrname(dev))
-}
-
-/// The interrupt is established on arm64 only until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn ahci_pci_establish(_dev: &DevRef, _pc: PciChipsetRef, _ih: PciIntr) -> Option<PciEstablished> {
-    None
 }
 
 /// `ahci_pci_attach`.
@@ -629,7 +611,6 @@ pub fn ahci_pci_attach(dev: &DevRef, psc: &AhciPci, pa: &PciArgs) {
 }
 
 /// `pci_mapreg_map(pa, AHCI_PCI_BAR, maptype, 0, ..)`: the registers and their size.
-#[cfg(target_arch = "aarch64")]
 fn ahci_pci_map(
     pa: &PciArgs,
     maptype: Pcireg,
@@ -643,24 +624,12 @@ fn ahci_pci_map(
     )
 }
 
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn ahci_pci_map(
-    _pa: &PciArgs,
-    _maptype: Pcireg,
-) -> Result<(hal::dev::mmio::Mmio<AhciRegs>, u64), Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `ahci_unmap_intr`: `pci_intr_disestablish(psc_pc, sc_ih)`, once.
 fn ahci_pci_disestablish(psc: &AhciPci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(pc)) = (cookie, psc.pc.get()) {
         pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `ahci_pci_detach`: the controller detached, then its interrupt; `ahci_detach`'s error

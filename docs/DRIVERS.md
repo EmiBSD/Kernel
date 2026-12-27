@@ -188,8 +188,7 @@ in `GENERIC`.
   `km::map_device::<R>(pa, size, DevCache::Device)` the `Mmio<R>`.
   `pci_mapreg_map::<R>(pa, reg, type, DevCache::Device, maxsize)` does the three in one call,
   the BAR assigned first if the firmware left it unplaced, and returns the `Mmio<R>` and the
-  BAR's base (`sys/kernel/dev/pci/pci_map.rs`, N7.10a; arm64 only until N10, with a twin
-  returning `ENXIO` elsewhere; the USB controllers' fronts, mpi(4), N7.7c, azalia, N7.12c,
+  BAR's base (`sys/kernel/dev/pci/pci_map.rs`, N7.10a; the USB controllers' fronts, mpi(4), N7.7c, azalia, N7.12c,
   and nvme_pci, N7.7a, use it).
 - **Interrupts**: `pa.pc.intr_map(pa)` (or `intr_map_msi`, `intr_map_msix`), then
   `pa.pc.intr_establish(ih, level, cpu, IntrHandler::Shared(f, arg), name)`, which returns the
