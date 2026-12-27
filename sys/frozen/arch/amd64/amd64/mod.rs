@@ -21,9 +21,9 @@
 //!
 //! `machdep` (boot, delay, the early init, the descriptor tables), `cpu` (the per-CPU pages
 //! and MSRs), `locore` and `vector` (the assembly glue and the exception stubs), `trap`,
-//! `bus_space`, `autoconf` (`cold`), `db_trace` and `db_interface` (ddb-lite)
-//! are partial ports. `bus_dma` (M7b) is a whole port. `locore0` and `qemu` are `hal`'s since
-//! N10.4.1 (`sys/hal/arch/amd64/`).
+//! `bus_space` and `autoconf` (`cold`) are partial ports. `bus_dma` (M7b) is a whole port.
+//! `locore0` and `qemu` are `hal`'s since N10.4.1 (`sys/hal/arch/amd64/`), `copy` and `gdt` since
+//! N10.4.3, when ddb's half became the kernel's (`sys/kernel/ddb/amd64/`).
 
 pub mod acpi_machdep;
 pub mod apic;
@@ -32,15 +32,10 @@ pub mod bios;
 pub mod bus_dma;
 pub mod bus_space;
 pub mod conf;
-pub mod copy;
 pub mod cpu;
-pub mod db_interface;
-pub mod db_trace;
 pub mod disksubr;
 pub mod efifb;
 pub mod fpu;
-#[cfg(feature = "multiprocessor")]
-pub mod gdt;
 pub mod i8259;
 pub mod identcpu;
 pub mod intr;
