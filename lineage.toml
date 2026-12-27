@@ -1647,7 +1647,8 @@ status = "inherited"
 notes = "pd_entry_t/pt_entry_t, the level shifts, masks and frames, NBPD_*, the PG_* bits, PG_UCMINUS, x86_round_pdr, the PGEX_* error-code bits; the EPT bits and PGK_VALUE come with vmm; M14: PG_KR, PG_KW (locore0.S)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/segments.rs"
+rust = "sys/hal/arch/amd64/include/segments.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/segments.rs"]
 status = "inherited"
 notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, the GDT layout (NGDT_*, SYSSEL_START, GDT_SIZE, G*_SEL, GDT_ADDR_MEM/SYS), the descriptors as u64 packers (sys/mem segment, gate, region), SDT_*, SEGEX_*, NIDT/NRSVIDT; the bit-field structs are replaced by pack() builders (docs/C_TO_RUST.md); the LDT selectors and the gdt/ldt helpers that need processes are M6"
@@ -1681,7 +1682,8 @@ lz = ["sys/arch/amd64/include/timetc.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/trap.rs"
+rust = "sys/hal/arch/amd64/include/trap.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/trap.rs"]
 status = "inherited"
 

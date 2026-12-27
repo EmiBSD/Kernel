@@ -31,8 +31,10 @@ pub mod pci_machdep;
 pub mod proc;
 pub mod psl;
 pub mod pte;
+pub mod segments;
 pub mod tcb;
 pub mod timetc;
+pub mod trap;
 pub mod tss;
 pub mod vmparam;
 

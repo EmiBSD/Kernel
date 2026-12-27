@@ -56,13 +56,13 @@ pub mod pic;
 pub use hal::arch::amd64::include::proc;
 pub use hal::arch::amd64::include::psl;
 pub use hal::arch::amd64::include::pte;
-pub mod segments;
+pub use hal::arch::amd64::include::segments;
 pub mod signal;
 pub mod smbiosvar;
 pub mod specialreg;
 pub use hal::arch::amd64::include::tcb;
 pub use hal::arch::amd64::include::timetc;
-pub mod trap;
+pub use hal::arch::amd64::include::trap;
 pub use hal::arch::amd64::include::tss;
 pub use hal::arch::amd64::include::vmparam;
 /* </CODE> */
