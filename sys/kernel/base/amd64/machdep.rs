@@ -161,8 +161,8 @@
 //! - wsdisplay(4)'s console, the first of the C's `constab[]`, arrives with its drivers: on a
 //!   machine whose loader chose the screen (`tty pc0`) there is no console yet, and what the
 //!   kernel prints is in the message buffer alone.
-//! - The records of the disks, the checksum's length, the MAC address, the EFI tables and the
-//!   microcode are left in `hal`'s copy of the list for the step that reads them.
+//! - The records of the disks, the checksum's length, the MAC address and the microcode are left in
+//!   `hal`'s copy of the list for the step that reads them.
 //!
 //! ## Redesign
 //! - LZ's `init_x86_64` took a `BootInfo` that two loaders' readers filled. There is one loader:
@@ -175,6 +175,8 @@
 //!   attached COM1 without asking the loader.
 //! - `mem_clusters[]` is a value of `base::memmap`, made by [`memory`], which gives the pmap and
 //!   `uvm` their parts of it; LZ and the C keep a global that several functions edit.
+//! - `kern_end` and `avail_start` are `base::memmap`'s `KERNEL_LAYOUT`, which [`memory`] sets once,
+//!   and `bios_efiinfo` is [`bios_efiinfo`], the record's copy (N10.4.4).
 
 use core::sync::atomic::Ordering;
 
@@ -185,6 +187,7 @@ use hal::boot::{LoaderArgs, Zone};
 use hal::cpu::intr::IPL_NONE;
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
 use hal::vm::param::{atop, ptoa};
 use hal::vm::pmap::{BootstrapParams, growkernel};
 use hal::vm::uvmexp::UVMEXP;
@@ -202,7 +205,7 @@ use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 use crate::assert::kpanic;
 use crate::base::bootinfo::BootArgs;
 use crate::base::log::{initmsgbuf, keep_msgbuf};
-use crate::base::memmap::{MemMap, VM_PHYSSEG_MAX};
+use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
@@ -359,8 +362,8 @@ fn getbootinfo(args: &LoaderArgs) {
                 let (at, len) = q.softraid_place();
                 args.wipe_args(at, len);
             }
-            // BOOTARG_CONSDEV is above, BOOTARG_MEMMAP is `memory`'s. BOOTARG_DISKINFO, _CKSUMLEN,
-            // _BOOTMAC, _EFIINFO and _UCODE stay in the list for the step that reads each;
+            // BOOTARG_CONSDEV is above; BOOTARG_MEMMAP and _EFIINFO are `memory`'s. BOOTARG_DISKINFO,
+            // _CKSUMLEN, _BOOTMAC and _UCODE stay in the list for the step that reads each;
             // BOOTARG_APMINFO and _PCIINFO are i386's.
             _ => {}
         }
@@ -395,6 +398,7 @@ fn memory(args: &LoaderArgs) {
         .and_then(|q| list.get::<BiosEfiinfo>(&q))
     {
         keep_efi_mmap(args, &info);
+        let _ = BIOS_EFIINFO.set(info);
     }
 
     // Call pmap initialization to make the kernel's address space: before the pages are loaded
@@ -403,21 +407,36 @@ fn memory(args: &LoaderArgs) {
     let free_end = clusters
         .end_from(first_avail.as_usize() as u64)
         .unwrap_or(0);
+    let direct_base = args.direct_base();
+    let direct_end = Vaddr::new(direct_base.as_usize() + clusters.end() as usize);
+    let image = args.image();
+    let (start, text_end) = (image.start.as_usize(), image.text_end.as_usize());
     let (first_avail, _) = pmap_bootstrap(&BootstrapParams {
-        direct_base: args.direct_base(),
-        direct_end: Vaddr::new(args.direct_base().as_usize() + clusters.end() as usize),
+        direct_base,
+        direct_end,
         first_avail,
         free_end: Paddr::new(free_end as usize),
-        image: Some(args.image()),
+        image: Some(image),
     });
 
     // Allocate these out of the 640KB base memory.
-    match clusters.low(LOWMEM_PTPS) {
+    let low = clusters.low(LOWMEM_PTPS);
+    match low {
         Some(pa) => prealloc_lowmem_ptps(Paddr::new(pa as usize)),
         None => printf(format_args!(
             "init_x86_64: no memory below 640KB for the other processors' page tables\n"
         )),
     }
+
+    // kern_end and avail_start.
+    let _ = KERNEL_LAYOUT.set(KernelLayout {
+        start,
+        text_end,
+        kern_end: KERNBASE + first_avail.as_usize(),
+        first_avail: first_avail.as_usize() as u64,
+        avail_start: low.map_or(AVAIL_START, |pa| pa + LOWMEM_PTPS),
+        direct: (direct_base.as_usize(), direct_end.as_usize()),
+    });
 
     let _ = unported!("amd64 gap N10.4.5: cpu_init_extents");
 
@@ -439,6 +458,15 @@ fn memory(args: &LoaderArgs) {
     keep_msgbuf();
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));
+}
+
+/// `bios_efiinfo`.
+static BIOS_EFIINFO: OnceStatic<BiosEfiinfo> = OnceStatic::new();
+
+/// `bios_efiinfo`: what the loader says of the EFI firmware, its tables' places first; `None` when
+/// the machine has another one.
+pub fn bios_efiinfo() -> Option<&'static BiosEfiinfo> {
+    BIOS_EFIINFO.get()
 }
 
 /// The firmware's memory map (`mmap`), as `efi_machdep.c` reads it for the run-time services.

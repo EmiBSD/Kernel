@@ -440,6 +440,8 @@ use hal::vm::param::round_page;
 /// `PMAP_NOCACHE`, the physical-address flag of an uncached mapping: what a display's `mmap`
 /// returns with its frame buffer's pages (simplefb), which the device pager enters.
 pub use hal::vm::pmap::PMAP_NOCACHE;
+/// `PMAP_WC`, the same for a write combining mapping: what amd64's mem(4) adds.
+pub use hal::vm::pmap::PMAP_WC;
 use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::UVMEXP;
 

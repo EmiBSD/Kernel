@@ -82,8 +82,9 @@
 
 /* <CODE> */
 //! amd64's memory, as boot(8)'s memory map says it: `init_x86_64`'s walk of `bios_memmap[]` into
-//! `mem_clusters[]` (`machdep.c`) and the memory `uvm` is given of them. Arithmetic alone, which the
-//! host tests run.
+//! `mem_clusters[]` (`machdep.c`) and the memory `uvm` is given of them; and which of it, and of the
+//! kernel's addresses, is the kernel's own ([`KernelLayout`]: `amd64_pa_used` and mem(4)'s check of
+//! `/dev/kmem`). Arithmetic alone, which the host tests run.
 //!
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
@@ -122,9 +123,15 @@
 //! - The C crops each range at one limit after another. Here what may not be used is one list of
 //!   ranges ([`MemMap::closed`]), and a free range gives the pieces that the list leaves of it: what
 //!   the machine keeps, what the firmware keeps and what is used already are one rule.
+//! - `amd64_pa_used` (N10.4.4) reads the globals `kern_end` and `avail_start` in the C; here the start
+//!   leaves them in one record, set once ([`KERNEL_LAYOUT`]). Before that every page is used.
 
+use hal::sync::once::OnceStatic;
 use sysdefs::base::param::PAGE_SIZE;
+use sysdefs::base::types::Paddr;
 use sysdefs::dev::biosvar::{BIOS_MAP_END, BIOS_MAP_FREE, BiosMemmap};
+
+use crate::vm::page::{PG_DEV, PHYS_TO_VM_PAGE};
 
 /// `VM_PHYSSEG_MAX`: how many segments of physical memory there may be, and so clusters.
 pub const VM_PHYSSEG_MAX: usize = 16;
@@ -133,7 +140,7 @@ const PAGE: u64 = PAGE_SIZE as u64;
 /// Where the memory that is used starts (`avail_start`): past the pages that low code is written
 /// to, of which `HIBERNATE_HIBALLOC_PAGE`, 34, is the last: `MP_TRAMPOLINE` and `MP_TRAMP_DATA`
 /// are 16 and 17, `ACPI_TRAMPOLINE` and `ACPI_TRAMP_DATA` 19 and 20.
-const AVAIL_START: u64 = 35 * PAGE;
+pub const AVAIL_START: u64 = 35 * PAGE;
 /// `IOM_BEGIN` (`<dev/isa/isareg.h>`): the start of the ISA bus's hole.
 const IOM_BEGIN: u64 = 0xa_0000;
 /// `IOM_END`: its end.
@@ -345,6 +352,63 @@ impl Ranges {
         }
         (load, physmem)
     }
+}
+
+/// Where the kernel is, once the start has placed it: addresses in the kernel's space, but for
+/// `first_avail` and `avail_start`, which are physical.
+#[derive(Clone, Copy, Debug)]
+pub struct KernelLayout {
+    /// `start`: the image's first byte.
+    pub start: usize,
+    /// `etext`: the end of its text.
+    pub text_end: usize,
+    /// `kern_end`: the end of the image and of what the start took after it, the first page tables.
+    pub kern_end: usize,
+    /// `kern_end - KERNBASE`: the same, in physical memory.
+    pub first_avail: u64,
+    /// `avail_start`: the end of the low memory that the start keeps.
+    pub avail_start: u64,
+    /// `pmap_direct_base` and `pmap_direct_end`.
+    pub direct: (usize, usize),
+}
+
+/// The machine's: `init_x86_64` sets it once the pmap is up.
+pub static KERNEL_LAYOUT: OnceStatic<KernelLayout> = OnceStatic::new();
+
+impl KernelLayout {
+    /// `amd64_pa_used`'s rules, `managed` being the first of them: the VM system has the page.
+    pub fn pa_used(&self, pa: u64, managed: bool) -> bool {
+        managed
+            // Kernel is loaded here
+            || (IOM_END < pa && pa < self.first_avail)
+            // Low memory used for various bootstrap things
+            || pa < self.avail_start
+    }
+
+    /// `mmrw`'s check of `/dev/kmem`: whether the `len` bytes at `va` may be read, or written when
+    /// `write`: those of the image, but for a write to its text; those that the kernel's map gives
+    /// (`kernacc`, `uvm_kernacc`'s answer); and those of the direct map.
+    pub fn kmem_allows(
+        &self,
+        va: usize,
+        len: usize,
+        write: bool,
+        kernacc: impl FnOnce() -> bool,
+    ) -> bool {
+        if va >= self.start && va < self.kern_end.saturating_sub(len) {
+            return !(write && va < self.text_end);
+        }
+        kernacc() || (self.direct.0 <= va && va <= self.direct.1.saturating_sub(len))
+    }
+}
+
+/// `amd64_pa_used(addr)`: whether the page at `pa` is used by the kernel or the system.
+pub fn amd64_pa_used(pa: Paddr) -> bool {
+    // Kernel manages these
+    let managed = PHYS_TO_VM_PAGE(pa).is_some_and(|pg| pg.flags() & PG_DEV == 0);
+    KERNEL_LAYOUT
+        .get()
+        .is_none_or(|l| l.pa_used(pa.as_usize() as u64, managed))
 }
 /* </CODE> */
 
@@ -711,6 +775,81 @@ mod tests {
             }
         }
         assert!(used > 1000, "{used}");
+    }
+
+    /// A kernel of 32 MB at 16 MB, the first page tables after it, and 1 GB of memory.
+    const LAYOUT: KernelLayout = KernelLayout {
+        start: 0xffff_ffff_8100_0000,
+        text_end: 0xffff_ffff_8180_0000,
+        kern_end: 0xffff_ffff_8310_0000,
+        first_avail: 0x310_0000,
+        avail_start: 38 * PAGE,
+        direct: (0xffff_8000_0000_0000, 0xffff_8000_4000_0000),
+    };
+
+    #[test]
+    fn the_pages_that_are_used() {
+        for (pa, managed, used) in [
+            (0, false, true),
+            (38 * PAGE - 1, false, true),
+            (38 * PAGE, false, false),
+            (0xb_8000, false, false), // the screen
+            (0xf_f000, false, false), // the BIOS
+            (IOM_END, false, false),
+            (IOM_END + 1, false, true),
+            (IOM_END + PAGE, false, true),
+            (0x30f_f000, false, true),
+            (0x310_0000, false, false),
+            (0x310_0000, true, true),
+            (0x3fff_f000, true, true),
+            (0xfee0_0000, false, false), // a device's registers
+            (u64::MAX, false, false),
+        ] {
+            assert_eq!(LAYOUT.pa_used(pa, managed), used, "{pa:#x}, {managed}");
+        }
+        // The machine's, of whoever asks before it is known.
+        assert!(KERNEL_LAYOUT.get().is_none());
+        assert!(amd64_pa_used(Paddr::new(0xfee0_0000)));
+    }
+
+    #[test]
+    fn the_addresses_that_dev_kmem_gives() {
+        const LEN: usize = 0x200;
+        let l = LAYOUT;
+        let (lo, hi) = l.direct;
+        // The address, whether a read and a write pass, and whether the kernel's map is asked.
+        for (va, read, write, asked) in [
+            (l.start - 1, false, false, true),
+            (l.start, true, false, false),
+            (l.text_end - LEN, true, false, false),
+            (l.text_end - 1, true, false, false),
+            (l.text_end, true, true, false),
+            (l.kern_end - LEN - 1, true, true, false),
+            (l.kern_end - LEN, false, false, true),
+            (l.kern_end, false, false, true),
+            (lo - 1, false, false, true),
+            (lo, true, true, true),
+            (hi - LEN, true, true, true),
+            (hi - LEN + 1, false, false, true),
+            (0, false, false, true),
+            (0x1000, false, false, true),
+            (usize::MAX, false, false, true),
+        ] {
+            for (w, want) in [(false, read), (true, write)] {
+                for map in [false, true] {
+                    let mut was = false;
+                    let got = l.kmem_allows(va, LEN, w, || {
+                        was = true;
+                        map
+                    });
+                    assert_eq!(got, want || (map && asked), "{va:#x}, write {w}, map {map}");
+                    assert_eq!(was, asked, "{va:#x}");
+                }
+            }
+        }
+        // A length past all that there is.
+        assert!(!l.kmem_allows(l.start, usize::MAX, false, || false));
+        assert!(!l.kmem_allows(lo, usize::MAX, false, || false));
     }
 }
 /* </TESTS> */

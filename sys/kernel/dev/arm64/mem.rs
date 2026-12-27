@@ -98,9 +98,8 @@
 //!   and `mmwrite` are the C's one `mmrw` (`<sys/conf.h>` defines both names as it).
 //! - `physlock` is a [`RawRwlock`] whose witness [`mmrw`] holds for minor 0; every way out gives
 //!   it back.
-//! - The copy of physical memory is `hal`'s [`PhysKcopyToken`]'s, which this module alone
-//!   holds and never lends: it takes a physical address and maps it itself, so this file names
-//!   no kernel address.
+//! - The loop of [`mmrw`], the copy of physical memory and the check of `/dev/mem`'s and
+//!   `/dev/kmem`'s `open` are `kernel::dev::mm`'s since N10.4.4, one for every machine.
 //!
 //! ## Deviations
 //! - `option APERTURE` (minor 4) is not configured, as in arm64's GENERIC.
@@ -117,40 +116,22 @@
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{RW_INTR, RawRwlock};
-use hal::user::PhysKcopyToken;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Dev, Off, Paddr, minor};
 use sysdefs::file::filio::FIOASYNC;
-use sysdefs::file::uio::UioRw;
 
-use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::base::sysctl::{ALLOWKMEM, SECURELEVEL};
 use crate::dev::conf::CharDevice;
-use crate::file::uio::{Uio, uiomove};
+use crate::dev::mm::{self, KMEM, MEM, NULL, ZERO, memory_opens};
+use crate::file::uio::Uio;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::vm::page::PHYSMEM;
 
-/// The bytes `/dev/mem` and `/dev/zero` move per step.
-const MEM_CHUNK: usize = 512;
-
-/// The minor of `/dev/mem`: physical memory.
-const MEM: u32 = 0;
-/// The minor of `/dev/kmem`: the kernel's virtual memory.
-const KMEM: u32 = 1;
-/// The minor of `/dev/null`.
-const NULL: u32 = 2;
-/// The minor of `/dev/zero`.
-const ZERO: u32 = 12;
-
 /// `physlock`: lock against other uses of shared vmmap.
 static PHYSLOCK: RawRwlock = RawRwlock::new("mmrw");
-
-/// The one token for physical memory, `/dev/mem`'s alone.
-static PHYS_KCOPY: OnceStatic<&'static PhysKcopyToken> = OnceStatic::new();
 
 /// `cdev_mm_init(1,mm)`: mm(4)'s row of the device switch.
 pub struct MemDev<G>(PhantomData<fn() -> G>);
@@ -160,56 +141,14 @@ impl<G> MemDev<G> {
     pub const NEW: Self = Self(PhantomData);
 }
 
-/// Takes `/dev/mem`'s token at boot, before any user process runs; another call keeps it.
-/// `panic(9)` if somebody else took it.
-pub fn mem_kcopy_take() {
-    if PHYS_KCOPY.get().is_some() {
-        return;
-    }
-    match PhysKcopyToken::take() {
-        Some(t) => {
-            let _ = PHYS_KCOPY.set(t);
-        }
-        None => kpanic(format_args!("/dev/mem: its token was taken")),
-    }
-}
-
 /// `mmopen`: physical and kernel memory only below securelevel 1, or with `kern.allowkmem`
 /// (the two words of [`crate::base::sysctl`]; a host test gives its own, as `ufs_setattr`'s).
 fn mmopen(dev: Dev, securelevel: &AtomicI32, allowkmem: &AtomicI32) -> Result<(), Errno> {
     match minor(dev) {
-        MEM | KMEM => {
-            if securelevel.load(Ordering::Relaxed) <= 0 || allowkmem.load(Ordering::Relaxed) != 0 {
-                Ok(())
-            } else {
-                Err(Errno::EPERM)
-            }
-        }
+        MEM | KMEM => memory_opens(securelevel, allowkmem),
         NULL | ZERO => Ok(()),
         // APERTURE (minor 4): not configured.
         _ => Err(Errno::ENXIO),
-    }
-}
-
-/// `/dev/mem`: moves up to the end of the page at `uio_offset` (and at most `MEM_CHUNK`
-/// bytes) between physical memory and the uio.
-fn mm_physrw<G: ProcGlue>(uio: &mut Uio<'_, G>) -> Result<(), Errno> {
-    let mut buf = [0u8; MEM_CHUNK];
-    let o = uio.uio_offset as usize & (PAGE_SIZE - 1);
-    let c = uio.uio_resid.min(PAGE_SIZE - o).min(MEM_CHUNK);
-    let pa = Paddr::new(uio.uio_offset as usize);
-    let Some(phys) = PHYS_KCOPY.get() else {
-        kpanic(format_args!("/dev/mem before its token was taken"));
-    };
-
-    // The physical side is the C's `uiomove((caddr_t)vmmap + o, c, uio)`'s kernel buffer (a
-    // fault there is `EFAULT`).
-    if uio.uio_rw == UioRw::UIO_READ {
-        phys.phys_in(pa, &mut buf[..c])?;
-        uiomove(&mut buf[..c], uio)
-    } else {
-        uiomove(&mut buf[..c], uio)?;
-        phys.phys_out(&buf[..c], pa)
     }
 }
 
@@ -220,42 +159,11 @@ fn mmrw<G: ProcGlue>(dev: Dev, uio: &mut Uio<'_, G>) -> Result<(), Errno> {
         MEM => Some(PHYSLOCK.write_flags(RW_INTR)?),
         _ => None,
     };
-    while uio.uio_resid > 0 {
-        let Some(iov) = uio.uio_iov.first() else {
-            kpanic(format_args!("mmrw"));
-        };
-        let iov_len = iov.iov_len;
-        if iov_len == 0 {
-            uio.next_iov();
-            continue;
-        }
-        match minor(dev) {
-            MEM => mm_physrw(uio)?,
-
-            // v = uio->uio_offset; c = ulmin(iov->iov_len, MAXPHYS); uvm_kernacc, then
-            // uiomove(v, c, uio).
-            KMEM => return Err(unported!("mmrw: /dev/kmem (uvm_kernacc, uvm_glue.c)")),
-
-            NULL => {
-                if uio.uio_rw == UioRw::UIO_WRITE {
-                    uio.uio_resid = 0;
-                }
-                return Ok(());
-            }
-
-            ZERO => {
-                if uio.uio_rw == UioRw::UIO_WRITE {
-                    uio.uio_resid = 0;
-                    return Ok(());
-                }
-                let mut zeros = [0u8; MEM_CHUNK];
-                uiomove(&mut zeros[..iov_len.min(MEM_CHUNK)], uio)?;
-            }
-
-            _ => return Err(Errno::ENXIO),
-        }
-    }
-    Ok(())
+    mm::mmrw(dev, uio, |_, _| {
+        // v = uio->uio_offset; c = ulmin(iov->iov_len, MAXPHYS); uvm_kernacc, then
+        // uiomove(v, c, uio).
+        Err(unported!("mmrw: /dev/kmem (uvm_kernacc, uvm_glue.c)"))
+    })
 }
 
 /// `mmmmap`: `/dev/mem` is the only one that makes sense through this interface. For
@@ -332,6 +240,7 @@ mod tests {
 
     use super::*;
     use crate::dev::conf::DevKind;
+    use crate::dev::mm::{MEM_CHUNK, mem_kcopy_take};
     use crate::fs::testfs::{TestGlue, test_thread};
     use crate::proc::cred::{CredRef, Ucred};
     use hal::sync::rwlock::RW_NOSLEEP;

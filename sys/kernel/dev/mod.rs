@@ -33,7 +33,8 @@
 //! (`smbios`, N10.4.4).
 
 pub mod acpi;
-#[cfg(target_arch = "x86_64")]
+// amd64's (N10): for the host tests, its mm(4) alone.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod amd64;
 #[cfg(target_arch = "aarch64")]
 pub mod arm64;
@@ -62,6 +63,7 @@ pub mod intrmap;
 pub mod ipmi;
 pub mod ipmivar;
 pub mod mii;
+pub mod mm;
 pub mod mulaw;
 pub mod ofw;
 pub mod pci;

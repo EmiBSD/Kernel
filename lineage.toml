@@ -135,13 +135,6 @@ lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/mem.rs"
-lz = ["sys/arch/amd64/amd64/mem.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs"]
-notes = "mmopen (securelevel/allowkmem for /dev/mem and /dev/kmem), mmclose, mmrw (/dev/mem through the direct map copied with kcopy through a small buffer, EFAULT where the C would fault; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c) and mmmmap's amd64_pa_used (machdep.c); APERTURE and MTRR are not configured; wip until uvm_kernacc"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/mptramp.rs"
 lz = ["sys/arch/amd64/amd64/mptramp.rs"]
 status = "inherited"
@@ -41941,7 +41934,7 @@ rust = "sys/kernel/vm/glue.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_glue.rs"]
 status = "redesigned"
-notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm_vslock_device returns a DeviceLock (the FaultMap read guard and a KmBuf bounce of DMA pages from km::dma_memory) consumed by uvm_vsunlock_device; uvm_uarea_alloc/free as Vaddrs (the guard page kept unported); paddr_is_dma_reachable over VmMachine's dma_constraint; default_limits, whose numbers uvm_init_limits writes (N9.4: bsd's until then); N5.1: DeviceLock::vmapbuf, physio's window (km::PhysWindow) over the pages the lock holds, borrowing it, and window_addr, the C's b_data after vmapbuf; decision 72: those pages are pinned (Pins, VmPage::pin), not wired (OPENBSD_BUGS row 1055)"
+notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm_vslock_device returns a DeviceLock (the FaultMap read guard and a KmBuf bounce of DMA pages from km::dma_memory) consumed by uvm_vsunlock_device; uvm_uarea_alloc/free as Vaddrs (the guard page kept unported); paddr_is_dma_reachable over VmMachine's dma_constraint; default_limits, whose numbers uvm_init_limits writes (N9.4: bsd's until then); N5.1: DeviceLock::vmapbuf, physio's window (km::PhysWindow) over the pages the lock holds, borrowing it, and window_addr, the C's b_data after vmapbuf; decision 72: those pages are pinned (Pins, VmPage::pin), not wired (OPENBSD_BUGS row 1055); N10.4.4: uvm_kernacc over a range of the kernel map"
 [[module.fn]]
 lz = "sys/uvm/uvm_glue.rs::KV_UAREA"
 native = ["kv_uarea"]
@@ -48313,7 +48306,7 @@ rust = "sys/kernel/dev/arm64/mem.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/mem.rs"]
 status = "redesigned"
-notes = "N9.1: mm(4) as the row MemDev<G> over any glue, physlock a RawRwlock held by its witness, the physical copy hal::user::PhysKcopyToken's; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured"
+notes = "N9.1: mm(4) as the row MemDev<G> over any glue, physlock a RawRwlock held by its witness; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; N10.4.4: the open's check and mmrw's walk, with the token of the physical copy, are sys/kernel/dev/mm.rs, one for the two machines"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/mem.rs::mmclose"
 native = ["MemDev::close"]
@@ -52642,14 +52635,14 @@ rust = "sys/kernel/base/memmap.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, the memory uvm is given of them, as arithmetic over ranges (MemMap, Ranges), apart from who reads the map and who loads it; host tests against the C's loop; the frozen file keeps the rest"
+notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, the memory uvm is given of them, as arithmetic over ranges (MemMap, Ranges), apart from who reads the map and who loads it; host tests against the C's loop; N10.4.4: where the kernel is in physical memory (KernelLayout), with amd64_pa_used and the range check of /dev/kmem; the frozen file keeps the rest"
 
 [[module]]
 rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
@@ -52888,6 +52881,13 @@ native = ["sys/kernel/ddb/amd64/machdep.rs::DbRegs::args"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/mm.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/mem.rs", "sys/arch/arm64/arm64/mem.rs"]
+status = "redesigned"
+notes = "N10.4.4: what the two mm(4) share: the minors, the check of securelevel and kern.allowkmem at open, mmrw's walk of the uio (the physical copy, /dev/null, /dev/zero), the machine's /dev/kmem as an argument; each machine's row, its lock and its mmap are in sys/kernel/dev/<arch>/mem.rs"
+
+[[module]]
 rust = "sys/kernel/dev/smbios.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/bios.rs", "sys/arch/amd64/include/smbiosvar.rs"]
@@ -52953,7 +52953,11 @@ rust = "sys/kernel/dev/amd64/mem.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mem.rs"]
 status = "redesigned"
-notes = "N10.4.1: the token by which /dev/mem will reach the kernel's memory; the device is N10.4.4's; the frozen file keeps the rest"
+notes = "N10.4.4: mm(4) as the row MemDev<G>: /dev/mem, /dev/kmem, /dev/null, /dev/zero and the aperture (/dev/xf86, machdep.allowaperture, one opener), each range check a function with its table test (base::memmap's KernelLayout, uvm_kernacc); the copy of a kernel address and the memory type ioctls are visible gaps; what both machines share is sys/kernel/dev/mm.rs"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/mem.rs::mmclose"
+native = ["MemDev::close"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/ic/com.rs"

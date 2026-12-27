@@ -208,7 +208,7 @@ fn register_early() {
     // name (a safe copy onto any address its holder names).
     crate::file::uio::kcopy_take();
     // mm(4)'s copies of physical memory (/dev/mem).
-    crate::dev::machine::mem::mem_kcopy_take();
+    crate::dev::mm::mem_kcopy_take();
     // ddb's `call` of any kernel address, whose faults come back: only the debugger's operator
     // names those addresses.
     crate::ddb::command::db_call_take();

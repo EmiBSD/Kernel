@@ -22,15 +22,24 @@
 //! N10.4.<k>: ...`; docs/ROADMAP.md, N10): acpi(4)'s machine half (`acpi_machdep`), the PCI
 //! configuration space (`acpipci`), autoconfiguration (`autoconf`), the device switch (`conf`),
 //! the processors (`cpu`), the interrupt handles (`intr`), `config(8)`'s tables (`ioconf`),
-//! mainbus(4) and mm(4) (`mem`).
+//! mainbus(4) and mm(4) (`mem`). mm(4) names nothing that only this machine has, so the host
+//! compiles it too, for its tests.
 
+#[cfg(target_arch = "x86_64")]
 pub mod acpi_machdep;
+#[cfg(target_arch = "x86_64")]
 pub mod acpipci;
+#[cfg(target_arch = "x86_64")]
 pub mod autoconf;
+#[cfg(target_arch = "x86_64")]
 pub mod conf;
+#[cfg(target_arch = "x86_64")]
 pub mod cpu;
+#[cfg(target_arch = "x86_64")]
 pub mod intr;
+#[cfg(target_arch = "x86_64")]
 pub mod ioconf;
+#[cfg(target_arch = "x86_64")]
 pub mod mainbus;
 pub mod mem;
 /* </CODE> */

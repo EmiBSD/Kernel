@@ -108,6 +108,8 @@
 //!   bounce, the `ps_vmspace` deref) are gone. The guard order is the C's: unpin, unlock,
 //!   then the bounce is freed. The release is the lock's drop (`#[must_use]`), so a
 //!   `DeviceLock` not handed to `uvm_vsunlock_device` still unpins and unlocks.
+//! - [`uvm_kernacc`] is written from the C (N10.4.4: LZ left it out), for amd64's `/dev/kmem`; no
+//!   bytes at all, or a range that wraps, is not one that may be accessed.
 //! - A u-area is a [`Vaddr`] (`bsd` keeps `p_addr`).
 
 use hal::arch::current::vmparam::{DFLDSIZ, DFLSSIZ, MAXDSIZ, MAXSSIZ};
@@ -128,8 +130,10 @@ use super::fault::{
     FaultEntry, FaultMap, FaultMapGuard, VM_FAULT_INVALID, uvm_fault, uvm_fault_mapped,
 };
 use super::init::machine;
-use super::km::{KD_WAITOK, KP_ZERO, KmemVaMode, KvMap, PhysWindow, dma_memory, km_alloc, km_free};
-use super::map::{VmMap, uvm_map_pageable};
+use super::km::{
+    KD_WAITOK, KP_ZERO, KmemVaMode, KvMap, PhysWindow, dma_memory, kernel_map, km_alloc, km_free,
+};
+use super::map::{VmMap, uvm_map_checkprot, uvm_map_pageable};
 use super::page::{Owner, PHYS_TO_VM_PAGE, uvm_page_unpin};
 use super::types::VmProt;
 use crate::base::prf::unported;
@@ -152,6 +156,15 @@ fn page_range(addr: usize, len: usize) -> Option<(usize, usize)> {
     let start = trunc_page(addr);
     let end = round_page(addr.wrapping_add(len));
     (end > start).then_some((start, end))
+}
+
+/// `uvm_kernacc`: can the kernel access a region of memory: `prot`, `PROT_READ` or `PROT_WRITE`,
+/// on every page of the `len` bytes at `addr`. For the `/dev/kmem` driver.
+pub fn uvm_kernacc(addr: usize, len: usize, prot: VmProt) -> bool {
+    let Some((start, end)) = page_range(addr, len) else {
+        return false;
+    };
+    uvm_map_checkprot(&kernel_map().lock_read(), start, end, prot)
 }
 
 /// `uvm_vslock`: wires the user memory `[addr, addr + len)` of `map` for I/O, so that it
@@ -509,7 +522,8 @@ mod tests {
     use crate::vm::km::mapper;
     use crate::vm::map::tests::{setup, user_vmspace};
     use crate::vm::map::{
-        uvm_map, uvm_map_clean, uvm_map_inherit, uvm_mapanon, uvmspace_fork, uvmspace_free,
+        uvm_map, uvm_map_clean, uvm_map_inherit, uvm_mapanon, uvm_unmap, uvmspace_fork,
+        uvmspace_free,
     };
     use crate::vm::object::ObjRef;
     use crate::vm::page::{PG_BUSY, PG_CLEAN, VmPage, uvm_pagelookup};
@@ -524,6 +538,43 @@ mod tests {
         assert_eq!(page_range(0x1fff, 2), Some((0x1000, 0x3000)));
         assert_eq!(page_range(0x1000, 0), None, "EINVAL: empty");
         assert_eq!(page_range(usize::MAX - 10, 100), None, "EINVAL: wraps");
+    }
+
+    #[test]
+    fn the_kernel_s_map_says_what_dev_kmem_may_have() {
+        let _g = setup();
+        testutil::kernel_maps_install();
+        let (map, size) = (kernel_map(), 2 * PAGE_SIZE);
+        let rw = PROT_READ | PROT_WRITE;
+        let flags = uvm_mapflag(rw, rw, MAP_INHERIT_SHARE, MADV_NORMAL, 0);
+        let mut at = 0;
+        uvm_map(map, &mut at, size, None, 0, 0, flags).expect("two pages of space");
+        let end = at + size;
+        for prot in [PROT_READ, PROT_WRITE] {
+            assert!(uvm_kernacc(at, 2 * PAGE_SIZE, prot));
+            assert!(uvm_kernacc(at + 5, 1, prot) && uvm_kernacc(end - 1, 1, prot));
+            assert!(!uvm_kernacc(at, 0, prot));
+            assert!(!uvm_kernacc(0x1000, 16, prot), "below the map");
+            assert!(!uvm_kernacc(usize::MAX - 8, 16, prot), "wraps");
+            assert!(!uvm_kernacc(usize::MAX - 8, 4, prot), "the last page");
+        }
+        uvm_unmap(map, at, at + PAGE_SIZE);
+        assert!(
+            !uvm_kernacc(at, size, PROT_READ),
+            "its first page is a hole"
+        );
+        let fixed = uvm_mapflag(
+            PROT_READ,
+            PROT_READ,
+            MAP_INHERIT_SHARE,
+            MADV_NORMAL,
+            UVM_FLAG_FIXED,
+        );
+        uvm_map(map, &mut at, PAGE_SIZE, None, 0, 0, fixed).expect("a page to read");
+        assert!(uvm_kernacc(at, size, PROT_READ) && !uvm_kernacc(at, size, PROT_WRITE));
+        assert!(uvm_kernacc(end - 8, 8, PROT_WRITE));
+        uvm_unmap(map, at, end);
+        assert!(!uvm_kernacc(at, 1, PROT_READ), "nothing there");
     }
 
     #[test]
