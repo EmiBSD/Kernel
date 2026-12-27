@@ -115,3 +115,6 @@ metadata:
 - (N10.4.1) amd64's first boot died before its first line's gap: `no MemHost registered`. The extent of the I/O ports makes a pool before `main`, so what hal's pool(9) asks of the kernel is registered with the first group (`register_early`). The boot itself (long mode, `%gs`, COM1) was right at once.
 - (N10.4.1) Before amd64 has an interrupt table every exception is a triple fault: with `-no-reboot` QEMU ends and says nothing. Read the emulator's own exception log, not the serial line.
 - (N10.4.1) Removing a `cfg` arm that gave a second value to `let r = ...; r` leaves clippy's `let_and_return` on the other machine too: run arm64's clippy after a gate goes.
+- (N10.4.2) amd64's direct map has the kernel image's 2 MB pages read-only (`start.S`), and the image's writable data is written through its own addresses: what clears a seed in read-only data needs a mapping of its own for the time of the write.
+- (N10.4.2) `random_start` reads the CPU's counter before any device attaches: a machine's counter comes with its memory, not with its clocks.
+- (N10.4.2) To show W^X, walk the four levels of the kernel's page tables at the last gap and print the runs of equal rights (a patch never committed): `PG_U` is the "used" bit, `PG_u` the user bit.

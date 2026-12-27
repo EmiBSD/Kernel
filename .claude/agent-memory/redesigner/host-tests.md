@@ -855,3 +855,5 @@ metadata:
 - (N9.16) Do not commit a new test before the run has reached it: a filter that ends green says nothing of a test that comes later in the same run.
 - (N10.3.2) hal-check D2 reads test code too: a driver's test reaches a machine's double through a re-export of `hal::dev::<x>`, never through `hal::arch::current`.
 - (N10.4.1) The console table is one for the test process: with one more kind of console the tests overflowed its 8 rows; it has 32 off the machine.
+- (N10.4.2) `kernel` has no `proptest`: a property over random memory maps uses a small xorshift with a fixed seed, against a naive page-by-page model.
+- (N10.4.2) `BootSegs::remove` panics when the last segment is used up: a test that steals pages leaves one frame.
