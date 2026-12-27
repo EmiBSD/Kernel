@@ -1834,8 +1834,16 @@ impl PmapBackend for Backend {
     /// None in the C's `pmap.c`.
     fn postinit() {}
 
-    fn kenter_device(va: Vaddr, _pa: Paddr, _cache: DevCache) {
-        hal_panic(format_args!("amd64 gap N10.4.5: a device's page at {va:?}"))
+    /// `x86_mem_add_mapping`'s `pmap_kenter_pa(va, pa | pmap_flags, PROT_READ | PROT_WRITE)`: not
+    /// cached, unless the mapping may be prefetched (write combining) or cached.
+    fn kenter_device(va: Vaddr, pa: Paddr, cache: DevCache) {
+        let flags = match cache {
+            DevCache::Device | DevCache::Posted => PMAP_NOCACHE,
+            DevCache::Uncached => PMAP_WC,
+            DevCache::Cacheable => 0,
+        };
+        let pa = Paddr::new(pa.as_usize() | flags as usize);
+        Self::kenter(va, pa, PROT_READ | PROT_WRITE);
     }
 
     /// No device window: `bus_space_map` takes `km_alloc` space for every mapping, as the C's

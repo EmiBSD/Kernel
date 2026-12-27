@@ -309,7 +309,7 @@ impl<R: RegBlock, T: MmioWord> Copy for Reg<R, T> {}
 
 /// A memory type of a device mapping, the four `generic_space_map` chooses from:
 /// `PMAP_CACHE_DEV_NGNRNE`, `PMAP_CACHE_DEV_NGNRE`, `PMAP_CACHE_CI` and `PMAP_CACHE_WB` on arm64
-/// (amd64's `pmap_kenter_pa` flags at N10: `PMAP_NOCACHE` for the two device types, `PMAP_WC`,
+/// (`pmap_kenter_pa`'s flags on amd64: `PMAP_NOCACHE` for the two device types, `PMAP_WC`,
 /// none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DevCache {
