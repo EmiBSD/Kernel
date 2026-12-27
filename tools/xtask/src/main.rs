@@ -88,11 +88,10 @@
 //!                                          expects `(<duid>.a) swap on`; --boot-on puts the
 //!                                          image on an NVMe namespace (EDK2 AArch64 boots
 //!                                          no AHCI disk); every per-run image's /bsd is
-//!                                          stripped of its debug sections; arm64 only;
+//!                                          stripped of its debug sections;
 //!                                          image, --cmdline, --init, --ramdisk and
-//!                                          --expect-ramdisk went with Limine's image
-//!                                          builder (2026-11-26) and are refused, naming
-//!                                          N10's first step, which converts amd64's recipes
+//!                                          --expect-ramdisk are retired and refused,
+//!                                          naming N10.5, which converts amd64's recipes
 //! cargo xtask smoke-all [-j N] [--just PATH] RECIPE...
 //!                                          run the justfile's smoke RECIPEs with
 //!                                          `just --no-deps`, N (default 4) at a time, each
@@ -104,7 +103,7 @@
 //!                                          VM (the snapshot of openbsd-snapshot.toml,
 //!                                          installed under target/openbsd), compared step by
 //!                                          step (diffopenbsd.rs)
-//! cargo xtask diff-openbsd --arch A [--ipmi] [--nic MODEL] [--usb] [--usb-hc H] [--ukc CMD]... [--sh CMD] probe
+//! cargo xtask diff-openbsd --arch A [--ipmi] [--nic MODEL] [--usb] [--usb-hc H] [--ukc CMD]... [--sh CMD] [--loader FILE] probe
 //!                                          that OpenBSD alone with the smokes' device
 //!                                          options, booted with `-c` and the UKC commands
 //!                                          given: its dmesg and CMD's output
@@ -276,6 +275,7 @@ mod syscalls;
 mod twovm;
 mod unsafereport;
 mod userland;
+mod varstore;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -290,7 +290,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      smoke-all [-j N] [--just PATH] RECIPE... | \
                      unsafe-report [--write] [--check] [--shapes] | unsafe-report --json | \
                      diff-openbsd [--arch A]... [--smp N] [--kernel-dir D] [fetch | install | run | powerbtn | probe [--sh CMD] [--send-after L --send T]... [--expect L]... [--repeat N] [--step-timeout S]] | \
-                     diff-openbsd --arch A [--ipmi] [--nic MODEL] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--ukc CMD]... [--sh CMD] probe | \
+                     diff-openbsd --arch A [--ipmi] [--nic MODEL] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--ukc CMD]... [--sh CMD] [--loader FILE] probe | \
                      bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--more-only] [--profile debug|release] | bench compare BEFORE AFTER | \
                      symbolize --arch A [--kernel K] | userland --arch A | devtools-hello --arch A --llvm DIR --rust DIR | devtools-native --arch A --llvm TAR --llvm-sha256 HEX --rust TAR --rust-sha256 HEX | comp --arch A [--jobs N] | ntfs-image OUT [--check] | \
                      e2fsck --arch A [--disk-set NAME] [--cat PATH=TEXT]... | fsck-msdos --arch A | \
@@ -335,13 +335,11 @@ fn run(args: &[String]) -> Result<()> {
         ),
         ["lz", "trace", rest @ ..] => lz::trace(&root, rest),
         ["lz", "patch", commit] => lz::patch(&root, commit),
-        // Limine's image builder, retired with the removal of Limine (2026-11-26).
-        ["image", ..] => Err(
-            "image: retired with Limine (2026-11-26); `efiboot-image --root \
-             bare|init|tree (--shared | --out FILE)` makes the boot images, and N10's first \
-             step converts amd64's recipes to them"
-                .into(),
-        ),
+        // Retired: every boot image is an efiboot image.
+        ["image", ..] => Err("image: retired; `efiboot-image --root \
+             bare|init|tree (--shared | --out FILE)` makes the boot images, and N10.5 \
+             converts amd64's recipes to them"
+            .into()),
         ["qemu", rest @ ..] => {
             let arch = boot::Arch::parse(flag(rest, "--arch")?)?;
             let efiboot = efiboot::boot_args(&root, arch, rest)?;
@@ -531,13 +529,12 @@ fn run(args: &[String]) -> Result<()> {
                 optional_flag(rest, "--out"),
             )
         }
-        // Retired with the removal of Limine's S2 (2026-11-26); amd64's smoke-efiboot still
-        // names it (decision 44: its text stays until N10's first step converts it).
+        // Retired; amd64's smoke-efiboot still names it until N10.5 converts it.
         ["efiboot-disk", ..] => Err("efiboot-disk: retired; `efiboot-image --root bare|tree \
-             (--shared | --out FILE)` makes the efiboot images, and N10's first step converts \
+             (--shared | --out FILE)` makes the efiboot images, and N10.5 converts \
              amd64's smoke-efiboot to them"
             .into()),
-        // The removal of Limine (2026-11-26): the one efiboot image builder (efiboot.rs).
+        // The one efiboot image builder (efiboot.rs).
         ["efiboot-image", rest @ ..] => efiboot::image_command(&root, rest),
         ["nvme-root", rest @ ..] => {
             let arch = boot::Arch::parse(flag(rest, "--arch")?)?;
@@ -828,19 +825,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_limine_image_subcommand_is_refused() {
-        // Before any file is read: the arm names the replacement and N10's first step.
+    fn the_retired_image_subcommand_is_refused() {
+        // Before any file is read: the arm names the replacement and N10.5.
         for args in [
             &["image"][..],
             &["image", "--arch", "amd64", "--kernel", "k"],
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let e = run(&args).unwrap_err().to_string();
-            assert!(e.starts_with("image: retired with Limine"), "{e}");
-            assert!(
-                e.contains("efiboot-image") && e.contains("N10's first step"),
-                "{e}"
-            );
+            assert!(e.starts_with("image: retired"), "{e}");
+            assert!(e.contains("efiboot-image") && e.contains("N10.5"), "{e}");
         }
     }
 

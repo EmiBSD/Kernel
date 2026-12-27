@@ -78,6 +78,7 @@ use crate::biosvar::{
     BDI_BADLABEL, BDI_EL_TORITO, BDI_GOODLABEL, BDI_HIBVALID, BDI_INVALID, BOOTARG_CKSUMLEN,
     BOOTARG_DISKINFO, BiosDiskinfo,
 };
+use crate::bootrec::BootRecord;
 use crate::disk::DiskInfo;
 use crate::efiboot::EFI_DISKLIST;
 use crate::efidev::efi_getdisklabel;
@@ -193,13 +194,13 @@ pub fn diskprobe() {
     let list = unsafe { DISKLIST.get() };
     let mut bytes = Vec::new();
     for dip in list.iter() {
-        bytes.extend_from_slice(dip.bios_info.as_bytes());
+        bytes.extend_from_slice(&dip.bios_info.to_bytes());
     }
     let end = BiosDiskinfo {
         bios_number: -1,
         ..Default::default()
     };
-    bytes.extend_from_slice(end.as_bytes());
+    bytes.extend_from_slice(&end.to_bytes());
 
     // Register for kernel use
     addbootarg(BOOTARG_CKSUMLEN, &i.to_ne_bytes());

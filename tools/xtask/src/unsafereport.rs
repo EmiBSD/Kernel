@@ -400,14 +400,12 @@ pub(crate) fn is_frozen(rel: &str) -> bool {
 /// `#[path = ".."]`, or an `include!`, `include_str!` or `include_bytes!` that has the path as a
 /// literal among its arguments (`concat!`'s pieces too), whose path enters a `frozen/`
 /// directory. What is frozen gates nothing, so `unsafe` that a crate still compiles may not hide
-/// there, nor may its text or bytes be read from there. amd64's boot loader reads
-/// `biosvar.rs` from amd64's tree by such an attribute, as before the move, and is exempt: it is
-/// frozen with it (decision 44; not built before N10).
+/// there, nor may its text or bytes be read from there.
 pub(crate) fn frozen_in_a_crate(root: &Path, lexed: &BTreeMap<PathBuf, Vec<Tok>>) -> Vec<String> {
     lexed
         .iter()
         .map(|(f, toks)| (rel_path(root, f), toks))
-        .filter(|(rel, _)| !is_frozen(rel) && !rel.starts_with("sys/boot/amd64/"))
+        .filter(|(rel, _)| !is_frozen(rel))
         .flat_map(|(rel, toks)| {
             (0..toks.len())
                 .filter_map(|i| frozen_path_at(toks.get(i..)?))
@@ -2899,8 +2897,8 @@ mod tests {
         let by_path = "#[path = \"../../frozen/arch/amd64/include/biosvar.rs\"]\npub mod biosvar;";
         assert_eq!(of("/w/sys/hal/arch/host/mod.rs", by_path).len(), 1);
         assert_eq!(of("/w/sys/kernel/lib.rs", by_path).len(), 1);
-        // amd64's loader, frozen with the tree it reads; and the tree itself.
-        assert!(of("/w/sys/boot/amd64/main.rs", by_path).is_empty());
+        assert_eq!(of("/w/sys/boot/amd64/main.rs", by_path).len(), 1);
+        // The tree itself.
         assert!(of("/w/sys/frozen/arch/amd64/mod.rs", by_path).is_empty());
         // The text or the bytes of a frozen file, whole or in concat!'s pieces.
         for s in [

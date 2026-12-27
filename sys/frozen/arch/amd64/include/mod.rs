@@ -23,7 +23,7 @@
 
 pub use hal::arch::amd64::include::_types;
 pub mod apicvar;
-pub mod biosvar;
+pub use sysdefs::dev::biosvar;
 pub mod bus;
 pub mod cpu;
 pub mod cpu_full;

@@ -1,18 +1,20 @@
 # Deliberately NO [build] target: a plain `cargo test` / `cargo check` builds for the HOST
-# (sys/arch/host). Kernel images always name their target; the justfile does that for you.
+# (sys/hal/arch/host). Kernel images always name their target; the justfile does that for you.
 
 [alias]
 xtask = "run -p xtask --"
 
-[target.x86_64-unknown-none]
-# static: non-PIE higher-half kernel at 0xffffffff80000000. frame pointers: panic backtraces.
+# The kernels' targets, DevTools' names (its D-0008: vendor `emibsd`), built by DevTools' Rust
+# (decision 49; the justfile runs it straight from the toolchain directory, no rustup). Each
+# machine's `core` is in that machine's release alone, so the justfile picks the release per
+# command (`for_amd64`). The linker is DevTools' ld.lld, which the justfile names through
+# CARGO_TARGET_<TARGET>_LINKER (its path is the pinned release's).
+# static: non-PIE higher-half kernel (amd64's at 0xffffffff80000000). frame pointers: panic
+# backtraces.
+[target.x86_64-emibsd-none-softfloat]
 rustflags = ["-C", "relocation-model=static", "-C", "force-frame-pointers=yes"]
 runner = ["cargo", "xtask", "qemu", "--arch", "amd64", "--kernel"]
 
-# arm64's kernel target, DevTools' name (its D-0008: vendor `emibsd`), built by DevTools' Rust
-# (decision 49; the justfile runs it straight from the toolchain directory, no rustup).
-# The linker is DevTools' ld.lld, which the justfile names through
-# CARGO_TARGET_AARCH64_EMIBSD_NONE_SOFTFLOAT_LINKER (its path is the pinned release's).
 [target.aarch64-emibsd-none-softfloat]
 rustflags = ["-C", "relocation-model=static", "-C", "force-frame-pointers=yes"]
 runner = ["cargo", "xtask", "qemu", "--arch", "arm64", "--kernel"]

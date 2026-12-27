@@ -51,23 +51,25 @@
 //! Upstream: sys/arch/amd64/include/biosvar.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/include/biosvar.rs@3c62ede68802
 //!
-//! The file is self-contained (only `core`): efiboot (`sys/arch/amd64/stand/efiboot`)
-//! includes it with `#[path]`, as the C includes the header in both the boot program and the
-//! kernel; the kernel's amd64 bootarg entry (M14 track A2) will take it the same way.
+//! What the machine's boot programs write and its kernel reads, so it is here, in the one crate
+//! below both: the loader (`sys/boot/amd64/`) links neither `hal` nor `kernel`. The records are
+//! [`AbiPod`](crate::base::pod::AbiPod): `sys/boot/amd64/bootrec.rs` writes one out field by
+//! field, and the kernel copies one out of the arguments' page with `hal`'s functions for
+//! plain data. It is amd64's only; arm64's headers have no `<machine/biosvar.h>`.
 //!
 //! ## Deviations
-//! - The `__packed` structures are `#[repr(C, packed)]` with `as_bytes()` for
-//!   `addbootarg`. `struct BIOS_regs`, `DOINT`, `struct bios_attach_args` and the kernel's
-//!   `extern` declarations (`bios_sysctl`, `bios_memmap`...) are left to the kernel's use of
-//!   this file; `CTL_BIOS_NAMES` is the kernel's sysctl table, not declared here.
+//! - `struct BIOS_regs`, `DOINT`, `struct bios_attach_args` and the kernel's `extern`
+//!   declarations (`bios_sysctl`, `bios_memmap`...) are left to the kernel's use of this file;
+//!   `CTL_BIOS_NAMES` is the kernel's sysctl table, not declared here.
+//! - Not declared either, as in LZ: the `BIOSM_*` media bytes, `struct bios_romheader`, and
+//!   `bios_apminfo_t` and `bios_pciinfo_t`, the records of `BOOTARG_APMINFO` and
+//!   `BOOTARG_PCIINFO` (their numbers are here). Who reads one of them declares it.
 //!
 //! ## Redesign
-//! - N2.4 (decision 22): `BOOTARG_ABIMODULE` (type 0x100, EmiBSD's own, far above
-//!   OpenBSD's 0..12) and its record `BiosAbiModule` (physical address, size): where
-//!   efiboot put `/abi_openbsd.ko` after the kernel's image, below `esym`. amd64's
-//!   `getbootinfo` reads it into `BootInfo::abi_module`; nothing else of the header changed.
-
-#![allow(dead_code)] // a header: each includer uses part of it
+//! - N10.0: LZ's module of the amd64 tree, which its loader compiled a second time by `#[path]`,
+//!   is one module of `sysdefs` that both link. The `as_bytes()` of each structure, an
+//!   `unsafe` view of its memory, is gone: `abi_pod!` proves that the fields tile each one, and
+//!   who writes or reads the bytes does it in its own crate.
 
 /// `BOOTARG_OFF`: some boxes put the APM data segment in the 2nd page.
 pub const BOOTARG_OFF: u64 = 4096 * 2;
@@ -115,25 +117,6 @@ pub const BIOS_CKSUMLEN: i32 = 3;
 /// `BIOS_MAXID`.
 pub const BIOS_MAXID: i32 = 4;
 
-/// Implements `as_bytes()` for the packed boot argument structures.
-macro_rules! bootarg_bytes {
-    ($($t:ty),*) => {$(
-        impl $t {
-            /// The structure's bytes, as `addbootarg` copies them.
-            pub fn as_bytes(&self) -> &[u8] {
-                // SAFETY: the structure is `#[repr(C, packed)]` integers and arrays of
-                // integers: no padding, every byte initialised; the slice borrows `self`.
-                unsafe {
-                    core::slice::from_raw_parts(
-                        (self as *const Self).cast::<u8>(),
-                        core::mem::size_of::<Self>(),
-                    )
-                }
-            }
-        }
-    )*};
-}
-
 /// `BOOTARG_MEMMAP`.
 pub const BOOTARG_MEMMAP: i32 = 0;
 
@@ -148,6 +131,12 @@ pub struct BiosMemmap {
     /// `type`: type of block (`BIOS_MAP_*`).
     pub r#type: u32,
 }
+
+crate::abi_pod!(BiosMemmap {
+    addr: u64,
+    size: u64,
+    r#type: u32,
+});
 
 /// `BOOTARG_DISKINFO`.
 pub const BOOTARG_DISKINFO: i32 = 1;
@@ -187,6 +176,17 @@ pub struct BiosDiskinfo {
     pub flags: u32,
 }
 
+crate::abi_pod!(BiosDiskinfo {
+    bios_number: i32,
+    bios_cylinders: u32,
+    bios_heads: u32,
+    bios_sectors: u32,
+    bios_edd: i32,
+    bsd_dev: i32,
+    checksum: u32,
+    flags: u32,
+});
+
 /// `BOOTARG_APMINFO`.
 pub const BOOTARG_APMINFO: i32 = 2;
 /// `BOOTARG_CKSUMLEN` (`uint32_t`).
@@ -219,6 +219,16 @@ pub struct BiosConsdev {
     pub reg_shift: i32,
 }
 
+crate::abi_pod!(BiosConsdev {
+    consdev: i32,
+    conspeed: i32,
+    consaddr: u64,
+    consfreq: i32,
+    flags: u32,
+    reg_width: i32,
+    reg_shift: i32,
+});
+
 /// `BOOTARG_BOOTMAC`.
 pub const BOOTARG_BOOTMAC: i32 = 7;
 
@@ -229,6 +239,8 @@ pub struct BiosBootmac {
     /// `mac`.
     pub mac: [u8; 6],
 }
+
+crate::abi_pod!(BiosBootmac { mac: [u8; 6] });
 
 /// `BOOTARG_DDB`.
 pub const BOOTARG_DDB: i32 = 8;
@@ -241,6 +253,8 @@ pub struct BiosDdb {
     pub db_console: i32,
 }
 
+crate::abi_pod!(BiosDdb { db_console: i32 });
+
 /// `BOOTARG_BOOTDUID`.
 pub const BOOTARG_BOOTDUID: i32 = 9;
 
@@ -251,6 +265,8 @@ pub struct BiosBootduid {
     /// `duid`.
     pub duid: [u8; 8],
 }
+
+crate::abi_pod!(BiosBootduid { duid: [u8; 8] });
 
 /// `BOOTARG_BOOTSR`.
 pub const BOOTARG_BOOTSR: i32 = 10;
@@ -268,6 +284,11 @@ pub struct BiosBootsr {
     /// `maskkey`.
     pub maskkey: [u8; BOOTSR_CRYPTO_MAXKEYBYTES],
 }
+
+crate::abi_pod!(BiosBootsr {
+    uuid: [u8; BOOTSR_UUID_MAX],
+    maskkey: [u8; BOOTSR_CRYPTO_MAXKEYBYTES],
+});
 
 /// `BOOTARG_EFIINFO`.
 pub const BOOTARG_EFIINFO: i32 = 11;
@@ -320,6 +341,27 @@ pub struct BiosEfiinfo {
     pub config_esrt: u64,
 }
 
+crate::abi_pod!(BiosEfiinfo {
+    config_acpi: u64,
+    config_smbios: u64,
+    fb_addr: u64,
+    fb_size: u64,
+    fb_height: u32,
+    fb_width: u32,
+    fb_pixpsl: u32,
+    fb_red_mask: u32,
+    fb_green_mask: u32,
+    fb_blue_mask: u32,
+    fb_reserved_mask: u32,
+    flags: u32,
+    mmap_desc_ver: u32,
+    mmap_desc_size: u32,
+    mmap_size: u32,
+    mmap_start: u64,
+    system_table: u64,
+    config_esrt: u64,
+});
+
 /// `BOOTARG_UCODE`.
 pub const BOOTARG_UCODE: i32 = 12;
 
@@ -333,34 +375,10 @@ pub struct BiosUcode {
     pub uc_size: u64,
 }
 
-/// Not in the C (N2.4, decision 22): `BOOTARG_ABIMODULE`, where efiboot put the ABI module
-/// `/abi_openbsd.ko` (after the kernel's image, below `esym`). EmiBSD's own type, far
-/// above OpenBSD's.
-pub const BOOTARG_ABIMODULE: i32 = 0x100;
-
-/// Not in the C (N2.4): the `BOOTARG_ABIMODULE` record: the module's physical address and
-/// size.
-#[repr(C, packed)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct BiosAbiModule {
-    /// Physical address of its first byte.
-    pub addr: u64,
-    /// Its size in bytes.
-    pub size: u64,
-}
-
-bootarg_bytes!(
-    BiosAbiModule,
-    BiosMemmap,
-    BiosDiskinfo,
-    BiosConsdev,
-    BiosBootmac,
-    BiosDdb,
-    BiosBootduid,
-    BiosBootsr,
-    BiosEfiinfo,
-    BiosUcode
-);
+crate::abi_pod!(BiosUcode {
+    uc_addr: u64,
+    uc_size: u64,
+});
 
 const _: () = {
     assert!(core::mem::size_of::<BiosMemmap>() == 20);
@@ -368,6 +386,5 @@ const _: () = {
     assert!(core::mem::size_of::<BiosConsdev>() == 32);
     assert!(core::mem::size_of::<BiosEfiinfo>() == 100);
     assert!(core::mem::size_of::<BiosUcode>() == 16);
-    assert!(core::mem::size_of::<BiosAbiModule>() == 16);
 };
 /* </CODE> */

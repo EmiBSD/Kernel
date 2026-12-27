@@ -63,6 +63,7 @@ use libsa::hdr::param::PAGE_SIZE;
 use libsa::printf;
 
 use crate::biosvar::{BIOS_MAP_END, BIOS_MAP_FREE, BOOTARG_MEMMAP, BiosMemmap};
+use crate::bootrec::BootRecord;
 use crate::efiboot::BIOS_MEMMAP;
 
 /// `cnvmem`: conventional memory, KB (XXX - compatibility).
@@ -227,7 +228,7 @@ pub fn mem_pass() {
     let n = end(&map[..]) + 1;
     let mut bytes = alloc::vec::Vec::with_capacity(n * core::mem::size_of::<BiosMemmap>());
     for p in &map[..n] {
-        bytes.extend_from_slice(p.as_bytes());
+        bytes.extend_from_slice(&p.to_bytes());
     }
     addbootarg(BOOTARG_MEMMAP, &bytes);
 }

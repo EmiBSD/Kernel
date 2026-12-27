@@ -278,7 +278,7 @@ exit where proc0 would go to sleep. The root is the boot disk's, found by the DU
 passes (`setroot`); init is `/sbin/init` on it, exec'd through `check_exec` as in OpenBSD
 (decision 57: no boot module, no ramdisk module). amd64's `_start` is the same chain through
 `BOOTX64.EFI` and `locore0.S`'s 32-bit `start` (sections "The kernel's boot(8) entry"); it
-cannot be booted until N10's first step.
+cannot be booted until N10.4 builds an amd64 kernel.
 
 A panic anywhere (`panic!` in any crate) ends in the image's one panic handler, `hal::panic`: it
 claims `panicstr`, keeps the CPU's first message (`ci_panicbuf`), and gives the rest of `panic(9)` to
@@ -324,8 +324,8 @@ modules (`init`, the ramdisk), its command line words, its MP request and its fr
 response, none of them in the C, and a second loader to keep correct. Since M14 efiboot boots
 the same kernel, so keeping both would have meant two boot contracts for nothing. Rejected:
 keeping Limine for amd64 until N10 (a second builder kept alive for a frozen arch) and keeping
-both on arm64. Consequence: amd64 has no way to boot until N10's first step (decision 44);
-`docs/ROADMAP.md` lists what that step converts.
+both on arm64. Consequence: amd64 had no way to boot until N10 (decision 44):
+its loader boots since N10.0 (`just boot-openbsd-amd64`), its kernel comes with N10.4.
 
 ## Toolchain and targets
 
@@ -340,7 +340,8 @@ straight from that directory (no rustup). Its rustc ships no `rust-lld`
 `just smoke-devtools` is DevTools' T1/T2 proof: C, C++ and Rust hellos linked by its clang and
 rustc against `target/userland/<arch>/sysroot`, run from the ramdisk under the kernel.
 
-- `x86_64-unknown-none`: kernel code model, no SSE/AVX, no red zone.
+- `x86_64-emibsd-none-softfloat` (DevTools' name for upstream's bare amd64 target, since N10.0):
+  kernel code model, no SSE/AVX, no red zone.
 - `aarch64-emibsd-none-softfloat` (DevTools' name for upstream's
   `aarch64-unknown-none-softfloat`, decision 49): no NEON/FP. The hardfloat variant lets the compiler use `q`
   registers in `memcpy`; a kernel that does not save FP state on traps must not touch them. This is
@@ -1136,9 +1137,9 @@ M14; track A1 did amd64's efiboot): three crates and one binary.
 - `sys/stand/efi` (package `efi`): the UEFI headers of `sys/stand/efi/include` as
   `#[repr(C)]` types, the specification's names kept, function pointers `extern "efiapi"`.
 - `sys/arch/amd64/stand/efiboot` (package `efiboot-amd64`, binary `bootx64`): efiboot's
-  files; the files of `sys/arch/amd64/stand/libsa` it compiles (`disk.h`, `libsa.h`,
-  `mdrandom.c`) and `<machine/biosvar.h>` (`sys/arch/amd64/include/biosvar.rs`, written
-  self-contained so the kernel can include it too) are modules by `#[path]`.
+  files, with those of `sys/arch/amd64/stand/libsa` it compiles (`disk.h`, `libsa.h`,
+  `mdrandom.c`). `<machine/biosvar.h>`, the boot arguments that the loader writes and the
+  kernel reads, is `sysdefs::dev::biosvar` (N10.0): the loader links neither `hal` nor `kernel`.
 - What a library takes from the program at link time in C (libsa's `file_system[]`,
   `devsw[]`, `constab[]`, `devopen()`, `_rtt()`, `LOADADDR`; boot(8)'s `machdep()`,
   `devboot()`, `run_loadfile()`, the `machine` table...) is one table of `fn` pointers and
@@ -1156,7 +1157,7 @@ Building BOOTX64.EFI (`just efiboot-amd64`, part of `just build`). Deviations, e
 reason:
 
 - The UEFI Rust targets are not installed (and the toolchain is not changed): efiboot is
-  built for `x86_64-unknown-none`, linked position-independent at 0 by
+  built for `x86_64-emibsd-none-softfloat`, linked position-independent at 0 by
   `sys/arch/amd64/stand/efiboot/ldscript.amd64`, and made a PE32+ image the way OpenBSD's
   arm64 efiboot makes its own: a hand-written PE header (`.peheader`, first in the image,
   in `start_amd64.S` in front of amd64's `_start`), one `.text` and one `.data` section
@@ -1176,6 +1177,12 @@ reason:
   holding `/bsd`, made by OpenBSD's makefs; and the EFI system partition holding
   `EFI/BOOT/BOOTX64.EFI`), types at `boot>` and stops once efiboot has loaded the kernel
   and boots the kernel to `login:` (next section).
+- `just boot-openbsd-amd64` (N10.0) boots OpenBSD's own kernel to `login:` with it, on a clone of
+  the installed snapshot's disk whose `EFI/BOOT/BOOTX64.EFI` xtask replaced (`diff-openbsd
+  --loader FILE probe`): the loader and the firmware are tested with no kernel of ours.
+- OVMF's flash holds its variables after its code, and QEMU 11 ships no empty store for it any
+  more. xtask writes one per VM (`tools/xtask/src/varstore.rs`): three headers and erased flash,
+  the bytes of the template that QEMU 10 shipped.
 
 arm64's efiboot, BOOTAA64.EFI (M14 track A3; `just efiboot-arm64`, part of `just build`,
 output `target/efiboot/arm64/BOOTAA64.EFI`, which `installboot` copies from `/usr/mdec`):

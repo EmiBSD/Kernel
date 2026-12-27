@@ -24,8 +24,8 @@
 //! with libsa and boot(8) (`conf.rs`), sets up the console and the heap, and runs boot(8)
 //! (`boot::boot::boot`): the probes (`machdep.rs`), `/etc/boot.conf`, the `boot>` prompt,
 //! the kernel's load (libsa's `loadfile`) and its start (`exec_i386.rs`, `run_i386.S`).
-//! The files of `sys/arch/amd64/stand/libsa` efiboot compiles (`.PATH: ${SADIR}/libsa`) and
-//! `<machine/biosvar.h>` are modules here too, by path.
+//! The files of `sys/arch/amd64/stand/libsa` efiboot compiles (`.PATH: ${SADIR}/libsa`) are
+//! modules here too; `<machine/biosvar.h>`, the boot arguments the kernel reads, is `sysdefs`'s.
 //!
 //! The ELF is linked position-independent at 0 (`ldscript.amd64`) and made a PE32+ image by
 //! `llvm-objcopy -O binary` (`just efiboot-amd64`, docs/ARCHITECTURE.md, "Boot loaders").
@@ -35,8 +35,7 @@
 
 extern crate alloc;
 
-#[path = "../../frozen/arch/amd64/include/biosvar.rs"]
-mod biosvar;
+mod bootrec;
 mod cmd_i386;
 mod conf;
 mod dev_i386;
@@ -58,6 +57,8 @@ mod self_reloc;
 mod start_amd64;
 
 use core::panic::PanicInfo;
+
+use sysdefs::dev::biosvar;
 
 /// libsa's `alloc()`, which `Box` and `Vec` go through too.
 #[global_allocator]
