@@ -29,7 +29,8 @@
 //! `softraid_raid5`, `softraid_raid6`, `softraid_concat`, N7.7f), CRYPTO and RAID 1C
 //! (`softraid_crypto`, `softraid_raid1c`, N8.3); the SATA port multiplier's registers
 //! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b); ipmi(4)
-//! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b).
+//! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b); the firmware's SMBIOS tables
+//! (`smbios`, N10.4.4).
 
 pub mod acpi;
 #[cfg(target_arch = "x86_64")]
@@ -74,6 +75,9 @@ pub mod rnd;
 pub mod scsi;
 pub mod sdmmc;
 pub mod sensors;
+// The firmware's tables (N10.4.4): amd64's bios(4), and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod smbios;
 pub mod softraid;
 pub mod softraid_concat;
 pub mod softraid_crypto;

@@ -52888,6 +52888,13 @@ native = ["sys/kernel/ddb/amd64/machdep.rs::DbRegs::args"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/smbios.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/bios.rs", "sys/arch/amd64/include/smbiosvar.rs"]
+status = "redesigned"
+notes = "N10.4.4: bios.c's readers of the firmware's SMBIOS tables, with smbiosvar.h's numbers, over a copied slice: the entry point (EntryPoint), the walk by type (Smbios::structures, an iterator where the C has a cookie), the strings (Structure::string, fixstring), what smbios_info keeps (SmbiosInfo), the UUID's text, the Soekris signature; compiled for amd64 and the host, with host tests of cut and hostile tables; the driver is sys/kernel/dev/amd64/bios.rs"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
