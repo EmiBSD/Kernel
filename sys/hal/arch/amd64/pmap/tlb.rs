@@ -155,11 +155,11 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use super::super::include::param::PAGE_SIZE;
 use super::super::include::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::bridges;
 use crate::vm::pmap::Pmap;
 use crate::vm::pmap::TlbIpi;
+use sysdefs::base::param::PAGE_SIZE;
 
 /// The CPUs `tlb_shoot_counts[]` has a word for: amd64's `MAXCPUS` (`<machine/cpu.h>`).
 pub const TLB_MAXCPUS: usize = 255;

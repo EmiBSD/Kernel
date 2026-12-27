@@ -76,7 +76,7 @@
 #[forbid(unsafe_code)]
 pub mod base;
 // The definitions held to the C headers' values and layouts (`cargo xtask abi-headers`).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[forbid(unsafe_code)]
 mod check;
 #[forbid(unsafe_code)]

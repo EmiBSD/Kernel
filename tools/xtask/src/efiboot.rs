@@ -26,7 +26,7 @@
 //!   objcopy's `efi-app-x86_64` target, which llvm-objcopy does not have). The default output
 //!   is `target/efiboot/<arch>/BOOTX64.EFI`. llvm-objcopy is `$EMIBSD_LLVM_BIN`'s (DevTools'
 //!   LLVM, which the justfile names), else the Rust toolchain's own when it has one.
-//! - The efiboot image ([`image`], the one builder; the removal of Limine, 2026-11-26): a disk
+//! - The efiboot image ([`image`], the one builder): a disk
 //!   laid out as OpenBSD installs one that boots with efiboot: an MBR whose first partition is
 //!   the OpenBSD one (`DOSPTYP_OPENBSD`, from sector 64; the disklabel in its sector 1, with
 //!   the image's DUID, partition `a` an FFS, `c` the whole disk) and whose second is the EFI
@@ -49,7 +49,7 @@
 //!   one such image. `--selftest WORD` writes `selftest=WORD` into the self-test preset of
 //!   the image's copy of the kernel (`sys/kernel/selftest/mod.rs`, feature `qemu`), as
 //!   rdsetroot(8) writes a ramdisk into `bsd.rd`: boot(8) passes the kernel only its flags,
-//!   so the word Limine's command line carried has no other channel. `--boot-die MARK` writes
+//!   so the word has no other channel. `--boot-die MARK` writes
 //!   the mark of a zone of the boot into `BOOT_DIE` (`sys/hal/boot.rs`) the same way: the CPU
 //!   that reaches it dies there. `--shared` writes one of the two images every recipe may boot
 //!   ([`Shared`], `target/efiboot/<arch>/emibsd-{tree,init}.img`, made by `just
@@ -58,13 +58,13 @@
 //!   directory (`EMIBSD_RUN_DIR`). The file is written whole under a temporary name and
 //!   renamed, so a reader never sees half an image.
 //! - The installer's media (`install.rs`) are [`image`]s of [`Root::Bare`] with `bsd.rd` at
-//!   `/bsd`. `cargo xtask efiboot-disk` (`--root-dev DEV`, a fstab root `/dev/DEV`, the whole
-//!   kernel) went with the removal of Limine's S2, 2026-11-26: its arm64 recipes boot the
-//!   shared tree image (`--image tree --boot-manual`); amd64's `smoke-efiboot` still names it
-//!   and is converted by N10's first step, which the command's refusal names.
+//!   `/bsd`. `cargo xtask efiboot-disk` is retired: amd64's `smoke-efiboot` still names it, and
+//!   N10.5 converts that recipe.
+//! - [`replace_loader`] puts an efiboot of ours on an installed OpenBSD's own disk, for
+//!   `diff-openbsd --loader FILE probe`: our loader boots OpenBSD's kernel.
 
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -98,7 +98,15 @@ pub(crate) const DIE_MARKS: &str = "12345abc678de";
 
 /// `boot.conf` on the disk: efiboot runs it before its prompt. It sets no `boot` command,
 /// so the prompt comes, and turns the prompt's timeout off so that the smoke types at it.
-const BOOT_CONF: &str = "set timeout 0\necho efiboot: boot.conf read\n";
+/// amd64's first moves the console to the first serial port, as OpenBSD's installer writes it:
+/// efiboot starts on the firmware's console and the kernel takes the console efiboot has.
+/// arm64's kernel finds its serial port in the device tree.
+fn boot_conf(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Amd64 => "set tty com0\nset timeout 0\necho efiboot: boot.conf read\n",
+        Arch::Arm64 => "set timeout 0\necho efiboot: boot.conf read\n",
+    }
+}
 
 /// The `.EFI` file name of `arch`'s efiboot.
 fn efi_name(arch: Arch) -> &'static str {
@@ -529,7 +537,7 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
         }
         fs::write(&bsd, k)?;
     }
-    fs::write(staging.join("etc/boot.conf"), BOOT_CONF)?;
+    fs::write(staging.join("etc/boot.conf"), boot_conf(arch))?;
     // A seed boot(8) can read (and marks used, sticky bit, as on a real install).
     let seed: Vec<u8> = (0..256u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
@@ -594,6 +602,142 @@ fn make_esp(arch: Arch, efi: &[u8]) -> Result<Vec<u8>> {
         fs.unmount()?;
     }
     Ok(part.into_inner())
+}
+
+/// A part of a disk image as a file of its own: the bytes from `start`, `len` of them.
+struct Part {
+    disk: fs::File,
+    start: u64,
+    len: u64,
+    at: u64,
+}
+
+impl Part {
+    /// How many of `want` bytes the part has left, with the file's position set at the next one.
+    fn seek_next(&mut self, want: usize) -> io::Result<usize> {
+        self.disk.seek(SeekFrom::Start(self.start + self.at))?;
+        let left = self.len - self.at;
+        Ok(usize::try_from(left).map_or(want, |left| left.min(want)))
+    }
+}
+
+impl Read for Part {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.seek_next(buf.len())?;
+        let n = self.disk.read(&mut buf[..n])?;
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Write for Part {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.seek_next(buf.len())?;
+        let n = self.disk.write(&buf[..n])?;
+        self.at += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.disk.flush()
+    }
+}
+
+impl Seek for Part {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(d) => self.at.checked_add_signed(d),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+        };
+        match at {
+            Some(at) if at <= self.len => {
+                self.at = at;
+                Ok(at)
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a seek outside the partition",
+            )),
+        }
+    }
+}
+
+/// The first sector and the count of sectors of the EFI system partition, from the disk's first
+/// sectors `head` (34: the MBR, the GPT's header and its entries): the MBR's partition of
+/// type 0xef, or the GPT's of the system partition's type when the MBR is the protective one.
+fn find_esp(head: &[u8]) -> Option<(u64, u64)> {
+    let le32 = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let le64 = |at: usize| Some(u64::from_le_bytes(head.get(at..at + 8)?.try_into().ok()?));
+    if head.get(510..512)? != [0x55, 0xaa] {
+        return None;
+    }
+    for e in (446..510).step_by(16) {
+        if head[e + 4] == 0xef {
+            return Some((le32(e + 8)?.into(), le32(e + 12)?.into()));
+        }
+    }
+    if head.get(512..520)? != b"EFI PART" {
+        return None;
+    }
+    // c12a7328-f81f-11d2-ba4b-00a0c93ec93b, as the disk has it.
+    const ESP_TYPE: [u8; 16] = [
+        0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9,
+        0x3b,
+    ];
+    let entries = usize::try_from(le64(512 + 72)?.checked_mul(SECTOR)?).ok()?;
+    let (count, size) = (le32(512 + 80)? as usize, le32(512 + 84)? as usize);
+    (0..count).find_map(|i| {
+        let e = i.checked_mul(size)?.checked_add(entries)?;
+        let (first, last) = (le64(e.checked_add(32)?)?, le64(e + 40)?);
+        (head.get(e..e + 16)? == ESP_TYPE && first <= last).then(|| (first, last - first + 1))
+    })
+}
+
+/// Writes `efi` over `EFI/BOOT/<efi_name>` in the EFI system partition of the disk image
+/// `disk`, which must have that file: the disk of an installed OpenBSD, a clone of its own for
+/// this run. Nothing else of the disk changes.
+pub(crate) fn replace_loader(disk: &Path, arch: Arch, efi: &Path) -> Result<()> {
+    let image = fs::read(efi).map_err(|e| format!("{}: {e}", efi.display()))?;
+    check_pe(&image).map_err(|e| format!("{}: {e}", efi.display()))?;
+    let at = |e: io::Error| format!("{}: {e}", disk.display());
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(disk)
+        .map_err(at)?;
+    let mut head = vec![0u8; 34 * SECTOR as usize];
+    file.read_exact(&mut head).map_err(at)?;
+    let (first, count) =
+        find_esp(&head).ok_or_else(|| format!("{}: no EFI system partition", disk.display()))?;
+    let part = Part {
+        disk: file,
+        start: first * SECTOR,
+        len: count * SECTOR,
+        at: 0,
+    };
+    let fs = fatfs::FileSystem::new(part, fatfs::FsOptions::new())?;
+    let path = format!("EFI/BOOT/{}", efi_name(arch));
+    {
+        let mut f = fs
+            .root_dir()
+            .open_file(&path)
+            .map_err(|e| format!("{}: {path}: {e}", disk.display()))?;
+        let old = f.seek(SeekFrom::End(0))?;
+        f.seek(SeekFrom::Start(0))?;
+        f.truncate()?;
+        f.write_all(&image)?;
+        // The directory entry too: dropping `f` would only log an error of its write.
+        f.flush()?;
+        println!(
+            "xtask: {path} of {}: {old} bytes -> {} bytes, {}",
+            disk.display(),
+            image.len(),
+            efi.display()
+        );
+    }
+    fs.unmount()?;
+    Ok(())
 }
 
 /// The disk of `ffs` (partition `a`) and `esp`: the MBR, the label with `duid`, the two
@@ -760,9 +904,6 @@ pub(crate) fn image_command(root: &Path, args: &[&str]) -> Result<()> {
 /// `diff-openbsd --kernel-dir`), so the shared image of `just efiboot-images-<arch>` is not
 /// theirs.
 pub(crate) fn tree_image(root: &Path, arch: Arch, kernel: &Path, out: &Path) -> Result<()> {
-    if arch != Arch::Arm64 {
-        return Err("an efiboot boot is arm64's until N10's first step enables amd64's".into());
-    }
     image(
         root,
         &ImageSpec {
@@ -781,16 +922,15 @@ pub(crate) fn tree_image(root: &Path, arch: Arch, kernel: &Path, out: &Path) -> 
     Ok(())
 }
 
-/// The prompt boot(8) prints when `boot.conf` set no `boot` command (`BOOT_CONF`).
+/// The prompt boot(8) prints when `boot.conf` set no `boot` command ([`boot_conf`]).
 pub(crate) const BOOT_PROMPT: &str = "boot> ";
 
 /// What a boot without `--boot-flags` types at [`BOOT_PROMPT`].
 pub(crate) const BOOT_LINE: &str = "boot\n";
 
-/// The options of `smoke`, `smoke2` and `qemu` retired with Limine's image builder (the
-/// removal of Limine, 2026-11-26): boot(8) passes no command line and loads no modules.
-/// amd64's recipes still name them; `smoke` and `smoke2` skip an amd64 boot before reading
-/// its options (decision 44), and N10's first step converts that text.
+/// The options of `smoke`, `smoke2` and `qemu` that are retired: boot(8) passes no command line
+/// and loads no modules. amd64's recipes still name them; `smoke` and `smoke2` skip an amd64
+/// boot before reading its options when amd64 is off, and N10.5 converts that text.
 const RETIRED: &[&str] = &["--cmdline", "--init", "--ramdisk"];
 const RETIRED_SWITCHES: &[&str] = &["--expect-ramdisk"];
 
@@ -804,9 +944,9 @@ fn retired_options(args: &[&str]) -> Option<String> {
         .collect();
     (!named.is_empty()).then(|| {
         format!(
-            "{}: retired with Limine (2026-11-26); boot(8) passes only its flags \
+            "{}: retired; boot(8) passes only its flags \
              (--boot-flags), init is /sbin/init on the root (--root init), the root is the \
-             image's partition a (--expect-root); N10's first step converts amd64's recipes",
+             image's partition a (--expect-root); N10.5 converts amd64's recipes",
             named.join(", ")
         )
     })
@@ -862,8 +1002,7 @@ fn boot_medium(args: &[&str]) -> Result<boot::BootMedium> {
     }
 }
 
-/// The efiboot boot `args` ask for: `--image tree|init` or `--kernel K --root ...`, every
-/// boot's since the removal of Limine (2026-11-26); with `--root` the per-run image is made
+/// The efiboot boot `args` ask for: `--image tree|init` or `--kernel K --root ...`; with `--root` the per-run image is made
 /// here, at the run directory's `emibsd-<arch>.img`, once every other option has been
 /// checked. Sets the boot medium (`--boot-on nvme`) and `snapshot=on` for the VMs this run
 /// starts.
@@ -873,9 +1012,6 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     }
     let shared = optional_flag(args, "--image");
     let root_spec = optional_flag(args, "--root");
-    if arch != Arch::Arm64 {
-        return Err("an efiboot boot is arm64's until N10's first step enables amd64's".into());
-    }
     let boot_line = if args.contains(&"--boot-manual") {
         if optional_flag(args, "--boot-flags").is_some() {
             return Err(
@@ -923,7 +1059,7 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
         (None, None) => {
             return Err(format!(
                 "a boot is an efiboot image's: --image tree|init (`just efiboot-images-{}`) \
-                 or --kernel K --root bare|init|tree (Limine's image went on 2026-11-26)",
+                 or --kernel K --root bare|init|tree",
                 arch.name()
             )
             .into());
@@ -1056,6 +1192,86 @@ mod tests {
     }
 
     #[test]
+    fn the_efi_system_partition_is_found_in_an_mbr_and_in_a_gpt() {
+        let ffs = vec![0u8; SECTOR as usize];
+        let esp = vec![0u8; (ESP_SECTORS * SECTOR) as usize];
+        let mbr = assemble(&ffs, &esp, DUID);
+        assert_eq!(find_esp(&mbr[..34 * 512]), Some((ALIGN, ESP_SECTORS)));
+
+        // The table of an installed OpenBSD/amd64: a protective MBR, then the GPT.
+        let mut gpt = vec![0u8; 34 * 512];
+        gpt[446 + 4] = 0xee;
+        gpt[510..512].copy_from_slice(&[0x55, 0xaa]);
+        gpt[512..520].copy_from_slice(b"EFI PART");
+        gpt[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+        gpt[512 + 80..512 + 84].copy_from_slice(&128u32.to_le_bytes());
+        gpt[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
+        assert_eq!(find_esp(&gpt), None);
+        let e = 1024 + 128;
+        gpt[e..e + 16].copy_from_slice(&[
+            0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e,
+            0xc9, 0x3b,
+        ]);
+        gpt[e + 32..e + 40].copy_from_slice(&64u64.to_le_bytes());
+        gpt[e + 40..e + 48].copy_from_slice(&532_543u64.to_le_bytes());
+        assert_eq!(find_esp(&gpt), Some((64, 532_480)));
+        // A table that points outside what was read, and no table at all.
+        gpt[512 + 72..512 + 80].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(find_esp(&gpt), None);
+        assert_eq!(find_esp(&[0u8; 512]), None);
+    }
+
+    #[test]
+    fn a_loader_replaces_the_one_of_the_same_name_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("emibsd-loader-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // The PE signatures and a SizeOfImage that `check_pe` reads.
+        let pe = |len: usize, fill: u8| {
+            let mut b = vec![fill; len];
+            b[..2].copy_from_slice(b"MZ");
+            b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            b[0x40..0x44].copy_from_slice(b"PE\0\0");
+            b[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
+            b[0x58 + 56..0x58 + 60].copy_from_slice(&(len as u32).to_le_bytes());
+            b
+        };
+        let ffs = vec![0xa5u8; 3 * SECTOR as usize];
+        let old = make_esp(Arch::Amd64, &pe(9000, 1)).unwrap();
+        let disk = dir.join("disk.img");
+        fs::write(&disk, assemble(&ffs, &old, DUID)).unwrap();
+        let efi = dir.join("new.efi");
+        fs::write(&efi, pe(5000, 2)).unwrap();
+        replace_loader(&disk, Arch::Amd64, &efi).unwrap();
+        let after = fs::read(&disk).unwrap();
+        let esp_at = (ALIGN * SECTOR) as usize;
+        assert_eq!(after[..esp_at], assemble(&ffs, &old, DUID)[..esp_at]);
+        let fat = fatfs::FileSystem::new(
+            Cursor::new(after[esp_at..].to_vec()),
+            fatfs::FsOptions::new(),
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        fat.root_dir()
+            .open_file("EFI/BOOT/BOOTX64.EFI")
+            .unwrap()
+            .read_to_end(&mut got)
+            .unwrap();
+        assert_eq!(got, pe(5000, 2));
+        // A disk without that file is refused.
+        assert!(replace_loader(&disk, Arch::Arm64, &efi).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn amd64s_boot_conf_moves_the_console_to_the_serial_port_first() {
+        assert!(boot_conf(Arch::Amd64).starts_with("set tty com0\n"));
+        assert!(!boot_conf(Arch::Arm64).contains("com0"));
+        for a in [Arch::Amd64, Arch::Arm64] {
+            assert!(boot_conf(a).ends_with("set timeout 0\necho efiboot: boot.conf read\n"));
+        }
+    }
+
+    #[test]
     fn the_boot_line_is_boot_with_boot8s_own_flags() {
         assert_eq!(boot_line(None).unwrap(), "boot\n");
         assert_eq!(boot_line(Some("-s")).unwrap(), "boot -s\n");
@@ -1092,13 +1308,13 @@ mod tests {
         let r = Path::new("/nonexistent-root");
         let a = Arch::Arm64;
         let err = |args: &[&str]| boot_args(r, a, args).unwrap_err().to_string();
-        // No image named: every boot is an efiboot image's since the removal of Limine.
+        // No image named: every boot is an efiboot image's.
         assert!(err(&["--arch", "arm64"]).contains("--image tree|init"));
         assert!(err(&["--kernel", "k"]).contains("--root bare|init|tree"));
         assert!(err(&["--boot-flags", "-s"]).contains("--image tree|init"));
         assert!(err(&["--expect-root"]).contains("--image tree|init"));
-        // The options retired with Limine, alone or beside an efiboot boot's, are refused
-        // first, naming each of them and N10's first step.
+        // The retired options, alone or beside an efiboot boot's, are refused first, naming
+        // each of them and the step that converts the recipes.
         for args in [
             &["--kernel", "k", "--cmdline", "-s"][..],
             &["--image", "tree", "--cmdline", "-s"],
@@ -1112,8 +1328,8 @@ mod tests {
             ],
         ] {
             let e = err(args);
-            assert!(e.contains("--cmdline: retired with Limine"), "{e}");
-            assert!(e.contains("N10's first step"), "{e}");
+            assert!(e.contains("--cmdline: retired"), "{e}");
+            assert!(e.contains("N10.5"), "{e}");
         }
         assert!(err(&["--image", "tree", "--expect-ramdisk"]).contains("--expect-ramdisk"));
         assert!(err(&["--root", "tree", "--init", "none"]).contains("--init"));
@@ -1122,8 +1338,10 @@ mod tests {
             err(&["--init", "i", "--ramdisk", "r", "--expect-ramdisk"])
                 .contains("--init, --ramdisk, --expect-ramdisk: retired")
         );
-        // amd64 is refused too (`smoke` and `smoke2` skip it before they get here).
-        assert!(boot_args(r, Arch::Amd64, &["--kernel", "k", "--ramdisk", "none"]).is_err());
+        // amd64's boot is an efiboot image's too, with its own shared images.
+        let amd64 = |args: &[&str]| boot_args(r, Arch::Amd64, args).unwrap_err().to_string();
+        assert!(amd64(&["--kernel", "k", "--ramdisk", "none"]).contains("--ramdisk: retired"));
+        assert!(amd64(&["--image", "tree"]).contains("efiboot-images-amd64"));
         assert!(err(&["--image", "tree", "--root", "tree"]).contains("one or the other"));
         assert!(err(&["--image", "tree", "--kernel", "k"]).contains("--kernel"));
         assert!(err(&["--image", "bare"]).contains("shared images"));

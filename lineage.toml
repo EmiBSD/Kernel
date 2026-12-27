@@ -1203,9 +1203,14 @@ lz = ["sys/arch/amd64/include/apicvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/biosvar.rs"
+rust = "sys/lib/sysdefs/dev/biosvar.rs"
 lz = ["sys/arch/amd64/include/biosvar.rs"]
 status = "redesigned"
+notes = "N10.0: <machine/biosvar.h> in sysdefs, which the loader and the kernel link; every structure AbiPod through abi_pod!; as_bytes, one unsafe, is sys/boot/amd64/bootrec.rs's to_bytes, safe. N10.1: c_abi! binds it to its C header, amd64's alone"
+[[module.fn]]
+lz = "sys/arch/amd64/include/biosvar.rs::bootarg_bytes"
+native = ["sys/boot/amd64/bootrec.rs::boot_record"]
+kind = "moved"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/bus.rs"
@@ -1242,12 +1247,6 @@ rust = "sys/frozen/arch/amd64/include/db_machdep.rs"
 lz = ["sys/arch/amd64/include/db_machdep.rs"]
 status = "inherited"
 notes = "M4: db_regs_t, PC_REGS/SET_PC_REGS, BKPT_*, SSF_*, FIXUP_PC_AFTER_BREAK, db_clear/set_single_step, IS_BREAKPOINT_TRAP/IS_WATCHPOINT_TRAP; M11c: db_expr_t (DbExpr = i64, and DbAddr = usize), I_CALL/I_CALLI/I_RET/I_IRET and the inst_* classifiers; DB_MACHINE_COMMANDS is the machine table in db_interface.rs; DDB_STATE_NOT_RUNNING/RUNNING/EXITING; the ddb-wide contract is sys/machine/db_machdep.rs"
-
-[[module]]
-rust = "sys/hal/arch/amd64/include/disklabel.rs"
-crate = "hal"
-lz = ["sys/arch/amd64/include/disklabel.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/efifbvar.rs"
@@ -1369,21 +1368,21 @@ rust = "sys/hal/arch/amd64/include/param.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/param.rs"]
 status = "redesigned"
-notes = "N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic and pmap"
+notes = "N10.1: PAGE_SHIFT, PAGE_SIZE and PAGE_MASK are sysdefs' (base/param.rs), one definition for both machines, held to amd64's <machine/param.h> too. N3.1 (D17): the page geometry and KERNBASE, for hal's page arithmetic and pmap"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/param.rs::PAGE_SHIFT"
-native = ["PAGE_SHIFT"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SHIFT"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/param.rs::PAGE_SIZE"
-native = ["PAGE_SIZE"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_SIZE"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/param.rs::PAGE_MASK"
-native = ["PAGE_MASK"]
+native = ["sys/lib/sysdefs/base/param.rs::PAGE_MASK"]
 kind = "moved"
 
 [[module.fn]]
@@ -1560,7 +1559,7 @@ status = "inherited"
 [[module]]
 rust = "sys/boot/amd64/conf.rs"
 lz = ["sys/arch/amd64/stand/efiboot/conf.rs"]
-status = "redesigned"
+status = "inherited"
 
 [[module]]
 rust = "sys/boot/amd64/dev_i386.rs"
@@ -1571,13 +1570,13 @@ status = "inherited"
 rust = "sys/boot/amd64/diskprobe.rs"
 lz = ["sys/arch/amd64/stand/efiboot/diskprobe.rs"]
 status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
+adapted_by = ["sys/frozen/sys/staticcell.rs", "sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/efiboot.rs"
 lz = ["sys/arch/amd64/stand/efiboot/efiboot.rs"]
 status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
+adapted_by = ["sys/frozen/sys/staticcell.rs", "sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/efidev.rs"
@@ -1598,7 +1597,8 @@ status = "inherited"
 [[module]]
 rust = "sys/boot/amd64/exec_i386.rs"
 lz = ["sys/arch/amd64/stand/efiboot/exec_i386.rs"]
-status = "redesigned"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/heap.rs"
@@ -1613,7 +1613,8 @@ status = "inherited"
 [[module]]
 rust = "sys/boot/amd64/memprobe.rs"
 lz = ["sys/arch/amd64/stand/efiboot/memprobe.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/lib/sysdefs/dev/biosvar.rs"]
 
 [[module]]
 rust = "sys/boot/amd64/run_i386.rs"
@@ -15887,7 +15888,7 @@ notes = "N9.0.7: c_abi! binds it to its C header. M2: HZ only; hostname/hostname
 rust = "sys/lib/sysdefs/base/limits.rs"
 lz = ["sys/sys/limits.rs"]
 status = "redesigned"
-notes = "N9.0.6: CHAR_MAX and CHAR_MIN are each machine's (arm64's char is unsigned). M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
+notes = "N10.1: held to amd64's <machine/limits.h> too, SIZE_MAX there <sys/stdint.h>'s. N9.0.6: CHAR_MAX and CHAR_MIN are each machine's (arm64's char is unsigned). M6-b: the integer limits, SSIZE_MAX and SIZE_MAX (machine/limits.h of both targets, LP64, given here); the FLT_* legacy values are not kernel material"
 
 [[module]]
 rust = "sys/lib/sysdefs/base/malloc.rs"
@@ -22508,9 +22509,9 @@ notes = "N9.0.7: c_abi! binds it to its C header"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/machdep.rs"
-lz = ["sys/arch/arm64/include/cpu.rs"]
+lz = ["sys/arch/arm64/include/cpu.rs", "sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
-notes = "N9.0.11: the rest of CTL_MACHDEP's names, from kernel::base::arm64::machdep. N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
+notes = "N10.1: amd64's names (the module amd64, with its CPU_CHR2BLK), bound to its <machine/cpu.h>. N9.0.11: the rest of CTL_MACHDEP's names, from kernel::base::arm64::machdep. N9.0.7: c_abi! binds it to its C header. N8.9c (U-B, the user's decision): the machdep sysctl names pledge_sysctl tests, one module a machine (arm64's; amd64's CPU_CHR2BLK at N10), MachdepNames the four with None for one the machine does not define (the C's #ifdef)"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CPU_ID_AA64ISAR0"
 native = ["arm64::CPU_ID_AA64ISAR0"]
@@ -22574,6 +22575,107 @@ kind = "moved"
 lz = "sys/arch/arm64/include/cpu.rs::CPU_LED_BLINK"
 native = ["arm64::CPU_LED_BLINK"]
 kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_CONSDEV"
+native = ["amd64::CPU_CONSDEV"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_BIOS"
+native = ["amd64::CPU_BIOS"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_BLK2CHR"
+native = ["amd64::CPU_BLK2CHR"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_CHR2BLK"
+native = ["amd64::CPU_CHR2BLK"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_ALLOWAPERTURE"
+native = ["amd64::CPU_ALLOWAPERTURE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_CPUVENDOR"
+native = ["amd64::CPU_CPUVENDOR"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_CPUID"
+native = ["amd64::CPU_CPUID"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_CPUFEATURE"
+native = ["amd64::CPU_CPUFEATURE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_KBDRESET"
+native = ["amd64::CPU_KBDRESET"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_XCRYPT"
+native = ["amd64::CPU_XCRYPT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_HIBERNATEDELAY"
+native = ["amd64::CPU_HIBERNATEDELAY"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_LIDACTION"
+native = ["amd64::CPU_LIDACTION"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_FORCEUKBD"
+native = ["amd64::CPU_FORCEUKBD"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_TSCFREQ"
+native = ["amd64::CPU_TSCFREQ"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_INVARIANTTSC"
+native = ["amd64::CPU_INVARIANTTSC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_PWRACTION"
+native = ["amd64::CPU_PWRACTION"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_RETPOLINE"
+native = ["amd64::CPU_RETPOLINE"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/cpu.rs::CPU_VMMODE"
+native = ["amd64::CPU_VMMODE"]
+kind = "moved"
+
+[[extra]]
+rust = "sys/lib/sysdefs/proc/amd64.rs"
+reason = "N10.1: amd64's struct reg and struct fpreg (<machine/reg.h>, a core dump's registers) and sysarch(2)'s AMD64_IOPL (<machine/sysarch.h>), which LZ never ported, written from the C and held to it by c_abi!"
+upstream = ["sys/arch/amd64/include/reg.h", "sys/arch/amd64/include/sysarch.h"]
+
+[[module]]
+rust = "sys/lib/sysdefs/sig/amd64.rs"
+lz = ["sys/arch/amd64/include/signal.rs", "sys/arch/amd64/include/fpu.rs"]
+status = "redesigned"
+notes = "N10.1: struct sigcontext and struct fxsave64, what a program sees of its registers at a signal, bound to their C headers by c_abi!; AbiPod through abi_pod!. The rest of fpu.rs (the kernel's own save area) is the frozen tree's until N10.4"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/pledge.rs"
@@ -22802,9 +22904,9 @@ notes = "N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disk.h>'s constant
 
 [[module]]
 rust = "sys/lib/sysdefs/dev/disklabel.rs"
-lz = ["sys/sys/disklabel.rs", "sys/arch/arm64/include/disklabel.rs"]
+lz = ["sys/sys/disklabel.rs", "sys/arch/arm64/include/disklabel.rs", "sys/arch/amd64/include/disklabel.rs"]
 status = "redesigned"
-notes = "N9.0.10b: arm64's <machine/disklabel.h> (LABELSECTOR, LABELOFFSET, MAXPARTITIONS) too, hal's unused copy gone. N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
+notes = "N10.1: amd64's <machine/disklabel.h> too, the same three constants, hal's unused copy gone. N9.0.10b: arm64's <machine/disklabel.h> (LABELSECTOR, LABELOFFSET, MAXPARTITIONS) too, hal's unused copy gone. N9.0.7: c_abi! binds it to its C header. N7.1d: <sys/disklabel.h> whole but struct partinfo (bsd's until N7.3c); Disklabel and Partition AbiPod through abi_pod!, as_bytes/as_bytes_mut over hal::user::bytes_of (LZ's two unsafe casts go, slices for arrays); LABELSECTOR, LABELOFFSET, MAXPARTITIONS from hal's arm64 include (the host's values amd64's and arm64's) instead of bsd's MachineDisklabel"
 
 [[module.fn]]
 lz = "sys/sys/disklabel.rs::Disklabel::as_bytes"
@@ -27439,6 +27541,10 @@ lz = "sys/arch/arm64/arm64/syscall.rs::svc_handler"
 native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
 lines = "L77-L107"
+
+[[extra]]
+rust = "sys/boot/amd64/bootrec.rs"
+reason = "the bytes of amd64's boot argument records, written field by field, where LZ's biosvar.rs had an unsafe view of each structure"
 
 [[extra]]
 rust = "sys/frozen/arch/amd64/amd64/qemu.rs"
@@ -50962,6 +51068,10 @@ reason = "N9.0.6: the assertion macros the generated files of sysdefs::check are
 [[extra]]
 rust = "sys/lib/sysdefs/check/arm64.rs"
 reason = "N9.0.6: generated by cargo xtask abi-headers --arch arm64 from the pin's C headers with DevTools' clang: their values and layouts, asserted of sysdefs in every build"
+
+[[extra]]
+rust = "sys/lib/sysdefs/check/amd64.rs"
+reason = "N10.1: generated by cargo xtask abi-headers --arch amd64, as check/arm64.rs is for arm64: asserted of sysdefs in every build for amd64"
 
 [[extra]]
 rust = "sys/lib/sysdefs/base/pod.rs"

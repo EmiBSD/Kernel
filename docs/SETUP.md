@@ -188,18 +188,19 @@ pinned by tag and sha256 in the
 justfile, fetched with `gh release download` (never "latest"), checked before unpacking, and unpacked unmodified into
 `~/devel/emibsd/toolchains` (`EMIBSD_TOOLCHAINS` overrides it). Since DevTools' D-0008
 (2026-11-02) each release has one tarball per target architecture, `-arm64` and `-amd64`, and
-the recipe fetches both pairs. The arm64 Rust's `bin/` is what the recipes run; the amd64 one
-is unused until N10 (decision 44); each LLVM's `bin/`
+the recipe fetches both pairs. The arm64 Rust's `bin/` is what the recipes run; a command for
+amd64 runs the amd64 one's (the justfile's `for_amd64`, since N10.0: only that release has a
+`core` for amd64's targets; `just cargo-amd64 <args>` is a bare cargo with it); each LLVM's `bin/`
 (`ld.lld`, `llvm-objcopy`, clang) is that arch's `EMIBSD_LLVM_BIN`. The kernel targets are
 `aarch64-emibsd-none-softfloat` and `x86_64-emibsd-none-softfloat` (upstream's bare-metal targets
 with the vendor `emibsd`); `aarch64-unknown-none-softfloat` is no longer shipped. Needs `gh`,
 logged in, and `zstd` (Homebrew). Since decision 49 (2026-11-11) the kernel is built with
 them, run straight from that directory with no rustup: the justfile's `arm64` is
 `aarch64-emibsd-none-softfloat`, the linker is the arm64 LLVM's `ld.lld`
-(`CARGO_TARGET_AARCH64_EMIBSD_NONE_SOFTFLOAT_LINKER`, exported by the justfile: DevTools' Rust
-has no `rust-lld`) and efiboot's `llvm-objcopy` is the same LLVM's. A pin bump (`just
-toolchain` fetches the new release) is its own commit. amd64 keeps `x86_64-unknown-none` in its
-frozen recipes until N10 moves it to `emibsd-amd64` and `x86_64-emibsd-none-softfloat`.
+(`CARGO_TARGET_AARCH64_EMIBSD_NONE_SOFTFLOAT_LINKER`, exported by the justfile, as amd64's
+`CARGO_TARGET_X86_64_EMIBSD_NONE_SOFTFLOAT_LINKER` is: DevTools' Rust has no `rust-lld`) and efiboot's `llvm-objcopy` is the same LLVM's. A pin bump (`just
+toolchain` fetches the new release) is its own commit. The justfile's `amd64` is
+`x86_64-emibsd-none-softfloat` since N10.0.
 
 `just smoke-devtools` proves the arm64 artifacts (DevTools' T1 and T2): it builds a C, a C++ and
 a static Rust hello (and the C one dynamic) with them against `target/userland/arm64/sysroot`,

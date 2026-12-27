@@ -60,6 +60,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::Result;
+use crate::boot::Arch;
 
 /// The directories `include/Makefile` installs from `sys/` (`LDIRS`).
 const LDIRS: &[&str] = &[
@@ -461,7 +462,7 @@ fn read(path: &Path) -> Result<String> {
 }
 
 /// Refuses any `--arch` but arm64.
-pub(crate) fn arch_arm64(args: &[&str]) -> Result<()> {
+fn arch_arm64(args: &[&str]) -> Result<()> {
     match crate::flag(args, "--arch")? {
         "arm64" => Ok(()),
         other => Err(format!("--arch {other}: only arm64 until N10 (decision 44)").into()),
@@ -588,22 +589,23 @@ fn walk_headers(sys: &Path, dir: &str, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// `sys/arch/arm64/include/*.h`, not recursive, as `arm64/<file>`.
-fn walk_arch(sys: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
-    let dir = sys.join("arch/arm64/include");
+/// `sys/arch/<arch>/include/*.h`, not recursive, as `<arch>/<file>`.
+fn walk_arch(sys: &Path, arch: Arch, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    let arch = arch.name();
+    let dir = sys.join(format!("arch/{arch}/include"));
     for e in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = e.file_name().to_string_lossy().into_owned();
         let is_file = fs::metadata(e.path()).is_ok_and(|m| m.is_file());
         if is_file && Path::new(&name).extension().is_some_and(|x| x == "h") {
-            out.push((format!("arm64/{name}"), e.path()));
+            out.push((format!("{arch}/{name}"), e.path()));
         }
     }
     Ok(())
 }
 
-/// The files `include/` holds: `(path under include/, source path)` for arm64, sorted.
-fn include_files(sys: &Path) -> Result<Vec<(String, PathBuf)>> {
+/// The files `include/` holds: `(path under include/, source path)` for `arch`, sorted.
+fn include_files(sys: &Path, arch: Arch) -> Result<Vec<(String, PathBuf)>> {
     let mut rels = Vec::new();
     for d in LDIRS {
         walk_headers(sys, d, &mut rels)?;
@@ -615,14 +617,14 @@ fn include_files(sys: &Path) -> Result<Vec<(String, PathBuf)>> {
             (r, src)
         })
         .collect();
-    walk_arch(sys, &mut files)?;
+    walk_arch(sys, arch, &mut files)?;
     files.sort();
     Ok(files)
 }
 
-/// Copies the headers of `include/` to `out`, which is made afresh; how many files.
-pub(crate) fn copy_headers(root: &Path, out: &Path) -> Result<usize> {
-    let files = include_files(&root.join(crate::REFERENCE_DIR).join("sys"))?;
+/// Copies the headers of `arch`'s `include/` to `out`, which is made afresh; how many files.
+pub(crate) fn copy_headers(root: &Path, arch: Arch, out: &Path) -> Result<usize> {
+    let files = include_files(&root.join(crate::REFERENCE_DIR).join("sys"), arch)?;
     if out.exists() {
         fs::remove_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     }
@@ -633,7 +635,7 @@ pub(crate) fn copy_headers(root: &Path, out: &Path) -> Result<usize> {
         }
         fs::copy(src, &dst).map_err(|e| format!("{} -> {}: {e}", src.display(), dst.display()))?;
     }
-    std::os::unix::fs::symlink("arm64", out.join("machine"))
+    std::os::unix::fs::symlink(arch.name(), out.join("machine"))
         .map_err(|e| format!("{}/machine: {e}", out.display()))?;
     Ok(files.len())
 }
@@ -641,7 +643,7 @@ pub(crate) fn copy_headers(root: &Path, out: &Path) -> Result<usize> {
 /// The release's `include/` in `out`: the pin's headers, and the tail of `sys/syscall.h`. How
 /// many files and how many calls the tail names.
 fn release_headers(root: &Path, out: &Path) -> Result<(usize, usize)> {
-    let files = copy_headers(root, out)?;
+    let files = copy_headers(root, Arch::Arm64, out)?;
     let path = out.join("sys/syscall.h");
     let header = read(&path)?;
     let tail = nosys_tail(&syscall_lists(root)?.absent, &header)?;
@@ -969,6 +971,7 @@ pub const FLAGS: [u8; SYS_MAXSYSCALL] = [
             "arch/arm64/include/param.h",
             "arch/arm64/include/sub/skip.h",
             "arch/arm64/include/notes.txt",
+            "arch/amd64/include/pio.h",
         ];
         for f in files {
             let p = dir.join(f);
@@ -979,12 +982,15 @@ pub const FLAGS: [u8; SYS_MAXSYSCALL] = [
         for d in LDIRS {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
-        let got: Vec<String> = include_files(&dir)
-            .unwrap()
-            .into_iter()
-            .map(|f| f.0)
-            .collect();
+        let of = |arch| -> Vec<String> {
+            let files = include_files(&dir, arch).unwrap();
+            files.into_iter().map(|f| f.0).collect()
+        };
+        let (got, amd64) = (of(Arch::Arm64), of(Arch::Amd64));
         fs::remove_dir_all(&dir).unwrap();
+        // One machine's headers are its own; the rest are the same files.
+        assert_eq!(amd64[0], "amd64/pio.h");
+        assert_eq!(amd64[1..], got[1..]);
         assert_eq!(
             got,
             [

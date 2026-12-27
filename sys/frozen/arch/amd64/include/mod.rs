@@ -23,14 +23,14 @@
 
 pub use hal::arch::amd64::include::_types;
 pub mod apicvar;
-pub mod biosvar;
+pub use sysdefs::dev::biosvar;
 pub mod bus;
 pub mod cpu;
 pub mod cpu_full;
 pub mod cpufunc;
 pub mod cpuvar;
 pub mod db_machdep;
-pub use hal::arch::amd64::include::disklabel;
+pub use sysdefs::dev::disklabel;
 pub use hal::arch::amd64::include::efifbvar;
 pub mod exec;
 pub mod fpu;

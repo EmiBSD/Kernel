@@ -22,6 +22,8 @@
 #[forbid(unsafe_code)]
 pub mod acct;
 #[forbid(unsafe_code)]
+pub mod amd64;
+#[forbid(unsafe_code)]
 pub mod exec;
 #[forbid(unsafe_code)]
 pub mod exec_elf;

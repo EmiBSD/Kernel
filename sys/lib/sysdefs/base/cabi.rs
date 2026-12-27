@@ -42,6 +42,7 @@
 //! | Row | Meaning |
 //! |---|---|
 //! | `after "sys/types.h", ...` | included before the module's headers |
+//! | `amd64 after "sys/stdint.h"` | `after`, in that machine's run alone (`arm64 after` too) |
 //! | `libc` | the headers are libc's own (`#error` without `_LIBC`): ask as libc does |
 //! | `defines "DKTYPENAMES"` | defined before the headers: they show some names only then |
 //! | `through "netinet6/in6.h"` | that header of the module's refuses a direct include: `after` names the one that brings it |
@@ -76,6 +77,12 @@
 //! the same value under `_KERNEL` (else it wants a `kernel_value` row); what those headers
 //! cannot be asked is printed as not compared.
 //!
+//! A module whose `Upstream:` lines all name one machine's headers (`sys/arch/amd64/include/`) is
+//! that machine's alone, and so is a constant of an inline module of the machine's name
+//! (`amd64::CPU_BIOS`): the other machine's run does not ask for them. Every other row is held to
+//! both machines' headers. Plain `char`, unsigned on arm64 and signed on amd64, is a byte of
+//! ours: arm64's run holds it to its sign, amd64's takes either.
+//!
 //! A type that a macro of the module makes is not seen by the tool's scanner: its row lists
 //! its fields or variants, every one: rustc refuses the generated file when
 //! one is left out. A constant of an `impl` or of an inline module is named `Errno::ELAST`; its C
@@ -102,6 +109,12 @@ macro_rules! c_abi {
         $crate::c_abi! { $($rest)* }
     };
     (after $($h:literal),+ $(,)?; $($rest:tt)*) => {
+        $crate::c_abi! { $($rest)* }
+    };
+    (amd64 after $($h:literal),+ $(,)?; $($rest:tt)*) => {
+        $crate::c_abi! { $($rest)* }
+    };
+    (arm64 after $($h:literal),+ $(,)?; $($rest:tt)*) => {
         $crate::c_abi! { $($rest)* }
     };
     (kernel after $($h:literal),+ $(,)?; $($rest:tt)*) => {

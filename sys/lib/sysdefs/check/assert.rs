@@ -76,7 +76,8 @@ macro_rules! c_string {
     };
 }
 
-/// Holds integer types to the sign of their C typedefs: `Type: signed;` or `unsigned`.
+/// Holds integer types to the sign of their C typedefs: `Type: signed;`, `unsigned`, or `char`
+/// for a plain `char` the machine has signed: a byte, of either sign.
 #[allow(unused_macros, reason = "a set of headers may have nothing for it")]
 macro_rules! c_sign {
     ($($t:ident: $sign:ident;)*) => {
@@ -87,6 +88,7 @@ macro_rules! c_sign {
     };
     (@ signed $t:ident) => { $t::MIN != 0 };
     (@ unsigned $t:ident) => { $t::MIN == 0 };
+    (@ char $t:ident) => { $t::BITS == 8 };
 }
 
 /// Keeps a deliberate difference honest: `NAME: not value;`, or `align Type: not
@@ -212,7 +214,10 @@ pub(super) const fn field_sign<T, F: Sign>(_f: fn(&T) -> *const F) -> (bool, boo
 
 /// Holds an integer member to the C member's sign: `Type.field: signed;`, `unsigned`, or
 /// `pointer signed` and `pointer unsigned` for a pointer to an integer, which ours holds as a
-/// pointer of that sign or as an address in an unsigned integer. `not` before it: a `differs
+/// pointer of that sign or as an address in an unsigned integer. `char` and `pointer char` are a
+/// plain `char` where the machine has it signed: one type of ours is both machines' byte, so it
+/// is held to be an integer (its size is `c_layout`'s) or a pointer to one, of either sign. `not`
+/// before it: a `differs
 /// sign Type.field` row, asserted to differ still.
 #[allow(unused_macros, reason = "a set of headers may have nothing for it")]
 macro_rules! c_field_sign {
@@ -248,6 +253,12 @@ macro_rules! c_field_sign {
     };
     (@ $t:ident $f:ident pointer unsigned) => {
         matches!(c_field_sign!(@of $t $f), (_, false))
+    };
+    (@ $t:ident $f:ident char) => {
+        matches!(c_field_sign!(@of $t $f), (false, _))
+    };
+    (@ $t:ident $f:ident pointer char) => {
+        matches!(c_field_sign!(@of $t $f), (true, _) | (false, false))
     };
     (@of $t:ident $f:ident) => {
         $crate::check::assert::field_sign(|v: &$t| &raw const v.$f)

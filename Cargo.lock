@@ -51,6 +51,7 @@ dependencies = [
  "libsa",
  "libz",
  "loader",
+ "sysdefs",
 ]
 
 [[package]]

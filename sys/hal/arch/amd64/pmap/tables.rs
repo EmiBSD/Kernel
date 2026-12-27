@@ -116,12 +116,12 @@
 use core::ptr;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use super::super::include::param::{PAGE_MASK, PAGE_SIZE};
 use super::super::include::pte::{
     L4_MASK, L4_SHIFT, PG_FRAME, PG_LGFRAME, PG_PS, PG_UCMINUS, PG_V,
 };
 use super::layout::{NPDPG, PTP_LEVELS, va_sign_pos};
 use crate::mem::trust::check_frame;
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
 
 /// `pmap_direct_base`: where physical address 0 is mapped (the boot glue's, at bootstrap).
