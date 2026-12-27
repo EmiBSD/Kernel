@@ -312,9 +312,6 @@ fn main() -> ! {
     if hal::sync::rwlock::init_shared().is_err() {
         kpanic(format_args!("rw_obj_init: cannot make rwobjpl"));
     }
-    // amd64's boot ends here until N10.4.2 finds it memory (docs/SCAFFOLDING.md).
-    #[cfg(target_arch = "x86_64")]
-    crate::base::machine::machdep::memory_gap();
     uvm_init();
     #[cfg(feature = "qemu")]
     {

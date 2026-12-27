@@ -2155,28 +2155,29 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   honest list of what the kernel skipped.
 - Physical memory and the direct map (M3): on arm64 `initarm` walks the firmware's map with
   `Memreg`, the C's `memreg_*`, for the memory handed to `uvm_page_physload`; the direct map is
-  `start.S`'s, extended by `LoaderArgs::direct_map`. amd64's memory (frozen until N10) is the boot
-  protocol's usable regions, already without the kernel, the firmware and the loader's data, so its
-  BIOS/EFI map walks, `avail_end` and the ISA hole have nothing to do, and its direct map is the
-  loader's. Both pmaps use that map as `__HAVE_PMAP_DIRECT`: `pmap_direct_base` is its
-  offset, `pmap_bootstrap` does not build the direct map's tables, and `virtual_avail` on amd64
-  starts above the direct map when the loader places it at `VM_MIN_KERNEL_ADDRESS`. OpenBSD arm64 has
+  `start.S`'s, extended by `LoaderArgs::direct_map`. On amd64 (N10.4.2) `init_x86_64` gives
+  boot(8)'s memory map to `kernel::base::memmap`, which says what of it is used (the ISA hole, the
+  low pages, what the firmware keeps and overlaps are its rules); the direct map is the kernel's
+  own: `start.S` maps the first 4 GB at one of 32 random places, and `pmap_bootstrap` every other
+  gigabyte that has memory, read-write and never executable. Both pmaps use that map as
+  `__HAVE_PMAP_DIRECT`, and `pmap_direct_base` is its offset. amd64's `virtual_avail` starts at
+  `VM_MIN_KERNEL_ADDRESS`: the direct map is never in the kernel's window. OpenBSD arm64 has
   no direct map and no `PMAP_STEAL_MEMORY` (it uses `pmap_steal_avail` and maps page by page);
   here it has both, so `uvm_pageboot_alloc` works before any `pmap_kenter_pa` exists. The
   `vm_physmem[]` half of amd64's `pmap_steal_memory` is `uvm_page_physsteal` (`uvm/uvm_page.rs`),
   shared by amd64, arm64 and the host double instead of being written three times.
-- Kernel page tables (M3, part 2): both kernels keep running on the bootloader's tables and
-  extend them. amd64 adopts the PML4 in `CR3` as `pmap_kernel()->pm_pdir`, installs the recursive
-  mapping in slot 255 itself (the C's `locore0.S` does) and counts the kernel's PTPs from
-  `virtual_avail` (above the direct map, which shares PML4 slot 256); `pmap_alloc_level` keeps the
-  page-table pages the bootloader already installed. arm64 copies the bootloader's level-0 table
-  and the level-1 table of the kernel's slot into `pmapvp0`/`pmapvp1` so the vp shadow exists,
+- Kernel page tables (M3, part 2): both kernels keep running on the tables they started with and
+  extend them. amd64's are `start.S`'s (N10.4.1), as the C's `locore0.S` makes them: `pmap_bootstrap`
+  adopts the PML4 in `CR3` as `pmap_kernel()->pm_pdir`, checks that its recursive mapping, in slot
+  255, is its own frame and panics if not, and counts the kernel's PTPs from `virtual_avail`;
+  `pmap_alloc_level` keeps the page-table pages that are there. arm64 copies the bootloader's
+  level-0 table and the level-1 table of the kernel's slot into `pmapvp0`/`pmapvp1` so the vp shadow exists,
   switches `TTBR1_EL1` to the copy and fills `MAIR_EL1` indices 2 to 4 around the bootloader's
   0 (write-back) and 1 (device); the kernel pmap is four-level where OpenBSD's is three-level,
   and `pmap_growkernel` populates the first GiB that the C's `pmap_bootstrap` pre-allocates.
-  The level-2/3 tables of the kernel image and of the direct map stay the bootloader's on both
-  archs. `pg_nx` comes from `EFER.NXE` as the bootloader left it. `uvm_km_init` only records the
-  kernel map's bounds until `uvm_map.c`; `kernel::selftest::mem` (feature `qemu`) maps a page there
+  The level-2/3 tables of the kernel image and of the direct map stay those of the start on both
+  archs. amd64's `pg_nx` is what `start.S` asked CPUID, which sets `EFER.NXE` by it.
+  `uvm_km_init` only records the kernel map's bounds until `uvm_map.c`; `kernel::selftest::mem` (feature `qemu`) maps a page there
   at boot and `smoke` asserts `selftest: pmap kernel mapping ok` on both archs.
 - Kernel allocators (M3, part 3): `km_alloc` has no `kernel_map`/`kmem_map` yet (`uvm_map.c`
   is M6), so every request is served physically contiguous through the direct map, which the C

@@ -1692,12 +1692,6 @@ lz = ["sys/arch/amd64/include/tss.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/vmparam.rs"
-lz = ["sys/arch/amd64/include/vmparam.rs"]
-status = "redesigned"
-notes = "M2: VM_MIN/MAX_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN/MAX_KERNEL_ADDRESS; physical segments, page-queue and pmap parameters are M3; M6-b: USRSTACK, MAXTSIZ/DFLDSIZ/MAXDSIZ/BRKSIZ/DFLSSIZ/MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS through machine::vmparam; M10a: USRIOSIZE and VM_PHYS_SIZE (the physio map), USRIOSIZE in the reference-backed test; N3.1: the five address bounds moved into sys/hal/arch/amd64/include/vmparam.rs and re-exported"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/vmparam.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/vmparam.rs"]
@@ -52598,7 +52592,23 @@ rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; what comes after is a visible gap by step; the frozen file keeps the rest"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
+native = ["sys/kernel/base/memmap.rs::VM_PHYSSEG_MAX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_STRAT"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_NOADD"
+native = []
+kind = "dropped"
+reason = "no code asks: uvm_page_physload refuses memory once the page array is made, whatever the machine"
 
 [[module]]
 rust = "sys/kernel/base/amd64/boot.rs"

@@ -219,7 +219,10 @@ run-arm64: _makefs-arm64 efiboot-images-arm64
 
 bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the University of California' " + \
     "--expect 'EmiBSD 8.0 (GENERIC) #' " + \
-    "--expect 'panic: amd64 gap N10.4.2: the memory map and pmap_bootstrap'"
+    "--expect 'real mem = ' --expect 'avail mem = ' --expect 'selftest: pmap kernel mapping ok' " + \
+    "--expect 'selftest: malloc/pool stress ok' --expect 'selftest: buffer cache ok' " + \
+    "--expect 'selftest: pager map ok' --expect 'selftest: mbufs ok' " + \
+    "--expect 'panic: amd64 gap N10.4.4: cpu_configure'"
 # amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image with the
 # stand-in init, on one CPU and on `{{smp}}`. The lines are those of smoke-boot's amd64 command, up
 # to the last one the steps of N10.4 have reached; then the gap that stops it, which names the step

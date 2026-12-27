@@ -131,27 +131,37 @@
 //! mode with the direct map of the first 4 GB, copied boot(8)'s argument list and refused a
 //! loader that is not boot(8) ("invalid /boot", "boot args too big"). Then [`init_x86_64`]: the
 //! CPU's record, the message buffer, the I/O ports, the page size, the argument list, the console,
-//! the boot banner. What the C does after the console, from the memory map to the interrupts, is
-//! the next steps'.
+//! the boot banner, the memory ([`memory`]). What comes after it, the descriptor tables and the
+//! interrupts, is the next steps'.
 //!
 //! ## Deviations
-//! - [`init_x86_64`] stops where this step does. Not here yet, each said where the kernel reaches
-//!   it: the memory (N10.4.2: `bios_memmap`, `mem_cluster[]`, `pmap_bootstrap`, the EFI memory
-//!   map), the descriptor tables and `boot -d` (N10.4.3), `cpu_init_msrs`, `cpu_set_vendor`
-//!   (N10.4.5) and `i8254_startclock` (N10.4.8), which nothing before those steps asks for.
-//! - [`cpu_startup`] is a gap (N10.4.2), [`cpu_sysctl`] another (N10.4.14) and `amd64_iopl`, the
-//!   one operation of [`sysarch`], a third (N10.4.11).
-//! - The version is printed before the memory is ([`memory_gap`]), so that the boot says what it
-//!   is; `cpu_startup` prints it, as the C, once it runs.
+//! - What [`init_x86_64`] does not do yet is a visible gap where the C does it; the first, which
+//!   the C does before the console, are said after it. `cpu_set_vendor`, `cpu_init_msrs` and
+//!   `cpu_init_extents`, which gives the clusters to the extent of the machine's addresses
+//!   (N10.4.5); `i8254_startclock` (N10.4.8); the bounce buffer of a crash dump, taken from the
+//!   memory under 4 GB when there is more (N10.4.10); the descriptor tables, `cpu_init_idt` and
+//!   `ddb_init` (N10.4.3); `fpuinit` (N10.4.6); `intr_default_setup`, `softintr_init` and the first
+//!   `intr_enable` (N10.4.7).
+//! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode and `cpu_tsx_disable` N10.4.5's, its
+//!   pages for user mode's page tables N10.4.3's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
+//!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
+//! - `early_pte_pages`, the three pages that the C keeps at `first_avail` for efifb's first mapping
+//!   of the screen, are not kept: they are free memory. The console on the firmware's screen, which
+//!   maps it in `cninit`, before [`memory`], takes its own (N10.6.2).
+//! - A boot(8) that passes no memory map is a panic. What a map gives is `base::memmap`'s to say.
+//! - The EFI memory map is copied first, before the kernel takes a page of the memory, into a static
+//!   here; the C's copy is after `pmap_bootstrap`, in the pages after its tables. So the copy does
+//!   not depend on where the loader's heap, which has the map, ends. One that is longer than the
+//!   static is not kept, and that is said. The firmware's run-time services, `efi_machdep.c`, which
+//!   read it, are not ported.
 //! - The message buffer is a static of `kernel::base::log`, as on arm64: what `init_x86_64` prints
-//!   before its console is in `dmesg(8)`, lost in the C.
-//! - A `BOOTARG_BOOTSR` is wiped by its own length, whatever it is, where the C wipes the size it
-//!   expects.
+//!   before `cpu_startup` is in `dmesg(8)` too.
+//! - A `BOOTARG_BOOTSR` is wiped by its own length, whatever it is.
 //! - wsdisplay(4)'s console, the first of the C's `constab[]`, arrives with its drivers: on a
 //!   machine whose loader chose the screen (`tty pc0`) there is no console yet, and what the
 //!   kernel prints is in the message buffer alone.
-//! - The records of the disks, the memory map, the checksum's length, the MAC address, the EFI
-//!   tables and the microcode are left in `hal`'s copy of the list for the step that reads them.
+//! - The records of the disks, the checksum's length, the MAC address, the EFI tables and the
+//!   microcode are left in `hal`'s copy of the list for the step that reads them.
 //!
 //! ## Redesign
 //! - LZ's `init_x86_64` took a `BootInfo` that two loaders' readers filled. There is one loader:
@@ -162,22 +172,36 @@
 //!   `base::panic`).
 //! - `consinit`, empty in the C because `init_x86_64` has run `cninit`, is empty here too; LZ's
 //!   attached COM1 without asking the loader.
+//! - `mem_clusters[]` is a value of `base::memmap`, made by [`memory`], which gives the pmap and
+//!   `uvm` their parts of it; LZ and the C keep a global that several functions edit.
 
 use core::sync::atomic::Ordering;
 
-use hal::arch::current::param::{MACHINE, USPACE};
+use hal::arch::current::param::{KERNBASE, KERNTEXTOFF, MACHINE, USPACE};
+use hal::arch::current::pmap::layout::DIRECT_MAP_SIZE;
+use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use hal::boot::{LoaderArgs, Zone};
+use hal::cpu::intr::IPL_NONE;
+use hal::ds::pin::pin_static;
+use hal::sync::mutex::Mutexed;
+use hal::vm::param::{atop, ptoa};
+use hal::vm::pmap::{BootstrapParams, growkernel};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
-use sysdefs::base::types::Paddr;
-use sysdefs::dev::biosvar::{BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BiosBootduid, BiosDdb};
+use sysdefs::base::syslimits::ARG_MAX as NCARGS;
+use sysdefs::base::types::{Paddr, Vaddr};
+use sysdefs::dev::biosvar::{
+    BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_EFIINFO, BOOTARG_MEMMAP, BiosBootduid,
+    BiosDdb, BiosEfiinfo, BiosMemmap,
+};
 use sysdefs::proc::amd64::AMD64_IOPL;
-use sysdefs::proc::reboot::RB_KDB;
+use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use crate::assert::kpanic;
 use crate::base::bootinfo::BootArgs;
 use crate::base::log::initmsgbuf;
+use crate::base::memmap::{MemMap, VM_PHYSSEG_MAX};
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
@@ -187,14 +211,27 @@ use crate::dev::amd64::cpu;
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::set_bootduid;
 use crate::dev::ic::com::{com_constab, comcons_set};
-use crate::dev::pio::port_space_take;
+use crate::dev::pio::{mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
+use crate::fs::bio::bufinit;
+use crate::kern::PROC0;
+use crate::sched::{CPUTYP_L, CPUTYP_SMT, SCHED_BLOCKCPU};
 use crate::vm::init::VmMachine;
-use crate::vm::page::{SegPolicy, SegStrat, uvm_setpagesize};
+use crate::vm::km::{
+    KvMap, install_submap, kernel_map, kernel_map_min, prealloc_lowmem_ptps, uvm_km_suballoc,
+};
+use crate::vm::map::VM_MAP_PAGEABLE;
+use crate::vm::page::{PHYSMEM, SegPolicy, SegStrat, physload, uvm_setpagesize};
+use crate::vm::pmap::{pmap_bootstrap, pmap_postinit};
 use crate::vm::types::UvmConstraintRange;
 
-/// `VM_PHYSSEG_MAX`: how many segments of physical memory there may be.
-const VM_PHYSSEG_MAX: usize = 16;
+/// `USRIOSIZE`: the pages of the map user memory is wired through for physio.
+const USRIOSIZE: usize = 300;
+/// `VM_PHYS_SIZE`: the bytes of that map (`phys_map`).
+const VM_PHYS_SIZE: usize = USRIOSIZE * PAGE_SIZE;
+
+/// The page tables of the first 2 MB: one page for each level below the first.
+const LOWMEM_PTPS: u64 = 3 * PAGE_SIZE as u64;
 
 /// `isa_constraint`: what an ISA device reaches, 16 MB.
 static ISA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
@@ -238,8 +275,9 @@ pub fn cpu_sysctl(_name: &[i32], _req: &mut SysctlReq<'_>) -> Result<(), Errno> 
     Err(unported!("amd64 gap N10.4.14: cpu_sysctl, machdep.*"))
 }
 
-/// `init_x86_64(first_avail)`: the machine from the loader's hand-over to a kernel that prints:
-/// the boot CPU's record, the message buffer, the ports, the loader's arguments, the console.
+/// `init_x86_64(first_avail)`: the machine from the loader's hand-over to a kernel with memory:
+/// the boot CPU's record, the message buffer, the ports, the loader's arguments, the console, the
+/// memory map, the pmap.
 /// `base::init` calls it once, on the boot CPU, before anything else of the kernel's runs; only
 /// the boot has a [`LoaderArgs`], which this consumes. The error, as arm64's, is what a
 /// `panic(9)` before the console would say; this one has none, since the C's two are the
@@ -276,6 +314,16 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     printf(format_args!(
         "bsd: booted on {MACHINE} by boot(8) efiboot\n"
     ));
+    // The C's are before the console: said here, where they can be read.
+    let _ = unported!("amd64 gap N10.4.5: cpu_set_vendor and cpu_init_msrs");
+    let _ = unported!("amd64 gap N10.4.8: i8254_startclock");
+
+    memory(&args);
+
+    let _ = unported!("amd64 gap N10.4.3: the GDT, the IDT, cpu_init_idt and ddb_init");
+    let _ = unported!("amd64 gap N10.4.7: intr_default_setup, softintr_init, intr_enable");
+    let _ = unported!("amd64 gap N10.4.6: fpuinit");
+
     if BOOTHOWTO.load(Ordering::Relaxed) & RB_KDB != 0 {
         crate::ddb::machine::db_enter();
     }
@@ -310,27 +358,187 @@ fn getbootinfo(args: &LoaderArgs) {
                 let (at, len) = q.softraid_place();
                 args.wipe_args(at, len);
             }
-            // BOOTARG_CONSDEV is above. BOOTARG_MEMMAP, _DISKINFO, _CKSUMLEN, _BOOTMAC, _EFIINFO
-            // and _UCODE stay in the list for the step that reads each; BOOTARG_APMINFO and
-            // _PCIINFO are i386's.
+            // BOOTARG_CONSDEV is above, BOOTARG_MEMMAP is `memory`'s. BOOTARG_DISKINFO, _CKSUMLEN,
+            // _BOOTMAC, _EFIINFO and _UCODE stay in the list for the step that reads each;
+            // BOOTARG_APMINFO and _PCIINFO are i386's.
             _ => {}
         }
     }
 }
 
-/// Where this boot ends: the virtual memory system has no memory yet. It stands before
-/// `main`'s `uvm_init()` and goes with N10.4.2, which gives it some.
-pub fn memory_gap() {
-    printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
-    kpanic(format_args!(
-        "amd64 gap N10.4.2: the memory map and pmap_bootstrap"
-    ));
+/// The memory: boot(8)'s map to the clusters (`base::memmap`), the kernel's address space, the
+/// pages `uvm` is given.
+fn memory(args: &LoaderArgs) {
+    let read = |at: usize, dst: &mut [u8]| args.arg_list(at, dst);
+    let list = BootArgs::new(&read);
+
+    let Some(map) = list.last(BOOTARG_MEMMAP) else {
+        kpanic(format_args!("init_x86_64: boot(8) passed no memory map"));
+    };
+    let clusters = MemMap {
+        get: &|i| list.get_nth::<BiosMemmap>(&map, i),
+        conventional_kb: args.conventional_kb(),
+        reach: DIRECT_MAP_SIZE as u64,
+    }
+    .clusters();
+    if clusters.lost() != 0 {
+        printf(format_args!(
+            "init_x86_64: more than {VM_PHYSSEG_MAX} ranges of memory, {}KB not used\n",
+            clusters.lost() / 1024
+        ));
+    }
+
+    // Relocate the EFI memory map, whose pages may be uvm's soon.
+    if let Some(info) = list
+        .last(BOOTARG_EFIINFO)
+        .and_then(|q| list.get::<BiosEfiinfo>(&q))
+    {
+        keep_efi_mmap(args, &info);
+    }
+
+    // Call pmap initialization to make the kernel's address space: before the pages are loaded
+    // into the VM system.
+    let first_avail = args.first_avail();
+    let free_end = clusters
+        .end_from(first_avail.as_usize() as u64)
+        .unwrap_or(0);
+    let (first_avail, _) = pmap_bootstrap(&BootstrapParams {
+        direct_base: args.direct_base(),
+        direct_end: Vaddr::new(args.direct_base().as_usize() + clusters.end() as usize),
+        first_avail,
+        free_end: Paddr::new(free_end as usize),
+        image: Some(args.image()),
+    });
+
+    // Allocate these out of the 640KB base memory.
+    match clusters.low(LOWMEM_PTPS) {
+        Some(pa) => prealloc_lowmem_ptps(Paddr::new(pa as usize)),
+        None => printf(format_args!(
+            "init_x86_64: no memory below 640KB for the other processors' page tables\n"
+        )),
+    }
+
+    let _ = unported!("amd64 gap N10.4.5: cpu_init_extents");
+
+    // Load the clusters above the kernel, then the memory between the "hole" and the kernel.
+    let kernel = (KERNTEXTOFF - KERNBASE) as u64;
+    let (load, physmem) = clusters.to_load(kernel, first_avail.as_usize() as u64);
+    PHYSMEM.fetch_add(physmem as usize, Ordering::Relaxed);
+    for r in load.all() {
+        physload(atop(r.start as usize), atop(r.end as usize));
+    }
+    if load.all().is_empty() {
+        kpanic(format_args!("init_x86_64: can't find end of memory"));
+    }
+    // Memory over the 32-bit barrier: a dump needs a buffer under it.
+    if clusters.end() > u64::from(u32::MAX) {
+        let _ = unported!("amd64 gap N10.4.10: the crash dump's bounce buffer");
+    }
+
+    growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));
 }
 
-/// `cpu_startup()`: machine-dependent startup code, once the virtual memory system is up. `main`
-/// calls it once.
+/// The firmware's memory map (`mmap`), as `efi_machdep.c` reads it for the run-time services.
+struct EfiMmap {
+    /// The descriptors, in the first `len` bytes.
+    bytes: [u8; EFI_MMAP_MAX],
+    /// `mmap_size`, 0 when there is none.
+    len: usize,
+}
+
+/// Room for it: QEMU's has about 100 descriptors of 48 bytes.
+const EFI_MMAP_MAX: usize = 16 * 1024;
+
+/// The machine's, filled in place by the boot.
+static EFI_MMAP: Mutexed<EfiMmap> = Mutexed::new(
+    IPL_NONE,
+    EfiMmap {
+        bytes: [0; EFI_MMAP_MAX],
+        len: 0,
+    },
+);
+
+/// Copies the firmware's memory map out of the loader's memory, which is free memory of the map:
+/// before anything takes a page of it.
+fn keep_efi_mmap(args: &LoaderArgs, info: &BiosEfiinfo) {
+    let (start, size) = (info.mmap_start, info.mmap_size as usize);
+    if start == 0 || size == 0 {
+        return;
+    }
+    let mut map = EFI_MMAP.lock();
+    let kept = match map.bytes.get_mut(..size) {
+        Some(dst) => args.read_phys(start, dst).is_ok(),
+        None => false,
+    };
+    if kept {
+        map.len = size;
+    } else {
+        printf(format_args!(
+            "init_x86_64: EFI memory map of {size} bytes not relocated\n"
+        ));
+    }
+}
+
+/// `cpu_startup()`: machine-dependent startup code, once the virtual memory system is up: the
+/// system's name, the memory's sizes, the maps of exec and of physio, the buffer cache, `boot -c`.
+/// `main` calls it once.
 pub fn cpu_startup() {
-    kpanic(format_args!("amd64 gap N10.4.2: cpu_startup"));
+    // proc0.p_addr = proc0paddr and curpcb = &proc0.p_addr->u_pcb, which init_x86_64 does in the
+    // C: `hal`'s static u-area.
+    hal::cpu::thread::boot_uarea(pin_static(&PROC0));
+    pmap_postinit();
+
+    printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
+    let _ = unported!("amd64 gap N10.4.8: startclocks and rtcinit");
+
+    let physmem = ptoa(PHYSMEM.load(Ordering::Relaxed));
+    printf(format_args!(
+        "real mem = {physmem} ({}MB)\n",
+        physmem / 1024 / 1024
+    ));
+
+    // Allocate a submap for exec arguments. This map effectively limits the number of
+    // processes exec'ing at any time.
+    let mut minaddr = kernel_map_min().as_usize();
+    let mut submap = |size, flags| {
+        let mut maxaddr = 0;
+        uvm_km_suballoc(
+            kernel_map(),
+            &mut minaddr,
+            &mut maxaddr,
+            size,
+            flags,
+            false,
+            None,
+        )
+    };
+    install_submap(KvMap::Exec, submap(16 * NCARGS, VM_MAP_PAGEABLE));
+    // Allocate a submap for physio
+    install_submap(KvMap::Phys, submap(VM_PHYS_SIZE, 0));
+
+    let free = ptoa(UVMEXP.free.load(Ordering::Relaxed).max(0) as usize);
+    printf(format_args!(
+        "avail mem = {free} ({}MB)\n",
+        free / 1024 / 1024
+    ));
+
+    bufinit(PHYSMEM.load(Ordering::Relaxed));
+
+    SCHED_BLOCKCPU.store(CPUTYP_SMT | CPUTYP_L, Ordering::Relaxed);
+
+    if BOOTHOWTO.load(Ordering::Relaxed) & RB_CONFIG != 0 {
+        #[cfg(feature = "boot_config")]
+        crate::dev::autoconf::user_config();
+        #[cfg(not(feature = "boot_config"))]
+        printf(format_args!("kernel does not support -c; continuing..\n"));
+    }
+
+    // Safe for i/o port / memory space allocation to use malloc now.
+    mallocok();
+
+    let _ = unported!("amd64 gap N10.4.5: cpu_ucode_setup, cpu_ucode_apply and cpu_tsx_disable");
+    let _ = unported!("amd64 gap N10.4.3: enter_shared_special_pages and cpu_enter_pages");
+    // HIBERNATE: not configured.
 }
 
 /// `consinit()`: nothing, as in the C (`amd64/consinit.c:30-34`): [`init_x86_64`] has run

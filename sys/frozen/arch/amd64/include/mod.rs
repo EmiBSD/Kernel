@@ -64,5 +64,5 @@ pub use hal::arch::amd64::include::tcb;
 pub use hal::arch::amd64::include::timetc;
 pub mod trap;
 pub use hal::arch::amd64::include::tss;
-pub mod vmparam;
+pub use hal::arch::amd64::include::vmparam;
 /* </CODE> */

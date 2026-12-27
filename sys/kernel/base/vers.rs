@@ -97,8 +97,7 @@
 //!   that follows OpenBSD 8.0), which `cpu_startup` prints on a line of its own after
 //!   [`VERSION`]'s two, at boot only, so it is in `dmesg(8)`. It is in no string a sysctl
 //!   reports: `kern.ostype`, `kern.osrelease`, `kern.osversion`, `kern.version` and so
-//!   `uname(1)` are unchanged. arm64 prints it; amd64's `cpu_startup` is frozen until N10
-//!   (decision 44), which adds the same line there.
+//!   `uname(1)` are unchanged. Every machine prints it.
 
 /// The operating system's name; a macro so `concat!` can build the other strings from it.
 macro_rules! ost {
