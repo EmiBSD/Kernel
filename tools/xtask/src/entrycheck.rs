@@ -61,7 +61,7 @@
 //!   `#[cfg(not(target_os = "none"))]`, in no kernel image; that `main` may branch and name
 //!   `std`, and nothing more.
 //! - H7 (`hal-check`, R1): `Arrival`, `SyncTrap` and `IdRead` are named outside `sys/hal/` only
-//!   under `sys/entry/arch/` and in `sys/kernel/trap/`; the registration's names (`set_handler`,
+//!   under `sys/entry/arch/` and in `sys/kernel/trap/<machine>.rs`; the registration's names (`set_handler`,
 //!   `SyscallFn`, `HandlerInfo`, `abi_init`, `TrapHandler`) nowhere under `sys/`.
 //! - H8 (`hal-check`, R1 and R3): each `handle_el0_*` of `hal`'s `exception.S` holds exactly one
 //!   `bl entry_user_trap`; no `do_el0_sync`, `do_el0_error`, `arm_cpu_irq_el0`,
@@ -654,6 +654,13 @@ fn check_other_rs(path: &str, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
+/// Whether `path` is a machine's file of the kernel's door, which spends the trap's tokens.
+fn is_door_machine(path: &str) -> bool {
+    path.strip_prefix(DOOR_DIR)
+        .and_then(|f| f.strip_suffix(".rs"))
+        .is_some_and(|m| crate::halcheck::M1_MACHINES.contains(&m))
+}
+
 /// The `pub fn`s of `kernel::trap` (the files of [`DOOR_DIR`]), the only kernel functions
 /// `entry` may name (b). A `pub use` there, which would widen the door, is a finding, but for
 /// the root's `pub use <module>::*;` of a module of its own, whose functions are read here.
@@ -1182,7 +1189,7 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
                         if !in_hal
                             && TOKENS.contains(&w.as_str())
                             && !path.starts_with(TRAP_DIR)
-                            && !path.starts_with(DOOR_DIR) =>
+                            && !is_door_machine(path) =>
                     {
                         out.push(finding(
                             path,
@@ -2166,13 +2173,24 @@ mod tests {
 
     #[test]
     fn h7_the_tokens_and_the_registration() {
-        for path in ["sys/kernel/sig/x.rs", "sys/entry/boot.rs", "sys/entry/x.rs"] {
+        for path in [
+            "sys/kernel/sig/x.rs",
+            "sys/kernel/trap/mi.rs",
+            "sys/entry/boot.rs",
+            "sys/entry/x.rs",
+        ] {
             fails("H7", |t| {
                 t.entry(path.into())
                     .or_default()
                     .push_str("fn f(a: Arrival) {}\n");
             });
         }
+        let mut t = good();
+        t.insert(
+            "sys/kernel/trap/arm64.rs".into(),
+            "pub fn begin(a: Arrival) {}\n".into(),
+        );
+        assert_eq!(rules(&t), Vec::<String>::new());
         fails("H7", |t| {
             t.insert(
                 "sys/hal/syscall.rs".into(),

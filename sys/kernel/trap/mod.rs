@@ -17,10 +17,15 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `kernel::trap`, the kernel's door for a trap from user mode (decision 56): [`mi`] holds the
-//! door and the way back to user mode. Every item is `kernel::trap`'s own, by one path.
+//! `kernel::trap`, the kernel's door for a trap from user mode (decision 56): `mi.rs` holds
+//! what every machine's trap asks of the kernel and the way back to user mode, `<machine>.rs`
+//! what that machine's trap classes do. Every item is `kernel::trap`'s own, by one path.
 
+#[cfg(target_arch = "aarch64")]
+mod arm64;
 mod mi;
 
+#[cfg(target_arch = "aarch64")]
+pub use arm64::*;
 pub use mi::*;
 /* </CODE> */

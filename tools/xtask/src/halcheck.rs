@@ -37,10 +37,12 @@
 //! `machine`, `api` or `syscall`.
 //!
 //! Rule D3 keeps the kernel's shared code off the machines' names (N10.2): in `sys/kernel/`, only
-//! a machine's own directories (`{base,dev,ddb}/<machine>/`) name `arm64` or `amd64` in code, each
-//! its own; any other file says `machine`, the name each of the three parents gives the machine
-//! that is built. Outside the rule: the parents' declarations (`mod arm64;`, `self::arm64 as
-//! machine`) and `sysdefs::proc::machdep::<machine>`, a machine's constants in a crate of data.
+//! a machine's own directories (`{base,dev,ddb}/<machine>/`) and its file of the trap's door
+//! (`trap/<machine>.rs`) name `arm64` or `amd64` in code, each its own; any other file says
+//! `machine`, the name each of the three parents gives the machine that is built. Outside the
+//! rule: the parents' declarations (`mod arm64;`, `self::arm64 as machine`, and in
+//! `trap/mod.rs` `use arm64::*;`: the door's paths name no machine) and
+//! `sysdefs::proc::machdep::<machine>`, a machine's constants in a crate of data.
 //!
 //! The crate's API is safe and every site is proved, so over every `.rs` under `sys/hal/`:
 //!
@@ -618,16 +620,19 @@ pub(crate) fn check_dev_rules(rel: &str, src: &str) -> Vec<Finding> {
 const KERNEL_DIR: &str = "sys/kernel/";
 
 /// Rule D3: the machines, each the name of its directories.
-const M1_MACHINES: [&str; 2] = ["arm64", "amd64"];
+pub(crate) const M1_MACHINES: [&str; 2] = ["arm64", "amd64"];
 
 /// Rule D3: the groups of the kernel that have a directory for each machine.
 const M1_GROUPS: [&str; 3] = ["base", "dev", "ddb"];
 
+/// Rule D3: the group that has a file for each machine, whose root gives every item of it.
+const M1_DOOR: &str = "trap";
+
 /// Rule D3 over one file's text (`rel` is its path from the workspace root): the kernel's shared
 /// code names the machine by function. A machine's name in the code of a file under
 /// `sys/kernel/`, in whatever path or import, is a finding on its line, unless the file is in
-/// that machine's own directory, it is a parent's declaration (`mod arm64;`, `self::arm64 as
-/// machine`), or the path is `proc::machdep::<machine>`, `sysdefs`' constants of a machine.
+/// that machine's own directory or is its file of `trap/`, it is a parent's declaration (`mod
+/// arm64;`, `self::arm64 as machine`; `use arm64::*;` in `trap/`), or the path is `proc::machdep::<machine>`, `sysdefs`' constants of a machine.
 /// Comments and strings are not code.
 pub(crate) fn check_machine_name(rel: &str, src: &str) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -635,10 +640,20 @@ pub(crate) fn check_machine_name(rel: &str, src: &str) -> Vec<Finding> {
         return out;
     };
     let mut parts = inside.split('/');
-    let group = parts.next().filter(|g| M1_GROUPS.contains(g));
-    let below = group.and(parts.next());
+    let group = parts.next();
+    let door = group == Some(M1_DOOR);
+    let below = group
+        .filter(|g| door || M1_GROUPS.contains(g))
+        .and(parts.next())
+        .map(|d| {
+            if door {
+                d.strip_suffix(".rs").unwrap_or(d)
+            } else {
+                d
+            }
+        });
     let own = below.filter(|d| M1_MACHINES.contains(d));
-    let parent = below == Some("mod.rs");
+    let parent = below == Some(if door { "mod" } else { "mod.rs" });
 
     let lexed = lex_pos(src);
     let toks = &lexed.toks;
@@ -661,7 +676,14 @@ pub(crate) fn check_machine_name(rel: &str, src: &str) -> Vec<Finding> {
         }
         let declared = parent
             && ((ident(i.checked_sub(1)) == Some("mod") && punct(Some(i + 1), ';'))
-                || (ident(before(i)) == Some("self")
+                || (door
+                    && ident(i.checked_sub(1)) == Some("use")
+                    && [':', ':', '*', ';']
+                        .iter()
+                        .enumerate()
+                        .all(|(n, &c)| punct(Some(i + 1 + n), c)))
+                || (!door
+                    && ident(before(i)) == Some("self")
                     && ident(Some(i + 1)) == Some("as")
                     && ident(Some(i + 2)) == Some("machine")));
         let constants = before(i)
@@ -897,6 +919,21 @@ mod tests {
             assert_eq!(lines(&format!("sys/kernel/{group}/amd64/x.rs"), own), [1]);
         }
         assert_eq!(lines("sys/kernel/vm/arm64/x.rs", own), [1]);
+
+        // The trap's door: a file for each machine, given whole by the root.
+        let decl = "mod arm64;\nmod mi;\npub use arm64::*;\npub use mi::*;\n";
+        assert!(lines("sys/kernel/trap/mod.rs", decl).is_empty());
+        assert!(lines("sys/kernel/trap/arm64.rs", own).is_empty());
+        assert_eq!(lines("sys/kernel/trap/amd64.rs", own), [1]);
+        assert_eq!(lines("sys/kernel/trap/mi.rs", own), [1]);
+        for bad in [
+            "pub use self::arm64 as machine;\n",
+            "pub use arm64::begin;\n",
+            "pub use arm64::{begin};\n",
+        ] {
+            assert_eq!(lines("sys/kernel/trap/mod.rs", bad), [1], "{bad}");
+        }
+        assert_eq!(lines("sys/kernel/dev/mod.rs", "pub use arm64::*;\n"), [1]);
     }
 
     #[test]
