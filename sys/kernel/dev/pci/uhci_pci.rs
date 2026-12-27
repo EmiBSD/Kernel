@@ -265,7 +265,7 @@ pub fn uhci_pci_attach(dev: &DevRef, psc: &UhciPci, pa: &PciArgs) {
     let tag = pa.tag;
 
     // Map I/O registers
-    let Ok((regs, _size)) = uhci_pci_map(pa) else {
+    let Ok((regs, _base)) = uhci_pci_map(pa) else {
         printf(format_args!(": can't map i/o space\n"));
         return;
     };
@@ -342,17 +342,18 @@ pub fn uhci_pci_attach(dev: &DevRef, psc: &UhciPci, pa: &PciArgs) {
     drop(s);
 }
 
-/// `pci_mapreg_map(pa, PCI_CBIO, PCI_MAPREG_TYPE_IO, 0, ..)`: the registers and their size.
+/// `pci_mapreg_map(pa, PCI_CBIO, PCI_MAPREG_TYPE_IO, 0, ..)`: the registers, wherever the host
+/// has its I/O space, and the BAR's base.
 fn uhci_pci_map(
     pa: &PciArgs,
 ) -> Result<
     (
-        hal::dev::mmio::Mmio<crate::dev::usb::uhcivar::UhciRegs>,
+        hal::dev::regs::BusRegs<crate::dev::usb::uhcivar::UhciRegs>,
         u64,
     ),
     Errno,
 > {
-    crate::dev::pci::pci_map::pci_mapreg_map(
+    crate::dev::pci::pci_map::pci_mapreg_map_regs(
         pa,
         PCI_CBIO,
         crate::dev::pci::pcireg::PCI_MAPREG_TYPE_IO,

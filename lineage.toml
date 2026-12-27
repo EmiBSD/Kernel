@@ -11353,7 +11353,7 @@ rust = "sys/kernel/dev/pci/uhci_pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/uhci_pci.rs"]
 status = "redesigned"
-notes = "N7.10a.u: uhci(4) at pci in the kernel, replacing bsd's: the softc a native Driver's (UhciPci) with the core leaked once the I/O registers are mapped, the chipset, tag and USB revision set once, the interrupt's cookie under a lock and the handler given the softc's counted handle; config_defer's attach makes the bus (uhci_init); LZ's double-disestablish fix carried (OPENBSD_BUGS 176); 0 unsafe"
+notes = "N10.3.2: the registers are a BusRegs<UhciRegs>, from pci_mapreg_map_regs: ports on amd64, memory on arm64; N7.10a.u: uhci(4) at pci in the kernel, replacing bsd's: the softc a native Driver's (UhciPci) with the core leaked once the I/O registers are mapped, the chipset, tag and USB revision set once, the interrupt's cookie under a lock and the handler given the softc's counted handle; config_defer's attach makes the bus (uhci_init); LZ's double-disestablish fix carried (OPENBSD_BUGS 176); 0 unsafe"
 
 [[module.fn]]
 lz = "sys/dev/pci/uhci_pci.rs::UhciPciSoftc"
@@ -11952,7 +11952,7 @@ rust = "sys/kernel/dev/usb/uhcivar.rs"
 crate = "kernel"
 lz = ["sys/dev/usb/uhcivar.rs"]
 status = "redesigned"
-notes = "N7.10a.u: <dev/usb/uhcivar.h> in the kernel: the core (Uhci, leaked once by the front) with its descriptors, schedule, pipe table and interrupt list in one Mutexed at IPL_SOFTUSB (the C's splusb); the soft TDs and QHs typed indices (TdId, QhId) into two tables of DmaFrags whose links are the indices, with counted free lists filled with no lock held; 0 unsafe"
+notes = "N10.3.2: the registers are a BusRegs<UhciRegs>, from pci_mapreg_map_regs: ports on amd64, memory on arm64; N7.10a.u: <dev/usb/uhcivar.h> in the kernel: the core (Uhci, leaked once by the front) with its descriptors, schedule, pipe table and interrupt list in one Mutexed at IPL_SOFTUSB (the C's splusb); the soft TDs and QHs typed indices (TdId, QhId) into two tables of DmaFrags whose links are the indices, with counted free lists filled with no lock held; 0 unsafe"
 
 [[module.fn]]
 lz = "sys/dev/usb/uhcivar.rs::UhciXfer"
