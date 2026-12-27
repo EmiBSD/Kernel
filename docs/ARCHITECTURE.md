@@ -435,7 +435,7 @@ missing; decision 47 records what went with it. The pieces now:
   base set and the release tarball carry no ABI file (decision 47).
 - **The release tarball's interface files.** Besides the kernels and the loader, `dist-arm64` packs `MANUAL.toml` (`cargo xtask manual`: drivers, system calls native, legacy and absent, and the pages not true here, generated from the tree and from the release kernel's own boot log), `include/` (`cargo xtask include`: the C headers OpenBSD's `include/Makefile` installs from `sys/`, the pin's text, which `sysdefs` is held to, below) and `kabi/` (`cargo xtask kabi`); all are covered by the tarball's `SHA256`.
 - **The one change to the pin's text** (N9.0.9, decision 74). `sys/syscall.h` gets, after that text, a `#define _NOSYS_<name> <number>` line for each `SYS_` name it defines whose call the kernel answers with `SIGSYS`; `SYS_<name>` stays, since libc needs the number. The lines come from the function that writes `MANUAL.toml`'s `absent` list, so the two cannot disagree, and none matches `#define SYS_<name> <number>`, which Userland reads. A retired or never assigned slot has no `SYS_` name and no line.
-- **`kabi`** (N9.0.9). `sysdefs`' own `.rs` files, licence and code zones as they are, without test zones and `base/reftest.rs`, under a generated `Cargo.toml` named `kabi` with no dependency: one source, not a second crate written by a generator. It therefore holds what `sysdefs` holds: constants, `#[repr(C)]` types, `AbiPod`, the function twins of C's macros, and a user pointer as a `u64`. `check/arm64.rs` goes with it, so a build for arm64 asserts the headers' values and layouts again. `dist-arm64` runs `abi-headers --check` before the boot check, checks a copy of `kabi/` with cargo and records the check's counts and `differs` rows in `BUILDINFO`.
+- **`kabi`** (N9.0.9). `sysdefs`' own `.rs` files, licence and code zones as they are, without test zones and `base/reftest.rs`, under a generated `Cargo.toml` named `kabi` with no dependency: one source, not a second crate written by a generator. It therefore holds what `sysdefs` holds: constants, `#[repr(C)]` types, `AbiPod`, the function twins of C's macros, and a user pointer as a `u64`. `check/arm64.rs` and `check/amd64.rs` go with it, so a build asserts the values and layouts of its machine's headers again. `dist-arm64` runs `abi-headers --check` before the boot check, checks a copy of `kabi/` with cargo and records the check's counts and `differs` rows in `BUILDINFO`.
 
 ### sysdefs against the C headers (N9.0.6)
 
@@ -444,21 +444,28 @@ header text is OpenBSD's own, kept, and each definition here is proved equal to 
 
 - a module of `sysdefs` has one `c_abi!` block (`sys/lib/sysdefs/base/cabi.rs`, which describes
   the rows): the C name of each type, and of whatever else is not spelled as in C;
-- `cargo xtask abi-headers --arch arm64` (`just abi-headers`) copies the headers as
-  `cargo xtask include` does, writes one C file per module, a `const` object per question, has
-  DevTools' clang compile it for `aarch64-unknown-openbsd` to LLVM's text (nothing is run), and
-  writes the answers to `sys/lib/sysdefs/check/arm64.rs`;
+- `cargo xtask abi-headers --arch arm64|amd64` (`just abi-headers` runs both) copies that
+  machine's headers as `cargo xtask include` does, writes one C file per module, a `const` object
+  per question, has DevTools' clang compile it for the machine's OpenBSD to LLVM's text (nothing is
+  run), and writes the answers to `sys/lib/sysdefs/check/<arch>.rs`;
 - that file is tracked, and its `const` assertions are part of `sysdefs`: a wrong value, size,
-  alignment, offset or sign stops every build for an AArch64 target, the unit tests' on an Apple
-  silicon host included, with no C compiler needed;
-- `just check-headers` (in `check` and `ci`) asks clang again and fails when the file is not what
-  the headers say. A public item with no binding, one the command does not read, or a row that
+  alignment, offset or sign stops every build for its machine, the unit tests' on a host
+  of that machine included, with no C compiler needed;
+- `just check-headers` (in `check` and `ci`) asks clang again, for both machines, and fails when a file
+  is not what the headers say. A public item with no binding, one the command does not read, or a row that
   names nothing, stops both.
+
+The rows are one set for both machines (N10.1). What one machine alone has is read from the source: a
+module whose `Upstream:` lines name only that machine's `include/` (`dev/biosvar.rs`,
+`proc/amd64.rs`), a constant in a module of the machine's name (`amd64::CPU_BIOS`), and a row
+`amd64 after "sys/time.h";` for a header that includes less on one of them. Plain `char` is unsigned
+on arm64 and signed on amd64, while a byte of ours is one type: on amd64 a member of plain `char`
+takes a byte of either sign, and the run counts those members. Nothing else is looser there.
 
 A name that a module of `sysdefs` binds has one definition on our side too (N9.0.10b). `REQUIRED` in
 `tools/xtask/src/abiheaders.rs` lists the headers the modules bind names of; the command fails when
-one of them is not bound, when a bound one is not listed, and when `sys/kernel/`, `sys/hal/` (amd64's half apart, until N10), `sys/abi/`
-or `sys/entry/` defines again, outside test code, a constant or a type that a module binds outside
+one of them is not bound, when a bound one is not listed, and when `sys/kernel/`, `sys/hal/` (each machine's directory in that machine's run),
+`sys/abi/` or `sys/entry/` defines again, outside test code, a constant or a type that a module binds outside
 `_KERNEL`. Since N9.0.11 it also fails when one of them defines a constant that a listed header shows
 a program and that no module binds: clang's preprocessed text of each module's headers, with its
 `#define` lines, gives the object-like macros that have a value and the enumerators. So a constant of

@@ -70,6 +70,21 @@
 //!   is one module of `sysdefs` that both link. The `as_bytes()` of each structure, an
 //!   `unsafe` view of its memory, is gone: `abi_pod!` proves that the fields tile each one, and
 //!   who writes or reads the bytes does it in its own crate.
+//! - N10.1: `c_abi!` binds every public item to its C name, and amd64's half of `crate::check`
+//!   holds its value or layout to the header's in every build for that machine.
+
+crate::c_abi! {
+    after "sys/types.h", "sys/param.h";
+    typedef bios_memmap_t = BiosMemmap;
+    typedef bios_diskinfo_t = BiosDiskinfo;
+    typedef bios_consdev_t = BiosConsdev;
+    typedef bios_bootmac_t = BiosBootmac;
+    typedef bios_ddb_t = BiosDdb;
+    typedef bios_bootduid_t = BiosBootduid;
+    typedef bios_bootsr_t = BiosBootsr;
+    typedef bios_efiinfo_t = BiosEfiinfo;
+    typedef bios_ucode_t = BiosUcode;
+}
 
 /// `BOOTARG_OFF`: some boxes put the APM data segment in the 2nd page.
 pub const BOOTARG_OFF: u64 = 4096 * 2;

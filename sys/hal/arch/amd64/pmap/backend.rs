@@ -226,7 +226,6 @@
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
-use super::super::include::param::PAGE_SIZE;
 use super::super::include::pte::{
     NBPD_L2, PG_M, PG_N, PG_NX, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
@@ -259,6 +258,7 @@ use crate::vm::pmap::{
     PhysPages, Pmap, PmapBackend, PmapRef, PmapStatistics, VmProt,
 };
 use sysdefs::base::errno::Errno;
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
 

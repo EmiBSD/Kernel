@@ -221,12 +221,12 @@
 //!                                          the release tarball (manual.rs)
 //! cargo xtask kabi --out DIR               sysdefs' own source without its tests, as the crate
 //!                                          `kabi`, for the release tarball (kabi.rs)
-//! cargo xtask abi-headers --arch arm64 [--check]
+//! cargo xtask abi-headers --arch arm64|amd64 [--check]
 //!                                          sysdefs' constants and types held to the pin's
 //!                                          C headers: DevTools' clang gives each value and
-//!                                          layout, and sys/lib/sysdefs/check/arm64.rs asserts
-//!                                          them in every build; --check only compares that
-//!                                          file; the modules with no `c_abi!` rows yet are
+//!                                          layout, and sys/lib/sysdefs/check/<arch>.rs asserts
+//!                                          them in that machine's builds; --check only compares
+//!                                          that file; the modules with no `c_abi!` rows yet are
 //!                                          named as not checked (abiheaders.rs)
 //! cargo xtask fsck-msdos --arch A          check the USB smokes' stick's FAT32 file system
 //!                                          with macOS's fsck_msdos -n (devices.rs)
@@ -294,7 +294,7 @@ const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz dri
                      bench [--arch A]... [--smp N] [--reps N] [--no-tcpbench] [--more-only] [--profile debug|release] | bench compare BEFORE AFTER | \
                      symbolize --arch A [--kernel K] | userland --arch A | devtools-hello --arch A --llvm DIR --rust DIR | devtools-native --arch A --llvm TAR --llvm-sha256 HEX --rust TAR --rust-sha256 HEX | comp --arch A [--jobs N] | ntfs-image OUT [--check] | \
                      e2fsck --arch A [--disk-set NAME] [--cat PATH=TEXT]... | fsck-msdos --arch A | \
-                     manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | kabi --out DIR | abi-headers --arch arm64 [--check] | \
+                     manual --arch arm64 --boot-log LOG --out FILE | include --arch arm64 --out DIR | kabi --out DIR | abi-headers --arch arm64|amd64 [--check] | \
                      nvme-root --arch A [--duid HEX] [--out FILE] [--root-dev DEV] | \
                      efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR] [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK] (--shared | --out FILE)>";
 

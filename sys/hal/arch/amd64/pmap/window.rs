@@ -138,13 +138,14 @@
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use super::super::include::param::{KERNBASE, PAGE_SIZE};
+use super::super::include::param::KERNBASE;
 use super::super::include::pte::{NBPD_L2, NBPD_L3, PG_FRAME, PG_RO, PG_RW, PG_V};
 use super::backend::Backend;
 use super::layout::{NPDPG, PMAP_PA_MASK};
 use super::tables::{frame, pg_crypt, pg_g_kern, pg_nx, table_from};
 use super::tlb::{invlpg, rcr3};
 use crate::vm::pmap::{PmapBackend, VmProt};
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::vm::mman::{PROT_EXEC, PROT_WRITE};
 

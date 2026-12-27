@@ -5521,16 +5521,19 @@ gen-syscalls:
 check-syscalls:
     {{xtask}} gen-syscalls --check
 
-# Regenerate sys/lib/sysdefs/check/arm64.rs: the pin's C headers' values and layouts, asked of
-# DevTools' clang for every name a `c_abi!` block of sysdefs binds, asserted in every build
+# Regenerate sys/lib/sysdefs/check/{arm64,amd64}.rs: the pin's C headers' values and layouts, asked
+# of DevTools' clang, once per machine, for every name a `c_abi!` block of sysdefs binds, each
+# asserted in every build of sysdefs for its machine
 # (docs/ARCHITECTURE.md, "sysdefs against the C headers"). Rerun after changing a binding, a bound
-# module's items or the OpenBSD pin; then `just build` evaluates it.
+# module's items or the OpenBSD pin; then a build evaluates them.
 abi-headers:
     {{xtask}} abi-headers --arch arm64
+    {{xtask}} abi-headers --arch amd64
 
-# the same, writing nothing: that file is what the headers say; names the modules not bound yet
+# the same, writing nothing: those files are what the headers say; names the modules not bound yet
 check-headers:
     {{xtask}} abi-headers --arch arm64 --check
+    {{xtask}} abi-headers --arch amd64 --check
 
 # the LandingZone commits after the pin and the native modules they touch (no fetch)
 drift:
@@ -5742,6 +5745,7 @@ _dist-arm64: dist-clean-tree _makefs-arm64 build-release-arm64 build-init-arm64 
     rm -rf target/smoke/dist
     mkdir -p target/smoke/dist
     {{xtask}} abi-headers --arch arm64 --check | tee target/smoke/dist/abi.log
+    {{xtask}} abi-headers --arch amd64 --check # kabi/ carries its file too
     EMIBSD_RUN_DIR=target/smoke/dist {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/release/bsd --root init --expect-root --until-seen \
         --expect "bsd: booted on arm64" --expect "abi: 331 syscalls, 206 native" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "Arica" --expect "init: hello from user mode" --expect "init: EmiBSD 8.0" --expect "init: processes ok" \

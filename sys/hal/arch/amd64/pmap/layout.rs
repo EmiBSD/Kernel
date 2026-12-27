@@ -165,7 +165,6 @@
 //!   `const fn` of the protection and the machine's `pg_nx`/`pg_xo`; `pl_pi` (the index inside
 //!   one table, the C's `pl1_pi`..`pl4_pi` by level) comes from the C file.
 
-use super::super::include::param::{PAGE_MASK, PAGE_SIZE};
 use super::super::include::pte::{
     L1_FRAME, L1_MASK, L1_SHIFT, L2_FRAME, L2_MASK, L2_SHIFT, L3_FRAME, L3_MASK, L3_SHIFT,
     L4_FRAME, L4_MASK, L4_SHIFT, NBPD_L1, NBPD_L2, NBPD_L3, NBPD_L4, PG_AVAIL1, PG_AVAIL2, PG_RO,
@@ -173,6 +172,7 @@ use super::super::include::pte::{
 };
 use super::super::include::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use crate::vm::pmap::{PG_PMAP2, PMAP_MD0, PMAP_MD1, VmProt};
+use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 
 /// `VA_SIGN_MASK`: the sign-extension bits of a canonical address.
 pub const VA_SIGN_MASK: usize = 0xffff_0000_0000_0000;

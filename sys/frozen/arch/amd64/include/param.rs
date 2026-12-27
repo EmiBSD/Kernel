@@ -66,12 +66,14 @@
 //! ## Redesign
 //! - `PAGE_SHIFT`, `PAGE_SIZE`, `PAGE_MASK` and `KERNBASE` moved into `hal`
 //!   (`sys/hal/arch/amd64/include/param.rs`, N3.1: `hal`'s page arithmetic and pmap read them
-//!   there) and are re-exported here, where the `MachineParam` implementation stays.
+//!   there) and are re-exported here, where the `MachineParam` implementation stays. The page
+//!   geometry is `sysdefs::base::param`'s since N10.1.
 
 use super::_types::{_ALIGNBYTES, _MAX_PAGE_SHIFT, _STACKALIGNBYTES, _aligned_pointer};
 use crate::machine::MachineParam;
 
-pub use hal::arch::amd64::include::param::{KERNBASE, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
+pub use hal::arch::amd64::include::param::KERNBASE;
+pub use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
 
 /// `MACHINE`: the OpenBSD machine name.
 pub const MACHINE: &str = "amd64";
