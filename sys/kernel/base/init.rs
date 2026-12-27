@@ -147,11 +147,13 @@ use crate::base::prf::{KernPrintf, Str, printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::task::taskq_init;
 use crate::ddb::machine::KernDebugger;
-use crate::dev::autoconf::{CONFIG_PENDING, config_init, config_process_deferred_mountroot};
+use crate::dev::autoconf::{
+    CONFIG_PENDING, KERN_CONFIG, config_init, config_process_deferred_mountroot, ioconf,
+};
 use crate::dev::consfile::consfile_attach;
 use crate::dev::device::Aux;
 use crate::dev::disk::disk_init;
-use crate::dev::machine::autoconf::{KERN_CONFIG, cpu_configure, diskconf, ioconf};
+use crate::dev::machine::autoconf::{cpu_configure, diskconf};
 use crate::dev::rnd::{arc4random, random_start};
 use crate::file::descrip::{fdinit, filedesc_init};
 use crate::file::event::{kqueue_init, kqueue_init_percpu};

@@ -148,7 +148,7 @@ there today is LZ's, or `bsd`'s before N9.15.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| amd64's `cpu_startup` still calls the deleted `crate::kern::subr_userconf::user_config` | `sys/arch/amd64/amd64/machdep.rs:1431` | decision 44: amd64 is not touched before N10; one line, its table's `user_config()` as arm64's (`kernel::dev::arm64::autoconf`) | N10 |
+| amd64's `cpu_startup` still calls the deleted `crate::kern::subr_userconf::user_config` | `sys/arch/amd64/amd64/machdep.rs:1431` | decision 44: amd64 is not touched before N10; one line, now `kernel::dev::autoconf::user_config`, one for every machine | N10 |
 
 ## The disk's legacy edge (N7.1d)
 

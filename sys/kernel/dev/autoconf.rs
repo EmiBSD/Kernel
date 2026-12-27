@@ -70,9 +70,10 @@
 //! parents include the bus, runs their probes and keeps the best; [`config_attach`] makes the
 //! node ([`config_make_softc`]: unit, name, the driver's softc), files it in `alldevs` and the
 //! driver's unit table, prints `"<name> at <parent>"` and calls the driver's attach. The
-//! machine starts it all with `config_rootfound("mainbus", ...)`. The machine's table, its
-//! `device_register` and what has not moved reach this module through [`ConfigGlue`]
-//! (`bridges.toml`).
+//! machine starts it all with `config_rootfound("mainbus", ...)`. The machine's table and the
+//! boot words reach this module through [`ConfigGlue`]: [`KernConfig`] in the kernel, whose
+//! tables are `kernel::dev::machine::ioconf`'s, as they are or as `boot -c` left them; a double
+//! in the tests.
 //!
 //! ## Deviations
 //! - `hotplug(4)` is in both GENERICs (`NHOTPLUG > 0`) but `dev/hotplug.c` is not ported:
@@ -89,8 +90,15 @@
 //! - A device deferred twice (`config_defer`, `config_mountroot`) is `panic(9)` in every
 //!   kernel, not only under `DIAGNOSTIC`: the queue's record is the node's slot, which holds
 //!   one function (a driver's bug in the C, which a non-`DIAGNOSTIC` kernel runs twice).
+//! - `boot -c` needs memory for its copy of the tables, which the C edits in place: without it
+//!   the prompt does not start, and says so.
 //!
 //! ## Redesign
+//! - `cfdata[]` is not written before autoconfiguration, as UKC does in the C (LZ: a
+//!   `StaticCell` handed out once by an `unsafe fn`): the machine's tables are constant and
+//!   [`user_config`] edits an owned copy, which it publishes once ([`EDITED`]). Without
+//!   `boot -c` nothing is copied.
+//! - `device_register` has no body in the C on arm64 or amd64; [`KernConfig`]'s is empty.
 //! - LZ's `alldevs` and the two deferred queues were `queue.rs` TAILQs of raw `Device`
 //!   pointers in statics made `Sync` by hand (`Devicelist`, `DeferredConfigQueue`), the
 //!   deferred records `malloc`ed (`DeferredConfig`); every walk dereferenced pointers whose
@@ -132,13 +140,22 @@ use sysdefs::proc::reboot::{RB_COCOVM, RB_UNHIBERNATE};
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::unported;
 use crate::base::prf::{Str, printf};
+use crate::base::reboot::BOOTHOWTO;
 use crate::dev::device::{
     AllLink, Aux, CD_COCOVM, CD_INDIRECT, CD_SKIPHIBERNATE, ConfigRow, DETACH_FORCE, DETACH_QUIET,
     DV_IFNET, DV_TAPE, DVACT_DEACTIVATE, DVACT_POWERDOWN, DVACT_QUIESCE, DVACT_RESUME,
-    DVACT_SUSPEND, DVACT_WAKEUP, DVF_ACTIVE, DeferFn, DeferLink, DevRef, Device, FSTATE_DNOTFOUND,
-    FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Ioconf, Match, MountrootLink,
-    UnitTable,
+    DVACT_SUSPEND, DVACT_WAKEUP, DVF_ACTIVE, DeferFn, DeferLink, DevRef, Device, DriverOps,
+    FSTATE_DNOTFOUND, FSTATE_DSTAR, FSTATE_FOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Ioconf,
+    Match, MountrootLink, UnitTable,
 };
+use crate::dev::disk::Nam2blk;
+use crate::dev::machine::conf::SWAPDEV;
+use crate::dev::machine::ioconf::IOCONF;
+use crate::dev::machine::mainbus::MAINBUS;
+#[cfg(feature = "boot_config")]
+use crate::dev::userconf::{self, IoconfEdit};
+use crate::fs::init::rootvp;
+use crate::kern::Kern;
 use sysdefs::base::errno::Errno;
 
 /// `msgs[]`: what `config_found` prints after a `cfprint_t` returns `QUIET`, `UNCONF` or
@@ -202,7 +219,7 @@ static GLUE: OnceStatic<&'static dyn ConfigGlue> = OnceStatic::new();
 
 /// The machine's `cfdata[]`, `cfroots[]` and `mainbus_cd`, its `device_register`, and the
 /// kernel state autoconfiguration reads (`boothowto`, `rootvp`): what `config(8)` and the
-/// machine give `subr_autoconf.c`. The machine's is `kernel::dev::<arch>::autoconf`'s, the
+/// machine give `subr_autoconf.c`. The kernel's is [`KernConfig`], the
 /// tests' a double.
 pub trait ConfigGlue: Sync {
     /// `cfdata[]`'s rows in use (the C's walks stop at the first free slot), lent to `f` for
@@ -220,7 +237,7 @@ pub trait ConfigGlue: Sync {
     fn root_mounted(&self) -> bool;
     /// `nam2blk[]`: the disk drivers' names and block majors (`findblkmajor`,
     /// `findblkname`); none for a machine without disks.
-    fn nam2blk(&self) -> &'static [crate::dev::disk::Nam2blk] {
+    fn nam2blk(&self) -> &'static [Nam2blk] {
         &[]
     }
     /// `swapdev` (`conf.c`): the machine's swap device, `NODEV` without one.
@@ -253,6 +270,61 @@ impl RowTable for Ioconf {
     }
 }
 
+/// The tables `boot -c` left, when the kernel was booted with it.
+static EDITED: OnceStatic<Ioconf> = OnceStatic::new();
+
+/// `ioconf.c`'s tables: `boot -c`'s once it has edited them, the machine's otherwise.
+pub fn ioconf() -> &'static Ioconf {
+    EDITED.get().unwrap_or(&IOCONF)
+}
+
+/// `user_config()`: `boot -c`'s `UKC>` prompt over a copy of the machine's tables, which are the
+/// kernel's from then on. The machine's `cpu_startup` calls it once, before anything has read
+/// [`ioconf`].
+#[cfg(feature = "boot_config")]
+pub fn user_config() {
+    let Some(mut t) = IoconfEdit::new(&IOCONF) else {
+        printf(format_args!("userconf: out of memory; continuing..\n"));
+        return;
+    };
+    userconf::user_config(&mut t);
+    let _ = EDITED.set(t.freeze());
+}
+
+/// The machine's side of `subr_autoconf.c`, for `config_init`.
+pub struct KernConfig;
+
+/// The one there is.
+pub static KERN_CONFIG: KernConfig = KernConfig;
+
+impl ConfigGlue for KernConfig {
+    fn with_rows(&self, f: &mut dyn FnMut(&dyn RowTable)) {
+        f(ioconf());
+    }
+    fn roots(&self) -> &'static [i16] {
+        ioconf().roots
+    }
+    fn mainbus(&self) -> &'static UnitTable {
+        MAINBUS.units()
+    }
+    fn device_register(&self, _dev: &DevRef, _aux: &Aux<'_>) {}
+    fn boothowto(&self) -> i32 {
+        BOOTHOWTO.load(Ordering::Relaxed)
+    }
+    fn root_mounted(&self) -> bool {
+        rootvp::<Kern>().is_some()
+    }
+    fn nam2blk(&self) -> &'static [Nam2blk] {
+        ioconf().nam2blk
+    }
+    fn swapdev(&self) -> i32 {
+        SWAPDEV
+    }
+    fn boothowto_or(&self, flags: i32) {
+        BOOTHOWTO.fetch_or(flags, Ordering::Relaxed);
+    }
+}
+
 /// The glue's table for one walk: `f`'s result.
 fn with_rows<R>(f: impl FnOnce(&dyn RowTable) -> R) -> R {
     let mut f = Some(f);
@@ -274,7 +346,7 @@ fn cstr(s: &[u8]) -> &[u8] {
 }
 
 /// The machine's `nam2blk[]` (`ConfigGlue::nam2blk`); none before the glue is registered.
-pub fn config_nam2blk() -> &'static [crate::dev::disk::Nam2blk] {
+pub fn config_nam2blk() -> &'static [Nam2blk] {
     GLUE.get().map_or(&[], |g| g.nam2blk())
 }
 
@@ -2060,6 +2132,40 @@ pub(crate) mod tests {
         autoconf_test_reset();
         assert!(s.root.units.is_empty(), "forgotten, not freed");
         assert!(alldevs_next(None).is_none());
+    }
+
+    /// A kernel booted without `-c` reads the machine's own tables, copied nowhere. The numbers
+    /// are those of arm64's tables, and so is `viornd`'s row below.
+    #[test]
+    fn the_tables_are_the_machine_s_until_boot_c_edits_them() {
+        assert!(core::ptr::eq(ioconf(), &IOCONF));
+        KERN_CONFIG.with_rows(&mut |t| {
+            assert_eq!(t.len(), IOCONF.cfdata.len());
+            assert_eq!(t.row(0).driver().name(), b"mainbus");
+        });
+        assert_eq!(KERN_CONFIG.roots(), [0, 11]);
+        assert_eq!(KERN_CONFIG.nam2blk().len(), 5);
+        assert_eq!(KERN_CONFIG.swapdev(), SWAPDEV);
+    }
+
+    /// `disable viornd` at the prompt: the frozen copy's row is disabled, the machine's is not.
+    #[cfg(feature = "boot_config")]
+    #[test]
+    fn an_edited_copy_leaves_the_machine_s_tables_alone() {
+        use crate::dev::device::{ConfigRow, FSTATE_DSTAR, FSTATE_STAR};
+        use crate::dev::userconf::UkcTables;
+
+        const VIORND: usize = 71;
+        let mut t = IoconfEdit::new(&IOCONF).unwrap();
+        assert_eq!(t.name(VIORND), b"viornd");
+        t.set_fstate(VIORND, FSTATE_DSTAR);
+        t.set_pdev_count(0, -1);
+        let edited = t.freeze();
+        assert_eq!(edited.cfdata.len(), IOCONF.cfdata.len());
+        assert_eq!(edited.cfdata[VIORND].fstate(), FSTATE_DSTAR);
+        assert_eq!(edited.pdevinit[0].count, -1);
+        assert_eq!(IOCONF.cfdata[VIORND].fstate(), FSTATE_STAR);
+        assert_eq!(IOCONF.pdevinit[0].count, 1);
     }
 }
 /* </TESTS> */

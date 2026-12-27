@@ -44189,7 +44189,7 @@ rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_autoconf.rs"]
 status = "redesigned"
-notes = "N9.1: Ioconf is a RowTable; the shim of bsd (LZ's names over a legacy header) went, and the ConfigGlue bridge with it: the trait stays for the tests' machines; N7.1a: autoconfiguration in the kernel crate: config_search/scan/rootsearch/found_sm/rootfound/attach/make_softc/detach/deactivate/defer/mountroot, the deferred queues, config_pending, config_detach_children, config_suspend[_all], config_activate_children, device_lookup, device_mainbus over DevRef nodes; alldevs and the two deferred queues hal::ds::pinlist::PinLists under TREE (a Mutexed<()> at IPL_NONE, never held across a driver's function), autoconf_attdet a Mutexed<i32> at IPL_HIGH slept on with sleep_nsec; a walk carries the next node's handle (unit table or the node's parked slot), the deferred record is the node's slot (no malloc); the machine's table, device_register, boothowto and rootvp through the ConfigGlue bridge; config_mountroot asks root_mounted (LZ's rootvp stub went); config_attach_by_hand for rdattach; hotplug and NMPATH gaps kept"
+notes = "N10.2: what the kernel gives autoconfiguration on every machine: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, empty in the C of arm64 and amd64); from sys/kernel/dev/arm64/autoconf.rs. N9.1: Ioconf is a RowTable; the shim of bsd (LZ's names over a legacy header) went, and the ConfigGlue bridge with it: the trait stays for the tests' machines; N7.1a: autoconfiguration in the kernel crate: config_search/scan/rootsearch/found_sm/rootfound/attach/make_softc/detach/deactivate/defer/mountroot, the deferred queues, config_pending, config_detach_children, config_suspend[_all], config_activate_children, device_lookup, device_mainbus over DevRef nodes; alldevs and the two deferred queues hal::ds::pinlist::PinLists under TREE (a Mutexed<()> at IPL_NONE, never held across a driver's function), autoconf_attdet a Mutexed<i32> at IPL_HIGH slept on with sleep_nsec; a walk carries the next node's handle (unit table or the node's parked slot), the deferred record is the node's slot (no malloc); the machine's table, device_register, boothowto and rootvp through the ConfigGlue bridge; config_mountroot asks root_mounted (LZ's rootvp stub went); config_attach_by_hand for rdattach; hotplug and NMPATH gaps kept"
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::DeferredConfig"
@@ -44234,7 +44234,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/kern/subr_autoconf.rs::rootvp"
-native = ["sys/kernel/dev/arm64/autoconf.rs::KernConfig::root_mounted"]
+native = ["KernConfig::root_mounted"]
 kind = "moved"
 
 [[module.fn]]
@@ -45151,11 +45151,11 @@ rust = "sys/kernel/dev/arm64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/autoconf.rs"]
 status = "redesigned"
-notes = "N9.1: what arm64 gives autoconfiguration: ioconf(), the machine's tables as they are or as boot -c left them (EDITED, an OnceStatic of the frozen copy), user_config(), and KernConfig, the ConfigGlue main gives config_init (nam2blk[], swapdev, boothowto, the root's units, device_register, which the C leaves empty on this machine). N9.12: cpu_configure and diskconf, which main calls here, with the interface the machine booted from (boot_interface over set_bootmac's address); under the feature qemu cpu_configure runs bus_dma's check over MAINBUS_DMA_TAG; unmap_startup stays reported"
+notes = "N10.2: ioconf(), user_config() and KernConfig, written here at N9.1, are in sys/kernel/dev/autoconf.rs, one for every machine. N9.12: cpu_configure and diskconf, which main calls here, with the interface the machine booted from (boot_interface over set_bootmac's address); under the feature qemu cpu_configure runs bus_dma's check over MAINBUS_DMA_TAG; unmap_startup stays reported"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/autoconf.rs::device_register"
-native = ["KernConfig::device_register"]
+native = ["sys/kernel/dev/autoconf.rs::KernConfig::device_register"]
 kind = "moved"
 
 [[module.fn]]
@@ -51041,7 +51041,7 @@ native = ["Userconf::locnamp_at", "Userconf::nlocs"]
 kind = "split"
 [[module.fn]]
 lz = "sys/kern/subr_userconf.rs::user_config"
-native = ["user_config", "sys/kernel/dev/arm64/autoconf.rs::user_config"]
+native = ["user_config", "sys/kernel/dev/autoconf.rs::user_config"]
 kind = "split"
 [[module.fn]]
 lz = "sys/kern/subr_userconf.rs::INT_MAX"
