@@ -60,14 +60,12 @@
 //! - LZ's `include/vmparam.rs` holds the whole header. The bounds of the user and kernel
 //!   address spaces moved here at N3.1 (decision 27's pattern): `hal`'s pmap refuses a user
 //!   mapping at or above `VM_MAXUSER_ADDRESS` (amd64's recursive slot 255 starts just above
-//!   it) and places the kernel's managed space by `VM_MIN/MAX_KERNEL_ADDRESS`. `bsd`'s file
-//!   keeps the user limits and the physical segment policy (`VM_PSTRAT_*` is `uvm_page`'s) and
-//!   re-exports these; `sys/machine/mod.rs` asserts that the two agree.
+//!   it) and places the kernel's managed space by `VM_MIN/MAX_KERNEL_ADDRESS`. The physical
+//!   segments' policy and the size of physio's map are `kernel::base::amd64::machdep`'s (N10.4.2).
 //! - N3.5 S1: the user layout and the default limits of `vmparam.h` (`USRSTACK`, `MAXTSIZ`,
 //!   `DFLDSIZ`, `MAXDSIZ`, `BRKSIZ`, `DFLSSIZ`, `MAXSSIZ`, `STACKGAP_RANDOM`,
 //!   `VM_MIN_STACK_ADDRESS`) are here too, for the kernel's map (`uvm_map_hint`, the brk
-//!   area) and its limits; `bsd`'s file keeps its own copies, and `sys/machine/mod.rs`
-//!   asserts at compile time that the two agree.
+//!   area) and its limits.
 
 use sysdefs::base::param::PAGE_SIZE;
 
@@ -116,6 +114,7 @@ mod tests {
             ("VM_MAX_ADDRESS", VM_MAX_ADDRESS as i64),
             ("VM_MIN_KERNEL_ADDRESS", VM_MIN_KERNEL_ADDRESS as i64),
             ("VM_MAX_KERNEL_ADDRESS", VM_MAX_KERNEL_ADDRESS as i64),
+            ("VM_MIN_STACK_ADDRESS", VM_MIN_STACK_ADDRESS as i64),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

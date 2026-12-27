@@ -197,7 +197,7 @@ pub(super) fn rcr3() -> u64 {
 pub(super) fn lcr3(pm: &Pmap) {
     let root = pm.md.root();
     // SAFETY: `root` is the root of a pmap (PmapMd's invariant: the PML4 `pmap_bootstrap`
-    // adopted from the boot loader, which maps the running kernel, or one `create` built and
+    // adopted from `start.S`, which maps the running kernel, or one `create` built and
     // filled with the kernel pmap's whole upper half, the slots of `kernel_map`, the direct
     // map and the image; the root is set before the pmap is shared and freed only with the
     // pmap, which is not loaded anywhere then). The kernel's code, stack and data stay mapped

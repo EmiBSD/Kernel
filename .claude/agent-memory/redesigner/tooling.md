@@ -1028,3 +1028,8 @@ metadata:
 - (N10.4.1) efiboot on com0 loses characters typed at once, since the firmware's terminal polls the same port: type amd64's boot line by its echo. A smoke that fails once in six at `boot> b` is this, not the kernel.
 - (N10.4.1) `db_printf` wraps at 80 columns, as the C: a panic's text that a smoke expects must fit in one line with `panic: ` before it.
 - (N10.4.1) Before writing a machine's `#[repr(C)]` structure in `hal`, look in `sysdefs` for it: `just check-headers` refuses the second definition, and it is not among the checks of a commit.
+- (N10.4.2) The pre-commit hook runs before the whole Bash call: put `git commit` in a call of its own, after the edits and the `git add`, or it judges the tree as it was.
+- (N10.4.2) A `use` that only a gated function needs is `unused_imports` on the other machine, and only the other machine's clippy says so: gate the `use` as the function, and run `EMIBSD_ARCHS=amd64,arm64 just clippy` before the last commit.
+- (N10.4.2) A recipe's CPU count is the variable `smp`: `just smp="--smp 2 --memory 6G" smoke-amd64-bringup` boots the same expectations with more memory, with no new recipe.
+- (N10.4.2) `unsafe-report`'s row `arch/amd64` is the boot loader (`sys/boot/amd64`); amd64's `hal` is in the row `hal`. Read the row's files before a trailer names it.
+- (N10.4.2) The bug register is private: write a deviation as our rule ("ranges that overlap are used once") with its number from the first draft; a branch cleaned afterwards costs as much as a slice.

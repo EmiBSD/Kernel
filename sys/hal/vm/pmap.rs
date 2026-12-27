@@ -185,7 +185,7 @@
 //!   `uvm_pagefree`, `PHYS_TO_VM_PAGE`, `uvm_page_physsteal`. `pmap_steal_memory` reads the
 //!   kernel pmap's, so no other provider can be handed in.
 //! - `pmap_bootstrap`'s inputs, which machdep wrote into the pmap's statics (`PMAP_DIRECT_*`,
-//!   `PMAP_KERNEL_IMAGE_*`, `EFER.NXE` read inside the pmap), are a [`BootstrapParams`]; its
+//!   `PMAP_KERNEL_IMAGE_*`), are a [`BootstrapParams`]; its
 //!   answers (amd64 the first free page, arm64 the first free kernel address) are both in
 //!   [`Bootstrapped`], with the token.
 //! - `pmap_virtual_space(&start, &end)` returns the pair; `pmap_steal_memory(size, &start,
@@ -832,6 +832,11 @@ pub trait PhysPages: Sync {
     /// it is up, not zeroed; `None` when there are none. Panics once `page_init_done` (as the
     /// C does).
     fn steal(&self, npg: usize) -> Option<Paddr>;
+    /// [`steal`](Self::steal) of the last `npg` frames of the memory (`init_x86_64`'s message
+    /// buffer), as the last boot left them; `None` when the segment that ends there has not as
+    /// many.
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    fn steal_end(&self, npg: usize) -> Option<Paddr>;
     /// `uvm.page_init_done`: whether `uvm_page_init` has run (page-table pages then come from
     /// `alloc_ptp`, before it from `steal`).
     fn page_init_done(&self) -> bool;
@@ -842,8 +847,9 @@ pub trait PhysPages: Sync {
     fn loaded(&self, pa: Paddr) -> bool;
 }
 
-/// The kernel image, for a machine whose pmap maps it by section and translates its addresses
-/// (arm64's `pmap_map_stolen` and `pmap_extract` of the image outside the direct map).
+/// The kernel image: arm64's pmap maps it by section and translates its addresses
+/// (`pmap_map_stolen`, and `pmap_extract` of the image outside the direct map), and both machines'
+/// keep where its text and its frames are.
 #[derive(Clone, Copy, Debug)]
 pub struct KernelImage {
     /// The image's first virtual address, where its text starts (`__text_start`,
@@ -869,14 +875,15 @@ pub struct KernelImage {
 pub struct BootstrapParams {
     /// The direct map's first address (`PMAP_DIRECT_BASE`: `locore0`'s `DIRECT_BASE`).
     pub direct_base: Vaddr,
-    /// Its end (`PMAP_DIRECT_END`).
+    /// Its end (`PMAP_DIRECT_END`). On amd64 the end of the memory in it, up to which the bootstrap
+    /// maps what `start.S` did not (`pmap_bootstrap`'s `max_pa`).
     pub direct_end: Vaddr,
-    /// amd64: the boot loader enabled no-execute (`EFER.NXE`, so `pg_nx` is `PG_NX`); ignored
-    /// elsewhere.
-    pub nx: bool,
     /// The first free physical page (amd64's `first_avail` argument).
     pub first_avail: Paddr,
-    /// The kernel image (arm64; `None` elsewhere).
+    /// The end of the free memory that `first_avail` is in: where the direct map's tables go.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pub free_end: Paddr,
+    /// The kernel image (`None` on the host).
     pub image: Option<KernelImage>,
 }
 
@@ -885,8 +892,7 @@ pub struct BootstrapParams {
 pub struct Bootstrapped {
     /// The first free physical page after the bootstrap (amd64's return value).
     pub first_avail: Paddr,
-    /// The first free kernel virtual address (arm64's return value; amd64's `virtual_avail`,
-    /// which its boot glue stores as the kernel map's base).
+    /// The first free kernel virtual address (arm64's return value; amd64's `virtual_avail`).
     pub virtual_avail: Vaddr,
     /// The kernel map's authority, handed out this once.
     pub mapper: KernelMapper,
@@ -1166,11 +1172,9 @@ pub(crate) trait PmapBackend {
     fn fault_fixup(pmap: &Pmap, va: Vaddr, ftype: VmProt) -> bool;
     /// [`Pmap::is_current`].
     fn is_current(pmap: &Pmap) -> bool;
-    /// [`kernel_text`]: the image's text as the bootstrap recorded it, `None` on a machine
-    /// that keeps no record of its image (the host, amd64 until N10) or before the bootstrap.
-    fn kernel_text() -> Option<(Vaddr, Vaddr)> {
-        None
-    }
+    /// [`kernel_text`]: the image's text as the bootstrap recorded it, `None` before it and on the
+    /// host, which has no image.
+    fn kernel_text() -> Option<(Vaddr, Vaddr)>;
 }
 
 /// `pmap_kernel()`: the kernel's pmap.
@@ -1194,7 +1198,7 @@ pub(crate) fn bootstrapped() -> bool {
     BOOTSTRAPPED.load(Ordering::Acquire)
 }
 
-/// `pmap_bootstrap`: adopts the page tables the boot loader left (amd64 `%cr3`'s PML4 and its
+/// `pmap_bootstrap`: adopts the page tables `start.S` made (amd64 `%cr3`'s PML4 and its
 /// recursive slot, arm64 `TTBR1_EL1`'s tables copied into the kernel's own), with `p` and the
 /// page provider `pages`, which the kernel pmap keeps and every user pmap copies. Once, on
 /// the boot CPU, before anything maps; a second call panics. The boot glue's facts in `p` are
@@ -1451,6 +1455,24 @@ pub fn steal_memory(size: Vsize) -> Vaddr {
     Backend::steal_memory(pages, size)
 }
 
+/// The last `size` bytes of the memory, whole pages of it, taken from the provider as
+/// [`steal_memory`] takes its, but not zeroed; their kernel address, in the direct map, which has
+/// all the memory since [`bootstrap`]. `None` when the memory's last segment is shorter. Panics as
+/// [`steal_memory`] does.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub(crate) fn steal_end(size: Vsize) -> Option<Vaddr> {
+    let pages = kernel().pages();
+    let bytes = size.as_usize();
+    if pages.page_init_done() || bytes == 0 || bytes > isize::MAX.unsigned_abs() {
+        hal_panic(format_args!(
+            "steal_end: size {bytes:#x}, or after uvm_page_init"
+        ));
+    }
+    pages
+        .steal_end(bytes.div_ceil(sysdefs::base::param::PAGE_SIZE))
+        .map(direct_map)
+}
+
 /// `pmap_virtual_space`: the kernel virtual range still free, `(start, end)`.
 pub fn virtual_space() -> (Vaddr, Vaddr) {
     Backend::virtual_space()
@@ -1690,7 +1712,6 @@ mod tests {
         let params = BootstrapParams {
             direct_base: Vaddr::new(0),
             direct_end: Vaddr::new(0),
-            nx: false,
             first_avail: Paddr::new(0),
             image: None,
         };

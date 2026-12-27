@@ -159,11 +159,8 @@ impl Drop for TlbWindow {
 /// Whether the probes may load the eight bytes at `va`: a multiple of eight, outside the
 /// device window (`KernelMapper::device_va`'s space), where a load reads a device's register
 /// and may change the device (a FIFO popped, an interrupt acknowledged).
-/// The arm64 probe asks it; the host's double reads nothing.
-#[cfg(all(
-    feature = "qemu",
-    any(test, all(target_os = "none", target_arch = "aarch64"))
-))]
+/// The machines' probes ask it; the host's double reads nothing.
+#[cfg(all(feature = "qemu", any(test, target_os = "none")))]
 pub(crate) fn probe_allowed(va: sysdefs::base::types::Vaddr) -> bool {
     #[cfg(target_arch = "aarch64")]
     {
@@ -181,9 +178,10 @@ pub(crate) fn probe_allowed(va: sysdefs::base::types::Vaddr) -> bool {
 /// `None` when `pa` is not a multiple of eight or the direct map does not reach it. Which
 /// pages are the kernel's to ask about is the caller's question (`PHYS_TO_VM_PAGE`): the
 /// direct map is whole gigabytes, so a hole in the memory of one, or the rest of the last
-/// one, is mapped with nothing behind it, and a load there is an external abort, `panic(9)`
-/// in the trap. The answer may be out of date as soon as it is given, if someone else writes
-/// the page. The host's double answers `None`.
+/// one, is mapped with nothing behind it. A load there is an external abort on arm64,
+/// `panic(9)` in the trap; on amd64 it answers whatever the bus gives. The answer may be out of
+/// date as soon as it is given, if someone else writes the page. The host's double answers
+/// `None`.
 #[cfg(feature = "qemu")]
 pub fn phys_word(pa: sysdefs::base::types::Paddr) -> Option<u64> {
     use crate::vm::pmap::{direct_map, direct_unmap};

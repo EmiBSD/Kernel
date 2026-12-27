@@ -119,23 +119,25 @@
 //! into the pool.
 //!
 //! The image maps the section read-only (it sits in the read-only data), so the wipe writes
-//! through the frames' other mapping, the direct map, one page at a time, as the C writes
-//! through a temporary read-write mapping of each page. Every access to a seed, through either
-//! address, is an atomic operation of the static's own width.
+//! through another mapping of the frames, one page at a time: on arm64 the direct map, on amd64,
+//! whose direct map has the image's frames read-only too, a temporary read-write mapping of each
+//! page, as the C on every machine. Every access to a seed, through either address, is an atomic
+//! operation of the static's own width.
 //!
 //! ## Deviations
 //! - `_rs_clearseed` panics ("_rs_clearseed") when a page of the seed has no physical address
 //!   or its frame is outside the direct map; the C ignores `pmap_extract`'s answer, which
 //!   cannot fail for the kernel image (LZ's deviation, kept).
-//! - The wipe writes through the direct map, which maps every frame of the image read-write
-//!   for the kernel's run (arm64's backend, see its deviations), where the C maps each page at
+//! - arm64's wipe writes through the direct map, which maps every frame of the image read-write
+//!   for the kernel's run (its backend, see its deviations), where the C maps each page at
 //!   a `km_alloc`'d address with `pmap_kenter_pa` and removes it after `explicit_bzero`: the
-//!   same bytes are zero after it, without a mapping made and torn down per page.
+//!   same bytes are zero after it, without a mapping made and torn down per page. amd64's does
+//!   what the C does ([`KernelMapper::clear_seeds`]).
 //! - `text_sample` reads the text as bytes and makes each word with `u32::from_ne_bytes`, so
 //!   an `etext` that ends off a 4-byte boundary reads the C's words without its misaligned
 //!   `u_int32_t *` (OPENBSD_BUGS row 29, LZ's fix, kept). It answers `false`, and
-//!   reads nothing, when the machine's pmap has no record of the image (the host; amd64 until
-//!   N10 records it) or the words asked for are not all text; the C reads them unchecked.
+//!   reads nothing, when the machine's pmap has no record of the image (the
+//!   host) or the words asked for are not all text.
 //! - On the host there is no section: the seeds stay zero unless a test of this module sets
 //!   them, the wipe stores through the statics' own addresses and `text_sample` answers
 //!   `false`.
@@ -164,8 +166,16 @@ use core::{ptr, slice};
 use crate::assert::hal_panic;
 use crate::vm::pmap;
 use sysdefs::base::param::PAGE_SIZE;
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use sysdefs::base::types::Paddr;
 #[cfg(target_os = "none")]
-use sysdefs::base::types::{Paddr, Vaddr};
+use sysdefs::base::types::Vaddr;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+use {
+    crate::vm::pmap::KernelMapper,
+    sysdefs::base::types::Vsize,
+    sysdefs::vm::mman::{PROT_READ, PROT_WRITE},
+};
 
 /// The words of the boot loader's entropy pool seed: `rnd.c`'s `POOLWORDS` (the kernel's
 /// generator checks the equality at compile time).
@@ -244,14 +254,59 @@ pub fn guard_filled() -> bool {
 }
 
 /// `_rs_clearseed(entropy_pool0)` and `_rs_clearseed(rs_buf0)`: both boot seeds zeroed, once
-/// the generator has taken them (`random_start`). `__guard_local` is not wiped, as in C.
+/// the generator has taken them (`random_start`). `__guard_local` is not wiped, as in C. amd64's
+/// is [`KernelMapper::clear_seeds`].
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 pub fn clear_seeds() {
     clear(&ENTROPY_POOL0);
     clear(&RS_BUF0);
 }
 
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+impl KernelMapper {
+    /// [`clear_seeds`](self) on amd64, whose direct map has the frames of the kernel's image
+    /// read-only: each page of the seeds is mapped read-write at `window`, a page of kernel space
+    /// that the token's holder reserved with nothing mapped at it, zeroed there and taken off
+    /// again.
+    pub fn clear_seeds(&self, window: Vaddr) {
+        self.clear_seed(&ENTROPY_POOL0, window);
+        self.clear_seed(&RS_BUF0, window);
+    }
+
+    /// `_rs_clearseed(p, s)`.
+    fn clear_seed<T: SeedWord>(&self, seed: &'static [T], window: Vaddr) {
+        crate::assert::kassert!(window.as_usize().is_multiple_of(PAGE_SIZE));
+        let mut rest = seed;
+        while !rest.is_empty() {
+            let (page, tail) = rest.split_at(page_words::<T>(rest.as_ptr().addr()).min(rest.len()));
+            rest = tail;
+            let at = page.as_ptr().addr();
+            let Some(pa) = pmap::kernel().extract(Vaddr::new(at)) else {
+                hal_panic(format_args!("_rs_clearseed"));
+            };
+            self.kenter(window, pa.trunc_page(), PROT_READ | PROT_WRITE);
+            let to = ptr::with_exposed_provenance::<T>(window.as_usize() + at % PAGE_SIZE);
+            // SAFETY: `page` lies in one page (`page_words`), whose frame is `pa`'s (the kernel
+            // pmap's own answer), and that frame is mapped read-write at `window` from the
+            // `kenter` above to the `kremove` below, by the token whose holder owns the address
+            // (its contract). So `to`, at the same offset, is `page`'s bytes again: a slice of the
+            // same element type, length and alignment, of initialised atomics. Every access to
+            // the seeds, through either address, is an atomic operation of `T`'s width through a
+            // shared reference (`T` is `AtomicU32` or `AtomicU8`, `SeedWord` is implemented for
+            // no other, and the statics are this module's), so the two slices only meet in atomic
+            // operations. The slice is last used by the loop below, before the mapping goes.
+            let view = unsafe { slice::from_raw_parts(to, page.len()) };
+            for w in view {
+                w.clear();
+            }
+            self.kremove(window, Vsize::new(PAGE_SIZE));
+        }
+    }
+}
+
 /// Zeroes `seed` a page at a time, each page through its direct-map view (`_rs_clearseed`'s
 /// loop over the pages of the seed).
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 fn clear<T: SeedWord>(seed: &'static [T]) {
     let mut rest = seed;
     while !rest.is_empty() {
@@ -273,7 +328,7 @@ fn page_words<T>(addr: usize) -> usize {
 /// `seed` (inside one page) seen in the direct map: the same frame's bytes at the address the
 /// kernel may write. Panics ("_rs_clearseed") when the page has no frame or the frame is not
 /// wholly inside the direct map.
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
 fn alias<T: SeedWord>(seed: &'static [T]) -> &'static [T] {
     let len = size_of_val(seed);
     let va = seed.as_ptr().addr();

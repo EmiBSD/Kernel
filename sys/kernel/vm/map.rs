@@ -331,9 +331,6 @@
 //!   the C would allocate a new one (a kernel map whose first entry is free space at
 //!   `uvm_maxkaddr`: amd64 reserves nothing at `uvm_km_init`, its image lives outside the
 //!   window); the C would collide in the address tree.
-//! - `uvm_maxkaddr` starts at the compile-time `VM_MIN_KERNEL_ADDRESS` and `uvm_init` raises
-//!   it to the runtime kernel-map base before `uvm_km_init` (amd64 shifts the base above its
-//!   direct map).
 //! - Out parameters become return values (`Result`, tuples, `Option`): `uvm_map_findspace`
 //!   yields the first and last entry and the address, `uvm_map_lookup_entry` the entry only
 //!   when it contains the address, `uvm_map_extract` the destination address.

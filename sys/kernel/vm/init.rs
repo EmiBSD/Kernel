@@ -69,10 +69,6 @@
 //!   `uvm_init` handed them down at boot. `<machine/vmparam.h>`'s values
 //!   (`VM_MAXUSER_ADDRESS`, `DFLDSIZ`, `MAXSSIZ`, ...) are `hal`'s
 //!   (`hal::arch::current::vmparam`).
-//! - amd64 (N10) gives its own [`VmMachine`] and two things this file does not know: its
-//!   `dma_constraint` depends on the machine it finds (4 GiB without an IOMMU), and its
-//!   kernel map starts above the direct map, at an address known at boot
-//!   (`vm_min_kernel_address`), which `uvm_maxkaddr` starts from too.
 
 use core::sync::atomic::Ordering;
 

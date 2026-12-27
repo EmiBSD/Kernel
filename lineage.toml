@@ -176,7 +176,7 @@ rust = "sys/hal/arch/amd64/pmap/backend.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs", "sys/arch/amd64/include/pmap.rs"]
 status = "redesigned"
-notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6"
+notes = "N3.1 commit 4: amd64's PmapBackend: PmapMd (pm_mtx as Mutexed<()> and the Locked witness, the root, the PTP count, page_remove's pins), PvEntry in a PoolBox (pool pvpl) on the page's owned chain, PTP refcounts in PageMd.ptp_refs found by the walk (pm_obj, pm_ptphint, pmap_find_ptp dropped), pmap_enter/do_remove/remove_ptes/free_ptp/get_ptp/page_remove/test_attrs/clear_attrs/write_protect, kenter/kremove through the direct map, growkernel (G11 assert instead of the pmaps list), bootstrap from BootstrapParams (both boot paths, the recursive slot kept), prealloc_lowmem_ptps on KernelMapper, find_pte; LZ's files stay in bsd until commit 6; N10.4.2: the direct map past start.S's 4 GB in whole gigabytes (map_direct_rest) from free memory that is checked; stolen_bounds; the kernel's text and frames from the image of BootstrapParams"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::NORMAL_PDES"
@@ -328,6 +328,18 @@ kind = "merged"
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_bootstrap"
 native = ["Backend::bootstrap", "sys/hal/vm/pmap.rs::bootstrap", "sys/kernel/vm/pmap.rs::pmap_bootstrap"]
 kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/pmap.rs::PMAP_KVA_START"
+native = []
+kind = "dropped"
+reason = "the kernel's window starts at VM_MIN_KERNEL_ADDRESS, as the C's: only the old loader's direct map moved it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/pmap.rs::kernel_virtual_end"
+native = []
+kind = "dropped"
+reason = "as PMAP_KVA_START: the window ends at VM_MAX_KERNEL_ADDRESS"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_prealloc_lowmem_ptps"
@@ -1341,7 +1353,7 @@ rust = "sys/hal/arch/amd64/boot.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the landing between start.S and kernel_start: boot(8)'s words and argument list, which getbootinfo reads through LoaderArgs; the frozen machdep.rs keeps the rest"
+notes = "N10.4.1: the landing between start.S and kernel_start: boot(8)'s words and argument list, which getbootinfo reads through LoaderArgs; the frozen machdep.rs keeps the rest; N10.4.2: the loader's memory (direct_map, read_phys), the end of the bootstrap tables"
 
 [[module]]
 rust = "sys/hal/arch/amd64/cpu.rs"
@@ -1442,7 +1454,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/qemu.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code"
+notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/sig.rs"
@@ -1678,12 +1690,6 @@ rust = "sys/hal/arch/amd64/include/tss.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/tss.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/vmparam.rs"
-lz = ["sys/arch/amd64/include/vmparam.rs"]
-status = "redesigned"
-notes = "M2: VM_MIN/MAX_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN/MAX_KERNEL_ADDRESS; physical segments, page-queue and pmap parameters are M3; M6-b: USRSTACK, MAXTSIZ/DFLDSIZ/MAXDSIZ/BRKSIZ/DFLSSIZ/MAXSSIZ, STACKGAP_RANDOM, VM_MIN_STACK_ADDRESS through machine::vmparam; M10a: USRIOSIZE and VM_PHYS_SIZE (the physio map), USRIOSIZE in the reference-backed test; N3.1: the five address bounds moved into sys/hal/arch/amd64/include/vmparam.rs and re-exported"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/vmparam.rs"
@@ -7365,11 +7371,11 @@ rust = "sys/hal/mem/randomdata.rs"
 crate = "hal"
 lz = ["sys/dev/rnd.rs", "sys/kern/init_main.rs"]
 status = "redesigned"
-notes = "N7.13 (F1-F3, the user, 2026-12-19): the boot loader's random data in the image, out of bsd's dev/rnd.rs and kern/init_main.rs: entropy_pool0 (ENTROPY_POOL0, [AtomicU32; 2048]), rs_buf0 (RS_BUF0, [AtomicU8; 1024]) and __guard_local (GUARD_LOCAL, AtomicI64, export_name __guard_local) in .openbsd.randomdata, private, atomics so no volatile read is needed; pool_seed, rs_seed, guard_filled, clear_seeds (_rs_clearseed of both seeds: atomic stores through the direct map's view of each page, alias, where the C maps a temporary km_alloc page; panics _rs_clearseed on a page with no frame or outside the direct map, LZ's deviation) and text_sample (the words below etext from the pmap's record of the image, KernelImage::text_end in arm64's IMAGE[3], kernel_text, read as bytes: OPENBSD_BUGS row 29 kept); 6 unsafe (3 link_section, 1 export_name, alias, read_text); host: no section, alias the identity, text_sample false"
+notes = "N7.13 (F1-F3, the user, 2026-12-19): the boot loader's random data in the image, out of bsd's dev/rnd.rs and kern/init_main.rs: entropy_pool0 (ENTROPY_POOL0, [AtomicU32; 2048]), rs_buf0 (RS_BUF0, [AtomicU8; 1024]) and __guard_local (GUARD_LOCAL, AtomicI64, export_name __guard_local) in .openbsd.randomdata, private, atomics so no volatile read is needed; pool_seed, rs_seed, guard_filled, clear_seeds (_rs_clearseed of both seeds: atomic stores through the direct map's view of each page, alias, where the C maps a temporary km_alloc page; panics _rs_clearseed on a page with no frame or outside the direct map, LZ's deviation) and text_sample (the words below etext from the pmap's record of the image, KernelImage::text_end in arm64's IMAGE[3], kernel_text, read as bytes: OPENBSD_BUGS row 29 kept); 6 unsafe (3 link_section, 1 export_name, alias, read_text); host: no section, alias the identity, text_sample false; N10.4.2: amd64's seeds, read-only in the direct map too, are cleared through a page of kernel space the caller gives (KernelMapper::clear_seeds), as the C"
 [[module.fn]]
 lz = "sys/dev/rnd.rs::_rs_clearseed"
-native = ["clear_seeds"]
-kind = "renamed"
+native = ["clear_seeds", "KernelMapper::clear_seeds", "sys/kernel/vm/km.rs::clear_boot_seeds"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/dev/rnd.rs"
@@ -29669,7 +29675,7 @@ upstream = ["sys/arch/arm64/arm64/process_machdep.c"]
 [[extra]]
 rust = "sys/hal/mem/bootmem.rs"
 crate = "hal"
-reason = "hal runtime, written new (N3.3): steal_slice/steal_one, typed &'static memory built in place over pmap::steal_memory before the page system is up (uvm_pageboot_alloc's cast); docs/IDIOMS.md"
+reason = "hal runtime, written new (N3.3): steal_slice/steal_one, typed &'static memory built in place over pmap::steal_memory before the page system is up (uvm_pageboot_alloc's cast); docs/IDIOMS.md; N10.4.2: keep_end, the last pages of the memory as an earlier boot left them (amd64)"
 
 [[extra]]
 rust = "sys/hal/sync/once.rs"
@@ -36485,7 +36491,7 @@ rust = "sys/kernel/base/log.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_log.rs", "sys/sys/msgbuf.rs", "sys/sys/syslog.rs"]
 status = "redesigned"
-notes = "N9.0.10b: <sys/syslog.h>'s names are sysdefs::base::syslog's, but LOG_PRINTF (_KERNEL). N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch"
+notes = "N9.0.10b: <sys/syslog.h>'s names are sysdefs::base::syslog's, but LOG_PRINTF (_KERNEL). N4.7a: the message and console buffers owned by log_mtx (a Mutexed<LogBufs> at IPL_HIGH, the two struct msgbuf as #[repr(C)] header plus ring, no overlay); /dev/klog live (logopen..logkqfilter, logtick, logioctl with LIOCSFD, decision 6) with logsoftc, log_open, syslogf and the stash in ProcTables::log (LogDev<G>); logread_filtops as impl Filter (LogRead); kern.consbuf live (16 KiB static, decision 7); sendsyslog's socket leg through fo_write, a stashed message as a UIO_SYSSPACE uio borrowed from the stash, the console leg cnwrite (kernel::dev::cons) when constty or cn_devvp, else cnputc; the stash's messages MArrays of M_LOG; syslog.h's constants; N8.8b: KlogDev, its row of the device switch; N10.4.2: amd64's message buffer moves to the memory's last pages once they are known (keep_msgbuf), after what an earlier boot left in it, as the C"
 [[module.fn]]
 lz = "sys/kern/subr_log.rs::init_static_msgbuf"
 native = ["initmsgbuf"]
@@ -41263,7 +41269,7 @@ rust = "sys/kernel/vm/page.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_page.rs", "sys/uvm/uvm.rs"]
 status = "redesigned"
-notes = "N3.3: struct vm_page as VmPage in one boot-stolen array (hal::mem::bootmem), &'static for real: pageq/objt hal List/Tree links, the owner as an OwnerTag compared and never followed (the owner passed as Owner<'_> through the PageObject/PageAnon bridge traits, bsd's UvmObject/VmAnon, N3.4), [o]/[F] scalars relaxed atomics, the array index for pg + n; the segment table in a Mutexed while the system boots and frozen by uvm_page_init into a published table (PHYS_TO_VM_PAGE lock-free), the machine's VM_PHYSSEG_MAX/STRAT passed as a SegPolicy; the page queues inside Mutexed<PageQueues> (uvm_pagedequeue takes &mut PageQueues), page_init_done an atomic; implements hal::vm::pmap::PhysPages (PHYS_PAGES); N3.4b: uvm_pagewait(pg, owner, witness, wmesg) consumes the owner lock's witness (OwnerWitness); the !PMAP_STEAL_MEMORY boot path, the objects' legacy uvm_pagewait (until N3.4c), uvm_pagealloc_multi, uvm_shutdown and the DMA reachability stay in bsd's sys/uvm/uvm_page.rs; N5.1: uvm_pagealloc_multi here (moved from bsd's sys/kern/vm_bsd.rs with the buffer cache: one segment without an MMU), and uvm_pagerealloc refuses a page a byte view holds (a buffer's window gives the cluster's pages up first, MappedBytes::truncate); N7.boot9: uvm_shutdown (LZ's in bsd's vm_bsd.rs): smr_flush as hal::sync::smr::barrier(true), UVM_SWAP_ENCRYPT not configured"
+notes = "N3.3: struct vm_page as VmPage in one boot-stolen array (hal::mem::bootmem), &'static for real: pageq/objt hal List/Tree links, the owner as an OwnerTag compared and never followed (the owner passed as Owner<'_> through the PageObject/PageAnon bridge traits, bsd's UvmObject/VmAnon, N3.4), [o]/[F] scalars relaxed atomics, the array index for pg + n; the segment table in a Mutexed while the system boots and frozen by uvm_page_init into a published table (PHYS_TO_VM_PAGE lock-free), the machine's VM_PHYSSEG_MAX/STRAT passed as a SegPolicy; the page queues inside Mutexed<PageQueues> (uvm_pagedequeue takes &mut PageQueues), page_init_done an atomic; implements hal::vm::pmap::PhysPages (PHYS_PAGES); N3.4b: uvm_pagewait(pg, owner, witness, wmesg) consumes the owner lock's witness (OwnerWitness); the !PMAP_STEAL_MEMORY boot path, the objects' legacy uvm_pagewait (until N3.4c), uvm_pagealloc_multi, uvm_shutdown and the DMA reachability stay in bsd's sys/uvm/uvm_page.rs; N5.1: uvm_pagealloc_multi here (moved from bsd's sys/kern/vm_bsd.rs with the buffer cache: one segment without an MMU), and uvm_pagerealloc refuses a page a byte view holds (a buffer's window gives the cluster's pages up first, MappedBytes::truncate); N7.boot9: uvm_shutdown (LZ's in bsd's vm_bsd.rs): smr_flush as hal::sync::smr::barrier(true), UVM_SWAP_ENCRYPT not configured; N10.4.2: uvm_page_physsteal_end, init_x86_64's steal of the message buffer (amd64)"
 
 [[module.fn]]
 lz = "sys/uvm/uvm_page.rs::PG_PMAP0"
@@ -52575,11 +52581,34 @@ status = "redesigned"
 notes = "N10.4.1: getbootinfo's walk of boot(8)'s argument list as a checked iterator over bytes (BootArgs), and the console it names (com_console), apart from what the machine does with each record; host tests; the frozen file keeps the rest"
 
 [[module]]
+rust = "sys/kernel/base/memmap.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, the memory uvm is given of them, as arithmetic over ranges (MemMap, Ranges), apart from who reads the map and who loads it; host tests against the C's loop; the frozen file keeps the rest"
+
+[[module]]
 rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; what comes after is a visible gap by step; the frozen file keeps the rest"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
+native = ["sys/kernel/base/memmap.rs::VM_PHYSSEG_MAX"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_STRAT"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_NOADD"
+native = []
+kind = "dropped"
+reason = "no code asks: uvm_page_physload refuses memory once the page array is made, whatever the machine"
 
 [[module]]
 rust = "sys/kernel/base/amd64/boot.rs"

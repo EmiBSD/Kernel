@@ -24,7 +24,8 @@
 //! (`pagearray = (struct vm_page *)uvm_pageboot_alloc(...)`, `uvm_pmr_allocpmr`); the memory is
 //! never given back. [`steal_slice`] does the same over [`crate::vm::pmap::steal_memory`] and builds
 //! each `T` in place, so the kernel gets a typed slice that lives for ever and writes no
-//! `unsafe`. [`steal_one`] is the one-element form.
+//! `unsafe`. [`steal_one`] is the one-element form. [`keep_end`] is the memory's last pages with what
+//! an earlier boot left in them (amd64's message buffer).
 //!
 //! The premise, the page provider's contract (`hal::vm::pmap::PhysPages::steal`, a documented trust
 //! boundary as the memory bridges', `sys/hal/mem/trust.rs`): the frames `steal_memory` returns are
@@ -51,6 +52,8 @@ use core::mem::{align_of, size_of};
 
 use crate::assert::hal_panic;
 use sysdefs::base::param::PAGE_SIZE;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::Vsize;
 
 /// `n` values of `T`, `init(i)` the `i`th, in memory stolen from the page system before it is
@@ -116,6 +119,35 @@ pub fn steal_one<T: Sync + 'static>(init: impl FnOnce() -> T) -> &'static T {
     });
     &s[0]
 }
+
+/// The last bytes of the machine's memory as the `T` that an earlier boot may have left there,
+/// taken from the page system before it is up; never freed. They are whatever the memory holds,
+/// so the caller checks them. `None` when the last segment is shorter. Panics when `T` is
+/// zero-sized or aligned beyond a page, and after `uvm_page_init`.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub fn keep_end<T: AbiPod>() -> Option<&'static mut T> {
+    if size_of::<T>() == 0 || align_of::<T>() > PAGE_SIZE {
+        hal_panic(format_args!(
+            "keep_end: a type of size {} and alignment {}",
+            size_of::<T>(),
+            align_of::<T>()
+        ));
+    }
+    let va = crate::vm::pmap::steal_end(Vsize::new(size_of::<T>()))?;
+    let p = core::ptr::with_exposed_provenance_mut::<T>(va.as_usize());
+    if p.is_null() || !p.is_aligned() {
+        hal_panic(format_args!("keep_end: memory at {:#x}", va.as_usize()));
+    }
+    // SAFETY: `p` is the start of whole pages, `size_of::<T>()` bytes or more, that `steal_end`
+    // took out of the page system for good (the provider's contract, module docs), so nothing else
+    // names them, now or later, and this call alone makes a reference to them: another call takes
+    // other pages. The direct map has them writable, as every page of the memory that is not the
+    // kernel image's, for the kernel's whole run. `p` is non-null and aligned (checked above, the
+    // pages starting on a page boundary). The bytes were written by an earlier boot, by the
+    // firmware or by the hardware, not by this program, and any of them make a `T` (`AbiPod`:
+    // every bit pattern is a valid value).
+    Some(unsafe { &mut *p })
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -151,6 +183,30 @@ mod tests {
         assert!(e.is_empty());
         let words: Vec<u32> = steal_slice(3, |i| i as u32 + 1).to_vec();
         assert_eq!(words, [1, 2, 3]);
+    }
+
+    /// The memory's last pages, with what is in them: the next to be kept lie before them.
+    #[test]
+    fn the_end_is_kept_as_it_was_found() {
+        booted();
+        crate::testutil::end_of_memory(3, |mem| {
+            mem[2 * PAGE_SIZE..][..4].copy_from_slice(&0x0630_6161u32.to_ne_bytes());
+            mem[PAGE_SIZE] = 9;
+        });
+        let last = keep_end::<[u32; 2]>().unwrap();
+        assert_eq!(*last, [0x0630_6161, 0]);
+        last[1] = 7;
+        let before = keep_end::<[u8; PAGE_SIZE + 1]>().unwrap();
+        assert_eq!((before[0], before[PAGE_SIZE]), (0, 9));
+        assert_eq!(*last, [0x0630_6161, 7]);
+        assert!(keep_end::<u8>().is_none(), "nothing is left");
+    }
+
+    #[test]
+    #[should_panic(expected = "keep_end: a type of size 0")]
+    fn no_end_of_a_zero_sized_type() {
+        booted();
+        let _ = keep_end::<[u8; 0]>();
     }
 
     #[test]

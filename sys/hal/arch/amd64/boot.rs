@@ -95,7 +95,8 @@
 //! passes, as in C. Nothing above `hal` is.
 //!
 //! **The direct map before the pmap's bootstrap** is the first 4 GB, which `start` mapped. The
-//! rest is N10.4.2's.
+//! bootstrap maps the rest (`pmap/backend.rs`): the loader and the firmware leave nothing above
+//! them that the kernel reads before.
 //!
 //! ## Deviations
 //! - A vector-less boot ("invalid /boot") and a list too long ("boot args too big") stop here,
@@ -114,7 +115,6 @@ use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use super::include::param::{KERNBASE, KERNTEXTOFF};
 use super::include::pte::NBPD_L4;
 use super::pmap::layout::{DIRECT_MAP_START_MASK, PDIR_SLOT_DIRECT, va_sign_neg};
-use super::start::SPARE_PAGES;
 use crate::assert::hal_panic;
 use crate::boot::{LoaderArgs, OutOfReach};
 use crate::sync::once::OnceStatic;
@@ -201,7 +201,7 @@ fn direct_base() -> Vaddr {
 
 /// What the loader left, as [`LoaderArgs`] lends it.
 pub struct BootRecord {
-    /// The first page after the bootstrap tables, the spare pages among what is free.
+    /// The first page after the bootstrap tables; the spare pages after them are free memory.
     first_avail: u64,
     /// The bytes of the argument list, fewer than [`BOOTARGC_MAX`].
     args: usize,
@@ -267,12 +267,11 @@ impl BootRecord {
         self.symbols_end
     }
 
-    /// [`LoaderArgs::load_block`]: the image, the symbols, the bootstrap tables and their spare
-    /// pages. The bootstrap tables are in use: what is free is from [`LoaderArgs::first_avail`]
-    /// on.
+    /// [`LoaderArgs::load_block`]: the image, the symbols and the bootstrap tables, which are in
+    /// use. What is free is from its end on ([`LoaderArgs::first_avail`]).
     pub(crate) fn load_block(&self) -> (Paddr, Psize) {
         let start = KERNTEXTOFF - KERNBASE;
-        let end = self.first_avail as usize + SPARE_PAGES * PAGE_SIZE;
+        let end = self.first_avail as usize;
         (Paddr::new(start), Psize::new(end - start))
     }
 
@@ -281,31 +280,47 @@ impl BootRecord {
         self.direct_base
     }
 
-    /// [`LoaderArgs::direct_map`]: `start` mapped the first 4 GB.
+    /// [`LoaderArgs::direct_map`]: `start` mapped the first 4 GB, and only the bootstrap maps
+    /// more.
     pub(crate) fn direct_map(&self, start: u64, end: u64) -> bool {
         if bootstrapped() {
             hal_panic(format_args!(
                 "direct_map: {start:#x}-{end:#x} after pmap_bootstrap"
             ));
         }
-        if start <= end && end <= self.direct_end {
-            return true;
-        }
-        hal_panic(format_args!(
-            "amd64 gap N10.4.2: the direct map of {start:#x}-{end:#x}"
-        ))
+        start <= end && end <= self.direct_end
     }
 
-    /// [`LoaderArgs::read_phys`]: what the direct map does not have is refused already.
+    /// [`LoaderArgs::read_phys`].
     pub(crate) fn read_phys(&self, pa: u64, dst: &mut [u8]) -> Result<(), OutOfReach> {
-        let end = pa.checked_add(dst.len() as u64);
-        if bootstrapped() || end.is_none_or(|end| end > self.direct_end) {
+        let (block, size) = self.load_block();
+        let block = block.as_usize() as u64..(block.as_usize() + size.as_usize()) as u64;
+        let end = pa
+            .checked_add(dst.len() as u64)
+            .filter(|&end| end <= self.direct_end && (end <= block.start || block.end <= pa));
+        if bootstrapped() || end.is_none() {
             return Err(OutOfReach);
         }
-        hal_panic(format_args!(
-            "amd64 gap N10.4.2: the loader's memory at {pa:#x}"
-        ))
+        let src = ptr::with_exposed_provenance::<u8>(self.direct_base.as_usize() + pa as usize);
+        // SAFETY: `src` is `dst.len()` readable bytes: the range, which does not wrap, is in the
+        // first 4 GB (checked above), all of them mapped by `start.S` in the direct map, whose
+        // entries nothing removes before `pmap_bootstrap`, which has not run (`bootstrapped`, and
+        // this CPU is the only one until long after it), nor does it. No Rust object is there:
+        // until the bootstrap the program's memory is the image's (its statics, its literals and
+        // the boot stack), all in the kernel's block, which is refused, and no allocator has a
+        // page yet. So the read races no write and `dst`, a Rust object, does not overlap it. Any
+        // byte is a `u8`; neither pointer needs alignment. That it is memory, and not a device's
+        // registers, is the loader's word: a load there would have the device's effect and give
+        // a number, and break nothing of this program's.
+        unsafe { ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
+        Ok(())
     }
+}
+
+/// What `start` made: where the direct map is, and the first address after the bootstrap tables,
+/// and so after everything of the kernel's. `None` before the landing.
+pub(super) fn started() -> Option<(Vaddr, usize)> {
+    BOOT.get().map(|r| (r.direct_base, r.first_avail as usize))
 }
 
 /// What only this machine's boot loader passes.

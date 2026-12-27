@@ -28,7 +28,7 @@ pub(crate) mod boot;
 pub(crate) mod copy;
 pub(crate) mod cpu;
 // The instructions that touch a special register, one function each.
-mod cpufunc;
+pub(crate) mod cpufunc;
 // A fault as data and what the C prints for it, `hal::cpu::trap`'s.
 pub mod fault;
 // The general registers by name, which the ABI's system call convention reads (decision 53).

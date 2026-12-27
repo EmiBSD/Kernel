@@ -500,6 +500,8 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
 }
 
 std::thread_local! {
+    /// The memory [`end_of_memory`] made: its address and the pages left of it.
+    static END_OF_MEMORY: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// This test thread's `getnsecuptime()`.
     static CLOCK: Cell<u64> = const { Cell::new(0) };
     /// Whether a `PR_WAITOK` get of this test thread may sleep.
@@ -770,6 +772,17 @@ pub(crate) fn memory_frames(n: usize) -> std::vec::Vec<Paddr> {
     (0..n).map(|i| Paddr::new(base + i * TEST_PAGE)).collect()
 }
 
+/// Makes a zeroed block of `n` pages, written by `left` first, the end of the machine's memory
+/// for this thread: what [`FAKE_PAGES`]' `steal_end` takes from.
+pub(crate) fn end_of_memory(n: usize, left: impl FnOnce(&mut [u8])) {
+    let block: &'static mut [u8] = std::vec![0u8; (n + 1) * TEST_PAGE].leak();
+    let skip = block.as_ptr().align_offset(TEST_PAGE);
+    let block = &mut block[skip..][..n * TEST_PAGE];
+    left(block);
+    let base = block.as_mut_ptr().expose_provenance();
+    END_OF_MEMORY.with(|e| e.set((base, n)));
+}
+
 /// Makes this thread see `cold || panicstr` as `cold` says (the sleeps' early return).
 pub(crate) fn set_cold(cold: bool) {
     COLD.with(|c| c.set(cold));
@@ -847,6 +860,12 @@ impl PhysPages for FakePages {
             self.next.fetch_add(npg * TEST_PAGE, Ordering::Relaxed),
         ))
     }
+    fn steal_end(&self, npg: usize) -> Option<Paddr> {
+        let (base, n) = END_OF_MEMORY.with(Cell::get);
+        let n = n.checked_sub(npg)?;
+        END_OF_MEMORY.with(|e| e.set((base, n)));
+        Some(Paddr::new(base + n * TEST_PAGE))
+    }
     fn page_init_done(&self) -> bool {
         false
     }
@@ -870,7 +889,6 @@ pub(crate) fn pmap_boot() -> &'static Bootstrapped {
         let params = BootstrapParams {
             direct_base: Vaddr::new(0),
             direct_end: Vaddr::new(0),
-            nx: true,
             first_avail: Paddr::new(0x20_0000),
             image: None,
         };

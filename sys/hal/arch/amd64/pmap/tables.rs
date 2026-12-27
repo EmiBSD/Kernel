@@ -84,9 +84,9 @@
 //! LZ: sys/arch/amd64/amd64/pmap.rs@3c62ede68802
 //!
 //! **The view.** [`frame`] is the only place a frame of RAM becomes a Rust reference: 512
-//! `AtomicU64`s at the frame's direct-map address, checked to lie inside the direct map the
-//! boot glue described (`BootstrapParams`). The pmap reaches through it the root and the
-//! page-table pages (the boot loader's, `pmap_growkernel`'s, a user pmap's), and the frames
+//! `AtomicU64`s at the frame's direct-map address, checked to lie inside the direct map, the
+//! 4 GB of `start.S` and what the bootstrap adds. The pmap reaches through it the root and the
+//! page-table pages (`start.S`'s, `pmap_growkernel`'s, a user pmap's), and the frames
 //! `pmap_zero_page`/`pmap_copy_page`/`pmap_steal_memory` are given. Every access is atomic, so
 //! the MMU's accessed and dirty bit updates and the other CPUs' writes never race with a
 //! plain access. A table is viewed only while it is held: a user pmap's under its `pm_mtx`
@@ -110,7 +110,7 @@
 //! - Nothing reads through the recursive slot (`pmap_pdes_valid`, `normal_pdes` and
 //!   `kvtopte` are gone): every walk starts at a pmap's root in the direct map.
 //! - `PG_NX_BIT`, `PG_CRYPT` and `PG_G_KERN` stay `pub static AtomicU64`s: `locore0.S` writes
-//!   and reads them by symbol (`bsd`'s `sys/arch/amd64/amd64/locore0.rs`), the trap code reads
+//!   and reads them by symbol (`sys/hal/arch/amd64/start.S`), the trap code reads
 //!   `pg_nx`. `pmap_direct_base`/`_end` are this module's, set once by the bootstrap.
 
 use core::ptr;
@@ -124,13 +124,12 @@ use crate::mem::trust::check_frame;
 use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
 
-/// `pmap_direct_base`: where physical address 0 is mapped (the boot glue's, at bootstrap).
+/// `pmap_direct_base`: where physical address 0 is mapped (`start.S`'s, at bootstrap).
 static DIRECT_BASE: AtomicUsize = AtomicUsize::new(0);
 /// `pmap_direct_end`: the end of the direct map.
 static DIRECT_END: AtomicUsize = AtomicUsize::new(0);
 
-/// `pg_nx`: NX PTE bit (if CPU supports). `locore0.S` sets it by symbol after a boot by
-/// boot(8); the bootstrap sets it from `BootstrapParams::nx`.
+/// `pg_nx`: NX PTE bit (if CPU supports): `start.S` sets it by symbol from what CPUID says.
 pub static PG_NX_BIT: AtomicU64 = AtomicU64::new(0);
 /// `pg_g_kern`: PG_G if global pages should be used in kernel mappings, 0 otherwise (for
 /// insecure CPUs). Read by `locore0.S` by symbol.
@@ -170,10 +169,11 @@ pub(super) const fn entry_pa(e: u64) -> Paddr {
     Paddr::new((e & pg_frame()) as usize)
 }
 
-/// Sets the direct map's bounds, once, from the bootstrap.
-pub(super) fn set_direct_map(base: Vaddr, end: Vaddr) {
-    DIRECT_BASE.store(base.as_usize(), Ordering::Relaxed);
-    DIRECT_END.store(end.as_usize(), Ordering::Relaxed);
+/// Sets the direct map's bounds, from the bootstrap alone: the first `size` bytes of the physical
+/// addresses are mapped from `base` on.
+pub(super) fn set_direct_map(base: usize, size: usize) {
+    DIRECT_BASE.store(base, Ordering::Relaxed);
+    DIRECT_END.store(base + size, Ordering::Relaxed);
 }
 
 /// `PMAP_DIRECT_MAP(pa)`: the direct-map address of a physical address.
@@ -200,10 +200,13 @@ pub(super) fn frame(pa: Paddr) -> &'static [AtomicU64; NPDPG] {
     let end = DIRECT_END.load(Ordering::Relaxed);
     let va = check_frame(pa.as_usize(), PAGE_SIZE, base, end);
     // SAFETY: `va` is the direct-map address of the page-aligned frame `pa`, inside
-    // `[DIRECT_BASE, DIRECT_END)` (`check_frame` above): the range the boot glue gave the bootstrap
-    // (`BootstrapParams`, the boot contract of decision 30), which the boot loader maps
-    // read-write to RAM for the kernel's lifetime and nothing unmaps. So the 4096 bytes are
-    // dereferenceable for `'static` and aligned for `[AtomicU64; 512]` (a page is). The frames
+    // `[DIRECT_BASE, DIRECT_END)` (`check_frame` above): what `start.S` mapped, the first 4 GB,
+    // and, once the bootstrap (`map_direct_rest`) has mapped the other gigabytes with memory,
+    // those too. Nothing unmaps any of it for the kernel's lifetime. So the 4096 bytes are
+    // dereferenceable for `'static` and aligned for `[AtomicU64; 512]` (a page is). They are
+    // mapped read-write but in the 2 MB pages of the kernel's image, which are read-only: no
+    // caller has a frame of those (the root and the tables are after it, and the page system is
+    // never given it), and a store there would fault, not write. The frames
     // viewed are page-table pages and frames handed to the pmap to fill (the trust of
     // `PhysPages` and of the caller's `Paddr`, `sys/hal/vm/pmap.rs`): no plain Rust reference to
     // them is alive while they are viewed, and every access through the view is atomic, so it

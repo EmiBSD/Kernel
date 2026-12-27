@@ -1333,6 +1333,34 @@ pub fn uvm_page_physsteal(npg: usize) -> Option<Paddr> {
     Some(Paddr::new(pa))
 }
 
+/// Takes the last `npg` frames of the memory out of the boot segment table: `init_x86_64`'s
+/// "steal memory for the message buffer (at end of core)". `None` when the segment that ends there
+/// has not as many. Panics as [`uvm_page_physsteal`].
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub fn uvm_page_physsteal_end(npg: usize) -> Option<Paddr> {
+    if page_init_done() || TABLE.get().is_some() {
+        kpanic(format_args!(
+            "uvm_page_physsteal_end: called _after_ bootstrap"
+        ));
+    }
+
+    let mut b = BOOT.lock();
+    let n = b.n;
+    let segno = (0..n).max_by_key(|&i| b.segs[i].end)?;
+    let seg = &mut b.segs[segno];
+    if seg.avail_end != seg.end || seg.avail_end - seg.avail_start < npg {
+        return None;
+    }
+    seg.avail_end -= npg;
+    seg.end -= npg;
+    let pa = ptoa(seg.end);
+    // Remove the last segment if it now has no pages.
+    if seg.start == seg.end {
+        b.remove(segno);
+    }
+    Some(Paddr::new(pa))
+}
+
 /// `uvm_page_physload`: loads physical memory into the VM system. All arguments are page frame
 /// numbers; every page in `start..end` gets a page structure at [`uvm_page_init`], and
 /// `avail_start..avail_end` goes to the free pool; at most `policy.max` segments, kept by
@@ -2132,6 +2160,11 @@ impl PhysPages for PhysPagesImpl {
         uvm_page_physsteal(npg)
     }
 
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    fn steal_end(&self, npg: usize) -> Option<Paddr> {
+        uvm_page_physsteal_end(npg)
+    }
+
     fn page_init_done(&self) -> bool {
         page_init_done()
     }
@@ -2289,6 +2322,30 @@ mod tests {
         assert_eq!(uvm_page_physsteal(4), Some(Paddr::new(ptoa(0x100))));
         assert_eq!(boot_segments(&mut segs), 1);
         assert_eq!((segs[0].start, segs[0].end), (0x200, 0x202));
+    }
+
+    /// The end of the memory is the highest segment's, whatever the table's order.
+    #[test]
+    fn physsteal_end_takes_the_memory_s_last_frames() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        assert_eq!(uvm_page_physsteal_end(1), None, "no memory");
+        assert_eq!(uvm_page_physload(0x100, 0x200, 0x100, 0x200, 0, p), Ok(()));
+        assert_eq!(uvm_page_physload(0x300, 0x304, 0x300, 0x304, 0, p), Ok(()));
+        let mut segs = [VmPhysseg::EMPTY; MAX_SEGS];
+        assert_eq!(uvm_page_physsteal_end(5), None);
+        assert_eq!(uvm_page_physsteal_end(3), Some(Paddr::new(ptoa(0x301))));
+        assert_eq!(boot_segments(&mut segs), 2);
+        assert_eq!(
+            (segs[1].start, segs[1].end, segs[1].avail_end),
+            (0x300, 0x301, 0x301)
+        );
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x301))));
+        // The segment used up goes, and the end is the other's.
+        assert_eq!(uvm_page_physsteal_end(1), Some(Paddr::new(ptoa(0x300))));
+        assert_eq!(boot_segments(&mut segs), 1);
+        assert_eq!(uvm_page_physsteal_end(0xff), Some(Paddr::new(ptoa(0x101))));
+        assert_eq!((segs[0].start, segs[0].end), (0x100, 0x200));
     }
 
     #[test]
