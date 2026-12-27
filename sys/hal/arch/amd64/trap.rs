@@ -113,14 +113,17 @@
 //! - The debugger's `call` and its reads end with their fault as data ([`Faulted`]), as arm64's
 //!   (`arch/arm64/trap.rs`, U28), where the C's debugger goes back to its prompt by `longjmp`. The
 //!   debugger itself runs with no recovery armed.
-//! - A copy's recovery is honoured at interrupt depth 0 only (OPENBSD_BUGS 1539).
-//!   `ci_inatomic` is the graphics drivers' (`pagefault_disable`) and does not exist.
+//! - A copy's recovery is honoured at interrupt depth 0 only (OPENBSD_BUGS 1539): deeper, a fault
+//!   is no copy's ([`armed_copy`]). `ci_inatomic` does not exist yet. Its users are the graphics
+//!   drivers (`pagefault_disable`) and dt(4), whose `stacktrace_save_utrace` copies the user's
+//!   frames at a depth above 0: when dt(4) comes, the depth a copy was armed at has to be kept
+//!   beside `pcb_onfault`.
 //! - The interrupts are for the handler as the interrupted code had them, masked or not; the C's
 //!   stub unmasks them.
 //! - `p_vmspace` is the kernel's to look at: without one the kernel's own map is asked, where the
 //!   C refuses the fault.
-//! - The lines of a fatal trap take no lock and are cut at the debugger's width, since what they
-//!   interrupt may be `printf(9)`. The debugger is asked first, unless this CPU's panics are as
+//! - The lines of a fatal trap take no lock and are wrapped at the debugger's width, since what
+//!   they interrupt may be `printf(9)`. The debugger is asked first, unless this CPU's panics are as
 //!   deep as they may be (`crate::panic`).
 //! - The machine's other cases are where their instructions are: `verify_smap` and
 //!   `verify_pkru` N10.7. `setregs` and the traps from user mode are N10.4.11's.
@@ -147,7 +150,9 @@ use super::start::BOOTSTACK_SIZE;
 use super::switch::with_curpcb;
 use crate::assert::hal_panic;
 use crate::cpu::thread::with_current_slot;
-use crate::cpu::trap::{DbCallToken, DbRecovery, ExecSeed, FaultSource, db_call_recovery};
+use crate::cpu::trap::{
+    DbCallToken, DbRecovery, ExecSeed, FaultSource, copy_recovery, db_call_recovery,
+};
 use crate::cpu::{MAXCPUS, cpu_number, curcpu};
 use crate::panic::{DEPTH_MAX, fault};
 use crate::vm::param::trunc_page;
@@ -247,7 +252,7 @@ enum Refused {
     NoThread,
     /// `pcb_onfault` is no place a copy resumes at.
     Nofault(usize),
-    /// The kernel executed or touched a user address outside a copy.
+    /// The kernel executed a user address, or touched one that is mapped, outside a copy.
     User { exe: bool },
     /// `uvm_fault`'s answer, on the kernel's map or on the process's.
     Fault {
@@ -312,13 +317,14 @@ fn kpageflttrap(frame: &mut Trapframe, cr2: u64) -> Result<(), Refused> {
     }
 
     // The debugger's call is the only recovery the C has none for: to it, none is armed.
-    let onfault = with_curpcb(|pcb| pcb.map_or(0, |pcb| pcb.pcb_onfault.get()));
-    let copy = onfault != 0 && onfault != db_fault_target();
-    if copy && !is_copy_fault(onfault) {
+    let copy = armed_copy();
+    if let Some(onfault) = copy
+        && !is_copy_fault(onfault)
+    {
         return Err(Refused::Nofault(onfault));
     }
 
-    if !copy && cr2 <= VM_MAXUSER_ADDRESS as u64 {
+    if copy.is_none() && cr2 <= VM_MAXUSER_ADDRESS as u64 {
         // This will only trigger if SMEP is enabled
         if pgex & PGEX_I != 0 {
             return Err(Refused::User { exe: true });
@@ -394,21 +400,27 @@ impl Resume {
     }
 }
 
+/// The place where the running thread's copy resumes, `None` when a fault now is no copy's
+/// ([`copy_recovery`]).
+fn armed_copy() -> Option<usize> {
+    let onfault = with_curpcb(|pcb| pcb.map_or(0, |pcb| pcb.pcb_onfault.get()));
+    copy_recovery(curcpu().idepth(), onfault, db_fault_target())
+}
+
 /// What `pcb_onfault` says of a fault whose trap frame is `frame`: where the running thread
-/// resumes, `None` when it may not. A copy's place is good at `ci_idepth == 0`, for a page fault
-/// alone (not `db_only`). The debugger's call's is good at the depth the call started at, for any
-/// trap, its checkpoint checked first ([`db_call_recovery`]): a null or foreign link is
-/// `panic(9)`, and `fault` is recorded in the pcb for the call to hand back.
+/// resumes, `None` when it may not. A copy's place is good for a page fault alone (not `db_only`),
+/// when the fault is a copy's ([`armed_copy`]). The debugger's call's is good at the depth the call
+/// started at, for any trap, its checkpoint checked first ([`db_call_recovery`]): a null or foreign
+/// link is `panic(9)`, and `fault` is recorded in the pcb for the call to hand back.
 fn onfault_target(frame: &Trapframe, fault: &Faulted, db_only: bool) -> Option<Resume> {
+    if let Some(at) = armed_copy() {
+        return (!db_only).then_some(Resume::Copy(at));
+    }
     let idepth = curcpu().idepth();
     with_curpcb(|pcb| {
         let pcb = pcb?;
-        let onfault = pcb.pcb_onfault.get();
-        if onfault == 0 {
+        if pcb.pcb_onfault.get() != db_fault_target() {
             return None;
-        }
-        if onfault != db_fault_target() {
-            return (!db_only && idepth == 0).then_some(Resume::Copy(onfault));
         }
         let link = pcb.db_link.get();
         let at = ptr::from_ref(frame).addr();

@@ -246,6 +246,19 @@ pub(crate) const fn db_call_recovery(
     DbRecovery::Resume
 }
 
+/// Whether a kernel fault at interrupt depth `idepth` is a user copy's: where the copy resumes,
+/// when `onfault`, the running thread's `pcb_onfault`, is armed and is not the debugger's
+/// (`db_target`, [`db_call_recovery`]'s). An interrupt that arrives in the middle of a copy finds
+/// the recovery armed, and what it touches is not the copy's.
+#[cfg(any(test, all(target_os = "none", target_arch = "x86_64")))]
+pub(crate) const fn copy_recovery(idepth: u32, onfault: usize, db_target: usize) -> Option<usize> {
+    if idepth == 0 && onfault != 0 && onfault != db_target {
+        Some(onfault)
+    } else {
+        None
+    }
+}
+
 /// The registered kernel-mode fault handler, `None` before registration: the machine's trap
 /// code alone asks it.
 #[cfg_attr(
@@ -517,6 +530,29 @@ mod tests {
             line(t.peek(0x8).unwrap_err()),
             "attempt to access user address 0x8 from EL1\n"
         );
+    }
+
+    /// A copy's recovery is a fault's of the copy itself: not one of an interrupt that arrived
+    /// during it, and not the debugger's.
+    #[test]
+    fn a_copy_recovers_only_its_own_faults() {
+        const DB: usize = 0xffff_ffff_8000_1000;
+        const COPY: usize = 0xffff_ffff_8000_2000;
+        for (idepth, onfault, want) in [
+            (0, COPY, Some(COPY)),
+            (1, COPY, None),
+            (2, COPY, None),
+            (0, 0, None),
+            (1, 0, None),
+            (0, DB, None),
+            (1, DB, None),
+        ] {
+            assert_eq!(
+                copy_recovery(idepth, onfault, DB),
+                want,
+                "{idepth} {onfault:#x}"
+            );
+        }
     }
 
     /// U28 (B2): a ddb call's checkpoint is honoured only at the call's own depth, and only
