@@ -222,6 +222,8 @@ impl PmapBackend for Backend {
     const PMAP_WC: usize = 0;
     const PMAP_NOCACHE: usize = 0;
     const PMAP_NOMMU: bool = true;
+    /// amd64's, past every address of a host process.
+    const PA_LIMIT: usize = 1 << 52;
     const POOL_WCHAN: &'static str = "pmappl";
     const POOL_IPL: i32 = IPL_VM;
     const POOL_FLAGS: i32 = PR_WAITOK;

@@ -281,13 +281,13 @@ use super::cpufunc::{
     cpu_ttbr1, switch_routine_va, ttbr0_empty,
 };
 use super::layout::{
-    AP_BITS_KERN, ASID_USER, EFI_SPACE_BITS, PG_PMAP_EXE, PMAP_ASID_MASK, PMAP_CACHE_BITS,
-    PMAP_CACHE_CI, PMAP_CACHE_DEV_NGNRE, PMAP_CACHE_DEV_NGNRNE, PMAP_CACHE_WB, PMAP_CACHE_WT,
-    PMAP_NOCACHE, PMAP_PA_MASK, PMAP_WC, PROT_MASK, PTED_VA_MANAGED_M, PTED_VA_WIRED_M,
-    T1SZ_4LEVEL, TCR_A1, TCR_HPD, TCR_IDENTITY_TTBR0, TCR_T0SZ_MASK, TCR_TTBR0_FIELDS,
-    TRAMP_ROOT_OFFSET, TTBR_BADDR_MASK, VP_IDX2_CNT, VP_IDX3_CNT, cache_of_pa, cache_valid,
-    image_layout_ok, image_page_prot, image_ptps, kernel_leaf, kernel_map_slot, tcr_t1sz,
-    tlbi_asid, tlbi_page, vp_idx,
+    AP_BITS_KERN, ASID_USER, EFI_SPACE_BITS, PA_LIMIT, PG_PMAP_EXE, PMAP_ASID_MASK,
+    PMAP_CACHE_BITS, PMAP_CACHE_CI, PMAP_CACHE_DEV_NGNRE, PMAP_CACHE_DEV_NGNRNE, PMAP_CACHE_WB,
+    PMAP_CACHE_WT, PMAP_NOCACHE, PMAP_PA_MASK, PMAP_WC, PROT_MASK, PTED_VA_MANAGED_M,
+    PTED_VA_WIRED_M, T1SZ_4LEVEL, TCR_A1, TCR_HPD, TCR_IDENTITY_TTBR0, TCR_T0SZ_MASK,
+    TCR_TTBR0_FIELDS, TRAMP_ROOT_OFFSET, TTBR_BADDR_MASK, VP_IDX2_CNT, VP_IDX3_CNT, cache_of_pa,
+    cache_valid, image_layout_ok, image_page_prot, image_ptps, kernel_leaf, kernel_map_slot,
+    tcr_t1sz, tlbi_asid, tlbi_page, vp_idx,
 };
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
@@ -1865,6 +1865,8 @@ impl PmapBackend for Backend {
     const PMAP_WC: usize = PMAP_WC as usize;
     const PMAP_NOCACHE: usize = PMAP_NOCACHE as usize;
     const PMAP_NOMMU: bool = false;
+    /// `PTE_RPGN`'s: 2^48.
+    const PA_LIMIT: usize = PA_LIMIT;
     const POOL_WCHAN: &'static str = "pmap";
     const POOL_IPL: i32 = IPL_NONE;
     const POOL_FLAGS: i32 = 0;

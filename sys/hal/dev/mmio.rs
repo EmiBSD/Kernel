@@ -81,7 +81,9 @@
 //! first page. Every frame is checked not to be a managed page (`PhysPages::md_of`), or before
 //! the page system is up (when no frame has a `PageMd` yet) a frame of a segment it was given
 //! (`PhysPages::loaded`), nor to hold the kernel image: RAM the page system hands out, and the
-//! kernel's own text and data, are never device memory. The token exists from
+//! kernel's own text and data, are never device memory. The range ends within what a page table
+//! entry's frame can hold ([`PA_LIMIT`]), so the frame that is checked is the frame that is
+//! entered. The token exists from
 //! `pmap_bootstrap` on, so a mapping can be made from there (the early console's, as the C's
 //! `pmap_bootstrap_bs_map`), before `pmap_init`. The value is the mapping: [`Mmio::read`] and
 //! [`Mmio::write`] are `bus_space_read_N`/`bus_space_write_N`, one volatile access each, at an
@@ -134,7 +136,7 @@ use core::ptr;
 
 use crate::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::assert::hal_panic;
-use crate::vm::pmap::{self, KernelMapper, PMAP_NOMMU};
+use crate::vm::pmap::{self, KernelMapper, PA_LIMIT, PMAP_NOMMU};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
@@ -453,7 +455,8 @@ impl<R: RegBlock> Mmio<R> {
         let p = ptr::with_exposed_provenance::<T>(self.base + off);
         // SAFETY: the invariant: `[base, base + len)` lies in a mapping `map_device` entered
         // onto frames none of which is a managed page (or, before the page system, a loaded
-        // segment's frame) or the kernel image, read and write, which stays while this
+        // segment's frame) or the kernel image (each frame below `PA_LIMIT`, so that the one
+        // checked is, bit for bit, the one the entry holds), read and write, which stays while this
         // value lives (only `unmap_device`, which consumes it, removes it; the token's contract
         // keeps every other remover away from its pages, as for any `kenter` mapping). The
         // caller proved `off` (a `Reg::new` of `R`: aligned and inside `R::SIZE`, which
@@ -494,7 +497,8 @@ impl KernelMapper {
     /// `EINVAL` when `va` is no kernel address (below `VM_MIN_KERNEL_ADDRESS` and outside the
     /// device window; the lower half's register changes under every device address, as the
     /// pmap's `init_lower_half` relies on), `va` or `pa` is not page-aligned, `off` is not
-    /// inside the first page, the range wraps, `len` is shorter than `R::SIZE`, or a typed
+    /// inside the first page, the range wraps or goes past the frames an entry can hold
+    /// ([`PA_LIMIT`]), `len` is shorter than `R::SIZE`, or a typed
     /// block (`R::SIZE` above 0) starts at an address not aligned for a `u64`. `panic(9)` when
     /// a frame is a managed page,
     /// before the page system is up a frame of a segment it was given (`PhysPages::loaded`:
@@ -519,7 +523,10 @@ impl KernelMapper {
             .filter(|&size| {
                 off < PAGE_SIZE
                     && va.as_usize().checked_add(size).is_some()
-                    && pa.as_usize().checked_add(size).is_some()
+                    && pa
+                        .as_usize()
+                        .checked_add(size)
+                        .is_some_and(|end| end <= PA_LIMIT)
             })
             .ok_or(Errno::EINVAL)?;
         if (va.as_usize() < VM_MIN_KERNEL_ADDRESS && !self.in_device_window(va))
@@ -730,6 +737,37 @@ mod tests {
         ));
         // An untyped block may start anywhere in its page.
         assert!(map::<Untyped>(3, 5).is_ok());
+    }
+
+    /// The bits above an entry's frame are never dropped: a managed frame's address with one of
+    /// them set is refused, not entered as that frame.
+    #[test]
+    fn a_frame_that_an_entry_cannot_hold_is_einval() {
+        let m = mapper();
+        let va = m.device_va(2 * PAGE_SIZE).unwrap();
+        let managed = testutil::memory_frames(1)[0].as_usize();
+        let last = PA_LIMIT - PAGE_SIZE;
+        for (pa, len) in [
+            (managed | PA_LIMIT, 8),
+            (managed | 1 << 62, 8),
+            (managed | 1 << 63, 8),
+            (PA_LIMIT, 8),
+            (last, PAGE_SIZE + 1),
+        ] {
+            assert!(
+                matches!(
+                    m.map_device::<Untyped>(va, Paddr::new(pa), 0, len, DevCache::Device),
+                    Err(Errno::EINVAL)
+                ),
+                "{pa:#x}"
+            );
+            assert_eq!(pmap::kernel().extract(va), None, "{pa:#x}");
+        }
+        // The last frame that it can hold.
+        let m = m.map_device::<Untyped>(va, Paddr::new(last), 0, PAGE_SIZE, DevCache::Device);
+        assert!(m.is_ok());
+        assert_eq!(pmap::kernel().extract(va), Some(Paddr::new(last)));
+        mapper().unmap_device(m.unwrap());
     }
 
     /// The pmap leaves the boot's identity map on the strength of this: no register block is

@@ -253,6 +253,9 @@ pub const PMAP_NOCACHE: usize = Backend::PMAP_NOCACHE;
 /// No MMU behind the pmap: only the direct map is addressable (the host double, whose
 /// "physical" pages are numbers). False on every real machine.
 pub const PMAP_NOMMU: bool = Backend::PMAP_NOMMU;
+/// The end of the physical addresses that a page table entry of the machine can hold: the bits
+/// from it up say other things there, or are not kept.
+pub const PA_LIMIT: usize = Backend::PA_LIMIT;
 
 /// `PG_PMAP0` of `pg_flags`, here a bit of [`PageMd`]'s attribute word: the page was
 /// modified (`PG_PMAP_MOD` on both machines).
@@ -1055,6 +1058,8 @@ pub(crate) trait PmapBackend {
     const PMAP_NOCACHE: usize;
     /// No MMU (the host double).
     const PMAP_NOMMU: bool;
+    /// [`PA_LIMIT`]: past the last frame of an entry's frame bits.
+    const PA_LIMIT: usize;
     /// The user pmaps' pool: its name (`vmstat -m`), level and flags, as the C's `pool_init`.
     const POOL_WCHAN: &'static str;
     /// The pool's `ipl`.

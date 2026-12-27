@@ -220,7 +220,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize
 use super::super::boot::started;
 use super::super::gdt::{GuardPage, guard_stacks};
 use super::super::include::pte::{
-    NBPD_L2, NBPD_L3, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
+    NBPD_L2, NBPD_L3, PG_FRAME, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
 use super::super::include::vmparam::{
     VM_MAX_ADDRESS, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
@@ -1455,6 +1455,8 @@ impl PmapBackend for Backend {
     const PMAP_WC: usize = PMAP_WC as usize;
     const PMAP_NOCACHE: usize = PMAP_NOCACHE as usize;
     const PMAP_NOMMU: bool = false;
+    /// `PG_FRAME`'s: 2^52.
+    const PA_LIMIT: usize = (PG_FRAME as usize | PAGE_MASK) + 1;
     const POOL_WCHAN: &'static str = "pmappl";
     const POOL_IPL: i32 = IPL_VM;
     const POOL_FLAGS: i32 = 0;
