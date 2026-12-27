@@ -340,7 +340,8 @@ straight from that directory (no rustup). Its rustc ships no `rust-lld`
 `just smoke-devtools` is DevTools' T1/T2 proof: C, C++ and Rust hellos linked by its clang and
 rustc against `target/userland/<arch>/sysroot`, run from the ramdisk under the kernel.
 
-- `x86_64-unknown-none`: kernel code model, no SSE/AVX, no red zone.
+- `x86_64-emibsd-none-softfloat` (DevTools' name for upstream's bare amd64 target, since N10.0):
+  kernel code model, no SSE/AVX, no red zone.
 - `aarch64-emibsd-none-softfloat` (DevTools' name for upstream's
   `aarch64-unknown-none-softfloat`, decision 49): no NEON/FP. The hardfloat variant lets the compiler use `q`
   registers in `memcpy`; a kernel that does not save FP state on traps must not touch them. This is
@@ -1156,7 +1157,7 @@ Building BOOTX64.EFI (`just efiboot-amd64`, part of `just build`). Deviations, e
 reason:
 
 - The UEFI Rust targets are not installed (and the toolchain is not changed): efiboot is
-  built for `x86_64-unknown-none`, linked position-independent at 0 by
+  built for `x86_64-emibsd-none-softfloat`, linked position-independent at 0 by
   `sys/arch/amd64/stand/efiboot/ldscript.amd64`, and made a PE32+ image the way OpenBSD's
   arm64 efiboot makes its own: a hand-written PE header (`.peheader`, first in the image,
   in `start_amd64.S` in front of amd64's `_start`), one `.text` and one `.data` section

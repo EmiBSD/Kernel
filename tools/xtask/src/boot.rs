@@ -64,7 +64,7 @@ impl Arch {
     /// The Rust target triple the kernel is built for.
     pub fn target(self) -> &'static str {
         match self {
-            Arch::Amd64 => "x86_64-unknown-none",
+            Arch::Amd64 => "x86_64-emibsd-none-softfloat",
             Arch::Arm64 => "aarch64-emibsd-none-softfloat",
         }
     }
