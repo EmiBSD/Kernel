@@ -778,9 +778,10 @@ mod tests {
         use hal::dev::mmio::Untyped;
         use hal::dev::pio::{peek, port_test_reset};
 
+        // The port space among the doubles, taken once for the process.
+        testutil::install();
         let _mem = testutil::pages_install(4 << 20);
         testutil::kernel_maps_install();
-        crate::dev::pio::port_space_take();
         port_test_reset();
         let frames = device_frames();
         let mut fake = virtio_like();

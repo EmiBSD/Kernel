@@ -76,7 +76,9 @@ mod tests {
 
     #[test]
     fn a_range_is_its_ports_and_ends_inside_the_space() {
-        port_space_take();
+        // It takes the port space, once for the process: a take beside it could find it gone from
+        // `hal` and not stored here yet.
+        crate::testutil::install();
         port_test_reset();
         let p = map::<Untyped>(0xc040, 0x20).unwrap();
         assert_eq!(p.len(), 0x20);
