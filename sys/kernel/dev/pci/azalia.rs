@@ -252,9 +252,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-#[cfg(target_arch = "aarch64")]
-use hal::cpu::intr::{IPL_AUDIO, IPL_MPSAFE, InIrq};
-use hal::cpu::intr::{IPL_NONE, IPL_SOFTCLOCK};
+use hal::cpu::intr::{IPL_AUDIO, IPL_MPSAFE, IPL_NONE, IPL_SOFTCLOCK, InIrq};
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSeg};
 use hal::dev::mmio::{Mmio, MmioWord, RegBlock};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
@@ -282,7 +280,6 @@ use crate::dev::device::{
     CD_SKIPHIBERNATE, DV_DULL, DVACT_POWERDOWN, DVACT_QUIESCE, DVACT_RESUME, DVACT_SUSPEND, DevRef,
     Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::azalia_codec::{
     azalia_codec_enable_unsol, azalia_codec_fnode, azalia_codec_gpio_quirks,
@@ -330,10 +327,9 @@ use crate::dev::pci::pcireg::{
     PCI_SUBCLASS_MULTIMEDIA_HDAUDIO, PCI_SUBSYS_ID_REG, PciProductId, PciVendorId, pci_class,
     pci_product, pci_subclass, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
 use crate::dev::pci::pcivar::{
-    DmaRef, Pci, PciArgs, PciChipset, PciChipsetRef, PciEstablished, PciMatchid, Pcireg, Pcitag,
+    DmaRef, Pci, PciArgs, PciChipset, PciChipsetRef, PciEstablished, PciIntr, PciMatchid, Pcireg,
+    Pcitag,
 };
 use crate::time::clock::delay;
 use crate::time::timeout::{KCLOCK_NONE, Timeout};
@@ -2722,7 +2718,6 @@ fn azalia_xname(dev: &DevRef) -> Option<&'static str> {
 }
 
 /// `pci_mapreg_map(pa, ICH_PCI_HDBARL, type, 0, ..)`: the registers, the whole BAR.
-#[cfg(target_arch = "aarch64")]
 fn azalia_pci_map(pa: &PciArgs, type_: Pcireg) -> Result<Mmio<Hda>, Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map(
         pa,
@@ -2734,20 +2729,12 @@ fn azalia_pci_map(pa: &PciArgs, type_: Pcireg) -> Result<Mmio<Hda>, Errno> {
     .map(|(regs, _)| regs)
 }
 
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn azalia_pci_map(_pa: &PciArgs, _type_: Pcireg) -> Result<Mmio<Hda>, Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `azalia_intr` through the core's counted handle, the interrupt's argument.
-#[cfg(target_arch = "aarch64")]
 fn azalia_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<AzaliaCore>().map_or(0, azalia_intr)
 }
 
 /// `pci_intr_establish(pc, ih, IPL_AUDIO | IPL_MPSAFE, azalia_intr, sc, XNAME(sc))`.
-#[cfg(target_arch = "aarch64")]
 fn azalia_pci_establish(
     core: &MArc<AzaliaCore>,
     pc: PciChipsetRef,
@@ -2801,10 +2788,7 @@ pub fn azalia_pci_attach(dev: &DevRef, sc: &AzaliaSoftc, pa: &PciArgs) {
         return;
     };
     let intrstr = pc.intr_string(ih);
-    #[cfg(target_arch = "aarch64")]
     let cookie = azalia_pci_establish(&core, pc, ih);
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = None;
     let Some(cookie) = cookie else {
         printf(format_args!(": can't establish interrupt at {intrstr}\n"));
         return;
@@ -2947,12 +2931,9 @@ fn azalia_detach_core(az: &AzaliaCore, cookie: Option<PciEstablished>) {
     }
 
     // delete PCI resources
-    #[cfg(target_arch = "aarch64")]
     if let Some(e) = cookie {
         az.pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 
     az.unsol_to.del_barrier();
     az.unsol_to.clear();

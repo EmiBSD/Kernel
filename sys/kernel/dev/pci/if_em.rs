@@ -199,9 +199,7 @@ use crate::dev::device::{
     DV_IFNET, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed,
     UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::{IntrHandler, intr_barrier_wait};
-#[cfg(target_arch = "aarch64")]
 use crate::dev::machine::intr::{IntrHandle, intr_barrier_target};
 #[allow(
     clippy::wildcard_imports,
@@ -614,7 +612,6 @@ struct EmIntrPlan {
     /// `que->eims`.
     que_eims: u32,
     /// `sc_intrhand`'s handle, for `intr_barrier`.
-    #[cfg(target_arch = "aarch64")]
     barrier: Option<IntrHandle>,
 }
 
@@ -706,7 +703,6 @@ pub struct EmCore {
     /// `queues`.
     queues: MArray<EmQueue>,
     /// `sc_intrhand`'s handle, for `em_stop`'s `intr_barrier`, while established.
-    #[cfg(target_arch = "aarch64")]
     barrier: Option<IntrHandle>,
     /// Whether `sc_intrhand` is still established.
     intr_live: AtomicBool,
@@ -1015,7 +1011,6 @@ fn em_leak_name(args: fmt::Arguments<'_>) -> &'static str {
 }
 
 /// The core behind an interrupt handler's argument (the device's softc), once built.
-#[cfg(target_arch = "aarch64")]
 fn em_core_of(arg: &AnyArc) -> Option<&'static EmCore> {
     arg.downcast_ref::<EmSoftc>().and_then(EmSoftc::core)
 }
@@ -1373,7 +1368,6 @@ fn em_core_new(a: EmCoreArgs) -> &'static EmCore {
             msix_queuesmask: AtomicU32::new(0),
             num_queues: 1,
             queues,
-            #[cfg(target_arch = "aarch64")]
             barrier: plan.barrier,
             intr_live: AtomicBool::new(true),
             me: OnceStatic::new(),
@@ -1755,7 +1749,6 @@ pub fn em_init(sc: &'static EmCore) {
 // Interrupt Service routine
 
 /// `em_intr` through the device's softc: not mine until the core exists.
-#[cfg(target_arch = "aarch64")]
 fn em_intr_shared(arg: &AnyArc, _irq: &InIrq) -> i32 {
     em_core_of(arg).map_or(0, em_intr)
 }
@@ -2383,7 +2376,6 @@ pub fn em_stop(sc: &'static EmCore, softonly: bool) {
 }
 
 /// `intr_barrier(sc->sc_intrhand)`, while the interrupt is established.
-#[cfg(target_arch = "aarch64")]
 fn em_intr_barrier(sc: &EmCore) {
     if sc.intr_live.load(Ordering::Acquire)
         && let Some(ih) = sc.barrier
@@ -2391,10 +2383,6 @@ fn em_intr_barrier(sc: &EmCore) {
         intr_barrier_wait(intr_barrier_target(ih));
     }
 }
-
-/// No interrupt is established off arm64 before N10: nothing to wait for.
-#[cfg(not(target_arch = "aarch64"))]
-fn em_intr_barrier(_sc: &EmCore) {}
 
 /// `em_identify_hardware`: determines the hardware revision from the PCI attach arguments.
 pub fn em_identify_hardware(hw: &mut EmHw, pa: &PciArgs, name: &str) {
@@ -2474,7 +2462,6 @@ fn em_flash_at(mac_type: EmMacType) -> EmFlashAt {
 }
 
 /// `pci_mapreg_map(pa, reg, type, 0, ..)` of a BAR, its mapping only.
-#[cfg(target_arch = "aarch64")]
 fn em_map(
     pa: &PciArgs,
     reg: i32,
@@ -2483,17 +2470,6 @@ fn em_map(
     crate::dev::pci::pci_map::pci_mapreg_map(pa, reg, type_, DevCache::Device, 0)
         .ok()
         .map(|(m, _)| m)
-}
-
-/// No BAR is mapped off arm64 before N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn em_map(
-    _pa: &PciArgs,
-    _reg: i32,
-    _type: u32,
-) -> Option<hal::dev::mmio::Mmio<hal::dev::mmio::Untyped>> {
-    let _ = DevCache::Device;
-    None
 }
 
 /// `em_allocate_pci_resources`: maps the BARs, builds the osdep (`hw.osdep` set), and
@@ -2603,14 +2579,11 @@ fn em_disestablish(psc: &EmSoftc, sc: &EmCore, que: bool) {
         let mut g = psc.intrs.lock();
         (g.ih.take(), if que { g.que.take() } else { None })
     };
-    #[cfg(target_arch = "aarch64")]
     if let Some(pc) = psc.pc.get() {
         for e in [ih, qtag].into_iter().flatten() {
             pc.intr_disestablish(e);
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop((ih, qtag));
 }
 
 /// `em_free_pci_resources`: the interrupts disestablished. The BARs stay mapped and the
@@ -2624,14 +2597,11 @@ fn em_free_pci_resources(psc: &EmSoftc, sc: Option<&EmCore>) {
         let mut g = psc.intrs.lock();
         (g.ih.take(), g.que.take())
     };
-    #[cfg(target_arch = "aarch64")]
     if let Some(pc) = psc.pc.get() {
         for e in [ih, qtag].into_iter().flatten() {
             pc.intr_disestablish(e);
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop((ih, qtag));
 }
 
 /// `em_hardware_init`: resets the controller, checks the EEPROM, sets the flow control
@@ -4027,7 +3997,7 @@ fn em_flush_tx_ring(sc: &EmCore, que: &EmQueue, tx: &mut EmTx) {
     );
 
     // flush descriptors to memory before notifying the HW
-    hal::cpu::start::barrier();
+    hal::cpu::barrier();
 
     head += 1;
     if head == sc.sc_tx_slots {
@@ -4036,7 +4006,7 @@ fn em_flush_tx_ring(sc: &EmCore, que: &EmQueue, tx: &mut EmTx) {
     tx.head = head;
 
     em_write_reg(regs, e1000_tdt(me), head);
-    hal::cpu::start::barrier();
+    hal::cpu::barrier();
     usec_delay(250);
 }
 
@@ -4093,7 +4063,6 @@ fn em_flush_desc_rings(sc: &EmCore) {
 
 /// `pci_intr_establish(pc, ih, IPL_NET | IPL_MPSAFE, func, sc, name)` with the device's
 /// softc as the argument.
-#[cfg(target_arch = "aarch64")]
 fn em_establish(
     dev: &DevRef,
     pc: PciChipsetRef,
@@ -4103,19 +4072,6 @@ fn em_establish(
 ) -> Option<PciEstablished> {
     let h = IntrHandler::Shared(func, dev.softc().clone());
     pc.intr_establish(ih, IPL_NET | IPL_MPSAFE, None, h, name)
-}
-
-/// No interrupt is established off arm64 before N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn em_establish(
-    _dev: &DevRef,
-    _pc: PciChipsetRef,
-    _ih: PciIntr,
-    _func: fn(&AnyArc, &InIrq) -> i32,
-    _name: &'static str,
-) -> Option<PciEstablished> {
-    let _ = (IPL_NET, IPL_MPSAFE);
-    None
 }
 
 /// `em_allocate_legacy`: the MSI or INTx interrupt, `sc->msix` clear (row 394).
@@ -4149,7 +4105,6 @@ fn em_allocate_legacy(
         ));
         return Err(Errno::ENXIO);
     };
-    #[cfg(target_arch = "aarch64")]
     let barrier = Some(cookie.handle());
     psc.intrs.lock().ih = Some(cookie);
     printf(format_args!(": {intrstr}"));
@@ -4160,21 +4115,13 @@ fn em_allocate_legacy(
         msix_linkvec: 0,
         que_me: 0,
         que_eims: 0,
-        #[cfg(target_arch = "aarch64")]
         barrier,
     })
 }
 
 /// The INTx and MSI handler: `em_intr` once the core exists.
-#[cfg(target_arch = "aarch64")]
 fn em_intr_handler(arg: &AnyArc, irq: &InIrq) -> i32 {
     em_intr_shared(arg, irq)
-}
-
-/// No interrupt is established off arm64 before N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn em_intr_handler(_arg: &AnyArc, _irq: &InIrq) -> i32 {
-    0
 }
 
 /// `em_allocate_msix`: the queue's vector and the link vector, when `em_enable_msix` asks
@@ -4233,7 +4180,6 @@ fn em_allocate_msix(
         em_msix_undo(psc);
         return None;
     };
-    #[cfg(target_arch = "aarch64")]
     let barrier = Some(cookie.handle());
     psc.intrs.lock().ih = Some(cookie);
 
@@ -4248,7 +4194,6 @@ fn em_allocate_msix(
         msix_linkvec: vec,
         que_me,
         que_eims,
-        #[cfg(target_arch = "aarch64")]
         barrier,
     })
 }
@@ -4256,36 +4201,19 @@ fn em_allocate_msix(
 /// The queue's MSI-X vector disestablished when the link's fails (row 394).
 fn em_msix_undo(psc: &EmSoftc) {
     let qtag = psc.intrs.lock().que.take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(pc), Some(e)) = (psc.pc.get(), qtag) {
         pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(qtag);
 }
 
 /// The queue's MSI-X handler: `em_queue_intr_msix` once the core exists.
-#[cfg(target_arch = "aarch64")]
 fn em_queue_intr_handler(arg: &AnyArc, _irq: &InIrq) -> i32 {
     em_core_of(arg).map_or(0, |sc| em_queue_intr_msix(sc, &sc.queues[0]))
 }
 
-/// No interrupt is established off arm64 before N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn em_queue_intr_handler(_arg: &AnyArc, _irq: &InIrq) -> i32 {
-    0
-}
-
 /// The link's MSI-X handler: `em_link_intr_msix` once the core exists.
-#[cfg(target_arch = "aarch64")]
 fn em_link_intr_handler(arg: &AnyArc, _irq: &InIrq) -> i32 {
     em_core_of(arg).map_or(0, em_link_intr_msix)
-}
-
-/// No interrupt is established off arm64 before N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn em_link_intr_handler(_arg: &AnyArc, _irq: &InIrq) -> i32 {
-    0
 }
 
 /// `em_queue_intr_msix`: a queue's MSI-X interrupt.
@@ -4871,7 +4799,6 @@ mod tests {
                 msix_linkvec: 0,
                 que_me: 0,
                 que_eims: 0,
-                #[cfg(target_arch = "aarch64")]
                 barrier: None,
             },
         });

@@ -783,7 +783,6 @@ mod tests {
         f.dma_sync(0, f.len(), DmaSync::PREWRITE);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_device_block_is_a_frame_buffer_too() {
         use crate::dev::mmio::DevCache;

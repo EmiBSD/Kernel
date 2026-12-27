@@ -428,7 +428,6 @@ use sysdefs::vm::mman::{
 };
 
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg};
-#[cfg(target_arch = "aarch64")]
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
 use hal::mem::kmbuf::{KmBuf, PageKind, PageMemory};
 use hal::mem::mapped::MappedBytes;
@@ -1834,7 +1833,6 @@ pub fn tlb_window(
 /// `hal` refuses the block (a typed one not aligned for a `u64`), the `km_alloc` space then
 /// given back. `pmap_update` is nothing on both machines (the module's redesign), so it is
 /// not called.
-#[cfg(target_arch = "aarch64")]
 pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Result<Mmio<R>, Errno> {
     if size < R::SIZE {
         return Err(Errno::EINVAL);
@@ -1873,7 +1871,6 @@ pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Resul
 /// `bus_space_unmap`'s body (`generic_space_unmap`): the mapping removed (`pmap_kremove`) and
 /// its space given back (`km_free(kv_any, kp_none)`), unless it is the device window's,
 /// which is never reused.
-#[cfg(target_arch = "aarch64")]
 pub fn unmap_device<R: RegBlock>(m: Mmio<R>) {
     let mapper = token();
     let (va, len) = mapper.unmap_device(m);
@@ -2116,7 +2113,7 @@ pub fn kernel_frame(va: Vaddr) -> Option<Paddr> {
 
 /// `cpu_dcache_wb_range(va, len)` for a device service whose device reads memory the CPU wrote
 /// without snooping the data cache (smmu(4)'s descriptors, N7.11b; D2): the range written
-/// back; nothing on the host, which has no cache to write back.
+/// back. arm64's alone: nothing on a machine whose devices snoop (amd64), nor on the host.
 pub fn dcache_wb_range(va: usize, len: usize) {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     hal::arch::current::cpufunc::cpu_dcache_wb_range(va, len);
@@ -2142,7 +2139,8 @@ pub(crate) fn dcache_wb_take() -> alloc::vec::Vec<(usize, usize)> {
 
 /// `cpu_dcache_wbinv_range(va, len)` for the kernel's DMA tag (`kernel::dev::arm64::bus_dma`,
 /// N7.11c; D2): the range written back and invalidated, `_dmamap_sync`'s `PREREAD` and, with
-/// its reason (row 463 of `OPENBSD_BUGS`), its `POSTREAD`; nothing on the host.
+/// its reason (row 463 of `OPENBSD_BUGS`), its `POSTREAD`. arm64's alone, as
+/// [`dcache_wb_range`].
 pub fn dcache_wbinv_range(va: usize, len: usize) {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     hal::arch::current::cpufunc::cpu_dcache_wbinv_range(va, len);
@@ -2177,7 +2175,7 @@ pub(crate) fn test_window(va: Vaddr, len: usize) -> ForeignWindow<'static> {
 /// The device window's next page, taken and never given back: the next device mapping lands
 /// on the page after it. Test code only, for a driver's test that checks its registers were
 /// unmapped (the window is a cursor, so the mapping's address is known before it is made).
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(test)]
 pub(crate) fn device_window_next() -> Vaddr {
     match token().device_va(PAGE_SIZE) {
         Some(va) => va,
@@ -2214,7 +2212,6 @@ mod tests {
     use crate::testutil;
 
     use hal::dev::dma::DmaBuf;
-    #[cfg(target_arch = "aarch64")]
     use hal::dev::mmio::Untyped;
     use hal::mem::kmbuf::KmBuf;
     use hal::vm::uvmexp::UVMEXP;
@@ -2943,7 +2940,6 @@ mod tests {
 
     /// Two pages of host memory standing for a device's registers: outside the page system,
     /// their address exposed (the host's direct map is the identity), never freed.
-    #[cfg(target_arch = "aarch64")]
     fn device_frame() -> Paddr {
         #[repr(C, align(4096))]
         struct DevPages([u8; 8192]);
@@ -2952,15 +2948,12 @@ mod tests {
     }
 
     /// A device layout of 0x20 bytes.
-    #[cfg(target_arch = "aarch64")]
     struct DevRegs;
 
-    #[cfg(target_arch = "aarch64")]
     impl RegBlock for DevRegs {
         const SIZE: usize = 0x20;
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_device_is_mapped_in_the_window_and_unmapping_takes_the_mapping_away() {
         let _g = setup();
@@ -2990,7 +2983,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn an_empty_device_block_takes_its_page() {
         let _g = setup();
@@ -3006,7 +2998,6 @@ mod tests {
 
     /// The device window's next page, taken (and never given back): the next device mapping
     /// lands on the page after it.
-    #[cfg(target_arch = "aarch64")]
     fn window_page() -> Vaddr {
         token().device_va(PAGE_SIZE).expect("the device window")
     }
@@ -3103,7 +3094,6 @@ mod tests {
         assert_eq!(avail(), before);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_device_range_too_short_or_wrapping_is_refused_before_any_space_is_taken() {
         let _g = setup();

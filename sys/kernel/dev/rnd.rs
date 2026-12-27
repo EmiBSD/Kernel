@@ -118,7 +118,8 @@
 //! - `sys_getentropy` wipes its buffer on every return: the C returns a failing `copyout`'s
 //!   error before its `explicit_bzero`, leaving up to 256 bytes of output on the kernel stack
 //!   (OPENBSD_BUGS row 456). Userland sees the same results.
-//! - `cpu_rnd_messybits` is arm64's virtual counter through `hal::cpu::timer::readcnt64`
+//! - `cpu_rnd_messybits` is the machine's (`dev::machine::cpu::rnd_messybits`, N10.3):
+//!   arm64's virtual counter through `hal::cpu::timer::readcnt64`
 //!   (with its `isb` and the erratum's second read) folded with its bit reversal, the C's
 //!   `mrs CNTVCT_EL0; rbit`: the same noise, two instructions more per sample (docs/ROADMAP.md,
 //!   N12). On an Allwinner A64 (`agtimer`'s sun50i reader) `readcnt64` rereads the counter up
@@ -127,7 +128,7 @@
 //!   fail: every sample may spin that long (`enqueue_randomness`'s from interrupt handlers
 //!   too), and `extract_entropy` takes one under `RS` (`IPL_HIGH`) when `_rs_stir_if_needed`
 //!   reseeds, where the `kassert` would panic with the generator's lock held. QEMU's `virt`
-//!   is not affected. amd64's (`rdtsc`, `hi ^ lo`) is N10's.
+//!   is not affected.
 //! - `random_start` mixes the 8 KB of text below `etext` in eight 1 KB pieces read by
 //!   `hal::mem::randomdata::text_sample` (bounded by the image's record; the C reads them
 //!   unchecked, through a `u_int32_t *` that is misaligned when the text ends off a word
@@ -187,7 +188,6 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use hal::cpu::intr::IPL_HIGH;
-use hal::cpu::timer::readcnt64;
 use hal::ds::pin::pin_static;
 use hal::mem::explicit_bzero;
 use hal::mem::malloc::{M_WAITOK, MArray};
@@ -208,6 +208,7 @@ use crate::base::prf::printf;
 use crate::base::reboot::COLD;
 use crate::base::task::{SYSTQ, Task, task_add};
 use crate::dev::conf::CharDevice;
+use crate::dev::machine::cpu::rnd_messybits;
 use crate::file::event::{FILTEROP_ISFD, Filter, Filterops, Knote};
 use crate::file::uio::{Uio, UioMove};
 use crate::proc::{ProcGlue, Thread};
@@ -418,7 +419,7 @@ impl EntropyPool {
         buf.copy_from_slice(&digest[..EBUFSIZE]);
 
         // Modify pool so next hash will produce different results.
-        ring.add_event_data(copy[0].load(Ordering::Relaxed), cpu_rnd_messybits());
+        ring.add_event_data(copy[0].load(Ordering::Relaxed), rnd_messybits());
         self.dequeue_from(ring);
 
         // Wipe data from memory (the digest and the block as they drop).
@@ -624,17 +625,10 @@ static RS: Mutexed<RsState> = Mutexed::new(IPL_HIGH, RsState::new());
 /// [`KernelRandom`]'s one value, which the boot registers (`register_random`).
 pub static RANDOM: KernelRandom = KernelRandom;
 
-/// `cpu_rnd_messybits()` (arm64's `<machine/cpu.h>`): the virtual counter XORed with its bit
-/// reversal, a cheap, fast-changing value (see the deviations).
-fn cpu_rnd_messybits() -> u32 {
-    let val = readcnt64();
-    (val ^ val.reverse_bits()) as u32
-}
-
 /// `add_event_data(val)`: `val` and the timing of the moment into the next slot of the input
 /// ring.
 fn add_event_data(val: u32) {
-    let _ = RING.add_event_data(val, cpu_rnd_messybits());
+    let _ = RING.add_event_data(val, rnd_messybits());
 }
 
 /// `enqueue_randomness`: submits a sample to the entropy input ring, from interrupt context

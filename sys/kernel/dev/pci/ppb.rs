@@ -67,9 +67,6 @@
 //!   written (N10), so there `ppb_alloc_busrange` is never called (a bridge the firmware left
 //!   without bus numbers prints `not configured by system firmware`, as the C does without a
 //!   bus extent) and `ppb_alloc_resources` returns at its `pa_memex == NULL` test.
-//! - The hot-plug interrupt is established on arm64 only: `PciChipset::intr_establish` is
-//!   arm64's until N10 (`pcivar`'s Deviations); elsewhere the slot's tasks are set and no
-//!   interrupt is, as when the C's establish fails.
 //! - `sc_ih` holds `Option`s ([`PciBridge::ih`]): `None` is a pin `pci_intr_map` could not
 //!   map, which the C marks inside the handle (`pcivar`; LZ's).
 //! - `ppbattach` maps the pins through copies of the attach arguments with each pin written
@@ -155,13 +152,10 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
-use hal::cpu::intr::InIrq;
-#[cfg(target_arch = "aarch64")]
-use hal::cpu::intr::{IPL_BIO, IPL_NONE};
+use hal::cpu::intr::{IPL_BIO, IPL_NONE, InIrq};
 use hal::ds::pin::project;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MBox};
 use hal::mem::pool::AnyArc;
-#[cfg(target_arch = "aarch64")]
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::Rwlocked;
@@ -177,9 +171,7 @@ use crate::dev::device::{
     Aux, CD_COCOVM, DETACH_FORCE, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef,
     Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::{IntrHandler, intr_barrier_wait};
-#[cfg(target_arch = "aarch64")]
 use crate::dev::machine::intr::intr_barrier_target;
 use crate::dev::ofw::fdt::OF_getpropintarray;
 use crate::dev::pci::pci::{
@@ -205,10 +197,9 @@ use crate::dev::pci::pcireg::{
     PCI_SUBCLASS_BRIDGE_PCI, PciIntrPin, pci_class, pci_hdrtype_type, pci_interface, pci_product,
     pci_rom_size, pci_subclass, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciEstablished;
 use crate::dev::pci::pcivar::{
-    PCI_FLAGS_MRM_OKAY, Pci, PciArgs, PciBridge, PciBusArgs, PciChipsetRef, PciIntr, Pcireg, Pcitag,
+    PCI_FLAGS_MRM_OKAY, Pci, PciArgs, PciBridge, PciBusArgs, PciChipsetRef, PciEstablished,
+    PciIntr, Pcireg, Pcitag,
 };
 use crate::dev::pci::ppbreg::{
     PPB_INTERFACE_SUBTRACTIVE, PPB_IO_MASK, PPB_IO_MIN, PPB_IO_SHIFT, PPB_MEM_MASK, PPB_MEM_MIN,
@@ -323,7 +314,6 @@ pub struct Ppb {
     /// The slot's record, set by the attach of a PCI Express port with a slot.
     slot: OnceStatic<MArc<PpbSlot>>,
     /// `sc_intrhand`: the hot-plug interrupt's cookie.
-    #[cfg(target_arch = "aarch64")]
     intrhand: Mutexed<Option<PciEstablished>>,
     /// The members the attach, the tasks, the detach and the activation change.
     st: Rwlocked<PpbState>,
@@ -340,7 +330,6 @@ impl Ppb {
             id: OnceStatic::new(),
             cap_off: AtomicI32::new(0),
             slot: OnceStatic::new(),
-            #[cfg(target_arch = "aarch64")]
             intrhand: Mutexed::new(IPL_NONE, None),
             st: Rwlocked::new("ppb", PpbState::default()),
             rescan_task: Task::unset(),
@@ -421,7 +410,6 @@ fn ppb_window_extent(
 
 /// The hot-plug interrupt's name (`self->dv_xname`), kept for good: an interrupt's name is
 /// `&'static` (its event counter keeps it).
-#[cfg(target_arch = "aarch64")]
 fn ppb_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
@@ -571,7 +559,6 @@ pub fn ppbattach(_parent: Option<&DevRef>, dev: &DevRef, sc: &Ppb, pa: &PciArgs)
 /// `pci_intr_establish(pc, ih, IPL_BIO, ppb_intr, sc, self->dv_xname)`, the cookie kept as
 /// `sc_intrhand`; `false` when the controller refused. The handler's argument is the slot's
 /// record (`slot`), not the softc ([`PpbSlot`]).
-#[cfg(target_arch = "aarch64")]
 fn ppb_intr_establish(
     sc: &Ppb,
     dev: &DevRef,
@@ -587,19 +574,6 @@ fn ppb_intr_establish(
         }
         None => false,
     }
-}
-
-/// The hot-plug interrupt is arm64's until N10 (see the deviations): none is established,
-/// as when the C's establish fails.
-#[cfg(not(target_arch = "aarch64"))]
-fn ppb_intr_establish(
-    _sc: &Ppb,
-    _dev: &DevRef,
-    _pc: PciChipsetRef,
-    _ih: PciIntr,
-    _slot: AnyArc,
-) -> bool {
-    false
 }
 
 /// The I/O, memory and prefetchable windows of `ppbattach`: read from the bridge, each made
@@ -741,7 +715,6 @@ pub fn ppbdetach(dev: &DevRef, sc: &Ppb, flags: i32) -> Result<(), Errno> {
 /// `pci_intr_disestablish(sc->sc_pc, sc->sc_intrhand)`, when the attach established it,
 /// then `intr_barrier` on its handle: a dispatch already running on another CPU (which the
 /// controllers allow once after the disestablish) has returned when this does.
-#[cfg(target_arch = "aarch64")]
 fn ppb_intr_disestablish(sc: &Ppb) {
     let cookie = sc.intrhand.lock().take();
     if let (Some(id), Some(e)) = (sc.id(), cookie) {
@@ -752,10 +725,6 @@ fn ppb_intr_disestablish(sc: &Ppb) {
         intr_barrier_wait(target);
     }
 }
-
-/// No hot-plug interrupt off arm64 (see the deviations).
-#[cfg(not(target_arch = "aarch64"))]
-fn ppb_intr_disestablish(_sc: &Ppb) {}
 
 /// `ppbactivate`: saves the bridge's registers on suspend and restores them on resume.
 pub fn ppbactivate(dev: &DevRef, sc: &Ppb, act: i32) -> Result<(), Errno> {
@@ -1101,10 +1070,6 @@ fn ppb_alloc_resources(sc: &Ppb, pa: &PciArgs) {
 }
 
 /// `ppb_intr`: a presence-detect change on the slot queues the insert or the remove task.
-#[cfg_attr(
-    not(target_arch = "aarch64"),
-    allow(dead_code, reason = "established on arm64 only until N10")
-)]
 fn ppb_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     // XXX ignore hotplug events while in autoconf. On some machines with onboard re(4), we
     // get a bogus hotplug remove event when we reset that device. Ignoring that event makes
@@ -1817,14 +1782,12 @@ mod tests {
     /// barrier answers CPU 1 while the handler is established and nothing once it is
     /// disestablished, as ampintc's v2m frame (`AmpintcMsiSoftc`) frees its slot and then
     /// finds no parent to name: only a barrier target asked before the disestablish waits.
-    #[cfg(target_arch = "aarch64")]
     struct KeepingIc {
         handlers: StdMutex<Vec<crate::dev::intr::IntrHandler>>,
         disestablished: core::sync::atomic::AtomicUsize,
         barriers: core::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(target_arch = "aarch64")]
     impl crate::dev::machine::intr::InterruptController for KeepingIc {
         fn establish(
             &self,
@@ -1857,13 +1820,11 @@ mod tests {
     }
 
     /// The CPUs the scheduler's barrier was asked to wait for, in order.
-    #[cfg(target_arch = "aarch64")]
     static SCHED_WAITS: StdMutex<Vec<Option<usize>>> = StdMutex::new(Vec::new());
 
     /// The scheduler's barrier of these tests: no scheduler runs here, so it records the
     /// CPU it is asked to wait for. Installed once for the process: nothing in the kernel's
     /// tests runs `sched_init`, which would publish the real one.
-    #[cfg(target_arch = "aarch64")]
     fn sched_waits_record(n: Option<usize>) {
         SCHED_WAITS
             .lock()
@@ -1872,7 +1833,6 @@ mod tests {
     }
 
     /// The waits [`sched_waits_record`] saw from now on: its index, with it installed.
-    #[cfg(target_arch = "aarch64")]
     fn sched_waits_mark() -> usize {
         let _ = crate::sched::SCHED_BARRIER.set(sched_waits_record as fn(Option<usize>));
         assert!(
@@ -1894,7 +1854,6 @@ mod tests {
     // slot's four handles, while the controller still holds the record (whose tasks are
     // cleared and never queued). B1' of the closing review: the barrier waits on the CPU the
     // controller named before the disestablish, which it no longer names after.
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn the_interrupt_holds_the_slot_record_and_not_the_softc() {
         let _g = machine();

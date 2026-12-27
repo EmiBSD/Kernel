@@ -107,7 +107,7 @@ const HAL_ALLOWED: [&str; 22] = [
     "mem",
     "ds",
     "cpu::intr",
-    "cpu::start::barrier",
+    "cpu::barrier",
     "random",
     "user::UserPtr",
     "user::bytes_of",
@@ -1414,7 +1414,7 @@ static CFDATA: [Cfdata; 4] = [
     #[test]
     fn rule_4_the_hal_allow_list() {
         let rel = "sys/kernel/dev/pv/x.rs";
-        let ok = "use hal::dev::mmio::{Mmio, Reg};\nuse hal::cpu::intr::{IPL_BIO, InIrq};\nuse hal::{mem::malloc::MArc, sync::mutex::Mutexed};\nfn f() { hal::cpu::start::barrier(); hal::random::enqueue_randomness(1); }\n// hal::vm::pmap in a comment\nlet s = \"hal::vm::x\";\n";
+        let ok = "use hal::dev::mmio::{Mmio, Reg};\nuse hal::cpu::intr::{IPL_BIO, InIrq};\nuse hal::{mem::malloc::MArc, sync::mutex::Mutexed};\nfn f() { hal::cpu::barrier(); hal::random::enqueue_randomness(1); }\n// hal::vm::pmap in a comment\nlet s = \"hal::vm::x\";\n";
         assert!(
             check_paths(rel, ok).is_empty(),
             "{:?}",

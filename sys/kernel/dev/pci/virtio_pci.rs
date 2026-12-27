@@ -96,8 +96,6 @@
 //! - The C's `#if defined(__i386__) || defined(__amd64__)` force of
 //!   `PCI_FLAGS_MSI_ENABLED` (MSI enabled whatever the bridge says) is amd64's, written at
 //!   N10 (decision 44); arm64 does as the C, nothing.
-//! - Mapping a BAR (`pci_mapreg_map`) and establishing an interrupt are arm64's until N10:
-//!   off arm64 the attach fails at its first mapping, as xhci(4)'s.
 //!
 //! ## Redesign
 //! - LZ's `struct virtio_pci_softc` began with the C's `struct virtio_softc` and was cast
@@ -148,7 +146,6 @@ use crate::dev::bus_dma::DmaTag;
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{pci_get_capability, pci_intr_msix_count};
 use crate::dev::pci::pci_map::pci_mapreg_type;
@@ -162,14 +159,14 @@ use crate::dev::pci::pcireg::{
 use crate::dev::pci::pcireg::{
     PCI_CAPLISTPTR_REG, PCI_COMMAND_STATUS_REG, PCI_STATUS_CAPLIST_SUPPORT,
 };
-#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+#[cfg(feature = "doubles")]
 use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE_MEM, pci_id_code};
 #[cfg(any(test, feature = "doubles"))]
 use crate::dev::pci::pcivar::FakeChipset;
 use crate::dev::pci::pcivar::{
     DmaRef, Pci, PciArgs, PciChipset, PciEstablished, PciIntr, PciIntrStr, Pcireg, Pcitag,
 };
-#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+#[cfg(feature = "doubles")]
 use crate::dev::pci::pcivar::{PciSpace, fake_bus};
 use crate::dev::pci::virtio_pcireg::{
     COMMON_CFG_LEN, COMMON_CONFIG_MSIX_VECTOR, COMMON_DEVICE_FEATURE, COMMON_DEVICE_FEATURE_SELECT,
@@ -1473,7 +1470,6 @@ fn virtio_pci_vec_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 
 /// `pci_mapreg_map(pa, reg, type, 0, ..., maxsize)`: BAR `reg` mapped, as long as the BAR or
 /// `maxsize`.
-#[cfg(target_arch = "aarch64")]
 fn map_bar(pa: &PciArgs, reg: i32, ty: Pcireg, maxsize: u64) -> Result<Mmio<Untyped>, Errno> {
     crate::dev::pci::pci_map::pci_mapreg_map::<Untyped>(
         pa,
@@ -1485,26 +1481,12 @@ fn map_bar(pa: &PciArgs, reg: i32, ty: Pcireg, maxsize: u64) -> Result<Mmio<Unty
     .map(|(m, _)| m)
 }
 
-/// BARs are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn map_bar(_pa: &PciArgs, _reg: i32, _ty: Pcireg, _maxsize: u64) -> Result<Mmio<Untyped>, Errno> {
-    Err(Errno::ENXIO)
-}
-
 /// `bus_space_unmap` of a whole BAR.
-#[cfg(target_arch = "aarch64")]
 fn unmap_bar(m: Mmio<Untyped>) {
     crate::vm::km::unmap_device(m);
 }
 
-/// No BAR is mapped off arm64 until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn unmap_bar(m: Mmio<Untyped>) {
-    drop(m);
-}
-
 /// `pci_intr_establish_cpu(pc, ih, level, ci, virtio_pci_vec_intr, rec, name)`.
-#[cfg(target_arch = "aarch64")]
 fn establish(
     pa: &PciArgs,
     ih: PciIntr,
@@ -1522,50 +1504,20 @@ fn establish(
     )
 }
 
-/// Interrupts are established on arm64 only until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn establish(
-    _pa: &PciArgs,
-    _ih: PciIntr,
-    _level: i32,
-    _cpu: Option<usize>,
-    _rec: AnyArc,
-    _name: &'static str,
-) -> Option<PciEstablished> {
-    None
-}
-
 /// `pci_intr_disestablish(pc, cookie)`.
-#[cfg(target_arch = "aarch64")]
 fn disestablish(pa: &PciArgs, e: PciEstablished) {
     pa.pc.intr_disestablish(e);
 }
 
-/// No interrupt is established off arm64 until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn disestablish(_pa: &PciArgs, e: PciEstablished) {
-    drop(e);
-}
-
 /// `intr_barrier`'s first half: the CPU to wait for, asked while the handler is established.
-#[cfg(target_arch = "aarch64")]
 fn barrier_target(e: &PciEstablished) -> crate::dev::intr::BarrierWait {
     crate::dev::machine::intr::intr_barrier_target(e.handle())
 }
 
 /// `intr_barrier`'s second half.
-#[cfg(target_arch = "aarch64")]
 fn barrier_wait(t: crate::dev::intr::BarrierWait) {
     crate::dev::intr::intr_barrier_wait(t);
 }
-
-/// No interrupt to wait for off arm64 until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn barrier_target(_e: &PciEstablished) {}
-
-/// No interrupt to wait for off arm64 until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn barrier_wait(_t: ()) {}
 
 impl VirtioTransport for PciHandle {
     #[inline]
@@ -1758,7 +1710,7 @@ pub(crate) fn caps_10(fake: &mut FakeChipset, msix: Option<u32>) {
 /// queue 0's per-VQ vector record, which [`VirtioPciBench::queue_intr`] runs as the
 /// controller would. The caller installed the page system and the kernel maps
 /// (`testutil::pages_install`, `testutil::kernel_maps_install`).
-#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+#[cfg(feature = "doubles")]
 pub struct VirtioPciBench {
     /// The transport.
     core: MArc<VirtioPciCore>,
@@ -1766,7 +1718,7 @@ pub struct VirtioPciBench {
     slot: Option<AnyArc>,
 }
 
-#[cfg(all(feature = "doubles", target_arch = "aarch64"))]
+#[cfg(feature = "doubles")]
 impl VirtioPciBench {
     /// The function's transport over `dmat`; `None` when its layout is refused.
     pub fn make(dmat: DmaRef) -> Option<Self> {
@@ -1968,8 +1920,7 @@ mod tests {
         assert_eq!(Region::default().at(0, 1), None, "no window");
     }
 
-    /// The attach on arm64, where BARs are mapped and interrupts established (until N10).
-    #[cfg(target_arch = "aarch64")]
+    /// The attach, with a controller registered and the device's memory mapped.
     mod attach {
         use core::sync::atomic::{AtomicBool, AtomicUsize};
         use std::sync::{Mutex as StdMutex, MutexGuard};

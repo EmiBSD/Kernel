@@ -517,6 +517,14 @@ pub fn cpu_wfi() {
     machine::cpu_wfi();
 }
 
+/// `bus_space_barrier(9)`, whatever the range and the direction: every memory access of the
+/// caller, device registers among them, completes before any after it. arm64's `dsb sy`, which
+/// is all its `bus_space_barrier` is; amd64's `mfence`, the strongest of the three its own
+/// chooses from. Nothing in it is about a CPU's start: `hal::cpu::start`'s handshake uses it too.
+pub fn barrier() {
+    machine::barrier();
+}
+
 /// `cpu_number()`: the running CPU's index (0 before [`set_current`]).
 #[inline]
 pub fn cpu_number() -> usize {

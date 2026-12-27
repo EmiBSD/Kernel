@@ -41,14 +41,11 @@ extern crate std;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-#[cfg(target_arch = "aarch64")]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::vec::Vec;
 
 use super::param::{VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use crate::cpu::intr::IPL_VM;
-#[cfg(target_arch = "aarch64")]
 use crate::dev::mmio::DevCache;
 use crate::mem::pool::PR_WAITOK;
 use crate::vm::param::round_page;
@@ -58,9 +55,7 @@ use crate::vm::pmap::{
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr, Vsize};
-use sysdefs::vm::mman::PROT_NONE;
-#[cfg(target_arch = "aarch64")]
-use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
+use sysdefs::vm::mman::{PROT_NONE, PROT_READ, PROT_WRITE};
 
 /// arm64's `EFI_SPACE_BITS`: the width of the EFI runtime pmap's address space.
 #[cfg(target_arch = "aarch64")]
@@ -151,13 +146,10 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// The host's device window: arm64's `vmmap` size, below the kernel crate's test maps
 /// (`0xffff_7000_0000_0000`) and its fake buffer arenas (`0xffff_6000_0000_0000`).
-#[cfg(target_arch = "aarch64")]
 pub(crate) const DEVICE_BASE: usize = 0xffff_5000_0000_0000;
 /// Its size.
-#[cfg(target_arch = "aarch64")]
 pub(crate) const DEVICE_SIZE: usize = 1024 * PAGE_SIZE;
 /// Its cursor.
-#[cfg(target_arch = "aarch64")]
 static DEVICE_NEXT: AtomicUsize = AtomicUsize::new(DEVICE_BASE);
 
 /// The device window as `pmap_bootstrap` leaves it, for the host tests that load fresh kernel
@@ -167,7 +159,6 @@ static DEVICE_NEXT: AtomicUsize = AtomicUsize::new(DEVICE_BASE);
 /// never test memory) would otherwise use the window up for the tests that run last. The
 /// caller holds the tests' memory lock, under which every window user maps: no mapping of
 /// the window is in use when it is called.
-#[cfg(target_arch = "aarch64")]
 pub fn device_window_test_reset() {
     Backend::remove_range(
         &KERNEL_PMAP,
@@ -216,6 +207,16 @@ impl Backend {
 }
 
 impl PmapBackend for Backend {
+    /// No: the host's double emulates no referenced or modified bit.
+    fn fault_fixup(_pmap: &Pmap, _va: Vaddr, _ftype: VmProt) -> bool {
+        false
+    }
+
+    /// No: the host loads no pmap.
+    fn is_current(_pmap: &Pmap) -> bool {
+        false
+    }
+
     const HAVE_PMAP_DIRECT: bool = true;
     const PMAP_STEAL_MEMORY: bool = true;
     const PMAP_WC: usize = 0;
@@ -429,13 +430,11 @@ impl PmapBackend for Backend {
     }
 
     /// No memory types on the host.
-    #[cfg(target_arch = "aarch64")]
     fn kenter_device(va: Vaddr, pa: Paddr, _cache: DevCache) {
         Self::kenter(va, pa, PROT_READ | PROT_WRITE);
     }
 
     /// arm64's `vmmap` window at addresses no other test range uses (a cursor, as arm64's).
-    #[cfg(target_arch = "aarch64")]
     fn device_va(len: usize) -> Option<Vaddr> {
         DEVICE_NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |va| {
@@ -446,20 +445,12 @@ impl PmapBackend for Backend {
             .map(Vaddr::new)
     }
 
-    #[cfg(target_arch = "aarch64")]
     fn in_device_window(va: Vaddr) -> bool {
         (DEVICE_BASE..DEVICE_BASE + DEVICE_SIZE).contains(&va.as_usize())
     }
 
     /// The host double has no kernel image among its frames.
-    #[cfg(target_arch = "aarch64")]
     fn in_kernel_image(_pa: Paddr) -> bool {
-        false
-    }
-
-    /// The host emulates nothing.
-    #[cfg(target_arch = "aarch64")]
-    fn fault_fixup(_pmap: &Pmap, _va: Vaddr, _ftype: VmProt) -> bool {
         false
     }
 }

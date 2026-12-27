@@ -92,12 +92,6 @@
 //!   functions of the `cfdata` row; a missing locator reads as its wildcard.
 //! - amd64's host bridge makes no extents until its `pci_init_extents` is written (N10): the
 //!   extent members are `None` there and every C test of them takes the NULL branch.
-//! - The interrupt half is arm64's only: [`PciChipset::intr_establish`],
-//!   [`PciChipset::intr_disestablish`] and [`PciEstablished`] are `cfg(target_arch =
-//!   "aarch64")` and wrap arm64's [`IntrHandle`], so U96's "one boundary for both machines"
-//!   holds for the configuration space, the tags, the interrupt mapping and the BAR
-//!   translation, not yet for an established interrupt. amd64 gets that half, with a
-//!   machine-independent cookie in place of arm64's handle, at N10 (decision 44).
 //!
 //! ## Redesign
 //! - N7.5a: the C's `pci_chipset_tag_t` (arm64's `struct machine_pci_chipset *`, two cookies
@@ -141,7 +135,6 @@ use crate::base::prf::{Str, snprintf};
 use crate::dev::bus_dma::DmaMap;
 use crate::dev::device::{Aux, Bus, ConfigRow, DevRef};
 use crate::dev::intr::IntrHandler;
-#[cfg(target_arch = "aarch64")]
 use crate::dev::machine::intr::IntrHandle;
 use crate::dev::pci::pcireg::{PciIntrLine, PciIntrPin, PciProductId, PciVendorId};
 
@@ -251,7 +244,6 @@ impl fmt::Display for PciIntrStr {
 
 /// The cookie `pci_intr_establish` returns: the controller's handle and, for an MSI, the DMA
 /// map of the doorbell it loaded. Not `Clone`: [`PciChipset::intr_disestablish`] consumes it.
-#[cfg(target_arch = "aarch64")]
 pub struct PciEstablished {
     /// The interrupt controller's handle.
     ih: IntrHandle,
@@ -259,7 +251,6 @@ pub struct PciEstablished {
     doorbell: Option<Box<dyn DmaMap>>,
 }
 
-#[cfg(target_arch = "aarch64")]
 impl PciEstablished {
     /// The cookie of an interrupt `ih` established, with its doorbell's map.
     pub fn new(ih: IntrHandle, doorbell: Option<Box<dyn DmaMap>>) -> Self {
@@ -320,7 +311,6 @@ pub trait PciChipset: Sync + 'static {
     fn intr_string(&self, ih: PciIntr) -> PciIntrStr;
     /// `pci_intr_establish_cpu(pc, ih, level, ci, func, arg, name)`: `cpu` `None` is the C's
     /// `NULL` (the primary CPU); `None` when the controller refuses.
-    #[cfg(target_arch = "aarch64")]
     fn intr_establish(
         &self,
         ih: PciIntr,
@@ -330,7 +320,6 @@ pub trait PciChipset: Sync + 'static {
         name: &'static str,
     ) -> Option<PciEstablished>;
     /// `pci_intr_disestablish(pc, cookie)`.
-    #[cfg(target_arch = "aarch64")]
     fn intr_disestablish(&self, e: PciEstablished);
     /// The step of the host's `_space_map` override: the CPU's physical address of
     /// `[addr, addr + size)` of `space` on the bus; `ENXIO` when no window holds it.
@@ -643,7 +632,6 @@ pub(crate) struct FakeChipset {
     /// Calls of the attach hook.
     pub(crate) hooks: core::sync::atomic::AtomicUsize,
     /// The controller interrupts are established on, when a test registered one.
-    #[cfg(target_arch = "aarch64")]
     pub(crate) ic: Option<crate::dev::machine::intr::IcRef>,
     /// The MSI-X vectors that do not map although the bus enabled MSI.
     pub(crate) msix_unmapped: std::vec::Vec<u32>,
@@ -659,7 +647,6 @@ impl FakeChipset {
             ranges: std::vec::Vec::new(),
             skip: std::vec::Vec::new(),
             hooks: core::sync::atomic::AtomicUsize::new(0),
-            #[cfg(target_arch = "aarch64")]
             ic: None,
             msix_unmapped: std::vec::Vec::new(),
         }
@@ -815,7 +802,6 @@ impl PciChipset for FakeChipset {
             _ => PciIntrStr::new(format_args!("irq {}", ih.pin)),
         }
     }
-    #[cfg(target_arch = "aarch64")]
     fn intr_establish(
         &self,
         ih: PciIntr,
@@ -828,7 +814,6 @@ impl PciChipset for FakeChipset {
             .establish(&[ih.pin], level, cpu, h, name)
             .map(|e| PciEstablished::new(e, None))
     }
-    #[cfg(target_arch = "aarch64")]
     fn intr_disestablish(&self, e: PciEstablished) {
         let (ih, _) = e.into_parts();
         ih.controller().ops().disestablish(ih.cookie());

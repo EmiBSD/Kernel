@@ -1679,27 +1679,27 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR0"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR0"]
+native = ["sys/kernel/trap/arm64.rs::CPU_ID_AA64ISAR0"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR1"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR1"]
+native = ["sys/kernel/trap/arm64.rs::CPU_ID_AA64ISAR1"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64ISAR2"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64ISAR2"]
+native = ["sys/kernel/trap/arm64.rs::CPU_ID_AA64ISAR2"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR0"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR0"]
+native = ["sys/kernel/trap/arm64.rs::CPU_ID_AA64PFR0"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/cpu.rs::CPU_ID_AA64PFR1"
-native = ["sys/kernel/trap.rs::CPU_ID_AA64PFR1"]
+native = ["sys/kernel/trap/arm64.rs::CPU_ID_AA64PFR1"]
 kind = "moved"
 [[module]]
 rust = "sys/hal/arch/arm64/ident.rs"
@@ -1849,12 +1849,19 @@ rust = "sys/kernel/ddb/arm64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/db_interface.rs"]
 status = "redesigned"
-notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the CPUs turns in the debugger (DbCpus), the registers as variables, the machine commands, db_enter and the IPI entry with its mark; the MDSCR single step is hal since the first commit of N9.11b"
+notes = "N9.11b: the entry from a trap (KernDebugger, hal Debugger trait), the registers as variables, the machine command table, db_enter; the MDSCR single step is hal since the first commit of N9.11b; N10.3: the debugger IPI sender (db_send_ipi); the CPUs turns and the commands are ddb/cpus.rs"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_REGS"
 native = ["sys/kernel/ddb/var.rs::DbState"]
 kind = "merged"
+
+[[module]]
+rust = "sys/kernel/ddb/cpus.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/db_interface.rs"]
+status = "redesigned"
+notes = "N10.3: the CPUs turns in the debugger (DbCpus), the machine commands and the debugger IPI entry with its mark, out of ddb/arm64/interface.rs for every machine, which gives the IPI (ddb::machine::db_send_ipi)"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/db_interface.rs::DDB_MP_MUTEX"
@@ -2117,6 +2124,21 @@ crate = "kernel"
 lz = ["sys/arch/arm64/include/db_machdep.rs"]
 status = "redesigned"
 notes = "N9.11b: DbRegs, the registers the debugger works on, a copy of the trap frame; the trap tests and the inst_ classifiers"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DDB_STATE_NOT_RUNNING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_NOT_RUNNING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DDB_STATE_RUNNING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_RUNNING"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/arm64/include/db_machdep.rs::DDB_STATE_EXITING"
+native = ["sys/kernel/ddb/cpus.rs::DDB_STATE_EXITING"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/db_machdep.rs::DbAddr"
@@ -27538,7 +27560,7 @@ lines = "L352-L357"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/syscall.rs::svc_handler"
-native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
+native = ["sys/hal/arch/arm64/usertrap.rs::SyncTrap::svc", "sys/kernel/trap/arm64.rs::svc", "sys/entry/arch/arm64/trap.rs::do_el0_sync", "sys/abi/arch/arm64.rs::svc", "sys/abi/arch/arm64.rs::call", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
 lines = "L77-L107"
 
@@ -29832,32 +29854,32 @@ status = "redesigned"
 notes = "N4.5a: curcpu()'s TPIDR_EL1 read as hal::cpu's arm64 backend (the core at the head of the cpu_info the register names), installed by set_current on the boot CPU (initarm), written by the entry code on a secondary CPU (the module's premise); N7.2c c2: cpu_wfi, hal::cpu::cpu_wfi's machine half"
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::cpu_rnd_messybits"
-native = ["sys/kernel/dev/rnd.rs::cpu_rnd_messybits"]
+native = ["sys/kernel/dev/arm64/cpu.rs::rnd_messybits"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_RUNNING"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_RUNNING"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_RUNNING"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_SHOULDSTOP"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_SHOULDSTOP"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_SHOULDSTOP"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_STOPPED"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_STOPPED"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_STOPPED"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_ENTERDDB"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_ENTERDDB"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_ENTERDDB"]
 kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/cpu.rs::CI_DDB_INDDB"
-native = ["sys/kernel/ddb/arm64/interface.rs::CI_DDB_INDDB"]
+native = ["sys/kernel/ddb/cpus.rs::CI_DDB_INDDB"]
 kind = "moved"
 
 [[extra]]
@@ -32108,7 +32130,7 @@ reason = "a frame buffer's copies are hal::dev::fb::FrameBuf's; no other driver 
 
 [[module.fn]]
 lz = "sys/arch/arm64/include/bus.rs::bus_space_barrier"
-native = ["sys/hal/cpu/start.rs::barrier"]
+native = ["sys/hal/cpu/curcpu.rs::barrier"]
 kind = "merged"
 
 [[module]]
@@ -36810,11 +36832,18 @@ native = ["structure"]
 kind = "renamed"
 
 [[module]]
-rust = "sys/kernel/trap.rs"
+rust = "sys/kernel/trap/mi.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/trap.rs", "sys/arch/arm64/arm64/ast.rs"]
 status = "redesigned"
-notes = "N9.9: the door calls the kernel's code over kernel::kern::Kern directly: UserTraps, its registration (install, TRAPS) and the bridge gone; KernelTrap<G> is hal's KernelFault alone; Decision 56, E2 (the crate, the user's lock of 2026-11-27): each class of a trap from user mode has one function here, called by entry's closed match with the trap's token (hal's SyncTrap) and its Syndrome: begin (hal's prologue on the Arrival, then refreshcreds), undefined, sve, fpu, bti, msr (emulate_msr: hal decodes and answers on the token, the kernel's id_value is one match on (CRm, op2) giving the value of each of the sixteen reads answered and None for any other, MIDR read live through the closure it is given; U7 amended: the list is not abi's), fpac, svc (svc_handler's machine half, handing out the ABI's UserRegs), udata_abort (the decode, then fault), pc_align, sp_align, breakpoint, single_step, unknown (the C's default: dump, flush_bp, KERNEL_LOCK, sigexit(SIGILL)); arm64 only (cfg), over hal::arch::current; the cpu_id_aa64* statics moved here from hal (bsd's cpu.rs fills them). Decision 56, E2 (the door): the kernel's door for a trap from user mode, as kernel::api is the ABI's: enter (refreshcreds), fault (udata_abort's kernel half: MAP_STACK, pmap_fault_fixup, uvm_fault, uvm_grow; the errno's signal, udata_abort_signal), signal (trapsignal), kill (KERNEL_LOCK, sigexit), leave (userret, then user_exit), exit (an interrupt's AST loop, through the table only for a pending AST), syscall_return (mi_syscall_return, kernel::api's, the kernel's own static now, not hal's registry); plain functions over the kernel's OnceStatic<&dyn UserTraps> (bridges.toml UserTraps, N9), filled by bsd with KernelTrap<BsdProcGlue> (KernelTrap moved here from kernel::syscall). Decision 56, E1 (the way out): ast.c's ast() as the kernel's, generic over ProcGlue (refreshcreds, uvmexp.softs, mi_ast with ci_want_resched, userret; the pcb_tf store dropped, P5: the frame is always at one place), and do_ast's loop (user_exit) over hal::cpu::usertrap::ExitGate, which hands out the UserExit token; a new thread's first return runs it from kernel::proc::fork's thread_start, a trap's return still through exception.S's do_ast and TrapHandler::ast (one call) until E2. LZ's ast.rs is also listed by sys/hal/arch/arm64/trap.rs, which keeps the frame's half (ast's curproc check and pcb_tf) until E2; N7.2c c2: ID_VIEWS_TEST, the tests' turn on the views (this module's and the CPU driver's); N7.2c c2: the seven t.flush_bp() are the kernel cpu(4)'s flush_bp()"
+notes = "N10.3: the file was sys/kernel/trap.rs; its trap classes, id_value and the cpu_id_aa64* views are sys/kernel/trap/arm64.rs; N9.9: the door calls the kernel's code over kernel::kern::Kern directly: UserTraps, its registration (install, TRAPS) and the bridge gone; KernelTrap<G> is hal's KernelFault alone; Decision 56, E2 (the crate, the user's lock of 2026-11-27): each class of a trap from user mode has one function here, called by entry's closed match with the trap's token (hal's SyncTrap) and its Syndrome: begin (hal's prologue on the Arrival, then refreshcreds), undefined, sve, fpu, bti, msr (emulate_msr: hal decodes and answers on the token, the kernel's id_value is one match on (CRm, op2) giving the value of each of the sixteen reads answered and None for any other, MIDR read live through the closure it is given; U7 amended: the list is not abi's), fpac, svc (svc_handler's machine half, handing out the ABI's UserRegs), udata_abort (the decode, then fault), pc_align, sp_align, breakpoint, single_step, unknown (the C's default: dump, flush_bp, KERNEL_LOCK, sigexit(SIGILL)); arm64 only (cfg), over hal::arch::current; the cpu_id_aa64* statics moved here from hal (bsd's cpu.rs fills them). Decision 56, E2 (the door): the kernel's door for a trap from user mode, as kernel::api is the ABI's: enter (refreshcreds), fault (udata_abort's kernel half: MAP_STACK, pmap_fault_fixup, uvm_fault, uvm_grow; the errno's signal, udata_abort_signal), signal (trapsignal), kill (KERNEL_LOCK, sigexit), leave (userret, then user_exit), exit (an interrupt's AST loop, through the table only for a pending AST), syscall_return (mi_syscall_return, kernel::api's, the kernel's own static now, not hal's registry); plain functions over the kernel's OnceStatic<&dyn UserTraps> (bridges.toml UserTraps, N9), filled by bsd with KernelTrap<BsdProcGlue> (KernelTrap moved here from kernel::syscall). Decision 56, E1 (the way out): ast.c's ast() as the kernel's, generic over ProcGlue (refreshcreds, uvmexp.softs, mi_ast with ci_want_resched, userret; the pcb_tf store dropped, P5: the frame is always at one place), and do_ast's loop (user_exit) over hal::cpu::usertrap::ExitGate, which hands out the UserExit token; a new thread's first return runs it from kernel::proc::fork's thread_start, a trap's return still through exception.S's do_ast and TrapHandler::ast (one call) until E2. LZ's ast.rs is also listed by sys/hal/arch/arm64/trap.rs, which keeps the frame's half (ast's curproc check and pcb_tf) until E2; N7.2c c2: ID_VIEWS_TEST, the tests' turn on the views (this module's and the CPU driver's); N7.2c c2: the seven t.flush_bp() are the kernel cpu(4)'s flush_bp()"
+
+[[module]]
+rust = "sys/kernel/trap/arm64.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/trap.rs"]
+status = "redesigned"
+notes = "N10.3: arm64's trap classes (begin .. unknown), id_value and the cpu_id_aa64* views, moved unchanged from sys/kernel/trap/mi.rs, which keeps what every machine's trap asks"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/trap.rs::emulate_msr"
@@ -36835,7 +36864,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/trap.rs::do_el0_sync"
-native = ["do_el0_sync", "sys/hal/arch/arm64/usertrap.rs::Arrival::begin", "sys/kernel/trap.rs::begin"]
+native = ["do_el0_sync", "sys/hal/arch/arm64/usertrap.rs::Arrival::begin", "sys/kernel/trap/arm64.rs::begin"]
 kind = "split"
 
 [[extra]]

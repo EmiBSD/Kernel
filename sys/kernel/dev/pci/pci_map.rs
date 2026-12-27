@@ -71,8 +71,8 @@
 //!   `bus_space_map` that failed; every caller tests the answer against 0 only. Stricter
 //!   than the C: a BAR (or `maxsize`) shorter than the registers `R` names (`R::SIZE`) is
 //!   refused with `EINVAL` before any space is taken (`km::map_device`), where the C maps it
-//!   and the driver reads past the mapping. It is arm64's for now (`km::map_device` is): amd64's I/O BARs are ports, not memory, and
-//!   arrive with N10.
+//!   and the driver reads past the mapping. An I/O BAR is mapped where the host's window puts
+//!   it in memory (arm64's); amd64's are ports, which arrive with N10.
 //!
 //! ## Redesign
 //! - N7.5a: written in the kernel beside `bsd`'s (which the image uses until N7.5d). The
@@ -95,7 +95,6 @@
 //!   the mapping back with `km::unmap_device` (`bus_space_unmap`).
 
 use hal::cpu::intr::splhigh;
-#[cfg(target_arch = "aarch64")]
 use hal::dev::mmio::{DevCache, Mmio, RegBlock};
 use sysdefs::base::errno::Errno;
 
@@ -108,10 +107,9 @@ use crate::dev::pci::pcireg::{
     pci_mapreg_mem_prefetchable, pci_mapreg_mem_size, pci_mapreg_mem_type, pci_mapreg_mem64_addr,
     pci_mapreg_mem64_size,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::{PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciSpace};
-use crate::dev::pci::pcivar::{PciArgs, PciChipset, Pcireg, Pcitag};
-#[cfg(target_arch = "aarch64")]
+use crate::dev::pci::pcivar::{
+    PCI_FLAGS_IO_ENABLED, PCI_FLAGS_MEM_ENABLED, PciArgs, PciChipset, PciSpace, Pcireg, Pcitag,
+};
 use crate::vm::km;
 
 /// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default, arm64's).
@@ -360,7 +358,6 @@ pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, 
 /// does not decode that space (`PCI_FLAGS_IO_ENABLED`, `PCI_FLAGS_MEM_ENABLED`), when the BAR
 /// cannot be assigned, or when it is shorter than `R`; the host's `ENXIO` and the mapping's
 /// `ENOMEM` otherwise (the module's deviations).
-#[cfg(target_arch = "aarch64")]
 pub fn pci_mapreg_map<R: RegBlock>(
     pa: &PciArgs,
     reg: i32,

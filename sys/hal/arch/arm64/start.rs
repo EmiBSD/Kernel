@@ -433,7 +433,7 @@ extern "C" fn hal_ap_landing(core_word: usize) -> ! {
 }
 
 /// `dsb sy`, then `sev` when `event` (the C's `__asm volatile("dsb sy; sev")` and
-/// `__asm volatile("dsb sy")`, `hal::cpu::start`'s `event_publish` and `barrier`).
+/// `__asm volatile("dsb sy")`, `hal::cpu::start::event_publish` and `hal::cpu::barrier`).
 pub(crate) fn dsb_sy(event: bool) {
     // SAFETY: a full-system barrier (every memory access before it completes before any
     // after it, which the compiler is told by leaving out `nomem`: it is a fence), then, when

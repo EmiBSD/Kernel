@@ -220,9 +220,7 @@ use crate::dev::device::{DevRef, M_DEVBUF};
     reason = "rtl81x9reg.h's registers, bits and accessors, named as the C names them"
 )]
 use crate::dev::ic::rtl81x9reg::*;
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::intr_barrier_wait;
-#[cfg(target_arch = "aarch64")]
 use crate::dev::machine::intr::{IntrHandle, intr_barrier_target};
 use crate::dev::mii::mii::{
     BMCR_ISO, BMCR_LOOP, MII_ANAR, MII_ANER, MII_ANLPAR, MII_BMCR, MII_BMSR, MII_PHYIDR1,
@@ -423,7 +421,6 @@ pub struct RlAttach {
     /// `sc_product`.
     pub product: u16,
     /// `sc_ih`'s handle, for `intr_barrier`.
-    #[cfg(target_arch = "aarch64")]
     pub barrier: Option<IntrHandle>,
 }
 
@@ -495,7 +492,6 @@ pub struct RlCore {
     /// The reinitialisation a system error asks for, run on `systq` (row 359).
     reinit: Task,
     /// `sc_ih`'s handle, for `re_stop`'s `intr_barrier`.
-    #[cfg(target_arch = "aarch64")]
     barrier: Option<IntrHandle>,
     /// The core itself, set once it is leaked: what the traits' `&self` methods hand the
     /// functions that need the core for ever (the tasks, mii(4)).
@@ -1219,14 +1215,7 @@ pub fn re_attach(dev: &DevRef, a: RlAttach, intrstr: &[u8]) -> Result<&'static R
         return Err(regs);
     };
 
-    let sc = re_core_new(
-        regs,
-        &chip,
-        tx,
-        rx,
-        #[cfg(target_arch = "aarch64")]
-        a.barrier,
-    );
+    let sc = re_core_new(regs, &chip, tx, rx, a.barrier);
     let ac = sc.ac;
     let ifp = sc.ifp();
     ac.ac_enaddr.set(eaddr);
@@ -1465,7 +1454,7 @@ fn re_core_new(
     chip: &RlChip,
     tx: RlTx,
     rx: RlRx,
-    #[cfg(target_arch = "aarch64")] barrier: Option<IntrHandle>,
+    barrier: Option<IntrHandle>,
 ) -> &'static RlCore {
     let Some(acb) = MBox::new(M_DEVBUF, M_WAITOK, Arpcom::new()) else {
         kpanic(format_args!("re: malloc(M_WAITOK) failed"));
@@ -1512,7 +1501,6 @@ fn re_core_new(
             tick: Timeout::unset(),
             start: Task::unset(),
             reinit: Task::unset(),
-            #[cfg(target_arch = "aarch64")]
             barrier,
             me: OnceStatic::new(),
         },
@@ -2621,16 +2609,11 @@ fn re_free_rings(sc: &RlCore) {
 }
 
 /// `intr_barrier(sc->sc_ih)`.
-#[cfg(target_arch = "aarch64")]
 fn re_intr_barrier(sc: &RlCore) {
     if let Some(ih) = sc.barrier {
         intr_barrier_wait(intr_barrier_target(ih));
     }
 }
-
-/// No interrupt is established before N10 off arm64: nothing to wait for.
-#[cfg(not(target_arch = "aarch64"))]
-fn re_intr_barrier(_sc: &RlCore) {}
 
 /// `re_setup_hw_im`: hardware interrupt moderation.
 pub fn re_setup_hw_im(sc: &RlCore) {
@@ -3176,14 +3159,7 @@ mod tests {
             re_take_map(&mut maps, i)
         })
         .expect("maps");
-        let sc = re_core_new(
-            regs(),
-            &c,
-            tx,
-            rx,
-            #[cfg(target_arch = "aarch64")]
-            None,
-        );
+        let sc = re_core_new(regs(), &c, tx, rx, None);
         let mut name = [0u8; 16];
         name[..3].copy_from_slice(b"re0");
         sc.ifp().if_xname.set(name);

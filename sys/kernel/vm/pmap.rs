@@ -58,16 +58,18 @@
 //!   wrappers of the kernel map's changes): it hands the two tokens the pmap gives once to
 //!   their owners, the kernel map's to `vm::km` and the switch's to this file.
 //! - [`pmap_activate`] is given the space: the child's `p_vmspace` is the child's alone to read.
-//! - The machine's bodies are arm64's (amd64's `ci_proc_pmap` and `pcb_cr3` are N10's); the
-//!   host, which switches nothing, does nothing.
+//! - N10.3: the switch is every machine's, and what a machine records of it (arm64's
+//!   `ci_curpm`, amd64's `ci_proc_pmap` and `pcb_cr3`) is `hal`'s. [`pmap_purge`] does
+//!   something only on arm64, whose `pmap.h` alone defines `__HAVE_PMAP_PURGE`; the host,
+//!   which switches nothing, does nothing.
 
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 use hal::cpu::thread::current_pin_of;
 use hal::sync::once::OnceStatic;
 use hal::vm::pmap::{BootstrapParams, Switcher};
 use sysdefs::base::types::{Paddr, Vaddr};
 
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 use crate::assert::kassert;
 use crate::assert::kpanic;
 use crate::proc::{ProcGlue, Thread};
@@ -109,7 +111,7 @@ pub fn pmap_virtual_space() -> (Vaddr, Vaddr) {
 }
 
 /// The context switch's token; panics before [`pmap_bootstrap`].
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 fn switcher() -> &'static Switcher {
     match SWITCHER.get() {
         Some(s) => s,
@@ -122,7 +124,7 @@ fn switcher() -> &'static Switcher {
 /// already (`pmap_setttb`, whose last line flushes the branch predictor). The caller names the
 /// space: `p` may be a child being made, whose `p_vmspace` nobody but the child reads.
 pub fn pmap_activate<G: ProcGlue>(p: &Thread<G>, vm: Option<&Vmspace>) {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     {
         let Some(vm) = vm else {
             kpanic(format_args!(
@@ -137,19 +139,19 @@ pub fn pmap_activate<G: ProcGlue>(p: &Thread<G>, vm: Option<&Vmspace>) {
             crate::dev::machine::cpu::flush_bp();
         }
     }
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let _ = (p, vm);
 }
 
 /// `pmap_deactivate(p)`: the inverse, by the running thread, at its exit or before exec
 /// replaces its space.
 pub fn pmap_deactivate<G: ProcGlue>(p: &Thread<G>) {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     {
         kassert!(current_pin_of(p).is_some());
         with_pmap(p, hal::vm::pmap::Pmap::deactivate);
     }
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let _ = p;
 }
 
@@ -167,7 +169,7 @@ pub fn pmap_purge<G: ProcGlue>(p: &Thread<G>) {
 }
 
 /// `f` on the pmap of the running thread `p`'s own address space.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 fn with_pmap<G: ProcGlue>(p: &Thread<G>, f: impl FnOnce(&hal::vm::pmap::Pmap)) {
     p.with_vmspace(|vm| match vm {
         Some(vm) => f(vm.vm_map.pmap()),

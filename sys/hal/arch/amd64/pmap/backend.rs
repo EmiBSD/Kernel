@@ -1349,6 +1349,16 @@ impl KernelMapper {
 }
 
 impl PmapBackend for Backend {
+    /// No: the MMU sets the referenced and modified bits itself.
+    fn fault_fixup(_pmap: &Pmap, _va: Vaddr, _ftype: VmProt) -> bool {
+        false
+    }
+
+    /// No: `pmap_activate` always loads `%cr3` again, as the C's.
+    fn is_current(_pmap: &Pmap) -> bool {
+        false
+    }
+
     const HAVE_PMAP_DIRECT: bool = true;
     const PMAP_STEAL_MEMORY: bool = true;
     const PMAP_WC: usize = PMAP_WC as usize;

@@ -85,7 +85,6 @@ pub(crate) mod timetc;
 
 pub use self::param as vmparam;
 /// The host pmap's test reset: the device window as `pmap_bootstrap` leaves it.
-#[cfg(target_arch = "aarch64")]
 pub use self::pmap::device_window_test_reset;
 /// The host pmap's test knobs: a failing `pmap_enter`, and the pages taken out of every pmap.
 pub use self::pmap::{fail_enters, pages_unmapped};

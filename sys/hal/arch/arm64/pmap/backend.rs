@@ -2525,6 +2525,10 @@ impl PmapBackend for Backend {
     fn fault_fixup(pmap: &Pmap, va: Vaddr, ftype: VmProt) -> bool {
         pmap_fault_fixup(pmap, va.as_usize(), ftype)
     }
+
+    fn is_current(pmap: &Pmap) -> bool {
+        super::is_curpm(pmap)
+    }
 }
 
 // The PTE bits (`ap_bits_user`, `ap_bits_kern`): what the tables grant by construction.

@@ -1888,7 +1888,6 @@ pub fn pages_reset_held(_held: &MutexGuard<'static, ()>) {
     hal::sync::smr::smr_test_reset();
     // The device window back at its start: every test that maps a device holds this lock,
     // and a window that only fills would leave the tests that run last without space.
-    #[cfg(target_arch = "aarch64")]
     hal::arch::host::device_window_test_reset();
     UVMEXP.pagesize.store(TEST_PAGE as i32, Ordering::Relaxed);
     uvm_setpagesize();

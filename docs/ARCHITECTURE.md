@@ -135,7 +135,13 @@ machine's `cfg`). The shared code names `kernel::dev::machine::intr`, never
 `kernel::dev::arm64::intr` (`hal-check` rule D3; comments are free, and so is `sysdefs`'
 `proc::machdep::arm64`), so a second machine adds its directory and one line to each parent, and
 what it does not have yet is a name that does not compile. What two machines would write alike
-is in the shared modules (`dev::intr`, `dev::pci::pci`, `dev::acpi::acpi`, `dev::autoconf`).
+is in the shared modules (`dev::intr`, `dev::pci::pci`, `dev::acpi::acpi`, `dev::autoconf`,
+`ddb::cpus`).
+
+`kernel::trap` holds one file per machine and no alias (N10.3): `trap/mi.rs` is what the
+machines' traps share, `trap/arm64.rs` the classes of its exceptions and the CPU identification
+registers a program may read. `entry` names both as `kernel::trap::<function>`: `trap/mod.rs`
+re-exports the machine's file.
 
 ### The leaf crates' groups (2026-11-26)
 
@@ -235,7 +241,13 @@ places for it:
   modules (`hal::cpu`, `hal::vm::pmap`, `hal::cpu::intr`,
   `hal::dev::mmio`, ...), whose functions are the same on every machine, or, for the constants of
   `<machine/param.h>` and `<machine/vmparam.h>`, as `hal::arch::current::{param, vmparam}`. The
-  host's half is `sys/hal/arch/host/`.
+  host's half is `sys/hal/arch/host/`. Its modules are of two classes (N10.3):
+  - The shared names: every machine fills them, shared code names them with no `cfg`, and a
+    missing one does not compile. A machine that has nothing to do for one says so in its own
+    backend: amd64's `fault_fixup` and `is_current` answer `false`, its `device_va` will answer `None`.
+  - A machine's own doors, which only that machine's directories of the kernel name. arm64's are
+    `cpu::{icc, smccc, timer, ident, start, efi}`, and they keep their gate. Shared code asks the
+    machine's kernel module for what it needs of one (`dev::machine::cpu::rnd_messybits`).
 - `kernel::base::arm64::machdep`: `machdep.c`, safe code: `initarm`, `cpu_startup`, `consinit`,
   `cpu_sysctl` and the numbers of the virtual memory system, `VM_MACHINE`. Beside it is boot(9),
   `kernel::base::boot`. They are not device services (rule D2 of `hal-check`), so they may name

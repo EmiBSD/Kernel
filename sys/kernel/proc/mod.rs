@@ -724,9 +724,9 @@ pub trait ProcGlue: Sized + Send + Sync + 'static {
     /// `cpu_idle_cycle()`: waits for an interrupt, and lets it in. The machine's; a test glue may
     /// give the host's CPU back instead.
     fn idle_cycle() {
-        #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+        #[cfg(target_os = "none")]
         crate::dev::machine::cpu::cpu_idle_cycle();
-        #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+        #[cfg(not(target_os = "none"))]
         core::hint::spin_loop();
     }
     /// `curproc`, lent to `f`: the thread running on this CPU (`None` before the first one,

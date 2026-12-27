@@ -128,8 +128,8 @@
 //!   walks, `malloc` casts, the `aux` cast, `StaticCell`s, the self-check's raw reads). Here
 //!   it is the kernel's and holds none: the registers are `hal::cpu::ident`'s (one snapshot,
 //!   [`IdRegs`], and `cpu_init` over the kernel's wishes), the start `hal::cpu::start`'s, the
-//!   handshake's barriers and events `hal::cpu::start::{event_publish, event_wait,
-//!   barrier}`.
+//!   handshake's events `hal::cpu::start::{event_publish, event_wait}`, its barrier
+//!   `hal::cpu::barrier`.
 //! - The members of `struct cpu_info` only `cpu.c` names are a [`Cpu`] record of atomics in a
 //!   `PerCpu` array ([`CPUS`], slot `n` CPU `n`'s): no allocation, no list, no pointer. The
 //!   walks of `cpu_info_list` (`CPU_INFO_FOREACH`) are walks of the array over the attached
@@ -178,10 +178,9 @@ use hal::cpu::ident::hwcap::*;
 use hal::cpu::ident::{self, BhbMitigation, Enable, IdRegs};
 use hal::cpu::intr::{IPL_HIGH, IPL_NONE, spllower, splraise_raw};
 use hal::cpu::start::{
-    ApStart, StartError, StartMethod, barrier, event_publish, event_wait, start_secondary,
-    stops_after_go,
+    ApStart, StartError, StartMethod, event_publish, event_wait, start_secondary, stops_after_go,
 };
-use hal::cpu::{CpuCore, MAXCPUS};
+use hal::cpu::{CpuCore, MAXCPUS, barrier};
 use hal::ds::link::SyncLink;
 use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::{M_WAITOK, MArray, MBox};
@@ -3059,6 +3058,14 @@ pub fn cpu_idle_cycle() {
 /// `cpu_idle_leave()`: the idle thread found work.
 pub fn cpu_idle_leave() {
     hal::cpu::intr_enable();
+}
+
+/// `cpu_rnd_messybits()` (`<machine/cpu.h>`): the virtual counter XORed with its bit reversal,
+/// a cheap, fast-changing value for `kernel::dev::rnd`'s samples, whose deviations say how
+/// `readcnt64` differs from the C's one read of the counter.
+pub fn rnd_messybits() -> u32 {
+    let val = hal::cpu::timer::readcnt64();
+    (val ^ val.reverse_bits()) as u32
 }
 
 /// `cpu_psci_idle_cycle`'s update of the running CPU's sleep estimate after an idle period

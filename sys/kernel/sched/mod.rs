@@ -890,9 +890,9 @@ pub fn cpu_is_primary(n: usize) -> bool {
 /// host test).
 #[inline]
 pub fn cpu_is_running(n: usize) -> bool {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     let running = crate::dev::machine::cpu::is_running(n);
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let running = n < MAXCPUS;
     running
 }
@@ -900,9 +900,9 @@ pub fn cpu_is_running(n: usize) -> bool {
 /// `ci->ci_cputype` (`CPUTYP_*`), 0 where no topology is known.
 #[inline]
 fn cputype(n: usize) -> i32 {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     let t = crate::dev::machine::cpu::cputype(n);
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let (_, t) = (n, 0);
     t
 }
@@ -910,9 +910,9 @@ fn cputype(n: usize) -> i32 {
 /// `cpu_unidle(ci)`: CPU `n` leaves its wait for an interrupt.
 #[inline]
 pub(crate) fn cpu_unidle(n: usize) {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     crate::dev::machine::cpu::cpu_unidle(n);
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let _ = n; // a host CPU sleeps for a moment and looks again
 }
 
@@ -920,25 +920,25 @@ pub(crate) fn cpu_unidle(n: usize) {
 /// owed an AST and the CPU is made to enter the kernel (`cpu_kick`).
 fn need_resched(h: &SchedHold, n: usize) {
     let runs = core_of(n).is_some_and(|c| hal::cpu::thread::need_resched(h, c));
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     if runs {
         crate::dev::machine::cpu::cpu_kick(n);
     }
-    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[cfg(not(target_os = "none"))]
     let _ = runs;
 }
 
 /// `cpu_idle_enter()`.
 #[inline]
 fn cpu_idle_enter() {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     crate::dev::machine::cpu::cpu_idle_enter();
 }
 
 /// `cpu_idle_leave()`.
 #[inline]
 fn cpu_idle_leave() {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     crate::dev::machine::cpu::cpu_idle_leave();
 }
 
@@ -2107,7 +2107,7 @@ pub fn preempt<G: ProcGlue>() {
 /// Nothing on a machine without one.
 #[inline]
 pub(crate) fn switched_in() {
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    #[cfg(target_os = "none")]
     crate::dev::machine::cpu::flush_bp();
 }
 

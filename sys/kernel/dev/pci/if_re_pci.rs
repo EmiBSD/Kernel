@@ -48,8 +48,6 @@
 //! - `SMALL_KERNEL` is not defined: the PMCSR write for wake on LAN is here.
 //! - The registers are unmapped when the interrupt cannot be mapped or established (the C
 //!   returns with them mapped) and when `re_attach` fails, as the C does there.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as nvme(4)'s
-//!   and vmx(4)'s fronts, until N10): elsewhere the establish fails as the C's does.
 //! - A detach leaves the core and its registers mapped (`kernel::dev::ic::re`'s deviations):
 //!   the C's `bus_space_unmap` of `re_pci_detach` is not made.
 //! - `re_pci_activate` of a function whose attach never made a core does nothing.
@@ -66,11 +64,8 @@
 //! - The flags the front finds (`RL_FLAG_MSI`, `RL_FLAG_PCIE`) and the product id travel to
 //!   `re_attach` in [`RlAttach`] instead of being written into a softc it shares.
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::{IPL_MPSAFE, IPL_NET, InIrq};
-#[cfg(target_arch = "aarch64")]
 use hal::mem::malloc::{M_NOWAIT, MBox};
-#[cfg(target_arch = "aarch64")]
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -78,19 +73,15 @@ use sysdefs::base::errno::Errno;
 use sysdefs::net::if_::{IFF_RUNNING, IFF_UP};
 
 use crate::base::prf::printf;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::device::M_DEVBUF;
 use crate::dev::device::{
-    DV_IFNET, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
+    DV_IFNET, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed,
+    UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::ic::re::re_intr;
-use crate::dev::ic::re::{RlAttach, RlCore, re_attach, re_detach, re_init, re_stop};
+use crate::dev::ic::re::{RlAttach, RlCore, re_attach, re_detach, re_init, re_intr, re_stop};
 use crate::dev::ic::rtl81x9reg::{
     RL_CFG2, RL_CFG2_MSI, RL_EE_MODE, RL_EECMD, RL_EEMODE_OFF, RL_FLAG_MSI, RL_FLAG_PCIE,
     RL_PCI_LOIO, RL_PCI_LOMEM, RL_PCI_LOMEM64, RL_PCI_PMCSR, RL_PME_EN, RlRegs,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{pci_get_capability, pci_matchbyid, pci_set_powerstate};
 use crate::dev::pci::pcidevs::{
@@ -107,9 +98,9 @@ use crate::dev::pci::pcireg::{
     PCI_PCIE_LCSR_ECPM, PCI_PMCSR_STATE_D0, PCI_SUBSYS_ID_REG, PciProductId, PciVendorId,
     pci_product, pci_revision, pci_vendor,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::pci::pcivar::PciIntr;
-use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, PciMatchid, Pcireg};
+use crate::dev::pci::pcivar::{
+    Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, PciMatchid, Pcireg,
+};
 use crate::vm::km;
 
 /// `RE_LINKSYS_EG1032_SUBID`.
@@ -210,20 +201,17 @@ pub fn re_pci_probe(pa: &PciArgs) -> i32 {
 }
 
 /// The core behind the handler's argument, once attached.
-#[cfg(target_arch = "aarch64")]
 fn re_pci_core(arg: &AnyArc) -> Option<&'static RlCore> {
     arg.downcast_ref::<RePci>().and_then(RePci::core)
 }
 
 /// `re_intr` through the softc: not mine until the core exists.
-#[cfg(target_arch = "aarch64")]
 fn re_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     re_pci_core(arg).map_or(0, re_intr)
 }
 
 /// `sc->sc_dev.dv_xname` for the interrupt's name, which must outlive the handler: a copy
 /// leaked once per attach (an attach is once per device).
-#[cfg(target_arch = "aarch64")]
 fn re_pci_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
@@ -234,14 +222,12 @@ fn re_pci_intrname(dev: &DevRef) -> &'static str {
 }
 
 /// `pci_intr_establish(pc, ih, IPL_NET | IPL_MPSAFE, re_intr, sc, dv_xname)`.
-#[cfg(target_arch = "aarch64")]
 fn re_pci_establish(dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) -> Option<PciEstablished> {
     let h = IntrHandler::Shared(re_pci_intr, dev.softc().clone());
     pc.intr_establish(ih, IPL_NET | IPL_MPSAFE, None, h, re_pci_intrname(dev))
 }
 
 /// The register BAR: the 64-bit memory BAR, else the 32-bit one, else the I/O BAR.
-#[cfg(target_arch = "aarch64")]
 fn re_pci_map(pa: &PciArgs) -> Result<RlRegs, Errno> {
     use crate::dev::pci::pci_map::pci_mapreg_map;
     use hal::dev::mmio::DevCache;
@@ -260,12 +246,6 @@ fn re_pci_map(pa: &PciArgs) -> Result<RlRegs, Errno> {
         )
     })
     .or_else(|_| map(RL_PCI_LOIO, PCI_MAPREG_TYPE_IO))
-}
-
-/// No BAR is mapped off arm64 before N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn re_pci_map(_pa: &PciArgs) -> Result<RlRegs, Errno> {
-    Err(Errno::ENXIO)
 }
 
 /// `re_pci_attach`: PCI-specific attach routine.
@@ -304,16 +284,12 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     };
     let intrstr = pc.intr_string(ih);
 
-    #[cfg(target_arch = "aarch64")]
     let cookie = re_pci_establish(dev, pc, ih);
-    #[cfg(not(target_arch = "aarch64"))]
-    let cookie: Option<PciEstablished> = None;
     let Some(cookie) = cookie else {
         printf(format_args!(": couldn't establish interrupt at {intrstr}"));
         km::unmap_device(regs.into_mmio());
         return;
     };
-    #[cfg(target_arch = "aarch64")]
     let barrier = Some(cookie.handle());
     *psc.ih.lock() = Some(cookie);
     let _ = psc.pc.set(pc);
@@ -347,7 +323,6 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
         dmat,
         flags,
         product: pci_product(pa.id) as u16,
-        #[cfg(target_arch = "aarch64")]
         barrier,
     };
 
@@ -366,12 +341,9 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
 /// `pci_intr_disestablish(sc_pc, sc_ih)`, the cookie taken out of the softc first.
 fn re_pci_disestablish(psc: &RePci) {
     let cookie = psc.ih.lock().take();
-    #[cfg(target_arch = "aarch64")]
     if let (Some(e), Some(pc)) = (cookie, psc.pc.get()) {
         pc.intr_disestablish(e);
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    drop(cookie);
 }
 
 /// `re_pci_detach`.

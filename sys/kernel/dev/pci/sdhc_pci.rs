@@ -43,8 +43,6 @@
 //! ## Deviations
 //! - A function attached with no DMA tag (none is: pci(4) passes its own to every function)
 //!   is refused with `": no DMA tag"`; the C reads `pa_dmat` unchecked.
-//! - The interrupt is established on arm64 only (`PciChipset::intr_establish`, as ahci(4)'s
-//!   and nvme(4)'s fronts, until N10): elsewhere the establish fails as the C's does.
 //! - The GL9755's clock hook skips host 0's clock register when there is no host 0 (the C
 //!   writes through `sc_host[0]`, NULL when that slot failed); the controller has one slot.
 //! - `sdhc_pci_activate` of a function whose attach never made the controller activates the
@@ -73,12 +71,8 @@
 
 use alloc::boxed::Box;
 
-#[cfg(target_arch = "aarch64")]
 use hal::cpu::intr::InIrq;
-use hal::mem::malloc::MArc;
-#[cfg(target_arch = "aarch64")]
-use hal::mem::malloc::{M_NOWAIT, MBox};
-#[cfg(target_arch = "aarch64")]
+use hal::mem::malloc::{M_NOWAIT, MArc, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -87,12 +81,9 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::dev::autoconf::config_activate_children;
-#[cfg(target_arch = "aarch64")]
-use crate::dev::device::M_DEVBUF;
 use crate::dev::device::{
-    DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
+    DV_DULL, DVACT_RESUME, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::OF_getpropbool;
 use crate::dev::pci::pci_map::pci_mapreg_probe;
@@ -109,9 +100,7 @@ use crate::dev::pci::pcireg::{
 use crate::dev::pci::pcivar::{
     Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg, Pcitag,
 };
-#[cfg(target_arch = "aarch64")]
-use crate::dev::sdmmc::sdhc::sdhc_intr;
-use crate::dev::sdmmc::sdhc::{sdhc_activate, sdhc_host_found, sdhc_write_2};
+use crate::dev::sdmmc::sdhc::{sdhc_activate, sdhc_host_found, sdhc_intr, sdhc_write_2};
 use crate::dev::sdmmc::sdhcreg::{
     SDHC_64BIT_DMA_SUPP, SDHC_CLOCK_CTL, SDHC_DDR50_SUPP, SDHC_PCI_BAR_END, SDHC_PCI_BAR_START,
     SDHC_PCI_INTERFACE_DMA,
@@ -119,7 +108,6 @@ use crate::dev::sdmmc::sdhcreg::{
 use crate::dev::sdmmc::sdhcvar::{
     NoFront, Regs, SDHC_F_32BIT_ACCESS, SDHC_F_NOPWR0, Sdhc, SdhcFront, SdhcRegs,
 };
-#[cfg(target_arch = "aarch64")]
 use crate::dev::sdmmc::sdmmcvar::IPL_SDMMC;
 use crate::time::clock::delay;
 
@@ -342,7 +330,6 @@ pub fn sdhc_pci_quirks(pa: &PciArgs, func: PciFunc) -> SdhcPciQuirks {
 }
 
 /// `sdhc_intr` through the softc's counted handle; "not mine" before the controller exists.
-#[cfg(target_arch = "aarch64")]
 fn sdhc_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
     arg.downcast_ref::<SdhcPci>()
         .and_then(SdhcPci::core)
@@ -351,7 +338,6 @@ fn sdhc_pci_intr(arg: &AnyArc, _irq: &InIrq) -> i32 {
 
 /// The interrupt's name (`sc->sc.sc_dev.dv_xname`), kept for good: an interrupt's name is
 /// `&'static` (its event counter keeps it).
-#[cfg(target_arch = "aarch64")]
 fn sdhc_pci_intrname(dev: &DevRef) -> &'static str {
     let xname = *dev.xname_bytes();
     let n = xname.iter().position(|&c| c == 0).unwrap_or(xname.len());
@@ -362,20 +348,12 @@ fn sdhc_pci_intrname(dev: &DevRef) -> &'static str {
 }
 
 /// `pci_intr_establish(pa->pa_pc, ih, IPL_SDMMC, sdhc_intr, sc, DEVNAME(sc))`.
-#[cfg(target_arch = "aarch64")]
 fn sdhc_pci_establish(dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) -> Option<PciEstablished> {
     let h = IntrHandler::Shared(sdhc_pci_intr, dev.softc().clone());
     pc.intr_establish(ih, IPL_SDMMC, None, h, sdhc_pci_intrname(dev))
 }
 
-/// The interrupt is established on arm64 only until N10.
-#[cfg(not(target_arch = "aarch64"))]
-fn sdhc_pci_establish(_dev: &DevRef, _pc: PciChipsetRef, _ih: PciIntr) -> Option<PciEstablished> {
-    None
-}
-
 /// `pci_mapreg_map(pa, reg, type, 0, ..)`: one slot's registers.
-#[cfg(target_arch = "aarch64")]
 fn sdhc_pci_map(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<Regs, Errno> {
     let (m, _base) = crate::dev::pci::pci_map::pci_mapreg_map::<SdhcRegs>(
         pa,
@@ -385,12 +363,6 @@ fn sdhc_pci_map(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<Regs, Errno> {
         0,
     )?;
     Ok(Regs::Hw(m))
-}
-
-/// The registers are mapped on arm64 only until N10 (`pci_mapreg_map`).
-#[cfg(not(target_arch = "aarch64"))]
-fn sdhc_pci_map(_pa: &PciArgs, _reg: i32, _type: Pcireg) -> Result<Regs, Errno> {
-    Err(Errno::ENXIO)
 }
 
 /// `sdhc_pci_attach`.
