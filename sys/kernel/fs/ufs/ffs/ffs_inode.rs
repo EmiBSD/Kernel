@@ -57,7 +57,7 @@
 //! ## Deviations
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
-//!   (docs/OPENBSD_BUGS.md, row 1046).
+//!   (OPENBSD_BUGS, row 1046).
 //! - A truncation ends at the first block that cannot be freed: one that the map says is free
 //!   (`ufs_contradiction`'s `EIO`, where the C panics), or a block of pointers that the C only
 //!   reports, which could name itself at every level ([`Truncated`]). The file has the length
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn an_inode_is_written_in_its_whole_block() {
-        // docs/OPENBSD_BUGS.md, 1046: the block came to the cache a disk block at a time.
+        // OPENBSD_BUGS, 1046: the block came to the cache a disk block at a time.
         for &p in FORMATS {
             let (_g, th, mp) = setup(Image::new(p).finish());
             let vp = new_file(mp, th);

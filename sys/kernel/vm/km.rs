@@ -2142,7 +2142,7 @@ pub(crate) fn dcache_wb_take() -> alloc::vec::Vec<(usize, usize)> {
 
 /// `cpu_dcache_wbinv_range(va, len)` for the kernel's DMA tag (`kernel::dev::arm64::bus_dma`,
 /// N7.11c; D2): the range written back and invalidated, `_dmamap_sync`'s `PREREAD` and, with
-/// its reason (row 463 of `docs/OPENBSD_BUGS.md`), its `POSTREAD`; nothing on the host.
+/// its reason (row 463 of `OPENBSD_BUGS`), its `POSTREAD`; nothing on the host.
 pub fn dcache_wbinv_range(va: usize, len: usize) {
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     hal::arch::current::cpufunc::cpu_dcache_wbinv_range(va, len);

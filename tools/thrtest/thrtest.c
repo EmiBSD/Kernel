@@ -27,12 +27,12 @@
  * "thrtest: all ok" or "thrtest: N failures".
  *
  * It then stops, continues and kills a process with two threads
- * (docs/OPENBSD_BUGS.md 1362 to 1365): one keeps stopping the other for an
+ * (OPENBSD_BUGS 1362 to 1365): one keeps stopping the other for an
  * execve(2) that fails, or both keep falling asleep. Whoever sends the
  * signals must be told of a stop, and one SIGKILL must do.
  *
  * As root it then races fork(2) and execve(2) against a setresuid(2)
- * of another thread (docs/OPENBSD_BUGS.md 1022 and 1027), and execve(2)
+ * of another thread (OPENBSD_BUGS 1022 and 1027), and execve(2)
  * against a pledge(2) that drops "exec" (1044): whoever knows that the
  * call returned must not have an id of root's, or must not run at all.
  * A failure proves the bug. Each race says in how many rounds the two

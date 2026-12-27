@@ -54,7 +54,7 @@
 //!   place from the on-disk `ssd_chunk_no` and `som_length` and reads there whatever they
 //!   say, past the end of the area included; here every offset is a checked add against the
 //!   area's length and a place past its end is [`SrMetaError::ChunkPastEnd`] or
-//!   [`SrMetaError::OptPastEnd`] (`docs/OPENBSD_BUGS.md`, written with softraid's metadata
+//!   [`SrMetaError::OptPastEnd`] (`OPENBSD_BUGS`, written with softraid's metadata
 //!   in part B).
 //! - The C copies a variable-length item of `som_length` bytes and then clears and writes
 //!   its 16-byte checksum at offset 8, whatever `som_length` is (softraid.c:882-887): under
@@ -1178,7 +1178,7 @@ pub struct SdMeta {
     pub chunk_maxsz: i64,
     /// The vnodes a rebuild took from its chunk (the failed device's, still open, its
     /// I/O perhaps still pending): closed with the chunks once the volume is drained
-    /// (`sr_chunks_unwind`). The C drops them (`docs/OPENBSD_BUGS.md`).
+    /// (`sr_chunks_unwind`). The C drops them (`OPENBSD_BUGS`).
     pub retired: Vec<&'static VnodeBufs>,
 }
 
@@ -1282,7 +1282,7 @@ pub struct DisciplineKind {
 /// it (U205): [`SdState`] under a mutex at `IPL_BIO` for the I/O path, [`SdMeta`] under an
 /// rwlock for thread context. Lock order: the softc's `lock`, its `hs_lock`, `meta`,
 /// `state` (the C takes `sc_hs_lock` before `sc_lock` in `sr_hotspare_rebuild` and after it
-/// in `sr_hotspare`; here always after, `docs/OPENBSD_BUGS.md`).
+/// in `sr_hotspare`; here always after, `OPENBSD_BUGS`).
 pub struct Discipline {
     /// `sd_sc`: softraid's node.
     sc: DevRef,

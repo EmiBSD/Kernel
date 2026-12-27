@@ -149,7 +149,7 @@
 //!   there is a connection ([`nfsrv_timo`]). It ends them on the `softclock` thread, each under
 //!   its socket's lock and the net lock, so the machine's other timeouts that need a process
 //!   and the kernel lock wait for as many as one run ends: [`RELIEF_MAX`] at most.
-//! - No nfsd waits for a client (docs/OPENBSD_BUGS.md, row 1039): in the C a reply that finds
+//! - No nfsd waits for a client (OPENBSD_BUGS, row 1039): in the C a reply that finds
 //!   no room in a stream's send buffer keeps its nfsd in `sosend`, and those with the next
 //!   replies of that connection in `nfs_sndlock`, for as long as the client reads nothing.
 //!   Here such a reply waits in a queue of the connection ([`NsRep`]) and its nfsd goes on.
@@ -161,7 +161,7 @@
 //! - A reply longer than the send buffer, which TCP makes smaller while the mbufs are short
 //!   (`tcp_update_sndspace`), waits for the buffer to be empty and makes it as large as
 //!   `nfssvc_addsock` did; the C's `sosend` refuses it (`EMSGSIZE`) and the reply is lost
-//!   without a word (docs/OPENBSD_BUGS.md, row 1045). One refused because TCP made
+//!   without a word (OPENBSD_BUGS, row 1045). One refused because TCP made
 //!   the buffer smaller meanwhile is the first of the queue again; one refused twice with room
 //!   seen ends the connection, so that its client asks again.
 //! - The nfsd that a signal ends gives the socket it had been handed meanwhile to another

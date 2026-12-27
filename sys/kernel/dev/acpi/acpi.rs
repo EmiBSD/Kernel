@@ -58,7 +58,7 @@
 //!   print "not configured" (or nothing, for the quiet ones), as an OpenBSD kernel without
 //!   them does.
 //! - `acpi_maptable` refuses a table shorter than its header, and `sc_fadt` is a copy
-//!   zero-filled past a short FADT (`docs/OPENBSD_BUGS.md` rows 435, 436; the C reads past
+//!   zero-filled past a short FADT (`OPENBSD_BUGS` rows 435, 436; the C reads past
 //!   a short table). `acpi_loadtables` reads the XSDT's or the RSDT's entries from its copy,
 //!   not past it. A table copy kept in no list (`flag` 0) is dropped: `acpi_loadtables`,
 //!   the C's only such caller, frees it too, so `q_id`s are numbered as in C.
@@ -69,7 +69,7 @@
 //!   has no tag on arm64 (`acpi_fdt_attach` sets only `sc_memt`): "unable to map iospace"
 //!   and -1, where the C calls through the NULL tag; amd64's port I/O is N10's.
 //! - The fixed registers are not mapped on arm64: the C maps them through `sc_iot`, NULL
-//!   there, whatever the FADT's address space (`docs/OPENBSD_BUGS.md` row 438). A register
+//!   there, whatever the FADT's address space (`OPENBSD_BUGS` row 438). A register
 //!   reads 0 and a write goes nowhere, as in LZ; hardware-reduced ACPI (QEMU's arm64 `virt`
 //!   machine's FADT is) emulates `PM1A_STS`, `PM1A_CNT` and `PM1B_CNT` through `acpi_gasio`.
 //!   `acpi_map_pmregs` starts every register from address 0, where the C keeps the previous
@@ -120,7 +120,7 @@
 //!   evaluation holds it: the interpreter's values and namespace are cells of it, opened by
 //!   the [`AmlLock`] witness every interpreter function takes, and so are acpi0's table and
 //!   wakeup lists and its GPE handlers. In the C only the acpi thread takes it and every
-//!   other evaluator relies on the kernel lock (`docs/OPENBSD_BUGS.md` row 424). An entry
+//!   other evaluator relies on the kernel lock (`OPENBSD_BUGS` row 424). An entry
 //!   point (`acpi_attach_common`, the thread, a child's evaluation) takes it once;
 //!   `config_found` runs with it released (the witness's `unlocked`), so a child's attach
 //!   may evaluate, and the namespace walks re-read the tree after each callback.
@@ -538,7 +538,7 @@ fn table_header(t: &[u8]) -> Option<AcpiTableHeader> {
     pod_from_bytes::<AcpiTableHeader>(t)
 }
 
-/// The FADT `t` holds, zero-filled past a short table (`docs/OPENBSD_BUGS.md` row 436).
+/// The FADT `t` holds, zero-filled past a short table (`OPENBSD_BUGS` row 436).
 fn fadt_of(t: &[u8]) -> Option<AcpiFadt> {
     let mut b = [0u8; size_of::<AcpiFadt>()];
     let n = t.len().min(b.len());
@@ -1718,7 +1718,7 @@ fn acpi_maptable_copy(
     acpi_read(addr, &mut h)?;
     let len = table_header(&h)?.length as usize;
     if len < hlen {
-        // Shorter than its own header (docs/OPENBSD_BUGS.md row 435).
+        // Shorter than its own header (OPENBSD_BUGS row 435).
         return None;
     }
 
@@ -1968,7 +1968,7 @@ pub fn acpi_write_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32, regval: i32) {
 
 /// An `x_*_blk` register of the FADT: its address and access width (`1 << access_size`).
 /// A width the shift cannot give (`access_size` 31 and up, which the C's `int` shift leaves
-/// undefined) is 0: no width (`docs/OPENBSD_BUGS.md` row 441).
+/// undefined) is 0: no width (`OPENBSD_BUGS` row 441).
 fn gas_reg(g: AcpiGas) -> (u64, i32) {
     let access = 1i32
         .checked_shl(u32::from(g.access_size))

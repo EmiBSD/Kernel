@@ -338,11 +338,11 @@
 //!   yields the first and last entry and the address, `uvm_map_lookup_entry` the entry only
 //!   when it contains the address, `uvm_map_extract` the destination address.
 //! - `uvm_map_clean` goes from one slot in use of an amap to the next (`amap_next_used`,
-//!   docs/OPENBSD_BUGS.md row 1010); the C looks up every page of the range, with the amap
+//!   OPENBSD_BUGS row 1010); the C looks up every page of the range, with the amap
 //!   locked, however few of them it holds.
 //! - `uvm_map_clean` answers `EIO` for a page that could not be written, as msync(2) says it
 //!   does; the C's `EFAULT` reaches the caller for one flush alone, `MS_INVALIDATE`'s
-//!   (docs/OPENBSD_BUGS.md row 1065).
+//!   (OPENBSD_BUGS row 1065).
 //! - The work on a user's range gives the CPU up when the scheduler asks (`sched_pause`), where
 //!   the C goes on to the end: `pmap_remove` and `pmap_protect` are called for a gibibyte at
 //!   most ([`pmap_pieces`]), with the pmap's lock, the amap's and the object's let go between
@@ -354,19 +354,19 @@
 //!   counted one by one (row 1368). The end of an address
 //!   space pauses between two of its page tables too (row 1093).
 //! - A data segment so high that the end of its brk area would wrap gets an empty one
-//!   (`uvm_map_vmspace_update`, docs/OPENBSD_BUGS.md row 648).
+//!   (`uvm_map_vmspace_update`, OPENBSD_BUGS row 648).
 //! - `vm_dused` is the sum of the anonymous entries that are accessible or hold an amap
 //!   (`dused_counts`), moved wherever an entry, its protection or its amap changes. The C
 //!   leaves out every `PROT_NONE` entry, though a shared one's amap is allocated whole and a
 //!   touched one's pages stay, so a process could hold more than RLIMIT_DATA; and it moved the
 //!   count with the protection of a file's mapping, which it never put in. Opening a file's
 //!   mapping is still checked against the limit, as in the C, and not counted
-//!   (docs/OPENBSD_BUGS.md row 1007, decision 72). Kept as the C: no limit on the number of
+//!   (OPENBSD_BUGS row 1007, decision 72). Kept as the C: no limit on the number of
 //!   entries, and the pages a private mapping of a file copies are not counted.
 //! - `mprotect` out of `PROT_NONE` in a map that wires what it maps (`mlockall(MCL_FUTURE)`)
 //!   is `ENOMEM`, with nothing changed, over `wiredmax` or RLIMIT_MEMLOCK, which the C does not
 //!   ask there; and an entry it closes is unwired, whose pages the C leaves wired for ever
-//!   (docs/OPENBSD_BUGS.md row 1006, decision 72).
+//!   (OPENBSD_BUGS row 1006, decision 72).
 //! - A parent whose entry shares its amap (it is not copy-on-write, as `mmap(MAP_SHARED |
 //!   MAP_ANON)` leaves it, or other maps hold the amap, `AMAP_SHARED`) is not marked
 //!   needs_copy when `minherit(MAP_INHERIT_COPY)` gives the child a copy
@@ -375,7 +375,7 @@
 //!   needs_copy and not copy-on-write, which is `panic(9)`. The child's copy is also safe
 //!   from the writes of all who share, the parent among them: their pages leave every map,
 //!   where the C leaves the others' writable, and the copy waits for its memory, where the C
-//!   gives up and the child then reads what the others write (docs/OPENBSD_BUGS.md row 1043,
+//!   gives up and the child then reads what the others write (OPENBSD_BUGS row 1043,
 //!   decision 72).
 //! - `mlockall(MCL_CURRENT)` takes a RLIMIT_MEMLOCK of 0 for a limit, as `mlock` does, where
 //!   the C takes it for none; and over a limit it is `ENOMEM` with nothing changed, where the
@@ -4685,7 +4685,7 @@ fn uvm_map_pageable_wire<'a>(
             // decrease counter in the rest of the entries, whose mappings the pmap may count
             // as wired: those before the page that failed (uvm_fault_wire unwired the pages
             // while the entry said it was wired), and those of other threads' faults. The C
-            // leaves them counted (docs/OPENBSD_BUGS.md row 1054).
+            // leaves them counted (OPENBSD_BUGS row 1054).
             let mut iter = failed;
             while let Some(e) = iter.filter(|e| !end.is(e)) {
                 if !wire_skips(e) {
@@ -4707,7 +4707,7 @@ fn uvm_map_pageable_wire<'a>(
 
     // Not the C's: a sharer's copy-on-write may have taken a page out of an entry after it was
     // wired above, and another thread's fault has mapped the next one there without wiring it,
-    // which was left to us (docs/OPENBSD_BUGS.md row 1056). An entry that was wired before has
+    // which was left to us (OPENBSD_BUGS row 1056). An entry that was wired before has
     // its faults wire what they map.
     if unwired_save != unwired_by_copy() {
         let mut sp = g.split();
@@ -8254,7 +8254,7 @@ pub(crate) mod tests {
         uvm_mapanon(map, &mut a, len, 0, flags).expect("mapanon");
     }
 
-    /// The pages `vm_dused` must count, by the words of `docs/OPENBSD_BUGS.md` row 1007 and
+    /// The pages `vm_dused` must count, by the words of `OPENBSD_BUGS` row 1007 and
     /// not by the kernel's predicate: anonymous, and accessible or with an amap (no entry of
     /// these tests is in the stack).
     fn held_pages(vm: &Vmspace) -> i64 {

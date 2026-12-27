@@ -44,7 +44,7 @@ $ ipsecctl -sa
 ## flows
 # N8.0b2: difftest's `pfkeyflows` (ADDFLOW and DELFLOW with two flows of one address, the SPD
 # and SADB sysctl dumps one byte short). Two of its lines are bugs of OpenBSD's C, fixed here
-# (docs/OPENBSD_BUGS.md, rows 791 and 790): they are left out of the first step and each is
+# (OPENBSD_BUGS, rows 791 and 790): they are left out of the first step and each is
 # counted in one of its own, as it is here, so a fix that is lost counts 0 as OpenBSD does and
 # its entry of expected.toml fails the run.
 $ difftest syscalls pfkeyflows >/tmp/dt.fl; echo rc=$?; grep -v -e '^DELFLOW /16:' -e '^SPD dump' /tmp/dt.fl

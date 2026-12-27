@@ -68,7 +68,7 @@
 //!   (docs/SCAFFOLDING.md). Only `vmstat -m`'s `devbuf` shows it.
 //! - `enc_clone_create` undoes itself when the unit table cannot grow: the C returns
 //!   `ENOBUFS` with the interface attached and missing from that table, past whose end its
-//!   destroy then writes (if_enc.c:120-125, :151; docs/OPENBSD_BUGS.md row 570).
+//!   destroy then writes (if_enc.c:120-125, :151; OPENBSD_BUGS row 570).
 //! - `enc_setif` makes room in the new domain's table before the interface gives its old
 //!   domain up: the C fails with `ENOBUFS` after it did (if_enc.c:247-264), so the
 //!   interface stays in the old domain, which lost its default or changed it (row 571).

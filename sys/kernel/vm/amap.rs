@@ -73,17 +73,17 @@
 //!   which is what LZ's walk answered with no anon on swap (`swapctl` is `sys_nosys` at the
 //!   pin). `AMAP_SWAPOFF` is kept and tested where the C tests it; nothing sets it.
 //! - `UVM_PAGE_OWN` is not configured.
-//! - The `ppref` array is asked for with `M_CANFAIL` (docs/OPENBSD_BUGS.md, row 1003): an amap
+//! - The `ppref` array is asked for with `M_CANFAIL` (OPENBSD_BUGS, row 1003): an amap
 //!   of more slots than `malloc(9)` gives in one piece (67,107,840: 256 GB) goes without it, as
 //!   when memory is short. The C asks with `M_NOWAIT` alone, and `malloc(9)` panics.
 //! - [`amap_copy_from`] with `M_WAITOK` waits for a chunk that is not there at once, where the
 //!   C gives up whatever `waitf` says, and a fork's child went on without its copy
-//!   (docs/OPENBSD_BUGS.md row 1043).
+//!   (OPENBSD_BUGS row 1043).
 //! - [`amap_cow_now`] also serves a child whose parent goes on sharing its amap
 //!   ([`CowNow::Wired`]): the C has no such walk, and its parent stopped sharing or was left
-//!   as an entry the next `fork` panics on (docs/OPENBSD_BUGS.md row 1043).
+//!   as an entry the next `fork` panics on (OPENBSD_BUGS row 1043).
 //! - [`amap_add`] takes the wirings off a page it replaces in a shared amap, with its mappings
-//!   ([`uvm_pageunmap`]); the C leaves them on it (docs/OPENBSD_BUGS.md row 1053).
+//!   ([`uvm_pageunmap`]); the C leaves them on it (OPENBSD_BUGS row 1053).
 //!
 //! ## Redesign
 //! - LZ's `amap_alloc() -> &'static VmAmap` (a pool item cast and written by hand, freed by
@@ -962,7 +962,7 @@ pub fn amap_cow_now(amap: &Amap, which: CowNow) {
                 // the shared amap ([`amap_add`]), away from this child's. PROT_NONE and not
                 // read-only: a pmap may lower the mappings under the page's lock alone, while
                 // another CPU's fault gives one of them its write access back under the pmap's
-                // (docs/OPENBSD_BUGS.md row 1052); the removal takes each pmap's lock.
+                // (OPENBSD_BUGS row 1052); the removal takes each pmap's lock.
                 if which == CowNow::Wired && !pg.is_held() {
                     hal::vm::pmap::page_protect(&pg.mdpage, PROT_NONE);
                     continue;

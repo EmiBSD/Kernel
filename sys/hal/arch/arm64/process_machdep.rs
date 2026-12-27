@@ -65,7 +65,7 @@
 //! - Another thread's FP registers are the ones its last switch away saved. The C's
 //!   `process_read_fpregs(q)` calls `fpu_save(q)` first, which stores this CPU's live
 //!   registers in `q`'s pcb whenever the FPU is enabled here, so `q`'s could be the caller's
-//!   (docs/OPENBSD_BUGS.md, row 802); here only the running thread's are saved, in its own.
+//!   (OPENBSD_BUGS, row 802); here only the running thread's are saved, in its own.
 //! - `process_write_regs`, `process_write_fpregs`, `process_sstep` and `process_set_pc` are
 //!   `PTRACE`'s alone, whose register requests are not ported; `coredump_note_elf_md` is the
 //!   kernel's (`kernel::proc::coredump_elf`), which writes the note from [`PACMASK`].

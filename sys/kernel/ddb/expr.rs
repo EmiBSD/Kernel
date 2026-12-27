@@ -74,7 +74,7 @@
 //! - The arithmetic wraps, as C's does on these machines; shifts by more than the width of
 //!   the operand (undefined in C) give 0.
 //! - An expression nested deeper than [`NEST_MAX`] is a syntax error: a line of `(`, `-` or `*`
-//!   recursed once for each, past the end of the kernel stack (docs/OPENBSD_BUGS.md, 1168).
+//!   recursed once for each, past the end of the kernel stack (OPENBSD_BUGS, 1168).
 //!
 //! ## Redesign
 //! - Each rule takes the debugger it reads from ([`Ddb`]: the line, the location, the

@@ -145,14 +145,14 @@
 //! - An existing flow is looked up by its addresses and its masks. The C looks for the longest
 //!   match and compares it, so of two flows of one address it finds only the one with the
 //!   longer mask; and a policy that could not be inserted is told, `ENOMEM`, where the C answers
-//!   that all went well (docs/OPENBSD_BUGS.md row 791, decision 65).
+//!   that all went well (OPENBSD_BUGS row 791, decision 65).
 //! - A request about a flow is refused with `ENOMEM`, nothing done, when there is no memory for
 //!   the flow's masked addresses, which go back in the answer: the C masks them where they lie,
 //!   in the message it read, which is only lent here (as `pfkeyv2_sa.rs`'s new SAs).
 //! - The dump of the flows asks whether the whole of a message fits in the room left, its header
 //!   too: `ENOMEM`, and nothing of it written. The C leaves the header out of the question, so
 //!   it writes up to 16 bytes past the room, answers 0 and, its count of what is left having
-//!   wrapped, writes every flow after it too (docs/OPENBSD_BUGS.md row 790, decision 65).
+//!   wrapped, writes every flow after it too (OPENBSD_BUGS row 790, decision 65).
 //!
 //! A dump of the flows that is cut short always says so: it is the `sysctl(2)`'s own, whose
 //! error is `ENOMEM` for a room or a buffer that is missing (a `SADB_DUMP`, the SAs' over the
@@ -161,20 +161,20 @@
 //!
 //! The room for a flow's identities is counted only for root, who alone is told them: the C counts
 //! it for anybody, whose message then ends in zeros and tells their length
-//! (docs/OPENBSD_BUGS.md row 910, decision 69).
+//! (OPENBSD_BUGS row 910, decision 69).
 //!
 //! A flow that is changed is a static one if the request says so, as a new one: the C forgets it,
 //! so a static flow changed by a static request may then be changed or deleted by any
-//! (docs/OPENBSD_BUGS.md row 911, decision 69).
+//! (OPENBSD_BUGS row 911, decision 69).
 //!
 //! A request that is refused for its type of flow or its identities leaves the flow that is there
 //! as it was: the C, which has written a part of it by then, deletes it, and the flow's traffic
-//! goes in the clear (docs/OPENBSD_BUGS.md row 912, decision 69).
+//! goes in the clear (OPENBSD_BUGS row 912, decision 69).
 //!
 //! A request for TCP signatures whose flow has addresses of family 0, which the parser lets through
 //! in any message about them, is refused with `EINVAL`. The C has no case for that family: it
 //! makes the flow of every packet of the routing domain, in and out, that no other flow matches,
-//! and no dump of the flows gets to its end while it is there (docs/OPENBSD_BUGS.md row 913,
+//! and no dump of the flows gets to its end while it is there (OPENBSD_BUGS row 913,
 //! decision 69).
 //!
 //! ## Redesign
@@ -1006,7 +1006,7 @@ mod tests {
         assert!(policies(0).is_empty());
 
         // The same requests about a flow there is leave it as it was, all of it, static or not,
-        // and the SA it found for its last packet with it (docs/OPENBSD_BUGS.md row 912).
+        // and the SA it found for its last packet with it (OPENBSD_BUGS row 912).
         for flags in [0, STATIC] {
             let ask = ask.of_type(REQUIRE).with(flags);
             let ends = |a: u32, b: u32| {
@@ -1083,7 +1083,7 @@ mod tests {
     }
 
     /// The parser lets an address of family 0 through in a message about TCP signatures; a flow
-    /// of that family is none (docs/OPENBSD_BUGS.md row 913), and the other addresses may be.
+    /// of that family is none (OPENBSD_BUGS row 913), and the other addresses may be.
     #[test]
     fn a_flow_without_a_family_is_refused() {
         let p = Proc::new();
@@ -1133,7 +1133,7 @@ mod tests {
         p.echoed(ask.del(&p));
         assert_eq!(policies(0), [policy(USE, IPSP_POLICY_STATIC)]);
 
-        // Changed by a static one, it is static still (docs/OPENBSD_BUGS.md row 911), and one that
+        // Changed by a static one, it is static still (OPENBSD_BUGS row 911), and one that
         // was not is from then on.
         for first in [STATIC, 0] {
             p.echoed(ask.with(first).add(&p));
@@ -1160,7 +1160,7 @@ mod tests {
         assert_eq!(policies(1).len(), 1);
         p.echoed(rdomain(ask.del(&p), 1, 0));
         assert!(policies(1).is_empty());
-        // Table 3 is no domain but domain 1's: the flow is of it (docs/OPENBSD_BUGS.md row 966).
+        // Table 3 is no domain but domain 1's: the flow is of it (OPENBSD_BUGS row 966).
         p.echoed(rdomain(ask.add(&p), 3, 0));
         assert_eq!(policies(1), [Policy::of(&ask, 16)]);
         p.echoed(rdomain(ask.del(&p), 1, 0));
@@ -1704,7 +1704,7 @@ mod tests {
     }
 
     /// Anybody may read the flows; the identities are for root, and the others are not told
-    /// that there are any (docs/OPENBSD_BUGS.md row 910).
+    /// that there are any (OPENBSD_BUGS row 910).
     #[test]
     fn the_identities_of_a_flow_are_root_s() {
         let p = Proc::new();
@@ -1742,7 +1742,7 @@ mod tests {
     }
 
     /// A message goes out whole or not at all: with too little room nothing of it is written,
-    /// however little is missing, nor anything of the ones after it (docs/OPENBSD_BUGS.md row
+    /// however little is missing, nor anything of the ones after it (OPENBSD_BUGS row
     /// 790: of the last 16 bytes the C does not ask).
     #[test]
     fn a_dump_never_writes_past_its_room() {
@@ -1793,7 +1793,7 @@ mod tests {
     }
 
     /// Of two flows of one address and two masks each is found by its own, whichever came first
-    /// (docs/OPENBSD_BUGS.md row 791).
+    /// (OPENBSD_BUGS row 791).
     #[test]
     fn two_flows_of_one_address_are_two() {
         const DENY: u8 = 5;

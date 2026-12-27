@@ -484,7 +484,7 @@ pub enum NfsError {
 impl NfsError {
     /// `error = fxdr_unsigned(int, *tl)` of a reply's non-zero status: the errno it names,
     /// or the status itself; `EBADRPC` for a status of 2^31 or more, which no NFS status is.
-    /// Not in the C (docs/OPENBSD_BUGS.md, row 59), whose `int` makes 0xFFFFFFFF `ERESTART`
+    /// Not in the C (OPENBSD_BUGS, row 59), whose `int` makes 0xFFFFFFFF `ERESTART`
     /// (-1) and 0xFFFFFFFE `EJUSTRETURN` (-2): kernel-internal answers a server must not
     /// choose (a restart of the system call without end).
     pub fn from_status(status: u32) -> Self {

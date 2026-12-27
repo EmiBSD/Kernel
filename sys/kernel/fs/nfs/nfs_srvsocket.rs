@@ -73,7 +73,7 @@
 //!   records queued before are lost, and when it is not queues the mark's emptied mbuf, whose
 //!   parse is `EBADRPC` (no reply either way).
 //! - A record's fragments together are held to `RECORD_MAX`, the longest request the
-//!   server's own checks accept (docs/OPENBSD_BUGS.md, row 1001): past it the connection is
+//!   server's own checks accept (OPENBSD_BUGS, row 1001): past it the connection is
 //!   dropped, `EPERM`, before the fragment's bytes are taken. Each fragment is held to
 //!   `NFS_MAXPACKET`, as in the C, which joins a record without an end for as long as one is
 //!   sent.

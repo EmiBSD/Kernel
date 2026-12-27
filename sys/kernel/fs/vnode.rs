@@ -146,7 +146,7 @@
 //! - [`vn_lock`] with `LK_NOWAIT` answers `EBUSY` for a vnode that is being recycled, as
 //!   `vget` does; the C sleeps there whatever the flags. The vnode pager asks with the page it
 //!   reads in busy, and the recycling waits for that page (`vclean`, `uvm_vnp_terminate`): both
-//!   for ever (vfs_vnops.c:567-571; row 1063 of docs/OPENBSD_BUGS.md). Nor does `LK_RETRY`
+//!   for ever (vfs_vnops.c:567-571; row 1063 of OPENBSD_BUGS). Nor does `LK_RETRY`
 //!   beside it go round, which nobody asks for.
 //! - `si_specnext`, the link of the special-device alias chains, is the vnode's own
 //!   `specnext` (LZ's deviation, kept): a list's link lives in its element.
@@ -479,7 +479,7 @@ pub const IO_NOLIMIT: i32 = 0x20;
 pub const IO_NOCACHE: i32 = 0x40;
 /// Not the C's: a write of the vnode pager's (`vm::vnode`), which puts a mapped file's dirty
 /// pages. Its credential is that of whoever flushes them, not of who stored in them: a file
-/// system that sends a credential to a server sends another (`nfs_write`; docs/OPENBSD_BUGS.md,
+/// system that sends a credential to a server sends another (`nfs_write`; OPENBSD_BUGS,
 /// row 1099).
 pub const IO_PAGER: i32 = 0x80;
 

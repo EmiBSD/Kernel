@@ -89,7 +89,7 @@
 //!   disktype, `vnd_secsize`): at another size even an exact request grows to no multiple
 //!   of it (1000 bytes at 1000 give 1032) and the label check refuses every transfer with
 //!   `EINVAL`, where here such a unit works (the user's F4, 2026-12-19;
-//!   `docs/OPENBSD_BUGS.md`, 451).
+//!   `OPENBSD_BUGS`, 451).
 //! - `VNDIOCCLR` drops the unit's key with its configuration (the C frees `sc_keyctx` and
 //!   leaves the pointer until the next `VNDIOCSET`: 452); the schedule is wiped when its
 //!   last holder (a transfer in flight) lets it go.

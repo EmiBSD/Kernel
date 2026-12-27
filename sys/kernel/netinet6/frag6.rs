@@ -65,7 +65,7 @@
 //! ## Deviations
 //! - The C's `struct mbuf **` is `&mut Option<MbufBox>`: a queued fragment is the queue's,
 //!   `*mp` is `None` then (the C returns `IPPROTO_DONE` with `*mp` still naming it).
-//! - `frag6_nfragpackets` counts a datagram once its queue is allocated (docs/OPENBSD_BUGS.md,
+//! - `frag6_nfragpackets` counts a datagram once its queue is allocated (OPENBSD_BUGS,
 //!   row 1002). The C counts it before and keeps the count when the allocation fails: each
 //!   failure takes one of the `net.inet6.ip6.maxfragpackets` datagrams until reboot, and at
 //!   the last one every fragment is dropped.

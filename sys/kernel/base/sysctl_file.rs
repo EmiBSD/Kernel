@@ -95,7 +95,7 @@
 //! - A copy out that fails ends the walk, and its error is the answer. The C's `break` leaves
 //!   only the macro, so its walk goes on, each copy to the same address, which fails again:
 //!   the answer is the same `EFAULT`, unless another thread maps that address meanwhile
-//!   (docs/OPENBSD_BUGS.md, row 1180).
+//!   (OPENBSD_BUGS, row 1180).
 //! - `ps_tracevp` does not exist (`KTRACE` is not ported), so no `KERN_FILE_TRACE` row is
 //!   made.
 //! - The TCP members of a TCP socket without a control block stay zero (the C would follow
@@ -1327,7 +1327,7 @@ mod tests {
         teardown();
     }
 
-    /// A copy out that fails ends the walk (docs/OPENBSD_BUGS.md, row 1180): its error is the
+    /// A copy out that fails ends the walk (OPENBSD_BUGS, row 1180): its error is the
     /// answer, the length stays as it came, and the walk gives back what it holds.
     #[test]
     fn a_copy_that_fails_ends_the_walk_with_its_error() {

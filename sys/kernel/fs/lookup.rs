@@ -73,14 +73,14 @@
 //! - [`lookup_dotdot`] and [`lookup_relock`] are not in the C, whose file systems lock the
 //!   parent with the directory held when a path that ends in `..` is to be removed or renamed,
 //!   and which wait for the directory with the parent held after any other lookup of `..` that
-//!   wants both (docs/OPENBSD_BUGS.md, rows 1032 and 1059).
+//!   wants both (OPENBSD_BUGS, rows 1032 and 1059).
 //! - [`lookup_parent`] and [`lookup_settled`] are not in the C, whose file systems use the parent
 //!   they read in a directory, and enter it in the name cache, though the directory was moved or
 //!   removed while they waited for that parent (row 1060). A directory moved in each of
 //!   [`LOOKUP_ROUNDS`] waits of one lookup answers `ENOENT`.
 //! - [`vfs_rename_source`], [`vfs_rename_target`] and [`vfs_rename_target_with`] are not in the
 //!   C: its file systems' renames call `vfs_relookup` themselves and use what `namei` found
-//!   before they slept, or panic when it is no longer there (docs/OPENBSD_BUGS.md, rows 1016,
+//!   before they slept, or panic when it is no longer there (OPENBSD_BUGS, rows 1016,
 //!   1017 and 1030).
 //! - [`rename_is_written`] is not in the C, where nothing makes a file system read-only in the
 //!   middle of a rename but a mount(2) (rows 1070 and 1285).
@@ -1013,7 +1013,7 @@ fn mnt_rdonly<G: ProcGlue>(vp: Option<&'static Vnode<G>>) -> bool {
 
 /// Whether the lookup of `cnp` in the locked `dvp` is the last step of a rename (`RENAMED`) on a
 /// file system that was found damaged since that rename wrote its new name
-/// (docs/OPENBSD_BUGS.md, rows 1070 and 1285). The old name goes, or the file has one more than
+/// (OPENBSD_BUGS, rows 1070 and 1285). The old name goes, or the file has one more than
 /// its links say: the rename asked before it wrote whether it may, and kept `dvp` locked.
 pub(crate) fn rename_is_written<G: ProcGlue>(
     dvp: &'static Vnode<G>,

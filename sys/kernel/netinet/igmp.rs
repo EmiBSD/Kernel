@@ -143,10 +143,10 @@
 //! - `igmp_sendpkt` zeroes the IP header fields the C leaves to `ip_output` (version, header
 //!   length, identification, TTL, checksum), which `ip_output` then fills (LZ's).
 //! - Kept as the C: [`rti_fill`] may wait for memory with the exclusive net lock held, which a
-//!   join no longer does elsewhere (docs/OPENBSD_BUGS.md, row 1011). It makes one record per
+//!   join no longer does elsewhere (OPENBSD_BUGS, row 1011). It makes one record per
 //!   interface, once, of a type no user can fill.
 //! - A leave names the group that is left (RFC 2236, section 3); the C puts the address it
-//!   sends the leave to there, the all-routers group (docs/OPENBSD_BUGS.md, row 1090).
+//!   sends the leave to there, the all-routers group (OPENBSD_BUGS, row 1090).
 //!
 //! ## Redesign
 //! - `rti_head` (a `LIST` of `malloc(M_MRTABLE)`'d records) -> the chain of `MBox`es that
@@ -1180,7 +1180,7 @@ mod tests {
         assert_eq!(wire(ifp), [], "lazy: another member is known");
 
         // The last to report a group tells the routers when it leaves it, and names the group
-        // (docs/OPENBSD_BUGS.md, row 1090).
+        // (OPENBSD_BUGS, row 1090).
         let inm = join(ifp, G);
         assert_eq!(wire(ifp), report);
         leave(inm);

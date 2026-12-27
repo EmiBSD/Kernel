@@ -60,41 +60,41 @@
 //! ## Deviations
 //! - The weight in the feedback of an address with a cost is the entry's; the C puts the weight
 //!   of the last address of the request in every such entry first, and shows a word past the
-//!   end of an entry without one, 0 here (`docs/OPENBSD_BUGS.md` 501; decision 60, item 6).
+//!   end of an entry without one, 0 here (`OPENBSD_BUGS` 501; decision 60, item 6).
 //! - `pfr_add_addrs` counts the interface of an entry (`PFI_KIF_REF_ROUTE`) only when the entry
 //!   goes in, and under `PF_LOCK`; the C counts each and gives those of the others back after
 //!   the unlock, when it also reads entries another request may have freed
-//!   (`docs/OPENBSD_BUGS.md` 502).
+//!   (`OPENBSD_BUGS` 502).
 //! - Its feedback stays the C's in what pfctl shows: last address first, over one record whose
 //!   negation and interface stay from one element to the next (kept: decision 5b-D4,
-//!   `docs/OPENBSD_BUGS.md` 507).
+//!   `OPENBSD_BUGS` 507).
 //! - The four bytes the compiler leaves in `struct pfr_astats` are 0; the C copies out its
-//!   stack's (`docs/OPENBSD_BUGS.md` 503).
+//!   stack's (`OPENBSD_BUGS` 503).
 //! - `pfr_set_addrs` sums its counts in 64 bits, and with a negative count and addresses to
-//!   report it is `EFAULT` where the C writes before the array (`docs/OPENBSD_BUGS.md` 508).
+//!   report it is `EFAULT` where the C writes before the array (`OPENBSD_BUGS` 508).
 //! - A table that a request queued and that went with another of the same request (the main
 //!   ruleset's table, left by the last anchored one that named it) is passed over: the C
-//!   reads and writes it after its `pool_put` (`docs/OPENBSD_BUGS.md` 511).
+//!   reads and writes it after its `pool_put` (`OPENBSD_BUGS` 511).
 //! - Whether a table is the root of an anchored one (`PFR_TFLAG_REFDANCHOR`) is read when a
 //!   request's new flags are written, not when they are worked out: the C writes back what an
 //!   earlier table of the same request has changed since. There a root keeps the flag of its
 //!   last anchored table, gone just before it, and stays though the request counted it as
-//!   deleted (`docs/OPENBSD_BUGS.md` 511, decision 71); and one made active by the request that
+//!   deleted (`OPENBSD_BUGS` 511, decision 71); and one made active by the request that
 //!   makes its first anchored table loses the flag, goes before that table and is used after
 //!   its `pool_put` (552, decision 71).
 //! - A table given twice to `pfr_clr_tstats` is cleared once and counted twice: the C makes its
-//!   work list a ring and never leaves it (`docs/OPENBSD_BUGS.md` 509).
+//!   work list a ring and never leaves it (`OPENBSD_BUGS` 509).
 //! - A replace or a commit that changes the negation of some addresses turns those entries and
 //!   no other. In a table that has or had an entry of a cost the C's `pfr_remove_kentries` first
 //!   puts every entry on the link the queue of changes still uses: the walk then turns the last
 //!   address found changed and every entry before it in the trees, changed or not, and none of
-//!   the changed ones after it (`docs/OPENBSD_BUGS.md` 514, pending the user's word: pfctl shows
+//!   the changed ones after it (`OPENBSD_BUGS` 514, pending the user's word: pfctl shows
 //!   the difference).
 //! - Kept as in the C: `pfr_set_addrs` and `pfr_ina_define` count a cost entry they make, and
-//!   its insertion counts it again (`docs/OPENBSD_BUGS.md` 505); the reserved anchor with a
+//!   its insertion counts it again (`OPENBSD_BUGS` 505); the reserved anchor with a
 //!   slash before it passes `pfr_validate_table` (513).
 //! - The entries of an inactive table that a commit replaces are freed: the C frees the trees
-//!   alone and leaks them (`docs/OPENBSD_BUGS.md` 551).
+//!   alone and leaks them (`OPENBSD_BUGS` 551).
 //! - `pfr_get_tstats` has no clearing half: the C refuses `PFR_FLAG_CLSTATS` ("disabled") a few
 //!   lines above the code that reads it.
 //! - A buffer and flags that disagree (a kernel one with `PFR_FLAG_USERIOCTL`, a user one
@@ -697,7 +697,7 @@ fn pfr_set_step(
                     q.addq.push(&mut **w, &p);
                     n.nadd += 1;
                     // As the C, which counts it again when it goes in
-                    // (docs/OPENBSD_BUGS.md 505).
+                    // (OPENBSD_BUGS 505).
                     if p.weight().is_some() {
                         kt.pfrkt_refcntcost.fetch_add(1, Ordering::Relaxed);
                     }
@@ -1568,7 +1568,7 @@ pub(crate) fn pfr_ina_commit(
 /// active table is brought to the shadow's an entry at a time, so what stays keeps its
 /// counters; an inactive one takes the shadow's trees whole. What pf put in that one while it
 /// was inactive (`pfr_insert_kentry` looks at no flag, and a rule keeps its overload table
-/// through `pfctl -F Tables`) goes with the shadow: the C leaks it (`docs/OPENBSD_BUGS.md` 551).
+/// through `pfctl -F Tables`) goes with the shadow: the C leaks it (`OPENBSD_BUGS` 551).
 fn pfr_commit_ktable(w: &mut PfWrite, kt: &PfrKtableRef, tzero: i64) {
     let Some(shadow) = kt.run.get(&**w).pfrkt_shadow.take() else {
         kpanic(format_args!("pfr_commit_ktable: inactive without a shadow"));
@@ -1705,7 +1705,7 @@ fn pfr_insert_ktable(w: &mut PfWrite, kt: &PfrKtableRef) {
 /// `pfr_setflags_ktables`: the queue's tables take their `pfrkt_nflags`, but one that went with
 /// an earlier one of the queue. Whether a table is a root is no request's to say, and the tables
 /// that came or went since the flags were worked out may have changed it: that flag stays as it
-/// is (`docs/OPENBSD_BUGS.md` 511, 552).
+/// is (`OPENBSD_BUGS` 511, 552).
 fn pfr_setflags_ktables(w: &mut PfWrite, workq: &PfrKtableq) {
     while let Some(p) = workq.pop(&mut **w) {
         if p.pfrkt_tree.is_linked() {
@@ -2513,7 +2513,7 @@ mod tests {
         assert_eq!(del_tables(&[table("ov", "", 0)]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 510: the mark that a delete which changed nothing left on a
+    /// `OPENBSD_BUGS` 510: the mark that a delete which changed nothing left on a
     /// limiter's address does not keep it in the table; what a replace kept is the
     /// administrator's, and stays.
     #[test]
@@ -2540,7 +2540,7 @@ mod tests {
         assert_eq!(del_tables(&[table("ov", "", 0)]), Ok(1));
     }
 
-    /// Decision 68 (`docs/OPENBSD_BUGS.md` 830): an address a rule set's own table names is no
+    /// Decision 68 (`OPENBSD_BUGS` 830): an address a rule set's own table names is no
     /// more the source limiters' to take out; one it does not name goes with the load.
     #[test]
     fn a_loaded_table_s_address_is_not_the_limiters() {
@@ -3233,7 +3233,7 @@ mod tests {
         assert_eq!(kifs(&["vio0"]), [false]);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 514: beside an entry of a cost, a replace and a commit turn the
+    /// `OPENBSD_BUGS` 514: beside an entry of a cost, a replace and a commit turn the
     /// entries whose negation changes, whatever the order of the request, and clear their
     /// counters alone.
     #[test]
@@ -3440,7 +3440,7 @@ mod tests {
         PFR_KENTRY_PL[0].nout() - entries(kt).len() as u64
     }
 
-    /// `docs/OPENBSD_BUGS.md` 551: pf puts sources in an overload table that `pfctl -F Tables`
+    /// `OPENBSD_BUGS` 551: pf puts sources in an overload table that `pfctl -F Tables`
     /// made inactive; the commit that brings the table back frees them.
     #[test]
     fn a_commit_frees_what_an_inactive_table_got() {
@@ -3521,7 +3521,7 @@ mod tests {
         assert_eq!((PFR_KTABLE_CNT.get(), main_tables()), (0, 0));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 511: a root queued with its anchored table goes, as it is counted
+    /// `OPENBSD_BUGS` 511: a root queued with its anchored table goes, as it is counted
     /// to, whichever of the two is first; the C's keeps `PFR_TFLAG_REFDANCHOR`, and stays, when
     /// the anchored one is.
     #[test]
@@ -3563,7 +3563,7 @@ mod tests {
         locked(|w| assert!(PF_ANCHORS.is_empty(&**w)));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 552: a request that activates a root and makes its first anchored
+    /// `OPENBSD_BUGS` 552: a request that activates a root and makes its first anchored
     /// table leaves the root `PFR_TFLAG_REFDANCHOR`, which the C's loses: it stays, inactive,
     /// while it is that table's root, and goes with it.
     #[test]
@@ -3643,7 +3643,7 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 509: the same table or address given twice to a request that clears
+    /// `OPENBSD_BUGS` 509: the same table or address given twice to a request that clears
     /// counters makes the C's work list a ring; here it is cleared once and counted twice.
     #[test]
     fn clearing_the_counters_of_one_thing_twice_ends() {
@@ -3718,7 +3718,7 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 511: the table an anchored one leaves unused goes with it; when the
+    /// `OPENBSD_BUGS` 511: the table an anchored one leaves unused goes with it; when the
     /// same request had queued it too, the C uses it after its `pool_put`.
     #[test]
     fn a_root_that_went_with_its_table_is_passed_over() {
@@ -3817,7 +3817,7 @@ mod tests {
     }
 
     /// The name of an interface without a NUL in its 16 bytes: 15 are taken (the C's `strlcpy`
-    /// reads on past them, `docs/OPENBSD_BUGS.md` 496).
+    /// reads on past them, `OPENBSD_BUGS` 496).
     #[test]
     fn an_interface_name_without_a_nul_is_cut() {
         let _g = setup();

@@ -43,7 +43,7 @@
 //! LZ: sys/dev/sdmmc/sdmmc_scsi.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Bug 418 (docs/OPENBSD_BUGS.md): `sdmmc_scsi_detach` loops at `splbio` until the run
+//! - Bug 418 (OPENBSD_BUGS): `sdmmc_scsi_detach` loops at `splbio` until the run
 //!   queue is empty, but `sdmmc_stimeout` takes off it only a ccb whose task is still
 //!   queued; a transfer the thread had taken, or a polled one waiting for the bus lock the
 //!   detach holds, never leaves it, and the C's detach spins for ever. Here the detach walks
@@ -58,7 +58,7 @@
 //! - READ CAPACITY reports the card's `sector_size`, at most 512 bytes since the CSD's
 //!   decode cuts it there (`sdmmc_mem.rs`), so the capacity and the READ and WRITE block
 //!   counts (512 bytes) agree; the C reports the card's 1024 or 2048 on a host whose limit
-//!   allows it (bug 416, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
+//!   allows it (bug 416, OPENBSD_BUGS; the user's answer of 2026-12-19).
 //! - A target without a card in `sdmmc_minphys` gets `minphys` where the C dereferences NULL
 //!   (the midlayer sends it only for the cards' targets).
 //! - Not configured, as in GENERIC: `SDMMC_DEBUG` (the `DPRINTF`s) and `HIBERNATE`

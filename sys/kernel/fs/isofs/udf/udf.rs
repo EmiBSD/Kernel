@@ -101,7 +101,7 @@
 //!   of the pool, as the C's (D-N5.7-U5's shim, `udf_vfsops.rs`).
 //! - The prototypes (`udf_allocv`, `udf_hashlookup`, `udf_hashins`, `udf_hashrem`,
 //!   `udf_checktag`) are the functions of `udf_vnops.rs` and `udf_vfsops.rs`.
-//! - Of a block that the disc's end cuts (docs/OPENBSD_BUGS.md, row 1076) only what was read
+//! - Of a block that the disc's end cuts (OPENBSD_BUGS, row 1076) only what was read
 //!   is seen ([`lblk_bytes`]): a file's read is short, a descriptor or a directory's extent is
 //!   an error; the C takes the whole of it, whatever the buffer's memory held.
 //!
@@ -645,7 +645,7 @@ pub fn rdsector<G: ProcGlue>(
 
 /// The bytes of a buffer `udf_readlblks` or [`rdsector`] read: none for a buffer of no bytes,
 /// which is not mapped (the C's `NULL` `b_data`; the module's deviations); of a block that the
-/// device's end cuts, those that are there (docs/OPENBSD_BUGS.md, row 1076).
+/// device's end cuts, those that are there (OPENBSD_BUGS, row 1076).
 pub fn lblk_bytes(t: &BufRef) -> &[u8] {
     if t.is_mapped() {
         &t.bytes()[..valid_len(t)]

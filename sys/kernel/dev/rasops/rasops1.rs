@@ -66,7 +66,7 @@
 //!   the font's stride, a byte outside the font read as 0. The C indexes the font with
 //!   `uc - firstchar` unchecked and reads four bytes a row whatever the stride, past the
 //!   glyph of a loaded font whose stride is narrower than four bytes and past the font at its
-//!   last glyph (`docs/OPENBSD_BUGS.md` 99).
+//!   last glyph (`OPENBSD_BUGS` 99).
 //! - The cell is clipped to the screen (`RASOPS_CLIPPING`, OPENBSD_BUGS 84), to the grid the
 //!   frame buffer has when the display is turned. The underline is the cell's line before
 //!   last, as the C's; a font one line high has none (the C writes the line above the cell).

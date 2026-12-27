@@ -92,14 +92,14 @@
 //!   mark if need be. So does the daemon after [`IDLE_ROUNDS`] rounds that gave nothing, and
 //!   when that gives nothing either it pauses 125 ms, where the C goes round at once for as
 //!   long as somebody waits. The C leaves both asleep: the waiter may hold the buffer, or the lock,
-//!   that the daemon's write needs (row 1082 of docs/OPENBSD_BUGS.md). The daemon's own
+//!   that the daemon's write needs (row 1082 of OPENBSD_BUGS). The daemon's own
 //!   emergency does the same before it says "deadlock detected". A process killed while it
 //!   waits here goes on waiting, as in the C: it has to be given its page to leave the kernel.
 //! - The limits are there before the first process runs: [`start`] tunes them, and then makes
 //!   the thread, which does so again first of all as the C's. In the C the thread alone does,
 //!   and nobody waits for it before init(8) goes to userland, so until it has run once nothing
 //!   may be wired (`uvmexp.wiredmax` is 0) and the allocator asks nobody for pages
-//!   (`freemin`, `freetarg`; row 1360 of docs/OPENBSD_BUGS.md).
+//!   (`freemin`, `freetarg`; row 1360 of OPENBSD_BUGS).
 //! - [`uvm_wait`] returns at once while nothing can sleep (`cold`, or after a panic).
 //! - The C's DIAGNOSTIC panic "cannot sleep for memory during boot" is not made.
 //! - The scan writes a dirty page back with `PGO_NOWAIT`: when the vnode's lock is another

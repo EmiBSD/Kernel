@@ -105,9 +105,9 @@
 //!   pointer).
 //! - The page daemon gets its reserved segments whenever there is no other. The C gives up
 //!   first (`pager_seg_fail`) when the two segments that are always there are full and a third
-//!   cannot be made, which is when memory is short (row 1087 of docs/OPENBSD_BUGS.md).
+//!   cannot be made, which is when memory is short (row 1087 of OPENBSD_BUGS).
 //! - A cluster has no page that could not be written the last time together with one of which
-//!   nothing is known: one fails the put of all (docs/OPENBSD_BUGS.md rows 1065 and 1086).
+//!   nothing is known: one fails the put of all (OPENBSD_BUGS rows 1065 and 1086).
 //! - The async pageout (`uvm_aio_biodone`, `uvm_swap_dropcluster`, `uvm_aio_aiodone`,
 //!   `uvm.aio_done`) is the swap pager's (N3.5) and not here.
 //!

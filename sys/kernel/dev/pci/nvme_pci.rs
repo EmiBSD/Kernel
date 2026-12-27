@@ -60,7 +60,7 @@
 //!   core (`MArc<Nvme>`) the attach publishes once it exists, the chipset set once, the
 //!   interrupt's cookie under a lock. The interrupt handler gets the softc's counted handle
 //!   (`IntrHandler::Shared`) and reads the core from it, so an interrupt before the core
-//!   exists is "not mine" (docs/OPENBSD_BUGS.md 323).
+//!   exists is "not mine" (OPENBSD_BUGS 323).
 //! - bio(4)'s entry is [`nvme_pci_bioctl`], a function of the device that finds the core in
 //!   this softc (the registry keeps a `fn(&DevRef, ..)`, mpi(4)'s shape).
 //! - nvme.c's `nvme_cd` (`"nvme"`, `DV_DULL`) is this driver's identity: the only

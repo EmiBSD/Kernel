@@ -83,7 +83,7 @@
 //!   `prealloc` (`pf_kif_setup`) passes that kif's own name, so the name is not asked again.
 //! - A name is bytes, read to its first NUL, to its end, or to `IFNAMSIZ - 1` bytes, whichever
 //!   comes first. The C's `strlcpy` reads its source to a NUL that a wire `ifname` need not
-//!   have (`docs/OPENBSD_BUGS.md`). A lookup compares the name itself; the C and LZ build a
+//!   have (`OPENBSD_BUGS`). A lookup compares the name itself; the C and LZ build a
 //!   key on the stack (`struct pfi_kif_cmp`).
 //! - The five counts of [`pfi_kif_ref`] and [`pfi_kif_unref`] are one `match` that gives the
 //!   count and the name its log line prints.
@@ -96,7 +96,7 @@
 //!   head to its stack, or builds there a list of one for an interface.
 //! - [`pfi_get_ifaces`] fills a slice and answers how many it filled, the C's `*size` both
 //!   ways. Each image is made field by field: the C's `memcpy` of a kif carries its pointers
-//!   (`docs/OPENBSD_BUGS.md` 485). They are zero here, but `pfik_ifp`, which base's snmpd
+//!   (`OPENBSD_BUGS` 485). They are zero here, but `pfik_ifp`, which base's snmpd
 //!   compares with NULL: [`PFIK_IFP_PRESENT`] for a kif with an interface.
 //! - The kif of an interface or a group and its owner hold each other, through the two slots
 //!   and, for an interface, through its address hook, whose argument is the kif:
@@ -119,23 +119,23 @@
 //! - A kif is an item of the pool `pfikif`, `malloc(9)`ed as `M_PF` in the C: `vmstat -m` has
 //!   one more row, and `M_PF` counts fewer bytes.
 //! - A packet's kif with no interface matches no group and no `any` rule, where the C reads
-//!   through the null pointer (`docs/OPENBSD_BUGS.md` 476); an interface with no kif adds
+//!   through the null pointer (`OPENBSD_BUGS` 476); an interface with no kif adds
 //!   nothing to a status and has nothing to clear (478); a group with none has no table to
 //!   fill (477); an IPv6 address with no destination gives a `peer` table nothing (480).
 //! - [`pfi_detach_ifnet`] and [`pfi_detach_ifgroup`] of what pf does not know take `PF_LOCK`
 //!   to see it, where the C looks first.
 //! - `pfi_set_flags` and `pfi_clear_flags` take any bits userland gives, `PFI_IFLAG_ANY`
-//!   among them, as the C (`docs/OPENBSD_BUGS.md`).
+//!   among them, as the C (`OPENBSD_BUGS`).
 //! - [`pfi_set_flags`] takes `pfik_flagrefs`' count for `PFI_IFLAG_SKIP` when the kif has none,
 //!   so there is one or none of them. The C takes it when neither word of the flags has the
-//!   bit, which can take a second one, and can take none (`docs/OPENBSD_BUGS.md` 909).
+//!   bit, which can take a second one, and can take none (`OPENBSD_BUGS` 909).
 //! - [`pfi_set_flags`] answers `ENOMEM` when there is no memory for a new kif; the C panics
-//!   (`docs/OPENBSD_BUGS.md` 996). [`pfi_attach_ifnet`], [`pfi_attach_ifgroup`] and
+//!   (`OPENBSD_BUGS` 996). [`pfi_attach_ifnet`], [`pfi_attach_ifgroup`] and
 //!   [`pfi_group_change`] panic as the C's do: they have no error to give.
 //! - `pfi_kif_unref(NULL)` does nothing in the C; here the caller has a kif or does not call.
 //! - A kif that lost its last count stays with whoever holds it, off the tree, and may be
 //!   counted on again; `pfi_kif_unref` does not take it off twice. The C has freed it
-//!   (`docs/OPENBSD_BUGS.md` 650).
+//!   (`OPENBSD_BUGS` 650).
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicI64, Ordering};
@@ -669,7 +669,7 @@ fn pfi_dynaddr_make(
 
 /// The name of the table of a dynamic address on `name`: the name and what the operand asks of
 /// it, as pf.conf writes them (`em0:network:0/24`), cut as `strlcat` cuts. Two operands whose
-/// names are the same once cut share one table (`docs/OPENBSD_BUGS.md` 535).
+/// names are the same once cut share one table (`OPENBSD_BUGS` 535).
 fn pfi_dynaddr_tblname(name: &[u8], iflags: u8, net: i32) -> [u8; PF_TABLE_NAME_SIZE] {
     let mut tblname = [0; PF_TABLE_NAME_SIZE];
     strlcat(&mut tblname, name);
@@ -1014,11 +1014,11 @@ fn pfi_skip_if(w: &PfWrite, filter: &[u8], p: &PfiKif) -> bool {
 /// `pfi_set_flags`: `flags` added to those of the kif `name`, made if there is none, or of
 /// every kif when `name` is empty, from the next [`pfi_xcommit`] on. `EINVAL` when a kif would
 /// have to be made for a name that is too long or does not begin with a letter, `ENOMEM` when
-/// there is no memory for it (the C panics; Deviations, `docs/OPENBSD_BUGS.md` 996).
+/// there is no memory for it (the C panics; Deviations, `OPENBSD_BUGS` 996).
 ///
 /// `pfik_flagrefs` keeps a kif skipped by name: one count, however often `set skip` names it
 /// (pf.conf may, twice), since [`pfi_clear_flags`] gives back one. It is taken when there is
-/// none, whatever the flags say: the C asks the flags (Deviations, `docs/OPENBSD_BUGS.md` 909).
+/// none, whatever the flags say: the C asks the flags (Deviations, `OPENBSD_BUGS` 909).
 pub(crate) fn pfi_set_flags(w: &mut PfWrite, name: &[u8], flags: i32) -> Result<(), Errno> {
     let name = cstr(name);
     let pending = |w: &PfWrite, p: &PfiKif| {
@@ -1307,7 +1307,7 @@ mod tests {
     }
 
     /// The 16 bytes of a wire `ifname` with no NUL in them name the first 15, whole, and
-    /// nothing after them is read (`docs/OPENBSD_BUGS.md`).
+    /// nothing after them is read (`OPENBSD_BUGS`).
     #[test]
     fn a_name_with_no_nul_is_cut_as_strlcpy_cuts() {
         let _turn = setup();
@@ -1549,7 +1549,7 @@ mod tests {
     }
 
     /// The count of `set skip` is one or none, whatever became of the bit before the commit
-    /// (`docs/OPENBSD_BUGS.md` 909).
+    /// (`OPENBSD_BUGS` 909).
     #[test]
     fn a_skipped_kif_has_one_count_whatever_the_flags_say() {
         let _turn = setup();
@@ -1592,7 +1592,7 @@ mod tests {
     }
 
     /// Without memory for its kif a name is not skipped, and nothing is left of it; the next
-    /// request makes it. The C panics (`docs/OPENBSD_BUGS.md` 996).
+    /// request makes it. The C panics (`OPENBSD_BUGS` 996).
     #[test]
     fn a_skip_without_memory_is_refused() {
         let _turn = setup();
@@ -2083,7 +2083,7 @@ mod tests {
     /// left out of `:network`, `:0`'s first address of each family, the prefix of the mask, the
     /// broadcast and far addresses. The second IPv6 mask is /65 and the far IPv6 address has
     /// all its bits though `sin6_len` stops at 16: both are read whole. Then an IPv6 address
-    /// with no far one (`docs/OPENBSD_BUGS.md` 480) and prefixes of the operand's own.
+    /// with no far one (`OPENBSD_BUGS` 480) and prefixes of the operand's own.
     #[test]
     fn an_interface_s_addresses_are_selected_as_the_c_selects() {
         let _t = net_setup();
@@ -2498,7 +2498,7 @@ mod tests {
     }
 
     /// The table's name says all that the operand asks, but what 31 bytes cut (`strlcat`); two
-    /// operands that are the same once cut share the table (`docs/OPENBSD_BUGS.md` 535).
+    /// operands that are the same once cut share the table (`OPENBSD_BUGS` 535).
     #[test]
     fn a_dynamic_table_is_named_after_its_operand() {
         let _t = net_setup();
@@ -2574,7 +2574,7 @@ mod tests {
 
     /// An interface name of the wire is 16 bytes and need not end: 15 are the name, of the kif
     /// and of the table both, and the mask that follows it is not read as one
-    /// (`docs/OPENBSD_BUGS.md` 496). An operand of another kind has no object.
+    /// (`OPENBSD_BUGS` 496). An operand of another kind has no object.
     #[test]
     fn an_operand_s_name_ends_where_its_field_does() {
         let _t = net_setup();

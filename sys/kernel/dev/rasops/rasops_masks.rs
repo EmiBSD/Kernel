@@ -65,7 +65,7 @@
 //! - A run of a whole word (`rasops_pmask[0][32]`: a 32-pixel glyph at 1 bit, 32 bits of
 //!   columns erased or a cursor 32 pixels wide) is the whole word ([`pmask`]); the C indexes
 //!   one past the row and reads `rasops_pmask[1][0]`, 0, so such a run draws nothing
-//!   (`docs/OPENBSD_BUGS.md` 95).
+//!   (`OPENBSD_BUGS` 95).
 //! - [`putbits`] across two words keeps the second word's pixels past the run and writes the
 //!   run's last pixels into its first ones; the C's `PUTBITS` keeps the first ones
 //!   (`rasops_rmask[n]`) and masks the run's bits into the others (`rasops_lmask[n]`), the

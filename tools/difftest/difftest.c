@@ -5130,7 +5130,7 @@ cr_notes(int what)
 			/*
 			 * Only a trap writes the code: after abort(3) OpenBSD's
 			 * is what the memory of the thread held before it
-			 * (docs/OPENBSD_BUGS.md, row 941).
+			 * (OPENBSD_BUGS, row 941).
 			 */
 			if (pi.cpi_signo == SIGSEGV)
 				snprintf(code, sizeof(code), "%u",
@@ -5460,7 +5460,7 @@ cr_init(void)
 
 /*
  * Two answers about a process whose ids differ are bugs of OpenBSD's that are
- * not kept (docs/OPENBSD_BUGS.md, rows 806 and 807).  Each has a section of its
+ * not kept (OPENBSD_BUGS, rows 806 and 807).  Each has a section of its
  * own that says one thing: whether the fixed answer, all of it, is what came.
  * So a fix that is lost, whole or in part, says "no" as OpenBSD does, and the
  * expected difference that is no longer one fails the run.  `core` prints the
@@ -6638,7 +6638,7 @@ t_pledgefifo(void)
 /*
  * The calls older than the first pledge(2) that it covers, a section of their
  * own: OpenBSD kills the process, and does not hear "error" either
- * (docs/OPENBSD_BUGS.md, 1000).
+ * (OPENBSD_BUGS, 1000).
  */
 static void
 t_pledgeold(void)

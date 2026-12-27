@@ -1010,7 +1010,7 @@ pub struct GroupDescs {
 
 impl GroupDescs {
     /// `mallocarray(ngdb, bsize, M_UFSMNT, M_WAITOK)`. `ENOMEM` for more than `malloc(9)`
-    /// gives, or than the mounts may hold (docs/OPENBSD_BUGS.md, 1046): the C panics or sleeps.
+    /// gives, or than the mounts may hold (OPENBSD_BUGS, 1046): the C panics or sleeps.
     pub fn new(ngdb: usize, bsize: usize) -> Result<Self, Errno> {
         let bytes = ngdb.checked_mul(bsize).ok_or(Errno::ENOMEM)?;
         let held = UfsmntHold::new(&[bytes])?;
@@ -1025,7 +1025,7 @@ impl GroupDescs {
 
 /// What the block groups' number and their descriptors' place follow from, in a super-block
 /// on the disk or in core: the one count that the mount's checks and the in-core values are
-/// made of (docs/OPENBSD_BUGS.md, row 1046).
+/// made of (OPENBSD_BUGS, row 1046).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct E2fsGroups {
     /// `e2fs_bcount - e2fs_first_dblock`: the blocks that are in a group.

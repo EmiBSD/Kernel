@@ -301,7 +301,7 @@
 //!   converted to a huge one and bounds none of them, so `SIOCGIFCONF` writes every
 //!   interface's rows into the caller's memory (or fails `EFAULT`) and answers a negative
 //!   `ifc_len`; only the longer rows (an `int` comparison) were bounded. What userland
-//!   sees: a negative `ifc_len` answers 0 rows and `ifc_len` 0 (docs/OPENBSD_BUGS.md,
+//!   sees: a negative `ifc_len` answers 0 rows and `ifc_len` 0 (OPENBSD_BUGS,
 //!   row 47, the user's decision of 2026-12-11). `ifgroupconf`'s `ifgr_len` is a `u_int`,
 //!   its comparison the type's own: unchanged.
 //! - The group requests copy out of a snapshot (`IfgSet::snapshot`, the members' with a
@@ -3669,7 +3669,7 @@ const IFREQ_SIZE: usize = size_of::<Ifreq>();
 const SOCKADDR_SIZE: usize = size_of::<Sockaddr>();
 
 /// `space < sizeof(ifr)`, compared signed: a negative `space` is short. Not in the C
-/// (docs/OPENBSD_BUGS.md, row 47), which compares the `int` with a `size_t`, so that a
+/// (OPENBSD_BUGS, row 47), which compares the `int` with a `size_t`, so that a
 /// negative `ifc_len` bounds no `sockaddr`-sized row.
 fn ifconf_short(space: i32) -> bool {
     space < IFREQ_SIZE as i32

@@ -121,18 +121,18 @@
 //!   does not make; a process has one thread unless it uses threads.
 //!
 //! - The `SIGABRT` of `sigabort` is pending for its thread as well as for the process
-//!   (docs/OPENBSD_BUGS.md 1361): in the C a sibling that was not stopped can take it, and the
+//!   (OPENBSD_BUGS 1361): in the C a sibling that was not stopped can take it, and the
 //!   thread that the kernel refused goes back to its program.
 //! - No job-control stop starts while a thread holds its process single-threaded, or waits for
-//!   that ([`stop_must_wait`], docs/OPENBSD_BUGS.md 1362): the signal stays pending until the
+//!   that ([`stop_must_wait`], OPENBSD_BUGS 1362): the signal stays pending until the
 //!   hold ends, as the C has it for a `vfork(2)` child. In the C the stop counts the holder
 //!   among the threads that it waits for, and the process can never go on nor be killed.
 //! - A `SIGKILL` is always the process's, and pending until the process is dead, whichever
 //!   thread finds it: it ends a stop that is under way, and none starts after it
-//!   (docs/OPENBSD_BUGS.md 1363). In the C one thread takes it, stops with the others, and the
+//!   (OPENBSD_BUGS 1363). In the C one thread takes it, stops with the others, and the
 //!   signal is lost.
 //! - `SIGCONT` ends a stop that is under way whichever thread it finds
-//!   (docs/OPENBSD_BUGS.md 1364), and takes the stop signals back that a thread has moved to
+//!   (OPENBSD_BUGS 1364), and takes the stop signals back that a thread has moved to
 //!   its own list (1365). In the C the process stops after the `SIGCONT` in either case.
 //!
 //! ## Redesign
@@ -2912,7 +2912,7 @@ mod tests {
         Sg::set_curproc(None);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1362, fixed: a stop signal that meets a thread on its way to
+    /// `OPENBSD_BUGS` 1362, fixed: a stop signal that meets a thread on its way to
     /// sleep, while another waits to hold the process, starts no stop. The holder counts the
     /// threads that it waits for, and the C's stop puts the holder itself in that count.
     #[test]
@@ -2977,7 +2977,7 @@ mod tests {
         assert_eq!(q.stat(), SSTOP);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1363, fixed: a `SIGKILL` ends the stop that is under way, and
+    /// `OPENBSD_BUGS` 1363, fixed: a `SIGKILL` ends the stop that is under way, and
     /// none starts before the process is dead. The C's killed thread stops with the others.
     #[test]
     fn a_kill_is_not_lost_in_a_stop() {
@@ -3113,7 +3113,7 @@ mod tests {
         assert_eq!(w.pr.ps_siglist.load(Ordering::Relaxed), sigmask(SIGKILL));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1364, fixed: a `SIGCONT` ends a stop that still waits for the
+    /// `OPENBSD_BUGS` 1364, fixed: a `SIGCONT` ends a stop that still waits for the
     /// thread that it finds, sent by that thread or from outside.
     #[test]
     fn a_continue_ends_a_stop_that_is_under_way() {
@@ -3145,7 +3145,7 @@ mod tests {
         q.p_wchan.set(0);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1365, fixed: a stop signal that a thread took as its sleep ended
+    /// `OPENBSD_BUGS` 1365, fixed: a stop signal that a thread took as its sleep ended
     /// is pending for that thread, and a `SIGCONT` takes it back from there too.
     #[test]
     fn a_continue_takes_back_the_stop_that_a_thread_has_taken() {

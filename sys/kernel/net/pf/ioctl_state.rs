@@ -66,16 +66,16 @@
 //!
 //! ## Deviations
 //! - `DIOCKILLSTATES` of one connection answers `EAFNOSUPPORT` for a family that is neither
-//!   IPv4 nor IPv6. The C panics (`docs/OPENBSD_BUGS.md` 902).
+//!   IPv4 nor IPv6. The C panics (`OPENBSD_BUGS` 902).
 //! - `DIOCGETQUEUE` and `DIOCGETQSTATS` give 0 for a queue's `entries` and `kif`. The C copies
-//!   out the two kernel pointers (`docs/OPENBSD_BUGS.md` 905).
+//!   out the two kernel pointers (`OPENBSD_BUGS` 905).
 //! - `DIOCGETSRCNODES` computes what is left of a source's rate in 64 bits, as the rate itself
-//!   is (`net::pf::src_node`; `docs/OPENBSD_BUGS.md` 499).
+//!   is (`net::pf::src_node`; `OPENBSD_BUGS` 499).
 //! - `DIOCIGETIFACES` allocates for the interfaces there are, at most as many as the caller has
 //!   room for. The C allocates for as many as the caller says, and refuses a number too large
 //!   for its allocator, `EINVAL`, which here is only a negative one.
 //! - `DIOCNATLOOK` and `DIOCKILLSTATES` of one connection find its states: the key they look for
-//!   has its hash, which the C leaves unset (`docs/OPENBSD_BUGS.md` 900, decision 68).
+//!   has its hash, which the C leaves unset (`OPENBSD_BUGS` 900, decision 68).
 //!   `DIOCNATLOOK` answers `E2BIG` for two states, where the C's count of them begins after the
 //!   first and that one answers (901, decision 68).
 //! - `DIOCADDSTATE` refuses, `EINVAL`, what pfsync(4) refuses of a peer; the C asks for the
@@ -715,7 +715,7 @@ pub(super) fn queue_add(pq: &PfiocQueue) -> Result<(), Errno> {
             kif: 0,
             ..pq.queue
         };
-        // Kept as the C: nothing gives the id back (docs/OPENBSD_BUGS.md 906).
+        // Kept as the C: nothing gives the id back (OPENBSD_BUGS 906).
         wire.qid = u32::from(pf_qname2qid(&wire.qname, true));
         if wire.qid == 0 {
             return Err(Errno::EBUSY);
@@ -1405,7 +1405,7 @@ mod tests {
             psk.psk_killed
         };
         let me = PF_STATUS.hostid.get();
-        // None is 0, not the caller's number (`docs/OPENBSD_BUGS.md` 904).
+        // None is 0, not the caller's number (`OPENBSD_BUGS` 904).
         assert_eq!(by_id(a, me ^ 1), 0);
         assert_eq!(by_id(a ^ b ^ 0xff, 0), 0);
         assert_eq!(ids(), [a, b]);
@@ -1464,7 +1464,7 @@ mod tests {
         psk.psk_rdomain = 1;
         assert_eq!(kill_(&psk), Ok(0));
 
-        // Of a label (`docs/OPENBSD_BUGS.md` 904), which the rule of the one there has not.
+        // Of a label (`OPENBSD_BUGS` 904), which the rule of the one there has not.
         let mut wire = PfRuleWire::zeroed();
         wire.label = name("web");
         let web = testpf::rule_of(wire, |_| {});
@@ -1543,7 +1543,7 @@ mod tests {
         teststate::end_all();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 902: the C's `PF_ACPY` of such a family is a panic.
+    /// `OPENBSD_BUGS` 902: the C's `PF_ACPY` of such a family is a panic.
     #[test]
     fn a_connection_of_no_family_is_refused() {
         let f = setup();
@@ -1717,7 +1717,7 @@ mod tests {
         }
 
         // Another client, by way of another interface, is the same from this side: nobody can say
-        // which of two it is (`docs/OPENBSD_BUGS.md` 901), nor of three.
+        // which of two it is (`OPENBSD_BUGS` 901), nor of three.
         for (kif, port) in [(f.kif(1), 81), (PFI_ALL.get().unwrap(), 82)] {
             let keys = [tcp(C, 1000, P, port), tcp(C, 1000, L, 8080)];
             add(kif, &r, PF_IN, keys, &[]);
@@ -1732,7 +1732,7 @@ mod tests {
         teststate::end_all();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 900: the state table has its keys by the hash of a packet of theirs,
+    /// `OPENBSD_BUGS` 900: the state table has its keys by the hash of a packet of theirs,
     /// and a connection is found whatever that is.
     #[test]
     fn a_connection_is_found_by_its_ends() {
@@ -1816,7 +1816,7 @@ mod tests {
             (keys[0].af, keys[1].af) = (af[0], af[1]);
             s.key = keys;
         };
-        // What pfsync(4) refuses of a peer (`docs/OPENBSD_BUGS.md` 903), and no creator.
+        // What pfsync(4) refuses of a peer (`OPENBSD_BUGS` 903), and no creator.
         let cases: [Set<'_>; 12] = [
             &|s| s.timeout = PFTM_MAX as u8,
             &|s| s.timeout = PFTM_UNLINKED as u8,
@@ -1913,7 +1913,7 @@ mod tests {
         assert_eq!(get(0, 0), Ok(3 * ONE));
 
         // The first, member by member. Half of the day of its rate has gone by: the C's 32 bits
-        // do not hold the product (`docs/OPENBSD_BUGS.md` 499).
+        // do not hold the product (`OPENBSD_BUGS` 499).
         let now = getuptime() as i32;
         let (rate, sn) = (&nodes[0].conn_rate, &nodes[0]);
         (
@@ -2007,7 +2007,7 @@ mod tests {
             1
         );
         assert_eq!(left(), [(one(2), 1), (v6(1), 0)]);
-        // Not that one: every other, of the family alone (`docs/OPENBSD_BUGS.md` 907).
+        // Not that one: every other, of the family alone (`OPENBSD_BUGS` 907).
         let mut not = host(one(2), 0);
         not.neg = 1;
         for (af, n) in [(AF_INET, 0), (77, 0), (AF_INET6, 1)] {
@@ -2109,7 +2109,7 @@ mod tests {
         assert_eq!((root.parent_qid, std_.parent_qid), (0, root.qid));
         assert_ne!(root.qid, std_.qid);
 
-        // An interface has one root queue (`docs/OPENBSD_BUGS.md` 523).
+        // An interface has one root queue (`OPENBSD_BUGS` 523).
         let out = PF_QUEUE_PL.nout();
         let mut one = queue("one", "");
         one.queue.flags = PFQS_ROOTCLASS;
@@ -2120,13 +2120,13 @@ mod tests {
         assert_eq!(PF_QUEUE_PL.nout(), out + 1);
         pf_free_queues(&mut pf_lock(), &PF_QUEUES_INACTIVE);
 
-        // `docs/OPENBSD_BUGS.md` 906: a name has its number for ever.
+        // `OPENBSD_BUGS` 906: a name has its number for ever.
         commit();
         assert_ne!(pf_qname2qid(&name("std"), false), 0);
         assert_eq!(queues(), (100, 0));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 905.
+    /// `OPENBSD_BUGS` 905.
     #[test]
     fn a_queue_reads_back_without_the_kernel_s_pointers() {
         let _f = setup();

@@ -133,7 +133,7 @@
 //!   same bytes are zero after it, without a mapping made and torn down per page.
 //! - `text_sample` reads the text as bytes and makes each word with `u32::from_ne_bytes`, so
 //!   an `etext` that ends off a 4-byte boundary reads the C's words without its misaligned
-//!   `u_int32_t *` (docs/OPENBSD_BUGS.md row 29, LZ's fix, kept). It answers `false`, and
+//!   `u_int32_t *` (OPENBSD_BUGS row 29, LZ's fix, kept). It answers `false`, and
 //!   reads nothing, when the machine's pmap has no record of the image (the host; amd64 until
 //!   N10 records it) or the words asked for are not all text; the C reads them unchecked.
 //! - On the host there is no section: the seeds stay zero unless a test of this module sets

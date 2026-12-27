@@ -220,7 +220,7 @@ The containers above as pf's data model uses them (`sys/kernel/net/pf/`), agains
 | `pfi_address_add` (N8.5c) | a store at `pfi_buffer_cnt`; when full `mallocarray` of the double, `memcpy`, `free` | the same, in a buffer the caller holds | none; `pfi_table_update` moves the buffer's three words out of their cell and back |
 | `pfi_attach_ifnet`, `pfi_detach_ifnet` (N8.5c) | one `PF_LOCK` pair, one `malloc` or `free` of the hook's task | the same | the two slots' and the hook's handles of the kif (three count pairs); a detach of what pf does not know takes the lock to see it |
 | `ifp->if_pf_kif` (N8.5c) | a load | the net cell's `get` (N8.5g1) | the lock identity's compare |
-| `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | the state's mark taken off (N8.5g1, `docs/OPENBSD_BUGS.md` 930), then the same, if it was on | one load of the mark, and for a state that counted one swap; a new half open TCP state one store |
+| `pf_set_protostate` | `atomic_dec_int(&states_halfopen)` | the state's mark taken off (N8.5g1, `OPENBSD_BUGS` 930), then the same, if it was on | one load of the mark, and for a state that counted one swap; a new half open TCP state one store |
 | an anchor entered and left (`pf_match_rule`, N8.5g1) | a frame of five pointers written and read | the frame moved on and off the stack's cell, with a handle of the rule that calls the anchor | one count pair, and three for the last rule that matched in a ruleset, its anchor and the rule that calls that |
 | a `match` rule that matched (N8.5g1) | `pool_get` of the item, `SLIST_INSERT_HEAD` | `BoxPool::get`, `OwnedList::push` | one count pair, the item's handle of its rule |
 | a `match` rule that translates (N8.5g1) | `pf_get_transaddr` where the walk stands | the walk left with a handle of the rule and taken up after it (`docs/IDIOMS.md`) | two count pairs and the ruleset's queue found again |
@@ -275,7 +275,7 @@ The policy database (`sys/kernel/netinet/ip_spd.rs`, N8.6b2) against
 | the same, through another good SA | three times | once | none; two lock pairs less. A test of the deleted flag |
 | the same, in the clear or through an SA that does not serve | twice or three times (one more with a search), `gettdbbysrc` | once (twice), the search | none; one or two lock pairs less |
 | `ipsp_spd_lookup`, out, a `BYPASS` socket's packet to the gateway itself | once | once | none, and none less |
-| `ipsp_spd_lookup`, a flow of type bypass | `ipo_tdb` read without the mutex | none | none: a flow changed to bypass forgets its SA when it is changed (row 625 of `OPENBSD_BUGS.md`, decision 62) |
+| `ipsp_spd_lookup`, a flow of type bypass | `ipo_tdb` read without the mutex | none | none: a flow changed to bypass forgets its SA when it is changed (row 625 of `OPENBSD_BUGS`, decision 62) |
 | `ipsp_acquire_sa` | `ipsec_acquire_mtx` twice, the wheel's lock once | twice (the search and the insertion in one hold, the number's store in another), the wheel's twice | one lock pair of the wheel an acquire, as an SA's timeouts |
 | `ipsec_delete_policy` | `rn_delete`, both mutexes once | the same | none |
 | `spd_table_add`, a longer table | one allocation, the pointers copied | one allocation, the trees moved | none |

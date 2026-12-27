@@ -56,7 +56,7 @@
 //!   LZ's deviation, kept.
 //! - A diagnostic the C lacks: [`cpu_boot_secondary`] says `cpuN: not running`, once, when a CPU
 //!   it let go has not reported within ten seconds. The wait itself is the C's, with no limit:
-//!   a CPU that never comes still stops the boot there (docs/OPENBSD_BUGS.md 1130).
+//!   a CPU that never comes still stops the boot there (OPENBSD_BUGS 1130).
 //! - The spin table (U31.2, N7.2c c1): `cpu_start_spin_table` maps the release page
 //!   non-cacheable with the kernel's `map_device` where the C maps it at the zero page's slot
 //!   for the CPU with `pmap_kenter_cache`, and refuses a release page that is managed memory
@@ -85,7 +85,7 @@
 //!   `PSCI_NOT_SUPPORTED` alone, which is the only error PSCI_FEATURES may answer (PSCI 1.1,
 //!   the function's return values: the feature flags or `NOT_SUPPORTED`; a firmware older
 //!   than 1.0 answers `NOT_SUPPORTED` for the unknown function), so this is not a slip of
-//!   the C (docs/OPENBSD_BUGS.md's classification of 2026-12-10). A firmware outside the
+//!   the C (OPENBSD_BUGS's classification of 2026-12-10). A firmware outside the
 //!   contract that answered -2 (`PSCI_INVALID_PARAMETERS`, bit 1 set) would read as the
 //!   extended format and let a powerdown state of the original format (bit 16) through as
 //!   the idle state; `hal`'s standby call refuses it in any case

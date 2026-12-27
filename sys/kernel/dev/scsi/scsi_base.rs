@@ -111,12 +111,12 @@
 //!   write from) panics, where the C would copy to the address.
 //! - `scsi_mode_select` and `scsi_mode_select_big` send at most the list they are given,
 //!   whatever its header's `data_length` (written by the device's MODE SENSE) claims
-//!   (`docs/OPENBSD_BUGS.md` row 109: the C sends past the 254-byte buffer). `scsi_report_luns`
+//!   (`OPENBSD_BUGS` row 109: the C sends past the 254-byte buffer). `scsi_report_luns`
 //!   asks for at most the size of its `data` (the C trusts `datalen`, which every caller
 //!   gives as that size).
 //! - `scsi_mode_sense_page` and `scsi_mode_sense_big_page` return the page's offset in the
 //!   buffer, and none for a page whose `pg_length` bytes the header places past the
-//!   buffer's 254 bytes, wholly or in part (`docs/OPENBSD_BUGS.md` row 110: the C returns a
+//!   buffer's 254 bytes, wholly or in part (`OPENBSD_BUGS` row 110: the C returns a
 //!   pointer there and its callers read the page from it).
 //! - `scsi_done` panics for a transfer without a `done` (the C calls NULL);
 //!   `scsi_decode_sense` returns its text by value (the C's `static char rqsbuf[132]`).
@@ -2294,7 +2294,7 @@ pub fn scsi_mode_sense_big(
 
 /// The offset of page `pg_code` at `header_length` in a mode sense reply of `total_length`
 /// bytes, if the reply holds `pg_length` bytes of it and they all lie inside the buffer
-/// (`docs/OPENBSD_BUGS.md` row 110).
+/// (`OPENBSD_BUGS` row 110).
 fn scsi_mode_page_at(
     buf: &ScsiModeSenseBuf,
     total_length: usize,

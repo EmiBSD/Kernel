@@ -61,7 +61,7 @@
 //!   reservation, contiguity or payload map failure, the slots made so far kept).
 //! - The poll's timeout (vioscsi.c:279-285) no longer completes a transfer the device still
 //!   owns (a late completion then called `scsi_done` a second time on a freed transfer and
-//!   the device could write into its freed data, docs/OPENBSD_BUGS.md): the device is reset
+//!   the device could write into its freed data, OPENBSD_BUGS): the device is reset
 //!   to stop its DMA, the requests it had finished completed with their response, the
 //!   others aborted with each payload map unloaded, the queues initialised again, every
 //!   slot's descriptors reserved again (the C has no recovery at all: "TODO(matthew): Abort
@@ -73,7 +73,7 @@
 //!   reports a unit attention (the reset), which the C, resetting nothing, never causes.
 //! - A used entry on the control or event queue (vioscsi.c:141-147, 343-370: the C's
 //!   `vq_done` completes it as slot 0's request, `qe_vr_index` being 0 there) is dropped:
-//!   no slot of the driver stands for it (U132, docs/OPENBSD_BUGS.md).
+//!   no slot of the driver stands for it (U132, OPENBSD_BUGS).
 //! - The CDB copied into the request header is `xs->cmd`'s 16 bytes at most: for a `cmdlen`
 //!   of 17 to 32 the C's `memcpy` reads past `xs->cmd` into the transfer's next fields; no
 //!   issuer sends one (`scsi_ioctl` refuses a `cmdlen` past `struct scsi_generic`), and
@@ -82,7 +82,7 @@
 //!   with its headers only; the map holds it parked. The C loads `vr_data` with 0 bytes
 //!   (vioscsi.c:225-230), and arm64's `_dmamap_load` (bus_dma.c:290-296) answers
 //!   `dm_nsegs = 1` with `dm_segs[0]` left from the map's previous load: the device is
-//!   handed the previous transfer's (possibly freed) buffer (docs/OPENBSD_BUGS.md).
+//!   handed the previous transfer's (possibly freed) buffer (OPENBSD_BUGS).
 //! - `vioscsi_alloc_reqs`'s `DPRINTF`s of the contiguity walk are gone with the walk
 //!   (`Virtqueue::chain_contiguous`); `vioscsi_debug` is 0, as the C's.
 //!
@@ -1584,7 +1584,7 @@ mod tests {
         put_all(back);
 
         // Data asked for and none given: the headers only (the C hands the device the
-        // stale segment of the map's previous load, docs/OPENBSD_BUGS.md).
+        // stale segment of the map's previous load, OPENBSD_BUGS).
         let inq = ScsiInquiry {
             opcode: INQUIRY,
             ..ScsiInquiry::default()

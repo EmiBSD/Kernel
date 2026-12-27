@@ -86,7 +86,7 @@
 //!   bus's tag carved by `DmaBuf::split`, not `usb_allocmem` fragments; the HCCA and the
 //!   control pipes' request buffers are `usb_allocmem`'s, as the C's.
 //! - Where the C would go on with a pointer it never set or that is NULL, the driver stops
-//!   with the C's error code instead (`docs/OPENBSD_BUGS.md` rows 163 to 170, 172): a bulk IN
+//!   with the C's error code instead (`OPENBSD_BUGS` rows 163 to 170, 172): a bulk IN
 //!   transfer of length 0 and a TD of no length (a `wMaxPacketSize` of 0, which the C divides
 //!   by) are `USBD_INVAL`; a chain, an isochronous schedule or a pipe that cannot get all its
 //!   descriptors gives every one back; the request buffer of a control pipe is freed at its

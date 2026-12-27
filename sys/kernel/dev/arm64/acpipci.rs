@@ -58,7 +58,7 @@
 //!   second bridge's functions route through the first's `_PRT`, windows and IORT. The C
 //!   panics there under `DIAGNOSTIC` (`KASSERT(pc_intr_v == NULL)`, `acpipci.c:203`) and,
 //!   without it, overwrites `pc_intr_v`, so the first bridge's functions route through the
-//!   second's (`docs/OPENBSD_BUGS.md` row 458): neither is right, and one chipset per
+//!   second's (`OPENBSD_BUGS` row 458): neither is right, and one chipset per
 //!   bridge is a change of shape left open.
 //!
 //! ## Redesign

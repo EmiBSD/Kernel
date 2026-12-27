@@ -68,7 +68,7 @@
 //!   links the records through it at the pin. The record's `ia_list` member is the generic
 //!   part's `ifa_list`.
 //! - [`in_multi_alloc`] never waits for memory, where the C's `malloc(M_WAITOK)` sleeps with
-//!   the exclusive net lock (docs/OPENBSD_BUGS.md, row 1011).
+//!   the exclusive net lock (OPENBSD_BUGS, row 1011).
 //!
 //! ## Redesign
 //! - LZ's `#[repr(C)]` records of `Cell`s cast from their generic part (`ifatoia`,
@@ -361,7 +361,7 @@ pub fn in_ifaddr_alloc(ifp: &'static Ifnet) -> MArc<InIfaddr> {
 /// `malloc(sizeof(*inm), M_IPMADDR, M_NOWAIT | M_ZERO)` (`in_addmulti`'s new record) for
 /// a group of `ifp`: one handle, the block freed with the last (`free(inm, M_IPMADDR,
 /// sizeof(*inm))`). `None` without memory: a join holds the exclusive net lock, so it never
-/// waits (docs/OPENBSD_BUGS.md, row 1011), as IPv6's `in6_multi_alloc`.
+/// waits (OPENBSD_BUGS, row 1011), as IPv6's `in6_multi_alloc`.
 pub fn in_multi_alloc(ifp: &Ifnet) -> Option<MArc<InMulti>> {
     MArc::new(M_IPMADDR, M_NOWAIT, InMulti::new(ifp))
 }

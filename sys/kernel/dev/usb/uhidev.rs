@@ -70,7 +70,7 @@
 //! - `UHIDEV_DEBUG` is not in GENERIC: the `DPRINTF`s and the report dump of `uhidev_intr`
 //!   are absent. `SMALL_KERNEL` is not defined: the replacement report descriptors and the
 //!   Xbox controllers are compiled in.
-//! - Row 197 of `docs/OPENBSD_BUGS.md` (B1): a report of zero bytes on an interface with
+//! - Row 197 of `OPENBSD_BUGS` (B1): a report of zero bytes on an interface with
 //!   report IDs makes the C's `cc--` wrap and hands the child a length near 4 G; here the
 //!   transfer is dropped (no report ID to dispatch on).
 //! - Row 198 (B2, the user's decision F3 of 2026-12-17): a HID descriptor whose report

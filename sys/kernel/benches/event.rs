@@ -39,7 +39,7 @@
 //! - `kq.register-user`: `EV_ADD` then `EV_DELETE` of an `EVFILT_USER` knote.
 //! - `kq.register-fd`: `EV_ADD` then `EV_DELETE` of `EVFILT_READ` on descriptor 3.
 //! - `kq.register-fd.user`: the same on a kqueue whose knotes are counted for a user (row
-//!   1012 of docs/OPENBSD_BUGS.md), as every one an ordinary program makes; its "before" is
+//!   1012 of OPENBSD_BUGS), as every one an ordinary program makes; its "before" is
 //!   `kq.register-fd`.
 //! - `poll.1`, `poll.8`: `doppoll` without the copies: register the pollfds on the poll
 //!   kqueue, one scan, collect, `kqpoll_done`.

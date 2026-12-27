@@ -103,10 +103,10 @@
 //!
 //! ## Deviations
 //! - A source limiter's IPv4 mask for the prefix length 0 is 0. The C shifts a 32-bit value by
-//!   32 (`docs/OPENBSD_BUGS.md` 474).
+//!   32 (`OPENBSD_BUGS` 474).
 //! - The address of a source that `DIOCCLRSOURCE` or a commit takes away leaves its limiter's
 //!   overload table with it, unless somebody else wants it there ([`pf_source_untable`];
-//!   decision 68, `docs/OPENBSD_BUGS.md` 830, 832). The C forgets the source and leaves the
+//!   decision 68, `OPENBSD_BUGS` 830, 832). The C forgets the source and leaves the
 //!   address, which nothing takes out any more.
 //! - `DIOCGETSOURCE` and `DIOCGETNSOURCE` copy the sources out when the locks are free, in one
 //!   piece ([`answer_array`]): `ENOMEM` when there are no pages to hold them, and `EMSGSIZE` for
@@ -126,7 +126,7 @@
 //! - The C takes a limiter's sources from the root of their tree; here from the least one, the
 //!   same O(n log n) for all of them.
 //! - `pf_status_read` tests no name. The C tests the one in the buffer it is about to write
-//!   over, which its other caller (`kern.pfstatus`) never filled in (`docs/OPENBSD_BUGS.md`
+//!   over, which its other caller (`kern.pfstatus`) never filled in (`OPENBSD_BUGS`
 //!   831); the ioctl tests its argument's.
 
 use core::sync::atomic::Ordering;
@@ -1383,7 +1383,7 @@ mod tests {
         }
     }
 
-    /// Decision 68 (`docs/OPENBSD_BUGS.md` 830, 832): a source that `DIOCCLRSOURCE` or a
+    /// Decision 68 (`OPENBSD_BUGS` 830, 832): a source that `DIOCCLRSOURCE` or a
     /// commit takes away takes its address out of the overload table.
     #[test]
     fn a_source_s_end_takes_its_address_out_of_the_overload_table() {
@@ -1490,7 +1490,7 @@ mod tests {
             ("a rule's overload", &rule, true),
             ("a dummy add", &|| add(dummy), false),
             ("a dummy replace", &|| set(dummy), false),
-            // It leaves its mark on the entry (`docs/OPENBSD_BUGS.md` 510).
+            // It leaves its mark on the entry (`OPENBSD_BUGS` 510).
             ("a dummy delete", &|| del(dummy), false),
         ];
         for (what, name, stays) in named {
@@ -1563,7 +1563,7 @@ mod tests {
         left
     }
 
-    /// Decision 69 (`docs/OPENBSD_BUGS.md` 839): an address that somebody besides the limiters
+    /// Decision 69 (`OPENBSD_BUGS` 839): an address that somebody besides the limiters
     /// put in the overload table, before the source went over its mark or after, stays when the
     /// source calms down.
     #[test]
@@ -1603,7 +1603,7 @@ mod tests {
         assert_eq!(nets(&kt), [24]);
         assert_eq!(calm(&kt, 9, 0), []);
         // Requests that change nothing name nobody; the delete leaves its mark on the entry
-        // (`docs/OPENBSD_BUGS.md` 510).
+        // (`OPENBSD_BUGS` 510).
         for ask in [add, set, del] {
             used(9, 0, NET, 2);
             ask(PFR_FLAG_DUMMY);

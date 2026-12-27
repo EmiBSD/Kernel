@@ -54,7 +54,7 @@
 //!   every CPU from the boot CPU's views, so on a CPU without the feature it writes bits that
 //!   are reserved there. The keys follow the same rule: the C's `pmap_setpauthkeys` tests
 //!   those views at every switch, so a CPU without the registers executes an undefined `msr`
-//!   (`docs/OPENBSD_BUGS.md`, row 1041); here `cpu_init` records what this CPU has
+//!   (`OPENBSD_BUGS`, row 1041); here `cpu_init` records what this CPU has
 //!   (`pauth_claim`).
 //! - [`rndr`] answers `None` without trapping when the running CPU's `ID_AA64ISAR0` has no
 //!   `RNDR` (the C arms its timeout only when the boot CPU has it, and the timeout runs on

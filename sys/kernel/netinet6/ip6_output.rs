@@ -96,7 +96,7 @@
 //!
 //! ## Deviations
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and into the peer's
-//!   own route when an SA in transport mode finds the way too small (docs/OPENBSD_BUGS.md,
+//!   own route when an SA in transport mode finds the way too small (OPENBSD_BUGS,
 //!   rows 706 and 707).
 //! - `NPF` (pf(4)) is configured: `pf_test(AF_INET6, PF_OUT, ..)` is `kernel::net::pf`'s, called
 //!   through `pf_test_net` (N8.7); a packet pf tagged `PF_TAG_REROUTE` reruns the route lookup (the
@@ -104,7 +104,7 @@
 //! - Not configured, a comment at its site: `MROUTING` (`ip6_mforward`).
 //! - `ip6_id_ctx` sits inside a mutex (IPL_SOFTNET), as LZ's: the C calls `idgen32` with no
 //!   lock from senders that share the net lock (`solock_shared`, UDP's), where two CPUs that
-//!   read one counter give two datagrams one identification (docs/OPENBSD_BUGS.md, row 957).
+//!   read one counter give two datagrams one identification (OPENBSD_BUGS, row 957).
 //! - The counters of software checksums are the kernel's: UDP's (`udps_outswcsum`)
 //!   `udpstat_inc` since N6.6b0 (the `Inet` leg `udpstat_outswcsum` before it), TCP's
 //!   `tcpstat_inc` since N6.6a1.
@@ -115,7 +115,7 @@
 //!   `kernel::netinet::ip_output::ip_ctloutput`.
 //! - `ip6_pcbopt` and `ip6_setmoptions` make a socket's options with `M_NOWAIT` and answer
 //!   `ENOBUFS`, nothing attached, when there is no memory, where the C's `malloc(M_WAITOK)`
-//!   sleeps with the exclusive net lock, as IPv4's (docs/OPENBSD_BUGS.md, row 1011).
+//!   sleeps with the exclusive net lock, as IPv4's (OPENBSD_BUGS, row 1011).
 //! - A socket holds at most `IP_MAX_MEMBERSHIPS` (4,095) IPv6 groups, as many as IPv4 allows,
 //!   and `ENOBUFS` answers the next join as IPv4's does; the C has no bound (row 1011).
 //! - `ip6_setmoptions` reads the `struct ipv6_mreq` as a copy and embeds the interface's index
@@ -2982,7 +2982,7 @@ mod tests {
         assert_ne!(keys[0], keys[1]);
     }
 
-    /// Row 957 of docs/OPENBSD_BUGS.md: CPUs that share the net lock never get one id twice.
+    /// Row 957 of OPENBSD_BUGS: CPUs that share the net lock never get one id twice.
     #[test]
     fn two_cpus_never_draw_the_same_fragment_id() {
         let _g = testroutes_setup();

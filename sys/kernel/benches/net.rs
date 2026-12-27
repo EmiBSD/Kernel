@@ -84,7 +84,7 @@
 //!     socket and its control block taken from and given back to their pools).
 //!   - `sockbuf.append.drop.user`, `unix.socketpair.send.recv.64.user`,
 //!     `socket.create.close.unix.user`: the same rows on sockets counted for a user (row 1014
-//!     of docs/OPENBSD_BUGS.md), as every one an ordinary program makes; the "before" of each
+//!     of OPENBSD_BUGS), as every one an ordinary program makes; the "before" of each
 //!     is the row without `.user`.
 //! - The interface layer's rows (N6.3a, decision 43 with U10), over an interface attached by
 //!   `if_attach` (a `kernel::net::if_::test_ifnet_fresh`: listed, its index, its queues) whose

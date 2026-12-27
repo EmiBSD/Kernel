@@ -145,7 +145,7 @@
 //! - `pmap_copy_page`'s `splbio` (the buffer flipper's interrupt-context use) is not needed:
 //!   the copy maps nothing.
 //! - `pmap_remove` and `pmap_protect` step over an absent level-1 or level-2 table (and a
-//!   level-0 one) to the next entry's first address (docs/OPENBSD_BUGS.md, row 1005); the C
+//!   level-0 one) to the next entry's first address (OPENBSD_BUGS, row 1005); the C
 //!   looks up every page of the range, 134 million of an unmapped 512 GB, under `pm_mtx`. Both
 //!   end at once in a user pmap that holds no descriptor; a level-3 table stays until the
 //!   pmap's last drop, as in the C, so one that was used once still costs its 512 entries:
@@ -169,10 +169,10 @@
 //!   same.
 //! - `pmap_fault_fixup` holds the page's `pv_mtx` from its test of the mapping to the store of
 //!   the PTE; the C holds `pm_mtx` alone, and gives back a write access that
-//!   `pmap_page_protect` takes away on another CPU meanwhile (docs/OPENBSD_BUGS.md row 1052).
+//!   `pmap_page_protect` takes away on another CPU meanwhile (OPENBSD_BUGS row 1052).
 //! - `pmap_enter` of a mapping that is there already, the same page with the same protection
 //!   and cache, moves its wired bit and the count to what `PMAP_WIRED` asks, as amd64's does;
-//!   the C returns with both as they were (docs/OPENBSD_BUGS.md row 1054).
+//!   the C returns with both as they were (OPENBSD_BUGS row 1054).
 //!
 //! ## Redesign
 //! - The pointer authentication keys (LZ enabled the feature and set no key): the C's
@@ -230,7 +230,7 @@
 //! - `pmap_destroy` + `pmap_release` are the last handle's drop: the ASIDs freed (their TLB
 //!   entries dropped on every CPU) before the tables go back to the provider, where the C
 //!   frees the tables to its pool first. `PmapRef::destroy`, the address space's, pauses for
-//!   the scheduler between two tables (docs/OPENBSD_BUGS.md row 1093).
+//!   the scheduler between two tables (OPENBSD_BUGS row 1093).
 //! - `pmap_steal_memory`, `pmap_kvp_alloc` and `pmap_kpted_alloc` take their frames from the
 //!   page provider (`steal` before the page system is up, `alloc_ptp` after), where LZ called
 //!   `uvm_page_physsteal`/`uvm_pglistalloc`.
@@ -1010,7 +1010,7 @@ fn pmap_enter(pm: &Pmap, va: usize, pa: usize, prot: VmProt, flags: i32) -> Resu
     match (old, l3) {
         (Some(true), l) => {
             // The same mapping, but perhaps not as wired as it was (the C leaves that alone:
-            // docs/OPENBSD_BUGS.md row 1054).
+            // OPENBSD_BUGS row 1054).
             if let Some(pted) = l.and_then(|l| l.pted(&locked)) {
                 pmap_set_wired(pm, pted, flags & PMAP_WIRED != 0);
             }
@@ -1380,7 +1380,7 @@ fn pmap_protect(pm: &Pmap, sva: usize, eva: usize, prot: VmProt) {
 /// What the mapping allows is read, and given back to its PTE, inside the page's `pv_mtx`
 /// (after `pm_mtx`, as `pmap_enter`): `pmap_page_protect` and the clearing of the modified and
 /// referenced bits lower the page's mappings under that lock alone, and one that came between
-/// the C's test and its store was undone (docs/OPENBSD_BUGS.md row 1052).
+/// the C's test and its store was undone (OPENBSD_BUGS row 1052).
 fn pmap_fault_fixup(pm: &Pmap, va: usize, ftype: VmProt) -> bool {
     let locked = pmap_lock(pm);
     // Every VA needs a pted, even unmanaged ones.

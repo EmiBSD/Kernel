@@ -935,7 +935,7 @@ decision.
   (N7.10); acpi, smmu and the DMA tag (N7.11); audio, ipmi, GPIO, rd, vnd and azalia (N7.12);
   rnd (N7.13); and the removal of the legacy device edges, the last hand-written drivers on the
   typed model and acpige(4) with `docs/DRIVERS.md`'s driver test (N7.14). Beside them the C bug
-  register (`docs/OPENBSD_BUGS.md`) and the pass that fixed the kept bugs.
+  register (`OPENBSD_BUGS`) and the pass that fixed the kept bugs.
   `cargo xtask lz status`: 1344 modules (832 `forbid` of 1042 non-core, 302 core), 5513 function rows, 131 extras, 0 dropped. Crates: kernel 0 unsafe in 613 files, abi 0 in 13, entry 1, hal 273 in 151, lib 0 in 141, bsd 3353 in 598 (908 to move into hal), boot 574 in 126 (at N6's close: hal 227, bsd 7017, boot 621).
 - Decisions taken during N7. Decision 51 (2026-11-26): amd64-only drivers wait for N10, the LZ
   pin stays frozen through N7, `Devsw` is paid at N8, the glue's logic goes into `kernel` and
@@ -1157,7 +1157,7 @@ Met 2026-12-24, the day it began (decisions 72 and 73). Boundary: from `526e6d02
 `ci-full` and no benches, which run once, at N9's close.
 
 - What it did: the ways found to stop, exhaust or misuse the machine, most of them OpenBSD's, are fixed; the rows
-  are in `docs/OPENBSD_BUGS.md` and the slices, with their merges, in `docs/ROADMAP.md`. The register has 936 rows:
+  are in `OPENBSD_BUGS` and the slices, with their merges, in `docs/ROADMAP.md`. The register has 936 rows:
   835 fixed, 85 kept, 9 open (6, 7, 8, 871, 1056, 1070, 1092, 1098, 1099), 7 withdrawn. Nothing was reproduced on a
   running OpenBSD.
 - Checked on `ffca14116`, arm64 (decision 44): `just ci` rc=0, 1,813 s (14,618 host tests, 0 failed; 74 of 94 smokes

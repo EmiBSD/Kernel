@@ -186,7 +186,7 @@
 //!   MOD_COMPOSE)`, the 1 being `WSCONS_EVENT_KEY_UP`, which clears the modifier
 //!   (`wskbd.c:1850`, `:1857`), and ends it with the type 0, which clears it too (`:1883`).
 //!   What userland sees: `WSKBDIO_GETLEDS` reports `WSKBD_LED_COMPOSE` during a sequence,
-//!   and a keyboard with that LED shows it (docs/OPENBSD_BUGS.md, row 23, the user's
+//!   and a keyboard with that LED shows it (OPENBSD_BUGS, row 23, the user's
 //!   decision of 2026-12-11).
 //! - `WSKBD_DEBUG`'s `DPRINTF`s and `DEBUG`'s key code range message are not carried; the
 //!   `DIAGNOSTIC` checks of `wskbdread` and `wskbd_deliver_event` are behind the
@@ -2259,7 +2259,7 @@ pub fn wskbd_translate<G: ProcGlue>(
         res = ksym;
     } else if g == KS_GROUP_Mod {
         if ksym == KS_Multi_key {
-            // Not in the C (docs/OPENBSD_BUGS.md, row 23): a key down sets the modifier and
+            // Not in the C (OPENBSD_BUGS, row 23): a key down sets the modifier and
             // lights the compose LED; the C passes 1, `WSCONS_EVENT_KEY_UP`, which clears it.
             update_modifier(sc, id, WSCONS_EVENT_KEY_DOWN, false, MOD_COMPOSE);
             id.composelen.store(2, Ordering::Relaxed);

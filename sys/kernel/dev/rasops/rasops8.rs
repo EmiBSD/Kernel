@@ -58,7 +58,7 @@
 //!   line before last. The C's `rasops8_putchar16` stores the space's line without stepping
 //!   to the next one (its 8 and 12-pixel versions step), so only the cell's first line is
 //!   cleared, and an underline then goes two lines above the cell, into the character row
-//!   above (`docs/OPENBSD_BUGS.md` 103; LZ kept it).
+//!   above (`OPENBSD_BUGS` 103; LZ kept it).
 //! - The stamp is made for each character from its attribute, on the stack. The C keeps one
 //!   `static` stamp for every display, remade when the attribute changes, with a counter
 //!   (`stamp_mutex`, not atomic) that sends a nested call to the generic `putchar`; a second

@@ -66,7 +66,7 @@
 //! - `tmpfs_mount_update` panics when the root node has no vnode, where the C would follow
 //!   the NULL `tn_vnode` (LZ's).
 //! - An update to read-only finds the files that are mapped to be written too
-//!   (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//!   (`vfs_end_writes`; OPENBSD_BUGS, row 1281).
 //! - `tmpfs_root`, `tmpfs_vget` and `tmpfs_fhtovp` return the vnode (`Vfs`'s shape).
 //! - `vfs_quotactl`'s `(void *)eopnotsupp` is [`tmpfs_quotactl`]; `vfs_sysctl`'s is the
 //!   trait's default (`EOPNOTSUPP`); `vfs_checkexp`'s is `Vfs::checkexp`'s `EOPNOTSUPP`.
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_mapping_that_stores_keeps_its_file_system_writable() {
-        // docs/OPENBSD_BUGS.md, 1281. `mount -urf` closes no file here, as in the C.
+        // OPENBSD_BUGS, 1281. `mount -urf` closes no file here, as in the C.
         use crate::file::descrip::{sys_close, sys_pwrite};
         use crate::fs::syscalls::sys_open;
         use crate::fs::testfs::{UBUF, up};

@@ -63,7 +63,7 @@
 //! - The "ddb.html" notice, which asks for an OpenBSD bug report, is not printed by this
 //!   kernel; `ddb_msg_shown` is still set, so the thread list prints once.
 //! - The backtrace after a panic is of 10 frames. The C asks for 14 and gets 7 of them on
-//!   arm64, where its loop counts two a frame (docs/OPENBSD_BUGS.md, row 1183), and a panic has
+//!   arm64, where its loop counts two a frame (OPENBSD_BUGS, row 1183), and a panic has
 //!   three frames of Rust's between the one that prints (the C's `panic`) and the caller: the
 //!   panic handler, `core`'s `panic_fmt` and `kpanic` or `hal_panic`. So as many callers are
 //!   shown as in OpenBSD.

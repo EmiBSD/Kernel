@@ -63,10 +63,10 @@
 //!   also accepts a route out of a carp interface whose parent is the packet's, is left out.
 //! - `pf_routable` of a kif without an interface (a group's) answers that the address is not
 //!   routable when it has a route; the C reads `kif->pfik_ifp->if_type` before it tests
-//!   `pfik_ifp` (`pf.c:7240, 7249`; docs/OPENBSD_BUGS.md, 859). No packet comes in on one.
+//!   `pfik_ifp` (`pf.c:7240, 7249`; OPENBSD_BUGS, 859). No packet comes in on one.
 //! - "IPv6 missing jumbo" drops the packet with hop-by-hop options and no payload length that
 //!   has no jumbo option to excuse it; the C drops the one that has it (`pf.c:7946`;
-//!   docs/OPENBSD_BUGS.md, 850; decision 68). Only a packet quoted in an ICMPv6 error gets
+//!   OPENBSD_BUGS, 850; decision 68). Only a packet quoted in an ICMPv6 error gets
 //!   there: `pf_pull_hdr` finds one of its own short before.
 //! - A packet whose first mbuf does not hold its IP header is dropped with `PFRES_SHORT`; the
 //!   C tests the packet's length alone and reads through `mtod` (its callers pull the header
@@ -1347,7 +1347,7 @@ mod tests {
 
     /// A packet quoted in an ICMPv6 error, measured against the packet that quotes it: hop-by-hop
     /// options may go with a payload length of 0 only when one of them is the jumbo's
-    /// (docs/OPENBSD_BUGS.md, 850).
+    /// (OPENBSD_BUGS, 850).
     #[test]
     fn a_quoted_packet_without_a_length_needs_a_jumbo_option() {
         let _s = pd_setup();

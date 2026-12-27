@@ -68,7 +68,7 @@
 //! - The C keeps the vnode lock while it copies to or from the caller's memory, and a fault
 //!   of that copy on a mapped file polls that file's lock for ever: two processes that
 //!   read(2) crossed, mapped files never end, and neither can be killed (row 1004 of
-//!   docs/OPENBSD_BUGS.md). Here the lock's holder arms its thread ([`CopyBackout`]); a fault
+//!   OPENBSD_BUGS). Here the lock's holder arms its thread ([`CopyBackout`]); a fault
 //!   that would wait for another thread asks for one to two seconds, as the C's does, so that
 //!   contention that ends by itself ends as it did; then it fails the copy, and the holder
 //!   drops the lock, brings the buffer in holding nothing ([`vn_fault_in`]) and goes on:

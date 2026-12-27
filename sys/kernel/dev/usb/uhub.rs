@@ -60,7 +60,7 @@
 //!   not set (`usbd_port.status`) uninitialised, which Rust may not read.
 //! - `uhub_explore` returns the errno as an `i32` (`usbd_hub.explore`'s type);
 //!   `uhub_port_connect` returns `Err(())` for the C's -1.
-//! - Row 125 of `docs/OPENBSD_BUGS.md`: the C keeps the ports' change bits in a `uint32_t`
+//! - Row 125 of `OPENBSD_BUGS`: the C keeps the ports' change bits in a `uint32_t`
 //!   with `1 << port` and `buffer[i] << (i * 8)`, undefined from bit 32 on (a hub of more than
 //!   31 ports; LZ drops those bits), and clears a bit in the explore (`&= ~`) while the
 //!   interrupt sets others (`|=`) at the soft interrupt's level, which can lose one; here the

@@ -298,7 +298,7 @@ pub const fn vp_next(level: usize, va: usize) -> Option<usize> {
 
 /// What `find` gives for the pages of `[sva, eva)`, in order: `find(va)` is the level-3
 /// position of `va`, or the level at which its walk met an absent entry, whose whole span is
-/// then stepped over. The C's loops ask for every page (docs/OPENBSD_BUGS.md, row 1005).
+/// then stepped over. The C's loops ask for every page (OPENBSD_BUGS, row 1005).
 pub fn vp_range<T>(
     sva: usize,
     eva: usize,

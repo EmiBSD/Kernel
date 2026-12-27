@@ -48,12 +48,12 @@
 //!   `ahci_pmp_identify` the port count.
 //! - `ahci_get_pmp_ccb` on a controller of one or two command slots (`sc_ncmds` is then 2,
 //!   and slot 1 the error slot, on no list) is `panic(9)` where the C's `TAILQ_REMOVE`
-//!   corrupts the free list (bug 389, docs/OPENBSD_BUGS.md).
+//!   corrupts the free list (bug 389, OPENBSD_BUGS).
 //! - `ahci_pmp_identify` leaves the port count of a SiI3726 that reports none at 0 where the
 //!   C's decrement wraps to -1 (bug 386).
 //! - `ahci_pmp_port_softreset` succeeds when a retry succeeds after a failed try, so a port
 //!   multiplier port that answers on the second try is probed; the C keeps the failed try's
-//!   `EBUSY` (bug 388, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
+//!   `EBUSY` (bug 388, OPENBSD_BUGS; the user's answer of 2026-12-19).
 //! - Kept as the C: `ahci_pmp_read` and `ahci_pmp_write` run on slot 1's command header as
 //!   the last command left it.
 //!

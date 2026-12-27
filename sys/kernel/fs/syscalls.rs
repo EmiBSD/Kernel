@@ -79,8 +79,8 @@
 //!
 //! ## Deviations
 //! - `checkdirs` leaves the directories where they are when the new file system's root cannot
-//!   be read, where the C panics ("mount: lost mount"; docs/OPENBSD_BUGS.md, row 1074).
-//! - A file system found damaged ([`Mount::found_damage`], docs/OPENBSD_BUGS.md, row 1070) is
+//!   be read, where the C panics ("mount: lost mount"; OPENBSD_BUGS, row 1074).
+//! - A file system found damaged ([`Mount::found_damage`], OPENBSD_BUGS, row 1070) is
 //!   read-only, and `sync(2)`, the syncer and the unmount go on writing what was changed before
 //!   ([`Mount::takes_updates`]); `mount -u` with `MNT_RELOAD` alone refuses it, and a failed
 //!   update leaves it read-only. The C has no such state: it panics.
@@ -99,7 +99,7 @@
 //!   credentials, once the other threads have stopped (`unveil_alone`). The C does so only
 //!   before it waits for them: a path is added after a sibling's `unveil(NULL, NULL)` had
 //!   returned, and the lookup goes by a promise and by ids that are given up
-//!   (docs/OPENBSD_BUGS.md 1048). A promise given up ends the call as the C's does when it
+//!   (OPENBSD_BUGS 1048). A promise given up ends the call as the C's does when it
 //!   starts: killed, its other threads stay stopped.
 //! - `option FIFO` is not configured (`miscfs/fifofs` is not ported): `mkfifo` answers
 //!   `EOPNOTSUPP` as the C does without it (`tools/xtask/diff-openbsd/expected.toml`,
@@ -109,7 +109,7 @@
 //!   fault of that copy that would wait for another thread, for ever in the C, ends it
 //!   instead: the lock is dropped, the buffer brought in and the call restarted, with the
 //!   directory's offset where it was (`fs::vnops`'s Deviations, row 1004 of
-//!   docs/OPENBSD_BUGS.md). Restarted, and not made again here as a write is: nothing has
+//!   OPENBSD_BUGS). Restarted, and not made again here as a write is: nothing has
 //!   changed that a signal's `EINTR` would leave half done.
 //! - Seven pointers the C dereferences without a test are `Option`s here, and their `None`
 //!   answers where the C would fault on NULL: `mount(2)`'s update of a vnode with no
@@ -521,7 +521,7 @@ pub fn checkdirs<G: ProcGlue>(olddp: &'static Vnode<G>) {
         kpanic(format_args!("mount: lost mount"));
     };
     // No root directory (a disk error, a damaged file system): the C's panic. They stay on the
-    // covered directory, and a lookup from it finds the error (docs/OPENBSD_BUGS.md, row 1074).
+    // covered directory, and a lookup from it finds the error (OPENBSD_BUGS, row 1074).
     let Ok(newdp) = VFS_ROOT(mp) else {
         return;
     };
@@ -3728,7 +3728,7 @@ mod tests {
         );
     }
 
-    /// A mount found damaged (docs/OPENBSD_BUGS.md, row 1070): read-only, its syncer still
+    /// A mount found damaged (OPENBSD_BUGS, row 1070): read-only, its syncer still
     /// there, no reload, no failed update that makes it writable; a `mount -ur` ends its
     /// updates, a `mount -uw` that the file system takes makes it writable.
     #[test]
@@ -3797,7 +3797,7 @@ mod tests {
 
     #[test]
     fn a_mount_whose_root_cannot_be_read_leaves_the_directories() {
-        // docs/OPENBSD_BUGS.md, 1074.
+        // OPENBSD_BUGS, 1074.
         let (_g, p) = test_thread();
         let a = node(A);
         on_allprocess(p);
@@ -4930,7 +4930,7 @@ mod tests {
         assert_eq!(usecounts(), before);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1048, fixed: what a sibling gave up while an `unveil` waited for
+    /// `OPENBSD_BUGS` 1048, fixed: what a sibling gave up while an `unveil` waited for
     /// it to stop holds that `unveil`. After an `unveil(NULL, NULL)` nothing is added, `EPERM`;
     /// without "unveil" the lookup fails as the call would have; the access is checked with the
     /// ids the process has now. Without any of them the path is added, by a process that

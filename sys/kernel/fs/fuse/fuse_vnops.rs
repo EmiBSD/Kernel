@@ -85,7 +85,7 @@
 //!   bare: one lock section on that refusal only (LZ's).
 //! - `fusefs_rename` lets the target and its directory go before it locks the source, and asks
 //!   the daemon with the source alone locked. The C locks the source with both held, so two
-//!   processes hang each other as in `ufs_rename` (docs/OPENBSD_BUGS.md, row 1017). What the
+//!   processes hang each other as in `ufs_rename` (OPENBSD_BUGS, row 1017). What the
 //!   daemon is asked names the directories by number, and the daemon looks the names up itself.
 //!   The root of a file system mounted in the source's directory is `EINVAL`, where the C reads
 //!   another file system's inode as a node of its own (row 1020).
@@ -1488,7 +1488,7 @@ pub fn fusefs_rename<G: ProcGlue>(
     }
 
     // The root of a mounted file system: the directory that has its name is of this one, the
-    // target's may have no node here (docs/OPENBSD_BUGS.md, row 1020).
+    // target's may have no node here (OPENBSD_BUGS, row 1020).
     if !opt_eq(fvp.mount(), fdvp.mount()) {
         fusefs_rename_abort(fdvp, fvp, fcnp, tdvp, tvp, tcnp);
         return Err(Errno::EINVAL);
@@ -2388,7 +2388,7 @@ mod tests {
     }
 
     /// The source of a rename is waited for with nothing held, and the daemon asked with the
-    /// target let go (docs/OPENBSD_BUGS.md, row 1017); the root of a file system mounted in a
+    /// target let go (OPENBSD_BUGS, row 1017); the root of a file system mounted in a
     /// directory of this one is refused before a node is looked for in it (row 1020).
     #[test]
     fn rename_lets_the_target_go() {

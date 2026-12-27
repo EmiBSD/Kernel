@@ -69,7 +69,7 @@
 //! - The isochronous ring keeps `fill` and `cur` as offsets (the C's pointers; `limit` is the
 //!   ring's length). When the ring is full, `ugen_isoc_rintr` drops the oldest data; the C
 //!   wraps `cur` with `ibuf + (limit - cur)`, which points before the buffer (it means
-//!   `cur - limit`): here it is `cur - limit` (docs/OPENBSD_BUGS.md row 10).
+//!   `cur - limit`): here it is `cur - limit` (OPENBSD_BUGS row 10).
 //! - A frame length the controller reports above the endpoint's packet size is cut to it
 //!   (the C would copy the next frame's bytes, or past the request's buffer; row 224).
 //! - `ugen_set_config` and `ugen_set_interface` skip an endpoint or interface descriptor

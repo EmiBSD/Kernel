@@ -47,7 +47,7 @@
 //!   but for the hash, are written once.
 //! - The C leaves the padded key and the inner digest on the stack once more, in the block's
 //!   words that every hash's transform works on; those are wiped here (`md5.rs`, `sha1.rs`,
-//!   `sha2.rs`; `docs/OPENBSD_BUGS.md` row 664).
+//!   `sha2.rs`; `OPENBSD_BUGS` row 664).
 //!
 //! ## Redesign
 //! - Each context and its three functions are a type with methods (`docs/IDIOMS.md`, "a hash

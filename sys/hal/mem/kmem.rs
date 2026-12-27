@@ -141,7 +141,7 @@
 //! - `uvm_map_checkprot` of the next free block (`DIAGNOSTIC`: is it still mapped writable
 //!   memory?) is asked of `kmemusage`: whether the block is one of a page of this bucket, which
 //!   refuses every address the map refuses, and more. The line it prints names the word of the
-//!   link, where the C subtracts a stack address from the bucket's (`docs/OPENBSD_BUGS.md`,
+//!   link, where the C subtracts a stack address from the bucket's (`OPENBSD_BUGS`,
 //!   1150).
 //! - `TRACEPOINT(uvm, malloc)` and `(uvm, free)`: dt(4) is not here.
 //! - `malloc_printit` (ddb's `show malloc`) is not here, as in LZ: ddb's stub stays visible.

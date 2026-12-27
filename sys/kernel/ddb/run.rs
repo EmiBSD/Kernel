@@ -71,7 +71,7 @@
 //! - `SOFTWARE_SSTEP` (software single step with temporary breakpoints) is not defined for
 //!   amd64 or arm64; its code is not compiled here either.
 //! - `step`'s count is an `int` as in the C: `step ,80000000` is the most negative one, whose
-//!   first step overflows in the C and stays there here (docs/OPENBSD_BUGS.md, row 1166).
+//!   first step overflows in the C and stays there here (OPENBSD_BUGS, row 1166).
 //! - `q` at the end of a page of `step/p`'s lines stops the kernel there. The C's `db_error` has
 //!   no command loop to go back to then and returns, so the steps go on to their count.
 //!

@@ -145,7 +145,7 @@
 //! - `openbsd,sr-bootuuid` and `openbsd,sr-bootkey` are taken and wiped before `fdt_init`, after
 //!   it in the C: the tree is only shared from then on.
 //! - A range of memory that goes past the last address is not memory; the C adds it as it wraps
-//!   and stops in `uvm_page_physload` (`docs/OPENBSD_BUGS.md`, row 1260).
+//!   and stops in `uvm_page_physload` (`OPENBSD_BUGS`, row 1260).
 //! - Every range of a `no-map` node of `/reserved-memory` is taken out of the memory, where the
 //!   C takes the first alone (row 1261), and a page that is reserved in part is not used, where
 //!   the C uses the last page of a region that ends inside it (row 1262).

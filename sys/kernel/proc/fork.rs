@@ -74,7 +74,7 @@
 //!   is not in the pid hash until `fork1` inserts it either.
 //! - A new process gets the vnodes of its parent's unveils in the hold of the kernel lock that
 //!   puts it on `allprocess`; the C gives them to it before the sleeps of the copy, and an
-//!   unmount in between does not find it (docs/OPENBSD_BUGS.md 649).
+//!   unmount in between does not find it (OPENBSD_BUGS 649).
 //! - A new process gets the promises of its parent with the flags that say there are any, in
 //!   one hold of the parent's `ps_mtx` and once its memory is made (`process_show`). The C
 //!   copies the promises first, the flags after two sleeps and the memory after more, all
@@ -1446,7 +1446,7 @@ mod tests {
         )
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1018, fixed: a sibling's `pledge(2)` that lands anywhere in a
+    /// `OPENBSD_BUGS` 1018, fixed: a sibling's `pledge(2)` that lands anywhere in a
     /// fork before the memory is made is the child's, whole. The C's child has the flag and no
     /// promise when it lands between its two reads, and neither when it lands after them.
     #[test]
@@ -1490,7 +1490,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1021, fixed: a sibling's `unveil(NULL, NULL)` that lands before
+    /// `OPENBSD_BUGS` 1021, fixed: a sibling's `unveil(NULL, NULL)` that lands before
     /// the memory is made is the child's, though neither has unveiled a path. The C's child,
     /// with that memory, may still unveil what it likes.
     #[test]
@@ -1607,7 +1607,7 @@ mod tests {
         assert_eq!(kbind(child), (0x1000, 77));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1024, fixed: the limits, the routing table, the nice value and
+    /// `OPENBSD_BUGS` 1024, fixed: the limits, the routing table, the nice value and
     /// `kbind(2)`'s pair that a sibling changes before the memory is made are the child's, and
     /// the timer of a CPU limit runs for a child that has one. The C's child has the old ones.
     #[test]
@@ -1689,7 +1689,7 @@ mod tests {
         chgproccnt::<Kg>(uid, 0)
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1022, fixed: a sibling's `setresuid(2)` that lands before the
+    /// `OPENBSD_BUGS` 1022, fixed: a sibling's `setresuid(2)` that lands before the
     /// memory is made is the child's, process and thread, with `PS_SUGID`, and the child is
     /// counted for the user its exit takes it from. The C's child is root still.
     #[test]
@@ -1750,7 +1750,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1025, fixed: a descriptor that a sibling closes before the memory
+    /// `OPENBSD_BUGS` 1025, fixed: a descriptor that a sibling closes before the memory
     /// is made is not the child's, one that it opens is, and so is the umask it sets. The C's
     /// child has the closed one and not the other.
     #[test]
@@ -1792,7 +1792,7 @@ mod tests {
         vp
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1023 and 1026, fixed: a sibling's `chroot(2)` that lands before
+    /// `OPENBSD_BUGS` 1023 and 1026, fixed: a sibling's `chroot(2)` that lands before
     /// the memory is made is the child's, directories and flag, each directory with one use
     /// more; so is a directory that a mount moved the parent off. The C's child is where its
     /// parent was. A shared table has them already.
@@ -1833,7 +1833,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1047, fixed: a sibling's `TIOCNOTTY` (or `setsid(2)`, which clears
+    /// `OPENBSD_BUGS` 1047, fixed: a sibling's `TIOCNOTTY` (or `setsid(2)`, which clears
     /// the same flag) that lands before the memory is made is the child's: it has no terminal.
     /// The C's child has it still. Without the call the child has its parent's, if the session
     /// has one.

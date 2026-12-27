@@ -74,7 +74,7 @@
 //!   type cannot give one (the C's sleep for it): `ENOBUFS` for an mbuf, `ENOMEM` for an
 //!   iovec array (LZ's).
 //! - The sockets made here are counted for the caller's real user id, whose sends past their
-//!   share of the mbuf memory answer `ENOBUFS` (docs/OPENBSD_BUGS.md, row 1014;
+//!   share of the mbuf memory answer `ENOBUFS` (OPENBSD_BUGS, row 1014;
 //!   `kernel::net::socket`).
 //! - `dns_portcheck`'s `AF_INET6` arm is not under `INET6`: only a socket of the INET6 domain
 //!   reaches it, and the domain exists only with the option (`bsd`'s `inet6` feature), so the

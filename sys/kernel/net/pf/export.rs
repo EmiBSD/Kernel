@@ -327,7 +327,7 @@ fn keys_of_image(sp: &PfsyncState, pool_flags: i32) -> Result<[PfStateKeyRef; 2]
 }
 
 /// Whether the image `sp` is of a state that may be here: what `pfsync_in_ins` asks of a peer's
-/// before `pf_state_import`, and `DIOCADDSTATE` of a program's (`docs/OPENBSD_BUGS.md` 903).
+/// before `pf_state_import`, and `DIOCADDSTATE` of a program's (`OPENBSD_BUGS` 903).
 pub(crate) fn pf_state_image_ok(sp: &PfsyncState) -> bool {
     let known = |af: SaFamily| af == AF_INET || af == AF_INET6;
     let (keys, src, dst) = (sp.key, sp.src, sp.dst);
@@ -1050,7 +1050,7 @@ mod tests {
     }
 
     /// A half open connection that comes as an image counts in `states_halfopen` as one made
-    /// here, and goes out of it as one (`docs/OPENBSD_BUGS.md` 908).
+    /// here, and goes out of it as one (`OPENBSD_BUGS` 908).
     #[test]
     fn a_half_open_image_counts_as_a_state_made_here() {
         use sysdefs::net::pfvar::PF_PEER_SRC;

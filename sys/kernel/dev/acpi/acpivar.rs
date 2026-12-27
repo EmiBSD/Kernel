@@ -55,7 +55,7 @@
 //!   fixed registers' handles (`acpi_reg_map`'s `ioh`, `sc_ioh_pm1a_evt`) and the SCI's
 //!   handle are not members; an I/O range of a child is [`AcpiSpace::Io`], which
 //!   [`AcpiAttachArgs::map`] refuses (`ENXIO`) where the C maps through the NULL tag
-//!   (`docs/OPENBSD_BUGS.md` row 409). `sc_interrupt` is whether an SCI handler was
+//!   (`OPENBSD_BUGS` row 409). `sc_interrupt` is whether an SCI handler was
 //!   established, which arm64 never does; amd64's port space and SCI come at N10.
 //!
 //! ## Redesign

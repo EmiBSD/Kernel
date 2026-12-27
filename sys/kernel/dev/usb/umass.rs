@@ -108,7 +108,7 @@
 //!   kernel built without it. The `#if 0` `umass_reset` and residue check are not ported.
 //! - The command is a slice of at most `CBWCDBLENGTH` bytes, where the C's `memcpy` into
 //!   `CBWCDB` trusts `cmdlen`.
-//! - Bug B1 (docs/OPENBSD_BUGS.md row 269): a Bulk-Only residue larger than the transfer makes the
+//! - Bug B1 (OPENBSD_BUGS row 269): a Bulk-Only residue larger than the transfer makes the
 //!   C's `transfer_actlen` negative and its `memcpy` length huge; here the residue is bounded
 //!   by the transfer's length, for the copy and for the residue the command reports.
 //! - Bug B2 (row 270): the C copies `datalen - residue` bytes of the DMA buffer after a successful

@@ -88,12 +88,12 @@
 //!   and `usbd_set_config_index`, which `usb_subr.c` defines: they are `usb_subr.rs`'s.
 //! - `usbd_get_hid_descriptor` stops at a descriptor of length 0, where the C loops for ever,
 //!   and answers only a HID descriptor whose structure fits before the configuration's end,
-//!   where the C hands out one that may run past it (`docs/OPENBSD_BUGS.md` row 130).
+//!   where the C hands out one that may run past it (`OPENBSD_BUGS` row 130).
 //! - `usbd_get_hub_descriptor` and `usbd_get_hub_ss_descriptor` for 255 ports ask one byte
 //!   more than the descriptor holds (`(nports + 1) / 8` is 32 then, the structure's 32
 //!   `DeviceRemovable` bytes start one byte later than `USB_HUB_DESCRIPTOR_SIZE` counts), which
 //!   the C reads past the caller's structure; here the core refuses the request with
-//!   `USBD_INVAL` and its line (`docs/OPENBSD_BUGS.md` row 131). Up to 254 ports, as the C.
+//!   `USBD_INVAL` and its line (`OPENBSD_BUGS` row 131). Up to 254 ports, as the C.
 //! - `USB_DEBUG` is not in GENERIC: the `DPRINTF`s are absent.
 //!
 //! ## Redesign
@@ -547,7 +547,7 @@ mod tests {
     }
     #[test]
     fn a_hub_descriptor_for_255_ports_is_refused_not_overrun() {
-        // docs/OPENBSD_BUGS.md row 131.
+        // OPENBSD_BUGS row 131.
         let _g = serialize();
         let hc = FakeHc::make();
         let a = attach(hc);

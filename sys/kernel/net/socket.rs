@@ -160,7 +160,7 @@
 //!   `soqremque` failure is `panic("accept")` (the queue's mutex is not the socket lock the
 //!   C's peek held).
 //! - `sosend` answers `ENOBUFS` at once, never a sleep, when the user whose socket it is holds
-//!   more than their share of the mbuf memory (docs/OPENBSD_BUGS.md, row 1014; the counting is
+//!   more than their share of the mbuf memory (OPENBSD_BUGS, row 1014; the counting is
 //!   the buffers', `kernel::net::sockbuf`); a write of which a part is already sent ends there
 //!   with that part. The mbufs of a write are counted before `m_getuio` allocates them, so many
 //!   threads at once pass the share by one write and not by one each. The name and the control
@@ -227,7 +227,7 @@
 //!   for the kernel lock its writer holds.
 //! - `sowwakeup` runs the upcall too while the send buffer has the native flag `SB_UPCALL`,
 //!   which `sb_notify` counts as somebody who waits: the C tells an upcall of data alone, so
-//!   nfs's server slept in `sosend` for room (docs/OPENBSD_BUGS.md, row 1039). Only that
+//!   nfs's server slept in `sosend` for room (OPENBSD_BUGS, row 1039). Only that
 //!   server sets the flag, while a reply waits; every other socket pays one test of a word
 //!   `sowakeup` has just read.
 //! - Cost against the C: the internet domains' socket events take one leaf mutex more per

@@ -63,14 +63,14 @@
 //!   cluster summary, `fs_maxcluster` (fsck ignores them); `ffs_reload` keeps the slots of the
 //!   copy in core as the C restores its pointers.
 //! - An update to read-only finds the files that are mapped to be written too, and frees those
-//!   with no name that it closes by force (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//!   with no name that it closes by force (`vfs_end_writes`; OPENBSD_BUGS, row 1281).
 //! - An update to read-only takes the super-block for written (`fs_fmod`) when it sets
 //!   `fs_ronly`, before the write that ends it, and a sync that slept meanwhile leaves both as
 //!   the update set them: the C has a read-only file system with a changed super-block for as
 //!   long as that write sleeps, or for good if it fails, and ffs_sync's panic is for one
-//!   (docs/OPENBSD_BUGS.md, row 1287).
+//!   (OPENBSD_BUGS, row 1287).
 //! - A reload throws the hashes of the directories away with the inodes that it reads again: the
-//!   C keeps those of the directories as they were (docs/OPENBSD_BUGS.md, row 1284).
+//!   C keeps those of the directories as they were (OPENBSD_BUGS, row 1284).
 //! - `ffs_mount` looks the device name up in a `Nameidata` of its own (`ndinit` around the
 //!   kernel copy of the name) instead of reinitialising the caller's `ndp`, whose lifetime
 //!   cannot hold a local name (LZ's).
@@ -107,7 +107,7 @@
 //!   inside the buffer: a member past `fs_sbsize` is a write the C makes past `b_bcount`,
 //!   which never reaches the disk.
 //! - `ffs_validate` also refuses, with the C's `EINVAL` for a bad super-block, sizes that no
-//!   newfs(8) computes (docs/OPENBSD_BUGS.md, row 1046): the C hands `fs_cssize` and `fs_ncg`
+//!   newfs(8) computes (OPENBSD_BUGS, row 1046): the C hands `fs_cssize` and `fs_ncg`
 //!   to `malloc(M_WAITOK)` as the disk has them, so that a crafted image panics or never
 //!   returns, and divides by `fs_fsize`. The number of groups follows from the size of the
 //!   file system, the summaries' size from the number of groups, and the shifts from the sizes.
@@ -128,7 +128,7 @@
 //!   (row 1046).
 //! - `ffs_unmount` of a file system whose device is gone (`MNT_DOOMED`) goes on after the
 //!   super-block could not be written: the C returns there, and dounmount frees the mount
-//!   with everything it held still attached (docs/OPENBSD_BUGS.md, row 1072).
+//!   with everything it held still attached (OPENBSD_BUGS, row 1072).
 //! - `ffs_mountfs`'s super-block search takes a buffer shorter than a super-block (a memory
 //!   file system that ends inside the slot it reads, `mfs_doio`'s clamp) for no super-block
 //!   and tries the next slot, where the C reads `struct fs` past `b_bcount`, out of whatever
@@ -670,7 +670,7 @@ fn ffs_reload_vnode<G: ProcGlue>(
     }
     ip.i_effnlink.set(ip.dip_nlink());
     brelse(t);
-    // Of the directory as it was (docs/OPENBSD_BUGS.md, row 1284).
+    // Of the directory as it was (OPENBSD_BUGS, row 1284).
     #[cfg(feature = "ufs_dirhash")]
     ufsdirhash_free(&ip);
     drop(ip);
@@ -770,7 +770,7 @@ pub fn ffs_reload<G: ProcGlue>(
 /// Whether the super-block `new` of a reload has the shape of the one in core: its format and
 /// the sizes that the memory held for the mount, the vnodes in core and the `ufsmount`
 /// (`um_fstype`, `um_nindir`, `um_bptrtodb`, `um_seqinc`) were made with, which fsck(8) never
-/// changes (docs/OPENBSD_BUGS.md, row 1046); the C only says that they are unchanged.
+/// changes (OPENBSD_BUGS, row 1046); the C only says that they are unchanged.
 fn ffs_same_shape(new: &Fs, fs: &Superblock) -> bool {
     let clusters = |contigsumsize: i32| contigsumsize > 0;
     new.fs_magic == fs.fs_magic()
@@ -863,7 +863,7 @@ pub fn ffs_validate(fsp: &Fs) -> bool {
 
 /// Whether the sizes that the mount allocates by, and what it divides, shifts, masks and
 /// indexes by, are the ones that every newfs(8), makefs(8) and growfs(8) computes and that
-/// fsck(8) puts back (`sbin/fsck_ffs/setup.c`; docs/OPENBSD_BUGS.md, row 1046); the C takes
+/// fsck(8) puts back (`sbin/fsck_ffs/setup.c`; OPENBSD_BUGS, row 1046); the C takes
 /// them as the disk has them. What only the allocator reads of a cylinder group's layout is
 /// checked with the group ([`ffs_cgread`](super::ffs_alloc::ffs_cgread)).
 fn ffs_geometry(fsp: &Fs) -> bool {
@@ -2123,7 +2123,7 @@ mod tests {
                 ("frag without a fragtbl", |f| f.fs_frag = 3),
                 ("4.2BSD inodes", |f| f.fs_inodefmt = FS_42INODEFMT),
                 ("no short symlinks", |f| f.fs_maxsymlinklen = 0),
-                // Not the C's (docs/OPENBSD_BUGS.md, 1046).
+                // Not the C's (OPENBSD_BUGS, 1046).
                 ("sbsize under struct fs", |f| {
                     f.fs_sbsize = size_of::<Fs>() as i32 - 1;
                 }),
@@ -2278,7 +2278,7 @@ mod tests {
 
     #[test]
     fn a_super_block_with_any_number_changed_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         for &params in SWEPT {
             let d = full(params);
             let edits = super_block_edits(&d, params.ufs2);
@@ -2291,7 +2291,7 @@ mod tests {
 
     #[test]
     fn a_cylinder_group_with_any_number_changed_is_passed_over_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         for &params in SWEPT {
             let d = full(params);
             let fs = super_block(&d, params.ufs2);
@@ -2311,7 +2311,7 @@ mod tests {
 
     #[test]
     fn an_inode_with_any_number_changed_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046 and 1070: the inodes of the first block, the root
+        // OPENBSD_BUGS, 1046 and 1070: the inodes of the first block, the root
         // directory's, the files' and the symbolic links'.
         for &params in FORMATS {
             let d = full(params);
@@ -2340,7 +2340,7 @@ mod tests {
     #[test]
     #[cfg(feature = "ufs_dirhash")]
     fn a_directory_that_changed_under_its_hash_is_searched_without_it() {
-        // docs/OPENBSD_BUGS.md, 1070: "free mismatch" and "not found".
+        // OPENBSD_BUGS, 1070: "free mismatch" and "not found".
         use crate::fs::lookup::{namei, ndinit};
         use crate::fs::namei::{FOLLOW, LOCKLEAF, LOOKUP, NiDirp};
         /// Of the directory, and of the file over it.
@@ -2451,7 +2451,7 @@ mod tests {
 
     #[test]
     fn a_name_goes_from_an_inode_of_any_link_count() {
-        // docs/OPENBSD_BUGS.md, 1070: "ffs_update: bad link cnt".
+        // OPENBSD_BUGS, 1070: "ffs_update: bad link cnt".
         for &params in FORMATS {
             let d = full(params);
             let at = |ino| inode_at(&d, params.ufs2, ino, 0);
@@ -2472,7 +2472,7 @@ mod tests {
 
     #[test]
     fn a_block_of_pointers_to_itself_is_walked_once() {
-        // docs/OPENBSD_BUGS.md, 1070: at three levels, a step for each block of a file of
+        // OPENBSD_BUGS, 1070: at three levels, a step for each block of a file of
         // terabytes. In the file system, and past its end on a longer device.
         for &params in FORMATS {
             let mut disks = Vec::new();
@@ -2542,7 +2542,7 @@ mod tests {
 
     #[test]
     fn a_directory_with_any_number_changed_is_used() {
-        // docs/OPENBSD_BUGS.md, 1070 and 1280: the entries of the root and of `/dir`.
+        // OPENBSD_BUGS, 1070 and 1280: the entries of the root and of `/dir`.
         for &params in FORMATS {
             let d = full(params);
             let root = inode_at(&d, params.ufs2, 2, 0).1;
@@ -2587,7 +2587,7 @@ mod tests {
     // An update with no device is an export request, which only this option answers.
     #[cfg(feature = "nfsserver")]
     fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
-        // docs/OPENBSD_BUGS.md, 1283.
+        // OPENBSD_BUGS, 1283.
         for &params in FORMATS {
             crafted::sync_read_only(KIND, full(params));
         }
@@ -2597,7 +2597,7 @@ mod tests {
     // An update with no device is an export request, which only this option answers.
     #[cfg(feature = "nfsserver")]
     fn an_update_that_is_refused_changes_nothing() {
-        // docs/OPENBSD_BUGS.md, 1286: sound in the C.
+        // OPENBSD_BUGS, 1286: sound in the C.
         for &params in FORMATS {
             let left = crafted::update_refused(KIND, full(params));
             assert_eq!(super_block(&left, params.ufs2).fs_clean, 1);
@@ -2630,7 +2630,7 @@ mod tests {
     // An update with no device is an export request, which only this option answers.
     #[cfg(feature = "nfsserver")]
     fn a_sync_beside_an_update_to_read_only_is_no_panic() {
-        // docs/OPENBSD_BUGS.md, 1287.
+        // OPENBSD_BUGS, 1287.
         for &params in FORMATS {
             crafted::with_mounted(KIND, full(params), &|p, mp| {
                 let ump = vfstoufs(mp);
@@ -2678,7 +2678,7 @@ mod tests {
 
     #[test]
     fn a_symbolic_link_takes_no_size() {
-        // docs/OPENBSD_BUGS.md, 1282.
+        // OPENBSD_BUGS, 1282.
         for &params in FORMATS {
             crafted::size_a_link(KIND, full(params));
         }
@@ -2686,7 +2686,7 @@ mod tests {
 
     #[test]
     fn no_directory_is_mended_on_a_damaged_one() {
-        // docs/OPENBSD_BUGS.md, 1070.
+        // OPENBSD_BUGS, 1070.
         for &params in FORMATS {
             let mut d = full(params);
             free_a_block(&mut d, params.ufs2, b"old", 1);
@@ -2701,7 +2701,7 @@ mod tests {
     // An update with no device is an export request, which only this option answers.
     #[cfg(feature = "nfsserver")]
     fn a_mapping_that_stores_keeps_its_file_system_writable() {
-        // docs/OPENBSD_BUGS.md, 1281.
+        // OPENBSD_BUGS, 1281.
         for &params in FORMATS {
             let left = crafted::update_mapped(KIND, full(params));
             assert_eq!(super_block(&left, params.ufs2).fs_clean, 1);
@@ -2739,7 +2739,7 @@ mod tests {
     #[test]
     #[cfg(feature = "ufs_dirhash")]
     fn a_directory_that_was_not_cut_as_asked_is_hashed_again() {
-        // docs/OPENBSD_BUGS.md, 1070 and 1285.
+        // OPENBSD_BUGS, 1070 and 1285.
         with_a_hash(|p, _, hashed| {
             for i in 10..40 {
                 let name = std::format!("/dir/{i:060}");
@@ -2757,7 +2757,7 @@ mod tests {
 
     #[test]
     fn a_rename_ends_on_a_file_system_that_it_found_damaged() {
-        // docs/OPENBSD_BUGS.md, 1285.
+        // OPENBSD_BUGS, 1285.
         for &params in FORMATS {
             crafted::rename_into_a_damaged_directory(KIND, full(params), &|d| {
                 free_a_block(d, params.ufs2, b"dir", 1);
@@ -2769,7 +2769,7 @@ mod tests {
     // An update with no device is an export request, which only `nfsserver` answers.
     #[cfg(all(feature = "ufs_dirhash", feature = "nfsserver"))]
     fn a_reload_leaves_no_hash_of_a_directory_as_it_was() {
-        // docs/OPENBSD_BUGS.md, 1284.
+        // OPENBSD_BUGS, 1284.
         with_a_hash(|p, mp, hashed| {
             assert_eq!(crafted::update(p, mp, MNT_RDONLY), Ok(()));
             assert!(hashed());
@@ -2782,7 +2782,7 @@ mod tests {
     // An update with no device is an export request, which only this option answers.
     #[cfg(feature = "nfsserver")]
     fn a_file_system_found_damaged_takes_no_more_changes_and_stays_unclean() {
-        // docs/OPENBSD_BUGS.md, 1070.
+        // OPENBSD_BUGS, 1070.
         for &params in FORMATS {
             let mut d = full(params);
             free_a_block(&mut d, params.ufs2, b"old", 1);
@@ -2816,7 +2816,7 @@ mod tests {
 
     #[test]
     fn a_map_or_an_indirect_block_with_any_number_changed_is_used() {
-        // docs/OPENBSD_BUGS.md, 1070: the first words of the first group's maps, and the block
+        // OPENBSD_BUGS, 1070: the first words of the first group's maps, and the block
         // pointers behind `/old`'s indirect blocks.
         for &params in FORMATS {
             let d = full(params);
@@ -2844,7 +2844,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_lost_its_end_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046: the block that the end cuts comes back short.
+        // OPENBSD_BUGS, 1046: the block that the end cuts comes back short.
         for &params in SWEPT {
             let d = full(params);
             let edits = crafted::cut_edits(&d);
@@ -2856,7 +2856,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
-        // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
+        // OPENBSD_BUGS, 1046: the cache's buffer of a block is shorter then.
         for &params in SWEPT {
             crafted::use_beside_a_reader(KIND, FILES, &full(params), &|d| d);
         }
@@ -2864,7 +2864,7 @@ mod tests {
 
     #[test]
     fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
-        // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
+        // OPENBSD_BUGS, 1046: with an inode in core to be read again.
         const INO: u32 = 5;
         for &params in FORMATS {
             let d = full(params);
@@ -2918,7 +2918,7 @@ mod tests {
 
     #[test]
     fn a_reload_takes_no_size_that_does_not_count() {
-        // docs/OPENBSD_BUGS.md, 1046: as a vget does not.
+        // OPENBSD_BUGS, 1046: as a vget does not.
         for &params in FORMATS {
             let image = |bad: bool| {
                 let mut img = Image::new(params);
@@ -2950,7 +2950,7 @@ mod tests {
 
     #[test]
     fn an_inode_past_the_last_group_is_an_error() {
-        // docs/OPENBSD_BUGS.md, 1046, on a device larger than the file system: a directory
+        // OPENBSD_BUGS, 1046, on a device larger than the file system: a directory
         // entry's.
         for &params in FORMATS {
             let mut d = Image::new(params).finish();
@@ -2966,7 +2966,7 @@ mod tests {
 
     #[test]
     fn an_ffs2_super_block_says_where_it_is() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         for &params in FORMATS.iter().filter(|p| p.ufs2) {
             let good = Image::new(params).finish();
             let mut bad = good.clone();
@@ -2989,7 +2989,7 @@ mod tests {
 
     #[test]
     fn the_unmount_of_a_device_that_is_gone_ends() {
-        // docs/OPENBSD_BUGS.md, 1072.
+        // OPENBSD_BUGS, 1072.
         for &params in FORMATS {
             let (_g, p, mp) = setup(Image::new(params).finish());
             let sb = sbloc(params.ufs2) as Daddr / (DEV_BSIZE as Daddr);
@@ -3009,7 +3009,7 @@ mod tests {
 
     #[test]
     fn the_largest_file_systems_pass_and_their_summaries_fit() {
-        // docs/OPENBSD_BUGS.md, 1046: newfs(8)'s arithmetic (mkfs.c:345-443) for the largest
+        // OPENBSD_BUGS, 1046: newfs(8)'s arithmetic (mkfs.c:345-443) for the largest
         // groups each block size allows (the fragments' map in the group's block with its
         // inodes'): FFS1 up to what its fields hold, FFS2 up to what malloc(9) gives in one
         // piece, past which the C panics (13,000,000 groups of 20 bytes: 104 TB of 4 KB blocks,
@@ -3064,7 +3064,7 @@ mod tests {
 
     #[test]
     fn a_crafted_super_block_is_refused_and_leaves_nothing() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         for &params in FORMATS {
             let img = Image::new(params).finish();
             let sbloc = if params.ufs2 {

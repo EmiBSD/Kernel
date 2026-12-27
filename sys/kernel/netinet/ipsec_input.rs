@@ -70,7 +70,7 @@
 //!   `m_copydata` is `panic(9)` there. No caller reaches it: `ip_deliver` drops a packet
 //!   shorter than its offset (ip_input.c:809), and every header the walk crosses to reach
 //!   that offset is 8 bytes at least, so each two-byte copy is inside the packet.
-//! - Fixed, row 710 of docs/OPENBSD_BUGS.md: the length written in the IPv6 header of an opened
+//! - Fixed, row 710 of OPENBSD_BUGS: the length written in the IPv6 header of an opened
 //!   packet counts what follows that header, extension headers included; the C leaves them
 //!   out, `len - skip`. The largest packet accepted follows: one whose payload does not fit
 //!   the 16 bits is counted in `*_toobig`.

@@ -56,9 +56,9 @@
 //!
 //! ## Deviations
 //! - [`UfsmntHold`] has no counterpart in the C: the mounts' arrays whose sizes the disk gives
-//!   take at most half of `malloc(9)`'s arena together (docs/OPENBSD_BUGS.md, row 1046).
+//!   take at most half of `malloc(9)`'s arena together (OPENBSD_BUGS, row 1046).
 //! - Nor have [`ufs_contradiction`] and [`ufs_undamaged`]: what a disk that contradicts itself
-//!   gets, where the C's ffs, ext2fs and directory code panic (docs/OPENBSD_BUGS.md, row 1070).
+//!   gets, where the C's ffs, ext2fs and directory code panic (OPENBSD_BUGS, row 1070).
 //! - `ufsmount_u` (the super-block pointer of FFS or EXT2FS): FFS's is the structure's own
 //!   since N5.5b1, a `Superblock` (`fs::ufs::ffs::fs`) set once by the kernel's `ffs_mountfs`
 //!   ([`Ufsmount::um_fs`], [`Ufsmount::set_um_fs`]), held inline as the C holds the pointer;
@@ -289,7 +289,7 @@ pub use sysdefs::base::malloc::M_UFSMNT;
 static UFSMNT_HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// The part of `M_UFSMNT` that a mount's super-block, summaries and group descriptors take,
-/// whose sizes the disk names, held for as long as they are (docs/OPENBSD_BUGS.md, row 1046).
+/// whose sizes the disk names, held for as long as they are (OPENBSD_BUGS, row 1046).
 /// `malloc(9)` lets a type hold six tenths of its arena (`kmeminit`'s `ks_limit`), and one that
 /// holds more makes the type's next request sleep until something is freed, which a mount
 /// never sees. So the mounts together take at most half of the arena, and what is left over is
@@ -352,7 +352,7 @@ pub fn vfstoufs<G: ProcGlue>(mp: &Mount<G>) -> UfsmountRef<G> {
 }
 
 /// What the file system of `ip` keeps on its disk contradicts itself, `what` says how: `EIO`,
-/// for the caller to give back what it has taken (docs/OPENBSD_BUGS.md, row 1070).
+/// for the caller to give back what it has taken (OPENBSD_BUGS, row 1070).
 ///
 /// The console is told, by the name of the file system, which takes no more changes
 /// ([`Mount::found_damage`]) and is not marked clean: neither the unmount nor `mount -u` do it,

@@ -124,7 +124,7 @@
 //! - pf's state key is linked to the pcb of a connected socket under its `so_lock`, tried when it is
 //!   free and not waited for, and only while the pcb's two ends are the datagram's ([`pf_link`]). The C links
 //!   under the net lock shared alone, which a close or a `connect(2)` holds shared too, so that a
-//!   socket could keep the key of a connection it had left (docs/OPENBSD_BUGS.md, 865).
+//!   socket could keep the key of a connection it had left (OPENBSD_BUGS, 865).
 //! - The UDP encapsulation of ESP moves the IP header over the UDP header in the first mbuf,
 //!   which `m_pullup` gives back as it was when it already holds `skip` bytes; the C's
 //!   `bcopy` writes into it whatever its storage. Here a first mbuf whose storage is
@@ -173,7 +173,7 @@
 //!   returned IP header and the UDP ports after it with their lengths checked (`icmp_input`
 //!   hands on no shorter quote). The matching socket is locked with `in_pcbsolock` under the
 //!   caller's net lock, as the C.
-//! - Fixed, docs/OPENBSD_BUGS.md row 951: `udp_ctlinput`'s path MTU branch for UDP-encapsulated
+//! - Fixed, OPENBSD_BUGS row 951: `udp_ctlinput`'s path MTU branch for UDP-encapsulated
 //!   ESP compares `uh_sport` with `htons(udpencap_port)`, then hands IPsec the
 //!   message. The C leaves the `htons` out, so on a little-endian machine it takes the branch
 //!   for another port and never for its own.
@@ -682,7 +682,7 @@ enum Ends {
 /// Under `so_lock`, while the pcb is attached and has the ends of the datagram: a close, or a
 /// `connect(2)`, unlinks the pcb first, and a link made after that would keep the old connection's
 /// key with a pcb that has no more to do with it. `connect(2)` to the same peer may choose another
-/// address of ours. The C holds the net lock shared alone, as they do (docs/OPENBSD_BUGS.md, 865).
+/// address of ours. The C holds the net lock shared alone, as they do (OPENBSD_BUGS, 865).
 ///
 /// The lock is tried when it looks free, and only then: a try of a busy one polls it a thousand
 /// times first, and one of a lock that this thread holds is a panic. The next datagram links. A pcb
@@ -1148,7 +1148,7 @@ pub fn udp_ctlinput<G: ProcGlue>(
 
 /// `udp_ctlinput`'s `#ifdef IPSEC` block, PMTU discovery for udpencap: a path MTU message
 /// whose returned datagram left from `udpencap_port` (`uh_sport`, in network order; the C
-/// compares it without `htons`, docs/OPENBSD_BUGS.md row 951) goes to
+/// compares it without `htons`, OPENBSD_BUGS row 951) goes to
 /// [`udpencap_ctlinput`] with the ICMP message `msg`, and `true` ends the control input;
 /// `false` for any other message.
 fn udpencap_pmtu(cmd: i32, uh_sport: u16, rdomain: u32, msg: &[u8], net: &NetHeld<'_>) -> bool {
@@ -2827,7 +2827,7 @@ mod tests {
 
     /// pf's state key is linked to the pcb of the datagram's connection and to no other: not
     /// once the socket has another peer or another address of ours or is closed, nor while somebody holds its lock
-    /// (docs/OPENBSD_BUGS.md, 865). The datagram never keeps the key.
+    /// (OPENBSD_BUGS, 865). The datagram never keeps the key.
     #[test]
     fn a_state_key_is_linked_to_the_datagram_s_own_connection() {
         let _turn = testpf::setup();

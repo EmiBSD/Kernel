@@ -118,7 +118,7 @@
 //! - `pf_remove_anchor` of a rule without an anchor does nothing in the C; here the caller has
 //!   one or does not call.
 //! - `anchor_relative` is 8 bits and wraps, as the C's: a name with 255 or more `../` is given
-//!   back as another, or not at all (`docs/OPENBSD_BUGS.md`).
+//!   back as another, or not at all (`OPENBSD_BUGS`).
 //! - `PF_MAIN_ANCHOR` is an item of `PF_ANCHOR_PL` where the C's is a static. The limit of
 //!   `PF_LIMIT_ANCHORS` (`pfctl -s memory`, `set limit anchors`) leaves it out, so it lets as
 //!   many anchors be as the C's; `vmstat -m`'s `pfanchor` shows it: one more item in use, and
@@ -126,9 +126,9 @@
 //! - `pf_remove_if_empty_ruleset` of an anchor that is off the trees does nothing. The end of a
 //!   rule's call of an anchor under the rule's own ruleset can take that ruleset away while
 //!   `DIOCCHANGERULE` still holds it, and it goes on to call this; the C has freed it by then
-//!   (`docs/OPENBSD_BUGS.md` 657).
+//!   (`OPENBSD_BUGS` 657).
 //! - `pf_find_or_create_ruleset` keeps the anchors it made before the component that failed,
-//!   as the C does (`docs/OPENBSD_BUGS.md`).
+//!   as the C does (`OPENBSD_BUGS`).
 
 use core::fmt;
 
@@ -981,7 +981,7 @@ mod tests {
     }
 
     /// `anchor_relative` counts in 8 bits: 254 `../` are given back, 255 make an absolute
-    /// name of the same anchor, and 256 one that is not found (`docs/OPENBSD_BUGS.md`).
+    /// name of the same anchor, and 256 one that is not found (`OPENBSD_BUGS`).
     #[test]
     fn steps_up_are_counted_in_eight_bits() {
         let _turn = setup();

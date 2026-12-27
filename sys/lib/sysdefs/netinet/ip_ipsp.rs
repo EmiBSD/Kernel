@@ -115,7 +115,7 @@
 //! - `c_abi!` cannot compare [`SockaddrEncap`] as a whole with `struct sockaddr_encap`
 //!   (`unchecked`): [`SockaddrEncapLayout`], [`SockaddrEncapSip4`] and [`SockaddrEncapSip6`]
 //!   give its offsets, and its size and alignment are asserted theirs.
-//! - `TDBF_BITS` differs from the C's string in two names (`docs/OPENBSD_BUGS.md`, 580), so it
+//! - `TDBF_BITS` differs from the C's string in two names (`OPENBSD_BUGS`, 580), so it
 //!   is `unchecked`; a test-ref test compares the rest.
 //!
 //! ## Redesign
@@ -140,7 +140,7 @@
 //!   authenticator lengths, the reserved SPIs and CPIs, the sysctl defaults and names,
 //!   `IPSP_POLICY_*`, `IPSP_IDENTITY_*`, `TDBF_*` with `TDBF_BITS`, the anti-replay window's
 //!   sizes, `enum tdb_counters`, `XF_*`, `XFT_*` and `IPSP_DF_*`. No name or value changed but
-//!   `TDBF_BITS`' two last names (`docs/OPENBSD_BUGS.md`, 580).
+//!   `TDBF_BITS`' two last names (`OPENBSD_BUGS`, 580).
 //! - N8.6c2c: [`TdbIdent`], the data of an `IPSEC_IN_DONE` or `IPSEC_OUT_DONE` packet tag, for
 //!   the kernel's IPsec input and output. LZ's three methods, two of them raw pointer copies
 //!   (`unsafe`), went with `bsd`'s own copy at N8.7: a tag's bytes are read and
@@ -890,7 +890,7 @@ pub const TDBF_IFACE: u32 = 0x400000;
 
 /// `TDBF_BITS`: the `%b` description of `tdb_flags`. The C's string gives `IFACE` the position
 /// of `TDBF_PFSYNC_SNAPPED` and does not name the latter; each flag has its own here
-/// (`docs/OPENBSD_BUGS.md`, 580).
+/// (`OPENBSD_BUGS`, 580).
 pub const TDBF_BITS: &[u8] = b"\x10\x01UNIQUE\x02TIMER\x03BYTES\x04ALLOCATIONS\
 \x05INVALID\x06FIRSTUSE\x07DELETED\x08SOFT_TIMER\
 \x09SOFT_BYTES\x0aSOFT_ALLOCATIONS\x0bSOFT_FIRSTUSE\x0cPFS\

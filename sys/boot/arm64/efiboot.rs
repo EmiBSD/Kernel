@@ -120,7 +120,7 @@
 //! - [`ttydev`] reads a console name's unit digits in order: `set tty com12` at the boot
 //!   prompt selects unit 12, the unit `ttyname` prints back. The C (efiboot.c:929-930)
 //!   reads them from the end, so on OpenBSD `com12` is unit 21 and `com10` unit 1 (a unit of
-//!   one digit is the same on both). docs/OPENBSD_BUGS.md, row 1, the user's decision of
+//!   one digit is the same on both). OPENBSD_BUGS, row 1, the user's decision of
 //!   2026-12-11; amd64's `dev_i386.rs` keeps the C's reading until N10 (decision 44).
 //!
 //! ## Redesign
@@ -1333,7 +1333,7 @@ pub fn ttydev(name: &[u8]) -> Dev {
         return NODEV;
     }
     let (prefix, num) = name.split_at(name.len() - digits);
-    // Not in the C (docs/OPENBSD_BUGS.md, row 1): the digits are read in order, as
+    // Not in the C (OPENBSD_BUGS, row 1): the digits are read in order, as
     // `ttyname` writes them; the C reads them from the end ("com12" is unit 21).
     let unit = num.iter().fold(0u32, |u, &c| {
         u.wrapping_mul(10).wrapping_add(u32::from(c - b'0'))

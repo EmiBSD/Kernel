@@ -63,7 +63,7 @@
 //!
 //! ## Deviations
 //! - `ums_enable` undoes `hidms_enable` when `uhidev_open` fails (a slip of the C, fixed
-//!   since 2026-12-10, docs/OPENBSD_BUGS.md row 3): `ums.c`'s `ums_enable` marks the mouse
+//!   since 2026-12-10, OPENBSD_BUGS row 3): `ums.c`'s `ums_enable` marks the mouse
 //!   in use before it opens the interrupt pipe and returns the open's error without
 //!   clearing it, so after one failed open every later direct `open(2)` of its
 //!   `/dev/wsmouseN` got `EBUSY`, until a close of the `wsmux` it sits on cleared the flag

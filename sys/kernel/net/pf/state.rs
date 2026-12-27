@@ -78,7 +78,7 @@
 //!   references whenever its first compare-and-swap wins, the second even when its second
 //!   compare-and-swap loses: two CPUs linking the same pair from both directions at once
 //!   (forwarded traffic) take four for two slots, and `pf_state_key_unlink_reverse` gives
-//!   back two, so both keys leak (`pf.c:8920-8944`; `docs/OPENBSD_BUGS.md`, fixed here). A
+//!   back two, so both keys leak (`pf.c:8920-8944`; `OPENBSD_BUGS`, fixed here). A
 //!   key that is its own reverse holds one handle in its one slot, where the C takes two and
 //!   gives back two.
 //! - A collision whose existing state has no stack key yet (its own `pf_state_insert` under
@@ -88,9 +88,9 @@
 //!   until it is established or closed, or over, once ([`PfState::count_half_open`],
 //!   [`PfState::uncount_half_open`], [`PfState::end_half_open`]). The C counts it
 //!   before the steps that may fail, never counts an image in, and takes out by the creator
-//!   alone (`docs/OPENBSD_BUGS.md` 908, 930).
+//!   alone (`OPENBSD_BUGS` 908, 930).
 //! - `pf_state_insert` gives its caller no key back: it reads the state's. The C gives back a
-//!   stack key that it freed when the table had an equal one (`docs/OPENBSD_BUGS.md` 943).
+//!   stack key that it freed when the table had an equal one (`OPENBSD_BUGS` 943).
 //!
 //! ## Redesign
 //! - The references are the indices' own: the state list and the key tree each hold one
@@ -942,7 +942,7 @@ pub(crate) enum PfKeyFree {
 /// Whether a new state can have the translated key `key`. It cannot when an answer by it, which
 /// goes the way `dir`, belongs to another state (`pf_find_state`): one that has the key on the
 /// side such a packet comes to, or, of the answers that come in, one of `af-to` that has it on
-/// either; the C's search asks for the first alone (`docs/OPENBSD_BUGS.md` 958). Nor when the
+/// either; the C's search asks for the first alone (`OPENBSD_BUGS` 958). Nor when the
 /// insertion would refuse a state of the direction `way` and of each interface of `kifs`: the
 /// one the state will be of, the two it may be of, or none to ask nothing of the insertion.
 /// Under the state lock held either way (`w`).
@@ -1805,7 +1805,7 @@ mod tests {
 
     /// A TCP state counts in `states_halfopen` while it is in the table and half open,
     /// whoever made it and whatever this system's id was or is; each way out takes it once
-    /// (`docs/OPENBSD_BUGS.md` 908, 930).
+    /// (`OPENBSD_BUGS` 908, 930).
     #[test]
     fn a_half_open_state_counts_once_in_and_once_out() {
         use crate::net::pf::purge::teststate::{end_all, insert, remove, state};

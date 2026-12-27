@@ -182,18 +182,18 @@
 //! - `scsi_activate_link` passes a link's NULL device on to `config_deactivate` or
 //!   `config_suspend` when its driver has not attached yet (the window between
 //!   `scsi_add_link` and `config_attach` in `scsi_probe_link`, where a TEST UNIT READY may
-//!   sleep): here such a link is marked dying and nothing else is done (docs/OPENBSD_BUGS.md).
+//!   sleep): here such a link is marked dying and nothing else is done (OPENBSD_BUGS).
 //! - `scsi_get_target_luns` reads as many entries as the device's REPORT LUNS length claims,
-//!   past the 256 its buffer holds: here the count is bounded by them (docs/OPENBSD_BUGS.md).
+//!   past the 256 its buffer holds: here the count is bounded by them (OPENBSD_BUGS).
 //! - `scsi_plug` keeps the bus's softc as a raw pointer: a bus detached between
 //!   `scsi_req_probe`/`scsi_req_detach` and the task is used after its free. Here the item
 //!   holds a counted handle and the task does nothing for a bus that is no longer its unit's
-//!   (docs/OPENBSD_BUGS.md). The item lives until the task has run, where the C puts it
+//!   (OPENBSD_BUGS). The item lives until the task has run, where the C puts it
 //!   back before the call; the pool ("scsiplug", IPL_BIO) is made by the first `scsibus`
 //!   attach, after `scsi_init`, as the C's.
 //! - `scsi_devid_pg80` passes `devid_alloc` the identifier's length as a `u_int8_t`: a serial
 //!   page longer than 231 bytes gives a truncated identifier. Kept as the C (the identifier
-//!   reaches dmesg and the disk's identity; docs/OPENBSD_BUGS.md).
+//!   reaches dmesg and the disk's identity; OPENBSD_BUGS).
 //! - The INQUIRY of LUN 1 of a USB device (`scsi_probe_link`) goes through a scratch link of
 //!   LUN 1 sharing the link's pool, flags, quirks and openings, where the C sets the link's
 //!   own `lun` to 1 and back (a link's LUN is fixed here). The adapter's `scsi_cmd` so sees

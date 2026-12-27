@@ -113,17 +113,17 @@
 //!   reads it (`sigcode_va`, `sigcode_sz`), and it writes the same bytes from the kernel's own
 //!   code ([`sigcode_image`]).
 //! - `ep_taddr` is 0 for a program without an executable segment; the C reads it from the
-//!   stack uninitialised (docs/OPENBSD_BUGS.md 643).
+//!   stack uninitialised (OPENBSD_BUGS 643).
 //! - A set-id exec builds the new credentials as a value and places a copy where the C edits
 //!   a fresh `crcopy` in place; the ids that result are the C's.
 //! - An exec works with the credentials its process has once its other threads have stopped
 //!   ([`ExecTurn::take`]). The C's are those its thread cached when the system call started,
 //!   before it waited for the kernel lock: a sibling's `setuid(2)` meanwhile is undone, and
-//!   the new program has the privilege back (docs/OPENBSD_BUGS.md 1027). A `seteuid(0)` back
+//!   the new program has the privilege back (OPENBSD_BUGS 1027). A `seteuid(0)` back
 //!   to the saved uid that returns meanwhile counts too, as if the exec had come after it.
 //! - The promises that hold an exec are taken again at that same point. The C asks those of
 //!   when the system call started: after a sibling's `pledge(2)` without "exec" the exec goes
-//!   on, and the new program has no promises at all (docs/OPENBSD_BUGS.md 1044). Refused
+//!   on, and the new program has no promises at all (OPENBSD_BUGS 1044). Refused
 //!   there, the exec ends as the C's does when the call starts: its other threads stay stopped.
 //! - Closed (LZ's): a set-id program started with descriptor 0, 1 or 2 closed gets `/dev/null`
 //!   there; LZ had no `getnulldev` and killed it.
@@ -2294,7 +2294,7 @@ mod tests {
         assert_eq!(ids(fx.p), (5, 100, 5, 100));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1027, fixed: a sibling's `setresuid(2)` that lands while the exec
+    /// `OPENBSD_BUGS` 1027, fixed: a sibling's `setresuid(2)` that lands while the exec
     /// waits is the new program's, and `PS_SUGID` goes as for any other program; the process
     /// is counted for the user its exit takes it from. The C's program has the old ids back.
     #[test]
@@ -2347,7 +2347,7 @@ mod tests {
         assert!(!p.cred_stale());
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1044, fixed: a sibling's `pledge(2)` without "exec" that lands
+    /// `OPENBSD_BUGS` 1044, fixed: a sibling's `pledge(2)` without "exec" that lands
     /// while the exec waits ends it as one that came first: `SIGABRT`, or `ENOSYS` in "error"
     /// mode. The C looks the file up and runs it, with no promises left. With the promises
     /// unchanged, or none, the exec goes on to the file, which is not there.

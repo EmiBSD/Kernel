@@ -157,7 +157,7 @@ $ ls -1a
 
 ## coreids
 # Two answers about the core of a process whose ids differ that are bugs of OpenBSD's C and fixed
-# here (docs/OPENBSD_BUGS.md, rows 806 and 807; decision 69), a step each, so that their
+# here (OPENBSD_BUGS, rows 806 and 807; decision 69), a step each, so that their
 # differences (expected.toml) hide neither one another nor anything of `core`, which compares the
 # rest of the same two processes: whether a core under /var/crash has its process's effective
 # ids, and whether a process that is root by its effective id alone, under kern.nosuidcoredump
@@ -185,7 +185,7 @@ $ sysctl kern.nosuidcoredump; ls -1a
 # that sleeps in recvmsg(2) while its process pledges for the first time, not to receive a
 # file or without a promise about paths, and its control, a thread that calls it after.
 # `pledgeold` is that thread when the process promised what it does, or "error": OpenBSD kills
-# it, EmiBSD goes by the promises (expected.toml; docs/OPENBSD_BUGS.md, 1000). "video", "drm",
+# it, EmiBSD goes by the promises (expected.toml; OPENBSD_BUGS, 1000). "video", "drm",
 # "audio" and "vmm" have no device here; "pf" and /dev/ptm are `pledgedev`'s. mkfifo(2) with
 # "dpath" is a step of its own (expected.toml: no fifofs). A set of its own at the end, so no
 # step id of expected.toml moves.

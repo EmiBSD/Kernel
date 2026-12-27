@@ -116,7 +116,7 @@
 //! ## Deviations
 //! - An update of a state that is not here is looked at as an insert is before it is inserted;
 //!   the C lets a direction and an address family by that it refuses in an insert
-//!   (docs/OPENBSD_BUGS.md, row 767).
+//!   (OPENBSD_BUGS, row 767).
 //! - The states a compressed update speaks of that are not here are asked for in one packet,
 //!   which is there from the first of them that an mbuf is found for: those before it are lost,
 //!   each counted once, and those after it are asked for. In the C a later lack of an mbuf
@@ -1647,7 +1647,7 @@ mod tests {
     }
 
     /// A half open state counts in `states_halfopen` until a peer says that it is established
-    /// or closed, and its end here takes nothing more (docs/OPENBSD_BUGS.md, row 908).
+    /// or closed, and its end here takes nothing more (OPENBSD_BUGS, row 908).
     #[test]
     fn a_half_open_state_that_a_peer_completes_counts_no_more() {
         let open = || PF_STATUS.states_halfopen.load(Ordering::Relaxed);

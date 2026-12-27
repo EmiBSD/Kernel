@@ -52,7 +52,7 @@
 //! - A slot number the controller reports past `sc_ncmds` (`CMD.CCS` on a task file error,
 //!   and on the ATI IPMS quirk) and an NCQ log page's tag past it fail every active command
 //!   (the C's own `failall`) where the C indexes past `ap_ccbs` (bugs 384 and 385,
-//!   docs/OPENBSD_BUGS.md; LZ panicked).
+//!   OPENBSD_BUGS; LZ panicked).
 //! - `ahci_port_alloc` makes the port's record last, so a failed allocation of it is told
 //!   after the DMA memory's, not before.
 //! - The functions that return the C's 0/1 or an errno return `Result<(), Errno>` (`EIO` for
@@ -71,14 +71,14 @@
 //! - `ahci_port_intr`, after an error on a port multiplier port, reports "unable to
 //!   softreset" and port-resets the port when its soft reset failed, and goes on when it
 //!   succeeded, where the C tests for success and does the opposite (bug 387,
-//!   docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
+//!   OPENBSD_BUGS; the user's answer of 2026-12-19).
 //! - That recovery sets the commands out (`ap_active`, `ap_active_cnt`, `ap_sactive`) and
 //!   the pending list aside while the port multiplier port's soft and port resets run, as
 //!   `ahci_get_err_ccb` does for the port's own resets, and brings them back after; the C
 //!   leaves them counted out, so the resets' first poll completes the errored command and
 //!   any other out as successes, no data moved, on every path, and its
 //!   `KASSERT(state == ATA_S_ONCHIP)` panics a `DIAGNOSTIC` kernel when the recovery goes on
-//!   (bug 459, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). Here the errored
+//!   (bug 459, OPENBSD_BUGS; the user's answer of 2026-12-19). Here the errored
 //!   command comes back as an error (`EIO`) on every path, the giving up included, also when
 //!   the controller named neither its slot in `CMD.CCS` nor its CI bit (marked before the
 //!   fatal end, whose `ci_saved & active` misses it); the other command out runs again where
@@ -89,7 +89,7 @@
 //!   clears it when ST goes from 1 to 0). The C re-issues only the commands out before the
 //!   error and never restarts a port that gave up, so on a controller that drops such a write
 //!   the command does not run until its timeout, whose last poll completes it as a success
-//!   (bug 460, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). Here, per controller
+//!   (bug 460, OPENBSD_BUGS; the user's answer of 2026-12-19). Here, per controller
 //!   kind: one that dropped the write (its CI bit reads 0 while ST is still clear) gets the
 //!   command written again after the restart, as `ahci_ata_cmd_timeout` re-issues what its
 //!   reset aborted (a queued one with its SACT bit); one that kept it (the bit reads 1) runs
@@ -101,13 +101,13 @@
 //! - The port's own give-up after an error whose slot the controller named neither in
 //!   `CMD.CCS` nor in CI fails the errored command (`EIO`), which the C completes as a
 //!   success (its fatal end's `ci_saved & active` misses it): marked before the fatal end,
-//!   as the port multiplier port's give-up does (bug 461, docs/OPENBSD_BUGS.md; the user's
+//!   as the port multiplier port's give-up does (bug 461, OPENBSD_BUGS; the user's
 //!   answer of 2026-12-19).
 //! - A fail-all that is not fatal restarts the port, as the IFS path's does: the C's exit
 //!   before the error path's stop (`CMD.CCS` naming a slot whose CI bit is clear with two
 //!   standard commands out) leaves the port stopped, so the commands its failures start and
 //!   every later one wait for their timeouts; here they run, and so after bug 384's slot
-//!   checks (bug 462, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19).
+//!   checks (bug 462, OPENBSD_BUGS; the user's answer of 2026-12-19).
 //! - The port multiplier support is `kernel::dev::ic::ahci_pmp` (its own deviations there).
 //!
 //! ## Redesign

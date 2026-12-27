@@ -73,7 +73,7 @@
 //! - `RASOPS_CLIPPING` is on: every operation clips its arguments to the screen with the C's
 //!   own formulas (computed in 64 bits), as the [`WsEmulOps`] contract asks, the virtual
 //!   screens' and the write-only console's too, which the C never clips
-//!   (`docs/OPENBSD_BUGS.md` 84 to 86); `rasops_do_cursor` checks the cursor's cell again
+//!   (`OPENBSD_BUGS` 84 to 86); `rasops_do_cursor` checks the cursor's cell again
 //!   where it draws it, since a racing `rasops_cursor` may have stored another since its
 //!   caller checked (row 84). `DEBUG`'s alignment checks stay off, as in the C.
 //! - The rotated operations: the underline is a whole pixel at every depth, the bits of its
@@ -1597,7 +1597,7 @@ pub fn rasops_eraserows(ri: &RasopsInfo, row: i32, num: i32, attr: u32) -> Resul
     let r = if num == rows && ri.ri_flg.load(Relaxed) & RI_FULLCLEAR != 0 && deep {
         // Every line from its first byte, as many bytes as the C's words (`stride & ~3`),
         // the padding too, its pixels in step with the cells': `RI_CENTER` may put
-        // `ri_bits` on a byte that is not a pixel's first (docs/OPENBSD_BUGS.md 108).
+        // `ri_bits` on a byte that is not a pixel's first (OPENBSD_BUGS 108).
         phase = (3 - ri.ri_bits.load(Relaxed) % stride.max(1) % 3) % 3;
         FbRows {
             off: 0,
@@ -4144,10 +4144,10 @@ pub(crate) mod tests {
     /// (`parity_digest`; recorded from `bsd`'s side at the merge of N7.9ac3, ce332969, by
     /// `rasops_parity_every_depth` run alone, which passed, so the two sides agreed at every
     /// step, and whose kernel side folded to the same 14 digests; in the full suite it failed
-    /// at 15 bits, `bsd`'s shared stamp, docs/OPENBSD_BUGS.md 104, left 565 by its 16-bit
+    /// at 15 bits, `bsd`'s shared stamp, OPENBSD_BUGS 104, left 565 by its 16-bit
     /// tests). The
     /// script keeps off the C bugs this module fixes, as `rasops_parity` did
-    /// (docs/OPENBSD_BUGS.md 97, 106, 107: no right-to-left overlapping column copy at 1 bit,
+    /// (OPENBSD_BUGS 97, 106, 107: no right-to-left overlapping column copy at 1 bit,
     /// no underline at 24 bits, only greys erased there; 84 and 81: no argument off the
     /// screen, no character outside the font; no rotation).
     #[test]

@@ -69,20 +69,20 @@
 //!   does.
 //! - `pool_put(&namei_pool, cnp->cn_pnbuf)` is [`pnbuf_free`].
 //! - The times of what was changed before a file system was found damaged are still set, a
-//!   read's no more (`Mount::is_damaged`; docs/OPENBSD_BUGS.md, row 1070). A name or a
+//!   read's no more (`Mount::is_damaged`; OPENBSD_BUGS, row 1070). A name or a
 //!   directory does not go from an inode that has no link to lose (`ufs_has_links`).
 //! - A size asked of a symbolic link is `EINVAL` ([`ufs_setattr`]): only an NFS client asks it,
-//!   and the C truncates the link, or panics (docs/OPENBSD_BUGS.md, row 1282).
+//!   and the C truncates the link, or panics (OPENBSD_BUGS, row 1282).
 //! - Credentials that the C dereferences (`cred->cr_uid`) go through [`ucred`], which panics
 //!   on `NOCRED`/`FSCRED`, where the C would follow a bad pointer.
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_rmdir` is under feature `ufs_dirhash`.
 //! - `ufs_print`'s body is compiled under feature `debug` or `diagnostic`, as `VOP_PRINT`
 //!   calls it only then.
 //! - `ufs_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
-//!   (docs/OPENBSD_BUGS.md, row 998): the C trusts its callers, and reads its block pointers
+//!   (OPENBSD_BUGS, row 998): the C trusts its callers, and reads its block pointers
 //!   before their array for the one that does not check, the NFS server.
 //! - [`ufs_rename`] is safe against other threads, where the C's is not
-//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1030, 1058). The C locks the source
+//!   (OPENBSD_BUGS, rows 1016, 1017, 1019, 1020, 1030, 1058). The C locks the source
 //!   with the target locked, uses what `namei` found before it slept, and reads the `..`
 //!   entries above the target with nothing to keep them still; so another process's timing
 //!   hangs the machine, panics it ("lost dir entry") or takes a directory off the tree. Here:
@@ -113,7 +113,7 @@
 //!   the C (row 1031).
 //! - A directory that a rename moves or replaces is purged from the name cache itself, not only
 //!   the one it leaves, and with both locked: a lookup of its `..` that waits for the second sees
-//!   it by the new `v_id` (`lookup_parent`; docs/OPENBSD_BUGS.md, row 1060).
+//!   it by the new `v_id` (`lookup_parent`; OPENBSD_BUGS, row 1060).
 //! - `rmdir("d/..")` is `ENOTEMPTY` by its name: the lookup let `d` go to lock its parent
 //!   (row 1032), so by now the parent may be below `d` and empty, and the entry the lookup found
 //!   is no longer there. The C, which holds `d`, always finds it in the parent.
@@ -660,7 +660,7 @@ fn ufs_setattr_at<G: ProcGlue>(
         match vp.vtype() {
             VDIR => return Err(Errno::EISDIR),
             VLNK | VREG if rdonly(vp) => return Err(Errno::EROFS),
-            // Not in the C (docs/OPENBSD_BUGS.md, row 1282).
+            // Not in the C (OPENBSD_BUGS, row 1282).
             VLNK => return Err(Errno::EINVAL),
             _ => {}
         }
@@ -2781,7 +2781,7 @@ mod tests {
 
     #[test]
     fn a_name_that_is_written_is_no_error_when_its_directory_is_not_cut() {
-        // docs/OPENBSD_BUGS.md, 1285.
+        // OPENBSD_BUGS, 1285.
         use crate::fs::testfs::races;
         use crate::fs::ufs::ffs::testffs::{self, newfs};
         for call in races::CUTS {

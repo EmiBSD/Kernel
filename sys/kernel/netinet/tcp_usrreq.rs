@@ -116,7 +116,7 @@
 //!   `in_pcbdetach` clears `so_pcb` (C `in_pcb.c:591`), so the request finds no pcb and
 //!   answers the C's own `ECONNRESET` first.
 //! - `tcp_update_sndspace` and `tcp_update_rcvspace` treat a user past three quarters of their
-//!   share of the mbufs as low memory (`Sockbuf::low_on_memory`; docs/OPENBSD_BUGS.md, row 1014):
+//!   share of the mbufs as low memory (`Sockbuf::low_on_memory`; OPENBSD_BUGS, row 1014):
 //!   automatic scaling gives way before `sosend` refuses.
 //! - `INET6` is configured: the `PF_INET6` attach, `ip6_ctloutput`, the IPv6 checks of
 //!   `tcp_connect` and `tcp_ident`'s `AF_INET6` case. `TCP_ECN` and `TCP_SIGNATURE` are
@@ -1137,7 +1137,7 @@ pub fn tcp_dodisconnect<'a, 'w, G: ProcGlue>(tp: Tp<'a, 'w, G>) -> TpOrClosed<'a
         soisdisconnecting(so);
         so.so_rcv.lock().sbflush();
         // From here a peer that acknowledges nothing new is waited for only so long
-        // (`tcp_left_behind`, docs/OPENBSD_BUGS.md, 1067): no TCP_INFO reads this any more.
+        // (`tcp_left_behind`, OPENBSD_BUGS, 1067): no TCP_INFO reads this any more.
         tp.st.t_rcvacktime = tcp_now();
         match tcp_usrclosed(tp) {
             TpOrClosed::Open(mut tp) => {
@@ -2644,7 +2644,7 @@ mod tests {
         });
         locked(&so, |w| tcp_shutdown(&so, w)).expect("shutdown");
         assert!(so.has_state(crate::net::sockbuf::SS_ISDISCONNECTED));
-        // For as long as its callout then waits (docs/OPENBSD_BUGS.md, 1042).
+        // For as long as its callout then waits (OPENBSD_BUGS, 1042).
         let left = testtcp::timer_msecs(&inp, TCPT_2MSL).expect("the timer");
         assert!((599_000..=601_000).contains(&left), "{left} ms");
         testtcp::close(so, inp);

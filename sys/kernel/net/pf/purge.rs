@@ -69,7 +69,7 @@
 //! - `pf_purge_expired_states` counts every state it looked at. The C does not count the one it
 //!   stopped at, so with one state and `set timeout interval 1` its scan of one state answers 0,
 //!   and `pf_purge_states`, which has one left to scan, runs again at once, for ever
-//!   (`docs/OPENBSD_BUGS.md` 653).
+//!   (`OPENBSD_BUGS` 653).
 //!
 //! ## Redesign
 //! - The states a call collects are an array of counted handles of its own, as long as the
@@ -888,7 +888,7 @@ mod tests {
     }
 
     /// A state counts in `states_halfopen` no more once it is removed, whatever a peer's update
-    /// that had found it writes in it meanwhile (`docs/OPENBSD_BUGS.md` 908).
+    /// that had found it writes in it meanwhile (`OPENBSD_BUGS` 908).
     #[test]
     fn a_removed_state_is_half_open_no_more() {
         const SYN: u8 = TCPS_SYN_SENT as u8;
@@ -1080,7 +1080,7 @@ mod tests {
     }
 
     /// A second looks at `1/interval` of the states; with none, or its share done, the next
-    /// second comes, and one state is done in one call (`docs/OPENBSD_BUGS.md` 653).
+    /// second comes, and one state is done in one call (`OPENBSD_BUGS` 653).
     #[test]
     fn the_purge_runs_every_second() {
         let _t = setup();

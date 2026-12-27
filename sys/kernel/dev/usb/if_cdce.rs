@@ -77,7 +77,7 @@
 //!   `bpf_mtap` as the C does.
 //! - The MAC address string is read into a zeroed descriptor: digits past the length the
 //!   device sent read as 0 (the C reads them from an uninitialised stack descriptor;
-//!   docs/OPENBSD_BUGS.md row 225, F3).
+//!   OPENBSD_BUGS row 225, F3).
 //! - `cdce_encap` stops a frame longer than the transfer buffer (`CDCE_BUFSZ`, the CRC
 //!   included) at the buffer's end; the C overruns it (the interface's MTU keeps the frame
 //!   within 1514 bytes, so this never happens; row 226).

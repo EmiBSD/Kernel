@@ -68,7 +68,7 @@
 //!   at every fault on the stack to find that it has not. And a fault made with a vnode's
 //!   lock held ([`FaultWait::BackOut`]) does not wait there for a map that msync(2) or
 //!   mlock(2) of the same process has made busy: they may be waiting for that vnode
-//!   (docs/OPENBSD_BUGS.md, row 1064).
+//!   (OPENBSD_BUGS, row 1064).
 //!
 //! ## Redesign
 //! - The functions take the thread (`&Thread<G>`, the C's `struct proc *p`) and its address
@@ -81,13 +81,13 @@
 //!   taken from. The C walks twice with no lock: once to count, so that `setup` can size an
 //!   array, once to fill it, and it takes a reference to each shared amap in between so that
 //!   the second pass counts as the first. The two can disagree all the same
-//!   (docs/OPENBSD_BUGS.md, rows 800 and 801). Here the caller's array grows and the count is
+//!   (OPENBSD_BUGS, rows 800 and 801). Here the caller's array grows and the count is
 //!   the return value: there is no second count to believe and no reference to give back.
 //! - What the walk needs of an entry is read once into a [`Seg`], for the C's three users of
 //!   it.
 //! - The walk of an amap goes from one chunk with pages to the next (`amap_next_used`): the C
 //!   looks up every slot, thirty-two at a time, so a large mapping that is nearly empty cost
-//!   its size and not what it holds (docs/OPENBSD_BUGS.md, row 1040). The ranges are the same.
+//!   its size and not what it holds (OPENBSD_BUGS, row 1040). The ranges are the same.
 //! - `sys_obreak`'s failure goes to the process's controlling terminal with `uprintf`
 //!   (`kernel::tty::uprintf` of the thread's process, under the kernel lock `break` runs
 //!   with), as in the C (LZ printed it on the console: no `uprintf`).

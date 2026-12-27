@@ -55,7 +55,7 @@
 //! - `AES_GMAC_Setkey` returns `Result<(), Errno>` (`EINVAL` for an AES key of a size other
 //!   than 16, 24 or 32 bytes) where the C returns `void` and ignores `AES_Setkey`'s result.
 //!   The arguments are slices for pointer-and-length pairs.
-//! - What the C leaves on the stack is wiped, once per `update` (`docs/OPENBSD_BUGS.md` row
+//! - What the C leaves on the stack is wiped, once per `update` (`OPENBSD_BUGS` row
 //!   663): `ghash_gfmul`'s `v`, which ends as the subkey `H` times a constant, and its `z`,
 //!   the product. They are the caller's, `update_mi`'s, so a message wipes them once and not
 //!   once per block; `aes.rs` wipes what the AES block function works on.

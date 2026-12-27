@@ -59,7 +59,7 @@
 //! - `NPF` (pf(4)) and `IPSEC` are configured: `pf_test(AF_INET6, PF_FWD, ..)` is
 //!   `kernel::net::pf`'s (`pf_test_net`, N8.7).
 //! - The `IPV6_FORWARDING_IPSEC` check frees the packet before `goto senderr`; the C leaves it
-//!   allocated there (a leak; docs/OPENBSD_BUGS.md, 962).
+//!   allocated there (a leak; OPENBSD_BUGS, 962).
 //! - `ip6_output_ipsec_lookup`'s errors (`SpdError::Drop` is the C's `-EINVAL`, silently
 //!   drop) all lead to `freecopy`, as the C's `error` is not read after it.
 //!
@@ -675,7 +675,7 @@ mod tests {
     }
 
     /// Where only what IPsec brought is forwarded, a packet in clear is answered, and freed, which
-    /// the C forgets (docs/OPENBSD_BUGS.md, 962): one whose copy is on the stack, and one whose
+    /// the C forgets (OPENBSD_BUGS, 962): one whose copy is on the stack, and one whose
     /// copy shares its cluster.
     #[test]
     fn a_packet_in_clear_is_refused_and_freed_where_ipsec_alone_is_forwarded() {

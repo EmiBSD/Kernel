@@ -50,7 +50,7 @@
 //!   `apm0 at mainbus?`) is reported, as in LZ: `apm(4)` and `acpi_apm.c` are not ported.
 //! - `pwr_action` is the constant 1, as in LZ (nothing on arm64 writes it).
 //! - A node without `reg` ends the attach after its line (`acpi_fdt_attach`, as LZ's
-//!   port): the C reads `fa_reg[0]` without looking at `fa_nreg` (`docs/OPENBSD_BUGS.md`
+//!   port): the C reads `fa_reg[0]` without looking at `fa_nreg` (`OPENBSD_BUGS`
 //!   row 440).
 //!
 //! ## Redesign
@@ -173,7 +173,7 @@ pub fn acpi_fdt_attach<G: ProcGlue>(dev: &DevRef, node: &AcpiFdt, fa: &FdtArgs) 
     // The node is new and this is its one attach: the cell is empty.
     let _ = node.sc.set(sc);
 
-    // No `reg`: nothing to read the RSDP from (docs/OPENBSD_BUGS.md row 440).
+    // No `reg`: nothing to read the RSDP from (OPENBSD_BUGS row 440).
     let Some(reg) = fa.reg().first() else {
         return;
     };

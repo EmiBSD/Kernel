@@ -58,7 +58,7 @@
 //!   per-round constants and shifts as tables read by a loop, where the C writes sixty-four
 //!   `MD5STEP` lines. The words are always read little-endian (the C copies on little-endian
 //!   machines and assembles bytes otherwise).
-//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): the block's
+//! - What the C leaves on the stack is wiped (`OPENBSD_BUGS` row 664): the block's
 //!   words (`MD5Transform`'s `in`), which for the first block of an HMAC are the padded key.
 //!   They are one array for all the blocks of an `update`, which wipes it at its end.
 //!

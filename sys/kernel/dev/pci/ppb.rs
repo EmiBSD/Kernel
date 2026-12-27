@@ -76,7 +76,7 @@
 //!   into one (`PciArgs::with_pin`); the C writes the parent's, which nothing reads after the
 //!   attach (LZ's).
 //! - `ppb_hotplug_insert` returns when the bus behind the bridge did not attach (`sc_psc`
-//!   NULL), where the C dereferences it (LZ's port; docs/OPENBSD_BUGS.md, row 91).
+//!   NULL), where the C dereferences it (LZ's port; OPENBSD_BUGS, row 91).
 //! - An extent the attach cannot make (its name's `malloc` or `extent_create` failing, both
 //!   `M_NOWAIT`) leaves the window without one, where the C passes the NULL extent to
 //!   `extent_free` (LZ's port; row 92).
@@ -676,7 +676,7 @@ pub fn ppbdetach(dev: &DevRef, sc: &Ppb, flags: i32) -> Result<(), Errno> {
     // returns first), so nothing queues the slot's tasks any more.
     ppb_intr_disestablish(sc);
 
-    // The slot's work, stopped and waited for (U87, docs/OPENBSD_BUGS.md row 90): with the
+    // The slot's work, stopped and waited for (U87, OPENBSD_BUGS row 90): with the
     // interrupt gone only the insert task arms the timeout and only the timeout queues the
     // rescan, so each is stopped after what feeds it.
     if let Some(slot) = sc.slot.get() {
@@ -871,7 +871,7 @@ pub fn ppbactivate(dev: &DevRef, sc: &Ppb, act: i32) -> Result<(), Errno> {
 /// The I/O base and limit register (`PPB_REG_IOSTATUS`) for a window, keeping the status in
 /// the upper half of `blr`: bits 15:12 of the limit in the limit byte, bits 15:12 of the base
 /// in the base byte; the upper halves go to `PPB_REG_IO_HI` ([`ppb_io_hi`]). The C shifts the
-/// base unmasked (docs/OPENBSD_BUGS.md row 94): fixed here.
+/// base unmasked (OPENBSD_BUGS row 94): fixed here.
 const fn ppb_iostatus(blr: Pcireg, iobase: u64, iolimit: u64) -> Pcireg {
     (blr & 0xffff_0000)
         | (iolimit as Pcireg & PPB_IO_MASK)

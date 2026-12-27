@@ -158,7 +158,7 @@
 //!   libkern's `u_int` functions, `imin` and `imax` the `int` ones).
 //! - While the socket's user is over their share of the mbuf memory the receive window is 0, as
 //!   for a full buffer, or three segments if the buffer is empty ([`tcp_rcv_little`];
-//!   docs/OPENBSD_BUGS.md, row 1014). Data within the window already offered is still taken,
+//!   OPENBSD_BUGS, row 1014). Data within the window already offered is still taken,
 //!   up to a quarter past the share (`Sockbuf::past_ceiling`): what thousands of connections
 //!   were offered together is more than all the mbufs. From there a reader with nothing to read
 //!   gets one cluster of the data in sequence, copied into it, and the rest of what arrives is
@@ -171,7 +171,7 @@
 //! - A segment cut at the end of the window loses its FIN in the header's copy too
 //!   ([`TcpInputState::clear_flags`]): the C clears it in `tiflags` alone, and the data's step
 //!   reads it again from the header, so the end of the file came with the bytes before it
-//!   missing (`docs/OPENBSD_BUGS.md`, 1066).
+//!   missing (`OPENBSD_BUGS`, 1066).
 //!
 //! ## Redesign
 //! - N6.6a3: these functions are the kernel's, over the kernel's control block
@@ -554,7 +554,7 @@ fn tcp_setup_ack<G: ProcGlue>(tp: &mut Tp<'_, '_, G>, tiflags: u8, m: Option<&Mb
 }
 
 /// What is left of the segment `s` for a user a quarter past their share of the mbuf memory
-/// (`Sockbuf::past_ceiling`; docs/OPENBSD_BUGS.md, row 1014): of data in sequence, one cluster
+/// (`Sockbuf::past_ceiling`; OPENBSD_BUGS, row 1014): of data in sequence, one cluster
 /// for a reader with nothing to read, in a cluster of its own whatever it came in; of anything
 /// else, nothing, and none waits for a hole to be filled. A connection that waits for accept(2)
 /// has no reader (`SS_NOFDREF`: no file) and takes nothing: no limit on open files bounds how many
@@ -5816,7 +5816,7 @@ mod tests {
 
     #[test]
     fn a_fin_past_the_window_waits_for_the_bytes_before_it() {
-        // docs/OPENBSD_BUGS.md, 1066: 14 bytes and the FIN into a window of ten, in sequence and
+        // OPENBSD_BUGS, 1066: 14 bytes and the FIN into a window of ten, in sequence and
         // through the reassembly queue (FIN_WAIT_2, whose data takes that way).
         let (_g, _p) = testtcp::setup();
         for (name, n, state, end) in [
@@ -5849,7 +5849,7 @@ mod tests {
 
     #[test]
     fn a_fin_with_a_syn_ack_past_the_window_waits_too() {
-        // The other trim of docs/OPENBSD_BUGS.md, 1066: a SYN-ACK that brings data.
+        // The other trim of OPENBSD_BUGS, 1066: a SYN-ACK that brings data.
         let (_g, _p) = testtcp::setup();
         let n = 133;
         let (so, inp, _d) = estab(b"tif2", n);
@@ -6013,7 +6013,7 @@ mod tests {
 
     #[test]
     fn a_closed_connection_waits_for_the_peer_s_fin_as_long_as_its_timer_says() {
-        // docs/OPENBSD_BUGS.md, 1042: the wait is 8 times keepintvl, whatever keepidle is.
+        // OPENBSD_BUGS, 1042: the wait is 8 times keepintvl, whatever keepidle is.
         let (_g, _p) = testtcp::setup();
         let waits = |name: &[u8], n: u8, msecs: i64| {
             let (so, inp, _d) = estab(name, n);

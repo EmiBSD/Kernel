@@ -67,7 +67,7 @@
 //! ## Deviations
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
-//!   (docs/OPENBSD_BUGS.md, row 1046).
+//!   (OPENBSD_BUGS, row 1046).
 //! - An indirect block that cannot be read back to undo a failed allocation leaves the blocks
 //!   with the file, and the first error is the answer: the C panics ("Could not unwind indirect
 //!   block", "ffs2_balloc: unwind failed") over a disk that failed (row 1070). It is read before

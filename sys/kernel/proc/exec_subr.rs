@@ -99,11 +99,11 @@
 //! ## Deviations
 //! - `vmcmd_map_zero` makes the range immutable only when it was mapped; the C calls
 //!   `uvm_map_immutable` after a failed `uvm_map` too, on whatever was there
-//!   (docs/OPENBSD_BUGS.md 645: the exec has failed either way).
+//!   (OPENBSD_BUGS 645: the exec has failed either way).
 //! - `vmcmd_map_zero` refuses an address inside a page with `EINVAL`, as its two siblings do;
-//!   the C asserts there is none, and the file can give one (docs/OPENBSD_BUGS.md 647).
+//!   the C asserts there is none, and the file can give one (OPENBSD_BUGS 647).
 //! - A `VMCMD_RELATIVE` command with no `VMCMD_BASE` before it is `ENOEXEC`: the C reads
-//!   through a NULL `base_vc` (`DIAGNOSTIC` panics; docs/OPENBSD_BUGS.md 646).
+//!   through a NULL `base_vc` (`DIAGNOSTIC` panics; OPENBSD_BUGS 646).
 //! - A command's memory that rounds up past the end of the address space is `ENOMEM`; the
 //!   C's `round_page` wraps to an empty mapping.
 //! - `mallocarray(M_WAITOK)` and `malloc(M_WAITOK)` that cannot answer (before `malloc(9)`

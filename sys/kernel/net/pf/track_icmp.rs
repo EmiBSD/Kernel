@@ -63,7 +63,7 @@
 //! - A message whose cluster another mbuf shares is written in a copy of its own, and dropped,
 //!   counted as `memory`, when there is no mbuf for the copy; the C writes in the shared
 //!   cluster, under the other holder.
-//! - Fixed, though seen from outside (decision 68; docs/OPENBSD_BUGS.md): a query, an answer
+//! - Fixed, though seen from outside (decision 68; OPENBSD_BUGS): a query, an answer
 //!   or an error is routed again when the address it goes to changes. The C compares the first
 //!   two's with itself, once it is rewritten (880), and of an error the address it comes from
 //!   (881). The id of a quoted ICMPv6 reply is compared with its own side's port, where the C
@@ -75,7 +75,7 @@
 //!   other's addresses in it (884). A neighbor advertisement is of the state of the
 //!   solicitation it answers, or of none; the C reads what follows its first eight bytes, the
 //!   sender's to choose, as a quoted packet, and passes it by that one's state (882).
-//! - Fixed too, and seen from outside (docs/OPENBSD_BUGS.md, 886): a message, or the packet it
+//! - Fixed too, and seen from outside (OPENBSD_BUGS, 886): a message, or the packet it
 //!   quotes, keeps an address that its state does not translate, which its key may not have:
 //!   the host that answers a query to all the nodes, the group that a solicitation is sent to.
 //!   The C gives it the key's.
@@ -296,7 +296,7 @@ fn two_keys(st: &PfState) -> Option<[&PfStateKeyRef; 2]> {
 /// Whether a state with the keys `keys`, of one family, translates the address at `side`: they
 /// have it otherwise. A packet's own is not asked, since a key does not always have that one:
 /// it holds a solicitation's target for the group the solicitation is sent to, and all the
-/// nodes' address for whoever answers a query to them (docs/OPENBSD_BUGS.md, 886).
+/// nodes' address for whoever answers a query to them (OPENBSD_BUGS, 886).
 fn moves(keys: [&PfStateKeyRef; 2], side: usize) -> bool {
     pf_aneq(&keys[0].addr[side], &keys[1].addr[side], keys[0].af)
 }

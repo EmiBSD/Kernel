@@ -137,7 +137,7 @@
 //!   of the machine's mbuf memory ([`Sockbuf::over_share`]) `sosend` answers `ENOBUFS` and
 //!   their receive buffers have no room ([`Sockbuf::rcv_space`]): a datagram is dropped as by
 //!   a full buffer, TCP closes its window. In the C nothing charges a user and one process
-//!   takes it all (docs/OPENBSD_BUGS.md, row 1014). `sbspace` itself is the C's for a send
+//!   takes it all (OPENBSD_BUGS, row 1014). `sbspace` itself is the C's for a send
 //!   buffer, whose writers, pollers and splices would wait for a wakeup that never comes.
 //! - Who decides how much is sent pays for it. The bytes of a UNIX domain stream, which go
 //!   into the peer's receive buffer with nothing but the sender's own limit to stop them, are

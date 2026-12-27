@@ -79,18 +79,18 @@
 //!   the entries of the slot that the lookup found before it moves the first: when they do not
 //!   leave the room (the C's "compact1" and "compact2", or a write past the block, since the
 //!   lookup checks them only with `dirchk`) it answers the same and changes nothing
-//!   (`ufs_contradiction`, docs/OPENBSD_BUGS.md, row 1070). A directory that could not be written
+//!   (`ufs_contradiction`, OPENBSD_BUGS, row 1070). A directory that could not be written
 //!   or shortened as asked loses its hash.
 //! - [`ufs_direnter`] answers success once the entry is written, also when the directory cannot be
 //!   shortened to its last one then: the C answers that error, and its callers take back the inode
-//!   or the link of a name that is there (docs/OPENBSD_BUGS.md, row 1285).
+//!   or the link of a name that is there (OPENBSD_BUGS, row 1285).
 //! - [`ufs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk) is
 //!   `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
-//!   (docs/OPENBSD_BUGS.md, row 1019).
+//!   (OPENBSD_BUGS, row 1019).
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
-//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   (OPENBSD_BUGS, row 1032). When the caller wants both locked, whatever it will do
 //!   with the name, neither is waited for with the other held
 //!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
 //!   the parent held, and a rename may have put the first above the second (row 1059).
@@ -99,7 +99,7 @@
 //!   A directory with no name left that could not be emptied has no parent (`ENOENT`).
 //! - [`ufs_dirremove`] and [`ufs_dirrewrite`] take the link count of the inode whose entry goes
 //!   down once the directory's write has succeeded; the C before it, and it stays down when the
-//!   write fails and the name is still on the disk (docs/OPENBSD_BUGS.md, row 1068). The
+//!   write fails and the name is still on the disk (OPENBSD_BUGS, row 1068). The
 //!   dirhash, which has lost the entry by then, is freed.
 //!
 //! ## Redesign
@@ -993,7 +993,7 @@ pub fn ufs_direnter<G: ProcGlue>(
     // lock on the newly entered node.
     //
     // The name is there, whatever the truncation answers: a directory that is longer than it
-    // needs to be is no error of the call (docs/OPENBSD_BUGS.md, row 1285).
+    // needs to be is no error of the call (OPENBSD_BUGS, row 1285).
     if error.is_ok() && dp.i_endoff.get() != 0 && (dp.i_endoff.get() as u64) < dp.dip_size() {
         if let Some(tvp) = tvp {
             let _ = vop_unlock(tvp);

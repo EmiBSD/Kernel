@@ -90,9 +90,9 @@
 //!   the u-area has no guard (LZ's, kept visible).
 //! - [`uvm_vslock_device`] pins the pages of the transfer ([`Pins`]) and wires none: a wiring
 //!   keeps a page mapped but not from being freed, or replaced by who shares the memory, and
-//!   the device went on with a frame that was somebody else's (docs/OPENBSD_BUGS.md row 1055).
+//!   the device went on with a frame that was somebody else's (OPENBSD_BUGS row 1055).
 //! - A page that the transfer writes to is dirty from the pin on; the C leaves it to the pmap,
-//!   which sees nothing of what a device writes (docs/OPENBSD_BUGS.md row 1057).
+//!   which sees nothing of what a device writes (OPENBSD_BUGS row 1057).
 //!
 //! ## Redesign
 //! - The functions take the address space (`&Vmspace`, `&VmMap`) instead of a `struct proc

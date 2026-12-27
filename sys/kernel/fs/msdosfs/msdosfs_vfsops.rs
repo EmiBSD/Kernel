@@ -79,12 +79,12 @@
 //!   update and has no arguments (the C would dereference NULL) answers `EINVAL`.
 //! - An update to read-only finds the files that are mapped to be written too, and writes the
 //!   entries and the FATs of those that it closes by force, which the C loses, its flag being
-//!   set (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281). The FATs are written by then:
+//!   set (`vfs_end_writes`; OPENBSD_BUGS, row 1281). The FATs are written by then:
 //!   `pm_fmod` goes with it, which the C never clears, so that a sync of the file system, which
 //!   the syncer or a suspend makes, is its panic (row 1283).
 //! - `mount -u` makes the file system read-only, or writable again, only when nothing can fail
 //!   any more ([`msdosfs_updated`]), as ffs_mount: the C has done it before it looks at the
-//!   device's name, and leaves it so when that is refused (docs/OPENBSD_BUGS.md, row 1286).
+//!   device's name, and leaves it so when that is refused (OPENBSD_BUGS, row 1286).
 //! - `nblkdev`'s device switch is reached through `fs::spec::devsw` and `rootvp` is
 //!   `kernel::fs::init`'s (N9.7; `disk_map` is the kernel's since N7.1d), as ffs's and
 //!   ext2fs's. The export list (`pm_export`) is the mount's (`Mount::export`, N6.7b0), which
@@ -120,7 +120,7 @@
 //!   offset inside the block but not on an entry) gets the C's answer. What an NFS client
 //!   sees: `ESTALE` for such a handle, instead of a bogus file or a server crash.
 //! - A boot sector or an FSInfo block that the device's end cuts is `EIO`
-//!   (docs/OPENBSD_BUGS.md, row 1076); the C reads what the buffer's memory held.
+//!   (OPENBSD_BUGS, row 1076); the C reads what the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's `MSDOSFS_VFSOPS` (a `bsd` `Vfsops` of function pointers over `bsd`'s mount, its
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_lost_its_end_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
+        // OPENBSD_BUGS, 1076: the block that the end cuts comes back short.
         for params in SMALL {
             let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
             let edits = crafted::cut_edits(&d);
@@ -1745,7 +1745,7 @@ mod tests {
 
     #[test]
     fn a_mapping_that_stores_keeps_its_file_system_writable() {
-        // docs/OPENBSD_BUGS.md, 1281.
+        // OPENBSD_BUGS, 1281.
         for params in SMALL {
             let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
             crafted::update_mapped(KIND, d);
@@ -1754,7 +1754,7 @@ mod tests {
 
     #[test]
     fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
-        // docs/OPENBSD_BUGS.md, 1283.
+        // OPENBSD_BUGS, 1283.
         for params in SMALL {
             crafted::sync_read_only(KIND, crafted_disk(params, b"some").0);
         }
@@ -1762,7 +1762,7 @@ mod tests {
 
     #[test]
     fn an_update_that_is_refused_changes_nothing() {
-        // docs/OPENBSD_BUGS.md, 1286.
+        // OPENBSD_BUGS, 1286.
         for params in SMALL {
             crafted::update_refused(KIND, crafted_disk(params, b"some").0);
         }
@@ -1770,7 +1770,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
-        // docs/OPENBSD_BUGS.md, 1076: the cache's buffer of a block is shorter then.
+        // OPENBSD_BUGS, 1076: the cache's buffer of a block is shorter then.
         for params in SMALL {
             let (d, _) = crafted_disk(params, &testffs::pattern(5000, 9));
             // A new chain starts at a random cluster: what is the same is how many are in use,
@@ -1792,7 +1792,7 @@ mod tests {
 
     #[test]
     fn a_read_ends_where_the_device_does() {
-        // docs/OPENBSD_BUGS.md, 1076.
+        // OPENBSD_BUGS, 1076.
         for params in SMALL {
             let data = testffs::pattern(10 * 4096 + 700, 9);
             let (d, at) = crafted_disk(params, &data);

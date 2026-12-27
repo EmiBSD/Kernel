@@ -63,10 +63,10 @@
 //! LZ: sys/net/pf_ioctl.rs@e8249449d905
 //!
 //! ## Deviations
-//! - A second root queue on an interface is refused, `EINVAL` (`docs/OPENBSD_BUGS.md` 523). The
+//! - A second root queue on an interface is refused, `EINVAL` (`OPENBSD_BUGS` 523). The
 //!   C makes a conditioner for each and leaves the one that was never configured attached.
 //! - A queue under a parent on an interface with no root queue is refused, `EINVAL`, and
-//!   nothing is attached (`docs/OPENBSD_BUGS.md` 833). The C asserts it, or reads a null
+//!   nothing is attached (`OPENBSD_BUGS` 833). The C asserts it, or reads a null
 //!   pointer without `DIAGNOSTIC`.
 //!
 //! ## Redesign
@@ -433,7 +433,7 @@ mod tests {
         commit().unwrap();
 
         // A flow queue of no flows; a parent that is no class; a child of no root queue on its
-        // interface (`docs/OPENBSD_BUGS.md` 833). Each after a root queue that is right.
+        // interface (`OPENBSD_BUGS` 833). Each after a root queue that is right.
         let bad = [flows(5, 0), class(5, 9, 0), class(5, 1, 0)];
         for (n, wire) in bad.into_iter().enumerate() {
             f.add(0, class(1, 0, PFQS_ROOTCLASS)).unwrap();
@@ -443,7 +443,7 @@ mod tests {
             assert_eq!(qids(), [std::vec![1, 2], std::vec![1, 5]]);
             assert_eq!(f.conditioners(), ["hfsc", "priq"]);
             assert!(hfsc_pf_qstats(Some(f.ifs[0].0), 2, -1).is_ok());
-            // Decision 68 (`docs/OPENBSD_BUGS.md` 836): the next transaction starts without
+            // Decision 68 (`OPENBSD_BUGS` 836): the next transaction starts without
             // what the failed one, or one nobody ended, leaves there.
             begin();
             assert_eq!(qids(), [std::vec![1, 2], std::vec![]]);
@@ -451,7 +451,7 @@ mod tests {
         commit().unwrap();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 523.
+    /// `OPENBSD_BUGS` 523.
     #[test]
     fn an_interface_has_one_root_queue() {
         let f = setup();

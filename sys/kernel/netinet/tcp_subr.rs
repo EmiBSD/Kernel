@@ -135,9 +135,9 @@
 //!   The five `tcp_signature_tdb_*` functions are [`TcpSignatureXform`] over the kernel's
 //!   `Tdb` (N8.6b1). The key of a TCP MD5 SA is wiped and freed with
 //!   the SA, where the C, whose `tcp_signature_tdb_init` sets no `tdb_xform`, never calls the
-//!   transform's `xf_zeroize` (`docs/OPENBSD_BUGS.md`, 584).
+//!   transform's `xf_zeroize` (`OPENBSD_BUGS`, 584).
 //! - While the socket's user is over their share of the mbuf memory `tcp_respond` offers what
-//!   [`tcp_rcv_little`] says (docs/OPENBSD_BUGS.md, row 1014).
+//!   [`tcp_rcv_little`] says (OPENBSD_BUGS, row 1014).
 //!
 //! ## Redesign
 //! - N6.6a2: the kernel's TCP is built beside `bsd`'s, unregistered until N6.6a5 (D-2):
@@ -459,7 +459,7 @@ pub(crate) fn put_hdr<T: sysdefs::base::pod::AbiPod>(d: &mut [u8], off: usize, v
 }
 
 /// The window a connection with an empty receive buffer keeps when its user is over their share
-/// of the mbuf memory (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row 1014): three segments of
+/// of the mbuf memory (`Sockbuf::rcv_space`; OPENBSD_BUGS, row 1014): three segments of
 /// `maxseg` bytes. The peer sends at least two of them, after the window scale has rounded the
 /// window down, and two are what `tcp_output` announces at once when the reader has read them:
 /// so the data goes on at the reader's pace, with no timer in it.

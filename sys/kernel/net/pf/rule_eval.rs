@@ -95,31 +95,31 @@
 //! ## Deviations
 //! - A limiter's `block` ends the evaluation. The C's leaves the rules of the anchor it is in
 //!   and goes on with those after the anchor, which count, log and take from their limiters a
-//!   packet that is already dropped (`docs/OPENBSD_BUGS.md` 933).
+//!   packet that is already dropped (`OPENBSD_BUGS` 933).
 //! - `quick` on an anchor's rule ends the evaluation when a `pass` or `block` rule matched
 //!   anywhere within the anchor, as pf.conf(5) has it. In the C one in an anchor inside it does
-//!   not (`docs/OPENBSD_BUGS.md` 934).
+//!   not (`OPENBSD_BUGS` 934).
 //! - After a `match` rule with `af-to` the rules see the packet in its new family, of which
 //!   both its addresses are; the C asks for the family it came with and compares the new
-//!   destination as one of that (`docs/OPENBSD_BUGS.md` 935). pfctl(8) makes no such rule.
+//!   destination as one of that (`OPENBSD_BUGS` 935). pfctl(8) makes no such rule.
 //! - A reason to drop is counted once, when it is found. The C counts it again as it hands it
-//!   to its caller (`docs/OPENBSD_BUGS.md` 931).
+//!   to its caller (`OPENBSD_BUGS` 931).
 //! - A packet with no kif matches no rule and is dropped: the C reads through the null pointer.
 //!   pf_test drops such a packet before this.
 //! - There is one reason to drop, the caller's own: the C leaves the reasons found after the
 //!   walk in a variable of its own, so pflog(4)'s record of a packet dropped for its IP options
-//!   says "match" (`docs/OPENBSD_BUGS.md` 932).
+//!   says "match" (`OPENBSD_BUGS` 932).
 //! - The keys of a state that is not made are given back: the C leaks them
-//!   (`docs/OPENBSD_BUGS.md` 937).
+//!   (`OPENBSD_BUGS` 937).
 //! - A state has its `match` rules and its tag before it is in the table; the C writes them
-//!   after, when another CPU may have found it (`docs/OPENBSD_BUGS.md` 936).
+//!   after, when another CPU may have found it (`OPENBSD_BUGS` 936).
 //! - A translated packet whose first mbuf cannot be made writable, or its header not written
 //!   back, for want of memory is dropped (`PFRES_MEMORY`), its state kept. The C writes the
 //!   header where it is, into a shared cluster too, which cannot fail.
 //! - The first packet of an `af-to` state goes out in the other family whatever it is, and an
 //!   ICMP message that the other family does not have is dropped, with no state made: the C sends
 //!   on as it came, by the ordinary route, a packet in which it rewrote no port and no ICMP
-//!   header (`docs/OPENBSD_BUGS.md` 868). What such a rule passes without making a state is
+//!   header (`OPENBSD_BUGS` 868). What such a rule passes without making a state is
 //!   dropped (decision 70, the same row), since a state alone translates a packet to the other
 //!   family: an ICMP error that nobody asked for, a fragment that is not joined, and any packet
 //!   when the rule says `no state`, an echo reply among them (one that nobody asked for matches
@@ -530,7 +530,7 @@ fn skip_attribs(
         e.onrdomain >= 0 && (e.onrdomain == i32::from(pd.rdomain)) == (e.ifnot != 0),
         Miss::Skip(PF_SKIP_RDOM),
     )?;
-    // The packet as the rules before translated it, its family too (`docs/OPENBSD_BUGS.md`
+    // The packet as the rules before translated it, its family too (`OPENBSD_BUGS`
     // 935).
     unless(e.af != 0 && e.af != pd.naf, Miss::Skip(PF_SKIP_AF))?;
     unless(
@@ -1192,7 +1192,7 @@ pub fn pf_test_rule<G: ProcGlue>(
         }
     };
     if st.is_none() {
-        // The C's pools count a state that is not there (`docs/OPENBSD_BUGS.md` 738).
+        // The C's pools count a state that is not there (`OPENBSD_BUGS` 738).
         ctx.counted.give_back_all(w);
     }
     let out = match found {
@@ -1293,7 +1293,7 @@ fn apply_rule<G: ProcGlue>(
     }
 
     if ctx.pd.virtual_proto == PF_VPROTO_FRAGMENT || ctx.state_icmp || r.wire.keep_state == 0 {
-        // Without a state nothing takes it to the other family (docs/OPENBSD_BUGS.md, 868).
+        // Without a state nothing takes it to the other family (OPENBSD_BUGS, 868).
         return if ctx.pd.af == ctx.pd.naf {
             PF_PASS
         } else {
@@ -1305,7 +1305,7 @@ fn apply_rule<G: ProcGlue>(
 
 /// The other family has the ICMP message that `af-to` gives it: of those that make a state, the
 /// echo alone. Asked before anything is made for the packet, which otherwise left with neither
-/// its header nor its addresses changed, and a state behind it (docs/OPENBSD_BUGS.md, 868).
+/// its header nor its addresses changed, and a state behind it (OPENBSD_BUGS, 868).
 fn has_counterpart(ctx: &PfTestCtx<'_, '_>) -> bool {
     let echo = match i32::from(ctx.pd.proto) {
         _ if ctx.pd.af == ctx.pd.naf => return true,
@@ -1380,7 +1380,7 @@ fn keep_state(
         ) != 0;
     }
     // Whether or not the header above the addresses changed: a tunnel's packet has nothing there
-    // to rewrite, nor a connection that keeps its ports (docs/OPENBSD_BUGS.md, 868).
+    // to rewrite, nor a connection that keeps its ports (OPENBSD_BUGS, 868).
     let action = if skw.af == sks.af { PF_PASS } else { PF_AFRT };
 
     // copy back packet headers if needed
@@ -2746,7 +2746,7 @@ mod tests {
     }
 
     /// With `quick` on an anchor's rule the evaluation ends after it if a `pass` or `block`
-    /// rule matched within it, however deep (`docs/OPENBSD_BUGS.md` 934).
+    /// rule matched within it, however deep (`OPENBSD_BUGS` 934).
     #[test]
     fn a_quick_anchor_ends_the_evaluation_on_a_match() {
         let k = World::new();
@@ -2983,7 +2983,7 @@ mod tests {
         unload(b"");
 
         // A pool with nothing to give drops the packet, counted once with its own reason
-        // (`docs/OPENBSD_BUGS.md` 931).
+        // (`OPENBSD_BUGS` 931).
         let none = |s: Spec| s.with(|w| w.nat.addr.type_ = PF_ADDR_NOROUTE);
         for s in [none(matching()), none(pass())] {
             load(b"", &[s]);
@@ -3132,7 +3132,7 @@ mod tests {
         testlim::gone(&mut pf_lock(), &st, &src);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 933: a limiter's `block` in an anchor ends the whole evaluation.
+    /// `OPENBSD_BUGS` 933: a limiter's `block` in an anchor ends the whole evaluation.
     /// The packet is dropped either way: the C goes on with the rules after the anchor, and
     /// drops it after them.
     #[test]
@@ -3195,7 +3195,7 @@ mod tests {
     }
 
     /// A packet with IP options passes a rule that says `allow-opts` alone; one that is dropped
-    /// for them says so to its caller, for the log (`docs/OPENBSD_BUGS.md` 932).
+    /// for them says so to its caller, for the log (`OPENBSD_BUGS` 932).
     #[test]
     fn a_packet_with_options_needs_a_rule_that_allows_them() {
         let k = World::new();
@@ -3594,7 +3594,7 @@ mod tests {
 
     /// A state whose translated key is another state's already translates its packet by that key:
     /// one connection that comes in by two interfaces, with `if-bound` states, and one closed and
-    /// opened again, from the same port, through another address (`docs/OPENBSD_BUGS.md` 943).
+    /// opened again, from the same port, through another address (`OPENBSD_BUGS` 943).
     #[test]
     fn a_key_that_was_there_already_translates_the_packet() {
         let k = World::new();
@@ -3683,7 +3683,7 @@ mod tests {
     }
 
     /// After a `match` rule with `af-to`, which only a program of root's own can load, the
-    /// rules are asked about the packet in its new family (`docs/OPENBSD_BUGS.md` 935). It is
+    /// rules are asked about the packet in its new family (`OPENBSD_BUGS` 935). It is
     /// then dropped, unless the rule that decides has a `nat` pool (938).
     #[test]
     fn after_a_match_af_to_the_rules_see_the_new_family() {
@@ -3773,7 +3773,7 @@ mod tests {
     }
 
     /// After such a rule, one that decides and has pools of its own translates the packet as if
-    /// it were still of the old family, as the C (`docs/OPENBSD_BUGS.md` 942): its source is the
+    /// it were still of the old family, as the C (`OPENBSD_BUGS` 942): its source is the
     /// new pool's and its destination may be nobody's. Whatever the pools' masks and the packet,
     /// that is all that happens.
     #[test]
@@ -3967,7 +3967,7 @@ mod tests {
                     TCP => {
                         assert_eq!(a[off + 13], TH_RST | TH_ACK);
                         assert_eq!(a[off + 4..off + 8], 7000u32.to_be_bytes());
-                        // `return-rst (ttl 33)`, in either family (`docs/OPENBSD_BUGS.md` 939).
+                        // `return-rst (ttl 33)`, in either family (`OPENBSD_BUGS` 939).
                         assert_eq!(a[if v6 { 7 } else { 8 }], 33);
                         Rst(u32::from_be_bytes(a[off + 8..off + 12].try_into().unwrap()))
                     }
@@ -3984,7 +3984,7 @@ mod tests {
 
     /// What a state that is not made had taken is given back, at each step that can fail: every
     /// item, the limiters' and the source nodes' counts, the tag, and the half open count
-    /// (`docs/OPENBSD_BUGS.md` 930, 937).
+    /// (`OPENBSD_BUGS` 930, 937).
     #[test]
     fn what_a_failed_state_took_is_given_back() {
         let k = World::new();

@@ -109,18 +109,18 @@
 //!   holds. The C's counter goes up from 0 and only its host bits are used, but once it comes
 //!   to a number that is an address of the pool itself (10.0.0.0/24: after 167,772,160 picks)
 //!   the C gives no address, does not move it, and so gives none until the rules are loaded
-//!   again (`docs/OPENBSD_BUGS.md` 730). The addresses given are the C's.
+//!   again (`OPENBSD_BUGS` 730). The addresses given are the C's.
 //! - A search for a free port ([`PfPoolTurn`]) knows the address it began with, as the packet
 //!   gets it, for a `round-robin` pool over an address and mask or a single address, and a
 //!   `random` table's search ends: it draws at random as the C as many times as the table has
 //!   entries, then takes each in turn, once. The address a source's node remembers is tried
-//!   before the pool's turn and is not the end of it (decision 69, `docs/OPENBSD_BUGS.md` 773);
+//!   before the pool's turn and is not the end of it (decision 69, `OPENBSD_BUGS` 773);
 //!   the C's search then ends at its second address, with no port of it tried. And a range
 //!   whose ports are all kept from dynamic use (`in_baddynamic`) ends the search at its first
 //!   address, since no other has more. The C's search ends in none of the other cases, or, over
-//!   an IPv4 network, after up to 2^32 picks, with `PF_LOCK` held (`docs/OPENBSD_BUGS.md` 731).
+//!   an IPv4 network, after up to 2^32 picks, with `PF_LOCK` held (`OPENBSD_BUGS` 731).
 //! - `round-robin` over weights gives each address as often as its weight says: the turn's
-//!   weight goes down once a turn of the table (decision 69, `docs/OPENBSD_BUGS.md` 771). The C
+//!   weight goes down once a turn of the table (decision 69, `OPENBSD_BUGS` 771). The C
 //!   lowers it at every look at the first entry, twice in one pick, so that weights 2 and 4 share
 //!   equally and of 1, 1 and 2 the second address gets nothing. A search for a port tries every
 //!   address once, in order, after the one whose turn it is; the C's ends when that one comes
@@ -130,31 +130,31 @@
 //!   fewer matches (`pfctl -vvsT`).
 //! - Whether a table has weights is asked of the one the addresses come from, the main
 //!   ruleset's for an anchor's rule whose own is not active (decision 70,
-//!   `docs/OPENBSD_BUGS.md` 959). The C asks the rule's own table, which is empty then, so those
+//!   `OPENBSD_BUGS` 959). The C asks the rule's own table, which is empty then, so those
 //!   weights count for nothing. While neither table is active the pool keeps its place, which
 //!   the C puts back to the beginning.
 //! - `least-states` over weights: an entry whose pool has no weight yet has load 0, the C's
 //!   result on arm64; on amd64 the C divides by it and the kernel stops. The line that names
 //!   the pick of a `random` or `source-hash` pool prints its entry's weight, where the C
 //!   prints a variable it never set, and a pool of a type that does not exist gives no
-//!   address, where the C gives the caller's uninitialised one (`docs/OPENBSD_BUGS.md` 734).
+//!   address, where the C gives the caller's uninitialised one (`OPENBSD_BUGS` 734).
 //! - The states of a stale source node are found under the state lock, shared, which this
 //!   takes: the C walks `tree_id` with `PF_LOCK` alone, which happens to exclude its writers;
 //!   here the tree opens to its own lock's witness.
 //! - Host bits drawn at random are random in the 32-bit words the mask leaves whole too, and
 //!   `rdr-to` and `route-to` a network at `random` draw each address (decision 69,
-//!   `docs/OPENBSD_BUGS.md` 732): those words are 0 in the C, and the network is walked in order.
+//!   `OPENBSD_BUGS` 732): those words are 0 in the C, and the network is walked in order.
 //! - `least-states` over an address and mask, which counts no states, gives the network's
-//!   addresses in turn (decision 69, `docs/OPENBSD_BUGS.md` 733); the C gives the pool's bare
+//!   addresses in turn (decision 69, `OPENBSD_BUGS` 733); the C gives the pool's bare
 //!   counter, 0.0.0.0 first, and a node that remembers 0.0.0.0 leaves the caller's address
 //!   uninitialised.
 //! - `af-to` to an IPv4 destination by a prefix length that no mapping has gives no
 //!   translation, so the packet is dropped; the C sends it to what its stack held
-//!   (`docs/OPENBSD_BUGS.md` 735, fixed by decision 67). For an IPv6 destination the prefix
+//!   (`OPENBSD_BUGS` 735, fixed by decision 67). For an IPv6 destination the prefix
 //!   itself is used, kept as the C.
 //! - A packet of another family by a `match` rule's `af-to`, decided by a rule without a `nat`
-//!   pool, is dropped; the C stops the kernel (`docs/OPENBSD_BUGS.md` 938).
-//! - `af-to` to a table goes to the table's address (decision 69, `docs/OPENBSD_BUGS.md` 736); the
+//!   pool, is dropped; the C stops the kernel (`OPENBSD_BUGS` 938).
+//! - `af-to` to a table goes to the table's address (decision 69, `OPENBSD_BUGS` 736); the
 //!   C takes the bytes of the table's name for the length of a prefix, and an IPv4 destination
 //!   then keeps the low bits of the packet's own. And its search for a port is among the states
 //!   to the destination the packet leaves with, by its protocol there (737), which is found
@@ -163,18 +163,18 @@
 //!   not be inserted beside one ([`pf_state_key_free`]).
 //! - A pool over a table goes to the next entry after the last address there is,
 //!   255.255.255.255 or IPv6's; the C's place goes back to the beginning of the same entry,
-//!   for ever (`docs/OPENBSD_BUGS.md` 969).
+//!   for ever (`OPENBSD_BUGS` 969).
 //! - `nat-to` finds a port that no state has to the destination the packet leaves with, the one
 //!   the same rule's `rdr-to` gives it, chosen once for each source address tried, and in the
 //!   routing domain its state's key has there, by the `rtable` of the rules so far (decision
-//!   70, `docs/OPENBSD_BUGS.md` 958 and 970). The C looks among the states to the packet's old
+//!   70, `OPENBSD_BUGS` 958 and 970). The C looks among the states to the packet's old
 //!   destination, in its own domain. A state of `af-to` has its port too, which the C's search
 //!   does not see. A translation that fails leaves the packet as it was, and may have moved the
 //!   place of the `rdr` pool. What a later rule changes, the domain or the destination, an
 //!   earlier `match` rule's search cannot know, as in the C.
 //! - `nat-to` gives no port that the state's insertion would refuse, for another state of its
 //!   direction and interface that has it before its own translation (the user, 2026-12-23,
-//!   `docs/OPENBSD_BUGS.md` 992). The C gives it, and drops the packet at the insertion. So it is
+//!   `OPENBSD_BUGS` 992). The C gives it, and drops the packet at the insertion. So it is
 //!   still where the search has no port to choose, under `static-port` and in a protocol
 //!   without ports, and for one port of a `match` rule. That rule cannot know whether the state
 //!   will be of the packet's interface alone (`if-bound`) or of any: of more ports it gives one
@@ -184,11 +184,11 @@
 //!   Of `af-to` a `match` rule asks more: a port that the insertion refuses for both is none, as
 //!   for the last rule. A last rule that keeps no state asks nothing of the insertion.
 //! - `least-states` passes over a network of its table whole and goes on to the next entry
-//!   (decision 70, `docs/OPENBSD_BUGS.md` 990): only the entry of an address itself counts
+//!   (decision 70, `OPENBSD_BUGS` 990): only the entry of an address itself counts
 //!   states, so a network gives none. In the C it looks like the least loaded and ends the pick
 //!   with no address. A table with no other entries still gives none.
 //! - A `least-states` pool counts, for each address, the states that have it (decision 69,
-//!   `docs/OPENBSD_BUGS.md` 738). The C counts one at the pick and forgets it for an address
+//!   `OPENBSD_BUGS` 738). The C counts one at the pick and forgets it for an address
 //!   that a search for a port left, for the redirect of an earlier `match` rule when the later
 //!   one has both pools, for the state of a `pass` rule with `af-to`, and for a packet that
 //!   gets no state after it: one that the rule blocks, one over `max`, one whose state cannot
@@ -198,7 +198,7 @@
 //!   A state keeps them in a block of its own (`M_PF`), and with no memory for it there is no
 //!   state and the packet is dropped, as with none for the state (`memory`).
 //! - A redirect to a range gives a port of it also to a packet whose port is under the rule's
-//!   first (`port < 1024`), as far round the range (decision 69, `docs/OPENBSD_BUGS.md` 739).
+//!   first (`port < 1024`), as far round the range (decision 69, `OPENBSD_BUGS` 739).
 //!   The C gives one under the range.
 //!
 //! ## Redesign
@@ -310,7 +310,7 @@ impl PfPoolSel {
 /// The addresses that `least-states` pools gave a packet and count a state for, one of each
 /// kind of pool at most. They are the state's once the packet has one ([`PfState::counted`]),
 /// and go back when it is removed ([`pf_postprocess_addr`]); without a state
-/// [`PfCounted::give_back_all`] gives them back (`docs/OPENBSD_BUGS.md` 738).
+/// [`PfCounted::give_back_all`] gives them back (`OPENBSD_BUGS` 738).
 #[derive(Default)]
 pub struct PfCounted([Option<PfCount>; 3]);
 
@@ -358,7 +358,7 @@ impl PfCounted {
 #[derive(Default)]
 pub(crate) struct PfPoolTurn {
     /// The first address the pool gave the search. The one that the source's node remembers,
-    /// where a search may begin, is none of the pool's turn (`docs/OPENBSD_BUGS.md` 773).
+    /// where a search may begin, is none of the pool's turn (`OPENBSD_BUGS` 773).
     first: Option<PfAddr>,
     /// The picks a `random` table has made for it.
     picks: u32,
@@ -435,7 +435,7 @@ fn pf_hash(inaddr: &PfAddr, key: &PfPoolhashkey, af: SaFamily) -> (u64, PfAddr) 
 }
 
 /// `pf_rand_addr`: random host bits for a word of an address whose mask is `mask` (network
-/// order). They are the low bits, all 32 of them too (`docs/OPENBSD_BUGS.md` 732).
+/// order). They are the low bits, all 32 of them too (`OPENBSD_BUGS` 732).
 fn pf_rand_addr(mask: u32) -> u32 {
     arc4random() & !mask
 }
@@ -651,7 +651,7 @@ fn next_entry(w: &PfWrite, pool: &PfPool) {
 
 /// [`step`] over a table. After the last address of all (255.255.255.255) comes none, which
 /// [`pfr_pool_get`] would take for the beginning of the same entry
-/// (`docs/OPENBSD_BUGS.md` 969).
+/// (`OPENBSD_BUGS` 969).
 fn table_step(w: &PfWrite, pool: &PfPool, af: SaFamily) {
     step(w, pool, af);
     if pf_azero(&pool.run.get(&**w).counter.get(), af) {
@@ -893,7 +893,7 @@ fn least(
     let mut best: Option<(PfLeast, PfAddr, u64, u16, _)> = None;
     let mut look = |next: &Next| {
         // A network gives no address, since no entry is any of its own, whose states it could
-        // count: the C's pick ends there (`docs/OPENBSD_BUGS.md` 990).
+        // count: the C's pick ends there (`OPENBSD_BUGS` 990).
         if pf_aneq(&next.mask, &ONES, af) {
             return false;
         }
@@ -982,7 +982,7 @@ struct PfFar {
 ///
 /// A port that the insertion might refuse a `match` rule's state is kept aside while the pool has
 /// another address to look at, and given when none has a better one ([`PfPortRank`],
-/// `docs/OPENBSD_BUGS.md` 992): one round of the pool in all, as when no address has a port. The
+/// `OPENBSD_BUGS` 992): one round of the pool in all, as when no address has a port. The
 /// rank cannot be asked of `r`, whose state is a later rule's: that rule's `if-bound` says of
 /// which interface it is, and nobody knows yet which rule it will be.
 ///
@@ -1268,7 +1268,7 @@ fn free_port(
     pf_addrcpy(&mut key.addr[dst], &far.addr, key.af);
     pf_addrcpy(&mut key.addr[src], naddr, key.af);
     key.port[dst] = far.port;
-    // `nat-to` asks the insertion to choose among ports (`docs/OPENBSD_BUGS.md` 992). It leaves
+    // `nat-to` asks the insertion to choose among ports (`OPENBSD_BUGS` 992). It leaves
     // the packet's own port to it, and one port of a `match` rule. A rule that keeps no state
     // inserts none.
     let by_match = r.wire.action == PF_MATCH;
@@ -1332,7 +1332,7 @@ fn free_port(
         }
         false
     });
-    // Another address has the same range (`docs/OPENBSD_BUGS.md` 731).
+    // Another address has the same range (`OPENBSD_BUGS` 731).
     if !any {
         return Err(PfNoAddr);
     }
@@ -1362,7 +1362,7 @@ pub(crate) fn pf_get_transaddr(
     nr: &mut Option<PfRuleRef>,
 ) -> Result<(), PfNoAddr> {
     if pd.af != pd.naf {
-        // Also when a `match` rule before `r` did it already (`docs/OPENBSD_BUGS.md` 942).
+        // Also when a `match` rule before `r` did it already (`OPENBSD_BUGS` 942).
         pf_get_transaddr_af(w, r, pd, rtableid, sns, counted)?;
         *nr = Some(r.clone());
         return Ok(());
@@ -1396,7 +1396,7 @@ pub(crate) fn pf_translates(r: &PfRule, pd: &PfPdesc<'_>) -> bool {
 /// The port, in host order, that a redirect to the ports `low` to `high` (one port when `high`
 /// is 0) gives a packet to `dport`, of a rule whose own ports start at `first`: as far from
 /// `low` as `dport` is from `first`, round the range, also when `dport` is under `first`
-/// (`port < 1024`, `port != 80`; `docs/OPENBSD_BUGS.md` 739); 0 leaves the port as it is. A
+/// (`port < 1024`, `port != 80`; `OPENBSD_BUGS` 739); 0 leaves the port as it is. A
 /// range that ends past 65535 goes on from 1.
 fn rdr_port([low, high]: [u16; 2], dport: u16, first: u16) -> u16 {
     if high == 0 {
@@ -1518,7 +1518,7 @@ fn af_far(
             port = htons(rdr.proxy_port[0]);
         }
         let mask = rdr.addr.v.mask();
-        // A table has its name there (`docs/OPENBSD_BUGS.md` 736): what it gives is an address.
+        // A table has its name there (`OPENBSD_BUGS` 736): what it gives is an address.
         let table = matches!(r.rdr.addr, PfAddrHandle::Tbl(_));
         let len = match naf {
             AF_INET if table => 32,
@@ -1543,7 +1543,7 @@ fn af_far(
         inet_nat64(family, src, dst, &prefix.addr8, len)
     };
     // A length that no mapping has leaves the prefix itself for an IPv6 destination, and
-    // nothing for an IPv4 one (`docs/OPENBSD_BUGS.md` 735).
+    // nothing for an IPv4 one (`OPENBSD_BUGS` 735).
     if mapped.is_err() && naf == AF_INET {
         return Err(PfNoAddr);
     }
@@ -1961,7 +1961,7 @@ mod tests {
     }
 
     /// The network's bits stay, and every other is random, in a word of no network bits too
-    /// (`docs/OPENBSD_BUGS.md` 732).
+    /// (`OPENBSD_BUGS` 732).
     #[test]
     fn random_host_bits_stay_out_of_the_network() {
         let _t = setup();
@@ -2028,7 +2028,7 @@ mod tests {
         assert_eq!(one(&r, [1, 2, 3, 4]), None);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 730: the walk goes on where the counter is a number that is itself
+    /// `OPENBSD_BUGS` 730: the walk goes on where the counter is a number that is itself
     /// one of the pool's addresses.
     #[test]
     fn a_round_robin_over_a_network_never_stops() {
@@ -2043,7 +2043,7 @@ mod tests {
         assert_eq!(picks(&r, 8), [2, 3, 0, 1, 2, 3, 0, 1]);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 732: `random` draws an address of the network for a pick with no
+    /// `OPENBSD_BUGS` 732: `random` draws an address of the network for a pick with no
     /// search too, `rdr-to`'s and `route-to`'s; the C goes through it in order.
     #[test]
     fn a_pick_with_no_search_is_random_too() {
@@ -2071,7 +2071,7 @@ mod tests {
         assert_eq!(hosts, [0xff; 8]);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 733: `least-states` over a network gives its addresses in turn, and
+    /// `OPENBSD_BUGS` 733: `least-states` over a network gives its addresses in turn, and
     /// a source that has one keeps it; the C gives the pool's bare count, 0.0.0.0 first.
     #[test]
     fn least_states_over_a_network_goes_in_turn() {
@@ -2236,7 +2236,7 @@ mod tests {
     }
 
     /// `round-robin` over weights gives each address as often as its weight says, whatever they
-    /// are (`docs/OPENBSD_BUGS.md` 771), and `least-states` goes to the one with the fewest states
+    /// are (`OPENBSD_BUGS` 771), and `least-states` goes to the one with the fewest states
     /// for its weight and counts them.
     #[test]
     fn weights_share_out_the_picks() {
@@ -2312,7 +2312,7 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 959: a rule in an anchor shares out the addresses of the main
+    /// `OPENBSD_BUGS` 959: a rule in an anchor shares out the addresses of the main
     /// ruleset's table by their weights, 1 and 3; the C gives each 20.
     #[test]
     fn an_anchor_shares_by_the_weights_of_its_root() {
@@ -2342,7 +2342,7 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 774: the first entry has no address left to give, and the weights of
+    /// `OPENBSD_BUGS` 774: the first entry has no address left to give, and the weights of
     /// the others share the picks; the C, whose turn's weight goes down at that entry alone, goes
     /// round for ever.
     #[test]
@@ -2368,7 +2368,7 @@ mod tests {
         assert_eq!(del_tables(&[t]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 774: a network under the turn's weight is passed over at once, where
+    /// `OPENBSD_BUGS` 774: a network under the turn's weight is passed over at once, where
     /// the C goes through its addresses, 65,536 here; at its own turn it gives them all. The place
     /// and the turn that another table left are no reason to look for longer.
     #[test]
@@ -2448,7 +2448,7 @@ mod tests {
         assert_eq!(del_tables(&[table("n", "", 0)]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 990: the hosts of a `least-states` table share the connections,
+    /// `OPENBSD_BUGS` 990: the hosts of a `least-states` table share the connections,
     /// and a network in it is passed over whole. In the C each that comes to the network gets no
     /// address, one after another through all of its addresses.
     #[test]
@@ -2495,7 +2495,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 734: an entry of an interface alone, before any with a weight.
+    /// `OPENBSD_BUGS` 734: an entry of an interface alone, before any with a weight.
     #[test]
     fn a_pool_with_no_weight_yet_divides_by_none() {
         let _t = setup();
@@ -2602,7 +2602,7 @@ mod tests {
     }
 
     /// A source over the rule's `max-src-nodes` gets no address, and one that has a node does;
-    /// the address it did not get counts no state (`docs/OPENBSD_BUGS.md` 738).
+    /// the address it did not get counts no state (`OPENBSD_BUGS` 738).
     #[test]
     fn a_rule_full_of_sources_gives_no_more() {
         let _t = setup();
@@ -2733,7 +2733,7 @@ mod tests {
         teststate::end_all();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 731: with every port of every address in use the search ends,
+    /// `OPENBSD_BUGS` 731: with every port of every address in use the search ends,
     /// where the C's goes on for ever; and with one free it is found, by a `random` table too.
     #[test]
     fn a_search_with_no_port_left_ends() {
@@ -2765,7 +2765,7 @@ mod tests {
             assert_eq!(sport(&nat(net(), opts)), Err(PfNoAddr));
             assert_eq!(sport(&nat(host(), opts)), Err(PfNoAddr));
         }
-        // `docs/OPENBSD_BUGS.md` 738: no address given up counts a state.
+        // `OPENBSD_BUGS` 738: no address given up counts a state.
         let left = locked(|w| {
             [4, 5, 6, 7].map(|n| pfr_states_increase(w, &kt, &pf4([10, 0, 0, n]), AF_INET))
         });
@@ -2774,7 +2774,7 @@ mod tests {
         assert_eq!(del_tables(&[table("t", "", 0)]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 731: a range kept whole from dynamic use has no port on any
+    /// `OPENBSD_BUGS` 731: a range kept whole from dynamic use has no port on any
     /// address, and the search ends at the first: the pool's place is one further.
     #[test]
     fn a_range_with_no_port_for_anyone_ends_the_search() {
@@ -2843,7 +2843,7 @@ mod tests {
         pf_remove_src_node(&mut w, &sn);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 731: a search that begins at the address a source remembers goes
+    /// `OPENBSD_BUGS` 731: a search that begins at the address a source remembers goes
     /// to the others of a `round-robin` network, and ends when it comes back to it. The node
     /// then remembers the address given.
     #[test]
@@ -2878,7 +2878,7 @@ mod tests {
         teststate::end_all();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 773 and 771: wherever the search begins, at the address the source's
+    /// `OPENBSD_BUGS` 773 and 771: wherever the search begins, at the address the source's
     /// node remembers or at the pool's next, it goes to every address once, by any type and with
     /// any weights, and the node then remembers the one it ended at. The C's ends at its second
     /// address, with no port of it tried, or when a heavier one comes again.
@@ -2931,7 +2931,7 @@ mod tests {
 
     /// The search of a `least-states` pool looks at each entry of its table once, a network whole,
     /// inside which other entries may be; and one address after another goes to the next entry
-    /// after the last address there is (`docs/OPENBSD_BUGS.md` 969).
+    /// after the last address there is (`OPENBSD_BUGS` 969).
     #[test]
     fn a_search_passes_over_a_network() {
         let _t = setup();
@@ -3050,7 +3050,7 @@ mod tests {
             // Every port: `div` wraps to 0, which is 1.
             ([0, 65535], 80, 0, 0),
             ([1, 0], 9, 9, 1),
-            // `docs/OPENBSD_BUGS.md` 739: under the rule's first port.
+            // `OPENBSD_BUGS` 739: under the rule's first port.
             ([8000, 8009], 75, 80, 8005),
             ([8000, 8009], 70, 80, 8000),
             ([8000, 8100], 80, 1024, 8066),
@@ -3161,7 +3161,7 @@ mod tests {
 
     /// The state counted for the address an earlier `match` rule gave is given back when
     /// another rule's pool of that kind gives the packet another, whatever other pools either
-    /// has (`docs/OPENBSD_BUGS.md` 738), and the last one's by a packet that has no state.
+    /// has (`OPENBSD_BUGS` 738), and the last one's by a packet that has no state.
     #[test]
     fn a_later_translation_gives_the_state_back() {
         let _t = setup();
@@ -3314,7 +3314,7 @@ mod tests {
         assert_eq!(pd.ndport, htons(u16::from(ICMP6_ECHO_REQUEST)));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 735: a prefix length that has no mapping gives no IPv4
+    /// `OPENBSD_BUGS` 735: a prefix length that has no mapping gives no IPv4
     /// destination, and the prefix itself for an IPv6 one, as the C. 736: the address of a table
     /// is the destination, in both families, whatever the bytes of its name.
     #[test]
@@ -3393,7 +3393,7 @@ mod tests {
         teststate::insert(&st, skw, sks).unwrap();
     }
 
-    /// `docs/OPENBSD_BUGS.md` 737: `af-to` finds a port that no state has to the destination the
+    /// `OPENBSD_BUGS` 737: `af-to` finds a port that no state has to the destination the
     /// packet leaves with, be the state another of `af-to` or a connection that begins here; for
     /// an echo the number is looked for in the other ICMP. Each source has its own destination.
     #[test]
@@ -3512,7 +3512,7 @@ mod tests {
     }
 
     /// A rule without a `nat` pool, which decides about a packet of another family by an
-    /// earlier rule, gives it no translation and leaves it as it is (`docs/OPENBSD_BUGS.md`
+    /// earlier rule, gives it no translation and leaves it as it is (`OPENBSD_BUGS`
     /// 938).
     #[test]
     fn af_to_needs_a_source() {
@@ -3618,7 +3618,7 @@ mod tests {
             })
     }
 
-    /// `docs/OPENBSD_BUGS.md` 737: a connection that came in and was sent on to the address and
+    /// `OPENBSD_BUGS` 737: a connection that came in and was sent on to the address and
     /// port of an `af-to` rule, from the server that rule's packet is for, has the key on its own
     /// side alone, by which no answer from the wire goes. So `af-to` may have it too, as in the C,
     /// where the insertion lets both have it: on two interfaces, with states bound to them
@@ -3680,7 +3680,7 @@ mod tests {
         })
     }
 
-    /// `docs/OPENBSD_BUGS.md` 958: a rule with both pools finds a port that no state has to the
+    /// `OPENBSD_BUGS` 958: a rule with both pools finds a port that no state has to the
     /// destination the packet leaves with, where the C looks for one to the packet's own: the
     /// second client's state was then refused (`state-insert`), and the third's packet too, whose
     /// port is taken to its old destination alone.
@@ -3790,7 +3790,7 @@ mod tests {
         );
     }
 
-    /// `docs/OPENBSD_BUGS.md` 958: the port that a state of `af-to` has to the same server is
+    /// `OPENBSD_BUGS` 958: the port that a state of `af-to` has to the same server is
     /// taken for `nat-to` too, which the C learns when the insertion refuses the state. The
     /// answers from the server would be the first state's.
     #[test]
@@ -3821,7 +3821,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 992: a state of the same direction and interface has a port before
+    /// `OPENBSD_BUGS` 992: a state of the same direction and interface has a port before
     /// its own translation, and `nat-to` passes over it, since the insertion would refuse a second
     /// one; a rule of that port alone has no translation. The C gives the port, and the packet is
     /// then dropped with `state-insert`: so it still is where there is no port to choose.
@@ -3891,7 +3891,7 @@ mod tests {
         }
     }
 
-    /// The same for `match .. nat-to` over two ports (`docs/OPENBSD_BUGS.md` 992): the rule that
+    /// The same for `match .. nat-to` over two ports (`OPENBSD_BUGS` 992): the rule that
     /// makes the state comes later and says whether it is of the interface alone. A port that is
     /// free for both comes first, then one that is free for either, then the C's: whether it will
     /// do only the insertion can tell.
@@ -3950,7 +3950,7 @@ mod tests {
     }
 
     /// What a `match .. nat-to` gives is no reason to drop a packet that needs none of it
-    /// (`docs/OPENBSD_BUGS.md` 992): with both ports refused, a later rule that translates the
+    /// (`OPENBSD_BUGS` 992): with both ports refused, a later rule that translates the
     /// packet to another address passes it with a state, and one that makes none passes it as it
     /// is or blocks it for its own reason. A port that an answer would find taken is not given,
     /// as in the C, whatever comes later.
@@ -4016,7 +4016,7 @@ mod tests {
         }
     }
 
-    /// A port kept aside comes back with what its pools had for it (`docs/OPENBSD_BUGS.md` 992).
+    /// A port kept aside comes back with what its pools had for it (`OPENBSD_BUGS` 992).
     /// Of four addresses the second and the last have ports for a state of any interface, the
     /// others for none: the first of the two is given, the pool goes on after it, the source's
     /// nodes remember it and its redirect, and they alone count a state.
@@ -4118,7 +4118,7 @@ mod tests {
         assert_eq!(del_tables(&names), Ok(2));
     }
 
-    /// Two addresses (`docs/OPENBSD_BUGS.md` 992): one whose ports the insertion refuses, for a
+    /// Two addresses (`OPENBSD_BUGS` 992): one whose ports the insertion refuses, for a
     /// state of any interface or for every state, is left for the other, whichever comes first,
     /// and gives one of them, as in the C, only when the other has no better.
     #[test]
@@ -4190,7 +4190,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 970: a rule whose `rtable` is of another routing domain finds a port
+    /// `OPENBSD_BUGS` 970: a rule whose `rtable` is of another routing domain finds a port
     /// that no state has in that one, where its state's key is; one that is taken in the packet's
     /// own domain is free. The table may be an earlier `match` rule's.
     #[test]
@@ -4224,7 +4224,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 738: an address of a `least-states` pool counts a state for each
+    /// `OPENBSD_BUGS` 738: an address of a `least-states` pool counts a state for each
     /// state there is, through the rules' whole evaluation: a packet that gets none, for any
     /// reason, leaves no count, and a state takes its own with it, `af-to`'s and a route's too.
     #[test]

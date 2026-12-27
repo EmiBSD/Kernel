@@ -68,7 +68,7 @@
 //! - A key that left the state table while a pcb was being linked to it is not linked: the link is
 //!   made and the key looked at again, and [`pf_state_key_unlink_inpcb`] looks for a link after the
 //!   key was marked. The C links it all the same (`pf.c:8885-8890`), and when the socket has closed
-//!   meanwhile too, the key and the pcb hold each other for ever (docs/OPENBSD_BUGS.md, 865).
+//!   meanwhile too, the key and the pcb hold each other for ever (OPENBSD_BUGS, 865).
 //! - A pcb that is linked to the key of another connection than its packet's forgets it
 //!   ([`pf_inp_with_key`]); the C takes the state of the key it is linked to, whatever the packet
 //!   (`pf.c:1440-1450`; 865).
@@ -269,7 +269,7 @@ fn unlink(g: &mut MutexedGuard<'_, ()>, slot: &ArcSlot<PfStateKey>) -> Unlinked 
 /// takes `so_lock` for it and sees that the pcb is still the datagram's (`udp_usrreq.rs`). The C's
 /// `udp_input` holds the net lock shared alone (`udp_usrreq.c:617`), so its link can come after the
 /// unlink: a pcb that closed or that has another peer by then keeps the old connection's key
-/// (docs/OPENBSD_BUGS.md, 865).
+/// (OPENBSD_BUGS, 865).
 ///
 /// A packet that waited, for pfsync(4) or an SA, is sent later by a thread that has no socket. A
 /// link that it makes to a closed pcb lasts until the key leaves the state table, which every key
@@ -316,7 +316,7 @@ pub(crate) fn pf_state_key_unlink_inpcb(sk: &PfStateKey) {
 /// one that left the state table or is not the packet's, `key`, which it then forgets.
 ///
 /// The C does not compare: a packet to one peer then passes by the state of another
-/// (docs/OPENBSD_BUGS.md, 865).
+/// (OPENBSD_BUGS, 865).
 pub(super) fn pf_inp_with_key<R>(
     slot: &ArcSlot<PfStateKey>,
     key: &PfStateKeyCmp,

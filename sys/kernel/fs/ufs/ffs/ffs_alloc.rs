@@ -67,7 +67,7 @@
 //! LZ: sys/ufs/ffs/ffs_alloc.rs@3c62ede68802
 //!
 //! ## Deviations
-//! - What a damaged disk makes of the C's arithmetic (docs/OPENBSD_BUGS.md, row 1046): a
+//! - What a damaged disk makes of the C's arithmetic (OPENBSD_BUGS, row 1046): a
 //!   cylinder group whose arrays do not lie in its block is taken for one without its magic
 //!   ([`ffs_cgread`]); a preferred block outside the file system for none; a freed one outside
 //!   it, its 64 bits looked at, is the C's "bad block"; a fragment to grow there is `EIO`;
@@ -1718,7 +1718,7 @@ mod tests {
 
     #[test]
     fn block_0_is_nobody_s() {
-        // docs/OPENBSD_BUGS.md, 1070: the only ones free in the first group's map.
+        // OPENBSD_BUGS, 1070: the only ones free in the first group's map.
         for &p in FORMATS {
             let mut d = Image::new(p).finish();
             let geom = super_block(&d, p.ufs2);
@@ -1962,7 +1962,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_contradicts_itself_is_an_error_that_takes_nothing() {
-        // docs/OPENBSD_BUGS.md, 1070: each where the C panics.
+        // OPENBSD_BUGS, 1070: each where the C panics.
         type Case = (
             &'static str,
             fn(&Inode<TestGlue>, &Superblock, Cred<'_>, &mut dyn FnMut()) -> Errno,
@@ -2332,7 +2332,7 @@ mod tests {
 
     #[test]
     fn the_console_is_told_once_of_a_group_that_does_not_fit() {
-        // docs/OPENBSD_BUGS.md, 1046: the group says that it is another one.
+        // OPENBSD_BUGS, 1046: the group says that it is another one.
         let mut img = Image::new(ONE).finish();
         let fs = super_block(&img, ONE.ufs2);
         let cg0 = ((Daddr::from(fs.fs_cblkno)) << fs.fs_fsbtodb) as usize * 512;

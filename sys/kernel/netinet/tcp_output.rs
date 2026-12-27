@@ -123,7 +123,7 @@
 //!   both names of the one word; here they are two cells, and the test reads the one of the
 //!   pcb's family (an IPv4 pcb's IPv6 options and an IPv6 pcb's IPv4 options are never set:
 //!   `ip_ctloutput` and `ip6_ctloutput` are reached by family), after the test's cheaper terms.
-//! - The largest segment, half the send buffer, is at least one byte (docs/OPENBSD_BUGS.md,
+//! - The largest segment, half the send buffer, is at least one byte (OPENBSD_BUGS,
 //!   row 997). The C's is 0 for a buffer of one byte (`SO_SNDBUF` 1): the data is never sent,
 //!   and an urgent pointer or a RST makes the loop send empty segments that never advance,
 //!   for ever and with the net lock held.
@@ -139,7 +139,7 @@
 //!   `TCP_ECN`, `TCP_SIGNATURE`, `NPF` (`pf_mbuf_link_inpcb`,
 //!   pf's leg), `NSTOEPLITZ` (the flow id). `DIAGNOSTIC` is the feature `diagnostic`.
 //! - While the socket's user is over their share of the mbuf memory the window offered is 0, or
-//!   three segments if the receive buffer is empty ([`tcp_rcv_little`]; docs/OPENBSD_BUGS.md,
+//!   three segments if the receive buffer is empty ([`tcp_rcv_little`]; OPENBSD_BUGS,
 //!   row 1014).
 //!
 //! ## Redesign
@@ -2208,7 +2208,7 @@ mod tests {
         crate::net::sockbuf::uid_share() / 4 * 5 + 1
     }
 
-    /// Row 1014 of docs/OPENBSD_BUGS.md: what a program wrote before it closed reaches one that
+    /// Row 1014 of OPENBSD_BUGS: what a program wrote before it closed reaches one that
     /// reads, and the end of it too, however much the rest of its user's sockets hold.
     #[test]
     fn past_the_ceiling_a_reader_still_gets_all_that_was_sent_and_its_end() {

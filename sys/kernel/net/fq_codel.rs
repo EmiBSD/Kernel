@@ -59,20 +59,20 @@
 //!   for 65,536 drops, and `control_law`'s `KASSERT(cd->drops > 0)` then panics a
 //!   `DIAGNOSTIC` kernel. The wrap is kept (the interval stays at the table's last entry, the
 //!   index the C computes without `DIAGNOSTIC`) and the assertion is gone
-//!   (docs/OPENBSD_BUGS.md 520).
+//!   (OPENBSD_BUGS 520).
 //! - The C keeps a flow's deficit in 31 bits and `first_flow` adds the quantum until it is
 //!   positive, with `ifq_mtx` held. That never ends when the quantum is 2^30 or 0 modulo 2^31,
 //!   and takes up to 2^30 steps when it is negative in 31 bits. `pfctl` refuses such a quantum
 //!   and `DIOCADDQUEUE` does not; one taken from the MTU needs no more than `ifconfig gre0 mtu
 //!   1073741760`. The deficit has the full `int` here and a quantum from the MTU is at least 1
-//!   (docs/OPENBSD_BUGS.md 525).
+//!   (OPENBSD_BUGS 525).
 //! - A second [`Fqcodel::addqueue`] on one state frees the first one's flows, with their
 //!   packets, and its table of intervals; the C leaks them. A state never configured refuses
 //!   every packet; the C takes the flow id modulo 0 and uses an array it does not have. Two
 //!   root flow queues on one interface make one of each, by `DIOCADDQUEUE` alone: `pfctl`
-//!   refuses the second (docs/OPENBSD_BUGS.md 523).
+//!   refuses the second (OPENBSD_BUGS 523).
 //! - [`Fqcodel::addqueue`] answers `EINVAL` for a queue that takes its quantum from an interface
-//!   it does not have (docs/OPENBSD_BUGS.md 482).
+//!   it does not have (OPENBSD_BUGS 482).
 //! - `FQCODEL_DEBUG` (its `DPRINTF`s and `flow.id`) is not defined in the C and is left out.
 //!
 //! ## Redesign
@@ -867,7 +867,7 @@ fn mtu_quantum(ifp: &Ifnet) -> i32 {
 /// `fqcodel_pf_qstats`: the statistics of the flow queue on `ifp` (`DIOCGETQSTATS`; the caller
 /// copies them out and sets `nbytes` to their size). `EBADF` without an interface, `EINVAL` when
 /// `nbytes` is too small, `EBADF` when the interface's queue is no flow queue. `nbytes` is
-/// compared as a `size_t`, so a negative one passes, as in the C (docs/OPENBSD_BUGS.md 522).
+/// compared as a `size_t`, so a negative one passes, as in the C (OPENBSD_BUGS 522).
 pub(crate) fn fqcodel_pf_qstats(
     ifp: Option<&'static Ifnet>,
     nbytes: i32,

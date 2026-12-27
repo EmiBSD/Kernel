@@ -117,7 +117,7 @@
 //! - `PF_ASSERT_LOCKED()` and `NET_ASSERT_LOCKED()` are parameters: the functions that need a
 //!   lock take its witness, and a caller without one does not compile. `pf_socket_lookup`
 //!   takes the net lock's alone: the C asserts pf's too, but touches nothing it guards, and
-//!   pflog(4) calls it after `pf_test` gave `PF_LOCK` back (`docs/OPENBSD_BUGS.md` 600).
+//!   pflog(4) calls it after `pf_test` gave `PF_LOCK` back (`OPENBSD_BUGS` 600).
 //! - `pf_socket_lookup` answers `true` where the C answers 1 and `false` where it answers -1;
 //!   the caller keeps `pd->lookup.done`, as the C's does.
 

@@ -65,13 +65,13 @@
 //!   copy of the arguments. A new mount whose arguments are missing (the C's NULL `data`)
 //!   answers `EINVAL` where the C dereferences it (only an in-kernel caller passes none).
 //! - An update to read-only writes what is pending and finds the files that are mapped to be
-//!   written too (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//!   written too (`vfs_end_writes`; OPENBSD_BUGS, row 1281).
 //! - `EXPORTMFS` (the update that only changes the export list) is not configured: an update
 //!   with no device name does nothing, as in the C without it.
 //! - `mfs_start`'s `p_siglist` update clears the signal's bit only when a signal was taken: a
 //!   `cursig` of 0 (woken without one) clears nothing, where the C's `sigmask(0)` is a shift
 //!   by -1 (LZ's). A `SIGKILL` is cleared where it is pending here, on the process
-//!   (`kernel::sig`'s `drop_signal`; docs/OPENBSD_BUGS.md 1363).
+//!   (`kernel::sig`'s `drop_signal`; OPENBSD_BUGS 1363).
 //! - `mfs_checkexp` takes the mount alone (the client's address is not read): `EXPORTMFS`
 //!   is not configured, so it refuses every client; `Vfs::checkexp` calls it.
 //!

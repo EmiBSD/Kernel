@@ -78,7 +78,7 @@
 //! ## Redesign
 //! - `struct cryptoini`'s chain (`cri_next`; LZ: `Option<&Cryptoini>`) is a slice in the
 //!   chain's order: `crypto_newsession` takes `&[Cryptoini]`. A step costs what the pointer
-//!   did, and no link can be written past the descriptors (`docs/OPENBSD_BUGS.md` row 491).
+//!   did, and no link can be written past the descriptors (`OPENBSD_BUGS` row 491).
 //! - `struct cryptodesc` embeds no `CRD_INI`: `crd_alg`, `crd_klen`, `crd_rnd` are its own
 //!   members, as the C's macros of those names pretend, and `crd_key`, a pointer into the
 //!   caller's SA or volume, is [`CrpKey`], which of the call's two lent keys it is (no caller
@@ -107,7 +107,7 @@
 //! - `#include <sys/task.h>` is dropped: this version of the framework has no queue of its own.
 //! - A descriptor has a member of its own, [`Cryptodesc::crd_save`]: what a compression must
 //!   save for its result to take the data's place. 0, what every caller but IPComp's leaves
-//!   there, is the C's rule (`docs/OPENBSD_BUGS.md` row 756).
+//!   there, is the C's rule (`OPENBSD_BUGS` row 756).
 
 use hal::mem::malloc::MArray;
 use hal::sync::klock::KernelWitness;

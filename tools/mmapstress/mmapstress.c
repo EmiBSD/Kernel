@@ -56,7 +56,7 @@
  * The vnlock form has two processes copy between two files of dir, crossed:
  * one read(2)s v1 into its mapping of v2 while the other read(2)s v2 into
  * its mapping of v1, the mappings' pages thrown away before each round so
- * that every copy faults on the other file (docs/OPENBSD_BUGS.md, rows 1004
+ * that every copy faults on the other file (OPENBSD_BUGS, rows 1004
  * and 1028); the same with write(2) and with appends, whose sizes must come
  * out exact; then the read against rename(v1, v2); then msync(2) against
  * ftruncate(2) of one file (row 1050). Two more processes keep the CPUs
@@ -68,7 +68,7 @@
  * their part after three, and "mmapstress: vnlock ok" at the end.
  *
  * The memhog form fills the memory with pages of files, which only the page
- * daemon can take back (docs/OPENBSD_BUGS.md, rows 1081 to 1083).  First with clean
+ * daemon can take back (OPENBSD_BUGS, rows 1081 to 1083).  First with clean
  * ones: a sparse file larger than the memory, mapped and read page by page.
  * Then with dirty ones: anonymous memory, private and shared, is taken until
  * little is left; a mapped file larger than that is written page by page,
@@ -80,7 +80,7 @@
  * The full form fills the file system of dir and then writes to mapped files
  * there is no room for.  First to a small one: msync(2) must answer EIO each
  * time, the mapping must keep what was written, and once there is room msync
- * must succeed and the file hold it (docs/OPENBSD_BUGS.md, row 1065).  Then to
+ * must succeed and the file hold it (OPENBSD_BUGS, row 1065).  Then to
  * a sparse one larger than the memory: the process must get a SIGBUS, and
  * msync's EIO, while there is still memory for others (row 1086).  Give the
  * machine little memory, as for memhog.
@@ -92,12 +92,12 @@
  * write; then with one of more, which the page daemon writes too, while the
  * process does.  The file must hold what was written.  A kernel that leaves
  * dirty pages behind with nobody to map them, and whose page daemon then
- * waits for itself, hangs (docs/OPENBSD_BUGS.md, row 1095, which says why
+ * waits for itself, hangs (OPENBSD_BUGS, row 1095, which says why
  * none does).  Give the machine little memory here too.
  *
  * The flush form writes to four pages of a mapped file under an RLIMIT_FSIZE
  * of one: msync(2) must answer EIO, and munmap(2) keep what msync could not
- * write, with no SIGXFSZ, in a file as long as it was (docs/OPENBSD_BUGS.md,
+ * write, with no SIGXFSZ, in a file as long as it was (OPENBSD_BUGS,
  * row 1098).  Then msync(2) of a range with a hole must be ENOMEM (row 1092).
  *
  * The update form maps the file, of the file system mounted read-write at
@@ -560,7 +560,7 @@ wired(void)
 #define FLEN	(1024 * 1024)
 #define RW	(PROT_READ | PROT_WRITE)
 
-/* The ways around RLIMIT_DATA (docs/OPENBSD_BUGS.md, row 1007). */
+/* The ways around RLIMIT_DATA (OPENBSD_BUGS, row 1007). */
 static void
 data_limits(size_t data, int fd)
 {

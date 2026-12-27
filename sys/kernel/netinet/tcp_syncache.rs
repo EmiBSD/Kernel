@@ -165,7 +165,7 @@
 //!   the child is taken off the listener's queue and aborted by its protocol (`soabort`) and
 //!   the peer reset, where the C reads through NULL.
 //! - A SYN is answered with a small window while the listener's user is over their share of the
-//!   mbuf memory ([`tcp_rcv_little`]; docs/OPENBSD_BUGS.md, row 1014).
+//!   mbuf memory ([`tcp_rcv_little`]; OPENBSD_BUGS, row 1014).
 //!
 //! ## Redesign
 //! - An entry is a counted "syncache" item (`PoolArc`, the C's `sc_refcnt`) whose `[S]`

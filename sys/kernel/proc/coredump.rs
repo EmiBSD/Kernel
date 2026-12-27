@@ -64,7 +64,7 @@
 //!
 //! ## Deviations
 //! - `PS_SUGIDEXEC` counts as `PS_SUGID` when the place of the dump is decided
-//!   (docs/OPENBSD_BUGS.md, row 803; decision 66): an exec takes `PS_SUGID` off a process
+//!   (OPENBSD_BUGS, row 803; decision 66): an exec takes `PS_SUGID` off a process
 //!   whose real and effective ids still differ and leaves the other flag, which only
 //!   `ptrace(2)` looks at.
 //! - `RLIMIT_CORE` is the largest size of the file, as setrlimit(2) says (row 805; decision

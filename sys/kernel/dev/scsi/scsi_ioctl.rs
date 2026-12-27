@@ -75,7 +75,7 @@
 //! - `ATAIOCCOMMAND` ignores the request's `timeout` (the transfer keeps the midlayer's 10
 //!   seconds) and answers `ATACMD_OK` for a command that ended with sense data (the C's
 //!   "XXX this is not right"): both kept as the C, since userland would see the fix
-//!   (docs/OPENBSD_BUGS.md).
+//!   (OPENBSD_BUGS).
 //! - The `DIAGNOSTIC` panic for an impossible command in the second `switch` cannot be
 //!   reached: the first `match` returns for every other command and names the one of the
 //!   three it lets through ([`Own`]), so the second is exhaustive.

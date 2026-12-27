@@ -51,7 +51,7 @@
 //! - `SHA1Transform` runs the eighty steps in a loop; the C unrolls them by macro. The message
 //!   schedule is the C's 16-word window, expanded in place (N8.1b; LZ had all eighty words);
 //!   `SHA1HANDSOFF` is always on: the block is copied.
-//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): that window
+//! - What the C leaves on the stack is wiped (`OPENBSD_BUGS` row 664): that window
 //!   (`workspace`), which ends as the last sixteen words of the schedule, from which the block
 //!   follows; for the first block of an HMAC that is the padded key. It is one array for all
 //!   the blocks of an `update`, which wipes it at its end.

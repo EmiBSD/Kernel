@@ -114,10 +114,10 @@
 //!   The C gives back whichever the pool has then, the picked table entry's or a source node's
 //!   once an address was chosen: that one loses a count of kind `rules` it was never given,
 //!   the rule's own keeps one for ever, and both show in DIOCIGETIFACES
-//!   (`docs/OPENBSD_BUGS.md` 650, fixed by the user's decision 63).
+//!   (`OPENBSD_BUGS` 650, fixed by the user's decision 63).
 //! - `pf_rm_rule` gives back the route labels of a rule's pools too, which `pf_addr_setup`
 //!   counts as its operands'; the C gives back the operands' two alone
-//!   (`docs/OPENBSD_BUGS.md` 835).
+//!   (`OPENBSD_BUGS` 835).
 //! - `pf_calc_skip_steps` counts a handle per skip step it writes (the slot keeps the rule it
 //!   names, `pfvar.rs`), one per rule and field, when a ruleset is loaded; the C stores
 //!   pointers. The walk reads them with no count.

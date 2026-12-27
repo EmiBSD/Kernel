@@ -115,9 +115,9 @@
 //!   (`rti_info[RTAX_DNS]`, an `RTF_CACHED` route's gateway) as `panic(9)` and as a family
 //!   mismatch (`EINVAL`) where the C would dereference NULL.
 //! - `route_output`'s answer waits for its buffer with the shared net lock let go, where the
-//!   C's `rtm_report` sleeps in `malloc(M_WAITOK)` holding it (docs/OPENBSD_BUGS.md, row 1011).
+//!   C's `rtm_report` sleeps in `malloc(M_WAITOK)` holding it (OPENBSD_BUGS, row 1011).
 //! - A message for a socket whose user is over their share of the mbuf memory is lost as one
-//!   for a full socket: `RTM_DESYNC` tells it (`Sockbuf::rcv_space`; docs/OPENBSD_BUGS.md, row
+//!   for a full socket: `RTM_DESYNC` tells it (`Sockbuf::rcv_space`; OPENBSD_BUGS, row
 //!   1014).
 //!
 //! ## Redesign

@@ -113,13 +113,13 @@
 //! - `doscheckpath`'s `DIAGNOSTIC` check that both denodes are on one file system is behind
 //!   feature `diagnostic`. Of a target in a cycle of `..` entries (a damaged or a crafted disk)
 //!   it is `EINVAL` with a line on the console; the C walks for ever, with the kernel lock
-//!   held (docs/OPENBSD_BUGS.md, row 1019).
+//!   held (OPENBSD_BUGS, row 1019).
 //! - The `MSDOSFS_DEBUG` `printf`s are left out: the option is not in GENERIC and has no
 //!   feature here.
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
-//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   (OPENBSD_BUGS, row 1032). When the caller wants both locked, whatever it will do
 //!   with the name, neither is waited for with the other held
 //!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
 //!   the parent held, and a rename may have put the first above the second (row 1059).
@@ -128,7 +128,7 @@
 //!   Nor has a directory with no name left a parent (`ENOENT`): the C finds it by the entries that
 //!   one replaced by a rename keeps until its last user is gone.
 //! - A block of a directory that the device's end cuts is `EIO` (`bio::bread_whole`,
-//!   docs/OPENBSD_BUGS.md, row 1076); the C reads what the buffer's memory held.
+//!   OPENBSD_BUGS, row 1076); the C reads what the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's lent buffers and its `unsafe fn bdata` view of `b_data` (ten `unsafe`) -> `fs::bio`'s

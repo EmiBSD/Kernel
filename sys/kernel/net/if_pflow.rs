@@ -77,7 +77,7 @@
 //!   back as in the C. Only `vmstat -m`'s `devbuf` shows it.
 //! - The list of interfaces is walked inside an SMR read section; the C walks it outside one
 //!   (if_pflow.c:951), so that the `smr_barrier` of a destroy waits for nobody
-//!   (docs/OPENBSD_BUGS.md row 691).
+//!   (OPENBSD_BUGS row 691).
 //! - A change of version sends what is waiting and switches in one hold of `sc_mtx`; in the C a
 //!   state exported between the two leaves records of the old version in a packet that is sent
 //!   as the new one (row 692). `SIOCSIFMTU` sends and sets the MTU in one hold too.

@@ -95,7 +95,7 @@
 //! ## Deviations
 //! - The header and the file share this module.
 //! - A read-only mbuf (a cluster other mbufs share) gets storage of its own before its data is
-//!   ciphered in place; the C writes the shared bytes (`docs/OPENBSD_BUGS.md` row 493). No
+//!   ciphered in place; the C writes the shared bytes (`OPENBSD_BUGS` row 493). No
 //!   cluster to be had for it is `ENOBUFS`.
 //! - A packet's copy of an authenticator's context, made in its own variable as the C's `bcopy`
 //!   into a `union authctx`, wipes itself on every path; the C's is wiped by its `Final` alone.
@@ -2163,7 +2163,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` row 493: a cluster two packets share is not written: the mbuf that
+    /// `OPENBSD_BUGS` row 493: a cluster two packets share is not written: the mbuf that
     /// is ciphered gets its own.
     #[test]
     fn a_shared_cluster_is_left_to_its_other_holder() {
@@ -2255,7 +2255,7 @@ mod tests {
     /// RFC 4543, 3.3: with extended sequence numbers AES-GMAC covers the SPI, the whole number
     /// and all that follows, whatever its length. The tag is the one of the same bytes in a row,
     /// which the published packets hold; and no bit of the packet is left out (the C leaves out
-    /// eight bytes, `docs/OPENBSD_BUGS.md` row 759).
+    /// eight bytes, `OPENBSD_BUGS` row 759).
     #[test]
     fn gmac_with_the_esn_covers_every_byte_of_the_packet() {
         let _g = fw();
@@ -2377,7 +2377,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` row 494: the session number one past the table, to free and to use.
+    /// `OPENBSD_BUGS` row 494: the session number one past the table, to free and to use.
     #[test]
     fn a_session_number_past_the_table_is_refused() {
         let _g = fw();

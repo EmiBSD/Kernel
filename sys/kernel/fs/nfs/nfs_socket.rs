@@ -74,7 +74,7 @@
 //!   (`nfs_socket.c:1018-1019`) reads it with `fxdr_unsigned(int, *tl)`, so 0xFFFFFFFF is
 //!   `ERESTART` (-1) and 0xFFFFFFFE `EJUSTRETURN` (-2): a server could make the client's
 //!   system call restart without end, or return with no result written. What userland sees:
-//!   such a reply fails the call with `EBADRPC` (docs/OPENBSD_BUGS.md, row 59, the user's
+//!   such a reply fails the call with `EBADRPC` (OPENBSD_BUGS, row 59, the user's
 //!   decision of 2026-12-11).
 //! - The client's receive does not call `nfs_realign`, nor count in `nfs_realign_test` (the
 //!   server's half keeps both): the reply is read through `XdrReader`, which copies, so an

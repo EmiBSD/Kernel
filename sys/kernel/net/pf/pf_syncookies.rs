@@ -74,7 +74,7 @@
 //!   to 7. The byte is made and read by this module alone.
 //! - The recreated SYN's scale is passed as its window, and the SYN carries no window scale
 //!   option, since pf's segment builder has none to write (`pf_syncookies.c:370`): kept
-//!   (docs/OPENBSD_BUGS.md, 851). Only pf reads that SYN.
+//!   (OPENBSD_BUGS, 851). Only pf reads that SYN.
 //! - The scale is looked up with the flag that says there is one, so every scale is the table's
 //!   last, 8 (`pf_syncookies.c:329-333`): kept (858), for the same reason.
 //! - A new secret is stored before its slot is the current one, and `always` is the mode only
@@ -83,7 +83,7 @@
 //! - The mark of a recreated SYN is one of its pf flags, as `PF_TAG_SYNCOOKIE_RECREATED` is.
 //!   The C puts it in the packet's tag, an id (`pf_syncookies.c:162, 372`): such a SYN matched
 //!   the rules with the ruleset's second tag, and one that arrived with a tag whose id has that
-//!   bit was never answered with a cookie (docs/OPENBSD_BUGS.md, 852; decision 68).
+//!   bit was never answered with a cookie (OPENBSD_BUGS, 852; decision 68).
 //! - The cookies in flight never fall below zero when the timeout forgets them between a
 //!   check's test and its count; the C's counter wraps to 2^64 - 1 and the flood does not end
 //!   until the slot is renewed.

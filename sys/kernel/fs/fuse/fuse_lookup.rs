@@ -44,7 +44,7 @@
 //!   for `.` and `..`, and for `..` under `RENAME` writes that garbage into the parent's
 //!   `v_type`; the kernel leaves `v_type` as `VFS_VGET` found it there (LZ's).
 //! - A `..` under `RENAME` is looked up as every other `..`, the parent with the directory
-//!   unlocked; the C locks the parent with the directory held (docs/OPENBSD_BUGS.md, row 1032),
+//!   unlocked; the C locks the parent with the directory held (OPENBSD_BUGS, row 1032),
 //!   makes the directory its own parent's parent (`i_parent_cache`) and does not give the
 //!   lookup back that `vget` counts. When the caller wants both locked, neither is waited for
 //!   with the other held ([`lookup_relock`]), where the C waits for the directory with the
@@ -421,7 +421,7 @@ mod tests {
         vput(root);
 
         // ".." under LOCKPARENT | ISLASTCN locks the child again, whatever the call will do with
-        // the name; neither lock is waited for with the other held (docs/OPENBSD_BUGS.md, rows
+        // the name; neither lock is waited for with the other held (OPENBSD_BUGS, rows
         // 1032 and 1059), and the parent is not made a child of its own.
         vn_lock(d, LK_EXCLUSIVE).expect("lock");
         let up = vtoi(root).i_parent_cache.get();

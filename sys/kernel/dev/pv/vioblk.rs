@@ -93,7 +93,7 @@
 //!   requests the device had finished completed with their status and the others aborted
 //!   with each payload map unloaded and the slot marked done (the C's `vioblk_reset` does
 //!   neither, so a second timeout before the slot's reuse completes the same transfer
-//!   again, docs/OPENBSD_BUGS.md); the reinit, then every slot's descriptors reserved
+//!   again, OPENBSD_BUGS); the reinit, then every slot's descriptors reserved
 //!   again (the C's `virtio_reinit_start` puts every descriptor back on the free list and
 //!   its later `virtio_enqueue_p` writes descriptors the queue may hand out: the kernel's
 //!   queue refuses an enqueue on an unreserved slot); the transfers completed only after
@@ -103,7 +103,7 @@
 //!   The C loads the payload map with 0 bytes and enqueues `dm_nsegs` segments; arm64's
 //!   `_dmamap_load` (bus_dma.c:290-296) answers `dm_nsegs = 1` with `dm_segs[0]` left from
 //!   the map's previous load, so the device is handed the previous transfer's (possibly
-//!   freed) buffer to read or write (docs/OPENBSD_BUGS.md).
+//!   freed) buffer to read or write (OPENBSD_BUGS).
 //!   What the midlayer sees is the C's: each aborted transfer `XS_DRIVER_STUFFUP` with
 //!   `resid = datalen`, the "SCSI_POLL timed out" line.
 //! - `vioblk_rw_decode` reads the CDB by its length, as the C (not by opcode as
@@ -465,7 +465,7 @@ impl VioblkCore {
             if len == 0 {
                 // No bytes to move: the header and the status byte alone. The C loads
                 // the map anyway, and arm64's `_dmamap_load` of 0 bytes answers one stale
-                // segment that goes to the device (docs/OPENBSD_BUGS.md, the deviations).
+                // segment that goes to the device (OPENBSD_BUGS, the deviations).
                 slot.map.park(xs);
             } else if let Err((xs, e)) = slot.map.load(xs, len, dir) {
                 drop(g);
@@ -1822,7 +1822,7 @@ mod tests {
         put_all(back);
 
         // No data at all: the header and the status byte alone (the C hands the device
-        // the stale segment of the map's previous load, docs/OPENBSD_BUGS.md).
+        // the stale segment of the map's previous load, OPENBSD_BUGS).
         let (xs, i) = xfer(&link, &rw10(READ_10, 7, 1), 10, 0);
         scsi_xs_exec(xs);
         {

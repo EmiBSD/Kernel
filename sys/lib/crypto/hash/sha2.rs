@@ -102,7 +102,7 @@
 //!   the same function.
 //! - The `Final` functions write big-endian digests directly instead of swapping the state in
 //!   place first.
-//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): `W256` and
+//! - What the C leaves on the stack is wiped (`OPENBSD_BUGS` row 664): `W256` and
 //!   `W512`, the window of the message schedule, which ends as its last sixteen words, from
 //!   which the block follows; for the first block of an HMAC that is the padded key. It is one
 //!   array for all the blocks of an `update` or a `finalize`, which wipes it at its end.

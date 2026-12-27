@@ -88,9 +88,9 @@
 //! - `cd9660_print` prints under `DIAGNOSTIC` or `DEBUG` (features); `VFSLCKDEBUG` is not
 //!   configured.
 //! - `cd9660_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
-//!   (docs/OPENBSD_BUGS.md, row 998); the C reads the disc's blocks before the directory's as
+//!   (OPENBSD_BUGS, row 998); the C reads the disc's blocks before the directory's as
 //!   if they were its own.
-//! - A block that the disc's end cuts (docs/OPENBSD_BUGS.md, row 1076) is read up to there
+//! - A block that the disc's end cuts (OPENBSD_BUGS, row 1076) is read up to there
 //!   (`bio::valid_len`), and one of a directory, a descriptor or a Rock Ridge continuation is
 //!   an error (`bio::bread_whole`, here and in the other files of cd9660); the C takes the
 //!   whole of it, whatever the buffer's memory held.
@@ -424,7 +424,7 @@ pub fn cd9660_read<G: ProcGlue>(vp: &'static Vnode<G>, uio: &mut Uio<'_, G>) -> 
             bread(&vp.bufs, lbn, size)
         };
         ip.i_ci_lastr.set(lbn);
-        // What there is past the offset (docs/OPENBSD_BUGS.md, row 1076).
+        // What there is past the offset (OPENBSD_BUGS, row 1076).
         n = n.min(valid_len(&bp).saturating_sub(on));
         if let Err(e) = error {
             brelse(bp);

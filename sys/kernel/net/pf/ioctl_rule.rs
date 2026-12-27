@@ -67,21 +67,21 @@
 //! LZ: sys/net/pf_ioctl.rs@e8249449d905
 //!
 //! ## Deviations
-//! - A rule refused after its tags were found gives them back (`docs/OPENBSD_BUGS.md` 834). The
+//! - A rule refused after its tags were found gives them back (`OPENBSD_BUGS` 834). The
 //!   C keeps the reference, and the tag's id with it, for ever.
 //! - A ruleset is open while [`pf_begin_rules`] empties it, so it stays on the trees when its
-//!   last rule called an anchor under it (`docs/OPENBSD_BUGS.md` 657). The C frees it and
+//!   last rule called an anchor under it (`OPENBSD_BUGS` 657). The C frees it and
 //!   goes on.
 //! - A rule copied out carries no kernel address: the high halves of a skip step and of an
 //!   interface operand's count, where the C leaves its pointers', are the number's own
-//!   (`docs/OPENBSD_BUGS.md` 838).
+//!   (`OPENBSD_BUGS` 838).
 //! - A transaction on the main ruleset starts with none of the limiters and queues of one that
-//!   nobody ended (decision 68, `docs/OPENBSD_BUGS.md` 836). The C empties the rules alone, and
+//!   nobody ended (decision 68, `OPENBSD_BUGS` 836). The C empties the rules alone, and
 //!   the new load meets the rest.
 //! - The `nat` and `rdr` addresses of an `af-to` rule are set up in the family it translates to
-//!   (`docs/OPENBSD_BUGS.md` 952). The C sets them up in the packet's, and an interface's first
+//!   (`OPENBSD_BUGS` 952). The C sets them up in the packet's, and an interface's first
 //!   address, `(em0:0)`, is then none.
-//! - Kept as the C (`docs/OPENBSD_BUGS.md` 837): the checksum takes the id of a rule's route
+//! - Kept as the C (`OPENBSD_BUGS` 837): the checksum takes the id of a rule's route
 //!   label with its name.
 //! - Kept as the C: a rule's queue ids are counted when it names them and never given back
 //!   (the C's `pf_qid_unref` has no caller, so it is not here).
@@ -1517,7 +1517,7 @@ mod tests {
         let skip = copyout(&rs, &first, false).unwrap().rule.skip;
         assert_eq!(skip[PF_SKIP_DIR], 1);
         // Whole words, and so is the count of an interface's addresses: in the C the high half
-        // of each is a kernel pointer's (`docs/OPENBSD_BUGS.md` 838).
+        // of each is a kernel pointer's (`OPENBSD_BUGS` 838).
         let end = u64::from(u32::MAX);
         assert_eq!(skip.iter().filter(|&&n| n == end).count(), skip.len() - 1);
         assert!(matches!(first.src, PfAddrHandle::Dyn(_)));
@@ -1551,7 +1551,7 @@ mod tests {
         );
     }
 
-    /// `docs/OPENBSD_BUGS.md` 657: a rule added to a ruleset with no transaction open calls the
+    /// `OPENBSD_BUGS` 657: a rule added to a ruleset with no transaction open calls the
     /// one anchor under it. Emptying it must not take the ruleset away.
     #[test]
     fn a_ruleset_stays_while_its_transaction_begins() {
@@ -1664,7 +1664,7 @@ mod tests {
         limiter(v).unwrap();
         assert_eq!(limiter(v), Err(Errno::EBUSY));
         // A transaction nobody ended leaves the next one nothing (decision 68,
-        // `docs/OPENBSD_BUGS.md` 836); another ruleset's begin is none of its business.
+        // `OPENBSD_BUGS` 836); another ruleset's begin is none of its business.
         let (_, anchor) = begin(b"a");
         assert_eq!(limiters(), 1);
         let (_, again) = begin(b"");

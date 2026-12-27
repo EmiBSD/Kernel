@@ -117,7 +117,7 @@
 //!   above `pm_maxcluster`, which `pcbmap` follows unbounded as the C does: there the C reads
 //!   one stale byte past `b_bcount` and goes on with a garbage cluster number.
 //! - A block of a FAT that the device's end cuts is `EIO` (`bio::bread_whole`,
-//!   docs/OPENBSD_BUGS.md, row 1076); the C reads what the buffer's memory held.
+//!   OPENBSD_BUGS, row 1076); the C reads what the buffer's memory held.
 //!
 //! ## Redesign
 //! - LZ's lent buffers (`&'static Buf` from `bread`/`getblk` and each file's own `unsafe fn

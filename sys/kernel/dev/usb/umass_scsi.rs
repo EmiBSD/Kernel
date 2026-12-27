@@ -96,7 +96,7 @@
 //! - The command reaches the wire protocol as a copy of its first `cmdlen` bytes (at most
 //!   the 16 of `struct scsi_generic`), which the wire protocol copies at once, as the C's
 //!   `&xs->cmd` is.
-//! - Bug B1 (docs/OPENBSD_BUGS.md row 269): the residue a command reports is at most its length.
+//! - Bug B1 (OPENBSD_BUGS row 269): the residue a command reports is at most its length.
 //! - Bug B7 (row 273, the user's F3): a successful polled command reports success (`umass.rs`).
 //! - Bug B8 (row 274): a command the wire protocol gives back (the device dying) ends
 //!   `XS_DRIVER_STUFFUP`, where the C lost the REQUEST SENSE's transfer.

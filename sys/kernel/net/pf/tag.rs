@@ -67,7 +67,7 @@
 //!   59, 5a-D5): the C takes no lock in these functions while its callers hold different ones
 //!   (`pfioctl`'s, `pf_free_state`'s, `tdb_free` at `ip_ipsp.c:1133`, PF_KEY at
 //!   `pfkeyv2_convert.c:907`), so two of them can race on the list and on `ref`
-//!   (docs/OPENBSD_BUGS.md, row 484). One mutex pair per call: at a rule's load and at its
+//!   (OPENBSD_BUGS, row 484). One mutex pair per call: at a rule's load and at its
 //!   end, and on the packet path only for the first packet of a flow that a `tag` rule takes
 //!   (its state takes a reference), never per packet of a state.
 //! - A name is the bytes of its array up to the first NUL, or the whole array without one

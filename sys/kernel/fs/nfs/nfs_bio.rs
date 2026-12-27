@@ -80,7 +80,7 @@
 //!   ranges, and the zero fill after a short read are small functions ([`nfs_bioblk`],
 //!   [`nfs_bufranges`], [`nfs_shortread`]), LZ's, so that host tests can check them.
 //! - A write whose copy from the user fails (`EFAULT`) keeps the delayed writes its block
-//!   already held (row 1049 of docs/OPENBSD_BUGS.md). The C marks the block `B_ERROR` and
+//!   already held (row 1049 of OPENBSD_BUGS). The C marks the block `B_ERROR` and
 //!   releases it, which throws it away with the data of earlier writes that had succeeded, and
 //!   leaves `VBIOERROR`, so the next fsync(2) answers `EIO`. Here such a block stays a delayed
 //!   write, and the bytes the failed copy may have changed are dirty where the block was

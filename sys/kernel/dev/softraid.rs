@@ -68,7 +68,7 @@
 //!   scaling overflows `daddr_t` (a 16-byte CDB's address past 2^63): the C computes it
 //!   with signed overflow and lets a negative block through its `swu_blk_end > ssd_size`
 //!   test, so a `WRITE(16)` through the volume's SCSI pass-through could write the chunks'
-//!   metadata area (`docs/OPENBSD_BUGS.md`).
+//!   metadata area (`OPENBSD_BUGS`).
 //! - `sr_block_get` allocates with `malloc(9)` (`M_DEVBUF`, `M_NOWAIT`, zeroed) instead of
 //!   `dma_alloc(9)`: arm64's QEMU machine has no DMA constraint, and a chunk's driver loads
 //!   any kernel address through `bus_dma(9)`.
@@ -82,7 +82,7 @@
 //!   table (`sr_meta_read`'s `cp`, the C reads the area past `ssd_chunk_no`) fails it with
 //!   no line. A failed read is the caller's `"one of the chunks has corrupt metadata;
 //!   aborting assembly"`. Optional items that do not fit the area fail [`sr_meta_save`]
-//!   (the C writes past its scratch area). `docs/OPENBSD_BUGS.md` has a row each.
+//!   (the C writes past its scratch area). `OPENBSD_BUGS` has a row each.
 //! - A missing chunk (`NODEV`) keeps its place in the device list as its chunk id
 //!   ([`sr_meta_probe`], LZ's deviation): the C leaves it 0, so the sort of
 //!   `sr_meta_attach` moves it behind chunk 0 and `sr_meta_read` gives every later chunk the
@@ -90,20 +90,20 @@
 //! - [`sr_meta_opt_handler`] refuses an optional item of a type no discipline takes: the C's
 //!   panic text (`"unknown optional metadata type"`) is printed as a line and the volume is
 //!   not assembled, [`sr_ioctl_createraid`] answering `EINVAL` after its unwind (the C
-//!   panics; the user's answer F2, 2026-12-17; `docs/OPENBSD_BUGS.md`).
+//!   panics; the user's answer F2, 2026-12-17; `OPENBSD_BUGS`).
 //! - When a volume's chunks disagree on their on-disk version,
 //!   [`sr_meta_native_attach_with`] passes over a missing chunk (offline since the probe)
 //!   and marks offline a chunk whose second read fails: the C panics on the first
 //!   (`"src_dev_mm == NODEV"`, a degraded volume at boot) and judges the second by the
-//!   previous chunk's metadata (`docs/OPENBSD_BUGS.md`).
+//!   previous chunk's metadata (`OPENBSD_BUGS`).
 //! - `sr_meta_getdevname` answers an empty name when the major has no block device name
 //!   (the C leaves its caller's uninitialised buffer as it was).
 //! - [`sr_validate_stripsize`] refuses a strip size of 0, which the C's loop looks for a
-//!   set bit in for ever (LZ's deviation, kept; `docs/OPENBSD_BUGS.md`).
+//!   set bit in for ever (LZ's deviation, kept; `OPENBSD_BUGS`).
 //! - [`sr_ccb_free`] takes the ccb array out of the volume's state, so a later
 //!   [`sr_ccb_alloc`] can make it again (the C leaves `sd_ccb` pointing at the freed array,
 //!   which its `sr_ccb_alloc` refuses; no path of the C allocates twice).
-//! - B4a, the C's divisions by zero (`docs/OPENBSD_BUGS.md`): [`sr_rebuild_percent`] of a
+//! - B4a, the C's divisions by zero (`OPENBSD_BUGS`): [`sr_rebuild_percent`] of a
 //!   volume of no blocks is 0, and [`sr_rebuild`] of a volume whose sector size is under
 //!   `DEV_BSIZE` does nothing.
 //! - [`sr_rebuild`]'s 64 KB step buffer comes from `malloc(9)`, as `sr_block_get`'s; a unit
@@ -116,12 +116,12 @@
 //!   C takes them in both orders, so an ioctl adding a hot spare while a degraded volume
 //!   looks for one deadlocks), and leaves a volume deleted while it waited alone (the C's
 //!   task runs on the freed volume); [`sr_discipline_free`] takes the volume's tasks off
-//!   their queues, which the C does not (`docs/OPENBSD_BUGS.md`, both).
+//!   their queues, which the C does not (`OPENBSD_BUGS`, both).
 //! - [`sr_rebuild_init`] leaves the new vnode open with the chunk when the metadata cannot
 //!   be saved (the C closes it and leaves the chunk, which the volume still writes to,
 //!   pointing at it), and keeps the chunk's earlier vnode (the failed device's, still open)
 //!   with the volume, closed with its chunks by [`sr_chunks_unwind`] (the C drops it open,
-//!   one vnode and one open of the failed device lost per rebuild; `docs/OPENBSD_BUGS.md`,
+//!   one vnode and one open of the failed device lost per rebuild; `OPENBSD_BUGS`,
 //!   both).
 //! - B4b: a system disk created when softraid has no scsibus, or whose probed link has no
 //!   disk, is refused and shut down ([`sr_createraid_attach`]: `"scsi_probe_lun failed"`,
@@ -130,10 +130,10 @@
 //! - [`sr_installboot`] of a volume whose metadata gives a sector size of 0 rounds the boot
 //!   block and loader to the byte (the C divides by it), and refuses with `EINVAL` and no
 //!   message a boot item shorter than `struct sr_meta_boot` (the C writes the whole
-//!   structure into it); both LZ's (`docs/OPENBSD_BUGS.md`).
+//!   structure into it); both LZ's (`OPENBSD_BUGS`).
 //! - The hot-plug registration is a flag per volume ([`sr_hotplug_register`]): the C keeps
 //!   one entry per function, so a second volume of a discipline would never be told of a
-//!   disk and its unregister would remove the first's (`docs/OPENBSD_BUGS.md`; no
+//!   disk and its unregister would remove the first's (`OPENBSD_BUGS`; no
 //!   discipline of the C's registers yet).
 //! - Kept as the C: the boot assembly's `BIOC_SCNOAUTOASSEMBLE` test in
 //!   [`sr_ioctl_createraid`] reads `sd_meta_flags`, which only a create sets, so it never
@@ -142,14 +142,14 @@
 //! - B4c: the boot assembly ignores a chunk whose metadata gives a chunk id past its
 //!   `BIOC_CRMAXLEN` device array (the C writes past the array), and [`sr_map_root`] passes
 //!   over a boot item shorter than `struct sr_meta_boot` (the C reads past it); both LZ's
-//!   (`docs/OPENBSD_BUGS.md`).
-//! - Kept as the C (`docs/OPENBSD_BUGS.md`): [`sr_detach`] leaves softraid registered with
+//!   (`OPENBSD_BUGS`).
+//! - Kept as the C (`OPENBSD_BUGS`): [`sr_detach`] leaves softraid registered with
 //!   bio(4); the registry's handle keeps the node and its softc, so a later command finds no
 //!   volume where the C's would use freed memory.
 //! - A bio(4) command sent to a volume's own disk ([`sr_scsi_ioctl`]) needs a descriptor
 //!   open for writing, but for the three that only read (`BIOCINQ`, `BIOCVOL`, `BIOCDISK`):
 //!   `EPERM` without `FWRITE`. The C ignores the flag, so whoever may read the raw disk may
-//!   delete the volume (`docs/OPENBSD_BUGS.md`, 1013). `/dev/bio` is as it was.
+//!   delete the volume (`OPENBSD_BUGS`, 1013). `/dev/bio` is as it was.
 //! - The metadata buffers that can hold a key disk's `SR_OPT_KEYDISK` item, whose mask key
 //!   is in the clear, are wiped before they are freed: [`sr_meta_save`]'s scratch area
 //!   ([`sr_meta_save_chunks`]: the item `sr_crypto_create_key_disk`'s save writes), the
@@ -160,7 +160,7 @@
 //!   optional items: those [`sr_meta_opt_load`] loaded before it refuses one, and a volume's
 //!   in [`sr_discipline_free`] (a key disk's item is the volume's when its partition was
 //!   assembled as a chunk and the level is refused). The C frees them as they are
-//!   (`docs/OPENBSD_BUGS.md`).
+//!   (`OPENBSD_BUGS`).
 //!
 //! ## Redesign
 //! - LZ's discipline was a `struct sr_discipline` of `Cell`s and raw links: `sd_*` function
@@ -180,7 +180,7 @@
 //!   and `v_numoutput++` are set in one section of the cache's lock when the ccb starts
 //!   ([`sr_raid_startwu`]), not when it is built: a unit abandoned after its ccbs were built
 //!   (a discipline's `scsi_rw` failing half way) leaves no write counted on a chunk that
-//!   no `biodone` will uncount (the C's would, `docs/OPENBSD_BUGS.md`).
+//!   no `biodone` will uncount (the C's would, `OPENBSD_BUGS`).
 //! - `sr_raid_startwu` takes a unit's ccbs' tokens under the state's lock, 16 at a time
 //!   ([`Starts`]), and starts them after it: a unit of more than 16 ccbs costs one section
 //!   of the lock per 16 (the C walks them all at `splbio`).
@@ -201,7 +201,7 @@
 //!   `sr_raid_startwu` takes a collider off the deferred queue only when it is
 //!   `SR_WU_DEFERRED`, so a collider `sr_raid_recreate_wu` made `SR_WU_REQUEUE` is put on
 //!   the pending queue still linked on the deferred one through the same link; here it is
-//!   taken off whatever queue it is on (`docs/OPENBSD_BUGS.md`).
+//!   taken off whatever queue it is on (`OPENBSD_BUGS`).
 //! - The midlayer's transfer is the unit's ([`WuXs::Scsi`]) from `sr_scsi_cmd` to its
 //!   completion, which takes it out in the done callback's section of the lock and calls
 //!   `scsi_done` after; the transfers softraid makes itself are [`WuXs::Own`] (U209).
@@ -701,7 +701,7 @@ pub fn sr_meta_probe<G: ProcGlue>(ss: &mut ScState, m: &mut SdMeta, dt: &[Dev]) 
             ch.meta.scm_status = BIOC_SDOFFLINE as u32;
             // A missing chunk keeps its place as its chunk id (LZ's deviation): the C leaves
             // it 0, so sr_meta_attach's sort moves it behind chunk 0 and sr_meta_read gives
-            // every later chunk the next one's metadata (docs/OPENBSD_BUGS.md).
+            // every later chunk the next one's metadata (OPENBSD_BUGS).
             ch.meta.scmi_mut().scm_chunk_id = d as u32;
             m.chunks.push(ch);
             continue;
@@ -1001,7 +1001,7 @@ pub fn sr_meta_init_complete(sd: &Discipline, m: &mut SdMeta) {
 /// # Errors
 ///
 /// `EINVAL` for any other item: the C panics with its text; here the text is printed as a
-/// line and the volume is refused (the user's answer F2, 2026-12-17; docs/OPENBSD_BUGS.md).
+/// line and the volume is refused (the user's answer F2, 2026-12-17; OPENBSD_BUGS).
 pub fn sr_meta_opt_handler(om: &[u8]) -> Result<(), Errno> {
     let som_type = pod::view::<SrMetaOptHdr>(om, 0).map(|h| h.som_type);
     if som_type != Some(SR_OPT_BOOT) {
@@ -1046,7 +1046,7 @@ pub fn sr_meta_save<G: ProcGlue>(sd: &SdRef, m: &mut SdMeta, flags: u32) -> Resu
 /// # Errors
 ///
 /// `EIO`: no scratch area (printed), or the metadata does not fit one (the C writes past
-/// its scratch area, docs/OPENBSD_BUGS.md).
+/// its scratch area, OPENBSD_BUGS).
 pub fn sr_meta_save_with(
     sd: &SdRef,
     m: &mut SdMeta,
@@ -1308,7 +1308,7 @@ fn sr_meta_read_chunks(
 ///   panics with its text; here the text is printed and the item refused (the user's
 ///   answer F2, 2026-12-17).
 /// - An item shorter than its header, or a table or an item past the area's end: refused
-///   (the C reads or writes past its buffers, docs/OPENBSD_BUGS.md).
+///   (the C reads or writes past its buffers, OPENBSD_BUGS).
 pub(crate) fn sr_meta_opt_load(
     sc: &DevRef,
     sm: &[u8],
@@ -1410,7 +1410,7 @@ fn sr_meta_opt_load_items(
 }
 
 /// Optional items `opt` wiped in place: each may be a key disk's `SR_OPT_KEYDISK` item, whose
-/// mask key is in the clear (the C frees them as they are, `docs/OPENBSD_BUGS.md`).
+/// mask key is in the clear (the C frees them as they are, `OPENBSD_BUGS`).
 fn sr_meta_opt_wipe(opt: &mut [MArray<u8>]) {
     for om in opt {
         explicit_bzero(om);
@@ -2042,7 +2042,7 @@ pub fn sr_meta_native_attach<G: ProcGlue>(
 /// with an older version, or whose second read fails, are marked offline; a missing chunk
 /// is offline already ([`sr_meta_probe`]) and is passed over (the C panics on it and
 /// judges a chunk whose second read failed by the previous chunk's buffer;
-/// `docs/OPENBSD_BUGS.md`). The area is wiped before it is freed.
+/// `OPENBSD_BUGS`). The area is wiped before it is freed.
 ///
 /// # Errors
 ///
@@ -3214,7 +3214,7 @@ pub fn sr_hotspare_rebuild<G: ProcGlue>(sd: &SdRef) {
 /// The chunk's earlier vnode, when it had one (the failed device's, still open), is kept
 /// with the volume and closed with its chunks ([`sr_chunk_set_vn`]; the C drops it open);
 /// the new one stays with the chunk when the metadata cannot be saved (the C closes it
-/// under the chunk; `docs/OPENBSD_BUGS.md`, both).
+/// under the chunk; `OPENBSD_BUGS`, both).
 ///
 /// # Errors
 ///
@@ -3451,7 +3451,7 @@ fn sr_rebuild_chunk(sd: &SdRef, cid: usize, fresh: &IoChunk) -> Kicks {
 /// `chunk->src_vn = vn` of `sr_rebuild_init`: chunk `cid` of `m` given the opened device
 /// `vn`. The vnode it had (a failed device's, still open, its last I/O perhaps still
 /// pending) goes to the volume's retired vnodes, which [`sr_chunks_unwind`] closes once the
-/// volume is drained: the C drops it open (`docs/OPENBSD_BUGS.md`). `None` when the volume
+/// volume is drained: the C drops it open (`OPENBSD_BUGS`). `None` when the volume
 /// has no chunk `cid`.
 fn sr_chunk_set_vn<'m>(
     m: &'m mut SdMeta,
@@ -4787,7 +4787,7 @@ pub type SrBioFn = fn(&DevRef, &SrSoftc, Option<&SdRef>, u64, &mut [u8]) -> Resu
 /// `sr_scsi_ioctl`: a bio(4) command (`IOCGROUP(cmd) == 'B'`) sent to a volume's disk goes
 /// to the bio handler with that volume, the three that only read (`BIOCINQ`, `BIOCVOL`,
 /// `BIOCDISK`) whatever the disk was opened for, any other only with `FWRITE` in `flag`, the
-/// open file's flags (`docs/OPENBSD_BUGS.md`, 1013); the cache ioctls are not supported.
+/// open file's flags (`OPENBSD_BUGS`, 1013); the cache ioctls are not supported.
 ///
 /// # Errors
 ///
@@ -7184,7 +7184,7 @@ mod tests {
     #[test]
     fn optional_items_are_wiped_in_place_before_they_are_freed() {
         // A key disk's `SR_OPT_KEYDISK` item holds the mask key in the clear
-        // (docs/OPENBSD_BUGS.md): `sr_discipline_free` and `sr_meta_opt_load`'s refusals
+        // (OPENBSD_BUGS): `sr_discipline_free` and `sr_meta_opt_load`'s refusals
         // free the items only after this has zeroed each of them, header and body. The
         // frees themselves cannot be observed; the wipe can.
         crate::testutil::install();
@@ -9302,7 +9302,7 @@ mod tests {
 
     #[test]
     fn a_volume_s_disk_open_for_reading_only_changes_nothing() {
-        // docs/OPENBSD_BUGS.md, 1013.
+        // OPENBSD_BUGS, 1013.
         use sysdefs::base::ioccom::IOCPARM_MAX;
         use sysdefs::dev::biovar::{BIOCPATROL, Bio};
         let sd = volume_of(Box::new(TestDis), 1, 1, 1);

@@ -58,7 +58,7 @@
 //!   asked for or than its parent has.
 //! - `unveil_find_cover` ends at the root of a file system mounted on nothing that is not the
 //!   process's root (a `chroot(2)`ed process with a directory outside its root), where the C's
-//!   inner loop never ends (docs/OPENBSD_BUGS.md 720; LZ's).
+//!   inner loop never ends (OPENBSD_BUGS 720; LZ's).
 //! - A slot an unmount emptied gets no cover when the covers are worked out again, where the C
 //!   follows its NULL vnode (721; LZ's).
 //! - [`unveil_check_final`] goes over at most as many slots as the process has: the covers can
@@ -762,7 +762,7 @@ mod tests {
     // `unveil-unmount`); random unveils and lookups against a model of the manual page;
     // fork's copy, exec's and exit's destroy and unmount's `unveil_removevnode`, which give
     // back every reference they took; an unmount in the middle of a fork; and the three loops
-    // the C can run for ever or into a NULL vnode (docs/OPENBSD_BUGS.md 649, 720 to 722).
+    // the C can run for ever or into a NULL vnode (OPENBSD_BUGS 649, 720 to 722).
 
     use std::collections::{BTreeMap, VecDeque};
     use std::vec::Vec;
@@ -1349,7 +1349,7 @@ mod tests {
     }
 
     /// A file system unmounted while `fork1` sleeps between the two halves of the copy
-    /// (docs/OPENBSD_BUGS.md 649: the C's child has the vnodes by then, and the unmount, which
+    /// (OPENBSD_BUGS 649: the C's child has the vnodes by then, and the unmount, which
     /// does not find it on `allprocess`, leaves them to it): the unmount succeeds, and the child
     /// gets what its parent still has.
     #[test]
@@ -1668,7 +1668,7 @@ mod tests {
     }
 
     /// An `unveil(2)` that works the covers out again after an unmount emptied a slot
-    /// (docs/OPENBSD_BUGS.md 721: the C hands the slot's NULL vnode to `unveil_find_cover`,
+    /// (OPENBSD_BUGS 721: the C hands the slot's NULL vnode to `unveil_find_cover`,
     /// which reads its flags).
     #[test]
     fn an_emptied_slot_has_no_cover_to_look_for() {
@@ -1698,7 +1698,7 @@ mod tests {
     }
 
     /// A `chroot(2)`ed process whose current directory is outside its root
-    /// (docs/OPENBSD_BUGS.md 720): the walk for a cover ends at the system's root, where the
+    /// (OPENBSD_BUGS 720): the walk for a cover ends at the system's root, where the
     /// C's goes round for ever.
     #[test]
     fn a_directory_outside_the_root_has_no_cover() {
@@ -1734,7 +1734,7 @@ mod tests {
     }
 
     /// Two directories that change places between two `unveil(2)`s cover each other
-    /// (docs/OPENBSD_BUGS.md 722): a lookup under either ends, and sees nothing; the C goes
+    /// (OPENBSD_BUGS 722): a lookup under either ends, and sees nothing; the C goes
     /// from one to the other for ever.
     #[test]
     fn a_ring_of_covers_ends() {

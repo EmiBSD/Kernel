@@ -141,7 +141,7 @@
 //!   the host tests' failing doubles), where the C cannot fail (LZ's).
 //! - The knotes of an ordinary user are bounded: at most [`UID_KNOTES_PER_FILE`] times
 //!   `kern.maxfiles` on all the kqueues a real user id made, where the C has no limit
-//!   (docs/OPENBSD_BUGS.md, row 1012). The knote over it is refused with `ENOMEM`, the errno
+//!   (OPENBSD_BUGS, row 1012). The knote over it is refused with `ENOMEM`, the errno
 //!   kevent(2) documents for "no memory to register the event", and a tracked child's with
 //!   `NOTE_TRACKERR`. Root's, and those of the poll kqueues (which `kqpoll_done` bounds, as the
 //!   C), are not counted. The count belongs to who made the kqueue, whoever registers on it.
@@ -149,7 +149,7 @@
 //!   `filt_procattach` and `filt_sigattach` read it through the glue ([`ProcGlue::curproc`]).
 //! - `filt_procattach` asks the promises that hold the thread for "proc": in a call older than
 //!   the first `pledge(2)` those of its process, where the C reads a copy that was never taken
-//!   and kills a process that promised it (`docs/OPENBSD_BUGS.md` 1000).
+//!   and kills a process that promised it (`OPENBSD_BUGS` 1000).
 //! - `KQUEUE_DEBUG` (`kqueue_check`) is not configured, and `KTRACE` (`ktrevent`,
 //!   `ktrreltimespec`) is not ported. `KLIST_ASSERT_LOCKED` is the witness each klist operation takes.
 //! - A thread's poll kqueue stays allocated, emptied and terminated, from `kqpoll_exit` until
@@ -5005,7 +5005,7 @@ pub(crate) mod tests {
         assert_eq!(watch(21, PLEDGE_STDIO), Err(Errno::ENOSYS));
         assert_eq!(watch(21, PLEDGE_PROC), Err(Errno::ESRCH));
         // A call older than the first pledge(2) has no copy of the promises: the process's
-        // hold it (docs/OPENBSD_BUGS.md 1000).
+        // hold it (OPENBSD_BUGS 1000).
         for (promises, met) in [(PLEDGE_STDIO, Errno::ENOSYS), (PLEDGE_PROC, Errno::ESRCH)] {
             let r = crate::testutil::with_pledge(p, promises, || {
                 p.p_pledge.set(None);

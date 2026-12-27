@@ -120,7 +120,7 @@
 //!   or its page header not fit. No pool asks for either.
 //! - Under `diagnostic` a word of a free item that was written is reported with its place from
 //!   the start of the item everywhere; the C's `pool_p_free` counts it from the end of the
-//!   item's header (`docs/OPENBSD_BUGS.md`, 1111).
+//!   item's header (`OPENBSD_BUGS`, 1111).
 //! - The ddb printers (`pool_printit`, `db_show_all_pools`) and `pool_chk` are not here, as in
 //!   LZ: `show pool` and `show all pools` stay ddb's visible stubs.
 //! - `splassert(pp->pr_ipl)` is not made: the guard of a mutex made at that level proves it.
@@ -1379,7 +1379,7 @@ impl PoolCore {
     }
 
     /// `pool_cache_list_put`: the items of a list of the caches go back to their pages. They
-    /// stop counting in `pr_nout`, which the C forgets (`docs/OPENBSD_BUGS.md`, 1110).
+    /// stop counting in `pr_nout`, which the C forgets (`OPENBSD_BUGS`, 1110).
     fn cache_list_put(&self, cache: &PoolCache, list: CacheList) {
         let mut held = self.state.enter();
         let mut n = 0;

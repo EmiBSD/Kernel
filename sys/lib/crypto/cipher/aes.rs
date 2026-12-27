@@ -84,7 +84,7 @@
 //!   `aes_ct_keysched`, `AES_KeySetup_Encrypt`, `AES_KeySetup_Decrypt`) return
 //!   `Result<usize, Errno>` (`EINVAL`). Key lengths are the key slice's length, in bytes, as in
 //!   the C.
-//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 662): the bitsliced
+//! - What the C leaves on the stack is wiped (`OPENBSD_BUGS` row 662): the bitsliced
 //!   state `q`, which ends as the output block (and, for a lone block, as the encryption of
 //!   zero beside it), once per `encrypt_ecb` or `decrypt_ecb`; `sub_word`'s, once per key; and
 //!   the subkeys that `aes_ct_keysched`, `AES_KeySetup_Encrypt` and `AES_KeySetup_Decrypt`

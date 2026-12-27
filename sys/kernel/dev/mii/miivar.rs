@@ -65,7 +65,7 @@
 //!   is `panic(9)` ([`MiiData::cur_media`]), as LZ's.
 //! - A PHY detached while its service sleeps (`MIIF_AUTOTSLEEP`, set only by USB network
 //!   drivers, none of them in the kernel) ends its service and the walk that called it: the C
-//!   goes on reading the freed softc and its list link (docs/OPENBSD_BUGS.md row 354). A
+//!   goes on reading the freed softc and its list link (OPENBSD_BUGS row 354). A
 //!   service that reads the PHY's state after such a sleep anyway is `panic(9)`
 //!   ([`MiiCtx::sc`]).
 //!
@@ -811,7 +811,7 @@ pub(crate) fn mii_walk(
         let mut ctx = MiiCtx::new(&mut *g, mii, phy);
         f(&mut ctx)?;
         // A PHY that left while its service slept ends the walk (the C reads the freed
-        // softc's link; docs/OPENBSD_BUGS.md row 354).
+        // softc's link; OPENBSD_BUGS row 354).
         cur = if ctx.gone { None } else { g.next_of(phy) };
     }
     Ok(())

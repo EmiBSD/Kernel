@@ -105,15 +105,15 @@
 //!   counted in `ipips_hdrops` when the inner header's type of service must change: the C
 //!   writes into the shared data. No input path hands such a packet over (`ipv4_check` and
 //!   `ip6_input_if` give the packet a cluster of its own; IPsec decrypts into one).
-//! - Fixed, docs/OPENBSD_BUGS.md row 572 (decision 71): what the interface or `ipv4_check` found
+//! - Fixed, OPENBSD_BUGS row 572 (decision 71): what the interface or `ipv4_check` found
 //!   of the outer headers' checksums ([`CSUM_IN`]) goes with them, as in wg(4). In the C the mark
 //!   of a verified outer IPv4 header stays on the packet and the inner header is never summed,
 //!   nor, with a network card that verifies UDP, a datagram that came by ESP in UDP.
-//! - Kept as the C, docs/OPENBSD_BUGS.md row 573 (decision 71): the inner IPv6 header takes the
+//! - Kept as the C, OPENBSD_BUGS row 573 (decision 71): the inner IPv6 header takes the
 //!   outer's ECN field by the rule of a plain tunnel (`ECN_ALLOWED`) after IPsec too. Row 701:
 //!   the embedded scope of an inner IPv6 header's addresses is cleared under an outer IPv6
 //!   header, not under an IPv4 one.
-//! - Fixed, docs/OPENBSD_BUGS.md row 700: the inner IPv6 header's scopes are cleared through
+//! - Fixed, OPENBSD_BUGS row 700: the inner IPv6 header's scopes are cleared through
 //!   the mbuf chain (`m_copydata`, `m_copyback`), not through `mtod`, whatever the first mbuf
 //!   holds and whoever shares its cluster. So two refusals the C does not have, both counted
 //!   in `ipips_hdrops`: a packet of version 6 shorter than that header, which no caller makes
@@ -899,7 +899,7 @@ mod tests {
         }
     }
 
-    /// `docs/OPENBSD_BUGS.md` 572: what was found of the outer headers' checksums says nothing of
+    /// `OPENBSD_BUGS` 572: what was found of the outer headers' checksums says nothing of
     /// the inner ones, which are summed.
     #[test]
     fn the_marks_of_the_outer_checksums_go_with_its_header() {

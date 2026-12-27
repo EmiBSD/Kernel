@@ -82,7 +82,7 @@
 //!   held in `struct fs`'s size, as LZ held it; the C's copy would end inside the structure.
 //!   A mount refuses one before (`ffs_validate`, row 1046).
 //! - The memory whose size the super-block gives is asked for with `M_CANFAIL`
-//!   (docs/OPENBSD_BUGS.md, row 1046): more than `malloc(9)` gives in one piece, or than the
+//!   (OPENBSD_BUGS, row 1046): more than `malloc(9)` gives in one piece, or than the
 //!   mounts may hold together (`UfsmntHold`), is `ENOMEM` for the mount ([`Superblock::new`],
 //!   [`Superblock::contigdirs_alloc`]), where the C panics ("allocation too large", "out of
 //!   space in kmem_map") or sleeps; and no fragment size is `EINVAL`, where the C divides by
@@ -1214,7 +1214,7 @@ impl<'a> CgView<'a> {
 
     /// Whether the group is the file system's group `cg` and every array that the allocator
     /// reads and writes for it lies in the block, past the header's members
-    /// (docs/OPENBSD_BUGS.md, row 1046): the C takes the offsets and the counts as the disk
+    /// (OPENBSD_BUGS, row 1046): the C takes the offsets and the counts as the disk
     /// has them. Only what the memory needs, not what newfs(8) writes: the counts of a
     /// cylinder's free blocks, say, may lie over a map, as in the C.
     pub fn cg_fits(&self, fs: &Superblock, cg: u32) -> bool {
@@ -2019,7 +2019,7 @@ mod tests {
     #[test]
     fn summaries_that_malloc_cannot_hold_are_refused() {
         let _mem = crate::testutil::memory();
-        // docs/OPENBSD_BUGS.md, 1046: what `ffs_validate` lets through because the file system
+        // OPENBSD_BUGS, 1046: what `ffs_validate` lets through because the file system
         // says that it is large enough for it.
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
@@ -2188,7 +2188,7 @@ mod tests {
         let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         type Edit = fn(&mut Fs, &mut Cg);
         let fits = |ufs2: bool, edit: Edit| {
             let mut f = fs2();
@@ -2255,7 +2255,7 @@ mod tests {
         let _mem = crate::testutil::memory();
         let _locked = crate::testutil::kernel_locked();
         testutil::install();
-        // docs/OPENBSD_BUGS.md, 1046: numbers that would do for the new layout's offsets.
+        // OPENBSD_BUGS, 1046: numbers that would do for the new layout's offsets.
         for (clusters, fits) in [(0, true), (7, false)] {
             let mut f = fs2();
             (f.fs_magic, f.fs_spc, f.fs_nrpos) = (FS_UFS1_MAGIC, 4096, 1);

@@ -48,7 +48,7 @@
 //! while cold), which [`sdhc_intr`] fills.
 //!
 //! ## Deviations
-//! - Bug 413 (docs/OPENBSD_BUGS.md): a host whose bus does not attach is dropped with its
+//! - Bug 413 (OPENBSD_BUGS): a host whose bus does not attach is dropped with its
 //!   ADMA2 descriptor page, which the C leaks (it frees the host, never the page, its map
 //!   or its segment).
 //! - Bug 417: a command's block count is computed in `usize` and checked against

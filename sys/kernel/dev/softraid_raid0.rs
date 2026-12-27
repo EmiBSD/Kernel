@@ -48,7 +48,7 @@
 //! - A transfer whose byte offset does not fit a `daddr_t` (`blkno << DEV_BSHIFT` on a
 //!   volume whose on-disk size claims more than 2^54 blocks) fails its unit: the C shifts
 //!   with signed overflow and indexes the chunk array with the negative chunk it gets
-//!   (`docs/OPENBSD_BUGS.md`).
+//!   (`OPENBSD_BUGS`).
 //! - What cannot happen fails the unit instead of the C's undefined behaviour: a transfer
 //!   whose data does not hold its `datalen` bytes (the midlayer never sends one), a volume
 //!   of no chunk (the C divides by zero; `createraid` never assembles one), a chunk past the

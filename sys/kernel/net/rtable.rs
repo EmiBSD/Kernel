@@ -74,7 +74,7 @@
 //!   a threshold takes the first path again: of n paths it never picks the last, and of two
 //!   always the first. What userland and peers see: with `net.inet.ip.multipath` (or
 //!   `net.inet6.ip6.multipath`) on, flows spread over every multipath route of the best
-//!   priority, the last one included (docs/OPENBSD_BUGS.md, row 48, the user's decision of
+//!   priority, the last one included (OPENBSD_BUGS, row 48, the user's decision of
 //!   2026-12-11).
 //!
 //! ## Redesign
@@ -799,7 +799,7 @@ pub fn rtable_match(
             //
             // Each step past a threshold moves to the next path of the priority, so a hash in
             // `(k * threshold, (k + 1) * threshold]` picks path `k` of the `npaths`. Not in the
-            // C (docs/OPENBSD_BUGS.md, row 48), whose first step takes the first path again:
+            // C (OPENBSD_BUGS, row 48), whose first step takes the first path again:
             // it never picks the last path, and of two always the first.
             let mut hash = hash;
             let mut mrt = rt;

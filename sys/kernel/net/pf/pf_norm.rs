@@ -76,7 +76,7 @@
 //!   longer queued is the list's `panic(9)` at its next use; one that misses a fragment lets
 //!   a new one be queued out of order, for `pf_frent_insert`'s own KASSERTs to find; an empty
 //!   queue takes the new one as its first.
-//! - `pf_refragment6` frees what it does not send with forwarding off (docs/OPENBSD_BUGS.md
+//! - `pf_refragment6` frees what it does not send with forwarding off (OPENBSD_BUGS
 //!   472), a fragment cut at its head is cut once it is queued (590), and what changes in an
 //!   IPv4 header is in its checksum: a hop limit raised to the peer's highest (591), a
 //!   datagram's length and fragment bits, `no-df` and the reserved flag (592).
@@ -1474,7 +1474,7 @@ pub(crate) fn pf_refragment6(mut m: MbufBox, out: Option<PfOut6<'_>>, net: &NetH
                 1 => IPV6_FORWARDING,
                 _ => {
                     // This one and the rest are lost: the C forgets them
-                    // (docs/OPENBSD_BUGS.md 472).
+                    // (OPENBSD_BUGS 472).
                     ip6stat_inc(Ip6statCounters::Ip6sCantforward);
                     drop(m);
                     let _ = ml_purge(&mut ml);
@@ -1700,7 +1700,7 @@ fn tcp_stateful(
 
 /// Enforces the highest hop limit seen from the peer of `s`: a lower one that expires between
 /// here and the host is how a packet is shown to an intrusion detection system and not to its
-/// host. The checksum of an IPv4 header follows, which the C forgets (docs/OPENBSD_BUGS.md
+/// host. The checksum of an IPv4 header follows, which the C forgets (OPENBSD_BUGS
 /// 591).
 fn keep_ttl(pd: &mut PfPdesc<'_>, s: Option<&PfStateScrub>, reason: &mut u16) -> Result<(), u8> {
     let loc = ttl_loc(pd.af);
@@ -2484,7 +2484,7 @@ mod tests {
         // The next entry point has room.
         assert_eq!(send(&frag4(8, 4096, IP_MF, &[1; 8])), QUEUED);
         // Its first eight bytes are the queue's: the C gives it back without them
-        // (docs/OPENBSD_BUGS.md 590).
+        // (OPENBSD_BUGS 590).
         let mut over = frag4(8, 16, IP_MF, &pattern(16));
         refused(&over, PFRES_FRAG);
         assert_empty();
@@ -2830,7 +2830,7 @@ mod tests {
 
     /// A datagram goes out of an interface in the fragments it came in, but for their id; one
     /// longer than the interface's packets is answered with its MTU; and one that nothing
-    /// forwards is lost whole, every mbuf back (docs/OPENBSD_BUGS.md 472).
+    /// forwards is lost whole, every mbuf back (OPENBSD_BUGS 472).
     #[test]
     fn an_ipv6_datagram_leaves_in_its_fragments() {
         // ND's fixture first: it takes the clock's lock, which comes before the memory's.

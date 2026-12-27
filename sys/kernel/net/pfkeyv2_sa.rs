@@ -144,7 +144,7 @@
 //! all the same is `EINVAL`, where the C would read through `NULL`.
 //!
 //! ## Deviations
-//! - The user's decision 68, each a row of docs/OPENBSD_BUGS.md:
+//! - The user's decision 68, each a row of OPENBSD_BUGS:
 //!   - The answer to a `SADB_GETSPI` says the SA is larval, which it is until its
 //!     `SADB_UPDATE`. The C exports an SA of its own making, all zero but the SPI, which reads
 //!     as mature (`pfkeyv2.c:1232-1237`; row 782).
@@ -212,7 +212,7 @@
 //! - `struct tdb *sa1`, an SA allocated to carry a `SADB_GETSPI`'s SPI into its answer, is the
 //!   extension itself, written by hand.
 //! - The bundle of `SADB_X_GRPSPIS` is `tdb_bundle` (`ip_ipsp.rs`), which gives back the
-//!   references that the C leaks (docs/OPENBSD_BUGS.md row 585).
+//!   references that the C leaks (OPENBSD_BUGS row 585).
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -770,7 +770,7 @@ pub(super) fn pfkeyv2_update<'a>(
         };
         let src = request.address(AddrSlot::Src).map(|a| over(n.tdb_src, a));
         let dst = request.address(AddrSlot::Proxy).map(|a| over(n.tdb_dst, a));
-        // The destination, the SPI and the protocol name one SA (docs/OPENBSD_BUGS.md row 785).
+        // The destination, the SPI and the protocol name one SA (OPENBSD_BUGS row 785).
         if let Some(dst) = &dst
             && gettdb(net, rdomain, n.tdb_spi, dst, n.tdb_sproto)
                 .is_some_and(|there| !core::ptr::eq(&raw const *there, &raw const *tdb))
@@ -794,7 +794,7 @@ pub(super) fn pfkeyv2_update<'a>(
         import_iface(net, &tdb, request);
 
         // Those the message brings, and all of them when it says anew when the SA was
-        // established and first used (docs/OPENBSD_BUGS.md rows 581, 878 and 964).
+        // established and first used (OPENBSD_BUGS rows 581, 878 and 964).
         let hard = TDBF_TIMER | TDBF_FIRSTUSE;
         let soft = TDBF_SOFT_TIMER | TDBF_SOFT_FIRSTUSE;
         let given = [
@@ -1330,7 +1330,7 @@ pub(crate) mod tests {
             let b = addr(p.msg(SADB_GETSPI, satype), SADB_EXT_ADDRESS_SRC, A);
             addr(b, SADB_EXT_ADDRESS_DST, B).ext(SADB_EXT_SPIRANGE, &r, &[])
         };
-        // The state is SADB_SASTATE_LARVAL (docs/OPENBSD_BUGS.md row 782).
+        // The state is SADB_SASTATE_LARVAL (OPENBSD_BUGS row 782).
         let told = |spi: u32| {
             [
                 sa_ext(1, spi, [0, 0, 0, 0], 0),
@@ -1395,7 +1395,7 @@ pub(crate) mod tests {
         assert_eq!(spis(0), [0x2000]);
         empty(0);
 
-        // A range: each number in it once, the last one too (docs/OPENBSD_BUGS.md row 879); a
+        // A range: each number in it once, the last one too (OPENBSD_BUGS row 879); a
         // hundred tries do not miss one of four.
         let mut got = Vec::new();
         for _ in 0..4 {
@@ -1547,7 +1547,7 @@ pub(crate) mod tests {
         // The second SA in the message's second domain.
         p.echoed(rdomain(group((ESP, 0x1000), (1, 0x1002)), 0, 1));
         assert_eq!(next(&esp), Some(core::ptr::from_ref(&*far)));
-        // Named by a table of that domain which is none (docs/OPENBSD_BUGS.md row 966).
+        // Named by a table of that domain which is none (OPENBSD_BUGS row 966).
         p.echoed(group((ESP, 0x1000), (1, 0x1001)));
         assert_eq!(next(&esp), Some(core::ptr::from_ref(&*ah)));
         p.echoed(rdomain(group((ESP, 0x1000), (1, 0x1002)), 0, 3));
@@ -1815,7 +1815,7 @@ pub(crate) mod tests {
     }
 
     /// The SA of a message that names a routing table which is no domain of its own is of the
-    /// domain the table belongs to (docs/OPENBSD_BUGS.md row 966). It is iked's case, run in
+    /// domain the table belongs to (OPENBSD_BUGS row 966). It is iked's case, run in
     /// such a table: its `SADB_GETSPI`, which names none, is of its socket's domain; the
     /// `SADB_UPDATE` that names its own table finds the SPI reserved there, and a packet of the
     /// table, or of the domain, finds the SA. Table 3 is of domain 1; there is no table 2.
@@ -2088,7 +2088,7 @@ pub(crate) mod tests {
         });
         assert!(tdb.has_flags(TDBF_TIMER) && tdb.has_flags(TDBF_IFACE));
         assert_eq!(PoolArc::count(&tdb), 3, "the tables', the timer's, ours");
-        // The tag it had is given back (docs/OPENBSD_BUGS.md row 632).
+        // The tag it had is given back (OPENBSD_BUGS row 632).
         let known = |name: &[u8]| {
             let mut n = [0; PF_TAG_NAME_SIZE];
             n[..name.len()].copy_from_slice(name);
@@ -2115,7 +2115,7 @@ pub(crate) mod tests {
         p.answered(upd(), p.answer(SADB_UPDATE, E_SRCH, ESP, &[]));
 
         // Not to where another SA has its number and its protocol: refused, and nothing of the
-        // message is taken (docs/OPENBSD_BUGS.md row 785). A reserved one has the number too.
+        // message is taken (OPENBSD_BUGS row 785). A reserved one has the number too.
         let to_b = || {
             let b = sa(p.msg(SADB_UPDATE, ESP), SADB_EXT_SA, 0x1000);
             let b = lifetime(b, SADB_EXT_LIFETIME_HARD, [0, 0, 60, 0]);
@@ -2170,7 +2170,7 @@ pub(crate) mod tests {
 
     /// An SA whose message says when it was first used starts the lifetimes counted from that
     /// time, added whole or made mature; one that was not used leaves them to its first packet
-    /// (docs/OPENBSD_BUGS.md row 964).
+    /// (OPENBSD_BUGS row 964).
     #[test]
     fn a_new_sa_that_was_used_already_runs_out_by_its_first_use() {
         const NOW: i64 = 1_700_000_000;
@@ -2228,7 +2228,7 @@ pub(crate) mod tests {
     }
 
     /// The lifetimes counted from an SA's first use: a `SADB_UPDATE` of one that was used gives
-    /// them what is left of the new ones (docs/OPENBSD_BUGS.md row 581), and one of an SA that
+    /// them what is left of the new ones (OPENBSD_BUGS row 581), and one of an SA that
     /// was not leaves them to its first packet. Those counted from its establishment get what is
     /// left too, and an update that brings none leaves them alone (row 878).
     #[test]
@@ -2330,7 +2330,7 @@ pub(crate) mod tests {
     }
 
     /// An SA that an update gives an interface leaves the tables that a packet's policy is
-    /// matched with, and goes whole when it is deleted (docs/OPENBSD_BUGS.md row 784).
+    /// matched with, and goes whole when it is deleted (OPENBSD_BUGS row 784).
     #[test]
     fn an_sa_given_an_interface_is_found_by_its_number_alone() {
         let p = Proc::new();
@@ -2365,7 +2365,7 @@ pub(crate) mod tests {
 
     /// The counters that the parser lets into a request and that nothing imports: the request is
     /// carried out and its answer says them again, where the C's `write(2)` is `EPERM` and
-    /// nobody is told (docs/OPENBSD_BUGS.md row 781).
+    /// nobody is told (OPENBSD_BUGS row 781).
     #[test]
     fn a_request_with_an_sa_s_counters_is_answered_with_them() {
         let p = Proc::new();
@@ -2680,7 +2680,7 @@ pub(crate) mod tests {
         let full = put_full(0x1000, B, pf_tag(b"web"));
         let want = p.answer(SADB_GET, 0, ESP, &by_type(full_exts(0x1000, B)));
         p.answered(get(&p, ESP, 0x1000, B), want.clone());
-        // The C sends the keys to every socket of the domain (docs/OPENBSD_BUGS.md row 615).
+        // The C sends the keys to every socket of the domain (OPENBSD_BUGS row 615).
         let other = p.f.open(0);
         let m = get(&p, ESP, 0x1000, B).build();
         assert_eq!(send(p.f.p, &p.so, &m, 0), Ok(m.len()));
@@ -2712,7 +2712,7 @@ pub(crate) mod tests {
         net_locked(|net| full.n.get_mut(net).tdb_filter.set_sen_type(0));
 
         // An SA bundled with a next one is told with that one's name, which the C's own table
-        // does not let out (docs/OPENBSD_BUGS.md row 780).
+        // does not let out (OPENBSD_BUGS row 780).
         let next = put_sa(0, ESP, 0x1001, B);
         net_locked(|net| tdb_bundle(net, &full, &next)).expect("a bundle");
         let mut exts = full_exts(0x1000, B);
@@ -2805,7 +2805,7 @@ pub(crate) mod tests {
             p.f.no_buffers();
             got
         };
-        // The end alone, of an empty database (docs/OPENBSD_BUGS.md row 783).
+        // The end alone, of an empty database (OPENBSD_BUGS row 783).
         let end = |satype: u8| header(SADB_DUMP, 0, satype, 16, 0, pid);
         assert_eq!(dump(0), [end(0)]);
 
@@ -3033,7 +3033,7 @@ pub(crate) mod tests {
         }
 
         // The packets go on in table 3, which is none of its own but domain 1's: its sockets
-        // are told (docs/OPENBSD_BUGS.md row 966), once when that is the SA's domain too.
+        // are told (OPENBSD_BUGS row 966), once when that is the SA's domain too.
         for domain in [0, 1] {
             let tdb = put_sa(domain, TCP, 0x1002, B);
             net_locked(|net| tdb.n.get_mut(net).tdb_rdomain_post = 3);

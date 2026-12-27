@@ -55,7 +55,7 @@
 //! - The descriptor bits (`ATTR_*`, `L3_P`, `Lx_TYPE_PT`, `PTE_RPGN`, `PTE_MEMATTR_*`) and the
 //!   cache modes (`PMAP_CACHE_*`) are written here with the C's values: kernel code does not
 //!   reach arm64's `pte.h` and `pmap.h` ports on the host, where these tests run.
-//! - Bug 449 (`docs/OPENBSD_BUGS.md`, fixed as LZ's port): the C always programs the EL2
+//! - Bug 449 (`OPENBSD_BUGS`, fixed as LZ's port): the C always programs the EL2
 //!   regime (`CR2.E2H`, `STE.STRW = EL2`, `TLBI_EL2_ALL/ASID/VA`), which an SMMU without
 //!   `SMMU_IDR0.Hyp` (QEMU's among them) does not have: QEMU ignores the EL2 invalidations, so
 //!   an unloaded map's stale IOTLB entries sent the next load's DMA to the old pages. There

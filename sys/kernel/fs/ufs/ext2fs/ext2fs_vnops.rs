@@ -74,7 +74,7 @@
 //! - `pool_put(&namei_pool, cnp->cn_pnbuf)` is `ufs_vnops.rs`'s [`pnbuf_free`]; credentials
 //!   the C dereferences go through its [`ucred`], which panics on `NOCRED`/`FSCRED`.
 //! - [`ext2fs_rename`] is safe against other threads, where the C's is not
-//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1030): the target is let go before
+//!   (OPENBSD_BUGS, rows 1016, 1017, 1019, 1020, 1030): the target is let go before
 //!   the source is locked, each step looks its name up again and waits only for a directory and
 //!   then its child, a name that is another vnode's by then makes the whole call again
 //!   (`ERESTART`), a directory that changes parent holds the mount's rename lock, and whether
@@ -89,13 +89,13 @@
 //!   found damaged, and read-only, once the new name is written (`rename_is_written`, row 1285).
 //! - A directory that is moved, replaced or removed is purged from the name cache itself with the
 //!   directory that it leaves still locked, for a lookup of its `..` that waits for that one; the
-//!   C purges a removed one alone, and after it let go (docs/OPENBSD_BUGS.md, row 1060).
+//!   C purges a removed one alone, and after it let go (OPENBSD_BUGS, row 1060).
 //! - Two panics of [`ext2fs_rename`] over a damaged disk are an `EIO`, and the file system takes
 //!   no more changes (row 1070): a directory to be replaced that has one name ("rename: linked
 //!   directory"), found before anything is changed, and one moved whose second entry is not `..`
 //!   ("mangled dir"), whose rename is done to the end all the same. A name or a directory does
 //!   not go from an inode that has no link to lose (`ufs_has_links`).
-//! - A size asked of a symbolic link is `EINVAL`, as `ufs_setattr`'s (docs/OPENBSD_BUGS.md, row
+//! - A size asked of a symbolic link is `EINVAL`, as `ufs_setattr`'s (OPENBSD_BUGS, row
 //!   1282).
 //! - `rmdir("d/..")` is `ENOTEMPTY` by its name, as `ufs_rmdir`'s.
 //! - `ext2fs_setattr` keeps the C's precedence in the flags it sets: `SF_APPEND` sets
@@ -435,7 +435,7 @@ fn ext2fs_setattr_at<G: ProcGlue>(
         match vp.vtype() {
             VDIR => return Err(Errno::EISDIR),
             VLNK | VREG if rdonly(vp) => return Err(Errno::EROFS),
-            // Not in the C (docs/OPENBSD_BUGS.md, row 1282).
+            // Not in the C (OPENBSD_BUGS, row 1282).
             VLNK => return Err(Errno::EINVAL),
             _ => {}
         }
@@ -2632,7 +2632,7 @@ mod tests {
 
         #[test]
         fn a_name_that_is_written_is_no_error_when_its_directory_is_not_cut() {
-            // docs/OPENBSD_BUGS.md, 1285.
+            // OPENBSD_BUGS, 1285.
             use crate::fs::testfs::races;
             for call in races::CUTS {
                 for damage in [false, true] {

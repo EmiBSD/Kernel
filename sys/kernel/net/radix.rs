@@ -160,7 +160,7 @@
 //!   (radix.c:607). The C looks for every route (radix.c:587-606), so one whose mask is not
 //!   normal, placed in its chain before the annotation's leaf but not next to it, is logged as
 //!   a "Non-unique normal route" and left with no annotation, and lookups miss it
-//!   (docs/OPENBSD_BUGS.md, row 967). For a normal route nothing changes.
+//!   (OPENBSD_BUGS, row 967). For a normal route nothing changes.
 //! - `rn_delete`'s compare of a key shorter than the offset compares nothing (the C passes
 //!   `memcmp` a negative length), as `rn_insert`'s and `rn_match`'s do.
 //! - `rn_delete`'s "Orphaned Mask" line names the annotation's and the leaf's indices; the C

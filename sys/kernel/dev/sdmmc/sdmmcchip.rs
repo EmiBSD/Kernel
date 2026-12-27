@@ -52,7 +52,7 @@
 //!   host gives none.
 //! - The chip's functions answer `Result<(), Errno>` where the C answers 0 or an errno,
 //!   `card_detect` a `bool`, `host_maxblklen` a `usize`.
-//! - Bug 419 (docs/OPENBSD_BUGS.md): sdhc(4) leaves `execute_tuning` NULL and
+//! - Bug 419 (OPENBSD_BUGS): sdhc(4) leaves `execute_tuning` NULL and
 //!   `sdmmc_mem_execute_tuning` calls it without a test (unreachable with sdhc's
 //!   capabilities today); here a chip without it answers `EINVAL`.
 //!

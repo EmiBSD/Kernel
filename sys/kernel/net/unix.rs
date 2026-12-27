@@ -146,7 +146,7 @@
 //! - `NKCOV` is 0: no kcov descriptors to refuse.
 //! - The bytes of a stream or a sequenced packet socket are counted for the user of the socket
 //!   that sends them, whoever owns the one they lie in (`unp_connect2`'s `set_payer`;
-//!   docs/OPENBSD_BUGS.md, row 1014): a listener's user would pay otherwise for what anybody
+//!   OPENBSD_BUGS, row 1014): a listener's user would pay otherwise for what anybody
 //!   writes to it. A user over their share cannot get back under it by closing: what another
 //!   user has not read stays counted until they read or close. A datagram is counted for who
 //!   receives it.

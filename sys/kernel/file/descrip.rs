@@ -169,7 +169,7 @@
 //!   that emptied table: a `closef` after it finds no lock to release.
 //! - `fdcopy` copies a table without its root and current directories, which the C's takes
 //!   first: a new process gets them last, when it is listed ([`fdcopy_dirs`],
-//!   docs/OPENBSD_BUGS.md 1023 and 1026).
+//!   OPENBSD_BUGS 1023 and 1026).
 //! - `KTRACE` is not ported: `utrace(2)` succeeds and records nothing (the C's `#else`),
 //!   and the read and write paths trace nothing. `KASSERTMSG` is `kassert!`.
 //!
@@ -3042,7 +3042,7 @@ mod tests {
 
     #[test]
     fn an_ioctl_that_only_takes_an_argument_copies_nothing_out() {
-        // docs/OPENBSD_BUGS.md, 1015: what a driver writes in the buffer of an `_IOW` command
+        // OPENBSD_BUGS, 1015: what a driver writes in the buffer of an `_IOW` command
         // (`DIOCGPART`'s two kernel addresses) stays in the kernel's copy.
         let (_pr, p) = thread(17);
         let fd = open(&p, 91);

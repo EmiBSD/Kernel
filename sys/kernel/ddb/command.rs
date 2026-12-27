@@ -109,7 +109,7 @@
 //!   lock's reader).
 //! - `show route` and `show all routes` say "the net lock is not held" when nobody holds it, and
 //!   the latter "locked" of a table whose lock somebody holds or waits for: the C sleeps for that
-//!   lock (docs/OPENBSD_BUGS.md, row 1169). No command waits for a lock: those that need one say
+//!   lock (OPENBSD_BUGS, row 1169). No command waits for a lock: those that need one say
 //!   that it is held.
 //! - `db_error` does not `longjmp` to `db_recover`: it returns a [`DbError`], which every
 //!   function that can reach it propagates as the `Err` of a [`DbResult`] up to

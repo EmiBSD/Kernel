@@ -104,7 +104,7 @@
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA
-//!   (`docs/OPENBSD_BUGS.md` row 750).
+//!   (`OPENBSD_BUGS` row 750).
 //! - An SA whose session the framework refused is as it was before `init`: it has no transform,
 //!   so its end does not end session 0 (row 754).
 //! - The writes into the headers of a packet that shares its clusters (the zeroed
@@ -123,7 +123,7 @@
 //!   IPv6, which the authenticators of SHA2 need there (row 822, decision 68).
 //! - The length of an IPv4 option is checked against the header before the option is read or
 //!   zeroed. The C (`ip_ah.c:297-322`) zeroes it, and takes the last address of a source
-//!   route from it, before the check that then drops the packet (`docs/OPENBSD_BUGS.md` row
+//!   route from it, before the check that then drops the packet (`OPENBSD_BUGS` row
 //!   560). The verdicts are the C's.
 //! - The addresses that a type 0 routing header has left on output must lie inside that
 //!   header, else the packet is dropped as for any other malformed header; with none left the
@@ -603,7 +603,7 @@ fn ah_input(
 
     // Update the counters: the payload's bytes, as the output counts them. The header and the
     // authenticator are inside the packet, checked above. The SA's own `tdb_ibytes` has counted
-    // the whole packet already (docs/OPENBSD_BUGS.md row 963).
+    // the whole packet already (OPENBSD_BUGS row 963).
     let bytes = u64::from((len - skip - AH_HLEN - alen).unsigned_abs());
     ahstat_add(AhstatCounters::AhsIbytes, bytes);
     tdb_account_bytes(net, tdb, bytes).ok()?;
@@ -874,7 +874,7 @@ mod tests {
         );
     }
 
-    /// Row 560 of `docs/OPENBSD_BUGS.md`: an option longer than the header, in a packet with
+    /// Row 560 of `OPENBSD_BUGS`: an option longer than the header, in a packet with
     /// data after it. The C zeroed `olen` bytes from the option, the data's too.
     #[test]
     fn an_option_longer_than_the_header_touches_nothing_after_it() {
@@ -1655,7 +1655,7 @@ mod tests {
                             let m = m.unwrap_or_else(|| panic!("{what}: {moved:?}"));
                             assert!(contents(&m) == s.delivered(&arrived, payload), "{what}");
                             assert_eq!(m.m_pkthdr().len.get() as usize, s.skip() + len);
-                            // The payload alone (row 821 of `docs/OPENBSD_BUGS.md`), here and
+                            // The payload alone (row 821 of `OPENBSD_BUGS`), here and
                             // in the SA, whose two ends agree.
                             let mut want = vec![(IBYTES, len as u64)];
                             want.retain(|(_, n)| *n != 0);
@@ -1716,7 +1716,7 @@ mod tests {
         /// A bit changed anywhere: the packet is received if the authenticator covers the same
         /// all the same, which it does for what routers may change and nothing else, and
         /// refused otherwise; a refusal leaves the SA as it was, its count of bytes too (U1,
-        /// row 750 of `docs/OPENBSD_BUGS.md`).
+        /// row 750 of `OPENBSD_BUGS`).
         #[test]
         fn a_changed_bit_is_received_only_where_routers_write() {
             let _t = setup();
@@ -1847,7 +1847,7 @@ mod tests {
             }
 
             // Without them an SA sends the last number and then nothing (row 758 of
-            // `docs/OPENBSD_BUGS.md`): not a 0, which every window refuses.
+            // `OPENBSD_BUGS`): not a 0, which every window refuses.
             let (tx, rx) = (ah(SHA1, s, false), ah(SHA1, s, false));
             tx.lock().tdb_rpl = 0xffff_ffff;
             let clear = s.packet(&pattern(40));
@@ -1919,7 +1919,7 @@ mod tests {
         }
 
         /// The hard limit of bytes ends the SA at a packet of its peer's, and only at one (U1,
-        /// row 750 of `docs/OPENBSD_BUGS.md`).
+        /// row 750 of `OPENBSD_BUGS`).
         #[test]
         fn the_byte_lifetime_ends_the_sa_at_a_packet_that_verified() {
             let _t = setup();
@@ -2173,7 +2173,7 @@ mod tests {
         }
 
         /// enc(4) gets the packet as it was, `M_AUTH` in the network's byte order (row 752 of
-        /// `docs/OPENBSD_BUGS.md`).
+        /// `OPENBSD_BUGS`).
         #[test]
         fn enc_is_told_what_protects_a_packet() {
             let t = setup();
@@ -2235,7 +2235,7 @@ mod tests {
             shared(|net| assert!(tdb.n.get(net).tdb_emxkey.is_none()));
         }
 
-        /// Row 754 of `docs/OPENBSD_BUGS.md`: an SA whose session could not be made has no
+        /// Row 754 of `OPENBSD_BUGS`: an SA whose session could not be made has no
         /// transform to end it. The C's then ends session 0, which counts one off the first
         /// driver's.
         #[test]

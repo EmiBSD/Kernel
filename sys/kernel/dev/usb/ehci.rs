@@ -110,7 +110,7 @@
 //! - `ehci_alloc_itd` reads `EHCI_FRINDEX` once per chain of descriptors, not once per
 //!   descriptor, and a descriptor carved from a new chunk is never held back by the frame
 //!   check (the C's new ones carry slot 0, which the check compares as a frame).
-//! - Fixes of the C (docs/OPENBSD_BUGS.md, rows 154 to 162, numbered by this slice):
+//! - Fixes of the C (OPENBSD_BUGS, rows 154 to 162, numbered by this slice):
 //!   - row 154: `ehci_sync_hc` rings the doorbell and only then `tsleep`s, with no lock the
 //!     `IPL_MPSAFE` interrupt on another processor waits for: its `wakeup` can come first,
 //!     and the thread sleeps the 500 ms timeout (and rings again, up to ten times). Here the

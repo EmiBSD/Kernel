@@ -101,7 +101,7 @@
 //!   repeats.
 //! - `azalia_codec_init` refuses an audio function node past the codec's widgets
 //!   ("invalid node structure", `EIO`), where the C writes `w[audiofunc]` past the array
-//!   (docs/OPENBSD_BUGS.md, row 307).
+//!   (OPENBSD_BUGS, row 307).
 //! - A node ID the codec reports (a connection, a selection) that is not one of its widgets
 //!   reads as an empty, disabled widget ([`Codec::wi`]), and a write to it is skipped
 //!   ([`Codec::wi_mut`]); the C indexes `w[]` with it, past the array (row 309;

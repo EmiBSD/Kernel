@@ -93,7 +93,7 @@
 //!   `mii_data` under its one `splnet`, re(4)'s `re_tick`; [`MiiData::words`] still does,
 //!   with a lock pair of its own).
 //! - `mii_detach` tests `offloc` against `MII_OFFSET_ANY` where the C tests it against
-//!   `MII_PHY_ANY` (mii.c:157; both are -1, so nothing changes; docs/OPENBSD_BUGS.md row
+//!   `MII_PHY_ANY` (mii.c:157; both are -1, so nothing changes; OPENBSD_BUGS row
 //!   353).
 //! - An address outside 0..31, which the MII frame's 5-bit PHY address cannot carry, holds no
 //!   PHY: `mii_attach` given one as `phyloc` configures nothing (the C reads the register of
@@ -1031,7 +1031,7 @@ pub(crate) mod tests {
         );
 
         // A manual 100baseTX-FDX: ANAR from the word, BMCR the bits of the media table
-        // entry the media's data names (rlphy.c:189 wrote the index: docs/OPENBSD_BUGS.md
+        // entry the media's data names (rlphy.c:189 wrote the index: OPENBSD_BUGS
         // row 355, fixed), then the status.
         ifmedia_set(
             &m.mii.mii_media,

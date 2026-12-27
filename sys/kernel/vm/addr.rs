@@ -59,7 +59,7 @@
 //!   `uvm_addr_print` and `uaddr_pivot_print` (`DEBUG`/`DDB`) wait for the ddb printers.
 //! - `SMALL_KERNEL` is not configured: the bestfit, pivot and stack/brk selectors exist.
 //! - `MACHINE_STACK_GROWS_UP` is not defined on amd64 or arm64.
-//! - A brk or stack area that ends before it starts is empty (docs/OPENBSD_BUGS.md row 648):
+//! - A brk or stack area that ends before it starts is empty (OPENBSD_BUGS row 648):
 //!   `uaddr_stack_brk_select` takes its length as unsigned, which wraps.
 //!
 //! ## Redesign

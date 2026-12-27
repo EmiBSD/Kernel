@@ -57,7 +57,7 @@
 //!
 //! ## Deviations
 //! - enc(4) gets an outgoing packet on the interface of the SA's routing domain, as from ESP and
-//!   AH; the C looks in domain 0 (`docs/OPENBSD_BUGS.md` row 751).
+//!   AH; the C looks in domain 0 (`OPENBSD_BUGS` row 751).
 //! - An SA whose session the framework refused has no transform, so its end does not end session
 //!   0 (row 754).
 //! - The next protocol of a received packet is written back in a cluster of the packet's own
@@ -210,7 +210,7 @@ fn ipcomp_input(
     let clen = ipcomp_crypt(&mut m, tdb.n.get(net), skip, skip + HLEN, 0).ok()?;
 
     // update the counters: what counts is the payload decompressed. The SA's own `tdb_ibytes`
-    // has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
+    // has counted the whole packet already (OPENBSD_BUGS row 963).
     let ibytes = u64::from((plen(&m) - (skip + HLEN)).unsigned_abs());
     ipcompstat_add(IpcompCounters::IpcompsIbytes, ibytes);
     tdb_account_bytes(net, tdb, ibytes).ok()?;
@@ -504,7 +504,7 @@ mod tests {
         all_back();
     }
 
-    /// Row 756 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: a payload that compresses to
+    /// Row 756 of `OPENBSD_BUGS`, fixed by decision 67: a payload that compresses to
     /// its own length or up to 4 bytes less goes out as it was, with its protocol's name and
     /// the peer's answer to it; the C sends it compressed.
     #[test]
@@ -760,7 +760,7 @@ mod tests {
         all_back();
     }
 
-    /// U2, row 751 of `docs/OPENBSD_BUGS.md`: enc(4) is the one of the SA's routing domain.
+    /// U2, row 751 of `OPENBSD_BUGS`: enc(4) is the one of the SA's routing domain.
     #[test]
     fn enc_shows_the_packet_in_the_sa_s_domain() {
         let t = setup();

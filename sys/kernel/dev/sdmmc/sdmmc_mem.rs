@@ -53,7 +53,7 @@
 //!   (`xs.timeout`, from the loop's start) has passed with the card still busy, and the
 //!   transfer fails (`ETIMEDOUT`, so `XS_DRIVER_STUFFUP` and `EIO` to sd(4)'s caller), where
 //!   the C's loop has no bound ("XXX time out") and a card that stays busy holds the thread
-//!   and the bus lock for ever (bug 415, docs/OPENBSD_BUGS.md; the user's answer of
+//!   and the bus lock for ever (bug 415, OPENBSD_BUGS; the user's answer of
 //!   2026-12-19). The C applies `xs.timeout` only while the command waits in the queue.
 //! - A card's `sector_size` is at most 512 bytes (`DEV_BSIZE`), its capacity counted in
 //!   those sectors, as the C does on a host whose longest block is 512: the SCSI
@@ -61,7 +61,7 @@
 //!   bytes and address a standard capacity card at `blkno << 9`. The C keeps the card's own
 //!   block length (1024 or 2048 on an SDSC card of 2 GB or more, on a host whose limit
 //!   allows it), so sd(4) saw a disk two or four times too large and its blocks at the
-//!   wrong offsets (bug 416, docs/OPENBSD_BUGS.md; the user's answer of 2026-12-19). CMD16
+//!   wrong offsets (bug 416, OPENBSD_BUGS; the user's answer of 2026-12-19). CMD16
 //!   sets 512 then, the block length the SD specification requires of such cards.
 //! - A card whose `sector_size` is 0 (a host answering 0 to `host_maxblklen`) has its
 //!   capacity left as read and its transfers sent as single-block commands, where the C

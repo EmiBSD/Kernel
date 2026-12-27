@@ -102,13 +102,13 @@
 //!   of a transfer no longer queued is refused with the C's line. A polled synchronous
 //!   transfer that times out is completed by the core with `USBD_TIMEOUT` (usbdi.c:337-356),
 //!   which calls the pipe's `done` as the C does; the C's xhci `done` is a no-op that keeps
-//!   the transfer in its ring slot (U120, `docs/OPENBSD_BUGS.md` row 125, fixed in the
+//!   the transfer in its ring slot (U120, `OPENBSD_BUGS` row 125, fixed in the
 //!   kernel's xhci.rs at N7.10a.x, which forgets the slot there, [`UsbPipe::done`]'s
 //!   contract).
 //! - `usbd_request_async` frees the transfer when `usbd_transfer` answers other than
 //!   `USBD_IN_PROGRESS`, as the C, also when a root hub's `start` completed it and its
 //!   callback freed it already: the C's
-//!   double free (`docs/OPENBSD_BUGS.md` row 132) is two counted handles given back here.
+//!   double free (`OPENBSD_BUGS` row 132) is two counted handles given back here.
 //! - `usb_transfer_complete` sets the short-transfer status before `done`, so a synchronous
 //!   waiter woken early (a signal) never reads the status before it is final; the C sets it
 //!   after, which no one can see at `splusb` under the kernel lock.
@@ -2531,7 +2531,7 @@ mod tests {
 
     #[test]
     fn a_polled_timeout_calls_the_pipes_done_and_refuses_a_second_completion() {
-        // The contract U120's fix in xhci.rs relies on (docs/OPENBSD_BUGS.md row 125): the
+        // The contract U120's fix in xhci.rs relies on (OPENBSD_BUGS row 125): the
         // core's own completion reaches `UsbPipe::done`, and `busy_free` refuses another.
         let _g = serialize();
         let hc = FakeHc::make();
@@ -2924,7 +2924,7 @@ mod tests {
 
     #[test]
     fn an_async_request_a_root_hub_completes_inside_start_is_freed_twice_safely() {
-        // docs/OPENBSD_BUGS.md row 132: the callback frees the transfer, then
+        // OPENBSD_BUGS row 132: the callback frees the transfer, then
         // usbd_request_async frees it again for the status `start` returned.
         let _g = serialize();
         let hc = FakeHc::make();

@@ -68,12 +68,12 @@
 //!
 //! ## Deviations
 //! - [`pf_osfp_get`] answers 0 in `fp_os.fp_entry`, a list link: the C copies the kernel
-//!   address of the next entry to userland (`docs/OPENBSD_BUGS.md`).
+//!   address of the next entry to userland (`OPENBSD_BUGS`).
 //! - A header shorter than `th_off` says has no fingerprint; the C's caller always copies
 //!   `th_off << 2` bytes.
 //! - The bytes of the header that a `th_off` under 5 leaves out are 0, where the C's array is
 //!   not initialised. No packet shows it: `pf_setup_pdesc` drops such a segment before any
-//!   rule sees it (`docs/OPENBSD_BUGS.md` 680, withdrawn).
+//!   rule sees it (`OPENBSD_BUGS` 680, withdrawn).
 //! - `PFDEBUG` is not configured, so nothing calls `pf_osfp_validate`, as in the C: it is
 //!   compiled for the tests alone.
 
@@ -222,7 +222,7 @@ impl PfOsfpKey {
                             self.fp_mss = u16::from_ne_bytes([a, b]);
                         }
                         // Also when the option is too short to have set it, as the C: an MSS
-                        // of an earlier option is swapped back (`docs/OPENBSD_BUGS.md`).
+                        // of an earlier option is swapped back (`OPENBSD_BUGS`).
                         self.fp_mss = u16::from_be(self.fp_mss);
                         PF_OSFP_TCPOPT_MSS
                     }
@@ -668,7 +668,7 @@ fn pf_osfp_find_exact<'a>(
 
 /// `pf_osfp_get` (`DIOCOSFPGET`): the system of number `fp_getnum`, counted over every
 /// fingerprint in the list's order, with its fingerprint; `EBUSY` for a number past the last
-/// or below 0. The options and their count stay 0, as in the C (`docs/OPENBSD_BUGS.md`).
+/// or below 0. The options and their count stay 0, as in the C (`OPENBSD_BUGS`).
 pub(crate) fn pf_osfp_get(fpioc: &mut PfOsfpIoctl) -> Result<(), Errno> {
     let num = fpioc.fp_getnum;
     *fpioc = PfOsfpIoctl::default();

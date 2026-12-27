@@ -84,7 +84,7 @@
 //! - `ufsdirhash_build` also takes for corrupt, and leaves to the linear search, a directory with
 //!   an entry shorter than its name, or whose length is no multiple of four: the table has room for the entries that a sound directory of
 //!   its size may have, and the C looks for a free slot for ever in one that is full, or counts
-//!   more room in a block than it has and panics ("free mismatch"; docs/OPENBSD_BUGS.md, row
+//!   more room in a block than it has and panics ("free mismatch"; OPENBSD_BUGS, row
 //!   1280).
 //! - A hash that its directory's blocks, or its size, disagree with is freed, and the search is
 //!   linear, where the C panics ("free mismatch", "bad offset in hash array", "not found",
@@ -1552,7 +1552,7 @@ mod tests {
 
     #[test]
     fn a_directory_of_entries_too_short_for_a_name_is_not_hashed() {
-        // docs/OPENBSD_BUGS.md, 1280: more of them than the hash has slots.
+        // OPENBSD_BUGS, 1280: more of them than the hash has slots.
         let ufs2 = cfg!(feature = "ffs2");
         let (_g, p) = attach(Image::new(if ufs2 { FFS2_4M } else { FFS1_4M }).finish());
         let _sysctls = Sysctls::kept();

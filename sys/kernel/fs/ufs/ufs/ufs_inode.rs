@@ -62,7 +62,7 @@
 //!
 //! ## Deviations
 //! - The unlinked files of a file system found damaged are freed when their last user goes, as
-//!   on a writable one (`Mount::takes_updates`; docs/OPENBSD_BUGS.md, row 1070).
+//!   on a writable one (`Mount::takes_updates`; OPENBSD_BUGS, row 1070).
 //! - `UFS_DIRHASH`'s `ufsdirhash_free` in `ufs_reclaim` is under feature `ufs_dirhash`.
 //! - The quota calls are `quota.rs`'s: `ufs_quota.rs`'s with feature `quota` (`option QUOTA`),
 //!   the no-quota answers of `ufs_quota_stub.c` without it.
@@ -113,7 +113,7 @@ pub(in crate::fs::ufs) struct Truncated {
     pub blocks: i64,
     /// The last error.
     pub error: Result<(), Errno>,
-    /// A block that the file names cannot be given back (docs/OPENBSD_BUGS.md, row 1070): no
+    /// A block that the file names cannot be given back (OPENBSD_BUGS, row 1070): no
     /// other is looked at, and those left stay allocated for fsck(8). Every indirect block is
     /// freed once it was walked, so a walk that goes on while they are visits no more of them
     /// than the file system has blocks, whatever they name.

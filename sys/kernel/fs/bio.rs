@@ -145,7 +145,7 @@
 //! ## Deviations
 //! - [`bread_whole`], [`bread_whole_or_release`], [`valid_len`], [`has_bytes`],
 //!   [`brelse_short`] and `getblk_whole` are not in the C, whose file systems index a block by
-//!   the size they asked for (docs/OPENBSD_BUGS.md, rows 1046, 1076 and 1077).
+//!   the size they asked for (OPENBSD_BUGS, rows 1046, 1076 and 1077).
 //! - `bread_cluster_callback` counts as residue what the device's end cut off the request, so
 //!   the read-ahead buffers past it are dropped, where the C leaves them valid with what their
 //!   pages held (row 1075).
@@ -1255,7 +1255,7 @@ pub fn bread_cluster_callback(mut t: BufRef) {
 
     if n > 1 {
         // What the device's end cut off the request (`bounds_check_with_label` lowers b_bcount
-        // and leaves no residue) was not read either (docs/OPENBSD_BUGS.md, row 1075).
+        // and leaves no residue) was not read either (OPENBSD_BUGS, row 1075).
         let bp = t.buf();
         let cut = i64::from(n) * xsize - bp.bcount();
         if cut > 0 {
@@ -3065,7 +3065,7 @@ mod tests {
 
     #[test]
     fn a_block_that_must_be_whole_is_read_again_or_an_error() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         let (_g, tv) = setup(256);
         let vb = &tv.bufs;
         let size = PAGE_SIZE as i32;
@@ -3114,7 +3114,7 @@ mod tests {
 
     #[test]
     fn the_residue_of_a_write_leaves_the_block_whole() {
-        // docs/OPENBSD_BUGS.md, 1046: a USB stick may report one after a good write.
+        // OPENBSD_BUGS, 1046: a USB stick may report one after a good write.
         let (_g, tv) = setup(256);
         let vb = &tv.bufs;
         let size = PAGE_SIZE as i32;

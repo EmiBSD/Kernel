@@ -71,7 +71,7 @@
 //! - `mix_ents` is zeroed: the C leaves the class entries uninitialised and saves and
 //!   restores them on suspend anyway; `audio_setpar_blksz`'s `np`/`nr` start at 1 instead of
 //!   unset (the C reads them only for the directions `sc->mode` has, never 0 there).
-//! - The C's bugs, each a row of docs/OPENBSD_BUGS.md: `audio_start_do` returns the first
+//! - The C's bugs, each a row of OPENBSD_BUGS: `audio_start_do` returns the first
 //!   error, a failed playback start's, not the record start's that overwrote it (B1, fixed,
 //!   the user's decision); `audio_mixer_set` posts the mixer event after a driver's
 //!   `commit_settings` succeeds, where the C returned before posting it (B2, fixed, latent: no
@@ -99,7 +99,7 @@
 //!   detached device returns `EIO` where the C slept again), while the calls of the
 //!   parameters' negotiation (`audio_setpar`), none of which gives the kernel lock up in the
 //!   drivers here, run in a row as the C's (B13, fixed). B1 to B12 are rows 183 to 194 of
-//!   docs/OPENBSD_BUGS.md, the `audiokqfilter` slip row 195, B13 row 196.
+//!   OPENBSD_BUGS, the `audiokqfilter` slip row 195, B13 row 196.
 //! - A play underrun with a driver that has `underrun` (uaudio(4)) commits a block of the
 //!   encoding's silence: the C skips the fill for such drivers, so uaudio sent the audio of one
 //!   ring lap before (row 240, fixed, the user's answer of 2026-12-17).
@@ -890,7 +890,7 @@ fn pintr<G: ProcGlue>(sc: &AudioSoftc<G>, hw: &Hw, b: &BlockIntr, lk: &mut Audio
     let underrun = st.play.used < blksz;
     if underrun {
         // A driver with `underrun` plays the block committed here (uaudio(4) copies it):
-        // silence, not what the ring held one lap before (docs/OPENBSD_BUGS.md row 240,
+        // silence, not what the ring held one lap before (OPENBSD_BUGS row 240,
         // the user's answer of 2026-12-17; the C commits the stale block).
         if caps.contains(HwCaps::UNDERRUN) {
             let (end, _) = st.play.wgetblk();

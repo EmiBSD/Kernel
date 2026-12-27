@@ -1969,7 +1969,7 @@ mod tests {
 
     #[test]
     fn a_disc_that_lost_its_end_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
+        // OPENBSD_BUGS, 1076: the block that the end cuts comes back short.
         let files: &[&[u8]] = &[b"/f", b"/hello.txt", b"/sub/link", b"/sub"];
         for d in [image::image_bytes(), one_file(&testffs::pattern(5000, 9))] {
             crafted::sweep(KIND, MNT_RDONLY, files, &d, &crafted::cut_edits(&d));
@@ -1978,7 +1978,7 @@ mod tests {
 
     #[test]
     fn a_read_ends_where_the_device_does() {
-        // docs/OPENBSD_BUGS.md, 1076.
+        // OPENBSD_BUGS, 1076.
         let data = testffs::pattern(10 * BS + 700, 9);
         let d = one_file(&data);
         let (_g, p) = attach_image(d.clone());
@@ -1990,7 +1990,7 @@ mod tests {
 
     #[test]
     fn a_directory_that_the_device_s_end_cuts_is_an_error() {
-        // docs/OPENBSD_BUGS.md, 1076: it is not taken for one that ends there, nor is what the
+        // OPENBSD_BUGS, 1076: it is not taken for one that ends there, nor is what the
         // cache's memory had taken for its entries.
         let d = one_file(b"x");
         let (_g, p) = attach_image(d.clone());

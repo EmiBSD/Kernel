@@ -57,7 +57,7 @@
 //! - `option ENCDEBUG` (its `DPRINTF`s) is not configured, as in GENERIC.
 //! - Kept as the C, a peer would see the fix: the UDP header's place behind options or
 //!   extension headers, its IPv6 checksum inside a bundle, an IPv4 length over 65535
-//!   (docs/OPENBSD_BUGS.md, rows 702, 703 and 704). So is an MTU smaller than the headers,
+//!   (OPENBSD_BUGS, rows 702, 703 and 704). So is an MTU smaller than the headers,
 //!   which wraps in [`ipsec_adjust_mtu`]: PF_KEY tells it to userland (row 705). And
 //!   [`ipsec_hdrsz`] counts one byte too few of ESP's longest padding (row 820).
 //!
@@ -537,7 +537,7 @@ fn store6(m: &mut Mbuf, ip6: &Ip6Hdr) -> Result<(), Errno> {
 }
 
 /// `ipsec_hdrsz(tdbp)`: the most bytes the SA adds to a packet, padding included, but for the
-/// last byte of ESP's longest padding (`docs/OPENBSD_BUGS.md` row 820). `None` (the C's -1):
+/// last byte of ESP's longest padding (`OPENBSD_BUGS` row 820). `None` (the C's -1):
 /// nothing says how many, for an SA without its algorithm or of another protocol.
 pub(crate) fn ipsec_hdrsz(tdb: &Tdb, net: &NetReader<'_>) -> Option<usize> {
     let n = tdb.n.get(net);
@@ -1753,7 +1753,7 @@ mod tests {
         assert_eq!(MBUFPL.nout(), mbufs);
     }
 
-    /// docs/OPENBSD_BUGS.md row 702, kept: the UDP header goes 20 or 40 bytes into the packet
+    /// OPENBSD_BUGS row 702, kept: the UDP header goes 20 or 40 bytes into the packet
     /// whatever headers precede the transform's.
     #[test]
     fn the_udp_header_cuts_options_as_the_c_does() {
@@ -1996,7 +1996,7 @@ mod tests {
         });
     }
 
-    /// docs/OPENBSD_BUGS.md row 703, kept: over IPv6 the UDP header's checksum is left for
+    /// OPENBSD_BUGS row 703, kept: over IPv6 the UDP header's checksum is left for
     /// `ip6_output`, which finds the next SA's header there and writes over it.
     #[test]
     fn a_bundle_behind_a_udp_header_over_ipv6_loses_two_bytes_as_the_c_does() {
@@ -2023,7 +2023,7 @@ mod tests {
         });
     }
 
-    /// docs/OPENBSD_BUGS.md row 704, kept: an IPv4 packet too long for `ip_len` behind the
+    /// OPENBSD_BUGS row 704, kept: an IPv4 packet too long for `ip_len` behind the
     /// outer header gets the length modulo 65536, where IPv6 is refused with `ENXIO`.
     #[test]
     fn an_ipv4_tunnel_wraps_the_length_as_the_c_does() {
@@ -2159,7 +2159,7 @@ mod tests {
         // AH and SHA-1 add 24 bytes, a tunnel 20 more: from the outside in.
         assert_eq!(adjust(&m, 1500), [1456, 1412, 1388]);
         assert_eq!(adjust(&m, 576), [532, 488, 464], "the last word is kept");
-        // docs/OPENBSD_BUGS.md row 705, kept: less than the headers wraps.
+        // OPENBSD_BUGS row 705, kept: less than the headers wraps.
         assert_eq!(
             adjust(&m, 68),
             [24, 24u32.wrapping_sub(44), 24u32.wrapping_sub(68)]
@@ -2675,7 +2675,7 @@ mod tests {
             assert_eq!(ro.rt().map(core::ptr::from_ref), host);
             assert_eq!(side.learnt(&side.far), Some(800));
 
-            // docs/OPENBSD_BUGS.md row 706, kept: whoever locked its MTU.
+            // OPENBSD_BUGS row 706, kept: whoever locked its MTU.
             let rt = ro.rt().expect("the host route");
             rt.rt_locks().set(rt.rt_locks().get() | RTV_MTU);
             too_large(700, &mut ro);
@@ -2728,7 +2728,7 @@ mod tests {
             };
             learns(&tdb, 900, 60);
             assert_eq!(send(&mut ro), None);
-            // docs/OPENBSD_BUGS.md row 707, kept: but not when it is the way on that is too
+            // OPENBSD_BUGS row 707, kept: but not when it is the way on that is too
             // small, for IPv6.
             learns(&tdb, 900, 0);
             refuse_after(0, Errno::EMSGSIZE);
@@ -3291,7 +3291,7 @@ mod tests {
         }
 
         /// An IPv6 extension header that the hops on the way read stays before what protects the
-        /// packet and names it (for IPComp, row 755 of `docs/OPENBSD_BUGS.md`): the packet comes
+        /// packet and names it (for IPComp, row 755 of `OPENBSD_BUGS`): the packet comes
         /// back whole.
         #[test]
         fn an_extension_header_stays_before_what_protects_the_packet() {
@@ -3409,7 +3409,7 @@ mod tests {
         }
 
         // The last has a hop-by-hop header before UDP, as a peer sends it: ESP is named by it,
-        // not by the IPv6 header (row 716 of `docs/OPENBSD_BUGS.md`). It is put there by hand,
+        // not by the IPv6 header (row 716 of `OPENBSD_BUGS`). It is put there by hand,
         // over what no key covers: our own output puts UDP before it (row 702, kept as the C).
         #[test]
         fn esp_in_udp_brings_the_packet_back() {
@@ -3511,7 +3511,7 @@ mod tests {
         }
 
         /// The MTU an SA is told fits the wire, but for one byte when ESP's padding is the
-        /// longest: kept as the C (row 820 of `docs/OPENBSD_BUGS.md`).
+        /// longest: kept as the C (row 820 of `OPENBSD_BUGS`).
         #[test]
         fn a_packet_of_the_mtu_an_sa_is_told_fits_but_for_the_longest_padding() {
             let _h = host();

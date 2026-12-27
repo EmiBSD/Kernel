@@ -75,7 +75,7 @@
 //!   [`iommu_map_lookup`], over the property's cells, so the host tests drive them.
 //! - At most two IOMMU cells are copied (the C's `KASSERT(icells <= 2)`): without
 //!   `DIAGNOSTIC` the C would write past its two-cell array.
-//! - Bug 442 (`docs/OPENBSD_BUGS.md`, fixed as LZ's port does): `iommu_device_mirror_idx`
+//! - Bug 442 (`OPENBSD_BUGS`, fixed as LZ's port does): `iommu_device_mirror_idx`
 //!   calls `id_mirror` without a test, and only apldart(4) sets it; here an IOMMU without a
 //!   mirror hands the tag back unchanged ([`Iommu::mirror`]'s default).
 //! - The provider lists are never emptied (the C has no unregister either); the registered

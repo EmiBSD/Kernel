@@ -90,7 +90,7 @@
 //! ## Deviations
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
-//!   (docs/OPENBSD_BUGS.md, row 1046).
+//!   (OPENBSD_BUGS, row 1046).
 //! - The three on-disk structures are `sysdefs::abi_pod!` images (12 bytes each, pinned below),
 //!   little-endian on disk, read in native order as the C reads them in place.
 //! - The prototypes of the header are the functions of the `.c`'s part of this module.
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn a_leaf_that_somebody_read_in_part_is_read_again_whole() {
-        // docs/OPENBSD_BUGS.md, 1046: 80 extents, of which the first disk block holds 41.
+        // OPENBSD_BUGS, 1046: 80 extents, of which the first disk block holds 41.
         let mut img = newfs::Image(newfs::image(true));
         img.eh(EXTLEAF, 0, 80, 84, 0);
         for i in 0..80 {

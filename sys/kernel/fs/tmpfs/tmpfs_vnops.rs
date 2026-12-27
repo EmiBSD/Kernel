@@ -115,12 +115,12 @@
 //! - A rename whose two names have become one node hands that node to
 //!   `tmpfs_rename_cache_purge` once. The C hands it twice, and the function's
 //!   `KASSERT(fvp != tvp)` (tmpfs_vnops.c:2518) stops a `DIAGNOSTIC` kernel after the branch
-//!   made for that case (`:1476-1494`) has done its work (docs/OPENBSD_BUGS.md, row 968). What
+//!   made for that case (`:1476-1494`) has done its work (OPENBSD_BUGS, row 968). What
 //!   is purged is the same: the node is no directory there.
 //! - A rename across directories holds the mount's rename lock (`vfs_rename_enter`) from
 //!   before [`tmpfs_rename_genealogy`] to [`tmpfs_rename_exit`], where the C has its
 //!   `tm_rename_lock` under `#if 0`: without it two such renames can each move a directory
-//!   below the other, and the next genealogy never ends (docs/OPENBSD_BUGS.md, row 1019).
+//!   below the other, and the next genealogy never ends (OPENBSD_BUGS, row 1019).
 //! - The two names' nodes are locked in an order: a directory before a file, and two files by
 //!   their addresses ([`tmpfs_rename_vnodes`]); a file, only after both directories. The C
 //!   locks the source's before the target's in one directory, and in two the first
@@ -129,7 +129,7 @@
 //!   holds (row 1034).
 //! - A lookup of `..` locks the directory again only for a caller that wants both, and waits for
 //!   neither with the other held ([`lookup_dotdot`]). The C locks it again after every one, with
-//!   the parent held; `namei` then lets it go (docs/OPENBSD_BUGS.md, row 1059).
+//!   the parent held; `namei` then lets it go (OPENBSD_BUGS, row 1059).
 //! - `tmpfs_strategy`, `tmpfs_ioctl` and `tmpfs_bwrite` take no arguments (LZ's).
 //!
 //! ## Redesign

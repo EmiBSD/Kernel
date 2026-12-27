@@ -72,17 +72,17 @@
 //!   the hashed inode of a failed `bread`,
 //!   and a caller that slept in `vget` on it meanwhile wakes with that inode (the kernel
 //!   would panic in [`Inode::din`]). The `vput` recycles it as `ufs_inactive` and
-//!   `ext2fs_inactive` do for a NULL dinode (docs/OPENBSD_BUGS.md, row 66).
+//!   `ext2fs_inactive` do for a NULL dinode (OPENBSD_BUGS, row 66).
 //! - `ufs_ihashget` answers `ENOENT` for an inode that has no name left but whose number is not
 //!   free yet, since another thread has it open or as its current directory. The C (:104-125)
 //!   gives it back and looks again until that thread lets it go, which may be never: a lookup of
 //!   `..` in a directory removed with its parent meanwhile, and an NFS request for a file
-//!   removed while open on the server, spin in the kernel (docs/OPENBSD_BUGS.md, row 1032).
+//!   removed while open on the server, spin in the kernel (OPENBSD_BUGS, row 1032).
 //!   Only an inode that was freed is waited for, as there: the number may be a new file's by
 //!   then. And only while those who have it wait for its lock, to find it freed and give it
 //!   back: one that holds it otherwise got it by a damaged directory's entry for a free inode,
 //!   and may be the caller, as rename(2) is, whom the C lets spin for ever
-//!   (docs/OPENBSD_BUGS.md, row 1078). `ufs_fhtovp` and `ext2fs_fhtovp` make it `ESTALE`.
+//!   (OPENBSD_BUGS, row 1078). `ufs_fhtovp` and `ext2fs_fhtovp` make it `ESTALE`.
 //! - The C has no [`ufs_ihash_in_use`], which the allocators of inodes ask (row 1070).
 //! - `arc4random_buf(&ihashkey, ..)` is four `arc4random()` words of the same generator (the
 //!   kernel reaches `rnd.c` a word at a time, `hal::random`): `fs::subr::siphash_key`, shared
@@ -231,7 +231,7 @@ pub fn ufs_ihashget<G: ProcGlue>(
 
 /// `ufs_ihashget`'s test of the inode `vget` gave it: one to give back (its `vput` recycles
 /// it, `ufs_inactive`'s and `ext2fs_inactive`'s NULL test) and look for again. The C's
-/// unlinked inode on a writable mount, and (not in the C: docs/OPENBSD_BUGS.md, row 66) an
+/// unlinked inode on a writable mount, and (not in the C: OPENBSD_BUGS, row 66) an
 /// inode without a dinode: `ffs_vget` and `ext2fs_vget` `vput` the inode of a failed `bread`
 /// while it is hashed, so a caller that slept in `vget` meanwhile gets it with its dinode
 /// still NULL, which the C's test then reads.

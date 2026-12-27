@@ -79,7 +79,7 @@
 //! - `ukbd_keymapdata` is not a global: [`hidkbd_attach_wskbd`] hands `wskbd` a `Mapdata`
 //!   of `ukbdmap`'s [`UKBD_KEYDESCTAB`] and the layout (the C's global only carried the
 //!   layout from one attach to the `wskbd` that copies it).
-//! - Row 203 of `docs/OPENBSD_BUGS.md` (B3): `hidkbd_parse_desc` allocates `sc_var` zeroed
+//! - Row 203 of `OPENBSD_BUGS` (B3): `hidkbd_parse_desc` allocates `sc_var` zeroed
 //!   (the C does not: an entry a descriptor's invalid variable never fills held garbage), and
 //!   when that `M_NOWAIT` allocation fails the keyboard has no variables (the C returns
 //!   success with `sc_var == NULL` and `sc_nvar > 0`, and `hidkbd_input` dereferences NULL).

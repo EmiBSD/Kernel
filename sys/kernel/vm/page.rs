@@ -438,7 +438,7 @@ impl VmPage {
     /// that [`VmPage::is_held`].
     ///
     /// With `writes`, the transfer writes to the page behind the back of the pmaps, which see
-    /// no modification (docs/OPENBSD_BUGS.md row 1057): the page is dirty from now on, and no
+    /// no modification (OPENBSD_BUGS row 1057): the page is dirty from now on, and no
     /// writeback makes it clean ([`VmPage::writeback_ends`]) but one that began after the
     /// transfer's end.
     pub(super) fn pin(&self, writes: bool) {
@@ -1925,7 +1925,7 @@ pub fn uvm_pageunwire(pg: &VmPage, owner: Owner<'_>) {
 static UNWIRED_BY_COPY: AtomicU32 = AtomicU32::new(0);
 
 /// A number that is another one once [`uvm_pageunmap`] has taken wirings off a page: `mlock`
-/// looks at it before and after its faults (docs/OPENBSD_BUGS.md row 1056). Whoever has had
+/// looks at it before and after its faults (OPENBSD_BUGS row 1056). Whoever has had
 /// the lock of the page's owner since, or a lock that another took after it, sees it.
 pub(super) fn unwired_by_copy() -> u32 {
     UNWIRED_BY_COPY.load(Mem::Relaxed)

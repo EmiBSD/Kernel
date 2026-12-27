@@ -489,7 +489,7 @@ Against a real OpenBSD (`just diff-openbsd`, beside `just ci`): the same steps (
 probes, file-system operations through OpenBSD's own utilities) on EmiBSD and on the OpenBSD
 8.0 snapshot nearest the pin: all equal but the expected differences of
 `tools/xtask/diff-openbsd/expected.toml`, which are fifofs, branding and two bugs of OpenBSD's
-core dumps that are fixed here (docs/OPENBSD_BUGS.md, rows 806 and 807).
+core dumps that are fixed here (OPENBSD_BUGS, rows 806 and 807).
 
 Details, boot flow and deviations: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

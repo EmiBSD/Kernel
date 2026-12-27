@@ -104,11 +104,11 @@
 //! - The timer of a connection in FIN_WAIT_2 that waits for the peer's FIN is armed with the
 //!   time its callout measures, [`tcp_maxidle`]: the C arms it with `tcp_keepidle` for
 //!   `tcp_keepintvl` in `tcp_usrclosed` and `tcp_input`, 16 hours for 10 minutes
-//!   (`docs/OPENBSD_BUGS.md`, 1042).
+//!   (`OPENBSD_BUGS`, 1042).
 //! - A connection its process has closed ends when its peer has acknowledged nothing new for
 //!   `tcp_maxpersistidle` ([`tcp_left_behind`]): the C keeps it, with all it has left to send, for
 //!   as long as the peer answers each window probe with a shut window, or, in FIN_WAIT_2, sends an
-//!   ACK now and then (`docs/OPENBSD_BUGS.md`, 1067). While a process has the socket nothing
+//!   ACK now and then (`OPENBSD_BUGS`, 1067). While a process has the socket nothing
 //!   changes: the wait is its own.
 //! - The 2*MSL callout's trace after a close records the closed block's address with no
 //!   snapshot (the C passes `tp`, NULL after `tcp_close`, beside the freed `otp`).
@@ -1247,7 +1247,7 @@ mod tests {
 
     #[test]
     fn a_closed_connection_whose_peer_only_answers_does_not_stay() {
-        // docs/OPENBSD_BUGS.md, 1067. The peer is heard from all the time (`t_rcvtime`), and
+        // OPENBSD_BUGS, 1067. The peer is heard from all the time (`t_rcvtime`), and
         // acknowledges nothing new.
         use crate::netinet::tcp_fsm::{
             TCPS_ESTABLISHED, TCPS_FIN_WAIT_1, TCPS_FIN_WAIT_2, TCPS_LAST_ACK,

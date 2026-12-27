@@ -124,7 +124,7 @@
 //!   [`PfState::or_state_flags`]
 //!   (the deviation above); `refcnt` the handle's
 //!   count; `half_open`, which the C has not, whether `states_halfopen` counts the state
-//!   (`docs/OPENBSD_BUGS.md` 930); `linkage` an owned list on PF; the pfsync members `sync`
+//!   (`OPENBSD_BUGS` 930); `linkage` an owned list on PF; the pfsync members `sync`
 //!   ([`PfStateSync`]) and `sync_list`.
 //! - `pf_state_key` ([`PfStateKey`]): the compare members plain (the tree's key, set before
 //!   the key is shared); `sk_entry` (ST); `sk_states` an owned list of [`PfStateItem`]s
@@ -1397,7 +1397,7 @@ pub(crate) mod testpf {
     /// The end of a test that set flags of interfaces by any name: every flag cleared, as
     /// `DIOCCLRIFFLAG` and a commit do, and the kifs that `DIOCSETIFFLAG` made off the tree. One
     /// made for `skip` goes with that flag's count; one made for another flag has no count to
-    /// go with, as in the C (`docs/OPENBSD_BUGS.md` 534), and is let go here. Only `all` and
+    /// go with, as in the C (`OPENBSD_BUGS` 534), and is let go here. Only `all` and
     /// `stay` are left: a kif that anything else still needs fails the test.
     pub(crate) fn end_flags(stay: &[&str]) {
         let mut w = pf_lock();

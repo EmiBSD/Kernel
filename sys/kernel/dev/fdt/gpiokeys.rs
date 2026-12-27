@@ -52,7 +52,7 @@
 //!   reads as 0, and `device_register_wakeup` and `request_sleep(SLEEP_SUSPEND)` are
 //!   visible stubs (`unported!`). Neither is reached on QEMU (no interrupt, no lid).
 //! - A polled power key is registered with `gpiokeys_update_key`, which acts on the lid
-//!   switch alone, so it never powers the machine down (docs/OPENBSD_BUGS.md, bug 412,
+//!   switch alone, so it never powers the machine down (OPENBSD_BUGS, bug 412,
 //!   kept: the C's behaviour, which `smoke-powerbtn` and `diff-openbsd powerbtn` assert).
 //! - The device's state ([`GpiokeysCore`]) is leaked once per attach (`MBox::leak`), as the
 //!   C's softc and `malloc`ed keys are never freed (no detach).

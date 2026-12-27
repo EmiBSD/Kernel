@@ -71,7 +71,7 @@
 //!   request ([`CrpData`]), with the request's key (`crd_key`); the keys, the algorithm and
 //!   the sessions are the volume's [`CryptoIo`], which the units share.
 //! - `crd_key` is the data key of the request's own key block, the one its session was made
-//!   with; the C lends `scr_key[0]` whatever the block (`docs/OPENBSD_BUGS.md` row 817).
+//!   with; the C lends `scr_key[0]` whatever the block (`OPENBSD_BUGS` row 817).
 //!   crypto(9) reads it only to make a lost session again, and softraid forgets the session
 //!   it gets, here as in the C: the next request names the lost one again, so that every
 //!   later transfer of that key block fails until the volume is brought up again (row 870,
@@ -113,11 +113,11 @@
 //!   `SdMeta` of one chunk, `softraid.rs`'s `sr_meta_save_chunks`, whose fake discipline has no
 //!   sync, as the C's zeroed `fakesd`), and zeroes the optional item that holds the mask key,
 //!   then frees it (the C frees the item's header and leaks the buffer with the key:
-//!   `docs/OPENBSD_BUGS.md` row 397). The mask key it makes is this volume's (`mdd_crypto`,
+//!   `OPENBSD_BUGS` row 397). The mask key it makes is this volume's (`mdd_crypto`,
 //!   RAID 1C's `sr1c_crypto`), as the C's `mdd_crypto` argument.
 //! - `sr_crypto_read_key_disk` zeroes the key disk's optional items and its metadata area
 //!   before they are freed (the C frees them as they are, the mask key with them:
-//!   `docs/OPENBSD_BUGS.md` row 396). For the original key disk format (mask key in an
+//!   `OPENBSD_BUGS` row 396). For the original key disk format (mask key in an
 //!   `SR_OPT_CRYPTO` item) it reads where the C reads: `omh + sizeof(struct
 //!   sr_meta_opt_hdr)` is pointer arithmetic on a `struct sr_meta_opt_hdr *`, so `24 * 24`
 //!   bytes into the item, not 24. The bytes are kept on-disk compatible with OpenBSD's.
@@ -134,10 +134,10 @@
 //!   `sr_crypto_get_kdf`, `sr_crypto_decrypt_key`, `sr_crypto_change_maskkey`,
 //!   `sr_crypto_alloc_resources_internal` and `sr_crypto_ioctl_internal`, makes them fail;
 //!   an `SR_OPT_CRYPTO` item shorter than `struct sr_meta_crypto` is not taken, where the C
-//!   reads and writes past it (`docs/OPENBSD_BUGS.md` row 395), so its volume is refused.
+//!   reads and writes past it (`OPENBSD_BUGS` row 395), so its volume is refused.
 //! - The check HMAC is compared in constant time (`timingsafe_bcmp(3)`) by
 //!   `sr_crypto_decrypt_key` and `sr_crypto_change_maskkey`, where the C calls `memcmp`
-//!   (`docs/OPENBSD_BUGS.md` row 810: a hardening, no attack on the C is known).
+//!   (`OPENBSD_BUGS` row 810: a hardening, no attack on the C is known).
 //! - The rijndael, SHA1 and HMAC contexts are wiped by their own `Drop` (the C's
 //!   `explicit_bzero` of each).
 //! - `DNPRINTF` calls and `sr_crypto_dumpkeys` (`SR_DEBUG0`) are not configured; the

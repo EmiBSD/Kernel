@@ -128,7 +128,7 @@
 //!   off the list: the C (in.c:688-692) calls `ifa_del` without `ifafree`, so the record
 //!   (`vmstat -m`'s `ifaddr` row) is never freed. The address leaves the list as in the C;
 //!   the routes and the request that still hold it keep it until theirs go, and its
-//!   all-hosts membership is kept as the C keeps it (docs/OPENBSD_BUGS.md, row 54).
+//!   all-hosts membership is kept as the C keeps it (OPENBSD_BUGS, row 54).
 //!
 //! ## Redesign
 //! - The address `ioctl`s over the request's bytes: LZ's `unsafe fn`s over `caddr_t data`
@@ -823,7 +823,7 @@ pub fn in_ifinit(
             ifa_add(ifp, lst, net);
             if let Err(e) = rt_ifa_addlocal(ifa, net) {
                 if !newaddr {
-                    // Not in the C (docs/OPENBSD_BUGS.md, row 54): the list's reference is
+                    // Not in the C (OPENBSD_BUGS, row 54): the list's reference is
                     // given back with the address taken off its list; the C's `ifa_del`
                     // without `ifafree` leaks the record.
                     ifafree(ifa_del(ifp, ifa, net));

@@ -53,7 +53,7 @@
 //!   `R(a, b, c, d, e, F, K, s, r)` lines of the C, and moves the five values along instead of
 //!   renaming the variables from step to step as the C does. The words are always read
 //!   little-endian.
-//! - What the C leaves on the stack is wiped (`docs/OPENBSD_BUGS.md` row 664): the block's
+//! - What the C leaves on the stack is wiped (`OPENBSD_BUGS` row 664): the block's
 //!   words (`RMD160Transform`'s `x`), which for the first block of an HMAC are the padded key.
 //!   They are one array for all the blocks of an `update`, which wipes it at its end.
 //!

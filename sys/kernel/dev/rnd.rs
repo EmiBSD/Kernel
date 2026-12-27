@@ -117,7 +117,7 @@
 //!   kernel's buffer panics instead, as `ifmedia_ioctl`'s).
 //! - `sys_getentropy` wipes its buffer on every return: the C returns a failing `copyout`'s
 //!   error before its `explicit_bzero`, leaving up to 256 bytes of output on the kernel stack
-//!   (docs/OPENBSD_BUGS.md row 456). Userland sees the same results.
+//!   (OPENBSD_BUGS row 456). Userland sees the same results.
 //! - `cpu_rnd_messybits` is arm64's virtual counter through `hal::cpu::timer::readcnt64`
 //!   (with its `isb` and the erratum's second read) folded with its bit reversal, the C's
 //!   `mrs CNTVCT_EL0; rbit`: the same noise, two instructions more per sample (docs/ROADMAP.md,
@@ -131,7 +131,7 @@
 //! - `random_start` mixes the 8 KB of text below `etext` in eight 1 KB pieces read by
 //!   `hal::mem::randomdata::text_sample` (bounded by the image's record; the C reads them
 //!   unchecked, through a `u_int32_t *` that is misaligned when the text ends off a word
-//!   boundary: docs/OPENBSD_BUGS.md row 29); on a machine whose pmap keeps no record of its
+//!   boundary: OPENBSD_BUGS row 29); on a machine whose pmap keeps no record of its
 //!   image (the host) none is mixed.
 //! - The wipe of the boot seed (`_rs_clearseed`) is `hal::mem::randomdata::clear_seeds`, with
 //!   its deviations (a page with no mapping panics; the direct map's view instead of a

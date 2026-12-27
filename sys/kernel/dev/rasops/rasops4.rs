@@ -58,7 +58,7 @@
 //!
 //! ## Deviations
 //! - A font of another width is refused by `rasops_reconfig` (`EINVAL`, and the C's message
-//!   printed), where the C panics (`docs/OPENBSD_BUGS.md` 100): its generic `putchar` is a
+//!   printed), where the C panics (`OPENBSD_BUGS` 100): its generic `putchar` is a
 //!   stub that answers `EAGAIN` ("XXX punt") and its `#ifdef notyet` body was never
 //!   finished. So the C's choice of the bit operations for an odd width
 //!   (`rasops4_erasecols`, `rasops4_copycols`, `rasops4_do_cursor`, after the panic) is

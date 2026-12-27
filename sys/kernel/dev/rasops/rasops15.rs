@@ -58,7 +58,7 @@
 //! - The C keeps one `static` stamp for every display, remade when the attribute changes,
 //!   with a counter (`stamp_mutex`, not atomic) that sends a nested call to the generic
 //!   `putchar`; a second CPU may remake it under a first one's drawing. Here no stamp is
-//!   shared: each pixel is its colour's 16-bit word (`docs/OPENBSD_BUGS.md` 104).
+//!   shared: each pixel is its colour's 16-bit word (`OPENBSD_BUGS` 104).
 //! - A glyph is read through rasops's `Glyph`: its index bounded to the font, its rows at the
 //!   font's stride, a byte outside the font read as 0. The C indexes the font with
 //!   `uc - firstchar` unchecked; its generic `putchar` reads four bytes a row whatever the

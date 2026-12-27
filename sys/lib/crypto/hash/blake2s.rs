@@ -67,7 +67,7 @@
 //!   `explicit_bzero`, the state's words through `hal::mem::explicit_bzero_pod`.
 //! - `blake2s_compress` wipes its locals `m`, the last block's words (for an HMAC its inner
 //!   digest, for a keyed hash of nothing the key), and `v`, the working vector, once per call;
-//!   the C leaves them on the stack (`docs/OPENBSD_BUGS.md` row 665).
+//!   the C leaves them on the stack (`OPENBSD_BUGS` row 665).
 //!
 //! ## Redesign
 //! - `struct blake2s_state` and its functions are a type with methods (`docs/IDIOMS.md`, "a

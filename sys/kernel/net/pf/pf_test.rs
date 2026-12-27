@@ -63,7 +63,7 @@
 //! - A state's `match` rules count a packet as in or out by the packet, as every other rule. The
 //!   C uses the way of the state for them too, having just worked it out for the state's own
 //!   counters (`pf.c:8261-8267`), so that a `match` rule counted what an outgoing connection sends
-//!   as in (docs/OPENBSD_BUGS.md, 854; decision 68).
+//!   as in (OPENBSD_BUGS, 854; decision 68).
 //! - The packets of an af-to state count for the side that sent them ([`forward`]); the C, asking
 //!   for the direction alone (`pf.c:8261`), gives them all to its client (864; decision 69).
 //! - A packet that leaves in the other family (`PF_AFRT`), is diverted by `divert-packet` or is
@@ -79,7 +79,7 @@
 //!   on the shared storage.
 //! - A neighbor advertisement has its solicitation's state here (882), and is not sent where the
 //!   state's `rt` says ([`is_advert`]); its other options apply to it.
-//! - Kept as the C's (docs/OPENBSD_BUGS.md, 955; decision 71): the check of the cookies
+//! - Kept as the C's (OPENBSD_BUGS, 955; decision 71): the check of the cookies
 //!   comes before the lookup of the state, with no exception for the SYN that pf itself sends to a
 //!   daemon of this host, which comes in by `lo0`. Under `set syncookies always`, or a rule with
 //!   `synproxy state`, such a connection opens and carries nothing unless pf.conf(5) says `set skip
@@ -201,7 +201,7 @@ fn count(packets: &AtomicCell<u64>, bytes: &AtomicCell<u64>, len: u64) {
 /// That of a state by the source, or the destination, of the state's first packet: as it came to
 /// the rules and, if the table has not that one as the rule asked, as they translated it. The rule
 /// saw one of the two: the second when a `match` rule before it translates, else the first. The
-/// C takes one alone (docs/OPENBSD_BUGS.md, 866).
+/// C takes one alone (OPENBSD_BUGS, 866).
 fn count_tables(pd: &PfPdesc<'_>, st: Option<&PfState>, r: &PfRule) {
     let count = |h: &PfAddrHandle, op: &PfRuleAddrWire, own: PfLoc, which: usize| {
         let PfAddrHandle::Tbl(kt) = h else {
@@ -248,7 +248,7 @@ pub(crate) fn pf_counters_inc(
     let len = pd.tot_len;
     let way = usize::from(pd.dir == PF_OUT);
     // Also translated to the other family, diverted, or held back for pfsync(4): the C counts
-    // these as blocked on the interface, and the last two on no rule (docs/OPENBSD_BUGS.md, 869,
+    // these as blocked on the interface, and the last two on no rule (OPENBSD_BUGS, 869,
     // 945).
     let passes = matches!(action, PF_PASS | PF_AFRT | PF_DIVERT | PF_DEFER);
     if let Some(kif) = pd.kif {
@@ -651,7 +651,7 @@ fn mark(pd: &mut PfPdesc<'_>, mut action: u8, r: &PfRule, reason: &mut u16) -> u
             type_: to.type_,
         };
         // The C goes on without the tag, and the packet where its addresses say
-        // (docs/OPENBSD_BUGS.md, 867).
+        // (OPENBSD_BUGS, 867).
         if pf_set_divert(m, &to).is_some() {
             flags |= PF_TAG_DIVERTED;
         } else {
@@ -661,7 +661,7 @@ fn mark(pd: &mut PfPdesc<'_>, mut action: u8, r: &PfRule, reason: &mut u16) -> u
     let have = &m.m_pkthdr().pf.flags;
     have.set(have.get() | flags);
     // Also one that would wait for pfsync(4), which the C sends past the program
-    // (docs/OPENBSD_BUGS.md, 923).
+    // (OPENBSD_BUGS, 923).
     if matches!(action, PF_PASS | PF_DEFER) && to.type_ == PF_DIVERT_PACKET {
         return PF_DIVERT;
     }
@@ -745,7 +745,7 @@ fn send_translated(pd: &mut PfPdesc<'_>, ifp: &Ifnet, net: &NetHeld<'_>) -> u8 {
 }
 
 /// Whether the packet is a neighbor advertisement. It has its solicitation's state here and none in
-/// the C (docs/OPENBSD_BUGS.md, 882), where so no rule sends it elsewhere: the gateway of a
+/// the C (OPENBSD_BUGS, 882), where so no rule sends it elsewhere: the gateway of a
 /// `reply-to` is not who asked for it, and who did would never have its answer.
 fn is_advert(pd: &PfPdesc<'_>) -> bool {
     i32::from(pd.virtual_proto) == IPPROTO_ICMPV6 && pd.ld8(PfLoc::Hdr(0)) == ND_NEIGHBOR_ADVERT
@@ -754,7 +754,7 @@ fn is_advert(pd: &PfPdesc<'_>) -> bool {
 /// Whether the packet `pd`, the first one of its state, on its way out by `ifp`, may wait until
 /// pfsync(4)'s peers know the state, `routed` when it is [`pf_route`] that sends it. What waits is
 /// sent later as a packet of this host's own, by its addresses alone, with nobody to hear what
-/// became of it. So these may not, which the C lets wait (docs/OPENBSD_BUGS.md):
+/// became of it. So these may not, which the C lets wait (OPENBSD_BUGS):
 /// - one that pf itself is sending, since pfsync would send it by the routing table and not where
 ///   its rule says (953);
 /// - one on enc(4): its caller has its SA, and pfsync, which has not, would send it by whatever
@@ -801,7 +801,7 @@ fn send_on<G: ProcGlue, I: PfInp>(
 ) {
     let routed = st.rt().rt != 0 && !is_advert(pd);
     // The copy goes at once whatever the packet does, which the C forgets of one that waits
-    // (docs/OPENBSD_BUGS.md, 924). pfsync sends the others that are routed.
+    // (OPENBSD_BUGS, 924). pfsync sends the others that are routed.
     let copied = routed && st.rt().rt == PF_DUPTO;
     if routed && (copied || !waits) {
         pf_route_state::<G, I>(pd, st, net);
@@ -1155,7 +1155,7 @@ mod tests {
 
     /// Rules, `match` rules too, and source nodes count a packet as in or out by the packet
     /// itself, whichever way its state goes; the state counts it for the side that sent it, which
-    /// in an af-to state its family tells (docs/OPENBSD_BUGS.md, 854, 864).
+    /// in an af-to state its family tells (OPENBSD_BUGS, 854, 864).
     #[test]
     fn a_packet_counts_by_its_way_on_rules_and_by_its_sender_on_states() {
         let _s = testpd::setup();
@@ -1243,7 +1243,7 @@ mod tests {
         let block = testpf::rule_of(wire, |_| {});
         let pass = testpf::rule();
         // The third and the fourth are counted here as what they are, passed
-        // (docs/OPENBSD_BUGS.md, 869, 945).
+        // (OPENBSD_BUGS, 869, 945).
         for (action, on) in [
             (PF_PASS, true),
             (PF_AFRT, true),
@@ -1315,7 +1315,7 @@ mod tests {
 
     /// Those of a state, both ways, are counted on a table by the address that the rule found
     /// there: the one before the translation, or, for a rule after a `match` that translates, the
-    /// one after it (docs/OPENBSD_BUGS.md, 866). `XPass` when the table has neither any more.
+    /// one after it (OPENBSD_BUGS, 866). `XPass` when the table has neither any more.
     #[test]
     fn the_tables_of_a_rule_count_a_state_by_what_the_rule_asked() {
         let _t = testtable::setup();
@@ -1743,7 +1743,7 @@ mod whole {
     }
 
     /// Where a rule diverts a packet to goes with it; without memory for that it is dropped, not
-    /// sent where its addresses say (docs/OPENBSD_BUGS.md, 867). `divert-packet` takes it.
+    /// sent where its addresses say (OPENBSD_BUGS, 867). `divert-packet` takes it.
     #[test]
     fn a_packet_is_diverted() {
         let n = Net::new();
@@ -1788,7 +1788,7 @@ mod whole {
         let (before, passed) = (seen(), n.counts(0, 0));
         assert!(taken(n.test(PF_IN, &b)));
         assert_eq!(seen(), before + 1);
-        // It passed the rule, whose state it made (docs/OPENBSD_BUGS.md, 869, 945).
+        // It passed the rule, whose state it made (OPENBSD_BUGS, 869, 945).
         assert_eq!(n.counts(0, 0), [passed[0] + 1, passed[1]]);
         assert_eq!(r[0].packets.each_ref().map(|c| c.get()), [1, 0]);
         assert_eq!(listed()[0].packets.each_ref().map(|c| c.get()), [1, 0]);
@@ -1907,7 +1907,7 @@ mod whole {
 
     /// The connection that a cookie opens has no state when the rules keep none, or when it is
     /// ended before the ACK is judged: then the ACK is dropped, whatever state its key had before
-    /// (docs/OPENBSD_BUGS.md, 861).
+    /// (OPENBSD_BUGS, 861).
     #[test]
     fn a_cookie_s_state_may_be_gone() {
         let n = Net::new();
@@ -2249,13 +2249,13 @@ mod whole {
         assert_eq!(p[28..], b"data"[..]);
         let sts = listed();
         assert_eq!(sts[0].packets.each_ref().map(|c| c.get()), [2, 0]);
-        // Passed, as the family they came in (docs/OPENBSD_BUGS.md, 869).
+        // Passed, as the family they came in (OPENBSD_BUGS, 869).
         assert_eq!(n.counts(1, 0), [2, 0]);
     }
 
     /// The first packet of an af-to state leaves as the next ones do, also when nothing above its
     /// addresses changes, and the message that ICMP does not have is dropped, with nothing made
-    /// for it (docs/OPENBSD_BUGS.md, 868).
+    /// for it (OPENBSD_BUGS, 868).
     #[test]
     fn the_first_packet_of_an_af_to_state_is_translated_or_dropped() {
         const GRE: u8 = 47;
@@ -2370,7 +2370,7 @@ mod whole {
     }
 
     /// What an af-to rule passes without making a state is dropped, and does not go on in the
-    /// family it came in (docs/OPENBSD_BUGS.md, 868): by the reason `match` alone, or, of a
+    /// family it came in (OPENBSD_BUGS, 868): by the reason `match` alone, or, of a
     /// fragment, `fragment` after it, as every one that the rules drop. The same rule without
     /// af-to passes it. An echo reply is the `no state` rule's alone: one that keeps state does
     /// not match an answer, and the default rule passes it.
@@ -2442,7 +2442,7 @@ mod whole {
     }
 
     /// `reply-to` sends a state's answers to its next hop, but not a neighbor advertisement, which
-    /// goes to who asked (docs/OPENBSD_BUGS.md, 882).
+    /// goes to who asked (OPENBSD_BUGS, 882).
     #[test]
     fn an_advertisement_does_not_follow_reply_to() {
         let n = Net::new();
@@ -2534,7 +2534,7 @@ mod whole {
 
     /// The first packet of a state waits for pfsync's peers with its rule's queue, counted as the
     /// one that passes that it is; one for divert(4) goes there, and does not wait
-    /// (docs/OPENBSD_BUGS.md, 923). The packets after it do not wait, and pfsync is told of them.
+    /// (OPENBSD_BUGS, 923). The packets after it do not wait, and pfsync is told of them.
     #[test]
     fn a_first_packet_waits_as_one_that_passes() {
         let g = Deferring::new();
@@ -2576,7 +2576,7 @@ mod whole {
     }
 
     /// `dup-to` copies the first packet too, once, at once, also when there is no memory for it
-    /// to wait (docs/OPENBSD_BUGS.md, 924); `route-to` sends it when it has waited, or at once
+    /// to wait (OPENBSD_BUGS, 924); `route-to` sends it when it has waited, or at once
     /// when it cannot.
     #[test]
     fn a_first_packet_that_waits_goes_where_its_state_says() {
@@ -2615,7 +2615,7 @@ mod whole {
     }
 
     /// The first packet that an inbound `route-to` sends on does not wait at the interface it
-    /// leaves by: pfsync would send it by the routing table (docs/OPENBSD_BUGS.md, 953).
+    /// leaves by: pfsync would send it by the routing table (OPENBSD_BUGS, 953).
     #[test]
     fn a_packet_that_pf_routes_does_not_wait() {
         use sysdefs::net::pfvar::PF_ROUTETO;
@@ -2638,7 +2638,7 @@ mod whole {
 
     /// Where nothing is forwarded but what IPsec brought, a packet that came in clear does not
     /// wait: it is its caller's, who refuses it, and pfsync would send it
-    /// (docs/OPENBSD_BUGS.md, 954).
+    /// (OPENBSD_BUGS, 954).
     #[test]
     fn a_packet_that_is_not_to_be_forwarded_does_not_wait() {
         let g = Deferring::new();
@@ -2675,7 +2675,7 @@ mod whole {
 
     /// A packet on enc(4) does not wait, this host's or one it forwards: its caller has the SA that
     /// protects it, and pfsync would look for another by the source that `nat-to` gave it, and
-    /// send it in clear for want of one (docs/OPENBSD_BUGS.md, 961). pfsync tells of its state.
+    /// send it in clear for want of one (OPENBSD_BUGS, 961). pfsync tells of its state.
     #[test]
     fn a_packet_on_enc_does_not_wait() {
         let g = Deferring::new();
@@ -2727,7 +2727,7 @@ mod whole {
     }
 
     /// A packet to or from a link-local address does not wait: pfsync would look for its route
-    /// without the interface, which the address no longer says (docs/OPENBSD_BUGS.md, 993).
+    /// without the interface, which the address no longer says (OPENBSD_BUGS, 993).
     #[test]
     fn a_packet_of_a_link_local_address_does_not_wait() {
         let g = Deferring::new();
@@ -2756,7 +2756,7 @@ mod whole {
     /// A packet to be forwarded that is longer than the interface takes does not wait, unless it is
     /// of IPv4 without `IP_DF`, which who sends it cuts, nor one that pf joined from IPv6
     /// fragments: its caller answers the sender, or cuts it as it came, which pfsync does not
-    /// (docs/OPENBSD_BUGS.md, 994). This host's own do.
+    /// (OPENBSD_BUGS, 994). This host's own do.
     #[test]
     fn a_forwarded_packet_too_long_for_the_way_out_does_not_wait() {
         let g = Deferring::new();
@@ -2797,7 +2797,7 @@ mod whole {
     }
 
     /// This host's own packet does not wait while IPsec has flows: its socket may bypass them, as
-    /// an IKE daemon's does, and pfsync would not know (docs/OPENBSD_BUGS.md, 995). One that is
+    /// an IKE daemon's does, and pfsync would not know (OPENBSD_BUGS, 995). One that is
     /// forwarded has no socket, and waits.
     #[test]
     fn a_packet_of_this_host_does_not_wait_while_there_are_flows() {

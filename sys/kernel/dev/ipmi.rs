@@ -92,7 +92,7 @@
 //! response's data from its third byte on (a host test pins this down).
 //!
 //! ## Deviations
-//! - Every copy is bounded by both ends (`docs/OPENBSD_BUGS.md` 402): `kcs_recvmsg`,
+//! - Every copy is bounded by both ends (`OPENBSD_BUGS` 402): `kcs_recvmsg`,
 //!   `bt_recvmsg` and `smic_recvmsg` stop at the end of `sc_buf` (the C's SMIC and BT loops
 //!   have no bound), `ipmi_recvcmd` copies at most its caller's buffer and reports the bytes
 //!   it copied, and a request longer than its data, or than `sc_buf`, fails to send (LZ's).
@@ -103,7 +103,7 @@
 //!   structures and the `#if 0` IPMB code of `ipmi_sendcmd` are not used by the C and are
 //!   left out (LZ's).
 //! - `ipmi_cmd_wait` sleeps on a flag the task sets under the flag's mutex, the issuer
-//!   sleeping under the same mutex (`docs/OPENBSD_BUGS.md` 401: the C sleeps with
+//!   sleeping under the same mutex (`OPENBSD_BUGS` 401: the C sleeps with
 //!   `tsleep_nsec` after queueing the task, so a command done first never wakes it).
 //!   Without a command task queue (`taskq_create` failed, where the C dereferences NULL,
 //!   408) or without the memory for the queued command's block, the command is polled.
@@ -1279,7 +1279,7 @@ pub fn ipmi_cmd_poll(core: &IpmiCore, c: &mut IpmiCmd, data: &mut [u8]) {
 /// is done. The command and its data are copied into a block the task holds a count of; the
 /// task runs the command and sets the block's flag under its one mutex and wakes the issuer,
 /// which sleeps under the same mutex, so a command done before the issuer sleeps is not
-/// missed (`docs/OPENBSD_BUGS.md` 401). One lock and unlock on each side: two per command
+/// missed (`OPENBSD_BUGS` 401). One lock and unlock on each side: two per command
 /// where the C's `tsleep_nsec` and `wakeup` take none, the price of 401's fix.
 /// Without a queue (`taskq_create` failed, 408), or without the memory for the block, the
 /// command is polled.
@@ -1439,7 +1439,7 @@ fn get_sdr(
 }
 
 /// `getbits(bytes, bitpos, bitlen)`: `bitlen` bits from bit `bitpos` on, the highest
-/// first; bits past the end read 0 (`docs/OPENBSD_BUGS.md` 403).
+/// first; bits past the end read 0 (`OPENBSD_BUGS` 403).
 pub fn getbits(bytes: &[u8], bitpos: usize, bitlen: usize) -> u32 {
     let mut v = 0;
     for bit in (bitpos..bitpos + bitlen).rev() {
@@ -1892,7 +1892,7 @@ fn ipmi_map_regs(
 
 /// `ipmi_poll_thread(arg)`: reads the SDRs and adds the sensors, then rereads one every
 /// `SENSOR_REFRESH_RATE` seconds while running. A failed scan keeps the registers mapped
-/// for the watchdog and `/dev/ipmi` (`docs/OPENBSD_BUGS.md` 406) and the sensors it
+/// for the watchdog and `/dev/ipmi` (`OPENBSD_BUGS` 406) and the sensors it
 /// attached on the core.
 fn ipmi_poll_thread(arg: AnyArc) {
     let Some(core) = arg.downcast_arc::<IpmiCore>() else {
@@ -1967,7 +1967,7 @@ fn ipmi_create_thread(arg: AnyArc) {
 /// interface, registers the watchdog and readies `/dev/ipmi` and the command task queue.
 /// The core is the units table's under the device's unit, and the front's (its softc's, for
 /// `ipmi_activate`). An unknown interface type or a failed map prints and stops
-/// (`docs/OPENBSD_BUGS.md` 405): `None`.
+/// (`OPENBSD_BUGS` 405): `None`.
 pub fn ipmi_attach_common(a: &IpmiAttach<'_>) -> Option<MArc<IpmiCore>> {
     // Map registers
     let Some((ifp, regs)) = ipmi_map_regs(&a.ia, &a.xname, a.map) else {
@@ -2116,7 +2116,7 @@ fn ipmi_core(unit: i32) -> Option<MArc<IpmiCore>> {
 }
 
 /// `ipmilookup(dev)`: the core of `/dev/ipmiN`, counted (the C's `device_lookup` reference,
-/// which it never gives back: here the handle's drop, `docs/OPENBSD_BUGS.md` 404).
+/// which it never gives back: here the handle's drop, `OPENBSD_BUGS` 404).
 fn ipmilookup(dev: Dev) -> Option<MArc<IpmiCore>> {
     ipmi_core(i32::try_from(minor(dev)).ok()?)
 }
@@ -2389,7 +2389,7 @@ impl<G: ProcGlue> CharDevice<G> for IpmiDev<G> {
 mod tests {
     // The three interfaces' state machines against a simulated BMC (LZ's tests, over the
     // registers' double), the refusals before anything is sent, and the bounded copies of a
-    // response longer than its buffers (docs/OPENBSD_BUGS.md 402).
+    // response longer than its buffers (OPENBSD_BUGS 402).
 
     use super::*;
     use crate::dev::ipmivar::{APP_GET_DEVICE_ID, IPMI_IF_SSIF};

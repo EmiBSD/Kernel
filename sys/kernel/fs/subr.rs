@@ -113,11 +113,11 @@
 //!   `vfinddev` returns `Option`. `vrele` and `vrecycle` return `bool` (LZ's, kept).
 //! - `getnewvnode` cleans a free vnode of type `VBAD` that still has its node: the C takes the
 //!   type for the mark of a cleaned one, but an inode of type `S_IFMT` has it too, and goes on
-//!   in its hash with another file's vnode (docs/OPENBSD_BUGS.md, row 1073).
+//!   in its hash with another file's vnode (OPENBSD_BUGS, row 1073).
 //! - `mount -ur` counts a file that a mapping may still write to as open for writing
 //!   ([`vflush`] with `WRITECLOSE`), and what is pending goes to the disk before the file system
 //!   is read-only, in one place for all that update so ([`vfs_end_writes`]): the C looks at the
-//!   descriptors alone, and each file system writes more or less (docs/OPENBSD_BUGS.md, row
+//!   descriptors alone, and each file system writes more or less (OPENBSD_BUGS, row
 //!   1281).
 //! - `vinvalbuf` panics if it finds dirty buffers with no thread to `VOP_FSYNC` them (the C
 //!   always has `curproc`; LZ's, kept).
@@ -1167,7 +1167,7 @@ fn vflush_vnode<G: ProcGlue>(vp: &'static Vnode<G>, va: &mut VflushArgs<G>, p: O
     }
 
     // If WRITECLOSE is set, only flush out regular file vnodes open for writing, or that a
-    // mapping may write to with no descriptor left (not in the C: docs/OPENBSD_BUGS.md, row
+    // mapping may write to with no descriptor left (not in the C: OPENBSD_BUGS, row
     // 1281).
     if va.flags & WRITECLOSE != 0 {
         if vp.vtype() != VREG {
@@ -2867,7 +2867,7 @@ mod tests {
     /// tables (`nfsrv`, `NfsrvTables`: the socket and nfsd lists, the datagram record, the
     /// descriptors' pool and the duplicate request cache) grow the members placed before
     /// `ufs` by 328 bytes: `ufs` sits at 42,392; without the feature (plain `cargo test -p
-    /// kernel`) it stays at 42,064. N8 (decision 72, row 1039 of docs/OPENBSD_BUGS.md): the
+    /// kernel`) it stays at 42,064. N8 (decision 72, row 1039 of OPENBSD_BUGS): the
     /// bytes of the replies that wait (`nfsrv_queued`) and the timeout of the look at the
     /// connections (`nfsrv_timer`) grow `nfsrv` by 128: `ufs` sits at 42,520 with the feature.
     /// N9.2: a pool holds `pool(9)` itself, as the C's `struct pool` in its `static`, not a

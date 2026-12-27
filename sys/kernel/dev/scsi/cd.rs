@@ -105,7 +105,7 @@
 //!   partition is open (what the C's in-core label holds while `readdisklabel` reads into
 //!   it), and `cdopen`/`DIOCRLDINFO` install the result; `DIOCGPDINFO` builds its answer in a
 //!   local and copies it into the ioctl buffer.
-//! - The C's slips, fixed (docs/OPENBSD_BUGS.md): `cd_load_toc` clamps the length it asks
+//! - The C's slips, fixed (OPENBSD_BUGS): `cd_load_toc` clamps the length it asks
 //!   for to the 804 bytes of [`CdToc`] (cd.c:1570: the C asks for as many entries as the
 //!   track numbers the device wrote span, so a range wider than 99 tracks overruns its
 //!   buffer); `CDIOREADTOCENTRYS` skips an entry index past

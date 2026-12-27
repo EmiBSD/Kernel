@@ -95,7 +95,7 @@
 //!   (docs/SCAFFOLDING.md). Only `vmstat -m`'s `devbuf` shows it.
 //! - The packets and bytes logged are counted per interface with atomic adds, where the C's
 //!   plain increments of the shared words, under the net lock shared, lose counts between two
-//!   CPUs (if_pflog.c:248-249; docs/OPENBSD_BUGS.md row 690).
+//!   CPUs (if_pflog.c:248-249; OPENBSD_BUGS row 690).
 //! - The packet's socket is looked up without pf's lock, which the lookup does not need and
 //!   the C asserts there (row 600): the uid and the pid logged are the C's, and OpenBSD's
 //!   `splassert: pf_socket_lookup` console lines are not printed.

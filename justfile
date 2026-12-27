@@ -392,7 +392,7 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
 # after the marks. z4 (8): a panic right after `consinit` reads as any other. ap0 (b, c): a
 # secondary CPU's undefined instruction before and after its MMU is on, status 37. ap1 (d): one
 # that never reports is given up and the boot goes on; ap2 (e): one that stops after `CPUF_GO`
-# is named after ten seconds and still waited for (docs/OPENBSD_BUGS.md 1130: the C says
+# is named after ten seconds and still waited for (OPENBSD_BUGS 1130: the C says
 # nothing).
 # Mark a has no recipe: a secondary CPU has no vectors at all there, so it runs astray in the
 # firmware's flash while the boot goes on without it as in ap1, and slows it to about a minute.
@@ -3419,10 +3419,10 @@ abi_steps := "--expect 'abi: 331 syscalls, 206 native' " + \
 # loop; on tmpfs, then on the ramdisk's FFS root. Each round checks both resident set sizes are
 # not negative; the mapping and the file must hold the last round's pattern. MP, `{{smp}}`.
 # Then its `limits` mode under a small `ulimit -d` and `-l`: each way around RLIMIT_DATA and
-# RLIMIT_MEMLOCK (docs/OPENBSD_BUGS.md, rows 1006, 1007 and 1035 to 1037) must be ENOMEM. Then its
+# RLIMIT_MEMLOCK (OPENBSD_BUGS, rows 1006, 1007 and 1035 to 1037) must be ENOMEM. Then its
 # `forks` mode: shared memory that three forks copy (row 1043), which panicked at the second.
 # Then its `vnlock` mode on the FFS root: crossed reads, writes and appends between two mapped
-# files, a read against a rename of both, and msync(2) against ftruncate(2) (docs/OPENBSD_BUGS.md,
+# files, a read against a rename of both, and msync(2) against ftruncate(2) (OPENBSD_BUGS,
 # rows 1004, 1028 and 1050), any of which hung its processes for ever.
 # Then its `flush` mode there: what is past RLIMIT_FSIZE is kept by the munmap(2) after an msync(2)
 # that could not write it, and an msync(2) over a hole is ENOMEM (rows 1098 and 1092).
@@ -3483,7 +3483,7 @@ leave_steps := "--reject 'panic:' --reject 'mmapstress: FAILED' " + \
     "--expect 'mmapstress: leave ok' --expect 'leave-42'"
 
 # The hardening slice between N8 and N9: rename(2) against other processes' calls on the same
-# names (`tools/renamerace`, docs/OPENBSD_BUGS.md rows 1016, 1017, 1019, 1032 and 1059), three
+# names (`tools/renamerace`, OPENBSD_BUGS rows 1016, 1017, 1019, 1032 and 1059), three
 # processes and 2,000 rounds of each of its five races, on a tmpfs and on an ffs made on a vnd(4) over a file
 # of that tmpfs. The program checks the tree after each race; fsck(8) -fn checks the ffs at the
 # end. A kernel that gets a race wrong panics or hangs, so the limit is what fails the second
@@ -3588,7 +3588,7 @@ fuse_steps := disk_login + " " + \
 # is a libpthread stress test: being static it holds no `_rthread_dl_lock` (the one compiled
 # caller of __thrsleep at the pin, shared librthread only), and FILE locks and the pthread
 # mutexes are futex(2)'s, so that half does not reach these calls. Last, as root, three races of
-# 100 rounds each (docs/OPENBSD_BUGS.md): forkdrop, a fork(2) against another thread's setresuid(2)
+# 100 rounds each (OPENBSD_BUGS): forkdrop, a fork(2) against another thread's setresuid(2)
 # (1022), execdrop, an execve(2) against the same (1027), and execpledge, an execve(2) against a
 # pledge(2) that drops "exec" (1044). A child or a program that knows the call returned, or that
 # starts after it is in force, must not be root, or must not run. Each race says in how many rounds
@@ -3619,7 +3619,7 @@ thrsleep_steps := disk_login + " " + \
     "--expect 'thrtest: execpledge met ok' --expect 'thrtest: execpledge 100 rounds ok' --expect 'thrtest: all ok' " + \
     "--expect 'thrtest-done-42' --reject 'Bad system call' --reject ' FAILED: '"
 
-# What one user may take of the kernel's memory (docs/OPENBSD_BUGS.md, rows 1012 and 1014).
+# What one user may take of the kernel's memory (OPENBSD_BUGS, rows 1012 and 1014).
 # tools/limits, run by root, forks children of an ordinary user id: one makes knotes until
 # kevent(2) answers ENOMEM at 16 for each of kern.maxfiles (a tracked fork there gives
 # NOTE_TRACKERR), another writes socketpairs until ENOBUFS at half of the mbuf memory, and a
@@ -4919,7 +4919,7 @@ interop-openbsd: interop-pfsync interop-esp interop-wg
 # Each VM in turn owns states and sends them to the other: inserts, the clearing of a state by
 # its owner, bulk updates both ways, the replay counters of SAs both ways, and the peer's
 # discard counters at zero. Two markers are what this kernel does and OpenBSD 8.0 does not
-# (rows 769 and 748 of docs/OPENBSD_BUGS.md): a state of a `no-sync` rule is not in our bulk
+# (rows 769 and 748 of OPENBSD_BUGS): a state of a `no-sync` rule is not in our bulk
 # update (`o-nosync-absent-17`), and B's copy of our SA's replay counter is 16384 ahead
 # (`o-rpl-ahead-19`). Not staged, and left to the host tests: a bulk update cut half way, a
 # race at `down` (rows 742 and 768), 2^32 packets (row 758) and `defer`.

@@ -57,7 +57,7 @@ $ difftest syscalls pfioc
 # route-to, reply-to, dup-to, af-to, user and group, modulate and synproxy state, an OS
 # fingerprint (both systems read OpenBSD's pf.os) and log (user). -vv's counters and ids
 # are normalised to N. -vv's line of the af-to rule is a step of its own: how many addresses
-# of IPv4 its pool knows on vio0 is a bug of OpenBSD's C, fixed here (docs/OPENBSD_BUGS.md, row
+# of IPv4 its pool knows on vio0 is a bug of OpenBSD's C, fixed here (OPENBSD_BUGS, row
 # 952). It counts the line as it is here, so a fix that is lost counts 0 as OpenBSD does.
 ! echo 'set limit states 5000' >/tmp/dr.pf
 ! echo 'state limiter "dtsl" id 1 limit 10' >>/tmp/dr.pf

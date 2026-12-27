@@ -110,7 +110,7 @@
 //!   whose divisor the C never checks) is the dividend, what OpenBSD/arm64's division
 //!   computes, where amd64 traps (LZ's port answered 0). Bit copies into a buffer stop at its end, and
 //!   read zeros past their source's end (a buffer field past its buffer).
-//!   (`docs/OPENBSD_BUGS.md`, rows 426 to 431.)
+//!   (`OPENBSD_BUGS`, rows 426 to 431.)
 //! - Bit positions and lengths are summed in 64 bits or saturate, where the C's `int` sums
 //!   overflow: a bit past `i32::MAX` is out of range (read as 0, not written), `Mid` is cut
 //!   at its source's end, and a field list past 2^31 bits keeps its later fields at the
@@ -133,7 +133,7 @@
 //!   controller is missing.
 //! - `acpi_event_wait` sleeps on the event with the caller's witness of `sc_lck`; the C
 //!   calls `rwsleep` on `sc_lck` from any evaluator, though only the acpi thread holds it
-//!   (`docs/OPENBSD_BUGS.md`, row 424).
+//!   (`OPENBSD_BUGS`, row 424).
 //! - A contended `Acquire` with a timeout waits for the mutex (`"amlmtx"`) and answers
 //!   `AE_TIME` (-1) when the timeout expires; the C answers success at once without owning
 //!   it ("Wait for mutex", never written: row 425). A mutex's owner is the thread that
@@ -2161,7 +2161,7 @@ pub fn aml_evalexpr(lhs: u64, rhs: u64, opcode: i32) -> u64 {
         AMLOP_MULTIPLY => lhs.wrapping_mul(rhs),
         // A zero divisor is undefined in C: amd64 traps, arm64's `udiv` answers 0 and the
         // remainder (`msub`) is then the dividend, which is what these give. `aml_parse`
-        // refuses Divide's zero divisor first, never Mod's (docs/OPENBSD_BUGS.md row 431).
+        // refuses Divide's zero divisor first, never Mod's (OPENBSD_BUGS row 431).
         AMLOP_DIVIDE => lhs.checked_div(rhs).unwrap_or(0),
         AMLOP_MOD => lhs.checked_rem(rhs).unwrap_or(lhs),
         AMLOP_SHL => lhs.wrapping_shl(rhs as u32),
@@ -2197,7 +2197,7 @@ pub fn aml_evalexpr(lhs: u64, rhs: u64, opcode: i32) -> u64 {
 /// `aml_bufcpy(dst, dstpos, src, srcpos, len)`: copies `len` bits from bit `srcpos` of
 /// `src` to bit `dstpos` of `dst`, bytewise when everything is byte-aligned. Bits outside
 /// the destination are not written, and bits outside the source read as 0 (the C reads and
-/// writes past both: `docs/OPENBSD_BUGS.md` row 429).
+/// writes past both: `OPENBSD_BUGS` row 429).
 pub fn aml_bufcpy(dst: &mut [u8], dst_pos: i32, src: &[u8], src_pos: i32, len: i32) {
     if len <= 0 {
         return;
@@ -3975,7 +3975,7 @@ fn uptime_nsec() -> u64 {
 /// `acpi_mutex_acquire(scope, mtx, timeout)`: `Acquire`: 0 when the running thread now owns
 /// `mtx` (taking the firmware's global lock for `\_GL`), -1 (`AE_TIME`) when another thread
 /// holds it and `timeout` milliseconds pass ([`AML_NO_TIMEOUT`] waits for ever). The C
-/// answers 0 at once, without owning it ("Wait for mutex": `docs/OPENBSD_BUGS.md` row
+/// answers 0 at once, without owning it ("Wait for mutex": `OPENBSD_BUGS` row
 /// 425); the waiter here sleeps on the mutex (`"amlmtx"`), the witness released, until
 /// `Release` wakes it.
 pub fn acpi_mutex_acquire(
@@ -4076,7 +4076,7 @@ fn set_evt_state(w: &mut AmlLock, evt: &AmlValue, f: impl FnOnce(i32) -> i32) {
 /// `acpi_event_wait(scope, evt, timeout)`: `Wait`: 0 once `evt` was signalled (consuming
 /// one signal), -1 after `timeout` milliseconds. The acpi thread's tasks run meanwhile,
 /// and the caller's witness is released while it sleeps (the C sleeps on `sc_lck`, which
-/// only the acpi thread holds: `docs/OPENBSD_BUGS.md` row 424).
+/// only the acpi thread holds: `OPENBSD_BUGS` row 424).
 pub fn acpi_event_wait(w: &mut AmlLock, _scope: &ScopeRef, evt: &AmlValueRef, timeout: i32) -> i32 {
     let mut timeout = timeout;
     // Wait for event to occur; do work in meantime
@@ -6026,7 +6026,7 @@ mod tests {
         assert_eq!(&m[..4], &[0x5A, 0xEF, 0xBE, 0xF0]);
 
         // A buffer and a string stored into the 16-bit field write the integers they
-        // convert to, never the old value's bits (docs/OPENBSD_BUGS.md row 433).
+        // convert to, never the old value's bits (OPENBSD_BUGS row 433).
         let argv = [AmlValue::buffer(&[0x22, 0x11]).into_ref()];
         assert!(aml_evalname(&mut w, Some(aml_root()), b"WRF1", &argv).is_ok());
         let m = *TESTMEM.lock().unwrap_or_else(|e| e.into_inner());
@@ -6740,7 +6740,7 @@ mod tests {
         // released): without a timeout an Acquire fails at once; with 100 ms it sleeps on the
         // mutex and answers AE_TIME (Ones); without one it waits for the Release and owns the
         // mutex then. The C answered success at once without owning the mutex
-        // (docs/OPENBSD_BUGS.md row 425).
+        // (OPENBSD_BUGS row 425).
         let holder = std::thread::spawn(|| {
             crate::testutil::install();
             let mut w = acpi_lock();
@@ -6815,7 +6815,7 @@ mod tests {
         drop(w);
 
         // A second evaluator waits on the event with the witness of acpi(4)'s lock released
-        // (the C's rwsleep on a lock only the acpi thread holds: docs/OPENBSD_BUGS.md row
+        // (the C's rwsleep on a lock only the acpi thread holds: OPENBSD_BUGS row
         // 424), so this thread's Signal reaches it.
         let waiter = std::thread::spawn(|| {
             crate::testutil::install();
@@ -6880,7 +6880,7 @@ mod tests {
     fn bit_copies_stay_inside_both_buffers() {
         // (destination, its bit position, source, its bit position, bits, the destination
         // after): a copy stops at the destination's end and reads zeros past the source's
-        // (docs/OPENBSD_BUGS.md row 429).
+        // (OPENBSD_BUGS row 429).
         let rows: &[(&[u8], i32, &[u8], i32, i32, &[u8])] = &[
             (&[0, 0], 0, &[1, 2, 3], 0, 24, &[1, 2]),
             (&[0], 4, &[0xFF], 0, 8, &[0xF0]),
@@ -6988,7 +6988,7 @@ mod tests {
                 42,
             ),
             ("Mod(17, 5)", cat(&[&[0x85], &b(17), &b(5), &[NULLNAME]]), 2),
-            // A remainder by zero is the dividend (docs/OPENBSD_BUGS.md row 431).
+            // A remainder by zero is the dividend (OPENBSD_BUGS row 431).
             ("Mod(7, Zero)", cat(&[&[0x85], &b(7), &[0x00, NULLNAME]]), 7),
             // A shift count wraps modulo 64 (row 428).
             (
@@ -7199,7 +7199,7 @@ mod tests {
     #[test]
     fn truncated_byte_code_reads_zeros() {
         // (a definition block cut inside a constant, its name, the value): the bytes cut off
-        // read as zeros, where the C reads past the table (docs/OPENBSD_BUGS.md row 426).
+        // read as zeros, where the C reads past the table (OPENBSD_BUGS row 426).
         let rows: &[(&[u8], &[u8], i64)] = &[
             (&[0x08, b'W', b'R', b'D', b'_', 0x0B, 0x34], b"WRD_", 0x34),
             (

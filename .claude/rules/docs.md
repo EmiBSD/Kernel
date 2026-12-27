@@ -15,7 +15,8 @@ paths:
   decisions log, the origin); `docs/ARCHITECTURE.md` the design; `docs/IDIOMS.md` the native
   idiom table; `docs/C_TO_RUST.md` LZ's idiom table, frozen; `docs/ROADMAP.md` the native
   milestones N0..; `docs/SYNC.md` the sync runbook; `docs/JOURNAL.md` one `N` section per
-  milestone; `docs/OPENBSD_BUGS.md` the index of OpenBSD C bugs found here (fixed or kept).
+  milestone; `OPENBSD_BUGS`, the index of
+  OpenBSD C bugs found here (fixed or kept), is private: `../BugLogs/Kernel/OPENBSD_BUGS.md`.
 - `docs/STATUS.md` stays under 30 lines: current milestone, last three things done, next three,
   blockers. It is imported into every session; keep it current and small.
 - `README.md`'s `Status:` line names the last milestone met and the one under way. It is

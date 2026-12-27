@@ -83,7 +83,7 @@
 //!   `p`, which carries its count. The C leaves the high half of a `skip[i]` word as the
 //!   pointer's when it writes the 32-bit `nr`; the image writes the whole word (LZ's choice,
 //!   kept). [`PfiKifWire`]'s pointer words carry no address where the C copies the kernel's
-//!   out (decision 59, 5a-D4; `docs/OPENBSD_BUGS.md`): zero, but `pfik_ifp`, 1 for a kif that
+//!   out (decision 59, 5a-D4; `OPENBSD_BUGS`): zero, but `pfik_ifp`, 1 for a kif that
 //!   has an interface.
 //!
 //! ## Redesign
@@ -3134,7 +3134,7 @@ crate::abi_pod!(PfSrcNodeWire {
 /// counters and the counts. The C copies the kernel's object whole, its tree links, the
 /// interface, group and hook pointers and its list head included (`pf_if.c`'s
 /// `pfi_get_ifaces`); those words hold no address here (decision 59, 5a-D4: no kernel address
-/// reaches user space; `docs/OPENBSD_BUGS.md`): all zero but `pfik_ifp`.
+/// reaches user space; `OPENBSD_BUGS`): all zero but `pfik_ifp`.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PfiKifWire {

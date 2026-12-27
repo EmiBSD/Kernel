@@ -71,11 +71,11 @@
 //! ## Deviations
 //! - A source is marked as in its limiter's overload table only when it went in. The C marks
 //!   it also when there was no memory for the entry, and so never tries again while the source
-//!   is over the mark (`docs/OPENBSD_BUGS.md` 652).
+//!   is over the mark (`OPENBSD_BUGS` 652).
 //! - The address of a source taken off its limiter leaves the overload table with it (decision
-//!   68, `docs/OPENBSD_BUGS.md` 830, 832).
+//!   68, `OPENBSD_BUGS` 830, 832).
 //! - A source under the low mark takes its address out only when nobody else wants it there
-//!   (decision 69, `docs/OPENBSD_BUGS.md` 839), by the same step, [`pf_source_untable`]. The C
+//!   (decision 69, `OPENBSD_BUGS` 839), by the same step, [`pf_source_untable`]. The C
 //!   takes it out whoever put it there. The step's cost is not the C's: for a source that was
 //!   over its mark, two lookups at most in each limiter with the same table for each routing
 //!   domain it has sources in, once each time it leaves the table.
@@ -254,7 +254,7 @@ pub(crate) fn pf_source_rele(w: &mut PfWrite, sr: &PfSourceRef) {
 }
 
 /// Takes the address of `sr`, a source under its low mark or just off its limiter's trees, out
-/// of the overload table it went in (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 832 and
+/// of the overload table it went in (decisions 68 and 69, `OPENBSD_BUGS` 830, 832 and
 /// 839). It stays when somebody else wants it there: another source over its mark, or whoever
 /// named the address besides the limiters.
 pub(crate) fn pf_source_untable(w: &mut PfWrite, sr: &PfSource) {
@@ -702,7 +702,7 @@ mod tests {
     }
 
     /// Without memory for its entry a source is not in the table, and the next state tries
-    /// again (`docs/OPENBSD_BUGS.md` 652).
+    /// again (`OPENBSD_BUGS` 652).
     #[test]
     fn a_source_that_did_not_fit_the_table_tries_again() {
         let _t = testtable::setup();

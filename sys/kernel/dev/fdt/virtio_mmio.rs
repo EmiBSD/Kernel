@@ -59,7 +59,7 @@
 //! - A node whose registers are not a virtio device (wrong magic, unknown version) gives its
 //!   mapping back before the attach returns, and so does a node with no device behind it
 //!   (device id 0, most of QEMU's 32 nodes); the C returns with the registers mapped
-//!   (docs/OPENBSD_BUGS.md, row 369). The lines printed are the C's.
+//!   (OPENBSD_BUGS, row 369). The lines printed are the C's.
 //! - The registers are mapped as `bus_space_map` maps them, the whole pages that hold `reg`,
 //!   so a `reg` shorter than the 0x100 bytes of registers reads them inside its page, as the
 //!   C. A `reg` whose page ends before the registers do (it starts in the last 0x100 bytes

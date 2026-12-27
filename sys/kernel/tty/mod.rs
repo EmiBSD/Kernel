@@ -189,7 +189,7 @@
 //!   goes to the real console instead. The C raises `spltty()` and writes the tty whatever
 //!   it was doing; with the state behind a lock that re-entry would be "locking against
 //!   myself", or a deadlock with a `printf` under `SCHED_LOCK` across CPUs.
-//! - `^U` and `^W` over TABs echo the line a few times in all (docs/OPENBSD_BUGS.md, row 1008);
+//! - `^U` and `^W` over TABs echo the line a few times in all (OPENBSD_BUGS, row 1008);
 //!   the C echoes what is left of it again, with the output flushed, at each TAB. The bytes and
 //!   the counts are the same.
 //!
@@ -4829,7 +4829,7 @@ pub(crate) mod tests {
     }
 
     /// `^U` and `^W` echo, count and leave what the C's walk of the whole queue at each TAB
-    /// does (docs/OPENBSD_BUGS.md, row 1008): lines of every kind of character, quoted or not,
+    /// does (OPENBSD_BUGS, row 1008): lines of every kind of character, quoted or not,
     /// in every mode an echo depends on, with the output queue empty, nearly full and full.
     #[test]
     fn erasing_tabs_echoes_what_the_c_does() {

@@ -159,10 +159,10 @@
 //! ## Deviations
 //! - A received packet's bytes count in the SA's lifetime ([`tdb_account_bytes`]) once its
 //!   authenticator was verified, if the SA has one; the C counts them before
-//!   (`docs/OPENBSD_BUGS.md`, 750).
+//!   (`OPENBSD_BUGS`, 750).
 //! - [`tdb_firstuse`](tdb_addtimeouts) tests `TDBF_FIRSTUSE`; the C tests
 //!   `TDBF_SOFT_FIRSTUSE` (`ip_ipsp.c:704`), which the soft handler clears, so a hard first-use
-//!   lifetime behind a soft one never ran out (decision 61; `docs/OPENBSD_BUGS.md`, 581).
+//!   lifetime behind a soft one never ran out (decision 61; `OPENBSD_BUGS`, 581).
 //!   With it goes an effect the C's slip hid: `SADB_UPDATE` of a mature SA stores a new
 //!   first-use lifetime (`pfkeyv2.c:1382-1398`), but `tdb_addtimeouts` arms again only the
 //!   two counted from the establishment, so an SA already in use would be deleted at the
@@ -1414,7 +1414,7 @@ pub(crate) fn reserve_spi(
         let spi = if sspi == tspi {
             tspi
         } else {
-            // The last SPI of the range too, which the C never tries (docs/OPENBSD_BUGS.md
+            // The last SPI of the range too, which the C never tries (OPENBSD_BUGS
             // row 879). `sspi` is above the reserved ones, so the sum does not wrap.
             sspi + arc4random_uniform(tspi - sspi + 1)
         };
@@ -2114,7 +2114,7 @@ fn tdb_arm(m: &mut TdbGuard<'_>, to: fn(&Tdb) -> &Timeout, func: SharedFn, secs:
 ///
 /// A timeout that was armed again while its handler waited for the net lock (a `SADB_UPDATE`
 /// gave the lifetime anew) has not run out: nothing is done, and the handle is the new
-/// arming's. The C deletes the SA all the same (docs/OPENBSD_BUGS.md row 971). Whoever arms a
+/// arming's. The C deletes the SA all the same (OPENBSD_BUGS row 971). Whoever arms a
 /// timeout of an SA on the tables has the net lock, so the answer holds for the whole of `f`.
 fn tdb_expired(arg: &AnyArc, to: fn(&Tdb) -> &Timeout, f: impl FnOnce(&NetReader<'_>, &Tdb)) {
     let Some(tdb) = arg.downcast_ref::<Tdb>() else {
@@ -2179,7 +2179,7 @@ fn tdb_firstuse(arg: &AnyArc) {
 
 /// `tdb_addtimeouts`: starts the lifetimes of a new SA: those counted from its establishment for
 /// their whole length, and, when its message says that it was used already, those counted from
-/// its first use, as long after that use as each says (docs/OPENBSD_BUGS.md row 964: the C
+/// its first use, as long after that use as each says (OPENBSD_BUGS row 964: the C
 /// never starts them). An SA not used yet starts these with its first packet
 /// ([`tdb_arm_firstuse`]).
 pub(crate) fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
@@ -2191,7 +2191,7 @@ pub(crate) fn tdb_addtimeouts<W: Witness + ?Sized>(net: &W, tdb: &Tdb) {
 /// SA's establishment, or after its first use when it was used already, as it says, at once
 /// when that is past. The C arms the two counted from the establishment for their whole length
 /// at every update, whatever it brings, so that an SA updated often enough never runs out
-/// (docs/OPENBSD_BUGS.md row 878).
+/// (OPENBSD_BUGS row 878).
 ///
 /// `given` names those the message brought (`TDBF_TIMER`, `TDBF_SOFT_TIMER`, `TDBF_FIRSTUSE`,
 /// `TDBF_SOFT_FIRSTUSE`): another one runs on as it was armed, whatever was done to the clock
@@ -2307,7 +2307,7 @@ fn tdb_take_flag(tdb: &Tdb, flag: u32) -> bool {
 /// The transform's own counters (`*_ibytes`, `*_obytes`) are its to count, and the SA's
 /// (`tdb_ibytes`, `tdb_obytes`) `ipsec_common_input`'s and `ipsp_process_done`'s. On input it
 /// calls this once the packet's authenticator was verified, if the SA has one: a forged
-/// packet spends nothing of the lifetime (`docs/OPENBSD_BUGS.md` row 750).
+/// packet spends nothing of the lifetime (`OPENBSD_BUGS` row 750).
 ///
 /// `tdb_mtx` is taken only by the packet that finds the soft limit reached; the C takes it for
 /// every packet.
@@ -3258,7 +3258,7 @@ mod tests {
             let r = |net: &mut NetWriter<'_>, s, t| reserve_spi(net, 0, s, t, &su(A), &su(B), ESP);
             assert_eq!(r(net, 0x1000, 0x1000), Err(Errno::EEXIST));
             assert_eq!(TDB_POOL.nout(), nout + 1, "the refused one was given back");
-            // The upper one of a range of two is free, and tried (docs/OPENBSD_BUGS.md row
+            // The upper one of a range of two is free, and tried (OPENBSD_BUGS row
             // 879); then the range is full.
             let upper = htonl(0x1001);
             assert_eq!(r(net, 0x1000, 0x1001), Ok(upper));
@@ -3573,7 +3573,7 @@ mod tests {
     }
 
     /// A handler that waited for the net lock while an update armed its timeout again finds a
-    /// lifetime that has not run out (docs/OPENBSD_BUGS.md row 971).
+    /// lifetime that has not run out (OPENBSD_BUGS row 971).
     #[test]
     fn a_lifetime_given_again_before_its_handler_runs_has_not_run_out() {
         let _t = setup();

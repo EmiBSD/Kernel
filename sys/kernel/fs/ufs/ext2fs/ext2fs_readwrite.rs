@@ -58,10 +58,10 @@
 //!
 //! ## Deviations
 //! - A block that the disk's end cuts is read as far as its buffer goes, where the C copies out
-//!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
+//!   what lies after it (OPENBSD_BUGS, row 1046).
 //! - A file of a type that nobody writes to, which only a damaged inode has, answers `EIO`
 //!   where the C panics ("ext2fs_write: type"), and nothing is written to a file system that was
-//!   found damaged ([`ufs_contradiction`], docs/OPENBSD_BUGS.md, row 1070), but the `..` of a
+//!   found damaged ([`ufs_contradiction`], OPENBSD_BUGS, row 1070), but the `..` of a
 //!   directory that a rename has moved by then (row 1285).
 //! - `ext4_ext_read` looks each block up with a fresh path, and releases the leaf buffer
 //!   `ext4_ext_find_extent` may hold also when no extent covers the block (the C returns
@@ -73,7 +73,7 @@
 //! - The setuid and setgid bits are cleared for a real credential that is not root's
 //!   (`a_cred && a_cred->cr_uid != 0`); `NOCRED` and `FSCRED`, which the C would follow, clear
 //!   nothing.
-//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
+//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, OPENBSD_BUGS,
 //!   row 1004) is made again, and until then, or for good if the process is killed, the file
 //!   is read as `ext2fs_write` leaves it. So a block that had data never holds the zeros that the C
 //!   puts where a copy failed: a buffer with data keeps it, under what was copied, and one

@@ -63,7 +63,7 @@
 //! - `mii_phy_match` takes a slice (no `{ 0, 0, NULL }` terminator) and returns
 //!   `Option<&MiiPhydesc>`.
 //! - `mii_phy_auto` under `MIIF_AUTOTSLEEP` runs the timeout's work after its sleep only when
-//!   the PHY is still attached (docs/OPENBSD_BUGS.md row 354).
+//!   the PHY is still attached (OPENBSD_BUGS row 354).
 //!
 //! ## Redesign
 //! - Every function takes the PHY being served ([`MiiCtx`]: the instance's guard and the

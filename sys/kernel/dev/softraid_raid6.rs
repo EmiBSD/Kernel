@@ -53,14 +53,14 @@
 //!   `sr_raid6_create` and `sr_raid6_init` keep their `EINVAL`.
 //! - A transfer's range for collisions starts at its first strip's row: the C sets
 //!   `swu_blk_start` while it is 0, so a transfer that crosses from row 0 into row 1 was
-//!   given row 1's start (as RAID 5's; docs/OPENBSD_BUGS.md).
+//!   given row 1's start (as RAID 5's; OPENBSD_BUGS).
 //! - `sr_raid_recreate_wu` of a write's second unit (`SR_WUF_DISCIPLINE`) no longer
 //!   dereferences its NULL `swu_xs` in `sr_validate_io`: the read unit is rebuilt by the
 //!   write after it; an offline volume still fails ("could not requeue I/O").
 //! - A write re-run by `sr_raid_recreate_wu` keeps its place in the collision chain (RAID
 //!   5's [`sr_parity_reads`] and [`sr_parity_schedule`]): the C queued it on `sd_wu_defq` a
 //!   second time and chained a new read unit behind the failed unit, a loop (bug 4 of the
-//!   brief; docs/OPENBSD_BUGS.md).
+//!   brief; OPENBSD_BUGS).
 //! - Nothing leaks on an error path (bug 5 of the brief): the C's "XXX - can leak
 //!   pbuf/qbuf on error" (`sr_raid6_rw`), "XXX - can leak data and ccb on failure"
 //!   (`sr_raid6_addio` when `gf_premul` fails) and the `struct sr_raid6_opaque` of a failed
@@ -78,7 +78,7 @@
 //! - A transfer whose data the kernel holds only as an address it has not mapped is refused
 //!   (`EIO`), as RAID 5's.
 //! - `DNPRINTF` calls are left out (`SR_DEBUG` is not configured).
-//! - A write's P and Q are planned per row (RAID 5's [`ParityPlan`], docs/OPENBSD_BUGS.md):
+//! - A write's P and Q are planned per row (RAID 5's [`ParityPlan`], OPENBSD_BUGS):
 //!   the C gives each strip its own P and Q writes, made from the old P and Q and its own
 //!   change, so the strips of one row that overlap on the P and Q chunks (a strip smaller
 //!   than the transfer, never one `sr_raid6_create` makes) each wrote a P and Q with only
@@ -1088,7 +1088,7 @@ mod tests {
 
     #[test]
     fn writes_over_strips_of_one_row_keep_p_and_q() {
-        // docs/OPENBSD_BUGS.md, row 344, RAID 6's half: 4 KB strips, so a transfer's strips
+        // OPENBSD_BUGS, row 344, RAID 6's half: 4 KB strips, so a transfer's strips
         // share rows and overlap on their P and Q chunks; each strip's P and Q made alone
         // leave only the last strip's change in them.
         let mut a = array(5);

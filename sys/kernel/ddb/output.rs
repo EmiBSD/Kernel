@@ -71,10 +71,10 @@
 //!   Rust's (`0x`, `0o`), which differs from C's `%#lo` (`0`) for octal.
 //! - `set $tabstops` takes any value, which counts as the nearest of the 1 to 16 that
 //!   `sysctl ddb.tab_stop_width` takes. The C divides by 0, never leaves `db_force_whitespace` or
-//!   prints two thousand million spaces (docs/OPENBSD_BUGS.md, row 1165). A `$maxwidth` far below 0 does not wrap around in
+//!   prints two thousand million spaces (OPENBSD_BUGS, row 1165). A `$maxwidth` far below 0 does not wrap around in
 //!   `db_end_line`.
 //! - `db_stack_dump`'s limit is 128 frames: the C's 256, which counts two a frame on arm64
-//!   (docs/OPENBSD_BUGS.md, row 1183).
+//!   (OPENBSD_BUGS, row 1183).
 //!
 //! ## Redesign
 //! - The variables are a [`DbOutput`], a member of the debugger ([`Ddb`]); each is an atomic,

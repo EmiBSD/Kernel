@@ -52,7 +52,7 @@
 //! ## Deviations
 //! - `vmxnet3_attach` stops with "failed to map interrupt" when the device has MSI-X
 //!   vectors but vector 0 cannot be mapped (the C leaves the switch and goes on with an
-//!   uninitialised handle; docs/OPENBSD_BUGS.md 300). `pci_intr_string` always answers, so
+//!   uninitialised handle; OPENBSD_BUGS 300). `pci_intr_string` always answers, so
 //!   the establish failure always ends with " at" and the string, and the success line
 //!   always prints it (the C tests for NULL). `vmxnet3_dma_init` fails when the RSS
 //!   configuration cannot be allocated (the C writes through NULL; 301).

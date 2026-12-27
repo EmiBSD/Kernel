@@ -83,16 +83,16 @@ POSSIBILITY OF SUCH DAMAGE.
 //! - `DEBUG_INIT`, `DEBUG_IOCTL` and `DEBUG_HW` are 0 and `EM_DEBUG`/`EM_MASTER_SLAVE` are
 //!   not defined: the `*_DEBUGOUT*` macros (empty) are left out.
 //! - `em_rxeof` reads the frame's last byte (for `TBI_ACCEPT`) only when the descriptor's
-//!   length is not 0; the C reads the byte before the buffer then (docs/OPENBSD_BUGS.md,
+//!   length is not 0; the C reads the byte before the buffer then (OPENBSD_BUGS,
 //!   row 392).
 //! - `em_encap` unloads the map when `em_tso_setup` refuses the packet: the C returns 0 with
 //!   the map still loaded, then `em_start` frees the mbuf the map holds, which stays mapped
-//!   until the slot's next load (docs/OPENBSD_BUGS.md, row 393). The mbuf comes back from the
+//!   until the slot's next load (OPENBSD_BUGS, row 393). The mbuf comes back from the
 //!   unload, so it cannot be freed while loaded.
 //! - When `em_allocate_msix` fails after the queue's vector was mapped, the queue's vector
 //!   is disestablished and `sc->msix` stays clear before the legacy interrupt is tried; the
 //!   C leaves both, so the legacy handler would run with MSI-X's masks and IVARs
-//!   (docs/OPENBSD_BUGS.md, row 394; reachable only with `em_enable_msix` set, and the
+//!   (OPENBSD_BUGS, row 394; reachable only with `em_enable_msix` set, and the
 //!   attach line is the C's).
 //! - `intr_barrier` is skipped once the interrupt is disestablished (`em_detach`,
 //!   `em_defer_attach`'s failure), where the C passes the cleared `sc_intrhand`.

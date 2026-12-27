@@ -105,12 +105,12 @@
 //!   lookup subtracts it a second time, which the C's `size_t` survives by wrapping (LZ's).
 //! - [`nfsrv_rename`] runs its body again when `VOP_RENAME` answers `ERESTART`, before it
 //!   replies: another call changed one of the two names between the lookup and the file
-//!   system's lock (docs/OPENBSD_BUGS.md, rows 1016 and 1017). The C goes on with what it
+//!   system's lock (OPENBSD_BUGS, rows 1016 and 1017). The C goes on with what it
 //!   found.
 //! - Readdir: a directory entry with a zero `d_reclen`, or one that does not fit the buffer,
 //!   ends the walk (the C would loop or read past the buffer; LZ's).
 //! - Readdir and readdirplus: a cookie that is negative as an `off_t` answers
-//!   `NFSERR_BAD_COOKIE`, with the directory's attributes (docs/OPENBSD_BUGS.md, row 998). No
+//!   `NFSERR_BAD_COOKIE`, with the directory's attributes (OPENBSD_BUGS, row 998). No
 //!   exported file system gives one; the C hands it to `VOP_READDIR`, which each of them
 //!   reads as it can (`ufs_readdir` reads its block pointers before the array).
 //!

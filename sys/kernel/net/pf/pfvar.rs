@@ -72,7 +72,7 @@
 //!   `malloc`s it as `M_PF`. Its pool is `pfi_initialize`'s to make, and so is the choice it
 //!   makes visible (the name in `vmstat -m`, `M_PF`'s count).
 //! - A kif's image (`PfiKifWire`, `DIOCIGETIFACES`) carries no address where the C copies
-//!   its kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `docs/OPENBSD_BUGS.md` 485):
+//!   its kernel pointers out (`pf_if.c:797`, decision 59's 5a-D4; `OPENBSD_BUGS` 485):
 //!   the words are zero, but `pfik_ifp`, 1 for a kif that has an interface. [`PfiKif`] keeps
 //!   no wire image, so the copy-out (`pf_if.rs`) has no address to write.
 //!
@@ -104,7 +104,7 @@
 //!   (`pf_table.c:2738-2790`), in `run` (PF: `pf_map_addr`, `pfr_pool_get`). The C's one
 //!   `kif` is two: the rule's own, which its image names and `pf_kif_setup` counted, is
 //!   `PfPool::kif`, `[I]`, and the pick is `run`'s, so the rule gives back what it was given
-//!   (`docs/OPENBSD_BUGS.md` 650). The pick is a handle with no count, read by
+//!   (`OPENBSD_BUGS` 650). The pick is a handle with no count, read by
 //!   [`PfPool::chosen_kif`] alone, which answers no kif that pf has let go.
 //! - `pf_addr_wrap`'s union `p` ([`PfAddrHandle`]): the dynamic address or the table the
 //!   operand names, `[I]`; the counts the C writes into the union on the way out are the
@@ -136,7 +136,7 @@
 //!   `pfr_clstats_ktable`) relaxed words. What
 //!   several softnets change at once without `PF_LOCK` counts exactly, by `fetch_add`: the
 //!   packet and byte counters (`pfr_update_stats`, `pf.c:8273-8291`; the C's `++` loses updates,
-//!   `docs/OPENBSD_BUGS.md` 55), `pfrkt_cnt` and `pfrkt_refcntcost` (`pfr_insert_kentry` from
+//!   `OPENBSD_BUGS` 55), `pfrkt_cnt` and `pfrkt_refcntcost` (`pfr_insert_kentry` from
 //!   `pf_src_connlimit`, `pf.c:816`). `pfrkt_root` is set once, before the table is shared
 //!   (`pf_table.c:1639, 1654, 1670, 1964, 1974, 2604`); the weights are relaxed words. `pfrkt_shadow`,
 //!   `pfrkt_rs`, the references, `larg`, `nflags`, `tzero` and the root
@@ -1013,7 +1013,7 @@ pub struct PfSnItem {
     sn: PfSrcNodeRef,
     /// The node was taken from the state (`pf_state_rm_src_node`), written under PF, read
     /// with none. The C unlinks and frees the item, which a packet with a reference of the
-    /// state may be reading (`docs/OPENBSD_BUGS.md` 500): here the item stays, marked, and
+    /// state may be reading (`OPENBSD_BUGS` 500): here the item stays, marked, and
     /// its handle keeps the node's memory until the state's goes.
     gone: AtomicBool,
 }

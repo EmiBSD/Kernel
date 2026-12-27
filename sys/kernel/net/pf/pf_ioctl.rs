@@ -1162,7 +1162,7 @@ fn status_set_if(ioc: &mut PfIoctl, pi: &mut PfiocIface) -> Result<(), Errno> {
 }
 
 /// `DIOCCLRSTATUS`: the counters of the interface named back to 0, or pf's own, the limits'
-/// among them (`docs/OPENBSD_BUGS.md` 874).
+/// among them (`OPENBSD_BUGS` 874).
 fn status_clear(pi: &mut PfiocIface) -> Result<(), Errno> {
     let name = PfName::new(&pi.pfiio_name)?;
     under_net(|w, net| {
@@ -1857,7 +1857,7 @@ mod tests {
             }
             (rs.nr, rs.name) = (want.len() as u32, name(""));
             assert_eq!(run(DIOCGETRULESET, &mut *rs), Err(Errno::EBUSY));
-            // The caller's own name, as in the C (`docs/OPENBSD_BUGS.md` 896).
+            // The caller's own name, as in the C (`OPENBSD_BUGS` 896).
             rs.name = name("mine");
             assert_eq!(run(DIOCGETRULESET, &mut *rs), Ok(()));
             assert_eq!(text(&rs.name), "mine");
@@ -2003,7 +2003,7 @@ mod tests {
         pr.action = PF_CHANGE_GET_TICKET;
         run(DIOCCHANGERULE, &mut *pr)?;
         // An address of no kind is refused with nothing changed, but by a removal, which looks
-        // at no rule (`docs/OPENBSD_BUGS.md` 876).
+        // at no rule (`OPENBSD_BUGS` 876).
         if action != PF_CHANGE_REMOVE {
             let before = labels(anchor);
             (pr.action, pr.nr) = (action, nr);
@@ -2091,7 +2091,7 @@ mod tests {
         assert_eq!(end(UNIT, pr.ticket), Ok(()));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 890: a ticket for a change, or a change, which raises the version
+    /// `OPENBSD_BUGS` 890: a ticket for a change, or a change, which raises the version
     /// alone, a walk, then as many commits: the version is the walk's again, and its rule is
     /// gone. The walk may be of another opener, that only reads.
     #[test]
@@ -2132,7 +2132,7 @@ mod tests {
     }
 
     /// A walk is its opener's, of 512 at most; the close ends them all. One refused keeps no
-    /// hold of the anchor (`docs/OPENBSD_BUGS.md` 891).
+    /// hold of the anchor (`OPENBSD_BUGS` 891).
     #[test]
     fn an_opener_has_its_own_transactions() {
         let _fix = setup();
@@ -2261,7 +2261,7 @@ mod tests {
         assert!(labels("").is_empty());
     }
 
-    /// `docs/OPENBSD_BUGS.md` 898: the array is read again to commit, and each ticket asked
+    /// `OPENBSD_BUGS` 898: the array is read again to commit, and each ticket asked
     /// again. What is no longer good stops the commit there, with what went before it in force
     /// and the settings as they were.
     #[test]
@@ -2413,7 +2413,7 @@ mod tests {
     }
 
     /// A shorter interval does not wait for the longer one's end; no other timeout moves the
-    /// purge (`docs/OPENBSD_BUGS.md` 892).
+    /// purge (`OPENBSD_BUGS` 892).
     #[test]
     fn a_shorter_interval_purges_at_once() {
         let _fix = setup();

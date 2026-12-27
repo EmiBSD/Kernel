@@ -117,7 +117,7 @@
 //! - `option DDB` is in both GENERICs: the `sc_ddb` timeout and `ukbd_debugger` are always
 //!   there. `ukbd_db_enter`'s `db_enter()` is `kernel::ddb::trap::console_break()`, the
 //!   debugger entered when `ddb.console` allows it (`wskbd` tested the same a tick earlier).
-//! - Row 409 of `docs/OPENBSD_BUGS.md` (B5): the C dereferences the HID descriptor
+//! - Row 409 of `OPENBSD_BUGS` (B5): the C dereferences the HID descriptor
 //!   `usbd_get_hid_descriptor` returns, NULL when the interface has none; here a missing one
 //!   leaves the layout at the default.
 //! - Row 410 (B12): the console routines read the console keyboard from a slot that is

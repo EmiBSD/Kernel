@@ -1138,7 +1138,7 @@ fn transfer(t: &mut BufRef) {
     }
 }
 
-/// Crafted disks (docs/OPENBSD_BUGS.md, row 1046): a file system with one number of its
+/// Crafted disks (OPENBSD_BUGS, row 1046): a file system with one number of its
 /// structures changed is mounted and used through the system calls, which may all fail and
 /// must not panic. The tests of ffs, ext2fs, msdosfs, cd9660, udf and the block device share it.
 #[cfg(test)]
@@ -1427,7 +1427,7 @@ pub mod crafted {
 
     /// A rename of a directory into `/dir` of `disk` cuts `/dir`, whose second block `free`
     /// makes free in the maps: the rename is done, to its last step, on a file system that is
-    /// read-only from the middle of it (docs/OPENBSD_BUGS.md, row 1285).
+    /// read-only from the middle of it (OPENBSD_BUGS, row 1285).
     pub fn rename_into_a_damaged_directory(kind: Kind, disk: Vec<u8>, free: &dyn Fn(&mut Vec<u8>)) {
         const NAMES: usize = 240;
         let name = |i: usize| format!("/dir/{i:060}");
@@ -1484,7 +1484,7 @@ pub mod crafted {
     }
 
     /// `mount -ur` of `mp`, writable and mounted at `/`, with `/old` mapped and its descriptor
-    /// closed (docs/OPENBSD_BUGS.md, row 1281). `forces`: whether `-f` closes what is open.
+    /// closed (OPENBSD_BUGS, row 1281). `forces`: whether `-f` closes what is open.
     pub fn update_a_mapped(
         p: &'static Thread<TestGlue>,
         mp: &'static Mount<TestGlue>,
@@ -1674,7 +1674,7 @@ pub mod crafted {
     }
 
     /// `disk`, whose maps say that a block of `/old` is free, mounted read-write and used until
-    /// `/old` is cut, which finds it (docs/OPENBSD_BUGS.md, row 1070): what that leaves, seen
+    /// `/old` is cut, which finds it (OPENBSD_BUGS, row 1070): what that leaves, seen
     /// by the system calls, and `then` over the mount. The disk after its unmount, which is not
     /// forced.
     pub fn damage(

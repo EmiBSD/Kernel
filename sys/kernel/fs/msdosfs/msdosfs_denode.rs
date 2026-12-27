@@ -82,7 +82,7 @@
 //!   `vfsinit`, before any mount); `msdosfs_dehash` (`DEHASH`) is [`Dehash::msdosfs_dehash`],
 //!   the table's own.
 //! - A denode is written, and an unlinked file freed, while a `mount -ur` ends the writes too
-//!   (`Mount::takes_updates`; docs/OPENBSD_BUGS.md, row 1281).
+//!   (`Mount::takes_updates`; OPENBSD_BUGS, row 1281).
 //! - The chains are pinned lists of the denodes (`hal::ds::pinlist`, through `de_hash`); the C's
 //!   `de_prev == NULL` (a denode on no chain) is the entry's own state, which
 //!   `msdosfs_hashrem` clears always (the C only under `DIAGNOSTIC`), so that a denode
@@ -121,9 +121,9 @@
 //!   device is taken where `de_devvp` is set. The C returns the error with the vnode locked,
 //!   referenced and hashed: the next lookup of the entry sleeps for ever, and an unmount by
 //!   force gives back a reference of the device that was never taken
-//!   (docs/OPENBSD_BUGS.md, row 1079).
+//!   (OPENBSD_BUGS, row 1079).
 //! - The cluster whose end `detrunc` clears is `EIO` if the device's end cuts it
-//!   (`bio::bread_whole`, docs/OPENBSD_BUGS.md, row 1076); the C writes past the buffer's count.
+//!   (`bio::bread_whole`, OPENBSD_BUGS, row 1076); the C writes past the buffer's count.
 //!
 //! ## Redesign
 //! - LZ's three `StaticCell`s and the chains of `sys/queue.rs` `ListHead`s, linked and

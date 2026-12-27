@@ -95,7 +95,7 @@
 //!   GENERIC.
 //! - A bus revision outside `usbrev_str` (the controllers set one of its values) prints as
 //!   its first entry, where the C reads past the table.
-//! - Row 122 of `docs/OPENBSD_BUGS.md`: `usb_attach` returns from a failed
+//! - Row 122 of `OPENBSD_BUGS`: `usb_attach` returns from a failed
 //!   `softintr_establish` with the polling count it took while cold; here it is given back.
 //! - Row 123: `usb_detach` hands `bpfsdetach` the bus's `bpfif` even when `usb_attach` stopped
 //!   before `bpfsattach` (a revision it does not support), a NULL the C dereferences; here no

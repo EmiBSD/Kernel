@@ -2717,7 +2717,7 @@ pub(crate) mod races {
         ends: &'static [&'static str],
     }
 
-    /// The cases of docs/OPENBSD_BUGS.md, rows 1016, 1017 and 1019, and their neighbours. No end
+    /// The cases of OPENBSD_BUGS, rows 1016, 1017 and 1019, and their neighbours. No end
     /// comes from a call made between the writing of the new name and the removal of the old one:
     /// the source's directory is locked for all of that time (row 1030).
     const CASES: &[Case] = &[

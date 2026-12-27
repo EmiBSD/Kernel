@@ -80,7 +80,7 @@
 //!   `Ifnet` lives for ever until N9), only what it holds: the peers, the hash tables, the
 //!   checker's rate limiters, the sockets, the task queues; its secrets are wiped. Its two
 //!   rwlocks' `rwobjpl` items stay with it.
-//! - C bugs fixed, `docs/OPENBSD_BUGS.md`: 544 (`p_unused_index` changed without a lock from
+//! - C bugs fixed, `OPENBSD_BUGS`: 544 (`p_unused_index` changed without a lock from
 //!   the key pairs' mutex and the handshake's rwlock), 545 (the private key left in the freed
 //!   softc), 670 (`wg_aip_lookup` reads the allowed IP after its SMR section), 671
 //!   (`wg_handshake` works on the peer of a response or a cookie message with no reference,

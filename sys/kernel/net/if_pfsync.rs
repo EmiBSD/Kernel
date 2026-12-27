@@ -130,7 +130,7 @@
 //!   `carp_group_demote_adj` are not here, nor `sc_sync_if_down`, which only carp reads. A
 //!   comment names each demotion where the C makes it.
 //! - `SIOCSETPFSYNC` refuses a negative `pfsyncr_maxupdates` with `EINVAL`, as it refuses one
-//!   over 255; the C stores it, a limit no count reaches (decision 63; docs/OPENBSD_BUGS.md row
+//!   over 255; the C stores it, a limit no count reaches (decision 63; OPENBSD_BUGS row
 //!   740).
 //! - The wait for a bulk update is computed for at least one state a packet, and its count of
 //!   packets is unsigned; with an MTU that has no room for a state the C divides by zero, and
@@ -2595,7 +2595,7 @@ pub(crate) fn pfsync_defer(st: &PfStateRef, m: MbufBox) -> Result<(), MbufBox> {
 /// The peers are told of the new state `st` as soon as they can be, not within the second that a
 /// change may wait: its first packet, for which [`pfsync_would_defer`] answered yes, is one that
 /// pf must not leave here, and an answer to it may come back through a peer. In the C such a
-/// packet waits (docs/OPENBSD_BUGS.md, 953, 954, 961 and 993 to 995).
+/// packet waits (OPENBSD_BUGS, 953, 954, 961 and 993 to 995).
 pub(crate) fn pfsync_tell(st: &PfState) {
     let section = smr::read();
     if let Some(e) = PFSYNCIF.load(&section) {
@@ -2684,7 +2684,7 @@ fn pfsync_route() -> Option<PfsyncRouteFn> {
 }
 
 /// `pfsync_defer_output(pd)`: the packet goes, on the way its state has it, with the header it
-/// has: the C lets `ip_output` write that again (docs/OPENBSD_BUGS.md, row 925). The copy of a
+/// has: the C lets `ip_output` write that again (OPENBSD_BUGS, row 925). The copy of a
 /// `dup-to` state's is pf's to send, before it gives the packet (row 924).
 fn pfsync_defer_output(pd: PoolBox<PfsyncDeferral>, net: &NetHeld<'_>) {
     let st = &pd.pd_st;
@@ -5283,7 +5283,7 @@ pub(crate) mod tests {
     }
 
     /// A first packet that waited leaves with the header it came with, IP options, `ip_id` and
-    /// all, and is counted as nobody's of this system (docs/OPENBSD_BUGS.md, row 925).
+    /// all, and is counted as nobody's of this system (OPENBSD_BUGS, row 925).
     #[test]
     fn a_first_packet_leaves_as_it_came() {
         let g = states();

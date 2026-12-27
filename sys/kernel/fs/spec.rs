@@ -144,13 +144,13 @@
 //!   `DIOCGPART` for the address of the partition in the driver's label: the same label, the
 //!   same tests of the driver and one ioctl a call, but the label's 404 bytes are copied, and
 //!   no address is followed. A block size over `MAXBSIZE`, which a crafted label can name, is
-//!   none (docs/OPENBSD_BUGS.md, row 1240).
+//!   none (OPENBSD_BUGS, row 1240).
 //! - `spec_close` counts a terminal's references without those of the `/dev/tty` calls at work
 //!   on it (`vcount_less_ctty`, N8.8c): the C's calls hold none (OPENBSD_BUGS 610), and what
 //!   the close does is what the C's does.
 //! - A block device is read and written up to its end, and through whatever pieces of the
 //!   block the cache holds ([`spec_reach`]): the C takes `bsize` bytes of a buffer that may be
-//!   shorter (docs/OPENBSD_BUGS.md, row 1077).
+//!   shorter (OPENBSD_BUGS, row 1077).
 //!
 //! ## Redesign
 //! - `struct specinfo`, `malloc(M_VNODE)`ed by `checkalias` and freed by `vgonel`, reached
@@ -1115,7 +1115,7 @@ pub fn spec_write<G: ProcGlue>(
     }
 }
 
-/// Not in the C (docs/OPENBSD_BUGS.md, row 1077): the buffer with the byte `on` of the `size`
+/// Not in the C (OPENBSD_BUGS, row 1077): the buffer with the byte `on` of the `size`
 /// bytes at the block `bn`, whose read gave `bp`, and where the byte is in it. A shorter buffer
 /// ends before the byte: a file system on the device reads in blocks of its own, and the next
 /// one is read then; or the device ends there, and the buffer has nothing at the offset.
@@ -1172,7 +1172,7 @@ fn spec_bsize<G: ProcGlue>(vp: &'static Vnode<G>, p: Option<&Thread<G>>) -> i32 
 
 /// The block size of an FFS partition, `frag * fsize` of its `p_fragblock`; `None` for another
 /// type of partition, for one without a fragment size, and for a block larger than a buffer
-/// can be, for which the C asks the cache (docs/OPENBSD_BUGS.md, row 1240).
+/// can be, for which the C asks the cache (OPENBSD_BUGS, row 1240).
 fn ffs_bsize(pp: &Partition) -> Option<i32> {
     /// `log2(MAXBSIZE)`: 64 KB.
     const MAXBSHIFT: u32 = MAXPHYS.trailing_zeros();
@@ -1742,7 +1742,7 @@ mod tests {
 
     #[test]
     fn a_block_device_is_read_to_its_end() {
-        // docs/OPENBSD_BUGS.md, 1077.
+        // OPENBSD_BUGS, 1077.
         let (_g, _p) = attach(Vec::new());
         for sectors in 1..=25 {
             let disk = pattern(sectors * 512, 5);
@@ -1817,7 +1817,7 @@ mod tests {
             labelled(FS_MSDOS, fragblock(fsize, frag));
             assert_eq!(bsize(), BLKDEV_IOSIZE);
         }
-        // docs/OPENBSD_BUGS.md, 1240: whatever a label says, a size that a buffer can have.
+        // OPENBSD_BUGS, 1240: whatever a label says, a size that a buffer can have.
         for i in 0..=u8::MAX {
             labelled(FS_BSDFFS, i);
             let want = match (i >> 3, i & 7) {
@@ -1863,7 +1863,7 @@ mod tests {
 
     #[test]
     fn a_block_device_is_written_to_its_end() {
-        // docs/OPENBSD_BUGS.md, 1077.
+        // OPENBSD_BUGS, 1077.
         let (_g, _p) = attach(Vec::new());
         for sectors in 1..=25 {
             let disk = pattern(sectors * 512, 5);

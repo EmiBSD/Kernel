@@ -58,18 +58,18 @@
 //!
 //! ## Deviations
 //! - A block that the disk's end cuts is read as far as its buffer goes, where the C copies out
-//!   what lies after it (docs/OPENBSD_BUGS.md, row 1046).
+//!   what lies after it (OPENBSD_BUGS, row 1046).
 //! - A file of a type that nobody writes to, which only a damaged inode has, answers `EIO`
 //!   where the C panics ("ffs_write: type"), and nothing is written to a file system that was
 //!   found damaged, but the quota files' records, which the kernel keeps in step with what it
-//!   gives back ([`ufs_contradiction`], docs/OPENBSD_BUGS.md, row 1070).
+//!   gives back ([`ufs_contradiction`], OPENBSD_BUGS, row 1070).
 //! - `option FIFO` is in GENERIC but `miscfs/fifofs` is not ported: `ffs_fifovops` and
 //!   `ffsfifo_reclaim` come with it, and `ffs_vinit` refuses fifos meanwhile
 //!   (`ffs_subr.rs`).
 //! - `ffs_fsync`'s `LIST_FOREACH_SAFE` that restarts from the head after each write is a
 //!   scan of the cache's dirty list from its head each time (`vnode_dirty_scan`); the
 //!   `B_SCANNED` marks keep it from visiting a buffer twice, as in C (LZ's).
-//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
+//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, OPENBSD_BUGS,
 //!   row 1004) is made again, and until then, or for good if the process is killed, the file
 //!   is read as `ffs_write` leaves it. So a block that had data never holds the zeros that the C
 //!   puts where a copy failed: a buffer with data keeps it, under what was copied, and one
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_read_ends_where_the_device_does() {
-        // docs/OPENBSD_BUGS.md, 1075: whatever the end cuts, a block or a cluster of them.
+        // OPENBSD_BUGS, 1075: whatever the end cuts, a block or a cluster of them.
         let formats: &[Params] = if cfg!(feature = "ffs2") {
             &[FFS2_1G, FFS1_1G]
         } else {

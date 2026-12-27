@@ -149,7 +149,7 @@
 //! - `sd_buf_done` reads the buffer from `xs.bp`, which `sdstart` sets to the buffer the
 //!   C keeps in `xs->cookie`, and the softc from `xs.owner`.
 //! - `viscpy` stops at the end of the source field: the C keeps reading past `len` source
-//!   bytes while it skips unprintable ones (docs/OPENBSD_BUGS.md row 117, as LZ).
+//!   bytes while it skips unprintable ones (OPENBSD_BUGS row 117, as LZ).
 //! - `sddump` clears its recursion flag on every return; the C leaves it set when it
 //!   fails, so a second dump after a failed one answers `EFAULT` (row 118). A label without
 //!   a sector size makes it answer `EFAULT` where the C divides by zero.

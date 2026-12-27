@@ -56,7 +56,7 @@
 //! ## Deviations
 //! - A glyph's rows are `ri_stride` bytes apart: the C steps through the frame buffer in
 //!   64-bit words (`ri_stride >> 3`), which shears every glyph on a frame buffer whose
-//!   stride is not a multiple of 8 bytes (`docs/OPENBSD_BUGS.md` 80).
+//!   stride is not a multiple of 8 bytes (`OPENBSD_BUGS` 80).
 //! - A glyph is read through rasops's `Glyph`: its index bounded to the font (the C reads
 //!   past the font for a character it lacks, OPENBSD_BUGS 81) and its rows at the font's
 //!   stride, a byte outside the font read as 0 (the C's two-pixel cases step by the width's

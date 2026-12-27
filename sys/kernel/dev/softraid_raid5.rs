@@ -54,16 +54,16 @@
 //!   `sr_raid5_create` and `sr_raid5_init` keep their `EINVAL`.
 //! - A transfer's range for collisions starts at its first strip's row: the C sets
 //!   `swu_blk_start` while it is 0, so a transfer that crosses from row 0 into row 1 was
-//!   given row 1's start and did not collide with I/O to row 0 (docs/OPENBSD_BUGS.md).
+//!   given row 1's start and did not collide with I/O to row 0 (OPENBSD_BUGS).
 //! - `sr_raid_recreate_wu` of a write's second unit (`SR_WUF_DISCIPLINE`) or of a rebuild's
 //!   units no longer dereferences their NULL `swu_xs` in `sr_validate_io`: a volume gone
 //!   offline still fails ("could not requeue I/O", as the C's offline test gives), the read
 //!   unit is rebuilt by the write after it, the rebuild's write from its step
-//!   (docs/OPENBSD_BUGS.md).
+//!   (OPENBSD_BUGS).
 //! - A write re-run by `sr_raid_recreate_wu` keeps its place in the collision chain: its
 //!   reads go to the unit before it (or to a new one put there), where the C queued the
 //!   write on `sd_wu_defq` a second time and chained a new read unit behind the failed unit,
-//!   which made the chain a loop (bug 4 of the brief; docs/OPENBSD_BUGS.md).
+//!   which made the chain a loop (bug 4 of the brief; OPENBSD_BUGS).
 //! - The blocks the C leaks on an error path are owned: a parity block whose reads cannot be
 //!   queued, a rebuild strip's block when `sr_raid5_regenerate` fails, are freed with their
 //!   ccbs.
@@ -78,7 +78,7 @@
 //!   chunk_count) * row_size` divides the chunk's strip, which is already the row, by the
 //!   data chunks once more, so the step for row `R` locked row `R / (n - 1)` and a client
 //!   write to row `R` was not deferred behind it: the rebuilt chunk got a stale strip and
-//!   was then marked online (docs/OPENBSD_BUGS.md).
+//!   was then marked online (OPENBSD_BUGS).
 //! - The rebuild of a volume of fewer than two data chunks does nothing (the C divides by
 //!   zero; `createraid` never makes one).
 //! - A negative `ssd_rebuild` (only in foreign or crafted metadata) resumes the rebuild at
@@ -86,13 +86,13 @@
 //!   blocks before the chunks' data area (`SR_DATA_OFFSET`, block 528): with 64 KB strips
 //!   (128 blocks), restarts -1 to -3 land in the boot blocks and the boot loader (blocks
 //!   80-527), -4 in the metadata (16-79) and the loader, and -5 or lower below block 16 or
-//!   at a negative block number (docs/OPENBSD_BUGS.md). The "resuming rebuild" line is
+//!   at a negative block number (OPENBSD_BUGS). The "resuming rebuild" line is
 //!   printed as the C's.
 //! - A write's parity is planned per row, not per strip ([`ParityPlan`]): the C gives each
 //!   strip its own parity write over its own range of the parity chunk, made with the other
 //!   strips' old data, so two strips of one transfer in the same row, which overlap on the
 //!   parity chunk when the strip is smaller than the transfer, each wrote a wrong parity
-//!   there and the last one won (docs/OPENBSD_BUGS.md). Here the strips of a row whose
+//!   there and the last one won (OPENBSD_BUGS). Here the strips of a row whose
 //!   ranges overlap share one parity block, written once; its reads are chosen per piece of
 //!   its range by the C's four cases, the chunks written on the piece in the strip's place.
 //!   `sr_raid5_create` never makes such a volume (its strip is `MAXPHYS`, the largest
@@ -348,7 +348,7 @@ fn byte_range(lba: Daddr, len: usize) -> (i64, i64) {
 
 /// One parity range of a write: the strips of one row whose ranges overlap on the row's
 /// parity chunk, and the range they cover there, whose parity is made once from all of
-/// them (docs/OPENBSD_BUGS.md: the C plans each strip alone, and two strips of one row
+/// them (OPENBSD_BUGS: the C plans each strip alone, and two strips of one row
 /// overlap when the strip is smaller than the transfer). With `MAXPHYS` strips, every
 /// volume `sr_raid5_create` makes, a plan is one strip: the C's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2176,7 +2176,7 @@ mod tests {
 
     #[test]
     fn writes_over_strips_of_one_row_keep_parity() {
-        // docs/OPENBSD_BUGS.md, row 344: 4 KB strips, so a transfer's strips share rows and
+        // OPENBSD_BUGS, row 344: 4 KB strips, so a transfer's strips share rows and
         // overlap on their parity chunk. The C writes one parity per strip there, each made
         // with the other strips' old data, and the last one wins.
         let mut a = array(4);

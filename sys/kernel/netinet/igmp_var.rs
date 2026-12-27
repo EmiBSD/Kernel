@@ -111,7 +111,7 @@ pub struct IgmpPktinfo {
     /// `ipi_addr`: the group the message is about.
     pub ipi_addr: InAddr,
     /// Where the message goes: a report to its group, a leave to the all-routers group. The C
-    /// has one address for both (docs/OPENBSD_BUGS.md, row 1090).
+    /// has one address for both (OPENBSD_BUGS, row 1090).
     pub ipi_dst: InAddr,
     /// `ipi_rdomain`.
     pub ipi_rdomain: u32,

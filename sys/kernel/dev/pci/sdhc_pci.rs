@@ -50,7 +50,7 @@
 //! - `sdhc_pci_activate` of a function whose attach never made the controller activates the
 //!   children alone (the C's `sdhc_activate` walks no host then).
 //! - The registers of a slot whose host fails stay mapped, as the C's (bug 423,
-//!   docs/OPENBSD_BUGS.md). The failed host is the attach's alone once unpublished, but its
+//!   OPENBSD_BUGS). The failed host is the attach's alone once unpublished, but its
 //!   `MArc` pins it and has no `into_inner`, so the mapping cannot be moved out to
 //!   `km::unmap_device` without a `hal` piece, or a placeholder `Regs` every register access
 //!   would branch on. On arm64 the mapping comes from the device window first, where an unmap

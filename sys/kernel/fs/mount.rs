@@ -102,8 +102,8 @@
 //! - `struct vfsconf`'s `vfc_refcount` is atomic (`atomic_inc_int` in C; LZ's deviation).
 //! - A mount has a rename lock ([`vfs_rename_enter`]), which the C does not (OpenBSD's own is
 //!   an `#if 0` of `tmpfs_vnops.c`): two renames of directories at once each pass the other's
-//!   ancestor check and detach a cycle from the tree (docs/OPENBSD_BUGS.md, row 1019).
-//! - A mount can be found damaged ([`Mount::found_damage`], docs/OPENBSD_BUGS.md, row 1070):
+//!   ancestor check and detach a cycle from the tree (OPENBSD_BUGS, row 1019).
+//! - A mount can be found damaged ([`Mount::found_damage`], OPENBSD_BUGS, row 1070):
 //!   where the C's ffs and ext2fs panic over a disk that contradicts itself, the operation
 //!   fails and the mount is read-only (`MNT_RDONLY`, which statfs(2) shows) until it is
 //!   unmounted or updated; what it had changed until then is still written
@@ -401,7 +401,7 @@ impl<G: ProcGlue> Mount<G> {
         self.flag.fetch_and(!f, Ordering::Relaxed);
     }
 
-    /// What is on the disk contradicts itself (docs/OPENBSD_BUGS.md, row 1070): from now on the
+    /// What is on the disk contradicts itself (OPENBSD_BUGS, row 1070): from now on the
     /// file system is read-only to all that would change it, and keeps what was changed until
     /// now moving to the disk ([`Mount::takes_updates`]), until it is unmounted or `mount -u`
     /// settles it ([`Mount::damage_settled`]). `writable` is whether the file system still

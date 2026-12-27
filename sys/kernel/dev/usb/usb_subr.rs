@@ -57,7 +57,7 @@
 //! LZ: sys/dev/usb/usb_subr.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Row 110 of `docs/OPENBSD_BUGS.md`: the C's `usbd_fill_iface_data` overwrites the
+//! - Row 110 of `OPENBSD_BUGS`: the C's `usbd_fill_iface_data` overwrites the
 //!   interface's `idesc`, `altindex` and `endpoints` before it parses the new setting, so a
 //!   failed `usbd_set_interface` leaves the interface on the new descriptor with no endpoints
 //!   (and the old array leaked); a later `usbd_open_pipe` then indexes the NULL array. Here

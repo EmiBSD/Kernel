@@ -60,7 +60,7 @@
 //! at a time.
 //!
 //! ## Deviations
-//! - Two bugs of the C are fixed (docs/OPENBSD_BUGS.md): `noise_consume_response` leaves its
+//! - Two bugs of the C are fixed (OPENBSD_BUGS): `noise_consume_response` leaves its
 //!   copy of the pre-shared key on the stack (540: it is a [`Secret`] here), and
 //!   `noise_remote_encrypt` sends the one packet whose nonce is `REJECT_AFTER_MESSAGES`, which
 //!   every receiver refuses (541: refused here, as the other three comparisons of the C with

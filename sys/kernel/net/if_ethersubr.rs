@@ -195,7 +195,7 @@ didn't get a copy, you may request one from <license@ipv6.nrl.navy.mil>.
 //! - `ETHERDEBUG` is not defined, so `DPRINTF` prints nothing, as in C.
 //! - A multicast request whose address is not all there is `EINVAL`: an `AF_INET6` one in the
 //!   `struct ifreq` of `SIOCADDMULTI` and `SIOCDELMULTI`, of which the C reads the rest past
-//!   the request (docs/OPENBSD_BUGS.md, row 1094).
+//!   the request (OPENBSD_BUGS, row 1094).
 //!
 //! ## Redesign
 //! - LZ's `struct arpcom` (in `bsd`'s `netinet/if_ether.rs`, `Cell`s behind an `unsafe impl

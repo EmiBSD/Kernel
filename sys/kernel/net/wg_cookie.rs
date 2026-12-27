@@ -51,7 +51,7 @@
 //! per source address ([`Ratelimit`]) for initiations that carry a valid cookie.
 //!
 //! ## Deviations
-//! - Two bugs of the C are fixed (docs/OPENBSD_BUGS.md): `cookie_maker_mac` writes the last
+//! - Two bugs of the C are fixed (OPENBSD_BUGS): `cookie_maker_mac` writes the last
 //!   `mac1` and its flag holding `cp_lock` for reading (542: it takes the lock for writing
 //!   here), and `cookie_maker_consume_payload` and `cookie_checker_validate_macs` leave their
 //!   copy of a cookie on the stack (543: it is a [`Secret`] here).

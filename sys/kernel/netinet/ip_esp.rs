@@ -110,7 +110,7 @@
 //! ## Deviations
 //! - The bytes of a received packet count, in the statistics and in the SA's lifetime, once its
 //!   authenticator was found right; the C counts them first, so a forger ends an SA
-//!   (`docs/OPENBSD_BUGS.md` row 750). An SA without an authenticator keeps the C's order.
+//!   (`OPENBSD_BUGS` row 750). An SA without an authenticator keeps the C's order.
 //! - An SA whose session the framework refused is as it was before `init`: it has no transform,
 //!   so its end does not end session 0 (row 754).
 //! - The next protocol of a received packet is written back in a cluster of the packet's own
@@ -119,7 +119,7 @@
 //! - A crypto request is invoked again after `EAGAIN` only when the framework gave it a new
 //!   session. The C's six loops (`ip_esp.c:508`, `:959` and AH's and IPComp's) retry for ever,
 //!   the kernel lock held, when the migration made none; here the error comes back and the
-//!   transform drops the packet as for any failed request (`docs/OPENBSD_BUGS.md` row 561).
+//!   transform drops the packet as for any failed request (`OPENBSD_BUGS` row 561).
 //! - An SA with a replay window and without ESN sends 2^32 - 1 packets and no more: the next
 //!   one, whose number on the wire would be 0 again, is refused and counted (`esps_wrap`), as
 //!   RFC 4303 (3.3.3) asks of a sender whose peer checks for replays. The C goes on from 0, and
@@ -137,7 +137,7 @@
 //!   authenticator). No SA has it: the counter starts at 1 and only grows.
 //! - The window forgets no number that is still inside it, here and in `bsd`'s copy. The C
 //!   clears it whole when it advances by more numbers than went by on a young SA (after packet
-//!   1 alone, packet 3 makes 1 acceptable again; `docs/OPENBSD_BUGS.md` row 564); here only
+//!   1 alone, packet 3 makes 1 acceptable again; `OPENBSD_BUGS` row 564); here only
 //!   when it advances by more than its full 2100. And the C finds the word of a number from its
 //!   low 32 bits, but 2^32 is no multiple of its [`TDB_REPLAYMAX`] numbers, so with ESN the
 //!   bitmap shifts at each wrap: it forgets up to three numbers, or takes numbers never
@@ -404,7 +404,7 @@ pub(crate) fn ipsec_maxpacket(af: SaFamily) -> Option<i32> {
 /// Shows enc(4) the packet `m`, which the SA `tdb` is about to encapsulate: counted on the
 /// interface of the SA's routing domain, and tapped behind a `struct enchdr` with `flags`, the
 /// protection it gets (`M_CONF`, `M_AUTH`) in the byte order each caller's C has (ESP the
-/// host's, AH the network's: `docs/OPENBSD_BUGS.md` row 752).
+/// host's, AH the network's: `OPENBSD_BUGS` row 752).
 pub(crate) fn ipsec_output_tap(net: &NetReader<'_>, tdb: &Tdb, m: &Mbuf, flags: u32) {
     let n = tdb.n.get(net);
     let Some(encif) = enc_getif(net, tdb.tdb_rdomain, n.tdb_tap) else {
@@ -670,7 +670,7 @@ pub(crate) fn ipsec_crypt(m: &mut Mbuf, n: &TdbN, crp: &mut Cryptop) -> Result<(
 }
 
 /// The bytes of a received packet's payload: in the statistics, and in the SA's lifetime. The
-/// SA's own `tdb_ibytes` has counted the whole packet already (docs/OPENBSD_BUGS.md row 963).
+/// SA's own `tdb_ibytes` has counted the whole packet already (OPENBSD_BUGS row 963).
 fn esp_account_input(net: &NetReader<'_>, tdb: &Tdb, bytes: i32) -> Result<(), Errno> {
     let bytes = u64::from(bytes.unsigned_abs());
     espstat_add(EspstatCounters::EspsIbytes, bytes);
@@ -1527,7 +1527,7 @@ mod tests {
         }
     }
 
-    /// Row 564 of `docs/OPENBSD_BUGS.md`: a young window keeps what it received when it
+    /// Row 564 of `OPENBSD_BUGS`: a young window keeps what it received when it
     /// advances by more numbers than went by. The C forgets it all and accepts 1 again.
     #[test]
     fn a_young_window_refuses_a_replay_after_a_gap() {
@@ -1598,7 +1598,7 @@ mod tests {
         }
     }
 
-    /// Row 563 of `docs/OPENBSD_BUGS.md`: over the wrap of the low half the window forgets
+    /// Row 563 of `OPENBSD_BUGS`: over the wrap of the low half the window forgets
     /// nothing it received and refuses nothing new. The C accepts the three replays below, and
     /// after an advance of 2097 to 2100 over the wrap may refuse numbers never received.
     #[test]
@@ -1831,7 +1831,7 @@ mod tests {
         assert_eq!(tdb.lock().tdb_rpl, 0x5_0000_0005);
     }
 
-    /// Row 758 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: the last number of 32 bits is
+    /// Row 758 of `OPENBSD_BUGS`, fixed by decision 67: the last number of 32 bits is
     /// sent and the one after it is not, however often it is asked for, unless the SA has ESN or
     /// no window.
     #[test]
@@ -2313,7 +2313,7 @@ mod tests {
 
         /// A bit changed anywhere from the SPI to the authenticator, and the packet cut short:
         /// nothing is delivered, and neither the window nor (U1, row 750 of
-        /// `docs/OPENBSD_BUGS.md`) the SA's count of bytes takes it.
+        /// `OPENBSD_BUGS`) the SA's count of bytes takes it.
         #[test]
         fn a_forged_packet_is_dropped_and_leaves_the_sa_as_it_was() {
             let _t = setup();
@@ -2376,7 +2376,7 @@ mod tests {
             all_back();
         }
 
-        /// Row 759 of `docs/OPENBSD_BUGS.md`, fixed by decision 67: with AES-GMAC the tag is
+        /// Row 759 of `OPENBSD_BUGS`, fixed by decision 67: with AES-GMAC the tag is
         /// RFC 4543's over the SPI, the number (whole, with extended ones), the IV and the
         /// payload with its trailer, and the first four bytes of the payload, which the C's
         /// driver leaves out with extended numbers, cannot be changed either.
@@ -2554,7 +2554,7 @@ mod tests {
             }
 
             // Without them an SA sends the last number and then nothing (row 758 of
-            // `docs/OPENBSD_BUGS.md`): not a 0, which every window refuses.
+            // `OPENBSD_BUGS`): not a 0, which every window refuses.
             let (tx, rx) = (esp(AES_SHA256, false), esp(AES_SHA256, false));
             tx.lock().tdb_rpl = 0xffff_ffff;
             let sealed = send(&tx, packet(&[60]), 20).expect("the last");
@@ -2620,7 +2620,7 @@ mod tests {
         }
 
         /// The hard limit of bytes ends the SA at a packet of its peer's, and only at one (U1,
-        /// row 750 of `docs/OPENBSD_BUGS.md`); without an authenticator, at any.
+        /// row 750 of `OPENBSD_BUGS`); without an authenticator, at any.
         #[test]
         fn the_byte_lifetime_ends_the_sa_at_a_packet_that_verified() {
             let _t = setup();
@@ -2981,7 +2981,7 @@ mod tests {
             assert_eq!(r, Err(Errno::EINVAL));
         }
 
-        /// Row 754 of `docs/OPENBSD_BUGS.md`: an SA whose session could not be made has no
+        /// Row 754 of `OPENBSD_BUGS`: an SA whose session could not be made has no
         /// transform to end it. The C's then ends session 0, which counts one off the first
         /// driver's.
         #[test]

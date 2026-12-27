@@ -72,7 +72,7 @@
 //!   start zeroed, where the C leaves them uninitialised. The C copies the pad buttons with
 //!   the index of the combined button list into `loc_pad_btn` (so the pad buttons read the
 //!   wrong entries); that is kept as it is, since fixing it changes the button events a
-//!   tablet's pad sends (docs/OPENBSD_BUGS.md row 210).
+//!   tablet's pad sends (OPENBSD_BUGS row 210).
 //! - `hidms_setup` and `hidms_wacom_setup` return `Result<(), Errno>` (`ENXIO` for the C's
 //!   `ENXIO`), `hidms_enable` `Err(EBUSY)`; `hidms_ioctl` returns `Ok(false)` where the C
 //!   returns -1 and `EINVAL` for an argument shorter than `struct wsmouse_calibcoords` (the

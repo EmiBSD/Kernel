@@ -63,7 +63,7 @@
 //! - The state key that a socket's pcb is linked to is taken for a packet of the socket only if it
 //!   is the packet's; else the pcb forgets it and the key is looked up. The C does not compare
 //!   (`pf.c:1440-1450`), so that a socket linked to an old connection's key passed by its state to
-//!   any other peer, and no rule saw it (docs/OPENBSD_BUGS.md, 865).
+//!   any other peer, and no rule saw it (OPENBSD_BUGS, 865).
 //! - A header is written into a copy of the packet's own when another mbuf shares its cluster;
 //!   the C changes the shared bytes. So a packet to translate, or whose sequence numbers move,
 //!   can want an mbuf that there is not, and is then dropped, counted as `memory`: the C's
@@ -73,7 +73,7 @@
 //!   as it does the packets it translates (`pf.c:8734`), since no state of the way out knows
 //!   them. The C gives them the family of the packet it has, over the other's addresses
 //!   (`pf.c:6022, 6048`), and takes the server's answer for the client's, so such a
-//!   connection never begins (docs/OPENBSD_BUGS.md, 856; decision 68).
+//!   connection never begins (OPENBSD_BUGS, 856; decision 68).
 //! - Both sides of an af-to state come in, so the way of a packet of one is told by its family
 //!   too ([`forward`]). The C asks for the direction alone but in `pf_tcp_track_full`
 //!   (`pf.c:5898, 6121`): the replies of a UDP state were its client's, those of a sloppy
@@ -85,7 +85,7 @@
 //! - The RST that answers a mismatch in the handshake of a modulated connection carries the ACK
 //!   as its receiver sent it; the C reads it from the header after it moved it (`pf.c:5863`,
 //!   where `th` points into `pd->hdr`), and so sends a number that only the other end knows
-//!   (docs/OPENBSD_BUGS.md, 862; decision 68).
+//!   (OPENBSD_BUGS, 862; decision 68).
 //!
 //! ## Redesign
 //! - `pf_find_state` gives back a counted handle, taken where the C's callers take theirs
@@ -1570,7 +1570,7 @@ mod tests {
     }
 
     /// The replies of an af-to state, which come in as its requests do, do not count in the
-    /// `max-pkt-rate` of its rule (docs/OPENBSD_BUGS.md, 863).
+    /// `max-pkt-rate` of its rule (OPENBSD_BUGS, 863).
     #[test]
     fn the_replies_of_two_families_are_not_in_the_packet_rate() {
         let _s = setup();
@@ -1642,7 +1642,7 @@ mod tests {
         assert!(is(found.as_ref(), &st) && !named && linked(&st));
         assert_eq!(PoolArc::count(&inp), count);
         drop(found);
-        // To another peer than the key's (docs/OPENBSD_BUGS.md, 865): the rules judge it, and the
+        // To another peer than the key's (OPENBSD_BUGS, 865): the rules judge it, and the
         // key is forgotten.
         let (none, named) = sent(&nowhere);
         assert!(none.is_none() && named && !linked(&st));
@@ -2065,7 +2065,7 @@ mod tests {
     }
 
     /// The same with modulated numbers: the RST has the number its receiver acknowledged, not
-    /// what the other end calls it (docs/OPENBSD_BUGS.md, 862).
+    /// what the other end calls it (OPENBSD_BUGS, 862).
     #[test]
     fn a_mismatch_of_modulated_numbers_is_reset_with_the_sender_s() {
         let _s = setup();
@@ -2660,7 +2660,7 @@ mod tests {
     }
 
     /// The two sides of an af-to state both come in: a reply is told by its family
-    /// (docs/OPENBSD_BUGS.md, 857).
+    /// (OPENBSD_BUGS, 857).
     #[test]
     fn the_replies_of_two_families_are_replies() {
         let _s = setup();
@@ -2727,7 +2727,7 @@ mod tests {
     }
 
     /// synproxy between two families: the server's side of the handshake is of its own family,
-    /// from and to the stack key's addresses, and no rule judges it (docs/OPENBSD_BUGS.md, 856).
+    /// from and to the stack key's addresses, and no rule judges it (OPENBSD_BUGS, 856).
     #[test]
     fn a_proxied_handshake_crosses_the_families() {
         let _s = setup();

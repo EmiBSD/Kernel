@@ -79,7 +79,7 @@
 //!   templates the C keeps by pointer are copies: `uaudio_setname_middle` passes a stack
 //!   buffer that the C's `names` list keeps pointing to after it returns (a dangling
 //!   pointer later read by `strcmp`); here the list compares against what was formatted
-//!   (docs/OPENBSD_BUGS.md row 231).
+//!   (OPENBSD_BUGS row 231).
 //! - The features without a name (delay, underflow and overflow controls, `NULL` in the
 //!   C's table) compare as an empty string where the C would call `strcmp` on `NULL` (a
 //!   fault); their mixer labels print `(null)`, as `printf(9)` prints a `NULL` `%s` (row 232).
@@ -429,7 +429,7 @@ pub const UAUDIO_MIX_ENUM: i32 = 2;
 pub const UAUDIO_NXFERS_MIN: u32 = 2;
 
 /// How deep `uaudio_process_unit` nests over a unit's sources before the configuration is
-/// refused as malformed (docs/OPENBSD_BUGS.md row 242): about 370 bytes of stack a level on
+/// refused as malformed (OPENBSD_BUGS row 242): about 370 bytes of stack a level on
 /// arm64 (its frame and `uaudio_process_srcs`'), 6 KB at most of a 24 KB kernel stack; a
 /// real device's circuit is a few units deep.
 pub const UAUDIO_DEPTH_MAX: u32 = 16;
@@ -2672,7 +2672,7 @@ pub fn uaudio_process_as<D: UaudioDev + ?Sized>(
     }
 
     // An alternate setting without its general or format descriptor has no channels or no
-    // sample size, which the streams divide by (docs/OPENBSD_BUGS.md row 243): skipped, as
+    // sample size, which the streams divide by (OPENBSD_BUGS row 243): skipped, as
     // a bad descriptor.
     if a.nch == 0 || a.bps == 0 {
         return true;
@@ -3910,7 +3910,7 @@ pub fn uaudio_psync_intr(usb_xfer: &XferRef, priv_: Option<&AnyArc>, status: Usb
                 d.copy_out(off, &mut b[..pktsz]);
                 let mut val = u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16;
                 if pktsz == 4 {
-                    // the frame's fourth byte (docs/OPENBSD_BUGS.md row 239)
+                    // the frame's fourth byte (OPENBSD_BUGS row 239)
                     val |= u32::from(b[3]) << 24;
                 } else {
                     val <<= 2;
@@ -4196,7 +4196,7 @@ pub fn uaudio_attach(dev: &DevRef, sc: &UaudioSoftc, uaa: &UsbAttachArg) {
     let Some(cdesc) = cdesc_at::<UsbConfigDescriptor>(all, 0) else {
         return;
     };
-    // the walk stays inside what the stack read (docs/OPENBSD_BUGS.md row 238)
+    // the walk stays inside what the stack read (OPENBSD_BUGS row 238)
     let total = usize::from(ugetw(cdesc.wTotalLength)).min(all.len());
     let mut bytes = alloc::vec![0u8; total];
     cdesc_copy(all, 0, &mut bytes);

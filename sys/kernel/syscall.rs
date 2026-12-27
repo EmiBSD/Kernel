@@ -113,7 +113,7 @@
 //! - `mi_ast`'s `ADDUPROF` (the profiling clock, `subr_prof.c`) is reported (`unported!`).
 //! - A fault of a copy made with a vnode lock held (`Thread::p_copyfault`) asks for another
 //!   vnode's lock, or for a map that is busy, a hundred times and then fails; the C's asks for
-//!   ever (docs/OPENBSD_BUGS.md, rows 1004 and 1064; [`uvm_user_fault`]). It fails at once
+//!   ever (OPENBSD_BUGS, rows 1004 and 1064; [`uvm_user_fault`]). It fails at once
 //!   where a process would have to bring the page in, which the C asks for (row 1080).
 //!
 //! ## Redesign

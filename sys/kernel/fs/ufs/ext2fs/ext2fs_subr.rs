@@ -59,7 +59,7 @@
 //! ## Deviations
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
-//!   (docs/OPENBSD_BUGS.md, row 1046).
+//!   (OPENBSD_BUGS, row 1046).
 //! - `option FIFO` is in GENERIC but `miscfs/fifofs` is not ported: `ext2fs_vinit` refuses a
 //!   fifo with `EOPNOTSUPP`, as a kernel without `FIFO` does (`ffs_vinit`'s too).
 //! - `ext2fs_bufatoff` returns the buffer and the offset of `*res` in its data, as
@@ -209,7 +209,7 @@ mod tests {
         let fs = ip.i_e2fs();
         let want = newfs::pattern(newfs::EXT_SIZE, 14);
         for (off, blk) in [(0, 27), (B + 3, 28), (2 * B + 5, 30)] {
-            // Somebody read the device there, a disk block at a time (OPENBSD_BUGS.md, 1046).
+            // Somebody read the device there, a disk block at a time (OPENBSD_BUGS, 1046).
             crafted::read_device(&[blk * B]);
             let (t, res) = ext2fs_bufatoff(&ip, off as Off).unwrap();
             assert_eq!(t.buf().blkno(), blkno(fs, blk), "offset {off}");

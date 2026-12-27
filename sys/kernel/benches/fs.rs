@@ -109,7 +109,7 @@
 //! - `ffs.create.remove`: `open("/n", O_CREAT)`, `close` and `unlink`.
 //! - `ffs.stat`: `stat("/f")`.
 //! - `ffs.rename.same_dir`: `rename("/motd", "/m")` and back (two calls; the rename race's
-//!   slice, rows 1016 and 1017 of docs/OPENBSD_BUGS.md, added before it).
+//!   slice, rows 1016 and 1017 of OPENBSD_BUGS, added before it).
 //!
 //! N5.6c3's rows (feature `ext2fs`), the same system calls over the kernel ext2fs's fixture
 //! (`testext2fs`: its one-group image of 1 KiB blocks, mounted at `/` by the kernel's

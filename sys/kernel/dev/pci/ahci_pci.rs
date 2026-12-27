@@ -45,7 +45,7 @@
 //! ## Deviations
 //! - A failed `ahci_attach` disestablishes the interrupt before the registers are unmapped,
 //!   where the C leaves its handler established over unmapped registers (bug 390,
-//!   docs/OPENBSD_BUGS.md).
+//!   OPENBSD_BUGS).
 //! - `ahci_pci_detach` returns `ahci_detach`'s error and keeps the controller as it is, where
 //!   the C ignores the error and tears the interrupt and the registers down under a
 //!   controller still attached (bug 391). A detach that succeeds disestablishes the

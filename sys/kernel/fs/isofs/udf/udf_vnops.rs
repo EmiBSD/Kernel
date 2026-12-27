@@ -97,7 +97,7 @@
 //!   `eopnotsupp` `remove` are the `Vnops` trait's defaults, which answer `EOPNOTSUPP` as the
 //!   C's dispatch of a NULL slot and `eopnotsupp` do.
 //! - `udf_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before it
-//!   (docs/OPENBSD_BUGS.md, row 998), and takes one over 2^31 - 1 for the directory's end; the
+//!   (OPENBSD_BUGS, row 998), and takes one over 2^31 - 1 for the directory's end; the
 //!   C cuts it to an `int`, so that 2^31 is a place before the directory's first extent.
 //!
 //! ## Redesign
@@ -826,7 +826,7 @@ fn udf_getfid<'a, G: ProcGlue>(ds: &'a mut UdfDirstream, node: &'a Unode<G>) -> 
 }
 
 /// The directory's extent at `offset`. Not in the C: `EIO` when the device ends before it, whose
-/// descriptors would be made up (docs/OPENBSD_BUGS.md, row 1076).
+/// descriptors would be made up (OPENBSD_BUGS, row 1076).
 fn udf_direxent<G: ProcGlue>(
     node: &Unode<G>,
     size: &mut i32,

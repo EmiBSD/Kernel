@@ -166,7 +166,7 @@
 //!   `s_verauthppid` as the pool item's last session had them (OPENBSD_BUGS 611, fixed:
 //!   [`Session::new`] writes every member).
 //! - A user's entry also counts the knotes and the socket buffer memory of their kqueues and
-//!   sockets ([`UidCounts`]), which the C counts for nobody (docs/OPENBSD_BUGS.md, rows 1012
+//!   sockets ([`UidCounts`]), which the C counts for nobody (OPENBSD_BUGS, rows 1012
 //!   and 1014). Root's are not counted.
 //! - `proc_printit`, `db_kill_cmd`, `db_stop_cmd`, `db_show_all_procs` (the real ddb) and
 //!   `pgrpdump` (`DEBUG`) are not ported (LZ's gaps, kept).
@@ -2433,7 +2433,7 @@ pub fn with_uidinfo<G: ProcGlue, R>(uid: Uid, f: impl FnOnce(&Uidinfo) -> R) -> 
 }
 
 /// The counts of the objects a thread of real user `uid` makes (rows 1012 and 1014 of
-/// docs/OPENBSD_BUGS.md), to be kept with the object; `None` for root, whom nothing bounds.
+/// OPENBSD_BUGS), to be kept with the object; `None` for root, whom nothing bounds.
 /// Takes `uidinfolk`, which may sleep.
 pub fn uid_counts<G: ProcGlue>(uid: Uid) -> Option<MArc<UidCounts>> {
     (uid != 0).then(|| with_uidinfo::<G, _>(uid, |uip| uip.ui_counts.clone()))

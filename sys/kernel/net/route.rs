@@ -3041,7 +3041,7 @@ pub fn db_show_rtentry(w: &mut dyn fmt::Write, p: &Peek<'_>, rt: usize) -> Resul
 
 /// `db_show_rtable(af, rtableid)`: every route of a table, the net lock held. With the table's
 /// lock held or waited for it says so: the C waits for it, asleep, in ddb
-/// (docs/OPENBSD_BUGS.md, row 1169).
+/// (OPENBSD_BUGS, row 1169).
 pub fn db_show_rtable(
     w: &mut dyn fmt::Write,
     p: &Peek<'_>,

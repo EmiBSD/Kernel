@@ -53,7 +53,7 @@
 //!   octal escapes written in hexadecimal.
 //! - `NVME_CC_SHN_R` reads `CC.SHN` at bit 14, where `NVME_CC_SHN` writes it; the C's shift
 //!   by 15 (nvmereg.h:48) read SHN's high bit and IOSQES's low bit, so bioctl(8)'s "Normal
-//!   shutdown" and "Abrupt shutdown" named the wrong state (docs/OPENBSD_BUGS.md 339,
+//!   shutdown" and "Abrupt shutdown" named the wrong state (OPENBSD_BUGS 339,
 //!   fixed: the driver writes `CC.SHN` as none at every attach and resume, so the strings
 //!   can differ only while a shutdown is asked for: after a suspend whose resume fails at
 //!   the disable, bioctl(8) shows "Normal shutdown" here and nothing on OpenBSD).
@@ -168,7 +168,7 @@ pub const fn nvme_cc_shn(v: u32) -> u32 {
 /// `NVME_CC_SHN_MASK`.
 pub const NVME_CC_SHN_MASK: u32 = nvme_cc_shn(0x3);
 /// `NVME_CC_SHN_R(_v)`: the field `NVME_CC_SHN` writes, read at bit 14 (the C shifts by
-/// 15; docs/OPENBSD_BUGS.md 339).
+/// 15; OPENBSD_BUGS 339).
 pub const fn nvme_cc_shn_r(v: u32) -> u32 {
     (v >> 14) & 0x3
 }
@@ -1142,7 +1142,7 @@ mod tests {
 
     #[test]
     fn the_shutdown_field_reads_back_where_it_is_written() {
-        // docs/OPENBSD_BUGS.md 339: the C's NVME_CC_SHN_R shifted by 15.
+        // OPENBSD_BUGS 339: the C's NVME_CC_SHN_R shifted by 15.
         for v in [
             NVME_CC_SHN_NONE,
             NVME_CC_SHN_NORMAL,

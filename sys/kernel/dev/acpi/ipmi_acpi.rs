@@ -55,7 +55,7 @@
 //! - An I/O space interface (`_CRS`'s first descriptor an I/O port) is a failed map on
 //!   arm64 (`ipmi_attach_common`'s `bus_space_map(..) failed` line and its stop), where the
 //!   C maps through acpi0's `sc_iot`, which arm64's `acpi_machdep.c` leaves NULL, and
-//!   crashes (`docs/OPENBSD_BUGS.md` 409). A memory one maps through acpi0's memory tag
+//!   crashes (`OPENBSD_BUGS` 409). A memory one maps through acpi0's memory tag
 //!   (arm64's [`acpi_bus_space_map`]).
 //!
 //! ## Redesign
@@ -125,7 +125,7 @@ pub fn ipmi_acpi_match(aa: &AcpiAttachArgs) -> i32 {
 
 /// `bus_space_map(iaa_iot or iaa_memt, addr, size, 0, &ioh)`: acpi0's memory tag maps
 /// physical addresses as they are; arm64's acpi0 has no I/O tag (`sc_iot` is NULL), so an
-/// I/O space interface maps nothing (`docs/OPENBSD_BUGS.md` 409).
+/// I/O space interface maps nothing (`OPENBSD_BUGS` 409).
 fn ipmi_acpi_map(iotype: u8, addr: u64, size: usize) -> Option<Mmio<Untyped>> {
     if iotype != b'm' {
         return None;

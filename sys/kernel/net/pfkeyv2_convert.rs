@@ -140,12 +140,12 @@
 //!   parser requires the addresses and the flow type of `SADB_X_ADDFLOW` and `SADB_X_DELFLOW`.
 //!   Here a missing piece answers `EINVAL` in the function too: no message's answer changes,
 //!   and it makes the function total over any parsed message. It does not replace the callers'
-//!   check, which also refuses a message with, say, only a flow type (`docs/OPENBSD_BUGS.md`
+//!   check, which also refuses a message with, say, only a flow type (`OPENBSD_BUGS`
 //!   row 489, withdrawn).
 //! - `import_address` (`:644-674`) copies `sa_len` bytes, up to 255 for a family-0 address of a
 //!   `SADB_X_SATYPE_TCPSIGNATURE` message, into a `union sockaddr_union` of 28: a heap overflow
 //!   of the TDB, which `export_address` (`:679-690`) then copies back out to the process, the
-//!   fields after the union included (`docs/OPENBSD_BUGS.md` row 490 has the layout and what
+//!   fields after the union included (`OPENBSD_BUGS` row 490 has the layout and what
 //!   leaks). Here the parser refuses such an address with `EINVAL` (the user's decision 60;
 //!   `Refusal::FamilyZeroSaLen`), so no address longer than the union reaches these two. Both
 //!   are bounded by the union all the same, as slices of its 28 bytes: every address the
@@ -153,7 +153,7 @@
 //! - `export_address` of an `sa_len` of 0 writes no byte past its 8-byte header, where the
 //!   C's `sa_family` store lands one byte into whatever follows (the next extension's length,
 //!   written over by it, or past the buffer in `pfkeyv2_expire`, whose last extension is an
-//!   address: `docs/OPENBSD_BUGS.md` row 495). Such an address is one never imported
+//!   address: `OPENBSD_BUGS` row 495). Such an address is one never imported
 //!   (a family-0 address of `sa_len` 0 leaves the TDB's zeroed union as it was), so the C
 //!   stores a 0 there and the reply's bytes are the same. The parser refuses an `sa_len`
 //!   from 1 to 8, but the C's store for an `sa_len` of 1 is kept all the same.
@@ -161,17 +161,17 @@
 //!   The parser accepts a name of 0 to 64 bytes with no NUL (`pfkeyv2_parsemessage.c:868-878`),
 //!   so its `strcmp` and `strlcpy` read on into the next extension or, after the last one,
 //!   past the message's block, and what they find there becomes the end of the tag's name,
-//!   which `SADB_GET` shows (`docs/OPENBSD_BUGS.md` row 631). Here the extension's bytes are
+//!   which `SADB_GET` shows (`OPENBSD_BUGS` row 631). Here the extension's bytes are
 //!   copied over a zeroed name: the same messages are accepted, a name with a NUL is the C's,
 //!   one without it ends with its extension, and so can be the name a pf rule's `tagged`
 //!   says, which the C's longer one is not.
 //! - `import_iface` (`:945-953`) sets `TDBF_IFACE` in `tdb_flags`, which `tdb_mtx` guards,
 //!   without that mutex: against pfsync(4), which clears its own flag under it from a softnet
-//!   task, one of the two changes can be lost (`docs/OPENBSD_BUGS.md` row 630). Here the flags
+//!   task, one of the two changes can be lost (`OPENBSD_BUGS` row 630). Here the flags
 //!   are only written through a `TdbGuard`, so it takes the mutex: one pair more than the C,
 //!   in an SA's `SADB_ADD` and `SADB_UPDATE` alone.
 //! - `import_tag` of an SA that has a tag gives that one's reference back ([`tdb_set_tag`]);
-//!   the C's `SADB_UPDATE` forgets it (`docs/OPENBSD_BUGS.md` row 632).
+//!   the C's `SADB_UPDATE` forgets it (`OPENBSD_BUGS` row 632).
 //! - `in6_embedscope`'s answer is ignored by `import_flow`, as the C's (`ENXIO` for a scope id
 //!   naming no interface leaves the address as the process sent it).
 //!
@@ -687,7 +687,7 @@ pub(crate) fn export_sa<S: ExtSink, W: Witness + ?Sized>(
 /// case for the last use, and no caller passes it.
 ///
 /// Parsed: the exact length (`pfkeyv2_parsemessage.c:444-454`). The values are the process's:
-/// a time longer than a timeout holds is the timeouts' to clamp (`docs/OPENBSD_BUGS.md` row
+/// a time longer than a timeout holds is the timeouts' to clamp (`OPENBSD_BUGS` row
 /// 583).
 pub(crate) fn import_lifetime(
     net: &mut NetWriter<'_>,

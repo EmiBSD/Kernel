@@ -82,7 +82,7 @@
 //! ## Deviations
 //! - An acquire whose timer has fired, or that key management looks at, survives the deletion of
 //!   its policy until they are done with it; the C gives a reference back that it does not have
-//!   and frees the record twice (`docs/OPENBSD_BUGS.md`, 620).
+//!   and frees the record twice (`OPENBSD_BUGS`, 620).
 //! - The sequence number of an acquire is stored under the mutex, in a record held meanwhile
 //!   (621), and two CPUs that miss the same SA at once ask for it once (626).
 //! - The SA a packet goes out through is read and referenced under `ipo_tdb_mtx` everywhere; the
@@ -790,7 +790,7 @@ fn bypassed(sl: IpsecLevel) -> bool {
 
 /// The end of `SADB_X_ADDFLOW` for a new flow (`pfkeyv2.c:1991-2007`): `ipo` enters the SPD of
 /// its routing domain, which owns it from here. `ENOMEM` without memory, which is the request's
-/// answer (docs/OPENBSD_BUGS.md row 791, decision 65: the C's is 0). `EEXIST` when the SPD has a
+/// answer (OPENBSD_BUGS row 791, decision 65: the C's is 0). `EEXIST` when the SPD has a
 /// policy of that flow and mask, which `SADB_X_ADDFLOW` never gets: it looks for one first, under
 /// the same exclusive net lock. `ipo` is dropped then.
 pub fn ipsec_policy_insert(
@@ -1778,7 +1778,7 @@ mod tests {
         let next = || letter(&lookup_of(&m, (INET, 20), IN, Some(&own), None));
         assert_eq!(next(), 'd', "SRC's SA is not SRC + 1's");
         assert_eq!(letter(&lookup(IN, Some(&own), None, None)), 'n');
-        // docs/OPENBSD_BUGS.md, 628: the same packet, while SRC's SA is cached.
+        // OPENBSD_BUGS, 628: the same packet, while SRC's SA is cached.
         assert!(same(cached(&ipo).as_ref(), &own));
         assert_eq!(next(), 'd');
         assert_eq!(acquired().len(), 1);
@@ -2268,7 +2268,7 @@ mod tests {
             change(net, &ipo, |n| n.ipo_type = IPSP_PERMIT);
             ipsec_policy_changed(net, &ipo);
         });
-        // docs/OPENBSD_BUGS.md, 625: in the clear from now on, though the SA is there.
+        // OPENBSD_BUGS, 625: in the clear from now on, though the SA is there.
         assert!(cached(&ipo).is_none());
         assert_eq!(letter(&lookup(OUT, None, None, None)), 'n');
         net(|net| {
@@ -2290,7 +2290,7 @@ mod tests {
             change(net, &ipo, |n| n.ipo_dst = su(PEER + 1));
             ipsec_policy_changed(net, &ipo);
         });
-        // docs/OPENBSD_BUGS.md, 625: the old gateway's SA is good no more.
+        // OPENBSD_BUGS, 625: the old gateway's SA is good no more.
         assert!(cached(&ipo).is_none());
         assert_eq!(letter(&lookup(IN, Some(&t), None, None)), 'd');
         assert_eq!(acquired()[0].gw, su(PEER + 1));

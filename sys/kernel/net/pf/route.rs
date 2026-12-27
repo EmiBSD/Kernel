@@ -70,7 +70,7 @@
 //!   the glue ([`OutTest`]).
 //! - A packet of an af-to state never comes here: `pf_test` forwards it itself (`case PF_AFRT`),
 //!   whatever the rule's `route-to` says. So the direction test of `reply-to` needs no look at the
-//!   packet's family (docs/OPENBSD_BUGS.md, 857, 864).
+//!   packet's family (OPENBSD_BUGS, 857, 864).
 
 use core::mem::size_of;
 use core::sync::atomic::Ordering;

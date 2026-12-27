@@ -97,13 +97,13 @@
 //! - A damaged directory of a file system mounted read-write is an `EIO` of the operation, and
 //!   the file system takes no more changes, where the C panics ("bad dir",
 //!   "ext2fs_dirbadentry"); one of a read-only file system is passed over (`ufs_dirbad`,
-//!   docs/OPENBSD_BUGS.md, row 1070).
+//!   OPENBSD_BUGS, row 1070).
 //! - `ext2fs_dirbadentry` takes the super-block its caller holds (the C's
 //!   `VTOI(dp)->i_e2fs`) and returns whether the entry is bad, once reported;
 //!   `ext2fs_dirempty` returns `bool`.
 //! - [`ext2fs_checkpath`] of a target in a cycle of `..` entries (a damaged or a crafted disk)
 //!   is `EINVAL` with a line on the console; the C walks for ever, with the kernel lock held
-//!   (docs/OPENBSD_BUGS.md, row 1019). A step of the walk that finds no directory is `ENOTDIR`
+//!   (OPENBSD_BUGS, row 1019). A step of the walk that finds no directory is `ENOTDIR`
 //!   and the C's line, as `ufs_checkpath`'s, not the C's `panic(9)`: a directory above is
 //!   unlocked while the walk sleeps for it, so another process can remove it and use its inode
 //!   for a file.
@@ -121,7 +121,7 @@
 //! - A path whose last component is `..`, to be removed or renamed, gets the parent with the
 //!   directory unlocked ([`lookup_parent`]), as every other lookup of `..` does; the C locks
 //!   the parent with the directory held, against the order of every other lookup
-//!   (docs/OPENBSD_BUGS.md, row 1032). When the caller wants both locked, whatever it will do
+//!   (OPENBSD_BUGS, row 1032). When the caller wants both locked, whatever it will do
 //!   with the name, neither is waited for with the other held
 //!   ([`lookup_relock`](crate::fs::lookup::lookup_relock)); the C waits for the directory with
 //!   the parent held, and a rename may have put the first above the second (row 1059).
@@ -943,7 +943,7 @@ pub fn ext2fs_direnter<G: ProcGlue>(
     let error = vop_bwrite::<G>(IoBuf::Token(bp));
     dp.set_flag(IN_CHANGE | IN_UPDATE);
     // The name is there, whatever the truncation answers: a directory that is longer than it
-    // needs to be is no error of the call (docs/OPENBSD_BUGS.md, row 1285).
+    // needs to be is no error of the call (OPENBSD_BUGS, row 1285).
     if error.is_ok() && dp.i_endoff.get() != 0 && (dp.i_endoff.get() as u64) < ext2fs_size(&dp) {
         let _ = ext2fs_truncate(&dp, Off::from(dp.i_endoff.get()), IO_SYNC, cnp.cn_cred);
     }

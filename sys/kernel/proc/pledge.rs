@@ -48,7 +48,7 @@
 //! under the "error" promise.
 //!
 //! ## Deviations
-//! - A bug of the C is fixed (`docs/OPENBSD_BUGS.md` 1000, the user's decision 71): a thread
+//! - A bug of the C is fixed (`OPENBSD_BUGS` 1000, the user's decision 71): a thread
 //!   asleep in a system call while a sibling makes the process's first `pledge(2)` has no copy
 //!   of the promises, and the C reads that as no promise at all: a narrow check that it meets
 //!   later in the call kills a process that keeps them. Here such a thread is held to the
@@ -2400,7 +2400,7 @@ pub(crate) mod tests {
         assert_eq!(takes(p), SIGABRT);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1361, fixed: a thread that broke its promises while a sibling had
+    /// `OPENBSD_BUGS` 1361, fixed: a thread that broke its promises while a sibling had
     /// the process stopped dies on its way out, though the sibling, which is there first, takes
     /// the process's `SIGABRT`. The C's goes back to its program.
     #[test]
@@ -2434,7 +2434,7 @@ pub(crate) mod tests {
         let _ = pledge_flock(p);
     }
 
-    /// `docs/OPENBSD_BUGS.md` 1000, fixed: a thread that entered its call before the process
+    /// `OPENBSD_BUGS` 1000, fixed: a thread that entered its call before the process
     /// had any promise is held to the process's by the checks that come later in it, to all of
     /// them and to nothing more.
     #[test]

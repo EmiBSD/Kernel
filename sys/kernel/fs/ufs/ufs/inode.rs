@@ -844,7 +844,7 @@ impl<G: ProcGlue> Inode<G> {
     /// `ip->i_din1 == NULL` (`ip->i_e2din == NULL` for ext2fs): the inode has no dinode yet.
     /// `ffs_vget` and `ext2fs_vget` set it ([`Inode::set_din`]) while the new inode is still
     /// locked, after its `bread`; an inode whose `bread` failed never gets one, and
-    /// `ufs_ihashget` gives such an inode back (docs/OPENBSD_BUGS.md, row 66).
+    /// `ufs_ihashget` gives such an inode back (OPENBSD_BUGS, row 66).
     pub fn din_is_null(&self) -> bool {
         !self.din.is_set()
     }
@@ -1187,7 +1187,7 @@ pub fn vtoi<G: ProcGlue>(vp: &Vnode<G>) -> InodeRef<G> {
 }
 
 /// Whether an inode of the mode `mode`, as the disk has it, can be of `size` bytes: what an
-/// `off_t` counts, and a `doff_t` for a directory (docs/OPENBSD_BUGS.md, row 1046). An inode
+/// `off_t` counts, and a `doff_t` for a directory (OPENBSD_BUGS, row 1046). An inode
 /// with no mode is free, whatever its size says.
 pub fn size_counts(mode: u32, size: u64) -> bool {
     let most = if mode & IFMT == IFDIR {

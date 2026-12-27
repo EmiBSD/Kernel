@@ -157,13 +157,13 @@
 //!   cluster's bytes mutably); `ENOBUFS` when none can be had, as for its other allocations.
 //!   The C's own writers check `M_READONLY` first (`m_pullup`, `m_cat`, `m_makespace`,
 //!   `m_pulldown`, ipsec's output); the software crypto driver does not, and relies on this
-//!   un-sharing (`kernel::crypto::cryptosoft`; `docs/OPENBSD_BUGS.md` row 493): `swcr_encdec`,
+//!   un-sharing (`kernel::crypto::cryptosoft`; `OPENBSD_BUGS` row 493): `swcr_encdec`,
 //!   for the first block it writes into a read-only mbuf (the rest is then ciphered in place),
 //!   `swcr_authenc`, for its blocks, `swcr_iv` and `swcr_inject`, for the IV and the
 //!   authentication tag, and `swcr_compdec`, for its result. `m_writable` is the same
 //!   un-sharing for a caller that writes an mbuf's data in place: IPsec's header strip and
 //!   AH's zeroing of the headers, whose C writes the cluster through `mtod`
-//!   (`docs/OPENBSD_BUGS.md` row 562).
+//!   (`OPENBSD_BUGS` row 562).
 //! - External storage of a driver's own (`MEXTADD` with a buffer and free function of its
 //!   own, `mextfree_register`): not implemented, no user in the tree (only clusters are
 //!   external storage); N7 adds it with its first driver (D-N6.1-2).
@@ -3004,7 +3004,7 @@ pub fn m_print_chain(
 
 /// `m_print_packet` (`DDB`): one line per packet of the list at `v` (or every chain, when
 /// `deep`). A chain that links back to itself says `chain loops`, where the C never ends
-/// (docs/OPENBSD_BUGS.md, row 1182).
+/// (OPENBSD_BUGS, row 1182).
 pub fn m_print_packet(
     p: &Peek<'_>,
     v: usize,

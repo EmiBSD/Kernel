@@ -61,7 +61,7 @@
 //!
 //! ## Deviations
 //! - Every operation clips its arguments to the screen with the C's `RASOPS_CLIPPING`
-//!   formulas, as rasops's generic ones (`docs/OPENBSD_BUGS.md` 84).
+//!   formulas, as rasops's generic ones (`OPENBSD_BUGS` 84).
 //! - [`copycols`] moves each word of the destination from the source's pixels the same
 //!   distance before it, the words walked right to left when the source lies before the
 //!   destination and overlaps it, left to right otherwise. The C's right-to-left copy takes

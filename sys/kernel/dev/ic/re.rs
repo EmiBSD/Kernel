@@ -95,7 +95,7 @@
 //!   the chain (`in4_cksum`) and writes them back with `m_copyback`, what `in_cksum` and
 //!   `in_delayed_cksum` do on the C's `mh`.
 //! - `re_init`'s ID register writes read the address through an 8-byte zeroed copy (the
-//!   C's union reads two bytes past the address; docs/OPENBSD_BUGS.md, row 356).
+//!   C's union reads two bytes past the address; OPENBSD_BUGS, row 356).
 //! - `re_newbuf` unloads the cluster's map before freeing it when the descriptor is still
 //!   the chip's (the C frees the mbuf and leaves the map loaded; row 357): the map
 //!   owns the cluster, so the unload is what hands it back.

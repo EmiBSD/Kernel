@@ -48,7 +48,7 @@
 //!
 //! ## Deviations
 //! - `uwacom_enable` undoes `hidms_enable` when `uhidev_open` fails (a slip of the C, fixed
-//!   since 2026-12-10, docs/OPENBSD_BUGS.md row 5, as `ums_enable`'s row 3): the failed open
+//!   since 2026-12-10, OPENBSD_BUGS row 5, as `ums_enable`'s row 3): the failed open
 //!   returns its error unchanged and leaves the tablet disabled, where the C answered `EBUSY`
 //!   to every later open. The success path and `uwacom_disable` are the C's.
 //! - `uwacom_enable` and `uwacom_ioctl` answer `Result`s (`Ok(false)` where the C's ioctl

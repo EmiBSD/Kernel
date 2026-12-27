@@ -100,14 +100,14 @@
 //! ## Deviations
 //! - The block of metadata is read whole (`bread_whole`) or is an `EIO`: the C reads past the
 //!   short buffer that the disk's end, or another use of the block's address, leaves it
-//!   (docs/OPENBSD_BUGS.md, row 1046).
+//!   (OPENBSD_BUGS, row 1046).
 //! - A truncation ends at the first block that cannot be freed, as `ffs_truncate` does
 //!   ([`Truncated`], row 1070).
 //! - A file system found damaged still has its changed inodes written, and its unlinked files
 //!   freed (`Mount::takes_updates`), but no time of a read (row 1070).
 //! - `ext2fs_inactive` also reclaims an inode with no mode, one that the disk has free though a
 //!   directory names it, as `ufs_inactive` does: the C keeps it, and the next lookup looks for
-//!   it again for ever (docs/OPENBSD_BUGS.md, row 1071).
+//!   it again for ever (OPENBSD_BUGS, row 1071).
 //! - The dinode goes to its block through `e2fs_isave` over the buffer's bytes at the
 //!   inode's offset; the block pointers in an indirect block are read and written at their
 //!   index in the bytes, little-endian (`letoh32`). `ext2fs_indirtrunc`'s copy of the block
@@ -840,7 +840,7 @@ mod tests {
 
     #[test]
     fn an_inode_is_written_in_its_whole_block() {
-        // docs/OPENBSD_BUGS.md, 1046: the block came to the cache a disk block at a time.
+        // OPENBSD_BUGS, 1046: the block came to the cache a disk block at a time.
         let (_g, _p) = attach(newfs::image(false));
         let mp = mount(0);
         let vp = vget(mp, 13).unwrap();

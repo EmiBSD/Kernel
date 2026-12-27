@@ -105,7 +105,7 @@
 //!   backwards, where the C moves a `char *` inside the buffer (LZ's).
 //! - A `..` found for a caller that wants the directory locked too: neither vnode is waited for
 //!   with the other held ([`lookup_relock`]). The C waits for the directory with the parent held,
-//!   and a rename may have put the first above the second (docs/OPENBSD_BUGS.md, row 1059).
+//!   and a rename may have put the first above the second (OPENBSD_BUGS, row 1059).
 //!
 //! ## Redesign
 //! - The cache is locked, which the C's "TODO: namecache access should really be locked"

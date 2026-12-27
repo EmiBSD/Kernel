@@ -1927,7 +1927,7 @@ mod tests {
 
     #[test]
     fn a_disc_that_lost_its_end_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1076: the block that the end cuts comes back short.
+        // OPENBSD_BUGS, 1076: the block that the end cuts comes back short.
         let files: &[&[u8]] = &[
             b"/m10c-udf.txt",
             b"/emb.txt",
@@ -1941,7 +1941,7 @@ mod tests {
 
     #[test]
     fn a_read_ends_where_the_device_does() {
-        // docs/OPENBSD_BUGS.md, 1076: `/m10c-udf.txt` in two extents, at lb 14 and at lb 18.
+        // OPENBSD_BUGS, 1076: `/m10c-udf.txt` in two extents, at lb 14 and at lb 18.
         let data = testffs::pattern(3 * B + 700, 9);
         let mut img = mkudf::image();
         let mut ads = short_ad(2 * B as u32, 14).to_vec();
@@ -1964,7 +1964,7 @@ mod tests {
 
     #[test]
     fn a_directory_that_the_device_s_end_cuts_is_an_error() {
-        // docs/OPENBSD_BUGS.md, 1076: `/sub`'s three extents, at lb 8, 10 and 12.
+        // OPENBSD_BUGS, 1076: `/sub`'s three extents, at lb 8, 10 and 12.
         let d = mkudf::image().0;
         let (_g, p) = attach(d.clone());
         let mp = mount_root(p, 0);

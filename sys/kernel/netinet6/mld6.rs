@@ -124,7 +124,7 @@
 //! - `mld6_input` clears and sets `mld_addr`'s embedded scope in a copy of the header, not in
 //!   the packet (which it frees at the end anyway; LZ's).
 //! - A Done names the group that is left (RFC 2710, section 4); the C puts the address it
-//!   sends the Done to there, the all-routers group (docs/OPENBSD_BUGS.md, row 1090).
+//!   sends the Done to there, the all-routers group (OPENBSD_BUGS, row 1090).
 //!
 //! ## Redesign
 //! - `ip6_opts` (`static struct ip6_pktopts` pointing at `hbh_buf`, which `mld6_init`
@@ -703,7 +703,7 @@ mod tests {
         ICMP6COUNTERS.read()[Icmp6statCounters::Icp6sTooshort as usize]
     }
 
-    /// RFC 2710, section 4 (docs/OPENBSD_BUGS.md, row 1090): a report goes to the group it
+    /// RFC 2710, section 4 (OPENBSD_BUGS, row 1090): a report goes to the group it
     /// names, a Done to the all-routers group, and it names the group that is left, without
     /// the zone this kernel keeps in the address.
     #[test]
@@ -1006,7 +1006,7 @@ mod tests {
         let _g = setup();
         let (ifp, d) = mld_if();
         // We reported last: a Done to the all-routers group, which names the group that is left
-        // (docs/OPENBSD_BUGS.md, row 1090).
+        // (OPENBSD_BUGS, row 1090).
         let in6m = join(ifp, G);
         let _ = d.sent();
         leave(in6m);

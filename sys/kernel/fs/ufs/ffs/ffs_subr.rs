@@ -57,7 +57,7 @@
 //!
 //! ## Deviations
 //! - `ffs_bufatoff` answers `EIO` for a block that the disk's end cuts before the last byte of
-//!   the file in it: the C reads past the short buffer (docs/OPENBSD_BUGS.md, row 1046).
+//!   the file in it: the C reads past the short buffer (OPENBSD_BUGS, row 1046).
 //! - The userland prototypes (`!_KERNEL`) are left out.
 //! - The maps are byte slices (`u_char *cp` in C); `ffs_fragacct`'s `fraglist` is the
 //!   cylinder group's `cg_frsum`, reached through its [`CgView`].

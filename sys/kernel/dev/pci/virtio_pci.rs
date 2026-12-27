@@ -58,7 +58,7 @@
 //! - `virtio_pci_find_cap` follows `cap_next` only through vendor-specific capabilities, at
 //!   most 48 steps, and ends at an offset below 0x40 or not a multiple of 4; the C reads any
 //!   capability after the first as a virtio one and never ends on a cycle
-//!   (docs/OPENBSD_BUGS.md, row 363).
+//!   (OPENBSD_BUGS, row 363).
 //! - A capability whose `bar` is 6 or more fails the attach (`EIO`, as LZ), where the C
 //!   indexes its arrays with it (row 364); each region (common, notify, ISR, device) is
 //!   checked once against the BAR mapped and the least its registers need, the common one

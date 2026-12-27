@@ -70,30 +70,30 @@
 //!   `pf_src_connlimit` inserts one under the state lock alone, while `PF_LOCK`'s holder
 //!   changes the tree. A lookup pays one shared pair the C does not.
 //! - What several softnets count at once counts exactly, by `fetch_add` (the user's decision
-//!   of 2026-11-25; `docs/OPENBSD_BUGS.md` 55): a table's and an entry's packets and bytes, the
+//!   of 2026-11-25; `OPENBSD_BUGS` 55): a table's and an entry's packets and bytes, the
 //!   entries, those of a cost.
 //! - An entry's counter block, once installed, stays with its entry: `pfr_clstats_kentries`
 //!   zeroes it where the C frees it under its readers. A flag in the block says whether
 //!   something was counted since, so a cleared entry still answers `PFR_FB_NOCOUNT` and no
 //!   states; `vmstat -m` shows the block still out of `pfrkcounters`. Of two CPUs that count a
 //!   new entry at once one installs its block and the other gives its own back
-//!   (`docs/OPENBSD_BUGS.md` 473: the C leaks it).
+//!   (`OPENBSD_BUGS` 473: the C leaks it).
 //! - A packet of a translated state is counted by the address, before the translation or after it,
-//!   that the rule asked the table for ([`pfr_update_stats`]; `docs/OPENBSD_BUGS.md` 866).
+//!   that the rule asked the table for ([`pfr_update_stats`]; `OPENBSD_BUGS` 866).
 //! - The three entry pools have items of one size, the largest (`vmstat -m`).
 //! - `pf_pool_limits[PF_LIMIT_TABLE_ENTRIES]` names the first of the three, the plain entries',
 //!   alone, as the C's `(struct pool *)&pfr_kentry_pl` does: route and cost entries have no
-//!   limit (kept: decision 5b-D4, `docs/OPENBSD_BUGS.md` 504).
-//! - An entry that cannot be put in its tree is freed (the C leaks it, `docs/OPENBSD_BUGS.md` 506).
+//!   limit (kept: decision 5b-D4, `OPENBSD_BUGS` 504).
+//! - An entry that cannot be put in its tree is freed (the C leaks it, `OPENBSD_BUGS` 506).
 //! - An entry knows whether only source limiters have named its address, for them to take it out
-//!   with their last source (decisions 68 and 69, `docs/OPENBSD_BUGS.md` 830, 839), whatever mark
+//!   with their last source (decisions 68 and 69, `OPENBSD_BUGS` 830, 839), whatever mark
 //!   a request left on it: the C's `pfr_remove_kentry` leaves a marked entry in the table (510).
 //! - `pfr_pool_get` ends the search of a block at the last address there is: in the C a table
 //!   of `0/0` with smaller entries that cover everything makes it go round for ever, with
-//!   `PF_LOCK` held (`docs/OPENBSD_BUGS.md` 512).
+//!   `PF_LOCK` held (`OPENBSD_BUGS` 512).
 //! - `pfr_pool_get` leaves `curweight`, the weight whose turn it is, to `round-robin` in
 //!   `pf_lb`, and says when it went past the table's last entry; the C lowers it at every look
-//!   at the first entry (decision 69, `docs/OPENBSD_BUGS.md` 771).
+//!   at the first entry (decision 69, `OPENBSD_BUGS` 771).
 //!   `pfrkt_gcdweight` counts an entry without a weight, which is of 1, also when it was there
 //!   before the first with one; the C leaves it out, and it gets no connection.
 //!
@@ -106,7 +106,7 @@
 //!   queue's own, so an entry is on a queue, in a tree, or both, as in the C, and none is freed
 //!   while something names it. An element already queued is not queued again: the C's
 //!   `SLIST_INSERT_HEAD` of it makes the list a ring whose walk never ends
-//!   (`docs/OPENBSD_BUGS.md` 509).
+//!   (`OPENBSD_BUGS` 509).
 //! - An address from userland is a [`PfrValidAddr`], which only [`pfr_validate_addr`] makes and
 //!   the only thing [`pfr_create_kentry`] and [`pfr_lookup_addr`] take: the C's
 //!   `panic("unknown pfra_type")` is the type.
@@ -1007,7 +1007,7 @@ pub(super) fn pfr_destroy_ktable(w: &mut PfWrite, kt: &PfrKtable, flushaddr: boo
 
 /// `pfr_ktable_winfo_update`: the greatest and the common weight of a table with entries of a
 /// cost, `ke` counted in. Also before the first of a cost is there: the C forgets the weight of
-/// those, 1 (`docs/OPENBSD_BUGS.md` 771).
+/// those, 1 (`OPENBSD_BUGS` 771).
 pub(super) fn pfr_ktable_winfo_update(kt: &PfrKtable, ke: &PfrKentry) {
     let weight = ke.weight().unwrap_or(1);
     let gcd = match kt.pfrkt_gcdweight.get() {
@@ -1080,7 +1080,7 @@ fn insert_kentry(
 
 /// `pfr_remove_kentry`, for its one caller, the source limiters: the address `a` of `af` with a
 /// prefix of `net` bits out of `kt`, when only they have named it (decision 69,
-/// `docs/OPENBSD_BUGS.md` 830, 839). The mark that a request left on it does not keep it, as it
+/// `OPENBSD_BUGS` 830, 839). The mark that a request left on it does not keep it, as it
 /// does in the C (510).
 pub(crate) fn pfr_remove_limiter_kentry(
     w: &mut PfWrite,
@@ -1630,7 +1630,7 @@ mod tests {
         assert_eq!(del_tables(&[table("n", "", 0)]), Ok(1));
     }
 
-    /// `docs/OPENBSD_BUGS.md` 512: the block of every address, all of it in smaller ones, ends
+    /// `OPENBSD_BUGS` 512: the block of every address, all of it in smaller ones, ends
     /// where the address wraps to 0; the C goes round for ever with `PF_LOCK` held.
     #[test]
     fn a_block_of_every_address_ends() {

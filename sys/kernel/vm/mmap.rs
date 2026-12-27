@@ -73,12 +73,12 @@
 //!   anonymous mapping as in the C, and block devices go through `uvn_attach` as in the C
 //!   (LZ's).
 //! - A shared anonymous mapping counts against RLIMIT_DATA from `mmap(2)` on, `PROT_NONE` or
-//!   not: the C checks its size each time and never adds it (docs/OPENBSD_BUGS.md row 1007;
+//!   not: the C checks its size each time and never adds it (OPENBSD_BUGS row 1007;
 //!   `super::map`'s `vm_dused`).
 //! - A soft RLIMIT_MEMLOCK of 0 lets `uvm_mmaplock` wire nothing (`ENOMEM`), as `mlock(2)`:
-//!   the C takes that 0 for no limit there (`uvm_mmap.c:957`; docs/OPENBSD_BUGS.md row 1035).
+//!   the C takes that 0 for no limit there (`uvm_mmap.c:957`; OPENBSD_BUGS row 1035).
 //! - `msync(2)` of a range that is not all mapped answers `ENOMEM`, as its manual and POSIX say;
-//!   the C's is `uvm_map_clean`'s `EFAULT` (`uvm_mmap.c:486`; docs/OPENBSD_BUGS.md row 1092),
+//!   the C's is `uvm_map_clean`'s `EFAULT` (`uvm_mmap.c:486`; OPENBSD_BUGS row 1092),
 //!   which `madvise(2)` still answers.
 //! - `pmap_wired_count` exists on both machines, so the `suser` branches of `mlock(2)` and
 //!   friends are not compiled, as in the C.

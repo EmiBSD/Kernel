@@ -115,24 +115,24 @@
 //!   ([`VnodeOps::mount_id`]); `uvm_vnp_uncache` returns `bool`.
 //! - A page that a raw transfer may have written to while it was on its way to the file stays
 //!   dirty (`VmPage::writeback_begins`, `VmPage::writeback_ends`); the C takes it for clean
-//!   (docs/OPENBSD_BUGS.md row 1057).
+//!   (OPENBSD_BUGS row 1057).
 //! - `UVM_PAGE_OWN` is not configured; the `DEBUG` printfs are compiled out as in C.
 //! - A thread that holds a vnode lock across a user copy (`fs::vnops::CopyBackout`) never
 //!   waits here: a get with `PGO_NOWAIT`, which only its faults pass, answers
 //!   `VM_PAGER_AGAIN` for a page another thread has busy and for an object whose I/O is being
 //!   waited for (`UVM_VNODE_IOSYNC`). The C sleeps on both (uvm_vnode.c:1047, :1154): the page
 //!   may be msync(2)'s, on its way to a vnode whose lock is held by a third thread that wants
-//!   this one's (row 1028 of docs/OPENBSD_BUGS.md). Nor does it read a page that a process
+//!   this one's (row 1028 of OPENBSD_BUGS). Nor does it read a page that a process
 //!   serves (FUSE, NFS): `VM_PAGER_SERVED`, before anything is allocated (row 1080).
 //! - A get that finds no free page waits for one with the object's lock let go of, as the
 //!   aobj's does, and looks for the page again; the C's sleeps with the lock held
-//!   (uvm_vnode.c:1031-1035; row 1081 of docs/OPENBSD_BUGS.md). With `PGO_NOWAIT` it answers
+//!   (uvm_vnode.c:1031-1035; row 1081 of OPENBSD_BUGS). With `PGO_NOWAIT` it answers
 //!   `VM_PAGER_AGAIN`, as for a busy page: the pages there are may be dirty ones of the vnode
 //!   that the caller holds locked, which the page daemon cannot write until it lets go.
 //! - A put does not wait for the vnode's lock with its pages busy. The C's does
 //!   (uvm_vnode.c:705, :1226), while ftruncate(2) of the same file holds that lock and waits
 //!   for those pages (:672): a process that truncates a file while another msync(2)s it hangs
-//!   both for ever (row 1050 of docs/OPENBSD_BUGS.md). [`uvn_flush`] asks for the lock with
+//!   both for ever (row 1050 of OPENBSD_BUGS). [`uvn_flush`] asks for the lock with
 //!   `PGO_NOWAIT`; when it is another's the pages are let go, dirty as they were, and the
 //!   flush waits for the lock holding nothing (`VnodeHold`) and, with it, looks at the same
 //!   offset again: the page may be gone by then, or past the file's end. The lock is kept for
@@ -162,7 +162,7 @@
 //!   in the file. A write of the recycling's that fails is reported by it on the console, as in
 //!   the C, not by this flush. The C asserts there, or without `DIAGNOSTIC` puts the page again
 //!   for ever with the object locked, which the recycling waits for (uvm_vnode.c:723-727; row
-//!   1062 of docs/OPENBSD_BUGS.md).
+//!   1062 of OPENBSD_BUGS).
 //! - A get of an object that [`uvm_vnp_terminate`] is emptying (`umount -f` of a file still
 //!   mapped) answers `VM_PAGER_AGAIN` and is made again when that is over; the C's reads the
 //!   vnode without its lock, on the word of `UVM_VNODE_VNISLOCKED`, which is the terminating
@@ -170,14 +170,14 @@
 //!   `UVM_VNODE_IOSYNC` and sleeps until the pages are gone (uvm_vnode.c:474-497): a fault
 //!   that brought a page in behind the flush does not free it, so the unmount sleeps for ever,
 //!   or, when that page's read failed, leaves the flag set, and the next fault sleeps for ever
-//!   with its page busy (row 1063 of docs/OPENBSD_BUGS.md).
+//!   with its page busy (row 1063 of OPENBSD_BUGS).
 //! - What a flush may do because the object is being taken down (write with no lock asked for,
 //!   drop a page that cannot be written) it is told by its caller (`PGO_VNLOCKED`, `PGO_LAST`).
 //!   The C reads it from the object (`UVM_VNODE_DYING`, `UVM_VNODE_VNISLOCKED`;
 //!   uvm_vnode.c:885, :1178), where it is true for everybody: an msync(2), a sync(2) or the
 //!   page daemon that is in the middle of its own puts when `umount -f` or revoke(2) gets there
 //!   goes on without the vnode's lock, beside the unmount's own writes to the same inode (row
-//!   1096 of docs/OPENBSD_BUGS.md). Here it finds the vnode being recycled, and waits for that.
+//!   1096 of OPENBSD_BUGS). Here it finds the vnode being recycled, and waits for that.
 //! - A write that ends before all of it is written has failed. The C asks only whether anything
 //!   was, and takes the rest for clean: past the writer's `RLIMIT_FSIZE`, which cuts the write
 //!   of a cluster in the middle (`vn_fsizechk`), it is lost without a word (uvm_vnode.c:1255;
@@ -187,7 +187,7 @@
 //!   page daemon or the next sync(2) writes it when the file system can ([`uvm_vnp_sync`] keeps
 //!   the object on its list). The C takes every page of a put for clean whatever came of it,
 //!   and answers `TRUE`: the data is lost without a word (uvm_vnode.c:760-769, :796; row 1065
-//!   of docs/OPENBSD_BUGS.md). One page fails the put of its whole cluster, so the pages of one
+//!   of OPENBSD_BUGS). One page fails the put of its whole cluster, so the pages of one
 //!   that failed are written one by one; the flush says that it failed though each of them is
 //!   written then, since NFS tells of a write that its server refused at the next one, whatever
 //!   that is of, and once. Only at the object's end ([`uvn_detach`] of one that
@@ -228,7 +228,7 @@
 //!   owner, so it is `panic(9)`; the C releases the lock whatever holds it. No kernel code
 //!   copies to or from a process with such a holding, as `hal::user` asserts in every copy
 //!   under `diagnostic`: what is copied is copied in before the lock and out after it.
-//! - A flush costs the pages its range has, not the range's length (docs/OPENBSD_BUGS.md, row
+//! - A flush costs the pages its range has, not the range's length (OPENBSD_BUGS, row
 //!   999; the redesign below).
 //!
 //! ## Redesign
@@ -271,7 +271,7 @@
 //! - [`uvn_flush`] walks the pages the object has in the range, in the order of their offsets
 //!   (`vm::page`'s `uvm_page_first`, one search, then `uvm_page_next`), and searches again,
 //!   from the next offset, after what lets go of the object's lock (a page written out, a
-//!   wait on a busy one) (docs/OPENBSD_BUGS.md, row 999). The C looks up every page offset of
+//!   wait on a busy one) (OPENBSD_BUGS, row 999). The C looks up every page offset of
 //!   the range, twice with `PGO_CLEANIT` and the second time under the page queues' mutex:
 //!   the length of a file with nothing resident, which its owner chooses. The pages visited,
 //!   their order and what is done to each are the C's.
@@ -1339,7 +1339,7 @@ fn is_the_writers(e: Errno) -> bool {
 
 /// Not the C's: frees `pages` of `uvn`, dirty and not busy, which could not be written, and
 /// with them what was stored in them. For the page daemon, when such pages take more memory
-/// than there is to spare (`vm::pdaemon`, row 1086 of docs/OPENBSD_BUGS.md); the pages freed.
+/// than there is to spare (`vm::pdaemon`, row 1086 of OPENBSD_BUGS); the pages freed.
 ///
 /// Who has the file mapped hears of it: the file is not what they left there, so from now on,
 /// until the last mapping goes, a page that is not in memory cannot be had (the fault's `EIO`,

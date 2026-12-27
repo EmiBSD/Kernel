@@ -27,7 +27,7 @@ pledge(2) with "dpath" on both, and gets EOPNOTSUPP here"""
 step = "syscalls/pledge#6"
 cmd = "difftest syscalls pledgeold 2>&1"
 reason = """a bug of OpenBSD's pledge(2), fixed here (decision 71, the user, 2026-12-23; \
-docs/OPENBSD_BUGS.md, row 1000): a thread asleep in recvmsg(2) when its process pledges for the \
+OPENBSD_BUGS, row 1000): a thread asleep in recvmsg(2) when its process pledges for the \
 first time is held to the promises of the process, "error" among them, where OpenBSD holds it to \
 none and kills the process. The three cases ("stdio rpath sendfd recvfd", that with "error", and \
 "stdio rpath sendfd error") were seen to die of signal 6 on OpenBSD 8.0, and to live here"""
@@ -42,14 +42,14 @@ docs/ARCHITECTURE.md, deviations, "The system's identity"; sys/kernel/base/vers.
 step = "syscalls/coreids#3"
 cmd = "difftest syscalls crashids"
 reason = """a bug of OpenBSD's coredump, fixed here (decision 69, the user, 2026-12-23; \
-docs/OPENBSD_BUGS.md, row 806): the first note of a core under /var/crash names the process's \
+OPENBSD_BUGS, row 806): the first note of a core under /var/crash names the process's \
 effective ids, where OpenBSD's says 0, root's, which the thread was made first"""
 
 [[difference]]
 step = "syscalls/coreids#4"
 cmd = "difftest syscalls realcore"
 reason = """a bug of OpenBSD's coredump, fixed here (decision 69, the user, 2026-12-23; \
-docs/OPENBSD_BUGS.md, row 807): a process that is root by its effective id alone, under \
+OPENBSD_BUGS, row 807): a process that is root by its effective id alone, under \
 kern.nosuidcoredump 0, leaves its core as its real user's file, where OpenBSD leaves an empty \
 file of root's and no core"""
 
@@ -57,7 +57,7 @@ file of root's and no core"""
 step = "pf/syntax#26"
 cmd = "pfctl -sr -vv | grep -c 'to 64:ff9b::/96 af-to inet from (vio0:1) round-robin$'"
 reason = """a bug of OpenBSD's pf, fixed here (the main session, 2026-12-23, under the user's \
-mandate to take the recommended decisions; docs/OPENBSD_BUGS.md, row 952): the pool of an af-to rule is set up in the family that it \
+mandate to take the recommended decisions; OPENBSD_BUGS, row 952): the pool of an af-to rule is set up in the family that it \
 translates to, so the one line of that rule in `pfctl -sr -vv` says (vio0:1), vio0's one IPv4 \
 address, and is counted, 1; OpenBSD sets the pool up in the family that the rule matches, \
 finds no address there and prints (vio0:*), 0"""
@@ -74,7 +74,7 @@ their order are the step before's, which is equal"""
 step = "ipsec/flows#2"
 cmd = "grep -c '^DELFLOW /16: 0$' /tmp/dt.fl"
 reason = """a bug of OpenBSD's PF_KEY, fixed here (decision 65, the user; \
-docs/OPENBSD_BUGS.md, row 791): of two flows of one address and two masks, DELFLOW finds the \
+OPENBSD_BUGS, row 791): of two flows of one address and two masks, DELFLOW finds the \
 one with the shorter mask, so difftest's line is `DELFLOW /16: 0`, counted 1; OpenBSD answers \
 ESRCH, `DELFLOW /16: ESRCH`, 0"""
 
@@ -82,6 +82,6 @@ ESRCH, `DELFLOW /16: ESRCH`, 0"""
 step = "ipsec/flows#3"
 cmd = "grep -c '^SPD dump one byte short: ENOMEM, past the end untouched$' /tmp/dt.fl"
 reason = """a bug of OpenBSD's PF_KEY, fixed here (decision 65, the user; \
-docs/OPENBSD_BUGS.md, row 790): the dump of the flows into a buffer one byte short answers \
+OPENBSD_BUGS, row 790): the dump of the flows into a buffer one byte short answers \
 ENOMEM and writes nothing past its end, counted 1; OpenBSD answers 0 and writes past the end, \
 `SPD dump one byte short: 0, past the end written`, 0"""

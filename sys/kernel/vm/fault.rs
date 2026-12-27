@@ -157,7 +157,7 @@
 //! - The C's fault, when the pager answers `VM_PAGER_AGAIN` (the file's vnode lock is
 //!   another's), pauses 5 ms and tries again for ever. A thread that came here from a copy
 //!   made under a vnode lock keeps that lock all the while, so two of them on crossed files
-//!   wait for each other for ever, and neither can be killed (docs/OPENBSD_BUGS.md, row
+//!   wait for each other for ever, and neither can be killed (OPENBSD_BUGS, row
 //!   1004). [`uvm_fault_with`] takes [`FaultWait::BackOut`] for such a thread: the fault ends
 //!   with [`FaultError::WouldWait`], holding nothing, and the caller asks again a number of
 //!   times, as the C's, and then drops its lock before it waits
@@ -166,11 +166,11 @@
 //! - The same fault does not wait for a map that is busy for another thread of its process
 //!   either ([`FaultMap::lock_idle`]): msync(2) and mlock(2) keep it so while they wait for a
 //!   file's vnode lock, which may be the caller's. The C sleeps there, for the first write to a
-//!   private page (uvm_fault.c:730-738) and in `uvm_grow` (docs/OPENBSD_BUGS.md, row 1064).
+//!   private page (uvm_fault.c:730-738) and in `uvm_grow` (OPENBSD_BUGS, row 1064).
 //!
 //!   Nor does it read a page of a file that a process serves, a FUSE daemon or an NFS server
 //!   (which may be of this machine): the process may need the file whose lock the copy's thread
-//!   holds, and in the C the two wait for each other for ever (docs/OPENBSD_BUGS.md, row 1080).
+//!   holds, and in the C the two wait for each other for ever (OPENBSD_BUGS, row 1080).
 //!   It ends at once with [`FaultError::Served`], since asking again would change nothing.
 //!
 //!   What such a fault still sleeps for. First, for the read of a file of any other kind
@@ -191,11 +191,11 @@
 //! - A page counts one wiring for a wired entry, on the page the entry maps, however often
 //!   it faults ([`Wiring`], [`uvm_fault_pagewire`]). The C wires the page again at every
 //!   fault, and a copy-on-write leaves the old page wired, while unwiring takes one off what
-//!   is mapped: a file's page stayed wired for ever (docs/OPENBSD_BUGS.md row 1051, decision
+//!   is mapped: a file's page stayed wired for ever (OPENBSD_BUGS row 1051, decision
 //!   72). While `uvm_map_pageable` is still faulting an entry in, another thread's fault on it
 //!   is an ordinary one ([`FaultMapGuard::wiring`]); and [`uvm_fault_unwire_locked`] passes a
 //!   page nobody has wired, which it meets when a sharer replaced one that was
-//!   (docs/OPENBSD_BUGS.md row 1053). When a sharer does that while `uvm_map_pageable` is at
+//!   (OPENBSD_BUGS row 1053). When a sharer does that while `uvm_map_pageable` is at
 //!   work, that function wires the pages that took their place at its end
 //!   ([`uvm_fault_wire_replaced`], row 1056).
 //!
@@ -2609,7 +2609,7 @@ where
 
 /// Wires the pages that the locked entries of `[start, end)` map and nobody has wired, once
 /// each: those that another thread's fault mapped while `uvm_map_pageable` was at work, in the
-/// place of a page it had wired already (docs/OPENBSD_BUGS.md row 1056). The map is locked for
+/// place of a page it had wired already (OPENBSD_BUGS row 1056). The map is locked for
 /// writing, `guard`.
 pub(super) fn uvm_fault_wire_replaced<G>(guard: &G, start: usize, end: usize)
 where

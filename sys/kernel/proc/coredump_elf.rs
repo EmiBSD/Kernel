@@ -145,7 +145,7 @@
 //! ```
 //!
 //! ## Deviations
-//! - Each thread's floating-point registers are its own (docs/OPENBSD_BUGS.md, row 802;
+//! - Each thread's floating-point registers are its own (OPENBSD_BUGS, row 802;
 //!   decision 66): the C saves the running CPU's into every other thread first.
 //! - A process without auxiliary vectors (none since its last exec) has no note of them and no
 //!   room for one: the C counts it, so that every later offset is wrong (row 804).

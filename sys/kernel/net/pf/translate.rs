@@ -65,12 +65,12 @@
 //!   and the segment's length with them. The C adds 2 to the length for the SACK-permitted
 //!   option and writes `th_off = tlen >> 2` (`pf.c:3658-3661, 3727`): the header of the SYN
 //!   pf rebuilds from a cookie (`pf_syncookies.c:370`, its one caller with `sack`) ends
-//!   before the option, whose two bytes become data of the SYN (`docs/OPENBSD_BUGS.md` 498,
+//!   before the option, whose two bytes become data of the SYN (`OPENBSD_BUGS` 498,
 //!   decision 61). Latent there: no cookie of its own asks for the option, and that SYN is only
 //!   judged, never sent.
 //! - `pf_build_tcp` gives an IPv6 segment the hop limit its caller asks for, as an IPv4 one its
 //!   time to live. The C sends every IPv6 one with `IPV6_DEFHLIM` (`pf.c:3716`), so that
-//!   pf.conf(5)'s `return-rst (ttl N)` is lost (`docs/OPENBSD_BUGS.md` 939). Fixed: a peer
+//!   pf.conf(5)'s `return-rst (ttl N)` is lost (`OPENBSD_BUGS` 939). Fixed: a peer
 //!   sees it.
 //! - `pf_translate_af` and `pf_change_icmp_af` fail when the new header cannot be written for
 //!   want of an mbuf, and `pf_translate_af` also when the protocol header cannot be copied
@@ -78,7 +78,7 @@
 //!   new network header, which its checksum refutes.
 //! - `pf_translate_af` leaves the packet's own length in `tot_len`. The C adds the `u_int`
 //!   `hlen - ohlen` to a `u_int64_t` (`pf.c:3223`), 2^32 too much when the new header is the
-//!   shorter (`docs/OPENBSD_BUGS.md` 550); nothing reads the length after it.
+//!   shorter (`OPENBSD_BUGS` 550); nothing reads the length after it.
 //! - `pf_icmp_mapping` of a family that is neither is a `panic(9)`; the C answers with what
 //!   its caller left in the out parameters (no caller passes one).
 //! - `pf_send_icmp` frees the copy of a packet of a family that is neither; the C leaks it (no
@@ -1655,7 +1655,7 @@ mod tests {
             }
         }
         // The time to live the caller asks for, above the default too, or the system's; and no
-        // rule given (`docs/OPENBSD_BUGS.md` 939).
+        // rule given (`OPENBSD_BUGS` 939).
         let ip4 = IP_DEFTTL.load(Ordering::Relaxed) as u8;
         for (af, at, default) in [(AF_INET, 8, ip4), (AF_INET6, 7, IPV6_DEFHLIM)] {
             for (ttl, want) in [(0, default), (1, 1), (33, 33), (255, 255)] {

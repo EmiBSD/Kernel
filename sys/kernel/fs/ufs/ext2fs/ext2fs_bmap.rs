@@ -73,7 +73,7 @@
 //!
 //! ## Deviations
 //! - An indirect block that the disk's end cuts is an `EIO`, where the C reads its pointers past
-//!   the buffer (docs/OPENBSD_BUGS.md, row 1046).
+//!   the buffer (OPENBSD_BUGS, row 1046).
 //! - `ext4_bmapext` and `ext2fs_bmaparray` take the `struct indir` array as a slice and its
 //!   count as `Option<&mut i32>`, as `ufs_bmaparray` does; the block pointers of an indirect
 //!   block are read at their index in the buffer's bytes, little-endian (`letoh32`).

@@ -94,7 +94,7 @@
 //! LZ: sys/net/pfkeyv2_parsemessage.rs@e8249449d905
 //!
 //! ## Deviations
-//! - One refusal is not the C's (the user's decision 60, `docs/OPENBSD_BUGS.md` row 490): a
+//! - One refusal is not the C's (the user's decision 60, `OPENBSD_BUGS` row 490): a
 //!   family-0 address, which only a `SADB_X_SATYPE_TCPSIGNATURE` message may carry, is refused
 //!   with `EINVAL` when its `sa_len` is above `sizeof(union sockaddr_union)`, 28
 //!   ([`Refusal::FamilyZeroSaLen`]). The C (`:592-595`) accepts any `sa_len` that fills the
@@ -103,7 +103,7 @@
 //!   so no address of an accepted message is longer than the union.
 //! - [`SADB_EXTS_ALLOWED_OUT`] lets out what the C's table holds back though the kernel itself
 //!   puts it in the answer (the user's decision 68): the three extensions about the next SA of
-//!   a bundle in a `SADB_GET`'s (`:225`; `docs/OPENBSD_BUGS.md` row 780), and in a `SADB_ADD`'s
+//!   a bundle in a `SADB_GET`'s (`:225`; `OPENBSD_BUGS` row 780), and in a `SADB_ADD`'s
 //!   and a `SADB_UPDATE`'s, which are the request, the counters that
 //!   [`SADB_EXTS_ALLOWED_IN`] lets in (`:219`, `:221`; row 781).
 //! - `DPRINTF` (`option ENCDEBUG`, not in GENERIC) prints nothing here: every refusal is a
@@ -111,7 +111,7 @@
 //!   `EINVAL`.
 //! - `NPF` (pf(4)) is configured: the `SADB_X_EXT_TAG` and `SADB_X_EXT_TAP` checks. `INET6`
 //!   is configured: the `AF_INET6` checks of the address extensions.
-//! - Kept as the C (`docs/OPENBSD_BUGS.md` rows 487 and 488): the proposal's loop checks its first `sadb_comb`
+//! - Kept as the C (`OPENBSD_BUGS` rows 487 and 488): the proposal's loop checks its first `sadb_comb`
 //!   as many times as there are combinations (the C never advances the pointer), so a bad
 //!   second combination is accepted; fixing it would refuse messages the C accepts. The
 //!   `SUPPORTED` extensions' `max_alg` keeps the C's expression, whose second test is the
@@ -2774,7 +2774,7 @@ mod tests {
         }
     }
 
-    /// Kept as the C: only the proposal's first combination is checked (`docs/OPENBSD_BUGS.md`).
+    /// Kept as the C: only the proposal's first combination is checked (`OPENBSD_BUGS`).
     #[test]
     fn proposal_checks_only_its_first_combination() {
         let m = acquire(|b| prop(b, 0, &[comb(0, 0, 0), comb(SADB_AALG_MAX + 1, 99, 7)]));

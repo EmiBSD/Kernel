@@ -63,7 +63,7 @@
 //! - A session is made again on another driver ("migrate") from a slice of the descriptors'
 //!   algorithms and keys: two on the stack, more in an `M_CRYPTO_DATA` array (LZ: one stack
 //!   frame a descriptor). The C chains the descriptors in place and ends the chain by writing
-//!   one element past the array when it is full (`docs/OPENBSD_BUGS.md` row 491); a slice has
+//!   one element past the array when it is full (`OPENBSD_BUGS` row 491); a slice has
 //!   its length.
 //!
 //! ## Deviations
@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(cap(hw).cc_flags, 0);
     }
 
-    /// `docs/OPENBSD_BUGS.md` row 491: a request whose descriptors fill their array (two
+    /// `OPENBSD_BUGS` row 491: a request whose descriptors fill their array (two
     /// embedded, more allocated) migrates with all of them, in order, each with the key it
     /// names; the third is not written past, and a session nobody can make leaves the request's
     /// alone.

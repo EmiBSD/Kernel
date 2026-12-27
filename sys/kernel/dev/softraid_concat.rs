@@ -48,11 +48,11 @@
 //! - A transfer that reaches past the last chunk fails its unit. The C walks past the last
 //!   chunk when the transfer starts exactly at the volume's end (`sr_validate_io` lets the
 //!   block after the last one through: its `swu_blk_end > ssd_size`) and reads
-//!   `sv_chunks[no_chunk]` (LZ's deviation, kept; `docs/OPENBSD_BUGS.md`).
+//!   `sv_chunks[no_chunk]` (LZ's deviation, kept; `OPENBSD_BUGS`).
 //! - A transfer whose byte offset does not fit a `daddr_t` (`blkno << DEV_BSHIFT` on a
 //!   volume whose on-disk size is past 2^54 blocks) fails its unit: the C shifts with signed
 //!   overflow, finds the first chunk for the negative offset it gets and writes below that
-//!   chunk's data area, into its metadata (`docs/OPENBSD_BUGS.md`).
+//!   chunk's data area, into its metadata (`OPENBSD_BUGS`).
 //! - What cannot happen fails the unit instead of the C's undefined behaviour: a transfer
 //!   whose data does not hold its `datalen` bytes (the midlayer never sends one), a chunk
 //!   past the volume's I/O copy (the C reads past `sv_chunks`).

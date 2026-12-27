@@ -98,7 +98,7 @@
 //!   `msdosfs_readdir` are labeled blocks; `msdosfs_rename`'s `abortit` is the UFS layer's
 //!   `rename_abortit` (the same label).
 //! - [`msdosfs_rename`] is safe against other threads, where the C's is not
-//!   (docs/OPENBSD_BUGS.md, rows 1016, 1017, 1019, 1020, 1033). The C locks the source with
+//!   (OPENBSD_BUGS, rows 1016, 1017, 1019, 1020, 1033). The C locks the source with
 //!   the target locked, and then the source's directory with the target's locked, whichever is
 //!   above; it uses the target's vnode and slot as `namei` found them, though it slept with
 //!   the directory unlocked; and it removes the target before it knows whether the source is
@@ -115,7 +115,7 @@
 //!     order; so a damaged one fails such a rename too (`ENOTDIR`, `EIO`).
 //! - A directory that is replaced or removed is purged from the name cache itself, as one that is
 //!   moved, with the directory that it leaves still locked, for a lookup of its `..` that waits
-//!   for that one; the C purges a removed one after it let go (docs/OPENBSD_BUGS.md, row 1060).
+//!   for that one; the C purges a removed one after it let go (OPENBSD_BUGS, row 1060).
 //! - `msdosfs_readdir` copies the `struct dirent` out as its bytes (`fs::subr`'s
 //!   `dirent_uiomove`, the same layout and the same `d_reclen` bytes as `uiomove(&dirbuf,
 //!   dirbuf.d_reclen, uio)`; cd9660's `readdir` shares it since N5.8c2).
@@ -132,9 +132,9 @@
 //!   root, `msdosfs_readdir`'s end, `msdosfs_getattr`'s size and `msdosfs_read` of the root
 //!   follow it; on sectors over 512 bytes the C's size overstates the root.
 //! - `msdosfs_readdir` refuses a negative offset with `EINVAL`, as `getdents(2)` does before
-//!   it (docs/OPENBSD_BUGS.md, row 998); the C takes it for a place in the root's simulated
+//!   it (OPENBSD_BUGS, row 998); the C takes it for a place in the root's simulated
 //!   entries, or before the directory's first cluster.
-//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, docs/OPENBSD_BUGS.md,
+//! - A copy that backed out of a wait (`Uio::backed_out`; `fs::vnops`, OPENBSD_BUGS,
 //!   row 1004) is made again, and until then, or for good if the process is killed, the file
 //!   is read as `msdosfs_write` leaves it. The C clears the buffer of a cluster that it need
 //!   not read before it copies over it, so a copy that fails leaves zeros where the file had
@@ -146,7 +146,7 @@
 //!   A copy that fails by itself (`EFAULT`) leaves the C's zeros. In a buffer that had data
 //!   they start where the iovec that failed does; the C may leave the first pages of that one
 //!   copied before them.
-//! - A cluster that the device's end cuts (docs/OPENBSD_BUGS.md, row 1076) is read up to there
+//! - A cluster that the device's end cuts (OPENBSD_BUGS, row 1076) is read up to there
 //!   (`bio::valid_len`), and a directory's, or one that a write changes in part, is `EIO`
 //!   (`bio::bread_whole`); the C takes the whole of it, whatever the buffer's memory held.
 //!
@@ -771,7 +771,7 @@ pub fn msdosfs_read<G: ProcGlue>(vp: &'static Vnode<G>, uio: &mut Uio<'_, G>) ->
             bread_cluster(&vp.bufs, Daddr::from(cn), size)
         };
         // What there is past the offset, where the device's end cuts the cluster too
-        // (docs/OPENBSD_BUGS.md, row 1076).
+        // (OPENBSD_BUGS, row 1076).
         n = n.min((valid_len(&bp) as u32).saturating_sub(on));
         if let Err(e) = r {
             brelse(bp);
@@ -1759,7 +1759,7 @@ pub fn msdosfs_readdir<G: ProcGlue>(
                 return Err(e);
             }
             // The whole block is there: the C takes b_resid off n, and with all of it does not
-            // leave this loop (docs/OPENBSD_BUGS.md, row 1076).
+            // leave this loop (OPENBSD_BUGS, row 1076).
             n = i64::from((n as u32).min(blsize as u32));
 
             // Convert from dos directory entries to fs-independent directory entries. The

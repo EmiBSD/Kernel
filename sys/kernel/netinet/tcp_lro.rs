@@ -105,7 +105,7 @@
 //!   writes `TSTMP_LT(head, tail)`, which refuses exactly the newer tails and lets older
 //!   ones merge, their timestamps then replacing the head's. What a peer sees: a stream
 //!   whose timestamps advance within a burst is merged into larger TSO packets, so the
-//!   stack acknowledges it per merged packet rather than per segment (docs/OPENBSD_BUGS.md,
+//!   stack acknowledges it per merged packet rather than per segment (OPENBSD_BUGS,
 //!   row 46, the user's decision of 2026-12-11).
 //! - `tcp_softlro_compare` refuses a head without a TCP header (the C dereferences it; only a
 //!   segment that passed `tcp_softlro_check` has a non-zero `ph_mss`, so it is found), as LZ.
@@ -392,7 +392,7 @@ fn tcp_softlro_compare(mh: &Mbuf, head: &EtherExtracted, mt: &Mbuf, tail: &Ether
         );
 
         // Tail timestamps must be more recent (or equal: one burst). Not in the C
-        // (docs/OPENBSD_BUGS.md, row 46), whose `TSTMP_LT(head, tail)` refuses the newer
+        // (OPENBSD_BUGS, row 46), whose `TSTMP_LT(head, tail)` refuses the newer
         // ones: an older tail is the one refused, so the timestamps `tcp_softlro_concat`
         // gives the head from the tail never move back.
         if tstmp_lt(t1, h1) || tstmp_lt(t2, h2) {

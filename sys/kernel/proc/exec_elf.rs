@@ -98,15 +98,15 @@
 //! - `coredump_elf` and its helpers are a module of their own, `coredump_elf` (LZ's gap,
 //!   closed).
 //! - `elf_os_pt_note_name`'s two padding loops `continue` their own loop in the C, so they
-//!   check nothing; nothing is checked here either (docs/OPENBSD_BUGS.md 641, kept: a note
+//!   check nothing; nothing is checked here either (OPENBSD_BUGS 641, kept: a note
 //!   the C accepts would be refused).
 //! - Decision 48 (the user, 2026-11-07): the note name "EmiBSD" has the same id as "OpenBSD",
 //!   for Userland's binaries. Every numeric value is the C's.
 //! - `elf_load_file` does not `VOP_CLOSE` the interpreter, which nothing opened, and reads its
 //!   attributes into a local; the C closes it and overwrites the package's
-//!   (docs/OPENBSD_BUGS.md 644).
+//!   (OPENBSD_BUGS 644).
 //! - The first command of the base segment is the base of the relative ones; the C marks every
-//!   command of that segment `VMCMD_BASE` and counts from the last (docs/OPENBSD_BUGS.md 642).
+//!   command of that segment `VMCMD_BASE` and counts from the last (OPENBSD_BUGS 642).
 //!
 //! ## Redesign
 //! - The file is read through one function, [`read_at`], whole or `ENOEXEC`, into a buffer of

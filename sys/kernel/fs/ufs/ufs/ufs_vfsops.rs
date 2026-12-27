@@ -61,7 +61,7 @@
 //!
 //! ## Deviations
 //! - `ufs_root` refuses a root inode that is no directory (`ENOTDIR`): the C gives it, and
-//!   `checkdirs` makes it a process's directory (docs/OPENBSD_BUGS.md, row 1074).
+//!   `checkdirs` makes it a process's directory (OPENBSD_BUGS, row 1074).
 //! - `ufs_init`'s `static int done` and the inode hash are the glue's [`UfsTables`] (in its
 //!   VFS tables, `fs::subr::VfsTables::ufs`), so a host test's file systems start afresh
 //!   ([`ufs_test_reset`]). `ufs_init` itself stays `bsd`'s until N5.5a2 (D-N5.5a-13): it
@@ -206,7 +206,7 @@ pub fn ufs_start<G: ProcGlue>(
 }
 
 /// `ufs_root` (`vfs_root`): return the root of a filesystem, referenced and locked. A damaged
-/// one's that is no directory is `ENOTDIR` (docs/OPENBSD_BUGS.md, row 1074).
+/// one's that is no directory is `ENOTDIR` (OPENBSD_BUGS, row 1074).
 pub fn ufs_root<G: ProcGlue>(mp: &'static Mount<G>) -> Result<&'static Vnode<G>, Errno> {
     let vp = VFS_VGET(mp, u64::from(ROOTINO))?;
     if vp.vtype() != VDIR {

@@ -81,15 +81,15 @@
 //!   refuses a child queue without a bandwidth), and the first packet of such a child makes the
 //!   C's `hfsc_init_vf` read the curve its parent does not have, through a NULL pointer. Here the
 //!   activation stops at that parent: the child waits as any class no curve serves
-//!   (docs/OPENBSD_BUGS.md 524).
+//!   (OPENBSD_BUGS 524).
 //! - A class becomes active with a packet that finds it empty. The C asks whether one packet is
 //!   queued afterwards, so a flow queue of `qlimit 1` counts itself active once more at every
 //!   packet it drops for a new one, and when it is empty each of those costs a dequeue that sends
-//!   nothing, before its siblings' packets (docs/OPENBSD_BUGS.md 521, decision 71).
+//!   nothing, before its siblings' packets (OPENBSD_BUGS 521, decision 71).
 //! - A parent learns that a class which joins its active children fits at once. The C tells it only
 //!   of a fit time other than 0, so the class waits with siblings held back by their upper limits
-//!   for the first of them to fit (docs/OPENBSD_BUGS.md 527, decision 71).
-//! - Kept as the C has them, with their rows in docs/OPENBSD_BUGS.md: a negative size passes
+//!   for the first of them to fit (OPENBSD_BUGS 527, decision 71).
+//! - Kept as the C has them, with their rows in OPENBSD_BUGS: a negative size passes
 //!   [`hfsc_pf_qstats`]' test (522); a class without a link-share curve (again by `DIOCADDQUEUE`
 //!   alone) that empties counts itself out of its ancestors' active children, where it was never
 //!   counted in (526).
@@ -1565,7 +1565,7 @@ fn count(cnt: &Cell<HfscPktcntr>, len: i32) {
 /// caller copies them out and sets `nbytes` to their size). `EBADF` without an interface,
 /// `EINVAL` when `nbytes` is too small, `EBADF` when the interface's queue is not HFSC, `EINVAL` when
 /// it has no such class. `nbytes` is compared as a `size_t`, so a negative one passes, as in the
-/// C (docs/OPENBSD_BUGS.md 522).
+/// C (OPENBSD_BUGS 522).
 pub(crate) fn hfsc_pf_qstats(
     ifp: Option<&'static Ifnet>,
     qid: u32,

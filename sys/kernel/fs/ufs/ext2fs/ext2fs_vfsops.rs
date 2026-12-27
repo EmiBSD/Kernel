@@ -100,24 +100,24 @@
 //!   mounts them and divides by zero in [`e2fs_sbfill`] (`e2fs_ipb`, `e2fs_itpg`) and in
 //!   `ino_to_cg`/`ino_to_fsba` (`ext2fs.rs`), a trap on amd64 and, on arm64 (`udiv` by 0
 //!   answers 0), out-of-bounds inode offsets; the kernel would panic on the division
-//!   (docs/OPENBSD_BUGS.md, row 64; the main session's keep of N5.6c3 replaced by the slice
+//!   (OPENBSD_BUGS, row 64; the main session's keep of N5.6c3 replaced by the slice
 //!   of 2026-12-10, the user's "dale").
-//! - A file system that was found damaged while it was mounted (docs/OPENBSD_BUGS.md, row 1070)
+//! - A file system that was found damaged while it was mounted (OPENBSD_BUGS, row 1070)
 //!   keeps `E2FS_ERRORS` in its super block, whatever writes that later, and `mount -u` makes it
 //!   read-write again only with `MNT_FORCE`, as ffs's `fs_clean` has it, after a `mount -ur`
 //!   too: until a reload reads a super block that fsck(8) has mended (`um_damaged`).
 //! - An update to read-only writes what is pending, which the C does not, finds the files that are
 //!   mapped to be written too, and writes the inodes of those that it closes by force
-//!   (`vfs_end_writes`; docs/OPENBSD_BUGS.md, row 1281).
+//!   (`vfs_end_writes`; OPENBSD_BUGS, row 1281).
 //! - [`ext2fs_sync`] of a read-only file system panics only when its super block was changed, as
-//!   ffs_sync: the C does always, and a suspend syncs every mount (docs/OPENBSD_BUGS.md, row
+//!   ffs_sync: the C does always, and a suspend syncs every mount (OPENBSD_BUGS, row
 //!   1283). One that became read-only while a sync slept keeps what its update left in core
 //!   (row 1287).
 //! - `mount -u` makes the file system read-only, or writable again, only when nothing can fail
 //!   any more ([`ext2fs_updated`]), as ffs_mount: the C has done it before it looks at the
-//!   device's name, and leaves it so when that is refused (docs/OPENBSD_BUGS.md, row 1286).
+//!   device's name, and leaves it so when that is refused (OPENBSD_BUGS, row 1286).
 //! - It refuses, in the same way, a super block of no group, or whose group descriptors do not
-//!   fit in its first group, where they lie (docs/OPENBSD_BUGS.md, row 1046): the C allocates
+//!   fit in its first group, where they lie (OPENBSD_BUGS, row 1046): the C allocates
 //!   them by the number of groups the super block gives, so that a crafted image panics
 //!   ("allocation too large") or never returns. With `meta_bg`, whose descriptors lie elsewhere,
 //!   what `malloc(9)` cannot give is `ENOMEM`. So is one of more inodes in a group than bits in
@@ -421,7 +421,7 @@ pub fn ext2fs_mount<G: ProcGlue>(
             mended()?;
         }
         if ronly != 0 && mp.flag() & MNT_WANTRDWR != 0 {
-            // Not in the C (docs/OPENBSD_BUGS.md, row 65): the upgrade is refused for what a
+            // Not in the C (OPENBSD_BUGS, row 65): the upgrade is refused for what a
             // read-write mount refuses, `e2fs_sbcheck`'s write checks over the super block in
             // core (a revision 0 one has no features to check, as there).
             if fs.e2fs_rev() != E2FS_REV0 {
@@ -624,7 +624,7 @@ fn e2fs_groups(sb: &[u8]) -> E2fsGroups {
 }
 
 /// The end of the C's `e2fs_sbfill`: the group descriptors read from the disk, all of them or
-/// none, before the super block they are of is the mount's (docs/OPENBSD_BUGS.md, row 1046: a
+/// none, before the super block they are of is the mount's (OPENBSD_BUGS, row 1046: a
 /// reload that fails half way leaves the C's old super block with no descriptors).
 pub(crate) fn e2fs_gdload<G: ProcGlue>(
     devvp: &'static Vnode<G>,
@@ -687,7 +687,7 @@ pub(crate) fn e2fs_sbfill(fs: &Ext2Superblock, gd: GroupDescs) {
 }
 
 /// Whether the super block in `sb` has the groups, the blocks and the inodes of the one in
-/// core, which fsck(8) never changes; the C reloads another (docs/OPENBSD_BUGS.md, row 1046).
+/// core, which fsck(8) never changes; the C reloads another (OPENBSD_BUGS, row 1046).
 fn e2fs_same_shape(sb: &[u8], fs: &Ext2Superblock) -> bool {
     let groups = e2fs_groups(sb);
     let isize = if sb_le32(sb, offset_of!(Ext2fs, e2fs_rev)) > E2FS_REV0 {
@@ -1030,7 +1030,7 @@ pub fn ext2fs_sync<G: ProcGlue>(
     let fs = ump.um_e2fs();
     let mut allerror = Ok(());
     // As ffs's: the C's is of every read-only one, which a suspend syncs too
-    // (docs/OPENBSD_BUGS.md, row 1283).
+    // (OPENBSD_BUGS, row 1283).
     if fs.e2fs_fmod.get() != 0 && fs.e2fs_ronly.get() != 0 {
         printf(format_args!("fs = {}\n", fs.fsmnt()));
         kpanic(format_args!("update: rofs mod"));
@@ -1389,7 +1389,7 @@ pub(crate) fn e2fs_sbcheck(sb: &[u8], ronly: bool) -> Result<(), Errno> {
 /// The feature checks that end the C's `e2fs_sbcheck` (a revision 1 super block's), over
 /// the incompatible and the read-only compatible feature sets in the machine's byte order;
 /// shared with [`ext2fs_mount`]'s upgrade to read-write, which the C lets through
-/// unchecked (docs/OPENBSD_BUGS.md, row 65).
+/// unchecked (OPENBSD_BUGS, row 65).
 fn e2fs_sbcheck_features(incompat: u32, rocompat: u32, ronly: bool) -> Result<(), Errno> {
     let tmp = incompat;
     let mask = tmp & !(EXT2F_INCOMPAT_SUPP | EXT4F_RO_INCOMPAT_SUPP);
@@ -1429,7 +1429,7 @@ fn e2fs_sbcheck_features(incompat: u32, rocompat: u32, ronly: bool) -> Result<()
     Ok(())
 }
 
-/// Not in the C (docs/OPENBSD_BUGS.md, rows 64 and 1046): the sizes of the geometry that
+/// Not in the C (OPENBSD_BUGS, rows 64 and 1046): the sizes of the geometry that
 /// `e2fs_sbcheck` lets through, checked after every check the C makes, so that a super block
 /// the C refuses keeps the C's errno and line. No inode per group (`e2fs_ipg` 0) divides by
 /// zero in `e2fs_sbfill` (`e2fs_itpg`) and in `ino_to_cg`, and there are no more of them than
@@ -1461,7 +1461,7 @@ fn e2fs_sbcheck_geometry(sb: &[u8], rev: u32, ronly: bool) -> Result<(), Errno> 
     if ronly { Ok(()) } else { e2fs_sbcheck_maps(sb) }
 }
 
-/// Not in the C (docs/OPENBSD_BUGS.md, row 1046): what the allocators, so only a read-write
+/// Not in the C (OPENBSD_BUGS, row 1046): what the allocators, so only a read-write
 /// mount, take from the super block that `e2fs_sbcheck` accepted. A group's fragments
 /// (`e2fs_fpg`, a divisor, here a block each) have their bits in the one block of the map and
 /// put every block of the file system in one of its groups, and the inodes (`e2fs_icount`)
@@ -1485,7 +1485,7 @@ fn e2fs_sbcheck_maps(sb: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Not in the C (docs/OPENBSD_BUGS.md, row 1046): the group descriptors, whose array
+/// Not in the C (OPENBSD_BUGS, row 1046): the group descriptors, whose array
 /// `e2fs_sbfill` allocates by the number of groups, lie after the super block in the first
 /// group, which must hold them and still have blocks left. So there are fewer blocks of them
 /// than blocks in a group, and at most 24 MB (2^32 blocks of 4 KB in groups of 5,794). With
@@ -2223,7 +2223,7 @@ mod tests {
 
     #[test]
     fn the_largest_file_systems_pass_and_their_descriptors_fit() {
-        // docs/OPENBSD_BUGS.md, 1046: newfs_ext2fs(8)'s groups (8 blocks to a byte of the bitmap's
+        // OPENBSD_BUGS, 1046: newfs_ext2fs(8)'s groups (8 blocks to a byte of the bitmap's
         // block), up to 2^32 - 1 blocks, or to the blocks whose descriptors the first group
         // holds; and the ones with the most memory. In core they are the same groups, whose
         // last block has its descriptor.
@@ -2289,7 +2289,7 @@ mod tests {
 
     #[test]
     fn a_disk_with_any_number_changed_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046: the super block and the group's descriptor.
+        // OPENBSD_BUGS, 1046: the super block and the group's descriptor.
         for isz in [128, 256] {
             let d = crafted::prepare(KIND, newfs::mkfs(isz));
             let edits = edits(&d);
@@ -2306,7 +2306,7 @@ mod tests {
 
     #[test]
     fn an_inode_with_any_number_changed_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046 and 1070: the root directory's inode, and the files'.
+        // OPENBSD_BUGS, 1046 and 1070: the root directory's inode, and the files'.
         for isz in [128, 256] {
             let d = crafted::prepare(KIND, newfs::mkfs(isz));
             let mut edits = Vec::new();
@@ -2339,7 +2339,7 @@ mod tests {
 
     #[test]
     fn a_name_goes_from_an_inode_of_any_link_count() {
-        // docs/OPENBSD_BUGS.md, 1070.
+        // OPENBSD_BUGS, 1070.
         for isz in [128, 256] {
             let d = crafted::prepare(KIND, newfs::mkfs(isz));
             let ino = |dir, name| crafted::entry_ino(&d[block_at(&d, isz, dir, 0)..], name);
@@ -2359,7 +2359,7 @@ mod tests {
 
     #[test]
     fn a_block_of_pointers_to_itself_is_walked_once() {
-        // docs/OPENBSD_BUGS.md, 1070: in the file system, and past its end on a longer device.
+        // OPENBSD_BUGS, 1070: in the file system, and past its end on a longer device.
         let d = crafted::prepare(KIND, newfs::mkfs(128));
         let old = crafted::entry_ino(&d[block_at(&d, 128, 2, 0)..], b"old");
         let mut disks = Vec::new();
@@ -2383,7 +2383,7 @@ mod tests {
 
     #[test]
     fn a_directory_with_any_number_changed_is_used() {
-        // docs/OPENBSD_BUGS.md, 1070: the entries of the root and of `/dir`.
+        // OPENBSD_BUGS, 1070: the entries of the root and of `/dir`.
         let d = crafted::prepare(KIND, newfs::mkfs(128));
         let root = block_at(&d, 128, 2, 0);
         let dir = block_at(&d, 128, crafted::entry_ino(&d[root..], b"dir"), 0);
@@ -2399,19 +2399,19 @@ mod tests {
 
     #[test]
     fn a_suspend_syncs_a_read_only_one_too() {
-        // docs/OPENBSD_BUGS.md, 1283.
+        // OPENBSD_BUGS, 1283.
         crafted::stall_read_only(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
     }
 
     #[test]
     fn a_sync_of_one_that_was_made_read_only_is_no_panic() {
-        // docs/OPENBSD_BUGS.md, 1283.
+        // OPENBSD_BUGS, 1283.
         crafted::sync_read_only(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
     }
 
     #[test]
     fn an_update_that_is_refused_changes_nothing() {
-        // docs/OPENBSD_BUGS.md, 1286.
+        // OPENBSD_BUGS, 1286.
         let at = SB + offset_of!(Ext2fs, e2fs_state);
         let left = crafted::update_refused(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
         assert_eq!(left[at..at + 2], E2FS_ISCLEAN.to_le_bytes());
@@ -2429,7 +2429,7 @@ mod tests {
 
     #[test]
     fn a_sync_leaves_what_an_update_beside_it_set() {
-        // docs/OPENBSD_BUGS.md, 1287: read-only by the time the sync's super block is written.
+        // OPENBSD_BUGS, 1287: read-only by the time the sync's super block is written.
         std::thread_local! {
             static MOUNT: core::cell::Cell<Option<&'static Mount<TestGlue>>> =
                 const { core::cell::Cell::new(None) };
@@ -2464,7 +2464,7 @@ mod tests {
 
     #[test]
     fn a_symbolic_link_takes_no_size() {
-        // docs/OPENBSD_BUGS.md, 1282.
+        // OPENBSD_BUGS, 1282.
         crafted::size_a_link(KIND, crafted::prepare(KIND, newfs::mkfs(128)));
     }
 
@@ -2486,14 +2486,14 @@ mod tests {
 
     #[test]
     fn a_rename_ends_on_a_file_system_that_it_found_damaged() {
-        // docs/OPENBSD_BUGS.md, 1285.
+        // OPENBSD_BUGS, 1285.
         let d = crafted::prepare(KIND, newfs::mkfs(128));
         crafted::rename_into_a_damaged_directory(KIND, d, &|d| free_a_block(d, b"dir", 1));
     }
 
     #[test]
     fn no_directory_is_mended_on_a_damaged_one() {
-        // docs/OPENBSD_BUGS.md, 1070.
+        // OPENBSD_BUGS, 1070.
         let d = old_block_free();
         let dir = crafted::entry_ino(&d[block_at(&d, 128, 2, 0)..], b"dir");
         crafted::no_size_is_mended(KIND, d, ITABLE * B + (dir - 1) * 128 + 4);
@@ -2501,7 +2501,7 @@ mod tests {
 
     #[test]
     fn a_mapping_that_stores_keeps_its_file_system_writable() {
-        // docs/OPENBSD_BUGS.md, 1281.
+        // OPENBSD_BUGS, 1281.
         let d = crafted::prepare(KIND, newfs::mkfs(128));
         let left = crafted::update_mapped(KIND, d);
         let at = SB + offset_of!(Ext2fs, e2fs_state);
@@ -2510,7 +2510,7 @@ mod tests {
 
     #[test]
     fn a_file_system_found_damaged_takes_no_more_changes_and_keeps_its_errors() {
-        // docs/OPENBSD_BUGS.md, 1070.
+        // OPENBSD_BUGS, 1070.
         let d = old_block_free();
         let left = crafted::damage(KIND, d.clone(), &|p, mp| {
             let ump = vfstoufs(mp);
@@ -2550,7 +2550,7 @@ mod tests {
 
     #[test]
     fn a_map_or_an_indirect_block_with_any_number_changed_is_used() {
-        // docs/OPENBSD_BUGS.md, 1070: the bitmaps, and the block pointers behind `/old`'s
+        // OPENBSD_BUGS, 1070: the bitmaps, and the block pointers behind `/old`'s
         // indirect blocks.
         let d = crafted::prepare(KIND, newfs::mkfs(128));
         let mut edits = Vec::new();
@@ -2569,7 +2569,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_lost_its_end_is_refused_or_used() {
-        // docs/OPENBSD_BUGS.md, 1046: the block that the end cuts comes back short.
+        // OPENBSD_BUGS, 1046: the block that the end cuts comes back short.
         for isz in [128, 256] {
             let d = crafted::prepare(KIND, newfs::mkfs(isz));
             let edits = crafted::cut_edits(&d);
@@ -2586,7 +2586,7 @@ mod tests {
 
     #[test]
     fn a_disk_that_another_reads_in_smaller_blocks_is_used() {
-        // docs/OPENBSD_BUGS.md, 1046: the cache's buffer of a block is shorter then.
+        // OPENBSD_BUGS, 1046: the cache's buffer of a block is shorter then.
         for isz in [128, 256] {
             let d = crafted::prepare(KIND, newfs::mkfs(isz));
             crafted::use_beside_a_reader(KIND, &[], &d, &|d| d);
@@ -2595,7 +2595,7 @@ mod tests {
 
     #[test]
     fn a_reload_of_a_disk_that_lost_its_end_is_an_error_or_done() {
-        // docs/OPENBSD_BUGS.md, 1046: with an inode in core to be read again.
+        // OPENBSD_BUGS, 1046: with an inode in core to be read again.
         let d = newfs::image(false);
         let (_g, p) = attach(d.clone());
         let mp = try_mount(p, MNT_RDONLY).unwrap();
@@ -2621,7 +2621,7 @@ mod tests {
 
     #[test]
     fn an_inode_that_the_disk_has_free_is_looked_up_again() {
-        // docs/OPENBSD_BUGS.md, 1071: the first lookup left it in core and the second, on a
+        // OPENBSD_BUGS, 1071: the first lookup left it in core and the second, on a
         // read-write mount, waited for it to go for ever.
         let (_g, p) = attach(newfs::image(false));
         let mp = try_mount(p, 0).unwrap();
@@ -2635,7 +2635,7 @@ mod tests {
 
     #[test]
     fn a_reload_changes_everything_or_nothing() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         let (_g, p) = attach(newfs::image(false));
         let mp = try_mount(p, MNT_RDONLY).unwrap();
         let ump = vfstoufs(mp);
@@ -2686,7 +2686,7 @@ mod tests {
 
     #[test]
     fn an_upgrade_to_read_write_checks_what_the_allocators_read() {
-        // docs/OPENBSD_BUGS.md, 1046.
+        // OPENBSD_BUGS, 1046.
         for rev in [E2FS_REV0, E2FS_REV1] {
             let (_g, p) = attach(with_sb(&|s| (s.e2fs_rev, s.e2fs_fpg) = (rev, 0)));
             assert_eq!(try_mount(p, 0).err(), Some(Errno::EIO));
@@ -2708,7 +2708,7 @@ mod tests {
 
     #[test]
     fn an_inode_of_no_group_is_an_error() {
-        // docs/OPENBSD_BUGS.md, 1046: a directory entry's, a file handle's.
+        // OPENBSD_BUGS, 1046: a directory entry's, a file handle's.
         let (_g, p) = attach(newfs::image(false));
         let mp = try_mount(p, MNT_RDONLY).unwrap();
         for ino in [0, u64::from(IPG) + 1, u64::from(u32::MAX)] {
@@ -2720,7 +2720,7 @@ mod tests {
 
     #[test]
     fn descriptors_that_malloc_cannot_hold_are_refused() {
-        // docs/OPENBSD_BUGS.md, 1046, with meta_bg: 2^31 - 1 groups, 64 GB of descriptors.
+        // OPENBSD_BUGS, 1046, with meta_bg: 2^31 - 1 groups, 64 GB of descriptors.
         let (_g, p) = attach(newfs::image(true));
         set_disk(with_sb(&|s| {
             s.e2fs_features_incompat |= EXT2F_INCOMPAT_META_BG;
@@ -2932,7 +2932,7 @@ mod tests {
         assert_eq!(fs.e2fs_ronly.get(), 1, "kept");
         assert_eq!(ext2fs_size(&vtoi(hello)), 5, "the active inode read again");
 
-        // docs/OPENBSD_BUGS.md, 1046: a size that no off_t counts is not taken.
+        // OPENBSD_BUGS, 1046: a size that no off_t counts is not taken.
         let good = disk();
         let mut img = good.clone();
         img[blk * B + off + offset_of!(Ext2fsDinode, e2di_size_hi)..][..4]

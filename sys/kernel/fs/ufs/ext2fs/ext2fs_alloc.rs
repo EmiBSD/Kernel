@@ -60,7 +60,7 @@
 //! LZ: sys/ufs/ext2fs/ext2fs_alloc.rs@3c62ede68802
 //!
 //! ## Deviations
-//! - What a damaged disk makes of the C's arithmetic (docs/OPENBSD_BUGS.md, row 1046): a
+//! - What a damaged disk makes of the C's arithmetic (OPENBSD_BUGS, row 1046): a
 //!   preferred block of no group is none, a freed one before the first group is a "bad block"
 //!   as one past the last is, and a directory of no better group goes to the first.
 //! - Where the C panics over a disk whose bitmaps, counts, block pointers and inodes contradict
@@ -942,7 +942,7 @@ mod tests {
 
     #[test]
     fn block_0_is_nobody_s() {
-        // docs/OPENBSD_BUGS.md, 1070: free in the map of a file system that starts with it.
+        // OPENBSD_BUGS, 1070: free in the map of a file system that starts with it.
         let mut d = newfs::image(false);
         d[BBITMAP * B..(BBITMAP + 1) * B].fill(0xff);
         d[BBITMAP * B] &= !1;
@@ -976,7 +976,7 @@ mod tests {
 
     #[test]
     fn a_map_that_somebody_read_in_part_is_read_again_whole() {
-        // docs/OPENBSD_BUGS.md, 1046: a group larger than the first disk block of its maps.
+        // OPENBSD_BUGS, 1046: a group larger than the first disk block of its maps.
         const FAR: u32 = 5000;
         let (_g, p) = attach(newfs::image(false));
         let mp = mount(0);

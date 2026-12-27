@@ -81,7 +81,7 @@ pub struct Mld6Pktinfo {
     /// `mpi_addr`: the group the message is about.
     pub mpi_addr: In6Addr,
     /// Where the message goes: a report to its group, a Done to the all-routers group. The C
-    /// has one address for both (docs/OPENBSD_BUGS.md, row 1090).
+    /// has one address for both (OPENBSD_BUGS, row 1090).
     pub mpi_dst: In6Addr,
     /// `mpi_rdomain`.
     pub mpi_rdomain: u32,

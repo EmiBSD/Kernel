@@ -65,7 +65,7 @@
 //! - The poll's time-out (nvme.c:1141-1151 returned the slot's previous flags and left the
 //!   command on the controller with `nvme_poll_done` as its completion, so a late completion
 //!   wrote through a dead stack frame and ran `done` on a slot back in the pool,
-//!   docs/OPENBSD_BUGS.md 326) is T1 (the user's decisions U266, U303): the caller sees a
+//!   OPENBSD_BUGS 326) is T1 (the user's decisions U266, U303): the caller sees a
 //!   failure (`ETIMEDOUT`; a polled transfer ends `XS_DRIVER_STUFFUP`), the slot is
 //!   quarantined until the late completion frees it, or a reset does (a disable that
 //!   succeeds: the controller completes nothing more), and its buffer stays with it. A polled
@@ -105,7 +105,7 @@
 //! - The passthrough copies out at most the 20 bytes of `struct nvme_pt_status`, not
 //!   `pt_statuslen` bytes of the kernel stack (329).
 //! - BIOCINQ's "Normal shutdown" and "Abrupt shutdown" read `CC.SHN` at bit 14, where
-//!   `NVME_CC_SHN` writes it (the C's `NVME_CC_SHN_R` shifts by 15; docs/OPENBSD_BUGS.md
+//!   `NVME_CC_SHN` writes it (the C's `NVME_CC_SHN_R` shifts by 15; OPENBSD_BUGS
 //!   339, fixed: every attach and resume writes `CC.SHN` as none, and bit 16 is IOSQES's
 //!   low bit, 0 for 6, so the strings differ from the C's only while a shutdown is asked
 //!   for: after a suspend whose resume fails at the disable, bioctl(8) shows "Normal
@@ -116,12 +116,12 @@
 //!   the data length ends `XS_DRIVER_STUFFUP` before it reaches the controller, and one of
 //!   no blocks and no data completes `XS_NOERROR` with nothing sent (nvme.c:676, :740 send
 //!   the CDB's count with `datalen`'s PRPs, so the controller could transfer past the mapped
-//!   pages, and no blocks as `nlb` 0xffff; docs/OPENBSD_BUGS.md 337, fixed, the user's
+//!   pages, and no blocks as `nlb` 0xffff; OPENBSD_BUGS 337, fixed, the user's
 //!   answer F3 of 2026-12-17).
 //! - `NVME_PASSTHROUGH_CMD` on a SCSI device needs the descriptor open for writing (`EPERM`
 //!   otherwise), as `SCIOCCOMMAND`'s commands that are not read-safe (scsi_ioctl.c:318-321):
 //!   the C passes it to the adapter with no check, so a read-only descriptor could send any
-//!   command the passthrough allows (docs/OPENBSD_BUGS.md 335, fixed, the user's answer F1
+//!   command the passthrough allows (OPENBSD_BUGS 335, fixed, the user's answer F1
 //!   of 2026-12-17). `Nvme::bioctl` answers `NVME_PASSTHROUGH_CMD` as the C's `nvme_bioctl`
 //!   does, but no descriptor reaches it there: `bioioctl` delegates only its own commands
 //!   and answers `ENOTTY` for any other (bio.c:122-123), so the passthrough is only the
@@ -133,7 +133,7 @@
 //!   before anything is allocated or sent, and `pt_databuflen` bytes are copied out
 //!   (nvme.c:988-997 allocates `pt_databuflen` and describes it with `prp[0]` alone, so the
 //!   controller wrote past the buffer's first page, past a buffer shorter than the
-//!   command's length, or at bus address 0 for a zero-length one; docs/OPENBSD_BUGS.md
+//!   command's length, or at bus address 0 for a zero-length one; OPENBSD_BUGS
 //!   330, fixed, the user's answer F2 of 2026-12-17). Every internal
 //!   command's buffer goes through the same description (`poll_cmd`); the identify pages
 //!   and the SMART log fit one page, so their entries are the C's.
@@ -917,7 +917,7 @@ fn ns_lbads(ns: &NvmIdentifyNamespace) -> u32 {
 
 /// READ CAPACITY's block length of `ns`: `1 << lbads`, or `0xffffffff` when that does not
 /// fit the 32-bit field (`lbads` 32 or more, undefined in the C), a length sd(4) refuses
-/// (docs/OPENBSD_BUGS.md 332).
+/// (OPENBSD_BUGS 332).
 fn ns_block_length(ns: &NvmIdentifyNamespace) -> u32 {
     1u64.checked_shl(ns_lbads(ns))
         .and_then(|b| u32::try_from(b).ok())
@@ -1643,7 +1643,7 @@ impl Nvme {
     /// `SCSI_POLL`. The CDB's block count must describe the data length in the namespace's
     /// blocks (a stuffup otherwise; the C sends the CDB's count with `datalen`'s PRPs), and
     /// a transfer of no blocks and no data completes with nothing sent (the C sends
-    /// `nlb` 0xffff, 65,536 blocks; docs/OPENBSD_BUGS.md 337, the user's answer F3).
+    /// `nlb` 0xffff, 65,536 blocks; OPENBSD_BUGS 337, the user's answer F3).
     fn scsi_io(&self, xs: XsBox, dir: i32) {
         if xs.flags & (SCSI_DATA_IN | SCSI_DATA_OUT) != dir {
             return stuffup(xs);
@@ -1938,7 +1938,7 @@ impl Nvme {
         // list (by `poll_cmd`), and neither may pass the transfer limit; only
         // `pt_databuflen` bytes are copied out (the C allocates `pt_databuflen` and
         // describes it with PRP1 alone, a zero-length buffer as bus address 0;
-        // docs/OPENBSD_BUGS.md 330, the user's answer F2).
+        // OPENBSD_BUGS 330, the user's answer F2).
         let len = pt.pt_databuflen as usize;
         let xfer = nvme_pt_xfer_len(pt);
         let mdts = self.mdts();
@@ -1987,7 +1987,7 @@ impl Nvme {
     /// (its identifier filled in when the command names none), under `sc_lock`. The
     /// descriptor must be open for writing (`EPERM` otherwise, as `SCIOCCOMMAND`'s
     /// commands that are not read-safe, scsi_ioctl.c:318-321; the C asks nothing,
-    /// docs/OPENBSD_BUGS.md 335, the user's answer F1).
+    /// OPENBSD_BUGS 335, the user's answer F1).
     fn scsi_ioctl(
         &self,
         link: &ScsiLink,
@@ -3796,7 +3796,7 @@ mod tests {
 
     #[test]
     fn a_block_count_that_is_not_the_data_length_is_refused() {
-        // docs/OPENBSD_BUGS.md 337 (F3): the namespace's blocks are 512 bytes.
+        // OPENBSD_BUGS 337 (F3): the namespace's blocks are 512 bytes.
         let m = attached();
         let core = m.core().clone();
         let link = m.io_link();
@@ -4274,7 +4274,7 @@ mod tests {
 
     #[test]
     fn the_passthrough_describes_its_whole_buffer() {
-        // docs/OPENBSD_BUGS.md 330 (F2): PRP1, then PRP2 or the slot's PRP list, up to the
+        // OPENBSD_BUGS 330 (F2): PRP1, then PRP2 or the slot's PRP list, up to the
         // transfer limit; EINVAL past it, before anything is allocated or sent.
         let m = attached();
         let core = m.core().clone();
@@ -4350,7 +4350,7 @@ mod tests {
 
     #[test]
     fn the_passthrough_buffer_covers_the_commands_own_length() {
-        // docs/OPENBSD_BUGS.md 330: the controller transfers the command's length, so the
+        // OPENBSD_BUGS 330: the controller transfers the command's length, so the
         // buffer and its PRPs cover it whatever pt_databuflen says; only pt_databuflen
         // bytes reach the user.
         let m = attached();
@@ -4436,7 +4436,7 @@ mod tests {
 
     #[test]
     fn the_passthrough_takes_a_length_at_the_transfer_limit_and_not_a_dword_more() {
-        // docs/OPENBSD_BUGS.md 330: the command's own length and pt_databuflen may each be
+        // OPENBSD_BUGS 330: the command's own length and pt_databuflen may each be
         // the transfer limit (`sc_mdts`) exactly; one dword past it is EINVAL, nothing sent.
         let m = attached();
         let core = m.core().clone();
@@ -4471,7 +4471,7 @@ mod tests {
 
     #[test]
     fn the_passthrough_needs_a_descriptor_open_for_writing() {
-        // docs/OPENBSD_BUGS.md 335 (F1): EPERM without FWRITE, before anything is read,
+        // OPENBSD_BUGS 335 (F1): EPERM without FWRITE, before anything is read,
         // written back or sent; another ioctl is still ENOTTY.
         let m = attached();
         let core = m.core().clone();
@@ -4579,7 +4579,7 @@ mod tests {
 
     #[test]
     fn bioctl_names_the_shutdown_the_controller_was_asked_for() {
-        // docs/OPENBSD_BUGS.md 339: CC.SHN read at bit 14, where it is written.
+        // OPENBSD_BUGS 339: CC.SHN read at bit 14, where it is written.
         let m = attached();
         let core = m.core().clone();
         let en = m.ctl.read4(NVME_CC) & !NVME_CC_SHN_MASK;

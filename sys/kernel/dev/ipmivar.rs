@@ -55,7 +55,7 @@
 //! ## Deviations
 //! - `struct sdrtype1`/`sdrtype2` are views over a record's bytes ([`Sdrtype1`],
 //!   [`Sdrtype2`]) whose members read 0 past a short record, where the C reads past the
-//!   buffer it allocated (`docs/OPENBSD_BUGS.md` 403's family) (LZ's, as a zero-filled
+//!   buffer it allocated (`OPENBSD_BUGS` 403's family) (LZ's, as a zero-filled
 //!   copy).
 //! - `struct ipmi_iowait`'s `v` member, never used by the C, is left out (LZ's).
 //!

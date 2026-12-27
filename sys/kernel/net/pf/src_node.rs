@@ -69,18 +69,18 @@
 //!   (`pf.c:702`, and `pf_ioctl.c:3805`, what `DIOCGETSRCNODES` shows of it) is 32 bits: a
 //!   rate over a long window (`max-src-conn-rate 100/86400`, whose count reaches 100,000)
 //!   wraps the product after half a day and keeps events that should be gone, so a source is
-//!   held over its limit (`docs/OPENBSD_BUGS.md` 499).
+//!   held over its limit (`OPENBSD_BUGS` 499).
 //! - A node taken from a state that lives on stays on the state's list, marked
 //!   ([`PfSnItem::live`](crate::net::pf::pfvar::PfSnItem::live)), and its memory with it
 //!   until the state's goes: the C frees the item, and then the node, under a packet that
-//!   may be reading them (`docs/OPENBSD_BUGS.md` 500). The counts (`states`, the rule's
+//!   may be reading them (`OPENBSD_BUGS` 500). The counts (`states`, the rule's
 //!   `src_nodes`, `pf_status`) are the C's; `pf_src_tree_pl` holds such a node longer, so
 //!   `DIOCSETLIMIT`'s limit of source nodes is of those that `pf_status` counts
 //!   ([`PF_SRC_NODE_LIMIT`]), not the pool's.
 //! - `pf_src_connlimit` takes `PF_LOCK` to add to the overload table and the state lock,
 //!   shared, to look for the source's other states. The C takes neither: its callers hold no
 //!   lock of pf's, so it walks `tree_id` while other CPUs insert and remove states in it
-//!   (`docs/OPENBSD_BUGS.md` 651).
+//!   (`OPENBSD_BUGS` 651).
 //! - `pf_insert_src_node` leaves `*sn` as it was when the tree refuses the new node; the C
 //!   leaves the pointer to the node it has just freed. Neither happens: the lookup before it
 //!   found none, under the same `PF_LOCK`.

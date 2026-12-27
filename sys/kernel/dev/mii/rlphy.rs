@@ -57,12 +57,12 @@
 //! - `rlphys[]` is a slice without the `{ 0, 0, NULL }` terminator; the parent driver's name
 //!   is compared as bytes (`cd_name`).
 //! - `rlphy_service` returns `Result<(), Errno>`. Its media change ends when the PHY left
-//!   while `mii_phy_auto` slept (docs/OPENBSD_BUGS.md row 354).
+//!   while `mii_phy_auto` slept (OPENBSD_BUGS row 354).
 //! - A manual media writes to BMCR the bits of its `mii_media_table[]` entry, the index
 //!   `mii_phy_add_media` stored in the media entry's data, as `mii_phy_setmedia` does; the C
 //!   writes the index itself (rlphy.c:189, "BMCR data is stored in the ifmedia entry"),
 //!   which left the PHY at 10 Mb/s half duplex without autonegotiation whatever was chosen
-//!   (docs/OPENBSD_BUGS.md row 355, fixed by the user's decision of 2026-12-17). What
+//!   (OPENBSD_BUGS row 355, fixed by the user's decision of 2026-12-17). What
 //!   changes for userland: `ifconfig re0 media 100baseTX mediaopt full-duplex` (or any
 //!   manual media) now sets the PHY to that speed and duplex, so the link, its traffic and
 //!   the active media `ifconfig` reports follow the media chosen, where OpenBSD's PHY stays

@@ -145,7 +145,7 @@
 //! ## Deviations
 //! - The sender's mbuf chain, which holds the keys as `sosend` copied them in, is freed with
 //!   `M_ZEROIZE` whatever the request answers, one with `MSG_OOB` too; the C frees it as it is
-//!   (`pfkeyv2.c:352`, `:408`; `sys/protosw.h:381`; docs/OPENBSD_BUGS.md row 616). What
+//!   (`pfkeyv2.c:352`, `:408`; `sys/protosw.h:381`; OPENBSD_BUGS row 616). What
 //!   `sosend` frees before it asks the protocol, the part copied in before a fault, is not
 //!   wiped, as in the C.
 //! - `pfkey_init` does no `rn_init`, which has no global here (each radix tree keeps its
@@ -561,7 +561,7 @@ const fn alg(id: u8, ivlen: u8, minbits: u16, maxbits: u16) -> SadbAlg {
 
 /// The bit of an SA type in `kcb_reg`, `1 << satype`. A process may register for a type past
 /// 31, where C's shift is undefined: the machine's shift takes the count modulo 32
-/// (`pfkeyv2.c:1650`; docs/OPENBSD_BUGS.md row 618).
+/// (`pfkeyv2.c:1650`; OPENBSD_BUGS row 618).
 fn satype_bit(satype: u8) -> u32 {
     1u32.wrapping_shl(u32::from(satype))
 }
@@ -807,7 +807,7 @@ pub(crate) fn pfkeyv2_sendmessage<G: ProcGlue>(
 /// `ENOMEM`, `ENOBUFS`); any other failure is told in the answer, the request's header with
 /// `sadb_msg_errno`. The answer goes to every socket of the sender's routing domain, a
 /// `SADB_GET`'s keys too, whatever the C means by a mode that its error paths set too late to
-/// matter (`pfkeyv2.c:1587`, `:1609`; docs/OPENBSD_BUGS.md row 615).
+/// matter (`pfkeyv2.c:1587`, `:1609`; OPENBSD_BUGS row 615).
 fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Errno> {
     let promisc_listeners = PFKEYV2.lock().npromisc != 0;
 
@@ -832,7 +832,7 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
 
     // The routing domain an SA or a policy is of, and is looked up in: that of the first table
     // the message names, else the sender's. Both tables have to exist, and the first need not be
-    // a domain of its own (docs/OPENBSD_BUGS.md row 966); the second is the one an SA's packets
+    // a domain of its own (OPENBSD_BUGS row 966); the second is the one an SA's packets
     // go on in, whatever its domain.
     let mut rdomain = kp.kcb_rdomain;
     if let Some(r) = request.rdomain() {
@@ -858,7 +858,7 @@ fn pfkeyv2_dosend<G: ProcGlue>(so: &Socket<G>, message: &[u8]) -> Result<(), Err
             // The SAs were the answer.
             Ok(()) => return Ok(()),
             // The C forgets a want of memory here and answers as if nothing had failed
-            // (docs/OPENBSD_BUGS.md row 783).
+            // (OPENBSD_BUGS row 783).
             Err(e) => Err(e),
         },
         SADB_X_GRPSPIS => pfkeyv2_grpspis(&request, rdomain),
@@ -921,7 +921,7 @@ fn pfkeyv2_register<'a, G: ProcGlue>(
 /// stops it. One with a message after it hands that message on to the other sockets of the
 /// domain when its number is 0 or the sender's pid; the parser lets no such message through
 /// (`sadb_exts_allowed_in` is empty for the type), so no process reaches that half
-/// (`pfkeyv2.c:2015-2034`; docs/OPENBSD_BUGS.md row 617).
+/// (`pfkeyv2.c:2015-2034`; OPENBSD_BUGS row 617).
 fn pfkeyv2_promisc<G: ProcGlue>(
     kp: &Pkpcb<G>,
     smsg: &SadbMsg,

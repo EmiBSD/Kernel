@@ -63,7 +63,7 @@
 //!
 //! ## Deviations
 //! - Kept as the C: a learnt MTU goes into a route whose MTU is locked, and an SA is told the
-//!   interface's MTU where the route's was too small (docs/OPENBSD_BUGS.md, rows 706 and
+//!   interface's MTU where the route's was too small (OPENBSD_BUGS, rows 706 and
 //!   708).
 //! - `NPF` (pf(4)) is configured: `pf_test` is `kernel::net::pf::pf_test`'s, called through
 //!   `pf_test_net`, which tests `PF_STATUS.running` for each packet (N8.7); a packet pf tagged
@@ -80,7 +80,7 @@
 //! - `ip_setmoptions` makes a socket's multicast options with `M_NOWAIT` and answers `ENOBUFS`,
 //!   nothing attached, when there is no memory. The C's `malloc(M_WAITOK)` sleeps there with
 //!   the exclusive net lock, for ever once an ordinary user has filled the type: only a close
-//!   or a setsockopt(2), which need that lock, would free any (docs/OPENBSD_BUGS.md, row 1011).
+//!   or a setsockopt(2), which need that lock, would free any (OPENBSD_BUGS, row 1011).
 //! - `ip_optcopy`'s option without its length byte (one byte left, not `IPOPT_EOL` or
 //!   `IPOPT_NOP`) ends the copy, where the C reads the byte past the options (a `DIAGNOSTIC`
 //!   kernel panics); a length byte of 0 ends it too (LZ's), where the C would loop.

@@ -62,7 +62,7 @@
 //!   their blank cell writes the stamp's first word to every word: a word holds a pixel and
 //!   a third, so the underline is a stripe of background and foreground bytes whenever
 //!   the two colours differ, and the blank cell is stripes of its colour's channels when
-//!   that colour is not a grey (`docs/OPENBSD_BUGS.md` 106; LZ kept the underline).
+//!   that colour is not a grey (`OPENBSD_BUGS` 106; LZ kept the underline).
 //! - rasops's erases fill a pixel's three bytes at this depth ([`rasops24_fill`]): the C's
 //!   `rasops_eraserows` and `rasops_erasecols` fill 32-bit words of `ri_devcmap`, which at 24
 //!   bits is the colour with its low byte again on top (`rasops_init_devcmap`), so an erased
@@ -458,7 +458,7 @@ mod tests {
         // 80 columns of 8 pixels centred on a 644-pixel line: the text area starts 4 bytes
         // in (the C's `& ~3` of 6), not on a pixel of the line: the full clear's pixels are in step with the
         // cells', so a colour that is not a grey is that colour under the text area and in
-        // the left margin (docs/OPENBSD_BUGS.md 108).
+        // the left margin (OPENBSD_BUGS 108).
         let (ri, _) = init(&cfg(24, 644, 480, 0, RI_CENTER | RI_FULLCLEAR), 30, 80);
         let g = ri.geometry();
         let (bits, stride) = (g.bits, g.stride as usize);

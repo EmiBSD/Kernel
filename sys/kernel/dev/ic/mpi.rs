@@ -74,7 +74,7 @@
 //! - `mpi_timeout_xs` and its `timeout_set` are dropped: the C's function is empty and the
 //!   timeout is never added (mpi.c:1515-1518); no command times out, as the C (row
 //!   289, kept).
-//! - The C's bugs, rows 275 to 299 of `docs/OPENBSD_BUGS.md` (row 1100 + the bug's
+//! - The C's bugs, rows 275 to 299 of `OPENBSD_BUGS` (row 1100 + the bug's
 //!   number):
 //!   - 275 (F1, fixed, the user's answer 2026-12-17): `mpi_ioctl_cache` reads the RAID
 //!     action's status from the reply control block instead of the reply (mpi.c:3060);

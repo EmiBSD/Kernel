@@ -85,7 +85,7 @@
 //!   path holds it.
 //! - The transfer buffers are the transfers' own (`usbd_alloc_buffer`); the mbufs are owned
 //!   (`MbufBox`): the one in flight on the transmit side is freed when its transfer completes,
-//!   failed or not (the C leaks it on an error: docs/OPENBSD_BUGS.md row 227).
+//!   failed or not (the C leaks it on an error: OPENBSD_BUGS row 227).
 
 use core::sync::atomic::{AtomicBool, AtomicU32};
 

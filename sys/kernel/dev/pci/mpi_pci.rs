@@ -57,7 +57,7 @@
 //!   elsewhere the establish fails as the C's does when the controller refuses.
 //! - The detach fails with a child's errno when a child of the adapter (its scsibus and
 //!   the disks below) refuses its own detach, where the C returns 0: the C's `mpi_detach`
-//!   is empty and unmaps the registers under live children (`docs/OPENBSD_BUGS.md` row
+//!   is empty and unmaps the registers under live children (`OPENBSD_BUGS` row
 //!   291); here [`mpi_detach`] detaches them first and the front keeps its interrupt and
 //!   the core when one refuses, as autoconf(9) expects of a parent.
 //!

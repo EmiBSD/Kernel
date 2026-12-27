@@ -64,7 +64,7 @@
 //!   I/O error (the `SWSLOT_BAD` marking and `uvm_swap_markbad` are reported with it);
 //!   [`uao_dropswap`] and [`uao_dropswap_range`] report `uvm_swap_free`. Nothing assigns a
 //!   slot, so none of these paths run.
-//! - A get by the page daemon may use the reserves (row 1088 of docs/OPENBSD_BUGS.md).
+//! - A get by the page daemon may use the reserves (row 1088 of OPENBSD_BUGS).
 //! - A get with `PGO_NOWAIT` (the fault of a copy made with a vnode locked) answers
 //!   `VM_PAGER_AGAIN` when there is no free page, rather than wait for one (`vm::vnode`).
 //! - [`uao_swap_off`] reports itself and pages nothing in: the global list of aobjs it walks
@@ -80,7 +80,7 @@
 //!   bucket `UAO_SWHASH_HASH` no longer looks in (its swap slot lost). A slip of the C the
 //!   port does not have; latent until swap exists (N3.5, with tmpfs).
 //! - `UVM_PAGE_OWN` is not configured.
-//! - A flush costs the pages its range has, not the range's length (docs/OPENBSD_BUGS.md, row
+//! - A flush costs the pages its range has, not the range's length (OPENBSD_BUGS, row
 //!   999; the redesign below).
 //!
 //! ## Redesign
@@ -657,7 +657,7 @@ pub fn uao_shrink_array(aobj: &Aobj, w: &mut WriteWitness<'_>, pages: i32) -> Re
 /// the new end. The object is locked by the caller (`w`).
 ///
 /// tmpfs(4) alone resizes an object, by what its mount may hold; the pages past the end are
-/// found by the resident ones (`uao_flush`, docs/OPENBSD_BUGS.md row 999) and the swap slots by
+/// found by the resident ones (`uao_flush`, OPENBSD_BUGS row 999) and the swap slots by
 /// [`uao_dropswap_range`]'s short walk, so a sparse file of any size costs what it holds.
 #[cfg(feature = "tmpfs")]
 pub fn uao_shrink(aobj: &Aobj, w: &mut WriteWitness<'_>, pages: i32) -> Result<(), Errno> {

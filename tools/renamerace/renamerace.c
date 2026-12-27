@@ -21,7 +21,7 @@
  * same few names of a directory, a number of rounds each:
  *
  * - replaced: a directory is renamed while another one takes its name, and
- *   the new name is removed (docs/OPENBSD_BUGS.md, row 1016);
+ *   the new name is removed (OPENBSD_BUGS, row 1016);
  * - below: a directory is renamed below itself, which is EINVAL, while the
  *   path to that place is looked up from above (row 1017);
  * - files: two files change places between two directories, each way at the

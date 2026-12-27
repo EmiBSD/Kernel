@@ -89,7 +89,7 @@
 //!   that fails with `*npp == NULL`: the C would `vput(NULL)`), as LZ's.
 //! - `nfs_lookup` waits for neither the directory nor what it found there with the other held
 //!   ([`lookup_relock`]): after every hit of the name cache, where the C locks the directory
-//!   with the child held, and after a `..` (docs/OPENBSD_BUGS.md, row 1059). A return that
+//!   with the child held, and after a `..` (OPENBSD_BUGS, row 1059). A return that
 //!   could not lock the directory again gives the vnode back, where the C's after a hit does
 //!   not. The parent that a rename's target `..` names is waited for with the directory
 //!   unlocked too ([`lookup_dotdot`]; row 1032).
@@ -113,7 +113,7 @@
 //!   (C:nfs/nfs_vnops.c:1645-1648 returns the error with `newvp` locked and referenced,
 //!   neither put nor handed up, so the node's lock is never released and a later lookup of
 //!   the file sleeps on it): the error is the C's, the vnode is no longer leaked
-//!   (docs/OPENBSD_BUGS.md, row 60).
+//!   (OPENBSD_BUGS, row 60).
 //!
 //! ## Redesign
 //! - LZ's `NFS_VOPS`, `NFS_SPECVOPS` and `NFS_FIFOVOPS` (`bsd` `Vops` of function pointers
@@ -2000,7 +2000,7 @@ pub fn nfs_create<G: ProcGlue>(
             ),
             None => kpanic(format_args!("nfs_create: created without a node")),
         };
-        // Not in the C (docs/OPENBSD_BUGS.md, row 60): the new vnode of a failed SETATTR is
+        // Not in the C (OPENBSD_BUGS, row 60): the new vnode of a failed SETATTR is
         // put, as the request's own failures put it above; the C returns the error with it
         // locked and referenced, and a later lookup of the file sleeps on its lock for ever.
         if error.is_err()
@@ -5943,7 +5943,7 @@ mod tests {
         let _ = vop_unlock(parent);
         // The parent has a vnode by now: neither lock is waited for with the other held, the
         // name found by the server (for a rename's target or not) or in the cache
-        // (docs/OPENBSD_BUGS.md, rows 1032 and 1059).
+        // (OPENBSD_BUGS, rows 1032 and 1059).
         for (op, flags) in [
             (RENAME, WANTPARENT),
             (LOOKUP, 0),
@@ -6285,7 +6285,7 @@ mod tests {
             (Errno::ENOENT as u32, [wcc(), wcc()].concat())
         });
         // The root of a file system mounted in a directory of this one is refused before a node
-        // is looked for in it (docs/OPENBSD_BUGS.md, row 1020): the directory is told to be of
+        // is looked for in it (OPENBSD_BUGS, row 1020): the directory is told to be of
         // another mount.
         let mp = dvp.mount();
         for vp in [dvp, fvp, fvp] {
