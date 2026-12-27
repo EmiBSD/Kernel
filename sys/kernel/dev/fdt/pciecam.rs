@@ -138,11 +138,11 @@ use crate::dev::machine::intr::{
     arm_intr_disestablish_fdt, arm_intr_establish_fdt_imap_cpu, arm_intr_establish_fdt_msi_cpu,
 };
 use crate::dev::machine::pci_machdep::{
-    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix, pci_msi_enable, pci_msix_enable,
+    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix,
 };
 use crate::dev::ofw::fdt::{OF_getpropint, OF_getpropintarray, OF_getproplen, OF_is_compatible};
 use crate::dev::ofw::ofw_misc::{iommu_device_map_pci, iommu_reserve_region_pci};
-use crate::dev::pci::pci::{PCI_NDOMAINS, pci_requester_id};
+use crate::dev::pci::pci::{PCI_NDOMAINS, pci_msi_enable, pci_msix_enable, pci_requester_id};
 use crate::dev::pci::pcireg::PCIE_CONFIG_SPACE_SIZE;
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_MSI_ENABLED, PciArgs, PciBusArgs, PciChipset, PciEstablished, PciIntr, PciIntrKind,

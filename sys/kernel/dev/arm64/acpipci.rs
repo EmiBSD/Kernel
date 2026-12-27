@@ -137,16 +137,14 @@ use crate::dev::arm64::acpiiort::{
 };
 use crate::dev::arm64::cpu::is_primary;
 use crate::dev::arm64::intr::{IcRef, arm_intr_disestablish_fdt, controllers};
-use crate::dev::arm64::pci_machdep::{
-    _pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix, pci_msi_enable, pci_msix_enable,
-};
+use crate::dev::arm64::pci_machdep::{_pci_intr_map_msi, _pci_intr_map_msivec, _pci_intr_map_msix};
 use crate::dev::autoconf::config_found;
 use crate::dev::bus_dma::{DmaMap, DmaRef, MapReq};
 use crate::dev::device::{
     Aux, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
 };
 use crate::dev::intr::IntrHandler;
-use crate::dev::pci::pci::{PCI_NDOMAINS, pci_requester_id};
+use crate::dev::pci::pci::{PCI_NDOMAINS, pci_msi_enable, pci_msix_enable, pci_requester_id};
 use crate::dev::pci::pcidevs::{PCI_PRODUCT_QUALCOMM_SC8280XP_PCIE, PCI_VENDOR_QUALCOMM};
 use crate::dev::pci::pcireg::{PCI_ID_REG, PCIE_CONFIG_SPACE_SIZE, pci_product, pci_vendor};
 use crate::dev::pci::pcivar::{

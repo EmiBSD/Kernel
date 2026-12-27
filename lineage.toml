@@ -8141,7 +8141,7 @@ kind = "dropped"
 reason = "the free of the saved MSI-X table is the drop of the record's MArray, when pci_detach_devices frees the record"
 [[module.fn]]
 lz = "sys/arch/arm64/dev/pci_machdep.rs::pci_msix_table_unmap"
-native = ["pci_suspend_msix", "pci_resume_msix", "sys/kernel/dev/arm64/pci_machdep.rs::pci_msix_enable"]
+native = ["pci_suspend_msix", "pci_resume_msix", "pci_msix_enable"]
 kind = "merged"
 
 [[module]]
@@ -48029,7 +48029,7 @@ rust = "sys/kernel/dev/arm64/pci_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/dev/pci_machdep.rs"]
 status = "redesigned"
-notes = "N7.5b: arm64's MSI and MSI-X programming beside bsd's (the image uses bsd's until N7.5d): pci_intr_enable_msivec (Result: ENODEV or EINVAL where the C answers 1), pci_msi_enable, pci_msix_enable (the table mapped through the host's PciChipset::translate and km::map_device, no bus space tag) and the _pci_intr_map_msi* functions over the kernel's PciArgs and PciIntr; pci_msix_table_map moved here from the kernel's pci.rs (N7.5a); its unmap is km::unmap_device by each caller (the row under sys/kernel/dev/pci/pci.rs)"
+notes = "N7.5b: arm64's MSI and MSI-X programming beside bsd's (the image uses bsd's until N7.5d): pci_intr_enable_msivec (Result: ENODEV or EINVAL where the C answers 1), pci_msi_enable, pci_msix_enable (the table mapped through the host's PciChipset::translate and km::map_device, no bus space tag) and the _pci_intr_map_msi* functions over the kernel's PciArgs and PciIntr; N10.2: pci_msi_enable, pci_msix_enable and pci_msix_table_map are in sys/kernel/dev/pci/pci.rs, which lists this LZ file too, one for every machine"
 
 [[module]]
 rust = "sys/kernel/dev/pv/virtio.rs"
