@@ -100,8 +100,10 @@ const DRIVEROPS_CEILING: usize = 0;
 /// the user's F2 of 2026-12-19 (N7.14b), two names each one driver's C needs: `hal`'s frame
 /// buffer type and `ncpus`. The three entries of the debugger allowed with them went at N9.11,
 /// with ddb in the kernel (`kernel::ddb`), whose functions a driver calls by name.
-const HAL_ALLOWED: [&str; 22] = [
+const HAL_ALLOWED: [&str; 23] = [
     "dev::mmio",
+    // uhci(4): registers behind an I/O BAR, ports on amd64 and memory on arm64 (N10.3.2).
+    "dev::regs",
     "dev::dma",
     "sync",
     "mem",

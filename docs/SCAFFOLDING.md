@@ -169,12 +169,6 @@ there today is LZ's, or `bsd`'s before N9.15.
 |---|---|---|---|
 | The kernel's `MachineBoot` items under `not(all(target_os = "none", target_arch = "aarch64"))`, with no implementer since N9.12 | `sys/kernel/base/reboot.rs` | amd64's `boot()` is still the frozen machdep's; on the host, where nothing boots, `reboot` ends at its panic | N10 (the `MachineBoot` row of `bridges.toml`) |
 
-## ddb's recoverable call and trace (U28)
-
-| What | Where | Why | Removed by |
-|---|---|---|---|
-| `hal::cpu::trap::DbCallToken::call` and `peek` have no amd64 arm (no method under `x86_64` with `target_os = "none"`) | `sys/hal/cpu/trap.rs` (`DbCallToken`) | Decision 44: nothing of amd64 is written before N10; ddb's `call` (`sys/kernel/ddb/command.rs`'s `db_fncall`) on amd64 does not build until then | N10 (amd64's trampoline beside arm64's `hal_db_call`) |
-
 ## pluart's legacy edge (N7.3c)
 
 | What | Where | Why | Removed by |

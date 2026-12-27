@@ -30,6 +30,8 @@ pub(crate) mod efi;
 pub mod cpufunc;
 // The exception entry, the trap handlers and the system call entry (N4.8b).
 pub mod exception;
+// A fault as data and what the C prints for it, `hal::cpu::trap`'s (N10.3.2).
+pub mod fault;
 // The context switch and the FP state (N4.5a; `switch.rs`).
 pub mod fpu;
 // The GICv3 CPU interface's system registers (N7.2a3), `hal::cpu::icc`'s.

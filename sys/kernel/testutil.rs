@@ -1394,6 +1394,8 @@ pub fn install() {
         crate::dev::scsi::scsiconf::xs_kcopy_take();
         // The buffer data token (N7.12b, the user's F1), as the boot takes it.
         crate::fs::buf::buf_kcopy_take();
+        // The CPU's I/O ports (`kernel::dev::pio`), which amd64's boot takes.
+        crate::dev::pio::port_space_take();
     });
 }
 

@@ -23,48 +23,45 @@
 mod curcpu;
 pub use crate::panic::{db_active, panicking, past_caring};
 pub use curcpu::*;
-pub mod thread;
-// What the machine's trap code asks the kernel (N4.8b): wherever a machine's trap code is
-// (arm64; amd64's is N10's) and on the host, where it has no entry.
 pub mod intr;
 #[forbid(unsafe_code)]
 pub mod softintr;
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+pub mod thread;
+// What the machine's trap code asks the kernel (N4.8b); on the host, where nothing traps, its
+// doubles.
 #[forbid(unsafe_code)]
 pub mod trap;
-// The way back to user mode (decision 56): the exit gate the kernel's AST loop passes,
-// wherever a machine's trap code is (arm64; amd64's is N10's) and on the host.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+// The way back to user mode (decision 56): the exit gate the kernel's AST loop passes.
 #[forbid(unsafe_code)]
 pub mod usertrap;
+// The clock frame (N4.8a): what the machine's clock interrupt was taken over.
+#[forbid(unsafe_code)]
+pub mod clock;
+// The signal frame of the running thread (N4.8b), a double on the host.
+#[forbid(unsafe_code)]
+pub mod sig;
+// The emulator's exit under feature `qemu` and its outcome type (N7.boot9): arm64's
+// semihosting, the host's double; the type on every machine.
+#[forbid(unsafe_code)]
+pub mod qemu;
+
+// arm64's doors: what only that machine has, behind its gate. The shared code names none of them;
+// another machine adds its own beside them.
+
 // The GICv3 CPU interface's registers (N7.2a3): arm64's, and the host's double.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]
 pub mod icc;
-// The clock frame (N4.8a): wherever a machine's frame is (arm64 and the host; amd64's
-// `struct intrframe` at N10).
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-#[forbid(unsafe_code)]
-pub mod clock;
 // The ARM generic timer's registers (N7.2b2b), for the kernel's agtimer(4): arm64's, and the
 // host's double.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]
 pub mod timer;
-// The signal frame of the running thread (N4.8b): wherever a machine's trap code is (arm64;
-// amd64's is N10's) and on the host, where it is a double.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-#[forbid(unsafe_code)]
-pub mod sig;
 // The UEFI runtime services as one object (N7.2b2a): arm64's transaction, and on the host
 // (an aarch64 one, as the EFI pmap) a fake firmware.
 #[cfg(target_arch = "aarch64")]
 #[forbid(unsafe_code)]
 pub mod efi;
-// The emulator's exit under feature `qemu` and its outcome type (N7.boot9): arm64's
-// semihosting, the host's double; the type on every machine.
-#[forbid(unsafe_code)]
-pub mod qemu;
 // The identification of the executing CPU as far as hal's machine code depends on it
 // (N7.2c c0: the CVE-2025-10263 TLB invalidation repeat): arm64's, and on the host its list
 // and rule for the tests.

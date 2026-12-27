@@ -872,10 +872,74 @@ pub enum Tag<A, B> {
 /// C's `art_heap_entry`: a node's pointer as is, a heap's with bit 0 set): one reference of
 /// whichever it names (S4). Both kinds are aligned to at least 2 (checked at compile time),
 /// so bit 0 of an item's address is free.
+///
+/// The word is of its own two types for good, invariant in both: a writer stores through a
+/// shared reference, so a word that were also one of a supertype (the same type but for a
+/// lifetime) would take an item of that and lend it as one of this. An item of such a pair is a
+/// value of the other type:
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use hal::sync::smr::{SmrArcLink, SmrCounted, SmrTaggedWord};
+/// struct L<T>(SmrArcLink, PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl<T: Send + Sync + 'static> SmrCounted for L<T> {
+///     fn smr_link(&self) -> &SmrArcLink {
+///         &self.0
+///     }
+/// }
+/// fn item(l: Sub) -> Sup {
+///     l
+/// }
+/// fn same(w: &SmrTaggedWord<Sub, Sub>) -> &SmrTaggedWord<Sub, Sub> {
+///     w
+/// }
+/// ```
+///
+/// and a word of it is not, in its first kind or its second (lifetime may not live long enough,
+/// or mismatched types):
+///
+/// ```compile_fail
+/// use core::marker::PhantomData;
+/// use hal::sync::smr::{SmrArcLink, SmrCounted, SmrTaggedWord};
+/// struct L<T>(SmrArcLink, PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl<T: Send + Sync + 'static> SmrCounted for L<T> {
+///     fn smr_link(&self) -> &SmrArcLink {
+///         &self.0
+///     }
+/// }
+/// fn first(w: &SmrTaggedWord<Sub, Sub>) -> &SmrTaggedWord<Sup, Sub> {
+///     w
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use core::marker::PhantomData;
+/// use hal::sync::smr::{SmrArcLink, SmrCounted, SmrTaggedWord};
+/// struct L<T>(SmrArcLink, PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// impl<T: Send + Sync + 'static> SmrCounted for L<T> {
+///     fn smr_link(&self) -> &SmrArcLink {
+///         &self.0
+///     }
+/// }
+/// fn second(w: &SmrTaggedWord<Sub, Sub>) -> &SmrTaggedWord<Sub, Sup> {
+///     w
+/// }
+/// ```
 pub struct SmrTaggedWord<A: SmrCounted, B: SmrCounted> {
     /// The target's `PoolArc::into_raw` pointer, bit 0 set for a `B`; null for none.
     word: AtomicPtr<u8>,
+    /// It owns a reference of one kind or the other: `Send` and `Sync` as both handles are.
     _owns: PhantomData<(PoolArc<A>, PoolArc<B>)>,
+    /// Invariant in both kinds: `store` writes through `&self`, and `word` names neither.
+    _kind_a: PhantomData<fn(A) -> A>,
+    /// As `_kind_a`.
+    _kind_b: PhantomData<fn(B) -> B>,
 }
 
 impl<A: SmrCounted, B: SmrCounted> SmrTaggedWord<A, B> {
@@ -884,6 +948,8 @@ impl<A: SmrCounted, B: SmrCounted> SmrTaggedWord<A, B> {
         Self {
             word: AtomicPtr::new(ptr::null_mut()),
             _owns: PhantomData,
+            _kind_a: PhantomData,
+            _kind_b: PhantomData,
         }
     }
 

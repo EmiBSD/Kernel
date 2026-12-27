@@ -190,6 +190,11 @@ in `GENERIC`.
   the BAR assigned first if the firmware left it unplaced, and returns the `Mmio<R>` and the
   BAR's base (`sys/kernel/dev/pci/pci_map.rs`, N7.10a; the USB controllers' fronts, mpi(4), N7.7c, azalia, N7.12c,
   and nvme_pci, N7.7a, use it).
+  A driver whose registers may be behind an I/O BAR calls `pci_mapreg_map_regs::<R>` with the
+  same arguments and holds the `BusRegs<R>` it returns (`hal::dev::regs`, N10.3.2): mapped
+  memory, or I/O ports on amd64, with the same `read`, `write`, `read_at` and `write_at`
+  (`sys/kernel/dev/pci/uhci_pci.rs`). Its 64-bit registers are not read through it: no port is
+  64 bits wide.
 - **Interrupts**: `pa.pc.intr_map(pa)` (or `intr_map_msi`, `intr_map_msix`), then
   `pa.pc.intr_establish(ih, level, cpu, IntrHandler::Shared(f, arg), name)`, which returns the
   `PciEstablished` the detach hands to `intr_disestablish`; `intr_string(ih)` is the attach
@@ -367,7 +372,8 @@ ppb(4) is the example (`sys/kernel/dev/pci/ppb.rs`).
 ## 6. What a driver never opens
 
 A driver names, of `hal`, only the safe surfaces `cargo xtask drivers --check` allows:
-`hal::dev::mmio` (registers), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
+`hal::dev::mmio` (registers), `hal::dev::regs` (registers behind either a memory or an I/O
+BAR, N10.3.2), `hal::dev::dma` (DMA buffers and segments), `hal::sync`
 (locks, `OnceStatic`), `hal::mem` (`MBox`, `MArc`, `AnyArc`, `malloc` types), `hal::ds`
 (lists, trees, `pin`), `hal::cpu::intr` (IPLs, `InIrq`), `hal::cpu::barrier` and
 `hal::random`. The user added three more on 2026-12-12 (N7.4) and a fourth on 2026-12-17 (N7.10c), each

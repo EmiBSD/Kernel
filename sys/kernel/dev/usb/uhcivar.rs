@@ -88,9 +88,9 @@
 //!   carved from one block of `UHCI_STD_CHUNK` (`UHCI_SQH_CHUNK`) each, as in C, and never
 //!   given back.
 //! - `struct uhci_softc` is [`Uhci`], the core the front end makes once its registers are
-//!   mapped and leaks (as xhci's): the registers (`Mmio<UhciRegs>`, read and written only
-//!   by `Uhci::rd` and `Uhci::wr`, so N10's amd64 I/O-port space replaces one field and
-//!   two functions), what the hard interrupt reads (`sc_suspend`, an atomic; `dying` and
+//!   mapped and leaks (as xhci's): the registers (`BusRegs<UhciRegs>`, behind an I/O BAR:
+//!   ports on amd64, memory on arm64; read and written only by `Uhci::rd` and `Uhci::wr`),
+//!   what the hard interrupt reads (`sc_suspend`, an atomic; `dying` and
 //!   `use_polling` are the bus's atomics), and the rest in one `Mutexed` at `IPL_SOFTUSB`
 //!   ([`UhciState`], the C's `splusb()` sections). The hard interrupt (`uhci_intr1`) reads
 //!   and writes only registers and atomics, so no state sits at `IPL_USB`.
@@ -111,7 +111,8 @@ use alloc::vec::Vec;
 use core::sync::atomic::AtomicI32;
 
 use hal::dev::dma::DmaFrag;
-use hal::dev::mmio::{Mmio, MmioWord, RegBlock};
+use hal::dev::mmio::RegBlock;
+use hal::dev::regs::{BusRegs, PortWord};
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 
@@ -455,7 +456,7 @@ impl Default for UhciState {
 /// `struct uhci_softc`: the controller's core, made once by its front end and never freed.
 pub struct Uhci {
     /// `iot`, `ioh`, `sc_size`: the register space.
-    regs: Mmio<UhciRegs>,
+    regs: BusRegs<UhciRegs>,
     /// The bus front end's `dv_xname`, NUL-padded.
     xname: [u8; 16],
     /// `sc_vendor`: vendor string for root hub, NUL-padded.
@@ -480,7 +481,7 @@ pub struct Uhci {
 impl Uhci {
     /// A core over `regs`, before `uhci_init`.
     pub fn new(
-        regs: Mmio<UhciRegs>,
+        regs: BusRegs<UhciRegs>,
         xname: &[u8; 16],
         vendor: &[u8; 32],
         id_vendor: i32,
@@ -518,12 +519,12 @@ impl Uhci {
 
     /// The register access everything below goes through: a read (the C's
     /// `bus_space_read_*` after `UBARR`).
-    fn rd<T: MmioWord>(&self, off: usize) -> T {
+    fn rd<T: PortWord>(&self, off: usize) -> T {
         self.regs.read_at(off)
     }
 
     /// The register access everything below goes through: a write.
-    fn wr<T: MmioWord>(&self, off: usize, v: T) {
+    fn wr<T: PortWord>(&self, off: usize, v: T) {
         self.regs.write_at(off, v);
     }
 

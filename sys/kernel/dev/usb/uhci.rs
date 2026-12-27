@@ -93,8 +93,11 @@
 //! - `uhci_device_intr_done` requeues with `uhci_alloc_std_chain`, which "cannot fail since
 //!   we freed the chain above"; should it fail anyway the kernel panics, where the C would
 //!   use the uninitialised `data` (LZ's).
-//! - `UBARR`, the bus space barrier before a register read, is absent: the registers are
-//!   device memory, which the CPU reads and writes in program order (xhci's).
+//! - `UBARR`, the bus space barrier before a register read, is absent. Registers in
+//!   device memory are read and written in program order by the CPU (xhci's). Behind I/O ports
+//!   the C's barrier is an `mfence`, which an `in` or an `out` does not need: the CPU runs them in
+//!   program order and only once the stores before them are done, and `hal`'s keep the compiler
+//!   from moving such a store past them (`hal::arch::amd64::pio`).
 //! - The interrupt list is a vector of pipes (see the Redesign); the soft interrupt examines
 //!   them in the vector's order, not newest first, so two transfers that end in the same
 //!   frame on two pipes may complete in the other order.
@@ -3521,15 +3524,25 @@ mod tests {
     }
 
     fn fixture() -> Fx {
+        fixture_over(|| {
+            hal::dev::regs::BusRegs::Mem(
+                crate::vm::km::map_device(device_frame(), PAGE, hal::dev::mmio::DevCache::Device)
+                    .unwrap(),
+            )
+        })
+    }
+
+    /// [`fixture`] of a controller whose registers are what `regs` gives.
+    fn fixture_over(
+        regs: impl FnOnce() -> hal::dev::regs::BusRegs<crate::dev::usb::uhcivar::UhciRegs>,
+    ) -> Fx {
         use crate::dev::usb::usbdi::fake_hc::{self, FakeHc};
         let g = fake_hc::serialize();
         let m = crate::testutil::pages_install(4 << 20);
         crate::testutil::kernel_maps_install();
         crate::testutil::set_cold(true);
         crate::dev::usb::usb_mem::usb_mem_test_reset();
-        let regs: hal::dev::mmio::Mmio<crate::dev::usb::uhcivar::UhciRegs> =
-            crate::vm::km::map_device(device_frame(), PAGE, hal::dev::mmio::DevCache::Device)
-                .unwrap();
+        let regs = regs();
         let a = fake_hc::attach(FakeHc::make());
         a.dev.depth.set(1);
         a.dev.address.set(5);
@@ -3550,6 +3563,34 @@ mod tests {
             _m: m,
             _g: g,
         }
+    }
+
+    /// The controller behind I/O ports (amd64's I/O BAR) is initialised as the one in memory is:
+    /// the SOF timing it had is put back after the reset, the frame list's address is written as
+    /// one 32-bit port, and the interrupts are on.
+    #[test]
+    fn a_controller_behind_ports_starts() {
+        use crate::dev::usb::uhcireg::{UHCI_FLBASEADDR, UHCI_INTR, UHCI_SOF};
+        use hal::dev::pio::{peek, poke, port_test_reset, written};
+
+        const BASE: u16 = 0xc040;
+        let fx = fixture_over(|| {
+            port_test_reset();
+            // Nothing halted, nothing running, a SOF timing of the firmware's.
+            (0..0x20).for_each(|p| poke(BASE + p, 0));
+            poke(BASE + UHCI_SOF as u16, 0x40);
+            hal::dev::regs::BusRegs::Port(crate::dev::pio::map(BASE.into(), 0x20).unwrap())
+        });
+        assert_eq!(fx.sc.uread1(UHCI_SOF), 0x40);
+        assert_eq!(peek(BASE + UHCI_SOF as u16), 0x40);
+        let list = BASE + UHCI_FLBASEADDR as u16;
+        let lists: std::vec::Vec<u32> = written()
+            .into_iter()
+            .filter(|&(port, _)| port == list)
+            .map(|(_, v)| v)
+            .collect();
+        assert!(matches!(lists[..], [at] if at != 0 && at.is_multiple_of(PAGE as u32)));
+        assert_ne!(fx.sc.uread2(UHCI_INTR), 0);
     }
 
     /// Pipe `addr` of the fake device opened on the controller, and its method table.

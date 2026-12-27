@@ -997,6 +997,11 @@ impl PciChipset for AcpipciMcfg {
         acpipci_intr_disestablish(e);
     }
 
+    /// The bridge's I/O space is a window of memory (`_TRA` places it).
+    fn io_is_ports(&self) -> bool {
+        false
+    }
+
     /// `acpipci_bs_map`'s translation (and `acpipci_bs_mmap`'s): the window of the bridge
     /// that holds `addr` plus its `_TRA` offset, on acpi0's memory space (`at_iot`, which
     /// maps the CPU's address as it is); `ENXIO` when no window holds it, or before the

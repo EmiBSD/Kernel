@@ -30,6 +30,7 @@ use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
+use crate::cpu::trap::{FaultCause, Faulted, Trapframe};
 use crate::cpu::{CpuCore, MAXCPUS, by_number};
 
 /// The threads' own numbers are below this: those from here on are for the CPUs that tests
@@ -238,6 +239,35 @@ pub fn breakpoints() -> usize {
 /// The frame address of the host double: 0, where a trace ends.
 pub(crate) fn frame_address() -> usize {
     0
+}
+
+/// `single_step` of the host double: no register arms a step there.
+pub(crate) fn single_step(_frame: &mut Trapframe) {}
+
+/// ddb's recoverable call on the host double: a host thread cannot call a kernel address, so the
+/// call faults at once at `fn_va`, as an instruction fetch.
+pub(crate) fn call_recoverable(fn_va: usize, _args: &[u64; 10]) -> Result<u64, Faulted> {
+    Err(faulted(fn_va, true))
+}
+
+/// ddb's checked read on the host double: a host thread cannot read a kernel address, so the read
+/// faults at once at `addr`, as a data access.
+pub(crate) fn peek_recoverable(addr: usize) -> Result<u64, Faulted> {
+    Err(faulted(addr, false))
+}
+
+/// The fault of an access to `addr`, an instruction fetch when `exe`, at itself.
+fn faulted(addr: usize, exe: bool) -> Faulted {
+    Faulted {
+        cause: if addr >> 63 == 0 {
+            FaultCause::UserAddress { exe }
+        } else {
+            FaultCause::Abort
+        },
+        esr: 0,
+        far: addr as u64,
+        elr: if exe { addr as u64 } else { 0 },
+    }
 }
 
 /// `cpu_wfi()` of the host double: a spin-loop hint (no CPU sleeps on the host).

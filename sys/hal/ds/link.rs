@@ -511,10 +511,83 @@ impl<A: Tagged, B: Tagged> Kind<A, B> for KindB {
 /// word is stored only from null (so the kinds exclude each other: a set of one kind over a
 /// word of the other fails its exchange) and cleared only by those two, the take under
 /// `K::Item::LOCK` held whole and borrowed mutably, the drop through `&mut self`.
+///
+/// The link is of its own two types for good, invariant in both: a type and a supertype of it
+/// (the same but for a lifetime) may each have a pool and a lock of its own. An item of such a
+/// pair is a value of the other type:
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use hal::ds::link::{StaticMutex, Tagged, TaggedLink};
+/// use hal::mem::pool::{BoxPool, Pooled};
+/// use hal::sync::mutex::Mutexed;
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// static SUBS: BoxPool<Sub> = BoxPool::new();
+/// static SUPS: BoxPool<Sup> = BoxPool::new();
+/// static MTX: Mutexed<()> = Mutexed::new(0, ());
+/// impl Pooled for Sub {
+///     const POOL: &'static BoxPool<Sub> = &SUBS;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl Pooled for Sup {
+///     const POOL: &'static BoxPool<Sup> = &SUPS;
+/// }
+/// impl<T: Sync> Tagged for L<T>
+/// where
+///     L<T>: Pooled,
+/// {
+///     const LOCK: StaticMutex = StaticMutex::of(&MTX);
+/// }
+/// fn item(l: Sub) -> Sup {
+///     l
+/// }
+/// fn same(l: &TaggedLink<Sub, Sub>) -> &TaggedLink<Sub, Sub> {
+///     l
+/// }
+/// ```
+///
+/// and a link to it is not (mismatched types):
+///
+/// ```compile_fail
+/// use core::marker::PhantomData;
+/// use hal::ds::link::{StaticMutex, Tagged, TaggedLink};
+/// use hal::mem::pool::{BoxPool, Pooled};
+/// use hal::sync::mutex::Mutexed;
+/// struct L<T>(PhantomData<T>);
+/// type Sub = L<for<'a> fn(&'a u8)>;
+/// type Sup = L<fn(&'static u8)>;
+/// static SUBS: BoxPool<Sub> = BoxPool::new();
+/// static SUPS: BoxPool<Sup> = BoxPool::new();
+/// static MTX: Mutexed<()> = Mutexed::new(0, ());
+/// impl Pooled for Sub {
+///     const POOL: &'static BoxPool<Sub> = &SUBS;
+/// }
+/// #[allow(coherence_leak_check)]
+/// impl Pooled for Sup {
+///     const POOL: &'static BoxPool<Sup> = &SUPS;
+/// }
+/// impl<T: Sync> Tagged for L<T>
+/// where
+///     L<T>: Pooled,
+/// {
+///     const LOCK: StaticMutex = StaticMutex::of(&MTX);
+/// }
+/// fn other(l: &TaggedLink<Sub, Sub>) -> &TaggedLink<Sup, Sup> {
+///     l
+/// }
+/// ```
 pub struct TaggedLink<A: Tagged, B: Tagged> {
     word: AtomicPtr<u8>,
     /// The link owns a box of one kind or the other: `Send` and `Sync` as both boxes are.
     _owns: PhantomData<(PoolBox<A>, PoolBox<B>)>,
+    /// Invariant in both kinds, whatever a box is: a set writes through `&self`, and the item
+    /// is of this type's [`Pooled::POOL`] and lent under this type's [`Tagged::LOCK`], no
+    /// other's.
+    _kind_a: PhantomData<fn(A) -> A>,
+    /// As `_kind_a`.
+    _kind_b: PhantomData<fn(B) -> B>,
 }
 
 impl<A: Tagged, B: Tagged> TaggedLink<A, B> {
@@ -537,6 +610,8 @@ impl<A: Tagged, B: Tagged> TaggedLink<A, B> {
         Self {
             word: AtomicPtr::new(ptr::null_mut()),
             _owns: PhantomData,
+            _kind_a: PhantomData,
+            _kind_b: PhantomData,
         }
     }
 

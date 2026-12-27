@@ -42,7 +42,9 @@
 //! `machine`, the name each of the three parents gives the machine that is built. Outside the
 //! rule: the parents' declarations (`mod arm64;`, `self::arm64 as machine`, and in
 //! `trap/mod.rs` `use arm64::*;`: the door's paths name no machine) and
-//! `sysdefs::proc::machdep::<machine>`, a machine's constants in a crate of data.
+//! `sysdefs::proc::machdep::<machine>`, a machine's constants in a crate of data. No file of
+//! `sys/kernel/` names `hal`'s machines, a machine's own files included (N10.3.2):
+//! `hal::arch::<machine>` is an error everywhere there, `hal::arch::current` what they say.
 //!
 //! The crate's API is safe and every site is proved, so over every `.rs` under `sys/hal/`:
 //!
@@ -633,7 +635,8 @@ const M1_DOOR: &str = "trap";
 /// `sys/kernel/`, in whatever path or import, is a finding on its line, unless the file is in
 /// that machine's own directory or is its file of `trap/`, it is a parent's declaration (`mod
 /// arm64;`, `self::arm64 as machine`; `use arm64::*;` in `trap/`), or the path is `proc::machdep::<machine>`, `sysdefs`' constants of a machine.
-/// Comments and strings are not code.
+/// `arch::<machine>` (`hal`'s) is a finding in every file, a machine's own too: those say
+/// `arch::current`. Comments and strings are not code.
 pub(crate) fn check_machine_name(rel: &str, src: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let Some(inside) = rel.strip_prefix(KERNEL_DIR) else {
@@ -668,10 +671,42 @@ pub(crate) fn check_machine_name(rel: &str, src: &str) -> Vec<Finding> {
             .then(|| i.checked_sub(3))
             .flatten()
     };
+    // The identifier whose `::` leads to token `i`, through the groups of a `use` it is in
+    // (`arch::{param, arm64::x}`).
+    let within = |mut i: usize| {
+        loop {
+            if let Some(p) = before(i) {
+                return Some(p);
+            }
+            let mut depth = 0;
+            i = toks[..i].iter().rposition(|t| {
+                match t {
+                    Tok::Punct('}') => depth += 1,
+                    Tok::Punct('{') if depth == 0 => return true,
+                    Tok::Punct('{') => depth -= 1,
+                    _ => {}
+                }
+                false
+            })?;
+        }
+    };
     for (i, t) in toks.iter().enumerate() {
         let Tok::Ident(w) = t else { continue };
         let w = plain(w);
-        if !M1_MACHINES.contains(&w) || own == Some(w) {
+        if !M1_MACHINES.contains(&w) {
+            continue;
+        }
+        if ident(within(i)) == Some("arch") {
+            out.push(Finding {
+                path: rel.to_string(),
+                line: lexed.lines[i],
+                message: format!(
+                    "D3: names `arch::{w}`: the kernel, a machine's own files included, says `hal::arch::current`, the machine that is built"
+                ),
+            });
+            continue;
+        }
+        if own == Some(w) {
             continue;
         }
         let declared = parent
@@ -919,6 +954,40 @@ mod tests {
             assert_eq!(lines(&format!("sys/kernel/{group}/amd64/x.rs"), own), [1]);
         }
         assert_eq!(lines("sys/kernel/vm/arm64/x.rs", own), [1]);
+
+        // `hal`'s machines are nobody's to name, the machine's own files included.
+        for rel in [
+            "sys/kernel/base/arm64/x.rs",
+            "sys/kernel/dev/arm64/x.rs",
+            "sys/kernel/ddb/arm64/x.rs",
+            "sys/kernel/trap/arm64.rs",
+            shared,
+        ] {
+            for bad in [
+                "use hal::arch::arm64::trap::x;\n",
+                "fn f() { hal::arch::arm64::trap::x(); }\n",
+                "use hal::{arch::arm64::x, sync::y};\n",
+                "use hal::arch::{current, arm64::x};\n",
+                "use hal::{sync::y, arch::{param::{a, b}, r#arm64}};\n",
+            ] {
+                assert_eq!(lines(rel, bad), [1], "{rel}: {bad}");
+            }
+            for ok in [
+                "use hal::arch::current::trap::x;\n",
+                "use hal::arch::{current::trap::x, current::param};\n",
+                "/// `hal::arch::arm64::trap`, in words\nfn f() {}\n",
+            ] {
+                assert!(lines(rel, ok).is_empty(), "{rel}: {ok}");
+            }
+        }
+        // The group of another path is not `arch`'s.
+        assert!(
+            lines(
+                "sys/kernel/dev/arm64/x.rs",
+                "use hal::arch::{current};\nuse crate::dev::{arm64::x};\n"
+            )
+            .is_empty()
+        );
 
         // The trap's door: a file for each machine, given whole by the root.
         let decl = "mod arm64;\nmod mi;\npub use arm64::*;\npub use mi::*;\n";

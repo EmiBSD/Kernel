@@ -35,6 +35,11 @@
 //! `pcb_onfault` recovery, else `panic(9)`, as an unserved `uvm_fault`); the hooks do nothing
 //! and no debugger answers (`db_ktrap` returns 0, as the C without `DDB`).
 //!
+//! What is still one machine's here is arm64's rule of a software step and of ddb's checkpoint
+//! (`step_state`, `db_call_recovery`, under its `cfg`): each has one user, and where they go is
+//! decided with the second (N10.4). The rest names no machine: `debug` and `user_regs` are the
+//! machine's trap code, [`Faulted`] its fault.
+//!
 //! ## Redesign
 //! - Not a port: the C's `trap.c` calls `uvm_fault`, `trapsignal`, `userret`, ... by name.
 //!   Here the machine code is `hal`'s and those are the kernel's, so they are reached through
@@ -57,11 +62,8 @@
 //! - N9.11: with ddb in the kernel, [`Debugger`] is its trap entry alone: what else enters it or
 //!   asks it something names `kernel::ddb`, and the debugger IPI's mark is ddb's own.
 
-use core::fmt;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-use crate::arch::current::trap::single_step;
 use crate::bridges::AlreadyRegistered;
 #[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
 use crate::cpu::ident::armreg::{DBG_MDSCR_KDE, DBG_MDSCR_SS, PSR_D, PSR_SS};
@@ -71,8 +73,8 @@ use crate::vm::pmap::{Pmap, VmProt};
 use sysdefs::base::errno::Errno;
 
 /// The machine's trap frame (`struct trapframe`), as the exception entry saved it.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-pub use crate::arch::arm64::include::frame::Trapframe;
+#[cfg(target_os = "none")]
+pub use crate::arch::current::include::frame::Trapframe;
 
 /// The host's trap frame: no exception entry runs there, so nothing is saved.
 #[cfg(not(target_os = "none"))]
@@ -129,84 +131,11 @@ pub fn install_debugger(d: &'static dyn Debugger) -> Result<(), AlreadyRegistere
     DEBUGGER.set(d).map_err(|_| AlreadyRegistered("Debugger"))
 }
 
-/// A kernel exception the trap reports and gives up on (the C's `we_re_toast` cases), with
-/// the line the C's `fault()` prints for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KernelException {
-    /// `EXCP_FP_SIMD`, `EXCP_TRAP_FP`.
-    Fp,
-    /// `EXCP_BRANCH_TGT`.
-    BranchTarget,
-    /// `EXCP_FPAC`.
-    PointerAuth,
-    /// Any other class the kernel does not handle (its `ESR_ELx_EXCEPTION`).
-    Unknown(u32),
-}
-
-impl fmt::Display for KernelException {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Fp => f.write_str("FP exception in kernel"),
-            Self::BranchTarget => f.write_str("Branch target exception in kernel"),
-            // The C's spelling.
-            Self::PointerAuth => f.write_str("Pointher authentication failure in kernel"),
-            Self::Unknown(class) => write!(f, "Unknown kernel exception 0x{class:02x}"),
-        }
-    }
-}
-
-/// Why a [`DbCallToken::call`] was cut short: what the C prints before its debugger
-/// recovers the same fault.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaultCause {
-    /// An abort at a user address by an ordinary (privileged) access: the C's `kdata_abort`
-    /// prints `attempt to %s user address 0x%llx from EL1` before it enters the debugger.
-    UserAddress {
-        /// An instruction fetch (`execute`), else a data access.
-        exe: bool,
-    },
-    /// Any other abort: at a kernel address, or by an unprivileged access (`ldtr`/`sttr`)
-    /// at a user one. The C prints nothing (it panics: U28's recorded deviation).
-    Abort,
-    /// A kernel exception: the C's `fault()` line, then `we_re_toast`'s syndrome line.
-    Exception(KernelException),
-}
-
-/// A fault inside a [`DbCallToken::call`]: its cause and the trap's registers (`ESR_EL1`,
-/// `FAR_EL1`, the faulting `ELR_EL1`). Its `Display` is what the C prints for it, for ddb
-/// to print with `db_printf` (`hal` prints nothing on a recovered fault).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Faulted {
-    /// What the C prints.
-    pub cause: FaultCause,
-    /// The syndrome.
-    pub esr: u64,
-    /// The faulting address.
-    pub far: u64,
-    /// The faulting instruction's address.
-    pub elr: u64,
-}
-
-impl fmt::Display for Faulted {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.cause {
-            FaultCause::UserAddress { exe } => writeln!(
-                f,
-                "attempt to {} user address 0x{:x} from EL1",
-                if exe { "execute" } else { "access" },
-                self.far
-            ),
-            FaultCause::Abort => Ok(()),
-            // `fault()`'s line, then `we_re_toast`'s, which the C prints without a newline
-            // (its `db_error` line follows on the same line).
-            FaultCause::Exception(k) => write!(
-                f,
-                "{k}\nesr 0x{:08x} far 0x{:016x} elr 0x{:016x}",
-                self.esr, self.far, self.elr
-            ),
-        }
-    }
-}
+/// A fault that comes back as data ([`DbCallToken::call`], [`DbCallToken::peek`]) and what it was:
+/// the machine's own (the registers of its trap and the lines its trap code prints). Code that is
+/// not the machine's passes a [`Faulted`] along and prints it, `Copy`, `Debug`, `PartialEq` and
+/// `Display` on every machine, and reads no register of it.
+pub use crate::arch::current::fault::{FaultCause, Faulted, KernelException};
 
 /// The right to ddb's `call` and ddb's reads (U28, the user's option B of 2026-11-28): a call
 /// of any kernel address with ten words, and a read of the word at any address, whose faults
@@ -259,55 +188,22 @@ impl DbCallToken {
     /// `longjmp` from its trap entry, at any depth; here only the called function's frames
     /// are abandoned, never the debugger's. Before the first thread (no pcb) the call is a
     /// plain one and a fault in it panics.
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    ///
+    /// A host thread cannot call a kernel address: the double's call faults at once at `fn_va`.
     pub fn call(&self, fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
-        crate::arch::current::trap::call_recoverable(fn_va, &args)
+        debug::call_recoverable(fn_va, &args)
     }
 
-    /// ddb's read of the word at `addr` (`db_get_value`, arm64's trace): one load run through
+    /// ddb's read of the word at `addr` (`db_get_value`, a trace): one load run through
     /// [`DbCallToken::call`]'s checkpoint, so a fault in it comes back as [`Faulted`] at the
     /// session's interrupt depth, as the C's `db_read_bytes` fault comes back through
     /// `db_recover`. Before the first thread (no pcb) the load is a plain one and a fault in
     /// it is not recovered. An address is refused only by the machine: on a CPU without PAN the
     /// word at a mapped user address is read, as in the C; with it that load faults.
-    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    ///
+    /// The host's double reads nothing: it faults at once at `addr`.
     pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
-        crate::arch::current::trap::peek_recoverable(addr)
-    }
-
-    /// [`DbCallToken::peek`] of the host double: a host thread cannot read a kernel address,
-    /// so the read faults at once at `addr`, as a data access.
-    #[cfg(not(target_os = "none"))]
-    pub fn peek(&self, addr: usize) -> Result<u64, Faulted> {
-        let cause = if addr >> 63 == 0 {
-            FaultCause::UserAddress { exe: false }
-        } else {
-            FaultCause::Abort
-        };
-        Err(Faulted {
-            cause,
-            esr: 0,
-            far: addr as u64,
-            elr: 0,
-        })
-    }
-
-    /// [`DbCallToken::call`] of the host double: a host thread cannot call a kernel
-    /// address, so the call faults at once at `fn_va`, as an instruction fetch.
-    #[cfg(not(target_os = "none"))]
-    pub fn call(&self, fn_va: usize, args: [u64; 10]) -> Result<u64, Faulted> {
-        let _ = args;
-        let cause = if fn_va >> 63 == 0 {
-            FaultCause::UserAddress { exe: true }
-        } else {
-            FaultCause::Abort
-        };
-        Err(Faulted {
-            cause,
-            esr: 0,
-            far: fn_va as u64,
-            elr: fn_va as u64,
-        })
+        debug::peek_recoverable(addr)
     }
 }
 
@@ -352,7 +248,7 @@ pub(crate) const fn db_call_recovery(
 /// The registered kernel-mode fault handler, `None` before registration: the machine's trap
 /// code alone asks it.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
+    not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 #[inline]
@@ -364,7 +260,7 @@ pub(crate) fn handler() -> Option<&'static dyn KernelFault> {
 /// without `DDB`): a breakpoint, a watchpoint or a step. What the CPU's panics counted in the
 /// debugger ends with it (`crate::panic`'s bound).
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
+    not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
@@ -375,7 +271,7 @@ pub(crate) fn debugger_ktrap(kind: i32, frame: &mut Trapframe) -> Option<bool> {
 /// [`debugger_ktrap`] of a fault that `crate::panic::fault` said, which counts as one more of the
 /// CPU's nested panics for as long as the debugger runs.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
+    not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn debugger_fault(kind: i32, frame: &mut Trapframe) -> Option<bool> {
@@ -397,15 +293,11 @@ fn ktrap_counted(
     core.set_panic_depth(depth + more);
     let handled = d.ktrap(kind, frame);
     if handled {
-        single_step(frame);
+        debug::single_step(frame);
     }
     core.set_panic_depth(depth);
     handled
 }
-
-/// The host's `single_step` (`arch/arm64/trap.rs`): no register arms a step there.
-#[cfg(not(target_os = "none"))]
-fn single_step(_frame: &mut Trapframe) {}
 
 /// The rule of the end of `db_ktrap`: the frame's saved status and `MDSCR_EL1` once the debugger
 /// has returned, from what they were. A step (`PSR_SS`, `db_set_single_step`) needs the kernel's
@@ -423,7 +315,6 @@ pub(crate) const fn step_state(spsr: u64, mdscr: u64) -> (u64, u64) {
 /// operator lets it; without a debugger, `panic(9)` ("No debugger in kernel"), so its callers ask
 /// first whether the console or an IPI may (`ddb.console`, `ARM_IPI_DDB`). Inlined, so the frame the
 /// debugger shows first is its caller's.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[inline(always)]
 pub fn breakpoint() {
     debug::breakpoint();
@@ -431,7 +322,6 @@ pub fn breakpoint() {
 
 /// The caller's frame address (`__builtin_frame_address(0)`), a number: where `db_stack_dump`'s
 /// trace starts, its words read through [`DbCallToken::peek`].
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[inline(always)]
 pub fn frame_address() -> usize {
     debug::frame_address()
@@ -439,7 +329,7 @@ pub fn frame_address() -> usize {
 
 /// Whether a debugger is registered (the C's `#ifdef DDB`).
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
+    not(target_os = "none"),
     allow(dead_code, reason = "the machine's trap code alone calls it")
 )]
 pub(crate) fn have_debugger() -> bool {
@@ -503,14 +393,12 @@ impl Drop for ExecSeed {
 /// `PROC_PC(p)` of the running thread: the user program counter of its trap frame
 /// (`pcb_tf`; the instruction after the `svc` during a system call), 0 for a thread with
 /// none. The running thread's alone: no other thread's frame is read from this CPU.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 pub fn proc_pc() -> usize {
     user_regs::proc_pc()
 }
 
 /// `PROC_STACK(p)` of the running thread: the user stack pointer of its trap frame, 0 for a
 /// thread with none.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 pub fn proc_stack() -> usize {
     user_regs::proc_stack()
 }
@@ -518,7 +406,6 @@ pub fn proc_stack() -> usize {
 /// `PROC_PC(p)` and `PROC_STACK(p)` of the running thread at once (the system call
 /// prologue's `MAP_STACK` check and `pin_check`), `(0, 0)` for a thread with no frame: one
 /// access to the frame where the two would take two.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 pub fn proc_regs() -> (usize, usize) {
     user_regs::proc_regs()
 }
@@ -534,15 +421,16 @@ pub fn proc_regs() -> (usize, usize) {
 /// (decision 56's U8).
 /// Called outside any borrow of the frame (`exec` runs inside the system call's body); a
 /// nested borrow is `panic(9)`.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool, seed: &ExecSeed) {
     user_regs::set_exec_regs(pm, sp, entry, btcfi, seed);
 }
 
-/// The machine's breakpoint and frame address.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-use crate::arch::arm64::trap as debug;
-/// The host's double: the breakpoints are counted, a frame's address is 0.
+/// What the debugger asks of the machine: its breakpoint, a frame's address, the end of a software
+/// step, and the calls and reads whose faults come back.
+#[cfg(target_os = "none")]
+use crate::arch::current::trap as debug;
+/// The host's double: the breakpoints are counted, a frame's address is 0, no step is armed, and
+/// every call and read faults.
 #[cfg(not(target_os = "none"))]
 use crate::arch::host::cpu as debug;
 
@@ -551,8 +439,8 @@ use crate::arch::host::cpu as debug;
 pub use crate::arch::host::cpu::breakpoints;
 
 /// The machine's user frame (arm64's `UserFrame`).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
-use crate::arch::arm64::trap as user_regs;
+#[cfg(target_os = "none")]
+use crate::arch::current::trap as user_regs;
 /// The host's double: the registers a test set.
 #[cfg(not(target_os = "none"))]
 use crate::arch::host::sig as user_regs;
@@ -606,11 +494,7 @@ mod tests {
             k.map_err(|f| (f.cause, f.far)),
             Err((FaultCause::Abort, 0xffff_0000_0000_1000))
         );
-        let line = |f: Faulted| {
-            let mut s = std::string::String::new();
-            fmt::write(&mut s, format_args!("{f}")).unwrap();
-            s
-        };
+        let line = |f: Faulted| std::format!("{f}");
         assert_eq!(
             line(r.unwrap_err()),
             "attempt to execute user address 0x8 from EL1\n"
@@ -620,16 +504,6 @@ mod tests {
         assert_eq!(
             line(t.peek(0x8).unwrap_err()),
             "attempt to access user address 0x8 from EL1\n"
-        );
-        let toast = Faulted {
-            cause: FaultCause::Exception(KernelException::Unknown(0x22)),
-            esr: 0x8a00_0000,
-            far: 0xffff_ff80_0010_0002,
-            elr: 0xffff_ff80_0010_0002,
-        };
-        assert_eq!(
-            line(toast),
-            "Unknown kernel exception 0x22\nesr 0x8a000000 far 0xffffff8000100002 elr 0xffffff8000100002"
         );
     }
 

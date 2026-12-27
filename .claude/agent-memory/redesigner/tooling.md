@@ -1020,3 +1020,5 @@ metadata:
 - (N10.3) Moving a module changes the debug kernel's codegen units, so some forty functions nobody touched differ in code. Build both commits with `CARGO_PROFILE_DEV_CODEGEN_UNITS=1`: what is left are the real differences. The release image (one unit, fat LTO) needs nothing.
 - (N10.3) `cargo xtask drivers --check` holds a list of the `hal` names a driver may use (`HAL_ALLOWED`) and no `just` recipe of a slice runs it: run it when an item of `hal` that drivers name moves.
 - (N10.3) `lz check` does not see an item declared `pub(in crate::x)`: write `pub(super)`, or it answers that the item has no row.
+- (N10.3.2) `just cargo check -p kernel --tests` does not compile `hal`'s own tests: run `just cargo check -p hal --tests` too when a `hal` file changed.
+- (N10.3.2) `just cargo-amd64 check -p hal --target x86_64-emibsd-none-softfloat`, with a target directory of its own, compiles far enough to list what `hal` still lacks for amd64. An asm file is seen whole by the compiler through a scratch project with `#[path]` modules, outside the workspace.
