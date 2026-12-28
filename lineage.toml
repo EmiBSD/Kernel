@@ -75,13 +75,6 @@ adapted_by = ["sys/hal/arch/amd64/pmap/layout.rs"]
 notes = "M4: local_pic, local_apic (a page-aligned static under its C name; locore.S's .space), the i82489_*/x2apic_* accessors, lapic_readreg/writereg (StaticCell fn pointers), lapic_cpu_number, lapic_map (pmap_kenter_pa with PMAP_NOCACHE instead of whapping the PTE; x2APIC only if the firmware enabled it, cpu_ecxfeature is M4-b2; pmap_enter_special M6; the EOI codepatch reported), lapic_enable/disable, lapic_set_lvt (no MP/ACPI tables: LINT0 = ExtINT, LINT1 = NMI, the MP default configuration, because the firmware leaves LINT0 masked; the AMD C1E workaround is M4-b2), lapic_boot_init (spurious vector set, timer vector reserved only, IPIs M5), lapic_hwmask/hwunmask/setup; the timer, clockintr and IPIs are M5; M5: the timer: lapic_gettick, lapic_per_second and the nsec ratio, lapic_timer_intrclock, lapic_timer_rearm/trigger/start/oneshot/periodic, lapic_clockintr (frame by pointer), lapic_startclock, lapic_initclocks, wait_next_cycle, lapic_calibrate_timer (against the i8254, or over a 1 s delay() once delay_func is better; installs initclock_func/startclock_func); lapic_boot_init points LAPIC_TIMER_VECTOR at Xintr_lapic_ltimer; M11a: the MULTIPROCESSOR parts: ipi_count (evcount, per CPU), x86_ipi (a StaticCell fn pointer, x2apic_ipi when lapic_map takes x2APIC mode), lapic_boot_init's IPI vectors (LAPIC_IPI_VECTOR to Xintr_lapic_ipi, LAPIC_IPI_INVLTLB/INVLPG/INVLRANGE to the no-PCID shootdown stubs; NVMM's INVEPT not configured), i82489_icr_wait (DIAGNOSTIC's spin-out panic behind feature diagnostic), i82489_ipi_init, i82489_ipi (splhigh around the ICR write), x2apic_writeicr, x2apic_ipi_init, x2apic_ipi (mfence; lfence before the ICR write), x86_ipi_init; lapic_set_lvt masks LINT0 on an application processor (ExtINT, the 8259, goes to the boot processor only, as nioapics > 0 would; QEMU feeds the 8259 to every LAPIC with LINT0 open); the APs start their clock with lapic_startclock from cpu_hatch; mp_verbose's apic_format_redir dumps are not there (mp_verbose is off); M13: lapic_set_lvt as in C with I/O APICs (ExtINT masked, the mp_intrs LAPIC NMI entries, the mp_verbose dumps); the MP default LINT0/LINT1 stand-in only without any table"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/locore.rs"
-lz = ["sys/arch/amd64/amd64/locore.rs"]
-status = "inherited"
-license = "none"
-notes = "M4: lgdt and intr_fast_exit, in locore.S (AT&T syntax, included by global_asm! with the frame offsets and selectors as placeholders: assym.h), and an intr_user_exit stub that reports a return to user mode (M6); the DIAGNOSTIC interrupts-blocked check of intr_fast_exit is M4-b2; the kernel entry is the boot protocol; cpu_switchto, sigcode, the syscall entry/exit, the Meltdown trampolines, the copy routines and the local_apic page (lapic.rs has it) are M5/M6; M5-b2: cpu_switchto (the kernel-thread subset: stack pointers, curproc/curpcb/p_cpu/p_stat, %cr3; the xstate/segment resets, the Meltdown CR3s, RSB refill and retguard are M6) and proc_trampoline (calls proc_trampoline_run, Rust, with the function and argument; the syscall return is M6); M6-a: Xsyscall (SYSCALL_ENTRY, the .Lsyscall_check_asts AST loop with CHECK/CLEAR_ASTPENDING, the register restore and sysretq; without Xsyscall_meltdown, the xstate/FS.base restores, the IBPB/MDS patches, pku_xonly, the RSB refill and DIAGNOSTIC's SPL check); proc_trampoline returns through .Lsyscall_check_asts; M6-b2: intr_user_exit (the AST loop, the register restore, the iretq frame on the trampoline stack, swapgs, iretq; without the xstate/FS.base restores, IBPB, pku_xonly, MDS and Meltdown), cpu_switchto's user bits (ci_proc_pmap, ci_kern_rsp = pcb_kstack - FRAMESIZE; the CPUPF_USERSEGS/USERXSTATE resets are M6-c); kern_prot.c (the TCB): cpu_switchto's user segment reset (CPUPF_USERSEGS: %ds/%es/%fs/%gs to GUDATA) and the FS.base restore from pcb_fsbase on both exits to user mode (.Lsyscall_restore_fsbase, .Lintr_restore_fsbase); the xstate save/restore (CPUPF_USERXSTATE) waits for the FPU; kern_sig.c: sigcode/sigcodecall/sigcoderet/esigcode/sigfill/sigfillsiz in .rodata (SYS_sigreturn as a placeholder), JMP_RETPOLINE(rax) expanded without the CODEPATCH markers (no codepatch); M8: sigcodecall exported to Rust (machine::signal sigcodecall, for pin_check); M8: the xstate handling: cpu_switchto saves (fxsave64) and resets to proc0's clean state, intr_user_exit and the syscall return reload curproc's (CPUPF_USERXSTATE), xrstor_kern, xrstor_user (xrstor_fault/xrstor_resume), fpusave, fpusavereset; fxsave64/fxrstor64 only (no XSAVE codepatch)"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/machdep.rs"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
@@ -1071,13 +1064,6 @@ status = "redesigned"
 notes = "N9.10 c3: the direct map before pmap_bootstrap (direct_extend, from machdep.rs's bootarg_direct_map) and what may be read through it (loader_bytes_ok), over atomics, host tested; N3.1 commit 5 (D15): include/pmap.h's vp geometry, cache and pted flags as pure constants, with pmap.c's arithmetic that needs no machine (vp_idx, cache_of_pa, asid_slot, the tlbi operands, the ASID width probe, the TCR fields; at commit 7 the module window's placement and protection checks, gone with the window at the N5 close, decision 47); compiled for the host tests by #[path] (sys/hal/arch/host/mod.rs); N4.8d: TRAMP_ROOT_OFFSET (the C's 2 * PAGE_SIZE literal, one constant for pmap.c and trampoline.S) and the TTBR1_EL1 arithmetic of the trampoline's switches, tramp_ttbr1 and kernel_ttbr1, pinned by host tests"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/trap.rs"
-lz = ["sys/arch/amd64/amd64/trap.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/syscall.rs", "sys/hal/arch/amd64/pmap/tables.rs", "sys/hal/vm/param.rs", "sys/hal/vm/uvmexp.rs", "sys/kernel/vm/fault.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/map.rs", "sys/kernel/vm/types.rs", "sys/kernel/vm/unix.rs"]
-notes = "M4: trap_type[], trap_types, fault (writes ci_panicbuf), pgex2access, kpageflttrap (returns 0 at the curproc check, as C with p == NULL; the pcb_onfault/SMEP/SMAP/uvm_fault code behind it is ported with uvm_fault reported), kerntrap (x86_nmi from intr.c, verify_smap M4-b2, debug_trap is the DEBUG option), trap_print; upageflttrap, usertrap, ast, syscall, frame_dump, verify_pkru, vctrap are M6; M6-a: syscall, ast, child_return; kpageflttrap checks pcb_onfault against the .nofault table and resumes there (uvm_fault still reported); M6-b: syscall hands the six argument registers as a SysArgs block; M6-b2: usertrap (the signal table; verify_pkru, fputrap and uvm_map_inentry reported), upageflttrap (uvm_fault reported: a user fault is SIGSEGV), frame_dump (always on, as TRAP_SIGDEBUG); trapsignal is a stand-in that prints and lets the process die of the signal through exit1 until kern_sig.c (M6-c); M7a-3b: kpageflttrap and upageflttrap call uvm_fault (kernel_map or the process's vm_map, the PROT_EXEC retry without NX); uvm_grow reported; M7a-3b: usertrap's uvm_map_inentry stack check before a user page fault, uvm_grow after a served fault; kern_sig.c: usertrap and upageflttrap call kern_sig's trapsignal with the C's sigval (rip, cr2) and usertrap ends in userret; the siginfo codes come from sys/siginfo.rs (the local ILL_BTCFI was 10, the C's is 9); fputrap reported (SIGFPE code 0); M8: child_return behind machine::cpu; M11a: child_return's KERNEL_UNLOCK() (the kernel lock proc_trampoline_mi takes for a new thread with MULTIPROCESSOR), ast reads ci_want_resched as the atomic other CPUs set; the system call's kernel lock is mi_syscall's; verify_pkru's KERNEL_LOCK/sigabort waits for PKU (M6-b); fpageqlock, malloc_mtx and the pool locks are real; M11e: kpageflttrap and upageflttrap run uvm_fault and uvm_grow without the kernel lock, as the C"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/tsc.rs"
 lz = ["sys/arch/amd64/amd64/tsc.rs"]
 status = "adapted"
@@ -1376,6 +1362,26 @@ lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
 notes = "N10.4.1: a kernel fault as data, with the C's trap names; N10.4.3: the trap's line for ddb (db_printtrap) and Faulted's text"
 
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::TRAP_TYPE"
+native = ["KernelException::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::TRAP_TYPES"
+native = ["KernelException::name"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::fault"
+native = ["sys/hal/panic.rs::fault"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::nofault_table_has"
+native = ["sys/hal/arch/amd64/copy.rs::is_copy_fault"]
+kind = "renamed"
+
 [[module]]
 rust = "sys/hal/arch/amd64/sigcode.rs"
 crate = "hal"
@@ -1383,6 +1389,26 @@ lz = ["sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
 license = "none"
 notes = "N10.4.1: the signal trampoline (sigcode to esigcode, sigcodecall and sigcoderet in it) and sigfill, from locore.S (sigcode.S beside it)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/locore.rs::sigcode_bytes"
+native = ["sigcode"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/locore.rs::sigfill_bytes"
+native = ["sigfill"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/locore.rs::sigcoderet_offset"
+native = ["SIGCODERET"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/locore.rs::sigcodecall_offset"
+native = ["SIGCODECALL"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/hal/arch/amd64/start.rs"
@@ -1404,6 +1430,11 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/vm_machdep.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
 notes = "N10.4.1: the boot thread's u-area and pcb; N10.4.3: with_curpcb over include/pcb.rs; N10.4.6: cpu_switchto, proc_trampoline, xrstor_kern, xrstor_user, fpusave and the idle waits in cpuswitch.S, cpu_fork's pcb and frames, an idle thread's restart, the tcb; N10.4.11: a new thread goes to user mode by vector.S's way out, and the segments and the state that a program is to find (load_segs, set_exec_state)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/locore.rs::proc_trampoline_run"
+native = ["trampoline_run"]
+kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/vm_machdep.rs::cpu_fork"
@@ -28180,9 +28211,9 @@ notes = "N2.4a: the system call dispatch point both traps call (the sysent[] cho
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/trap.rs::syscall"
-native = ["sys/frozen/arch/amd64/amd64/trap.rs::syscall", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
+native = ["sys/kernel/trap/amd64.rs::svc", "sys/entry/arch/amd64/trap.rs::user_trap", "sys/abi/arch/amd64.rs::svc", "sys/abi/sysent.rs::dispatch", "sys/kernel/api.rs::nosys"]
 kind = "split"
-lines = "L352-L357"
+lines = "L332-L371"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/syscall.rs::svc_handler"
@@ -53026,6 +53057,38 @@ crate = "kernel"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
 notes = "N10.4.1: amd64's half of the kernel's door for a trap from user mode: begin and svc over hal's tokens; N10.4.11: usertrap as a table from the trap's number to the signal (answer), upageflttrap, and what a program's NMI, double fault and machine check are"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::ast"
+native = ["sys/kernel/trap/mi.rs::ast", "sys/kernel/trap/mi.rs::user_exit"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::child_return"
+native = ["sys/kernel/proc/fork.rs::child_return", "sys/abi/arch/amd64.rs::CHILD_RETURN"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::user_stack_ok"
+native = ["sys/kernel/syscall.rs::sp_in_map_stack"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::current"
+native = ["sys/kernel/trap/mi.rs::with_trapped"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::frame_dump"
+native = []
+kind = "dropped"
+reason = "the lines of TRAP_SIGDEBUG, which trap.c undefines and no kernel is built with; the signal itself is the same"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/trap.rs::_"
+native = []
+kind = "dropped"
+reason = "it held the order of the frame's argument registers, read as one block; hal::syscall::UserRegs reads each by its name"
 
 [[module]]
 rust = "sys/kernel/base/bootinfo.rs"

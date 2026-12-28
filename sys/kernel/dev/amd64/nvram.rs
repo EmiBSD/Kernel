@@ -50,8 +50,8 @@
 //! There is a device when their checksum is the firmware's.
 //!
 //! ## Deviations
-//! - No program opens it before N10.4.11's `execve(2)` and a root with its node: the host tests are
-//!   its proof until then.
+//! - No program opens it before there is a root with its node: the host tests are its proof until
+//!   then.
 //! - `NVRAM_DEBUG` is not configured.
 //!
 //! ## Redesign

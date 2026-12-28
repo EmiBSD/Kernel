@@ -61,7 +61,7 @@ pub mod syscall;
 // The clock interrupt's frame, `hal::cpu::clock`'s.
 pub(crate) mod timer;
 pub mod trap;
-// A trap from user mode, behind the token the entry stubs pass (decision 56): N10.4.11's.
+// A trap from user mode, behind the token the entry stubs pass (decision 56).
 pub mod usertrap;
 // The exceptions' entry points.
 mod vector;

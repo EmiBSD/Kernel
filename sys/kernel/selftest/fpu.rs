@@ -20,8 +20,8 @@
 //! `selftest=fpu`: amd64's floating point registers, which the switch keeps apart. Two kernel
 //! threads fill all of them, each with numbers of its own, and give each other the CPU: each finds its
 //! own again, a new thread and a CPU without its thread's state only clean ones, and so does the
-//! kernel between [`fpu_kernel_enter`] and [`fpu_kernel_exit`]. A program's thread would do the
-//! same, but there is none until N10.4.11, and nothing else in the kernel has a number in them.
+//! kernel between [`fpu_kernel_enter`] and [`fpu_kernel_exit`]. A program's thread does the
+//! same, which `init` checks; nothing else in the kernel has a number in them.
 //! So with the x87 unit's opcode and the pointers of its last instruction, where the kernel resets them
 //! before each load. Where the processor says that its loads write them, they are not looked at:
 //! the emulator that says so leaves them as they are. The emulator keeps the two pointers and not the

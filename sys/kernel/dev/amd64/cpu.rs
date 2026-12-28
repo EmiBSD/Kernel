@@ -836,7 +836,7 @@ pub fn cpu_idle_leave() {}
 
 /// arm64's `ci_flush_bp`, which the shared code calls when another thread or address space
 /// comes in: amd64's C has no such call there. Its barrier against what another left in the
-/// branch predictor is on the way back to user mode (`IBPB`, locore.S:596 and 791), N10.4.11's.
+/// branch predictor is on the way back to user mode (`IBPB`, locore.S:596 and 791), N10.7.4's.
 pub fn flush_bp() {}
 
 /// `cpu_rnd_messybits()` (cpu.h:348): the time stamp counter's two halves XORed.

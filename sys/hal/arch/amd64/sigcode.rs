@@ -31,7 +31,7 @@
 //!
 //! ## Deviations
 //! - The retpoline is the C's, expanded in place, and stays one: the C replaces it by a plain
-//!   `jmp *%rax` on a CPU that does not need it, with the code patcher (N10.4.11).
+//!   `jmp *%rax` on a CPU that does not need it, with the code patcher (N10.7.5).
 
 use core::arch::global_asm;
 
