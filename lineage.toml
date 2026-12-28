@@ -1099,11 +1099,6 @@ lz = ["sys/arch/amd64/include/efifbvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/exec.rs"
-lz = ["sys/arch/amd64/include/exec.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/frame.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/frame.rs"]
@@ -1726,11 +1721,6 @@ notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, th
 lz = "sys/arch/amd64/include/segments.rs::MemSegmentDescriptor::pack"
 native = ["MemSegmentDescriptor::long"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/signal.rs"
-lz = ["sys/arch/amd64/include/signal.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/smbiosvar.rs"
@@ -23321,6 +23311,18 @@ rust = "sys/lib/sysdefs/sig/amd64.rs"
 lz = ["sys/arch/amd64/include/signal.rs", "sys/arch/amd64/include/fpu.rs"]
 status = "redesigned"
 notes = "N10.1: struct sigcontext and struct fxsave64, what a program sees of its registers at a signal, bound to their C headers by c_abi!; AbiPod through abi_pod!. The rest of fpu.rs (the kernel's own save area) is the frozen tree's until N10.4"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/signal.rs::SigAtomic"
+native = []
+kind = "dropped"
+reason = "sig_atomic_t is a name for programs, which have the header's own; no kernel code read it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/signal.rs::_"
+native = []
+kind = "dropped"
+reason = "the size of struct sigcontext and the place of sc_mask, asserted: c_abi! holds the size and every member's place to the C header's"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/pledge.rs"
@@ -53081,9 +53083,35 @@ notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, 
 [[module]]
 rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
-lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
+lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs", "sys/arch/amd64/include/exec.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents; N10.4.12: exec.h's page size is VM_MACHINE's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::LDPGSZ"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ARCH_ELFSIZE"
+native = []
+kind = "dropped"
+reason = "the ELF loader is 64-bit only (kernel::proc::exec_elf)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ELF_TARG_CLASS"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_CLASS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ELF_TARG_DATA"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_DATA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ELF_TARG_MACH"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_MACH"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"

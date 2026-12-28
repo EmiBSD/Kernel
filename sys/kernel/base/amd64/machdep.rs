@@ -112,6 +112,10 @@
  *
  *	@(#)vmparam.h	5.9 (Berkeley) 5/12/91
  */
+
+/*
+ * Written by Artur Grabowski <art@openbsd.org> Public Domain
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -123,9 +127,11 @@
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/include/vmparam.h @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/consinit.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/exec.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
 //! LZ: sys/arch/amd64/include/vmparam.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/consinit.rs@e8249449d905
+//! LZ: sys/arch/amd64/include/exec.rs@e8249449d905
 //!
 //! **The order of the start.** `hal`'s `locore0.S` and landing have brought the boot CPU to long
 //! mode with the direct map of the first 4 GB, copied boot(8)'s argument list and refused a

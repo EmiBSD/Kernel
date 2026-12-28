@@ -308,6 +308,7 @@ does.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
+| amd64's paths into `<machine/exec.h>`, deleted at N10.4.12: `include::exec::*` (`kernel::proc::exec_elf`'s `ELF_TARG_*`, `VM_MACHINE`'s page size) | `sys/frozen/arch/amd64/mod.rs:448` to `:452` | the machine's table of LZ's contract, which N10.4.14 empties; the frozen tree is not built | N10.4.14 |
 | amd64's paths into `bsd`'s exec, deleted at N8.9b: `crate::sys::exec::{ExecPackage, PsStrings}` and `Machine::setregs` (`hal::cpu::trap::set_exec_regs` has the arguments its body needs), `MachineSignal`'s `sigcode`, `sigcoderet`, `sigcodecall` and `sigfill` (`hal::cpu::sig`'s four accessors) | `sys/frozen/arch/amd64/mod.rs:56`, `sys/frozen/arch/amd64/amd64/machdep.rs:291` | decision 44: nothing of amd64 is touched before N10; the frozen tree is not built | N10 (as arm64's) |
 | amd64's paths into `bsd`'s system call table, deleted at N9.9: `crate::sys::syscallargs::SysSigreturnArgs` (typed arguments of `kernel::api::sig::sigreturn`), `crate::sys::systm::{SysArgs, sysargs}` (the registers of a call: `hal::syscall::SysArgs`, which `abi::scarg` reads), `crate::machine::signal::MachineSignal` and its `impl` (`hal::cpu::sig`), and `crate::kern::kern_prot::suser` (`kernel::proc::suser`), which `viocon.rs` names too | `sys/frozen/arch/amd64/amd64/machdep.rs:300`, `:303`, `sys/frozen/arch/amd64/mod.rs:51`, `:62`, `:1501`, `sys/frozen/dev/pv/viocon.rs:86` | decision 44: nothing of amd64 is touched before N10; the frozen tree is not built | N10 (as arm64's) |
 
