@@ -53115,7 +53115,7 @@ rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names acpi(4) needs of its machine; N10.4.5: acpi0 at bios0, the memory that may be mapped for the firmware (acpi_pa_ok), the reset function; the interrupts are N10.4.7's; the search and the global lock are acpi_firmware.rs's; sc_iot is AcpiPorts, a PortRange of sys/kernel/dev/pio.rs; the frozen file keeps the interrupts"
+notes = "N10.4.1: the names acpi(4) needs of its machine; N10.4.5: acpi0 at bios0, the memory that may be mapped for the firmware (acpi_pa_ok), the reset function; N10.4.7: the SCI and acpi_intr_establish; the search and the global lock are acpi_firmware.rs's; sc_iot is AcpiPorts, a PortRange of sys/kernel/dev/pio.rs"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpipci.rs"
@@ -53129,7 +53129,7 @@ rust = "sys/kernel/dev/amd64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/autoconf.rs"]
 status = "redesigned"
-notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends"
+notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends; N10.4.7: the local APIC's pins, the ioapics' entries and spl0"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/bios.rs"
@@ -53143,7 +53143,7 @@ rust = "sys/kernel/dev/amd64/clock.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/clock.rs", "sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; the clock interrupts are N10.4.7's, the timecounter and the RTC N10.4.8's: the frozen file keeps them"
+notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; N10.4.7: the two clock interrupts of a machine without a local APIC and which one is hardclock's; the timecounter and the RTC are N10.4.8's: the frozen file keeps them"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/conf.rs"

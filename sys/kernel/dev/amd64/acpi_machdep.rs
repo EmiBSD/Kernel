@@ -41,8 +41,8 @@
 //! LZ: sys/arch/amd64/amd64/acpi_machdep.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The interrupts are visible gaps of N10.4.7: the SCI, which `acpi_attach_machdep` says, and
-//!   `acpi_intr_establish`; so no event of the hardware's reaches acpi(4) yet.
+//! - An SCI that is not one of the ISA's sixteen is said and not established (OPENBSD_BUGS 1579).
+//! - `acpi_intr_disestablish` is `intr_disestablish`.
 //! - acpi0's children have no tag for DMA before N10.4.10, which is said.
 //! - The trampoline of a machine that wakes, and with it `acpi_sleep_cpu`, `acpi_resume_cpu`,
 //!   `sleep_mp` and `resume_mp`, are not ported, as `subr_suspend.c` is not: said at the attach.
@@ -60,21 +60,29 @@
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
 
+use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, InIrq};
 use hal::dev::mmio::{Mmio, Untyped};
-use hal::mem::malloc::{M_WAITOK, MBox};
+use hal::mem::malloc::{M_WAITOK, MArc, MBox};
+use hal::mem::pool::AnyArc;
 use sysdefs::base::types::Paddr;
 
 use super::acpi_firmware;
 use super::bios::{BiosArgs, BiosBus, firmware_copy};
 use super::cpu;
-use super::intr::IntrHandle;
+use super::i8259::ICU_LEN;
+use super::intr::{Establish, IntrHandle, Ist, Pic, intr_establish};
+use super::ioapic::{Polarity, Wire, ioapic_find_bybase};
+use super::isa_machdep::isa_intr_establish;
 use crate::assert::kpanic;
 use crate::base::memmap::{NotFirmware, firmware_pa_used, firmware_range};
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::{powerbutton_event, set_cpuresetfn};
-use crate::dev::acpi::acpi::{ACPI_CD_UNITS, AmlLock, acpi_attach_common, acpi_reset};
+use crate::dev::acpi::acpi::{
+    ACPI_CD_UNITS, AmlLock, acpi_attach_common, acpi_interrupt, acpi_reset,
+};
 use crate::dev::acpi::acpivar::AcpiSoftc;
 use crate::dev::acpi::amltypes::NodeId;
+use crate::dev::acpi::dsdt::{LR_EXTIRQ_MODE, LR_EXTIRQ_POLARITY};
 use crate::dev::bus_dma::DmaRef;
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, UnitTable,
@@ -160,23 +168,76 @@ pub fn acpi_release_glk(facs: Option<&Mmio<Untyped>>) -> bool {
     acpi_firmware::release(facs)
 }
 
+/// What the SCI's handler is given: acpi0's softc.
+struct Sci(&'static AcpiSoftc);
+
+/// `acpi_interrupt(sc)`, as the SCI calls it.
+fn sci(arg: &AnyArc, _irq: &InIrq) -> i32 {
+    arg.downcast_ref::<Sci>()
+        .map_or(0, |sci| acpi_interrupt(sci.0))
+}
+
+/// `sc->sc_interrupt = isa_intr_establish(NULL, sc->sc_fadt->sci_int, ...)`; whether there is one.
+/// The firmware's number is one of the ISA's: another is said, and no interrupt's
+/// (OPENBSD_BUGS 1579).
+fn sci_establish(sc: &'static AcpiSoftc) -> bool {
+    let (name, number) = (sc.sc_dev.xname(), sc.fadt().sci_int);
+    let irq = u8::try_from(number)
+        .ok()
+        .filter(|&irq| u32::from(irq) < ICU_LEN);
+    let Some(irq) = irq else {
+        printf(format_args!(
+            "{name}: sci_int {number} is not an ISA interrupt\n"
+        ));
+        return false;
+    };
+    let Some(arg) = MArc::new(M_DEVBUF, M_WAITOK, Sci(sc)) else {
+        return false;
+    };
+    let h = IntrHandler::Shared(sci, MArc::erase(arg));
+    isa_intr_establish(irq, Ist::Level, IPL_BIO | IPL_WAKEUP, h, name).is_some()
+}
+
 /// `acpi_attach_machdep(sc)`: the SCI, the reset function, the sleep trampoline.
-pub fn acpi_attach_machdep(_sc: &'static AcpiSoftc) {
-    let _ = unported!("amd64 gap N10.4.7: acpi0's interrupt, isa_intr_establish(sci_int)");
+pub fn acpi_attach_machdep(sc: &'static AcpiSoftc) {
+    sc.sc_interrupt.store(sci_establish(sc), Ordering::Relaxed);
     let _ = unported!("amd64 gap N10.4.10: the DMA tag of acpi0's children");
     set_cpuresetfn(acpi_reset);
     let _ = unported!("the wakeup trampoline (acpi_wakecode.S)");
 }
 
-/// `acpi_intr_establish(irq, flags, level, func, arg, name)`: `h` on global interrupt `irq`.
+/// `acpi_intr_establish(irq, flags, level, func, arg, name)`: `h` on the machine's interrupt `irq`,
+/// a pin of the ioapic that has it, wired as `flags` (`LR_EXTIRQ_*`) say. `None` when none has.
 pub fn acpi_intr_establish(
-    _irq: i32,
-    _flags: i32,
-    _level: i32,
-    _h: IntrHandler,
-    _name: &'static str,
+    irq: i32,
+    flags: i32,
+    level: i32,
+    h: IntrHandler,
+    name: &'static str,
 ) -> Option<IntrHandle> {
-    kpanic(format_args!("amd64 gap N10.4.7: acpi_intr_establish"))
+    let (ioapic, pin) = ioapic_find_bybase(u32::try_from(irq).ok()?)?;
+    let edge = flags & i32::from(LR_EXTIRQ_MODE) != 0;
+    let polarity = if flags & i32::from(LR_EXTIRQ_POLARITY) != 0 {
+        Polarity::Low
+    } else {
+        Polarity::High
+    };
+    ioapic.wire(
+        pin,
+        Wire {
+            polarity,
+            level: !edge,
+        },
+    );
+    let want = Establish {
+        legacy_irq: None,
+        pic: Pic::Ioapic(ioapic.unit()),
+        pin,
+        ist: if edge { Ist::Edge } else { Ist::Level },
+        level,
+        cpu: None,
+    };
+    intr_establish(&want, h, name)
 }
 
 /// `acpi_iommu_device_map(node, dmat)`: `dmat` itself; amd64's ACPI names no IOMMU for a device

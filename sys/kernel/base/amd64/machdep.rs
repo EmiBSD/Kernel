@@ -131,15 +131,14 @@
 //! mode with the direct map of the first 4 GB, copied boot(8)'s argument list and refused a
 //! loader that is not boot(8) ("invalid /boot", "boot args too big"). Then [`init_x86_64`]: the
 //! CPU's record, the message buffer, the processor's registers, the I/O ports, the i8254, the page size, the argument list, the console,
-//! the boot banner, the memory ([`memory`]). The descriptor tables are `hal`'s, loaded before
-//! all that; the interrupts are the next steps'.
+//! the boot banner, the memory ([`memory`]), `spl(9)` and the interrupts, all masked by the level.
+//! The descriptor tables are `hal`'s, loaded before all that.
 //!
 //! ## Deviations
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it: `patinit`, which the
 //!   C calls before the console and which is said after it (N10.7.2); the bounce buffer of a crash
-//!   dump, taken from the memory under 4 GB when there is more (N10.4.10);
-//!   `intr_default_setup`, `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable`
-//!   (N10.4.7); where a system call enters, `MSR_LSTAR` (N10.4.11).
+//!   dump, taken from the memory under 4 GB when there is more (N10.4.10); where a system call
+//!   enters, `MSR_LSTAR` (N10.4.11).
 //! - [`cpu_startup`]'s microcode is N10.7.7's, its
 //!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
@@ -185,7 +184,8 @@ use hal::arch::current::param::{KERNBASE, KERNTEXTOFF, MACHINE, USPACE};
 use hal::arch::current::pmap::layout::DIRECT_MAP_SIZE;
 use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use hal::boot::{LoaderArgs, Zone};
-use hal::cpu::intr::IPL_NONE;
+use hal::cpu::intr::{IPL_IPI, IPL_NONE, splraise_raw};
+use hal::cpu::intr_enable;
 use hal::cpu::msr::cpu_init_msrs;
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
@@ -214,6 +214,7 @@ use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::SysctlReq;
 use crate::base::vers;
 use crate::dev::amd64::clock::{i8254_startclock, startclocks};
+use crate::dev::amd64::intr::intr_default_setup;
 use crate::dev::amd64::rtc::rtcinit;
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
@@ -333,10 +334,12 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 
     memory(&args);
 
-    let _ = unported!(
-        "amd64 gap N10.4.7: intr_default_setup, softintr_init, splraise(IPL_IPI), intr_enable"
-    );
+    intr_default_setup();
     hal::cpu::fpu::fpuinit();
+
+    // softintr_init(): its lists are made. The level goes down at the end of autoconfiguration.
+    splraise_raw(IPL_IPI);
+    intr_enable();
 
     // ddb_init(): the symbols that boot(8) loads are not read (see the module's deviations).
     if BOOTHOWTO.load(Ordering::Relaxed) & RB_KDB != 0 {
