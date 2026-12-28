@@ -231,7 +231,7 @@ const fn bcdtobin(n: u32) -> u8 {
 
 /// `bintobcd(n)`, of a number below 100.
 const fn bintobcd(n: u32) -> u32 {
-    (n / 10) << 4 & 0xf0 | n % 10
+    (n / 10) << 4 & 0xf0 | (n % 10)
 }
 
 /// `cmoscheck()`: whether the memory's layout is "standard"-like (ie, not PS/2-like).

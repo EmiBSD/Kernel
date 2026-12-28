@@ -255,7 +255,7 @@ use core::fmt::{self, Write};
 use super::cacheinfo::x86_print_cacheinfo;
 #[allow(clippy::wildcard_imports, reason = "a header of constants")]
 use super::specialreg::*;
-use super::tsc::TscCpu;
+use super::tsc::{Pace, TscCpu};
 use crate::base::prf::{Bitmask, Str};
 use crate::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P, CPUTYP_SMT};
 
@@ -598,9 +598,14 @@ pub fn identifycpu(
         family,
         model,
         level: boot.level,
-        tsc,
         rdtscp: extended.edx & CPUID_RDTSCP != 0,
-        steady: const_tsc && itsc,
+        pace: if const_tsc && itsc {
+            Pace::Steady
+        } else if tsc {
+            Pace::Varies
+        } else {
+            Pace::None
+        },
         guest: boot.is_guest(),
     });
 
@@ -1127,9 +1132,8 @@ pub(crate) mod tests {
                 family: 6,
                 model: 0x9e,
                 level: 0x16,
-                tsc: true,
                 rdtscp: false,
-                steady: true,
+                pace: Pace::Steady,
                 guest: false,
             })
         );

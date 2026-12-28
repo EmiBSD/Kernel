@@ -284,7 +284,7 @@ pub fn cpu_sensors_attach(xname: &[u8; 16], cpu: usize, id: &Identity, boot: boo
     core::mem::forget(s);
 }
 
-/// The host's processor: 40 degrees below the 105 where it throttles, and 50 by VIA's thermometer.
+/// The host's processor: at 65 degrees of the 105 where it throttles, and at 50 by VIA's thermometer.
 #[cfg(not(target_arch = "x86_64"))]
 mod host {
     pub fn effective_cycles() -> (u64, u64) {
@@ -292,7 +292,7 @@ mod host {
     }
 
     pub fn intel_degrees_left() -> Option<u8> {
-        Some(40)
+        intel_tjmax().checked_sub(65)
     }
 
     pub fn intel_tjmax() -> u8 {

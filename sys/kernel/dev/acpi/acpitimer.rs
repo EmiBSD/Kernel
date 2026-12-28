@@ -63,7 +63,7 @@ use hal::sync::once::OnceStatic;
 use crate::base::prf::printf;
 use crate::dev::acpi::acpi::{acpi_map_address, acpi_softc};
 use crate::dev::acpi::acpireg::{ACPI_FREQUENCY, AcpiFadt, FADT_TMR_VAL_EXT};
-use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
+use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs, AcpiSoftc};
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
 };
@@ -184,7 +184,7 @@ fn settled(mut read: impl FnMut() -> u32) -> u32 {
 
 /// `acpitimerattach(parent, self, aux)`.
 fn acpitimerattach(dev: &DevRef) {
-    let fadt = acpi_softc().map(|sc| sc.fadt());
+    let fadt = acpi_softc().map(AcpiSoftc::fadt);
     let Some((fadt, regs)) = fadt.and_then(|f| Some((f, registers(&f)?))) else {
         printf(format_args!(": can't map i/o space\n"));
         return;

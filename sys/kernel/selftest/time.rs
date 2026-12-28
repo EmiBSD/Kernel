@@ -137,7 +137,7 @@ pub fn clocks_agree() {
         },
         core::str::from_utf8(&choice[..n]).unwrap_or_default()
     ));
-    let waits: [(&str, fn(u32)); 2] = [("delay(9)", delay), ("i8254", i8254_delay)];
+    let waits = [("delay(9)", delay as fn(u32)), ("i8254", i8254_delay)];
     for (what, wait) in waits {
         for by in [&ACPI_TIMECOUNTER, &HPET_TIMECOUNTER] {
             let hz = by.frequency();

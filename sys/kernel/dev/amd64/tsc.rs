@@ -107,6 +107,17 @@ const RECALIBRATE_DELAY_THRESHOLD: u64 = 50;
 /// The microseconds of a measurement's wait.
 const DELAY_USEC: u32 = 100_000;
 
+/// How a processor's counter goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// There is none (no `CPUID_TSC`).
+    None,
+    /// Its rate may change, or it may stop.
+    Varies,
+    /// `CPUF_CONST_TSC` and `CPUF_INVAR_TSC`: its rate is one, and it does not stop.
+    Steady,
+}
+
 /// What the identification of the processor knows of it when it comes to its counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TscCpu {
@@ -118,12 +129,10 @@ pub struct TscCpu {
     pub model: u32,
     /// `ci_cpuid_level`.
     pub level: u32,
-    /// `CPUID_TSC`: there is a counter.
-    pub tsc: bool,
-    /// `CPUID_RDTSCP`: and an instruction that reads it in its turn.
+    /// How its counter goes, if it has one.
+    pub pace: Pace,
+    /// `CPUID_RDTSCP`: an instruction reads the counter in its turn.
     pub rdtscp: bool,
-    /// `CPUF_CONST_TSC` and `CPUF_INVAR_TSC`: its rate is one, and it does not stop.
-    pub steady: bool,
     /// `CPUIDECX_HV`: the processor is a hypervisor's.
     pub guest: bool,
 }
@@ -131,7 +140,11 @@ pub struct TscCpu {
 impl TscCpu {
     /// Whether the counter is a clock.
     fn is_clock(&self) -> bool {
-        self.steady || cfg!(feature = "qemu") && self.tsc
+        match self.pace {
+            Pace::Steady => true,
+            Pace::Varies => cfg!(feature = "qemu"),
+            Pace::None => false,
+        }
     }
 }
 
@@ -527,9 +540,8 @@ mod tests {
             family,
             model,
             level: 0x16,
-            tsc: true,
             rdtscp: true,
-            steady: true,
+            pace: Pace::Steady,
             guest: false,
         }
     }
@@ -925,11 +937,15 @@ mod tests {
             assert!(tc.get_timecount() != tc.get_timecount());
         }
         let shy = TscCpu {
-            steady: false,
+            pace: Pace::Varies,
             ..cpu(Vendor::Amd, 0xf, 0x6b)
         };
         assert_eq!(shy.is_clock(), cfg!(feature = "qemu"));
-        assert!(!TscCpu { tsc: false, ..shy }.is_clock());
+        let without = TscCpu {
+            pace: Pace::None,
+            ..shy
+        };
+        assert!(!without.is_clock());
         assert!(cpu(Vendor::Intel, 6, 0x5e).is_clock());
     }
 }
