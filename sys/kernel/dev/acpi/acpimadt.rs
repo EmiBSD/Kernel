@@ -41,8 +41,6 @@
 //! LZ: sys/dev/acpi/acpimadt.rs@e8249449d905
 //!
 //! ## Deviations
-//! - A processor that is not the boot's is counted (`ncpusfound`) and not attached, a visible gap said
-//!   once (N10.4.15).
 //! - An override whose interrupt no I/O APIC has is a `bogus override` too (OPENBSD_BUGS 1578), and an
 //!   NMI of every processor, whose number is 0xff, is every processor's (OPENBSD_BUGS 1576).
 //! - A table shorter than its fixed part, or whose last entry has no room for its own length, is
@@ -320,7 +318,7 @@ mod attach {
     use sysdefs::base::types::Paddr;
 
     use super::{ALL_PROCESSORS, Entry, Madt, is_madt};
-    use crate::base::prf::{printf, unported};
+    use crate::base::prf::printf;
     use crate::base::sysctl::NCPUSFOUND;
     use crate::dev::acpi::acpi::acpi_lock;
     use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
@@ -409,19 +407,14 @@ mod attach {
                     if let Some(at) = lapic_map.get_mut(acpi_proc_id as usize) {
                         *at = apic_id as u8;
                     }
-                    if lapic_cpu_number() == apic_id {
-                        let role = Role::Boot { acpi_proc_id };
-                        attach_cpu(
-                            mainbus,
-                            CpuArgs {
-                                role,
-                                apicid: apic_id,
-                            },
-                        );
+                    let role = if lapic_cpu_number() == apic_id {
+                        Role::Boot { acpi_proc_id }
                     } else {
                         NCPUSFOUND.fetch_add(1, Ordering::Relaxed);
-                        let _ = unported!("amd64 gap N10.4.15: the other processors");
-                    }
+                        Role::Application { acpi_proc_id }
+                    };
+                    let apicid = apic_id;
+                    attach_cpu(mainbus, CpuArgs { role, apicid });
                 }
                 Entry::Ioapic { id, address, base } => {
                     let args = ApicArgs {

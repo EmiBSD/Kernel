@@ -48,7 +48,7 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The boot processor's local APIC: mapped, enabled, and its timer's rate measured.
+//! The processors' local APICs: mapped, enabled, and their timers' rate measured.
 //!
 //! Upstream: sys/arch/amd64/amd64/lapic.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/lapic.rs@e8249449d905
@@ -58,9 +58,11 @@
 //! ([`Intrclock`]). Each processor reaches its own at the one address, or by the one set of model
 //! specific registers when it is an x2APIC.
 //!
+//! The interrupts to other processors go by `hal::cpu::ipi`, which is told here how the APICs answer
+//! ([`lapic_set`]), and what one does with them is `dev::amd64::ipi`'s. Each processor turns its own on
+//! ([`lapic_enable`]), wires its pins ([`lapic_set_lvt`]) and starts its timer ([`lapic_startclock`]).
+//!
 //! ## Deviations
-//! - The interrupts to other processors are N10.4.15's, with `lapic_startup`; the frozen file keeps
-//!   them. Their counter attaches here, where the C attaches it.
 //! - The page is mapped by `km::map_device`, uncached, once the kernel has its maps. `local_apic`, a
 //!   page of the kernel's image whose page table entry the C changes, is no more; the user's page
 //!   tables have it with the other pages of N10.7.
@@ -82,6 +84,7 @@
 use core::sync::atomic::Ordering;
 
 use hal::cpu::clock::ClockFrame;
+use hal::cpu::ipi::{Apic, install};
 use hal::cpu::{X2apic, intr_disable};
 use hal::dev::mmio::{DevCache, Mmio, Reg};
 use hal::mem::malloc::MArray;
@@ -96,6 +99,7 @@ use crate::dev::amd64::i82489reg::{
     LAPIC_ID_SHIFT, LAPIC_LVINT0, LAPIC_LVINT1, LAPIC_LVT_MASKED, LAPIC_LVTT, LAPIC_LVTT_M,
     LAPIC_LVTT_TM_ONESHOT, LAPIC_SVR, LAPIC_SVR_ENABLE, LocalApic, X2APIC_ID_MASK,
 };
+use crate::dev::amd64::ipi::ipi_count_attach;
 use crate::dev::evcount::{Evcount, evcount_attach, evcount_inc, evcount_percpu};
 use crate::dev::ic::i8253reg::TIMER_FREQ;
 use crate::time::clock::{PROFHZ, STATCLOCK_IS_RANDOMIZED, STATHZ, delay};
@@ -259,10 +263,16 @@ fn lapic_set(lapic: Lapic) {
     if LAPIC.set(lapic).is_err() {
         kpanic(format_args!("lapic_map: mapped twice"));
     }
-    for (count, name) in [(&CLK_COUNT, "clock"), (&IPI_COUNT, "ipi")] {
-        evcount_attach(count, name, Some(0));
-        evcount_percpu(count);
+    if let Some(l) = LAPIC.get() {
+        // x86_ipi = i82489_ipi, or x2apic_ipi
+        install(match &l.regs {
+            Regs::Page(io) => Apic::Page(io),
+            Regs::X2apic(_) => Apic::X2apic,
+        });
     }
+    evcount_attach(&CLK_COUNT, "clock", Some(0));
+    evcount_percpu(&CLK_COUNT);
+    ipi_count_attach();
 }
 
 /// `lapic_map(lapic_base)`: the page of the local APIC at `base`, which `is_device` says no part of
@@ -334,6 +344,26 @@ pub fn lapic_enable() {
     lapic().enable();
 }
 
+/// `x2apic_enable()` of a processor that another one started: its APIC answers as the others' do.
+#[cfg(target_arch = "x86_64")]
+pub fn lapic_enter() {
+    if matches!(lapic().regs, Regs::X2apic(_)) {
+        let _ = X2apic::enable();
+    }
+}
+
+/// `lapic_disable()`: the running processor's takes none any more, but what comes by its pins as they
+/// were at the reset.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "an amd64 processor that stops calls it")
+)]
+pub fn lapic_disable() {
+    if let Some(l) = LAPIC.get() {
+        l.write(LAPIC_SVR, 0);
+    }
+}
+
 /// The end of an interrupt that the local APIC gave this processor: it may give the next of as high
 /// a vector. On a machine that has none there is none to end.
 pub fn eoi() {
@@ -344,8 +374,6 @@ pub fn eoi() {
 
 /// `clk_count`: the timer's interrupts, all processors'.
 static CLK_COUNT: Evcount = Evcount::new();
-/// `ipi_count`: the other processors' to each.
-static IPI_COUNT: Evcount = Evcount::new();
 
 /// `lapic_clockintr(frame)`: the timer's interrupt, at `IPL_CLOCK`.
 pub fn clockintr(frame: &ClockFrame) {

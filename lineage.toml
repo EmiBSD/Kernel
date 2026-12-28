@@ -5712,7 +5712,7 @@ rust = "sys/kernel/dev/acpi/acpimadt.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpimadt.rs"]
 status = "redesigned"
-notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; N10.4.7: the I/O APICs attached, the overrides and the NMIs as typed entries given to ioapic.rs and lapic.rs; the other processors are N10.4.15's"
+notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; N10.4.7: the I/O APICs attached, the overrides and the NMIs as typed entries given to ioapic.rs and lapic.rs; N10.4.15: every other processor attached too, those the firmware disabled left out"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/acpimcfg.rs"
@@ -53169,7 +53169,7 @@ rust = "sys/kernel/ddb/amd64/interface.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/db_interface.rs", "sys/arch/amd64/amd64/db_trace.rs"]
 status = "redesigned"
-notes = "N10.4.1: ddb's registers and db_enter; N10.4.3: db_ktrap (ddb.panic, the NMI without the debugger IPI's mark), machine sysregs and the machine's commands; machine acpi is N10.4.5's, the debugger IPI N10.4.15's"
+notes = "N10.4.1: ddb's registers and db_enter; N10.4.3: db_ktrap (ddb.panic, the NMI without the debugger IPI's mark), machine sysregs and the machine's commands; machine acpi is N10.4.5's; N10.4.15: the debugger's interrupt to one processor and to all of them"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/db_interface.rs::DDB_REGS"
@@ -54093,14 +54093,37 @@ rust = "sys/kernel/dev/amd64/cpu.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest; N10.4.5: cpu(4) at mainbus for the boot processor: cpu_attach, identifycpu's line and record, cpu_fix_msrs, cpu_init's part that is no protection, rdrand into the pool, CPU_IS_RUNNING, ci_smt_id, ci_cputype"
+notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest; N10.4.5: cpu(4) at mainbus for the boot processor: cpu_attach, identifycpu's line and record, cpu_fix_msrs, cpu_init's part that is no protection, rdrand into the pool, CPU_IS_RUNNING, ci_smt_id, ci_cputype; N10.4.15: cpu(4) for every other processor: the handshake of its start (PRESENT, IDENTIFY, IDENTIFIED, GO, RUNNING, each wait bounded), cpu_hatch, cpu_boot_secondary_processors, the warm reset vector, the halt by IPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/i82489reg.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/include/i82489reg.rs"]
 status = "redesigned"
-notes = "N10.4.5: the local APIC's registers as typed offsets of its page (Reg<LocalApic, u32>), with their bits; ESR, LDR, DFR, the ISR, TMR and IRR arrays come with their users"
+notes = "N10.4.5: the local APIC's registers as typed offsets of its page (Reg<LocalApic, u32>), with their bits; ESR, LDR, DFR, the ISR, TMR and IRR arrays come with their users; N10.4.15: the page and its command register are sys/hal/cpu/ipi.rs's (LocalApic, Command)"
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82489reg.rs::LAPIC_DSTMODE_LOG"
+native = []
+kind = "dropped"
+reason = "a mode of the command register that no command of hal::cpu::ipi's closed list uses"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82489reg.rs::LAPIC_DEST_MASK"
+native = []
+kind = "dropped"
+reason = "a mode of the command register that no command of hal::cpu::ipi's closed list uses"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82489reg.rs::LAPIC_DEST_SELF"
+native = []
+kind = "dropped"
+reason = "a mode of the command register that no command of hal::cpu::ipi's closed list uses"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82489reg.rs::LAPIC_DEST_ALLINCL"
+native = []
+kind = "dropped"
+reason = "a mode of the command register that no command of hal::cpu::ipi's closed list uses"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/identcpu.rs"
@@ -54108,7 +54131,7 @@ crate = "kernel"
 lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs", "sys/arch/amd64/amd64/cpu.rs"]
 status = "redesigned"
 license = "BSD-4"
-notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C"
+notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C; N10.4.15: Said, what the last processor said, so that another one's lines are its differences (pbitdiff), and the features that they all have"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/identcpu.rs::CPU_MODEL"
 native = ["Identity", "sys/kernel/base/sysctl.rs::set_cpu_model"]
@@ -54311,7 +54334,7 @@ rust = "sys/kernel/dev/amd64/intr.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/intr.rs", "sys/arch/amd64/amd64/spl.rs", "sys/arch/amd64/include/intr.rs", "sys/arch/amd64/include/pic.rs"]
 status = "redesigned"
-notes = "N10.4.7: the interrupts and spl(9): who has which vector and which slot (intr_allocate_slot, idt_vec_alloc), the sources with their handlers by level, the way in from a vector and the replay of what waited (vector.S's INTRSTUB, spl.S's Xspllower and Xdoreti, whose registers and stack are hal's), IntrHardware for hal::cpu::intr; the controllers are a closed enum (Pic); interprocessor interrupts are N10.4.15's, MSI's message N10.4.9's; N10.4.1: an interrupt's handle and intr_barrier's target"
+notes = "N10.4.7: the interrupts and spl(9): who has which vector and which slot (intr_allocate_slot, idt_vec_alloc), the sources with their handlers by level, the way in from a vector and the replay of what waited (vector.S's INTRSTUB, spl.S's Xspllower and Xdoreti, whose registers and stack are hal's), IntrHardware for hal::cpu::intr; the controllers are a closed enum (Pic); N10.4.15: LIR_IPI, whose handler is ipi.rs's; MSI's message N10.4.9's; N10.4.1: an interrupt's handle and intr_barrier's target"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/intr.rs::SOFTINTR_PIC"
@@ -55080,11 +55103,18 @@ crate = "kernel"
 reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0, com(4) at acpi and at isa, the locators' names"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/ipi.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/ipifuncs.rs", "sys/arch/amd64/amd64/ipi.rs"]
+status = "redesigned"
+notes = "N10.4.15: what a processor does with each reason that another gives it (x86_ipi_handler), and the counter of those interrupts; sending is hal::cpu::ipi's; the reasons nobody sends (MTRR, pctr, setperf, vmm, xcall) come with their users"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/lapic.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/lapic.rs"]
 status = "redesigned"
-notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); N10.4.7: the timer as the clock's Intrclock (lapic_initclocks, lapic_startclock), the end of an interrupt, the pins that the table lists (lapic_set_lvt, Lint), the x2APIC by hal's X2apic; the IPIs are N10.4.15's: the frozen file keeps them"
+notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); N10.4.7: the timer as the clock's Intrclock (lapic_initclocks, lapic_startclock), the end of an interrupt, the pins that the table lists (lapic_set_lvt, Lint), the x2APIC by hal's X2apic; N10.4.15: lapic_enter, another processor's own; the IPIs are hal::cpu::ipi's"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"

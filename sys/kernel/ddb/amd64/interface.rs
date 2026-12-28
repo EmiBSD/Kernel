@@ -92,8 +92,7 @@
 //! - The console display changes to its ddb screen (`wsdisplay_enter_ddb`) once this CPU has the
 //!   debugger ([`crate::ddb::cpus`]'s deviations).
 //! - Of `db_machine_command_table[]`, `machine acpi` has no row, since `acpidebug.c` is not ported and
-//!   is of no step: ddb answers that there is no such command. The interrupt that stops the other CPUs is a `panic(9)` that names
-//!   its step (N10.4.15).
+//!   is of no step: ddb answers that there is no such command.
 //!
 //! ## Redesign
 //! - As arm64's: `ddb_regs` is a member of the debugger's state, a register is a variable of
@@ -106,10 +105,10 @@ use core::sync::atomic::Ordering;
 use hal::arch::current::cpufunc::Sysregs;
 use hal::arch::current::fault::db_printtrap;
 use hal::arch::current::include::trap::{T_BPTFLT, T_NMI, T_TRCTRAP};
+use hal::cpu::ipi::{X86_IPI_DDB, x86_send_ipi};
 use hal::cpu::trap::{Debugger, KernelException, Trapframe, breakpoint};
 
 use super::machdep::{DbExpr, Reg};
-use crate::assert::kpanic;
 use crate::base::panic::DB_PANIC;
 use crate::ddb::command::{DbOut, DbRow};
 use crate::ddb::cpus::{
@@ -231,7 +230,9 @@ pub fn db_enter() {
 }
 
 /// `x86_send_ipi(ci, X86_IPI_DDB)`: asks `cpu` to enter the debugger ([`crate::ddb::cpus`]).
-pub(in crate::ddb) fn db_send_ipi(_cpu: usize) {
-    kpanic(format_args!("amd64 gap N10.4.15: X86_IPI_DDB"))
+pub(in crate::ddb) fn db_send_ipi(cpu: usize) {
+    if let Some(core) = hal::cpu::by_number(cpu) {
+        x86_send_ipi(core, X86_IPI_DDB);
+    }
 }
 /* </CODE> */

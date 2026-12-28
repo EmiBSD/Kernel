@@ -180,10 +180,22 @@ pub enum Apic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TlbIpi {
     /// One page.
+    #[cfg_attr(
+        not(target_os = "none"),
+        allow(dead_code, reason = "amd64's shootdown sends it")
+    )]
     Page,
     /// A range.
+    #[cfg_attr(
+        not(target_os = "none"),
+        allow(dead_code, reason = "amd64's shootdown sends it")
+    )]
     Range,
     /// The whole TLB, but what is global.
+    #[cfg_attr(
+        not(target_os = "none"),
+        allow(dead_code, reason = "amd64's shootdown sends it")
+    )]
     Tlb,
 }
 
@@ -193,6 +205,10 @@ pub(crate) enum Command {
     /// `LAPIC_IPI_VECTOR`: it has reasons to look at ([`take`]).
     Ipi,
     /// A shootdown's vector, whose entry is `vector.S`'s own.
+    #[cfg_attr(
+        not(target_os = "none"),
+        allow(dead_code, reason = "amd64's shootdown sends it")
+    )]
     Tlb(TlbIpi),
     /// INIT: it stops wherever it is and waits for a start.
     #[cfg_attr(

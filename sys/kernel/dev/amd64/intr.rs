@@ -194,7 +194,8 @@
 //!   others' (OPENBSD_BUGS 1574).
 //! - Every vector has a gate, and an interrupt on one that is nobody's is counted ([`strays`]) and
 //!   acknowledged: the firmware's spurious one too, 0xff, until `lapic_enable` gives it ours.
-//! - Interprocessor interrupts are N10.4.15's, a visible gap; `xcall`, Xen's and Hyper-V's have their
+//! - The vectors of a TLB shootdown never come here but the ones that nobody sends, which are strays:
+//!   `hal`'s entries do all of them. `xcall`, Xen's and Hyper-V's have their
 //!   slots kept, and nobody in them (N10.6). `intr_enable_wakeup` and `intr_disable_wakeup` are
 //!   `option SUSPEND`'s, which is not ported (`kernel::dev::amd64::acpi_machdep`).
 //! - `intr_printconfig` is `INTRDEBUG`'s alone: nothing here.
@@ -222,9 +223,8 @@ use hal::cpu::intr::{
     IPL_TTY, IPL_WAKEUP, InIrq, IntrHardware, NIPL, recurse, softintr_bit, unmasked,
 };
 use hal::cpu::{
-    CpuCore, LAPIC_HYPERV_VECTOR, LAPIC_IPI_INVEPT, LAPIC_IPI_OFFSET, LAPIC_IPI_VECTOR,
-    LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR, LAPIC_XEN_VECTOR, MAXCPUS, cores, cpu_number,
-    curcpu, intr_disable,
+    CpuCore, LAPIC_HYPERV_VECTOR, LAPIC_IPI_OFFSET, LAPIC_IPI_VECTOR, LAPIC_SPURIOUS_VECTOR,
+    LAPIC_TIMER_VECTOR, LAPIC_XEN_VECTOR, MAXCPUS, cores, cpu_number, curcpu, intr_disable,
 };
 use hal::ds::list::{List, ListEntry};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MBox};
@@ -238,7 +238,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
 use crate::base::reboot::COLD;
 use crate::dev::amd64::i8259::{self, ICU_OFFSET};
-use crate::dev::amd64::{ioapic, lapic, pci_machdep};
+use crate::dev::amd64::{ioapic, ipi, lapic, pci_machdep};
 use crate::dev::evcount::{Evcount, evcount_attach, evcount_detach, evcount_revector};
 use crate::dev::intr::{BarrierWait, IntrHandler};
 
@@ -263,8 +263,6 @@ const TIMER_VECTOR: u8 = LAPIC_TIMER_VECTOR as u8;
 const IPI_VECTOR: u8 = LAPIC_IPI_VECTOR as u8;
 /// The first of theirs that have a handler of their own, and of the vectors kept for them.
 const IPI_FAST: u8 = LAPIC_IPI_OFFSET as u8;
-/// The last of those that somebody sends.
-const IPI_FAST_LAST: u8 = LAPIC_IPI_INVEPT as u8;
 
 /// The CPU's own sources and their levels (`fake_*_intrhand`).
 const FIXED: [(usize, i32); 5] = [
@@ -835,7 +833,7 @@ impl Intr {
             // dosoftint, lapic_clockintr
             let floor = cpu.handled.swap(level, Ordering::Relaxed);
             match slot {
-                LIR_IPI => ipi_gap(),
+                LIR_IPI => ipi::x86_ipi_handler(),
                 LIR_TIMER => lapic::clockintr(frame),
                 // The bit of a soft interrupt and its number are each other's by the one function.
                 _ => hal::cpu::softintr::dispatch(softintr_bit(slot)),
@@ -904,7 +902,15 @@ impl Intr {
                 }
                 Self::own(cpu, core, LIR_TIMER, IPL_CLOCK, frame, irq);
             }
-            IPI_VECTOR | IPI_FAST..=IPI_FAST_LAST => ipi_gap(),
+            IPI_VECTOR => {
+                // Xintr_lapic_ipi
+                lapic_eoi();
+                if ipl >= IPL_IPI {
+                    core.mark_pending(1 << LIR_IPI);
+                    return;
+                }
+                Self::own(cpu, core, LIR_IPI, IPL_IPI, frame, irq);
+            }
             vector => {
                 let found = self.found(cpu, vector);
                 if !self.source(cpu, core, vector, found, ipl, frame, irq) {
@@ -1208,13 +1214,6 @@ fn target(cpu: &CpuIntr, route: &Route) -> Target {
     }
 }
 
-/// The interrupts that only another processor sends.
-fn ipi_gap() -> ! {
-    kpanic(format_args!(
-        "amd64 gap N10.4.15: an interprocessor interrupt"
-    ))
-}
-
 /// `intr_handler(frame, ih)`: one handler, under the kernel lock unless it is `IPL_MPSAFE`.
 fn handler(cpu: &CpuIntr, ih: &Intrhand, frame: &ClockFrame, irq: &InIrq) -> i32 {
     let need_lock = ih.flags.load(Ordering::Relaxed) & IPL_MPSAFE == 0;
@@ -1396,6 +1395,9 @@ pub fn strays() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last vector of the shootdowns.
+    const IPI_FAST_LAST: u8 = hal::cpu::LAPIC_IPI_INVEPT as u8;
     use hal::cpu::intr::{IPL_BIO, IPL_NET};
     use hal::mem::malloc::MArc;
     use hal::mem::pool::AnyArc;
@@ -1882,11 +1884,35 @@ mod tests {
         assert_eq!(done(), []);
     }
 
+    /// Another processor's interrupt is taken at `IPL_HIGH` too, and one that comes while another is
+    /// dealt with waits for it. A vector of a shootdown, whose entry is `hal`'s, is nobody's here.
     #[test]
-    #[should_panic(expected = "amd64 gap N10.4.15: an interprocessor interrupt")]
-    fn another_processors_interrupt_is_a_gap() {
+    fn another_processors_interrupt_is_taken_over_every_level() {
+        use hal::cpu::ipi::{X86_IPI_NOP, waiting, x86_send_ipi};
         let (_turn, m) = machine();
-        m.take(IPI_FAST_LAST);
+        done();
+        let me = curcpu();
+        m.at(IPL_HIGH);
+        x86_send_ipi(me, X86_IPI_NOP);
+        m.take(IPI_VECTOR);
+        assert_eq!(done(), [Did::Eoi]);
+        assert!(!waiting(me));
+
+        m.at(IPL_IPI);
+        x86_send_ipi(me, X86_IPI_NOP);
+        m.take(IPI_VECTOR);
+        assert_eq!(done(), [Did::Eoi], "it may come again");
+        assert!(waiting(me), "and waits");
+        m.down(IPL_NONE);
+        assert!(!waiting(me));
+
+        let strays = m.strays.load(Ordering::Relaxed);
+        for vector in IPI_FAST..=IPI_FAST_LAST {
+            m.take(vector);
+        }
+        let vectors = u64::from(IPI_FAST_LAST - IPI_FAST) + 1;
+        assert_eq!(m.strays.load(Ordering::Relaxed), strays + vectors);
+        done();
     }
 
     #[test]

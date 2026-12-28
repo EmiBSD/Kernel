@@ -64,9 +64,8 @@
 //! ## Deviations
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
-//! - Not here until the step that uses them: `lcr0`, `xsetbv` and
-//!   `wbinvd_on_all_cpus`'s IPI (N10.4.15). `xsetbv` is in `fpu.rs`, `monitor` and
-//!   `mwait` in `cpuswitch.S`, each with its one use.
+//! - `lcr0` has no user: each processor's start writes `%cr0` once. `xsetbv` is in `fpu.rs`,
+//!   `monitor` and `mwait` in `cpuswitch.S`, each with its one use.
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid_count, CpuidResult};

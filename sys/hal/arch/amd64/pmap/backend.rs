@@ -162,8 +162,8 @@
 //!   free (OPENBSD_BUGS 1536).
 //! - The bootstrap maps no page of the kernel's window: the message buffer is seen through the
 //!   direct map, as the C's `cpu_startup` sees it in the end, and the interrupt table is a
-//!   static of the image (`gdt.rs`) and the page of `lo32` its step's (N10.4.15). Protection keys (`CR4_PKE`), like
-//!   PCID, are N10.7's.
+//!   static of the image (`gdt.rs`). `lo32`'s page is one of the two of `mptramp.rs`, mapped while a
+//!   processor starts. Protection keys (`CR4_PKE`), like PCID, are N10.7's.
 //! - PCID is off; `cpu_meltdown` is not configured (no `pm_pdir_intel`); vmm's nested pmaps are
 //!   not configured.
 //! - The PDP of a user pmap comes from the page provider rather than `pmap_pdp_pool`
