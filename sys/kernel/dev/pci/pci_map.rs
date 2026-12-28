@@ -314,6 +314,25 @@ pub fn pci_mapreg_info(
 /// `pci_mapreg_assign`: the BAR's base and size, a BAR the firmware left at 0 placed in the
 /// bus's window, with decoding and bus mastering enabled.
 pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, u64), Errno> {
+    let place = pci_mapreg_place(pa, reg, type_)?;
+    let decode = if PCI_MAPREG_TYPE(type_) == PCI_MAPREG_TYPE_IO {
+        PCI_COMMAND_IO_ENABLE
+    } else {
+        PCI_COMMAND_MEM_ENABLE
+    };
+    // XXX Should this only be done for devices that do DMA?
+    pci_command_enable(pa, decode | PCI_COMMAND_MASTER_ENABLE);
+    Ok(place)
+}
+
+/// The bits `on` of the function's command word, set.
+pub(super) fn pci_command_enable(pa: &PciArgs, on: Pcireg) {
+    let csr = pa.pc.conf_read(pa.tag, PCI_COMMAND_STATUS_REG);
+    pa.pc.conf_write(pa.tag, PCI_COMMAND_STATUS_REG, csr | on);
+}
+
+/// [`pci_mapreg_assign`]'s first half: the BAR's base and size, placed if the firmware left it at 0.
+pub(super) fn pci_mapreg_place(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, u64), Errno> {
     let pc = pa.pc;
     let (mut base, size, _) = pci_mapreg_info(pc, pa.tag, reg, type_)?;
     // !__sparc64__
@@ -339,17 +358,6 @@ pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, 
             pc.conf_write(pa.tag, reg + 4, (base >> 32) as Pcireg);
         }
     }
-
-    let mut csr = pc.conf_read(pa.tag, PCI_COMMAND_STATUS_REG);
-    if PCI_MAPREG_TYPE(type_) == PCI_MAPREG_TYPE_IO {
-        csr |= PCI_COMMAND_IO_ENABLE;
-    } else {
-        csr |= PCI_COMMAND_MEM_ENABLE;
-    }
-    // XXX Should this only be done for devices that do DMA?
-    csr |= PCI_COMMAND_MASTER_ENABLE;
-    pc.conf_write(pa.tag, PCI_COMMAND_STATUS_REG, csr);
-
     Ok((base, size))
 }
 

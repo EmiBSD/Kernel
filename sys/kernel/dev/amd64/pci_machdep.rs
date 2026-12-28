@@ -111,8 +111,9 @@
 //! - Of two processors that ask for the same bus at once one maps it (OPENBSD_BUGS 1595).
 //! - The line that takes the place of line 2 is the handle's too (OPENBSD_BUGS 1590).
 //! - A message's mask is the one of the MSI capability (OPENBSD_BUGS 1591).
-//! - An MSI-X vector is given when the table is inside a memory BAR that has a place, which is
-//!   arm64's rule (OPENBSD_BUGS 1596).
+//! - An MSI-X vector is given when the table is inside a memory BAR that has a place
+//!   ([`pci_msix_table_assign`], OPENBSD_BUGS 1596). The BAR has its place and its decoding from
+//!   then on, the C's from when the driver maps it; bus mastering is the driver's to turn on.
 //! - Two of the firmware's ranges that overlap are both taken out of the memory's extent, and one that
 //!   wraps ends where the addresses do (OPENBSD_BUGS 1593).
 //! - What is mapped for a device is not memory that the kernel uses ([`Mode1::translate`]).
@@ -160,15 +161,13 @@ use crate::dev::bus_dma::{Dir, DmaMap, DmaRef, DmaTag, MapReq, Owner};
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{
-    pci_get_capability, pci_msi_enable, pci_msix_enable, pci_msix_table_map,
+    pci_get_capability, pci_msi_enable, pci_msix_enable, pci_msix_table_assign, pci_msix_table_map,
 };
-use crate::dev::pci::pci_map::{pci_mapreg_assign, pci_mapreg_type};
 use crate::dev::pci::pcireg::{
-    PCI_CAP_MSI, PCI_CAP_MSIX, PCI_CONFIG_SPACE_SIZE, PCI_INTERRUPT_PIN_MAX, PCI_MAPREG_END,
-    PCI_MAPREG_START, PCI_MAPREG_TYPE, PCI_MAPREG_TYPE_MEM, PCI_MSI_MASK32, PCI_MSI_MASK64,
-    PCI_MSI_MC_C64, PCI_MSI_MC_MMC_MASK, PCI_MSI_MC_MMC_SHIFT, PCI_MSI_MC_MME_MASK,
-    PCI_MSI_MC_MME_SHIFT, PCI_MSI_MC_MSIE, PCI_MSI_MC_PVMASK, PCI_MSIX_TABLE, PCI_MSIX_TABLE_BIR,
-    PCI_MSIX_TABLE_OFF, PCI_MSIX_VC_MASK, PCIE_CONFIG_SPACE_SIZE, pci_msix_mc_tblsz, pci_msix_vc,
+    PCI_CAP_MSI, PCI_CAP_MSIX, PCI_COMMAND_MEM_ENABLE, PCI_CONFIG_SPACE_SIZE,
+    PCI_INTERRUPT_PIN_MAX, PCI_MSI_MASK32, PCI_MSI_MASK64, PCI_MSI_MC_C64, PCI_MSI_MC_MMC_MASK,
+    PCI_MSI_MC_MMC_SHIFT, PCI_MSI_MC_MME_MASK, PCI_MSI_MC_MME_SHIFT, PCI_MSI_MC_MSIE,
+    PCI_MSI_MC_PVMASK, PCI_MSIX_VC_MASK, PCIE_CONFIG_SPACE_SIZE, pci_msix_vc,
 };
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_MSI_ENABLED, PciArgs, PciBusArgs, PciChipset, PciEstablished, PciIntr, PciIntrKind,
@@ -744,29 +743,11 @@ fn map_msivec(pa: &PciArgs, vec: u32, apic: bool) -> Option<PciIntr> {
     (vec < 1 << mme).then(|| message_handle(pa, vec, PciIntrKind::Msi))
 }
 
-/// `pci_intr_map_msix`: entry `vec` of the function's table, which is whole inside a memory BAR: the
-/// BAR is given a place if it has none.
+/// `pci_intr_map_msix`: entry `vec` of the function's table ([`pci_msix_table_assign`]).
 fn map_msix(pa: &PciArgs, vec: u32, apic: bool) -> Option<PciIntr> {
-    if pa.flags & PCI_FLAGS_MSI_ENABLED == 0 || !apic {
-        return None;
-    }
-    let (off, reg) = pci_get_capability(pa.pc, pa.tag, PCI_CAP_MSIX)?;
-    let last = pci_msix_mc_tblsz(reg);
-    if vec > last || vec > PCI_MSI_VEC_MASK {
-        return None;
-    }
-    let table = pa.pc.conf_read(pa.tag, off + PCI_MSIX_TABLE);
-    let bar = PCI_MAPREG_START + (table & PCI_MSIX_TABLE_BIR) as i32 * 4;
-    if bar >= PCI_MAPREG_END {
-        return None;
-    }
-    let kind = pci_mapreg_type(pa.pc, pa.tag, bar);
-    if PCI_MAPREG_TYPE(kind) != PCI_MAPREG_TYPE_MEM {
-        return None;
-    }
-    let (_, size) = pci_mapreg_assign(pa, bar, kind).ok()?;
-    let end = u64::from(table & PCI_MSIX_TABLE_OFF) + (u64::from(last) + 1) * 16;
-    (end <= size).then(|| message_handle(pa, vec, PciIntrKind::Msix))
+    let whole =
+        apic && vec <= PCI_MSI_VEC_MASK && pci_msix_table_assign(pa, vec, PCI_COMMAND_MEM_ENABLE);
+    whole.then(|| message_handle(pa, vec, PciIntrKind::Msix))
 }
 
 /// The message that interrupts the processor whose local APIC is `apicid` with `vector`: the address
@@ -1108,7 +1089,7 @@ mod tests {
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
     use crate::dev::pci::pcireg::{
-        PCI_MAPREG_MEM_TYPE_64BIT, PCI_MAPREG_TYPE_IO, PCI_MSI_MA, PCI_MSI_MAU32, PCI_MSI_MD64,
+        PCI_MAPREG_TYPE_MEM, PCI_MSI_MA, PCI_MSI_MAU32, PCI_MSI_MD64, PCI_MSIX_TABLE,
     };
     use crate::dev::pci::pcivar::{FakeChipset, FakeFunc, PciBridge, PciChipsetRef, fake_bus};
     use crate::testutil;
@@ -1480,35 +1461,18 @@ mod tests {
     }
 
     #[test]
-    fn an_msix_table_is_whole_inside_a_memory_bar() {
-        // Four entries, 64 bytes.
-        let map = |table: u32, vec, bars: &[(usize, u64, u32, u64)]| {
-            let mut fake = FakeChipset::new();
-            let f = with_capability(&mut fake, PCI_CAP_MSIX, 3 << 16);
-            f.regs[(0x40 + PCI_MSIX_TABLE) as usize / 4] = table;
-            for &(i, size, ty, base) in bars {
-                f.bar(i, size, ty, base);
-            }
-            map_msix(&args(fake.leak(), 1, 1, 11), vec, true).map(|ih| (ih.kind, ih.pin))
-        };
-        let mem = (1, 0x1000, PCI_MAPREG_TYPE_MEM, 0xfebd_1000);
-        let wide = (4, 0x4000, PCI_MAPREG_MEM_TYPE_64BIT, 0x8_0000_0000);
-        assert_eq!(map(1, 3, &[mem]), Some((PciIntrKind::Msix, 3)));
-        assert_eq!(map(0xfc0 | 1, 0, &[mem]), Some((PciIntrKind::Msix, 0)));
-        assert_eq!(map(0x3000 | 4, 0, &[wide]), Some((PciIntrKind::Msix, 0)));
-        for (table, vec, bars) in [
-            // A vector past the last, a table past the BAR, or partly.
-            (1, 4, &[mem][..]),
-            (0x1000 | 1, 0, &[mem]),
-            (0xfc8 | 1, 0, &[mem]),
-            // A BAR of ports, one that is not there, and none of the six.
-            (0, 0, &[(0, 0x100, PCI_MAPREG_TYPE_IO, 0xc000)]),
-            (2, 0, &[mem]),
-            (6, 0, &[mem]),
-            (7, 0, &[mem]),
-        ] {
-            assert_eq!(map(table, vec, bars), None, "{table:#x} {vec}");
-        }
+    fn an_msix_vector_is_one_of_the_table_that_a_vector_number_holds() {
+        // The largest table there is, whole inside its BAR.
+        let mut fake = FakeChipset::new();
+        let f = with_capability(&mut fake, PCI_CAP_MSIX, 0x7ff << 16);
+        f.regs[(0x40 + PCI_MSIX_TABLE) as usize / 4] = 1;
+        f.bar(1, 0x8000, PCI_MAPREG_TYPE_MEM, 0xfebd_0000);
+        let pa = args(fake.leak(), 1, 1, 11);
+        let map = |vec, apic| map_msix(&pa, vec, apic).map(|ih| (ih.kind, ih.pin));
+        assert_eq!(map(3, true), Some((PciIntrKind::Msix, 3)));
+        assert_eq!(map(255, true), Some((PciIntrKind::Msix, 255)));
+        assert_eq!(map(256, true), None);
+        assert_eq!(map(3, false), None);
     }
 
     /// Whether the byte at `at` is free in `ex`.

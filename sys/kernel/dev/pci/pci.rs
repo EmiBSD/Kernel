@@ -99,6 +99,9 @@
 //!   functions are the ones written.
 //! - `pci_msix_table_map` answers the mapping, or the error of `pci_mapreg_info`, of the
 //!   host's translation or of the map, where the C answers `-1`.
+//! - A function has an MSI-X vector only when its table is inside a memory BAR
+//!   ([`pci_msix_table_assign`], `OPENBSD_BUGS` 1596), which has its place from then on and answers
+//!   there: amd64's C leaves both to the driver that maps the BAR.
 //! - The "no msi capability", "no msix capability" and "cannot map registers" panics keep
 //!   the C's text, with the function's name where the C prints `__func__`.
 //! - Every map of an MSI-X table (one per MSI-X vector established, and one per suspend and
@@ -177,7 +180,9 @@ use crate::dev::device::{
 };
 pub use crate::dev::machine::pci_machdep::pci_min_powerstate;
 use crate::dev::machine::pci_machdep::{pci_dev_postattach, pci_set_powerstate_md};
-use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe, pci_mapreg_type};
+use crate::dev::pci::pci_map::{
+    pci_command_enable, pci_mapreg_info, pci_mapreg_place, pci_mapreg_probe, pci_mapreg_type,
+};
 use crate::dev::pci::pci_quirks::pci_lookup_quirkdata;
 use crate::dev::pci::pci_subr::pci_devinfo;
 use crate::dev::pci::pcidevs::{
@@ -1515,6 +1520,33 @@ pub fn pci_msi_enable(pc: &dyn PciChipset, tag: Pcitag, addr: u64, data: u32) {
     pc.conf_write(tag, off, reg | PCI_MSI_MC_MSIE);
 }
 
+/// Whether the function of `pa` may be given MSI-X vector `vec`: its bus has messages, its table has
+/// the entry and is whole inside a memory BAR, which is given a place if it has none; then the bits
+/// `on` of the function's command word are set, with which it answers there. Every machine's
+/// `pci_intr_map_msix` asks, so [`pci_msix_table_map`] finds the table there.
+pub fn pci_msix_table_assign(pa: &PciArgs, vec: u32, on: Pcireg) -> bool {
+    if pa.flags & PCI_FLAGS_MSI_ENABLED == 0 {
+        return false;
+    }
+    let Some((off, reg)) = pci_get_capability(pa.pc, pa.tag, PCI_CAP_MSIX) else {
+        return false;
+    };
+    let last = pci_msix_mc_tblsz(reg);
+    let table = pa.pc.conf_read(pa.tag, off + PCI_MSIX_TABLE);
+    let bar = PCI_MAPREG_START + (table & PCI_MSIX_TABLE_BIR) as i32 * 4;
+    if vec > last || bar >= PCI_MAPREG_END {
+        return false;
+    }
+    let kind = pci_mapreg_type(pa.pc, pa.tag, bar);
+    let end = u64::from(table & PCI_MSIX_TABLE_OFF) + (u64::from(last) + 1) * 16;
+    let whole = PCI_MAPREG_TYPE(kind) == PCI_MAPREG_TYPE_MEM
+        && pci_mapreg_place(pa, bar, kind).is_ok_and(|(_, size)| end <= size);
+    if whole {
+        pci_command_enable(pa, on);
+    }
+    whole
+}
+
 /// `pci_msix_table_map`: the function's MSI-X table, in the BAR its capability names at the
 /// offset it gives, translated by the host and mapped as device memory; the caller hands it
 /// back to `km::unmap_device` (`pci_msix_table_unmap`).
@@ -2219,6 +2251,50 @@ mod tests {
             reg(pc, 0x50),
             0x6000 | PCI_MSI_MC_C64 | (2 << PCI_MSI_MC_MME_SHIFT) | PCI_MSI_MC_MSIE | 0x05
         );
+    }
+
+    #[test]
+    fn an_msix_table_is_whole_inside_a_memory_bar() {
+        const DECODE: u32 = PCI_COMMAND_MEM_ENABLE;
+        // Four entries, 64 bytes.
+        let has = |table: u32, vec, flags, bars: &[(usize, u64, u32, u64)]| {
+            let mut fake = msi_host(0, 3 << PCI_MSIX_MC_TBLSZ_SHIFT);
+            let f = fake.funcs.get_mut().unwrap().get_mut(&F).unwrap();
+            f.regs[(0x60 + PCI_MSIX_TABLE) as usize / 4] = table;
+            for &(i, size, ty, base) in bars {
+                f.bar(i, size, ty, base);
+            }
+            let pc = fake.leak();
+            let mut pa = PciArgs::new(&fake_bus(pc), F.1, F.2, pc.make_tag(F.0, F.1, F.2));
+            pa.flags |= flags;
+            // The command word gets what the machine asks for, when there is a vector and not before.
+            let given = pci_msix_table_assign(&pa, vec, DECODE);
+            assert_eq!(
+                reg(pc, PCI_COMMAND_STATUS_REG) & 0xffff,
+                if given { DECODE } else { 0 }
+            );
+            given
+        };
+        let on = PCI_FLAGS_MSI_ENABLED;
+        let mem = (1, 0x1000, PCI_MAPREG_TYPE_MEM, 0x1000_1000);
+        let wide = (4, 0x4000, PCI_MAPREG_MEM_TYPE_64BIT, 0x8_0000_0000);
+        assert!(has(1, 3, on, &[mem]));
+        assert!(has(0xfc0 | 1, 0, on, &[mem]));
+        assert!(has(0x3000 | 4, 0, on, &[wide]));
+        for (table, vec, flags, bars) in [
+            // A bus without messages; a vector past the last; a table past the BAR, or partly.
+            (1, 3, 0, &[mem][..]),
+            (1, 4, on, &[mem]),
+            (0x1000 | 1, 0, on, &[mem]),
+            (0xfc8 | 1, 0, on, &[mem]),
+            // A BAR of ports, one that is not there, and none of the six.
+            (0, 0, on, &[(0, 0x100, PCI_MAPREG_TYPE_IO, 0xc000)]),
+            (2, 0, on, &[mem]),
+            (6, 0, on, &[mem]),
+            (7, 0, on, &[mem]),
+        ] {
+            assert!(!has(table, vec, flags, bars), "{table:#x} {vec}");
+        }
     }
 
     #[test]
