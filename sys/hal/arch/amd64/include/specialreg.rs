@@ -183,6 +183,12 @@ pub const MSR_CENT_TMTEMPERATURE: u32 = 0x1423;
 pub const MSR_PATCH_LEVEL: u32 = 0x0000_008b;
 /// `MSR_APICBASE`: the local APIC's base address and mode.
 pub const MSR_APICBASE: u32 = 0x01b;
+/// `MSR_INT_PEN_MSG`: AMD's interrupt pending message.
+pub const MSR_INT_PEN_MSG: u32 = 0xc001_0055;
+/// `IPM_C1E_CMP_HLT`.
+pub const IPM_C1E_CMP_HLT: u64 = 0x1000_0000;
+/// `IPM_SMI_CMP_HLT`.
+pub const IPM_SMI_CMP_HLT: u64 = 0x0800_0000;
 /// `APICBASE_BSP`.
 pub const APICBASE_BSP: u64 = 0x100;
 /// `APICBASE_ENABLE_X2APIC`.
@@ -296,6 +302,9 @@ mod tests {
             ("EFER_NXE", EFER_NXE as i64),
             ("MSR_APICBASE", i64::from(MSR_APICBASE)),
             ("APICBASE_ENABLE_X2APIC", APICBASE_ENABLE_X2APIC as i64),
+            ("MSR_INT_PEN_MSG", i64::from(MSR_INT_PEN_MSG)),
+            ("IPM_C1E_CMP_HLT", IPM_C1E_CMP_HLT as i64),
+            ("IPM_SMI_CMP_HLT", IPM_SMI_CMP_HLT as i64),
             ("MSR_STAR", i64::from(MSR_STAR)),
             ("MSR_LSTAR", i64::from(MSR_LSTAR)),
             ("MSR_FSBASE", i64::from(MSR_FSBASE)),

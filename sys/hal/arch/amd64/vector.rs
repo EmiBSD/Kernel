@@ -17,7 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The exceptions' entry points on amd64, `vector.S`, and what that file is assembled with.
+//! The entry points of the exceptions and the interrupts on amd64, `vector.S`, and what that file
+//! is assembled with.
 //!
 //! Upstream: sys/arch/amd64/amd64/vector.S @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/vector.rs@e8249449d905
@@ -33,6 +34,12 @@
 //! Each register goes back from its own place in the frame, which the function may have changed.
 //! There is no red zone (the target's), so a frame below the stack pointer is over nothing.
 //!
+//! **An interrupt** of the kernel's code goes to `trap.rs`'s `kernintr` on the interrupted stack,
+//! which the CPU aligned, with its `%gs`, the direction flag clear and the interrupts masked, by
+//! an entry of its vector's own ([`intr_stub`]); nothing else tells it which vector that was. It
+//! comes back masked and the `iretq` gives the interrupted code its flags. The spurious interrupt's
+//! entry only returns.
+//!
 //! ## Deviations
 //! - The special path restores every register from its own member of the frame, and `%cr2` too
 //!   (OPENBSD_BUGS 1537, 1538).
@@ -43,7 +50,7 @@
 //!   and a double fault or a machine check there, whose way out is the special path's, and
 //!   which is fatal unless the debugger goes on from it.
 //! - `sti` is the handler's (`trap.rs`), and so is the check that the priority level is as it was.
-//! - Not here: the traps from user mode and the interrupts (N10.4.7, N10.4.11), with the
+//! - Not here: the traps and the interrupts from user mode (N10.4.11), with the
 //!   protection fault of the `iretq` to user mode; the one of an `xrstor` that the processor refuses
 //!   is `trap.rs`'s to send back, and `xsetbv_user` is vmm(4)'s, not ported; the
 //!   change to the kernel's `%cr3`, the prediction barrier and the protection key on the special
@@ -53,24 +60,36 @@
 //!
 //! ## Redesign
 //! - LZ sent the NMI and the double fault through the ordinary path. Here is the C's.
+//! - The C writes a stub for each vector of each kind of controller, three times (to come in, to
+//!   run what waited, to go on): 224 entries of 16 bytes and one way in are here, and what those
+//!   stubs do with the level, the depth, the controller and the handlers is Rust, in
+//!   `kernel::dev::amd64::intr`.
 
 use core::arch::global_asm;
 use core::mem::offset_of;
 
-use super::include::frame::{FRAMESIZE, Trapframe};
-use super::include::segments::{NRSVIDT, SEL_RPL};
+use super::include::frame::{FRAMESIZE, Intrframe, Trapframe};
+use super::include::i82489var::LAPIC_SPURIOUS_VECTOR;
+use super::include::segments::{NIDT, NRSVIDT, SEL_RPL};
 use super::include::specialreg::MSR_GSBASE;
 use super::include::trap::{
     T_ALIGNFLT, T_ARITHTRAP, T_BOUND, T_BPTFLT, T_CP, T_DIVIDE, T_DNA, T_DOUBLEFLT, T_FPOPFLT,
     T_MCA, T_NMI, T_OFLOW, T_PAGEFLT, T_PRIVINFLT, T_PROTFLT, T_RESERVED, T_SEGNPFLT, T_STKFLT,
     T_TRCTRAP, T_TSSFLT, T_VE, T_XMM,
 };
-use super::trap::{kerntrap, special_trap};
+use super::trap::{kernintr, kerntrap, special_trap};
 
 /// `CPTAG_CLAC` (`<machine/codepatch.h>`): where user memory is closed again.
 pub(super) const CPTAG_CLAC: u32 = 2;
 /// `CPTAG_FENCE_NO_SAFE_SMAP`: a fence that a CPU with a safe SMAP does without.
 const CPTAG_FENCE_NO_SAFE_SMAP: u32 = 12;
+
+/// The vectors after the exceptions'.
+const INTR_VECTORS: usize = NIDT - NRSVIDT;
+/// How many bytes each of their entries has.
+const INTR_STUB: usize = 16;
+/// The exceptions' vector 15, whose entry is the spurious interrupt's.
+const VEC_SPURIOUS: usize = 15;
 
 global_asm!(
     include_str!("vector.S"),
@@ -123,15 +142,36 @@ global_asm!(
     T_CP = const T_CP,
     KERNTRAP = sym kerntrap,
     SPECIAL_TRAP = sym special_trap,
+    INTR_VECTORS = const INTR_VECTORS,
+    INTR_STUB = const INTR_STUB,
+    KERNINTR = sym kernintr,
     options(att_syntax)
 );
 
 // SAFETY: `hal_exceptions` is `vector.S`'s table above: `NRSVIDT` quadwords in the read-only data,
 // 8-byte aligned (`.balign`), each the address of a stub, that the linker writes and nobody
 // changes. Any word is a `u64`, so the static is what it says and a safe read of it is sound.
+// `hal_intr_stubs` is the interrupts' entries: `INTR_VECTORS` of `INTR_STUB` bytes in the kernel's
+// text, which is mapped to be read and never written; any byte is a `u8`.
 unsafe extern "C" {
     /// `Xexceptions[]`: the entry point of each exception's vector.
     safe static hal_exceptions: [u64; NRSVIDT];
+    /// The entries of the vectors from 32 on.
+    safe static hal_intr_stubs: [[u8; INTR_STUB]; INTR_VECTORS];
+}
+
+/// The address that the gate of interrupt `vec` names: the entry of its own, or the spurious
+/// interrupt's, which returns at once and tells the local APIC nothing.
+pub(super) fn intr_stub(vec: usize) -> u64 {
+    if vec == LAPIC_SPURIOUS_VECTOR as usize {
+        return exception_stub(VEC_SPURIOUS);
+    }
+    core::ptr::from_ref(&hal_intr_stubs[vec - NRSVIDT]).addr() as u64
+}
+
+/// The vector whose entry pushed `at`, how far it is from the first; [`intr_stub`]'s other way.
+pub(super) fn stub_vector(at: i64) -> u8 {
+    (NRSVIDT + at as usize / INTR_STUB) as u8
 }
 
 /// `Xexceptions[vec]`: the address that the gate of exception `vec` names.
@@ -145,5 +185,9 @@ const _: () = {
     assert!(offset_of!(Trapframe, tf_trapno) + 8 == offset_of!(Trapframe, tf_rbp));
     assert!(offset_of!(Trapframe, tf_rbp) + 8 == offset_of!(Trapframe, tf_rip));
     assert!(offset_of!(Trapframe, tf_rip) == 17 * 8 && FRAMESIZE == 22 * 8);
+    // An interrupt's frame is a trap's: the words the two entries push are the same.
+    assert!(size_of::<Intrframe>() == FRAMESIZE);
+    assert!(offset_of!(Intrframe, if_ppl) == offset_of!(Trapframe, tf_trapno));
+    assert!(offset_of!(Intrframe, if_rip) == offset_of!(Trapframe, tf_rip));
 };
 /* </CODE> */

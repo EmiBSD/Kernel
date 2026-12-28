@@ -215,7 +215,7 @@ impl CpuCore {
         self.cpl.store(ipl, Ordering::Relaxed);
     }
 
-    /// `ci_ipending`: the soft interrupts pending on this CPU.
+    /// `ci_ipending`: the soft interrupts pending on this CPU, and on amd64 the hardware's too.
     #[inline]
     pub fn ipending(&self) -> u64 {
         self.ipending.load(Ordering::Relaxed)
@@ -223,13 +223,13 @@ impl CpuCore {
 
     /// `ci->ci_ipending |= bits`.
     #[inline]
-    pub(crate) fn mark_pending(&self, bits: u64) {
+    pub fn mark_pending(&self, bits: u64) {
         self.ipending.fetch_or(bits, Ordering::Relaxed);
     }
 
     /// `ci->ci_ipending &= ~bits`.
     #[inline]
-    pub(crate) fn clear_pending(&self, bits: u64) {
+    pub fn clear_pending(&self, bits: u64) {
         self.ipending.fetch_and(!bits, Ordering::Relaxed);
     }
 

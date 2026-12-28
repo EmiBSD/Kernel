@@ -65,7 +65,7 @@
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
 //! - Not here until the step that uses them: `lcr0`, `xsetbv` and
-//!   `wbinvd_on_all_cpus`'s IPI (N10.4.7 to N10.4.15). `xsetbv` is in `fpu.rs`, `monitor` and
+//!   `wbinvd_on_all_cpus`'s IPI (N10.4.15). `xsetbv` is in `fpu.rs`, `monitor` and
 //!   `mwait` in `cpuswitch.S`, each with its one use.
 
 use core::arch::asm;
@@ -269,6 +269,16 @@ pub fn random(from: Rng) -> (u64, bool) {
         }
     }
     (bits, valid != 0)
+}
+
+/// `lcr8(0)`: this CPU's local APIC gives it interrupts of every priority: `spl(9)` never uses the
+/// register, and the firmware may have.
+pub fn take_all_priorities() {
+    // SAFETY: the instruction is ring 0's, where the kernel runs. `%cr8` is the local APIC's task
+    // priority, and 0 holds nothing back: what comes in then does by a vector whose entry is the
+    // kernel's, and only when this CPU's interrupts are on, which this does not change. The block
+    // writes no memory, no stack, no flag; accesses stay on their side: no `nomem`.
+    unsafe { asm!("mov cr8, {}", in(reg) 0u64, options(nostack, preserves_flags)) };
 }
 
 /// Every entry of this CPU's TLB dropped, the global ones too, and the paging bits that every CPU

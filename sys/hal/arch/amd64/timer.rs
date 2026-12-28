@@ -62,6 +62,7 @@
 //!   drivers', over `hal`'s accessors (N10.4.8); arm64's are in this file there.
 
 use super::include::frame::Intrframe;
+use super::include::segments::{GCODE_SEL, SEL_KPL, gsel};
 
 /// `struct clockframe`: the interrupt's frame.
 pub type ClockFrame = Intrframe;
@@ -70,6 +71,16 @@ pub type ClockFrame = Intrframe;
 const SEL_RPL: i64 = 3;
 /// `SEL_UPL`: user mode's.
 const SEL_UPL: i64 = 3;
+
+/// The frame of an interrupt of this kernel's own code, for what runs with no interrupt's
+/// (`INTR_RECURSE`): it was here, in ring 0.
+pub(crate) fn kernel_frame() -> ClockFrame {
+    ClockFrame {
+        if_rip: kernel_frame as *const () as i64,
+        if_cs: i64::from(gsel(GCODE_SEL, SEL_KPL)),
+        ..ClockFrame::default()
+    }
+}
 
 /// `CLKF_USERMODE(frame)`: the interrupt came from user mode.
 #[inline]

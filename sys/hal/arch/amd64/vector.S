@@ -383,3 +383,64 @@ alltraps_special:
 	addq	${TF_RIP},%rsp
 	iretq
 	.size	alltraps_special, . - alltraps_special
+
+/*****************************************************************************/
+
+/*
+ * The interrupts' vectors, 32 to 255: an entry for each, all of 16 bytes, so that where it is says
+ * which it is. Under the error code's word, which the CPU does not push for these, goes how far the
+ * entry is from the first.
+ */
+	.balign	16, 0xcc
+	.globl	hal_intr_stubs
+	.type	hal_intr_stubs,@function
+hal_intr_stubs:
+	.rept	{INTR_VECTORS}
+	.balign	{INTR_STUB}, 0xcc
+1:	endbr64
+	pushq	$0
+	pushq	$1b - hal_intr_stubs
+	jmp	intr_common
+	.endr
+	.size	hal_intr_stubs, . - hal_intr_stubs
+
+/* INTR_CLEAR_GPRS: nothing of the interrupted code is left where a handler could be led by it. */
+.macro	CLEAR_GPRS
+	xorl	%eax,%eax
+	xorl	%ebx,%ebx
+	xorl	%ecx,%ecx
+	xorl	%edx,%edx
+	xorl	%esi,%esi
+	xorl	%edi,%edi
+	xorl	%r8d,%r8d
+	xorl	%r9d,%r9d
+	xorl	%r10d,%r10d
+	xorl	%r11d,%r11d
+	xorl	%r12d,%r12d
+	xorl	%r13d,%r13d
+	xorl	%r14d,%r14d
+	xorl	%r15d,%r15d
+.endm
+
+/*
+ * INTRENTRY from supervisor mode, as alltraps_kern; from a program, N10.4.11, and until then as
+ * alltraps does. The gate is an interrupt gate: masked on the way in, and masked again when the
+ * call returns, up to the iretq, which gives back what the interrupted code had.
+ */
+	.p2align 4, 0xcc
+	.type	intr_common,@function
+intr_common:
+	testb	${SEL_RPL},24(%rsp)	/* over the two words and %rip to %cs */
+	jne	alltraps_special
+	CODEPATCH_LFENCE {CPTAG_FENCE_NO_SAFE_SMAP}
+	TRAP_ENTRY_KERN
+	CLEAR_GPRS
+	cld
+	CODEPATCH_LFENCE {CPTAG_CLAC}
+	movq	%rsp,%rdi
+	call	{KERNINTR}
+	movq	$0,-8(%rsp)
+	RESTORE_GPRS
+	addq	${TF_RIP},%rsp
+	iretq
+	.size	intr_common, . - intr_common

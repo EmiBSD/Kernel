@@ -70,8 +70,6 @@
 //! a host test's soft interrupts run when it dispatches them itself.
 //!
 //! ## Deviations
-//! - amd64's `spl(9)` (`Xspllower`, `ci_isources`) is N10's (decision 44): this module is
-//!   arm64's and the host's, and amd64's `hal` has no `intr_disable` yet.
 //! - At the end of an IRQ dispatch the soft interrupts run with the machine's interrupts on
 //!   ([`do_pending_intr_in_irq`], the controller's `splx` there). The C's
 //!   `arm_do_pending_intr` restores the state it was called in around each soft interrupt,
@@ -124,6 +122,13 @@
 //!   what `hal::cpu::icc::iar1`/`eoir1` ask for; `bsd`'s copy of it
 //!   (`ArmIntrHardware` over `arm_intr_func`) is gone, and `hal::bridges` no longer forwards
 //!   a registration here.
+//! - N10.4.7: amd64's `spl(9)` is behind the same registration (`kernel::dev::amd64::intr`), and
+//!   what its `vector.S` spells out for each vector (`INTRSTUB`) and in `spl.S` (`Xspllower`,
+//!   `Xdoreti`) is that module's Rust: every vector enters [`IntrHardware::dispatch_irq`], whose
+//!   token says which it was ([`InIrq::vector`]), and an interrupt that waited for the level to
+//!   go down runs under [`recurse`], with a frame of the kernel's own as `INTR_RECURSE` fakes.
+//!   The soft interrupts' bits are the machine's ([`softintr_bit`]): amd64 has the hardware's
+//!   sources in the same word.
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -211,7 +216,7 @@ mod arm64_levels {
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use arm64_levels as levels;
 
-/// The levels of amd64 (`<machine/intrdefs.h>`): its `spl(9)` is N10.4.7's.
+/// The levels of amd64 (`<machine/intrdefs.h>`).
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 mod levels {
     /// `IPL_SOFTCLOCK`.
@@ -265,9 +270,37 @@ pub const IPL_MPSAFE: i32 = 0x100;
 /// both machines).
 pub const IPL_WAKEUP: i32 = 0x200;
 
+/// The number of soft interrupt `si`'s bit in `ci_ipending`: `si` itself on arm64
+/// (`SI_TO_IRQBIT`), whose other interrupts are the controller's to hold; on amd64 the slot of the
+/// CPU's sources that `softintr_to_ssir[]` gives it (`SIR_CLOCK` 60, `SIR_NET` 59, `SIR_TTY` 58),
+/// and so on the host, where both machines' dispatches have their tests.
+#[inline]
+pub const fn softintr_bit(si: usize) -> usize {
+    if cfg!(all(target_os = "none", target_arch = "aarch64")) {
+        si
+    } else {
+        60 - si
+    }
+}
+
 /// `SI_TO_IRQBIT(si)`: the `ci_ipending` bit of soft interrupt `si`.
+#[inline]
 const fn si_to_irqbit(si: usize) -> u64 {
-    1 << si
+    1 << softintr_bit(si)
+}
+
+/// `panic(9)` when the register that amd64's local APIC has `off` bytes from the start of its page is
+/// its command register, `LAPIC_ICRLO`: by it a processor makes another take an interrupt, forget what
+/// it does or start at an address, so it is no register that anybody writes with any number.
+/// N10.4.15 brings a call of its own. An x2APIC has 64 registers, whatever `off` is.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+#[inline]
+pub(crate) fn x2apic_may_write(off: usize) {
+    if off >> 4 & 0x3f == 0x30 {
+        crate::assert::hal_panic(format_args!(
+            "amd64 gap N10.4.15: the local APIC's command register"
+        ));
+    }
 }
 
 /// A raised interrupt level; dropping it is `splx` of the level it replaced.
@@ -338,9 +371,9 @@ pub trait IntrHardware: Sync {
     /// `(*arm_irq_dispatch)(frame)`: the controller's IRQ dispatch, which `arm_cpu_irq` (the
     /// machine's trap code) calls with `ci_idepth` raised and this CPU's interrupts masked
     /// (`irq`, the proof [`unmasked`] asks for); the default is `arm_dflt_irq`, whose
-    /// `panic(9)` is what an interrupt before a controller attached meets. amd64 has no such
-    /// call: each of its vectors enters its own handlers (`vector.S`'s `INTRSTUB`, N10.4.7).
-    #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+    /// `panic(9)` is what an interrupt before a controller attached meets. amd64's is every
+    /// vector's but the spurious one's ([`InIrq::vector`]): `INTRSTUB` and the local APIC's own
+    /// stubs, whose depth, level and end of interrupt are the kernel's to order.
     fn dispatch_irq(&self, frame: &mut crate::cpu::clock::ClockFrame, irq: &InIrq) {
         let _ = (frame, irq);
         crate::assert::hal_panic(format_args!("arm_dflt_irq"));
@@ -365,30 +398,49 @@ pub trait IntrHardware: Sync {
 /// be had (it lives on the entry's frame). The host double has no interrupts: its
 /// constructor is public there ([`InIrq::host`]), for the tests of a controller's dispatch.
 pub struct InIrq {
+    /// The vector it came by, on amd64; arm64's controller says which interrupt it is.
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    vector: u8,
     _not_send: PhantomData<*const ()>,
 }
 
 impl InIrq {
     /// The token of a dispatch `hal`'s IRQ entry makes.
-    #[cfg_attr(
-        not(target_os = "none"),
-        allow(dead_code, reason = "the machine's IRQ entry alone makes one")
-    )]
-    #[cfg_attr(
-        all(target_os = "none", target_arch = "x86_64"),
-        expect(dead_code, reason = "the machine's IRQ entry alone makes one: N10.4.7")
-    )]
+    #[cfg(all(target_os = "none", target_arch = "aarch64"))]
     fn entry() -> InIrq {
         InIrq {
             _not_send: PhantomData,
         }
     }
 
+    /// The token of a dispatch `hal`'s IRQ entry makes, for `vector`.
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    fn entry(vector: u8) -> InIrq {
+        InIrq {
+            vector,
+            _not_send: PhantomData,
+        }
+    }
+
+    /// The vector the CPU entered by, amd64's; 0, an exception's, for an interrupt that waited for
+    /// the level to go down ([`recurse`]).
+    #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+    #[inline]
+    pub fn vector(&self) -> u8 {
+        self.vector
+    }
+
     /// The host double's token (a host thread takes no interrupt, so nothing is masked or
     /// unmasked): for a test that runs a controller's dispatch by hand.
     #[cfg(not(target_os = "none"))]
     pub fn host() -> InIrq {
-        InIrq::entry()
+        InIrq::entry(0)
+    }
+
+    /// The host double's token for an interrupt that came by `vector`, amd64's.
+    #[cfg(not(target_os = "none"))]
+    pub fn host_vector(vector: u8) -> InIrq {
+        InIrq::entry(vector)
     }
 }
 
@@ -424,13 +476,29 @@ pub fn unmasked<R>(irq: &InIrq, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// `INTR_RECURSE`: `f` with what an interrupt's handlers are given, for the interrupts that waited
+/// while this CPU's level was over theirs and that a lowered level lets run now (amd64's
+/// `Xspllower`). The frame is the kernel's own code's, as the C's fake one. The caller has masked
+/// this CPU's interrupts, as the interrupt's entry does, and `f` leaves them masked.
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+pub fn recurse<R>(f: impl FnOnce(&mut crate::cpu::clock::ClockFrame, &InIrq) -> R) -> R {
+    let mut frame = crate::arch::current::timer::kernel_frame();
+    f(&mut frame, &InIrq::entry(0))
+}
+
+/// The dispatch of the interrupt that came by `vector`, through the registered controller; before
+/// one, a `panic(9)`.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) fn dispatch_irq(frame: &mut crate::cpu::clock::ClockFrame, vector: u8) {
+    match hardware() {
+        Some(hw) => hw.dispatch_irq(frame, &InIrq::entry(vector)),
+        None => crate::assert::hal_panic(format_args!("interrupt {vector:#x} before intr_init")),
+    }
+}
+
 /// `arm_cpu_irq`'s dispatch: through the registered controller, `arm_dflt_irq`'s `panic(9)`
 /// before one.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-#[cfg_attr(
-    not(target_os = "none"),
-    allow(dead_code, reason = "the machine's IRQ entry alone calls it")
-)]
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
 pub(crate) fn dispatch_irq(frame: &mut crate::cpu::clock::ClockFrame) {
     match hardware() {
         Some(hw) => hw.dispatch_irq(frame, &InIrq::entry()),
@@ -439,11 +507,7 @@ pub(crate) fn dispatch_irq(frame: &mut crate::cpu::clock::ClockFrame) {
 }
 
 /// `arm_cpu_fiq`'s dispatch, as [`dispatch_irq`].
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
-#[cfg_attr(
-    not(target_os = "none"),
-    allow(dead_code, reason = "the machine's FIQ entry alone calls it")
-)]
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
 pub(crate) fn dispatch_fiq(frame: &mut crate::cpu::clock::ClockFrame) {
     match hardware() {
         Some(hw) => hw.dispatch_fiq(frame),
@@ -706,6 +770,15 @@ mod tests {
     impl IntrHardware for Second {}
 
     static SECOND: Second = Second;
+
+    #[test]
+    fn a_local_apics_command_register_is_not_written() {
+        let writes = |off| std::panic::catch_unwind(|| x2apic_may_write(off)).is_ok();
+        for off in 0..0x1000 {
+            let command = matches!(off & 0x3ff, 0x300..0x310);
+            assert_eq!(writes(off), !command, "{off:#x}");
+        }
+    }
 
     #[test]
     fn one_controller_is_installed_and_the_dispatch_pair_returns_what_its_body_does() {

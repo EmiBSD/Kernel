@@ -56,11 +56,17 @@ pub mod fault;
 /// (decision 53; amd64's names join at N10).
 #[path = "../arm64/gpr.rs"]
 pub mod gpr;
+/// amd64's `<machine/i82489var.h>`: the vectors of the local APIC's and the hypervisors' interrupts,
+/// for the host tests of the kernel's `dev::amd64::intr`.
+#[path = "../amd64/include/i82489var.rs"]
+pub mod i82489var;
 pub(crate) mod icc;
 /// The identification registers' and `cpu_init`'s double: a per-thread register file
 /// (`hal::cpu::ident`).
 pub(crate) mod ident;
 pub(crate) mod klock;
+/// amd64's x2APIC: a per-thread register file (`hal::cpu::X2apic`).
+pub mod msr;
 pub mod param;
 /// The CPU's I/O ports' double: a per-thread port space (`hal::dev::pio`).
 pub mod pio;
@@ -90,6 +96,10 @@ pub(crate) mod timer;
 #[path = "../arm64/include/timetc.rs"]
 pub(crate) mod timetc;
 
+/// The headers, where a machine has them.
+pub mod include {
+    pub use super::i82489var;
+}
 pub use self::param as vmparam;
 /// The host pmap's test reset: the device window as `pmap_bootstrap` leaves it.
 pub use self::pmap::device_window_test_reset;
