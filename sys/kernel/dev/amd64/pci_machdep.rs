@@ -151,7 +151,7 @@ use crate::base::extent::{EX_CONFLICTOK, EX_FILLED, EX_NOWAIT, Extent, ExtentHan
 use crate::base::memmap::{IOM_BEGIN, IOM_END, amd64_pa_used, bios_memmap, firmware_range};
 use crate::base::prf::printf;
 use crate::dev::acpi::acpi::{
-    acpi_lock, acpi_pci_match, acpi_pci_min_powerstate, acpi_pci_set_powerstate,
+    acpi_lock, acpi_lock_or_down, acpi_pci_match, acpi_pci_min_powerstate, acpi_pci_set_powerstate,
 };
 /// `pci_bus_dma_tag`: a PCI device's DMA, whose addresses are the memory's own.
 pub use crate::dev::amd64::bus_dma::MAINBUS_DMA_TAG as PCI_BUS_DMA_TAG;
@@ -161,7 +161,8 @@ use crate::dev::amd64::lapic;
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{
-    pci_get_capability, pci_msi_enable, pci_msix_enable, pci_msix_table_assign, pci_msix_table_map,
+    pci_get_capability, pci_get_powerstate, pci_msi_enable, pci_msix_enable, pci_msix_table_assign,
+    pci_msix_table_map,
 };
 use crate::dev::pci::pcireg::{
     PCI_CAP_MSI, PCI_CAP_MSIX, PCI_COMMAND_MEM_ENABLE, PCI_CONFIG_SPACE_SIZE,
@@ -677,15 +678,21 @@ pub fn pci_dev_postattach(dev: &DevRef, pa: &PciArgs) {
     acpi_pci_match(&mut acpi_lock(), dev, pa);
 }
 
-/// `pci_min_powerstate(pc, tag)`: the lowest state that ACPI has for the function.
+/// `pci_min_powerstate(pc, tag)`: the lowest state that ACPI has for the function; the one it is in when
+/// the machine goes down and ACPI's lock is not to be had.
 pub fn pci_min_powerstate(pc: &dyn PciChipset, tag: Pcitag) -> Pcireg {
-    acpi_pci_min_powerstate(&acpi_lock(), pc, tag)
+    match acpi_lock_or_down() {
+        Some(w) => acpi_pci_min_powerstate(&w, pc, tag),
+        None => pci_get_powerstate(pc, tag).cast_unsigned(),
+    }
 }
 
 /// `pci_set_powerstate_md(pc, tag, state, pre)`: ACPI's methods before and after the function goes to
-/// `state`.
+/// `state`; none when the machine goes down and ACPI's lock is not to be had.
 pub fn pci_set_powerstate_md(pc: &dyn PciChipset, tag: Pcitag, state: i32, pre: i32) {
-    acpi_pci_set_powerstate(&mut acpi_lock(), pc, tag, state, pre);
+    if let Some(mut w) = acpi_lock_or_down() {
+        acpi_pci_set_powerstate(&mut w, pc, tag, state, pre);
+    }
 }
 
 /// The handle of a message of the function `pa` describes.
@@ -1023,7 +1030,8 @@ mod tests {
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
     use crate::dev::pci::pcireg::{
-        PCI_MAPREG_TYPE_MEM, PCI_MSI_MA, PCI_MSI_MAU32, PCI_MSI_MD64, PCI_MSIX_TABLE,
+        PCI_CAP_PWRMGMT, PCI_CAPLISTPTR_REG, PCI_MAPREG_TYPE_MEM, PCI_MSI_MA, PCI_MSI_MAU32,
+        PCI_MSI_MD64, PCI_MSIX_TABLE, PCI_STATUS_CAPLIST_SUPPORT,
     };
     use crate::dev::pci::pcivar::{FakeChipset, FakeFunc, PciBridge, PciChipsetRef, fake_bus};
     use crate::testutil;
@@ -1416,6 +1424,55 @@ mod tests {
             ex.free(at, 1, EX_NOWAIT).unwrap();
         }
         free
+    }
+
+    /// A machine that goes down with ACPI's lock taken, by the thread that panicked or by one that is not
+    /// scheduled any more: a function has the state it is in for its lowest, no method runs, and nobody
+    /// waits for ever or asks for a lock of its own.
+    #[test]
+    fn a_function_goes_down_without_acpi_when_its_lock_is_not_to_be_had() {
+        use crate::base::reboot::{LAST_WAIT, last_wait_test_reset};
+        use crate::dev::acpi::dsdt::AML_TEST_LOCK;
+        use crate::dev::pci::pci::pci_set_powerstate;
+        use std::sync::PoisonError;
+        use std::sync::mpsc::channel;
+
+        testutil::install();
+        let _ns = AML_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pc = FakeChipset::new();
+        let f = pc.add(0, 2, 0, 0x1000_1af4, 0x0200_0000);
+        f.regs[1] = PCI_STATUS_CAPLIST_SUPPORT;
+        f.regs[(PCI_CAPLISTPTR_REG / 4) as usize] = 0x40;
+        f.regs[0x40 / 4] = PCI_CAP_PWRMGMT as u32;
+        f.regs[0x44 / 4] = 2;
+        let pc = pc.leak();
+        let tag = pc.make_tag(0, 2, 0);
+        let _wait = last_wait_test_reset();
+        LAST_WAIT.start();
+
+        let own = acpi_lock();
+        assert!(acpi_lock_or_down().is_none());
+        assert_eq!(pci_min_powerstate(pc, tag), 2);
+        assert_eq!(pci_set_powerstate(pc, tag, 3), 2);
+        drop(own);
+
+        let (held, wait_held) = channel();
+        let (go, wait_go) = channel::<()>();
+        let other = std::thread::spawn(move || {
+            testutil::install();
+            let _w = acpi_lock();
+            held.send(()).unwrap();
+            let _ = wait_go.recv();
+        });
+        wait_held.recv().unwrap();
+        assert!(acpi_lock_or_down().is_none());
+        assert_eq!(pci_min_powerstate(pc, tag), 3);
+        assert_eq!(pci_set_powerstate(pc, tag, 0), 3);
+        drop(go);
+        other.join().unwrap();
+
+        // Free again: had, with no time left.
+        assert!(acpi_lock_or_down().is_some());
     }
 
     #[test]

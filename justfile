@@ -335,10 +335,13 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # controller, sd1. Then vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the
 # receive interrupt. Then the serial port (N10.4.13): a line typed at it and one longer than its FIFO,
 # through `/dev/cons` and by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the
-# same port at isa(4), where a machine without ACPI has it. The lines are those of smoke-boot's amd64
-# command, up to init's own end with status 0. "pinsyscalls addr" is rejected as in arm64's boot
-# (smoke-boot says why). N10.5 gives the boot back to smoke-boot and deletes this recipe.
-# `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
+# same port at isa(4), where a machine without ACPI has it. Then cpu_reset, from ddb (N10.4.14): the
+# keyboard controller resets the machine, and the next boot's message buffer still has this one's lines
+# (`dmesg` in its ddb; with memory above 4 GB, since the firmware writes over the end of what is below
+# it at every start); and, on a machine without that controller (`--no-i8042`), the fault that the
+# processor cannot deliver does. The lines are those of smoke-boot's amd64 command, up to init's own end
+# with status 0. "pinsyscalls addr" is rejected as in arm64's boot (smoke-boot says why). N10.5 gives
+# the boot back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
 smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
@@ -435,6 +438,12 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \
         --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
         --expect "root on rd0a swap on rd0b dump on rd0b" --expect "init: hello from user mode"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --memory 4G {{bringup_image_amd64}} --boot-flags -d --reboot --until-seen \
+        --send-after "ddb{0}> " --send 'boot reboot\n' --send-after "ddb{0}> " --send 'set $lines = 0\n' \
+        --send-after "ddb{0}> " --send 'dmesg\n' \
+        --send-after "rebooting..." --send '\n' --send-after "ddb{0}> " --send 'show registers\n' --expect "rflags  "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -d --no-i8042 --status 0 \
+        --send-after "ddb{0}> " --send 'boot reboot\n' --expect "rebooting..."
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;

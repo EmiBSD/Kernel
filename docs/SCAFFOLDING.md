@@ -163,9 +163,7 @@ there today is LZ's, or `bsd`'s before N9.15.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| The kernel's `MachineBoot` items, compiled on the host alone, with no implementer since N9.12 | `sys/kernel/base/reboot.rs` | Each machine's `boot()` is called by name; on the host, where nothing boots, `reboot` ends at its panic. The frozen amd64 `machdep` still names the trait | N10.4.14 (the `MachineBoot` row of `bridges.toml`) |
 | `EFI_MMAP`, a 16 KB static with the firmware's memory map, which nothing reads yet | `sys/kernel/base/amd64/machdep.rs` | The map is in the loader's heap, which is free memory once the kernel has it, so it is copied at the boot or lost | The ROADMAP row that writes `efi_machdep.c`, its one reader, after N10 (no number yet): it also settles the size, from the maps that real firmware gives |
-| `hal::panic::stop`, `pub` for amd64's `boot(9)` | `sys/hal/panic.rs`; `sys/kernel/base/amd64/boot.rs` | `boot(9)` has no way to reset the machine yet, so it ends as a panic does | `stop` is `hal`'s alone again at N10.4.14 (two `expect(dead_code)` stay, in `sys/hal/cpu/trap.rs` and `sys/hal/vm/pmap.rs`: amd64 has no pointer authentication) |
 | `--root init-rd` of `xtask efiboot-image` and `smoke`, with `fill_ramdisk`: the stand-in init on a file system in the ramdisk of the image's own copy of `/bsd` | `tools/xtask/src/efiboot.rs` (`Root::InitRd`) | amd64 had no disk when its first program came, and that one needs a root; a kernel with a ramdisk finds one by the path that `bsd.rd` takes (`rdattach`, `setroot`), so nothing of the kernel knows of the bring-up. Since N10.4.10 three boots of the recipe have theirs on the disk, and the others stay as they were | N10.5, which gives amd64's boot back to `smoke-boot`, whose root is on the disk (N10.4.10) |
 
 ## pluart's legacy edge (N7.3c)

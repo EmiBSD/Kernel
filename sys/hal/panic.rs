@@ -82,7 +82,7 @@
 //! - inside a panic on the same CPU: the text is printed and not kept, and the reboot does not
 //!   sync ([`PanicMsg::nosync`]);
 //! - past [`DEPTH_MAX`] on the CPU: `panic()` itself is what fails, so the text goes to the polled
-//!   console ([`crate::cons`]), which takes no lock, and the firmware resets the machine
+//!   console ([`crate::cons`]), which takes no lock, and the machine is reset
 //!   ([`stop`]); if formatting that text panics, a fixed line and the reset; if the console panics,
 //!   the reset alone. Each step does less than the last, so the reset is reached;
 //! - on two CPUs at once: one of them has `panicstr`, the other does not sync; both print, their
@@ -94,8 +94,9 @@
 //!   goes on with the CPU's count, and only a line that the operator typed starts it again
 //!   (`hal::cpu::trap::DbCallToken::answered`): an operator's `call` that panics comes back to a
 //!   prompt every time, and a ddb that cannot reach its prompt ends in the reset.
-//! - That reset is PSCI's alone ([`crate::cpu::smccc`]): on a machine that resets another way,
-//!   and before psci(4) attaches, the CPU is parked.
+//! - That reset is, on arm64, PSCI's alone ([`crate::cpu::smccc`]): before psci(4) attaches, the CPU is
+//!   parked. On amd64 it is `cpu_reset`'s last way, the fault that the processor cannot deliver
+//!   (`cpu::triple_fault`), which needs nothing of the kernel's, at any moment of its start.
 //! - A character that the 511-byte cut divides is dropped whole; the C keeps its first bytes.
 //!
 //! ## Redesign
@@ -346,15 +347,15 @@ fn last_words(depth: u32, args: fmt::Arguments<'_>) {
 }
 
 /// The end of a panic that nothing above can finish: the emulator's exit with a failure
-/// (feature `qemu`), else the machine reset by its firmware, else the CPU parked with its
-/// interrupts masked.
-pub fn stop() -> ! {
+/// (feature `qemu`), else the machine reset, by its firmware or, on amd64, by a fault that the
+/// processor cannot deliver; where the firmware does not, the CPU parked with its interrupts masked.
+pub(crate) fn stop() -> ! {
     #[cfg(feature = "qemu")]
     crate::cpu::qemu::exit(crate::cpu::qemu::ExitStatus::Failure);
-    #[cfg(not(feature = "qemu"))]
+    #[cfg(all(not(feature = "qemu"), target_os = "none", target_arch = "x86_64"))]
+    crate::cpu::triple_fault();
+    #[cfg(not(any(feature = "qemu", all(target_os = "none", target_arch = "x86_64"))))]
     {
-        // amd64 has no firmware call; its `cpu_reset` is N10.4.14's, so the CPU is parked.
-        #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
         crate::cpu::smccc::reset();
         let _masked = crate::cpu::intr_disable();
         loop {

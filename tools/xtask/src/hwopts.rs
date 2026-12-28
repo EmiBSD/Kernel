@@ -93,6 +93,8 @@
 //!   and expects a second boot's login. Without it, an ACPI power-off (`halt -p`, S5) and a
 //!   reset both end QEMU with status 0, so a smoke that checks a power-off passes
 //!   `--status 0` and rejects `rebooting...`, which `boot(9)` prints before every reset.
+//! - `--no-i8042` (`qemu`, `smoke`, N10.4.14, `smoke-amd64-bringup`, amd64 only): the machine has no
+//!   keyboard controller, so its pulse resets nothing and `cpu_reset` comes to its last way.
 //! - `--nic MODEL` (`qemu`, `smoke`, M13): the NIC on QEMU's user network, the one that
 //!   is vio0 otherwise, is an Intel PRO/1000 of that model instead, for em(4): `e1000`
 //!   (82540EM), `e1000e` (82574L) or `igb` (82576); or `rtl8139`, QEMU's Realtek 8139C+,
@@ -422,6 +424,9 @@ static PARALLEL: OnceLock<PathBuf> = OnceLock::new();
 /// The `--expect-parallel TEXT` options of this run (set once by `main`).
 static PARALLEL_EXPECT: OnceLock<Vec<String>> = OnceLock::new();
 
+/// `--no-i8042`: this run's VMs have no keyboard controller (set once by `main`).
+static NO_I8042: OnceLock<()> = OnceLock::new();
+
 /// `--reboot`: this run's VMs restart on a guest reset (set once by `main`).
 static REBOOT: OnceLock<()> = OnceLock::new();
 
@@ -623,7 +628,7 @@ fn parse_gic(v: &str, what: &str) -> Result<u8> {
 }
 
 /// Records this run's device options (`--nvme`, `--ahci`, `--scsi-cd`, `--lsi`, `--lsi-cd`,
-/// `--pci-serial`, `--expect-pci-serial`, `--pci-bridges`, `--ipmi`, `--reboot`, `--vio-mq`,
+/// `--pci-serial`, `--expect-pci-serial`, `--pci-bridges`, `--ipmi`, `--no-i8042`, `--reboot`, `--vio-mq`,
 /// `--nic`, `--nic-bridge`, `--acpi`, `--gic`, `--iommu`, `--machine`, `--tpm`, `--virtio-rng`, `--balloon`,
 /// `--virtio-gpu`, `--virtio-mmio-modern`, `--parallel`, `--expect-parallel`).
 pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
@@ -674,6 +679,9 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
             return Err("--nic-bridge: needs --nic MODEL, the device behind the bridge".into());
         }
         let _ = NIC_BRIDGE.set(());
+    }
+    if args.contains(&"--no-i8042") {
+        let _ = NO_I8042.set(());
     }
     if args.contains(&"--reboot") {
         let _ = REBOOT.set(());
@@ -1261,6 +1269,13 @@ pub(crate) fn add_devices(cmd: &mut Command, root: &Path, arch: Arch) -> Result<
             zeroed_disk(image, PPB_DISK_BYTES)?;
         }
         cmd.args(pci_bridges_args(&rp, &br));
+    }
+    if NO_I8042.get().is_some() {
+        if arch != Arch::Amd64 {
+            return Err("--no-i8042: amd64 only (the PC's keyboard controller)".into());
+        }
+        // QEMU merges the `-machine` options: this adds to the `-M` given.
+        cmd.args(["-machine", "i8042=off"]);
     }
     if let Some(dir) = IPMI.get() {
         if arch != Arch::Amd64 {

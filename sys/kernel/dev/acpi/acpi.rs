@@ -114,10 +114,13 @@
 //!   three lists, `acpi_batcount` and `acpi_apminfo` come with them. `acpi_record_event`
 //!   returns 1 while `SCFLAG_OPEN` is never set (no `acpiopen`); its `knote_locked` is
 //!   reported.
-//! - `acpi_powerdown` takes `acpilk` to run `_PTS` and `_GTS` (the interpreter's state is
-//!   the lock's), where the C (`acpi.c:2704`) takes none and evaluates in whatever state the
-//!   acpi thread left (its own XXX): here it waits for the thread to let the lock go. No
-//!   arm64 code calls it; amd64's `boot` does (N10).
+//! - The interpreter runs under `acpilk` alone, on the way down too. There the lock is asked for with
+//!   [`acpi_lock_or_down`], which takes no for an answer: the lock is this thread's own (a panic or ddb
+//!   inside a method), or who has it did not let it go within the one second that the whole way down
+//!   waits ([`LAST_WAIT`]). Without it a PCI function goes to the state it has, with no `_PSx`, and
+//!   `acpi_powerdown` leaves out `_PTS`, `_GTS` and `acpi_enable_wakegpes`: the machine goes off, but
+//!   what wakes it from S5 (a lid, a network card) is not armed. No arm64 code calls either; amd64's
+//!   `boot` does.
 //! - `acpi_pciroots_attach` reserves no bus numbers (`extent_alloc_region` on `pba_busex`)
 //!   and reports it, as in LZ (U430); only amd64's mainbus calls it.
 //! - `aml_intlen` stays 64: `acpi.c` at the pin never sets it to 32 for a revision-1 DSDT.
@@ -291,7 +294,7 @@ use super::dsdt::{
 };
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf, unported};
-use crate::base::reboot::{BOOTHOWTO, COLD};
+use crate::base::reboot::{BOOTHOWTO, COLD, LAST_WAIT};
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
 use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
 use crate::dev::machine::acpi_machdep::{
@@ -589,6 +592,12 @@ sysdefs::abi_pod!(AcpiSpcr {
 /// `rw_enter_write(&sc->sc_lck)`: the witness an entry point of the interpreter takes.
 pub fn acpi_lock() -> AmlLock {
     ACPI_LCK.write()
+}
+
+/// [`acpi_lock`], for what the way down of the machine asks too: there `None` when the lock is this
+/// thread's already, or another's that keeps it past [`LAST_WAIT`].
+pub fn acpi_lock_or_down() -> Option<AmlLock> {
+    LAST_WAIT.take_or_wait(ACPI_LCK.status(), || ACPI_LCK.try_write(), acpi_lock)
 }
 
 /// `acpi_softc`, read: acpi0's softc, `None` before it attached.
@@ -2979,6 +2988,9 @@ pub fn acpi_indicator(w: &mut AmlLock, sc: &AcpiSoftc, led_state: i32) {
 ///
 /// XXX We are going to do AML execution but are not in the acpi thread. We do not know if
 /// the acpi thread is sleeping on acpiec in some intermediate context. Wish us luck.
+///
+/// Who has the interpreter may never give it back, since nothing is scheduled any more
+/// ([`acpi_lock_or_down`]): then the machine goes off by its registers alone.
 pub fn acpi_powerdown() {
     let state = i32::from(ACPI_STATE_S5);
 
@@ -2988,24 +3000,36 @@ pub fn acpi_powerdown() {
     let Some(sc) = acpi_softc() else {
         return;
     };
-    let mut w = acpi_lock();
-    let pm = sc.sc_pm.get().copied().unwrap_or_default();
+    let mut w = acpi_lock_or_down();
 
     let _s = splhigh();
     let _intr = intr_disable();
     COLD.store(true, Ordering::Relaxed);
 
-    // 1st powerdown AML step: _PTS(tostate)
-    let _ = aml_node_setval(&mut w, pm.pts, i64::from(state));
-
-    acpi_disable_allgpes(sc);
-    acpi_enable_wakegpes(&w, sc, state);
-
-    // 2nd powerdown AML step: _GTS(tostate)
-    let _ = aml_node_setval(&mut w, pm.gts, i64::from(state));
+    acpi_prepare_s5(w.as_mut(), sc);
 
     acpi_sleep_pm(sc, state);
     kpanic(format_args!("acpi S5 transition did not happen"));
+}
+
+/// `acpi_powerdown` as far as the registers that turn the machine off: the firmware told and what wakes
+/// it armed, with the interpreter's lock; without it, only no GPE left on.
+fn acpi_prepare_s5(mut w: Option<&mut AmlLock>, sc: &AcpiSoftc) {
+    let state = i32::from(ACPI_STATE_S5);
+    let pm = sc.sc_pm.get().copied().unwrap_or_default();
+
+    // 1st powerdown AML step: _PTS(tostate)
+    if let Some(w) = w.as_deref_mut() {
+        let _ = aml_node_setval(w, pm.pts, i64::from(state));
+    }
+
+    acpi_disable_allgpes(sc);
+    if let Some(w) = w {
+        acpi_enable_wakegpes(w, sc, state);
+
+        // 2nd powerdown AML step: _GTS(tostate)
+        let _ = aml_node_setval(w, pm.gts, i64::from(state));
+    }
 }
 
 /// `acpi_map_address(sc, gas, base, size, &ioh, &iot)`: the `size` bytes at `base` past the generic
@@ -4055,6 +4079,33 @@ mod tests {
         acpi_enable_wakegpes(&m.w, m.sc, 4);
         assert!(take_enabled_gpes().is_empty());
 
+        // S5: with the lock what may wake the machine from there is armed, and without it nothing is.
+        let wol = ACPI_STATE_S5.into();
+        assert!(wq.q_state < wol);
+        acpi_prepare_s5(Some(&mut m.w), m.sc);
+        assert!(take_enabled_gpes().is_empty());
+        let lid = AcpiWakeq {
+            q_next: ListEntry::new(),
+            q_node: None,
+            q_wakepkg: None,
+            q_gpe: 0x1d,
+            q_state: wol,
+            q_enabled: AtomicI32::new(1),
+        };
+        let lid = MBox::new(M_DEVBUF, M_NOWAIT, lid).expect("a record");
+        m.sc.sc_wakedevs
+            .get_mut(&mut m.w)
+            .insert_tail(MBox::leak(lid));
+        acpi_prepare_s5(Some(&mut m.w), m.sc);
+        assert_eq!(take_enabled_gpes(), [0x1d]);
+        acpi_prepare_s5(None, m.sc);
+        assert!(take_enabled_gpes().is_empty());
+        for wentry in m.sc.sc_wakedevs.get(&m.w) {
+            if wentry.q_gpe == 0x1d {
+                wentry.q_enabled.store(0, Ordering::Relaxed);
+            }
+        }
+
         // Any nonzero enables; 0 disables; a node with no record answers -1.
         assert_eq!(acpi_toggle_wakedev(&mut m.w, m.sc, slpb, 0), 0);
         acpi_enable_wakegpes(&m.w, m.sc, 3);
@@ -4074,7 +4125,7 @@ mod tests {
             size_of::<AcpiWakeq>() as i64
         );
         assert_eq!(testutil::malloc_requests(M_DEVBUF).0 - reqs, 1);
-        assert_eq!(m.sc.sc_wakedevs.get(&m.w).iter().count(), 2);
+        assert_eq!(m.sc.sc_wakedevs.get(&m.w).iter().count(), 3);
     }
 
     #[test]

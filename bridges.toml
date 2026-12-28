@@ -39,17 +39,6 @@ for = ["sys/kernel/time/clock.rs"]
 paid_by = "N10"
 frozen = true
 
-# amd64's boot(9) for kernel::base::reboot::reboot: the sync, the devices' power-down, the halt,
-# power-off or reset (sys/frozen/arch/amd64/amd64/machdep.rs; U21). arm64's is
-# kernel::base::boot, called directly, and amd64's own (kernel::base::amd64::boot) is a visible gap
-# until N10.4.14: the trait is compiled on the host alone, for the frozen file to name.
-# kernel::base::reboot::MachineBoot
-[[bridge]]
-trait = "MachineBoot"
-for = ["sys/kernel/base/reboot.rs"]
-paid_by = "N10"
-frozen = true
-
 # struct vops, the operations table of a file system's vnodes, dispatched by every vop_* of
 # kernel::fs::vops: ntfs's and its special files' (sys/frozen/ntfs/), which move at N10 (the
 # user's N5 scope decision of 2026-10-28). Every other file system's is the kernel's (N5, N6.7).

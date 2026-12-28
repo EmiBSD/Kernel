@@ -162,6 +162,8 @@ pub enum Chip {
     Icu1,
     /// The second: `IO_ICU2`.
     Icu2,
+    /// The keyboard controller's command port, `IO_KBD + KBCMDP`, for the reset that it wires.
+    KbdCommand,
     /// The host bridge's PCI mechanism #1: `PCI_MODE1_ADDRESS_REG` and `PCI_MODE1_DATA_REG`.
     PciConf,
 }
@@ -174,6 +176,7 @@ pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
         Chip::Rtc => (0x70, 2),
         Chip::Icu1 => (0x20, 2),
         Chip::Icu2 => (0xa0, 2),
+        Chip::KbdCommand => (0x64, 1),
         Chip::PciConf => (0xcf8, 8),
     };
     match ports().space.map(base, size) {

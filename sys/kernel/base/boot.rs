@@ -45,9 +45,9 @@
 //! The C's two labels are two functions: [`boot`]'s steps up to `haltsys`'s
 //! `config_suspend_all` are `go_down`, `haltsys` from the halt message on is `haltsys`, and
 //! `doreset` is `doreset`; `RB_RESET` jumps to the last, a cold system to the second's start.
-//! amd64's `boot()` is N10's and goes beside this one under its own `cfg`: the C writes two
-//! functions (amd64's has an ACPI S5 prologue, a halt IPI, `acpi_powerdown`, `cnpollc` and
-//! `cpu_reset`), not one skeleton with hooks.
+//! amd64's `boot()` is `base/amd64/boot.rs` (N10.4.14): the C writes two functions (amd64's has an
+//! ACPI S5 prologue, a halt IPI, `acpi_powerdown`, `cnpollc` and `cpu_reset`), not one skeleton
+//! with hooks.
 //!
 //! ## Deviations
 //! - Under feature `qemu`, the wait for a key after "The operating system has halted" is the
@@ -58,11 +58,9 @@
 //! - arm64 writes no dump for savecore(8) to read (below).
 //!
 //! ## Redesign
-//! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` (reached through the
-//!   `MachineBoot` bridge since N4.8a) is the kernel's, generic over the process glue for
-//!   `vfs_shutdown(curproc)` (`G::with_curproc`); `reboot` calls it directly on the arm64
-//!   target, and the bridge is compiled for amd64 and the host only. `waittime` moves with
-//!   it ([`WAITTIME`]); `cold` and `boothowto` are `kernel::base::reboot`'s.
+//! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` is the kernel's, generic over
+//!   the process glue for `vfs_shutdown(curproc)` (`G::with_curproc`); `reboot` calls it directly.
+//!   `waittime` moves with it ([`WAITTIME`]); `cold` and `boothowto` are `kernel::base::reboot`'s.
 //! - `resettodr()` (LZ: `unported!`, its routine ported, `kern_time.rs`) is the kernel's
 //!   (`kernel::time::resettodr`): the time written once to the best clock chip (on QEMU
 //!   efi0's `SetTime`) when the system syncs on the way down and the time is not bad.

@@ -112,6 +112,8 @@
 //!   (arm64's `VMMAP_SIZE`), and once it is spent `km::map_device` takes `km_alloc` space,
 //!   which the unmap gives back, so the table maps then stop taking any. A boot of QEMU's
 //!   `virt` with nvme, vio and xhci on MSI-X takes about one page a vector from it.
+//! - `pci_powerdown` leaves a bus's functions as they are when the machine goes down and the bus's list
+//!   is held, by the thread that goes down or by one that keeps it past [`LAST_WAIT`].
 //!
 //! ## Redesign
 //! - N7.5a: written in the kernel beside `bsd`'s (which the image uses until N7.5d), over
@@ -167,12 +169,13 @@ use hal::mem::malloc::{M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
-use hal::sync::rwlock::Rwlocked;
+use hal::sync::rwlock::{Rwlocked, WriteGuard};
 use sysdefs::base::errno::Errno;
 
 use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_NOWAIT, Extent};
 use crate::base::prf::{Str, printf};
+use crate::base::reboot::LAST_WAIT;
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found_sm};
 use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass,
@@ -355,11 +358,28 @@ impl PciSoftc {
     }
 
     /// `LIST_FOREACH(pd, &sc->sc_devs, pd_next) f(pd)`, under the lock.
-    fn for_each(&self, mut f: impl FnMut(&mut PciDev)) {
-        self.for_each_until(|pd| {
+    fn for_each(&self, f: impl FnMut(&mut PciDev)) {
+        Self::each(self.devs.write(), f);
+    }
+
+    /// [`PciSoftc::for_each`] for what the way down of the machine asks too: there no function when the
+    /// lock is this thread's already (a panic in a function's power method), or another's that keeps it
+    /// past [`LAST_WAIT`].
+    fn for_each_or_down(&self, f: impl FnMut(&mut PciDev)) {
+        let devs = &self.devs;
+        let head = LAST_WAIT.take_or_wait(devs.status(), || devs.try_write(), || devs.write());
+        if let Some(head) = head {
+            Self::each(head, f);
+        }
+    }
+
+    /// Every record of the list `head`.
+    fn each(mut head: WriteGuard<'_, Option<MBox<PciDev>>>, mut f: impl FnMut(&mut PciDev)) {
+        let mut cur = head.as_deref_mut();
+        while let Some(pd) = cur {
             f(pd);
-            false
-        });
+            cur = pd.next.as_deref_mut();
+        }
     }
 
     /// `LIST_FOREACH(pd, &sc->sc_devs, pd_next) { if (f(pd)) break; }`, under the lock: the
@@ -571,7 +591,7 @@ pub fn pci_suspend(sc: &PciSoftc) {
 /// `pci_powerdown`.
 pub fn pci_powerdown(sc: &PciSoftc) {
     let pc = sc.pc();
-    sc.for_each(|pd| {
+    sc.for_each_or_down(|pd| {
         let tag = pd.pd_tag;
         // Only handle header type 0 here (see pci_suspend).
         let bhlc = pc.conf_read(tag, PCI_BHLC_REG);
@@ -1745,6 +1765,23 @@ mod tests {
         // No capability list at all.
         set(pc, (0, 2, 0), 0x4, 0);
         assert!(pci_get_capability(pc, tag, PCI_CAP_PWRMGMT).is_none());
+    }
+
+    /// A panic in the power method of a function has the bus's list: the way down that follows leaves
+    /// the bus's functions as they are, and does not ask for a lock of its own.
+    #[test]
+    fn a_bus_that_panicked_in_its_list_is_passed_over_on_the_way_down() {
+        let pc = with_caps().leak();
+        let dev = bus(pc, 0, None, 0);
+        let sc = softc(&dev);
+        sc.push(pci_dev_record(pc, pc.make_tag(0, 2, 0), 0, 0x0200_0000));
+        let _wait = crate::base::reboot::last_wait_test_reset();
+        LAST_WAIT.start();
+        let mut told = 0;
+        sc.for_each(|_| sc.for_each_or_down(|_| told += 1));
+        assert_eq!(told, 0);
+        sc.for_each_or_down(|_| told += 1);
+        assert_eq!(told, 1);
     }
 
     #[test]
