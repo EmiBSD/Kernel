@@ -2374,7 +2374,12 @@ mod tests {
             Some((Paddr::new(ptoa(0x101)), 3))
         );
         assert_eq!(boot_segments(&mut segs), 3);
-        assert_eq!((segs[1].end, segs[1].avail_end), (0x101, 0x101));
+        // The table has the biggest segment first.
+        let cut = segs
+            .iter()
+            .find(|s| s.start == 0x100)
+            .map(|s| (s.end, s.avail_end));
+        assert_eq!(cut, Some((0x101, 0x101)));
         assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x103))));
         // The one frame left, of the three asked for, and the segment goes.
         assert_eq!(
