@@ -42,11 +42,14 @@
 //!
 //! The readers of the tables, and what they make sure of, are `kernel::dev::smbios`'s. Here are the
 //! two places a table may be (the address the EFI firmware gave the loader, and the BIOS's memory
-//! under 1 MB), and the memory it is read from ([`firmware_copy`]).
+//! under 1 MB), and the memory it is read from ([`firmware_copy`]). A table that the EFI firmware
+//! names may be in memory which the loader's map calls free: the start copies it before the kernel
+//! takes that memory ([`keep_firmware_smbios`]).
 //!
 //! ## Deviations
-//! - A table in memory that the kernel uses ([`amd64_pa_used`]), wherever the firmware says it is, is
-//!   not mapped: that is said, and it is as if there were no room to map it.
+//! - A table in memory that the kernel uses ([`amd64_pa_used`]) and that the start did not copy (it is
+//!   past 4 GB, or in the kernel's own block) is not mapped: that is said, and it is as if there were
+//!   no room to map it.
 //! - A table is read whole, for the length its entry point says (64 KB at most), wherever it starts.
 //! - acpi0 is a `panic(9)` that names its step (N10.4.5). efi0 (the firmware's run-time services) and
 //!   mpbios0 (the processors' table of a machine without ACPI) are not ported: each is said.
@@ -54,20 +57,22 @@
 //! ## Redesign
 //! - The C keeps the table mapped for the life of the kernel, and reads the BIOS's memory through the
 //!   ISA hole's mapping. Here the firmware's bytes are mapped, copied to the kernel's own memory and
-//!   unmapped; what is kept is the copy (`kernel::dev::smbios::smbios`).
+//!   unmapped; what is kept is the copy (`kernel::dev::smbios::smbios`), be it made here or by the
+//!   start.
 //! - `smbios_info` is in two: the strings (`Smbios::info`), and what is done with them
 //!   ([`smbios_info`]).
 
+use hal::cpu::intr::IPL_NONE;
 use hal::dev::mmio::{DevCache, Untyped};
 use hal::mem::malloc::{M_NOWAIT, MArray, MBox};
-use sysdefs::base::param::PAGE_SIZE;
+use hal::sync::mutex::Mutexed;
 use sysdefs::base::types::Paddr;
+use sysdefs::dev::biosvar::BiosEfiinfo;
 
 use super::mainbus::{MainbusArgs, MainbusBus};
-use super::mem::PA_END;
 use crate::assert::kpanic;
 use crate::base::machine::machdep::bios_efiinfo;
-use crate::base::memmap::amd64_pa_used;
+use crate::base::memmap::{NotFirmware, amd64_pa_used, firmware_range};
 use crate::base::prf::{Str, printf, unported};
 use crate::base::sysctl::{hw_prod, hw_serial, hw_uuid, hw_vendor, hw_ver};
 use crate::dev::device::{
@@ -75,9 +80,9 @@ use crate::dev::device::{
 };
 use crate::dev::rnd::enqueue_randomness;
 use crate::dev::smbios::{
-    EntryPoint, SMBHDR_LEN, SMBHDR_LEN_AT, SMBIOS_END, SMBIOS_START, SMBIOS_TYPE_BIOS, Smbios,
-    SmbiosString, SmbiosUuid, bios_info, smbios, smbios_find, smbios_keep, smbios_search,
-    smbios_uuid_rep, soekris_search,
+    EntryPoint, SMBIOS_END, SMBIOS_START, SMBIOS_TYPE_BIOS, Smbios, SmbiosString, SmbiosUuid,
+    bios_info, smbios, smbios_copy, smbios_find_at, smbios_keep, smbios_search, smbios_uuid_rep,
+    soekris_search,
 };
 use crate::vm::km;
 
@@ -111,34 +116,69 @@ impl Driver for BiosDriver {
     }
 }
 
+/// What the start copied of the EFI firmware's SMBIOS tables.
+struct FirmwareSmbios {
+    /// The entry point, once its table is here.
+    entry: Option<EntryPoint>,
+    /// The table, in the first bytes: room for any, since its length is a `u16`.
+    table: [u8; u16::MAX as usize],
+}
+
+/// The machine's, filled in place by the boot.
+static FIRMWARE_SMBIOS: Mutexed<FirmwareSmbios> = Mutexed::new(
+    IPL_NONE,
+    FirmwareSmbios {
+        entry: None,
+        table: [0; u16::MAX as usize],
+    },
+);
+
+/// Copies the SMBIOS tables that `efi` names, before anything takes a page of the memory they may
+/// be in. `read` is the start's, which copies what is at a physical address and answers false for
+/// one that it does not reach.
+pub fn keep_firmware_smbios(efi: &BiosEfiinfo, read: &dyn Fn(u64, &mut [u8]) -> bool) {
+    if efi.config_smbios != 0 {
+        let mut kept = FIRMWARE_SMBIOS.lock();
+        kept.entry = smbios_copy(efi.config_smbios, &mut kept.table, read);
+    }
+}
+
+/// What it copied, in memory of its own; `None` when there is nothing, or no room.
+fn kept_smbios() -> Option<(EntryPoint, MArray<u8>)> {
+    let kept = FIRMWARE_SMBIOS.lock();
+    let entry = kept.entry?;
+    let table = MArray::new(M_DEVBUF, M_NOWAIT, entry.size.into(), |i| kept.table[i])?;
+    Some((entry, table))
+}
+
 /// The `len` bytes of the firmware's memory at `pa`, copied; `None` when they are past what a
 /// physical address reaches, when a page of them is the kernel's, or when there is no room.
 fn firmware_copy(pa: u64, len: usize) -> Option<MArray<u8>> {
-    let pa = usize::try_from(pa).ok()?;
-    if len == 0 {
-        return MArray::new(M_DEVBUF, M_NOWAIT, 0, |_| 0);
+    match firmware_range(pa, len, amd64_pa_used) {
+        Ok(()) if len == 0 => return MArray::new(M_DEVBUF, M_NOWAIT, 0, |_| 0),
+        Ok(()) => {}
+        Err(NotFirmware::Past) => return None,
+        Err(NotFirmware::Used) => {
+            printf(format_args!(
+                "\nbios0: the firmware's table at 0x{pa:x} is in the kernel's memory"
+            ));
+            return None;
+        }
     }
-    let last = pa.checked_add(len - 1).filter(|&l| (l as u64) < PA_END)?;
-    let first = pa - pa % PAGE_SIZE;
-    if (first..=last)
-        .step_by(PAGE_SIZE)
-        .any(|page| amd64_pa_used(Paddr::new(page)))
-    {
-        printf(format_args!(
-            "\nbios0: the firmware's table at 0x{pa:x} is in the kernel's memory"
-        ));
-        return None;
-    }
-    let m = km::map_device(Paddr::new(pa), len, DevCache::Cacheable).ok()?;
+    let m = km::map_device(Paddr::new(pa as usize), len, DevCache::Cacheable).ok()?;
     let copy = MArray::new(M_DEVBUF, M_NOWAIT, len, |i| m.read_at::<u8>(i));
     km::unmap_device::<Untyped>(m);
     copy
 }
 
-/// `smbios_find(pa)`: the entry point there, whose length, which its checksum covers, is in it.
+/// `smbios_find(pa)`: the entry point there.
 fn entry_at(pa: u64) -> Option<EntryPoint> {
-    let len = usize::from(firmware_copy(pa, SMBHDR_LEN)?[SMBHDR_LEN_AT]);
-    smbios_find(&firmware_copy(pa, len.max(SMBHDR_LEN))?)
+    smbios_find_at(pa, &|at, dst| {
+        firmware_copy(at, dst.len()).is_some_and(|b| {
+            dst.copy_from_slice(&b);
+            true
+        })
+    })
 }
 
 /// The BIOS's memory, from `SMBIOS_START` to `SMBIOS_END`.
@@ -160,15 +200,24 @@ fn bios_attach(dev: &DevRef) {
     let efi = bios_efiinfo();
     let mut area = None;
 
-    let entry = efi
-        .filter(|e| e.config_smbios != 0)
-        .and_then(|e| entry_at(e.config_smbios))
-        .or_else(|| {
-            // see if we have SMBIOS extensions
-            area = bios_area();
-            smbios_search(area.as_deref()?)
-        });
-    let smbiosrev = entry.map_or(0, |e| smbios_attach(dev, e));
+    let smbiosrev = if let Some((e, table)) = kept_smbios() {
+        smbios_attach(dev, e, Some(table))
+    } else {
+        efi.filter(|e| e.config_smbios != 0)
+            .and_then(|e| entry_at(e.config_smbios))
+            .or_else(|| {
+                // see if we have SMBIOS extensions
+                area = bios_area();
+                smbios_search(area.as_deref()?)
+            })
+            .map_or(0, |e| {
+                smbios_attach(
+                    dev,
+                    e,
+                    firmware_copy(u64::from(e.addr), usize::from(e.size)),
+                )
+            })
+    };
     printf(format_args!("\n"));
 
     // No SMBIOS extensions, go looking for Soekris comBIOS
@@ -197,10 +246,10 @@ fn acpi_attach() {
     kpanic(format_args!("amd64 gap N10.4.5: acpi0 at bios0"))
 }
 
-/// Copies the table that `e` names, says what it is, and reads it: the C's `smbiosrev`, 0 when the
-/// table is not to be had.
-fn smbios_attach(dev: &DevRef, e: EntryPoint) -> u32 {
-    let Some(table) = firmware_copy(u64::from(e.addr), usize::from(e.size)) else {
+/// Keeps `table`, the copy of the table that `e` names, says what it is, and reads it: the C's
+/// `smbiosrev`, 0 when the table is not to be had.
+fn smbios_attach(dev: &DevRef, e: EntryPoint, table: Option<MArray<u8>>) -> u32 {
+    let Some(table) = table else {
         return 0;
     };
     smbios_keep(e, table);

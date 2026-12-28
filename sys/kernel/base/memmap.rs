@@ -127,6 +127,7 @@
 //!   leaves them in one record, set once ([`KERNEL_LAYOUT`]). Before that every page is used.
 
 use hal::sync::once::OnceStatic;
+use hal::vm::pmap::PA_LIMIT;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::types::Paddr;
 use sysdefs::dev::biosvar::{BIOS_MAP_END, BIOS_MAP_FREE, BiosMemmap};
@@ -149,6 +150,10 @@ const IOM_END: u64 = 0x10_0000;
 const ISA_END: u64 = 16 << 20;
 /// The least that a range which starts above [`ISA_END`] must have to be used.
 const LEAST_HIGH: u64 = 32 << 20;
+
+/// The end of the physical addresses that a page table entry can hold (`PG_FRAME`): the bits above
+/// say other things there.
+pub const PA_END: u64 = PA_LIMIT as u64;
 
 /// `[start, end)`, physical addresses on page boundaries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -410,6 +415,35 @@ pub fn amd64_pa_used(pa: Paddr) -> bool {
     KERNEL_LAYOUT
         .get()
         .is_none_or(|l| l.pa_used(pa.as_usize() as u64, managed))
+}
+
+/// Why bytes that the firmware speaks of are not to be mapped ([`firmware_range`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotFirmware {
+    /// They wrap, or go past [`PA_END`].
+    Past,
+    /// A page of them is the kernel's.
+    Used,
+}
+
+/// Whether the `len` bytes at the physical address `pa`, which the firmware gave, may be mapped to
+/// be read: every page of them is asked of `used` (`amd64_pa_used`). No byte is always allowed.
+pub fn firmware_range(
+    pa: u64,
+    len: usize,
+    used: impl Fn(Paddr) -> bool,
+) -> Result<(), NotFirmware> {
+    let Some(more) = len.checked_sub(1) else {
+        return Ok(());
+    };
+    let last = pa
+        .checked_add(more as u64)
+        .filter(|&last| last < PA_END)
+        .ok_or(NotFirmware::Past)?;
+    if (pa / PAGE..=last / PAGE).any(|page| used(Paddr::new((page * PAGE) as usize))) {
+        return Err(NotFirmware::Used);
+    }
+    Ok(())
 }
 /* </CODE> */
 
@@ -856,6 +890,36 @@ mod tests {
         // A length past all that there is.
         assert!(!l.kmem_allows(l.start, usize::MAX, false, || false));
         assert!(!l.kmem_allows(lo, usize::MAX, false, || false));
+    }
+
+    #[test]
+    fn the_firmware_s_bytes_that_may_be_mapped() {
+        use NotFirmware::{Past, Used};
+        // The kernel's page here, and one of a table's middle.
+        const KERNELS: u64 = 0x7000_1000;
+        const TABLE: usize = 0x3000;
+        for (pa, len, want) in [
+            (0xf_0000, 0x1_0000, Ok(())),
+            (KERNELS - PAGE, PAGE_SIZE, Ok(())),
+            (KERNELS - 1, 1, Ok(())),
+            (KERNELS - 1, 2, Err(Used)),
+            (KERNELS - PAGE, TABLE, Err(Used)), // in the middle
+            (KERNELS + PAGE - 1, 1, Err(Used)),
+            (KERNELS + PAGE, TABLE, Ok(())),
+            (PA_END - 1, 1, Ok(())),
+            (PA_END - 1, 2, Err(Past)),
+            (PA_END, 1, Err(Past)),
+            (KERNELS | PA_END, 1, Err(Past)), // the page's address, and a bit above the frame
+            (u64::MAX, 1, Err(Past)),
+            (u64::MAX, 2, Err(Past)), // wraps
+            (0, usize::MAX, Err(Past)),
+            (KERNELS, 0, Ok(())), // nothing is read
+            (u64::MAX, 0, Ok(())),
+        ] {
+            let used = |p: Paddr| p.as_usize() as u64 == KERNELS;
+            assert_eq!(firmware_range(pa, len, used), want, "{pa:#x}, {len:#x}");
+        }
+        assert_eq!(PA_END, 1 << 52);
     }
 }
 /* </TESTS> */

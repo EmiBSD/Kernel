@@ -195,6 +195,33 @@ pub fn smbios_find(p: &[u8]) -> Option<EntryPoint> {
     })
 }
 
+/// `smbios_find(PMAP_DIRECT_MAP(pa))`: the entry point at the physical address `pa`, whose length,
+/// which its checksum covers, is in it. `read` copies what is at an address, and answers false when
+/// it may not.
+pub fn smbios_find_at(pa: u64, read: &dyn Fn(u64, &mut [u8]) -> bool) -> Option<EntryPoint> {
+    let mut p = [0; u8::MAX as usize];
+    if !read(pa, &mut p[..SMBHDR_LEN]) {
+        return None;
+    }
+    let len = usize::from(p[SMBHDR_LEN_AT]).max(SMBHDR_LEN);
+    let p = &mut p[..len];
+    if !read(pa, p) {
+        return None;
+    }
+    smbios_find(p)
+}
+
+/// Copies the table that the entry point at `pa` names to the start of `table`, with `read` as
+/// [`smbios_find_at`]'s; the entry point when both are there and there is room.
+pub fn smbios_copy(
+    pa: u64,
+    table: &mut [u8],
+    read: &dyn Fn(u64, &mut [u8]) -> bool,
+) -> Option<EntryPoint> {
+    let e = smbios_find_at(pa, read)?;
+    read(u64::from(e.addr), table.get_mut(..usize::from(e.size))?).then_some(e)
+}
+
 /// The first entry point of `area`, the bytes from [`SMBIOS_START`] to [`SMBIOS_END`]: one may
 /// start at every sixteenth byte.
 pub fn smbios_search(area: &[u8]) -> Option<EntryPoint> {
@@ -607,6 +634,71 @@ mod tests {
         let mut long = [0u8; 0xff];
         long[..SMBHDR_LEN].copy_from_slice(&q);
         assert_eq!(smbios_find(&long), Some(want));
+    }
+
+    /// A machine's memory with `parts` in it, each at its address: `read` for the tests. An address
+    /// with nothing there is refused, as is what runs past a part's end.
+    fn memory(parts: Vec<(u64, Vec<u8>)>) -> impl Fn(u64, &mut [u8]) -> bool {
+        move |at, dst| {
+            let found = parts.iter().find_map(|(start, bytes)| {
+                let from = usize::try_from(at.checked_sub(*start)?).ok()?;
+                bytes.get(from..from.checked_add(dst.len())?)
+            });
+            found.is_some_and(|b| {
+                dst.copy_from_slice(b);
+                true
+            })
+        }
+    }
+
+    #[test]
+    fn a_table_is_copied_with_its_entry_point_or_not_at_all() {
+        const ENTRY: u64 = 0x7f00_0010;
+        const TABLE: u32 = 0x3f58_7000;
+        let table = qemu_table([1; 16]);
+        let size = table.len() as u16;
+        let entry = entry_point(TABLE, size, 5).to_vec();
+        let at = u64::from(TABLE);
+        let taken = |parts: Vec<(u64, Vec<u8>)>, pa: u64| {
+            let mut t = std::vec![0; u16::MAX.into()];
+            let e = smbios_copy(pa, &mut t, &memory(parts))?;
+            t.truncate(e.size.into());
+            Some((e, t))
+        };
+
+        let both = std::vec![(ENTRY, entry.clone()), (at, table.clone())];
+        let want = Some((smbios_find(&entry).unwrap(), table.clone()));
+        assert_eq!(taken(both.clone(), ENTRY), want);
+        // No entry point there, one that is not right, one cut, a table cut or out of reach.
+        assert_eq!(taken(both.clone(), ENTRY + 1), None);
+        assert_eq!(taken(both.clone(), at), None);
+        assert_eq!(taken(both, u64::MAX), None);
+        let cut =
+            |n: usize, m: usize| std::vec![(ENTRY, entry[..n].to_vec()), (at, table[..m].to_vec())];
+        assert_eq!(taken(cut(entry.len() - 1, table.len()), ENTRY), None);
+        assert_eq!(taken(cut(entry.len(), table.len() - 1), ENTRY), None);
+        assert_eq!(taken(std::vec![(ENTRY, entry.clone())], ENTRY), None);
+
+        // No room for it, by a byte.
+        let parts = memory(std::vec![(ENTRY, entry.clone()), (at, table.clone())]);
+        let mut room = std::vec![0; table.len()];
+        assert!(smbios_copy(ENTRY, &mut room, &parts).is_some());
+        assert!(smbios_copy(ENTRY, &mut room[1..], &parts).is_none());
+
+        // The longest table there may be, and an empty one.
+        for n in [u16::MAX, 0] {
+            let entry = entry_point(TABLE, n, 0).to_vec();
+            let long: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+            let got = taken(std::vec![(ENTRY, entry), (at, long.clone())], ENTRY);
+            assert_eq!(got.map(|(_, t)| t), Some(long));
+        }
+        // An entry point that says it is longer than it was is read again, whole.
+        let mut p = entry;
+        p[SMBHDR_LEN_AT] = 0xff;
+        p[4] = p[4].wrapping_sub(0xe0);
+        assert!(smbios_find_at(ENTRY, &memory(std::vec![(ENTRY, p.clone())])).is_none());
+        p.resize(0xff, 0);
+        assert!(smbios_find_at(ENTRY, &memory(std::vec![(ENTRY, p)])).is_some());
     }
 
     #[test]

@@ -100,7 +100,7 @@ use sysdefs::file::filio::FIOASYNC;
 use sysdefs::file::uio::UioRw;
 use sysdefs::vm::mman::{PROT_READ, PROT_WRITE};
 
-use crate::base::memmap::{KERNEL_LAYOUT, amd64_pa_used};
+use crate::base::memmap::{KERNEL_LAYOUT, PA_END, amd64_pa_used};
 use crate::base::prf::unported;
 use crate::base::sysctl::{ALLOWKMEM, SECURELEVEL};
 use crate::dev::conf::CharDevice;
@@ -118,10 +118,6 @@ const APERTURE: u32 = 4;
 const VGA_START: u64 = 0xa_0000;
 /// `BIOS_END`: the last byte of the BIOS's.
 const BIOS_END: u64 = 0xf_ffff;
-
-/// The end of the physical addresses that a page table entry can hold (`PG_FRAME`): the bits above
-/// say other things there.
-pub(super) const PA_END: u64 = 1 << 52;
 
 /// `allowaperture`: `machdep.allowaperture`.
 pub static ALLOWAPERTURE: AtomicI32 = AtomicI32::new(0);

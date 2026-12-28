@@ -155,6 +155,8 @@
 //!   not depend on where the loader's heap, which has the map, ends. One that is longer than the
 //!   static is not kept, and that is said. The firmware's run-time services, `efi_machdep.c`, which
 //!   read it, are not ported.
+//! - So are the SMBIOS tables that the EFI firmware names (`dev::amd64::bios` has the room for them):
+//!   their memory may be free by the same map. bios0 reads the copy.
 //! - The message buffer is a static of `kernel::base::log` until the memory is loaded: what
 //!   `init_x86_64` prints before that is in `dmesg(8)` too.
 //! - A `BOOTARG_BOOTSR` is wiped by its own length, whatever it is.
@@ -211,7 +213,7 @@ use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::SysctlReq;
 use crate::base::vers;
-use crate::dev::amd64::cpu;
+use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::set_bootduid;
 use crate::dev::ic::com::{com_constab, comcons_set};
@@ -392,12 +394,14 @@ fn memory(args: &LoaderArgs) {
         ));
     }
 
-    // Relocate the EFI memory map, whose pages may be uvm's soon.
+    // Relocate the EFI memory map, whose pages may be uvm's soon, and the SMBIOS tables, whose
+    // pages may be too.
     if let Some(info) = list
         .last(BOOTARG_EFIINFO)
         .and_then(|q| list.get::<BiosEfiinfo>(&q))
     {
         keep_efi_mmap(args, &info);
+        bios::keep_firmware_smbios(&info, &|at, dst| args.read_phys(at, dst).is_ok());
         let _ = BIOS_EFIINFO.set(info);
     }
 
