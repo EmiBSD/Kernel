@@ -54233,7 +54233,7 @@ rust = "sys/kernel/dev/amd64/tsc.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/tsc.rs"]
 status = "redesigned"
-notes = "N10.4.8: the counter of the boot processor as a time counter and as delay(9): its frequency as Intel and AMD say it, or measured by a clock of ACPI; the test between processors is N10.4.15's: the frozen file keeps it"
+notes = "N10.4.8: the counter of the boot processor as a time counter and as delay(9): its frequency as Intel and AMD say it, or measured by a clock of ACPI; N10.4.15: the test between processors, one SyncTest for each, and what a failure does to the time counter"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/tsc.rs::TSC_FREQUENCY"
 native = ["TSC", "tsc_frequency"]
