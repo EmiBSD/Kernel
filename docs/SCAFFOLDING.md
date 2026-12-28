@@ -174,6 +174,8 @@ there today is LZ's, or `bsd`'s before N9.15.
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | `PluartFdt<G>`, `PluartAcpi<G>`, `Pluart<G>` and the entry points generic over `ProcGlue` | `sys/kernel/dev/ic/pluart.rs` | The kernel's tty is generic over the glue (`Tty<G>`, `Thread<G>`), whose one instance in the image is `Kern` | With the glue generic |
+| `Com<G>`, `ComSoftc<G>`, `ComDev<G>` and com(4)'s entry points generic over `ProcGlue` | `sys/kernel/dev/ic/com_tty.rs` | The same, for amd64's serial port (N10.4.13) | With the glue generic |
+| `ComRef<G>` and its `TypeId` compares | `sys/kernel/dev/ic/com_tty.rs` (`com_of`) | As `PortRef<G>`, below | N12 (the same row) |
 | `PortRef<G>` and its `TypeId` compares (one per interrupt in `IntrHandler::Shared`, one per soft interrupt run with its handle's clone and drop) | `sys/kernel/dev/ic/pluart.rs` (`port_of`) | The interrupt, the soft interrupt and the timeouts name the port back by its type (no `void *` in the kernel) | N12 (with P3's `IntrHandler::Shared` row) |
 
 ## The console table's legacy edge (N7.9b1)

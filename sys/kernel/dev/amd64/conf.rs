@@ -82,6 +82,7 @@ use crate::dev::bio::BioDev;
 use crate::dev::conf::{BlockDevice, CharDevice, NotDef};
 use crate::dev::cons::CnDev;
 use crate::dev::diskmap::DiskmapDev;
+use crate::dev::ic::com_tty::ComDev;
 use crate::dev::ipmi::IpmiDev;
 use crate::dev::rd::RdDev;
 use crate::dev::rnd::RandomDev;
@@ -128,7 +129,7 @@ const fn cdevsw<G: ProcGlue>() -> [&'static dyn CharDevice<G>; 102] {
         &PtsDev::NEW, // 5: pseudo-tty slave
         &PtcDev::NEW, // 6: pseudo-tty master
         &KlogDev::NEW, // 7: /dev/klog
-        &NotDef, // 8: serial port (com: N10.4.13)
+        &ComDev::NEW, // 8: serial port
         &NotDef, // 9: floppy disk (fd: N10.6.12)
         &NotDef, // 10: vmm (not ported)
         &NotDef, // 11: Sony CD-ROM
@@ -298,7 +299,6 @@ const fn switch<G: ProcGlue>(
 /// device is opened; `false` when a switch is there already. The rows that wait for their step are
 /// said here.
 pub fn conf_init() -> bool {
-    let _ = unported!("amd64 gap N10.4.13: cdevsw[], com(4)");
     let _ = unported!("amd64 gap N10.6: cdevsw[] and bdevsw[], wd fd lpt spkr midi viocon");
     register_devsw::<Kern>(switch(&CDEVSW, &BDEVSW))
 }
@@ -339,7 +339,7 @@ mod tests {
         (5, "pts", Some(spec::cdev_is::<TestGlue, PtsDev<TestGlue>>)),
         (6, "ptc", Some(spec::cdev_is::<TestGlue, PtcDev<TestGlue>>)),
         (7, "log", Some(spec::cdev_is::<TestGlue, KlogDev<TestGlue>>)),
-        (8, "com", None),
+        (8, "com", Some(spec::cdev_is::<TestGlue, ComDev<TestGlue>>)),
         (9, "fd", None),
         (10, "vmm", None),
         (12, "wsdisplay", Some(spec::cdev_is::<TestGlue, WsdisplayDev<TestGlue>>)),

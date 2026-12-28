@@ -55066,9 +55066,16 @@ kind = "renamed"
 [[module]]
 rust = "sys/kernel/dev/ic/com.rs"
 crate = "kernel"
-lz = ["sys/dev/ic/com.rs"]
+lz = ["sys/dev/ic/com.rs", "sys/dev/ic/comvar.rs"]
 status = "redesigned"
-notes = "N10.4.1: com(4)'s console half over hal's PortIo: comspeed, comprobe1, cominit, comcnprobe, comcninit, comcngetc, comcnputc, comcnpollc; host tests; the tty and the attachments are N10.4.13's; the frozen file keeps the rest"
+notes = "N10.4.1: com(4)'s console half over hal's PortIo: comspeed, comprobe1, cominit, comcnprobe, comcninit, comcngetc, comcnputc, comcnpollc; host tests; N10.4.13: the UART itself, ports or memory, bytes or words (Place, Port), told apart (Port::identify) and its FIFO measured (Port::fifo_probe) for the console and for the driver, which share the console's registers; a model of a UART for the tests (testuart); the line, its interrupt and its entries are com_tty.rs's"
+
+[[module]]
+rust = "sys/kernel/dev/ic/com_tty.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/com.rs", "sys/dev/ic/comvar.rs"]
+status = "redesigned"
+notes = "N10.4.13: com(4) as programs open it: the line one value under one lock (Line), comintr, comsoft, the timeouts, comopen, comclose, comread, comwrite, comioctl, comstop, comparam, comstart, compwroff, com_activate, com_detach and com_attach_subr, and ComDev, its row of the device switch; host tests over com.rs's model"
 
 [[module]]
 rust = "sys/kernel/dev/ic/comreg.rs"

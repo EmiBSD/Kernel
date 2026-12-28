@@ -102,9 +102,12 @@
 //!   machine's `intr_barrier` is a `sched_barrier` on the handler's CPU (amd64's `intr.c:724`
 //!   on `ih_cpu`, arm64's controllers on `ih_ci`). Which CPU that is stays the machine's
 //!   (`intr_barrier_target`).
+//! - N10.4.13: [`softintr_disestablish`], usb(4)'s until com(4) was its second user, is here:
+//!   its wait is this module's.
 
 use hal::cpu::clock::ClockFrame;
 use hal::cpu::intr::InIrq;
+use hal::cpu::softintr::SoftHandle;
 use hal::mem::pool::AnyArc;
 
 use crate::assert::kpanic;
@@ -157,6 +160,15 @@ pub fn intr_barrier_wait(target: BarrierWait) {
         Some(barrier) => barrier(wait),
         None => kpanic(format_args!("intr_barrier: no scheduler")),
     }
+}
+
+/// `softintr_disestablish(sih)`, for a detach, which has no glue: the handler dying, waited for
+/// on the CPU that runs it, then released.
+pub fn softintr_disestablish(soft: SoftHandle) {
+    if let Some(cpu) = soft.disestablish() {
+        intr_barrier_wait(BarrierWait::Cpu(cpu));
+    }
+    soft.release();
 }
 /* </CODE> */
 

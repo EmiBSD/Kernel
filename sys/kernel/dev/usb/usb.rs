@@ -173,7 +173,7 @@ use core::mem::offset_of;
 use core::pin::Pin;
 use core::ptr;
 
-use hal::cpu::softintr::{SoftHandle, establish_shared};
+use hal::cpu::softintr::establish_shared;
 use hal::ds::pin::project;
 use hal::ds::pinlist::PinList;
 use hal::mem::malloc::{M_WAITOK, MArc, MBox};
@@ -206,6 +206,7 @@ use crate::dev::device::{
     Aux, Bus, DV_DULL, DVACT_QUIESCE, DVACT_RESUME, DVACT_WAKEUP, DevRef, Devclass, Driver, Ident,
     Match, Typed, UNCONF, UnitTable,
 };
+use crate::dev::intr::softintr_disestablish;
 use crate::dev::usb::usb_subr::{
     usb_delay_ms, usbd_detach, usbd_fill_deviceinfo, usbd_get_cdesc, usbd_new_device,
 };
@@ -231,7 +232,6 @@ use crate::net::bpf::{BpfIfRef, BpfTap, bpf_tap_hdr, bpfsattach, bpfsdetach};
 use crate::net::if_var::AtomicCell;
 use crate::proc::thread::{self, Start};
 use crate::proc::{ProcGlue, Thread};
-use crate::sched::SCHED_BARRIER;
 use crate::time::clock::TimevalExt;
 use crate::time::tc::getmicrouptime;
 
@@ -1309,19 +1309,6 @@ fn usb_detach(_dev: &DevRef, sc: &UsbSoftc, _flags: i32) {
     usb_rem_wait_task(&sc.explore_task);
     sc.explore_task.clear();
     drop(bus.usbctl.replace(None));
-}
-
-/// `softintr_disestablish(sih)`: the handler dying, waited for on the CPU that runs it (the
-/// scheduler's barrier `sched_init` published, `kernel::sched::SCHED_BARRIER`, as a detach
-/// has no glue), then released.
-fn softintr_disestablish(soft: SoftHandle) {
-    if let Some(cpu) = soft.disestablish() {
-        match SCHED_BARRIER.get() {
-            Some(barrier) => barrier(Some(cpu)),
-            None => kpanic(format_args!("softintr_disestablish: no scheduler")),
-        }
-    }
-    soft.release();
 }
 
 /// `usb_tap`: the transfer handed to the bus's bpf listeners as `DLT_USBPCAP` records: the
