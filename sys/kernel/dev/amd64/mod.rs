@@ -22,7 +22,7 @@
 //! N10.4.<k>: ...`; docs/ROADMAP.md, N10): acpi(4)'s machine half (`acpi_machdep`), the PCI
 //! configuration space (`acpipci`), autoconfiguration (`autoconf`), bios(4) (`bios`), the clock of `delay(9)` (`clock`), the device
 //! switch (`conf`), the processors (`cpu`), the interrupt handles (`intr`), `config(8)`'s tables
-//! (`ioconf`), mainbus(4), mm(4) (`mem`), nvram(4) (`nvram`), the battery clock (`rtc`) and the time stamp counter
+//! (`ioconf`), mainbus(4), mm(4) (`mem`), nvram(4) (`nvram`), the battery clock (`rtc`), the time counter of the i8254 (`i8254_tc`) and the time stamp counter
 //! (`tsc`). The device switch and mm(4) name nothing that only
 //! this machine has, so the host compiles them too, for their tests.
 
@@ -41,6 +41,7 @@ pub mod conf;
 #[cfg(target_arch = "x86_64")]
 pub mod cpu;
 pub mod i82489reg;
+pub mod i8254_tc;
 pub mod identcpu;
 #[cfg(target_arch = "x86_64")]
 pub mod intr;

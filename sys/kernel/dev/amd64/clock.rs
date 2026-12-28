@@ -176,7 +176,8 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //!
 //! ## Deviations
 //! - The clock interrupts are the next steps': what a [`ClockHardware`] gives beside `delay` is a
-//!   visible gap (N10.4.7), and the frozen file keeps it. The battery clock is `rtc.rs`'s.
+//!   visible gap (N10.4.7), and the frozen file keeps it. The battery clock is `rtc.rs`'s, and
+//!   the time counter `i8254_tc.rs`'s.
 //! - [`i8254_delay`] counts a turn of the timer as the period it was programmed with, 65536 ticks
 //!   before [`startclocks`] and `TIMER_DIV(hz)` after (OPENBSD_BUGS 1548).
 //! - A wait is an unsigned number of microseconds.
@@ -201,6 +202,7 @@ use hal::sync::once::OnceStatic;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
+use crate::dev::amd64::i8254_tc::Turns;
 use crate::dev::ic::i8253reg::{
     TIMER_16BIT, TIMER_CNTR0, TIMER_FREQ, TIMER_LATCH, TIMER_MODE, TIMER_RATEGEN, TIMER_SEL0,
     timer_div,
@@ -228,10 +230,19 @@ struct Timer0 {
     /// `rtclock_tval`: what it starts again from; 0 is 65536, and what it has before the kernel
     /// programs it.
     tval: u16,
+    /// What its time counter remembers.
+    turns: Turns,
 }
 
 /// `timer_mutex`, and what it guards.
-static TIMER: Mutexed<Timer0> = Mutexed::new(IPL_HIGH, Timer0 { io: None, tval: 0 });
+static TIMER: Mutexed<Timer0> = Mutexed::new(
+    IPL_HIGH,
+    Timer0 {
+        io: None,
+        tval: 0,
+        turns: Turns::new(),
+    },
+);
 
 impl Timer0 {
     /// The ports.
@@ -254,6 +265,23 @@ impl Timer0 {
             0 => 0x1_0000,
             t => t.into(),
         }
+    }
+
+    /// What the timer counts now, latched so that its two bytes are of one moment.
+    fn latch(&mut self) -> u32 {
+        let _masked = intr_disable();
+        let io = self.io();
+        // Select counter 0 and latch it.
+        io.write(MODE, TIMER_SEL0 | TIMER_LATCH);
+        let lo = io.read(CNTR0);
+        let hi = io.read(CNTR0);
+        u16::from_le_bytes([lo, hi]).into()
+    }
+
+    /// How many ticks of its turn have gone: 0 when it has just started again, whether it then says
+    /// its period or, when that has 17 bits, 0.
+    fn count(&mut self) -> u32 {
+        self.period().wrapping_sub(self.latch()) % self.period()
     }
 }
 
@@ -279,16 +307,35 @@ pub fn i8254_period() -> u32 {
     TIMER.lock().period()
 }
 
-/// `gettick()`: what timer 0 counts now, latched so that its two bytes are of one moment.
+/// `gettick()`: what timer 0 counts now.
 pub fn gettick() -> u32 {
+    TIMER.lock().latch()
+}
+
+/// Timer 0 starts again, with a turn of `tval` ticks (`i8254_inittimecounter_simple`).
+pub fn i8254_restart(tval: u16) {
     let mut timer = TIMER.lock();
-    let _masked = intr_disable();
-    let io = timer.io();
-    // Select counter 0 and latch it.
-    io.write(MODE, TIMER_SEL0 | TIMER_LATCH);
-    let lo = io.read(CNTR0);
-    let hi = io.read(CNTR0);
-    u16::from_le_bytes([lo, hi]).into()
+    timer.tval = tval;
+    timer.start();
+}
+
+/// `rtclock_tval - gettick()`: the ticks of timer 0's turn that have gone.
+pub fn i8254_count() -> u32 {
+    TIMER.lock().count()
+}
+
+/// The ticks that timer 0 has gone in all the turns that its time counter has seen.
+pub fn i8254_turns() -> u32 {
+    let mut timer = TIMER.lock();
+    let (period, count) = (timer.period(), timer.count());
+    timer.turns.read(period, count)
+}
+
+/// Timer 0 has interrupted: a turn of its time counter's is over.
+pub fn i8254_turned() {
+    let mut timer = TIMER.lock();
+    let period = timer.period();
+    timer.turns.turned(period);
 }
 
 /// `delaytab[]`: the ticks of 0 to 25 microseconds, less what the calls cost.
@@ -491,7 +538,11 @@ mod tests {
         testutil::install();
         let _g = testutil::memory();
         port_test_reset();
-        let mut t = Timer0 { io: None, tval: 0 };
+        let mut t = Timer0 {
+            io: None,
+            tval: 0,
+            turns: Turns::new(),
+        };
         assert_eq!(t.period(), 0x1_0000);
         t.start();
         t.tval = 11932;

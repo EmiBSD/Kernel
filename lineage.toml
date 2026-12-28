@@ -53272,6 +53272,37 @@ crate = "kernel"
 reason = "cacheinfo.c, which LZ never ported, written here from the C"
 upstream = ["sys/arch/amd64/amd64/cacheinfo.c"]
 
+[[module]]
+rust = "sys/kernel/dev/amd64/i8254_tc.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/clock.rs"]
+status = "redesigned"
+notes = "N10.4.8: the i8254 as a time counter: by its turns when it is the clock interrupt, by 15 bits when the local APIC is; N10.4.7 starts one of them"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_LASTCOUNT"
+native = ["Turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_OFFSET"
+native = ["Turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_TICKED"
+native = ["Turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_TIMECOUNTER"
+native = ["BY_TURNS", "SIMPLE"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::i8254_get_timecount"
+native = ["Turns::read", "sys/kernel/dev/amd64/clock.rs::i8254_turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::i8254_simple_get_timecount"
+native = ["sys/kernel/dev/amd64/clock.rs::i8254_count"]
+kind = "renamed"
+
 [[extra]]
 rust = "sys/kernel/dev/amd64/nvram.rs"
 crate = "kernel"
