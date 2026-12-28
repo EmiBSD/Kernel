@@ -1498,7 +1498,7 @@ rust = "sys/hal/arch/amd64/usertrap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
-notes = "N10.4.1: the types of a trap from user mode, as the image matches them; N10.4.11: the tokens themselves (Arrival, Trap, Special, Ready), what a way out still lacks in the CPU (user_state) and DIAGNOSTIC's word on a way out that is not as it should be (exit_wrong)"
+notes = "N10.4.1: the types of a trap from user mode, as the image matches them; N10.4.11: the tokens themselves (Arrival, SyncTrap, SpecialTrap), what a way out still lacks in the CPU (user_state) and DIAGNOSTIC's word on a way out that is not as it should be (exit_wrong)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/copy.rs"
@@ -1544,7 +1544,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/qemu.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map; N10.4.3: probe_word of any address, whose fault is the kernel's"
+notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map; N10.4.3: probe_word of any address, whose fault is the kernel's; N10.4.11: a way out to a program that the processor refuses (refuse_way_out)"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/sig.rs"

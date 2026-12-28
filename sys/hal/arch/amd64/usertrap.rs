@@ -204,6 +204,8 @@ impl Arrival {
         intr_enable();
         UVMEXP.traps.fetch_add(1, Ordering::Relaxed);
         let (trapno, err) = frame.with(|tf| (tf.tf_trapno as u32, tf.tf_err as u64));
+        #[cfg(feature = "qemu")]
+        super::qemu::refusal_came(trapno, frame.with(|tf| tf.tf_rip.cast_unsigned()));
         (SyncTrap(frame), Syndrome { trapno, err, cr2 })
     }
 
@@ -306,6 +308,7 @@ pub struct SpecialTrap {
 impl SpecialTrap {
     /// `kerntrap(frame)`, which is who the C gives these to, whoever was interrupted: a non-maskable
     /// interrupt to the debugger or to the log; the other two are fatal unless the debugger goes on.
+    #[must_use = "the way out is still to be taken"]
     pub fn serve(self) -> Self {
         special_trap(self.frame, self.cr2);
         self
@@ -340,6 +343,8 @@ pub(super) extern "C" fn user_state(frame: &Trapframe) {
     if !curcpu().has_pflag(CPUPF_USERSEGS) {
         load_segs();
     }
+    #[cfg(feature = "qemu")]
+    super::qemu::meet_refusal();
 }
 
 /// `DIAGNOSTIC`'s end of a way out that found the interrupts on or the priority level raised

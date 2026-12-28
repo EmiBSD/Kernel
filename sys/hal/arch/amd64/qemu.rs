@@ -34,9 +34,11 @@ use super::cpufunc::{self, Sysregs};
 use super::fpu;
 use super::gdt::boot_guard;
 use super::include::fpu::{FXSAVE_SIZE, INITIAL_MXCSR, INITIAL_NPXCW, Savefpu};
+use super::include::psl::PSL_NT;
 use super::include::specialreg::{XFEATURE_SSE, XFEATURE_X87};
 use super::pio::{inb, outb};
 use crate::cpu::qemu::probe_allowed;
+use crate::cpu::{CPUPF_USERSEGS, curcpu};
 use sysdefs::base::types::Vaddr;
 
 /// The port xtask gives the device (`-device isa-debug-exit,iobase=0xf4,iosize=0x04`).
@@ -167,6 +169,55 @@ pub(crate) fn probe_word(va: usize) -> Option<u64> {
         );
     }
     Some(v)
+}
+
+/// [`refuse_way_out`]'s request, until the way out meets it; and from then until its fault comes back.
+static REFUSE: AtomicBool = AtomicBool::new(false);
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The running thread's next way out to its program is refused: by `iretq`, which a new program's is.
+/// It asks [`super::usertrap`]'s `user_state` for the thread's segments, which are taken from this CPU
+/// for that.
+pub(crate) fn refuse_way_out() {
+    curcpu().take_pflag(CPUPF_USERSEGS);
+    REFUSE.store(true, Ordering::Relaxed);
+}
+
+/// The last of Rust's code on the way out: with a request, the nested task flag, for which the
+/// processor refuses an `iretq` in 64-bit mode. The rest of the way out changes no such flag.
+pub(super) fn meet_refusal() {
+    if REFUSE.swap(false, Ordering::Relaxed) {
+        REFUSED.store(true, Ordering::Relaxed);
+        set_nested_task(true);
+    }
+}
+
+/// The first of Rust's code for an exception of a program's: the one that a refused way out has become,
+/// said, and the flag gone, which the handler of the fault gave back with the others.
+pub(super) fn refusal_came(trapno: u32, rip: u64) {
+    if REFUSED.swap(false, Ordering::Relaxed) {
+        set_nested_task(false);
+        crate::prf::printf(format_args!(
+            "selftest: a way out refused in the kernel is the program's trap {trapno} at {rip:#x}\n"
+        ));
+    }
+}
+
+/// `PSL_NT` of this CPU's flags.
+fn set_nested_task(on: bool) {
+    let rflags = cpufunc::read_rflags();
+    let rflags = if on {
+        rflags | PSL_NT
+    } else {
+        rflags & !PSL_NT
+    };
+    // SAFETY: the flags as they were read a moment ago, whatever came in between (an interrupt
+    // gives back those that it found), but for one that no instruction of compiled code looks at:
+    // an `iretq` refused for it faults with nothing loaded, which the stub of the protection fault
+    // takes (`Xtrap0d`, for a program's), and none other comes before that, the interrupts being
+    // masked where it is set. `push` and `popfq` use one word below the stack pointer, which the
+    // block says it uses (no `nostack`), and leave it where it was.
+    unsafe { asm!("push {}", "popfq", in(reg) rflags) };
 }
 
 /// A non-maskable interrupt asked for (`int 2`), and whether what it interrupted has everything back:

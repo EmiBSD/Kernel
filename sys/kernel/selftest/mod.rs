@@ -124,9 +124,11 @@ const FPU: u32 = 1 << 11;
 const INTR: u32 = 1 << 12;
 /// `selftest=pci`: `pci::pci_check`, amd64's.
 const PCI: u32 = 1 << 13;
+/// `selftest=iretq`: `hal::cpu::qemu::refuse_way_out`, amd64's.
+const IRETQ: u32 = 1 << 14;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 14] = [
+const REQUESTS: [(&[u8], u32); 15] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -141,6 +143,7 @@ const REQUESTS: [(&[u8], u32); 14] = [
     (b"selftest=fpu", FPU),
     (b"selftest=intr", INTR),
     (b"selftest=pci", PCI),
+    (b"selftest=iretq", IRETQ),
 ];
 
 /// The checks this boot was asked for.
@@ -259,6 +262,11 @@ pub fn intr_requested() -> bool {
     requested(INTR)
 }
 
+/// Whether the preset asked for init's first way out to be refused.
+pub fn iretq_requested() -> bool {
+    requested(IRETQ)
+}
+
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
 /// `CPU_IS_RUNNING`).
 fn running_cpus() -> impl Iterator<Item = usize> {
@@ -316,7 +324,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 14] = [
+        let asked: [(&str, fn() -> bool); 15] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -331,6 +339,7 @@ mod tests {
             ("fpu", fpu_requested),
             ("intr", intr_requested),
             ("pci", pci_requested),
+            ("iretq", iretq_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

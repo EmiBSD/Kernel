@@ -895,6 +895,10 @@ pub(crate) fn start_init<G: ProcGlue>(p: &Thread<G>) {
         match sys_execve(p, arg0, uap, UserPtr::new(0)) {
             Err(Errno::EJUSTRETURN) => {
                 kernel_unlock(); // KERNEL_UNLOCK()
+                #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+                if crate::selftest::iretq_requested() {
+                    hal::cpu::qemu::refuse_way_out();
+                }
                 return;
             }
             Err(Errno::ENOENT) => {}
