@@ -6256,11 +6256,6 @@ adapted_by = ["sys/hal/mem/kmem.rs"]
 notes = "M16d: struct lpt_softc (Cells, valid as zero) and the LPT_* state and flag bits; the functions it declares live in lpt.rs; reference-backed test"
 
 [[module]]
-rust = "sys/frozen/dev/ic/mc146818reg.rs"
-lz = ["sys/dev/ic/mc146818reg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/dev/ic/mc6845reg.rs"
 lz = ["sys/dev/ic/mc6845reg.rs"]
 status = "inherited"
@@ -51522,6 +51517,12 @@ notes = "N7.7c part A: mpireg.h in the kernel (bsd's copy deleted with bsd's mpi
 rust = "sys/kernel/dev/ic/i8253reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/i8253reg.rs"]
+status = "inherited"
+
+[[module]]
+rust = "sys/kernel/dev/ic/mc146818reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/mc146818reg.rs"]
 status = "inherited"
 
 [[module]]
