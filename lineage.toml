@@ -5644,9 +5644,86 @@ status = "adapted"
 adapted_by = ["sys/hal/vm/param.rs", "sys/kernel/vm/km.rs"]
 
 [[module]]
-rust = "sys/frozen/dev/acpi/acpihpet.rs"
+rust = "sys/kernel/dev/acpi/acpihpet.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpihpet.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.8: acpihpet(4), amd64's: the counter's start, a suspend and a resume as functions of the registers (host tests), the timer that attached one value set once, delay(9) of quality 2000"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HPET_TIMERS"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HPET_TIMER_REGS"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HpetTimerRegs"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HpetRegs"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::AcpihpetSoftc"
+native = ["Hpet"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::ACPIHPET_ATTACHED"
+native = ["HPET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::ACPIHPET_CA"
+native = ["AcpihpetDriver", "ACPIHPET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::ACPIHPET_CD"
+native = ["AcpihpetDriver", "ACPIHPET_UNITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::regs"
+native = ["Hpet"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_r"
+native = ["suspend"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_w"
+native = ["resume"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_match"
+native = ["is_hpet", "AcpihpetDriver::probe"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_freq"
+native = ["frequency"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_softc"
+native = ["HPET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_gettime"
+native = ["HpetTimecounter::get_timecount"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/frozen/dev/acpi/acpimadt.rs"
@@ -5689,9 +5766,51 @@ lz = ["sys/dev/acpi/acpireg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/dev/acpi/acpitimer.rs"
+rust = "sys/kernel/dev/acpi/acpitimer.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpitimer.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.8: acpitimer(4), amd64's: where the FADT says the register is and the readings in order as functions (host tests), the timer that attached one value set once, delay(9) of quality 1000"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::AcpitimerSoftc"
+native = ["Pmtimer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::ACPITIMER_CA"
+native = ["AcpitimerDriver", "ACPITIMER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::ACPITIMER_CD"
+native = ["AcpitimerDriver", "ACPITIMER_UNITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimermatch"
+native = ["AcpitimerDriver::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimer_cycles"
+native = ["sys/kernel/time/clock.rs::delay_cycles"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpi_get_timecount"
+native = ["AcpiTimecounter::get_timecount"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimer_softc"
+native = ["PMTIMER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimer_read"
+native = ["settled", "Pmtimer::read"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/acpiutil.rs"
