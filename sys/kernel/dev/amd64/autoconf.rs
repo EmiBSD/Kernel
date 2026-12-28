@@ -62,7 +62,8 @@
 //! - `viac3_rnd`, `viac3_crypto_setup` (VIA's processors), `pclmul_setup` and `aesni_setup` (the
 //!   processor's instructions for crypto(9), which the software driver does without) are not ported:
 //!   one line says it, after `rdrand`'s.
-//! - `diskconf`, with `dkcsumattach`, is N10.4.10's: a line until then, and no root is chosen.
+//! - What [`diskconf`] asks of the boot disk, with `dkcsumattach` and `dumpconf`, is N10.4.10's: a
+//!   line until then. The one root it can choose is a ramdisk's in the kernel (rd(4)).
 //!
 //! ## Redesign
 //! - The two are functions of the machine's module that `main` calls by name, as arm64's.
@@ -74,6 +75,7 @@ use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::{IPL_NONE, spllower};
 use hal::cpu::take_all_priorities;
+use sysdefs::proc::reboot::RB_USERREQ;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
@@ -83,6 +85,8 @@ use crate::dev::amd64::ioapic::ioapic_enable;
 use crate::dev::amd64::lapic::lapic_set_lvt;
 use crate::dev::autoconf::config_rootfound;
 use crate::dev::device::Aux;
+use crate::dev::disk::{mountroot_get, setroot};
+use crate::kern::Kern;
 
 /// `cpu_configure()`: attaches the machine's devices, from mainbus(4) down, and ends the cold
 /// start. Called once, by `main` on the boot processor, at the level `init_x86_64` left.
@@ -115,5 +119,9 @@ pub fn cpu_configure() {
 /// `diskconf()`: chooses the root, swap and dump devices by what boot(8) said of its disk.
 pub fn diskconf() {
     let _ = unported!("amd64 gap N10.4.10: diskconf");
+    // A kernel with a ramdisk has its root from the start, whatever it booted from.
+    if mountroot_get().is_some() {
+        setroot::<Kern>(None, 0, RB_USERREQ);
+    }
 }
 /* </CODE> */
