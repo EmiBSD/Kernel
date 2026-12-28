@@ -62,14 +62,11 @@
 //!
 //! arm64 has no operation: the C's `switch` on `op` has only its `default`, so every `op` is
 //! `EINVAL` and `parms` is never read. amd64 has one, `AMD64_IOPL`, in its machine's file
-//! (`base::machine::machdep::sysarch`). A pledged process is refused first, before `op` is looked at, through `pledge_fail(p, EINVAL, 0)`: no promise allows `sysarch` past that
+//! (`base::machine::sysarch`). A pledged process is refused first, before `op` is looked at, through `pledge_fail(p, EINVAL, 0)`: no promise allows `sysarch` past that
 //! point, and the "prot_exec" promise that lets the call reach this function at all is
 //! `mi_syscall`'s test, before the call (`kernel::api::proc::sysarch`).
 //!
 //! ## Deviations
-//! - `AMD64_IOPL` (`amd64_iopl`: `suser`, the securelevel test, the `copyin` of
-//!   `struct amd64_iopl_args`, `PSL_IOPL` in the trap frame) is a gap until N10.4.11: it is
-//!   refused, `ENOSYS`, and the console says so.
 //! - `KTRACE` (not ported) is `pledge_fail`'s.
 //!
 //! ## Redesign
@@ -93,16 +90,16 @@ use crate::proc::{ProcGlue, Thread};
 /// `sys_sysarch` (`sys_machdep.c`): the machine-dependent operations of `sysarch(2)`. A
 /// pledged process is refused through `pledge_fail` before `op` is looked at; an `op` that the
 /// machine does not have is `EINVAL`, and `parms` is not read for it.
-pub fn sys_sysarch<G: ProcGlue>(p: &Thread<G>, op: i32, _parms: usize) -> Result<(), Errno> {
+pub fn sys_sysarch<G: ProcGlue>(p: &Thread<G>, op: i32, parms: usize) -> Result<(), Errno> {
     if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
         return Err(pledge_fail(p, Errno::EINVAL, 0));
     }
     #[cfg(target_arch = "x86_64")]
-    let r = crate::base::machine::machdep::sysarch(op);
+    let r = crate::base::machine::sysarch::sysarch(p, op, parms);
     // arm64 has no operation.
     #[cfg(not(target_arch = "x86_64"))]
     let r = {
-        let _ = op;
+        let _ = (op, parms);
         Err(Errno::EINVAL)
     };
     r

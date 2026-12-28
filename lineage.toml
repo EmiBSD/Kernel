@@ -1071,12 +1071,6 @@ status = "redesigned"
 notes = "N9.10 c3: the direct map before pmap_bootstrap (direct_extend, from machdep.rs's bootarg_direct_map) and what may be read through it (loader_bytes_ok), over atomics, host tested; N3.1 commit 5 (D15): include/pmap.h's vp geometry, cache and pted flags as pure constants, with pmap.c's arithmetic that needs no machine (vp_idx, cache_of_pa, asid_slot, the tlbi operands, the ASID width probe, the TCR fields; at commit 7 the module window's placement and protection checks, gone with the window at the N5 close, decision 47); compiled for the host tests by #[path] (sys/hal/arch/host/mod.rs); N4.8d: TRAMP_ROOT_OFFSET (the C's 2 * PAGE_SIZE literal, one constant for pmap.c and trampoline.S) and the TTBR1_EL1 arithmetic of the trampoline's switches, tramp_ttbr1 and kernel_ttbr1, pinned by host tests"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/sys_machdep.rs"
-lz = ["sys/arch/amd64/amd64/sys_machdep.rs"]
-status = "inherited"
-notes = "lz-sync of LZ 0925b8a94390, frozen (decision 44): LZ's text, not compiled (no amd64 kernel is built before N10), 1 unsafe (amd64_iopl's write of the trap frame's rflags through p_md.md_regs); N10 writes AMD64_IOPL (suser, the securelevel test, the copyin of struct amd64_iopl_args, PSL_IOPL) in kernel::proc::sysarch with 0 unsafe and deletes this file; option APERTURE (OpenBSD's amd64 GENERIC configures it, LZ takes the #else) is N10's to settle"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/trap.rs"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "adapted"
@@ -35909,6 +35903,23 @@ crate = "kernel"
 lz = ["sys/kern/sys_futex.rs"]
 status = "redesigned"
 notes = "N4.6c: futex(2) (FUTEX_WAIT/WAKE/REQUEUE and their _PRIVATE forms) into the kernel crate, 0 unsafe (LZ 9): a waiter is a Futex pinned on its stack on a hal::ds::pinlist::PinList bound to its bucket's RawRwlock (futexlk), linked meaning waiting (the C's ft_proc != NULL); the key four addresses compared (FutexKey), ft_fsq the bucket's index; the waker wakes the waiter's own channel (kernel::sched::wakeup_n_locked under one SCHED_LOCK hold) instead of wakeup_proc of a thread pointer; FUTEX_REQUEUE across buckets through PinList::move_where_across (never unlinked while it moves); the word read with UserPtr<u32>::copyin32 (hal::user::UserCopy)"
+
+[[module]]
+rust = "sys/kernel/base/amd64/sysarch.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/sys_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.11: AMD64_IOPL, the one operation amd64's sysarch(2) has at the pin, with option APERTURE as GENERIC configures it (allowaperture stays 0 until its sysctl, N10.4.14); the pledge test and the call are kernel::proc::sysarch's, which both machines share"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/sys_machdep.rs::AMD64_IOPL"
+native = ["sys/lib/sysdefs/proc/amd64.rs::AMD64_IOPL"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/sys_machdep.rs::sys_sysarch"
+native = ["sys/kernel/proc/sysarch.rs::sys_sysarch", "sysarch"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/proc/sysarch.rs"
