@@ -665,6 +665,7 @@ pub(crate) fn qemu_command(
             // (devices.rs): `--usb-net` leaves out the virtio NIC, the USB one is the user
             // network's.
             if !crate::devices::usb_net() {
+                cmd.args(crate::hwopts::nic_bridge_args());
                 cmd.args(["-device", &crate::hwopts::user_nic(arch, &nic0)]);
             }
             if let Some(v) = vm {
@@ -744,6 +745,7 @@ pub(crate) fn qemu_command(
                 ]);
             }
             if !crate::devices::usb_net() {
+                cmd.args(crate::hwopts::nic_bridge_args());
                 cmd.args(["-device", &crate::hwopts::user_nic(arch, &nic0)]);
             }
             crate::hwopts::pci_storage(&mut cmd, arch)?;

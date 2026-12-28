@@ -266,7 +266,8 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # on a processor without XSAVE and on one with it, with the debugger's trace of the one that does
 # not run. Then the interrupts (N10.4.7), on both processors: one that waited for the level and ran
 # when it fell, and one that came in on top of another's handler (`selftest=intr`); a device's by
-# its pin, by MSI and by MSI-X (`selftest=pci`, with an e1000e for it: N10.4.9); and a second
+# its pin, by MSI and by MSI-X (`selftest=pci`, with an e1000e for it: N10.4.9), on the root bus
+# and behind a root port, with virtio disks behind another and behind a PCI bridge; and a second
 # of ticks and a timeout (`selftest=clock`, after which the boot goes on to where a plain one
 # stops). The lines are those of smoke-boot's amd64
 # command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
@@ -298,6 +299,14 @@ smoke-amd64-bringup: efiboot-images-amd64
     {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
         --expect "selftest: intr ok: one waited for the level, a higher one came in"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci --nic e1000e \
+        --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
+        --expect "selftest: pci msix ok: one interrupt by msix"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci \
+        --nic e1000e --nic-bridge --pci-bridges --reject "not configured by system firmware" \
+        --expect "ppb0 at pci0 dev 2 function 0 vendor 0x1b36 product 0x000c rev 0x00: apic 0 int 22" \
+        --expect "product 0x10d3 (class network subclass ethernet, rev 0x00) at pci1 dev 0 function 0 not configured" \
+        --expect "virtio1 at pci2 dev 0 function 0 vendor 0x1af4 product 0x1042 rev 0x01" --expect "virtio1: msix per-VQ" \
+        --expect "virtio2 at pci3 dev 1 function 0 vendor 0x1af4 product 0x1001 rev 0x00" --expect "virtio2: msix per-VQ" \
         --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
         --expect "selftest: pci msix ok: one interrupt by msix"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest clock --status 35 \
