@@ -131,3 +131,5 @@ metadata:
 - (N10.4.7) Before the local APIC is mapped its interrupts are held by `%cr8` at 15, not by its registers: that works before any mapping and covers the timer that a firmware left running.
 - (N10.4.7) A replayed interrupt was acknowledged when it was marked: the replay runs the handlers with no second EOI, and only a level-triggered source is unmasked after them.
 - (N10.4.7) On amd64 the test of the pending word and the write of the level are one window with the CPU masked; an interrupt between them would mark itself and wait for the next `splx`.
+- (N10.4.9) QEMU's q35 gives the MCFG's window at 0xe0000000 for 256 buses: map a bus at a time at its first use, or 256 MB of the kernel's space go.
+- (N10.4.9) A firmware table that names memory (MCFG, a BAR, an MSI-X table) is believed after three questions: does it wrap, is it in the physical addresses the processor has, is any page of it the kernel's (`firmware_range` over `amd64_pa_used`).
