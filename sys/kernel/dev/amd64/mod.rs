@@ -19,8 +19,8 @@
 /* <CODE> */
 //! amd64's devices in the kernel, arm64's twins by name (`kernel::dev::machine`). What a boot
 //! does not reach yet is a `panic(9)` whose text names the step that writes it (`amd64 gap
-//! N10.4.<k>: ...`; docs/ROADMAP.md, N10): acpi(4)'s machine half (`acpi_machdep`), the PCI
-//! configuration space (`acpipci`), autoconfiguration (`autoconf`), bios(4) (`bios`), the clock of `delay(9)` (`clock`), the device
+//! N10.4.<k>: ...`; docs/ROADMAP.md, N10): acpi(4)'s machine half (`acpi_machdep`), PCI's host bridges
+//! (`acpipci`), its configuration space and interrupts (`pci_machdep`), autoconfiguration (`autoconf`), bios(4) (`bios`), the clock of `delay(9)` (`clock`), the device
 //! switch (`conf`), the processors (`cpu`) and their sensors (`cpu_sensors`), the interrupts (`intr`, `i8259`, `ioapic`), the ISA's (`isa_machdep`), `config(8)`'s tables
 //! (`ioconf`), mainbus(4), mm(4) (`mem`), nvram(4) (`nvram`), the battery clock (`rtc`), the time counter of the i8254 (`i8254_tc`) and the time stamp counter
 //! (`tsc`). The device switch and mm(4) name nothing that only
@@ -56,6 +56,7 @@ pub mod mainbus;
 pub mod mem;
 pub mod nvram;
 pub mod nvramreg;
+pub mod pci_machdep;
 pub mod rtc;
 pub mod specialreg;
 pub mod tsc;

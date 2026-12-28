@@ -64,8 +64,8 @@
 //!   unimplemented register).
 //! - The "bad request" panics happen with or without `DIAGNOSTIC`, as in C; the `DEBUG`
 //!   printfs are compiled under feature `debug`.
-//! - amd64's `PCI_IO_START` and `PCI_MEM_START` (`<machine/pci_machdep.h>`: `0x400`,
-//!   `0x100000`) arrive with N10; the values here are the C's `#ifndef` defaults, arm64's.
+//! - `PCI_IO_START`, `PCI_MEM_START` and their ends are each machine's (`machine::pci_machdep`);
+//!   arm64's are the C's `#ifndef` defaults.
 //! - [`pci_mapreg_map`] fails with the host's or the mapping's error (`ENXIO` for a BAR no
 //!   window of the host holds, `ENOMEM`, `EINVAL`) where the C returns `1` for a
 //!   `bus_space_map` that failed; every caller tests the answer against 0 only. Stricter
@@ -106,6 +106,7 @@ use hal::dev::regs::BusRegs;
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
+pub use crate::dev::machine::pci_machdep::{PCI_IO_END, PCI_IO_START, PCI_MEM_END, PCI_MEM_START};
 use crate::dev::pci::pcireg::{
     _pci_mapreg_typebits, PCI_COMMAND_IO_ENABLE, PCI_COMMAND_MASTER_ENABLE, PCI_COMMAND_MEM_ENABLE,
     PCI_COMMAND_STATUS_REG, PCI_MAPREG_END, PCI_MAPREG_MEM_ADDR_MASK, PCI_MAPREG_MEM_TYPE_32BIT,
@@ -120,15 +121,6 @@ use crate::dev::pci::pcivar::{
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 use crate::dev::pio;
 use crate::vm::km;
-
-/// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default, arm64's).
-pub const PCI_IO_START: u64 = 0;
-/// `PCI_IO_END`: the highest I/O address a BAR is placed at.
-pub const PCI_IO_END: u64 = 0xffff_ffff;
-/// `PCI_MEM_START`: the lowest memory address a BAR is placed at.
-pub const PCI_MEM_START: u64 = 0;
-/// `PCI_MEM_END`: the highest memory address a BAR is placed at.
-pub const PCI_MEM_END: u64 = 0xffff_ffff;
 
 /// `printf` under `DEBUG`.
 macro_rules! debug_printf {

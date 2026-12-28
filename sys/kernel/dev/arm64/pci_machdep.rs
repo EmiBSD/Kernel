@@ -58,19 +58,43 @@
 //!   arguments as [`PciArgs`] (N7.5a's types); a mapped interrupt is a [`PciIntr`] by value.
 //! - N10.2: `pci_msi_enable`, `pci_msix_enable` and `pci_msix_table_map` are in
 //!   `dev::pci::pci`, one for every machine.
+//! - N10.4.9: what `<machine/pci_machdep.h>` defines for every host bridge (the addresses a BAR is
+//!   placed at, `pci_min_powerstate` and its kin) is here; it was in `dev/pci`.
 
 use sysdefs::base::errno::Errno;
 
+use crate::dev::device::DevRef;
 use crate::dev::pci::pci::pci_get_capability;
 use crate::dev::pci::pci_map::{pci_mapreg_assign, pci_mapreg_type};
 use crate::dev::pci::pcireg::{
     PCI_CAP_MSI, PCI_CAP_MSIX, PCI_MAPREG_START, PCI_MSI_MC_MMC_MASK, PCI_MSI_MC_MMC_SHIFT,
     PCI_MSI_MC_MME_MASK, PCI_MSI_MC_MME_SHIFT, PCI_MSIX_TABLE, PCI_MSIX_TABLE_BIR,
-    pci_msix_mc_tblsz,
+    PCI_PMCSR_STATE_D3, pci_msix_mc_tblsz,
 };
 use crate::dev::pci::pcivar::{
-    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciIntr, PciIntrKind,
+    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciChipset, PciIntr, PciIntrKind,
+    Pcireg, Pcitag,
 };
+
+/// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default).
+pub const PCI_IO_START: u64 = 0;
+/// `PCI_IO_END`: the highest I/O address a BAR is placed at.
+pub const PCI_IO_END: u64 = 0xffff_ffff;
+/// `PCI_MEM_START`: the lowest memory address a BAR is placed at.
+pub const PCI_MEM_START: u64 = 0;
+/// `PCI_MEM_END`: the highest memory address a BAR is placed at.
+pub const PCI_MEM_END: u64 = 0xffff_ffff;
+
+/// `pci_dev_postattach`: nothing is told of a device that attached.
+pub fn pci_dev_postattach(_dev: &DevRef, _pa: &PciArgs) {}
+
+/// `pci_min_powerstate`: the lowest state is D3.
+pub fn pci_min_powerstate(_pc: &dyn PciChipset, _tag: Pcitag) -> Pcireg {
+    PCI_PMCSR_STATE_D3
+}
+
+/// `pci_set_powerstate_md`: the firmware is told nothing.
+pub fn pci_set_powerstate_md(_pc: &dyn PciChipset, _tag: Pcitag, _state: i32, _pre: i32) {}
 
 /// `pci_intr_enable_msivec`: `num_vec` MSI vectors of the function enabled (its Multiple
 /// Message Enable raised to the first power of two that holds them). Nothing written and

@@ -53072,6 +53072,13 @@ status = "redesigned"
 notes = "N10.4.1: the names acpi(4) needs of its machine; N10.4.5: acpi0 at bios0, the memory that may be mapped for the firmware (acpi_pa_ok), the reset function; N10.4.7: the SCI and acpi_intr_establish; the search and the global lock are acpi_firmware.rs's; sc_iot is AcpiPorts, a PortRange of sys/kernel/dev/pio.rs"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/pci_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/pci/pci_machdep.rs", "sys/arch/amd64/include/pci_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.9: the configuration space by the two ports and by the MCFG window, a pin's line (intx_line over acpiprt's routes), the messages, the MSI-X table's place, the machine's extents over boot(8)'s kept map, and what <machine/pci_machdep.h> defines; the DMA tag is N10.4.10's; what establishes a handler waits for N10.4.7's interrupts, and the frozen file keeps it"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/acpipci.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/pci/acpipci.rs", "sys/arch/amd64/pci/pci_machdep.rs"]

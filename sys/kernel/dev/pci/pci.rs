@@ -87,8 +87,7 @@
 //!
 //! ## Deviations
 //! - The bus's extents come from the host bridge (arm64's `pciecam` and `acpipci`); amd64's
-//!   are `None` until its `pci_init_extents` is written (N10), and there
-//!   `pci_reserve_resources` only sizes the BARs and the ROM, as the C with NULL extents.
+//!   are its `acpipci`'s or `pci_init_extents`'.
 //!   `__sparc64__`'s exception for T5's 64-bit BARs is not compiled.
 //! - `USER_PCICONF` (in GENERIC): `pciopen`, `pciclose`, `pciioctl` and `pci_vga_proc` need
 //!   `sys/pciio.h` and the `cdevsw` and are not ported (major 72 stays `cnotdef`);
@@ -150,8 +149,8 @@
 //!   (its `msi_addroute` and `msix_addroute`, `arch/amd64/pci/pci_machdep.c`, whose message
 //!   address has no high half). What a machine still answers is the message, and which of a
 //!   function's messages it maps.
-//! - `pci_min_powerstate`, `pci_set_powerstate_md` and `pci_dev_postattach` are arm64's
-//!   (`D3`, nothing, nothing).
+//! - `pci_min_powerstate`, `pci_set_powerstate_md` and `pci_dev_postattach` are the machine's
+//!   (`machine::pci_machdep`), as in the C.
 //! - N7.5d: the match function of `pci_probe_device`, `pci_enumerate_bus` and
 //!   `pci_find_device` was a `&dyn Fn`, so `bsd`'s PCI edge (`dev/pci/pci_native.rs`) could
 //!   ask the walk with a closure over a legacy driver's match; N7.14a: the edge is gone and
@@ -176,6 +175,8 @@ use crate::dev::device::{
     Aux, CD_COCOVM, DV_DULL, DVACT_POWERDOWN, DVACT_RESUME, DVACT_SUSPEND, DevRef, Devclass,
     Device, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
+pub use crate::dev::machine::pci_machdep::pci_min_powerstate;
+use crate::dev::machine::pci_machdep::{pci_dev_postattach, pci_set_powerstate_md};
 use crate::dev::pci::pci_map::{pci_mapreg_info, pci_mapreg_probe, pci_mapreg_type};
 use crate::dev::pci::pci_quirks::pci_lookup_quirkdata;
 use crate::dev::pci::pci_subr::pci_devinfo;
@@ -787,10 +788,6 @@ fn pci_dev_record(pc: &dyn PciChipset, tag: Pcitag, bhlcr: Pcireg, class: Pcireg
     pd
 }
 
-/// `pci_dev_postattach`: arm64's does nothing (`<machine/pci_machdep.h>`); amd64's arrives
-/// with N10.
-fn pci_dev_postattach(_dev: &DevRef, _pa: &PciArgs) {}
-
 /// `pci_probe_device`: with `match_`, asks it of the function (its answer, the arguments in
 /// `pap` when nonzero); without, records the function and offers it to the drivers.
 pub fn pci_probe_device(
@@ -948,14 +945,6 @@ pub fn pci_get_powerstate(pc: &dyn PciChipset, tag: Pcitag) -> i32 {
     }
     PCI_PMCSR_STATE_D0 as i32
 }
-
-/// `pci_min_powerstate`: arm64's lowest state is D3 (`<machine/pci_machdep.h>`).
-pub fn pci_min_powerstate(_pc: &dyn PciChipset, _tag: Pcitag) -> Pcireg {
-    PCI_PMCSR_STATE_D3
-}
-
-/// `pci_set_powerstate_md`: arm64's firmware is told nothing (`<machine/pci_machdep.h>`).
-fn pci_set_powerstate_md(_pc: &dyn PciChipset, _tag: Pcitag, _state: i32, _pre: i32) {}
 
 /// `pci_set_powerstate`: moves the function to `state`, returning the state it was in.
 pub fn pci_set_powerstate(pc: &dyn PciChipset, tag: Pcitag, state: i32) -> i32 {
