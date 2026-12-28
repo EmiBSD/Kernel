@@ -56,28 +56,24 @@
 //! - The C has one inline function for each instruction, `rdmsr` and `wrmsr` of any register
 //!   among them, and LZ kept them as `pub unsafe fn`s whose callers argued each use. Here a
 //!   register has its own function, which says why the value it writes is one the kernel can run
-//!   with; no "write any model specific register" and no "write any control register" exists,
-//!   inside `hal` or out of it. A function comes with its first user. What only a person reads is
-//!   one copy, [`Sysregs`]; `lgdt`, `lidt`, `lldt` and `ltr` are one act, `gdt.rs`'s.
+//!   with; no "write any control register" exists, inside `hal` or out of it, and the model
+//!   specific registers are `msr.rs`'s, by what each is touched for. A function comes with its first
+//!   user. What only a person reads is one copy, [`Sysregs`]; `lgdt`, `lidt`, `lldt` and `ltr` are
+//!   one act, `gdt.rs`'s.
 //!
 //! ## Deviations
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
-//! - Not here until the step that uses them: `rdmsr` and `wrmsr` of the CPU's setup, `lcr0`,
-//!   `lcr4`, `xsetbv`, `rdtscp`, `rdtsc_lfence`, `monitor` and `mwait`, `wbinvd_on_all_cpus`'s IPI
-//!   (N10.4.5 to N10.4.15).
+//! - Not here until the step that uses them: `lcr0`, `xsetbv`, `rdtscp`, `rdtsc_lfence`, `monitor`
+//!   and `mwait`, `wbinvd_on_all_cpus`'s IPI (N10.4.6 to N10.4.15).
 
 use core::arch::asm;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
 use core::mem::offset_of;
 
 use super::include::psl::PSL_I;
-use crate::cpu::CpuCore;
-
-/// `MSR_GSBASE`: the base of the `%gs` segment, where the running CPU's core is
-/// (`<machine/specialreg.h>`).
-pub(super) const MSR_GSBASE: u32 = 0xc000_0101;
-/// `MSR_KERNELGSBASE`: the base that `swapgs` exchanges for it.
-const MSR_KERNELGSBASE: u32 = 0xc000_0102;
+use super::include::specialreg::{CR4_DEFAULT, CR4_PGE};
+use super::msr::{Msr, rdmsr};
 
 /// `struct region_descriptor`, as `sidt` and `sgdt` store it: after six bytes of nothing, so that
 /// the address is where a `u64` may be.
@@ -115,14 +111,12 @@ impl Sysregs {
     pub fn read() -> Self {
         let mut r = Self::default();
         let (mut idtr, mut gdtr) = (Region::default(), Region::default());
-        let (gs_lo, gs_hi, kgs_lo, kgs_hi): (u32, u32, u32, u32);
         // SAFETY: each instruction copies a register of this CPU, which the kernel's ring may
         // read, into a register the block declares or, `sidt` and `sgdt`, into the ten bytes from
         // `limit` on of a local, a limit and then the address: they are the end of the `Region`,
-        // whose whole the pointer is of. The two model specific registers exist on every CPU in
-        // long mode, and a read of a debug register traps only while `%dr7`'s general detect bit
-        // is set, which nothing in the kernel sets. No register is written but the block's
-        // outputs, and no flag is.
+        // whose whole the pointer is of. A read of a debug register traps only while `%dr7`'s
+        // general detect bit is set, which nothing in the kernel sets. No register is written but
+        // the block's outputs, and no flag is.
         unsafe {
             asm!(
                 "sidt [{idtr} + {limit}]",
@@ -151,34 +145,12 @@ impl Sysregs {
                 dr7 = out(reg) r.dr7,
                 options(nomem, nostack, preserves_flags)
             );
-            asm!("rdmsr", in("ecx") MSR_GSBASE, out("eax") gs_lo, out("edx") gs_hi,
-                options(nomem, nostack, preserves_flags));
-            asm!("rdmsr", in("ecx") MSR_KERNELGSBASE, out("eax") kgs_lo, out("edx") kgs_hi,
-                options(nomem, nostack, preserves_flags));
         }
         r.idtr = (idtr.base, idtr.limit);
         r.gdtr = (gdtr.base, gdtr.limit);
-        r.gsbase = u64::from(gs_hi) << 32 | u64::from(gs_lo);
-        r.kgsbase = u64::from(kgs_hi) << 32 | u64::from(kgs_lo);
+        r.gsbase = rdmsr(Msr::GsBase);
+        r.kgsbase = rdmsr(Msr::KernelGsBase);
         r
-    }
-}
-
-/// `wrmsr(MSR_GSBASE, ci)`: `%gs` names `core` on this CPU from now on.
-pub(super) fn set_gsbase(core: &'static CpuCore) {
-    let base = core::ptr::from_ref(core).expose_provenance() as u64;
-    // SAFETY: the instruction is ring 0's, where the kernel runs, and the register exists on
-    // every CPU in long mode. What it changes is what a `%gs:` access of this CPU names, and
-    // the only ones in the kernel are `super::cpu::current`'s, which this value is for: `core`
-    // lives for ever. The address is canonical, as every reference's is, so it does not fault.
-    unsafe {
-        asm!(
-            "wrmsr",
-            in("ecx") MSR_GSBASE,
-            in("eax") base as u32,
-            in("edx") (base >> 32) as u32,
-            options(nostack, preserves_flags)
-        );
     }
 }
 
@@ -227,6 +199,64 @@ pub fn rdtsc() -> u64 {
         asm!("rdtsc", out("edx") hi, out("eax") lo, options(nomem, nostack, preserves_flags));
     }
     u64::from(hi) << 32 | u64::from(lo)
+}
+
+/// `CPUID(code, eax, ebx, ecx, edx)` and `CPUID_LEAF(code, leaf, ...)`: what this processor says of
+/// itself, which any code may ask.
+#[inline]
+pub fn cpuid(code: u32, leaf: u32) -> CpuidResult {
+    __cpuid_count(code, leaf)
+}
+
+/// Where a random number comes from in the processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rng {
+    /// `rdseed`: its source of entropy itself, which may be empty.
+    Seed,
+    /// `rdrand`: the generator that the source feeds.
+    Rand,
+}
+
+/// `rdseed` or `rdrand`: 64 bits, and whether the processor had them; 0 when it had not.
+/// On a processor whose `cpuid` does not have the instruction it is an invalid opcode: a panic.
+pub fn random(from: Rng) -> (u64, bool) {
+    let (bits, valid): (u64, u8);
+    // SAFETY: either instruction writes the register it is given and the flags, which the block
+    // does not say it preserves; no memory and no stack is touched, and any code may run them.
+    unsafe {
+        match from {
+            Rng::Seed => asm!("rdseed {}", "setc {}", out(reg) bits, out(reg_byte) valid,
+                options(nomem, nostack)),
+            Rng::Rand => asm!("rdrand {}", "setc {}", out(reg) bits, out(reg_byte) valid,
+                options(nomem, nostack)),
+        }
+    }
+    (bits, valid != 0)
+}
+
+/// Every entry of this CPU's TLB dropped, the global ones too, and the paging bits that every CPU
+/// runs with (`CR4_DEFAULT`) on: the end of `cpu_init`.
+pub fn tlbflushg() {
+    // SAFETY: the instructions are ring 0's, where the kernel runs. `CR4_DEFAULT`'s bits are the
+    // ones `start.S` turned on before the first line of Rust ran, so writing them again changes
+    // nothing, and every other bit is written as it was read. Between the two writes the global
+    // bit is off, which drops every translation the CPU keeps; it takes them again from the same
+    // tables. Memory is a clobber: accesses stay on their side.
+    unsafe {
+        asm!(
+            "mov {cr4}, cr4",
+            "or {cr4}, {default}",
+            "mov {off}, {cr4}",
+            "and {off}, {not_pge}",
+            "mov cr4, {off}",
+            "mov cr4, {cr4}",
+            cr4 = out(reg) _,
+            off = out(reg) _,
+            default = const CR4_DEFAULT,
+            not_pge = const !(CR4_PGE as i64),
+            options(nostack)
+        );
+    }
 }
 
 /// `halt()`: the CPU sleeps until its next interrupt; with the interrupts masked, for ever

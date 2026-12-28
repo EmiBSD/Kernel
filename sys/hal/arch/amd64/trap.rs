@@ -133,7 +133,7 @@ use core::mem::offset_of;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 
-use super::copy::is_copy_fault;
+use super::copy::{is_copy_fault, rdmsr_recovery};
 use super::cpufunc::{Sysregs, intr_disable, intr_enable};
 use super::fault::{FaultCause, Faulted, KernelException};
 use super::gdt::on_nmi_stack;
@@ -143,7 +143,7 @@ use super::include::pcb::Pcb;
 use super::include::psl::{PSL_I, PSL_T};
 use super::include::pte::{PGEX_I, PGEX_P, PGEX_W};
 use super::include::segments::usermode;
-use super::include::trap::{T_BPTFLT, T_NMI, T_PAGEFLT, T_TRCTRAP};
+use super::include::trap::{T_BPTFLT, T_NMI, T_PAGEFLT, T_PROTFLT, T_TRCTRAP};
 use super::include::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use super::pio::inb;
 use super::start::BOOTSTACK_SIZE;
@@ -467,6 +467,11 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
             if !debugger(kind, frame) {
                 x86_nmi();
             }
+            return;
+        }
+        // rdmsr_safe(), of a register that this processor has not
+        T_PROTFLT if let Some(at) = rdmsr_recovery(frame.tf_rip as usize) => {
+            frame.tf_rip = at as i64;
             return;
         }
         // The debugger's own: its breakpoint, its step.

@@ -57,9 +57,9 @@
 use core::arch::global_asm;
 use core::mem::offset_of;
 
-use super::cpufunc::MSR_GSBASE;
 use super::include::frame::{FRAMESIZE, Trapframe};
 use super::include::segments::{NRSVIDT, SEL_RPL};
+use super::include::specialreg::MSR_GSBASE;
 use super::include::trap::{
     T_ALIGNFLT, T_ARITHTRAP, T_BOUND, T_BPTFLT, T_CP, T_DIVIDE, T_DNA, T_DOUBLEFLT, T_FPOPFLT,
     T_MCA, T_NMI, T_OFLOW, T_PAGEFLT, T_PRIVINFLT, T_PROTFLT, T_RESERVED, T_SEGNPFLT, T_STKFLT,

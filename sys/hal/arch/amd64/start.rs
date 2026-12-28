@@ -69,6 +69,9 @@ use super::include::param::{KERNBASE, KERNTEXTOFF};
 use super::include::psl::PSL_MBO;
 use super::include::pte::{NBPD_L2, PG_KR, PG_KW, PG_PS, PG_V};
 use super::include::segments::{GCODE_SEL, NIDT, SDT_SYS386IGT, SEL_KPL, gsel};
+use super::include::specialreg::{
+    CR0_DEFAULT, CR4_DEFAULT, EFER_LMA, EFER_LME, EFER_NXE, EFER_SCE, MSR_EFER, MSR_SEV_GHCB,
+};
 use super::include::trap::T_VC;
 use super::pmap::layout::{
     DIRECT_MAP_START_MASK, L4_SLOT_KERNBASE, NDML2_ENTRIES, NDML3_ENTRIES, NKL2_KIMG_ENTRIES,
@@ -117,22 +120,6 @@ pub(super) const BOOTSTACK_SIZE: usize = 64 * 1024;
 
 /// `CPUID_NXE` (`<machine/specialreg.h>`): leaf `0x80000001`'s bit of the no-execute pages.
 const CPUID_NXE: u32 = 0x0010_0000;
-/// `CR0_DEFAULT`: `CR0_PE`, `CR0_PG`, `CR0_NE` and `CR0_WP`.
-const CR0_DEFAULT: u32 = 0x0000_0001 | 0x8000_0000 | 0x0000_0020 | 0x0001_0000;
-/// `CR4_DEFAULT`: `CR4_PAE`, `CR4_PGE`, `CR4_PSE`, `CR4_OSFXSR` and `CR4_OSXMMEXCPT`.
-const CR4_DEFAULT: u32 = 0x20 | 0x80 | 0x10 | 0x200 | 0x400;
-/// `MSR_EFER`: the extended feature register, and its bits.
-const MSR_EFER: u32 = 0xc000_0080;
-/// `EFER_SCE`: `syscall` and `sysret`.
-const EFER_SCE: u32 = 0x1;
-/// `EFER_LME`: long mode is asked for.
-const EFER_LME: u32 = 0x100;
-/// `EFER_LMA`: long mode is on.
-const EFER_LMA: u32 = 0x400;
-/// `EFER_NXE`: the no-execute pages.
-const EFER_NXE: u32 = 0x800;
-/// `MSR_SEV_GHCB` (`<machine/specialreg.h>`).
-const MSR_SEV_GHCB: u32 = 0xc001_0130;
 /// `MSR_PROTO_TERMINATION_REQ` (`<machine/ghcb.h>`): the GHCB MSR protocol's termination
 /// request.
 const MSR_PROTO_TERMINATION_REQ: u32 = 0x100;

@@ -1382,7 +1382,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs)"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg"
+
+[[module]]
+rust = "sys/hal/arch/amd64/msr.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs"]
+status = "redesigned"
+notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
@@ -1685,10 +1692,19 @@ lz = ["sys/arch/amd64/include/smbiosvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/specialreg.rs"
+rust = "sys/hal/arch/amd64/include/specialreg.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/specialreg.rs"]
-status = "inherited"
-notes = "CR0/CR3 bits, MSR_EFER with its flags, the syscall and segment-base MSRs (MSR_STAR/LSTAR/CSTAR/SFMASK/FSBASE/GSBASE/KERNELGSBASE), MSR_APICBASE and its APICBASE_* bits; the CPUID feature words, the other MSRs and the MTRR/PAT definitions come with CPU identification (M4-b2); M8: CR4_PSE/PAE/PGE/OSFXSR/OSXMMEXCPT/UMIP/PCIDE/OSXSAVE/SMEP/SMAP/PKE and CR4_DEFAULT (reference test); TSC: CPUID_TSC, CPUIDECX_HV, SEFF0EBX_TSC_ADJUST, CPUID_NXE, CPUID_RDTSCP, CPUIDEDX_ITSC, CPUIDEAX_VERID, CPUIDEDX_NUM_FC, MSR_TSC_ADJUST, MSR_BIOS_SIGN, the MSR_PERF_FIXED_CTR*/MSR_PERF_GLOBAL_* bits cpu_freq_ctr uses, MSR_PATCH_LEVEL, MSR_HWCR/HWCR_TSCFREQSEL, MSR_PSTATEDEF/PSTATEDEF_EN; CPUID/CPUID_LEAF are the functions cpuid/cpuid_leaf over __cpuid_count; M11a: CR0_NE, CR0_WP, CR0_DEFAULT (an application processor's CR0, as mptramp.S loads it); M14: CPUID_APIC (mp_cpu_start), MSR_SEV_GHCB (locore0.S's #VC termination); M16e: CPUIDECX_MWAIT, TPM_SENSOR, TPM_ARAT, TPM_PTS; M16d: CPUIDECX_RDRAND, SEFF0EBX_RDSEED"
+status = "redesigned"
+notes = "N10.4.5: the control registers' bits and the model specific registers' numbers and bits, hal's alone; the CPUID words are the kernel's (sys/kernel/dev/amd64/specialreg.rs)"
+[[module.fn]]
+lz = "sys/arch/amd64/include/specialreg.rs::cpuid"
+native = ["sys/hal/arch/amd64/cpufunc.rs::cpuid"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/include/specialreg.rs::cpuid_leaf"
+native = ["sys/hal/arch/amd64/cpufunc.rs::cpuid"]
+kind = "merged"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/tcb.rs"
@@ -52984,6 +53000,13 @@ crate = "kernel"
 lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
 notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/specialreg.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/include/specialreg.rs"]
+status = "redesigned"
+notes = "N10.4.5: the CPUID words' bits and their names for printing (the b format's strings), whole; the MSRs are hal's (sys/hal/arch/amd64/include/specialreg.rs)"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/intr.rs"

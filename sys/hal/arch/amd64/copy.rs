@@ -52,6 +52,7 @@ use core::mem::offset_of;
 
 use super::include::pcb::Pcb;
 use super::include::vmparam::VM_MAXUSER_ADDRESS;
+use super::msr::Msr;
 use super::switch::with_curpcb;
 use super::vector::CPTAG_CLAC;
 use crate::cpu::CORE_CURPCB;
@@ -78,8 +79,8 @@ mod sym {
     // SAFETY: the items name the routines defined above in this crate (`copy.S`) by their symbols,
     // with the C prototypes they implement (System V: the arguments in `%rdi`, `%rsi`, `%rdx`
     // and `%rcx`, the `int` result in `%eax`, the direction flag clear on every exit); each call
-    // site states what its arguments must be. The two fault exits are declared for their
-    // addresses and never called.
+    // site states what its arguments must be. The two fault exits, and the two places inside
+    // `rdmsr_safe`, are declared for their addresses and never called.
     unsafe extern "C" {
         pub(super) fn copyin(uaddr: *const u8, kaddr: *mut u8, len: usize) -> i32;
         pub(super) fn copyout(kaddr: *const u8, uaddr: *mut u8, len: usize) -> i32;
@@ -98,6 +99,9 @@ mod sym {
         ) -> i32;
         pub(super) fn copy_fault();
         pub(super) fn copystr_fault();
+        pub(super) fn rdmsr_safe(msr: u32, data: *mut u64) -> i32;
+        pub(super) fn rdmsr_safe_fault();
+        pub(super) fn rdmsr_resume();
     }
 }
 
@@ -105,6 +109,23 @@ mod sym {
 pub(super) fn is_copy_fault(onfault: usize) -> bool {
     onfault == sym::copy_fault as *const () as usize
         || onfault == sym::copystr_fault as *const () as usize
+}
+
+/// `rdmsr_safe(msr, &data)`: what the register has, `None` when the processor has no such register.
+pub(super) fn rdmsr_safe(msr: Msr) -> Option<u64> {
+    let mut data = 0;
+    // SAFETY: the routine (`copy.S`) reads the register, which changes nothing, and stores it at
+    // `data`, a `u64` of this frame that nothing else names. When the processor refuses, the trap
+    // handler goes on at `rdmsr_resume` ([`rdmsr_recovery`]), which answers 1 with the stack as it
+    // was at the read, so the routine returns to here either way.
+    (unsafe { sym::rdmsr_safe(msr as u32, &raw mut data) } == 0).then_some(data)
+}
+
+/// Where a general protection fault at `rip` goes on: `rdmsr_safe`'s other end, when it is the read
+/// of the register that the processor refused; `None` for every other fault.
+pub(super) fn rdmsr_recovery(rip: usize) -> Option<usize> {
+    (rip == sym::rdmsr_safe_fault as *const () as usize)
+        .then_some(sym::rdmsr_resume as *const () as usize)
 }
 
 /// `EFAULT` when `ci_curpcb` is null: every routine arms its fault exit through it, which is a write

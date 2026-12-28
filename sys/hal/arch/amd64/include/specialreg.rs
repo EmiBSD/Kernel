@@ -48,21 +48,20 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64 `<machine/specialreg.h>`: control registers, MSRs and CPUID bits.
+//! amd64 `<machine/specialreg.h>`: the control registers' bits and the model specific registers'
+//! numbers and bits. What `cpuid` answers is the kernel's (`kernel::dev::amd64::specialreg`).
 //!
 //! Upstream: sys/arch/amd64/include/specialreg.h @ 3ce1f3f79392
-//!
-//! Status: `wip`. Milestones M3 and M4 port the `CR0`/`CR3` bits, `MSR_EFER` and the
-//! `syscall`/segment-base MSRs; the TSC timecounter (`tsc.c`, `identcpu.c`'s TSC part) adds the
-//! CPUID bits and MSRs it reads and the `CPUID`/`CPUID_LEAF` macros. The other CPUID feature
-//! words, MSRs and the MTRR/PAT definitions arrive with the rest of CPU identification.
+//! LZ: sys/arch/amd64/include/specialreg.rs@e8249449d905
 //!
 //! ## Deviations
-//! - `CPUID(code, eax, ebx, ecx, edx)` and `CPUID_LEAF(code, leaf, ...)` are the functions
-//!   [`cpuid`] and [`cpuid_leaf`] returning `(eax, ebx, ecx, edx)`: Rust has no output macro
-//!   arguments, and LLVM reserves `rbx`, which `core::arch::x86_64::__cpuid_count` handles.
-
-use core::arch::x86_64::{__cpuid_count, CpuidResult};
+//! - The registers and bits the kernel uses, not the header's all: a number comes with its first
+//!   user.
+//!
+//! ## Redesign
+//! - The header in two, by who reads it: a register's number is `hal`'s, whose named functions
+//!   are the only ones that touch one (`msr.rs`); a processor's features, which any code may ask, are
+//!   the kernel's. The instruction is `cpufunc.rs`'s `cpuid`.
 
 // Bits in 386 special registers:
 
@@ -113,20 +112,6 @@ pub const CR3_REUSE_PCID: u64 = 1 << 63;
 /// `CR3_PADDR`: the page-table address bits of `CR3`.
 pub const CR3_PADDR: u64 = 0x7fff_ffff_ffff_f000;
 
-// CPUID "features" bits (CPUID function 0x1):
-
-/// `CPUID_TSC`: has time stamp counter.
-pub const CPUID_TSC: u32 = 0x0000_0010;
-/// `CPUID_APIC`: has enabled APIC.
-pub const CPUID_APIC: u32 = 0x0000_0200;
-
-/// `CPUIDECX_MWAIT`: Monitor/Mwait.
-pub const CPUIDECX_MWAIT: u32 = 0x0000_0008;
-/// `CPUIDECX_RDRAND`: RDRAND instruction.
-pub const CPUIDECX_RDRAND: u32 = 0x4000_0000;
-/// `CPUIDECX_HV`: running on hypervisor.
-pub const CPUIDECX_HV: u32 = 0x8000_0000;
-
 // `MSR_SEV_STATUS` bits (`cpu_sev_guestmode`):
 
 /// `SEV_STAT_ENABLED`: SEV is active.
@@ -136,65 +121,16 @@ pub const SEV_STAT_ES_ENABLED: i32 = 0x0000_0002;
 /// `SEV_STAT_SNP_ACTIVE`: SEV-SNP is active.
 pub const SEV_STAT_SNP_ACTIVE: i32 = 0x0000_0004;
 
-// "Structured Extended Feature Flags Parameters" (CPUID function 0x7, leaf 0)
-
-/// `SEFF0EBX_TSC_ADJUST`: has IA32_TSC_ADJUST MSR.
-pub const SEFF0EBX_TSC_ADJUST: u32 = 0x0000_0002;
-/// `SEFF0EBX_RDSEED`: RDSEED instruction.
-pub const SEFF0EBX_RDSEED: u32 = 0x0004_0000;
-
-// Thermal and Power Management (CPUID function 0x6) EAX bits:
-
-/// `TPM_SENSOR`: digital temp sensor.
-pub const TPM_SENSOR: u32 = 0x0000_0001;
-/// `TPM_ARAT`: APIC Timer Always Running.
-pub const TPM_ARAT: u32 = 0x0000_0004;
-/// `TPM_PTS`: Intel Package Thermal Status.
-pub const TPM_PTS: u32 = 0x0000_0040;
-
-// "Architectural Performance Monitoring" bits (CPUID function 0x0a):
-
-/// `CPUIDEAX_VERID`: version ID.
-pub const CPUIDEAX_VERID: u32 = 0x0000_00ff;
-/// `CPUIDEDX_NUM_FC(cpuid)`: the number of fixed-function counters.
-pub const fn cpuidedx_num_fc(cpuid: u32) -> u32 {
-    cpuid & 0x0000_001f
-}
-
-// CPUID "extended features" bits (CPUID function 0x80000001):
-
-/// `CPUID_NXE`: No-Execute Extension.
-pub const CPUID_NXE: u32 = 0x0010_0000;
-/// `CPUID_RDTSCP`: RDTSCP / IA32_TSC_AUX available.
-pub const CPUID_RDTSCP: u32 = 0x0800_0000;
-
-// "Advanced Power Management Information" bits (CPUID function 0x80000007):
-
-/// `CPUIDEDX_ITSC`: Invariant TSC.
-pub const CPUIDEDX_ITSC: u32 = 1 << 8;
-
-/// `CPUID(code, eax, ebx, ecx, edx)`: executes `cpuid` for function `code`.
-#[inline]
-pub fn cpuid(code: u32) -> (u32, u32, u32, u32) {
-    cpuid_leaf(code, 0)
-}
-
-/// `CPUID_LEAF(code, leaf, eax, ebx, ecx, edx)`: executes `cpuid` for function `code`, sub-leaf
-/// `leaf`.
-#[inline]
-pub fn cpuid_leaf(code: u32, leaf: u32) -> (u32, u32, u32, u32) {
-    // `__cpuid_count` is safe to call on every x86-64 CPU (the instruction always exists in
-    // long mode); it saves and restores `rbx` around `cpuid` for LLVM.
-    #[allow(unused_unsafe)]
-    // SAFETY: `cpuid` only reads identification registers; it has no side effects.
-    let CpuidResult { eax, ebx, ecx, edx } = unsafe { __cpuid_count(code, leaf) };
-    (eax, ebx, ecx, edx)
-}
-
 /// `MSR_TSC_ADJUST`.
 pub const MSR_TSC_ADJUST: u32 = 0x03b;
 /// `MSR_BIOS_SIGN`.
 pub const MSR_BIOS_SIGN: u32 = 0x08b;
+/// `MSR_ARCH_CAPABILITIES`: which of the processor's known faults this one has not.
+pub const MSR_ARCH_CAPABILITIES: u32 = 0x10a;
+/// `MSR_MISC_ENABLE`.
+pub const MSR_MISC_ENABLE: u32 = 0x1a0;
+/// `MISC_ENABLE_FAST_STRINGS`.
+pub const MISC_ENABLE_FAST_STRINGS: u64 = 1 << 0;
 /// `MSR_PERF_FIXED_CTR1`: CPU_CLK_Unhalted.Core.
 pub const MSR_PERF_FIXED_CTR1: u32 = 0x30a;
 /// `MSR_PERF_FIXED_CTR_CTRL`.
@@ -211,6 +147,14 @@ pub const fn msr_perf_fixed_ctr_fc(i: u64, v: u64) -> u64 {
 pub const MSR_PERF_GLOBAL_CTRL: u32 = 0x38f;
 /// `MSR_PERF_GLOBAL_CTR1_EN`.
 pub const MSR_PERF_GLOBAL_CTR1_EN: u64 = 1 << 33;
+/// `IA32_DEBUG_INTERFACE`: silicon debug, through the processor's own pins.
+pub const IA32_DEBUG_INTERFACE: u32 = 0xc80;
+/// `IA32_DEBUG_INTERFACE_ENABLE`.
+pub const IA32_DEBUG_INTERFACE_ENABLE: u64 = 0x0000_0001;
+/// `IA32_DEBUG_INTERFACE_LOCK`: no write changes the register until the next reset.
+pub const IA32_DEBUG_INTERFACE_LOCK: u64 = 0x4000_0000;
+/// `IA32_DEBUG_INTERFACE_MASK`: the bits that a write keeps.
+pub const IA32_DEBUG_INTERFACE_MASK: u64 = 0x8000_0000;
 /// `MSR_PATCH_LEVEL`.
 pub const MSR_PATCH_LEVEL: u32 = 0x0000_008b;
 /// `MSR_APICBASE`: the local APIC's base address and mode.
@@ -243,6 +187,20 @@ pub const MSR_KERNELGSBASE: u32 = 0xc000_0102;
 pub const MSR_HWCR: u32 = 0xc001_0015;
 /// `HWCR_TSCFREQSEL`.
 pub const HWCR_TSCFREQSEL: u64 = 0x0100_0000;
+/// `MSR_FP_CFG`: Floating Point Configuration.
+pub const MSR_FP_CFG: u32 = 0xc001_1028;
+/// `FP_CFG_9`: the floating point divider keeps nothing (AMD-SB-7053).
+pub const FP_CFG_9: u64 = 1 << 9;
+/// `MSR_DE_CFG`: Decode Configuration.
+pub const MSR_DE_CFG: u32 = 0xc001_1029;
+/// `DE_CFG_SERIALIZE_LFENCE`: `lfence` waits for what is before it.
+pub const DE_CFG_SERIALIZE_LFENCE: u64 = 1 << 1;
+/// `DE_CFG_SERIALIZE_9`: the Zenbleed bit.
+pub const DE_CFG_SERIALIZE_9: u64 = 1 << 9;
+/// `MSR_BP_CFG`.
+pub const MSR_BP_CFG: u32 = 0xc001_102e;
+/// `BP_CFG_33`: the operation cache's bit (AMD-SB-7052).
+pub const BP_CFG_33: u64 = 1 << 33;
 /// `MSR_SEV_GHCB`: the guest-hypervisor communication block of an SEV-ES guest
 /// (`locore0.S`'s `#VC` termination request).
 pub const MSR_SEV_GHCB: u32 = 0xc001_0130;
@@ -303,20 +261,8 @@ mod tests {
             ("MSR_FSBASE", i64::from(MSR_FSBASE)),
             ("MSR_GSBASE", i64::from(MSR_GSBASE)),
             ("MSR_KERNELGSBASE", i64::from(MSR_KERNELGSBASE)),
-            ("CPUID_TSC", i64::from(CPUID_TSC)),
-            ("CPUIDECX_HV", i64::from(CPUIDECX_HV)),
-            ("CPUIDECX_RDRAND", i64::from(CPUIDECX_RDRAND)),
-            ("CPUIDECX_MWAIT", i64::from(CPUIDECX_MWAIT)),
-            ("TPM_SENSOR", i64::from(TPM_SENSOR)),
-            ("TPM_ARAT", i64::from(TPM_ARAT)),
-            ("TPM_PTS", i64::from(TPM_PTS)),
-            ("SEFF0EBX_TSC_ADJUST", i64::from(SEFF0EBX_TSC_ADJUST)),
-            ("SEFF0EBX_RDSEED", i64::from(SEFF0EBX_RDSEED)),
-            ("CPUID_NXE", i64::from(CPUID_NXE)),
-            ("CPUID_RDTSCP", i64::from(CPUID_RDTSCP)),
             ("MSR_TSC_ADJUST", i64::from(MSR_TSC_ADJUST)),
             ("MSR_HWCR", i64::from(MSR_HWCR)),
-            ("CPUIDEAX_VERID", i64::from(CPUIDEAX_VERID)),
             ("MSR_BIOS_SIGN", i64::from(MSR_BIOS_SIGN)),
             ("MSR_PERF_FIXED_CTR1", i64::from(MSR_PERF_FIXED_CTR1)),
             (
@@ -326,6 +272,36 @@ mod tests {
             ("MSR_PERF_GLOBAL_CTRL", i64::from(MSR_PERF_GLOBAL_CTRL)),
             ("MSR_PATCH_LEVEL", i64::from(MSR_PATCH_LEVEL)),
             ("HWCR_TSCFREQSEL", HWCR_TSCFREQSEL as i64),
+            ("MSR_ARCH_CAPABILITIES", i64::from(MSR_ARCH_CAPABILITIES)),
+            ("MSR_MISC_ENABLE", i64::from(MSR_MISC_ENABLE)),
+            ("MSR_CSTAR", i64::from(MSR_CSTAR)),
+            ("MSR_SFMASK", i64::from(MSR_SFMASK)),
+            ("MSR_FP_CFG", i64::from(MSR_FP_CFG)),
+            ("MSR_DE_CFG", i64::from(MSR_DE_CFG)),
+            ("MSR_BP_CFG", i64::from(MSR_BP_CFG)),
+            ("IA32_DEBUG_INTERFACE", i64::from(IA32_DEBUG_INTERFACE)),
+            ("MSR_PERF_FIXED_CTR_FC_1", MSR_PERF_FIXED_CTR_FC_1 as i64),
+            (
+                "MSR_PERF_FIXED_CTR_FC_MASK",
+                MSR_PERF_FIXED_CTR_FC_MASK as i64,
+            ),
+            ("MSR_PERF_GLOBAL_CTR1_EN", MSR_PERF_GLOBAL_CTR1_EN as i64),
+            (
+                "IA32_DEBUG_INTERFACE_ENABLE",
+                IA32_DEBUG_INTERFACE_ENABLE as i64,
+            ),
+            (
+                "IA32_DEBUG_INTERFACE_LOCK",
+                IA32_DEBUG_INTERFACE_LOCK as i64,
+            ),
+            (
+                "IA32_DEBUG_INTERFACE_MASK",
+                IA32_DEBUG_INTERFACE_MASK as i64,
+            ),
+            ("FP_CFG_9", FP_CFG_9 as i64),
+            ("DE_CFG_SERIALIZE_LFENCE", DE_CFG_SERIALIZE_LFENCE as i64),
+            ("DE_CFG_SERIALIZE_9", DE_CFG_SERIALIZE_9 as i64),
+            ("BP_CFG_33", BP_CFG_33 as i64),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

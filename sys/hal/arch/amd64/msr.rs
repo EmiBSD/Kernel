@@ -1,0 +1,449 @@
+/* <LICENSES> */
+/*
+ * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*-
+ * Copyright (c) 1998 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Charles M. Hannum.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*-
+ * Copyright (c) 2000 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by RedBack Networks Inc.
+ *
+ * Author: Bill Sommerfeld
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * Copyright (c) 1999 Stefan Grefen
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *      This product includes software developed by the NetBSD
+ *      Foundation, Inc. and its contributors.
+ * 4. Neither the name of The NetBSD Foundation nor the names of its
+ *    contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Copyright (c) 2003 Wasabi Systems, Inc.
+ * All rights reserved.
+ *
+ * Written by Frank van der Linden for Wasabi Systems, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *      This product includes software developed for the NetBSD Project by
+ *      Wasabi Systems, Inc.
+ * 4. The name of Wasabi Systems, Inc. may not be used to endorse
+ *    or promote products derived from this software without specific prior
+ *    written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY WASABI SYSTEMS, INC. ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL WASABI SYSTEMS, INC
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+/* </LICENSES> */
+
+/* <CODE> */
+//! The model specific registers of an amd64 processor, a named function for what each is touched
+//! for.
+//!
+//! Upstream: sys/arch/amd64/include/cpufunc.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/cpu.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/identcpu.c @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/include/cpufunc.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/cpu.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/identcpu.rs@e8249449d905
+//!
+//! ## Redesign
+//! - The C has `rdmsr` and `wrmsr` of any register and any value, and LZ kept them as `pub unsafe
+//!   fn`s. Here the numbers a read may have are [`Msr`]'s and what may be written is [`Put`]'s, a
+//!   closed list whose values are made in this file; both are private, and what leaves the file is
+//!   one function for each thing the kernel does with a register. None of them takes a register's
+//!   number, nor a value to write in one.
+//!
+//! ## Deviations
+//! - [`cpu_init_msrs`] does not write `MSR_LSTAR`, the address of the system calls' entry
+//!   (N10.4.11), and the page attributes (`patinit`) are N10.7.2's.
+//! - A register that the processor said it has and that it then refuses is a trap, fatal, as in the
+//!   C; `MSR_MISC_ENABLE` alone, which no answer of `cpuid` announces, is read with `rdmsr_safe`.
+//! - [`CycleCounter`] turns off the one counter it turned on, and leaves the others' fields as they
+//!   were (OPENBSD_BUGS 1546).
+
+use core::arch::asm;
+
+use super::copy::rdmsr_safe;
+use super::cpufunc::cpuid;
+use super::include::psl::{PSL_AC, PSL_C, PSL_D, PSL_I, PSL_NT, PSL_T};
+use super::include::segments::{GCODE_SEL, GUDATA_SEL, SEL_KPL, SEL_UPL, gsel};
+#[allow(clippy::wildcard_imports, reason = "a header of constants")]
+use super::include::specialreg::*;
+use crate::cpu::CpuCore;
+
+/// The registers this file reads.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(super) enum Msr {
+    ApicBase = MSR_APICBASE,
+    /// AMD's `MSR_PATCH_LEVEL` too: the same number.
+    BiosSign = MSR_BIOS_SIGN,
+    ArchCapabilities = MSR_ARCH_CAPABILITIES,
+    MiscEnable = MSR_MISC_ENABLE,
+    PerfFixedCtr1 = MSR_PERF_FIXED_CTR1,
+    PerfFixedCtrCtrl = MSR_PERF_FIXED_CTR_CTRL,
+    PerfGlobalCtrl = MSR_PERF_GLOBAL_CTRL,
+    DebugInterface = IA32_DEBUG_INTERFACE,
+    GsBase = MSR_GSBASE,
+    KernelGsBase = MSR_KERNELGSBASE,
+    FpCfg = MSR_FP_CFG,
+    DeCfg = MSR_DE_CFG,
+    BpCfg = MSR_BP_CFG,
+}
+
+/// `rdmsr(msr)`.
+pub(super) fn rdmsr(msr: Msr) -> u64 {
+    let (hi, lo): (u32, u32);
+    // SAFETY: the instruction is ring 0's, where the kernel runs, and it copies a register of this
+    // CPU into the two that the block declares: no memory, no stack, no flag. None of `Msr`'s
+    // changes by being read. One that this processor has not is a general protection fault, which
+    // the kernel's handler takes and does not come back from.
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") msr as u32,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+/// Everything this kernel writes in a model specific register.
+enum Put {
+    /// `%gs` names this CPU's core.
+    GsBase(&'static CpuCore),
+    /// The selectors that `syscall` and `sysret` load.
+    Star,
+    /// No `syscall` from compatibility mode: address 0, which no program can reach the kernel by.
+    NoCstar,
+    /// The flags that `syscall` clears.
+    Sfmask,
+    /// `%fs` based at 0: the kernel names nothing by it.
+    NoFsBase,
+    /// The base that `swapgs` puts in `%gs` for a program: 0 until it has one.
+    NoKernelGsBase,
+    /// 0 where the microcode's revision comes: `cpuid` puts it there.
+    BiosSign,
+    /// `rep movsb` and `rep stosb` by whole lines, given what the register has.
+    FastStrings(u64),
+    /// Silicon debug off, and the register locked, given what it has.
+    DebugLocked(u64),
+    /// Fixed counter 1 counting the kernel's cycles, or not.
+    FixedCounter1(bool),
+    /// The same counter, where all of them are let run.
+    GlobalCounter1(bool),
+    /// `lfence` waits for what is before it, given what the register has.
+    LfenceSerializes(u64),
+    /// What keeps one program's vector registers from another (Zenbleed), given the same.
+    Zenbleed(u64),
+    /// The operation cache's entries not mixed up (AMD-SB-7052), given the same.
+    OpCache(u64),
+    /// The floating point divider's state not kept (AMD-SB-7053), given the same.
+    Divider(u64),
+}
+
+impl Put {
+    /// The register and what it is to have.
+    fn value(&self) -> (u32, u64) {
+        let bit = |msr: Msr, field: u64, value: u64| (msr as u32, rdmsr(msr) & !field | value);
+        match *self {
+            Self::GsBase(core) => {
+                let base = core::ptr::from_ref(core).expose_provenance() as u64;
+                (MSR_GSBASE, base)
+            }
+            Self::Star => (
+                MSR_STAR,
+                u64::from(gsel(GCODE_SEL, SEL_KPL)) << 32
+                    | u64::from(gsel(GUDATA_SEL - 1, SEL_UPL)) << 48,
+            ),
+            Self::NoCstar => (MSR_CSTAR, 0),
+            Self::Sfmask => (MSR_SFMASK, PSL_NT | PSL_T | PSL_I | PSL_C | PSL_D | PSL_AC),
+            Self::NoFsBase => (MSR_FSBASE, 0),
+            Self::NoKernelGsBase => (MSR_KERNELGSBASE, 0),
+            Self::BiosSign => (MSR_BIOS_SIGN, 0),
+            Self::FastStrings(had) => (MSR_MISC_ENABLE, had | MISC_ENABLE_FAST_STRINGS),
+            Self::DebugLocked(had) => (
+                IA32_DEBUG_INTERFACE,
+                had & IA32_DEBUG_INTERFACE_MASK | IA32_DEBUG_INTERFACE_LOCK,
+            ),
+            Self::FixedCounter1(on) => {
+                let field = |v| msr_perf_fixed_ctr_fc(1, v);
+                let ring0 = if on { MSR_PERF_FIXED_CTR_FC_1 } else { 0 };
+                bit(
+                    Msr::PerfFixedCtrCtrl,
+                    field(MSR_PERF_FIXED_CTR_FC_MASK),
+                    field(ring0),
+                )
+            }
+            Self::GlobalCounter1(on) => bit(
+                Msr::PerfGlobalCtrl,
+                MSR_PERF_GLOBAL_CTR1_EN,
+                if on { MSR_PERF_GLOBAL_CTR1_EN } else { 0 },
+            ),
+            Self::LfenceSerializes(had) => (MSR_DE_CFG, had | DE_CFG_SERIALIZE_LFENCE),
+            Self::Zenbleed(had) => (MSR_DE_CFG, had | DE_CFG_SERIALIZE_9),
+            Self::OpCache(had) => (MSR_BP_CFG, had | BP_CFG_33),
+            Self::Divider(had) => (MSR_FP_CFG, had | FP_CFG_9),
+        }
+    }
+}
+
+/// `wrmsr`: `put` on this CPU.
+fn wrmsr(put: &Put) {
+    let (msr, value) = put.value();
+    // SAFETY: the instruction is ring 0's, where the kernel runs, and what it can do is what
+    // `Put::value` lists, which nothing outside this file adds to. `GsBase` changes what a `%gs:`
+    // access of this CPU names, and the only ones in the kernel are `super::cpu::current`'s and
+    // `vector.S`'s, which this value is for: `core` lives for ever, and its address is canonical, as
+    // every reference's is. No code of the kernel uses `%fs`, `syscall` or `swapgs` by the four
+    // others that name a place or a selector, and the selectors are the kernel's own table's. The
+    // rest change how fast, or how carefully, this processor does what it did: strings, `lfence`,
+    // its caches of decoded code, its divider, a counter that interrupts nobody (its interrupt bit
+    // is left as it was) and its debug pins. Memory accesses stay on their side: no `nomem`.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") value as u32,
+            in("edx") (value >> 32) as u32,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// `wrmsr(MSR_GSBASE, ci)`: `%gs` names `core` on this CPU from now on.
+pub(super) fn set_gsbase(core: &'static CpuCore) {
+    wrmsr(&Put::GsBase(core));
+}
+
+/// `cpu_init_msrs(ci)`: the registers of `syscall`, but the address it goes to, and the segments'
+/// bases. `%gs`'s is [`set_gsbase`]'s, which the CPU's record needed before this.
+pub fn cpu_init_msrs() {
+    for put in [
+        Put::Star,
+        Put::NoCstar,
+        Put::Sfmask,
+        Put::NoFsBase,
+        Put::NoKernelGsBase,
+    ] {
+        wrmsr(&put);
+    }
+}
+
+/// `rdmsr(MSR_PATCH_LEVEL)`: the microcode's revision, on AMD's processors.
+pub fn amd_patch_level() -> u32 {
+    rdmsr(Msr::BiosSign) as u32
+}
+
+/// The microcode's revision, on Intel's: `cpuid` leaves it in a register that was 0.
+pub fn intel_patch_level() -> u32 {
+    wrmsr(&Put::BiosSign);
+    let _ = cpuid(1, 0);
+    (rdmsr(Msr::BiosSign) >> 32) as u32
+}
+
+/// `rdmsr(MSR_ARCH_CAPABILITIES)`, which `cpuid` 7 announces.
+pub fn arch_capabilities() -> u64 {
+    rdmsr(Msr::ArchCapabilities)
+}
+
+/// `rdmsr(MSR_APICBASE)`: where the local APIC is, and how it is reached.
+pub fn apicbase() -> u64 {
+    rdmsr(Msr::ApicBase)
+}
+
+/// `rdmsr_safe(MSR_MISC_ENABLE)`: `None` on a processor that has none.
+pub fn misc_enable() -> Option<u64> {
+    rdmsr_safe(Msr::MiscEnable)
+}
+
+/// The fast string instructions on, where the firmware left them off and the processor lets them be
+/// (`cpu_fix_msrs`).
+pub fn enable_fast_strings() {
+    if let Some(had) = misc_enable()
+        && had & MISC_ENABLE_FAST_STRINGS == 0
+    {
+        wrmsr(&Put::FastStrings(had));
+    }
+}
+
+/// Silicon debug off and its register locked, on a processor that `cpuid` says has it
+/// (`cpu_fix_msrs`). Whether it stays on, because the register was locked with it so.
+pub fn silicon_debug_stays() -> bool {
+    let had = rdmsr(Msr::DebugInterface);
+    let on = had & IA32_DEBUG_INTERFACE_ENABLE != 0;
+    let locked = had & IA32_DEBUG_INTERFACE_LOCK != 0;
+    if on && !locked {
+        wrmsr(&Put::DebugLocked(had));
+    }
+    on && locked
+}
+
+/// Writes `put` of what `msr` has, where that has not `bit` yet: the register is not written for
+/// nothing.
+fn set_bit(msr: Msr, bit: u64, put: fn(u64) -> Put) {
+    let had = rdmsr(msr);
+    if had & bit == 0 {
+        wrmsr(&put(had));
+    }
+}
+
+/// `lfence` made serializing (`cpu_fix_msrs`): AMD's from family 10h on, 11h apart, and no
+/// hypervisor's.
+pub fn amd_serialize_lfence() {
+    set_bit(Msr::DeCfg, DE_CFG_SERIALIZE_LFENCE, Put::LfenceSerializes);
+}
+
+/// Zenbleed's bit and the operation cache's (`cpu_fix_msrs`): AMD's family 17h from model 31h on,
+/// and no hypervisor's.
+pub fn amd_fix_zen2() {
+    set_bit(Msr::DeCfg, DE_CFG_SERIALIZE_9, Put::Zenbleed);
+    set_bit(Msr::BpCfg, BP_CFG_33, Put::OpCache);
+}
+
+/// The floating point divider's bit (`cpu_fix_msrs`): AMD's family 17h up to model 2fh, and no
+/// hypervisor's.
+pub fn amd_fix_divider() {
+    set_bit(Msr::FpCfg, FP_CFG_9, Put::Divider);
+}
+
+/// Fixed counter 1, which counts this CPU's cycles, while it is ours (`cpu_freq_ctr`). It stops when
+/// this is dropped.
+pub struct CycleCounter(());
+
+impl CycleCounter {
+    /// Starts it, on a processor whose `cpuid` 0xa says it has it; `None` when somebody else has it
+    /// already, a hypervisor.
+    pub fn start() -> Option<Self> {
+        let used = msr_perf_fixed_ctr_fc(1, MSR_PERF_FIXED_CTR_FC_MASK);
+        if rdmsr(Msr::PerfFixedCtrCtrl) & used != 0 {
+            return None;
+        }
+        wrmsr(&Put::FixedCounter1(true));
+        wrmsr(&Put::GlobalCounter1(true));
+        Some(Self(()))
+    }
+
+    /// `rdmsr(MSR_PERF_FIXED_CTR1)`.
+    pub fn read(&self) -> u64 {
+        rdmsr(Msr::PerfFixedCtr1)
+    }
+}
+
+impl Drop for CycleCounter {
+    fn drop(&mut self) {
+        wrmsr(&Put::FixedCounter1(false));
+        wrmsr(&Put::GlobalCounter1(false));
+    }
+}
+/* </CODE> */

@@ -43,4 +43,5 @@ pub mod ioconf;
 #[cfg(target_arch = "x86_64")]
 pub mod mainbus;
 pub mod mem;
+pub mod specialreg;
 /* </CODE> */

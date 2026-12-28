@@ -49,9 +49,13 @@ pub mod qemu;
 // another machine adds its own beside them. amd64 has `start`'s counterpart to come (N10.4.15);
 // the others but the time stamp counter are arm64's hardware.
 
-// The time stamp counter: amd64's.
+// The time stamp counter, what the processor says of itself, its random numbers, its whole TLB and
+// its model specific registers, each by what it is touched for: amd64's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
-pub use crate::arch::current::cpufunc::rdtsc;
+pub use crate::arch::current::{
+    cpufunc::{Rng, cpuid, random, rdtsc, tlbflushg},
+    msr,
+};
 // The GICv3 CPU interface's registers (N7.2a3): arm64's, and the host's double.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]

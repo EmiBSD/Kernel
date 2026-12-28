@@ -319,3 +319,27 @@ copystr_return:
 	ret
 	lfence
 	.size	copystr_fault, . - copystr_fault
+
+	/* int rdmsr_safe(u_int msr, uint64_t *data) */
+	.globl	rdmsr_safe
+	.type	rdmsr_safe,@function
+	.p2align 4, 0x90
+rdmsr_safe:
+	movl	%edi,%ecx
+	.globl	rdmsr_safe_fault
+rdmsr_safe_fault:
+	rdmsr
+	salq	$32,%rdx
+	movl	%eax,%eax
+	orq	%rdx,%rax
+	movq	%rax,(%rsi)
+	xorl	%eax,%eax
+	ret
+	lfence
+
+	.globl	rdmsr_resume
+rdmsr_resume:
+	movl	$1,%eax
+	ret
+	lfence
+	.size	rdmsr_safe, . - rdmsr_safe
