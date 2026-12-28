@@ -44,6 +44,7 @@ pub mod audio_if;
 pub mod autoconf;
 pub mod bio;
 pub mod bus_dma;
+pub mod bus_dma_load;
 pub mod clock_subr;
 pub mod conf;
 pub mod cons;

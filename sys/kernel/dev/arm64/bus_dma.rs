@@ -137,32 +137,32 @@
 //!   `FdtBus` it holds) the generic load applies to each segment after the load, rather than
 //!   a table per bus level whose entries call each other.
 //! - The map's private per-segment members the device never sees (`_ds_vaddr`, the length
-//!   the sync walks) are an array the map owns ([`SyncSeg`], `M_DEVBUF`), made at every
+//!   the sync walks) are an array the map owns ([`crate::dev::bus_dma_load::SyncSeg`],
+//!   `M_DEVBUF`), made at every
 //!   create, whatever the tag: it is the C's one `malloc(mapsize, M_DEVBUF, ..)` of the map
 //!   (F4: `vmstat -m` counts one `devbuf` allocation per map, as the C, whoever loads it). A
 //!   coherent tag's sync never reads it. The segments the device is told are written straight into the
 //!   caller's array ([`crate::dev::bus_dma::MbufMap`]'s, [`crate::dev::bus_dma::XsMap`]'s), so
 //!   LZ's copy out of the tag's map is gone.
-//! - The C's in/out pointers of `_dmamap_load_buffer` (`segp`, `lastaddrp`, `first`, and the
-//!   bounce's `usedp`, `lastbouncep`) are one [`Cursor`] the loads carry across buffers.
-//!   LZ's `dmamap_add_chunk`, the coalescing both loads share, is [`BusDmaMap::add_chunk`],
-//!   beside the page and boundary cut [`BusDmaMap::chunk`] it also shared.
+//! - N10.4.10: the loads (`_dmamap_load_buffer`, the chain, the raw runs, the cut and the
+//!   coalescing) are `kernel::dev::bus_dma_load`'s, which amd64's tag uses too; what is
+//!   arm64's stays here: the tags, the translation and the sync.
 //! - `POSTREAD`'s barrier runs once before the walk rather than once per segment: the walk
 //!   makes no access the barrier orders, so one orders the same.
 
 use alloc::boxed::Box;
 
 use hal::dev::dma::{DmaBlock, DmaMemory, DmaReq, DmaSeg, DmaSync};
-use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArray, MBox};
+use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::sync::once::OnceStatic;
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
-use sysdefs::base::types::{Paddr, Vaddr};
+use sysdefs::base::types::Paddr;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::dev::arm64::fdt::FdtBusRef;
 use crate::dev::bus_dma::{Dir, DmaMap, DmaRef, DmaTag, MapReq, Owner};
+use crate::dev::bus_dma_load::{LoadMap, Refused};
 use crate::dev::device::M_DEVBUF;
 use crate::net::mbuf::Mbuf;
 use crate::vm::km;
@@ -220,100 +220,26 @@ impl BusDmaTag {
         self.coherent
     }
 
-    /// `_dmamap_create` without the bounce pages (F2): the map with its per-segment record,
-    /// the C's one `malloc(mapsize, M_DEVBUF, ..)` of the map and its `dm_segs` (F4: every
-    /// map charges `devbuf` one block, whatever the tag and whoever loads it); `ENOMEM`
-    /// without memory under `nowait`.
+    /// `_dmamap_create` without the bounce pages (F2): [`LoadMap`]'s one `devbuf` block (F4),
+    /// and the tag's translation; `ENOMEM` without memory under `nowait`.
     fn new_map(&self, req: &MapReq) -> Result<BusDmaMap, Errno> {
-        let flags = if req.nowait { M_NOWAIT } else { M_WAITOK };
-        let sync = MArray::new(M_DEVBUF, flags, req.nsegments, |_| SyncSeg::default())
-            .ok_or(Errno::ENOMEM)?;
         // `map->_dm_flags &= ~BUS_DMA_64BIT; /* XXX */`: arm64 never reads `req.dma64`.
+        let high = crate::vm::init::machine().dma_constraint.ucr_high;
         Ok(BusDmaMap {
-            size: req.size,
-            nsegments: req.nsegments,
-            maxsegsz: req.maxsegsz,
-            boundary: req.boundary,
+            loaded: LoadMap::new(req, high.as_usize() as u64, self.coherent)?,
             bus: self.bus.clone(),
-            high: crate::vm::init::machine()
-                .dma_constraint
-                .ucr_high
-                .as_usize() as u64,
-            coherent: self.coherent,
-            sync,
-            nsegs: 0,
-            mapsize: 0,
-            raw: false,
         })
     }
 }
 
-/// `bus_dma_segment_t`'s members only a sync reads: `_ds_vaddr` and the segment's length.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct SyncSeg {
-    /// `_ds_vaddr`: the CPU's address of the segment's first byte.
-    va: usize,
-    /// `ds_len`.
-    len: usize,
-}
-
-/// `struct bus_dmamap` of a [`BusDmaTag`]: the map's limits, what is loaded, and the CPU's
-/// side of each segment, which a sync on a tag that is not coherent walks. Its drop is
-/// `_dmamap_destroy`.
+/// `struct bus_dmamap` of a [`BusDmaTag`]: what every machine's map has, whose per-segment
+/// record of the CPU's side a sync on a tag that is not coherent walks, and the bus its
+/// segments are translated for. Its drop is `_dmamap_destroy`.
 struct BusDmaMap {
-    /// `_dm_size`: the largest load.
-    size: usize,
-    /// `_dm_segcnt`.
-    nsegments: usize,
-    /// `_dm_maxsegsz`.
-    maxsegsz: usize,
-    /// `_dm_boundary` (0: none).
-    boundary: usize,
+    /// The limits and what is loaded.
+    loaded: LoadMap,
     /// The tag's translation (`_cookie`'s bus), `None` for mainbus's.
     bus: Option<FdtBusRef>,
-    /// `dma_constraint.ucr_high` at the create: a frame above it would bounce.
-    high: u64,
-    /// The tag's `BUS_DMA_COHERENT`: a sync is the barrier alone, and buffers coalesce where
-    /// their frames follow, whatever their CPU addresses.
-    coherent: bool,
-    /// The CPU's side of each segment (`dm_segs[i]._ds_vaddr`, `ds_len`), `nsegments` long,
-    /// written at every buffer load as the C's; a raw load writes none (`_ds_vaddr` is the
-    /// caller's, 0 here).
-    sync: MArray<SyncSeg>,
-    /// `dm_nsegs`.
-    nsegs: usize,
-    /// `dm_mapsize`.
-    mapsize: usize,
-    /// The map holds a raw load ([`DmaMap::load_raw`]: no CPU address).
-    raw: bool,
-}
-
-/// A load's position across its buffers: `_dmamap_load_buffer`'s `*segp`, `*lastaddrp` and
-/// `first`.
-struct Cursor {
-    /// The segment being filled.
-    seg: usize,
-    /// The physical address after the last chunk.
-    lastaddr: u64,
-    /// No chunk loaded yet.
-    first: bool,
-}
-
-impl Cursor {
-    /// A load's start.
-    const fn new() -> Cursor {
-        Cursor {
-            seg: 0,
-            lastaddr: 0,
-            first: true,
-        }
-    }
-
-    /// The segments loaded: none when no chunk was (row 182), else up to the one being
-    /// filled.
-    fn count(&self) -> usize {
-        if self.first { 0 } else { self.seg + 1 }
-    }
 }
 
 /// `bus_dmamap_sync`'s cache operation for one set of operations (`_dmamap_sync_segment`'s
@@ -346,205 +272,44 @@ impl CacheOp {
 }
 
 impl BusDmaMap {
-    /// "Make sure that on error condition we return no valid mappings": the map emptied at
-    /// the start of every load, and by `_dmamap_unload`.
-    fn empty(&mut self) {
-        self.nsegs = 0;
-        self.mapsize = 0;
-        self.raw = false;
-    }
-
-    /// The chunk that starts `pgoff` bytes into a page at frame address `pa`: to the end of
-    /// the page and at most `left`, then clipped at the map's boundary ("make sure we don't
-    /// cross any boundaries").
-    fn chunk(&self, pgoff: usize, pa: u64, left: usize) -> usize {
-        let sgsize = (PAGE_SIZE - pgoff).min(left);
-        let boundary = self.boundary as u64;
-        if boundary == 0 {
-            return sgsize;
-        }
-        let room = (pa.wrapping_add(boundary) & !(boundary - 1)).wrapping_sub(pa);
-        if (sgsize as u64) > room {
-            room as usize
-        } else {
-            sgsize
-        }
-    }
-
-    /// `dmamap_add_chunk` (LZ's helper of both loads): `sgsize` bytes at frame `pa` into the
-    /// segments from `c`'s position, coalesced with the segment being filled when they follow
-    /// it in memory, fit in `maxsegsz` and its boundary window, and `contiguous` (the CPU's
-    /// side follows too, or the tag is coherent); else a new segment, with `va` recorded for
-    /// the sync when there is one. `false` when a new segment was needed and none is left.
-    fn add_chunk(
-        &mut self,
-        segs: &mut [DmaSeg],
-        c: &mut Cursor,
-        pa: u64,
-        sgsize: usize,
-        va: Option<usize>,
-        contiguous: bool,
-    ) -> bool {
-        let n = c.seg;
-        let bmask = !(self.boundary as u64).wrapping_sub(1);
-        let coalesce = !c.first
-            && contiguous
-            && pa == c.lastaddr
-            && segs[n].len + sgsize <= self.maxsegsz
-            && (self.boundary == 0 || segs[n].addr & bmask == pa & bmask);
-        if coalesce {
-            segs[n].len += sgsize;
-            if va.is_some() {
-                self.sync[n].len += sgsize;
-            }
-        } else {
-            let next = if c.first { n } else { n + 1 };
-            if next >= self.nsegments.min(segs.len()) {
-                return false;
-            }
-            segs[next] = DmaSeg {
-                addr: pa,
-                len: sgsize,
-            };
-            if let Some(va) = va {
-                self.sync[next] = SyncSeg { va, len: sgsize };
-            }
-            c.seg = next;
-            c.first = false;
-        }
-        c.lastaddr = pa.wrapping_add(sgsize as u64);
-        true
-    }
-
-    /// `_dmamap_load_buffer`: `len` bytes of kernel memory at `va` added to the segments
-    /// `segs` from `c`'s position; `EFBIG` when they do not fit in the map's segments.
-    fn load_buffer(
-        &mut self,
-        va: usize,
-        len: usize,
-        c: &mut Cursor,
-        segs: &mut [DmaSeg],
-    ) -> Result<(), Errno> {
-        let mut vaddr = va;
-        let mut left = len;
-        while left > 0 {
-            // Get the physical address for this chunk.
-            let Some(pa) = frame(vaddr) else {
-                kpanic(format_args!(
-                    "_dmapmap_load_buffer: pmap_extract(pmap_kernel, {vaddr:#x}) failed!"
-                ));
-            };
-            if pa > self.high {
-                return Err(unported!("bus_dma: bounce"));
-            }
-            let sgsize = self.chunk(vaddr & PAGE_MASK, pa, left);
-            // On a tag that is not coherent the sync walks the CPU's addresses: a chunk joins
-            // a segment only where they follow too (`_ds_vaddr + ds_len == vaddr`).
-            let contiguous =
-                c.first || self.coherent || self.sync[c.seg].va + self.sync[c.seg].len == vaddr;
-            if !self.add_chunk(segs, c, pa, sgsize, Some(vaddr), contiguous) {
-                break;
-            }
-            vaddr += sgsize;
-            left -= sgsize;
-        }
-        // Did we fit?
-        if left != 0 {
-            return Err(Errno::EFBIG);
-        }
-        Ok(())
-    }
-
-    /// The end of a load that fitted: `dm_nsegs` and `dm_mapsize` set, then each segment's
-    /// CPU address made the device's through the bus's `dma-ranges` (rows 464, 466). The
-    /// count is the answer.
-    fn finish(&mut self, n: usize, mapsize: usize, segs: &mut [DmaSeg]) -> usize {
+    /// What a load answers: each of its `n` segments' CPU address made the device's through the
+    /// bus's `dma-ranges` (rows 464, 466), after the whole load; the bounce's visible gap for
+    /// memory above the limit.
+    fn answer(&self, n: Result<usize, Refused>, segs: &mut [DmaSeg]) -> Result<usize, Errno> {
+        let n = match n {
+            Ok(n) => n,
+            Err(Refused::High) => return Err(unported!("bus_dma: bounce")),
+            Err(Refused::Error(e)) => return Err(e),
+        };
         if let Some(bus) = &self.bus {
             for s in &mut segs[..n] {
                 s.addr = bus.dma_addr(s.addr, s.len as u64);
             }
         }
-        self.nsegs = n;
-        self.mapsize = if n == 0 { 0 } else { mapsize };
-        n
+        Ok(n)
     }
 
-    /// `_dmamap_load_mbuf`'s body: the chain's non-empty buffers, in order.
+    /// `_dmamap_load_mbuf` ([`LoadMap::load_chain`]).
     fn load_chain(&mut self, m: &Mbuf, segs: &mut [DmaSeg]) -> Result<usize, Errno> {
-        self.empty();
-        let len = usize::try_from(m.m_pkthdr().len.get()).unwrap_or(usize::MAX);
-        if len > self.size {
-            return Err(Errno::EINVAL);
-        }
-        let mut c = Cursor::new();
-        let mut cur = Some(m);
-        while let Some(b) = cur {
-            let data = b.data();
-            if !data.is_empty() {
-                self.load_buffer(data.as_ptr().addr(), data.len(), &mut c, segs)?;
-            }
-            cur = b.m_next().get();
-        }
-        Ok(self.finish(c.count(), len, segs))
+        let n = self.loaded.load_chain(m, segs);
+        self.answer(n, segs)
     }
 
-    /// `_dmamap_load`'s body: `len` bytes of kernel memory at `addr`.
+    /// `_dmamap_load` ([`LoadMap::load_kva`]).
     fn load_kva(&mut self, addr: usize, len: usize, segs: &mut [DmaSeg]) -> Result<usize, Errno> {
-        self.empty();
-        if len > self.size {
-            return Err(Errno::EINVAL);
-        }
-        let mut c = Cursor::new();
-        self.load_buffer(addr, len, &mut c, segs)?;
-        Ok(self.finish(c.count(), len, segs))
+        let n = self.loaded.load_kva(addr, len, segs);
+        self.answer(n, segs)
     }
 
-    /// `_dmamap_load_raw` without `_ds_vaddr` (the trait's contract): the first `size` bytes
-    /// of the physical runs `raw`, cut at pages and the boundary; `EINVAL` for more runs than
-    /// segments, more bytes than the map, or out of segments.
+    /// `_dmamap_load_raw` ([`LoadMap::load_runs`]).
     fn load_runs(
         &mut self,
         raw: &[DmaSeg],
         size: usize,
         segs: &mut [DmaSeg],
     ) -> Result<usize, Errno> {
-        self.empty();
-        if raw.len() > self.nsegments || size > self.size {
-            return Err(Errno::EINVAL);
-        }
-        let coherent = self.coherent;
-        let mut left = size;
-        let mut c = Cursor::new();
-        for run in raw {
-            if left == 0 {
-                break;
-            }
-            let mut paddr = run.addr;
-            let mut plen = run.len.min(left);
-            // An empty run adds nothing (row 470).
-            if plen == 0 {
-                continue;
-            }
-            if paddr.wrapping_add(plen as u64 - 1) > self.high {
-                return Err(unported!("bus_dma: bounce"));
-            }
-            // The C's `_ds_vaddr` of a run is the caller's (0 here), so a segment started in
-            // this run is the only one its chunks are virtually contiguous with.
-            let mut in_run = false;
-            while plen > 0 {
-                let sgsize = self.chunk(paddr as usize & PAGE_MASK, paddr, plen);
-                if !self.add_chunk(segs, &mut c, paddr, sgsize, None, coherent || in_run) {
-                    return Err(Errno::EINVAL);
-                }
-                in_run = true;
-                paddr = paddr.wrapping_add(sgsize as u64);
-                plen -= sgsize;
-                left -= sgsize;
-            }
-        }
-        let n = self.finish(c.count(), size, segs);
-        self.raw = true;
-        Ok(n)
+        let n = self.loaded.load_runs(raw, size, segs);
+        self.answer(n, segs)
     }
 }
 
@@ -571,15 +336,6 @@ pub fn bus_dma_init() {
     }
     // NKSTAT > 0: kstat_create("mainbus0", 0, "dma", ..) with bus_dma_kstat_copy.
     let _ = unported!("bus_dma_init: the mainbus0 dma kstat (subr_kstat.c)");
-}
-
-/// `pmap_extract(pmap_kernel(), va)`: the frame a load's chunk starts in.
-fn frame(va: usize) -> Option<u64> {
-    #[cfg(test)]
-    if let Some(f) = FRAME.with(core::cell::Cell::get) {
-        return f(va);
-    }
-    km::kernel_frame(Vaddr::new(va)).map(|pa| pa.as_usize() as u64)
 }
 
 /// `membar_sync()`: the barrier of a coherent sync and of a `POSTREAD`.
@@ -687,14 +443,14 @@ impl DmaMap for BusDmaMap {
 
     /// `_dmamap_unload`: no resources to free, the map marked empty.
     fn unload(&mut self) {
-        self.empty();
+        self.loaded.empty();
     }
 
     /// `_dmamap_sync`: a coherent tag's map, or a raw load, the barrier alone; else the walk
     /// of the segments over `[off, off + len)` with the operation's cache maintenance, and
     /// `panic(9)` when the range runs past the loaded segments.
     fn sync(&self, off: usize, len: usize, ops: DmaSync) {
-        if self.coherent || self.raw {
+        if self.loaded.is_coherent() || self.loaded.is_raw() {
             membar_sync();
             return;
         }
@@ -702,7 +458,7 @@ impl DmaMap for BusDmaMap {
         let mut fenced = false;
         let mut addr = off;
         let mut size = len;
-        for s in &self.sync[..self.nsegs] {
+        for s in self.loaded.sync_segs() {
             if size == 0 {
                 break;
             }
@@ -744,10 +500,6 @@ impl DmaMap for BusDmaMap {
 
 #[cfg(test)]
 std::thread_local! {
-    /// A test's `pmap_extract` (none: the kernel pmap's): non-contiguous frames on the host,
-    /// whose direct map answers every address as its own frame.
-    static FRAME: core::cell::Cell<Option<fn(usize) -> Option<u64>>> =
-        const { core::cell::Cell::new(None) };
     /// The barriers this thread's syncs ran.
     static BARRIERS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
@@ -756,8 +508,7 @@ std::thread_local! {
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
-    // Host tests of the kernel's tag: `_dmamap_load_buffer`'s rules over frames a test chooses
-    // (`FRAME`), the chain and the raw load, the sync's operations read from `km`'s records and
+    // Host tests of the kernel's tag (the loads' arithmetic is `bus_dma_load`'s): the sync's operations read from `km`'s records and
     // the barrier count, the ran-off-map panic, the bounce stub, the translating tag over a tree
     // with `dma-ranges` (row 464), its coherent twin and its memory's translate and restore.
 
@@ -767,12 +518,15 @@ mod tests {
     use super::*;
     use crate::dev::arm64::fdt::FdtBus;
     use crate::dev::bus_dma::MbufMap;
+    use crate::dev::bus_dma_load::FRAME;
     use crate::dev::ofw::fdt::OF_finddevice;
     use crate::dev::ofw::fdt::testfdt::{FdtBuilder, TreeGuard, install};
+    use crate::net::mbuf::m_clget_hdr;
     use crate::net::mbuf::tests::setup;
-    use crate::net::mbuf::{MChainBuilder, m_clget_hdr, m_get};
     use crate::testutil;
-    use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES, MT_DATA};
+    use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
+    use sysdefs::base::types::Vaddr;
+    use sysdefs::net::mbuf::{M_DONTWAIT, MCLBYTES};
 
     /// The virtual pages the tests load (never dereferenced: a load reads addresses only).
     const VA: usize = 0x10_0000;
@@ -840,150 +594,6 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_load_follows_the_cs_rules() {
-        scrambled();
-        let big = 1 << 20;
-        // (offset, length, maxsegsz, boundary, nsegments) -> segments or the error.
-        type Want = Result<Vec<DmaSeg>, Errno>;
-        let cases: [(usize, usize, usize, usize, usize, Want); 10] = [
-            // One page.
-            (0, P, big, 0, 4, Ok(std::vec![seg(0x8000_0000, P)])),
-            // Two contiguous pages coalesce.
-            (0, 2 * P, big, 0, 4, Ok(std::vec![seg(0x8000_0000, 2 * P)])),
-            // ... but not past maxsegsz.
-            (
-                0,
-                2 * P,
-                P,
-                0,
-                4,
-                Ok(std::vec![seg(0x8000_0000, P), seg(0x8000_1000, P)]),
-            ),
-            // ... nor across a boundary.
-            (
-                0,
-                2 * P,
-                big,
-                P,
-                4,
-                Ok(std::vec![seg(0x8000_0000, P), seg(0x8000_1000, P)]),
-            ),
-            // A chunk is clipped at the boundary inside a page.
-            (
-                0x800,
-                P,
-                big,
-                0x1000,
-                4,
-                Ok(std::vec![seg(0x8000_0800, 0x800), seg(0x8000_1000, 0x800)]),
-            ),
-            // A boundary smaller than a page clips inside it, and the chunks on either side
-            // of each boundary line never coalesce (the C's `bmask` test).
-            (
-                0x200,
-                0x800,
-                big,
-                0x400,
-                4,
-                Ok(std::vec![
-                    seg(0x8000_0200, 0x200),
-                    seg(0x8000_0400, 0x400),
-                    seg(0x8000_0800, 0x200)
-                ]),
-            ),
-            // From offset 100: pages 0 and 1 in one segment, page 2's frame in another.
-            (
-                100,
-                2 * P,
-                big,
-                0,
-                4,
-                Ok(std::vec![
-                    seg(0x8000_0064, 2 * P - 100),
-                    seg(0x9000_0000, 100)
-                ]),
-            ),
-            // Out of segments: EFBIG.
-            (100, 2 * P, P, 0, 2, Err(Errno::EFBIG)),
-            // Past the map's size: EINVAL.
-            (0, 4 * P + 1, big, 0, 8, Err(Errno::EINVAL)),
-            // Nothing: no segment (row 182).
-            (0, 0, big, 0, 4, Ok(Vec::new())),
-        ];
-        for coherent in [false, true] {
-            for (i, (off, len, maxsegsz, boundary, nsegs, want)) in cases.iter().enumerate() {
-                let mut m = map(coherent, &req(4 * P, *nsegs, *maxsegsz, *boundary));
-                let mut segs = [DmaSeg::default(); 8];
-                let got = m
-                    .load_kva(VA + off, *len, &mut segs)
-                    .map(|n| segs[..n].to_vec());
-                assert_eq!(&got, want, "case {i}, coherent {coherent}");
-                match want {
-                    Ok(v) => {
-                        assert_eq!(m.nsegs, v.len(), "case {i}");
-                        assert_eq!(m.mapsize, if v.is_empty() { 0 } else { *len });
-                    }
-                    Err(_) => assert_eq!((m.nsegs, m.mapsize), (0, 0), "case {i}: emptied"),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn buffers_contiguous_in_memory_only_coalesce_on_a_coherent_tag() {
-        // Page 1 then page 8: one run of frames, two runs of addresses. A sync walks the
-        // CPU's addresses, so a tag that is not coherent keeps them apart (`_ds_vaddr`).
-        scrambled();
-        for (coherent, want) in [(true, 1), (false, 2)] {
-            let mut m = map(coherent, &req(4 * P, 4, 1 << 20, 0));
-            let mut segs = [DmaSeg::default(); 4];
-            let mut c = Cursor::new();
-            assert_eq!(m.load_buffer(VA + P, P, &mut c, &mut segs), Ok(()));
-            assert_eq!(m.load_buffer(VA + 8 * P, P, &mut c, &mut segs), Ok(()));
-            assert_eq!(c.count(), want, "coherent {coherent}");
-            assert_eq!(segs[0].addr, 0x8000_1000);
-        }
-    }
-
-    #[test]
-    fn a_chain_loads_its_non_empty_buffers() {
-        // The host's frames are its addresses: a cluster's bytes are one run.
-        let _g = setup();
-        FRAME.with(|f| f.set(None));
-        let m = m_clget_hdr(M_DONTWAIT, MCLBYTES as u32).unwrap_or_else(|| std::panic!("mbuf"));
-        m.m_len().set(1000);
-        m.m_pkthdr().len.set(1010);
-        let empty = m_get(M_DONTWAIT, MT_DATA).unwrap_or_else(|| std::panic!("mbuf"));
-        empty.m_len().set(0);
-        let tail = m_get(M_DONTWAIT, MT_DATA).unwrap_or_else(|| std::panic!("mbuf"));
-        tail.m_len().set(10);
-        let (head_at, tail_at) = (m.data().as_ptr().addr(), tail.data().as_ptr().addr());
-        let mut chain = MChainBuilder::new();
-        chain.push(m);
-        chain.push(empty);
-        chain.push(tail);
-        let m = chain.into_head().unwrap_or_else(|| std::panic!("no chain"));
-        let mut map = map(false, &req(MCLBYTES, 4, MCLBYTES, 0));
-        let mut segs = [DmaSeg::default(); 4];
-        let n = map
-            .load_chain(&m, &mut segs)
-            .unwrap_or_else(|e| std::panic!("load: {e:?}"));
-        let total: usize = segs[..n].iter().map(|s| s.len).sum();
-        assert_eq!(total, 1010);
-        assert_eq!(segs[0].addr, head_at as u64);
-        assert_eq!(
-            segs[n - 1].addr + segs[n - 1].len as u64,
-            (tail_at + 10) as u64
-        );
-        assert_eq!(map.mapsize, 1010);
-        // Longer than the map: EINVAL, the map empty.
-        let mut small = self::map(false, &req(1000, 4, MCLBYTES, 0));
-        assert_eq!(small.load_chain(&m, &mut segs), Err(Errno::EINVAL));
-        assert_eq!(small.nsegs, 0);
-        free(m);
-    }
-
-    #[test]
     fn every_map_charges_devbuf_one_block_as_the_c() {
         // F4: the C's `_dmamap_create` is one `malloc(mapsize, M_DEVBUF, ..)` whatever the
         // tag (`bus_dma.c:177`); a raw-only map whose caller keeps its segments on the stack
@@ -1038,42 +648,21 @@ mod tests {
     }
 
     #[test]
-    fn the_raw_load_refuses_and_cuts_as_the_c() {
+    fn a_raw_map_s_sync_is_the_barrier_alone() {
+        // It has no CPU address.
         testutil::install();
-        let r = req(8 * P, 2, 1 << 20, 0);
+        let mut m = map(false, &req(8 * P, 2, 1 << 20, 0));
         let mut segs = [DmaSeg::default(); 4];
-        // More runs than segments, more bytes than the map: EINVAL.
-        let mut m = map(false, &r);
-        let three = [seg(0x1000, 1), seg(0x3000, 1), seg(0x5000, 1)];
-        assert_eq!(m.load_runs(&three, 3, &mut segs), Err(Errno::EINVAL));
         assert_eq!(
-            m.load_runs(&[seg(0x1000, 9 * P)], 9 * P, &mut segs),
-            Err(Errno::EINVAL)
+            m.load_runs(&[seg(0x4000_0000, 2 * P)], 2 * P, &mut segs),
+            Ok(1)
         );
-        // Out of segments: EINVAL (the C's), the map empty and not raw.
-        let split = [seg(0x1000, 3 * P)];
-        let mut m1 = map(false, &req(8 * P, 1, P, 0));
-        assert_eq!(m1.load_runs(&split, 3 * P, &mut segs), Err(Errno::EINVAL));
-        assert_eq!((m1.nsegs, m1.raw), (0, false));
-        // An empty run at address 0 adds nothing (row 470); `size` bounds the last run.
-        let n = m
-            .load_runs(&[seg(0, 0), seg(0x4000_0800, 2 * P)], P, &mut segs)
-            .unwrap_or_else(|e| std::panic!("raw: {e:?}"));
-        assert_eq!(&segs[..n], &[seg(0x4000_0800, P)]);
-        assert!(m.raw);
-        // Two contiguous runs: one segment on a coherent tag, two on the other.
-        let runs = [seg(0x4000_0000, P), seg(0x4000_1000, P)];
-        let mut c = map(true, &r);
-        assert_eq!(c.load_runs(&runs, 2 * P, &mut segs), Ok(1));
-        assert_eq!(segs[0], seg(0x4000_0000, 2 * P));
-        assert_eq!(m.load_runs(&runs, 2 * P, &mut segs), Ok(2));
-        // A raw map's sync is the barrier alone: it has no CPU address.
         records();
         m.sync(0, 2 * P, DmaSync::PREREAD | DmaSync::PREWRITE);
         assert_eq!(records(), (1, Vec::new(), Vec::new()));
         // An unload ends the raw load.
         m.unload();
-        assert_eq!((m.nsegs, m.mapsize, m.raw), (0, 0, false));
+        assert!(!m.loaded.is_raw() && m.loaded.sync_segs().is_empty());
     }
 
     #[test]
@@ -1130,11 +719,12 @@ mod tests {
     fn memory_above_the_constraint_is_the_bounce_s_visible_gap() {
         scrambled();
         let mut m = map(false, &req(4 * P, 4, 1 << 20, 0));
-        m.high = 0x8000_0fff;
+        m.loaded = LoadMap::new(&req(4 * P, 4, 1 << 20, 0), 0x8000_0fff, false)
+            .unwrap_or_else(|e| std::panic!("create: {e:?}"));
         let mut segs = [DmaSeg::default(); 4];
         assert_eq!(m.load_kva(VA, P, &mut segs), Ok(1));
         assert_eq!(m.load_kva(VA, 2 * P, &mut segs), Err(Errno::ENOSYS));
-        assert_eq!(m.nsegs, 0);
+        assert!(m.loaded.sync_segs().is_empty());
         assert_eq!(
             m.load_runs(&[seg(0x8000_0800, P)], P, &mut segs),
             Err(Errno::ENOSYS)

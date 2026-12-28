@@ -44899,6 +44899,13 @@ kind = "dropped"
 reason = "the bounce pages' slot: the kernel's arm64 tag has no bounce buffers (not ported, N7.11c's F2), so no map holds pages; amd64's legacy contract keeps its own under machine_x86 until N10"
 
 [[module]]
+rust = "sys/kernel/dev/bus_dma_load.rs"
+crate = "kernel"
+lz = ["sys/arch/arm64/arm64/bus_dma.rs", "sys/arch/amd64/amd64/bus_dma.rs"]
+status = "redesigned"
+notes = "N10.4.10: the loads of a map, one for every machine (LoadMap), moved from sys/kernel/dev/arm64/bus_dma.rs, whose rows say where each item went; a machine's tag keeps its limit, its translation and its sync"
+
+[[module]]
 rust = "sys/kernel/dev/autoconf.rs"
 crate = "kernel"
 lz = ["sys/kern/subr_autoconf.rs", "sys/arch/arm64/arm64/autoconf.rs"]
@@ -46717,7 +46724,7 @@ rust = "sys/kernel/dev/arm64/bus_dma.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/bus_dma.rs"]
 status = "redesigned"
-notes = "N7.11c: arm64's bus_dma(9) map half in the kernel, the tag every FDT node's fa_dmat starts from: BusDmaTag (mainbus's two statics, MAINBUS_DMA_TAG and its coherent copy, and simplebus's translating tag for a bus whose chain has dma-ranges, leaked, with its coherent twin made once), its maps BusDmaMap (the segments written straight into the caller's array, the CPU's side an MArray of SyncSeg in M_DEVBUF made at every create, the map's one devbuf block: F4, the caller's segments M_TEMP), the loads (_dmamap_load_buffer's rules, the chain, the raw runs without _ds_vaddr), the sync (the barrier alone for a coherent tag or a raw map, else the C's walk; POSTREAD is dc civac, F1, row 463), each segment translated once after the load through FdtBus::dma_addr (rows 464, 466); bus_dma_init; the bounce not ported, a visible unported! (F2)"
+notes = "N10.4.10: the loads are sys/kernel/dev/bus_dma_load.rs, which amd64 uses too; N7.11c: arm64's bus_dma(9) map half in the kernel, the tag every FDT node's fa_dmat starts from: BusDmaTag (mainbus's two statics, MAINBUS_DMA_TAG and its coherent copy, and simplebus's translating tag for a bus whose chain has dma-ranges, leaked, with its coherent twin made once), its maps BusDmaMap (the segments written straight into the caller's array, the CPU's side an MArray of SyncSeg in M_DEVBUF made at every create, the map's one devbuf block: F4, the caller's segments M_TEMP), the loads (_dmamap_load_buffer's rules, the chain, the raw runs without _ds_vaddr), the sync (the barrier alone for a coherent tag or a raw map, else the C's walk; POSTREAD is dc civac, F1, row 463), each segment translated once after the load through FdtBus::dma_addr (rows 464, 466); bus_dma_init; the bounce not ported, a visible unported! (F2)"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::NO_VA"
@@ -46750,7 +46757,7 @@ reason = "the bytes of LZ's map record with its trailing segments; the map is a 
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_create"
-native = ["BusDmaTag::new_map", "BusDmaTag::map_create"]
+native = ["BusDmaTag::new_map", "BusDmaTag::map_create", "sys/kernel/dev/bus_dma_load.rs::LoadMap::new"]
 kind = "split"
 
 [[module.fn]]
@@ -46761,12 +46768,12 @@ reason = "the map is a Box<dyn DmaMap> whose drop frees it and its MArray of Syn
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load"
-native = ["BusDmaMap::load_kva"]
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::load_kva"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_mbuf"
-native = ["BusDmaMap::load_chain"]
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::load_chain"]
 kind = "renamed"
 
 [[module.fn]]
@@ -46777,17 +46784,17 @@ reason = "no kernel caller loads a uio yet (kernel::dev::bus_dma's doc: load_uio
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::dmamap_add_chunk"
-native = ["BusDmaMap::add_chunk", "BusDmaMap::chunk"]
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::add_chunk", "sys/kernel/dev/bus_dma_load.rs::LoadMap::chunk"]
 kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_raw"
-native = ["BusDmaMap::load_runs"]
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::load_runs"]
 kind = "renamed"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_unload"
-native = ["BusDmaMap::unload", "BusDmaMap::empty"]
+native = ["BusDmaMap::unload", "sys/kernel/dev/bus_dma_load.rs::LoadMap::empty"]
 kind = "split"
 
 [[module.fn]]
@@ -46808,7 +46815,7 @@ reason = "no kernel caller maps DMA memory into a process yet (kernel::dev::bus_
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/bus_dma.rs::_dmamap_load_buffer"
-native = ["BusDmaMap::load_buffer", "Cursor"]
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::load_buffer", "sys/kernel/dev/bus_dma_load.rs::Cursor"]
 kind = "split"
 
 [[module]]
