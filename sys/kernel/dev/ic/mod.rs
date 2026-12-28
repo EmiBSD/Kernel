@@ -25,8 +25,9 @@
 //! ahci(4) (`ahci`, with `ahcivar` and its port multiplier support `ahci_pmp`) and its
 //! registers (`ahcireg`) since N7.7b; its attachment is `kernel::dev::pci::ahci_pci`.
 //! com(4)'s console half (`com`) and its registers (`comreg`) since N10.4.1: amd64's, whose
-//! ports they are, and the host tests'; so are the i8253's registers (`i8253reg`), N10.4.5's, whose
-//! user is amd64's `clock`. pluart(4) is arm64's: its attachments are.
+//! ports they are, and the host tests'; so are the i8253's registers (`i8253reg`), N10.4.5's, and
+//! the mc146818's (`mc146818reg`), N10.4.8's: amd64's `clock` and `rtc` have them. pluart(4) is
+//! arm64's: its attachments are.
 
 pub mod ahci;
 pub mod ahci_pmp;
@@ -38,6 +39,8 @@ pub mod com;
 pub mod comreg;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod i8253reg;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod mc146818reg;
 pub mod mpi;
 pub mod mpireg;
 pub mod nvme;

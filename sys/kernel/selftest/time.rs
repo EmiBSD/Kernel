@@ -18,7 +18,8 @@
 
 /* <CODE> */
 //! The clock's checks of the boot's self-tests: `hz` ticks and a timeout on the boot CPU
-//! (`selftest=clock`), and every CPU's own clock interrupt.
+//! (`selftest=clock`), and every CPU's own clock interrupt; amd64's clocks against each other, and the
+//! date that its battery keeps.
 //!
 //! LZ: sys/kern/selftest.rs@e8249449d905
 //!
@@ -97,6 +98,85 @@ pub fn clock_check() {
         printf(format_args!(
             "selftest: clock FAILED: {hz} ticks in {elapsed_ms} ms (hz={hz}), timeout fired: {fired}\n"
         ));
+    }
+}
+
+/// Prints which time counter the machine chose, which must be the best of those it has, and waits 20 ms
+/// by the clock of `delay(9)` and by the i8254: both clocks of ACPI must have seen as much go by. A wait
+/// may be long on a loaded host, never short but for the hundredth that the measurement of a clock may
+/// be off. Then the date of the battery clock, which the host's gives.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub fn clocks_agree() {
+    use crate::dev::acpi::acpihpet::HPET_TIMECOUNTER;
+    use crate::dev::acpi::acpitimer::ACPI_TIMECOUNTER;
+    use crate::dev::clock_subr::{ClockYmdhms, clock_secs_to_ymdhms};
+    use crate::dev::machine::clock::i8254_delay;
+    use crate::time::clock::delay;
+    use crate::time::tc::{TcEntry, tc_best, tc_choice, timecounter};
+
+    const USECS: u32 = 20_000;
+    // Before the shorter of them goes round.
+    const BOUND: u64 = 4_000_000;
+
+    let tc = timecounter();
+    printf(format_args!(
+        "selftest: time counter {} of {} Hz, quality {}\n",
+        tc.name(),
+        tc.frequency(),
+        tc.quality()
+    ));
+    let rank = |tc: &TcEntry| (tc.quality(), tc.frequency());
+    let mut choice = [0; 128];
+    let n = tc_choice(&mut choice);
+    printf(format_args!(
+        "selftest: best time counter {}: {}\n",
+        if rank(tc) == rank(tc_best()) {
+            "ok"
+        } else {
+            "FAILED"
+        },
+        core::str::from_utf8(&choice[..n]).unwrap_or_default()
+    ));
+    let waits = [("delay(9)", delay as fn(u32)), ("i8254", i8254_delay)];
+    for (what, wait) in waits {
+        for by in [&ACPI_TIMECOUNTER, &HPET_TIMECOUNTER] {
+            let hz = by.frequency();
+            if hz == 0 {
+                printf(format_args!(
+                    "selftest: a clock of ACPI is missing FAILED\n"
+                ));
+                continue;
+            }
+            let start = by.get_timecount();
+            wait(USECS);
+            let gone = by.get_timecount().wrapping_sub(start) & by.counter_mask();
+            let usecs = u64::from(gone) * 1_000_000 / hz;
+            let ok = (u64::from(USECS - USECS / 100)..BOUND).contains(&usecs);
+            printf(format_args!(
+                "selftest: {what}: {USECS} us are {usecs} us by {} {}\n",
+                by.name(),
+                if ok { "ok" } else { "FAILED" }
+            ));
+        }
+    }
+
+    // 2026-12-01, and twenty years later.
+    match crate::dev::machine::rtc::now() {
+        Ok(secs) if (1_796_083_200..2_427_235_200).contains(&secs) => {
+            let ClockYmdhms {
+                dt_year: y,
+                dt_mon: mo,
+                dt_day: d,
+                dt_hour: h,
+                dt_min: mi,
+                dt_sec: s,
+                ..
+            } = clock_secs_to_ymdhms(secs);
+            printf(format_args!(
+                "selftest: battery clock ok: {y}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}\n"
+            ));
+        }
+        other => printf(format_args!("selftest: battery clock FAILED: {other:?}\n")),
     }
 }
 

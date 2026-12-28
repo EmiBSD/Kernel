@@ -235,7 +235,8 @@ use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::intr::{IPL_BIO, IPL_WAKEUP, splhigh, splraise};
 use hal::cpu::{intr_disable, ncpus};
-use hal::dev::mmio::{DevCache, Mmio, Untyped};
+use hal::dev::mmio::{DevCache, Mmio, RegBlock, Untyped};
+use hal::dev::regs::BusRegs;
 use hal::ds::list::{List, ListEntry};
 use hal::ds::owned::OwnedSlist;
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
@@ -306,6 +307,8 @@ use crate::dev::pci::pcireg::{
 };
 use crate::dev::pci::pcivar::{PciArgs, PciBusArgs, PciChipset, Pcireg, Pcitag};
 use crate::dev::pci::ppbreg::{PPB_REG_BUSINFO, ppb_businfo_secondary};
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::dev::pio;
 use crate::proc::ProcGlue;
 use crate::proc::thread;
 use crate::sched::sched_peg_curproc;
@@ -1766,12 +1769,12 @@ pub fn acpi_unmap(m: Mmio<Untyped>) {
 
 /// `acpi_bus_space_map(t, addr, size, flags, &bsh)`: `bus_space_map` of acpi0's memory
 /// space, `size` bytes at `addr`, as device memory.
-pub fn acpi_bus_space_map(addr: u64, size: usize) -> Result<Mmio<Untyped>, Errno> {
+pub fn acpi_bus_space_map<R: RegBlock>(addr: u64, size: usize) -> Result<Mmio<R>, Errno> {
     if !acpi_pa_ok(addr, size) {
         return Err(Errno::EINVAL);
     }
     let pa = usize::try_from(addr).map_err(|_| Errno::EINVAL)?;
-    km::map_device::<Untyped>(Paddr::new(pa), size, DevCache::Device)
+    km::map_device(Paddr::new(pa), size, DevCache::Device)
 }
 
 /// `acpi_bus_space_unmap(t, bsh, size)`.
@@ -2956,24 +2959,24 @@ pub fn acpi_powerdown() {
     kpanic(format_args!("acpi S5 transition did not happen"));
 }
 
-/// `acpi_map_address(sc, gas, base, size, &ioh, &iot)`: maps `size` bytes at `base` (plus
-/// the generic address `gas`, port space without one); the C's -1 is an `Err`: `EINVAL`
-/// for a space acpi0 has no tag for (I/O ports on arm64).
-pub fn acpi_map_address(
+/// `acpi_map_address(sc, gas, base, size, &ioh, &iot)`: the `size` bytes at `base` past the generic
+/// address `gas` as `R`'s registers, in the space that `gas` says: memory, or I/O ports, which is what
+/// no `gas` is. The C's -1 is an `Err`: `EINVAL` for a space that this machine has no registers in
+/// (I/O ports on arm64) and for memory that is no device's, and what the mapping says of itself.
+pub fn acpi_map_address<R: RegBlock>(
     gas: Option<&AcpiGas>,
     base: u64,
     size: usize,
-) -> Result<Mmio<Untyped>, Errno> {
-    let mut base = base;
-    let mut iospace = GAS_SYSTEM_IOSPACE;
-
+) -> Result<BusRegs<R>, Errno> {
     // No GAS structure, default to I/O space
-    if let Some(gas) = gas {
-        base = base.wrapping_add(gas.address);
-        iospace = i32::from(gas.address_space_id);
-    }
+    let (at, iospace) = gas.map_or((0, GAS_SYSTEM_IOSPACE), |g| {
+        (g.address, g.address_space_id.into())
+    });
+    let base = base.wrapping_add(at);
     match iospace {
-        GAS_SYSTEM_MEMORY => acpi_bus_space_map(base, size),
+        GAS_SYSTEM_MEMORY => acpi_bus_space_map(base, size).map(BusRegs::Mem),
+        #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+        GAS_SYSTEM_IOSPACE => pio::map(base, size).map(BusRegs::Port),
         _ => Err(Errno::EINVAL),
     }
 }

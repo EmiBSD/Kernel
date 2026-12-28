@@ -1458,10 +1458,10 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   then on (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`; N7.9ac0 removed
   LZ's identity map of the first GiB in `TTBR0_EL1`, which `bus_space_map` used before
   `pmap_init`).
-- `delay(9)` before the clocks: amd64 polls the i8254 (`isa/clock.rs`) through `delay_func`,
-  which `delay_init` hands to `tsc_delay` when the TSC frequency is known from CPUID or an MSR,
-  as in OpenBSD (under QEMU it is measured, so `acpitimer_delay` and then `acpihpet_delay`
-  take over when they attach, M13); arm64 uses `intr.c`'s `arm_dflt_delay` until `agtimer` attaches (M4).
+- `delay(9)` before the clocks: amd64 polls the i8254 (`kernel::dev::amd64::clock`) until
+  `delay_init` hands it to a better clock: `tsc_delay` when the TSC frequency is known from CPUID
+  or an MSR, as in OpenBSD (under QEMU it is measured, so `acpitimer_delay` and then
+  `acpihpet_delay` take over when they attach; N10.4.8), and `delay_fini` gives it back; arm64 uses `intr.c`'s `arm_dflt_delay` until `agtimer` attaches (M4).
 - ddb-lite: `db_enter()` is a breakpoint trap (`int3`, `brk #0xf000`) that lands in `db_ktrap`
   and `db_trap`, which print `Stopped at <pc>` and the stack trace from `ddb_regs` and then
   return, as the `c` command would, because there is no command loop (`db_command.c`,
@@ -1523,7 +1523,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   previous one, and every smoke run rejects that line (`--reject`). Since M13 `acpitimer0`
   and `acpihpet0` (amd64, under acpi0) are timecounters too and the TSC's reference
   (`kern.timecounter.choice=i8254(0) acpihpet0(1000) tsc(2000) acpitimer0(1000)`: since acpimadt
-  attaches the CPUs from acpi0, the TSC registers between the HPET and the PM timer). arm64 attaches `agtimer` from the device tree (through mainbus
+  attaches the CPUs from acpi0, the TSC registers between the HPET and the PM timer). In the
+  kernel since N10.4.8 (`kernel::dev::amd64::{tsc, i8254_tc}`, `kernel::dev::acpi::{acpitimer,
+  acpihpet}`). arm64 attaches `agtimer` from the device tree (through mainbus
   since M7b) and takes the virtual timer's PPI through `ampintc`. The `selftest=clock` boot waits for
   `hz` hardclocks and a `timeout(9)`. The host double owns a `CpuCore` of its own so the
   clock queue and the wheel are unit-tested over the dummy timecounter.
@@ -2257,15 +2259,18 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   With `+invtsc` QEMU warns `TCG doesn't support requested feature:
   CPUID[eax=80000007h].EDX.invtsc [bit 8]`, so `boot.rs` keeps plain `qemu64`. TCG's TSC is
   monotonic all the same (it follows the host clock). Under feature `qemu` only,
-  `identifycpu` sets both flags whenever cpuid(1) reports `CPUID_TSC`. The frequency is then
+  `tsc_identify` takes the counter for a clock whenever cpuid(1) reports `CPUID_TSC` (LZ's
+  `identifycpu` set both flags; N10.4.8). The frequency is then
   unknown to CPUID (no leaf 0x15, and the P0 MSR is AMD family 17h/19h hardware), so
   `tsc_timecounter_init` takes `identifycpu`'s `cpu_freq` and recalibrates it as OpenBSD
-  does (M13): `acpitimer0` and `acpihpet0` attach under acpi0 at bios0, before mainbus
-  attaches cpu0, and each calls `cpu_recalibrate_tsc`, so `delay(9)` is `acpihpet_delay` when
-  `cpu_freq` counts the TSC over 100 ms and `measure_tsc_freq` measures it against
-  acpihpet0 (three 100 ms rounds with interrupts off, at least two within 50 us). The quality
+  does (M13): `acpitimer0` attaches under acpi0 at bios0 before cpu0 does and `acpihpet0` after
+  it, and each calls `cpu_recalibrate_tsc`, so `measure_tsc_freq` measures the TSC against
+  acpitimer0 when cpu0 attaches and against acpihpet0 when that one does (three 100 ms rounds
+  with interrupts off, at least two within 50 us). The quality
   follows the C: 2000 after a good measurement, -1000 if every round was disturbed (a busy
-  host descheduling the vCPU), in which case acpihpet0 (1000) is the timecounter. The M11
+  host descheduling the vCPU), in which case acpihpet0 (1000) is the timecounter. When
+  only the second measurement is good, the TSC was registered at -1000 before it:
+  `tc_requalify` then chooses the active counter again by `tc_init`'s rule. The M11
   stand-in (quality 2000 for a TSC no reference had recalibrated, measured against the
   i8254, which under load read 1.2-1.3 GHz for ~1.0 and ran the clock 20-30 % slow) is gone;
   the invariant-TSC flags above are what remains of this deviation. Under `qemu` only,

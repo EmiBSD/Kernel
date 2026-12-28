@@ -175,9 +175,9 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! The local APIC's timer is calibrated against it (`dev::amd64::lapic`).
 //!
 //! ## Deviations
-//! - The clock interrupts, the timecounter and the time of day are the next steps': what a
-//!   [`ClockHardware`] gives beside `delay` is a visible gap (N10.4.7), and so are `rtcinit` and
-//!   the i8254's timecounter where they are called (N10.4.8). The frozen file keeps them.
+//! - The clock interrupts are the next steps': what a [`ClockHardware`] gives beside `delay` is a
+//!   visible gap (N10.4.7), and the frozen file keeps it. The battery clock is `rtc.rs`'s, and
+//!   the time counter `i8254_tc.rs`'s.
 //! - [`i8254_delay`] counts a turn of the timer as the period it was programmed with, 65536 ticks
 //!   before [`startclocks`] and `TIMER_DIV(hz)` after (OPENBSD_BUGS 1548).
 //! - A wait is an unsigned number of microseconds.
@@ -202,6 +202,7 @@ use hal::sync::once::OnceStatic;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
+use crate::dev::amd64::i8254_tc::Turns;
 use crate::dev::ic::i8253reg::{
     TIMER_16BIT, TIMER_CNTR0, TIMER_FREQ, TIMER_LATCH, TIMER_MODE, TIMER_RATEGEN, TIMER_SEL0,
     timer_div,
@@ -229,10 +230,19 @@ struct Timer0 {
     /// `rtclock_tval`: what it starts again from; 0 is 65536, and what it has before the kernel
     /// programs it.
     tval: u16,
+    /// What its time counter remembers.
+    turns: Turns,
 }
 
 /// `timer_mutex`, and what it guards.
-static TIMER: Mutexed<Timer0> = Mutexed::new(IPL_HIGH, Timer0 { io: None, tval: 0 });
+static TIMER: Mutexed<Timer0> = Mutexed::new(
+    IPL_HIGH,
+    Timer0 {
+        io: None,
+        tval: 0,
+        turns: Turns::new(),
+    },
+);
 
 impl Timer0 {
     /// The ports.
@@ -255,6 +265,23 @@ impl Timer0 {
             0 => 0x1_0000,
             t => t.into(),
         }
+    }
+
+    /// What the timer counts now, latched so that its two bytes are of one moment.
+    fn latch(&mut self) -> u32 {
+        let _masked = intr_disable();
+        let io = self.io();
+        // Select counter 0 and latch it.
+        io.write(MODE, TIMER_SEL0 | TIMER_LATCH);
+        let lo = io.read(CNTR0);
+        let hi = io.read(CNTR0);
+        u16::from_le_bytes([lo, hi]).into()
+    }
+
+    /// How many ticks of its turn have gone: 0 when it has just started again, whether it then says
+    /// its period or, when that has 17 bits, 0.
+    fn count(&mut self) -> u32 {
+        self.period().wrapping_sub(self.latch()) % self.period()
     }
 }
 
@@ -280,16 +307,35 @@ pub fn i8254_period() -> u32 {
     TIMER.lock().period()
 }
 
-/// `gettick()`: what timer 0 counts now, latched so that its two bytes are of one moment.
+/// `gettick()`: what timer 0 counts now.
 pub fn gettick() -> u32 {
+    TIMER.lock().latch()
+}
+
+/// Timer 0 starts again, with a turn of `tval` ticks (`i8254_inittimecounter_simple`).
+pub fn i8254_restart(tval: u16) {
     let mut timer = TIMER.lock();
-    let _masked = intr_disable();
-    let io = timer.io();
-    // Select counter 0 and latch it.
-    io.write(MODE, TIMER_SEL0 | TIMER_LATCH);
-    let lo = io.read(CNTR0);
-    let hi = io.read(CNTR0);
-    u16::from_le_bytes([lo, hi]).into()
+    timer.tval = tval;
+    timer.start();
+}
+
+/// `rtclock_tval - gettick()`: the ticks of timer 0's turn that have gone.
+pub fn i8254_count() -> u32 {
+    TIMER.lock().count()
+}
+
+/// The ticks that timer 0 has gone in all the turns that its time counter has seen.
+pub fn i8254_turns() -> u32 {
+    let mut timer = TIMER.lock();
+    let (period, count) = (timer.period(), timer.count());
+    timer.turns.read(period, count)
+}
+
+/// Timer 0 has interrupted: a turn of its time counter's is over.
+pub fn i8254_turned() {
+    let mut timer = TIMER.lock();
+    let period = timer.period();
+    timer.turns.turned(period);
 }
 
 /// `delaytab[]`: the ticks of 0 to 25 microseconds, less what the calls cost.
@@ -335,9 +381,9 @@ pub type DelayFunc = fn(u32);
 /// How many clocks may take the wait, the i8254 not counted.
 const CLOCKS: usize = 8;
 
-/// The clocks that `delay(9)` has been, the best of them last.
+/// The clocks that `delay(9)` has been, and which of them it is.
 struct Ranked {
-    /// Their functions, each set once.
+    /// Their functions, each set once: a clock that comes back takes its own again.
     funcs: [OnceStatic<DelayFunc>; CLOCKS],
     /// `delay_func`: 1 and the place of its function, or 0, the i8254.
     now: AtomicUsize,
@@ -362,14 +408,26 @@ impl Ranked {
         if quality <= *best {
             return true;
         }
-        let place = self.now.load(Ordering::Relaxed);
-        if self.funcs.get(place).is_none_or(|f| f.set(func).is_err()) {
+        let is_its = |f: &OnceStatic<DelayFunc>| match f.get() {
+            Some(&its) => core::ptr::fn_addr_eq(its, func),
+            None => f.set(func).is_ok(),
+        };
+        let Some(place) = self.funcs.iter().position(is_its) else {
             return false;
-        }
+        };
         // Whoever reads the new number finds the function set.
         self.now.store(place + 1, Ordering::Release);
         *best = quality;
         true
+    }
+
+    /// `delay_fini(fn)`: the i8254 waits again, if `func` is the one that does.
+    fn fini(&self, func: DelayFunc) {
+        let mut best = self.quality.lock();
+        if self.func().is_some_and(|f| core::ptr::fn_addr_eq(f, func)) {
+            self.now.store(0, Ordering::Release);
+            *best = 0;
+        }
     }
 
     /// `delay_func`; `None` is the i8254's.
@@ -390,6 +448,12 @@ pub fn delay_init(func: DelayFunc, quality: i32) {
             "delay_init: no place for a clock of quality {quality}\n"
         ));
     }
+}
+
+/// `delay_fini(fn)`: `func`'s clock stops, so the i8254 is `delay(9)`, if `func` was. A better clock
+/// than the i8254 that attached before is not asked again.
+pub fn delay_fini(func: DelayFunc) {
+    DELAY.fini(func);
 }
 
 /// `delay_func == i8254_delay`: no clock has taken its place.
@@ -474,7 +538,11 @@ mod tests {
         testutil::install();
         let _g = testutil::memory();
         port_test_reset();
-        let mut t = Timer0 { io: None, tval: 0 };
+        let mut t = Timer0 {
+            io: None,
+            tval: 0,
+            turns: Turns::new(),
+        };
         assert_eq!(t.period(), 0x1_0000);
         t.start();
         t.tval = 11932;
@@ -524,13 +592,44 @@ mod tests {
             assert!(r.init(func, quality));
             assert!(is(now), "{quality}");
         }
-        // More of them than there are places: the last that had one waits.
-        for quality in 5001..5006 {
-            assert!(r.init(two, quality));
+        // A clock that stops: nothing when another waits, and otherwise the i8254, whose quality lets
+        // any other in.
+        for (stops, now) in [(two as DelayFunc, Some(one as DelayFunc)), (one, None)] {
+            r.fini(stops);
+            assert!(is(now));
         }
-        assert!(!r.init(one, 5006));
-        assert!(r.init(one, 5005), "not better: no place is asked for");
+        assert!(r.init(two, 1));
         assert!(is(Some(two)));
+        r.fini(two);
+        assert!(is(None));
+    }
+
+    #[test]
+    fn a_clock_that_comes_back_takes_its_own_place() {
+        fn clock<const N: u32>(_: u32) {
+            core::hint::black_box(N);
+        }
+        testutil::install();
+        let r = Ranked::new();
+        // A clock suspended and resumed any number of times.
+        for _ in 0..100 {
+            assert!(r.init(clock::<0>, 2000));
+            r.fini(clock::<0>);
+        }
+        let others: [DelayFunc; CLOCKS] = [
+            clock::<1>, clock::<2>, clock::<3>, clock::<4>, clock::<5>, clock::<6>, clock::<7>,
+            clock::<8>,
+        ];
+        // More of them than there are places: the last that had one waits.
+        for (quality, f) in (3000..).zip(others) {
+            assert_eq!(r.init(f, quality), quality < 3007, "{quality}");
+        }
+        let last = |f| r.func().is_some_and(|now| core::ptr::fn_addr_eq(now, f));
+        assert!(last(others[6]));
+        assert!(r.init(others[7], 3006), "not better: no place is asked for");
+        assert!(last(others[6]));
+        assert!(r.init(clock::<0>, 5000));
+        assert!(last(clock::<0>));
     }
 }
 /* </TESTS> */

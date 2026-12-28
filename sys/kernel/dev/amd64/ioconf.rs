@@ -25,12 +25,15 @@
 //!   GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen tree until the
 //!   last one is here.
 
+use crate::dev::acpi::acpihpet::ACPIHPET;
 use crate::dev::acpi::acpimadt::ACPIMADT;
+use crate::dev::acpi::acpitimer::ACPITIMER;
 use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
 use crate::dev::amd64::mainbus::MAINBUS;
-use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, Ioconf, Typed};
+use crate::dev::amd64::nvram::nvramattach;
+use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed};
 use crate::dev::disk::Nam2blk;
 use crate::kern::Kern;
 
@@ -45,7 +48,7 @@ const PV_BIOS: &[i16] = &[2];
 const PV_ACPI: &[i16] = &[3];
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 5] = [
+static CFDATA: [Cfdata; 7] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -54,7 +57,11 @@ static CFDATA: [Cfdata; 5] = [
     Cfdata::new(&BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
     // 3: acpi0 at bios0
     Cfdata::new(&ACPI_BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_BIOS, 0, 0),
-    // 4: acpimadt0 at acpi?
+    // 4: acpitimer* at acpi?
+    Cfdata::new(&ACPITIMER, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    // 5: acpihpet* at acpi?
+    Cfdata::new(&ACPIHPET, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    // 6: acpimadt0 at acpi?
     Cfdata::new(&ACPIMADT, 0, FSTATE_NOTFOUND, &[], 0, PV_ACPI, 0, 0),
 ];
 
@@ -86,11 +93,14 @@ static NAM2BLK: [Nam2blk; 6] = [
     },
 ];
 
+/// `pdevinit[]`: GENERIC's pseudo-devices.
+static PDEVINIT: [Pdevinit; 1] = [Pdevinit::new(b"nvram", nvramattach, 1)];
+
 /// The tables `kernel::dev::autoconf` reads.
 pub static IOCONF: Ioconf = Ioconf {
     cfdata: &CFDATA,
     roots: &[0],
-    pdevinit: &[],
+    pdevinit: &PDEVINIT,
     locnames: &[],
     // No row has a locator: one empty run.
     locnamp: &[-1],

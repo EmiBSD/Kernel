@@ -30,7 +30,7 @@
 //! |---|---|
 //! | [`mem`] | the kernel pmap, the faults that the kernel goes on from, malloc(9) and pool(9), mappings used again, the buffer cache, the pager map, the mbuf pools |
 //! | [`sched`] | threads that hand each other a turn, the CPUs that run, the task queues, the pools and uvm under every CPU (`mpstress`) |
-//! | [`time`] | `hz`, a timeout, each CPU's clock interrupt |
+//! | [`time`] | `hz`, a timeout, each CPU's clock interrupt; what a wait is by another clock, and the date of the battery's (amd64) |
 //! | [`dev`] | a fatal kernel fault, the console's tty and its receive interrupt |
 //! | `fpu` | two threads and what each has in its floating point registers (amd64) |
 //! | [`net`] | the first Ethernet interface configured and pinged through, vio(4)'s interrupts |

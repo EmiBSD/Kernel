@@ -1416,14 +1416,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg; N10.4.8: rdtsc_lfence, rdtscp"
 
 [[module]]
 rust = "sys/hal/arch/amd64/msr.rs"
 crate = "hal"
-lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs"]
+lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/tsc.rs"]
 status = "redesigned"
-notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq)"
+notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq); N10.4.8: AMD's P0 state, TSC_ADJUST, MPERF and APERF, the thermometers"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
@@ -1849,11 +1849,6 @@ lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/vm/param.rs"]
 notes = "M4: isa_intr_alloc (returns Option), isa_intr_check, isa_intr_establish, isa_intr_disestablish, isa_attach_hook (no device arguments; M8: sets mainbus.c's isa_has_been_seen as the C; isa.c reaches it through machine::isa_machdep); the IOAPIC pin lookup (mp_busses) is M5; M13: isa_intr_establish's NIOAPIC > 0 lookup of the pin on mp_isa_bus (the I/O APIC pin and pic); M16a: the NISADMA > 0 part: isa_bus_dma_tag (ISA_BUS_DMA_TAG, given to the isa bus by mainbus.rs), _isa_bus_dmamap_create (bounces when avail_end, now machdep.rs's AVAIL_END, is past 16 MB without ISABUS_DMA_32BIT, or when the map has too few segments; cookie malloc'd with the segments after it; ALLOCNOW allocates the bounce pages), _isa_bus_dmamap_destroy (frees the cookie with its allocated size where the C passes 0), _isa_bus_dmamap_load (bounces unless _isa_dma_check_buffer passes), _isa_bus_dmamap_load_mbuf/uio/raw (panic, not implemented, as the C), _isa_bus_dmamap_unload, _isa_bus_dmamap_sync (the copies to and from the bounce buffer; DIAGNOSTIC's mix check under feature diagnostic, DEBUG not configured), _isa_bus_dmamem_alloc (below 16 MB first, then anywhere), _isa_dma_check_buffer (a page pmap_extract does not find is EINVAL, where the C reads a stale address), _isa_dma_alloc_bouncebuf, _isa_dma_free_bouncebuf; ISA_DMA_STATS not defined"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/isa/nvram.rs"
-lz = ["sys/arch/amd64/isa/nvram.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/pci/acpipci.rs"
@@ -5649,9 +5644,86 @@ status = "adapted"
 adapted_by = ["sys/hal/vm/param.rs", "sys/kernel/vm/km.rs"]
 
 [[module]]
-rust = "sys/frozen/dev/acpi/acpihpet.rs"
+rust = "sys/kernel/dev/acpi/acpihpet.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpihpet.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.8: acpihpet(4), amd64's: the counter's start, a suspend and a resume as functions of the registers (host tests), the timer that attached one value set once, delay(9) of quality 2000"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HPET_TIMERS"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HPET_TIMER_REGS"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HpetTimerRegs"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::HpetRegs"
+native = ["SAVED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::AcpihpetSoftc"
+native = ["Hpet"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::ACPIHPET_ATTACHED"
+native = ["HPET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::ACPIHPET_CA"
+native = ["AcpihpetDriver", "ACPIHPET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::ACPIHPET_CD"
+native = ["AcpihpetDriver", "ACPIHPET_UNITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::regs"
+native = ["Hpet"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_r"
+native = ["suspend"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_w"
+native = ["resume"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_match"
+native = ["is_hpet", "AcpihpetDriver::probe"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_freq"
+native = ["frequency"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_softc"
+native = ["HPET"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpihpet.rs::acpihpet_gettime"
+native = ["HpetTimecounter::get_timecount"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/frozen/dev/acpi/acpimadt.rs"
@@ -5694,9 +5766,51 @@ lz = ["sys/dev/acpi/acpireg.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/dev/acpi/acpitimer.rs"
+rust = "sys/kernel/dev/acpi/acpitimer.rs"
+crate = "kernel"
 lz = ["sys/dev/acpi/acpitimer.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.8: acpitimer(4), amd64's: where the FADT says the register is and the readings in order as functions (host tests), the timer that attached one value set once, delay(9) of quality 1000"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::AcpitimerSoftc"
+native = ["Pmtimer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::ACPITIMER_CA"
+native = ["AcpitimerDriver", "ACPITIMER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::ACPITIMER_CD"
+native = ["AcpitimerDriver", "ACPITIMER_UNITS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimermatch"
+native = ["AcpitimerDriver::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimer_cycles"
+native = ["sys/kernel/time/clock.rs::delay_cycles"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpi_get_timecount"
+native = ["AcpiTimecounter::get_timecount"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimer_softc"
+native = ["PMTIMER"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/acpi/acpitimer.rs::acpitimer_read"
+native = ["settled", "Pmtimer::read"]
+kind = "split"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/acpiutil.rs"
@@ -6254,11 +6368,6 @@ lz = ["sys/dev/ic/lptvar.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/mem/kmem.rs"]
 notes = "M16d: struct lpt_softc (Cells, valid as zero) and the LPT_* state and flag bits; the functions it declares live in lpt.rs; reference-backed test"
-
-[[module]]
-rust = "sys/frozen/dev/ic/mc146818reg.rs"
-lz = ["sys/dev/ic/mc146818reg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/dev/ic/mc6845reg.rs"
@@ -51525,6 +51634,13 @@ lz = ["sys/dev/ic/i8253reg.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/ic/mc146818reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/mc146818reg.rs"]
+status = "redesigned"
+notes = "N10.4.8: the header, whole; mc146818_gettod gives the registers as a value, with a bound on both of its waits"
+
+[[module]]
 rust = "sys/kernel/dev/ic/mpi.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/mpi.rs", "sys/dev/ic/mpivar.rs"]
@@ -53155,6 +53271,152 @@ rust = "sys/kernel/dev/amd64/cacheinfo.rs"
 crate = "kernel"
 reason = "cacheinfo.c, which LZ never ported, written here from the C"
 upstream = ["sys/arch/amd64/amd64/cacheinfo.c"]
+
+[[module]]
+rust = "sys/kernel/dev/amd64/i8254_tc.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/clock.rs"]
+status = "redesigned"
+notes = "N10.4.8: the i8254 as a time counter: by its turns when it is the clock interrupt, by 15 bits when the local APIC is; N10.4.7 starts one of them"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_LASTCOUNT"
+native = ["Turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_OFFSET"
+native = ["Turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_TICKED"
+native = ["Turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::I8254_TIMECOUNTER"
+native = ["BY_TURNS", "SIMPLE"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::i8254_get_timecount"
+native = ["Turns::read", "sys/kernel/dev/amd64/clock.rs::i8254_turns"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::i8254_simple_get_timecount"
+native = ["sys/kernel/dev/amd64/clock.rs::i8254_count"]
+kind = "renamed"
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/cpu_sensors.rs"
+crate = "kernel"
+reason = "N10.4.8: the processor's sensors of identcpu.c, which LZ never ported, written here from the C"
+upstream = ["sys/arch/amd64/amd64/identcpu.c"]
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/nvram.rs"
+crate = "kernel"
+reason = "N10.4.8: nvram(4), nvram.c, which LZ never ported, written here from the C"
+upstream = ["sys/arch/amd64/amd64/nvram.c"]
+
+[[module]]
+rust = "sys/kernel/dev/amd64/nvramreg.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/nvram.rs"]
+status = "redesigned"
+notes = "N10.4.8: nvram.h, whole and as it was"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/rtc.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/clock.rs"]
+status = "redesigned"
+notes = "N10.4.8: the mc146818 of clock.c: the two ports inside a mutex, the date with its century, the alarm, the machine's Todr; its periodic interrupt is N10.4.7's: the frozen file keeps it"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::RTC_TODR"
+native = ["Rtc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::rtcgettime"
+native = ["now", "Rtc::gettime"]
+kind = "split"
+lines = "L419-L434"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::rtcsettime"
+native = ["set_date", "Rtc::settime"]
+kind = "split"
+lines = "L437-L464"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::rtc_decode"
+native = ["decode"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/tsc.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/tsc.rs"]
+status = "redesigned"
+notes = "N10.4.8: the counter of the boot processor as a time counter and as delay(9): its frequency as Intel and AMD say it, or measured by a clock of ACPI; the test between processors is N10.4.15's: the frozen file keeps it"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_FREQUENCY"
+native = ["TSC", "tsc_frequency"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_IS_INVARIANT"
+native = ["TSC"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_RECALIBRATE"
+native = ["TSC"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_RDTSC"
+native = ["tsc_rdtsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_TIMECOUNTER"
+native = ["BY_LFENCE", "BY_RDTSCP", "TSC"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::get_tsc_and_timecount"
+native = ["Bench::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::calibrate_tsc_freq"
+native = ["Tsc::calibrate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::tsc_report_calibration"
+native = ["Tsc::report"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::calculate_tsc_freq"
+native = ["Bench::round"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::calculate_tc_delay"
+native = ["Bench::usecs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::measure_tsc_freq"
+native = ["Bench::measure"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::tsc_get_timecount_lfence"
+native = ["Counter::get_timecount"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::tsc_get_timecount_rdtscp"
+native = ["Counter::get_timecount"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/specialreg.rs"

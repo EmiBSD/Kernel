@@ -140,6 +140,8 @@
 //!   `timespeccmp`'s and `bintimecmp`'s order), the `BINTIME_TO_*`/`*_TO_BINTIME`,
 //!   `TIMECOUNT_TO_BINTIME` and `*_TO_NSEC` macros methods of the types, the C's modular
 //!   arithmetic spelled `wrapping_*`.
+//! - N10.4.8: what each clock of a machine wrote for its own wait is here once, as functions of the
+//!   readings: [`delay_cycles`] and [`delay_by`].
 //! - N9.0.10b: `struct timeval` and `struct bintime` are `sysdefs::time::time_`'s, as
 //!   `struct timespec` was `sysdefs`' already; their macros are the traits [`TimevalExt`]
 //!   and [`BintimeExt`], `#[inline]` as the methods they were.
@@ -562,6 +564,27 @@ pub fn setstatclockrate(newhz: i32) {
     }
 }
 
+/// `usecs * frequency / 1000000`: how many cycles of a clock of `frequency` Hz `usecs` microseconds are.
+/// Exact below 18 THz, at any number of microseconds.
+pub fn delay_cycles(usecs: u32, frequency: u64) -> u64 {
+    let (secs, usecs) = (u64::from(usecs / 1_000_000), u64::from(usecs % 1_000_000));
+    secs.saturating_mul(frequency)
+        .saturating_add(usecs.saturating_mul(frequency) / 1_000_000)
+}
+
+/// Reads `count`, a counter that counts up in the bits of `mask` and starts again, until it has gone
+/// `cycles`: the wait of a clock that is none of the processor's.
+pub fn delay_by(cycles: u64, mask: u32, mut count: impl FnMut() -> u32) {
+    let mut last = count();
+    let mut gone = 0;
+    while gone < cycles {
+        core::hint::spin_loop();
+        let now = count();
+        gone += u64::from(now.wrapping_sub(last) & mask);
+        last = now;
+    }
+}
+
 /// `delay(9)`: busy-waits `usecs` microseconds through the hardware, or the calibration-free
 /// loop before it is registered (`arm_dflt_delay`: "there is no good way to make this close,
 /// but this isn't supposed to be used after the real clock attaches").
@@ -778,6 +801,51 @@ pub(crate) mod tests {
         let fresh = AtomicI32::new(i32::MAX - (15 * 60 * HZ));
         assert_eq!(i32::MAX - fresh.load(Ordering::Relaxed), 90_000);
         assert_eq!(fresh.load(Ordering::Relaxed).wrapping_add(90_001), i32::MIN);
+    }
+
+    #[test]
+    fn a_time_is_cycles_of_any_clock() {
+        for (usecs, frequency, want) in [
+            (0, 3_579_545, 0),
+            (1, 3_579_545, 3),
+            (1000, 3_579_545, 3579),
+            (1_000_000, 3_579_545, 3_579_545),
+            (100, 100_000_000, 10_000),
+            // Above 4.29 s of a counter of 32 bits, and what 32 and 64 bits of a product have no room for.
+            (u32::MAX, 3_579_545, 15_374_028_705),
+            (u32::MAX, 5_000_000_000, 21_474_836_475_000),
+            (u32::MAX, 1_000_000_000_000, 4_294_967_295_000_000),
+        ] {
+            assert_eq!(delay_cycles(usecs, frequency), want, "{usecs} {frequency}");
+        }
+        assert!(delay_cycles(u32::MAX, u64::MAX) > delay_cycles(u32::MAX, 1 << 40));
+    }
+
+    #[test]
+    fn a_wait_by_a_counter_that_goes_up_lasts_over_its_turns() {
+        for (mask, start) in [(0xff_ffff, 0xff_fff0_u32), (u32::MAX, 0xffff_fff0)] {
+            for want in [0_u64, 1, 15, 16, 17, 40_000_000] {
+                for step in [1_u32, 7, 4_000_000] {
+                    if want / u64::from(step) > 6_000_000 {
+                        continue;
+                    }
+                    let (mut now, mut gone) = (start, None);
+                    delay_by(want, mask, || {
+                        match &mut gone {
+                            None => gone = Some(0),
+                            Some(gone) => {
+                                now = now.wrapping_add(step) & mask;
+                                *gone += u64::from(step);
+                            }
+                        }
+                        now
+                    });
+                    let gone = gone.expect("a reading");
+                    let end = want + u64::from(step);
+                    assert!(gone >= want && gone < end, "{mask:x} {want} {step}: {gone}");
+                }
+            }
+        }
     }
 
     #[test]

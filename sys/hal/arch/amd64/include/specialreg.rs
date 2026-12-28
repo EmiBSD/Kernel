@@ -125,8 +125,30 @@ pub const SEV_STAT_SNP_ACTIVE: i32 = 0x0000_0004;
 pub const MSR_TSC_ADJUST: u32 = 0x03b;
 /// `MSR_BIOS_SIGN`.
 pub const MSR_BIOS_SIGN: u32 = 0x08b;
+/// `MSR_MPERF`: a count that goes at the TSC's rate while the CPU runs.
+pub const MSR_MPERF: u32 = 0x0e7;
+/// `MSR_APERF`: the same at the rate the CPU runs.
+pub const MSR_APERF: u32 = 0x0e8;
+/// `MSR_TEMPERATURE_TARGET_UNDOCUMENTED`: a mobile Core's.
+pub const MSR_TEMPERATURE_TARGET_UNDOCUMENTED: u32 = 0x0ee;
+/// `MSR_TEMPERATURE_TARGET_LOW_BIT_UNDOCUMENTED`: the throttling starts at 85 degrees.
+pub const MSR_TEMPERATURE_TARGET_LOW_BIT_UNDOCUMENTED: u64 = 0x4000_0000;
 /// `MSR_ARCH_CAPABILITIES`: which of the processor's known faults this one has not.
 pub const MSR_ARCH_CAPABILITIES: u32 = 0x10a;
+/// `MSR_THERM_STATUS`: the core's own thermometer.
+pub const MSR_THERM_STATUS: u32 = 0x19c;
+/// `MSR_THERM_STATUS_VALID_BIT`.
+pub const MSR_THERM_STATUS_VALID_BIT: u64 = 0x8000_0000;
+/// `MSR_THERM_STATUS_TEMP(msr)`: the degrees left to the throttling's.
+pub const fn msr_therm_status_temp(msr: u64) -> u8 {
+    (msr >> 16) as u8 & 0x7f
+}
+/// `MSR_TEMPERATURE_TARGET`.
+pub const MSR_TEMPERATURE_TARGET: u32 = 0x1a2;
+/// `MSR_TEMPERATURE_TARGET_TJMAX(msr)`: the degrees where the throttling starts.
+pub const fn msr_temperature_target_tjmax(msr: u64) -> u8 {
+    (msr >> 16) as u8
+}
 /// `MSR_MISC_ENABLE`.
 pub const MSR_MISC_ENABLE: u32 = 0x1a0;
 /// `MISC_ENABLE_FAST_STRINGS`.
@@ -155,6 +177,8 @@ pub const IA32_DEBUG_INTERFACE_ENABLE: u64 = 0x0000_0001;
 pub const IA32_DEBUG_INTERFACE_LOCK: u64 = 0x4000_0000;
 /// `IA32_DEBUG_INTERFACE_MASK`: the bits that a write keeps.
 pub const IA32_DEBUG_INTERFACE_MASK: u64 = 0x8000_0000;
+/// `MSR_CENT_TMTEMPERATURE`: VIA's thermometer.
+pub const MSR_CENT_TMTEMPERATURE: u32 = 0x1423;
 /// `MSR_PATCH_LEVEL`.
 pub const MSR_PATCH_LEVEL: u32 = 0x0000_008b;
 /// `MSR_APICBASE`: the local APIC's base address and mode.
@@ -318,6 +342,23 @@ mod tests {
             ("DE_CFG_SERIALIZE_LFENCE", DE_CFG_SERIALIZE_LFENCE as i64),
             ("DE_CFG_SERIALIZE_9", DE_CFG_SERIALIZE_9 as i64),
             ("BP_CFG_33", BP_CFG_33 as i64),
+            ("MSR_MPERF", i64::from(MSR_MPERF)),
+            ("MSR_APERF", i64::from(MSR_APERF)),
+            ("MSR_THERM_STATUS", i64::from(MSR_THERM_STATUS)),
+            ("MSR_TEMPERATURE_TARGET", i64::from(MSR_TEMPERATURE_TARGET)),
+            ("MSR_CENT_TMTEMPERATURE", i64::from(MSR_CENT_TMTEMPERATURE)),
+            (
+                "MSR_TEMPERATURE_TARGET_UNDOCUMENTED",
+                i64::from(MSR_TEMPERATURE_TARGET_UNDOCUMENTED),
+            ),
+            (
+                "MSR_TEMPERATURE_TARGET_LOW_BIT_UNDOCUMENTED",
+                MSR_TEMPERATURE_TARGET_LOW_BIT_UNDOCUMENTED as i64,
+            ),
+            (
+                "MSR_THERM_STATUS_VALID_BIT",
+                MSR_THERM_STATUS_VALID_BIT as i64,
+            ),
         ];
         for (name, value) in ours {
             assert_eq!(crate::reftest::int(&defs, name), Some(*value), "{name}");

@@ -140,7 +140,7 @@
 //!   dump, taken from the memory under 4 GB when there is more (N10.4.10);
 //!   `intr_default_setup`, `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable`
 //!   (N10.4.7); where a system call enters, `MSR_LSTAR` (N10.4.11).
-//! - [`cpu_startup`]'s clock of the day (`rtcinit`) is N10.4.8's, its microcode N10.7.7's,
+//! - [`cpu_startup`]'s microcode is N10.7.7's, its
 //!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
 //!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
@@ -214,6 +214,7 @@ use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::SysctlReq;
 use crate::base::vers;
 use crate::dev::amd64::clock::{i8254_startclock, startclocks};
+use crate::dev::amd64::rtc::rtcinit;
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::set_bootduid;
@@ -536,7 +537,7 @@ pub fn cpu_startup() {
 
     printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
     startclocks();
-    let _ = unported!("amd64 gap N10.4.8: rtcinit");
+    rtcinit();
 
     let physmem = ptoa(PHYSMEM.load(Ordering::Relaxed));
     printf(format_args!(
