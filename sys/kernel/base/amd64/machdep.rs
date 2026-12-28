@@ -137,7 +137,7 @@
 //! ## Deviations
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it: `patinit`, which the
 //!   C calls before the console and which is said after it (N10.7.2); the bounce buffer of a crash
-//!   dump, taken from the memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6);
+//!   dump, taken from the memory under 4 GB when there is more (N10.4.10);
 //!   `intr_default_setup`, `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable`
 //!   (N10.4.7); where a system call enters, `MSR_LSTAR` (N10.4.11).
 //! - [`cpu_startup`]'s clock of the day (`rtcinit`) is N10.4.8's, its microcode N10.7.7's,
@@ -335,7 +335,7 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     let _ = unported!(
         "amd64 gap N10.4.7: intr_default_setup, softintr_init, splraise(IPL_IPI), intr_enable"
     );
-    let _ = unported!("amd64 gap N10.4.6: fpuinit");
+    hal::cpu::fpu::fpuinit();
 
     // ddb_init(): the symbols that boot(8) loads are not read (see the module's deviations).
     if BOOTHOWTO.load(Ordering::Relaxed) & RB_KDB != 0 {

@@ -907,6 +907,12 @@ fn cputype(n: usize) -> i32 {
     t
 }
 
+/// `cpu_is_idle(ci)`: nothing is queued on CPU `n`.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) fn cpu_is_idle<G: ProcGlue>(n: usize) -> bool {
+    cpu_of::<G>(n).is_idle()
+}
+
 /// `cpu_unidle(ci)`: CPU `n` leaves its wait for an interrupt.
 #[inline]
 pub(crate) fn cpu_unidle(n: usize) {
