@@ -5714,6 +5714,13 @@ lz = ["sys/dev/acpi/acpiprt.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/acpiprt.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/acpiprt.rs"]
+status = "redesigned"
+notes = "N10.4.9: acpiprt(4), amd64's: an entry of _PRT read as a value (Entry), a link's _CRS, _PRS and _SRS; a route goes to amd64's pci_machdep; the host tests compile what reads the tables"
+
+[[module]]
 rust = "sys/kernel/dev/acpi/acpireg.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpireg.rs"]
