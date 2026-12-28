@@ -1798,12 +1798,6 @@ native = ["VM_MAX_KERNEL_ADDRESS"]
 kind = "moved"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/isa/clock.rs"
-lz = ["sys/arch/amd64/isa/clock.rs"]
-status = "inherited"
-notes = "M2: gettick and i8254_delay (timer_mutex in M5; negative n treated as 0); clock interrupt, timecounter, RTC and startclocks are M4; M5: the i8254 timecounter (i8254_timecounter, i8254_get_timecount, i8254_simple_get_timecount, i8254_inittimecounter[_simple]), timer_mutex (gettick takes it now), rtclock_tval, startclocks, i8254_startclock, clockintr, i8254_initclocks, i8254_start_both_clocks (IRQ0 established; the RTC's IRQ8 and rtcstart reported), setstatclockrate (the RTC rate register reported); M8: the mc146818 time-of-day clock: mc146818_read/write (no sc argument), rtcget/rtcput, bcdtobin/bintobcd, cmoscheck, rtc_update_century (atomic), clock_expandyear, rtcgettime/rtcsettime, rtc_todr (static handle), rtcinit (called from cpu_startup), rtcalarm_suspend/resume/fired; rtcintr, rtcdrain, rtcstart and rtcstop (the RTC periodic interrupt, the i8254 path's statclock) stay reported; the arch's cfg(test) tests do not run on the host"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/isa/isa_machdep.rs"
 lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
 status = "adapted"
@@ -53103,7 +53097,22 @@ rust = "sys/kernel/dev/amd64/clock.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/clock.rs", "sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; N10.4.7: the two clock interrupts of a machine without a local APIC and which one is hardclock's; the timecounter and the RTC are N10.4.8's: the frozen file keeps them"
+notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; N10.4.7: the two clock interrupts of a machine without a local APIC and which one is hardclock's; the timecounter is i8254_tc.rs's and the battery clock rtc.rs's (N10.4.8)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::TIMER_MUTEX"
+native = ["TIMER"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::RTCLOCK_TVAL"
+native = ["Timer0"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::setstatclockrate"
+native = ["Clocks::setstatclockrate"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/conf.rs"
@@ -53287,7 +53296,7 @@ rust = "sys/kernel/dev/amd64/rtc.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/clock.rs"]
 status = "redesigned"
-notes = "N10.4.8: the mc146818 of clock.c: the two ports inside a mutex, the date with its century, the alarm, the machine's Todr; its periodic interrupt is N10.4.7's: the frozen file keeps it"
+notes = "N10.4.8: the mc146818 of clock.c: the two ports inside a mutex, the date with its century, the alarm, the machine's Todr; its periodic interrupt is clock.rs's"
 [[module.fn]]
 lz = "sys/arch/amd64/isa/clock.rs::RTC_TODR"
 native = ["Rtc"]
