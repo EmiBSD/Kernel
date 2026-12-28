@@ -35,9 +35,6 @@ pub mod bus_space;
 pub mod cpu;
 pub mod disksubr;
 pub mod efifb;
-pub mod i8259;
-pub mod intr;
-pub mod ioapic;
 #[cfg(feature = "multiprocessor")]
 pub mod ipi;
 #[cfg(feature = "multiprocessor")]
@@ -48,7 +45,6 @@ pub mod machdep;
 pub mod mainbus;
 #[cfg(feature = "multiprocessor")]
 pub mod mptramp;
-pub mod spl;
 pub mod sys_machdep;
 pub mod trap;
 pub mod tsc;

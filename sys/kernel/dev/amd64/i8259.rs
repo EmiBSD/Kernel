@@ -105,8 +105,8 @@
 //!
 //! ## Redesign
 //! - The ports and `i8259_imen` are one value under one lock, [`Icu`]. The C's stubs read and write
-//!   its bytes from assembly, and `i8259_hwmask` from C without the interrupts masked; here each is
-//!   one function, with them masked.
+//!   its bytes from assembly, and its functions from C; here each is one function, with this CPU's
+//!   interrupts masked.
 //! - `i8259_reinit_irqs` reads the CPU's sources; here who has a line is told line by line.
 
 use hal::cpu::intr::IPL_NONE;
