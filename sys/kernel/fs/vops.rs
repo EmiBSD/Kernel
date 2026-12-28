@@ -984,7 +984,7 @@ pub fn vop_reclaim<G: ProcGlue>(vp: &'static Vnode<G>, p: Option<&Thread<G>>) ->
 
 /// `VOP_LOCK(vp, flags)`: never with `vnode_mtx` held (`MUTEX_ASSERT_UNLOCKED`).
 pub fn vop_lock<G: ProcGlue>(vp: &'static Vnode<G>, flags: i32) -> Result<(), Errno> {
-    if VNODE_MTX.owned() {
+    if !VNODE_MTX.unowned() {
         kpanic(format_args!("mutex {:p} held in VOP_LOCK", &VNODE_MTX));
     }
     #[cfg(test)]
