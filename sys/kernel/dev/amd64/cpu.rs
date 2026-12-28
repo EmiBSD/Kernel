@@ -197,7 +197,7 @@
 //!   one starts (N10.4.15), hibernation and a resume run on one.
 //! - What the C does in `cpu_attach`, `identifycpu`, `cpu_fix_msrs` and `cpu_init` and is a later
 //!   step's is a visible gap in its place: the interrupts'
-//!   (N10.4.7), the sensors (N10.4.8), and every protection
+//!   (N10.4.7) and every protection
 //!   (N10.7), said whether this processor has it or not. So `%cr4` has what the start put there,
 //!   `CR4_DEFAULT`. `ioapic_bsp_id` is what the boot CPU's record answers, for N10.4.7.
 //! - Not ported, and of no step: the memory type registers (`mem_range_attach`), the table of AMD's
@@ -232,15 +232,14 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::prf::{printf, unported};
 use crate::base::sysctl::{register_cpuspeed, set_cpu_model};
+use crate::dev::amd64::cpu_sensors::cpu_sensors_attach;
 use crate::dev::amd64::identcpu::{
     BootCpu, Counter, CpuidWords, Fix, Identity, Processor, Vendor, cpu_init_mwait, identifycpu,
     msr_fixes,
 };
 use crate::dev::amd64::lapic::{lapic_calibrate_timer, lapic_cpu_number, lapic_enable};
 use crate::dev::amd64::mainbus::{MainbusArgs, MainbusBus};
-use crate::dev::amd64::specialreg::{
-    CPUIDECX_RDRAND, SEFF0EBX_RDSEED, SEFF0EDX_IBT, TPM_EFFFREQ, TPM_SENSOR,
-};
+use crate::dev::amd64::specialreg::{CPUIDECX_RDRAND, SEFF0EBX_RDSEED, SEFF0EDX_IBT};
 use crate::dev::amd64::tsc::{TscCpu, tsc_identify, tsc_timecounter_init};
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
@@ -516,11 +515,7 @@ fn cpu_attach(dev: &DevRef, args: &CpuArgs) {
         _ => {}
     }
     let _ = unported!("cpu_init_vmm (vmm(4))");
-    let sensors = id.vendor == Vendor::Intel && id.tpmflags & TPM_SENSOR != 0
-        || id.tpm_ecxflags & TPM_EFFFREQ != 0;
-    if sensors {
-        let _ = unported!("amd64 gap N10.4.8: cpu0's sensors");
-    }
+    cpu_sensors_attach(dev.xname_bytes(), n, id, true);
 }
 
 /// `identifycpu(ci)` of the processor this runs on, CPU `n`, whose record is `ci`, and what the C

@@ -53304,6 +53304,12 @@ native = ["sys/kernel/dev/amd64/clock.rs::i8254_count"]
 kind = "renamed"
 
 [[extra]]
+rust = "sys/kernel/dev/amd64/cpu_sensors.rs"
+crate = "kernel"
+reason = "N10.4.8: the processor's sensors of identcpu.c, which LZ never ported, written here from the C"
+upstream = ["sys/arch/amd64/amd64/identcpu.c"]
+
+[[extra]]
 rust = "sys/kernel/dev/amd64/nvram.rs"
 crate = "kernel"
 reason = "N10.4.8: nvram(4), nvram.c, which LZ never ported, written here from the C"
