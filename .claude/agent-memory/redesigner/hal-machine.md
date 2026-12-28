@@ -139,3 +139,4 @@ metadata:
 - (N10.4.11) QEMU's monitor `nmi` goes to every processor, those that the kernel has not started too, which still run the firmware: an NMI boot is `--smp 1`.
 - (N10.4.11) `global_asm!` that is reached from Rust as an `extern` symbol brings GOT entries; a linker script without `.got` lets ld.lld put it after `.bss`, and the whole bss becomes file contents.
 - (N10.4.11) A table that a linker script gathers between two labels (`.codepatch`) is dropped whole by `--gc-sections`, since it names the code and nothing names it: `KEEP`, an `ASSERT` that it is not empty, and a check at run time that each kind has a place.
+- (N10.4.11) A token that holds a `&'static mut` to its trap frame is `Send` by itself, so a static lock could keep it after the trap: `PhantomData<*const ()>` in it, and no `unsafe` is needed to refuse that.
