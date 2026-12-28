@@ -64,7 +64,7 @@
 //! ## Deviations
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
-//! - Not here until the step that uses them: `lcr0`, `xsetbv`, `rdtscp`, `rdtsc_lfence`,
+//! - Not here until the step that uses them: `lcr0`, `xsetbv` and
 //!   `wbinvd_on_all_cpus`'s IPI (N10.4.7 to N10.4.15). `xsetbv` is in `fpu.rs`, `monitor` and
 //!   `mwait` in `cpuswitch.S`, each with its one use.
 
@@ -208,6 +208,32 @@ pub fn rdtsc() -> u64 {
     // it: `CR4.TSD` closes it to user mode alone.
     unsafe {
         asm!("rdtsc", out("edx") hi, out("eax") lo, options(nomem, nostack, preserves_flags));
+    }
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+/// `rdtsc_lfence()`: the counter, read when every instruction before has ended.
+#[inline]
+pub fn rdtsc_lfence() -> u64 {
+    let (hi, lo): (u32, u32);
+    // SAFETY: as in `rdtsc`; `lfence`, which every amd64 processor has too, waits and changes
+    // nothing.
+    unsafe {
+        asm!("lfence", "rdtsc", out("edx") hi, out("eax") lo,
+            options(nomem, nostack, preserves_flags));
+    }
+    u64::from(hi) << 32 | u64::from(lo)
+}
+
+/// `rdtscp()`: the same by the instruction that waits by itself. On a processor whose `cpuid` does
+/// not have it (`CPUID_RDTSCP`) it is an invalid opcode: a panic.
+#[inline]
+pub fn rdtscp() -> u64 {
+    let (hi, lo): (u32, u32);
+    // SAFETY: as in `rdtsc`; the instruction also loads `%ecx`, which the block says it writes.
+    unsafe {
+        asm!("rdtscp", out("edx") hi, out("eax") lo, out("ecx") _,
+            options(nomem, nostack, preserves_flags));
     }
     u64::from(hi) << 32 | u64::from(lo)
 }

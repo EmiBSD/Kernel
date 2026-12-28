@@ -1416,14 +1416,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg; N10.4.8: rdtsc_lfence, rdtscp"
 
 [[module]]
 rust = "sys/hal/arch/amd64/msr.rs"
 crate = "hal"
-lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs"]
+lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/tsc.rs"]
 status = "redesigned"
-notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq)"
+notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq); N10.4.8: AMD's P0 state, TSC_ADJUST, MPERF and APERF, the thermometers"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"

@@ -141,6 +141,26 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
+/*
+ * Copyright (c) 2008 The NetBSD Foundation, Inc.
+ * Copyright (c) 2016,2017 Reyk Floeter <reyk@openbsd.org>
+ * Copyright (c) 2017 Adam Steen <adam@adamsteen.com.au>
+ * Copyright (c) 2017 Mike Belopuhov <mike@openbsd.org>
+ * Copyright (c) 2019 Paul Irofti <paul@irofti.net>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -150,9 +170,11 @@
 //! Upstream: sys/arch/amd64/include/cpufunc.h @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/cpu.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/identcpu.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/tsc.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/include/cpufunc.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/cpu.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/identcpu.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/tsc.rs@e8249449d905
 //!
 //! ## Redesign
 //! - The C has `rdmsr` and `wrmsr` of any register and any value, and LZ kept them as `pub unsafe
@@ -197,6 +219,15 @@ pub(super) enum Msr {
     FpCfg = MSR_FP_CFG,
     DeCfg = MSR_DE_CFG,
     BpCfg = MSR_BP_CFG,
+    TscAdjust = MSR_TSC_ADJUST,
+    Hwcr = MSR_HWCR,
+    PstateDef0 = msr_pstatedef(0),
+    Mperf = MSR_MPERF,
+    Aperf = MSR_APERF,
+    ThermStatus = MSR_THERM_STATUS,
+    TemperatureTarget = MSR_TEMPERATURE_TARGET,
+    TemperatureTargetMobile = MSR_TEMPERATURE_TARGET_UNDOCUMENTED,
+    CentTemperature = MSR_CENT_TMTEMPERATURE,
 }
 
 /// `rdmsr(msr)`.
@@ -250,6 +281,8 @@ enum Put {
     OpCache(u64),
     /// The floating point divider's state not kept (AMD-SB-7053), given the same.
     Divider(u64),
+    /// Nothing added to this CPU's time stamp counter.
+    NoTscAdjust,
 }
 
 impl Put {
@@ -294,6 +327,7 @@ impl Put {
             Self::Zenbleed(had) => (MSR_DE_CFG, had | DE_CFG_SERIALIZE_9),
             Self::OpCache(had) => (MSR_BP_CFG, had | BP_CFG_33),
             Self::Divider(had) => (MSR_FP_CFG, had | FP_CFG_9),
+            Self::NoTscAdjust => (MSR_TSC_ADJUST, 0),
         }
     }
 }
@@ -309,7 +343,8 @@ fn wrmsr(put: &Put) {
     // others that name a place or a selector, and the selectors are the kernel's own table's. The
     // rest change how fast, or how carefully, this processor does what it did: strings, `lfence`,
     // its caches of decoded code, its divider, a counter that interrupts nobody (its interrupt bit
-    // is left as it was) and its debug pins. Memory accesses stay on their side: no `nomem`.
+    // is left as it was) and its debug pins, or what its clock counts from, which no address and no
+    // length is ever made of. Memory accesses stay on their side: no `nomem`.
     unsafe {
         asm!(
             "wrmsr",
@@ -446,5 +481,53 @@ impl Drop for CycleCounter {
         wrmsr(&Put::FixedCounter1(false));
         wrmsr(&Put::GlobalCounter1(false));
     }
+}
+
+/// The definition of AMD's performance state 0, whose frequency is the time stamp counter's
+/// (`tsc_freq_msr`): `None` where the counter goes at another, or the state is not in use. Only on
+/// AMD's processors of family 10h on.
+pub fn amd_tsc_pstate() -> Option<u64> {
+    let of_p0 = rdmsr(Msr::Hwcr) & HWCR_TSCFREQSEL != 0;
+    let def = if of_p0 { rdmsr(Msr::PstateDef0) } else { 0 };
+    (def & PSTATEDEF_EN != 0).then_some(def)
+}
+
+/// `tsc_reset_adjust`'s two accesses: what the firmware had added to this CPU's time stamp counter,
+/// which has nothing added from now on. Only where `cpuid` 7 has `SEFF0EBX_TSC_ADJUST`.
+pub fn tsc_adjust_reset() -> i64 {
+    let had = rdmsr(Msr::TscAdjust) as i64;
+    if had != 0 {
+        wrmsr(&Put::NoTscAdjust);
+    }
+    had
+}
+
+/// `rdmsr(MSR_MPERF)` and `rdmsr(MSR_APERF)`: the cycles this CPU was awake for, by the time stamp
+/// counter's rate and by its own. Only where `cpuid` 6 has `TPM_EFFFREQ`.
+pub fn effective_cycles() -> (u64, u64) {
+    (rdmsr(Msr::Mperf), rdmsr(Msr::Aperf))
+}
+
+/// This core's thermometer (`intelcore_update_sensor`): how many degrees below the throttling's it
+/// is, `None` while it cannot say. Only where `cpuid` 6 has `TPM_SENSOR`, on Intel's processors.
+pub fn intel_degrees_left() -> Option<u8> {
+    let msr = rdmsr(Msr::ThermStatus);
+    (msr & MSR_THERM_STATUS_VALID_BIT != 0).then(|| msr_therm_status_temp(msr))
+}
+
+/// The degrees where this processor starts to throttle: Intel's of model 18h on, a few apart
+/// (`intelcore_update_sensor`).
+pub fn intel_tjmax() -> u8 {
+    msr_temperature_target_tjmax(rdmsr(Msr::TemperatureTarget))
+}
+
+/// The same question to a mobile Core, of model 0eh: whether it is 85 degrees, not 100.
+pub fn intel_mobile_tjmax_low() -> bool {
+    rdmsr(Msr::TemperatureTargetMobile) & MSR_TEMPERATURE_TARGET_LOW_BIT_UNDOCUMENTED != 0
+}
+
+/// The degrees that VIA's thermometer shows (`via_update_sensor`): 24 bits.
+pub fn via_degrees() -> u32 {
+    rdmsr(Msr::CentTemperature) as u32 & 0xff_ffff
 }
 /* </CODE> */

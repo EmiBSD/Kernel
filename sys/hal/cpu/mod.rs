@@ -55,7 +55,7 @@ pub mod qemu;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::{
     cpu::{idle_hlt, idle_mwait},
-    cpufunc::{Rng, cpuid, random, rdtsc, tlbflushg},
+    cpufunc::{Rng, cpuid, random, rdtsc, rdtsc_lfence, rdtscp, tlbflushg},
     fpu, msr,
 };
 // The vectors of the local APIC's own interrupts, which `hal`'s table has: amd64's.
