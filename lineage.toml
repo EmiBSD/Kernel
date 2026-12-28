@@ -74,13 +74,6 @@ lz = ["sys/arch/amd64/amd64/i8259.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/identcpu.rs"
-lz = ["sys/arch/amd64/amd64/identcpu.rs"]
-status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
-notes = "BSD-4 (Wasabi, accepted at M2). TSC part: cpu_model, cpuspeed, cpu_amd64speed (installed as cpu_cpuspeed), cpu_freq_ctr, cpu_freq, identifycpu's CPUID reads (0x80000000, 0x80000001, signature and features, brand string with the space compaction, family/model), CPUF_CONST_TSC/CPUF_INVAR_TSC and tsc_identify, the frequency, the cpu0 line (model, MHz, fam-model-step, patch level), leaf 7 ebx, tsc_timecounter_init. Deviation: under feature qemu CONST_TSC and INVAR_TSC are set whenever cpuid(1) has CPUID_TSC (QEMU's TCG never exposes invtsc; the user's decision of 2026-10-04). Reported unported: pcpuid/pbitdiff/print_perf_cpuid, leaf 7 ecx/edx and sub-leaf 2, leaves 6/0xd/0x80000008/0x8000001f, replacemeltdown, x86_print_cacheinfo, setperf_setup, has_rdrand/has_rdseed, replacesmap, the sensors, via_nano_setup, cpu_topology, mask_width, cpu_check_vmm_cap; pvbus_identify (NPVBUS) not configured; hw.model still reported by kern_sysctl; M11a: with MULTIPROCESSOR each application processor identifies itself from cpu_hatch (the AP branch: cpuid(1) re-read, cpu_feature/cpu_ecxfeature intersected; its cpuN line); the MULTIPROCESSOR prevcpu_* state of the feature printing goes with pcpuid, reported; M16e: cpuid 6 %eax into ci_feature_tpmflags (and TPM_ARAT for AMD family >= 0x12); %ecx only feeds the unported feature printing; M16d: has_rdrand/has_rdseed (HAS_RDRAND, HAS_RDSEED) set on the primary CPU"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/intr.rs"
 lz = ["sys/arch/amd64/amd64/intr.rs"]
 status = "inherited"
@@ -53031,6 +53024,43 @@ lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sy
 status = "redesigned"
 license = "BSD-4"
 notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::CPU_MODEL"
+native = ["Identity", "sys/kernel/base/sysctl.rs::set_cpu_model"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::AMD64_HAS_XCRYPT"
+native = []
+kind = "dropped"
+reason = "a word that nothing sets while via_nano_setup is not ported; machdep.xcrypt comes back with cpu_sysctl, which the frozen machdep.rs keeps"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::CPUSPEED"
+native = ["Identity::mhz"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::HAS_RDRAND"
+native = ["sys/kernel/dev/amd64/cpu.rs::random_instructions"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::HAS_RDSEED"
+native = ["sys/kernel/dev/amd64/cpu.rs::random_instructions"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::cpu_amd64speed"
+native = ["sys/kernel/dev/amd64/cpu.rs::cpu_amd64speed"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::cpu_freq_ctr"
+native = ["sys/kernel/dev/amd64/cpu.rs::Running::cycles", "counts_cycles", "sys/hal/arch/amd64/msr.rs::CycleCounter"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::cpu_freq"
+native = ["sys/kernel/dev/amd64/cpu.rs::Running::cycles"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::compact_spaces"
+native = ["brand"]
+kind = "merged"
 
 [[extra]]
 rust = "sys/kernel/dev/amd64/cacheinfo.rs"
