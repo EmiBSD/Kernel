@@ -17,11 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64 PCI glue: OpenBSD `sys/arch/amd64/pci/`. `pci_machdep` is configuration space
-//! access, tags, interrupt mapping and `pci_bus_dma_tag`; `acpipci` the host bridges ACPI
-//! describes (M13); `pciide_machdep` the compatibility IRQs of pciide (M16a); the host
-//! bridge (`pchb`) and the ISA bridge (`pcib`) come with their drivers.
+//! amd64 PCI glue: OpenBSD `sys/arch/amd64/pci/`: `pciide_machdep`, the compatibility IRQs of pciide
+//! (M16a). `pci_machdep` and `acpipci` are `kernel::dev::amd64`'s (N10.4.9).
 
-pub mod pci_machdep;
 pub mod pciide_machdep;
 /* </CODE> */

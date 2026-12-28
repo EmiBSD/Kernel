@@ -1157,11 +1157,6 @@ status = "inherited"
 notes = "M2: struct callframe; M4: struct trapframe, intrframe, iretq_frame, FRAMESIZE; switchframe is M5; M5-b2: struct switchframe"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/i82093var.rs"
-lz = ["sys/arch/amd64/include/i82093var.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/i82489var.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/i82489var.rs"]
@@ -1670,12 +1665,6 @@ kind = "dropped"
 reason = "read by nobody: _aligned_pointer says it"
 
 [[module]]
-rust = "sys/hal/arch/amd64/include/pci_machdep.rs"
-crate = "hal"
-lz = ["sys/arch/amd64/include/pci_machdep.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/hal/arch/amd64/pio.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/pio.rs"]
@@ -1801,12 +1790,6 @@ lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
 status = "adapted"
 adapted_by = ["sys/hal/vm/param.rs"]
 notes = "M4: isa_intr_alloc (returns Option), isa_intr_check, isa_intr_establish, isa_intr_disestablish, isa_attach_hook (no device arguments; M8: sets mainbus.c's isa_has_been_seen as the C; isa.c reaches it through machine::isa_machdep); the IOAPIC pin lookup (mp_busses) is M5; M13: isa_intr_establish's NIOAPIC > 0 lookup of the pin on mp_isa_bus (the I/O APIC pin and pic); M16a: the NISADMA > 0 part: isa_bus_dma_tag (ISA_BUS_DMA_TAG, given to the isa bus by mainbus.rs), _isa_bus_dmamap_create (bounces when avail_end, now machdep.rs's AVAIL_END, is past 16 MB without ISABUS_DMA_32BIT, or when the map has too few segments; cookie malloc'd with the segments after it; ALLOCNOW allocates the bounce pages), _isa_bus_dmamap_destroy (frees the cookie with its allocated size where the C passes 0), _isa_bus_dmamap_load (bounces unless _isa_dma_check_buffer passes), _isa_bus_dmamap_load_mbuf/uio/raw (panic, not implemented, as the C), _isa_bus_dmamap_unload, _isa_bus_dmamap_sync (the copies to and from the bounce buffer; DIAGNOSTIC's mix check under feature diagnostic, DEBUG not configured), _isa_bus_dmamem_alloc (below 16 MB first, then anywhere), _isa_dma_check_buffer (a page pmap_extract does not find is EINVAL, where the C reads a stale address), _isa_dma_alloc_bouncebuf, _isa_dma_free_bouncebuf; ISA_DMA_STATS not defined"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/pci/pci_machdep.rs"
-lz = ["sys/arch/amd64/pci/pci_machdep.rs"]
-status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
 
 [[module]]
 rust = "sys/frozen/arch/amd64/pci/pciide_machdep.rs"
@@ -53311,7 +53294,200 @@ rust = "sys/kernel/dev/amd64/pci_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/pci/pci_machdep.rs", "sys/arch/amd64/include/pci_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.9: the configuration space by the two ports and by the MCFG window, a pin's line (intx_line over acpiprt's routes), the messages, the MSI-X table's place, the machine's extents over boot(8)'s kept map, and what <machine/pci_machdep.h> defines; the DMA tag is N10.4.10's; what establishes a handler waits for N10.4.7's interrupts, and the frozen file keeps it"
+notes = "N10.4.9: the configuration space by the two ports and by the MCFG window, a pin's line (intx_line over acpiprt's routes), the messages, the MSI-X table's place, the machine's extents over boot(8)'s kept map, and what <machine/pci_machdep.h> defines; the DMA tag is N10.4.10's; a function is told of its message after intr.rs has its handler and before that goes"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MODE1_ADDRESS_REG"
+native = ["ADDRESS", "ConfPorts"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MODE1_DATA_REG"
+native = ["DATA", "ConfPorts"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_msi_vec"
+native = ["PCI_MSI_VEC_MASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_msi_tag"
+native = ["PCI_MSI_VEC_MASK"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_msi_pin"
+native = ["wanted"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MCFG_ADDR"
+native = ["Window", "WINDOW"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MCFG_MIN_BUS"
+native = ["Window", "WINDOW"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MCFG_MAX_BUS"
+native = ["Window", "WINDOW"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MCFGT"
+native = []
+kind = "dropped"
+reason = "the window is memory: its type says it"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MCFGH"
+native = ["WINDOW_BUS"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_CONF_LOCK"
+native = ["CONF"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::MSI_PIC"
+native = ["sys/kernel/dev/amd64/intr.rs::Pic"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::MSIX_PIC"
+native = ["sys/kernel/dev/amd64/intr.rs::Pic"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::mp_busses_present"
+native = ["mp_tables"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_attach_hook"
+native = ["Mode1::attach_hook"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_bus_maxdevs"
+native = ["Mode1::bus_maxdevs"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_make_tag"
+native = ["Mode1::make_tag"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_decompose_tag"
+native = ["Mode1::decompose_tag"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_conf_size"
+native = ["Mode1::conf_size"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::mcfg_covers"
+native = ["Window::has"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_mcfg_map_bus"
+native = ["window_bus"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_conf_read"
+native = ["Mode1::conf_read", "with_word", "place"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_conf_write"
+native = ["Mode1::conf_write", "with_word", "place"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_msix_table_map"
+native = ["sys/kernel/dev/pci/pci.rs::pci_msix_table_map"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_msix_table_unmap"
+native = ["sys/kernel/vm/km.rs::unmap_device"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msi_hwmask"
+native = ["msi_mask"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msi_hwunmask"
+native = ["msi_mask"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msi_addroute"
+native = ["tell", "message", "sys/kernel/dev/pci/pci.rs::pci_msi_enable"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msi_delroute"
+native = ["hush"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msi_allocidtvec"
+native = ["sys/kernel/dev/amd64/intr.rs::Intr::msi_vector", "msi_messages"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_map_msi"
+native = ["map_msi"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_map_msivec"
+native = ["map_msivec"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msix_hwmask"
+native = ["hush"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msix_hwunmask"
+native = ["sys/kernel/dev/pci/pci.rs::pci_msix_enable"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msix_addroute"
+native = ["tell", "message", "sys/kernel/dev/pci/pci.rs::pci_msix_enable"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::msix_delroute"
+native = ["hush"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_map_msix"
+native = ["map_msix"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_map"
+native = ["Mode1::intr_map", "intx_line", "pci_route", "isa_route"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_string"
+native = ["intr_string"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_establish"
+native = ["establish::intr_establish"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_establish_cpu"
+native = ["establish::intr_establish", "wanted"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_intr_disestablish"
+native = ["establish::intr_disestablish"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::pci_probe_device_hook"
+native = ["Mode1::probe_device_hook"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/include/pci_machdep.rs::PciChipsetTag"
+native = ["sys/kernel/dev/pci/pcivar.rs::PciChipsetRef"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/pci_machdep.rs::Pcitag"
+native = ["sys/kernel/dev/pci/pcivar.rs::Pcitag"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/pci_machdep.rs::PciIntrHandle"
+native = ["sys/kernel/dev/pci/pcivar.rs::PciIntr"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/pci_machdep.rs::pci_intr_line"
+native = ["intr_string"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/pci_machdep.rs::X86_PCI_INTERRUPT_LINE_NO_CONNECTION"
+native = ["NO_CONNECTION"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpipci.rs"
@@ -54048,6 +54224,91 @@ lz = ["sys/arch/amd64/amd64/ioapic.rs", "sys/arch/amd64/include/i82093reg.rs", "
 status = "redesigned"
 license = "NetBSD Foundation BSD-2 and Grefen BSD-4 blocks"
 notes = "N10.4.7: ioapic(4): the registers and the pins under one lock, how a pin is wired (Wire) and whom it signals (Target), the redirection entry a function that the host runs; the ISA's interrupts by the firmware's overrides; mpbios(4)'s ways are not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::IoapicPin"
+native = ["Pin"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::IoapicPin::new"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::IoapicPin::default"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::IoapicSoftc"
+native = ["Ioapic", "Chip"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::IoapicSoftc::pins"
+native = ["Chip"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::IoapicSoftc::pic"
+native = ["Ioapic::unit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_VIA_APIC"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::APIC_INT_VIA_APIC"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_VIA_MSG"
+native = ["sys/kernel/dev/pci/pcivar.rs::PciIntrKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_VIA_MSGX"
+native = ["sys/kernel/dev/pci/pcivar.rs::PciIntrKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_APIC_MASK"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::wanted"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_APIC_SHIFT"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::ioapic_ih"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_PIN_MASK"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::wanted"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::APIC_INT_PIN_SHIFT"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::ioapic_ih"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::apic_irq_apic"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::wanted", "sys/kernel/dev/amd64/pci_machdep.rs::intr_string"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::apic_irq_pin"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::wanted", "sys/kernel/dev/amd64/pci_machdep.rs::intr_string"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::apic_irq_islegacy"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::wanted"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093var.rs::apic_irq_legacy_irq"
+native = ["sys/kernel/dev/amd64/pci_machdep.rs::wanted"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/ioapic.rs::IOAPIC_BSP_ID"
