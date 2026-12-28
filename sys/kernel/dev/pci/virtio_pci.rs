@@ -93,9 +93,6 @@
 //! - Interrupt names (`"<child>:<vector>"`, cut at 15 bytes as the C's `sc_intr[].name`, and
 //!   the child's name for the one INTx or MSI interrupt) are leaked, one per established
 //!   vector: the controller keeps a `&'static str`, where the C keeps the buffer in its softc.
-//! - The C's `#if defined(__i386__) || defined(__amd64__)` force of
-//!   `PCI_FLAGS_MSI_ENABLED` (MSI enabled whatever the bridge says) is amd64's, written at
-//!   N10 (decision 44); arm64 does as the C, nothing.
 //!
 //! ## Redesign
 //! - LZ's `struct virtio_pci_softc` began with the C's `struct virtio_softc` and was cast
@@ -1171,7 +1168,13 @@ pub fn virtio_pci_attach(dev: &DevRef, sc: &VirtioPci, pa: &PciArgs) {
         return;
     };
 
-    // i386 and amd64 force PCI_FLAGS_MSI_ENABLED here (N10); arm64 does not.
+    // For virtio, ignore normal MSI black/white-listing depending on the PCI bridge but enable it
+    // unconditionally.
+    #[cfg(target_arch = "x86_64")]
+    let pa = &PciArgs {
+        flags: pa.flags | crate::dev::pci::pcivar::PCI_FLAGS_MSI_ENABLED,
+        ..pa.clone()
+    };
 
     if VIRTIO_DEBUG > 0 {
         virtio_pci_dump_caps(pa.pc, pa.tag);
