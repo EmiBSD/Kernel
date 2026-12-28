@@ -82,6 +82,7 @@ use super::include::specialreg::{
 use super::msr;
 use super::pmap::{Backend, kernel_root};
 use super::start::CPUID_NXE;
+use crate::boot::{Zone, zone};
 use crate::cpu::ipi::{self, Command, Dest};
 use crate::cpu::start::{StartError, landing};
 use crate::cpu::{CpuCore, curcpu};
@@ -367,6 +368,10 @@ extern "C" fn ap_landing(core_word: usize) -> ! {
         park()
     }
     msr::take_pat();
+    if zone(Zone::ApLanding) {
+        // An image made to stop here (`--boot-die d`): it answers nobody.
+        park()
+    }
     if STATE
         .compare_exchange(STARTING, ARRIVED, Ordering::AcqRel, Ordering::Relaxed)
         .is_err()

@@ -306,7 +306,8 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # CPU to CPU, lets one run and stops it again (cpu1: com0 interrupts cpu0,
 # which, let run, would take what is typed at the debugger)
 # (both say `NMI ... going to debugger` at the same time, letter by letter, so that line is not looked
-# for there). In a boot of its own the processor refuses the first
+# for there). Two boots more start an image whose second processor stops on its way (`--boot-die`) and go
+# on without it. In a boot of its own the processor refuses the first
 # `iretq` to init in the kernel, which init must not notice (`selftest=iretq`). In another sigreturn(2)
 # leaves the way out to an address that no program has to the end of a system call, which must never
 # give it to `sysretq` (`selftest=sysret`). Then once with a fault of the kernel's own
@@ -358,6 +359,11 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --send-after "ddb{0}> " --send 'continue\n' \
         --expect "Stopped at " --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
         --expect "    1: running" --expect "    1: stopped" --expect "init: registers ok" --expect "init: traps ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-die d \
+        --expect "cpu1: failed to become ready" --expect "selftest: 1 cpus running" --expect "init: traps ok" \
+        --expect "init exited with status 0 (signal 0)"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-die e \
+        --expect "cpu failed to start" --expect "init exited with status 0 (signal 0)"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest iretq \
         --expect "selftest: a way out refused in the kernel is the program's trap 4 at 0x" --expect "init: registers ok" --expect "init: traps ok"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest sysret --reject "was sysretq" \

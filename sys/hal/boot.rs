@@ -38,8 +38,8 @@
 //!
 //! Under `--accel hvf` the CPU is the host's and has no semihosting: nothing is written there,
 //! and an image still dies where it was told to. amd64 has no such channel: [`early_write`]
-//! writes on the first serial port until the console takes it, and there are neither marks nor
-//! images that die on purpose. Without the feature nothing is written,
+//! writes on the first serial port until the console takes it, and there are no marks; of its zones
+//! only a started processor's two (`d`, `e`) can be made to stop. Without the feature nothing is written,
 //! [`zone`] is a constant `false` and the kernel holds neither the marks nor the slot.
 
 use core::fmt;
@@ -139,13 +139,10 @@ pub(crate) const EARLY_TRAP_STATUS: u64 = 37;
 
 /// The magic of [`BOOT_DIE`], which the image builder looks for in the kernel file
 /// (`tools/xtask/src/efiboot.rs`, `DIE_MAGIC`: the same 16 bytes).
-#[cfg(any(
-    test,
-    all(feature = "qemu", target_os = "none", target_arch = "aarch64")
-))]
+#[cfg(any(test, all(feature = "qemu", target_os = "none")))]
 const DIE_MAGIC: [u8; 16] = *b"EMIBSD-BOOTDIE\0\0";
 /// Where the mark is in [`BOOT_DIE`], right after the magic.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(all(target_os = "none", any(feature = "qemu", target_arch = "aarch64")))]
 pub(crate) const DIE_SLOT: usize = 16;
 
 /// The zone this image dies in: the magic, then its mark, 0 in every image but one made with
@@ -153,7 +150,7 @@ pub(crate) const DIE_SLOT: usize = 16;
 /// (`kernel::selftest`): `start.S` reads it before the MMU is on, and an image may ask for
 /// both. Atomics, and `start.S` names it, so no load of the slot is folded into the 0 the
 /// compiler sees.
-#[cfg(all(feature = "qemu", target_os = "none", target_arch = "aarch64"))]
+#[cfg(all(feature = "qemu", target_os = "none"))]
 pub(crate) static BOOT_DIE: [core::sync::atomic::AtomicU8; DIE_SLOT + 1] = {
     let mut p = [const { core::sync::atomic::AtomicU8::new(0) }; DIE_SLOT + 1];
     let mut i = 0;
@@ -177,13 +174,13 @@ pub fn zone(z: Zone) -> bool {
         BOOT_DIE[DIE_SLOT].fetch_or(0, Ordering::Relaxed) == z as u8
     }
     // amd64's marks would go to the console's own port: none there. The console ends the early
-    // line, which is that port too.
+    // line, which is that port too. An image dies here as arm64's does, in Rust's zones.
     #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
     {
         if matches!(z, Zone::Console) {
             crate::arch::current::qemu::close_early_line();
         }
-        false
+        BOOT_DIE[DIE_SLOT].fetch_or(0, core::sync::atomic::Ordering::Relaxed) == z as u8
     }
     #[cfg(not(all(feature = "qemu", target_os = "none")))]
     {
