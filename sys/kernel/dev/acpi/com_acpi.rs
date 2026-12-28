@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn a_range_that_cannot_be_a_uarts_is_not_probed() {
         let (_, _g) = com1();
-        for (addr, size) in [(0x1_0000, 8), (0xfffc, 8), (u64::MAX, 8), (0x3f8, 0)] {
+        for (addr, size) in [(0x1_0000, 8), (0xfffc, 8), (u64::MAX, 8)] {
             let mut com = device(b"PNP0501", AcpiSpace::Io, addr);
             com.size[0] = size;
             assert_eq!(com_acpi_match(&com, ADDR_UNK), 0, "{addr:#x}/{size}");

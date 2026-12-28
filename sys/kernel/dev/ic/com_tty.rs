@@ -1917,9 +1917,17 @@ mod tests {
         tp
     }
 
-    /// What the tty has for its readers.
+    /// What the tty has for its readers, the quotes that `PARMRK` sets taken off.
     fn queued(tp: &Tty<Kg>) -> Vec<u8> {
-        std::iter::from_fn(|| u8::try_from(tp.t_rawq.getc()).ok()).collect()
+        std::iter::from_fn(|| u32::try_from(tp.t_rawq.getc()).ok())
+            .map(|c| c.to_le_bytes()[0])
+            .collect()
+    }
+
+    /// What the UART lost and what the next report counts.
+    fn lost(com: &Com<Kg>) -> (u32, u32) {
+        let l = com.line.lock();
+        (l.overflows, l.errors)
     }
 
     fn ioctl(dev: Dev, cmd: u64, arg: i32, p: T) -> Result<i32, Errno> {
@@ -2004,6 +2012,11 @@ mod tests {
         // A unit that nobody has.
         assert_eq!(comopen(tty_dev(7), 0, p), Err(Errno::ENXIO));
         assert_eq!(comopen(tty_dev(100), 0, p), Err(Errno::ENXIO));
+        // One whose attachment failed has a device and no line.
+        let none: Option<&'static Com<Kg>> = None;
+        let _dv = config_attach_by_hand(&ROW, 7, &Aux::Typed(&none));
+        assert!(COM_UNITS.get(7).is_some());
+        assert_eq!(comopen(tty_dev(7), 0, p), Err(Errno::ENXIO));
     }
 
     #[test]
@@ -2025,20 +2038,23 @@ mod tests {
         assert_eq!(queued(tp), b"a\xff\0b");
         tp.set_t_iflag(PARMRK | INPCK);
         model.receive(b"a", LSR_PE);
-        // A break, off the console: a NUL with a framing error.
+        interrupt(com, &model);
+        assert_eq!(queued(tp), b"\xff\0a");
+        // A break, off the console, is a NUL with a framing error, and what nobody has read goes.
+        model.receive(b"unread", 0);
         model.receive(b"z", LSR_BI);
         model.receive(b"\xff", 0);
         interrupt(com, &model);
-        assert_eq!(queued(tp), b"\xff\0a\xff\0\0\xff\xff");
+        assert_eq!(queued(tp), b"\xff\0\0\xff\xff");
 
         // The UART lost some: counted for the report of the next minute.
         assert_eq!(com.line.lock().overflows, 0);
         model.receive(&[b'o'; 20], 0);
         interrupt(com, &model);
         assert_eq!(queued(tp).len(), 16);
-        assert_eq!((com.line.lock().overflows, com.line.lock().errors), (1, 1));
+        assert_eq!(lost(com), (1, 1));
         com.diag();
-        assert_eq!((com.line.lock().overflows, com.line.lock().errors), (0, 0));
+        assert_eq!(lost(com), (0, 0));
         assert_eq!(comclose(tty_dev(1), 0, Some(p)), Ok(()));
     }
 
@@ -2472,21 +2488,26 @@ mod tests {
         let _g = memory();
         let p = setup(4313);
         let (com, model) = pc(11);
+        // Its tty is on the list of the thread that made it, which is the one that detaches it.
+        assert_eq!(comopen(tty_dev(11), O_NONBLOCK, p), Ok(()));
+        assert_eq!(comclose(tty_dev(11), 0, Some(p)), Ok(()));
+        let tp = com.tty().unwrap();
         // Somebody waits for a carrier that never comes.
         let other = std::thread::spawn(move || {
             hal::sync::klock::kernel_lock();
-            while com.tty().is_none_or(|tp| !tp.t_state_isset(TS_WOPEN))
-                || com.line.lock().life != Life::Ready
-            {
-                hal::sync::klock::kernel_unlock();
-                std::thread::yield_now();
-                hal::sync::klock::kernel_lock();
-            }
-            com.detach();
+            let opened = comopen(tty_dev(11), 0, p);
             hal::sync::klock::kernel_unlock();
+            opened
         });
-        assert_eq!(comopen(tty_dev(11), 0, p), Err(Errno::ENXIO));
-        other.join().unwrap();
+        while !tp.t_state_isset(TS_WOPEN) {
+            hal::sync::klock::kernel_unlock();
+            std::thread::yield_now();
+            hal::sync::klock::kernel_lock();
+        }
+        com.detach();
+        hal::sync::klock::kernel_unlock();
+        assert_eq!(other.join().unwrap(), Err(Errno::ENXIO));
+        hal::sync::klock::kernel_lock();
         // Its interrupt, its soft interrupt and its entries find nothing.
         model.receive(b"late", 0);
         let accesses = model.state().accesses;

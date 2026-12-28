@@ -1001,6 +1001,75 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn registers_in_memory_are_read_and_written_as_their_width_says() {
+        use crate::dev::ic::comreg::COM_USR;
+        #[repr(C, align(4096))]
+        struct DevPage([u8; 4096]);
+        let _g = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        let page = std::boxed::Box::into_raw(std::boxed::Box::new(DevPage([0; 4096])));
+        let addr = page.expose_provenance() as u64;
+        // DesignWare's: words, four bytes apart.
+        let place = Place {
+            size: 0x100,
+            mmio: true,
+            reg_width: 4,
+            reg_shift: 2,
+            ..Place::at(addr)
+        };
+        let p = Port::map(&place).ok().unwrap();
+        p.write(COM_MCR, 0x5a);
+        assert_eq!(p.read(COM_MCR), 0x5a);
+        assert_eq!(p.word(COM_MCR), Some(0x5a));
+        // One past the usual ones, and none past the range.
+        assert_eq!(p.word(63), Some(0));
+        assert_eq!(p.word(64), None);
+        assert_eq!((p.read_past(63), p.read_past(64)), (Some(0), None));
+        p.write_past(COM_USR, 0x6b);
+        assert_eq!(p.read_past(COM_USR), Some(0x6b));
+        p.unmap();
+        // The same, its registers bytes: the status register is where they are apart, and the
+        // word past them is a word all the same.
+        let apart = Place {
+            reg_width: 1,
+            ..place
+        };
+        let p = Port::map(&apart).ok().unwrap();
+        assert_eq!(p.read(COM_MCR), 0x5a);
+        assert_eq!(p.read_past(COM_USR), Some(0x6b));
+        assert_eq!(p.word(COM_USR), Some(0x6b));
+        p.unmap();
+        // The status register is at 124: a range that ends before it is asked for nothing.
+        let short = Place { size: 124, ..apart };
+        let p = Port::map(&short).ok().unwrap();
+        assert_eq!((p.read_past(COM_USR), p.word(COM_USR)), (None, None));
+        p.write_past(COM_USR, 0);
+        p.unmap();
+        let p = Port::map(&Place { size: 125, ..apart }).ok().unwrap();
+        assert_eq!((p.read_past(COM_USR), p.word(COM_USR)), (Some(0x6b), None));
+        p.unmap();
+        // The same page as bytes side by side.
+        let bytes = Place {
+            size: 0x100,
+            mmio: true,
+            ..Place::at(addr)
+        };
+        let p = Port::map(&bytes).ok().unwrap();
+        let word: Vec<u8> = (16..20).map(|at| p.read(at)).collect();
+        assert_eq!(word, [0x5a, 0, 0, 0]);
+        assert_eq!(p.word(COM_MCR), Some(0x5a));
+        p.unmap();
+        // No word is read where none is aligned.
+        let odd = Place {
+            addr: addr + 2,
+            ..bytes
+        };
+        let p = Port::map(&odd).ok().unwrap();
+        assert_eq!((p.read(14), p.word(0)), (0x5a, None));
+        p.unmap();
+    }
+
+    #[test]
     fn places_that_cannot_be_registers_are_refused() {
         let mem = Place {
             mmio: true,
