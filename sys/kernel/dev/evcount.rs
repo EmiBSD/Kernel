@@ -414,6 +414,15 @@ pub fn evcount_inc(ec: &Evcount) {
     ec.ec_count.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The events of the counters whose name starts with `name`, for the boot's self-tests.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn evcount_named(name: &[u8]) -> u64 {
+    let w = EVCOUNT_LOCK.lock();
+    let counters = EVCOUNT_LIST.iter(&w);
+    let named = counters.filter(|ec| ec.name().as_bytes().starts_with(name));
+    named.map(Evcount::count).sum()
+}
+
 /// What one `kern.intrcnt` leaf reads, taken under the list's lock.
 enum Leaf {
     /// `KERN_INTRCNT_NUM`: the number of counters.

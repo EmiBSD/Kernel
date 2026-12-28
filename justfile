@@ -226,6 +226,7 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'real mem = ' --expect 'avail mem = ' --expect 'selftest: pmap kernel mapping ok' " + \
     "--expect 'selftest: malloc/pool stress ok' --expect 'selftest: faults that come back ok' " + \
     "--expect 'selftest: buffer cache ok' --expect 'selftest: pager map ok' --expect 'selftest: mbufs ok' " + \
+    "--expect 'selftest: bus_dma ok' " + \
     "--expect 'mainbus0 at root' --expect 'bios0 at mainbus0: SMBIOS rev. 2.8 @ 0x' " + \
     "--expect 'bios0: QEMU Standard PC (Q35 + ICH9, 2009)' " + \
     "--expect 'acpi0 at bios0: ACPI 3.0' --expect 'acpi0: sleep states S3 S4 S5' " + \
@@ -245,16 +246,26 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'vio0 at virtio0: 1 queue, address 52:54:00:12:34:56' " + \
     "--expect 'virtio1 at pci0 dev 3 function 0 vendor 0x1af4 product 0x1001 rev 0x00' " + \
     "--expect 'vioblk0 at virtio1' --expect 'virtio0: msix per-VQ' --expect 'virtio1: msix per-VQ' " + \
+    "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'sd0: 64MB, 512 bytes/sector, 131072 sectors' " + \
+    "--expect 'ahci0 at pci0 dev 31 function 2 vendor 0x8086 product 0x2922 rev 0x02: msi, AHCI 1.0' " + \
+    "--expect 'ahci0: port 0: 1.5Gb/s' --expect 'scsibus1 at ahci0: 32 targets' " + \
+    "--expect 'sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
+    "--expect 'enable mbufs in high memory' " + \
     "--expect 'root on rd0a swap on rd0b dump on rd0b' --expect 'selftest: pmap reuse ok' " + \
+    "--expect 'selftest: ping 10.0.2.2: echo reply received' " + \
     "--expect 'selftest: clockintr on 1 cpus ok, uptime monotonic on each' " + \
     "--expect 'init: hello from user mode' --expect 'init: argv and auxv ok' " + \
     "--expect 'init: demand-zero bss ok' --expect 'init: ids and tcb ok' --expect 'init: fds ok' " + \
     "--expect 'init: user copies ok' --expect 'init: registers ok' --expect 'init: floating point ok' " + \
     "--expect 'init: traps ok' --expect 'init: i/o ports ok' " + \
     "--expect 'amd64 gap N10.4.12' --expect 'amd64 gap N10.4.14: boot(9), reset'"
-# What the bring-up boots: the kernel that has a ramdisk, in which xtask puts the stand-in init, since the
-# root is not looked for on a disk yet (N10.4.10).
+# What the bring-up boots: the kernel that has a ramdisk, in which xtask puts the stand-in init; and
+# the one whose root, with the same init, is on the image's disk (N10.4.10).
 bringup_image_amd64 := "--arch amd64 --kernel target/bsdrd/" + amd64 + "/debug/bsd --root init-rd"
+bringup_disk_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root --status 35 " + \
+    "--expect 'init: traps ok' --expect 'amd64 gap N10.4.12'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. The panic
@@ -284,11 +295,18 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # its pin, by MSI and by MSI-X (`selftest=pci`, with an e1000e for it: N10.4.9), on the root bus
 # and behind a root port, with virtio disks behind another and behind a PCI bridge; and a second
 # of ticks and a timeout (`selftest=clock`, after which the boot goes on to where a plain one
-# stops). The lines are those of smoke-boot's amd64
+# stops). Then the disk and the network (N10.4.10), with a kernel that has no ramdisk: it finds its
+# root by the label that boot(8) read, and init runs from there. With the image on a virtio disk, sd0
+# (`--boot-on virtio`), its first blocks have the checksum of the image's, and are written, read
+# back and put back (`selftest=disk`), and the AHCI controller has QEMU's own DVD drive, cd0, with no
+# disc in it, which nothing may read; the same with devices that have no MSI-X, so that they interrupt
+# by their pin (`--virtio-pin`); and with the image on the AHCI controller, sd1. The last one is
+# vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt.
+# The lines are those of smoke-boot's amd64
 # command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
 # names the step that writes what is missing, and a panic's exit status (35). N10.5 gives the boot
 # back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
-smoke-amd64-bringup: _makefs-amd64 build-bsdrd-amd64 build-init-amd64 efiboot-amd64
+smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --status 35 {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --status 35 {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --boot-flags -d --status 35 {{bringup_ddb_amd64}} {{bringup_amd64}}
@@ -332,6 +350,16 @@ smoke-amd64-bringup: _makefs-amd64 build-bsdrd-amd64 build-init-amd64 efiboot-am
         --expect "selftest: pci msix ok: one interrupt by msix"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest clock --status 35 \
         --expect "selftest: clock ok:"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --boot-on virtio --selftest disk \
+        --expect "virtio0: msix per-VQ" --expect "virtio1: msix per-VQ" --expect "root on sd0a " \
+        --expect "cd0 at scsibus2 targ 2 lun 0: <QEMU, QEMU DVD-ROM, 2.5+> removable" --reject "Check Condition" \
+        --expect "selftest: ping 10.0.2.2: echo reply received"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --boot-on virtio --virtio-pin --selftest disk \
+        --expect "virtio0: apic 0 int " --expect "virtio1: apic 0 int " --reject "msix per-VQ" --expect "root on sd0a " \
+        --expect "selftest: ping 10.0.2.2: echo reply received"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --expect "root on sd1a "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest vio \
+        --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;

@@ -1498,6 +1498,11 @@ crate = "kernel"
 reason = "project self-test (N10.4.7), not OpenBSD's: an interrupt of amd64 that waits for the level and one that comes in while a handler runs, by timer 0 of the i8254"
 
 [[extra]]
+rust = "sys/kernel/selftest/disk.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.10), not OpenBSD's: the first disk read and compared with the image, its unused blocks written and read back, on amd64"
+
+[[extra]]
 rust = "sys/kernel/selftest/pci.rs"
 crate = "kernel"
 reason = "project self-test (N10.4.9), not OpenBSD's: a device of amd64's PCI that interrupts by its pin, by MSI and by MSI-X, QEMU's e1000e"
