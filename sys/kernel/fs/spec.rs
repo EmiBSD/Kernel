@@ -536,6 +536,11 @@ impl<G: ProcGlue> DevSwitch<G> {
     pub fn bdev_psize(&self, dev: Dev) -> Daddr {
         self.bdev(major(dev)).psize(dev)
     }
+    /// `(*bdevsw[major(dev)].d_dump)(dev, blkno, va, size)`: `size` bytes of the kernel's memory to
+    /// the partition, with nothing asleep (`dumpsys`).
+    pub fn bdev_dump(&self, dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errno> {
+        self.bdev(major(dev)).dump(dev, blkno, va, size)
+    }
 }
 
 /// The device switch of `G`'s subsystem; `panic(9)` before it is registered (no device vnode

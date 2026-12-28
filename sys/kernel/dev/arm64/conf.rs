@@ -1092,7 +1092,7 @@ mod tests {
                 Err(Errno::ENXIO),
                 "{maj}"
             );
-            assert_eq!(row.dump(dev, 0, &[]), Err(Errno::ENXIO), "{maj}");
+            assert_eq!(row.dump(dev, 0, 0, 0), Err(Errno::ENXIO), "{maj}");
             assert_eq!(row.psize(dev), -1, "{maj}");
             assert_eq!(row.close(dev, 0, mode, Some(p)), Err(Errno::ENXIO), "{maj}");
             // d_strategy: ENXIO in the buffer, which comes back done and parked.

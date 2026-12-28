@@ -160,9 +160,9 @@
 //!   are comments. `notyet` is not defined: `sd_vpd_thin`'s choice of a delete method
 //!   (`sd_unmap`, `sd_write_same_16`, which the C does not have either) is a comment.
 //!   `SD_DUMP_NOT_TRUSTED` is not defined: `sddump` writes.
-//! - `sddump` is complete and polled, but nothing calls it: `dumpconf` and `dumpsys` are the
-//!   kernel's (`kernel::base::boot`, N7.boot9), and arm64's C writes no memory through
-//!   `d_dump` (the transfer is `#if 0`); no smoke covers it.
+//! - `sddump` is polled, and amd64's crash dump alone calls it (`kernel::base::amd64::dump`): arm64's C
+//!   writes no memory through `d_dump` (the transfer is `#if 0`). The sector number of what it writes
+//!   is whole: a transfer that ends past 2^32 sectors is a WRITE (16) (OPENBSD_BUGS row 1747).
 //!
 //! ## Redesign
 //! - The softc is the device's typed softc (`Driver`, N7.6): its link a counted `LinkRef`
@@ -197,8 +197,8 @@
 //!   block major `findblkmajor` names and the character major whose row is [`SdDev`]
 //!   (`chr_major_of`).
 //! - N8.8b: [`SdDev`] is sd(4)'s row in both tables of the device switch, its entries the
-//!   functions below; `d_dump`'s bytes reach [`sddump`] as their address and length, which
-//!   the transfer reads (`XsData::Range`).
+//!   functions below; [`sddump`] is given an address and a length, which the transfer reads
+//!   (`XsData::Range`).
 
 use core::marker::PhantomData;
 use core::mem::{offset_of, size_of};
@@ -1746,22 +1746,24 @@ pub fn sddump(dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errn
 
     // Mark as active early.
     SDDOINGADUMP.store(true, Ordering::Relaxed);
-    let rv = sddump_write(dev, blkno as u64, va, size);
+    // Check for acceptable drive number.
+    let rv = i32::try_from(diskunit(dev))
+        .ok()
+        .and_then(|unit| SD_UNITS.get(unit)) // Decompose unit & partition.
+        .ok_or(Errno::ENXIO)
+        .and_then(|dv| sddump_write(softc_of(&dv), diskpart(dev), blkno as u64, va, size));
     SDDOINGADUMP.store(false, Ordering::Relaxed);
     rv
 }
 
 /// The body of [`sddump`] under its recursion flag.
-fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), Errno> {
-    let unit = diskunit(dev); // Decompose unit & partition.
-    let part = diskpart(dev);
-
-    // Check for acceptable drive number.
-    let dv = SD_UNITS
-        .get(i32::try_from(unit).map_err(|_| Errno::ENXIO)?)
-        .ok_or(Errno::ENXIO)?;
-    let sc = softc_of(&dv);
-
+fn sddump_write(
+    sc: &SdSoftc,
+    part: u32,
+    blkno: u64,
+    mut va: usize,
+    size: usize,
+) -> Result<(), Errno> {
     // XXX Can't check that the media was initialized (SDEV_MEDIA_LOADED), since the media
     // might have been marked `invalid' by successful unmounting of all filesystems.
 
@@ -1789,7 +1791,8 @@ fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), 
     blkno += sectoff;
 
     while totwrt > 0 {
-        let nwrt = totwrt.min(u64::from(u32::MAX)) as u32;
+        // The most that a WRITE (10) counts.
+        let nwrt = totwrt.min(u64::from(u16::MAX)) as u32;
         let len = (u64::from(nwrt) * sectorsize) as usize;
 
         let Some(mut xs) = scsi_xs_get(sc.link(), SCSI_NOSLEEP | SCSI_DATA_OUT) else {
@@ -1800,7 +1803,13 @@ fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), 
         xs.data = XsData::Range { addr: va, len };
         xs.datalen = len;
 
-        xs.cmdlen = sd_cmd_rw10(&mut xs.cmd, false, blkno, nwrt); // XXX
+        // By where the transfer goes, not by the capacity: a label that says more sectors than the disk
+        // has is the disk's to refuse.
+        xs.cmdlen = if blkno + u64::from(nwrt) > u64::from(u32::MAX) {
+            sd_cmd_rw16(&mut xs.cmd, false, blkno, nwrt)
+        } else {
+            sd_cmd_rw10(&mut xs.cmd, false, blkno, nwrt)
+        };
 
         let (xs, rv) = scsi_xs_sync(xs);
         scsi_xs_put(xs);
@@ -2326,8 +2335,8 @@ impl<G: ProcGlue> BlockDevice<G> for SdDev<G> {
         sdioctl::<G>(dev, cmd, data, fflag)
     }
 
-    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
-        sddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    fn dump(&self, dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errno> {
+        sddump(dev, blkno, va, size)
     }
 
     fn psize(&self, dev: Dev) -> Daddr {
@@ -2950,6 +2959,63 @@ mod tests {
         assert!(bp.isset(B_DONE) && bp.isset(B_ERROR));
         assert_eq!(bp.error(), Some(Errno::ENXIO));
         assert_eq!(st.cmds().len(), n);
+    }
+
+    /// A dump's transfer goes to the sector it was given, whole: below 2^32 by a WRITE (10), and by a
+    /// WRITE (16) from the first one that ends past it, whatever the disk says its capacity is.
+    #[test]
+    fn a_dump_s_sector_number_is_whole() {
+        const LAST: u64 = u32::MAX as u64;
+        let _locked = crate::testutil::kernel_locked();
+        let (st, owner) = fake_sd(b"sdw0", SCSI_REV_2, T_DIRECT);
+        let sc = sd_owner(&owner);
+        let mut lp = Disklabel::zeroed();
+        lp.d_secsize = 512;
+        lp.d_npartitions = 16;
+        // Partition b: 2^33 sectors from sector 64 on.
+        lp.d_partitions[1].p_offset = 64;
+        lp.d_partitions[1].p_sizeh = 2;
+        lp.d_partitions[1].p_fstype = FS_SWAP;
+        sc.disk().label_store(&lp);
+        // Smaller than its label says: what is asked for is not made to fit.
+        sc.params.set_capacity(4096, 512);
+
+        let mem = [0x5au8; 4096];
+        let va = mem.as_ptr().expose_provenance();
+        for (sector, opcode) in [
+            (64, WRITE_10),
+            (LAST - 8, WRITE_10),
+            (LAST - 7, WRITE_16),
+            (LAST, WRITE_16),
+            (LAST + 1, WRITE_16),
+            ((1 << 33) + 56, WRITE_16),
+        ] {
+            let n = st.cmds().len();
+            assert_eq!(sddump_write(sc, 1, sector - 64, va, mem.len()), Ok(()));
+            let cmds = st.cmds();
+            assert_eq!(cmds.len(), n + 1, "{sector}");
+            let c = &cmds[n];
+            assert_eq!(c.cdb[0], opcode, "{sector}");
+            let (to, count) = if opcode == WRITE_10 {
+                let to = u32::from_be_bytes(c.cdb[2..6].try_into().expect("4"));
+                let count = u16::from_be_bytes(c.cdb[7..9].try_into().expect("2"));
+                (u64::from(to), u32::from(count))
+            } else {
+                let to = u64::from_be_bytes(c.cdb[2..10].try_into().expect("8"));
+                let count = u32::from_be_bytes(c.cdb[10..14].try_into().expect("4"));
+                (to, count)
+            };
+            assert_eq!((to, count, c.datalen), (sector, 8, mem.len()));
+            assert_ne!(c.flags & SCSI_NOSLEEP, 0);
+        }
+
+        // Past the partition: nothing is sent; and the disk's refusal ends the dump.
+        let n = st.cmds().len();
+        let past = (1 << 33) - 7;
+        assert_eq!(sddump_write(sc, 1, past, va, mem.len()), Err(Errno::EINVAL));
+        assert_eq!(st.cmds().len(), n);
+        st.error(XS_DRIVER_STUFFUP);
+        assert_eq!(sddump_write(sc, 1, LAST, va, 512), Err(Errno::ENXIO));
     }
 }
 /* </TESTS> */

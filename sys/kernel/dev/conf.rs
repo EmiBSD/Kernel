@@ -95,7 +95,8 @@
 //!   (`D_CLONE`).
 //! - `d_tty` answers a counted handle of the tty ([`TtyRef`]), never a `&'static`: the
 //!   kernel's tty is counted, and a borrowed pointer would have to leak a count per call.
-//! - `d_dump` takes the bytes as a slice where the C takes an address and a length.
+//! - `d_dump` takes an address and a length, as the C's: what a crash dump writes is any of the
+//!   machine's memory, which no slice of Rust's may be made of.
 //! - `d_strategy` takes the buffer as the vnode layer passes it on ([`IoBuf`]: its owner's
 //!   token or a lent buffer, which only `bsd`'s `VOP_STRATEGY` still makes).
 //! - `pluartcnattach`'s `cdevsw[maj] = pluartdev` (a console driver that is not com(4) takes
@@ -278,8 +279,9 @@ pub trait BlockDevice<G: ProcGlue>: sealed::RowType + Sync {
         Err(Errno::ENODEV)
     }
 
-    /// `d_dump`: write `data` at block `blkno` of `dev` (a crash dump).
-    fn dump(&self, _dev: Dev, _blkno: Daddr, _data: &[u8]) -> Result<(), Errno> {
+    /// `d_dump`: write the `size` bytes at the kernel's address `va` at block `blkno` of `dev` (a
+    /// crash dump).
+    fn dump(&self, _dev: Dev, _blkno: Daddr, _va: usize, _size: usize) -> Result<(), Errno> {
         Err(Errno::ENODEV)
     }
 
@@ -376,7 +378,7 @@ impl<G: ProcGlue> BlockDevice<G> for NoUnit {
         Err(Errno::ENXIO)
     }
 
-    fn dump(&self, _dev: Dev, _blkno: Daddr, _data: &[u8]) -> Result<(), Errno> {
+    fn dump(&self, _dev: Dev, _blkno: Daddr, _va: usize, _size: usize) -> Result<(), Errno> {
         Err(Errno::ENXIO)
     }
 
@@ -526,7 +528,7 @@ mod tests {
             assert_eq!(b.open(0, 0, 0, p), Err(Errno::ENXIO));
             assert_eq!(b.close(0, 0, 0, None), Err(Errno::ENXIO));
             assert_eq!(b.ioctl(0, 0, &mut [], 0, p), Err(Errno::ENXIO));
-            assert_eq!(b.dump(0, 0, &[]), Err(Errno::ENXIO));
+            assert_eq!(b.dump(0, 0, 0, 0), Err(Errno::ENXIO));
             assert_eq!((b.psize(0), b.kind()), (0, kind));
         }
     }
@@ -573,7 +575,7 @@ mod tests {
         assert_eq!(b.open(dev, 0, 0, p), Err(Errno::ENODEV));
         assert_eq!(b.close(dev, 0, 0, None), Err(Errno::ENODEV));
         assert_eq!(b.ioctl(dev, 0, &mut data, 0, p), Err(Errno::ENODEV));
-        assert_eq!(b.dump(dev, 0, &out), Err(Errno::ENODEV));
+        assert_eq!(b.dump(dev, 0, 0, 4), Err(Errno::ENODEV));
         assert_eq!(b.psize(dev), 0);
         assert_eq!(b.kind(), DevKind::Other);
         assert_eq!(b.row_type(), TypeId::of::<NotDef>());
