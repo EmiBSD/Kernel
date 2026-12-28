@@ -999,8 +999,14 @@ pub fn acpi_proc_id_known(id: u32) -> bool {
 }
 
 /// `cpu_boot_secondary_processors`: lets every attached application processor run, in the order of
-/// their numbers, each with its own seed of the statclock's.
+/// their numbers, each with its own seed of the statclock's. Not in the C: how many attached, the
+/// line that arm64 has from its device tree.
 pub fn cpu_boot_secondary_processors() {
+    printf(format_args!(
+        "bsd: {} processors, boot processor apid {}\n",
+        NCPUS.load(Ordering::Relaxed),
+        curcpu().hwid()
+    ));
     for (n, ci) in CPUS.iter().enumerate() {
         if ci.has(CPUF_AP) && ci.has(CPUF_IDENTIFIED) && !ci.has(CPUF_PARK) {
             // ci_randseed

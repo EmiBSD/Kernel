@@ -277,6 +277,11 @@ bringup_mp_amd64 := "--expect 'cpu" + aps + " at mainbus0: apid " + aps + " (app
     "--expect 'x86_ipi_selftest: X86_IPI_NOP taken by " + aps + " cpus, tlb shootdowns acknowledged' " + \
     "--expect 'selftest: " + ncpu + " cpus running' " + \
     "--expect 'selftest: clockintr on " + ncpu + " cpus ok, uptime monotonic on each'"
+# The lines of smoke-mp's amd64 command that the bring-up reaches: that recipe's boot is N10.5's.
+bringup_smp4_amd64 := "--expect 'bsd: 4 processors' --expect 'cpu3 at mainbus0: apid 3 (application processor)' " + \
+    "--expect 'x86_ipi_selftest: X86_IPI_NOP taken by 3 cpus, tlb shootdowns acknowledged' " + \
+    "--expect 'tsc: cpu0/cpu1: sync test' --expect 'tsc: cpu0/cpu2: sync test' --expect 'tsc: cpu0/cpu3: sync test' " + \
+    "--expect 'selftest: 4 cpus running' --expect 'selftest: clockintr on 4 cpus ok, uptime monotonic on each'"
 # What the bring-up boots: the kernel that has a ramdisk, in which xtask puts the stand-in init; and
 # the one whose root, with the same init, is on the image's disk (N10.4.10).
 bringup_image_amd64 := "--arch amd64 --kernel target/bsdrd/" + amd64 + "/debug/bsd --root init-rd"
@@ -339,6 +344,7 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp4}} {{bringup_image_amd64}} {{bringup_smp4_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --boot-flags -d {{bringup_ddb_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -d {{bringup_ddb_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
     {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}} \
