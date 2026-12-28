@@ -54,11 +54,13 @@
 //! The non-volatile RAM of the PC's RTC: `arch/amd64/isa/nvram.h`.
 //!
 //! Upstream: sys/arch/amd64/isa/nvram.h @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/isa/nvram.rs@e8249449d905
 //!
 //! The following information is found in the non-volatile RAM in the MC146818A (or DS1287A or
 //! other compatible) RTC on AT-compatible PCs.
 //!
-//! Status: `ported`.
+//! ## Redesign
+//! - A file of the kernel's: its reference test names the traits it uses. The constants are LZ's.
 //!
 //! ## Deviations
 //! - `NVRAM_DIAG_BITS`, the `%b` format string for the BIOS diagnostic byte, is a byte string.
@@ -147,6 +149,8 @@ pub const NVRAM_CENTURY: u32 = MC_NVRAM_START + 36;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::string::ToString;
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]

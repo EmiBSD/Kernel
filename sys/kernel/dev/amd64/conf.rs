@@ -72,6 +72,7 @@ use sysdefs::base::param::NODEV;
 use sysdefs::base::types::{Dev, makedev};
 
 use super::mem::MemDev;
+use super::nvram::NvramDev;
 use crate::Kern;
 use crate::base::log::KlogDev;
 use crate::base::prf::unported;
@@ -203,7 +204,7 @@ const fn cdevsw<G: ProcGlue>() -> [&'static dyn CharDevice<G>; 102] {
         &NotDef, // 82: devices hot plugging (hotplug: not ported)
         &NotDef, // 83: ACPI (acpi: not ported)
         &NotDef, // 84: EFI (efi: not ported)
-        &NotDef, // 85: NVRAM interface (nvram: not ported)
+        &NvramDev::NEW, // 85: NVRAM interface
         &NotDef, // 86
         &NotDef, // 87: drm (not ported)
         &NotDef, // 88: gpio (not ported)
@@ -382,7 +383,7 @@ mod tests {
         (82, "hotplug", None),
         (83, "acpi", None),
         (84, "efi", None),
-        (85, "nvram", None),
+        (85, "nvram", Some(spec::cdev_is::<TestGlue, NvramDev<TestGlue>>)),
         (87, "drm", None),
         (88, "gpio", None),
         (89, "vscsi", None),

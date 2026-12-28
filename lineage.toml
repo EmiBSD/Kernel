@@ -1851,11 +1851,6 @@ adapted_by = ["sys/hal/vm/param.rs"]
 notes = "M4: isa_intr_alloc (returns Option), isa_intr_check, isa_intr_establish, isa_intr_disestablish, isa_attach_hook (no device arguments; M8: sets mainbus.c's isa_has_been_seen as the C; isa.c reaches it through machine::isa_machdep); the IOAPIC pin lookup (mp_busses) is M5; M13: isa_intr_establish's NIOAPIC > 0 lookup of the pin on mp_isa_bus (the I/O APIC pin and pic); M16a: the NISADMA > 0 part: isa_bus_dma_tag (ISA_BUS_DMA_TAG, given to the isa bus by mainbus.rs), _isa_bus_dmamap_create (bounces when avail_end, now machdep.rs's AVAIL_END, is past 16 MB without ISABUS_DMA_32BIT, or when the map has too few segments; cookie malloc'd with the segments after it; ALLOCNOW allocates the bounce pages), _isa_bus_dmamap_destroy (frees the cookie with its allocated size where the C passes 0), _isa_bus_dmamap_load (bounces unless _isa_dma_check_buffer passes), _isa_bus_dmamap_load_mbuf/uio/raw (panic, not implemented, as the C), _isa_bus_dmamap_unload, _isa_bus_dmamap_sync (the copies to and from the bounce buffer; DIAGNOSTIC's mix check under feature diagnostic, DEBUG not configured), _isa_bus_dmamem_alloc (below 16 MB first, then anywhere), _isa_dma_check_buffer (a page pmap_extract does not find is EINVAL, where the C reads a stale address), _isa_dma_alloc_bouncebuf, _isa_dma_free_bouncebuf; ISA_DMA_STATS not defined"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/isa/nvram.rs"
-lz = ["sys/arch/amd64/isa/nvram.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/pci/acpipci.rs"
 lz = ["sys/arch/amd64/pci/acpipci.rs"]
 status = "inherited"
@@ -51523,7 +51518,8 @@ status = "inherited"
 rust = "sys/kernel/dev/ic/mc146818reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/mc146818reg.rs"]
-status = "inherited"
+status = "redesigned"
+notes = "N10.4.8: the header, whole; mc146818_gettod gives the registers as a value, with a bound on both of its waits"
 
 [[module]]
 rust = "sys/kernel/dev/ic/mpi.rs"
@@ -53156,6 +53152,44 @@ rust = "sys/kernel/dev/amd64/cacheinfo.rs"
 crate = "kernel"
 reason = "cacheinfo.c, which LZ never ported, written here from the C"
 upstream = ["sys/arch/amd64/amd64/cacheinfo.c"]
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/nvram.rs"
+crate = "kernel"
+reason = "N10.4.8: nvram(4), nvram.c, which LZ never ported, written here from the C"
+upstream = ["sys/arch/amd64/amd64/nvram.c"]
+
+[[module]]
+rust = "sys/kernel/dev/amd64/nvramreg.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/nvram.rs"]
+status = "redesigned"
+notes = "N10.4.8: nvram.h, whole and as it was"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/rtc.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/clock.rs"]
+status = "redesigned"
+notes = "N10.4.8: the mc146818 of clock.c: the two ports inside a mutex, the date with its century, the alarm, the machine's Todr; its periodic interrupt is N10.4.7's: the frozen file keeps it"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::RTC_TODR"
+native = ["Rtc"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::rtcgettime"
+native = ["now", "Rtc::gettime"]
+kind = "split"
+lines = "L419-L434"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::rtcsettime"
+native = ["set_date", "Rtc::settime"]
+kind = "split"
+lines = "L437-L464"
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::rtc_decode"
+native = ["decode"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/specialreg.rs"

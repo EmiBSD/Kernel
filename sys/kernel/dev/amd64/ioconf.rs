@@ -30,7 +30,8 @@ use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
 use crate::dev::amd64::mainbus::MAINBUS;
-use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, Ioconf, Typed};
+use crate::dev::amd64::nvram::nvramattach;
+use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, Ioconf, Pdevinit, Typed};
 use crate::dev::disk::Nam2blk;
 use crate::kern::Kern;
 
@@ -86,11 +87,14 @@ static NAM2BLK: [Nam2blk; 6] = [
     },
 ];
 
+/// `pdevinit[]`: GENERIC's pseudo-devices.
+static PDEVINIT: [Pdevinit; 1] = [Pdevinit::new(b"nvram", nvramattach, 1)];
+
 /// The tables `kernel::dev::autoconf` reads.
 pub static IOCONF: Ioconf = Ioconf {
     cfdata: &CFDATA,
     roots: &[0],
-    pdevinit: &[],
+    pdevinit: &PDEVINIT,
     locnames: &[],
     // No row has a locator: one empty run.
     locnamp: &[-1],

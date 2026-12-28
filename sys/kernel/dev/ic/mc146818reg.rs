@@ -45,6 +45,7 @@
 //! Definitions for the Motorola MC146818A Real Time Clock: `<dev/ic/mc146818reg.h>`.
 //!
 //! Upstream: sys/dev/ic/mc146818reg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ic/mc146818reg.rs@e8249449d905
 //!
 //! They also apply for the (compatible) Dallas Semiconductor DS1287A RTC. The MC146818A has 16
 //! registers. The first 10 contain time-of-year and alarm data. The rest contain various
@@ -54,7 +55,7 @@
 //! then either reads from or writes the new data to the RTC's data port. Since the locations
 //! of these ports and the method used to access them can be machine-dependent, the low-level
 //! details of reading and writing the RTC's registers are handled by machine-specific
-//! functions (`mc146818_read` and `mc146818_write`; amd64's are in `isa/clock.rs`).
+//! functions (`mc146818_read` and `mc146818_write`; amd64's are `dev::amd64::rtc`'s).
 //!
 //! The time-of-year and alarm data can be expressed in either binary or BCD, and they are
 //! selected by a bit in register B. The "hour" fields can either be expressed in AM/PM format
@@ -64,9 +65,13 @@
 //! BCD and binary mode, or between AM/PM mode and 24-hour mode, the time-of-day and alarm
 //! registers are NOT automatically reset; they must be reprogrammed with correct values.
 //!
-//! Status: `ported`.
+//! ## Redesign
+//! - [`mc146818_gettod`] gives the registers as a value, or nothing when the chip does not answer.
 //!
 //! ## Deviations
+//! - A reading of the date waits for an update for [`UIP_READS`] readings of the chip and no more,
+//!   sweeps the registers [`SWEEPS`] times at the most, and waits for the update before each sweep
+//!   (OPENBSD_BUGS 1580).
 //! - `mc146818_read`/`mc146818_write` are not declared here: Rust has no prototypes, and the
 //!   machine-dependent definitions are what [`mc146818_gettod`] and [`mc146818_puttod`] are
 //!   handed, as closures (the `sc` argument of the C macros is whatever the closures capture).
@@ -206,21 +211,30 @@ pub const MC_BASE_RESET: u32 = 0x70;
 /// `mc_todregs`: a collection of TOD/Alarm registers.
 pub type McTodregs = [u32; MC_NTODREGS];
 
-/// `MC146818_GETTOD`: get all of the TOD/Alarm registers. Must be called at `splhigh()`, and
-/// with the RTC properly set up. `read` is `mc146818_read(sc, _)`.
-pub fn mc146818_gettod(regs: &mut McTodregs, read: impl Fn(u32) -> u32) {
-    // update in progress; spin loop
-    while read(MC_REGA) & MC_REGA_UIP != 0 {}
+/// How many readings of register A may find an update in progress. One lasts less than 2.3 ms, and a
+/// reading a microsecond at the least: the chip that takes so many is not there.
+const UIP_READS: u32 = 10_000;
+/// How many times the registers are read before two readings of the seconds are the same: they change
+/// once a second, and a sweep is much less.
+const SWEEPS: u32 = 10;
 
-    loop {
-        // read all of the tod/alarm regs
-        for (i, reg) in regs.iter_mut().enumerate() {
-            *reg = read(i as u32);
+/// `MC146818_GETTOD`: all of the TOD/Alarm registers, of one moment; `None` when the chip does not
+/// answer. Must be called at `splhigh()`, and with the RTC properly set up. `read` is
+/// `mc146818_read(sc, _)`.
+pub fn mc146818_gettod(read: impl Fn(u32) -> u32) -> Option<McTodregs> {
+    let updating = || read(MC_REGA) & MC_REGA_UIP != 0;
+    for _ in 0..SWEEPS {
+        // update in progress; spin loop
+        if (0..UIP_READS).all(|_| updating()) {
+            return None;
         }
+        // read all of the tod/alarm regs
+        let regs: McTodregs = core::array::from_fn(|i| read(i as u32));
         if regs[MC_SEC as usize] == read(MC_SEC) {
-            break;
+            return Some(regs);
         }
     }
+    None
 }
 
 /// `MC146818_PUTTOD`: set all of the TOD/Alarm registers. Must be called at `splhigh()`, and
@@ -294,8 +308,7 @@ mod tests {
         rtc.uip_reads.set(3);
         rtc.sec_ticks.set(1);
 
-        let mut regs: McTodregs = [0; MC_NTODREGS];
-        mc146818_gettod(&mut regs, |r| rtc.read(r));
+        let regs = mc146818_gettod(|r| rtc.read(r)).expect("a chip that answers");
 
         // The second sweep saw seconds 0x57 twice (the first sweep saw 0x56 then 0x57).
         assert_eq!(rtc.uip_reads.get(), 0);
@@ -306,6 +319,22 @@ mod tests {
         assert_eq!(regs[MC_DOM as usize], 0x03);
         assert_eq!(regs[MC_MONTH as usize], 0x10);
         assert_eq!(regs[MC_YEAR as usize], 0x26);
+    }
+
+    #[test]
+    fn gettod_gives_a_chip_up() {
+        let rtc = FakeRtc::new([0; 14]);
+        // An update that ends at the last reading, and one that does not.
+        rtc.uip_reads.set(UIP_READS - 1);
+        assert_eq!(mc146818_gettod(|r| rtc.read(r)), Some([0; MC_NTODREGS]));
+        rtc.uip_reads.set(UIP_READS);
+        assert_eq!(mc146818_gettod(|r| rtc.read(r)), None);
+        // Seconds that change at every reading.
+        rtc.uip_reads.set(0);
+        rtc.sec_ticks.set(u32::MAX);
+        assert_eq!(mc146818_gettod(|r| rtc.read(r)), None);
+        // Nothing at the ports.
+        assert_eq!(mc146818_gettod(|_| 0xff), None);
     }
 
     #[test]

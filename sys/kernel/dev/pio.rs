@@ -118,6 +118,8 @@ fn ports() -> &'static Ports {
 pub enum Chip {
     /// The i8254: `IO_TIMER1`.
     Timer,
+    /// The mc146818: `IO_RTC`.
+    Rtc,
 }
 
 /// The ports of `chip`, without an entry in the extent. `panic(9)` when the boot did not take the
@@ -125,6 +127,7 @@ pub enum Chip {
 pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
     let (base, size) = match chip {
         Chip::Timer => (0x40, 4),
+        Chip::Rtc => (0x70, 2),
     };
     match ports().space.map(base, size) {
         Ok(io) => io,
