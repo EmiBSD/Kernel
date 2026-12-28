@@ -38,11 +38,13 @@ pub mod clock;
 pub mod conf;
 #[cfg(target_arch = "x86_64")]
 pub mod cpu;
+pub mod i82489reg;
 pub mod identcpu;
 #[cfg(target_arch = "x86_64")]
 pub mod intr;
 #[cfg(target_arch = "x86_64")]
 pub mod ioconf;
+pub mod lapic;
 #[cfg(target_arch = "x86_64")]
 pub mod mainbus;
 pub mod mem;

@@ -1227,12 +1227,6 @@ lz = ["sys/arch/amd64/include/i82093var.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/i82489reg.rs"
-lz = ["sys/arch/amd64/include/i82489reg.rs"]
-status = "inherited"
-notes = "M4: the registers and bits lapic.c's boot path uses (ID, version, TPR, EOI, SVR, LVTs, timer, delivery modes, LAPIC_BASE, MSR_X2APIC_BASE); the ICR fields, ESR, LDR/DFR, ISR/TMR/IRR and the x2APIC MSR map are M5; M11a: LAPIC_ICRLO and LAPIC_ICRHI for the IPIs (reference test with the ICR fields); ESR, LDR/DFR, ISR/TMR/IRR and the rest of the x2APIC MSR map come with their users; M14: MSR_X2APIC_ID, X2APIC_ID_MASK (mptramp.S)"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/i82489var.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/i82489var.rs"]
@@ -53010,6 +53004,13 @@ status = "redesigned"
 notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/i82489reg.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/include/i82489reg.rs"]
+status = "redesigned"
+notes = "N10.4.5: the local APIC's registers as typed offsets of its page (Reg<LocalApic, u32>), with their bits; ESR, LDR, DFR, the ISR, TMR and IRR arrays come with their users"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/identcpu.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
@@ -53041,6 +53042,13 @@ notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
 reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/lapic.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/lapic.rs"]
+status = "redesigned"
+notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); the vectors, the clock interrupts, lapic_set_lvt and the x2APIC are N10.4.7's, the IPIs N10.4.15's: the frozen file keeps them"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"
