@@ -461,10 +461,16 @@ impl FileGlue for Kern {
 /// The machine's slot is a thread's first member: `ci_curproc` names both (`hal::cpu::thread`).
 const _: () = assert!(core::mem::offset_of!(Thread<Kern>, machine) == 0);
 /// `procpl`'s item is a [`Thread`] and nothing else, of this size on the machine. N9.10: 1176 ->
-/// 1192; N9.8a: 1192 -> 1168. amd64's waits for its pcb, whole at N10.4.6.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+/// 1192; N9.8a: 1192 -> 1168. amd64's machine slot has a word more: how a thread goes back to user mode
+/// (`md_flags`).
+#[cfg(target_os = "none")]
 const _: () = assert!(
-    size_of::<Thread<Kern>>() == 1168,
+    size_of::<Thread<Kern>>()
+        == if cfg!(target_arch = "x86_64") {
+            1176
+        } else {
+            1168
+        },
     "procpl's item changed size"
 );
 /// A process's address space is its counted handle where the C has the pointer, in the same

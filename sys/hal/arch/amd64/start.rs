@@ -42,7 +42,7 @@
 //!   half, the termination request, and there is no GHCB remap.
 //! - The bootstrap tables hold no proc0 stack (`UPAGES` pages in C): proc0's u-area is a static
 //!   of the kernel's, and the boot stack is [`BOOTSTACK`] in `.bss`, 64 KiB over a guard page,
-//!   where `main` runs. `proc0paddr` and its `pcb_cr3` are not set here (N10.4.6).
+//!   where `main` runs. `proc0paddr` is `switch.rs`'s, and so is its pcb.
 //! - The variables CPUID fills (`cpuid_level`, `cpu_vendor`, `cpu_id`, `cpu_feature`, ...) are
 //!   not stored: the instruction answers the same later, to who names the CPU (N10.4.5).
 //! - `atdevbase` is not relocated: the ISA hole is read through the direct map.

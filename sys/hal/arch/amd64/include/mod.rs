@@ -21,6 +21,7 @@
 
 pub mod _types;
 pub mod efifbvar;
+pub mod fpu;
 pub mod frame;
 pub mod i82489var;
 pub mod i8259;

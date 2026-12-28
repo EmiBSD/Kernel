@@ -403,13 +403,6 @@ impl Mutexed<()> {
     /// CPU, and this one's drop uncounts it here). Panics unless this CPU holds the mutex.
     /// For `()` alone: the guard opens only [`crate::sync::rwlock::Guarded`] cells, whose
     /// exclusion its caller argues (one live guard per CPU that holds the lock).
-    #[cfg_attr(
-        all(target_os = "none", target_arch = "x86_64"),
-        expect(
-            dead_code,
-            reason = "a new thread's first instructions alone call it: N10.4.6"
-        )
-    )]
     pub(crate) fn adopt(&self) -> MutexedGuard<'_, ()> {
         if self.owner.load(Ordering::Relaxed) & !MTX_WAITERS != self_word() {
             crate::assert::hal_panic(format_args!(

@@ -49,12 +49,14 @@ pub mod qemu;
 // another machine adds its own beside them. amd64 has `start`'s counterpart to come (N10.4.15);
 // the others but the time stamp counter are arm64's hardware.
 
-// The time stamp counter, what the processor says of itself, its random numbers, its whole TLB and
-// its model specific registers, each by what it is touched for: amd64's.
+// The time stamp counter, what the processor says of itself, its random numbers, its whole TLB,
+// its model specific registers, each by what it is touched for, its floating point registers and the
+// two ways it sleeps: amd64's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::{
+    cpu::{idle_hlt, idle_mwait},
     cpufunc::{Rng, cpuid, random, rdtsc, tlbflushg},
-    msr,
+    fpu, msr,
 };
 // The vectors of the local APIC's own interrupts, which `hal`'s table has: amd64's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]

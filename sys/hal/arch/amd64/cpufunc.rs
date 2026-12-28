@@ -64,8 +64,9 @@
 //! ## Deviations
 //! - `intr_restore` puts back the interrupt flag alone, where the C's writes all of `RFLAGS`: the
 //!   word it is given comes from `intr_disable`, and the other flags are the compiler's.
-//! - Not here until the step that uses them: `lcr0`, `xsetbv`, `rdtscp`, `rdtsc_lfence`, `monitor`
-//!   and `mwait`, `wbinvd_on_all_cpus`'s IPI (N10.4.6 to N10.4.15).
+//! - Not here until the step that uses them: `lcr0`, `xsetbv`, `rdtscp`, `rdtsc_lfence`,
+//!   `wbinvd_on_all_cpus`'s IPI (N10.4.7 to N10.4.15). `xsetbv` is in `fpu.rs`, `monitor` and
+//!   `mwait` in `cpuswitch.S`, each with its one use.
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid_count, CpuidResult};
@@ -152,6 +153,16 @@ impl Sysregs {
         r.kgsbase = rdmsr(Msr::KernelGsBase);
         r
     }
+}
+
+/// `read_rflags()`.
+#[inline]
+pub(super) fn read_rflags() -> u64 {
+    let rflags: u64;
+    // SAFETY: `pushfq` and `pop` use one word below the stack pointer, which the block says it
+    // uses (no `nostack`), and leave it where it was; nothing else changes.
+    unsafe { asm!("pushfq", "pop {}", out(reg) rflags, options(preserves_flags)) };
+    rflags
 }
 
 /// `read_rflags()` and `intr_disable()`: the flags as they were, the interrupts of this CPU

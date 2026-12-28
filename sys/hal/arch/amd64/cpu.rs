@@ -59,8 +59,8 @@
 //!
 //! ## Redesign
 //! - `curcpu()` is the load of `%gs:ci_self` the C does. In LZ `%gs` named the whole
-//!   `struct cpu_info`, which `bsd` owned; here it names the runtime's [`CpuCore`] alone, whose
-//!   last word is its own address. What else the C keeps in `cpu_info` is the kernel's `cpu(4)`'s
+//!   `struct cpu_info`, which `bsd` owned; here it names the runtime's [`CpuCore`] alone, which
+//!   has its own address in it. What else the C keeps in `cpu_info` is the kernel's `cpu(4)`'s
 //!   (N10.4.5).
 //! - The boot CPU's `%gs` is written by [`set_current`], from the kernel's first machine code,
 //!   not by the assembly: until then [`current`] answers `None` and `hal::cpu::curcpu` the core
@@ -70,9 +70,10 @@
 //! - A second CPU's entry writes its own `%gs` before any Rust code runs there (N10.4.15).
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use super::cpufunc;
+use super::include::psl::PSL_I;
 use crate::cpu::{CORE_THIS, CpuCore};
 
 /// Whether `%gs` names a core: `false` until the boot CPU's [`set_current`]. A second CPU starts
@@ -138,6 +139,11 @@ pub(crate) fn intr_disable() -> u64 {
     cpufunc::intr_disable()
 }
 
+/// `(read_rflags() & PSL_I) == 0`.
+pub(crate) fn intr_masked() -> bool {
+    cpufunc::read_rflags() & PSL_I == 0
+}
+
 /// `intr_restore()`.
 #[inline]
 pub(crate) fn intr_restore(rflags: u64) {
@@ -157,9 +163,33 @@ pub(crate) fn ncpus(attached: usize) -> usize {
 }
 
 /// The wait for an interrupt: `hlt`. With the interrupts masked it does not end, so an idle loop
-/// needs the C's pair (`cpu_idle_cycle_hlt`: `sti; hlt`), which comes with it (N10.4.6).
+/// uses [`idle_hlt`].
 pub(crate) fn cpu_wfi() {
     cpufunc::hlt();
+}
+
+// SAFETY: the two routines of `cpuswitch.S`, by their symbols and with the prototypes they
+// implement. Neither writes memory: they stop this CPU until an interrupt, whose handler is code as
+// sound as what it interrupts, and `hal_idle_mwait` reads the word it is given, an aligned load of
+// four bytes, with the registers it changes the caller's to lose.
+unsafe extern "C" {
+    safe fn hal_idle_hlt();
+    safe fn hal_idle_mwait(word: &AtomicU32, idling: u32);
+}
+
+/// `cpu_idle_cycle_hlt()`: the interrupts on and the CPU asleep until one comes. Called with them
+/// masked, it misses none: one that came since they were masked is let in only once the CPU
+/// sleeps, and wakes it. A non-maskable one is let in before the CPU sleeps too: one that comes
+/// exactly there ends nothing, and what it asks for waits for the next interrupt.
+pub fn idle_hlt() {
+    hal_idle_hlt();
+}
+
+/// `monitor(word)` and `mwait()`: the CPU asleep until somebody writes `word`, or an interrupt
+/// comes; not at all if a bit of `idling` is no longer in it. On a processor whose `cpuid` has the
+/// instructions; on another they are an invalid opcode: a panic.
+pub fn idle_mwait(word: &AtomicU32, idling: u32) {
+    hal_idle_mwait(word, idling);
 }
 
 /// `mfence`: every load and store before it is done before any after it, those of device
