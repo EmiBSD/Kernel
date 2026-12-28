@@ -139,9 +139,9 @@
 //!   the C does before the console, are said after it. `cpu_set_vendor`, `cpu_init_msrs` and
 //!   `cpu_init_extents`, which gives the clusters to the extent of the machine's addresses
 //!   (N10.4.5); `i8254_startclock` (N10.4.8); the bounce buffer of a crash dump, taken from the
-//!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`, `softintr_init` and the first
-//!   `intr_enable` (N10.4.7).
-//! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode and `cpu_tsx_disable` N10.4.5's, its
+//!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`,
+//!   `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable` (N10.4.7).
+//! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode N10.7.7's, `cpu_tsx_disable` N10.7.4's, its
 //!   pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
 //!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
@@ -326,7 +326,9 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 
     memory(&args);
 
-    let _ = unported!("amd64 gap N10.4.7: intr_default_setup, softintr_init, intr_enable");
+    let _ = unported!(
+        "amd64 gap N10.4.7: intr_default_setup, softintr_init, splraise(IPL_IPI), intr_enable"
+    );
     let _ = unported!("amd64 gap N10.4.6: fpuinit");
 
     // ddb_init(): the symbols that boot(8) loads are not read (see the module's deviations).
@@ -574,7 +576,8 @@ pub fn cpu_startup() {
     // Safe for i/o port / memory space allocation to use malloc now.
     mallocok();
 
-    let _ = unported!("amd64 gap N10.4.5: cpu_ucode_setup, cpu_ucode_apply and cpu_tsx_disable");
+    let _ = unported!("amd64 gap N10.7.7: cpu_ucode_setup and cpu_ucode_apply");
+    let _ = unported!("amd64 gap N10.7.4: cpu_tsx_disable");
     // enter_shared_special_pages() and cpu_enter_pages(): the TSS has its stacks and its empty I/O
     // map since `hal` loaded it; what is left is the pages that user mode's tables would share.
     let _ = unported!("amd64 gap N10.7: pmap_enter_special, for a CPU with Meltdown");

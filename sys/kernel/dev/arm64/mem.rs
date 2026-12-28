@@ -108,8 +108,8 @@
 //!   the page is reached through it, a page at a time under `physlock` as in C, and copied
 //!   through a small buffer, so an address with nothing behind it, or past the direct map,
 //!   fails with `EFAULT`.
-//! - `/dev/kmem` (minor 1) checks the range with `uvm_kernacc` (`uvm_glue.c`), which LZ did not
-//!   port: the read or write is reported and fails.
+//! - `/dev/kmem` (minor 1): the copy of the kernel's own addresses is not ported, on either machine.
+//!   The read or write is reported and fails, before the C's check of the range (`uvm_kernacc`).
 //! - `/dev/zero` reads come from a zeroed buffer on the stack, `MEM_CHUNK` bytes per step,
 //!   instead of the shared `malloc`ed `zeropage` (a slice of it per reader would alias).
 
@@ -160,9 +160,9 @@ fn mmrw<G: ProcGlue>(dev: Dev, uio: &mut Uio<'_, G>) -> Result<(), Errno> {
         _ => None,
     };
     mm::mmrw(dev, uio, |_, _| {
-        // v = uio->uio_offset; c = ulmin(iov->iov_len, MAXPHYS); uvm_kernacc, then
-        // uiomove(v, c, uio).
-        Err(unported!("mmrw: /dev/kmem (uvm_kernacc, uvm_glue.c)"))
+        // v = uio->uio_offset; c = ulmin(iov->iov_len, MAXPHYS); uvm_kernacc, then the copy,
+        // uiomove(v, c, uio), which is what is missing.
+        Err(unported!("mmrw: /dev/kmem, the copy of a kernel address"))
     })
 }
 

@@ -60,7 +60,8 @@
 //! - Each step of [`cpu_configure`] that belongs to a later one of N10.4 or to N10.7 is a visible gap
 //!   where the C has it.
 //! - `viac3_rnd`, `viac3_crypto_setup` (VIA's processors), `pclmul_setup` and `aesni_setup` (the
-//!   processor's instructions for crypto(9), which the software driver does without) are not ported.
+//!   processor's instructions for crypto(9), which the software driver does without) are not ported:
+//!   one line says it, after `rdrand`'s.
 //! - `diskconf`, with `dkcsumattach`, is N10.4.10's.
 //!
 //! ## Redesign
@@ -101,6 +102,7 @@ pub fn cpu_configure() {
     COLD.store(false, Ordering::Relaxed);
 
     let _ = unported!("amd64 gap N10.4.5: rdrand");
+    let _ = unported!("viac3_rnd, viac3_crypto_setup, pclmul_setup and aesni_setup");
 }
 
 /// `diskconf()`: chooses the root, swap and dump devices by what boot(8) said of its disk.

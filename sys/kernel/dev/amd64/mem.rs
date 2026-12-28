@@ -76,8 +76,9 @@
 //! - `/dev/kmem` (minor 1) has the C's check of the addresses, which fails with `EFAULT`; the copy of
 //!   the kernel's own addresses is not here, as on arm64: a read or a write that the check lets by is
 //!   reported and fails.
-//! - `option MTRR`: the memory type registers are the processor's, which N10.4.5 attaches: until then
-//!   `MEMRANGE_GET` and `MEMRANGE_SET` are a visible gap.
+//! - `option MTRR`: the memory type registers (`mem_range_attach`, `mtrr.c`) are not ported.
+//!   `MEMRANGE_GET` and `MEMRANGE_SET` say so, and fail with `EOPNOTSUPP`, `mem_ioctl`'s answer on a
+//!   processor that has none.
 //! - [`ALLOWAPERTURE`] stays 0, as the C's starts: the variable that sets it, `machdep.allowaperture`,
 //!   is N10.4.14's.
 //!
@@ -238,10 +239,11 @@ fn mmioctl(dev: Dev, cmd: u64) -> Result<(), Errno> {
     match (cmd, minor(dev)) {
         // handled by fd layer
         (FIOASYNC, _) => Ok(()),
-        // mem_ioctl()
-        (MEMRANGE_GET | MEMRANGE_SET, MEM | APERTURE) => Err(unported!(
-            "amd64 gap N10.4.5: mem_ioctl, the memory type registers (MTRR)"
-        )),
+        // mem_ioctl(), with no mem_range_softc.mr_op
+        (MEMRANGE_GET | MEMRANGE_SET, MEM | APERTURE) => {
+            let _ = unported!("mem_ioctl: the memory type registers (MTRR), mem_range_attach");
+            Err(Errno::EOPNOTSUPP)
+        }
         _ => Err(Errno::ENOTTY),
     }
 }
@@ -474,7 +476,7 @@ mod tests {
             assert_eq!(ask(m, FIOASYNC), Ok(()));
             assert_eq!(ask(m, 0), Err(Errno::ENOTTY));
             let want = match m {
-                MEM | APERTURE => Errno::ENOSYS, // the gap
+                MEM | APERTURE => Errno::EOPNOTSUPP, // no memory type registers
                 _ => Errno::ENOTTY,
             };
             for cmd in [MEMRANGE_GET, MEMRANGE_SET] {
