@@ -83,9 +83,11 @@
 //! Upstream: sys/arch/amd64/amd64/ipi.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/lapic.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/include/i82489reg.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/intrdefs.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/ipi.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/lapic.rs@e8249449d905
 //! LZ: sys/arch/amd64/include/i82489reg.rs@e8249449d905
+//! LZ: sys/arch/amd64/include/intrdefs.rs@e8249449d905
 //!
 //! **The command register** makes another processor take an interrupt, forget what it does, or start
 //! at an address, so nobody writes it with a number: what it may be told is [`Command`]'s, a closed

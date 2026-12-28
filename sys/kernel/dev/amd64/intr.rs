@@ -151,10 +151,12 @@
 //! Upstream: sys/arch/amd64/amd64/spl.S @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/include/intr.h @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/include/pic.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/intrdefs.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/intr.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/spl.rs@e8249449d905
 //! LZ: sys/arch/amd64/include/intr.rs@e8249449d905
 //! LZ: sys/arch/amd64/include/pic.rs@e8249449d905
+//! LZ: sys/arch/amd64/include/intrdefs.rs@e8249449d905
 //!
 //! **The level.** `splraise` writes a number (`ci_ilevel`) and nothing else: no controller is told.
 //! An interrupt whose level is not over that number has its bit set in `ci_ipending` and goes back.

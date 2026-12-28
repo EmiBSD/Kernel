@@ -184,9 +184,11 @@
 //! Upstream: sys/arch/amd64/amd64/cpu.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/include/cpu.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/include/cpuvar.h @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/cpu.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
 //! LZ: sys/arch/amd64/include/cpu.rs@e8249449d905
+//! LZ: sys/arch/amd64/include/cpuvar.rs@e8249449d905
 //!
 //! **An application processor** is started while it attaches, identifies itself when it is told to, so
 //! that the lines come in order, has its time stamp counter held against the boot's, and waits for
