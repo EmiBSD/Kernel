@@ -63,10 +63,11 @@ SECTIONS
          * page table. Nothing is in them before N10.7.3; they are named here so that what comes
          * first is not an orphan after `_end`. */
         *(.kutext.page)
-        /* The code patches' table (<machine/codepatch.h>), which codepatch.rs reads. */
+        /* The code patches' table (<machine/codepatch.h>), which codepatch.rs reads. It names
+         * the code and nothing names it, so the link would leave it out. */
         . = ALIGN(8);
         PROVIDE(codepatch_begin = .);
-        *(.codepatch)
+        KEEP(*(.codepatch))
         PROVIDE(codepatch_end = .);
     } :rodata
 
@@ -116,3 +117,4 @@ ASSERT(__data_start == ADDR(.data) && _erodata <= __data_start,
     "__data_start is not .data's start")
 ASSERT(__kernel_bss_end == ADDR(.bss) + SIZEOF(.bss), "__kernel_bss_end is not the end of .bss")
 ASSERT(start == __text_start, "start is not the first byte of .text")
+ASSERT(codepatch_end > codepatch_begin, "the code patches' table is empty")

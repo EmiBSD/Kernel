@@ -117,6 +117,8 @@ fn codepatch_nop(tag: u16) -> usize {
         patched += 1;
     }
     intr_restore(saved);
+    // A kind with no place is a table that the link lost, or a macro with another tag.
+    kassert!(patched > 0);
     patched
 }
 
