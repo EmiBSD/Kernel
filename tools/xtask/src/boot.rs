@@ -324,6 +324,9 @@ pub(crate) enum BootMedium {
     /// EDK2 hands efiboot that disk, and the kernel's root is on it (smoke-nvme's case).
     /// No medium is AHCI: EDK2 AArch64 maps no `ich9-ahci` disk (S0's probe 4).
     Nvme,
+    /// A `virtio-blk-pci` on amd64's PCI bus (`--boot-on virtio`), after the NIC and before the
+    /// persistent disks: the kernel's `sd0`, with its root, as real OpenBSD's in `diff-openbsd`.
+    Virtio,
 }
 
 /// The boot medium of the next VM [`qemu_command`] makes ([`BootMedium::Disk`] unless an
@@ -368,7 +371,7 @@ const BOOT_XHCI_ID: &str = "bootxhci";
 /// medium is not a hard disk ([`BootMedium::Disk`], which `qemu_command` sets up itself).
 fn removable_boot_args(medium: BootMedium, image: &Path) -> Option<Vec<String>> {
     match medium {
-        BootMedium::Disk => None,
+        BootMedium::Disk | BootMedium::Virtio => None,
         BootMedium::UsbStick => Some(vec![
             "-drive".to_string(),
             format!(
@@ -656,7 +659,7 @@ pub(crate) fn qemu_command(
                 // M16e (hwopts.rs): on `--machine pc` the boot image goes on an AHCI
                 // controller added after every other device (`add_devices`), not on the
                 // PIIX3 IDE channel.
-                if !crate::hwopts::machine_pc() {
+                if !crate::hwopts::machine_pc() && boot_medium() != BootMedium::Virtio {
                     cmd.args(["-device", "ide-hd,drive=hd0,bus=ide.0,bootindex=0"]);
                 }
             }
@@ -675,6 +678,15 @@ pub(crate) fn qemu_command(
                     &format!(
                         "virtio-net-pci,netdev=n1,mac={}{}",
                         v.link_mac,
+                        crate::hwopts::virtio_pci_props()
+                    ),
+                ]);
+            }
+            if boot_medium() == BootMedium::Virtio {
+                cmd.args([
+                    "-device",
+                    &format!(
+                        "virtio-blk-pci,drive=hd0,bootindex=0{}",
                         crate::hwopts::virtio_pci_props()
                     ),
                 ]);
@@ -976,6 +988,7 @@ fn smoke_once(
         .iter()
         .copied()
         .chain(efiboot.expect_root.as_deref())
+        .chain(efiboot.expect_disk.as_deref())
         .collect();
     let mut timed_out = false;
     let mut stopped_when_seen = false;

@@ -84,6 +84,8 @@ const OPENBSD_START: u64 = 64;
 const ALIGN: u64 = 2048;
 /// The EFI system partition's size: 8 MiB.
 const ESP_SECTORS: u64 = 16384;
+/// The first blocks of the disk that `selftest=disk` reads (`sys/kernel/selftest/disk.rs`, `LEAD`).
+const LEAD: u64 = 128;
 /// The DUID of the efiboot images' label (`EFIBOOT0` in ASCII, `454649424f4f5430`).
 pub(crate) const DUID: [u8; 8] = *b"EFIBOOT0";
 
@@ -1047,6 +1049,19 @@ pub(crate) struct EfiBoot {
     /// `--expect-root`: the root line's tail, `(<duid>.a) swap on`: the kernel found its root
     /// by the DUID efiboot passed.
     pub expect_root: Option<String>,
+    /// `--boot-on virtio --selftest disk`: the checksum of the image's first blocks, as the kernel
+    /// reads them through its own driver.
+    pub expect_disk: Option<String>,
+}
+
+/// What the kernel's `selftest=disk` says of the disk `image` is.
+fn lead_line(image: &Path) -> Result<String> {
+    let mut lead = Vec::new();
+    fs::File::open(image)?
+        .take(LEAD * SECTOR)
+        .read_to_end(&mut lead)?;
+    let sum = crate::varstore::crc32(&lead);
+    Ok(format!("sd0's first {LEAD} blocks have crc32 {sum:08x}"))
 }
 
 /// The line typed at `boot> ` for `--boot-flags FLAGS` (boot(8)'s own `-a`, `-c`, `-d`,
@@ -1069,19 +1084,21 @@ fn boot_line(flags: Option<&str>) -> Result<String> {
     }
 }
 
-/// `--boot-on nvme`: the disk the image is on ([`boot::BootMedium`]); the virtio disk
-/// without it. EDK2 AArch64 has no AHCI driver, so no image boots from AHCI: smoke-ahci
+/// `--boot-on nvme|virtio`: the disk the image is on ([`boot::BootMedium`]); without it, a virtio
+/// disk on arm64 and an AHCI one on amd64, where `virtio` makes it the kernel's `sd0`. EDK2 AArch64 has no AHCI driver, so no image boots from AHCI: smoke-ahci
 /// boots the virtio image (`--image tree`) and its AHCI disk is a data disk, since the
 /// kernel's `boot -a` has no `root device:` prompt to name an AHCI root at (setroot's
 /// RB_ASKNAME dialogue is unported, LZ's gap, sys/kernel/dev/disk.rs).
-fn boot_medium(args: &[&str]) -> Result<boot::BootMedium> {
+fn boot_medium(arch: Arch, args: &[&str]) -> Result<boot::BootMedium> {
     match optional_flag(args, "--boot-on") {
         None => Ok(boot::BootMedium::Disk),
         Some("nvme") if optional_flag(args, "--nvme").is_none() => Ok(boot::BootMedium::Nvme),
         Some("nvme") => {
             Err("--boot-on nvme and --nvme FILE: the boot disk is the NVMe namespace".into())
         }
-        Some(other) => Err(format!("--boot-on {other}: expected nvme").into()),
+        Some("virtio") if arch == Arch::Amd64 => Ok(boot::BootMedium::Virtio),
+        Some("virtio") => Err("--boot-on virtio: arm64's boot disk is one already".into()),
+        Some(other) => Err(format!("--boot-on {other}: expected nvme or virtio").into()),
     }
 }
 
@@ -1105,7 +1122,7 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     } else {
         Some(boot_line(optional_flag(args, "--boot-flags"))?)
     };
-    let medium = boot_medium(args)?;
+    let medium = boot_medium(arch, args)?;
     let (image_path, duid) = match (shared, root_spec) {
         (Some(_), Some(_)) => return Err("--image and --root: one or the other".into()),
         (Some(name), None) => {
@@ -1148,6 +1165,10 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
             .into());
         }
     };
+    let expect_disk = (medium == boot::BootMedium::Virtio
+        && optional_flag(args, "--selftest") == Some("disk"))
+    .then(|| lead_line(&image_path))
+    .transpose()?;
     boot::set_boot_medium(medium);
     boot::set_boot_snapshot(true);
     Ok(EfiBoot {
@@ -1156,6 +1177,7 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
         expect_root: args
             .contains(&"--expect-root")
             .then(|| format!("({}.a) swap on", duid_hex(duid))),
+        expect_disk,
     })
 }
 
@@ -1549,6 +1571,9 @@ mod tests {
         assert!(err(&["--root", "tree", "--boot-flags", "s"]).contains("--boot-flags"));
         assert!(err(&["--root", "tree", "--boot-on", "ahci"]).contains("expected nvme"));
         assert!(err(&["--root", "tree", "--boot-on", "nvme", "--nvme", "x.img"]).contains("NVMe"));
+        let virtio = |arch| boot_medium(arch, &["--boot-on", "virtio"]);
+        assert_eq!(virtio(Arch::Amd64).unwrap(), boot::BootMedium::Virtio);
+        assert!(virtio(Arch::Arm64).is_err());
         assert!(
             err(&["--root", "tree", "--boot-manual", "--boot-flags", "-s"])
                 .contains("--boot-manual")

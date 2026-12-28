@@ -61,7 +61,7 @@ const WORKING_BLOCK: [u8; 16] = [
 const ATTRIBUTES: u32 = 0x0004_feff;
 
 /// The CRC-32 of zlib and of EFI, bit by bit.
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     !bytes.iter().fold(!0u32, |crc, &b| {
         (0..8).fold(crc ^ u32::from(b), |c, _| {
             (c >> 1) ^ if c & 1 == 1 { 0xedb8_8320 } else { 0 }
