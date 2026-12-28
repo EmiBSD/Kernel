@@ -41,7 +41,9 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
-use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "none")]
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering;
 
 use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::cpu::intr::IPL_NONE;
@@ -49,9 +51,11 @@ use hal::cpu::qemu::phys_word;
 use hal::mem::kmbuf::KmBuf;
 use hal::mem::malloc::MArray;
 use hal::mem::pool::{BoxPool, PR_NOWAIT, PoolBox};
+#[cfg(target_os = "none")]
 use hal::user::UserPtr;
 use hal::vm::pmap::{PMAP_WIRED, Pmap};
 use hal::vm::uvmexp::UVMEXP;
+#[cfg(target_os = "none")]
 use sysdefs::base::errno::Errno;
 use sysdefs::base::malloc::{M_NOWAIT, M_TEMP};
 use sysdefs::base::param::PAGE_SIZE;
@@ -60,6 +64,7 @@ use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA};
 use sysdefs::vm::mman::PROT_READ;
 
 use crate::base::prf::printf;
+#[cfg(target_os = "none")]
 use crate::ddb::command::db_probe;
 use crate::fs::bio::{BCSTATS, BUFPAGES, brelse, geteblk};
 use crate::fs::buf::MAXPHYS;
@@ -68,7 +73,9 @@ use crate::net::mbuf::{
     m_copym, m_dup_pkt, m_freem, m_gethdr, m_pullup, m_split, mcl_nout,
 };
 use crate::net::mbuf2::{m_tag_find, m_tag_get, m_tag_prepend};
-use crate::vm::km::{KD_NOWAIT, KP_NONE, KV_ANY, km_alloc, page_memory};
+use crate::vm::km::page_memory;
+#[cfg(target_os = "none")]
+use crate::vm::km::{KD_NOWAIT, KP_NONE, KV_ANY, km_alloc};
 use crate::vm::map::{uvmspace_alloc, uvmspace_free};
 use crate::vm::page::{
     Owner, PG_BUSY, PHYS_TO_VM_PAGE, VmPage, uvm_pagealloc, uvm_pagefree, vm_page_to_phys,
