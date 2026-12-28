@@ -234,7 +234,10 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'us by acpihpet0 ok' --expect 'selftest: battery clock ok: 20' " + \
     "--reject 'us by acpitimer0 FAILED' --reject 'us by acpihpet0 FAILED' " + \
     "--expect 'amd64 gap N10.4.9: pci_conf_read' --expect 'amd64 gap N10.4.9: pci0 at mainbus0' " + \
-    "--expect 'panic: amd64 gap N10.4.7: lapic_initclocks and i8254_initclocks'"
+    "--expect 'ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins' " + \
+    "--expect 'cannot mount root: no root file system' --expect 'selftest: pmap reuse ok' " + \
+    "--expect 'selftest: clockintr on 1 cpus ok, uptime monotonic on each' " + \
+    "--expect 'panic: no init' --expect 'amd64 gap N10.4.14: boot(9), reset'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. The panic
@@ -252,10 +255,13 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # stand-in init, on one CPU and on `{{smp}}`, plain and into the debugger (`boot -d`); once with a
 # fault of the kernel's own (`selftest=trap`); and once with the traps that have a stack of their
 # own (`selftest=special`): an NMI, a fault that ddb survives on its stack, the way back, and a
-# double fault from a push into a guard page. Then the checks of threads, which end well and need
-# no clock (N10.4.7): two that hand each other a turn, the task queues, and two whose floating
-# point registers stay their own (`selftest=fpu`), on a processor without XSAVE and on one with it,
-# with the debugger's trace of the one that does not run. The lines are those of smoke-boot's amd64
+# double fault from a push into a guard page. Then the checks of threads: two that hand each other
+# a turn, the task queues, and two whose floating point registers stay their own (`selftest=fpu`),
+# on a processor without XSAVE and on one with it, with the debugger's trace of the one that does
+# not run. Then the interrupts (N10.4.7), on both processors: one that waited for the level and ran
+# when it fell, and one that came in on top of another's handler (`selftest=intr`); and a second
+# of ticks and a timeout (`selftest=clock`, after which the boot goes on to where a plain one
+# stops). The lines are those of smoke-boot's amd64
 # command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
 # names the step that writes what is missing, and a panic's exit status (35). N10.5 gives the boot
 # back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
@@ -280,6 +286,12 @@ smoke-amd64-bringup: efiboot-images-amd64
         --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, fxsave of 512 bytes, x87 pointers reset before each load"
     {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
         --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, xsaveopt of 576 bytes"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
+        --expect "selftest: intr ok: one waited for the level, a higher one came in"
+    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
+        --expect "selftest: intr ok: one waited for the level, a higher one came in"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest clock --status 35 \
+        --expect "selftest: clock ok:"
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;
