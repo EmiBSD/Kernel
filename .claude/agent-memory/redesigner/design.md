@@ -806,3 +806,5 @@ metadata:
 - (N10.4.5) A resource that one machine lacks is an `enum` without variants with the same functions (`AcpiPorts` on arm64): the shared code keeps one path, and arm64's compiler removes it.
 - (N10.4.5) Before a register's access width is taken from the firmware, ask what the caller means by a value: GPE0's readers mean the eight events of one byte, so its width is one byte whatever the FADT says.
 - (N10.4.5) A global function pointer that a hot reader reads and a better provider replaces: set-once places, an atomic index, and the mutex only for who ranks (`dev::amd64::clock::Ranked`).
+- (N10.4.6) A boot without a clock interrupt: a thread that gives its turn away and never sleeps keeps the idle loop, which reaps, from running; let main exit throwaway threads and count turns, so that a wait fails instead of hanging.
+- (N10.4.6) `kassert!` does not evaluate its argument without `diagnostic`: a call that changes something goes in a `let` before it (`let had = take(); kassert!(had);`).
