@@ -162,7 +162,7 @@ impl Regs {
     /// controller has none).
     pub(crate) fn unmap(self) {
         match self {
-            Regs::Hw(m) => crate::vm::km::unmap_device(m),
+            Regs::Hw(m) => crate::dev::pci::pci_map::pci_mapreg_unmap(m),
             #[cfg(test)]
             Regs::Fake(_) => {}
         }

@@ -84,6 +84,7 @@ use crate::dev::ic::rtl81x9reg::{
 };
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{pci_get_capability, pci_matchbyid, pci_set_powerstate};
+use crate::dev::pci::pci_map::pci_mapreg_unmap;
 use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_COREGA_CGLAPCIGT, PCI_PRODUCT_DLINK_DGE528T, PCI_PRODUCT_DLINK_DGE530T_C1,
     PCI_PRODUCT_LINKSYS_EG1032, PCI_PRODUCT_REALTEK_E2500V2, PCI_PRODUCT_REALTEK_E2600,
@@ -101,7 +102,6 @@ use crate::dev::pci::pcireg::{
 use crate::dev::pci::pcivar::{
     Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, PciMatchid, Pcireg,
 };
-use crate::vm::km;
 
 /// `RE_LINKSYS_EG1032_SUBID`.
 pub const RE_LINKSYS_EG1032_SUBID: u32 = 0x00241737;
@@ -265,7 +265,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     };
     let Some(dmat) = pa.dmat else {
         printf(format_args!(": no DMA tag\n"));
-        km::unmap_device(regs.into_mmio());
+        pci_mapreg_unmap(regs.into_mmio());
         return;
     };
 
@@ -279,7 +279,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     };
     let Some(ih) = ih else {
         printf(format_args!(": couldn't map interrupt\n"));
-        km::unmap_device(regs.into_mmio());
+        pci_mapreg_unmap(regs.into_mmio());
         return;
     };
     let intrstr = pc.intr_string(ih);
@@ -287,7 +287,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     let cookie = re_pci_establish(dev, pc, ih);
     let Some(cookie) = cookie else {
         printf(format_args!(": couldn't establish interrupt at {intrstr}"));
-        km::unmap_device(regs.into_mmio());
+        pci_mapreg_unmap(regs.into_mmio());
         return;
     };
     let barrier = Some(cookie.handle());
@@ -333,7 +333,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
         }
         Err(regs) => {
             re_pci_disestablish(psc);
-            km::unmap_device(regs.into_mmio());
+            pci_mapreg_unmap(regs.into_mmio());
         }
     }
 }

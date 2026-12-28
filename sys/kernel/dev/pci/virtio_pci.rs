@@ -1486,7 +1486,7 @@ fn map_bar(pa: &PciArgs, reg: i32, ty: Pcireg, maxsize: u64) -> Result<Mmio<Unty
 
 /// `bus_space_unmap` of a whole BAR.
 fn unmap_bar(m: Mmio<Untyped>) {
-    crate::vm::km::unmap_device(m);
+    crate::dev::pci::pci_map::pci_mapreg_unmap(m);
 }
 
 /// `pci_intr_establish_cpu(pc, ih, level, ci, virtio_pci_vec_intr, rec, name)`.

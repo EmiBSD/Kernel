@@ -66,6 +66,8 @@
 //!   printfs are compiled under feature `debug`.
 //! - `PCI_IO_START`, `PCI_MEM_START` and their ends are each machine's (`machine::pci_machdep`);
 //!   arm64's are the C's `#ifndef` defaults.
+//! - amd64's `bus_space_map` takes the addresses from `iomem_ex`: [`map_window`] does, and
+//!   [`pci_mapreg_unmap`] gives them back.
 //! - [`pci_mapreg_map`] fails with the host's or the mapping's error (`ENXIO` for a BAR no
 //!   window of the host holds, `ENOMEM`, `EINVAL`) where the C returns `1` for a
 //!   `bus_space_map` that failed; every caller tests the answer against 0 only. Stricter
@@ -435,7 +437,23 @@ fn map_window<R: RegBlock>(
 ) -> Result<Mmio<R>, Errno> {
     let len = usize::try_from(size).map_err(|_| Errno::EINVAL)?;
     let phys = pa.pc.translate(space, base, size)?;
-    km::map_device::<R>(phys, len, cache)
+    #[cfg(target_arch = "x86_64")]
+    pio::iomem_alloc(base, size)?;
+    let m = km::map_device::<R>(phys, len, cache);
+    #[cfg(target_arch = "x86_64")]
+    if m.is_err() {
+        pio::iomem_free(base, size);
+    }
+    m
+}
+
+/// `bus_space_unmap(tag, handle, size)` of registers that [`pci_mapreg_map`] mapped.
+pub fn pci_mapreg_unmap<R: RegBlock>(m: Mmio<R>) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(pa) = km::kernel_frame(m.vaddr()) {
+        pio::iomem_free(pa.as_usize() as u64, m.len() as u64);
+    }
+    km::unmap_device(m);
 }
 /* </CODE> */
 
