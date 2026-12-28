@@ -90,6 +90,7 @@ use crate::dev::ic::ahcivar::{
 };
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci_map::pci_mapreg_type;
+use crate::dev::pci::pci_map::pci_mapreg_unmap;
 use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_AMD_HUDSON2_SATA_1, PCI_PRODUCT_AMD_HUDSON2_SATA_2, PCI_PRODUCT_AMD_HUDSON2_SATA_3,
     PCI_PRODUCT_AMD_HUDSON2_SATA_4, PCI_PRODUCT_AMD_HUDSON2_SATA_5, PCI_PRODUCT_AMD_HUDSON2_SATA_6,
@@ -115,7 +116,6 @@ use crate::dev::pci::pcireg::{
     pci_revision, pci_subclass, pci_vendor,
 };
 use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg};
-use crate::vm::km;
 
 /// `AHCI_PCI_BAR`: the register BAR (ABAR).
 pub const AHCI_PCI_BAR: i32 = 0x24;
@@ -598,7 +598,7 @@ pub fn ahci_pci_attach(dev: &DevRef, psc: &AhciPci, pa: &PciArgs) {
     // ahci_map_intr
     let Some(cookie) = ahci_pci_establish(dev, pc, ih) else {
         printf(format_args!("{}: unable to map interrupt\n", dev.xname()));
-        km::unmap_device(regs);
+        pci_mapreg_unmap(regs);
         return;
     };
     *psc.ih.lock() = Some(cookie);

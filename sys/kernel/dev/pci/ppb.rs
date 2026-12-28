@@ -63,10 +63,7 @@
 //!
 //! ## Deviations
 //! - The extents come down from the host bridge (`pa_*ex`, `pba_*ex`): arm64's pciecam and
-//!   acpipci give theirs; amd64's host bridge makes none until its `pci_init_extents` is
-//!   written (N10), so there `ppb_alloc_busrange` is never called (a bridge the firmware left
-//!   without bus numbers prints `not configured by system firmware`, as the C does without a
-//!   bus extent) and `ppb_alloc_resources` returns at its `pa_memex == NULL` test.
+//!   acpipci give theirs, amd64's acpipci and `pci_init_extents` theirs.
 //! - `sc_ih` holds `Option`s ([`PciBridge::ih`]): `None` is a pin `pci_intr_map` could not
 //!   map, which the C marks inside the handle (`pcivar`; LZ's).
 //! - `ppbattach` maps the pins through copies of the attach arguments with each pin written
@@ -1002,7 +999,7 @@ fn ppb_alloc_resources(sc: &Ppb, pa: &PciArgs) {
         if st.iolimit < st.iobase || st.iobase == 0 {
             #[allow(
                 clippy::unnecessary_min_or_max,
-                reason = "the C's max(); PCI_IO_START is 0 on arm64"
+                reason = "the C's max(); PCI_IO_START is 0 on arm64 and not on amd64"
             )]
             let start = PCI_IO_START.max(ioex.ex_start);
             let end = PCI_IO_END.min(ioex.ex_end);

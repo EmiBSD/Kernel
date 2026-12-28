@@ -54,9 +54,8 @@
 //! LZ: sys/arch/amd64/amd64/mainbus.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Of the children, bios0 and the boot CPU attach. The others are each a visible gap where the C
-//!   has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), PCI, by
-//!   ACPI's list or from bus 0 (N10.4.9), isa0 (N10.4.13); `replacemds` and `codepatch_disable` are
+//! - Of the children, bios0, the boot CPU and the PCI buses attach. The others are each a visible gap where the C
+//!   has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), isa0 (N10.4.13); `replacemds` and `codepatch_disable` are
 //!   N10.7's.
 //! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
 //!   one line says it.
@@ -66,14 +65,21 @@
 //! - `union mainbus_attach_args` is [`MainbusArgs`], a child by its kind: what the C tells by the name
 //!   in the union's first word is its variant, and the arguments that only that child has are in it.
 
+use core::sync::atomic::Ordering;
+
 use crate::base::prf::{Str, printf, unported};
+use crate::dev::acpi::acpi::ACPI_HASPCI;
+use crate::dev::amd64::acpipci::{acpipci_attach_busses, pci_found};
 use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present};
 use crate::dev::amd64::ioapic::ApicArgs;
+use crate::dev::amd64::pci_machdep::{PCI, PCI_BUS_DMA_TAG, pci_init_extents};
 use crate::dev::autoconf::config_found;
 use crate::dev::device::{
     Aux, Bus, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UNCONF,
     UnitTable,
 };
+use crate::dev::pci::pci::PCI_NDOMAINS;
+use crate::dev::pci::pcivar::{PciBusArgs, Pcitag};
 
 /// `union mainbus_attach_args`: what mainbus offers its drivers.
 pub enum MainbusArgs {
@@ -144,7 +150,7 @@ fn mainbus_attach(dev: &DevRef) {
     // All CPUs are attached, handle MDS
     let _ = unported!("amd64 gap N10.7: replacemds");
     let _ = unported!("setperf_setup, mp_setperf_init and pvbus0 at mainbus0");
-    pci_attach();
+    pci_attach(dev);
     let _ = unported!("amd64 gap N10.4.13: isa0 at mainbus0");
     let _ = unported!("vmm0 at mainbus0");
     let _ = unported!("amd64 gap N10.6.2: efifb0 at mainbus0");
@@ -180,8 +186,28 @@ pub fn attach_ioapic(mainbus: &DevRef, args: ApicArgs) {
 }
 
 /// The PCI busses that ACPI lists, or else bus 0.
-fn pci_attach() {
-    let _ = unported!("amd64 gap N10.4.9: pci0 at mainbus0");
+fn pci_attach(dev: &DevRef) {
+    if ACPI_HASPCI.load(Ordering::Relaxed) != 0 {
+        acpipci_attach_busses(dev);
+        return;
+    }
+    let ex = pci_init_extents();
+    let pba = PciBusArgs {
+        busname: b"pci",
+        dmat: Some(&PCI_BUS_DMA_TAG),
+        pc: &PCI,
+        flags: 0,
+        ioex: ex.io,
+        memex: ex.mem.clone(),
+        pmemex: ex.mem,
+        busex: ex.bus,
+        domain: PCI_NDOMAINS.fetch_add(1, Ordering::Relaxed),
+        bus: 0,
+        bridge: None,
+        intrswiz: 0,
+        intrtag: Pcitag(0),
+    };
+    pci_found(dev, &pba);
 }
 
 /// `mainbus_print`: names a child that no driver took.

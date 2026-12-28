@@ -64,8 +64,10 @@
 //!   unimplemented register).
 //! - The "bad request" panics happen with or without `DIAGNOSTIC`, as in C; the `DEBUG`
 //!   printfs are compiled under feature `debug`.
-//! - amd64's `PCI_IO_START` and `PCI_MEM_START` (`<machine/pci_machdep.h>`: `0x400`,
-//!   `0x100000`) arrive with N10; the values here are the C's `#ifndef` defaults, arm64's.
+//! - `PCI_IO_START`, `PCI_MEM_START` and their ends are each machine's (`machine::pci_machdep`);
+//!   arm64's are the C's `#ifndef` defaults.
+//! - amd64's `bus_space_map` takes the addresses from `iomem_ex`: [`map_window`] does, and
+//!   [`pci_mapreg_unmap`] gives them back.
 //! - [`pci_mapreg_map`] fails with the host's or the mapping's error (`ENXIO` for a BAR no
 //!   window of the host holds, `ENOMEM`, `EINVAL`) where the C returns `1` for a
 //!   `bus_space_map` that failed; every caller tests the answer against 0 only. Stricter
@@ -106,6 +108,7 @@ use hal::dev::regs::BusRegs;
 use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
+pub use crate::dev::machine::pci_machdep::{PCI_IO_END, PCI_IO_START, PCI_MEM_END, PCI_MEM_START};
 use crate::dev::pci::pcireg::{
     _pci_mapreg_typebits, PCI_COMMAND_IO_ENABLE, PCI_COMMAND_MASTER_ENABLE, PCI_COMMAND_MEM_ENABLE,
     PCI_COMMAND_STATUS_REG, PCI_MAPREG_END, PCI_MAPREG_MEM_ADDR_MASK, PCI_MAPREG_MEM_TYPE_32BIT,
@@ -120,15 +123,6 @@ use crate::dev::pci::pcivar::{
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 use crate::dev::pio;
 use crate::vm::km;
-
-/// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default, arm64's).
-pub const PCI_IO_START: u64 = 0;
-/// `PCI_IO_END`: the highest I/O address a BAR is placed at.
-pub const PCI_IO_END: u64 = 0xffff_ffff;
-/// `PCI_MEM_START`: the lowest memory address a BAR is placed at.
-pub const PCI_MEM_START: u64 = 0;
-/// `PCI_MEM_END`: the highest memory address a BAR is placed at.
-pub const PCI_MEM_END: u64 = 0xffff_ffff;
 
 /// `printf` under `DEBUG`.
 macro_rules! debug_printf {
@@ -320,6 +314,25 @@ pub fn pci_mapreg_info(
 /// `pci_mapreg_assign`: the BAR's base and size, a BAR the firmware left at 0 placed in the
 /// bus's window, with decoding and bus mastering enabled.
 pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, u64), Errno> {
+    let place = pci_mapreg_place(pa, reg, type_)?;
+    let decode = if PCI_MAPREG_TYPE(type_) == PCI_MAPREG_TYPE_IO {
+        PCI_COMMAND_IO_ENABLE
+    } else {
+        PCI_COMMAND_MEM_ENABLE
+    };
+    // XXX Should this only be done for devices that do DMA?
+    pci_command_enable(pa, decode | PCI_COMMAND_MASTER_ENABLE);
+    Ok(place)
+}
+
+/// The bits `on` of the function's command word, set.
+pub(super) fn pci_command_enable(pa: &PciArgs, on: Pcireg) {
+    let csr = pa.pc.conf_read(pa.tag, PCI_COMMAND_STATUS_REG);
+    pa.pc.conf_write(pa.tag, PCI_COMMAND_STATUS_REG, csr | on);
+}
+
+/// [`pci_mapreg_assign`]'s first half: the BAR's base and size, placed if the firmware left it at 0.
+pub(super) fn pci_mapreg_place(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, u64), Errno> {
     let pc = pa.pc;
     let (mut base, size, _) = pci_mapreg_info(pc, pa.tag, reg, type_)?;
     // !__sparc64__
@@ -345,17 +358,6 @@ pub fn pci_mapreg_assign(pa: &PciArgs, reg: i32, type_: Pcireg) -> Result<(u64, 
             pc.conf_write(pa.tag, reg + 4, (base >> 32) as Pcireg);
         }
     }
-
-    let mut csr = pc.conf_read(pa.tag, PCI_COMMAND_STATUS_REG);
-    if PCI_MAPREG_TYPE(type_) == PCI_MAPREG_TYPE_IO {
-        csr |= PCI_COMMAND_IO_ENABLE;
-    } else {
-        csr |= PCI_COMMAND_MEM_ENABLE;
-    }
-    // XXX Should this only be done for devices that do DMA?
-    csr |= PCI_COMMAND_MASTER_ENABLE;
-    pc.conf_write(pa.tag, PCI_COMMAND_STATUS_REG, csr);
-
     Ok((base, size))
 }
 
@@ -443,7 +445,23 @@ fn map_window<R: RegBlock>(
 ) -> Result<Mmio<R>, Errno> {
     let len = usize::try_from(size).map_err(|_| Errno::EINVAL)?;
     let phys = pa.pc.translate(space, base, size)?;
-    km::map_device::<R>(phys, len, cache)
+    #[cfg(target_arch = "x86_64")]
+    pio::iomem_alloc(base, size)?;
+    let m = km::map_device::<R>(phys, len, cache);
+    #[cfg(target_arch = "x86_64")]
+    if m.is_err() {
+        pio::iomem_free(base, size);
+    }
+    m
+}
+
+/// `bus_space_unmap(tag, handle, size)` of registers that [`pci_mapreg_map`] mapped.
+pub fn pci_mapreg_unmap<R: RegBlock>(m: Mmio<R>) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(pa) = km::kernel_frame(m.vaddr()) {
+        pio::iomem_free(pa.as_usize() as u64, m.len() as u64);
+    }
+    km::unmap_device(m);
 }
 /* </CODE> */
 

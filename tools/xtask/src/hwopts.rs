@@ -104,6 +104,10 @@
 //!   kernel's network self-test configures as it does vio0) and no other device moves. On
 //!   arm64 it is a PCI device on `virt`'s PCIe bus, where vio0 is on virtio-mmio. Not with
 //!   `--vio-mq` (that is vio0's).
+//! - `--nic-bridge` (`qemu`, `smoke`, N10.4.9, with `--nic`): that NIC is behind a PCI Express
+//!   root port of its own (`pcie-root-port`), which takes the NIC's place on the root bus, so no
+//!   other device moves: its pin gets to the interrupt controller through the bridge. Not with
+//!   `--machine pc`.
 //! - `--fb` (`qemu`, `smoke`, M13): a display for the firmware's GOP. amd64's `q35` has its
 //!   standard VGA (`-display none` only hides the window; OVMF's QemuVideoDxe drives it), so
 //!   nothing is added there; arm64's `virt` has no display, so `-device ramfb` is added
@@ -562,6 +566,9 @@ fn machine_opt(args: &[&str]) -> Result<bool> {
             "--machine pc: not with --pci-bridges (pc's bus has no PCI Express root ports)".into(),
         );
     }
+    if args.contains(&"--nic-bridge") {
+        return Err("--machine pc: not with --nic-bridge (as --pci-bridges)".into());
+    }
     Ok(true)
 }
 
@@ -588,6 +595,9 @@ const NIC_MODELS: &[&str] = &[
 /// `--nic MODEL`: the user-network NIC's model, in vio0's place (set once by `main`).
 static NIC: OnceLock<String> = OnceLock::new();
 
+/// `--nic-bridge`: the `--nic` device is behind a root port of its own (set once by `main`).
+static NIC_BRIDGE: OnceLock<()> = OnceLock::new();
+
 /// `--acpi` (arm64): `virt` with its ACPI tables, so EDK2 hands the loader ACPI and no
 /// device tree, and the disks and the user NIC on `virt`'s PCI bus (`virtio-*-pci`), the
 /// only bus a tree made from the ACPI tables can reach (set once by `main`).
@@ -607,7 +617,7 @@ fn parse_gic(v: &str, what: &str) -> Result<u8> {
 
 /// Records this run's device options (`--nvme`, `--ahci`, `--scsi-cd`, `--lsi`, `--lsi-cd`,
 /// `--pci-serial`, `--expect-pci-serial`, `--pci-bridges`, `--ipmi`, `--reboot`, `--vio-mq`,
-/// `--nic`, `--acpi`, `--gic`, `--iommu`, `--machine`, `--tpm`, `--virtio-rng`, `--balloon`,
+/// `--nic`, `--nic-bridge`, `--acpi`, `--gic`, `--iommu`, `--machine`, `--tpm`, `--virtio-rng`, `--balloon`,
 /// `--virtio-gpu`, `--virtio-mmio-modern`, `--parallel`, `--expect-parallel`).
 pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     if let Some(model) = opt_path(args, "--tpm")? {
@@ -651,6 +661,12 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
             return Err("--nic: not with --vio-mq (there is no vio0)".into());
         }
         let _ = NIC.set(model.to_string());
+    }
+    if args.contains(&"--nic-bridge") {
+        if !args.contains(&"--nic") {
+            return Err("--nic-bridge: needs --nic MODEL, the device behind the bridge".into());
+        }
+        let _ = NIC_BRIDGE.set(());
     }
     if args.contains(&"--reboot") {
         let _ = REBOOT.set(());
@@ -831,7 +847,24 @@ pub(crate) fn virtio_pci_props() -> &'static str {
 /// when there is one): vio0, a `virtio-net-pci` on amd64 and on arm64's `--acpi` (with
 /// `--vio-mq`'s properties) and a `virtio-net-device` on arm64, or the `--nic` model.
 pub(crate) fn user_nic(arch: Arch, props: &str) -> String {
-    user_nic_arg(NIC.get().map(String::as_str), arch, props)
+    let nic = user_nic_arg(NIC.get().map(String::as_str), arch, props);
+    match NIC_BRIDGE.get() {
+        Some(()) => nic_behind_bridge(&nic),
+        None => nic,
+    }
+}
+
+/// The root port that `--nic-bridge` puts the NIC behind, before the NIC on the command line.
+pub(crate) fn nic_bridge_args() -> &'static [&'static str] {
+    match NIC_BRIDGE.get() {
+        Some(()) => &["-device", "pcie-root-port,id=ppbnic,chassis=3,slot=3"],
+        None => &[],
+    }
+}
+
+/// The NIC's `-device` argument `nic`, on that root port's bus.
+fn nic_behind_bridge(nic: &str) -> String {
+    format!("{nic},bus=ppbnic")
 }
 
 /// `--nic`'s model, if one was given (`diff-openbsd probe` puts it on OpenBSD's VM).
@@ -2793,6 +2826,19 @@ mod tests {
         assert!(set(Path::new("/r"), &["--nic", "rtl8029"]).is_err());
         assert!(set(Path::new("/r"), &["--nic"]).is_err());
         assert!(set(Path::new("/r"), &["--nic", "e1000", "--vio-mq"]).is_err());
+    }
+
+    #[test]
+    fn nic_bridge_puts_the_nic_behind_a_root_port() {
+        // Without the option nothing is added.
+        assert!(nic_bridge_args().is_empty());
+        assert_eq!(
+            nic_behind_bridge("e1000e,netdev=n0"),
+            "e1000e,netdev=n0,bus=ppbnic"
+        );
+        assert!(set(Path::new("/r"), &["--nic-bridge"]).is_err());
+        let pc = ["--nic", "e1000e", "--nic-bridge", "--machine", "pc"];
+        assert!(machine_opt(&pc).is_err());
     }
 
     #[test]

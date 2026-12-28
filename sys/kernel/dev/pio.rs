@@ -14,11 +14,44 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
+
+/*-
+ * Copyright (c) 1996, 1997, 1998 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by Charles M. Hannum and by Jason R. Thorpe of the Numerical Aerospace
+ * Simulation Facility, NASA Ames Research Center.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
 //! The CPU's I/O ports as the kernel hands them out: `bus_space_map` of `X86_BUS_SPACE_IO`.
 //! Compiled for amd64, the machine that has ports, and for the host tests.
+//!
+//! Upstream: sys/arch/amd64/amd64/bus_space.c @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/amd64/bus_space.rs@e8249449d905
 //!
 //! The port space is one value of `hal`'s (`hal::dev::pio::PortSpace`), taken at boot by
 //! [`port_space_take`] and private to this module; a driver gets a range of it as its registers,
@@ -33,8 +66,13 @@
 //! - A range of no port is refused (`EINVAL`): the C's extent would be asked for a region that
 //!   ends before it starts.
 //! - `iomem_ex`, the extent of the physical addresses, is here beside the ports', as in the C, and has
-//!   the machine's memory ([`cpu_init_extents`]). A device's mapping, `km::map_device`, does not take
-//!   its range of it yet: the bus that gives the ranges, PCI, is N10.4.9's.
+//!   the machine's memory ([`cpu_init_extents`]) and what the bus maps for a device
+//!   ([`iomem_alloc`], which PCI's `pci_mapreg_map` calls). The mapping itself is `km::map_device`'s.
+//!
+//! ## Redesign
+//! - A `bus_space_tag_t` with its table of functions is a type: a range of ports is `hal`'s `PortIo`,
+//!   memory its `Mmio`, and a driver whose device may be in either has a `BusRegs`. The accessors are
+//!   their methods, and a handle is the value itself, so nothing outlives what it names.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -124,6 +162,8 @@ pub enum Chip {
     Icu1,
     /// The second: `IO_ICU2`.
     Icu2,
+    /// The host bridge's PCI mechanism #1: `PCI_MODE1_ADDRESS_REG` and `PCI_MODE1_DATA_REG`.
+    PciConf,
 }
 
 /// The ports of `chip`, without an entry in the extent. `panic(9)` when the boot did not take the
@@ -134,6 +174,7 @@ pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
         Chip::Rtc => (0x70, 2),
         Chip::Icu1 => (0x20, 2),
         Chip::Icu2 => (0xa0, 2),
+        Chip::PciConf => (0xcf8, 8),
     };
     match ports().space.map(base, size) {
         Ok(io) => io,
@@ -167,6 +208,32 @@ pub fn cpu_init_extents(clusters: impl Iterator<Item = Range<u64>>) {
                 r.end.wrapping_sub(1)
             ));
         }
+    }
+}
+
+/// `bus_space_map(X86_BUS_SPACE_MEM, base, size, ...)`'s first half: the `size` bytes of physical
+/// addresses from `base` are the caller's from now on; `EAGAIN` when one of them is the memory's or
+/// another device's, `EINVAL` when there is none or they go past the last address, `ENOMEM` when the
+/// extent has no room. What is mapped to look at the firmware's tables, or for an instant, takes
+/// none (`_bus_space_map`).
+pub fn iomem_alloc(base: u64, size: u64) -> Result<(), Errno> {
+    let last = size
+        .checked_sub(1)
+        .and_then(|more| base.checked_add(more))
+        .filter(|&last| last <= IOMEM_END)
+        .ok_or(Errno::EINVAL)?;
+    ports()
+        .iomem
+        .alloc_region(base, last - base + 1, ex_flags())
+}
+
+/// `bus_space_unmap(X86_BUS_SPACE_MEM, h, size)`'s last half: gives back what [`iomem_alloc`] took.
+pub fn iomem_free(base: u64, size: u64) {
+    if ports().iomem.free(base, size, ex_flags()).is_err() {
+        printf(format_args!(
+            "bus_space_unmap: address 0x{base:x}, size 0x{size:x}\n"
+        ));
+        printf(format_args!("bus_space_unmap: can't free region\n"));
     }
 }
 
@@ -327,6 +394,25 @@ mod tests {
         // What is taken already is said, and stays.
         cpu_init_extents(core::iter::once(0x2_3000..0x2_4000));
         assert!(iomem.alloc_region(0x2_3000, 1, EX_NOWAIT).is_err());
+    }
+
+    #[test]
+    fn a_device_s_addresses_have_one_holder() {
+        let _g = fresh();
+        cpu_init_extents(core::iter::once(0x10_0000..0x8000_0000));
+        assert_eq!(iomem_alloc(0xfebd_1000, 0x1000), Ok(()));
+        for (base, size, want) in [
+            (0xfebd_1000, 0x1000, Errno::EAGAIN),
+            (0xfebd_0000, 0x1001, Errno::EAGAIN),
+            (0x7fff_f000, 0x2000, Errno::EAGAIN),
+            (0xfebd_2000, 0, Errno::EINVAL),
+            (IOMEM_END, 2, Errno::EINVAL),
+            (u64::MAX, 2, Errno::EINVAL),
+        ] {
+            assert_eq!(iomem_alloc(base, size), Err(want), "{base:#x}");
+        }
+        iomem_free(0xfebd_1000, 0x1000);
+        assert_eq!(iomem_alloc(0xfebd_0000, 0x4000), Ok(()));
     }
 
     #[test]

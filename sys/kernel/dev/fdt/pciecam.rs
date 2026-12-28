@@ -49,6 +49,8 @@
 //! - The extents (`sc_ioex`, `sc_memex`) are made and filled from `ranges` as in the C and
 //!   handed to the bus; a failed `extent_create` (`EX_NOWAIT`) leaves the member `None` and
 //!   skips its ranges, where the C passes the NULL on to `extent_free`.
+//! - A range is freed as far as the addresses go, and may overlap another (`OPENBSD_BUGS`
+//!   1603).
 //! - A `ranges` property shorter than the cells the C reads for its last entry (an
 //!   `#address-cells` that is not 3, a malformed tree) reads the missing cells as 0, where
 //!   the C reads past its buffer; a zero cell count per entry panics as an invalid `ranges`
@@ -418,7 +420,7 @@ fn pciecam_extents(
         let ex = if r.space() == 1 { &ioex } else { &memex };
         // The C ignores extent_free's answer.
         if let Some(ex) = ex {
-            let _ = ex.free(r.pci_base, r.size, EX_NOWAIT);
+            let _ = ex.free_window(r.pci_base, r.size, EX_NOWAIT);
         }
     }
     (ioex, memex)
@@ -898,8 +900,8 @@ mod tests {
 
     #[test]
     fn the_extents_hold_the_io_and_memory_windows() {
-        let _ex = EXTENT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_mem, h) = host(&VIRT, false);
+        let _ex = EXTENT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(&h.ioex_name.0[..h.ioex_name.1], b"pciecam0 pciio");
         assert_eq!(&h.memex_name.0[..h.memex_name.1], b"pciecam0 pcimem");
         // A name longer than the buffer is cut before its last byte.
@@ -918,6 +920,21 @@ mod tests {
         assert_eq!(mem.alloc_region(0x1000_0000, 0x1000, EX_NOWAIT), Ok(()));
         assert_eq!(mem.alloc_region(0x80_0000_0000, 0x1000, EX_NOWAIT), Ok(()));
         assert!(mem.alloc_region(0x0800_0000, 0x1000, EX_NOWAIT).is_err());
+
+        // Two memory windows that overlap, the second past the last address.
+        let mut over = VIRT;
+        over[2].pci_base = u64::MAX - 0x1fff;
+        over[2].size = 0x1800;
+        over[3].pci_base = u64::MAX - 0xfff;
+        over[3].size = 0x2000;
+        let (_, Some(mem)) = pciecam_extents(host_at(7, &over)) else {
+            panic!("the extents");
+        };
+        assert_eq!(
+            mem.alloc_region(u64::MAX - 0x1fff, 0x2000, EX_NOWAIT),
+            Ok(())
+        );
+        assert!(mem.alloc_region(u64::MAX - 0x2000, 1, EX_NOWAIT).is_err());
     }
 
     #[test]

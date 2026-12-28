@@ -31,7 +31,6 @@ pub mod apic;
 pub mod autoconf;
 pub mod bios;
 pub mod bus_dma;
-pub mod bus_space;
 pub mod cpu;
 pub mod disksubr;
 pub mod efifb;

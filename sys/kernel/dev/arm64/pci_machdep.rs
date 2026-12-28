@@ -52,25 +52,48 @@
 //!   MSI capability; `EINVAL`: more vectors than its Multiple Message Capable), where the C
 //!   returns 0 and 1 (`bsd`'s answers a `bool`, `true` for refused); the
 //!   `_pci_intr_map_msi*` functions answer the handle, `None` for the C's `-1`.
+//! - An MSI-X vector is given when the table is inside a memory BAR (`OPENBSD_BUGS` 1596).
 //!
 //! ## Redesign
 //! - N7.5b: the functions take the host's chipset as `&dyn PciChipset` and the function's
 //!   arguments as [`PciArgs`] (N7.5a's types); a mapped interrupt is a [`PciIntr`] by value.
 //! - N10.2: `pci_msi_enable`, `pci_msix_enable` and `pci_msix_table_map` are in
 //!   `dev::pci::pci`, one for every machine.
+//! - N10.4.9: what `<machine/pci_machdep.h>` defines for every host bridge (the addresses a BAR is
+//!   placed at, `pci_min_powerstate` and its kin) is here; it was in `dev/pci`.
 
 use sysdefs::base::errno::Errno;
 
-use crate::dev::pci::pci::pci_get_capability;
-use crate::dev::pci::pci_map::{pci_mapreg_assign, pci_mapreg_type};
+use crate::dev::device::DevRef;
+use crate::dev::pci::pci::{pci_get_capability, pci_msix_table_assign};
 use crate::dev::pci::pcireg::{
-    PCI_CAP_MSI, PCI_CAP_MSIX, PCI_MAPREG_START, PCI_MSI_MC_MMC_MASK, PCI_MSI_MC_MMC_SHIFT,
-    PCI_MSI_MC_MME_MASK, PCI_MSI_MC_MME_SHIFT, PCI_MSIX_TABLE, PCI_MSIX_TABLE_BIR,
-    pci_msix_mc_tblsz,
+    PCI_CAP_MSI, PCI_COMMAND_MASTER_ENABLE, PCI_COMMAND_MEM_ENABLE, PCI_MSI_MC_MMC_MASK,
+    PCI_MSI_MC_MMC_SHIFT, PCI_MSI_MC_MME_MASK, PCI_MSI_MC_MME_SHIFT, PCI_PMCSR_STATE_D3,
 };
 use crate::dev::pci::pcivar::{
-    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciIntr, PciIntrKind,
+    PCI_FLAGS_MSI_ENABLED, PCI_FLAGS_MSIVEC_ENABLED, PciArgs, PciChipset, PciIntr, PciIntrKind,
+    Pcireg, Pcitag,
 };
+
+/// `PCI_IO_START`: the lowest I/O address a BAR is placed at (the C's default).
+pub const PCI_IO_START: u64 = 0;
+/// `PCI_IO_END`: the highest I/O address a BAR is placed at.
+pub const PCI_IO_END: u64 = 0xffff_ffff;
+/// `PCI_MEM_START`: the lowest memory address a BAR is placed at.
+pub const PCI_MEM_START: u64 = 0;
+/// `PCI_MEM_END`: the highest memory address a BAR is placed at.
+pub const PCI_MEM_END: u64 = 0xffff_ffff;
+
+/// `pci_dev_postattach`: nothing is told of a device that attached.
+pub fn pci_dev_postattach(_dev: &DevRef, _pa: &PciArgs) {}
+
+/// `pci_min_powerstate`: the lowest state is D3.
+pub fn pci_min_powerstate(_pc: &dyn PciChipset, _tag: Pcitag) -> Pcireg {
+    PCI_PMCSR_STATE_D3
+}
+
+/// `pci_set_powerstate_md`: the firmware is told nothing.
+pub fn pci_set_powerstate_md(_pc: &dyn PciChipset, _tag: Pcitag, _state: i32, _pre: i32) {}
 
 /// `pci_intr_enable_msivec`: `num_vec` MSI vectors of the function enabled (its Multiple
 /// Message Enable raised to the first power of two that holds them). Nothing written and
@@ -141,27 +164,11 @@ pub fn _pci_intr_map_msivec(pa: &PciArgs, vec: u32) -> Option<PciIntr> {
     Some(msi_handle(pa, vec, PciIntrKind::Msi))
 }
 
-/// `_pci_intr_map_msix`: MSI-X table entry `vec`, when the table has it and the BAR that
-/// holds the table can be assigned (decoding and bus mastering then enabled).
+/// `_pci_intr_map_msix`: MSI-X table entry `vec`, when the table has it and is inside a memory BAR
+/// that can be assigned (decoding and bus mastering then enabled).
 pub fn _pci_intr_map_msix(pa: &PciArgs, vec: u32) -> Option<PciIntr> {
-    let pc = pa.pc;
-    let tag = pa.tag;
-
-    if pa.flags & PCI_FLAGS_MSI_ENABLED == 0 {
-        return None;
-    }
-    let (off, reg) = pci_get_capability(pc, tag, PCI_CAP_MSIX)?;
-
-    if vec > pci_msix_mc_tblsz(reg) {
-        return None;
-    }
-
-    let table = pc.conf_read(tag, off + PCI_MSIX_TABLE);
-    let bir = PCI_MAPREG_START + (table & PCI_MSIX_TABLE_BIR) as i32 * 4;
-    let type_ = pci_mapreg_type(pc, tag, bir);
-    pci_mapreg_assign(pa, bir, type_).ok()?;
-
-    Some(msi_handle(pa, vec, PciIntrKind::Msix))
+    let on = PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE;
+    pci_msix_table_assign(pa, vec, on).then(|| msi_handle(pa, vec, PciIntrKind::Msix))
 }
 /* </CODE> */
 
@@ -177,8 +184,9 @@ mod tests {
 
     use super::*;
     use crate::dev::pci::pcireg::{
-        PCI_CAPLISTPTR_REG, PCI_COMMAND_MEM_ENABLE, PCI_COMMAND_STATUS_REG, PCI_MAPREG_TYPE_MEM,
-        PCI_MSI_MC_MME_SHIFT, PCI_MSIX_MC_TBLSZ_SHIFT, PCI_STATUS_CAPLIST_SUPPORT, pci_id_code,
+        PCI_CAP_MSIX, PCI_CAPLISTPTR_REG, PCI_COMMAND_MEM_ENABLE, PCI_COMMAND_STATUS_REG,
+        PCI_MAPREG_TYPE_MEM, PCI_MSI_MC_MME_SHIFT, PCI_MSIX_MC_TBLSZ_SHIFT, PCI_MSIX_TABLE,
+        PCI_STATUS_CAPLIST_SUPPORT, pci_id_code,
     };
     use crate::dev::pci::pcivar::{FakeChipset, PciChipset, fake_bus};
 
@@ -264,10 +272,8 @@ mod tests {
         assert_eq!((ih.pin, ih.kind), (3, PciIntrKind::Msix));
         assert!(_pci_intr_map_msix(&pa, 4).is_none());
         // The table's BAR is assigned: memory decoding and bus mastering on.
-        assert_eq!(
-            reg(pc, PCI_COMMAND_STATUS_REG) & PCI_COMMAND_MEM_ENABLE,
-            PCI_COMMAND_MEM_ENABLE
-        );
+        let on = PCI_COMMAND_MEM_ENABLE | PCI_COMMAND_MASTER_ENABLE;
+        assert_eq!(reg(pc, PCI_COMMAND_STATUS_REG) & on, on);
 
         // A table in a BAR the firmware left at 0, with no window to place it: refused.
         let pc = host(0, 3 << PCI_MSIX_MC_TBLSZ_SHIFT).leak();
@@ -277,6 +283,16 @@ mod tests {
                 .get_mut(&F)
                 .unwrap()
                 .bar(0, 0x1000, PCI_MAPREG_TYPE_MEM, 0);
+        }
+        assert!(_pci_intr_map_msix(&args(pc, PCI_FLAGS_MSI_ENABLED), 0).is_none());
+
+        // A table that ends past its BAR: refused.
+        let pc = host(0, 3 << PCI_MSIX_MC_TBLSZ_SHIFT).leak();
+        {
+            let mut funcs = pc.funcs.lock().unwrap();
+            let f = funcs.get_mut(&F).unwrap();
+            f.bar(0, 0x1000, PCI_MAPREG_TYPE_MEM, 0x1000_0000);
+            f.regs[(0x60 + PCI_MSIX_TABLE) as usize / 4] = 0xfc8;
         }
         assert!(_pci_intr_map_msix(&args(pc, PCI_FLAGS_MSI_ENABLED), 0).is_none());
 

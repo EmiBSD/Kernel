@@ -90,8 +90,6 @@
 //! ## Deviations
 //! - The locator macros (`cf->pcibuscf_bus`, `cf->pcicf_dev`, `cf->pcicf_function`) are
 //!   functions of the `cfdata` row; a missing locator reads as its wildcard.
-//! - amd64's host bridge makes no extents until its `pci_init_extents` is written (N10): the
-//!   extent members are `None` there and every C test of them takes the NULL branch.
 //!
 //! ## Redesign
 //! - N7.5a: the C's `pci_chipset_tag_t` (arm64's `struct machine_pci_chipset *`, two cookies

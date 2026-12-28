@@ -443,6 +443,11 @@ impl<R: RegBlock> Mmio<R> {
         self.len
     }
 
+    /// The block's first address, a number: `bus_space_vaddr`, for who asks where it is mapped.
+    pub fn vaddr(&self) -> Vaddr {
+        Vaddr::new(self.base)
+    }
+
     /// Whether the block has no byte (an `Untyped` mapping of size 0).
     pub fn is_empty(&self) -> bool {
         self.len == 0

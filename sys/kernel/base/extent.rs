@@ -560,6 +560,20 @@ impl Extent {
         extent_free(self, start, size, flags)
     }
 
+    /// Gives back `[start, start + size - 1]` as the firmware says it: as far as the extent goes,
+    /// with what is free already.
+    pub fn free_window(&self, start: u64, size: u64, flags: i32) -> Result<(), Errno> {
+        if size == 0 {
+            return Ok(());
+        }
+        let first = start.max(self.ex_start);
+        let last = start.saturating_add(size - 1).min(self.ex_end);
+        if first > last {
+            return Ok(());
+        }
+        self.free(first, last - first + 1, flags | EX_CONFLICTOK)
+    }
+
     /// Host tests: frees every region, for the process's one extent of the ports
     /// (`kernel::dev::pio::pio_test_reset`).
     #[cfg(not(target_os = "none"))]
@@ -1774,6 +1788,39 @@ mod tests {
         assert!(le_ov(1, 2, 3));
         assert!(!le_ov(2, 2, 3));
         assert!(!le_ov(u64::MAX, 2, u64::MAX));
+    }
+
+    #[test]
+    fn a_window_is_freed_as_far_as_the_extent_goes() {
+        let _g = setup();
+        let ex = new_extent(0x10, 0xff, EX_FILLED);
+        for (start, size, want) in [
+            // Nothing, and what is outside.
+            (0x20, 0, &[(0x10, 0xff)][..]),
+            (0, 0x10, &[(0x10, 0xff)]),
+            (0x100, 1, &[(0x10, 0xff)]),
+            (u64::MAX, 2, &[(0x10, 0xff)]),
+            (0x20, 0x10, &[(0x10, 0x1f), (0x30, 0xff)]),
+            // The same again, one over it, and one that holds it.
+            (0x20, 0x10, &[(0x10, 0x1f), (0x30, 0xff)]),
+            (0x28, 0x10, &[(0x10, 0x1f), (0x38, 0xff)]),
+            (0x18, 0x28, &[(0x10, 0x17), (0x40, 0xff)]),
+            // Over the end, over the start, and past the last address.
+            (0xf0, 0x100, &[(0x10, 0x17), (0x40, 0xef)]),
+            (0, 0x14, &[(0x14, 0x17), (0x40, 0xef)]),
+            (0x80, u64::MAX, &[(0x14, 0x17), (0x40, 0x7f)]),
+            (0, u64::MAX, &[]),
+        ] {
+            assert_eq!(ex.free_window(start, size, EX_NOWAIT), Ok(()));
+            assert_eq!(regions(&ex), want, "{start:#x} {size:#x}");
+        }
+
+        // An extent of every address there is, which no window is.
+        let ex = new_extent(0, u64::MAX, EX_FILLED);
+        assert_eq!(ex.free_window(0, u64::MAX, EX_NOWAIT), Ok(()));
+        assert_eq!(regions(&ex), [(u64::MAX, u64::MAX)]);
+        assert_eq!(ex.free_window(1, u64::MAX, EX_NOWAIT), Ok(()));
+        assert!(regions(&ex).is_empty());
     }
 
     #[test]

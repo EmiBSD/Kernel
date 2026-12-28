@@ -310,6 +310,11 @@ pub fn lapic_set_lvt() {
     l.set_lvt(lapic_cpu_number(), ioapic::present(), lints);
 }
 
+/// Whether the firmware told of the local APICs, and the machine uses them.
+pub fn present() -> bool {
+    LAPIC.is_set()
+}
+
 /// `lapic_cpu_number()`: the running processor's APIC's number; 0 on a machine where nothing said
 /// that there is one.
 pub fn lapic_cpu_number() -> u32 {

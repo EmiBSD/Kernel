@@ -81,6 +81,7 @@ use crate::dev::ic::nvme::{
 };
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci_map::pci_mapreg_type;
+use crate::dev::pci::pci_map::pci_mapreg_unmap;
 use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_APPLE_NVME1, PCI_PRODUCT_APPLE_NVME2, PCI_PRODUCT_APPLE_NVME3, PCI_VENDOR_APPLE,
 };
@@ -89,7 +90,6 @@ use crate::dev::pci::pcireg::{
     pci_subclass, pci_vendor,
 };
 use crate::dev::pci::pcivar::{Pci, PciArgs, PciChipsetRef, PciEstablished, PciIntr, Pcireg};
-use crate::vm::km;
 
 /// `NVME_PCI_BAR`: the register BAR.
 pub const NVME_PCI_BAR: i32 = 0x10;
@@ -229,7 +229,7 @@ pub fn nvme_pci_attach(dev: &DevRef, psc: &NvmePci, pa: &PciArgs) {
     // pci(4) passes its tag to every function; a function without one is refused.
     let Some(dmat) = pa.dmat else {
         printf(format_args!("no DMA tag\n"));
-        km::unmap_device(regs);
+        pci_mapreg_unmap(regs);
         return;
     };
 
@@ -239,14 +239,14 @@ pub fn nvme_pci_attach(dev: &DevRef, psc: &NvmePci, pa: &PciArgs) {
     };
     let Some(ih) = ih else {
         printf(format_args!("unable to map interrupt\n"));
-        km::unmap_device(regs);
+        pci_mapreg_unmap(regs);
         return;
     };
 
     let cookie = nvme_pci_establish(dev, pc, ih, msi);
     let Some(cookie) = cookie else {
         printf(format_args!("unable to establish interrupt\n"));
-        km::unmap_device(regs);
+        pci_mapreg_unmap(regs);
         return;
     };
     *psc.ih.lock() = Some(cookie);
@@ -266,7 +266,7 @@ pub fn nvme_pci_attach(dev: &DevRef, psc: &NvmePci, pa: &PciArgs) {
         // error printed by nvme_attach()
         nvme_pci_disestablish(psc);
         if let Some(Regs::Hw(m)) = regs {
-            km::unmap_device(m);
+            pci_mapreg_unmap(m);
         }
     }
 }
