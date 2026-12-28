@@ -319,6 +319,14 @@ pub fn lapic_calibrate_timer(name: &str) {
     // initclock_func and startclock_func are said where `kernel::time` calls them (`clock`).
 }
 
+/// `lapic_per_second = per_second`: the processor or its hypervisor says how fast the timer counts, so
+/// that [`lapic_calibrate_timer`] does not measure it.
+pub fn lapic_rate_is(per_second: u32) {
+    if let Some(rate) = Rate::new(per_second) {
+        let _ = RATE.set(rate);
+    }
+}
+
 /// The timer's rate, once measured.
 pub fn lapic_rate() -> Option<&'static Rate> {
     RATE.get()
