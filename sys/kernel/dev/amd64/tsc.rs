@@ -334,6 +334,11 @@ pub fn tsc_frequency() -> u64 {
     TSC.frequency.load(Ordering::Relaxed)
 }
 
+/// `tsc_is_invariant`: whether the counter is a clock.
+pub fn tsc_is_invariant() -> bool {
+    TSC.entry.get().is_some()
+}
+
 /// `tsc_freq_cpuid(ci)`: the frequencies of the counter and of the crystal that the local APIC's timer
 /// goes by, as leaf 0x15 of an Intel processor says them. `None` when it does not.
 fn tsc_freq_cpuid(cpu: &TscCpu, leaf: impl FnOnce() -> CpuidWords) -> Option<(u64, u32)> {

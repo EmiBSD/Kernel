@@ -329,7 +329,9 @@ impl Vendor {
 pub struct BootCpu {
     /// `cpuid_level`: the last leaf it answers.
     pub level: u32,
-    /// `cpu_vendor`, as `cpu_set_vendor` maps it.
+    /// `cpu_vendor`: leaf 0's name of the maker.
+    pub name: [u8; 12],
+    /// The maker, as `cpu_set_vendor` maps the name.
     pub vendor: Vendor,
     /// `cpu_id`: leaf 1's `%eax`.
     pub signature: u32,
@@ -358,6 +360,7 @@ impl BootCpu {
         let nxe = cpu.cpuid(0x8000_0001, 0).edx & CPUID_NXE;
         Self {
             level: zero.eax,
+            name,
             vendor: Vendor::of(&name),
             signature: one.eax,
             ebx: one.ebx,

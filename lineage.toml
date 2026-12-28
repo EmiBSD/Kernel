@@ -1982,7 +1982,12 @@ rust = "sys/kernel/dev/arm64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N10.2: the four mapping functions are in sys/kernel/dev/acpi/acpi.rs, one for every machine. N7.11c: acpi0's tags are the node's kernel tag and its coherent copy (FdtArgs::dmat, never absent); N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), pwr_action (PWR_ACTION), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D), acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU); acpi0's FDT attachment (AcpiFdtDriver<G>, a Driver on the Fdt bus over acpi_cd's units, the softc leaked with the node's tag and its coherent copy; no reg: the attach ends, row 440) and acpi_intr_establish/acpi_intr_disestablish over the kernel's registry and IntrHandle. Not named by cfdata[] until part D"
+notes = "N10.2: the four mapping functions are in sys/kernel/dev/acpi/acpi.rs, one for every machine. N7.11c: acpi0's tags are the node's kernel tag and its coherent copy (FdtArgs::dmat, never absent); N7.11a part B: the machine half the AML interpreter calls: acpi_bus_space_map/unmap over the kernel's device mappings (km::map_device, a typed Mmio window) and arm64's global lock (acpi_acquire_glk answers acquired, acpi_release_glk no pending waiter: arm64 has no FACS global lock). N7.11a part C: acpi_map/acpi_unmap (a Cacheable window), the #ifdef walks as ACPI_SECTWO/ACPI_PRT, acpi_attach_machdep (apm_setinfohook reported), acpi_iommu_device_map (acpiiort reported until part D), acpi_proc_id_known (ci_acpi_proc_id, 0 on every arm64 CPU); acpi0's FDT attachment (AcpiFdtDriver<G>, a Driver on the Fdt bus over acpi_cd's units, the softc leaked with the node's tag and its coherent copy; no reg: the attach ends, row 440) and acpi_intr_establish/acpi_intr_disestablish over the kernel's registry and IntrHandle. Not named by cfdata[] until part D"
+
+[[module.fn]]
+lz = "sys/arch/arm64/arm64/acpi_machdep.rs::PWR_ACTION"
+native = ["sys/kernel/base/sysctl.rs::PWR_ACTION"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/acpi_machdep.rs::ACPI_FDT_CA"
@@ -5580,7 +5585,7 @@ rust = "sys/kernel/dev/acpi/acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpi.rs", "sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N10.2: acpi_map, acpi_unmap, acpi_bus_space_map and acpi_bus_space_unmap (memory space) are here, one for every machine, from sys/kernel/dev/arm64/acpi_machdep.rs. N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it. N7.11b part G: the table copies are M_DEVBUF MArrays kept with MArray::leak (acpi.c:1451's malloc(M_DEVBUF, M_NOWAIT), LZ's Vec of M_TEMP), the header and the RSDP read from their mappings on the stack and the checks made on the table's mapping before the copy (acpi_read, mapped_read, table_check), the id numbered once the entry exists (next_tblid); sc_tables, sc_wakedevs, acpi_pcidevs and acpi_pcirootdevs are hal Lists of leaked M_DEVBUF records (the C's SIMPLEQs and TAILQs; q_enabled an atomic), their unlocked walks stepping with next. N7.14c: AcpiTask::Node(f, node, arg), a driver's own handler (acpige(4)'s acpige_event_task) with its device's namespace node and the C's int, run by acpi_runtask's eighth arm; the item stays the C's 32 bytes. N10.4.5: the fixed registers and GAS_SYSTEM_IOSPACE by the machine's ports (AcpiPorts, no value on arm64), a mapping asked of the machine first (acpi_pa_ok); N10.4.14: acpi_powerdown waits for the interpreter's lock a second at most"
+notes = "N10.2: acpi_map, acpi_unmap, acpi_bus_space_map and acpi_bus_space_unmap (memory space) are here, one for every machine, from sys/kernel/dev/arm64/acpi_machdep.rs. N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it. N7.11b part G: the table copies are M_DEVBUF MArrays kept with MArray::leak (acpi.c:1451's malloc(M_DEVBUF, M_NOWAIT), LZ's Vec of M_TEMP), the header and the RSDP read from their mappings on the stack and the checks made on the table's mapping before the copy (acpi_read, mapped_read, table_check), the id numbered once the entry exists (next_tblid); sc_tables, sc_wakedevs, acpi_pcidevs and acpi_pcirootdevs are hal Lists of leaked M_DEVBUF records (the C's SIMPLEQs and TAILQs; q_enabled an atomic), their unlocked walks stepping with next. N7.14c: AcpiTask::Node(f, node, arg), a driver's own handler (acpige(4)'s acpige_event_task) with its device's namespace node and the C's int, run by acpi_runtask's eighth arm; the item stays the C's 32 bytes. N10.4.5: the fixed registers and GAS_SYSTEM_IOSPACE by the machine's ports (AcpiPorts, no value on arm64), a mapping asked of the machine first (acpi_pa_ok); N10.4.14: acpi_powerdown waits for the interpreter's lock a second at most; pwr_action is kernel::base::sysctl's"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::TableCopy"
@@ -36023,7 +36028,7 @@ rust = "sys/kernel/base/amd64/sysarch.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/sys_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.11: AMD64_IOPL, the one operation amd64's sysarch(2) has at the pin, with option APERTURE as GENERIC configures it (allowaperture stays 0 until its sysctl, N10.4.14); the pledge test and the call are kernel::proc::sysarch's, which both machines share"
+notes = "N10.4.11: AMD64_IOPL, the one operation amd64's sysarch(2) has at the pin, with option APERTURE as GENERIC configures it (allowaperture is 0 until machdep.allowaperture is set); the pledge test and the call are kernel::proc::sysarch's, which both machines share"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/sys_machdep.rs::AMD64_IOPL"
@@ -37430,7 +37435,7 @@ rust = "sys/kernel/base/sysctl.rs"
 crate = "kernel"
 lz = ["sys/kern/kern_sysctl.rs"]
 status = "redesigned"
-notes = "N9.6: the dispatcher names every kern and hw node and variable that is the kernel's, one by one as the C's switch, and three trees stay registered (kern.malloc until N9.3, splassert_ctl until N9.11; register_kern gone); ncpus here; sysctl_utc_offset; N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row"
+notes = "N9.6: the dispatcher names every kern and hw node and variable that is the kernel's, one by one as the C's switch, and three trees stay registered (kern.malloc until N9.3, splassert_ctl until N9.11; register_kern gone); ncpus here; sysctl_utc_offset; N9.6: the dispatcher names kern.file (sysctl_file.rs); N9.5: kern.clockrate, kern.cp_time, kern.cp_time2, kern.cpustats, hw.smt and hw.blockcpu; N8.9c: pledge's checks are calls of kernel::proc::pledge, the glue legs gone; N8.9a: kern.proc's unveil flags from the process's own members; N4.6b: sysctl's core (N4.7b's SysctlNode/SysctlReq/rdquad/rdstruct kept): the helpers over hal::user::UserPtr, sys_sysctl and its dispatch over a registry of SysctlNodes (the lock sets and the error order the dispatcher's data), sysctl_vslock as the VsLock guard, kern and hw trees, sysctl_doproc and fill_kproc over kernel::proc (p_tsess for root only, N4.7 decision 8), proc_args over uvm_io into an MArray, proc_cwd over FileGlue::getcwd, disknames/diskstats owned by sysctl_disklock's Rwlocked through the DiskExport bridge, hostname/domainname Rwlocked, hw_vendor.. OnceStatics, cpu_cpuspeed and the BatteryCharge setters registered; N4.8a (merged on n4/clock): rdint, int_bounded, string, rdstring were N4.8a's too, kept as main's, N4.8a's four tests added; kern.timecounter and kern.clockintr are kernel::time::tc::TcNode and kernel::time::clockintr::ClockintrNode; N7.2c c2 (U31.4): hw.model answers cpu_model (CPU_MODEL, a ReadMostly of the C's 64-byte buffer, set_cpu_model by the CPU driver, cut to 63 bytes; LZ reported it unported); N7.12b: LID_ACTION (machdep.lidaction's lid_action, 1 by default, an AtomicI32 beside ALLOWPOWERDOWN) is here for gpiokeys(4), arm64's machdep re-exporting it for its machdep.lidaction row; N10.4.14: PWR_ACTION (machdep.pwraction's pwr_action) beside LID_ACTION, one for both machines"
 
 [[module.fn]]
 lz = "sys/kern/kern_sysctl.rs::PLEDGE_UNVEIL"
@@ -53197,7 +53202,7 @@ rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs", "sys/arch/amd64/include/exec.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents; N10.4.12: exec.h's page size is VM_MACHINE's"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents; N10.4.12: exec.h's page size is VM_MACHINE's; N10.4.14: cpu_sysctl lends the machine to sysctl.rs"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/exec.rs::LDPGSZ"
@@ -53254,6 +53259,13 @@ crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
 notes = "N10.4.10: where a crash dump goes, for every machine (dumpconf, cpu_dumpsize, cpu_dump_mempagecnt, dumpmag, dumpsize, dumplo), from kernel::base::boot, which wrote it for arm64 at N7.boot9; the memory it holds is mem_clusters[], which amd64's start keeps (base::memmap) and arm64's C never fills; dumpsys and cpu_dump stay each machine's boot(9)'s"
+
+[[module]]
+rust = "sys/kernel/base/amd64/sysctl.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.14: cpu_sysctl and bios_sysctl over what the caller lends of the machine, for the host tests; kbd_reset, hibernate_delay and cpuctl_vars[]; machdep.bios is a visible gap until N10.4.10's list of disks, and forceukbd is N10.6.1's; the frozen file keeps the rest"
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/interface.rs"
@@ -54184,7 +54196,7 @@ rust = "sys/kernel/dev/amd64/cpu.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs", "sys/arch/amd64/include/cpuvar.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest; N10.4.5: cpu(4) at mainbus for the boot processor: cpu_attach, identifycpu's line and record, cpu_fix_msrs, cpu_init's part that is no protection, rdrand into the pool, CPU_IS_RUNNING, ci_smt_id, ci_cputype; N10.4.15: cpu(4) for every other processor: the handshake of its start (PRESENT, IDENTIFY, IDENTIFIED, GO, RUNNING, each wait bounded), cpu_hatch, cpu_boot_secondary_processors, the warm reset vector, the halt by IPI"
+notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest; N10.4.5: cpu(4) at mainbus for the boot processor: cpu_attach, identifycpu's line and record, cpu_fix_msrs, cpu_init's part that is no protection, rdrand into the pool, CPU_IS_RUNNING, ci_smt_id, ci_cputype; N10.4.15: cpu(4) for every other processor: the handshake of its start (PRESENT, IDENTIFY, IDENTIFIED, GO, RUNNING, each wait bounded), cpu_hatch, cpu_boot_secondary_processors, the warm reset vector, the halt by IPI; N10.4.14: need_retpoline, from what replacemeltdown decides"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/cpu.rs::BOOT_MP"
@@ -54272,11 +54284,6 @@ lz = "sys/arch/amd64/amd64/cpu.rs::CPU_SEV_GUESTMODE"
 native = []
 kind = "dropped"
 reason = "always 0: option AMDSEV is not configured"
-[[module.fn]]
-lz = "sys/arch/amd64/amd64/cpu.rs::NEED_RETPOLINE"
-native = []
-kind = "dropped"
-reason = "the kernel's jumps are not retpolines until N10.7.5, which the gap of cpu_attach says"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/cpu.rs::MADT_CPUS"
 native = ["CpuArgs"]
@@ -54378,7 +54385,7 @@ crate = "kernel"
 lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs", "sys/arch/amd64/amd64/cpu.rs"]
 status = "redesigned"
 license = "BSD-4"
-notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C; N10.4.15: Said, what the last processor said, so that another one's lines are its differences (pbitdiff), and the features that they all have"
+notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C; N10.4.15: Said, what the last processor said, so that another one's lines are its differences (pbitdiff), and the features that they all have; N10.4.14: cpu_vendor's bytes kept in BootCpu for machdep.cpuvendor"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/identcpu.rs::CPU_MODEL"
 native = ["Identity", "sys/kernel/base/sysctl.rs::set_cpu_model"]
@@ -54387,7 +54394,7 @@ kind = "merged"
 lz = "sys/arch/amd64/amd64/identcpu.rs::AMD64_HAS_XCRYPT"
 native = []
 kind = "dropped"
-reason = "a word that nothing sets while via_nano_setup is not ported; machdep.xcrypt comes back with cpu_sysctl, which the frozen machdep.rs keeps"
+reason = "a word that nothing sets while via_nano_setup is not ported; machdep.xcrypt answers 0"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/identcpu.rs::CPUSPEED"
 native = ["Identity::mhz"]
@@ -54503,7 +54510,7 @@ rust = "sys/kernel/dev/amd64/tsc.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/tsc.rs"]
 status = "redesigned"
-notes = "N10.4.8: the counter of the boot processor as a time counter and as delay(9): its frequency as Intel and AMD say it, or measured by a clock of ACPI; N10.4.15: the test between processors, one SyncTest for each, and what a failure does to the time counter"
+notes = "N10.4.8: the counter of the boot processor as a time counter and as delay(9): its frequency as Intel and AMD say it, or measured by a clock of ACPI; N10.4.15: the test between processors, one SyncTest for each, and what a failure does to the time counter; N10.4.14: tsc_is_invariant for its sysctl"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/tsc.rs::TSC_FREQUENCY"
 native = ["TSC", "tsc_frequency"]

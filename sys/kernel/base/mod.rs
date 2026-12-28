@@ -21,7 +21,7 @@
 
 // The machine: `machdep.c` and boot(9) (N7.boot9), arm64's compiled on the arm64 target and, for
 // its tests, on an aarch64 host; amd64's, with the same names, on its target (N10.4.1), and for the
-// tests too its boot(9), and `bootinfo` and `memmap`, the readers of its loader's
+// tests too its boot(9), its `machdep.*`, and `bootinfo` and `memmap`, the readers of its loader's
 // arguments and memory map.
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod amd64;

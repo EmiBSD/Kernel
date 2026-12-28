@@ -18,15 +18,16 @@
 
 /* <CODE> */
 //! The machine itself, amd64: `machdep.c` (`machdep`), boot(9) ([`boot`], which the shared code
-//! reaches as `base::boot`) and its operation of sysarch(2) (`sysarch`). Its devices are
-//! `kernel::dev::amd64`'s, its half of the debugger `kernel::ddb::amd64`'s. boot(9) is the host's
-//! too, for its tests.
+//! reaches as `base::boot`), `machdep.*` ([`sysctl`]) and its operation of sysarch(2)
+//! (`sysarch`). Its devices are `kernel::dev::amd64`'s, its half of the debugger
+//! `kernel::ddb::amd64`'s. boot(9) and `machdep.*` are the host's too, for their tests.
 
 pub mod boot;
 #[cfg(target_arch = "x86_64")]
 pub mod machdep;
 #[cfg(target_arch = "x86_64")]
 pub mod sysarch;
+pub mod sysctl;
 
 #[cfg(target_arch = "x86_64")]
 pub use machdep::init_x86_64 as machine_init;

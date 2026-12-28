@@ -61,7 +61,7 @@
 //!   which sets or clears the level in the frame of the thread that asks and nothing else.
 //!
 //! ## Deviations
-//! - `allowaperture` stays 0 until its variable is here (N10.4.14), as it starts.
+//! - None.
 
 use core::sync::atomic::Ordering;
 

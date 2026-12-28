@@ -295,11 +295,12 @@ use super::dsdt::{
 use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf, unported};
 use crate::base::reboot::{BOOTHOWTO, COLD, LAST_WAIT};
+use crate::base::sysctl::PWR_ACTION;
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
 use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
 use crate::dev::machine::acpi_machdep::{
-    ACPI_PRT, ACPI_SECTWO, AcpiPorts, PWR_ACTION, acpi_attach_machdep, acpi_iommu_device_map,
-    acpi_pa_ok, acpi_proc_id_known,
+    ACPI_PRT, ACPI_SECTWO, AcpiPorts, acpi_attach_machdep, acpi_iommu_device_map, acpi_pa_ok,
+    acpi_proc_id_known,
 };
 pub use crate::dev::machine::acpipci::pci_lookup_segment;
 use crate::dev::machine::cpu::CPU_SUSPENDED;
@@ -2434,7 +2435,7 @@ fn acpi_pbtn_task() {
     // SUSPEND: ignore button events if we're resuming; resuming() (subr_suspend.c) is
     // false, as the machine never suspends.
 
-    match PWR_ACTION {
+    match PWR_ACTION.load(Ordering::Relaxed) {
         1 => (sc.powerbutton)(),
         2 => acpi_addtask(AcpiTask::Sleep(SLEEP_SUSPEND)),
         _ => {}
