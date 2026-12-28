@@ -208,7 +208,7 @@ fn intel(
     };
     if !first {
         // The last one is the first empty one, or there is none.
-        let empty = said.iter().position(|c| c[0] & 0x1f == 0);
+        let empty = said.iter().position(|c| matches!(c[0] & 0x1f, 0));
         let list = empty.map_or(said.len(), |last| last + 1);
         if said[..list].iter().enumerate().all(|(n, &c)| c == ask(n)) {
             return Ok(());

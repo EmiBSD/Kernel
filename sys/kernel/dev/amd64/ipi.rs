@@ -97,7 +97,7 @@ pub fn ipis() -> u64 {
 pub(super) fn x86_ipi_handler() {
     let mut pending = ipi::take();
     while pending != 0 {
-        let reason = pending & pending.wrapping_neg();
+        let reason = pending.isolate_lowest_one();
         pending &= !reason;
         run(reason);
         evcount_inc(&IPI_COUNT);

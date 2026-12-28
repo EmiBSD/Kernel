@@ -214,7 +214,7 @@ pub struct StartMethod<'a> {
 /// memory where no processor can start.
 pub(super) fn keep_start_pages(pa: Paddr) {
     let page = pa.as_usize();
-    if page == 0 || page % PAGE_SIZE != 0 || page + 2 * PAGE_SIZE > 0xa_0000 {
+    if page == 0 || !page.is_multiple_of(PAGE_SIZE) || page + 2 * PAGE_SIZE > 0xa_0000 {
         crate::assert::hal_panic(format_args!("mptramp: no processor starts at {page:#x}"));
     }
     START_PAGE.store(page, Ordering::Release);

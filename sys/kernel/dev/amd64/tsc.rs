@@ -525,6 +525,10 @@ pub fn tsc_reset_adjust(sefflags_ebx: u32) -> i64 {
 )]
 const TSC_TEST_MSECS: u64 = 1;
 /// `TSC_TEST_ROUNDS`.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
 const TSC_TEST_ROUNDS: u32 = 2;
 
 /// What one processor writes in a test, away from what the other does.
@@ -532,6 +536,10 @@ const TSC_TEST_ROUNDS: u32 = 2;
 struct Line<T>(T);
 
 /// `struct tsc_test_status`: one side of the test.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
 struct Side {
     /// The last value of its counter that it read. On a line of its own, so that the test measures the
     /// counters and little else.
@@ -541,6 +549,10 @@ struct Side {
     lagged: Line<AtomicBool>,
 }
 
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
 impl Side {
     const fn new() -> Self {
         Self {
@@ -573,6 +585,10 @@ impl Side {
 }
 
 /// The test of one processor's counter against the boot's.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
 struct SyncTest {
     /// `tsc_bp_status`.
     bp: Side,
@@ -613,6 +629,10 @@ pub enum Synced {
     NoAnswer,
 }
 
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
 impl SyncTest {
     /// `tsc_test_sync_bp`'s rounds, each of `cycles`, on the boot processor; it waits for the other at
     /// most `patience` cycles of its counter, `tsc`, at a time.

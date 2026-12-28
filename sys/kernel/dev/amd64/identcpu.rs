@@ -617,11 +617,12 @@ fn print_perf_cpuid(
     last: &mut (u32, u32),
 ) -> fmt::Result {
     let version = eax & CPUIDEAX_VERID;
+    let same = |new: u32, old: u32, bits: u32| (new ^ old) & bits == 0;
     if first {
         if version == 0 {
             return Ok(());
         }
-    } else if (eax ^ last.0) & 0x00ff_ffff == 0 && (edx ^ last.1) & 0x1fff == 0 {
+    } else if same(eax, last.0, 0x00ff_ffff) && same(edx, last.1, 0x1fff) {
         // no difference on the bits we care about
         return Ok(());
     }
