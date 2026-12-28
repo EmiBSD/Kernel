@@ -329,7 +329,7 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest taskq \
         --expect "selftest: taskq ok"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest fpu \
-        --expect "selftest: trace of a thread that does not run:" --expect-fn trampoline --expect "end trace frame: 0x0, count: " \
+        --expect "selftest: trace of a thread that does not run:" --expect-fn trampoline_run --expect "end trace frame: 0x0, count: " \
         --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, fxsave of 512 bytes, x87 pointers reset before each load"
     {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest fpu \
         --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, xsaveopt of 576 bytes"
