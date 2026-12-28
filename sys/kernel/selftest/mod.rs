@@ -32,6 +32,7 @@
 //! | [`sched`] | threads that hand each other a turn, the CPUs that run, the task queues, the pools and uvm under every CPU (`mpstress`) |
 //! | [`time`] | `hz`, a timeout, each CPU's clock interrupt |
 //! | [`dev`] | a fatal kernel fault, the console's tty and its receive interrupt |
+//! | `fpu` | two threads and what each has in its floating point registers (amd64) |
 //! | [`net`] | the first Ethernet interface configured and pinged through, vio(4)'s interrupts |
 //!
 //! `main()` calls each by name, at its place. The checks of the default boot always run; the
@@ -47,7 +48,7 @@
 //! - LZ's one file of `bsd` (`kern/selftest.rs`, 35 `unsafe`) is this directory, without
 //!   `unsafe`: the raw pointers through kernel mappings are owned pages, pager windows and
 //!   `hal`'s probes; the parked mbufs, `MbufBox`; the raw ioctl arguments, typed requests.
-//! - The ten request flags, each an `AtomicBool` with its own search, are one word of bits
+//! - The request flags, each an `AtomicBool` with its own search, are one word of bits
 //!   and one table ([`REQUESTS`]).
 //! - The preset ([`PRESET`]) and its reader keep their shape: `xtask` finds the magic in the
 //!   kernel's file.
@@ -65,6 +66,8 @@ use crate::kern::{Kern, PROC0};
 use crate::proc::Thread;
 
 pub mod dev;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub mod fpu;
 pub mod mem;
 pub mod net;
 pub mod sched;
@@ -109,9 +112,11 @@ const WSCONS: u32 = 1 << 8;
 const TPM: u32 = 1 << 9;
 /// `selftest=special`: `dev::special_stacks`, amd64's.
 const SPECIAL: u32 = 1 << 10;
+/// `selftest=fpu`: `fpu::fpu_check`, amd64's.
+const FPU: u32 = 1 << 11;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 11] = [
+const REQUESTS: [(&[u8], u32); 12] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -123,6 +128,7 @@ const REQUESTS: [(&[u8], u32); 11] = [
     (b"selftest=wscons", WSCONS),
     (b"selftest=tpm", TPM),
     (b"selftest=special", SPECIAL),
+    (b"selftest=fpu", FPU),
 ];
 
 /// The checks this boot was asked for.
@@ -226,6 +232,19 @@ pub fn special_requested() -> bool {
     requested(SPECIAL)
 }
 
+/// Whether the preset asked for `fpu::fpu_check`.
+pub fn fpu_requested() -> bool {
+    requested(FPU)
+}
+
+/// Whether this boot goes on without the clocks: amd64's do not tick yet (N10.4.7), and the checks
+/// of threads that need no time are asked for. Their waits are then turns given to the others
+/// ([`sched`]).
+pub fn without_clocks() -> bool {
+    cfg!(all(target_os = "none", target_arch = "x86_64"))
+        && (kthread_requested() || taskq_requested() || fpu_requested())
+}
+
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
 /// `CPU_IS_RUNNING`).
 fn running_cpus() -> impl Iterator<Item = usize> {
@@ -283,7 +302,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 11] = [
+        let asked: [(&str, fn() -> bool); 12] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -295,6 +314,7 @@ mod tests {
             ("wscons", wscons_requested),
             ("tpm", tpm_requested),
             ("special", special_requested),
+            ("fpu", fpu_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

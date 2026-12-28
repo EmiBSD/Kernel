@@ -228,7 +228,8 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'acpi0: tables DSDT FACP APIC HPET MCFG' " + \
     "--expect 'acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat' " + \
     "--expect 'cpu0 at mainbus0: apid 0 (boot processor)' --expect 'cpu0: apic clock running at' " + \
-    "--expect 'panic: amd64 gap N10.4.9: pci_lookup_segment'"
+    "--expect 'amd64 gap N10.4.9: pci_conf_read' --expect 'amd64 gap N10.4.9: pci0 at mainbus0' " + \
+    "--expect 'panic: amd64 gap N10.4.7: lapic_initclocks and i8254_initclocks'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. The panic
@@ -244,12 +245,15 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
     "--expect 'end trace frame: 0x0, count: -' --expect-fn init_x86_64"
 # amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image with the
 # stand-in init, on one CPU and on `{{smp}}`, plain and into the debugger (`boot -d`); once with a
-# fault of the kernel's own (`selftest=trap`); and once with the traps that have a stack of their own
-# (`selftest=special`): an NMI, a fault that ddb survives on its stack, the way back, and a double
-# fault from a push into a guard page. The lines are those of smoke-boot's amd64 command, up
-# to the last one the steps of N10.4 have reached; then the gap that stops it, which names the step
-# that writes what is missing, and a panic's exit status (35). N10.5 gives the boot back to
-# smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
+# fault of the kernel's own (`selftest=trap`); and once with the traps that have a stack of their
+# own (`selftest=special`): an NMI, a fault that ddb survives on its stack, the way back, and a
+# double fault from a push into a guard page. Then the checks of threads, which end well and need
+# no clock (N10.4.7): two that hand each other a turn, the task queues, and two whose floating
+# point registers stay their own (`selftest=fpu`), on a processor without XSAVE and on one with it,
+# with the debugger's trace of the one that does not run. The lines are those of smoke-boot's amd64
+# command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
+# names the step that writes what is missing, and a panic's exit status (35). N10.5 gives the boot
+# back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
 smoke-amd64-bringup: efiboot-images-amd64
     {{xtask}} smoke {{reject}} --smp 1 --arch amd64 --image init --status 35 {{bringup_amd64}}
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --status 35 {{bringup_amd64}}
@@ -262,6 +266,15 @@ smoke-amd64-bringup: efiboot-images-amd64
         --send-after "ddb{0}> " --send 'w/q 0x1000 1\n' --send-after "ddb{0}> " --send 'continue\n' \
         --expect "NMI ... going to debugger" --expect "Faulted in DDB; continuing..." --expect "selftest: nmi and back ok" \
         --expect "fatal double fault in supervisor mode" --expect "panic: trap type 13, code=0"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest kthread \
+        --expect "selftest: kthread ping-pong ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest taskq \
+        --expect "selftest: taskq ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
+        --expect "selftest: trace of a thread that does not run:" --expect-fn trampoline --expect "end trace frame: 0x0, count: " \
+        --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, fxsave of 512 bytes, x87 pointers reset before each load"
+    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
+        --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, xsaveopt of 576 bytes"
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;

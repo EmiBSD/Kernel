@@ -1539,6 +1539,11 @@ native = ["kcopy_in", "kcopy_out", "copy_raw"]
 kind = "split"
 
 [[extra]]
+rust = "sys/kernel/selftest/fpu.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.6), not OpenBSD's: what each thread has in its floating point registers on amd64, over hal::cpu::qemu's fpu doors"
+
+[[extra]]
 rust = "sys/hal/arch/amd64/gpr.rs"
 crate = "hal"
 reason = "the general registers by name, for the ABI's system call convention (decision 53), as arm64's"

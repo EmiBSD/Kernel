@@ -401,6 +401,19 @@ pub fn db_stack_dump(ddb: &Ddb) {
     intrace.store(0, Ordering::Release);
 }
 
+/// `trace/t tid`, on the console from outside the debugger, for the self-test of the switch.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub(crate) fn db_trace_thread(tid: i32) {
+    db_stack_trace_print(
+        crate::ddb::var::ddb(),
+        tid as usize,
+        true,
+        16,
+        b"t",
+        &mut Printf,
+    );
+}
+
 /// `db_resize`: sets the page size.
 pub fn db_resize(ddb: &Ddb, cols: i32, rows: i32) {
     ddb.out.max_width.store(cols, Ordering::Relaxed);
