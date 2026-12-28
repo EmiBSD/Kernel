@@ -489,25 +489,33 @@ fn stage_init(staging: &Path, file: &Path) -> Result<&'static str> {
     Ok("0755 0 0 /sbin\n0555 0 0 /sbin/init\n")
 }
 
-/// An FFS of `size` bytes with the tree `staging`, by OpenBSD's makefs, as the file `image`.
+/// What [`makefs`] is told of a file system's size.
+enum FsSize<'a> {
+    /// So many bytes, and no label.
+    Bytes(u64),
+    /// The label `rdroot` of this disktab, which says the size too.
+    Rdroot(&'a Path),
+}
+
+/// An FFS with the tree `staging`, by OpenBSD's makefs, as the file `image`.
 fn makefs(
     makefs: &Path,
     staging: &Path,
     owners: &Path,
-    size: u64,
+    size: &FsSize<'_>,
     image: &Path,
 ) -> Result<Vec<u8>> {
     let _ = fs::remove_file(image);
-    let out = Command::new(makefs)
-        .args([
-            "-t",
-            "ffs",
-            "-o",
-            "version=1,minfree=0,density=4096",
-            "-T",
-            "1790985600",
-        ])
-        .args(["-s", &size.to_string()])
+    let mut run = Command::new(makefs);
+    run.args(["-t", "ffs", "-T", "1790985600", "-o"]);
+    let options = "version=1,minfree=0,density=4096";
+    match size {
+        FsSize::Bytes(n) => run.args([options, "-s", &n.to_string()]),
+        FsSize::Rdroot(disktab) => run
+            .arg(format!("{options},disklabel=rdroot"))
+            .env("EMIBSD_DISKTAB", disktab),
+    };
+    let out = run
         .env("EMIBSD_OWNERS", owners)
         .env("EMIBSD_STAGING", staging)
         .arg(image)
@@ -541,7 +549,19 @@ fn fill_ramdisk(tool: &Path, bsd: &Path, file: &Path, work: &Path) -> Result<()>
     let _ = fs::remove_dir_all(&staging);
     let owners = work.join("rd-owners.txt");
     fs::write(&owners, stage_init(&staging, file)?)?;
-    let image = makefs(tool, &staging, &owners, size.into(), &work.join("rd.ffs"))?;
+    // rd(4) opens no disk without a label.
+    let disktab = work.join("rd-disktab");
+    fs::write(
+        &disktab,
+        crate::userland::ramdisk::disktab_entry(u64::from(size) / SECTOR),
+    )?;
+    let image = makefs(
+        tool,
+        &staging,
+        &owners,
+        &FsSize::Rdroot(&disktab),
+        &work.join("rd.ffs"),
+    )?;
     let start = usize::try_from(at.image_off)?;
     let room = usize::try_from(u64::from(size).min(at.image_room))?;
     if image.len() > room {
@@ -639,7 +659,13 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
         Root::Init(_) | Root::Tree { .. } => tree_bytes(&staging)? - kernel_len,
     };
     let size = (kernel_len + kernel_len / 10 + 2 * tree_len + 4 * MIB).div_ceil(MIB) * MIB;
-    makefs(&tool, &staging, &owners, size, &work.join("a.ffs"))
+    makefs(
+        &tool,
+        &staging,
+        &owners,
+        &FsSize::Bytes(size),
+        &work.join("a.ffs"),
+    )
 }
 
 /// The FAT system partition holding `EFI/BOOT/<efi_name>`.
