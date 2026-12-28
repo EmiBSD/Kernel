@@ -253,6 +253,8 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'ahci0: port 0: 1.5Gb/s' --expect 'scsibus1 at ahci0: 32 targets' " + \
     "--expect 'sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
     "--expect 'enable mbufs in high memory' " + \
+    "--expect 'com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo' " + \
+    "--expect 'com0: console' --expect 'isa0 at mainbus0' " + \
     "--expect 'root on rd0a swap on rd0b dump on rd0b' --expect 'selftest: pmap reuse ok' " + \
     "--expect 'selftest: ping 10.0.2.2: echo reply received' " + \
     "--expect 'selftest: clockintr on 1 cpus ok, uptime monotonic on each' " + \
@@ -300,9 +302,10 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # (`--boot-on virtio`), its first blocks have the checksum of the image's, and are written, read
 # back and put back (`selftest=disk`), and the AHCI controller has QEMU's own DVD drive, cd0, with no
 # disc in it, which nothing may read; the same with devices that have no MSI-X, so that they interrupt
-# by their pin (`--virtio-pin`); and with the image on the AHCI controller, sd1. The last one is
-# vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt.
-# The lines are those of smoke-boot's amd64
+# by their pin (`--virtio-pin`); and with the image on the AHCI controller, sd1. Then vio(4)'s
+# own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt.
+# Then the serial port (N10.4.13) with acpi(4) disabled (`boot -c`), at isa(4), where a machine
+# without ACPI has it. The lines are those of smoke-boot's amd64
 # command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
 # names the step that writes what is missing, and a panic's exit status (35). N10.5 gives the boot
 # back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
@@ -360,6 +363,11 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --expect "root on sd1a "
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest vio \
         --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -c --status 35 \
+        --send-after 'UKC> ' --send 'disable acpi\n' --send-after 'UKC> ' --send 'quit\n' \
+        --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \
+        --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
+        --expect "root on rd0a swap on rd0b dump on rd0b" --expect "init: hello from user mode"
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;
@@ -471,7 +479,7 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
         --expect "vioblk0 at virtio1" --expect "scsibus0 at vioblk0: 1 targets" \
         --expect "sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >" \
         --expect "isa0 at mainbus0" \
-        --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
+        --expect "com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
         --expect "cpu0: apic clock running at" \
         --expect "module: /init (" --expect "init: hello from user mode" --expect "init: argv and auxv ok" \
         --expect "init: demand-zero bss ok" --expect "init: ids and tcb ok" \
@@ -4385,7 +4393,7 @@ smoke-vga: (build-amd64 "--features qemu")
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
         --reject 'vga0 at' --reject 'vga1 at' --reject 'wsdisplay at vga' --reject 'unported: vga_post_init' \
         --expect 'vendor 0x1234 product 0x1111 (class display subclass VGA, rev 0x02) at pci0 dev 1 function 0 not configured' \
-        --expect 'isa0 at mainbus0' --expect 'com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo' \
+        --expect 'isa0 at mainbus0' --expect 'com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo' \
         --expect 'efifb0 at mainbus0: 1280x800, 32bpp' --expect 'wsdisplay0 at efifb0 mux 1' \
         --expect 'wsdisplay0: screen 0-5 added (std, vt100 emulation)' --expect 'login:'
 

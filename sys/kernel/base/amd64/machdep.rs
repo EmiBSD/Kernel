@@ -158,6 +158,9 @@
 //! - wsdisplay(4)'s console, the first of the C's `constab[]`, arrives with its drivers: on a
 //!   machine whose loader chose the screen (`tty pc0`) there is no console yet, and what the
 //!   kernel prints is in the message buffer alone.
+//! - A console whose registers are memory, a serial port that the ACPI tables name, is there from
+//!   [`cpu_startup`], when the kernel's map is: the C maps it before the memory is loaded. What was
+//!   printed before is in the message buffer alone (N10.4.13).
 //! - The records of the disks, the checksum's length, the MAC address and the microcode are left in
 //!   `hal`'s copy of the list for the step that reads them.
 //! - The local APIC holds every interrupt back from before the first `intr_enable` until
@@ -218,7 +221,7 @@ use crate::dev::amd64::rtc::rtcinit;
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::{set_bootduid, set_bootmac};
-use crate::dev::ic::com::{com_constab, comcons_set};
+use crate::dev::ic::com::{com_constab, comcons_in_memory, comcons_set};
 use crate::dev::pio::{cpu_init_extents, mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use crate::fs::bio::bufinit;
@@ -311,10 +314,10 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     let disks_left = getbootinfo(&args);
 
     // constab[]: wsdisplay(4)'s is first in the C (see the module's deviations).
-    cninit(&[com_constab()]);
-    if cn_tab().is_some() {
-        // `hal`'s own line to COM1, which is the emulator's: the console has the port now.
-        hal::boot::zone(Zone::Console);
+    // A serial port whose registers are memory waits for cpu_startup, when the kernel can map
+    // them; what is printed before is in `dmesg`.
+    if !comcons_in_memory() {
+        console_init();
     }
 
     printf(format_args!(
@@ -562,6 +565,11 @@ pub fn cpu_startup() {
     hal::cpu::thread::boot_uarea(pin_static(&PROC0));
     pmap_postinit();
 
+    // The console that `init_x86_64` could not map yet.
+    if comcons_in_memory() {
+        console_init();
+    }
+
     printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
     startclocks();
     rtcinit();
@@ -617,6 +625,15 @@ pub fn cpu_startup() {
     // map since `hal` loaded it; what is left is the pages that user mode's tables would share.
     let _ = unported!("amd64 gap N10.7: pmap_enter_special, for a CPU with Meltdown");
     // HIBERNATE: not configured.
+}
+
+/// `cninit()` over this machine's `constab[]`: the console is the kernel's from here on.
+fn console_init() {
+    cninit(&[com_constab()]);
+    if cn_tab().is_some() {
+        // `hal`'s own line to COM1, which is the emulator's: the console has the port now.
+        hal::boot::zone(Zone::Console);
+    }
 }
 
 /// `consinit()`: nothing, as in the C (`amd64/consinit.c:30-34`): [`init_x86_64`] has run

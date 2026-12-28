@@ -21,6 +21,8 @@
 //! com(4)'s attachment (`com_isa`), amd64's, whose interrupts it asks for. The rest is compiled for
 //! the host tests too.
 
+#[cfg(target_arch = "x86_64")]
+pub mod com_isa;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/isa/isa.c
 pub mod isa;
 pub mod isareg;

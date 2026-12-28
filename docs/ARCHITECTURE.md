@@ -1451,7 +1451,7 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 - Console attach before autoconfiguration exists (M2 to M4): `consinit()` attaches `com(4)` at
   `CONADDR` (amd64, `consinit.rs`) directly instead of `cninit()`'s `constab[]` walk; arm64
   finds its PL011 in the device tree since M4 (`pluart_init_cons`). This stays after M8: the
-  console's tty is the one autoconfiguration attaches later (`com0 at isa0`, `pluart0 at
+  console's tty is the one autoconfiguration attaches later (`com0 at acpi0`, `pluart0 at
   mainbus0`), which recognises the console's registers and takes it over as OpenBSD's drivers
   do. On arm64 the loader maps RAM but not devices; `consinit` runs right after
   `pmap_bootstrap` (N7.3c) and `bus_space_map` maps every device in the kernel half from
@@ -1778,8 +1778,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 - The tty layer (M8): `tty.c`, `tty_subr.c`, `tty_conf.c`, `tty_tty.c`, `tty_pty.c` and their
   headers are OpenBSD's; `struct tty` is a structure of `Cell`s shared by the reading
   process, the driver's interrupt and soft interrupt and the clock (`docs/C_TO_RUST.md`).
-  The console is a tty on both archs: amd64 attaches `isa0 at mainbus0` and `com0 at isa0`
-  (`isa.c`, `com_isa.c`, the ISA machine hooks behind `machine::isa_machdep`), arm64
+  The console is a tty on both archs: amd64 attaches `com0 at acpi0`, by the firmware's
+  namespace (`com_acpi.c`), or `com0 at isa0` on a machine without ACPI (`isa.c`, `com_isa.c`,
+  the ISA machine hooks behind `machine::isa_machdep`), arm64
   `pluart* at fdt?` (`pluart_fdt.c`, the kernel's `kernel::dev::fdt::pluart_fdt`, which
   takes the typed `kernel::dev::arm64::fdt::FdtArgs` its simplebus parent hands it). Kernel `printf` stays polled (`cnputc`) unless `TIOCCONS` redirects it;
   tty output is interrupt driven (`comstart`/`pluart_start`). What needs `kern_event.c`

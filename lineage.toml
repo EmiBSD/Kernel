@@ -6045,7 +6045,12 @@ rust = "sys/kernel/dev/acpi/pluart_acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/pluart_acpi.rs"]
 status = "redesigned"
-notes = "N7.11a part D: pluart(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 6): no softc of its own (pluart(4)'s PluartDev, the one pluart_cd's units), PluartDriver's DriverOps dispatch on the arguments' type (N7.14b, U92: the typed Driver PluartAcpi, Bus = Acpi, over PLUART_UNITS, its attach naming the port in PluartDev); the node's name read under acpi(4)'s lock, the interrupt pluart_intr over the port's counted handle (the trampoline gone), the SPCR read through an abi_pod! layout"
+notes = "N7.11a part D: pluart(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 6): no softc of its own (pluart(4)'s PluartDev, the one pluart_cd's units), PluartDriver's DriverOps dispatch on the arguments' type (N7.14b, U92: the typed Driver PluartAcpi, Bus = Acpi, over PLUART_UNITS, its attach naming the port in PluartDev); the node's name read under acpi(4)'s lock, the interrupt pluart_intr over the port's counted handle (the trampoline gone), the SPCR read through an abi_pod! layout; N10.4.13: the SPCR is acpi.rs's to read (acpi_spcr_names), for com(4)'s attachment too"
+
+[[module.fn]]
+lz = "sys/dev/acpi/pluart_acpi.rs::pluart_acpi_is_console"
+native = ["sys/kernel/dev/acpi/acpi.rs::acpi_spcr_names"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/dev/acpi/pluart_acpi.rs::PluartAcpiSoftc"
@@ -55036,7 +55041,7 @@ notes = "N10.4.7: isa_intr_establish: the pin of an ioapic that the firmware's t
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0, com(4) at acpi and at isa, the locators' names"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/lapic.rs"
@@ -55088,6 +55093,19 @@ notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
 rust = "sys/entry/arch/trap.rs"
 crate = "entry"
 reason = "N10.4.1: entry_user_trap, the one symbol of a trap from user mode that hal's assembly calls, for every machine: it calls the machine's user_trap (arch/<machine>/trap.rs, where the C's code is) and does nothing else; one file, so that entry's exported items stay two (decision 58)"
+
+[[module]]
+rust = "sys/kernel/dev/isa/com_isa.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/com_isa.rs"]
+status = "redesigned"
+notes = "N10.4.13: com(4)'s attachment at isa(4): the typed Driver ComIsa, its softc com(4)'s ComSoftc"
+
+[[extra]]
+rust = "sys/kernel/dev/acpi/com_acpi.rs"
+crate = "kernel"
+reason = "N10.4.13: com(4)'s attachment at acpi(4), which amd64's GENERIC has and LZ never ported, written here from the C"
+upstream = ["sys/dev/acpi/com_acpi.c"]
 
 [[module]]
 rust = "sys/kernel/dev/isa/isa.rs"
