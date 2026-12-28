@@ -2600,8 +2600,8 @@ pub fn cpu_init_secondary<G: ProcGlue>(n: usize) -> ! {
 pub fn cpu_halt() {
     let c = CPUS.get();
 
-    kassert!(!hal::sync::klock::kernel_lock_held()); // KERNEL_ASSERT_UNLOCKED()
-    kassert!(!hal::cpu::thread::sched_locked()); // SCHED_ASSERT_UNLOCKED()
+    kassert!(hal::sync::klock::kernel_unlocked()); // KERNEL_ASSERT_UNLOCKED()
+    kassert!(hal::cpu::thread::sched_unlocked()); // SCHED_ASSERT_UNLOCKED()
 
     let psw = hal::cpu::intr_disable();
 

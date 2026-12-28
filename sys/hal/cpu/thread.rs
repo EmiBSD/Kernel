@@ -717,6 +717,13 @@ pub fn sched_locked() -> bool {
     SCHED_LOCK.owned()
 }
 
+/// `SCHED_ASSERT_UNLOCKED()`'s test: this CPU does not hold the scheduler's lock (or the kernel is past
+/// caring: [`Mutexed::unowned`]).
+#[inline]
+pub fn sched_unlocked() -> bool {
+    SCHED_LOCK.unowned()
+}
+
 /// Accepts `T` as this kernel's thread type: the first type named is recorded, any other is
 /// `panic(9)` (one thread type per kernel: an address stored by a switch of one type is never
 /// read back as another).

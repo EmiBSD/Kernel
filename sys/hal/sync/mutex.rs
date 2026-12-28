@@ -346,6 +346,14 @@ impl<T> Mutexed<T> {
         self.owner.load(Ordering::Relaxed) & !MTX_WAITERS == self_word() || cpu::past_caring()
     }
 
+    /// `MUTEX_ASSERT_UNLOCKED(mtx)`'s test: this CPU does not hold the mutex, or the kernel is past
+    /// caring. Not the opposite of [`owned`](Self::owned): past caring both are true, since neither
+    /// assertion stops a kernel that panicked or is in ddb.
+    pub fn unowned(&self) -> bool {
+        let held = self.owner.load(Ordering::Relaxed) & !MTX_WAITERS == self_word();
+        not_held(held, cpu::past_caring())
+    }
+
     /// Raises to `__MUTEX_IPL(mtx_wantipl)` (`MULTIPROCESSOR`'s: at least `IPL_MPFLOOR`),
     /// read once, here; what [`intr::raise`] says to restore.
     #[cfg_attr(debug_assertions, inline)]
@@ -543,6 +551,12 @@ impl<T> Drop for MutexedGuard<'_, T> {
 #[cfg_attr(debug_assertions, inline)]
 fn self_word() -> usize {
     cpu::curcpu_word() | MTX_OWNED
+}
+
+/// What an assertion that a lock is not held asks: `held`, whether this CPU has it, by the lock's own
+/// word. It is not asked `past_caring` (after a panic, in ddb), as the C's.
+pub(crate) fn not_held(held: bool, past_caring: bool) -> bool {
+    past_caring || !held
 }
 
 /// `__MUTEX_IPL(ipl)`: the level a mutex of `ipl` raises to, at least `IPL_MPFLOOR` (the
@@ -1016,6 +1030,31 @@ mod tests {
         }
         assert!(!m.is_locked());
         assert_eq!(*m.lock(), 1);
+    }
+
+    /// The assertion that this CPU does not hold a mutex: true of a free one and of another CPU's,
+    /// false of its own, and always true past caring, where [`Mutexed::owned`] is true as well.
+    #[test]
+    fn unowned_is_false_of_ones_own_mutex_alone() {
+        testutil::install();
+        let m = Mutexed::new(5, ());
+        assert!(m.unowned() && !m.owned(), "free");
+        {
+            let _g = m.lock();
+            assert!(!m.unowned() && m.owned(), "mine");
+            thread::scope(|s| {
+                s.spawn(|| assert!(m.unowned() && !m.owned(), "another's"));
+            });
+        }
+        assert!(m.unowned(), "free again");
+        for (held, past_caring, want) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, true),
+            (true, true, true),
+        ] {
+            assert_eq!(not_held(held, past_caring), want, "{held} {past_caring}");
+        }
     }
 
     #[test]

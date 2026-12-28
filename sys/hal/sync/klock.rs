@@ -413,6 +413,12 @@ pub fn kernel_lock_held() -> bool {
     cpu::past_caring() || backend::held()
 }
 
+/// `KERNEL_ASSERT_UNLOCKED()`'s test: the running CPU does not hold the kernel lock, or the kernel is
+/// past caring. Not the opposite of [`kernel_lock_held`]: past caring both are true.
+pub fn kernel_unlocked() -> bool {
+    super::mutex::not_held(backend::held(), cpu::past_caring())
+}
+
 /// The running CPU's depth in the kernel lock (0: not held).
 pub fn depth() -> u32 {
     backend::depth()
@@ -514,7 +520,7 @@ fn release_check_due(past_caring: bool) -> bool {
 /// `_kernel_lock()` (`KERNEL_LOCK()`): acquire the kernel lock. Intended for use in the
 /// scheduler and the lower half of the kernel; never under the scheduler lock.
 pub fn kernel_lock() {
-    crate::assert::kassert!(!crate::cpu::thread::sched_locked()); // SCHED_ASSERT_UNLOCKED()
+    crate::assert::kassert!(crate::cpu::thread::sched_unlocked()); // SCHED_ASSERT_UNLOCKED()
     backend::lock();
 }
 
@@ -563,10 +569,14 @@ mod tests {
 
     #[test]
     fn the_kernel_lock_is_recursive_and_counts_its_depth() {
-        assert!(!backend::held());
+        assert!(!backend::held() && kernel_unlocked());
         kernel_lock();
         kernel_lock();
-        assert!(kernel_lock_held());
+        assert!(kernel_lock_held() && !kernel_unlocked());
+        // `KERNEL_ASSERT_UNLOCKED` on another CPU.
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(kernel_unlocked()));
+        });
         assert_eq!(depth(), 2);
         kernel_assert_locked();
         kernel_unlock();

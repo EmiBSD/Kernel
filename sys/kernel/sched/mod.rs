@@ -969,7 +969,7 @@ fn sched_assert_locked() {
 /// `SCHED_ASSERT_UNLOCKED()`.
 #[inline]
 fn sched_assert_unlocked() {
-    kassert!(!hal::cpu::thread::sched_locked());
+    kassert!(hal::cpu::thread::sched_unlocked());
 }
 
 /// `sched_init`: setup the bare minimum to allow things like `setrunqueue()` to work even
@@ -2249,7 +2249,7 @@ pub fn trampoline_mi<G: ProcGlue>(h: SchedHold) {
     hal::cpu::intr::spllower(IPL_NONE); // spl0()
 
     sched_assert_unlocked();
-    kassert!(!hal::sync::klock::kernel_lock_held()); // KERNEL_ASSERT_UNLOCKED()
+    kassert!(hal::sync::klock::kernel_unlocked()); // KERNEL_ASSERT_UNLOCKED()
     hal::sync::sleep::assertwaitok();
     hal::sync::smr::idle();
 
