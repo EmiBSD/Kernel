@@ -1048,3 +1048,7 @@ metadata:
 - (N10.4.5) `sed -n '/a/,/b/p'` on `reference/` is refused, as is any command that names it and writes: `grep -n` first, then literal line numbers.
 - (N10.4.5) A target of a `[[module.fn]]` row must have a body in the file: a trait's method that is only declared is "not found"; name the `impl`'s (`Running::cycles`).
 - (N10.4.5) libtest takes several filters, but only after the `--` of `cargo test`.
+- (N10.4.6) A commit that the pre-commit hook refuses leaves its files staged, and the next `git commit` takes them under its own message: read `rc=` and `git status --short` before the next `git add`.
+- (N10.4.6) Check amd64 without `--features qemu` too: an item whose one caller is a self-test is unused there, and only the full build says it.
+- (N10.4.6) `smoke --expect-fn NAME` compares the last component of the path: a generic function (`thread_start::<Kern>`) never matches; name a plain one of the same trace (`trampoline`).
+- (N10.4.6) `just check-headers` refuses a `const` or type of ours that has a name of `sysdefs`, even a private one of another thing: run it when a file gains names, not at the end.

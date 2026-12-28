@@ -225,6 +225,7 @@ use super::super::include::pte::{
 use super::super::include::vmparam::{
     VM_MAX_ADDRESS, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
 };
+use super::super::switch::{proc_pmap_word, record_pmap, with_curpcb};
 use super::layout::{
     L2_BASE, L3_BASE, L4_BASE, NDML2_ENTRIES, NKPTP_INITIALIZER, NKPTPMAX_INITIALIZER, NPDPG,
     NTOPLEVEL_PDES, PDIR_SLOT_PTE, PG_PMAP_WC, PG_PVLIST, PG_W, PMAP_EFI, PMAP_NOCACHE,
@@ -240,6 +241,7 @@ use super::tlb::{
     pmap_tlb_shootwait, pmap_update_pg, rcr3, tlbflush, wbinvd_on_all_cpus,
 };
 use crate::assert::{hal_panic, kassert};
+use crate::cpu::curcpu;
 use crate::cpu::intr::IPL_VM;
 use crate::cpu::trap::DbCallToken;
 use crate::dev::mmio::DevCache;
@@ -448,10 +450,15 @@ fn pmap_sync_flags_pte(md: &PageMd, pte: u64) {
     }
 }
 
+/// Whether `%cr3` has this pmap's table.
+pub(crate) fn is_loaded(pm: &Pmap) -> bool {
+    pm.md.root() == rcr3() & pg_frame()
+}
+
 /// `pmap_is_curpmap`: is this pmap the one currently loaded \[in `%cr3`\]? The kernel is
 /// always loaded: its half of the address space is in every page directory.
 fn pmap_is_curpmap(pm: &Pmap) -> bool {
-    pm.is_kernel() || pm.md.root() == rcr3() & pg_frame()
+    pm.is_kernel() || is_loaded(pm)
 }
 
 /// The page provider's `PageMd` of a page-table page; a user PTP is always a managed page.
@@ -1690,14 +1697,28 @@ impl PmapBackend for Backend {
         if pmap.md.root() == 0 {
             hal_panic(format_args!("pmap_activate: a pmap without a root"));
         }
+        // The running thread's, which is what the next switch away from it finds.
+        with_curpcb(|pcb| {
+            if let Some(pcb) = pcb {
+                record_pmap(pcb, pmap);
+            }
+        });
+        // Mark the pmap in use by this CPU, for the shootdowns; the kernel's is in use by all.
+        curcpu().set_proc_pmap(proc_pmap_word(pmap));
         lcr3(pmap);
     }
 
-    /// amd64 counts no activations (`ci_proc_pmap` is the caller's).
+    /// amd64 counts no activations.
     fn activate(_pmap: &Pmap) {}
 
-    /// amd64 counts no activations.
-    fn deactivate(_pmap: &Pmap) {}
+    /// Marks the pmap no longer in use by this CPU (`ci_proc_pmap`).
+    fn deactivate(pmap: &Pmap) {
+        let word = proc_pmap_word(pmap);
+        if word != 0 {
+            kassert!(curcpu().proc_pmap() == word);
+            curcpu().set_proc_pmap(0);
+        }
+    }
 
     /// No `__HAVE_PMAP_PURGE` on amd64.
     fn purge(_pmap: &Pmap) {}

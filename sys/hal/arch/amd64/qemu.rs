@@ -26,11 +26,15 @@
 //! ## Redesign
 //! - The status is `hal::cpu::qemu`'s number; LZ took its enum through the machine's contract.
 
-use core::arch::asm;
+use core::arch::{asm, global_asm};
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::cpufunc::{self, Sysregs};
+use super::fpu;
 use super::gdt::boot_guard;
+use super::include::fpu::{FXSAVE_SIZE, INITIAL_MXCSR, INITIAL_NPXCW, Savefpu};
+use super::include::specialreg::{XFEATURE_SSE, XFEATURE_X87};
 use super::pio::{inb, outb};
 use crate::cpu::qemu::probe_allowed;
 use sysdefs::base::types::Vaddr;
@@ -213,6 +217,110 @@ pub(crate) fn push_on_guard() -> ! {
         asm!("mov rsp, {guard}", "2:", "push rax", "jmp 2b", guard = in(reg) boot_guard(),
             options(noreturn));
     }
+}
+
+/// An `fxsave` area with a number of `seed`'s in every register: both control words, the eight x87
+/// registers, valid and all in use, and the sixteen SSE ones. Its `xsave` header names both.
+fn fpu_pattern(seed: u64) -> Savefpu {
+    let area = Savefpu::new();
+    let mix = |i: u64| (seed ^ i << 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let rounding = seed & 3;
+    // fx_fcw, fx_fsw, fx_ftw; fx_mxcsr.
+    area.word(0)
+        .set(u64::from(INITIAL_NPXCW) | rounding << 10 | 0xff << 32);
+    area.word(3).set(u64::from(INITIAL_MXCSR) | rounding << 13);
+    for i in 0..8 {
+        // fx_st: a normal number, so its first bit is a one; as exact as a `double`, for `fpu_mark`.
+        area.word(FX_ST + 2 * i)
+            .set((mix(i as u64) | 1 << 63) & !0x7ff);
+        area.word(FX_ST + 2 * i + 1).set(0x3fff + i as u64);
+    }
+    for i in FX_XMM..FX_XMM_END {
+        area.word(i).set(mix(i as u64));
+    }
+    area.word(FXSAVE_SIZE / 8).set(XFEATURE_X87 | XFEATURE_SSE); // xstate_bv
+    area
+}
+
+/// The words of `fx_st` and of `fx_xmm` in the area.
+const FX_ST: usize = 4;
+const FX_XMM: usize = 20;
+const FX_XMM_END: usize = 52;
+
+/// `seed`'s numbers in the floating point registers of the running thread. Whether the processor
+/// took them.
+pub(crate) fn fpu_fill(seed: u64) -> bool {
+    fpu::hal_xrstor_user(&fpu_pattern(seed)) == 0
+}
+
+global_asm!(
+    ".globl hal_qemu_fst",
+    "hal_qemu_fst:",
+    "fst qword ptr [rdi]",
+    "ret",
+    ".globl hal_qemu_fnstenv",
+    "hal_qemu_fnstenv:",
+    "fnstenv [rdi]",
+    "fldcw word ptr [rdi]", // fnstenv has masked every exception
+    "ret",
+);
+
+// SAFETY: the two routines above, by their symbols and with the prototypes they implement. The
+// first writes the eight bytes of its cell; the second the 28 of its seven, and reads two of them
+// back, the control word the processor had, so it is not refused. Both change the x87 unit alone,
+// which the kernel's code does not use.
+unsafe extern "C" {
+    safe fn hal_qemu_fst(to: &Cell<u64>);
+    safe fn hal_qemu_fnstenv(env: &[Cell<u32>; 7]);
+}
+
+/// The x87 unit's last instruction is one with an operand in memory, so its two pointers are not
+/// zero. The registers that [`fpu_fill`] filled are as they were: the first is stored without
+/// rounding, so no flag changes.
+pub(crate) fn fpu_mark() {
+    hal_qemu_fst(&Cell::new(0));
+}
+
+/// The low halves of the x87 instruction pointer and data pointer, and the opcode, as a program reads
+/// them (`fnstenv`; the image of `fxsave` has zeros there under this emulator).
+pub(crate) fn fpu_pointers() -> (u32, u32, u16) {
+    let env = [const { Cell::new(0) }; 7];
+    hal_qemu_fnstenv(&env);
+    (env[3].get(), env[5].get(), (env[4].get() >> 16) as u16)
+}
+
+/// Whether every load of a state resets those three. Where the processor says that it loads them,
+/// it is the processor that does, and this emulator says so and does not.
+pub(crate) fn fpu_load_resets() -> bool {
+    fpu::load_resets()
+}
+
+/// Whether the registers hold `seed`'s numbers; without one, the clean state.
+pub(crate) fn fpu_holds(seed: Option<u64>) -> bool {
+    let want = seed.map_or_else(
+        || {
+            let clean = Savefpu::new();
+            clean.set_initial();
+            clean
+        },
+        fpu_pattern,
+    );
+    let now = fpu::fxsave();
+    let same = |i: usize, mask: u64| (now.word(i).get() ^ want.word(i).get()) & mask == 0;
+    same(0, 0xff_ffff_ffff)
+        && same(3, 0xffff_ffff)
+        && (FX_ST..FX_XMM).all(|i| same(i, if i % 2 == 0 { !0 } else { 0xffff }))
+        && (FX_XMM..FX_XMM_END).all(|i| same(i, !0))
+}
+
+/// A state with a reserved bit of `%mxcsr` and one of the header set, loaded as one that a program
+/// wrote: whether it was refused, and the kernel is still here. `fxrstor` reads no header, and the
+/// emulator's does not look at `%mxcsr`: with it there is nothing to refuse.
+pub(crate) fn fpu_refuses() -> bool {
+    let area = fpu_pattern(0);
+    area.word(3).set(1 << 31);
+    area.word(FXSAVE_SIZE / 8).set(1 << 63);
+    fpu::hal_xrstor_user(&area) != 0 || fpu::save_area().0 == FXSAVE_SIZE
 }
 
 /// Ends the emulator, whose process exits with `status`: an odd number, the only ones the device

@@ -189,12 +189,15 @@
 //! LZ: sys/arch/amd64/include/cpu.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Each name that this boot does not reach is a `panic(9)` that names its step: the idle loop and
-//!   the interrupt that wakes another CPU (N10.4.6), the other processors (N10.4.15), whose attach
-//!   acpimadt(4) says once instead of asking for it.
+//! - Each name that this boot does not reach is a `panic(9)` that names its step: the other
+//!   processors and the interrupt that wakes one (N10.4.15), whose attach acpimadt(4) says once
+//!   instead of asking for it.
+//! - The idle loop's `hlt` looks at the queue again with the interrupts masked (OPENBSD_BUGS 1560).
+//! - The boot processor's idle stack (`ci_idle_pcb`) is not allocated: only a processor that another
+//!   one starts (N10.4.15), hibernation and a resume run on one.
 //! - What the C does in `cpu_attach`, `identifycpu`, `cpu_fix_msrs` and `cpu_init` and is a later
-//!   step's is a visible gap in its place: the idle thread's stack and the FPU's (N10.4.6), the
-//!   interrupts' (N10.4.7), the time stamp counter's, the sensors (N10.4.8), and every protection
+//!   step's is a visible gap in its place: the interrupts'
+//!   (N10.4.7), the time stamp counter's, the sensors (N10.4.8), and every protection
 //!   (N10.7), said whether this processor has it or not. So `%cr4` has what the start put there,
 //!   `CR4_DEFAULT`. `ioapic_bsp_id` is what the boot CPU's record answers, for N10.4.7.
 //! - Not ported, and of no step: the memory type registers (`mem_range_attach`), the table of AMD's
@@ -217,7 +220,10 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use hal::cpu::{CpuCore, Rng, curcpu, msr, rdtsc};
+use hal::cpu::fpu::{Errata, cpu_init_xstate};
+use hal::cpu::{
+    CpuCore, Rng, cpu_number, curcpu, idle_hlt, idle_mwait, intr_disable, intr_masked, msr, rdtsc,
+};
 use hal::ds::pin::pin_static;
 use hal::sync::once::OnceStatic;
 use hal::sync::percpu::{PerCpu, PerCpuInit};
@@ -238,6 +244,8 @@ use crate::dev::amd64::specialreg::{
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
 };
+use crate::kern::Kern;
+use crate::sched::cpu_is_idle;
 use crate::time::clock::delay;
 use crate::time::timeout::Timeout;
 
@@ -251,6 +259,19 @@ const CPUF_PRIMARY: u32 = 0x0008;
 const CPUF_PRESENT: u32 = 0x1000;
 /// `CPUF_RUNNING`: it takes part in the system.
 const CPUF_RUNNING: u32 = 0x2000;
+
+/// `MWAIT_IN_IDLE`: the CPU's idle loop is about to sleep, or asleep.
+const MWAIT_IN_IDLE: u32 = 0x1;
+/// `MWAIT_KEEP_IDLING`: cleared by other CPUs to stop idling.
+const MWAIT_KEEP_IDLING: u32 = 0x2;
+/// `MWAIT_ONLY`: set if all idle states use `mwait`.
+const MWAIT_ONLY: u32 = 0x4;
+/// `MWAIT_IDLING`.
+const MWAIT_IDLING: u32 = MWAIT_IN_IDLE | MWAIT_KEEP_IDLING;
+
+/// `cpu_mwait_size`: the bytes that `monitor` watches; 0 where the idle loop waits with `hlt`
+/// (`cpu_idle_cycle_fcn`).
+static CPU_MWAIT_SIZE: AtomicU32 = AtomicU32::new(0);
 
 /// `cpu_info_primary`: the boot CPU's core. [`init_x86_64`] installs it first thing
 /// (`hal::cpu::set_current`).
@@ -268,6 +289,8 @@ struct Cpu {
     id: OnceStatic<Identity>,
     /// `ci_dev`.
     dev: OnceStatic<DevRef>,
+    /// `ci_mwait`: `MWAIT_*`, the word the CPU sleeps on.
+    mwait: AtomicU32,
 }
 
 impl Cpu {
@@ -283,6 +306,7 @@ impl PerCpuInit for Cpu {
         acpi_proc_id: AtomicU32::new(0),
         id: OnceStatic::new(),
         dev: OnceStatic::new(),
+        mwait: AtomicU32::new(0),
     };
 }
 
@@ -467,8 +491,7 @@ fn cpu_attach(dev: &DevRef, args: &CpuArgs) {
     };
     ci.set_flags(CPUF_PRESENT | CPUF_PRIMARY | role);
 
-    // Its lines start here, where the C has allocated the stack before the first of them.
-    let _ = unported!("amd64 gap N10.4.6: cpu0's idle stack");
+    // Its lines start here, where the C has allocated the idle stack before the first of them.
     let _ = unported!("amd64 gap N10.4.7: cpu_intr_init");
     let id = identify(name, n, ci);
     cpu_fix_msrs(name, id);
@@ -477,11 +500,12 @@ fn cpu_attach(dev: &DevRef, args: &CpuArgs) {
         lapic_enable();
         lapic_calibrate_timer(name);
     }
-    cpu_init(ci);
+    cpu_init(ci, id);
 
     match cpu_init_mwait(&mut Console, name, &Running, id, boot_cpu()) {
         Ok(Some(mwait)) if mwait.size > 0 => {
-            let _ = unported!("amd64 gap N10.4.6: cpu_idle_mwait_cycle");
+            // enable use of mwait; may be overridden by acpicpu later
+            CPU_MWAIT_SIZE.store(mwait.size, Ordering::Relaxed);
         }
         // The idle loop waits with `hlt`.
         _ => {}
@@ -554,11 +578,16 @@ fn cpu_fix_msrs(name: &str, id: &Identity) {
 }
 
 /// `cpu_init(ci)`: this processor's control registers, and from here on it takes part in the system.
-fn cpu_init(ci: &Cpu) {
+fn cpu_init(ci: &Cpu, id: &Identity) {
     let _ = unported!("amd64 gap N10.7.1: SMEP, SMAP and UMIP");
     let _ = unported!("amd64 gap N10.7.2: PKU and the extended states of XSAVE");
     let _ = unported!("amd64 gap N10.7.3: PCID");
-    let _ = unported!("amd64 gap N10.4.6: fpu_cleandata");
+    // The boot processor's alone: another one's (N10.4.15) turns XSAVE on and loads the clean state.
+    cpu_init_xstate(Errata {
+        // Disable XSAVES on AMD family 17h due to Erratum 1386
+        xsaves: id.vendor == Vendor::Amd && id.family == 0x17,
+        x87_pointers: id.leaves_x87_pointers(&Running),
+    });
 
     ci.set_flags(CPUF_RUNNING);
     // Big hammer: flush all TLB entries, including ones from PTEs with the G bit set. This should
@@ -585,11 +614,18 @@ pub fn acpi_proc_id_known(id: u32) -> bool {
     })
 }
 
-/// `cpu_boot_secondary_processors`: lets every attached application processor run.
+/// `cpu_boot_secondary_processors`: lets every attached application processor run. None is attached
+/// yet: acpimadt(4) says each.
 pub fn cpu_boot_secondary_processors() {
-    kpanic(format_args!(
-        "amd64 gap N10.4.15: cpu_boot_secondary_processors"
-    ))
+    let attached = |&n: &usize| {
+        CPUS.cpu(n)
+            .is_some_and(|c| c.flags.load(Ordering::Relaxed) & CPUF_PRESENT != 0)
+    };
+    if let Some(n) = (1..hal::cpu::MAXCPUS).find(attached) {
+        kpanic(format_args!(
+            "amd64 gap N10.4.15: cpu_boot_secondary cpu{n}"
+        ));
+    }
 }
 
 /// `ci->ci_smt_id`: which hardware thread of its core this CPU is; 0 before it is identified, as the
@@ -657,14 +693,50 @@ fn rdrand_tmo(_arg: *mut core::ffi::c_void) {
     rdrand(true);
 }
 
+/// Whether the idle loops wait with `mwait` (`cpu_mwait_size > 0`).
+fn waits_with_mwait() -> bool {
+    CPU_MWAIT_SIZE.load(Ordering::Relaxed) > 0
+}
+
+/// CPU `n`'s record, or `panic(9)`.
+fn record(n: usize) -> &'static Cpu {
+    match CPUS.cpu(n) {
+        Some(c) => c,
+        None => kpanic(format_args!("cpu{n}: past MAXCPUS")),
+    }
+}
+
+/// `x86_send_ipi(ci, X86_IPI_NOP)`.
+fn send_ipi_nop(n: usize) {
+    kpanic(format_args!("amd64 gap N10.4.15: x86_send_ipi to cpu{n}"))
+}
+
 /// `cpu_kick`: forces CPU `n` into the kernel, idle or not (machdep.c:859).
-pub fn cpu_kick(_n: usize) {
-    kpanic(format_args!("amd64 gap N10.4.6: cpu_kick"))
+pub fn cpu_kick(n: usize) {
+    // only need to kick other CPUs
+    if n == cpu_number() {
+        return;
+    }
+    // If not idling, then send an IPI, else just clear the "keep idling" bit. No mwait, so need an
+    // IPI.
+    let mwait = &record(n).mwait;
+    if waits_with_mwait() && mwait.load(Ordering::Acquire) & MWAIT_IN_IDLE != 0 {
+        mwait.fetch_and(!MWAIT_KEEP_IDLING, Ordering::SeqCst);
+    } else {
+        send_ipi_nop(n);
+    }
 }
 
 /// `cpu_unidle`: wakes CPU `n` from its idle loop (machdep.c:894).
-pub fn cpu_unidle(_n: usize) {
-    kpanic(format_args!("amd64 gap N10.4.6: cpu_unidle"))
+pub fn cpu_unidle(n: usize) {
+    let mwait = &record(n).mwait;
+    if waits_with_mwait() && mwait.load(Ordering::Acquire) & MWAIT_ONLY != 0 {
+        // Just clear the "keep idling" bit; if it wasn't idling then we didn't need to do anything
+        // anyway.
+        mwait.fetch_and(!MWAIT_KEEP_IDLING, Ordering::SeqCst);
+    } else if n != cpu_number() {
+        send_ipi_nop(n);
+    }
 }
 
 /// `cpu_idle_enter()`: nothing on amd64 (`do { /* nothing */ } while (0)`, cpu.h:431).
@@ -672,7 +744,55 @@ pub fn cpu_idle_enter() {}
 
 /// `cpu_idle_cycle()`: `(*cpu_idle_cycle_fcn)()`, one wait of the idle loop.
 pub fn cpu_idle_cycle() {
-    kpanic(format_args!("amd64 gap N10.4.6: cpu_idle_cycle"))
+    if waits_with_mwait() {
+        cpu_idle_mwait_cycle();
+    } else {
+        cpu_idle_hlt_cycle();
+    }
+}
+
+/// `cpu_idle_cycle_hlt()`: until the next interrupt (see the module's deviations).
+///
+/// The queue is asked again with the interrupts masked. A thread that an interrupt of this CPU
+/// queues before that is seen here; one that it would queue later finds the CPU asleep, since the
+/// interrupts come back on only with `hlt`, and wakes it. Another CPU queues one and then sends an
+/// interrupt (`cpu_unidle`), which waits likewise.
+fn cpu_idle_hlt_cycle() {
+    let _masked = intr_disable();
+    if cpu_is_idle::<Kern>(cpu_number()) {
+        idle_hlt();
+    }
+}
+
+/// `cpu_idle_mwait_cycle()`: until the next interrupt, or until somebody clears this CPU's "keep
+/// idling" bit.
+///
+/// About to idle; setting the `MWAIT_IN_IDLE` bit tells [`cpu_unidle`] that it can't be a no-op and
+/// tells [`cpu_kick`] that it doesn't need to use an IPI. We also set the `MWAIT_KEEP_IDLING` bit:
+/// those routines clear it to stop the `mwait`. Once they're set, we do a final check of the queue, in
+/// case somebody called `setrunqueue` and added something to the queue and called `cpu_unidle`
+/// between the check in `sched_idle` and here. After that check it is the word: who queues a thread
+/// clears the bit after it, and the processor watches the word before it is read for the last time,
+/// so the write is seen by the read or ends the wait. It is a locked instruction, as the one that
+/// sets the bits is, so the queue is not read before they are set.
+fn cpu_idle_mwait_cycle() {
+    let n = cpu_number();
+    let mwait = &record(n).mwait;
+
+    if intr_masked() {
+        kpanic(format_args!("idle with interrupts blocked!"));
+    }
+
+    // something already queued?
+    if !cpu_is_idle::<Kern>(n) {
+        return;
+    }
+    mwait.fetch_or(MWAIT_IDLING | MWAIT_ONLY, Ordering::SeqCst);
+    if cpu_is_idle::<Kern>(n) {
+        idle_mwait(mwait, MWAIT_IDLING);
+    }
+    // done idling; let cpu_kick() know that an IPI is required
+    mwait.fetch_and(!MWAIT_IDLING, Ordering::SeqCst);
 }
 
 /// `cpu_idle_leave()`: nothing on amd64 (`do { /* nothing */ } while (0)`, cpu.h:435).

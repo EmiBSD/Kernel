@@ -44,8 +44,8 @@
 //!   which is fatal unless the debugger goes on from it.
 //! - `sti` is the handler's (`trap.rs`), and so is the check that the priority level is as it was.
 //! - Not here: the traps from user mode and the interrupts (N10.4.7, N10.4.11), with the
-//!   protection fault's special cases, each of an instruction that comes with its step
-//!   (`xrstor` and `xsetbv` N10.4.6, `iretq` to user mode N10.4.11); the
+//!   protection fault of the `iretq` to user mode; the one of an `xrstor` that the processor refuses
+//!   is `trap.rs`'s to send back, and `xsetbv_user` is vmm(4)'s, not ported; the
 //!   change to the kernel's `%cr3`, the prediction barrier and the protection key on the special
 //!   path (N10.7).
 //! - `CLAC` and `FENCE_NO_SAFE_SMAP` are places of the `.codepatch` table, `lfence` until

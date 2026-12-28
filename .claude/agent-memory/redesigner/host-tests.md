@@ -862,3 +862,4 @@ metadata:
 - (N10.4.4) The host's `km_alloc` serves from the direct map, so it has no map entry to test a protection against: use `kernel_maps_install` and `uvm_map` on `kernel_map()`.
 - (N10.4.5) A test's double of a memory that refuses (`firmware_copy`, `acpi_pa_ok`) must refuse by the same function the machine asks: one that read everything hid that page 0 was never given, and with it a whole branch of the search.
 - (N10.4.5) A reference test in `hal/arch/amd64/include/` runs only if its file is in `amd64_headers` (`hal/arch/host/mod.rs`): a new header there goes on that list, or its test is compiled by nobody.
+- (N10.4.6) A header of `sys/hal/arch/amd64/include/` with no instruction in it runs its tests on the host once it is listed in `amd64_headers` (`sys/hal/arch/host/mod.rs`); `hal` is `no_std`, so its tests import `std::vec`.

@@ -49,8 +49,9 @@
 //! LZ: sys/arch/amd64/amd64/db_trace.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The `/t` thread trace, `stacktrace_save_at` and `stacktrace_save_utrace` are not ported:
-//!   `trace/t` is a visible stub that answers "not found".
+//! - `stacktrace_save_at` and `stacktrace_save_utrace` are not ported.
+//! - `trace/t` answers "kernel lock in use" when the debugger stopped a change under that lock, as
+//!   `show proc/t`: the threads' table is read through a reader of it.
 //! - No symbol table in memory yet (`db_search_symbol`, `db_printsym`, `db_ctf_func_numargs`):
 //!   a frame's function is its return address, a number, and its arguments are six, as the C has
 //!   them for a function without a symbol. `cargo xtask symbolize` turns the addresses into names
@@ -73,13 +74,15 @@
 use core::fmt::Write;
 
 use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
+use hal::cpu::thread::saved_frame_addr;
 use hal::cpu::trap::Faulted;
 
 use super::machdep::{DbExpr, DbRegs};
-use crate::base::prf::unported;
 use crate::ddb::command::db_call_token;
 use crate::ddb::peek::Stopped;
 use crate::ddb::var::Ddb;
+use crate::kern::Kern;
+use crate::proc::tfind;
 
 /// A word of the stack.
 const WORD: usize = size_of::<usize>();
@@ -105,18 +108,28 @@ pub fn db_stack_trace_print(
 ) {
     let kernel_only = !modif.contains(&b'u');
 
+    // Where the thread's last switch away left its frame pointer.
+    let mut parked = None;
     if modif.contains(&b't') {
-        let _ = unported!("tfind (trace /t)");
-        let _ = pr.write_str("not found\n");
-        return;
+        let Some(r) = hal::sync::klock::try_reader() else {
+            let _ = pr.write_str("kernel lock in use\n");
+            return;
+        };
+        parked = tfind::<Kern, _>(&r, addr as i32).and_then(saved_frame_addr);
+        if parked.is_none() {
+            let _ = pr.write_str("not found\n");
+            return;
+        }
     }
 
     let token = db_call_token();
     // `db_get_value(addr, 8, 0)`: a word of a frame chain, or at the address the operator gave.
     let word = |addr: usize| token.peek(addr).map(|w| w as usize);
     let walked = if have_addr {
-        word(addr.wrapping_add(WORD))
-            .and_then(|callpc| Ok((word(addr)?, callpc)))
+        parked
+            .map_or(Ok(addr), word)
+            .and_then(|addr| Ok((addr, word(addr.wrapping_add(WORD))?)))
+            .and_then(|(addr, callpc)| Ok((word(addr)?, callpc)))
             .map_err(Stopped::Fault)
             .and_then(|(frame, callpc)| walk(&word, frame, callpc, count, kernel_only, pr))
     } else {

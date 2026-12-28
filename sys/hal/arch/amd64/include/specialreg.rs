@@ -219,6 +219,17 @@ pub const EFER_LMA: u64 = 0x0000_0400;
 /// `EFER_NXE`: No-Execute Enabled.
 pub const EFER_NXE: u64 = 0x0000_0800;
 
+/// `CPUIDECX_XSAVE`: XSAVE/XSTOR States.
+pub const CPUIDECX_XSAVE: u32 = 0x0400_0000;
+/// `XSAVE_XSAVEOPT`, in `cpuid` 0xd.1's `%eax`.
+pub const XSAVE_XSAVEOPT: u32 = 0x01;
+/// `XSAVE_XSAVES`.
+pub const XSAVE_XSAVES: u32 = 0x08;
+/// `XFEATURE_X87`: x87 FPU/MMX state, in `%xcr0`.
+pub const XFEATURE_X87: u64 = 0x0000_0001;
+/// `XFEATURE_SSE`: SSE state.
+pub const XFEATURE_SSE: u64 = 0x0000_0002;
+
 /// `CR4_DEFAULT`: the `CR4` bits every CPU runs with.
 pub const CR4_DEFAULT: u64 = CR4_PAE | CR4_PGE | CR4_PSE | CR4_OSFXSR | CR4_OSXMMEXCPT;
 /* </CODE> */
@@ -248,6 +259,11 @@ mod tests {
             ("CR4_SMEP", CR4_SMEP as i64),
             ("CR4_SMAP", CR4_SMAP as i64),
             ("CR4_PKE", CR4_PKE as i64),
+            ("CPUIDECX_XSAVE", i64::from(CPUIDECX_XSAVE)),
+            ("XSAVE_XSAVEOPT", i64::from(XSAVE_XSAVEOPT)),
+            ("XSAVE_XSAVES", i64::from(XSAVE_XSAVES)),
+            ("XFEATURE_X87", XFEATURE_X87 as i64),
+            ("XFEATURE_SSE", XFEATURE_SSE as i64),
             ("CR3_PADDR", CR3_PADDR as i64),
             ("MSR_EFER", i64::from(MSR_EFER)),
             ("EFER_SCE", EFER_SCE as i64),

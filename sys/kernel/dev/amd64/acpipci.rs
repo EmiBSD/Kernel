@@ -102,23 +102,104 @@
 //! LZ: sys/arch/amd64/pci/pci_machdep.rs@e8249449d905
 //!
 //! ## Deviations
-//! - N10.4.1 has the two names the shared code calls, each a `panic(9)` that names its step:
-//!   acpipci(4) and the PCI bus are N10.4.9's.
+//! - acpipci(4) and the PCI bus are N10.4.9's. Until then the machine is one without any PCI
+//!   device: a word of the configuration space reads as all ones, what a bus answers for a device
+//!   that is not there, and a line says so once. What would need a real one is a `panic(9)` that
+//!   names the step.
 //!
 //! ## Redesign
 //! - `pci_lookup_segment` answers the chipset itself, as arm64's; the C's answers a pointer.
 
+use sysdefs::base::errno::Errno;
+use sysdefs::base::types::Paddr;
+
 use crate::assert::kpanic;
-use crate::dev::pci::pcivar::PciChipset;
+use crate::base::prf::unported;
+use crate::dev::device::DevRef;
+use crate::dev::intr::IntrHandler;
+use crate::dev::pci::pcivar::{
+    PciArgs, PciBusArgs, PciChipset, PciEstablished, PciIntr, PciIntrStr, PciSpace, Pcireg, Pcitag,
+};
 
 /// `pci_mcfg_init(iot, addr, segment, min_bus, max_bus)`: the window of a segment's
 /// configuration space that the MCFG table describes (pci_machdep.c:151).
 pub fn pci_mcfg_init(_addr: u64, _segment: i32, _min_bus: i32, _max_bus: i32) {
-    kpanic(format_args!("amd64 gap N10.4.9: pci_mcfg_init"))
+    let _ = unported!("amd64 gap N10.4.9: pci_mcfg_init");
 }
 
 /// `pci_lookup_segment(segment, bus)`: the chipset of `segment` (pci_machdep.c:163).
 pub fn pci_lookup_segment(_segment: i32, _bus: i32) -> &'static dyn PciChipset {
-    kpanic(format_args!("amd64 gap N10.4.9: pci_lookup_segment"))
+    &NoPci
+}
+
+/// The PCI of a machine without a device (see the module's deviations).
+struct NoPci;
+
+/// What needs a device.
+fn gap(what: &str) -> ! {
+    kpanic(format_args!("amd64 gap N10.4.9: {what}"))
+}
+
+impl PciChipset for NoPci {
+    fn attach_hook(&self, _: Option<&DevRef>, _: &DevRef, _: &PciBusArgs) {
+        gap("pci_attach_hook")
+    }
+    fn bus_maxdevs(&self, _: u32) -> u32 {
+        gap("pci_bus_maxdevs")
+    }
+    fn make_tag(&self, bus: u32, dev: u32, func: u32) -> Pcitag {
+        // PCI's own address of a function.
+        Pcitag(u64::from(bus << 16 | dev << 11 | func << 8))
+    }
+    fn decompose_tag(&self, _: Pcitag) -> (u32, u32, u32) {
+        gap("pci_decompose_tag")
+    }
+    fn conf_size(&self, _: Pcitag) -> i32 {
+        gap("pci_conf_size")
+    }
+    fn conf_read(&self, _: Pcitag, _: i32) -> Pcireg {
+        let _ = unported!("amd64 gap N10.4.9: pci_conf_read");
+        !0
+    }
+    fn conf_write(&self, _: Pcitag, _: i32, _: Pcireg) {
+        gap("pci_conf_write")
+    }
+    fn probe_device_hook(&self, _: &mut PciArgs) -> bool {
+        gap("pci_probe_device_hook")
+    }
+    fn intr_map(&self, _: &PciArgs) -> Option<PciIntr> {
+        gap("pci_intr_map")
+    }
+    fn intr_map_msi(&self, _: &PciArgs) -> Option<PciIntr> {
+        gap("pci_intr_map_msi")
+    }
+    fn intr_map_msivec(&self, _: &PciArgs, _: u32) -> Option<PciIntr> {
+        gap("pci_intr_map_msivec")
+    }
+    fn intr_map_msix(&self, _: &PciArgs, _: u32) -> Option<PciIntr> {
+        gap("pci_intr_map_msix")
+    }
+    fn intr_string(&self, _: PciIntr) -> PciIntrStr {
+        gap("pci_intr_string")
+    }
+    fn intr_establish(
+        &self,
+        _: PciIntr,
+        _: i32,
+        _: Option<usize>,
+        _: IntrHandler,
+        _: &'static str,
+    ) -> Option<PciEstablished> {
+        gap("pci_intr_establish")
+    }
+    fn intr_disestablish(&self, _: PciEstablished) {
+        gap("pci_intr_disestablish")
+    }
+    fn io_is_ports(&self) -> bool {
+        true
+    }
+    fn translate(&self, _: PciSpace, _: u64, _: u64) -> Result<Paddr, Errno> {
+        gap("bus_space_map")
+    }
 }
 /* </CODE> */

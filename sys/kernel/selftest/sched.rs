@@ -87,13 +87,59 @@ use crate::vm::types::{
 /// How many threads the ping-pong has: the first indices of [`thread`].
 const PINGPONG_THREADS: usize = 2;
 
-/// The start of a kernel thread of the self-tests (`Start::Selftest(n)`): ping (0), pong (1),
-/// then the stress's.
+/// How many threads the check of the floating point registers has: the next indices.
+pub(super) const FPU_THREADS: usize = 2;
+
+/// The index of a thread that does nothing but exit ([`run_idle`]).
+const EXIT_ONLY: usize = PINGPONG_THREADS + FPU_THREADS;
+
+/// The first index of the stress's threads.
+const MPSTRESS_FIRST: usize = EXIT_ONLY + 1;
+
+/// The start of a kernel thread of the self-tests (`Start::Selftest(n)`): ping (0), pong (1), the
+/// two of the floating point registers, one that exits, then the stress's.
 pub(crate) fn thread(n: usize) -> ! {
-    match n.checked_sub(PINGPONG_THREADS) {
-        None => pingpong_thread(n),
-        Some(me) => mpstress_thread(me),
+    match n {
+        0..PINGPONG_THREADS => pingpong_thread(n),
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        PINGPONG_THREADS..EXIT_ONLY => super::fpu::thread(n - PINGPONG_THREADS),
+        EXIT_ONLY => kthread_exit::<Kern>(0),
+        _ => mpstress_thread(n.saturating_sub(MPSTRESS_FIRST)),
     }
+}
+
+/// For a boot without clocks: has the idle thread go once around its loop, where it hands the dead
+/// threads to the reaper. It runs when a thread exits, and not otherwise here: the main thread
+/// never sleeps, since nothing would wake it. The first exit starts it, the second enters its loop
+/// and the third finds the dead there; from then on an exited thread is reaped as it goes. Whether
+/// the three were.
+fn run_idle() -> bool {
+    let before = NTHREADS.load(Ordering::Relaxed);
+    (0..3).all(|_| {
+        let made = kthread_create::<Kern>(b"exit", Start::Selftest(EXIT_ONLY)).is_ok();
+        crate::sched::r#yield::<Kern>();
+        made
+    }) && yield_until(|| NTHREADS.load(Ordering::Relaxed) == before)
+}
+
+/// The start of thread `me` of the check of the floating point registers.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(super) const fn fpu_start(me: usize) -> Start {
+    Start::Selftest(PINGPONG_THREADS + me)
+}
+
+/// How many turns [`yield_until`] gives before it gives up.
+const TURNS: u32 = 100_000;
+
+/// The wait of a boot without clocks ([`without_clocks`]): turns given to the other threads until
+/// `done` says so, and no more than [`TURNS`]. Whether it did.
+///
+/// [`without_clocks`]: super::without_clocks
+pub(super) fn yield_until(done: impl Fn() -> bool) -> bool {
+    (0..TURNS).any(|_| {
+        crate::sched::r#yield::<Kern>();
+        done()
+    })
 }
 
 /// `curcpu()->ci_cpuid`.
@@ -162,6 +208,12 @@ fn pingpong_thread(me: usize) -> ! {
 /// proc0 sleeps for them to finish. Every hand-over is a context switch through the run queues
 /// and the idle thread. Both threads then `kthread_exit` and proc0 checks the reaper took them.
 pub fn kthread_pingpong() {
+    if super::without_clocks() && !run_idle() {
+        printf(format_args!(
+            "selftest: kthread ping-pong FAILED: a thread that exits is not reaped\n"
+        ));
+        return;
+    }
     let start_ns = nsecuptime();
     // The thread count before the two exist: after their exits are reaped it is back here.
     let nthreads_start = NTHREADS.load(Ordering::Relaxed);
@@ -180,6 +232,14 @@ pub fn kthread_pingpong() {
     }
     let [ping_tid, pong_tid] = tids;
 
+    if super::without_clocks() && !yield_until(|| PINGPONG.lock().done == 2) {
+        let g = PINGPONG.lock();
+        printf(format_args!(
+            "selftest: kthread ping-pong FAILED: {} turns, {} of 2 finished\n",
+            g.turn, g.done
+        ));
+        return;
+    }
     let mut g = PINGPONG.lock();
     while g.done < 2 {
         let _ = g.sleep(&raw const PINGPONG_DONE, PWAIT, "selftest");
@@ -194,8 +254,14 @@ pub fn kthread_pingpong() {
     // already have taken them by now, so the count is compared with the one from before
     // their creation, not with one read here.
     let nthreads_before = NTHREADS.load(Ordering::Relaxed);
-    let mut nthreads_after = nthreads_before;
+    if super::without_clocks() {
+        yield_until(|| NTHREADS.load(Ordering::Relaxed) <= nthreads_start);
+    }
+    let mut nthreads_after = NTHREADS.load(Ordering::Relaxed);
     for _ in 0..40 {
+        if super::without_clocks() {
+            break;
+        }
         let _ = tsleep_nsec(&raw const PINGPONG_REAP, PWAIT, "reapwait", 50_000_000);
         nthreads_after = NTHREADS.load(Ordering::Relaxed);
         if nthreads_after <= nthreads_start {
@@ -276,6 +342,10 @@ fn taskq_selftest_task<G: ProcGlue>(arg: &'static (dyn Any + Send + Sync)) {
 /// Sleeps (at most a second per wait) until task `bit` ran; returns the name of the thread
 /// that ran it, or `None`.
 fn taskq_wait(bit: usize) -> Option<Name> {
+    if super::without_clocks() {
+        yield_until(|| TASKQ.lock().ran & (1 << bit) != 0);
+        return TASKQ.lock().runner[bit];
+    }
     let mut g = TASKQ.lock();
     while g.ran & (1 << bit) == 0 {
         if g.sleep_nsec(&raw const TASKQ_RAN, PWAIT, "tqtest", 1_000_000_000)
@@ -292,6 +362,12 @@ fn taskq_wait(bit: usize) -> Option<Name> {
 /// from `taskq_create` that runs a task and is destroyed (its thread exits).
 pub fn taskq_check() {
     let [sys, del, mp, new] = taskq_tasks::<Kern>();
+    if super::without_clocks() && !run_idle() {
+        printf(format_args!(
+            "selftest: taskq FAILED: a thread that exits is not reaped\n"
+        ));
+        return;
+    }
     // proc0 does not sleep during the first half, so the systq thread cannot run in between.
     if taskq_takes_back(del) {
         taskq_runs(sys, mp, new);
@@ -339,10 +415,13 @@ fn taskq_runs(sys: Pin<&'static Task>, mp: Pin<&'static Task>, new: Pin<&'static
     let new_runner = taskq_wait(3);
     let nthreads_before = NTHREADS.load(Ordering::Relaxed);
     taskq_destroy(tq);
+    if super::without_clocks() {
+        yield_until(|| NTHREADS.load(Ordering::Relaxed) != nthreads_before);
+    }
     // Give the worker's exit time to reach the reaper, in timed sleeps (endtsleep wakes us),
     // a second at most.
     for _ in 0..20 {
-        if NTHREADS.load(Ordering::Relaxed) != nthreads_before {
+        if super::without_clocks() || NTHREADS.load(Ordering::Relaxed) != nthreads_before {
             break;
         }
         let _ = tsleep_nsec(&raw const TASKQ_REAP, PWAIT, "reapwait", 50_000_000);
@@ -1032,7 +1111,7 @@ pub fn mpstress() -> bool {
     let start_ns = nsecuptime();
 
     for i in 0..ncpus {
-        let start = Start::Selftest(PINGPONG_THREADS + i);
+        let start = Start::Selftest(MPSTRESS_FIRST + i);
         if let Err(e) = kthread_create::<Kern>(b"mpstress", start) {
             printf(format_args!(
                 "selftest: mpstress FAILED: kthread_create: {e:?}\n"

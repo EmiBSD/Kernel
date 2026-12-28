@@ -31,7 +31,6 @@ pub mod cpuvar;
 pub use sysdefs::dev::disklabel;
 pub use hal::arch::amd64::include::efifbvar;
 pub mod exec;
-pub mod fpu;
 pub use hal::arch::amd64::include::frame;
 pub mod i82093reg;
 pub mod i82093var;

@@ -31,6 +31,8 @@ pub(crate) mod cpu;
 pub mod cpufunc;
 // A fault as data and what the C prints for it, `hal::cpu::trap`'s.
 pub mod fault;
+// The floating point registers, a thread's or nobody's.
+pub mod fpu;
 // The descriptor tables: where each exception goes, and on which stack.
 pub(crate) mod gdt;
 // The general registers by name, which the ABI's system call convention reads (decision 53).

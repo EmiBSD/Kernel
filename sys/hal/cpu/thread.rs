@@ -685,13 +685,6 @@ impl SchedHold {
     /// The hold of a thread that did not take the lock: a new thread's first instructions,
     /// with the lock the switch to it kept (`proc_trampoline_mi`'s `mtx_leave`). Restores no
     /// level. Panics unless this CPU holds the lock.
-    #[cfg_attr(
-        all(target_os = "none", target_arch = "x86_64"),
-        expect(
-            dead_code,
-            reason = "a new thread's first instructions alone call it: N10.4.6"
-        )
-    )]
     pub(crate) fn adopt() -> SchedHold {
         SchedHold {
             _guard: SCHED_LOCK.adopt(),
@@ -1106,6 +1099,13 @@ pub fn tcb_get<T: ThreadLayout>(t: &T) -> usize {
     tcb
 }
 
+/// Where in memory `t`'s last switch away left its frame pointer (`&p->p_addr->u_pcb.pcb_rbp`), for
+/// the debugger's trace, which reads the word as any other that it is given; `None` without a u-area.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub fn saved_frame_addr<T: ThreadLayout>(t: &T) -> Option<usize> {
+    crate::arch::current::switch::saved_frame_addr(slot_of(t))
+}
+
 /// `process_read_regs(t)` and `process_read_fpregs(t)`: the user-visible registers of `t`, as
 /// it will find them when it next returns to user mode. The running thread reads its own;
 /// another thread's are read under the scheduler's lock and only once it left its
@@ -1305,13 +1305,6 @@ fn fresh(slot: &MachineSlot, what: &str) {
 /// The trampoline's machine-independent part (`proc_trampoline_mi`'s first step): the hold of
 /// the lock the switch to this new thread kept, adopted, and the registered start called
 /// with it and the two words; its token when it returns, for the first return to user mode.
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(
-        dead_code,
-        reason = "a new thread's first instructions alone call it: N10.4.6"
-    )
-)]
 pub(crate) fn trampoline(start: usize, arg: usize) -> UserExit {
     let hold = SchedHold::adopt();
     match START.get() {

@@ -157,6 +157,18 @@ pub struct CpuCore {
     /// instruction gives the segment's base.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     this: AtomicUsize,
+    /// `ci_pflags` (amd64): what of the running thread's user state is in this CPU,
+    /// [`CPUPF_USERSEGS`] and [`CPUPF_USERXSTATE`]. The CPU's own, as the next two.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pflags: AtomicU32,
+    /// `ci_proc_pmap` (amd64): the active pmap when it is not the kernel's; 0 when it is. An
+    /// address that is compared, never followed.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    proc_pmap: AtomicUsize,
+    /// `ci_kern_rsp` (amd64): where on its kernel stack a trap from the running thread's user mode
+    /// begins.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    kern_rsp: AtomicU64,
 }
 
 impl CpuCore {
@@ -180,6 +192,12 @@ impl CpuCore {
             panic_depth: AtomicU32::new(0),
             #[cfg(all(target_os = "none", target_arch = "x86_64"))]
             this: AtomicUsize::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            pflags: AtomicU32::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            proc_pmap: AtomicUsize::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            kern_rsp: AtomicU64::new(0),
         }
     }
 
@@ -396,6 +414,44 @@ impl CpuCore {
     }
 }
 
+/// `CPUPF_USERSEGS`: the CPU has the running thread's segments and `%fs` base.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CPUPF_USERSEGS: u32 = 0x01;
+/// `CPUPF_USERXSTATE`: the CPU has the running thread's extended state.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CPUPF_USERXSTATE: u32 = 0x02;
+
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+impl CpuCore {
+    /// Whether `ci_pflags` has `flag`.
+    pub(crate) fn has_pflag(&self, flag: u32) -> bool {
+        self.pflags.load(Ordering::Relaxed) & flag != 0
+    }
+
+    /// `ci->ci_pflags |= flag`. Until N10.4.11, whose way back to user mode sets both, a self-test's
+    /// alone.
+    #[cfg(feature = "qemu")]
+    pub(crate) fn set_pflag(&self, flag: u32) {
+        self.pflags.fetch_or(flag, Ordering::Relaxed);
+    }
+
+    /// `ci->ci_pflags &= ~flag`: whether it was there.
+    pub(crate) fn take_pflag(&self, flag: u32) -> bool {
+        self.pflags.fetch_and(!flag, Ordering::Relaxed) & flag != 0
+    }
+
+    /// `ci_proc_pmap`.
+    pub(crate) fn proc_pmap(&self) -> usize {
+        self.proc_pmap.load(Ordering::Relaxed)
+    }
+
+    /// `ci->ci_proc_pmap = pm` (`pmap_activate`, `pmap_deactivate`; the switch's is the
+    /// assembly's).
+    pub(crate) fn set_proc_pmap(&self, pm: usize) {
+        self.proc_pmap.store(pm, Ordering::Relaxed);
+    }
+}
+
 impl Default for CpuCore {
     fn default() -> Self {
         Self::new()
@@ -415,6 +471,18 @@ pub const CORE_TRAMPOLINE_VECTORS: usize = core::mem::offset_of!(CpuCore, trampo
 /// `CPU_INFO_SELF` within the core (amd64's `curcpu()`).
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub(crate) const CORE_THIS: usize = core::mem::offset_of!(CpuCore, this);
+
+/// `CPU_INFO_PFLAGS` within the core (amd64's switch, as the next two).
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_PFLAGS: usize = core::mem::offset_of!(CpuCore, pflags);
+
+/// `CPU_INFO_PROC_PMAP` within the core.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_PROC_PMAP: usize = core::mem::offset_of!(CpuCore, proc_pmap);
+
+/// `CPU_INFO_KERN_RSP` within the core.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_KERN_RSP: usize = core::mem::offset_of!(CpuCore, kern_rsp);
 
 /// The core that answers before [`set_current`] installed the boot CPU's.
 pub static BOOT_CORE: CpuCore = CpuCore::new();
@@ -611,10 +679,11 @@ pub fn intr_enable() {
     machine::intr_enable();
 }
 
-/// Whether this CPU's interrupts are masked, on the host double (each test thread's own
-/// mask, which `intr_disable`, `intr_enable` and the guards move): for the tests of the
-/// interrupt paths, `hal`'s and the kernel's controllers'. No machine build has it.
-#[cfg(not(target_os = "none"))]
+/// Whether this CPU's interrupts are masked: amd64's idle loop refuses to wait then. On the host
+/// double (each test thread's own mask, which `intr_disable`, `intr_enable` and the guards move) it
+/// is for the tests of the interrupt paths, `hal`'s and the kernel's controllers'. arm64's build has
+/// none.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub fn intr_masked() -> bool {
     machine::intr_masked()
 }

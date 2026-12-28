@@ -47,7 +47,8 @@
 //! change. An image built without the feature holds neither.
 //!
 //! [`nmi_and_back`] and [`push_on_guard`] (feature `qemu`, amd64, N10.4.3) are the two traps that
-//! take a stack of their own, provoked: one that is served and one that ends the kernel.
+//! take a stack of their own, provoked: one that is served and one that ends the kernel. The four
+//! `fpu_*` (N10.4.6) fill and read the floating point registers, which safe code cannot name.
 
 /// The outcome a test kernel reports through [`exit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +228,55 @@ pub fn nmi_and_back() -> bool {
 #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
 pub fn push_on_guard() -> ! {
     crate::arch::current::qemu::push_on_guard()
+}
+
+/// `seed`'s numbers in every floating point register of the running thread, whose they are from here
+/// on ([`fpu_restore`]). Whether the processor took them.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_fill(seed: u64) -> bool {
+    crate::arch::current::fpu::restore_current();
+    crate::arch::current::qemu::fpu_fill(seed)
+}
+
+/// Whether the floating point registers of this CPU hold [`fpu_fill`]'s numbers for `seed` now;
+/// without one, whether they are the clean ones, with nothing of any thread.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_holds(seed: Option<u64>) -> bool {
+    crate::arch::current::qemu::fpu_holds(seed)
+}
+
+/// The x87 unit's instruction and data pointers are something: an instruction with an operand in
+/// memory, that changes nothing [`fpu_fill`] wrote.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_mark() {
+    crate::arch::current::qemu::fpu_mark();
+}
+
+/// The x87 unit's instruction pointer, data pointer and opcode, the low halves of the first two.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_pointers() -> (u32, u32, u16) {
+    crate::arch::current::qemu::fpu_pointers()
+}
+
+/// Whether the kernel resets those three before every load; if not, the processor says that its
+/// loads write them, which the emulator's do not.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_load_resets() -> bool {
+    crate::arch::current::qemu::fpu_load_resets()
+}
+
+/// The running thread's floating point registers in the CPU, as the way back to user mode puts them
+/// there. Whether they had left it since: a switch, or the kernel's own use, saved them.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_restore() -> bool {
+    crate::arch::current::fpu::restore_current()
+}
+
+/// Whether a floating point state that no processor takes is refused, and the kernel goes on. What
+/// the registers hold after it is nobody's: the caller fills them.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_refuses() -> bool {
+    crate::arch::current::qemu::fpu_refuses()
 }
 
 /// Ends the emulator, whose process exits with `status`'s [`ExitStatus::qemu_status`]. Never

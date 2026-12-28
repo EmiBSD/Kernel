@@ -123,3 +123,7 @@ metadata:
 - (N10.4.3) ddb pages its output at 24 lines (`--db_more--`): a scripted session starts with `set $lines = 0`; it answers `boot reboot`, not `boot reset`; a hex number that starts with a letter needs a 0 (`0cc`).
 - (N10.4.4) `km::map_device` panics on a managed page: for an address that comes from the firmware ask `amd64_pa_used` first.
 - (N10.4.4) `just boot-openbsd-amd64 "cmd"` gives the real dmesg of the same QEMU machine in a minute: ask it before reasoning about a line that looks wrong (an empty `bios0:` is OpenBSD's own there).
+- (N10.4.6) QEMU's `fxrstor` refuses no reserved `%mxcsr` bit; `xrstor` refuses a header bit: a check that a bad floating point state comes back needs `EMIBSD_CPU=max`, since amd64's default there has no XSAVE.
+- (N10.4.6) amd64's idle waits: ours looks at the queue with the interrupts masked and then does `sti; hlt`; with `monitor; mwait` it looks at the word last, after `monitor`. Neither can be tried in a boot without an interrupt.
+- (N10.4.6) QEMU keeps the x87 instruction and data pointers (`fnstenv` reads them, `fxsave` stores zeros), never the opcode, and no load changes them; `fninit` zeroes them. A self-test of what a switch leaves behind first writes something there and is tried once with the fix taken out.
+- (N10.4.6) An arm64 image built from the same code with other sizes around it differs by `nop; adr` against `adrp; add`: the linker chooses by distance, so compare those pairs before reading a difference.

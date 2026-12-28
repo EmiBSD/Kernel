@@ -136,6 +136,7 @@ use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use super::copy::{is_copy_fault, rdmsr_recovery};
 use super::cpufunc::{Sysregs, intr_disable, intr_enable};
 use super::fault::{FaultCause, Faulted, KernelException};
+use super::fpu::xrstor_recovery;
 use super::gdt::on_nmi_stack;
 use super::include::frame::Trapframe;
 use super::include::param::USPACE;
@@ -469,8 +470,12 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
             }
             return;
         }
-        // rdmsr_safe(), of a register that this processor has not
-        T_PROTFLT if let Some(at) = rdmsr_recovery(frame.tf_rip as usize) => {
+        // rdmsr_safe(), of a register that this processor has not; xrstor_user(), of a state that it
+        // refuses
+        T_PROTFLT
+            if let Some(at) = rdmsr_recovery(frame.tf_rip as usize)
+                .or_else(|| xrstor_recovery(frame.tf_rip as usize)) =>
+        {
             frame.tf_rip = at as i64;
             return;
         }

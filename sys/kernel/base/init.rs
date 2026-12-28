@@ -509,7 +509,13 @@ fn main() -> ! {
     vfsinit(&VFSCONFLIST, INITIALVNODES);
 
     // Start real time and statistics clocks.
-    crate::time::clock::initclocks();
+    #[cfg(feature = "qemu")]
+    let ticks = !crate::selftest::without_clocks();
+    #[cfg(not(feature = "qemu"))]
+    let ticks = true;
+    if ticks {
+        crate::time::clock::initclocks();
+    }
     #[cfg(feature = "qemu")]
     if crate::selftest::clock_requested() {
         crate::selftest::time::clock_check();
@@ -689,6 +695,14 @@ fn main() -> ! {
         // The systq and systqmp threads exist since kthread_run_deferred_queue.
         crate::selftest::sched::taskq_check();
         exit(ExitStatus::Success);
+    }
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::fpu_requested() {
+        exit(if crate::selftest::fpu::fpu_check() {
+            ExitStatus::Success
+        } else {
+            ExitStatus::Failure
+        });
     }
     // Kernel pages reused under a user pmap.
     #[cfg(feature = "qemu")]

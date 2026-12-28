@@ -86,11 +86,10 @@
 //! LZ: sys/arch/amd64/include/pcb.rs@e8249449d905
 //!
 //! ## Deviations
-//! - `pcb_savefpu` is the bytes of the C's `struct savefpu`, as words: its members, and
-//!   `reset_segs`, come with who uses them (N10.4.6, N10.4.11).
+//! - `reset_segs` is `switch.rs`'s.
 //!
 //! ## Redesign
-//! - The fields are cells, the save area's words too, so a copy needs no `unsafe` and the
+//! - The fields are cells, the save area's words too (`fpu.rs`), so a copy needs no `unsafe` and the
 //!   structure no promise of its own: it is reached only through the running thread's u-area
 //!   (`switch.rs`).
 //! - Three members after the C's, `hal`'s own, as arm64's (U28): the debugger's recoverable
@@ -100,19 +99,16 @@
 use core::cell::Cell;
 use core::ptr;
 
+use crate::arch::amd64::include::fpu::Savefpu;
 use crate::arch::amd64::trap::db_fault_target;
 use crate::vm::pmap::Pmap;
-
-/// `sizeof(struct savefpu)`, in words: `fxsave`'s 512 bytes, the `xsave` header's 64, the upper
-/// halves of the sixteen `%ymm` and 1,856 bytes for the components after them.
-const SAVEFPU_WORDS: usize = (512 + 64 + 256 + 1856) / size_of::<u64>();
 
 /// `struct pcb`. Please note that the `pcb_savefpu` field in struct below must be on a
 /// 64-byte boundary.
 #[repr(C, align(64))]
 pub struct Pcb {
     /// `pcb_savefpu`: floating point state.
-    pub pcb_savefpu: [Cell<u64>; SAVEFPU_WORDS],
+    pub pcb_savefpu: Savefpu,
     /// `pcb_cr3`.
     pub pcb_cr3: Cell<u64>,
     /// `pcb_rsp`.
@@ -140,7 +136,7 @@ impl Pcb {
     /// An all-zero pcb.
     pub const fn new() -> Self {
         Self {
-            pcb_savefpu: [const { Cell::new(0) }; SAVEFPU_WORDS],
+            pcb_savefpu: Savefpu::new(),
             pcb_cr3: Cell::new(0),
             pcb_rsp: Cell::new(0),
             pcb_rbp: Cell::new(0),
@@ -157,9 +153,7 @@ impl Pcb {
     /// `*pcb = *pcb1`: copies the whole block (`cpu_fork`), but the debugger's call: its
     /// checkpoint is on the parent's stack, so the child has neither it nor its fault target.
     pub fn copy_from(&self, other: &Pcb) {
-        for (to, from) in self.pcb_savefpu.iter().zip(&other.pcb_savefpu) {
-            to.set(from.get());
-        }
+        self.pcb_savefpu.copy_from(&other.pcb_savefpu);
         self.pcb_cr3.set(other.pcb_cr3.get());
         self.pcb_rsp.set(other.pcb_rsp.get());
         self.pcb_rbp.set(other.pcb_rbp.get());
@@ -186,6 +180,6 @@ impl Default for Pcb {
 
 const _: () = {
     assert!(core::mem::offset_of!(Pcb, pcb_savefpu) == 0);
-    assert!(SAVEFPU_WORDS * size_of::<u64>() == 2688 && align_of::<Pcb>() == 64);
+    assert!(align_of::<Pcb>() == 64);
 };
 /* </CODE> */

@@ -62,7 +62,7 @@
 //! - `viac3_rnd`, `viac3_crypto_setup` (VIA's processors), `pclmul_setup` and `aesni_setup` (the
 //!   processor's instructions for crypto(9), which the software driver does without) are not ported:
 //!   one line says it, after `rdrand`'s.
-//! - `diskconf`, with `dkcsumattach`, is N10.4.10's.
+//! - `diskconf`, with `dkcsumattach`, is N10.4.10's: a line until then, and no root is chosen.
 //!
 //! ## Redesign
 //! - The two are functions of the machine's module that `main` calls by name, as arm64's.
@@ -108,6 +108,6 @@ pub fn cpu_configure() {
 
 /// `diskconf()`: chooses the root, swap and dump devices by what boot(8) said of its disk.
 pub fn diskconf() {
-    kpanic(format_args!("amd64 gap N10.4.10: diskconf"))
+    let _ = unported!("amd64 gap N10.4.10: diskconf");
 }
 /* </CODE> */

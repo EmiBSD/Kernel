@@ -442,6 +442,15 @@ impl Identity {
     pub fn mhz(&self) -> u64 {
         (self.freq + 4999) / 1_000_000
     }
+
+    /// Whether a load of the floating point state leaves the x87 pointers and opcode as they were:
+    /// AMD's processors, but those whose leaf 0x80000008 says that they load them (`RstrFpErrPtrs`,
+    /// a name of its manual's).
+    pub fn leaves_x87_pointers(&self, cpu: &dyn Processor) -> bool {
+        const RSTR_FP_ERR_PTRS: u32 = 1 << 2;
+        self.vendor == Vendor::Amd
+            && leaf(cpu, self.pnfeatset, 0x8000_0008, 0).ebx & RSTR_FP_ERR_PTRS == 0
+    }
 }
 
 /// `cpu_topology`'s answer: which thread of which core of which package, and of what kind.
@@ -1153,6 +1162,30 @@ pub(crate) mod tests {
             (255, 9),
         ] {
             assert_eq!(mask_width(x), bits, "{x}");
+        }
+    }
+
+    /// Which processors have their x87 pointers reset before a load.
+    #[test]
+    fn who_leaves_the_x87_pointers() {
+        for (vendor, pnfeatset, ebx, leaves) in [
+            (Vendor::Amd, 0x8000_0008, 0, true),
+            (Vendor::Amd, 0x8000_0008, !4, true),
+            (Vendor::Amd, 0x8000_0008, 4, false),
+            // A leaf that it does not have says nothing.
+            (Vendor::Amd, 0x8000_0007, 4, true),
+            (Vendor::Intel, 0x8000_0008, 0, false),
+            (Vendor::Via, 0x8000_0008, 0, false),
+            (Vendor::Unknown, 0x8000_0008, 0, false),
+        ] {
+            let mut cpu = Fake::default();
+            cpu.leaf(0x8000_0008, 0, [0, ebx, 0, 0]);
+            let id = Identity {
+                vendor,
+                pnfeatset,
+                ..Identity::default()
+            };
+            assert_eq!(id.leaves_x87_pointers(&cpu), leaves, "{vendor:?} {ebx:#x}");
         }
     }
 

@@ -519,7 +519,8 @@ impl Pmap {
     /// The pmap's half of `pmap_activate`'s switch on the running CPU: amd64 `lcr3` of
     /// [`Pmap::cr3`]; arm64 `pmap_setttb`'s body (a new ASID if its generation is old, under
     /// `pmap_asid_mtx`, then `TTBR0_EL1` to the empty table and `cpu_setttb(asid, pt0pa)`).
-    /// The process half (`pcb_pmap`, `ci_proc_pmap`, `ci_flush_bp`) is the caller's. arm64's
+    /// amd64's writes the running thread's `pcb_pmap` and `ci_proc_pmap` too; the rest of the
+    /// process half (`ci_flush_bp`) is the caller's. arm64's
     /// switch loads the new thread's by itself, without the token
     /// (`hal::arch::arm64::switch`, the handle that `hal::cpu::thread::set_space` put in its slot); the token
     /// is `pmap_activate`'s, for the running thread.
@@ -552,8 +553,8 @@ impl Pmap {
     }
 
     /// The pmap's half of `pmap_deactivate(p)` on the running CPU (arm64: nothing when not
-    /// active, else `TTBR0_EL1` back to the kernel's empty table and `pm_active` one less;
-    /// nothing on amd64, whose `ci_proc_pmap` is the caller's).
+    /// active, else `TTBR0_EL1` back to the kernel's empty table and `pm_active` one less; amd64
+    /// clears `ci_proc_pmap`, and leaves `%cr3` to the next load).
     pub fn deactivate(&self) {
         Backend::deactivate(self);
     }

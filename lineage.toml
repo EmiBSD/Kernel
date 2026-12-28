@@ -64,11 +64,6 @@ status = "adapted"
 adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/layout.rs"]
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/fpu.rs"
-lz = ["sys/arch/amd64/amd64/fpu.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/i8259.rs"
 lz = ["sys/arch/amd64/amd64/i8259.rs"]
 status = "inherited"
@@ -1132,13 +1127,6 @@ license = "none"
 notes = "M4: Xtrap00-Xtrap1f, Xexceptions, alltraps/alltraps_kern (TRAP_ENTRY_KERN, INTR_SAVE_MOST_GPRS_NO_ADJ), the frameasm.h entry macros (INTRENTRY, INTR_RECURSE, INTR_SAVE_GPRS, INTR_CLEAR_GPRS), the i8259_asm_* macros, INTRSTUB with the 16 legacy instances, i8259_stubs[], Xsoftclock/Xsoftnet/Xsofttty, in vector.S (AT&T syntax, global_asm! with placeholders); NMI and #DF use alltraps on their IST stacks instead of calltrap_specstk (user GS/cr3, M6), the #GP resume stubs and Xalltraps page are M6, SMAP_CLAC is M4-b2, retpoline_r13 is a plain jmp (no codepatch); the IOAPIC/LAPIC stubs, the IPIs and x2apic_eoi are M5; #VC (AMDSEV) and DDBPROF not configured; M5: Xintr_lapic_ltimer with Xrecurse/Xresume_lapic_ltimer (the handler gets the frame by pointer; the EOI is the MMIO write, no CODEPATCH); M6-b2: alltraps' user path (alltraps_user: swapgs, TRAP_ENTRY_USER, usertrap, intr_user_exit) and INTRENTRY's from-userspace path (the kernel stack from ci_kern_rsp, the iretq frame copied), without the Meltdown CR3 switch; M8: trap0d resumes a #GP at xrstor_fault in xrstor_resume (iretq; the doreti_iret, xsetbv and rdmsr_safe cases have no takers); M11a: the MULTIPROCESSOR stubs in an .if {MULTIPROCESSOR} block (vector.rs's vector_asm! macro passes 1 and the pmap.rs shootdown symbols with the feature, 0 for all of them without): Xintr_lapic_ipi with Xrecurse/Xresume_lapic_ipi (x86_ipi_handler at IPL_IPI, LIR_IPI pending when masked) and the fast no-PCID shootdown IPIs Xipi_invltlb, Xipi_invlpg, Xipi_invlrange (ioapic_asm_ack as the MMIO EOI, the lock decl of tlb_shoot_counts[tlb_shoot_cpu] and the tlb_shoot_lock release); the _pcid variants, Xipi_invept (NVMM) and Xxcallintr (kern_xcall.c) are not there; M13: the I/O APIC half (NIOAPIC > 0): the ioapic_asm_ack/ioapic_mask/ioapic_unmask macros (i82093reg.h; the EOI is the MMIO write, no CODEPATCH; immediates written $(..) so the assembler sees no positional macro parameter), the 64 ioapic_edge and 64 ioapic_level INTRSTUB instances and the ioapic_edge_stubs/ioapic_level_stubs tables (IS_PIC, IS_PIN, IF_ERR placeholders)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/vm_machdep.rs"
-lz = ["sys/arch/amd64/amd64/vm_machdep.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/kernel/vm/km.rs"]
-notes = "M5-b2: enodev, enxio, eopnotsupp, nullop, assertwaitok (SMR_ASSERT_NONCRITICAL is kern_smr.c, M7); M8: bdevsw_lookup (a copy of the entry), chrtoblk, blktochr over machine::conf; M11a: assertwaitok's SMR_ASSERT_NONCRITICAL (kern_smr.c); M11e: uvm_purge's KERNEL_ASSERT_UNLOCKED is real; __HAVE_PMAP_PURGE: uvm_purge calls machine::pmap::pmap_purge (arm64's; nothing on amd64)"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/_types.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/_types.rs"]
@@ -1194,13 +1182,6 @@ status = "inherited"
 rust = "sys/frozen/arch/amd64/include/exec.rs"
 lz = ["sys/arch/amd64/include/exec.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/fpu.rs"
-lz = ["sys/arch/amd64/include/fpu.rs"]
-status = "inherited"
-license = "none"
-notes = "M5: fxsave64, xstate_hdr, savefpu (align 64) and the initial control words; fpuinit/fputrap/fpusave/xrstor_*/xsetbv_user and xsave_mask are M6; M8: fpu_cleandata, fpureset, the locore.S routine declarations and the fninit/fwait/fxsave/ldmxcsr/fldcw macros (fxsave takes the aligned savefpu)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/frame.rs"
@@ -1348,7 +1329,73 @@ rust = "sys/hal/arch/amd64/include/pcb.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/pcb.rs"]
 status = "redesigned"
-notes = "N10.4.3: struct pcb, with ddb's checkpoint and fault as arm64's; no unsafe: the FPU's area is words, which N10.4.6 writes"
+notes = "N10.4.3: struct pcb, with ddb's checkpoint and fault as arm64's; no unsafe; N10.4.6: the FPU's area is include/fpu.rs's Savefpu"
+
+[[module]]
+rust = "sys/hal/arch/amd64/include/fpu.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/fpu.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.6: struct savefpu as cells of words, its size asserted; the instructions and the routines are arch/amd64/fpu.rs's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::XstateHdr"
+native = []
+kind = "dropped"
+reason = "the header is words of the area: no code reads its members"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::Savefpu::zeroed"
+native = ["Savefpu::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::fpu_cleandata"
+native = ["sys/hal/arch/amd64/fpu.rs::with_cleandata"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::fpureset"
+native = ["sys/hal/arch/amd64/fpu.rs::fpureset"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::fninit"
+native = ["sys/hal/arch/amd64/fpu.rs::fpuinit", "sys/hal/arch/amd64/fpu.rs::fputrap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::fwait"
+native = ["sys/hal/arch/amd64/fpu.rs::fputrap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::fxsave"
+native = ["sys/hal/arch/amd64/fpu.rs::fxsave"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::ldmxcsr"
+native = ["sys/hal/arch/amd64/fpu.rs::fputrap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/fpu.rs::fldcw"
+native = ["sys/hal/arch/amd64/fpu.rs::fputrap"]
+kind = "merged"
+
+[[module]]
+rust = "sys/hal/arch/amd64/fpu.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/fpu.rs", "sys/arch/amd64/amd64/cpu.rs"]
+status = "redesigned"
+notes = "N10.4.6: fpuinit, the extended state's half of cpu_init (the save instruction chosen once, the area checked, the clean state), fputrap, fpu_kernel_enter and exit; AVX and the rest is N10.7.2's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/cpu.rs::cpu_init"
+native = ["sys/kernel/dev/amd64/cpu.rs::cpu_init", "cpu_init_xstate"]
+kind = "split"
 
 [[module]]
 rust = "sys/hal/arch/amd64/boot.rs"
@@ -1410,9 +1457,45 @@ reason = "always 0 for this KERNBASE, asserted at the end of the file; the C tes
 [[module]]
 rust = "sys/hal/arch/amd64/switch.rs"
 crate = "hal"
-lz = ["sys/arch/amd64/amd64/vm_machdep.rs"]
+lz = ["sys/arch/amd64/amd64/vm_machdep.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
-notes = "N10.4.1: the boot thread's u-area and pcb; the switch and a new thread's frames are gaps of N10.4.6; N10.4.3: with_curpcb over include/pcb.rs"
+notes = "N10.4.1: the boot thread's u-area and pcb; N10.4.3: with_curpcb over include/pcb.rs; N10.4.6: cpu_switchto, proc_trampoline, xrstor_kern, xrstor_user, fpusave and the idle waits in cpuswitch.S, cpu_fork's pcb and frames, an idle thread's restart, the tcb; the way back to user mode is N10.4.11's and stays in the frozen locore.S"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::cpu_fork"
+native = ["sys/kernel/proc/fork.rs::cpu_fork", "thread_setup", "build_frames"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::cpu_exit"
+native = []
+kind = "dropped"
+reason = "empty on both machines (vm_machdep.c:116): kernel::proc::exit's exit1 says so where the C calls it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::tcb_get"
+native = ["tcb_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::tcb_set"
+native = ["set_tcb"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::KV_PHYSWAIT"
+native = ["sys/kernel/vm/km.rs::KV_PHYSWAIT"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::vmapbuf"
+native = ["sys/kernel/vm/km.rs::PhysWindow::map"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/vm_machdep.rs::vunmapbuf"
+native = ["sys/kernel/vm/km.rs::PhysWindow::drop"]
+kind = "moved"
 
 [[module]]
 rust = "sys/hal/arch/amd64/syscall.rs"
@@ -1454,6 +1537,11 @@ notes = "N10.4.3: copyin, copyin32, copyout, copyinstr, copyoutstr, kcopy and co
 lz = "sys/arch/amd64/amd64/copy.rs::kcopy"
 native = ["kcopy_in", "kcopy_out", "copy_raw"]
 kind = "split"
+
+[[extra]]
+rust = "sys/kernel/selftest/fpu.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.6), not OpenBSD's: what each thread has in its floating point registers on amd64, over hal::cpu::qemu's fpu doors"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/gpr.rs"
