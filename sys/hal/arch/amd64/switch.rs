@@ -96,8 +96,6 @@
 //! - No retguard, and no retpoline to replace: the trampoline calls one function, by its name.
 //! - `ci_proc_pmap` is compared with the old thread's pmap (`DIAGNOSTIC`) before the switch, not
 //!   in it.
-//! - A thread that goes to user mode for the first time is a `panic(9)` ([`user_first_return`],
-//!   N10.4.11).
 //! - The page between the pcb and the stack of a u-area is the kernel's to take out
 //!   (`kernel::vm::glue`), which it does on no machine yet.
 
@@ -111,8 +109,10 @@ use super::include::_types::_STACKALIGNBYTES;
 use super::include::frame::{FRAMESIZE, Switchframe, Trapframe};
 use super::include::param::USPACE;
 use super::include::pcb::Pcb;
-use super::include::segments::{GUDATA_SEL, SEL_UPL, gsel};
+use super::include::proc::MDP_IRET;
+use super::msr::set_fsbase;
 use super::syscall::set_return;
+use super::vector::GSEL_UDATA;
 use crate::assert::hal_panic;
 use crate::cpu::thread::{MachineSlot, UserStart, with_current_slot};
 use crate::cpu::usertrap::UserExit;
@@ -133,6 +133,7 @@ struct BootUarea([AtomicU8; USPACE]);
 static PROC0_UAREA: BootUarea = BootUarea([const { AtomicU8::new(0) }; USPACE]);
 
 global_asm!(
+    include_str!("asm.S"),
     include_str!("cpuswitch.S"),
     CI_SELF = const CORE_THIS,
     CI_CURPROC = const CORE_CURPROC,
@@ -152,7 +153,7 @@ global_asm!(
     SONPROC = const SONPROC,
     CPUPF_USERSEGS = const CPUPF_USERSEGS,
     CPUPF_USERXSTATE = const CPUPF_USERXSTATE,
-    GSEL_UDATA = const gsel(GUDATA_SEL, SEL_UPL),
+    GSEL_UDATA = const GSEL_UDATA,
     PROC0_UAREA = sym PROC0_UAREA,
     XSAVE_WITH = sym XSAVE_WITH,
     XSAVE_MASK = sym XSAVE_MASK,
@@ -165,7 +166,6 @@ global_asm!(
     WITH_XSAVE = const With::Xsave as u32,
     WITH_XSAVEOPT = const With::Xsaveopt as u32,
     TRAMPOLINE_RUN = sym trampoline_run,
-    USER_FIRST_RETURN = sym user_first_return,
     options(att_syntax)
 );
 
@@ -279,9 +279,37 @@ pub(crate) fn set_tcb(slot: &MachineSlot, tcb: usize) {
 /// kernel, and resets the segment registers to their expected userspace value, as the switch does.
 fn reset_segs() {
     if curcpu().take_pflag(CPUPF_USERSEGS) {
-        let _masked = crate::cpu::intr_disable();
-        hal_clear_segs();
+        clear_segs();
     }
+}
+
+/// `hal_clear_segs`, with the interrupts put back as they were.
+pub(super) fn clear_segs() {
+    let _masked = crate::cpu::intr_disable();
+    hal_clear_segs();
+}
+
+/// `setregs`' part of the running thread's own: the clean extended state its user state now, `%fs`
+/// based at 0, and the way out by `iretq`, which alone gives a program every register.
+pub(super) fn set_exec_state() {
+    fpu::initialize_thread_xstate();
+    with_current_slot(|slot| {
+        if let Some(slot) = slot {
+            slot.md.md_flags.fetch_or(MDP_IRET, Ordering::Relaxed);
+            set_tcb(slot, 0);
+        }
+    });
+}
+
+/// The running thread's segments in this CPU: what `reset_segs` and the switch leave is right but for
+/// `%fs`'s base, the pcb's (`restore_fsbase`).
+pub(super) fn load_segs() {
+    with_curpcb(|pcb| {
+        if let Some(pcb) = pcb {
+            set_fsbase(pcb.pcb_fsbase.get() as usize);
+        }
+    });
+    curcpu().set_pflag(CPUPF_USERSEGS);
 }
 
 /// `TCB_INVALID(addr)`: the address must be canonical, in the lower half.
@@ -520,15 +548,9 @@ const _: () = {
 
 /// What `hal_proc_trampoline` calls with the switch frame's `sf_r12` and `sf_r13`: the
 /// machine-independent start (`hal::cpu::thread`'s trampoline, then the registered start). It
-/// returns only for a thread that goes to user mode, with the exit gate's token.
+/// returns only for a thread that goes to user mode, with the exit gate's token; the way out is
+/// `vector.S`'s.
 extern "C" fn trampoline_run(start: usize, arg: usize) -> UserExit {
     crate::cpu::thread::trampoline(start, arg)
-}
-
-/// The way out of a thread that has never been in user mode.
-extern "C" fn user_first_return() -> ! {
-    hal_panic(format_args!(
-        "amd64 gap N10.4.11: the first return to user mode"
-    ))
 }
 /* </CODE> */

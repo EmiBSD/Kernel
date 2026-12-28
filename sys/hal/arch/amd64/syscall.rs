@@ -95,7 +95,8 @@
 //!
 //! ## Redesign
 //! - LZ's `syscall()` read the frame's words by name, ran the table and wrote the result in one
-//!   function of `bsd`. The entry (`Xsyscall`) and what it hands here are N10.4.11's.
+//!   function of `bsd`. The entry (`Xsyscall`) is `vector.S`'s and what it hands here
+//!   `usertrap.rs`'s.
 
 use super::gpr::Gpr;
 use super::include::frame::Trapframe;

@@ -46,69 +46,67 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `sysarch(2)` for amd64 (TD3).
+//! What amd64 has of sysarch(2): `AMD64_IOPL`, the access of a program to every I/O port, for an X
+//! server that drives the display itself.
 //!
 //! Upstream: sys/arch/amd64/amd64/sys_machdep.c @ 3ce1f3f79392
+//! LZ: sys/arch/amd64/amd64/sys_machdep.rs@e8249449d905
 //!
-//! One operation, `AMD64_IOPL`: the superuser, at a security level of 0 or less, sets or
-//! clears the I/O privilege level of its own trap frame (`PSL_IOPL`), which lets X servers
-//! reach the VGA ports. Every other `op` is EINVAL; a pledged process is refused through
-//! `pledge_fail`. Reached from the system call table through `machine::sys_sysarch`.
+//! It is the superuser's, and only while `kern.securelevel` is 0 or less or `machdep.allowaperture`
+//! allows it (`option APERTURE`, as GENERIC has it). It holds for the thread that asks, until its next
+//! exec(2). The other half, what both machines have, is `kernel::proc::sysarch`'s.
+//!
+//! ## Redesign
+//! - The two answers are one test over their words ([`iopl_allowed`]); the program's flags are `hal`'s,
+//!   which sets or clears the level in the frame of the thread that asks and nothing else.
 //!
 //! ## Deviations
-//! - `option APERTURE` (`allowaperture`) is not configured, as in a kernel without it: the
-//!   `#else` branch, EPERM above security level 0.
+//! - `allowaperture` stays 0 until its variable is here (N10.4.14), as it starts.
 
 use core::sync::atomic::Ordering;
 
-use crate::arch::amd64::include::psl::PSL_IOPL;
-use crate::kern::kern_pledge::pledge_fail;
-use crate::kern::kern_prot::suser;
-use crate::kern::kern_sysctl::SECURELEVEL;
-use crate::machine::copy::copyin_obj;
-use crate::sys::errno::Errno;
-use crate::sys::proc::{PS_PLEDGE, Proc};
-use crate::sys::syscallargs::SysSysarchArgs;
-use crate::sys::systm::{SysArgs, sysargs};
-use crate::sys::types::Register;
+use hal::cpu::trap::set_iopl;
+use hal::user::UserPtr;
+use sysdefs::base::errno::Errno;
+use sysdefs::proc::amd64::{AMD64_IOPL, Amd64IoplArgs};
 
-/// `AMD64_IOPL` (`<machine/sysarch.h>`): set or clear the I/O privilege level.
-pub const AMD64_IOPL: i32 = 2;
+use crate::base::sysctl::SECURELEVEL;
+use crate::dev::amd64::mem::ALLOWAPERTURE;
+use crate::proc::{ProcGlue, Thread, suser};
 
-/// `amd64_iopl`: `struct amd64_iopl_args { int iopl; }` is read from `args`; nonzero sets
-/// `PSL_IOPL` in the caller's saved flags, zero clears it.
-fn amd64_iopl(p: &Proc, args: usize) -> Result<(), Errno> {
-    suser(p)?;
-
-    if SECURELEVEL.load(Ordering::Relaxed) > 0 {
-        return Err(Errno::EPERM);
-    }
-
-    let iopl: i32 = copyin_obj(args)?;
-
-    // SAFETY: the current thread's trap frame, which the system call entry recorded in
-    // `md_regs` (as `sys_sigreturn` uses it); this thread is the only one running on it.
-    let tf = unsafe { &mut *p.p_md.md_regs.get() };
-    if iopl != 0 {
-        tf.tf_rflags |= PSL_IOPL as i64;
-    } else {
-        tf.tf_rflags &= !(PSL_IOPL as i64);
-    }
-
-    Ok(())
+/// Whether the security of the running system leaves the ports to a superuser's program.
+const fn iopl_allowed(allowaperture: i32, securelevel: i32) -> bool {
+    allowaperture != 0 || securelevel <= 0
 }
 
-/// `sys_sysarch`: the machine-dependent operations of `sysarch(2)`.
-pub fn sys_sysarch(p: &Proc, v: &SysArgs, _retval: &mut [Register; 2]) -> Result<(), Errno> {
-    let uap: &SysSysarchArgs = sysargs(v);
-
-    if p.process().ps_flags.load(Ordering::Relaxed) & PS_PLEDGE != 0 {
-        return Err(pledge_fail(p, Errno::EINVAL, 0));
-    }
-
-    match uap.op.get() {
-        AMD64_IOPL => amd64_iopl(p, uap.parms.get() as usize),
+/// `sys_sysarch`'s `switch`: the operations amd64 has. The shared half has refused a pledged process
+/// already.
+pub fn sysarch<G: ProcGlue>(p: &Thread<G>, op: i32, parms: usize) -> Result<(), Errno> {
+    match op {
+        AMD64_IOPL => amd64_iopl(p, parms),
         _ => Err(Errno::EINVAL),
     }
 }
+
+/// `amd64_iopl(p, args)`: the I/O privilege level of the thread that asks, up for an `iopl` that is
+/// not 0, else down.
+fn amd64_iopl<G: ProcGlue>(p: &Thread<G>, args: usize) -> Result<(), Errno> {
+    suser(p)?;
+    if !iopl_allowed(
+        ALLOWAPERTURE.load(Ordering::Relaxed),
+        SECURELEVEL.load(Ordering::Relaxed),
+    ) {
+        return Err(Errno::EPERM);
+    }
+    let ua = UserPtr::<Amd64IoplArgs>::new(args).copyin()?;
+    set_iopl(ua.iopl != 0);
+    Ok(())
+}
+
+const _: () = {
+    // The C's `!allowaperture && securelevel > 0`.
+    assert!(iopl_allowed(0, -1) && iopl_allowed(0, 0));
+    assert!(!iopl_allowed(0, 1) && !iopl_allowed(0, 2));
+    assert!(iopl_allowed(1, 1) && iopl_allowed(2, 2));
+};
 /* </CODE> */

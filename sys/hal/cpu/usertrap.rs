@@ -47,6 +47,16 @@ use crate::arch::current::cpu as machine;
 #[derive(Debug)]
 pub struct UserExit(u64);
 
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+impl UserExit {
+    /// The token of an event that is left as it came (amd64's special stacks): no gate was passed,
+    /// and the way out of those looks at nothing the gate says. The machine's, for the one token
+    /// that proves such an event.
+    pub(crate) const fn as_arrived() -> Self {
+        Self(0)
+    }
+}
+
 /// An AST was pending: the gate cleared it and restored the interrupts; the caller handles
 /// it (`ast()`) and passes the gate again.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,8 +96,8 @@ impl ExitGate {
             })
         });
         if pending {
-            // Restore interrupts.
-            machine::intr_restore(saved);
+            // Restore interrupts, or let them in: the machine's `do_ast` says which.
+            machine::intr_for_ast(saved);
             Err(AstPending)
         } else {
             Ok(UserExit(saved))

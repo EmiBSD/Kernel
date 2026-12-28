@@ -50,10 +50,11 @@ pub mod qemu;
 // the others but the time stamp counter are arm64's hardware.
 
 // The time stamp counter, what the processor says of itself, its random numbers, its whole TLB,
-// its model specific registers, each by what it is touched for, its floating point registers and the
-// two ways it sleeps: amd64's.
+// its model specific registers, each by what it is touched for, its floating point registers, the
+// kernel's text made what it needs and the two ways it sleeps: amd64's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::{
+    codepatch,
     cpu::{idle_hlt, idle_mwait},
     cpufunc::{
         Rng, cpuid, hold_all_priorities, random, rdtsc, rdtsc_lfence, rdtscp, take_all_priorities,

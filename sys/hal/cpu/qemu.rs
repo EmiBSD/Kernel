@@ -47,7 +47,8 @@
 //! change. An image built without the feature holds neither.
 //!
 //! [`nmi_and_back`] and [`push_on_guard`] (feature `qemu`, amd64, N10.4.3) are the two traps that
-//! take a stack of their own, provoked: one that is served and one that ends the kernel. The four
+//! take a stack of their own, provoked: one that is served and one that ends the kernel.
+//! [`refuse_way_out`] (N10.4.11) has the processor refuse a way out to a program. The four
 //! `fpu_*` (N10.4.6) fill and read the floating point registers, which safe code cannot name.
 
 /// The outcome a test kernel reports through [`exit`].
@@ -228,6 +229,14 @@ pub fn nmi_and_back() -> bool {
 #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
 pub fn push_on_guard() -> ! {
     crate::arch::current::qemu::push_on_guard()
+}
+
+/// The running thread's first way out to a program that `execve` has just given it will be refused by
+/// the processor, in the kernel: the fault must reach the program as a trap of its own, with the
+/// program's `%gs` and the kernel's stack as every trap finds them. The trap says so on the console.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn refuse_way_out() {
+    crate::arch::current::qemu::refuse_way_out();
 }
 
 /// `seed`'s numbers in every floating point register of the running thread, whose they are from here

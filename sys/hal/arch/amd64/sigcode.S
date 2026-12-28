@@ -128,7 +128,7 @@ sigcodecall:
 	.globl	sigcoderet
 sigcoderet:
 	int3
-1:	/* JMP_RETPOLINE(rax), which nothing replaces yet (N10.4.11's code patcher) */
+1:	/* JMP_RETPOLINE(rax), which nothing replaces yet (N10.7.5) */
 	call	69f
 68:	pause
 	lfence

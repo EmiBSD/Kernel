@@ -140,6 +140,8 @@
 //!   user's control-flow enforcement, with the code patches, are N10.7.2's. `%xcr0` lets no program
 //!   use a state that is not saved.
 //! - A first state that the processor refuses is a `panic(9)`.
+//! - A new program's state has no user control-flow enforcement to turn on (`maybe_enable_user_cet`,
+//!   N10.7.6).
 //! - On a processor whose loads leave the x87 instruction pointer, data pointer and opcode as they
 //!   are, every load resets them first (`fninit`), so they are zero after it (OPENBSD_BUGS 1561). A
 //!   program there does not find its own again after a switch, as it does not on such a processor
@@ -409,10 +411,31 @@ pub fn save_area() -> (usize, &'static str) {
     (FPU_SAVE_LEN.load(Ordering::Relaxed), with)
 }
 
+/// `initialize_thread_xstate(p)`: the clean state is the running thread's user state from now on,
+/// in the CPU too.
+pub(super) fn initialize_thread_xstate() {
+    if XSAVE_WITH.load(Ordering::Relaxed) == With::Xsaves as u32 {
+        // It is saved from the CPU whole: nothing of the pcb's area is looked at before that.
+        fpureset();
+    } else {
+        // Reset FPU state in PCB
+        with_curpcb(|pcb| {
+            if let Some(pcb) = pcb {
+                with_cleandata(|clean| pcb.pcb_savefpu.copy_from(clean));
+            }
+        });
+        if curcpu().has_pflag(CPUPF_USERXSTATE) {
+            // state in CPU is obsolete; reset it
+            fpureset();
+        }
+    }
+    // The reset state _is_ the userspace state for this thread now
+    curcpu().set_pflag(CPUPF_USERXSTATE);
+}
+
 /// The running thread's state in the CPU, as the way back to user mode puts it there: whether it
 /// was not there yet. Nothing comes between the flag and the load: an interrupt neither switches the
 /// kernel's threads nor uses these registers ([`fpu_kernel_enter`] is for `IPL_NONE`).
-#[cfg(feature = "qemu")]
 pub(crate) fn restore_current() -> bool {
     let me = curcpu();
     if me.has_pflag(CPUPF_USERXSTATE) {

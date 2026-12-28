@@ -212,6 +212,10 @@ _makefs-arm64:
     @test -x target/userland/arm64/host/bin/makefs || \
         { echo "no arm64 makefs (target/userland/arm64/host/bin/makefs); run just userland first" >&2; exit 1; }
 
+_makefs-amd64:
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs || \
+        { echo "no amd64 makefs (target/userland/amd64/host/bin/makefs); run just userland first" >&2; exit 1; }
+
 # arm64 boots the shared efiboot image of the staged tree (`snapshot=on`: the session's writes
 # go when QEMU stops); type `boot` at efiboot's `boot> ` (boot(8)'s flags too: `boot -s`).
 run-arm64: _makefs-arm64 efiboot-images-arm64
@@ -241,9 +245,16 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'vio0 at virtio0: 1 queue, address 52:54:00:12:34:56' " + \
     "--expect 'virtio1 at pci0 dev 3 function 0 vendor 0x1af4 product 0x1001 rev 0x00' " + \
     "--expect 'vioblk0 at virtio1' --expect 'virtio0: msix per-VQ' --expect 'virtio1: msix per-VQ' " + \
-    "--expect 'cannot mount root: no root file system' --expect 'selftest: pmap reuse ok' " + \
+    "--expect 'root on rd0a swap on rd0b dump on rd0b' --expect 'selftest: pmap reuse ok' " + \
     "--expect 'selftest: clockintr on 1 cpus ok, uptime monotonic on each' " + \
-    "--expect 'panic: no init' --expect 'amd64 gap N10.4.14: boot(9), reset'"
+    "--expect 'init: hello from user mode' --expect 'init: argv and auxv ok' " + \
+    "--expect 'init: demand-zero bss ok' --expect 'init: ids and tcb ok' --expect 'init: fds ok' " + \
+    "--expect 'init: user copies ok' --expect 'init: registers ok' --expect 'init: floating point ok' " + \
+    "--expect 'init: traps ok' --expect 'init: i/o ports ok' " + \
+    "--expect 'amd64 gap N10.4.12' --expect 'amd64 gap N10.4.14: boot(9), reset'"
+# What the bring-up boots: the kernel that has a ramdisk, in which xtask puts the stand-in init, since the
+# root is not looked for on a disk yet (N10.4.10).
+bringup_image_amd64 := "--arch amd64 --kernel target/bsdrd/" + amd64 + "/debug/bsd --root init-rd"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. The panic
@@ -257,8 +268,12 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
     "--expect '    cc        =             90' --expect '    90        =             cc' " + \
     "--expect 'kernel: page fault trap, code=0' --expect 'Faulted in DDB; continuing...' " + \
     "--expect 'end trace frame: 0x0, count: -' --expect-fn init_x86_64"
-# amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image with the
-# stand-in init, on one CPU and on `{{smp}}`, plain and into the debugger (`boot -d`); once with a
+# amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image, and the
+# stand-in init runs from its ramdisk, on one CPU and on `{{smp}}`, plain and into the debugger
+# (`boot -d`), and on a processor with XSAVE. While init spins with every register at a known value,
+# the monitor sends an NMI, from which the debugger goes on (on one CPU: the firmware that holds the
+# others would take it too); and in a boot of its own the processor refuses the first `iretq` to init
+# in the kernel, which init must not notice (`selftest=iretq`). Then once with a
 # fault of the kernel's own (`selftest=trap`); and once with the traps that have a stack of their
 # own (`selftest=special`): an NMI, a fault that ddb survives on its stack, the way back, and a
 # double fault from a push into a guard page. Then the checks of threads: two that hand each other
@@ -273,35 +288,41 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
 # names the step that writes what is missing, and a panic's exit status (35). N10.5 gives the boot
 # back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
-smoke-amd64-bringup: efiboot-images-amd64
-    {{xtask}} smoke {{reject}} --smp 1 --arch amd64 --image init --status 35 {{bringup_amd64}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --status 35 {{bringup_amd64}}
-    {{xtask}} smoke {{reject}} --smp 1 --arch amd64 --image init --boot-flags -d --status 35 {{bringup_ddb_amd64}} {{bringup_amd64}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --boot-flags -d --status 35 {{bringup_ddb_amd64}} {{bringup_amd64}}
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest trap --status 35 \
+smoke-amd64-bringup: _makefs-amd64 build-bsdrd-amd64 build-init-amd64 efiboot-amd64
+    {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --status 35 {{bringup_amd64}}
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --status 35 {{bringup_amd64}}
+    {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --boot-flags -d --status 35 {{bringup_ddb_amd64}} {{bringup_amd64}}
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -d --status 35 {{bringup_ddb_amd64}} {{bringup_amd64}}
+    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --status 35 {{bringup_amd64}}
+    {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --status 35 \
+        --monitor-after "init: a second of interrupts" --monitor nmi --send-after "ddb{0}> " --send 'continue\n' \
+        --expect "NMI ... going to debugger" --expect "init: registers ok" --expect "init: x87 pointers clear" --expect "init: traps ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest iretq --status 35 \
+        --expect "selftest: a way out refused in the kernel is the program's trap 4 at 0x" --expect "init: registers ok" --expect "init: traps ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest trap --status 35 \
         --expect "fatal page fault in supervisor mode" --expect "trap type 6 code" --expect-fn trap_bad_access \
         --expect "panic: trap type 6, code=" --expect "Starting stack trace..." --expect "End of stack trace."
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest special --status 35 \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest special --status 35 \
         --send-after "ddb{0}> " --send 'w/q 0x1000 1\n' --send-after "ddb{0}> " --send 'continue\n' \
         --expect "NMI ... going to debugger" --expect "Faulted in DDB; continuing..." --expect "selftest: nmi and back ok" \
         --expect "fatal double fault in supervisor mode" --expect "panic: trap type 13, code=0"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest kthread \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest kthread \
         --expect "selftest: kthread ping-pong ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest taskq \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest taskq \
         --expect "selftest: taskq ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest fpu \
         --expect "selftest: trace of a thread that does not run:" --expect-fn trampoline --expect "end trace frame: 0x0, count: " \
         --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, fxsave of 512 bytes, x87 pointers reset before each load"
-    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
+    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest fpu \
         --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, xsaveopt of 576 bytes"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest intr \
         --expect "selftest: intr ok: one waited for the level, a higher one came in"
-    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
+    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest intr \
         --expect "selftest: intr ok: one waited for the level, a higher one came in"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci --nic e1000e \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest pci --nic e1000e \
         --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
         --expect "selftest: pci msix ok: one interrupt by msix"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest pci \
         --nic e1000e --nic-bridge --pci-bridges --reject "not configured by system firmware" \
         --expect "ppb0 at pci0 dev 2 function 0 vendor 0x1b36 product 0x000c rev 0x00: apic 0 int 22" \
         --expect "product 0x10d3 (class network subclass ethernet, rev 0x00) at pci1 dev 0 function 0 not configured" \
@@ -309,7 +330,7 @@ smoke-amd64-bringup: efiboot-images-amd64
         --expect "virtio2 at pci3 dev 1 function 0 vendor 0x1af4 product 0x1001 rev 0x00" --expect "virtio2: msix per-VQ" \
         --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
         --expect "selftest: pci msix ok: one interrupt by msix"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest clock --status 35 \
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest clock --status 35 \
         --expect "selftest: clock ok:"
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,

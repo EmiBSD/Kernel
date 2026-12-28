@@ -17,12 +17,13 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The machine itself, amd64: `machdep.c` ([`machdep`]) and boot(9) ([`boot`], which the shared
-//! code reaches as `base::boot`). Its devices are `kernel::dev::amd64`'s, its half of the
+//! The machine itself, amd64: `machdep.c` ([`machdep`]), boot(9) ([`boot`], which the shared
+//! code reaches as `base::boot`) and its operation of sysarch(2) ([`sysarch`]). Its devices are `kernel::dev::amd64`'s, its half of the
 //! debugger `kernel::ddb::amd64`'s.
 
 pub mod boot;
 pub mod machdep;
+pub mod sysarch;
 
 pub use machdep::init_x86_64 as machine_init;
 /* </CODE> */

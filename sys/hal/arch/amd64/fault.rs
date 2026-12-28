@@ -138,10 +138,9 @@ impl KernelException {
 impl fmt::Display for KernelException {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.name() {
-            Some(name) => write!(f, "fatal {name}")?,
-            None => write!(f, "unknown trap {}", self.0)?,
+            Some(name) => write!(f, "fatal {name}"),
+            None => write!(f, "unknown trap {}", self.0),
         }
-        f.write_str(" in supervisor mode")
     }
 }
 

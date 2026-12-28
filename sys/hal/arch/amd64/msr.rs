@@ -184,8 +184,10 @@
 //!   number, nor a value to write in one.
 //!
 //! ## Deviations
-//! - [`cpu_init_msrs`] does not write `MSR_LSTAR`, the address of the system calls' entry
-//!   (N10.4.11), and the page attributes (`patinit`) are N10.7.2's.
+//! - The page attributes (`patinit`) are N10.7.2's, and so is `wrfsbase` in the place of a write of
+//!   `MSR_FSBASE`; the system calls' entry on a processor with Meltdown (`Xsyscall_meltdown`) is
+//!   N10.7.3's.
+//! - [`cpu_init_msrs`] also leaves the segment registers as a program is to find them.
 //! - A register that the processor said it has and that it then refuses is a trap, fatal, as in the
 //!   C; `MSR_MISC_ENABLE` alone, which no answer of `cpuid` announces, is read with `rdmsr_safe`.
 //! - [`CycleCounter`] turns off the one counter it turned on, and leaves the others' fields as they
@@ -199,6 +201,10 @@ use super::include::psl::{PSL_AC, PSL_C, PSL_D, PSL_I, PSL_NT, PSL_T};
 use super::include::segments::{GCODE_SEL, GUDATA_SEL, SEL_KPL, SEL_UPL, gsel};
 #[allow(clippy::wildcard_imports, reason = "a header of constants")]
 use super::include::specialreg::*;
+use super::include::tcb::tcb_invalid;
+use super::switch::clear_segs;
+use super::vector::syscall_entry;
+use crate::assert::hal_panic;
 use crate::cpu::CpuCore;
 use crate::cpu::intr::x2apic_may_write;
 
@@ -298,18 +304,34 @@ fn rdmsr_x2apic(reg: X2apicReg) -> u32 {
     lo
 }
 
+/// An address of the lower half, which is canonical.
+#[derive(Clone, Copy)]
+struct UserBase(usize);
+
+impl UserBase {
+    /// `base`; a panic for one that `tcb_invalid` says no program may have.
+    fn new(base: usize) -> Self {
+        if tcb_invalid(base) {
+            hal_panic(format_args!("fsbase {base:#x} is no program's"));
+        }
+        Self(base)
+    }
+}
+
 /// Everything this kernel writes in a model specific register.
 enum Put {
     /// `%gs` names this CPU's core.
     GsBase(&'static CpuCore),
     /// The selectors that `syscall` and `sysret` load.
     Star,
+    /// Where `syscall` goes: `vector.S`'s entry, no other.
+    Lstar,
     /// No `syscall` from compatibility mode: address 0, which no program can reach the kernel by.
     NoCstar,
     /// The flags that `syscall` clears.
     Sfmask,
-    /// `%fs` based at 0: the kernel names nothing by it.
-    NoFsBase,
+    /// `%fs` based at a program's address, or at 0: the kernel names nothing by it.
+    FsBase(UserBase),
     /// The base that `swapgs` puts in `%gs` for a program: 0 until it has one.
     NoKernelGsBase,
     /// 0 where the microcode's revision comes: `cpuid` puts it there.
@@ -354,9 +376,10 @@ impl Put {
                 u64::from(gsel(GCODE_SEL, SEL_KPL)) << 32
                     | u64::from(gsel(GUDATA_SEL - 1, SEL_UPL)) << 48,
             ),
+            Self::Lstar => (MSR_LSTAR, syscall_entry()),
             Self::NoCstar => (MSR_CSTAR, 0),
             Self::Sfmask => (MSR_SFMASK, PSL_NT | PSL_T | PSL_I | PSL_C | PSL_D | PSL_AC),
-            Self::NoFsBase => (MSR_FSBASE, 0),
+            Self::FsBase(base) => (MSR_FSBASE, base.0 as u64),
             Self::NoKernelGsBase => (MSR_KERNELGSBASE, 0),
             Self::BiosSign => (MSR_BIOS_SIGN, 0),
             Self::FastStrings(had) => (MSR_MISC_ENABLE, had | MISC_ENABLE_FAST_STRINGS),
@@ -396,18 +419,19 @@ fn wrmsr(put: &Put) {
     // SAFETY: the instruction is ring 0's, where the kernel runs, and what it can do is what
     // `Put::value` lists, which nothing outside this file adds to. `GsBase` changes what a `%gs:`
     // access of this CPU names, and the only ones in the kernel are `super::cpu::current`'s and
-    // `vector.S`'s, which this value is for: `core` lives for ever, and its address is canonical, as
-    // every reference's is. No code of the kernel uses `%fs`, `syscall` or `swapgs` by the four
-    // others that name a place or a selector, and the selectors are the kernel's own table's. The
-    // rest change how fast, or how carefully, this processor does what it did: strings, `lfence`,
-    // its caches of decoded code, its divider, a counter that interrupts nobody (its interrupt bit
-    // is left as it was), its debug pins, how it halts, or what its clock counts from, which no
-    // address and no length is ever made of. The local APIC's are what its page's are, which any
-    // code of the kernel may write (`hal::dev::mmio`): they say which interrupts come and when, each
-    // by a vector whose entry is the kernel's from the start (`gdt.rs`'s table). The one that acts on
-    // another processor, the command register, is not written: `X2apicReg::to_write` makes every
-    // register of a `Put::X2apic`, and stops at that one. Memory accesses stay on their side: no
-    // `nomem`.
+    // `vector.S`'s, which this value is for: `core` lives for ever, and its address is canonical,
+    // as every reference's is. No code of the kernel names anything by `%fs`, whose base is
+    // canonical whoever it is of (`UserBase`), and what `swapgs` puts in `%gs` for a program is
+    // never the kernel's while Rust runs (`vector.S`). `syscall` goes to that file's entry, which
+    // is made for it, with the selectors of the kernel's own table. The rest change how fast, or
+    // how carefully, this processor does what it did: strings, `lfence`, its caches of decoded
+    // code, its divider, a counter that interrupts nobody (its interrupt bit is left as it was),
+    // its debug pins, how it halts, or what its clock counts from, which no address and no length
+    // is ever made of. The local APIC's are what its page's are, which any code of the kernel may
+    // write (`hal::dev::mmio`): they say which interrupts come and when, each by a vector whose
+    // entry is the kernel's from the start (`gdt.rs`'s table). The one that acts on another
+    // processor, the command register, is not written: `X2apicReg::to_write` makes every register
+    // of a `Put::X2apic`, and stops at that one. Memory accesses stay on their side: no `nomem`.
     unsafe {
         asm!(
             "wrmsr",
@@ -424,14 +448,22 @@ pub(super) fn set_gsbase(core: &'static CpuCore) {
     wrmsr(&Put::GsBase(core));
 }
 
-/// `cpu_init_msrs(ci)`: the registers of `syscall`, but the address it goes to, and the segments'
-/// bases. `%gs`'s is [`set_gsbase`]'s, which the CPU's record needed before this.
+/// `wrmsr(MSR_FSBASE, base)`: the running program's `%fs` base; a panic for one that no program may
+/// have.
+pub(super) fn set_fsbase(base: usize) {
+    wrmsr(&Put::FsBase(UserBase::new(base)));
+}
+
+/// `cpu_init_msrs(ci)`: the registers of `syscall` and the segments' bases, with the segment
+/// registers themselves. `%gs`'s base is [`set_gsbase`]'s, which the CPU's record needed before this.
 pub fn cpu_init_msrs() {
+    clear_segs();
     for put in [
         Put::Star,
+        Put::Lstar,
         Put::NoCstar,
         Put::Sfmask,
-        Put::NoFsBase,
+        Put::FsBase(UserBase(0)),
         Put::NoKernelGsBase,
     ] {
         wrmsr(&put);

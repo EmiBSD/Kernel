@@ -175,6 +175,12 @@ pub(crate) fn intr_restore(daif: u64) {
     unsafe { asm!("msr daif, {}", in(reg) daif, options(nostack, preserves_flags)) };
 }
 
+/// What an AST is handled under: the state that the exit gate found first (`do_ast`'s `x19`).
+#[inline]
+pub(crate) fn intr_for_ast(found: u64) {
+    intr_restore(found);
+}
+
 /// `intr_enable()`: unmasks IRQ and FIQ on this CPU (`msr daifclr, #3`,
 /// `enable_irq_daif`): the exception entry's, once the trap frame is saved (`trap.rs`,
 /// `syscall.rs`), and `hal::cpu::intr_enable`'s (the interrupt controllers in the kernel).

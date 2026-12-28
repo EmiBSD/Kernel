@@ -109,6 +109,8 @@ pub const SEFF0ECX_UMIP: u32 = 0x0000_0004;
 pub const SEFF0ECX_OSPKE: u32 = 0x0000_0010;
 /// `SEFF0EDX_IBT`: Indirect Branch Tracking.
 pub const SEFF0EDX_IBT: u32 = 0x0010_0000;
+/// `SEFF0EDX_IBRS`: IBRS / IBPB Speculation Control.
+pub const SEFF0EDX_IBRS: u32 = 0x0400_0000;
 /// `SEFF0EDX_ARCH_CAP`: has IA32_ARCH_CAPABILITIES MSR.
 pub const SEFF0EDX_ARCH_CAP: u32 = 0x2000_0000;
 
@@ -143,6 +145,10 @@ pub const CPUID_RDTSCP: u32 = 0x0800_0000;
 pub const CPUIDECX_TOPEXT: u32 = 0x0040_0000;
 /// `CPUIDEDX_ITSC`: Invariant TSC.
 pub const CPUIDEDX_ITSC: u32 = 1 << 8;
+/// `CPUIDEBX_IBPB`: Speculation Control IBPB (leaf 0x80000008).
+pub const CPUIDEBX_IBPB: u32 = 1 << 12;
+/// `CPUIDEBX_IBRS_ALWAYSON`: IBRS always on mode.
+pub const CPUIDEBX_IBRS_ALWAYSON: u32 = 1 << 16;
 /// `CPUID_AMD_SEV_CAP`.
 pub const CPUID_AMD_SEV_CAP: u32 = 0x8000_001f;
 
@@ -150,6 +156,14 @@ pub const CPUID_AMD_SEV_CAP: u32 = 0x8000_001f;
 pub const MSR_ARCH_CAPABILITIES: u32 = 0x10a;
 /// `ARCH_CAP_RDCL_NO`: Meltdown safe (`MSR_ARCH_CAPABILITIES`).
 pub const ARCH_CAP_RDCL_NO: u32 = 1 << 0;
+/// `ARCH_CAP_IBRS_ALL`: enhanced IBRS.
+pub const ARCH_CAP_IBRS_ALL: u32 = 1 << 1;
+/// `ARCH_CAP_MDS_NO`: microarch data-sampling.
+pub const ARCH_CAP_MDS_NO: u32 = 1 << 5;
+/// `ARCH_CAP_RFDS_NO`: RFDS safe.
+pub const ARCH_CAP_RFDS_NO: u32 = 1 << 27;
+/// `ARCH_CAP_RFDS_CLEAR`: use VERW for RFDS.
+pub const ARCH_CAP_RFDS_CLEAR: u32 = 1 << 28;
 /// `MISC_ENABLE_LIMIT_CPUID_MAXVAL`: `cpuid` answers no leaf over 3 (`MSR_MISC_ENABLE`).
 pub const MISC_ENABLE_LIMIT_CPUID_MAXVAL: u64 = 1 << 22;
 
@@ -269,14 +283,21 @@ mod tests {
             ("SEFF0ECX_UMIP", SEFF0ECX_UMIP),
             ("SEFF0ECX_OSPKE", SEFF0ECX_OSPKE),
             ("SEFF0EDX_IBT", SEFF0EDX_IBT),
+            ("SEFF0EDX_IBRS", SEFF0EDX_IBRS),
             ("SEFF0EDX_ARCH_CAP", SEFF0EDX_ARCH_CAP),
             ("CPUIDEAX_VERID", CPUIDEAX_VERID),
             ("CPUID_NXE", CPUID_NXE),
             ("CPUID_RDTSCP", CPUID_RDTSCP),
             ("CPUIDECX_TOPEXT", CPUIDECX_TOPEXT),
             ("CPUIDEDX_ITSC", CPUIDEDX_ITSC),
+            ("CPUIDEBX_IBPB", CPUIDEBX_IBPB),
+            ("CPUIDEBX_IBRS_ALWAYSON", CPUIDEBX_IBRS_ALWAYSON),
             ("MSR_ARCH_CAPABILITIES", MSR_ARCH_CAPABILITIES),
             ("ARCH_CAP_RDCL_NO", ARCH_CAP_RDCL_NO),
+            ("ARCH_CAP_IBRS_ALL", ARCH_CAP_IBRS_ALL),
+            ("ARCH_CAP_MDS_NO", ARCH_CAP_MDS_NO),
+            ("ARCH_CAP_RFDS_NO", ARCH_CAP_RFDS_NO),
+            ("ARCH_CAP_RFDS_CLEAR", ARCH_CAP_RFDS_CLEAR),
         ] {
             assert_eq!(
                 crate::reftest::int(&defs, name),

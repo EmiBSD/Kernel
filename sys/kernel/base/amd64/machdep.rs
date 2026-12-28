@@ -137,12 +137,10 @@
 //! ## Deviations
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it: `patinit`, which the
 //!   C calls before the console and which is said after it (N10.7.2); the bounce buffer of a crash
-//!   dump, taken from the memory under 4 GB when there is more (N10.4.10); where a system call
-//!   enters, `MSR_LSTAR` (N10.4.11).
+//!   dump, taken from the memory under 4 GB when there is more (N10.4.10).
 //! - [`cpu_startup`]'s microcode is N10.7.7's, its
 //!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
-//!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
-//!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
+//!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14).
 //! - `ddb_init` (the symbols that boot(8) loads) is not ported, as on arm64.
 //! - `early_pte_pages`, the three pages that the C keeps at `first_avail` for efifb's first mapping
 //!   of the screen, are not kept: they are free memory. The console on the firmware's screen, which
@@ -203,7 +201,6 @@ use sysdefs::dev::biosvar::{
     BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_EFIINFO, BOOTARG_MEMMAP, BiosBootduid,
     BiosDdb, BiosEfiinfo, BiosMemmap,
 };
-use sysdefs::proc::amd64::AMD64_IOPL;
 use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use crate::assert::kpanic;
@@ -270,15 +267,6 @@ pub const VM_MACHINE: VmMachine = VmMachine {
     },
 };
 
-/// `sys_sysarch`'s `switch` (`sys_machdep.c`): the operations amd64 has. The shared half has
-/// refused a pledged process already.
-pub fn sysarch(op: i32) -> Result<(), Errno> {
-    match op {
-        AMD64_IOPL => Err(unported!("amd64 gap N10.4.11: amd64_iopl")),
-        _ => Err(Errno::EINVAL),
-    }
-}
-
 /// `cpu_sysctl(name, namelen, ...)`: the machine-dependent variables, the names below
 /// `CTL_MACHDEP`. Called by `sysctl(2)`'s dispatcher under `sysctl_vslock`, which has checked
 /// that only the superuser gives a new value.
@@ -329,10 +317,8 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     printf(format_args!(
         "bsd: booted on {MACHINE} by boot(8) efiboot\n"
     ));
-    // The C's are before the console: said here, where they can be read. The second is what
-    // cpu_init_msrs does not write above.
+    // The C's is before the console: said here, where it can be read.
     let _ = unported!("amd64 gap N10.7.2: patinit");
-    let _ = unported!("amd64 gap N10.4.11: MSR_LSTAR, the system calls' entry");
 
     memory(&args);
 

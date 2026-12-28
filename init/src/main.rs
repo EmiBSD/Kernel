@@ -32,6 +32,11 @@
 //! exercises its descriptors 0, 1 and 2 (the console stand-in the kernel installs) through
 //! `dup`, `dup2`, `dup3`, `fcntl`, `ioctl`, `fstat`, `close`, `closefrom`,
 //! `getdtablecount` and `writev`.
+//! With the door of its machine it checks the kernel's copies from and to a program at their edges
+//! (the end of what is mapped, the end of the user half, the kernel's addresses), and on amd64, whose
+//! half is `amd64.rs`, what a program finds in its registers after a system call, a page fault, an
+//! interrupt and another process's turn, the signal for each thing that it may not do, and
+//! `sysarch(2)`'s I/O ports.
 //! With `kern_sig.c` it installs a `SIGUSR1` handler with `sigaction(2)`, sends itself
 //! the signal with `kill(2)` and checks that the handler ran and that `sigreturn(2)` brought
 //! it back; then it blocks the signal with `sigprocmask(2)`, sees it pending
@@ -83,9 +88,15 @@
 #![no_std]
 #![no_main]
 
+#[cfg(target_arch = "x86_64")]
+mod amd64;
+
 use core::arch::asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+#[cfg(target_arch = "x86_64")]
+use amd64::{syscall6, unpinned_getpid};
 
 /// The page size of both architectures.
 const PAGE_SIZE: usize = 4096;
@@ -105,6 +116,16 @@ static OPENBSD_IDENT: [u8; 24] = [
 
 /// `SYS_MAXSYSCALL`: one past the last system call number (`<sys/syscall.h>`).
 const SYS_MAXSYSCALL: usize = 331;
+
+/// Where the user half of the address space ends (`VM_MAXUSER_ADDRESS`), and an address of the kernel's.
+#[cfg(target_arch = "x86_64")]
+const VM_MAXUSER_ADDRESS: usize = 0x7f7f_ffff_c000;
+#[cfg(target_arch = "aarch64")]
+const VM_MAXUSER_ADDRESS: usize = 0x7f_ffff_8000;
+#[cfg(target_arch = "x86_64")]
+const KERNEL: usize = 0xffff_ffff_8100_0000;
+#[cfg(target_arch = "aarch64")]
+const KERNEL: usize = 0xffff_ff80_0020_0000;
 
 /// `SYS_exit`.
 const SYS_EXIT: usize = 1;
@@ -166,6 +187,10 @@ const SYS_FORK: usize = 2;
 const SYS_WAIT4: usize = 11;
 /// `SYS_getentropy`.
 const SYS_GETENTROPY: usize = 7;
+/// `SYS_mmap`.
+const SYS_MMAP: usize = 49;
+/// `SYS_munmap`.
+const SYS_MUNMAP: usize = 73;
 /// `SYS_acct`.
 const SYS_ACCT: usize = 51;
 /// `SYS_futex`.
@@ -263,8 +288,14 @@ const ENOTCONN: usize = 57;
 const EAFNOSUPPORT: usize = 47;
 /// `SIGABRT`.
 const SIGABRT: usize = 6;
-/// `FUTEX_WAKE`.
+/// `FUTEX_WAIT`, `FUTEX_WAKE`.
+const FUTEX_WAIT: usize = 1;
 const FUTEX_WAKE: usize = 2;
+/// `PROT_READ | PROT_WRITE`.
+const PROT_READ_WRITE: usize = 3;
+/// `MAP_PRIVATE | MAP_ANON`, `MAP_FIXED`.
+const MAP_PRIVATE_ANON: usize = 0x1002;
+const MAP_FIXED: usize = 0x10;
 /// `LOG_CONS` (`<sys/syslog.h>`).
 const LOG_CONS: usize = 0x02;
 /// `SOCK_STREAM`.
@@ -447,55 +478,14 @@ fn syscall3(number: usize, a: usize, b: usize, c: usize) -> (usize, bool) {
     syscall6(number, [a, b, c, 0, 0, 0])
 }
 
-/// A six-argument system call (`syscall`: the fourth argument in `r10`, as the kernel's
-/// `Xsyscall` reads it).
+/// A six-argument system call: `svc #0`, arguments in `x0`..`x5`, followed by the
+/// speculation barrier the kernel skips over (`svc_handler` adds 8 to the return address).
 ///
 /// This is the program's only system call instruction. The kernel's `pin_check` accepts a
 /// system call only from the site the executable's `PT_OPENBSD_SYSCALLS` table names for
 /// its number (libc's stubs each emit one `PINSYSCALL` entry); this function emits one entry
 /// per system call number, all naming this instruction, into `.openbsd.syscalls`, which
 /// `init.ld` puts in that segment. `inline(never)` keeps the instruction single.
-#[cfg(target_arch = "x86_64")]
-#[inline(never)]
-fn syscall6(number: usize, a: [usize; 6]) -> (usize, bool) {
-    let ret: usize;
-    let carry: u8;
-    // SAFETY: the `syscall` instruction with the OpenBSD register convention; the kernel
-    // owns everything that happens, and clobbers only rcx and r11 besides the outputs. The
-    // section directives only add data to `.openbsd.syscalls`.
-    unsafe {
-        asm!(
-            "2:",
-            "syscall",
-            ".pushsection .openbsd.syscalls,\"a\"",
-            ".set .Linit_pin_sysno, 1",
-            ".rept {nsys}",
-            ".long 2b",
-            ".long .Linit_pin_sysno",
-            ".set .Linit_pin_sysno, .Linit_pin_sysno + 1",
-            ".endr",
-            ".popsection",
-            "setc {carry}",
-            nsys = const SYS_MAXSYSCALL - 1,
-            carry = out(reg_byte) carry,
-            inlateout("rax") number => ret,
-            in("rdi") a[0],
-            in("rsi") a[1],
-            in("rdx") a[2],
-            in("r10") a[3],
-            in("r8") a[4],
-            in("r9") a[5],
-            out("rcx") _,
-            out("r11") _,
-            options(nostack)
-        );
-    }
-    (ret, carry != 0)
-}
-
-/// A six-argument system call: `svc #0`, arguments in `x0`..`x5`, followed by the
-/// speculation barrier the kernel skips over (`svc_handler` adds 8 to the return address).
-/// The only system call instruction, pinned for every number as on amd64.
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn syscall6(number: usize, a: [usize; 6]) -> (usize, bool) {
@@ -585,6 +575,55 @@ fn write(fd: usize, buf: &[u8]) -> Result<usize, usize> {
     }
 }
 
+/// What did not come out as it should, on a line of its own: `what`, then the values.
+fn say(what: &[u8], values: &[u64]) {
+    let _ = write(1, b"init: FAILED: ");
+    let _ = write(1, what);
+    for v in values {
+        let mut hex = *b" 0x0000000000000000";
+        for (i, digit) in hex[3..].iter_mut().enumerate() {
+            *digit = b"0123456789abcdef"[(v >> (60 - 4 * i)) as usize & 0xf];
+        }
+        let _ = write(1, &hex);
+    }
+    let _ = write(1, b"\n");
+}
+
+/// `pages` pages of zeros from `mmap(2)`, at `at` or, for 0, where the kernel likes.
+fn map(at: usize, pages: usize) -> Option<usize> {
+    let flags = MAP_PRIVATE_ANON | if at == 0 { 0 } else { MAP_FIXED };
+    let args = [at, pages * PAGE_SIZE, PROT_READ_WRITE, flags, usize::MAX, 0];
+    match syscall6(SYS_MMAP, args) {
+        (at, false) => Some(at),
+        _ => None,
+    }
+}
+
+/// `bytes` to the address `at`, which nothing of Rust's is at, by way of a pipe. At most what a pipe
+/// holds.
+fn poke(at: usize, bytes: &[u8]) -> bool {
+    through_a_pipe(bytes.as_ptr() as usize, at, bytes.len())
+}
+
+/// What is at the address `at`.
+fn peek<const N: usize>(at: usize) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    through_a_pipe(at, bytes.as_mut_ptr() as usize, N).then_some(bytes)
+}
+
+/// `len` bytes from one address to another: the kernel reads the ones and writes the others.
+fn through_a_pipe(from: usize, to: usize, len: usize) -> bool {
+    let mut p = [0i32; 2];
+    if syscall3(SYS_PIPE, p.as_mut_ptr() as usize, 0, 0) != (0, false) {
+        return false;
+    }
+    let [r, w] = p.map(|fd| fd as usize);
+    let mut ok = syscall3(SYS_WRITE, w, from, len) == (len, false);
+    ok = ok && syscall3(SYS_READ, r, to, len) == (len, false);
+    ok &= syscall3(SYS_CLOSE, r, 0, 0) == (0, false);
+    ok & (syscall3(SYS_CLOSE, w, 0, 0) == (0, false))
+}
+
 /// `exit(2)`: never returns; if it does, something is badly wrong and we spin.
 fn exit(status: usize) -> ! {
     let _ = syscall3(SYS_EXIT, status, 0, 0);
@@ -607,17 +646,8 @@ const AUX_ENTRY: usize = 9;
 const AUX_OPENBSD_TIMEKEEP: usize = 4000;
 
 // The entry point: the stack pointer `execve` left points at `argc`, then `argv`, `envp`
-// and the auxiliary vector (`copyargs`, `exec_elf_fixup`); pass it to `init_main`.
-#[cfg(target_arch = "x86_64")]
-core::arch::global_asm!(
-    ".globl _start",
-    "_start:",
-    "mov rdi, rsp",
-    "and rsp, -16",
-    "call {main}",
-    "ud2",
-    main = sym init_main,
-);
+// and the auxiliary vector (`copyargs`, `exec_elf_fixup`); pass it to `init_main` (amd64's is
+// in `amd64.rs`).
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".globl _start",
@@ -668,31 +698,12 @@ fn args_and_auxv(sp: *const usize) -> bool {
 }
 
 unsafe extern "C" {
-    /// The entry point above.
+    /// The entry point.
     fn _start();
 }
 
 /// `getpid(2)` from a call site of its own, which the `PT_OPENBSD_SYSCALLS` table does not
 /// name: `pin_check` must kill the caller with `SIGABRT`.
-#[cfg(target_arch = "x86_64")]
-#[inline(never)]
-fn unpinned_getpid() -> usize {
-    let ret: usize;
-    // SAFETY: the `syscall` instruction with the OpenBSD register convention; the kernel
-    // kills the process here (the site is not pinned), which is what the caller wants.
-    unsafe {
-        asm!(
-            "syscall",
-            inlateout("rax") SYS_GETPID => ret,
-            out("rcx") _,
-            out("r11") _,
-            options(nostack)
-        );
-    }
-    ret
-}
-
-/// `getpid(2)` from a call site of its own (see the amd64 version).
 #[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn unpinned_getpid() -> usize {
@@ -953,6 +964,20 @@ extern "C" fn init_main(sp: *const usize) -> ! {
     } else {
         status = 3;
     }
+    if !fds() {
+        status = 4;
+    }
+    if user_copies() {
+        if write(1, b"init: user copies ok\n").is_err() {
+            status = 1;
+        }
+    } else {
+        status = 21;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if !door() {
+        status = 22;
+    }
     if signals() {
         if write(1, b"init: signals ok\n").is_err() {
             status = 1;
@@ -980,9 +1005,6 @@ extern "C" fn init_main(sp: *const usize) -> ! {
         }
     } else {
         status = 23;
-    }
-    if !fds() {
-        status = 4;
     }
     if pipes() {
         if write(1, b"init: pipes ok\n").is_err() {
@@ -1070,6 +1092,94 @@ extern "C" fn init_main(sp: *const usize) -> ! {
         status = 12;
     }
     exit(status)
+}
+
+/// The kernel's door on amd64, a line for each part of it that is as it should.
+#[cfg(target_arch = "x86_64")]
+fn door() -> bool {
+    let mut ok = amd64::registers();
+    ok = ok && write(1, b"init: registers ok\n").is_ok();
+    let fpu = amd64::floating_point();
+    ok &= fpu && write(1, b"init: floating point ok\n").is_ok();
+    let traps = amd64::traps();
+    ok &= traps && write(1, b"init: traps ok\n").is_ok();
+    let ports = amd64::ports();
+    ok & (ports && write(1, b"init: i/o ports ok\n").is_ok())
+}
+
+/// The kernel's copies from and to a program (copy(9)), each by a system call that makes it with the
+/// address it is given: `copyin` by `nanosleep(2)`, `copyout` by `getentropy(2)`, `copyinstr` by
+/// `chdir(2)` and `copyin32` by `futex(2)`.
+///
+/// One that ends where the mapped memory does is made, and so is one that ends where the user half
+/// does. One that goes a byte or a word on is `EFAULT`. Into a page that is not there, what came
+/// before it is written. Over the end of the user half the two machines differ: amd64's copy writes
+/// nothing, arm64's writes what comes before that end. An address of the kernel's is `EFAULT`, one
+/// whose end wraps round, and one of a page that the program cannot write.
+fn user_copies() -> bool {
+    /// How much `getentropy(2)` is asked for here.
+    const ENTROPY: usize = 64;
+    /// Whether a `copyout` over the end of the user half writes what comes before that end.
+    const PART_AT_THE_TOP: bool = cfg!(target_arch = "aarch64");
+    /// `FUTEX_WAIT`'s answer when the word is not the one that it is given: it was read.
+    const READ: (usize, bool) = (EAGAIN, true);
+    const FAULT: (usize, bool) = (EFAULT, true);
+    const DONE: (usize, bool) = (0, false);
+
+    let Some(at) = map(0, 2) else { return false };
+    let hole = at + PAGE_SIZE;
+    let mut ok = syscall3(SYS_MUNMAP, hole, PAGE_SIZE, 0) == DONE;
+    // The last page of the user half: a stack that begins there keeps it, and is as good.
+    let _ = map(VM_MAXUSER_ADDRESS - PAGE_SIZE, 1);
+
+    let sleep = |ts: usize| syscall3(SYS_NANOSLEEP, ts, 0, 0);
+    let entropy = |to: usize| syscall3(SYS_GETENTROPY, to, ENTROPY, 0);
+    let chdir = |path: usize| syscall3(SYS_CHDIR, path, 0, 0);
+    let futex = |word: usize| syscall6(SYS_FUTEX, [word, FUTEX_WAIT, 1, 0, 0, 0]);
+    let mut check = |what: &[u8], got: (usize, bool), want: (usize, bool)| {
+        if got != want {
+            say(what, &[got.0 as u64, got.1.into(), want.0 as u64]);
+            ok = false;
+        }
+    };
+    for end in [hole, VM_MAXUSER_ADDRESS] {
+        check(b"copyin to the end", sleep(end - 16), DONE);
+        check(b"copyin over the end", sleep(end - 8), FAULT);
+        check(b"copyin past the end", sleep(end), FAULT);
+
+        check(b"copyin32 to the end", futex(end - 4), READ);
+        check(b"copyin32 past the end", futex(end), FAULT);
+        check(b"copyin32 of no word", futex(end - 6), FAULT);
+
+        check(b"copyout to the end", entropy(end - ENTROPY), DONE);
+        let before = peek::<32>(end - 32);
+        check(b"copyout over the end", entropy(end - 32), FAULT);
+        let changed = before != peek(end - 32);
+        check(
+            b"copyout's part",
+            (changed.into(), false),
+            ((end == hole || PART_AT_THE_TOP).into(), false),
+        );
+        check(b"copyout past the end", entropy(end), FAULT);
+
+        check(b"poke", (poke(end - 2, b"/\0").into(), false), (1, false));
+        check(b"copyinstr to the end", chdir(end - 2), DONE);
+        check(b"poke", (poke(end - 2, b"//").into(), false), (1, false));
+        check(b"copyinstr over the end", chdir(end - 2), FAULT);
+        check(b"copyinstr past the end", chdir(end), FAULT);
+    }
+    for at in [KERNEL, usize::MAX - 7] {
+        check(b"copyin of the kernel's", sleep(at), FAULT);
+        check(b"copyin32 of the kernel's", futex(at & !3), FAULT);
+        check(b"copyout to the kernel's", entropy(at), FAULT);
+        check(b"copyinstr of the kernel's", chdir(at), FAULT);
+    }
+    check(
+        b"copyout to its text",
+        entropy(user_copies as *const () as usize),
+        FAULT,
+    );
+    ok && syscall3(SYS_MUNMAP, at, PAGE_SIZE, 0) == DONE
 }
 
 /// The uptime clock never steps back: `CLOCK_UPTIME` read in a tight loop for about a

@@ -136,7 +136,7 @@ const HAL_ALLOWED: [&str; 23] = [
 /// the root implement `hal`'s hardware traits and cannot be written without them (the user's
 /// F1 of 2026-12-19, N7.14b). A closed table keyed by path: no other file gains a name, and
 /// N10 adds amd64's rows (its `lapic`, `ioapic`, cpu and mainbus) beside these.
-const MACHINE_ALLOWED: [(&str, &[&str]); 9] = [
+const MACHINE_ALLOWED: [(&str, &[&str]); 10] = [
     (
         "sys/kernel/dev/amd64/cpu.rs",
         &[
@@ -144,6 +144,7 @@ const MACHINE_ALLOWED: [(&str, &[&str]); 9] = [
             "cpu::MAXCPUS",
             "cpu::Rng",
             "cpu::attach",
+            "cpu::codepatch::no_cr3_switch",
             "cpu::cores",
             "cpu::cpu_number",
             "cpu::cpuid",
@@ -174,6 +175,10 @@ const MACHINE_ALLOWED: [(&str, &[&str]); 9] = [
     ),
     ("sys/kernel/dev/fdt/psci.rs", &["cpu::smccc"]),
     ("sys/kernel/dev/amd64/ioapic.rs", &["cpu::intr_disable"]),
+    (
+        "sys/kernel/dev/amd64/mainbus.rs",
+        &["cpu::codepatch::disable"],
+    ),
 ];
 
 /// The role traits a driver's file may implement, with the role's name (the roles of decision

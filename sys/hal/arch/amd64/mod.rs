@@ -24,6 +24,8 @@
 
 // The boot CPU's landing and what the loader left, `hal::boot`'s.
 pub(crate) mod boot;
+// The kernel's text, made what the processor needs while the machine starts.
+pub mod codepatch;
 // The user copies.
 pub(crate) mod copy;
 pub(crate) mod cpu;
@@ -59,7 +61,7 @@ pub mod syscall;
 // The clock interrupt's frame, `hal::cpu::clock`'s.
 pub(crate) mod timer;
 pub mod trap;
-// A trap from user mode, behind the token the entry stubs pass (decision 56): N10.4.11's.
+// A trap from user mode, behind the token the entry stubs pass (decision 56).
 pub mod usertrap;
 // The exceptions' entry points.
 mod vector;

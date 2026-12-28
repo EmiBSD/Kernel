@@ -89,7 +89,10 @@
 //!
 //! **The frame premise**, arm64's (`arch/arm64/trap.rs`): `p_md.md_regs` is null, or the frame
 //! that the running thread's last entry from user mode saved at the top of its own kernel stack,
-//! where it stays until the thread goes back.
+//! where it stays until the thread goes back. It is always at one place, `pcb_kstack` less a frame:
+//! `cpu_fork` names it before the thread runs, the switch tells the CPU, and the ways in of `vector.S`
+//! build it there. So nothing stores `md_regs` again at each trap, as the C does; `usertrap.rs` checks
+//! that the frame a trap brought is that one.
 //!
 //! **A trap from kernel mode** is one of two functions that only `vector.S` calls, with the frame
 //! its stub built and the `%cr2` it read before anything else could fault: [`kerntrap`] on the
@@ -126,7 +129,9 @@
 //!   they interrupt may be `printf(9)`. The debugger is asked first, unless this CPU's panics are as
 //!   deep as they may be (`crate::panic`).
 //! - The machine's other cases are where their instructions are: `verify_smap` and
-//!   `verify_pkru` N10.7. `setregs` and the traps from user mode are N10.4.11's.
+//!   `verify_pkru` N10.7. The traps from user mode are `usertrap.rs`'s and `kernel::trap`'s.
+//! - `setregs` leaves alone the seed that an exec draws for its process: amd64 has no key made of it.
+//!   Whether the program asked for no branch tracking is N10.7.6's.
 
 use core::arch::{asm, global_asm};
 use core::mem::offset_of;
@@ -142,15 +147,15 @@ use super::include::frame::{Intrframe, Trapframe};
 use super::include::i82489var::{LAPIC_IPI_VECTOR, LAPIC_TIMER_VECTOR};
 use super::include::param::USPACE;
 use super::include::pcb::Pcb;
-use super::include::psl::{PSL_I, PSL_T};
+use super::include::psl::{PSL_I, PSL_IOPL, PSL_T, PSL_USERSET};
 use super::include::pte::{PGEX_I, PGEX_P, PGEX_W};
 use super::include::segments::usermode;
 use super::include::trap::{T_BPTFLT, T_NMI, T_PAGEFLT, T_PROTFLT, T_TRCTRAP};
 use super::include::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use super::pio::inb;
 use super::start::BOOTSTACK_SIZE;
-use super::switch::with_curpcb;
-use super::vector::stub_vector;
+use super::switch::{set_exec_state, with_curpcb};
+use super::vector::{GSEL_UCODE, GSEL_UDATA, stub_vector};
 use crate::assert::hal_panic;
 use crate::cpu::thread::with_current_slot;
 use crate::cpu::trap::{
@@ -186,6 +191,13 @@ const DBF_EXCEPTION: u64 = 4;
 /// Whether a CPU has its running thread's frame borrowed ([`UserFrame::with`]).
 static USER_FRAME_BORROWED: [AtomicBool; MAXCPUS] = [const { AtomicBool::new(false) }; MAXCPUS];
 
+/// What a [`UserFrame`] is lent as: the frame of a trap or of an interrupt, the same words under two
+/// headers.
+trait FrameView {}
+
+impl FrameView for Trapframe {}
+impl FrameView for Intrframe {}
+
 /// The running thread's user frame (`p->p_md.md_regs`).
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -201,20 +213,40 @@ impl UserFrame {
         .map(Self)
     }
 
+    /// Whether it is the running thread's.
+    pub(super) fn is_current(self) -> bool {
+        Self::current().is_some_and(|current| current.0 == self.0)
+    }
+
+    /// Where it is.
+    pub(super) fn at(self) -> NonNull<Trapframe> {
+        self.0
+    }
+
     /// Runs `f` on the frame. A second borrow inside `f` panics.
     pub(crate) fn with<R>(self, f: impl FnOnce(&mut Trapframe) -> R) -> R {
+        self.lend(f)
+    }
+
+    /// The same, of an interrupt's.
+    pub(super) fn with_intr<R>(self, f: impl FnOnce(&mut Intrframe) -> R) -> R {
+        self.lend(f)
+    }
+
+    fn lend<F: FrameView, R>(self, f: impl FnOnce(&mut F) -> R) -> R {
         let borrowed = &USER_FRAME_BORROWED[cpu_number()];
         if borrowed.swap(true, Ordering::Relaxed) {
             hal_panic(format_args!("trap: the user frame is borrowed twice"));
         }
         compiler_fence(Ordering::Acquire);
         // SAFETY: the frame premise (the module's docs): the pointer is the running thread's
-        // `md_regs`, the frame its entry saved on its own kernel stack, whole (every word of a
-        // `Trapframe` is an integer) and alive while the thread is in the kernel, which it is
-        // while it runs this. Only this thread uses it, here, and the flag refuses a second
+        // `md_regs`, the frame its entry saved on its own kernel stack, whole and alive while the
+        // thread is in the kernel, which it is while it runs this. `F` is one of the two types above
+        // (the trait is this file's), both 22 words and every word an integer (`vector.rs` checks
+        // the sizes). Only this thread uses it, here, and the flag refuses a second
         // reference while this one is alive: an interrupt on this CPU that asked would panic. A
         // thread does not leave its CPU inside `f`, which is `hal`'s own and never sleeps.
-        let r = f(unsafe { &mut *self.0.as_ptr() });
+        let r = f(unsafe { &mut *self.0.as_ptr().cast::<F>() });
         compiler_fence(Ordering::Release);
         borrowed.store(false, Ordering::Relaxed);
         r
@@ -239,7 +271,7 @@ pub(crate) fn proc_regs() -> (usize, usize) {
 }
 
 /// `pgex2access(pgex)`: what the code that faulted wanted.
-fn pgex2access(pgex: u64) -> VmProt {
+pub(super) fn pgex2access(pgex: u64) -> VmProt {
     if pgex & PGEX_W != 0 {
         PROT_WRITE
     } else if pgex & PGEX_I != 0 {
@@ -451,7 +483,8 @@ fn x86_nmi() {
     );
 }
 
-/// `kerntrap`'s body: handler for exceptions, faults, and traps from supervisor mode.
+/// `kerntrap`'s body: handler for exceptions, faults, and traps from supervisor mode, and for what
+/// came by a special stack from a program.
 fn trap(frame: &mut Trapframe, cr2: u64) {
     // verify_smap(): with SMAP (N10.7).
     UVMEXP.traps.fetch_add(1, Ordering::Relaxed);
@@ -514,9 +547,17 @@ fn debugger(kind: i32, frame: &mut Trapframe) -> bool {
 
 /// `trap_print`: the fatal trap's description, before the panic. Each line whole, by the way of
 /// `fault()`, which takes no lock: the trap may be `printf(9)`'s own.
-fn trap_print(frame: &Trapframe, kind: i32, cr2: u64) {
+pub(super) fn trap_print(frame: &Trapframe, kind: i32, cr2: u64) {
     let regs = Sysregs::read();
-    crate::prf::fault(format_args!("{}", KernelException(kind as u32)));
+    let mode = if usermode(frame.tf_cs as u64) {
+        "user"
+    } else {
+        "supervisor"
+    };
+    crate::prf::fault(format_args!(
+        "{} in {mode} mode",
+        KernelException(kind as u32)
+    ));
     crate::prf::fault(format_args!(
         "trap type {kind} code {:x} rip {:x} cs {:x} rflags {:x} cr2 {cr2:x} cpl {:x} rsp {:x}",
         frame.tf_err,
@@ -573,6 +614,12 @@ fn spl_kept(level: i32) {
 /// returns. Which vector it came by is what its entry pushed, in the word where the level it
 /// interrupted (`if_ppl`) then goes.
 pub(super) extern "C" fn kernintr(frame: &mut Intrframe) {
+    intr(frame);
+    let _ = intr_disable();
+}
+
+/// An interrupt whose frame is `frame`, of the kernel's code or of a program's.
+pub(super) fn intr(frame: &mut Intrframe) {
     let vector = stub_vector(frame.if_ppl);
     frame.if_ppl = i64::from(curcpu().cpl());
     // `INTRSTUB` counts, the local APIC's own stubs do not.
@@ -580,26 +627,48 @@ pub(super) extern "C" fn kernintr(frame: &mut Intrframe) {
         UVMEXP.intrs.fetch_add(1, Ordering::Relaxed);
     }
     crate::cpu::intr::dispatch_irq(frame, vector);
-    let _ = intr_disable();
 }
 
-/// `kerntrap(frame)` on a special stack, from `vector.S`'s `alltraps_special`: the interrupted
+/// `kerntrap(frame)` on a special stack, from `vector.S`'s `alltraps_special`, and for a program from
+/// `usertrap.rs`'s [`SpecialTrap`](super::usertrap::SpecialTrap): the interrupted
 /// code may be anything, so nothing of it is relied on, and the interrupts stay masked, since the
 /// `iretq` of one would let the next NMI in. What the thread has armed is not this trap's.
 pub(super) extern "C" fn special_trap(frame: &mut Trapframe, cr2: u64) {
-    if usermode(frame.tf_cs as u64) {
-        // Every way to user mode is N10.4.11's too, so nothing comes here before.
-        hal_panic(format_args!(
-            "amd64 gap N10.4.11: a trap from user mode: type {} code {:x} rip {:x}",
-            frame.tf_trapno, frame.tf_err, frame.tf_rip
-        ));
-    }
     unarmed(|| trap(frame, cr2));
 }
 
-/// `setregs`.
-pub(crate) fn set_exec_regs(_pm: &Pmap, _sp: usize, _entry: usize, _btcfi: bool, _seed: &ExecSeed) {
-    hal_panic(format_args!("amd64 gap N10.4.11: setregs"))
+/// `setregs`: every register of the running thread as a new program finds it. The seed and `btcfi`
+/// are other machines' (the module's deviations).
+pub(crate) fn set_exec_regs(_pm: &Pmap, sp: usize, entry: usize, _btcfi: bool, _seed: &ExecSeed) {
+    set_exec_state();
+    let Some(frame) = UserFrame::current() else {
+        hal_panic(format_args!("setregs: the running thread has no frame"));
+    };
+    frame.with(|tf| {
+        *tf = Trapframe {
+            tf_rip: entry as i64,
+            tf_cs: GSEL_UCODE.into(),
+            tf_rflags: PSL_USERSET.cast_signed(),
+            tf_rsp: sp as i64,
+            tf_ss: GSEL_UDATA.into(),
+            ..Trapframe::default()
+        };
+    });
+}
+
+/// `amd64_iopl`'s end: `PSL_IOPL` set or cleared in the running thread's flags, no other bit of them
+/// touched. The kernel's `sysarch` asks who may (`kernel::base::amd64::sysarch`).
+pub fn set_iopl(up: bool) {
+    let Some(frame) = UserFrame::current() else {
+        hal_panic(format_args!("sysarch: the running thread has no frame"));
+    };
+    frame.with(|tf| {
+        if up {
+            tf.tf_rflags |= PSL_IOPL.cast_signed();
+        } else {
+            tf.tf_rflags &= !PSL_IOPL.cast_signed();
+        }
+    });
 }
 
 /// What the trampoline returns, in `%rax` and `%rdx`.

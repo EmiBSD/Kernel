@@ -39,13 +39,10 @@ pub mod ipi;
 #[cfg(feature = "multiprocessor")]
 pub mod ipifuncs;
 pub mod lapic;
-pub mod locore;
 pub mod machdep;
 pub mod mainbus;
 #[cfg(feature = "multiprocessor")]
 pub mod mptramp;
-pub mod sys_machdep;
-pub mod trap;
 pub mod tsc;
 pub mod vector;
 /* </CODE> */

@@ -44,6 +44,7 @@ use crate::dev::pci::ppb::PPB;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI;
 use crate::dev::pv::if_vio::VIO;
 use crate::dev::pv::vioblk::VIOBLK;
+use crate::dev::rd::rdattach;
 use crate::kern::Kern;
 
 /// `acpi_ca`, with the kernel's glue (docs/SCAFFOLDING.md, the glue generic).
@@ -166,8 +167,12 @@ static NAM2BLK: [Nam2blk; 6] = [
     },
 ];
 
-/// `pdevinit[]`: GENERIC's pseudo-devices.
-static PDEVINIT: [Pdevinit; 1] = [Pdevinit::new(b"nvram", nvramattach, 1)];
+/// `pdevinit[]`: GENERIC's pseudo-devices, and `rd 1`, which is the RAMDISK kernels': as arm64's,
+/// this kernel can boot its root from rd0a.
+static PDEVINIT: [Pdevinit; 2] = [
+    Pdevinit::new(b"nvram", nvramattach, 1),
+    Pdevinit::new(b"rd", rdattach, 1),
+];
 
 /// The tables `kernel::dev::autoconf` reads.
 pub static IOCONF: Ioconf = Ioconf {

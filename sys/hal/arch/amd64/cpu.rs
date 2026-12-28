@@ -91,8 +91,10 @@ pub(crate) fn current() -> Option<&'static CpuCore> {
     }
     let core: *const CpuCore;
     // SAFETY: `INSTALLED` is set, so this CPU's `%gs` base is the address of a `CpuCore` that
-    // lives for ever: the boot CPU's, by `set_current`, the only writer of the register, before
-    // it set the flag; a second CPU's, by its entry, before it runs Rust. The word at
+    // lives for ever: the boot CPU's, by `set_current`, the only one that gives the register a core,
+    // before it set the flag; a second CPU's, by its entry, before it runs Rust. While a program
+    // runs the register has the program's, and every way in of `vector.S` puts the core back before
+    // it calls Rust: `swapgs` where the CPU came from a program, a write where it cannot be told. The word at
     // `CORE_THIS` in it is that same address, which `set_current` stored first and nobody
     // changes, so the pointer is valid for a shared reference for ever.
     unsafe {
@@ -148,6 +150,13 @@ pub(crate) fn intr_masked() -> bool {
 #[inline]
 pub(crate) fn intr_restore(rflags: u64) {
     cpufunc::intr_restore(rflags);
+}
+
+/// What an AST is handled under: the interrupts on, whatever the exit gate found (`sti; call ast`),
+/// since a trap and an interrupt from user mode come here masked.
+#[inline]
+pub(crate) fn intr_for_ast(_found: u64) {
+    intr_enable();
 }
 
 /// `intr_enable()`.

@@ -55,8 +55,7 @@
 //!
 //! ## Deviations
 //! - Of the children, bios0, the boot CPU and the PCI buses attach. The others are each a visible gap where the C
-//!   has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), isa0 (N10.4.13); `replacemds` and `codepatch_disable` are
-//!   N10.7's.
+//!   has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), isa0 (N10.4.13).
 //! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
 //!   one line says it.
 //!
@@ -70,7 +69,7 @@ use core::sync::atomic::Ordering;
 use crate::base::prf::{Str, printf, unported};
 use crate::dev::acpi::acpi::ACPI_HASPCI;
 use crate::dev::amd64::acpipci::{acpipci_attach_busses, pci_found};
-use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present};
+use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present, replacemds};
 use crate::dev::amd64::ioapic::ApicArgs;
 use crate::dev::amd64::pci_machdep::{PCI, PCI_BUS_DMA_TAG, pci_init_extents};
 use crate::dev::autoconf::config_found;
@@ -148,13 +147,13 @@ fn mainbus_attach(dev: &DevRef) {
     let _ = unported!("amd64 gap N10.6.13: ipmi0 at mainbus0");
     cpu_attach_primary(dev);
     // All CPUs are attached, handle MDS
-    let _ = unported!("amd64 gap N10.7: replacemds");
+    replacemds();
     let _ = unported!("setperf_setup, mp_setperf_init and pvbus0 at mainbus0");
     pci_attach(dev);
     let _ = unported!("amd64 gap N10.4.13: isa0 at mainbus0");
     let _ = unported!("vmm0 at mainbus0");
     let _ = unported!("amd64 gap N10.6.2: efifb0 at mainbus0");
-    let _ = unported!("amd64 gap N10.7: codepatch_disable");
+    hal::cpu::codepatch::disable();
 }
 
 /// `config_found(self, &mba, mainbus_print)`.
