@@ -133,3 +133,4 @@ metadata:
 - (N10.4.7) On amd64 the test of the pending word and the write of the level are one window with the CPU masked; an interrupt between them would mark itself and wait for the next `splx`.
 - (N10.4.9) QEMU's q35 gives the MCFG's window at 0xe0000000 for 256 buses: map a bus at a time at its first use, or 256 MB of the kernel's space go.
 - (N10.4.9) A firmware table that names memory (MCFG, a BAR, an MSI-X table) is believed after three questions: does it wrap, is it in the physical addresses the processor has, is any page of it the kernel's (`firmware_range` over `amd64_pa_used`).
+- (N10.4.9) QEMU's e1000e (82574L) sends an MSI-X vector once more when its EITR pause ends, with ICR and IMS at 0: a check that counts interrupts writes the longest pause (0xffff, 16.8 ms) and waits 20 ms before each. Its ICR is cleared by a read once the cause is in IMS, with MSI-X too: a trace that reads it changes what it measures.
