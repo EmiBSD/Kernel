@@ -67,7 +67,7 @@
 //! `pv_mtx`, drops it, takes `pm_mtx`, re-takes `pv_mtx` and re-checks; `pmap_asid_mtx`
 //! (`IPL_HIGH`) is taken on
 //! the context switch's path (`Backend::load`). There is no TLB shootdown IPI: every
-//! invalidation is the inner-shareable broadcast `tlbi`, so arm64 registers no `TlbCpus`.
+//! invalidation is the inner-shareable broadcast `tlbi`.
 //!
 //! ## Deviations
 //! - OpenBSD arm64 has no direct map and no `PMAP_STEAL_MEMORY`: boot allocations go through

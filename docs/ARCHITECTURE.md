@@ -190,7 +190,7 @@ write guard sleeps with `rwsleep` and runs a closure unlocked), `hal::sync::perc
 `hal::bridges`, a registry of safe traits the kernel fills at boot (`kernel::base::init`,
 before `main`) and checked on every answer
 (`sys/hal/mem/trust.rs`). At the N3 close, 21: `IntrLevel`, `CpuId`, `Sleep`, `UserCopy`,
-`ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus`, `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
+`ModulePlatform` (the boot entry; gone with the module at the N5 close, decision 47), `TlbCpus` (paid at N10.4.15), `KernelLock`, `SysInfo`, `VmProc`, `VmSysctl` and
 pipe's `PipeGlue`, `UioMove`, `PipeFiles` (paid by N4); `BufCacheStats`, `VnodeOps` (N5);
 `NetLock` (N6); `Console`, `Random` (N7); `PoolBackend`, `Malloc`, `Printf` (N9; `PoolBackend` paid at N9.2, `Malloc` at N9.3, `Printf` by N9.11). N3 paid
 `PageMemory`, `PhysPages`'s row, `KmMaps`, `KmPages` and `FaultMap` with the kernel modules that
@@ -1271,10 +1271,19 @@ The kernel ELF boots from efiboot, since N10.4.1 as far as its first line.
   their own each. Every such stack, and the boot stack, has an unmapped page under it from
   `pmap_bootstrap` on. ddb writes the kernel's text through one page that names its frame
   (`pmap::write_text`): no page is ever writable and executable.
-- Processors (LZ's, in `sys/frozen/` until N10.4.15): the MADT's enabled LAPIC entries
-  (`cpu.rs` `mp_madt_cpus`, standing for acpimadt0, which is not ported) and the C's start:
-  `map_tramps` copies `mptramp.S` to `MP_TRAMPOLINE`, `pmap_prealloc_lowmem_ptps` maps the
-  low 2 MB in the kernel pmap, `mp_cpu_start` sends INIT and two STARTUP IPIs.
+- Processors (N10.4.15): acpimadt(4) attaches one cpu(4) for each enabled entry of the MADT, and
+  that of another processor starts it (`hal::cpu::start`, `sys/hal/arch/amd64/mptramp.rs`). Of the
+  memory below 640 KB that the firmware calls free, `init_x86_64` keeps five pages: the page
+  tables of the first 2 MB (`pmap_prealloc_lowmem_ptps`), and two that are mapped only while a
+  processor starts, `mptramp.S`'s code, to be run, and the words it reads, to be written. INIT and
+  two STARTUPs send it there; it goes through protected mode to the kernel's page table, with
+  `%gs` and a stack of its own, and lands in `ap_landing`, which loads its own descriptor tables.
+  The two pages are then unmapped and zeroed. It says what it is, waits, and at the end of
+  autoconfiguration is let into the scheduler (`cpu_boot_secondary_processors`).
+- A processor is interrupted by another through one door, `hal::cpu::ipi`: the commands that there
+  are, a list. One that is online (`ipi::online`) answers every one; it says so and then forgets
+  its whole TLB, and a shootdown writes the page table and then asks who is online, so nobody
+  keeps an old entry.
 - Known limits: no Meltdown/SEV probe (`pg_g_kern` 0), the direct map
   stops at 4 GB (pmap_bootstrap's extension is not ported; more memory is reported and left
   out), `dkcsum.c` is not ported (the root is found by the DUID, not by `bootdev`).

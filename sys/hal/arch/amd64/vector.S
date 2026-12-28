@@ -649,6 +649,96 @@ intr_user:
 	.size	intr_user, . - intr_user
 
 /*
+ * The entries of a TLB shootdown (pmap/tlb.rs). Each forgets what it is asked to and says so to the CPU
+ * that asks, the last one of all with the lock. They may come at any instruction that has the
+ * interrupts on, of the kernel or of a program, at any level: so they touch no %gs, which may be a
+ * program's, call nothing, and take no lock. They read nothing that a program chooses.
+ *
+ * On a processor with Meltdown (N10.7.3) they run on the page table that they interrupt: the words below,
+ * the local APIC's page and this code are to be in a program's too, as the C has them.
+ */
+
+/* ioapic_asm_ack: the end of the interrupt, by the page's register or by the x2APIC's. */
+.macro	FAST_EOI
+	movq	{APIC_EOI}(%rip),%rax
+	testq	%rax,%rax
+	je	7f
+	movl	$0,(%rax)
+	jmp	8f
+7:	movl	${MSR_X2APIC_EOI},%ecx
+	xorl	%eax,%eax
+	xorl	%edx,%edx
+	wrmsr
+8:
+.endm
+
+IDTVEC	Xipi_invltlb
+Xipi_invltlb:
+	endbr64
+	pushq	%rax
+	pushq	%rcx
+	pushq	%rdx
+	FAST_EOI
+	movq	%cr3,%rax
+	movq	%rax,%cr3
+	jmp	ipi_shot
+	.size	Xipi_invltlb, . - Xipi_invltlb
+
+/* invalidate a single page, no PCIDs version */
+IDTVEC	Xipi_invlpg
+Xipi_invlpg:
+	endbr64
+	pushq	%rax
+	pushq	%rcx
+	pushq	%rdx
+	FAST_EOI
+	movq	{TLB_SHOOT_ADDR1}(%rip),%rax
+	invlpg	(%rax)
+	jmp	ipi_shot
+	.size	Xipi_invlpg, . - Xipi_invlpg
+
+/* invalidate a range of pages, no PCIDs version */
+IDTVEC	Xipi_invlrange
+Xipi_invlrange:
+	endbr64
+	pushq	%rax
+	pushq	%rcx
+	pushq	%rdx
+	FAST_EOI
+	movq	{TLB_SHOOT_ADDR1}(%rip),%rax
+	movq	{TLB_SHOOT_ADDR2}(%rip),%rdx
+1:	invlpg	(%rax)
+	addq	${NBPG},%rax
+	cmpq	%rdx,%rax
+	jb	1b
+	.size	Xipi_invlrange, . - Xipi_invlrange
+
+	/* The shooter's own number is read before its count falls: with the last one it is another's. */
+	.type	ipi_shot,@function
+ipi_shot:
+	movl	{TLB_SHOOT_CPU}(%rip),%eax
+	leaq	{TLB_SHOOT_COUNTS}(%rip),%rcx
+	lock
+	decl	(%rcx,%rax,4)		/* decrement outstanding shoots */
+	jnz	9f
+	movl	$0,{TLB_SHOOT_LOCK}(%rip)	/* release lock for next shooter */
+9:	popq	%rdx
+	popq	%rcx
+	popq	%rax
+	iretq
+	.size	ipi_shot, . - ipi_shot
+
+/* Where each of them is, for the interrupt table. */
+	.pushsection .rodata,"a",@progbits
+	.balign	8
+	.globl	hal_tlb_stubs
+	.type	hal_tlb_stubs,@object
+hal_tlb_stubs:
+	.quad	Xipi_invltlb, Xipi_invlpg, Xipi_invlrange
+	.size	hal_tlb_stubs, . - hal_tlb_stubs
+	.popsection
+
+/*
  * From supervisor mode, as alltraps_kern: masked again when the call returns, up to the iretq, which
  * gives back what the interrupted code had.
  */

@@ -104,7 +104,7 @@
 //! LZ: sys/arch/arm64/arm64/locore.rs@3c62ede68802
 //!
 //! Every TLB invalidation is the inner-shareable broadcast (`tlbi ...is`): arm64 sends no IPI
-//! for a shootdown, so the pmap registers no `TlbCpus` bridge. The barriers are the C's: a
+//! for a shootdown. The barriers are the C's: a
 //! `dsb ishst` so the table writes reach the walkers first, the `tlbi`, a `dsb ish` so every
 //! CPU has done it, an `isb`.
 //!

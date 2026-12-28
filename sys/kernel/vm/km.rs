@@ -1825,7 +1825,8 @@ pub fn clear_boot_seeds() {
 }
 
 /// `pmap_prealloc_lowmem_ptps`: the page tables of the first 2 MB, in the three free pages from
-/// `pages` on, below 640 KB; the other processors start through them (`mptramp.S`). The boot's
+/// `pages` on, below 640 KB, and the two after them where the other processors start (`mptramp.S`),
+/// which go through those tables. The boot's
 /// one caller, amd64's `init_x86_64`, gives nobody else those pages.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub fn prealloc_lowmem_ptps(pages: Paddr) {

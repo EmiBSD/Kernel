@@ -328,6 +328,12 @@ native = ["sys/hal/arch/amd64/pmap/tlb.rs::shoot_send"]
 kind = "renamed"
 
 [[module.fn]]
+lz = "sys/arch/amd64/amd64/pmap.rs::pmap_tlb_shootfail"
+native = []
+kind = "dropped"
+reason = "a command to a processor that is online cannot fail to be sent (hal::cpu::ipi::send): nobody is counted as done in its place"
+
+[[module.fn]]
 lz = "sys/arch/amd64/amd64/pmap.rs::pmap_free_pvs"
 native = ["free_pvs"]
 kind = "renamed"
@@ -505,7 +511,7 @@ rust = "sys/hal/arch/amd64/pmap/tlb.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs", "sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N3.1 commit 4: the MULTIPROCESSOR shootdown (TLB_SHOOT_* of the C's shapes, vector.S's symbols; the CPU list and IPIs through the TlbCpus bridge, N4) and the MMU's instructions as private asm! (split from cpufunc.rs, which keeps them for its other users until N4); PCID off"
+notes = "N3.1 commit 4: the MULTIPROCESSOR shootdown (TLB_SHOOT_* of the C's shapes, vector.S's symbols; the CPU list and the IPIs are hal::cpu::ipi's since N10.4.15, which paid the TlbCpus bridge) and the MMU's instructions as private asm! (split from cpufunc.rs, which keeps them for its other users until N4); PCID off"
 
 # The seven cpufunc rows are copies, not moves: cpufunc.rs keeps the items for its other
 # users until N4; `split` is the kind lz check accepts for an item whose code also lives on.
@@ -1172,7 +1178,7 @@ rust = "sys/hal/arch/amd64/gdt.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/gdt.rs", "sys/arch/amd64/include/cpu_full.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/amd64/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's; N10.4.7: the interrupts' gates, one for each vector that is no exception's"
+notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; N10.4.15: each other CPU's own, in the first pages of the memory it starts with, written by the CPU that starts it and loaded by itself; N10.4.7: the interrupts' gates, one for each vector that is no exception's"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/gdt.rs::gdt_init_cpu"
@@ -1221,7 +1227,22 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/vector.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); N10.4.11: the ways in from a program (Xsyscall, the user arms of alltraps, of the special stacks and of the interrupts), each one call of the image's symbol, and the two ways out (sysretq, iretq with Xtrap0d's recovery), the macros both files need in asm.S; the stubs of the IPIs and of the TLB shootdown stay frozen until N10.4.15; N10.4.7: the interrupts' stubs, one for each vector, whose one way in is trap.rs's; what they decided (the level, what waits, the acknowledgement) is sys/kernel/dev/amd64/intr.rs's"
+notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); N10.4.11: the ways in from a program (Xsyscall, the user arms of alltraps, of the special stacks and of the interrupts), each one call of the image's symbol, and the two ways out (sysretq, iretq with Xtrap0d's recovery), the macros both files need in asm.S; N10.4.15: the three entries of a TLB shootdown, whole in assembly; N10.4.7: the interrupts' stubs, one for each vector, whose one way in is trap.rs's; what they decided (the level, what waits, the acknowledgement) is sys/kernel/dev/amd64/intr.rs's"
+
+[[module]]
+rust = "sys/hal/cpu/ipi.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/ipi.rs", "sys/arch/amd64/amd64/lapic.rs", "sys/arch/amd64/include/i82489reg.rs"]
+status = "redesigned"
+notes = "N10.4.15: the local APIC's command register behind a closed list of commands, the reasons that wait for each processor (ci_ipis), who is online; what a processor does with a reason is sys/kernel/dev/amd64/ipi.rs's"
+
+[[module]]
+rust = "sys/hal/arch/amd64/mptramp.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/mptramp.rs"]
+status = "redesigned"
+license = "none"
+notes = "N10.4.15: the start of another processor: mptramp.S's page and its words as one structure, mapped and filled for one start and zeroed after it, the commands, the landing on the kernel's page table (cpu_spinup_finish)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/pcb.rs"

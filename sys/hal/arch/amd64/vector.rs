@@ -53,7 +53,8 @@
 //! which the CPU aligned, with its `%gs`, the direction flag clear and the interrupts masked, by
 //! an entry of its vector's own ([`intr_stub`]); nothing else tells it which vector that was. It
 //! comes back masked and the `iretq` gives the interrupted code its flags. The spurious interrupt's
-//! entry only returns.
+//! entry only returns. The three of a TLB shootdown do it all themselves, in assembly, on the
+//! interrupted stack: they need no `%gs`, so they do not ask where they come from.
 //!
 //! ## Deviations
 //! - The special path restores every register from its own member of the frame, and `%cr2` too
@@ -94,7 +95,9 @@ use super::include::codepatch::{
     CPTAG_CLAC, CPTAG_FENCE_NO_SAFE_SMAP, CPTAG_FENCE_SWAPGS_MIS_TAKEN, CPTAG_MELTDOWN_NOP,
 };
 use super::include::frame::{FRAMESIZE, Intrframe, IretqFrame, Trapframe};
-use super::include::i82489var::LAPIC_SPURIOUS_VECTOR;
+use super::include::i82489var::{
+    LAPIC_IPI_INVLPG, LAPIC_IPI_INVLRANGE, LAPIC_IPI_INVLTLB, LAPIC_SPURIOUS_VECTOR,
+};
 use super::include::proc::{MDP_IRET, Mdproc};
 use super::include::psl::PSL_I;
 use super::include::segments::{
@@ -107,14 +110,20 @@ use super::include::trap::{
     T_TRCTRAP, T_TSSFLT, T_VE, T_XMM,
 };
 use super::include::vmparam::VM_MAXUSER_ADDRESS;
+use super::msr::MSR_X2APIC_EOI;
+use super::pmap::{
+    TLB_SHOOT_ADDR1, TLB_SHOOT_ADDR2, TLB_SHOOT_COUNTS, TLB_SHOOT_CPU, TLB_SHOOT_LOCK,
+};
 use super::trap::{kernintr, kerntrap, special_trap};
 use super::usertrap::{UserVector, exit_wrong, user_state};
 use crate::cpu::intr::IPL_NONE;
+use crate::cpu::ipi::APIC_EOI;
 use crate::cpu::thread::MachineSlot;
 use crate::cpu::{
     CORE_CPL, CORE_CURPROC, CORE_INTR_RSP, CORE_KERN_CR3, CORE_KERN_RSP, CORE_PFLAGS, CORE_SCRATCH,
     CORE_USER_CR3, CPUPF_USERSEGS, CPUPF_USERXSTATE,
 };
+use sysdefs::base::param::PAGE_SIZE;
 
 /// The vectors after the exceptions'.
 const INTR_VECTORS: usize = NIDT - NRSVIDT;
@@ -122,6 +131,8 @@ const INTR_VECTORS: usize = NIDT - NRSVIDT;
 const INTR_STUB: usize = 16;
 /// The exceptions' vector 15, whose entry is the spurious interrupt's.
 const VEC_SPURIOUS: usize = 15;
+/// The vectors of a TLB shootdown.
+const TLB_VECTORS: [i32; 3] = [LAPIC_IPI_INVLTLB, LAPIC_IPI_INVLPG, LAPIC_IPI_INVLRANGE];
 /// The code segment that a program runs with.
 pub(super) const GSEL_UCODE: u16 = gsel(GUCODE_SEL, SEL_UPL);
 /// Its data and stack segment.
@@ -211,6 +222,14 @@ global_asm!(
     INTR_VECTORS = const INTR_VECTORS,
     INTR_STUB = const INTR_STUB,
     KERNINTR = sym kernintr,
+    APIC_EOI = sym APIC_EOI,
+    MSR_X2APIC_EOI = const MSR_X2APIC_EOI,
+    NBPG = const PAGE_SIZE,
+    TLB_SHOOT_LOCK = sym TLB_SHOOT_LOCK,
+    TLB_SHOOT_CPU = sym TLB_SHOOT_CPU,
+    TLB_SHOOT_COUNTS = sym TLB_SHOOT_COUNTS,
+    TLB_SHOOT_ADDR1 = sym TLB_SHOOT_ADDR1,
+    TLB_SHOOT_ADDR2 = sym TLB_SHOOT_ADDR2,
     USER_SYSCALL = const UserVector::Syscall as u64,
     USER_TRAP = const UserVector::Trap as u64,
     USER_INTR = const UserVector::Intr as u64,
@@ -226,13 +245,16 @@ global_asm!(
 // 8-byte aligned (`.balign`), each the address of a stub, that the linker writes and nobody
 // changes. Any word is a `u64`, so the static is what it says and a safe read of it is sound.
 // `hal_intr_stubs` is the interrupts' entries: `INTR_VECTORS` of `INTR_STUB` bytes in the kernel's
-// text, which is mapped to be read and never written; any byte is a `u8`. `hal_syscall` is declared
+// text, which is mapped to be read and never written; any byte is a `u8`. `hal_tlb_stubs` is as the
+// first, of `TLB_VECTORS`' entries. `hal_syscall` is declared
 // for its address and never called: the processor alone goes there.
 unsafe extern "C" {
     /// `Xexceptions[]`: the entry point of each exception's vector.
     safe static hal_exceptions: [u64; NRSVIDT];
     /// The entries of the vectors from 32 on.
     safe static hal_intr_stubs: [[u8; INTR_STUB]; INTR_VECTORS];
+    /// The entries of [`TLB_VECTORS`], in that order.
+    safe static hal_tlb_stubs: [u64; TLB_VECTORS.len()];
     /// `Xsyscall`: where the `syscall` instruction goes.
     fn hal_syscall();
 }
@@ -242,11 +264,14 @@ pub(super) fn syscall_entry() -> u64 {
     hal_syscall as *const () as u64
 }
 
-/// The address that the gate of interrupt `vec` names: the entry of its own, or the spurious
-/// interrupt's, which returns at once and tells the local APIC nothing.
+/// The address that the gate of interrupt `vec` names: the entry of its own, a shootdown's, or the
+/// spurious interrupt's, which returns at once and tells the local APIC nothing.
 pub(super) fn intr_stub(vec: usize) -> u64 {
     if vec == LAPIC_SPURIOUS_VECTOR as usize {
         return exception_stub(VEC_SPURIOUS);
+    }
+    if let Some(i) = TLB_VECTORS.iter().position(|&v| v as usize == vec) {
+        return hal_tlb_stubs[i];
     }
     core::ptr::from_ref(&hal_intr_stubs[vec - NRSVIDT]).addr() as u64
 }

@@ -329,6 +329,14 @@ pub fn tlbflushg() {
     }
 }
 
+/// `mfence; lfence`: every load and store before it is done, and seen by every CPU, before the next
+/// instruction starts: what a write of an x2APIC's register does not wait for by itself.
+pub(super) fn serialize_stores() {
+    // SAFETY: the two fences change no register, no flag and no memory; not `nomem`, so the compiler
+    // keeps the accesses on their side too.
+    unsafe { asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+}
+
 /// `halt()`: the CPU sleeps until its next interrupt; with the interrupts masked, for ever
 /// (a non-maskable one apart).
 #[inline]

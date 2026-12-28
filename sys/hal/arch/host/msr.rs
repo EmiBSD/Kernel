@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::vec::Vec;
 
 use crate::cpu::intr::x2apic_may_write;
+use crate::cpu::ipi::{Command, Dest, words};
 
 /// A thread's.
 struct Regs {
@@ -57,7 +58,7 @@ impl X2apic {
         REGS.with_borrow(|r| r.now[off >> 4])
     }
 
-    /// Writes it. The command register, 0x300, is a panic until N10.4.15.
+    /// Writes it. The command register, 0x300, is a panic: `hal::cpu::ipi` writes it.
     pub fn write(&self, off: usize, v: u32) {
         x2apic_may_write(off);
         REGS.with_borrow_mut(|r| {
@@ -65,5 +66,11 @@ impl X2apic {
             r.log.push((off, v));
         });
     }
+}
+
+/// A command, kept as its two halves in the order that the page's would be written in.
+pub(crate) fn x2apic_command(dest: Dest, command: Command) {
+    let (target, low) = words(dest, command);
+    REGS.with_borrow_mut(|r| r.log.extend([(0x310, target), (0x300, low)]));
 }
 /* </CODE> */

@@ -529,7 +529,7 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
         refused.say(cr2);
     }
     if curcpu().panic_depth() < DEPTH_MAX
-        && unarmed(|| crate::cpu::trap::debugger_fault(kind, frame)) == Some(true)
+        && in_debugger(|| crate::cpu::trap::debugger_fault(kind, frame))
     {
         return;
     }
@@ -541,8 +541,20 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
 }
 
 /// `db_ktrap(kind, code, frame)`, with no recovery armed; `false` without a debugger.
+///
+/// It stops the other processors, by the register that the interrupted code may have half written: a
+/// non-maskable interrupt comes there too.
 fn debugger(kind: i32, frame: &mut Trapframe) -> bool {
-    unarmed(|| crate::cpu::trap::debugger_ktrap(kind, frame)) == Some(true)
+    in_debugger(|| crate::cpu::trap::debugger_ktrap(kind, frame))
+}
+
+/// Whether the debugger, entered by `f`, says that the kernel goes on: the one way there, which gives
+/// the interrupted code its recovery and its command back.
+fn in_debugger(f: impl FnOnce() -> Option<bool>) -> bool {
+    let target = crate::cpu::ipi::target();
+    let served = unarmed(f);
+    crate::cpu::ipi::restore_target(target);
+    served == Some(true)
 }
 
 /// `trap_print`: the fatal trap's description, before the panic. Each line whole, by the way of

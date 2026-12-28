@@ -226,6 +226,7 @@ use super::super::include::pte::{
 use super::super::include::vmparam::{
     VM_MAX_ADDRESS, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
 };
+use super::super::mptramp::keep_start_pages;
 use super::super::switch::{proc_pmap_word, record_pmap, with_curpcb};
 use super::layout::{
     L2_BASE, L3_BASE, L4_BASE, NDML2_ENTRIES, NKPTP_INITIALIZER, NKPTPMAX_INITIALIZER, NPDPG,
@@ -365,14 +366,15 @@ impl Drop for PvEntry {
 }
 
 /// Panics when another running CPU runs on `pmap` (its `ci_proc_pmap`): its tables are about
-/// to be freed. Nothing to look at while the CPU bridge is not registered (one CPU).
+/// to be freed.
 fn other_cpus_off(pmap: &Pmap) {
-    if let Some(b) = crate::bridges::tlb_cpus() {
-        b.for_each_other_running(&mut |id, active| {
-            if ptr::eq(active, pmap.as_ptr()) {
-                hal_panic(format_args!("pmap_destroy: the pmap is loaded on cpu {id}"));
-            }
-        });
+    for core in crate::cpu::ipi::others() {
+        if core.proc_pmap() == pmap.as_ptr().addr() {
+            hal_panic(format_args!(
+                "pmap_destroy: the pmap is loaded on cpu {}",
+                core.number()
+            ));
+        }
     }
 }
 
@@ -1460,8 +1462,9 @@ fn map_direct_rest(root: Paddr, p: &BootstrapParams) -> Paddr {
 impl KernelMapper {
     /// `pmap_prealloc_lowmem_ptps`: the PTPs that map the first 2 MB in the kernel pmap, taken
     /// from the low pages at `first_avail` (three: levels 3, 2 and 1), so that the trampoline
-    /// code can be entered (the application processors' `mptramp.S`); the next free page.
-    /// The three pages are the caller's, below 4 GB, inside the direct map.
+    /// code can be entered, and the two pages after them, where the other processors start
+    /// (`mptramp.rs`); the next free page. The five pages are the caller's, for ever, below
+    /// 640 KB, inside the direct map.
     pub fn prealloc_lowmem_ptps(&self, first_avail: Paddr) -> Paddr {
         let mut next = first_avail.as_usize();
         let mut table = KERNEL_PMAP.md.root_pa();
@@ -1475,8 +1478,14 @@ impl KernelMapper {
             );
             table = newp;
         }
-        Paddr::new(next)
+        keep_start_pages(Paddr::new(next));
+        Paddr::new(next + 2 * PAGE_SIZE)
     }
+}
+
+/// `kmem_pdir`: the root of the kernel's tables, 0 before [`pmap_bootstrap`](PmapBackend).
+pub(in crate::arch::amd64) fn kernel_root() -> Paddr {
+    KERNEL_PMAP.md.root_pa()
 }
 
 impl PmapBackend for Backend {

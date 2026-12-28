@@ -38,18 +38,13 @@
 //! arm64 (`arch/arm64/start.rs`, `start.S`: PSCI `CPU_ON` and the spin table); the host's
 //! double hands `CPU_ON` to the test's fake firmware and answers its status as is.
 //!
-//! **amd64 (N10, the brief's constraint 14(1)).** Only [`start_secondary`]'s contract is
-//! common: the claim (`AP_SLOTS`), the registry and installed-core checks, the stack's
-//! ownership and the landing's lookup ([`landing`]). What is arm64's here and splits at
-//! N10: [`StartMethod`] (PSCI or a spin table) moves into `arch/arm64/start.rs` and amd64's
-//! own (INIT/SIPI through `mptramp`'s page at its fixed low address, the CPU named by its
-//! local APIC id) into `arch/amd64/start.rs`, re-exported here as
-//! `crate::arch::current::start::StartMethod`; `method_ok` and the release-offset check go
-//! with arm64's; [`ApStart`] keeps `core` and `main` and its `stack` becomes per machine
-//! (amd64 hatches on the idle thread's u-area, not a stack of its own, so its `ApStart`
-//! carries none and `STACK_MIN` and the wired-stack check are arm64's); [`StartError`]
-//! keeps its common variants and gains the machine's. Today the module compiles on arm64
-//! and the host only, so the types sit here with arm64's shape.
+//! **amd64** (`arch/amd64/mptramp.rs`, `mptramp.S`: INIT and STARTUP, by the local APIC) shares
+//! what [`start_secondary`] promises: the claim, the checks of the registry and of the installed
+//! cores, the memory's ownership and the landing's lookup. How the processor is started is its own
+//! [`StartMethod`], and so are what its memory holds (its descriptor tables and their stacks beside
+//! the one it lands on) and what a start answers: `Ok` means that the processor is in `main`. One
+//! that did not answer keeps its claim and its memory ([`StartError::NoAnswer`]): it was told of
+//! them.
 //!
 //! A host-tested module of `hal` with no C counterpart of its own: `cpu.c`'s
 //! `cpu_start_secondary` and `locore.S`'s entry are what its machine half implements.
@@ -62,12 +57,20 @@
 
 use core::ptr;
 
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+use crate::arch::current::mptramp as machine;
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 use crate::arch::current::start as machine;
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 use crate::cpu::smccc::{self, Conduit};
 use crate::cpu::{CpuCore, MAXCPUS, by_number, curcpu};
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 use crate::dev::mmio::{Mmio, Untyped};
 use crate::mem::kmbuf::{KmBuf, PageKind};
 use crate::sync::slot::ReadMostly;
+
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub use crate::arch::current::mptramp::{StartMethod, start_page};
 
 /// The size of the stack a secondary CPU starts on (`USPACE`, the C's `km_alloc(USPACE, ..)`):
 /// what the caller allocates for [`ApStart::stack`].
@@ -89,6 +92,7 @@ pub struct ApStart {
 }
 
 /// How the firmware starts the CPU (the `/cpus` node's `enable-method`).
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 #[derive(Clone, Copy)]
 pub enum StartMethod<'a> {
     /// `"psci"`: PSCI `CPU_ON` through `conduit`, `cpu_on` its id (psci(4)'s `sc_cpu_on`).
@@ -128,6 +132,16 @@ pub enum StartError {
     /// The running CPU has no core installed (`set_current` has not run on the boot CPU):
     /// a core started now could be installed on this CPU next.
     NotInstalled,
+    /// amd64: no page below 640 KB was kept for the other processors, or this one's local APIC cannot
+    /// send commands yet.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    NoStartPage,
+    /// amd64: another processor is being started.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    Busy,
+    /// amd64: it did not come in a second, and was stopped again.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    NoAnswer,
     /// The firmware refused: PSCI's status (`PSCI_INVALID_PARAMETERS`, `PSCI_ALREADY_ON`, ...).
     Firmware(i32),
 }
@@ -150,6 +164,7 @@ struct ApSlot {
 static AP_SLOTS: ReadMostly<[Option<ApSlot>; MAXCPUS]> = ReadMostly::new([const { None }; MAXCPUS]);
 
 /// Whether `how` may reach the firmware: a `CPU_ON` id, a release offset inside its mapping.
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 fn method_ok(how: &StartMethod<'_>) -> Result<(), StartError> {
     match *how {
         StartMethod::Psci { cpu_on, .. } if smccc::is_cpu_on(cpu_on) => Ok(()),
@@ -169,10 +184,12 @@ fn method_ok(how: &StartMethod<'_>) -> Result<(), StartError> {
 
 /// `cpu_start_secondary(ci, method, data)`: starts the CPU the firmware calls `hwid` (the
 /// `/cpus` node's `reg`) by `how`, to run `ap.main(ap.core)` on `ap.stack`. On an error the
-/// claim is released and the stack freed; on success both are the CPU's for good. `Ok` means
+/// claim is released and the stack freed, but for a CPU that did not answer (amd64's
+/// `NoAnswer`); on success both are the CPU's for good. `Ok` means
 /// the firmware accepted the start (PSCI's `PSCI_SUCCESS`; a spin table's release is
 /// written), not that the CPU arrived: that is the caller's handshake.
 pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(), StartError> {
+    #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
     method_ok(&how)?;
     if !crate::cpu::installed_here() {
         return Err(StartError::NotInstalled);
@@ -209,6 +226,11 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
         Ok(status) => Err(StartError::Firmware(status)),
         Err(e) => Err(e),
     };
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    if r == Err(StartError::NoAnswer) {
+        // Its tables and its stack are where that processor was told they are: they stay.
+        return r;
+    }
     if r.is_err() {
         // The claim is released and the stack freed (outside the cell).
         let old = AP_SLOTS.update(|slots| slots[n].take());
@@ -220,12 +242,14 @@ pub fn start_secondary(hwid: u64, how: StartMethod<'_>, ap: ApStart) -> Result<(
 /// `__asm volatile("dsb sy; sev")`: the caller's stores (a `CPUF_*` flag) complete, then
 /// every CPU waiting in [`event_wait`] wakes (the handshake of `cpu_boot_secondary` and
 /// `cpu_init_secondary`).
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 pub fn event_publish() {
     machine::dsb_sy(true);
 }
 
 /// `__asm volatile("wfe")`: waits for an event ([`event_publish`]) or an interrupt; it may
 /// also return at once, so the caller re-reads its flag in a loop.
+#[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
 pub fn event_wait() {
     machine::wfe();
 }
@@ -247,8 +271,11 @@ pub(crate) fn claimed(core: &CpuCore) -> bool {
 /// claim holds; `None` (the CPU parks) when the word names no registered core or no claimed
 /// one.
 #[cfg_attr(
-    not(all(target_os = "none", target_arch = "aarch64")),
-    allow(dead_code, reason = "arm64's landing alone calls it outside the tests")
+    not(target_os = "none"),
+    allow(
+        dead_code,
+        reason = "a machine's landing alone calls it outside the tests"
+    )
 )]
 pub(crate) fn landing(core_word: usize) -> Option<(&'static CpuCore, ApMain)> {
     let core = crate::cpu::cores().find(|c| c.word() == core_word)?;

@@ -190,8 +190,7 @@
 //!   [`Bootstrapped`], with the token.
 //! - `pmap_virtual_space(&start, &end)` returns the pair; `pmap_steal_memory(size, &start,
 //!   &end)` returns the address and the caller asks [`virtual_space`] for the bounds after it.
-//! - The bridges the backends need from the code above them: [`TlbCpus`] (amd64's shootdown:
-//!   the CPU list, `ci_proc_pmap`, the IPIs; N10) and [`Random`] (`arc4random` for arm64's
+//! - What the backends need from the code above them is [`Random`] (`arc4random` for arm64's
 //!   ASID pick), registered in `sys/hal/bridges.rs`.
 //! - A process's machine secret (arm64's five pointer authentication keys, which the C keeps
 //!   in `struct pmap`) is in the generic [`Pmap`], so that the store, `cpu_fork`'s copy and the
@@ -527,8 +526,8 @@ impl Pmap {
     ///
     /// The [`Switcher`] is the proof that the caller is the context switch (its token, handed
     /// out once by [`bootstrap`], lives with the scheduler's adapter): that the CPU's record
-    /// of its pmap (`ci_proc_pmap`, which amd64's shootdowns pick their targets by,
-    /// [`TlbCpus::for_each_other_running`]) is updated in the same switch, and that the pmap
+    /// of its pmap (`ci_proc_pmap`, which amd64's shootdowns pick their targets by)
+    /// is updated in the same switch, and that the pmap
     /// stays referenced (a `PmapRef` in the running process) while the CPU runs on it. Beside
     /// the token the machine refuses what it can see: a pmap without a root (the kernel pmap
     /// before `bootstrap`) panics, and a pmap's last drop panics while this CPU's `%cr3` or
@@ -997,37 +996,6 @@ impl KernelMapper {
     pub(crate) fn in_kernel_image(&self, pa: Paddr) -> bool {
         Backend::in_kernel_image(pa)
     }
-}
-
-/// What amd64's TLB shootdown sends through (`pmap_tlb_shootpage`, `_shootrange`,
-/// `_shoottlb`): `LAPIC_IPI_INVLPG`, `LAPIC_IPI_INVLRANGE`, `LAPIC_IPI_INVLTLB`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TlbIpi {
-    /// One page (`TLB_SHOOT_ADDR1`).
-    Page,
-    /// A range (`TLB_SHOOT_ADDR1` to `TLB_SHOOT_ADDR2`).
-    Range,
-    /// The whole TLB.
-    Tlb,
-}
-
-/// The CPUs, as amd64's shootdown and cache flush need them (`CPU_INFO_FOREACH`,
-/// `cpu_is_running`, `ci_proc_pmap`, `x86_fast_ipi`, `wbinvd_on_all_cpus`, `ci_cflushsz`):
-/// amd64's CPU code registers it at N10 (bridges.toml). arm64 broadcasts its TLB invalidations
-/// and registers none. Before registration there is one CPU: nothing to shoot.
-pub trait TlbCpus: Sync {
-    /// Calls `f(cpuid, ci_proc_pmap)` for every running CPU other than the caller's; the
-    /// pointer is the pmap that CPU runs user code on ([`Pmap::as_ptr`], null for none),
-    /// only compared, never dereferenced.
-    fn for_each_other_running(&self, f: &mut dyn FnMut(usize, *const Pmap));
-    /// `x86_fast_ipi(ci, ipi)`: whether the IPI was sent. A CPU that could not take it is
-    /// counted as done (`pmap_tlb_shootfail`: its count decremented, the lock released with
-    /// the last one, `pmap.c`), not a panic.
-    fn send(&self, cpuid: usize, ipi: TlbIpi) -> bool;
-    /// `wbinvd_on_all_cpus()`: write back and invalidate every CPU's caches.
-    fn wbinvd_all(&self);
-    /// `curcpu()->ci_cflushsz`: the `clflush` line size, 0 when the CPU has none.
-    fn cflushsz(&self) -> usize;
 }
 
 /// `arc4random(9)`, as arm64's ASID allocator draws its first guess (`pmap_allocate_asid`):

@@ -46,12 +46,11 @@ pub mod sig;
 pub mod qemu;
 
 // arm64's doors: what only that machine has, behind its gate. The shared code names none of them;
-// another machine adds its own beside them. amd64 has `start`'s counterpart to come (N10.4.15);
-// the others but the time stamp counter are arm64's hardware.
+// another machine adds its own beside them.
 
 // The time stamp counter, what the processor says of itself, its random numbers, its whole TLB,
 // its model specific registers, each by what it is touched for, its floating point registers, the
-// kernel's text made what it needs and the two ways it sleeps: amd64's.
+// kernel's text made what it needs, its caches written back and the two ways it sleeps: amd64's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::{
     codepatch,
@@ -61,6 +60,7 @@ pub use crate::arch::current::{
         tlbflushg,
     },
     fpu, msr,
+    pmap::wbinvd,
 };
 // How a program reads the time stamp counter, as the time page says it.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
@@ -72,6 +72,11 @@ pub use crate::arch::current::include::i82489var::{
     LAPIC_HYPERV_VECTOR, LAPIC_IPI_INVEPT, LAPIC_IPI_OFFSET, LAPIC_IPI_VECTOR,
     LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR, LAPIC_XEN_VECTOR,
 };
+// The interrupts between processors, by the local APIC's command register: amd64's, and the host's
+// for its tests.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+#[forbid(unsafe_code)]
+pub mod ipi;
 // The local APIC by its model specific registers: amd64's, and the host's double.
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub use crate::arch::current::msr::X2apic;
@@ -103,9 +108,9 @@ pub mod ident;
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]
 pub mod smccc;
-// The start of a secondary CPU (N7.2c c1): arm64's PSCI `CPU_ON` and spin table into hal's
-// own entry, record and landing, and on the host a double the fake firmware answers.
-#[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
+// The start of a secondary CPU (N7.2c c1): arm64's PSCI `CPU_ON` and spin table, amd64's commands
+// of the local APIC, into hal's own entry, record and landing, and on the host a double the fake
+// firmware answers.
 #[forbid(unsafe_code)]
 pub mod start;
 /* </CODE> */
