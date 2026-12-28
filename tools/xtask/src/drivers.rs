@@ -46,7 +46,12 @@
 //!    directory of the C outside `sys/dev/` ([`TOP_DIRS`]: `sys/scsi/`) is
 //!    `sys/kernel/dev/<its name>/`;
 //! 4. a driver file that names of `hal` anything but [`HAL_ALLOWED`] and, for the
-//!    machine's own drivers alone, what [`MACHINE_ALLOWED`] gives that file.
+//!    machine's own drivers alone, what [`MACHINE_ALLOWED`] gives that file;
+//! 5. a table of the crates whose rows are not where their comments say, or whose parents are
+//!    not ([`joins`]): a row's number is its place, and its `pv[]` list has the rows of every
+//!    driver after `at`, and no other. The machine finds a device's parents by these numbers
+//!    alone, so a row put in, or a merge of two that git calls clean, moves a driver to
+//!    another bus in silence.
 //!
 //! `--untested`: every driver name of a table that no smoke recipe's `--expect` names as a
 //! unit (`name` and a digit), the list N7's close carries (docs/ZERO_UNSAFE.md 0.8).
@@ -264,6 +269,10 @@ pub(crate) struct CfRow {
     pub(crate) name: String,
     /// The attachment's static, `None` for a legacy row.
     pub(crate) native: Option<String>,
+    /// What the comment says after the row's number (`viornd* at virtio?`).
+    said: String,
+    /// The row's `pv[]` list, its sixth argument: the constant's name or `&[]`.
+    pv: String,
 }
 
 /// What a native row's attachment is.
@@ -302,7 +311,13 @@ pub(crate) fn drivers(root: &Path, args: &[&str]) -> Result<()> {
         return Err(format!("drivers: unknown argument `{a}` (--check, --untested)").into());
     }
     let inputs = read_inputs(root)?;
-    let report = analyse(&inputs);
+    let mut report = analyse(&inputs);
+    // Rule 5: LZ's table in the frozen tree is of another form, and in no crate.
+    for (arch, path) in inputs.ioconfs.iter().filter(|(a, _)| a != "frozen") {
+        let found = joins(path, &inputs.files[path]);
+        let found = found.into_iter().map(|f| format!("{arch}: {f}"));
+        report.findings.extend(found);
+    }
     print!("{}", listing(&report));
     if untested {
         print!("{}", untested_listing(&report, &inputs.justfile));
@@ -570,6 +585,28 @@ fn attachment(row: &str) -> Option<String> {
     Some(native.rsplit("::").next()?.to_string())
 }
 
+/// A row's sixth argument, `cf_parents`; empty when the row has no such argument.
+fn pv_argument(row: &str) -> String {
+    let args = row.split_once("Cfdata::new(").map_or("", |(_, a)| a);
+    let (mut depth, mut nth, mut out) = (0i32, 0, String::new());
+    for c in args.chars() {
+        match c {
+            ',' if depth == 0 => {
+                nth += 1;
+                continue;
+            }
+            '(' | '[' => depth += 1,
+            ')' if depth == 0 => break,
+            ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        if nth == 5 && !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A table's rows: from `static CFDATA` to its closing bracket, each starting at its
 /// `// N: name ..` comment.
 pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
@@ -590,6 +627,7 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
         if start.is_some() || end {
             if let Some(row) = rows.last_mut() {
                 row.native = attachment(&text);
+                row.pv = pv_argument(&text);
             }
             text.clear();
         }
@@ -609,12 +647,142 @@ pub(crate) fn cf_rows(src: &str) -> Vec<CfRow> {
                 line: n + 1,
                 name,
                 native: None,
+                said: tail.to_string(),
+                pv: String::new(),
             });
         } else if !l.starts_with("//") {
             text.push_str(l);
         }
     }
     rows
+}
+
+/// The attributes of config(8) that a row's comment names and gives no drivers of, with the
+/// drivers that carry each. A row at any other says them itself: `at scsi? (vioblk, ahci)`.
+const ATTRIBUTES: [(&str, &[&str]); 2] = [
+    ("fdt", &["mainbus", "ampintc", "simplebus", "agintc"]),
+    ("mii", &["re"]),
+];
+
+/// The drivers that a row's comment gives as its parents (`at a?, b* at c?`), each a name of
+/// the table: `names` are the table's. What is between parentheses is a note, but after an
+/// attribute that is not of [`ATTRIBUTES`], whose drivers it lists. None for `at root`.
+fn parents(said: &str, names: &BTreeSet<&str>) -> std::result::Result<BTreeSet<String>, String> {
+    let word = |s: &str| -> String {
+        s.chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect()
+    };
+    let mut out = BTreeSet::new();
+    let mut rest = said;
+    let mut any = false;
+    while let Some(at) = rest.find(" at ") {
+        if let Some(open) = rest.find('(').filter(|open| *open < at) {
+            rest = rest[open..].split_once(')').map_or("", |(_, r)| r);
+            continue;
+        }
+        any = true;
+        rest = &rest[at + 4..];
+        let full = word(rest);
+        rest = &rest[full.len()..];
+        let name = full.trim_end_matches(|c: char| c.is_ascii_digit());
+        if name == "root" {
+            continue;
+        }
+        if names.contains(name) {
+            out.insert(name.to_string());
+            continue;
+        }
+        let listed = rest
+            .trim_start_matches('?')
+            .strip_prefix(" (")
+            .and_then(|r| r.split_once(')'));
+        let carriers: Vec<&str> = match (ATTRIBUTES.iter().find(|(a, _)| *a == name), listed) {
+            (Some((_, drivers)), _) => drivers.to_vec(),
+            (None, Some((list, r))) => {
+                rest = r;
+                list.split(',').map(str::trim).collect()
+            }
+            (None, None) => {
+                return Err(format!(
+                    "`{name}` is no driver of the table, and the comment does not say whose attribute it is"
+                ));
+            }
+        };
+        for d in carriers {
+            if !names.contains(d) {
+                return Err(format!("`{d}`, of `{name}`, is no driver of the table"));
+            }
+            out.insert(d.to_string());
+        }
+    }
+    if any {
+        Ok(out)
+    } else {
+        Err("the comment says no parent".to_string())
+    }
+}
+
+/// The table's lists of parents, `const PV_X: &[i16] = &[..]`, each with its rows.
+fn pv_lists(src: &str) -> BTreeMap<String, Vec<usize>> {
+    let code = code_only(src);
+    let mut out = BTreeMap::new();
+    for part in code.split("const PV_").skip(1) {
+        let Some((name, value)) = part.split_once(": &[i16] = &[") else {
+            continue;
+        };
+        let value = value.split(']').next().unwrap_or("");
+        // An entry that is no number is one that no row can have.
+        let rows = value
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| v.parse().unwrap_or(usize::MAX))
+            .collect();
+        out.insert(format!("PV_{name}"), rows);
+    }
+    out
+}
+
+/// Rule 5, over one table.
+fn joins(path: &str, src: &str) -> Vec<String> {
+    let rows = cf_rows(src);
+    let lists = pv_lists(src);
+    let names: BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    let mut findings = Vec::new();
+    for (place, row) in rows.iter().enumerate() {
+        let at = format!("{path}:{}: row {place}, `{}`", row.line, row.said);
+        if row.index != place {
+            findings.push(format!("{at}, says that it is row {}", row.index));
+        }
+        let want: Vec<usize> = match parents(&row.said, &names) {
+            Ok(of) => (0..rows.len())
+                .filter(|i| of.contains(&rows[*i].name))
+                .collect(),
+            Err(why) => {
+                findings.push(format!("{at}: {why}"));
+                continue;
+            }
+        };
+        let mut has = match (row.pv.as_str(), lists.get(&row.pv)) {
+            ("&[]", _) => Vec::new(),
+            (_, Some(l)) => l.clone(),
+            (pv, None) => {
+                findings.push(format!(
+                    "{at}: its parents, `{pv}`, are no list of the file"
+                ));
+                continue;
+            }
+        };
+        has.sort_unstable();
+        if has != want {
+            findings.push(format!(
+                "{at}: its parents are the rows {want:?}, but `{}` has {has:?}",
+                row.pv
+            ));
+        }
+    }
+    findings
 }
 
 /// A file's rows written by hand (a pseudo-device's fake `cfdata`): each `static NAME:
@@ -1383,6 +1551,97 @@ static CFDATA: [Cfdata; 4] = [
             "{:?}",
             r.findings
         );
+    }
+
+    /// A table of the crates' form: a bridge's bus, an attribute of each kind and a note.
+    const JOINED: &str = "const PV_MAINBUS: &[i16] = &[0];
+const PV_PCI: &[i16] = &[
+    1, 5,
+];
+const PV_PPB: &[i16] = &[4];
+const PV_SCSI: &[i16] = &[2];
+const PV_MII: &[i16] = &[6];
+static CFDATA: [Cfdata; 8] = [
+    // 0: mainbus0 at root
+    Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
+    // 1: pci* at mainbus0
+    Cfdata::new(&PCI, 0, FSTATE_STAR, &LOC[f(1, 2)..], 0, PV_MAINBUS, 0, 0),
+    // 2: ahci* at pci? flags 0x0000
+    Cfdata::new(&AHCI, 0, FSTATE_STAR, LOC, 0, PV_PCI, 0, 0),
+    // 3: scsibus* at scsi? (ahci)
+    Cfdata::new(&SCSIBUS, 0, FSTATE_STAR, &[], 0, PV_SCSI, 0, 0),
+    // 4: ppb* at pci? (attach ppb at nothing with ppb_x)
+    Cfdata::new(&PPB, 0, FSTATE_STAR, LOC, 0, PV_PCI, 0, 0),
+    // 5: pci* at ppb?
+    Cfdata::new(
+        &PCI,
+        0,
+        FSTATE_STAR,
+        LOC,
+        0,
+        PV_PPB,
+        0,
+        0,
+    ),
+    // 6: re* at pci?
+    Cfdata::new(&RE, 0, FSTATE_STAR, LOC, 0, PV_PCI, 0, 0),
+    // 7: ukphy* at mii? (a note)
+    Cfdata::new(&UKPHY, 0, FSTATE_STAR, LOC, 0, PV_MII, 0, 0),
+];
+";
+
+    #[test]
+    fn rule_5_every_row_is_in_its_place_and_under_its_parents() {
+        assert_eq!(joins("t", JOINED), [""; 0]);
+        for (from, to, said) in [
+            // The merge that git calls clean: the bridge moved, the list did not.
+            (
+                "PV_PPB: &[i16] = &[4]",
+                "PV_PPB: &[i16] = &[3]",
+                "row 5, `pci* at ppb?`: its parents are the rows [4], but `PV_PPB` has [3]",
+            ),
+            (
+                "    1, 5,\n",
+                "    1,\n",
+                "`ahci* at pci? flags 0x0000`: its parents are the rows [1, 5], but `PV_PCI` has [1]",
+            ),
+            ("    1, 5,\n", "    1, 5, X,\n", "`PV_PCI` has [1, 5, "),
+            (
+                "// 6: re*",
+                "// 7: re*",
+                "row 6, `re* at pci?`, says that it is row 7",
+            ),
+            (
+                "scsi? (ahci)",
+                "scsi?",
+                "`scsi` is no driver of the table, and the comment",
+            ),
+            (
+                "scsi? (ahci)",
+                "scsi? (ahci, nvme)",
+                "`nvme`, of `scsi`, is no driver",
+            ),
+            (
+                "scsi? (ahci)",
+                "scsi? (ahci), scsibus* at re?",
+                "the rows [2, 6], but `PV_SCSI` has [2]",
+            ),
+            ("mainbus0 at root", "mainbus0", "the comment says no parent"),
+            (
+                "&[], 0, &[], 0, 0",
+                "&[], 0, PV_PPB, 0, 0",
+                "the rows [], but `PV_PPB` has [4]",
+            ),
+            (
+                "LOC, 0, PV_MII, 0",
+                "LOC, 0, PV_GONE, 0",
+                "its parents, `PV_GONE`, are no list",
+            ),
+        ] {
+            assert_eq!(JOINED.matches(from).count(), 1, "{from}");
+            let f = joins("t", &JOINED.replace(from, to));
+            assert!(f.iter().any(|f| f.contains(said)), "{to}: {f:?}");
+        }
     }
 
     #[test]
