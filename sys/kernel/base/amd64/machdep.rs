@@ -197,14 +197,14 @@ use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::syslimits::ARG_MAX as NCARGS;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::dev::biosvar::{
-    BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_EFIINFO, BOOTARG_MEMMAP, BiosBootduid,
-    BiosDdb, BiosEfiinfo, BiosMemmap,
+    BOOTARG_BOOTDUID, BOOTARG_BOOTMAC, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_EFIINFO,
+    BOOTARG_MEMMAP, BiosBootduid, BiosBootmac, BiosDdb, BiosEfiinfo, BiosMemmap,
 };
 use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use crate::assert::kpanic;
 use crate::base::amd64::boot::{DUMPMEM, DumpMem};
-use crate::base::bootinfo::BootArgs;
+use crate::base::bootinfo::{BIOS_DISKS, BootArgs};
 use crate::base::log::{initmsgbuf, keep_msgbuf};
 use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
 use crate::base::panic::DB_CONSOLE;
@@ -217,7 +217,7 @@ use crate::dev::amd64::intr::intr_default_setup;
 use crate::dev::amd64::rtc::rtcinit;
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
-use crate::dev::disk::set_bootduid;
+use crate::dev::disk::{set_bootduid, set_bootmac};
 use crate::dev::ic::com::{com_constab, comcons_set};
 use crate::dev::pio::{cpu_init_extents, mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
@@ -308,7 +308,7 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     uvm_setpagesize();
 
     BOOTHOWTO.store(args.howto().cast_signed(), Ordering::Relaxed);
-    getbootinfo(&args);
+    let disks_left = getbootinfo(&args);
 
     // constab[]: wsdisplay(4)'s is first in the C (see the module's deviations).
     cninit(&[com_constab()]);
@@ -320,6 +320,12 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     printf(format_args!(
         "bsd: booted on {MACHINE} by boot(8) efiboot\n"
     ));
+    if disks_left != 0 {
+        printf(format_args!(
+            "init_x86_64: {disks_left} disks of boot(8)'s list are too many: not looked for
+"
+        ));
+    }
     // The C's is before the console: said here, where it can be read.
     let _ = unported!("amd64 gap N10.7.2: patinit");
 
@@ -341,10 +347,13 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// `getbootinfo(bootinfo, bootinfo_size)`: what boot(8) says, each record to its owner.
-fn getbootinfo(args: &LoaderArgs) {
+/// `getbootinfo(bootinfo, bootinfo_size)`: what boot(8) says, each record to its owner. How many
+/// disks of its list there was no room for.
+fn getbootinfo(args: &LoaderArgs) -> usize {
     let read = |at: usize, dst: &mut [u8]| args.arg_list(at, dst);
     let list = BootArgs::new(&read);
+    // BOOTARG_DISKINFO, BOOTARG_CKSUMLEN and bootdev.
+    let disks_left = BIOS_DISKS.lock().read(list, args.bootdev());
     // BOOTARG_CONSDEV: the last one's, as the C.
     if let Some(c) = list.com_console() {
         comcons_set(c);
@@ -369,12 +378,18 @@ fn getbootinfo(args: &LoaderArgs) {
                 let (at, len) = q.softraid_place();
                 args.wipe_args(at, len);
             }
-            // BOOTARG_CONSDEV is above; BOOTARG_MEMMAP and _EFIINFO are `memory`'s. BOOTARG_DISKINFO,
-            // _CKSUMLEN, _BOOTMAC and _UCODE stay in the list for the step that reads each;
+            BOOTARG_BOOTMAC => {
+                if let Some(m) = list.get::<BiosBootmac>(&q) {
+                    set_bootmac(m.mac);
+                }
+            }
+            // BOOTARG_CONSDEV, _DISKINFO and _CKSUMLEN are above; BOOTARG_MEMMAP and _EFIINFO are
+            // `memory`'s. BOOTARG_UCODE stays in the list for the step that reads it;
             // BOOTARG_APMINFO and _PCIINFO are i386's.
             _ => {}
         }
     }
+    disks_left
 }
 
 /// The memory: boot(8)'s map to the clusters (`base::memmap`), the kernel's address space, the

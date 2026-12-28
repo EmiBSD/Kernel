@@ -237,10 +237,9 @@ use crate::base::prf::{Str, printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::{LID_ACTION, SysctlReq, bounded_arr, int, rdquad, rdstring};
 use crate::base::vers;
-use crate::dev::arm64::autoconf::set_bootmac;
 use crate::dev::arm64::cpu;
 use crate::dev::arm64::mainbus::MPIDR_AFF;
-use crate::dev::disk::set_bootduid;
+use crate::dev::disk::{set_bootduid, set_bootmac};
 use crate::dev::fdt::pluart_fdt::pluart_init_cons;
 use crate::dev::fdt::simplefb::simplefb_cnattach;
 use crate::dev::ofw::fdt::{

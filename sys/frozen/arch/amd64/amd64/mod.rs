@@ -28,10 +28,8 @@
 
 pub mod acpi_machdep;
 pub mod apic;
-pub mod autoconf;
 pub mod bios;
 pub mod cpu;
-pub mod disksubr;
 pub mod efifb;
 #[cfg(feature = "multiprocessor")]
 pub mod ipi;

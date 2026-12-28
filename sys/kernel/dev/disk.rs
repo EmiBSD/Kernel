@@ -268,7 +268,10 @@ use sysdefs::dev::disklabel::{
 use sysdefs::dev::dkio::DIOCGDINFO;
 use sysdefs::file::fcntl::FREAD;
 use sysdefs::file::stat::{S_IFBLK, S_IFCHR};
+#[cfg(feature = "nfsclient")]
+use sysdefs::net::if_::IFT_ETHER;
 use sysdefs::net::if_::IfTimeval;
+use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 use sysdefs::proc::reboot::RB_ASKNAME;
 use sysdefs::time::time_::Timeval;
 
@@ -278,6 +281,7 @@ use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::random::{arc4random_buf, enqueue_randomness};
 use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
 use hal::sync::sleep::tsleep_nsec;
 use hal::sync::slot::ReadMostly;
@@ -299,6 +303,12 @@ use crate::fs::buf::{
 use crate::fs::subr::{cdevvp, vput};
 use crate::fs::ufs::ufs::inode::{words_get, words_read_bytes, words_write_bytes};
 use crate::fs::vops::{Cred, vop_close, vop_ioctl, vop_open};
+#[cfg(feature = "nfsclient")]
+use crate::net::if_::IFNETLIST;
+#[cfg(feature = "nfsclient")]
+use crate::net::if_ethersubr::arpcom_of;
+#[cfg(feature = "nfsclient")]
+use crate::net::if_var::Ifnet;
 use crate::proc::ProcGlue;
 use crate::time::clock::{TimevalExt, sec_to_nsec};
 use crate::time::tc::microuptime;
@@ -2222,6 +2232,30 @@ pub fn set_bootduid(duid: [u8; DUID_SIZE]) {
     BOOTDUID.store(u64::from_ne_bytes(duid), Ordering::Relaxed);
 }
 
+/// `bootmac` (amd64's `bios_bootmac`): the MAC address the machine booted from over the network,
+/// when it did (read with `NFSCLIENT`).
+static BOOTMAC: OnceStatic<[u8; ETHER_ADDR_LEN]> = OnceStatic::new();
+
+/// Records the address that the loader says it booted from (the device tree's `openbsd,bootmac`, or
+/// amd64's `BOOTARG_BOOTMAC`): the machine's start calls it once.
+pub fn set_bootmac(lladdr: [u8; ETHER_ADDR_LEN]) {
+    let _ = BOOTMAC.set(lladdr);
+}
+
+/// `bootmac`.
+pub fn bootmac() -> Option<[u8; ETHER_ADDR_LEN]> {
+    BOOTMAC.get().copied()
+}
+
+/// The Ethernet interface whose address is `mac`: the machine's `diskconf` asks it for the one of
+/// [`bootmac`].
+#[cfg(feature = "nfsclient")]
+pub fn boot_interface(mac: [u8; ETHER_ADDR_LEN]) -> Option<&'static Ifnet> {
+    IFNETLIST
+        .iter()
+        .find(|ifp| ifp.if_type.get() == IFT_ETHER && arpcom_of(ifp).ac_enaddr.get() == mac)
+}
+
 /// `rootduid`.
 pub fn rootduid() -> [u8; DUID_SIZE] {
     ROOTDUID.load(Ordering::Relaxed).to_ne_bytes()
@@ -3370,6 +3404,23 @@ mod tests {
             d.store(NODEV, Ordering::Relaxed);
         }
         mountroot_set(None);
+    }
+
+    /// `diskconf` after a boot over the network: the interface with the loader's address, and
+    /// none for another's. `lo0`, which the fixture has too, is not an Ethernet interface and
+    /// is never asked for one.
+    #[cfg(feature = "nfsclient")]
+    #[test]
+    fn the_boot_interface_is_the_one_with_the_loader_s_address() {
+        use crate::net::if_ethersubr::tests::test_arpcom;
+        use crate::net::route::tests::testroutes_setup;
+
+        let _g = testroutes_setup();
+        let ac = test_arpcom(b"tbt0");
+        let mac = ac.ac_enaddr.get();
+        let found = boot_interface(mac).expect("the interface");
+        assert!(core::ptr::eq(found, &ac.ac_if));
+        assert!(boot_interface([2, 0, 0, 0, 0, 1]).is_none());
     }
 }
 /* </TESTS> */

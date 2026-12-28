@@ -47,21 +47,25 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The disk label I/O of arm64's `disksubr.c` (`readdisklabel`, `writedisklabel`): the
+//! The disk label I/O of the machines' `disksubr.c` (`readdisklabel`, `writedisklabel`): the
 //! label read from (or written to) a disk through its driver's strategy routine, under an
 //! MBR, a GPT or nothing, or spoofed from an ISO 9660 or UDF volume.
 //!
 //! Upstream: sys/arch/arm64/arm64/disksubr.c @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/disksubr.c @ 3ce1f3f79392
 //! LZ: sys/arch/arm64/arm64/disksubr.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/disksubr.rs@e8249449d905
 //!
-//! amd64's `disksubr.c` is this file plus the BIOS geometry lookup (`bios_getdiskinfo`):
-//! N10's step decides where that lives (decision 44).
+//! amd64's file is arm64's and one step more, the geometry that the BIOS gives its disks
+//! (`bios_geometry`).
 //!
 //! ## Deviations
 //! - `spoofonly` is a `bool`; the functions return `Result` (`docs/C_TO_RUST.md`).
 //! - `readdisklabel` releases its `geteblk` buffer before the ISO 9660 and UDF spoofs get
 //!   their own, where the C keeps it until its `done:` label: the strategy closure is lent
 //!   to one buffer at a time. Nothing reads the first buffer meanwhile.
+//! - A geometry of the BIOS whose cylinder has no sector, or more than 32 bits count, is not one: the
+//!   driver's stays (OPENBSD_BUGS 1655).
 //!
 //! ## Redesign
 //! - N7.1d: the machine's label I/O was `bsd`'s (`arch/arm64/arm64/disksubr.rs`, reached
@@ -74,6 +78,8 @@ use core::sync::atomic::Ordering;
 use hal::user::AbiBytes;
 
 use sysdefs::base::types::{Daddr, Dev};
+#[cfg(any(test, target_arch = "x86_64"))]
+use sysdefs::dev::disklabel::dl_getdsize;
 use sysdefs::dev::disklabel::{
     DISKLABEL_SIZE, DOS_LABELSECTOR, Disklabel, dl_blkoffset, dl_blktosec,
 };
@@ -101,6 +107,7 @@ pub fn readdisklabel<G: ProcGlue>(
 ) -> Result<(), Errno> {
     let result = (|| {
         initdisklabel(lp)?;
+        bios_geometry::<G>(dev, lp);
 
         // get a buffer and initialize it
         let error = {
@@ -125,6 +132,40 @@ pub fn readdisklabel<G: ProcGlue>(
 
     DISK_CHANGE.store(1, Ordering::Relaxed);
     result
+}
+
+/// Look for any BIOS geometry information we should honour: a PC's boot(8) passes it; another
+/// machine has none.
+fn bios_geometry<G: ProcGlue>(dev: Dev, lp: &mut Disklabel) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use sysdefs::base::param::NODEV;
+        use sysdefs::base::types::major;
+        use sysdefs::dev::disklabel::{RAW_PART, diskunit};
+        use sysdefs::proc::reboot::makebootdev;
+
+        let blk = crate::fs::spec::devsw::<G>().chrtoblk(dev);
+        let devno = if blk == NODEV { dev } else { blk };
+        let bsd = makebootdev(major(devno), 0, 0, diskunit(devno), RAW_PART);
+        let told = crate::base::bootinfo::BIOS_DISKS.lock().get(bsd);
+        if let Some(pdi) = told {
+            set_geometry(lp, pdi.bios_heads, pdi.bios_sectors);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (dev, lp, core::marker::PhantomData::<G>);
+}
+
+/// Gives `lp` the BIOS's geometry, `heads` tracks of `sectors` sectors, when it is one.
+#[cfg(any(test, target_arch = "x86_64"))]
+fn set_geometry(lp: &mut Disklabel, heads: u32, sectors: u32) {
+    let Some(secpercyl) = sectors.checked_mul(heads).filter(|&n| n != 0) else {
+        return;
+    };
+    lp.d_ntracks = heads;
+    lp.d_nsectors = sectors;
+    lp.d_secpercyl = secpercyl;
+    lp.d_ncylinders = (dl_getdsize(lp) / u64::from(secpercyl)) as u32;
 }
 
 /// Write disk label back to device after modification.
@@ -265,6 +306,21 @@ mod tests {
         write_then_read(256, 64);
         let img = IMG.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(&img[65 * 512..65 * 512 + 4], &DISKMAGIC.to_ne_bytes());
+    }
+
+    /// The BIOS's geometry stands when its cylinder has sectors; the disk's size decides the
+    /// cylinders.
+    #[test]
+    fn a_geometry_of_the_bios_with_no_sector_changes_nothing() {
+        let shape = |d: &Disklabel| (d.d_ntracks, d.d_nsectors, d.d_secpercyl, d.d_ncylinders);
+        let mut d = geometry(16_777_216);
+        set_geometry(&mut d, 255, 63);
+        assert_eq!(shape(&d), (255, 63, 16_065, 1_044));
+        let before = shape(&d);
+        for (heads, sectors) in [(0, 63), (255, 0), (0, 0), (1 << 16, 1 << 16), (u32::MAX, 2)] {
+            set_geometry(&mut d, heads, sectors);
+            assert_eq!(shape(&d), before, "{heads} {sectors}");
+        }
     }
 
     #[test]

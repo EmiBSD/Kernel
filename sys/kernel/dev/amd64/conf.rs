@@ -60,10 +60,11 @@
 //! - So has, with no step, each driver that is not ported (st, ch, uk, dt, tun, ...: its line says
 //!   it), whose C row answers `ENXIO` when no unit is there; and block major 1
 //!   (`bdev_swap_init(1,sw)`: `swstrategy` is `uvm_swap.c`'s) and, without the feature `fuse`, fuse(4).
-//! - `findblkmajor` and `dev_rawpart` (the boot disk heuristics) are N10.4.10's, with `diskconf`, and
-//!   `constab[]` is `base::amd64::machdep`'s, whose `init_x86_64` hands it to `cninit`.
+//! - `constab[]` is `base::amd64::machdep`'s, whose `init_x86_64` hands it to `cninit`.
 //!
 //! ## Redesign
+//! - `findblkmajor` is the disk layer's (`kernel::dev::disk`), over `nam2blk[]`, and `dev_rawpart`
+//!   its one caller's (`dkcsum`).
 //! - The tables are constant arrays of the drivers' rows, over any process glue, handed to the special
 //!   files as data, as arm64's (`kernel::dev::arm64::conf`, whose tests ask each row of the drivers
 //!   that both machines have against the macro of `<sys/conf.h>` that the C writes it with).
