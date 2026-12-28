@@ -47,8 +47,11 @@ SECTIONS
 
     . = ALIGN(4096);
 
+    /* The addresses of the assembly's routines with the data, before .bss: after it, the file
+       would hold .bss's zeros, and exec would map them instead of zero-fill pages. */
     .data : {
         *(.data .data.*)
+        *(.got .got.*)
     } :data
 
     .bss : {
