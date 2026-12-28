@@ -368,7 +368,8 @@ pub struct KernelLayout {
     pub first_avail: u64,
     /// `avail_start`: the end of the low memory that the start keeps.
     pub avail_start: u64,
-    /// `pmap_direct_base` and `pmap_direct_end`.
+    /// `pmap_direct_base` and `pmap_direct_end`: the whole of the direct map's addresses, whatever
+    /// memory there is behind them.
     pub direct: (usize, usize),
 }
 
@@ -777,14 +778,17 @@ mod tests {
         assert!(used > 1000, "{used}");
     }
 
-    /// A kernel of 32 MB at 16 MB, the first page tables after it, and 1 GB of memory.
+    /// A kernel of 32 MB at 16 MB, the first page tables after it, and 512 MB of memory.
     const LAYOUT: KernelLayout = KernelLayout {
         start: 0xffff_ffff_8100_0000,
         text_end: 0xffff_ffff_8180_0000,
         kern_end: 0xffff_ffff_8310_0000,
         first_avail: 0x310_0000,
         avail_start: 38 * PAGE,
-        direct: (0xffff_8000_0000_0000, 0xffff_8000_4000_0000),
+        direct: (
+            0xffff_8000_0000_0000,
+            0xffff_8000_0000_0000 + REACH as usize,
+        ),
     };
 
     #[test]
@@ -801,7 +805,7 @@ mod tests {
             (0x30f_f000, false, true),
             (0x310_0000, false, false),
             (0x310_0000, true, true),
-            (0x3fff_f000, true, true),
+            (0x1fff_f000, true, true),
             (0xfee0_0000, false, false), // a device's registers
             (u64::MAX, false, false),
         ] {
@@ -829,6 +833,8 @@ mod tests {
             (l.kern_end, false, false, true),
             (lo - 1, false, false, true),
             (lo, true, true, true),
+            (lo + 0x1fff_f000, true, true, true), // the last page of the memory
+            (lo + 0xfee0_0000, true, true, true), // past it: a device's registers
             (hi - LEN, true, true, true),
             (hi - LEN + 1, false, false, true),
             (0, false, false, true),

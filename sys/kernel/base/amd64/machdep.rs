@@ -408,12 +408,11 @@ fn memory(args: &LoaderArgs) {
         .end_from(first_avail.as_usize() as u64)
         .unwrap_or(0);
     let direct_base = args.direct_base();
-    let direct_end = Vaddr::new(direct_base.as_usize() + clusters.end() as usize);
     let image = args.image();
     let (start, text_end) = (image.start.as_usize(), image.text_end.as_usize());
     let (first_avail, _) = pmap_bootstrap(&BootstrapParams {
         direct_base,
-        direct_end,
+        direct_end: Vaddr::new(direct_base.as_usize() + clusters.end() as usize),
         first_avail,
         free_end: Paddr::new(free_end as usize),
         image: Some(image),
@@ -435,7 +434,11 @@ fn memory(args: &LoaderArgs) {
         kern_end: KERNBASE + first_avail.as_usize(),
         first_avail: first_avail.as_usize() as u64,
         avail_start: low.map_or(AVAIL_START, |pa| pa + LOWMEM_PTPS),
-        direct: (direct_base.as_usize(), direct_end.as_usize()),
+        // pmap_direct_end = pmap_direct_base + DIRECT_MAP_SIZE, whatever memory there is.
+        direct: (
+            direct_base.as_usize(),
+            direct_base.as_usize() + DIRECT_MAP_SIZE,
+        ),
     });
 
     let _ = unported!("amd64 gap N10.4.5: cpu_init_extents");
