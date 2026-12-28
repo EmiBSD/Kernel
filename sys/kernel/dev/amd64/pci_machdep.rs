@@ -100,7 +100,6 @@
 //!   then, with a handler or before it has one (OPENBSD_BUGS 1605); so is any for a processor whose
 //!   APIC's number is over 255 (OPENBSD_BUGS 1606). A message past 255 of an MSI-X table has no
 //!   handle (OPENBSD_BUGS 1607).
-//! - [`PCI_BUS_DMA_TAG`]'s maps are made and hold nothing: what loads one is N10.4.10's.
 //! - acpidmar(4)'s part of `pci_probe_device_hook` is N10.6.14's.
 //! - A register past the 256 bytes that no window reaches is read as all ones, and a write of it is
 //!   lost (OPENBSD_BUGS 1592); so is one of a function of another segment (OPENBSD_BUGS 1594), and of
@@ -119,6 +118,8 @@
 //! - What is mapped for a device is not memory that the kernel uses ([`Mode1::translate`]).
 //!
 //! ## Redesign
+//! - `pci_bus_dma_tag` is `bus_dma`'s tag by another name ([`PCI_BUS_DMA_TAG`]): the C's has the same
+//!   functions.
 //! - The free functions are [`PciChipset`]'s of one value ([`PCI`]); the C's `pci_chipset_tag_t` is
 //!   a null pointer.
 //! - `pci_conf_lock` has the two ports inside, so nothing else reaches them.
@@ -132,11 +133,9 @@
 //!   ([`Route`]), and the lookups of `pci_intr_map` are arguments of the function that decides
 //!   ([`intx_line`]), so the host's tests run it.
 
-use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_HIGH;
-use hal::dev::dma::{DmaMemory, DmaSeg, DmaSync};
 use hal::dev::mmio::{DevCache, Mmio, Reg, RegBlock, Untyped};
 use hal::dev::pio::PortIo;
 use hal::ds::list::{List, ListEntry};
@@ -150,14 +149,15 @@ use sysdefs::dev::biosvar::BiosMemmap;
 use crate::assert::{kassert, kpanic};
 use crate::base::extent::{EX_CONFLICTOK, EX_FILLED, EX_NOWAIT, Extent, ExtentHandle};
 use crate::base::memmap::{IOM_BEGIN, IOM_END, amd64_pa_used, bios_memmap, firmware_range};
-use crate::base::prf::{printf, unported};
+use crate::base::prf::printf;
 use crate::dev::acpi::acpi::{
     acpi_lock, acpi_pci_match, acpi_pci_min_powerstate, acpi_pci_set_powerstate,
 };
+/// `pci_bus_dma_tag`: a PCI device's DMA, whose addresses are the memory's own.
+pub use crate::dev::amd64::bus_dma::MAINBUS_DMA_TAG as PCI_BUS_DMA_TAG;
 use crate::dev::amd64::intr::{Establish, Ist, Pic};
 use crate::dev::amd64::ioapic::{Polarity, Wire, ioapic_find_bybase, isa_pin};
 use crate::dev::amd64::lapic;
-use crate::dev::bus_dma::{Dir, DmaMap, DmaRef, DmaTag, MapReq, Owner};
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{
@@ -175,7 +175,6 @@ use crate::dev::pci::pcivar::{
 };
 use crate::dev::pci::ppbreg::ppb_interrupt_swizzle;
 use crate::dev::pio::{self, Chip};
-use crate::net::mbuf::Mbuf;
 use crate::vm::km;
 
 /// `PCI_IO_START`: PCI address space is shared with ISA, so avoid legacy ISA I/O registers.
@@ -1011,71 +1010,6 @@ fn pcimem_ex(map: impl Iterator<Item = BiosMemmap>) -> Option<ExtentHandle> {
     // Take out the video buffer area and BIOS areas.
     let _ = ex.alloc_region(IOM_BEGIN, IOM_END - IOM_BEGIN, EX_CONFLICTOK | EX_NOWAIT);
     Some(ex)
-}
-
-/// `pci_bus_dma_tag`: a PCI device's DMA, whose addresses are the memory's own.
-pub struct PciBusDma;
-
-/// The machine's.
-pub static PCI_BUS_DMA_TAG: PciBusDma = PciBusDma;
-
-impl DmaTag for PciBusDma {
-    fn map_create(&self, _req: &MapReq) -> Result<Box<dyn DmaMap>, Errno> {
-        Ok(Box::new(EmptyMap))
-    }
-    fn memory(&'static self) -> &'static dyn DmaMemory {
-        km::bus_dma_memory(true)
-    }
-    /// It is: a PC's devices see the processors' caches.
-    fn coherent(&'static self) -> DmaRef {
-        self
-    }
-}
-
-/// A map that nothing can be loaded in, until N10.4.10 writes `_bus_dmamap_load` and the others.
-struct EmptyMap;
-
-impl EmptyMap {
-    fn load_any() -> Result<usize, Errno> {
-        Err(unported!("amd64 gap N10.4.10: _bus_dmamap_load"))
-    }
-}
-
-impl DmaMap for EmptyMap {
-    fn load_mbuf(
-        &mut self,
-        _by: &Owner,
-        _m: &Mbuf,
-        _dir: Dir,
-        _nowait: bool,
-        _segs: &mut [DmaSeg],
-    ) -> Result<usize, Errno> {
-        Self::load_any()
-    }
-    fn load_raw(
-        &mut self,
-        _raw: &[DmaSeg],
-        _size: usize,
-        _nowait: bool,
-        _segs: &mut [DmaSeg],
-    ) -> Result<usize, Errno> {
-        Self::load_any()
-    }
-    fn load(
-        &mut self,
-        _by: &Owner,
-        _addr: usize,
-        _len: usize,
-        _dir: Dir,
-        _nowait: bool,
-        _segs: &mut [DmaSeg],
-    ) -> Result<usize, Errno> {
-        Self::load_any()
-    }
-    /// Nothing is loaded.
-    fn unload(&mut self) {}
-    /// Nothing is loaded.
-    fn sync(&self, _off: usize, _len: usize, _ops: DmaSync) {}
 }
 /* </CODE> */
 

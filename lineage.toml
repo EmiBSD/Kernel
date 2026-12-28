@@ -32,12 +32,6 @@ status = "adapted"
 adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/kernel/vm/km.rs"]
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/bus_dma.rs"
-lz = ["sys/arch/amd64/amd64/bus_dma.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/layout.rs", "sys/kernel/vm/page.rs", "sys/hal/vm/param.rs", "sys/kernel/vm/km.rs", "sys/kernel/vm/types.rs"]
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/cpu.rs"
 lz = ["sys/arch/amd64/amd64/cpu.rs"]
 status = "adapted"
@@ -1092,13 +1086,6 @@ notes = "N10.0: <machine/biosvar.h> in sysdefs, which the loader and the kernel 
 lz = "sys/arch/amd64/include/biosvar.rs::bootarg_bytes"
 native = ["sys/boot/amd64/bootrec.rs::boot_record"]
 kind = "moved"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/bus.rs"
-lz = ["sys/arch/amd64/include/bus.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/vm/page.rs"]
-notes = "one of its two blocks is BSD-4-clause (Demetriou), allowed by the user at M2. M7b: the bus_dma half: BUS_DMA_* (incl. 32BIT/24BIT), BUS_DMASYNC_*, bus_dma_segment_t (BusDmaSegment, _ds_va/_ds_bounce_va usize with usize::MAX for -1), struct bus_dma_tag (BusDmaTag, a table of fn pointers taking slices and returning Result; loads are unsafe fn), struct bus_dmamap (BusDmamap: Cell members for what load/unload change, the segments and bounce-page pointers after the header in the same allocation, reached through _dm_segs/_dm_pages pointers; dm_segs()/seg()/dm_page()); the bus_space half (bus_addr_t/bus_size_t, struct x86_bus_space_ops, BUS_SPACE_MAP_*, bus_space_barrier) still lives in amd64/bus_space.rs and machine/bus.rs (M2); M16e: _dm_cookie is a Cell (a tag's own create function sets it after _bus_dmamap_create, acpidmar's dmar_dmamap_create)"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/cpu.rs"
@@ -53387,7 +53374,7 @@ rust = "sys/kernel/dev/amd64/pci_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/pci/pci_machdep.rs", "sys/arch/amd64/include/pci_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.9: the configuration space by the two ports and by the MCFG window, a pin's line (intx_line over acpiprt's routes), the messages, the MSI-X table's place, the machine's extents over boot(8)'s kept map, and what <machine/pci_machdep.h> defines; the DMA tag is N10.4.10's; a function is told of its message after intr.rs has its handler and before that goes"
+notes = "N10.4.9: the configuration space by the two ports and by the MCFG window, a pin's line (intx_line over acpiprt's routes), the messages, the MSI-X table's place, the machine's extents over boot(8)'s kept map, and what <machine/pci_machdep.h> defines; the DMA tag is bus_dma.rs's (N10.4.10); a function is told of its message after intr.rs has its handler and before that goes"
 [[module.fn]]
 lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_MODE1_ADDRESS_REG"
 native = ["ADDRESS", "ConfPorts"]
@@ -53581,6 +53568,10 @@ kind = "merged"
 lz = "sys/arch/amd64/include/pci_machdep.rs::X86_PCI_INTERRUPT_LINE_NO_CONNECTION"
 native = ["NO_CONNECTION"]
 kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/pci/pci_machdep.rs::PCI_BUS_DMA_TAG"
+native = ["sys/kernel/dev/amd64/bus_dma.rs::MAINBUS_DMA_TAG"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpipci.rs"
@@ -53679,6 +53670,276 @@ crate = "kernel"
 lz = ["sys/arch/amd64/amd64/autoconf.rs"]
 status = "redesigned"
 notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends; N10.4.7: the local APIC's pins, the ioapics' entries and spl0"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/bus_dma.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/bus_dma.rs", "sys/arch/amd64/include/bus.rs"]
+status = "redesigned"
+notes = "N10.4.10: the tag of every device of the machine (MAINBUS_DMA_TAG, pci_bus_dma_tag's too) over the shared loads; a sync is the compiler's order alone; memory above dma_constraint for a device without BUS_DMA_64BIT is N10.6.3's visible gap"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::FORCE_BOUNCE_BUFFER"
+native = []
+kind = "dropped"
+reason = "a knob of the C's to bounce every map, off there too; the bounce pages are N10.6.3's: until then a load that would need them is refused with its visible gap"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::CPU_SEV_GUESTMODE"
+native = []
+kind = "dropped"
+reason = "false for every machine in LZ; the guest whose memory is encrypted is N10.6's (identcpu.c), with the bounce pages it needs"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::NO_VA"
+native = []
+kind = "dropped"
+reason = "the bounce pages are N10.6.3's: until then a load that would need them is refused with its visible gap"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::BUS_DMA_HIGH_PAGES"
+native = ["bus_dma_init"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::BUS_DMA_BOUNCE_PAGES"
+native = []
+kind = "dropped"
+reason = "a count that only the mainbus0 dma kstat reads (kstat(4) is not ported); the bounce pages are N10.6.3's: until then a load that would need them is refused with its visible gap"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::BUS_DMA_BOUNCES"
+native = []
+kind = "dropped"
+reason = "a count that only the mainbus0 dma kstat reads (kstat(4) is not ported); the bounce pages are N10.6.3's: until then a load that would need them is refused with its visible gap"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::dmamap_size"
+native = []
+kind = "dropped"
+reason = "the bytes of LZ's record with its trailing arrays; LoadMap has a typed array of its own"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_create"
+native = ["BusDmaTag::new_map", "BusDmaTag::map_create", "sys/kernel/dev/bus_dma_load.rs::LoadMap::new"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_destroy"
+native = []
+kind = "dropped"
+reason = "the map is a Box<dyn DmaMap> whose drop frees it and its array; there are no bounce pages to give back until N10.6.3"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_load"
+native = ["BusDmaMap::load", "sys/kernel/dev/bus_dma_load.rs::LoadMap::load_kva"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_load_mbuf"
+native = ["BusDmaMap::load_mbuf", "sys/kernel/dev/bus_dma_load.rs::LoadMap::load_chain"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_load_uio"
+native = []
+kind = "dropped"
+reason = "no kernel caller loads a uio (kernel::dev::bus_dma's doc: load_uio comes with its first user)"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::dmamap_add_chunk"
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::add_chunk", "sys/kernel/dev/bus_dma_load.rs::LoadMap::chunk"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_load_raw"
+native = ["BusDmaMap::load_raw", "sys/kernel/dev/bus_dma_load.rs::LoadMap::load_runs"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_unload"
+native = ["BusDmaMap::unload", "sys/kernel/dev/bus_dma_load.rs::LoadMap::empty"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_sync"
+native = ["BusDmaMap::sync", "sys/hal/dev/dma.rs::dma_order"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamem_alloc"
+native = ["BusDmaTag::alloc", "sys/kernel/vm/km.rs::bus_dma_memory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamem_alloc_range"
+native = ["BusDmaTag::alloc", "sys/kernel/vm/km.rs::bus_dma_memory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamem_map"
+native = ["BusDmaTag::alloc", "sys/kernel/vm/km.rs::bus_dma_memory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamem_free"
+native = ["BusDmaTag::free", "sys/kernel/vm/km.rs::bus_dma_memory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamem_unmap"
+native = ["BusDmaTag::free", "sys/kernel/vm/km.rs::bus_dma_memory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamem_mmap"
+native = []
+kind = "dropped"
+reason = "no kernel caller maps DMA memory into a process (kernel::dev::bus_dma's doc)"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/bus_dma.rs::_bus_dmamap_load_buffer"
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::load_buffer", "sys/kernel/dev/bus_dma_load.rs::Cursor"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_WAITOK"
+native = ["sys/kernel/dev/bus_dma.rs::MapReq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_NOWAIT"
+native = ["sys/kernel/dev/bus_dma.rs::MapReq", "sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_ALLOCNOW"
+native = ["sys/kernel/dev/bus_dma.rs::MapReq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_COHERENT"
+native = ["sys/hal/dev/dma.rs::DmaReq", "sys/kernel/dev/bus_dma.rs::DmaTag"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_BUS1"
+native = []
+kind = "dropped"
+reason = "the ISA's own flag (ISABUS_DMA_32BIT), which bus_dma.c never reads: the ISA's DMA is N10.4.13's"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_BUS2"
+native = []
+kind = "dropped"
+reason = "a placeholder for a bus's own flag that bus_dma.c never reads and no driver passes"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_32BIT"
+native = []
+kind = "dropped"
+reason = "nothing in the tree reads or passes it"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_24BIT"
+native = []
+kind = "dropped"
+reason = "isadma(4)'s mark of its own maps, which bus_dma.c never reads: the ISA's DMA is N10.4.13's"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_STREAMING"
+native = []
+kind = "dropped"
+reason = "a hint that amd64's bus_dma.c never reads"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_READ"
+native = ["sys/kernel/dev/bus_dma.rs::Dir"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_WRITE"
+native = ["sys/kernel/dev/bus_dma.rs::Dir"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_NOCACHE"
+native = ["sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_ZERO"
+native = ["sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMA_64BIT"
+native = ["sys/kernel/dev/bus_dma.rs::MapReq", "sys/hal/dev/dma.rs::DmaReq"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMASYNC_PREREAD"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMASYNC_POSTREAD"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMASYNC_PREWRITE"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BUS_DMASYNC_POSTWRITE"
+native = ["sys/hal/dev/dma.rs::DmaSync"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmaTagT"
+native = ["sys/kernel/dev/bus_dma.rs::DmaRef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmamapT"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmaSegment"
+native = ["sys/hal/dev/dma.rs::DmaSeg", "sys/kernel/dev/bus_dma_load.rs::SyncSeg"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapCreateFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaTag"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapDestroyFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapLoadFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapLoadMbufFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapLoadUioFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapLoadRawFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapUnloadFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamapSyncFn"
+native = ["sys/kernel/dev/bus_dma.rs::DmaMap"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamemAllocFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamemAllocRangeFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamemFreeFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamemMapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamemUnmapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::DmamemMmapFn"
+native = ["sys/hal/dev/dma.rs::DmaMemory"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmamap"
+native = ["BusDmaMap", "sys/kernel/dev/bus_dma_load.rs::LoadMap"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmamap::dm_segs"
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::sync_segs"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmamap::seg"
+native = ["sys/kernel/dev/bus_dma_load.rs::LoadMap::sync_segs"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/include/bus.rs::BusDmamap::dm_page"
+native = []
+kind = "dropped"
+reason = "the bounce pages are N10.6.3's: until then a load that would need them is refused with its visible gap"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/bios.rs"

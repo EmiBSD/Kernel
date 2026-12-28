@@ -64,6 +64,8 @@
 //!   one line says it, after `rdrand`'s.
 //! - What [`diskconf`] asks of the boot disk, with `dkcsumattach` and `dumpconf`, is N10.4.10's: a
 //!   line until then. The one root it can choose is a ramdisk's in the kernel (rd(4)).
+//! - Under the smokes (feature `qemu`), `cpu_configure` runs the check of `bus_dma(9)` over the
+//!   machine's tag as soon as there is one.
 //!
 //! ## Redesign
 //! - The two are functions of the machine's module that `main` calls by name, as arm64's.
@@ -80,6 +82,7 @@ use sysdefs::proc::reboot::RB_USERREQ;
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::base::reboot::COLD;
+use crate::dev::amd64::bus_dma::bus_dma_init;
 use crate::dev::amd64::cpu::rdrand_start;
 use crate::dev::amd64::ioapic::ioapic_enable;
 use crate::dev::amd64::lapic::lapic_set_lvt;
@@ -94,7 +97,9 @@ pub fn cpu_configure() {
     // x86_64_proc0_tss_ldt_init(): `hal` made process 0's stack the processor's with its tables.
     let _ = unported!("amd64 gap N10.7: pmap_randomize");
     let _ = unported!("amd64 gap N10.4.15: map_tramps");
-    let _ = unported!("amd64 gap N10.4.10: bus_dma_init");
+    bus_dma_init();
+    #[cfg(feature = "qemu")]
+    crate::dev::bus_dma::bus_dma_selftest(&super::bus_dma::MAINBUS_DMA_TAG);
 
     if config_rootfound(b"mainbus", &Aux::Typed(&())).is_none() {
         kpanic(format_args!("configure: mainbus not configured"));
