@@ -27,8 +27,11 @@
 
 use crate::dev::acpi::acpihpet::ACPIHPET;
 use crate::dev::acpi::acpimadt::ACPIMADT;
+use crate::dev::acpi::acpimcfg::ACPIMCFG;
+use crate::dev::acpi::acpiprt::ACPIPRT;
 use crate::dev::acpi::acpitimer::ACPITIMER;
 use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
+use crate::dev::amd64::acpipci::ACPIPCI;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
 use crate::dev::amd64::ioapic::IOAPIC;
@@ -36,6 +39,11 @@ use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
 use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed};
 use crate::dev::disk::Nam2blk;
+use crate::dev::pci::pci::PCI;
+use crate::dev::pci::ppb::PPB;
+use crate::dev::pci::virtio_pci::VIRTIO_PCI;
+use crate::dev::pv::if_vio::VIO;
+use crate::dev::pv::vioblk::VIOBLK;
 use crate::kern::Kern;
 
 /// `acpi_ca`, with the kernel's glue (docs/SCAFFOLDING.md, the glue generic).
@@ -43,29 +51,91 @@ static ACPI_BIOS: Typed<AcpiBiosDriver<Kern>> = Typed::NEW;
 
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
-/// `pv[]` for children of `bios0` (`cfdata[2]`).
-const PV_BIOS: &[i16] = &[2];
-/// `pv[]` for children of `acpi0` (`cfdata[3]`).
-const PV_ACPI: &[i16] = &[3];
+/// `pv[]` for children of `pci*`, at mainbus0 and at ppb (`cfdata[2]`, `cfdata[16]`).
+const PV_PCI: &[i16] = &[2, 16];
+/// `pv[]` for children of `virtio*` (`cfdata[3]`).
+const PV_VIRTIO: &[i16] = &[3];
+/// `pv[]` for children of `bios0` (`cfdata[6]`).
+const PV_BIOS: &[i16] = &[6];
+/// `pv[]` for children of `acpi0` (`cfdata[7]`).
+const PV_ACPI: &[i16] = &[7];
+
+/// `pv[]` for children of `ppb*` (`cfdata[15]`).
+const PV_PPB: &[i16] = &[15];
+
+/// `loc[]` at `pcibus` with the default `bus = -1`.
+const LOC_PCIBUS_UNK: &[i64] = &[-1];
+/// `loc[]` at `pci` with the defaults `dev = -1, function = -1`.
+const LOC_PCI_UNK: &[i64] = &[-1, -1];
+
+/// `cf_locnames` at `pcibus`: `bus`.
+const LN_PCIBUS: i32 = 1;
+/// `cf_locnames` at `pci`: `dev`, `function`.
+const LN_PCI: i32 = 3;
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 8] = [
+static CFDATA: [Cfdata; 17] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
     Cfdata::new(&CPU, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
-    // 2: bios0 at mainbus0
+    // 2: pci* at mainbus0
+    Cfdata::new(
+        &PCI,
+        0,
+        FSTATE_STAR,
+        LOC_PCIBUS_UNK,
+        0,
+        PV_MAINBUS,
+        LN_PCIBUS,
+        0,
+    ),
+    // 3: virtio* at pci?
+    Cfdata::new(
+        &VIRTIO_PCI,
+        0,
+        FSTATE_STAR,
+        LOC_PCI_UNK,
+        0,
+        PV_PCI,
+        LN_PCI,
+        0,
+    ),
+    // 4: vio* at virtio?
+    Cfdata::new(&VIO, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
+    // 5: vioblk* at virtio?
+    Cfdata::new(&VIOBLK, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
+    // 6: bios0 at mainbus0
     Cfdata::new(&BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
-    // 3: acpi0 at bios0
+    // 7: acpi0 at bios0
     Cfdata::new(&ACPI_BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_BIOS, 0, 0),
-    // 4: acpitimer* at acpi?
+    // 8: acpitimer* at acpi?
     Cfdata::new(&ACPITIMER, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
-    // 5: acpihpet* at acpi?
+    // 9: acpihpet* at acpi?
     Cfdata::new(&ACPIHPET, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
-    // 6: acpimadt0 at acpi?
+    // 10: acpimadt0 at acpi?
     Cfdata::new(&ACPIMADT, 0, FSTATE_NOTFOUND, &[], 0, PV_ACPI, 0, 0),
-    // 7: ioapic* at mainbus?
+    // 11: ioapic* at mainbus?
     Cfdata::new(&IOAPIC, 0, FSTATE_STAR, &[], 0, PV_MAINBUS, 0, 0),
+    // 12: acpiprt* at acpi?
+    Cfdata::new(&ACPIPRT, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    // 13: acpipci* at acpi?
+    Cfdata::new(&ACPIPCI, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    // 14: acpimcfg* at acpi?
+    Cfdata::new(&ACPIMCFG, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    // 15: ppb* at pci?
+    Cfdata::new(&PPB, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
+    // 16: pci* at ppb?
+    Cfdata::new(
+        &PCI,
+        0,
+        FSTATE_STAR,
+        LOC_PCIBUS_UNK,
+        0,
+        PV_PPB,
+        LN_PCIBUS,
+        0,
+    ),
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.
@@ -104,9 +174,9 @@ pub static IOCONF: Ioconf = Ioconf {
     cfdata: &CFDATA,
     roots: &[0],
     pdevinit: &PDEVINIT,
-    locnames: &[],
-    // No row has a locator: one empty run.
-    locnamp: &[-1],
+    locnames: &[b"bus", b"dev", b"function"],
+    // The empty run, then pcibus's and pci's.
+    locnamp: &[-1, 0, -1, 1, 2, -1],
     nam2blk: &NAM2BLK,
 };
 /* </CODE> */

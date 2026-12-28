@@ -43,7 +43,6 @@
 //! ## Deviations
 //! - An SCI that is not one of the ISA's sixteen is said and not established (OPENBSD_BUGS 1579).
 //! - `acpi_intr_disestablish` is `intr_disestablish`.
-//! - acpi0's children have no tag for DMA before N10.4.10, which is said.
 //! - The trampoline of a machine that wakes, and with it `acpi_sleep_cpu`, `acpi_resume_cpu`,
 //!   `sleep_mp` and `resume_mp`, are not ported, as `subr_suspend.c` is not: said at the attach.
 //! - Memory that the kernel uses is not mapped for the firmware ([`acpi_pa_ok`]): that is said, and
@@ -73,6 +72,7 @@ use super::i8259::ICU_LEN;
 use super::intr::{Establish, IntrHandle, Ist, Pic, intr_establish};
 use super::ioapic::{Polarity, Wire, ioapic_find_bybase};
 use super::isa_machdep::isa_intr_establish;
+use super::pci_machdep::PCI_BUS_DMA_TAG;
 use crate::assert::kpanic;
 use crate::base::memmap::{NotFirmware, firmware_pa_used, firmware_range};
 use crate::base::prf::{printf, unported};
@@ -130,8 +130,8 @@ impl<G: ProcGlue> Driver for AcpiBiosDriver<G> {
 /// `acpi_attach(parent, self, aux)`: acpi0's softc, then the common attach from the root pointer at
 /// `base`.
 fn acpi_attach<G: ProcGlue>(dev: &DevRef, base: u64) {
-    // sc_cc_dmat, sc_ci_dmat: pci_bus_dma_tag. Said by acpi_attach_machdep: acpi0's line starts here.
-    let sc = AcpiSoftc::new(dev.clone(), None, None, powerbutton_event::<G>);
+    let tag: Option<DmaRef> = Some(&PCI_BUS_DMA_TAG);
+    let sc = AcpiSoftc::new(dev.clone(), tag, tag, powerbutton_event::<G>);
     let Some(sc) = MBox::new(M_DEVBUF, M_WAITOK, sc) else {
         kpanic(format_args!("acpi_attach: allocation of the softc failed"));
     };
@@ -201,7 +201,6 @@ fn sci_establish(sc: &'static AcpiSoftc) -> bool {
 /// `acpi_attach_machdep(sc)`: the SCI, the reset function, the sleep trampoline.
 pub fn acpi_attach_machdep(sc: &'static AcpiSoftc) {
     sc.sc_interrupt.store(sci_establish(sc), Ordering::Relaxed);
-    let _ = unported!("amd64 gap N10.4.10: the DMA tag of acpi0's children");
     set_cpuresetfn(acpi_reset);
     let _ = unported!("the wakeup trampoline (acpi_wakecode.S)");
 }

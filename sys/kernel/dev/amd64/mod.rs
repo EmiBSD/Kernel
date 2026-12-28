@@ -29,7 +29,6 @@
 pub mod acpi_firmware;
 #[cfg(target_arch = "x86_64")]
 pub mod acpi_machdep;
-#[cfg(target_arch = "x86_64")]
 pub mod acpipci;
 #[cfg(target_arch = "x86_64")]
 pub mod autoconf;

@@ -233,8 +233,14 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'selftest: best time counter ok: ' --reject 'selftest: best time counter FAILED' " + \
     "--expect 'us by acpihpet0 ok' --expect 'selftest: battery clock ok: 20' " + \
     "--reject 'us by acpitimer0 FAILED' --reject 'us by acpihpet0 FAILED' " + \
-    "--expect 'amd64 gap N10.4.9: pci_conf_read' --expect 'amd64 gap N10.4.9: pci0 at mainbus0' " + \
     "--expect 'ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins' " + \
+    "--expect 'acpimcfg0: addr 0xe0000000, bus 0-255' --expect 'acpiprt0 at acpi0: bus 0 (PCI0)' " + \
+    "--expect 'acpipci0 at acpi0 PCI0: 0x' --expect 'pci0 at mainbus0 bus 0' " + \
+    "--expect ' at pci0 dev 0 function 0 not configured' " + \
+    "--expect 'virtio0 at pci0 dev 2 function 0 vendor 0x1af4 product 0x1000 rev 0x00' " + \
+    "--expect 'vio0 at virtio0: 1 queue, address 52:54:00:12:34:56' " + \
+    "--expect 'virtio1 at pci0 dev 3 function 0 vendor 0x1af4 product 0x1001 rev 0x00' " + \
+    "--expect 'vioblk0 at virtio1' --expect 'amd64 gap N10.4.9: pci_intr_establish' " + \
     "--expect 'cannot mount root: no root file system' --expect 'selftest: pmap reuse ok' " + \
     "--expect 'selftest: clockintr on 1 cpus ok, uptime monotonic on each' " + \
     "--expect 'panic: no init' --expect 'amd64 gap N10.4.14: boot(9), reset'"
