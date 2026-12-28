@@ -72,15 +72,6 @@ for = ["sys/kernel/base/reboot.rs"]
 paid_by = "N10"
 frozen = true
 
-# amd64's interrupt clock of each CPU, received by kernel::time::clockintr::clockintr_cpu_init:
-# the lapic's LAPIC_TIMER_INTRCLOCK (U14). arm64's is the kernel's agtimer(4).
-# kernel::time::clockintr::Intrclock
-[[bridge]]
-trait = "Intrclock"
-for = ["sys/kernel/time/clockintr.rs"]
-paid_by = "N10"
-frozen = true
-
 # struct vops, the operations table of a file system's vnodes, dispatched by every vop_* of
 # kernel::fs::vops: ntfs's and its special files' (sys/frozen/ntfs/), which move at N10 (the
 # user's N5 scope decision of 2026-10-28). Every other file system's is the kernel's (N5, N6.7).

@@ -54,40 +54,54 @@
 //! LZ: sys/arch/amd64/amd64/lapic.rs@e8249449d905
 //!
 //! acpimadt(4) says where it is ([`lapic_boot_init`]); cpu0's attach turns it on and calibrates its
-//! timer, which will be `hardclock`'s. Each processor reaches its own at the one address.
+//! timer, which is `hardclock`'s: one shot, set again at each interrupt for the next event
+//! ([`Intrclock`]). Each processor reaches its own at the one address, or by the one set of model
+//! specific registers when it is an x2APIC.
 //!
 //! ## Deviations
-//! - The vectors of its interrupts, their counters (`clk_count`, `ipi_count`), `lapic_set_lvt`, the
-//!   timer's interrupts and the end of an interrupt are N10.4.7's, visible gaps where the C has them,
-//!   and so is the x2APIC, whose registers are MSRs: a machine whose firmware left it on stops here,
-//!   since its page answers nothing; one whose hypervisor offers it runs by the page. The interrupts
-//!   to other processors are N10.4.15's. The frozen file keeps them.
+//! - The interrupts to other processors are N10.4.15's, with `lapic_startup`; the frozen file keeps
+//!   them. Their counter attaches here, where the C attaches it.
 //! - The page is mapped by `km::map_device`, uncached, once the kernel has its maps. `local_apic`, a
 //!   page of the kernel's image whose page table entry the C changes, is no more; the user's page
 //!   tables have it with the other pages of N10.7.
 //! - An address that is no device's is a `panic(9)`: the table is the firmware's.
+//! - An NMI that the table wires to every processor is every processor's (OPENBSD_BUGS 1576).
+//! - `mp_verbose`'s lines are not here. The gates of the vectors are `hal`'s, and who has which
+//!   vector is `dev::amd64::intr`'s.
 //!
 //! ## Redesign
 //! - The registers are one value, [`Lapic`], set once, with the vectors that it is told
-//!   (`hal`'s, whose table has them). `lapic_readreg` and `lapic_writereg` are its fields' accesses;
-//!   the switch between the two kinds of APIC comes with the second.
+//!   (`hal`'s, whose table has them). `lapic_readreg` and `lapic_writereg`, two functions chosen at
+//!   boot, and the call that is patched into every interrupt's end, are a `match` on which kind it is
+//!   ([`Regs`]).
 //! - The rate and what the timer's arithmetic takes from it are one value, [`Rate`], a function of
 //!   the measure, that the host runs. LZ kept three globals that were 0 before it.
+//! - `mp_intrs`, the pins of the local APIC that the table lists, are [`Lint`]s, with the entry
+//!   computed.
 
-use hal::cpu::intr_disable;
-use hal::dev::mmio::{DevCache, Mmio};
+use core::sync::atomic::Ordering;
+
+use hal::cpu::clock::ClockFrame;
+use hal::cpu::{X2apic, intr_disable};
+use hal::dev::mmio::{DevCache, Mmio, Reg};
+use hal::mem::malloc::MArray;
 use hal::sync::once::OnceStatic;
 use sysdefs::base::types::Paddr;
 
 use crate::assert::kpanic;
-use crate::base::prf::{printf, unported};
+use crate::base::prf::printf;
 use crate::dev::amd64::clock::{delay_is_i8254, gettick, i8254_period};
 use crate::dev::amd64::i82489reg::{
-    LAPIC_CCR_TIMER, LAPIC_DCR_TIMER, LAPIC_DCRT_DIV1, LAPIC_ICR_TIMER, LAPIC_ID, LAPIC_ID_SHIFT,
-    LAPIC_LVTT, LAPIC_LVTT_M, LAPIC_LVTT_TM_ONESHOT, LAPIC_SVR, LAPIC_SVR_ENABLE, LocalApic,
+    LAPIC_CCR_TIMER, LAPIC_DCR_TIMER, LAPIC_DCRT_DIV1, LAPIC_EOI, LAPIC_ICR_TIMER, LAPIC_ID,
+    LAPIC_ID_SHIFT, LAPIC_LVINT0, LAPIC_LVINT1, LAPIC_LVT_MASKED, LAPIC_LVTT, LAPIC_LVTT_M,
+    LAPIC_LVTT_TM_ONESHOT, LAPIC_SVR, LAPIC_SVR_ENABLE, LocalApic, X2APIC_ID_MASK,
 };
+use crate::dev::evcount::{Evcount, evcount_attach, evcount_inc, evcount_percpu};
 use crate::dev::ic::i8253reg::TIMER_FREQ;
-use crate::time::clock::delay;
+use crate::time::clock::{PROFHZ, STATCLOCK_IS_RANDOMIZED, STATHZ, delay};
+use crate::time::clockintr::{
+    Intrclock, clockintr_cpu_init, clockintr_dispatch, clockintr_trigger,
+};
 use crate::time::timeout::hz;
 use crate::vm::km;
 
@@ -100,21 +114,17 @@ pub struct Vectors {
     pub timer: u8,
 }
 
-/// Which registers the processor's APIC answers by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApicMode {
-    /// The page's.
-    Page,
-    /// The page's, though the processor, a hypervisor's, offers the x2APIC's.
-    X2apicOffered,
-    /// The x2APIC's: the firmware turned it on.
-    X2apic,
+/// How the processor's APIC answers.
+enum Regs {
+    /// `local_apic`: a page.
+    Page(Mmio<LocalApic>),
+    /// `x2apic_enabled`: model specific registers.
+    X2apic(X2apic),
 }
 
 /// The local APIC.
 struct Lapic {
-    /// `local_apic`.
-    regs: Mmio<LocalApic>,
+    regs: Regs,
     vectors: Vectors,
 }
 
@@ -122,35 +132,98 @@ struct Lapic {
 static LAPIC: OnceStatic<Lapic> = OnceStatic::new();
 
 impl Lapic {
-    /// `i82489_cpu_number()`.
+    /// `lapic_readreg(reg)`.
+    #[inline]
+    fn read(&self, reg: Reg<LocalApic, u32>) -> u32 {
+        match &self.regs {
+            Regs::Page(io) => io.read(reg),
+            Regs::X2apic(msrs) => msrs.read(reg.offset()),
+        }
+    }
+
+    /// `lapic_writereg(reg, val)`.
+    #[inline]
+    fn write(&self, reg: Reg<LocalApic, u32>, val: u32) {
+        match &self.regs {
+            Regs::Page(io) => io.write(reg, val),
+            Regs::X2apic(msrs) => msrs.write(reg.offset(), val),
+        }
+    }
+
+    /// `i82489_cpu_number()`, `x2apic_cpu_number()`.
     fn cpu_number(&self) -> u32 {
-        self.regs.read(LAPIC_ID) >> LAPIC_ID_SHIFT
+        let id = self.read(LAPIC_ID);
+        match self.regs {
+            Regs::Page(_) => id >> LAPIC_ID_SHIFT,
+            Regs::X2apic(_) => id & X2APIC_ID_MASK,
+        }
     }
 
     /// `lapic_enable()`.
     fn enable(&self) {
         let vector = u32::from(self.vectors.spurious);
-        self.regs.write(LAPIC_SVR, LAPIC_SVR_ENABLE | vector);
+        self.write(LAPIC_SVR, LAPIC_SVR_ENABLE | vector);
     }
 
     /// `lapic_timer_oneshot(mask, cycles)`: the mode, the mask and the vector first, then the
     /// divisor; the count last, which starts the countdown again.
     fn timer_oneshot(&self, mask: u32, cycles: u32) {
         let vector = u32::from(self.vectors.timer);
-        self.regs
-            .write(LAPIC_LVTT, LAPIC_LVTT_TM_ONESHOT | mask | vector);
-        self.regs.write(LAPIC_DCR_TIMER, LAPIC_DCRT_DIV1);
-        self.regs.write(LAPIC_ICR_TIMER, cycles);
+        self.write(LAPIC_LVTT, LAPIC_LVTT_TM_ONESHOT | mask | vector);
+        self.write(LAPIC_DCR_TIMER, LAPIC_DCRT_DIV1);
+        self.write(LAPIC_ICR_TIMER, cycles);
+    }
+
+    /// The interrupt that this processor took last is over.
+    fn eoi(&self) {
+        self.write(LAPIC_EOI, 0);
+    }
+
+    /// `lapic_set_lvt()` but the processor's own fix: an i8259 does not interrupt by the first pin
+    /// where `ioapics` do; a pin that `lints` wire to processor `apicid` has their entry.
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        allow(dead_code, reason = "the boot of an amd64 machine calls it")
+    )]
+    fn set_lvt(&self, apicid: u32, ioapics: bool, lints: &[Option<Lint>]) {
+        if ioapics {
+            let lint0 = self.read(LAPIC_LVINT0);
+            self.write(LAPIC_LVINT0, lint0 | LAPIC_LVT_MASKED);
+        }
+        let mine = |l: &&Lint| l.apicid.is_none_or(|id| id == apicid);
+        for lint in lints.iter().flatten().filter(mine) {
+            let pin = if lint.second {
+                LAPIC_LVINT1
+            } else {
+                LAPIC_LVINT0
+            };
+            self.write(pin, lint.entry);
+        }
     }
 
     /// `lapic_gettick()`.
     fn gettick(&self) -> u32 {
-        self.regs.read(LAPIC_CCR_TIMER)
+        self.read(LAPIC_CCR_TIMER)
     }
 }
 
-/// `lapic_boot_init(lapic_base)`: the running processor's local APIC, at `base`, by the registers
-/// that the processor says it answers by.
+/// One of `mp_intrs`: what a pin of a processor's local APIC is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lint {
+    /// `cpu_id`; `None` is every processor.
+    pub apicid: Option<u32>,
+    /// `ioapic_pin`: LINT1, not LINT0.
+    pub second: bool,
+    /// `redir`: the entry.
+    pub entry: u32,
+}
+
+/// `mp_intrs[]`; `None` is one that the table has wrong.
+static LINTS: OnceStatic<MArray<Option<Lint>>> = OnceStatic::new();
+
+/// `lapic_boot_init(lapic_base)`: the running processor's local APIC, at `base`, or by its registers
+/// when the firmware turned them on or a hypervisor offers them: on a real machine that needs the
+/// interrupts remapped too, which is not done here. Its counters.
 #[cfg(target_arch = "x86_64")]
 pub fn lapic_boot_init(base: Paddr) {
     use hal::cpu::{LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR, msr};
@@ -160,37 +233,41 @@ pub fn lapic_boot_init(base: Paddr) {
     use crate::dev::amd64::specialreg::{CPUIDECX_HV, CPUIDECX_X2APIC};
 
     let offered = CPUIDECX_HV | CPUIDECX_X2APIC;
-    let mode = if msr::x2apic_enabled() {
-        ApicMode::X2apic
-    } else if boot_cpu().ecx & offered == offered {
-        ApicMode::X2apicOffered
+    let regs = if msr::x2apic_enabled() || boot_cpu().ecx & offered == offered {
+        Regs::X2apic(X2apic::enable())
     } else {
-        ApicMode::Page
+        lapic_map(base, is_device)
     };
     let vectors = Vectors {
         spurious: LAPIC_SPURIOUS_VECTOR as u8,
         timer: LAPIC_TIMER_VECTOR as u8,
     };
-    lapic_map(base, mode, vectors, is_device);
+    lapic_set(Lapic { regs, vectors });
 }
 
-/// `lapic_map(lapic_base)`: the local APIC at `base`, which `is_device` says no part of the
-/// kernel's memory is at.
-pub fn lapic_map(
-    base: Paddr,
-    mode: ApicMode,
-    vectors: Vectors,
-    is_device: impl FnOnce(Paddr, usize) -> bool,
-) {
-    match mode {
-        ApicMode::Page => {}
-        ApicMode::X2apicOffered => {
-            let _ = unported!("amd64 gap N10.4.7: the hypervisor's x2APIC");
-        }
-        ApicMode::X2apic => kpanic(format_args!(
-            "amd64 gap N10.4.7: the x2APIC, which the firmware turned on"
-        )),
+/// The registers are known: everybody's from here on, with the counters of the interrupts that they
+/// give.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the boot of an amd64 machine calls it")
+)]
+fn lapic_set(lapic: Lapic) {
+    if LAPIC.set(lapic).is_err() {
+        kpanic(format_args!("lapic_map: mapped twice"));
     }
+    for (count, name) in [(&CLK_COUNT, "clock"), (&IPI_COUNT, "ipi")] {
+        evcount_attach(count, name, Some(0));
+        evcount_percpu(count);
+    }
+}
+
+/// `lapic_map(lapic_base)`: the page of the local APIC at `base`, which `is_device` says no part of
+/// the kernel's memory is at.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the boot of an amd64 machine calls it")
+)]
+fn lapic_map(base: Paddr, is_device: impl FnOnce(Paddr, usize) -> bool) -> Regs {
     let size = <LocalApic as hal::dev::mmio::RegBlock>::SIZE;
     if !is_device(base, size) {
         kpanic(format_args!(
@@ -198,14 +275,35 @@ pub fn lapic_map(
             base.as_usize()
         ));
     }
-    let regs = match km::map_device(base, size, DevCache::Device) {
-        Ok(regs) => regs,
+    match km::map_device(base, size, DevCache::Device) {
+        Ok(regs) => Regs::Page(regs),
         Err(e) => kpanic(format_args!("lapic_map: 0x{:x}: {e:?}", base.as_usize())),
-    };
-    if LAPIC.set(Lapic { regs, vectors }).is_err() {
-        kpanic(format_args!("lapic_map: mapped twice"));
     }
-    let _ = unported!("amd64 gap N10.4.7: the local APIC's vectors and counters");
+}
+
+/// `mp_intrs` and `mp_nintrs`, once the table is read.
+pub fn lints_set(lints: MArray<Option<Lint>>) {
+    let _ = LINTS.set(lints);
+}
+
+/// `lapic_set_lvt()`: the running processor's own pins.
+#[cfg(target_arch = "x86_64")]
+pub fn lapic_set_lvt() {
+    use hal::cpu::cpu_number;
+
+    use crate::dev::amd64::cpu::identity;
+    use crate::dev::amd64::{identcpu::Vendor, ioapic};
+
+    let Some(l) = LAPIC.get() else {
+        return;
+    };
+    // The local APIC's timer dies on a processor of these when it halts.
+    let id = identity(cpu_number());
+    if id.is_some_and(|id| id.vendor == Vendor::Amd && matches!(id.family, 0xf | 0x10)) {
+        hal::cpu::msr::amd_fix_c1e();
+    }
+    let lints = LINTS.get().map_or(&[][..], |l| l);
+    l.set_lvt(lapic_cpu_number(), ioapic::present(), lints);
 }
 
 /// `lapic_cpu_number()`: the running processor's APIC's number; 0 on a machine where nothing said
@@ -225,6 +323,31 @@ fn lapic() -> &'static Lapic {
 /// `lapic_enable()`: the running processor's local APIC takes interrupts.
 pub fn lapic_enable() {
     lapic().enable();
+}
+
+/// The end of an interrupt that the local APIC gave this processor: it may give the next of as high
+/// a vector. On a machine that has none there is none to end.
+pub fn eoi() {
+    if let Some(l) = LAPIC.get() {
+        l.eoi();
+    }
+}
+
+/// `clk_count`: the timer's interrupts, all processors'.
+static CLK_COUNT: Evcount = Evcount::new();
+/// `ipi_count`: the other processors' to each.
+static IPI_COUNT: Evcount = Evcount::new();
+
+/// `lapic_clockintr(frame)`: the timer's interrupt, at `IPL_CLOCK`.
+pub fn clockintr(frame: &ClockFrame) {
+    clockintr_dispatch(frame);
+    evcount_inc(&CLK_COUNT);
+}
+
+/// How many interrupts the timer has given, for the boot's self-tests.
+#[cfg(feature = "qemu")]
+pub fn clock_interrupts() -> u64 {
+    CLK_COUNT.count()
 }
 
 /// How fast the timer counts, and what the time until an event is as its cycles.
@@ -327,9 +450,58 @@ pub fn lapic_rate_is(per_second: u32) {
     }
 }
 
-/// The timer's rate, once measured.
-pub fn lapic_rate() -> Option<&'static Rate> {
-    RATE.get()
+impl Rate {
+    /// `lapic_timer_rearm`'s arithmetic: the cycles until `nsecs` from now, one at least.
+    fn cycles(&self, nsecs: u64) -> u32 {
+        // The product fits, and so does the timer's word: `nsec_max` is where it ends.
+        let cycles = nsecs.min(self.nsec_max) * self.nsec_cycle_ratio >> 32;
+        (cycles as u32).max(1)
+    }
+}
+
+/// `lapic_timer_intrclock`.
+struct LapicTimer {
+    lapic: &'static Lapic,
+    rate: &'static Rate,
+}
+
+/// The one, the same for all processors.
+static TIMER: OnceStatic<LapicTimer> = OnceStatic::new();
+
+impl Intrclock for LapicTimer {
+    /// `lapic_timer_rearm(unused, nsecs)`: a new count, which is a new countdown.
+    fn rearm(&self, nsecs: u64) {
+        self.lapic.write(LAPIC_ICR_TIMER, self.rate.cycles(nsecs));
+    }
+
+    /// `lapic_timer_trigger(unused)`: unmasked from here on, and almost over.
+    fn trigger(&self) {
+        let _masked = intr_disable();
+        self.lapic.timer_oneshot(0, 1);
+    }
+}
+
+/// `initclock_func` and `startclock_func` once `lapic_calibrate_timer` has said that they are its:
+/// whether the timer is `hardclock`'s.
+pub fn lapic_is_clock() -> bool {
+    RATE.is_set()
+}
+
+/// `lapic_initclocks()`, but the time counter of the i8254.
+pub fn lapic_initclocks() {
+    let hz = hz();
+    STATHZ.store(hz, Ordering::Relaxed);
+    PROFHZ.store(hz * 10, Ordering::Relaxed);
+    STATCLOCK_IS_RANDOMIZED.store(true, Ordering::Relaxed);
+}
+
+/// `lapic_startclock()`: the running processor's timer, from now on.
+pub fn lapic_startclock() {
+    if let (Some(lapic), Some(rate)) = (LAPIC.get(), RATE.get()) {
+        let _ = TIMER.set(LapicTimer { lapic, rate });
+    }
+    clockintr_cpu_init(TIMER.get().map(|t| t as &'static dyn Intrclock));
+    clockintr_trigger();
 }
 /* </CODE> */
 
@@ -338,6 +510,7 @@ pub fn lapic_rate() -> Option<&'static Rate> {
 mod tests {
     use super::*;
     use core::cell::Cell;
+    use hal::cpu::x2apic_written;
 
     /// An i8254 of `period` ticks beside an APIC of `per_second`, both a function of one clock that
     /// each reading moves by `step` ticks.
@@ -352,6 +525,97 @@ mod tests {
             cycles_in(turns, i8254, apic),
             u64::from(turns) * u64::from(period),
         )
+    }
+
+    /// The offsets in the page of the registers that a test looks at.
+    const EOI: usize = 0xb0;
+    const LVTT: usize = 0x320;
+    const LVINT0: usize = 0x350;
+    const LVINT1: usize = 0x360;
+    const ICR: usize = 0x380;
+    const DCR: usize = 0x3e0;
+
+    /// The calling thread's, as an x2APIC, with nothing written yet.
+    fn lapic_of_the_test() -> &'static Lapic {
+        x2apic_written();
+        std::boxed::Box::leak(std::boxed::Box::new(Lapic {
+            regs: Regs::X2apic(X2apic::enable()),
+            vectors: Vectors {
+                spurious: 0xef,
+                timer: 0xc0,
+            },
+        }))
+    }
+
+    #[test]
+    fn a_shot_starts_with_its_count() {
+        let lapic = lapic_of_the_test();
+        lapic.timer_oneshot(LAPIC_LVTT_M, 0x8000_0000);
+        let want = [(LVTT, 0x1_00c0), (DCR, 0xb), (ICR, 0x8000_0000)];
+        assert_eq!(x2apic_written(), want);
+
+        let rate = std::boxed::Box::leak(std::boxed::Box::new(Rate::new(1_000_000_000).unwrap()));
+        let timer = LapicTimer { lapic, rate };
+        timer.trigger();
+        assert_eq!(x2apic_written(), [(LVTT, 0xc0), (DCR, 0xb), (ICR, 1)]);
+        // The countdown alone; never of 0, which would stop it.
+        timer.rearm(10_000_000);
+        timer.rearm(0);
+        timer.rearm(u64::MAX);
+        assert_eq!(
+            x2apic_written(),
+            [(ICR, 10_000_000), (ICR, 1), (ICR, u32::MAX)]
+        );
+        lapic.eoi();
+        assert_eq!(x2apic_written(), [(EOI, 0)]);
+    }
+
+    #[test]
+    fn the_pins_that_the_table_lists() {
+        let lapic = lapic_of_the_test();
+        let lint = |apicid, second, entry| {
+            Some(Lint {
+                apicid,
+                second,
+                entry,
+            })
+        };
+        let lints = [
+            lint(None, true, 0x400),
+            None,
+            lint(Some(3), false, 0x2400),
+            lint(Some(4), true, 0xa400),
+        ];
+        lapic.set_lvt(4, false, &lints);
+        assert_eq!(x2apic_written(), [(LVINT1, 0x400), (LVINT1, 0xa400)]);
+        // The i8259's pin is shut where there are ioapics, unless it is an NMI's.
+        lapic.write(LAPIC_LVINT0, 0x700);
+        x2apic_written();
+        lapic.set_lvt(3, true, &lints);
+        let want = [(LVINT0, 0x1_0700), (LVINT1, 0x400), (LVINT0, 0x2400)];
+        assert_eq!(x2apic_written(), want);
+    }
+
+    #[test]
+    fn a_time_is_cycles() {
+        // lapic_timer_rearm's: a product of 64 bits, its high half.
+        for (per_second, nsecs, cycles) in [
+            (1_000_000_000, 1, 1),
+            (24_000_000, 1_000_000_000, 23_999_999),
+            (24_000_000, 1, 1),
+            (999_984_914, 10_000_000, 9_999_849),
+        ] {
+            assert_eq!(Rate::new(per_second).unwrap().cycles(nsecs), cycles);
+        }
+        for per_second in [1, 24_000_000, 999_984_914, u32::MAX] {
+            let r = Rate::new(per_second).unwrap();
+            assert_eq!(
+                r.cycles(u64::MAX),
+                r.cycles(r.nsec_max),
+                "no more than it holds"
+            );
+            assert!(r.cycles(r.nsec_max) > u32::MAX / 2);
+        }
     }
 
     #[test]

@@ -412,6 +412,7 @@ file by a closed table of `tools/xtask/src/drivers.rs`, `MACHINE_ALLOWED` (the u
 | `arm64/efi_machdep.rs` | `hal::cpu::efi` |
 | `arm64/mainbus.rs` | `hal::cpu::hwid`, `hal::cpu::smccc::seal_psci_0_1` |
 | `fdt/psci.rs` | `hal::cpu::smccc` |
+| `amd64/ioapic.rs` | `hal::cpu::intr_disable` (the way in and out of an interrupt takes its lock) |
 
 A disk driver that copies a buffer's data with the CPU (rd(4), vnd(4)) adds nothing to this
 list: it reaches the bytes through `BufRef::data_read` and `BufRef::data_write`, whatever gave

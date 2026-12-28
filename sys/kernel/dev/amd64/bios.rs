@@ -129,7 +129,7 @@ impl Driver for BiosDriver {
     fn probe(_parent: Option<&DevRef>, _m: &Match, args: &MainbusArgs) -> i32 {
         match args {
             MainbusArgs::Bios => i32::from(BIOS_UNITS.is_empty()),
-            MainbusArgs::Cpu(_) => 0,
+            MainbusArgs::Cpu(_) | MainbusArgs::Ioapic(_) => 0,
         }
     }
     fn attach(_parent: Option<&DevRef>, dev: &DevRef, _sc: &(), _args: &MainbusArgs) {

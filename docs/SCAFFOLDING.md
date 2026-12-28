@@ -141,7 +141,7 @@ there today is LZ's, or `bsd`'s before N9.15.
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| amd64's event counters on LZ's path and shape: `crate::kern::subr_evcount` imported at `sys/arch/amd64/amd64/lapic.rs:133`, `intr.rs:112` and `ipi.rs:77`, and `evcount_attach` given the vector's address as a pointer (`lapic.rs:401,405`, `intr.rs:582`; `evcount_inc` at `lapic.rs:484`, `ipi.rs:145`) | `sys/arch/amd64/amd64/{lapic,intr,ipi}.rs` | decision 44: nothing of amd64 is touched before N10; they do not compile against `kernel::dev::evcount` until then. N10 imports `kernel::dev::evcount` and passes the vector's value (`Some(CLK_IRQ)`, `Some(IPI_IRQ)`); `intr_establish` must pass `is_idtvec` once it is set (`intr.rs:595` sets it after the attach at `:582`, and a re-establish of the source can change it), so N10 attaches after that assignment and gives the source's other handlers' counters the new vector (a setter in `kernel::dev::evcount`, the C reading `*ec_data` at each sysctl) | N10 |
+| amd64's event counters of the other processors' interrupts on LZ's path and shape: `crate::kern::subr_evcount` imported at `sys/frozen/arch/amd64/amd64/ipi.rs:77`, its `evcount_inc` at `:145` | `sys/frozen/arch/amd64/amd64/ipi.rs` | The interprocessor interrupts are N10.4.15's; the counter is `kernel::dev::amd64::lapic`'s already | N10.4.15 |
 
 ## UKC's legacy edge (N7.1c)
 

@@ -1273,7 +1273,7 @@ rust = "sys/hal/arch/amd64/gdt.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/gdt.rs", "sys/arch/amd64/include/cpu_full.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/amd64/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's, the interrupt vectors N10.4.7's"
+notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's; N10.4.7: the interrupts' gates, one for each vector that is no exception's"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/gdt.rs::gdt_init_cpu"
@@ -1322,7 +1322,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/vector.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; the interrupts' stubs are N10.4.7's and stay in the frozen file"
+notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; N10.4.7: the interrupts' stubs, one for each vector, whose one way in is trap.rs's; what they decided (the level, what waits, the acknowledgement) is sys/kernel/dev/amd64/intr.rs's"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/pcb.rs"
@@ -1416,14 +1416,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg; N10.4.8: rdtsc_lfence, rdtscp"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg; N10.4.8: rdtsc_lfence, rdtscp; N10.4.7: lcr8, of 0 alone (take_all_priorities)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/msr.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/tsc.rs"]
 status = "redesigned"
-notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq); N10.4.8: AMD's P0 state, TSC_ADJUST, MPERF and APERF, the thermometers"
+notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq); N10.4.8: AMD's P0 state, TSC_ADJUST, MPERF and APERF, the thermometers; N10.4.7: the x2APIC's registers (X2apic), the C1E fix of lapic_set_lvt"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
@@ -1509,14 +1509,14 @@ rust = "sys/hal/arch/amd64/timer.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.1: the clock interrupt's frame, CLKF_USERMODE and CLKF_PC"
+notes = "N10.4.1: the clock interrupt's frame, CLKF_USERMODE and CLKF_PC; N10.4.7: the frame of a replay, whose time is the kernel's"
 
 [[module]]
 rust = "sys/hal/arch/amd64/trap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
+notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; N10.4.7: the way in of an interrupt from the kernel; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/usertrap.rs"
@@ -5735,7 +5735,7 @@ rust = "sys/kernel/dev/acpi/acpimadt.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpimadt.rs"]
 status = "redesigned"
-notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; the I/O APICs and the interrupts' maps are N10.4.7's and the other processors N10.4.15's: the frozen file keeps them"
+notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; N10.4.7: the I/O APICs attached, the overrides and the NMIs as typed entries given to ioapic.rs and lapic.rs; the other processors are N10.4.15's"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/acpimcfg.rs"
@@ -53428,9 +53428,31 @@ notes = "N10.4.5: the CPUID words' bits and their names for printing (the b form
 [[module]]
 rust = "sys/kernel/dev/amd64/intr.rs"
 crate = "kernel"
-lz = ["sys/arch/amd64/amd64/intr.rs"]
+lz = ["sys/arch/amd64/amd64/intr.rs", "sys/arch/amd64/amd64/spl.rs"]
 status = "redesigned"
-notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap until N10.4.7; the frozen file keeps the rest"
+notes = "N10.4.7: the interrupts and spl(9): who has which vector and which slot (intr_allocate_slot, idt_vec_alloc), the sources with their handlers by level, the way in from a vector and the replay of what waited (vector.S's INTRSTUB, spl.S's Xspllower and Xdoreti, whose registers and stack are hal's), IntrHardware for hal::cpu::intr; the controllers are a closed enum (Pic); interprocessor interrupts are N10.4.15's, MSI's message N10.4.9's; N10.4.1: an interrupt's handle and intr_barrier's target"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/i8259.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/i8259.rs"]
+status = "redesigned"
+notes = "N10.4.7: the two i8259s, their ports and imen one value under a lock; on a machine with ioapics no line of theirs is anybody's"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/ioapic.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/ioapic.rs", "sys/arch/amd64/include/i82093reg.rs", "sys/arch/amd64/include/i82093var.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 and Grefen BSD-4 blocks"
+notes = "N10.4.7: ioapic(4): the registers and the pins under one lock, how a pin is wired (Wire) and whom it signals (Target), the redirection entry a function that the host runs; the ISA's interrupts by the firmware's overrides; mpbios(4)'s ways are not of N10"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/isa_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.7: isa_intr_establish alone: the pin of an ioapic that the firmware's table says, or the i8259s' line; the frozen file keeps the bus and its DMA (N10.4.13)"
 
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
@@ -53442,14 +53464,14 @@ rust = "sys/kernel/dev/amd64/lapic.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/lapic.rs"]
 status = "redesigned"
-notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); the vectors, the clock interrupts, lapic_set_lvt and the x2APIC are N10.4.7's, the IPIs N10.4.15's: the frozen file keeps them"
+notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); N10.4.7: the timer as the clock's Intrclock (lapic_initclocks, lapic_startclock), the end of an interrupt, the pins that the table lists (lapic_set_lvt, Lint), the x2APIC by hal's X2apic; the IPIs are N10.4.15's: the frozen file keeps them"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"

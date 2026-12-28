@@ -330,6 +330,12 @@ pub fn evcount_attach(ec: &'static Evcount, name: &'static str, vector: Option<i
     percpu_release(old);
 }
 
+/// The interrupt of `ec` has another vector from now on: what the C's reader finds in the `int` that
+/// `ec_data` points at, amd64's `is_idtvec`, which a second handler of the pin may change.
+pub fn evcount_revector(ec: &Evcount, vector: i32) {
+    ec.ec_vector.store(vector, Ordering::Relaxed);
+}
+
 /// `evcount_percpu`: asks for a per-CPU counter for `ec`, attached.
 pub fn evcount_percpu(ec: &'static Evcount) {
     if !EVCOUNT_PERCPU_DONE.load(Ordering::Relaxed) {
@@ -510,6 +516,14 @@ pub fn evcount_test_reset() {
     // The slots' blocks are statics' and stay; which slots are held is forgotten.
     PERCPU_USED.store(0, Ordering::Relaxed);
 }
+
+/// The turn of a test that counts who is on the process's list, or that takes its own counters off
+/// it: a reset in the middle would forget them.
+#[cfg(test)]
+pub(crate) fn evcount_test_turn() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -518,7 +532,7 @@ mod tests {
     // The counters' list, the four `kern.intrcnt` leaves and their refusals as the C's, the
     // vector given at attach, the per-CPU step.
 
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
     use std::vec::Vec;
 
     use hal::user::UserPtr;
@@ -528,8 +542,7 @@ mod tests {
 
     /// The tests share the process's one list.
     fn setup() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = evcount_test_turn();
         testutil::install();
         evcount_test_reset();
         g
