@@ -304,8 +304,9 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # disc in it, which nothing may read; the same with devices that have no MSI-X, so that they interrupt
 # by their pin (`--virtio-pin`); and with the image on the AHCI controller, sd1. Then vio(4)'s
 # own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt.
-# Then the serial port (N10.4.13) with acpi(4) disabled (`boot -c`), at isa(4), where a machine
-# without ACPI has it. The lines are those of smoke-boot's amd64
+# Then the serial port (N10.4.13): a line typed at it and one longer than its FIFO, through
+# `/dev/cons` and by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same
+# port at isa(4), where a machine without ACPI has it. The lines are those of smoke-boot's amd64
 # command, up to the last one the steps of N10.4 have reached; then the gap that stops it, which
 # names the step that writes what is missing, and a panic's exit status (35). N10.5 gives the boot
 # back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
@@ -363,6 +364,10 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --expect "root on sd1a "
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest vio \
         --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest com \
+        --send-after "selftest: com: type a line" --send 'hello over com0, by its interrupt\n' \
+        --expect "selftest: com: this line has more characters than the UART takes at once: hello over com0, by its interrupt" \
+        --expect "selftest: com ok:"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -c --status 35 \
         --send-after 'UKC> ' --send 'disable acpi\n' --send-after 'UKC> ' --send 'quit\n' \
         --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \

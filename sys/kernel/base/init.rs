@@ -515,6 +515,14 @@ fn main() -> ! {
     // Start real time and statistics clocks.
     crate::time::clock::initclocks();
     #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::com_requested() {
+        exit(if crate::selftest::com::com_check() {
+            ExitStatus::Success
+        } else {
+            ExitStatus::Failure
+        });
+    }
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
     if crate::selftest::intr_requested() {
         exit(if crate::selftest::intr::intr_check() {
             ExitStatus::Success

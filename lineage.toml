@@ -1493,6 +1493,11 @@ crate = "kernel"
 reason = "project self-test (N10.4.6), not OpenBSD's: what each thread has in its floating point registers on amd64, over hal::cpu::qemu's fpu doors"
 
 [[extra]]
+rust = "sys/kernel/selftest/com.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.13), not OpenBSD's: a line typed at amd64's serial port and one longer than its FIFO, through /dev/cons, with the interrupts of each"
+
+[[extra]]
 rust = "sys/kernel/selftest/intr.rs"
 crate = "kernel"
 reason = "project self-test (N10.4.7), not OpenBSD's: an interrupt of amd64 that waits for the level and one that comes in while a handler runs, by timer 0 of the i8254"
