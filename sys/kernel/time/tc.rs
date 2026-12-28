@@ -254,6 +254,12 @@ impl TcEntry {
         self.frequency.store(f, Ordering::Relaxed);
     }
 
+    /// `tc_quality = q`: the driver knows its counter better than when it registered it (amd64's time stamp
+    /// counter, once measured).
+    pub fn set_quality(&self, q: i32) {
+        self.quality.store(q, Ordering::Relaxed);
+    }
+
     /// `tc_user = u`: the driver's new way for userland to read the counter (agtimer's
     /// second node naming the A64 erratum); the next windup's timekeep page carries it.
     pub fn set_user(&self, u: i32) {

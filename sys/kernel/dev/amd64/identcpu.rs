@@ -255,6 +255,7 @@ use core::fmt::{self, Write};
 use super::cacheinfo::x86_print_cacheinfo;
 #[allow(clippy::wildcard_imports, reason = "a header of constants")]
 use super::specialreg::*;
+use super::tsc::TscCpu;
 use crate::base::prf::{Bitmask, Str};
 use crate::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P, CPUTYP_SMT};
 
@@ -287,6 +288,9 @@ pub trait Processor {
     fn arch_capabilities(&self) -> u32;
     /// The microcode's revision, by the way of `vendor`: AMD's or Intel's.
     fn patch_level(&self, vendor: Vendor) -> u32;
+    /// `tsc_identify(ci)`: what is known of the processor's time stamp counter, before anything is
+    /// measured by it.
+    fn tsc_identify(&self, tsc: &TscCpu);
     /// The cycles of a tenth of a second; `None` when the counter is somebody else's.
     fn cycles(&self, counter: Counter) -> Option<u64>;
 }
@@ -588,6 +592,17 @@ pub fn identifycpu(
             Vendor::Amd => itsc,
             Vendor::Unknown => false,
         };
+
+    cpu.tsc_identify(&TscCpu {
+        vendor,
+        family,
+        model,
+        level: boot.level,
+        tsc,
+        rdtscp: extended.edx & CPUID_RDTSCP != 0,
+        steady: const_tsc && itsc,
+        guest: boot.is_guest(),
+    });
 
     let perf = leaf(cpu, boot.level, 0xa, 0);
     let unhalted = counts_cycles(const_tsc, perf.eax, perf.edx)
@@ -916,7 +931,7 @@ pub fn cpu_init_mwait(
 /* <TESTS> */
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::string::String;
     use std::vec::Vec;
@@ -934,6 +949,8 @@ pub(crate) mod tests {
         pub unhalted: Option<u64>,
         /// The counters asked for.
         pub counted: RefCell<Vec<Counter>>,
+        /// What its clock was told of it.
+        clock: Cell<Option<TscCpu>>,
     }
 
     impl Fake {
@@ -963,6 +980,7 @@ pub(crate) mod tests {
 
         /// What `cpu0` prints and is.
         fn identify(&self) -> (String, Option<Identity>) {
+            self.counted.borrow_mut().clear();
             let mut s = String::new();
             let boot = BootCpu::read(self);
             let id = identifycpu(&mut s, "cpu0", 0, self, &boot).unwrap();
@@ -984,6 +1002,10 @@ pub(crate) mod tests {
         fn patch_level(&self, vendor: Vendor) -> u32 {
             assert!(matches!(vendor, Vendor::Amd | Vendor::Intel));
             self.patch_level
+        }
+        fn tsc_identify(&self, tsc: &TscCpu) {
+            assert!(self.counted.borrow().is_empty(), "before any measurement");
+            self.clock.set(Some(*tsc));
         }
         fn cycles(&self, counter: Counter) -> Option<u64> {
             self.counted.borrow_mut().push(counter);
@@ -1095,6 +1117,22 @@ pub(crate) mod tests {
         );
         let id = id.unwrap();
         assert!(id.const_tsc && id.invar_tsc && id.meltdown);
+        // What its clock is told of it.
+        let cpu = core();
+        let _ = cpu.identify();
+        assert_eq!(
+            cpu.clock.get(),
+            Some(TscCpu {
+                vendor: Vendor::Intel,
+                family: 6,
+                model: 0x9e,
+                level: 0x16,
+                tsc: true,
+                rdtscp: false,
+                steady: true,
+                guest: false,
+            })
+        );
         assert_eq!(id.place.cputype, CPUTYP_P | CPUTYP_SMT);
         // The one that has not Meltdown says so.
         let mut cpu = core();

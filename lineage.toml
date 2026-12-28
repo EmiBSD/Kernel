@@ -53311,6 +53311,67 @@ native = ["decode"]
 kind = "renamed"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/tsc.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/tsc.rs"]
+status = "redesigned"
+notes = "N10.4.8: the counter of the boot processor as a time counter and as delay(9): its frequency as Intel and AMD say it, or measured by a clock of ACPI; the test between processors is N10.4.15's: the frozen file keeps it"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_FREQUENCY"
+native = ["TSC", "tsc_frequency"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_IS_INVARIANT"
+native = ["TSC"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_RECALIBRATE"
+native = ["TSC"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_RDTSC"
+native = ["tsc_rdtsc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::TSC_TIMECOUNTER"
+native = ["BY_LFENCE", "BY_RDTSCP", "TSC"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::get_tsc_and_timecount"
+native = ["Bench::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::calculate_tsc_freq"
+native = ["Bench::round"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::calculate_tc_delay"
+native = ["Bench::usecs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::measure_tsc_freq"
+native = ["Bench::measure"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::tsc_get_timecount_lfence"
+native = ["Counter::get_timecount"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::tsc_get_timecount_rdtscp"
+native = ["Counter::get_timecount"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/specialreg.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/include/specialreg.rs"]

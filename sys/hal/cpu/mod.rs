@@ -58,6 +58,9 @@ pub use crate::arch::current::{
     cpufunc::{Rng, cpuid, random, rdtsc, rdtsc_lfence, rdtscp, tlbflushg},
     fpu, msr,
 };
+// How a program reads the time stamp counter, as the time page says it.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub use crate::arch::current::include::timetc::{TC_TSC_LFENCE, TC_TSC_RDTSCP};
 // The vectors of the local APIC's own interrupts, which `hal`'s table has: amd64's.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::include::i82489var::{LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR};

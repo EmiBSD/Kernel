@@ -22,7 +22,8 @@
 //! N10.4.<k>: ...`; docs/ROADMAP.md, N10): acpi(4)'s machine half (`acpi_machdep`), the PCI
 //! configuration space (`acpipci`), autoconfiguration (`autoconf`), bios(4) (`bios`), the clock of `delay(9)` (`clock`), the device
 //! switch (`conf`), the processors (`cpu`), the interrupt handles (`intr`), `config(8)`'s tables
-//! (`ioconf`), mainbus(4), mm(4) (`mem`), nvram(4) (`nvram`) and the battery clock (`rtc`). The device switch and mm(4) name nothing that only
+//! (`ioconf`), mainbus(4), mm(4) (`mem`), nvram(4) (`nvram`), the battery clock (`rtc`) and the time stamp counter
+//! (`tsc`). The device switch and mm(4) name nothing that only
 //! this machine has, so the host compiles them too, for their tests.
 
 pub mod acpi_firmware;
@@ -53,4 +54,5 @@ pub mod nvram;
 pub mod nvramreg;
 pub mod rtc;
 pub mod specialreg;
+pub mod tsc;
 /* </CODE> */

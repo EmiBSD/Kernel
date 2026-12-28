@@ -69,6 +69,8 @@ use crate::dev::device::{
 };
 #[cfg(target_arch = "x86_64")]
 use crate::dev::machine::clock::delay_init;
+#[cfg(target_arch = "x86_64")]
+use crate::dev::machine::tsc::cpu_recalibrate_tsc;
 use crate::time::clock::delay;
 #[cfg(target_arch = "x86_64")]
 use crate::time::clock::{delay_by, delay_cycles};
@@ -117,7 +119,7 @@ impl Timecounter for AcpiTimecounter {
 }
 
 /// `acpi_timecounter`.
-static ACPI_TIMECOUNTER: TcEntry = TcEntry::new(&AcpiTimecounter);
+pub static ACPI_TIMECOUNTER: TcEntry = TcEntry::new(&AcpiTimecounter);
 
 /// `acpitimer_ca` with `acpitimer_cd`'s constants.
 pub struct AcpitimerDriver;
@@ -206,7 +208,10 @@ fn acpitimerattach(dev: &DevRef) {
     if PMTIMER.set(Pmtimer { regs, mask, dev }).is_ok() {
         tc_init(&ACPI_TIMECOUNTER);
         #[cfg(target_arch = "x86_64")]
-        delay_init(acpitimer_delay, 1000);
+        {
+            delay_init(acpitimer_delay, 1000);
+            cpu_recalibrate_tsc(&ACPI_TIMECOUNTER);
+        }
     }
 }
 

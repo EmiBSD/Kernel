@@ -81,6 +81,8 @@ use crate::dev::device::{
 };
 #[cfg(target_arch = "x86_64")]
 use crate::dev::machine::clock::{delay_fini, delay_init};
+#[cfg(target_arch = "x86_64")]
+use crate::dev::machine::tsc::cpu_recalibrate_tsc;
 use crate::time::clock::delay;
 #[cfg(target_arch = "x86_64")]
 use crate::time::clock::{delay_by, delay_cycles};
@@ -183,7 +185,7 @@ impl Timecounter for HpetTimecounter {
 }
 
 /// `hpet_timecounter`.
-static HPET_TIMECOUNTER: TcEntry = TcEntry::new(&HpetTimecounter);
+pub static HPET_TIMECOUNTER: TcEntry = TcEntry::new(&HpetTimecounter);
 
 /// `acpihpet_ca` with `acpihpet_cd`'s constants.
 pub struct AcpihpetDriver;
@@ -320,7 +322,10 @@ fn acpihpet_attach(dev: &DevRef, table: &[u8]) {
     if HPET.set(hpet).is_ok() {
         tc_init(&HPET_TIMECOUNTER);
         #[cfg(target_arch = "x86_64")]
-        delay_init(acpihpet_delay, 2000);
+        {
+            delay_init(acpihpet_delay, 2000);
+            cpu_recalibrate_tsc(&HPET_TIMECOUNTER);
+        }
     }
 }
 

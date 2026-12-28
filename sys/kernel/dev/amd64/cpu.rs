@@ -197,7 +197,7 @@
 //!   one starts (N10.4.15), hibernation and a resume run on one.
 //! - What the C does in `cpu_attach`, `identifycpu`, `cpu_fix_msrs` and `cpu_init` and is a later
 //!   step's is a visible gap in its place: the interrupts'
-//!   (N10.4.7), the time stamp counter's, the sensors (N10.4.8), and every protection
+//!   (N10.4.7), the sensors (N10.4.8), and every protection
 //!   (N10.7), said whether this processor has it or not. So `%cr4` has what the start put there,
 //!   `CR4_DEFAULT`. `ioapic_bsp_id` is what the boot CPU's record answers, for N10.4.7.
 //! - Not ported, and of no step: the memory type registers (`mem_range_attach`), the table of AMD's
@@ -241,6 +241,7 @@ use crate::dev::amd64::mainbus::{MainbusArgs, MainbusBus};
 use crate::dev::amd64::specialreg::{
     CPUIDECX_RDRAND, SEFF0EBX_RDSEED, SEFF0EDX_IBT, TPM_EFFFREQ, TPM_SENSOR,
 };
+use crate::dev::amd64::tsc::{TscCpu, tsc_identify, tsc_timecounter_init};
 use crate::dev::device::{
     CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
 };
@@ -353,6 +354,10 @@ impl Processor for Running {
             Vendor::Intel => msr::intel_patch_level(),
             Vendor::Via | Vendor::Unknown => 0,
         }
+    }
+
+    fn tsc_identify(&self, tsc: &TscCpu) {
+        tsc_identify(tsc, || self.cpuid(0x15, 0), msr::amd_tsc_pstate);
     }
 
     fn cycles(&self, counter: Counter) -> Option<u64> {
@@ -540,10 +545,10 @@ fn identify(name: &str, n: usize, ci: &'static Cpu) -> &'static Identity {
 
     let _ = unported!("amd64 gap N10.7.3: replacemeltdown");
     let _ = unported!("amd64 gap N10.7.1: replacesmap");
-    let _ = unported!("amd64 gap N10.4.8: tsc_identify and tsc_timecounter_init");
     if id.vendor == Vendor::Via {
         let _ = unported!("via_nano_setup");
     }
+    tsc_timecounter_init(id.freq);
     id
 }
 
