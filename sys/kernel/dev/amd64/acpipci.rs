@@ -54,7 +54,7 @@
 //! - The softc's fields that the attach writes are one value, [`Host`], written once.
 //! - Whether a bus may use messages is a function of what is read ([`msi_allowed`]).
 
-use crate::base::extent::{EX_CONFLICTOK, EX_WAITOK, ExtentHandle};
+use crate::base::extent::EX_WAITOK;
 use crate::dev::acpi::acpireg::FADT_NO_MSI;
 use crate::dev::acpi::dsdt::{
     AcpiResource, LR_DWORD, LR_IO_TTP, LR_MEM32FIXED, LR_MEMORY_TTP, LR_QWORD, LR_TYPE_BUS,
@@ -129,17 +129,13 @@ pub fn window(crs: &AcpiResource<'_>) -> Option<Window> {
 
 /// Makes `win` available in its extent of `ex`, as far as the extent goes.
 pub fn give(ex: &PciExtents, win: Window) {
-    let (ex, end, (min, len)) = match win {
-        Window::Mem(min, len) => (&ex.mem, u64::MAX, (min, len)),
-        Window::Io(min, len) => (&ex.io, 0xffff_ffff, (min, len)),
-        Window::Bus(min, len) => (&ex.bus, 0xff, (min, len)),
+    let (ex, min, len) = match win {
+        Window::Mem(min, len) => (&ex.mem, min, len),
+        Window::Io(min, len) => (&ex.io, min, len),
+        Window::Bus(min, len) => (&ex.bus, min, len),
     };
-    let last = min.saturating_add(len - 1).min(end);
-    let free = |ex: &ExtentHandle| ex.free(min, last - min + 1, EX_WAITOK | EX_CONFLICTOK);
-    if min <= last {
-        // No memory for the extent's record: the range stays taken.
-        let _ = ex.as_ref().map(free);
-    }
+    // No memory for the extent's record: the range stays taken.
+    let _ = ex.as_ref().map(|ex| ex.free_window(min, len, EX_WAITOK));
 }
 
 /// Whether the functions of bus `bus` may interrupt by messages, by the FADT's revision and its
@@ -412,7 +408,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::base::extent::{EX_FILLED, EX_NOWAIT, EXTENT_TEST_LOCK, Extent};
+    use crate::base::extent::{EX_FILLED, EX_NOWAIT, EXTENT_TEST_LOCK, Extent, ExtentHandle};
     use crate::dev::device::M_DEVBUF;
     use crate::dev::pci::pcivar::FakeChipset;
     use crate::testutil;

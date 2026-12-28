@@ -60,6 +60,8 @@
 //!   without it, overwrites `pc_intr_v`, so the first bridge's functions route through the
 //!   second's (`OPENBSD_BUGS` row 458): neither is right, and one chipset per
 //!   bridge is a change of shape left open.
+//! - A range of `_CRS` is freed as far as its extent goes, and may overlap another
+//!   (`OPENBSD_BUGS` 1603).
 //!
 //! ## Redesign
 //! N7.11a part D moved LZ's N7.5d port into the kernel and deleted `bsd`'s copy.
@@ -459,7 +461,7 @@ fn acpipci_parse_resources(
     // The C ignores extent_free's answer.
     let free = |ex: &Option<ExtentHandle>| {
         if let Some(ex) = ex {
-            let _ = ex.free(win.min, win.len, EX_WAITOK);
+            let _ = ex.free_window(win.min, win.len, EX_WAITOK);
         }
     };
     match win.restype {
@@ -1154,6 +1156,8 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
+    use crate::base::extent::{EX_NOWAIT, EXTENT_TEST_LOCK};
+    use crate::dev::acpi::dsdt::aml_root;
 
     /// The window list is one for the process: its tests take turns.
     static WINDOWS: Mutex<()> = Mutex::new(());
@@ -1204,6 +1208,43 @@ mod tests {
         // An IRQ descriptor: no window (`len` 0).
         let d = [0x22, 0x00, 0x04];
         assert_eq!(acpipci_window(&AcpiResource::new(&d)).len, 0);
+    }
+
+    #[test]
+    fn a_window_past_its_extent_is_freed_as_far_as_it_goes() {
+        let _ex = EXTENT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::testutil::install();
+        let filled =
+            |name, end| Extent::create_shared(name, 0, end, M_DEVBUF, EX_NOWAIT | EX_FILLED);
+        let ex = AcpipciExtents {
+            busex: filled(b"t pcibus", 255),
+            ioex: filled(b"t pciio", u64::MAX),
+            memex: filled(b"t pcimem", u64::MAX),
+        };
+        let host = AcpipciHost {
+            sc_node: aml_root(),
+            sc_seg: 0,
+            sc_msi_ic: None,
+            iort: None,
+            io_trans: List::new(),
+            mem_trans: List::new(),
+            busex_name: exname(format_args!("t")),
+            ioex_name: exname(format_args!("t")),
+            memex_name: exname(format_args!("t")),
+        };
+        let mut bus = 0;
+        // Two that overlap, the second past the last bus; one of no bus there is.
+        for d in [
+            word_bus(0xe0, 0x10),
+            word_bus(0xe8, 0x100),
+            word_bus(0x200, 1),
+        ] {
+            acpipci_parse_resources(&AcpiResource::new(&d), &host, &ex, &mut bus);
+        }
+        let busex = ex.busex.as_ref().expect("an extent");
+        assert_eq!(busex.alloc_region(0xe0, 0x20, EX_NOWAIT), Ok(()));
+        assert!(busex.alloc_region(0xdf, 1, EX_NOWAIT).is_err());
+        assert_eq!(bus, 0x200);
     }
 
     #[test]
