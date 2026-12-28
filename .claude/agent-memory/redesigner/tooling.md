@@ -1064,3 +1064,5 @@ metadata:
 - (N10.4.9) The pre-commit hook runs fmt and `lz check` only: `hal-check` D2 (a `hal::vm` named in `kernel::dev`) waited for the per-commit pass; run the host checks before each commit that names a new `hal` path.
 - (N10.4.9) `just cargo xtask smoke --expect "a b"` splits the text at its spaces, and then `every expected line was seen` means nothing: from a script write `--expect "'a b'"`; a recipe's `{{xtask}}` keeps the quotes.
 - (N10.4.9) A review's fixes folded into a series: commit the final tree on a throwaway branch first, then rebuild with `cherry-pick -n <c>` and `git checkout <that branch> -- <the files that only this commit changes>`; the last `git diff <that branch>` has to be empty.
+- (N10.4.11) Two git commits sent in one message run in parallel: the second one won once and the series was in the wrong order. Format, `git add` and `git commit` are three calls, one after another.
+- (N10.4.11) process 1 ignores the default action of a signal, so a program's fatal traps are tested in children; a child that would dump core sets `RLIMIT_CORE` to 0 while the machine has no core dump.
