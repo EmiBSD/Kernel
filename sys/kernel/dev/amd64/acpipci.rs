@@ -48,8 +48,7 @@
 //!   overlap another (OPENBSD_BUGS 1603).
 //! - A bridge whose first bus is not a number from 0 to 255 has no bus attached (OPENBSD_BUGS 1604).
 //! - The configuration space of a segment other than the first is not there (`pci_machdep`).
-//! - `acpipci_domain_to_seg`, which only acpidmar(4) asks, comes with it (N10.6.14): the softc keeps
-//!   the segment and the domain for it.
+//! - `acpipci_domain_to_seg`, which only acpidmar(4) asks, comes with it (N10.6.14).
 //!
 //! ## Redesign
 //! - The softc's fields that the attach writes are one value, [`Host`], written once.

@@ -22,7 +22,6 @@
 //! describes (M13); `pciide_machdep` the compatibility IRQs of pciide (M16a); the host
 //! bridge (`pchb`) and the ISA bridge (`pcib`) come with their drivers.
 
-pub mod acpipci;
 pub mod pci_machdep;
 pub mod pciide_machdep;
 /* </CODE> */
