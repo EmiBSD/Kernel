@@ -53002,6 +53002,20 @@ status = "redesigned"
 notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/identcpu.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
+status = "redesigned"
+license = "BSD-4"
+notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C"
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/cacheinfo.rs"
+crate = "kernel"
+reason = "cacheinfo.c, which LZ never ported, written here from the C"
+upstream = ["sys/arch/amd64/amd64/cacheinfo.c"]
+
+[[module]]
 rust = "sys/kernel/dev/amd64/specialreg.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/include/specialreg.rs"]

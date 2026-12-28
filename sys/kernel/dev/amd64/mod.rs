@@ -33,9 +33,11 @@ pub mod acpipci;
 pub mod autoconf;
 #[cfg(target_arch = "x86_64")]
 pub mod bios;
+pub mod cacheinfo;
 pub mod conf;
 #[cfg(target_arch = "x86_64")]
 pub mod cpu;
+pub mod identcpu;
 #[cfg(target_arch = "x86_64")]
 pub mod intr;
 #[cfg(target_arch = "x86_64")]
