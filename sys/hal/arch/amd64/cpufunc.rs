@@ -271,14 +271,27 @@ pub fn random(from: Rng) -> (u64, bool) {
     (bits, valid != 0)
 }
 
-/// `lcr8(0)`: this CPU's local APIC gives it interrupts of every priority: `spl(9)` never uses the
-/// register, and the firmware may have.
-pub fn take_all_priorities() {
+/// `lcr8(val)`: which interrupts this CPU's local APIC holds back: none of them, or `all`.
+fn hold_priorities(all: bool) {
+    let priority = if all { 0xfu64 } else { 0 };
     // SAFETY: the instruction is ring 0's, where the kernel runs. `%cr8` is the local APIC's task
-    // priority, and 0 holds nothing back: what comes in then does by a vector whose entry is the
-    // kernel's, and only when this CPU's interrupts are on, which this does not change. The block
-    // writes no memory, no stack, no flag; accesses stay on their side: no `nomem`.
-    unsafe { asm!("mov cr8, {}", in(reg) 0u64, options(nostack, preserves_flags)) };
+    // priority, of four bits, and both values are of four: it cannot fault. What comes in when it
+    // is lowered does by a vector whose entry is the kernel's, and only when this CPU's interrupts
+    // are on, which this does not change. The block writes no memory, no stack, no flag; accesses
+    // stay on their side: no `nomem`.
+    unsafe { asm!("mov cr8, {}", in(reg) priority, options(nostack, preserves_flags)) };
+}
+
+/// `lcr8(0)`: this CPU's local APIC gives it interrupts of every priority. `spl(9)` never uses the
+/// register.
+pub fn take_all_priorities() {
+    hold_priorities(false);
+}
+
+/// Until [`take_all_priorities`], this CPU's local APIC keeps what arrives: for the time when the
+/// CPU takes interrupts and nobody can end the local APIC's yet.
+pub fn hold_all_priorities() {
+    hold_priorities(true);
 }
 
 /// Every entry of this CPU's TLB dropped, the global ones too, and the paging bits that every CPU

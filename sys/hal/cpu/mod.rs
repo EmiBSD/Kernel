@@ -55,7 +55,10 @@ pub mod qemu;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::{
     cpu::{idle_hlt, idle_mwait},
-    cpufunc::{Rng, cpuid, random, rdtsc, rdtsc_lfence, rdtscp, take_all_priorities, tlbflushg},
+    cpufunc::{
+        Rng, cpuid, hold_all_priorities, random, rdtsc, rdtsc_lfence, rdtscp, take_all_priorities,
+        tlbflushg,
+    },
     fpu, msr,
 };
 // How a program reads the time stamp counter, as the time page says it.

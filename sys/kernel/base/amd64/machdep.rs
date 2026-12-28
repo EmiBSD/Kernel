@@ -163,6 +163,8 @@
 //!   kernel prints is in the message buffer alone.
 //! - The records of the disks, the checksum's length, the MAC address and the microcode are left in
 //!   `hal`'s copy of the list for the step that reads them.
+//! - The local APIC holds every interrupt back from before the first `intr_enable` until
+//!   `cpu_configure`'s `lcr8(0)`, when its registers are known and an interrupt can be ended.
 //!
 //! ## Redesign
 //! - LZ's `init_x86_64` took a `BootInfo` that two loaders' readers filled. There is one loader:
@@ -185,8 +187,8 @@ use hal::arch::current::pmap::layout::DIRECT_MAP_SIZE;
 use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use hal::boot::{LoaderArgs, Zone};
 use hal::cpu::intr::{IPL_IPI, IPL_NONE, splraise_raw};
-use hal::cpu::intr_enable;
 use hal::cpu::msr::cpu_init_msrs;
+use hal::cpu::{hold_all_priorities, intr_enable};
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -339,6 +341,8 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 
     // softintr_init(): its lists are made. The level goes down at the end of autoconfiguration.
     splraise_raw(IPL_IPI);
+    // Both i8259s are masked; the local APIC is as the firmware left it, and is not mapped yet.
+    hold_all_priorities();
     intr_enable();
 
     // ddb_init(): the symbols that boot(8) loads are not read (see the module's deviations).
