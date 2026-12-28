@@ -201,6 +201,12 @@ pub(crate) fn intr_restore(s: u64) {
     MASKED.with(|m| m.set(s != 0));
 }
 
+/// What an AST is handled under: the state that the exit gate found first (`do_ast`'s `x19`).
+#[inline]
+pub(crate) fn intr_for_ast(found: u64) {
+    intr_restore(found);
+}
+
 /// `intr_enable()` of the host double: the thread's mask cleared.
 #[inline]
 pub(crate) fn intr_enable() {

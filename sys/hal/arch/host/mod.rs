@@ -51,15 +51,20 @@ pub mod elf;
 /// arm64's fault as data (`hal::cpu::trap::Faulted`): the host double's machine is arm64.
 #[path = "../arm64/fault.rs"]
 pub mod fault;
+/// Two of amd64's headers, under the path they have on that machine: `<machine/i82489var.h>`, the
+/// vectors of the local APIC's and the hypervisors' interrupts, for the host tests of the kernel's
+/// `dev::amd64::intr`; and `<machine/trap.h>`, the exceptions' numbers, for those of the kernel's table
+/// of signals (`kernel::trap`).
+#[path = "../amd64/include"]
+pub mod include {
+    pub mod i82489var;
+    pub mod trap;
+}
 /// arm64's register names (`hal::syscall::Gpr`): the host double's machine has arm64's
 /// general registers, so the ABI's arm64 system call convention runs in its host tests
 /// (decision 53; amd64's names join at N10).
 #[path = "../arm64/gpr.rs"]
 pub mod gpr;
-/// amd64's `<machine/i82489var.h>`: the vectors of the local APIC's and the hypervisors' interrupts,
-/// for the host tests of the kernel's `dev::amd64::intr`.
-#[path = "../amd64/include/i82489var.rs"]
-pub mod i82489var;
 pub(crate) mod icc;
 /// The identification registers' and `cpu_init`'s double: a per-thread register file
 /// (`hal::cpu::ident`).
@@ -96,10 +101,6 @@ pub(crate) mod timer;
 #[path = "../arm64/include/timetc.rs"]
 pub(crate) mod timetc;
 
-/// The headers, where a machine has them.
-pub mod include {
-    pub use super::i82489var;
-}
 pub use self::param as vmparam;
 /// The host pmap's test reset: the device window as `pmap_bootstrap` leaves it.
 pub use self::pmap::device_window_test_reset;

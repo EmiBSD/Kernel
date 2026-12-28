@@ -21,7 +21,8 @@
 //! what every machine's trap asks of the kernel and the way back to user mode, `<machine>.rs`
 //! what that machine's trap classes do. Every item is `kernel::trap`'s own, by one path.
 
-#[cfg(target_arch = "x86_64")]
+// amd64's for the host tests too, which read its table of signals.
+#[cfg(any(target_arch = "x86_64", test))]
 mod amd64;
 #[cfg(target_arch = "aarch64")]
 mod arm64;

@@ -390,7 +390,7 @@ impl Pmap {
         all(target_os = "none", target_arch = "x86_64"),
         expect(
             dead_code,
-            reason = "the user frame of an exec alone calls it: N10.4.11"
+            reason = "amd64 has no key made of the seed: no pointer authentication"
         )
     )]
     pub(crate) fn set_exec_seed(&self, seed: &ExecSeed) {

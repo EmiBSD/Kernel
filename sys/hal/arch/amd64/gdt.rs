@@ -225,8 +225,10 @@
 //! - The IDT is written once, before it is loaded. The C loads none before the console and the
 //!   memory (but for an AMD SEV guest); here the landing does, first of all.
 //! - The pages that a user's page table shares with the kernel (`pmap_enter_special`, only on a
-//!   CPU with the Meltdown defect) are N10.7's, and who receives a trap from ring 3 N10.4.11's:
-//!   until then its stack (`cif_tramp_stack`) is as large as the others.
+//!   CPU with the Meltdown defect) are N10.7.3's.
+//! - The stack where a trap from ring 3 arrives (`cif_tramp_stack`) is as large as the others: the
+//!   protection fault of the `iretq` to a program is taken on it too, and a kernel's fault there
+//!   would run the debugger.
 //!
 //! ## Redesign
 //! - `struct cpu_info_full` had the TSS, the GDT, the stacks and `struct cpu_info` in one block.
@@ -244,7 +246,7 @@ use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use super::include::frame::FRAMESIZE;
+use super::include::frame::{FRAMESIZE, IretqFrame};
 use super::include::segments::{
     GCODE_SEL, GDATA_SEL, GDT_SIZE, GPROC0_SEL, GUCODE_SEL, GUDATA_SEL, GateDescriptor,
     MemSegmentDescriptor, NIDT, NRSVIDT, RegionDescriptor, SDT_MEMERA, SDT_MEMRWA, SDT_SYS386IGT,
@@ -517,9 +519,20 @@ pub(super) fn init_boot_cpu() {
 /// finds and reads a core that lives. The boot CPU's; a second one has its own when it starts
 /// (N10.4.15).
 pub(super) fn name_core(core: &'static CpuCore) {
+    // Where the frame of an `iretq` to a program goes: the place of the one that the CPU pushes when
+    // it comes from there.
+    core.set_intr_rsp(BOOT_TABLES.tramp.top() - size_of::<IretqFrame>() as u64);
     for stack in BOOT_TABLES.stacks() {
         stack.core.store(core.word(), Ordering::Release);
     }
+}
+
+/// Whether `frame` is where the way in of an NMI, a double fault or a machine check from a program
+/// leaves its trap frame: under the top of that event's stack, of the boot CPU's.
+pub(super) fn is_special_frame(frame: usize) -> bool {
+    [&BOOT_TABLES.dblflt, &BOOT_TABLES.nmi, &BOOT_TABLES.mcheck]
+        .iter()
+        .any(|stack| stack.top() as usize - FRAMESIZE == frame)
 }
 
 /// Whether `rsp` is in the NMI's stack of the boot CPU: the interrupted code is the NMI's own, and

@@ -155,6 +155,16 @@ impl Sysregs {
     }
 }
 
+/// `rcr2()`: the address of this CPU's last page fault, until the next one.
+#[inline]
+pub(super) fn rcr2() -> u64 {
+    let cr2: u64;
+    // SAFETY: a copy of a register of this CPU, which the kernel's ring may read, into the one that
+    // the block declares: no memory, no stack, no flag.
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    cr2
+}
+
 /// `read_rflags()`.
 #[inline]
 pub(super) fn read_rflags() -> u64 {

@@ -71,7 +71,7 @@ use core::mem::offset_of;
 use super::include::codepatch::{CPTAG_CLAC, CPTAG_FENCE_NO_SAFE_SMAP};
 use super::include::frame::{FRAMESIZE, Intrframe, Trapframe};
 use super::include::i82489var::LAPIC_SPURIOUS_VECTOR;
-use super::include::segments::{NIDT, NRSVIDT, SEL_RPL};
+use super::include::segments::{GUCODE_SEL, GUDATA_SEL, NIDT, NRSVIDT, SEL_RPL, SEL_UPL, gsel};
 use super::include::specialreg::MSR_GSBASE;
 use super::include::trap::{
     T_ALIGNFLT, T_ARITHTRAP, T_BOUND, T_BPTFLT, T_CP, T_DIVIDE, T_DNA, T_DOUBLEFLT, T_FPOPFLT,
@@ -86,6 +86,10 @@ const INTR_VECTORS: usize = NIDT - NRSVIDT;
 const INTR_STUB: usize = 16;
 /// The exceptions' vector 15, whose entry is the spurious interrupt's.
 const VEC_SPURIOUS: usize = 15;
+/// The code segment that a program runs with.
+pub(super) const GSEL_UCODE: u16 = gsel(GUCODE_SEL, SEL_UPL);
+/// Its data and stack segment.
+pub(super) const GSEL_UDATA: u16 = gsel(GUDATA_SEL, SEL_UPL);
 
 global_asm!(
     include_str!("vector.S"),

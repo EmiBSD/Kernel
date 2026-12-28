@@ -173,13 +173,24 @@ pub fn enter() {
 
 /// A fault from user mode, `udata_abort`'s kernel half: the `MAP_STACK` check of `f.sp`, then
 /// `pmap_fault_fixup`, `uvm_fault` and `uvm_grow` on the process's map; a fault it cannot serve
-/// is the signal its errno names ([`udata_abort_signal`]).
+/// is the signal its errno names ([`udata_abort_signal`]). amd64's asks again for a processor that
+/// says of a fetch that it is a read, and its report of a process with no memory left is a line on
+/// the console.
 pub fn fault(f: UserFault) {
     with_trapped(|p| {
         let served = crate::syscall::user_page_fault(p, f.sp, |vm| {
-            crate::syscall::uvm_user_fault(&p, vm, f.va, f.access)
+            let r = crate::syscall::uvm_user_fault(&p, vm, f.va, f.access);
+            #[cfg(target_arch = "x86_64")]
+            if let Some(access) = super::other_access(f.access, r) {
+                return crate::syscall::uvm_user_fault(&p, vm, f.va, access);
+            }
+            r
         });
         if let Err(error) = served {
+            #[cfg(target_arch = "x86_64")]
+            if error == Errno::ENOMEM {
+                super::out_of_swap(p);
+            }
             let (sig, code) = udata_abort_signal(error);
             crate::sig::trapsignal(p, sig, f.trapno, code, Sigval::from_ptr(f.addr));
         }

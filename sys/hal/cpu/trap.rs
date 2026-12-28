@@ -389,7 +389,7 @@ impl ExecSeed {
         all(target_os = "none", target_arch = "x86_64"),
         expect(
             dead_code,
-            reason = "the user frame of an exec alone reads them: N10.4.11"
+            reason = "amd64 has no key made of them: no pointer authentication"
         )
     )]
     pub(crate) fn drawn(&self) -> Option<&[u8; EXEC_SEED_BYTES]> {
@@ -449,6 +449,11 @@ pub fn proc_regs() -> (usize, usize) {
 pub fn set_exec_regs(pm: &Pmap, sp: usize, entry: usize, btcfi: bool, seed: &ExecSeed) {
     user_regs::set_exec_regs(pm, sp, entry, btcfi, seed);
 }
+
+/// `PSL_IOPL` in the flags of the running thread's program: every I/O port is the program's, and the
+/// interrupt flag, or none is. amd64's alone, sysarch(2)'s.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub use crate::arch::current::trap::set_iopl;
 
 /// What the debugger asks of the machine: its breakpoint, a frame's address, the end of a software
 /// step, and the calls and reads whose faults come back.

@@ -91,13 +91,14 @@
 //! built, six arms and no default (the vector is `hal`'s enum, one value for each kind of stub).
 //! The `syscall` instruction goes to the ABI's one entry function, with the registers
 //! `kernel::trap::svc` hands out; an exception to `kernel::trap::usertrap`, the C's `usertrap`,
-//! which chooses by the trap's number as the C's `switch` does; an interrupt, a non-maskable
-//! interrupt, a double fault and a machine check to `hal` (the `Arrival`'s `intr`, `nmi`,
-//! `double_fault` and `machine_check`; the last two do not return). No table, no function
-//! pointer, no registration.
+//! which chooses by the trap's number as the C's `switch` does; an interrupt to `hal` (the
+//! `Arrival`'s `intr`); a non-maskable interrupt, a double fault and a machine check to
+//! `kernel::trap::{nmi, double_fault, machine_check}`. No table, no function pointer, no
+//! registration.
 //!
-//! The exit token is the kernel's loop's: `kernel::trap::leave` after a system call or an
-//! exception, `kernel::trap::exit` after an interrupt.
+//! The exit token is the kernel's loop's, `kernel::trap::leave` after a system call or an
+//! exception and `kernel::trap::exit` after an interrupt, and, of the last three, the one that
+//! goes back as it came: they are on the CPU's stacks, where no AST runs.
 //!
 //! ## Redesign
 //! - As arm64's (decisions 56 and 58): LZ's assembly called `usertrap` and `syscall` by name from
@@ -127,12 +128,9 @@ pub(crate) fn user_trap(a: Arrival, v: UserVector) -> UserExit {
             a.intr();
             kernel::trap::exit()
         }
-        UserVector::Nmi => {
-            a.nmi();
-            kernel::trap::exit()
-        }
-        UserVector::DoubleFault => a.double_fault(),
-        UserVector::MachineCheck => a.machine_check(),
+        UserVector::Nmi => kernel::trap::nmi(a),
+        UserVector::DoubleFault => kernel::trap::double_fault(a),
+        UserVector::MachineCheck => kernel::trap::machine_check(a),
     }
 }
 /* </CODE> */

@@ -144,12 +144,12 @@ struct Machine {
 const MACHINES: [Machine; 2] = [
     Machine {
         name: "amd64",
-        methods: &["intr", "nmi", "double_fault", "machine_check"],
+        methods: &["intr"],
         vectors: &[
             ("Syscall", &["svc", "svc", "leave"]),
             ("Trap", &["begin", "usertrap", "leave"]),
             ("Intr", &["intr", "exit"]),
-            ("Nmi", &["nmi", "exit"]),
+            ("Nmi", &["nmi"]),
             ("DoubleFault", &["double_fault"]),
             ("MachineCheck", &["machine_check"]),
         ],
@@ -1762,8 +1762,24 @@ mod tests {
         pub(crate) fn user_trap(a: Arrival, v: UserVector) -> UserExit {\n match v {\n\
         UserVector::Syscall => { abi::arch::current::svc(&kernel::trap::svc(a)); kernel::trap::leave() }\n\
         UserVector::Trap => { let (t, s) = kernel::trap::begin(a); kernel::trap::usertrap(t, s); kernel::trap::leave() }\n\
-        UserVector::Intr => { a.intr(); kernel::trap::exit() }\n UserVector::Nmi => { a.nmi(); kernel::trap::exit() }\n\
-        UserVector::DoubleFault => a.double_fault(),\n UserVector::MachineCheck => a.machine_check(),\n }\n}\n";
+        UserVector::Intr => { a.intr(); kernel::trap::exit() }\n UserVector::Nmi => kernel::trap::nmi(a),\n\
+        UserVector::DoubleFault => kernel::trap::double_fault(a),\n UserVector::MachineCheck => kernel::trap::machine_check(a),\n }\n}\n";
+
+    /// amd64's stubs: the four arms that a program's trap takes, and the kernel's.
+    const GOOD_STUBS: &str = "/* entry_user_trap, in each arm */\n\
+        .macro G\n\tswapgs\n.endm\n\
+        alltraps:\n\ttestb\t${SEL_RPL},24(%rsp)\t/* %cs */\n\tje\talltraps_kern\n\t.size\talltraps, . - alltraps\n\
+        \t.type\talltraps_user,@function\nalltraps_user:\n\tswapgs\n\tG\n\tmovq\t%rsp,%rdi\n\tmovl\t${USER_TRAP},%esi\n\tcall\tentry_user_trap\n\tjmp\thal_user_return\n\
+        alltraps_kern:\n\tcall\t{KERNTRAP}\n\tiretq\n\
+        alltraps_special:\n\ttestb\t${SEL_RPL},{TF_CS}(%rsp)\n\tjne\t2f\n\tcall\t{SPECIAL_TRAP}\n\tjmp\t4f\n\
+        2:\tmovl\t${USER_NMI},%esi\n\tje\t3f\n\tmovl\t${USER_DOUBLE_FAULT},%esi\n\tje\t3f\n\tmovl\t${USER_MACHINE_CHECK},%esi\n\
+        3:\tcall\tentry_user_trap\n4:\tiretq\n\
+        intr_common:\n\ttestb\t${SEL_RPL},24(%rsp)\n\tje\tintr_kern\n\
+        intr_user:\n\tswapgs\n\tmovl\t${USER_INTR},%esi\n\tcall\tentry_user_trap\n\tjmp\thal_user_return\n\
+        intr_kern:\n\tcall\t{KERNINTR}\n\tiretq\n\
+        \t.globl\thal_syscall\nhal_syscall:\n\tendbr64\n\tswapgs\n\tmovl\t${USER_SYSCALL},%esi\n\tcall\tentry_user_trap\n\
+        .macro H s\n\tmovl\t$\\s,%esi\n\tcall\t{EXIT_WRONG}\n.endm\n\
+        hal_syscall_return:\n\tH 1\n\tsysretq\nhal_user_return:\n\tiretq\n";
 
     /// The crate's build script.
     const GOOD_BUILD: &str = "#[allow(clippy::panic)]\nfn main() { for x in std::env::vars() { if true { panic!() } } }\n";
@@ -2189,8 +2205,13 @@ mod tests {
         bad("L2", "a.intr(); ", "a.intr(); a.intr(); ");
         bad(
             "L2",
-            "a.nmi(); kernel::trap::exit()",
-            "a.intr(); kernel::trap::exit()",
+            "UserVector::Nmi => kernel::trap::nmi(a)",
+            "UserVector::Nmi => { kernel::trap::nmi(a); kernel::trap::exit() }",
+        );
+        bad(
+            "L2",
+            "UserVector::Nmi => kernel::trap::nmi(a)",
+            "UserVector::Nmi => { a.intr(); kernel::trap::exit() }",
         );
         bad(
             "L2",

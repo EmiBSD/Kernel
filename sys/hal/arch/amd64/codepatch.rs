@@ -143,6 +143,11 @@ pub fn no_cr3_switch() -> usize {
     codepatch_nop(CPTAG_MELTDOWN_NOP)
 }
 
+/// Whether [`disable`] has been: every place is as it stays.
+pub(super) fn done() -> bool {
+    GONE.load(Ordering::Relaxed)
+}
+
 /// `codepatch_disable()`: the patcher's code leaves the kernel's map.
 pub fn disable() {
     if !GONE.swap(true, Ordering::Relaxed) {

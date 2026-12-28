@@ -169,6 +169,22 @@ pub struct CpuCore {
     /// begins.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     kern_rsp: AtomicU64,
+    /// `ci_scratch` (amd64): where the ways in from a program and out to it keep `%rax` for the
+    /// few instructions that have no stack or need the register. The assembly's alone, with the
+    /// interrupts masked; no non-maskable one uses it.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    scratch: AtomicU64,
+    /// `ci_kern_cr3` (amd64): the page table with the whole kernel, which a way in from a program
+    /// loads when the program runs on another; 0 while there is only one (N10.7.3).
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    kern_cr3: AtomicU64,
+    /// `ci_user_cr3` (amd64): the program's, when it has one of its own; 0 as the last.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    user_cr3: AtomicU64,
+    /// `ci_intr_rsp` (amd64): where on the CPU's trampoline stack the frame of an `iretq` to a
+    /// program is built: under its top, where the CPU itself pushes one on the way in.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    intr_rsp: AtomicU64,
 }
 
 impl CpuCore {
@@ -198,6 +214,14 @@ impl CpuCore {
             proc_pmap: AtomicUsize::new(0),
             #[cfg(all(target_os = "none", target_arch = "x86_64"))]
             kern_rsp: AtomicU64::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            scratch: AtomicU64::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            kern_cr3: AtomicU64::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            user_cr3: AtomicU64::new(0),
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            intr_rsp: AtomicU64::new(0),
         }
     }
 
@@ -428,9 +452,7 @@ impl CpuCore {
         self.pflags.load(Ordering::Relaxed) & flag != 0
     }
 
-    /// `ci->ci_pflags |= flag`. Until N10.4.11, whose way back to user mode sets both, a self-test's
-    /// alone.
-    #[cfg(feature = "qemu")]
+    /// `ci->ci_pflags |= flag`: the way back to user mode's, which has just put the state there.
     pub(crate) fn set_pflag(&self, flag: u32) {
         self.pflags.fetch_or(flag, Ordering::Relaxed);
     }
@@ -449,6 +471,17 @@ impl CpuCore {
     /// assembly's).
     pub(crate) fn set_proc_pmap(&self, pm: usize) {
         self.proc_pmap.store(pm, Ordering::Relaxed);
+    }
+
+    /// `ci_kern_rsp`: the address of the frame that a trap from the running thread's user mode
+    /// makes.
+    pub(crate) fn kern_rsp(&self) -> usize {
+        self.kern_rsp.load(Ordering::Relaxed) as usize
+    }
+
+    /// `ci->ci_intr_rsp = rsp`: once, when the CPU's stacks are named (`gdt.rs`).
+    pub(crate) fn set_intr_rsp(&self, rsp: u64) {
+        self.intr_rsp.store(rsp, Ordering::Relaxed);
     }
 }
 
@@ -483,6 +516,26 @@ pub(crate) const CORE_PROC_PMAP: usize = core::mem::offset_of!(CpuCore, proc_pma
 /// `CPU_INFO_KERN_RSP` within the core.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub(crate) const CORE_KERN_RSP: usize = core::mem::offset_of!(CpuCore, kern_rsp);
+
+/// `CPU_INFO_SCRATCH` within the core (`vector.S`'s, as the next four).
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_SCRATCH: usize = core::mem::offset_of!(CpuCore, scratch);
+
+/// `CPU_INFO_KERN_CR3` within the core.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_KERN_CR3: usize = core::mem::offset_of!(CpuCore, kern_cr3);
+
+/// `CPU_INFO_USER_CR3` within the core.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_USER_CR3: usize = core::mem::offset_of!(CpuCore, user_cr3);
+
+/// `CPU_INFO_INTR_RSP` within the core.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_INTR_RSP: usize = core::mem::offset_of!(CpuCore, intr_rsp);
+
+/// `CPU_INFO_ILEVEL` within the core.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(crate) const CORE_CPL: usize = core::mem::offset_of!(CpuCore, cpl);
 
 /// The core that answers before [`set_current`] installed the boot CPU's.
 pub static BOOT_CORE: CpuCore = CpuCore::new();

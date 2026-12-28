@@ -111,8 +111,10 @@ use super::include::_types::_STACKALIGNBYTES;
 use super::include::frame::{FRAMESIZE, Switchframe, Trapframe};
 use super::include::param::USPACE;
 use super::include::pcb::Pcb;
-use super::include::segments::{GUDATA_SEL, SEL_UPL, gsel};
+use super::include::proc::MDP_IRET;
+use super::msr::set_fsbase;
 use super::syscall::set_return;
+use super::vector::GSEL_UDATA;
 use crate::assert::hal_panic;
 use crate::cpu::thread::{MachineSlot, UserStart, with_current_slot};
 use crate::cpu::usertrap::UserExit;
@@ -152,7 +154,7 @@ global_asm!(
     SONPROC = const SONPROC,
     CPUPF_USERSEGS = const CPUPF_USERSEGS,
     CPUPF_USERXSTATE = const CPUPF_USERXSTATE,
-    GSEL_UDATA = const gsel(GUDATA_SEL, SEL_UPL),
+    GSEL_UDATA = const GSEL_UDATA,
     PROC0_UAREA = sym PROC0_UAREA,
     XSAVE_WITH = sym XSAVE_WITH,
     XSAVE_MASK = sym XSAVE_MASK,
@@ -279,9 +281,37 @@ pub(crate) fn set_tcb(slot: &MachineSlot, tcb: usize) {
 /// kernel, and resets the segment registers to their expected userspace value, as the switch does.
 fn reset_segs() {
     if curcpu().take_pflag(CPUPF_USERSEGS) {
-        let _masked = crate::cpu::intr_disable();
-        hal_clear_segs();
+        clear_segs();
     }
+}
+
+/// `hal_clear_segs`, with the interrupts put back as they were.
+pub(super) fn clear_segs() {
+    let _masked = crate::cpu::intr_disable();
+    hal_clear_segs();
+}
+
+/// `setregs`' part of the running thread's own: the clean extended state its user state now, `%fs`
+/// based at 0, and the way out by `iretq`, which alone gives a program every register.
+pub(super) fn set_exec_state() {
+    fpu::initialize_thread_xstate();
+    with_current_slot(|slot| {
+        if let Some(slot) = slot {
+            slot.md.md_flags.fetch_or(MDP_IRET, Ordering::Relaxed);
+            set_tcb(slot, 0);
+        }
+    });
+}
+
+/// The running thread's segments in this CPU: what `reset_segs` and the switch leave is right but for
+/// `%fs`'s base, the pcb's (`restore_fsbase`).
+pub(super) fn load_segs() {
+    with_curpcb(|pcb| {
+        if let Some(pcb) = pcb {
+            set_fsbase(pcb.pcb_fsbase.get() as usize);
+        }
+    });
+    curcpu().set_pflag(CPUPF_USERSEGS);
 }
 
 /// `TCB_INVALID(addr)`: the address must be canonical, in the lower half.

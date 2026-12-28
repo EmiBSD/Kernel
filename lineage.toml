@@ -1466,14 +1466,14 @@ rust = "sys/hal/arch/amd64/trap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; N10.4.7: the way in of an interrupt from the kernel; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
+notes = "N10.4.1: the user frame of the running thread; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; N10.4.11: setregs, set_iopl; N10.4.7: the way in of an interrupt from the kernel; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/usertrap.rs"
 crate = "hal"
-lz = ["sys/arch/amd64/amd64/trap.rs"]
+lz = ["sys/arch/amd64/amd64/trap.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
-notes = "N10.4.1: the types of a trap from user mode, as the image matches them; its functions are gaps of N10.4.11"
+notes = "N10.4.1: the types of a trap from user mode, as the image matches them; N10.4.11: the tokens themselves (Arrival, Trap, Special, Ready), what a way out still lacks in the CPU (user_state) and DIAGNOSTIC's word on a way out that is not as it should be (exit_wrong)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/copy.rs"
@@ -53000,21 +53000,21 @@ rust = "sys/abi/arch/amd64.rs"
 crate = "abi"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: amd64's system call convention, as arm64.rs is arm64's (decision 53): svc reads rax whole and rdi, rsi, rdx, r10, r8, r9 through hal::syscall::UserRegs, runs sysent::dispatch, writes rax and the carry as the C's switch, then kernel::api::syscall_return; CHILD_RETURN is child_return's rax = 0, carry clear, as data; the frozen file keeps the rest"
+notes = "N10.4.1: amd64's system call convention, as arm64.rs is arm64's (decision 53): svc reads rax whole and rdi, rsi, rdx, r10, r8, r9 through hal::syscall::UserRegs, runs sysent::dispatch, writes rax and the carry as the C's switch, then kernel::api::syscall_return; CHILD_RETURN is child_return's rax = 0, carry clear, as data"
 
 [[module]]
 rust = "sys/entry/arch/amd64/trap.rs"
 crate = "entry"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: which way the CPU came in from user mode, a closed match over hal's six vectors with one destination each (decisions 56 and 58); usertrap's choice by number is kernel::trap's; the frozen file keeps the rest"
+notes = "N10.4.1: which way the CPU came in from user mode, a closed match over hal's six vectors with one destination each (decisions 56 and 58); usertrap's choice by number is kernel::trap's; N10.4.11: the three special events are kernel::trap's too"
 
 [[module]]
 rust = "sys/kernel/trap/amd64.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: amd64's half of the kernel's door for a trap from user mode: begin and svc over hal's tokens; usertrap is a visible gap until N10.4.11; the frozen file keeps the rest"
+notes = "N10.4.1: amd64's half of the kernel's door for a trap from user mode: begin and svc over hal's tokens; N10.4.11: usertrap as a table from the trap's number to the signal (answer), upageflttrap, and what a program's NMI, double fault and machine check are"
 
 [[module]]
 rust = "sys/kernel/base/bootinfo.rs"
