@@ -217,15 +217,15 @@ pub(super) fn with_proc0_pcb<R>(f: impl FnOnce(&Pcb) -> R) -> R {
 
 /// The pcb of the thread whose slot is `slot` (`p->p_addr->u_pcb`), for `f`; `None` when the slot
 /// has no u-area. The caller holds the scheduler's lock or runs the thread.
-fn with_pcb_of<R>(slot: &MachineSlot, f: impl FnOnce(Option<&Pcb>) -> R) -> R {
+pub(super) fn with_pcb_of<R>(slot: &MachineSlot, f: impl FnOnce(Option<&Pcb>) -> R) -> R {
     let pcb = ptr::with_exposed_provenance::<Pcb>(slot.addr.load(Ordering::Relaxed));
     // SAFETY: `p_addr` is 0 or the exposed address of the u-area the slot owns (E4: a `UArea` from
     // the registered provider, `USPACE` bytes of zeroed kernel memory, page-aligned, that nothing
     // else references, or `PROC0_UAREA`; no safe function stores another address there), and zero
     // bytes are a `Pcb` with every member zero. It is given back only by `take_uarea`, under the
     // scheduler's lock and for a thread with no live context (E6: neither running nor suspended in a
-    // switch); the callers hold the lock or run the thread (`thread_setup`, `thread_restart`, `switch`
-    // and the two `tcb`s), so the u-area is alive for `f`. A pcb is only ever shared, its members
+    // switch); the callers hold the lock or run the thread (`thread_setup`, `thread_restart`, `switch`,
+    // the two `tcb`s and `process_machdep.rs`'s `parked_regs`), so the u-area is alive for `f`. A pcb is only ever shared, its members
     // cells that the thread, its switch and `cpu_fork` before it runs write, one at a time, so the
     // reference aliases no `&mut`; it ends with `f`.
     let pcb = unsafe { pcb.as_ref() };
@@ -283,6 +283,15 @@ fn reset_segs() {
     }
 }
 
+/// The running thread's next way out is by `iretq`, which alone gives a program `%rcx` and `%r11`.
+pub(super) fn leave_by_iretq() {
+    with_current_slot(|slot| {
+        if let Some(slot) = slot {
+            slot.md.md_flags.fetch_or(MDP_IRET, Ordering::Relaxed);
+        }
+    });
+}
+
 /// `hal_clear_segs`, with the interrupts put back as they were.
 pub(super) fn clear_segs() {
     let _masked = crate::cpu::intr_disable();
@@ -293,9 +302,9 @@ pub(super) fn clear_segs() {
 /// based at 0, and the way out by `iretq`, which alone gives a program every register.
 pub(super) fn set_exec_state() {
     fpu::initialize_thread_xstate();
+    leave_by_iretq();
     with_current_slot(|slot| {
         if let Some(slot) = slot {
-            slot.md.md_flags.fetch_or(MDP_IRET, Ordering::Relaxed);
             set_tcb(slot, 0);
         }
     });

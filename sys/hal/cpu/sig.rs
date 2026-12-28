@@ -44,7 +44,7 @@ use sysdefs::base::errno::Errno;
 use sysdefs::sig::siginfo::Siginfo;
 use sysdefs::sig::signal::{Sig, Sigaltstack, Sigset};
 
-/// The machine's signal frame (arm64's `sig_machdep.c`), and the host's double.
+/// The machine's signal frame (arm64's `sig_machdep.c`, amd64's `machdep.c`), and the host's double.
 use crate::arch::current::sig as machine;
 /// The machine's signal trampoline (arm64's `locore.S`); the host's is empty.
 use crate::arch::current::sigcode as trampoline;
@@ -80,7 +80,8 @@ pub enum SigreturnError {
     /// Its cookie is not the one `sendsig` wrote for that address (a forged or reused
     /// context): the caller kills the process (`sigexit(p, SIGILL)`).
     Cookie,
-    /// It would return to a privileged mode or with interrupts masked: `EINVAL`.
+    /// It would return to a privileged mode or with interrupts masked, or (amd64) with an extended
+    /// state that the processor refuses: `EINVAL`.
     Mode,
 }
 

@@ -259,6 +259,11 @@ pub const XSAVE_XSAVES: u32 = 0x08;
 pub const XFEATURE_X87: u64 = 0x0000_0001;
 /// `XFEATURE_SSE`: SSE state.
 pub const XFEATURE_SSE: u64 = 0x0000_0002;
+/// `XFEATURE_COMPRESSED`: compressed format, in the header of a saved area.
+pub const XFEATURE_COMPRESSED: u64 = 1 << 63;
+/// `XFEATURE_XCR0_MASK`: which bits are for XCR0, the states a program may know of: x87, SSE, AVX,
+/// MPX, AVX-512, PKRU and AMX.
+pub const XFEATURE_XCR0_MASK: u64 = XFEATURE_X87 | XFEATURE_SSE | 0x0006_02fc;
 
 /// `CR4_DEFAULT`: the `CR4` bits every CPU runs with.
 pub const CR4_DEFAULT: u64 = CR4_PAE | CR4_PGE | CR4_PSE | CR4_OSFXSR | CR4_OSXMMEXCPT;
@@ -294,6 +299,7 @@ mod tests {
             ("XSAVE_XSAVES", i64::from(XSAVE_XSAVES)),
             ("XFEATURE_X87", XFEATURE_X87 as i64),
             ("XFEATURE_SSE", XFEATURE_SSE as i64),
+            ("XFEATURE_COMPRESSED", XFEATURE_COMPRESSED as i64),
             ("CR3_PADDR", CR3_PADDR as i64),
             ("MSR_EFER", i64::from(MSR_EFER)),
             ("EFER_SCE", EFER_SCE as i64),

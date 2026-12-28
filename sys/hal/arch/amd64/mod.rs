@@ -44,12 +44,12 @@ pub mod include;
 pub mod msr;
 pub(crate) mod pio;
 pub mod pmap;
-// A thread's user-visible registers, `hal::cpu::thread::read_regs`'s: N10.4.12's.
+// A thread's user-visible registers, `hal::cpu::thread::read_regs`'s.
 pub(crate) mod process_machdep;
 // The emulator's exit, `hal::cpu::qemu::exit`'s, and the first console's port.
 #[cfg(feature = "qemu")]
 pub(crate) mod qemu;
-// The signal frame, `hal::cpu::sig`'s: N10.4.12's.
+// The signal frame, `hal::cpu::sig`'s.
 #[forbid(unsafe_code)]
 pub(crate) mod sig;
 // The signal trampoline `exec` maps into every process, `hal::cpu::sig`'s.

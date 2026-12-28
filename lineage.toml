@@ -1530,10 +1530,24 @@ status = "redesigned"
 license = "none"
 notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map; N10.4.3: probe_word of any address, whose fault is the kernel's; N10.4.11: a way out to a program that the processor refuses (refuse_way_out)"
 
-[[extra]]
+[[module]]
 rust = "sys/hal/arch/amd64/sig.rs"
 crate = "hal"
-reason = "the signal frame: the contract's functions, every one a gap of N10.4.12"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.12: sendsig and the machine half of sys_sigreturn behind hal::cpu::sig, on the running thread's UserFrame, borrowed around the user copies and never across them; where the frame goes, the context, the handler's registers and the checks are pure and host-tested (arch/host/mod.rs); the extended state's copies are fpu.rs's; forbid, 0 unsafe"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/machdep.rs::sys_sigreturn"
+native = ["sigreturn", "sys/kernel/sig/mod.rs::sys_sigreturn", "sys/hal/arch/amd64/fpu.rs::copyin_state"]
+kind = "split"
+lines = "L1546-L1666"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/machdep.rs::copyoutfpu"
+native = ["sys/hal/arch/amd64/fpu.rs::copyout_state", "sys/hal/arch/amd64/include/fpu.rs::Savefpu::get_for_user"]
+kind = "split"
+lines = "L1429-L1444"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/param.rs"

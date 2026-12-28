@@ -281,8 +281,15 @@ pub fn fpu_restore() -> bool {
     crate::arch::current::fpu::restore_current()
 }
 
-/// Whether a floating point state that no processor takes is refused, and the kernel goes on. What
-/// the registers hold after it is nobody's: the caller fills them.
+/// Whether a thread that begins with a new program's state has it in its registers and in its saved
+/// area, whatever was in both.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn fpu_begins() -> bool {
+    crate::arch::current::qemu::fpu_begins()
+}
+
+/// Whether a floating point state that no processor takes is refused, and leaves the clean one in the
+/// registers and in the area it was in. The running thread's own are not in the CPU after it.
 #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
 pub fn fpu_refuses() -> bool {
     crate::arch::current::qemu::fpu_refuses()

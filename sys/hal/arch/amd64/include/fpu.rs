@@ -34,9 +34,12 @@
 //! - The routines and the instructions are `fpu.rs`'s, one directory up.
 //!
 //! ## Deviations
-//! None.
+//! - The seven words of a header after the first are zero in the thread's area once the processor
+//!   has a state that a program gave ([`Savefpu::clear_header`]; OPENBSD_BUGS 1710).
 
 use core::cell::Cell;
+
+use super::specialreg::{XFEATURE_COMPRESSED, XFEATURE_XCR0_MASK};
 
 /// `sizeof(struct fxsave64)`.
 pub const FXSAVE_SIZE: usize = 512;
@@ -49,6 +52,14 @@ pub const SAVEFPU_SIZE: usize = FXSAVE_SIZE + 64 + 16 * 16 + 1856;
 const FCW_WORD: usize = 0;
 /// The word of `fx_mxcsr`, its low half, and `fx_mxcsr_mask`.
 const MXCSR_WORD: usize = 3;
+
+/// The word of `fp_xstate.xstate_bv`, the first of the header after `fxsave`'s 512 bytes: which
+/// states the area has.
+const XSTATE_BV_WORD: usize = FXSAVE_SIZE / size_of::<u64>();
+/// The word of `fp_xstate.xstate_xcomp_bv`: which states it has a place for, in the compact form.
+const XCOMP_BV_WORD: usize = XSTATE_BV_WORD + 1;
+/// The word after the header (`struct xstate_hdr`, 64 bytes).
+const HEADER_END: usize = XSTATE_BV_WORD + 8;
 
 /// `__INITIAL_NPXCW__`: the i387 defaults to Intel extended precision mode and round to nearest,
 /// with all exceptions masked.
@@ -82,6 +93,44 @@ impl Savefpu {
         }
         self.0[FCW_WORD].set(INITIAL_NPXCW.into());
         self.0[MXCSR_WORD].set(INITIAL_MXCSR.into());
+    }
+
+    /// Words `at` and on of the area as a program may see them (`copyoutfpu`): the header names no
+    /// state of the kernel's alone.
+    pub fn get_for_user(&self, at: usize, to: &mut [u64]) {
+        for ((i, word), to) in self.0.iter().enumerate().skip(at).zip(to) {
+            *to = word.get()
+                & match i {
+                    XSTATE_BV_WORD => XFEATURE_XCR0_MASK,
+                    XCOMP_BV_WORD => XFEATURE_XCR0_MASK | XFEATURE_COMPRESSED,
+                    _ => u64::MAX,
+                };
+        }
+    }
+
+    /// Words `at` and on of the area, as a program gave them: for `xrstor_user` alone to load.
+    pub fn set(&self, at: usize, from: &[u64]) {
+        for (word, from) in self.0.iter().skip(at).zip(from) {
+            word.set(*from);
+        }
+    }
+
+    /// The seven words of the header after the first, zero: the kernel's, once the processor has the
+    /// state that a program gave (OPENBSD_BUGS 1710).
+    pub fn clear_header(&self) {
+        for word in &self.0[XCOMP_BV_WORD..HEADER_END] {
+            word.set(0);
+        }
+    }
+
+    /// `fp_fxsave`: the bytes of `struct fxsave64`.
+    pub fn fxsave(&self) -> [u8; FXSAVE_SIZE] {
+        let mut bytes = [0; FXSAVE_SIZE];
+        let (words, _) = bytes.as_chunks_mut(); // whole words: asserted below
+        for (to, word) in words.iter_mut().zip(&self.0) {
+            *to = word.get().to_le_bytes();
+        }
+        bytes
     }
 
     /// Word `i` of the area.
@@ -119,6 +168,7 @@ impl Default for Savefpu {
 
 const _: () = {
     assert!(size_of::<Savefpu>() == 2688 && align_of::<Savefpu>() == 64);
+    assert!(FXSAVE_SIZE.is_multiple_of(size_of::<u64>()));
 };
 /* </CODE> */
 /* <TESTS> */
@@ -175,6 +225,75 @@ mod tests {
         to.copy_from(&from);
         assert_eq!(bytes(&to), bytes(&from));
         assert_eq!(bytes(&to).len(), SAVEFPU_SIZE);
+    }
+
+    /// An area with every bit set but for three words that say where they are.
+    fn numbered() -> Savefpu {
+        let area = Savefpu::new();
+        for word in &area.0 {
+            word.set(u64::MAX);
+        }
+        area.0[0].set(0x1111);
+        area.0[63].set(0x6363);
+        area.0[66].set(0x6666);
+        area
+    }
+
+    /// What a program sees of an area: every word, at any place it is read from, but for the two of
+    /// the header that name states, where a state that is the kernel's alone is not told.
+    #[test]
+    fn a_program_sees_no_state_of_the_kernels() {
+        let area = numbered();
+        let mut whole = vec![0; 72];
+        area.get_for_user(0, &mut whole);
+        assert_eq!((whole[0], whole[63], whole[66]), (0x1111, 0x6363, 0x6666));
+        assert_eq!(whole[64], 0x602ff);
+        assert_eq!(whole[65], 1 << 63 | 0x602ff);
+        assert_eq!(
+            (whole[1], whole[67], whole[71]),
+            (u64::MAX, u64::MAX, u64::MAX)
+        );
+        // in two pieces, as a longer area goes out
+        let mut pieces = vec![0; 72];
+        let (first, second) = pieces.split_at_mut(65);
+        area.get_for_user(0, first);
+        area.get_for_user(65, second);
+        assert_eq!(pieces, whole);
+        // fxsave's area has no header
+        let mut fx = vec![0; 64];
+        area.get_for_user(0, &mut fx);
+        assert_eq!(fx, whole[..64]);
+    }
+
+    /// What a program gives goes in as it is, at its place, and past the end of nothing.
+    #[test]
+    fn what_a_program_gives_goes_in() {
+        let area = Savefpu::new();
+        area.set(63, &[1, 2, 3]);
+        assert_eq!(
+            (62..67).map(|i| area.0[i].get()).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 0]
+        );
+        let last = SAVEFPU_SIZE / 8 - 1;
+        area.set(last, &[7, 8]);
+        assert_eq!(area.0[last].get(), 7);
+    }
+
+    /// The seven words of the header after `xstate_bv` go, and no other.
+    #[test]
+    fn seven_words_of_the_header_are_zeroed() {
+        let area = numbered();
+        area.clear_header();
+        for (i, word) in area.0.iter().enumerate() {
+            assert_eq!(word.get() == 0, (65..72).contains(&i), "word {i}");
+        }
+    }
+
+    /// The first 512 bytes, in order.
+    #[test]
+    fn fxsaves_part_is_the_first_512_bytes() {
+        let area = numbered();
+        assert_eq!(area.fxsave()[..], bytes(&area)[..FXSAVE_SIZE]);
     }
 
     #[test]
