@@ -215,7 +215,6 @@ use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr::IPL_SOFTNET;
-use hal::cpu::past_caring;
 use hal::ds::pin::{pin_static, project};
 use hal::ds::pinlist::{PinEntry, PinList};
 use hal::ds::pintree::{PinTree, PinTreeEntry};
@@ -2380,7 +2379,7 @@ fn tdb_cleanspd(tdb: &Tdb) {
 /// Neither `tdb_sadb_mtx` nor `ipo_tdb_mtx` is this CPU's: an SA may be freed here. Its
 /// transform's end takes the kernel lock, whose holder may be waiting for either.
 fn tdb_assert_may_free() {
-    kassert!(past_caring() || !(TDB_SADB.owned() || IPO_TDB_MTX.owned()));
+    kassert!(TDB_SADB.unowned() && IPO_TDB_MTX.unowned());
 }
 
 /// `tdb->tdb_onext`: the SA to apply after `tdb` on output, with a reference. An SA out of any

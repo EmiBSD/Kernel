@@ -809,3 +809,4 @@ metadata:
 - (N10.4.6) A boot without a clock interrupt: a thread that gives its turn away and never sleeps keeps the idle loop, which reaps, from running; let main exit throwaway threads and count turns, so that a wait fails instead of hanging.
 - (N10.4.6) `kassert!` does not evaluate its argument without `diagnostic`: a call that changes something goes in a `let` before it (`let had = take(); kassert!(had);`).
 - N10.4.8: a counter measured after it was registered is chosen by `tc_init`'s rule (OPENBSD_BUGS 1588), through the registry's own function (`tc_requalify`), never by a setter of one field. When a step may fail and be repeated, test the four orders of success and failure.
+- (N10.4.7) A self-test of nesting compares `idepth` with the depth it started from: a soft interrupt under the handler makes the absolute depth 2 legitimate.

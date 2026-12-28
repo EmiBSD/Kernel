@@ -64,23 +64,6 @@ status = "adapted"
 adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/layout.rs"]
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/i8259.rs"
-lz = ["sys/arch/amd64/amd64/i8259.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/intr.rs"
-lz = ["sys/arch/amd64/amd64/intr.rs"]
-status = "inherited"
-notes = "M4: softintr_pic, softintr_to_ssir, intr_default_setup, x86_nmi, intr_calculatemasks, intr_allocate_slot_cpu, intr_allocate_slot, intr_shared_edge (under its C name), intr_establish, intr_disestablish, intr_handler (extern C from the stubs), the fake soft intrhands, cpu_intr_init (the soft sources; the LAPIC timer/IPI/xen/hyperv sources are M5), intr_printconfig (INTRDEBUG body behind feature debug), intr_barrier (sched_barrier reported), intr_set_wakeup, splraise, spllower, softintr, dosoftint; SUSPEND's intr_enable/disable_wakeup not configured; only the primary CPU exists; M5: the LIR_TIMER fixed source (fake_timer_intrhand, Xrecurse/Xresume_lapic_ltimer on local_pic) in cpu_intr_init; M11a: the MULTIPROCESSOR paths: intr_handler takes the kernel lock (__mp_lock(&kernel_lock)) unless IPL_MPSAFE (since M11e exactly the C's rule; M11a also locked IPL_MPSAFE handlers at or below IPL_MPFLOOR); fake_ipi_intrhand and the LIR_IPI source (Xrecurse/Xresume_lapic_ipi on local_pic, IPL_IPI) in cpu_intr_init; the SIR_XCALL source (Xxcallintr) waits for kern_xcall.c; device interrupts all go to the boot CPU; intr_barrier is sched_barrier(ih->ih_cpu) (kern_sched.c), no longer reported"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/ioapic.rs"
-lz = ["sys/arch/amd64/amd64/ioapic.rs"]
-status = "inherited"
-license = "NetBSD Foundation BSD-2 and Grefen BSD-4 blocks"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/ipi.rs"
 lz = ["sys/arch/amd64/amd64/ipi.rs"]
 status = "adapted"
@@ -1095,11 +1078,6 @@ status = "redesigned"
 notes = "N9.10 c3: the direct map before pmap_bootstrap (direct_extend, from machdep.rs's bootarg_direct_map) and what may be read through it (loader_bytes_ok), over atomics, host tested; N3.1 commit 5 (D15): include/pmap.h's vp geometry, cache and pted flags as pure constants, with pmap.c's arithmetic that needs no machine (vp_idx, cache_of_pa, asid_slot, the tlbi operands, the ASID width probe, the TCR fields; at commit 7 the module window's placement and protection checks, gone with the window at the N5 close, decision 47); compiled for the host tests by #[path] (sys/hal/arch/host/mod.rs); N4.8d: TRAMP_ROOT_OFFSET (the C's 2 * PAGE_SIZE literal, one constant for pmap.c and trampoline.S) and the TTBR1_EL1 arithmetic of the trampoline's switches, tramp_ttbr1 and kernel_ttbr1, pinned by host tests"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/spl.rs"
-lz = ["sys/arch/amd64/amd64/spl.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/sys_machdep.rs"
 lz = ["sys/arch/amd64/amd64/sys_machdep.rs"]
 status = "inherited"
@@ -1130,11 +1108,6 @@ notes = "M4: Xtrap00-Xtrap1f, Xexceptions, alltraps/alltraps_kern (TRAP_ENTRY_KE
 rust = "sys/hal/arch/amd64/include/_types.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/_types.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/apicvar.rs"
-lz = ["sys/arch/amd64/include/apicvar.rs"]
 status = "inherited"
 
 [[module]]
@@ -1191,11 +1164,6 @@ status = "inherited"
 notes = "M2: struct callframe; M4: struct trapframe, intrframe, iretq_frame, FRAMESIZE; switchframe is M5; M5-b2: struct switchframe"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/i82093reg.rs"
-lz = ["sys/arch/amd64/include/i82093reg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/include/i82093var.rs"
 lz = ["sys/arch/amd64/include/i82093var.rs"]
 status = "inherited"
@@ -1212,12 +1180,6 @@ rust = "sys/hal/arch/amd64/include/i8259.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/i8259.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/intr.rs"
-lz = ["sys/arch/amd64/include/intr.rs"]
-status = "inherited"
-notes = "M4: struct intrstub/intrsource/intrhand (repr(C) with Cells: the stubs read them by offset), IS_*, IMASK/IUNMASK, APIC_LEVEL, IPLSHIFT/IPL; the spl*() helpers are the machine::intr contract; the MULTIPROCESSOR IPI prototypes are M5"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/intrdefs.rs"
@@ -1273,7 +1235,7 @@ rust = "sys/hal/arch/amd64/gdt.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/gdt.rs", "sys/arch/amd64/include/cpu_full.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/amd64/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's, the interrupt vectors N10.4.7's"
+notes = "N10.4.3: the boot CPU's GDT, TSS and special stacks (cpu_full.h's struct cpu_info_full less the special mappings, N10.7), the IDT with every exception's gate, loaded once at the landing; the guard pages; the other CPUs' are N10.4.15's; N10.4.7: the interrupts' gates, one for each vector that is no exception's"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/gdt.rs::gdt_init_cpu"
@@ -1322,7 +1284,7 @@ crate = "hal"
 lz = ["sys/arch/amd64/amd64/vector.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; the interrupts' stubs are N10.4.7's and stay in the frozen file"
+notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; N10.4.7: the interrupts' stubs, one for each vector, whose one way in is trap.rs's; what they decided (the level, what waits, the acknowledgement) is sys/kernel/dev/amd64/intr.rs's"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/pcb.rs"
@@ -1416,14 +1378,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg; N10.4.8: rdtsc_lfence, rdtscp"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg; N10.4.8: rdtsc_lfence, rdtscp; N10.4.7: lcr8, of 0 alone (take_all_priorities)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/msr.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/tsc.rs"]
 status = "redesigned"
-notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq); N10.4.8: AMD's P0 state, TSC_ADJUST, MPERF and APERF, the thermometers"
+notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq); N10.4.8: AMD's P0 state, TSC_ADJUST, MPERF and APERF, the thermometers; N10.4.7: the x2APIC's registers (X2apic), the C1E fix of lapic_set_lvt"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
@@ -1509,14 +1471,14 @@ rust = "sys/hal/arch/amd64/timer.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.1: the clock interrupt's frame, CLKF_USERMODE and CLKF_PC"
+notes = "N10.4.1: the clock interrupt's frame, CLKF_USERMODE and CLKF_PC; N10.4.7: the frame of a replay, whose time is the kernel's"
 
 [[module]]
 rust = "sys/hal/arch/amd64/trap.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/trap.rs"]
 status = "redesigned"
-notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
+notes = "N10.4.1: the user frame of the running thread; exec's registers (N10.4.11) are a gap; N10.4.3: kerntrap, kpageflttrap, the special stack handler, the trap's lines and ddb's machine calls; usertrap and syscall stay frozen; N10.4.7: the way in of an interrupt from the kernel; ddb's loads and stores of 1, 2, 4 and 8 bytes (db_load, db_store)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/usertrap.rs"
@@ -1542,6 +1504,11 @@ kind = "split"
 rust = "sys/kernel/selftest/fpu.rs"
 crate = "kernel"
 reason = "project self-test (N10.4.6), not OpenBSD's: what each thread has in its floating point registers on amd64, over hal::cpu::qemu's fpu doors"
+
+[[extra]]
+rust = "sys/kernel/selftest/intr.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.7), not OpenBSD's: an interrupt of amd64 that waits for the level and one that comes in while a handler runs, by timer 0 of the i8254"
 
 [[extra]]
 rust = "sys/hal/arch/amd64/gpr.rs"
@@ -1711,13 +1678,6 @@ lz = ["sys/arch/amd64/include/pci_machdep.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/pic.rs"
-lz = ["sys/arch/amd64/include/pic.rs"]
-status = "inherited"
-license = "none"
-notes = "M4: struct pic (pic_dev reduced to pic_name, no pic_mutex without MULTIPROCESSOR, the stub tables reached through a function since they live in assembly), PIC_*; the header has no copyright block; msi_pic is M5"
-
-[[module]]
 rust = "sys/hal/arch/amd64/pio.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/pio.rs"]
@@ -1836,12 +1796,6 @@ kind = "moved"
 lz = "sys/arch/amd64/include/vmparam.rs::VM_MAX_KERNEL_ADDRESS"
 native = ["VM_MAX_KERNEL_ADDRESS"]
 kind = "moved"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/isa/clock.rs"
-lz = ["sys/arch/amd64/isa/clock.rs"]
-status = "inherited"
-notes = "M2: gettick and i8254_delay (timer_mutex in M5; negative n treated as 0); clock interrupt, timecounter, RTC and startclocks are M4; M5: the i8254 timecounter (i8254_timecounter, i8254_get_timecount, i8254_simple_get_timecount, i8254_inittimecounter[_simple]), timer_mutex (gettick takes it now), rtclock_tval, startclocks, i8254_startclock, clockintr, i8254_initclocks, i8254_start_both_clocks (IRQ0 established; the RTC's IRQ8 and rtcstart reported), setstatclockrate (the RTC rate register reported); M8: the mc146818 time-of-day clock: mc146818_read/write (no sc argument), rtcget/rtcput, bcdtobin/bintobcd, cmoscheck, rtc_update_century (atomic), clock_expandyear, rtcgettime/rtcsettime, rtc_todr (static handle), rtcinit (called from cpu_startup), rtcalarm_suspend/resume/fired; rtcintr, rtcdrain, rtcstart and rtcstop (the RTC periodic interrupt, the i8254 path's statclock) stay reported; the arch's cfg(test) tests do not run on the host"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/isa/isa_machdep.rs"
@@ -5735,7 +5689,7 @@ rust = "sys/kernel/dev/acpi/acpimadt.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpimadt.rs"]
 status = "redesigned"
-notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; the I/O APICs and the interrupts' maps are N10.4.7's and the other processors N10.4.15's: the frozen file keeps them"
+notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; N10.4.7: the I/O APICs attached, the overrides and the NMIs as typed entries given to ioapic.rs and lapic.rs; the other processors are N10.4.15's"
 
 [[module]]
 rust = "sys/kernel/dev/acpi/acpimcfg.rs"
@@ -53115,7 +53069,7 @@ rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names acpi(4) needs of its machine; N10.4.5: acpi0 at bios0, the memory that may be mapped for the firmware (acpi_pa_ok), the reset function; the interrupts are N10.4.7's; the search and the global lock are acpi_firmware.rs's; sc_iot is AcpiPorts, a PortRange of sys/kernel/dev/pio.rs; the frozen file keeps the interrupts"
+notes = "N10.4.1: the names acpi(4) needs of its machine; N10.4.5: acpi0 at bios0, the memory that may be mapped for the firmware (acpi_pa_ok), the reset function; N10.4.7: the SCI and acpi_intr_establish; the search and the global lock are acpi_firmware.rs's; sc_iot is AcpiPorts, a PortRange of sys/kernel/dev/pio.rs"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpipci.rs"
@@ -53129,7 +53083,7 @@ rust = "sys/kernel/dev/amd64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/autoconf.rs"]
 status = "redesigned"
-notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends"
+notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends; N10.4.7: the local APIC's pins, the ioapics' entries and spl0"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/bios.rs"
@@ -53143,7 +53097,22 @@ rust = "sys/kernel/dev/amd64/clock.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/clock.rs", "sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; the clock interrupts are N10.4.7's, the timecounter and the RTC N10.4.8's: the frozen file keeps them"
+notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; N10.4.7: the two clock interrupts of a machine without a local APIC and which one is hardclock's; the timecounter is i8254_tc.rs's and the battery clock rtc.rs's (N10.4.8)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::TIMER_MUTEX"
+native = ["TIMER"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::RTCLOCK_TVAL"
+native = ["Timer0"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/isa/clock.rs::setstatclockrate"
+native = ["Clocks::setstatclockrate"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/conf.rs"
@@ -53327,7 +53296,7 @@ rust = "sys/kernel/dev/amd64/rtc.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/clock.rs"]
 status = "redesigned"
-notes = "N10.4.8: the mc146818 of clock.c: the two ports inside a mutex, the date with its century, the alarm, the machine's Todr; its periodic interrupt is N10.4.7's: the frozen file keeps it"
+notes = "N10.4.8: the mc146818 of clock.c: the two ports inside a mutex, the date with its century, the alarm, the machine's Todr; its periodic interrupt is clock.rs's"
 [[module.fn]]
 lz = "sys/arch/amd64/isa/clock.rs::RTC_TODR"
 native = ["Rtc"]
@@ -53428,9 +53397,685 @@ notes = "N10.4.5: the CPUID words' bits and their names for printing (the b form
 [[module]]
 rust = "sys/kernel/dev/amd64/intr.rs"
 crate = "kernel"
-lz = ["sys/arch/amd64/amd64/intr.rs"]
+lz = ["sys/arch/amd64/amd64/intr.rs", "sys/arch/amd64/amd64/spl.rs", "sys/arch/amd64/include/intr.rs", "sys/arch/amd64/include/pic.rs"]
 status = "redesigned"
-notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap until N10.4.7; the frozen file keeps the rest"
+notes = "N10.4.7: the interrupts and spl(9): who has which vector and which slot (intr_allocate_slot, idt_vec_alloc), the sources with their handlers by level, the way in from a vector and the replay of what waited (vector.S's INTRSTUB, spl.S's Xspllower and Xdoreti, whose registers and stack are hal's), IntrHardware for hal::cpu::intr; the controllers are a closed enum (Pic); interprocessor interrupts are N10.4.15's, MSI's message N10.4.9's; N10.4.1: an interrupt's handle and intr_barrier's target"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::SOFTINTR_PIC"
+native = []
+kind = "dropped"
+reason = "a soft interrupt has no controller: its bit is in the pending word, and FIXED says which level lets it run"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::SOFTINTR_TO_SSIR"
+native = ["sys/hal/cpu/intr.rs::softintr_bit"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::INTR_SUSPENDED"
+native = []
+kind = "dropped"
+reason = "SUSPEND: the machine's suspend is N10.6's, which writes it with intr_enable_wakeup"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::INTR_NOWAKE"
+native = []
+kind = "dropped"
+reason = "SUSPEND: the machine's suspend is N10.6's, which writes it with intr_enable_wakeup"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::x86_nmi"
+native = ["sys/hal/arch/amd64/trap.rs::kerntrap"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::source"
+native = ["Intr::source"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::handlers"
+native = ["Source"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_calculatemasks"
+native = ["CpuIntr::calculatemasks"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::new_source"
+native = ["Source::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_allocate_slot_cpu"
+native = ["CpuIntr::slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_allocate_slot"
+native = ["Intr::slot_for"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_shared_edge"
+native = ["Config"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_handler"
+native = ["handler"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::FAKE_SOFTCLOCK_INTRHAND"
+native = ["FIXED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::FAKE_SOFTNET_INTRHAND"
+native = ["FIXED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::FAKE_SOFTTTY_INTRHAND"
+native = ["FIXED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::FAKE_TIMER_INTRHAND"
+native = ["FIXED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::FAKE_IPI_INTRHAND"
+native = ["FIXED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::fixed_source"
+native = ["FIXED"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_printconfig"
+native = []
+kind = "dropped"
+reason = "option INTRDEBUG's, which no kernel of ours has; vmstat -i and ddb show the interrupts"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::intr_barrier"
+native = ["intr_barrier_target", "sys/kernel/dev/intr.rs::intr_barrier_wait"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::splraise"
+native = ["sys/hal/cpu/intr.rs::splraise_raw"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::spllower"
+native = ["Intr::spllower", "Intr::lower"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::softintr"
+native = ["sys/hal/cpu/intr.rs::softintr"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/intr.rs::dosoftint"
+native = ["Intr::own"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::_"
+native = []
+kind = "dropped"
+reason = "the size of what the assembly read by offset; it reads none of it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::IntrFn"
+native = ["sys/kernel/dev/intr.rs::IntrHandler"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::Intrstub"
+native = ["sys/hal/arch/amd64/vector.rs::intr_stub"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::Intrsource"
+native = ["Source", "Route"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::Intrsource::new"
+native = ["Source::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::Intrsource::default"
+native = ["Source::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::IS_LEGACY"
+native = ["Pic::is_legacy"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::IS_IPI"
+native = []
+kind = "dropped"
+reason = "an interprocessor interrupt is a row of FIXED, not a flag of a source"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::IS_LOG"
+native = []
+kind = "dropped"
+reason = "no code reads it: a stray interrupt is counted by strays"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::Intrhand::new"
+native = ["intrhand"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::Intrhand::default"
+native = ["intrhand"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::imask"
+native = ["CpuIntr::unmasked"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::iunmask"
+native = ["CpuIntr::unmasked"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::apic_level"
+native = []
+kind = "dropped"
+reason = "only the interrupts of Xen and Hyper-V asked for it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::IPLSHIFT"
+native = []
+kind = "dropped"
+reason = "where the vectors of a level start is the argument of VectorMap::alloc"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/intr.rs::ipl"
+native = []
+kind = "dropped"
+reason = "where the vectors of a level start is the argument of VectorMap::alloc"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PicRouteFn"
+native = ["Pic::addroute", "Pic::delroute"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PicAllocIdtvecFn"
+native = ["Pic::vector"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PIC_I8259"
+native = ["Pic"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PIC_IOAPIC"
+native = ["Pic"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PIC_LAPIC"
+native = ["Pic"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PIC_MSI"
+native = ["Pic"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/pic.rs::PIC_SOFT"
+native = ["Pic"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/i8259.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/i8259.rs"]
+status = "redesigned"
+notes = "N10.4.7: the two i8259s, their ports and imen one value under a lock; on a machine with ioapics no line of theirs is anybody's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::ELCR0"
+native = []
+kind = "dropped"
+reason = "LZ's, not the C's: the lines' trigger is the firmware's, which has set it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::ELCR1"
+native = []
+kind = "dropped"
+reason = "LZ's, not the C's: the lines' trigger is the firmware's, which has set it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_imen"
+native = ["Imen"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_stubs_table"
+native = ["sys/hal/arch/amd64/vector.rs::intr_stub"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::I8259_PIC"
+native = ["sys/kernel/dev/amd64/intr.rs::Pic"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_default_setup"
+native = ["default_setup"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_hwmask"
+native = ["hwmask"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_hwunmask"
+native = ["hwunmask"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_reinit_irqs"
+native = ["Imen::routed"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_addroute"
+native = ["route"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/i8259.rs::i8259_setup"
+native = ["route"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/ioapic.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/ioapic.rs", "sys/arch/amd64/include/i82093reg.rs", "sys/arch/amd64/include/i82093var.rs", "sys/arch/amd64/include/apicvar.rs"]
+status = "redesigned"
+license = "NetBSD Foundation BSD-2 and Grefen BSD-4 blocks"
+notes = "N10.4.7: ioapic(4): the registers and the pins under one lock, how a pin is wired (Wire) and whom it signals (Target), the redirection entry a function that the host runs; the ISA's interrupts by the firmware's overrides; mpbios(4)'s ways are not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::IOAPIC_BSP_ID"
+native = []
+kind = "dropped"
+reason = "the boot processor's local APIC number is what its CPU's record says (hwid)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_from_pic"
+native = []
+kind = "dropped"
+reason = "an interrupt's controller is Pic::Ioapic(unit), which get finds: no container_of"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapics"
+native = ["all"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_lock"
+native = ["Ioapic::with"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_unlock"
+native = ["Ioapic::with"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_read_ul"
+native = ["Chip::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_write_ul"
+native = ["Chip::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_read"
+native = ["Chip::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_write"
+native = ["Chip::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_add"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_print_redir"
+native = []
+kind = "dropped"
+reason = "option MPVERBOSE's lines (mp_verbose), which nothing sets here"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::IOAPIC_CA"
+native = ["attach::IOAPIC"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::IOAPIC_CD"
+native = ["attach::IoapicDriver"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_match"
+native = ["attach::IoapicDriver::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_set_id"
+native = ["set_id"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_activate"
+native = []
+kind = "dropped"
+reason = "SUSPEND's DVACT_RESUME: the machine's suspend is N10.6's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::apic_set_redir"
+native = ["redirection", "Chip::set_redir"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_hwmask"
+native = ["Ioapic::hwmask", "Chip::mask"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_hwunmask"
+native = ["Ioapic::hwunmask", "Chip::unmask"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_pic_hwmask"
+native = ["Ioapic::hwmask"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_pic_hwunmask"
+native = ["Ioapic::hwunmask"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_addroute"
+native = ["Ioapic::addroute"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_delroute"
+native = ["Ioapic::delroute"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_edge_stubs_table"
+native = ["sys/hal/arch/amd64/vector.rs::intr_stub"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_level_stubs_table"
+native = ["sys/hal/arch/amd64/vector.rs::intr_stub"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/ioapic.rs::ioapic_dump"
+native = []
+kind = "dropped"
+reason = "mp_verbose's dump, which nothing sets here"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/apicvar.rs::ApicAttachArgs"
+native = ["ApicArgs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/apicvar.rs::IOAPIC_PICMODE"
+native = []
+kind = "dropped"
+reason = "how a machine of the MP specification starts its interrupts, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/apicvar.rs::IOAPIC_VWIRE"
+native = []
+kind = "dropped"
+reason = "how a machine of the MP specification starts its interrupts, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_BASE_DEFAULT"
+native = []
+kind = "dropped"
+reason = "the firmware's table says where each is"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REG"
+native = ["REG"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_DATA"
+native = ["DATA"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_ID"
+native = ["ID"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_ID_SHIFT"
+native = ["ID_SHIFT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_ID_MASK"
+native = ["ID_MASK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_VER"
+native = ["VER"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_VER_SHIFT"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_VER_MASK"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_MAX_SHIFT"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_MAX_MASK"
+native = ["ioapic_attach"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_ARB"
+native = []
+kind = "dropped"
+reason = "no code reads or writes it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::ioapic_redhi"
+native = ["redhi"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::ioapic_redlo"
+native = ["redlo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDHI_DEST_SHIFT"
+native = ["REDHI_DEST_SHIFT"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDHI_DEST_MASK"
+native = ["redirection"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_MASK"
+native = ["REDLO_MASK"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_LEVEL"
+native = ["REDLO_LEVEL"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_RIRR"
+native = ["REDLO_RIRR"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_ACTLO"
+native = ["REDLO_ACTLO"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DELSTS"
+native = []
+kind = "dropped"
+reason = "no code reads or writes it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DSTMOD"
+native = []
+kind = "dropped"
+reason = "the destination is one processor's number, which is the bit at 0"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_MASK"
+native = []
+kind = "dropped"
+reason = "no code reads or writes it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_SHIFT"
+native = ["REDLO_DEL_NMI"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_FIXED"
+native = []
+kind = "dropped"
+reason = "it is 0: what an entry has unless it says another"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_LOPRI"
+native = []
+kind = "dropped"
+reason = "no source asks for the lowest priority: each has its processor"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_SMI"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_NMI"
+native = ["REDLO_DEL_NMI"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_INIT"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_DEL_EXTINT"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IOAPIC_REDLO_VECTOR_MASK"
+native = ["redirection"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IMCR_ADDR"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IMCR_DATA"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IMCR_REGISTER"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IMCR_PIC"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/i82093reg.rs::IMCR_APIC"
+native = []
+kind = "dropped"
+reason = "the registers of MP-specification machines, which mpbios(4) writes; it is not of N10"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/isa_machdep.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.7: isa_intr_establish alone: the pin of an ioapic that the firmware's table says, or the i8259s' line; the frozen file keeps the bus and its DMA (N10.4.13)"
 
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
@@ -53442,14 +54087,14 @@ rust = "sys/kernel/dev/amd64/lapic.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/lapic.rs"]
 status = "redesigned"
-notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); the vectors, the clock interrupts, lapic_set_lvt and the x2APIC are N10.4.7's, the IPIs N10.4.15's: the frozen file keeps them"
+notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); N10.4.7: the timer as the clock's Intrclock (lapic_initclocks, lapic_startclock), the end of an interrupt, the pins that the table lists (lapic_set_lvt, Lint), the x2APIC by hal's X2apic; the IPIs are N10.4.15's: the frozen file keeps them"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"

@@ -193,6 +193,11 @@ pub fn current_el() -> u64 {
     regs().current_el
 }
 
+/// The frame of an interrupt of the kernel's own code (amd64's `INTR_RECURSE`).
+pub(crate) fn kernel_frame() -> ClockFrame {
+    ClockFrame::default()
+}
+
 /// `CLKF_USERMODE(frame)`.
 #[inline]
 pub fn clkf_usermode(frame: &ClockFrame) -> bool {

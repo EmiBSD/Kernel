@@ -200,6 +200,7 @@ use super::include::segments::{GCODE_SEL, GUDATA_SEL, SEL_KPL, SEL_UPL, gsel};
 #[allow(clippy::wildcard_imports, reason = "a header of constants")]
 use super::include::specialreg::*;
 use crate::cpu::CpuCore;
+use crate::cpu::intr::x2apic_may_write;
 
 /// The registers this file reads.
 #[derive(Clone, Copy)]
@@ -228,6 +229,35 @@ pub(super) enum Msr {
     TemperatureTarget = MSR_TEMPERATURE_TARGET,
     TemperatureTargetMobile = MSR_TEMPERATURE_TARGET_UNDOCUMENTED,
     CentTemperature = MSR_CENT_TMTEMPERATURE,
+    IntPenMsg = MSR_INT_PEN_MSG,
+}
+
+/// `MSR_X2APIC_BASE`: the first of the 64 registers that a local APIC answers by when it is an x2APIC.
+const MSR_X2APIC_BASE: u32 = 0x800;
+
+/// One of those 64.
+#[derive(Clone, Copy)]
+struct X2apicReg(u8);
+
+impl X2apicReg {
+    /// The one that the page of an older local APIC has `off` bytes from its start.
+    /// Panics past the last.
+    fn at(off: usize) -> Self {
+        crate::assert::kassert!(off < 0x400);
+        Self((off >> 4) as u8)
+    }
+
+    /// The one at `off`, to be written: never the command register, which is a panic.
+    #[inline]
+    fn to_write(off: usize) -> Self {
+        x2apic_may_write(off);
+        Self::at(off)
+    }
+
+    /// Its number: under 0x840 whatever `self` is.
+    fn msr(self) -> u32 {
+        MSR_X2APIC_BASE + u32::from(self.0 & 0x3f)
+    }
 }
 
 /// `rdmsr(msr)`.
@@ -247,6 +277,25 @@ pub(super) fn rdmsr(msr: Msr) -> u64 {
         );
     }
     u64::from(hi) << 32 | u64::from(lo)
+}
+
+/// `x2apic_readreg(reg)`.
+fn rdmsr_x2apic(reg: X2apicReg) -> u32 {
+    let lo: u32;
+    // SAFETY: as in `rdmsr`: a register of this CPU copied into the two that the block declares, and
+    // `X2apicReg::msr` is one of the local APIC's own whatever it is made of. None of those does
+    // anything to memory by being read. One that this APIC has not, or any while it answers by its
+    // page, is a general protection fault, fatal.
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") reg.msr(),
+            out("eax") lo,
+            out("edx") _,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    lo
 }
 
 /// Everything this kernel writes in a model specific register.
@@ -283,6 +332,12 @@ enum Put {
     Divider(u64),
     /// Nothing added to this CPU's time stamp counter.
     NoTscAdjust,
+    /// A core that halts does not stop its local APIC's timer, nor tell the firmware, given the same.
+    C1eOff(u64),
+    /// The local APIC answers by its registers here, given what `MSR_APICBASE` has.
+    X2apicOn(u64),
+    /// One of them, made by [`X2apicReg::to_write`], and its value.
+    X2apic(X2apicReg, u32),
 }
 
 impl Put {
@@ -328,6 +383,9 @@ impl Put {
             Self::OpCache(had) => (MSR_BP_CFG, had | BP_CFG_33),
             Self::Divider(had) => (MSR_FP_CFG, had | FP_CFG_9),
             Self::NoTscAdjust => (MSR_TSC_ADJUST, 0),
+            Self::C1eOff(had) => (MSR_INT_PEN_MSG, had & !(IPM_C1E_CMP_HLT | IPM_SMI_CMP_HLT)),
+            Self::X2apicOn(had) => (MSR_APICBASE, had | APICBASE_ENABLE_X2APIC),
+            Self::X2apic(reg, v) => (reg.msr(), v.into()),
         }
     }
 }
@@ -343,8 +401,13 @@ fn wrmsr(put: &Put) {
     // others that name a place or a selector, and the selectors are the kernel's own table's. The
     // rest change how fast, or how carefully, this processor does what it did: strings, `lfence`,
     // its caches of decoded code, its divider, a counter that interrupts nobody (its interrupt bit
-    // is left as it was) and its debug pins, or what its clock counts from, which no address and no
-    // length is ever made of. Memory accesses stay on their side: no `nomem`.
+    // is left as it was), its debug pins, how it halts, or what its clock counts from, which no
+    // address and no length is ever made of. The local APIC's are what its page's are, which any
+    // code of the kernel may write (`hal::dev::mmio`): they say which interrupts come and when, each
+    // by a vector whose entry is the kernel's from the start (`gdt.rs`'s table). The one that acts on
+    // another processor, the command register, is not written: `X2apicReg::to_write` makes every
+    // register of a `Put::X2apic`, and stops at that one. Memory accesses stay on their side: no
+    // `nomem`.
     unsafe {
         asm!(
             "wrmsr",
@@ -396,6 +459,43 @@ pub fn arch_capabilities() -> u64 {
 /// answer by the x2APIC's registers.
 pub fn x2apic_enabled() -> bool {
     rdmsr(Msr::ApicBase) & APICBASE_ENABLE_X2APIC != 0
+}
+
+/// The local APIC of this CPU by its model specific registers, `x2apic_readreg` and
+/// `x2apic_writereg`: a value of it is the proof that the x2APIC is on. It names no CPU: each reaches
+/// its own, as by the page.
+pub struct X2apic(());
+
+impl X2apic {
+    /// Turns this CPU's into an x2APIC, if the firmware has not. On a processor whose `cpuid` does not
+    /// have it, a panic.
+    pub fn enable() -> Self {
+        let had = rdmsr(Msr::ApicBase);
+        if had & APICBASE_ENABLE_X2APIC == 0 {
+            wrmsr(&Put::X2apicOn(had));
+        }
+        Self(())
+    }
+
+    /// The register that the page has at `off`.
+    #[inline]
+    pub fn read(&self, off: usize) -> u32 {
+        rdmsr_x2apic(X2apicReg::at(off))
+    }
+
+    /// Writes it. The command register, 0x300, is a panic until N10.4.15.
+    #[inline]
+    pub fn write(&self, off: usize, v: u32) {
+        wrmsr(&Put::X2apic(X2apicReg::to_write(off), v));
+    }
+}
+
+/// A core that halts keeps its local APIC's timer (`lapic_set_lvt`): AMD's families 0fh and 10h.
+pub fn amd_fix_c1e() {
+    let had = rdmsr(Msr::IntPenMsg);
+    if had & (IPM_C1E_CMP_HLT | IPM_SMI_CMP_HLT) != 0 {
+        wrmsr(&Put::C1eOff(had));
+    }
 }
 
 /// `rdmsr_safe(MSR_MISC_ENABLE)`: `None` on a processor that has none.

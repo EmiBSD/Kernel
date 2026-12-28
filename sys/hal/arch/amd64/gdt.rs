@@ -234,6 +234,10 @@
 //!   they are written without `unsafe`: the only `unsafe` is the one block that loads them.
 //! - `lgdt`, `ltr`, `lldt` and `cpu_init_idt`, four functions in three files with a `RegionDescriptor`
 //!   from the caller, are [`CpuTables::load`].
+//! - The C writes an interrupt's gate when a source gets its vector (`idt_vec_set`, `setgate` in
+//!   `intr_establish`, `cpu_intr_init` and `lapic_boot_init`). Every vector has its entry here from
+//!   the start, and who a vector is for is a table of the kernel's (`dev::amd64::intr`), so no gate
+//!   is written while the CPU may read it.
 
 use core::arch::asm;
 use core::mem::offset_of;
@@ -251,7 +255,7 @@ use super::include::tss::X86_64Tss;
 use super::include::vmparam::VM_MAXUSER_ADDRESS;
 use super::pmap::remove_guard;
 use super::start::BOOTSTACK;
-use super::vector::exception_stub;
+use super::vector::{exception_stub, intr_stub};
 use crate::cpu::CpuCore;
 use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 
@@ -357,7 +361,7 @@ struct Idt([AtomicU64; 2 * NIDT]);
 /// The boot CPU's tables. A second CPU's are allocated (N10.4.15).
 static BOOT_TABLES: CpuTables = CpuTables::new();
 
-/// The IDT of every CPU. The gates over [`NRSVIDT`] are not present: the interrupts' (N10.4.7).
+/// The IDT of every CPU.
 static IDT: Idt = Idt([const { AtomicU64::new(0) }; 2 * NIDT]);
 
 impl CpuTables {
@@ -472,10 +476,10 @@ impl CpuTables {
     }
 }
 
-/// The exceptions' gates (`setgate`): interrupts masked, ring 0, and ring 3 may ask for the
-/// breakpoint alone.
+/// Every gate (`setgate`): interrupts masked, ring 0, and ring 3 may ask for the breakpoint alone.
+/// Those of the interrupts too, once, before one can come (the module's redesign).
 fn fill_idt() {
-    for vec in 0..NRSVIDT {
+    for vec in 0..NIDT {
         let ist = match vec {
             VEC_NMI => IST_NMI,
             VEC_DBLFLT => IST_DBLFLT,
@@ -484,7 +488,11 @@ fn fill_idt() {
         };
         let dpl = if vec == VEC_BPT { SEL_UPL } else { SEL_KPL };
         let gate = GateDescriptor::pack(
-            exception_stub(vec),
+            if vec < NRSVIDT {
+                exception_stub(vec)
+            } else {
+                intr_stub(vec)
+            },
             gsel(GCODE_SEL, SEL_KPL),
             ist,
             SDT_SYS386IGT,

@@ -57,7 +57,7 @@
 //!   [`AcpiSpace::Io`], which [`AcpiAttachArgs::map`] refuses (`ENXIO`; `OPENBSD_BUGS` row 409): the
 //!   driver that wants one on amd64 brings its way.
 //!   `sc_interrupt` is whether an SCI handler was established, which arm64 never does; amd64's
-//!   comes with its interrupts (N10.4.7).
+//!   is `acpi_machdep`'s.
 //!
 //! ## Redesign
 //! - `TAILQ_HEAD(acpi_devlist_head, acpi_devlist)` is a `Vec` of [`AcpiDevlist`], as in LZ:

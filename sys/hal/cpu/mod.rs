@@ -55,15 +55,28 @@ pub mod qemu;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::{
     cpu::{idle_hlt, idle_mwait},
-    cpufunc::{Rng, cpuid, random, rdtsc, rdtsc_lfence, rdtscp, tlbflushg},
+    cpufunc::{
+        Rng, cpuid, hold_all_priorities, random, rdtsc, rdtsc_lfence, rdtscp, take_all_priorities,
+        tlbflushg,
+    },
     fpu, msr,
 };
 // How a program reads the time stamp counter, as the time page says it.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use crate::arch::current::include::timetc::{TC_TSC_LFENCE, TC_TSC_RDTSCP};
-// The vectors of the local APIC's own interrupts, which `hal`'s table has: amd64's.
-#[cfg(all(target_os = "none", target_arch = "x86_64"))]
-pub use crate::arch::current::include::i82489var::{LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR};
+// The vectors that are the local APIC's, the other processors' and the hypervisors', which `hal`'s
+// table has: amd64's, and the host's for its tests.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub use crate::arch::current::include::i82489var::{
+    LAPIC_HYPERV_VECTOR, LAPIC_IPI_INVEPT, LAPIC_IPI_OFFSET, LAPIC_IPI_VECTOR,
+    LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR, LAPIC_XEN_VECTOR,
+};
+// The local APIC by its model specific registers: amd64's, and the host's double.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub use crate::arch::current::msr::X2apic;
+/// The host double's per-thread x2APIC, for the tests of the local APIC.
+#[cfg(not(target_os = "none"))]
+pub use crate::arch::current::msr::x2apic_written;
 // The GICv3 CPU interface's registers (N7.2a3): arm64's, and the host's double.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]

@@ -462,7 +462,7 @@ pub fn exit1<G: ProcGlue>(p: &Thread<G>, xexit: i32, xsig: i32, flags: i32) -> !
 /// `uvm_purge`: tear down the dying process's address space, from its last thread: the
 /// machine's pmap first (`pmap_purge`, `__HAVE_PMAP_PURGE`), then the map's entries.
 fn uvm_purge<G: ProcGlue>(p: &Thread<G>) {
-    kassert!(!klock::kernel_lock_held());
+    kassert!(klock::kernel_unlocked());
     crate::vm::pmap::pmap_purge(p);
     G::with_user_vmspace(p, |vm| {
         if let Some(vm) = vm {
@@ -516,7 +516,7 @@ pub enum Dead<G: ProcGlue> {
 pub fn reaper<G: ProcGlue>() -> ! {
     klock::kernel_unlock();
 
-    kassert!(!hal::cpu::thread::sched_locked());
+    kassert!(hal::cpu::thread::sched_unlocked());
 
     loop {
         // The first dead thread, off the deadproc list (`deadproc_mutex` is the scheduler's,

@@ -117,7 +117,7 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! - The two accesses to the ports are one step, whoever does them, and so is what one operation
 //!   reads or writes: the date with its century, the date set, the alarm (OPENBSD_BUGS 1581).
 //! - Its periodic interrupt, the statistics clock's beside the i8254's (`rtcintr`, `rtcdrain`,
-//!   `rtcstart`, `rtcstop`, the rate of `setstatclockrate`), is N10.4.7's: the frozen file keeps it.
+//!   `rtcstart`, `rtcstop`, the rate of `setstatclockrate`), is `clock`'s.
 //! - [`rtcalarm_suspend`], [`rtcalarm_resume`] and [`rtcalarm_fired`] have no caller yet: the machine's
 //!   suspend calls them, and no step of N10 brings it.
 //! - `CLOCK_DEBUG` is not configured.

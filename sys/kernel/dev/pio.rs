@@ -120,6 +120,10 @@ pub enum Chip {
     Timer,
     /// The mc146818: `IO_RTC`.
     Rtc,
+    /// The first i8259: `IO_ICU1`.
+    Icu1,
+    /// The second: `IO_ICU2`.
+    Icu2,
 }
 
 /// The ports of `chip`, without an entry in the extent. `panic(9)` when the boot did not take the
@@ -128,6 +132,8 @@ pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
     let (base, size) = match chip {
         Chip::Timer => (0x40, 4),
         Chip::Rtc => (0x70, 2),
+        Chip::Icu1 => (0x20, 2),
+        Chip::Icu2 => (0xa0, 2),
     };
     match ports().space.map(base, size) {
         Ok(io) => io,

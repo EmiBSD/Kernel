@@ -196,10 +196,9 @@
 //! - The boot processor's idle stack (`ci_idle_pcb`) is not allocated: only a processor that another
 //!   one starts (N10.4.15), hibernation and a resume run on one.
 //! - What the C does in `cpu_attach`, `identifycpu`, `cpu_fix_msrs` and `cpu_init` and is a later
-//!   step's is a visible gap in its place: the interrupts'
-//!   (N10.4.7) and every protection
+//!   step's is a visible gap in its place: every protection
 //!   (N10.7), said whether this processor has it or not. So `%cr4` has what the start put there,
-//!   `CR4_DEFAULT`. `ioapic_bsp_id` is what the boot CPU's record answers, for N10.4.7.
+//!   `CR4_DEFAULT`. `ioapic_bsp_id` is what the boot CPU's record answers.
 //! - Not ported, and of no step: the memory type registers (`mem_range_attach`), the table of AMD's
 //!   errata (`amd64_errata`), VIA's own set-up, vmm(4)'s. Each is said where the C calls it.
 //! - A guest whose registers are encrypted (SEV-ES) may have one processor alone, which `cpu_match`
@@ -237,6 +236,7 @@ use crate::dev::amd64::identcpu::{
     BootCpu, Counter, CpuidWords, Fix, Identity, Processor, Vendor, cpu_init_mwait, identifycpu,
     msr_fixes,
 };
+use crate::dev::amd64::intr::cpu_intr_init;
 use crate::dev::amd64::lapic::{lapic_calibrate_timer, lapic_cpu_number, lapic_enable};
 use crate::dev::amd64::mainbus::{MainbusArgs, MainbusBus};
 use crate::dev::amd64::specialreg::{CPUIDECX_RDRAND, SEFF0EBX_RDSEED, SEFF0EDX_IBT};
@@ -496,7 +496,7 @@ fn cpu_attach(dev: &DevRef, args: &CpuArgs) {
     ci.set_flags(CPUF_PRESENT | CPUF_PRIMARY | role);
 
     // Its lines start here, where the C has allocated the idle stack before the first of them.
-    let _ = unported!("amd64 gap N10.4.7: cpu_intr_init");
+    cpu_intr_init(core);
     let id = identify(name, n, ci);
     cpu_fix_msrs(name, id);
     let _ = unported!("mem_range_attach (mtrr.c)");
@@ -596,7 +596,7 @@ fn cpu_init(ci: &Cpu, id: &Identity) {
 }
 
 /// What CPU `n` said of itself, once it has.
-fn identity(n: usize) -> Option<&'static Identity> {
+pub(super) fn identity(n: usize) -> Option<&'static Identity> {
     CPUS.cpu(n)?.id.get()
 }
 

@@ -118,8 +118,9 @@ pub const LAPIC_SVR_FDIS: u32 = 0x0000_0200;
 /// `LAPIC_LVT_CMCI`: Corrected machine chk LVT.
 pub const LAPIC_LVT_CMCI: Word = Reg::new(0x2f0);
 
-/// `LAPIC_ICRLO`: interrupt command, low half (RW).
-pub const LAPIC_ICRLO: Word = Reg::new(0x300);
+/// `LAPIC_ICRLO`: interrupt command, low half (RW). Its place in the page, not a register: what it is
+/// told another processor does, so nothing writes it until N10.4.15's call.
+pub const LAPIC_ICRLO: usize = 0x300;
 /// `LAPIC_DLMODE_MASK`: the delivery mode of an ICR or LVT entry.
 pub const LAPIC_DLMODE_MASK: u32 = 0x0000_0700;
 /// `LAPIC_DLMODE_FIXED`.
@@ -157,8 +158,8 @@ pub const LAPIC_DEST_ALLINCL: u32 = 0x0008_0000;
 /// `LAPIC_DEST_ALLEXCL`.
 pub const LAPIC_DEST_ALLEXCL: u32 = 0x000c_0000;
 
-/// `LAPIC_ICRHI`: interrupt command, high half (RW): the destination.
-pub const LAPIC_ICRHI: Word = Reg::new(0x310);
+/// `LAPIC_ICRHI`: interrupt command, high half (RW): the destination. As [`LAPIC_ICRLO`].
+pub const LAPIC_ICRHI: usize = 0x310;
 
 /// `LAPIC_LVTT`: Loc.vec.(timer) RW.
 pub const LAPIC_LVTT: Word = Reg::new(0x320);
@@ -261,8 +262,8 @@ mod tests {
             ("LAPIC_DCR_TIMER", LAPIC_DCR_TIMER.offset() as i64),
             ("LAPIC_BASE", LAPIC_BASE as i64),
             ("MSR_X2APIC_BASE", i64::from(MSR_X2APIC_BASE)),
-            ("LAPIC_ICRLO", LAPIC_ICRLO.offset() as i64),
-            ("LAPIC_ICRHI", LAPIC_ICRHI.offset() as i64),
+            ("LAPIC_ICRLO", LAPIC_ICRLO as i64),
+            ("LAPIC_ICRHI", LAPIC_ICRHI as i64),
             ("LAPIC_DLSTAT_BUSY", i64::from(LAPIC_DLSTAT_BUSY)),
             ("LAPIC_DEST_MASK", i64::from(LAPIC_DEST_MASK)),
             ("LAPIC_DEST_ALLEXCL", i64::from(LAPIC_DEST_ALLEXCL)),

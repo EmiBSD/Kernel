@@ -22,7 +22,6 @@
 //! Constants, `#[repr(C)]` hardware structs and inline accessors only; never state.
 
 pub use hal::arch::amd64::include::_types;
-pub mod apicvar;
 pub use sysdefs::dev::biosvar;
 pub mod bus;
 pub mod cpu;
@@ -32,12 +31,10 @@ pub use sysdefs::dev::disklabel;
 pub use hal::arch::amd64::include::efifbvar;
 pub mod exec;
 pub use hal::arch::amd64::include::frame;
-pub mod i82093reg;
-pub mod i82093var;
 pub mod i82489reg;
+pub mod i82093var;
 pub use hal::arch::amd64::include::i8259;
 pub use hal::arch::amd64::include::i82489var;
-pub mod intr;
 pub mod intrdefs;
 pub mod ioctl_fd;
 pub mod isa_machdep;
@@ -49,7 +46,6 @@ pub use hal::arch::amd64::include::mutex;
 pub use hal::arch::amd64::include::param;
 pub use hal::arch::amd64::include::pcb;
 pub use hal::arch::amd64::include::pci_machdep;
-pub mod pic;
 pub use hal::arch::amd64::include::proc;
 pub use hal::arch::amd64::include::psl;
 pub use hal::arch::amd64::include::pte;

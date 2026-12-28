@@ -162,7 +162,8 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 /* </LICENSES> */
 
 /* <CODE> */
-//! amd64's `delay(9)`: timer 0 of the i8254 and which clock a wait is counted with.
+//! amd64's `delay(9)` and the ticks of a machine without a local APIC: timer 0 of the i8254, which
+//! clock a wait is counted with, and which one is `hardclock`'s.
 //!
 //! Upstream: sys/arch/amd64/isa/clock.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
@@ -172,12 +173,13 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! Timer 0 counts down at [`TIMER_FREQ`] and starts again from what it was programmed with, so a
 //! wait is the sum of how far it went between one reading and the next. It is the first
 //! `delay_func`, of quality 0; a better clock takes its place when it attaches ([`delay_init`]).
-//! The local APIC's timer is calibrated against it (`dev::amd64::lapic`).
+//! The local APIC's timer is calibrated against it (`dev::amd64::lapic`), and is the clock's from
+//! then on. Without it timer 0 is `hardclock`'s, at each turn, and the battery clock's periodic
+//! interrupt `statclock`'s.
 //!
 //! ## Deviations
-//! - The clock interrupts are the next steps': what a [`ClockHardware`] gives beside `delay` is a
-//!   visible gap (N10.4.7), and the frozen file keeps it. The battery clock is `rtc.rs`'s, and
-//!   the time counter `i8254_tc.rs`'s.
+//! - The battery clock is `rtc.rs`'s, but its periodic interrupt, and the i8254 as a time counter
+//!   `i8254_tc.rs`'s.
 //! - [`i8254_delay`] counts a turn of the timer as the period it was programmed with, 65536 ticks
 //!   before [`startclocks`] and `TIMER_DIV(hz)` after (OPENBSD_BUGS 1548).
 //! - A wait is an unsigned number of microseconds.
@@ -193,23 +195,37 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use hal::cpu::intr::IPL_HIGH;
+use hal::cpu::clock::ClockFrame;
+use hal::cpu::intr::{IPL_CLOCK, IPL_HIGH, IPL_MPSAFE, IPL_STATCLOCK};
 use hal::cpu::intr_disable;
 use hal::dev::mmio::{Reg, RegBlock};
 use hal::dev::pio::PortIo;
+use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 
 use crate::assert::kpanic;
 use crate::base::prf::printf;
-use crate::dev::amd64::i8254_tc::Turns;
+use crate::dev::amd64::i8254_tc::{
+    Turns, i8254_inittimecounter, i8254_inittimecounter_simple, i8254_tc_tick,
+};
+use crate::dev::amd64::intr::Ist;
+use crate::dev::amd64::isa_machdep::isa_intr_establish;
+use crate::dev::amd64::lapic;
+use crate::dev::amd64::rtc::{mc146818_read, mc146818_write};
 use crate::dev::ic::i8253reg::{
     TIMER_16BIT, TIMER_CNTR0, TIMER_FREQ, TIMER_LATCH, TIMER_MODE, TIMER_RATEGEN, TIMER_SEL0,
     timer_div,
 };
+use crate::dev::ic::mc146818reg::{
+    MC_BASE_32_KHZ, MC_RATE_128_HZ, MC_RATE_1024_HZ, MC_REGA, MC_REGB, MC_REGB_24HR, MC_REGB_PIE,
+    MC_REGC, MC_REGC_PF,
+};
+use crate::dev::intr::IntrHandler;
 use crate::dev::pio::{self, Chip};
-use crate::time::clock::{ClockHardware, install_clock_hardware};
-use crate::time::timeout::hz;
+use crate::time::clock::{ClockHardware, PROFHZ, STATHZ, install_clock_hardware};
+use crate::time::clockintr::{clockintr_cpu_init, clockintr_dispatch};
+use crate::time::timeout::{Timeout, hz};
 
 /// The i8254's four ports.
 struct I8254;
@@ -461,24 +477,116 @@ pub fn delay_is_i8254() -> bool {
     DELAY.func().is_none()
 }
 
-/// amd64's clocks for `kernel::time`.
+/// `MC_BASE_32_KHz | MC_RATE_128_Hz`.
+const RATE_128: u32 = MC_BASE_32_KHZ | MC_RATE_128_HZ;
+/// `MC_BASE_32_KHz | MC_RATE_1024_Hz`.
+const RATE_1024: u32 = MC_BASE_32_KHZ | MC_RATE_1024_HZ;
+
+/// `clockintr(frame)`: a turn of timer 0.
+fn clockintr(frame: &ClockFrame) -> i32 {
+    i8254_tc_tick();
+    clockintr_dispatch(frame);
+    1
+}
+
+/// Acknowledges the battery clock's interrupts, read by `read`; whether there was one.
+fn rtc_acknowledge(read: impl Fn(u32) -> u32) -> bool {
+    let mut any = false;
+    while read(MC_REGC) & MC_REGC_PF != 0 {
+        any = true;
+    }
+    any
+}
+
+/// `rtcintr(frame)`: the battery clock's. One that is late may be followed by the next at once: gets
+/// them all.
+fn rtcintr(frame: &ClockFrame) -> i32 {
+    let any = rtc_acknowledge(mc146818_read);
+    if any {
+        clockintr_dispatch(frame);
+    }
+    any.into()
+}
+
+/// `rtcdrain_timeout`.
+static RTCDRAIN: Timeout = Timeout::new(rtcdrain, core::ptr::null_mut());
+
+/// `rtcdrain(v)`: an interrupt that came before anybody could acknowledge it holds back the next
+/// ones.
+fn rtcdrain(_: *mut core::ffi::c_void) {
+    RTCDRAIN.del();
+    rtc_acknowledge(mc146818_read);
+}
+
+/// `rtcstart()`: the battery clock interrupts 128 times a second.
+fn rtcstart() {
+    mc146818_write(MC_REGA, RATE_128);
+    mc146818_write(MC_REGB, MC_REGB_24HR | MC_REGB_PIE);
+    // Once interrupts are on.
+    pin_static(&RTCDRAIN).add(1);
+}
+
+/// `rtcstop()`: and does not any more: for who drives the clock with it no longer, at a suspend or a
+/// halt.
+pub fn rtcstop() {
+    mc146818_write(MC_REGB, MC_REGB_24HR);
+}
+
+/// `i8254_initclocks()`.
+fn i8254_initclocks() {
+    i8254_inittimecounter();
+    STATHZ.store(128, Ordering::Relaxed);
+    // It does not divide a second into whole nanoseconds.
+    PROFHZ.store(1024, Ordering::Relaxed);
+}
+
+/// `i8254_start_both_clocks()`: a machine of one processor, since the i8254 interrupts only one.
+fn i8254_start_both_clocks() {
+    clockintr_cpu_init(None);
+    for (irq, level, func, what) in [
+        (0, IPL_CLOCK, clockintr as fn(&ClockFrame) -> i32, "clock"),
+        (8, IPL_STATCLOCK, rtcintr, "rtc"),
+    ] {
+        let h = IntrHandler::Frame(func);
+        // It has said why, if it cannot.
+        let _ = isa_intr_establish(irq, Ist::Pulse, level | IPL_MPSAFE, h, what);
+    }
+    rtcstart();
+}
+
+/// `setstatclockrate(arg)`'s register: `stathz`, or `profhz`.
+fn statclock_rate(newhz: i32, stathz: i32) -> u32 {
+    if newhz == stathz { RATE_128 } else { RATE_1024 }
+}
+
+/// amd64's clocks for `kernel::time`: `initclock_func` and `startclock_func`, by whether the local
+/// APIC's timer was calibrated.
 struct Clocks;
 
 impl ClockHardware for Clocks {
     fn initclocks(&self) {
-        kpanic(format_args!(
-            "amd64 gap N10.4.7: lapic_initclocks and i8254_initclocks"
-        ));
+        if lapic::lapic_is_clock() {
+            i8254_inittimecounter_simple();
+            lapic::lapic_initclocks();
+        } else {
+            i8254_initclocks();
+        }
     }
 
     fn startclock(&self) {
-        kpanic(format_args!(
-            "amd64 gap N10.4.7: lapic_startclock and i8254_start_both_clocks"
-        ));
+        if lapic::lapic_is_clock() {
+            lapic::lapic_startclock();
+        } else {
+            i8254_start_both_clocks();
+        }
     }
 
-    fn setstatclockrate(&self, _newhz: i32) {
-        kpanic(format_args!("amd64 gap N10.4.7: setstatclockrate"));
+    fn setstatclockrate(&self, newhz: i32) {
+        // The local APIC's timer is asked for each event at its time.
+        if !lapic::lapic_is_clock() {
+            let rate = statclock_rate(newhz, STATHZ.load(Ordering::Relaxed));
+            mc146818_write(MC_REGA, rate);
+        }
     }
 
     fn delay(&self, usecs: u32) {
@@ -565,6 +673,23 @@ mod tests {
         assert_eq!(gettick(), 0x1212);
         assert_eq!(written(), [(0x43, 0)]);
         port_test_reset();
+    }
+
+    #[test]
+    fn the_battery_clocks_interrupts() {
+        // Two that came, then none; the other bits say nothing.
+        for (reads, any) in [(&[0xc0u32, 0x40, 0x90][..], true), (&[0x90], false)] {
+            let at = core::cell::Cell::new(0);
+            let read = |reg| {
+                assert_eq!(reg, MC_REGC);
+                at.set(at.get() + 1);
+                reads[at.get() - 1]
+            };
+            assert_eq!(rtc_acknowledge(read), any);
+            assert_eq!(at.get(), reads.len());
+        }
+        assert_eq!(statclock_rate(128, 128), 0x29);
+        assert_eq!(statclock_rate(1024, 128), 0x26);
     }
 
     #[test]

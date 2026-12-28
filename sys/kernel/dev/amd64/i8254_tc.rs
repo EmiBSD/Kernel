@@ -114,8 +114,6 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! ## Deviations
 //! - A reading and what is remembered of the last one are one step for every processor
 //!   (OPENBSD_BUGS 1586).
-//! - [`i8254_inittimecounter`], [`i8254_inittimecounter_simple`] and [`i8254_tc_tick`] have no caller yet:
-//!   N10.4.7 calls them, where it starts the clock interrupts and at each of timer 0's.
 //!
 //! ## Redesign
 //! - `i8254_timecounter`, whose function and mask were changed for the second use, is two time counters

@@ -864,3 +864,4 @@ metadata:
 - (N10.4.5) A reference test in `hal/arch/amd64/include/` runs only if its file is in `amd64_headers` (`hal/arch/host/mod.rs`): a new header there goes on that list, or its test is compiled by nobody.
 - (N10.4.6) A header of `sys/hal/arch/amd64/include/` with no instruction in it runs its tests on the host once it is listed in `amd64_headers` (`sys/hal/arch/host/mod.rs`); `hal` is `no_std`, so its tests import `std::vec`.
 - A file of the machine's compiled on the host leaves what only the register functions use dead, and the check warns: give the registers a host double (`mod host`, imported under the same names) instead of gating the functions; the test then runs them too (N10.4.8).
+- (N10.4.7) A host test that reads `printf_count_here` calls `testutil::install()` (or a fixture that does): without it the test passes only after another one installed the double. Run a module's tests alone by filter to see it.

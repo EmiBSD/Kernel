@@ -60,8 +60,6 @@
 //!   N10.7's.
 //! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
 //!   one line says it.
-//! - `mp_busses`, `mp_intrs` and the rest of the MP configuration, which acpi(4) and mpbios(4) fill
-//!   for the interrupt controllers, are N10.4.7's.
 //!
 //! ## Redesign
 //! - A [`Driver`] at the tree's [`Root`], as arm64's.
@@ -70,6 +68,7 @@
 
 use crate::base::prf::{Str, printf, unported};
 use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present};
+use crate::dev::amd64::ioapic::ApicArgs;
 use crate::dev::autoconf::config_found;
 use crate::dev::device::{
     Aux, Bus, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UNCONF,
@@ -82,6 +81,8 @@ pub enum MainbusArgs {
     Bios,
     /// `mba_caa`: a processor.
     Cpu(CpuArgs),
+    /// `mba_aaa`: an I/O APIC.
+    Ioapic(ApicArgs),
 }
 
 impl MainbusArgs {
@@ -90,6 +91,7 @@ impl MainbusArgs {
         match self {
             Self::Bios => b"bios",
             Self::Cpu(_) => b"cpu",
+            Self::Ioapic(_) => b"ioapic",
         }
     }
 }
@@ -170,6 +172,11 @@ fn cpu_attach_primary(dev: &DevRef) {
 /// `mainbus`; and the one of a machine without any.
 pub fn attach_cpu(mainbus: &DevRef, args: CpuArgs) {
     found(mainbus, &MainbusArgs::Cpu(args));
+}
+
+/// `config_found(mainbus, &aaa, acpimadt_print)`: an I/O APIC of the firmware's table, at `mainbus`.
+pub fn attach_ioapic(mainbus: &DevRef, args: ApicArgs) {
+    found(mainbus, &MainbusArgs::Ioapic(args));
 }
 
 /// The PCI busses that ACPI lists, or else bus 0.

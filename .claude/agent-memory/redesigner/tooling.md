@@ -1057,3 +1057,4 @@ metadata:
 - A wait written `while pgrep -f <script>` finds its own shell when the pattern is in its command line, and never ends: write one letter of the pattern as a class (`[l]oop.sh`) (N10.4.8).
 - Two commits over the same shared files (`lineage.toml`, a `mod.rs`): save `git diff` of those files when the first piece is done, go on, check both at once, then `git apply --cached` the saved patch for the first commit (N10.4.8).
 - N10.4.8: `clippy::struct_excessive_bools` counts four `bool`s of a plain struct: two that exclude each other are an enum (`tsc::Pace`). `clippy::unnecessary_wraps` runs on the host, so it sees a host double that always answers `Some`: run clippy on amd64, arm64 and the host before the last commit, one target at a time needs no lock.
+- (N10.4.7) The pre-commit hook judges the tree before the whole Bash call runs: format in one call, `git commit -F` in the next, and never both in one.

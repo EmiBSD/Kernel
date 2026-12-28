@@ -138,7 +138,8 @@ use super::cpufunc::{Sysregs, intr_disable, intr_enable};
 use super::fault::{FaultCause, Faulted, KernelException};
 use super::fpu::xrstor_recovery;
 use super::gdt::on_nmi_stack;
-use super::include::frame::Trapframe;
+use super::include::frame::{Intrframe, Trapframe};
+use super::include::i82489var::{LAPIC_IPI_VECTOR, LAPIC_TIMER_VECTOR};
 use super::include::param::USPACE;
 use super::include::pcb::Pcb;
 use super::include::psl::{PSL_I, PSL_T};
@@ -149,6 +150,7 @@ use super::include::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use super::pio::inb;
 use super::start::BOOTSTACK_SIZE;
 use super::switch::with_curpcb;
+use super::vector::stub_vector;
 use crate::assert::hal_panic;
 use crate::cpu::thread::with_current_slot;
 use crate::cpu::trap::{
@@ -565,6 +567,20 @@ fn spl_kept(level: i32) {
         breakpoint();
     }
     me.set_cpl(level);
+}
+
+/// An interrupt of the kernel's code, from `vector.S`'s `intr_common`, masked, and masked it
+/// returns. Which vector it came by is what its entry pushed, in the word where the level it
+/// interrupted (`if_ppl`) then goes.
+pub(super) extern "C" fn kernintr(frame: &mut Intrframe) {
+    let vector = stub_vector(frame.if_ppl);
+    frame.if_ppl = i64::from(curcpu().cpl());
+    // `INTRSTUB` counts, the local APIC's own stubs do not.
+    if i32::from(vector) != LAPIC_TIMER_VECTOR && i32::from(vector) < LAPIC_IPI_VECTOR {
+        UVMEXP.intrs.fetch_add(1, Ordering::Relaxed);
+    }
+    crate::cpu::intr::dispatch_irq(frame, vector);
+    let _ = intr_disable();
 }
 
 /// `kerntrap(frame)` on a special stack, from `vector.S`'s `alltraps_special`: the interrupted

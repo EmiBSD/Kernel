@@ -31,6 +31,7 @@ use crate::dev::acpi::acpitimer::ACPITIMER;
 use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
+use crate::dev::amd64::ioapic::IOAPIC;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
 use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed};
@@ -48,7 +49,7 @@ const PV_BIOS: &[i16] = &[2];
 const PV_ACPI: &[i16] = &[3];
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 7] = [
+static CFDATA: [Cfdata; 8] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -63,6 +64,8 @@ static CFDATA: [Cfdata; 7] = [
     Cfdata::new(&ACPIHPET, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
     // 6: acpimadt0 at acpi?
     Cfdata::new(&ACPIMADT, 0, FSTATE_NOTFOUND, &[], 0, PV_ACPI, 0, 0),
+    // 7: ioapic* at mainbus?
+    Cfdata::new(&IOAPIC, 0, FSTATE_STAR, &[], 0, PV_MAINBUS, 0, 0),
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

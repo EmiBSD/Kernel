@@ -41,10 +41,10 @@
 //! LZ: sys/dev/acpi/acpimadt.rs@e8249449d905
 //!
 //! ## Deviations
-//! - A processor that is not the boot's is counted (`ncpusfound`) and not attached, and an I/O APIC
-//!   is not: each kind is said once, a visible gap (N10.4.15, N10.4.7). So are the interrupts' maps,
-//!   `mp_busses`, `mp_intrs` and the ISA bus's, with the two complaints about an entry of them that
-//!   makes no sense (`bogus override`, `bogus nmi`), and `lapic_map`, which only they read.
+//! - A processor that is not the boot's is counted (`ncpusfound`) and not attached, a visible gap said
+//!   once (N10.4.15).
+//! - An override whose interrupt no I/O APIC has is a `bogus override` too (OPENBSD_BUGS 1578), and an
+//!   NMI of every processor, whose number is 0xff, is every processor's (OPENBSD_BUGS 1576).
 //! - A table shorter than its fixed part, or whose last entry has no room for its own length, is
 //!   ": invalid, skipping", as any whose entries do not fit.
 //!
@@ -52,6 +52,9 @@
 //! - The table is checked once, whole ([`Madt::new`]), and an entry is then an [`Entry`], what it says
 //!   as fields: `union acpi_madt_entry` and the sizes that its cases check are that function's
 //!   alone. LZ read each structure again at its offset where it was used.
+//! - What an entry says of a wire is `dev::amd64`'s: the I/O APICs have how their pins are wired and
+//!   which one an interrupt of the ISA comes by (`ioapic`), the local APICs' pins are a list that each
+//!   processor reads (`lapic`). So `mp_busses` and `mp_intrs`, tables of tables, are not here.
 //! - The two passes are one iterator, walked twice as the C does, so what each prints is in its order.
 
 use hal::user::pod_from_bytes;
@@ -89,6 +92,32 @@ sysdefs::abi_pod!(AcpiMadtX2apic {
     acpi_proc_uid: u32,
 });
 
+sysdefs::abi_pod!(AcpiMadtIoapic {
+    apic_type: u8,
+    length: u8,
+    acpi_ioapic_id: u8,
+    reserved: u8,
+    address: u32,
+    global_int_base: u32,
+});
+
+sysdefs::abi_pod!(AcpiMadtOverride {
+    apic_type: u8,
+    length: u8,
+    bus: u8,
+    source: u8,
+    global_int: u32,
+    flags: u16,
+});
+
+sysdefs::abi_pod!(AcpiMadtLapicNmi {
+    apic_type: u8,
+    length: u8,
+    acpi_proc_id: u8,
+    flags: u16,
+    local_apic_lint: u8,
+});
+
 sysdefs::abi_pod!(AcpiMadtLapicOverride {
     apic_type: u8,
     length: u8,
@@ -110,11 +139,32 @@ pub enum Entry {
         enabled: bool,
     },
     /// `ACPI_MADT_IOAPIC`.
-    Ioapic,
-    /// `ACPI_MADT_OVERRIDE`: an ISA interrupt that is not at its own pin.
-    Override,
+    Ioapic {
+        /// `acpi_ioapic_id`.
+        id: u8,
+        /// `address`.
+        address: u32,
+        /// `global_int_base`: the machine's interrupt that its first pin is.
+        base: u32,
+    },
+    /// `ACPI_MADT_OVERRIDE`: an ISA interrupt that is not at its own pin, or not wired as the ISA's.
+    Override {
+        /// `source`: the ISA's number of it.
+        source: u8,
+        /// `global_int`: the machine's.
+        global_int: u32,
+        /// `flags`: how it is wired.
+        flags: u16,
+    },
     /// `ACPI_MADT_LAPIC_NMI`: the pin of a local APIC that is the NMI.
-    LapicNmi,
+    LapicNmi {
+        /// `acpi_proc_id`: whose; [`ALL_PROCESSORS`] is every one's.
+        acpi_proc_id: u8,
+        /// `local_apic_lint`: the pin, 0 or 1.
+        lint: u8,
+        /// `flags`: how it is wired.
+        flags: u16,
+    },
     /// `ACPI_MADT_LAPIC_OVERRIDE`, and the address it says.
     LapicOverride(u64),
     /// Another type below `ACPI_MADT_OEM_RSVD`, which the second pass names ([`Entry::unknown`]).
@@ -122,6 +172,9 @@ pub enum Entry {
     /// One that means nothing to this machine, and is not said.
     Ignored,
 }
+
+/// The processor number of an NMI that is every processor's.
+pub const ALL_PROCESSORS: u8 = 0xff;
 
 impl Entry {
     /// The type that the second pass names as one it does not know. The local APIC's address is the
@@ -228,9 +281,21 @@ fn entry(kind: u8, e: &[u8]) -> Entry {
             }),
         ACPI_MADT_LAPIC_OVERRIDE => pod_from_bytes::<AcpiMadtLapicOverride>(e)
             .map(|e| Entry::LapicOverride(e.lapic_address)),
-        ACPI_MADT_IOAPIC => Some(Entry::Ioapic),
-        ACPI_MADT_OVERRIDE => Some(Entry::Override),
-        ACPI_MADT_LAPIC_NMI => Some(Entry::LapicNmi),
+        ACPI_MADT_IOAPIC => pod_from_bytes::<AcpiMadtIoapic>(e).map(|e| Entry::Ioapic {
+            id: e.acpi_ioapic_id,
+            address: e.address,
+            base: e.global_int_base,
+        }),
+        ACPI_MADT_OVERRIDE => pod_from_bytes::<AcpiMadtOverride>(e).map(|e| Entry::Override {
+            source: e.source,
+            global_int: e.global_int,
+            flags: e.flags,
+        }),
+        ACPI_MADT_LAPIC_NMI => pod_from_bytes::<AcpiMadtLapicNmi>(e).map(|e| Entry::LapicNmi {
+            acpi_proc_id: e.acpi_proc_id,
+            lint: e.local_apic_lint,
+            flags: e.flags,
+        }),
         ACPI_MADT_X2APIC_NMI | ACPI_MADT_OEM_RSVD.. => None,
         kind => Some(Entry::Unknown(kind)),
     };
@@ -250,9 +315,11 @@ pub use attach::ACPIMADT;
 mod attach {
     use core::sync::atomic::Ordering;
 
+    use hal::mem::malloc::{M_NOWAIT, MArray};
+    use sysdefs::base::malloc::M_DEVBUF;
     use sysdefs::base::types::Paddr;
 
-    use super::{Entry, Madt, is_madt};
+    use super::{ALL_PROCESSORS, Entry, Madt, is_madt};
     use crate::base::prf::{printf, unported};
     use crate::base::sysctl::NCPUSFOUND;
     use crate::dev::acpi::acpi::acpi_lock;
@@ -263,8 +330,9 @@ mod attach {
         CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
     };
     use crate::dev::machine::cpu::{CpuArgs, Role};
-    use crate::dev::machine::lapic::{lapic_boot_init, lapic_cpu_number};
-    use crate::dev::machine::mainbus::attach_cpu;
+    use crate::dev::machine::ioapic::{ApicArgs, Wire, wire_isa, wire_isa_rest};
+    use crate::dev::machine::lapic::{Lint, lapic_boot_init, lapic_cpu_number, lints_set};
+    use crate::dev::machine::mainbus::{attach_cpu, attach_ioapic};
 
     /// `acpimadt_ca` with `acpimadt_cd`'s constants.
     pub struct AcpimadtDriver;
@@ -319,6 +387,10 @@ mod attach {
 
         lapic_boot_init(Paddr::new(madt.local_apic_address as usize));
 
+        // lapic_map[]: a processor's APIC's number by the one that ACPI has for it.
+        let mut lapic_map = [0u8; 256];
+        let mut nlapic_nmis = 0;
+
         // 1st pass, get CPUs and IOAPICs
         for entry in madt.entries() {
             match entry {
@@ -333,6 +405,10 @@ mod attach {
                     acpi_proc_id,
                     enabled: true,
                 } => {
+                    // An x2APIC's number for a processor may have 32 bits, which no NMI below has.
+                    if let Some(at) = lapic_map.get_mut(acpi_proc_id as usize) {
+                        *at = apic_id as u8;
+                    }
                     if lapic_cpu_number() == apic_id {
                         let role = Role::Boot { acpi_proc_id };
                         attach_cpu(
@@ -347,12 +423,23 @@ mod attach {
                         let _ = unported!("amd64 gap N10.4.15: the other processors");
                     }
                 }
-                Entry::Ioapic => {
-                    let _ = unported!("amd64 gap N10.4.7: ioapic0 at mainbus0");
+                Entry::Ioapic { id, address, base } => {
+                    let args = ApicArgs {
+                        apicid: id,
+                        address: Paddr::new(address as usize),
+                        vecbase: base,
+                    };
+                    attach_ioapic(mainbus, args);
                 }
+                Entry::LapicNmi { .. } => nlapic_nmis += 1,
                 _ => {}
             }
         }
+
+        let Some(mut lints) = MArray::new(M_DEVBUF, M_NOWAIT, nlapic_nmis, |_| None) else {
+            return;
+        };
+        let mut free = lints.iter_mut();
 
         // 2nd pass, get interrupt overrides
         for entry in madt.entries() {
@@ -362,10 +449,50 @@ mod attach {
                     dev.xname()
                 ));
             }
-            if matches!(entry, Entry::Override | Entry::LapicNmi) {
-                let _ = unported!("amd64 gap N10.4.7: the wires of the ISA interrupts and NMI");
+            match entry {
+                Entry::Override {
+                    source,
+                    global_int,
+                    flags,
+                } => {
+                    let wired = Wire::from_mps(flags)
+                        .is_some_and(|wire| wire_isa(source, global_int, wire));
+                    if !wired {
+                        printf(format_args!(
+                            "{}: bogus override for pin {global_int}\n",
+                            dev.xname()
+                        ));
+                    }
+                }
+                Entry::LapicNmi {
+                    acpi_proc_id,
+                    lint,
+                    flags,
+                } => {
+                    let apicid = lapic_map[usize::from(acpi_proc_id)];
+                    match (lint, Wire::from_mps(flags), free.next()) {
+                        (0 | 1, Some(wire), Some(at)) => {
+                            let one = acpi_proc_id != ALL_PROCESSORS;
+                            *at = Some(Lint {
+                                apicid: one.then(|| apicid.into()),
+                                second: lint == 1,
+                                entry: wire.nmi(),
+                            });
+                        }
+                        _ => printf(format_args!(
+                            "{}: bogus nmi for apid {apicid}\n",
+                            dev.xname()
+                        )),
+                    }
+                }
+                _ => {}
             }
         }
+        lints_set(lints);
+
+        // ISA interrupts are supposed to be identity mapped unless there is an override, in which
+        // case we will already have a mapping for the interrupt.
+        wire_isa_rest();
     }
 }
 /* </CODE> */
@@ -423,9 +550,21 @@ mod tests {
         let want = [
             processor(0, 0, true),
             processor(4, 1, true),
-            Entry::Ioapic,
-            Entry::Override,
-            Entry::LapicNmi,
+            Entry::Ioapic {
+                id: 0,
+                address: 0xfec0_0000,
+                base: 0,
+            },
+            Entry::Override {
+                source: 0,
+                global_int: 2,
+                flags: 0,
+            },
+            Entry::LapicNmi {
+                acpi_proc_id: ALL_PROCESSORS,
+                lint: 1,
+                flags: 0,
+            },
         ];
         assert!(m.entries().eq(want));
         // The same again: each pass starts at the first.
@@ -439,6 +578,33 @@ mod tests {
         let mut off = LAPIC1;
         off[4] = 0;
         assert_eq!(walk(&[&off]), Some(vec![processor(4, 1, false)]));
+
+        // The fields that are 0 in QEMU's.
+        let wires: [&[u8]; 3] = [
+            &[ACPI_MADT_IOAPIC, 12, 2, 0, 0, 0x10, 0xc0, 0xfe, 24, 0, 0, 0],
+            &[ACPI_MADT_OVERRIDE, 10, 0, 9, 20, 1, 0, 0, 0x0d, 0],
+            &[ACPI_MADT_LAPIC_NMI, 6, 3, 0x0f, 0, 0],
+        ];
+        assert_eq!(
+            walk(&wires).expect("a table"),
+            [
+                Entry::Ioapic {
+                    id: 2,
+                    address: 0xfec0_1000,
+                    base: 24,
+                },
+                Entry::Override {
+                    source: 9,
+                    global_int: 276,
+                    flags: 0x0d,
+                },
+                Entry::LapicNmi {
+                    acpi_proc_id: 3,
+                    lint: 0,
+                    flags: 0x0f,
+                },
+            ]
+        );
 
         // An x2APIC's number past a local APIC's is no processor's here.
         let x2 = |id: u32| {

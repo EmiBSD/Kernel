@@ -73,11 +73,14 @@
 use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::{IPL_NONE, spllower};
+use hal::cpu::take_all_priorities;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::base::reboot::COLD;
 use crate::dev::amd64::cpu::rdrand_start;
+use crate::dev::amd64::ioapic::ioapic_enable;
+use crate::dev::amd64::lapic::lapic_set_lvt;
 use crate::dev::autoconf::config_rootfound;
 use crate::dev::device::Aux;
 
@@ -93,10 +96,13 @@ pub fn cpu_configure() {
         kpanic(format_args!("configure: mainbus not configured"));
     }
 
-    let _ = unported!("amd64 gap N10.4.7: intr_printconfig");
+    // intr_printconfig(): `option INTRDEBUG`'s.
     let _ = unported!("amd64 gap N10.4.10: mbuf_dma_64bit_enable");
-    let _ = unported!("amd64 gap N10.4.7: lapic_set_lvt, ioapic_enable, lcr8");
+    lapic_set_lvt();
+    ioapic_enable();
     let _ = unported!("amd64 gap N10.7: unmap_startup");
+    // lcr8(0)
+    take_all_priorities();
 
     // spl0(), before `cold` goes, as the C.
     spllower(IPL_NONE);
