@@ -128,3 +128,6 @@ metadata:
 - (N10.4.6) QEMU keeps the x87 instruction and data pointers (`fnstenv` reads them, `fxsave` stores zeros), never the opcode, and no load changes them; `fninit` zeroes them. A self-test of what a switch leaves behind first writes something there and is tried once with the fix taken out.
 - (N10.4.6) An arm64 image built from the same code with other sizes around it differs by `nop; adr` against `adrp; add`: the linker chooses by distance, so compare those pairs before reading a difference.
 - Under TCG `cpuid` has no leaf 0x15 and no hypervisor feature a kernel may ask for the TSC's rate by: it is measured, 1.00000 GHz against either ACPI clock on a quiet host; 20 ms of `delay(9)` are 20.00 to 20.06 by the others (N10.4.8).
+- (N10.4.7) Before the local APIC is mapped its interrupts are held by `%cr8` at 15, not by its registers: that works before any mapping and covers the timer that a firmware left running.
+- (N10.4.7) A replayed interrupt was acknowledged when it was marked: the replay runs the handlers with no second EOI, and only a level-triggered source is unmasked after them.
+- (N10.4.7) On amd64 the test of the pending word and the write of the level are one window with the CPU masked; an interrupt between them would mark itself and wait for the next `splx`.
