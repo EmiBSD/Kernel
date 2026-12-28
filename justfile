@@ -228,6 +228,10 @@ bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the U
     "--expect 'acpi0: tables DSDT FACP APIC HPET MCFG' " + \
     "--expect 'acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat' " + \
     "--expect 'cpu0 at mainbus0: apid 0 (boot processor)' --expect 'cpu0: apic clock running at' " + \
+    "--expect 'acpitimer0 at acpi0: 3579545 Hz, 24 bits' --expect 'acpihpet0 at acpi0: 100000000 Hz' " + \
+    "--expect 'tsc: calibrat' --expect 'selftest: time counter tsc of ' " + \
+    "--expect 'us by acpihpet0 ok' --expect 'selftest: battery clock ok: 20' " + \
+    "--reject 'us by acpitimer0 FAILED' --reject 'us by acpihpet0 FAILED' " + \
     "--expect 'amd64 gap N10.4.9: pci_conf_read' --expect 'amd64 gap N10.4.9: pci0 at mainbus0' " + \
     "--expect 'panic: amd64 gap N10.4.7: lapic_initclocks and i8254_initclocks'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's

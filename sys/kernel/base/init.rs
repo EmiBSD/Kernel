@@ -508,6 +508,10 @@ fn main() -> ! {
     crate::fs::nfs::nfs_subs::nfs_init::<Kern>(); // initialize server/shared data
     vfsinit(&VFSCONFLIST, INITIALVNODES);
 
+    // What the machine's clocks say of each other, before any of them interrupts.
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    crate::selftest::time::clocks_agree();
+
     // Start real time and statistics clocks.
     #[cfg(feature = "qemu")]
     let ticks = !crate::selftest::without_clocks();

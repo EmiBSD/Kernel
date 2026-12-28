@@ -339,7 +339,7 @@ fn set_alarm(c: &impl Bytes, secs: i64) -> Result<(), Errno> {
 }
 
 /// The time that the chip has, in its own time zone.
-fn now() -> Result<i64, Errno> {
+pub fn now() -> Result<i64, Errno> {
     let (regs, cmos) = with_chip(|c| rtcget(c).map(|regs| (regs, century(c))))?;
     let (secs, fix) = decode(&regs, cmos, &RTC_UPDATE_CENTURY);
     if let Some(century) = fix {
