@@ -308,39 +308,37 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # and its stack (a trace needs a frame pointer, which init's `%rbp` is not: it is changed for the trace
 # and put back, 200 in hexadecimal over the value that `%rsi` has in the same round) and goes on. That
 # is on one CPU; on `{{smp}}` every one takes the NMI at once, one runs the debugger, which goes from
-# CPU to CPU, lets one run and stops it again (cpu1: com0 interrupts cpu0,
-# which, let run, would take what is typed at the debugger)
-# (both say `NMI ... going to debugger` at the same time, letter by letter, so that line is not looked
-# for there). Two boots more start an image whose second processor stops on its way (`--boot-die`) and go
-# on without it. In a boot of its own the processor refuses the first
-# `iretq` to init in the kernel, which init must not notice (`selftest=iretq`). In another sigreturn(2)
-# leaves the way out to an address that no program has to the end of a system call, which must never
-# give it to `sysretq` (`selftest=sysret`). Then once with a fault of the kernel's own
-# (`selftest=trap`); and once with the traps that have a stack of their own (`selftest=special`): an
-# NMI, a fault that ddb survives on its stack, the way back, and a double fault from a push into a guard
-# page. Then the checks of threads: two that hand each other a turn, on four CPUs too (`{{smp4}}`: the
-# boots that are smoke-mp's stay on four); the others' TLBs must forget a page of the kernel and a
-# program's (`selftest=tlb`), and four CPUs work the pools and uvm (`selftest=mpstress`); the task
-# queues, and two whose floating point registers stay their own (`selftest=fpu`), on a processor without
-# XSAVE and on one with it, with the debugger's trace of the one that does not run, down to the function
-# it began in (`trampoline_run`, or `trampoline` when the compiler makes the one's call a jump). Then
-# the interrupts (N10.4.7), on both processors: one that waited for the level and ran when it fell, and
-# one that came in on top of another's handler (`selftest=intr`); a device's by its pin, by MSI and by
-# MSI-X (`selftest=pci`, with an e1000e for it: N10.4.9), on the root bus and behind a root port, with
-# virtio disks behind another and behind a PCI bridge; and a second of ticks and a timeout
-# (`selftest=clock`, after which the boot goes on to where a plain one ends). Then the disk and the
-# network (N10.4.10), with a kernel that has no ramdisk: it finds its root by the label that boot(8)
-# read, and init runs from there to its end. With the image on a virtio disk, sd0 (`--boot-on virtio`),
-# its first blocks have the checksum of the image's, and are written, read back and put back
-# (`selftest=disk`), and the AHCI controller has QEMU's own DVD drive, cd0, with no disc in it, which
-# nothing may read; the same with devices that have no MSI-X, so that they interrupt by their pin
-# (`--virtio-pin`); and with the image on the AHCI controller, sd1. Then vio(4)'s own check
-# (`selftest=vio`): the control queue, and a frame in by the receive interrupt. Then the serial port
-# (N10.4.13): a line typed at it and one longer than its FIFO, through `/dev/cons` and by its interrupt
-# (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4), where a machine
-# without ACPI has it. The lines are those of smoke-boot's amd64 command, up to init's own end with
-# status 0. "pinsyscalls addr" is rejected as in arm64's boot (smoke-boot says why). N10.5 gives the
-# boot back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
+# CPU to CPU, lets one run and stops it again (cpu1: com0 interrupts cpu0, which, let run, would take
+# what is typed at the debugger). Two boots more start an image whose second processor stops on its way
+# (`--boot-die`) and go on without it. In a boot of its own the processor refuses the first `iretq` to
+# init in the kernel, which init must not notice (`selftest=iretq`). In another sigreturn(2) leaves the
+# way out to an address that no program has to the end of a system call, which must never give it to
+# `sysretq` (`selftest=sysret`). Then once with a fault of the kernel's own (`selftest=trap`); and once
+# with the traps that have a stack of their own (`selftest=special`): an NMI, a fault that ddb survives
+# on its stack, the way back, and a double fault from a push into a guard page. Then the checks of
+# threads: two that hand each other a turn, on four CPUs too (`{{smp4}}`: the boots that are smoke-mp's
+# stay on four); the others' TLBs must forget a page of the kernel and a program's (`selftest=tlb`), and
+# four CPUs work the pools and uvm (`selftest=mpstress`); the task queues, and two whose floating point
+# registers stay their own (`selftest=fpu`), on a processor without XSAVE and on one with it, with the
+# debugger's trace of the one that does not run, down to the function it began in (`trampoline_run`, or
+# `trampoline` when the compiler makes the one's call a jump). Then the interrupts (N10.4.7), on both
+# processors: one that waited for the level and ran when it fell, and one that came in on top of
+# another's handler (`selftest=intr`); a device's by its pin, by MSI and by MSI-X (`selftest=pci`, with
+# an e1000e for it: N10.4.9), on the root bus and behind a root port, with virtio disks behind another
+# and behind a PCI bridge; and a second of ticks and a timeout (`selftest=clock`, after which the boot
+# goes on to where a plain one ends). Then the disk and the network (N10.4.10), with a kernel that has
+# no ramdisk: it finds its root by the label that boot(8) read, and init runs from there to its end.
+# With the image on a virtio disk, sd0 (`--boot-on virtio`), its first blocks have the checksum of the
+# image's, and are written, read back and put back (`selftest=disk`), and the AHCI controller has QEMU's
+# own DVD drive, cd0, with no disc in it, which nothing may read; the same with devices that have no
+# MSI-X, so that they interrupt by their pin (`--virtio-pin`); and with the image on the AHCI
+# controller, sd1. Then vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the
+# receive interrupt. Then the serial port (N10.4.13): a line typed at it and one longer than its FIFO,
+# through `/dev/cons` and by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the
+# same port at isa(4), where a machine without ACPI has it. The lines are those of smoke-boot's amd64
+# command, up to init's own end with status 0. "pinsyscalls addr" is rejected as in arm64's boot
+# (smoke-boot says why). N10.5 gives the boot back to smoke-boot and deletes this recipe.
+# `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
 smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
@@ -363,8 +361,9 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --send-after "ddb{0}> " --send 'machine startcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
         --send-after "ddb{0}> " --send 'machine stopcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
         --send-after "ddb{0}> " --send 'continue\n' \
-        --expect "Stopped at " --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
-        --expect "    1: running" --expect "    1: stopped" --expect "init: registers ok" --expect "init: traps ok"
+        --expect "NMI ... going to debugger" --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
+        --expect "    1: running" --expect "    1: stopped" --expect "init: registers ok" --expect "init: traps ok" \
+        --expect "init exited with status 0 (signal 0)"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-die d \
         --expect "cpu1: failed to become ready" --expect "selftest: 1 cpus running" --expect "init: traps ok" \
         --expect "init exited with status 0 (signal 0)"
