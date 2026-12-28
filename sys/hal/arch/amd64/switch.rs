@@ -96,8 +96,6 @@
 //! - No retguard, and no retpoline to replace: the trampoline calls one function, by its name.
 //! - `ci_proc_pmap` is compared with the old thread's pmap (`DIAGNOSTIC`) before the switch, not
 //!   in it.
-//! - A thread that goes to user mode for the first time is a `panic(9)` ([`user_first_return`],
-//!   N10.4.11).
 //! - The page between the pcb and the stack of a u-area is the kernel's to take out
 //!   (`kernel::vm::glue`), which it does on no machine yet.
 
@@ -135,6 +133,7 @@ struct BootUarea([AtomicU8; USPACE]);
 static PROC0_UAREA: BootUarea = BootUarea([const { AtomicU8::new(0) }; USPACE]);
 
 global_asm!(
+    include_str!("asm.S"),
     include_str!("cpuswitch.S"),
     CI_SELF = const CORE_THIS,
     CI_CURPROC = const CORE_CURPROC,
@@ -167,7 +166,6 @@ global_asm!(
     WITH_XSAVE = const With::Xsave as u32,
     WITH_XSAVEOPT = const With::Xsaveopt as u32,
     TRAMPOLINE_RUN = sym trampoline_run,
-    USER_FIRST_RETURN = sym user_first_return,
     options(att_syntax)
 );
 
@@ -550,15 +548,9 @@ const _: () = {
 
 /// What `hal_proc_trampoline` calls with the switch frame's `sf_r12` and `sf_r13`: the
 /// machine-independent start (`hal::cpu::thread`'s trampoline, then the registered start). It
-/// returns only for a thread that goes to user mode, with the exit gate's token.
+/// returns only for a thread that goes to user mode, with the exit gate's token; the way out is
+/// `vector.S`'s.
 extern "C" fn trampoline_run(start: usize, arg: usize) -> UserExit {
     crate::cpu::thread::trampoline(start, arg)
-}
-
-/// The way out of a thread that has never been in user mode.
-extern "C" fn user_first_return() -> ! {
-    hal_panic(format_args!(
-        "amd64 gap N10.4.11: the first return to user mode"
-    ))
 }
 /* </CODE> */

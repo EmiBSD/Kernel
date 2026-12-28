@@ -76,8 +76,11 @@
 //!   which `_start` calls (N9.10, decision 74), each only by `bl` and each named in Rust in its own
 //!   file of `sys/entry/` alone (decision 75): exactly one
 //!   `bl kernel_start` in each machine's `start.S` (amd64's `bl` is `call`), outside a macro, and
-//!   no other in `hal`. amd64's `.S` files call `entry_user_trap` nowhere until N10.4.11 writes the
-//!   user arm of its stubs, and a rule of those arms with them; `kernel_start`'s name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
+//!   no other in `hal`. amd64's stubs hold exactly one `call entry_user_trap` in each of the four arms
+//!   that a program's trap takes ([`ARMS_AMD64`]), all in `vector.S`, and none anywhere else: a
+//!   kernel arm, a macro, another file; the symbol is in no other statement, whatever its form; and
+//!   each arm is what the table says it is, reached only past its own test of who was interrupted,
+//!   with its own [`UserVector`]s, and with no label past its beginning that other code could jump to; `kernel_start`'s name nowhere in `hal`'s `.rs` files, as an identifier or in a string, nor in its linker
 //!   script. No name above `hal` is reached by a data word (`.quad` and its kin), a literal
 //!   (`ldr x0, =name`) or a relocation (`:lo12:name`) either: those would store its address.
 
@@ -125,6 +128,52 @@ const START_FILES: [&str; 2] = ["sys/hal/arch/arm64/start.S", "sys/hal/arch/amd6
 /// amd64's assembly of `hal`, in AT&T syntax: a name is an operand without a `%`, a comment starts
 /// with `#` too, and the call is `call`.
 const AMD64_DIR: &str = "sys/hal/arch/amd64/";
+/// amd64's stubs: the one file of it that calls [`SYMBOL`].
+const STUBS_AMD64: &str = "sys/hal/arch/amd64/vector.S";
+/// How the CPU comes to an arm of [`STUBS_AMD64`] that a program's trap takes.
+enum Way {
+    /// From the test above it alone, the last two statements of the code that ends where it begins:
+    /// the saved `%cs` is no program's, `je` to this kernel arm. It begins with its `swapgs`.
+    Falls(&'static str),
+    /// It is the `syscall` instruction's entry, which only a program executes. It begins with its
+    /// `swapgs`.
+    Syscall,
+    /// Every special vector's: its own test, after what both sides need. The program's side is the
+    /// one that a `jne` takes, past the kernel's call of this function and a `jmp`.
+    Tests(&'static str),
+}
+/// An arm of amd64's stubs that a program's trap takes (H8).
+struct Arm {
+    /// Its label.
+    label: &'static str,
+    /// How the CPU comes to it.
+    way: Way,
+    /// The `UserVector`s it passes, by the names of `vector.rs`.
+    vectors: &'static [&'static str],
+}
+/// amd64's four, each with one call of [`SYMBOL`].
+const ARMS_AMD64: [Arm; 4] = [
+    Arm {
+        label: "alltraps_user",
+        way: Way::Falls("alltraps_kern"),
+        vectors: &["{USER_TRAP}"],
+    },
+    Arm {
+        label: "intr_user",
+        way: Way::Falls("intr_kern"),
+        vectors: &["{USER_INTR}"],
+    },
+    Arm {
+        label: "hal_syscall",
+        way: Way::Syscall,
+        vectors: &["{USER_SYSCALL}"],
+    },
+    Arm {
+        label: "alltraps_special",
+        way: Way::Tests("{SPECIAL_TRAP}"),
+        vectors: &["{USER_NMI}", "{USER_DOUBLE_FAULT}", "{USER_MACHINE_CHECK}"],
+    },
+];
 /// The symbols above `hal` its assembly may name: two for good, each only as a `bl` operand.
 pub const HAL_EXTERNALS: [&str; 2] = [SYMBOL, START_SYMBOL];
 /// The dependencies `entry` may have.
@@ -1369,6 +1418,7 @@ pub(crate) fn check_hal(tree: &Tree) -> Vec<Finding> {
             starts.extend(start_calls(text).into_iter().map(|n| (path.as_str(), n)));
         }
     }
+    check_arms_amd64(tree, &mut out);
     for file in START_FILES {
         let here = starts.iter().filter(|(p, _)| *p == file);
         match here.clone().count() {
@@ -1558,10 +1608,8 @@ fn att_names(code: &str) -> (&str, Vec<&str>) {
 }
 
 /// H8 on one of amd64's `.S` files of `hal`: every name an instruction or a data word uses is
-/// `hal`'s own, or `kernel_start` as the operand of a `call`. `entry_user_trap` is refused, called
-/// or not: no stub of amd64's has a user arm yet, and one that called it from anywhere else would
-/// hand `entry` a frame that is not a user's. N10.4.11 writes the arms and, in this refusal's
-/// place, the rule that ties the call to them, exactly one in each, as [`check_hal_s`]'s.
+/// `hal`'s own, or one of [`HAL_EXTERNALS`] as the whole operand of a `call`. Where
+/// `entry_user_trap` is called from is [`check_arms_amd64`]'s.
 fn check_hal_s_amd64(
     path: &str,
     text: &str,
@@ -1569,9 +1617,23 @@ fn check_hal_s_amd64(
     out: &mut Vec<Finding>,
 ) {
     /// The directives whose words name nothing the image holds.
-    const NO_NAME: [&str; 14] = [
-        ".section", ".text", ".data", ".bss", ".globl", ".type", ".size", ".align", ".balign",
-        ".p2align", ".macro", ".code32", ".code64", ".org",
+    const NO_NAME: [&str; 16] = [
+        ".section",
+        ".pushsection",
+        ".text",
+        ".data",
+        ".bss",
+        ".globl",
+        ".type",
+        ".size",
+        ".align",
+        ".balign",
+        ".p2align",
+        ".macro",
+        ".purgem",
+        ".code32",
+        ".code64",
+        ".org",
     ];
     let mut in_comment = false;
     for (i, line) in text.lines().enumerate() {
@@ -1583,29 +1645,302 @@ fn check_hal_s_amd64(
                 continue;
             }
             for name in names {
-                if name == SYMBOL {
-                    out.push(finding(
-                        path,
-                        i + 1,
-                        format!(
-                            "H8: `{SYMBOL}` in amd64's assembly, whose stubs have no user arm \
-                             before N10.4.11"
-                        ),
-                    ));
-                    continue;
-                }
-                let external = name == START_SYMBOL;
-                if external && op == "call" || !external && is_hals(hal_labels, name) {
+                // The statement after its label, whole: no offset, and no word that holds the address.
+                let external = HAL_EXTERNALS.contains(&name);
+                let words = statement.rsplit(':').next().unwrap_or("");
+                let called = words.split_whitespace().eq(["call", name]);
+                if called && external || !external && is_hals(hal_labels, name) {
                     continue;
                 }
                 out.push(finding(
                     path,
                     i + 1,
                     format!(
-                        "H8: hal's assembly names `{name}`, above hal; only `{START_SYMBOL}`, by \
-                         `call`"
+                        "H8: hal's assembly names `{name}`, above hal; only {}, each as `call NAME`",
+                        HAL_EXTERNALS.join(" and ")
                     ),
                 ));
+            }
+        }
+    }
+}
+
+/// A label or a statement of an AT&T `.S`, with where it is.
+struct Line {
+    /// Its line, from 1.
+    at: usize,
+    /// Whether it is in the body of a macro or of a repeat.
+    repeated: bool,
+    /// The function's label it is under (neither numeric nor `.L`), empty before the first and
+    /// `.macro NAME` in a macro's body, which is no function's.
+    under: String,
+    /// The label's name, or `None` for a statement.
+    label: Option<String>,
+    /// The statement, its words one space apart; empty for a label.
+    text: String,
+}
+
+/// The labels and the statements of an AT&T `.S`, comments apart.
+fn att_lines(text: &str) -> Vec<Line> {
+    let mut in_comment = false;
+    let mut depth = 0usize;
+    let mut under = String::new();
+    let mut around = None;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let code = code_of(line, &mut in_comment);
+        let code = code.split('#').next().unwrap_or("");
+        for statement in code.split(';') {
+            let mut rest = statement.trim();
+            while let Some((name, after)) = rest.split_once(':')
+                && !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.$\\".contains(c))
+            {
+                if !name.starts_with(".L") && !name.starts_with(|c: char| c.is_ascii_digit()) {
+                    under = name.to_string();
+                }
+                out.push(Line {
+                    at: i + 1,
+                    repeated: depth > 0,
+                    under: under.clone(),
+                    label: Some(name.to_string()),
+                    text: String::new(),
+                });
+                rest = after.trim();
+            }
+            if rest.is_empty() {
+                continue;
+            }
+            let text = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+            match text.split(' ').next().unwrap_or("") {
+                ".macro" => {
+                    depth += 1;
+                    let name = text.split([' ', ',']).nth(1).unwrap_or("");
+                    around = Some(core::mem::replace(&mut under, format!(".macro {name}")));
+                }
+                ".rept" | ".irp" | ".irpc" => depth += 1,
+                ".endm" => {
+                    depth = depth.saturating_sub(1);
+                    under = around.take().unwrap_or_default();
+                }
+                ".endr" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            out.push(Line {
+                at: i + 1,
+                repeated: depth > 0,
+                under: under.clone(),
+                label: None,
+                text,
+            });
+        }
+    }
+    out
+}
+
+/// The numeric label that `to` names (`2f`, `1b`), and whether it is the next one or the last one.
+fn numeric(to: &str) -> Option<(&str, bool)> {
+    let (n, next) = match (to.strip_suffix('f'), to.strip_suffix('b')) {
+        (Some(n), _) => (n, true),
+        (_, Some(n)) => (n, false),
+        _ => return None,
+    };
+    (!n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())).then_some((n, next))
+}
+
+/// H8 on where the stubs of amd64 may jump: to a name, whole, or to a numeric label of the same
+/// function (or macro). So the place of another function that a statement can reach is one with a
+/// name of its own, which [`check_arms_amd64`] looks for.
+fn check_jumps_amd64(code: &[&Line], out: &mut Vec<Finding>) {
+    for (i, l) in code.iter().enumerate() {
+        let mut bad = |why: &str| {
+            out.push(finding(
+                STUBS_AMD64,
+                l.at,
+                format!("H8: `{}` {why}", l.text),
+            ));
+        };
+        let here = |m: &&&Line| m.under == l.under;
+        let words = l
+            .text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        for (n, next) in words.filter_map(numeric) {
+            let is = |m: &&Line| m.label.as_deref() == Some(n);
+            let found = if next {
+                code[i + 1..].iter().take_while(here).any(is)
+            } else {
+                code[..i].iter().rev().take_while(here).any(is)
+            };
+            if !found {
+                bad("names a label that its own function has not there");
+            }
+        }
+        let (op, to) = l.text.split_once(' ').unwrap_or((&l.text, ""));
+        let name = |c: char| c.is_ascii_alphanumeric() || "_.\\{}".contains(c);
+        if (op.starts_with('j') || op.starts_with("call")) && !to.chars().all(name) {
+            bad("goes to no plain name");
+        }
+    }
+}
+
+/// H8 on where amd64's assembly calls `entry_user_trap`: once in each arm of [`ARMS_AMD64`] and
+/// nowhere else, since what the function takes the frame for is that arm's word. So the arm is held
+/// too: the way to it, which is what says that a program was interrupted, and the vectors it passes.
+fn check_arms_amd64(tree: &Tree, out: &mut Vec<Finding>) {
+    let call = format!("call {SYMBOL}");
+    for (path, text) in tree {
+        if !path.starts_with(AMD64_DIR) || !path.ends_with(".S") {
+            continue;
+        }
+        for l in att_lines(text) {
+            if l.text != call {
+                continue;
+            }
+            let arm = path == STUBS_AMD64 && ARMS_AMD64.iter().any(|a| a.label == l.under);
+            if !arm || l.repeated {
+                out.push(finding(
+                    path,
+                    l.at,
+                    format!(
+                        "H8: `{call}` outside the arms of {STUBS_AMD64} that a program's trap takes"
+                    ),
+                ));
+            }
+        }
+    }
+    let lines = att_lines(tree.get(STUBS_AMD64).map_or("", String::as_str));
+    // A directive is no step of the way: what is before a label is what the CPU ran.
+    let code: Vec<&Line> = lines.iter().filter(|l| !l.text.starts_with('.')).collect();
+    check_jumps_amd64(&code, out);
+    for arm in &ARMS_AMD64 {
+        let start = code
+            .iter()
+            .position(|l| l.label.as_deref() == Some(arm.label));
+        let at = start.map_or(1, |k| code[k].at);
+        let mut bad = |why: String| {
+            out.push(finding(
+                STUBS_AMD64,
+                at,
+                format!("H8: `{}`: {why}", arm.label),
+            ));
+        };
+        let Some(start) = start else {
+            bad(format!("no such arm; it holds one `{call}`"));
+            continue;
+        };
+        let body: Vec<&str> = code[start + 1..]
+            .iter()
+            .take_while(|l| l.under == arm.label)
+            .map(|l| l.label.as_deref().unwrap_or(l.text.as_str()))
+            .collect();
+        // A label of its own is a way in past its beginning, for any code that can name it. The special
+        // arm has numeric ones, which its own code alone can (`check_jumps_amd64`).
+        let special = matches!(arm.way, Way::Tests(_));
+        if let Some(name) = code[start + 1..]
+            .iter()
+            .take_while(|l| l.under == arm.label)
+            .filter_map(|l| l.label.as_deref())
+            .find(|name| !special || name.starts_with('.'))
+        {
+            bad(format!("the label `{name}` in it is another way in"));
+        }
+        let calls = body.iter().filter(|t| **t == call).count();
+        if calls != 1 {
+            bad(format!("it holds {calls} `{call}`; exactly one"));
+        }
+        // The kernel's side of the special arm is the one other call.
+        let other = match arm.way {
+            Way::Tests(kernel) => format!("call {kernel}"),
+            Way::Falls(_) | Way::Syscall => String::new(),
+        };
+        if let Some(t) = body
+            .iter()
+            .find(|t| t.starts_with("call") && **t != call && **t != other)
+        {
+            bad(format!("a `{t}`: it calls {SYMBOL} and nothing else"));
+        }
+        let passed: Vec<&str> = body
+            .iter()
+            .filter_map(|t| t.strip_prefix("movl $")?.strip_suffix(",%esi"))
+            .collect();
+        if passed != arm.vectors {
+            bad(format!(
+                "it passes {passed:?} in %esi, not {:?}",
+                arm.vectors
+            ));
+        }
+        // Nothing jumps to it, or takes its address: its test, or the CPU, is the only way.
+        let named = |t: &str| {
+            t.split(|c: char| !(c.is_ascii_alphanumeric() || "_.".contains(c)))
+                .any(|w| w == arm.label)
+        };
+        if !special && let Some(l) = code.iter().find(|l| l.label.is_none() && named(&l.text)) {
+            bad(format!("`{}` (line {}) names it", l.text, l.at));
+        }
+        match arm.way {
+            Way::Falls(kernel) => {
+                let before = start.checked_sub(2).map(|k| {
+                    let w = &code[k..start];
+                    (w[0].text.as_str(), w[1].text.as_str())
+                });
+                let je = format!("je {kernel}");
+                if before != Some(("testb ${SEL_RPL},24(%rsp)", je.as_str())) {
+                    bad(format!(
+                        "what is before it is not its test of the saved %cs and a `{je}`"
+                    ));
+                }
+                if body.first() != Some(&"swapgs") {
+                    bad("it does not begin with a swapgs".to_string());
+                }
+            }
+            Way::Syscall => {
+                if body.get(..2) != Some(&["endbr64", "swapgs"]) {
+                    bad("it does not begin with an endbr64 and a swapgs".to_string());
+                }
+            }
+            Way::Tests(_) => {
+                // testb; jne N; the kernel's call; jmp M; N:; ours; M:. No jump before N: goes round
+                // the test, or from the kernel's side to ours.
+                let lands = |i: usize| {
+                    let (n, next) = numeric(body[i].split_once(' ')?.1)?;
+                    if next {
+                        (i + 1..body.len()).find(|&k| body[k] == n)
+                    } else {
+                        (0..i).rev().find(|&k| body[k] == n)
+                    }
+                };
+                let test = body
+                    .iter()
+                    .position(|t| *t == "testb ${SEL_RPL},{TF_CS}(%rsp)");
+                let side = test.and_then(|k| {
+                    body.get(k + 1)?.strip_prefix("jne ")?;
+                    Some((k + 1, lands(k + 1)?))
+                });
+                let ours = body.iter().position(|t| *t == call);
+                let theirs = body.iter().position(|t| *t == other);
+                let sides = match (side, ours, theirs) {
+                    (Some((jne, to)), Some(ours), Some(theirs)) => {
+                        let round = |i: usize| lands(i).is_some_and(|k| jne <= k && k <= ours);
+                        jne < theirs
+                            && theirs < to
+                            && to < ours
+                            && body[to - 1].starts_with("jmp ")
+                            && lands(to - 1).is_some()
+                            && !(0..to).any(|i| i != jne && body[i].starts_with('j') && round(i))
+                    }
+                    _ => false,
+                };
+                if !sides {
+                    bad(
+                        "its test of the saved %cs does not part the kernel's call from ours"
+                            .to_string(),
+                    );
+                }
+                if body.contains(&"swapgs") {
+                    bad("a swapgs: whose %gs it found is what it asks the register".to_string());
+                }
             }
         }
     }
@@ -1810,13 +2145,14 @@ mod tests {
         );
         t.insert(TRAP_FILE.into(), GOOD_EXPORT.into());
         t.insert(AMD64_TRAP.into(), GOOD_AMD64.into());
+        t.insert(STUBS_AMD64.into(), GOOD_STUBS.into());
         t.insert(
             "sys/kernel/trap/mod.rs".into(),
             "mod mi;\npub use mi::*;\n".into(),
         );
         t.insert(
             "sys/kernel/trap/mi.rs".into(),
-            "pub fn begin() {}\npub fn usertrap() {}\npub fn undefined() {}\npub fn sve() {}\npub fn fpu() {}\npub fn bti() {}\npub fn msr() {}\npub fn fpac() {}\npub fn svc() {}\npub fn udata_abort() {}\npub fn pc_align() {}\npub fn sp_align() {}\npub fn breakpoint() {}\npub fn single_step() {}\npub fn unknown() {}\npub fn leave() {}\npub fn exit() {}\nfn hidden() {}\n".into(),
+            "pub fn begin() {}\npub fn usertrap() {}\npub fn undefined() {}\npub fn sve() {}\npub fn fpu() {}\npub fn bti() {}\npub fn msr() {}\npub fn fpac() {}\npub fn svc() {}\npub fn udata_abort() {}\npub fn pc_align() {}\npub fn sp_align() {}\npub fn breakpoint() {}\npub fn single_step() {}\npub fn unknown() {}\npub fn nmi() {}\npub fn double_fault() {}\npub fn machine_check() {}\npub fn leave() {}\npub fn exit() {}\nfn hidden() {}\n".into(),
         );
         t.insert(
             "sys/hal/arch/arm64/exception.S".into(),
@@ -2188,21 +2524,26 @@ mod tests {
     fn the_lock_of_amd64() {
         let bad = |rule: &str, from: &str, to: &str| edit_fails(rule, AMD64_TRAP, from, to);
         // An arm that is missing, a default, a vector that is not there.
-        bad("L2", "UserVector::DoubleFault => a.double_fault(),\n", "");
         bad(
             "L2",
-            "UserVector::MachineCheck => a.machine_check()",
-            "_ => a.machine_check()",
+            "UserVector::DoubleFault => kernel::trap::double_fault(a),\n",
+            "",
+        );
+        bad(
+            "L2",
+            "UserVector::MachineCheck => kernel::trap::machine_check(a)",
+            "_ => kernel::trap::machine_check(a)",
         );
         bad("L2", "UserVector::Nmi =>", "UserVector::Fiq =>");
         // Another destination, one more call, one less, another order.
         bad("L2", "kernel::trap::usertrap(t, s); ", "");
         bad(
             "L2",
-            "a.nmi(); kernel::trap::exit()",
-            "a.nmi(); kernel::trap::leave()",
+            "a.intr(); kernel::trap::exit()",
+            "a.intr(); kernel::trap::leave()",
         );
         bad("L2", "a.intr(); ", "a.intr(); a.intr(); ");
+        // An event with a stack of its own goes back by its own token, no AST looked for.
         bad(
             "L2",
             "UserVector::Nmi => kernel::trap::nmi(a)",
@@ -2213,6 +2554,7 @@ mod tests {
             "UserVector::Nmi => kernel::trap::nmi(a)",
             "UserVector::Nmi => { a.intr(); kernel::trap::exit() }",
         );
+        bad("L1", "kernel::trap::nmi(a)", "a.special()");
         bad(
             "L2",
             "abi::arch::current::svc(&kernel::trap::svc(a)); kernel::trap::leave()",
@@ -2738,24 +3080,172 @@ mod tests {
         assert_eq!(r, ["H8"], "another file");
     }
 
-    /// No stub of amd64's has a user arm before N10.4.11, so nothing calls `entry_user_trap`: once
-    /// or twice, in a macro, behind a label or in any file.
+    /// `good()` with `from` of amd64's stubs replaced by `to`: the findings, all H8's, and `why` in
+    /// one of them.
+    fn stubs_fail(from: &str, to: &str, why: &str) {
+        let mut t = good();
+        let s = t.get_mut(STUBS_AMD64).unwrap();
+        assert!(s.contains(from), "{from:?}");
+        *s = s.replacen(from, to, 1);
+        let f: Vec<String> = check_hal(&t).into_iter().map(|f| f.message).collect();
+        assert!(f.iter().all(|m| m.starts_with("H8")), "{f:?}");
+        assert!(
+            f.iter().any(|m| m.contains(why)),
+            "{from:?} -> {to:?}: {f:?}"
+        );
+    }
+
+    /// Each arm of amd64's stubs that a program's trap takes calls `entry_user_trap` once, and has
+    /// that call with the vector that is its own.
     #[test]
-    fn h8_amd64s_assembly_has_no_user_arm_yet() {
-        for file in [START_FILES[1], "sys/hal/arch/amd64/vector.S"] {
-            for lines in [
-                "\tcall\tentry_user_trap\n\tret\n",
-                "x:\tcall entry_user_trap\n",
-                "\t.macro G\n\tcall\tentry_user_trap\n\t.endm\n",
-                "\tcli; call\tentry_user_trap\n",
-            ] {
-                assert_eq!(h8_with(file, lines), ["H8"], "{file}: {lines:?}");
-            }
-            let twice = "\tcall\tentry_user_trap\n\tcall\tentry_user_trap\n";
-            assert_eq!(h8_with(file, twice), ["H8", "H8"], "{file}");
+    fn h8_amd64s_user_arms_call_once_each() {
+        assert!(rules(&good()).is_empty());
+        for (vector, arm) in [
+            ("{USER_TRAP}", "alltraps_user"),
+            ("{USER_INTR}", "intr_user"),
+            ("{USER_SYSCALL}", "hal_syscall"),
+        ] {
+            let load = format!("\tmovl\t${vector},%esi\n");
+            let call = format!("{load}\tcall\tentry_user_trap\n");
+            let holds = |n: u32| format!("`{arm}`: it holds {n} `call entry_user_trap`");
+            stubs_fail(&call, &load, &holds(0));
+            stubs_fail(
+                &call,
+                &format!("{call}\tcall\tentry_user_trap\n"),
+                &holds(2),
+            );
+            stubs_fail(&load, "\tmovl\t${USER_NMI},%esi\n", "it passes");
+            stubs_fail(&load, "", "it passes");
+            stubs_fail(&load, &format!("{load}\tcall\tG\n"), "nothing else");
+            stubs_fail(&load, &format!("{load}\tcall\t*%rax\n"), "nothing else");
+            stubs_fail(&format!("\n{arm}:"), "\nx:", "no such arm");
+        }
+        stubs_fail("3:\tcall\tentry_user_trap\n", "3:\n", "it holds 0");
+        stubs_fail(
+            "3:\tcall\tentry_user_trap\n",
+            "3:\tcall\tentry_user_trap\n\tcall\tentry_user_trap\n",
+            "it holds 2",
+        );
+        stubs_fail("\tmovl\t${USER_NMI},%esi\n", "\n", "it passes");
+        let mut t = good();
+        t.remove(STUBS_AMD64);
+        assert_eq!(rules(&t), ["H8"; 4], "no stubs");
+    }
+
+    /// The call is nowhere else: not in an arm of the kernel's, nor in a way out, a macro, a repeat,
+    /// before the first label or in another file.
+    #[test]
+    fn h8_amd64s_kernel_arms_never_call_it() {
+        const OUT: &str = "outside the arms";
+        const CALL: &str = "\tcall\tentry_user_trap\n";
+        for (line, more) in [
+            ("alltraps_kern:\n", CALL),
+            ("intr_kern:\n", CALL),
+            ("hal_user_return:\n", CALL),
+            ("hal_syscall_return:\n", CALL),
+            ("alltraps_kern:\n", "9:\tcli; call entry_user_trap\n"),
+            (".macro G\n", CALL),
+            (
+                "\tmovl\t${USER_INTR},%esi\n",
+                "\t.rept 1\n\tcall\tentry_user_trap\n\t.endr\n",
+            ),
+        ] {
+            stubs_fail(line, &format!("{line}{more}"), OUT);
+        }
+        for file in [START_FILES[1], "sys/hal/arch/amd64/copy.S"] {
+            assert_eq!(h8_with(file, CALL), ["H8"], "{file}");
+            // In an arm's name, in another file.
+            let r = h8_with(file, &format!("intr_user:\n{CALL}"));
+            assert_eq!(r, ["H8"], "{file}");
             let r = h8_with(file, "/* call entry_user_trap */\n# call entry_user_trap\n");
             assert!(r.is_empty(), "{file}: a comment");
         }
+        // By any other statement, a call that is not the plain one among them.
+        for line in [
+            "\tjmp\tentry_user_trap\n",
+            "\tleaq\tentry_user_trap(%rip),%rax\n",
+            "\tcall\tentry_user_trap+0\n",
+            "\tcall\t*entry_user_trap(%rip)\n",
+            "9:\tcallq\tentry_user_trap\n",
+        ] {
+            for arm in ["intr_user:\n", "alltraps_kern:\n"] {
+                stubs_fail(arm, &format!("{arm}{line}"), "above hal");
+            }
+        }
+    }
+
+    /// What says that a program was interrupted is on the way to each arm, and nothing goes round it.
+    #[test]
+    fn h8_amd64s_user_arms_are_behind_their_test() {
+        const NOT: &str = "is not its test";
+        for (kernel, user) in [
+            ("alltraps_kern", "alltraps_user"),
+            ("intr_kern", "intr_user"),
+        ] {
+            let je = format!("\tje\t{kernel}\n");
+            stubs_fail(&je, "", NOT);
+            stubs_fail(&je, &format!("\tjne\t{kernel}\n"), NOT);
+            stubs_fail(&je, &format!("{je}\tnop\n"), NOT);
+            stubs_fail(&je, &format!("{je}1:\n"), NOT);
+            let jmp = format!("\tjmp\t{user}\n");
+            stubs_fail(
+                &format!("{kernel}:\n"),
+                &format!("{kernel}:\n{jmp}"),
+                "names it",
+            );
+            let begin = format!("{user}:\n\tswapgs\n");
+            stubs_fail(&begin, &format!("{user}:\n"), "begin with a swapgs");
+        }
+        stubs_fail(
+            "testb\t${SEL_RPL},24(%rsp)",
+            "testb\t${SEL_RPL},16(%rsp)",
+            NOT,
+        );
+        stubs_fail(
+            "\tendbr64\n\tswapgs\n",
+            "\tendbr64\n",
+            "begin with an endbr64",
+        );
+        stubs_fail("\tiretq\n", "\tjmp\thal_syscall\n", "names it");
+        // The special stacks' arm: the two sides, and which is whose.
+        const PART: &str = "does not part";
+        stubs_fail("\tjne\t2f\n", "", PART);
+        stubs_fail("\tjne\t2f\n", "\tje\t2f\n", PART);
+        stubs_fail("\tjne\t2f\n", "\tjne\t4f\n", PART);
+        stubs_fail("\tjmp\t4f\n", "", PART);
+        stubs_fail("\tjmp\t4f\n", "\tjmp\t3f\n", PART);
+        stubs_fail("\tjmp\t4f\n", "\tje\t3f\n\tjmp\t4f\n", PART);
+        stubs_fail("alltraps_special:\n", "alltraps_special:\n\tje\t3f\n", PART);
+        stubs_fail("{TF_CS}(%rsp)", "{TF_SS}(%rsp)", PART);
+        stubs_fail(
+            "alltraps_special:\n",
+            "alltraps_special:\n\tswapgs\n",
+            "a swapgs",
+        );
+    }
+
+    /// No arm can be come into past its beginning: the three that need no label have none, and no
+    /// statement jumps to a numeric one of another function or to a place with no name.
+    #[test]
+    fn h8_amd64s_user_arms_have_one_way_in() {
+        for vector in ["{USER_TRAP}", "{USER_INTR}", "{USER_SYSCALL}"] {
+            let load = format!("\tmovl\t${vector},%esi\n");
+            for label in ["9", ".Lpast"] {
+                stubs_fail(&load, &format!("{label}:{load}"), "another way in");
+            }
+        }
+        stubs_fail("3:\tcall", "3:\n.Lours:\tcall", "another way in");
+        for (jump, why) in [
+            ("jmp\t2f", "its own function has not"),
+            ("je\t3f", "its own function has not"),
+            ("leaq\t2f(%rip),%rcx", "its own function has not"),
+            ("jmp\talltraps+7", "no plain name"),
+            ("jmp\t*%rax", "no plain name"),
+        ] {
+            let to = format!("alltraps_kern:\n\t{jump}\n");
+            stubs_fail("alltraps_kern:\n", &to, why);
+        }
+        stubs_fail("\tsysretq\n", "\tjmp\t4b\n", "its own function has not");
     }
 }
 /* </TESTS> */

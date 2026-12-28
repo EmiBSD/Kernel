@@ -1269,10 +1269,10 @@ kind = "merged"
 [[module]]
 rust = "sys/hal/arch/amd64/vector.rs"
 crate = "hal"
-lz = ["sys/arch/amd64/amd64/vector.rs"]
+lz = ["sys/arch/amd64/amd64/vector.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
 license = "none"
-notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); a trap from user mode is a panic until N10.4.11; N10.4.7: the interrupts' stubs, one for each vector, whose one way in is trap.rs's; what they decided (the level, what waits, the acknowledgement) is sys/kernel/dev/amd64/intr.rs's"
+notes = "N10.4.3: the exceptions' stubs, their kernel arm and the special stack path (vector.S beside it); N10.4.11: the ways in from a program (Xsyscall, the user arms of alltraps, of the special stacks and of the interrupts), each one call of the image's symbol, and the two ways out (sysretq, iretq with Xtrap0d's recovery), the macros both files need in asm.S; the stubs of the IPIs and of the TLB shootdown stay frozen until N10.4.15; N10.4.7: the interrupts' stubs, one for each vector, whose one way in is trap.rs's; what they decided (the level, what waits, the acknowledgement) is sys/kernel/dev/amd64/intr.rs's"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/pcb.rs"
@@ -1409,7 +1409,7 @@ rust = "sys/hal/arch/amd64/switch.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/vm_machdep.rs", "sys/arch/amd64/amd64/locore.rs"]
 status = "redesigned"
-notes = "N10.4.1: the boot thread's u-area and pcb; N10.4.3: with_curpcb over include/pcb.rs; N10.4.6: cpu_switchto, proc_trampoline, xrstor_kern, xrstor_user, fpusave and the idle waits in cpuswitch.S, cpu_fork's pcb and frames, an idle thread's restart, the tcb; the way back to user mode is N10.4.11's and stays in the frozen locore.S"
+notes = "N10.4.1: the boot thread's u-area and pcb; N10.4.3: with_curpcb over include/pcb.rs; N10.4.6: cpu_switchto, proc_trampoline, xrstor_kern, xrstor_user, fpusave and the idle waits in cpuswitch.S, cpu_fork's pcb and frames, an idle thread's restart, the tcb; N10.4.11: a new thread goes to user mode by vector.S's way out, and the segments and the state that a program is to find (load_segs, set_exec_state)"
 
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/vm_machdep.rs::cpu_fork"

@@ -21,15 +21,30 @@
 //! is assembled with.
 //!
 //! Upstream: sys/arch/amd64/amd64/vector.S @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/locore.S @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/vector.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/locore.rs@e8249449d905
 //!
 //! **The frame.** A gate masks the interrupts, and its stub builds a `Trapframe` below the words
-//! the CPU pushed, on the stack the gate says (`gdt.rs`), and calls one of two functions of
-//! `trap.rs` with it and with `%cr2`:
+//! the CPU pushed, on the stack the gate says (`gdt.rs`), and for the kernel's code calls one of
+//! two functions of `trap.rs` with it and with `%cr2`:
 //! - `kerntrap`, for an exception of the kernel's code: on its stack, with its `%gs`;
-//! - `special_trap`, for a non-maskable interrupt, a double fault, a machine check and any trap
-//!   from user mode, on a stack that no other code uses, with `%gs` made this CPU's core and the
-//!   interrupted code's `%gs` and `%cr2` put back at the end.
+//! - `special_trap`, for a non-maskable interrupt, a double fault and a machine check, on a stack that
+//!   no other code uses, with `%gs` made this CPU's core and the interrupted code's `%gs` and `%cr2`
+//!   put back at the end.
+//!
+//! **From a program** every way in is a call of the image's one symbol, `entry_user_trap`, with the
+//! frame and which way it was ([`UserVector`]); `cargo xtask entry-check` counts the calls, one in
+//! each of the four arms. A trap and an interrupt arrive on the CPU's trampoline stack and a system
+//! call on the program's own, which nothing here writes; all three go on with the kernel's `%gs` on
+//! the thread's kernel stack, whose top is the frame: the same address each time
+//! (`pcb_kstack` less a frame). The special three stay on their stacks, and leave as they came.
+//!
+//! **Out to a program** there are two ways, `sysretq` and `iretq`. Each register that a program gets
+//! is one of its frame's, and each selector a constant. Both begin with the interrupts masked, which
+//! the exit gate's token says (`hal::cpu::usertrap`), and call Rust only for what is not in the CPU
+//! yet ([`user_state`]). An `iretq` that the processor refuses goes on as a protection fault of the
+//! program (`Xtrap0d`).
 //!
 //! Each register goes back from its own place in the frame, which the function may have changed.
 //! There is no red zone (the target's), so a frame below the stack pointer is over nothing.
@@ -50,13 +65,15 @@
 //!   and a double fault or a machine check there, whose way out is the special path's, and
 //!   which is fatal unless the debugger goes on from it.
 //! - `sti` is the handler's (`trap.rs`), and so is the check that the priority level is as it was.
-//! - Not here: the traps and the interrupts from user mode (N10.4.11), with the
-//!   protection fault of the `iretq` to user mode; the one of an `xrstor` that the processor refuses
-//!   is `trap.rs`'s to send back, and `xsetbv_user` is vmm(4)'s, not ported; the
-//!   change to the kernel's `%cr3`, the prediction barrier and the protection key on the special
-//!   path (N10.7).
-//! - `CLAC` and `FENCE_NO_SAFE_SMAP` are places of the `.codepatch` table, `lfence` until
-//!   somebody patches them, as the C's are before `cpu_attach` (N10.7).
+//! - A trap's way in from a program changes the page table at the place where an interrupt's does. The
+//!   C has a second `alltraps`, in a page of its own, for the processors with Meltdown (N10.7.3).
+//! - With `DIAGNOSTIC`, a way out that finds the interrupts on or the level raised says so and puts it
+//!   right, as in the C, but does not look for an AST again: the exit gate has just looked.
+//! - Not here, each at its place in a comment: the prediction barrier and the MDS buffers (N10.7.4), and
+//!   the protection key (N10.7.2). `xsetbv_user` is vmm(4)'s, not ported.
+//! - `CLAC`, `FENCE_NO_SAFE_SMAP` and `FENCE_SWAPGS_MIS_TAKEN` are places of the `.codepatch` table,
+//!   `lfence` until somebody patches them, as the C's are before `cpu_attach` (N10.7). The changes of
+//!   `%cr3` are places too, which the boot fills with no-ops before the first program (`codepatch.rs`).
 //!
 //! ## Redesign
 //! - LZ sent the NMI and the double fault through the ordinary path. Here is the C's.
@@ -64,21 +81,40 @@
 //!   run what waited, to go on): 224 entries of 16 bytes and one way in are here, and what those
 //!   stubs do with the level, the depth, the controller and the handlers is Rust, in
 //!   `kernel::dev::amd64::intr`.
+//! - The C tests for an AST and calls `ast` in four places of the assembly. Here the loop is the
+//!   kernel's (`kernel::trap`), before the return to these stubs; and the CPU is told the thread's
+//!   segments and state by a function of Rust, where the C has a branch of assembly for each.
+//! - What `sysretq` needs of a `%rip` is tested where it is used, beside the C's `MDP_IRET`, which
+//!   says it already for every register that a program or its debugger chose.
 
 use core::arch::global_asm;
 use core::mem::offset_of;
 
-use super::include::codepatch::{CPTAG_CLAC, CPTAG_FENCE_NO_SAFE_SMAP};
-use super::include::frame::{FRAMESIZE, Intrframe, Trapframe};
+use super::include::codepatch::{
+    CPTAG_CLAC, CPTAG_FENCE_NO_SAFE_SMAP, CPTAG_FENCE_SWAPGS_MIS_TAKEN, CPTAG_MELTDOWN_NOP,
+};
+use super::include::frame::{FRAMESIZE, Intrframe, IretqFrame, Trapframe};
 use super::include::i82489var::LAPIC_SPURIOUS_VECTOR;
-use super::include::segments::{GUCODE_SEL, GUDATA_SEL, NIDT, NRSVIDT, SEL_RPL, SEL_UPL, gsel};
+use super::include::proc::{MDP_IRET, Mdproc};
+use super::include::psl::PSL_I;
+use super::include::segments::{
+    GUCODE_SEL, GUDATA_SEL, NIDT, NRSVIDT, SEL_RPL, SEL_UPL, gsel, usermode,
+};
 use super::include::specialreg::MSR_GSBASE;
 use super::include::trap::{
     T_ALIGNFLT, T_ARITHTRAP, T_BOUND, T_BPTFLT, T_CP, T_DIVIDE, T_DNA, T_DOUBLEFLT, T_FPOPFLT,
     T_MCA, T_NMI, T_OFLOW, T_PAGEFLT, T_PRIVINFLT, T_PROTFLT, T_RESERVED, T_SEGNPFLT, T_STKFLT,
     T_TRCTRAP, T_TSSFLT, T_VE, T_XMM,
 };
+use super::include::vmparam::VM_MAXUSER_ADDRESS;
 use super::trap::{kernintr, kerntrap, special_trap};
+use super::usertrap::{UserVector, exit_wrong, user_state};
+use crate::cpu::intr::IPL_NONE;
+use crate::cpu::thread::MachineSlot;
+use crate::cpu::{
+    CORE_CPL, CORE_CURPROC, CORE_INTR_RSP, CORE_KERN_CR3, CORE_KERN_RSP, CORE_PFLAGS, CORE_SCRATCH,
+    CORE_USER_CR3, CPUPF_USERSEGS, CPUPF_USERXSTATE,
+};
 
 /// The vectors after the exceptions'.
 const INTR_VECTORS: usize = NIDT - NRSVIDT;
@@ -90,8 +126,11 @@ const VEC_SPURIOUS: usize = 15;
 pub(super) const GSEL_UCODE: u16 = gsel(GUCODE_SEL, SEL_UPL);
 /// Its data and stack segment.
 pub(super) const GSEL_UDATA: u16 = gsel(GUDATA_SEL, SEL_UPL);
+/// The bits of an address in the lower half, a program's: `sysretq` faults on any other `%rip`.
+const USER_BITS: u32 = 47;
 
 global_asm!(
+    include_str!("asm.S"),
     include_str!("vector.S"),
     TF_RDI = const offset_of!(Trapframe, tf_rdi),
     TF_RSI = const offset_of!(Trapframe, tf_rsi),
@@ -111,13 +150,40 @@ global_asm!(
     TF_TRAPNO = const offset_of!(Trapframe, tf_trapno),
     TF_RBP = const offset_of!(Trapframe, tf_rbp),
     TF_RIP = const offset_of!(Trapframe, tf_rip),
+    TF_CS = const offset_of!(Trapframe, tf_cs),
     TF_RFLAGS = const offset_of!(Trapframe, tf_rflags),
     TF_RSP = const offset_of!(Trapframe, tf_rsp),
+    TF_SS = const offset_of!(Trapframe, tf_ss),
+    IRETQ_RIP = const offset_of!(IretqFrame, iretq_rip),
+    IRETQ_CS = const offset_of!(IretqFrame, iretq_cs),
+    IRETQ_RFLAGS = const offset_of!(IretqFrame, iretq_rflags),
+    IRETQ_RSP = const offset_of!(IretqFrame, iretq_rsp),
+    IRETQ_SS = const offset_of!(IretqFrame, iretq_ss),
+    CI_CURPROC = const CORE_CURPROC,
+    CI_CPL = const CORE_CPL,
+    CI_PFLAGS = const CORE_PFLAGS,
+    CI_KERN_RSP = const CORE_KERN_RSP,
+    CI_INTR_RSP = const CORE_INTR_RSP,
+    CI_SCRATCH = const CORE_SCRATCH,
+    CI_KERN_CR3 = const CORE_KERN_CR3,
+    CI_USER_CR3 = const CORE_USER_CR3,
+    P_MD_FLAGS = const offset_of!(MachineSlot, md) + offset_of!(Mdproc, md_flags),
+    MDP_IRET = const MDP_IRET,
+    CPUPF_USERSEGS = const CPUPF_USERSEGS,
+    CPUPF_USERXSTATE = const CPUPF_USERXSTATE,
+    PSL_I = const PSL_I,
+    IPL_NONE = const IPL_NONE,
+    DIAGNOSTIC = const cfg!(feature = "diagnostic") as u32,
+    USER_BITS = const USER_BITS,
+    GSEL_UCODE = const GSEL_UCODE,
+    GSEL_UDATA = const GSEL_UDATA,
     FRAMESIZE = const FRAMESIZE,
     SEL_RPL = const SEL_RPL,
     MSR_GSBASE = const MSR_GSBASE,
     CPTAG_CLAC = const CPTAG_CLAC,
     CPTAG_FENCE_NO_SAFE_SMAP = const CPTAG_FENCE_NO_SAFE_SMAP,
+    CPTAG_FENCE_SWAPGS_MIS_TAKEN = const CPTAG_FENCE_SWAPGS_MIS_TAKEN,
+    CPTAG_MELTDOWN_NOP = const CPTAG_MELTDOWN_NOP,
     T_PRIVINFLT = const T_PRIVINFLT,
     T_BPTFLT = const T_BPTFLT,
     T_ARITHTRAP = const T_ARITHTRAP,
@@ -145,6 +211,14 @@ global_asm!(
     INTR_VECTORS = const INTR_VECTORS,
     INTR_STUB = const INTR_STUB,
     KERNINTR = sym kernintr,
+    USER_SYSCALL = const UserVector::Syscall as u64,
+    USER_TRAP = const UserVector::Trap as u64,
+    USER_INTR = const UserVector::Intr as u64,
+    USER_NMI = const UserVector::Nmi as u64,
+    USER_DOUBLE_FAULT = const UserVector::DoubleFault as u64,
+    USER_MACHINE_CHECK = const UserVector::MachineCheck as u64,
+    USER_STATE = sym user_state,
+    EXIT_WRONG = sym exit_wrong,
     options(att_syntax)
 );
 
@@ -152,12 +226,20 @@ global_asm!(
 // 8-byte aligned (`.balign`), each the address of a stub, that the linker writes and nobody
 // changes. Any word is a `u64`, so the static is what it says and a safe read of it is sound.
 // `hal_intr_stubs` is the interrupts' entries: `INTR_VECTORS` of `INTR_STUB` bytes in the kernel's
-// text, which is mapped to be read and never written; any byte is a `u8`.
+// text, which is mapped to be read and never written; any byte is a `u8`. `hal_syscall` is declared
+// for its address and never called: the processor alone goes there.
 unsafe extern "C" {
     /// `Xexceptions[]`: the entry point of each exception's vector.
     safe static hal_exceptions: [u64; NRSVIDT];
     /// The entries of the vectors from 32 on.
     safe static hal_intr_stubs: [[u8; INTR_STUB]; INTR_VECTORS];
+    /// `Xsyscall`: where the `syscall` instruction goes.
+    fn hal_syscall();
+}
+
+/// `Xsyscall`, for the register that has it.
+pub(super) fn syscall_entry() -> u64 {
+    hal_syscall as *const () as u64
 }
 
 /// The address that the gate of interrupt `vec` names: the entry of its own, or the spurious
@@ -189,5 +271,11 @@ const _: () = {
     assert!(size_of::<Intrframe>() == FRAMESIZE);
     assert!(offset_of!(Intrframe, if_ppl) == offset_of!(Trapframe, tf_trapno));
     assert!(offset_of!(Intrframe, if_rip) == offset_of!(Trapframe, tf_rip));
+    // `TRAP_ENTRY_USER` copies the seven words that an entry left: the trap's number, the error
+    // code and the CPU's five, in the order of the hardware.
+    assert!(size_of::<IretqFrame>() == 5 * 8);
+    // A program's addresses are all in the lower half, and both its segments ask for ring 3.
+    assert!(VM_MAXUSER_ADDRESS < 1 << USER_BITS);
+    assert!(usermode(GSEL_UCODE as u64) && usermode(GSEL_UDATA as u64));
 };
 /* </CODE> */

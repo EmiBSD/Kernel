@@ -174,27 +174,6 @@
 	shrq	$32,%rdx
 .endm
 
-/*
- * RET_STACK_REFILL_WITH_RCX: sixteen returns that are safe to speculate through, in the place of
- * whatever the code before left in the CPU's return stack.
- */
-.macro	RSB_REFILL
-	movq	$8,%rcx
-	.p2align 4, 0x90
-83:	call	85f
-84:	pause
-	lfence
-	call	84b
-	.p2align 4, 0xcc
-85:	call	87f
-86:	pause
-	lfence
-	call	86b
-	.p2align 4, 0xcc
-87:	loop	83b
-	addq	$(16*8),%rsp
-.endm
-
 	.text
 
 /*
@@ -361,8 +340,9 @@ hal_clear_segs:
 
 /*
  * Where a new thread starts, by the switch's ret: %r12 and %r13 are its start's two words, the
- * scheduler's lock is held and the stack is the frame's end, on a 16-byte boundary. What comes
- * back is a thread that goes to user mode.
+ * scheduler's lock is held and the stack is the thread's trap frame, on a 16-byte boundary. What
+ * comes back is a thread that goes to user mode, with the exit gate's token: it leaves as from a
+ * system call.
  */
 	.globl	hal_proc_trampoline
 	.type	hal_proc_trampoline,@function
@@ -371,8 +351,7 @@ hal_proc_trampoline:
 	movq	%r12,%rdi
 	movq	%r13,%rsi
 	call	{TRAMPOLINE_RUN}
-	call	{USER_FIRST_RETURN}
-	ud2
+	jmp	hal_syscall_return
 	.size	hal_proc_trampoline, . - hal_proc_trampoline
 
 /*
@@ -474,3 +453,5 @@ hal_idle_mwait:
 1:	ret
 	lfence
 	.size	hal_idle_mwait, . - hal_idle_mwait
+
+	.purgem	RSB_REFILL

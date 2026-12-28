@@ -203,6 +203,7 @@ use super::include::segments::{GCODE_SEL, GUDATA_SEL, SEL_KPL, SEL_UPL, gsel};
 use super::include::specialreg::*;
 use super::include::tcb::tcb_invalid;
 use super::switch::clear_segs;
+use super::vector::syscall_entry;
 use crate::assert::hal_panic;
 use crate::cpu::CpuCore;
 use crate::cpu::intr::x2apic_may_write;
@@ -323,6 +324,8 @@ enum Put {
     GsBase(&'static CpuCore),
     /// The selectors that `syscall` and `sysret` load.
     Star,
+    /// Where `syscall` goes: `vector.S`'s entry, no other.
+    Lstar,
     /// No `syscall` from compatibility mode: address 0, which no program can reach the kernel by.
     NoCstar,
     /// The flags that `syscall` clears.
@@ -373,6 +376,7 @@ impl Put {
                 u64::from(gsel(GCODE_SEL, SEL_KPL)) << 32
                     | u64::from(gsel(GUDATA_SEL - 1, SEL_UPL)) << 48,
             ),
+            Self::Lstar => (MSR_LSTAR, syscall_entry()),
             Self::NoCstar => (MSR_CSTAR, 0),
             Self::Sfmask => (MSR_SFMASK, PSL_NT | PSL_T | PSL_I | PSL_C | PSL_D | PSL_AC),
             Self::FsBase(base) => (MSR_FSBASE, base.0 as u64),
@@ -456,6 +460,7 @@ pub fn cpu_init_msrs() {
     clear_segs();
     for put in [
         Put::Star,
+        Put::Lstar,
         Put::NoCstar,
         Put::Sfmask,
         Put::FsBase(UserBase(0)),
