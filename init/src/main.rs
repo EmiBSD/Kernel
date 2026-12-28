@@ -985,6 +985,10 @@ extern "C" fn init_main(sp: *const usize) -> ! {
     } else {
         status = 5;
     }
+    #[cfg(target_arch = "x86_64")]
+    if !signal_frames() {
+        status = 24;
+    }
     if identity() {
         if write(1, b"init: EmiBSD 8.0\n").is_err() {
             status = 1;
@@ -1105,6 +1109,22 @@ fn door() -> bool {
     ok &= traps && write(1, b"init: traps ok\n").is_ok();
     let ports = amd64::ports();
     ok & (ports && write(1, b"init: i/o ports ok\n").is_ok())
+}
+
+/// The signals of amd64, a line for each part of them that is as it should.
+#[cfg(target_arch = "x86_64")]
+fn signal_frames() -> bool {
+    use amd64::signals;
+
+    let mut ok = signals::frames() && write(1, b"init: signal frames ok\n").is_ok();
+    ok &= signals::faults() && write(1, b"init: signals of traps ok\n").is_ok();
+    ok &= signals::calls() && write(1, b"init: interrupted calls ok\n").is_ok();
+    ok &= signals::broken_frames() && write(1, b"init: broken signal frames ok\n").is_ok();
+    if let Some(header) = signals::state_header() {
+        ok &= header && write(1, b"init: extended state's header ok\n").is_ok();
+    }
+    ok &= signals::as_before();
+    ok & (signals::core_file() && write(1, b"init: core file ok\n").is_ok())
 }
 
 /// The kernel's copies from and to a program (copy(9)), each by a system call that makes it with the

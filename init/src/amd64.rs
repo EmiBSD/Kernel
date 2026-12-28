@@ -16,11 +16,13 @@
 
 //! amd64's half of [`init`](crate): the entry point, the system call instruction, and what a program
 //! sees of the kernel's door on this machine: [`registers`], [`floating_point`], [`traps`] and
-//! [`ports`].
+//! [`ports`]; and, in [`signals`], what it sees of its signals.
 //!
 //! The assembly has one routine to a thing that a program does (a system call, a page not there yet,
 //! a loop that the clock interrupts, an instruction that is refused) and two that go round it with
 //! every register at a known value ([`Regs`], [`Fx`]) and bring back what it left in them.
+
+pub mod signals;
 
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -35,12 +37,8 @@ use crate::{
 const SYS_MPROTECT: usize = 74;
 /// `SYS_sysarch`.
 const SYS_SYSARCH: usize = 165;
-/// `SYS_setrlimit`.
-const SYS_SETRLIMIT: usize = 195;
 /// `AMD64_IOPL` (`<machine/sysarch.h>`).
 const AMD64_IOPL: usize = 2;
-/// `RLIMIT_CORE`.
-const RLIMIT_CORE: usize = 4;
 /// `PROT_READ | PROT_EXEC`.
 const PROT_READ_EXEC: usize = 5;
 /// `SIGILL`, `SIGTRAP`, `SIGFPE`, `SIGSEGV`.
@@ -67,6 +65,7 @@ type Regs = [u64; 16];
 /// the flags.
 const RAX: usize = 0;
 const RCX: usize = 2;
+const RDX: usize = 3;
 const RSI: usize = 4;
 const RDI: usize = 5;
 const R11: usize = 10;
@@ -152,6 +151,10 @@ global_asm!(
 // reads it. `init_unpinned`: getpid(2) from an instruction that the table does not name.
 global_asm!(
     ".text",
+    // What signals.rs calls too, which the compiler may put in an object of its own.
+    ".globl init_syscall, init_round, init_fx_round, init_spin, init_sleep, init_divide",
+    ".globl init_x87_divide, init_int3, init_step, init_ud2, init_hlt, init_int80, init_in",
+    ".globl init_read, init_write, init_jump, init_push_on",
     "init_syscall:",
     "syscall",
     "ret",
@@ -406,8 +409,10 @@ global_asm!(
 // to this program is what its arguments say (a block read, a block written) and, for the rest, the
 // kernel's doing: a system call writes where its arguments point, as in every safe function here
 // that makes one, and those that a child calls end it or return with nothing of Rust's changed.
-// `init_syscall6`, `init_round`, `init_fx_round` and `init_leaves_x87` keep the registers that a
-// function must keep, and the direction flag clear.
+// `init_syscall6`, `init_round`, `init_fx_round`, `init_leaves_x87`, `init_has_xsave` and
+// `init_ymm_round` keep the registers that a function must keep, and the direction flag clear; the
+// vectors that the last changes, and `init_ymm_clear`, are nobody's here: this program is compiled
+// without them.
 unsafe extern "C" {
     safe fn init_syscall(arg: usize);
     safe fn init_syscall6(number: usize, args: &[usize; 6], carry: &mut u8) -> usize;
@@ -432,6 +437,13 @@ unsafe extern "C" {
     safe fn init_jump(to: usize);
     safe fn init_push_on(sp: usize);
     safe fn init_syscall_on(sp: usize);
+    // `signals.rs`'s, but `init_handler`, which only the kernel calls.
+    safe fn init_handler(sig: usize);
+    safe fn init_kill(arg: usize);
+    safe fn init_sse_divide(arg: usize);
+    safe fn init_has_xsave() -> u32;
+    safe fn init_ymm_round(event: extern "C" fn(usize)) -> u32;
+    safe fn init_ymm_clear(arg: usize);
 }
 
 /// A six-argument system call: `%rax` and whether the carry was set.
@@ -670,15 +682,11 @@ fn wait(pid: usize) -> u64 {
     }
 }
 
-/// `f(arg)` in a child, and what [`wait`] says of its end. It leaves no core: its signal is what is
-/// asked of it.
+/// `f(arg)` in a child, and what [`wait`] says of its end. It leaves no core, since nothing is written
+/// to the root: the kernel looks for a place and goes on.
 fn child(f: extern "C" fn(usize), arg: usize) -> u64 {
     match syscall3(SYS_FORK, 0, 0, 0) {
         (0, false) => {
-            let none = [0u64; 2];
-            if syscall3(SYS_SETRLIMIT, RLIMIT_CORE, none.as_ptr() as usize, 0) != (0, false) {
-                exit(98)
-            }
             f(arg);
             exit(0)
         }
