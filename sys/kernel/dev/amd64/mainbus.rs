@@ -54,14 +54,14 @@
 //! LZ: sys/arch/amd64/amd64/mainbus.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Of the children, bios0 attaches. The others are each a visible gap where the C has it, which
-//!   names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), the boot CPU, when ACPI
-//!   has not attached it (N10.4.5), PCI, by ACPI's list or from bus 0 (N10.4.9), isa0 (N10.4.13);
-//!   `replacemds` and `codepatch_disable` are N10.7's.
+//! - Of the children, bios0 and the boot CPU attach. The others are each a visible gap where the C
+//!   has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), PCI, by
+//!   ACPI's list or from bus 0 (N10.4.9), isa0 (N10.4.13); `replacemds` and `codepatch_disable` are
+//!   N10.7's.
 //! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
 //!   one line says it.
 //! - `mp_busses`, `mp_intrs` and the rest of the MP configuration, which acpi(4) and mpbios(4) fill
-//!   for the interrupt controllers, are N10.4.5's and N10.4.7's.
+//!   for the interrupt controllers, are N10.4.7's.
 //!
 //! ## Redesign
 //! - A [`Driver`] at the tree's [`Root`], as arm64's.
@@ -70,6 +70,7 @@
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf, unported};
+use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present};
 use crate::dev::autoconf::config_found;
 use crate::dev::device::{
     Aux, Bus, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UNCONF,
@@ -80,6 +81,8 @@ use crate::dev::device::{
 pub enum MainbusArgs {
     /// `mba_bios`: the firmware.
     Bios,
+    /// `mba_caa`: a processor.
+    Cpu(CpuArgs),
 }
 
 impl MainbusArgs {
@@ -87,6 +90,7 @@ impl MainbusArgs {
     fn busname(&self) -> &'static [u8] {
         match self {
             Self::Bios => b"bios",
+            Self::Cpu(_) => b"cpu",
         }
     }
 }
@@ -135,7 +139,7 @@ fn mainbus_attach(dev: &DevRef) {
     let _ = unported!("amd64 gap N10.6.2: efifb_cnremap");
     found(dev, &MainbusArgs::Bios);
     let _ = unported!("amd64 gap N10.6.13: ipmi0 at mainbus0");
-    cpu_attach_primary();
+    cpu_attach_primary(dev);
     // All CPUs are attached, handle MDS
     let _ = unported!("amd64 gap N10.7: replacemds");
     let _ = unported!("setperf_setup, mp_setperf_init and pvbus0 at mainbus0");
@@ -153,8 +157,20 @@ fn found(dev: &DevRef, args: &MainbusArgs) {
 }
 
 /// The boot CPU, unless acpi0 has attached it (`CPUF_PRESENT`).
-fn cpu_attach_primary() {
-    kpanic(format_args!("amd64 gap N10.4.5: cpu0 at mainbus0"))
+fn cpu_attach_primary(dev: &DevRef) {
+    if !primary_is_present() {
+        let args = CpuArgs {
+            role: Role::Single,
+            apicid: 0,
+        };
+        attach_cpu(dev, args);
+    }
+}
+
+/// `config_found(mainbus, &caa, mainbus_print)`: a processor that a table of the firmware lists, at
+/// `mainbus`; and the one of a machine without any.
+pub fn attach_cpu(mainbus: &DevRef, args: CpuArgs) {
+    found(mainbus, &MainbusArgs::Cpu(args));
 }
 
 /// The PCI busses that ACPI lists, or else bus 0.

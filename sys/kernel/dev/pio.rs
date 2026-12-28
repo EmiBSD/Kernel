@@ -32,8 +32,11 @@
 //! ## Deviations
 //! - A range of no port is refused (`EINVAL`): the C's extent would be asked for a region that
 //!   ends before it starts.
-//! - `iomem_ex`, the extent of what is mapped of the memory, arrives with the mappings, N10.4.5.
+//! - `iomem_ex`, the extent of the physical addresses, is here beside the ports', as in the C, and has
+//!   the machine's memory ([`cpu_init_extents`]). A device's mapping, `km::map_device`, does not take
+//!   its range of it yet: the bus that gives the ranges, PCI, is N10.4.9's.
 
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use hal::dev::mmio::RegBlock;
 use hal::dev::pio::{PORT_SPACE_SIZE, PortIo, PortSpace};
@@ -54,17 +57,23 @@ struct Ports {
     space: PortSpace,
     /// `ioport_ex`: the ranges that are mapped.
     ex: &'static Extent,
+    /// `iomem_ex`: the physical addresses that are something's.
+    iomem: &'static Extent,
 }
 
 /// The machine's ports, once the boot took them.
 static PORTS: OnceStatic<Ports> = OnceStatic::new();
 /// `ioport_ex_storage[]`: the descriptors of 16 ranges.
 static IOPORT_EX_STORAGE: ExtentFixed<16> = ExtentFixed::new();
+/// `iomem_ex_storage[]`: the same, of the physical addresses.
+static IOMEM_EX_STORAGE: ExtentFixed<16> = ExtentFixed::new();
+/// The last address that `iomem_ex` has.
+const IOMEM_END: u64 = 0xffff_ffff_ffff;
 /// `ioport_malloc_safe`: whether the extent may take memory for its descriptors.
 static IOPORT_MALLOC_SAFE: AtomicBool = AtomicBool::new(false);
 
 /// Takes `hal`'s one [`PortSpace`] for this module: the boot of a machine with ports calls it
-/// before anything maps one (the ports' half of `x86_bus_space_init`), the host tests' doubles in
+/// before anything maps one (`x86_bus_space_init`), the host tests' doubles in
 /// `testutil::install`; another call keeps what is held. `panic(9)` when the space is gone and was
 /// not stored here.
 pub fn port_space_take() {
@@ -73,16 +82,14 @@ pub fn port_space_take() {
     }
     match PortSpace::take() {
         Some(space) => {
-            let Some(ex) = IOPORT_EX_STORAGE.create(
-                b"ioport",
-                0,
-                PORT_SPACE_SIZE as u64 - 1,
-                M_DEVBUF,
-                EX_NOCOALESCE | EX_NOWAIT,
-            ) else {
+            let flags = EX_NOCOALESCE | EX_NOWAIT;
+            let last = PORT_SPACE_SIZE as u64 - 1;
+            let ex = IOPORT_EX_STORAGE.create(b"ioport", 0, last, M_DEVBUF, flags);
+            let iomem = IOMEM_EX_STORAGE.create(b"iomem", 0, IOMEM_END, M_DEVBUF, flags);
+            let (Some(ex), Some(iomem)) = (ex, iomem) else {
                 kpanic(format_args!("port_space_take: no extent"));
             };
-            let _ = PORTS.set(Ports { space, ex });
+            let _ = PORTS.set(Ports { space, ex, iomem });
         }
         None => kpanic(format_args!(
             "port_space_take: the port space was taken by another"
@@ -134,6 +141,26 @@ fn ex_flags() -> i32 {
     }
 }
 
+/// `cpu_init_extents()`: the memory, whose clusters are `clusters`, is no device's: its addresses are
+/// taken from `iomem_ex`. The boot calls it once.
+pub fn cpu_init_extents(clusters: impl Iterator<Item = Range<u64>>) {
+    for r in clusters {
+        let size = r.end.saturating_sub(r.start);
+        if ports()
+            .iomem
+            .alloc_region(r.start, size, EX_NOWAIT)
+            .is_err()
+        {
+            // XXX What should we do?
+            printf(format_args!(
+                "WARNING: CAN'T ALLOCATE RAM ({:x}-{:x}) FROM IOMEM EXTENT MAP!\n",
+                r.start,
+                r.end.wrapping_sub(1)
+            ));
+        }
+    }
+}
+
 /// `bus_space_map(X86_BUS_SPACE_IO, base, size, 0, &h)`: the `size` ports from `base` as `R`'s
 /// registers. `EINVAL` when they go past the last port, are fewer than `R::SIZE` or none;
 /// `EAGAIN` when one of them is mapped already; `ENOMEM` when the extent has no room. `panic(9)`
@@ -169,6 +196,7 @@ pub fn unmap<R: RegBlock>(io: PortIo<R>) {
 pub fn pio_test_reset() {
     if let Some(ports) = PORTS.get() {
         ports.ex.test_clear();
+        ports.iomem.test_clear();
     }
 }
 /* </CODE> */
@@ -217,6 +245,27 @@ mod tests {
         assert!(matches!(map::<Untyped>(0x1000, 8), Err(Errno::ENOMEM)));
         held.drain(..1).for_each(unmap);
         assert!(map::<Untyped>(0x1000, 8).is_ok());
+    }
+
+    #[test]
+    fn the_machine_s_memory_is_no_device_s() {
+        let _g = fresh();
+        let iomem = ports().iomem;
+        cpu_init_extents([0x2_3000..0xa_0000, 0x10_0000..0x1_0000_0000].into_iter());
+        for (start, size, free) in [
+            (0x2_2000, 0x1000, true),
+            (0x9_f000, 0x1000, false),
+            (0xb_8000, 0x1000, true),
+            (0xffff_f000, 0x2000, false),
+            (0x1_0000_0000, 0x1000, true),
+            (IOMEM_END - 0xfff, 0x1000, true),
+        ] {
+            let got = iomem.alloc_region(start, size, EX_NOWAIT);
+            assert_eq!(got.is_ok(), free, "{start:#x}");
+        }
+        // What is taken already is said, and stays.
+        cpu_init_extents(core::iter::once(0x2_3000..0x2_4000));
+        assert!(iomem.alloc_region(0x2_3000, 1, EX_NOWAIT).is_err());
     }
 
     #[test]

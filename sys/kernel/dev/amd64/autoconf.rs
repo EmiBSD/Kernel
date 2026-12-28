@@ -77,6 +77,7 @@ use hal::cpu::intr::{IPL_NONE, spllower};
 use crate::assert::kpanic;
 use crate::base::prf::unported;
 use crate::base::reboot::COLD;
+use crate::dev::amd64::cpu::rdrand_start;
 use crate::dev::autoconf::config_rootfound;
 use crate::dev::device::Aux;
 
@@ -101,7 +102,7 @@ pub fn cpu_configure() {
     spllower(IPL_NONE);
     COLD.store(false, Ordering::Relaxed);
 
-    let _ = unported!("amd64 gap N10.4.5: rdrand");
+    rdrand_start();
     let _ = unported!("viac3_rnd, viac3_crypto_setup, pclmul_setup and aesni_setup");
 }
 

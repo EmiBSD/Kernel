@@ -26,6 +26,7 @@
 //!   last one is here.
 
 use crate::dev::amd64::bios::BIOS;
+use crate::dev::amd64::cpu::CPU;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, Ioconf};
 use crate::dev::disk::Nam2blk;
@@ -34,10 +35,12 @@ use crate::dev::disk::Nam2blk;
 const PV_MAINBUS: &[i16] = &[0];
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 2] = [
+static CFDATA: [Cfdata; 3] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
-    // 1: bios0 at mainbus0
+    // 1: cpu0 at mainbus?
+    Cfdata::new(&CPU, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
+    // 2: bios0 at mainbus0
     Cfdata::new(&BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
 ];
 

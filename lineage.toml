@@ -41152,7 +41152,7 @@ kind = "split"
 [[extra]]
 rust = "sys/kernel/dev/pio.rs"
 crate = "kernel"
-reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; N10.4.1: the C's extent of the ports (ioport_ex, amd64/bus_space.c) beside it: a range is one mapping's until pio::unmap"
+reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; N10.4.1: the C's extent of the ports (ioport_ex, amd64/bus_space.c) beside it: a range is one mapping's until pio::unmap; N10.4.5: iomem_ex beside it, with the machine's memory (cpu_init_extents), and the i8254's ports for clock.rs"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"
@@ -52647,7 +52647,7 @@ rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
@@ -52918,7 +52918,7 @@ rust = "sys/kernel/dev/amd64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/autoconf.rs"]
 status = "redesigned"
-notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it"
+notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/bios.rs"
@@ -53001,7 +53001,7 @@ rust = "sys/kernel/dev/amd64/cpu.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
+notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest; N10.4.5: cpu(4) at mainbus for the boot processor: cpu_attach, identifycpu's line and record, cpu_fix_msrs, cpu_init's part that is no protection, rdrand into the pool, CPU_IS_RUNNING, ci_smt_id, ci_cputype"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/i82489reg.rs"
@@ -53013,7 +53013,7 @@ notes = "N10.4.5: the local APIC's registers as typed offsets of its page (Reg<L
 [[module]]
 rust = "sys/kernel/dev/amd64/identcpu.rs"
 crate = "kernel"
-lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
+lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs", "sys/arch/amd64/amd64/cpu.rs"]
 status = "redesigned"
 license = "BSD-4"
 notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C"
@@ -53041,7 +53041,7 @@ notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/lapic.rs"
@@ -53055,7 +53055,7 @@ rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"

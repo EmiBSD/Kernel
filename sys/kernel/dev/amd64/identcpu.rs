@@ -51,69 +51,6 @@
  */
 
 /*-
- * Copyright (c) 2000 The NetBSD Foundation, Inc.
- * All rights reserved.
- *
- * This code is derived from software contributed to The NetBSD Foundation
- * by RedBack Networks Inc.
- *
- * Author: Bill Sommerfeld
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.
- */
-
-/*
- * Copyright (c) 1999 Stefan Grefen
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. All advertising materials mentioning features or use of this software
- *    must display the following acknowledgement:
- *      This product includes software developed by the NetBSD
- *      Foundation, Inc. and its contributors.
- * 4. Neither the name of The NetBSD Foundation nor the names of its
- *    contributors may be used to endorse or promote products derived
- *    from this software without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND ANY
- * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR AND CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- * SUCH DAMAGE.
- */
-
-/*-
  * Copyright (c) 1996, 1997, 1998, 2000 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -210,6 +147,69 @@
  *
  *	@(#)cpu.h	5.4 (Berkeley) 5/9/91
  */
+
+/*-
+ * Copyright (c) 2000 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * This code is derived from software contributed to The NetBSD Foundation
+ * by RedBack Networks Inc.
+ *
+ * Author: Bill Sommerfeld
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * Copyright (c) 1999 Stefan Grefen
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *      This product includes software developed by the NetBSD
+ *      Foundation, Inc. and its contributors.
+ * 4. Neither the name of The NetBSD Foundation nor the names of its
+ *    contributors may be used to endorse or promote products derived
+ *    from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* </LICENSES> */
 
 /* <CODE> */
@@ -219,9 +219,11 @@
 //! Upstream: sys/arch/amd64/amd64/identcpu.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
 //! Upstream: sys/arch/amd64/include/cpu.h @ 3ce1f3f79392
+//! Upstream: sys/arch/amd64/amd64/cpu.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/identcpu.rs@e8249449d905
 //! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
 //! LZ: sys/arch/amd64/include/cpu.rs@e8249449d905
+//! LZ: sys/arch/amd64/amd64/cpu.rs@e8249449d905
 //!
 //! ## Redesign
 //! - The C's `identifycpu` asks, decides, prints and stores in the CPU's record by turns. Here what
@@ -231,6 +233,9 @@
 //!   which the C's `locore0.S` stores one by one, are [`BootCpu`], read once.
 //! - The frequency's count is [`Processor::cycles`]: a tenth of a second by the counter asked for.
 //!   `cpu_freq_ctr`'s own conditions are [`counts_cycles`]'s.
+//! - What `cpu.c` does to a processor by who it is, its registers' fixes and `mwait`'s sizes, is
+//!   decided here ([`msr_fixes`], [`cpu_init_mwait`]) and done by `cpu.rs`, which only that machine
+//!   compiles.
 //!
 //! ## Deviations
 //! - The boot processor's half. What an application processor prints, its differences from the one
@@ -240,6 +245,8 @@
 //!   vmm(4); the ones that are still to come are said there.
 //! - The line `MELTDOWN` says that the kernel keeps its page tables apart from the program's
 //!   (N10.7.3), so it is not printed until it does.
+//! - Whether the kernel is a guest with encrypted memory (SEV) is not asked: the start does not run
+//!   as one (`hal`'s `start.rs`), and the line that says so is not here.
 //! - A processor's topology with fewer logical processors than cores has no bits for its threads
 //!   (OPENBSD_BUGS 1547).
 
@@ -793,6 +800,108 @@ fn cpu_topology(
     )?;
     Ok(place)
 }
+
+/// What `cpu_fix_msrs` turns on or off in a processor's registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    /// The fast string instructions on, where the firmware left them off.
+    FastStrings,
+    /// Silicon debug off, and locked.
+    SiliconDebug,
+    /// `amd64_errata()`: the table of AMD's errata by revision.
+    Errata,
+    /// `lfence` waits for the instructions before it ("Mitigation G-2" of AMD's paper).
+    SerializeLfence,
+    /// Zen 2's: Zenbleed, and the operation cache's corruption.
+    Zen2,
+    /// Zen's floating point divider keeps no state (AMD-SB-7053).
+    Divider,
+}
+
+/// The ones that the processor `id`, whose first answers are `boot`, is to have, in the C's order.
+/// A hypervisor's guest leaves AMD's to it.
+pub fn msr_fixes(id: &Identity, boot: &BootCpu) -> impl Iterator<Item = Fix> {
+    let (family, model) = (id.family, id.model);
+    let (intel, amd) = (id.vendor == Vendor::Intel, id.vendor == Vendor::Amd);
+    let bare_amd = amd && !boot.is_guest();
+    [
+        (
+            Fix::FastStrings,
+            intel && (family > 6 || family == 6 && model >= 0xd),
+        ),
+        (Fix::SiliconDebug, intel && boot.ecx & CPUIDECX_SDBG != 0),
+        (Fix::Errata, amd),
+        // Every family from 10h on has the register, but 11h, whose `lfence` always waits.
+        (
+            Fix::SerializeLfence,
+            bare_amd && family >= 0x10 && family != 0x11,
+        ),
+        (Fix::Zen2, bare_amd && family == 0x17 && model >= 0x31),
+        (Fix::Divider, bare_amd && family == 0x17 && model <= 0x2f),
+    ]
+    .into_iter()
+    .filter_map(|(fix, wanted)| wanted.then_some(fix))
+}
+
+/// How `monitor` and `mwait` do here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mwait {
+    /// `cpu_mwait_size`: the bytes that `monitor` watches; 0 when what the processor says of it
+    /// cannot be.
+    pub size: u32,
+    /// `cpu_mwait_states`: how many sub-states each C-state has, four bits each.
+    pub states: u32,
+}
+
+/// `cpu_init_mwait(sc, ci)`: what processor `name` says of `mwait`, printed; `None`, and nothing
+/// printed, for one that has it not.
+pub fn cpu_init_mwait(
+    w: &mut dyn Write,
+    name: &str,
+    cpu: &dyn Processor,
+    id: &Identity,
+    boot: &BootCpu,
+) -> Result<Option<Mwait>, fmt::Error> {
+    if boot.ecx & CPUIDECX_MWAIT == 0 || id.level < 0x5 {
+        return Ok(None);
+    }
+    // get the monitor granularity
+    let five = cpu.cpuid(0x5, 0);
+    let (smallest, largest, extensions) = (five.eax & 0xffff, five.ebx & 0xffff, five.ecx);
+    let mut states = five.edx;
+    // mask out states C6/C7 in 31:24 for CHT45 errata
+    if id.vendor == Vendor::Intel && id.family == 0x06 && id.model == 0x4c {
+        states &= 0x00ff_ffff;
+    }
+
+    write!(w, "{name}: mwait min={smallest}, max={largest}")?;
+    if extensions & 0x1 != 0 {
+        if states > 0 {
+            write!(w, ", C-substates={}", states & 0xf)?;
+            let mut rest = states >> 4;
+            while rest > 0 {
+                write!(w, ".{}", rest & 0xf)?;
+                rest >>= 4;
+            }
+        }
+        if extensions & 0x2 != 0 {
+            w.write_str(", IBE")?;
+        }
+    } else {
+        // substates not supported, forge the default: just C1
+        states = 1 << 4;
+    }
+
+    // paranoia: check the values
+    let size = if smallest < 4 || largest < smallest || largest % 4 != 0 {
+        w.write_str(" (bogus)")?;
+        0
+    } else {
+        largest
+    };
+    w.write_str("\n")?;
+    Ok(Some(Mwait { size, states }))
+}
 /* </CODE> */
 
 /* <TESTS> */
@@ -1092,6 +1201,113 @@ pub(crate) mod tests {
             let (p, text) = place(&cpu, vendor, level, pnfeatset);
             assert_eq!((p.smt, p.core, p.package), (0, 3, 0));
             assert_eq!((p.cputype, text.as_str()), (CPUTYP_P, ""));
+        }
+    }
+
+    /// A processor of `maker`, `family` and `model`, whose leaf 1 has `ecx`.
+    fn of(maker: &[u8; 12], family: u32, model: u32, ecx: u32) -> Fake {
+        let mut f = Fake::default();
+        f.maker(0x16, maker);
+        let (low, high) = if family > 0xf {
+            (0xf, family - 0xf)
+        } else {
+            (family, 0)
+        };
+        let sig = high << 20 | (model >> 4) << 16 | low << 8 | (model & 0xf) << 4;
+        f.leaf(1, 0, [sig, 0, ecx, 0]);
+        f
+    }
+
+    #[test]
+    fn the_registers_to_fix_are_by_family_and_model() {
+        const HV: u32 = 0x8000_0000;
+        const SDBG: u32 = CPUIDECX_SDBG;
+        let (intel, amd) = (b"GenuineIntel", b"AuthenticAMD");
+        for (maker, family, model, ecx, want) in [
+            (intel, 6, 0xc, 0, &[][..]),
+            (intel, 6, 0xd, 0, &[Fix::FastStrings]),
+            (intel, 6, 0x9e, SDBG, &[Fix::FastStrings, Fix::SiliconDebug]),
+            (intel, 0xf, 0x3, 0, &[Fix::FastStrings]),
+            (amd, 0xf, 0x6b, 0, &[Fix::Errata]),
+            (amd, 0x10, 0x4, SDBG, &[Fix::Errata, Fix::SerializeLfence]),
+            (amd, 0x11, 0x3, 0, &[Fix::Errata]),
+            (
+                amd,
+                0x17,
+                0x2f,
+                0,
+                &[Fix::Errata, Fix::SerializeLfence, Fix::Divider],
+            ),
+            (amd, 0x17, 0x30, 0, &[Fix::Errata, Fix::SerializeLfence]),
+            (
+                amd,
+                0x17,
+                0x31,
+                0,
+                &[Fix::Errata, Fix::SerializeLfence, Fix::Zen2],
+            ),
+            (amd, 0x17, 0x31, HV, &[Fix::Errata]),
+            (amd, 0x19, 0x21, 0, &[Fix::Errata, Fix::SerializeLfence]),
+            (b"CentaurHauls", 6, 0xf, SDBG, &[]),
+        ] {
+            let f = of(maker, family, model, ecx);
+            let id = f.identify().1.unwrap();
+            assert_eq!((id.family, id.model), (family, model));
+            let got: Vec<_> = msr_fixes(&id, &BootCpu::read(&f)).collect();
+            assert_eq!(got, want, "{family:x}-{model:x} {ecx:x}");
+        }
+    }
+
+    #[test]
+    fn mwait_is_said_and_checked() {
+        let said = |model, ecx, five| {
+            let mut f = of(b"GenuineIntel", 6, model, ecx);
+            f.leaf(5, 0, five);
+            let id = f.identify().1.unwrap();
+            let mut s = String::new();
+            let got = cpu_init_mwait(&mut s, "cpu0", &f, &id, &BootCpu::read(&f)).unwrap();
+            (s, got.map(|m| (m.size, m.states)))
+        };
+        let has = CPUIDECX_MWAIT;
+        for (model, ecx, five, line, want) in [
+            (0x9e, 0, [64, 64, 3, 0x20], "", None),
+            (
+                0x9e,
+                has,
+                [64, 64, 3, 0x1114_2120],
+                "cpu0: mwait min=64, max=64, C-substates=0.2.1.2.4.1.1.1, IBE\n",
+                Some((64, 0x1114_2120)),
+            ),
+            (
+                0x4c,
+                has,
+                [64, 64, 1, 0x3300_0020],
+                "cpu0: mwait min=64, max=64, C-substates=0.2\n",
+                Some((64, 0x20)),
+            ),
+            (
+                0x9e,
+                has,
+                [0xabcd_0040, 0x40, 0, 0x99],
+                "cpu0: mwait min=64, max=64\n",
+                Some((64, 0x10)),
+            ),
+            (
+                0x9e,
+                has,
+                [0, 0, 0, 0],
+                "cpu0: mwait min=0, max=0 (bogus)\n",
+                Some((0, 0x10)),
+            ),
+            (
+                0x9e,
+                has,
+                [8, 66, 0, 0],
+                "cpu0: mwait min=8, max=66 (bogus)\n",
+                Some((0, 0x10)),
+            ),
+        ] {
+            assert_eq!(said(model, ecx, five), (String::from(line), want));
         }
     }
 }

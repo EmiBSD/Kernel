@@ -130,19 +130,18 @@
 //! **The order of the start.** `hal`'s `locore0.S` and landing have brought the boot CPU to long
 //! mode with the direct map of the first 4 GB, copied boot(8)'s argument list and refused a
 //! loader that is not boot(8) ("invalid /boot", "boot args too big"). Then [`init_x86_64`]: the
-//! CPU's record, the message buffer, the I/O ports, the i8254, the page size, the argument list, the console,
+//! CPU's record, the message buffer, the processor's registers, the I/O ports, the i8254, the page size, the argument list, the console,
 //! the boot banner, the memory ([`memory`]). The descriptor tables are `hal`'s, loaded before
 //! all that; the interrupts are the next steps'.
 //!
 //! ## Deviations
-//! - What [`init_x86_64`] does not do yet is a visible gap where the C does it; the first, which
-//!   the C does before the console, are said after it. `cpu_set_vendor`, `cpu_init_msrs` and
-//!   `cpu_init_extents`, which gives the clusters to the extent of the machine's addresses
-//!   (N10.4.5); the bounce buffer of a crash dump, taken from the
-//!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`,
-//!   `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable` (N10.4.7).
-//! - [`cpu_startup`]'s clock of the day (`rtcinit`) is N10.4.8's, its microcode N10.7.7's, `cpu_tsx_disable` N10.7.4's, its
-//!   pages that user mode's page tables share with the kernel, on a CPU with Meltdown
+//! - What [`init_x86_64`] does not do yet is a visible gap where the C does it: `patinit`, which the
+//!   C calls before the console and which is said after it (N10.7.2); the bounce buffer of a crash
+//!   dump, taken from the memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6);
+//!   `intr_default_setup`, `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable`
+//!   (N10.4.7); where a system call enters, `MSR_LSTAR` (N10.4.11).
+//! - [`cpu_startup`]'s clock of the day (`rtcinit`) is N10.4.8's, its microcode N10.7.7's,
+//!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
 //!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
 //! - `ddb_init` (the symbols that boot(8) loads) is not ported, as on arm64.
@@ -187,6 +186,7 @@ use hal::arch::current::pmap::layout::DIRECT_MAP_SIZE;
 use hal::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use hal::boot::{LoaderArgs, Zone};
 use hal::cpu::intr::IPL_NONE;
+use hal::cpu::msr::cpu_init_msrs;
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
@@ -218,7 +218,7 @@ use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::set_bootduid;
 use crate::dev::ic::com::{com_constab, comcons_set};
-use crate::dev::pio::{mallocok, port_space_take};
+use crate::dev::pio::{cpu_init_extents, mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use crate::fs::bio::bufinit;
 use crate::kern::PROC0;
@@ -301,7 +301,10 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     // raises the level, which asks `curcpu()`.
     initmsgbuf();
 
-    // x86_bus_space_init(): the ports' half, before the console maps its own.
+    cpu::cpu_set_vendor();
+    cpu_init_msrs();
+
+    // x86_bus_space_init(), before the console maps its ports.
     port_space_take();
     i8254_startclock();
 
@@ -322,8 +325,10 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     printf(format_args!(
         "bsd: booted on {MACHINE} by boot(8) efiboot\n"
     ));
-    // The C's are before the console: said here, where they can be read.
-    let _ = unported!("amd64 gap N10.4.5: cpu_set_vendor and cpu_init_msrs");
+    // The C's are before the console: said here, where they can be read. The second is what
+    // cpu_init_msrs does not write above.
+    let _ = unported!("amd64 gap N10.7.2: patinit");
+    let _ = unported!("amd64 gap N10.4.11: MSR_LSTAR, the system calls' entry");
 
     memory(&args);
 
@@ -448,7 +453,7 @@ fn memory(args: &LoaderArgs) {
         ),
     });
 
-    let _ = unported!("amd64 gap N10.4.5: cpu_init_extents");
+    cpu_init_extents(clusters.all().iter().map(|r| r.start..r.end));
 
     // Load the clusters above the kernel, then the memory between the "hole" and the kernel.
     let kernel = (KERNTEXTOFF - KERNBASE) as u64;
