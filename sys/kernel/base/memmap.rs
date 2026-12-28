@@ -361,6 +361,21 @@ impl Ranges {
     }
 }
 
+/// `mem_clusters[]`, once the start has walked the map.
+static CLUSTERS: OnceStatic<Ranges> = OnceStatic::new();
+
+impl Ranges {
+    /// Keeps the clusters for [`mem_clusters`]: for the crash dump, which writes them.
+    pub fn keep(&self) {
+        let _ = CLUSTERS.set(*self);
+    }
+}
+
+/// `mem_clusters[]`, of which there are `mem_cluster_cnt`: none before the start.
+pub fn mem_clusters() -> &'static [Range] {
+    CLUSTERS.get().map_or(&[], Ranges::all)
+}
+
 /// `bios_memmap[]`: how many records boot(8) has room for, efiboot's.
 const BIOS_MEMMAP_MAX: usize = 128;
 

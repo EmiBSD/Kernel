@@ -65,7 +65,7 @@ use sysdefs::net::if_::IFT_ETHER;
 use sysdefs::netinet::if_ether::ETHER_ADDR_LEN;
 use sysdefs::proc::reboot::RB_USERREQ;
 
-use crate::base::boot::dumpconf;
+use crate::base::dump::dumpconf;
 use crate::base::prf::unported;
 use crate::base::reboot::COLD;
 use crate::dev::autoconf::config_rootfound;

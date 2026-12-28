@@ -31,6 +31,7 @@ pub mod boot;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod bootinfo;
 pub mod dma_alloc;
+pub mod dump;
 pub mod extent;
 pub mod idxq;
 pub mod init;

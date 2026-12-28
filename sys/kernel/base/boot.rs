@@ -55,11 +55,7 @@
 //!   checks after a panic (LZ's, kept).
 //! - With no thread on the CPU, which the C cannot have there (`reboot`'s `KASSERT` covers it
 //!   only under `diagnostic`), the sync is skipped (LZ's, kept).
-//! - The variables savecore(8) reads ([`DUMPMAG`], [`DUMPSIZE`], [`DUMPLO`], with `dumpdev`,
-//!   `version`, `time_second` and `panicstr`) are not exported under their C names: savecore
-//!   finds them with `kvm_nlist(3)`, and the image's symbols are Rust's (no file of the
-//!   kernel crate may write `no_mangle`). Inherited; arm64 writes no dump for savecore to read
-//!   anyway (below).
+//! - arm64 writes no dump for savecore(8) to read (below).
 //!
 //! ## Redesign
 //! - N7.boot9: LZ's `boot()` of `bsd`'s `arch/arm64/arm64/machdep.rs` (reached through the
@@ -81,7 +77,8 @@
 //!   tells them.
 //! - `dumpsys()` and `dumpconf()`, which LZ never ported (it reported `dumpsys` here and
 //!   `dumpconf (machdep.c)` in arm64's `autoconf.rs` as unported), are written from the C
-//!   (`arm64/machdep.c:511-779`, the user's U19 and U25 of 2026-11-28): [`dumpconf`] asks the
+//!   (`arm64/machdep.c:511-779`, the user's U19 and U25 of 2026-11-28): `dumpconf`, which is
+//!   [`dump`](super::dump)'s for every machine since N10.4.10, asks the
 //!   dump partition's size once at boot (`bdevsw[].d_psize`, the device
 //!   switch's `bdev_psize`) and places the dump at its end; `dumpsys` (`RB_DUMP`: a panic, ddb's
 //!   `boot dump`/`boot crash`) asks again while `dumpsize` is 0, which on arm64 it always is:
@@ -100,17 +97,17 @@
 //! - `doreset` ends in the C's `for (;;) continue;` where LZ parked the CPU with `bsd`'s
 //!   `Machine::halt` (a masked `wfi`): reached only when the reset failed.
 
-use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::{DEV_BSIZE, NODEV};
-use sysdefs::base::types::{Daddr, major, minor};
+use sysdefs::base::param::NODEV;
+use sysdefs::base::types::{major, minor};
 use sysdefs::proc::reboot::{
     RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
 
 use hal::cpu::intr::{SplGuard, splhigh};
-use hal::vm::param::ptoa;
 
+use super::dump::{DUMPLO, DUMPSIZE, dumpconf};
 use super::prf::printf;
 use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
 use crate::dev::autoconf::config_suspend_all;
@@ -124,29 +121,9 @@ use crate::time::clock::delay;
 use crate::time::resettodr;
 use crate::vm::page::uvm_shutdown;
 
-/// `ALIGN(sizeof(kcore_seg_t))` (`<sys/kcore.h>`: two `u_int32_t`, `c_midmag` and `c_size`,
-/// aligned to arm64's `long`).
-const KCORE_SEG_ALIGNED: usize = 8;
-
-/// `sizeof(phys_ram_seg_t)` (`<sys/kcore.h>`: a `paddr_t` start and a `psize_t` size).
-const PHYS_RAM_SEG_SIZE: usize = 16;
-
-/// `mem_cluster_cnt`: the memory clusters a dump would describe. arm64's C never fills
-/// `mem_clusters[]` (no writer in `arch/arm64`), so the count is 0 for ever.
-const MEM_CLUSTER_CNT: usize = 0;
-
 /// `waittime`: below zero until the file systems were synced on the way down, so a `boot`
 /// entered again (a panic inside the sync) does not sync twice.
 static WAITTIME: AtomicI32 = AtomicI32::new(-1);
-
-/// `dumpmag`: the magic number of a dump (needed by /sbin/savecore).
-pub static DUMPMAG: u64 = 0x8fca_0101;
-
-/// `dumpsize`: the dump's size in pages, without its headers (needed by /sbin/savecore).
-pub static DUMPSIZE: AtomicI32 = AtomicI32::new(0);
-
-/// `dumplo`: the dump's first block in the dump partition (needed by /sbin/savecore).
-pub static DUMPLO: AtomicI64 = AtomicI64::new(0);
 
 /// `boot(9)`: halts, powers off or resets the machine as `howto` says. Never returns.
 pub fn boot<G: ProcGlue>(howto: i32) -> ! {
@@ -243,48 +220,11 @@ fn doreset() -> ! {
     }
 }
 
-/// `ctod(x)`: `x` pages in `DEV_BSIZE` disk blocks.
-fn ctod(pages: u64) -> Daddr {
-    (ptoa(pages as usize) / DEV_BSIZE) as Daddr
-}
-
 /// `cpu_dump()`: writes the machine-dependent headers of a dump. arm64's C builds the segment
 /// and `cpu_kcore_hdr_t` headers in a block and returns `ENOSYS` without writing them (the
 /// write is `#if 0`), so nothing is built here either.
 fn cpu_dump() -> Result<(), Errno> {
     Err(Errno::ENOSYS)
-}
-
-/// `dumpconf()`: places the dump at the end of the dump partition, past room for a label in
-/// its first page, if it fits: `dumplo` and `dumpsize` (pages, headers excluded). Called by
-/// `diskconf` once the root is chosen, and by `dumpsys` while `dumpsize` is 0. Nothing when
-/// there is no dump device, the partition has no size or is too small.
-pub fn dumpconf<G: ProcGlue>() {
-    let dumpdev = DUMPDEV.load(Ordering::Relaxed);
-    if dumpdev == NODEV {
-        return;
-    }
-    let nblks = devsw::<G>().bdev_psize(dumpdev);
-    if nblks == 0 || nblks <= ctod(1) {
-        return;
-    }
-
-    let dumpblks = cpu_dumpsize();
-    if dumpblks < 0 {
-        return;
-    }
-    let dumpblks = Daddr::from(dumpblks) + ctod(cpu_dump_mempagecnt());
-
-    // If dump won't fit (incl. room for possible label), punt.
-    if dumpblks > nblks - ctod(1) {
-        return;
-    }
-
-    // Put dump at end of partition.
-    DUMPLO.store(nblks - dumpblks, Ordering::Relaxed);
-
-    // dumpsize is in page units, and doesn't include headers.
-    DUMPSIZE.store(cpu_dump_mempagecnt() as i32, Ordering::Relaxed);
 }
 
 /// `dumpsys()`: the dump `RB_DUMP` asks for, to the dump device: nothing without one;
@@ -337,21 +277,6 @@ fn dumpsys<G: ProcGlue>() {
     printf(format_args!("\n\n"));
     delay(5_000_000); // 5 seconds
 }
-
-/// `cpu_dumpsize()`: the dump's machine-dependent headers in disk blocks: 1 when the segment
-/// header and the memory clusters' descriptors fit one block, else -1.
-fn cpu_dumpsize() -> i32 {
-    let size = KCORE_SEG_ALIGNED + (MEM_CLUSTER_CNT * PHYS_RAM_SEG_SIZE).next_multiple_of(8);
-    if size.next_multiple_of(DEV_BSIZE) != DEV_BSIZE {
-        return -1;
-    }
-    1
-}
-
-/// `cpu_dump_mempagecnt()`: the pages of memory a dump holds: none on arm64.
-fn cpu_dump_mempagecnt() -> u64 {
-    0
-}
 /* </CODE> */
 
 /* <TESTS> */
@@ -396,34 +321,16 @@ mod tests {
         drop(kids);
     }
 
-    /// The dump's places, with the device's size: `dumpconf` (machdep.c:597-621).
-    fn dumpconf_with(dumpdev: i32, blocks: Daddr) -> (i64, i32) {
-        DUMPDEV.store(dumpdev, Ordering::Relaxed);
-        DUMPLO.store(0, Ordering::Relaxed);
-        DUMPSIZE.store(0, Ordering::Relaxed);
-        testfs::set_psize(blocks);
-        dumpconf::<TestGlue>();
-        (
-            DUMPLO.load(Ordering::Relaxed),
-            DUMPSIZE.load(Ordering::Relaxed),
-        )
-    }
-
-    /// `dumpconf` places nothing without a dump device, for a partition of no size, of one
-    /// page or less, or that cannot be a dump area (-1: not swap); for 1000 blocks the one
-    /// header block sits at the end (`dumplo` 999) and the dump holds no page
-    /// (`cpu_dump_mempagecnt` is 0 on arm64). `dumpsys` says nothing without a dump device,
-    /// and with one says the dump is not possible (the size is 0, and `dumpconf` is asked
-    /// again). One test: `DUMPDEV`, `DUMPLO` and `DUMPSIZE` are the process's.
+    /// `dumpsys` says nothing without a dump device, and with one says the dump is not possible
+    /// (the size is 0, and `dumpconf` is asked again). `testfs::test_thread`'s lock is the one for
+    /// `DUMPDEV`, `DUMPLO` and `DUMPSIZE`, which are the process's.
     #[test]
-    fn dumpconf_places_the_header_at_the_end_and_dumpsys_cannot_dump() {
+    fn dumpsys_cannot_dump() {
         let (_g, _p) = testfs::test_thread();
         let dev = sysdefs::base::types::makedev(4, 17);
-        assert_eq!(dumpconf_with(NODEV, 1000), (0, 0));
-        assert_eq!(dumpconf_with(dev, 0), (0, 0));
-        assert_eq!(dumpconf_with(dev, -1), (0, 0));
-        assert_eq!(dumpconf_with(dev, ctod(1)), (0, 0));
-        assert_eq!(dumpconf_with(dev, 1000), (999, 0));
+        testfs::set_psize(1000);
+        DUMPLO.store(0, Ordering::Relaxed);
+        DUMPSIZE.store(0, Ordering::Relaxed);
 
         let not_possible = testutil::printf_count("\ndump to dev 4,17 not possible\n");
         DUMPDEV.store(NODEV, Ordering::Relaxed);
@@ -439,17 +346,8 @@ mod tests {
             not_possible + 1
         );
         assert_eq!(DUMPLO.load(Ordering::Relaxed), 999);
-        DUMPDEV.store(NODEV, Ordering::Relaxed);
-    }
-
-    /// arm64's headers fit one block (machdep.c:758-771: no memory cluster), and the dump holds
-    /// no memory (:773-777).
-    #[test]
-    fn the_headers_are_one_block_and_the_dump_holds_no_page() {
-        assert_eq!(cpu_dumpsize(), 1);
-        assert_eq!(cpu_dump_mempagecnt(), 0);
         assert_eq!(cpu_dump(), Err(Errno::ENOSYS));
-        assert_eq!(ctod(1), 8);
+        DUMPDEV.store(NODEV, Ordering::Relaxed);
     }
 }
 /* </TESTS> */

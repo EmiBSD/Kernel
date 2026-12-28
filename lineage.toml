@@ -33834,7 +33834,6 @@ rust = "sys/kernel/api/sig.rs"
 crate = "kernel"
 reason = "N9.9: kernel::api::sig, abi's direct door for the nine signal system calls (sigreturn(2) from kernel::api::proc, the others from the rows of bsd's kern_sig.rs): one plain function per system call through kernel::api::run; no LZ source: OpenBSD has no layer between its system calls and the kernel"
 
-
 [[extra]]
 rust = "sys/kernel/api/time.rs"
 crate = "kernel"
@@ -33884,7 +33883,6 @@ reason = "N9.9: sched_yield, sysarch, __thrsleep and __thrwakeup translated; sig
 rust = "sys/abi/sig.rs"
 crate = "abi"
 reason = "N9.9: the translations of the nine signal system calls, kernel::sig (sigreturn(2) from sys/abi/proc.rs), so that abi's files mirror the kernel's groups; no LZ source: LZ reads the arguments in bsd's sysent[] rows"
-
 
 [[extra]]
 rust = "sys/abi/time.rs"
@@ -53120,7 +53118,14 @@ rust = "sys/kernel/base/amd64/boot.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: boot(9) and dumpconf, visible gaps until N10.4.14 and N10.4.10: boot says so and stops the machine; the frozen file keeps the rest"
+notes = "N10.4.1: boot(9), a visible gap until N10.4.14, which says so and stops the machine; N10.4.10: dumpmem_paddr and dumpmem_sz (DUMPMEM), and dumpconf is every machine's (base/dump.rs); the frozen file keeps the rest"
+
+[[module]]
+rust = "sys/kernel/base/dump.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/arm64/arm64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.10: where a crash dump goes, for every machine (dumpconf, cpu_dumpsize, cpu_dump_mempagecnt, dumpmag, dumpsize, dumplo), from kernel::base::boot, which wrote it for arm64 at N7.boot9; the memory it holds is mem_clusters[], which amd64's start keeps (base::memmap) and arm64's C never fills; dumpsys and cpu_dump stay each machine's boot(9)'s"
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/interface.rs"

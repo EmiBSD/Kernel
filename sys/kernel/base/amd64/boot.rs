@@ -81,8 +81,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! boot(9) on amd64, and where a dump goes: the names that the shared code calls, whose bodies
-//! are the steps' that can run them.
+//! boot(9) on amd64, the name that the shared code calls, whose body is the step's that can run
+//! it; and the memory that a crash dump goes through ([`DUMPMEM`]).
 //!
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
@@ -91,17 +91,32 @@
 //! - [`boot`] is a gap until N10.4.14: nothing to sync, no device to power down and no way to
 //!   reset the machine yet. It says so and stops: under feature `qemu` the emulator ends with
 //!   the failure status, which the smokes read as a panic's; without it the CPU parks.
-//! - [`dumpconf`] is a gap until N10.4.10, which has the disks a dump would go to.
 //!
 //! ## Redesign
 //! - As arm64's (`kernel::base::boot`): one function, generic over the process glue, that every
 //!   caller reaches by the shared code's name; the emulator's exit is `hal`'s.
+//! - `dumpconf` is every machine's ([`base::dump`](crate::base::dump)). `dumpmem_paddr` and
+//!   `dumpmem_sz` are one record, set once; `dumpmem_vaddr` is its place in the direct map, which
+//!   who copies a page asks `hal` for.
 
+use hal::sync::once::OnceStatic;
+use sysdefs::base::types::Paddr;
 use sysdefs::proc::reboot::RB_HALT;
 
-use crate::assert::kpanic;
 use crate::base::prf::printf;
 use crate::proc::ProcGlue;
+
+/// Memory below 4 GB that a dump's pages go through, on a machine that has pages above.
+#[derive(Clone, Copy, Debug)]
+pub struct DumpMem {
+    /// `dumpmem_paddr`.
+    pub paddr: Paddr,
+    /// `dumpmem_sz`: its bytes, whole pages, at most `MAXPHYS`.
+    pub size: usize,
+}
+
+/// The machine's: `init_x86_64` takes it out of the memory, for good. `dumpsys` reads it.
+pub static DUMPMEM: OnceStatic<DumpMem> = OnceStatic::new();
 
 /// `boot(9)`: halts, powers off or resets the machine as `howto` says. Never returns.
 pub fn boot<G: ProcGlue>(howto: i32) -> ! {
@@ -115,10 +130,5 @@ pub fn boot<G: ProcGlue>(howto: i32) -> ! {
         }
     ));
     hal::panic::stop()
-}
-
-/// `dumpconf()`: places the dump on the disk that takes it, once the root is chosen.
-pub fn dumpconf<G: ProcGlue>() {
-    kpanic(format_args!("amd64 gap N10.4.10: dumpconf"));
 }
 /* </CODE> */

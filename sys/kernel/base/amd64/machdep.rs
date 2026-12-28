@@ -136,8 +136,7 @@
 //!
 //! ## Deviations
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it: `patinit`, which the
-//!   C calls before the console and which is said after it (N10.7.2); the bounce buffer of a crash
-//!   dump, taken from the memory under 4 GB when there is more (N10.4.10).
+//!   C calls before the console and which is said after it (N10.7.2).
 //! - [`cpu_startup`]'s microcode is N10.7.7's, its
 //!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14).
@@ -204,6 +203,7 @@ use sysdefs::dev::biosvar::{
 use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use crate::assert::kpanic;
+use crate::base::amd64::boot::{DUMPMEM, DumpMem};
 use crate::base::bootinfo::BootArgs;
 use crate::base::log::{initmsgbuf, keep_msgbuf};
 use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
@@ -222,6 +222,7 @@ use crate::dev::ic::com::{com_constab, comcons_set};
 use crate::dev::pio::{cpu_init_extents, mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use crate::fs::bio::bufinit;
+use crate::fs::buf::MAXPHYS;
 use crate::kern::PROC0;
 use crate::sched::{CPUTYP_L, CPUTYP_SMT, SCHED_BLOCKCPU};
 use crate::vm::init::VmMachine;
@@ -229,7 +230,9 @@ use crate::vm::km::{
     KvMap, install_submap, kernel_map, kernel_map_min, prealloc_lowmem_ptps, uvm_km_suballoc,
 };
 use crate::vm::map::VM_MAP_PAGEABLE;
-use crate::vm::page::{PHYSMEM, SegPolicy, SegStrat, physload, uvm_setpagesize};
+use crate::vm::page::{
+    PHYSMEM, SegPolicy, SegStrat, physload, uvm_page_physsteal_within, uvm_setpagesize,
+};
 use crate::vm::pmap::{pmap_bootstrap, pmap_postinit};
 use crate::vm::types::UvmConstraintRange;
 
@@ -466,12 +469,21 @@ fn memory(args: &LoaderArgs) {
     if load.all().is_empty() {
         kpanic(format_args!("init_x86_64: can't find end of memory"));
     }
-    // Memory over the 32-bit barrier: a dump needs a buffer under it.
-    if clusters.end() > u64::from(u32::MAX) {
-        let _ = unported!("amd64 gap N10.4.10: the crash dump's bounce buffer");
-    }
+    clusters.keep();
     // Steal memory for the message buffer (at end of core).
     keep_msgbuf();
+    // Steal some memory for a dump bouncebuffer if we have memory over the 32-bit barrier.
+    let end_of = |c: &UvmConstraintRange| c.ucr_high.as_usize() + 1;
+    if clusters.end() > end_of(&DMA_CONSTRAINT) as u64 {
+        let (low, high) = (atop(end_of(&ISA_CONSTRAINT)), atop(end_of(&DMA_CONSTRAINT)));
+        let Some((paddr, npg)) = uvm_page_physsteal_within(atop(MAXPHYS), low, high) else {
+            kpanic(format_args!(
+                "init_x86_64: no memory between 0xffffff-0xffffffff"
+            ));
+        };
+        let size = ptoa(npg);
+        let _ = DUMPMEM.set(DumpMem { paddr, size });
+    }
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));
 }
