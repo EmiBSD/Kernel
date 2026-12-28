@@ -2263,12 +2263,14 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   `identifycpu` set both flags; N10.4.8). The frequency is then
   unknown to CPUID (no leaf 0x15, and the P0 MSR is AMD family 17h/19h hardware), so
   `tsc_timecounter_init` takes `identifycpu`'s `cpu_freq` and recalibrates it as OpenBSD
-  does (M13): `acpitimer0` and `acpihpet0` attach under acpi0 at bios0, before mainbus
-  attaches cpu0, and each calls `cpu_recalibrate_tsc`, so `delay(9)` is `acpihpet_delay` when
-  `cpu_freq` counts the TSC over 100 ms and `measure_tsc_freq` measures it against
-  acpihpet0 (three 100 ms rounds with interrupts off, at least two within 50 us). The quality
+  does (M13): `acpitimer0` attaches under acpi0 at bios0 before cpu0 does and `acpihpet0` after
+  it, and each calls `cpu_recalibrate_tsc`, so `measure_tsc_freq` measures the TSC against
+  acpitimer0 when cpu0 attaches and against acpihpet0 when that one does (three 100 ms rounds
+  with interrupts off, at least two within 50 us). The quality
   follows the C: 2000 after a good measurement, -1000 if every round was disturbed (a busy
-  host descheduling the vCPU), in which case acpihpet0 (1000) is the timecounter. The M11
+  host descheduling the vCPU), in which case acpihpet0 (1000) is the timecounter. When
+  only the second measurement is good, the TSC was registered at -1000 before it:
+  `tc_requalify` then chooses the active counter again by `tc_init`'s rule. The M11
   stand-in (quality 2000 for a TSC no reference had recalibrated, measured against the
   i8254, which under load read 1.2-1.3 GHz for ~1.0 and ran the clock 20-30 % slow) is gone;
   the invariant-TSC flags above are what remains of this deviation. Under `qemu` only,

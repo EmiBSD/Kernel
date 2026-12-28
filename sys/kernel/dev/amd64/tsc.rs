@@ -62,6 +62,8 @@
 //!   `tsc: calibrated against acpihpet0: <N> Hz` or `tsc: calibration against <tc> failed`.
 //! - A reference that starts again during the measurement has gone all of its turn, and a counter
 //!   whose frequency is 0 after all is no time counter (OPENBSD_BUGS 1585).
+//! - A measurement that succeeds after the counter was registered as one that nobody chooses makes it the
+//!   active one, if it is the best then (`tc_requalify`, OPENBSD_BUGS 1588).
 //! - A wait is an unsigned number of microseconds, and any of them has its cycles
 //!   ([`delay_cycles`]).
 //!
@@ -72,7 +74,8 @@
 //! - What `tsc.c` reads of the CPU's record is a [`TscCpu`], which the identification gives it before
 //!   it measures anything, since the counter may be the clock of that measurement.
 //! - The arithmetic is functions of what the registers say ([`tsc_freq_cpuid`], [`tsc_freq_msr`]), and
-//!   the measurement one of the three clocks it needs ([`Bench`]): the host runs both.
+//!   the measurement one of the three clocks it needs ([`Bench`]): the host runs both. What is known of
+//!   the counter is asked with the counter and the wait at hand ([`Clocks`]): the host has its own.
 //! - `tc_priv` is [`Tsc::reference`].
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -90,7 +93,7 @@ use crate::dev::amd64::lapic::lapic_rate_is;
 #[cfg(target_arch = "x86_64")]
 use crate::dev::amd64::specialreg::SEFF0EBX_TSC_ADJUST;
 use crate::time::clock::{delay, delay_cycles};
-use crate::time::tc::{TcEntry, Timecounter, tc_init};
+use crate::time::tc::{TcEntry, Timecounter, tc_init, tc_requalify};
 #[cfg(not(target_arch = "x86_64"))]
 use host::{TC_TSC_LFENCE, TC_TSC_RDTSCP, rdtsc_lfence, rdtscp};
 
@@ -182,14 +185,111 @@ struct Tsc {
     reference: Link<TcEntry>,
 }
 
-/// The boot processor's, which is every processor's.
-static TSC: Tsc = Tsc {
-    entry: OnceStatic::new(),
-    frequency: AtomicU64::new(0),
-    quality: AtomicI32::new(-1000),
-    recalibrate: AtomicBool::new(false),
-    reference: Link::new(),
+/// The counter and the wait that a measurement goes by.
+#[derive(Clone, Copy)]
+struct Clocks<'a> {
+    /// `tsc_rdtsc()`.
+    tsc: &'a dyn Fn() -> u64,
+    /// `delay(9)`.
+    delay: &'a dyn Fn(u32),
+}
+
+/// The machine's.
+const CLOCKS: Clocks<'static> = Clocks {
+    tsc: &tsc_rdtsc,
+    delay: &delay,
 };
+
+impl Tsc {
+    /// A counter that nothing is known of.
+    const fn new() -> Self {
+        Self {
+            entry: OnceStatic::new(),
+            frequency: AtomicU64::new(0),
+            quality: AtomicI32::new(-1000),
+            recalibrate: AtomicBool::new(false),
+            reference: Link::new(),
+        }
+    }
+
+    /// `calibrate_tsc_freq()`: measures the counter by its reference, if it has one and its frequency is
+    /// not what the processor says. A time counter that is registered already is chosen by what was found.
+    fn calibrate(&self, clocks: Clocks<'_>) {
+        let (Some(reference), Some(&tc)) = (self.reference.get(), self.entry.get()) else {
+            return;
+        };
+        if !self.recalibrate.load(Ordering::Relaxed) {
+            return;
+        }
+        let measured = Bench {
+            clocks,
+            count: &|| reference.get_timecount(),
+            mask: reference.counter_mask(),
+            frequency: reference.frequency(),
+        }
+        .measure()
+        .filter(|&f| f != 0);
+        if let Some(frequency) = measured {
+            self.frequency.store(frequency, Ordering::Relaxed);
+            self.quality.store(2000, Ordering::Relaxed);
+        }
+        self.report(reference.name(), measured);
+        if measured.is_some() {
+            // For the test between processors (N10.4.15): `tc_reset_quality` lowers the registry's quality
+            // and not `self.quality`, which is 2000 by now, so that a later measurement would make a counter
+            // that failed the test the active one again. That test ends the measurements
+            // (`self.recalibrate`) and lowers `self.quality` before it lowers the registry's.
+            tc_requalify(tc);
+        }
+    }
+
+    /// Under feature `qemu` only: what a measurement by the clock `reference` found.
+    fn report(&self, reference: &str, measured: Option<u64>) {
+        if cfg!(feature = "qemu") {
+            match measured {
+                Some(frequency) => printf(format_args!(
+                    "tsc: calibrated against {reference}: {frequency} Hz\n"
+                )),
+                None => printf(format_args!(
+                    "tsc: calibration against {reference} failed, quality {}\n",
+                    self.quality.load(Ordering::Relaxed)
+                )),
+            }
+        }
+    }
+
+    /// `cpu_recalibrate_tsc(tc)`.
+    fn recalibrate_by(&self, tc: &'static TcEntry, clocks: Clocks<'_>) {
+        // Prevent recalibration with a worse timecounter source
+        let reference = self.reference.get();
+        if reference.is_some_and(|r| r.quality() > tc.quality()) {
+            return;
+        }
+        self.reference.set(Some(tc));
+        self.calibrate(clocks);
+    }
+
+    /// `tsc_timecounter_init(ci, cpufreq)`.
+    fn register(&self, cpufreq: u64, clocks: Clocks<'_>) {
+        let Some(&tc) = self.entry.get() else {
+            return;
+        };
+        // Newer CPUs don't require recalibration
+        if self.frequency.load(Ordering::Relaxed) != 0 {
+            self.quality.store(2000, Ordering::Relaxed);
+        } else {
+            self.recalibrate.store(true, Ordering::Relaxed);
+            self.frequency.store(cpufreq, Ordering::Relaxed);
+            self.calibrate(clocks);
+        }
+        if self.frequency.load(Ordering::Relaxed) != 0 {
+            tc_init(tc);
+        }
+    }
+}
+
+/// The boot processor's, which is every processor's.
+static TSC: Tsc = Tsc::new();
 
 /// `tsc_rdtsc()`.
 fn tsc_rdtsc() -> u64 {
@@ -292,16 +392,14 @@ pub fn tsc_identify(
 
 /// What a measurement needs: the counter, the clock that it is measured by, and a wait.
 struct Bench<'a> {
-    /// `tsc_rdtsc()`.
-    tsc: &'a dyn Fn() -> u64,
+    /// The counter and the wait.
+    clocks: Clocks<'a>,
     /// `tc->tc_get_timecount(tc)`.
     count: &'a dyn Fn() -> u32,
     /// `tc->tc_counter_mask`.
     mask: u32,
     /// `tc->tc_frequency`.
     frequency: u64,
-    /// `delay(9)`.
-    delay: &'a dyn Fn(u32),
 }
 
 impl Bench<'_> {
@@ -309,9 +407,9 @@ impl Bench<'_> {
     /// something took the processor in the middle of each try.
     fn read(&self) -> Option<(u64, u32)> {
         (0..RECALIBRATE_MAX_RETRIES).find_map(|_| {
-            let tsc1 = (self.tsc)();
+            let tsc1 = (self.clocks.tsc)();
             let count = (self.count)();
-            let tsc2 = (self.tsc)();
+            let tsc2 = (self.clocks.tsc)();
             (tsc2.wrapping_sub(tsc1) < RECALIBRATE_SMI_THRESHOLD).then_some((tsc2, count))
         })
     }
@@ -330,7 +428,7 @@ impl Bench<'_> {
         let (first, second) = {
             let _masked = intr_disable();
             let first = self.read();
-            (self.delay)(DELAY_USEC);
+            (self.clocks.delay)(DELAY_USEC);
             (first, self.read())
         };
         let ((tsc1, count1), (tsc2, count2)) = (first?, second?);
@@ -347,7 +445,7 @@ impl Bench<'_> {
         // warmup the timers
         for _ in 0..3 {
             let _ = (self.count)();
-            let _ = (self.tsc)();
+            let _ = (self.clocks.tsc)();
         }
         let good = [(); 3].map(|()| self.round());
         let mut good = good.into_iter().flatten();
@@ -356,80 +454,17 @@ impl Bench<'_> {
     }
 }
 
-/// `calibrate_tsc_freq()`: measures the counter by its reference, if it has one and its frequency is not
-/// what the processor says.
-fn calibrate_tsc_freq() {
-    let Some(reference) = TSC.reference.get() else {
-        return;
-    };
-    let Some(&tc) = TSC.entry.get() else {
-        return;
-    };
-    if !TSC.recalibrate.load(Ordering::Relaxed) {
-        return;
-    }
-    let measured = Bench {
-        tsc: &tsc_rdtsc,
-        count: &|| reference.get_timecount(),
-        mask: reference.counter_mask(),
-        frequency: reference.frequency(),
-        delay: &delay,
-    }
-    .measure();
-    tsc_report_calibration(reference.name(), measured);
-    if let Some(frequency) = measured.filter(|&f| f != 0) {
-        TSC.frequency.store(frequency, Ordering::Relaxed);
-        TSC.quality.store(2000, Ordering::Relaxed);
-        tc.set_frequency(frequency);
-        tc.set_quality(2000);
-    }
-}
-
-/// Under feature `qemu` only: what a measurement by the clock `reference` found.
-fn tsc_report_calibration(reference: &str, measured: Option<u64>) {
-    if cfg!(feature = "qemu") {
-        match measured {
-            Some(frequency) => printf(format_args!(
-                "tsc: calibrated against {reference}: {frequency} Hz\n"
-            )),
-            None => printf(format_args!(
-                "tsc: calibration against {reference} failed, quality {}\n",
-                TSC.quality.load(Ordering::Relaxed)
-            )),
-        }
-    }
-}
-
 /// `cpu_recalibrate_tsc(tc)`: the clock `tc` attached, and the counter is measured by it unless the clock
 /// that it was measured by is a better one.
 pub fn cpu_recalibrate_tsc(tc: &'static TcEntry) {
-    // Prevent recalibration with a worse timecounter source
-    let reference = TSC.reference.get();
-    if reference.is_some_and(|r| r.quality() > tc.quality()) {
-        return;
-    }
-    TSC.reference.set(Some(tc));
-    calibrate_tsc_freq();
+    TSC.recalibrate_by(tc, CLOCKS);
 }
 
 /// `tsc_timecounter_init(ci, cpufreq)`: the counter is one of the time counters, if it is a clock: by the
 /// frequency that the processor says or, until a better clock measures it, by `cpufreq`, what the
 /// identification counted in its tenth of a second.
 pub fn tsc_timecounter_init(cpufreq: u64) {
-    let Some(&tc) = TSC.entry.get() else {
-        return;
-    };
-    // Newer CPUs don't require recalibration
-    if tsc_frequency() != 0 {
-        TSC.quality.store(2000, Ordering::Relaxed);
-    } else {
-        TSC.recalibrate.store(true, Ordering::Relaxed);
-        TSC.frequency.store(cpufreq, Ordering::Relaxed);
-        calibrate_tsc_freq();
-    }
-    if tsc_frequency() != 0 {
-        tc_init(tc);
-    }
+    TSC.register(cpufreq, CLOCKS);
 }
 
 /// `tsc_delay(usecs)`: `delay(9)` by the counter.
@@ -477,10 +512,13 @@ mod host {
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
+    use std::boxed::Box;
     use std::vec::Vec;
 
     use super::*;
     use crate::testutil;
+    use crate::time::tc::tests::AtBoot;
+    use crate::time::tc::timecounter;
 
     /// A processor of `vendor` that has all that a counter may have.
     fn cpu(vendor: Vendor, family: u32, model: u32) -> TscCpu {
@@ -646,22 +684,24 @@ mod tests {
 
         fn measure(&self) -> Option<u64> {
             Bench {
-                tsc: &|| {
-                    let n = self.waits.get();
-                    let taken = n > 0 && self.rounds.get(n - 1).is_some_and(|r| r.1);
-                    self.now
-                        .set(self.now.get() + if taken { 50_000 } else { 10 });
-                    self.cycles(self.tsc_hz)
+                clocks: Clocks {
+                    tsc: &|| {
+                        let n = self.waits.get();
+                        let taken = n > 0 && self.rounds.get(n - 1).is_some_and(|r| r.1);
+                        self.now
+                            .set(self.now.get() + if taken { 50_000 } else { 10 });
+                        self.cycles(self.tsc_hz)
+                    },
+                    delay: &|usecs| {
+                        let off = self.rounds.get(self.waits.get()).map_or(0, |r| r.0);
+                        self.waits.set(self.waits.get() + 1);
+                        let waited = i64::from(usecs) + off;
+                        self.now.set(self.now.get() + waited.unsigned_abs() * 1000);
+                    },
                 },
                 count: &|| self.cycles(self.tc_hz) as u32 & self.mask,
                 mask: self.mask,
                 frequency: self.tc_hz,
-                delay: &|usecs| {
-                    let off = self.rounds.get(self.waits.get()).map_or(0, |r| r.0);
-                    self.waits.set(self.waits.get() + 1);
-                    let waited = i64::from(usecs) + off;
-                    self.now.set(self.now.get() + waited.unsigned_abs() * 1000);
-                },
             }
             .measure()
         }
@@ -714,13 +754,158 @@ mod tests {
         let world = World::new(1_000_000_000, 0, u32::MAX, &[]);
         assert_eq!(world.measure(), None);
         let still = Bench {
-            tsc: &|| 7,
+            clocks: Clocks {
+                tsc: &|| 7,
+                delay: &|_| {},
+            },
             count: &|| 7,
             mask: u32::MAX,
             frequency: 3_579_545,
-            delay: &|_| {},
         };
         assert_eq!(still.measure(), None);
+    }
+
+    /// A clock of `hz` that goes by a time in nanoseconds.
+    struct Clock {
+        now: &'static AtomicU64,
+        name: &'static str,
+        hz: u64,
+        mask: u32,
+        quality: i32,
+    }
+
+    impl Timecounter for Clock {
+        fn get_timecount(&self) -> u32 {
+            cycles(self.now, self.hz) as u32
+        }
+        fn counter_mask(&self) -> u32 {
+            self.mask
+        }
+        fn frequency(&self) -> u64 {
+            self.hz
+        }
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn quality(&self) -> i32 {
+            self.quality
+        }
+    }
+
+    /// The time counter of a processor whose counter goes by a time, too: what it says of itself is what
+    /// is known of it.
+    struct Stamp {
+        now: &'static AtomicU64,
+        known: Tsc,
+    }
+
+    impl Timecounter for Stamp {
+        fn get_timecount(&self) -> u32 {
+            cycles(self.now, STAMP_HZ) as u32
+        }
+        fn counter_mask(&self) -> u32 {
+            u32::MAX
+        }
+        fn frequency(&self) -> u64 {
+            self.known.frequency.load(Ordering::Relaxed)
+        }
+        fn name(&self) -> &'static str {
+            "tsc"
+        }
+        fn quality(&self) -> i32 {
+            self.known.quality.load(Ordering::Relaxed)
+        }
+    }
+
+    /// What the counter of a [`Stamp`] really goes at.
+    const STAMP_HZ: u64 = 2_000_000_000;
+
+    fn cycles(now: &AtomicU64, hz: u64) -> u64 {
+        let now = now.load(Ordering::Relaxed);
+        (u128::from(now) * u128::from(hz) / 1_000_000_000) as u64
+    }
+
+    /// The boot: a timer of ACPI attaches, then the processor, whose counter is measured by the timer, and
+    /// then an event timer, by which it is measured again. Each measurement succeeds or fails as
+    /// `good` says. Which counter is active after each of the last two steps, and what is known of the
+    /// processor's.
+    fn boot(good: [bool; 2]) -> ([&'static str; 2], u64, i32) {
+        // What the identification counted, a little off.
+        const COUNTED: u64 = STAMP_HZ + 5_000_000;
+
+        let _boot = AtBoot::new();
+        let now: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(1_000_000)));
+        let clock = |name, hz, mask| -> &'static TcEntry {
+            let quality = 1000;
+            let hw = Clock {
+                now,
+                name,
+                hz,
+                mask,
+                quality,
+            };
+            Box::leak(Box::new(TcEntry::new(Box::leak(Box::new(hw)))))
+        };
+        let timer = clock("acpitimer0", 3_579_545, 0x00ff_ffff);
+        let hpet = clock("acpihpet0", 100_000_000, u32::MAX);
+        let stamp: &'static Stamp = Box::leak(Box::new(Stamp {
+            now,
+            known: Tsc::new(),
+        }));
+        let tsc: &'static TcEntry = Box::leak(Box::new(TcEntry::new(stamp)));
+        assert!(stamp.known.entry.set(tsc).is_ok());
+
+        // A wait on a busy machine is late.
+        let measuring = |good: bool, step: &dyn Fn(Clocks<'_>)| {
+            step(Clocks {
+                tsc: &|| {
+                    now.fetch_add(10, Ordering::Relaxed);
+                    cycles(now, STAMP_HZ)
+                },
+                delay: &|usecs| {
+                    let usecs = u64::from(usecs) + if good { 0 } else { 60 };
+                    now.fetch_add(usecs * 1000, Ordering::Relaxed);
+                },
+            });
+        };
+        tc_init(timer);
+        measuring(true, &|c| stamp.known.recalibrate_by(timer, c));
+        assert_eq!(timecounter().name(), "acpitimer0");
+        measuring(good[0], &|c| stamp.known.register(COUNTED, c));
+        let first = timecounter().name();
+        tc_init(hpet);
+        measuring(good[1], &|c| stamp.known.recalibrate_by(hpet, c));
+        assert_eq!(tsc.frequency(), stamp.frequency());
+        assert_eq!(tsc.quality(), stamp.quality());
+
+        let off = if tsc.frequency() == COUNTED {
+            5_000_000
+        } else {
+            // Within the microseconds that a clock of ACPI cannot tell.
+            let off = tsc.frequency().abs_diff(STAMP_HZ);
+            assert!(off <= STAMP_HZ / 50_000, "{off}");
+            0
+        };
+        ([first, timecounter().name()], off, tsc.quality())
+    }
+
+    #[test]
+    fn a_counter_that_only_the_second_clock_measures_is_the_active_one() {
+        assert_eq!(boot([false, true]), (["acpitimer0", "tsc"], 0, 2000));
+    }
+
+    #[test]
+    fn a_counter_that_no_clock_measures_leaves_the_best_of_them_active() {
+        assert_eq!(
+            boot([false, false]),
+            (["acpitimer0", "acpihpet0"], 5_000_000, -1000)
+        );
+    }
+
+    #[test]
+    fn a_counter_that_was_measured_once_stays_the_active_one() {
+        assert_eq!(boot([true, false]), (["tsc", "tsc"], 0, 2000));
+        assert_eq!(boot([true, true]), (["tsc", "tsc"], 0, 2000));
     }
 
     #[test]

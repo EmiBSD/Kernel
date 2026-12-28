@@ -113,6 +113,8 @@
 //! - `membar_consumer`/`membar_producer` are `fence(Acquire)`/`fence(Release)`.
 //! - `sysctl_tc_choice`'s `malloc(M_TEMP)` buffer is the stack's: at most 32 bytes per
 //!   counter, written into the caller's buffer as the C's `strlcat`s would.
+//! - A counter whose driver raises its quality after it was registered is chosen then, as it would
+//!   have been by [`tc_init`] ([`tc_requalify`], OPENBSD_BUGS 1588).
 //!
 //! ## Redesign
 //! - `struct timecounter` (one function pointer, its `tc_priv` cookie, five fields the driver
@@ -203,9 +205,9 @@ pub trait Timecounter: Sync + 'static {
 /// registered by [`tc_init`].
 ///
 /// - `[I]` (copied from the hardware by `tc_init`): `mask`, `frequency` (the driver may set
-///   it again, [`TcEntry::set_frequency`]: agtimer's clock-rate change and second node),
-///   `user` (also, [`TcEntry::set_user`]: agtimer's second node with the A64 erratum).
-/// - `[T]`: `quality` (`tc_init`, `tc_reset_quality`), `precision` (`tc_init`).
+///   it again, [`TcEntry::set_frequency`]: agtimer's clock-rate change and second node; or
+///   have it copied again, [`tc_requalify`]: amd64's time stamp counter), `user` (also, [`TcEntry::set_user`]: agtimer's second node with the A64 erratum).
+/// - `[T]`: `quality` (`tc_init`, `tc_requalify`, `tc_reset_quality`), `precision` (`tc_init`).
 /// - `[T,W]`: `freq_adj`.
 pub struct TcEntry {
     hw: &'static dyn Timecounter,
@@ -254,12 +256,6 @@ impl TcEntry {
         self.frequency.store(f, Ordering::Relaxed);
     }
 
-    /// `tc_quality = q`: the driver knows its counter better than when it registered it (amd64's time stamp
-    /// counter, once measured).
-    pub fn set_quality(&self, q: i32) {
-        self.quality.store(q, Ordering::Relaxed);
-    }
-
     /// `tc_user = u`: the driver's new way for userland to read the counter (agtimer's
     /// second node naming the A64 erratum); the next windup's timekeep page carries it.
     pub fn set_user(&self, u: i32) {
@@ -287,7 +283,8 @@ impl TcEntry {
         self.hw.get_timecount()
     }
 
-    /// Copies the hardware's `[I]` values (`tc_init`'s first act; the dummy's at build).
+    /// Copies the hardware's `[I]` values (`tc_init`'s first act, and `tc_requalify`'s; the dummy's
+    /// at build).
     fn load_from_hw(&self) {
         self.mask.store(self.hw.counter_mask(), Ordering::Relaxed);
         self.frequency.store(self.hw.frequency(), Ordering::Relaxed);
@@ -719,13 +716,56 @@ pub fn getmicrotime() -> Timeval {
     })
 }
 
-/// `tc_init`: registers a new timecounter and possibly uses it.
-pub fn tc_init(tc: &'static TcEntry) {
+/// Whether `tc` is chosen over `than`: by the quality, then by the frequency, and of two alike the one
+/// that is asked about.
+///
+/// Never automatically use a timecounter with negative quality. Even though we run on the dummy counter,
+/// switching here may be worse since this timecounter may not be monotonic.
+fn beats(tc: &TcEntry, than: &TcEntry) -> bool {
+    tc.quality() >= 0 && (tc.quality(), tc.frequency()) >= (than.quality(), than.frequency())
+}
+
+/// The best of the registered counters; the dummy when none may be chosen.
+pub fn tc_best() -> &'static TcEntry {
+    TC_LIST
+        .iter()
+        .fold(&DUMMY, |best, tc| if beats(tc, best) { tc } else { best })
+}
+
+/// The choice of the active counter, after what is known of the registered counter `tc` changed: `tc` takes
+/// over if it is better than the active one; if it is the active one and no longer the best, the best takes
+/// over.
+///
+/// The timehands go on with the counter they have until the next windup, which counts what went by on that
+/// one and switches.
+fn tc_choose(tc: &'static TcEntry) {
+    if !TIMECOUNTER.points_to(tc) {
+        if beats(tc, timecounter()) {
+            let _ = tc.get_timecount();
+            hal::random::enqueue_randomness(tc.get_timecount());
+            TIMECOUNTER.set(Some(tc));
+        }
+        return;
+    }
+    let best = tc_best();
+    if !core::ptr::eq(best, tc) {
+        hal::random::enqueue_randomness(best.get_timecount());
+        TIMECOUNTER.set(Some(best));
+        printf(format_args!(
+            "timecounter: active counter changed: {} -> {}\n",
+            tc.name(),
+            best.name()
+        ));
+    }
+}
+
+/// Reads what the hardware says of the counter; one that goes round before `hz` windups a second see it is
+/// not to be chosen.
+fn tc_load(tc: &TcEntry) {
     tc.load_from_hw();
 
-    let mask = u64::from(tc.mask.load(Ordering::Relaxed));
     let freq = tc.frequency();
-    let mut u = (freq / mask.max(1)) as u32;
+    let mut u = (freq / u64::from(tc.counter_mask()).max(1)) as u32;
     // XXX: We need some margin here, 10% is a guess
     u = u.wrapping_mul(11);
     u /= 10;
@@ -738,8 +778,14 @@ pub fn tc_init(tc: &'static TcEntry) {
         ));
         printf(format_args!(" -- Insufficient hz, needs at least {u}\n"));
     }
+}
+
+/// `tc_init`: registers a new timecounter and possibly uses it.
+pub fn tc_init(tc: &'static TcEntry) {
+    tc_load(tc);
 
     // Determine the counter's precision.
+    let mask = u64::from(tc.counter_mask());
     let mut tmp: u64 = 1;
     while tmp & mask == 0 {
         tmp <<= 1;
@@ -748,22 +794,25 @@ pub fn tc_init(tc: &'static TcEntry) {
 
     TC_LIST.insert_head(tc);
 
-    // Never automatically use a timecounter with negative quality. Even though we run on the
-    // dummy counter, switching here may be worse since this timecounter may not be monotonic.
-    if tc.quality() < 0 {
-        return;
-    }
-    let active = timecounter();
-    if tc.quality() < active.quality() {
-        return;
-    }
-    if tc.quality() == active.quality() && freq < active.frequency() {
-        return;
-    }
-    let _ = tc.get_timecount();
-    hal::random::enqueue_randomness(tc.get_timecount());
+    tc_choose(tc);
+}
 
-    TIMECOUNTER.set(Some(tc));
+/// The driver of `tc` knows its counter better than when it registered it (amd64's time stamp counter, once
+/// a better clock measured it): its frequency and its quality are read again, and the active counter is
+/// chosen again by them. One that is not registered yet is left to [`tc_init`].
+///
+/// It runs where `tc_init` does, when a device attaches, and as that takes no lock: the choice is one
+/// pointer, which the next windup reads.
+///
+/// When `tc` is the active counter already, the timehands keep the scale of the old frequency until the next
+/// windup. That one counts by it what went by before, and by the new one what goes by after: the uptime
+/// neither jumps nor goes back, and what was counted by a frequency that was a little off is not counted
+/// again.
+pub fn tc_requalify(tc: &'static TcEntry) {
+    if tc.link.is_linked() {
+        tc_load(tc);
+        tc_choose(tc);
+    }
 }
 
 /// `tc_reset_quality`: changes the counter's quality; if it is the active counter and no
@@ -777,28 +826,7 @@ pub fn tc_reset_quality(tc: &'static TcEntry, quality: i32) {
 
     tc.quality.store(quality, Ordering::Relaxed);
     if TIMECOUNTER.points_to(tc) {
-        let mut best: &'static TcEntry = &DUMMY;
-        for tmp in &TC_LIST {
-            if tmp.quality() < 0 {
-                continue;
-            }
-            if tmp.quality() < best.quality() {
-                continue;
-            }
-            if tmp.quality() == best.quality() && tmp.frequency() < best.frequency() {
-                continue;
-            }
-            best = tmp;
-        }
-        if !core::ptr::eq(best, tc) {
-            hal::random::enqueue_randomness(best.get_timecount());
-            TIMECOUNTER.set(Some(best));
-            printf(format_args!(
-                "timecounter: active counter changed: {} -> {}\n",
-                tc.name(),
-                best.name()
-            ));
-        }
+        tc_choose(tc);
     }
 }
 
@@ -1358,6 +1386,7 @@ pub(crate) mod tests {
     // The timehands are global, so the tests that wind them up or change the active counter
     // serialise on `LOCK`.
 
+    use std::boxed::Box;
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicBool as StdAtomicBool;
 
@@ -1378,6 +1407,41 @@ pub(crate) mod tests {
         let mut g = WINDUP.lock();
         let then = getbinuptime().add(Bintime::new(secs, 0));
         tc_windup(&mut g, None, None, Some(&then), None);
+    }
+
+    /// The dummy is the active counter, as at boot. When this goes, so do the counters that were
+    /// registered meanwhile (nobody chooses them), and the one that was active is again.
+    pub(crate) struct AtBoot {
+        was: &'static TcEntry,
+        registered: Option<&'static TcEntry>,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl AtBoot {
+        pub(crate) fn new() -> Self {
+            let turn = lock();
+            let was = timecounter();
+            TIMECOUNTER.set(Some(&DUMMY));
+            Self {
+                was,
+                registered: TC_LIST.first(),
+                _turn: turn,
+            }
+        }
+    }
+
+    impl Drop for AtBoot {
+        fn drop(&mut self) {
+            let mut g = WINDUP.lock();
+            for tc in &TC_LIST {
+                if self.registered.is_some_and(|r| core::ptr::eq(r, tc)) {
+                    break;
+                }
+                tc.quality.store(-1, Ordering::Relaxed);
+            }
+            TIMECOUNTER.set(Some(self.was));
+            tc_windup(&mut g, None, None, None, None);
+        }
     }
 
     /// A counter whose value the test sets.
@@ -1634,6 +1698,129 @@ pub(crate) mod tests {
             "demoted: the best other wins"
         );
         tc_windup(&mut WINDUP.lock(), None, None, None, None);
+    }
+
+    /// A counter that the test turns, and what its driver says of it.
+    struct Learnt {
+        count: AtomicU32,
+        freq: AtomicU64,
+        quality: AtomicI32,
+    }
+
+    impl Learnt {
+        /// The counter of `freq` Hz and `quality`, and what a test turns it by.
+        fn new(freq: u64, quality: i32) -> (&'static Learnt, &'static TcEntry) {
+            let hw: &'static Learnt = Box::leak(Box::new(Self {
+                count: AtomicU32::new(0),
+                freq: AtomicU64::new(freq),
+                quality: AtomicI32::new(quality),
+            }));
+            (hw, Box::leak(Box::new(TcEntry::new(hw))))
+        }
+
+        /// The driver learns the counter's frequency and quality.
+        fn learn(&self, freq: u64, quality: i32) {
+            self.freq.store(freq, Ordering::Relaxed);
+            self.quality.store(quality, Ordering::Relaxed);
+        }
+    }
+
+    impl Timecounter for Learnt {
+        fn get_timecount(&self) -> u32 {
+            self.count.load(Ordering::Relaxed)
+        }
+        fn counter_mask(&self) -> u32 {
+            0x00ff_ffff
+        }
+        fn frequency(&self) -> u64 {
+            self.freq.load(Ordering::Relaxed)
+        }
+        fn name(&self) -> &'static str {
+            "learnt"
+        }
+        fn quality(&self) -> i32 {
+            self.quality.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn a_counter_that_its_driver_learns_more_of_is_chosen_as_tc_init_would() {
+        let _boot = AtBoot::new();
+        let active = |tc: &TcEntry| core::ptr::eq(timecounter(), tc);
+        let (_, reference) = Learnt::new(100_000_000, 1000);
+        let (hw, tc) = Learnt::new(1_000_000, -1000);
+        tc_init(reference);
+
+        // Not registered: tc_init is still to read it.
+        hw.learn(1_000_000, 2000);
+        tc_requalify(tc);
+        assert!(active(reference));
+        assert_eq!((tc.quality(), tc.counter_mask()), (0, 0));
+
+        // Registered as one that nobody chooses; what its driver learns decides.
+        hw.learn(1_000_000, -1000);
+        tc_init(tc);
+        for (freq, quality, chosen) in [
+            (1_000_000, -1000, false),
+            (200_000_000, -1, false),
+            (200_000_000, 999, false),
+            (99_999_999, 1000, false),
+            (100_000_000, 1000, true),
+            // It is the active one from here on, until another is better.
+            (100_000_001, 1000, true),
+            (1_000_000, 2000, true),
+            (2_000_000, 1001, true),
+            (99_999_999, 1000, false),
+            (1_000_000, 2000, true),
+            (1_000_000, -1000, false),
+            (1_000_000, 2000, true),
+            // More turns a second than hz sees.
+            (0x00ff_ffff * 100, 2000, false),
+        ] {
+            hw.learn(freq, quality);
+            tc_requalify(tc);
+            let want = if chosen { tc } else { reference };
+            assert!(active(want), "{freq} Hz, quality {quality}");
+            let rank = |tc: &TcEntry| (tc.quality(), tc.frequency());
+            assert_eq!(rank(timecounter()), rank(tc_best()));
+            assert_eq!(tc.frequency(), freq);
+        }
+        assert_eq!(tc.quality(), -2000);
+    }
+
+    #[test]
+    fn a_new_frequency_of_the_active_counter_counts_from_the_next_windup() {
+        const MS: u64 = 1_000_000;
+        let _boot = AtBoot::new();
+        let (hw, tc) = Learnt::new(1_000_000, 2000);
+        tc_init(tc);
+        // Nobody else winds up meanwhile.
+        let mut g = WINDUP.lock();
+        tc_windup(&mut g, None, None, None, None);
+        assert_eq!(tc_getfrequency(), 1_000_000);
+
+        let start = nsecuptime();
+        let turn = |counts| hw.count.fetch_add(counts, Ordering::Relaxed);
+        let gone = |want: u64| {
+            let gone = nsecuptime() - start;
+            assert!(gone.abs_diff(want) <= 10, "{gone} ns for {want}");
+        };
+        turn(500_000);
+        gone(500 * MS);
+
+        // Twice as fast: nothing moves by the news alone.
+        hw.learn(2_000_000, 2000);
+        tc_requalify(tc);
+        gone(500 * MS);
+        // Until the windup the old scale counts.
+        turn(100_000);
+        gone(600 * MS);
+        tc_windup(&mut g, None, None, None, None);
+        gone(600 * MS);
+        // And then the new one.
+        turn(100_000);
+        gone(650 * MS);
+        drop(g);
     }
 
     #[test]

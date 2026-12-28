@@ -101,10 +101,10 @@ pub fn clock_check() {
     }
 }
 
-/// Prints which time counter the machine chose, and waits 20 ms by the clock of `delay(9)` and by the
-/// i8254: both clocks of ACPI must have seen as much go by. A wait may be long on a loaded host, never
-/// short but for the hundredth that the measurement of a clock may be off. Then the date of the
-/// battery clock, which the host's gives.
+/// Prints which time counter the machine chose, which must be the best of those it has, and waits 20 ms
+/// by the clock of `delay(9)` and by the i8254: both clocks of ACPI must have seen as much go by. A wait
+/// may be long on a loaded host, never short but for the hundredth that the measurement of a clock may
+/// be off. Then the date of the battery clock, which the host's gives.
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub fn clocks_agree() {
     use crate::dev::acpi::acpihpet::HPET_TIMECOUNTER;
@@ -112,7 +112,7 @@ pub fn clocks_agree() {
     use crate::dev::clock_subr::{ClockYmdhms, clock_secs_to_ymdhms};
     use crate::dev::machine::clock::i8254_delay;
     use crate::time::clock::delay;
-    use crate::time::tc::timecounter;
+    use crate::time::tc::{TcEntry, tc_best, tc_choice, timecounter};
 
     const USECS: u32 = 20_000;
     // Before the shorter of them goes round.
@@ -124,6 +124,18 @@ pub fn clocks_agree() {
         tc.name(),
         tc.frequency(),
         tc.quality()
+    ));
+    let rank = |tc: &TcEntry| (tc.quality(), tc.frequency());
+    let mut choice = [0; 128];
+    let n = tc_choice(&mut choice);
+    printf(format_args!(
+        "selftest: best time counter {}: {}\n",
+        if rank(tc) == rank(tc_best()) {
+            "ok"
+        } else {
+            "FAILED"
+        },
+        core::str::from_utf8(&choice[..n]).unwrap_or_default()
     ));
     let waits: [(&str, fn(u32)); 2] = [("delay(9)", delay), ("i8254", i8254_delay)];
     for (what, wait) in waits {

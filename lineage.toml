@@ -53384,6 +53384,16 @@ native = ["Bench::read"]
 kind = "renamed"
 
 [[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::calibrate_tsc_freq"
+native = ["Tsc::calibrate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/tsc.rs::tsc_report_calibration"
+native = ["Tsc::report"]
+kind = "renamed"
+
+[[module.fn]]
 lz = "sys/arch/amd64/amd64/tsc.rs::calculate_tsc_freq"
 native = ["Bench::round"]
 kind = "merged"
