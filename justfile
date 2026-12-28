@@ -304,7 +304,9 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # and put back, 200 in hexadecimal over the value that `%rsi` has in the same round) and goes on. That
 # is on one CPU; on `{{smp}}` every one takes the NMI at once, one runs the debugger, which goes from
 # CPU to CPU, lets one run and stops it again (cpu1: com0 interrupts cpu0,
-# which, let run, would take what is typed at the debugger). In a boot of its own the processor refuses the first
+# which, let run, would take what is typed at the debugger)
+# (both say `NMI ... going to debugger` at the same time, letter by letter, so that line is not looked
+# for there). In a boot of its own the processor refuses the first
 # `iretq` to init in the kernel, which init must not notice (`selftest=iretq`). In another sigreturn(2)
 # leaves the way out to an address that no program has to the end of a system call, which must never
 # give it to `sysretq` (`selftest=sysret`). Then once with a fault of the kernel's own
@@ -354,7 +356,7 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --send-after "ddb{0}> " --send 'machine startcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
         --send-after "ddb{0}> " --send 'machine stopcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
         --send-after "ddb{0}> " --send 'continue\n' \
-        --expect "NMI ... going to debugger" --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
+        --expect "Stopped at " --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
         --expect "    1: running" --expect "    1: stopped" --expect "init: registers ok" --expect "init: traps ok"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest iretq \
         --expect "selftest: a way out refused in the kernel is the program's trap 4 at 0x" --expect "init: registers ok" --expect "init: traps ok"

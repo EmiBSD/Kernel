@@ -944,13 +944,15 @@ fn cpu_hatch(core: &'static CpuCore) -> ! {
     crate::sched::sched_toidle::<Kern>()
 }
 
-/// An application processor waits for one of `bits` of its flags, or sleeps if it was left out.
+/// An application processor waits for one of `bits` of its flags, or sleeps if it was left out. It reads
+/// nothing but its flags meanwhile: `delay(9)` may be a clock on the bus, and until the last processor is
+/// started, a second or more, the others would keep the bus from the one that attaches the devices.
 fn wait_or_sleep(ci: &Cpu, bits: u32) {
     while !ci.has(bits) {
         if ci.has(CPUF_PARK) {
             sleep_for_good();
         }
-        delay(10);
+        core::hint::spin_loop();
     }
 }
 
