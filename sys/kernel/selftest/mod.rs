@@ -136,9 +136,11 @@ const IRETQ: u32 = 1 << 14;
 const DISK: u32 = 1 << 15;
 /// `selftest=com`: `com::com_check`, amd64's.
 const COM: u32 = 1 << 16;
+/// `selftest=sysret`: `hal::cpu::qemu::way_out_by_address`, amd64's.
+const SYSRET: u32 = 1 << 17;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 17] = [
+const REQUESTS: [(&[u8], u32); 18] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -156,6 +158,7 @@ const REQUESTS: [(&[u8], u32); 17] = [
     (b"selftest=iretq", IRETQ),
     (b"selftest=disk", DISK),
     (b"selftest=com", COM),
+    (b"selftest=sysret", SYSRET),
 ];
 
 /// The checks this boot was asked for.
@@ -289,6 +292,11 @@ pub fn iretq_requested() -> bool {
     requested(IRETQ)
 }
 
+/// Whether the preset asked for the way out to an address that no program has to be said.
+pub fn sysret_requested() -> bool {
+    requested(SYSRET)
+}
+
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
 /// `CPU_IS_RUNNING`).
 fn running_cpus() -> impl Iterator<Item = usize> {
@@ -346,7 +354,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 17] = [
+        let asked: [(&str, fn() -> bool); 18] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -364,6 +372,7 @@ mod tests {
             ("iretq", iretq_requested),
             ("disk", disk_requested),
             ("com", com_requested),
+            ("sysret", sysret_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

@@ -48,7 +48,8 @@
 //!
 //! [`nmi_and_back`] and [`push_on_guard`] (feature `qemu`, amd64, N10.4.3) are the two traps that
 //! take a stack of their own, provoked: one that is served and one that ends the kernel.
-//! [`refuse_way_out`] (N10.4.11) has the processor refuse a way out to a program. The four
+//! [`refuse_way_out`] (N10.4.11) has the processor refuse a way out to a program, and
+//! [`way_out_by_address`] (N10.4.12) says by which instruction one went. The four
 //! `fpu_*` (N10.4.6) fill and read the floating point registers, which safe code cannot name.
 
 /// The outcome a test kernel reports through [`exit`].
@@ -237,6 +238,14 @@ pub fn push_on_guard() -> ! {
 #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
 pub fn refuse_way_out() {
     crate::arch::current::qemu::refuse_way_out();
+}
+
+/// From now on, the way out to an address that no program has goes by that address alone, whichever
+/// system call set it, and by which instruction it went is said on the console once the program's
+/// fault is there: `sysretq` must never be given one.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn way_out_by_address() {
+    crate::arch::current::qemu::way_out_by_address();
 }
 
 /// `seed`'s numbers in every floating point register of the running thread, whose they are from here

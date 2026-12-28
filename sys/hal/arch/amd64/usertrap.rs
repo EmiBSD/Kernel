@@ -205,7 +205,12 @@ impl Arrival {
         UVMEXP.traps.fetch_add(1, Ordering::Relaxed);
         let (trapno, err) = frame.with(|tf| (tf.tf_trapno as u32, tf.tf_err as u64));
         #[cfg(feature = "qemu")]
-        super::qemu::refusal_came(trapno, frame.with(|tf| tf.tf_rip.cast_unsigned()));
+        {
+            let (rip, rcx) =
+                frame.with(|tf| (tf.tf_rip.cast_unsigned(), tf.tf_rcx.cast_unsigned()));
+            super::qemu::refusal_came(trapno, rip);
+            super::qemu::way_out_came(rip, rcx);
+        }
         (SyncTrap(frame), Syndrome { trapno, err, cr2 })
     }
 

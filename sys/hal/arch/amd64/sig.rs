@@ -316,6 +316,10 @@ pub(crate) fn sigreturn(scp: usize, cookie: u64) -> Result<Sigset, SigreturnErro
 
     // By `iretq`: a program that was interrupted, not in a system call, when the signal was
     // delivered gets everything back, `%rcx` and `%r11` too, which `sysretq` cannot restore.
+    #[cfg(feature = "qemu")]
+    if super::qemu::judge_by_address(ksc.sc_rip.cast_unsigned()) {
+        return Ok(ksc.sc_mask.cast_unsigned());
+    }
     leave_by_iretq();
 
     Ok(ksc.sc_mask.cast_unsigned())
