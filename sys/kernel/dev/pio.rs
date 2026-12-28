@@ -38,7 +38,7 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
-use hal::dev::mmio::RegBlock;
+use hal::dev::mmio::{RegBlock, Untyped};
 use hal::dev::pio::{PORT_SPACE_SIZE, PortIo, PortSpace};
 
 use hal::sync::once::OnceStatic;
@@ -177,6 +177,14 @@ pub fn map<R: RegBlock>(base: u64, size: usize) -> Result<PortIo<R>, Errno> {
     Ok(io)
 }
 
+/// `_bus_space_map(X86_BUS_SPACE_IO, base, size, 0, &h)`: the `size` ports from `base`, which may be
+/// another driver's, without an entry in the extent: for ACPI's interpreter, whose tables name the
+/// ports that they touch. `EINVAL` when they go past the last port. There is nothing to give back.
+pub fn lend<R: RegBlock>(base: u64, size: usize) -> Result<PortIo<R>, Errno> {
+    let base = u16::try_from(base).map_err(|_| Errno::EINVAL)?;
+    ports().space.map(base, size)
+}
+
 /// `bus_space_unmap(X86_BUS_SPACE_IO, h, size)`: the ports given back, all of the range.
 pub fn unmap<R: RegBlock>(io: PortIo<R>) {
     let ports = ports();
@@ -186,6 +194,51 @@ pub fn unmap<R: RegBlock>(io: PortIo<R>) {
             "bus_space_unmap: port 0x{base:x}, size 0x{size:x}\n"
         ));
         printf(format_args!("bus_space_unmap: can't free region\n"));
+    }
+}
+
+/// A range of ports whose registers no driver's layout names, accessed by a width that is known when
+/// it runs: what ACPI's tables name (`sc_iot` with the handle of a register).
+pub struct PortRange(PortIo<Untyped>);
+
+impl PortRange {
+    /// `bus_space_map(sc->sc_iot, base, size, 0, &ioh)`: the caller's from now on, as [`map`]'s.
+    pub fn map(base: u64, size: usize) -> Result<Self, Errno> {
+        map(base, size).map(Self)
+    }
+
+    /// `acpi_bus_space_map(sc->sc_iot, base, size, 0, &ioh)`: ports that may be another driver's, as
+    /// [`lend`]'s.
+    pub fn lend(base: u64, size: usize) -> Result<Self, Errno> {
+        lend(base, size).map(Self)
+    }
+
+    /// Whether `width` ports at `off` are in the range.
+    fn has(&self, off: usize, width: usize) -> bool {
+        off <= self.0.len() && self.0.len() - off >= width
+    }
+
+    /// `bus_space_read_{1,2,4}(sc->sc_iot, ioh, off)`; `None` for another width or past the range.
+    pub fn read(&self, off: usize, width: usize) -> Option<u32> {
+        match width {
+            _ if !self.has(off, width) => None,
+            1 => Some(self.0.read_at::<u8>(off).into()),
+            2 => Some(self.0.read_at::<u16>(off).into()),
+            4 => Some(self.0.read_at::<u32>(off)),
+            _ => None,
+        }
+    }
+
+    /// `bus_space_write_{1,2,4}(sc->sc_iot, ioh, off, v)`; `None` as [`PortRange::read`].
+    pub fn write(&self, off: usize, width: usize, v: u32) -> Option<()> {
+        match width {
+            _ if !self.has(off, width) => return None,
+            1 => self.0.write_at::<u8>(off, v as u8),
+            2 => self.0.write_at::<u16>(off, v as u16),
+            4 => self.0.write_at::<u32>(off, v),
+            _ => return None,
+        }
+        Some(())
     }
 }
 
@@ -205,8 +258,7 @@ pub fn pio_test_reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hal::dev::mmio::Untyped;
-    use hal::dev::pio::{peek, port_test_reset};
+    use hal::dev::pio::{peek, poke, port_test_reset, written};
 
     /// No port written, no range mapped, and the lock that every test that maps one holds.
     fn fresh() -> std::sync::MutexGuard<'static, ()> {
@@ -266,6 +318,43 @@ mod tests {
         // What is taken already is said, and stays.
         cpu_init_extents(core::iter::once(0x2_3000..0x2_4000));
         assert!(iomem.alloc_region(0x2_3000, 1, EX_NOWAIT).is_err());
+    }
+
+    #[test]
+    fn a_port_is_read_and_written_by_its_width() {
+        let _g = fresh();
+        for i in 0..4 {
+            poke(0x600 + i, 0x11 * (i as u8 + 1));
+        }
+        let p = PortRange::map(0x600, 4).expect("free ports");
+        assert_eq!(
+            [1, 2, 4].map(|w| p.read(0, w)),
+            [Some(0x11), Some(0x2211), Some(0x4433_2211)]
+        );
+        // Another width, or past the range.
+        for (off, width) in [
+            (0, 0),
+            (0, 3),
+            (0, 8),
+            (1, 4),
+            (3, 2),
+            (4, 1),
+            (usize::MAX, 1),
+        ] {
+            assert_eq!(p.read(off, width), None, "{off} {width}");
+            assert_eq!(p.write(off, width, 0), None, "{off} {width}");
+        }
+        assert!(written().is_empty());
+        assert_eq!(p.write(2, 2, 0xabcd_1234), Some(()));
+        assert_eq!((peek(0x602), peek(0x603)), (0x34, 0x12));
+
+        // They have their holder, though another may be lent them, and past the last port there is
+        // none.
+        assert_eq!(PortRange::map(0x602, 2).err(), Some(Errno::EAGAIN));
+        assert!(PortRange::lend(0x602, 2).is_ok());
+        assert_eq!(PortRange::lend(0xffff, 2).err(), Some(Errno::EINVAL));
+        assert_eq!(PortRange::lend(0x1_0600, 1).err(), Some(Errno::EINVAL));
+        pio_test_reset();
     }
 
     #[test]

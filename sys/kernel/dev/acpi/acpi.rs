@@ -66,7 +66,7 @@
 //! LZ: sys/arch/arm64/arm64/acpi_machdep.rs@e8249449d905
 //!
 //! The machine's half (`acpi_attach_machdep`, the global lock, the interrupts, ...) is its
-//! `acpi_machdep` ([`crate::dev::machine::acpi_machdep`]); amd64's is N10.4's. Options as in
+//! `acpi_machdep` ([`crate::dev::machine::acpi_machdep`]). Options as in
 //! arm64 GENERIC: `SMALL_KERNEL` is not defined, `SUSPEND` is; `ACPI_DEBUG` is not
 //! configured (`dnprintf` compiled out); `NACPIPWRRES` and `NWD` are 0.
 //!
@@ -85,7 +85,13 @@
 //!   `acpiec_write` only through `sc_ec`, which no arm64 driver sets (acpiec(4) is not
 //!   configured), so it answers "EC not initialized" as the C does then. `GAS_SYSTEM_IOSPACE`
 //!   has no tag on arm64 (`acpi_fdt_attach` sets only `sc_memt`): "unable to map iospace"
-//!   and -1, where the C calls through the NULL tag; amd64's port I/O is N10's.
+//!   and -1; amd64's is its ports (N10.4.5).
+//! - A fixed register whose ports cannot be mapped, or are another's, reads 0 and is not
+//!   written, and no access ends past its register; GPE0's two are read and written a byte at a
+//!   time, whatever width the FADT says (`OPENBSD_BUGS` row 1549). acpi0 keeps the ports of its
+//!   fixed registers when "ACPI control unavailable" ends its attach (`acpi_unmap_pmregs`).
+//! - A FADT with no address for the FACS has none, and none is asked for; one whose address is
+//!   not a multiple of 4, where the global lock could not be changed, is refused (" !FACS").
 //! - The fixed registers are not mapped on arm64: the C maps them through `sc_iot`, NULL
 //!   there, whatever the FADT's address space (`OPENBSD_BUGS` row 438). A register
 //!   reads 0 and a write goes nowhere, as in LZ; hardware-reduced ACPI (QEMU's arm64 `virt`
@@ -158,11 +164,12 @@
 //!   `pmap_kenter_pa` of normal memory), a typed [`Mmio`] window the caller copies the
 //!   table out of and gives back (`acpi_unmap` is [`km::unmap_device`]); a managed frame is
 //!   refused, as `map_device` refuses every one (on arm64 the firmware's tables lie in memory
-//!   uvm never manages; N10.4 checks amd64's, whose C maps any frame). The handle (`struct acpi_mem_map`) is the window itself.
+//!   uvm never manages; amd64's `acpi_pa_ok` answers first, N10.4.5). The handle (`struct
+//!   acpi_mem_map`) is the window itself.
 //!   `acpi_bus_space_map` answers the mapping of the kernel's device memory
 //!   ([`DevCache::Device`], what `bus_space_map` on acpi0's memory tag gives),
 //!   `acpi_bus_space_unmap` takes it back: no tag, no handle. It is the memory space only:
-//!   acpi0's I/O space, which arm64 does not have, needs the port I/O of N10.3. Like every
+//!   the I/O space is the machine's `AcpiPorts`. Like every
 //!   kernel `map_device`, a mapping takes whole pages of the device window that the unmap
 //!   does not give back until the window is spent (LZ's vmmap deviation of
 //!   `bus_space_map`, `dev/pci/pci.rs`'s deviations).
@@ -286,8 +293,8 @@ use crate::base::reboot::{BOOTHOWTO, COLD};
 use crate::dev::autoconf::{Print, config_found, config_found_sm};
 use crate::dev::device::{Aux, DevRef, M_DEVBUF, Match, QUIET, UNCONF, UnitTable};
 use crate::dev::machine::acpi_machdep::{
-    ACPI_PRT, ACPI_SECTWO, PWR_ACTION, acpi_attach_machdep, acpi_iommu_device_map,
-    acpi_proc_id_known,
+    ACPI_PRT, ACPI_SECTWO, AcpiPorts, PWR_ACTION, acpi_attach_machdep, acpi_iommu_device_map,
+    acpi_pa_ok, acpi_proc_id_known,
 };
 pub use crate::dev::machine::acpipci::pci_lookup_segment;
 use crate::dev::machine::cpu::CPU_SUSPENDED;
@@ -699,9 +706,32 @@ pub fn acpi_gasio(
         }
 
         GAS_SYSTEM_IOSPACE => {
-            // sc_iot: arm64 has no I/O port space.
-            printf(format_args!("{}: unable to map iospace\n", devname(sc)));
-            return -1;
+            let Ok(ports) = AcpiPorts::lend(address, len_u) else {
+                printf(format_args!("{}: unable to map iospace\n", devname(sc)));
+                return -1;
+            };
+            for reg in (0..len_u).step_by(step) {
+                let Some(b) = chunk(buffer, reg, step) else {
+                    continue;
+                };
+                let done = if iodir == ACPI_IOREAD {
+                    ports.read(reg, step).map(|v| {
+                        b.copy_from_slice(&v.to_le_bytes()[..step]);
+                    })
+                } else {
+                    let mut v = [0; 4];
+                    v[..step.min(4)].copy_from_slice(&b[..step.min(4)]);
+                    ports.write(reg, step, u32::from_le_bytes(v))
+                };
+                if done.is_none() {
+                    let what = if iodir == ACPI_IOREAD { "rdio" } else { "wrio" };
+                    printf(format_args!(
+                        "{}: {what}: invalid size {access_size}\n",
+                        devname(sc)
+                    ));
+                    return -1;
+                }
+            }
         }
 
         GAS_PCI_CFG_SPACE => {
@@ -1472,10 +1502,16 @@ fn acpi_attach_tables(w: &mut AmlLock, sc: &AcpiSoftc, base: u64) -> bool {
         f.x_firmware_ctl
     };
 
-    match acpi_map(facspa, size_of::<super::acpireg::AcpiFacs>()) {
-        Err(_) => kprintf!(" !FACS"),
-        Ok(m) => {
-            let _ = sc.sc_facs.set(m);
+    if facspa != 0 {
+        // The global lock in it is a word, which is changed as one.
+        let m = facspa
+            .is_multiple_of(4)
+            .then(|| acpi_map(facspa, size_of::<super::acpireg::AcpiFacs>()).ok());
+        match m.flatten() {
+            None => kprintf!(" !FACS"),
+            Some(m) => {
+                let _ = sc.sc_facs.set(m);
+            }
         }
     }
 
@@ -1716,6 +1752,9 @@ pub fn acpi_print(aux: &Aux<'_>, pnp: Option<&[u8]>) -> i32 {
 
 /// `acpi_map(pa, len, &handle)`: `len` bytes of firmware memory at `pa`, as normal memory.
 pub fn acpi_map(pa: u64, len: usize) -> Result<Mmio<Untyped>, Errno> {
+    if !acpi_pa_ok(pa, len) {
+        return Err(Errno::EINVAL);
+    }
     let pa = usize::try_from(pa).map_err(|_| Errno::EINVAL)?;
     km::map_device::<Untyped>(Paddr::new(pa), len, DevCache::Cacheable)
 }
@@ -1728,6 +1767,9 @@ pub fn acpi_unmap(m: Mmio<Untyped>) {
 /// `acpi_bus_space_map(t, addr, size, flags, &bsh)`: `bus_space_map` of acpi0's memory
 /// space, `size` bytes at `addr`, as device memory.
 pub fn acpi_bus_space_map(addr: u64, size: usize) -> Result<Mmio<Untyped>, Errno> {
+    if !acpi_pa_ok(addr, size) {
+        return Err(Errno::EINVAL);
+    }
     let pa = usize::try_from(addr).map_err(|_| Errno::EINVAL)?;
     km::map_device::<Untyped>(Paddr::new(pa), size, DevCache::Device)
 }
@@ -1904,12 +1946,32 @@ fn sdt_entries(sdt: &[u8], width: usize) -> impl Iterator<Item = u64> + '_ {
         })
 }
 
-/// `sc->sc_pmregs[reg]`, or an unmapped register.
-fn pmreg(sc: &AcpiSoftc, reg: i32) -> AcpiRegMap {
-    usize::try_from(reg)
-        .ok()
-        .and_then(|r| sc.sc_pmregs.get()?.get(r).copied())
-        .unwrap_or_default()
+/// `sc->sc_pmregs[reg]`: `None` for a pseudo-register, and before [`acpi_map_pmregs`].
+fn pmreg(sc: &AcpiSoftc, reg: i32) -> Option<&AcpiRegMap> {
+    sc.sc_pmregs.get()?.get(usize::try_from(reg).ok()?)
+}
+
+/// How an access of fixed register `reg` at `offset` reaches it: its ports, the offset and the
+/// width. `None` for a register that has no ports, and where [`pm_width`] has none.
+fn pmreg_access(sc: &AcpiSoftc, reg: i32, offset: i32) -> Option<(&AcpiPorts, usize, usize)> {
+    let r = pmreg(sc, reg)?;
+    // Whoever reads and writes GPE0's registers means the eight events of the byte at `offset`: a
+    // wider access would change its neighbours'.
+    let access = match reg {
+        ACPIREG_GPE0_STS | ACPIREG_GPE0_EN => 1,
+        _ => r.access,
+    };
+    let width = pm_width(r.size, access, offset)?;
+    Some((r.ioh.as_ref()?, usize::try_from(offset).ok()?, width))
+}
+
+/// The width of an access at `offset`: the smaller of the register's size and its access width.
+/// `None` when that is no width, or ends outside the register.
+fn pm_width(size: i32, access: i32, offset: i32) -> Option<usize> {
+    match size.min(access) {
+        w @ (1 | 2 | 4) if (0..=size - w).contains(&offset) => Some(w as usize),
+        _ => None,
+    }
 }
 
 /// The FADT's sleep status or control register, as `acpi_gasio` reaches it: one byte.
@@ -1969,13 +2031,11 @@ pub fn acpi_read_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32) -> i32 {
         _ => {}
     }
 
-    if reg < 0 || reg as usize >= ACPIREG_MAXREG || pmreg(sc, reg).size == 0 {
-        return 0;
-    }
-
-    // bus_space_read_{1,2,4}(sc->sc_iot, ioh, offset): arm64 has no I/O port space, so
-    // the register was not mapped (acpi_map_pmregs) and reads 0 (the module docs).
-    0
+    // bus_space_read_{1,2,4}(sc->sc_iot, ioh, offset); 0 for one that is not mapped, as none is
+    // on arm64 (the module docs).
+    pmreg_access(sc, reg, offset)
+        .and_then(|(ports, offset, width)| ports.read(offset, width))
+        .map_or(0, u32::cast_signed)
 }
 
 /// `acpi_write_pmreg(sc, reg, offset, regval)`: writes fixed register `reg`; the
@@ -2002,24 +2062,32 @@ pub fn acpi_write_pmreg(sc: &AcpiSoftc, reg: i32, offset: i32, regval: i32) {
     }
 
     // Special cases: 1A/1B blocks can be written with same value
-    match reg {
+    let gpe0_half = i32::from(sc.fadt().gpe0_blk_len >> 1);
+    let reg = match reg {
         ACPIREG_PM1_EN => {
             acpi_write_pmreg(sc, ACPIREG_PM1A_EN, offset, regval);
             acpi_write_pmreg(sc, ACPIREG_PM1B_EN, offset, regval);
+            return;
         }
         ACPIREG_PM1_STS => {
             acpi_write_pmreg(sc, ACPIREG_PM1A_STS, offset, regval);
             acpi_write_pmreg(sc, ACPIREG_PM1B_STS, offset, regval);
+            return;
         }
         ACPIREG_PM1_CNT => {
             acpi_write_pmreg(sc, ACPIREG_PM1A_CNT, offset, regval);
             acpi_write_pmreg(sc, ACPIREG_PM1B_CNT, offset, regval);
+            return;
         }
-        // Every other register (GPE_STS and GPE_EN in the GPE0 block below half its
-        // length): `bus_space_write_{1,2,4}(sc->sc_iot, ioh, offset, regval)` of the
-        // register the FADT names, which arm64 never reaches: it maps no fixed register
-        // (acpi_map_pmregs, the module docs), so the write goes nowhere.
-        _ => {}
+        ACPIREG_GPE_STS if offset < gpe0_half => ACPIREG_GPE0_STS,
+        ACPIREG_GPE_EN if offset < gpe0_half => ACPIREG_GPE0_EN,
+        reg => reg,
+    };
+
+    // bus_space_write_{1,2,4}(sc->sc_iot, ioh, offset, regval); nowhere for one that is not
+    // mapped, as none is on arm64 (the module docs).
+    if let Some((ports, offset, width)) = pmreg_access(sc, reg, offset) {
+        let _ = ports.write(offset, width, regval.cast_unsigned());
     }
 }
 
@@ -2034,13 +2102,13 @@ fn gas_reg(g: AcpiGas) -> (u64, i32) {
     ({ g.address }, access)
 }
 
-/// `acpi_map_pmregs(sc)`: records the power-management registers the FADT names (their
-/// mapping through `sc_iot` is amd64's: the module docs). An enable register's address is
+/// `acpi_map_pmregs(sc)`: maps the power-management registers the FADT names, where the machine
+/// has ports, and records them. An enable register's address is
 /// its block's plus half the block, wrapping as the C's `bus_addr_t`.
 pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
     let f = sc.fadt();
     let rev3 = f.hdr.revision >= 3;
-    let mut regs = [AcpiRegMap::default(); ACPIREG_MAXREG];
+    let mut regs = [const { AcpiRegMap::NONE }; ACPIREG_MAXREG];
 
     for (reg, r) in (0i32..).zip(regs.iter_mut()) {
         let mut size: i32 = 0;
@@ -2119,19 +2187,20 @@ pub fn acpi_map_pmregs(sc: &AcpiSoftc) {
             _ => {}
         }
         if size != 0 && addr != 0 {
-            // Size and address exist; map register space (sc_iot: the module docs).
+            // Size and address exist; map register space
             *r = AcpiRegMap {
                 addr: addr as i32,
                 size,
                 access: access.min(4),
                 name: Some(name),
+                ioh: AcpiPorts::map(addr, size as usize).ok(),
             };
         }
     }
     let _ = sc.sc_pmregs.set(regs);
 }
 
-/// `acpi_unmap_pmregs(sc)`: nothing was mapped on arm64 (`acpi_map_pmregs`).
+/// `acpi_unmap_pmregs(sc)`: acpi0 keeps what `acpi_map_pmregs` mapped (the module docs).
 pub fn acpi_unmap_pmregs(_sc: &AcpiSoftc) {}
 
 /// `acpi_enable(sc)`: asks the firmware for ACPI mode through `SMI_CMD` and waits for
@@ -3982,7 +4051,7 @@ mod tests {
         let mut fb = FadtBody::new();
         fb.put(
             offset_of!(AcpiFadt, x_firmware_ctl),
-            &(u64::MAX - 8).to_le_bytes(),
+            &(u64::MAX - 7).to_le_bytes(),
         );
         poke(
             b + 0x200,
@@ -4006,6 +4075,39 @@ mod tests {
         assert_eq!(testutil::printf_count_here(lines), before + 1);
         assert!(m.sc.sc_facs.get().is_none());
         assert_eq!(listed(&m), [*FADT_SIG]);
+    }
+
+    #[test]
+    fn the_facs_is_the_one_whose_lock_can_be_changed() {
+        // Where the FADT says it is, past the start of the firmware's memory; whether acpi0 has it,
+        // and its first line. An address of 0 is no FACS, which is not worth a word.
+        for (at, has, line) in [
+            (Some(0x400), true, ": ACPI 3.0 !DSDT\n"),
+            (Some(0x404), true, ": ACPI 3.0 !DSDT\n"),
+            (Some(0x401), false, ": ACPI 3.0 !FACS !DSDT\n"),
+            (Some(0x402), false, ": ACPI 3.0 !FACS !DSDT\n"),
+            (None, false, ": ACPI 3.0 !DSDT\n"),
+        ] {
+            let mut m = machine();
+            let b = firmware();
+            let mut fb = FadtBody::new();
+            fb.put(
+                offset_of!(AcpiFadt, x_firmware_ctl),
+                &at.map_or(0, |at: u64| b + at).to_le_bytes(),
+            );
+            poke(
+                b + 0x200,
+                &table(FADT_SIG, 3, b"EMIBSD", b"EMIBSDFA", &fb.0),
+            );
+            let list = (b + 0x200).to_le_bytes();
+            poke(b + 0x100, &table(b"XSDT", 1, b"EMIBSD", b"EMIBSDXS", &list));
+            poke(b, &rsdp_bytes(2, 0, b + 0x100));
+            let before = testutil::printf_count_here(line);
+            assert!(acpi_attach_tables(&mut m.w, m.sc, b));
+            ACPI_ENABLED.store(0, Ordering::Relaxed);
+            assert_eq!(testutil::printf_count_here(line), before + 1, "{at:x?}");
+            assert_eq!(m.sc.sc_facs.get().is_some(), has, "{at:x?}");
+        }
     }
 
     #[test]
@@ -4061,15 +4163,20 @@ mod tests {
             (ACPIREG_SMICMD, 0xb2, 1, 1),
         ];
         for &(reg, addr, size, access) in rows {
-            let r = pmreg(m.sc, reg);
+            let r = pmreg(m.sc, reg).expect("a fixed register");
+            assert!(r.ioh.is_none());
             assert_eq!(
                 (r.addr, r.size, r.access),
                 (addr, size, access),
                 "reg {reg}"
             );
         }
-        assert_eq!(pmreg(m.sc, ACPIREG_PM1A_EN).name, Some("pm1a_en"));
-        assert_eq!(pmreg(m.sc, ACPIREG_MAXREG as i32).size, 0);
+        assert_eq!(
+            pmreg(m.sc, ACPIREG_PM1A_EN).and_then(|r| r.name),
+            Some("pm1a_en")
+        );
+        assert!(pmreg(m.sc, ACPIREG_MAXREG as i32).is_none());
+        assert!(pmreg(m.sc, -1).is_none());
 
         // arm64 has no port space: every register reads 0, and SCI_EN never comes.
         assert_eq!(acpi_read_pmreg(m.sc, ACPIREG_PM1_CNT, 0), 0);
@@ -4111,13 +4218,124 @@ mod tests {
             (ACPIREG_GPE0_EN, 2, 4, 4),
         ];
         for &(reg, addr, size, access) in rows {
-            let r = pmreg(m.sc, reg);
+            let r = pmreg(m.sc, reg).expect("a fixed register");
+            assert!(r.ioh.is_none());
             assert_eq!(
                 (r.addr, r.size, r.access),
                 (addr, size, access),
                 "reg {reg}"
             );
         }
+    }
+
+    #[test]
+    fn a_fixed_register_is_accessed_by_its_width_and_not_past_its_end() {
+        for (size, access, offset, width) in [
+            // PM1's blocks, whole; the C's `min(size, access)`.
+            (2, 2, 0, Some(2)),
+            (4, 2, 0, Some(2)),
+            (4, 2, 2, Some(2)),
+            (1, 1, 0, Some(1)),
+            (4, 4, 0, Some(4)),
+            (1, 4, 0, Some(1)),
+            // GPE0's bytes.
+            (4, 1, 3, Some(1)),
+            (8, 1, 7, Some(1)),
+            // Past the register's end, before it, none, and a size that is no width.
+            (4, 2, 3, None),
+            (8, 4, 5, None),
+            (4, 1, 4, None),
+            (4, 4, -1, None),
+            (0, 0, 0, None),
+            (2, 0, 0, None),
+            (3, 4, 0, None),
+        ] {
+            assert_eq!(
+                pm_width(size, access, offset),
+                width,
+                "{size} {access} {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn gpe0_s_registers_are_accessed_a_byte_at_a_time() {
+        use crate::dev::machine::acpi_machdep::testports;
+        use hal::dev::pio::{peek, poke, port_test_reset, written};
+        /// Four bytes of status and four of enable.
+        const STS: u16 = 0x620;
+        const EN: u16 = 0x624;
+
+        // The legacy block, then the extended one by each access width: any, 1, 2, 4 and 8 bytes.
+        for wide in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let mut m = machine();
+            port_test_reset();
+            crate::dev::pio::pio_test_reset();
+            let _ports = testports::have_ports();
+            let mut fb = FadtBody::new();
+            fb.put(offset_of!(AcpiFadt, gpe0_blk_len), &[8]);
+            match wide {
+                None => fb.put(
+                    offset_of!(AcpiFadt, gpe0_blk),
+                    &u32::from(STS).to_le_bytes(),
+                ),
+                Some(access_size) => {
+                    let at = offset_of!(AcpiFadt, x_gpe0_blk);
+                    fb.put(at, &[GAS_SYSTEM_IOSPACE as u8, 64, 0, access_size]);
+                    fb.put(at + 4, &u64::from(STS).to_le_bytes())
+                }
+            };
+            let _ = m.sc.sc_fadt.set(fb.fadt(3));
+            acpi_map_pmregs(m.sc);
+            acpiwqpool_init();
+            let en = || [0, 1, 2, 3].map(|i| peek(EN + i));
+
+            // Every event off, and its status cleared.
+            acpi_init_gpes(&mut m.w, m.sc);
+            let want: Vec<_> = (0..4)
+                .flat_map(|i| [(EN + i, 0), (STS + i, 0xff)])
+                .collect();
+            assert_eq!(written(), want, "{wide:?}");
+
+            // One turned on: its neighbours' bytes are not written.
+            for (i, b) in [0x01, 0x80, 0x42, 0x10].into_iter().enumerate() {
+                poke(EN + i as u16, b);
+                poke(STS + i as u16, 0);
+            }
+            acpi_enable_onegpe(m.sc, 18);
+            assert_eq!(en(), [0x01, 0x80, 0x46, 0x10], "{wide:?}");
+
+            // An event in each of two bytes, both pending: each is masked, and each is queued.
+            poke(STS, 0x01);
+            poke(STS + 1, 0x80);
+            assert_eq!(acpi_interrupt(m.sc), 1);
+            assert_eq!(en(), [0, 0, 0x46, 0x10], "{wide:?}");
+            let active = |gpe: usize| m.sc.gpes()[gpe].active.load(Ordering::Relaxed);
+            assert_eq!([0, 15].map(active), [1, 1], "{wide:?}");
+            assert!(acpi_dotask(&mut m.w) && acpi_dotask(&mut m.w));
+            assert!(!acpi_dotask(&mut m.w));
+
+            // The second handled: its own status cleared and itself on again, no other.
+            let method = GpeArg::Method(aml_root());
+            let h = GpeHandler {
+                func: acpi_gpe,
+                arg: GpeArg::Method(aml_root()),
+            };
+            assert_eq!(
+                acpi_set_gpehandler(&mut m.w, m.sc, 15, Some(h), GPE_LEVEL),
+                0
+            );
+            let before = written().len();
+            acpi_gpe(&mut m.w, m.sc, 15, &method);
+            assert_eq!(
+                written()[before..],
+                [(STS + 1, 0x80), (EN + 1, 0x80)],
+                "{wide:?}"
+            );
+            assert_eq!(en(), [0, 0x80, 0x46, 0x10], "{wide:?}");
+        }
+        crate::dev::pio::pio_test_reset();
+        port_test_reset();
     }
 
     #[test]

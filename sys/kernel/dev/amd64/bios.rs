@@ -47,20 +47,23 @@
 //! takes that memory ([`keep_firmware_smbios`]).
 //!
 //! ## Deviations
-//! - A table in memory that the kernel uses ([`amd64_pa_used`]) and that the start did not copy (it is
+//! - A table in memory that the kernel uses ([`firmware_pa_used`]) and that the start did not copy (it is
 //!   past 4 GB, or in the kernel's own block) is not mapped: that is said, and it is as if there were
 //!   no room to map it.
 //! - A table is read whole, for the length its entry point says (64 KB at most), wherever it starts.
-//! - acpi0 is a `panic(9)` that names its step (N10.4.5). efi0 (the firmware's run-time services) and
-//!   mpbios0 (the processors' table of a machine without ACPI) are not ported: each is said.
+//! - efi0 (the firmware's run-time services) and mpbios0 (the processors' table of a machine without
+//!   ACPI) are not ported: each is said.
 //!
 //! ## Redesign
 //! - The C keeps the table mapped for the life of the kernel, and reads the BIOS's memory through the
 //!   ISA hole's mapping. Here the firmware's bytes are mapped, copied to the kernel's own memory and
 //!   unmapped; what is kept is the copy (`kernel::dev::smbios::smbios`), be it made here or by the
 //!   start.
+//! - `struct bios_attach_args` is [`BiosArgs`], a child by its kind, with what only that child has.
 //! - `smbios_info` is in two: the strings (`Smbios::info`), and what is done with them
 //!   ([`smbios_info`]).
+
+use core::sync::atomic::AtomicU64;
 
 use hal::cpu::intr::IPL_NONE;
 use hal::dev::mmio::{DevCache, Untyped};
@@ -70,13 +73,13 @@ use sysdefs::base::types::Paddr;
 use sysdefs::dev::biosvar::BiosEfiinfo;
 
 use super::mainbus::{MainbusArgs, MainbusBus};
-use crate::assert::kpanic;
 use crate::base::machine::machdep::bios_efiinfo;
-use crate::base::memmap::{NotFirmware, amd64_pa_used, firmware_range};
+use crate::base::memmap::{NotFirmware, firmware_pa_used, firmware_range};
 use crate::base::prf::{Str, printf, unported};
 use crate::base::sysctl::{hw_prod, hw_serial, hw_uuid, hw_vendor, hw_ver};
+use crate::dev::autoconf::config_found;
 use crate::dev::device::{
-    DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UnitTable,
+    Aux, Bus, DV_DULL, DevRef, Devclass, Driver, Ident, M_DEVBUF, Match, Typed, UNCONF, UnitTable,
 };
 use crate::dev::rnd::enqueue_randomness;
 use crate::dev::smbios::{
@@ -85,6 +88,23 @@ use crate::dev::smbios::{
     soekris_search,
 };
 use crate::vm::km;
+
+/// `struct bios_attach_args`: what bios0 offers its drivers.
+pub enum BiosArgs {
+    /// `ba_name` "acpi".
+    Acpi {
+        /// `ba_acpipbase`: where the root pointer is, 0 for not known; the driver's probe finds it.
+        base: AtomicU64,
+    },
+}
+
+/// bios0, as its children's bus.
+pub struct BiosBus;
+
+impl Bus for BiosBus {
+    type Args = BiosArgs;
+    const MISS: &'static str = "not at bios";
+}
 
 /// `bios_ca` with `bios_cd`'s constants.
 pub struct BiosDriver;
@@ -154,8 +174,8 @@ fn kept_smbios() -> Option<(EntryPoint, MArray<u8>)> {
 
 /// The `len` bytes of the firmware's memory at `pa`, copied; `None` when they are past what a
 /// physical address reaches, when a page of them is the kernel's, or when there is no room.
-fn firmware_copy(pa: u64, len: usize) -> Option<MArray<u8>> {
-    match firmware_range(pa, len, amd64_pa_used) {
+pub(super) fn firmware_copy(pa: u64, len: usize) -> Option<MArray<u8>> {
+    match firmware_range(pa, len, firmware_pa_used) {
         Ok(()) if len == 0 => return MArray::new(M_DEVBUF, M_NOWAIT, 0, |_| 0),
         Ok(()) => {}
         Err(NotFirmware::Past) => return None,
@@ -237,14 +257,23 @@ fn bios_attach(dev: &DevRef) {
     if efi.is_some() {
         let _ = unported!("efi0 at bios0 (efi_machdep.c)");
     }
-    acpi_attach();
+    // acpi0, at the address the EFI firmware gave its root pointer, or as its driver finds it.
+    let acpi = BiosArgs::Acpi {
+        base: AtomicU64::new(efi.map_or(0, |e| e.config_acpi)),
+    };
+    let print = |_: &Aux<'_>, pnp: Option<&[u8]>| bios_print(&acpi, pnp);
+    let _ = config_found(dev, &Aux::Typed(&acpi), Some(&print));
+
     let _ = unported!("mpbios0 at bios0 (mpbios.c)");
 }
 
-/// acpi0, at the address the EFI firmware gave its root pointer (`config_acpi`), or found in the
-/// BIOS's memory.
-fn acpi_attach() {
-    kpanic(format_args!("amd64 gap N10.4.5: acpi0 at bios0"))
+/// `bios_print`: names a child that no driver took.
+fn bios_print(args: &BiosArgs, pnp: Option<&[u8]>) -> i32 {
+    let BiosArgs::Acpi { .. } = args;
+    if let Some(pnp) = pnp {
+        printf(format_args!("acpi at {}", Str(pnp)));
+    }
+    UNCONF
 }
 
 /// Keeps `table`, the copy of the table that `e` names, says what it is, and reads it: the C's

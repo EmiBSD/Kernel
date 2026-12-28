@@ -25,6 +25,7 @@
 //! (`ioconf`), mainbus(4) and mm(4) (`mem`). The device switch and mm(4) name nothing that only
 //! this machine has, so the host compiles them too, for their tests.
 
+pub mod acpi_firmware;
 #[cfg(target_arch = "x86_64")]
 pub mod acpi_machdep;
 #[cfg(target_arch = "x86_64")]
