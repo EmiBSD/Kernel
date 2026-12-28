@@ -983,40 +983,6 @@ impl Intr for Machine {
     }
 }
 
-/// The ISA bus behind the legacy 8259s (`arch/amd64/isa/isa_machdep.c`).
-impl crate::machine::isa_machdep::IsaMachdep for Machine {
-    type IsaChipsetTag = isa::isa_machdep::IsaChipsetTag;
-
-    const IST_NONE: i32 = include::intrdefs::IST_NONE;
-    const IST_PULSE: i32 = include::intrdefs::IST_PULSE;
-    const IST_EDGE: i32 = include::intrdefs::IST_EDGE;
-    const IST_LEVEL: i32 = include::intrdefs::IST_LEVEL;
-
-    fn isa_attach_hook(
-        _parent: Option<&crate::sys::device::Device>,
-        _self: &crate::sys::device::Device,
-    ) {
-        isa::isa_machdep::isa_attach_hook()
-    }
-
-    fn isa_intr_check(ic: Self::IsaChipsetTag, irq: i32, type_: i32) -> i32 {
-        isa::isa_machdep::isa_intr_check(ic, irq, type_)
-    }
-
-    fn isa_intr_establish(
-        ic: Self::IsaChipsetTag,
-        irq: i32,
-        type_: i32,
-        level: i32,
-        ih_fun: fn(*mut c_void) -> i32,
-        ih_arg: *mut c_void,
-        ih_what: &'static str,
-    ) -> Option<core::ptr::NonNull<c_void>> {
-        isa::isa_machdep::isa_intr_establish(ic, irq, type_, level, ih_fun, ih_arg, ih_what)
-            .map(|ih| ih.cast())
-    }
-}
-
 /// A compatibility-mode PCI IDE channel's ISA IRQ (`arch/amd64/pci/pciide_machdep.c`).
 impl crate::machine::pciide_machdep::PciideMachdep for Machine {
     fn pciide_machdep_compat_intr_establish(

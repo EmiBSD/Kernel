@@ -30,17 +30,6 @@
 #             its implementations are in sys/frozen/, and the trait stays as API of hal or kernel
 # The comment above each row says what N10 brings.
 
-# A console driver as an entry of the kernel's console table (`struct consdev`'s routines,
-# N7.9b1): com(4)'s comcons, sys/frozen/dev/ic/com.rs (arm64 configures no com), registered with
-# cn_register and selected by its cnattach. The kernel's pluart(4) and wsdisplay(4) are entries
-# already.
-# kernel::dev::cons::ConsDev
-[[bridge]]
-trait = "ConsDev"
-for = ["sys/kernel/dev/cons.rs"]
-paid_by = "N10"
-frozen = true
-
 # amd64's processors for the TLB shootdown and the cache flush: CPU_INFO_FOREACH,
 # cpu_is_running, ci_proc_pmap, ci_cflushsz, x86_fast_ipi with LAPIC_IPI_INVLPG/INVLRANGE/INVLTLB
 # and wbinvd_on_all_cpus (LZ's sys/arch/amd64/amd64/{cpu,ipi}.rs). Nothing implements it: amd64's
