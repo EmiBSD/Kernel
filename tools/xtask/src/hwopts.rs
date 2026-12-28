@@ -299,6 +299,8 @@ const DISKMAGIC: u32 = 0x8256_4557;
 const DTYPE_SCSI: u16 = 4;
 /// `MAXPARTITIONS` (amd64 and arm64).
 const MAXPARTITIONS: u16 = 16;
+/// `FS_SWAP`.
+const FS_SWAP: u8 = 1;
 /// `FS_BSDFFS`.
 const FS_BSDFFS: u8 = 7;
 /// `DISKLABELV1_FFS_FRAGBLOCK(512, 8)`: makefs's 512-byte fragments, 4096-byte blocks.
@@ -1062,8 +1064,9 @@ pub(crate) fn mbr(start: u64, sectors: u64) -> [u8; 512] {
 }
 
 /// `struct disklabel` (`sys/disklabel.h`, little-endian) for a disk of `total` sectors whose
-/// partition `a` is the `fs` sectors from [`OPENBSD_START`], with `dkcksum` filled in.
-pub(crate) fn disklabel(total: u64, fs: u64, duid: [u8; 8]) -> [u8; 512] {
+/// partition `a` is the `fs` sectors from [`OPENBSD_START`] and `b` the last `swap` ones, when there
+/// are any, with `dkcksum` filled in.
+pub(crate) fn disklabel(total: u64, fs: u64, swap: u64, duid: [u8; 8]) -> [u8; 512] {
     let mut l = [0u8; 512];
     let put = |l: &mut [u8; 512], off: usize, b: &[u8]| l[off..off + b.len()].copy_from_slice(b);
     let (nsectors, ntracks) = (63u32, 255u32);
@@ -1094,6 +1097,12 @@ pub(crate) fn disklabel(total: u64, fs: u64, duid: [u8; 8]) -> [u8; 512] {
     put(&mut l, 152, &(OPENBSD_START as u32).to_le_bytes()); // p_offset
     l[148 + 12] = FS_BSDFFS; // p_fstype
     l[148 + 13] = FFS_FRAGBLOCK; // p_fragblock
+    // b: the swap.
+    if swap > 0 {
+        put(&mut l, 148 + 16, &(swap as u32).to_le_bytes());
+        put(&mut l, 152 + 16, &((total - swap) as u32).to_le_bytes());
+        l[148 + 16 + 12] = FS_SWAP;
+    }
     // c: the whole disk.
     put(&mut l, 148 + 2 * 16, &(total as u32).to_le_bytes());
 
@@ -1163,7 +1172,7 @@ pub(crate) fn nvme_root(
     disk[fs_at..fs_at + fs.len()].copy_from_slice(&fs);
     // The label goes in the file system's boot area, which ffs leaves free.
     let label_at = ((OPENBSD_START + LABELSECTOR) * SECTOR) as usize;
-    disk[label_at..label_at + 512].copy_from_slice(&disklabel(total, fs_sectors, duid));
+    disk[label_at..label_at + 512].copy_from_slice(&disklabel(total, fs_sectors, 0, duid));
 
     let out = match out {
         Some(o) => boot::run_dir(root).join(o),
@@ -2773,7 +2782,7 @@ mod tests {
         assert_eq!(&duid, b"NVMEROOT");
         let m = mbr(OPENBSD_START, total - OPENBSD_START);
         assert_eq!(e2fs::openbsd_mbr_start(&m).unwrap(), OPENBSD_START);
-        let l = disklabel(total, 129_024, duid);
+        let l = disklabel(total, 129_024, 0, duid);
         // dkcksum over the label, checksum included, is 0.
         let sum = l[..148 + 16 * 16]
             .chunks(2)

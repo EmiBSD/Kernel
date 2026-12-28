@@ -961,6 +961,10 @@ fn smoke_once(
     } else {
         "stdio"
     };
+    let before = efiboot
+        .dump
+        .map(|_| crate::dumpcheck::Before::read(image))
+        .transpose()?;
     let mut cmd = qemu_command(root, arch, image, serial, None, &disks)?;
     cmd.stdin(if !sends.is_empty() || typist.is_some() {
         Stdio::piped()
@@ -1130,6 +1134,10 @@ fn smoke_once(
                 format!("status {expected_status}")
             }
         );
+        if let (Some(mib), Some(before)) = (efiboot.dump, &before) {
+            let found = crate::dumpcheck::check(image, before, kernel, mib, &serial)?;
+            println!("smoke {}: {found}", arch.name());
+        }
         crate::hwopts::after_smoke()?;
         // The devices' files are the run's, as `qemu_command` named them.
         return crate::devices::after_smoke(&image_path(root, arch, None));

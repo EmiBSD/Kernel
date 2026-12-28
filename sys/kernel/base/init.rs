@@ -630,6 +630,14 @@ fn main() -> ! {
     if crate::selftest::disk_requested() {
         crate::selftest::disk::disk_check();
     }
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::dump_requested() {
+        crate::selftest::mem::dump_marks(crate::base::memmap::mem_clusters());
+    }
+    #[cfg(all(feature = "qemu", target_os = "none"))]
+    if crate::selftest::acpilock_requested() {
+        crate::selftest::sched::keep_acpi_lock();
+    }
 
     // Make debug symbols available in ddb.
     let _ = unported!("db_ctf_init");

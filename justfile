@@ -288,6 +288,11 @@ bringup_image_amd64 := "--arch amd64 --kernel target/bsdrd/" + amd64 + "/debug/b
 bringup_disk_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root " + \
     "--reject 'init: FAILED' --expect 'init: traps ok' --expect 'init: signals ok' " + \
     "--expect 'init: core file ok' --expect 'init: vfs ok' --expect 'init exited with status 0 (signal 0)'"
+# A boot that ends in a panic(9) of a running machine, init's end, and in its crash dump, which is read
+# back from the swap partition of the image's disk (`--dump`, `selftest=dump`: N10.4.14).
+bringup_dump_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root --status 0 --dump " + \
+    "--reject 'init: FAILED' --expect 'init: vfs ok' --expect 'panic: init died (signal 0, exit 0)' " + \
+    "--expect 'syncing disks... done' --expect ' succeeded' --expect 'rebooting...' --reject 'The operating system has halted'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. A panic
@@ -332,16 +337,22 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # image's, and are written, read back and put back (`selftest=disk`), and the AHCI controller has QEMU's
 # own DVD drive, cd0, with no disc in it, which nothing may read; the same with devices that have no
 # MSI-X, so that they interrupt by their pin (`--virtio-pin`); and with the image on the AHCI
-# controller, sd1. Then vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the
-# receive interrupt. Then the serial port (N10.4.13): a line typed at it and one longer than its FIFO,
-# through `/dev/cons` and by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the
-# same port at isa(4), where a machine without ACPI has it. Then cpu_reset, from ddb (N10.4.14): the
-# keyboard controller resets the machine, and the next boot's message buffer still has this one's lines
-# (`dmesg` in its ddb; with memory above 4 GB, since the firmware writes over the end of what is below
-# it at every start); and, on a machine without that controller (`--no-i8042`), the fault that the
-# processor cannot deliver does. The lines are those of smoke-boot's amd64 command, up to init's own end
-# with status 0. "pinsyscalls addr" is rejected as in arm64's boot (smoke-boot says why). N10.5 gives
-# the boot back to smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
+# controller, sd1. Three crash dumps (N10.4.14), of the panic that init's end is where nobody ends QEMU
+# before it (`--dump`), each read back from the image's swap partition: on the virtio disk while the
+# other processor hangs (`selftest=silent`); on the AHCI one while another thread keeps the lock of
+# acpi(4)'s interpreter (`selftest=acpilock`): the way down waits a second or two at most for the one,
+# and one for the other; and of 4 GB, some of it above the 4 GB that a disk reaches, which goes through
+# the kernel's own memory below. The same hang from ddb, by its `boot crash`, with no panic. Then
+# vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt. Then
+# the serial port (N10.4.13): a line typed at it and one longer than its FIFO, through `/dev/cons` and
+# by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4),
+# where a machine without ACPI has it. Then cpu_reset, from ddb (N10.4.14): the keyboard controller
+# resets the machine, and the next boot's message buffer still has this one's lines (`dmesg` in its ddb;
+# with memory above 4 GB, since the firmware writes over the end of what is below it at every start);
+# and, on a machine without that controller (`--no-i8042`), the fault that the processor cannot deliver
+# does. The lines are those of smoke-boot's amd64 command, up to init's own end with status 0.
+# "pinsyscalls addr" is rejected as in arm64's boot (smoke-boot says why). N10.5 gives the boot back to
+# smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
 smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
@@ -427,6 +438,16 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --expect "virtio0: apic 0 int " --expect "virtio1: apic 0 int " --reject "msix per-VQ" --expect "root on sd0a " \
         --expect "selftest: ping 10.0.2.2: echo reply received"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --expect "root on sd1a "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --boot-on virtio --memory 256M --selftest silent \
+        --expect "root on sd0a " --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" \
+        --expect "dumping to dev 4,1 offset "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --memory 256M --selftest acpilock \
+        --expect "selftest: acpi's lock is kept" --expect "root on sd1a " --expect "dumping to dev 4,65 offset "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --boot-on virtio --memory 4G --timeout 600 \
+        --expect "root on sd0a " --expect "dumping to dev 4,1 offset "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root \
+        --selftest silent --status 0 --send-after "ddb{0}> " --send 'boot crash\n' --reject "init: FAILED" \
+        --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" --expect "rebooting..."
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest vio \
         --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest com \

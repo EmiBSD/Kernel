@@ -60,6 +60,10 @@
 //!   is as fresh at each QEMU start as a ramdisk. `--out FILE` is a per-run image in the run
 //!   directory (`EMIBSD_RUN_DIR`). The file is written whole under a temporary name and
 //!   renamed, so a reader never sees half an image.
+//! - `smoke --dump` (N10.4.14, amd64, a per-run image): partition `b` is a swap that the machine's
+//!   memory fits in, the image is attached without `snapshot=on`, the kernel is asked to mark its
+//!   memory (`selftest=dump`), and once the boot has passed the crash dump that it left there is read
+//!   back (`dumpcheck.rs`).
 //! - The installer's media (`install.rs`) are [`image`]s of [`Root::Bare`] with `bsd.rd` at
 //!   `/bsd`. `cargo xtask efiboot-disk` is retired: amd64's `smoke-efiboot` still names it, and
 //!   N10.5 converts that recipe.
@@ -83,7 +87,7 @@ const OPENBSD_START: u64 = 64;
 /// The disk is a whole number of MiB.
 const ALIGN: u64 = 2048;
 /// The EFI system partition's size: 8 MiB.
-const ESP_SECTORS: u64 = 16384;
+pub(crate) const ESP_SECTORS: u64 = 16384;
 /// The first blocks of the disk that `selftest=disk` reads (`sys/kernel/selftest/disk.rs`, `LEAD`).
 const LEAD: u64 = 128;
 /// The DUID of the efiboot images' label (`EFIBOOT0` in ASCII, `454649424f4f5430`).
@@ -236,10 +240,12 @@ pub(crate) struct ImageSpec {
     /// [`Root::Tree`], the fstab root line names).
     pub duid: [u8; 8],
     /// `--selftest WORD`: `selftest=WORD` written into the kernel's preset ([`write_preset`])
-    /// in the image's copy of the kernel.
-    pub selftest: Option<String>,
+    /// in the image's copy of the kernel; `--dump` adds `dump`.
+    pub selftest: Vec<String>,
     /// `--boot-die MARK`: the zone of the boot this image dies in ([`write_die`]).
     pub boot_die: Option<char>,
+    /// `--dump`: the sectors of the swap partition, `b`, at the end of the disk; 0 for none.
+    pub swap: u64,
 }
 
 /// The two images every recipe may boot ([`shared_path`]).
@@ -403,25 +409,30 @@ fn stage_kernel(kernel: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes `selftest=WORD` into the self-test preset of `kernel` (the bytes of the kernel
-/// file), as rdsetroot(8) writes a ramdisk into `bsd.rd`: the file must hold exactly one
-/// [`PRESET_MAGIC`] followed by an empty (zero) slot, and the word is lowercase letters and
-/// digits, `selftest=WORD` at most [`PRESET_SLOT`] bytes (NUL padded). A kernel built without
+/// Writes `selftest=WORD` for each of `words`, one space between two, into the self-test preset of
+/// `kernel` (the bytes of the kernel file), as rdsetroot(8) writes a ramdisk into `bsd.rd`: the file
+/// must hold exactly one [`PRESET_MAGIC`] followed by an empty (zero) slot, and a word is lowercase
+/// letters and digits, all of them at most [`PRESET_SLOT`] bytes (NUL padded). A kernel built without
 /// feature `qemu` has no preset.
-fn write_preset(kernel: &mut [u8], word: &str) -> std::result::Result<(), String> {
-    if word.is_empty()
-        || !word
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    {
-        return Err(format!(
-            "--selftest {word}: a self-test name such as trap or fb"
-        ));
+fn write_preset<S: AsRef<str>>(kernel: &mut [u8], words: &[S]) -> std::result::Result<(), String> {
+    let mut text = String::new();
+    for word in words {
+        let word = word.as_ref();
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        if word.is_empty() || !word.bytes().all(plain) {
+            return Err(format!(
+                "--selftest {word}: a self-test name such as trap or fb"
+            ));
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str("selftest=");
+        text.push_str(word);
     }
-    let text = format!("selftest={word}");
     if text.len() > PRESET_SLOT {
         return Err(format!(
-            "--selftest {word}: longer than the preset's {PRESET_SLOT} bytes"
+            "{text}: longer than the preset's {PRESET_SLOT} bytes"
         ));
     }
     fill_slot(
@@ -633,10 +644,11 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     fs::create_dir_all(staging.join("etc")).map_err(|e| format!("{}: {e}", staging.display()))?;
     let bsd = staging.join("bsd");
     stage_kernel(&spec.kernel, &bsd)?;
-    if spec.selftest.is_some() || spec.boot_die.is_some() {
+    if !spec.selftest.is_empty() || spec.boot_die.is_some() {
         let mut k = fs::read(&bsd).map_err(|e| format!("{}: {e}", bsd.display()))?;
-        if let Some(word) = &spec.selftest {
-            write_preset(&mut k, word).map_err(|e| format!("{}: {e}", spec.kernel.display()))?;
+        if !spec.selftest.is_empty() {
+            write_preset(&mut k, &spec.selftest)
+                .map_err(|e| format!("{}: {e}", spec.kernel.display()))?;
         }
         if let Some(mark) = spec.boot_die {
             write_die(&mut k, mark).map_err(|e| format!("{}: {e}", spec.kernel.display()))?;
@@ -830,8 +842,8 @@ pub(crate) fn replace_loader(disk: &Path, arch: Arch, efi: &Path) -> Result<()> 
 }
 
 /// The disk of `ffs` (partition `a`) and `esp`: the MBR, the label with `duid`, the two
-/// partitions.
-fn assemble(ffs: &[u8], esp: &[u8], duid: [u8; 8]) -> Vec<u8> {
+/// partitions. A partition `b` of `swap` sectors, all zero, is what follows it in the file.
+fn assemble(ffs: &[u8], esp: &[u8], swap: u64, duid: [u8; 8]) -> Vec<u8> {
     let fs_sectors = (ffs.len() as u64).div_ceil(SECTOR);
     let esp_start = (OPENBSD_START + fs_sectors).div_ceil(ALIGN) * ALIGN;
     let total = esp_start + ESP_SECTORS;
@@ -852,8 +864,12 @@ fn assemble(ffs: &[u8], esp: &[u8], duid: [u8; 8]) -> Vec<u8> {
     disk[fs_at..fs_at + ffs.len()].copy_from_slice(ffs);
     // The label goes in the file system's boot area, which ffs leaves free (`LABELSECTOR`).
     let label_at = ((OPENBSD_START + 1) * SECTOR) as usize;
-    disk[label_at..label_at + 512]
-        .copy_from_slice(&crate::hwopts::disklabel(total, fs_sectors, duid));
+    disk[label_at..label_at + 512].copy_from_slice(&crate::hwopts::disklabel(
+        total + swap,
+        fs_sectors,
+        swap,
+        duid,
+    ));
 
     let esp_at = (esp_start * SECTOR) as usize;
     disk[esp_at..esp_at + esp.len()].copy_from_slice(esp);
@@ -890,9 +906,14 @@ pub(crate) fn image(root: &Path, spec: &ImageSpec, out: &Path) -> Result<()> {
     let kernel_kib = fs::metadata(work.join("root/bsd")).map_or(0, |m| m.len() / 1024);
     let _ = fs::remove_dir_all(work.join("root"));
     let esp = make_esp(spec.arch, &efi_bytes)?;
-    let disk = assemble(&ffs, &esp, spec.duid);
+    let disk = assemble(&ffs, &esp, spec.swap, spec.duid);
+    let sectors = disk.len() as u64 / SECTOR + spec.swap;
     let tmp = dir.join(format!("{name}.tmp.{pid}"));
-    fs::write(&tmp, &disk).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::write(&tmp, &disk)
+        // The swap is a hole.
+        .and_then(|()| fs::File::options().write(true).open(&tmp))
+        .and_then(|f| f.set_len(sectors * SECTOR))
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
     fs::rename(&tmp, out).map_err(|e| format!("{} -> {}: {e}", tmp.display(), out.display()))?;
     let _ = fs::remove_dir_all(&work);
     let what = match &spec.root {
@@ -910,13 +931,13 @@ pub(crate) fn image(root: &Path, spec: &ImageSpec, out: &Path) -> Result<()> {
          KiB, debug sections stripped{}{}){what}, /etc/boot.conf, /etc/random.seed; ESP with \
          EFI/BOOT/{} ({} KiB); made in {:.1}s)",
         out.display(),
-        disk.len() as u64 / SECTOR,
+        sectors,
         duid_hex(spec.duid),
         (ffs.len() as u64).div_ceil(SECTOR),
         spec.selftest
-            .as_ref()
+            .iter()
             .map(|w| format!(", preset selftest={w}"))
-            .unwrap_or_default(),
+            .collect::<String>(),
         spec.boot_die
             .map(|m| format!(", dies at mark {m}"))
             .unwrap_or_default(),
@@ -936,6 +957,7 @@ fn spec_from_args(root: &Path, arch: Arch, args: &[&str]) -> Result<ImageSpec> {
         .map(crate::hwopts::parse_duid)
         .transpose()?
         .unwrap_or(DUID);
+    let dump = dump_memory(args)?;
     Ok(ImageSpec {
         arch,
         efi: default_efi(root, arch),
@@ -947,11 +969,33 @@ fn spec_from_args(root: &Path, arch: Arch, args: &[&str]) -> Result<ImageSpec> {
             optional_flag(args, "--owners"),
         )?,
         duid,
-        selftest: optional_flag(args, "--selftest").map(str::to_string),
+        selftest: dump
+            .map(|_| "dump")
+            .into_iter()
+            .chain(optional_flag(args, "--selftest"))
+            .map(str::to_string)
+            .collect(),
         boot_die: optional_flag(args, "--boot-die")
             .map(parse_die)
             .transpose()?,
+        swap: dump.map_or(0, dump_swap),
     })
+}
+
+/// The sectors of a swap partition that a dump of `mib` megabytes of memory fits in, with the headers
+/// and the page that a dump leaves alone.
+fn dump_swap(mib: u32) -> u64 {
+    (u64::from(mib) + 1) * ALIGN
+}
+
+/// `--dump`: the megabytes of the machine's memory (`--memory`); `None` without the option.
+fn dump_memory(args: &[&str]) -> Result<Option<u32>> {
+    if !args.contains(&"--dump") {
+        return Ok(None);
+    }
+    let memory = crate::memory_flag(args)?;
+    let mib = crate::memory_mib(memory.as_deref().unwrap_or(boot::VM_MEMORY));
+    Ok(Some(mib.ok_or("--dump: the memory's size")?))
 }
 
 /// `cargo xtask efiboot-image` (module docs).
@@ -970,7 +1014,7 @@ pub(crate) fn image_command(root: &Path, args: &[&str]) -> Result<()> {
             // default DUID (what `--image` and `--expect-root` assume), no preset.
             let which = Shared::parse(flag(args, "--root")?)?;
             if optional_flag(args, "--duid").is_some()
-                || spec.selftest.is_some()
+                || !spec.selftest.is_empty()
                 || spec.boot_die.is_some()
             {
                 return Err(
@@ -1002,8 +1046,9 @@ pub(crate) fn tree_image(root: &Path, arch: Arch, kernel: &Path, out: &Path) -> 
             kernel: kernel.to_path_buf(),
             root: default_tree(root, arch),
             duid: DUID,
-            selftest: None,
+            selftest: Vec::new(),
             boot_die: None,
+            swap: 0,
         },
         out,
     )?;
@@ -1046,7 +1091,7 @@ fn retired_options(args: &[&str]) -> Option<String> {
 /// --root ...` (a per-run image, [`image`], in the run directory).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EfiBoot {
-    /// The image the VM attaches with `snapshot=on` (never written).
+    /// The image the VM attaches with `snapshot=on` (never written, but with [`EfiBoot::dump`]).
     pub image: PathBuf,
     /// What xtask types at every `boot> ` (`boot`, with `--boot-flags`' flags); `None` with
     /// `--boot-manual`, where the recipe's own sends type there.
@@ -1057,6 +1102,10 @@ pub(crate) struct EfiBoot {
     /// `--boot-on virtio --selftest disk`: the checksum of the image's first blocks, as the kernel
     /// reads them through its own driver.
     pub expect_disk: Option<String>,
+    /// `--dump`: the image is this run's alone and is written, and the crash dump in its partition
+    /// `b` is checked once the boot has passed ([`crate::dumpcheck`]) against the megabytes of memory
+    /// that the machine had, these.
+    pub dump: Option<u32>,
 }
 
 /// What the kernel's `selftest=disk` says of the disk `image` is.
@@ -1128,6 +1177,14 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
         Some(boot_line(optional_flag(args, "--boot-flags"))?)
     };
     let medium = boot_medium(arch, args)?;
+    let dump = dump_memory(args)?;
+    if dump.is_some() && (arch != Arch::Amd64 || shared.is_some()) {
+        return Err(
+            "--dump: a boot of --arch amd64, whose kernel alone writes a crash dump, from an image \
+             of its own (--kernel K --root ...)"
+                .into(),
+        );
+    }
     let (image_path, duid) = match (shared, root_spec) {
         (Some(_), Some(_)) => return Err("--image and --root: one or the other".into()),
         (Some(name), None) => {
@@ -1175,7 +1232,7 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     .then(|| lead_line(&image_path))
     .transpose()?;
     boot::set_boot_medium(medium);
-    boot::set_boot_snapshot(true);
+    boot::set_boot_snapshot(dump.is_none());
     Ok(EfiBoot {
         image: image_path,
         boot_line,
@@ -1183,6 +1240,7 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
             .contains(&"--expect-root")
             .then(|| format!("({}.a) swap on", duid_hex(duid))),
         expect_disk,
+        dump,
     })
 }
 
@@ -1357,7 +1415,7 @@ mod tests {
     fn the_disk_holds_the_label_with_its_duid_and_both_partitions() {
         let ffs = vec![0xa5u8; 3 * SECTOR as usize];
         let esp = vec![0x5au8; (ESP_SECTORS * SECTOR) as usize];
-        let disk = assemble(&ffs, &esp, DUID);
+        let disk = assemble(&ffs, &esp, 0, DUID);
         assert_eq!(disk.len() as u64, (ALIGN + ESP_SECTORS) * SECTOR);
         assert_eq!(&disk[510..512], &[0x55, 0xaa]);
         assert_eq!(disk[462 + 4], 0xef);
@@ -1366,13 +1424,39 @@ mod tests {
         let label = (OPENBSD_START + 1) as usize * SECTOR as usize;
         assert_eq!(&disk[label + 64..label + 72], &DUID);
         assert_eq!(disk[(ALIGN * SECTOR) as usize], 0x5a);
+        assert!(crate::dumpcheck::swap_of(&disk[label..label + 512]).is_none());
+
+        // The same with a swap, which is past what is written.
+        let with = assemble(&ffs, &esp, 4096, DUID);
+        assert_eq!(with.len(), disk.len());
+        let swap = crate::dumpcheck::swap_of(&with[label..label + 512]);
+        assert_eq!(swap, Some((ALIGN + ESP_SECTORS, 4096)));
+    }
+
+    #[test]
+    fn a_dump_wants_room_for_the_memory() {
+        assert_eq!(dump_memory(&["--memory", "1G"]).unwrap(), None);
+        assert_eq!(dump_memory(&["--dump"]).unwrap(), Some(512));
+        assert_eq!(
+            dump_memory(&["--dump", "--memory", "4G"]).unwrap(),
+            Some(4096)
+        );
+        assert_eq!(dump_swap(4096), 4097 * 2048);
+        let r = Path::new("/nonexistent-root");
+        for (arch, args) in [
+            (Arch::Arm64, ["--dump", "--root", "init"]),
+            (Arch::Amd64, ["--dump", "--image", "init"]),
+        ] {
+            let e = boot_args(r, arch, &args).unwrap_err().to_string();
+            assert!(e.contains("--dump"), "{e}");
+        }
     }
 
     #[test]
     fn the_efi_system_partition_is_found_in_an_mbr_and_in_a_gpt() {
         let ffs = vec![0u8; SECTOR as usize];
         let esp = vec![0u8; (ESP_SECTORS * SECTOR) as usize];
-        let mbr = assemble(&ffs, &esp, DUID);
+        let mbr = assemble(&ffs, &esp, 0, DUID);
         assert_eq!(find_esp(&mbr[..34 * 512]), Some((ALIGN, ESP_SECTORS)));
 
         // The table of an installed OpenBSD/amd64: a protective MBR, then the GPT.
@@ -1415,13 +1499,13 @@ mod tests {
         let ffs = vec![0xa5u8; 3 * SECTOR as usize];
         let old = make_esp(Arch::Amd64, &pe(9000, 1)).unwrap();
         let disk = dir.join("disk.img");
-        fs::write(&disk, assemble(&ffs, &old, DUID)).unwrap();
+        fs::write(&disk, assemble(&ffs, &old, 0, DUID)).unwrap();
         let efi = dir.join("new.efi");
         fs::write(&efi, pe(5000, 2)).unwrap();
         replace_loader(&disk, Arch::Amd64, &efi).unwrap();
         let after = fs::read(&disk).unwrap();
         let esp_at = (ALIGN * SECTOR) as usize;
-        assert_eq!(after[..esp_at], assemble(&ffs, &old, DUID)[..esp_at]);
+        assert_eq!(after[..esp_at], assemble(&ffs, &old, 0, DUID)[..esp_at]);
         let fat = fatfs::FileSystem::new(
             Cursor::new(after[esp_at..].to_vec()),
             fatfs::FsOptions::new(),
@@ -1591,18 +1675,18 @@ mod tests {
     fn the_preset_is_written_once_into_an_empty_slot() {
         let mut k = vec![0u8; 256];
         k[100..116].copy_from_slice(&PRESET_MAGIC);
-        write_preset(&mut k, "mpstress").unwrap();
+        write_preset(&mut k, &["mpstress"]).unwrap();
         assert_eq!(&k[116..133], b"selftest=mpstress");
         assert!(k[133..164].iter().all(|&b| b == 0));
         // Its slot is no longer empty.
         assert!(
-            write_preset(&mut k, "trap")
+            write_preset(&mut k, &["trap"])
                 .unwrap_err()
                 .contains("not empty")
         );
         // No magic: a kernel without feature qemu.
         assert!(
-            write_preset(&mut [0u8; 256], "trap")
+            write_preset(&mut [0u8; 256], &["trap"])
                 .unwrap_err()
                 .contains("0 copies")
         );
@@ -1611,21 +1695,24 @@ mod tests {
         two[0..16].copy_from_slice(&PRESET_MAGIC);
         two[128..144].copy_from_slice(&PRESET_MAGIC);
         assert!(
-            write_preset(&mut two, "trap")
+            write_preset(&mut two, &["trap"])
                 .unwrap_err()
                 .contains("2 copies")
         );
         // A slot cut by the file's end.
         let mut short = vec![0u8; 40];
         short[8..24].copy_from_slice(&PRESET_MAGIC);
-        assert!(write_preset(&mut short, "trap").is_err());
+        assert!(write_preset(&mut short, &["trap"]).is_err());
         // Words.
         let mut k = vec![0u8; 256];
         k[0..16].copy_from_slice(&PRESET_MAGIC);
         for bad in ["", "Trap", "trap fb", "-s", &"x".repeat(40)] {
-            assert!(write_preset(&mut k, bad).is_err(), "{bad}");
+            assert!(write_preset(&mut k, &[bad]).is_err(), "{bad}");
         }
-        write_preset(&mut k, &"x".repeat(39)).unwrap();
+        let mut two = k.clone();
+        write_preset(&mut k, &["x".repeat(39)]).unwrap();
+        write_preset(&mut two, &["dump", "acpilock"]).unwrap();
+        assert_eq!(&two[16..50], b"selftest=dump selftest=acpilock\0\0\0");
     }
 
     #[test]

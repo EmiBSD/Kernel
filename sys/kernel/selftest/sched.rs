@@ -19,7 +19,8 @@
 /* <CODE> */
 //! The scheduler's checks of the boot's self-tests: two threads that hand each other a turn
 //! (`selftest=kthread`), the CPUs that run, the task queues (`selftest=taskq`), and the pools,
-//! the page lists and uvm under a thread on every CPU at once (`selftest=mpstress`).
+//! the page lists and uvm under a thread on every CPU at once (`selftest=mpstress`). And a thread that
+//! keeps acpi(4)'s lock (`selftest=acpilock`), for a machine that goes down without it.
 //!
 //! LZ: sys/kern/selftest.rs@e8249449d905
 //!
@@ -53,7 +54,7 @@ use hal::mem::kmbuf::KmBuf;
 use hal::mem::pool::{self, BoxPool, PR_NOWAIT, PR_RWLOCK, PR_WAITOK, PoolBox};
 use hal::sync::klock::{kernel_lock, kernel_unlock};
 use hal::sync::mutex::Mutexed;
-use hal::sync::sleep::{PWAIT, tsleep_nsec, wakeup};
+use hal::sync::sleep::{INFSLP, PWAIT, tsleep_nsec, wakeup};
 use hal::vm::uvmexp::UVMEXP;
 use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pool::KinfoPoolCacheCpu;
@@ -66,6 +67,7 @@ use crate::base::prf::{Str, printf};
 use crate::base::task::{
     SYSTQ, SYSTQMP, Task, task_add, task_del, taskq_barrier, taskq_create, taskq_destroy,
 };
+use crate::dev::acpi::acpi::acpi_lock;
 use crate::kern::Kern;
 use crate::proc::fork::{NTHREADS, Start};
 use crate::proc::thread::{kthread_create, kthread_exit};
@@ -90,16 +92,21 @@ const PINGPONG_THREADS: usize = 2;
 /// How many threads the check of the floating point registers has: the next indices.
 pub(super) const FPU_THREADS: usize = 2;
 
+/// The index of the thread that keeps acpi(4)'s lock.
+const ACPI_LOCK_THREAD: usize = PINGPONG_THREADS + FPU_THREADS;
+
 /// The first index of the stress's threads.
-const MPSTRESS_FIRST: usize = PINGPONG_THREADS + FPU_THREADS;
+const MPSTRESS_FIRST: usize = ACPI_LOCK_THREAD + 1;
 
 /// The start of a kernel thread of the self-tests (`Start::Selftest(n)`): ping (0), pong (1), the
-/// two of the floating point registers, the stress's, then those that read what is taken away.
+/// two of the floating point registers, the one that keeps acpi(4)'s lock, the stress's,
+/// then those that read what is taken away.
 pub(crate) fn thread(n: usize) -> ! {
     match n {
         0..PINGPONG_THREADS => pingpong_thread(n),
         #[cfg(all(target_os = "none", target_arch = "x86_64"))]
-        PINGPONG_THREADS..MPSTRESS_FIRST => super::fpu::thread(n - PINGPONG_THREADS),
+        PINGPONG_THREADS..ACPI_LOCK_THREAD => super::fpu::thread(n - PINGPONG_THREADS),
+        ACPI_LOCK_THREAD => acpi_lock_thread(),
         #[cfg(all(target_os = "none", target_arch = "x86_64"))]
         TLB_FIRST.. => super::ipi::thread(n - TLB_FIRST),
         _ => mpstress_thread(n.saturating_sub(MPSTRESS_FIRST)),
@@ -125,6 +132,41 @@ pub(super) const fn tlb_start(me: usize) -> Start {
 /// `curcpu()->ci_cpuid`.
 fn cpu_number() -> u32 {
     hal::cpu::cpu_number() as u32
+}
+
+/// Whether [`acpi_lock_thread`] has its lock.
+static ACPI_LOCK_KEPT: Mutexed<bool> = Mutexed::new(IPL_NONE, false);
+/// What `main` waits for that on.
+static ACPI_LOCK_TAKEN: u8 = 0;
+/// What nobody wakes: the sleep of the thread that has it.
+static ACPI_LOCK_SLEEP: u8 = 0;
+
+/// Takes the lock of acpi(4)'s interpreter and sleeps with it for good.
+fn acpi_lock_thread() -> ! {
+    let _lock = acpi_lock();
+    *ACPI_LOCK_KEPT.lock() = true;
+    wakeup(&raw const ACPI_LOCK_TAKEN);
+    loop {
+        let _ = tsleep_nsec(&raw const ACPI_LOCK_SLEEP, PWAIT, "acpikept", INFSLP);
+    }
+}
+
+/// From here on the lock of acpi(4)'s interpreter is of a thread that never gives it back, as when
+/// a method was running when the machine panicked: the way down is what is checked, by whatever
+/// takes the machine down afterwards.
+pub fn keep_acpi_lock() {
+    if let Err(e) = kthread_create::<Kern>(b"acpikept", Start::Selftest(ACPI_LOCK_THREAD)) {
+        printf(format_args!(
+            "selftest: acpi lock FAILED: kthread_create: {e:?}\n"
+        ));
+        return;
+    }
+    let mut kept = ACPI_LOCK_KEPT.lock();
+    while !*kept {
+        let _ = kept.sleep(&raw const ACPI_LOCK_TAKEN, PWAIT, "selftest");
+    }
+    drop(kept);
+    printf(format_args!("selftest: acpi's lock is kept\n"));
 }
 
 /// The state of the ping-pong.

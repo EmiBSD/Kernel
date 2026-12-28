@@ -365,10 +365,23 @@ impl ProcGlue for Kern {
     }
 
     /// Under QEMU init's exit ends the run: the smokes' criterion. The C panics, as it has
-    /// nothing to run, and so does the trait's own.
+    /// nothing to run, and so does the trait's own; so does this one when the image asks for a
+    /// crash dump (`selftest=dump`), which is that panic's; and one with a processor that hangs
+    /// (`selftest=silent`) without a dump goes to ddb, where the smoke takes it down.
     #[cfg(feature = "qemu")]
     fn init_exited(xexit: i32, xsig: i32) -> ! {
         use hal::cpu::qemu::{ExitStatus, exit};
+        let dump = crate::selftest::dump_requested();
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        if crate::selftest::silent_requested() {
+            crate::selftest::ipi::silence_one();
+            if !dump {
+                crate::ddb::machine::db_enter();
+            }
+        }
+        if dump {
+            kpanic(format_args!("init died (signal {xsig}, exit {xexit})"));
+        }
         crate::base::prf::printf(format_args!(
             "init exited with status {xexit} (signal {xsig})\n"
         ));

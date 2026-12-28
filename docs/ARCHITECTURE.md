@@ -1894,7 +1894,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
 - The crash dump's place (`kernel::base::dump`) and the boot disk (`dkcsum.c`, over the record of the
   BIOS's disks in `kernel::base::bootinfo`) are read by `diskconf`. `dumpsys` is there too, one for
   every machine; what a dump holds is the machine's: amd64's headers and memory
-  (`kernel::base::amd64::dump`), and nothing on arm64, whose C writes none.
+  (`kernel::base::amd64::dump`), and nothing on arm64, whose C writes none. `smoke --dump` reads one
+  back from the image's swap partition (`tools/xtask/src/dumpcheck.rs`).
 - PCI (M7b): `dev/pci/pci.c`, `pci_map.c`, `pci_subr.c`, `pci_quirks.c` and the headers are
   OpenBSD's; the machine side is `machine::pci_machdep`. On amd64 (`kernel::dev::amd64::pci_machdep`,
   N10.4.9) mainbus attaches the buses that `acpipci` found, or `pci0` for bus 0 when ACPI names

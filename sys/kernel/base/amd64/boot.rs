@@ -204,6 +204,8 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
             }
         }
         going_down();
+        #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+        crate::selftest::ipi::without_an_answer();
         if_downall();
 
         uvm_shutdown();
