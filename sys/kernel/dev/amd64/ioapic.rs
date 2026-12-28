@@ -434,8 +434,8 @@ impl Ioapic {
     }
 
     /// `ioapic_addroute(pic, ci, pin, idtvec, type)`.
-    pub fn addroute(&self, pin: u32, to: &Target) {
-        self.on_pin(pin, |p| p.to = Some(*to), |chip| chip.set_redir(pin));
+    pub fn addroute(&self, pin: u32, to: Target) {
+        self.on_pin(pin, |p| p.to = Some(to), |chip| chip.set_redir(pin));
     }
 
     /// `ioapic_delroute(pic, ci, pin, idtvec, type)`.

@@ -372,7 +372,7 @@ impl Pic {
     }
 
     /// `pic_addroute`: `pin` signals `to` from now on.
-    fn addroute(self, pin: u32, to: &Target) {
+    fn addroute(self, pin: u32, to: Target) {
         match self {
             Self::I8259 => i8259::route(pin, true),
             Self::Ioapic(unit) => ioapic::get(unit).addroute(pin, to),
@@ -812,7 +812,7 @@ impl Intr {
             let slot = slot as usize;
             core.clear_pending(1 << slot);
             match FIXED.iter().find(|&&(s, _)| s == slot) {
-                Some(&(_, level)) => self.own(cpu, core, slot, level, frame, irq),
+                Some(&(_, level)) => Self::own(cpu, core, slot, level, frame, irq),
                 // The last handler may have gone while it waited.
                 None => {
                     if let Some(route) = cpu.sources[slot].route() {
@@ -826,7 +826,6 @@ impl Intr {
 
     /// One of the CPU's own sources runs, at its level.
     fn own(
-        &self,
         cpu: &CpuIntr,
         core: &CpuCore,
         slot: usize,
@@ -907,7 +906,7 @@ impl Intr {
                     core.mark_pending(1 << LIR_TIMER);
                     return;
                 }
-                self.own(cpu, core, LIR_TIMER, IPL_CLOCK, frame, irq);
+                Self::own(cpu, core, LIR_TIMER, IPL_CLOCK, frame, irq);
             }
             IPI_VECTOR | IPI_FAST..=IPI_FAST_LAST => ipi_gap(),
             vector => {
@@ -1102,7 +1101,7 @@ impl Intr {
             evcount_revector(&ih.count, vector.into());
         }
 
-        want.pic.addroute(want.pin, &target(cpu, &route));
+        want.pic.addroute(want.pin, target(cpu, &route));
         if !cold {
             want.pic.hwunmask(want.pin);
         }

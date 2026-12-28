@@ -119,6 +119,10 @@ enum Regs {
     /// `local_apic`: a page.
     Page(Mmio<LocalApic>),
     /// `x2apic_enabled`: model specific registers.
+    #[cfg_attr(
+        not(any(test, target_arch = "x86_64")),
+        allow(dead_code, reason = "the boot of an amd64 machine makes it")
+    )]
     X2apic(X2apic),
 }
 
@@ -454,7 +458,7 @@ impl Rate {
     /// `lapic_timer_rearm`'s arithmetic: the cycles until `nsecs` from now, one at least.
     fn cycles(&self, nsecs: u64) -> u32 {
         // The product fits, and so does the timer's word: `nsec_max` is where it ends.
-        let cycles = nsecs.min(self.nsec_max) * self.nsec_cycle_ratio >> 32;
+        let cycles = (nsecs.min(self.nsec_max) * self.nsec_cycle_ratio) >> 32;
         (cycles as u32).max(1)
     }
 }
