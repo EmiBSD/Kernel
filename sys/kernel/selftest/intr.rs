@@ -71,7 +71,7 @@ fn tick(_frame: &ClockFrame) -> i32 {
 }
 
 /// Waits `ms` milliseconds at most for `done`; whether it was.
-fn within(ms: u32, done: impl Fn() -> bool) -> bool {
+pub(super) fn within(ms: u32, done: impl Fn() -> bool) -> bool {
     (0..ms * 10).any(|_| {
         delay(100);
         done()

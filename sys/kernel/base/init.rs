@@ -522,6 +522,14 @@ fn main() -> ! {
             ExitStatus::Failure
         });
     }
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::pci_requested() {
+        exit(if crate::selftest::pci::pci_check() {
+            ExitStatus::Success
+        } else {
+            ExitStatus::Failure
+        });
+    }
     #[cfg(feature = "qemu")]
     if crate::selftest::clock_requested() {
         crate::selftest::time::clock_check();
