@@ -56,6 +56,9 @@ pub use crate::arch::current::{
     cpufunc::{Rng, cpuid, random, rdtsc, tlbflushg},
     msr,
 };
+// The vectors of the local APIC's own interrupts, which `hal`'s table has: amd64's.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub use crate::arch::current::include::i82489var::{LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR};
 // The GICv3 CPU interface's registers (N7.2a3): arm64's, and the host's double.
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[forbid(unsafe_code)]

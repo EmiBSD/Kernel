@@ -133,6 +133,8 @@
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 use core::ptr;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::assert::hal_panic;
@@ -418,6 +420,24 @@ impl<R: RegBlock> Mmio<R> {
         self.store(off, v);
     }
 
+    /// `atomic_cas_uint(p, current, new)` of the word at `off`: what was there, `Ok` when it was
+    /// `current` and is `new` now. `panic(9)` as [`Mmio::read_at`]. For a word of ordinary memory
+    /// that the firmware changes too (ACPI's global lock, in a [`DevCache::Cacheable`] mapping), on
+    /// a machine whose atomic instructions work in any mapping: amd64's, and the host's memory.
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    pub fn compare_exchange_at(&self, off: usize, current: u32, new: u32) -> Result<u32, u32> {
+        self.check::<u32>(off);
+        let p = ptr::with_exposed_provenance_mut::<u32>(self.base + off);
+        // SAFETY: as for `store`, `check` having proved `p` aligned and its word inside the block: a
+        // live, writable mapping of frames that hold no Rust object, so the reference made here is
+        // to memory that no other Rust reference covers, and it ends with this statement, while
+        // `self` keeps the mapping. Other processors and the firmware change the word with locked
+        // instructions, this kernel reads it here and through `load`'s volatile access, of the same
+        // size.
+        let word = unsafe { AtomicU32::from_ptr(p) };
+        word.compare_exchange(current, new, Ordering::SeqCst, Ordering::SeqCst)
+    }
+
     /// The block's length in bytes.
     pub fn len(&self) -> usize {
         self.len
@@ -649,6 +669,24 @@ mod tests {
             (1, 2, 4, 8)
         );
         assert_eq!(LAST.offset() + 8, TestRegs::SIZE);
+    }
+
+    #[test]
+    fn a_word_changes_only_from_what_it_was() {
+        let m = map::<Untyped>(0, 0x20).expect("a page");
+        m.write_at::<u32>(0x10, 5);
+        assert_eq!(m.compare_exchange_at(0x10, 4, 9), Err(5));
+        assert_eq!(m.read_at::<u32>(0x10), 5);
+        assert_eq!(m.compare_exchange_at(0x10, 5, 9), Ok(5));
+        assert_eq!(m.read_at::<u32>(0x10), 9);
+        assert_eq!((m.read_at::<u32>(0xc), m.read_at::<u32>(0x14)), (0, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "a 4-byte access")]
+    fn a_word_past_the_block_is_not_changed() {
+        let m = map::<Untyped>(0, 0x20).expect("a page");
+        let _ = m.compare_exchange_at(0x1e, 0, 1);
     }
 
     #[test]

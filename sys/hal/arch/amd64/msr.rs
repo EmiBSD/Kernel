@@ -357,9 +357,10 @@ pub fn arch_capabilities() -> u64 {
     rdmsr(Msr::ArchCapabilities)
 }
 
-/// `rdmsr(MSR_APICBASE)`: where the local APIC is, and how it is reached.
-pub fn apicbase() -> u64 {
-    rdmsr(Msr::ApicBase)
+/// `rdmsr(MSR_APICBASE) & APICBASE_ENABLE_X2APIC`: whether the firmware left the local APIC to
+/// answer by the x2APIC's registers.
+pub fn x2apic_enabled() -> bool {
+    rdmsr(Msr::ApicBase) & APICBASE_ENABLE_X2APIC != 0
 }
 
 /// `rdmsr_safe(MSR_MISC_ENABLE)`: `None` on a processor that has none.
