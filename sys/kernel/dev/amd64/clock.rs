@@ -175,9 +175,8 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! The local APIC's timer is calibrated against it (`dev::amd64::lapic`).
 //!
 //! ## Deviations
-//! - The clock interrupts, the timecounter and the time of day are the next steps': what a
-//!   [`ClockHardware`] gives beside `delay` is a visible gap (N10.4.7), and so are `rtcinit` and
-//!   the i8254's timecounter where they are called (N10.4.8). The frozen file keeps them.
+//! - The clock interrupts are the next steps': what a [`ClockHardware`] gives beside `delay` is a
+//!   visible gap (N10.4.7), and the frozen file keeps it. The battery clock is `rtc.rs`'s.
 //! - [`i8254_delay`] counts a turn of the timer as the period it was programmed with, 65536 ticks
 //!   before [`startclocks`] and `TIMER_DIV(hz)` after (OPENBSD_BUGS 1548).
 //! - A wait is an unsigned number of microseconds.
@@ -335,9 +334,9 @@ pub type DelayFunc = fn(u32);
 /// How many clocks may take the wait, the i8254 not counted.
 const CLOCKS: usize = 8;
 
-/// The clocks that `delay(9)` has been, the best of them last.
+/// The clocks that `delay(9)` has been, and which of them it is.
 struct Ranked {
-    /// Their functions, each set once.
+    /// Their functions, each set once: a clock that comes back takes its own again.
     funcs: [OnceStatic<DelayFunc>; CLOCKS],
     /// `delay_func`: 1 and the place of its function, or 0, the i8254.
     now: AtomicUsize,
@@ -362,14 +361,26 @@ impl Ranked {
         if quality <= *best {
             return true;
         }
-        let place = self.now.load(Ordering::Relaxed);
-        if self.funcs.get(place).is_none_or(|f| f.set(func).is_err()) {
+        let is_its = |f: &OnceStatic<DelayFunc>| match f.get() {
+            Some(&its) => core::ptr::fn_addr_eq(its, func),
+            None => f.set(func).is_ok(),
+        };
+        let Some(place) = self.funcs.iter().position(is_its) else {
             return false;
-        }
+        };
         // Whoever reads the new number finds the function set.
         self.now.store(place + 1, Ordering::Release);
         *best = quality;
         true
+    }
+
+    /// `delay_fini(fn)`: the i8254 waits again, if `func` is the one that does.
+    fn fini(&self, func: DelayFunc) {
+        let mut best = self.quality.lock();
+        if self.func().is_some_and(|f| core::ptr::fn_addr_eq(f, func)) {
+            self.now.store(0, Ordering::Release);
+            *best = 0;
+        }
     }
 
     /// `delay_func`; `None` is the i8254's.
@@ -390,6 +401,12 @@ pub fn delay_init(func: DelayFunc, quality: i32) {
             "delay_init: no place for a clock of quality {quality}\n"
         ));
     }
+}
+
+/// `delay_fini(fn)`: `func`'s clock stops, so the i8254 is `delay(9)`, if `func` was. A better clock
+/// than the i8254 that attached before is not asked again.
+pub fn delay_fini(func: DelayFunc) {
+    DELAY.fini(func);
 }
 
 /// `delay_func == i8254_delay`: no clock has taken its place.
@@ -524,13 +541,44 @@ mod tests {
             assert!(r.init(func, quality));
             assert!(is(now), "{quality}");
         }
-        // More of them than there are places: the last that had one waits.
-        for quality in 5001..5006 {
-            assert!(r.init(two, quality));
+        // A clock that stops: nothing when another waits, and otherwise the i8254, whose quality lets
+        // any other in.
+        for (stops, now) in [(two as DelayFunc, Some(one as DelayFunc)), (one, None)] {
+            r.fini(stops);
+            assert!(is(now));
         }
-        assert!(!r.init(one, 5006));
-        assert!(r.init(one, 5005), "not better: no place is asked for");
+        assert!(r.init(two, 1));
         assert!(is(Some(two)));
+        r.fini(two);
+        assert!(is(None));
+    }
+
+    #[test]
+    fn a_clock_that_comes_back_takes_its_own_place() {
+        fn clock<const N: u32>(_: u32) {
+            core::hint::black_box(N);
+        }
+        testutil::install();
+        let r = Ranked::new();
+        // A clock suspended and resumed any number of times.
+        for _ in 0..100 {
+            assert!(r.init(clock::<0>, 2000));
+            r.fini(clock::<0>);
+        }
+        let others: [DelayFunc; CLOCKS] = [
+            clock::<1>, clock::<2>, clock::<3>, clock::<4>, clock::<5>, clock::<6>, clock::<7>,
+            clock::<8>,
+        ];
+        // More of them than there are places: the last that had one waits.
+        for (quality, f) in (3000..).zip(others) {
+            assert_eq!(r.init(f, quality), quality < 3007, "{quality}");
+        }
+        let last = |f| r.func().is_some_and(|now| core::ptr::fn_addr_eq(now, f));
+        assert!(last(others[6]));
+        assert!(r.init(others[7], 3006), "not better: no place is asked for");
+        assert!(last(others[6]));
+        assert!(r.init(clock::<0>, 5000));
+        assert!(last(clock::<0>));
     }
 }
 /* </TESTS> */
