@@ -130,7 +130,7 @@
 //! **The order of the start.** `hal`'s `locore0.S` and landing have brought the boot CPU to long
 //! mode with the direct map of the first 4 GB, copied boot(8)'s argument list and refused a
 //! loader that is not boot(8) ("invalid /boot", "boot args too big"). Then [`init_x86_64`]: the
-//! CPU's record, the message buffer, the I/O ports, the page size, the argument list, the console,
+//! CPU's record, the message buffer, the I/O ports, the i8254, the page size, the argument list, the console,
 //! the boot banner, the memory ([`memory`]). The descriptor tables are `hal`'s, loaded before
 //! all that; the interrupts are the next steps'.
 //!
@@ -138,10 +138,10 @@
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it; the first, which
 //!   the C does before the console, are said after it. `cpu_set_vendor`, `cpu_init_msrs` and
 //!   `cpu_init_extents`, which gives the clusters to the extent of the machine's addresses
-//!   (N10.4.5); `i8254_startclock` (N10.4.8); the bounce buffer of a crash dump, taken from the
+//!   (N10.4.5); the bounce buffer of a crash dump, taken from the
 //!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`,
 //!   `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable` (N10.4.7).
-//! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode N10.7.7's, `cpu_tsx_disable` N10.7.4's, its
+//! - [`cpu_startup`]'s clock of the day (`rtcinit`) is N10.4.8's, its microcode N10.7.7's, `cpu_tsx_disable` N10.7.4's, its
 //!   pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
 //!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
@@ -213,6 +213,7 @@ use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::SysctlReq;
 use crate::base::vers;
+use crate::dev::amd64::clock::{i8254_startclock, startclocks};
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::set_bootduid;
@@ -302,6 +303,7 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 
     // x86_bus_space_init(): the ports' half, before the console maps its own.
     port_space_take();
+    i8254_startclock();
 
     // Initialize PAGE_SIZE-dependent variables.
     UVMEXP.pagesize.store(PAGE_SIZE as i32, Ordering::Relaxed);
@@ -322,7 +324,6 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     ));
     // The C's are before the console: said here, where they can be read.
     let _ = unported!("amd64 gap N10.4.5: cpu_set_vendor and cpu_init_msrs");
-    let _ = unported!("amd64 gap N10.4.8: i8254_startclock");
 
     memory(&args);
 
@@ -529,7 +530,8 @@ pub fn cpu_startup() {
     pmap_postinit();
 
     printf(format_args!("{}{}\n", vers::VERSION, vers::CODENAME));
-    let _ = unported!("amd64 gap N10.4.8: startclocks and rtcinit");
+    startclocks();
+    let _ = unported!("amd64 gap N10.4.8: rtcinit");
 
     let physmem = ptoa(PHYSMEM.load(Ordering::Relaxed));
     printf(format_args!(

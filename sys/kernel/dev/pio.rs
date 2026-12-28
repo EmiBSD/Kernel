@@ -104,6 +104,27 @@ fn ports() -> &'static Ports {
     ports
 }
 
+/// The PC's chips whose ports the machine's own code uses beside the drivers of the buses. Their
+/// ports are taken without a range of the extent, so that a driver may map the same ones later
+/// (pcppi(4), the timer's).
+#[derive(Clone, Copy, Debug)]
+pub enum Chip {
+    /// The i8254: `IO_TIMER1`.
+    Timer,
+}
+
+/// The ports of `chip`, without an entry in the extent. `panic(9)` when the boot did not take the
+/// port space, or when `R` is not the chip's.
+pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
+    let (base, size) = match chip {
+        Chip::Timer => (0x40, 4),
+    };
+    match ports().space.map(base, size) {
+        Ok(io) => io,
+        Err(e) => kpanic(format_args!("pio: {chip:?}: {e:?}")),
+    }
+}
+
 /// The flags of every request to the extent.
 fn ex_flags() -> i32 {
     if IOPORT_MALLOC_SAFE.load(Ordering::Relaxed) {
