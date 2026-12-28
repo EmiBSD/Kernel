@@ -209,7 +209,6 @@ there today is LZ's, or `bsd`'s before N9.15.
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | `SdDriver<G>` and sd(4)'s entry points generic over `ProcGlue` (`sdattach`, `sddetach`, `sdopen`, `sdread`, `sdwrite`, `sdioctl`, `sdgetdisklabel`, `sdsize`; since N9.1d the ioconf row names `Typed<SdDriver<Kern>>`, `sys/kernel/dev/arm64/ioconf.rs`) | `sys/kernel/dev/scsi/sd.rs:475` | `disk_attach`, `readdisklabel`, `physio` and `vdevgone` are generic over the glue (the disk's label task, the current thread, the device vnodes), whose one instance is `Kern`; wsdisplay's precedent | With the glue generic |
-| `XsData::Range { addr, len }`: a transfer's data as a kernel address range, for `sddump` alone (the pages of memory a crash dump writes, which no Rust value owns) | `sys/kernel/dev/scsi/scsiconf.rs:517`, `sys/kernel/dev/scsi/sd.rs:1786` | `dumpsys` is not ported; its caller hands `sddump` an address, as the C's `caddr_t va` | N10, with `BlockDevice::dump`'s address (the switch's section): arm64's `dumpsys` writes no memory, as its C, so `sddump` has no caller; N10 says what amd64's writes |
 
 ## cd(4)'s scaffolding (N7.4b2)
 
@@ -287,7 +286,6 @@ The kernel dispatches every entry of the switch through a row of the roles `Char
 
 | What | Where | Why | Removed by |
 |---|---|---|---|
-| `dump`'s address: `BlockDevice::dump`'s slice handed to the drivers' `xxdump(.., va: usize, size)` (no caller; a kept wart) | `sys/kernel/dev/conf.rs` | the drivers' dump routines take the C's address | N10: the slice itself, with `XsData::Range` |
 | amd64's paths into `bsd`'s deleted device thunks and statics (`ioconf.rs`'s `use` lines), and since N9.1 into its deleted `sys/specdev.rs`, `sys/device.rs`, `machine/conf.rs`, `dev/cfdrivers.rs` (the `*_CD` names and `config(8)`'s counts) and `dev/rd.rs` | `sys/frozen/arch/amd64/` | decision 44: nothing of amd64 is touched before N10; the frozen tree is not built | N10 (`ioconf.rs` written as `kernel::dev::arm64::ioconf`, whose rows name the drivers themselves) |
 | amd64's path into `bsd`'s enc(4), deleted at N8.7's step I: `ioconf.rs`'s `pdevinit[]` row names `crate::net::if_enc::encattach` (arm64's row is the kernel's `encattach`) | `sys/frozen/arch/amd64/conf/ioconf.rs:216` | decision 44: nothing of amd64 is touched before N10; the frozen tree is not built | N10 (the row names `kernel::net::if_enc::encattach`) |
 

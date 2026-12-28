@@ -82,8 +82,7 @@
 
 /* <CODE> */
 //! boot(9) on amd64: how the machine stops, by whoever asks (`reboot(2)`, `panic(9)`, ddb, the power
-//! button), `cpu_reset`, its last act; and the memory that a crash dump goes through
-//! ([`DUMPMEM`]).
+//! button), and `cpu_reset`, its last act.
 //!
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
 //! LZ: sys/arch/amd64/amd64/machdep.rs@e8249449d905
@@ -100,8 +99,9 @@
 //!   that there is one under feature `diagnostic`; without it, it comes here.
 //! - While the devices are told that the power goes, the lock of acpi(4)'s interpreter and those of the
 //!   PCI buses' lists and bridges are waited for a second at most, all together ([`LAST_WAIT`]): what
-//!   needs one that does not come is left out. The drivers' own locks are asked for as always.
-//! - [`dumpsys`] is a gap: it says so.
+//!   needs one that does not come is left out. The drivers' own locks are asked for as always, and the
+//!   crash dump, which comes before, asks for none that sleeps and waits for its disk as long as that
+//!   takes.
 //! - A processor that answers no interrupt is not waited for either ([`going_down`]): 2^31
 //!   cycles, a second or two at most, for the first answer that does not come, and then for none. All
 //!   are still told of the pages that the devices' power-down unmaps, and to stop, for when they wake.
@@ -114,9 +114,8 @@
 //!   `triple_fault`, `OPENBSD_BUGS` row 1741).
 //! - LZ had `resettodr`, `if_downall`, `uvm_shutdown` and `config_suspend_all` as
 //!   stubs; they are the kernel's here, as on arm64.
-//! - `dumpconf` is every machine's ([`base::dump`](crate::base::dump)). `dumpmem_paddr` and
-//!   `dumpmem_sz` are one record, set once; `dumpmem_vaddr` is its place in the direct map, which
-//!   who copies a page asks `hal` for.
+//! - `dumpconf` and `dumpsys` are every machine's ([`base::dump`](crate::base::dump)); what this
+//!   machine's dump holds is [`dump`](super::dump)'s.
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -124,13 +123,12 @@ use hal::cpu::intr::{SplGuard, splhigh};
 use hal::cpu::intr_disable;
 use hal::cpu::ipi::{X86_IPI_HALT, going_down, x86_broadcast_ipi};
 use hal::dev::mmio::{Reg, RegBlock};
-use hal::sync::once::OnceStatic;
-use sysdefs::base::types::Paddr;
 use sysdefs::proc::reboot::{
     RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
 
-use crate::base::prf::{printf, unported};
+use crate::base::dump::dumpsys;
+use crate::base::prf::printf;
 use crate::base::reboot::{BOOTHOWTO, COLD, LAST_WAIT, cpuresetfn};
 use crate::base::sysctl::LID_ACTION;
 use crate::dev::acpi::acpi::{ACPI_ENABLED, acpi_powerdown, acpi_softc};
@@ -160,18 +158,6 @@ impl RegBlock for KbdCommand {
 const COMMAND: Reg<KbdCommand, u8> = Reg::new(0);
 /// `KBC_PULSE0`: the controller pulses its output 0.
 const PULSE0: u8 = 0xfe;
-
-/// Memory below 4 GB that a dump's pages go through, on a machine that has pages above.
-#[derive(Clone, Copy, Debug)]
-pub struct DumpMem {
-    /// `dumpmem_paddr`.
-    pub paddr: Paddr,
-    /// `dumpmem_sz`: its bytes, whole pages, at most `MAXPHYS`.
-    pub size: usize,
-}
-
-/// The machine's: `init_x86_64` takes it out of the memory, for good. `dumpsys` reads it.
-pub static DUMPMEM: OnceStatic<DumpMem> = OnceStatic::new();
 
 /// `boot(9)`: halts, powers off or resets the machine as `howto` says. Never returns.
 pub fn boot<G: ProcGlue>(howto: i32) -> ! {
@@ -225,7 +211,7 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
         COLD.store(true, Ordering::Relaxed);
 
         if howto & RB_DUMP != 0 {
-            dumpsys();
+            dumpsys::<G>(super::dump::write::<G>);
         }
         Some(spl)
     };
@@ -299,12 +285,6 @@ fn cpu_reset() -> ! {
     hal::cpu::triple_fault();
     #[cfg(not(target_arch = "x86_64"))]
     crate::assert::kpanic(format_args!("cpu_reset: the host is not reset"))
-}
-
-/// `dumpsys()`: the memory written to the dump device (`RB_DUMP`: a panic's way down, ddb's `boot dump`
-/// and `boot crash`).
-fn dumpsys() {
-    let _ = unported!("amd64 gap N10.4.14: dumpsys, no crash dump is written");
 }
 /* </CODE> */
 

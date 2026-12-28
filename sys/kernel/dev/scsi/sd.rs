@@ -163,6 +163,9 @@
 //! - `sddump` is polled, and amd64's crash dump alone calls it (`kernel::base::amd64::dump`): arm64's C
 //!   writes no memory through `d_dump` (the transfer is `#if 0`). The sector number of what it writes
 //!   is whole: a transfer that ends past 2^32 sectors is a WRITE (16) (OPENBSD_BUGS row 1747).
+//! - Once the machine goes down (`rebooting`), `sdsize` answers by the label in core, as `sddump`
+//!   writes by it: it opens nothing, so it waits for no lock and for no command, whoever has the disk.
+//!   A disk that is gone is then the write's to find ("device bad").
 //!
 //! ## Redesign
 //! - The softc is the device's typed softc (`Driver`, N7.6): its link a counted `LinkRef`
@@ -231,6 +234,7 @@ use sysdefs::proc::reboot::RB_POWERDOWN;
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf, snprintf};
+use crate::base::reboot::rebooting;
 use crate::dev::autoconf::{config_boothowto, device_lookup};
 use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::{
@@ -1710,6 +1714,9 @@ pub fn sdsize<G: ProcGlue>(dev: Dev) -> Daddr {
     }
 
     let part = diskpart(dev);
+    if rebooting() {
+        return sd_label_size(sc, part);
+    }
     let omask = sc.sc_dk.openmask() & (1u64 << part);
 
     if omask == 0 && sdopen::<G>(dev, 0, S_IFBLK as i32).is_err() {
@@ -1719,11 +1726,10 @@ pub fn sdsize<G: ProcGlue>(dev: Dev) -> Daddr {
     if sc.isset(SDF_DYING) {
         return -1;
     }
-    let g = sc.sc_dk.geom(part);
-    let mut size = if !sc.link().flags_isset(SDEV_MEDIA_LOADED) || g.fstype != FS_SWAP {
-        -1
+    let mut size = if sc.link().flags_isset(SDEV_MEDIA_LOADED) {
+        sd_label_size(sc, part)
     } else {
-        g.sectoblk(g.psize) as Daddr
+        -1
     };
     if omask == 0 && sdclose(dev, 0, S_IFBLK as i32).is_err() {
         size = -1;
@@ -1731,6 +1737,17 @@ pub fn sdsize<G: ProcGlue>(dev: Dev) -> Daddr {
 
     // exit: the handle's drop is device_unref.
     size
+}
+
+/// The size in `DEV_BSIZE` blocks that the label in core gives partition `part`, -1 for one that is
+/// not swap. It takes no lock.
+fn sd_label_size(sc: &SdSoftc, part: u32) -> Daddr {
+    let g = sc.sc_dk.geom(part);
+    if g.fstype == FS_SWAP {
+        g.sectoblk(g.psize) as Daddr
+    } else {
+        -1
+    }
 }
 
 /// `sddump`: dumps memory (`size` bytes at the kernel address `va`) into the partition of
@@ -3016,6 +3033,26 @@ mod tests {
         assert_eq!(st.cmds().len(), n);
         st.error(XS_DRIVER_STUFFUP);
         assert_eq!(sddump_write(sc, 1, LAST, va, 512), Err(Errno::ENXIO));
+    }
+
+    /// The size a machine that goes down asks for is the label's in core, with the disk's lock in
+    /// somebody's hands: no command, and -1 for what is not swap.
+    #[test]
+    fn the_size_by_the_label_waits_for_nobody() {
+        let _locked = crate::testutil::kernel_locked();
+        let (st, owner) = fake_sd(b"sdz0", SCSI_REV_2, T_DIRECT);
+        let sc = sd_owner(&owner);
+        let mut lp = Disklabel::zeroed();
+        lp.d_secsize = 4096;
+        lp.d_npartitions = 16;
+        lp.d_partitions[0].p_size = 100;
+        lp.d_partitions[1].p_size = 1000;
+        lp.d_partitions[1].p_fstype = FS_SWAP;
+        sc.disk().label_store(&lp);
+        let _held = sc.disk().lock_nointr();
+        assert_eq!(sd_label_size(sc, 0), -1);
+        assert_eq!(sd_label_size(sc, 1), 8000);
+        assert!(st.cmds().is_empty());
     }
 }
 /* </TESTS> */

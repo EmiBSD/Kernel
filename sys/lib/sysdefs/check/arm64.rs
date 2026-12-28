@@ -15842,6 +15842,7 @@ const _: () = {
         EXEC_WXNEEDED = 32;
         EXEC_NOBTCFI = 64;
         EXEC_PROFILE = 128;
+        MID_AMD64 = 157;
     }
     // struct ps_strings
     c_layout! { PsStrings: 32, 8 {

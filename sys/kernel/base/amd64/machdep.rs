@@ -198,6 +198,7 @@ use hal::cpu::{hold_all_priorities, intr_enable};
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
+use hal::user::DumpBounce;
 use hal::vm::param::{atop, ptoa};
 use hal::vm::pmap::{BootstrapParams, growkernel};
 use hal::vm::uvmexp::UVMEXP;
@@ -213,10 +214,12 @@ use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use super::sysctl::Machine;
 use crate::assert::kpanic;
-use crate::base::amd64::boot::{DUMPMEM, DumpMem};
+use crate::base::amd64::dump::DUMPMEM;
 use crate::base::bootinfo::{BIOS_DISKS, BootArgs};
 use crate::base::log::{initmsgbuf, keep_msgbuf};
-use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
+use crate::base::memmap::{
+    AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX, mem_clusters,
+};
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
@@ -515,8 +518,14 @@ fn memory(args: &LoaderArgs) {
                 "init_x86_64: no memory between 0xffffff-0xffffffff"
             ));
         };
-        let size = ptoa(npg);
-        let _ = DUMPMEM.set(DumpMem { paddr, size });
+        let memory = mem_clusters()
+            .iter()
+            .map(|r| r.start as usize..r.end as usize);
+        let bounce = DumpBounce::keep(paddr, ptoa(npg), memory);
+        if bounce.is_none_or(|b| DUMPMEM.set(b).is_err()) {
+            // Whole pages of the memory just mapped, for a slot that nobody closed yet.
+            kpanic(format_args!("init_x86_64: no crash dump through {paddr:?}"));
+        }
     }
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));

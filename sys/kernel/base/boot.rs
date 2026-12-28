@@ -76,7 +76,7 @@
 //! - `dumpsys()` and `dumpconf()`, which LZ never ported (it reported `dumpsys` here and
 //!   `dumpconf (machdep.c)` in arm64's `autoconf.rs` as unported), are written from the C
 //!   (`arm64/machdep.c:511-779`, the user's U19 and U25 of 2026-11-28): `dumpconf`, which is
-//!   [`dump`](super::dump)'s for every machine since N10.4.10, asks the
+//!   [`dump`](super::dump)'s for every machine since N10.4.10 (as `dumpsys` since N10.4.14), asks the
 //!   dump partition's size once at boot (`bdevsw[].d_psize`, the device
 //!   switch's `bdev_psize`) and places the dump at its end; `dumpsys` (`RB_DUMP`: a panic, ddb's
 //!   `boot dump`/`boot crash`) asks again while `dumpsize` is 0, which on arm64 it always is:
@@ -84,7 +84,7 @@
 //!   `#if 0` in the C) and the memory loop is `#if 0`, so arm64's C writes no page of memory
 //!   and prints "dump to dev M,m not possible" (nothing without a dump device), as real
 //!   OpenBSD 8.0 does. Every line of the C after that test is kept, unreached as there. The
-//!   dump that writes memory is amd64's alone (N10).
+//!   dump that writes memory is amd64's alone (`base/amd64/dump.rs`).
 //! - `config_suspend_all(DVACT_POWERDOWN)` (LZ: `unported!`, its routine ported,
 //!   `subr_autoconf.rs`) is the kernel's (`kernel::dev::autoconf`): every device under
 //!   mainbus told the system powers down (sd(4) flushes a dirty cache and, with
@@ -97,21 +97,18 @@
 
 use core::sync::atomic::{AtomicI32, Ordering};
 use sysdefs::base::errno::Errno;
-use sysdefs::base::param::NODEV;
-use sysdefs::base::types::{major, minor};
+use sysdefs::base::types::{Daddr, Dev};
 use sysdefs::proc::reboot::{
     RB_DUMP, RB_HALT, RB_NOSYNC, RB_POWERDOWN, RB_RESET, RB_TIMEBAD, RB_USERREQ,
 };
 
 use hal::cpu::intr::{SplGuard, splhigh};
 
-use super::dump::{DUMPLO, DUMPSIZE, dumpconf};
+use super::dump::dumpsys;
 use super::prf::printf;
 use super::reboot::{BOOTHOWTO, COLD, cpuresetfn, powerdownfn};
 use crate::dev::autoconf::config_suspend_all;
 use crate::dev::device::DVACT_POWERDOWN;
-use crate::dev::disk::DUMPDEV;
-use crate::fs::spec::devsw;
 use crate::fs::subr::vfs_shutdown;
 use crate::net::if_::if_downall;
 use crate::proc::ProcGlue;
@@ -168,7 +165,7 @@ fn go_down<G: ProcGlue>(howto: i32) -> (i32, Option<SplGuard>) {
         COLD.store(true, Ordering::Relaxed);
 
         if howto & RB_DUMP != 0 {
-            dumpsys::<G>();
+            dumpsys::<G>(cpu_dump);
         }
         Some(spl)
     };
@@ -218,62 +215,11 @@ fn doreset() -> ! {
     }
 }
 
-/// `cpu_dump()`: writes the machine-dependent headers of a dump. arm64's C builds the segment
-/// and `cpu_kcore_hdr_t` headers in a block and returns `ENOSYS` without writing them (the
-/// write is `#if 0`), so nothing is built here either.
-fn cpu_dump() -> Result<(), Errno> {
+/// What arm64 writes of a dump: `cpu_dump()`'s headers, which its C builds in a block and does not
+/// write (`#if 0`), answering `ENOSYS`, so nothing is built here either; and no memory, whose loop
+/// is `#if 0` too. `dumpsys` never comes to it: a dump of no page is not possible.
+fn cpu_dump(_dev: Dev, _dumplo: Daddr) -> Result<(), Errno> {
     Err(Errno::ENOSYS)
-}
-
-/// `dumpsys()`: the dump `RB_DUMP` asks for, to the dump device: nothing without one;
-/// otherwise the place asked for again while `dumpsize` is 0 (a panic during
-/// autoconfiguration), and the line saying why not when there is no room. arm64's C writes
-/// no memory (the module's redesign), so it always ends at that line.
-fn dumpsys<G: ProcGlue>() {
-    let dumpdev = DUMPDEV.load(Ordering::Relaxed);
-    if dumpdev == NODEV {
-        return;
-    }
-
-    // For dumps during autoconfiguration, if dump device has already configured...
-    if DUMPSIZE.load(Ordering::Relaxed) == 0 {
-        dumpconf::<G>();
-    }
-    let dumplo = DUMPLO.load(Ordering::Relaxed);
-    if dumplo <= 0 || DUMPSIZE.load(Ordering::Relaxed) == 0 {
-        printf(format_args!(
-            "\ndump to dev {},{} not possible\n",
-            major(dumpdev),
-            minor(dumpdev)
-        ));
-        return;
-    }
-    printf(format_args!(
-        "\ndumping to dev {},{} offset {dumplo}\n",
-        major(dumpdev),
-        minor(dumpdev)
-    ));
-
-    let psize = devsw::<G>().bdev_psize(dumpdev);
-    printf(format_args!("dump "));
-    if psize == -1 {
-        printf(format_args!("area unavailable\n"));
-        return;
-    }
-
-    // The memory clusters' transfer (MAXPHYS at a time through d_dump, from
-    // blkno = dumplo + cpu_dumpsize()) is `#if 0` in arm64's C: after the headers, nothing.
-    match cpu_dump() {
-        Err(Errno::ENXIO) => printf(format_args!("device bad\n")),
-        Err(Errno::EFAULT) => printf(format_args!("device not ready\n")),
-        Err(Errno::EINVAL) => printf(format_args!("area improper\n")),
-        Err(Errno::EIO) => printf(format_args!("i/o error\n")),
-        Err(Errno::EINTR) => printf(format_args!("aborted from console\n")),
-        Ok(()) => printf(format_args!("succeeded\n")),
-        Err(error) => printf(format_args!("error {}\n", error as i32)),
-    }
-    printf(format_args!("\n\n"));
-    delay(5_000_000); // 5 seconds
 }
 /* </CODE> */
 
@@ -285,8 +231,12 @@ mod tests {
     // spl) is read against machdep.c:408-463 and run by the smokes.
 
     use super::*;
+    use crate::base::dump::{DUMPLO, DUMPSIZE};
+    use crate::dev::disk::DUMPDEV;
     use crate::fs::testfs::{self, TestGlue};
     use crate::testutil;
+    use sysdefs::base::param::NODEV;
+    use sysdefs::base::types::makedev;
 
     /// A cold system (`cold` is still set in the kernel's test process: nothing clears it)
     /// goes straight to `haltsys` (machdep.c:413-416): `RB_HALT` added unless the user asked,
@@ -319,33 +269,24 @@ mod tests {
         drop(kids);
     }
 
-    /// `dumpsys` says nothing without a dump device, and with one says the dump is not possible
-    /// (the size is 0, and `dumpconf` is asked again). `testfs::test_thread`'s lock is the one for
-    /// `DUMPDEV`, `DUMPLO` and `DUMPSIZE`, which are the process's.
+    /// arm64 has no dump: a dump device that has room for the headers is said to be no place for one,
+    /// and what would write them answers `ENOSYS`.
     #[test]
     fn dumpsys_cannot_dump() {
         let (_g, _p) = testfs::test_thread();
-        let dev = sysdefs::base::types::makedev(4, 17);
         testfs::set_psize(1000);
         DUMPLO.store(0, Ordering::Relaxed);
         DUMPSIZE.store(0, Ordering::Relaxed);
+        DUMPDEV.store(makedev(4, 17), Ordering::Relaxed);
 
-        let not_possible = testutil::printf_count("\ndump to dev 4,17 not possible\n");
-        DUMPDEV.store(NODEV, Ordering::Relaxed);
-        dumpsys::<TestGlue>();
-        assert_eq!(
-            testutil::printf_count("\ndump to dev 4,17 not possible\n"),
-            not_possible
-        );
-        DUMPDEV.store(dev, Ordering::Relaxed);
-        dumpsys::<TestGlue>();
-        assert_eq!(
-            testutil::printf_count("\ndump to dev 4,17 not possible\n"),
-            not_possible + 1
-        );
+        let line = "\ndump to dev 4,17 not possible\n";
+        let before = testutil::printf_count_here(line);
+        dumpsys::<TestGlue>(cpu_dump);
+        assert_eq!(testutil::printf_count_here(line), before + 1);
         assert_eq!(DUMPLO.load(Ordering::Relaxed), 999);
-        assert_eq!(cpu_dump(), Err(Errno::ENOSYS));
+        assert_eq!(cpu_dump(makedev(4, 17), 999), Err(Errno::ENOSYS));
         DUMPDEV.store(NODEV, Ordering::Relaxed);
+        DUMPLO.store(0, Ordering::Relaxed);
     }
 }
 /* </TESTS> */

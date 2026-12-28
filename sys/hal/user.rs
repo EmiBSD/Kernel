@@ -125,15 +125,26 @@
 //!   and borrowed `uiomove`'s [`KcopyToken`] until then: each token has one holder and one kind
 //!   of address again. It takes the physical address and maps it itself, so its holder can
 //!   name nothing outside the direct map; its copies go through the same two functions.
+//! - N10.4.14: [`DumpBounce`], the memory below 4 GB that a crash dump's pages go through (the C's
+//!   `memcpy` to `dumpmem_vaddr` in `dumpsys`): the one place its copies write is the memory it was
+//!   made of. They are not the tokens': a dump copies any page of the machine, the running stack
+//!   too, and in a panic between two threads, so its copy is one of the machine's (`phys_copy`), with
+//!   no fault to come back from and nothing on the stack.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use core::ops::Range;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::pod::AbiPod;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::assert::{hal_panic, kassert};
 use crate::sync::netlock::held_fast;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::sync::once::OnceStatic;
 use crate::vm::pmap;
 #[cfg(any(
     not(target_os = "none"),
@@ -767,6 +778,112 @@ impl PhysKcopyToken {
     }
 }
 
+/// How many ranges of memory a [`DumpBounce`] knows, `VM_PHYSSEG_MAX` of the machine that has one.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+const DUMP_RANGES: usize = 16;
+
+/// `dumpmem_vaddr` and `dumpmem_sz`: the memory that a crash dump's pages above 4 GB go through, on a
+/// machine whose disks may not reach them. It is written by [`DumpBounce::fill`] alone, which never
+/// leaves it. One per kernel, the tokens' shape: made once, by the machine's start
+/// (`init_x86_64`), before the boot closes the slot ([`DumpBounce::close`]); later calls get `None`.
+///
+/// The contract (`sys/hal/mem/trust.rs`): the maker took the range out of the machine's memory for
+/// good (`uvm_page_physsteal_within`), so nothing else is there, of Rust's or of a device's, and
+/// `memory` is memory, whose pages answer a read with bytes and no side effect.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub struct DumpBounce {
+    pa: usize,
+    size: usize,
+    /// The machine's memory: what is not one of the ranges is empty.
+    memory: [Range<usize>; DUMP_RANGES],
+}
+
+/// The machine's: `None` once the slot is closed without one.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+static DUMP_BOUNCE: OnceStatic<Option<DumpBounce>> = OnceStatic::new();
+
+/// Bytes of memory that the crash dump copies to its bounce, for the machine's `phys_copy`.
+/// [`DumpBounce::fill`] alone makes one, and whoever has one may count on this: `len` is a multiple
+/// of 8; `[from, from + len)` and `[to, to + len)` are kernel addresses of the direct map, which has
+/// all of them mapped; they have no byte in common; and the second is the bounce's own, writable, with
+/// no object of Rust's or of a device's in it.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub(crate) struct DumpCopy {
+    from: usize,
+    to: usize,
+    len: usize,
+}
+
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+impl DumpCopy {
+    /// `(from, to, len)`.
+    pub(crate) fn parts(&self) -> (usize, usize, usize) {
+        (self.from, self.to, self.len)
+    }
+}
+
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+impl DumpBounce {
+    /// Makes it of the `size` bytes of physical memory at `pa`, for a dump of `memory`; `None` when
+    /// the slot is taken or closed, when the bytes are not whole pages, when one of the ranges is not
+    /// all in the direct map, or when there are more than [`DUMP_RANGES`].
+    pub fn keep(
+        pa: Paddr,
+        size: usize,
+        memory: impl IntoIterator<Item = Range<usize>>,
+    ) -> Option<&'static DumpBounce> {
+        direct_range(pa, size).ok()?;
+        if !pa.as_usize().is_multiple_of(PAGE_SIZE) || !size.is_multiple_of(PAGE_SIZE) {
+            return None;
+        }
+        let mut b = DumpBounce {
+            pa: pa.as_usize(),
+            size,
+            memory: [const { 0..0 }; DUMP_RANGES],
+        };
+        let mut slots = b.memory.iter_mut();
+        for r in memory {
+            direct_range(Paddr::new(r.start), r.end.checked_sub(r.start)?).ok()?;
+            *slots.next()? = r;
+        }
+        DUMP_BOUNCE.set(Some(b)).ok()?;
+        DUMP_BOUNCE.get()?.as_ref()
+    }
+
+    /// Whoever comes after this gets none from [`DumpBounce::keep`]: the boot's, once the machine's
+    /// start has made its own or has no need of one.
+    pub fn close() {
+        let _ = DUMP_BOUNCE.set(None);
+    }
+
+    /// Its bytes.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Copies the `len` bytes of physical memory at `from` to its start: its own kernel address, for
+    /// the disk that writes them. `EFAULT`, with nothing copied, when `len` is more than its size or
+    /// no multiple of 8, when the bytes are not all of one range of the memory, or when some are its
+    /// own. One copy, by the machine's instructions: no page of it can fault, so it needs no thread
+    /// on the CPU, and nothing of the copy is on a stack, which may be what is copied.
+    pub fn fill(&self, from: Paddr, len: usize) -> Result<usize, Errno> {
+        let from = from.as_usize();
+        let end = from.checked_add(len).ok_or(Errno::EFAULT)?;
+        let known = self.memory.iter().any(|r| r.start <= from && end <= r.end);
+        let apart = end <= self.pa || self.pa + self.size <= from;
+        if len > self.size || !len.is_multiple_of(8) || !known || !apart {
+            return Err(Errno::EFAULT);
+        }
+        let to = pmap::direct_map(Paddr::new(self.pa)).as_usize();
+        machine::phys_copy(&DumpCopy {
+            from: pmap::direct_map(Paddr::new(from)).as_usize(),
+            to,
+            len,
+        });
+        Ok(to)
+    }
+}
+
 /// The direct map's address of the `len` bytes of physical memory at `pa`; `EFAULT` when the
 /// first or the last of them is not in the direct map (one range with no hole in its
 /// addresses), or the sum wraps.
@@ -1231,6 +1348,70 @@ mod tests {
         assert_eq!(t.phys_in(end, &mut buf), Err(Errno::EFAULT));
         assert_eq!(t.phys_out(&buf, end), Err(Errno::EFAULT));
         assert_eq!(buf, [7; 4]);
+    }
+
+    /// The dump's memory is made once, takes what fits of the memory it was told of, and is the only
+    /// thing written; and once the slot is settled nobody makes another.
+    #[test]
+    fn a_dump_s_page_goes_through_its_own_memory() {
+        const P: usize = PAGE_SIZE;
+        #[repr(C, align(4096))]
+        struct Pages([u8; 6 * P]);
+        const _: () = assert!(align_of::<Pages>() == P);
+
+        // The test's for the whole run: whoever has it may write there at any time. The first two
+        // pages are the bounce, and the memory is all but the last one.
+        let mut pages = std::boxed::Box::new(Pages([0xee; 6 * P]));
+        for (i, b) in pages.0[2 * P..].iter_mut().enumerate() {
+            *b = (i * 7 + i / P) as u8;
+        }
+        let want = pages.0.to_vec();
+        let base = (&raw mut *std::boxed::Box::leak(pages)).expose_provenance();
+        let at = |off: usize| Paddr::new(base + off);
+        let memory = || [base..base + 3 * P, base + 3 * P..base + 5 * P];
+
+        // Not whole pages, past the direct map, or memory that ends before it starts: none, and the
+        // slot is as it was.
+        assert!(DumpBounce::keep(at(8), P, memory()).is_none());
+        assert!(DumpBounce::keep(at(0), P + 8, memory()).is_none());
+        assert!(DumpBounce::keep(Paddr::new(usize::MAX - P + 1), 2 * P, memory()).is_none());
+        #[allow(clippy::reversed_empty_ranges, reason = "what is refused")]
+        let backwards = [base + P..base];
+        assert!(DumpBounce::keep(at(0), P, backwards).is_none());
+        let many = (0..=DUMP_RANGES).map(|_| base..base + P);
+        assert!(DumpBounce::keep(at(0), P, many).is_none());
+
+        let b = DumpBounce::keep(at(0), 2 * P, memory()).expect("the first");
+        assert!(DumpBounce::keep(at(0), P, memory()).is_none(), "a second");
+        DumpBounce::close();
+        assert!(DumpBounce::keep(at(0), P, memory()).is_none(), "closed");
+        assert_eq!(b.size(), 2 * P);
+
+        let read = |off: usize, n: usize| {
+            let mut got = std::vec![0u8; n];
+            vouched_kcopy_in(base + off, &mut got).unwrap();
+            got
+        };
+        for (from, len) in [(2 * P, 0), (2 * P, P), (3 * P, 2 * P), (4 * P + 8, 512)] {
+            assert_eq!(b.fill(at(from), len), Ok(base), "{from:#x} {len:#x}");
+            assert_eq!(read(0, len), want[from..from + len]);
+        }
+        let full = read(0, 2 * P);
+        // More than it takes, no whole words, over the end of a range, of what is no memory, its own
+        // bytes, and a sum that wraps.
+        for (from, len) in [
+            (3 * P, 2 * P + 8),
+            (3 * P, 12),
+            (2 * P, 2 * P),
+            (5 * P, P),
+            (P, P),
+            (0, 8),
+            (usize::MAX - base - 7, 16),
+        ] {
+            assert_eq!(b.fill(at(from), len), Err(Errno::EFAULT), "{from:#x}");
+        }
+        assert_eq!(read(0, 2 * P), full);
+        assert_eq!(read(2 * P, 4 * P), want[2 * P..]);
     }
 }
 /* </TESTS> */

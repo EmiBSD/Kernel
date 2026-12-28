@@ -16571,7 +16571,7 @@ reason = "Aux64Info is AbiPod: hal::user::bytes_of gives its bytes, the hole aft
 rust = "sys/lib/sysdefs/proc/exec.rs"
 lz = ["sys/sys/exec.rs"]
 status = "redesigned"
-notes = "N9.0.11: EXEC_* and VMCMD_*, which the header shows a program, from kernel::proc::exec and exec_subr. N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
+notes = "N10.4.14: MID_AMD64. N9.0.11: EXEC_* and VMCMD_*, which the header shows a program, from kernel::proc::exec and exec_subr. N9.0.7: c_abi! binds it to its C header. N8.9b: struct ps_strings, the one structure of exec.h userland reads, AbiPod through abi_pod! with the holes after its two ints as zero members; the kernel's exec writes it (kernel::proc::exec) and kern.proc_args reads it back"
 [[module.fn]]
 lz = "sys/sys/exec.rs::PsStrings::to_bytes"
 native = []
@@ -50563,7 +50563,7 @@ rust = "sys/kernel/dev/scsi/sd.rs"
 crate = "kernel"
 lz = ["sys/scsi/sd.rs", "sys/scsi/sdvar.rs"]
 status = "redesigned"
-notes = "N7.4b1: sd.c and sdvar.h in the kernel beside bsd's copies (the flip is N7.4f): the typed softc (LinkRef, DiskRef, BufqRef set once, atomic flags and parameters, the handler boxed), the transfer an owned box (U97) from sdstart to sd_buf_done, sddump ported and untested by any smoke; N8.8b: SdDev, its character and block rows of the switch"
+notes = "N7.4b1: sd.c and sdvar.h in the kernel beside bsd's copies (the flip is N7.4f): the typed softc (LinkRef, DiskRef, BufqRef set once, atomic flags and parameters, the handler boxed), the transfer an owned box (U97) from sdstart to sd_buf_done, sddump (N10.4.14: by an address and a length, its sector number whole; the size by the label in core once the machine reboots); N8.8b: SdDev, its character and block rows of the switch"
 [[module.fn]]
 lz = "sys/scsi/sd.rs::NSD"
 native = []
@@ -53251,14 +53251,21 @@ rust = "sys/kernel/base/amd64/boot.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.10: dumpmem_paddr and dumpmem_sz (DUMPMEM), and dumpconf is every machine's (base/dump.rs); N10.4.14: boot(9) and cpu_reset whole, from the C, with the kernel's own if_downall, uvm_shutdown, resettodr and config_suspend_all, which LZ reported; the last way of cpu_reset is hal's triple_fault; compiled for the host too; the halt of the other processors by X86_IPI_HALT; the frozen file keeps the rest"
+notes = "N10.4.14: boot(9) and cpu_reset whole, from the C, with the kernel's own if_downall, uvm_shutdown, resettodr and config_suspend_all, which LZ reported; the last way of cpu_reset is hal's triple_fault; compiled for the host too; the halt of the other processors by X86_IPI_HALT; the frozen file keeps the rest"
 
 [[module]]
 rust = "sys/kernel/base/dump.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/arm64/arm64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.10: where a crash dump goes, for every machine (dumpconf, cpu_dumpsize, cpu_dump_mempagecnt, dumpmag, dumpsize, dumplo), from kernel::base::boot, which wrote it for arm64 at N7.boot9; the memory it holds is mem_clusters[], which amd64's start keeps (base::memmap) and arm64's C never fills; dumpsys and cpu_dump stay each machine's boot(9)'s"
+notes = "N10.4.10: where a crash dump goes, for every machine (dumpconf, cpu_dumpsize, cpu_dump_mempagecnt, dumpmag, dumpsize, dumplo), from kernel::base::boot, which wrote it for arm64 at N7.boot9; the memory it holds is mem_clusters[], which amd64's start keeps (base::memmap) and arm64's C never fills; N10.4.14: dumpsys is here too, one for every machine, over the machine's own write of the headers and the memory (base/amd64/dump.rs; arm64's cpu_dump answers ENOSYS), and cpu_dumpsize counts cpu_kcore_hdr_t"
+
+[[module]]
+rust = "sys/kernel/base/amd64/dump.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.14: what amd64's crash dump holds, from the C (LZ reported dumpsys): cpu_dump's block of headers and the loop of dumpsys over mem_clusters[]; dumpmem_vaddr and dumpmem_sz are hal::user::DumpBounce, which init_x86_64 makes (N10.4.10 found the memory); dumppcb is not kept, since no debugger finds it by its name"
 
 [[module]]
 rust = "sys/kernel/base/amd64/sysctl.rs"

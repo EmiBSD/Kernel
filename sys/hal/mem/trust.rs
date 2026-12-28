@@ -70,6 +70,11 @@
 //! in the C. That is the operator's word, as ddb's below, and no soundness argument covers a
 //! kernel written over from outside. A read takes bytes and only bytes.
 //!
+//! The `hal::user::DumpBounce` is the crash dump's (`kernel::base::amd64::dump`, N10.4.14), made once
+//! by the machine's start of memory that it took for good, which is what it vouches for, with the
+//! ranges that it says are memory. The slot is closed before the first thread runs. A dump reads any
+//! page of those ranges, as `/dev/mem` does, and writes the memory it was made of alone.
+//!
 //! The SCSI data's and the buffers' tokens (`XsKcopyToken`, `BufKcopyToken`) state their
 //! holders' contracts in their own docs.
 //!
