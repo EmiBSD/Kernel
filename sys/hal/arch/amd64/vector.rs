@@ -68,6 +68,7 @@
 use core::arch::global_asm;
 use core::mem::offset_of;
 
+use super::include::codepatch::{CPTAG_CLAC, CPTAG_FENCE_NO_SAFE_SMAP};
 use super::include::frame::{FRAMESIZE, Intrframe, Trapframe};
 use super::include::i82489var::LAPIC_SPURIOUS_VECTOR;
 use super::include::segments::{NIDT, NRSVIDT, SEL_RPL};
@@ -78,11 +79,6 @@ use super::include::trap::{
     T_TRCTRAP, T_TSSFLT, T_VE, T_XMM,
 };
 use super::trap::{kernintr, kerntrap, special_trap};
-
-/// `CPTAG_CLAC` (`<machine/codepatch.h>`): where user memory is closed again.
-pub(super) const CPTAG_CLAC: u32 = 2;
-/// `CPTAG_FENCE_NO_SAFE_SMAP`: a fence that a CPU with a safe SMAP does without.
-const CPTAG_FENCE_NO_SAFE_SMAP: u32 = 12;
 
 /// The vectors after the exceptions'.
 const INTR_VECTORS: usize = NIDT - NRSVIDT;

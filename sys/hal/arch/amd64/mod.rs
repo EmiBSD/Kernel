@@ -24,6 +24,8 @@
 
 // The boot CPU's landing and what the loader left, `hal::boot`'s.
 pub(crate) mod boot;
+// The kernel's text, made what the processor needs while the machine starts.
+pub mod codepatch;
 // The user copies.
 pub(crate) mod copy;
 pub(crate) mod cpu;

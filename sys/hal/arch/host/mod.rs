@@ -112,6 +112,7 @@ pub use self::pmap::{fail_enters, pages_unmapped};
 #[allow(dead_code)] // compiled for its tests: what reads the constants is built for amd64 only
 mod amd64_headers {
     pub mod include {
+        pub mod codepatch;
         pub mod fpu;
         pub mod param;
         pub mod pte;

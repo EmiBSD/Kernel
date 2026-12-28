@@ -36,6 +36,19 @@ SECTIONS
         /* start.S first, as locore0.o in the C's link. */
         KEEP(*(.text.locore0))
         *(.text .text.*)
+        /* .kutext: the ways in from a program and out to it, which run where a program's page
+         * table may be loaded; by pages, so that such a table has nothing else of the kernel's
+         * text (N10.7.3). */
+        . = ALIGN(0x1000);
+        PROVIDE(__kutext_start = .);
+        *(.kutext)
+        . = ALIGN(0x1000);
+        PROVIDE(__kutext_end = .);
+        /* .cptext: the code patcher, whose pages leave the map after the boot (codepatch.rs). */
+        PROVIDE(__cptext_start = .);
+        *(.cptext)
+        . = ALIGN(0x1000);
+        PROVIDE(__cptext_end = .);
     } :text
 
     PROVIDE(_etext = .);
@@ -46,10 +59,14 @@ SECTIONS
 
     .rodata : AT(ADDR(.rodata) - __kernel_base) {
         *(.rodata .rodata.*)
-        /* The code patches' table (<machine/codepatch.h>), which N10.7 reads. */
+        /* .kutext.page and, in .data, .kudata: what the C puts on pages of its own for a program's
+         * page table. Nothing is in them before N10.7.3; they are named here so that what comes
+         * first is not an orphan after `_end`. */
+        *(.kutext.page)
+        /* The code patches' table (<machine/codepatch.h>), which codepatch.rs reads. */
         . = ALIGN(8);
         PROVIDE(codepatch_begin = .);
-        *(.codepatch .codepatch.*)
+        *(.codepatch)
         PROVIDE(codepatch_end = .);
     } :rodata
 
@@ -67,6 +84,7 @@ SECTIONS
 
     .data : AT(ADDR(.data) - __kernel_base) {
         *(.data .data.*)
+        *(.kudata)
         /* Here, and not an orphan after `_end`, where start.S puts its tables. */
         *(.got .got.*)
     } :data

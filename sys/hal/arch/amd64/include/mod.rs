@@ -20,6 +20,7 @@
 //! Header ports of OpenBSD `sys/arch/amd64/include/*.h` that name nothing of `bsd`.
 
 pub mod _types;
+pub mod codepatch;
 pub mod efifbvar;
 pub mod fpu;
 pub mod frame;

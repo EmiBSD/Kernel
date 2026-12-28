@@ -214,6 +214,7 @@
 //!   frame view; `pmap_prealloc_lowmem_ptps` is a method of `KernelMapper`, the authority it
 //!   needs.
 
+use core::ops::Range;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
@@ -418,7 +419,7 @@ static PMAP_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static USER_PMAP_CREATED: AtomicBool = AtomicBool::new(false);
 /// `virtual_avail`: the first free kernel virtual address.
 static VIRTUAL_AVAIL: AtomicUsize = AtomicUsize::new(0);
-/// The page that [`write_text`] sees the kernel's text through.
+/// The page that [`text_write`] sees the kernel's text through.
 static TEXT_WINDOW: TextWindow = TextWindow([const { AtomicU8::new(0) }; PAGE_SIZE]);
 /// The kernel's text, `[start, end)`, at the addresses it runs at.
 static KERNEL_TEXT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
@@ -1322,6 +1323,30 @@ pub fn find_pte(va: Vaddr) -> (usize, u64) {
     (level, entry(table, offs).load(Ordering::Relaxed))
 }
 
+/// The kernel's text, at the addresses it runs at. A panic before the bootstrap has recorded it.
+pub(in crate::arch::amd64) fn text_range() -> Range<usize> {
+    match Backend::kernel_text() {
+        Some((start, end)) => start.as_usize()..end.as_usize(),
+        None => hal_panic(format_args!("text_range: before pmap_bootstrap")),
+    }
+}
+
+/// The pages of `part`, a part of the kernel's text from a page's start to a page's end, out of the
+/// kernel's map (`codepatch_disable`): code that nobody may run again.
+pub(in crate::arch::amd64) fn remove_text(part: Range<usize>) {
+    let text = text_range();
+    let whole = (part.start | part.end) & PAGE_MASK == 0;
+    if !whole || part.start < text.start || part.end > text.end {
+        hal_panic(format_args!(
+            "remove_text: {part:x?} is not pages of the text"
+        ));
+    }
+    Backend::kremove(
+        Vaddr::new(part.start),
+        Vsize::new(part.end.saturating_sub(part.start)),
+    );
+}
+
 /// `g` out of the kernel's map: what runs over the stack above it faults there.
 pub(in crate::arch::amd64) fn remove_guard(g: &'static GuardPage) {
     Backend::kremove(Vaddr::new(ptr::from_ref(g).addr()), Vsize::new(PAGE_SIZE));
@@ -1338,13 +1363,21 @@ pub fn is_text(va: usize) -> bool {
 /// word (`sys/hal/mem/trust.rs`). `Err` is the first address that is not one of a page of the text,
 /// before which all is written.
 ///
+/// ddb runs on one CPU at a time. A trap that comes back here in the middle (an NMI) puts back the
+/// window that it found. The new instructions are seen once a CPU serializes: this one does with
+/// `invlpg`, and each other one does with the `iretq` out of ddb's trap that holds it.
+pub fn write_text(_token: &DbCallToken, va: usize, bytes: &[u8]) -> Result<(), usize> {
+    text_write(va, bytes)
+}
+
+/// `bytes` written in the kernel's text at `va`, for [`write_text`] and the code patcher
+/// (`codepatch.rs`), which runs before a second CPU does. `Err` is as [`write_text`]'s.
+///
 /// The text stays read-only at the address it runs at and in the direct map. [`TEXT_WINDOW`] names
 /// its frame, writable and never executable, for as long as it takes. Only this CPU looks through
-/// the window, since ddb runs on one CPU at a time, and it drops the window's old translation each
-/// time the entry changes; a trap that comes back here in the middle (an NMI) puts back the entry
-/// it found. The new instructions are seen once a CPU serializes: this one does with `invlpg`, and
-/// each other one does with the `iretq` out of ddb's trap that holds it.
-pub fn write_text(_token: &DbCallToken, va: usize, bytes: &[u8]) -> Result<(), usize> {
+/// the window, by its callers' word, and it drops the window's old translation each time the entry
+/// changes.
+pub(in crate::arch::amd64) fn text_write(va: usize, bytes: &[u8]) -> Result<(), usize> {
     let window = ptr::from_ref(&TEXT_WINDOW).addr();
     let window_pte = kernel_pte(window);
     let (mut at, mut rest) = (va, bytes);

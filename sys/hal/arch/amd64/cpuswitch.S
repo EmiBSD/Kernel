@@ -124,7 +124,7 @@
 
 /*
  * CPTAG_XSAVE: save the extended state in (%rdi), the components in %edx:%eax. The C writes the
- * instruction into the code once, at boot; until N10.7.2 has a code patcher it is a branch on what
+ * instruction into the code once, at boot; until N10.7.2 patches it, it is a branch on what
  * fpu.rs chose, once and at boot too.
  */
 .macro	XSTATE_SAVE

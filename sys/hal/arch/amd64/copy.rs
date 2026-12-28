@@ -50,17 +50,14 @@
 use core::arch::global_asm;
 use core::mem::offset_of;
 
+use super::include::codepatch::{CPTAG_CLAC, CPTAG_STAC};
 use super::include::pcb::Pcb;
 use super::include::vmparam::VM_MAXUSER_ADDRESS;
 use super::msr::Msr;
 use super::switch::with_curpcb;
-use super::vector::CPTAG_CLAC;
 use crate::cpu::CORE_CURPCB;
 use crate::user::RawCopy;
 use sysdefs::base::errno::Errno;
-
-/// `CPTAG_STAC` (`<machine/codepatch.h>`): where user memory is opened.
-const CPTAG_STAC: u32 = 1;
 
 global_asm!(
     include_str!("copy.S"),

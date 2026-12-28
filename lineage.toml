@@ -1734,6 +1734,18 @@ crate = "hal"
 lz = ["sys/arch/amd64/include/tcb.rs"]
 status = "inherited"
 
+[[extra]]
+rust = "sys/hal/arch/amd64/include/codepatch.rs"
+crate = "hal"
+reason = "N10.4.11: codepatch.h, which LZ never ported, written here from the C: the CPTAG_* that this tree's places have, a line of the .codepatch table (Codepatch) with its place checked against the text, and codepatch_fill_nop over a buffer; pure, tested on the host"
+upstream = ["sys/arch/amd64/include/codepatch.h", "sys/arch/amd64/amd64/codepatch.c"]
+
+[[extra]]
+rust = "sys/hal/arch/amd64/codepatch.rs"
+crate = "hal"
+reason = "N10.4.11: codepatch.c, which LZ never ported, written here from the C: the kernel's text made what the processor needs, by closed doors (no_cr3_switch, disable) and through the pmap's window on the text; 3 unsafe (the script's labels, the table's slice, the .cptext section)"
+upstream = ["sys/arch/amd64/amd64/codepatch.c"]
+
 [[module]]
 rust = "sys/hal/arch/amd64/include/timetc.rs"
 crate = "hal"
