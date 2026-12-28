@@ -25,6 +25,7 @@
 //!   GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen tree until the
 //!   last one is here.
 
+use crate::dev::acpi::acpimadt::ACPIMADT;
 use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
@@ -40,9 +41,11 @@ static ACPI_BIOS: Typed<AcpiBiosDriver<Kern>> = Typed::NEW;
 const PV_MAINBUS: &[i16] = &[0];
 /// `pv[]` for children of `bios0` (`cfdata[2]`).
 const PV_BIOS: &[i16] = &[2];
+/// `pv[]` for children of `acpi0` (`cfdata[3]`).
+const PV_ACPI: &[i16] = &[3];
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 4] = [
+static CFDATA: [Cfdata; 5] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -51,6 +54,8 @@ static CFDATA: [Cfdata; 4] = [
     Cfdata::new(&BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
     // 3: acpi0 at bios0
     Cfdata::new(&ACPI_BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_BIOS, 0, 0),
+    // 4: acpimadt0 at acpi?
+    Cfdata::new(&ACPIMADT, 0, FSTATE_NOTFOUND, &[], 0, PV_ACPI, 0, 0),
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

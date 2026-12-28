@@ -149,9 +149,34 @@ impl Lapic {
     }
 }
 
-/// `lapic_boot_init(lapic_base)`: the local APIC at `base`, which `is_device` says no part of the
+/// `lapic_boot_init(lapic_base)`: the running processor's local APIC, at `base`, by the registers
+/// that the processor says it answers by.
+#[cfg(target_arch = "x86_64")]
+pub fn lapic_boot_init(base: Paddr) {
+    use hal::cpu::{LAPIC_SPURIOUS_VECTOR, LAPIC_TIMER_VECTOR, msr};
+
+    use crate::dev::amd64::acpi_machdep::is_device;
+    use crate::dev::amd64::cpu::boot_cpu;
+    use crate::dev::amd64::specialreg::{CPUIDECX_HV, CPUIDECX_X2APIC};
+
+    let offered = CPUIDECX_HV | CPUIDECX_X2APIC;
+    let mode = if msr::x2apic_enabled() {
+        Mode::X2apic
+    } else if boot_cpu().ecx & offered == offered {
+        Mode::X2apicOffered
+    } else {
+        Mode::Page
+    };
+    let vectors = Vectors {
+        spurious: LAPIC_SPURIOUS_VECTOR as u8,
+        timer: LAPIC_TIMER_VECTOR as u8,
+    };
+    lapic_map(base, mode, vectors, is_device);
+}
+
+/// `lapic_map(lapic_base)`: the local APIC at `base`, which `is_device` says no part of the
 /// kernel's memory is at.
-pub fn lapic_boot_init(
+pub fn lapic_map(
     base: Paddr,
     mode: Mode,
     vectors: Vectors,

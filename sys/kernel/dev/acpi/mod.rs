@@ -28,7 +28,8 @@
 //! device it is. Part D brings acpi(4)'s machine-independent children of arm64's kernel
 //! configuration: acpimcfg(4) (`acpimcfg`), ipmi(4)'s and pluart(4)'s ACPI attachments
 //! (`ipmi_acpi`, `pluart_acpi`). N7.14c adds acpige(4) (`acpige`), the Generic Event Device,
-//! which LZ never ported, written from the C.
+//! which LZ never ported, written from the C. N10.4.5 adds acpimadt(4) (`acpimadt`), amd64's, whose
+//! reading of its table the host tests compile too.
 
 pub mod acpidev;
 pub mod acpireg;
@@ -37,6 +38,8 @@ pub mod acpiutil;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/acpi/acpi.c
 pub mod acpi;
 pub mod acpige;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod acpimadt;
 pub mod acpimcfg;
 pub mod acpivar;
 pub mod amltypes;

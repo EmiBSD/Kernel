@@ -5578,6 +5578,13 @@ lz = ["sys/dev/acpi/acpimadt.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/acpimadt.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/acpimadt.rs"]
+status = "redesigned"
+notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; the I/O APICs and the interrupts' maps are N10.4.7's and the other processors N10.4.15's: the frozen file keeps them"
+
+[[module]]
 rust = "sys/kernel/dev/acpi/acpimcfg.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpimcfg.rs"]
@@ -53048,7 +53055,7 @@ notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/lapic.rs"
