@@ -33,6 +33,7 @@
 //! | [`time`] | `hz`, a timeout, each CPU's clock interrupt; what a wait is by another clock, and the date of the battery's (amd64) |
 //! | [`dev`] | a fatal kernel fault, the console's tty and its receive interrupt |
 //! | `fpu` | two threads and what each has in its floating point registers (amd64) |
+//! | `intr` | an interrupt that waits for the level, one that comes in while a handler runs (amd64) |
 //! | [`net`] | the first Ethernet interface configured and pinged through, vio(4)'s interrupts |
 //!
 //! `main()` calls each by name, at its place. The checks of the default boot always run; the
@@ -68,6 +69,8 @@ use crate::proc::Thread;
 pub mod dev;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub mod fpu;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub mod intr;
 pub mod mem;
 pub mod net;
 pub mod sched;
@@ -114,9 +117,11 @@ const TPM: u32 = 1 << 9;
 const SPECIAL: u32 = 1 << 10;
 /// `selftest=fpu`: `fpu::fpu_check`, amd64's.
 const FPU: u32 = 1 << 11;
+/// `selftest=intr`: `intr::intr_check`, amd64's.
+const INTR: u32 = 1 << 12;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 12] = [
+const REQUESTS: [(&[u8], u32); 13] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -129,6 +134,7 @@ const REQUESTS: [(&[u8], u32); 12] = [
     (b"selftest=tpm", TPM),
     (b"selftest=special", SPECIAL),
     (b"selftest=fpu", FPU),
+    (b"selftest=intr", INTR),
 ];
 
 /// The checks this boot was asked for.
@@ -237,12 +243,9 @@ pub fn fpu_requested() -> bool {
     requested(FPU)
 }
 
-/// Whether this boot goes on without the clocks: amd64's do not tick yet (N10.4.7), and the checks
-/// of threads that need no time are asked for. Their waits are then turns given to the others
-/// ([`sched`]).
-pub fn without_clocks() -> bool {
-    cfg!(all(target_os = "none", target_arch = "x86_64"))
-        && (kthread_requested() || taskq_requested() || fpu_requested())
+/// Whether the preset asked for `intr::intr_check`.
+pub fn intr_requested() -> bool {
+    requested(INTR)
 }
 
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,

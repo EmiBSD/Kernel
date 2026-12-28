@@ -513,12 +513,14 @@ fn main() -> ! {
     crate::selftest::time::clocks_agree();
 
     // Start real time and statistics clocks.
-    #[cfg(feature = "qemu")]
-    let ticks = !crate::selftest::without_clocks();
-    #[cfg(not(feature = "qemu"))]
-    let ticks = true;
-    if ticks {
-        crate::time::clock::initclocks();
+    crate::time::clock::initclocks();
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::intr_requested() {
+        exit(if crate::selftest::intr::intr_check() {
+            ExitStatus::Success
+        } else {
+            ExitStatus::Failure
+        });
     }
     #[cfg(feature = "qemu")]
     if crate::selftest::clock_requested() {

@@ -37,8 +37,9 @@ use hal::cpu::qemu::{
     fpu_fill, fpu_holds, fpu_load_resets, fpu_mark, fpu_pointers, fpu_refuses, fpu_restore,
 };
 use hal::sync::mutex::Mutexed;
+use hal::sync::sleep::{PWAIT, wakeup};
 
-use super::sched::{FPU_THREADS, fpu_start, yield_until};
+use super::sched::{FPU_THREADS, fpu_start};
 use crate::base::prf::printf;
 use crate::ddb::output::db_trace_thread;
 use crate::kern::Kern;
@@ -66,6 +67,9 @@ static SEEN: Mutexed<Seen> = Mutexed::new(
     },
 );
 
+/// What the main thread sleeps on until the last of them has finished.
+static SEEN_DONE: u8 = 0;
+
 /// The check, on the main thread; it prints its line. Whether every number was where it was put.
 pub fn fpu_check() -> bool {
     let mut tids = [0; FPU_THREADS];
@@ -86,10 +90,15 @@ pub fn fpu_check() -> bool {
         "selftest: trace of a thread that does not run:\n"
     ));
     db_trace_thread(tids[0]);
-    yield_until(|| SEEN.lock().done == FPU_THREADS);
 
     let (len, with) = save_area();
-    let g = SEEN.lock();
+    let mut g = SEEN.lock();
+    while g.done < FPU_THREADS {
+        let slept = g.sleep_nsec(&raw const SEEN_DONE, PWAIT, "selftest", 10_000_000_000);
+        if slept.is_err() {
+            break;
+        }
+    }
     if let Some((me, round, what)) = g.wrong {
         printf(format_args!(
             "selftest: fpu FAILED: thread {me}, round {round}: {what} ({with}, {len} bytes)\n"
@@ -128,6 +137,7 @@ pub(super) fn thread(me: usize) -> ! {
     g.away += away;
     g.done += 1;
     drop(g);
+    wakeup(&raw const SEEN_DONE);
     kthread_exit::<Kern>(0)
 }
 
