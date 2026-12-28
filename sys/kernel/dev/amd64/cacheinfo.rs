@@ -49,7 +49,7 @@
 
 use core::fmt::{self, Write};
 
-use super::identcpu::{Cpuid, Identity, Processor, Vendor};
+use super::identcpu::{CpuidWords, Identity, Processor, Vendor};
 use super::specialreg::{CPUIDECX_TOPEXT, MISC_ENABLE_LIMIT_CPUID_MAXVAL};
 
 /// `MAX_CACHE_LEAF`: the levels asked for.
@@ -70,7 +70,7 @@ fn amd64_l1(w: &mut dyn Write, name: &str, cpu: &dyn Processor, id: &Identity) -
     if id.pnfeatset < 0x8000_0005 {
         return Ok(());
     }
-    let Cpuid { ecx, edx, .. } = cpu.cpuid(0x8000_0005, 0);
+    let CpuidWords { ecx, edx, .. } = cpu.cpuid(0x8000_0005, 0);
     if ecx == 0 {
         return Ok(());
     }
@@ -110,7 +110,7 @@ fn amd64_l2(w: &mut dyn Write, name: &str, cpu: &dyn Processor, id: &Identity) -
     if id.pnfeatset < 0x8000_0006 {
         return Ok(());
     }
-    let Cpuid { ecx, .. } = cpu.cpuid(0x8000_0006, 0);
+    let CpuidWords { ecx, .. } = cpu.cpuid(0x8000_0006, 0);
     if ecx == 0 {
         return Ok(());
     }
@@ -127,7 +127,7 @@ fn amd64_l2(w: &mut dyn Write, name: &str, cpu: &dyn Processor, id: &Identity) -
 
 /// `intel_print_one_cache(ci, leaf, eax, ebx, ecx)`: one cache of leaf 4's kind; `false` at the end
 /// of the list.
-fn intel_one(w: &mut dyn Write, name: &str, leaf: u32, c: Cpuid) -> Result<bool, fmt::Error> {
+fn intel_one(w: &mut dyn Write, name: &str, leaf: u32, c: CpuidWords) -> Result<bool, fmt::Error> {
     let kind = c.eax & 0x1f;
     if kind == 0 {
         return Ok(false);

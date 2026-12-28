@@ -802,3 +802,7 @@ metadata:
 - (N10.3.2) `PhantomData<fn() -> R>` is covariant: a type that trusts a constant of `R` after it is made, or that stores through `&self` in a field that does not name `R` (`AtomicPtr<u8>`), needs `fn(R) -> R`. Test it with `L<for<'a> fn(&'a u8)>` against `L<fn(&'static u8)>`, each with its own impl, and a twin that compiles
 - (N10.4.2) What the loader says of memory is read as input that may lie: one pure function per rule (`base::memmap`), overlaps settled before anything is given away, and the rest of the boot asks the result, never the records again.
 - (N10.4.3) When a frozen file leaves, take its rows out of `lineage.toml` first and let `lz check` list the items: the list is short (45 of seven files) and shows what nothing had taken over.
+- (N10.4.5) `Bus::Args` must be `Sync`: a probe that answers through its arguments (the C writes `ba_acpipbase`) needs an atomic there, not a `Cell`.
+- (N10.4.5) A resource that one machine lacks is an `enum` without variants with the same functions (`AcpiPorts` on arm64): the shared code keeps one path, and arm64's compiler removes it.
+- (N10.4.5) Before a register's access width is taken from the firmware, ask what the caller means by a value: GPE0's readers mean the eight events of one byte, so its width is one byte whatever the FADT says.
+- (N10.4.5) A global function pointer that a hot reader reads and a better provider replaces: set-once places, an atomic index, and the mutex only for who ranks (`dev::amd64::clock::Ranked`).

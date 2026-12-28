@@ -183,7 +183,7 @@ WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! - A wait is an unsigned number of microseconds.
 //!
 //! ## Redesign
-//! - The timer's ports and its period (`rtclock_tval`) are one value, `Timer`, inside `timer_mutex`:
+//! - The timer's ports and its period (`rtclock_tval`) are one value, `Timer0`, inside `timer_mutex`:
 //!   it cannot be programmed or read without it. The ports are `dev::pio`'s `Chip::Timer`.
 //! - `delay_func` and `amd64_delay_quality` are one value, [`Ranked`]: each clock's function is set
 //!   once in a place of its own, and which place waits now is an atomic, so that a wait reads its
@@ -223,7 +223,7 @@ const CNTR0: Reg<I8254, u8> = Reg::new(TIMER_CNTR0 as usize);
 const MODE: Reg<I8254, u8> = Reg::new(TIMER_MODE as usize);
 
 /// Timer 0.
-struct Timer {
+struct Timer0 {
     /// Its ports, from the first use.
     io: Option<PortIo<I8254>>,
     /// `rtclock_tval`: what it starts again from; 0 is 65536, and what it has before the kernel
@@ -232,9 +232,9 @@ struct Timer {
 }
 
 /// `timer_mutex`, and what it guards.
-static TIMER: Mutexed<Timer> = Mutexed::new(IPL_HIGH, Timer { io: None, tval: 0 });
+static TIMER: Mutexed<Timer0> = Mutexed::new(IPL_HIGH, Timer0 { io: None, tval: 0 });
 
-impl Timer {
+impl Timer0 {
     /// The ports.
     fn io(&mut self) -> &PortIo<I8254> {
         self.io.get_or_insert_with(|| pio::chip(Chip::Timer))
@@ -262,7 +262,7 @@ impl Timer {
 /// `delay(9)` with it.
 pub fn i8254_startclock() {
     TIMER.lock().start();
-    if let Err(e) = install_clock_hardware(&Clock) {
+    if let Err(e) = install_clock_hardware(&Clocks) {
         kpanic(format_args!("i8254_startclock: {e:?}"));
     }
 }
@@ -398,9 +398,9 @@ pub fn delay_is_i8254() -> bool {
 }
 
 /// amd64's clocks for `kernel::time`.
-struct Clock;
+struct Clocks;
 
-impl ClockHardware for Clock {
+impl ClockHardware for Clocks {
     fn initclocks(&self) {
         kpanic(format_args!(
             "amd64 gap N10.4.7: lapic_initclocks and i8254_initclocks"
@@ -474,7 +474,7 @@ mod tests {
         testutil::install();
         let _g = testutil::memory();
         port_test_reset();
-        let mut t = Timer { io: None, tval: 0 };
+        let mut t = Timer0 { io: None, tval: 0 };
         assert_eq!(t.period(), 0x1_0000);
         t.start();
         t.tval = 11932;

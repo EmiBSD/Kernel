@@ -227,7 +227,7 @@ use crate::assert::kpanic;
 use crate::base::prf::{printf, unported};
 use crate::base::sysctl::{register_cpuspeed, set_cpu_model};
 use crate::dev::amd64::identcpu::{
-    BootCpu, Counter, Cpuid, Fix, Identity, Processor, Vendor, cpu_init_mwait, identifycpu,
+    BootCpu, Counter, CpuidWords, Fix, Identity, Processor, Vendor, cpu_init_mwait, identifycpu,
     msr_fixes,
 };
 use crate::dev::amd64::lapic::{lapic_calibrate_timer, lapic_cpu_number, lapic_enable};
@@ -305,9 +305,9 @@ static RDRAND_TMO: Timeout = Timeout::new(rdrand_tmo, core::ptr::null_mut());
 struct Running;
 
 impl Processor for Running {
-    fn cpuid(&self, code: u32, leaf: u32) -> Cpuid {
+    fn cpuid(&self, code: u32, leaf: u32) -> CpuidWords {
         let r = hal::cpu::cpuid(code, leaf);
-        Cpuid {
+        CpuidWords {
             eax: r.eax,
             ebx: r.ebx,
             ecx: r.ecx,

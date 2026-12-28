@@ -102,7 +102,7 @@ pub struct Vectors {
 
 /// Which registers the processor's APIC answers by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
+pub enum ApicMode {
     /// The page's.
     Page,
     /// The page's, though the processor, a hypervisor's, offers the x2APIC's.
@@ -161,11 +161,11 @@ pub fn lapic_boot_init(base: Paddr) {
 
     let offered = CPUIDECX_HV | CPUIDECX_X2APIC;
     let mode = if msr::x2apic_enabled() {
-        Mode::X2apic
+        ApicMode::X2apic
     } else if boot_cpu().ecx & offered == offered {
-        Mode::X2apicOffered
+        ApicMode::X2apicOffered
     } else {
-        Mode::Page
+        ApicMode::Page
     };
     let vectors = Vectors {
         spurious: LAPIC_SPURIOUS_VECTOR as u8,
@@ -178,16 +178,16 @@ pub fn lapic_boot_init(base: Paddr) {
 /// kernel's memory is at.
 pub fn lapic_map(
     base: Paddr,
-    mode: Mode,
+    mode: ApicMode,
     vectors: Vectors,
     is_device: impl FnOnce(Paddr, usize) -> bool,
 ) {
     match mode {
-        Mode::Page => {}
-        Mode::X2apicOffered => {
+        ApicMode::Page => {}
+        ApicMode::X2apicOffered => {
             let _ = unported!("amd64 gap N10.4.7: the hypervisor's x2APIC");
         }
-        Mode::X2apic => kpanic(format_args!(
+        ApicMode::X2apic => kpanic(format_args!(
             "amd64 gap N10.4.7: the x2APIC, which the firmware turned on"
         )),
     }

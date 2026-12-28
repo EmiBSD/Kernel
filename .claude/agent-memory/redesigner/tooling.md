@@ -1043,3 +1043,8 @@ metadata:
 - (N10.4.4) `drivers --check` reads the rows of an `ioconf.rs` only when it imports them by `crate::` paths; `hal-check` D2 refuses `hal::vm` under `sys/kernel/dev/`: re-export the item from `kernel::vm::km`.
 - (N10.4.4) To compare two kernel images build both with one codegen unit (`CARGO_PROFILE_DEV_CODEGEN_UNITS=1`, `CARGO_INCREMENTAL=0`): the debug pair tells what changed; in release LTO picks other base registers for globals in functions nobody touched.
 - (N10.4.4) A subset of `git diff -U0` hunks given to `git apply --cached --unidiff-zero` lands at the wrong lines without an error, since the new-side places count the hunks left out: count them again, and build every commit of the series before going on.
+- (N10.4.5) `just cargo-amd64 check -p kernel` without `--target` checks the HOST's kernel and answers "Finished": amd64's modules are never seen, so errors reach commits. Always `just cargo-amd64 check -p entry --target x86_64-emibsd-none-softfloat --features qemu`.
+- (N10.4.5) `drivers --check` rule 4 looks only at files with an `impl Driver` that a row names: a driver's file that also holds the processor's code (`amd64/cpu.rs`) is flagged for each `hal::cpu` name, and its row in `MACHINE_ALLOWED` is the user's to give: ask for it before the slice starts.
+- (N10.4.5) `sed -n '/a/,/b/p'` on `reference/` is refused, as is any command that names it and writes: `grep -n` first, then literal line numbers.
+- (N10.4.5) A target of a `[[module.fn]]` row must have a body in the file: a trait's method that is only declared is "not found"; name the `impl`'s (`Running::cycles`).
+- (N10.4.5) libtest takes several filters, but only after the `--` of `cargo test`.

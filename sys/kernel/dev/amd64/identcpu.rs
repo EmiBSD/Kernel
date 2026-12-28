@@ -261,7 +261,7 @@ use crate::sched::{CPUTYP_E, CPUTYP_L, CPUTYP_P, CPUTYP_SMT};
 /// The four registers that `cpuid` answers in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(missing_docs, reason = "each is the register of its name")]
-pub struct Cpuid {
+pub struct CpuidWords {
     pub eax: u32,
     pub ebx: u32,
     pub ecx: u32,
@@ -280,7 +280,7 @@ pub enum Counter {
 /// What the identification asks the processor it runs on.
 pub trait Processor {
     /// `CPUID_LEAF(code, leaf, ...)`.
-    fn cpuid(&self, code: u32, leaf: u32) -> Cpuid;
+    fn cpuid(&self, code: u32, leaf: u32) -> CpuidWords;
     /// `rdmsr_safe(MSR_MISC_ENABLE)`.
     fn misc_enable(&self) -> Option<u64>;
     /// `rdmsr(MSR_ARCH_CAPABILITIES)`'s low half, of a processor whose leaf 7 announces it.
@@ -462,7 +462,7 @@ pub struct Place {
 fn brand(cpu: &dyn Processor) -> [u8; MODEL_LEN] {
     let mut raw = [0; MODEL_LEN];
     for (code, sixteen) in (0x8000_0002..).zip(raw.as_chunks_mut::<16>().0.iter_mut()) {
-        let Cpuid { eax, ebx, ecx, edx } = cpu.cpuid(code, 0);
+        let CpuidWords { eax, ebx, ecx, edx } = cpu.cpuid(code, 0);
         for (to, from) in sixteen
             .as_chunks_mut::<4>()
             .0
@@ -540,11 +540,11 @@ fn print_perf_cpuid(w: &mut dyn Write, name: &str, eax: u32, edx: u32) -> fmt::R
 }
 
 /// `CPUID(...)` of a leaf that the processor may not have: zeros then.
-fn leaf(cpu: &dyn Processor, last: u32, code: u32, leaf: u32) -> Cpuid {
+fn leaf(cpu: &dyn Processor, last: u32, code: u32, leaf: u32) -> CpuidWords {
     if last >= code {
         cpu.cpuid(code, leaf)
     } else {
-        Cpuid::default()
+        CpuidWords::default()
     }
 }
 
@@ -962,9 +962,9 @@ pub(crate) mod tests {
     }
 
     impl Processor for Fake {
-        fn cpuid(&self, code: u32, leaf: u32) -> Cpuid {
+        fn cpuid(&self, code: u32, leaf: u32) -> CpuidWords {
             let [eax, ebx, ecx, edx] = self.leaves.get(&(code, leaf)).copied().unwrap_or_default();
-            Cpuid { eax, ebx, ecx, edx }
+            CpuidWords { eax, ebx, ecx, edx }
         }
         fn misc_enable(&self) -> Option<u64> {
             self.misc_enable
