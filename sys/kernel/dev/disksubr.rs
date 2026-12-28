@@ -180,7 +180,7 @@ pub fn writedisklabel(dev: Dev, io: Strat<'_>, lp: &mut Disklabel) -> Result<(),
             }
 
             // Read it in, slap the new label in, and write it back out
-            let blk = (partoff + DOS_LABELSECTOR) as u64;
+            let blk = partoff.wrapping_add(DOS_LABELSECTOR) as u64;
             readdisksector(&mut bp, lp, dl_blktosec(lp, blk))?;
             let offset = dl_blkoffset(lp, blk) as usize;
 

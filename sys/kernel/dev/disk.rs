@@ -155,6 +155,8 @@
 //!   partition array as an `Option<MArray<u8>>` (the C's `mallocarray(M_DEVBUF, M_NOWAIT |
 //!   M_ZERO)` `*gp`, `None` on a bad checksum); the array is read entry by entry with
 //!   `GptPartition::from_bytes`. The checksums are `crc32` (`libz`).
+//! - A GPT's table of partitions is read only when it is on the disk, and is asked of malloc(9) with
+//!   `M_CANFAIL` (OPENBSD_BUGS 1656); a disk's own numbers are added and multiplied modulo 2^64.
 //! - `checkdisklabel` takes the raw label and the in-core label as two `&mut`: the C's
 //!   `lp != dlp` test is always true for its callers (the raw label sits in a sector buffer),
 //!   so the copy is unconditional.
@@ -277,7 +279,7 @@ use sysdefs::time::time_::Timeval;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::pinlist::{PinEntry, PinList};
-use hal::mem::malloc::{M_NOWAIT, MArc, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, MArc, MArray};
 use hal::mem::pool::AnyArc;
 use hal::random::{arc4random_buf, enqueue_randomness};
 use hal::sync::mutex::Mutexed;
@@ -487,9 +489,9 @@ impl LabelGeom {
         self.secsize as u64 / DEV_BSIZE as u64
     }
 
-    /// `DL_SECTOBLK(d, n)`: sectors to `DEV_BSIZE` blocks.
+    /// `DL_SECTOBLK(d, n)`: sectors to `DEV_BSIZE` blocks, modulo 2^64 as `dl_sectoblk`.
     pub const fn sectoblk(&self, n: u64) -> u64 {
-        n * self.blkspersec()
+        n.wrapping_mul(self.blkspersec())
     }
 
     /// `DL_BLKTOSEC(d, n)`: `DEV_BSIZE` blocks to sectors.
@@ -1039,7 +1041,7 @@ pub fn readdoslabel(
         return Ok(());
     }
 
-    partoff += DOS_LABELSECTOR;
+    partoff = partoff.wrapping_add(DOS_LABELSECTOR);
     if readdisksector(bp, lp, dl_blktosec(lp, partoff as u64)).is_err() {
         // return bp->b_error: 0 (success, the spoofed label) when the strategy set no error.
         return match bp.buf().error() {
@@ -1133,12 +1135,25 @@ pub fn gpt_get_parts(
 
     let sectors = (u64::from(partnum) * u64::from(partsize)).div_ceil(secsize);
 
+    // An array that goes past the end of the disk does not read, and no memory is asked for it; one
+    // too large for malloc(9) is an error (OPENBSD_BUGS 1656). The answers are those of
+    // `bounds_check_with_label`: the block at the end is an end of file, so an array without its
+    // last sector is one with a wrong checksum, and a block after it an error.
+    let past = partlba
+        .checked_add(sectors)
+        .map_or(u64::MAX, |end| end.saturating_sub(dl_getdsize(lp)));
+    match past {
+        1 if sectors != 0 => return Ok(None),
+        2.. if sectors != 0 => return Err(Errno::EINVAL),
+        _ => {}
+    }
+
     // mallocarray(sectors, d_secsize, M_DEVBUF, M_NOWAIT | M_ZERO)
     let bytes = sectors
         .checked_mul(secsize)
         .and_then(|b| usize::try_from(b).ok())
         .ok_or(Errno::ENOMEM)?;
-    let Some(mut ngp) = MArray::new(M_DEVBUF, M_NOWAIT, bytes, |_| 0u8) else {
+    let Some(mut ngp) = MArray::new(M_DEVBUF, M_NOWAIT | M_CANFAIL, bytes, |_| 0u8) else {
         return Err(Errno::ENOMEM);
     };
 
@@ -1262,7 +1277,7 @@ pub fn spoofgpt(
         Ok(h) => u64::from_le(h.gh_sig) != GPTSIGNATURE || gp.is_none(),
     };
     if primary_bad {
-        gh = gpt_get_hdr(bp, lp, dl_getdsize(lp) - 1);
+        gh = gpt_get_hdr(bp, lp, dl_getdsize(lp).wrapping_sub(1));
         if let Ok(h) = &gh
             && u64::from_le(h.gh_sig) == GPTSIGNATURE
         {
@@ -1284,8 +1299,9 @@ pub fn spoofgpt(
 
     let mut n = (b'i' - b'a') as usize; // Start spoofing at 'i', a.k.a. 8.
 
+    // The numbers of a GPT are the disk's: they are added modulo 2^64, and the label keeps 48 bits.
     dl_setbstart(lp, lbastart);
-    dl_setbend(lp, lbaend + 1);
+    dl_setbend(lp, lbaend.wrapping_add(1));
     let mut partoff = dl_sectoblk(lp, lbastart) as Daddr;
     let mut obsdfound = false;
     for i in 0..partnum as usize {
@@ -1323,17 +1339,17 @@ pub fn spoofgpt(
         if fstype == FS_BSDFFS {
             obsdfound = true;
             partoff = dl_sectoblk(lp, start) as Daddr;
-            let labelsec = dl_blktosec(lp, (partoff + DOS_LABELSECTOR) as u64);
+            let labelsec = dl_blktosec(lp, partoff.wrapping_add(DOS_LABELSECTOR) as u64);
             if labelsec > end.min(lbaend) {
                 partoff = -1;
             }
             dl_setbstart(lp, start);
-            dl_setbend(lp, end + 1);
+            dl_setbend(lp, end.wrapping_add(1));
             continue;
         }
 
         if partoff != -1 {
-            let labelsec = dl_blktosec(lp, (partoff + DOS_LABELSECTOR) as u64);
+            let labelsec = dl_blktosec(lp, partoff.wrapping_add(DOS_LABELSECTOR) as u64);
             if labelsec >= start && labelsec <= end {
                 partoff = -1;
             }
@@ -1344,7 +1360,7 @@ pub fn spoofgpt(
             n += 1;
             pp.p_fstype = fstype;
             dl_setpoffset(pp, start);
-            dl_setpsize(pp, end - start + 1);
+            dl_setpsize(pp, (end - start).wrapping_add(1));
         }
     }
 
@@ -1697,20 +1713,20 @@ pub fn diskerr(bp: &Buf, dname: &str, what: &str, pri: i32, blkdone: i32, g: Opt
         let _ = write!(line, "{sn}");
     } else {
         if blkdone >= 0 {
-            sn += Daddr::from(blkdone);
+            sn = sn.wrapping_add(Daddr::from(blkdone));
             let _ = write!(line, "{sn} of ");
         }
         let _ = write!(
             line,
             "{}-{}",
             bp.blkno(),
-            bp.blkno() + (bcount - 1) / DEV_BSIZE as i64
+            bp.blkno().wrapping_add((bcount - 1) / DEV_BSIZE as i64)
         );
     }
     if let Some(g) = g
         && (blkdone >= 0 || bcount <= i64::from(g.secsize))
     {
-        sn += g.sectoblk(g.poffset) as Daddr;
+        sn = sn.wrapping_add(g.sectoblk(g.poffset) as Daddr);
         let cyl = g.sectoblk(u64::from(g.secpercyl)) as Daddr;
         let trk = g.sectoblk(u64::from(g.nsectors)) as Daddr;
         let _ = write!(line, " ({dname}{unit} bn {sn}; cn {}", sn / cyl.max(1));
@@ -2645,10 +2661,10 @@ mod tests {
 
     /// The strategy over `IMG`: a synchronous transfer at `b_blkno` (`EIO` past the end).
     fn img_io(mut t: BufRef) -> (BufRef, Result<(), Errno>) {
-        let off = t.buf().blkno() as usize * DEV_BSIZE;
+        let off = (t.buf().blkno() as usize).saturating_mul(DEV_BSIZE);
         let len = t.buf().bcount() as usize;
         let mut img = IMG.lock().unwrap_or_else(|e| e.into_inner());
-        if off + len > img.len() {
+        if off.saturating_add(len) > img.len() {
             t.buf().set_error(Some(Errno::EIO));
             t.buf().set(B_ERROR);
             return (t, Err(Errno::EIO));
@@ -3041,6 +3057,172 @@ mod tests {
         assert_eq!(read_dos(&mut lp, None, false), Err(Errno::ENXIO));
     }
 
+    /// What is done with every label that a disk gives: its partitions' bounds, for transfers that
+    /// start anywhere.
+    fn use_label(lp: &Disklabel) {
+        for part in 0..MAXPARTITIONS as u32 {
+            let g = LabelGeom::of(lp, part);
+            for blkno in [0, 1, 7, 255, 1 << 40, i64::MAX - 1, -1] {
+                let bp = Buf::new();
+                bp.set_blkno(blkno);
+                bp.set_bcount(8 * 512);
+                if bounds_check_with_label(&bp, &g) {
+                    assert!((1..=8 * 512).contains(&bp.bcount()));
+                    let last = blkno as u64 + (bp.bcount() as u64).div_ceil(512);
+                    assert!(last <= g.sectoblk(g.psize), "{part} {blkno}");
+                }
+            }
+        }
+    }
+
+    /// The header at `lba` with `v`'s bytes at `off`, its checksum made again.
+    fn gpt_edit(lba: u64, off: usize, v: &[u8]) {
+        let at = lba as usize * 512;
+        let mut h: [u8; 92] = {
+            let img = IMG.lock().unwrap_or_else(|e| e.into_inner());
+            img[at..at + 92].try_into().expect("92 bytes")
+        };
+        h[off..off + v.len()].copy_from_slice(v);
+        h[16..20].fill(0);
+        let csum = crc32(0, &h);
+        h[16..20].copy_from_slice(&csum.to_le_bytes());
+        poke(at, &h);
+    }
+
+    /// A table of partitions is read only when all of it is on the disk, whatever its number of
+    /// entries and its place say.
+    #[test]
+    fn a_gpt_s_table_is_on_the_disk_or_is_not_read() {
+        let _g = setup(GPT_SECTORS as usize);
+        let max = u64::MAX.to_le_bytes();
+        for (off, v, error) in [
+            (72, &max[..], Errno::EINVAL),
+            // Its last sector is the disk's end, then the one after.
+            (72, &(GPT_SECTORS - 31).to_le_bytes()[..], Errno::ENXIO),
+            (72, &(GPT_SECTORS - 30).to_le_bytes()[..], Errno::EINVAL),
+            (80, &max[..4], Errno::EINVAL),
+            (80, &(128 * 8u32).to_le_bytes()[..], Errno::EINVAL),
+        ] {
+            gpt_disk();
+            gpt_edit(1, off, v);
+            // The other table is good.
+            let mut lp = spoofed(GPT_SECTORS as u32);
+            initdisklabel(&mut lp).expect("geometry");
+            assert_eq!(read_dos(&mut lp, None, false), Ok(()), "{off}");
+            gpt_edit(GPT_SECTORS - 1, off, v);
+            let mut lp = spoofed(GPT_SECTORS as u32);
+            initdisklabel(&mut lp).expect("geometry");
+            assert_eq!(read_dos(&mut lp, None, false), Err(error), "{off}");
+        }
+        // No entry at all: nothing to read, and the disk whole.
+        gpt_disk();
+        gpt_edit(1, 72, &max);
+        gpt_edit(1, 80, &[0; 4]);
+        gpt_edit(1, 88, &[0; 4]);
+        let mut lp = spoofed(GPT_SECTORS as u32);
+        initdisklabel(&mut lp).expect("geometry");
+        assert_eq!(read_dos(&mut lp, None, true), Ok(()));
+        assert_eq!((dl_getbstart(&lp), dl_getbend(&lp)), (34, GPT_LBA_END + 1));
+        // More than malloc(9) ever gives, on a disk with room for it.
+        gpt_disk();
+        gpt_edit(1, 80, &max[..4]);
+        let mut lp = spoofed(GPT_SECTORS as u32);
+        dl_setdsize(&mut lp, 1 << 32);
+        let mut io = img_io;
+        let mut bp = LabelBuf::new(0, 512, &mut io);
+        let gh = gpt_get_hdr(&mut bp, &lp, 1).expect("header");
+        assert_eq!(gpt_get_parts(&mut bp, &lp, &gh).err(), Some(Errno::ENOMEM));
+    }
+
+    /// Whatever numbers a GPT, an MBR and a label have, with their checksums right: an answer, and
+    /// no transfer past a partition's end.
+    #[test]
+    fn a_disk_may_say_any_number() {
+        const EDGE: [u64; 12] = [
+            0,
+            1,
+            2,
+            33,
+            63,
+            255,
+            256,
+            u32::MAX as u64,
+            1 << 48,
+            i64::MAX as u64,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let _g = setup(GPT_SECTORS as usize);
+        let read = || {
+            for spoofonly in [true, false] {
+                let mut lp = spoofed(GPT_SECTORS as u32);
+                initdisklabel(&mut lp).expect("geometry");
+                let _ = read_dos(&mut lp, None, spoofonly);
+                use_label(&lp);
+            }
+            let mut partoff = 0;
+            let mut lp = spoofed(GPT_SECTORS as u32);
+            initdisklabel(&mut lp).expect("geometry");
+            let _ = read_dos(&mut lp, Some(&mut partoff), true);
+            // A label written where they say, or refused; the disk is put back.
+            let img = |v: Vec<u8>| {
+                let mut img = IMG.lock().unwrap_or_else(|e| e.into_inner());
+                core::mem::replace(&mut *img, v)
+            };
+            let was = img(Vec::new());
+            img(was.clone());
+            let mut lp = spoofed(GPT_SECTORS as u32);
+            initdisklabel(&mut lp).expect("geometry");
+            let mut io = img_io;
+            let _ = crate::dev::disksubr::writedisklabel(0, &mut io, &mut lp);
+            img(was);
+        };
+
+        // The first and last usable sectors, and an entry's: OpenBSD's own and another's.
+        for a in EDGE {
+            for b in EDGE {
+                gpt_disk();
+                gpt_edit(1, 40, &a.to_le_bytes());
+                gpt_edit(1, 48, &b.to_le_bytes());
+                read();
+                for ty in [KNOWNFS[1].0, KNOWNFS[6].0] {
+                    gpt_disk();
+                    let mut parts = vec![0u8; 128 * 128];
+                    parts[..128].copy_from_slice(&gpt_entry(ty, a, b));
+                    poke(2 * 512, &parts);
+                    gpt_header(1, GPT_SECTORS - 1, 2, &parts);
+                    gpt_edit(1, 40, &0u64.to_le_bytes());
+                    gpt_edit(1, 48, &u64::MAX.to_le_bytes());
+                    read();
+                }
+            }
+        }
+        // An MBR's: its types, a chain of extended ones that comes back to itself among them.
+        for typ in [DOSPTYP_OPENBSD, DOSPTYP_FAT32, DOSPTYP_EXTEND, DOSPTYP_EFI] {
+            for a in EDGE.map(|v| v as u32) {
+                for b in EDGE.map(|v| v as u32) {
+                    mbr(&[(typ, a, b), (DOSPTYP_EXTEND, 0, b), (typ, b, a)]);
+                    read();
+                }
+            }
+        }
+        // A label's: the size of a sector, and a partition's place and size.
+        poke(0, &[0; 512]);
+        for secsize in [1, 100, 256, 511, 512, 600, 4096, u32::MAX & !511, u32::MAX] {
+            for n in EDGE {
+                let mut d = label(GPT_SECTORS as u32);
+                d.d_secsize = secsize;
+                dl_setpsize(&mut d.d_partitions[0], n);
+                dl_setpoffset(&mut d.d_partitions[1], n);
+                dl_setpsize(&mut d.d_partitions[1], u64::MAX);
+                d.d_checksum = 0;
+                d.d_checksum = dkcksum(&d);
+                poke(512, &d.as_bytes()[..512]);
+                read();
+            }
+        }
+    }
+
     #[test]
     fn gpt_types_map_to_file_systems() {
         assert_eq!(gpt_get_fstype(&Uuid::default()), FS_UNUSED);
@@ -3316,6 +3498,31 @@ mod tests {
                 "wd1a: hard error reading fsbn 10 (wd1 bn 10; cn 0 tn 0 sn 10)"
             ) > 0
         );
+    }
+
+    /// The line of a transfer that failed is printed whatever the label and the transfer say.
+    #[test]
+    fn diskerr_takes_any_number() {
+        crate::testutil::install();
+        for n in [0, 1, 1 << 48, i64::MAX as u64, 1 << 63, u64::MAX] {
+            for v in [0, 1, u32::MAX] {
+                let mut lp = label(64);
+                dl_setpoffset(&mut lp.d_partitions[0], n);
+                lp.d_secpercyl = v;
+                lp.d_nsectors = v;
+                for (blkno, bcount) in [(n as i64, 512), (i64::MAX, 4096), (-1, i64::MAX)] {
+                    let bp = Buf::new();
+                    bp.set_dev(makediskdev(0, 1, 0));
+                    bp.set_blkno(blkno);
+                    bp.set_bcount(bcount);
+                    for done in [-1, 0, i32::MAX] {
+                        let g = LabelGeom::of(&lp, 0);
+                        diskerr(&bp, "wd", "crafted", LOG_PRINTF, done, Some(&g));
+                    }
+                }
+            }
+        }
+        assert!(crate::testutil::printf_count("wd1a: crafted writing fsbn 0 (wd1 bn 0;") > 0);
     }
 
     #[test]

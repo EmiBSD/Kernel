@@ -531,10 +531,10 @@ pub const fn dl_blkspersec(d: &Disklabel) -> u64 {
     d.d_secsize as u64 / DEV_BSIZE as u64
 }
 
-/// `DL_SECTOBLK(d, n)`: sectors to `DEV_BSIZE` blocks.
+/// `DL_SECTOBLK(d, n)`: sectors to `DEV_BSIZE` blocks, modulo 2^64: both come from a disk.
 #[inline]
 pub const fn dl_sectoblk(d: &Disklabel, n: u64) -> u64 {
-    n * dl_blkspersec(d)
+    n.wrapping_mul(dl_blkspersec(d))
 }
 
 /// `DL_BLKTOSEC(d, n)`: `DEV_BSIZE` blocks to sectors.
