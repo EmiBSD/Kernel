@@ -139,9 +139,9 @@
 //!   the C does before the console, are said after it. `cpu_set_vendor`, `cpu_init_msrs` and
 //!   `cpu_init_extents`, which gives the clusters to the extent of the machine's addresses
 //!   (N10.4.5); `i8254_startclock` (N10.4.8); the bounce buffer of a crash dump, taken from the
-//!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`, `softintr_init` and the first
-//!   `intr_enable` (N10.4.7).
-//! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode and `cpu_tsx_disable` N10.4.5's, its
+//!   memory under 4 GB when there is more (N10.4.10); `fpuinit` (N10.4.6); `intr_default_setup`,
+//!   `softintr_init`, `splraise(IPL_IPI)` and the first `intr_enable` (N10.4.7).
+//! - [`cpu_startup`]'s clocks are N10.4.8's, its microcode N10.7.7's, `cpu_tsx_disable` N10.7.4's, its
 //!   pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14), and so is
 //!   `amd64_iopl`, the one operation of [`sysarch`] (N10.4.11).
@@ -155,14 +155,16 @@
 //!   not depend on where the loader's heap, which has the map, ends. One that is longer than the
 //!   static is not kept, and that is said. The firmware's run-time services, `efi_machdep.c`, which
 //!   read it, are not ported.
+//! - So are the SMBIOS tables that the EFI firmware names (`dev::amd64::bios` has the room for them):
+//!   their memory may be free by the same map. bios0 reads the copy.
 //! - The message buffer is a static of `kernel::base::log` until the memory is loaded: what
 //!   `init_x86_64` prints before that is in `dmesg(8)` too.
 //! - A `BOOTARG_BOOTSR` is wiped by its own length, whatever it is.
 //! - wsdisplay(4)'s console, the first of the C's `constab[]`, arrives with its drivers: on a
 //!   machine whose loader chose the screen (`tty pc0`) there is no console yet, and what the
 //!   kernel prints is in the message buffer alone.
-//! - The records of the disks, the checksum's length, the MAC address, the EFI tables and the
-//!   microcode are left in `hal`'s copy of the list for the step that reads them.
+//! - The records of the disks, the checksum's length, the MAC address and the microcode are left in
+//!   `hal`'s copy of the list for the step that reads them.
 //!
 //! ## Redesign
 //! - LZ's `init_x86_64` took a `BootInfo` that two loaders' readers filled. There is one loader:
@@ -175,6 +177,8 @@
 //!   attached COM1 without asking the loader.
 //! - `mem_clusters[]` is a value of `base::memmap`, made by [`memory`], which gives the pmap and
 //!   `uvm` their parts of it; LZ and the C keep a global that several functions edit.
+//! - `kern_end` and `avail_start` are `base::memmap`'s `KERNEL_LAYOUT`, which [`memory`] sets once,
+//!   and `bios_efiinfo` is [`bios_efiinfo`], the record's copy (N10.4.4).
 
 use core::sync::atomic::Ordering;
 
@@ -185,6 +189,7 @@ use hal::boot::{LoaderArgs, Zone};
 use hal::cpu::intr::IPL_NONE;
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
+use hal::sync::once::OnceStatic;
 use hal::vm::param::{atop, ptoa};
 use hal::vm::pmap::{BootstrapParams, growkernel};
 use hal::vm::uvmexp::UVMEXP;
@@ -202,13 +207,13 @@ use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 use crate::assert::kpanic;
 use crate::base::bootinfo::BootArgs;
 use crate::base::log::{initmsgbuf, keep_msgbuf};
-use crate::base::memmap::{MemMap, VM_PHYSSEG_MAX};
+use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::SysctlReq;
 use crate::base::vers;
-use crate::dev::amd64::cpu;
+use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::set_bootduid;
 use crate::dev::ic::com::{com_constab, comcons_set};
@@ -321,7 +326,9 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
 
     memory(&args);
 
-    let _ = unported!("amd64 gap N10.4.7: intr_default_setup, softintr_init, intr_enable");
+    let _ = unported!(
+        "amd64 gap N10.4.7: intr_default_setup, softintr_init, splraise(IPL_IPI), intr_enable"
+    );
     let _ = unported!("amd64 gap N10.4.6: fpuinit");
 
     // ddb_init(): the symbols that boot(8) loads are not read (see the module's deviations).
@@ -359,8 +366,8 @@ fn getbootinfo(args: &LoaderArgs) {
                 let (at, len) = q.softraid_place();
                 args.wipe_args(at, len);
             }
-            // BOOTARG_CONSDEV is above, BOOTARG_MEMMAP is `memory`'s. BOOTARG_DISKINFO, _CKSUMLEN,
-            // _BOOTMAC, _EFIINFO and _UCODE stay in the list for the step that reads each;
+            // BOOTARG_CONSDEV is above; BOOTARG_MEMMAP and _EFIINFO are `memory`'s. BOOTARG_DISKINFO,
+            // _CKSUMLEN, _BOOTMAC and _UCODE stay in the list for the step that reads each;
             // BOOTARG_APMINFO and _PCIINFO are i386's.
             _ => {}
         }
@@ -389,12 +396,15 @@ fn memory(args: &LoaderArgs) {
         ));
     }
 
-    // Relocate the EFI memory map, whose pages may be uvm's soon.
+    // Relocate the EFI memory map, whose pages may be uvm's soon, and the SMBIOS tables, whose
+    // pages may be too.
     if let Some(info) = list
         .last(BOOTARG_EFIINFO)
         .and_then(|q| list.get::<BiosEfiinfo>(&q))
     {
         keep_efi_mmap(args, &info);
+        bios::keep_firmware_smbios(&info, &|at, dst| args.read_phys(at, dst).is_ok());
+        let _ = BIOS_EFIINFO.set(info);
     }
 
     // Call pmap initialization to make the kernel's address space: before the pages are loaded
@@ -403,21 +413,39 @@ fn memory(args: &LoaderArgs) {
     let free_end = clusters
         .end_from(first_avail.as_usize() as u64)
         .unwrap_or(0);
+    let direct_base = args.direct_base();
+    let image = args.image();
+    let (start, text_end) = (image.start.as_usize(), image.text_end.as_usize());
     let (first_avail, _) = pmap_bootstrap(&BootstrapParams {
-        direct_base: args.direct_base(),
-        direct_end: Vaddr::new(args.direct_base().as_usize() + clusters.end() as usize),
+        direct_base,
+        direct_end: Vaddr::new(direct_base.as_usize() + clusters.end() as usize),
         first_avail,
         free_end: Paddr::new(free_end as usize),
-        image: Some(args.image()),
+        image: Some(image),
     });
 
     // Allocate these out of the 640KB base memory.
-    match clusters.low(LOWMEM_PTPS) {
+    let low = clusters.low(LOWMEM_PTPS);
+    match low {
         Some(pa) => prealloc_lowmem_ptps(Paddr::new(pa as usize)),
         None => printf(format_args!(
             "init_x86_64: no memory below 640KB for the other processors' page tables\n"
         )),
     }
+
+    // kern_end and avail_start.
+    let _ = KERNEL_LAYOUT.set(KernelLayout {
+        start,
+        text_end,
+        kern_end: KERNBASE + first_avail.as_usize(),
+        first_avail: first_avail.as_usize() as u64,
+        avail_start: low.map_or(AVAIL_START, |pa| pa + LOWMEM_PTPS),
+        // pmap_direct_end = pmap_direct_base + DIRECT_MAP_SIZE, whatever memory there is.
+        direct: (
+            direct_base.as_usize(),
+            direct_base.as_usize() + DIRECT_MAP_SIZE,
+        ),
+    });
 
     let _ = unported!("amd64 gap N10.4.5: cpu_init_extents");
 
@@ -439,6 +467,15 @@ fn memory(args: &LoaderArgs) {
     keep_msgbuf();
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));
+}
+
+/// `bios_efiinfo`.
+static BIOS_EFIINFO: OnceStatic<BiosEfiinfo> = OnceStatic::new();
+
+/// `bios_efiinfo`: what the loader says of the EFI firmware, its tables' places first; `None` when
+/// the machine has another one.
+pub fn bios_efiinfo() -> Option<&'static BiosEfiinfo> {
+    BIOS_EFIINFO.get()
 }
 
 /// The firmware's memory map (`mmap`), as `efi_machdep.c` reads it for the run-time services.
@@ -539,7 +576,8 @@ pub fn cpu_startup() {
     // Safe for i/o port / memory space allocation to use malloc now.
     mallocok();
 
-    let _ = unported!("amd64 gap N10.4.5: cpu_ucode_setup, cpu_ucode_apply and cpu_tsx_disable");
+    let _ = unported!("amd64 gap N10.7.7: cpu_ucode_setup and cpu_ucode_apply");
+    let _ = unported!("amd64 gap N10.7.4: cpu_tsx_disable");
     // enter_shared_special_pages() and cpu_enter_pages(): the TSS has its stacks and its empty I/O
     // map since `hal` loaded it; what is left is the pages that user mode's tables would share.
     let _ = unported!("amd64 gap N10.7: pmap_enter_special, for a CPU with Meltdown");

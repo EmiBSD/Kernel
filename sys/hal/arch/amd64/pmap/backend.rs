@@ -220,7 +220,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize
 use super::super::boot::started;
 use super::super::gdt::{GuardPage, guard_stacks};
 use super::super::include::pte::{
-    NBPD_L2, NBPD_L3, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
+    NBPD_L2, NBPD_L3, PG_FRAME, PG_M, PG_N, PG_PS, PG_RO, PG_RW, PG_U, PG_V, PG_u, x86_round_pdr,
 };
 use super::super::include::vmparam::{
     VM_MAX_ADDRESS, VM_MAX_KERNEL_ADDRESS, VM_MAXUSER_ADDRESS, VM_MIN_KERNEL_ADDRESS,
@@ -1455,6 +1455,8 @@ impl PmapBackend for Backend {
     const PMAP_WC: usize = PMAP_WC as usize;
     const PMAP_NOCACHE: usize = PMAP_NOCACHE as usize;
     const PMAP_NOMMU: bool = false;
+    /// `PG_FRAME`'s: 2^52.
+    const PA_LIMIT: usize = (PG_FRAME as usize | PAGE_MASK) + 1;
     const POOL_WCHAN: &'static str = "pmappl";
     const POOL_IPL: i32 = IPL_VM;
     const POOL_FLAGS: i32 = 0;
@@ -1834,8 +1836,16 @@ impl PmapBackend for Backend {
     /// None in the C's `pmap.c`.
     fn postinit() {}
 
-    fn kenter_device(va: Vaddr, _pa: Paddr, _cache: DevCache) {
-        hal_panic(format_args!("amd64 gap N10.4.5: a device's page at {va:?}"))
+    /// `x86_mem_add_mapping`'s `pmap_kenter_pa(va, pa | pmap_flags, PROT_READ | PROT_WRITE)`: not
+    /// cached, unless the mapping may be prefetched (write combining) or cached.
+    fn kenter_device(va: Vaddr, pa: Paddr, cache: DevCache) {
+        let flags = match cache {
+            DevCache::Device | DevCache::Posted => PMAP_NOCACHE,
+            DevCache::Uncached => PMAP_WC,
+            DevCache::Cacheable => 0,
+        };
+        let pa = Paddr::new(pa.as_usize() | flags as usize);
+        Self::kenter(va, pa, PROT_READ | PROT_WRITE);
     }
 
     /// No device window: `bus_space_map` takes `km_alloc` space for every mapping, as the C's

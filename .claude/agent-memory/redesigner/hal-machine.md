@@ -121,3 +121,5 @@ metadata:
 - (N10.4.3) hal-check H8 reads `.S` labels literally: a label made by a macro is a finding, so each stub's label is written out.
 - (N10.4.3) How deep a special stack goes: count its untouched zero words from the bottom at the emulator's exit, after an `int 2` and a push into the boot stack's guard page with ddb's commands typed on each (a patch never committed; 4.7 KB on the debug build).
 - (N10.4.3) ddb pages its output at 24 lines (`--db_more--`): a scripted session starts with `set $lines = 0`; it answers `boot reboot`, not `boot reset`; a hex number that starts with a letter needs a 0 (`0cc`).
+- (N10.4.4) `km::map_device` panics on a managed page: for an address that comes from the firmware ask `amd64_pa_used` first.
+- (N10.4.4) `just boot-openbsd-amd64 "cmd"` gives the real dmesg of the same QEMU machine in a minute: ask it before reasoning about a line that looks wrong (an empty `bios0:` is OpenBSD's own there).

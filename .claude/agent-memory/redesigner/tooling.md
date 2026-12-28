@@ -1037,3 +1037,9 @@ metadata:
 - (N10.4.3) The guard hook refuses a command that both reads `reference/` and writes anywhere: a grep of the C is a call of its own.
 - (N10.4.3) An `[[extra]]` with `upstream` needs every leading comment of the C before its first code that names an author, the module's description too: `lz check` says which notice is missing.
 - (N10.4.3) TaskStop on a script that holds the machine lock leaves the lock behind, and a removal in a command with zsh-only syntax is denied whole and may not be sent again: release a lock in a plain `rm FILE && rmdir DIR` command of its own, or trap EXIT in the script.
+- (N10.4.4) A series of commits cut from one finished tree: write the partial file with `git hash-object -w` and stage it with `git update-index --cacheinfo`; the hook checks the whole tree, so build each commit afterwards in a loop.
+- (N10.4.4) A width check that only prints does not stop the commit: `awk 'length>72{b=1;print} END{exit b}' msg && git commit -F msg`.
+- (N10.4.4) A header newly bound in `sysdefs` also goes in `REQUIRED` of `tools/xtask/src/abiheaders.rs`, and its file needs every leading comment of the C, not only the notice.
+- (N10.4.4) `drivers --check` reads the rows of an `ioconf.rs` only when it imports them by `crate::` paths; `hal-check` D2 refuses `hal::vm` under `sys/kernel/dev/`: re-export the item from `kernel::vm::km`.
+- (N10.4.4) To compare two kernel images build both with one codegen unit (`CARGO_PROFILE_DEV_CODEGEN_UNITS=1`, `CARGO_INCREMENTAL=0`): the debug pair tells what changed; in release LTO picks other base registers for globals in functions nobody touched.
+- (N10.4.4) A subset of `git diff -U0` hunks given to `git apply --cached --unidiff-zero` lands at the wrong lines without an error, since the new-side places count the hunks left out: count them again, and build every commit of the series before going on.

@@ -440,7 +440,9 @@ use hal::vm::param::round_page;
 /// `PMAP_NOCACHE`, the physical-address flag of an uncached mapping: what a display's `mmap`
 /// returns with its frame buffer's pages (simplefb), which the device pager enters.
 pub use hal::vm::pmap::PMAP_NOCACHE;
-use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PMAP_NOMMU, PMAP_WIRED, PmapRef};
+/// `PMAP_WC`, the same for a write combining mapping: what amd64's mem(4) adds.
+pub use hal::vm::pmap::PMAP_WC;
+use hal::vm::pmap::{HAVE_PMAP_DIRECT, KernelMapper, PA_LIMIT, PMAP_NOMMU, PMAP_WIRED, PmapRef};
 use hal::vm::uvmexp::UVMEXP;
 
 use super::amap::AMAP_REFALL;
@@ -1853,7 +1855,8 @@ pub fn tlb_window(
 /// the early console, so a frame buffer larger than the window maps), or when that has no
 /// room `km_alloc(kv_any, kp_none, kd_nowait)`, the C's for every mapping: `ENOMEM` when there
 /// is none, and when nothing serves before `kernel_map` exists. `EINVAL` when
-/// the range wraps or is shorter than `R::SIZE` (refused before any space is taken), or when
+/// the range wraps, goes past the frames a page table entry can hold (`PA_LIMIT`) or is shorter
+/// than `R::SIZE` (refused before any space is taken), or when
 /// `hal` refuses the block (a typed one not aligned for a `u64`), the `km_alloc` space then
 /// given back. `pmap_update` is nothing on both machines (the module's redesign), so it is
 /// not called.
@@ -1868,6 +1871,7 @@ pub fn map_device<R: RegBlock>(pa: Paddr, size: usize, cache: DevCache) -> Resul
         .as_usize()
         .checked_add(size.max(1))
         .and_then(|end| end.checked_next_multiple_of(PAGE_SIZE))
+        .filter(|&end| end <= PA_LIMIT)
         .ok_or(Errno::EINVAL)?;
     let len = endpa - startpa.as_usize();
     let off = pa.as_usize() - startpa.as_usize();
@@ -3130,6 +3134,12 @@ mod tests {
             map_device::<Untyped>(Paddr::new(usize::MAX - 8), 16, DevCache::Device),
             Err(Errno::EINVAL)
         ));
+        for (pa, len) in [(PA_LIMIT, 8), (PA_LIMIT - 8, 16)] {
+            assert!(matches!(
+                map_device::<Untyped>(Paddr::new(pa), len, DevCache::Device),
+                Err(Errno::EINVAL)
+            ));
+        }
         let va = window_page();
         assert_eq!(
             va,

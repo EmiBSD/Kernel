@@ -93,7 +93,7 @@
 //! - A console UART whose registers are memory (`BCD_MMIO`) is not probed, and the boot says so:
 //!   N10.4.13, once a device's memory can be mapped.
 //! - `commajor` is the number com(4) has in amd64's `cdevsw[]` ([`COMMAJOR`]); the C looks
-//!   `comopen` up in the table, which N10.4.4 brings.
+//!   `comopen` up in the table, whose com(4) row N10.4.13 brings.
 //! - The console's range is as long as its registers are apart (`comcons_reg_shift`); the C maps
 //!   [`COM_NPORTS`] ports and reaches past them when a shift is given.
 //! - `bus_space_barrier` after the character is not written out: an `in` or an `out` waits for

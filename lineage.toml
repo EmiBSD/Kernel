@@ -45,12 +45,6 @@ adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/backend.rs", "sys/h
 notes = "M2: X86BusSpace enum tag (X86_BUS_SPACE_IO/MEM), BusSpaceHandle, bus_space_map/unmap for I/O space, bus_space_subregion, single-register io/mem accessors, bus_space_barrier; M7b: memory space: bus_space_map (the ISA hole, the direct map before pmap_init, x86_mem_add_mapping), x86_mem_add_mapping (km_alloc(kv_any, kp_none) + pmap_kenter_pa with PMAP_NOCACHE, PMAP_WC for prefetchable, cached for BUS_SPACE_MAP_CACHEABLE), bus_space_unmap (pmap_kremove + km_free), atdevbase (the direct map's address of IOM_BEGIN, locore0.S does not run); the extents (ioport_ex/iomem_ex, subr_extent.c) are comments at their sites; multi/region/copy accessors, alloc/free, _bus_space_map/unmap, vaddr/mmap, SEV-ES variants are not ported yet; M13 (rasops): bus_space_vaddr (the <machine/bus.h> macro: the handle for memory space, NULL for I/O), in the machine BusSpace contract on every arch; M13 (vga): bus_space_map takes the ISA-hole shortcut only for pages mapped at atdevbase (isa_hole_mapped): Limine's direct map covers only its memory map's regions and OVMF's leaves the VGA window 0xa0000-0xbffff out, so vga(4)'s probe of the text memory faulted; the others are mapped like any device memory, uncached; x86_bus_space_io_copy_2/x86_bus_space_mem_copy_2 and bus_space_copy_2 (as a move, as in C); M16e: x86_bus_space_mem_read_8/write_8 (the I/O ones panic as in C) and bus_space_read_8/write_8 (acpidmar)"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/conf.rs"
-lz = ["sys/arch/amd64/amd64/conf.rs"]
-status = "inherited"
-notes = "M8: bdevsw[] (20 slots) and cdevsw[] (102 slots) at the C's major numbers, as Devsw tables of Cells behind machine::conf (nblkdev/nchrdev are their lengths, cdevsw_set lets a console driver take a slot over); the drivers present: cn 0, ctty 1, mm 2, pts 5, ptc 6, com 8 (NCOM 4), filedesc 22, ptm 81; M8: rd 17 (bdev_disk_init) and 47 (cdev_disk_init), NRD 1; every other slot is cdev_notdef()/bdev_notdef() (ENODEV, d_type 0) until its driver is ported (log 7 waits for subr_log.c's entry points, random 45 for rnd.c); mem_no, chrtoblktbl[], swapdev, iskmemdev, iszerodev, getnulldev; constab[] (cninit) and findblkmajor/dev_rawpart (dk_mountroot) are not used: the console is attached directly (consinit.rs) and there is no disk; APERTURE, MTRR and the <machine/conf.h> drivers are not configured; M9d: cdevsw 73 is pf (cdev_pf_init); M10a: sd 4 (bdev_disk_init) and 13 (cdev_disk_init), NSD 1 (scsi/sd.rs); M13: cd 6 (bdev_disk_init) and 15 (cdev_disk_init), NCD 1 (scsi/cd.rs); M10c: vnd 14 (bdev_disk_init) and 41 (cdev_disk_init), NVND 4 (dev/vnd.rs); M10f: cdevsw 79 is bio (cdev_bio_init, NBIO 1; dev/bio.rs) M10d: cdevsw 92 is cdev_fuse_init(NFUSE, fuse) under feature fuse (cnotdef without it).; M12: cdevsw 61 is usb (cdev_usb_init: usbopen, usbclose, usbioctl); M12: cdevsw 42 is audio (cdev_audio_init: open, close, read, write, ioctl, kqfilter); M14: cdevsw 90 is diskmap (cdev_disk_init(1, diskmap), dev/diskmap.rs); M13: cdevsw 12 is wsdisplay (cdev_wsdisplay_init, NWSDISPLAY 1: wsdisplayopen .. wsdisplaykqfilter, dev/wscons/wsdisplay.rs); M13 (wskbd): wskbd 67 and wsmux 69 (cdev_mouse_init, NWSKBD/NWSMUX 1); M16d: cdevsw 45 is random (cdev_random_init(1, random): randomopen .. randomkqfilter, dev/rnd.rs)"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/cpu.rs"
 lz = ["sys/arch/amd64/amd64/cpu.rs"]
 status = "adapted"
@@ -133,13 +127,6 @@ notes = "M2: init_x86_64 (message buffer, consinit, boot -d -> db_enter), boot (
 rust = "sys/frozen/arch/amd64/amd64/mainbus.rs"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "inherited"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/amd64/mem.rs"
-lz = ["sys/arch/amd64/amd64/mem.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs"]
-notes = "mmopen (securelevel/allowkmem for /dev/mem and /dev/kmem), mmclose, mmrw (/dev/mem through the direct map copied with kcopy through a small buffer, EFAULT where the C would fault; /dev/null; /dev/zero from a stack buffer), mmmmap, mmioctl; reported: /dev/kmem (uvm_kernacc, uvm_glue.c) and mmmmap's amd64_pa_used (machdep.c); APERTURE and MTRR are not configured; wip until uvm_kernacc"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/amd64/mptramp.rs"
@@ -23375,6 +23362,11 @@ native = []
 kind = "dropped"
 reason = "LZ's compile-time LP64 layout asserts; abi_pod! proves the tiling and sysdefs::check holds every size, alignment and member offset to the C compiler's values"
 
+[[extra]]
+rust = "sys/lib/sysdefs/dev/memrange.rs"
+reason = "memrange.h, which LZ never ported, written here from the C (N10.4.4): the ioctl(2)s of amd64's mem(4) and the offset of a write combining mapping"
+upstream = ["sys/sys/memrange.h"]
+
 [[module]]
 rust = "sys/lib/sysdefs/dev/mtio.rs"
 lz = ["sys/sys/mtio.rs"]
@@ -41936,7 +41928,7 @@ rust = "sys/kernel/vm/glue.rs"
 crate = "kernel"
 lz = ["sys/uvm/uvm_glue.rs"]
 status = "redesigned"
-notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm_vslock_device returns a DeviceLock (the FaultMap read guard and a KmBuf bounce of DMA pages from km::dma_memory) consumed by uvm_vsunlock_device; uvm_uarea_alloc/free as Vaddrs (the guard page kept unported); paddr_is_dma_reachable over VmMachine's dma_constraint; default_limits, whose numbers uvm_init_limits writes (N9.4: bsd's until then); N5.1: DeviceLock::vmapbuf, physio's window (km::PhysWindow) over the pages the lock holds, borrowing it, and window_addr, the C's b_data after vmapbuf; decision 72: those pages are pinned (Pins, VmPage::pin), not wired (OPENBSD_BUGS row 1055)"
+notes = "N3.5 S1 (live since the flip, S2): uvm_vslock/vsunlock over &VmMap; uvm_vslock_device returns a DeviceLock (the FaultMap read guard and a KmBuf bounce of DMA pages from km::dma_memory) consumed by uvm_vsunlock_device; uvm_uarea_alloc/free as Vaddrs (the guard page kept unported); paddr_is_dma_reachable over VmMachine's dma_constraint; default_limits, whose numbers uvm_init_limits writes (N9.4: bsd's until then); N5.1: DeviceLock::vmapbuf, physio's window (km::PhysWindow) over the pages the lock holds, borrowing it, and window_addr, the C's b_data after vmapbuf; decision 72: those pages are pinned (Pins, VmPage::pin), not wired (OPENBSD_BUGS row 1055); N10.4.4: uvm_kernacc over a range of the kernel map"
 [[module.fn]]
 lz = "sys/uvm/uvm_glue.rs::KV_UAREA"
 native = ["kv_uarea"]
@@ -48308,7 +48300,7 @@ rust = "sys/kernel/dev/arm64/mem.rs"
 crate = "kernel"
 lz = ["sys/arch/arm64/arm64/mem.rs"]
 status = "redesigned"
-notes = "N9.1: mm(4) as the row MemDev<G> over any glue, physlock a RawRwlock held by its witness, the physical copy hal::user::PhysKcopyToken's; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured"
+notes = "N9.1: mm(4) as the row MemDev<G> over any glue, physlock a RawRwlock held by its witness; reported: /dev/kmem (uvm_kernacc, uvm_glue.c); APERTURE is not configured; N10.4.4: the open's check and mmrw's walk, with the token of the physical copy, are sys/kernel/dev/mm.rs, one for the two machines"
 [[module.fn]]
 lz = "sys/arch/arm64/arm64/mem.rs::mmclose"
 native = ["MemDev::close"]
@@ -52637,14 +52629,14 @@ rust = "sys/kernel/base/memmap.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, the memory uvm is given of them, as arithmetic over ranges (MemMap, Ranges), apart from who reads the map and who loads it; host tests against the C's loop; the frozen file keeps the rest"
+notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, the memory uvm is given of them, as arithmetic over ranges (MemMap, Ranges), apart from who reads the map and who loads it; host tests against the C's loop; N10.4.4: where the kernel is in physical memory (KernelLayout), with amd64_pa_used and the range check of /dev/kmem; the frozen file keeps the rest"
 
 [[module]]
 rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
@@ -52883,6 +52875,20 @@ native = ["sys/kernel/ddb/amd64/machdep.rs::DbRegs::args"]
 kind = "moved"
 
 [[module]]
+rust = "sys/kernel/dev/mm.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/mem.rs", "sys/arch/arm64/arm64/mem.rs"]
+status = "redesigned"
+notes = "N10.4.4: what the two mm(4) share: the minors, the check of securelevel and kern.allowkmem at open, mmrw's walk of the uio (the physical copy, /dev/null, /dev/zero), the machine's /dev/kmem as an argument; each machine's row, its lock and its mmap are in sys/kernel/dev/<arch>/mem.rs"
+
+[[module]]
+rust = "sys/kernel/dev/smbios.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/bios.rs", "sys/arch/amd64/include/smbiosvar.rs"]
+status = "redesigned"
+notes = "N10.4.4: bios.c's readers of the firmware's SMBIOS tables, with smbiosvar.h's numbers, over a copied slice: the entry point (EntryPoint), the walk by type (Smbios::structures, an iterator where the C has a cookie), the strings (Structure::string, fixstring), what smbios_info keeps (SmbiosInfo), the UUID's text, the Soekris signature; compiled for amd64 and the host, with host tests of cut and hostile tables; the driver is sys/kernel/dev/amd64/bios.rs"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
@@ -52901,14 +52907,76 @@ rust = "sys/kernel/dev/amd64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/autoconf.rs"]
 status = "redesigned"
-notes = "N10.4.1: cpu_configure and diskconf, visible gaps until N10.4.4 and N10.4.10; the frozen file keeps the rest"
+notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/bios.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/bios.rs"]
+status = "redesigned"
+notes = "N10.4.4: bios(4) at mainbus0: the SMBIOS entry point from boot(8)'s EFI record or the BIOS's memory, the table copied to the kernel's memory, what it says printed and kept for hw.vendor and the others, the Soekris comBIOS; its children (acpi0 N10.4.5; efi0 and mpbios0 not ported) are visible gaps; the readers are sys/kernel/dev/smbios.rs"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/conf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/conf.rs"]
 status = "redesigned"
-notes = "N10.4.1: swapdev; the device switches are a visible gap until N10.4.4; the frozen file keeps the rest"
+notes = "N10.4.1: swapdev; N10.4.4: cdevsw[] (102) and bdevsw[] (20) as constant arrays of the drivers' rows over any glue, a line per major, chrtoblktbl[], mem_no; a driver of a later step has the C's empty row and conf_init says it once; host tests hold each driver to its major alone, and a reference test the whole order to conf.c"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NCOM"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NLPT"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NSPKR"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NVIOCON"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NWSDISPLAY"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NWD"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::NFD"
+native = []
+kind = "dropped"
+reason = "a count of config(8)'s: the table names the driver's own row, or NotDef with the step that brings the driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::bnotdef"
+native = ["sys/kernel/dev/conf.rs::NotDef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::cnotdef"
+native = ["sys/kernel/dev/conf.rs::NotDef"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::iskmemdev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::iskmemdev"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::iszerodev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::iszerodev"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/conf.rs::getnulldev"
+native = ["sys/kernel/fs/spec.rs::DevSwitch::getnulldev"]
+kind = "moved"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/cpu.rs"
@@ -52927,21 +52995,25 @@ notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, mainbus0's row alone; each step of N10.4 adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.1: mainbus(4)'s driver; its attach is a visible gap until N10.4.4; the frozen file keeps the rest"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mem.rs"]
 status = "redesigned"
-notes = "N10.4.1: the token by which /dev/mem will reach the kernel's memory; the device is N10.4.4's; the frozen file keeps the rest"
+notes = "N10.4.4: mm(4) as the row MemDev<G>: /dev/mem, /dev/kmem, /dev/null, /dev/zero and the aperture (/dev/xf86, machdep.allowaperture, one opener), each range check a function with its table test (base::memmap's KernelLayout, uvm_kernacc); the copy of a kernel address and the memory type ioctls are visible gaps; what both machines share is sys/kernel/dev/mm.rs"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/mem.rs::mmclose"
+native = ["MemDev::close"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/ic/com.rs"

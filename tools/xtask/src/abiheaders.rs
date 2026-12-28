@@ -234,6 +234,7 @@ const REQUIRED: &[&str] = &[
     "sys/limits.h",
     "sys/malloc.h",
     "sys/mbuf.h",
+    "sys/memrange.h",
     "sys/mman.h",
     "sys/mount.h",
     "sys/mtio.h",

@@ -403,7 +403,7 @@ pub const fn kernel_leaf(pa: u64, prot: VmProt) -> u64 {
 }
 
 /// The highest physical address a descriptor holds (`PTE_RPGN`'s bits 47:12), plus one.
-const PA_LIMIT: usize = 1 << 48;
+pub const PA_LIMIT: usize = (PTE_RPGN as usize | PAGE_MASK) + 1;
 
 /// Whether the image's section bounds are what `pmap_map_stolen` can map: `start` page-aligned
 /// and before the end of the text, the read-only data and the data starting on pages, in that

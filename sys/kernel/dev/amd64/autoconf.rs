@@ -57,17 +57,52 @@
 //! LZ: sys/arch/amd64/amd64/autoconf.rs@e8249449d905
 //!
 //! ## Deviations
-//! - N10.4.1 has the two names `main` calls, each a `panic(9)` that names its step.
+//! - Each step of [`cpu_configure`] that belongs to a later one of N10.4 or to N10.7 is a visible gap
+//!   where the C has it.
+//! - `viac3_rnd`, `viac3_crypto_setup` (VIA's processors), `pclmul_setup` and `aesni_setup` (the
+//!   processor's instructions for crypto(9), which the software driver does without) are not ported:
+//!   one line says it, after `rdrand`'s.
+//! - `diskconf`, with `dkcsumattach`, is N10.4.10's.
 //!
 //! ## Redesign
 //! - The two are functions of the machine's module that `main` calls by name, as arm64's.
+//! - `device_register` has an empty body in the C (autoconf.c:221), for this machine and for arm64:
+//!   `kernel::dev::autoconf` has it for both. `nam2blk[]` is a field of the machine's tables
+//!   ([`ioconf`](super::ioconf)).
+
+use core::sync::atomic::Ordering;
+
+use hal::cpu::intr::{IPL_NONE, spllower};
 
 use crate::assert::kpanic;
+use crate::base::prf::unported;
+use crate::base::reboot::COLD;
+use crate::dev::autoconf::config_rootfound;
+use crate::dev::device::Aux;
 
 /// `cpu_configure()`: attaches the machine's devices, from mainbus(4) down, and ends the cold
-/// start.
+/// start. Called once, by `main` on the boot processor, at the level `init_x86_64` left.
 pub fn cpu_configure() {
-    kpanic(format_args!("amd64 gap N10.4.4: cpu_configure"))
+    // x86_64_proc0_tss_ldt_init(): `hal` made process 0's stack the processor's with its tables.
+    let _ = unported!("amd64 gap N10.7: pmap_randomize");
+    let _ = unported!("amd64 gap N10.4.15: map_tramps");
+    let _ = unported!("amd64 gap N10.4.10: bus_dma_init");
+
+    if config_rootfound(b"mainbus", &Aux::Typed(&())).is_none() {
+        kpanic(format_args!("configure: mainbus not configured"));
+    }
+
+    let _ = unported!("amd64 gap N10.4.7: intr_printconfig");
+    let _ = unported!("amd64 gap N10.4.10: mbuf_dma_64bit_enable");
+    let _ = unported!("amd64 gap N10.4.7: lapic_set_lvt, ioapic_enable, lcr8");
+    let _ = unported!("amd64 gap N10.7: unmap_startup");
+
+    // spl0(), before `cold` goes, as the C.
+    spllower(IPL_NONE);
+    COLD.store(false, Ordering::Relaxed);
+
+    let _ = unported!("amd64 gap N10.4.5: rdrand");
+    let _ = unported!("viac3_rnd, viac3_crypto_setup, pclmul_setup and aesni_setup");
 }
 
 /// `diskconf()`: chooses the root, swap and dump devices by what boot(8) said of its disk.
