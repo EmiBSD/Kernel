@@ -38,6 +38,7 @@ use crate::dev::amd64::cpu::CPU;
 use crate::dev::amd64::ioapic::IOAPIC;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
+use crate::dev::bio::bioattach;
 use crate::dev::device::{
     Cfdata, FSTATE_DNOTFOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed,
 };
@@ -54,7 +55,22 @@ use crate::dev::rd::rdattach;
 use crate::dev::scsi::cd::CdDriver;
 use crate::dev::scsi::scsiconf::SCSIBUS;
 use crate::dev::scsi::sd::SdDriver;
+use crate::dev::vnd::vndattach;
+use crate::dev::wscons::wsmux::wsmuxattach;
+#[cfg(feature = "fuse")]
+use crate::fs::fuse::fuse_device::{NFUSE, fuseattach};
 use crate::kern::Kern;
+use crate::net::bpf::bpfilterattach;
+use crate::net::if_enc::encattach;
+use crate::net::if_loop::loopattach;
+use crate::net::if_pflog::pflogattach;
+use crate::net::if_pflow::pflowattach;
+use crate::net::if_pfsync::pfsyncattach;
+use crate::net::if_vlan::vlanattach;
+use crate::net::if_wg::wgattach;
+use crate::net::pf::pf_ioctl::pfattach;
+use crate::netinet::in_pcb::Inpcb;
+use crate::tty::pty::ptyattach;
 
 /// `acpi_ca`, with the kernel's glue (docs/SCAFFOLDING.md, the glue generic).
 static ACPI_BIOS: Typed<AcpiBiosDriver<Kern>> = Typed::NEW;
@@ -226,10 +242,29 @@ static NAM2BLK: [Nam2blk; 6] = [
     },
 ];
 
-/// `pdevinit[]`: GENERIC's pseudo-devices, and `rd 1`, which is the RAMDISK kernels': as arm64's,
-/// this kernel can boot its root from rd0a.
-static PDEVINIT: [Pdevinit; 2] = [
+/// How many pseudo-devices.
+const NPDEVINIT: usize = 15 + cfg!(feature = "fuse") as usize;
+
+/// `pdevinit[]`: the pseudo-devices of the machine-independent GENERIC, those that are ported, with
+/// their counts and in its order; then the machine's, `nvram 1` and `wsmux 2`; and `rd 1`, which is
+/// the RAMDISK kernels': as arm64's, this kernel can boot its root from rd0a.
+static PDEVINIT: [Pdevinit; NPDEVINIT] = [
+    Pdevinit::new(b"pf", pfattach::<Kern>, 1),
+    Pdevinit::new(b"pflog", pflogattach, 1),
+    Pdevinit::new(b"pfsync", pfsyncattach::<Kern, Inpcb<Kern>>, 1),
+    Pdevinit::new(b"pflow", pflowattach::<Kern>, 1),
+    Pdevinit::new(b"enc", encattach, 1),
+    Pdevinit::new(b"pty", ptyattach::<Kern>, 16),
+    Pdevinit::new(b"vnd", vndattach, 4),
+    Pdevinit::new(b"bpfilter", bpfilterattach::<Kern>, 1),
+    Pdevinit::new(b"loop", loopattach, 1),
+    Pdevinit::new(b"vlan", vlanattach::<Kern>, 1),
+    Pdevinit::new(b"wg", wgattach::<Kern>, 1),
+    Pdevinit::new(b"bio", bioattach, 1),
+    #[cfg(feature = "fuse")]
+    Pdevinit::new(b"fuse", fuseattach::<Kern>, NFUSE),
     Pdevinit::new(b"nvram", nvramattach, 1),
+    Pdevinit::new(b"wsmux", wsmuxattach, 2),
     Pdevinit::new(b"rd", rdattach, 1),
 ];
 
