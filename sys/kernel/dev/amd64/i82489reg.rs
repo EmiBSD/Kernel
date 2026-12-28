@@ -50,21 +50,38 @@
 //!
 //! Upstream: sys/arch/amd64/include/i82489reg.h @ 3ce1f3f79392
 //!
-//! Status: `wip`. Milestone M4 ports the registers and bits `lapic.c`'s boot path uses
-//! (ID, version, TPR, EOI, SVR, the LVT entries, the timer registers, the delivery modes and
-//! `LAPIC_BASE`); M11a the interrupt command registers (`LAPIC_ICRLO`, `LAPIC_ICRHI`) the
-//! IPIs send through. `ESR`, `LDR`/`DFR`, the ISR/TMR/IRR arrays and the rest of the x2APIC
-//! MSR map come with their users.
+//! LZ: sys/arch/amd64/include/i82489reg.rs@e8249449d905
+//!
+//! ## Deviations
+//! - `ESR`, `LDR`, `DFR`, the arrays of `ISR`, `TMR` and `IRR` and the rest of the x2APIC's registers
+//!   come with their users.
+//!
+//! ## Redesign
+//! - A register is a [`Reg`] of [`LocalApic`], the APIC's page: its offset is checked when the
+//!   kernel is compiled and it is read and written a word at a time. LZ had offsets as numbers. The
+//!   x2APIC finds its register at the sixteenth of the same offset.
+
+use hal::dev::mmio::{Reg, RegBlock};
+
+/// The local APIC's registers: `local_apic`, a page.
+pub struct LocalApic;
+
+impl RegBlock for LocalApic {
+    const SIZE: usize = 0x1000;
+}
+
+/// A register of them.
+type Word = Reg<LocalApic, u32>;
 
 /// `LAPIC_ID`: ID. RW.
-pub const LAPIC_ID: i32 = 0x020;
+pub const LAPIC_ID: Word = Reg::new(0x020);
 /// `LAPIC_ID_MASK`.
 pub const LAPIC_ID_MASK: u32 = 0x0f00_0000;
 /// `LAPIC_ID_SHIFT`.
 pub const LAPIC_ID_SHIFT: u32 = 24;
 
 /// `LAPIC_VERS`: Version. R.
-pub const LAPIC_VERS: i32 = 0x030;
+pub const LAPIC_VERS: Word = Reg::new(0x030);
 /// `LAPIC_VERSION_MASK`.
 pub const LAPIC_VERSION_MASK: u32 = 0x0000_00ff;
 /// `LAPIC_VERSION_LVT_MASK`.
@@ -73,20 +90,20 @@ pub const LAPIC_VERSION_LVT_MASK: u32 = 0x00ff_0000;
 pub const LAPIC_VERSION_LVT_SHIFT: u32 = 16;
 
 /// `LAPIC_TPRI`: Task Prio. RW.
-pub const LAPIC_TPRI: i32 = 0x080;
+pub const LAPIC_TPRI: Word = Reg::new(0x080);
 /// `LAPIC_TPRI_MASK`.
 pub const LAPIC_TPRI_MASK: u32 = 0x0000_00ff;
 /// `LAPIC_APRI`: Arbitration prio R.
-pub const LAPIC_APRI: i32 = 0x090;
+pub const LAPIC_APRI: Word = Reg::new(0x090);
 /// `LAPIC_PPRI`: Processor prio. R.
-pub const LAPIC_PPRI: i32 = 0x0a0;
+pub const LAPIC_PPRI: Word = Reg::new(0x0a0);
 /// `LAPIC_EOI`: End Int. W.
-pub const LAPIC_EOI: i32 = 0x0b0;
+pub const LAPIC_EOI: Word = Reg::new(0x0b0);
 /// `LAPIC_RRR`: Remote read R.
-pub const LAPIC_RRR: i32 = 0x0c0;
+pub const LAPIC_RRR: Word = Reg::new(0x0c0);
 
 /// `LAPIC_SVR`: Spurious intvec RW.
-pub const LAPIC_SVR: i32 = 0x0f0;
+pub const LAPIC_SVR: Word = Reg::new(0x0f0);
 /// `LAPIC_SVR_VECTOR_MASK`.
 pub const LAPIC_SVR_VECTOR_MASK: u32 = 0x0000_00ff;
 /// `LAPIC_SVR_ENABLE`.
@@ -99,10 +116,10 @@ pub const LAPIC_SVR_FOCUS: u32 = 0x0000_0200;
 pub const LAPIC_SVR_FDIS: u32 = 0x0000_0200;
 
 /// `LAPIC_LVT_CMCI`: Corrected machine chk LVT.
-pub const LAPIC_LVT_CMCI: i32 = 0x2f0;
+pub const LAPIC_LVT_CMCI: Word = Reg::new(0x2f0);
 
 /// `LAPIC_ICRLO`: interrupt command, low half (RW).
-pub const LAPIC_ICRLO: i32 = 0x300;
+pub const LAPIC_ICRLO: Word = Reg::new(0x300);
 /// `LAPIC_DLMODE_MASK`: the delivery mode of an ICR or LVT entry.
 pub const LAPIC_DLMODE_MASK: u32 = 0x0000_0700;
 /// `LAPIC_DLMODE_FIXED`.
@@ -141,10 +158,10 @@ pub const LAPIC_DEST_ALLINCL: u32 = 0x0008_0000;
 pub const LAPIC_DEST_ALLEXCL: u32 = 0x000c_0000;
 
 /// `LAPIC_ICRHI`: interrupt command, high half (RW): the destination.
-pub const LAPIC_ICRHI: i32 = 0x310;
+pub const LAPIC_ICRHI: Word = Reg::new(0x310);
 
 /// `LAPIC_LVTT`: Loc.vec.(timer) RW.
-pub const LAPIC_LVTT: i32 = 0x320;
+pub const LAPIC_LVTT: Word = Reg::new(0x320);
 /// `LAPIC_LVTT_VEC_MASK`.
 pub const LAPIC_LVTT_VEC_MASK: u32 = 0x0000_00ff;
 /// `LAPIC_LVTT_DS`.
@@ -161,11 +178,11 @@ pub const LAPIC_LVTT_TM_PERIODIC: u32 = 0x0002_0000;
 pub const LAPIC_LVTT_TM_TSCDL: u32 = 0x0004_0000;
 
 /// `LAPIC_LVT_THERM`: Thermal sensor LVT.
-pub const LAPIC_LVT_THERM: i32 = 0x330;
+pub const LAPIC_LVT_THERM: Word = Reg::new(0x330);
 /// `LAPIC_PCINT`: the performance counter LVT.
-pub const LAPIC_PCINT: i32 = 0x340;
+pub const LAPIC_PCINT: Word = Reg::new(0x340);
 /// `LAPIC_LVINT0`: Loc.vec (LINT0) RW.
-pub const LAPIC_LVINT0: i32 = 0x350;
+pub const LAPIC_LVINT0: Word = Reg::new(0x350);
 /// `LAPIC_LVT_PERIODIC`.
 pub const LAPIC_LVT_PERIODIC: u32 = 0x0002_0000;
 /// `LAPIC_LVT_MASKED`.
@@ -179,15 +196,15 @@ pub const LAPIC_INP_POL: u32 = 0x0000_2000;
 /// `LAPIC_PEND_SEND`.
 pub const LAPIC_PEND_SEND: u32 = 0x0000_1000;
 /// `LAPIC_LVINT1`: Loc.vec (LINT1) RW.
-pub const LAPIC_LVINT1: i32 = 0x360;
+pub const LAPIC_LVINT1: Word = Reg::new(0x360);
 /// `LAPIC_LVERR`: Loc.vec (ERROR) RW.
-pub const LAPIC_LVERR: i32 = 0x370;
+pub const LAPIC_LVERR: Word = Reg::new(0x370);
 /// `LAPIC_ICR_TIMER`: Initial count RW.
-pub const LAPIC_ICR_TIMER: i32 = 0x380;
+pub const LAPIC_ICR_TIMER: Word = Reg::new(0x380);
 /// `LAPIC_CCR_TIMER`: Current count RO.
-pub const LAPIC_CCR_TIMER: i32 = 0x390;
+pub const LAPIC_CCR_TIMER: Word = Reg::new(0x390);
 /// `LAPIC_DCR_TIMER`: Divisor config register.
-pub const LAPIC_DCR_TIMER: i32 = 0x3e0;
+pub const LAPIC_DCR_TIMER: Word = Reg::new(0x3e0);
 /// `LAPIC_DCRT_DIV1`.
 pub const LAPIC_DCRT_DIV1: u32 = 0x0b;
 /// `LAPIC_DCRT_DIV2`.
@@ -226,26 +243,26 @@ pub const X2APIC_ID_MASK: u32 = 0xff;
 mod tests {
     use super::*;
 
-    /// The C header's values, read from `$OPENBSD_SRC` (`just test-ref`).
+    /// The C header's values, read from `$OPENBSD_SRC`.
     #[test]
-    #[ignore]
+    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn matches_reference() {
         let want = [
-            ("LAPIC_ID", i64::from(LAPIC_ID)),
-            ("LAPIC_SVR", i64::from(LAPIC_SVR)),
+            ("LAPIC_ID", LAPIC_ID.offset() as i64),
+            ("LAPIC_SVR", LAPIC_SVR.offset() as i64),
             ("LAPIC_SVR_ENABLE", i64::from(LAPIC_SVR_ENABLE)),
             ("LAPIC_DLMODE_EXTINT", i64::from(LAPIC_DLMODE_EXTINT)),
             ("LAPIC_DLMODE_NMI", i64::from(LAPIC_DLMODE_NMI)),
-            ("LAPIC_LVTT", i64::from(LAPIC_LVTT)),
-            ("LAPIC_LVINT0", i64::from(LAPIC_LVINT0)),
-            ("LAPIC_LVINT1", i64::from(LAPIC_LVINT1)),
+            ("LAPIC_LVTT", LAPIC_LVTT.offset() as i64),
+            ("LAPIC_LVINT0", LAPIC_LVINT0.offset() as i64),
+            ("LAPIC_LVINT1", LAPIC_LVINT1.offset() as i64),
             ("LAPIC_LVT_MASKED", i64::from(LAPIC_LVT_MASKED)),
-            ("LAPIC_CCR_TIMER", i64::from(LAPIC_CCR_TIMER)),
-            ("LAPIC_DCR_TIMER", i64::from(LAPIC_DCR_TIMER)),
+            ("LAPIC_CCR_TIMER", LAPIC_CCR_TIMER.offset() as i64),
+            ("LAPIC_DCR_TIMER", LAPIC_DCR_TIMER.offset() as i64),
             ("LAPIC_BASE", LAPIC_BASE as i64),
             ("MSR_X2APIC_BASE", i64::from(MSR_X2APIC_BASE)),
-            ("LAPIC_ICRLO", i64::from(LAPIC_ICRLO)),
-            ("LAPIC_ICRHI", i64::from(LAPIC_ICRHI)),
+            ("LAPIC_ICRLO", LAPIC_ICRLO.offset() as i64),
+            ("LAPIC_ICRHI", LAPIC_ICRHI.offset() as i64),
             ("LAPIC_DLSTAT_BUSY", i64::from(LAPIC_DLSTAT_BUSY)),
             ("LAPIC_DEST_MASK", i64::from(LAPIC_DEST_MASK)),
             ("LAPIC_DEST_ALLEXCL", i64::from(LAPIC_DEST_ALLEXCL)),

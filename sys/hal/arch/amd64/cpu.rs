@@ -120,7 +120,7 @@ pub(crate) fn set_current(c: &'static CpuCore) {
     }
     c.set_this();
     super::gdt::name_core(c);
-    cpufunc::set_gsbase(c);
+    super::msr::set_gsbase(c);
     INSTALLED_CORE.store(c.word(), Ordering::Release);
     INSTALLED.store(true, Ordering::Release);
     super::switch::set_boot_pcb();

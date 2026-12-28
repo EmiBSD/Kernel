@@ -36,6 +36,8 @@ pub(crate) mod gdt;
 // The general registers by name, which the ABI's system call convention reads (decision 53).
 pub mod gpr;
 pub mod include;
+// The model specific registers, a function for each thing done with one.
+pub mod msr;
 pub(crate) mod pio;
 pub mod pmap;
 // A thread's user-visible registers, `hal::cpu::thread::read_regs`'s: N10.4.12's.

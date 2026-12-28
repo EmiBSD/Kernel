@@ -74,13 +74,6 @@ lz = ["sys/arch/amd64/amd64/i8259.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/identcpu.rs"
-lz = ["sys/arch/amd64/amd64/identcpu.rs"]
-status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
-notes = "BSD-4 (Wasabi, accepted at M2). TSC part: cpu_model, cpuspeed, cpu_amd64speed (installed as cpu_cpuspeed), cpu_freq_ctr, cpu_freq, identifycpu's CPUID reads (0x80000000, 0x80000001, signature and features, brand string with the space compaction, family/model), CPUF_CONST_TSC/CPUF_INVAR_TSC and tsc_identify, the frequency, the cpu0 line (model, MHz, fam-model-step, patch level), leaf 7 ebx, tsc_timecounter_init. Deviation: under feature qemu CONST_TSC and INVAR_TSC are set whenever cpuid(1) has CPUID_TSC (QEMU's TCG never exposes invtsc; the user's decision of 2026-10-04). Reported unported: pcpuid/pbitdiff/print_perf_cpuid, leaf 7 ecx/edx and sub-leaf 2, leaves 6/0xd/0x80000008/0x8000001f, replacemeltdown, x86_print_cacheinfo, setperf_setup, has_rdrand/has_rdseed, replacesmap, the sensors, via_nano_setup, cpu_topology, mask_width, cpu_check_vmm_cap; pvbus_identify (NPVBUS) not configured; hw.model still reported by kern_sysctl; M11a: with MULTIPROCESSOR each application processor identifies itself from cpu_hatch (the AP branch: cpuid(1) re-read, cpu_feature/cpu_ecxfeature intersected; its cpuN line); the MULTIPROCESSOR prevcpu_* state of the feature printing goes with pcpuid, reported; M16e: cpuid 6 %eax into ci_feature_tpmflags (and TPM_ARAT for AMD family >= 0x12); %ecx only feeds the unported feature printing; M16d: has_rdrand/has_rdseed (HAS_RDRAND, HAS_RDSEED) set on the primary CPU"
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/intr.rs"
 lz = ["sys/arch/amd64/amd64/intr.rs"]
 status = "inherited"
@@ -1227,12 +1220,6 @@ lz = ["sys/arch/amd64/include/i82093var.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/i82489reg.rs"
-lz = ["sys/arch/amd64/include/i82489reg.rs"]
-status = "inherited"
-notes = "M4: the registers and bits lapic.c's boot path uses (ID, version, TPR, EOI, SVR, LVTs, timer, delivery modes, LAPIC_BASE, MSR_X2APIC_BASE); the ICR fields, ESR, LDR/DFR, ISR/TMR/IRR and the x2APIC MSR map are M5; M11a: LAPIC_ICRLO and LAPIC_ICRHI for the IPIs (reference test with the ICR fields); ESR, LDR/DFR, ISR/TMR/IRR and the rest of the x2APIC MSR map come with their users; M14: MSR_X2APIC_ID, X2APIC_ID_MASK (mptramp.S)"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/i82489var.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/i82489var.rs"]
@@ -1382,7 +1369,14 @@ rust = "sys/hal/arch/amd64/cpufunc.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "redesigned"
-notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs)"
+notes = "N10.4.1: the interrupt flag, hlt and the %gs base; the other instructions stay in the frozen file until a step uses them; N10.4.3: the control registers, tables and debug registers that ddb and the tables read (Sysregs); N10.4.5: cpuid, rdseed and rdrand (random), tlbflushg"
+
+[[module]]
+rust = "sys/hal/arch/amd64/msr.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/include/cpufunc.rs", "sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/identcpu.rs"]
+status = "redesigned"
+notes = "N10.4.5: rdmsr and wrmsr private over a list of registers and of typed writes; what leaves is a door by its purpose (the syscall and debug registers of cpu_init_msrs, the patch level, the APIC's base, the errata of cpu_fix_msrs, the cycle counters of cpu_freq)"
 
 [[module]]
 rust = "sys/hal/arch/amd64/fault.rs"
@@ -1685,10 +1679,19 @@ lz = ["sys/arch/amd64/include/smbiosvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/specialreg.rs"
+rust = "sys/hal/arch/amd64/include/specialreg.rs"
+crate = "hal"
 lz = ["sys/arch/amd64/include/specialreg.rs"]
-status = "inherited"
-notes = "CR0/CR3 bits, MSR_EFER with its flags, the syscall and segment-base MSRs (MSR_STAR/LSTAR/CSTAR/SFMASK/FSBASE/GSBASE/KERNELGSBASE), MSR_APICBASE and its APICBASE_* bits; the CPUID feature words, the other MSRs and the MTRR/PAT definitions come with CPU identification (M4-b2); M8: CR4_PSE/PAE/PGE/OSFXSR/OSXMMEXCPT/UMIP/PCIDE/OSXSAVE/SMEP/SMAP/PKE and CR4_DEFAULT (reference test); TSC: CPUID_TSC, CPUIDECX_HV, SEFF0EBX_TSC_ADJUST, CPUID_NXE, CPUID_RDTSCP, CPUIDEDX_ITSC, CPUIDEAX_VERID, CPUIDEDX_NUM_FC, MSR_TSC_ADJUST, MSR_BIOS_SIGN, the MSR_PERF_FIXED_CTR*/MSR_PERF_GLOBAL_* bits cpu_freq_ctr uses, MSR_PATCH_LEVEL, MSR_HWCR/HWCR_TSCFREQSEL, MSR_PSTATEDEF/PSTATEDEF_EN; CPUID/CPUID_LEAF are the functions cpuid/cpuid_leaf over __cpuid_count; M11a: CR0_NE, CR0_WP, CR0_DEFAULT (an application processor's CR0, as mptramp.S loads it); M14: CPUID_APIC (mp_cpu_start), MSR_SEV_GHCB (locore0.S's #VC termination); M16e: CPUIDECX_MWAIT, TPM_SENSOR, TPM_ARAT, TPM_PTS; M16d: CPUIDECX_RDRAND, SEFF0EBX_RDSEED"
+status = "redesigned"
+notes = "N10.4.5: the control registers' bits and the model specific registers' numbers and bits, hal's alone; the CPUID words are the kernel's (sys/kernel/dev/amd64/specialreg.rs)"
+[[module.fn]]
+lz = "sys/arch/amd64/include/specialreg.rs::cpuid"
+native = ["sys/hal/arch/amd64/cpufunc.rs::cpuid"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/include/specialreg.rs::cpuid_leaf"
+native = ["sys/hal/arch/amd64/cpufunc.rs::cpuid"]
+kind = "merged"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/tcb.rs"
@@ -5479,7 +5482,7 @@ rust = "sys/kernel/dev/acpi/acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpi.rs", "sys/arch/arm64/arm64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N10.2: acpi_map, acpi_unmap, acpi_bus_space_map and acpi_bus_space_unmap (memory space) are here, one for every machine, from sys/kernel/dev/arm64/acpi_machdep.rs. N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it. N7.11b part G: the table copies are M_DEVBUF MArrays kept with MArray::leak (acpi.c:1451's malloc(M_DEVBUF, M_NOWAIT), LZ's Vec of M_TEMP), the header and the RSDP read from their mappings on the stack and the checks made on the table's mapping before the copy (acpi_read, mapped_read, table_check), the id numbered once the entry exists (next_tblid); sc_tables, sc_wakedevs, acpi_pcidevs and acpi_pcirootdevs are hal Lists of leaked M_DEVBUF records (the C's SIMPLEQs and TAILQs; q_enabled an atomic), their unlocked walks stepping with next. N7.14c: AcpiTask::Node(f, node, arg), a driver's own handler (acpige(4)'s acpige_event_task) with its device's namespace node and the C's int, run by acpi_runtask's eighth arm; the item stays the C's 32 bytes"
+notes = "N10.2: acpi_map, acpi_unmap, acpi_bus_space_map and acpi_bus_space_unmap (memory space) are here, one for every machine, from sys/kernel/dev/arm64/acpi_machdep.rs. N7.11a part B: the seed the AML interpreter calls (acpi(4)'s lock, ACPI_LCK and its write witness AmlLock; acpi_gasio over the kernel's device mappings and the PCI chipset). N7.11a part C: the rest of acpi.c: acpi_attach_common over a leaked AcpiSoftc published in ACPI_SOFTC (part B's statics are its members), the tables copied once out of acpi_map's window (acpi_maptable, acpi_loadtables, abi_pod! layouts), the fixed registers (acpi_map_pmregs, acpi_read_pmreg/acpi_write_pmreg: arm64 maps none, the hardware-reduced emulation through acpi_gasio), the GPEs, the sleep states, acpi_powerdown, acpi_reset, the children's attach glue (_HID, _CRS into AcpiAttachArgs, the PCI lists, GPIO events) and the acpi thread; the task queue (the user's F2, 2026-12-19: acpiwqpl back in vmstat -m) is the C's pool of AcpiTaskq items owned by ACPI_TASKQ (an OwnedSlist, the C's SIMPLEQ, in a Mutexed at IPL_BIO), the work a closed AcpiTask run by acpi_runtask, the thread's wait on sleep_setup before the flag; pci_lookup_segment stays a visible gap for part D. Nothing attaches the kernel's acpi0 before part D flips the machine; bsd's acpi.rs still runs it. N7.11b part G: the table copies are M_DEVBUF MArrays kept with MArray::leak (acpi.c:1451's malloc(M_DEVBUF, M_NOWAIT), LZ's Vec of M_TEMP), the header and the RSDP read from their mappings on the stack and the checks made on the table's mapping before the copy (acpi_read, mapped_read, table_check), the id numbered once the entry exists (next_tblid); sc_tables, sc_wakedevs, acpi_pcidevs and acpi_pcirootdevs are hal Lists of leaked M_DEVBUF records (the C's SIMPLEQs and TAILQs; q_enabled an atomic), their unlocked walks stepping with next. N7.14c: AcpiTask::Node(f, node, arg), a driver's own handler (acpige(4)'s acpige_event_task) with its device's namespace node and the C's int, run by acpi_runtask's eighth arm; the item stays the C's 32 bytes. N10.4.5: the fixed registers and GAS_SYSTEM_IOSPACE by the machine's ports (AcpiPorts, no value on arm64), a mapping asked of the machine first (acpi_pa_ok)"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpi.rs::TableCopy"
@@ -5568,6 +5571,13 @@ lz = ["sys/dev/acpi/acpimadt.rs"]
 status = "inherited"
 
 [[module]]
+rust = "sys/kernel/dev/acpi/acpimadt.rs"
+crate = "kernel"
+lz = ["sys/dev/acpi/acpimadt.rs"]
+status = "redesigned"
+notes = "N10.4.5: acpimadt(4): the table checked once and walked as typed entries (host tests), \\_PIC(1), the local APIC, cpu0 attached at mainbus; the I/O APICs and the interrupts' maps are N10.4.7's and the other processors N10.4.15's: the frozen file keeps them"
+
+[[module]]
 rust = "sys/kernel/dev/acpi/acpimcfg.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpimcfg.rs"]
@@ -5611,7 +5621,7 @@ rust = "sys/kernel/dev/acpi/acpivar.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/acpivar.rs"]
 status = "redesigned"
-notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records; the task queue's item AcpiTaskq (an acpiwqpl BoxPool item whose SlistLink owns the next task, the work an acpi.rs AcpiTask, padded to the C's 32 bytes so vmstat -m's row is OpenBSD's; the user's F2)"
+notes = "N7.11a part B: the constants and types of acpivar.h the interpreter names (ACPIREG_*, the I/O directions, the global lock bits, AcpiQ, the device list). N7.11a part C: the softc (AcpiSoftc, its members inside the interpreter's lock or atomics, set once by the attach), the attach arguments (AcpiAttachArgs, AcpiId, AcpiSpace and AcpiAttachArgs::map), the Acpi bus, the GPE blocks and handlers (GpeBlock, GpeHandler, GpeArg), the wakeup and sleep records; the task queue's item AcpiTaskq (an acpiwqpl BoxPool item whose SlistLink owns the next task, the work an acpi.rs AcpiTask, padded to the C's 32 bytes so vmstat -m's row is OpenBSD's; the user's F2). N10.4.5: struct acpi_reg_map's ioh, the machine's AcpiPorts"
 
 [[module.fn]]
 lz = "sys/dev/acpi/acpivar.rs::AcpiMemMap"
@@ -6130,11 +6140,6 @@ lz = ["sys/dev/ic/i8237reg.rs"]
 status = "inherited"
 license = "none"
 notes = "M16a: the whole header: the DMA37MD_* mode and DMA37SM_* mask bits (u8); a test-ref of every define"
-
-[[module]]
-rust = "sys/frozen/dev/ic/i8253reg.rs"
-lz = ["sys/dev/ic/i8253reg.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/dev/ic/lancereg.rs"
@@ -41147,7 +41152,7 @@ kind = "split"
 [[extra]]
 rust = "sys/kernel/dev/pio.rs"
 crate = "kernel"
-reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; N10.4.1: the C's extent of the ports (ioport_ex, amd64/bus_space.c) beside it: a range is one mapping's until pio::unmap"
+reason = "N10.3.2: the kernel's one holder of hal's PortSpace: port_space_take (the boot of a machine with ports) and map, bus_space_map of X86_BUS_SPACE_IO for pci_mapreg_map_regs; compiled for amd64 and the host tests; N10.4.1: the C's extent of the ports (ioport_ex, amd64/bus_space.c) beside it: a range is one mapping's until pio::unmap; N10.4.5: iomem_ex beside it, with the machine's memory (cpu_init_extents), and the i8254's ports for clock.rs; PortRange, a range accessed by a width known when it runs, for acpi(4)'s sc_iot"
 
 [[extra]]
 rust = "sys/kernel/testutil.rs"
@@ -51426,6 +51431,12 @@ status = "redesigned"
 notes = "N7.7c part A: mpireg.h in the kernel (bsd's copy deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
 
 [[module]]
+rust = "sys/kernel/dev/ic/i8253reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/i8253reg.rs"]
+status = "inherited"
+
+[[module]]
 rust = "sys/kernel/dev/ic/mpi.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/mpi.rs", "sys/dev/ic/mpivar.rs"]
@@ -52636,7 +52647,7 @@ rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"
@@ -52889,11 +52900,18 @@ status = "redesigned"
 notes = "N10.4.4: bios.c's readers of the firmware's SMBIOS tables, with smbiosvar.h's numbers, over a copied slice: the entry point (EntryPoint), the walk by type (Smbios::structures, an iterator where the C has a cookie), the strings (Structure::string, fixstring), what smbios_info keeps (SmbiosInfo), the UUID's text, the Soekris signature; compiled for amd64 and the host, with host tests of cut and hostile tables; the driver is sys/kernel/dev/amd64/bios.rs"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/acpi_firmware.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
+status = "redesigned"
+notes = "N10.4.5: what acpi_machdep.c does with the firmware's memory and ports, compiled for the host tests: acpi_probe and acpi_scan over a reader that answers a copy, the global lock's two changes over the FACS's mapping (Mmio::compare_exchange_at)"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/acpi_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/acpi_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names acpi(4) needs of its machine, visible gaps until N10.4.5; the frozen file keeps the rest"
+notes = "N10.4.1: the names acpi(4) needs of its machine; N10.4.5: acpi0 at bios0, the memory that may be mapped for the firmware (acpi_pa_ok), the reset function; the interrupts are N10.4.7's; the search and the global lock are acpi_firmware.rs's; sc_iot is AcpiPorts, a PortRange of sys/kernel/dev/pio.rs; the frozen file keeps the interrupts"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/acpipci.rs"
@@ -52907,14 +52925,21 @@ rust = "sys/kernel/dev/amd64/autoconf.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/autoconf.rs"]
 status = "redesigned"
-notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it"
+notes = "N10.4.4: cpu_configure in the C's order, what a later step owns a visible gap; diskconf is N10.4.10's, and the frozen file keeps it; N10.4.5: rdrand started where cpu_configure ends"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/bios.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/bios.rs"]
 status = "redesigned"
-notes = "N10.4.4: bios(4) at mainbus0: the SMBIOS entry point from boot(8)'s EFI record or the BIOS's memory, the table copied to the kernel's memory, what it says printed and kept for hw.vendor and the others, the Soekris comBIOS; its children (acpi0 N10.4.5; efi0 and mpbios0 not ported) are visible gaps; the readers are sys/kernel/dev/smbios.rs"
+notes = "N10.4.4: bios(4) at mainbus0: the SMBIOS entry point from boot(8)'s EFI record or the BIOS's memory, the table copied to the kernel's memory, what it says printed and kept for hw.vendor and the others, the Soekris comBIOS; its children (acpi0 N10.4.5; efi0 and mpbios0 not ported) are visible gaps; the readers are sys/kernel/dev/smbios.rs; N10.4.5: bios0 as a bus, acpi0 its child"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/clock.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/isa/clock.rs", "sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.5: timer 0 of the i8254 (gettick, i8254_startclock, startclocks, i8254_delay) as one value under timer_mutex, delay_init's ranking, the machine's ClockHardware; the clock interrupts are N10.4.7's, the timecounter and the RTC N10.4.8's: the frozen file keeps them"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/conf.rs"
@@ -52983,7 +53008,72 @@ rust = "sys/kernel/dev/amd64/cpu.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/cpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs"]
 status = "redesigned"
-notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest"
+notes = "N10.4.1: the names the scheduler and cpu(4) need of their machine: the boot CPU's record; visible gaps by step; the frozen file keeps the rest; N10.4.5: cpu(4) at mainbus for the boot processor: cpu_attach, identifycpu's line and record, cpu_fix_msrs, cpu_init's part that is no protection, rdrand into the pool, CPU_IS_RUNNING, ci_smt_id, ci_cputype"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/i82489reg.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/include/i82489reg.rs"]
+status = "redesigned"
+notes = "N10.4.5: the local APIC's registers as typed offsets of its page (Reg<LocalApic, u32>), with their bits; ESR, LDR, DFR, the ISR, TMR and IRR arrays come with their users"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/identcpu.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/identcpu.rs", "sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/cpu.rs", "sys/arch/amd64/amd64/cpu.rs"]
+status = "redesigned"
+license = "BSD-4"
+notes = "N10.4.5: identifycpu whole over a Processor (cpuid, the doors to the registers, the counters), so that it runs on the host against a recorded CPU: the vendor, the features' lines, the brand, the frequency, the topology; print_perf_cpuid and the feature words that LZ reported are written from the C"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::CPU_MODEL"
+native = ["Identity", "sys/kernel/base/sysctl.rs::set_cpu_model"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::AMD64_HAS_XCRYPT"
+native = []
+kind = "dropped"
+reason = "a word that nothing sets while via_nano_setup is not ported; machdep.xcrypt comes back with cpu_sysctl, which the frozen machdep.rs keeps"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::CPUSPEED"
+native = ["Identity::mhz"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::HAS_RDRAND"
+native = ["sys/kernel/dev/amd64/cpu.rs::random_instructions"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::HAS_RDSEED"
+native = ["sys/kernel/dev/amd64/cpu.rs::random_instructions"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::cpu_amd64speed"
+native = ["sys/kernel/dev/amd64/cpu.rs::cpu_amd64speed"]
+kind = "moved"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::cpu_freq_ctr"
+native = ["sys/kernel/dev/amd64/cpu.rs::Running::cycles", "counts_cycles", "sys/hal/arch/amd64/msr.rs::CycleCounter"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::cpu_freq"
+native = ["sys/kernel/dev/amd64/cpu.rs::Running::cycles"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/identcpu.rs::compact_spaces"
+native = ["brand"]
+kind = "merged"
+
+[[extra]]
+rust = "sys/kernel/dev/amd64/cacheinfo.rs"
+crate = "kernel"
+reason = "cacheinfo.c, which LZ never ported, written here from the C"
+upstream = ["sys/arch/amd64/amd64/cacheinfo.c"]
+
+[[module]]
+rust = "sys/kernel/dev/amd64/specialreg.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/include/specialreg.rs"]
+status = "redesigned"
+notes = "N10.4.5: the CPUID words' bits and their names for printing (the b format's strings), whole; the MSRs are hal's (sys/hal/arch/amd64/include/specialreg.rs)"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/intr.rs"
@@ -52995,14 +53085,21 @@ notes = "N10.4.1: an interrupt's handle and intr_barrier's target, a visible gap
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0"
+
+[[module]]
+rust = "sys/kernel/dev/amd64/lapic.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/lapic.rs"]
+status = "redesigned"
+notes = "N10.4.5: the boot processor's local APIC mapped, enabled, its number, its timer calibrated against the i8254 or delay(9); the vectors, the clock interrupts, lapic_set_lvt and the x2APIC are N10.4.7's, the IPIs N10.4.15's: the frozen file keeps them"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the MP configuration (N10.4.5, N10.4.7) and the other children; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"

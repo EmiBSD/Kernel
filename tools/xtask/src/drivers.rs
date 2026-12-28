@@ -136,7 +136,23 @@ const HAL_ALLOWED: [&str; 23] = [
 /// the root implement `hal`'s hardware traits and cannot be written without them (the user's
 /// F1 of 2026-12-19, N7.14b). A closed table keyed by path: no other file gains a name, and
 /// N10 adds amd64's rows (its `lapic`, `ioapic`, cpu and mainbus) beside these.
-const MACHINE_ALLOWED: [(&str, &[&str]); 7] = [
+const MACHINE_ALLOWED: [(&str, &[&str]); 8] = [
+    (
+        "sys/kernel/dev/amd64/cpu.rs",
+        &[
+            "cpu::CpuCore",
+            "cpu::MAXCPUS",
+            "cpu::Rng",
+            "cpu::attach",
+            "cpu::cores",
+            "cpu::cpuid",
+            "cpu::curcpu",
+            "cpu::msr",
+            "cpu::random",
+            "cpu::rdtsc",
+            "cpu::tlbflushg",
+        ],
+    ),
     ("sys/kernel/dev/arm64/agintc.rs", &["cpu"]),
     ("sys/kernel/dev/arm64/ampintc.rs", &["cpu"]),
     ("sys/kernel/dev/arm64/cpu.rs", &["cpu"]),

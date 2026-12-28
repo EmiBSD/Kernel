@@ -391,6 +391,15 @@ impl KernelLayout {
             || pa < self.avail_start
     }
 
+    /// [`KernelLayout::pa_used`]'s answer to who reads what the firmware left, acpi(4) and bios(4):
+    /// page 0 too, the BIOS's vectors and its data area, may be read. Nothing of the kernel's is
+    /// there: what the start keeps under `avail_start` is from page 16 on ([`AVAIL_START`]), the
+    /// first page tables are after the image, `uvm` is given no page under [`AVAIL_START`], and of
+    /// what the loader left the kernel has copies of its own.
+    pub fn firmware_pa_used(&self, pa: u64, managed: bool) -> bool {
+        self.pa_used(pa, managed) && (managed || pa >= PAGE)
+    }
+
     /// `mmrw`'s check of `/dev/kmem`: whether the `len` bytes at `va` may be read, or written when
     /// `write`: those of the image, but for a write to its text; those that the kernel's map gives
     /// (`kernacc`, `uvm_kernacc`'s answer); and those of the direct map.
@@ -410,11 +419,22 @@ impl KernelLayout {
 
 /// `amd64_pa_used(addr)`: whether the page at `pa` is used by the kernel or the system.
 pub fn amd64_pa_used(pa: Paddr) -> bool {
+    used_by(pa, KernelLayout::pa_used)
+}
+
+/// [`KernelLayout::firmware_pa_used`] of the machine's page at `pa`. What a program may map of
+/// `/dev/mem` is [`amd64_pa_used`]'s.
+pub fn firmware_pa_used(pa: Paddr) -> bool {
+    used_by(pa, KernelLayout::firmware_pa_used)
+}
+
+/// What `rule` says of the machine's page at `pa`; before its layout is known, that it is used.
+fn used_by(pa: Paddr, rule: fn(&KernelLayout, u64, bool) -> bool) -> bool {
     // Kernel manages these
     let managed = PHYS_TO_VM_PAGE(pa).is_some_and(|pg| pg.flags() & PG_DEV == 0);
     KERNEL_LAYOUT
         .get()
-        .is_none_or(|l| l.pa_used(pa.as_usize() as u64, managed))
+        .is_none_or(|l| rule(l, pa.as_usize() as u64, managed))
 }
 
 /// Why bytes that the firmware speaks of are not to be mapped ([`firmware_range`]).
@@ -427,7 +447,7 @@ pub enum NotFirmware {
 }
 
 /// Whether the `len` bytes at the physical address `pa`, which the firmware gave, may be mapped to
-/// be read: every page of them is asked of `used` (`amd64_pa_used`). No byte is always allowed.
+/// be read: every page of them is asked of `used` ([`firmware_pa_used`]). No byte is always allowed.
 pub fn firmware_range(
     pa: u64,
     len: usize,
@@ -844,10 +864,25 @@ mod tests {
             (u64::MAX, false, false),
         ] {
             assert_eq!(LAYOUT.pa_used(pa, managed), used, "{pa:#x}, {managed}");
+            // The firmware's readers have the same answer, but for page 0.
+            let theirs = used && (managed || pa >= PAGE);
+            let is = LAYOUT.firmware_pa_used(pa, managed);
+            assert_eq!(is, theirs, "{pa:#x}, {managed}");
+        }
+        for (pa, managed, used) in [
+            (0x40e, false, false),
+            (PAGE - 1, false, false),
+            (PAGE, false, true), // the next page is refused as before
+            (16 * PAGE, false, true),
+            (0, true, true),
+        ] {
+            assert_eq!(LAYOUT.firmware_pa_used(pa, managed), used, "{pa:#x}");
+            assert!(LAYOUT.pa_used(pa, managed), "a program is given none");
         }
         // The machine's, of whoever asks before it is known.
         assert!(KERNEL_LAYOUT.get().is_none());
         assert!(amd64_pa_used(Paddr::new(0xfee0_0000)));
+        assert!(firmware_pa_used(Paddr::new(0)));
     }
 
     #[test]

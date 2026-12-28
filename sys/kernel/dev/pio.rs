@@ -32,10 +32,13 @@
 //! ## Deviations
 //! - A range of no port is refused (`EINVAL`): the C's extent would be asked for a region that
 //!   ends before it starts.
-//! - `iomem_ex`, the extent of what is mapped of the memory, arrives with the mappings, N10.4.5.
+//! - `iomem_ex`, the extent of the physical addresses, is here beside the ports', as in the C, and has
+//!   the machine's memory ([`cpu_init_extents`]). A device's mapping, `km::map_device`, does not take
+//!   its range of it yet: the bus that gives the ranges, PCI, is N10.4.9's.
 
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
-use hal::dev::mmio::RegBlock;
+use hal::dev::mmio::{RegBlock, Untyped};
 use hal::dev::pio::{PORT_SPACE_SIZE, PortIo, PortSpace};
 
 use hal::sync::once::OnceStatic;
@@ -54,17 +57,23 @@ struct Ports {
     space: PortSpace,
     /// `ioport_ex`: the ranges that are mapped.
     ex: &'static Extent,
+    /// `iomem_ex`: the physical addresses that are something's.
+    iomem: &'static Extent,
 }
 
 /// The machine's ports, once the boot took them.
 static PORTS: OnceStatic<Ports> = OnceStatic::new();
 /// `ioport_ex_storage[]`: the descriptors of 16 ranges.
 static IOPORT_EX_STORAGE: ExtentFixed<16> = ExtentFixed::new();
+/// `iomem_ex_storage[]`: the same, of the physical addresses.
+static IOMEM_EX_STORAGE: ExtentFixed<16> = ExtentFixed::new();
+/// The last address that `iomem_ex` has.
+const IOMEM_END: u64 = 0xffff_ffff_ffff;
 /// `ioport_malloc_safe`: whether the extent may take memory for its descriptors.
 static IOPORT_MALLOC_SAFE: AtomicBool = AtomicBool::new(false);
 
 /// Takes `hal`'s one [`PortSpace`] for this module: the boot of a machine with ports calls it
-/// before anything maps one (the ports' half of `x86_bus_space_init`), the host tests' doubles in
+/// before anything maps one (`x86_bus_space_init`), the host tests' doubles in
 /// `testutil::install`; another call keeps what is held. `panic(9)` when the space is gone and was
 /// not stored here.
 pub fn port_space_take() {
@@ -73,16 +82,14 @@ pub fn port_space_take() {
     }
     match PortSpace::take() {
         Some(space) => {
-            let Some(ex) = IOPORT_EX_STORAGE.create(
-                b"ioport",
-                0,
-                PORT_SPACE_SIZE as u64 - 1,
-                M_DEVBUF,
-                EX_NOCOALESCE | EX_NOWAIT,
-            ) else {
+            let flags = EX_NOCOALESCE | EX_NOWAIT;
+            let last = PORT_SPACE_SIZE as u64 - 1;
+            let ex = IOPORT_EX_STORAGE.create(b"ioport", 0, last, M_DEVBUF, flags);
+            let iomem = IOMEM_EX_STORAGE.create(b"iomem", 0, IOMEM_END, M_DEVBUF, flags);
+            let (Some(ex), Some(iomem)) = (ex, iomem) else {
                 kpanic(format_args!("port_space_take: no extent"));
             };
-            let _ = PORTS.set(Ports { space, ex });
+            let _ = PORTS.set(Ports { space, ex, iomem });
         }
         None => kpanic(format_args!(
             "port_space_take: the port space was taken by another"
@@ -104,12 +111,53 @@ fn ports() -> &'static Ports {
     ports
 }
 
+/// The PC's chips whose ports the machine's own code uses beside the drivers of the buses. Their
+/// ports are taken without a range of the extent, so that a driver may map the same ones later
+/// (pcppi(4), the timer's).
+#[derive(Clone, Copy, Debug)]
+pub enum Chip {
+    /// The i8254: `IO_TIMER1`.
+    Timer,
+}
+
+/// The ports of `chip`, without an entry in the extent. `panic(9)` when the boot did not take the
+/// port space, or when `R` is not the chip's.
+pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
+    let (base, size) = match chip {
+        Chip::Timer => (0x40, 4),
+    };
+    match ports().space.map(base, size) {
+        Ok(io) => io,
+        Err(e) => kpanic(format_args!("pio: {chip:?}: {e:?}")),
+    }
+}
+
 /// The flags of every request to the extent.
 fn ex_flags() -> i32 {
     if IOPORT_MALLOC_SAFE.load(Ordering::Relaxed) {
         EX_NOWAIT | EX_MALLOCOK
     } else {
         EX_NOWAIT
+    }
+}
+
+/// `cpu_init_extents()`: the memory, whose clusters are `clusters`, is no device's: its addresses are
+/// taken from `iomem_ex`. The boot calls it once.
+pub fn cpu_init_extents(clusters: impl Iterator<Item = Range<u64>>) {
+    for r in clusters {
+        let size = r.end.saturating_sub(r.start);
+        if ports()
+            .iomem
+            .alloc_region(r.start, size, EX_NOWAIT)
+            .is_err()
+        {
+            // XXX What should we do?
+            printf(format_args!(
+                "WARNING: CAN'T ALLOCATE RAM ({:x}-{:x}) FROM IOMEM EXTENT MAP!\n",
+                r.start,
+                r.end.wrapping_sub(1)
+            ));
+        }
     }
 }
 
@@ -129,6 +177,14 @@ pub fn map<R: RegBlock>(base: u64, size: usize) -> Result<PortIo<R>, Errno> {
     Ok(io)
 }
 
+/// `_bus_space_map(X86_BUS_SPACE_IO, base, size, 0, &h)`: the `size` ports from `base`, which may be
+/// another driver's, without an entry in the extent: for ACPI's interpreter, whose tables name the
+/// ports that they touch. `EINVAL` when they go past the last port. There is nothing to give back.
+pub fn lend<R: RegBlock>(base: u64, size: usize) -> Result<PortIo<R>, Errno> {
+    let base = u16::try_from(base).map_err(|_| Errno::EINVAL)?;
+    ports().space.map(base, size)
+}
+
 /// `bus_space_unmap(X86_BUS_SPACE_IO, h, size)`: the ports given back, all of the range.
 pub fn unmap<R: RegBlock>(io: PortIo<R>) {
     let ports = ports();
@@ -141,6 +197,51 @@ pub fn unmap<R: RegBlock>(io: PortIo<R>) {
     }
 }
 
+/// A range of ports whose registers no driver's layout names, accessed by a width that is known when
+/// it runs: what ACPI's tables name (`sc_iot` with the handle of a register).
+pub struct PortRange(PortIo<Untyped>);
+
+impl PortRange {
+    /// `bus_space_map(sc->sc_iot, base, size, 0, &ioh)`: the caller's from now on, as [`map`]'s.
+    pub fn map(base: u64, size: usize) -> Result<Self, Errno> {
+        map(base, size).map(Self)
+    }
+
+    /// `acpi_bus_space_map(sc->sc_iot, base, size, 0, &ioh)`: ports that may be another driver's, as
+    /// [`lend`]'s.
+    pub fn lend(base: u64, size: usize) -> Result<Self, Errno> {
+        lend(base, size).map(Self)
+    }
+
+    /// Whether `width` ports at `off` are in the range.
+    fn has(&self, off: usize, width: usize) -> bool {
+        off <= self.0.len() && self.0.len() - off >= width
+    }
+
+    /// `bus_space_read_{1,2,4}(sc->sc_iot, ioh, off)`; `None` for another width or past the range.
+    pub fn read(&self, off: usize, width: usize) -> Option<u32> {
+        match width {
+            _ if !self.has(off, width) => None,
+            1 => Some(self.0.read_at::<u8>(off).into()),
+            2 => Some(self.0.read_at::<u16>(off).into()),
+            4 => Some(self.0.read_at::<u32>(off)),
+            _ => None,
+        }
+    }
+
+    /// `bus_space_write_{1,2,4}(sc->sc_iot, ioh, off, v)`; `None` as [`PortRange::read`].
+    pub fn write(&self, off: usize, width: usize, v: u32) -> Option<()> {
+        match width {
+            _ if !self.has(off, width) => return None,
+            1 => self.0.write_at::<u8>(off, v as u8),
+            2 => self.0.write_at::<u16>(off, v as u16),
+            4 => self.0.write_at::<u32>(off, v),
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
 /// Host tests: every range that an earlier test mapped and did not give back is free again.
 /// Called with the tests' memory held (`testutil::memory`), which every test that maps a port
 /// holds.
@@ -148,6 +249,7 @@ pub fn unmap<R: RegBlock>(io: PortIo<R>) {
 pub fn pio_test_reset() {
     if let Some(ports) = PORTS.get() {
         ports.ex.test_clear();
+        ports.iomem.test_clear();
     }
 }
 /* </CODE> */
@@ -156,8 +258,7 @@ pub fn pio_test_reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hal::dev::mmio::Untyped;
-    use hal::dev::pio::{peek, port_test_reset};
+    use hal::dev::pio::{peek, poke, port_test_reset, written};
 
     /// No port written, no range mapped, and the lock that every test that maps one holds.
     fn fresh() -> std::sync::MutexGuard<'static, ()> {
@@ -196,6 +297,64 @@ mod tests {
         assert!(matches!(map::<Untyped>(0x1000, 8), Err(Errno::ENOMEM)));
         held.drain(..1).for_each(unmap);
         assert!(map::<Untyped>(0x1000, 8).is_ok());
+    }
+
+    #[test]
+    fn the_machine_s_memory_is_no_device_s() {
+        let _g = fresh();
+        let iomem = ports().iomem;
+        cpu_init_extents([0x2_3000..0xa_0000, 0x10_0000..0x1_0000_0000].into_iter());
+        for (start, size, free) in [
+            (0x2_2000, 0x1000, true),
+            (0x9_f000, 0x1000, false),
+            (0xb_8000, 0x1000, true),
+            (0xffff_f000, 0x2000, false),
+            (0x1_0000_0000, 0x1000, true),
+            (IOMEM_END - 0xfff, 0x1000, true),
+        ] {
+            let got = iomem.alloc_region(start, size, EX_NOWAIT);
+            assert_eq!(got.is_ok(), free, "{start:#x}");
+        }
+        // What is taken already is said, and stays.
+        cpu_init_extents(core::iter::once(0x2_3000..0x2_4000));
+        assert!(iomem.alloc_region(0x2_3000, 1, EX_NOWAIT).is_err());
+    }
+
+    #[test]
+    fn a_port_is_read_and_written_by_its_width() {
+        let _g = fresh();
+        for i in 0..4 {
+            poke(0x600 + i, 0x11 * (i as u8 + 1));
+        }
+        let p = PortRange::map(0x600, 4).expect("free ports");
+        assert_eq!(
+            [1, 2, 4].map(|w| p.read(0, w)),
+            [Some(0x11), Some(0x2211), Some(0x4433_2211)]
+        );
+        // Another width, or past the range.
+        for (off, width) in [
+            (0, 0),
+            (0, 3),
+            (0, 8),
+            (1, 4),
+            (3, 2),
+            (4, 1),
+            (usize::MAX, 1),
+        ] {
+            assert_eq!(p.read(off, width), None, "{off} {width}");
+            assert_eq!(p.write(off, width, 0), None, "{off} {width}");
+        }
+        assert!(written().is_empty());
+        assert_eq!(p.write(2, 2, 0xabcd_1234), Some(()));
+        assert_eq!((peek(0x602), peek(0x603)), (0x34, 0x12));
+
+        // They have their holder, though another may be lent them, and past the last port there is
+        // none.
+        assert_eq!(PortRange::map(0x602, 2).err(), Some(Errno::EAGAIN));
+        assert!(PortRange::lend(0x602, 2).is_ok());
+        assert_eq!(PortRange::lend(0xffff, 2).err(), Some(Errno::EINVAL));
+        assert_eq!(PortRange::lend(0x1_0600, 1).err(), Some(Errno::EINVAL));
+        pio_test_reset();
     }
 
     #[test]

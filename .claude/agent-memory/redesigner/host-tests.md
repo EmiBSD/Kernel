@@ -860,3 +860,5 @@ metadata:
 - (N10.4.3) `hal`'s amd64 code and `kernel::ddb::amd64` have no host build on an arm64 Mac: their proof is a boot that asserts (a self-test line, a typed ddb session, `--expect-fn`), so write that expectation with the code.
 - (N10.4.3) A boot self-test that every machine runs is booted on every machine before its commit: arm64 has no running thread's pcb (`ci_curpcb` null) until `boot_uarea` in `main`, amd64 has one from the landing, and arm64's `copyin` arms its recovery through it with no guard.
 - (N10.4.4) The host's `km_alloc` serves from the direct map, so it has no map entry to test a protection against: use `kernel_maps_install` and `uvm_map` on `kernel_map()`.
+- (N10.4.5) A test's double of a memory that refuses (`firmware_copy`, `acpi_pa_ok`) must refuse by the same function the machine asks: one that read everything hid that page 0 was never given, and with it a whole branch of the search.
+- (N10.4.5) A reference test in `hal/arch/amd64/include/` runs only if its file is in `amd64_headers` (`hal/arch/host/mod.rs`): a new header there goes on that list, or its test is compiled by nobody.

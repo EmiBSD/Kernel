@@ -105,6 +105,7 @@ mod amd64_headers {
         pub mod param;
         pub mod pte;
         pub mod segments;
+        pub mod specialreg;
         pub mod vmparam;
     }
     pub mod pmap {

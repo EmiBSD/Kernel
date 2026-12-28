@@ -91,8 +91,8 @@
 //!   interrupt and its breakpoint ([`crate::ddb::cpus`]).
 //! - The console display changes to its ddb screen (`wsdisplay_enter_ddb`) once this CPU has the
 //!   debugger ([`crate::ddb::cpus`]'s deviations).
-//! - Of `db_machine_command_table[]`, `machine acpi` has no row yet (N10.4.5): ddb answers that
-//!   there is no such command. The interrupt that stops the other CPUs is a `panic(9)` that names
+//! - Of `db_machine_command_table[]`, `machine acpi` has no row, since `acpidebug.c` is not ported and
+//!   is of no step: ddb answers that there is no such command. The interrupt that stops the other CPUs is a `panic(9)` that names
 //!   its step (N10.4.15).
 //!
 //! ## Redesign

@@ -405,6 +405,7 @@ file by a closed table of `tools/xtask/src/drivers.rs`, `MACHINE_ALLOWED` (the u
 
 | File | Also allowed |
 |---|---|
+| `amd64/cpu.rs` | of `hal::cpu`: `CpuCore`, `MAXCPUS`, `Rng`, `attach`, `cores`, `cpuid`, `curcpu`, `msr`, `random`, `rdtsc`, `tlbflushg` (the user, 2026-12-28) |
 | `arm64/agintc.rs`, `arm64/ampintc.rs` | `hal::cpu` (the CPU interface, the interrupt mask, the current CPU) |
 | `arm64/cpu.rs` | `hal::cpu` (identification, the AP start, the thread, the timer registers) |
 | `arm64/agtimer.rs` | `hal::cpu::clock`, `hal::cpu::cpu_number`, `hal::cpu::timer` |

@@ -37,7 +37,6 @@ pub mod disksubr;
 pub mod efifb;
 pub mod fpu;
 pub mod i8259;
-pub mod identcpu;
 pub mod intr;
 pub mod ioapic;
 #[cfg(feature = "multiprocessor")]

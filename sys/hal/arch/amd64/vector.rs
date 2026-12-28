@@ -45,7 +45,7 @@
 //! - `sti` is the handler's (`trap.rs`), and so is the check that the priority level is as it was.
 //! - Not here: the traps from user mode and the interrupts (N10.4.7, N10.4.11), with the
 //!   protection fault's special cases, each of an instruction that comes with its step
-//!   (`rdmsr_safe` N10.4.5, `xrstor` and `xsetbv` N10.4.6, `iretq` to user mode N10.4.11); the
+//!   (`xrstor` and `xsetbv` N10.4.6, `iretq` to user mode N10.4.11); the
 //!   change to the kernel's `%cr3`, the prediction barrier and the protection key on the special
 //!   path (N10.7).
 //! - `CLAC` and `FENCE_NO_SAFE_SMAP` are places of the `.codepatch` table, `lfence` until
@@ -57,9 +57,9 @@
 use core::arch::global_asm;
 use core::mem::offset_of;
 
-use super::cpufunc::MSR_GSBASE;
 use super::include::frame::{FRAMESIZE, Trapframe};
 use super::include::segments::{NRSVIDT, SEL_RPL};
+use super::include::specialreg::MSR_GSBASE;
 use super::include::trap::{
     T_ALIGNFLT, T_ARITHTRAP, T_BOUND, T_BPTFLT, T_CP, T_DIVIDE, T_DNA, T_DOUBLEFLT, T_FPOPFLT,
     T_MCA, T_NMI, T_OFLOW, T_PAGEFLT, T_PRIVINFLT, T_PROTFLT, T_RESERVED, T_SEGNPFLT, T_STKFLT,

@@ -82,6 +82,7 @@ use core::marker::PhantomData;
 use hal::dev::mmio::{Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MBox};
 use hal::sync::once::OnceStatic;
+use sysdefs::base::errno::Errno;
 
 use crate::assert::kpanic;
 use crate::base::prf::unported;
@@ -190,6 +191,43 @@ impl<G: ProcGlue> Driver for AcpiFdtDriver<G> {
     }
 }
 
+/// A range of the I/O ports that `sc_iot` would name (N10.4.5, amd64's): arm64 has no port, so this
+/// has no value and every map answers `ENXIO`.
+#[cfg(not(test))]
+pub enum AcpiPorts {}
+
+#[cfg(test)]
+pub use testports::AcpiPorts;
+
+#[cfg(not(test))]
+impl AcpiPorts {
+    /// `bus_space_map(sc->sc_iot, base, size, 0, &ioh)` of a register that the FADT names.
+    pub fn map(_base: u64, _size: usize) -> Result<Self, Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    /// `acpi_bus_space_map(sc->sc_iot, base, size, 0, &ioh)` for the interpreter.
+    pub fn lend(_base: u64, _size: usize) -> Result<Self, Errno> {
+        Err(Errno::ENXIO)
+    }
+
+    /// `bus_space_read_{1,2,4}`.
+    pub fn read(&self, _off: usize, _width: usize) -> Option<u32> {
+        match *self {}
+    }
+
+    /// `bus_space_write_{1,2,4}`.
+    pub fn write(&self, _off: usize, _width: usize, _v: u32) -> Option<()> {
+        match *self {}
+    }
+}
+
+/// Whether the firmware's memory at `pa` may be mapped: arm64's always, its tables lying in memory
+/// that uvm never manages.
+pub fn acpi_pa_ok(_pa: u64, _len: usize) -> bool {
+    true
+}
+
 /// `acpi_acquire_glk(lock)`: no global lock; always ours.
 pub fn acpi_acquire_glk(_facs: Option<&Mmio<Untyped>>) -> bool {
     // No global lock.
@@ -262,6 +300,66 @@ pub fn acpi_proc_id_known(proc_id: i32) -> bool {
 /* </CODE> */
 
 /* <TESTS> */
+/// The ports of acpi(4)'s host tests: none, as arm64's, until a test says that its machine has them
+/// ([`have_ports`](testports::have_ports)); then a range of `dev::pio`'s, over `hal`'s double.
+#[cfg(test)]
+pub mod testports {
+    use core::cell::Cell;
+
+    use super::Errno;
+    use crate::dev::pio::PortRange;
+
+    std::thread_local! {
+        static HAVE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The thread's machine has ports while this lives.
+    pub struct Have(());
+
+    /// From now on this thread's machine has ports.
+    pub fn have_ports() -> Have {
+        HAVE.set(true);
+        Have(())
+    }
+
+    impl Drop for Have {
+        fn drop(&mut self) {
+            HAVE.set(false);
+        }
+    }
+
+    /// The machine's `AcpiPorts`.
+    pub struct AcpiPorts(PortRange);
+
+    impl AcpiPorts {
+        /// A range of ports, claimed; `ENXIO` on a machine that has none.
+        pub fn map(base: u64, size: usize) -> Result<Self, Errno> {
+            if !HAVE.get() {
+                return Err(Errno::ENXIO);
+            }
+            PortRange::map(base, size).map(Self)
+        }
+
+        /// The same, borrowed.
+        pub fn lend(base: u64, size: usize) -> Result<Self, Errno> {
+            if !HAVE.get() {
+                return Err(Errno::ENXIO);
+            }
+            PortRange::lend(base, size).map(Self)
+        }
+
+        /// `width` ports at `off`.
+        pub fn read(&self, off: usize, width: usize) -> Option<u32> {
+            self.0.read(off, width)
+        }
+
+        /// `v` to `width` ports at `off`.
+        pub fn write(&self, off: usize, width: usize, v: u32) -> Option<()> {
+            self.0.write(off, width, v)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // arm64 has no global lock: taking it always succeeds and releasing it never asks the

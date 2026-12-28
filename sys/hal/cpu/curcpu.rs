@@ -523,7 +523,8 @@ pub fn ncpus() -> usize {
 /// `cpu_info` exists: arm64's `MPIDR_EL1` (`READ_SPECIALREG(mpidr_el1)`, which mainbus
 /// compares with a `/cpus` node's `reg`), N10's local APIC id. The raw register: masking it
 /// (`MPIDR_AFF`) is the caller's. arm64's, and the host's, where a test sets it per thread
-/// ([`set_hwid`]); amd64's comes with its local APIC (N10.4.5).
+/// ([`set_hwid`]); amd64's is its local APIC's, which the kernel reads
+/// (`kernel::dev::amd64::lapic`).
 #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
 #[inline]
 pub fn hwid() -> u64 {

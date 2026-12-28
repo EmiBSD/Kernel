@@ -51,12 +51,13 @@
 //!   (`acpiec.c`, not configured on arm64: the C's pointer stays NULL there) and the
 //!   `sc_pmc_*` hooks of the suspend path (`subr_suspend.c`). `struct acpivideo_softc`
 //!   waits for `acpivideo.c`.
-//! - arm64 has no I/O port space (`acpi_fdt_attach` sets only `sc_memt`): `sc_iot`, the
-//!   fixed registers' handles (`acpi_reg_map`'s `ioh`, `sc_ioh_pm1a_evt`) and the SCI's
-//!   handle are not members; an I/O range of a child is [`AcpiSpace::Io`], which
-//!   [`AcpiAttachArgs::map`] refuses (`ENXIO`) where the C maps through the NULL tag
-//!   (`OPENBSD_BUGS` row 409). `sc_interrupt` is whether an SCI handler was
-//!   established, which arm64 never does; amd64's port space and SCI come at N10.
+//! - `sc_iot` is the machine's `AcpiPorts` (N10.4.5), which has no value on arm64, whose C sets
+//!   only `sc_memt` (`acpi_fdt_attach`); a fixed register's handle (`acpi_reg_map`'s `ioh`) is one.
+//!   `sc_ioh_pm1a_evt` and the SCI's handle are not members; an I/O range of a child is
+//!   [`AcpiSpace::Io`], which [`AcpiAttachArgs::map`] refuses (`ENXIO`; `OPENBSD_BUGS` row 409): the
+//!   driver that wants one on amd64 brings its way.
+//!   `sc_interrupt` is whether an SCI handler was established, which arm64 never does; amd64's
+//!   comes with its interrupts (N10.4.7).
 //!
 //! ## Redesign
 //! - `TAILQ_HEAD(acpi_devlist_head, acpi_devlist)` is a `Vec` of [`AcpiDevlist`], as in LZ:
@@ -116,6 +117,7 @@ use super::acpireg::AcpiFadt;
 use super::amltypes::{AmlValueRef, NodeId};
 use crate::dev::bus_dma::DmaRef;
 use crate::dev::device::{Bus, DevRef};
+use crate::dev::machine::acpi_machdep::{AcpiPorts, acpi_pa_ok};
 use crate::time::timeout::Timeout;
 use crate::vm::km;
 
@@ -354,6 +356,9 @@ impl AcpiAttachArgs {
             AcpiSpace::Mem => {
                 let pa = usize::try_from(self.addr[i]).map_err(|_| Errno::EINVAL)?;
                 let size = usize::try_from(self.size[i]).map_err(|_| Errno::EINVAL)?;
+                if !acpi_pa_ok(self.addr[i], size) {
+                    return Err(Errno::EINVAL);
+                }
                 km::map_device::<R>(Paddr::new(pa), size, DevCache::Device)
             }
             AcpiSpace::Io => Err(Errno::ENXIO),
@@ -430,9 +435,7 @@ hal::list_adapter!(
     pub AcpiWakeqList: AcpiWakeq, q_next
 );
 
-/// `struct acpi_reg_map`: one fixed register the FADT names (without `ioh`: the module
-/// docs).
-#[derive(Clone, Copy, Default)]
+/// `struct acpi_reg_map`: one fixed register the FADT names.
 pub struct AcpiRegMap {
     /// `addr`.
     pub addr: i32,
@@ -442,6 +445,19 @@ pub struct AcpiRegMap {
     pub access: i32,
     /// `name`: `None` (the C's NULL) for a register the FADT does not name.
     pub name: Option<&'static str>,
+    /// `ioh`: its ports; `None` when they could not be mapped, and on a machine without ports.
+    pub ioh: Option<AcpiPorts>,
+}
+
+impl AcpiRegMap {
+    /// A register that the FADT does not name.
+    pub const NONE: Self = Self {
+        addr: 0,
+        size: 0,
+        access: 0,
+        name: None,
+        ioh: None,
+    };
 }
 
 /// `struct acpi_thread`: what the acpi thread runs with.
