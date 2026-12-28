@@ -296,7 +296,7 @@ use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use sysdefs::base::errno::Errno;
-use sysdefs::net::if_::{IFQ_DEFPRIO, IFQCTL_DROPS, IFQCTL_LEN, IFQCTL_MAXLEN};
+use sysdefs::net::if_::{IFQ_DEFPRIO, IFQCTL_DROPS, IFQCTL_LEN, IFQCTL_MAXLEN, IFXF_MBUF_64BIT};
 use sysdefs::net::mbuf::{
     M_COPYALL, M_COPYFLAGS, M_DONTWAIT, M_EOR, M_EXT, M_EXTWR, M_PKTHDR, M_TIMESTAMP, M_WAIT,
     M_ZEROIZE, MAXMCLBYTES, MCLBYTES, MHLEN, MINCLSIZE, MLEN, MSIZE, MT_DATA, MT_NTYPES, Mbstat,
@@ -321,7 +321,7 @@ use hal::sync::percpu::Counters;
 use crate::assert::{kassert, kdassert, kpanic};
 use crate::base::dma_alloc::kp_dma_contig;
 use crate::base::pool::KmPages;
-use crate::base::prf::Bitmask;
+use crate::base::prf::{Bitmask, Str, printf};
 use crate::base::sysctl::{SysctlReq, int as sysctl_int, rdint as sysctl_rdint};
 use crate::ddb::peek::Stopped;
 use crate::net::mbuf2::m_tag_copy_chain;
@@ -2733,6 +2733,26 @@ pub fn m_pool_noconstraints() {
     NOCONSTRAINTS.store(true, Ordering::Relaxed);
 }
 
+/// `mbuf_dma_64bit_enable`: lets the mbufs use all of memory when every interface there is can
+/// reach it (`IFXF_MBUF_64BIT`), or says which one cannot. The machine's `cpu_configure` calls it
+/// once its devices are attached; arm64's has no need.
+pub fn mbuf_dma_64bit_enable() {
+    let low = crate::net::if_::IFNETLIST
+        .iter()
+        .find(|ifp| ifp.if_xflags.get() & IFXF_MBUF_64BIT == 0);
+    if let Some(ifp) = low {
+        ifp.if_xname.with_str(|name| {
+            printf(format_args!(
+                "{}: restrict all mbufs to low memory\n",
+                Str(name)
+            ));
+        });
+        return;
+    }
+    printf(format_args!("enable mbufs in high memory\n"));
+    m_pool_noconstraints();
+}
+
 /// The clusters out of the eight cluster pools (`mclpools[i].pr_nout` summed: the boot
 /// self-test's count).
 pub fn mcl_nout() -> u64 {
@@ -4712,6 +4732,35 @@ pub(crate) mod tests {
         drop(first);
         drop(src);
         all_back();
+    }
+
+    /// The mbufs go to high memory only when no interface is left that cannot reach it; the
+    /// first one that cannot is named.
+    #[test]
+    fn the_mbufs_go_high_when_every_interface_can_reach_it() {
+        use crate::net::if_::{IFNETLIST, test_ifnet};
+        /// The switch is the process's: back as every other test expects it.
+        struct Low;
+        impl Drop for Low {
+            fn drop(&mut self) {
+                NOCONSTRAINTS.store(false, Ordering::Relaxed);
+            }
+        }
+        let _g = crate::net::if_::tests::setup();
+        let _low = Low;
+        let (high, _) = test_ifnet(b"hgh0");
+        high.if_xflags.set(high.if_xflags.get() | IFXF_MBUF_64BIT);
+        let (low, _) = test_ifnet(b"lwm0");
+        IFNETLIST.insert_tail(high);
+        IFNETLIST.insert_tail(low);
+        let line = "lwm0: restrict all mbufs to low memory\n";
+        let before = testutil::printf_count(line);
+        mbuf_dma_64bit_enable();
+        assert_eq!(testutil::printf_count(line), before + 1);
+        assert!(!NOCONSTRAINTS.load(Ordering::Relaxed));
+        IFNETLIST.remove(low);
+        mbuf_dma_64bit_enable();
+        assert!(NOCONSTRAINTS.load(Ordering::Relaxed));
     }
 
     #[test]

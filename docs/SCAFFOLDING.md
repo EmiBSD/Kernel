@@ -182,7 +182,6 @@ there today is LZ's, or `bsd`'s before N9.15.
 | What | Where | Why | Removed by |
 |---|---|---|---|
 | amd64's paths `crate::dev::cons::{cn_tab, cngetc, cnpollc}`, whose re-export left with amd64's tree at N9.0.4 (they are `kernel::dev::cons`'s) | `sys/frozen/arch/amd64/amd64/machdep.rs` | Decision 44: nothing of amd64 is touched before N10; the files are in no crate | N10 |
-| `mbuf_dma_64bit_enable` has no body: `bsd`'s, the only one, went with `uipc_mbuf.rs` (N9.4), and its only caller is amd64's `autoconf` (the C's too: `arch/amd64/amd64/autoconf.c:129`; the C is `kern/uipc_mbuf.c:1540`) | the call at `sys/frozen/arch/amd64/amd64/autoconf.rs:219` | Decision 44: nothing of amd64 is written before N10, and on arm64 nothing calls it | N10, which writes it in `sys/kernel/net/mbuf.rs` over the kernel's interface list, for amd64's `autoconf` |
 | `KernPrintf<G>`, `KernelSleep<G>`, `KernelTrap<G>` and `PoolHost<G>` generic over `ProcGlue`, each with one instance in the image, over `Kern` (`kernel::base::init`) | `sys/kernel/base/{prf,pool,init}.rs`, `sys/kernel/{trap.rs,sched/mod.rs}` | each host test has a glue of its own (`TOTTY` and `constty` are a `Tty<G>`, `reboot` is generic over it) | With the glue generic |
 | `ProcTables::cons` (`ConsTables<G>`: `cn_devvp`) | `sys/kernel/proc/mod.rs:1390`, `sys/kernel/dev/cons.rs` | `cn_devvp` holds a `Vnode<G>`, generic over the glue, so it lives in the glue's tables, not in a static | With the glue generic |
 

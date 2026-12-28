@@ -39016,12 +39016,6 @@ lz = "sys/sys/mbuf.rs::MbufList::default"
 native = ["MbufList"]
 kind = "merged"
 
-[[module.fn]]
-lz = "sys/kern/uipc_mbuf.rs::mbuf_dma_64bit_enable"
-native = []
-kind = "dropped"
-reason = "its one caller, the C's too, is amd64's autoconf (arch/amd64/amd64/autoconf.c:129; sys/frozen/arch/amd64/amd64/autoconf.rs), which is in no crate until N10: N10 writes it here, over the kernel's interface list, with that caller (docs/SCAFFOLDING.md)"
-
 [[module]]
 rust = "sys/kernel/net/mbuf2.rs"
 crate = "kernel"

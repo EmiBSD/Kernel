@@ -90,6 +90,7 @@ use crate::dev::autoconf::config_rootfound;
 use crate::dev::device::Aux;
 use crate::dev::disk::{mountroot_get, setroot};
 use crate::kern::Kern;
+use crate::net::mbuf::mbuf_dma_64bit_enable;
 
 /// `cpu_configure()`: attaches the machine's devices, from mainbus(4) down, and ends the cold
 /// start. Called once, by `main` on the boot processor, at the level `init_x86_64` left.
@@ -106,7 +107,7 @@ pub fn cpu_configure() {
     }
 
     // intr_printconfig(): `option INTRDEBUG`'s.
-    let _ = unported!("amd64 gap N10.4.10: mbuf_dma_64bit_enable");
+    mbuf_dma_64bit_enable();
     lapic_set_lvt();
     ioapic_enable();
     let _ = unported!("amd64 gap N10.7: unmap_startup");
