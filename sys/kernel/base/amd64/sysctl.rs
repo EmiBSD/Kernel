@@ -97,7 +97,6 @@
 //! - `machdep.forceukbd` answers as in a kernel without pckbc(4), which has the console keyboard that
 //!   it takes away: `EOPNOTSUPP`, until N10.6.1. So nothing reads [`KBD_RESET`] yet: the key is
 //!   wskbd(4)'s, which arrives then.
-//! - `machdep.bios` is a gap: the loader's record of its disks is not kept yet.
 //! - `machdep.vmmode` knows no memory encryption: nothing here asks an AMD guest for it.
 //! - Under feature `qemu`, `machdep.invarianttsc` is 1 and `machdep.tscfreq` the frequency that was
 //!   measured, on a processor that does not say that its counter is invariant (`dev/amd64/tsc.rs`):
@@ -109,11 +108,17 @@
 //!   name of a machine of their own; LZ read each from its global.
 //! - A name that only answers is not in the table of the integers that `sysctl_bounded_arr` finds,
 //!   since its value is no `int` in memory; the order of its refusals is that function's.
+//! - `machdep.bios` reads the loader's disks under their lock and copies its answer out after it.
+//!   The C asks first whether the loader passed a list at all; one that did not is refused at the
+//!   start (`hal`'s landing).
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
+use hal::sync::mutex::Mutexed;
+use hal::user::bytes_of;
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::NODEV;
+use sysdefs::dev::biosvar::{BIOS_CKSUMLEN, BIOS_DEV, BIOS_DISKINFO};
 use sysdefs::proc::machdep::amd64::{
     CPU_ALLOWAPERTURE, CPU_BIOS, CPU_CHR2BLK, CPU_CONSDEV, CPU_CPUFEATURE, CPU_CPUID,
     CPU_CPUVENDOR, CPU_HIBERNATEDELAY, CPU_INVARIANTTSC, CPU_KBDRESET, CPU_LIDACTION,
@@ -121,10 +126,10 @@ use sysdefs::proc::machdep::amd64::{
 };
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
-use crate::base::prf::unported;
+use crate::base::bootinfo::BiosDisks;
 use crate::base::sysctl::{
     LID_ACTION, PWR_ACTION, SECURELEVEL, SysctlReq, bounded_arr, int, int_bounded, int_lower,
-    rdquad, rdstring, rdstruct, securelevel_int,
+    rdint, rdquad, rdstring, rdstruct, securelevel_int,
 };
 use crate::dev::amd64::identcpu::BootCpu;
 use crate::dev::amd64::mem::ALLOWAPERTURE;
@@ -155,6 +160,8 @@ pub struct Machine<'a> {
     pub tsc_is_invariant: bool,
     /// `need_retpoline`.
     pub need_retpoline: bool,
+    /// `bios_diskinfo`, `bios_cksumlen` and `bootdev`.
+    pub disks: &'a Mutexed<BiosDisks>,
 }
 
 impl Machine<'_> {
@@ -175,7 +182,7 @@ impl Machine<'_> {
                 };
                 rdstruct(req, &devsw::<G>().chrtoblk(dev).to_ne_bytes())
             }
-            CPU_BIOS => bios_sysctl(rest),
+            CPU_BIOS => bios_sysctl(rest, req, self.disks),
             CPU_CPUVENDOR => rdstring(req, &self.cpu.name),
             CPU_KBDRESET => securelevel_int(req, &KBD_RESET),
             CPU_ALLOWAPERTURE => {
@@ -228,13 +235,35 @@ fn terminal(rest: &[i32]) -> Result<(), Errno> {
     }
 }
 
-/// `bios_sysctl(name, namelen, ...)`, the names below `machdep.bios`.
-fn bios_sysctl(name: &[i32]) -> Result<(), Errno> {
-    if name.is_empty() {
-        return Err(Errno::ENOTDIR);
+/// `bios_sysctl(name, namelen, ...)`, the names below `machdep.bios`: the disk that the machine
+/// booted from, by the loader's number; what the loader said of a disk, by that number or by its
+/// device; and how much of each disk its checksum is of.
+fn bios_sysctl(
+    name: &[i32],
+    req: &mut SysctlReq<'_>,
+    disks: &Mutexed<BiosDisks>,
+) -> Result<(), Errno> {
+    match *name {
+        [] | [BIOS_DEV | BIOS_CKSUMLEN, _, ..] | [BIOS_DISKINFO] | [BIOS_DISKINFO, _, _, ..] => {
+            Err(Errno::ENOTDIR) // overloaded
+        }
+        [BIOS_DEV] => {
+            let booted = {
+                let disks = disks.lock();
+                disks.get(disks.bootdev)
+            };
+            rdint(req, booted.ok_or(Errno::ENXIO)?.bios_number)
+        }
+        [BIOS_DISKINFO, dev] => {
+            let disk = disks.lock().get(dev.cast_unsigned());
+            rdstruct(req, bytes_of(&[disk.ok_or(Errno::ENXIO)?]))
+        }
+        [BIOS_CKSUMLEN] => {
+            let blocks = disks.lock().cksumlen;
+            rdint(req, blocks.cast_signed())
+        }
+        _ => Err(Errno::EOPNOTSUPP),
     }
-    let _ = unported!("amd64 gap N10.4.14: machdep.bios, which needs N10.4.10's list of disks");
-    Err(Errno::EOPNOTSUPP)
 }
 /* </CODE> */
 
@@ -242,10 +271,14 @@ fn bios_sysctl(name: &[i32]) -> Result<(), Errno> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::bootinfo::BootArgs;
     use crate::fs::testfs::{self, TestGlue};
     use crate::testutil::{self, USER_BASE};
+    use hal::cpu::intr::IPL_NONE;
     use hal::user::UserPtr;
     use std::vec::Vec;
+    use sysdefs::dev::biosvar::{BOOTARG_CKSUMLEN, BOOTARG_DISKINFO, BiosDiskinfo};
+    use sysdefs::proc::reboot::makebootdev;
 
     /// Where an answer goes and a new value comes from.
     const OUT: usize = USER_BASE + 0x100;
@@ -262,8 +295,39 @@ mod tests {
         }
     }
 
+    /// What boot(8) tells of `disks`, and that it booted from `bootdev`.
+    fn told(disks: &[BiosDiskinfo], bootdev: u32) -> BiosDisks {
+        let mut list = Vec::new();
+        let mut record = |t: i32, arg: &[u8]| {
+            for w in [t, 12 + arg.len() as i32, 0] {
+                list.extend(w.to_ne_bytes());
+            }
+            list.extend(arg);
+        };
+        record(BOOTARG_DISKINFO, bytes_of(disks));
+        record(BOOTARG_CKSUMLEN, &16u32.to_ne_bytes());
+        record(-1, &[]);
+        let read = |at: usize, dst: &mut [u8]| {
+            let from = list.get(at..at + dst.len());
+            from.map(|s| dst.copy_from_slice(s)).is_some()
+        };
+        let mut all = BiosDisks::new();
+        assert_eq!(all.read(BootArgs::new(&read), bootdev), 0);
+        all
+    }
+
     /// One request: room for `room` bytes, and `new` to set. The answer, its length and its bytes.
     fn ask(name: &[i32], room: usize, new: Option<i32>) -> (Result<(), Errno>, usize, Vec<u8>) {
+        ask_of(BiosDisks::new(), name, room, new)
+    }
+
+    /// [`ask`], of a machine that has `disks`.
+    fn ask_of(
+        disks: BiosDisks,
+        name: &[i32],
+        room: usize,
+        new: Option<i32>,
+    ) -> (Result<(), Errno>, usize, Vec<u8>) {
         testutil::install();
         UserPtr::<u8>::new(OUT).copyout_slice(&[0xee; 64]).unwrap();
         if let Some(v) = new {
@@ -275,6 +339,7 @@ mod tests {
             tsc_frequency: 0x1_2345_6789,
             tsc_is_invariant: true,
             need_retpoline: false,
+            disks: &Mutexed::new(IPL_NONE, disks),
         };
         let mut len = room;
         let r = machine.sysctl::<TestGlue>(
@@ -387,6 +452,57 @@ mod tests {
         assert_eq!(secure, [eperm, eperm, eperm, Ok(())]);
         assert_eq!(read, (1i32.to_ne_bytes().into(), 1i32.to_ne_bytes().into()));
         assert_eq!(ask(&[CPU_ALLOWAPERTURE, 0], 4, None).0, Err(Errno::ENOTDIR));
+    }
+
+    /// `machdep.bios`: the disk of the boot by the loader's number, each disk whole by either of its
+    /// names, and the checksum's length; no disk for a number that the loader did not say, and
+    /// nothing is set.
+    #[test]
+    fn the_loader_s_disks_are_told_by_number_and_by_device() {
+        let (_g, _p) = testfs::test_thread();
+        let sd0 = makebootdev(4, 0, 0, 0, 0);
+        let disk = |bios_number, bsd_dev: u32, checksum| BiosDiskinfo {
+            bios_number,
+            bsd_dev: bsd_dev.cast_signed(),
+            checksum,
+            ..BiosDiskinfo::default()
+        };
+        let disks = [disk(0x80, sd0, 7), disk(0x81, 0, 9)];
+        let ask = |booted: u32, name: &[i32], room, new| {
+            let name = [&[CPU_BIOS], name].concat();
+            ask_of(told(&disks, booted), &name, room, new)
+        };
+
+        let number = 0x80i32.to_ne_bytes().to_vec();
+        assert_eq!(ask(sd0, &[BIOS_DEV], 4, None), (Ok(()), 4, number));
+        assert_eq!(ask(0x82, &[BIOS_DEV], 4, None).0, Err(Errno::ENXIO));
+        let blocks = 16i32.to_ne_bytes().to_vec();
+        assert_eq!(ask(sd0, &[BIOS_CKSUMLEN], 4, None), (Ok(()), 4, blocks));
+        for (name, i) in [(0x80, 0), (sd0.cast_signed(), 0), (0x81, 1)] {
+            let whole = bytes_of(&disks[i..=i]).to_vec();
+            let got = ask(sd0, &[BIOS_DISKINFO, name], 64, None);
+            assert_eq!(got, (Ok(()), whole.len(), whole), "{name:#x}");
+        }
+        for name in [0, 0x82, -1] {
+            let got = ask(sd0, &[BIOS_DISKINFO, name], 64, None).0;
+            assert_eq!(got, Err(Errno::ENXIO), "{name:#x}");
+        }
+        for name in [&[BIOS_DEV][..], &[BIOS_DISKINFO, 0x80], &[BIOS_CKSUMLEN]] {
+            assert_eq!(ask(sd0, name, 64, Some(1)).0, Err(Errno::EPERM));
+            assert_eq!(ask(sd0, name, 3, None).0, Err(Errno::ENOMEM));
+        }
+        for name in [
+            &[][..],
+            &[BIOS_DEV, 0],
+            &[BIOS_DISKINFO],
+            &[BIOS_DISKINFO, 0x80, 0],
+            &[BIOS_CKSUMLEN, 0],
+        ] {
+            assert_eq!(ask(sd0, name, 64, None).0, Err(Errno::ENOTDIR), "{name:?}");
+        }
+        for name in [&[0][..], &[4], &[-1, 3]] {
+            assert_eq!(ask(sd0, name, 64, None).0, Err(Errno::EOPNOTSUPP));
+        }
     }
 
     /// The names that this kernel does not have, and the character device's block one.

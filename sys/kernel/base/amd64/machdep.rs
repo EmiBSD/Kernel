@@ -291,6 +291,7 @@ pub fn cpu_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
         tsc_frequency: tsc_frequency(),
         tsc_is_invariant: tsc_is_invariant(),
         need_retpoline: cpu::need_retpoline(),
+        disks: &BIOS_DISKS,
     }
     .sysctl::<Kern>(name, req)
 }

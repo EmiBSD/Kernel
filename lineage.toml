@@ -53265,7 +53265,7 @@ rust = "sys/kernel/base/amd64/sysctl.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
-notes = "N10.4.14: cpu_sysctl and bios_sysctl over what the caller lends of the machine, for the host tests; kbd_reset, hibernate_delay and cpuctl_vars[]; machdep.bios is a visible gap until N10.4.10's list of disks, and forceukbd is N10.6.1's; the frozen file keeps the rest"
+notes = "N10.4.14: cpu_sysctl and bios_sysctl over what the caller lends of the machine, for the host tests; kbd_reset, hibernate_delay and cpuctl_vars[]; machdep.bios over N10.4.10's BIOS_DISKS; forceukbd is N10.6.1's; the frozen file keeps the rest"
 
 [[module]]
 rust = "sys/kernel/ddb/amd64/interface.rs"
