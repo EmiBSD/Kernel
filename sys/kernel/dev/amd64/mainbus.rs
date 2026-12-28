@@ -68,7 +68,6 @@
 //! - `union mainbus_attach_args` is [`MainbusArgs`], a child by its kind: what the C tells by the name
 //!   in the union's first word is its variant, and the arguments that only that child has are in it.
 
-use crate::assert::kpanic;
 use crate::base::prf::{Str, printf, unported};
 use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present};
 use crate::dev::autoconf::config_found;
@@ -175,7 +174,7 @@ pub fn attach_cpu(mainbus: &DevRef, args: CpuArgs) {
 
 /// The PCI busses that ACPI lists, or else bus 0.
 fn pci_attach() {
-    kpanic(format_args!("amd64 gap N10.4.9: pci0 at mainbus0"))
+    let _ = unported!("amd64 gap N10.4.9: pci0 at mainbus0");
 }
 
 /// `mainbus_print`: names a child that no driver took.
