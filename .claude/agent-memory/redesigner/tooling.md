@@ -1079,3 +1079,7 @@ metadata:
 - (N10.4.10) Read the console of the first green boot beside real OpenBSD's log of the same machine (`n10.4.4/obsd.log`), line by line: an extra line (`cd0(ahci0:2:0): Check Condition`) was a filter of the C that a helper written elsewhere (`conf.c`'s `dev_rawpart`) had and ours had not.
 - (N10.4.13) A boot that turns a device off in ddb's UKC does it by name (`disable acpi`), never by row number: another agent's rows of `ioconf.rs` move the numbers, and `PV_*` with them.
 - (N10.4.13) A `ConsDev`-like trait that a frozen file implements may be a row of `bridges.toml`: retiring the file takes the row with it, or `lz check` still counts the bridge.
+- (N10.4.12) In init's tests a child that raises a signal must name itself: the parent's saved pid makes it kill process 1, and the boot ends with the signal's number as if the kernel had failed.
+- (N10.4.12) `just cargo xtask smoke --expect 'a b'` splits the words; run `target/debug/xtask smoke` itself with `EMIBSD_LLVM_BIN=$(just --evaluate EMIBSD_LLVM_BIN)`, or take the line from `just --dry-run <recipe>`.
+- (N10.4.12) An `xtask` that prints nothing and has no QEMU after a minute may hang in macOS's loader (`sample <pid>` shows `_dyld_start` alone): kill that pid and run it again; it says nothing of the kernel.
+- (N10.4.12) A Python `replace` over the justfile changes every recipe that has the same line (the ddb session of smoke-boot's is the bring-up's): `assert s.count(a) == 1` before each, and read the hunk headers of the diff.
