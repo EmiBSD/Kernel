@@ -32,6 +32,7 @@
 //! | [`sched`] | threads that hand each other a turn, the CPUs that run, the task queues, the pools and uvm under every CPU (`mpstress`) |
 //! | [`time`] | `hz`, a timeout, each CPU's clock interrupt; what a wait is by another clock, and the date of the battery's (amd64) |
 //! | [`dev`] | a fatal kernel fault, the console's tty and its receive interrupt |
+//! | `disk` | the first disk read, written and read back, each transfer by its interrupt (amd64) |
 //! | `fpu` | two threads and what each has in its floating point registers (amd64) |
 //! | `intr` | an interrupt that waits for the level, one that comes in while a handler runs (amd64) |
 //! | `pci` | a device's interrupt by its pin, by MSI and by MSI-X (amd64) |
@@ -68,6 +69,8 @@ use crate::kern::{Kern, PROC0};
 use crate::proc::Thread;
 
 pub mod dev;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub mod disk;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub mod fpu;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
@@ -126,9 +129,11 @@ const INTR: u32 = 1 << 12;
 const PCI: u32 = 1 << 13;
 /// `selftest=iretq`: `hal::cpu::qemu::refuse_way_out`, amd64's.
 const IRETQ: u32 = 1 << 14;
+/// `selftest=disk`: `disk::disk_check`, amd64's.
+const DISK: u32 = 1 << 15;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 15] = [
+const REQUESTS: [(&[u8], u32); 16] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -144,6 +149,7 @@ const REQUESTS: [(&[u8], u32); 15] = [
     (b"selftest=intr", INTR),
     (b"selftest=pci", PCI),
     (b"selftest=iretq", IRETQ),
+    (b"selftest=disk", DISK),
 ];
 
 /// The checks this boot was asked for.
@@ -257,6 +263,11 @@ pub fn pci_requested() -> bool {
     requested(PCI)
 }
 
+/// Whether the preset asked for `disk::disk_check`.
+pub fn disk_requested() -> bool {
+    requested(DISK)
+}
+
 /// Whether the preset asked for `intr::intr_check`.
 pub fn intr_requested() -> bool {
     requested(INTR)
@@ -324,7 +335,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 15] = [
+        let asked: [(&str, fn() -> bool); 16] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -340,6 +351,7 @@ mod tests {
             ("intr", intr_requested),
             ("pci", pci_requested),
             ("iretq", iretq_requested),
+            ("disk", disk_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

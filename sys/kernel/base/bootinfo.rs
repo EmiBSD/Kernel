@@ -100,16 +100,22 @@
 //!   where it ends.
 //!
 //! ## Redesign
+//! - N10.4.10: `bios_diskinfo`, `bios_cksumlen` and `bootdev` are one record ([`BiosDisks`]),
+//!   copied out of the list, with `bios_getdiskinfo` its method.
 //! - The C keeps pointers into its copy of the list; here a record is copied out, whole, by
 //!   whoever reads it.
 
+use hal::cpu::intr::IPL_NONE;
 use hal::mem::explicit_bzero;
+use hal::sync::mutex::Mutexed;
 use hal::user::pod_from_bytes;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Dev, major, minor};
 use sysdefs::dev::biosvar::{
-    BCD_MMIO, BOOTARG_CONSDEV, BOOTSR_CRYPTO_MAXKEYBYTES, BOOTSR_UUID_MAX, BiosBootsr, BiosConsdev,
+    BCD_MMIO, BOOTARG_CKSUMLEN, BOOTARG_CONSDEV, BOOTARG_DISKINFO, BOOTSR_CRYPTO_MAXKEYBYTES,
+    BOOTSR_UUID_MAX, BiosBootsr, BiosConsdev, BiosDiskinfo,
 };
+use sysdefs::proc::reboot::{B_DEVMAGIC, B_MAGICMASK};
 
 use crate::dev::ic::com::{COMMAJOR, ComConsole};
 
@@ -227,6 +233,101 @@ impl<'a> BootArgs<'a> {
     }
 }
 
+/// The disks [`BiosDisks`] has room for: more than a boot program finds on any machine there is.
+const BIOS_DISKS_MAX: usize = 64;
+
+/// What boot(8) says of the machine's disks, and of the one it booted from.
+pub struct BiosDisks {
+    /// `bios_diskinfo[]`, the first `n`.
+    disk: [BiosDiskinfo; BIOS_DISKS_MAX],
+    n: usize,
+    /// `bios_cksumlen`: the blocks of `DEV_BSIZE` bytes that each disk's checksum is of; 0 when
+    /// boot(8) did not say.
+    pub cksumlen: u32,
+    /// `bootdev`: the boot device (`MAKEBOOTDEV`), as boot(8) counts the disks and, once the
+    /// machine's `dkcsumattach` has matched them, as the kernel does.
+    pub bootdev: u32,
+}
+
+/// The machine's.
+pub static BIOS_DISKS: Mutexed<BiosDisks> = Mutexed::new(IPL_NONE, BiosDisks::new());
+
+impl Default for BiosDisks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BiosDisks {
+    /// The record that ends the loader's: no disk.
+    pub const NONE: BiosDiskinfo = BiosDiskinfo {
+        bios_number: -1,
+        bios_cylinders: 0,
+        bios_heads: 0,
+        bios_sectors: 0,
+        bios_edd: 0,
+        bsd_dev: 0,
+        checksum: 0,
+        flags: 0,
+    };
+
+    /// None.
+    pub const fn new() -> Self {
+        Self {
+            disk: [Self::NONE; BIOS_DISKS_MAX],
+            n: 0,
+            cksumlen: 0,
+            bootdev: 0,
+        }
+    }
+
+    /// Reads them out of boot(8)'s list: the last `BOOTARG_DISKINFO`, up to the record of number
+    /// -1, and the last `BOOTARG_CKSUMLEN`. How many disks there was no room for.
+    pub fn read(&mut self, list: BootArgs<'_>, bootdev: u32) -> usize {
+        self.bootdev = bootdev;
+        self.cksumlen = list
+            .last(BOOTARG_CKSUMLEN)
+            .and_then(|q| list.get(&q))
+            .unwrap_or(0);
+        let Some(q) = list.last(BOOTARG_DISKINFO) else {
+            return 0;
+        };
+        let mut all = 0;
+        let told = (0..).map_while(|i| list.get_nth::<BiosDiskinfo>(&q, i));
+        for d in told.take_while(|d| d.bios_number != -1) {
+            if let Some(slot) = self.disk.get_mut(all) {
+                *slot = d;
+            }
+            all += 1;
+        }
+        self.n = all.min(BIOS_DISKS_MAX);
+        all - self.n
+    }
+
+    /// Them, in the loader's order.
+    pub fn all(&self) -> &[BiosDiskinfo] {
+        &self.disk[..self.n]
+    }
+
+    /// [`BiosDisks::all`], to say which is which.
+    pub fn all_mut(&mut self) -> &mut [BiosDiskinfo] {
+        &mut self.disk[..self.n]
+    }
+
+    /// `bios_getdiskinfo(dev)`: the disk that is `dev`, a boot device (`MAKEBOOTDEV`) or a BIOS
+    /// number; `None` when boot(8) named no such disk.
+    pub fn get(&self, dev: u32) -> Option<BiosDiskinfo> {
+        let is = |d: &&BiosDiskinfo| {
+            if dev & B_MAGICMASK == B_DEVMAGIC {
+                d.bsd_dev as u32 == dev
+            } else {
+                d.bios_number as u32 == dev
+            }
+        };
+        self.all().iter().find(is).copied()
+    }
+}
+
 /// `BOOTARG_CONSDEV`: the console of `cdp`, when it is a com(4) at an address that is known.
 fn com_console(cdp: &BiosConsdev) -> Option<ComConsole> {
     /// Where a PC's four ports are.
@@ -264,6 +365,7 @@ mod tests {
         BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_MEMMAP, BiosBootduid, BiosDdb,
         BiosMemmap,
     };
+    use sysdefs::proc::reboot::makebootdev;
 
     use super::*;
 
@@ -530,6 +632,68 @@ mod tests {
         // The firmware's own address, in memory.
         let got = c(makedev(8, 4), 0xfedc_6000, BCD_MMIO).unwrap();
         assert_eq!((got.addr, got.mmio), (0xfedc_6000, true));
+    }
+
+    fn disk(bios_number: i32, bsd_dev: i32) -> BiosDiskinfo {
+        BiosDiskinfo {
+            bios_number,
+            bsd_dev,
+            ..BiosDisks::NONE
+        }
+    }
+
+    fn disk_bytes(all: &[BiosDiskinfo]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for d in all {
+            let mut b = [0u8; size_of::<BiosDiskinfo>()];
+            assert!(pod_to_bytes(d, &mut b));
+            out.extend(b);
+        }
+        out
+    }
+
+    /// The disks end at number -1, at the record's end or where there is no more room; each is
+    /// found by its BSD device or by its number.
+    #[test]
+    fn the_disks_end_where_the_loader_says() {
+        let sd = |unit| makebootdev(4, 0, 0, unit, 2);
+        let hd = |n: i32| disk(0x80 + n, sd(n as u32) as i32);
+        let two = [hd(0), hd(1)];
+        let read = |l: &List| {
+            let read = l.reader();
+            let mut d = BiosDisks::new();
+            let left = d.read(BootArgs::new(&read), sd(1));
+            assert_eq!(d.bootdev, sd(1));
+            (d, left)
+        };
+        let ended = [&two[..], &[disk(-1, 0), hd(2)]].concat();
+        let l = List::new()
+            .arg(BOOTARG_CKSUMLEN, &8u32.to_le_bytes())
+            .arg(BOOTARG_DISKINFO, &disk_bytes(&ended))
+            .end();
+        let (d, left) = read(&l);
+        assert_eq!((d.all().len(), left, d.cksumlen), (2, 0, 8));
+        assert_eq!(d.get(sd(1)).map(|d| d.bios_number), Some(0x81));
+        assert_eq!(d.get(0x80).map(|d| d.bsd_dev as u32), Some(sd(0)));
+        assert!(d.get(sd(2)).is_none() && d.get(0x82).is_none());
+        // No disk's number is the end's, whatever is asked.
+        assert!(d.get(u32::MAX).is_none());
+
+        // Without the end's record, and cut in the middle of one.
+        let cut = disk_bytes(&two);
+        let (d, _) = read(&List::new().arg(BOOTARG_DISKINFO, &cut).end());
+        assert_eq!(d.all().len(), 2);
+        let (d, _) = read(&List::new().arg(BOOTARG_DISKINFO, &cut[..63]).end());
+        assert_eq!((d.all().len(), d.cksumlen), (1, 0));
+        // None, or none said.
+        let (d, _) = read(&List::new().arg(BOOTARG_DISKINFO, &[]).end());
+        assert!(d.all().is_empty());
+        let (d, _) = read(&List::new().end());
+        assert!(d.all().is_empty());
+
+        let many = std::vec![hd(0); BIOS_DISKS_MAX + 3];
+        let (d, left) = read(&List::new().arg(BOOTARG_DISKINFO, &disk_bytes(&many)));
+        assert_eq!((d.all().len(), left), (BIOS_DISKS_MAX, 3));
     }
 }
 /* </TESTS> */

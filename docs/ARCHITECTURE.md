@@ -1873,15 +1873,16 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   slice; structures are copied out as bytes through `sys::sysctl::SysctlPlain`, which C does
   with a `void *` and a size. Nodes whose variable or subsystem is not here yet report
   themselves with `unported!`, so a walk of the tree prints its gaps on the console.
-- DMA (M7b): `bus_dma.c` is ported per architecture (amd64 bounce pages below
-  `dma_constraint`; arm64 cache maintenance unless the tag is `BUS_DMA_COHERENT`, the
-  `dma-coherent` copy of `mainbus_dma_tag` per node) and reached through `machine::bus`'s
-  `BusDma`. The host double has no DMA (its operations fail with `EOPNOTSUPP`); `bus_dma` is
-  tested on the machines instead, by a boot self-test each `cpu_configure` runs on its own tag
-  (`selftest: bus_dma ok`). Since `km_alloc` maps `kernel_map` space (`kp_none` gives virtual
-  space only), `bus_dmamem_map` and the bounce maps work on both machines.
-  `machine::bus`'s `BusDma` was amd64's alone from N7.14a and left at N9.0.4 (N10 reads it in the
-  history, at ca034ec11): arm64's DMA is the kernel's (`kernel::dev::bus_dma`'s traits, `kernel::dev::arm64::bus_dma`'s tag).
+- DMA (M7b, N7.14a, N10.4.10): `kernel::dev::bus_dma` has the contract (`DmaTag`, `DmaMap`), each
+  machine its tag (`kernel::dev::<arch>::bus_dma`), and `kernel::dev::bus_dma_load` the one loader:
+  the segments of a buffer, an mbuf chain or raw segments under the map's limits. arm64's `sync`
+  maintains the cache unless the tag is coherent (the `dma-coherent` copy of `mainbus_dma_tag` per
+  node); amd64's is the compiler's barrier. amd64 has one tag for mainbus and PCI, and refuses an
+  address above 4 GB by a visible gap until N10.6.3 brings the bounce pages. The host double has no
+  DMA (its operations fail with `EOPNOTSUPP`); the tags are tested on the machines too, by a boot
+  self-test each `cpu_configure` runs on its own (`selftest: bus_dma ok`).
+- The crash dump's place (`kernel::base::dump`) and the boot disk (`dkcsum.c`, over the record of the
+  BIOS's disks in `kernel::base::bootinfo`) are read by `diskconf`; amd64's `dumpsys` is N10.4.14's.
 - PCI (M7b): `dev/pci/pci.c`, `pci_map.c`, `pci_subr.c`, `pci_quirks.c` and the headers are
   OpenBSD's; the machine side is `machine::pci_machdep`. On amd64 (`kernel::dev::amd64::pci_machdep`,
   N10.4.9) mainbus attaches the buses that `acpipci` found, or `pci0` for bus 0 when ACPI names

@@ -433,7 +433,7 @@ impl DmaBuf {
     }
 
     /// `bus_dmamap_sync(t, map, off, len, ops)` over the buffer's own bytes: on a coherent tag
-    /// a memory barrier (`membar_sync`); otherwise `_dmamap_sync_segment`'s cache operations
+    /// the machine's order ([`dma_order`]); otherwise `_dmamap_sync_segment`'s cache operations
     /// for `ops`: `PREREAD` (with or without `PREWRITE`) writes back and invalidates,
     /// `PREWRITE` writes back, `POSTREAD` (with or without `POSTWRITE`) orders memory and
     /// invalidates the lines a speculative load may have filled, anything else nothing.
@@ -441,7 +441,7 @@ impl DmaBuf {
     pub fn sync(&self, off: usize, len: usize, ops: DmaSync) {
         let va = self.range("sync", off, len);
         if self.coherent {
-            membar_sync();
+            dma_order();
             return;
         }
         if len == 0 {
@@ -841,6 +841,18 @@ pub fn membar_sync() {
     crate::arch::arm64::cpufunc::membar_sync();
     #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
     core::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// What `bus_dmamap_sync` does on a tag that is coherent: arm64's [`membar_sync`]
+/// (`bus_dma.c:559`); on amd64, whose `_bus_dmamap_sync` has no instruction for a map without bounce
+/// pages, the compiler's barrier alone, since the processor shows its stores to a device in the order
+/// of the program, and its loads too; the host double's is a fence.
+#[inline(always)]
+pub fn dma_order() {
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+    membar_sync();
 }
 
 /// How many bytes from `a` go one by one before an address aligned for a [`Word`], at most

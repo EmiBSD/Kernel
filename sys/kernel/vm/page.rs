@@ -1361,6 +1361,39 @@ pub fn uvm_page_physsteal_end(npg: usize) -> Option<Paddr> {
     Some(Paddr::new(pa))
 }
 
+/// Takes the last `npg` frames, or as many as there are, of the first segment whose free frames are
+/// all in `[low, high)`, out of the boot segment table: `init_x86_64`'s "steal some memory for a
+/// dump bouncebuffer". What was taken, `(first frame's address, frames)`; `None` when there is no
+/// such segment. Panics as [`uvm_page_physsteal`].
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub fn uvm_page_physsteal_within(npg: usize, low: usize, high: usize) -> Option<(Paddr, usize)> {
+    if page_init_done() || TABLE.get().is_some() {
+        kpanic(format_args!(
+            "uvm_page_physsteal_within: called _after_ bootstrap"
+        ));
+    }
+
+    let mut b = BOOT.lock();
+    let n = b.n;
+    let segno = b.segs[..n].iter().position(|seg| {
+        seg.avail_start >= low
+            && seg.avail_end <= high
+            && seg.avail_start < seg.avail_end
+            && seg.avail_end == seg.end
+    })?;
+    let seg = &mut b.segs[segno];
+    // Shrink so it'll fit in the segment.
+    let npg = npg.min(seg.avail_end - seg.avail_start);
+    seg.avail_end -= npg;
+    seg.end -= npg;
+    let pa = ptoa(seg.end);
+    // Remove the segment if it now has no pages.
+    if seg.start == seg.end {
+        b.remove(segno);
+    }
+    Some((Paddr::new(pa), npg))
+}
+
 /// `uvm_page_physload`: loads physical memory into the VM system. All arguments are page frame
 /// numbers; every page in `start..end` gets a page structure at [`uvm_page_init`], and
 /// `avail_start..avail_end` goes to the free pool; at most `policy.max` segments, kept by
@@ -2322,6 +2355,39 @@ mod tests {
         assert_eq!(uvm_page_physsteal(4), Some(Paddr::new(ptoa(0x100))));
         assert_eq!(boot_segments(&mut segs), 1);
         assert_eq!((segs[0].start, segs[0].end), (0x200, 0x202));
+    }
+
+    /// Only a segment that is whole between the two limits gives frames, its last ones, and no
+    /// more than it has.
+    #[test]
+    fn physsteal_within_takes_from_a_segment_between_the_limits() {
+        let _g = testutil::pages_reset();
+        let p = testutil::HOST_SEGS;
+        for (a, z) in [(0x10, 0x100), (0x100, 0x104), (0x200, 0x300)] {
+            assert_eq!(uvm_page_physload(a, z, a, z, 0, p), Ok(()));
+        }
+        let mut segs = [VmPhysseg::EMPTY; MAX_SEGS];
+        // One starts too low, the next ends too high.
+        assert_eq!(uvm_page_physsteal_within(1, 0x11, 0x103), None);
+        assert_eq!(
+            uvm_page_physsteal_within(3, 0x11, 0x104),
+            Some((Paddr::new(ptoa(0x101)), 3))
+        );
+        assert_eq!(boot_segments(&mut segs), 3);
+        // The table has the biggest segment first.
+        let cut = segs
+            .iter()
+            .find(|s| s.start == 0x100)
+            .map(|s| (s.end, s.avail_end));
+        assert_eq!(cut, Some((0x101, 0x101)));
+        assert!(!PHYS_PAGES.loaded(Paddr::new(ptoa(0x103))));
+        // The one frame left, of the three asked for, and the segment goes.
+        assert_eq!(
+            uvm_page_physsteal_within(3, 0x11, 0x104),
+            Some((Paddr::new(ptoa(0x100)), 1))
+        );
+        assert_eq!(boot_segments(&mut segs), 2);
+        assert_eq!(uvm_page_physsteal_within(3, 0x11, 0x104), None);
     }
 
     /// The end of the memory is the highest segment's, whatever the table's order.

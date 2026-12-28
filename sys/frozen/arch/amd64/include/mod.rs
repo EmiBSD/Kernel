@@ -23,7 +23,6 @@
 
 pub use hal::arch::amd64::include::_types;
 pub use sysdefs::dev::biosvar;
-pub mod bus;
 pub mod cpu;
 pub mod cpufunc;
 pub mod cpuvar;

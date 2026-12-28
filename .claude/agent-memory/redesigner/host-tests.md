@@ -869,3 +869,4 @@ metadata:
 - (N10.4.9) A test that needs `extent::EXTENT_TEST_LOCK` and the memory's lock takes the memory's first (`testutil::memory()`, `pages_install`, `setup_root`), as ppb and amd64's pci do; the other order can stop two tests for ever.
 - (N10.4.11) A self-test that a smoke holds to an exact count of switches hands the turn over by `wakeup` and a sleep, all threads pegged to one CPU; by `yield` a `schedclock` tick puts one thread a queue behind and the other keeps the CPU (300 of 400, one boot in 74).
 - (N10.4.11) Red under host load and not the kernel: `smoke-amd64-bringup` without `time counter tsc of` (the C's calibration allows 50 us in 100 ms, so the HPET wins), and a smoke whose typed line stops half way with `ibuf overflows` in the log; run it again on a quiet Mac.
+- (N10.4.10) A fake disk that answers a crafted label must do its own offset arithmetic saturating: the overflow that a "any number" test finds first is the test's.

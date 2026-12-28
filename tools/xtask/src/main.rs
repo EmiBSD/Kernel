@@ -80,7 +80,8 @@
 //! cargo xtask smoke|smoke2|qemu ... --image tree|init
 //! cargo xtask smoke|smoke2|qemu ... --kernel K --root bare|init[=FILE]|init-rd[=FILE]|tree[=DIR]
 //!                   [--owners FILE] [--duid HEX16] [--selftest WORD] [--boot-die MARK]
-//!                   [--boot-flags -FLAGS | --boot-manual] [--expect-root] [--boot-on nvme]
+//!                   [--boot-flags -FLAGS | --boot-manual] [--expect-root]
+//!                   [--boot-on nvme|virtio]
 //!                                          boot through efiboot (efiboot.rs): a shared
 //!                                          image of `just efiboot-images-A`, or a per-run
 //!                                          one made first (efiboot-image's options), both
@@ -89,7 +90,9 @@
 //!                                          --boot-manual (the recipe types); --expect-root
 //!                                          expects `(<duid>.a) swap on`; --boot-on puts the
 //!                                          image on an NVMe namespace (EDK2 AArch64 boots
-//!                                          no AHCI disk); every per-run image's /bsd is
+//!                                          no AHCI disk) or, amd64, on a virtio disk (with
+//!                                          --selftest disk, expects its first blocks'
+//!                                          checksum); every per-run image's /bsd is
 //!                                          stripped of its debug sections;
 //!                                          image, --cmdline, --init, --ramdisk and
 //!                                          --expect-ramdisk are retired and refused,
@@ -286,8 +289,8 @@ const REFERENCE_DIR: &str = "reference/openbsd-src";
 
 const USAGE: &str = "usage: cargo xtask <lz check | lz status [--write] | lz drift [--fetch] [--security] [--functions] [--strict] | \
                      lz trace <lz path>:<item> | lz trace --rust <path>:<item> | lz trace --c <c path>:<item> | lz patch <commit> | \
-                     qemu --arch A (--image tree|init | --kernel K --root bare|init|init-rd|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--nic MODEL [--nic-bridge]] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--fb] | gen-syscalls [--check] | \
-                     smoke --arch A (--image tree|init | --kernel K --root bare|init|init-rd|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--nic MODEL [--nic-bridge]] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... [--expect-marks M] [--expect-fn F]... --expect L... | \
+                     qemu --arch A (--image tree|init | --kernel K --root bare|init|init-rd|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--nic MODEL [--nic-bridge]] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--virtio-pin] [--fb] | gen-syscalls [--check] | \
+                     smoke --arch A (--image tree|init | --kernel K --root bare|init|init-rd|tree) [--disk-fresh] [--disks N] [--disk-set NAME] [--nvme FILE] [--ahci FILE] [--scsi-cd ISO] [--lsi FILE [--lsi-cd ISO]] [--pci-serial FILE] [--pci-bridges] [--nic MODEL [--nic-bridge]] [--machine pc] [--ide|--megasas|--megasas-gen2|--mptsas|--pvscsi|--am53c974|--dc390|--ufs|--sdhci|--sdhci-pio|--floppy FILE]... [--ipmi] [--reboot] [--vio-mq] [--virtio-pin] [--expect-pci-serial T]... [--fb] [--screenshot-after L [--screen-text ROW:COL:TEXT]] [--sendkey-after L --sendkeys K] [--usb] [--usb-hc xhci|ehci|uhci|ohci] [--usb-mouse] [--usb-tablet] [--usb-wacom-tablet] [--usb-ccid] [--usb-net] [--usb-serial FILE [--usb-serial-send-after L --usb-serial-send T]... [--expect-usb-serial T]...] [--audio hda|ac97|usb] [--expect-tone] [--status N] [--send-after L --send T]... [--until-seen] [--timeout S] [--https-server DIR:PORT:MODE]... [--reject L]... [--expect-marks M] [--expect-fn F]... --expect L... | \
                      smoke2 --arch A (--image tree|init | --kernel K --root bare|init|init-rd|tree) [--timeout S] [--show-transcripts] [--b-openbsd] [--disk-fresh] [--disks N] [--both-|--a-|--b-send-after L --send T]... [--both-|--a-|--b-expect L]... [--reject L]... [--https-server DIR:PORT:MODE]... | \
                      smoke-all [-j N] [--just PATH] RECIPE... | \
                      unsafe-report [--write] [--check] [--shapes] | unsafe-report --json | \

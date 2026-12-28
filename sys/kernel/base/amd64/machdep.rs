@@ -136,8 +136,7 @@
 //!
 //! ## Deviations
 //! - What [`init_x86_64`] does not do yet is a visible gap where the C does it: `patinit`, which the
-//!   C calls before the console and which is said after it (N10.7.2); the bounce buffer of a crash
-//!   dump, taken from the memory under 4 GB when there is more (N10.4.10).
+//!   C calls before the console and which is said after it (N10.7.2).
 //! - [`cpu_startup`]'s microcode is N10.7.7's, its
 //!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
 //!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14).
@@ -198,13 +197,14 @@ use sysdefs::base::param::PAGE_SIZE;
 use sysdefs::base::syslimits::ARG_MAX as NCARGS;
 use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::dev::biosvar::{
-    BOOTARG_BOOTDUID, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_EFIINFO, BOOTARG_MEMMAP, BiosBootduid,
-    BiosDdb, BiosEfiinfo, BiosMemmap,
+    BOOTARG_BOOTDUID, BOOTARG_BOOTMAC, BOOTARG_BOOTSR, BOOTARG_DDB, BOOTARG_EFIINFO,
+    BOOTARG_MEMMAP, BiosBootduid, BiosBootmac, BiosDdb, BiosEfiinfo, BiosMemmap,
 };
 use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use crate::assert::kpanic;
-use crate::base::bootinfo::BootArgs;
+use crate::base::amd64::boot::{DUMPMEM, DumpMem};
+use crate::base::bootinfo::{BIOS_DISKS, BootArgs};
 use crate::base::log::{initmsgbuf, keep_msgbuf};
 use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
 use crate::base::panic::DB_CONSOLE;
@@ -217,11 +217,12 @@ use crate::dev::amd64::intr::intr_default_setup;
 use crate::dev::amd64::rtc::rtcinit;
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
-use crate::dev::disk::set_bootduid;
+use crate::dev::disk::{set_bootduid, set_bootmac};
 use crate::dev::ic::com::{com_constab, comcons_set};
 use crate::dev::pio::{cpu_init_extents, mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use crate::fs::bio::bufinit;
+use crate::fs::buf::MAXPHYS;
 use crate::kern::PROC0;
 use crate::sched::{CPUTYP_L, CPUTYP_SMT, SCHED_BLOCKCPU};
 use crate::vm::init::VmMachine;
@@ -229,7 +230,9 @@ use crate::vm::km::{
     KvMap, install_submap, kernel_map, kernel_map_min, prealloc_lowmem_ptps, uvm_km_suballoc,
 };
 use crate::vm::map::VM_MAP_PAGEABLE;
-use crate::vm::page::{PHYSMEM, SegPolicy, SegStrat, physload, uvm_setpagesize};
+use crate::vm::page::{
+    PHYSMEM, SegPolicy, SegStrat, physload, uvm_page_physsteal_within, uvm_setpagesize,
+};
 use crate::vm::pmap::{pmap_bootstrap, pmap_postinit};
 use crate::vm::types::UvmConstraintRange;
 
@@ -305,7 +308,7 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     uvm_setpagesize();
 
     BOOTHOWTO.store(args.howto().cast_signed(), Ordering::Relaxed);
-    getbootinfo(&args);
+    let disks_left = getbootinfo(&args);
 
     // constab[]: wsdisplay(4)'s is first in the C (see the module's deviations).
     cninit(&[com_constab()]);
@@ -317,6 +320,12 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     printf(format_args!(
         "bsd: booted on {MACHINE} by boot(8) efiboot\n"
     ));
+    if disks_left != 0 {
+        printf(format_args!(
+            "init_x86_64: {disks_left} disks of boot(8)'s list are too many: not looked for
+"
+        ));
+    }
     // The C's is before the console: said here, where it can be read.
     let _ = unported!("amd64 gap N10.7.2: patinit");
 
@@ -338,10 +347,13 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// `getbootinfo(bootinfo, bootinfo_size)`: what boot(8) says, each record to its owner.
-fn getbootinfo(args: &LoaderArgs) {
+/// `getbootinfo(bootinfo, bootinfo_size)`: what boot(8) says, each record to its owner. How many
+/// disks of its list there was no room for.
+fn getbootinfo(args: &LoaderArgs) -> usize {
     let read = |at: usize, dst: &mut [u8]| args.arg_list(at, dst);
     let list = BootArgs::new(&read);
+    // BOOTARG_DISKINFO, BOOTARG_CKSUMLEN and bootdev.
+    let disks_left = BIOS_DISKS.lock().read(list, args.bootdev());
     // BOOTARG_CONSDEV: the last one's, as the C.
     if let Some(c) = list.com_console() {
         comcons_set(c);
@@ -366,12 +378,18 @@ fn getbootinfo(args: &LoaderArgs) {
                 let (at, len) = q.softraid_place();
                 args.wipe_args(at, len);
             }
-            // BOOTARG_CONSDEV is above; BOOTARG_MEMMAP and _EFIINFO are `memory`'s. BOOTARG_DISKINFO,
-            // _CKSUMLEN, _BOOTMAC and _UCODE stay in the list for the step that reads each;
+            BOOTARG_BOOTMAC => {
+                if let Some(m) = list.get::<BiosBootmac>(&q) {
+                    set_bootmac(m.mac);
+                }
+            }
+            // BOOTARG_CONSDEV, _DISKINFO and _CKSUMLEN are above; BOOTARG_MEMMAP and _EFIINFO are
+            // `memory`'s. BOOTARG_UCODE stays in the list for the step that reads it;
             // BOOTARG_APMINFO and _PCIINFO are i386's.
             _ => {}
         }
     }
+    disks_left
 }
 
 /// The memory: boot(8)'s map to the clusters (`base::memmap`), the kernel's address space, the
@@ -466,12 +484,21 @@ fn memory(args: &LoaderArgs) {
     if load.all().is_empty() {
         kpanic(format_args!("init_x86_64: can't find end of memory"));
     }
-    // Memory over the 32-bit barrier: a dump needs a buffer under it.
-    if clusters.end() > u64::from(u32::MAX) {
-        let _ = unported!("amd64 gap N10.4.10: the crash dump's bounce buffer");
-    }
+    clusters.keep();
     // Steal memory for the message buffer (at end of core).
     keep_msgbuf();
+    // Steal some memory for a dump bouncebuffer if we have memory over the 32-bit barrier.
+    let end_of = |c: &UvmConstraintRange| c.ucr_high.as_usize() + 1;
+    if clusters.end() > end_of(&DMA_CONSTRAINT) as u64 {
+        let (low, high) = (atop(end_of(&ISA_CONSTRAINT)), atop(end_of(&DMA_CONSTRAINT)));
+        let Some((paddr, npg)) = uvm_page_physsteal_within(atop(MAXPHYS), low, high) else {
+            kpanic(format_args!(
+                "init_x86_64: no memory between 0xffffff-0xffffffff"
+            ));
+        };
+        let size = ptoa(npg);
+        let _ = DUMPMEM.set(DumpMem { paddr, size });
+    }
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));
 }

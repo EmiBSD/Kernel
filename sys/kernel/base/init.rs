@@ -609,6 +609,10 @@ fn main() -> ! {
 
     // Configure root/swap devices
     diskconf();
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::disk_requested() {
+        crate::selftest::disk::disk_check();
+    }
 
     // Make debug symbols available in ddb.
     let _ = unported!("db_ctf_init");

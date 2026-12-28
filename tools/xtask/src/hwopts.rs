@@ -164,6 +164,8 @@
 //!   their DMA through the IOMMU (virtio_pci negotiates `VIRTIO_F_ACCESS_PLATFORM`); without
 //!   it QEMU's virtio devices bypass the IOMMU. Emulated devices (AHCI, NVMe, ...) always
 //!   go through it. On arm64 the one model is `smmuv3` (M16f, below).
+//! - `--virtio-pin` (`qemu`, `smoke`, N10.4.10; amd64): the virtio devices have no MSI-X table
+//!   (`vectors=0`), so virtio(4) takes their interrupts by the function's pin.
 //! - `--gic N` (`qemu`, `smoke`, `smoke2`, M16f; arm64): the version of `virt`'s interrupt
 //!   controller, `2` (QEMU's default, ampintc(4) with its GICv2m MSI frame) or `3` (agintc(4)
 //!   with its ITS, `gic-version=3`). Without the option the environment's `EMIBSD_GIC` (`2`
@@ -510,6 +512,9 @@ static GRID_LINE: Mutex<Option<String>> = Mutex::new(None);
 /// `--vio-mq`: vio0's virtio-net offers multiqueue (`mq=on`, set once by `main`).
 static VIO_MQ: OnceLock<()> = OnceLock::new();
 
+/// `--virtio-pin`: amd64's virtio devices interrupt by their pin (set once by `main`).
+static VIRTIO_PIN: OnceLock<()> = OnceLock::new();
+
 /// The IOMMUs `--iommu` takes: the model, its arch, and QEMU's `-device` for it (amd64's
 /// are q35 devices; arm64's SMMUv3 is a `virt` machine property, [`virt_machine`]).
 const IOMMU_MODELS: &[(&str, Arch, &str)] = &[
@@ -694,6 +699,12 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     if args.contains(&"--vio-mq") {
         let _ = VIO_MQ.set(());
     }
+    if args.contains(&"--virtio-pin") {
+        if args.windows(2).any(|w| w == ["--arch", "arm64"]) || args.contains(&"--virtio-gpu") {
+            return Err("--virtio-pin: amd64's network card and disks only".into());
+        }
+        let _ = VIRTIO_PIN.set(());
+    }
     if args.contains(&"--fb") {
         let _ = FB.set(());
     }
@@ -834,12 +845,18 @@ fn iommu_args_for(dev: Option<&str>) -> Vec<String> {
 }
 
 /// The extra properties of amd64's `virtio-*-pci` devices: with `--iommu`, modern-only and
-/// behind the IOMMU (`disable-legacy=on,iommu_platform=on`).
+/// behind the IOMMU (`disable-legacy=on,iommu_platform=on`); with `--virtio-pin`, no MSI-X.
 pub(crate) fn virtio_pci_props() -> &'static str {
-    if q35_iommu_dev().is_some() {
-        ",disable-legacy=on,iommu_platform=on"
-    } else {
-        ""
+    virtio_pci_props_for(q35_iommu_dev().is_some(), VIRTIO_PIN.get().is_some())
+}
+
+/// [`virtio_pci_props`] with the two choices given.
+fn virtio_pci_props_for(iommu: bool, pin: bool) -> &'static str {
+    match (iommu, pin) {
+        (false, false) => "",
+        (true, false) => ",disable-legacy=on,iommu_platform=on",
+        (false, true) => ",vectors=0",
+        (true, true) => ",disable-legacy=on,iommu_platform=on,vectors=0",
     }
 }
 
@@ -2826,6 +2843,9 @@ mod tests {
         assert!(set(Path::new("/r"), &["--nic", "rtl8029"]).is_err());
         assert!(set(Path::new("/r"), &["--nic"]).is_err());
         assert!(set(Path::new("/r"), &["--nic", "e1000", "--vio-mq"]).is_err());
+        assert!(set(Path::new("/r"), &["--arch", "arm64", "--virtio-pin"]).is_err());
+        assert_eq!(virtio_pci_props_for(false, true), ",vectors=0");
+        assert!(virtio_pci_props_for(true, true).ends_with("iommu_platform=on,vectors=0"));
     }
 
     #[test]

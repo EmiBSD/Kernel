@@ -62,31 +62,46 @@
 //! - `viac3_rnd`, `viac3_crypto_setup` (VIA's processors), `pclmul_setup` and `aesni_setup` (the
 //!   processor's instructions for crypto(9), which the software driver does without) are not ported:
 //!   one line says it, after `rdrand`'s.
-//! - What [`diskconf`] asks of the boot disk, with `dkcsumattach` and `dumpconf`, is N10.4.10's: a
-//!   line until then. The one root it can choose is a ramdisk's in the kernel (rd(4)).
+//! - A partition of `bootdev` that no disk can have, which no loader gives, names no boot disk: the
+//!   root is then `a` of the disk of the loader's DUID. `HIBERNATE` is not configured.
+//! - Under the smokes (feature `qemu`), `cpu_configure` runs the check of `bus_dma(9)` over the
+//!   machine's tag as soon as there is one.
 //!
 //! ## Redesign
 //! - The two are functions of the machine's module that `main` calls by name, as arm64's.
 //! - `device_register` has an empty body in the C (autoconf.c:221), for this machine and for arm64:
 //!   `kernel::dev::autoconf` has it for both. `nam2blk[]` is a field of the machine's tables
 //!   ([`ioconf`](super::ioconf)).
+//! - `bios_bootmac` and the search for its interface are the disk layer's, for every machine
+//!   (`kernel::dev::disk`); `bootdev` is a field of what the loader said of the disks
+//!   (`base::bootinfo`), which `dkcsumattach` ([`dkcsum`](super::dkcsum)) has made the kernel's.
 
 use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::{IPL_NONE, spllower};
 use hal::cpu::take_all_priorities;
-use sysdefs::proc::reboot::RB_USERREQ;
+use sysdefs::dev::disklabel::MAXPARTITIONS;
+use sysdefs::proc::reboot::{B_DEVMAGIC, B_MAGICMASK, RB_USERREQ, b_partition, b_type, b_unit};
 
 use crate::assert::kpanic;
-use crate::base::prf::unported;
+use crate::base::bootinfo::BIOS_DISKS;
+use crate::base::dump::dumpconf;
+use crate::base::prf::{Str, printf, snprintf, unported};
 use crate::base::reboot::COLD;
+use crate::dev::amd64::bus_dma::bus_dma_init;
 use crate::dev::amd64::cpu::rdrand_start;
+use crate::dev::amd64::dkcsum::dkcsumattach;
 use crate::dev::amd64::ioapic::ioapic_enable;
 use crate::dev::amd64::lapic::lapic_set_lvt;
 use crate::dev::autoconf::config_rootfound;
-use crate::dev::device::Aux;
-use crate::dev::disk::{mountroot_get, setroot};
+use crate::dev::device::{Aux, DevRef};
+#[cfg(feature = "nfsclient")]
+use crate::dev::disk::{boot_interface, bootmac};
+use crate::dev::disk::{findblkname, parsedisk, setroot};
 use crate::kern::Kern;
+#[cfg(feature = "nfsclient")]
+use crate::net::if_ethersubr::ether_sprintf;
+use crate::net::mbuf::mbuf_dma_64bit_enable;
 
 /// `cpu_configure()`: attaches the machine's devices, from mainbus(4) down, and ends the cold
 /// start. Called once, by `main` on the boot processor, at the level `init_x86_64` left.
@@ -94,14 +109,16 @@ pub fn cpu_configure() {
     // x86_64_proc0_tss_ldt_init(): `hal` made process 0's stack the processor's with its tables.
     let _ = unported!("amd64 gap N10.7: pmap_randomize");
     let _ = unported!("amd64 gap N10.4.15: map_tramps");
-    let _ = unported!("amd64 gap N10.4.10: bus_dma_init");
+    bus_dma_init();
+    #[cfg(feature = "qemu")]
+    crate::dev::bus_dma::bus_dma_selftest(&super::bus_dma::MAINBUS_DMA_TAG);
 
     if config_rootfound(b"mainbus", &Aux::Typed(&())).is_none() {
         kpanic(format_args!("configure: mainbus not configured"));
     }
 
     // intr_printconfig(): `option INTRDEBUG`'s.
-    let _ = unported!("amd64 gap N10.4.10: mbuf_dma_64bit_enable");
+    mbuf_dma_64bit_enable();
     lapic_set_lvt();
     ioapic_enable();
     let _ = unported!("amd64 gap N10.7: unmap_startup");
@@ -117,11 +134,49 @@ pub fn cpu_configure() {
 }
 
 /// `diskconf()`: chooses the root, swap and dump devices by what boot(8) said of its disk.
+/// Called by `main` once every device has attached.
 pub fn diskconf() {
-    let _ = unported!("amd64 gap N10.4.10: diskconf");
-    // A kernel with a ramdisk has its root from the start, whatever it booted from.
-    if mountroot_get().is_some() {
-        setroot::<Kern>(None, 0, RB_USERREQ);
+    dkcsumattach::<Kern>();
+
+    let bootdev = BIOS_DISKS.lock().bootdev;
+    let mut bootdv = None;
+    let mut part = 0;
+    if bootdev & B_MAGICMASK == B_DEVMAGIC && (b_partition(bootdev) as usize) < MAXPARTITIONS {
+        part = b_partition(bootdev);
+        bootdv = boot_disk(b_type(bootdev), b_unit(bootdev), part);
     }
+
+    #[cfg(feature = "nfsclient")]
+    if let Some(mac) = bootmac() {
+        let s = ether_sprintf(&mac);
+        if let Some(ifp) = boot_interface(mac) {
+            ifp.if_xname.with_str(|name| {
+                printf(format_args!(
+                    "PXE boot MAC address {}, interface {}\n",
+                    Str(&s),
+                    Str(name)
+                ));
+                bootdv = parsedisk(name, 0).map(|(dv, _)| dv);
+            });
+            part = 0;
+        } else {
+            printf(format_args!(
+                "PXE boot MAC address {}, interface unknown\n",
+                Str(&s)
+            ));
+        }
+    }
+
+    setroot::<Kern>(bootdv, part, RB_USERREQ);
+    dumpconf::<Kern>();
+}
+
+/// The kernel's disk of block major `maj` and number `unit`, asked for by its partition `part`.
+fn boot_disk(maj: u32, unit: u32, part: u32) -> Option<DevRef> {
+    let name = findblkname(maj as i32)?;
+    let mut buf = [0u8; 32];
+    let len = snprintf(&mut buf, format_args!("{}{unit}", Str(name)));
+    let (dv, _) = parsedisk(buf.get(..len)?, part)?;
+    Some(dv)
 }
 /* </CODE> */
