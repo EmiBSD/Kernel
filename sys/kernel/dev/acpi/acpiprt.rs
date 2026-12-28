@@ -429,7 +429,8 @@ mod attach {
         CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Typed, UnitTable,
     };
     use crate::dev::machine::acpipci::pci_lookup_segment;
-    use crate::dev::machine::pci_machdep::{ioapic_route, mp_tables, pci_route_add};
+    use crate::dev::machine::ioapic;
+    use crate::dev::machine::pci_machdep::{ioapic_route, pci_route_add};
     use crate::dev::pci::pcireg::{
         PCI_BHLC_REG, PCI_INTERRUPT_LINE_MASK, PCI_INTERRUPT_LINE_SHIFT, PCI_INTERRUPT_REG,
         pci_hdrtype_multifn, pci_interrupt_pin,
@@ -500,13 +501,11 @@ mod attach {
 
     /// `acpiprt_prt_add`'s last half: the entry `e` of bus `bus` where `pci_intr_map` looks.
     fn prt_add(prt: &DevRef, bus: u8, e: &Entry) {
-        if mp_tables() {
+        if ioapic::present() {
             let int = e.irq.int;
             let route = |gsi| ioapic_route(gsi, e.irq.low, e.irq.edge);
             match int.map_or(Err(Errno::ENOENT), route) {
                 Ok(ih) => pci_route_add(bus, e.dev, e.pin, ih),
-                // The gap has said its step.
-                Err(Errno::ENOSYS) => {}
                 Err(_) => printf(format_args!(
                     "{}: no apic found for irq {}\n",
                     prt.xname(),

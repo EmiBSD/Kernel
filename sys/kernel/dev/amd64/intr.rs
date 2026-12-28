@@ -238,7 +238,7 @@ use crate::assert::{kassert, kpanic};
 use crate::base::prf::{Str, printf};
 use crate::base::reboot::COLD;
 use crate::dev::amd64::i8259::{self, ICU_OFFSET};
-use crate::dev::amd64::{ioapic, lapic};
+use crate::dev::amd64::{ioapic, lapic, pci_machdep};
 use crate::dev::evcount::{Evcount, evcount_attach, evcount_detach, evcount_revector};
 use crate::dev::intr::{BarrierWait, IntrHandler};
 
@@ -319,19 +319,15 @@ pub enum Pic {
     I8259,
     /// An `ioapic_softc`'s: the ioapic, by its place among them. A pin is one of its own.
     Ioapic(u8),
-    /// `msi_pic`: a device by a message. A pin is a tag of the configuration space with the message's
-    /// number in its low eight bits (`PCI_MSI_PIN`).
+    /// `msi_pic`: a device by a message. Nothing here tells the device: `pci_machdep` writes the
+    /// message in it once its handler is there, and stops it before that goes. A pin is a tag of the
+    /// configuration space with the message's number in its low eight bits (`PCI_MSI_PIN`).
     Msi,
     /// `msix_pic`: the same, by a message of its table.
     Msix,
     /// A controller whose interrupts come by the local APIC and that notes what it is told.
     #[cfg(test)]
     Double,
-}
-
-/// What of MSI is not here yet.
-fn msi_gap(what: &str) -> ! {
-    kpanic(format_args!("amd64 gap N10.4.9: {what}"))
 }
 
 impl Pic {
@@ -352,8 +348,7 @@ impl Pic {
         match self {
             Self::I8259 => i8259::hwmask(pin),
             Self::Ioapic(unit) => ioapic::get(unit).hwmask(pin),
-            Self::Msi => msi_gap("msi_hwmask"),
-            Self::Msix => msi_gap("msix_hwmask"),
+            Self::Msi | Self::Msix => {}
             #[cfg(test)]
             Self::Double => tests::did(tests::Did::Mask),
         }
@@ -364,8 +359,7 @@ impl Pic {
         match self {
             Self::I8259 => i8259::hwunmask(pin),
             Self::Ioapic(unit) => ioapic::get(unit).hwunmask(pin),
-            Self::Msi => msi_gap("msi_hwunmask"),
-            Self::Msix => msi_gap("msix_hwunmask"),
+            Self::Msi | Self::Msix => {}
             #[cfg(test)]
             Self::Double => tests::did(tests::Did::Unmask),
         }
@@ -376,8 +370,7 @@ impl Pic {
         match self {
             Self::I8259 => i8259::route(pin, true),
             Self::Ioapic(unit) => ioapic::get(unit).addroute(pin, to),
-            Self::Msi => msi_gap("msi_addroute"),
-            Self::Msix => msi_gap("msix_addroute"),
+            Self::Msi | Self::Msix => {}
             #[cfg(test)]
             Self::Double => tests::did(tests::Did::Route),
         }
@@ -388,24 +381,9 @@ impl Pic {
         match self {
             Self::I8259 => i8259::route(pin, false),
             Self::Ioapic(unit) => ioapic::get(unit).delroute(pin),
-            Self::Msi => msi_gap("msi_delroute"),
-            Self::Msix => msi_gap("msix_delroute"),
+            Self::Msi | Self::Msix => {}
             #[cfg(test)]
             Self::Double => tests::did(tests::Did::Mask),
-        }
-    }
-
-    /// `pic_allocidtvec`, or `idt_vec_alloc` for a controller without one: a vector from `low` on for
-    /// `pin`.
-    fn vector(self, vectors: &mut VectorMap, pin: u32, low: u8) -> Option<u8> {
-        match self {
-            Self::I8259 | Self::Ioapic(_) | Self::Msix => vectors.alloc(low, IDT_INTR_HIGH),
-            Self::Msi => {
-                let _ = pin;
-                msi_gap("msi_allocidtvec")
-            }
-            #[cfg(test)]
-            Self::Double => vectors.alloc(low, IDT_INTR_HIGH),
         }
     }
 
@@ -469,9 +447,15 @@ impl VectorMap {
             range.end - 1 <= u16::from(high) && range.clone().all(|v| self.is_free(v as u8))
         })? as u8;
         for v in v..=v + (num - 1) {
-            self.0[usize::from(v) / 64] |= 1 << (v % 64);
+            self.take(v);
         }
         Some(v)
+    }
+
+    /// `v`, taken.
+    fn take(&mut self, v: u8) -> u8 {
+        self.0[usize::from(v) / 64] |= 1 << (v % 64);
+        v
     }
 
     /// `idt_vec_free(vec)`.
@@ -715,6 +699,17 @@ enum Refused {
 /// What the lock guards: who has which vector. The sources change under it too.
 struct Config {
     vectors: VectorMap,
+    /// The MSI that a vector was taken for ([`Establish::pin`]: the function and the message), with a
+    /// handler or before it has one.
+    messages: [Option<u32>; 256],
+}
+
+impl Config {
+    /// `v` is nobody's.
+    fn give_up(&mut self, v: u8) {
+        self.messages[usize::from(v)] = None;
+        self.vectors.free(v);
+    }
 }
 
 /// The machine's interrupts.
@@ -760,6 +755,7 @@ impl Intr {
                 IPL_HIGH,
                 Config {
                     vectors: VectorMap::new(),
+                    messages: [None; 256],
                 },
             ),
             vectors: [const { AtomicU8::new(0) }; 256],
@@ -1021,8 +1017,44 @@ impl Intr {
                     .find_map(on)
             })?,
         };
-        let vector = pic.vector(&mut c.vectors, pin, low)?;
+        let vector = match pic {
+            Pic::Msi => self.msi_vector(c, cpu, pin, low, pci_machdep::msi_messages(pin)?)?,
+            _ => c.vectors.alloc(low, IDT_INTR_HIGH)?,
+        };
         Some((cpu, slot, vector))
+    }
+
+    /// `msi_allocidtvec(pic, pin, low, high)`: the vector on CPU `n` of the message `pin`, of a function
+    /// that has `all` on. They are in a row, from the first one's, which has to be there before the
+    /// others and on the same CPU: the function adds its number to what the first one's message has.
+    /// The first one takes the vectors of all, each for its message.
+    fn msi_vector(&self, c: &mut Config, n: usize, pin: u32, low: u8, all: u8) -> Option<u8> {
+        let cpu = self.cpu(n)?;
+        let of = |pin| cpu.sources[cpu.find(0..FIRST_FIXED, Pic::Msi, pin)?].route();
+        if let Some(r) = of(pin) {
+            // It is shared with nobody, which `link` says.
+            return Some(r.vector);
+        }
+        match (pin & 0xff) as u8 {
+            0 => {
+                let first = c.vectors.alloc_range(low, IDT_INTR_HIGH, all)?;
+                for vec in 0..all {
+                    c.messages[usize::from(first + vec)] = Some(pin | u32::from(vec));
+                }
+                Some(first)
+            }
+            vec if vec < all => {
+                let v = of(pin & !0xff)?.vector.checked_add(vec)?;
+                let whose = &mut c.messages[usize::from(v)];
+                // One that was given back while the first stayed may be another's by now.
+                if c.vectors.is_free(v) {
+                    c.vectors.take(v);
+                    *whose = Some(pin);
+                }
+                (*whose == Some(pin)).then_some(v)
+            }
+            _ => None,
+        }
     }
 
     /// `intr_establish`'s work once the record is made.
@@ -1056,7 +1088,7 @@ impl Intr {
         let old = had.map(|r| r.vector).filter(|&v| v != vector);
         let ist = ist.inspect_err(|_| {
             if old.is_some() {
-                c.vectors.free(vector);
+                c.give_up(vector);
             }
         })?;
 
@@ -1091,7 +1123,7 @@ impl Intr {
         cpu.calculatemasks();
         if let Some(old) = old {
             self.vectors[usize::from(old)].store(0, Ordering::Release);
-            c.vectors.free(old);
+            c.give_up(old);
         }
 
         // evcount_attach(&ih->ih_count, what, &source->is_idtvec): the counters of a source all say
@@ -1142,7 +1174,27 @@ impl Intr {
         route.pic.delroute(ih.pin);
         self.vectors[usize::from(route.vector)].store(0, Ordering::Release);
         if !route.pic.is_legacy() {
-            c.vectors.free(route.vector);
+            self.give_up(&mut c, route);
+        }
+    }
+
+    /// The vector of `route`, which has no handler any more, is nobody's; and with the first of a
+    /// function's messages, so are those that it took for the others and that have no handler.
+    fn give_up(&self, c: &mut Config, route: Route) {
+        c.give_up(route.vector);
+        if route.pic != Pic::Msi || route.pin & 0xff != 0 {
+            return;
+        }
+        for vec in 1..32 {
+            let Some(v) = route.vector.checked_add(vec) else {
+                return;
+            };
+            let i = usize::from(v);
+            if c.messages[i] == Some(route.pin | u32::from(vec))
+                && self.vectors[i].load(Ordering::Relaxed) == 0
+            {
+                c.give_up(v);
+            }
         }
     }
 }
@@ -1233,6 +1285,20 @@ pub fn cpu_intr_init(core: &'static CpuCore) {
 /// An established handler (`struct intrhand *`).
 #[derive(Clone, Copy)]
 pub struct IntrHandle(&'static Intrhand);
+
+impl IntrHandle {
+    /// Who signals it, by which pin, and where that goes: what the message of a function has.
+    pub fn route(self) -> (Pic, u32, Target) {
+        let (n, slot) = self.0.place();
+        let route = INTR
+            .cpu(n)
+            .and_then(|c| Some((c, c.sources[slot].route()?)));
+        let Some((cpu, route)) = route else {
+            kpanic(format_args!("intr_handle: handler not registered"));
+        };
+        (route.pic, route.pin, target(cpu, &route))
+    }
+}
 
 impl core::fmt::Debug for IntrHandle {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1516,6 +1582,55 @@ mod tests {
         );
         assert_eq!(v.alloc_range(0xe0, IDT_INTR_HIGH, 8), None, "and 0xef");
         assert_eq!(v.alloc_range(0xe0, IDT_INTR_HIGH, 4), Some(0xe4));
+    }
+
+    #[test]
+    fn the_messages_of_a_function_are_in_a_row_after_the_first_one_s() {
+        const PIN: u32 = 0x8000_1800;
+        let (_turn, m) = machine();
+        let vector = |vec: u32| {
+            let mut c = m.config.lock();
+            m.msi_vector(&mut c, 0, PIN | vec, 0x60, 4)
+        };
+        assert_eq!(vector(1), None, "the first has no handler yet");
+        assert_eq!(vector(0), Some(0x60));
+        let first = Route {
+            pic: Pic::Msi,
+            pin: PIN,
+            ist: Ist::Pulse,
+            maxlevel: IPL_BIO,
+            vector: 0x60,
+        };
+        m.boot.sources[20]
+            .route
+            .store(first.pack(), Ordering::Release);
+        assert_eq!(
+            [0, 1, 3, 4].map(vector),
+            [Some(0x60), Some(0x61), Some(0x63), None]
+        );
+        // The four are taken; the next function's are after them.
+        let mut c = m.config.lock();
+        assert_eq!(m.msi_vector(&mut c, 0, PIN + 0x800, 0x60, 1), Some(0x64));
+        // The second's handler went, and its vector is another's: it has none, until that goes too.
+        c.give_up(0x61);
+        assert_eq!(c.vectors.alloc(0x60, IDT_INTR_HIGH), Some(0x61));
+        assert_eq!(m.msi_vector(&mut c, 0, PIN | 1, 0x60, 4), None);
+        c.give_up(0x61);
+        // Or it is another function's, taken for a message that has no handler yet.
+        assert_eq!(m.msi_vector(&mut c, 0, PIN + 0x1000, 0x60, 1), Some(0x61));
+        assert_eq!(m.msi_vector(&mut c, 0, PIN | 1, 0x60, 4), None);
+        c.give_up(0x61);
+        assert_eq!(m.msi_vector(&mut c, 0, PIN | 1, 0x60, 4), Some(0x61));
+        assert!(!c.vectors.is_free(0x61));
+
+        // The first one goes: with it the others' but the last's, which has a handler, and nobody
+        // else's.
+        m.vectors[0x63].store(9, Ordering::Release);
+        m.give_up(&mut c, first);
+        assert_eq!(
+            [0x60, 0x61, 0x62, 0x63, 0x64].map(|v| c.vectors.is_free(v)),
+            [true, true, true, false, false]
+        );
     }
 
     #[test]

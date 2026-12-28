@@ -95,9 +95,11 @@
 //! wrote. A message (MSI, MSI-X) is a write to the local APIC of the processor ([`message`]).
 //!
 //! ## Deviations
-//! - Nothing establishes a handler yet: [`intr_establish`] says its step (N10.4.9, on N10.4.7's
-//!   interrupts), and `msi_pic` and `msix_pic` come with it. Until then an I/O APIC's pin has no
-//!   handle either ([`ioapic_route`]).
+//! - A function's messages have the vectors that its first one was given, on the same processor.
+//!   Another is refused until the first has its handler, and when its vector is somebody else's by
+//!   then, with a handler or before it has one (OPENBSD_BUGS 1605); so is any for a processor whose
+//!   APIC's number is over 255 (OPENBSD_BUGS 1606). A message past 255 of an MSI-X table has no
+//!   handle (OPENBSD_BUGS 1607).
 //! - [`PCI_BUS_DMA_TAG`]'s maps are made and hold nothing: what loads one is N10.4.10's.
 //! - acpidmar(4)'s part of `pci_probe_device_hook` is N10.6.14's.
 //! - A register past the 256 bytes that no window reaches is read as all ones, and a write of it is
@@ -122,6 +124,9 @@
 //! - A message's vector is `PciIntr`'s own field; the C packs it in the low byte of the tag.
 //! - `pciio_ex`, `pcimem_ex` and `pcibus_ex` are one value, made at the first call
 //!   ([`pci_init_extents`]).
+//! - `msi_pic` and `msix_pic` are `intr`'s `Pic::Msi` and `Pic::Msix`, which give the vector; the
+//!   function is told of it here ([`intr_establish`]), before its handler goes and after it is there,
+//!   with no lock held: an MSI-X table has to be mapped.
 //! - `mp_busses[].mb_intrs`, which mixes PCI's buses with ISA's, is the PCI half alone here
 //!   ([`Route`]), and the lookups of `pci_intr_map` are arguments of the function that decides
 //!   ([`intx_line`]), so the host's tests run it.
@@ -148,18 +153,22 @@ use crate::base::prf::{printf, unported};
 use crate::dev::acpi::acpi::{
     acpi_lock, acpi_pci_match, acpi_pci_min_powerstate, acpi_pci_set_powerstate,
 };
+use crate::dev::amd64::intr::{Establish, Ist, Pic};
+use crate::dev::amd64::ioapic::{Polarity, Wire, ioapic_find_bybase, isa_pin};
 use crate::dev::amd64::lapic;
 use crate::dev::bus_dma::{Dir, DmaMap, DmaRef, DmaTag, MapReq, Owner};
 use crate::dev::device::{DevRef, M_DEVBUF};
 use crate::dev::intr::IntrHandler;
-use crate::dev::pci::pci::pci_get_capability;
+use crate::dev::pci::pci::{
+    pci_get_capability, pci_msi_enable, pci_msix_enable, pci_msix_table_map,
+};
 use crate::dev::pci::pci_map::{pci_mapreg_assign, pci_mapreg_type};
 use crate::dev::pci::pcireg::{
     PCI_CAP_MSI, PCI_CAP_MSIX, PCI_CONFIG_SPACE_SIZE, PCI_INTERRUPT_PIN_MAX, PCI_MAPREG_END,
     PCI_MAPREG_START, PCI_MAPREG_TYPE, PCI_MAPREG_TYPE_MEM, PCI_MSI_MASK32, PCI_MSI_MASK64,
     PCI_MSI_MC_C64, PCI_MSI_MC_MMC_MASK, PCI_MSI_MC_MMC_SHIFT, PCI_MSI_MC_MME_MASK,
-    PCI_MSI_MC_MME_SHIFT, PCI_MSI_MC_PVMASK, PCI_MSIX_TABLE, PCI_MSIX_TABLE_BIR,
-    PCI_MSIX_TABLE_OFF, PCIE_CONFIG_SPACE_SIZE, pci_msix_mc_tblsz,
+    PCI_MSI_MC_MME_SHIFT, PCI_MSI_MC_MSIE, PCI_MSI_MC_PVMASK, PCI_MSIX_TABLE, PCI_MSIX_TABLE_BIR,
+    PCI_MSIX_TABLE_OFF, PCI_MSIX_VC_MASK, PCIE_CONFIG_SPACE_SIZE, pci_msix_mc_tblsz, pci_msix_vc,
 };
 use crate::dev::pci::pcivar::{
     PCI_FLAGS_MSI_ENABLED, PciArgs, PciBusArgs, PciChipset, PciEstablished, PciIntr, PciIntrKind,
@@ -495,12 +504,21 @@ impl PciChipset for Mode1 {
         h: IntrHandler,
         name: &'static str,
     ) -> Option<PciEstablished> {
-        intr_establish(ih, level, cpu, h, name)
+        #[cfg(target_arch = "x86_64")]
+        return establish::intr_establish(self, ih, level, cpu, h, name);
+        // The handles of the host's tests are arm64's.
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (ih, level, cpu, h, name);
+            None
+        }
     }
 
-    /// `pci_intr_disestablish(pc, cookie)`. There is no cookie before [`intr_establish`] makes one.
-    fn intr_disestablish(&self, _e: PciEstablished) {
-        kpanic(format_args!("amd64 gap N10.4.9: pci_intr_disestablish"))
+    fn intr_disestablish(&self, e: PciEstablished) {
+        #[cfg(target_arch = "x86_64")]
+        establish::intr_disestablish(self, e);
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = e;
     }
 
     fn io_is_ports(&self) -> bool {
@@ -517,6 +535,9 @@ impl PciChipset for Mode1 {
         }
     }
 }
+
+/// `PCI_MSI_VEC_MASK`: a message's number, in the bits of a tag that name a register.
+const PCI_MSI_VEC_MASK: u32 = 0xff;
 
 /// `APIC_INT_VIA_APIC` (`<machine/i82093var.h>`): the line is a pin of an I/O APIC: the APIC's number
 /// from bit 16, the pin from bit 8, the PC's interrupt in the low byte.
@@ -568,21 +589,29 @@ fn pci_route(bus: u32, bus_pin: u32) -> Option<u32> {
 }
 
 /// `mp_busses != NULL`: the firmware told of the APICs, and the machine uses them.
-pub fn mp_tables() -> bool {
+fn mp_tables() -> bool {
     lapic::present()
 }
 
 /// `ioapic_find_bybase(gsi)` and `apic->sc_pins[pin].ip_map = map`: the I/O APIC that has the global
 /// interrupt `gsi` takes the pin's polarity and trigger; the pin's handle, for [`pci_route_add`].
 /// `ENOENT` when no I/O APIC has it.
-pub fn ioapic_route(_gsi: u32, _active_low: bool, _edge: bool) -> Result<u32, Errno> {
-    Err(unported!("amd64 gap N10.4.9: ioapic_find_bybase"))
+pub fn ioapic_route(gsi: u32, active_low: bool, edge: bool) -> Result<u32, Errno> {
+    let (apic, pin) = ioapic_find_bybase(gsi).ok_or(Errno::ENOENT)?;
+    let polarity = if active_low {
+        Polarity::Low
+    } else {
+        Polarity::High
+    };
+    let level = !edge;
+    apic.wire(pin, Wire { polarity, level });
+    Ok(ioapic_ih(apic.apicid(), pin as u8))
 }
 
-/// The I/O APIC's pin of the PC's interrupt `line` (`mp_isa_bus->mb_intrs`): the overrides of
-/// acpimadt(4), N10.4.7's.
-fn isa_route(_line: u32) -> Option<u32> {
-    None
+/// The I/O APIC's pin of the PC's interrupt `line` (`mp_isa_bus->mb_intrs`).
+fn isa_route(line: u32) -> Option<u32> {
+    let (apic, pin) = isa_pin(u8::try_from(line).ok()?)?;
+    Some(ioapic_ih(apic.apicid(), pin as u8))
 }
 
 /// `pci_intr_map`'s choice: the line of the interrupt of the function `pa` describes, or the I/O
@@ -723,7 +752,7 @@ fn map_msix(pa: &PciArgs, vec: u32, apic: bool) -> Option<PciIntr> {
     }
     let (off, reg) = pci_get_capability(pa.pc, pa.tag, PCI_CAP_MSIX)?;
     let last = pci_msix_mc_tblsz(reg);
-    if vec > last {
+    if vec > last || vec > PCI_MSI_VEC_MASK {
         return None;
     }
     let table = pa.pc.conf_read(pa.tag, off + PCI_MSIX_TABLE);
@@ -785,17 +814,158 @@ fn intr_string(ih: PciIntr) -> PciIntrStr {
     }
 }
 
-/// `pci_intr_establish_cpu(pc, ih, level, ci, func, arg, what)`: a handler for the interrupt `ih`.
-/// The one function that waits for `intr_establish` (see the module's deviations).
-fn intr_establish(
-    _ih: PciIntr,
-    _level: i32,
-    _cpu: Option<usize>,
-    _h: IntrHandler,
-    _name: &'static str,
-) -> Option<PciEstablished> {
-    let _ = unported!("amd64 gap N10.4.9: pci_intr_establish");
-    None
+/// `1 << mme`: the messages that the function of the pin `pin` (`PCI_MSI_PIN`) has on; `None` when it has
+/// no such capability.
+pub fn msi_messages(pin: u32) -> Option<u8> {
+    messages(&PCI, Pcitag((pin & !PCI_MSI_VEC_MASK).into()))
+}
+
+/// [`msi_messages`] of `tag`: at most 32, as the specification has it.
+fn messages(pc: &dyn PciChipset, tag: Pcitag) -> Option<u8> {
+    let (_, reg) = pci_get_capability(pc, tag, PCI_CAP_MSI)?;
+    let mme = (reg & PCI_MSI_MC_MME_MASK) >> PCI_MSI_MC_MME_SHIFT;
+    Some(1 << mme.min(5))
+}
+
+/// What of the interrupt controllers' a handler for `ih` asks; `None` for an I/O APIC that is not there.
+/// `unit` finds an APIC's by its number.
+pub fn wanted(
+    ih: &PciIntr,
+    level: i32,
+    cpu: Option<usize>,
+    unit: &dyn Fn(u8) -> Option<u8>,
+) -> Option<Establish> {
+    let want = |pic, pin, ist, legacy_irq| Establish {
+        legacy_irq,
+        pic,
+        pin,
+        ist,
+        level,
+        cpu,
+    };
+    // PCI_MSI_PIN(tag, vec)
+    let message = |pic| Some(want(pic, ih.tag.0 as u32 | ih.pin, Ist::Pulse, None));
+    let line = ih.line & 0xff;
+    let legacy = (line < NUM_LEGACY_IRQS).then_some(line as u8);
+    match ih.kind {
+        PciIntrKind::Msi => message(Pic::Msi),
+        PciIntrKind::Msix => message(Pic::Msix),
+        _ if ih.line & APIC_INT_VIA_APIC != 0 => {
+            let apicid = (ih.line >> 16) as u8;
+            let Some(unit) = unit(apicid) else {
+                printf(format_args!("pci_intr_establish: bad ioapic {apicid}\n"));
+                return None;
+            };
+            let pin = ih.line >> 8 & 0xff;
+            Some(want(Pic::Ioapic(unit), pin, Ist::Level, legacy))
+        }
+        _ => Some(want(Pic::I8259, line, Ist::Level, legacy)),
+    }
+}
+
+/// `msi_addroute`, `msi_hwunmask` and `msix_addroute`: the function of `ih` sends its message from now on.
+/// Only its first MSI is written: the function makes the others out of it.
+pub fn tell(pc: &dyn PciChipset, ih: &PciIntr, (addr, data): (u64, u32)) {
+    match ih.kind {
+        PciIntrKind::Msi => {
+            if ih.pin == 0 {
+                pci_msi_enable(pc, ih.tag, addr, data);
+            }
+            msi_mask(pc, ih.tag, ih.pin, false);
+        }
+        PciIntrKind::Msix => pci_msix_enable(pc, ih.tag, ih.pin, addr, data),
+        _ => {}
+    }
+}
+
+/// `msi_hwmask`, `msi_delroute` and `msix_delroute`: message `vec` of `tag` is sent no more.
+pub fn hush(pc: &dyn PciChipset, tag: Pcitag, vec: u32, kind: PciIntrKind) {
+    match kind {
+        PciIntrKind::Msi => {
+            msi_mask(pc, tag, vec, true);
+            if vec == 0
+                && let Some((off, reg)) = pci_get_capability(pc, tag, PCI_CAP_MSI)
+            {
+                pc.conf_write(tag, off, reg & !PCI_MSI_MC_MSIE);
+            }
+        }
+        PciIntrKind::Msix => {
+            // The function may be gone, and its table with it.
+            if pci_get_capability(pc, tag, PCI_CAP_MSIX).is_none() {
+                return;
+            }
+            let Ok(table) = pci_msix_table_map(pc, tag) else {
+                return;
+            };
+            let at = pci_msix_vc(vec as usize);
+            if at < table.len() {
+                let ctrl = table.read_at::<u32>(at);
+                table.write_at::<u32>(at, ctrl | PCI_MSIX_VC_MASK);
+            }
+            km::unmap_device(table);
+        }
+        _ => {}
+    }
+}
+
+/// What makes a handler and takes it away, over the machine's own handles.
+#[cfg(target_arch = "x86_64")]
+mod establish {
+    use super::{
+        IntrHandler, PCI_MSI_VEC_MASK, PciChipset, PciEstablished, PciIntr, PciIntrKind, Pcitag,
+        Pic, acpi_lock, hush, message, printf, tell, wanted,
+    };
+    use crate::dev::acpi::acpiprt::acpiprt_route_interrupt;
+    use crate::dev::amd64::intr;
+    use crate::dev::amd64::ioapic::{Ioapic, ioapic_find};
+
+    /// `pci_intr_establish_cpu(pc, ih, level, ci, func, arg, what)`: a handler for the interrupt `ih`.
+    pub fn intr_establish(
+        pc: &dyn PciChipset,
+        ih: PciIntr,
+        level: i32,
+        cpu: Option<usize>,
+        h: IntrHandler,
+        name: &'static str,
+    ) -> Option<PciEstablished> {
+        if ih.kind == PciIntrKind::Intx {
+            let (bus, dev, _) = pc.decompose_tag(ih.tag);
+            acpiprt_route_interrupt(&mut acpi_lock(), bus, dev, ih.pin);
+        }
+        let unit = |apicid| ioapic_find(apicid).map(Ioapic::unit);
+        let want = wanted(&ih, level, cpu, &unit)?;
+        let e = intr::intr_establish(&want, h, name)?;
+        let (_, _, to) = e.route();
+        if ih.kind != PciIntrKind::Intx {
+            let Ok(apicid) = u8::try_from(to.apicid) else {
+                // A message has room for eight bits of the number.
+                printf(format_args!(
+                    "pci_intr_establish: apic {}: no message\n",
+                    to.apicid
+                ));
+                intr::intr_disestablish(e);
+                return None;
+            };
+            tell(pc, &ih, message(apicid, to.vector));
+        }
+        Some(PciEstablished::new(e, None))
+    }
+
+    /// `pci_intr_disestablish(pc, cookie)`.
+    pub fn intr_disestablish(pc: &dyn PciChipset, e: PciEstablished) {
+        let (ih, _) = e.into_parts();
+        let (pic, pin, _) = ih.route();
+        let kind = match pic {
+            Pic::Msi => PciIntrKind::Msi,
+            Pic::Msix => PciIntrKind::Msix,
+            _ => PciIntrKind::Intx,
+        };
+        if kind != PciIntrKind::Intx {
+            let tag = Pcitag((pin & !PCI_MSI_VEC_MASK).into());
+            hush(pc, tag, pin & PCI_MSI_VEC_MASK, kind);
+        }
+        intr::intr_disestablish(ih);
+    }
 }
 
 /// `pciio_ex`, `pcimem_ex`, `pcibus_ex`: what a bus has when ACPI does not say its windows.
@@ -937,7 +1107,9 @@ mod tests {
 
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
-    use crate::dev::pci::pcireg::{PCI_MAPREG_MEM_TYPE_64BIT, PCI_MAPREG_TYPE_IO};
+    use crate::dev::pci::pcireg::{
+        PCI_MAPREG_MEM_TYPE_64BIT, PCI_MAPREG_TYPE_IO, PCI_MSI_MA, PCI_MSI_MAU32, PCI_MSI_MD64,
+    };
     use crate::dev::pci::pcivar::{FakeChipset, FakeFunc, PciBridge, PciChipsetRef, fake_bus};
     use crate::testutil;
     use core::cell::Cell;
@@ -1222,6 +1394,89 @@ mod tests {
         }
         pa.flags &= !PCI_FLAGS_MSI_ENABLED;
         assert!(map_msi(&pa, true).is_none());
+    }
+
+    #[test]
+    fn a_handler_is_asked_of_who_signals_it() {
+        let ih = |kind, pin, line| PciIntr {
+            tag: Pcitag(0x8000_1800),
+            pin,
+            line,
+            kind,
+            dmat: None,
+        };
+        // The one I/O APIC is number 2, the first that attached.
+        let unit = |apicid: u8| (apicid == 2).then_some(0);
+        let asked = |ih| {
+            let w = wanted(&ih, 3, Some(1), &unit)?;
+            assert_eq!((w.level, w.cpu), (3, Some(1)));
+            Some((w.pic, w.pin, w.ist, w.legacy_irq))
+        };
+        use PciIntrKind::{Intx, Msi, Msix};
+        for (ih, want) in [
+            (
+                ih(Msi, 2, 0),
+                Some((Pic::Msi, 0x8000_1802, Ist::Pulse, None)),
+            ),
+            (
+                ih(Msix, 0xff, 0),
+                Some((Pic::Msix, 0x8000_18ff, Ist::Pulse, None)),
+            ),
+            (
+                ih(Intx, 1, 11),
+                Some((Pic::I8259, 11, Ist::Level, Some(11))),
+            ),
+            (
+                ih(Intx, 1, ioapic_ih(2, 20) | 11),
+                Some((Pic::Ioapic(0), 20, Ist::Level, Some(11))),
+            ),
+            // A pin with no line of the PC's, and an APIC that there is not.
+            (
+                ih(Intx, 1, ioapic_ih(2, 20) | 0xff),
+                Some((Pic::Ioapic(0), 20, Ist::Level, None)),
+            ),
+            (ih(Intx, 1, ioapic_ih(3, 20) | 11), None),
+        ] {
+            assert_eq!(asked(ih), want);
+        }
+    }
+
+    #[test]
+    fn a_function_is_told_of_its_message_and_to_stop() {
+        // Four messages on, a mask for each, 64 bits of address, all held back.
+        let mc = 2 << PCI_MSI_MC_MMC_SHIFT | 2 << PCI_MSI_MC_MME_SHIFT;
+        let mc = mc | PCI_MSI_MC_C64 | PCI_MSI_MC_PVMASK;
+        let mut fake = FakeChipset::new();
+        with_capability(&mut fake, PCI_CAP_MSI, mc).regs[(0x40 + PCI_MSI_MASK64) as usize / 4] =
+            0xf;
+        let pc = fake.leak();
+        let tag = pc.make_tag(0, 1, 0);
+        assert_eq!(messages(pc, tag), Some(4));
+        assert_eq!(messages(pc, pc.make_tag(0, 2, 0)), None);
+        let pa = args(pc, 1, 1, 11);
+        let reg = |r| pc.reg(0, 1, 0, 0x40 + r).unwrap();
+        let ih = |vec| map_msivec(&pa, vec, true).expect("a message");
+
+        tell(pc, &ih(0), message(1, 0x64));
+        assert_eq!(reg(PCI_MSI_MA), 0xfee0_1000);
+        assert_eq!((reg(PCI_MSI_MAU32), reg(PCI_MSI_MD64)), (0, 0x64));
+        assert_eq!(
+            (reg(0) & PCI_MSI_MC_MSIE, reg(PCI_MSI_MASK64)),
+            (PCI_MSI_MC_MSIE, 0xe)
+        );
+        // The third is made by the function: nothing but its mask is written.
+        tell(pc, &ih(2), message(1, 0x66));
+        assert_eq!((reg(PCI_MSI_MD64), reg(PCI_MSI_MASK64)), (0x64, 0xa));
+
+        hush(pc, tag, 2, PciIntrKind::Msi);
+        assert_eq!(
+            (reg(0) & PCI_MSI_MC_MSIE, reg(PCI_MSI_MASK64)),
+            (PCI_MSI_MC_MSIE, 0xe)
+        );
+        hush(pc, tag, 0, PciIntrKind::Msi);
+        assert_eq!((reg(0) & PCI_MSI_MC_MSIE, reg(PCI_MSI_MASK64)), (0, 0xf));
+        // One that is gone is told nothing.
+        hush(pc, pc.make_tag(0, 2, 0), 0, PciIntrKind::Msix);
     }
 
     #[test]

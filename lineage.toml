@@ -53944,7 +53944,7 @@ kind = "split"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/pic.rs::PicAllocIdtvecFn"
-native = ["Pic::vector"]
+native = ["Intr::msi_vector"]
 kind = "renamed"
 
 [[module.fn]]
