@@ -225,9 +225,9 @@ pub(super) fn with_pcb_of<R>(slot: &MachineSlot, f: impl FnOnce(Option<&Pcb>) ->
     // bytes are a `Pcb` with every member zero. It is given back only by `take_uarea`, under the
     // scheduler's lock and for a thread with no live context (E6: neither running nor suspended in a
     // switch); the callers hold the lock or run the thread (`thread_setup`, `thread_restart`, `switch`,
-    // the two `tcb`s and `process_machdep.rs`'s `parked_regs`), so the u-area is alive for `f`. A pcb is only ever shared, its members
-    // cells that the thread, its switch and `cpu_fork` before it runs write, one at a time, so the
-    // reference aliases no `&mut`; it ends with `f`.
+    // the two `tcb`s and `process_machdep.rs`'s `parked_regs`), so the u-area is alive for `f`. A pcb
+    // is only ever shared, its members cells that the thread, its switch and `cpu_fork` before it runs
+    // write, one at a time, so the reference aliases no `&mut`; it ends with `f`.
     let pcb = unsafe { pcb.as_ref() };
     f(pcb)
 }

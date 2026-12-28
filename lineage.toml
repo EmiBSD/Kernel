@@ -1520,7 +1520,8 @@ reason = "the general registers by name, for the ABI's system call convention (d
 [[extra]]
 rust = "sys/hal/arch/amd64/process_machdep.rs"
 crate = "hal"
-reason = "a thread's registers for ptrace and core dumps: gaps of N10.4.12"
+reason = "N10.4.12: process_machdep.c's readers, which LZ never ported, written here from the C as arm64's are: running_regs and parked_regs behind hal::cpu::thread::read_regs; the running thread's extended state is saved before it is read (OPENBSD_BUGS 1711); the writers, the single step and the xstate requests are PTRACE's and wait for ptrace(2); 1 unsafe (a parked thread's frame, copied out)"
+upstream = ["sys/arch/amd64/amd64/process_machdep.c"]
 
 [[module]]
 rust = "sys/hal/arch/amd64/qemu.rs"
