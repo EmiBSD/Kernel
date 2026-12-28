@@ -126,6 +126,8 @@
 //! - `amd64_pa_used` (N10.4.4) reads the globals `kern_end` and `avail_start` in the C; here the start
 //!   leaves them in one record, set once ([`KERNEL_LAYOUT`]). Before that every page is used.
 
+use hal::cpu::intr::IPL_NONE;
+use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
 use hal::vm::pmap::PA_LIMIT;
 use sysdefs::base::param::PAGE_SIZE;
@@ -143,9 +145,9 @@ const PAGE: u64 = PAGE_SIZE as u64;
 /// are 16 and 17, `ACPI_TRAMPOLINE` and `ACPI_TRAMP_DATA` 19 and 20.
 pub const AVAIL_START: u64 = 35 * PAGE;
 /// `IOM_BEGIN` (`<dev/isa/isareg.h>`): the start of the ISA bus's hole.
-const IOM_BEGIN: u64 = 0xa_0000;
+pub const IOM_BEGIN: u64 = 0xa_0000;
 /// `IOM_END`: its end.
-const IOM_END: u64 = 0x10_0000;
+pub const IOM_END: u64 = 0x10_0000;
 /// The end of what ISA's DMA reaches, where a range is split.
 const ISA_END: u64 = 16 << 20;
 /// The least that a range which starts above [`ISA_END`] must have to be used.
@@ -359,6 +361,51 @@ impl Ranges {
     }
 }
 
+/// `bios_memmap[]`: how many records boot(8) has room for, efiboot's.
+const BIOS_MEMMAP_MAX: usize = 128;
+
+/// boot(8)'s memory map, copied.
+struct Kept {
+    /// The records, the first `n`.
+    map: [BiosMemmap; BIOS_MEMMAP_MAX],
+    n: usize,
+}
+
+/// The machine's, for what reads it after the start: PCI's extents.
+static KEPT: Mutexed<Kept> = Mutexed::new(
+    IPL_NONE,
+    Kept {
+        map: [BiosMemmap {
+            addr: 0,
+            size: 0,
+            r#type: BIOS_MAP_END,
+        }; BIOS_MEMMAP_MAX],
+        n: 0,
+    },
+);
+
+impl MemMap<'_> {
+    /// Keeps the map's records for [`bios_memmap`]; how many there was no room for.
+    pub fn keep(&self) -> usize {
+        let mut kept = KEPT.lock();
+        let mut all = 0;
+        for m in self.records() {
+            if let Some(slot) = kept.map.get_mut(all) {
+                *slot = m;
+            }
+            all += 1;
+        }
+        kept.n = all.min(BIOS_MEMMAP_MAX);
+        all - kept.n
+    }
+}
+
+/// `bios_memmap[i]`: record `i` of the memory map that the start kept, `None` past the last.
+pub fn bios_memmap(i: usize) -> Option<BiosMemmap> {
+    let kept = KEPT.lock();
+    kept.map.get(..kept.n)?.get(i).copied()
+}
+
 /// Where the kernel is, once the start has placed it: addresses in the kernel's space, but for
 /// `first_avail` and `avail_start`, which are physical.
 #[derive(Clone, Copy, Debug)]
@@ -504,6 +551,29 @@ mod tests {
             reach: REACH,
         }
         .clusters()
+    }
+
+    #[test]
+    fn the_map_is_kept_as_far_as_there_is_room() {
+        let keep = |map: &[BiosMemmap]| {
+            MemMap {
+                get: &|i| map.get(i).copied(),
+                conventional_kb: 0,
+                reach: REACH,
+            }
+            .keep()
+        };
+        let long: Vec<_> = (1..=130).map(|i| free(i * M, K)).collect();
+        assert_eq!(keep(&long), 2);
+        assert_eq!(bios_memmap(127).map(|m| m.addr), Some(128 * M));
+        assert!(bios_memmap(128).is_none());
+        // A shorter one takes the place of all of it.
+        assert_eq!(keep(&[free(0, K), entry(M, G, RES)]), 0);
+        assert_eq!(
+            bios_memmap(1).map(|m| (m.addr, m.size, m.r#type)),
+            Some((M, G, RES))
+        );
+        assert!(bios_memmap(2).is_none());
     }
 
     fn clusters(map: &[BiosMemmap]) -> Vec<(u64, u64)> {

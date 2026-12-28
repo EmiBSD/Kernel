@@ -33,8 +33,8 @@
 //! - A range of no port is refused (`EINVAL`): the C's extent would be asked for a region that
 //!   ends before it starts.
 //! - `iomem_ex`, the extent of the physical addresses, is here beside the ports', as in the C, and has
-//!   the machine's memory ([`cpu_init_extents`]). A device's mapping, `km::map_device`, does not take
-//!   its range of it yet: the bus that gives the ranges, PCI, is N10.4.9's.
+//!   the machine's memory ([`cpu_init_extents`]) and what the bus maps for a device
+//!   ([`iomem_alloc`], which PCI's `pci_mapreg_map` calls). The mapping itself is `km::map_device`'s.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -124,6 +124,8 @@ pub enum Chip {
     Icu1,
     /// The second: `IO_ICU2`.
     Icu2,
+    /// The host bridge's PCI mechanism #1: `PCI_MODE1_ADDRESS_REG` and `PCI_MODE1_DATA_REG`.
+    PciConf,
 }
 
 /// The ports of `chip`, without an entry in the extent. `panic(9)` when the boot did not take the
@@ -134,6 +136,7 @@ pub fn chip<R: RegBlock>(chip: Chip) -> PortIo<R> {
         Chip::Rtc => (0x70, 2),
         Chip::Icu1 => (0x20, 2),
         Chip::Icu2 => (0xa0, 2),
+        Chip::PciConf => (0xcf8, 8),
     };
     match ports().space.map(base, size) {
         Ok(io) => io,
@@ -167,6 +170,32 @@ pub fn cpu_init_extents(clusters: impl Iterator<Item = Range<u64>>) {
                 r.end.wrapping_sub(1)
             ));
         }
+    }
+}
+
+/// `bus_space_map(X86_BUS_SPACE_MEM, base, size, ...)`'s first half: the `size` bytes of physical
+/// addresses from `base` are the caller's from now on; `EAGAIN` when one of them is the memory's or
+/// another device's, `EINVAL` when there is none or they go past the last address, `ENOMEM` when the
+/// extent has no room. What is mapped to look at the firmware's tables, or for an instant, takes
+/// none (`_bus_space_map`).
+pub fn iomem_alloc(base: u64, size: u64) -> Result<(), Errno> {
+    let last = size
+        .checked_sub(1)
+        .and_then(|more| base.checked_add(more))
+        .filter(|&last| last <= IOMEM_END)
+        .ok_or(Errno::EINVAL)?;
+    ports()
+        .iomem
+        .alloc_region(base, last - base + 1, ex_flags())
+}
+
+/// `bus_space_unmap(X86_BUS_SPACE_MEM, h, size)`'s last half: gives back what [`iomem_alloc`] took.
+pub fn iomem_free(base: u64, size: u64) {
+    if ports().iomem.free(base, size, ex_flags()).is_err() {
+        printf(format_args!(
+            "bus_space_unmap: address 0x{base:x}, size 0x{size:x}\n"
+        ));
+        printf(format_args!("bus_space_unmap: can't free region\n"));
     }
 }
 
@@ -327,6 +356,25 @@ mod tests {
         // What is taken already is said, and stays.
         cpu_init_extents(core::iter::once(0x2_3000..0x2_4000));
         assert!(iomem.alloc_region(0x2_3000, 1, EX_NOWAIT).is_err());
+    }
+
+    #[test]
+    fn a_device_s_addresses_have_one_holder() {
+        let _g = fresh();
+        cpu_init_extents(core::iter::once(0x10_0000..0x8000_0000));
+        assert_eq!(iomem_alloc(0xfebd_1000, 0x1000), Ok(()));
+        for (base, size, want) in [
+            (0xfebd_1000, 0x1000, Errno::EAGAIN),
+            (0xfebd_0000, 0x1001, Errno::EAGAIN),
+            (0x7fff_f000, 0x2000, Errno::EAGAIN),
+            (0xfebd_2000, 0, Errno::EINVAL),
+            (IOMEM_END, 2, Errno::EINVAL),
+            (u64::MAX, 2, Errno::EINVAL),
+        ] {
+            assert_eq!(iomem_alloc(base, size), Err(want), "{base:#x}");
+        }
+        iomem_free(0xfebd_1000, 0x1000);
+        assert_eq!(iomem_alloc(0xfebd_0000, 0x4000), Ok(()));
     }
 
     #[test]

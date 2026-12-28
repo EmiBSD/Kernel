@@ -397,12 +397,19 @@ fn memory(args: &LoaderArgs) {
     let Some(map) = list.last(BOOTARG_MEMMAP) else {
         kpanic(format_args!("init_x86_64: boot(8) passed no memory map"));
     };
-    let clusters = MemMap {
+    let map = MemMap {
         get: &|i| list.get_nth::<BiosMemmap>(&map, i),
         conventional_kb: args.conventional_kb(),
         reach: DIRECT_MAP_SIZE as u64,
+    };
+    // bios_memmap[], which pci_init_extents reads.
+    let left = map.keep();
+    if left != 0 {
+        printf(format_args!(
+            "init_x86_64: {left} records of the memory map are too many: PCI does not see them\n"
+        ));
     }
-    .clusters();
+    let clusters = map.clusters();
     if clusters.lost() != 0 {
         printf(format_args!(
             "init_x86_64: more than {VM_PHYSSEG_MAX} ranges of memory, {}KB not used\n",
