@@ -196,8 +196,8 @@
 //! - The boot processor's idle stack (`ci_idle_pcb`) is not allocated: only a processor that another
 //!   one starts (N10.4.15), hibernation and a resume run on one.
 //! - What the C does in `cpu_attach`, `identifycpu`, `cpu_fix_msrs` and `cpu_init` and is a later
-//!   step's is a visible gap in its place: every protection
-//!   (N10.7), said whether this processor has it or not. So `%cr4` has what the start put there,
+//!   step's is a visible gap in its place: every protection (N10.7), and one that this processor needs
+//!   in a line of its own ([`replacemeltdown`], [`replacemds`]). So `%cr4` has what the start put there,
 //!   `CR4_DEFAULT`. `ioapic_bsp_id` is what the boot CPU's record answers.
 //! - Not ported, and of no step: the memory type registers (`mem_range_attach`), the table of AMD's
 //!   errata (`amd64_errata`), VIA's own set-up, vmm(4)'s. Each is said where the C calls it.
@@ -217,7 +217,7 @@
 //!   for each purpose. No register is read or written by its number here.
 
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use hal::cpu::fpu::{Errata, cpu_init_xstate};
 use hal::cpu::{
@@ -233,8 +233,8 @@ use crate::base::prf::{printf, unported};
 use crate::base::sysctl::{register_cpuspeed, set_cpu_model};
 use crate::dev::amd64::cpu_sensors::cpu_sensors_attach;
 use crate::dev::amd64::identcpu::{
-    BootCpu, Counter, CpuidWords, Fix, Identity, Processor, Vendor, cpu_init_mwait, identifycpu,
-    msr_fixes,
+    BootCpu, Counter, CpuidWords, Fix, Identity, Processor, Protection, Vendor, cpu_init_mwait,
+    identifycpu, msr_fixes, protections,
 };
 use crate::dev::amd64::intr::cpu_intr_init;
 use crate::dev::amd64::lapic::{lapic_calibrate_timer, lapic_cpu_number, lapic_enable};
@@ -268,6 +268,9 @@ const MWAIT_KEEP_IDLING: u32 = 0x2;
 const MWAIT_ONLY: u32 = 0x4;
 /// `MWAIT_IDLING`.
 const MWAIT_IDLING: u32 = MWAIT_IN_IDLE | MWAIT_KEEP_IDLING;
+
+/// `replacemeltdown` has been.
+static REPLACED: AtomicBool = AtomicBool::new(false);
 
 /// `cpu_mwait_size`: the bytes that `monitor` watches; 0 where the idle loop waits with `hlt`
 /// (`cpu_idle_cycle_fcn`).
@@ -538,13 +541,46 @@ fn identify(name: &str, n: usize, ci: &'static Cpu) -> &'static Identity {
         kpanic(format_args!("{name}: no identity"));
     };
 
-    let _ = unported!("amd64 gap N10.7.3: replacemeltdown");
+    replacemeltdown(id);
     let _ = unported!("amd64 gap N10.7.1: replacesmap");
     if id.vendor == Vendor::Via {
         let _ = unported!("via_nano_setup");
     }
     tsc_timecounter_init(id.freq);
     id
+}
+
+/// `replacemeltdown()`: the kernel's text made what the processor `id` needs, once, by the first; and
+/// each protection that it needs and this kernel has not yet said on the console, before any program
+/// runs. The buffers' is [`replacemds`]'s.
+fn replacemeltdown(id: &Identity) {
+    if REPLACED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    for needed in protections(id) {
+        let _ = match needed {
+            Protection::Tables => {
+                unported!("amd64 gap N10.7.3: Meltdown: a program's page table has the kernel")
+            }
+            Protection::Predictors => {
+                unported!("amd64 gap N10.7.4: Spectre: no IBRS and no IBPB")
+            }
+            Protection::Jumps => {
+                unported!("amd64 gap N10.7.5: Spectre: the kernel's jumps are not retpolines")
+            }
+            Protection::Buffers => continue,
+        };
+    }
+    // Every processor for now, one with Meltdown too: there is no second page table to change to
+    // before N10.7.3. The fences of the ways in stay as they are, since SMAP is off.
+    hal::cpu::codepatch::no_cr3_switch();
+}
+
+/// `replacemds()`: the processor's buffers, which nobody empties yet.
+pub fn replacemds() {
+    if identity(0).is_some_and(|id| protections(id).any(|p| p == Protection::Buffers)) {
+        let _ = unported!("amd64 gap N10.7.4: MDS: the processor's buffers are not emptied");
+    }
 }
 
 /// `cpu_amd64speed(freq)`: `cpuspeed`, the boot processor's megahertz (`hw.cpuspeed`).

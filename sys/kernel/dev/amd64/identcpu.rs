@@ -235,7 +235,7 @@
 //!   `cpu_freq_ctr`'s own conditions are [`counts_cycles`]'s.
 //! - What `cpu.c` does to a processor by who it is, its registers' fixes and `mwait`'s sizes, is
 //!   decided here ([`msr_fixes`], [`cpu_init_mwait`]) and done by `cpu.rs`, which only that machine
-//!   compiles.
+//!   compiles. So is what the kernel does against its guesses ([`protections`]).
 //!
 //! ## Deviations
 //! - The boot processor's half. What an application processor prints, its differences from the one
@@ -411,6 +411,10 @@ pub struct Identity {
     pub freq: u64,
     /// The processor has Meltdown, and its kernel's memory is a program's to guess.
     pub meltdown: bool,
+    /// `ci_feature_amdspec_ebx`: what an AMD one has against speculation; 0 of another.
+    pub amdspec_ebx: u32,
+    /// `MSR_ARCH_CAPABILITIES` of an Intel one that has it: which of its kind's faults it has not.
+    pub arch_capabilities: u32,
     /// Where it is among the others.
     pub place: Place,
 }
@@ -436,6 +440,8 @@ impl Default for Identity {
             invar_tsc: false,
             freq: 0,
             meltdown: false,
+            amdspec_ebx: 0,
+            arch_capabilities: 0,
             place: Place::default(),
         }
     }
@@ -650,6 +656,8 @@ pub fn identifycpu(
         invar_tsc: tsc && itsc,
         freq: cycles * 10,
         meltdown: vendor == Vendor::Intel,
+        amdspec_ebx: 0,
+        arch_capabilities: 0,
         place: Place::default(),
     };
 
@@ -706,6 +714,7 @@ pub fn identifycpu(
     // speculation control features
     if vendor == Vendor::Amd {
         let spec_ebx = leaf(cpu, pnfeatset, 0x8000_0008, 0).ebx;
+        id.amdspec_ebx = spec_ebx;
         let spec: Flags = ("ebx", spec_ebx, CPUID_AMDSPEC_EBX_BITS);
         pcpuid(w, name, "80000008", &[spec])?;
     } else if vendor == Vendor::Intel && id.sefflags_edx & SEFF0EDX_ARCH_CAP != 0 {
@@ -715,6 +724,7 @@ pub fn identifycpu(
             write!(w, "\n{name}: msr {MSR_ARCH_CAPABILITIES:x}={bits}")?;
         }
         id.meltdown = msr & ARCH_CAP_RDCL_NO == 0;
+        id.arch_capabilities = msr;
     }
 
     // AMD secure memory encryption and encrypted virtualization features
@@ -870,6 +880,44 @@ pub fn msr_fixes(id: &Identity, boot: &BootCpu) -> impl Iterator<Item = Fix> {
     ]
     .into_iter()
     .filter_map(|(fix, wanted)| wanted.then_some(fix))
+}
+
+/// What a kernel does for a processor whose guesses at what comes next can be seen, or steered, by a
+/// program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protection {
+    /// A page table of its own for a program, without the kernel: Meltdown.
+    Tables,
+    /// The branch predictors' own registers: IBRS on for good, or IBPB between two processes.
+    Predictors,
+    /// No indirect jump of the kernel's is guessed at: retpolines.
+    Jumps,
+    /// The processor's buffers emptied before a program runs again: MDS and RFDS.
+    Buffers,
+}
+
+/// The ones that the processor `id` needs, as `replacemeltdown` and `replacemds` choose them. The
+/// last is said of any Intel one that does not deny the fault, where the C goes by its model too.
+pub fn protections(id: &Identity) -> impl Iterator<Item = Protection> {
+    let (caps, spec) = (id.arch_capabilities, id.amdspec_ebx);
+    let intel = id.vendor == Vendor::Intel;
+    let ibrs_all = caps & ARCH_CAP_IBRS_ALL != 0 || spec & CPUIDEBX_IBRS_ALWAYSON != 0;
+    let ibpb = spec & CPUIDEBX_IBPB != 0 || intel && id.sefflags_edx & SEFF0EDX_IBRS != 0;
+    let rfds = caps & (ARCH_CAP_RFDS_NO | ARCH_CAP_RFDS_CLEAR) == ARCH_CAP_RFDS_CLEAR;
+    [
+        (Protection::Tables, id.meltdown),
+        (Protection::Predictors, ibrs_all || ibpb),
+        (
+            Protection::Jumps,
+            !ibrs_all && id.sefflags_edx & SEFF0EDX_IBT == 0,
+        ),
+        (
+            Protection::Buffers,
+            intel && (caps & ARCH_CAP_MDS_NO == 0 || rfds),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(protection, needed)| needed.then_some(protection))
 }
 
 /// How `monitor` and `mwait` do here.
@@ -1229,6 +1277,72 @@ pub(crate) mod tests {
             };
             assert_eq!(id.leaves_x87_pointers(&cpu), leaves, "{vendor:?} {ebx:#x}");
         }
+    }
+
+    /// What each kind of processor needs of the kernel, by what it says of itself.
+    #[test]
+    fn what_a_processor_needs() {
+        use Protection::{Buffers, Jumps, Predictors, Tables};
+        let intel = |sefflags_edx, arch_capabilities| Identity {
+            vendor: Vendor::Intel,
+            sefflags_edx,
+            arch_capabilities,
+            meltdown: arch_capabilities & ARCH_CAP_RDCL_NO == 0,
+            ..Identity::default()
+        };
+        let amd = |amdspec_ebx| Identity {
+            vendor: Vendor::Amd,
+            amdspec_ebx,
+            ..Identity::default()
+        };
+        for (id, want) in [
+            // Before anybody knew.
+            (intel(0, 0), &[Tables, Jumps, Buffers][..]),
+            // With its new microcode.
+            (
+                intel(SEFF0EDX_IBRS, 0),
+                &[Tables, Predictors, Jumps, Buffers],
+            ),
+            // One made after: it denies Meltdown and MDS, and its IBRS stays on.
+            (
+                intel(
+                    SEFF0EDX_IBRS,
+                    ARCH_CAP_RDCL_NO | ARCH_CAP_IBRS_ALL | ARCH_CAP_MDS_NO,
+                ),
+                &[Predictors],
+            ),
+            // The same, whose register file can be seen.
+            (
+                intel(
+                    SEFF0EDX_IBRS,
+                    ARCH_CAP_RDCL_NO | ARCH_CAP_IBRS_ALL | ARCH_CAP_MDS_NO | ARCH_CAP_RFDS_CLEAR,
+                ),
+                &[Predictors, Buffers],
+            ),
+            (
+                intel(
+                    SEFF0EDX_IBT,
+                    ARCH_CAP_RDCL_NO | ARCH_CAP_MDS_NO | ARCH_CAP_RFDS_CLEAR | ARCH_CAP_RFDS_NO,
+                ),
+                &[],
+            ),
+            (amd(0), &[Jumps]),
+            (amd(CPUIDEBX_IBPB), &[Predictors, Jumps]),
+            (amd(CPUIDEBX_IBPB | CPUIDEBX_IBRS_ALWAYSON), &[Predictors]),
+        ] {
+            assert_eq!(protections(&id).collect::<Vec<_>>(), want, "{id:?}");
+        }
+        // As they are read from the processor.
+        let id = core().identify().1.unwrap();
+        assert_eq!(id.arch_capabilities, 0x8);
+        assert_eq!(
+            protections(&id).collect::<Vec<_>>(),
+            [Tables, Jumps, Buffers]
+        );
+        let mut cpu = qemu64();
+        cpu.leaf(0x8000_0008, 0, [0x3028, CPUIDEBX_IBPB, 1, 0]);
+        let id = cpu.identify().1.unwrap();
+        assert_eq!(protections(&id).collect::<Vec<_>>(), [Predictors, Jumps]);
     }
 
     /// The place, by each maker's way.
