@@ -1329,12 +1329,12 @@ pub(crate) mod tests {
         assert_eq!(
             cpu.after(1, &mut said),
             "cpu1: Intel(R) Core(TM) i9, 3400.00 MHz, 06-9e-0d, patch 000000f0\n\
-             cpu1: cpuid 1 edx=+20<PAE> ecx=-8<MWAIT>+2000<CX16>\n\
+             cpu1: cpuid 1 edx=+20<MSR> ecx=-8<MWAIT>+2000<CX16>\n\
              cpu1: cpuid 6 ecx=-1<EFFFREQ>\n\
              cpu1: cpuid 7.0 ebx=-80<SMEP>\n\
              cpu1: cpuid 7.2 edx=-10<BHI_CTRL>\n\
              cpu1: cpuid a vers=2, gp=4, gpwidth=48, ff=3, ffwidth=48\n\
-             cpu1: msr 10a=+1<RDCL_NO>\n\
+             cpu1: msr 10a=+1\n\
              cpu1: 64KB 64b/line 8-way D-cache\n\
              cpu1: smt 1, core 7, package 0, type SP\n"
         );
@@ -1345,8 +1345,8 @@ pub(crate) mod tests {
         assert_eq!(text.lines().count(), 2, "{text}");
         // And the first's again, its difference the other way round, but what they all have stays.
         let text = core().after(3, &mut said);
-        assert!(text.contains("cpu3: cpuid 1 edx=-20<PAE> ecx=-2000<CX16>+8<MWAIT>\n"));
-        assert!(text.contains("cpu3: msr 10a=-1<RDCL_NO>\n"));
+        assert!(text.contains("cpu3: cpuid 1 edx=-20<MSR> ecx=-2000<CX16>+8<MWAIT>\n"));
+        assert!(text.contains("cpu3: msr 10a=-1\n"));
         assert_eq!(said.unwrap().cpu_ecxfeature, 0);
         // One without the counters says so, once.
         cpu.leaf(0xa, 0, [0; 4]);
