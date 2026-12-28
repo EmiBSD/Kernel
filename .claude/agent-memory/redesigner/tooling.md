@@ -1042,3 +1042,4 @@ metadata:
 - (N10.4.4) A header newly bound in `sysdefs` also goes in `REQUIRED` of `tools/xtask/src/abiheaders.rs`, and its file needs every leading comment of the C, not only the notice.
 - (N10.4.4) `drivers --check` reads the rows of an `ioconf.rs` only when it imports them by `crate::` paths; `hal-check` D2 refuses `hal::vm` under `sys/kernel/dev/`: re-export the item from `kernel::vm::km`.
 - (N10.4.4) To compare two kernel images build both with one codegen unit (`CARGO_PROFILE_DEV_CODEGEN_UNITS=1`, `CARGO_INCREMENTAL=0`): the debug pair tells what changed; in release LTO picks other base registers for globals in functions nobody touched.
+- (N10.4.4) A subset of `git diff -U0` hunks given to `git apply --cached --unidiff-zero` lands at the wrong lines without an error, since the new-side places count the hunks left out: count them again, and build every commit of the series before going on.
