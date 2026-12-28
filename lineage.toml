@@ -55031,12 +55031,12 @@ rust = "sys/kernel/dev/amd64/isa_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.7: isa_intr_establish alone: the pin of an ioapic that the firmware's table says, or the i8259s' line; the frozen file keeps the bus and its DMA (N10.4.13)"
+notes = "N10.4.7: isa_intr_establish: the pin of an ioapic that the firmware's table says, or the i8259s' line; N10.4.13: isa_attach_hook, isa_intr_check, isa_intr_alloc and the IsaChipset that isa(4) calls; the frozen file keeps the bus's DMA (N10.6.12)"
 
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/lapic.rs"
@@ -55050,7 +55050,7 @@ rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 and isa0 (N10.4.13) attach, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"
@@ -55081,3 +55081,17 @@ notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
 rust = "sys/entry/arch/trap.rs"
 crate = "entry"
 reason = "N10.4.1: entry_user_trap, the one symbol of a trap from user mode that hal's assembly calls, for every machine: it calls the machine's user_trap (arch/<machine>/trap.rs, where the C's code is) and does nothing else; one file, so that entry's exported items stay two (decision 58)"
+
+[[module]]
+rust = "sys/kernel/dev/isa/isa.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/isa.rs", "sys/dev/isa/isavar.rs"]
+status = "redesigned"
+notes = "N10.4.13: isa(4): isaattach, isascan and isaprint over IsaArgs, what a row asks for and what its probe claims, each checked before the device attaches; the machine's routines are IsaChipset; the delay port alone, without isadma (N10.6.12)"
+
+[[module]]
+rust = "sys/kernel/dev/isa/isareg.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/isareg.rs"]
+status = "redesigned"
+notes = "N10.4.13: isareg.h's ports and the memory hole, as LZ had them"

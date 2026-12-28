@@ -54,8 +54,9 @@
 //! LZ: sys/arch/amd64/amd64/mainbus.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Of the children, bios0, the boot CPU and the PCI buses attach. The others are each a visible gap where the C
-//!   has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0 (N10.6.13), isa0 (N10.4.13).
+//! - Of the children, bios0, the boot CPU, the PCI buses and isa0 attach. The others are each a visible
+//!   gap where the C has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0
+//!   (N10.6.13).
 //! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
 //!   one line says it.
 //!
@@ -71,12 +72,14 @@ use crate::dev::acpi::acpi::ACPI_HASPCI;
 use crate::dev::amd64::acpipci::{acpipci_attach_busses, pci_found};
 use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present, replacemds};
 use crate::dev::amd64::ioapic::ApicArgs;
+use crate::dev::amd64::isa_machdep::{ISA_CHIPSET, isa_has_been_seen};
 use crate::dev::amd64::pci_machdep::{PCI, PCI_BUS_DMA_TAG, pci_init_extents};
 use crate::dev::autoconf::config_found;
 use crate::dev::device::{
     Aux, Bus, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UNCONF,
     UnitTable,
 };
+use crate::dev::isa::isa::IsaBusArgs;
 use crate::dev::pci::pci::PCI_NDOMAINS;
 use crate::dev::pci::pcivar::{PciBusArgs, Pcitag};
 
@@ -150,7 +153,7 @@ fn mainbus_attach(dev: &DevRef) {
     replacemds();
     let _ = unported!("setperf_setup, mp_setperf_init and pvbus0 at mainbus0");
     pci_attach(dev);
-    let _ = unported!("amd64 gap N10.4.13: isa0 at mainbus0");
+    isa_attach(dev);
     let _ = unported!("vmm0 at mainbus0");
     let _ = unported!("amd64 gap N10.6.2: efifb0 at mainbus0");
     hal::cpu::codepatch::disable();
@@ -158,7 +161,7 @@ fn mainbus_attach(dev: &DevRef) {
 
 /// `config_found(self, &mba, mainbus_print)`.
 fn found(dev: &DevRef, args: &MainbusArgs) {
-    let print = |_: &Aux<'_>, pnp: Option<&[u8]>| mainbus_print(args, pnp);
+    let print = |_: &Aux<'_>, pnp: Option<&[u8]>| mainbus_print(args.busname(), pnp);
     let _ = config_found(dev, &Aux::Typed(args), Some(&print));
 }
 
@@ -209,10 +212,23 @@ fn pci_attach(dev: &DevRef) {
     pci_found(dev, &pba);
 }
 
+/// `isa0 at mainbus0`: the ISA bus of a machine on which no bridge has attached one
+/// (`isa_has_been_seen`).
+fn isa_attach(dev: &DevRef) {
+    if isa_has_been_seen() {
+        return;
+    }
+    let args = IsaBusArgs {
+        chipset: &ISA_CHIPSET,
+    };
+    let print = |_: &Aux<'_>, pnp: Option<&[u8]>| mainbus_print(b"isa", pnp);
+    let _ = config_found(dev, &Aux::Typed(&args), Some(&print));
+}
+
 /// `mainbus_print`: names a child that no driver took.
-fn mainbus_print(args: &MainbusArgs, pnp: Option<&[u8]>) -> i32 {
+fn mainbus_print(busname: &[u8], pnp: Option<&[u8]>) -> i32 {
     if let Some(pnp) = pnp {
-        printf(format_args!("{} at {}", Str(args.busname()), Str(pnp)));
+        printf(format_args!("{} at {}", Str(busname), Str(pnp)));
     }
     UNCONF
 }

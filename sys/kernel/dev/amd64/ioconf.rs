@@ -39,6 +39,7 @@ use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
 use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed};
 use crate::dev::disk::Nam2blk;
+use crate::dev::isa::isa::IsaDriver;
 use crate::dev::pci::ahci_pci::AHCI_PCI;
 use crate::dev::pci::pci::PCI;
 use crate::dev::pci::ppb::PPB;
@@ -57,6 +58,8 @@ static ACPI_BIOS: Typed<AcpiBiosDriver<Kern>> = Typed::NEW;
 static CD: Typed<CdDriver<Kern>> = Typed::NEW;
 /// `sd_cd`/`sd_ca`, with the kernel's glue.
 static SD: Typed<SdDriver<Kern>> = Typed::NEW;
+/// `isa_ca`.
+static ISA: Typed<IsaDriver> = Typed::NEW;
 
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
@@ -92,7 +95,7 @@ const LN_PCI: i32 = 3;
 const LN_SCSIBUS: i32 = 6;
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 21] = [
+static CFDATA: [Cfdata; 22] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -180,6 +183,8 @@ static CFDATA: [Cfdata; 21] = [
         LN_PCIBUS,
         0,
     ),
+    // 21: isa0 at mainbus0
+    Cfdata::new(&ISA, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

@@ -30,7 +30,7 @@
 //! (`softraid_crypto`, `softraid_raid1c`, N8.3); the SATA port multiplier's registers
 //! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b); ipmi(4)
 //! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b); the firmware's SMBIOS tables
-//! (`smbios`, N10.4.4).
+//! (`smbios`, N10.4.4); the ISA bus and com(4)'s place on it (`isa`, N10.4.13).
 
 pub mod acpi;
 // amd64's (N10): for the host tests, its device switch and mm(4) alone.
@@ -63,6 +63,9 @@ pub mod intr;
 pub mod intrmap;
 pub mod ipmi;
 pub mod ipmivar;
+// The ISA bus (N10.4.13): amd64's, and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod isa;
 pub mod mii;
 pub mod mm;
 pub mod mulaw;
