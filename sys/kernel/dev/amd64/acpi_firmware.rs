@@ -358,6 +358,7 @@ mod tests {
 
     #[test]
     fn a_machine_whose_low_memory_is_not_to_be_read_has_none() {
+        testutil::install();
         let said = testutil::printf_count_here("acpi: failed to map BIOS data area\n");
         assert_eq!(acpi_probe(HIGH, |_, _| None::<Vec<u8>>), None);
         assert_eq!(
