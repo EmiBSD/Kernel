@@ -72,16 +72,6 @@ for = ["sys/kernel/base/reboot.rs"]
 paid_by = "N10"
 frozen = true
 
-# amd64's hardware timecounters, received by kernel::time::tc::tc_init: tsc, i8254, acpitimer
-# and acpihpet, which OpenBSD's GENERICs configure on amd64 alone (U14, U14a). arm64's is the
-# kernel's agtimer(4).
-# kernel::time::tc::Timecounter
-[[bridge]]
-trait = "Timecounter"
-for = ["sys/kernel/time/tc.rs"]
-paid_by = "N10"
-frozen = true
-
 # amd64's interrupt clock of each CPU, received by kernel::time::clockintr::clockintr_cpu_init:
 # the lapic's LAPIC_TIMER_INTRCLOCK (U14). arm64's is the kernel's agtimer(4).
 # kernel::time::clockintr::Intrclock

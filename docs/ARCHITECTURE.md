@@ -1458,10 +1458,10 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   then on (`kernel::vm::km::map_device`, the C's `pmap_bootstrap_bs_map`; N7.9ac0 removed
   LZ's identity map of the first GiB in `TTBR0_EL1`, which `bus_space_map` used before
   `pmap_init`).
-- `delay(9)` before the clocks: amd64 polls the i8254 (`isa/clock.rs`) through `delay_func`,
-  which `delay_init` hands to `tsc_delay` when the TSC frequency is known from CPUID or an MSR,
-  as in OpenBSD (under QEMU it is measured, so `acpitimer_delay` and then `acpihpet_delay`
-  take over when they attach, M13); arm64 uses `intr.c`'s `arm_dflt_delay` until `agtimer` attaches (M4).
+- `delay(9)` before the clocks: amd64 polls the i8254 (`kernel::dev::amd64::clock`) until
+  `delay_init` hands it to a better clock: `tsc_delay` when the TSC frequency is known from CPUID
+  or an MSR, as in OpenBSD (under QEMU it is measured, so `acpitimer_delay` and then
+  `acpihpet_delay` take over when they attach; N10.4.8), and `delay_fini` gives it back; arm64 uses `intr.c`'s `arm_dflt_delay` until `agtimer` attaches (M4).
 - ddb-lite: `db_enter()` is a breakpoint trap (`int3`, `brk #0xf000`) that lands in `db_ktrap`
   and `db_trap`, which print `Stopped at <pc>` and the stack trace from `ddb_regs` and then
   return, as the `c` command would, because there is no command loop (`db_command.c`,
@@ -1523,7 +1523,9 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   previous one, and every smoke run rejects that line (`--reject`). Since M13 `acpitimer0`
   and `acpihpet0` (amd64, under acpi0) are timecounters too and the TSC's reference
   (`kern.timecounter.choice=i8254(0) acpihpet0(1000) tsc(2000) acpitimer0(1000)`: since acpimadt
-  attaches the CPUs from acpi0, the TSC registers between the HPET and the PM timer). arm64 attaches `agtimer` from the device tree (through mainbus
+  attaches the CPUs from acpi0, the TSC registers between the HPET and the PM timer). In the
+  kernel since N10.4.8 (`kernel::dev::amd64::{tsc, i8254_tc}`, `kernel::dev::acpi::{acpitimer,
+  acpihpet}`). arm64 attaches `agtimer` from the device tree (through mainbus
   since M7b) and takes the virtual timer's PPI through `ampintc`. The `selftest=clock` boot waits for
   `hz` hardclocks and a `timeout(9)`. The host double owns a `CpuCore` of its own so the
   clock queue and the wheel are unit-tested over the dummy timecounter.
