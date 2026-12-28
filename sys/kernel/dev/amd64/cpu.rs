@@ -1004,6 +1004,8 @@ pub fn cpu_boot_secondary_processors() {
             cpu_boot_secondary(ci);
         }
     }
+    #[cfg(feature = "qemu")]
+    crate::selftest::ipi::x86_ipi_selftest();
 }
 
 /// `cpu_boot_secondary(ci)`: the processor `ci` goes on, and this one waits a second for it. One that is

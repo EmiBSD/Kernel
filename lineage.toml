@@ -1524,6 +1524,11 @@ crate = "kernel"
 reason = "project self-test (N10.4.10), not OpenBSD's: the first disk read and compared with the image, its unused blocks written and read back, on amd64"
 
 [[extra]]
+rust = "sys/kernel/selftest/ipi.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.15), not OpenBSD's: that every processor of amd64 takes an interrupt and answers a shootdown (LZ's x86_ipi_selftest), and that none reads on where a page of the kernel was moved or a program's taken away"
+
+[[extra]]
 rust = "sys/kernel/selftest/pci.rs"
 crate = "kernel"
 reason = "project self-test (N10.4.9), not OpenBSD's: a device of amd64's PCI that interrupts by its pin, by MSI and by MSI-X, QEMU's e1000e"
