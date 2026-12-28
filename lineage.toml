@@ -6148,11 +6148,6 @@ license = "none"
 notes = "M16a: the whole header: the DMA37MD_* mode and DMA37SM_* mask bits (u8); a test-ref of every define"
 
 [[module]]
-rust = "sys/frozen/dev/ic/i8253reg.rs"
-lz = ["sys/dev/ic/i8253reg.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/dev/ic/lancereg.rs"
 lz = ["sys/dev/ic/lancereg.rs"]
 status = "inherited"
@@ -51440,6 +51435,12 @@ crate = "kernel"
 lz = ["sys/dev/ic/mpireg.rs"]
 status = "redesigned"
 notes = "N7.7c part A: mpireg.h in the kernel (bsd's copy deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
+
+[[module]]
+rust = "sys/kernel/dev/ic/i8253reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/i8253reg.rs"]
+status = "inherited"
 
 [[module]]
 rust = "sys/kernel/dev/ic/mpi.rs"
