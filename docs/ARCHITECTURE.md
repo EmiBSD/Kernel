@@ -2259,7 +2259,8 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   With `+invtsc` QEMU warns `TCG doesn't support requested feature:
   CPUID[eax=80000007h].EDX.invtsc [bit 8]`, so `boot.rs` keeps plain `qemu64`. TCG's TSC is
   monotonic all the same (it follows the host clock). Under feature `qemu` only,
-  `identifycpu` sets both flags whenever cpuid(1) reports `CPUID_TSC`. The frequency is then
+  `tsc_identify` takes the counter for a clock whenever cpuid(1) reports `CPUID_TSC` (LZ's
+  `identifycpu` set both flags; N10.4.8). The frequency is then
   unknown to CPUID (no leaf 0x15, and the P0 MSR is AMD family 17h/19h hardware), so
   `tsc_timecounter_init` takes `identifycpu`'s `cpu_freq` and recalibrates it as OpenBSD
   does (M13): `acpitimer0` and `acpihpet0` attach under acpi0 at bios0, before mainbus

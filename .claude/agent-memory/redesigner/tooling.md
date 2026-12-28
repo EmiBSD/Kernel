@@ -1052,3 +1052,7 @@ metadata:
 - (N10.4.6) Check amd64 without `--features qemu` too: an item whose one caller is a self-test is unused there, and only the full build says it.
 - (N10.4.6) `smoke --expect-fn NAME` compares the last component of the path: a generic function (`thread_start::<Kern>`) never matches; name a plain one of the same trace (`trampoline`).
 - (N10.4.6) `just check-headers` refuses a `const` or type of ours that has a name of `sysdefs`, even a private one of another thing: run it when a file gains names, not at the end.
+- `git rm` stages at once: the next `git commit` of another piece takes the removal with it. Remove the file in the commit that drops its lineage row, or `git restore --staged` it first (N10.4.8).
+- `lz check` sees an item only at a file's top level: a driver put inside `mod attach { .. }` to gate it by machine loses every row that names its items. Gate the calls with `#[cfg(target_arch)]`, not the items (N10.4.8).
+- A wait written `while pgrep -f <script>` finds its own shell when the pattern is in its command line, and never ends: write one letter of the pattern as a class (`[l]oop.sh`) (N10.4.8).
+- Two commits over the same shared files (`lineage.toml`, a `mod.rs`): save `git diff` of those files when the first piece is done, go on, check both at once, then `git apply --cached` the saved patch for the first commit (N10.4.8).
