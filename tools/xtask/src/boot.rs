@@ -320,9 +320,9 @@ pub(crate) enum BootMedium {
     /// A CD-ROM (`ide-cd`, read-only) on AHCI's first port, as `cd80.iso` is used (M16g,
     /// amd64 only).
     Cdrom,
-    /// An NVMe namespace on `virt`'s PCI bus (`--boot-on nvme`, an efiboot image, arm64):
-    /// EDK2 hands efiboot that disk, and the kernel's root is on it (smoke-nvme's case).
-    /// No medium is AHCI: EDK2 AArch64 maps no `ich9-ahci` disk (S0's probe 4).
+    /// An NVMe namespace on the PCI bus (`--boot-on nvme`, an efiboot image): EDK2 hands efiboot
+    /// that disk, and the kernel's root is on it (smoke-nvme's case). No medium of arm64's is
+    /// AHCI: EDK2 AArch64 maps no `ich9-ahci` disk (S0's probe 4).
     Nvme,
     /// A `virtio-blk-pci` on amd64's PCI bus (`--boot-on virtio`), after the NIC and before the
     /// persistent disks: the kernel's `sd0`, with its root, as real OpenBSD's in `diff-openbsd`.
@@ -404,6 +404,38 @@ fn removable_boot_args(medium: BootMedium, image: &Path) -> Option<Vec<String>> 
             "nvme,drive=hd0,serial=EMIBSD0001,bootindex=0".to_string(),
         ]),
     }
+}
+
+/// The arguments of the boot image `image` on amd64: those that go before the NIC and those that go
+/// after it. q35 numbers its PCI devices as they come, so a controller of the image's own goes
+/// after, and `vio0` keeps device 2. `pc`: `--machine pc`, where the hard disk's controller comes
+/// after every other device (`hwopts::add_devices`).
+fn amd64_boot_args(medium: BootMedium, image: &Path, pc: bool) -> (Vec<String>, Vec<String>) {
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    match removable_boot_args(medium, image) {
+        Some(args) if medium == BootMedium::Nvme => after = args,
+        Some(args) => before = args,
+        None => {
+            before.push("-drive".to_string());
+            before.push(format!(
+                "if=none,format=raw,file={},id=hd0{}",
+                image.display(),
+                snapshot_suffix()
+            ));
+            if medium == BootMedium::Virtio {
+                after.push("-device".to_string());
+                after.push(format!(
+                    "virtio-blk-pci,drive=hd0,bootindex=0{}",
+                    crate::hwopts::virtio_pci_props()
+                ));
+            } else if !pc {
+                before.push("-device".to_string());
+                before.push("ide-hd,drive=hd0,bus=ide.0,bootindex=0".to_string());
+            }
+        }
+    }
+    (before, after)
 }
 
 /// The path of persistent disk `k` (`sd<k>`): disk 0 is [`disk_path`], the others are
@@ -645,24 +677,12 @@ pub(crate) fn qemu_command(
             // M16e (hwopts.rs): `--iommu`, before every PCI device.
             cmd.args(crate::hwopts::iommu_args());
             // M16g: the boot image as a USB stick or a CD (`distrib.rs`), on q35 only.
-            if let Some(args) = removable_boot_args(boot_medium(), image) {
-                if crate::hwopts::machine_pc() {
-                    return Err("a USB stick or CD boot medium needs q35, not --machine pc".into());
-                }
-                cmd.args(args);
-            } else {
-                cmd.arg("-drive").arg(format!(
-                    "if=none,format=raw,file={},id=hd0{}",
-                    image.display(),
-                    snapshot_suffix()
-                ));
-                // M16e (hwopts.rs): on `--machine pc` the boot image goes on an AHCI
-                // controller added after every other device (`add_devices`), not on the
-                // PIIX3 IDE channel.
-                if !crate::hwopts::machine_pc() && boot_medium() != BootMedium::Virtio {
-                    cmd.args(["-device", "ide-hd,drive=hd0,bus=ide.0,bootindex=0"]);
-                }
+            let pc = crate::hwopts::machine_pc();
+            if pc && removable_boot_args(boot_medium(), image).is_some() {
+                return Err("a USB stick or CD boot medium needs q35, not --machine pc".into());
             }
+            let (before_nic, after_nic) = amd64_boot_args(boot_medium(), image, pc);
+            cmd.args(before_nic);
             cmd.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
             // M13 (hwopts.rs): `--nic` puts an em(4) NIC in vio0's place; M16b
             // (devices.rs): `--usb-net` leaves out the virtio NIC, the USB one is the user
@@ -682,15 +702,7 @@ pub(crate) fn qemu_command(
                     ),
                 ]);
             }
-            if boot_medium() == BootMedium::Virtio {
-                cmd.args([
-                    "-device",
-                    &format!(
-                        "virtio-blk-pci,drive=hd0,bootindex=0{}",
-                        crate::hwopts::virtio_pci_props()
-                    ),
-                ]);
-            }
+            cmd.args(after_nic);
             // M13 (hwopts.rs): NVMe and the other PCI storage, before the virtio-blk disks.
             crate::hwopts::pci_storage(&mut cmd, arch)?;
             for (k, disk) in disk_files.iter().enumerate() {
@@ -1391,6 +1403,34 @@ mod tests {
         assert_eq!(nvme[0], "-drive");
         assert!(nvme[1].starts_with("if=none,format=raw,file=/x/emibsd-tree.img,id=hd0"));
         assert_eq!(nvme[3], "nvme,drive=hd0,serial=EMIBSD0001,bootindex=0");
+    }
+
+    #[test]
+    fn amd64_s_boot_controller_leaves_the_nic_its_slot() {
+        let img = Path::new("/x/i.img");
+        let of = |medium, pc| {
+            let (before, after) = amd64_boot_args(medium, img, pc);
+            (before.join(" "), after.join(" "))
+        };
+        let drive = format!(
+            "-drive if=none,format=raw,file=/x/i.img,id=hd0{}",
+            snapshot_suffix()
+        );
+        let ide = format!("{drive} -device ide-hd,drive=hd0,bus=ide.0,bootindex=0");
+        let nvme = format!("{drive} -device nvme,drive=hd0,serial=EMIBSD0001,bootindex=0");
+        let virtio = "-device virtio-blk-pci,drive=hd0,bootindex=0";
+        let none = String::new;
+        assert_eq!(of(BootMedium::Disk, false), (ide, none()));
+        assert_eq!(of(BootMedium::Disk, true), (drive.clone(), none()));
+        assert_eq!(
+            of(BootMedium::Virtio, false),
+            (drive.clone(), virtio.to_string())
+        );
+        assert_eq!(of(BootMedium::Nvme, false), (none(), nvme));
+        for medium in [BootMedium::UsbStick, BootMedium::Cdrom] {
+            let args = removable_boot_args(medium, img).unwrap().join(" ");
+            assert_eq!(of(medium, false), (args, none()));
+        }
     }
 
     #[test]

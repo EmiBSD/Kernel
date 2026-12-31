@@ -2742,37 +2742,34 @@ ext2_check := disk_login + " " + \
     "--reject 'UNEXPECTED' --reject 'FILE SYSTEM WAS MODIFIED' --reject '? no'"
 ext2_host := "--cat /m10d-ext2.txt=m10d-ext2-42 --cat /d/sub.txt=m10d-ext2-sub-42 --cat /d/f29=f29"
 
-# M13a: nvme(4). `cargo xtask nvme-root` writes a disk laid out as OpenBSD installs one (MBR
-# with the OpenBSD partition, a disklabel whose DUID is `nvme_duid`, the userland's ffs in
-# `a`, its fstab naming /dev/sd0a; tools/xtask/src/hwopts.rs), and the VM gets it as the
-# namespace of an NVMe controller on q35's PCI bus (`--nvme`, slot 3, before the virtio-blk
-# disk, so its namespace is sd0). The kernel boots WITHOUT the ramdisk module: boot(8)'s
-# BOOTARG_BOOTDUID is the `bootduid=` word of the command line, and setroot mounts the root
-# from the disk whose label has that DUID. Since M13's ACPI interrupt routing the
-# controller interrupts by MSI-X (`: msix`). The session logs in, `mount` shows sd0a on /, bioctl(8)
-# asks nvme0 (its bio(4) ioctls), and a file is written on the root and read back. arm64
-# (M13): the controller is the first device on `virt`'s PCI bus (pciecam, device tree; pci0
-# dev 1) and interrupts by MSI-X through the GICv2m frame (ampintcmsi); the virtio-mmio disks
-# attach before the PCI bus, so the persistent disk is sd0, the boot image sd1 and the
-# namespace sd2 (`nvme-root --root-dev sd2a`). Since the removal of Limine (2026-11-26) the
-# arm64 namespace IS the boot disk: a per-run efiboot image of the staged tree with
-# `nvme_duid` in its label (`--root tree --duid`, fstab root by that DUID), attached as the
-# namespace (`--boot-on nvme`), so efiboot loads /bsd from it and passes its DUID; with no
-# virtio boot disk the namespace is sd1 (scsibus1). Part of `smoke`.
+# M13a: nvme(4), with the root on it. The boot disk is a namespace of an NVMe controller on the PCI
+# bus (`--boot-on nvme`): a per-run efiboot image of the staged tree with `nvme_duid` in its label
+# (`--root tree --duid`, the fstab's root by that DUID), so efiboot loads /bsd from it and passes
+# its DUID, and setroot mounts the root from the disk whose label has it. The controller interrupts
+# by MSI-X (`: msix`). The session logs in, `mount` shows the root, bioctl(8) asks nvme0 (its bio(4)
+# ioctls), a file is written on the root and read back, raw I/O past the file system reads back what
+# it wrote and `vmstat -i` counts nvme0's interrupts. amd64: q35's slot 3, after the NIC and before
+# the virtio-blk disk, so the namespace is sd0. Its raw writes go to the disk's last 512 KB, the
+# free end of the EFI system partition, whatever the size of the tree (`k`, in blocks of 64 KB, from
+# the label). arm64: the controller is the first device on `virt`'s PCI bus (pciecam, device tree;
+# pci0 dev 1) and interrupts through the GICv2m frame (ampintcmsi); the virtio-mmio disks attach
+# before the PCI bus, so the persistent disk is sd0 and the namespace sd1 (scsibus1). Part of
+# `smoke`.
 nvme_duid := "4e564d45524f4f54"
 
-smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-arm64
+smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-nvme: no ramdisk image; run just userland first"; exit 1; }
-    {{no_amd64}}{{xtask}} nvme-root --arch amd64 --duid {{nvme_duid}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
-        --nvme nvme-amd64.img --cmdline "bootduid={{nvme_duid}}" --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --duid {{nvme_duid}} --expect-root \
+        --boot-on nvme --until-seen \
         {{disk_login}} \
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'bioctl nvme0\n' \
         --send-after '# ' --send 'echo m13a-nvme-$((40+2)) >/m13a.txt && cat /m13a.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd0c bs=64k seek=1010 count=8 && dd if=/dev/rsd0c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13a-raw-$((40+2)) | dd of=/dev/rsd0c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd0c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        --send-after '# ' --send 'disklabel sd0 | while read a b c; do [ "$b" = sectors: ] && echo $((c/128-8)) >/tmp/k; done; k=$(cat /tmp/k)\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd0c bs=64k seek=$k count=8 && dd if=/dev/rsd0c of=/dev/null bs=64k count=64\n' \
+        --send-after '# ' --send 'echo m13a-raw-$((40+2)) | dd of=/dev/rsd0c bs=512 seek=$((k*128+9)) conv=sync 2>/dev/null; dd if=/dev/rsd0c bs=512 skip=$((k*128+9)) count=1 2>/dev/null\n' \
+        --send-after '# ' --send 'vmstat -i\n' \
         --expect "nvme0 at pci0 dev 3 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
         --expect "NVMe 1.4" --expect "nvme0: QEMU NVMe Ctrl, firmware " --expect "serial EMIBSD0001" \
         --expect "scsibus0 at nvme0: 257 targets, initiator 0" \
@@ -2782,7 +2779,8 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "rc: multi-user" --expect "/dev/sd0a on / type ffs (local)" \
         --expect "nvme0: NVMe 1.4, NVM I/O command set, Enabled, Ready" --expect "nvme0 0 Online" \
         --expect "Namespace 1" --expect "m13a-nvme-42" --expect "524288 bytes transferred" \
-        --expect "4194304 bytes transferred" --expect "m13a-raw-42" --reject "mount -uw / failed"
+        --expect "4194304 bytes transferred" --expect "m13a-raw-42" --expect "/nvme0" \
+        --reject "mount -uw / failed"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --duid {{nvme_duid}} --expect-root \
         --boot-on nvme --until-seen \
         {{disk_login}} \

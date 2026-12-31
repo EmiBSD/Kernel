@@ -1054,10 +1054,11 @@ fn boot_line(flags: Option<&str>) -> Result<String> {
 }
 
 /// `--boot-on nvme|virtio`: the disk the image is on ([`boot::BootMedium`]); without it, a virtio
-/// disk on arm64 and an AHCI one on amd64, where `virtio` makes it the kernel's `sd0`. EDK2 AArch64 has no AHCI driver, so no image boots from AHCI: smoke-ahci
-/// boots the virtio image (`--image tree`) and its AHCI disk is a data disk, since the
-/// kernel's `boot -a` has no `root device:` prompt to name an AHCI root at (setroot's
-/// RB_ASKNAME dialogue is unported, LZ's gap, sys/kernel/dev/disk.rs).
+/// disk on arm64 and an AHCI one on amd64, where `virtio` makes it the kernel's `sd0`. EDK2 AArch64
+/// has no AHCI driver, so no image of arm64's boots from AHCI: its smoke-ahci boots the virtio
+/// image (`--image tree`) and its AHCI disk is a data disk, since the kernel's `boot -a` has no
+/// `root device:` prompt to name an AHCI root at (setroot's RB_ASKNAME dialogue is unported, LZ's
+/// gap, sys/kernel/dev/disk.rs).
 fn boot_medium(arch: Arch, args: &[&str]) -> Result<boot::BootMedium> {
     match optional_flag(args, "--boot-on") {
         None => Ok(boot::BootMedium::Disk),

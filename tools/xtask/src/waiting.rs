@@ -34,7 +34,7 @@ use crate::{Result, optional_flag};
 /// The steps of N10 to come (`docs/ROADMAP.md`), each with the smokes that it converts, without their
 /// `smoke-`.
 const STEPS: &str = "\
-N10.5.2 nvme ahci efiboot
+N10.5.2 ahci efiboot
 N10.5.3 net route link wg pf ipsec esp pfsync pfx pfstress ipcomp https tcp divert tcpdump vlan \
     inet6 tcpbench net-mp
 N10.5.4 mpi sdmmc em igb re vmx audio usb ppb virtio mouse ugen ehci uaudio uhci ohci cdce ucom
