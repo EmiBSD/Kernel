@@ -191,14 +191,19 @@ fn boot_counts(log: &str) -> (usize, usize, usize) {
     (skipped, waiting, ran)
 }
 
-/// The boots in a recipe's `log` whose time counter is amd64's TSC, and those that say why it is not
-/// (`selftest::time::clocks_agree`).
+/// The boots in a recipe's `log` whose time counter is amd64's TSC, and those that could not measure it
+/// (`selftest::time::clocks_agree`). Only what a console says counts: a boot's command has the same
+/// texts in its `--expect`. A boot with no counter to measure it against (`Untried`) is neither.
 fn tsc_counts(log: &str) -> (usize, usize) {
-    let boots = |line| log.matches(line).count();
-    (
-        boots("selftest: time counter tsc of "),
-        boots("selftest: tsc not chosen"),
-    )
+    let mut counts = (0, 0);
+    for line in log.lines().map(str::trim_start) {
+        if line.starts_with("selftest: time counter tsc of ") {
+            counts.0 += 1;
+        } else if line.starts_with("selftest: tsc not chosen: ") && !line.contains("Untried") {
+            counts.1 += 1;
+        }
+    }
+    counts
 }
 
 /// Whether the TSC was measured in none of the boots that tried. A busy host spoils the measurement of a
@@ -774,6 +779,14 @@ mod tests {
         assert!(!never_measured(tsc_counts(&format!("{bad}{bad}{good}"))));
         // arm64's boots, or none.
         assert!(!never_measured(tsc_counts("")));
+        // The console's own carriage return, the command of the boot, and a boot without ACPI.
+        let console = "  \rselftest: time counter tsc of 999990001 Hz, quality 2000\r\n";
+        assert_eq!(tsc_counts(console), (1, 0));
+        let command = "xtask smoke --expect 'selftest: time counter tsc of ' \
+                       --expect-any 'selftest: tsc not chosen: '\n";
+        assert_eq!(tsc_counts(command), (0, 0));
+        assert!(never_measured(tsc_counts(&format!("{command}{bad}"))));
+        assert_eq!(tsc_counts("  selftest: tsc not chosen: Untried\n"), (0, 0));
     }
 
     #[test]
