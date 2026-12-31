@@ -39,7 +39,8 @@
  * takes one of each: the first gave everything back.
  *
  * It has room for some 20,000 knotes, so kern.maxfiles must be 1200 at
- * most (sysctl kern.maxfiles=1000).
+ * most (sysctl kern.maxfiles=1000), and for 200 MB in sockets, so
+ * kern.maxclusters must be 180000 at most, which amd64's is not.
  *
  * usage: limits
  * prints one line for each part and then "limits: ok", or

@@ -1030,7 +1030,7 @@ metadata:
 - (N10.4.1) Before writing a machine's `#[repr(C)]` structure in `hal`, look in `sysdefs` for it: `just check-headers` refuses the second definition, and it is not among the checks of a commit.
 - (N10.4.2) The pre-commit hook runs before the whole Bash call: put `git commit` in a call of its own, after the edits and the `git add`, or it judges the tree as it was.
 - (N10.4.2) A `use` that only a gated function needs is `unused_imports` on the other machine, and only the other machine's clippy says so: gate the `use` as the function, and run `EMIBSD_ARCHS=amd64,arm64 just clippy` before the last commit.
-- (N10.4.2) A recipe's CPU count is the variable `smp`: `just smp="--smp 2 --memory 6G" smoke-amd64-bringup` boots the same expectations with more memory, with no new recipe.
+- (N10.4.2) A recipe's CPU count is the variable `smp`: `just smp="--smp 2 --memory 6G" smoke-boot` boots the same expectations with more memory, with no new recipe.
 - (N10.4.2) `unsafe-report`'s row `arch/amd64` is the boot loader (`sys/boot/amd64`); amd64's `hal` is in the row `hal`. Read the row's files before a trailer names it.
 - (N10.4.2) The bug register is private: write a deviation as our rule ("ranges that overlap are used once") with its number from the first draft; a branch cleaned afterwards costs as much as a slice.
 - (N10.4.3) `just cargo xtask smoke ... --send 'a b'` loses the quotes (the recipe splits them) and an unquoted `>` of `ddb{0}> ` makes a file: run `target/debug/xtask` itself, with `EMIBSD_LLVM_BIN=$(just --evaluate devtools_llvm_bin_amd64)` when it makes an image.
@@ -1107,3 +1107,8 @@ metadata:
 - [git] A series with text corrections moves cleanly in two passes: the corrections put into every tree of the old series with `commit-tree`, then each commit by `git merge-tree --write-tree --merge-base=<c>^ <parent> <c>`; no checkout, so nothing recompiles and a run on the tree goes on (N10.4.14).
 - `git -C reference/emibsd-lz show` is refused in an isolated worktree since 2026-12-31: `cargo xtask lz check` answers whether an LZ item of a `[[module.fn]]` row exists.
 - A `replace` of `    use x;` also matches the deeper `        use x;` of a test's body: anchor it on the newline before.
+- (N10.5.1) The commit hook looks at the tree before the whole Bash command runs: an edit and its `git commit` in one command commit what the hook never saw (unformatted code went in so). Edit first, `just fmt` and `just check-hal`, then `git commit` in a command of its own.
+- (N10.5.1) A justfile string of `"..."` turns `\n` into a newline: a `--send` text in a variable is written `\\n`, or `just --dry-run` shows the command over several lines.
+- (N10.5.1) A smoke that passes on arm64 may ask of amd64 more than its C gives: `DFLDSIZ` is 128 MB there and 512 on arm64, `NMBCLUSTERS` 256 K and 64 K. A test program that fills something takes its limit first (`setrlimit`, `sysctl`), and a first red boot on the other machine is read against both `param.h` and `vmparam.h` before the kernel is suspected.
+- (N10.5.1) The console's lines in a smoke's log begin with two spaces and a carriage return: `^ *selftest:` counts none, and a pattern with no anchor counts the command line's own `--expect`.
+- (N10.5.1) After the monitor's `nmi` every processor prints, and ddb's prompt may come out as `ddb{3d}eb> ugger`: a `--send-after` there waits for one character (`}`), never for a text.

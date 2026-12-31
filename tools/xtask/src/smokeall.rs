@@ -67,7 +67,7 @@
 //! them. Recipes start longest first, by the time each took last (`target/smoke/RECIPE/seconds`),
 //! so a long one does not start last.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::Result;
-use crate::boot;
+use crate::{boot, waiting};
 
 /// Recipes run at once unless `-j` says otherwise.
 pub const DEFAULT_JOBS: usize = 4;
@@ -152,6 +152,10 @@ struct Finished {
     /// Boots logged `SKIPPED (decision 44)` (`boot::SKIPPED_LINE`): an amd64 boot while
     /// `$EMIBSD_ARCHS` leaves amd64 out.
     skipped: usize,
+    /// Boots that wait for the step of N10 that converts the recipe to amd64 (`waiting`).
+    waiting: usize,
+    /// Boots of amd64 whose time counter is the TSC, and those that said why it is not.
+    tsc: (usize, usize),
     /// Boots that ran and passed (their `smoke A: ok in` / `smoke2 A: ok in` line).
     ran: usize,
     seconds: f32,
@@ -162,26 +166,51 @@ struct Finished {
 impl Finished {
     /// A recipe that passed without one boot running: every boot of it was skipped.
     fn all_skipped(&self) -> bool {
-        self.ok && self.skipped > 0 && self.ran == 0
+        self.ok && self.skipped + self.waiting > 0 && self.ran == 0
     }
 }
 
-/// `(skipped, ran)` boots in a recipe's `log`: the `<who>: <arch> SKIPPED (decision 44)`
-/// lines of `boot::skip_disabled` and the `smoke <arch>: ok in` / `smoke2 <arch>: ok in`
-/// lines of a boot that passed.
-fn boot_counts(log: &str) -> (usize, usize) {
+/// `(skipped, waiting, ran)` boots in a recipe's `log`: the `<who>: <arch> SKIPPED (decision 44)`
+/// lines of `boot::skip_disabled`, the `<who>: amd64 SKIPPED (N10....)` lines of `waiting::skip`
+/// and the `smoke <arch>: ok in` / `smoke2 <arch>: ok in` lines of a boot that passed.
+fn boot_counts(log: &str) -> (usize, usize, usize) {
     let mut skipped = 0;
+    let mut waiting = 0;
     let mut ran = 0;
     for line in log.lines() {
         if line.contains(boot::SKIPPED_LINE) {
             skipped += 1;
+        } else if line.contains(": amd64 SKIPPED (N10.") {
+            waiting += 1;
         } else if (line.starts_with("smoke ") || line.starts_with("smoke2 "))
             && line.contains(": ok in ")
         {
             ran += 1;
         }
     }
-    (skipped, ran)
+    (skipped, waiting, ran)
+}
+
+/// The boots in a recipe's `log` whose time counter is amd64's TSC, and those that could not measure it
+/// (`selftest::time::clocks_agree`). Only what a console says counts: a boot's command has the same
+/// texts in its `--expect`. A boot with no counter to measure it against (`Untried`) is neither.
+fn tsc_counts(log: &str) -> (usize, usize) {
+    let mut counts = (0, 0);
+    for line in log.lines().map(str::trim_start) {
+        if line.starts_with("selftest: time counter tsc of ") {
+            counts.0 += 1;
+        } else if line.starts_with("selftest: tsc not chosen: ") && !line.contains("Untried") {
+            counts.1 += 1;
+        }
+    }
+    counts
+}
+
+/// Whether the TSC was measured in none of the boots that tried. A busy host spoils the measurement of a
+/// boot, which passes then (`--expect-any`); one that never works must not. Every boot of the list that
+/// prints either line counts, so a list with one or two of them can fail here by chance on a busy Mac.
+fn never_measured((chosen, not): (usize, usize)) -> bool {
+    chosen == 0 && not > 0
 }
 
 /// Runs `recipes` with `just` (`just_bin`), `jobs` at a time; see the module documentation.
@@ -230,12 +259,18 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
     let mut retried: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut boots_skipped = 0;
+    let mut steps: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut tsc = (0, 0);
     for done in rx {
         count += 1;
+        tsc = (tsc.0 + done.tsc.0, tsc.1 + done.tsc.1);
         if done.retries > 0 {
             retried.push(format!("{} ({})", done.recipe, done.retries));
         }
         boots_skipped += done.skipped;
+        if let Some(step) = waiting::step_of(&done.recipe).filter(|_| done.waiting > 0) {
+            *steps.entry(step).or_default() += done.waiting;
+        }
         if done.all_skipped() {
             skipped.push(done.recipe.clone());
         }
@@ -262,8 +297,8 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
             } else {
                 String::new()
             },
-            if done.skipped > 0 {
-                format!("  [{} skipped]", done.skipped)
+            if done.skipped + done.waiting > 0 {
+                format!("  [{} skipped]", done.skipped + done.waiting)
             } else {
                 String::new()
             }
@@ -291,6 +326,18 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
             retried.join(" ")
         );
     }
+    if tsc != (0, 0) {
+        println!(
+            "smoke-all: amd64's time counter was the TSC in {} boot(s), and in {} it was not measured{}",
+            tsc.0,
+            tsc.1,
+            if never_measured(tsc) {
+                ": FAILED, none measured it"
+            } else {
+                ""
+            }
+        );
+    }
     let names: Vec<&str> = failed.iter().map(|f| f.recipe.as_str()).collect();
     println!(
         "{}",
@@ -299,11 +346,14 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
             failed.len(),
             &skipped,
             boots_skipped,
+            &steps,
             elapsed,
             &names
         )
     );
-    if failed.is_empty() {
+    if failed.is_empty() && never_measured(tsc) {
+        Err("smoke-all: no boot of amd64 measured its TSC".into())
+    } else if failed.is_empty() {
         Ok(())
     } else {
         Err(format!(
@@ -331,16 +381,19 @@ fn private_xtask(base: &Path) -> Result<PathBuf> {
 }
 
 /// The closing line: as ever when no boot was skipped; with skips (decision 44) the recipes
-/// that booted nothing are counted apart, never as passed, and named like the failed ones.
+/// that booted nothing are counted apart, never as passed, and named like the failed ones; the
+/// boots of `steps` wait each for its step of N10, which is named with their count.
 fn summary_line(
     total: usize,
     failed: usize,
     skipped: &[String],
     boots_skipped: usize,
+    steps: &BTreeMap<&'static str, usize>,
     elapsed: u64,
     failed_names: &[&str],
 ) -> String {
-    let mut line = if boots_skipped == 0 {
+    let waiting: usize = steps.values().sum();
+    let mut line = if boots_skipped + waiting == 0 {
         format!(
             "smoke-all: {} of {total} passed in {}m{:02}s",
             total - failed,
@@ -349,15 +402,26 @@ fn summary_line(
         )
     } else {
         format!(
-            "smoke-all: {} of {total} passed, {} skipped (decision 44), {boots_skipped} boot(s) skipped in {}m{:02}s",
+            "smoke-all: {} of {total} passed, {} skipped{}, {} boot(s) skipped in {}m{:02}s",
             total - failed - skipped.len(),
             skipped.len(),
+            if waiting == 0 { " (decision 44)" } else { "" },
+            boots_skipped + waiting,
             elapsed / 60,
             elapsed % 60
         )
     };
     if !skipped.is_empty() {
         line += &format!("; SKIPPED: {}", skipped.join(" "));
+    }
+    if waiting > 0 {
+        let mut waits: Vec<String> = waiting::steps()
+            .filter_map(|(s, _)| steps.get(s).map(|n| format!("{s} {n}")))
+            .collect();
+        if boots_skipped > 0 {
+            waits.push(format!("decision 44 {boots_skipped}"));
+        }
+        line += &format!("; boots that wait: {}", waits.join(", "));
     }
     if !failed_names.is_empty() {
         line += &format!("; FAILED: {}", failed_names.join(" "));
@@ -567,6 +631,8 @@ fn run_recipe(
         timeout: false,
         retries: 0,
         skipped: 0,
+        waiting: 0,
+        tsc: (0, 0),
         ran: 0,
         seconds: started.elapsed().as_secs_f32(),
         log: log.clone(),
@@ -638,7 +704,8 @@ fn run_recipe(
     };
     let text = fs::read_to_string(&log).unwrap_or_default();
     done.retries = text.matches(boot::FIRMWARE_RETRY_MARKER).count();
-    (done.skipped, done.ran) = boot_counts(&text);
+    (done.skipped, done.waiting, done.ran) = boot_counts(&text);
+    done.tsc = tsc_counts(&text);
     if done.ok {
         let _ = fs::write(dir.join("seconds"), format!("{:.1}\n", done.seconds));
         remove_boot_files(&dir);
@@ -674,23 +741,27 @@ mod tests {
         let skip = "smoke: amd64 SKIPPED (decision 44): EMIBSD_ARCHS=unset\n";
         let ok = "smoke arm64: ok in 12.0s (3 expected line(s) seen, exit status 33)\n";
         let ok2 = "smoke2 arm64: ok in 40.0s (x)\n";
-        assert_eq!(boot_counts(""), (0, 0));
-        assert_eq!(boot_counts(&format!("{skip}xtask: q\n{ok}")), (1, 1));
-        assert_eq!(boot_counts(skip), (1, 0));
-        assert_eq!(boot_counts(&format!("{ok}{ok2}")), (0, 2));
+        let wait = "smoke2: amd64 SKIPPED (N10.5.3): that step converts this recipe\n";
+        assert_eq!(boot_counts(""), (0, 0, 0));
+        assert_eq!(boot_counts(&format!("{skip}xtask: q\n{ok}")), (1, 0, 1));
+        assert_eq!(boot_counts(skip), (1, 0, 0));
+        assert_eq!(boot_counts(&format!("{ok}{ok2}")), (0, 0, 2));
+        assert_eq!(boot_counts(&format!("{wait}{wait}{ok}")), (0, 2, 1));
         assert_eq!(
             boot_counts("smoke2: amd64 SKIPPED (decision 44): x\n"),
-            (1, 0)
+            (1, 0, 0)
         );
     }
 
-    fn fin(ok: bool, skipped: usize, ran: usize) -> Finished {
+    fn fin(ok: bool, skipped: usize, waiting: usize, ran: usize) -> Finished {
         Finished {
             recipe: "r".into(),
             ok,
             timeout: false,
             retries: 0,
             skipped,
+            waiting,
+            tsc: (0, 0),
             ran,
             seconds: 0.0,
             log: PathBuf::new(),
@@ -699,33 +770,68 @@ mod tests {
     }
 
     #[test]
+    fn a_tsc_that_no_boot_measures_is_a_failure() {
+        let good = "  selftest: time counter tsc of 1000000000 Hz, quality 2000\n";
+        let bad = "  selftest: time counter acpihpet0 of 100000000 Hz, quality 1000\n\
+                   \x20 selftest: tsc not chosen: no measurement had more than 0 good rounds of 3\n";
+        assert_eq!(tsc_counts(&format!("{good}{bad}{good}")), (2, 1));
+        assert!(never_measured(tsc_counts(bad)));
+        assert!(!never_measured(tsc_counts(&format!("{bad}{bad}{good}"))));
+        // arm64's boots, or none.
+        assert!(!never_measured(tsc_counts("")));
+        // The console's own carriage return, the command of the boot, and a boot without ACPI.
+        let console = "  \rselftest: time counter tsc of 999990001 Hz, quality 2000\r\n";
+        assert_eq!(tsc_counts(console), (1, 0));
+        let command = "xtask smoke --expect 'selftest: time counter tsc of ' \
+                       --expect-any 'selftest: tsc not chosen: '\n";
+        assert_eq!(tsc_counts(command), (0, 0));
+        assert!(never_measured(tsc_counts(&format!("{command}{bad}"))));
+        assert_eq!(tsc_counts("  selftest: tsc not chosen: Untried\n"), (0, 0));
+    }
+
+    #[test]
     fn a_recipe_is_skipped_only_when_nothing_booted() {
-        assert!(!fin(true, 1, 1).all_skipped());
-        assert!(fin(true, 2, 0).all_skipped());
-        assert!(!fin(true, 0, 0).all_skipped());
-        assert!(!fin(false, 1, 0).all_skipped());
+        assert!(!fin(true, 1, 0, 1).all_skipped());
+        assert!(!fin(true, 0, 1, 1).all_skipped());
+        assert!(fin(true, 2, 0, 0).all_skipped());
+        assert!(fin(true, 0, 1, 0).all_skipped());
+        assert!(!fin(true, 0, 0, 0).all_skipped());
+        assert!(!fin(false, 1, 1, 0).all_skipped());
     }
 
     #[test]
     fn the_summary_counts_skips_apart_and_is_as_before_without() {
+        let none = BTreeMap::new();
         assert_eq!(
-            summary_line(5, 1, &[], 0, 125, &["a"]),
+            summary_line(5, 1, &[], 0, &none, 125, &["a"]),
             "smoke-all: 4 of 5 passed in 2m05s; FAILED: a"
         );
         assert_eq!(
-            summary_line(5, 0, &[], 0, 60, &[]),
+            summary_line(5, 0, &[], 0, &none, 60, &[]),
             "smoke-all: 5 of 5 passed in 1m00s"
         );
         let s = vec!["smoke-x".to_string()];
         assert_eq!(
-            summary_line(5, 0, &s, 3, 60, &[]),
+            summary_line(5, 0, &s, 3, &none, 60, &[]),
             "smoke-all: 4 of 5 passed, 1 skipped (decision 44), 3 boot(s) skipped in 1m00s; \
              SKIPPED: smoke-x"
         );
         // One skipped and one passed boot in a recipe: it passes, 1 boot skipped.
         assert_eq!(
-            summary_line(2, 0, &[], 1, 5, &[]),
+            summary_line(2, 0, &[], 1, &none, 5, &[]),
             "smoke-all: 2 of 2 passed, 0 skipped (decision 44), 1 boot(s) skipped in 0m05s"
+        );
+        // Boots that wait are counted by their step, in the order of the steps.
+        let steps = BTreeMap::from([("N10.6.10", 1), ("N10.5.3", 2), ("N10.6.4", 1)]);
+        assert_eq!(
+            summary_line(5, 0, &s, 0, &steps, 60, &[]),
+            "smoke-all: 4 of 5 passed, 1 skipped, 4 boot(s) skipped in 1m00s; SKIPPED: smoke-x; \
+             boots that wait: N10.5.3 2, N10.6.4 1, N10.6.10 1"
+        );
+        assert_eq!(
+            summary_line(3, 0, &[], 2, &BTreeMap::from([("N10.5.2", 1)]), 5, &[]),
+            "smoke-all: 3 of 3 passed, 0 skipped, 3 boot(s) skipped in 0m05s; \
+             boots that wait: N10.5.2 1, decision 44 2"
         );
     }
 

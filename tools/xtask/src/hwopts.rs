@@ -93,7 +93,7 @@
 //!   and expects a second boot's login. Without it, an ACPI power-off (`halt -p`, S5) and a
 //!   reset both end QEMU with status 0, so a smoke that checks a power-off passes
 //!   `--status 0` and rejects `rebooting...`, which `boot(9)` prints before every reset.
-//! - `--no-i8042` (`qemu`, `smoke`, N10.4.14, `smoke-amd64-bringup`, amd64 only): the machine has no
+//! - `--no-i8042` (`qemu`, `smoke`, N10.4.14, `smoke-reset`, amd64 only): the machine has no
 //!   keyboard controller, so its pulse resets nothing and `cpu_reset` comes to its last way.
 //! - `--nic MODEL` (`qemu`, `smoke`, M13): the NIC on QEMU's user network, the one that
 //!   is vio0 otherwise, is an Intel PRO/1000 of that model instead, for em(4): `e1000`
@@ -222,6 +222,9 @@
 //!   sent as QEMU's serial multiplexer's `C-a b`; a boot whose sends name it runs its serial
 //!   as `mon:stdio` ([`sends_break`]), so pluart(4) sees `UART_DR_BE` and, with `ddb.console`
 //!   set, enters ddb.
+//! - `{nmi}` as the whole of a `smoke` `--send` text (`smoke-traps`): not typed, but the monitor's
+//!   `nmi`, which interrupts every processor ([`send_nmi`]). In the chain of sends it comes in its
+//!   turn with what is typed, where a `--monitor` command has a chain of its own.
 //! - `cargo xtask nvme-root --arch A [--duid HEX] [--out FILE]`: the disk `just smoke-nvme`
 //!   boots from, `nvme-<arch>.img` in the run directory unless `--out` names another file.
 //!   It is laid out as OpenBSD's installer lays a disk out: an MBR whose one partition is
@@ -258,6 +261,30 @@ const HOST_MS: &str = "{host-ms}";
 /// serial multiplexer's `C-a b`, so a boot whose sends name it gets `mon:stdio`
 /// ([`sends_break`]).
 pub(crate) const BREAK: &str = "{break}";
+
+/// The `--send` text that is the monitor's `nmi` ([`send_nmi`]).
+pub(crate) const NMI: &str = "{nmi}";
+
+/// The run directory the monitor socket goes in, when a send is [`NMI`].
+static NMI_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Whether `args` send an [`NMI`]: only `smoke` does, and as the whole of a text.
+fn sends_nmi(args: &[&str]) -> Result<bool> {
+    let mut texts = args
+        .windows(2)
+        .filter(|w| w[0].ends_with("-send") && w[1].contains(NMI));
+    let sends = args.windows(2).any(|w| w == ["--send", NMI]);
+    if texts.any(|w| w != ["--send", NMI]) || (sends && args.first() != Some(&"smoke")) {
+        return Err("--send {nmi}: only with `smoke`, and with nothing else in the text".into());
+    }
+    Ok(sends)
+}
+
+/// Interrupts every processor with the monitor's `nmi`, for the [`NMI`] whose turn it is.
+pub(crate) fn send_nmi() -> Result<()> {
+    let dir = NMI_DIR.get().ok_or("{nmi}: no monitor")?;
+    monitor_command(&monitor_sock(dir), "nmi")
+}
 
 /// Whether a smoke's sends name [`BREAK`]: its serial is then `mon:stdio`, whose multiplexer
 /// turns `C-a b` into a BREAK event on the console's UART (`-serial stdio` has no escape).
@@ -734,6 +761,9 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     let cmds = parse_pairs(args, "--monitor-after", "--monitor")?;
     if !cmds.is_empty() {
         let _ = MONITOR_CMDS.set((cmds, boot::run_dir(root)));
+    }
+    if sends_nmi(args)? {
+        let _ = NMI_DIR.set(boot::run_dir(root));
     }
     if let Some(spec) = opt_path(args, "--screen-text")? {
         if SCREENSHOT.get().is_none() {
@@ -1547,10 +1577,11 @@ fn monitor_dir() -> Option<&'static PathBuf> {
         .or_else(|| SENDKEY.get().map(|(_, dir)| dir))
         .or_else(|| MONITOR_CMDS.get().map(|(_, dir)| dir))
         .or_else(|| SCREEN_EXPECT.get().map(|(_, _, dir)| dir))
+        .or_else(|| NMI_DIR.get())
 }
 
 /// QEMU's `-monitor` argument: a socket in the run directory with `--screenshot-after`,
-/// `--sendkey-after` or `--monitor-after`, none otherwise.
+/// `--sendkey-after`, `--monitor-after` or a `{nmi}`, none otherwise.
 pub(crate) fn monitor_arg() -> String {
     match monitor_dir() {
         Some(dir) => {
@@ -2496,6 +2527,18 @@ mod tests {
         assert!(err(a(&["--pci-bridges"])).contains("--pci-bridges"));
         // Without the option the machine is q35.
         assert_eq!(amd64_machine(), "q35");
+    }
+
+    #[test]
+    fn an_nmi_is_a_send_of_its_own() {
+        let after = ["smoke", "--send-after", "ready"];
+        let args = |text| [&after[..], &["--send", text]].concat();
+        assert!(sends_nmi(&args(NMI)).unwrap());
+        assert!(!sends_nmi(&args("continue\\n")).unwrap());
+        assert!(!sends_nmi(&["smoke"]).unwrap());
+        assert!(sends_nmi(&args("{nmi}\\n")).is_err());
+        assert!(sends_nmi(&["smoke2", "--send", NMI]).is_err());
+        assert!(sends_nmi(&["smoke2", "--a-send", NMI]).is_err());
     }
 
     #[test]

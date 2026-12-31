@@ -27,6 +27,12 @@
 //! not hear of it reads on where nobody may read. The range is of one page, of four and of forty, which
 //! are a shootdown of a page, of a range and of all there is.
 //!
+//! `selftest=storm` is the same without an end of its own: whoever types at the console sends the
+//! processors an NMI and tells ddb its number, eight times (`set $tabstops = 1`, then 2 and so on). A
+//! number that a round finds is a session of ddb that began and ended among the rounds; that round then
+//! has every processor work once more and is said, for the next NMI to come. It ends after the last, or
+//! fails when none comes. In which step of a round the NMI came is chance, and is not looked at.
+//!
 //! In `selftest=silent` a processor hangs with its interrupts masked when init has ended, holding nothing
 //! ([`silence_one`]): the way down is what is checked, by the machine's end and by a page that moves
 //! while it goes down ([`without_an_answer`]). It begins at the panic of a crash dump, or without one in
@@ -60,6 +66,7 @@ use super::mem::with_page;
 use super::running_cpus;
 use super::sched::tlb_start;
 use crate::base::prf::printf;
+use crate::ddb::var::ddb;
 use crate::dev::machine::ipi::ipis;
 use crate::kern::Kern;
 use crate::proc::Thread;
@@ -67,7 +74,7 @@ use crate::proc::thread::{kthread_create, kthread_exit};
 use crate::sched::sched_peg_curproc;
 use crate::time::clock::delay;
 use crate::time::tc::nsecuptime;
-use crate::vm::km::{page_memory, tlb_window};
+use crate::vm::km::{page_memory, tlb_window, tlb_window_again};
 use crate::vm::map::{VmspaceRef, uvmspace_alloc, uvmspace_free};
 use crate::vm::page::{Owner, VmPage, uvm_pagealloc, uvm_pagefree, vm_page_to_phys};
 use crate::vm::pmap::{pmap_activate, pmap_deactivate};
@@ -75,10 +82,17 @@ use crate::vm::types::UVM_PGA_ZERO;
 
 /// How often both addresses are moved.
 const ROUNDS: u32 = 24;
+/// The sessions of ddb that `selftest=storm` waits for.
+const SESSIONS: u32 = 8;
+/// The longest that it waits for one, two minutes: whoever types is a program of a host that may be busy
+/// with other machines, and types slowly.
+const PATIENCE: u64 = 120_000_000_000;
 /// How many pages of the program's are taken away at once, round by round.
 const WIDTHS: [usize; 3] = [1, 4, 40];
-/// The longest that anybody waits for the others, ten seconds.
-const LIMIT: u64 = 10_000_000_000;
+/// The longest that anybody waits for the others, half a minute. An answer takes microseconds; but a
+/// processor of the emulator is a thread of the host, which a busy one may leave aside for seconds, and all
+/// of them have to have had their turn.
+const LIMIT: u64 = 30_000_000_000;
 /// The most threads: one for each processor but one.
 const MAX_THREADS: usize = hal::cpu::MAXCPUS;
 
@@ -109,6 +123,8 @@ impl Step {
 
 /// The step that the main thread has reached.
 static STAGE: AtomicU32 = AtomicU32::new(0);
+/// How many rounds there are; the main thread changes it before the last step of a round.
+static LAST: AtomicU32 = AtomicU32::new(ROUNDS);
 /// How many readers have done what the step asks.
 static ARRIVED: AtomicUsize = AtomicUsize::new(0);
 /// How many threads are done with the address space.
@@ -171,13 +187,15 @@ fn answers() -> Result<usize, (usize, &'static str)> {
     Ok(cpus)
 }
 
+/// A page of the kernel's full of `val`, for good.
+fn page_of(val: u32) -> Option<&'static [AtomicU32]> {
+    let b = KmBuf::alloc_wired(page_memory(), PAGE_SIZE, true)?;
+    Some(b.leak_slice(|_| AtomicU32::new(val)))
+}
+
 /// An address of the kernel mapped to a page of [`OLD`], to be moved to one of [`NEW`].
 fn window() -> Option<TlbWindow> {
-    let page = |val: u32| {
-        let b = KmBuf::alloc_wired(page_memory(), PAGE_SIZE, true)?;
-        Some(b.leak_slice(|_| AtomicU32::new(val)))
-    };
-    tlb_window(page(OLD)?, page(NEW)?)
+    tlb_window(page_of(OLD)?, page_of(NEW)?)
 }
 
 /// The program's address.
@@ -202,15 +220,24 @@ fn over() -> bool {
     WRONG.lock().is_some()
 }
 
-/// Waits until `there` or until something is wrong, `round` having been going on for too long too.
+/// What ddb was told last by whoever types in `selftest=storm`.
+fn told_last() -> i64 {
+    ddb().out.tab_stop_width.load(Ordering::Relaxed).into()
+}
+
+/// Waits until `there` or until something is wrong, `round` having been going on for too long too. The
+/// clock goes on while ddb has the processors: after a session of it the wait begins again.
 fn wait_until(round: u32, what: &'static str, mut there: impl FnMut() -> bool) -> bool {
-    let start = nsecuptime();
+    let (mut start, mut session) = (nsecuptime(), told_last());
     let mut turns = 0u32;
     while !there() {
         turns = turns.wrapping_add(1);
         if turns.is_multiple_of(1024) {
             if over() {
                 return false;
+            }
+            if session != told_last() {
+                (start, session) = (nsecuptime(), told_last());
             }
             if nsecuptime().wrapping_sub(start) > LIMIT {
                 wrong(round, what);
@@ -224,6 +251,33 @@ fn wait_until(round: u32, what: &'static str, mut there: impl FnMut() -> bool) -
 
 /// `selftest=tlb`, on the main thread; it prints its line. Whether every processor forgot what it had to.
 pub fn tlb_check() -> bool {
+    let Some(readers) = told("tlb", false) else {
+        return false;
+    };
+    printf(format_args!(
+        "selftest: tlb ok: {readers} cpus told {ROUNDS} times of a page of the kernel moved and of {}, {} and {} of a program taken away\n",
+        WIDTHS[0], WIDTHS[1], WIDTHS[2]
+    ));
+    true
+}
+
+/// `selftest=storm`, on the main thread; it prints its lines. Whether every session of ddb came and every
+/// processor forgot what it had to in every round, those among which they fell and one after the last.
+pub fn storm_check() -> bool {
+    LAST.store(u32::MAX, Ordering::Relaxed);
+    let Some(readers) = told("storm", true) else {
+        return false;
+    };
+    printf(format_args!(
+        "selftest: storm ok: {SESSIONS} sessions of ddb in {} rounds, {readers} cpus told in each\n",
+        LAST.load(Ordering::Relaxed)
+    ));
+    true
+}
+
+/// The rounds of the check `name`, with the sessions of `selftest=storm` or not: how many processors
+/// were told, or `None` when there is nobody to tell or something was wrong, which it says.
+fn told(name: &str, storm: bool) -> Option<usize> {
     let here = hal::cpu::cpu_number();
     let mut readers = 0;
     for (slot, n) in CPUS.iter().zip(running_cpus().filter(|&n| n != here)) {
@@ -231,8 +285,10 @@ pub fn tlb_check() -> bool {
         readers += 1;
     }
     if readers == 0 {
-        printf(format_args!("selftest: tlb: one cpu, nobody to tell\n"));
-        return true;
+        printf(format_args!(
+            "selftest: {name} FAILED: one cpu, nobody to tell\n"
+        ));
+        return None;
     }
     let vm = uvmspace_alloc(VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS, true, true);
     *SPACE.lock() = Some(vm.clone());
@@ -249,7 +305,7 @@ pub fn tlb_check() -> bool {
     let hold = klock::release_all();
     let pages = tagged_pages();
     match pages {
-        [Some(a), Some(b)] => move_them(&vm, [a, b], readers),
+        [Some(a), Some(b)] => move_them(&vm, [a, b], readers, storm),
         _ => wrong(0, "no page"),
     }
     let ended = wait_for_the_end(made);
@@ -262,15 +318,11 @@ pub fn tlb_check() -> bool {
 
     if let Some((n, round, what)) = *WRONG.lock() {
         printf(format_args!(
-            "selftest: tlb FAILED: cpu{n}, round {round}: {what}\n"
+            "selftest: {name} FAILED: cpu{n}, round {round}: {what}\n"
         ));
-        return false;
+        return None;
     }
-    printf(format_args!(
-        "selftest: tlb ok: {readers} cpus told {ROUNDS} times of a page of the kernel moved and of {}, {} and {} of a program taken away\n",
-        WIDTHS[0], WIDTHS[1], WIDTHS[2]
-    ));
-    true
+    Some(readers)
 }
 
 /// Two pages with their tags; one that there was no memory for, or no way to write, is `None`.
@@ -291,7 +343,7 @@ fn wait_for_the_end(made: usize) -> bool {
     let start = nsecuptime();
     while DONE.load(Ordering::Acquire) != made {
         if nsecuptime().wrapping_sub(start) > 3 * LIMIT {
-            wrong(ROUNDS, "a thread did not end");
+            wrong(LAST.load(Ordering::Relaxed), "a thread did not end");
             return false;
         }
         core::hint::spin_loop();
@@ -299,8 +351,44 @@ fn wait_for_the_end(made: usize) -> bool {
     true
 }
 
+/// The sessions of ddb that `selftest=storm` has had.
+struct Sessions {
+    /// How many.
+    had: u32,
+    /// When the last was found.
+    since: u64,
+}
+
+impl Sessions {
+    /// Whether ddb was told the next number since the last round.
+    fn came(&self) -> bool {
+        told_last() == i64::from(self.had) + 1
+    }
+
+    /// `round` is over but for its last step: whoever types is told of the session that it began with
+    /// and the last round is known, or it is too late for the next.
+    fn settle(&mut self, came: bool, round: u32, readers: usize) {
+        let now = nsecuptime();
+        if came {
+            self.had += 1;
+            self.since = now;
+            if self.had == SESSIONS {
+                LAST.store(round + 1, Ordering::Relaxed);
+            }
+        } else if now.wrapping_sub(self.since) > PATIENCE && !self.came() {
+            wrong(round, "no session of ddb came");
+        }
+        if came || round == 0 {
+            printf(format_args!(
+                "selftest: storm: {} of {SESSIONS} sessions of ddb, {readers} cpus told after it\n",
+                self.had
+            ));
+        }
+    }
+}
+
 /// The main thread's rounds.
-fn move_them(vm: &VmspaceRef, pages: [&'static VmPage; 2], readers: usize) {
+fn move_them(vm: &VmspaceRef, pages: [&'static VmPage; 2], readers: usize, storm: bool) {
     let pm = vm.vm_map.pmap();
     let step = |round: u32, step: Step| {
         ARRIVED.store(0, Ordering::Relaxed);
@@ -309,9 +397,19 @@ fn move_them(vm: &VmspaceRef, pages: [&'static VmPage; 2], readers: usize) {
             ARRIVED.load(Ordering::Acquire) == readers
         })
     };
-    for round in 0..ROUNDS {
-        let Some(w) = window() else {
-            return wrong(round, "no memory");
+    let mut sessions = Sessions {
+        had: 0,
+        since: nsecuptime(),
+    };
+    let (Some(old), Some(new)) = (page_of(OLD), page_of(NEW)) else {
+        return wrong(0, "no memory");
+    };
+    let mut window = tlb_window(old, new);
+    let mut round = 0;
+    while round < LAST.load(Ordering::Relaxed) {
+        let came = storm && sessions.came();
+        let Some(w) = window else {
+            return wrong(round, "no window");
         };
         drop(WINDOW.replace(Some(w)));
         let sva = user_address();
@@ -333,12 +431,19 @@ fn move_them(vm: &VmspaceRef, pages: [&'static VmPage; 2], readers: usize) {
             }
         }
         pm.remove(Vaddr::new(sva), Vaddr::new(eva));
-        going = going && step(round, Step::Moved) && step(round, Step::Over);
-        if !going {
+        going = going && step(round, Step::Moved);
+        if going && storm {
+            sessions.settle(came, round, readers);
+        }
+        if !going || !step(round, Step::Over) {
             return;
         }
+        // Its address shows the old page again for the next round.
+        window = WINDOW
+            .replace(None)
+            .and_then(|w| tlb_window_again(w, old, new));
+        round += 1;
     }
-    drop(WINDOW.replace(None));
 }
 
 /// The index of the thread that hangs its processor, after the readers'.
@@ -457,7 +562,9 @@ fn user_word(va: usize) -> Result<u32, Errno> {
 fn read_them() {
     let reached = |round: u32, step: Step| STAGE.load(Ordering::Acquire) >= step.number(round);
     let late = "the main thread did not go on";
-    for round in 0..ROUNDS {
+    let mut round = 0;
+    // The step that ends a round makes the number seen that was stored before it.
+    while round < LAST.load(Ordering::Relaxed) {
         let va = user_address() + (width(round) - 1) * PAGE_SIZE;
         if !wait_until(round, late, || reached(round, Step::Mapped)) {
             return;
@@ -489,6 +596,7 @@ fn read_them() {
             return;
         }
         ARRIVED.fetch_add(1, Ordering::Release);
+        round += 1;
     }
 }
 /* </CODE> */

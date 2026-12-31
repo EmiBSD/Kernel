@@ -149,9 +149,11 @@ const ACPILOCK: u32 = 1 << 19;
 const DUMP: u32 = 1 << 20;
 /// `selftest=silent`: `ipi::silence_one`, amd64's.
 const SILENT: u32 = 1 << 21;
+/// `selftest=storm`: `ipi::storm_check`, amd64's.
+const STORM: u32 = 1 << 22;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 22] = [
+const REQUESTS: [(&[u8], u32); 23] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -174,6 +176,7 @@ const REQUESTS: [(&[u8], u32); 22] = [
     (b"selftest=acpilock", ACPILOCK),
     (b"selftest=dump", DUMP),
     (b"selftest=silent", SILENT),
+    (b"selftest=storm", STORM),
 ];
 
 /// The checks this boot was asked for.
@@ -332,6 +335,11 @@ pub fn tlb_requested() -> bool {
     requested(TLB)
 }
 
+/// Whether the preset asks for `selftest=storm` (amd64's).
+pub fn storm_requested() -> bool {
+    requested(STORM)
+}
+
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
 /// `CPU_IS_RUNNING`).
 fn running_cpus() -> impl Iterator<Item = usize> {
@@ -389,7 +397,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 22] = [
+        let asked: [(&str, fn() -> bool); 23] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -412,6 +420,7 @@ mod tests {
             ("acpilock", acpilock_requested),
             ("dump", dump_requested),
             ("silent", silent_requested),
+            ("storm", storm_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

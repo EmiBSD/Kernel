@@ -1847,6 +1847,19 @@ pub fn tlb_window(
     hal::cpu::qemu::TlbWindow::new(token(), va, old, new)
 }
 
+/// [`tlb_window`] at the address of `was`, which is unmapped first: a check of many rounds takes one page
+/// of space.
+#[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+pub fn tlb_window_again(
+    was: hal::cpu::qemu::TlbWindow,
+    old: &'static [core::sync::atomic::AtomicU32],
+    new: &'static [core::sync::atomic::AtomicU32],
+) -> Option<hal::cpu::qemu::TlbWindow> {
+    let va = was.va();
+    drop(was);
+    hal::cpu::qemu::TlbWindow::new(token(), va, old, new)
+}
+
 /// `bus_space_map`'s body (`generic_space_map`, from `pmap_bootstrap` on: the early console's
 /// mapping too, the C's `pmap_bootstrap_bs_map`): the whole pages that hold
 /// `[pa, pa + size)` entered as device memory of type `cache` at kernel virtual space of the

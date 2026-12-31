@@ -41,12 +41,9 @@
 //!   whole staged tree (`target/userland/<arch>/ramdisk-root` by default, with its ownership
 //!   table `host/owners.txt`), whose fstab root line names the label's DUID
 //!   (`454649424f4f5430.a / ffs rw 1 1`, as the installer writes it; diskmap(4) resolves it).
-//!   Or `/sbin/init` on a file system of its own, which goes into the ramdisk of `/bsd`
-//!   (`init-rd`, for a kernel built with feature `miniroot`: `just build-bsdrd-<arch>`), as
-//!   rdsetroot(8) puts one into `bsd.rd`: the root of a machine whose disks have no driver yet.
 //!   boot(8) passes the label's DUID
 //!   (`BOOTARG_BOOTDUID`, arm64's `openbsd,bootduid`), by which the kernel finds its root.
-//! - `cargo xtask efiboot-image --arch A --kernel K --root bare|init[=FILE]|init-rd[=FILE]|tree[=DIR]
+//! - `cargo xtask efiboot-image --arch A --kernel K --root bare|init[=FILE]|tree[=DIR]
 //!   [--owners FILE] [--duid HEX16] [--efi FILE] [--selftest WORD] [--boot-die MARK]
 //!   (--shared | --out FILE)`:
 //!   one such image. `--selftest WORD` writes `selftest=WORD` into the self-test preset of
@@ -220,8 +217,6 @@ pub(crate) enum Root {
     Bare,
     /// `/sbin/init`: this file (the freestanding stand-in of `init/`).
     Init(PathBuf),
-    /// The same file, on a file system in the kernel's ramdisk, and not on the disk.
-    InitRd(PathBuf),
     /// A whole root: the staged tree `dir`, with its ownership table `owners` (the makefs
     /// shim's `mode uid gid path` lines).
     Tree { dir: PathBuf, owners: PathBuf },
@@ -310,7 +305,7 @@ fn default_init(root: &Path, arch: Arch) -> Result<PathBuf> {
     })
 }
 
-/// `--root bare|init[=FILE]|init-rd[=FILE]|tree[=DIR]` (with `--owners FILE` for a tree of its own).
+/// `--root bare|init[=FILE]|tree[=DIR]` (with `--owners FILE` for a tree of its own).
 pub(crate) fn parse_root(
     root: &Path,
     arch: Arch,
@@ -329,8 +324,6 @@ pub(crate) fn parse_root(
         ("bare", None) => Ok(Root::Bare),
         ("init", None) => default_init(root, arch).map(Root::Init),
         ("init", Some(file)) => Ok(Root::Init(file)),
-        ("init-rd", None) => default_init(root, arch).map(Root::InitRd),
-        ("init-rd", Some(file)) => Ok(Root::InitRd(file)),
         ("tree", None) => Ok(default_tree(root, arch)),
         ("tree", Some(dir)) => match owners {
             Some(o) => Ok(Root::Tree {
@@ -341,10 +334,7 @@ pub(crate) fn parse_root(
                 format!("--root {spec}: needs --owners FILE, the tree's ownership table").into(),
             ),
         },
-        _ => Err(format!(
-            "--root {spec}: expected bare, init[=FILE], init-rd[=FILE] or tree[=DIR]"
-        )
-        .into()),
+        _ => Err(format!("--root {spec}: expected bare, init[=FILE] or tree[=DIR]").into()),
     }
 }
 
@@ -502,33 +492,19 @@ fn stage_init(staging: &Path, file: &Path) -> Result<&'static str> {
     Ok("0755 0 0 /sbin\n0555 0 0 /sbin/init\n")
 }
 
-/// What [`makefs`] is told of a file system's size.
-enum FsSize<'a> {
-    /// So many bytes, and no label.
-    Bytes(u64),
-    /// The label `rdroot` of this disktab, which says the size too.
-    Rdroot(&'a Path),
-}
-
-/// An FFS with the tree `staging`, by OpenBSD's makefs, as the file `image`.
+/// An FFS of `size` bytes with the tree `staging`, by OpenBSD's makefs, as the file `image`.
 fn makefs(
     makefs: &Path,
     staging: &Path,
     owners: &Path,
-    size: &FsSize<'_>,
+    size: u64,
     image: &Path,
 ) -> Result<Vec<u8>> {
     let _ = fs::remove_file(image);
-    let mut run = Command::new(makefs);
-    run.args(["-t", "ffs", "-T", "1790985600", "-o"]);
-    let options = "version=1,minfree=0,density=4096";
-    match size {
-        FsSize::Bytes(n) => run.args([options, "-s", &n.to_string()]),
-        FsSize::Rdroot(disktab) => run
-            .arg(format!("{options},disklabel=rdroot"))
-            .env("EMIBSD_DISKTAB", disktab),
-    };
-    let out = run
+    let out = Command::new(makefs)
+        .args(["-t", "ffs", "-T", "1790985600", "-o"])
+        .args(["version=1,minfree=0,density=4096", "-s"])
+        .arg(size.to_string())
         .env("EMIBSD_OWNERS", owners)
         .env("EMIBSD_STAGING", staging)
         .arg(image)
@@ -544,57 +520,6 @@ fn makefs(
         .into());
     }
     fs::read(image).map_err(|e| format!("{}: {e}", image.display()).into())
-}
-
-/// Puts a file system with `/sbin/init`, a copy of `file`, into the ramdisk of the kernel `bsd`
-/// (`rd_root_image`, all of it), as rdsetroot(8) puts one into `bsd.rd`.
-fn fill_ramdisk(tool: &Path, bsd: &Path, file: &Path, work: &Path) -> Result<()> {
-    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", bsd.display());
-    let mut kernel = fs::read(bsd).map_err(|e| fail(&e))?;
-    let at = crate::rdsetroot::locate(&kernel).map_err(|e| fail(&e))?;
-    let size_at = usize::try_from(at.size_off)?;
-    let size = kernel
-        .get(size_at..size_at + 4)
-        .and_then(|b| b.try_into().ok())
-        .map(u32::from_le_bytes)
-        .ok_or_else(|| fail(&"rd_root_size is beyond the file"))?;
-    let staging = work.join("rd");
-    let _ = fs::remove_dir_all(&staging);
-    let owners = work.join("rd-owners.txt");
-    // The image's root has an /etc, for its boot.conf; this one an empty one, where init looks.
-    fs::create_dir_all(staging.join("etc")).map_err(|e| format!("{}: {e}", staging.display()))?;
-    fs::write(
-        &owners,
-        format!("0755 0 0 /etc\n{}", stage_init(&staging, file)?),
-    )?;
-    // rd(4) opens no disk without a label.
-    let disktab = work.join("rd-disktab");
-    fs::write(
-        &disktab,
-        crate::userland::ramdisk::disktab_entry(u64::from(size) / SECTOR),
-    )?;
-    let image = makefs(
-        tool,
-        &staging,
-        &owners,
-        &FsSize::Rdroot(&disktab),
-        &work.join("rd.ffs"),
-    )?;
-    let start = usize::try_from(at.image_off)?;
-    let room = usize::try_from(u64::from(size).min(at.image_room))?;
-    if image.len() > room {
-        return Err(fail(&format!(
-            "its ramdisk has {room} bytes, not {}",
-            image.len()
-        ))
-        .into());
-    }
-    kernel
-        .get_mut(start..start + image.len())
-        .ok_or_else(|| fail(&"rd_root_image is beyond the file"))?
-        .copy_from_slice(&image);
-    fs::write(bsd, kernel).map_err(|e| fail(&e))?;
-    Ok(())
 }
 
 /// Writes the FFS of partition `a` in `work` and returns it: `/bsd`, `/etc/boot.conf`,
@@ -613,7 +538,7 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     let _ = fs::remove_dir_all(&staging);
     let mut owners_text = String::new();
     match &spec.root {
-        Root::Bare | Root::InitRd(_) => {}
+        Root::Bare => {}
         Root::Init(file) => owners_text.push_str(stage_init(&staging, file)?),
         Root::Tree { dir, owners } => {
             if !dir.join("etc/fstab").is_file() {
@@ -655,9 +580,6 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
         }
         fs::write(&bsd, k)?;
     }
-    if let Root::InitRd(file) = &spec.root {
-        fill_ramdisk(&tool, &bsd, file, work)?;
-    }
     fs::write(staging.join("etc/boot.conf"), boot_conf(arch))?;
     // A seed boot(8) can read (and marks used, sticky bit, as on a real install).
     let seed: Vec<u8> = (0..256u32)
@@ -674,17 +596,11 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     const MIB: u64 = 1 << 20;
     let kernel_len = fs::metadata(&bsd).map(|m| m.len()).unwrap_or(0);
     let tree_len = match spec.root {
-        Root::Bare | Root::InitRd(_) => 0,
+        Root::Bare => 0,
         Root::Init(_) | Root::Tree { .. } => tree_bytes(&staging)? - kernel_len,
     };
     let size = (kernel_len + kernel_len / 10 + 2 * tree_len + 4 * MIB).div_ceil(MIB) * MIB;
-    makefs(
-        &tool,
-        &staging,
-        &owners,
-        &FsSize::Bytes(size),
-        &work.join("a.ffs"),
-    )
+    makefs(&tool, &staging, &owners, size, &work.join("a.ffs"))
 }
 
 /// The FAT system partition holding `EFI/BOOT/<efi_name>`.
@@ -919,7 +835,6 @@ pub(crate) fn image(root: &Path, spec: &ImageSpec, out: &Path) -> Result<()> {
     let what = match &spec.root {
         Root::Bare => String::new(),
         Root::Init(file) => format!(", /sbin/init from {}", file.display()),
-        Root::InitRd(file) => format!(", in its ramdisk /sbin/init from {}", file.display()),
         Root::Tree { dir, .. } => format!(
             ", the tree {} with fstab root {}.a",
             dir.display(),
@@ -1064,8 +979,8 @@ pub(crate) const BOOT_PROMPT: &str = "boot> ";
 pub(crate) const BOOT_LINE: &str = "boot\n";
 
 /// The options of `smoke`, `smoke2` and `qemu` that are retired: boot(8) passes no command line
-/// and loads no modules. amd64's recipes still name them; `smoke` and `smoke2` skip an amd64
-/// boot before reading its options when amd64 is off, and N10.5 converts that text.
+/// and loads no modules. The amd64 halves that wait for a step of N10 still name them
+/// (`waiting.rs`): a boot that is skipped reads none of its options.
 const RETIRED: &[&str] = &["--cmdline", "--init", "--ramdisk"];
 const RETIRED_SWITCHES: &[&str] = &["--expect-ramdisk"];
 
@@ -1379,10 +1294,6 @@ mod tests {
         assert_eq!(
             parse_root(r, a, "init=/x/init", None).unwrap(),
             Root::Init(PathBuf::from("/x/init"))
-        );
-        assert_eq!(
-            parse_root(r, a, "init-rd=/x/init", None).unwrap(),
-            Root::InitRd(PathBuf::from("/x/init"))
         );
         assert_eq!(
             parse_root(r, a, "tree", None).unwrap(),

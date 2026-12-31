@@ -1559,7 +1559,7 @@ reason = "project self-test (N10.4.10), not OpenBSD's: the first disk read and c
 [[extra]]
 rust = "sys/kernel/selftest/ipi.rs"
 crate = "kernel"
-reason = "project self-test (N10.4.15), not OpenBSD's: that every processor of amd64 takes an interrupt and answers a shootdown (LZ's x86_ipi_selftest), and that none reads on where a page of the kernel was moved or a program's taken away; N10.4.14: one that hangs, for the way down (silence_one)"
+reason = "project self-test (N10.4.15), not OpenBSD's: that every processor of amd64 takes an interrupt and answers a shootdown (LZ's x86_ipi_selftest), and that none reads on where a page of the kernel was moved or a program's taken away, also in the rounds among which ddb stops them all eight times (N10.5.1, storm_check); N10.4.14: one that hangs, for the way down (silence_one)"
 
 [[extra]]
 rust = "sys/kernel/selftest/pci.rs"

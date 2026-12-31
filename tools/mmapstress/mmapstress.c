@@ -937,15 +937,21 @@ hog_room(size_t len)
 
 /*
  * Takes memory, half of it private and half shared, until left bytes are
- * free; returns the bytes of each half.
+ * free; returns the bytes of each half.  Both halves count as data, and the
+ * soft limit a process starts with may be less than the memory: 128 MB on
+ * amd64, 512 MB on arm64.
  */
 static size_t
 hog_hold(char *held[2], size_t left)
 {
 	static const int flags[2] = { MAP_PRIVATE, MAP_SHARED };
+	struct rlimit data;
 	size_t avail, hold = 0, off;
 	int i;
 
+	must("getrlimit data", getrlimit(RLIMIT_DATA, &data));
+	data.rlim_cur = data.rlim_max;
+	must("setrlimit data", setrlimit(RLIMIT_DATA, &data));
 	if ((avail = mem_free()) > left)
 		hold = ((avail - left) / 2) & ~((size_t)pagesz - 1);
 	for (i = 0; hold != 0 && i < 2; i++) {
