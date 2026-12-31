@@ -29,7 +29,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -999,7 +999,8 @@ fn smoke_once(
         .collect();
     let mut timed_out = false;
     let mut stopped_when_seen = false;
-    let mut no_nmi = None;
+    // What could not be said to QEMU, and how QEMU was then: such a boot has failed.
+    let mut unsaid = None;
     let mut next_send = 0;
     // Where in the transcript the next trigger is looked for: after the previous send.
     let mut search_from = 0;
@@ -1014,7 +1015,10 @@ fn smoke_once(
                 .ok()
                 .and_then(|t| typist.poll(&t, Instant::now()));
             if let (Some(text), Some(stdin)) = (due, stdin.as_mut()) {
-                send_paced(stdin, &text)?;
+                if let Err(e) = send_paced(stdin, &text) {
+                    unsaid = Some(not_said(&mut child, "the boot line", &e));
+                    break None;
+                }
                 if text.ends_with('\n') {
                     println!(
                         "xtask: typed {:?} at {:?} after {:.1}s",
@@ -1033,9 +1037,7 @@ fn smoke_once(
             if let Some(len) = found {
                 if text == crate::hwopts::NMI {
                     if let Err(e) = crate::hwopts::send_nmi() {
-                        no_nmi = Some(e);
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        unsaid = Some(not_said(&mut child, "the monitor's nmi", &*e));
                         break None;
                     }
                     println!(
@@ -1044,7 +1046,10 @@ fn smoke_once(
                     );
                 } else if let Some(stdin) = stdin.as_mut() {
                     let text = crate::hwopts::expand_send(text);
-                    send_paced(stdin, &text)?;
+                    if let Err(e) = send_paced(stdin, &text) {
+                        unsaid = Some(not_said(&mut child, &format!("{text:?}"), &e));
+                        break None;
+                    }
                     println!(
                         "xtask: sent {text:?} after {:.1}s (saw {after:?})",
                         started.elapsed().as_secs_f32()
@@ -1059,14 +1064,21 @@ fn smoke_once(
                 .lock()
                 .map(|t| String::from_utf8_lossy(&t).into_owned())
                 .unwrap_or_default();
-            crate::devices::poll_usb_serial(&text, &image_path(root, arch, None))?;
+            let image = image_path(root, arch, None);
+            if let Err(e) = crate::devices::poll_usb_serial(&text, &image) {
+                unsaid = Some(not_said(&mut child, "the USB port's text", &*e));
+                break None;
+            }
         }
         if crate::hwopts::monitor_pending() {
             let text = transcript
                 .lock()
                 .map(|t| String::from_utf8_lossy(&t).into_owned())
                 .unwrap_or_default();
-            crate::hwopts::poll_monitor(&text)?;
+            if let Err(e) = crate::hwopts::poll_monitor(&text) {
+                unsaid = Some(not_said(&mut child, "a monitor command", &*e));
+                break None;
+            }
         }
         if until_seen
             && next_send == sends.len()
@@ -1120,7 +1132,8 @@ fn smoke_once(
     let code = exit.and_then(|s| s.code());
     let reached = zone_marks(&diagnostics);
     let marks_ok = marks.is_none_or(|m| m == reached);
-    let ok = missing.is_empty()
+    let ok = unsaid.is_none()
+        && missing.is_empty()
         && seen_rejects.is_empty()
         && marks_ok
         && (stopped_when_seen || code == Some(expected_status));
@@ -1171,8 +1184,8 @@ fn smoke_once(
     println!("-----");
     // `--screen-expect`: what the screen never showed, and its last text.
     crate::hwopts::screen_report();
-    let why = if let Some(e) = no_nmi {
-        format!("the monitor sent no NMI ({e})")
+    let why = if let Some(unsaid) = unsaid {
+        unsaid
     } else if timed_out {
         format!("timed out after {elapsed:.0}s")
     } else {
@@ -1198,6 +1211,40 @@ fn smoke_once(
         }
     )
     .into())
+}
+
+/// How long a QEMU that no longer listens is given to end by itself.
+const LAST_WORD: Duration = Duration::from_secs(1);
+
+/// Why a boot failed whose QEMU did not take `what` (`error`): how QEMU was says whether the kernel had
+/// ended the machine before or the monitor is at fault.
+fn not_said(child: &mut Child, what: &str, error: &dyn std::fmt::Display) -> String {
+    let how = how_it_was(child, LAST_WORD);
+    format!("QEMU did not take {what} ({error}); {how}")
+}
+
+/// How `child`, a QEMU, was: ended, or ending within `patience`, with its status, or still running, and
+/// then it is killed. Nothing of it is left running.
+fn how_it_was(child: &mut Child, patience: Duration) -> String {
+    let started = Instant::now();
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < patience => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                match child.wait() {
+                    // It ended by itself just before the kill.
+                    Ok(status) if status.code().is_some() => break status,
+                    _ => return "QEMU was still running, killed".into(),
+                }
+            }
+        }
+    };
+    match ended.code() {
+        Some(code) => format!("QEMU had ended with status {code}"),
+        None => format!("QEMU had ended by a {ended}"),
+    }
 }
 
 /// The marks of the zones a boot reached (`sys/hal/boot.rs`, feature `qemu`): what the kernel
@@ -1297,6 +1344,43 @@ mod tests {
         ] {
             assert_eq!(zone_marks(stderr), want, "{stderr:?}");
         }
+    }
+
+    /// Without QEMU: a child that has ended, one that ends within the patience, one that a signal ended
+    /// and one that goes on, which is killed.
+    #[test]
+    fn a_qemu_that_takes_nothing_more_is_asked_how_it_was() {
+        let sh = |script: &str| Command::new("sh").args(["-c", script]).spawn().unwrap();
+        let patience = Duration::from_secs(20);
+        let mut ended = sh("exit 33");
+        ended.wait().unwrap();
+        for (mut child, patience, want) in [
+            (ended, Duration::ZERO, "QEMU had ended with status 33"),
+            (
+                sh("sleep 0.2; exit 3"),
+                patience,
+                "QEMU had ended with status 3",
+            ),
+            (
+                sh("kill -9 $$"),
+                patience,
+                "QEMU had ended by a signal: 9 (SIGKILL)",
+            ),
+            (
+                sh("exec sleep 60"),
+                Duration::from_millis(50),
+                "QEMU was still running, killed",
+            ),
+        ] {
+            assert_eq!(how_it_was(&mut child, patience), want);
+            assert!(child.try_wait().unwrap().is_some(), "{want}: left running");
+        }
+        let mut ended = sh("exit 33");
+        ended.wait().unwrap();
+        let said = not_said(&mut ended, "the monitor's nmi", &"Broken pipe");
+        let want =
+            "QEMU did not take the monitor's nmi (Broken pipe); QEMU had ended with status 33";
+        assert_eq!(said, want);
     }
 
     #[test]
