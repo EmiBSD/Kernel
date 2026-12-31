@@ -74,7 +74,8 @@
 //!   every uptime it reads against the previous one of the same CPU and prints `uptime went
 //!   backwards by <n> ns`, which the smoke tests reject, counting the checks and the readings
 //!   behind per CPU ([`uptime_check_counts`], the MP self-test's proof that every CPU
-//!   dispatches its own clock interrupts).
+//!   dispatches its own clock interrupts). Once `boot(9)` has set `cold` again it only counts:
+//!   the time stands still from there on (`ClockCpu::uptime_check`).
 //! - The `ddb` printers (`db_show_clockintr*`) come with the real ddb.
 //!
 //! ## Redesign
@@ -120,6 +121,7 @@ use hal::sync::percpu::{PerCpu, PerCpuInit};
 use hal::sync::sleep::{INFSLP, PWAIT};
 
 use crate::assert::{kassert, kpanic};
+use crate::base::reboot::COLD;
 use crate::base::sysctl::{self, SysctlNode, SysctlReq};
 use crate::time::clock::{
     PROFCLOCK_PERIOD, STATCLOCK_AVG, STATCLOCK_IS_RANDOMIZED, hardclock_period,
@@ -503,8 +505,14 @@ impl ClockCpu {
     }
 
     /// Feature `qemu`: prints `uptime went backwards` when `now` is behind this CPU's
-    /// previous reading.
-    fn uptime_check(&self, now: u64) {
+    /// previous reading, unless the system is `cold`.
+    ///
+    /// `boot(9)` sets `cold` at `splhigh`, before the crash dump. From there on the CPU that winds
+    /// the time up takes no tick, and a counter of 32 bits comes round under the others, whose
+    /// clocks go on until they are halted: no reading says anything of the time any more. A panic
+    /// alone silences nothing. A machine that runs is never cold here: `main` calls
+    /// `initclocks`, without which nothing is dispatched, after `cpu_configure` cleared it.
+    fn uptime_check(&self, now: u64, cold: bool) {
         if !UPTIME_CHECK.load(Ordering::Relaxed) {
             return;
         }
@@ -512,6 +520,9 @@ impl ClockCpu {
         self.uptime_checks.fetch_add(1, Ordering::Relaxed);
         if now < last {
             self.uptime_behind.fetch_add(1, Ordering::Relaxed);
+            if cold {
+                return;
+            }
             hal::prf::printf(format_args!(
                 "uptime went backwards by {} ns ({} -> {})\n",
                 last - now,
@@ -684,7 +695,7 @@ pub fn clockintr_dispatch(frame: &ClockFrame) -> bool {
 
     // If nothing is scheduled or we arrived too early, we have nothing to do.
     let start = nsecuptime();
-    cq.uptime_check(start);
+    cq.uptime_check(start, COLD.load(Ordering::Relaxed));
     cq.uptime.store(start, Ordering::Relaxed);
     let mut rearm = true;
     if g.npend == 0 {
@@ -700,7 +711,7 @@ pub fn clockintr_dispatch(frame: &ClockFrame) -> bool {
             if cq.uptime.load(Ordering::Relaxed) < exp {
                 // Double-check the time before giving up.
                 let now = nsecuptime();
-                cq.uptime_check(now);
+                cq.uptime_check(now, COLD.load(Ordering::Relaxed));
                 cq.uptime.store(now, Ordering::Relaxed);
                 if now < exp {
                     break;
@@ -1318,12 +1329,18 @@ pub(crate) mod tests {
         as_cpu(205);
         let cq = this();
         UPTIME_CHECK.store(true, Ordering::Relaxed);
-        cq.uptime_check(1000);
-        cq.uptime_check(2000);
-        cq.uptime_check(1500);
+        cq.uptime_check(1000, false);
+        cq.uptime_check(2000, false);
+        cq.uptime_check(1500, false);
+        // On the way down the time stands still: counted, not said.
+        cq.uptime_check(1250, true);
         UPTIME_CHECK.store(false, Ordering::Relaxed);
-        assert_eq!(uptime_check_counts(205), (3, 1));
+        assert_eq!(uptime_check_counts(205), (4, 2));
         assert!(testutil::printf_count("uptime went backwards by 500 ns (2000 -> 1500)") >= 1);
+        assert_eq!(
+            testutil::printf_count("uptime went backwards by 250 ns (1500 -> 1250)"),
+            0
+        );
     }
 
     #[test]
