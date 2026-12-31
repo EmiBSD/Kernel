@@ -75,11 +75,9 @@ both_archs_a := if has_amd64 == "true" { if has_arm64 == "true" { " -a " } else 
 # precondition or file-making step carries `{{no_amd64}}`; the amd64 boots themselves skip in
 # xtask (`boot::skip_disabled`), which prints the `SKIPPED` line `smoke-all` counts. So a tree
 # whose userland has no amd64 build (a fresh worktree) runs the arm64 half of every smoke.
-# amd64's half is still the ramdisk image, until N10.5 converts its recipes; arm64's
-# is what its efiboot images are made from: `just
-# userland`'s makefs and staged root (`efiboot-images-arm64` checks the same), not the
-# ramdisk image no arm64 boot loads.
-ramdisks := (if has_amd64 == "true" { "-f target/userland/amd64/ramdisk.ffs" } else { "" }) + both_archs_a + (if has_arm64 == "true" { "-x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab" } else { "" })
+# It is what the efiboot images are made from: `just userland`'s makefs and staged root
+# (`efiboot-images-<arch>` checks the same), not the ramdisk image, which no boot loads.
+ramdisks := (if has_amd64 == "true" { "-x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab" } else { "" }) + both_archs_a + (if has_arm64 == "true" { "-x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab" } else { "" })
 
 # Every smoke and smoke2 run fails if a VM prints this (kern_clockintr's check under feature
 # `qemu`: an uptime reading behind the previous one).

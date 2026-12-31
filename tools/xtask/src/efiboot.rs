@@ -1064,8 +1064,8 @@ pub(crate) const BOOT_PROMPT: &str = "boot> ";
 pub(crate) const BOOT_LINE: &str = "boot\n";
 
 /// The options of `smoke`, `smoke2` and `qemu` that are retired: boot(8) passes no command line
-/// and loads no modules. amd64's recipes still name them; `smoke` and `smoke2` skip an amd64
-/// boot before reading its options when amd64 is off, and N10.5 converts that text.
+/// and loads no modules. The amd64 halves that wait for a step of N10 still name them
+/// (`waiting.rs`): a boot that is skipped reads none of its options.
 const RETIRED: &[&str] = &["--cmdline", "--init", "--ramdisk"];
 const RETIRED_SWITCHES: &[&str] = &["--expect-ramdisk"];
 

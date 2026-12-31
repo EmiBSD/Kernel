@@ -283,6 +283,7 @@ mod twovm;
 mod unsafereport;
 mod userland;
 mod varstore;
+mod waiting;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -329,6 +330,11 @@ fn run(args: &[String]) -> Result<()> {
     hwopts::set(&root, &argv)?;
     storage::set(&root, &argv)?;
     devices::set_from_args(&argv)?;
+    if let [command, rest @ ..] = argv.as_slice()
+        && waiting::skip(command, rest)?
+    {
+        return Ok(());
+    }
     match argv.as_slice() {
         ["lz", "check"] => lz::check(&root),
         ["lz", "status"] => lz::status(&root, false),
