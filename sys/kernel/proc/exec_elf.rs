@@ -1320,7 +1320,7 @@ mod tests {
     use super::*;
     use crate::fs::testfs::{self, F, TestGlue, UBUF, set_contents};
     use crate::proc::exec::testexec::{Fx, nid, package};
-    use crate::proc::exec::{check_exec, map_image};
+    use crate::proc::exec::{check_exec, exec_header, map_image};
     use crate::vm::fault::{VM_FAULT_INVALID, uvm_fault};
     use crate::vm::map::{uvm_map_protect, uvm_mapanon, uvm_unmap, uvmspace_exec};
     use crate::vm::types::{UVM_FLAG_COPYONW, uvm_mapflag};
@@ -1927,7 +1927,7 @@ mod tests {
         fx.limit(RLIMIT_STACK, 0x20_0000);
         set_contents(F, &image.bytes());
         let mut nd = nid(fx.p, b"/f");
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         crate::proc::exec::check_exec(fx.p, &mut pack, &mut nd).unwrap();
         let base = pack.ep_interpaddr;
         let marks: Vec<_> = cmds(&pack)
@@ -2239,7 +2239,7 @@ mod tests {
             set_contents(F, &bytes);
             let vm = fx.vm();
             assert!(uvmspace_exec(vm, VM_MIN_ADDRESS, VM_MAXUSER_ADDRESS).is_none());
-            let mut pack = ExecPackage::new(b"/f").unwrap();
+            let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
             let interpreter = i % 2 == 1;
             let error = if interpreter {
                 pack.ep_daddr = 0x2000_0000;
@@ -2284,7 +2284,7 @@ mod tests {
         let _ = testfs::last_close();
         let counts = testfs::usecounts();
 
-        let mut pack = ExecPackage::new(b"/a").unwrap();
+        let mut pack = ExecPackage::new(b"/a", exec_header().unwrap());
         pack.ep_vap.va_mode = 0o4711;
         pack.ep_vap.va_uid = 42;
         assert_eq!(elf_load_file(fx.p, b"/f", &mut pack), Ok(()));
@@ -2334,7 +2334,7 @@ mod tests {
         set_contents(F, &ldso().bytes());
         let counts = testfs::usecounts();
         let load = |path: &[u8]| {
-            let mut pack = ExecPackage::new(b"/a").unwrap();
+            let mut pack = ExecPackage::new(b"/a", exec_header().unwrap());
             let error = elf_load_file(fx.p, path, &mut pack);
             drop(pack);
             assert_eq!(testfs::usecounts(), counts);
@@ -2401,7 +2401,7 @@ mod tests {
         image.phdrs.swap(2, 3);
         let load = |image: &Image| {
             set_contents(F, &image.bytes());
-            let mut pack = ExecPackage::new(b"/a").unwrap();
+            let mut pack = ExecPackage::new(b"/a", exec_header().unwrap());
             assert_eq!(elf_load_file(fx.p, b"/f", &mut pack), Ok(()));
             let c: Vec<_> = pack
                 .ep_vmcmds
