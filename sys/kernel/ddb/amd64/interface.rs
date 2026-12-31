@@ -89,6 +89,8 @@
 //!   (`DbCallToken`).
 //! - The mark of the debugger's interrupt is not an NMI's to take: an NMI may come between the
 //!   interrupt and its breakpoint ([`crate::ddb::cpus`]).
+//! - An NMI that comes while its CPU holds `ddb_mp_mutex`, for the few instructions of a CPU that
+//!   enters the debugger or leaves it, is served without a session of its own (OPENBSD_BUGS 1772).
 //! - The console display changes to its ddb screen (`wsdisplay_enter_ddb`) once this CPU has the
 //!   debugger ([`crate::ddb::cpus`]'s deviations).
 //! - Of `db_machine_command_table[]`, `machine acpi` has no row, since `acpidebug.c` is not ported and
@@ -112,7 +114,7 @@ use super::machdep::{DbExpr, Reg};
 use crate::base::panic::DB_PANIC;
 use crate::ddb::command::{DbOut, DbRow};
 use crate::ddb::cpus::{
-    db_cpuinfo_cmd, db_ddbproc_cmd, db_ktrap_session, db_startproc_cmd, db_stopproc_cmd,
+    DB_CPUS, db_cpuinfo_cmd, db_ddbproc_cmd, db_ktrap_session, db_startproc_cmd, db_stopproc_cmd,
     take_ipi_entry,
 };
 use crate::ddb::output::db_printf;
@@ -196,6 +198,11 @@ pub fn db_ktrap(ddb: &Ddb, kind: i32, frame: &mut Trapframe) -> bool {
             db_printf(ddb, format_args!("Faulted in DDB\n"));
             return false;
         }
+    }
+    // A second NMI on a CPU that is on its way into the debugger or out of it: it has nothing to add,
+    // and what it interrupted holds the mutex that it would wait for.
+    if kind == T_NMI && DB_CPUS.in_the_middle() {
+        return true;
     }
     db_ktrap_session(ddb, kind, frame, kind != T_NMI && take_ipi_entry());
     true

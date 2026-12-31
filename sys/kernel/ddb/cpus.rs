@@ -222,6 +222,13 @@ impl DbCpus {
         }
     }
 
+    /// Whether this CPU is taking or leaving its turn: the trap that asks interrupted the holder of
+    /// the mutex. Only a trap that no mask keeps out can (amd64's NMI).
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub(super) fn in_the_middle(&self) -> bool {
+        self.mutex.owned()
+    }
+
     /// What a trap finds, under the mutex: whether it is a stale debugger IPI (`ipi_entry`: the
     /// trap is an IPI's), and whether it is nested in this CPU's own session. A trap that is
     /// neither opens the next session once the last one ends.
@@ -686,6 +693,21 @@ mod tests {
             cpus.startcpu(second);
             assert_eq!(cpus.paused(second), CI_DDB_RUNNING);
         });
+    }
+
+    /// A trap finds its CPU in the middle of a turn only while that CPU holds the mutex, not
+    /// another.
+    #[test]
+    fn a_trap_in_the_middle_of_a_turn_is_told() {
+        let cpus = &DbCpus::new();
+        assert!(!cpus.in_the_middle());
+        cpus.mutex.enter();
+        assert!(cpus.in_the_middle());
+        thread::scope(|s| {
+            s.spawn(|| assert!(!cpus.in_the_middle(), "another CPU's"));
+        });
+        cpus.mutex.leave();
+        assert!(!cpus.in_the_middle());
     }
 
     /// The CPU a command names is another one, attached.
