@@ -2268,12 +2268,12 @@ disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
 # (`+-`). Boot 2 reuses the disk: quotas come back on with the usage kept, a directory of
 # 5,000 entries gets hashed (`vfs.ffs.dirhash_mem` > 0) and every name looks up, and
 # mount_mfs(8) mounts a memory file system on which a file reads back. Part of `smoke`.
-smoke-ufsopts: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ufsopts: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ufsopts: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --disk-fresh {{ufsopts_quota}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         {{ufsopts_dirhash_mfs}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --disk-fresh {{ufsopts_quota}}
@@ -2519,10 +2519,10 @@ esp6_expects := "--a-expect 'bytes from fd00:78::2: icmp_seq=' --b-expect 'bytes
 # and UDF with mount_udf(8), reading its known file back; then newfs_msdos(8) formats a vnd
 # over an empty file on the tmpfs and fsck_msdos(8) -n must pass it. `$((40+2))` keeps the
 # echoed command lines from matching. Part of `smoke`.
-smoke-fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-fs: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen {{fs_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen {{fs_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen {{fs_steps}}
 
 # `smoke-fs`'s session.
@@ -2602,10 +2602,10 @@ cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
 # and B mounts and reads /export from the new ones. The markers are built with `$((..))`, so that the typed commands do not
 # match them; the commands are short, since a long line can overflow arm64's pluart input
 # buffer under load. Part of `smoke`.
-smoke-nfs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-nfs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-nfs: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 400 \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree --timeout 400 \
         {{nfs_both}} {{nfs_a}} {{nfs_b}} {{nfs_expect}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 \
         {{nfs_both}} {{nfs_a}} {{nfs_b}} {{nfs_expect}}
@@ -2685,12 +2685,12 @@ nfs_expect := "--a-expect 'nfs-fat-6' --a-expect 'nfs-up-5' --a-expect 'nfs-udp-
 # this machine, `cargo xtask e2fsck` checks the same disk image with e2fsprogs (Homebrew's
 # keg-only formula, docs/SETUP.md): `e2fsck -fn` must exit 0 and debugfs must read both files
 # back (tools/xtask/src/e2fs.rs). Part of `smoke`.
-smoke-ext2fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ext2fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ext2fs: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --disk-set ext2fs --disk-fresh {{ext2_make}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --disk-set ext2fs {{ext2_check}}
     {{xtask}} e2fsck --arch amd64 --disk-set ext2fs {{ext2_host}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
@@ -3733,10 +3733,10 @@ leave_steps := "--reject 'panic:' --reject 'mmapstress: FAILED' " + \
 # of that tmpfs. The program checks the tree after each race; fsck(8) -fn checks the ffs at the
 # end. A kernel that gets a race wrong panics or hangs, so the limit is what fails the second
 # kind. MP, `{{smp}}`.
-smoke-rename: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-rename: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/renamerace" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/renamerace" } else { "" } }} || \
         { echo "smoke-rename: no renamerace in target/userland; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen --timeout 400 {{rename_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen --timeout 400 {{rename_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen --timeout 400 {{rename_steps}}
 
 # `smoke-rename`'s session. As in smoke-softraid, `fdisk -f` takes the zeroed disk's own first
@@ -3808,10 +3808,10 @@ clock_steps := "--send-after 'RETURN for sh:' --send '\\n' " + \
 # must list it as `fuse`, its two files read back through the daemon (hello.txt and
 # sub/deep.txt), ls(1) lists both directories, a write is refused, and after umount(8) the
 # mount is gone. Both archs. Part of `smoke`.
-smoke-fuse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-fuse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-fuse: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen {{fuse_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen {{fuse_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen {{fuse_steps}}
 
 # `smoke-fuse`'s session.
