@@ -23,13 +23,19 @@
 //! device is QEMU's e1000e (`--nic e1000e`), an 82574L, which interrupts when a register is written:
 //! it needs no memory of ours, so no DMA map. No wait is for ever.
 //!
+//! Its pin is a line that others share, `ppb0`'s hotplug interrupt among them. Once the check's handler
+//! is gone nobody on that line can make the device stop, and a line that stays asserted interrupts
+//! again as soon as it is acknowledged: the processor does not get to the next instruction. So the
+//! device interrupts then with the level raised, where the pin is masked at the first one, and is
+//! quiet before the level goes back.
+//!
 //! ## Deviations
 //! - None: OpenBSD has no such file.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hal::cpu::curcpu;
-use hal::cpu::intr::{IPL_BIO, InIrq, splraise};
+use hal::cpu::intr::{IPL_BIO, IPL_HIGH, InIrq, splraise};
 use hal::dev::mmio::{DevCache, Mmio, Untyped};
 use hal::mem::malloc::{M_WAITOK, MArc};
 use hal::mem::pool::AnyArc;
@@ -45,6 +51,7 @@ use crate::dev::pci::pcidevs::PCI_VENDOR_INTEL;
 use crate::dev::pci::pcireg::{PCI_MAPREG_START, PCI_MAPREG_TYPE_MEM, pci_product, pci_vendor};
 use crate::dev::pci::pcivar::{PciArgs, PciIntr};
 use crate::time::clock::delay;
+use crate::time::tc::nsecuptime;
 
 /// The 82574L's product number.
 const PRODUCT: u32 = 0x10d3;
@@ -59,8 +66,10 @@ const IVAR: usize = 0xe4;
 const ITR: usize = 0xc4;
 const EITR: usize = 0xe8 + 4 * VECTOR as usize;
 /// The longest pause there is between two, 16.8 ms. QEMU's device sends the vector once more when the
-/// pause ends, with no cause left: with a pause of 128 us the check counts that one too.
+/// pause ends, with no cause left: so after [`PAUSE_NSEC`] there may be one such.
 const PAUSE: u32 = 0xffff;
+/// Less than [`PAUSE`], whose unit is 256 ns.
+const PAUSE_NSEC: u64 = 16_000_000;
 /// A time after which the pause is over, in microseconds: an interrupt asked for before that waits.
 const PAUSED: u32 = 20_000;
 /// The cause of the first receive queue, and what says in `IVAR` that its vector is valid.
@@ -75,7 +84,9 @@ struct Nic {
     regs: Mmio<Untyped>,
     /// The interrupts that [`handler`] took.
     taken: AtomicU32,
-    /// One ran at another level than its own, or with no cause.
+    /// Those of them that had no cause.
+    empty: AtomicU32,
+    /// One ran at another level than its own.
     wrong: AtomicBool,
 }
 
@@ -105,25 +116,30 @@ fn handler(arg: &AnyArc, _irq: &InIrq) -> i32 {
         return 0;
     };
     let cause = nic.regs.read_at::<u32>(ICR) & RXQ0;
-    if curcpu().cpl() != IPL_BIO || cause == 0 {
+    if curcpu().cpl() != IPL_BIO {
         nic.wrong.store(true, Ordering::Relaxed);
+    }
+    if cause == 0 {
+        nic.empty.fetch_add(1, Ordering::Relaxed);
     }
     nic.quiet();
     nic.taken.fetch_add(1, Ordering::Relaxed);
     1
 }
 
-/// `nic` interrupts by `ih`; what went wrong, or `None`.
-fn check_one(pa: &PciArgs, nic: &MArc<Nic>, ih: PciIntr) -> Option<&'static str> {
+/// `nic` interrupts by `ih`, a vector of its table if `msix`; what went wrong, or `None`.
+fn check_one(pa: &PciArgs, nic: &MArc<Nic>, ih: PciIntr, msix: bool) -> Option<&'static str> {
     nic.quiet();
     let h = IntrHandler::Shared(handler, MArc::erase(nic.clone()));
     let Some(e) = pa.pc.intr_establish(ih, IPL_BIO, None, h, "selftest") else {
         return Some("no handler");
     };
     let before = nic.taken();
+    let empty = nic.empty.load(Ordering::Relaxed);
 
     delay(PAUSED);
     let level = splraise(IPL_BIO);
+    let fired = nsecuptime();
     nic.fire();
     delay(1_000);
     let early = nic.taken() != before;
@@ -131,28 +147,34 @@ fn check_one(pa: &PciArgs, nic: &MArc<Nic>, ih: PciIntr) -> Option<&'static str>
     let came = within(200, || nic.taken() != before);
     // One interrupt, and no more after it.
     delay(1_000);
-    let times = nic.taken().wrapping_sub(before);
 
     pa.pc.intr_disestablish(e);
     let (last, stray) = (nic.taken(), strays());
+    let empty = nic.empty.load(Ordering::Relaxed).wrapping_sub(empty);
+    // A slow host may have let the pause end in between.
+    let again = msix && nsecuptime().saturating_sub(fired) >= PAUSE_NSEC;
+    let once = last.wrapping_sub(before) == 1 + empty && empty <= u32::from(again);
+
     delay(PAUSED);
+    let level = splraise(IPL_HIGH);
     nic.fire();
     delay(1_000);
-    let late = nic.taken() != last || strays() != stray;
     nic.quiet();
+    drop(level);
+    let late = nic.taken() != last || strays() != stray;
 
     if early {
         Some("an interrupt that the level masks ran")
     } else if !came {
         Some("the device does not interrupt")
-    } else if times != 1 {
+    } else if !once {
         Some("one cause, more interrupts")
     } else if late {
         Some("an interrupt after its handler went")
     } else {
         nic.wrong
             .load(Ordering::Relaxed)
-            .then_some("a handler at another level, or with no cause")
+            .then_some("a handler at another level")
     }
 }
 
@@ -183,6 +205,7 @@ pub fn pci_check() -> bool {
     let nic = Nic {
         regs,
         taken: AtomicU32::new(0),
+        empty: AtomicU32::new(0),
         wrong: AtomicBool::new(false),
     };
     let Some(nic) = MArc::new(M_DEVBUF, M_WAITOK, nic) else {
@@ -205,7 +228,7 @@ pub fn pci_check() -> bool {
             continue;
         };
         let what = pa.pc.intr_string(ih);
-        match check_one(&pa, &nic, ih) {
+        match check_one(&pa, &nic, ih, way == "msix") {
             None => printf(format_args!(
                 "selftest: pci {way} ok: one interrupt by {what}\n"
             )),
