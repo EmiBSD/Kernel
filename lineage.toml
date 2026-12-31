@@ -44680,6 +44680,11 @@ native = ["LabelBuf::bytes_at"]
 kind = "renamed"
 
 [[module.fn]]
+lz = "sys/kern/subr_disk.rs::readdoslabel"
+native = ["readdoslabel", "checksectorlabel"]
+kind = "split"
+
+[[module.fn]]
 lz = "sys/kern/subr_disk.rs::disk_construct"
 native = ["Disk::new"]
 kind = "renamed"
