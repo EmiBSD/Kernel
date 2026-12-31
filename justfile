@@ -2801,43 +2801,37 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "4194304 bytes transferred" --expect "m13a-raw-42" --expect "/nvme0" \
         --reject "mount -uw / failed"
 
-# M13: ahci(4) and atascsi. The disk `cargo xtask nvme-root` writes (as for smoke-nvme, with
-# its own DUID `ahci_duid` and an fstab naming /dev/sd2a: diskmap(4) is not ported, so fstab
-# names the unit) goes on the second port of q35's built-in AHCI controller (`--ahci`,
-# `ide.1`; the boot image is on port 0, which ahci now attaches too). PCI is probed by device
-# number, so the virtio-blk disk (dev 3) is sd0 and the controller (dev 31) gives sd1 (the
-# boot image, targ 0) and sd2 (the root, targ 1). The kernel boots WITHOUT the ramdisk module
-# and mounts its root from the disk whose label has the `bootduid=` DUID. Since M13's ACPI
-# interrupt routing (acpimadt, acpipci) the controller interrupts by MSI (`: msi`; vmstat -i
-# counts its interrupts). The session logs in, `mount` shows sd2a on /, a file is written on
-# the root and read back, a large file goes through the buffer cache (NCQ, several commands
-# on the chip), and raw I/O past the file system reads back what it wrote. arm64 (M13, the
-# milestone's exit criterion): `virt` has no AHCI controller of its own, so `--ahci` adds an
-# ich9-ahci as the first device on its PCI bus (pciecam, device tree; pci0 dev 1) with the
-# disk on port 0; it interrupts by MSI through the GICv2m frame (ampintcmsi). The virtio-mmio
-# disks attach before the PCI bus, so the persistent disk is sd0, the boot image sd1 and the
-# root sd2 (`nvme-root --root-dev sd2a`). Since the removal of Limine (2026-11-26, the user's
-# choice for this recipe) arm64's AHCI disk is a DATA disk: the boot is efiboot's from the
-# shared tree image on virtio (`--image tree`, sd1, the root by its DUID, `--expect-root`),
-# because EDK2 maps no disk on ich9-ahci and the kernel has no `root device:` prompt for
-# `boot -a` (setroot's RB_ASKNAME dialogue is LZ's gap, `unported: setroot: RB_ASKNAME
-# prompts (getsn)`, sys/kernel/dev/disk.rs). The session mounts the AHCI disk's `a` (still
-# sd2 on port 0, its own DUID) on /mnt and does there what it did on the root: the file
-# written and read back, the 8 MiB file through the buffer cache, the raw I/O, `vmstat -i`.
-# A root on AHCI is no longer tested on arm64; the recipe returns to one through `boot -a`
-# and `root device: sd2a` when LZ ports the prompt. Part of `smoke`.
+# M13: ahci(4) and atascsi. The disk `cargo xtask nvme-root` writes (laid out as OpenBSD installs
+# one: an MBR with the OpenBSD partition, a disklabel whose DUID is `ahci_duid`, the userland's ffs
+# in `a`; tools/xtask/src/hwopts.rs) is a data disk on an AHCI controller (`--ahci`). The boot is
+# efiboot's from the shared tree image, the root by its DUID. The session mounts the disk's `a`
+# (sd2) on /mnt: a file is written there and read back, a large file goes through the buffer cache
+# (NCQ, several commands on the chip), raw I/O past the file system reads back what it wrote, and
+# `vmstat -i` counts the controller's interrupts (MSI). amd64: the disk goes on the second port of
+# q35's built-in controller (`ide.1`), whose first port has the boot image: PCI is probed by device
+# number, so the virtio-blk disk (dev 3) is sd0 and the controller (dev 31) gives sd1 (the boot
+# image, targ 0) and sd2 (targ 1). So the root is on AHCI too, and the session writes and reads the
+# same two files there. arm64 (M13, the milestone's exit criterion): `virt` has no AHCI controller of
+# its own, so `--ahci` adds an ich9-ahci as the first device on its PCI bus (pciecam, device tree;
+# pci0 dev 1) with the disk on port 0; it interrupts by MSI through the GICv2m frame (ampintcmsi).
+# The virtio-mmio disks attach before the PCI bus, so the persistent disk is sd0 and the boot image,
+# with the root, sd1: EDK2 maps no disk on ich9-ahci and the kernel has no `root device:` prompt for
+# `boot -a` (setroot's RB_ASKNAME dialogue is LZ's gap, `unported: setroot: RB_ASKNAME prompts
+# (getsn)`, sys/kernel/dev/disk.rs), so no root of arm64's is on AHCI. Part of `smoke`.
 ahci_duid := "41484349524f4f54"
 
-smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-arm64
+smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}}{{ if has_arm64 == "true" { " -a -f target/userland/arm64/ramdisk.ffs" } else { "" } }} || \
         { echo "smoke-ahci: no userland (ramdisk.ffs, which nvme-root copies onto the AHCI disk, or the staged root and makefs); run just userland first"; exit 1; }
     {{no_amd64}}{{xtask}} nvme-root --arch amd64 --duid {{ahci_duid}} --out ahci-amd64.img --root-dev sd2a
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
-        --ahci ahci-amd64.img --cmdline "bootduid={{ahci_duid}}" --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root \
+        --ahci ahci-amd64.img --until-seen \
         {{disk_login}} \
-        --send-after '# ' --send 'mount\n' \
-        --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/m13ahci.txt && cat /m13ahci.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/big bs=64k count=128 && dd if=/big of=/dev/null bs=64k && rm /big\n' \
+        --send-after '# ' --send 'mount /dev/sd2a /mnt && mount\n' \
+        --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/mnt/m13ahci.txt && cat /mnt/m13ahci.txt\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big\n' \
+        --send-after '# ' --send 'echo m13-root-$((40+2)) >/m13root.txt && cat /m13root.txt\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/big bs=64k count=128 && dd if=/big of=/dev/null bs=64k && rm /big && echo root-big-$((40+2))\n' \
         --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd2c bs=64k seek=1010 count=8 && dd if=/dev/rsd2c of=/dev/null bs=64k count=64\n' \
         --send-after '# ' --send 'echo m13-ahci-raw-$((40+2)) | dd of=/dev/rsd2c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd2c bs=512 skip=130000 count=1 2>/dev/null\n' \
         --send-after '# ' --send 'vmstat -i\n' \
@@ -2848,8 +2842,9 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+> t10.ATA_QEMU_HARDDISK_QM00001_" \
         --expect "sd2 at scsibus1 targ 1 lun 0: <ATA, QEMU HARDDISK, 2.5+> t10.ATA_QEMU_HARDDISK_QM00003_" \
         --expect "sd2: " \
-        --expect "root on sd2a ({{ahci_duid}}.a) swap on sd2b dump on sd2b" \
-        --expect "rc: multi-user" --expect "/dev/sd2a on / type ffs (local)" \
+        --expect "root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b" \
+        --expect "rc: multi-user" --expect "/dev/sd1a on / type ffs (local)" \
+        --expect "/dev/sd2a on /mnt type ffs (local)" --expect "m13-root-42" --expect "root-big-42" \
         --expect "m13-ahci-42" --expect "8388608 bytes transferred" \
         --expect "524288 bytes transferred" --expect "4194304 bytes transferred" \
         --expect "m13-ahci-raw-42" --expect "/ahci0" --reject "mount -uw / failed"

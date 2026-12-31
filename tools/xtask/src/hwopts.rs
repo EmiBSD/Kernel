@@ -225,8 +225,8 @@
 //! - `{nmi}` as the whole of a `smoke` `--send` text (`smoke-traps`): not typed, but the monitor's
 //!   `nmi`, which interrupts every processor ([`send_nmi`]). In the chain of sends it comes in its
 //!   turn with what is typed, where a `--monitor` command has a chain of its own.
-//! - `cargo xtask nvme-root --arch A [--duid HEX] [--out FILE]`: the disk `just smoke-nvme`
-//!   boots from, `nvme-<arch>.img` in the run directory unless `--out` names another file.
+//! - `cargo xtask nvme-root --arch A [--duid HEX] [--out FILE]`: the data disk of
+//!   `just smoke-ahci`, `nvme-<arch>.img` in the run directory unless `--out` names another file.
 //!   It is laid out as OpenBSD's installer lays a disk out: an MBR whose one partition is
 //!   the OpenBSD one (`DOSPTYP_OPENBSD`, 0xA6) from sector 64, the disklabel in its sector
 //!   `LABELSECTOR` (1), partition `a` (4.2BSD) from sector 64 holding the file system, `c`
@@ -237,11 +237,8 @@
 //!   `--root-dev sdNa` names another unit, for a disk that is not the first: `smoke-ahci`'s
 //!   is `sd2a`, as diskmap(4) and DUIDs in fstab are not ported). The two lines have the
 //!   same length, so the file is rewritten in place in the copy. The
-//!   label's DUID is `--duid` (16 hexadecimal digits, [`NVME_ROOT_DUID`] by default). No
-//!   arm64 boot takes its root from it: arm64's
-//!   `smoke-ahci` mounts it as a data disk (EDK2 AArch64 boots no AHCI disk, and `boot -a`'s
-//!   `root device:` prompt is LZ's gap), and N10.5 converts amd64's `smoke-nvme` and
-//!   `smoke-ahci`, whose text still names it with a word of the retired `--cmdline`.
+//!   label's DUID is `--duid` (16 hexadecimal digits, [`NVME_ROOT_DUID`] by default). No boot
+//!   takes its root from it: it has no `/bsd` and no EFI system partition.
 
 use std::fs;
 use std::io::{Read, Write};
