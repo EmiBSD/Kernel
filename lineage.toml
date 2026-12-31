@@ -51244,7 +51244,11 @@ native = ["sr_discipline_stop", "sr_discipline_shutdown"]
 kind = "split"
 [[module.fn]]
 lz = "sys/dev/softraid.rs::sr_ioctl_createraid"
-native = ["sr_ioctl_createraid", "sr_createraid_attach"]
+native = ["sr_ioctl_createraid", "sr_discipline_alloc", "sr_discipline_block", "sr_createraid_attach"]
+kind = "split"
+[[module.fn]]
+lz = "sys/dev/softraid.rs::sr_wu_done_callback"
+native = ["sr_wu_done_callback", "sr_wu_leave"]
 kind = "split"
 [[module.fn]]
 lz = "sys/dev/softraid.rs::sr_ioctl_installboot"

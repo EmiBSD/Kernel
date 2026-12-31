@@ -305,15 +305,17 @@
 //!   `sc_lock` to unregister it, so the refresh cannot wait for `sc_lock`. The volumes with
 //!   a sensor are exactly the system disks, which have a target; another volume's sensor
 //!   value, which the C also sets, is never attached.
-//! - The ioctls (B4b): [`sr_bio_handler`] works on the kernel's copy of the argument
-//!   (bio(4) and the disk's ioctl copy it in and out); each command's structure is read
-//!   from those bytes, handed to its function and written back ([`sr_bioc`], every offset
-//!   checked), and the softc's status put at the argument's `bio_status`, where the C casts
-//!   `addr`. The handler is generic over the process glue, and the adapter, which its
-//!   scsibus holds as a `dyn ScsiAdapter`, keeps it as a function ([`SrBioFn`],
-//!   `docs/SCAFFOLDING.md`). `sr_bootuuid` and `sr_bootkey` are one `Mutexed` static
-//!   ([`SrBoot`], U212) that machdep fills through [`sr_set_bootuuid`] and
-//!   [`sr_set_bootkey`].
+//! - The stack (N10.4.14): a volume's transfer goes on down its chunks' drivers from here, so
+//!   nothing large is in a frame that waits for them. The tokens to start ([`Starts`], over
+//!   1 KB) are lent, never moved; a unit's completion has them in `sr_wu_leave`, gone before
+//!   the transfer completes; a new discipline is built in `sr_discipline_block`.
+//! - The ioctls (B4b): [`sr_bio_handler`] works on the kernel's copy of the argument (bio(4) and
+//!   the disk's ioctl copy it in and out); each command works on its structure in place there
+//!   ([`sr_bioc`], every offset checked), and the softc's status put at the argument's
+//!   `bio_status`, where the C casts `addr`. The handler is generic over the process glue, and the
+//!   adapter, which its scsibus holds as a `dyn ScsiAdapter`, keeps it as a function ([`SrBioFn`],
+//!   `docs/SCAFFOLDING.md`). `sr_bootuuid` and `sr_bootkey` are one `Mutexed` static ([`SrBoot`],
+//!   U212) that machdep fills through [`sr_set_bootuuid`] and [`sr_set_bootkey`].
 //! - `sr_ioctl_createraid` is split where the volume's metadata is complete and the volume
 //!   listed: [`sr_ioctl_createraid`] (the device list, copied in from userland or the boot
 //!   assembly's slice, the discipline, the probe, the create or the assembly) and
@@ -538,10 +540,13 @@ impl Starts {
     /// Nothing taken.
     pub const fn new() -> Self {
         Self {
-            at: [const { None }; START_BATCH],
+            at: Self::NONE,
             more: None,
         }
     }
+
+    /// No token (a constant, so that a plan is made in its place, not copied there).
+    const NONE: [Option<Start>; START_BATCH] = [const { None }; START_BATCH];
 }
 
 impl Default for Starts {
@@ -2652,32 +2657,7 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
             _ => break,
         }
     }
-    st.wu_dequeue(w);
-    let mut starts = Starts::new();
-    if let Some(c) = st.unit(w).collider {
-        sr_raid_startwu(sd, &mut st, c, &mut starts);
-    }
-    let u = st.unit(w);
-    if u.flags & SR_WUF_REBUILD != 0 {
-        u.flags |= SR_WUF_REBUILDIOCOMP;
-    }
-    let flags = u.flags;
-    let chan = ptr::from_ref::<Workunit>(u);
-    // A client unit's transfer leaves it here; with a discipline's own done, its extension
-    // too, in this one section (the C's `sd_scsi_done` reads both through the unit).
-    let client = flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == 0;
-    let (xs, ext) = if client {
-        let ext = if done_fn.is_some() {
-            u.ext.take()
-        } else {
-            None
-        };
-        (mem::replace(&mut u.xs, WuXs::None), ext)
-    } else {
-        (WuXs::None, None)
-    };
-    drop(st);
-    sr_start_ccbs(sd, starts);
+    let (flags, chan, xs, ext) = sr_wu_leave(sd, st, w, done_fn.is_some());
     if flags & SR_WUF_WAKEUP != 0 {
         wakeup(chan);
     }
@@ -2696,6 +2676,45 @@ pub fn sr_wu_done_callback<'a>(sd: &'a SdRef, st: MutexedGuard<'a, SdState>, w: 
         },
         None => {}
     }
+}
+
+/// `sr_wu_done_callback`'s middle: unit `w` off the pending queue and its collider started,
+/// in `st`'s section of the lock, given up here. The unit's flags, its wait channel and, for
+/// a client's, its transfer (and its extension when the discipline has its own done,
+/// `own_done`).
+///
+/// Never inlined: the collider's tokens ([`Starts`]) are off the stack before the transfer
+/// completes, since its completion may start the volume's next one from there.
+#[inline(never)]
+fn sr_wu_leave(
+    sd: &SdRef,
+    mut st: MutexedGuard<'_, SdState>,
+    w: WuId,
+    own_done: bool,
+) -> (i32, *const Workunit, WuXs, Option<Box<dyn Any + Send>>) {
+    st.wu_dequeue(w);
+    let mut starts = Starts::new();
+    if let Some(c) = st.unit(w).collider {
+        sr_raid_startwu(sd, &mut st, c, &mut starts);
+    }
+    let u = st.unit(w);
+    if u.flags & SR_WUF_REBUILD != 0 {
+        u.flags |= SR_WUF_REBUILDIOCOMP;
+    }
+    let flags = u.flags;
+    let chan = ptr::from_ref::<Workunit>(u);
+    // A client unit's transfer leaves it here; with a discipline's own done, its extension
+    // too, in this one section (the C's `sd_scsi_done` reads both through the unit).
+    let client = flags & (SR_WUF_DISCIPLINE | SR_WUF_REBUILD) == 0;
+    let (xs, ext) = if client {
+        let ext = if own_done { u.ext.take() } else { None };
+        (mem::replace(&mut u.xs, WuXs::None), ext)
+    } else {
+        (WuXs::None, None)
+    };
+    drop(st);
+    sr_start_ccbs(sd, &mut starts);
+    (flags, chan, xs, ext)
 }
 
 /// Unit `w` as a wait channel (`wakeup(wu)` of `SR_WUF_WAKEUP`, `sr_rebuild`'s
@@ -3839,7 +3858,7 @@ pub fn sr_schedule_wu(sd: &SdRef, mut st: MutexedGuard<'_, SdState>, w: WuId) {
         }
     }
     drop(st);
-    sr_start_ccbs(sd, starts);
+    sr_start_ccbs(sd, &mut starts);
 }
 
 /// `sr_schedule_wu`'s walk of the pending queue backwards: whether unit `w` overlaps a
@@ -3928,8 +3947,9 @@ fn sr_collect(
 }
 
 /// Starts the ccbs [`sr_raid_startwu`] took, and the rest of a unit of more than
-/// [`START_BATCH`], one section of the state's lock per batch.
-pub fn sr_start_ccbs(sd: &SdRef, mut starts: Starts) {
+/// [`START_BATCH`], one section of the state's lock per batch. `starts` stays where its owner
+/// made it: the strategies below go down the chunks' drivers from here.
+pub fn sr_start_ccbs(sd: &SdRef, starts: &mut Starts) {
     loop {
         for slot in &mut starts.at {
             if let Some(s) = slot.take() {
@@ -3940,7 +3960,7 @@ pub fn sr_start_ccbs(sd: &SdRef, mut starts: Starts) {
             return;
         };
         let mut st = sd.state.lock();
-        sr_collect(sd, &mut st, w, Some(i), &mut starts);
+        sr_collect(sd, &mut st, w, Some(i), starts);
     }
 }
 
@@ -4895,10 +4915,25 @@ pub fn sr_bio_handler<G: ProcGlue>(
     rv
 }
 
-/// A bio command's structure `T` read from its argument, handed to `f` and written back
-/// (the C works on the argument in place). `EINVAL` when the argument is too short for it,
+/// A bio command on its structure `T` in place in the argument, as the C's: some are over
+/// 1 KB, and a volume is created below this call. ioctl(2)'s buffer is aligned for any
+/// request; [`sr_bioc_copy`] serves one that is not. `EINVAL` when the argument is too short,
 /// which bio(4) and the disk's ioctl never give (they copy in `IOCPARM_LEN(cmd)` bytes).
 fn sr_bioc<T: AbiPod>(
+    addr: &mut [u8],
+    f: impl FnOnce(&mut T) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    match pod::view_mut::<T>(addr, 0) {
+        Some(t) => f(t),
+        None => sr_bioc_copy(addr, f),
+    }
+}
+
+/// [`sr_bioc`] on a copy of the structure, written back.
+///
+/// Never inlined: the copy is on the stack only when it is needed.
+#[inline(never)]
+fn sr_bioc_copy<T: AbiPod>(
     addr: &mut [u8],
     f: impl FnOnce(&mut T) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
@@ -5192,25 +5227,7 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
     };
 
     // Initialise discipline.
-    let Some(tq) = taskq_create(b"srdis", 1, IPL_BIO, 0) else {
-        sr_error(ss, format_args!("could not create discipline taskq"));
-        return Err(Errno::EINVAL);
-    };
-    let Some(kind) = sr_discipline_init::<G>(i32::from(bc.bc_level)) else {
-        sr_error(ss, format_args!("could not initialize discipline"));
-        taskq_destroy(tq);
-        return Err(Errno::EINVAL);
-    };
-    let Some(sd) = MArc::new(
-        M_DEVBUF,
-        M_WAITOK,
-        Discipline::new(sc_dev.clone(), tq, kind),
-    ) else {
-        kpanic(format_args!(
-            "{}: sr_ioctl_createraid: malloc(M_WAITOK) failed",
-            sc_dev.xname()
-        ));
-    };
+    let sd = sr_discipline_alloc::<G>(sc_dev, ss, i32::from(bc.bc_level))?;
     sr_discipline_tasks::<G>(&sd);
 
     let mut rv = Err(Errno::EINVAL);
@@ -5383,6 +5400,52 @@ pub fn sr_ioctl_createraid<G: ProcGlue>(
     sr_discipline_shutdown::<G>(&sd, ss, false, false);
 
     if rv == Err(Errno::EAGAIN) { Ok(()) } else { rv }
+}
+
+/// `sr_ioctl_createraid`'s discipline of level `level`, in its block (the C's `malloc` of a
+/// `struct sr_discipline`), with its task queue.
+///
+/// Never inlined: the discipline is built on the stack, and is off it before the volume's
+/// chunks are read.
+///
+/// # Errors
+///
+/// `EINVAL`, with its message in the softc's status: no task queue, or an unknown level.
+#[inline(never)]
+fn sr_discipline_alloc<G: ProcGlue>(
+    sc_dev: &DevRef,
+    ss: &mut ScState,
+    level: i32,
+) -> Result<SdRef, Errno> {
+    let Some(tq) = taskq_create(b"srdis", 1, IPL_BIO, 0) else {
+        sr_error(ss, format_args!("could not create discipline taskq"));
+        return Err(Errno::EINVAL);
+    };
+    let Some(kind) = sr_discipline_init::<G>(level) else {
+        sr_error(ss, format_args!("could not initialize discipline"));
+        taskq_destroy(tq);
+        return Err(Errno::EINVAL);
+    };
+    Ok(sr_discipline_block(Discipline::new(
+        sc_dev.clone(),
+        tq,
+        kind,
+    )))
+}
+
+/// The C's `malloc` of a `struct sr_discipline`, filled with `sd`.
+///
+/// Never inlined: the move into the block takes copies of a value of over 1 KB, which are off
+/// the stack before the volume's chunks are read.
+#[inline(never)]
+fn sr_discipline_block(sd: Discipline) -> SdRef {
+    match MArc::try_new(M_DEVBUF, M_WAITOK, sd) {
+        Ok(sd) => sd,
+        Err(sd) => kpanic(format_args!(
+            "{}: sr_ioctl_createraid: malloc(M_WAITOK) failed",
+            sd.sc().xname()
+        )),
+    }
 }
 
 /// The rest of `sr_ioctl_createraid`, once volume `sd`'s metadata is complete and the
@@ -8670,6 +8733,34 @@ mod tests {
             back::<BiocPatrol>(&a).bp_bio.bio_status.bs_status,
             BIO_STATUS_ERROR
         );
+    }
+
+    /// A command's structure is the argument's own bytes, and a copy written back when the
+    /// argument is not aligned for it; a short one is refused with nothing done.
+    #[test]
+    fn a_command_works_on_the_argument_aligned_or_not() {
+        const LEN: usize = size_of::<BiocInq>();
+        let mut words = [0u64; LEN / 8 + 2];
+        let bytes = hal::user::bytes_of_mut(&mut words[..]);
+        for off in [0, 1] {
+            let arg = &mut bytes[off..off + LEN];
+            arg.fill(0);
+            let own = arg.as_ptr().addr();
+            let mut seen = 0;
+            let r = sr_bioc(arg, |bi: &mut BiocInq| {
+                seen = core::ptr::from_ref(bi).addr();
+                bi.bi_novol += 3;
+                Err(Errno::EIO)
+            });
+            assert_eq!(r, Err(Errno::EIO));
+            assert_eq!(seen == own, off == 0);
+            assert_eq!(back::<BiocInq>(arg).bi_novol, 3, "kept on an error too");
+        }
+        let short = &mut bytes[..LEN - 1];
+        let r = sr_bioc(short, |_: &mut BiocInq| -> Result<(), Errno> {
+            panic!("a short argument")
+        });
+        assert_eq!(r, Err(Errno::EINVAL));
     }
 
     #[test]
