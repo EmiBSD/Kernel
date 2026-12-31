@@ -198,8 +198,9 @@
 //!   `b_saveaddr`) is gone: the read-ahead buffers are the busy buffers of the following
 //!   blocks whose pages are the first buffer's (`Pages::Master`), which the callback finds in
 //!   one walk of the vnode's tree from the first buffer, taking their parked tokens in the
-//!   same section of the cache's lock; the set-up keeps the tokens in a stack array (the C's
-//!   `xbpp`) while it fills the buffers in one section, then parks them.
+//!   same section of the cache's lock; the set-up (`cluster_setup`) keeps the tokens in a stack
+//!   array (the C's `xbpp`) while it fills the buffers in one section, then parks them, and
+//!   has returned before the read starts: a driver's whole path runs from `strategy`.
 //! - `cleanerproc`/`syncerproc` identities are thread words ([`set_syncer`], the cleaner's
 //!   own at its start), compared with `curproc`'s.
 
@@ -1377,9 +1378,7 @@ pub fn bread_cluster(
 
 /// `bread_cluster`'s read-ahead of the blocks after `blkno`, when the first one was not in
 /// the cache: one buffer with the pages of all of them, read in one request, whose callback
-/// hands each block's pages to its own buffer. The read-ahead buffers' tokens are kept in a
-/// stack array while they are set up (the C's `xbpp`), then parked in their buffers for the
-/// I/O.
+/// hands each block's pages to its own buffer.
 fn cluster_readahead(vb: &'static VnodeBufs, blkno: Daddr, size: i32, rbp: &Doread) {
     // If the buffer is in the cache skip any I/O operation (the first buffer's B_CACHE,
     // whether its read was started or not).
@@ -1396,14 +1395,29 @@ fn cluster_readahead(vb: &'static VnodeBufs, blkno: Daddr, size: i32, rbp: &Dore
         return;
     }
 
-    let owner = vb.owner();
-    let Ok((sblkno, maxra)) = owner.bmap(blkno + 1) else {
+    // The array of tokens is gone before the read starts: the driver's whole path runs from
+    // `strategy`.
+    let Some(t) = cluster_setup(vb, blkno, size) else {
         return;
+    };
+    let owner = vb.owner();
+    let _ = owner.strategy(t);
+    owner.charge_io(false);
+}
+
+/// The buffers of `cluster_readahead`, set up for their one read: the first one's token, the
+/// master's; none when there is nothing to read ahead or not a buffer for each block. The
+/// tokens are kept in a stack array meanwhile (the C's `xbpp`), then all but the first parked
+/// in their buffers for the I/O. Not inlined: the array must not be under the I/O.
+#[inline(never)]
+fn cluster_setup(vb: &'static VnodeBufs, blkno: Daddr, size: i32) -> Option<BufRef> {
+    let Ok((sblkno, maxra)) = vb.owner().bmap(blkno + 1) else {
+        return None;
     };
 
     let maxra = maxra + 1;
     if sblkno == -1 || maxra < 2 {
-        return;
+        return None;
     }
 
     let howmany = ((MAXPHYS / size as usize) as i32).min(maxra) as usize;
@@ -1423,13 +1437,11 @@ fn cluster_readahead(vb: &'static VnodeBufs, blkno: Daddr, size: i32, rbp: &Dore
                 xt.buf().set(B_INVAL);
                 brelse(xt);
             }
-            return;
+            return None;
         }
     }
 
-    let Some(t) = xbpp[0].take() else {
-        return;
-    };
+    let t = xbpp[0].take()?;
 
     let inc = i64::from(size) >> DEV_BSHIFT;
     let bp = t.buf();
@@ -1465,8 +1477,7 @@ fn cluster_readahead(vb: &'static VnodeBufs, blkno: Daddr, size: i32, rbp: &Dore
 
     bc_add(&BCSTATS.pendingreads, 1);
     bc_add(&BCSTATS.numreads, 1);
-    let _ = owner.strategy(t);
-    owner.charge_io(false);
+    Some(t)
 }
 
 /// Block write (Bach p.56): the buffer is written and released, synchronously unless it is
@@ -3223,6 +3234,26 @@ mod tests {
             "block 0's own read, no cluster"
         );
         assert!(!incore(vb, 1));
+    }
+
+    /// A block of the cluster has a buffer already: there is no read-ahead, and the buffers made for
+    /// the blocks after it are nobody's.
+    #[test]
+    fn a_cluster_short_of_a_buffer_gives_back_those_it_made() {
+        let (_g, tv) = setup(512);
+        let vb = &tv.bufs;
+        let size = PAGE_SIZE as i32;
+        tv.run.store(3, Mem::Relaxed);
+        brelse(getblk(vb, 2, size, 0, INFSLP).expect("a buffer"));
+        let numbufs = stat(&BCSTATS.numbufs);
+        let (t, error) = bread_cluster(vb, 0, size);
+        assert_eq!(error, Ok(()));
+        brelse(t);
+        assert_eq!(tv.reads.load(Mem::Relaxed), 1, "block 0's alone");
+        let cached: Vec<Daddr> = (0..6).filter(|&blk| incore(vb, blk)).collect();
+        assert_eq!(cached, [0, 2]);
+        assert_eq!(stat(&BCSTATS.numbufs), numbufs + 1);
+        assert_eq!(stat(&BCSTATS.pendingreads), 0);
     }
 
     /// LZ's `delayed_writes_go_dirty_and_vflushbuf_writes_them`, on the kernel's halves:

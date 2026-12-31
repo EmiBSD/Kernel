@@ -24124,6 +24124,10 @@ native = []
 kind = "dropped"
 reason = "the cleaner's and the syncer's identities are thread words compared with hal::sync::sleep::curproc_word (cleaner_word, syncer_word); no pointer is formed"
 [[module.fn]]
+lz = "sys/kern/vfs_bio.rs::bread_cluster"
+native = ["bread_cluster", "cluster_readahead", "cluster_setup"]
+kind = "split"
+[[module.fn]]
 lz = "sys/kern/vfs_bio.rs::xbpp_slice"
 native = []
 kind = "dropped"
