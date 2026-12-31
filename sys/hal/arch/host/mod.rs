@@ -111,11 +111,13 @@ pub use self::pmap::{fail_enters, pages_unmapped};
 #[cfg(test)]
 #[path = "../amd64"]
 #[allow(dead_code)] // compiled for its tests: what reads the constants is built for amd64 only
-mod amd64_headers {
+pub(crate) mod amd64_headers {
     pub mod include {
         pub mod codepatch;
         pub mod fpu;
+        pub mod frame;
         pub mod param;
+        pub mod psl;
         pub mod pte;
         pub mod segments;
         pub mod specialreg;
@@ -124,6 +126,9 @@ mod amd64_headers {
     pub mod pmap {
         pub mod layout;
     }
+    // The signal frame's arithmetic and checks (N10.4.12).
+    #[forbid(unsafe_code)]
+    pub mod sig;
 }
 
 /// arm64's constant headers in their own layout (`include/`), compiled for their tests only.

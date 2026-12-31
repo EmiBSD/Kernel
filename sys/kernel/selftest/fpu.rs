@@ -37,7 +37,8 @@
 use hal::cpu::fpu::{fpu_kernel_enter, fpu_kernel_exit, save_area};
 use hal::cpu::intr::IPL_NONE;
 use hal::cpu::qemu::{
-    fpu_fill, fpu_holds, fpu_load_resets, fpu_mark, fpu_pointers, fpu_refuses, fpu_restore,
+    fpu_begins, fpu_fill, fpu_holds, fpu_load_resets, fpu_mark, fpu_pointers, fpu_refuses,
+    fpu_restore,
 };
 use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::sleep::{PWAIT, wakeup};
@@ -303,8 +304,14 @@ fn rounds(me: usize, away: &mut u32) -> Result<(), (u32, &'static str)> {
             }
         }
     }
+    if !fpu_begins() {
+        return Err((ROUNDS, "a thread that begins keeps numbers"));
+    }
     if !fpu_refuses() {
-        return Err((ROUNDS, "a state with reserved bits is taken"));
+        return Err((
+            ROUNDS,
+            "a state with reserved bits is taken, or leaves numbers",
+        ));
     }
     Ok(())
 }

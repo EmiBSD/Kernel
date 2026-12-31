@@ -1099,11 +1099,6 @@ lz = ["sys/arch/amd64/include/efifbvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/arch/amd64/include/exec.rs"
-lz = ["sys/arch/amd64/include/exec.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/hal/arch/amd64/include/frame.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/include/frame.rs"]
@@ -1520,7 +1515,8 @@ reason = "the general registers by name, for the ABI's system call convention (d
 [[extra]]
 rust = "sys/hal/arch/amd64/process_machdep.rs"
 crate = "hal"
-reason = "a thread's registers for ptrace and core dumps: gaps of N10.4.12"
+reason = "N10.4.12: process_machdep.c's readers, which LZ never ported, written here from the C as arm64's are: running_regs and parked_regs behind hal::cpu::thread::read_regs; the running thread's extended state is saved before it is read (OPENBSD_BUGS 1711); the writers, the single step and the xstate requests are PTRACE's and wait for ptrace(2); 1 unsafe (a parked thread's frame, copied out)"
+upstream = ["sys/arch/amd64/amd64/process_machdep.c"]
 
 [[module]]
 rust = "sys/hal/arch/amd64/qemu.rs"
@@ -1530,10 +1526,24 @@ status = "redesigned"
 license = "none"
 notes = "N10.4.1: the emulator's exit (isa-debug-exit) behind hal::cpu::qemu::exit, and the first line on COM1 before the console, under feature qemu; not OpenBSD code; N10.4.2: the self-tests' window onto a page (read_window, write_window) and probe_word of the direct map; N10.4.3: probe_word of any address, whose fault is the kernel's; N10.4.11: a way out to a program that the processor refuses (refuse_way_out)"
 
-[[extra]]
+[[module]]
 rust = "sys/hal/arch/amd64/sig.rs"
 crate = "hal"
-reason = "the signal frame: the contract's functions, every one a gap of N10.4.12"
+lz = ["sys/arch/amd64/amd64/machdep.rs"]
+status = "redesigned"
+notes = "N10.4.12: sendsig and the machine half of sys_sigreturn behind hal::cpu::sig, on the running thread's UserFrame, borrowed around the user copies and never across them; where the frame goes, the context, the handler's registers and the checks are pure and host-tested (arch/host/mod.rs); the extended state's copies are fpu.rs's; forbid, 0 unsafe"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/machdep.rs::sys_sigreturn"
+native = ["sigreturn", "sys/kernel/sig/mod.rs::sys_sigreturn", "sys/hal/arch/amd64/fpu.rs::copyin_state"]
+kind = "split"
+lines = "L1546-L1666"
+
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/machdep.rs::copyoutfpu"
+native = ["sys/hal/arch/amd64/fpu.rs::copyout_state", "sys/hal/arch/amd64/include/fpu.rs::Savefpu::get_for_user"]
+kind = "split"
+lines = "L1429-L1444"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/param.rs"
@@ -1711,11 +1721,6 @@ notes = "M4: SEL_*, ISPL/ISLDT/IDXSEL/GSEL/GSYSSEL/LSEL, USERMODE/KERNELMODE, th
 lz = "sys/arch/amd64/include/segments.rs::MemSegmentDescriptor::pack"
 native = ["MemSegmentDescriptor::long"]
 kind = "renamed"
-
-[[module]]
-rust = "sys/frozen/arch/amd64/include/signal.rs"
-lz = ["sys/arch/amd64/include/signal.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/arch/amd64/include/smbiosvar.rs"
@@ -23306,6 +23311,18 @@ rust = "sys/lib/sysdefs/sig/amd64.rs"
 lz = ["sys/arch/amd64/include/signal.rs", "sys/arch/amd64/include/fpu.rs"]
 status = "redesigned"
 notes = "N10.1: struct sigcontext and struct fxsave64, what a program sees of its registers at a signal, bound to their C headers by c_abi!; AbiPod through abi_pod!. The rest of fpu.rs (the kernel's own save area) is the frozen tree's until N10.4"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/signal.rs::SigAtomic"
+native = []
+kind = "dropped"
+reason = "sig_atomic_t is a name for programs, which have the header's own; no kernel code read it"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/signal.rs::_"
+native = []
+kind = "dropped"
+reason = "the size of struct sigcontext and the place of sc_mask, asserted: c_abi! holds the size and every member's place to the C header's"
 
 [[module]]
 rust = "sys/lib/sysdefs/proc/pledge.rs"
@@ -53066,9 +53083,35 @@ notes = "N10.4.2: init_x86_64's walk of boot(8)'s memory map into the clusters, 
 [[module]]
 rust = "sys/kernel/base/amd64/machdep.rs"
 crate = "kernel"
-lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs"]
+lz = ["sys/arch/amd64/amd64/machdep.rs", "sys/arch/amd64/include/vmparam.rs", "sys/arch/amd64/amd64/consinit.rs", "sys/arch/amd64/include/exec.rs"]
 status = "redesigned"
-notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents"
+notes = "N10.4.1: init_x86_64 up to the console and the first line (the message buffer, the ports, boot(8)'s flags and records, cninit), consinit (empty, as the C's), vmparam.h's VM_MACHINE; N10.4.2: the memory (boot(8)'s map through base::memmap, the EFI map's copy, pmap_bootstrap, the pages uvm is given), cpu_startup, vmparam.h's USRIOSIZE and VM_PHYS_SIZE; what comes after is a visible gap by step; the frozen file keeps the rest; N10.4.3: the tables are hal's from the landing, and cpu_startup's special pages wait for N10.7; N10.4.4: the layout for amd64_pa_used and /dev/kmem, and bios_efiinfo; N10.4.5: i8254_startclock, cpu_set_vendor, cpu_init_msrs, startclocks and cpu_init_extents; N10.4.12: exec.h's page size is VM_MACHINE's"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::LDPGSZ"
+native = ["VM_MACHINE"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ARCH_ELFSIZE"
+native = []
+kind = "dropped"
+reason = "the ELF loader is 64-bit only (kernel::proc::exec_elf)"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ELF_TARG_CLASS"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_CLASS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ELF_TARG_DATA"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_DATA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/arch/amd64/include/exec.rs::ELF_TARG_MACH"
+native = ["sys/kernel/proc/exec_elf.rs::ELF_TARG_MACH"]
+kind = "merged"
 
 [[module.fn]]
 lz = "sys/arch/amd64/include/vmparam.rs::VM_PHYSSEG_MAX"

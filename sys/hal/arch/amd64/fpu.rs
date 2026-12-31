@@ -128,6 +128,9 @@
 //! file's.
 //!
 //! ## Redesign
+//! - N10.4.12: the state's half of `sendsig` and of `sys_sigreturn` ([`copyout_state`],
+//!   [`copyin_state`]). A user copy may sleep, so the words go through a buffer of one piece, and no
+//!   reference to the pcb is alive meanwhile.
 //! - LZ had `fxsave` alone. The instruction is chosen once, by [`cpu_init_xstate`], among the C's four
 //!   ([`With`]), and the assembly compares a word for it: no code is patched.
 //! - The area an instruction may write is checked before the first one is used: a size from `cpuid`
@@ -146,12 +149,19 @@
 //!   are, every load resets them first (`fninit`), so they are zero after it (OPENBSD_BUGS 1561). A
 //!   program there does not find its own again after a switch, as it does not on such a processor
 //!   anyway.
+//! - A program's state is loaded from the kernel's copy of it, in which the seven words after the
+//!   header's first are zero once it is loaded (OPENBSD_BUGS 1710).
+//! - A thread that begins has the clean state in its pcb with every instruction, `xsaves` too
+//!   (OPENBSD_BUGS 1712).
+//! - After a state that the processor refuses, the clean one is in the registers as in the pcb
+//!   (OPENBSD_BUGS 1714).
 //! - `xsetbv_user` is not here: only vmm(4), not ported, calls it. `savectx` neither: its callers
 //!   stop a CPU, and are the other processors' (N10.4.15) and hibernation's.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use sysdefs::base::errno::Errno;
 use sysdefs::sig::siginfo::{FPE_FLTDIV, FPE_FLTINV, FPE_FLTOVF, FPE_FLTRES, FPE_FLTUND};
 
 use super::cpufunc::cpuid;
@@ -162,7 +172,9 @@ use super::include::specialreg::{
 use super::include::trap::T_XMM;
 use super::switch::{with_curpcb, with_proc0_pcb};
 use crate::assert::{hal_panic, kassert};
+use crate::cpu::sig::SigreturnError;
 use crate::cpu::{CPUPF_USERXSTATE, curcpu};
+use crate::user::UserPtr;
 
 /// The instruction that saves the state, and the one that loads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,7 +258,7 @@ pub(super) fn xrstor_recovery(rip: usize) -> Option<usize> {
 }
 
 /// `fpu_cleandata`: the state with everything reset, in proc0's pcb, for `f`.
-fn with_cleandata<R>(f: impl FnOnce(&Savefpu) -> R) -> R {
+pub(super) fn with_cleandata<R>(f: impl FnOnce(&Savefpu) -> R) -> R {
     with_proc0_pcb(|pcb| f(&pcb.pcb_savefpu))
 }
 
@@ -414,23 +426,116 @@ pub fn save_area() -> (usize, &'static str) {
 /// `initialize_thread_xstate(p)`: the clean state is the running thread's user state from now on,
 /// in the CPU too.
 pub(super) fn initialize_thread_xstate() {
-    if XSAVE_WITH.load(Ordering::Relaxed) == With::Xsaves as u32 {
-        // It is saved from the CPU whole: nothing of the pcb's area is looked at before that.
-        fpureset();
-    } else {
-        // Reset FPU state in PCB
-        with_curpcb(|pcb| {
-            if let Some(pcb) = pcb {
-                with_cleandata(|clean| pcb.pcb_savefpu.copy_from(clean));
-            }
-        });
-        if curcpu().has_pflag(CPUPF_USERXSTATE) {
-            // state in CPU is obsolete; reset it
-            fpureset();
+    // Reset FPU state in PCB, whatever instruction saves the next one there
+    with_curpcb(|pcb| {
+        if let Some(pcb) = pcb {
+            with_cleandata(|clean| pcb.pcb_savefpu.copy_from(clean));
         }
+    });
+    let xsaves = XSAVE_WITH.load(Ordering::Relaxed) == With::Xsaves as u32;
+    if xsaves || curcpu().has_pflag(CPUPF_USERXSTATE) {
+        // state in CPU is obsolete; reset it
+        fpureset();
     }
     // The reset state _is_ the userspace state for this thread now
     curcpu().set_pflag(CPUPF_USERXSTATE);
+}
+
+/// How much of a program's stack its state takes in a signal's frame, and the boundary it begins on.
+pub(super) fn user_area() -> (usize, usize) {
+    let align = if XSAVE_WITH.load(Ordering::Relaxed) == With::Xsaves as u32 {
+        64
+    } else {
+        16
+    };
+    (FPU_SAVE_LEN.load(Ordering::Relaxed), align)
+}
+
+/// The words of a state that one user copy moves: all of `fxsave`'s, and of `xsave`'s without AVX.
+const USER_CHUNK: usize = (FXSAVE_SIZE + 64) / size_of::<u64>();
+
+/// The pieces of a state of [`user_area`]'s length at the user address `uaddr`: the first word of
+/// each, how many, and where it is.
+fn pieces(uaddr: usize) -> impl Iterator<Item = (usize, usize, UserPtr<u64>)> {
+    let words = FPU_SAVE_LEN.load(Ordering::Relaxed) / size_of::<u64>();
+    (0..words).step_by(USER_CHUNK).map(move |at| {
+        let to = uaddr.wrapping_add(at * size_of::<u64>());
+        (at, USER_CHUNK.min(words - at), UserPtr::new(to))
+    })
+}
+
+/// `sendsig`'s part: the running thread's state saved if it is in the CPU, and copied out to `uaddr`
+/// (`copyoutfpu`). The copies may sleep, so each has its words in a buffer and not in the pcb.
+pub(super) fn copyout_state(uaddr: usize) -> Result<(), Errno> {
+    if curcpu().has_pflag(CPUPF_USERXSTATE) {
+        with_curpcb(|pcb| {
+            if let Some(pcb) = pcb {
+                fpusave(&pcb.pcb_savefpu);
+            }
+        });
+    }
+    for (at, n, to) in pieces(uaddr) {
+        let mut words = [0; USER_CHUNK];
+        with_curpcb(|pcb| {
+            if let Some(pcb) = pcb {
+                pcb.pcb_savefpu.get_for_user(at, &mut words[..n]);
+            }
+        });
+        to.copyout_slice(&words[..n])?;
+    }
+    Ok(())
+}
+
+/// `sigreturn`'s part: the state at the user address `uaddr` is the running thread's from now on, in
+/// the CPU too; the clean one for an address of 0. A state that cannot be read, or that the
+/// processor refuses, leaves the thread with the clean one.
+///
+/// What is loaded is the copy in the pcb: the program's own is read once.
+pub(super) fn copyin_state(uaddr: usize) -> Result<(), SigreturnError> {
+    // Current FPU state is obsolete; toss it and force a reload
+    if curcpu().take_pflag(CPUPF_USERXSTATE) {
+        fpureset();
+    }
+    if uaddr == 0 {
+        // shouldn't happen, but handle it
+        initialize_thread_xstate();
+        return Ok(());
+    }
+    // The copy may sleep: the flag is down, so no switch saves anything over what is in.
+    let copied = pieces(uaddr).try_for_each(|(at, n, from)| {
+        let mut words = [0; USER_CHUNK];
+        from.copyin_slice(&mut words[..n])?;
+        with_curpcb(|pcb| {
+            if let Some(pcb) = pcb {
+                pcb.pcb_savefpu.set(at, &words[..n]);
+            }
+        });
+        Ok::<_, Errno>(())
+    });
+    with_curpcb(|pcb| {
+        let Some(pcb) = pcb else {
+            return Err(SigreturnError::Fault);
+        };
+        if copied.is_ok() {
+            load_programs(&pcb.pcb_savefpu)
+        } else {
+            with_cleandata(|clean| pcb.pcb_savefpu.copy_from(clean));
+            Err(SigreturnError::Fault)
+        }
+    })
+}
+
+/// The state in `sfp`, the running thread's area, which has a program's words, in the CPU and the
+/// thread's own; or, when the processor refuses it, the clean one in both and the flag still down.
+pub(super) fn load_programs(sfp: &Savefpu) -> Result<(), SigreturnError> {
+    if hal_xrstor_user(sfp) != 0 {
+        with_cleandata(|clean| sfp.copy_from(clean));
+        fpureset();
+        return Err(SigreturnError::Mode);
+    }
+    sfp.clear_header();
+    curcpu().set_pflag(CPUPF_USERXSTATE);
+    Ok(())
 }
 
 /// The running thread's state in the CPU, as the way back to user mode puts it there: whether it

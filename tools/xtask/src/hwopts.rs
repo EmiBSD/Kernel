@@ -176,7 +176,9 @@
 //! - `--monitor-after LINE --monitor CMD` (`smoke`, M16f, `smoke-powerbtn`; repeatable, the
 //!   pairs in order): QEMU gets the human monitor socket as for `--screenshot-after`; when a
 //!   serial line contains LINE, the monitor command CMD (`system_powerdown`, ...) is sent
-//!   ([`poll_monitor_cmds`]). The run fails if a LINE never came.
+//!   ([`poll_monitor_cmds`]). The run fails if a LINE never came. `CMD when TEXT TEXT` waits
+//!   until the CPU's registers show every TEXT (`nmi when CPL=3`: in a program), and is sent
+//!   with the machine stopped there ([`send_when`]).
 //! - `--tpm tis|crb` (`qemu`, `smoke`, M16e, amd64, `smoke-tpm`): a TPM 2.0 for tpm(4),
 //!   QEMU's `tpm-tis` (the TIS FIFO registers) or `tpm-crb` (the Command Response Buffer) at
 //!   0xfed40000, an ACPI `MSFT0101` device with a `TPM2` table, backed by the software TPM
@@ -1676,12 +1678,37 @@ fn poll_monitor_cmds(serial: &str) -> Result<()> {
     if !serial.contains(after.as_str()) {
         return Ok(());
     }
-    monitor_command(&monitor_sock(dir), cmd)?;
+    let (what, when) = split_when(cmd);
+    if when.is_empty() {
+        monitor_command(&monitor_sock(dir), what)?;
+    } else if !send_when(&monitor_sock(dir), what, &when)? {
+        return Ok(()); // not there: the next poll looks again
+    }
     println!("xtask: monitor {cmd} (saw {after:?})");
     if let Ok(mut s) = SENT_CMDS.lock() {
         *s += 1;
     }
     Ok(())
+}
+
+/// A `--monitor` command and what the registers have to show for it (`CMD when TEXT TEXT`).
+fn split_when(cmd: &str) -> (&str, Vec<&str>) {
+    match cmd.split_once(" when ") {
+        Some((what, when)) => (what, when.split_whitespace().collect()),
+        None => (cmd, Vec::new()),
+    }
+}
+
+/// Stops the machine and, if every text of `when` is in what `info registers` says of the CPU, sends
+/// `what`; then lets it go on. Whether it was sent: what an interrupt finds is what was looked at.
+fn send_when(sock: &Path, what: &str, when: &[&str]) -> Result<bool> {
+    let regs = monitor_query(sock, &["stop", "info registers"])?;
+    let there = when.iter().all(|text| regs.contains(text));
+    if there {
+        monitor_command(sock, what)?;
+    }
+    monitor_command(sock, "cont")?;
+    Ok(there)
 }
 
 /// The `--sendkey-after LINE --sendkeys KEYS` pairs of `args`, in order.
@@ -2468,6 +2495,11 @@ mod tests {
                 ("login:".to_string(), "system_powerdown".to_string()),
                 ("# ".to_string(), "info status".to_string())
             ]
+        );
+        assert_eq!(split_when("nmi"), ("nmi", vec![]));
+        assert_eq!(
+            split_when("nmi when CPL=3 RBP=a5"),
+            ("nmi", vec!["CPL=3", "RBP=a5"])
         );
         assert!(parse_pairs(&["--monitor", "x"], "--monitor-after", "--monitor").is_err());
         assert!(parse_pairs(&["--monitor-after", "x"], "--monitor-after", "--monitor").is_err());

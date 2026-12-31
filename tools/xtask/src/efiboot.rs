@@ -550,7 +550,12 @@ fn fill_ramdisk(tool: &Path, bsd: &Path, file: &Path, work: &Path) -> Result<()>
     let staging = work.join("rd");
     let _ = fs::remove_dir_all(&staging);
     let owners = work.join("rd-owners.txt");
-    fs::write(&owners, stage_init(&staging, file)?)?;
+    // The image's root has an /etc, for its boot.conf; this one an empty one, where init looks.
+    fs::create_dir_all(staging.join("etc")).map_err(|e| format!("{}: {e}", staging.display()))?;
+    fs::write(
+        &owners,
+        format!("0755 0 0 /etc\n{}", stage_init(&staging, file)?),
+    )?;
     // rd(4) opens no disk without a label.
     let disktab = work.join("rd-disktab");
     fs::write(

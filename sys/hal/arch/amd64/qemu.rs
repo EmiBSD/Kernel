@@ -28,17 +28,18 @@
 
 use core::arch::{asm, global_asm};
 use core::cell::Cell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::cpufunc::{self, Sysregs};
 use super::fpu;
 use super::gdt::boot_guard;
-use super::include::fpu::{FXSAVE_SIZE, INITIAL_MXCSR, INITIAL_NPXCW, Savefpu};
+use super::include::fpu::{FXSAVE_SIZE, INITIAL_MXCSR, INITIAL_NPXCW, SAVEFPU_SIZE, Savefpu};
 use super::include::psl::PSL_NT;
 use super::include::specialreg::{XFEATURE_SSE, XFEATURE_X87};
 use super::pio::{inb, outb};
+use super::switch::with_curpcb;
 use crate::cpu::qemu::probe_allowed;
-use crate::cpu::{CPUPF_USERSEGS, curcpu};
+use crate::cpu::{CPUPF_USERSEGS, CPUPF_USERXSTATE, curcpu};
 use sysdefs::base::types::Vaddr;
 
 /// The port xtask gives the device (`-device isa-debug-exit,iobase=0xf4,iosize=0x04`).
@@ -51,6 +52,9 @@ const COM1_LSR: u16 = COM1 + 5;
 const LSR_TXRDY: u8 = 0x20;
 /// How often a byte asks for room before it is dropped: a port that is not there never has any.
 const TX_TRIES: u32 = 100_000;
+
+/// The last address of the lower half: bit 46 and those below it.
+const LAST_OF_LOWER_HALF: u64 = (1 << 47) - 1;
 
 /// Whether the console has the port: nothing is written here any more.
 static CLOSED: AtomicBool = AtomicBool::new(false);
@@ -199,6 +203,41 @@ pub(super) fn refusal_came(trapno: u32, rip: u64) {
         set_nested_task(false);
         crate::prf::printf(format_args!(
             "selftest: a way out refused in the kernel is the program's trap {trapno} at {rip:#x}\n"
+        ));
+    }
+}
+
+/// Whether sigreturn(2) leaves the way out to the address ([`judge_by_address`]), and the last one that
+/// is watched for.
+static BY_ADDRESS: AtomicBool = AtomicBool::new(false);
+static WATCHED: AtomicU64 = AtomicU64::new(0);
+
+/// From now on the end of a system call decides by the address alone how it goes to one that is not a
+/// program's, also when that is sigreturn(2), which asks for `iretq` whatever the address is.
+pub(crate) fn way_out_by_address() {
+    BY_ADDRESS.store(true, Ordering::Relaxed);
+}
+
+/// The running thread is to go on at `rip`, a program's word: whether how is the way out's to say.
+/// Where a program ends when it is told the last address of the lower half or one that is not in it,
+/// is said by [`way_out_came`].
+pub(super) fn judge_by_address(rip: u64) -> bool {
+    if !BY_ADDRESS.load(Ordering::Relaxed) || rip < LAST_OF_LOWER_HALF {
+        return false;
+    }
+    WATCHED.store(rip, Ordering::Relaxed);
+    rip != LAST_OF_LOWER_HALF
+}
+
+/// An exception of a program's, at `rip` with `rcx`: if it is at the address that is watched for, by
+/// which instruction the program got there. `sysretq` takes the address in `%rcx`, where it stays.
+pub(super) fn way_out_came(rip: u64, rcx: u64) {
+    let watched = WATCHED.load(Ordering::Relaxed);
+    if watched != 0 && watched == rip {
+        WATCHED.store(0, Ordering::Relaxed);
+        let how = if rcx == rip { "sysretq" } else { "iretq" };
+        crate::prf::printf(format_args!(
+            "selftest: the way out to {rip:#x} was {how}\n"
         ));
     }
 }
@@ -365,13 +404,41 @@ pub(crate) fn fpu_holds(seed: Option<u64>) -> bool {
 }
 
 /// A state with a reserved bit of `%mxcsr` and one of the header set, loaded as one that a program
-/// wrote: whether it was refused, and the kernel is still here. `fxrstor` reads no header, and the
-/// emulator's does not look at `%mxcsr`: with it there is nothing to refuse.
+/// wrote, with numbers in the registers: whether it was refused, and the area and the registers have
+/// the clean one. `fxrstor` reads no header, and the emulator's does not look at `%mxcsr`: with it
+/// there is nothing to refuse.
 pub(crate) fn fpu_refuses() -> bool {
     let area = fpu_pattern(0);
     area.word(3).set(1 << 31);
     area.word(FXSAVE_SIZE / 8).set(1 << 63);
-    fpu::hal_xrstor_user(&area) != 0 || fpu::save_area().0 == FXSAVE_SIZE
+    let filled = fpu_fill(1);
+    curcpu().take_pflag(CPUPF_USERXSTATE);
+    match fpu::load_programs(&area) {
+        Err(_) => filled && is_clean(&area) && fpu_holds(None),
+        Ok(()) => fpu::save_area().0 == FXSAVE_SIZE,
+    }
+}
+
+/// Whether every word of the area is the clean state's.
+fn is_clean(area: &Savefpu) -> bool {
+    fpu::with_cleandata(|clean| {
+        (0..SAVEFPU_SIZE / 8).all(|i| area.word(i).get() == clean.word(i).get())
+    })
+}
+
+/// The running thread, with numbers in its registers and in every word of its area, begins as a new
+/// program or a handler does: whether both have the clean state.
+pub(crate) fn fpu_begins() -> bool {
+    fpu::restore_current();
+    let filled = fpu_fill(1);
+    with_curpcb(|pcb| {
+        let Some(pcb) = pcb else { return false };
+        for i in 0..SAVEFPU_SIZE / 8 {
+            pcb.pcb_savefpu.word(i).set(!0);
+        }
+        fpu::initialize_thread_xstate();
+        filled && is_clean(&pcb.pcb_savefpu) && fpu_holds(None)
+    })
 }
 
 /// Ends the emulator, whose process exits with `status`: an odd number, the only ones the device
