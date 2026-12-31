@@ -1030,7 +1030,7 @@ metadata:
 - (N10.4.1) Before writing a machine's `#[repr(C)]` structure in `hal`, look in `sysdefs` for it: `just check-headers` refuses the second definition, and it is not among the checks of a commit.
 - (N10.4.2) The pre-commit hook runs before the whole Bash call: put `git commit` in a call of its own, after the edits and the `git add`, or it judges the tree as it was.
 - (N10.4.2) A `use` that only a gated function needs is `unused_imports` on the other machine, and only the other machine's clippy says so: gate the `use` as the function, and run `EMIBSD_ARCHS=amd64,arm64 just clippy` before the last commit.
-- (N10.4.2) A recipe's CPU count is the variable `smp`: `just smp="--smp 2 --memory 6G" smoke-amd64-bringup` boots the same expectations with more memory, with no new recipe.
+- (N10.4.2) A recipe's CPU count is the variable `smp`: `just smp="--smp 2 --memory 6G" smoke-boot` boots the same expectations with more memory, with no new recipe.
 - (N10.4.2) `unsafe-report`'s row `arch/amd64` is the boot loader (`sys/boot/amd64`); amd64's `hal` is in the row `hal`. Read the row's files before a trailer names it.
 - (N10.4.2) The bug register is private: write a deviation as our rule ("ranges that overlap are used once") with its number from the first draft; a branch cleaned afterwards costs as much as a slice.
 - (N10.4.3) `just cargo xtask smoke ... --send 'a b'` loses the quotes (the recipe splits them) and an unquoted `>` of `ddb{0}> ` makes a file: run `target/debug/xtask` itself, with `EMIBSD_LLVM_BIN=$(just --evaluate devtools_llvm_bin_amd64)` when it makes an image.

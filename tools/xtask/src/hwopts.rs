@@ -93,7 +93,7 @@
 //!   and expects a second boot's login. Without it, an ACPI power-off (`halt -p`, S5) and a
 //!   reset both end QEMU with status 0, so a smoke that checks a power-off passes
 //!   `--status 0` and rejects `rebooting...`, which `boot(9)` prints before every reset.
-//! - `--no-i8042` (`qemu`, `smoke`, N10.4.14, `smoke-amd64-bringup`, amd64 only): the machine has no
+//! - `--no-i8042` (`qemu`, `smoke`, N10.4.14, `smoke-reset`, amd64 only): the machine has no
 //!   keyboard controller, so its pulse resets nothing and `cpu_reset` comes to its last way.
 //! - `--nic MODEL` (`qemu`, `smoke`, M13): the NIC on QEMU's user network, the one that
 //!   is vio0 otherwise, is an Intel PRO/1000 of that model instead, for em(4): `e1000`

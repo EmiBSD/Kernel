@@ -194,15 +194,14 @@ efiboot-images-arm64: (build-arm64 "--features qemu") build-init-arm64 efiboot-a
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --shared
     {{xtask}} efiboot-image --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --shared
 
-# amd64's two images, as arm64's (N10.0).
+# amd64's two images, as arm64's.
 efiboot-images-amd64: (build-amd64 "--features qemu") build-init-amd64 efiboot-amd64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
         { echo "efiboot-images-amd64: no amd64 makefs or staged root; run just userland first"; exit 1; }
     {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --shared
     {{no_amd64}}{{xtask}} efiboot-image --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --shared
 
-# As run-arm64, with `EMIBSD_ARCHS=amd64`. The kernel goes as far as N10.4 has brought it, which
-# its last line says.
+# As run-arm64, with `EMIBSD_ARCHS=amd64`: it goes to `login:`.
 run-amd64: efiboot-images-amd64
     {{ if has_amd64 == "true" { "" } else { "echo 'run-amd64: amd64 SKIPPED (decision 44)' # " } }}{{xtask}} qemu --arch amd64 --image tree
 
@@ -220,251 +219,6 @@ _makefs-amd64:
 # go when QEMU stops); type `boot` at efiboot's `boot> ` (boot(8)'s flags too: `boot -s`).
 run-arm64: _makefs-arm64 efiboot-images-arm64
     {{xtask}} qemu --arch arm64 --image tree
-
-bringup_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the University of California' " + \
-    "--expect 'EmiBSD 8.0 (GENERIC) #' " + \
-    "--expect 'real mem = ' --expect 'avail mem = ' --expect 'selftest: pmap kernel mapping ok' " + \
-    "--expect 'selftest: malloc/pool stress ok' --expect 'selftest: faults that come back ok' " + \
-    "--expect 'selftest: buffer cache ok' --expect 'selftest: pager map ok' --expect 'selftest: mbufs ok' " + \
-    "--expect 'selftest: bus_dma ok' " + \
-    "--expect 'mainbus0 at root' --expect 'bios0 at mainbus0: SMBIOS rev. 2.8 @ 0x' " + \
-    "--expect 'bios0: QEMU Standard PC (Q35 + ICH9, 2009)' " + \
-    "--expect 'acpi0 at bios0: ACPI 3.0' --expect 'acpi0: sleep states S3 S4 S5' " + \
-    "--expect 'acpi0: tables DSDT FACP APIC HPET MCFG' " + \
-    "--expect 'acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat' " + \
-    "--expect 'cpu0 at mainbus0: apid 0 (boot processor)' --expect 'cpu0: apic clock running at' " + \
-    "--expect 'acpitimer0 at acpi0: 3579545 Hz, 24 bits' --expect 'acpihpet0 at acpi0: 100000000 Hz' " + \
-    "--expect 'tsc: calibrat' --expect 'selftest: time counter tsc of ' " + \
-    "--expect 'selftest: best time counter ok: ' --reject 'selftest: best time counter FAILED' " + \
-    "--expect 'us by acpihpet0 ok' --expect 'selftest: battery clock ok: 20' " + \
-    "--reject 'us by acpitimer0 FAILED' --reject 'us by acpihpet0 FAILED' " + \
-    "--expect 'ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins' " + \
-    "--expect 'acpimcfg0: addr 0xe0000000, bus 0-255' --expect 'acpiprt0 at acpi0: bus 0 (PCI0)' " + \
-    "--expect 'acpipci0 at acpi0 PCI0: 0x' --expect 'pci0 at mainbus0 bus 0' " + \
-    "--expect ' at pci0 dev 0 function 0 not configured' " + \
-    "--expect 'virtio0 at pci0 dev 2 function 0 vendor 0x1af4 product 0x1000 rev 0x00' " + \
-    "--expect 'vio0 at virtio0: 1 queue, address 52:54:00:12:34:56' " + \
-    "--expect 'virtio1 at pci0 dev 3 function 0 vendor 0x1af4 product 0x1001 rev 0x00' " + \
-    "--expect 'vioblk0 at virtio1' --expect 'virtio0: msix per-VQ' --expect 'virtio1: msix per-VQ' " + \
-    "--expect 'scsibus0 at vioblk0: 1 targets' " + \
-    "--expect 'sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >' " + \
-    "--expect 'sd0: 64MB, 512 bytes/sector, 131072 sectors' " + \
-    "--expect 'ahci0 at pci0 dev 31 function 2 vendor 0x8086 product 0x2922 rev 0x02: msi, AHCI 1.0' " + \
-    "--expect 'ahci0: port 0: 1.5Gb/s' --expect 'scsibus1 at ahci0: 32 targets' " + \
-    "--expect 'sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
-    "--expect 'enable mbufs in high memory' " + \
-    "--expect 'com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo' " + \
-    "--expect 'com0: console' --expect 'isa0 at mainbus0' " + \
-    "--expect 'root on rd0a swap on rd0b dump on rd0b' --expect 'selftest: pmap reuse ok' " + \
-    "--expect 'selftest: ping 10.0.2.2: echo reply received' " + \
-    "--reject 'init: FAILED' --expect 'init: hello from user mode' --expect 'init: argv and auxv ok' " + \
-    "--expect 'init: demand-zero bss ok' --expect 'init: ids and tcb ok' --expect 'init: fds ok' " + \
-    "--expect 'init: user copies ok' --expect 'init: registers ok' --expect 'init: floating point ok' " + \
-    "--expect 'init: traps ok' --expect 'init: i/o ports ok' " + \
-    "--expect 'init: signals ok' --expect 'init: signal frames ok' --expect 'init: signals of traps ok' " + \
-    "--expect 'init: interrupted calls ok' --expect 'init: broken signal frames ok' --expect 'init: core file ok' " + \
-    "--expect 'init: EmiBSD 8.0' --expect 'init: vfs ok' --expect 'init: tty ok' --expect 'init: pipes ok' --expect 'init: sockets ok' " + \
-    "--expect 'init: wg ok' --expect 'init: kqueue ok' --expect 'init: inet sockets ok' --expect 'init: pfkey ok' --expect 'init: tcp ok' " + \
-    "--expect 'init: processes ok' --expect 'init: pledge ok' --expect 'init: time ok' " + \
-    "--expect 'init: uptime monotonic ok' --expect 'init: unveil ok' --expect 'init: sendsyslog ok' " + \
-    "--reject 'pinsyscalls addr' --expect 'init exited with status 0 (signal 0)'"
-# What a boot of the bring-up says besides on one processor, and on `{{smp}}`: each of the others
-# attached with what it has that is not as the first's, its counter tested against the first's, an
-# interrupt and a shootdown that each answered, and the clock of every one.
-bringup_up_amd64 := "--expect 'selftest: 1 cpus running' --expect 'selftest: clockintr on 1 cpus ok, uptime monotonic on each'"
-bringup_mp_amd64 := "--expect 'cpu" + aps + " at mainbus0: apid " + aps + " (application processor)' " + \
-    "--expect 'cpu" + aps + ": smt 0, core " + aps + ", package 0, type P' --expect 'tsc: cpu0/cpu" + aps + ": sync test' " + \
-    "--expect 'x86_ipi_selftest: X86_IPI_NOP taken by " + aps + " cpus, tlb shootdowns acknowledged' " + \
-    "--expect 'selftest: " + ncpu + " cpus running' " + \
-    "--expect 'selftest: clockintr on " + ncpu + " cpus ok, uptime monotonic on each'"
-# The lines of smoke-mp's amd64 command that the bring-up reaches: that recipe's boot is N10.5's.
-bringup_smp4_amd64 := "--expect 'bsd: 4 processors' --expect 'cpu3 at mainbus0: apid 3 (application processor)' " + \
-    "--expect 'x86_ipi_selftest: X86_IPI_NOP taken by 3 cpus, tlb shootdowns acknowledged' " + \
-    "--expect 'tsc: cpu0/cpu1: sync test' --expect 'tsc: cpu0/cpu2: sync test' --expect 'tsc: cpu0/cpu3: sync test' " + \
-    "--expect 'selftest: 4 cpus running' --expect 'selftest: clockintr on 4 cpus ok, uptime monotonic on each'"
-# What the bring-up boots: the kernel that has a ramdisk, in which xtask puts the stand-in init; and
-# the one whose root, with the same init, is on the image's disk (N10.4.10).
-bringup_image_amd64 := "--arch amd64 --kernel target/bsdrd/" + amd64 + "/debug/bsd --root init-rd"
-bringup_disk_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root " + \
-    "--reject 'init: FAILED' --expect 'init: traps ok' --expect 'init: signals ok' " + \
-    "--expect 'init: core file ok' --expect 'init: vfs ok' --expect 'init exited with status 0 (signal 0)'"
-# A boot that ends in a panic(9) of a running machine, init's end, and in its crash dump, which is read
-# back from the swap partition of the image's disk (`--dump`, `selftest=dump`: N10.4.14).
-bringup_dump_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root --status 0 --dump " + \
-    "--reject 'init: FAILED' --expect 'init: vfs ok' --expect 'panic: init died (signal 0, exit 0)' " + \
-    "--expect 'syncing disks... done' --expect ' succeeded' --expect 'rebooting...' --reject 'The operating system has halted'"
-# What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
-# instruction in the kernel's text written over and put back, which the second line shows it read
-# back; one step; a write to an address that is not mapped, which ddb survives; and a trace. A panic
-# would print a trace too: only ddb's has a frame of `init_x86_64`, and only its count is negative,
-# since it has no limit.
-bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
-    "--send-after 'ddb{0}> ' --send 'w/b $rip-1 90\n' --send-after 'ddb{0}> ' --send 'w/b $rip-1 0cc\n' " + \
-    "--send-after 'ddb{0}> ' --send 'step\n' --send-after 'ddb{0}> ' --send 'w/q 0x1000 1\n' " + \
-    "--send-after 'ddb{0}> ' --send 'trace\n' --send-after 'ddb{0}> ' --send 'continue\n' " + \
-    "--expect 'Stopped at ' --expect 'rflags  ' " + \
-    "--expect '    cc        =             90' --expect '    90        =             cc' " + \
-    "--expect 'kernel: page fault trap, code=0' --expect 'Faulted in DDB; continuing...' " + \
-    "--expect 'end trace frame: 0x0, count: -' --expect-fn init_x86_64"
-# amd64's bring-up (N10.4), outside `smokes`: our efiboot loads the kernel from the image, and the
-# stand-in init runs from its ramdisk, on one CPU and on `{{smp}}`, plain and into the debugger (`boot
-# -d`), and on a processor with XSAVE. While init spins with every register at a known value, the
-# monitor stops the machine in that loop and sends an NMI: the debugger shows the program's registers
-# and its stack (a trace needs a frame pointer, which init's `%rbp` is not: it is changed for the trace
-# and put back, 200 in hexadecimal over the value that `%rsi` has in the same round) and goes on. That
-# is on one CPU; on `{{smp}}` every one takes the NMI at once, one runs the debugger, which goes from
-# CPU to CPU, lets one run and stops it again (cpu1: com0 interrupts cpu0, which, let run, would take
-# what is typed at the debugger). Two boots more start an image whose second processor stops on its way
-# (`--boot-die`) and go on without it. In a boot of its own the processor refuses the first `iretq` to
-# init in the kernel, which init must not notice (`selftest=iretq`). In another sigreturn(2) leaves the
-# way out to an address that no program has to the end of a system call, which must never give it to
-# `sysretq` (`selftest=sysret`). Then once with a fault of the kernel's own (`selftest=trap`); and once
-# with the traps that have a stack of their own (`selftest=special`): an NMI, a fault that ddb survives
-# on its stack, the way back, and a double fault from a push into a guard page. Then the checks of
-# threads: two that hand each other a turn, on four CPUs too (`{{smp4}}`: the boots that are smoke-mp's
-# stay on four); the others' TLBs must forget a page of the kernel and a program's (`selftest=tlb`), and
-# four CPUs work the pools and uvm (`selftest=mpstress`); the task queues, and two whose floating point
-# registers stay their own (`selftest=fpu`), on a processor without XSAVE and on one with it, with the
-# debugger's trace of the one that does not run, down to the function it began in (`trampoline_run`, or
-# `trampoline` when the compiler makes the one's call a jump). Then the interrupts (N10.4.7), on both
-# processors: one that waited for the level and ran when it fell, and one that came in on top of
-# another's handler (`selftest=intr`); a device's by its pin, by MSI and by MSI-X (`selftest=pci`, with
-# an e1000e for it: N10.4.9), on the root bus and behind a root port, with virtio disks behind another
-# and behind a PCI bridge; and a second of ticks and a timeout (`selftest=clock`, after which the boot
-# goes on to where a plain one ends). Then the disk and the network (N10.4.10), with a kernel that has
-# no ramdisk: it finds its root by the label that boot(8) read, and init runs from there to its end.
-# With the image on a virtio disk, sd0 (`--boot-on virtio`), its first blocks have the checksum of the
-# image's, and are written, read back and put back (`selftest=disk`), and the AHCI controller has QEMU's
-# own DVD drive, cd0, with no disc in it, which nothing may read; the same with devices that have no
-# MSI-X, so that they interrupt by their pin (`--virtio-pin`); and with the image on the AHCI
-# controller, sd1. Three crash dumps (N10.4.14), of the panic that init's end is where nobody ends QEMU
-# before it (`--dump`), each read back from the image's swap partition: on the virtio disk while the
-# other processor hangs (`selftest=silent`); on the AHCI one while another thread keeps the lock of
-# acpi(4)'s interpreter (`selftest=acpilock`): the way down waits a second or two at most for the one,
-# and one for the other; and of 4 GB, some of it above the 4 GB that a disk reaches, which goes through
-# the kernel's own memory below. The same hang from ddb, by its `boot crash`, with no panic. Then
-# vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt. Then
-# the serial port (N10.4.13): a line typed at it and one longer than its FIFO, through `/dev/cons` and
-# by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4),
-# where a machine without ACPI has it. Then cpu_reset, from ddb (N10.4.14): the keyboard controller
-# resets the machine, and the next boot's message buffer still has this one's lines (`dmesg` in its ddb;
-# with memory above 4 GB, since the firmware writes over the end of what is below it at every start);
-# and, on a machine without that controller (`--no-i8042`), the fault that the processor cannot deliver
-# does. The lines are those of smoke-boot's amd64 command, up to init's own end with status 0.
-# "pinsyscalls addr" is rejected as in arm64's boot (smoke-boot says why). N10.5 gives the boot back to
-# smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
-smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
-    {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp4}} {{bringup_image_amd64}} {{bringup_smp4_amd64}} {{bringup_amd64}}
-    {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} --boot-flags -d {{bringup_ddb_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -d {{bringup_ddb_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
-    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}} \
-        --expect "init: extended state's header ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} \
-        --monitor-after "init: a second of interrupts" --monitor "nmi when CPL=3 RBP=a5c3" \
-        --send-after "ddb{0}> " --send 'show registers\n' --send-after "ddb{0}> " --send 'set $rbp = $rsp\n' \
-        --send-after "ddb{0}> " --send 'trace\n' --send-after "ddb{0}> " --send 'set $rbp = $rsi+200\n' \
-        --send-after "ddb{0}> " --send 'continue\n' \
-        --expect "NMI ... going to debugger" --expect "Stopped at      0x4" --expect "cs                              0x23" \
-        --expect "ss                              0x1b" --expect "Bad user frame pointer: 0x" --expect "init: registers ok" --expect "init: x87 pointers clear" --expect "init: traps ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} \
-        --monitor-after "init: a second of interrupts" --monitor nmi --send-after "ddb{" --send 'machine ddbcpu {{ddbmp_via1}}\n' \
-        --send-after "{{ddbmp_via1_prompt}}" --send 'machine ddbcpu 1\n' --send-after "ddb{1}> " --send 'machine cpuinfo\n' \
-        --send-after "ddb{1}> " --send 'machine ddbcpu 0\n' \
-        --send-after "ddb{0}> " --send 'machine startcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
-        --send-after "ddb{0}> " --send 'machine stopcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
-        --send-after "ddb{0}> " --send 'continue\n' \
-        --expect "NMI ... going to debugger" --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
-        --expect "    1: running" --expect "    1: stopped" --expect "init: registers ok" --expect "init: traps ok" \
-        --expect "init exited with status 0 (signal 0)"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-die d \
-        --expect "cpu1: failed to become ready" --expect "selftest: 1 cpus running" --expect "init: traps ok" \
-        --expect "init exited with status 0 (signal 0)"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-die e \
-        --expect "cpu failed to start" --expect "init exited with status 0 (signal 0)"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest iretq \
-        --expect "selftest: a way out refused in the kernel is the program's trap 4 at 0x" --expect "init: registers ok" --expect "init: traps ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest sysret --reject "was sysretq" \
-        --expect "selftest: the way out to 0x7fffffffffff was iretq" --expect "selftest: the way out to 0x800000000000 was iretq" \
-        --expect "selftest: the way out to 0xffff7fffffffffff was iretq" --expect "selftest: the way out to 0xffffffff81000000 was iretq" \
-        --expect "init: broken signal frames ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest trap --status 35 \
-        --expect "fatal page fault in supervisor mode" --expect "trap type 6 code" --expect-fn trap_bad_access \
-        --expect "panic: trap type 6, code=" --expect "Starting stack trace..." --expect "End of stack trace."
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest special --status 35 \
-        --send-after "ddb{0}> " --send 'w/q 0x1000 1\n' --send-after "ddb{0}> " --send 'continue\n' \
-        --expect "NMI ... going to debugger" --expect "Faulted in DDB; continuing..." --expect "selftest: nmi and back ok" \
-        --expect "fatal double fault in supervisor mode" --expect "panic: trap type 13, code=0"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest kthread \
-        --expect "selftest: kthread ping-pong ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp4}} {{bringup_image_amd64}} --selftest kthread \
-        --expect "selftest: 4 cpus running" --expect "selftest: kthread ping-pong ok" --expect ", across cpu"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest tlb \
-        --expect "selftest: tlb ok: {{aps}} cpus told"
-    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest tlb \
-        --expect "selftest: tlb ok: {{aps}} cpus told"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp4}} {{bringup_image_amd64}} --selftest mpstress --expect "selftest: mpstress pool ok (4 cpus" \
-        --expect "selftest: mpstress pmemrange ok (4 cpus" --expect "selftest: mpstress uvm ok (4 cpus"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest taskq \
-        --expect "selftest: taskq ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest fpu \
-        --expect "selftest: trace of a thread that does not run:" --expect-fn 'trampoline_run|trampoline' --expect "end trace frame: 0x0, count: " \
-        --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, fxsave of 512 bytes, x87 pointers reset before each load"
-    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest fpu \
-        --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, xsaveopt of 576 bytes"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest intr \
-        --expect "selftest: intr ok: one waited for the level, a higher one came in"
-    {{no_amd64}}EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest intr \
-        --expect "selftest: intr ok: one waited for the level, a higher one came in"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest pci --nic e1000e \
-        --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
-        --expect "selftest: pci msix ok: one interrupt by msix"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest pci \
-        --nic e1000e --nic-bridge --pci-bridges --reject "not configured by system firmware" \
-        --expect "ppb0 at pci0 dev 2 function 0 vendor 0x1b36 product 0x000c rev 0x00: apic 0 int 22" \
-        --expect "product 0x10d3 (class network subclass ethernet, rev 0x00) at pci1 dev 0 function 0 not configured" \
-        --expect "virtio1 at pci2 dev 0 function 0 vendor 0x1af4 product 0x1042 rev 0x01" --expect "virtio1: msix per-VQ" \
-        --expect "virtio2 at pci3 dev 1 function 0 vendor 0x1af4 product 0x1001 rev 0x00" --expect "virtio2: msix per-VQ" \
-        --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
-        --expect "selftest: pci msix ok: one interrupt by msix"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest clock \
-        --expect "selftest: clock ok:"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --boot-on virtio --selftest disk \
-        --expect "virtio0: msix per-VQ" --expect "virtio1: msix per-VQ" --expect "root on sd0a " \
-        --expect "cd0 at scsibus2 targ 2 lun 0: <QEMU, QEMU DVD-ROM, 2.5+> removable" --reject "Check Condition" \
-        --expect "selftest: ping 10.0.2.2: echo reply received"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --boot-on virtio --virtio-pin --selftest disk \
-        --expect "virtio0: apic 0 int " --expect "virtio1: apic 0 int " --reject "msix per-VQ" --expect "root on sd0a " \
-        --expect "selftest: ping 10.0.2.2: echo reply received"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --expect "root on sd1a "
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --boot-on virtio --memory 256M --selftest silent \
-        --expect "root on sd0a " --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" \
-        --expect "dumping to dev 4,1 offset "
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --memory 256M --selftest acpilock \
-        --expect "selftest: acpi's lock is kept" --expect "root on sd1a " --expect "dumping to dev 4,65 offset "
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --boot-on virtio --memory 4G --timeout 600 \
-        --expect "root on sd0a " --expect "dumping to dev 4,1 offset "
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root \
-        --selftest silent --status 0 --send-after "ddb{0}> " --send 'boot crash\n' --reject "init: FAILED" \
-        --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" --expect "rebooting..."
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest vio \
-        --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest com \
-        --send-after "selftest: com: type a line" --send 'hello over com0, by its interrupt\n' \
-        --expect "selftest: com: this line has more characters than the UART takes at once: hello over com0, by its interrupt" \
-        --expect "selftest: com ok:"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -c \
-        --send-after 'UKC> ' --send 'disable acpi\n' --send-after 'UKC> ' --send 'quit\n' \
-        --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \
-        --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
-        --expect "root on rd0a swap on rd0b dump on rd0b" --expect "init: hello from user mode"
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --memory 4G {{bringup_image_amd64}} --boot-flags -d --reboot --until-seen \
-        --send-after "ddb{0}> " --send 'boot reboot\n' --send-after "ddb{0}> " --send 'set $lines = 0\n' \
-        --send-after "ddb{0}> " --send 'dmesg\n' \
-        --send-after "rebooting..." --send '\n' --send-after "ddb{0}> " --send 'show registers\n' --expect "rflags  "
-    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -d --no-i8042 --status 0 \
-        --send-after "ddb{0}> " --send 'boot reboot\n' --expect "rebooting..."
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;
@@ -485,6 +239,7 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
     "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename " + \
+    "smoke-traps smoke-fpu smoke-intr smoke-dump smoke-reset " + \
     "smoke-bootdie-z1 smoke-bootdie-z2 smoke-bootdie-z3 smoke-bootdie-z4 smoke-bootdie-ap0 smoke-bootdie-ap1 smoke-bootdie-ap2"
 
 smoke: smoke-build
@@ -495,12 +250,83 @@ smoke: smoke-build
 # the two efiboot images of each arch (`efiboot-images-amd64`, `efiboot-images-arm64`).
 smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-amd64 efiboot-arm64 build-bsdrd cd-iso-amd64 efiboot-images-amd64 efiboot-images-arm64
 
+# What a plain boot of amd64 says, up to init's end, on however many processors, from the image `init` on
+# the AHCI controller's disk, sd1 (smoke-boot, smoke-up, smoke-mp and smoke-fpu). A busy host can keep
+# the TSC from being measured, as in OpenBSD: then the self-test says so and acpihpet0 is the clock. So
+# two lines ask for one of two texts: that a clock of ACPI measured the TSC, or tried (`tsc: calibrated
+# against`, `tsc: calibration against`); and that the TSC is the time counter, or that its measurements
+# were too late to be. `smoke-all` fails if no boot at all measured it.
+plain_amd64 := "--expect 'bsd: booted on amd64' --expect 'The Regents of the University of California' " + \
+    "--expect 'EmiBSD 8.0 (GENERIC) #' " + \
+    "--expect 'real mem = ' --expect 'avail mem = ' --expect 'selftest: pmap kernel mapping ok' " + \
+    "--expect 'selftest: malloc/pool stress ok' --expect 'selftest: faults that come back ok' " + \
+    "--expect 'selftest: buffer cache ok' --expect 'selftest: pager map ok' --expect 'selftest: mbufs ok' " + \
+    "--expect 'selftest: bus_dma ok' " + \
+    "--expect 'mainbus0 at root' --expect 'bios0 at mainbus0: SMBIOS rev. 2.8 @ 0x' " + \
+    "--expect 'bios0: QEMU Standard PC (Q35 + ICH9, 2009)' " + \
+    "--expect 'acpi0 at bios0: ACPI 3.0' --expect 'acpi0: sleep states S3 S4 S5' " + \
+    "--expect 'acpi0: tables DSDT FACP APIC HPET MCFG' " + \
+    "--expect 'acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat' " + \
+    "--expect 'cpu0 at mainbus0: apid 0 (boot processor)' --expect 'cpu0: apic clock running at' " + \
+    "--expect 'acpitimer0 at acpi0: 3579545 Hz, 24 bits' --expect 'acpihpet0 at acpi0: 100000000 Hz' " + \
+    "--expect-any 'tsc: calibrated against |tsc: calibration against ' " + \
+    "--expect-any 'selftest: time counter tsc of |selftest: tsc not chosen: no measurement had more than ' " + \
+    "--reject 'selftest: tsc not chosen FAILED' " + \
+    "--expect 'selftest: best time counter ok: ' --reject 'selftest: best time counter FAILED' " + \
+    "--expect 'us by acpihpet0 ok' --expect 'selftest: battery clock ok: 20' " + \
+    "--reject 'us by acpitimer0 FAILED' --reject 'us by acpihpet0 FAILED' " + \
+    "--expect 'ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins' " + \
+    "--expect 'acpimcfg0: addr 0xe0000000, bus 0-255' --expect 'acpiprt0 at acpi0: bus 0 (PCI0)' " + \
+    "--expect 'acpipci0 at acpi0 PCI0: 0x' --expect 'pci0 at mainbus0 bus 0' " + \
+    "--expect ' at pci0 dev 0 function 0 not configured' " + \
+    "--expect 'virtio0 at pci0 dev 2 function 0 vendor 0x1af4 product 0x1000 rev 0x00' " + \
+    "--expect 'vio0 at virtio0: 1 queue, address 52:54:00:12:34:56' " + \
+    "--expect 'virtio1 at pci0 dev 3 function 0 vendor 0x1af4 product 0x1001 rev 0x00' " + \
+    "--expect 'vioblk0 at virtio1' --expect 'virtio0: msix per-VQ' --expect 'virtio1: msix per-VQ' " + \
+    "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'sd0: 64MB, 512 bytes/sector, 131072 sectors' " + \
+    "--expect 'ahci0 at pci0 dev 31 function 2 vendor 0x8086 product 0x2922 rev 0x02: msi, AHCI 1.0' " + \
+    "--expect 'ahci0: port 0: 1.5Gb/s' --expect 'scsibus1 at ahci0: 32 targets' " + \
+    "--expect 'sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
+    "--expect 'enable mbufs in high memory' " + \
+    "--expect 'com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo' " + \
+    "--expect 'com0: console' --expect 'isa0 at mainbus0' " + \
+    "--expect 'root on sd1a ' --expect 'selftest: pmap reuse ok' " + \
+    "--expect 'selftest: ping 10.0.2.2: echo reply received' " + \
+    "--expect 'warning: /dev/console does not exist' " + \
+    "--reject 'init: FAILED' --expect 'init: hello from user mode' --expect 'init: argv and auxv ok' " + \
+    "--expect 'init: demand-zero bss ok' --expect 'init: ids and tcb ok' --expect 'init: fds ok' " + \
+    "--expect 'init: user copies ok' --expect 'init: registers ok' --expect 'init: floating point ok' " + \
+    "--expect 'init: traps ok' --expect 'init: i/o ports ok' " + \
+    "--expect 'init: signals ok' --expect 'init: signal frames ok' --expect 'init: signals of traps ok' " + \
+    "--expect 'init: interrupted calls ok' --expect 'init: broken signal frames ok' --expect 'init: core file ok' " + \
+    "--expect 'init: EmiBSD 8.0' --expect 'init: vfs ok' --expect 'init: tty ok' --expect 'init: pipes ok' --expect 'init: sockets ok' " + \
+    "--expect 'init: wg ok' --expect 'init: kqueue ok' --expect 'init: inet sockets ok' --expect 'init: pfkey ok' --expect 'init: tcp ok' " + \
+    "--expect 'init: processes ok' --expect 'init: pledge ok' --expect 'init: time ok' " + \
+    "--expect 'init: uptime monotonic ok' --expect 'init: unveil ok' --expect 'init: sendsyslog ok' " + \
+    "--reject 'pinsyscalls addr' --expect 'init exited with status 0 (signal 0)'"
+# What it says besides on `{{smp}}`: each of the others attached with what it has that is not as the
+# first's, its counter tested against the first's, an interrupt and a shootdown that each answered, and the
+# clock of every one.
+mp_amd64 := "--expect 'cpu" + aps + " at mainbus0: apid " + aps + " (application processor)' " + \
+    "--expect 'cpu" + aps + ": smt 0, core " + aps + ", package 0, type P' --expect 'tsc: cpu0/cpu" + aps + ": sync test' " + \
+    "--expect 'x86_ipi_selftest: X86_IPI_NOP taken by " + aps + " cpus, tlb shootdowns acknowledged' " + \
+    "--expect 'selftest: " + ncpu + " cpus running' " + \
+    "--expect 'selftest: clockintr on " + ncpu + " cpus ok, uptime monotonic on each'"
+# What a boot says that ends in a panic(9) of a running machine, init's end, and in its crash dump, which
+# is read back from the swap partition of the image's disk (`--dump`, `selftest=dump`).
+dump_amd64 := "--reject 'init: FAILED' --expect 'init: vfs ok' --expect 'panic: init died (signal 0, exit 0)' " + \
+    "--expect 'syncing disks... done' --expect ' succeeded' --expect 'rebooting...' --reject 'The operating system has halted'"
+# A disk's boot (`selftest=disk`): the root by the label that boot(8) read, and init from it to its end.
+disk_amd64 := "--reject 'init: FAILED' --expect 'init: traps ok' --expect 'init: signals ok' " + \
+    "--expect 'init: core file ok' --expect 'init: vfs ok' --expect 'init exited with status 0 (signal 0)'"
+
 # `smoke-boot`, the first of `smokes` (it was `smoke`'s own body until the smokes ran in
 # parallel). Boots per arch, every one with a virtio network card on QEMU's user network: a
 # plain one that must reach the end of main() (status 33), printing the EmiBSD 8.0 version banner and the
 # virtio attach lines, with init checking its identity through sysctl(2) and the vfs system
-# calls failing as they must with no root file system yet (`main` says it cannot mount root and
-# `check_console` that /dev/console does not exist) and making the console tty its controlling
+# calls (`check_console` says that /dev/console does not exist) and making the console tty its controlling
 # terminal (`init: tty ok`); `boot -d`, which
 # enters ddb(4) through a breakpoint trap, prints where it stopped and gives the `ddb{0}> ` prompt,
 # where the smoke types an empty line (arm64 reads the first line typed at that early stop as
@@ -521,18 +347,17 @@ smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
 # vio0's address through SIOCGIFADDR, a ping from a raw ICMP socket, a local UDP datagram) and
 # PF_KEY (`init: pfkey ok`: SADB_REGISTER on a PF_KEY socket and its answer) and TCP
 # (`init: tcp ok`: lo0 configured, connect/accept on 127.0.0.1, a line each way, FIN, close).
-# All of those boot without a ramdisk (`--ramdisk none`, so the kernel says
-# `rd: no ramdisk module`, `--expect-ramdisk`) and run the Rust stand-in init, the kernel's
-# self-test. Since the removal of Limine (2026-11-26) arm64's boot efiboot: the stand-in is
-# /sbin/init on `emibsd-init.img` (`--image init`, `just efiboot-images-arm64`), the root
-# found by the loader's DUID (`--expect-root`), so its vfs checks run against that root
-# (`init: vfs ok`) and `main` mounts it; `boot -d` is typed at `boot> ` (`--boot-flags -d`)
-# and the self-tests are a preset in a per-run image's kernel (`--root init --selftest
-# WORD`); amd64's text is the old boot's until N10.5. Next in `smokes`, `smoke-shell` (M8's exit criterion) boots the ffs ramdisk `just userland`
-# makes, booted `-s` (RB_SINGLE; a plain boot goes multi-user, see `smoke-login`): rd(4) reads
-# its superblock, the root is mounted from rd0a, OpenBSD's init(8) runs from it and goes single
-# user, and ksh(1) answers `uname -a`, `uname -sr`, `cat /etc/motd` and `ls /` on the serial
-# console.
+# All of those boot efiboot, with no ramdisk, and run the Rust stand-in init, the kernel's
+# self-test: it is /sbin/init on `emibsd-init.img` (`--image init`, `just
+# efiboot-images-<arch>`), the root found by the loader's DUID (`--expect-root`), so its vfs
+# checks run against that root (`init: vfs ok`) and `main` mounts it; `boot -d` is typed at
+# `boot> ` (`--boot-flags -d`) and the self-tests are a preset in a per-run image's kernel
+# (`--root init --selftest WORD`). amd64's processors, floating point, interrupts, crash dumps
+# and resets have recipes of their own (`smoke-traps` and those after it). Next in `smokes`,
+# `smoke-shell` (M8's exit criterion) boots the staged tree of `just userland` `-s` (RB_SINGLE;
+# a plain boot goes multi-user, see `smoke-login`): OpenBSD's init(8) runs from it and goes
+# single user, and ksh(1) answers `uname -a`, `uname -sr`, `cat /etc/motd` and `ls /` on the
+# serial console.
 # Since M13 the amd64 boot enumerates its interrupt hardware from ACPI, as OpenBSD does:
 # `acpimadt0` reads the MADT (the local APIC address, the processors, which attach at mainbus
 # from it, and `ioapic0`, its 24 pins), `acpiprt0` reads bus 0's `_PRT` (the PCI INTx pins
@@ -544,71 +369,39 @@ smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
 # SMBIOS tables (bios.c) and prints what OpenBSD 8.0 prints on q35/OVMF: the revision, a bare
 # type 0 line (OVMF's BIOS strings lie within 64 bytes of the table's end) and the system.
 # Since N4.8b pin_check reports init's unpinned getpid (`init: processes ok` checks its
-# SIGABRT) with uprintf, as the C does: init has no controlling terminal, so the arm64 boot
-# rejects the console line LZ printed there ("pinsyscalls addr"); amd64's expectation of that
-# line waits for N10 (decision 44). Since U28 the arm64 `boot -d` step rejects "Faulted in DDB":
+# SIGABRT) with uprintf, as the C does: init has no controlling terminal, so the boot
+# rejects the console line LZ printed there ("pinsyscalls addr"). Since U28 the `boot -d` step
+# rejects "Faulted in DDB":
 # its `trace` runs before the first thread (no pcb), where the read must still print the frames.
 # Since N7.5.0 the arm64 boot also expects the PCI host bridge of `virt`'s device tree:
 # `pciecam0 at mainbus0`, `pci0 at pciecam0` and QEMU's host bridge (1b36:0008) at pci0 dev 0
 # `not configured`, so pci's move into the kernel (N7.5) is seen at its root, not only through
 # its children's `at pci0` lines.
-smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
-        --expect "bsd: booted on amd64" --expect "The Regents of the University of California" \
-        --expect "EmiBSD 8.0 (GENERIC) #" \
-        --expect "real mem = " --expect "avail mem = " --expect "selftest: pmap kernel mapping ok" \
-        --expect "selftest: malloc/pool stress ok" --expect "selftest: mbufs ok" \
-        --expect "selftest: buffer cache ok" --expect "selftest: pager map ok" \
-        --expect "selftest: bus_dma ok" --expect "mainbus0 at root" \
-        --expect "bios0 at mainbus0: SMBIOS rev. 2.8 @ 0x" \
-        --expect "bios0: QEMU Standard PC (Q35 + ICH9, 2009)" --expect "acpi0 at bios0: ACPI 3.0" \
-        --expect "acpi0: sleep states S3 S4 S5" --expect "acpi0: tables DSDT FACP APIC HPET MCFG" \
-        --expect "acpitimer0 at acpi0: 3579545 Hz, 24 bits" --expect "acpihpet0 at acpi0: 100000000 Hz" \
-        --expect "acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat" \
-        --expect "ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins" \
-        --expect "acpiprt0 at acpi0: bus 0 (PCI0)" \
-        --expect "acpipci0 at acpi0 PCI0: 0x" \
-        --expect "cpu0 at mainbus0: apid 0 (boot processor)" --expect "pci0 at mainbus0 bus 0" \
-        --expect "at pci0 dev 0 function 0 not configured" \
-        --expect "virtio0 at pci0 dev 2 function 0 vendor 0x1af4 product 0x1000 rev 0x00" \
-        --expect "vio0 at virtio0: 1 queue, address 52:54:00:12:34:56" --expect "virtio0: msix per-VQ" \
-        --expect "virtio1 at pci0 dev 3 function 0 vendor 0x1af4 product 0x1001 rev 0x00" \
-        --expect "vioblk0 at virtio1" --expect "scsibus0 at vioblk0: 1 targets" \
-        --expect "sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >" \
-        --expect "isa0 at mainbus0" \
-        --expect "com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
-        --expect "cpu0: apic clock running at" \
-        --expect "module: /init (" --expect "init: hello from user mode" --expect "init: argv and auxv ok" \
-        --expect "init: demand-zero bss ok" --expect "init: ids and tcb ok" \
-        --expect "init: fds ok" --expect "init: signals ok" --expect "init: EmiBSD 8.0" \
-        --expect "cannot mount root: no root file system" \
-        --expect "warning: /dev/console does not exist" --expect "init: vfs ok (no root file system)" \
-        --expect "init: pipes ok" --expect "init: sockets ok" --expect "init: wg ok" --expect "init: kqueue ok" --expect "init: inet sockets ok" --expect "init: pfkey ok" --expect "init: tcp ok" --expect "init: processes ok" --expect "init: pledge ok" --expect "init: time ok" --expect "init: uptime monotonic ok" --expect "init: unveil ok" --expect "init: sendsyslog ok" --expect "pinsyscalls addr" \
-        --expect "selftest: pmap reuse ok" --expect "selftest: ping 10.0.2.2: echo reply received" \
-        --expect "init: tty ok" \
-        --expect "init exited with status 0 (signal 0)"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "-d" \
+smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --expect-root {{mp_amd64}} {{plain_amd64}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --boot-flags -d \
         --send-after "ddb{0}> " --send '\n' --send-after "ddb{0}> " --send 'help\n' \
         --send-after "ddb{0}> " --send 'machine\n' --send-after "ddb{0}> " --send 'set $lines = 0\n' \
         --send-after "ddb{0}> " --send 'show registers\n' --send-after "ddb{0}> " --send 'trace\n' \
         --send-after "ddb{0}> " --send 'continue\n' \
-        --expect "Stopped at" --expect "hangman" --expect " at 0x" --expect "sysregs" --expect "rflags" \
+        --expect "Stopped at" --expect "hangman" --expect " at 0x" --expect "sysregs" --expect "rflags  " \
+        --expect "end trace frame: 0x0, count: -" --expect-fn init_x86_64 --reject "Faulted in DDB" \
         --expect "selftest: malloc/pool stress ok"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "selftest=trap" --status 35 \
-        --expect "fatal page fault in supervisor mode" --expect "trap type 6 code" \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest trap --status 35 \
+        --expect "fatal page fault in supervisor mode" --expect "trap type 6 code" --expect-fn trap_bad_access \
         --expect "panic: trap type 6, code=" --expect "Starting stack trace..." \
         --expect "End of stack trace." --expect "The operating system has halted."
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "selftest=uart" \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest uart \
         --send-after "selftest: uart rx interrupt armed" --send 'hello\n' \
         --expect "selftest: uart rx interrupt armed" --expect "selftest: uart echo: hello"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "selftest=clock" \
-        --expect "selftest: clock ok"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "selftest=kthread" \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest clock \
+        --expect "selftest: clock ok:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest kthread \
         --expect "selftest: kthread ping-pong ok"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "selftest=taskq" \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest taskq \
         --expect "selftest: taskq ok"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --cmdline "selftest=vio" \
-        --expect "selftest: vio up ok" --expect "selftest: vio rx ok"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest vio \
+        --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image init --expect-root \
         --expect "bsd: booted on arm64" --expect "The Regents of the University of California" \
         --expect "EmiBSD 8.0 (GENERIC) #" --expect "Arica" \
@@ -674,6 +467,9 @@ smoke-boot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") buil
 # nothing).
 # Mark a has no recipe: a secondary CPU has no vectors at all there, so it runs astray in the
 # firmware's flash while the boot goes on without it as in ap1, and slows it to about a minute.
+# amd64 has no such channel for its marks, so it has only the two whose end the console tells: ap1, a CPU
+# that never answers, given up, and ap2, one that stops after the go, which the kernel says after a second
+# and does not wait for any longer. Both boots go on to init's end without it.
 smoke-bootdie-z1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die 1 --until-seen --expect-marks 1 \
         --expect "booting sd0a:/bsd:" --expect "Synchronous Exception at 0x"
@@ -705,14 +501,183 @@ smoke-bootdie-ap0: (build-amd64 "--features qemu") (build-arm64 "--features qemu
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die c --status 37 --expect-marks 12345678abc \
         --expect "booting sd0a:/bsd:"
 
-smoke-bootdie-ap1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+smoke-bootdie-ap1: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --boot-die d \
+        --expect "cpu1: failed to become ready" --expect "selftest: 1 cpus running" --expect "init: traps ok" \
+        --expect "init exited with status 0 (signal 0)"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die d --expect-marks {{ap1_marks}} \
         --expect " failed to identify" --expect "init: processes ok" \
         --expect "init exited with status 0 (signal 0)"
 
-smoke-bootdie-ap2: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+smoke-bootdie-ap2: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --boot-die e \
+        --expect "cpu failed to start" --expect "init exited with status 0 (signal 0)"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root init --boot-die e --until-seen --expect-marks {{ap2_marks}} \
         --expect "cpu1: not running"
+
+# amd64's traps, each on the stack it has, and what ddb does with a machine that they stopped (N10.5.1).
+#
+# `boot -d`: a breakpoint's instruction in the kernel's text written over and put back, which the second
+# line shows it read back; one step; and a write to an address that is not mapped, which ddb survives.
+# The machine goes on from there as from a plain boot, the other processors and all, to init's end.
+# While init spins with every register at a known value, the monitor stops the machine in that loop and
+# sends an NMI: the debugger shows the program's registers and its stack (a trace needs a frame pointer,
+# which init's `%rbp` is not: it is changed for the trace and put back, 200 in hexadecimal over the value
+# that `%rsi` has in the same round) and goes on. That is on one CPU; on `{{smp}}` every one takes the NMI
+# at once, one runs the debugger, which goes from CPU to CPU, lets one run and stops it again (cpu1: com0
+# interrupts cpu0, which, let run, would take what is typed at the debugger).
+#
+# The processor refuses the first `iretq` to init in the kernel, which init must not notice
+# (`selftest=iretq`). sigreturn(2) leaves the way out to an address that no program has to the end of a
+# system call, which must never give it to `sysretq` (`selftest=sysret`). An NMI, a fault that ddb survives
+# on its stack, the way back, and a double fault from a push into a guard page (`selftest=special`).
+#
+# The other processors must forget a page of the kernel and a program's (`selftest=tlb`), on QEMU's plain
+# processor and on the one with all it has (`EMIBSD_CPU=max`); and round after round while ddb stops and
+# starts them all eight times (`selftest=storm`, which says how many sessions it has seen, each only after
+# every processor has worked again; in which step of a round one falls is chance). Part of `smoke`; nothing
+# for arm64.
+storm_session := "--send-after 'selftest: storm: <had> of 8' --send '{nmi}' --send-after '}> ' --send 'set $tabstops = <now>\\n' " + \
+    "--send-after '}> ' --send 'continue\\n' "
+storm_amd64 := replace(replace(storm_session, '<had>', '0'), '<now>', '1') + \
+    replace(replace(storm_session, '<had>', '1'), '<now>', '2') + \
+    replace(replace(storm_session, '<had>', '2'), '<now>', '3') + \
+    replace(replace(storm_session, '<had>', '3'), '<now>', '4') + \
+    replace(replace(storm_session, '<had>', '4'), '<now>', '5') + \
+    replace(replace(storm_session, '<had>', '5'), '<now>', '6') + \
+    replace(replace(storm_session, '<had>', '6'), '<now>', '7') + \
+    replace(replace(storm_session, '<had>', '7'), '<now>', '8')
+smoke-traps: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --expect-root --boot-flags -d {{mp_amd64}} {{plain_amd64}} \
+        --send-after "ddb{0}> " --send 'w/b $rip-1 90\n' --send-after "ddb{0}> " --send 'w/b $rip-1 0cc\n' \
+        --send-after "ddb{0}> " --send 'step\n' --send-after "ddb{0}> " --send 'w/q 0x1000 1\n' \
+        --send-after "ddb{0}> " --send 'continue\n' \
+        --expect "    cc        =             90" --expect "    90        =             cc" \
+        --expect "kernel: page fault trap, code=0" --expect "Faulted in DDB; continuing..."
+    {{xtask}} smoke {{reject}} --smp 1 --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init \
+        --monitor-after "init: a second of interrupts" --monitor "nmi when CPL=3 RBP=a5c3" \
+        --send-after "ddb{0}> " --send 'show registers\n' --send-after "ddb{0}> " --send 'set $rbp = $rsp\n' \
+        --send-after "ddb{0}> " --send 'trace\n' --send-after "ddb{0}> " --send 'set $rbp = $rsi+200\n' \
+        --send-after "ddb{0}> " --send 'continue\n' \
+        --expect "NMI ... going to debugger" --expect "Stopped at      0x4" --expect "cs                              0x23" \
+        --expect "ss                              0x1b" --expect "Bad user frame pointer: 0x" --expect "init: registers ok" --expect "init: x87 pointers clear" --expect "init: traps ok"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init \
+        --monitor-after "init: a second of interrupts" --monitor nmi --send-after "ddb{" --send 'machine ddbcpu {{ddbmp_via1}}\n' \
+        --send-after "{{ddbmp_via1_prompt}}" --send 'machine ddbcpu 1\n' --send-after "ddb{1}> " --send 'machine cpuinfo\n' \
+        --send-after "ddb{1}> " --send 'machine ddbcpu 0\n' \
+        --send-after "ddb{0}> " --send 'machine startcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
+        --send-after "ddb{0}> " --send 'machine stopcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
+        --send-after "ddb{0}> " --send 'continue\n' \
+        --expect "NMI ... going to debugger" --expect "    0: stopped" --expect "*   1: ddb" --expect "*   0: ddb" \
+        --expect "    1: running" --expect "    1: stopped" --expect "init: registers ok" --expect "init: traps ok" \
+        --expect "init exited with status 0 (signal 0)"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest iretq \
+        --expect "selftest: a way out refused in the kernel is the program's trap 4 at 0x" --expect "init: registers ok" --expect "init: traps ok"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest sysret --reject "was sysretq" \
+        --expect "selftest: the way out to 0x7fffffffffff was iretq" --expect "selftest: the way out to 0x800000000000 was iretq" \
+        --expect "selftest: the way out to 0xffff7fffffffffff was iretq" --expect "selftest: the way out to 0xffffffff81000000 was iretq" \
+        --expect "init: broken signal frames ok"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest special --status 35 \
+        --send-after "ddb{0}> " --send 'w/q 0x1000 1\n' --send-after "ddb{0}> " --send 'continue\n' \
+        --expect "NMI ... going to debugger" --expect "Faulted in DDB; continuing..." --expect "selftest: nmi and back ok" \
+        --expect "fatal double fault in supervisor mode" --expect "panic: trap type 13, code=0"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest tlb \
+        --expect "selftest: tlb ok: {{aps}} cpus told"
+    EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest tlb \
+        --expect "selftest: tlb ok: {{aps}} cpus told"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest storm \
+        {{storm_amd64}} --expect "selftest: {{ncpu}} cpus running" \
+        --expect "selftest: storm ok: 8 sessions of ddb in " --expect " rounds, {{aps}} cpus told in each"
+
+# amd64's floating point registers (N10.5.1): two threads whose registers stay their own, on a processor
+# without XSAVE and on one with it (`selftest=fpu`), with the debugger's trace of the one that does not run,
+# down to the function it began in (`trampoline_run`, or `trampoline` when the compiler makes the one's
+# call a jump); and a plain boot on the one with XSAVE, whose signal frames have the extended state too.
+# Part of `smoke`; nothing for arm64.
+smoke-fpu: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
+        --expect "selftest: trace of a thread that does not run:" --expect-fn 'trampoline_run|trampoline' --expect "end trace frame: 0x0, count: " \
+        --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, fxsave of 512 bytes, x87 pointers reset before each load"
+    EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest fpu \
+        --expect "selftest: fpu ok: 2 threads, 400 times away and back to their own registers, xsaveopt of 576 bytes"
+    EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --expect-root {{mp_amd64}} {{plain_amd64}} \
+        --expect "init: extended state's header ok"
+
+# amd64's interrupts and the devices that make them (N10.5.1). One that waited for the level and ran
+# when it fell, and one that came in on top of another's handler (`selftest=intr`), on QEMU's plain
+# processor and on the one with all it has (`EMIBSD_CPU=max`); a device's by its pin, by MSI and by
+# MSI-X (`selftest=pci`, with an e1000e for it), on the root bus and behind a root port, with virtio
+# disks behind another and behind a PCI bridge. With the image on a virtio disk, sd0 (`--boot-on
+# virtio`), its first blocks have the checksum of the image's, and are written, read back and put back
+# (`selftest=disk`), and the AHCI controller has QEMU's own DVD drive, cd0, with no disc in it, which
+# nothing may read; the same with devices that have no MSI-X, so that they interrupt by their pin
+# (`--virtio-pin`). A line typed at com0 and one longer than its FIFO, through `/dev/cons` and by its
+# interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4), where a
+# machine without ACPI has it (the root is a ramdisk's: the port is what this boot is for). Part of
+# `smoke`; nothing for arm64.
+smoke-intr: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64 build-bsdrd-amd64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
+        --expect "selftest: intr ok: one waited for the level, a higher one came in"
+    EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
+        --expect "selftest: intr ok: one waited for the level, a higher one came in"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci --nic e1000e \
+        --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
+        --expect "selftest: pci msix ok: one interrupt by msix"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci \
+        --nic e1000e --nic-bridge --pci-bridges --reject "not configured by system firmware" \
+        --expect "ppb0 at pci0 dev 2 function 0 vendor 0x1b36 product 0x000c rev 0x00: apic 0 int 22" \
+        --expect "product 0x10d3 (class network subclass ethernet, rev 0x00) at pci1 dev 0 function 0 not configured" \
+        --expect "virtio1 at pci2 dev 0 function 0 vendor 0x1af4 product 0x1042 rev 0x01" --expect "virtio1: msix per-VQ" \
+        --expect "virtio2 at pci3 dev 1 function 0 vendor 0x1af4 product 0x1001 rev 0x00" --expect "virtio2: msix per-VQ" \
+        --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
+        --expect "selftest: pci msix ok: one interrupt by msix"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root {{disk_amd64}} --boot-on virtio --selftest disk \
+        --expect "virtio0: msix per-VQ" --expect "virtio1: msix per-VQ" --expect "root on sd0a " \
+        --expect "cd0 at scsibus2 targ 2 lun 0: <QEMU, QEMU DVD-ROM, 2.5+> removable" --reject "Check Condition" \
+        --expect "selftest: ping 10.0.2.2: echo reply received"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root {{disk_amd64}} --boot-on virtio --virtio-pin --selftest disk \
+        --expect "virtio0: apic 0 int " --expect "virtio1: apic 0 int " --reject "msix per-VQ" --expect "root on sd0a " \
+        --expect "selftest: ping 10.0.2.2: echo reply received"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest com \
+        --send-after "selftest: com: type a line" --send 'hello over com0, by its interrupt\n' \
+        --expect "selftest: com: this line has more characters than the UART takes at once: hello over com0, by its interrupt" \
+        --expect "selftest: com ok:"
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/bsdrd/{{amd64}}/debug/bsd --root init-rd --boot-flags -c \
+        --send-after 'UKC> ' --send 'disable acpi\n' --send-after 'UKC> ' --send 'quit\n' \
+        --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \
+        --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
+        --expect "root on rd0a swap on rd0b dump on rd0b" --expect "init: hello from user mode"
+
+# amd64's crash dumps (N10.5.1), of the panic that init's end is where nobody ends QEMU before it
+# (`--dump`), each read back from the image's swap partition: on the virtio disk while the other processor
+# hangs (`selftest=silent`); on the AHCI one while another thread keeps the lock of acpi(4)'s interpreter
+# (`selftest=acpilock`): the way down waits a second or two at most for the one, and one for the other; and
+# of 4 GB, some of it above the 4 GB that a disk reaches, which goes through the kernel's own memory below.
+# The same hang from ddb, by its `boot crash`, with no panic. Part of `smoke`; nothing for arm64.
+smoke-dump: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root --status 0 --dump {{dump_amd64}} --boot-on virtio --memory 256M --selftest silent \
+        --expect "root on sd0a " --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" \
+        --expect "dumping to dev 4,1 offset "
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root --status 0 --dump {{dump_amd64}} --memory 256M --selftest acpilock \
+        --expect "selftest: acpi's lock is kept" --expect "root on sd1a " --expect "dumping to dev 4,65 offset "
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root --status 0 --dump {{dump_amd64}} --boot-on virtio --memory 4G --timeout 600 \
+        --expect "root on sd0a " --expect "dumping to dev 4,1 offset "
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root \
+        --selftest silent --status 0 --send-after "ddb{0}> " --send 'boot crash\n' --reject "init: FAILED" \
+        --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" --expect "rebooting..."
+
+# amd64's cpu_reset, from ddb (N10.5.1): the keyboard controller resets the machine, and the next boot's
+# message buffer still has this one's lines (`dmesg` in its ddb; with memory above 4 GB, since the firmware
+# writes over the end of what is below it at every start); and, on a machine without that controller
+# (`--no-i8042`), the fault that the processor cannot deliver does. smoke-power resets by reboot(8). Part of
+# `smoke`; nothing for arm64.
+smoke-reset: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
+    {{xtask}} smoke {{reject}} {{smp}} --memory 4G --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --boot-flags -d --reboot --until-seen \
+        --send-after "ddb{0}> " --send 'boot reboot\n' --send-after "ddb{0}> " --send 'set $lines = 0\n' \
+        --send-after "ddb{0}> " --send 'dmesg\n' \
+        --send-after "rebooting..." --send '\n' --send-after "ddb{0}> " --send 'show registers\n' --expect "rflags  "
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --boot-flags -d --no-i8042 --status 0 \
+        --send-after "ddb{0}> " --send 'boot reboot\n' --expect "rebooting..."
 
 # M8: OpenBSD's init(8) and ksh(1) from the ffs ramdisk, driven over the serial console. Needs
 # `just userland` (the ramdisk image); stops once every expected line was seen.
@@ -3820,7 +3785,7 @@ smoke-clock: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         { echo "smoke-clock: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen \
         --expect "acpitimer0 at acpi0: 3579545 Hz, 24 bits" --expect "acpihpet0 at acpi0: 100000000 Hz" \
-        --expect "tsc: calibrat" {{clock_steps}}
+        --expect-any "tsc: calibrated against |tsc: calibration against " {{clock_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen \
         {{clock_steps}}
 
@@ -3957,26 +3922,22 @@ ntfs_steps := disk_login + " " + \
 # path: the configuration, control and queue-pair interrupts on their own MSI-X vectors,
 # which the driver establishes itself (`virtio0: msix`, not virtio_pci's `msix per-VQ`),
 # and the frame still comes back through the queue's interrupt. Part of `smoke`.
-smoke-mp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none \
-        --expect "bsd: 4 processors" --expect "acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat" \
-        --expect "cpu0 at mainbus0: apid 0 (boot processor)" \
-        --expect "ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins" \
+smoke-mp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image init --expect-root {{plain_amd64}} \
+        --expect "bsd: 4 processors" \
         --expect "cpu3 at mainbus0: apid 3 (application processor)" \
         --expect "x86_ipi_selftest: X86_IPI_NOP taken by 3 cpus, tlb shootdowns acknowledged" \
         --expect "tsc: cpu0/cpu1: sync test" --expect "tsc: cpu0/cpu2: sync test" \
         --expect "tsc: cpu0/cpu3: sync test" \
-        --expect "selftest: 4 cpus running" --expect "init: processes ok" \
-        --expect "selftest: clockintr on 4 cpus ok, uptime monotonic on each" \
-        --expect "init: time ok" --expect "init: uptime monotonic ok" \
-        --expect "init exited with status 0 (signal 0)"
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none \
-        --cmdline "selftest=kthread" --expect "selftest: kthread ping-pong ok" --expect ", across cpu"
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none \
-        --cmdline "selftest=mpstress" --expect "selftest: mpstress pool ok (4 cpus" \
+        --expect "selftest: 4 cpus running" \
+        --expect "selftest: clockintr on 4 cpus ok, uptime monotonic on each"
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest kthread \
+        --expect "selftest: 4 cpus running" --expect "selftest: kthread ping-pong ok" --expect ", across cpu"
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest mpstress \
+        --expect "selftest: mpstress pool ok (4 cpus" \
         --expect "selftest: mpstress pmemrange ok (4 cpus" --expect "selftest: mpstress uvm ok (4 cpus"
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none \
-        --vio-mq --cmdline "selftest=vio" --reject "virtio0: msix per-VQ" \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init \
+        --vio-mq --selftest vio --reject "virtio0: msix per-VQ" \
         --expect "vio0 at virtio0: 1 queue, address 52:54:00:12:34:56" --expect "virtio0: msix" \
         --expect "selftest: vio up ok" --expect "selftest: vio rx ok"
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image init \
@@ -4086,19 +4047,14 @@ ddbmp_others := if ncpu == "4" { "--expect '    2: stopped' --expect '    3: sto
 # M11e: the one single-processor boot `smoke` keeps (the user's decision of 2026-10-03), per
 # arch, to catch a dependency on a second processor: since decision 40 (2026-10-17) it boots
 # the one kernel built, the MULTIPROCESSOR `bsd` every smoke boots, on one processor
-# (`--smp 1`), without a ramdisk, and the init stand-in passes. Until then it booted a kernel
+# (`--smp 1`), and the init stand-in passes. Until then it booted a kernel
 # built without the feature (`bsd.up`, made by a `build-up` recipe), which is no longer
 # maintained. Since M13 amd64's processor comes from the MADT as the boot processor (`apid 0
 # (boot processor)`, as OpenBSD's `bsd.sp` prints it), no longer as the `(uniprocessor)`
 # mainbus attached without tables. Part of `smoke`.
-smoke-up: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
-    {{xtask}} smoke {{reject}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --smp 1 --ramdisk none \
-        --expect "bsd: booted on amd64" --expect "acpimadt0 at acpi0 addr 0xfee00000: PC-AT compat" \
-        --expect "cpu0 at mainbus0: apid 0 (boot processor)" \
-        --expect "ioapic0 at mainbus0: apid 0 pa 0xfec00000, version 20, 24 pins" \
-        --expect "selftest: malloc/pool stress ok" --expect "init: processes ok" \
-        --expect "init: tcp ok" --expect "init: uptime monotonic ok" \
-        --expect "init exited with status 0 (signal 0)"
+smoke-up: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
+    {{xtask}} smoke {{reject}} --arch amd64 --image init --expect-root --smp 1 {{plain_amd64}} \
+        --expect "selftest: 1 cpus running" --expect "selftest: clockintr on 1 cpus ok, uptime monotonic on each"
     {{xtask}} smoke {{reject}} --arch arm64 --image init --smp 1 \
         --expect "bsd: booted on arm64" --expect "cpu0 at mainbus0 mpidr 0: ARM Cortex-A72" \
         --expect "selftest: malloc/pool stress ok" --expect "init: processes ok" \

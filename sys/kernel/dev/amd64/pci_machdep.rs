@@ -1025,7 +1025,7 @@ fn pcimem_ex(map: impl Iterator<Item = BiosMemmap>) -> Option<ExtentHandle> {
 mod tests {
     // Where a register is, the windows that a table may name, the choice of a pin's line, the
     // messages, and the extents of a machine whose memory is known. What the ports and the window
-    // hold is `just smoke-amd64-bringup`'s.
+    // hold is `just smoke-intr`'s.
 
     use super::*;
     use crate::base::extent::{EXTENT_TEST_LOCK, Extent};
