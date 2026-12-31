@@ -560,11 +560,6 @@ fn run(args: &[String]) -> Result<()> {
                 optional_flag(rest, "--out"),
             )
         }
-        // Retired; amd64's smoke-efiboot still names it until N10.5 converts it.
-        ["efiboot-disk", ..] => Err("efiboot-disk: retired; `efiboot-image --root bare|tree \
-             (--shared | --out FILE)` makes the efiboot images, and N10.5 converts \
-             amd64's smoke-efiboot to them"
-            .into()),
         // The one efiboot image builder (efiboot.rs).
         ["efiboot-image", rest @ ..] => efiboot::image_command(&root, rest),
         ["nvme-root", rest @ ..] => {

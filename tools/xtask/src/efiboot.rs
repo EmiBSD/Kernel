@@ -62,8 +62,7 @@
 //!   memory (`selftest=dump`), and once the boot has passed the crash dump that it left there is read
 //!   back (`dumpcheck.rs`).
 //! - The installer's media (`install.rs`) are [`image`]s of [`Root::Bare`] with `bsd.rd` at
-//!   `/bsd`. `cargo xtask efiboot-disk` is retired: amd64's `smoke-efiboot` still names it, and
-//!   N10.5 converts that recipe.
+//!   `/bsd`.
 //! - [`replace_loader`] puts an efiboot of ours on an installed OpenBSD's own disk, for
 //!   `diff-openbsd --loader FILE probe`: our loader boots OpenBSD's kernel.
 
@@ -603,7 +602,12 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     makefs(&tool, &staging, &owners, size, &work.join("a.ffs"))
 }
 
-/// The FAT system partition holding `EFI/BOOT/<efi_name>`.
+/// The bytes at the end of a disk that no file takes, where a smoke writes raw while a file system of
+/// the disk is mounted (the justfile's `raw_end`): on an image without a swap the end of the EFI
+/// system partition, on `hwopts::nvme_root`'s disk what follows the file system.
+pub(crate) const RAW_END: usize = 512 * 1024;
+
+/// The FAT system partition holding `EFI/BOOT/<efi_name>`, its last [`RAW_END`] bytes free.
 fn make_esp(arch: Arch, efi: &[u8]) -> Result<Vec<u8>> {
     let mut part = Cursor::new(vec![0u8; (ESP_SECTORS * SECTOR) as usize]);
     fatfs::format_volume(
@@ -618,7 +622,17 @@ fn make_esp(arch: Arch, efi: &[u8]) -> Result<Vec<u8>> {
         }
         fs.unmount()?;
     }
-    Ok(part.into_inner())
+    let part = part.into_inner();
+    if part[part.len() - RAW_END..].iter().any(|&b| b != 0) {
+        return Err(format!(
+            "{} ({} bytes) reaches the last {RAW_END} bytes of the EFI system partition, \
+             where the smokes write raw: raise ESP_SECTORS",
+            efi_name(arch),
+            efi.len()
+        )
+        .into());
+    }
+    Ok(part)
 }
 
 /// A part of a disk image as a file of its own: the bytes from `start`, `len` of them.
@@ -1054,10 +1068,11 @@ fn boot_line(flags: Option<&str>) -> Result<String> {
 }
 
 /// `--boot-on nvme|virtio`: the disk the image is on ([`boot::BootMedium`]); without it, a virtio
-/// disk on arm64 and an AHCI one on amd64, where `virtio` makes it the kernel's `sd0`. EDK2 AArch64 has no AHCI driver, so no image boots from AHCI: smoke-ahci
-/// boots the virtio image (`--image tree`) and its AHCI disk is a data disk, since the
-/// kernel's `boot -a` has no `root device:` prompt to name an AHCI root at (setroot's
-/// RB_ASKNAME dialogue is unported, LZ's gap, sys/kernel/dev/disk.rs).
+/// disk on arm64 and an AHCI one on amd64, where `virtio` makes it the kernel's `sd0`. EDK2 AArch64
+/// has no AHCI driver, so no image of arm64's boots from AHCI: its smoke-ahci boots the virtio
+/// image (`--image tree`) and its AHCI disk is a data disk, since the kernel's `boot -a` has no
+/// `root device:` prompt to name an AHCI root at (setroot's RB_ASKNAME dialogue is unported, LZ's
+/// gap, sys/kernel/dev/disk.rs).
 fn boot_medium(arch: Arch, args: &[&str]) -> Result<boot::BootMedium> {
     match optional_flag(args, "--boot-on") {
         None => Ok(boot::BootMedium::Disk),
@@ -1183,6 +1198,9 @@ pub(crate) struct BootTypist {
     echoed: bool,
     /// The character of the line that waits for its answer.
     typing: Option<Typing>,
+    /// Where in the transcript the answer to the last line typed by its echo begins, until
+    /// [`BootTypist::typed`] takes it.
+    typed: Option<usize>,
 }
 
 /// A character typed, and not yet answered.
@@ -1203,7 +1221,40 @@ impl BootTypist {
             from: 0,
             echoed: arch == Arch::Amd64,
             typing: None,
+            typed: None,
         }
+    }
+
+    /// The typist of `line`, a recipe's `--send` after the trigger `after`, when that line has to be
+    /// typed by its echo: at amd64's `boot> `. The prompt is the first one past `from`.
+    pub(crate) fn of_send(arch: Arch, after: &str, line: &str, from: usize) -> Option<BootTypist> {
+        (arch == Arch::Amd64 && after == BOOT_PROMPT).then(|| BootTypist {
+            from,
+            ..BootTypist::new(arch, line)
+        })
+    }
+
+    /// Refuses `sends` that ask, at amd64's `boot> `, for something that is not a character: there a
+    /// send is typed one by one ([`BootTypist::of_send`]), and would spell the placeholder.
+    pub(crate) fn check_sends(arch: Arch, sends: &[(&str, &str)]) -> Result<()> {
+        for &(after, text) in sends {
+            if let Some(what) = crate::hwopts::placeholder(text)
+                && BootTypist::of_send(arch, after, text, 0).is_some()
+            {
+                return Err(format!(
+                    "--send {text:?}: no {what} at amd64's {BOOT_PROMPT:?}, where a send is typed \
+                     by its echo"
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a line has been typed by its echo and answered since the last call: where in the
+    /// transcript the answer begins.
+    pub(crate) fn typed(&mut self) -> Option<usize> {
+        self.typed.take()
     }
 
     /// The line it types.
@@ -1246,6 +1297,7 @@ impl BootTypist {
         };
         if answered && t.at + 1 == self.line.len() {
             self.typing = None;
+            self.typed = Some(t.from);
             None
         } else if answered {
             self.type_character(t.at + 1, transcript.len(), now)
@@ -1342,6 +1394,19 @@ mod tests {
         assert_eq!(with.len(), disk.len());
         let swap = crate::dumpcheck::swap_of(&with[label..label + 512]);
         assert_eq!(swap, Some((ALIGN + ESP_SECTORS, 4096)));
+    }
+
+    #[test]
+    fn the_end_of_the_system_partition_stays_free() {
+        let whole = (ESP_SECTORS * SECTOR) as usize;
+        for arch in [Arch::Arm64, Arch::Amd64] {
+            // One that fills half of it leaves the end alone; one whose last byte is there does not.
+            let esp = make_esp(arch, &vec![0xa5; whole / 2]).unwrap();
+            assert_eq!(esp.len(), whole);
+            assert!(esp[whole - RAW_END..].iter().all(|&b| b == 0));
+            let e = make_esp(arch, &vec![0xa5; whole - RAW_END]).unwrap_err();
+            assert!(e.to_string().contains("raise ESP_SECTORS"), "{e}");
+        }
     }
 
     #[test]
@@ -1522,6 +1587,58 @@ mod tests {
         // The next prompt, a reboot's.
         serial.extend_from_slice(b"boot> ");
         assert_eq!(t.poll(&serial, start + late * 9).as_deref(), Some("b"));
+    }
+
+    /// A recipe's lines at amd64's prompt: each at the prompt after the answer to the one before.
+    #[test]
+    fn a_send_at_amd64_s_prompt_is_typed_by_its_echo() {
+        let of = BootTypist::of_send;
+        assert!(of(Arch::Arm64, "boot> ", "ls /\n", 0).is_none());
+        assert!(of(Arch::Amd64, "login:", "root\n", 0).is_none());
+        let now = Instant::now();
+        // A loader that echoes what it is sent and answers an Enter with a line and a prompt.
+        let mut serial = b">> EmiBSD/amd64 BOOTX64\r\nboot> ".to_vec();
+        let mut from = 0;
+        for (line, answer) in [("ls /\n", "bsd"), ("boot\n", "booting")] {
+            let mut t = of(Arch::Amd64, "boot> ", line, from).unwrap();
+            let mut sent = String::new();
+            from = loop {
+                if let Some(c) = t.poll(&serial, now) {
+                    assert_eq!(c.len(), 1);
+                    sent.push_str(&c);
+                    match c.as_str() {
+                        "\n" => serial.extend(format!("\r\n{answer}\r\nboot> ").bytes()),
+                        c => serial.extend(c.bytes()),
+                    }
+                }
+                if let Some(at) = t.typed() {
+                    break at;
+                }
+                assert!(sent.len() <= line.len());
+            };
+            assert_eq!(sent, line);
+            assert!(t.typed().is_none());
+            // The next trigger is looked for in the answer, whole.
+            assert_eq!(
+                serial[from..],
+                *format!("\r\n{answer}\r\nboot> ").as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn a_send_at_amd64_s_prompt_has_no_placeholder() {
+        let check =
+            |arch, after, text| BootTypist::check_sends(arch, &[("# ", "ls\n"), (after, text)]);
+        for text in ["{break}", "{nmi}", "echo {host-ms}\n"] {
+            let e = check(Arch::Amd64, "boot> ", text).unwrap_err().to_string();
+            let what = text.trim_start_matches("echo ").trim_end();
+            assert!(e.contains(&format!("no {what} at amd64's")), "{e}");
+            // Elsewhere, and at arm64's prompt, they are sent as ever.
+            check(Arch::Amd64, "# ", text).unwrap();
+            check(Arch::Arm64, "boot> ", text).unwrap();
+        }
+        check(Arch::Amd64, "boot> ", "boot -s\n").unwrap();
     }
 
     #[test]

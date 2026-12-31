@@ -2057,9 +2057,8 @@ The arm64 kernel ELF boots from arm64's efiboot (and, until decision 57, from Li
   virtio-blk disk (`sd0`) and the boot image (`sd1`, port 0). `virt` has no AHCI controller
   of its own, so on arm64 (M13) it adds an `ich9-ahci` as the first device on the PCI bus
   (`pci0 dev 1`) with FILE on port 0 (`ahci0.0`): `sd2` there too, after the two virtio-mmio
-  disks. `smoke-ahci` boots from it, on both archs, a
-  disk `nvme-root --root-dev sd2a` writes (its fstab names the unit: diskmap(4) is not
-  ported, so fstab cannot name the DUID).
+  disks. `smoke-ahci` mounts it on both archs as a data disk, which `nvme-root` writes; on amd64
+  the boot image is on that controller too, so there the root is on AHCI.
   `--lsi FILE` (`qemu`, `smoke`; amd64 only:
   arm64's GENERIC has no siop) adds QEMU's `lsi53c895a` after that, with a `scsi-hd` at
   target 0 on FILE (in the run directory, made afresh, zeroed, 64 MiB, each run) and, with

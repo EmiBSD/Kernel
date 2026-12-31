@@ -2213,12 +2213,12 @@ vlan_expect := "--a-expect 'bytes from 192.168.78.2: icmp_seq=' --a-expect 'byte
 # the file system clean (by its clean flag, then forced with -f) and the file must read back.
 # fdisk's MBR template (`-f`) is the blank disk's own first sector: amd64's fdisk otherwise
 # reads boot(8)'s /usr/mdec/mbr, which comes with M14. Part of `smoke`.
-smoke-disk: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-disk: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-disk: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
-        --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio1'
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
+        --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio1' {{disk_scsi_amd64}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         {{disk_check}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio29' {{disk_scsi_arm64}}
@@ -2244,20 +2244,26 @@ disk_check := disk_login + " " + \
     "--expect '** File system is clean; not checking' --expect 'fsck-rc=0' " + \
     "--expect '** Phase 5 - Check Cyl groups' --expect 'fsck-f-rc=0' --expect 'm10a-persistent-42' " + \
     "--reject 'UNEXPECTED' --reject 'FILE SYSTEM WAS MODIFIED'"
-# N7.4.0 (U105), arm64's first boot only (amd64's is written when N10 boots it): before the
-# scsi midlayer and sd(4) move into the kernel (N7.4), the boot's whole scsibus and sd attach
-# lines are pinned as today's main prints them (sd1's size line is not: it follows the tree
-# image's size), and scsi(8) sends an INQUIRY to sd0 through SCIOCCOMMAND (scsi_ioctl's
-# passthrough, vioblk's emulated reply): scsi(8) prints vendor, product and revision each
+# N7.4.0 (U105), the first boot: the boot's whole scsibus and sd attach lines are pinned (sd1's
+# size line is not: it follows the tree image's size), and scsi(8) sends an INQUIRY to sd0
+# through SCIOCCOMMAND (scsi_ioctl's passthrough, vioblk's emulated reply): scsi(8) prints vendor, product and revision each
 # followed by one blank, so the line ends in two (the revision is empty), as OpenBSD 8.0's does
 # on the same QEMU (`diff-openbsd probe`). `scsibus2 at softraid0` is one below OpenBSD's:
 # vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures vscsi0 and its
-# scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
+# scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4). amd64's boot disk is on the
+# AHCI controller, after the virtio one, and its softraid0 is two below OpenBSD's: amd64's GENERIC
+# has mpath(4) too, which attaches first and moves every scsibus by one.
 disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
     "--expect 'scsibus1 at vioblk1: 1 targets' " + \
     "--expect 'sd1 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \
     "--expect 'scsibus2 at softraid0: 256 targets' " + \
-    "--send-after 'disk-written-42' --send 'scsi -f /dev/rsd0c -c \"12 0 0 0 64 0\" -i 0x64 \"s8 z8 z16 z4\"; echo scsi-rc-$?\\n' " + \
+    disk_inquiry
+disk_scsi_amd64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'scsibus1 at ahci0: 32 targets' " + \
+    "--expect 'sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
+    "--expect 'scsibus2 at softraid0: 256 targets' " + \
+    disk_inquiry
+disk_inquiry := "--send-after 'disk-written-42' --send 'scsi -f /dev/rsd0c -c \"12 0 0 0 64 0\" -i 0x64 \"s8 z8 z16 z4\"; echo scsi-rc-$?\\n' " + \
     "--expect 'VirtIO Block Device  ' --expect 'scsi-rc-0'"
 
 # M10b: the UFS options, on sd0a. Boot 1 (`--disk-fresh`) makes the file system as
@@ -2268,12 +2274,12 @@ disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
 # (`+-`). Boot 2 reuses the disk: quotas come back on with the usage kept, a directory of
 # 5,000 entries gets hashed (`vfs.ffs.dirhash_mem` > 0) and every name looks up, and
 # mount_mfs(8) mounts a memory file system on which a file reads back. Part of `smoke`.
-smoke-ufsopts: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ufsopts: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ufsopts: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --disk-fresh {{ufsopts_quota}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         {{ufsopts_dirhash_mfs}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --disk-fresh {{ufsopts_quota}}
@@ -2329,21 +2335,21 @@ ufsopts_dirhash_mfs := disk_login + " " + \
 # rebuild's copy is what is read. Last (N8.3) the RAID 1C volume is unlocked from sd2e, the one
 # chunk left of its two: degraded, and its file still reads. `v LEVEL` prints the sd unit
 # and status of the volume of that level (bioctl's volume line: name and number, status,
-# size, unit, level, then a rebuild's percentage or the cache mode). The volumes' sd units differ per arch
-# (arm64's boot disk is a vioblk too: sd4), so the scripts find them in `hw.disknames`. The
+# size, unit, level, then a rebuild's percentage or the cache mode). The boot disk is the one after
+# the set's (sd4, and sd3 in boot 3), so the scripts find the volumes in `hw.disknames`. The
 # command lines stay short (helper functions): arm64's console drops input past about 128
 # bytes (`pluart0: ... ibuf overflows`). The disks are a set of their own (`--disk-set
 # softraid`): RAID metadata left on the default disk would have softraid assemble volumes, with
 # threads of their own, in every later boot (the kthread self-test counts threads). Part of
 # `smoke`.
-smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-softraid: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --disks 4 --disk-set softraid --disk-fresh {{softraid_make}}
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --disks 4 --disk-set softraid {{softraid_check}}
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --disks 3 --disk-set softraid {{softraid_degraded}}
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image tree --expect-root --until-seen \
         --disks 4 --disk-set softraid --disk-fresh {{softraid_make}}
@@ -2352,9 +2358,9 @@ smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") 
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image tree --expect-root --until-seen \
         --disks 3 --disk-set softraid {{softraid_degraded}}
 
-# `smoke-softraid`'s three boots. `sr_pass` writes the passphrase file (the ramdisk root is
-# rebuilt every boot); `sr_cat` mounts every disk's `a` partition read-only and prints its
-# file (the RAID chunks and arm64's FAT boot disk do not mount, silently); `sr_v` defines
+# `smoke-softraid`'s three boots. `sr_pass` writes the passphrase file (the root is
+# a fresh copy at every boot); `sr_cat` mounts every disk's `a` partition read-only and prints its
+# file (the RAID chunks and the boot disk, which is the root, do not mount, silently); `sr_v` defines
 # `v LEVEL` (above) for boots 2 and 3. `sr_mk` defines
 # `mk name bioctl-args...`: create the volume, label it, newfs, write m10f.txt; `m6` is the
 # same through sr6create, for RAID 6 on the four `d` partitions. `f` zeroes the volume's first
@@ -2519,10 +2525,10 @@ esp6_expects := "--a-expect 'bytes from fd00:78::2: icmp_seq=' --b-expect 'bytes
 # and UDF with mount_udf(8), reading its known file back; then newfs_msdos(8) formats a vnd
 # over an empty file on the tmpfs and fsck_msdos(8) -n must pass it. `$((40+2))` keeps the
 # echoed command lines from matching. Part of `smoke`.
-smoke-fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-fs: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen {{fs_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen {{fs_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen {{fs_steps}}
 
 # `smoke-fs`'s session.
@@ -2546,11 +2552,11 @@ fs_steps := disk_login + " " + \
 # must mount /dev/cd0c (the block device: cdopen, cd_get_parms, the fabricated label, READ(10)
 # through cdstart and vioscsi_scsi_cmd) and read the known file back. `$((40+2))` keeps the
 # echoed command line from matching. Part of `smoke`.
-smoke-cd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-cd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-cd: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
-        --scsi-cd target/userland/amd64/ramdisk-root/root/images/cd.iso {{cd_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
+        --scsi-cd target/userland/amd64/ramdisk-root/root/images/cd.iso {{cd_steps}} {{cd_amd64}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --scsi-cd target/userland/arm64/ramdisk-root/root/images/cd.iso {{cd_steps}} {{cd_arm64}}
 
@@ -2560,16 +2566,14 @@ cd_steps := disk_login + " " + \
     "--expect 'vioscsi0 at virtio' --expect ' at vioscsi0: 255 targets' --expect 'cd0 at scsibus' " + \
     "--expect ' targ 0 lun 0: <QEMU, QEMU CD-ROM' " + \
     "--expect 'm10c-iso-42'"
-# N7.4.0 (U105), arm64 only (amd64's is written when N10 boots it): the boot's whole scsibus,
-# cd and sd attach lines pinned as today's main prints them before N7.4 moves the midlayer,
-# sd(4) and cd(4) into the kernel (sd1's size follows the tree image and is not pinned), and
-# cdio(1) `info` on cd0: GET CONFIGURATION through SCIOCCOMMAND (mmc.c's media check), then
+# N7.4.0 (U105): the boot's whole scsibus, cd and sd attach lines pinned (sd1's size follows the
+# tree image and is not), and cdio(1) `info` on cd0: GET CONFIGURATION through SCIOCCOMMAND (mmc.c's media check), then
 # CDIOREADTOCHEADER and CDIOREADTOCENTRYS. OpenBSD 8.0 on the same QEMU (`diff-openbsd probe
 # --scsi-cd`) prints the same cd0 line and the same table. `scsibus3 at softraid0` is one
 # below OpenBSD's: vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures
 # vscsi0 and its scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
-# N7.4c.0 (U129): vioscsi's own attach line, before vioscsi(4) and vioblk(4) move into the
-# kernel.
+# N7.4c.0 (U129): vioscsi's own attach line. On amd64 PCI attaches by device number: the virtio
+# disk (dev 3), the SCSI adapter (dev 4), then the AHCI controller with the boot disk (dev 31).
 cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
     "--expect 'scsibus0 at vioscsi0: 255 targets' " + \
     "--expect 'cd0 at scsibus0 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
@@ -2579,7 +2583,18 @@ cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
     "--expect 'scsibus2 at vioblk1: 1 targets' " + \
     "--expect 'sd1 at scsibus2 targ 0 lun 0: <VirtIO, Block Device, >' " + \
     "--expect 'scsibus3 at softraid0: 256 targets' " + \
-    "--send-after 'm10c-iso-42' --send 'cdio -f cd0 info; echo cdio-rc-$?\\n' " + \
+    cd_info
+cd_amd64 := "--expect 'vioscsi0 at virtio2: qsize 256' " + \
+    "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'sd0: 64MB, 512 bytes/sector, 131072 sectors' " + \
+    "--expect 'scsibus1 at vioscsi0: 255 targets' " + \
+    "--expect 'cd0 at scsibus1 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
+    "--expect 'scsibus2 at ahci0: 32 targets' " + \
+    "--expect 'sd1 at scsibus2 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
+    "--expect 'scsibus3 at softraid0: 256 targets' " + \
+    cd_info
+cd_info := "--send-after 'm10c-iso-42' --send 'cdio -f cd0 info; echo cdio-rc-$?\\n' " + \
     "--expect 'Starting track = 1, ending track = 1, TOC size = 18 bytes' " + \
     "--expect 'track     start  duration   block  length   type' " + \
     "--expect '    1   0:02.00   0:02.23       0     173   data' " + \
@@ -2602,10 +2617,10 @@ cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
 # and B mounts and reads /export from the new ones. The markers are built with `$((..))`, so that the typed commands do not
 # match them; the commands are short, since a long line can overflow arm64's pluart input
 # buffer under load. Part of `smoke`.
-smoke-nfs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-nfs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-nfs: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 400 \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree --timeout 400 \
         {{nfs_both}} {{nfs_a}} {{nfs_b}} {{nfs_expect}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 \
         {{nfs_both}} {{nfs_a}} {{nfs_b}} {{nfs_expect}}
@@ -2685,12 +2700,12 @@ nfs_expect := "--a-expect 'nfs-fat-6' --a-expect 'nfs-up-5' --a-expect 'nfs-udp-
 # this machine, `cargo xtask e2fsck` checks the same disk image with e2fsprogs (Homebrew's
 # keg-only formula, docs/SETUP.md): `e2fsck -fn` must exit 0 and debugfs must read both files
 # back (tools/xtask/src/e2fs.rs). Part of `smoke`.
-smoke-ext2fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ext2fs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ext2fs: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --disk-set ext2fs --disk-fresh {{ext2_make}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --disk-set ext2fs {{ext2_check}}
     {{xtask}} e2fsck --arch amd64 --disk-set ext2fs {{ext2_host}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
@@ -2727,37 +2742,44 @@ ext2_check := disk_login + " " + \
     "--reject 'UNEXPECTED' --reject 'FILE SYSTEM WAS MODIFIED' --reject '? no'"
 ext2_host := "--cat /m10d-ext2.txt=m10d-ext2-42 --cat /d/sub.txt=m10d-ext2-sub-42 --cat /d/f29=f29"
 
-# M13a: nvme(4). `cargo xtask nvme-root` writes a disk laid out as OpenBSD installs one (MBR
-# with the OpenBSD partition, a disklabel whose DUID is `nvme_duid`, the userland's ffs in
-# `a`, its fstab naming /dev/sd0a; tools/xtask/src/hwopts.rs), and the VM gets it as the
-# namespace of an NVMe controller on q35's PCI bus (`--nvme`, slot 3, before the virtio-blk
-# disk, so its namespace is sd0). The kernel boots WITHOUT the ramdisk module: boot(8)'s
-# BOOTARG_BOOTDUID is the `bootduid=` word of the command line, and setroot mounts the root
-# from the disk whose label has that DUID. Since M13's ACPI interrupt routing the
-# controller interrupts by MSI-X (`: msix`). The session logs in, `mount` shows sd0a on /, bioctl(8)
-# asks nvme0 (its bio(4) ioctls), and a file is written on the root and read back. arm64
-# (M13): the controller is the first device on `virt`'s PCI bus (pciecam, device tree; pci0
-# dev 1) and interrupts by MSI-X through the GICv2m frame (ampintcmsi); the virtio-mmio disks
-# attach before the PCI bus, so the persistent disk is sd0, the boot image sd1 and the
-# namespace sd2 (`nvme-root --root-dev sd2a`). Since the removal of Limine (2026-11-26) the
-# arm64 namespace IS the boot disk: a per-run efiboot image of the staged tree with
-# `nvme_duid` in its label (`--root tree --duid`, fstab root by that DUID), attached as the
-# namespace (`--boot-on nvme`), so efiboot loads /bsd from it and passes its DUID; with no
-# virtio boot disk the namespace is sd1 (scsibus1). Part of `smoke`.
+# M13a: nvme(4), with the root on it. The boot disk is a namespace of an NVMe controller on the PCI
+# bus (`--boot-on nvme`): a per-run efiboot image of the staged tree with `nvme_duid` in its label
+# (`--root tree --duid`, the fstab's root by that DUID), so efiboot loads /bsd from it and passes
+# its DUID, and setroot mounts the root from the disk whose label has it. The controller interrupts
+# by MSI-X (`: msix`). The session logs in, `mount` shows the root, bioctl(8) asks nvme0 (its bio(4)
+# ioctls), a file is written on the root and read back, raw I/O at the disk's free end (`raw_end`)
+# reads back what it wrote and `vmstat -i` counts nvme0's interrupts. amd64: q35's slot 3, after the
+# NIC and before the virtio-blk disk, so the namespace is sd0. arm64: the controller is the first
+# device on `virt`'s PCI bus (pciecam, device tree; pci0 dev 1) and interrupts through the GICv2m
+# frame (ampintcmsi); the virtio-mmio disks attach before the PCI bus, so the persistent disk is sd0
+# and the namespace sd1 (scsibus1). Part of `smoke`.
 nvme_duid := "4e564d45524f4f54"
 
-smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-arm64
+# Raw I/O on `<disk>`, which has a mounted file system: 512 KB written and 4 MB read, then one sector
+# that names `<mark>` written and read back. It writes only to the disk's last 512 KB, so whatever the
+# size of the file system none of its files is under it: on a boot disk they are the end of the EFI
+# system partition, on `nvme-root`'s they are past the file system, and xtask refuses to make either
+# with anything there (`RAW_END`, tools/xtask/src/efiboot.rs). `k` is where that starts, in blocks of
+# 64 KB, from the label's `total sectors: N`; `s` is the sector.
+raw_end := "--send-after '# ' --send 'disklabel <disk> | while read a b c; do [ \"$b\" = sectors: ] && echo $((c/128-8)) >/tmp/k; done\\n' " + \
+    "--send-after '# ' --send 'k=$(cat /tmp/k); s=$((k*128+9))\\n' " + \
+    "--send-after '# ' --send 'dd if=/dev/zero of=/dev/r<disk>c bs=64k seek=$k count=8 && dd if=/dev/r<disk>c of=/dev/null bs=64k count=64\\n' " + \
+    "--send-after '# ' --send 'echo <mark>-raw-$((40+2)) | dd of=/dev/r<disk>c bs=512 seek=$s conv=sync 2>/dev/null; dd if=/dev/r<disk>c bs=512 skip=$s count=1 2>/dev/null\\n'"
+nvme_raw_amd64 := replace(replace(raw_end, '<disk>', 'sd0'), '<mark>', 'm13a')
+nvme_raw_arm64 := replace(replace(raw_end, '<disk>', 'sd1'), '<mark>', 'm13a')
+smmu_raw := replace(replace(raw_end, '<disk>', 'sd1'), '<mark>', 'm16f')
+
+smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-nvme: no ramdisk image; run just userland first"; exit 1; }
-    {{no_amd64}}{{xtask}} nvme-root --arch amd64 --duid {{nvme_duid}}
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
-        --nvme nvme-amd64.img --cmdline "bootduid={{nvme_duid}}" --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --duid {{nvme_duid}} --expect-root \
+        --boot-on nvme --until-seen \
         {{disk_login}} \
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'bioctl nvme0\n' \
         --send-after '# ' --send 'echo m13a-nvme-$((40+2)) >/m13a.txt && cat /m13a.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd0c bs=64k seek=1010 count=8 && dd if=/dev/rsd0c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13a-raw-$((40+2)) | dd of=/dev/rsd0c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd0c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        {{nvme_raw_amd64}} \
+        --send-after '# ' --send 'vmstat -i\n' \
         --expect "nvme0 at pci0 dev 3 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
         --expect "NVMe 1.4" --expect "nvme0: QEMU NVMe Ctrl, firmware " --expect "serial EMIBSD0001" \
         --expect "scsibus0 at nvme0: 257 targets, initiator 0" \
@@ -2767,15 +2789,15 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "rc: multi-user" --expect "/dev/sd0a on / type ffs (local)" \
         --expect "nvme0: NVMe 1.4, NVM I/O command set, Enabled, Ready" --expect "nvme0 0 Online" \
         --expect "Namespace 1" --expect "m13a-nvme-42" --expect "524288 bytes transferred" \
-        --expect "4194304 bytes transferred" --expect "m13a-raw-42" --reject "mount -uw / failed"
+        --expect "4194304 bytes transferred" --expect "m13a-raw-42" --expect "/nvme0" \
+        --reject "mount -uw / failed"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --duid {{nvme_duid}} --expect-root \
         --boot-on nvme --until-seen \
         {{disk_login}} \
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'bioctl nvme0\n' \
         --send-after '# ' --send 'echo m13a-nvme-$((40+2)) >/m13a.txt && cat /m13a.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd1c bs=64k seek=1010 count=8 && dd if=/dev/rsd1c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13a-raw-$((40+2)) | dd of=/dev/rsd1c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd1c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        {{nvme_raw_arm64}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "nvme0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
         --expect "nvme0: QEMU NVMe Ctrl, firmware " --expect "serial EMIBSD0001" \
@@ -2788,45 +2810,39 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "4194304 bytes transferred" --expect "m13a-raw-42" --expect "/nvme0" \
         --reject "mount -uw / failed"
 
-# M13: ahci(4) and atascsi. The disk `cargo xtask nvme-root` writes (as for smoke-nvme, with
-# its own DUID `ahci_duid` and an fstab naming /dev/sd2a: diskmap(4) is not ported, so fstab
-# names the unit) goes on the second port of q35's built-in AHCI controller (`--ahci`,
-# `ide.1`; the boot image is on port 0, which ahci now attaches too). PCI is probed by device
-# number, so the virtio-blk disk (dev 3) is sd0 and the controller (dev 31) gives sd1 (the
-# boot image, targ 0) and sd2 (the root, targ 1). The kernel boots WITHOUT the ramdisk module
-# and mounts its root from the disk whose label has the `bootduid=` DUID. Since M13's ACPI
-# interrupt routing (acpimadt, acpipci) the controller interrupts by MSI (`: msi`; vmstat -i
-# counts its interrupts). The session logs in, `mount` shows sd2a on /, a file is written on
-# the root and read back, a large file goes through the buffer cache (NCQ, several commands
-# on the chip), and raw I/O past the file system reads back what it wrote. arm64 (M13, the
-# milestone's exit criterion): `virt` has no AHCI controller of its own, so `--ahci` adds an
-# ich9-ahci as the first device on its PCI bus (pciecam, device tree; pci0 dev 1) with the
-# disk on port 0; it interrupts by MSI through the GICv2m frame (ampintcmsi). The virtio-mmio
-# disks attach before the PCI bus, so the persistent disk is sd0, the boot image sd1 and the
-# root sd2 (`nvme-root --root-dev sd2a`). Since the removal of Limine (2026-11-26, the user's
-# choice for this recipe) arm64's AHCI disk is a DATA disk: the boot is efiboot's from the
-# shared tree image on virtio (`--image tree`, sd1, the root by its DUID, `--expect-root`),
-# because EDK2 maps no disk on ich9-ahci and the kernel has no `root device:` prompt for
-# `boot -a` (setroot's RB_ASKNAME dialogue is LZ's gap, `unported: setroot: RB_ASKNAME
-# prompts (getsn)`, sys/kernel/dev/disk.rs). The session mounts the AHCI disk's `a` (still
-# sd2 on port 0, its own DUID) on /mnt and does there what it did on the root: the file
-# written and read back, the 8 MiB file through the buffer cache, the raw I/O, `vmstat -i`.
-# A root on AHCI is no longer tested on arm64; the recipe returns to one through `boot -a`
-# and `root device: sd2a` when LZ ports the prompt. Part of `smoke`.
+# M13: ahci(4) and atascsi. The disk `cargo xtask nvme-root` writes (laid out as OpenBSD installs
+# one: an MBR with the OpenBSD partition, a disklabel whose DUID is `ahci_duid`, the userland's ffs
+# in `a`; tools/xtask/src/hwopts.rs) is a data disk on an AHCI controller (`--ahci`). The boot is
+# efiboot's from the shared tree image, the root by its DUID. The session mounts the disk's `a`
+# (sd2) on /mnt: a file is written there and read back, a large file goes through the buffer cache
+# (NCQ, several commands on the chip), raw I/O past the file system (`raw_end`) reads back what it
+# wrote, and `vmstat -i` counts the controller's interrupts (MSI). amd64: the disk goes on the second port of
+# q35's built-in controller (`ide.1`), whose first port has the boot image: PCI is probed by device
+# number, so the virtio-blk disk (dev 3) is sd0 and the controller (dev 31) gives sd1 (the boot
+# image, targ 0) and sd2 (targ 1). So the root is on AHCI too, and the session writes and reads the
+# same two files there. arm64 (M13, the milestone's exit criterion): `virt` has no AHCI controller of
+# its own, so `--ahci` adds an ich9-ahci as the first device on its PCI bus (pciecam, device tree;
+# pci0 dev 1) with the disk on port 0; it interrupts by MSI through the GICv2m frame (ampintcmsi).
+# The virtio-mmio disks attach before the PCI bus, so the persistent disk is sd0 and the boot image,
+# with the root, sd1: EDK2 maps no disk on ich9-ahci and the kernel has no `root device:` prompt for
+# `boot -a` (setroot's RB_ASKNAME dialogue is LZ's gap, `unported: setroot: RB_ASKNAME prompts
+# (getsn)`, sys/kernel/dev/disk.rs), so no root of arm64's is on AHCI. Part of `smoke`.
 ahci_duid := "41484349524f4f54"
+ahci_raw := replace(replace(raw_end, '<disk>', 'sd2'), '<mark>', 'm13-ahci')
 
-smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-arm64
-    @test {{ramdisks}}{{ if has_arm64 == "true" { " -a -f target/userland/arm64/ramdisk.ffs" } else { "" } }} || \
+smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
+    @test {{ramdisks}}{{ if has_amd64 == "true" { " -a -f target/userland/amd64/ramdisk.ffs" } else { "" } }}{{ if has_arm64 == "true" { " -a -f target/userland/arm64/ramdisk.ffs" } else { "" } }} || \
         { echo "smoke-ahci: no userland (ramdisk.ffs, which nvme-root copies onto the AHCI disk, or the staged root and makefs); run just userland first"; exit 1; }
     {{no_amd64}}{{xtask}} nvme-root --arch amd64 --duid {{ahci_duid}} --out ahci-amd64.img --root-dev sd2a
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --ramdisk none --expect-ramdisk \
-        --ahci ahci-amd64.img --cmdline "bootduid={{ahci_duid}}" --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root \
+        --ahci ahci-amd64.img --until-seen \
         {{disk_login}} \
-        --send-after '# ' --send 'mount\n' \
-        --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/m13ahci.txt && cat /m13ahci.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/big bs=64k count=128 && dd if=/big of=/dev/null bs=64k && rm /big\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd2c bs=64k seek=1010 count=8 && dd if=/dev/rsd2c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13-ahci-raw-$((40+2)) | dd of=/dev/rsd2c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd2c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        --send-after '# ' --send 'mount /dev/sd2a /mnt && mount\n' \
+        --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/mnt/m13ahci.txt && cat /mnt/m13ahci.txt\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big && echo mnt-big-$((40+2))\n' \
+        --send-after '# ' --send 'echo m13-root-$((40+2)) >/m13root.txt && cat /m13root.txt\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/big bs=64k count=128 && dd if=/big of=/dev/null bs=64k && rm /big && echo root-big-$((40+2))\n' \
+        {{ahci_raw}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "ahci0 at pci0 dev 31 function 2 vendor 0x8086 product 0x2922 rev 0x02: msi" \
         --expect ", AHCI 1.0" --expect "ahci0: port 0: 1.5Gb/s" --expect "ahci0: port 1: 1.5Gb/s" \
@@ -2835,9 +2851,10 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+> t10.ATA_QEMU_HARDDISK_QM00001_" \
         --expect "sd2 at scsibus1 targ 1 lun 0: <ATA, QEMU HARDDISK, 2.5+> t10.ATA_QEMU_HARDDISK_QM00003_" \
         --expect "sd2: " \
-        --expect "root on sd2a ({{ahci_duid}}.a) swap on sd2b dump on sd2b" \
-        --expect "rc: multi-user" --expect "/dev/sd2a on / type ffs (local)" \
-        --expect "m13-ahci-42" --expect "8388608 bytes transferred" \
+        --expect "root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b" \
+        --expect "rc: multi-user" --expect "/dev/sd1a on / type ffs (local)" \
+        --expect "/dev/sd2a on /mnt type ffs (local)" --expect "m13-root-42" --expect "root-big-42" \
+        --expect "m13-ahci-42" --expect "mnt-big-42" --expect "8388608 bytes transferred" \
         --expect "524288 bytes transferred" --expect "4194304 bytes transferred" \
         --expect "m13-ahci-raw-42" --expect "/ahci0" --reject "mount -uw / failed"
     {{xtask}} nvme-root --arch arm64 --duid {{ahci_duid}} --out ahci-arm64.img --root-dev sd2a
@@ -2846,16 +2863,15 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         {{disk_login}} \
         --send-after '# ' --send 'mount /dev/sd2a /mnt && mount\n' \
         --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/mnt/m13ahci.txt && cat /mnt/m13ahci.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd2c bs=64k seek=1010 count=8 && dd if=/dev/rsd2c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13-ahci-raw-$((40+2)) | dd of=/dev/rsd2c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd2c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big && echo mnt-big-$((40+2))\n' \
+        {{ahci_raw}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "ahci0 at pci0 dev 1 function 0 vendor 0x8086 product 0x2922 rev 0x02: msi" \
         --expect ", AHCI 1.0" --expect "ahci0: port 0: 1.5Gb/s" \
         --expect "scsibus2 at ahci0: 32 targets" \
         --expect "sd2 at scsibus2 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+> t10.ATA_QEMU_HARDDISK_QM00001_" \
         --expect "rc: multi-user" --expect "/dev/sd2a on /mnt type ffs (local)" \
-        --expect "m13-ahci-42" --expect "8388608 bytes transferred" \
+        --expect "m13-ahci-42" --expect "mnt-big-42" --expect "8388608 bytes transferred" \
         --expect "524288 bytes transferred" --expect "4194304 bytes transferred" \
         --expect "m13-ahci-raw-42" --expect "/ahci0" --reject "mount -uw / failed"
 
@@ -2867,8 +2883,8 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
 # through it: with the SMMU enabled, DMA that bypasses the stream's domain aborts (checked
 # once by handing the PCI functions their untranslated tags: nvme0 could not even identify
 # and smmu0 printed `smmu0: event 0x800000010 ...` for stream 8), so a root mounted
-# from nvme0, a file written and read back and raw dd through the namespace show the NVMe
-# DMA (queues, PRP lists, data, and the MSI-X doorbell loaded into the function's tag) going
+# from nvme0, a file written and read back and raw dd through the namespace (`raw_end`) show the
+# NVMe DMA (queues, PRP lists, data, and the MSI-X doorbell loaded into the function's tag) going
 # through the SMMU's page tables; `--reject 'smmu0: '` fails the run on any event, global
 # error or command queue error. The second boot is `virt,acpi=on` with the SMMUv3 in the
 # IORT: at the pin smmu_acpi matches only SMMUv2 nodes, so no smmu attaches, the SMMU stays
@@ -2883,8 +2899,7 @@ smoke-smmu: (build-arm64 "--features qemu") build-init-arm64 efiboot-arm64 efibo
         {{disk_login}} \
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'echo m16f-smmu-$((40+2)) >/m16f.txt && cat /m16f.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd1c bs=64k seek=1010 count=8 && dd if=/dev/rsd1c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m16f-raw-$((40+2)) | dd of=/dev/rsd1c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd1c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        {{smmu_raw}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "smmu0 at mainbus0" \
         --expect "nvme0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
@@ -3343,40 +3358,37 @@ re_session := "--send-after 'login:' --send 'root\\n' --send-after 'Password:' -
     "--expect 're0: flags=' --expect 'media: Ethernet autoselect (100baseTX full-duplex)' " + \
     "--expect 'status: active' --expect 'inet 10.0.2.15 netmask 0xffffff00'"
 
-# M14: OpenBSD's efiboot boots the disk instead of Limine. `cargo xtask efiboot-disk` writes the
-# boot image as OpenBSD installs one (tools/xtask/src/efiboot.rs): an MBR with the OpenBSD
-# partition (its disklabel, DUID EFIBOOT0, `a` an ffs made by OpenBSD's makefs holding the root
-# `just userland` stages for the ramdisk, with /bsd, the MP smoke kernel, /etc/boot.conf,
-# /etc/random.seed, and an fstab whose root is /dev/sd1a) and the EFI system partition holding
-# BOOTX64.EFI. EDK2 starts efiboot from the ESP; it prints its banner, probes the console, the
-# memory and the disks (efiboot's own names, in EFI block I/O order: the boot disk is hd0, with
-# its label; OVMF connects no other disk), runs boot.conf (`set timeout 0`, an echo) and prompts.
-# The smoke lists the ffs (`ls /`, `ls /etc`), prints the memory map (`machine memory`) and the
-# disks, and boots: loadfile reads the kernel's segments and symbols through ufs and cread
-# (`...]=0x<size>`), run_loadfile moves it to its physical address and enters locore0.S's 32-bit
-# `start` at 0x1000000 (M14 track A2), which builds the bootstrap page tables and calls the boot
-# glue's bootarg entry: the kernel takes its memory map, console, DUID and EFI tables from
-# boot(8)'s bootarg list, starts the application processors itself (mptramp.S, INIT/SIPI, from the
-# MADT), finds its root by the DUID (sd1a: the boot image is on q35's AHCI port after the virtio
-# disk), runs rc to login, and the root login sees `ncpu` CPUs and / on the disk. arm64 (M14 track
-# A3): the same disk with BOOTAA64.EFI; EDK2 AArch64 on `virt,acpi=off` hands efiboot its device
-# tree (the C's first choice; efiacpi builds one from the ACPI tables only without it), efiboot
-# loads /bsd into its 64 MB block and enters locore0.S's _start with the tree (x2): the kernel
-# builds its bootstrap tables, takes /chosen's bootargs, DUID, UEFI memory map and system table
-# (getbootinfo), starts the other processors by PSCI CPU_ON (cpu_hatch_secondary) and finds its
-# root by the DUID (sd1a: the boot image is the virtio disk after the blank one). Since the
-# removal of Limine's S2 (2026-11-26) arm64 boots the shared tree image (`--image tree
-# --boot-manual`: the session types at `boot> `; its fstab root is the DUID, `454649424f4f5430.a`,
-# and its /bsd has no debug sections); amd64's `efiboot-disk` line waits for N10. M16d: boot(8)
-# fills the kernel's PT_OPENBSD_RANDOMIZE segment from /etc/random.seed (RB_GOODRANDOM), so
-# random_start (kernel::dev::rnd, N7.13) says "random: good seed from bootblocks" and not
-# "warning: no entropy supplied by boot loader" (an unfilled __guard_local). `machine dtb` is arm64's machine command (it has no `machine memory`). Part of
+# M14: OpenBSD's efiboot boots the disk, typed at. Both machines boot their shared tree image
+# (`--image tree --boot-manual`: the session types at `boot> `), written as OpenBSD installs one
+# (tools/xtask/src/efiboot.rs): an MBR with the OpenBSD partition (its disklabel, DUID EFIBOOT0,
+# `a` an ffs made by OpenBSD's makefs holding the root that `just userland` stages, with /bsd, the
+# MP smoke kernel without its debug sections, /etc/boot.conf, /etc/random.seed, and an fstab whose
+# root is that DUID's `a`) and the EFI system partition holding BOOTX64.EFI or BOOTAA64.EFI. EDK2
+# starts efiboot from the ESP; it prints its banner, probes the console, the memory and the disks
+# (efiboot's own names, in EFI block I/O order: the boot disk is hd0, with its label; OVMF
+# connects no other disk), runs boot.conf (`set timeout 0`, an echo) and prompts. The smoke lists
+# the ffs (`ls /`, `ls /etc`), prints the memory map (`machine memory`) and the disks, and boots:
+# loadfile reads the kernel's segments and symbols through ufs and cread (`...]=0x<size>`),
+# run_loadfile moves it to its physical address and enters its 32-bit `start` at 0x1000000 (M14
+# track A2): the kernel takes its memory map (`real mem = `, which no other source gives it),
+# console, DUID and EFI tables from boot(8)'s bootarg list, starts the application processors
+# itself (INIT/SIPI, from the MADT), finds its root by the DUID (sd1a: the boot image is on q35's
+# AHCI port after the virtio disk), runs rc to login, and the root login sees `ncpu` CPUs and / on
+# the disk. arm64 (M14 track A3): the same disk with BOOTAA64.EFI; EDK2 AArch64 on `virt,acpi=off`
+# hands efiboot its device tree (the C's first choice; efiacpi builds one from the ACPI tables
+# only without it), efiboot loads /bsd into its 64 MB block and enters locore0.S's _start with the
+# tree (x2): the kernel builds its bootstrap tables, takes /chosen's bootargs, DUID, UEFI memory
+# map and system table (getbootinfo), starts the other processors by PSCI CPU_ON
+# (cpu_hatch_secondary) and finds its root by the DUID (sd1a: the boot image is the virtio disk
+# after the blank one). M16d: boot(8) fills the kernel's PT_OPENBSD_RANDOMIZE segment from
+# /etc/random.seed (RB_GOODRANDOM), so random_start (kernel::dev::rnd, N7.13) says "random: good
+# seed from bootblocks" and not "warning: no entropy supplied by boot loader" (an unfilled
+# __guard_local). `machine dtb` is arm64's machine command (it has no `machine memory`). Part of
 # `smoke`.
-smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-arm64 efiboot-images-arm64
+smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-arm64 efiboot-images-amd64 efiboot-images-arm64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
         { echo "smoke-efiboot: no makefs or staged root; run just userland first"; exit 1; }
-    {{no_amd64}}{{xtask}} efiboot-disk --arch amd64 --efi target/efiboot/amd64/BOOTX64.EFI --kernel target/{{amd64}}/debug/bsd --root-dev sd1a
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-manual --until-seen \
         --send-after 'boot> ' --send 'ls /\n' \
         --send-after 'boot> ' --send 'ls /etc\n' \
         --send-after 'boot> ' --send 'machine memory\n' \
@@ -3391,9 +3403,9 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
         --expect "Region 0: type 1 at 0x0 for " --expect "Total free memory: " \
         --expect "BlkSiz" \
         --expect "booting hd0a:/bsd: " --expect "]=0x" --expect "entry point at 0x1000000" \
-        --expect "bsd: booted on amd64 by boot(8) efiboot" --expect "bsd: boot(8) bootarg protocol, " \
+        --expect "bsd: booted on amd64 by boot(8) efiboot" --expect "real mem = " \
         --expect "abi: 331 syscalls, 206 native" \
-        --expect "bsd: {{ncpu}} processors, boot processor hwid 0x0" --expect "EmiBSD 8.0 (GENERIC) #" \
+        --expect "bsd: {{ncpu}} processors, boot processor apid 0" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "random: good seed from bootblocks" --reject "warning: no entropy supplied by boot loader" \
         --expect "cpu0 at mainbus0: apid 0 (boot processor)" \
         --expect "cpu1 at mainbus0: apid 1 (application processor)" \
@@ -3733,10 +3745,10 @@ leave_steps := "--reject 'panic:' --reject 'mmapstress: FAILED' " + \
 # of that tmpfs. The program checks the tree after each race; fsck(8) -fn checks the ffs at the
 # end. A kernel that gets a race wrong panics or hangs, so the limit is what fails the second
 # kind. MP, `{{smp}}`.
-smoke-rename: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-rename: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/renamerace" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/renamerace" } else { "" } }} || \
         { echo "smoke-rename: no renamerace in target/userland; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen --timeout 400 {{rename_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen --timeout 400 {{rename_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen --timeout 400 {{rename_steps}}
 
 # `smoke-rename`'s session. As in smoke-softraid, `fdisk -f` takes the zeroed disk's own first
@@ -3808,10 +3820,10 @@ clock_steps := "--send-after 'RETURN for sh:' --send '\\n' " + \
 # must list it as `fuse`, its two files read back through the daemon (hello.txt and
 # sub/deep.txt), ls(1) lists both directories, a write is refused, and after umount(8) the
 # mount is gone. Both archs. Part of `smoke`.
-smoke-fuse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-fuse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-fuse: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen {{fuse_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen {{fuse_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen {{fuse_steps}}
 
 # `smoke-fuse`'s session.

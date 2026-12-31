@@ -21,7 +21,7 @@
 //! Not an OpenBSD file; arm64's (`kernel::dev::arm64::ioconf`) says how the tables are laid out.
 //!
 //! ## Deviations
-//! - The rows are those of the drivers that N10.4 has brought, each step's in the order in which
+//! - The rows are those of the drivers that N10.4 and N10.5 have brought, each step's in the order in which
 //!   `config(8)` puts GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen
 //!   tree until the last one is here.
 
@@ -46,15 +46,18 @@ use crate::dev::disk::Nam2blk;
 use crate::dev::isa::com_isa::ComIsa;
 use crate::dev::isa::isa::IsaDriver;
 use crate::dev::pci::ahci_pci::AHCI_PCI;
+use crate::dev::pci::nvme_pci::NVME_PCI;
 use crate::dev::pci::pci::PCI;
 use crate::dev::pci::ppb::PPB;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI;
 use crate::dev::pv::if_vio::VIO;
 use crate::dev::pv::vioblk::VIOBLK;
+use crate::dev::pv::vioscsi::VIOSCSI;
 use crate::dev::rd::rdattach;
 use crate::dev::scsi::cd::CdDriver;
 use crate::dev::scsi::scsiconf::SCSIBUS;
 use crate::dev::scsi::sd::SdDriver;
+use crate::dev::softraid::SoftraidDriver;
 use crate::dev::vnd::vndattach;
 use crate::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
@@ -78,6 +81,8 @@ static ACPI_BIOS: Typed<AcpiBiosDriver<Kern>> = Typed::NEW;
 static CD: Typed<CdDriver<Kern>> = Typed::NEW;
 /// `sd_cd`/`sd_ca`, with the kernel's glue.
 static SD: Typed<SdDriver<Kern>> = Typed::NEW;
+/// `softraid_ca`, with the kernel's glue.
+static SOFTRAID: Typed<SoftraidDriver<Kern>> = Typed::NEW;
 /// `isa_ca`.
 static ISA: Typed<IsaDriver> = Typed::NEW;
 /// `com_acpi_ca`, with the kernel's glue.
@@ -91,9 +96,10 @@ const PV_MAINBUS: &[i16] = &[0];
 const PV_PCI: &[i16] = &[2, 20];
 /// `pv[]` for children of `virtio*` (`cfdata[3]`).
 const PV_VIRTIO: &[i16] = &[3];
-/// `pv[]` for children of the `scsi` attribute, carried by `vioblk*` (`cfdata[5]`) and by
-/// `ahci*`, through its atascsi (`cfdata[9]`).
-const PV_SCSI: &[i16] = &[5, 9];
+/// `pv[]` for children of the `scsi` attribute, carried by `vioblk*` (`cfdata[5]`), by `ahci*`,
+/// through its atascsi (`cfdata[9]`), by `nvme*` (`cfdata[33]`) and by `vioscsi*` (`cfdata[34]`),
+/// and of `softraid0` (`cfdata[32]`).
+const PV_SCSI: &[i16] = &[5, 9, 32, 33, 34];
 /// `pv[]` for children of `scsibus*` (`cfdata[6]`).
 const PV_SCSIBUS: &[i16] = &[6];
 /// `pv[]` for children of `bios0` (`cfdata[10]`).
@@ -127,7 +133,7 @@ const LN_ISA: i32 = 11;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 32] = [
+static CFDATA: [Cfdata; 35] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -140,7 +146,7 @@ static CFDATA: [Cfdata; 32] = [
     Cfdata::new(&VIO, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
     // 5: vioblk* at virtio?
     Cfdata::new(&VIOBLK, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
-    // 6: scsibus* at scsi? (vioblk, ahci)
+    // 6: scsibus* at scsi? (vioblk, ahci, nvme, vioscsi), scsibus* at softraid?
     Cfdata::new(&SCSIBUS, 0, FSTATE_STAR, &[], 0, PV_SCSI, 0, 0),
     // 7: sd* at scsibus?
     Cfdata::new(&SD, 0, FSTATE_STAR, LOC_SCSIBUS_UNK, 0, PV_SCSIBUS, LN_SCSIBUS, 0),
@@ -192,6 +198,12 @@ static CFDATA: [Cfdata; 32] = [
     Cfdata::new(&COM_ACPI, 4, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 4),
     // 31: cpu* at mainbus? (GENERIC.MP)
     Cfdata::new(&CPU, 1, FSTATE_STAR, &[], 0, PV_MAINBUS, 0, 1),
+    // 32: softraid0 at root (sys/conf/GENERIC, which amd64's includes before its own devices)
+    Cfdata::new(&SOFTRAID, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
+    // 33: nvme* at pci? (sys/arch/amd64/conf/GENERIC:473)
+    Cfdata::new(&NVME_PCI, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
+    // 34: vioscsi* at virtio? (sys/arch/amd64/conf/GENERIC:728)
+    Cfdata::new(&VIOSCSI, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
 ];
 
 /// `locnames[]`: the names of the locators.
@@ -273,7 +285,8 @@ static PDEVINIT: [Pdevinit; NPDEVINIT] = [
 /// The tables `kernel::dev::autoconf` reads.
 pub static IOCONF: Ioconf = Ioconf {
     cfdata: &CFDATA,
-    roots: &[0],
+    // `mainbus0`, `softraid0`.
+    roots: &[0, 32],
     pdevinit: &PDEVINIT,
     locnames: &LOCNAMES,
     locnamp: &LOCNAMP,
