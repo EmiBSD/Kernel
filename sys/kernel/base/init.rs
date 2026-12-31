@@ -748,10 +748,15 @@ fn main() -> ! {
         });
     }
     #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
-    if crate::selftest::tlb_requested() {
+    if crate::selftest::tlb_requested() || crate::selftest::storm_requested() {
         crate::dev::machine::cpu::cpu_boot_secondary_processors();
         crate::selftest::sched::cpus_running();
-        exit(if crate::selftest::ipi::tlb_check() {
+        let check = if crate::selftest::storm_requested() {
+            crate::selftest::ipi::storm_check
+        } else {
+            crate::selftest::ipi::tlb_check
+        };
+        exit(if check() {
             ExitStatus::Success
         } else {
             ExitStatus::Failure
