@@ -3351,40 +3351,37 @@ re_session := "--send-after 'login:' --send 'root\\n' --send-after 'Password:' -
     "--expect 're0: flags=' --expect 'media: Ethernet autoselect (100baseTX full-duplex)' " + \
     "--expect 'status: active' --expect 'inet 10.0.2.15 netmask 0xffffff00'"
 
-# M14: OpenBSD's efiboot boots the disk instead of Limine. `cargo xtask efiboot-disk` writes the
-# boot image as OpenBSD installs one (tools/xtask/src/efiboot.rs): an MBR with the OpenBSD
-# partition (its disklabel, DUID EFIBOOT0, `a` an ffs made by OpenBSD's makefs holding the root
-# `just userland` stages for the ramdisk, with /bsd, the MP smoke kernel, /etc/boot.conf,
-# /etc/random.seed, and an fstab whose root is /dev/sd1a) and the EFI system partition holding
-# BOOTX64.EFI. EDK2 starts efiboot from the ESP; it prints its banner, probes the console, the
-# memory and the disks (efiboot's own names, in EFI block I/O order: the boot disk is hd0, with
-# its label; OVMF connects no other disk), runs boot.conf (`set timeout 0`, an echo) and prompts.
-# The smoke lists the ffs (`ls /`, `ls /etc`), prints the memory map (`machine memory`) and the
-# disks, and boots: loadfile reads the kernel's segments and symbols through ufs and cread
-# (`...]=0x<size>`), run_loadfile moves it to its physical address and enters locore0.S's 32-bit
-# `start` at 0x1000000 (M14 track A2), which builds the bootstrap page tables and calls the boot
-# glue's bootarg entry: the kernel takes its memory map, console, DUID and EFI tables from
-# boot(8)'s bootarg list, starts the application processors itself (mptramp.S, INIT/SIPI, from the
-# MADT), finds its root by the DUID (sd1a: the boot image is on q35's AHCI port after the virtio
-# disk), runs rc to login, and the root login sees `ncpu` CPUs and / on the disk. arm64 (M14 track
-# A3): the same disk with BOOTAA64.EFI; EDK2 AArch64 on `virt,acpi=off` hands efiboot its device
-# tree (the C's first choice; efiacpi builds one from the ACPI tables only without it), efiboot
-# loads /bsd into its 64 MB block and enters locore0.S's _start with the tree (x2): the kernel
-# builds its bootstrap tables, takes /chosen's bootargs, DUID, UEFI memory map and system table
-# (getbootinfo), starts the other processors by PSCI CPU_ON (cpu_hatch_secondary) and finds its
-# root by the DUID (sd1a: the boot image is the virtio disk after the blank one). Since the
-# removal of Limine's S2 (2026-11-26) arm64 boots the shared tree image (`--image tree
-# --boot-manual`: the session types at `boot> `; its fstab root is the DUID, `454649424f4f5430.a`,
-# and its /bsd has no debug sections); amd64's `efiboot-disk` line waits for N10. M16d: boot(8)
-# fills the kernel's PT_OPENBSD_RANDOMIZE segment from /etc/random.seed (RB_GOODRANDOM), so
-# random_start (kernel::dev::rnd, N7.13) says "random: good seed from bootblocks" and not
-# "warning: no entropy supplied by boot loader" (an unfilled __guard_local). `machine dtb` is arm64's machine command (it has no `machine memory`). Part of
+# M14: OpenBSD's efiboot boots the disk, typed at. Both machines boot their shared tree image
+# (`--image tree --boot-manual`: the session types at `boot> `), written as OpenBSD installs one
+# (tools/xtask/src/efiboot.rs): an MBR with the OpenBSD partition (its disklabel, DUID EFIBOOT0,
+# `a` an ffs made by OpenBSD's makefs holding the root that `just userland` stages, with /bsd, the
+# MP smoke kernel without its debug sections, /etc/boot.conf, /etc/random.seed, and an fstab whose
+# root is that DUID's `a`) and the EFI system partition holding BOOTX64.EFI or BOOTAA64.EFI. EDK2
+# starts efiboot from the ESP; it prints its banner, probes the console, the memory and the disks
+# (efiboot's own names, in EFI block I/O order: the boot disk is hd0, with its label; OVMF
+# connects no other disk), runs boot.conf (`set timeout 0`, an echo) and prompts. The smoke lists
+# the ffs (`ls /`, `ls /etc`), prints the memory map (`machine memory`) and the disks, and boots:
+# loadfile reads the kernel's segments and symbols through ufs and cread (`...]=0x<size>`),
+# run_loadfile moves it to its physical address and enters its 32-bit `start` at 0x1000000 (M14
+# track A2): the kernel takes its memory map (`real mem = `, which no other source gives it),
+# console, DUID and EFI tables from boot(8)'s bootarg list, starts the application processors
+# itself (INIT/SIPI, from the MADT), finds its root by the DUID (sd1a: the boot image is on q35's
+# AHCI port after the virtio disk), runs rc to login, and the root login sees `ncpu` CPUs and / on
+# the disk. arm64 (M14 track A3): the same disk with BOOTAA64.EFI; EDK2 AArch64 on `virt,acpi=off`
+# hands efiboot its device tree (the C's first choice; efiacpi builds one from the ACPI tables
+# only without it), efiboot loads /bsd into its 64 MB block and enters locore0.S's _start with the
+# tree (x2): the kernel builds its bootstrap tables, takes /chosen's bootargs, DUID, UEFI memory
+# map and system table (getbootinfo), starts the other processors by PSCI CPU_ON
+# (cpu_hatch_secondary) and finds its root by the DUID (sd1a: the boot image is the virtio disk
+# after the blank one). M16d: boot(8) fills the kernel's PT_OPENBSD_RANDOMIZE segment from
+# /etc/random.seed (RB_GOODRANDOM), so random_start (kernel::dev::rnd, N7.13) says "random: good
+# seed from bootblocks" and not "warning: no entropy supplied by boot loader" (an unfilled
+# __guard_local). `machine dtb` is arm64's machine command (it has no `machine memory`). Part of
 # `smoke`.
-smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-arm64 efiboot-images-arm64
+smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-arm64 efiboot-images-amd64 efiboot-images-arm64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
         { echo "smoke-efiboot: no makefs or staged root; run just userland first"; exit 1; }
-    {{no_amd64}}{{xtask}} efiboot-disk --arch amd64 --efi target/efiboot/amd64/BOOTX64.EFI --kernel target/{{amd64}}/debug/bsd --root-dev sd1a
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-manual --until-seen \
         --send-after 'boot> ' --send 'ls /\n' \
         --send-after 'boot> ' --send 'ls /etc\n' \
         --send-after 'boot> ' --send 'machine memory\n' \
@@ -3399,9 +3396,9 @@ smoke-efiboot: (build-amd64 "--features qemu") (build-arm64 "--features qemu") e
         --expect "Region 0: type 1 at 0x0 for " --expect "Total free memory: " \
         --expect "BlkSiz" \
         --expect "booting hd0a:/bsd: " --expect "]=0x" --expect "entry point at 0x1000000" \
-        --expect "bsd: booted on amd64 by boot(8) efiboot" --expect "bsd: boot(8) bootarg protocol, " \
+        --expect "bsd: booted on amd64 by boot(8) efiboot" --expect "real mem = " \
         --expect "abi: 331 syscalls, 206 native" \
-        --expect "bsd: {{ncpu}} processors, boot processor hwid 0x0" --expect "EmiBSD 8.0 (GENERIC) #" \
+        --expect "bsd: {{ncpu}} processors, boot processor apid 0" --expect "EmiBSD 8.0 (GENERIC) #" \
         --expect "random: good seed from bootblocks" --reject "warning: no entropy supplied by boot loader" \
         --expect "cpu0 at mainbus0: apid 0 (boot processor)" \
         --expect "cpu1 at mainbus0: apid 1 (application processor)" \

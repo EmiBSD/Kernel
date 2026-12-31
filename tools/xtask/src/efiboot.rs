@@ -62,8 +62,7 @@
 //!   memory (`selftest=dump`), and once the boot has passed the crash dump that it left there is read
 //!   back (`dumpcheck.rs`).
 //! - The installer's media (`install.rs`) are [`image`]s of [`Root::Bare`] with `bsd.rd` at
-//!   `/bsd`. `cargo xtask efiboot-disk` is retired: amd64's `smoke-efiboot` still names it, and
-//!   N10.5 converts that recipe.
+//!   `/bsd`.
 //! - [`replace_loader`] puts an efiboot of ours on an installed OpenBSD's own disk, for
 //!   `diff-openbsd --loader FILE probe`: our loader boots OpenBSD's kernel.
 

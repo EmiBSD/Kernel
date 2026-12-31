@@ -34,7 +34,6 @@ use crate::{Result, optional_flag};
 /// The steps of N10 to come (`docs/ROADMAP.md`), each with the smokes that it converts, without their
 /// `smoke-`.
 const STEPS: &str = "\
-N10.5.2 efiboot
 N10.5.3 net route link wg pf ipsec esp pfsync pfx pfstress ipcomp https tcp divert tcpdump vlan \
     inet6 tcpbench net-mp
 N10.5.4 mpi sdmmc em igb re vmx audio usb ppb virtio mouse ugen ehci uaudio uhci ohci cdce ucom
@@ -74,7 +73,7 @@ fn is_old(command: &str, args: &[&str]) -> bool {
         "smoke" | "smoke2" => ["--image", "--root"]
             .iter()
             .all(|o| optional_flag(args, o).is_none()),
-        "cd80" | "efiboot-disk" | "nvme-root" | "e2fsck" | "fsck-msdos" => true,
+        "cd80" | "nvme-root" | "fsck-msdos" => true,
         _ => false,
     }
 }

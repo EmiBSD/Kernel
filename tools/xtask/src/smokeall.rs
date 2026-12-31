@@ -829,9 +829,9 @@ mod tests {
              boots that wait: N10.5.3 2, N10.6.4 1, N10.6.10 1"
         );
         assert_eq!(
-            summary_line(3, 0, &[], 2, &BTreeMap::from([("N10.5.2", 1)]), 5, &[]),
+            summary_line(3, 0, &[], 2, &BTreeMap::from([("N10.6.4", 1)]), 5, &[]),
             "smoke-all: 3 of 3 passed, 0 skipped, 3 boot(s) skipped in 0m05s; \
-             boots that wait: N10.5.2 1, decision 44 2"
+             boots that wait: N10.6.4 1, decision 44 2"
         );
     }
 
