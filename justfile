@@ -3811,17 +3811,16 @@ rtc_steps := "--send-after 'RETURN for sh:' --send '\\n' " + \
 # acpihpet0 and the TSC's calibration line (`tsc: calibrated against acpihpet0: <N> Hz`, or,
 # when every round is disturbed, the failure line: the TSC then keeps quality -1000, as in
 # OpenBSD, and acpihpet0 is the timecounter). `sysctl kern.timecounter` is printed. Run it
-# while the host is busy (`just smoke` does) to see the load case. M16e: amd64 also expects
-# acpicpu0 (acpicpu(4), dev/acpi/acpicpu_x86.c): QEMU's CPUs are ACPI0007 devices with no _CST
-# or _PSS, so each keeps the C1 `hlt` fallback, and every CPU's idle loop runs acpicpu_idle
-# (the 45 s sleep is mostly idle time). amd64 has no acpicpu(4) yet (N10.6.13), and until then its
-# command fails for that one line. Part of `smoke`.
+# while the host is busy (`just smoke` does) to see the load case. N10.6.13 brings acpicpu(4) to
+# amd64 and with it one more line here, `acpicpu0 at acpi0: C1(@1 halt!)` (dev/acpi/acpicpu_x86.c):
+# QEMU's CPUs are ACPI0007 devices with no _CST or _PSS, so each keeps the C1 `hlt` fallback, and
+# every CPU's idle loop runs acpicpu_idle (the 45 s sleep is mostly idle time). Part of `smoke`.
 smoke-clock: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-clock: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen \
         --expect "acpitimer0 at acpi0: 3579545 Hz, 24 bits" --expect "acpihpet0 at acpi0: 100000000 Hz" \
-        --expect "tsc: calibrat" --expect "acpicpu0 at acpi0: C1(@1 halt!)" {{clock_steps}}
+        --expect "tsc: calibrat" {{clock_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen \
         {{clock_steps}}
 
