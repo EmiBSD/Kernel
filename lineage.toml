@@ -1493,6 +1493,11 @@ crate = "kernel"
 reason = "project self-test (N10.4.6), not OpenBSD's: what each thread has in its floating point registers on amd64, over hal::cpu::qemu's fpu doors"
 
 [[extra]]
+rust = "sys/kernel/selftest/com.rs"
+crate = "kernel"
+reason = "project self-test (N10.4.13), not OpenBSD's: a line typed at amd64's serial port and one longer than its FIFO, through /dev/cons, with the interrupts of each"
+
+[[extra]]
 rust = "sys/kernel/selftest/intr.rs"
 crate = "kernel"
 reason = "project self-test (N10.4.7), not OpenBSD's: an interrupt of amd64 that waits for the level and one that comes in while a handler runs, by timer 0 of the i8254"
@@ -6045,7 +6050,12 @@ rust = "sys/kernel/dev/acpi/pluart_acpi.rs"
 crate = "kernel"
 lz = ["sys/dev/acpi/pluart_acpi.rs"]
 status = "redesigned"
-notes = "N7.11a part D: pluart(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 6): no softc of its own (pluart(4)'s PluartDev, the one pluart_cd's units), PluartDriver's DriverOps dispatch on the arguments' type (N7.14b, U92: the typed Driver PluartAcpi, Bus = Acpi, over PLUART_UNITS, its attach naming the port in PluartDev); the node's name read under acpi(4)'s lock, the interrupt pluart_intr over the port's counted handle (the trampoline gone), the SPCR read through an abi_pod! layout"
+notes = "N7.11a part D: pluart(4)'s ACPI attachment in the kernel, 0 unsafe (LZ 6): no softc of its own (pluart(4)'s PluartDev, the one pluart_cd's units), PluartDriver's DriverOps dispatch on the arguments' type (N7.14b, U92: the typed Driver PluartAcpi, Bus = Acpi, over PLUART_UNITS, its attach naming the port in PluartDev); the node's name read under acpi(4)'s lock, the interrupt pluart_intr over the port's counted handle (the trampoline gone), the SPCR read through an abi_pod! layout; N10.4.13: the SPCR is acpi.rs's to read (acpi_spcr_names), for com(4)'s attachment too"
+
+[[module.fn]]
+lz = "sys/dev/acpi/pluart_acpi.rs::pluart_acpi_is_console"
+native = ["sys/kernel/dev/acpi/acpi.rs::acpi_spcr_names"]
+kind = "moved"
 
 [[module.fn]]
 lz = "sys/dev/acpi/pluart_acpi.rs::PluartAcpiSoftc"
@@ -6261,18 +6271,6 @@ rust = "sys/frozen/dev/ic/ax88190reg.rs"
 lz = ["sys/dev/ic/ax88190reg.rs"]
 status = "inherited"
 notes = "M16c: AX88190 registers"
-
-[[module]]
-rust = "sys/frozen/dev/ic/com.rs"
-lz = ["sys/dev/ic/com.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/proc/mod.rs", "sys/hal/cpu/softintr.rs", "sys/kernel/tty/mod.rs", "sys/kernel/fs/vnode.rs", "sys/kernel/dev/cons.rs", "sys/kernel/dev/conf.rs", "sys/kernel/base/prf.rs", "sys/kernel/ddb/arm64/interface.rs", "sys/hal/mem/kmem.rs"]
-
-[[module]]
-rust = "sys/frozen/dev/ic/comvar.rs"
-lz = ["sys/dev/ic/comvar.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/cpu/softintr.rs"]
 
 [[module]]
 rust = "sys/frozen/dev/ic/dc.rs"
@@ -6527,11 +6525,6 @@ adapted_by = ["sys/kernel/base/task.rs", "sys/kernel/dev/watchdog.rs", "sys/kern
 notes = "N7.12b A: ipmi.h's constants and structures re-exported from sysdefs::dev::ipmi. N7.12b B.4: the driver is the kernel's (sys/kernel/dev/ipmi.rs); left here ipmi_cd (IPMI_CD, the name both arm64 rows print and the ACPI row's unit table), NIPMI, cdevsw[96]'s three thunks over the kernel's, the re-export, and amd64's mainbus attachment (ipmi_ca, ipmi_match, ipmi_attach, scan_sig, ipmi_smbios_probe, ipmi_probe, smbios_ipmi, dmd_ipmi) as LZ's text under cfg machine_x86, frozen (decision 44): it names LZ's core, which N10 points at the kernel's"
 
 [[module]]
-rust = "sys/frozen/dev/isa/com_isa.rs"
-lz = ["sys/dev/isa/com_isa.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/dev/isa/fd.rs"
 lz = ["sys/dev/isa/fd.rs"]
 status = "adapted"
@@ -6557,11 +6550,6 @@ status = "inherited"
 notes = "M16a: the whole header: the register offsets keep their lower-case names (fdout, fdsts, fddata, fdctl, fdin; non_upper_case_globals allowed), FDO_*, FDC_*KBPS, FDI_DCHG, FDC_NPORT, FDCTL_NPORT, FDC_MAXIOSIZE; FDO_MOEN/FDUNIT/FDTYPE/FDPART as const fn fdo_moen/fdunit/fdtype/fdpart, FD_BSIZE(fd) as fd_bsize of the type's size code; nec765reg.h re-exported as the C includes it; host test of the minor-number macros, test-ref"
 
 [[module]]
-rust = "sys/frozen/dev/isa/isa.rs"
-lz = ["sys/dev/isa/isa.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/frozen/dev/isa/isadma.rs"
 lz = ["sys/dev/isa/isadma.rs"]
 status = "adapted"
@@ -6580,17 +6568,6 @@ rust = "sys/frozen/dev/isa/isadmavar.rs"
 lz = ["sys/dev/isa/isadmavar.rs"]
 status = "inherited"
 notes = "M16a: MAX_ISADMA, DMAMODE_*; __ISADMA_COMPAT is defined, so the isadma_cascade/start/abort/finished/done macros are functions over isadma.rs's isa_dev (isadma_start unsafe, its buffer as *mut u8); isadma_acquire/isadma_release are not ported: they expand to isa_dma_acquire/isa_dma_release, which nothing in the tree defines or calls; the prototypes are isadma.c's; test-ref of the constants"
-
-[[module]]
-rust = "sys/frozen/dev/isa/isareg.rs"
-lz = ["sys/dev/isa/isareg.rs"]
-status = "inherited"
-notes = "M2: IO_TIMER1, IO_RTC, IO_NMI; M4: IO_ICU1, IO_ICU2, IO_ICUSIZE; M7b: IOM_BEGIN, IOM_END, IOM_SIZE (the ISA hole, bus_space_map); the rest of the port map and the IRQ names come with the ISA bus; M8: IO_DMA1, IO_DMAPG, IO_DMA2 (isa.c); M16d: IO_KBD (pckbc_isa.c)"
-
-[[module]]
-rust = "sys/frozen/dev/isa/isavar.rs"
-lz = ["sys/dev/isa/isavar.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/dev/isa/lpt_isa.rs"
@@ -55031,12 +55008,12 @@ rust = "sys/kernel/dev/amd64/isa_machdep.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/isa/isa_machdep.rs"]
 status = "redesigned"
-notes = "N10.4.7: isa_intr_establish alone: the pin of an ioapic that the firmware's table says, or the i8259s' line; the frozen file keeps the bus and its DMA (N10.4.13)"
+notes = "N10.4.7: isa_intr_establish: the pin of an ioapic that the firmware's table says, or the i8259s' line; N10.4.13: isa_attach_hook, isa_intr_check, isa_intr_alloc and the IsaChipset that isa(4) calls; the frozen file keeps the bus's DMA (N10.6.12)"
 
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0, com(4) at acpi and at isa, the locators' names"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/lapic.rs"
@@ -55050,7 +55027,7 @@ rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 attaches, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 and isa0 (N10.4.13) attach, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"
@@ -55066,9 +55043,365 @@ kind = "renamed"
 [[module]]
 rust = "sys/kernel/dev/ic/com.rs"
 crate = "kernel"
-lz = ["sys/dev/ic/com.rs"]
+lz = ["sys/dev/ic/com.rs", "sys/dev/ic/comvar.rs"]
 status = "redesigned"
-notes = "N10.4.1: com(4)'s console half over hal's PortIo: comspeed, comprobe1, cominit, comcnprobe, comcninit, comcngetc, comcnputc, comcnpollc; host tests; the tty and the attachments are N10.4.13's; the frozen file keeps the rest"
+notes = "N10.4.1: com(4)'s console half over hal's PortIo: comspeed, comprobe1, cominit, comcnprobe, comcninit, comcngetc, comcnputc, comcnpollc; host tests; N10.4.13: the UART itself, ports or memory, bytes or words (Place, Port), told apart (Port::identify) and its FIFO measured (Port::fifo_probe) for the console and for the driver, which share the console's registers; a model of a UART for the tests (testuart); the line, its interrupt and its entries are com_tty.rs's"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcngetc"
+native = ["ComCn::getc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcnputc"
+native = ["ComCn::putc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::wait_tsre"
+native = ["Port::drain"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_fifo_probe"
+native = ["Port::fifo_probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcons_io"
+native = ["com_map"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::set_comcons_io"
+native = ["Port::attached"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_read_reg"
+native = ["Port::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcn_read_reg"
+native = ["Port::read"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_write_reg"
+native = ["Port::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcn_write_reg"
+native = ["Port::write"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comconsiot"
+native = ["com_map"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comconsioh"
+native = ["com_map"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcnattach"
+native = ["comcninit"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMDEFAULTRATE"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONSFREQ"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONSRATE"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONSADDR"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONSIOT"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONSUNIT"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONS_REG_WIDTH"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONS_REG_SHIFT"
+native = ["ComConsole"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COMCONSCFLAG"
+native = []
+kind = "dropped"
+reason = "TTYDEF_CFLAG wherever this com(4) is configured, which Com::open_line writes"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comcnpollc"
+native = []
+kind = "dropped"
+reason = "empty in the C; ConsDev::pollc's default does nothing"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_UNKNOWN"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_8250"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_16450"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_16550"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_16550A"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_ST16650"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_ST16650V2"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_TI16750"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_ST16C654"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_XR17V35X"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_DW_APB"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_PXA2X0"
+native = ["Uart"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_XR16850"
+native = []
+kind = "dropped"
+reason = "the C looks for this UART under #if 0 only"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_UART_OX16C950"
+native = []
+kind = "dropped"
+reason = "the C looks for this UART under #if 0 only"
+
+[[module]]
+rust = "sys/kernel/dev/ic/com_tty.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/com.rs", "sys/dev/ic/comvar.rs"]
+status = "redesigned"
+notes = "N10.4.13: com(4) as programs open it: the line one value under one lock (Line), comintr, comsoft, the timeouts, comopen, comclose, comread, comwrite, comioctl, comstop, comparam, comstart, compwroff, com_activate, com_detach and com_attach_subr, and ComDev, its row of the device switch; host tests over com.rs's model"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COM_CD"
+native = ["COM_UNITS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_sc_tty"
+native = ["com_open"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comread"
+native = ["ComDev::read"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comwrite"
+native = ["ComDev::write"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comtty"
+native = ["ComDev::tty"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comstop"
+native = ["ComDev::stop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_detach"
+native = ["Com::detach"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_activate"
+native = ["Com::activate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_fifo_setup"
+native = ["Line::reset_fifo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_wakeup_uart"
+native = ["Line::wake"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::compwroff"
+native = ["Com::power_off"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_resume"
+native = ["Com::resume"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comparam"
+native = ["Com::param"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::comstart"
+native = ["Com::start"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_attach_subr"
+native = ["Com::attach_subr", "Com::attach_fifo", "sys/kernel/dev/ic/com.rs::Port::identify"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_enable_debugport"
+native = ["Com::attach_subr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::COM_LCR"
+native = ["Line::reset_fifo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/com.rs::com_major"
+native = ["sys/kernel/fs/spec.rs::chr_major_of"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_HW_FIFO"
+native = ["Line"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_HW_CONSOLE"
+native = ["ComHw"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_SW_SOFTCAR"
+native = ["Line"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_SW_CLOCAL"
+native = ["Line"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_SW_CRTSCTS"
+native = ["Line"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_SW_MDMBUF"
+native = ["Line"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_SW_PPS"
+native = ["Line"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_SW_DEAD"
+native = ["Life"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_HW_NOIEN"
+native = []
+kind = "dropped"
+reason = "of com(4) at a card of several ports, an attachment that amd64's GENERIC does not have"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::COM_HW_SIR"
+native = []
+kind = "dropped"
+reason = "no attachment of the C sets it"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::ComEnableFn"
+native = []
+kind = "dropped"
+reason = "the power hook of the attachments that have one (pcmcia, cardbus): it comes with the first of them"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::ComDisableFn"
+native = []
+kind = "dropped"
+reason = "the power hook of the attachments that have one (pcmcia, cardbus): it comes with the first of them"
+
+[[module.fn]]
+lz = "sys/dev/ic/comvar.rs::CommultiAttachArgs"
+native = []
+kind = "dropped"
+reason = "the arguments of com(4) at a card of several ports, an attachment that amd64's GENERIC does not have"
 
 [[module]]
 rust = "sys/kernel/dev/ic/comreg.rs"
@@ -55081,3 +55414,330 @@ notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
 rust = "sys/entry/arch/trap.rs"
 crate = "entry"
 reason = "N10.4.1: entry_user_trap, the one symbol of a trap from user mode that hal's assembly calls, for every machine: it calls the machine's user_trap (arch/<machine>/trap.rs, where the C's code is) and does nothing else; one file, so that entry's exported items stay two (decision 58)"
+
+[[module]]
+rust = "sys/kernel/dev/isa/com_isa.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/com_isa.rs"]
+status = "redesigned"
+notes = "N10.4.13: com(4)'s attachment at isa(4): the typed Driver ComIsa, its softc com(4)'s ComSoftc"
+
+[[module.fn]]
+lz = "sys/dev/isa/com_isa.rs::COM_ISA_CA"
+native = ["ComIsa"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/com_isa.rs::com_isa_probe"
+native = ["ComIsa::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/com_isa.rs::com_isa_attach"
+native = ["ComIsa::attach"]
+kind = "renamed"
+
+[[extra]]
+rust = "sys/kernel/dev/acpi/com_acpi.rs"
+crate = "kernel"
+reason = "N10.4.13: com(4)'s attachment at acpi(4), which amd64's GENERIC has and LZ never ported, written here from the C"
+upstream = ["sys/dev/acpi/com_acpi.c"]
+
+[[module]]
+rust = "sys/kernel/dev/isa/isa.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/isa.rs", "sys/dev/isa/isavar.rs"]
+status = "redesigned"
+notes = "N10.4.13: isa(4): isaattach, isascan and isaprint over IsaArgs, what a row asks for and what its probe claims, each checked before the device attaches; the machine's routines are IsaChipset; the delay port alone, without isadma (N10.6.12)"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::ISA_CA"
+native = ["IsaDriver"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::ISA_CD"
+native = ["ISA_UNITS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::isamatch"
+native = ["IsaDriver::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::isaattach"
+native = ["IsaDriver::attach"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::isaprint"
+native = ["IsaRes::fmt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::free_softc"
+native = []
+kind = "dropped"
+reason = "the softc of a refused probe is a counted handle that no list has before config_attach (config_make_softc): isascan drops the Match that owns it, which frees it"
+
+[[module.fn]]
+lz = "sys/dev/isa/isa.rs::isa_intr_typename"
+native = []
+kind = "dropped"
+reason = "the machine says the kinds of interrupt by their type (dev::amd64::intr::Ist)"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_MAX_CARDS"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_MAX_IDENT"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_MAX_DEVCLASS"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_SERIAL_SIZE"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_NUM_MEM"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_NUM_IO"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_NUM_IRQ"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_NUM_DRQ"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISAPNP_NUM_MEM32"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsapnpRegion"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsapnpPin"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsapnpKnowndev"
+native = []
+kind = "dropped"
+reason = "ISA PnP: amd64's GENERIC has no isapnp0"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IOBASEUNK"
+native = ["IsaRes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IRQUNK"
+native = ["IsaRes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::DRQUNK"
+native = ["IsaRes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::MADDRUNK"
+native = ["IsaRes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISABUS_DMA_32BIT"
+native = []
+kind = "dropped"
+reason = "a flag of the bus's DMA maps, which isadma0 brings (N10.6.12)"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsabusAttachArgs"
+native = ["IsaBusArgs"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs"
+native = ["IsaArgs", "IsaRes"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_iobase"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_iobase"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_iobase"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_iosize"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_iosize"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_iosize"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_irq"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_irq"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_irq"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_drq"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_drq"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_drq"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_drq2"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_drq2"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_drq2"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_maddr"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_maddr"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_maddr"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_msize"
+native = ["IsaArgs::res"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::set_ia_msize"
+native = ["IsaArgs::claim"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::cf_msize"
+native = ["IsaRes::of_row"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_ioh"
+native = []
+kind = "dropped"
+reason = "a handle that isapnp maps for the device it found; every other driver maps its own"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::IsaAttachArgs::ia_memh"
+native = []
+kind = "dropped"
+reason = "a handle that isapnp maps for the device it found; every other driver maps its own"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::Isadev"
+native = ["IsaSoftc"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISA_DRQ_ISFREE"
+native = []
+kind = "dropped"
+reason = "the DMA channels that are taken are isadma0's to know, and come with it (N10.6.12)"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISA_DRQ_ALLOC"
+native = []
+kind = "dropped"
+reason = "the DMA channels that are taken are isadma0's to know, and come with it (N10.6.12)"
+
+[[module.fn]]
+lz = "sys/dev/isa/isavar.rs::ISA_DRQ_FREE"
+native = []
+kind = "dropped"
+reason = "the DMA channels that are taken are isadma0's to know, and come with it (N10.6.12)"
+
+[[module]]
+rust = "sys/kernel/dev/isa/isareg.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/isareg.rs"]
+status = "redesigned"
+notes = "N10.4.13: isareg.h's ports and the memory hole, as LZ had them"

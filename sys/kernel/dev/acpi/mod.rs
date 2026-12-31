@@ -30,8 +30,8 @@
 //! (`ipmi_acpi`, `pluart_acpi`). N7.14c adds acpige(4) (`acpige`), the Generic Event Device,
 //! which LZ never ported, written from the C. N10.4.5 adds acpimadt(4) (`acpimadt`), amd64's, whose
 //! reading of its table the host tests compile too, and N10.4.8 the two clocks, acpihpet(4)
-//! (`acpihpet`) and acpitimer(4) (`acpitimer`), likewise, and N10.4.9 acpiprt(4)
-//! (`acpiprt`).
+//! (`acpihpet`) and acpitimer(4) (`acpitimer`), likewise, N10.4.9 acpiprt(4) (`acpiprt`), and
+//! N10.4.13 com(4)'s attachment (`com_acpi`).
 
 pub mod acpidev;
 pub mod acpireg;
@@ -51,6 +51,8 @@ pub mod acpiprt;
 pub mod acpitimer;
 pub mod acpivar;
 pub mod amltypes;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod com_acpi;
 pub mod dsdt;
 pub mod ipmi_acpi;
 #[cfg(target_arch = "aarch64")]

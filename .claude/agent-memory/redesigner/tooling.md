@@ -1077,3 +1077,5 @@ metadata:
 - (N10.4.10) `--expect-fn` of a function with one caller is a bet on the inliner: name the one that assembly calls by its symbol (`trampoline_run`), which is always a frame.
 - (N10.4.10) A `selftest=` that ends the boot by itself exits 33 before init runs: it cannot share a boot with `init: ...` expectations; `disk` and `clock` go on, `vio`, `fpu`, `intr`, `pci`, `kthread` and `taskq` do not.
 - (N10.4.10) Read the console of the first green boot beside real OpenBSD's log of the same machine (`n10.4.4/obsd.log`), line by line: an extra line (`cd0(ahci0:2:0): Check Condition`) was a filter of the C that a helper written elsewhere (`conf.c`'s `dev_rawpart`) had and ours had not.
+- (N10.4.13) A boot that turns a device off in ddb's UKC does it by name (`disable acpi`), never by row number: another agent's rows of `ioconf.rs` move the numbers, and `PV_*` with them.
+- (N10.4.13) A `ConsDev`-like trait that a frozen file implements may be a row of `bridges.toml`: retiring the file takes the row with it, or `lz check` still counts the bridge.

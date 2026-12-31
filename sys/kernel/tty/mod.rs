@@ -295,6 +295,7 @@ use sysdefs::proc::proc_::{P_WEXIT, PS_CONTROLT, PS_EMBRYO, PS_EXITING, PS_PPWAI
 use sysdefs::sig::signal::{
     SIGHUP, SIGINFO, SIGINT, SIGIO, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
 };
+use sysdefs::time::_time::Timespec;
 use sysdefs::time::time_::Timeval;
 
 use crate::assert::kpanic;
@@ -4296,6 +4297,30 @@ impl<G: ProcGlue> SysctlNode for TtyNode<G> {
 /// `ttytstamp`: record the time of a modem line transition the user asked for
 /// (`TIOCSTSTAMP`).
 pub fn ttytstamp<G: ProcGlue>(tp: &Tty<G>, octs: i32, ncts: i32, odcd: i32, ndcd: i32) {
+    ttytstamp_with(tp, octs, ncts, odcd, ndcd, crate::time::clock::nanotime);
+}
+
+/// [`ttytstamp`] of a transition that a driver's interrupt saw `at`, told later.
+pub fn ttytstamp_at<G: ProcGlue>(
+    tp: &Tty<G>,
+    octs: i32,
+    ncts: i32,
+    odcd: i32,
+    ndcd: i32,
+    at: Timespec,
+) {
+    ttytstamp_with(tp, octs, ncts, odcd, ndcd, || at);
+}
+
+/// [`ttytstamp`]: the time is asked for only when the user did.
+fn ttytstamp_with<G: ProcGlue>(
+    tp: &Tty<G>,
+    octs: i32,
+    ncts: i32,
+    odcd: i32,
+    ndcd: i32,
+    at: impl FnOnce() -> Timespec,
+) {
     let mut doit = 0;
     let flags = tp.t_flags.get();
 
@@ -4316,7 +4341,7 @@ pub fn ttytstamp<G: ProcGlue>(tp: &Tty<G>, octs: i32, ncts: i32, odcd: i32, ndcd
 
     if doit != 0 {
         // microtime(&tp->t_tv): nanotime truncated to microseconds.
-        let tv = Timeval::from_timespec(crate::time::clock::nanotime());
+        let tv = Timeval::from_timespec(at());
         tp.st.lock().tv = tv;
     }
 }

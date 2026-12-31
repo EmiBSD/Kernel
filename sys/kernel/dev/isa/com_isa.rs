@@ -78,120 +78,100 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `com(4)` on the ISA bus: `dev/isa/com_isa.c`.
+//! com(4) at isa(4): a PC's serial ports where they have always been.
 //!
 //! Upstream: sys/dev/isa/com_isa.c @ 3ce1f3f79392
+//! LZ: sys/dev/isa/com_isa.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The softc reaches `com_attach_subr` as `&'static`: `config_make_softc`'s allocation is
-//!   never freed while the device is attached, and the interrupt is established under the
-//!   device's name ([`Device::xname`]).
+//! - None in what is printed or attached.
+//!
+//! ## Redesign
+//! - `com_isa_ca` is the typed driver [`ComIsa`], whose softc is com(4)'s; the resources that the
+//!   probe repairs are claimed as a value ([`IsaArgs::claim`]).
 
-use core::ffi::c_void;
-use core::ptr;
-use core::sync::atomic::Ordering;
+use core::marker::PhantomData;
 
-use crate::dev::ic::com::{
-    COMCONSADDR, COMCONSATTACHED, com_activate, com_attach_subr, comconsioh, comintr, comprobe1,
-};
+use hal::cpu::intr::IPL_TTY;
+use sysdefs::base::errno::Errno;
+
+use crate::assert::kpanic;
+use crate::dev::device::{CD_COCOVM, DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
+use crate::dev::ic::com::{Place, Uart, com_map, com_probe};
+use crate::dev::ic::com_tty::{COM_UNITS, Com, ComHw, ComSoftc, comintr};
 use crate::dev::ic::comreg::{COM_FREQ, COM_NPORTS};
-use crate::dev::ic::comvar::ComSoftc;
-use crate::dev::isa::isavar::{IRQUNK, IsaAttachArgs};
-use crate::kern::subr_prf::panic;
-use crate::machine::bus::{bus_space_map, bus_space_unmap};
-use crate::machine::intr::IPL_TTY;
-use crate::machine::isa_machdep::{IST_EDGE, isa_intr_establish};
-use crate::sys::device::{CfMatch, Cfattach, Device};
+use crate::dev::intr::IntrHandler;
+use crate::dev::isa::isa::{Isa, IsaArgs, IsaRes};
+use crate::dev::machine::intr::Ist;
+use crate::dev::machine::isa_machdep::isa_intr_establish;
+use crate::proc::ProcGlue;
 
-/// `com_isa_ca`.
-pub static COM_ISA_CA: Cfattach = Cfattach {
-    ca_devsize: size_of::<ComSoftc>(),
-    ca_match: Some(com_isa_probe),
-    ca_attach: com_isa_attach,
-    ca_detach: None,
-    ca_activate: Some(com_activate),
-};
+/// `com_isa_ca` with `com_cd`: com(4) at isa(4), over `G`'s processes (the tty's).
+pub struct ComIsa<G>(PhantomData<fn() -> G>);
 
-/// `com_isa_probe`: a UART at the line's port (the console's is taken without probing).
-pub fn com_isa_probe(_parent: Option<&Device>, _match: &CfMatch, aux: *mut c_void) -> i32 {
-    // SAFETY: the ISA bus hands its children `isa_attach_args` (`isascan`).
-    let ia = unsafe { &mut *aux.cast::<IsaAttachArgs>() };
-
-    let iot = ia.ia_iot;
-    let iobase = ia.ia_iobase();
-
-    if !(iobase as usize == COMCONSADDR.load(Ordering::Relaxed)
-        && !COMCONSATTACHED.load(Ordering::Relaxed))
-    {
-        // SAFETY: the GENERIC line's ISA port range, which only this probe touches.
-        let Ok(ioh) = (unsafe { bus_space_map(iot, iobase as usize, COM_NPORTS, 0) }) else {
-            return 0;
-        };
-
-        let rv = comprobe1(iot, ioh);
-
-        bus_space_unmap(iot, ioh, COM_NPORTS);
-
-        if !rv {
-            return 0;
-        }
-    }
-
-    // out:
-    ia.set_ia_iosize(COM_NPORTS as i32);
-    ia.set_ia_msize(0);
-    1
+/// The ports at the address the row has, if it has one.
+fn place_of(ia: &IsaArgs) -> Option<Place> {
+    Some(Place::at(u64::try_from(ia.res().iobase?).ok()?))
 }
 
-/// `com_isa_attach`: map the port (the console's mapping is reused), attach the UART and
-/// establish its interrupt.
-pub fn com_isa_attach(_parent: Option<&Device>, self_: &Device, aux: *mut c_void) {
-    // SAFETY: `com_isa_ca` makes `ComSoftc`s; `config_make_softc`'s allocation lives as long
-    // as the device, which is never freed while attached.
-    let sc: &'static ComSoftc = unsafe { &*ptr::from_ref(self_.softc::<ComSoftc>()) };
-    // SAFETY: as in `com_isa_probe`.
-    let ia = unsafe { &*aux.cast::<IsaAttachArgs>() };
+impl<G: ProcGlue> Driver for ComIsa<G> {
+    const NAME: &'static [u8] = b"com";
+    const CLASS: Devclass = DV_TTY;
+    const MODE: i32 = CD_COCOVM;
+    type Bus = Isa;
+    type Softc = ComSoftc<G>;
 
-    sc.sc_hwflags.set(0);
-    sc.sc_swflags.set(0);
-
-    let iobase = ia.ia_iobase() as usize;
-    let iot = ia.ia_iot;
-
-    let ioh = if iobase != COMCONSADDR.load(Ordering::Relaxed) {
-        // SAFETY: as in `com_isa_probe`.
-        match unsafe { bus_space_map(iot, iobase, COM_NPORTS, 0) } {
-            Ok(ioh) => ioh,
-            Err(_) => panic(format_args!("com_isa_attach: mapping failed")),
+    fn units() -> &'static UnitTable {
+        &COM_UNITS
+    }
+    fn softc(_id: &Ident<'_>) -> ComSoftc<G> {
+        ComSoftc::new()
+    }
+    /// `com_isa_probe`.
+    fn probe(_parent: Option<&DevRef>, _m: &Match, ia: &IsaArgs) -> i32 {
+        if !place_of(ia).is_some_and(|p| com_probe(&p)) {
+            return 0;
         }
-    } else {
-        match comconsioh() {
-            Some(ioh) => ioh,
-            None => panic(format_args!("com_isa_attach: mapping failed")),
-        }
-    };
-
-    sc.sc_iot.set(Some(iot));
-    sc.sc_ioh.set(Some(ioh));
-    sc.sc_iobase.set(iobase);
-    sc.sc_frequency.set(COM_FREQ);
-
-    com_attach_subr(sc);
-
-    let irq = ia.ia_irq();
-    if irq != IRQUNK {
-        // SAFETY: the softc is the device, alive while attached (see above).
-        let name: &'static str = unsafe { &*ptr::from_ref(sc.sc_dev.xname()) };
-        let ih = isa_intr_establish(
-            ia.ia_ic,
-            irq,
-            IST_EDGE,
-            IPL_TTY,
-            comintr,
-            ptr::from_ref(sc).cast_mut().cast::<c_void>(),
-            name,
+        ia.claim(IsaRes {
+            iosize: Some(COM_NPORTS as i32),
+            msize: 0,
+            ..*ia.res()
+        });
+        1
+    }
+    /// `com_isa_attach`.
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &ComSoftc<G>, ia: &IsaArgs) {
+        let Some((port, console)) = place_of(ia).and_then(|p| com_map(&p).ok()) else {
+            kpanic(format_args!("com_isa_attach: mapping failed"));
+        };
+        let com = Com::new(
+            dev.xname_bytes(),
+            dev.unit(),
+            ComHw {
+                port,
+                uart: Uart::Unknown,
+                freq: COM_FREQ,
+                fifolen: 0,
+                console,
+            },
         );
-        sc.sc_ih.set(ih.map_or(ptr::null_mut(), |ih| ih.as_ptr()));
+        com.attach_subr(sc);
+
+        // The bus checked that the interrupt is one of the ISA's.
+        if let Some(irq) = ia.res().irq.and_then(|irq| u8::try_from(irq).ok())
+            && let Some(ih) = isa_intr_establish(
+                irq,
+                Ist::Edge,
+                IPL_TTY,
+                IntrHandler::Shared(comintr::<G>, com.handle().clone()),
+                com.xname(),
+            )
+        {
+            com.set_intr(ih);
+        }
+    }
+    fn activate(_dev: &DevRef, sc: &ComSoftc<G>, act: i32) -> Option<Result<(), Errno>> {
+        Some(sc.activate(act))
     }
 }
 /* </CODE> */

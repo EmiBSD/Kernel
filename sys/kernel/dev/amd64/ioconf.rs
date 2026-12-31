@@ -21,15 +21,16 @@
 //! Not an OpenBSD file; arm64's (`kernel::dev::arm64::ioconf`) says how the tables are laid out.
 //!
 //! ## Deviations
-//! - The rows are those of the drivers that N10.4 has brought, in the order in which `config(8)` puts
-//!   GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen tree until the
-//!   last one is here.
+//! - The rows are those of the drivers that N10.4 has brought, each step's in the order in which
+//!   `config(8)` puts GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen
+//!   tree until the last one is here.
 
 use crate::dev::acpi::acpihpet::ACPIHPET;
 use crate::dev::acpi::acpimadt::ACPIMADT;
 use crate::dev::acpi::acpimcfg::ACPIMCFG;
 use crate::dev::acpi::acpiprt::ACPIPRT;
 use crate::dev::acpi::acpitimer::ACPITIMER;
+use crate::dev::acpi::com_acpi::ComAcpi;
 use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::acpipci::ACPIPCI;
 use crate::dev::amd64::bios::BIOS;
@@ -37,8 +38,12 @@ use crate::dev::amd64::cpu::CPU;
 use crate::dev::amd64::ioapic::IOAPIC;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
-use crate::dev::device::{Cfdata, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed};
+use crate::dev::device::{
+    Cfdata, FSTATE_DNOTFOUND, FSTATE_NOTFOUND, FSTATE_STAR, Ioconf, Pdevinit, Typed,
+};
 use crate::dev::disk::Nam2blk;
+use crate::dev::isa::com_isa::ComIsa;
+use crate::dev::isa::isa::IsaDriver;
 use crate::dev::pci::ahci_pci::AHCI_PCI;
 use crate::dev::pci::pci::PCI;
 use crate::dev::pci::ppb::PPB;
@@ -57,6 +62,12 @@ static ACPI_BIOS: Typed<AcpiBiosDriver<Kern>> = Typed::NEW;
 static CD: Typed<CdDriver<Kern>> = Typed::NEW;
 /// `sd_cd`/`sd_ca`, with the kernel's glue.
 static SD: Typed<SdDriver<Kern>> = Typed::NEW;
+/// `isa_ca`.
+static ISA: Typed<IsaDriver> = Typed::NEW;
+/// `com_acpi_ca`, with the kernel's glue.
+static COM_ACPI: Typed<ComAcpi<Kern>> = Typed::NEW;
+/// `com_isa_ca`, with the kernel's glue.
+static COM_ISA: Typed<ComIsa<Kern>> = Typed::NEW;
 
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
@@ -73,9 +84,10 @@ const PV_SCSIBUS: &[i16] = &[6];
 const PV_BIOS: &[i16] = &[10];
 /// `pv[]` for children of `acpi0` (`cfdata[11]`).
 const PV_ACPI: &[i16] = &[11];
-
 /// `pv[]` for children of `ppb*` (`cfdata[19]`).
 const PV_PPB: &[i16] = &[19];
+/// `pv[]` for children of `isa0` (`cfdata[21]`).
+const PV_ISA: &[i16] = &[21];
 
 /// `loc[]` at `pcibus` with the default `bus = -1`.
 const LOC_PCIBUS_UNK: &[i64] = &[-1];
@@ -83,6 +95,8 @@ const LOC_PCIBUS_UNK: &[i64] = &[-1];
 const LOC_PCI_UNK: &[i64] = &[-1, -1];
 /// `loc[]` at `scsibus` with the defaults `target = -1, lun = -1`.
 const LOC_SCSIBUS_UNK: &[i64] = &[-1, -1];
+/// `loc[]` at `acpi` with the default `addr = -1`.
+const LOC_ACPI_UNK: &[i64] = &[-1];
 
 /// `cf_locnames` at `pcibus`: `bus`.
 const LN_PCIBUS: i32 = 1;
@@ -90,35 +104,22 @@ const LN_PCIBUS: i32 = 1;
 const LN_PCI: i32 = 3;
 /// `cf_locnames` at `scsibus`: `target`, `lun`.
 const LN_SCSIBUS: i32 = 6;
+/// `cf_locnames` at `acpi`: `addr`.
+const LN_ACPI: i32 = 9;
+/// `cf_locnames` at `isa`: `port`, `size`, `iomem`, `iosiz`, `irq`, `drq`, `drq2`.
+const LN_ISA: i32 = 11;
 
 /// `cfdata[]`.
-static CFDATA: [Cfdata; 21] = [
+#[rustfmt::skip] // a line per row
+static CFDATA: [Cfdata; 31] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
     Cfdata::new(&CPU, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
     // 2: pci* at mainbus0
-    Cfdata::new(
-        &PCI,
-        0,
-        FSTATE_STAR,
-        LOC_PCIBUS_UNK,
-        0,
-        PV_MAINBUS,
-        LN_PCIBUS,
-        0,
-    ),
+    Cfdata::new(&PCI, 0, FSTATE_STAR, LOC_PCIBUS_UNK, 0, PV_MAINBUS, LN_PCIBUS, 0),
     // 3: virtio* at pci?
-    Cfdata::new(
-        &VIRTIO_PCI,
-        0,
-        FSTATE_STAR,
-        LOC_PCI_UNK,
-        0,
-        PV_PCI,
-        LN_PCI,
-        0,
-    ),
+    Cfdata::new(&VIRTIO_PCI, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
     // 4: vio* at virtio?
     Cfdata::new(&VIO, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
     // 5: vioblk* at virtio?
@@ -126,27 +127,9 @@ static CFDATA: [Cfdata; 21] = [
     // 6: scsibus* at scsi? (vioblk, ahci)
     Cfdata::new(&SCSIBUS, 0, FSTATE_STAR, &[], 0, PV_SCSI, 0, 0),
     // 7: sd* at scsibus?
-    Cfdata::new(
-        &SD,
-        0,
-        FSTATE_STAR,
-        LOC_SCSIBUS_UNK,
-        0,
-        PV_SCSIBUS,
-        LN_SCSIBUS,
-        0,
-    ),
+    Cfdata::new(&SD, 0, FSTATE_STAR, LOC_SCSIBUS_UNK, 0, PV_SCSIBUS, LN_SCSIBUS, 0),
     // 8: cd* at scsibus?
-    Cfdata::new(
-        &CD,
-        0,
-        FSTATE_STAR,
-        LOC_SCSIBUS_UNK,
-        0,
-        PV_SCSIBUS,
-        LN_SCSIBUS,
-        0,
-    ),
+    Cfdata::new(&CD, 0, FSTATE_STAR, LOC_SCSIBUS_UNK, 0, PV_SCSIBUS, LN_SCSIBUS, 0),
     // 9: ahci* at pci? flags 0x0000
     Cfdata::new(&AHCI_PCI, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
     // 10: bios0 at mainbus0
@@ -154,32 +137,65 @@ static CFDATA: [Cfdata; 21] = [
     // 11: acpi0 at bios0
     Cfdata::new(&ACPI_BIOS, 0, FSTATE_NOTFOUND, &[], 0, PV_BIOS, 0, 0),
     // 12: acpitimer* at acpi?
-    Cfdata::new(&ACPITIMER, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    Cfdata::new(&ACPITIMER, 0, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 0),
     // 13: acpihpet* at acpi?
-    Cfdata::new(&ACPIHPET, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    Cfdata::new(&ACPIHPET, 0, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 0),
     // 14: acpimadt0 at acpi?
-    Cfdata::new(&ACPIMADT, 0, FSTATE_NOTFOUND, &[], 0, PV_ACPI, 0, 0),
+    Cfdata::new(&ACPIMADT, 0, FSTATE_NOTFOUND, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 0),
     // 15: ioapic* at mainbus?
     Cfdata::new(&IOAPIC, 0, FSTATE_STAR, &[], 0, PV_MAINBUS, 0, 0),
     // 16: acpiprt* at acpi?
-    Cfdata::new(&ACPIPRT, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    Cfdata::new(&ACPIPRT, 0, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 0),
     // 17: acpipci* at acpi?
-    Cfdata::new(&ACPIPCI, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    Cfdata::new(&ACPIPCI, 0, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 0),
     // 18: acpimcfg* at acpi?
-    Cfdata::new(&ACPIMCFG, 0, FSTATE_STAR, &[], 0, PV_ACPI, 0, 0),
+    Cfdata::new(&ACPIMCFG, 0, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 0),
     // 19: ppb* at pci?
     Cfdata::new(&PPB, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
     // 20: pci* at ppb?
-    Cfdata::new(
-        &PCI,
-        0,
-        FSTATE_STAR,
-        LOC_PCIBUS_UNK,
-        0,
-        PV_PPB,
-        LN_PCIBUS,
-        0,
-    ),
+    Cfdata::new(&PCI, 0, FSTATE_STAR, LOC_PCIBUS_UNK, 0, PV_PPB, LN_PCIBUS, 0),
+    // 21: isa0 at mainbus0
+    Cfdata::new(&ISA, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
+    // 22: com0 at isa? port 0x3f8 irq 4
+    Cfdata::new(&COM_ISA, 0, FSTATE_NOTFOUND, &[0x3f8, 0, -1, 0, 4, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 23: com1 at isa? port 0x2f8 irq 3
+    Cfdata::new(&COM_ISA, 1, FSTATE_NOTFOUND, &[0x2f8, 0, -1, 0, 3, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 24: com2 at isa? port 0x3e8 irq 5
+    Cfdata::new(&COM_ISA, 2, FSTATE_NOTFOUND, &[0x3e8, 0, -1, 0, 5, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 25: com3 at isa? disable port 0x2e8 irq 9
+    Cfdata::new(&COM_ISA, 3, FSTATE_DNOTFOUND, &[0x2e8, 0, -1, 0, 9, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 26: com0 at acpi? addr 0x3f8
+    Cfdata::new(&COM_ACPI, 0, FSTATE_NOTFOUND, &[0x3f8], 0, PV_ACPI, LN_ACPI, 0),
+    // 27: com1 at acpi? addr 0x2f8
+    Cfdata::new(&COM_ACPI, 1, FSTATE_NOTFOUND, &[0x2f8], 0, PV_ACPI, LN_ACPI, 0),
+    // 28: com2 at acpi? addr 0x3e8
+    Cfdata::new(&COM_ACPI, 2, FSTATE_NOTFOUND, &[0x3e8], 0, PV_ACPI, LN_ACPI, 0),
+    // 29: com3 at acpi? addr 0x2e8
+    Cfdata::new(&COM_ACPI, 3, FSTATE_NOTFOUND, &[0x2e8], 0, PV_ACPI, LN_ACPI, 0),
+    // 30: com* at acpi?
+    Cfdata::new(&COM_ACPI, 4, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 4),
+];
+
+/// `locnames[]`: the names of the locators.
+static LOCNAMES: [&[u8]; 13] = [
+    b"bus",
+    b"dev",
+    b"function",
+    b"target",
+    b"lun",
+    b"addr",
+    b"port",
+    b"size",
+    b"iomem",
+    b"iosiz",
+    b"irq",
+    b"drq",
+    b"drq2",
+];
+/// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's and isa's, each in the order
+/// of a row's.
+static LOCNAMP: [i16; 19] = [
+    -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1,
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.
@@ -222,9 +238,8 @@ pub static IOCONF: Ioconf = Ioconf {
     cfdata: &CFDATA,
     roots: &[0],
     pdevinit: &PDEVINIT,
-    locnames: &[b"bus", b"dev", b"function", b"target", b"lun"],
-    // The empty run, then pcibus's, pci's and scsibus's.
-    locnamp: &[-1, 0, -1, 1, 2, -1, 3, 4, -1],
+    locnames: &LOCNAMES,
+    locnamp: &LOCNAMP,
     nam2blk: &NAM2BLK,
 };
 /* </CODE> */

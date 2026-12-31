@@ -56,11 +56,11 @@
 //!   the softc and acpi0's softc, one for the SPCR's bytes, and a trampoline from the softc
 //!   to the port's interrupt) -> no softc of its own: the device's softc is pluart(4)'s
 //!   (`PluartDev`, the port once attached); acpi0 is [`acpi_softc`], the node's name is read
-//!   under acpi(4)'s lock, the registers' address is passed to [`pluart_acpi_is_console`]
+//!   under acpi(4)'s lock, the registers' address is passed to [`acpi_spcr_names`]
 //!   (the C's `sc_addr`, read only there), the interrupt handle is the port's
 //!   ([`Pluart::set_irq`]) and the handler is `pluart_intr` over the port's counted handle
-//!   (`IntrHandler::Shared`), as the FDT attachment's. The SPCR is read through a
-//!   `sysdefs::abi_pod!` layout (`hal::user::pod_from_bytes`).
+//!   (`IntrHandler::Shared`), as the FDT attachment's. The SPCR is acpi0's to read
+//!   ([`acpi_spcr_names`]), which com(4)'s attachment asks too (N10.4.13).
 //! - N7.14b (U92): `pluart_acpi_ca` is the typed `Driver` [`PluartAcpi`] (`type Bus = Acpi`,
 //!   the softc pluart(4)'s `PluartDev`, the units `PLUART_UNITS`), where N7.11a part D had the
 //!   FDT attachment's hand-written `DriverOps` (`PluartDriver`) dispatch on the arguments'
@@ -70,11 +70,9 @@ use core::marker::PhantomData;
 
 use hal::cpu::intr::IPL_TTY;
 use hal::sync::once::OnceStatic;
-use hal::user::pod_from_bytes;
 
 use crate::base::prf::{Str, printf};
-use crate::dev::acpi::acpi::{acpi_lock, acpi_matchhids, acpi_softc};
-use crate::dev::acpi::acpireg::{AcpiGas, AcpiSpcr, AcpiTableHeader, GAS_SYSTEM_MEMORY, SPCR_SIG};
+use crate::dev::acpi::acpi::{acpi_lock, acpi_matchhids, acpi_spcr_names};
 use crate::dev::acpi::acpivar::{Acpi, AcpiAttachArgs};
 use crate::dev::acpi::dsdt::{aml_node, cstr};
 use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
@@ -89,30 +87,6 @@ pub const PLUART_HIDS: [&str; 1] = ["ARMH0011"];
 /// `pluart_acpi_ca` with `pluart_cd`: pluart(4) on ACPI, over `G`'s processes (the tty's).
 /// The machine's table has its `Typed` static.
 pub struct PluartAcpi<G>(PhantomData<fn() -> G>);
-
-sysdefs::abi_pod!(AcpiSpcr {
-    hdr: AcpiTableHeader,
-    interface_type: u8,
-    reserved1: [u8; 3],
-    base_address: AcpiGas,
-    interrupt_type: u8,
-    irq: u8,
-    gsiv: u32,
-    baud_rate: u8,
-    parity: u8,
-    stop_bits: u8,
-    flow_control: u8,
-    terminal_type: u8,
-    reserved2: u8,
-    pci_device_id: u16,
-    pci_vendor_id: u16,
-    pci_bus: u8,
-    pci_device: u8,
-    pci_function: u8,
-    pci_flags: u32,
-    pci_segment: u8,
-    reserved3: u32,
-});
 
 /// `pluart_acpi_match(parent, match, aux)`: an `ARMH0011` with registers and an interrupt.
 pub fn pluart_acpi_match(aaa: &AcpiAttachArgs) -> i32 {
@@ -171,7 +145,7 @@ pub fn pluart_acpi_attach<G: ProcGlue>(
     };
     sc.set_irq(ih);
 
-    sc.attach_common(pluart_acpi_is_console(aaa.addr[0]));
+    sc.attach_common(acpi_spcr_names(aaa.addr[0]));
     Some(sc)
 }
 
@@ -198,68 +172,12 @@ impl<G: ProcGlue> Driver for PluartAcpi<G> {
         }
     }
 }
-
-/// Whether the SPCR `table` names system memory at `addr`.
-pub fn spcr_names(table: &[u8], addr: u64) -> bool {
-    if !table.starts_with(SPCR_SIG) {
-        return false;
-    }
-    let Some(spcr) = pod_from_bytes::<AcpiSpcr>(table) else {
-        return false;
-    };
-    let base = spcr.base_address;
-    i32::from(base.address_space_id) == GAS_SYSTEM_MEMORY && base.address == addr
-}
-
-/// `pluart_acpi_is_console(sc)`: whether an SPCR among acpi0's tables names the UART whose
-/// registers are at `addr` (the C's `sc_addr`).
-pub fn pluart_acpi_is_console(addr: u64) -> bool {
-    let Some(acpi) = acpi_softc() else {
-        return false;
-    };
-    let w = acpi_lock();
-    acpi.sc_tables
-        .get(&w)
-        .iter()
-        .any(|q| spcr_names(q.q_table, addr))
-}
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::vec;
-    use std::vec::Vec;
-
-    /// An SPCR of `len` bytes whose base address is `space`:`addr`.
-    fn spcr(space: u8, addr: u64, len: usize) -> Vec<u8> {
-        let mut t = vec![0u8; len];
-        t[..4].copy_from_slice(SPCR_SIG);
-        // `base_address` follows the header (36 bytes) and four bytes of interface type.
-        t[40] = space;
-        t[44..52].copy_from_slice(&addr.to_le_bytes());
-        t
-    }
-
-    #[test]
-    fn the_spcr_names_its_uart_in_system_memory() {
-        let t = spcr(0, 0x0900_0000, size_of::<AcpiSpcr>());
-        assert!(spcr_names(&t, 0x0900_0000));
-        assert!(!spcr_names(&t, 0x0900_1000));
-    }
-
-    #[test]
-    fn other_spaces_tables_and_short_spcrs_name_nothing() {
-        // System I/O space.
-        assert!(!spcr_names(&spcr(1, 0x3f8, size_of::<AcpiSpcr>()), 0x3f8));
-        // Another table.
-        let mut t = spcr(0, 0x0900_0000, size_of::<AcpiSpcr>());
-        t[..4].copy_from_slice(b"MCFG");
-        assert!(!spcr_names(&t, 0x0900_0000));
-        // Cut short of a whole SPCR.
-        assert!(!spcr_names(&spcr(0, 0x0900_0000, 60), 0x0900_0000));
-    }
 
     #[test]
     fn match_needs_a_range_and_an_interrupt() {

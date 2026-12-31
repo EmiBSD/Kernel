@@ -257,10 +257,11 @@ use super::acpireg::{
     ACPI_PM1_RTC_EN, ACPI_PM1_RTC_STS, ACPI_PM1_SCI_EN, ACPI_PM1_SLP_EN, ACPI_PM1_SLP_TYPX_MASK,
     ACPI_PM1_SLPBTN_EN, ACPI_PM1_SLPBTN_STS, ACPI_PM1_WAK_STS, ACPI_PM2_ARB_DIS, ACPI_STATE_D0,
     ACPI_STATE_S0, ACPI_STATE_S3, ACPI_STATE_S4, ACPI_STATE_S5, AcpiFadt, AcpiGas, AcpiRsdp,
-    AcpiRsdp1, AcpiTableHeader, FADT_HW_REDUCED_ACPI, FADT_POWER_S0_IDLE_CAPABLE, FADT_PWR_BUTTON,
-    FADT_RESET_REG_SUP, FADT_SIG, FADT_SLP_BUTTON, GAS_EMBEDDED, GAS_PCI_CFG_SPACE,
-    GAS_SYSTEM_IOSPACE, GAS_SYSTEM_MEMORY, SSDT_SIG, acpi_adr_pcidev, acpi_adr_pcifun,
-    acpi_pci_bus, acpi_pci_dev, acpi_pci_fn, acpi_pci_reg, acpi_pci_seg, acpi_pm1_slp_typx,
+    AcpiRsdp1, AcpiSpcr, AcpiTableHeader, FADT_HW_REDUCED_ACPI, FADT_POWER_S0_IDLE_CAPABLE,
+    FADT_PWR_BUTTON, FADT_RESET_REG_SUP, FADT_SIG, FADT_SLP_BUTTON, GAS_EMBEDDED,
+    GAS_PCI_CFG_SPACE, GAS_SYSTEM_IOSPACE, GAS_SYSTEM_MEMORY, SPCR_SIG, SSDT_SIG, acpi_adr_pcidev,
+    acpi_adr_pcifun, acpi_pci_bus, acpi_pci_dev, acpi_pci_fn, acpi_pci_reg, acpi_pci_seg,
+    acpi_pm1_slp_typx,
 };
 use super::acpivar::{
     ACPI_IOREAD, ACPI_IOWRITE, ACPIREG_GPE_EN, ACPIREG_GPE_STS, ACPIREG_GPE0_EN, ACPIREG_GPE0_STS,
@@ -561,6 +562,29 @@ sysdefs::abi_pod!(AcpiFadt {
     sleep_control_reg: AcpiGas,
     sleep_status_reg: AcpiGas,
 });
+sysdefs::abi_pod!(AcpiSpcr {
+    hdr: AcpiTableHeader,
+    interface_type: u8,
+    reserved1: [u8; 3],
+    base_address: AcpiGas,
+    interrupt_type: u8,
+    irq: u8,
+    gsiv: u32,
+    baud_rate: u8,
+    parity: u8,
+    stop_bits: u8,
+    flow_control: u8,
+    terminal_type: u8,
+    reserved2: u8,
+    pci_device_id: u16,
+    pci_vendor_id: u16,
+    pci_bus: u8,
+    pci_device: u8,
+    pci_function: u8,
+    pci_flags: u32,
+    pci_segment: u8,
+    reserved3: u32,
+});
 
 /// `rw_enter_write(&sc->sc_lck)`: the witness an entry point of the interpreter takes.
 pub fn acpi_lock() -> AmlLock {
@@ -570,6 +594,31 @@ pub fn acpi_lock() -> AmlLock {
 /// `acpi_softc`, read: acpi0's softc, `None` before it attached.
 pub fn acpi_softc() -> Option<&'static AcpiSoftc> {
     ACPI_SOFTC.get().copied()
+}
+
+/// Whether the SPCR `table` names system memory at `addr`.
+fn spcr_names(table: &[u8], addr: u64) -> bool {
+    if !table.starts_with(SPCR_SIG) {
+        return false;
+    }
+    let Some(spcr) = pod_from_bytes::<AcpiSpcr>(table) else {
+        return false;
+    };
+    let base = spcr.base_address;
+    i32::from(base.address_space_id) == GAS_SYSTEM_MEMORY && base.address == addr
+}
+
+/// Whether an SPCR among acpi0's tables names the UART whose registers are in memory at `addr` as
+/// the console: `pluart_acpi_is_console` and `com_acpi_is_console`.
+pub fn acpi_spcr_names(addr: u64) -> bool {
+    let Some(sc) = acpi_softc() else {
+        return false;
+    };
+    let w = acpi_lock();
+    sc.sc_tables
+        .get(&w)
+        .iter()
+        .any(|q| spcr_names(q.q_table, addr))
 }
 
 /// `DEVNAME(sc)`: acpi0's name.
@@ -4749,6 +4798,35 @@ mod tests {
         acpi_addtask(AcpiTask::Notify(aml_root(), 3));
         aml_test_reset(&mut m.w);
         assert!(!acpi_dotask(&mut m.w));
+    }
+
+    /// An SPCR of `len` bytes whose base address is `space`:`addr`.
+    fn spcr(space: u8, addr: u64, len: usize) -> std::vec::Vec<u8> {
+        let mut t = vec![0u8; len];
+        t[..4].copy_from_slice(SPCR_SIG);
+        // `base_address` follows the header (36 bytes) and four bytes of interface type.
+        t[40] = space;
+        t[44..52].copy_from_slice(&addr.to_le_bytes());
+        t
+    }
+
+    #[test]
+    fn the_spcr_names_its_uart_in_system_memory() {
+        let t = spcr(0, 0x0900_0000, size_of::<AcpiSpcr>());
+        assert!(spcr_names(&t, 0x0900_0000));
+        assert!(!spcr_names(&t, 0x0900_1000));
+    }
+
+    #[test]
+    fn other_spaces_tables_and_short_spcrs_name_nothing() {
+        // System I/O space.
+        assert!(!spcr_names(&spcr(1, 0x3f8, size_of::<AcpiSpcr>()), 0x3f8));
+        // Another table.
+        let mut t = spcr(0, 0x0900_0000, size_of::<AcpiSpcr>());
+        t[..4].copy_from_slice(b"MCFG");
+        assert!(!spcr_names(&t, 0x0900_0000));
+        // Cut short of a whole SPCR.
+        assert!(!spcr_names(&spcr(0, 0x0900_0000, 60), 0x0900_0000));
     }
 }
 /* </TESTS> */

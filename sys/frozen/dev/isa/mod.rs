@@ -17,14 +17,12 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The ISA bus: OpenBSD `sys/dev/isa/`: the bus itself (`isa.c`, `isavar.h`), the register
-//! map amd64's timer code needs (`isareg.h`) and `com(4)`'s attachment (`com_isa.c`),
-//! `pckbc(4)`'s (`pckbc_isa.c`). M16a adds the DMA controller (`isadma.c`, `isadmareg.h`,
-//! `isadmavar.h`) and the floppy (`fdc.c`, `fd.c`, `fdlink.h`, `fdreg.h`); all but `fdreg.h`,
-//! like `isadma`'s attachment, exist where cfg `machine_x86` is set
-//! (`machine::x86`).
+//! What is left of the ISA bus's devices, OpenBSD `sys/dev/isa/`: the DMA controller (`isadma.c`,
+//! `isadmareg.h`, `isadmavar.h`), the floppy (`fdc.c`, `fd.c`, `fdlink.h`, `fdreg.h`), `lpt(4)`'s,
+//! `pckbc(4)`'s and `vga(4)`'s attachments (`lpt_isa.c`, `pckbc_isa.c`, `vga_isa.c`) and the speaker
+//! (`pcppi.c`, `spkr.c`). The bus itself and `com(4)`'s attachment are in `sys/kernel/dev/isa/`
+//! since N10.4.13.
 
-pub mod com_isa;
 #[cfg(machine_x86)]
 pub mod fd;
 #[cfg(machine_x86)]
@@ -33,15 +31,10 @@ pub mod fdc;
 pub mod fdlink;
 #[forbid(unsafe_code)]
 pub mod fdreg;
-#[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/isa/isa.c
-pub mod isa;
 pub mod isadma;
 #[forbid(unsafe_code)]
 pub mod isadmareg;
 pub mod isadmavar;
-#[forbid(unsafe_code)]
-pub mod isareg;
-pub mod isavar;
 pub mod lpt_isa;
 #[cfg(machine_x86)]
 pub mod pckbc_isa;

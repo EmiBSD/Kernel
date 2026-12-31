@@ -51,43 +51,46 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! ISA bus conventions: `<dev/isa/isareg.h>`.
+//! Where the PC's oldest devices are: `<dev/isa/isareg.h>`.
 //!
 //! Upstream: sys/dev/isa/isareg.h @ 3ce1f3f79392
+//! LZ: sys/dev/isa/isareg.rs@e8249449d905
 //!
-//! Status: `wip`. Milestone M2 needs the timer and RTC ports for `delay(9)`; M7b the ISA
-//! memory hole (`bus_space_map`); the ISA bus (M8) adds the DMA controllers' ports
-//! (`isaattach` maps the delay port among the page registers); `pckbc(4)` (M16d) the
-//! keyboard controller's `IO_KBD`. The other port assignments
-//! and the IRQ names come with their drivers.
+//! ## Deviations
+//! - The ports of the devices that no driver of the tree has, and the names of the interrupts
+//!   (`IRQ_*`), come with the first that needs one.
+//!
+//! ## Redesign
+//! - None: a header of constants.
 
-/// `IO_DMA1`: 8237A DMA Controller #1.
+/// `IO_DMA1`: 8237A DMA controller #1.
 pub const IO_DMA1: u16 = 0x000;
-/// `IO_ICU1`: 8259A Interrupt Controller #1.
+/// `IO_ICU1`: 8259A interrupt controller #1.
 pub const IO_ICU1: u16 = 0x020;
-/// `IO_ICU2`: 8259A Interrupt Controller #2.
-pub const IO_ICU2: u16 = 0x0a0;
-/// `IO_ICUSIZE`: 8259A interrupt controllers.
-pub const IO_ICUSIZE: u16 = 16;
-/// 8253 Timer #1.
+/// `IO_TIMER1`: 8253 timer #1.
 pub const IO_TIMER1: u16 = 0x040;
-/// `IO_KBD`: 8042 Keyboard.
+/// `IO_KBD`: 8042 keyboard.
 pub const IO_KBD: u16 = 0x060;
-/// `IO_PPI`: Programmable Peripheral Interface.
+/// `IO_PPI`: programmable peripheral interface.
 pub const IO_PPI: u16 = 0x061;
-/// RTC.
+/// `IO_RTC`: the battery clock.
 pub const IO_RTC: u16 = 0x070;
-/// NMI Control.
+/// `IO_NMI`: NMI control.
 pub const IO_NMI: u16 = IO_RTC;
-/// `IO_DMAPG`: DMA Page Registers.
+/// `IO_DMAPG`: DMA page registers.
 pub const IO_DMAPG: u16 = 0x080;
-/// `IO_DMA2`: 8237A DMA Controller #2.
+/// `IO_ICU2`: 8259A interrupt controller #2.
+pub const IO_ICU2: u16 = 0x0a0;
+/// `IO_DMA2`: 8237A DMA controller #2.
 pub const IO_DMA2: u16 = 0x0c0;
 
-/// `IOM_BEGIN`: start of I/O Memory "hole".
-pub const IOM_BEGIN: usize = 0x0a0000;
-/// `IOM_END`: end of I/O Memory "hole".
-pub const IOM_END: usize = 0x100000;
+/// `IO_ICUSIZE`: 8259A interrupt controllers.
+pub const IO_ICUSIZE: u16 = 16;
+
+/// `IOM_BEGIN`: start of the I/O memory "hole".
+pub const IOM_BEGIN: usize = 0x0a_0000;
+/// `IOM_END`: its end.
+pub const IOM_END: usize = 0x10_0000;
 /// `IOM_SIZE`.
 pub const IOM_SIZE: usize = IOM_END - IOM_BEGIN;
 /* </CODE> */
@@ -96,32 +99,29 @@ pub const IOM_SIZE: usize = IOM_END - IOM_BEGIN;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reftest::{defines, int};
 
     #[test]
     #[ignore = "needs OPENBSD_SRC (just test-ref)"]
     fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/isa/isareg.h");
-        assert_eq!(
-            crate::reftest::int(&defs, "IO_TIMER1"),
-            Some(IO_TIMER1 as i64)
-        );
-        assert_eq!(crate::reftest::int(&defs, "IO_ICU1"), Some(IO_ICU1 as i64));
-        assert_eq!(crate::reftest::int(&defs, "IO_ICU2"), Some(IO_ICU2 as i64));
-        assert_eq!(crate::reftest::int(&defs, "IO_KBD"), Some(IO_KBD as i64));
-        assert_eq!(crate::reftest::int(&defs, "IO_PPI"), Some(IO_PPI as i64));
-        assert_eq!(crate::reftest::int(&defs, "IO_RTC"), Some(IO_RTC as i64));
-        assert_eq!(crate::reftest::int(&defs, "IO_NMI"), Some(IO_NMI as i64));
-        assert_eq!(
-            crate::reftest::int(&defs, "IOM_BEGIN"),
-            Some(IOM_BEGIN as i64)
-        );
-        assert_eq!(crate::reftest::int(&defs, "IOM_END"), Some(IOM_END as i64));
-        assert_eq!(crate::reftest::int(&defs, "IO_DMA1"), Some(IO_DMA1 as i64));
-        assert_eq!(
-            crate::reftest::int(&defs, "IO_DMAPG"),
-            Some(IO_DMAPG as i64)
-        );
-        assert_eq!(crate::reftest::int(&defs, "IO_DMA2"), Some(IO_DMA2 as i64));
+        let defs = defines("sys/dev/isa/isareg.h");
+        for (name, v) in [
+            ("IO_DMA1", i64::from(IO_DMA1)),
+            ("IO_ICU1", IO_ICU1.into()),
+            ("IO_TIMER1", IO_TIMER1.into()),
+            ("IO_KBD", IO_KBD.into()),
+            ("IO_PPI", IO_PPI.into()),
+            ("IO_RTC", IO_RTC.into()),
+            ("IO_NMI", IO_NMI.into()),
+            ("IO_DMAPG", IO_DMAPG.into()),
+            ("IO_ICU2", IO_ICU2.into()),
+            ("IO_DMA2", IO_DMA2.into()),
+            ("IO_ICUSIZE", IO_ICUSIZE.into()),
+            ("IOM_BEGIN", IOM_BEGIN as i64),
+            ("IOM_END", IOM_END as i64),
+        ] {
+            assert_eq!(int(&defs, name), Some(v), "{name}");
+        }
     }
 }
 /* </TESTS> */
