@@ -492,8 +492,8 @@ smoke: smoke-build
 
 # What the smoke recipes boot: the MULTIPROCESSOR kernels with `--features qemu` (`smoke-up`
 # boots them too, on one processor), the init stand-ins, `smoke-cd80`'s cd80.iso (M16g) and
-# the two efiboot images the converted arm64 recipes boot (`efiboot-images-arm64`).
-smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-amd64 efiboot-arm64 build-bsdrd cd-iso-amd64 efiboot-images-arm64
+# the two efiboot images of each arch (`efiboot-images-amd64`, `efiboot-images-arm64`).
+smoke-build: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-amd64 efiboot-arm64 build-bsdrd cd-iso-amd64 efiboot-images-amd64 efiboot-images-arm64
 
 # `smoke-boot`, the first of `smokes` (it was `smoke`'s own body until the smokes ran in
 # parallel). Boots per arch, every one with a virtio network card on QEMU's user network: a
@@ -891,10 +891,10 @@ internet_check := "--send-after login: --send 'root\\n' --send-after Password: -
 # reaches ksh's forked child before its exec is caught by the trap handler it inherited and
 # then forgotten (bin/ksh/jobs.c exchild, trap.c cleartraps), on OpenBSD too, and the job
 # exits 0; after 500 looks without `sleep` the step says so and `rc=143` is never seen.
-smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-diag: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
         --send-after "# " --send 'ps -ax\n' \
         --send-after "# " --send 'ps -aux\n' \
@@ -917,8 +917,8 @@ smoke-diag: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --expect "rw    tty00" --expect "sr sd0 sd1  int" \
         --expect "interrupt                       total     rate" --expect "/com0" \
         --expect "bytes per page" --expect "Memory statistics by bucket size" \
-        --expect "Memory resource pool statistics" --expect "/dev/rd0a       " \
-        --expect "/dev/rd0a on / type ffs (local)" --expect "diag-42" --expect "rc=143" \
+        --expect "Memory resource pool statistics" --expect "/dev/sd1a       " \
+        --expect "/dev/sd1a on / type ffs (local)" --expect "diag-42" --expect "rc=143" \
         --expect "ctty-42" --expect "/dev/ttyp" --expect "Script done, output file is /dev/null" \
         --expect "terminal device" --expect "  tty00 " \
         --expect "kern.timecounter.hardware=" \
@@ -3675,12 +3675,12 @@ smoke-powerbtn: (build-arm64 "--features qemu") build-init-arm64 efiboot-images-
 # N2.4 (decision 22; linked into the image since decision 47): the ABI. The boot glue hands
 # it the kernel's table before main(), it registers its system call handler and the glue
 # prints the handler's line (the table's size and its Native entries), and every system call
-# goes through it: single user from the ramdisk, a command that execs, opens and reads, then
+# goes through it: single user from the image's root, a command that execs, opens and reads, then
 # the shell's own answer through a pipe. Part of `smoke`.
-smoke-abi: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-abi: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-abi: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{abi_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen {{abi_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{abi_steps}}
 
 # `smoke-abi`'s expectations and session.
@@ -3694,7 +3694,7 @@ abi_steps := "--expect 'abi: 331 syscalls, 206 native' " + \
 # N3.4e: the vnode pager under two CPUs (`tools/mmapstress`): a MAP_SHARED file of 16 pages, the
 # parent dirtying and msync(MS_SYNC)ing it (the pager's multi-page cluster window, the object's
 # lock let go across VOP_WRITE) while its child madvise(MADV_DONTNEED)s and reads it back in a
-# loop; on tmpfs, then on the ramdisk's FFS root. Each round checks both resident set sizes are
+# loop; on tmpfs, then on the FFS root. Each round checks both resident set sizes are
 # not negative; the mapping and the file must hold the last round's pattern. MP, `{{smp}}`.
 # Then its `limits` mode under a small `ulimit -d` and `-l`: each way around RLIMIT_DATA and
 # RLIMIT_MEMLOCK (OPENBSD_BUGS, rows 1006, 1007 and 1035 to 1037) must be ENOMEM. Then its
@@ -3716,14 +3716,14 @@ abi_steps := "--expect 'abi: 331 syscalls, 206 native' " + \
 # Last a boot of its own, 256 MB too, for its `leave` mode: a process writes to a mapped file and
 # exits, and the memory is needed at once. The exit writes the pages, so the page daemon finds none
 # whose write would have it wait for itself (row 1095, withdrawn).
-smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-mmap: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/mmapstress" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/mmapstress" } else { "" } }} || \
         { echo "smoke-mmap: no mmapstress in target/userland; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{mmap_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen {{mmap_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{mmap_steps}}
-    {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{memhog_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch amd64 --image tree --boot-flags -s --expect-root --until-seen {{memhog_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{memhog_steps}}
-    {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{leave_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch amd64 --image tree --boot-flags -s --expect-root --until-seen {{leave_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --memory 256M --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{leave_steps}}
 
 # `smoke-mmap`'s session and the panics it must not see (hal's byte views and pmap removal).
@@ -3879,10 +3879,10 @@ fuse_steps := disk_login + " " + \
 # keeps stopping the other for an execve(2) that fails, or both keep falling asleep. The sender must
 # be told of a stop, and one SIGKILL must end the process. MP, `{{smp}}`; LZ's
 # `--timeout 400`. Part of `smoke`.
-smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-thrsleep: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/thrtest" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/thrtest" } else { "" } }} || \
         { echo "smoke-thrsleep: no thrtest in target/userland; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 400 --expect-ramdisk --until-seen {{thrsleep_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --timeout 400 --expect-root --until-seen {{thrsleep_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 --expect-root --until-seen {{thrsleep_steps}}
 
 # `smoke-thrsleep`'s session.
@@ -3906,10 +3906,10 @@ thrsleep_steps := disk_login + " " + \
 # each is at its limit root and another user still make a knote and pass data, and afterwards so
 # does the first user. kern.maxfiles is lowered first: 16,000 knotes, not 112,480. Row 1011 (the
 # multicast options) has host tests alone: minutes of joins. MP, `{{smp}}`. Part of `smoke`.
-smoke-limits: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-limits: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/limits" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/limits" } else { "" } }} || \
         { echo "smoke-limits: no limits in target/userland; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --timeout 400 --expect-ramdisk --until-seen {{limits_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --timeout 400 --expect-root --until-seen {{limits_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 --expect-root --until-seen {{limits_steps}}
 
 # `smoke-limits`'s session.
@@ -3995,7 +3995,7 @@ smoke-mp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-
         --expect "selftest: mpstress pmemrange ok (4 cpus" --expect "selftest: mpstress uvm ok (4 cpus"
 
 # M11c: ddb(4) on the MULTIPROCESSOR kernel with `ncpu` processors (`{{smp}}`), per arch, from
-# the ffs ramdisk booted `-ds`. `-d` stops at `ddb{0}> ` before the application processors
+# the staged tree's image booted `-ds`. `-d` stops at `ddb{0}> ` before the application processors
 # exist and, after the empty line the `-d` smokes type first (arm64's early PL011), `continue`
 # goes on; in the single-user shell `sysctl ddb.console=1` and
 # `sysctl ddb.trigger=1` enter ddb with every CPU running, the OpenBSD way. The CPU that runs
@@ -4005,11 +4005,11 @@ smoke-mp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-
 # second trigger, `ddbcpu <last>` (3 or 1), `ddbcpu 0` and `cpuinfo` show CPU 1 stopped again
 # (it resumed and took the new IPI), and after the second `continue` the shell answers. Needs
 # `just userland`. Part of `smoke`.
-smoke-ddbmp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+smoke-ddbmp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ddbmp: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-ds" \
-        --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -ds \
+        --expect-root --until-seen \
         --send-after "ddb{0}> " --send '\n' --send-after "ddb{0}> " --send 'continue\n' \
         --send-after "RETURN for sh:" --send '\n' \
         --send-after "# " --send 'sysctl ddb.console=1\n' \
@@ -4703,7 +4703,7 @@ uaudio_check := "--expect-ramdisk --until-seen --audio usb --expect-tone " + aud
 # reads back as its last byte repeated. The boot goes on to `login:` without
 # vio0 (its attach line never appears, `--reject`), and `ifconfig vio0` after logging in
 # finds no such interface. Part of `smoke`.
-ukc_check := "--cmdline '-c' --expect-ramdisk --until-seen " + \
+ukc_check := "--boot-flags -c --expect-root --until-seen " + \
     "--send-after 'UKC> ' --send '\\n' " + \
     "--send-after 'UKC> ' --send 'find vio\\n' --send-after 'UKC> ' --send 'disable vio\\n' " + \
     "--send-after 'UKC> ' --send 'quit\\n' " + disk_login + " " + \
@@ -4711,12 +4711,12 @@ ukc_check := "--cmdline '-c' --expect-ramdisk --until-seen " + \
     "--expect 'User Kernel Config' --expect 'vio* disabled' --expect 'Continuing...' " + \
     "--expect 'rc: multi-user' --expect 'ukc-42' --reject 'vio0 at virtio'"
 
-smoke-ukc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ukc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ukc: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{ukc_check}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{ukc_check}} \
         --expect '  4 vio* at virtio* flags 0x0'
-    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(replace(ukc_check, "--cmdline '-c'", "--boot-flags -c"), "--expect-ramdisk", "--expect-root")}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{ukc_check}} \
         --expect '  4 vio* at virtio*|virtio* flags 0x0'
 
 # M16e: ppb(4), both archs. `--pci-bridges` (hwopts.rs) puts a virtio-blk disk behind a PCI
