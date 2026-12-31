@@ -2755,10 +2755,11 @@ ext2_host := "--cat /m10d-ext2.txt=m10d-ext2-42 --cat /d/sub.txt=m10d-ext2-sub-4
 # and the namespace sd1 (scsibus1). Part of `smoke`.
 nvme_duid := "4e564d45524f4f54"
 
-# Raw I/O on `<disk>`, the disk that holds the mounted root: 512 KB written and 4 MB read, then one
-# sector that names `<mark>` written and read back. It writes only to the disk's last 512 KB, the end
-# of the EFI system partition, which `make_esp` (tools/xtask/src/efiboot.rs) refuses to fill, so
-# whatever the size of the tree none of its files is under it. `k` is where that starts, in blocks of
+# Raw I/O on `<disk>`, which has a mounted file system: 512 KB written and 4 MB read, then one sector
+# that names `<mark>` written and read back. It writes only to the disk's last 512 KB, so whatever the
+# size of the file system none of its files is under it: on a boot disk they are the end of the EFI
+# system partition, on `nvme-root`'s they are past the file system, and xtask refuses to make either
+# with anything there (`RAW_END`, tools/xtask/src/efiboot.rs). `k` is where that starts, in blocks of
 # 64 KB, from the label's `total sectors: N`; `s` is the sector.
 raw_end := "--send-after '# ' --send 'disklabel <disk> | while read a b c; do [ \"$b\" = sectors: ] && echo $((c/128-8)) >/tmp/k; done\\n' " + \
     "--send-after '# ' --send 'k=$(cat /tmp/k); s=$((k*128+9))\\n' " + \
@@ -2814,8 +2815,8 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
 # in `a`; tools/xtask/src/hwopts.rs) is a data disk on an AHCI controller (`--ahci`). The boot is
 # efiboot's from the shared tree image, the root by its DUID. The session mounts the disk's `a`
 # (sd2) on /mnt: a file is written there and read back, a large file goes through the buffer cache
-# (NCQ, several commands on the chip), raw I/O past the file system reads back what it wrote, and
-# `vmstat -i` counts the controller's interrupts (MSI). amd64: the disk goes on the second port of
+# (NCQ, several commands on the chip), raw I/O past the file system (`raw_end`) reads back what it
+# wrote, and `vmstat -i` counts the controller's interrupts (MSI). amd64: the disk goes on the second port of
 # q35's built-in controller (`ide.1`), whose first port has the boot image: PCI is probed by device
 # number, so the virtio-blk disk (dev 3) is sd0 and the controller (dev 31) gives sd1 (the boot
 # image, targ 0) and sd2 (targ 1). So the root is on AHCI too, and the session writes and reads the
@@ -2827,9 +2828,10 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
 # `boot -a` (setroot's RB_ASKNAME dialogue is LZ's gap, `unported: setroot: RB_ASKNAME prompts
 # (getsn)`, sys/kernel/dev/disk.rs), so no root of arm64's is on AHCI. Part of `smoke`.
 ahci_duid := "41484349524f4f54"
+ahci_raw := replace(replace(raw_end, '<disk>', 'sd2'), '<mark>', 'm13-ahci')
 
 smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
-    @test {{ramdisks}}{{ if has_arm64 == "true" { " -a -f target/userland/arm64/ramdisk.ffs" } else { "" } }} || \
+    @test {{ramdisks}}{{ if has_amd64 == "true" { " -a -f target/userland/amd64/ramdisk.ffs" } else { "" } }}{{ if has_arm64 == "true" { " -a -f target/userland/arm64/ramdisk.ffs" } else { "" } }} || \
         { echo "smoke-ahci: no userland (ramdisk.ffs, which nvme-root copies onto the AHCI disk, or the staged root and makefs); run just userland first"; exit 1; }
     {{no_amd64}}{{xtask}} nvme-root --arch amd64 --duid {{ahci_duid}} --out ahci-amd64.img --root-dev sd2a
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root \
@@ -2837,11 +2839,10 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         {{disk_login}} \
         --send-after '# ' --send 'mount /dev/sd2a /mnt && mount\n' \
         --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/mnt/m13ahci.txt && cat /mnt/m13ahci.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big && echo mnt-big-$((40+2))\n' \
         --send-after '# ' --send 'echo m13-root-$((40+2)) >/m13root.txt && cat /m13root.txt\n' \
         --send-after '# ' --send 'dd if=/dev/zero of=/big bs=64k count=128 && dd if=/big of=/dev/null bs=64k && rm /big && echo root-big-$((40+2))\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd2c bs=64k seek=1010 count=8 && dd if=/dev/rsd2c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13-ahci-raw-$((40+2)) | dd of=/dev/rsd2c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd2c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        {{ahci_raw}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "ahci0 at pci0 dev 31 function 2 vendor 0x8086 product 0x2922 rev 0x02: msi" \
         --expect ", AHCI 1.0" --expect "ahci0: port 0: 1.5Gb/s" --expect "ahci0: port 1: 1.5Gb/s" \
@@ -2853,7 +2854,7 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --expect "root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b" \
         --expect "rc: multi-user" --expect "/dev/sd1a on / type ffs (local)" \
         --expect "/dev/sd2a on /mnt type ffs (local)" --expect "m13-root-42" --expect "root-big-42" \
-        --expect "m13-ahci-42" --expect "8388608 bytes transferred" \
+        --expect "m13-ahci-42" --expect "mnt-big-42" --expect "8388608 bytes transferred" \
         --expect "524288 bytes transferred" --expect "4194304 bytes transferred" \
         --expect "m13-ahci-raw-42" --expect "/ahci0" --reject "mount -uw / failed"
     {{xtask}} nvme-root --arch arm64 --duid {{ahci_duid}} --out ahci-arm64.img --root-dev sd2a
@@ -2862,16 +2863,15 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         {{disk_login}} \
         --send-after '# ' --send 'mount /dev/sd2a /mnt && mount\n' \
         --send-after '# ' --send 'echo m13-ahci-$((40+2)) >/mnt/m13ahci.txt && cat /mnt/m13ahci.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd2c bs=64k seek=1010 count=8 && dd if=/dev/rsd2c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13-ahci-raw-$((40+2)) | dd of=/dev/rsd2c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd2c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        --send-after '# ' --send 'dd if=/dev/zero of=/mnt/big bs=64k count=128 && dd if=/mnt/big of=/dev/null bs=64k && rm /mnt/big && echo mnt-big-$((40+2))\n' \
+        {{ahci_raw}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "ahci0 at pci0 dev 1 function 0 vendor 0x8086 product 0x2922 rev 0x02: msi" \
         --expect ", AHCI 1.0" --expect "ahci0: port 0: 1.5Gb/s" \
         --expect "scsibus2 at ahci0: 32 targets" \
         --expect "sd2 at scsibus2 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+> t10.ATA_QEMU_HARDDISK_QM00001_" \
         --expect "rc: multi-user" --expect "/dev/sd2a on /mnt type ffs (local)" \
-        --expect "m13-ahci-42" --expect "8388608 bytes transferred" \
+        --expect "m13-ahci-42" --expect "mnt-big-42" --expect "8388608 bytes transferred" \
         --expect "524288 bytes transferred" --expect "4194304 bytes transferred" \
         --expect "m13-ahci-raw-42" --expect "/ahci0" --reject "mount -uw / failed"
 

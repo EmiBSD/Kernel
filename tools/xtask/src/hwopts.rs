@@ -235,10 +235,11 @@
 //!   copied whole, with one change: its `/etc/fstab` names the root `/dev/sd0a`, where the
 //!   ramdisk's names `/dev/rd0a` (rc(8)'s `mount -uw /` looks the root's device up there;
 //!   `--root-dev sdNa` names another unit, for a disk that is not the first: `smoke-ahci`'s
-//!   is `sd2a`, as diskmap(4) and DUIDs in fstab are not ported). The two lines have the
-//!   same length, so the file is rewritten in place in the copy. The
-//!   label's DUID is `--duid` (16 hexadecimal digits, [`NVME_ROOT_DUID`] by default). No boot
-//!   takes its root from it: it has no `/bsd` and no EFI system partition.
+//!   is `sd2a`). The two lines have the same length, so the file is rewritten in place in the
+//!   copy, which a DUID, longer, would not allow. The label's DUID is `--duid` (16 hexadecimal
+//!   digits, [`NVME_ROOT_DUID`] by default). The disk's last [`RAW_END`] bytes are past the file
+//!   system: `smoke-ahci` writes there raw while it is mounted. No boot takes its root from the
+//!   disk: it has no `/bsd` and no EFI system partition.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -250,6 +251,7 @@ use std::time::{Duration, Instant};
 
 use crate::Result;
 use crate::boot::{self, Arch};
+use crate::efiboot::RAW_END;
 
 /// The placeholder [`expand_send`] replaces.
 const HOST_MS: &str = "{host-ms}";
@@ -1165,6 +1167,22 @@ fn rewrite_fstab(fs: &mut [u8], line: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The sectors of `nvme-root`'s disk around a file system of `fs` sectors: an error when the
+/// alignment leaves fewer than [`RAW_END`] bytes after it.
+fn nvme_root_sectors(fs: u64) -> Result<u64> {
+    let end = OPENBSD_START + fs;
+    let total = end.div_ceil(ALIGN) * ALIGN;
+    if (total - end) * SECTOR < RAW_END as u64 {
+        return Err(format!(
+            "nvme-root: a file system of {fs} sectors leaves {} at the end of the disk, where \
+             smoke-ahci writes the last {RAW_END} bytes raw",
+            total - end
+        )
+        .into());
+    }
+    Ok(total)
+}
+
 /// `cargo xtask nvme-root`: writes the NVMe root disk (module docs).
 pub(crate) fn nvme_root(
     root: &Path,
@@ -1192,7 +1210,7 @@ pub(crate) fn nvme_root(
     rewrite_fstab(&mut fs, &fstab_root_line(root_dev)?)?;
 
     let fs_sectors = fs.len() as u64 / SECTOR;
-    let total = (OPENBSD_START + fs_sectors).div_ceil(ALIGN) * ALIGN;
+    let total = nvme_root_sectors(fs_sectors)?;
     let mut disk = vec![0u8; (total * SECTOR) as usize];
     disk[..512].copy_from_slice(&mbr(OPENBSD_START, total - OPENBSD_START));
     let fs_at = (OPENBSD_START * SECTOR) as usize;
@@ -2813,6 +2831,19 @@ mod tests {
         assert_eq!(expand_send("a{break}b\n"), "a\u{1}bb\n");
         assert!(sends_break(&[("# ", "x\n"), ("ddb", "{break}")]));
         assert!(!sends_break(&[("# ", "x\n")]));
+    }
+
+    #[test]
+    fn nvme_root_s_disk_has_a_free_end() {
+        let raw = RAW_END as u64 / SECTOR;
+        // A file system of whole megabytes, as makefs makes the ramdisk's.
+        let mib = 88 * 2048;
+        assert_eq!(nvme_root_sectors(mib).unwrap(), mib + ALIGN);
+        // The largest that leaves the end free, and one sector more.
+        let most = 4 * ALIGN - raw - OPENBSD_START;
+        assert_eq!(nvme_root_sectors(most).unwrap(), 4 * ALIGN);
+        let e = nvme_root_sectors(most + 1).unwrap_err().to_string();
+        assert!(e.contains("leaves 1023 at the end"), "{e}");
     }
 
     #[test]
