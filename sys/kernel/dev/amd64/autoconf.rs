@@ -87,7 +87,9 @@ use sysdefs::proc::reboot::{B_DEVMAGIC, B_MAGICMASK, RB_USERREQ, b_partition, b_
 use crate::assert::kpanic;
 use crate::base::bootinfo::BIOS_DISKS;
 use crate::base::dump::dumpconf;
-use crate::base::prf::{Str, printf, snprintf, unported};
+#[cfg(feature = "nfsclient")]
+use crate::base::prf::printf;
+use crate::base::prf::{Str, snprintf, unported};
 use crate::base::reboot::COLD;
 use crate::dev::amd64::bus_dma::bus_dma_init;
 use crate::dev::amd64::cpu::rdrand_start;

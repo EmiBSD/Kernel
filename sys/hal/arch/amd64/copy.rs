@@ -46,8 +46,9 @@
 //! - As arm64's `copy.rs`: safe functions over slices, `kcopy` by direction, [`copy_raw`] for a
 //!   window's legs.
 //! - LZ had the C's `.nofault` table; [`is_copy_fault`] is its two rows.
+//! - [`phys_copy`] (N10.4.14) is the crash dump's: between pages of the direct map, with no fault exit.
 
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 use core::mem::offset_of;
 
 use super::include::codepatch::{CPTAG_CLAC, CPTAG_STAC};
@@ -56,7 +57,7 @@ use super::include::vmparam::VM_MAXUSER_ADDRESS;
 use super::msr::Msr;
 use super::switch::with_curpcb;
 use crate::cpu::CORE_CURPCB;
-use crate::user::RawCopy;
+use crate::user::{DumpCopy, RawCopy};
 use sysdefs::base::errno::Errno;
 
 global_asm!(
@@ -259,5 +260,32 @@ pub(crate) unsafe fn copy_raw(
             RawCopy::Kernel => sym::kcopy(s, d, len),
         }
     })
+}
+
+/// The `memcpy` of `dumpsys` to `dumpmem_vaddr`: a page of the machine's memory to the crash dump's
+/// own below 4 GB, by words. It uses no stack, asks for no thread and cannot fault.
+pub(crate) fn phys_copy(copy: &DumpCopy) {
+    let (from, to, len) = copy.parts();
+    // SAFETY: a `DumpCopy` is made by `DumpBounce::fill` alone, which has checked what this counts
+    // on (its docs): `len / 8` words at `from` and at `to` are addresses of the direct map, which
+    // maps all of them for the kernel's whole run, so no access faults; the two have no byte in
+    // common; and the words at `to` are the bounce's, which are writable and which nothing else, of
+    // Rust's or of a device's, names. The words at `from` are any memory of the machine: objects,
+    // the running stack, the page tables. They are only read, and by the instruction, never by a
+    // load of Rust's: the block may read memory (it does not say `nomem`), so the compiler has
+    // written what it keeps in registers to whatever object this code can reach, and what another
+    // CPU writes meanwhile gives a word that is old or new, which is what a dump says of a machine
+    // that was not stopped. No value of Rust's is made of those words. The instruction goes
+    // forward, since the direction flag is clear on entry to every block, and changes the three
+    // registers named and nothing else.
+    unsafe {
+        asm!(
+            "rep movsq",
+            inout("rcx") len / size_of::<u64>() => _,
+            inout("rsi") from => _,
+            inout("rdi") to => _,
+            options(nostack, preserves_flags)
+        );
+    }
 }
 /* </CODE> */

@@ -59,7 +59,9 @@ pub use crate::arch::current::{
         Rng, cpuid, hold_all_priorities, random, rdtsc, rdtsc_lfence, rdtscp, take_all_priorities,
         tlbflushg,
     },
-    fpu, msr,
+    fpu,
+    gdt::triple_fault,
+    msr,
     pmap::wbinvd,
 };
 // How a program reads the time stamp counter, as the time page says it.

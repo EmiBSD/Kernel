@@ -434,6 +434,7 @@ mod tests {
     use crate::fs::testfs::{self, B, F, set_attr, set_contents, set_deny_mode, tree_add};
     use crate::fs::vnode::VEXEC;
     use crate::net::pfkeyv2_parsemessage::testmsg::Rng;
+    use crate::proc::exec::exec_header;
     use crate::proc::exec::testexec::{Fx, nid};
     use crate::proc::exec_elf::testelf;
     use sysdefs::proc::resource::RLIMIT_DATA;
@@ -645,7 +646,7 @@ mod tests {
         script(&fx, b"#!/f  -x y\necho\n");
         let before = testfs::usecounts();
         {
-            let mut pack = ExecPackage::new(b"/a/b").unwrap();
+            let mut pack = ExecPackage::new(b"/a/b", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/a/b");
             assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
             // the package runs the interpreter, whose vnode it holds; the script is closed
@@ -688,7 +689,7 @@ mod tests {
             set_deny_mode(deny);
             set_attr(mode, 42);
             let before = testfs::usecounts();
-            let mut pack = ExecPackage::new(b"/a/b").unwrap();
+            let mut pack = ExecPackage::new(b"/a/b", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/a/b");
             assert_eq!(
                 check_exec(fx.p, &mut pack, &mut nd),
@@ -729,7 +730,7 @@ mod tests {
             set_deny_mode(deny);
             let before = testfs::usecounts();
             let files = fx.nfiles();
-            let mut pack = ExecPackage::new(b"/a/b").unwrap();
+            let mut pack = ExecPackage::new(b"/a/b", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/a/b");
             assert_eq!(
                 check_exec(fx.p, &mut pack, &mut nd),
@@ -750,7 +751,7 @@ mod tests {
         // execute permission is the interpreter's too
         script(&fx, b"#!/f\n");
         set_deny_mode(VEXEC);
-        let mut pack = ExecPackage::new(b"/a/b").unwrap();
+        let mut pack = ExecPackage::new(b"/a/b", exec_header().unwrap());
         let mut nd = nid(fx.p, b"/a/b");
         assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Err(Errno::EACCES));
         assert_eq!(pack.ep_flags & EXEC_DESTR, 0, "refused before the format");
@@ -765,7 +766,7 @@ mod tests {
         /// What `check_exec` makes of `/a/b`: the answer, a script's flags and arguments, and
         /// the number of commands.
         fn checked(fx: &Fx) -> (Result<(), Errno>, u32, bool, usize) {
-            let mut pack = ExecPackage::new(b"/a/b").unwrap();
+            let mut pack = ExecPackage::new(b"/a/b", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/a/b");
             let answer = check_exec(fx.p, &mut pack, &mut nd);
             let commands = pack.ep_vmcmds.iter().count();

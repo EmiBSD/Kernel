@@ -701,8 +701,8 @@ impl<G: ProcGlue> BlockDevice<G> for RdDev<G> {
         rdioctl::<G>(dev, cmd, data, fflag)
     }
 
-    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
-        rddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    fn dump(&self, dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errno> {
+        rddump(dev, blkno, va, size)
     }
 
     fn psize(&self, dev: Dev) -> Daddr {

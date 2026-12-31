@@ -1158,8 +1158,8 @@ impl<G: ProcGlue> BlockDevice<G> for VndDev<G> {
         vndioctl::<G>(dev, cmd, data, fflag, p)
     }
 
-    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
-        vnddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    fn dump(&self, dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errno> {
+        vnddump(dev, blkno, va, size)
     }
 
     fn psize(&self, dev: Dev) -> Daddr {

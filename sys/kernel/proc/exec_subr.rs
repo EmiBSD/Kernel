@@ -108,8 +108,8 @@
 //!   C's `round_page` wraps to an empty mapping.
 //! - `mallocarray(M_WAITOK)` and `malloc(M_WAITOK)` that cannot answer (before `malloc(9)`
 //!   is up) are `ENOMEM`; in the C they never fail.
-//! - `PMAP_CHECK_COPYIN`'s `uvm_map_check_copyin_add` is amd64's (N10): arm64 does not define
-//!   it.
+//! - `PMAP_CHECK_COPYIN`'s `uvm_map_check_copyin_add` is amd64's, with the protection
+//!   keys (N10.7.2): arm64 does not define it.
 //!
 //! ## Redesign
 //! - `ev_proc`, a function pointer, and `ev_vp`, a vnode that only two of the five
@@ -679,8 +679,8 @@ mod tests {
 
     use super::*;
     use crate::fs::testfs::{self, F, TestGlue, UBUF, UBUF_LEN};
-    use crate::proc::exec::check_exec;
     use crate::proc::exec::testexec::{Fx, nid};
+    use crate::proc::exec::{check_exec, exec_header};
     use crate::proc::exec_elf::testelf;
     use crate::testutil::malloc_out;
     use crate::vm::map::{UVM_ET_IMMUTABLE, UVM_ET_STACK};
@@ -749,7 +749,7 @@ mod tests {
         let fx = Fx::new();
         let mut nd = nid(fx.p, b"/f");
         testfs::set_contents(F, &testelf::static_pie().bytes());
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         check_exec(fx.p, &mut pack, &mut nd).unwrap();
         let file = pack.file().unwrap();
         pack.ep_vmcmds.kill();
@@ -829,7 +829,7 @@ mod tests {
     fn a_base_of_no_length_places_the_others() {
         let fx = Fx::with_vm();
         testfs::set_contents(F, &testelf::static_pie().bytes());
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         check_exec(fx.p, &mut pack, &mut nid(fx.p, b"/f")).unwrap();
         let file = pack.file().unwrap();
         pack.ep_vmcmds.kill();
@@ -889,7 +889,7 @@ mod tests {
         let fx = Fx::with_vm();
         testfs::set_contents(F, &testelf::static_pie().bytes());
         let mut nd = nid(fx.p, b"/f");
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         check_exec(fx.p, &mut pack, &mut nd).unwrap();
         let file = pack.file().unwrap();
         pack.ep_vmcmds.kill();
@@ -958,7 +958,7 @@ mod tests {
         let mut tops = Vec::new();
         for (limit, size) in [(8 << 20, 8 << 20), (0x1001, 0x2000)] {
             fx.limit(RLIMIT_STACK, limit);
-            let mut pack = ExecPackage::new(b"x").unwrap();
+            let mut pack = ExecPackage::new(b"x", exec_header().unwrap());
             exec_setup_stack(fx.p, &mut pack).unwrap();
             assert_eq!(pack.ep_ssize, size);
             assert_eq!(pack.ep_minsaddr - pack.ep_maxsaddr, MAXSSIZ + MAXSSIZ_GUARD);

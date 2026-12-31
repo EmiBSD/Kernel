@@ -288,6 +288,11 @@ bringup_image_amd64 := "--arch amd64 --kernel target/bsdrd/" + amd64 + "/debug/b
 bringup_disk_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root " + \
     "--reject 'init: FAILED' --expect 'init: traps ok' --expect 'init: signals ok' " + \
     "--expect 'init: core file ok' --expect 'init: vfs ok' --expect 'init exited with status 0 (signal 0)'"
+# A boot that ends in a panic(9) of a running machine, init's end, and in its crash dump, which is read
+# back from the swap partition of the image's disk (`--dump`, `selftest=dump`: N10.4.14).
+bringup_dump_amd64 := "--arch amd64 --kernel target/" + amd64 + "/debug/bsd --root init --expect-root --status 0 --dump " + \
+    "--reject 'init: FAILED' --expect 'init: vfs ok' --expect 'panic: init died (signal 0, exit 0)' " + \
+    "--expect 'syncing disks... done' --expect ' succeeded' --expect 'rebooting...' --reject 'The operating system has halted'"
 # What `boot -d` types at amd64's debugger, and what it answers: the registers; a breakpoint's
 # instruction in the kernel's text written over and put back, which the second line shows it read
 # back; one step; a write to an address that is not mapped, which ddb survives; and a trace. A panic
@@ -332,13 +337,22 @@ bringup_ddb_amd64 := "--send-after 'ddb{0}> ' --send 'show registers\n' " + \
 # image's, and are written, read back and put back (`selftest=disk`), and the AHCI controller has QEMU's
 # own DVD drive, cd0, with no disc in it, which nothing may read; the same with devices that have no
 # MSI-X, so that they interrupt by their pin (`--virtio-pin`); and with the image on the AHCI
-# controller, sd1. Then vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the
-# receive interrupt. Then the serial port (N10.4.13): a line typed at it and one longer than its FIFO,
-# through `/dev/cons` and by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the
-# same port at isa(4), where a machine without ACPI has it. The lines are those of smoke-boot's amd64
-# command, up to init's own end with status 0. "pinsyscalls addr" is rejected as in arm64's boot
-# (smoke-boot says why). N10.5 gives the boot back to smoke-boot and deletes this recipe.
-# `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
+# controller, sd1. Three crash dumps (N10.4.14), of the panic that init's end is where nobody ends QEMU
+# before it (`--dump`), each read back from the image's swap partition: on the virtio disk while the
+# other processor hangs (`selftest=silent`); on the AHCI one while another thread keeps the lock of
+# acpi(4)'s interpreter (`selftest=acpilock`): the way down waits a second or two at most for the one,
+# and one for the other; and of 4 GB, some of it above the 4 GB that a disk reaches, which goes through
+# the kernel's own memory below. The same hang from ddb, by its `boot crash`, with no panic. Then
+# vio(4)'s own check (`selftest=vio`): the control queue, and a frame in by the receive interrupt. Then
+# the serial port (N10.4.13): a line typed at it and one longer than its FIFO, through `/dev/cons` and
+# by its interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4),
+# where a machine without ACPI has it. Then cpu_reset, from ddb (N10.4.14): the keyboard controller
+# resets the machine, and the next boot's message buffer still has this one's lines (`dmesg` in its ddb;
+# with memory above 4 GB, since the firmware writes over the end of what is below it at every start);
+# and, on a machine without that controller (`--no-i8042`), the fault that the processor cannot deliver
+# does. The lines are those of smoke-boot's amd64 command, up to init's own end with status 0.
+# "pinsyscalls addr" is rejected as in arm64's boot (smoke-boot says why). N10.5 gives the boot back to
+# smoke-boot and deletes this recipe. `EMIBSD_ARCHS=amd64 just smoke-amd64-bringup`.
 smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-amd64 build-init-amd64 efiboot-amd64
     {{no_amd64}}{{xtask}} smoke {{reject}} --smp 1 {{bringup_image_amd64}} {{bringup_up_amd64}} {{bringup_amd64}}
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} {{bringup_mp_amd64}} {{bringup_amd64}}
@@ -424,6 +438,16 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --expect "virtio0: apic 0 int " --expect "virtio1: apic 0 int " --reject "msix per-VQ" --expect "root on sd0a " \
         --expect "selftest: ping 10.0.2.2: echo reply received"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_disk_amd64}} --expect "root on sd1a "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --boot-on virtio --memory 256M --selftest silent \
+        --expect "root on sd0a " --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" \
+        --expect "dumping to dev 4,1 offset "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --memory 256M --selftest acpilock \
+        --expect "selftest: acpi's lock is kept" --expect "root on sd1a " --expect "dumping to dev 4,65 offset "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_dump_amd64}} --boot-on virtio --memory 4G --timeout 600 \
+        --expect "root on sd0a " --expect "dumping to dev 4,1 offset "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --expect-root \
+        --selftest silent --status 0 --send-after "ddb{0}> " --send 'boot crash\n' --reject "init: FAILED" \
+        --expect "selftest: cpu1 is silent" --expect "selftest: a page moved without an answer" --expect "rebooting..."
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest vio \
         --expect "selftest: vio up ok: running, link up, control queue answered" --expect "selftest: vio rx ok"
     {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --selftest com \
@@ -435,6 +459,12 @@ smoke-amd64-bringup: _makefs-amd64 (build-amd64 "--features qemu") build-bsdrd-a
         --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \
         --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
         --expect "root on rd0a swap on rd0b dump on rd0b" --expect "init: hello from user mode"
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} --memory 4G {{bringup_image_amd64}} --boot-flags -d --reboot --until-seen \
+        --send-after "ddb{0}> " --send 'boot reboot\n' --send-after "ddb{0}> " --send 'set $lines = 0\n' \
+        --send-after "ddb{0}> " --send 'dmesg\n' \
+        --send-after "rebooting..." --send '\n' --send-after "ddb{0}> " --send 'show registers\n' --expect "rflags  "
+    {{no_amd64}}{{xtask}} smoke {{reject}} {{smp}} {{bringup_image_amd64}} --boot-flags -d --no-i8042 --status 0 \
+        --send-after "ddb{0}> " --send 'boot reboot\n' --expect "rebooting..."
 
 # `just smoke`: every recipe of `smokes`, `jobs` at a time (`cargo xtask smoke-all`,
 # tools/xtask/src/smokeall.rs). `smoke-build` first builds all they boot, once and in order;
@@ -686,20 +716,20 @@ smoke-bootdie-ap2: (build-amd64 "--features qemu") (build-arm64 "--features qemu
 
 # M8: OpenBSD's init(8) and ksh(1) from the ffs ramdisk, driven over the serial console. Needs
 # `just userland` (the ramdisk image); stops once every expected line was seen.
-smoke-shell: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-shell: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-shell: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen \
         --send-after "RETURN for sh:" --send '\n' \
         --send-after "# " --send 'uname -a\n' --send-after "GENERIC#" --send 'uname -sr\n' \
         --send-after "EmiBSD 8.0" --send 'cat /etc/motd\n' \
         --send-after "Welcome to EmiBSD" --send 'ls /\n' \
-        --send-after "bin  dev  etc" --send 'ls /sbin\n' \
-        --expect "root on rd0a swap on rd0b dump on rd0b" \
+        --send-after "bin  bsd  dev" --send 'ls /sbin\n' \
+        --expect "root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b" \
         --expect "Enter pathname of shell or RETURN for sh:" \
         --expect " 8.0 GENERIC#" --expect "amd64" \
         --expect "Welcome to EmiBSD 8.0: OpenBSD's init(8) and ksh(1)" \
-        --expect "bin  dev  etc  home mnt  root sbin tmp  usr  var" --expect "pfctl"
+        --expect "bin  bsd  dev  etc  home mnt  root sbin tmp  usr  var" --expect "pfctl"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen \
         --send-after "RETURN for sh:" --send '\n' \
         --send-after "# " --send 'uname -a\n' --send-after "GENERIC#" --send 'uname -sr\n' \
@@ -726,10 +756,10 @@ ksh_line := 'echo "#!/bin/ksh" >/tmp/k; echo "(( y = 6 * 7 )); echo ksh-arith-\$
 # prints `sh-ran-42-/tmp/s-ok` through the kernel's `exec_script.c` ($0 is the script's path,
 # $1 its argument; `$((6*7))` keeps the echoed line from matching), then a `#!/bin/ksh` one
 # with `(( ))` arithmetic prints `ksh-arith-42` (`\$y` likewise). Part of `smoke`.
-smoke-login: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-login: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-login: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
         --send-after "# " --send 'id\n' --send-after "uid=0(root)" --send 'uname -a\n' \
         --send-after " 8.0 GENERIC#" --send 'x=ok; [ $(date +%s) -gt 1790985600 ] && echo rtc-$x\n' \
@@ -3561,10 +3591,10 @@ smoke-gicv3: (build-arm64 "--features qemu") build-init-arm64 efiboot-arm64 efib
 # returns at once in ddb (U26, kernel::sched's deviation). The run must end well within the
 # 68.7 s the 32-bit counter takes to wrap with CPU0 frozen, or `uptime went backwards` is
 # seen. Part of `smoke`.
-smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-arm64
+smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") build-init-amd64 build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-power: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --status 0 \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --status 0 \
         {{disk_login}} --send-after '# ' --send 'sysctl machdep.lidaction machdep.pwraction machdep.tscfreq\n' \
         --send-after '# ' --send 'halt -p\n' \
         --expect "acpi0 at bios0: ACPI 3.0" --expect "acpi0: sleep states S3 S4 S5" \
@@ -3572,7 +3602,7 @@ smoke-power: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bui
         --expect "machdep.tscfreq=" --expect "halt -p" \
         --reject "sysctl: Function not implemented" --reject "rebooting..." --reject "The operating system has halted" \
         --reject "acpi S5 transition did not happen"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --reboot --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --reboot --until-seen \
         {{disk_login}} --send-after '# ' --send 'reboot\n' \
         --send-after 'login:' --send 'root\n' --send-after 'Password:' --send 'emibsd\n' \
         --send-after '# ' --send 'echo m13-power-$((40+2))\n' \
@@ -3759,10 +3789,10 @@ rename_steps := disk_login + " --reject 'panic:' --reject 'renamerace: FAILED' -
 # ksh(1) compares `date +%s` right after boot with the host's clock ({host-ms}, hwopts.rs):
 # within 60 s. amd64's time is the mc146818 (`inittodr`, arch/amd64/isa/clock.c); arm64's is
 # efi0's GetTime (EDK2 disables the pl031 node, plrtc(4) does not attach). Part of `smoke`.
-smoke-rtc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-rtc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-rtc: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen {{rtc_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen {{rtc_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen {{rtc_steps}}
 
 # `smoke-rtc`'s session.
@@ -3784,11 +3814,12 @@ rtc_steps := "--send-after 'RETURN for sh:' --send '\\n' " + \
 # while the host is busy (`just smoke` does) to see the load case. M16e: amd64 also expects
 # acpicpu0 (acpicpu(4), dev/acpi/acpicpu_x86.c): QEMU's CPUs are ACPI0007 devices with no _CST
 # or _PSS, so each keeps the C1 `hlt` fallback, and every CPU's idle loop runs acpicpu_idle
-# (the 45 s sleep is mostly idle time). Part of `smoke`.
-smoke-clock: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+# (the 45 s sleep is mostly idle time). amd64 has no acpicpu(4) yet (N10.6.13), and until then its
+# command fails for that one line. Part of `smoke`.
+smoke-clock: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-clock: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "-s" --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --boot-flags -s --expect-root --until-seen \
         --expect "acpitimer0 at acpi0: 3579545 Hz, 24 bits" --expect "acpihpet0 at acpi0: 100000000 Hz" \
         --expect "tsc: calibrat" --expect "acpicpu0 at acpi0: C1(@1 halt!)" {{clock_steps}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --boot-flags -s --expect-root --until-seen \

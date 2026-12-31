@@ -18,7 +18,8 @@
 
 /* <CODE> */
 //! The memory checks of the boot's self-tests: the kernel pmap, malloc(9) and pool(9), the
-//! mappings that take the place of others, the buffer cache, the pager map and the mbuf pools.
+//! mappings that take the place of others, the buffer cache, the pager map and the mbuf pools. And
+//! the pages that a crash dump is known by ([`dump_marks`], `selftest=dump`).
 //!
 //! LZ: sys/kern/selftest.rs@e8249449d905
 //!
@@ -63,6 +64,8 @@ use sysdefs::base::types::{Paddr, Vaddr};
 use sysdefs::net::mbuf::{M_COPYALL, M_DONTWAIT, MT_DATA};
 use sysdefs::vm::mman::PROT_READ;
 
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::base::memmap::Range;
 use crate::base::prf::printf;
 #[cfg(target_os = "none")]
 use crate::ddb::command::db_probe;
@@ -80,9 +83,13 @@ use crate::vm::map::{uvmspace_alloc, uvmspace_free};
 use crate::vm::page::{
     Owner, PG_BUSY, PHYS_TO_VM_PAGE, VmPage, uvm_pagealloc, uvm_pagefree, vm_page_to_phys,
 };
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::vm::page::{Pglist, uvm_pglistalloc};
 use crate::vm::pager::{PageSlot, UVMPAGER_MAPIN_READ, uvm_pagermapin, uvm_pagermapout};
 use crate::vm::pmap::{pmap_activate, pmap_deactivate};
 use crate::vm::types::UVM_PGA_ZERO;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+use crate::vm::types::UVM_PLA_NOWAIT;
 
 /// A value that is neither all zeros nor all ones.
 const PATTERN: u64 = 0x5a5a_c3c3_0f0f_a5a5;
@@ -105,6 +112,46 @@ pub(super) fn with_page<R>(pg: &'static VmPage, f: impl FnOnce(&mut [u8]) -> R) 
     });
     pg.clear_bits(PG_BUSY);
     r
+}
+
+/// What a page of [`dump_marks`] starts with (`xtask`'s `dumpcheck.rs` looks for it), before its own
+/// physical address in 8 bytes.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+const DUMP_MARK: [u8; 16] = *b"EMIBSD-DUMPMARK\0";
+
+/// Marks a page in each range of the machine's `memory` that uvm has one free of, and says which: the
+/// page has its own address, so whoever reads the dump of the crash that follows knows whether each
+/// range is in its place. The pages are never given back.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub fn dump_marks(memory: &[Range]) {
+    for r in memory {
+        let pgl = Pglist::new();
+        let found = uvm_pglistalloc(
+            PAGE_SIZE,
+            Paddr::new(r.start as usize),
+            Paddr::new(r.end as usize - 1),
+            Paddr::new(PAGE_SIZE),
+            Paddr::new(0),
+            &pgl,
+            1,
+            UVM_PLA_NOWAIT,
+        );
+        let marked = found.ok().and_then(|()| pgl.pop_head()).and_then(|pg| {
+            let pa = vm_page_to_phys(pg).as_usize();
+            with_page(pg, |b| {
+                b[..DUMP_MARK.len()].copy_from_slice(&DUMP_MARK);
+                b[DUMP_MARK.len()..][..8].copy_from_slice(&(pa as u64).to_le_bytes());
+                pa
+            })
+        });
+        match marked {
+            Some(pa) => printf(format_args!("selftest: dump mark at {pa:#x}\n")),
+            None => printf(format_args!(
+                "selftest: no dump mark in {:#x}-{:#x}\n",
+                r.start, r.end
+            )),
+        }
+    }
 }
 
 /// Maps a page into kernel virtual space reserved with `km_alloc(kv_any, kp_none)`, writes
@@ -679,6 +726,36 @@ mod tests {
             pgl.insert_tail(pg);
         }
         uvm_pglistfree(&pgl);
+    }
+
+    #[test]
+    fn a_dump_mark_says_where_it_is() {
+        let _g = crate::vm::pager::tests::setup();
+        // By a list, which goes back to the free ranges: a page alone may stay in its CPU's cache.
+        let pgl = Pglist::new();
+        let (low, high) = (Paddr::new(0), Paddr::new(usize::MAX));
+        let (align, no) = (Paddr::new(PAGE_SIZE), Paddr::new(0));
+        uvm_pglistalloc(PAGE_SIZE, low, high, align, no, &pgl, 1, UVM_PLA_NOWAIT).expect("a page");
+        let pa = vm_page_to_phys(pgl.first().expect("its page"));
+        uvm_pglistfree(&pgl);
+        // A range of the machine's with this one page free, and one with no page of uvm's.
+        let start = pa.as_usize() as u64;
+        let range = |start| Range {
+            start,
+            end: start + PAGE_SIZE as u64,
+        };
+        let line = std::format!("selftest: dump mark at {start:#x}\n");
+        let none = "selftest: no dump mark in 0x1000-0x2000\n";
+        let before = (printf_count_here(&line), printf_count_here(none));
+        dump_marks(&[range(0x1000), range(start)]);
+        let after = (printf_count_here(&line), printf_count_here(none));
+        assert_eq!(after, (before.0 + 1, before.1 + 1));
+
+        let pg = PHYS_TO_VM_PAGE(pa).expect("the page");
+        let mut want = b"EMIBSD-DUMPMARK\0".to_vec();
+        want.extend(start.to_le_bytes());
+        assert_eq!(with_page(pg, |b| b[..24] == want[..]), Some(true));
+        uvm_pagefree(pg, Owner::None);
     }
 
     #[test]

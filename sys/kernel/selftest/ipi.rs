@@ -27,6 +27,11 @@
 //! not hear of it reads on where nobody may read. The range is of one page, of four and of forty, which
 //! are a shootdown of a page, of a range and of all there is.
 //!
+//! In `selftest=silent` a processor hangs with its interrupts masked when init has ended, holding nothing
+//! ([`silence_one`]): the way down is what is checked, by the machine's end and by a page that moves
+//! while it goes down ([`without_an_answer`]). It begins at the panic of a crash dump, or without one in
+//! ddb, for its `boot`.
+//!
 //! LZ's `x86_ipi_selftest` (`amd64/ipi.rs`) asked its pmap for a shootdown of a page of the kernel's
 //! text and looked at the counts; here a page is moved, which returns only when every processor has
 //! answered.
@@ -34,7 +39,7 @@
 //! ## Deviations
 //! - None: OpenBSD has no such file.
 
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use hal::arch::current::vmparam::{VM_MAXUSER_ADDRESS, VM_MIN_ADDRESS};
 use hal::cpu::intr::IPL_NONE;
@@ -336,8 +341,91 @@ fn move_them(vm: &VmspaceRef, pages: [&'static VmPage; 2], readers: usize) {
     drop(WINDOW.replace(None));
 }
 
-/// Reader `me`, a thread of its own.
+/// The index of the thread that hangs its processor, after the readers'.
+const SILENT_THREAD: usize = MAX_THREADS;
+/// Between a wait for an answer and none, in milliseconds.
+const SILENCE: u64 = 500;
+/// The processor that hangs.
+static SILENT_CPU: AtomicUsize = AtomicUsize::new(0);
+/// Whether it does.
+static SILENT: AtomicBool = AtomicBool::new(false);
+
+/// `selftest=silent`: another processor answers nothing from here on, neither an interrupt nor a
+/// shootdown. By the thread whose end is the machine's, which goes on on the boot processor.
+pub fn silence_one() {
+    let mut cpus = running_cpus();
+    let (Some(here), Some(there)) = (cpus.next(), cpus.next()) else {
+        printf(format_args!(
+            "selftest: silent: one cpu, nobody to silence\n"
+        ));
+        return;
+    };
+    sched_peg_curproc::<Kern>(here);
+    let Some(w) = window() else {
+        printf(format_args!("selftest: silent FAILED: no memory\n"));
+        return;
+    };
+    drop(WINDOW.replace(Some(w)));
+    SILENT_CPU.store(there, Ordering::Relaxed);
+    if let Err(e) = kthread_create::<Kern>(b"silent", tlb_start(SILENT_THREAD)) {
+        printf(format_args!(
+            "selftest: silent FAILED: kthread_create: {e:?}\n"
+        ));
+        return;
+    }
+    let hold = klock::release_all();
+    while !SILENT.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    klock::acquire_count(hold);
+    printf(format_args!("selftest: cpu{there} is silent\n"));
+}
+
+/// On the way down, after `going_down()`, with a processor that is silent: a page of the kernel's moves,
+/// twice, though one that should say so does not. Nothing in any other boot.
+pub fn without_an_answer() {
+    if !SILENT.load(Ordering::Relaxed) {
+        return;
+    }
+    let window = WINDOW.read();
+    let Some(w) = window.as_ref() else {
+        return;
+    };
+    let ms = || {
+        let start = nsecuptime();
+        w.remap();
+        nsecuptime().wrapping_sub(start) / 1_000_000
+    };
+    let (first, second) = (ms(), ms());
+    // 2^31 cycles, a second or two, for the answer that does not come, and then for none.
+    if w.read() == NEW && first >= SILENCE && second < SILENCE {
+        printf(format_args!(
+            "selftest: a page moved without an answer: {first} ms, then {second} ms\n"
+        ));
+    } else {
+        printf(format_args!(
+            "selftest: silent FAILED: {first} ms, then {second} ms, the page reads {:#x}\n",
+            w.read()
+        ));
+    }
+}
+
+/// The thread of [`silence_one`].
+fn silent_thread() -> ! {
+    sched_peg_curproc::<Kern>(SILENT_CPU.load(Ordering::Relaxed));
+    klock::kernel_unlock();
+    let _masked = hal::cpu::intr_disable();
+    SILENT.store(true, Ordering::Release);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Reader `me`, a thread of its own, or the one that hangs its processor.
 pub(super) fn thread(me: usize) -> ! {
+    if me == SILENT_THREAD {
+        silent_thread()
+    }
     sched_peg_curproc::<Kern>(CPUS[me].load(Ordering::Relaxed));
     let vm = SPACE.lock().clone();
     klock::kernel_unlock();

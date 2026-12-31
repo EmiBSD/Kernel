@@ -133,6 +133,10 @@
 //! `pmap_start_tlb_shoot` and [`pmap_tlb_shootwait`] refuse a caller with its interrupts masked while
 //! there is somebody to wait for.
 //!
+//! On a machine that goes down a processor may be silent for ever: both waits end then, once for all
+//! (`hal::cpu::ipi`), and from there on a shootdown takes no lock, tells everybody to forget everything
+//! and waits for nobody.
+//!
 //! **Who is missed.** The entry of a page table is written, with a locked instruction, before
 //! [`shoot_targets`] looks. A processor that is not online then takes its whole TLB afresh when it
 //! comes (`hal::cpu::ipi`); one that is, but has another program's pmap, loads `%cr3` after it has
@@ -145,6 +149,8 @@
 //! - `MP_LOCKDEBUG`'s spin-out into ddb is not configured.
 //! - A caller with its interrupts masked is an assertion under `DIAGNOSTIC`, but for a CPU that has
 //!   panicked or is in ddb, which goes on as the C's does.
+//! - A machine that goes down does not wait for ever for a CPU that does not answer (OPENBSD_BUGS 1748),
+//!   nor asks that who waits there lets the shootdowns of the others in: the wait has an end.
 //!
 //! ## Redesign
 //! - LZ walks `CPU_INFO_FOREACH` over `bsd`'s `struct cpu_info` (`ci_proc_pmap`, `ci_cpuid`,
@@ -162,7 +168,7 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use super::super::cpufunc::cpuid;
+use super::super::cpufunc::{cpuid, rdtsc};
 use super::super::include::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::cpu::ipi::{self, Command, Dest, TlbIpi, X86_IPI_WBINVD};
 use crate::vm::pmap::Pmap;
@@ -298,12 +304,14 @@ fn pmap_is_active(pm: &Pmap, active: usize) -> bool {
 
 /// Another CPU may shoot at this one while it waits for one: it lets it (the module's docs).
 fn may_wait() {
-    crate::assert::kassert!(!crate::cpu::intr_masked() || crate::panic::past_caring());
+    crate::assert::kassert!(
+        !crate::cpu::intr_masked() || crate::panic::past_caring() || ipi::wait_ends()
+    );
 }
 
 /// `pmap_start_tlb_shoot`: obtain the "lock" for TLB shooting, and expect `targets` CPUs to
-/// acknowledge.
-fn pmap_start_tlb_shoot(targets: u32) {
+/// acknowledge. Whether it was: not on a machine that goes down whose lock never opens.
+fn pmap_start_tlb_shoot(targets: u32) -> bool {
     may_wait();
     let cpuid = crate::cpu::cpu_number();
     while TLB_SHOOT_LOCK
@@ -311,12 +319,13 @@ fn pmap_start_tlb_shoot(targets: u32) {
         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
-        while TLB_SHOOT_LOCK.0.load(Ordering::Relaxed) != 0 {
-            core::hint::spin_loop();
+        if !ipi::answered(rdtsc, || TLB_SHOOT_LOCK.0.load(Ordering::Relaxed) == 0) {
+            return false;
         }
     }
     TLB_SHOOT_CPU.0.store(cpuid as u32, Ordering::Relaxed);
     shoot_count(cpuid).swap(targets, Ordering::SeqCst);
+    true
 }
 
 /// `tlb_shoot_counts[cpuid]`; a CPU id past the table is the machine's broken answer.
@@ -329,16 +338,15 @@ fn shoot_count(cpuid: usize) -> &'static AtomicU32 {
     }
 }
 
-/// `pmap_tlb_shootwait`: waits until every CPU this CPU shot at has flushed.
+/// `pmap_tlb_shootwait`: waits until every CPU this CPU shot at has flushed, or, on a machine that
+/// goes down, until one of them has been silent for too long.
 pub fn pmap_tlb_shootwait() {
     let count = shoot_count(crate::cpu::cpu_number());
     if count.load(Ordering::Acquire) == 0 {
         return;
     }
     may_wait();
-    while count.load(Ordering::Acquire) > 0 {
-        core::hint::spin_loop();
-    }
+    let _ = ipi::answered(rdtsc, || count.load(Ordering::Acquire) == 0);
 }
 
 /// The CPUs a shootdown of `pm` goes to: online, not this one, and (but for a kernel
@@ -356,8 +364,8 @@ fn shoot_targets(pm: &Pmap, is_kva: bool) -> (ShootMask, u32) {
     (mask, targets)
 }
 
-/// Sends `ipi` to the CPUs of `mask`. One that stops for good meanwhile leaves its shooter waiting, as
-/// in the C: only a machine that goes down stops one.
+/// Sends `ipi` to the CPUs of `mask`. One that stops for good meanwhile never answers: only a machine
+/// that goes down stops one, and there the wait ends.
 fn shoot_send(mask: &ShootMask, ipi: TlbIpi) {
     for core in crate::cpu::cores() {
         let id = core.number();
@@ -367,16 +375,28 @@ fn shoot_send(mask: &ShootMask, ipi: TlbIpi) {
     }
 }
 
+/// Tells the CPUs that may have `sva..eva` of `pm` to drop it, by `ipi`; [`pmap_tlb_shootwait`] waits
+/// for them.
+fn shoot(pm: &Pmap, is_kva: bool, sva: usize, eva: usize, ipi: TlbIpi) {
+    let (mask, targets) = shoot_targets(pm, is_kva);
+    if targets == 0 {
+        return;
+    }
+    let _s = crate::cpu::intr::splraise(crate::cpu::intr::IPL_VM);
+    ipi::shoot(
+        || pmap_start_tlb_shoot(targets),
+        || {
+            TLB_SHOOT_ADDR1.0.store(sva, Ordering::Relaxed);
+            TLB_SHOOT_ADDR2.0.store(eva, Ordering::Relaxed);
+            shoot_send(&mask, ipi);
+        },
+    );
+}
+
 /// `pmap_tlb_shootpage`: drops one page's TLB entry here (when `shootself`) and on every
 /// other CPU that may cache it.
 pub fn pmap_tlb_shootpage(pm: &Pmap, va: usize, shootself: bool) {
-    let (mask, targets) = shoot_targets(pm, va >= VM_MIN_KERNEL_ADDRESS);
-    if targets != 0 {
-        let _s = crate::cpu::intr::splraise(crate::cpu::intr::IPL_VM);
-        pmap_start_tlb_shoot(targets);
-        TLB_SHOOT_ADDR1.0.store(va, Ordering::Relaxed);
-        shoot_send(&mask, TlbIpi::Page);
-    }
+    shoot(pm, va >= VM_MIN_KERNEL_ADDRESS, va, va, TlbIpi::Page);
     if shootself {
         pmap_update_pg(va);
     }
@@ -385,14 +405,7 @@ pub fn pmap_tlb_shootpage(pm: &Pmap, va: usize, shootself: bool) {
 /// `pmap_tlb_shootrange`: drops a range's TLB entries (here when `shootself`, and on the
 /// other CPUs).
 pub fn pmap_tlb_shootrange(pm: &Pmap, sva: usize, eva: usize, shootself: bool) {
-    let (mask, targets) = shoot_targets(pm, sva >= VM_MIN_KERNEL_ADDRESS);
-    if targets != 0 {
-        let _s = crate::cpu::intr::splraise(crate::cpu::intr::IPL_VM);
-        pmap_start_tlb_shoot(targets);
-        TLB_SHOOT_ADDR1.0.store(sva, Ordering::Relaxed);
-        TLB_SHOOT_ADDR2.0.store(eva, Ordering::Relaxed);
-        shoot_send(&mask, TlbIpi::Range);
-    }
+    shoot(pm, sva >= VM_MIN_KERNEL_ADDRESS, sva, eva, TlbIpi::Range);
     if shootself {
         for va in (sva..eva).step_by(PAGE_SIZE) {
             pmap_update_pg(va);
@@ -404,12 +417,7 @@ pub fn pmap_tlb_shootrange(pm: &Pmap, sva: usize, eva: usize, shootself: bool) {
 /// `shootself` and on the other CPUs that run it.
 pub fn pmap_tlb_shoottlb(pm: &Pmap, shootself: bool) {
     crate::assert::kassert!(!pm.is_kernel());
-    let (mask, targets) = shoot_targets(pm, false);
-    if targets != 0 {
-        let _s = crate::cpu::intr::splraise(crate::cpu::intr::IPL_VM);
-        pmap_start_tlb_shoot(targets);
-        shoot_send(&mask, TlbIpi::Tlb);
-    }
+    shoot(pm, false, 0, 0, TlbIpi::Tlb);
     if shootself {
         tlbflush();
     }

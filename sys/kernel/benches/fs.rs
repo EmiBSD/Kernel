@@ -1458,7 +1458,7 @@ fn main() {
 fn exec_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64))) {
     use kernel::fs::namei::pathbuf_get;
     use kernel::fs::testfs::{F, set_contents, test_thread};
-    use kernel::proc::exec::{ExecPackage, check_exec};
+    use kernel::proc::exec::{ExecPackage, check_exec, exec_header};
     use kernel::proc::exec_elf::{exec_elf_makecmds, testelf};
 
     /// One call in ten of a sample is made and counts for ten: the doubles' malloc(9) leaks a
@@ -1472,7 +1472,7 @@ fn exec_row(wanted: &dyn Fn(&str) -> bool, report: &dyn Fn(&str, (f64, f64, f64)
     kernel::testutil::set_file_log(false);
     kernel::testutil::set_copy_kernel(true);
     set_contents(F, &testelf::static_pie().bytes());
-    let mut pack = need(ExecPackage::new(b"/f"), "a package");
+    let mut pack = ExecPackage::new(b"/f", need(exec_header(), "a header"));
     let mut nd = ndinit(LOOKUP, 0, NiDirp::Sys(b"/f"), p);
     nd.ni_cnd.cn_rpbuf = pathbuf_get::<TestGlue>();
     need(check_exec(p, &mut pack, &mut nd), "check_exec");

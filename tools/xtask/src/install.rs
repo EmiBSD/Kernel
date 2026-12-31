@@ -296,8 +296,9 @@ fn boot_media(
             kernel: bsd_rd.to_path_buf(),
             root: crate::efiboot::Root::Bare,
             duid: crate::efiboot::DUID,
-            selftest: None,
+            selftest: Vec::new(),
             boot_die: None,
+            swap: 0,
         },
         &out,
     )?;

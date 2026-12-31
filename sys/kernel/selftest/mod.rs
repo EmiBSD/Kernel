@@ -28,8 +28,8 @@
 //!
 //! | File | Checks |
 //! |---|---|
-//! | [`mem`] | the kernel pmap, the faults that the kernel goes on from, malloc(9) and pool(9), mappings used again, the buffer cache, the pager map, the mbuf pools |
-//! | [`sched`] | threads that hand each other a turn, the CPUs that run, the task queues, the pools and uvm under every CPU (`mpstress`) |
+//! | [`mem`] | the kernel pmap, the faults that the kernel goes on from, malloc(9) and pool(9), mappings used again, the buffer cache, the pager map, the mbuf pools; the pages that a crash dump is known by (amd64) |
+//! | [`sched`] | threads that hand each other a turn, the CPUs that run, the task queues, the pools and uvm under every CPU (`mpstress`); a thread that keeps acpi(4)'s lock |
 //! | [`time`] | `hz`, a timeout, each CPU's clock interrupt; what a wait is by another clock, and the date of the battery's (amd64) |
 //! | [`dev`] | a fatal kernel fault, the console's tty and its receive interrupt |
 //! | `disk` | the first disk read, written and read back, each transfer by its interrupt (amd64) |
@@ -143,9 +143,15 @@ const COM: u32 = 1 << 16;
 const SYSRET: u32 = 1 << 17;
 /// `selftest=tlb`: `ipi::tlb_check`, amd64's.
 const TLB: u32 = 1 << 18;
+/// `selftest=acpilock`: [`sched::keep_acpi_lock`].
+const ACPILOCK: u32 = 1 << 19;
+/// `selftest=dump`: `mem::dump_marks`, amd64's.
+const DUMP: u32 = 1 << 20;
+/// `selftest=silent`: `ipi::silence_one`, amd64's.
+const SILENT: u32 = 1 << 21;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 19] = [
+const REQUESTS: [(&[u8], u32); 22] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -165,6 +171,9 @@ const REQUESTS: [(&[u8], u32); 19] = [
     (b"selftest=com", COM),
     (b"selftest=sysret", SYSRET),
     (b"selftest=tlb", TLB),
+    (b"selftest=acpilock", ACPILOCK),
+    (b"selftest=dump", DUMP),
+    (b"selftest=silent", SILENT),
 ];
 
 /// The checks this boot was asked for.
@@ -288,6 +297,21 @@ pub fn disk_requested() -> bool {
     requested(DISK)
 }
 
+/// Whether the preset asked for [`sched::keep_acpi_lock`].
+pub fn acpilock_requested() -> bool {
+    requested(ACPILOCK)
+}
+
+/// Whether the preset asked for `ipi::silence_one`.
+pub fn silent_requested() -> bool {
+    REQUESTED.load(Ordering::Relaxed) & SILENT != 0
+}
+
+/// Whether the preset asked for `mem::dump_marks`.
+pub fn dump_requested() -> bool {
+    requested(DUMP)
+}
+
 /// Whether the preset asked for `intr::intr_check`.
 pub fn intr_requested() -> bool {
     requested(INTR)
@@ -365,7 +389,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 19] = [
+        let asked: [(&str, fn() -> bool); 22] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -385,6 +409,9 @@ mod tests {
             ("com", com_requested),
             ("sysret", sysret_requested),
             ("tlb", tlb_requested),
+            ("acpilock", acpilock_requested),
+            ("dump", dump_requested),
+            ("silent", silent_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

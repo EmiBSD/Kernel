@@ -58,7 +58,7 @@
 //! `hal::cpu::ipi` sends the interrupt and keeps the reasons for it (`X86_IPI_*`), a word for each
 //! processor. [`x86_ipi_handler`] runs at `IPL_IPI`, over every other level, so it takes no lock that
 //! anybody holds at a lower one. The interrupts of a TLB shootdown never come here: `hal`'s entries do
-//! all of it.
+//! all of it; but for a machine that goes down with a processor that does not answer (`X86_IPI_FLUSH`).
 //!
 //! ## Deviations
 //! - A reason without a handler is counted and does nothing. The C has more of them, for what is not
@@ -71,7 +71,7 @@
 
 use hal::cpu::ipi::{self, X86_IPI_DDB, X86_IPI_NOP};
 #[cfg(target_arch = "x86_64")]
-use hal::cpu::ipi::{X86_IPI_HALT, X86_IPI_WBINVD};
+use hal::cpu::ipi::{X86_IPI_FLUSH, X86_IPI_HALT, X86_IPI_WBINVD};
 
 use crate::ddb::cpus::db_ipi_enter;
 #[cfg(target_arch = "x86_64")]
@@ -116,6 +116,9 @@ fn run(reason: u32) {
         // x86_64_ipi_wbinvd
         #[cfg(target_arch = "x86_64")]
         X86_IPI_WBINVD => hal::cpu::wbinvd(),
+        // Not in the C: a shootdown of a machine that goes down and waits for nobody.
+        #[cfg(target_arch = "x86_64")]
+        X86_IPI_FLUSH => hal::cpu::tlbflushg(),
         _ => {}
     }
 }

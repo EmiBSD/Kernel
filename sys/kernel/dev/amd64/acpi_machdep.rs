@@ -91,9 +91,6 @@ use crate::dev::intr::IntrHandler;
 pub use crate::dev::pio::PortRange as AcpiPorts;
 use crate::proc::ProcGlue;
 
-/// `pwr_action`'s first value (machdep.c:207): the power button powers the machine down.
-pub const PWR_ACTION: i32 = 1;
-
 /// Whether tables are taken from a second place, the device tree's: never here.
 pub const ACPI_SECTWO: bool = false;
 

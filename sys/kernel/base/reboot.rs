@@ -140,12 +140,13 @@
 //! - `powerbutton_event`'s `SUSPEND` check, `resuming()` (`subr_suspend.c`, not ported), is
 //!   false: the machine never suspends, so it never resumes (LZ's deviation, kept).
 //!
+//! - A lock that somebody else has is not waited for with no limit once the machine tells its devices
+//!   that the power goes, by who asks for it through [`LAST_WAIT`]: amd64's `boot` starts it.
+//!
 //! ## Redesign
 //! - `reboot` ends in the machine's `boot(9)`: on a machine the kernel's own
-//!   (`kernel::base::boot::boot`, N7.boot9 and N10.4.1), called directly; on the host, where
-//!   nothing boots, through the `MachineBoot` bridge (bridges.toml), which nothing registers
-//!   since N9.0.4: `reboot` ends there in `machine_boot`'s `panic(9)`. LZ called
-//!   its machine trait's `boot` directly. `reboot` is generic over the process glue for
+//!   (`kernel::base::boot::boot`, N7.boot9 and N10.4.14), called directly; on the host, where
+//!   nothing boots, in a `panic(9)`. LZ called its machine trait's `boot`. `reboot` is generic over the process glue for
 //!   the kernel's `boot`'s `vfs_shutdown(curproc)`.
 //! - `rebooting` is read by the kernel crate here ([`rebooting`]), not through `SysInfo`.
 //! - The C's `KASSERT((howto & RB_NOSYNC) || curproc != NULL)` is kept over
@@ -181,14 +182,11 @@
 use core::any::Any;
 use core::convert::Infallible;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
-#[cfg(not(target_os = "none"))]
-use hal::bridges::AlreadyRegistered;
 use hal::cpu::intr::IPL_HIGH;
 use hal::sync::mutex::Mutexed;
-#[cfg(not(target_os = "none"))]
-use hal::sync::once::OnceStatic;
+use hal::sync::rwlock::RW_WRITE;
 use sysdefs::base::errno::Errno;
 use sysdefs::proc::reboot::RB_NOSYNC;
 use sysdefs::sig::signal::SIGUSR2;
@@ -198,6 +196,7 @@ use crate::base::sysctl::ALLOWPOWERDOWN;
 use crate::base::task::{SYSTQ, Task, Taskq, task_add};
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::sched_stop_secondary_cpus;
+use crate::time::clock::delay;
 use crate::time::stop_periodic_resettodr;
 
 /// `rebooting`: set once the system started to go down, for the code that must not sleep
@@ -215,10 +214,8 @@ pub static COLD: AtomicBool = AtomicBool::new(true);
 /// there).
 pub static BOOTHOWTO: AtomicI32 = AtomicI32::new(0);
 
-/// The machine's `boot(9)`, registered once: the host's alone, since a machine's is the
-/// kernel's.
-#[cfg(not(target_os = "none"))]
-static MACHINE_BOOT: OnceStatic<&'static dyn MachineBoot> = OnceStatic::new();
+/// The way down's: what is left of the second that all its steps together wait for locks.
+pub static LAST_WAIT: LastWait = LastWait::new();
 
 /// `cpuresetfn`: the function `boot(9)` calls to reset the machine, `None` until a driver
 /// (psci(4)'s `SYSTEM_RESET`) assigns one.
@@ -232,20 +229,98 @@ static POWERDOWNFN: Mutexed<Option<fn()>> = Mutexed::new(IPL_HIGH, None);
 /// first [`powerbutton_event`].
 static POWERDOWN_TASK: Task = Task::unset();
 
-/// The machine's `boot(9)` where there is no machine, the host: the sync, the halt, power-down
-/// or reset `howto` asks for. Nothing implements it since N9.0.4; no kernel image compiles it.
-#[cfg(not(target_os = "none"))]
-pub trait MachineBoot: Sync {
-    /// `boot(howto)`: never returns.
-    fn boot(&self, howto: i32) -> !;
+/// How long a machine that goes down still waits for the rwlocks that its last steps ask for. Nothing is
+/// scheduled by then: who has one may be asleep, on a CPU that ddb or a panic stopped, or the thread
+/// that goes down. So a step that can do without its lock asks for it here, and all of them share one
+/// second: once it is gone nobody waits again, in a `boot(9)` that a panic entered again neither.
+pub struct LastWait(AtomicU32);
+
+impl LastWait {
+    /// The milliseconds of the whole way down.
+    const WHOLE: u32 = 1000;
+    /// The machine is not on its way down.
+    const NOT_YET: u32 = u32::MAX;
+
+    /// A machine's that runs.
+    const fn new() -> Self {
+        Self(AtomicU32::new(Self::NOT_YET))
+    }
+
+    /// The devices are about to be told. A second call goes on with what the first one left.
+    pub fn start(&self) {
+        let _ = self.0.compare_exchange(
+            Self::NOT_YET,
+            Self::WHOLE,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Whether locks are to be asked for with [`LastWait::take`].
+    pub fn started(&self) -> bool {
+        self.0.load(Ordering::Relaxed) != Self::NOT_YET
+    }
+
+    /// The lock whose `rw_status(9)` is `status`, taken by `attempt`, which does not sleep: tried once,
+    /// and again each millisecond while some are left. `None` when it stays another's, and at once
+    /// when it is this thread's own.
+    pub fn take<W>(&self, status: i32, mut attempt: impl FnMut() -> Option<W>) -> Option<W> {
+        if status == RW_WRITE {
+            return None;
+        }
+        loop {
+            let taken = attempt();
+            let spend = |left: u32| left.checked_sub(1);
+            if taken.is_some()
+                || self
+                    .0
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, spend)
+                    .is_err()
+            {
+                return taken;
+            }
+            delay(1000);
+        }
+    }
+
+    /// The same lock for what a running machine asks too: until the way down is started, `wait` gets
+    /// it, which may sleep; from then on [`LastWait::take`] does.
+    pub fn take_or_wait<W>(
+        &self,
+        status: i32,
+        attempt: impl FnMut() -> Option<W>,
+        wait: impl FnOnce() -> W,
+    ) -> Option<W> {
+        if self.started() {
+            self.take(status, attempt)
+        } else {
+            Some(wait())
+        }
+    }
 }
 
-/// Registers the machine's `boot(9)`, once; a second call keeps the first and names it.
-#[cfg(not(target_os = "none"))]
-pub fn install_machine_boot(imp: &'static dyn MachineBoot) -> Result<(), AlreadyRegistered> {
-    MACHINE_BOOT
-        .set(imp)
-        .map_err(|_| AlreadyRegistered("MachineBoot"))
+/// The turn of a host test that sends the machine down ([`last_wait_test_reset`]).
+#[cfg(test)]
+pub(crate) struct LastWaitTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+/// [`LAST_WAIT`], the process's, as at the boot, and again when the turn that this gives is dropped, a
+/// failed test's too: a test that starts it asks for one, after every other lock it takes, and its
+/// drop is before theirs.
+#[cfg(test)]
+pub(crate) fn last_wait_test_reset() -> LastWaitTurn {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    LAST_WAIT.0.store(LastWait::NOT_YET, Ordering::Relaxed);
+    LastWaitTurn(turn)
+}
+
+#[cfg(test)]
+impl Drop for LastWaitTurn {
+    fn drop(&mut self) {
+        LAST_WAIT.0.store(LastWait::NOT_YET, Ordering::Relaxed);
+    }
 }
 
 /// `reboot(2)`: root only (`suser`'s error is the only return); the secondary CPUs stopped,
@@ -291,18 +366,16 @@ pub fn reboot<G: ProcGlue>(howto: i32) -> ! {
     #[cfg(target_os = "none")]
     let boot: fn(i32) -> ! = super::boot::boot::<G>;
     #[cfg(not(target_os = "none"))]
-    let boot: fn(i32) -> ! = machine_boot;
+    let boot = no_machine;
     reboot_flagging(howto, &REBOOTING, boot)
 }
 
-/// The machine's `boot(9)` through the `MachineBoot` bridge, or `panic(9)` before one is
-/// registered.
+/// The host's `boot(9)`: a test that gets there has a kernel that went down.
 #[cfg(not(target_os = "none"))]
-fn machine_boot(howto: i32) -> ! {
-    match MACHINE_BOOT.get() {
-        Some(m) => m.boot(howto),
-        None => kpanic(format_args!("reboot: no machine boot registered")),
-    }
+fn no_machine(howto: i32) -> ! {
+    kpanic(format_args!(
+        "reboot: no machine to go down, howto {howto:#x}"
+    ))
 }
 
 /// [`reboot`] with the `rebooting` flag it raises named, [`REBOOTING`] itself or a host
@@ -382,14 +455,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "reboot: no machine boot registered")]
+    #[should_panic(expected = "reboot: no machine to go down, howto 0x0")]
     fn reboot_without_a_machine_panics() {
-        if MACHINE_BOOT.get().is_some() {
-            kpanic(format_args!("reboot: no machine boot registered"));
-        }
         // The test's own flag: the process-wide one stays false for the other tests.
         static FLAG: AtomicBool = AtomicBool::new(false);
-        reboot_flagging(0, &FLAG, machine_boot);
+        reboot_flagging(0, &FLAG, no_machine);
     }
 
     /// The flag of the test below.
@@ -409,6 +479,62 @@ mod tests {
     #[should_panic(expected = "test boot 0x4, rebooting true")]
     fn reboot_raises_the_flag_and_ends_in_the_machine_boot_with_the_flags() {
         reboot_flagging(RB_NOSYNC, &TEST_FLAG, test_boot);
+    }
+
+    /// One second for every lock of the way down: spent on one that never comes, no other is waited
+    /// for, and a second start does not give it back. A free lock, and one let go in time, are taken.
+    #[test]
+    fn the_way_down_waits_one_second_for_all_its_locks() {
+        use hal::sync::rwlock::{RW_WRITE_OTHER, RawRwlock};
+
+        crate::testutil::install();
+        let wait = LastWait::new();
+        assert!(!wait.started());
+        // Until it is started a lock is waited for as always.
+        let up = wait.take_or_wait(RW_WRITE_OTHER, || panic!("tried"), || 1);
+        assert_eq!(up, Some(1));
+        wait.start();
+        assert!(wait.started());
+        let down = wait.take_or_wait(RW_WRITE_OTHER, || Some(2), || panic!("waited"));
+        assert_eq!(down, Some(2));
+
+        // Let go after three refusals.
+        let mut refusals = 0;
+        let taken = wait.take(RW_WRITE_OTHER, || {
+            refusals += 1;
+            (refusals > 3).then_some(())
+        });
+        assert_eq!((taken, wait.0.load(Ordering::Relaxed)), (Some(()), 997));
+
+        // Never let go: what was left, to the last millisecond, and nothing for the next one.
+        let mut tries = 0;
+        let mut never = || {
+            tries += 1;
+            None::<()>
+        };
+        assert_eq!(wait.take(RW_WRITE_OTHER, &mut never), None);
+        wait.start();
+        assert_eq!(wait.take(RW_WRITE_OTHER, &mut never), None);
+        assert_eq!((tries, wait.0.load(Ordering::Relaxed)), (998 + 1, 0));
+        assert!(wait.started());
+
+        // Without a millisecond a free lock is still had; this thread's own is not even tried.
+        let lock = RawRwlock::new("lastwait");
+        let own = wait.take(lock.status(), || lock.try_write());
+        assert!(own.is_some());
+        assert!(wait.take(lock.status(), || lock.try_write()).is_none());
+    }
+
+    /// A test that sends the machine down leaves it up.
+    #[test]
+    fn a_turn_of_the_last_second_ends_with_it() {
+        let turn = last_wait_test_reset();
+        assert!(!LAST_WAIT.started());
+        LAST_WAIT.start();
+        assert!(LAST_WAIT.started());
+        drop(turn);
+        let _turn = last_wait_test_reset();
+        assert!(!LAST_WAIT.started());
     }
 
     fn hook() {}

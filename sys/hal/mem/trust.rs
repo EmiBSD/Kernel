@@ -70,6 +70,11 @@
 //! in the C. That is the operator's word, as ddb's below, and no soundness argument covers a
 //! kernel written over from outside. A read takes bytes and only bytes.
 //!
+//! The `hal::user::DumpBounce` is the crash dump's (`kernel::base::amd64::dump`, N10.4.14), made once
+//! by the machine's start of memory that it took for good, which is what it vouches for, with the
+//! ranges that it says are memory. The slot is closed before the first thread runs. A dump reads any
+//! page of those ranges, as `/dev/mem` does, and writes the memory it was made of alone.
+//!
 //! The SCSI data's and the buffers' tokens (`XsKcopyToken`, `BufKcopyToken`) state their
 //! holders' contracts in their own docs.
 //!
@@ -220,6 +225,21 @@
 //! may hold a Rust object. The `// SAFETY:` of `fdtblob`'s two views and of `read_phys` rest on
 //! it. The boundary narrows to the landing when the blob is relocated into memory the kernel
 //! owns (the C's copy into stolen pages; N9's `initarm`).
+//!
+//! Which processors answer (`hal::cpu::ipi`, N10.4.15 and N10.4.14) is a ninth, amd64's: a frame that
+//! left a page table is used again once every processor that is online has forgotten where it was, so
+//! three safe functions are believed. `online()` is the word of the processor that calls it, that it
+//! lets interrupts in at once and holds no lock that they may want: the boot one's
+//! `kernel::dev::amd64::autoconf` and another's `cpu_hatch` (`kernel::dev::amd64::cpu`). `hal` drops
+//! that processor's TLB there, so nothing from before is believed. `offline()` is its word that it
+//! runs nothing of the kernel's any more: `x86_64_ipi_halt` alone, with its interrupts masked, which
+//! ends in a loop. `going_down()` is `boot(9)`'s (`kernel::base::amd64::boot`), which never returns:
+//! from there on, as after a panic, a processor that is silent for 2^31 cycles, a second or two at most,
+//! is not waited for, and then nobody is. The others are still told, and forget as soon as they take the
+//! interrupt. What is given up is the premise itself, for that long: a processor may still read or write
+//! by an address whose frame is somebody else's already. No `// SAFETY:` covers that; it is what a
+//! machine that panicked accepts of its mutexes too (`hal::panic`'s past caring), and it ends with the
+//! reset.
 //!
 //! ## Redesign
 //! - Not a port: the C trusts `km_alloc`, `pool_get` and `malloc` silently. Here the trust is

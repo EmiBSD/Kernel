@@ -246,6 +246,8 @@
 //!   `intr_establish`, `cpu_intr_init` and `lapic_boot_init`). Every vector has its entry here from
 //!   the start, and who a vector is for is a table of the kernel's (`dev::amd64::intr`), so no gate
 //!   is written while the CPU may read it.
+//! - `cpu_reset`'s last way, and a panic's that can do nothing else, is [`triple_fault`]: this CPU
+//!   is given an empty IDT, and the kernel's stays as it is for the others (`OPENBSD_BUGS` row 1741).
 
 use core::arch::asm;
 use core::mem::offset_of;
@@ -593,6 +595,35 @@ fn mine() -> &'static CpuTables {
     match AP_TABLES[cpu_number()].get() {
         Some(tables) => tables,
         None => &BOOT_TABLES,
+    }
+}
+
+/// `cpu_reset`'s last way, and `hal::panic`'s: the processor is given an IDT with no gate and then a
+/// fault, which it can deliver no more than the double fault that follows. Three in a row is the
+/// shutdown that a PC's board answers with a reset. The kernel's own IDT stays as it is, for the
+/// other CPUs. Nothing of the kernel's is asked for: it is so before the tables of this file are
+/// loaded, too.
+pub fn triple_fault() -> ! {
+    let idtr = RegionDescriptor {
+        rd_limit: 0,
+        rd_base: 0,
+    };
+    // SAFETY: the kernel runs in ring 0, where `lidt` is allowed, and its operand is a local of the
+    // hardware's layout. A table of one byte has no gate, so whatever comes to this CPU from then on,
+    // `ud2`'s exception, an interrupt or an NMI, enters no code at all: neither the kernel's, which
+    // might find what this CPU left half done, nor what address 0 has, since the limit is checked
+    // before a gate is read. So it is with whatever GDT and stack the CPU has. The CPU stops there,
+    // in shutdown, or the board resets it. Nothing runs after `ud2`, as `noreturn` says; should an
+    // emulator step over it, the jump goes back.
+    unsafe {
+        asm!(
+            "lidt [{idtr}]",
+            "2:",
+            "ud2",
+            "jmp 2b",
+            idtr = in(reg) &raw const idtr,
+            options(noreturn)
+        );
     }
 }
 

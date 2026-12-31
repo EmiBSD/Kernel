@@ -325,7 +325,7 @@
 //! - `uvm_map_splitentry` takes the pager reference under `KERNEL_LOCK`, as the C (M11a).
 //! - `uvm_map_fill_vmmap` (`kinfo_vmentry`, sysctl) and the `ddb` printers
 //!   (`uvm_map_printit`, `uvm_object_printit`, `uvm_page_printit`) wait for their
-//!   subsystems; `PMAP_CHECK_COPYIN` and `DEADBEEF0` are not configured;
+//!   subsystems; `PMAP_CHECK_COPYIN`, amd64's alone, is N10.7.2's; `DEADBEEF0` is not configured;
 //!   `SYSVSHM` and dt(4) (`TRACEPOINT`) are not ported.
 //! - `uvm_map_fix_space` reuses a free-only entry that already starts at the address where
 //!   the C would allocate a new one (a kernel map whose first entry is free space at
@@ -5830,7 +5830,7 @@ pub fn uvmspace_exec(vm: &Vmspace, start: usize, end: usize) -> Option<VmspaceRe
         // used for others. allocate a new vmspace for pr
         Some(uvmspace_alloc(start, end, map.is_pageable(), true))
     };
-    // PMAP_CHECK_COPYIN is not configured.
+    // PMAP_CHECK_COPYIN: amd64's, N10.7.2.
 
     // Release dead entries
     uvm_unmap_detach(&mut dead, 0);
@@ -6368,7 +6368,7 @@ pub fn uvmspace_fork(vm1: &Vmspace) -> VmspaceRef {
         }
     }
     new_map.modflags(old_map.flags() & VM_MAP_PINSYSCALL_ONCE, 0);
-    // PMAP_CHECK_COPYIN is not configured.
+    // PMAP_CHECK_COPYIN: amd64's, N10.7.2.
 
     // No hold is alive here: the shared case's lives in its match arm.
     drop(g1);
@@ -6606,7 +6606,7 @@ pub fn uvm_map_inherit(
     Ok(())
 }
 
-// uvm_map_check_copyin_add: PMAP_CHECK_COPYIN is not configured.
+// uvm_map_check_copyin_add: PMAP_CHECK_COPYIN, amd64's, N10.7.2.
 
 /// `uvm_map_immutable`: block mapping/mprotect for range of addrs in map.
 ///

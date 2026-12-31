@@ -56,7 +56,8 @@
 
 /* <CODE> */
 //! `<sys/exec.h>`: `struct ps_strings`, at the top of every process's stack, which programs
-//! read, and the flags of the kernel's exec that the header shows them too.
+//! read, the flags of the kernel's exec that the header shows them too, and the machine that a crash
+//! dump is of.
 //!
 //! `struct exec_package` and `struct exec_vmcmd` are the kernel's insides, shown too, and have
 //! shapes of their own in `kernel::proc::exec` and `kernel::proc::exec_subr`;
@@ -74,6 +75,7 @@
 //!   or layout to the header's in every build.
 //! - N9.0.11: `VMCMD_*`, `EXEC_DEFAULT_VMCMD_SETSIZE` and `EXEC_*`, from
 //!   `kernel::proc::exec_subr` and `kernel::proc::exec`, values and types unchanged.
+//! - N10.4.14: `MID_AMD64`, for the headers of amd64's crash dump; the other `MID_*` have no user.
 
 crate::c_abi! {
     after "sys/types.h";
@@ -136,5 +138,8 @@ pub const EXEC_WXNEEDED: u32 = 0x0020;
 pub const EXEC_NOBTCFI: u32 = 0x0040;
 /// `EXEC_PROFILE`: `NT_OPENBSD_PROF`.
 pub const EXEC_PROFILE: u32 = 0x0080;
+
+/// `MID_AMD64`: amd64's `MID_MACHINE`, in the headers of a crash dump.
+pub const MID_AMD64: u32 = 157;
 
 /* </CODE> */

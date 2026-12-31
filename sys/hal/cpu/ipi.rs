@@ -99,12 +99,20 @@
 //! table's entry first and then asks who is online. So either the shooter sees it, or the processor
 //! forgets the old entry by itself: both are full barriers.
 //!
+//! **A machine that goes down** ([`going_down`], or a panic) waits for no answer longer than
+//! [`PATIENCE`]: each wait has its own, until one ends without its answer. From there on nobody waits
+//! for any, since a wait for each page would never end either, but everybody is still told: whoever
+//! takes the interrupt ([`X86_IPI_FLUSH`]) drops its whole TLB, the silent one too should it wake.
+//! What is trusted meanwhile is in `hal::mem::trust`.
+//!
 //! ## Deviations
 //! - A command is sent with the interrupts masked, where the C is at `splhigh()`: the interrupts of the
 //!   TLB are let in at every level. A non-maskable one that sends in the middle of another's command
 //!   leaves its first half as it was ([`target`], [`restore_target`]; OPENBSD_BUGS 1770).
 //! - An APIC that never takes a command is a panic on every kernel, `DIAGNOSTIC` or not, but for a CPU
-//!   that has panicked or is in ddb, which goes on.
+//!   that has panicked or is in ddb, or on a machine that goes down, which goes on.
+//! - The wait for the others' answers to a shootdown ends on a machine that goes down (OPENBSD_BUGS
+//!   1748).
 //! - The commands and the reasons of `vmm(4)`, `pctr(4)`, `MTRR`, `hw.setperf` and `xcall(9)` are not
 //!   here: this machine has none of their users.
 //!
@@ -135,6 +143,9 @@ pub const X86_IPI_DDB: u32 = 0x0000_0080;
 /// `X86_IPI_WBINVD`: its caches written back and forgotten.
 pub const X86_IPI_WBINVD: u32 = 0x0000_0400;
 
+/// Not in the C: the processor drops its whole TLB, and nobody waits for it ([`shoot`]).
+pub const X86_IPI_FLUSH: u32 = 0x8000_0000;
+
 /// `LAPIC_ICRLO`: the command, low half. RW.
 const LAPIC_ICRLO: Reg<LocalApic, u32> = Reg::new(0x300);
 /// `LAPIC_ICRHI`: its high half: the destination. RW.
@@ -162,6 +173,10 @@ const LAPIC_DEST_ALLEXCL: u32 = 0x000c_0000;
 
 /// How many times [`icr_wait`] looks.
 const ICR_LOOKS: u32 = 100_000;
+
+/// How long a processor may take to answer another on a machine that goes down, by the time stamp
+/// counter: a second or two at most.
+const PATIENCE: u64 = 1 << 31;
 
 /// The local APIC's registers: `local_apic`, a page.
 pub struct LocalApic;
@@ -280,6 +295,97 @@ static REASONS: [AtomicU32; MAXCPUS] = [const { AtomicU32::new(0) }; MAXCPUS];
 /// The CPUs that answer, by number (the module's docs).
 static ONLINE: [AtomicBool; MAXCPUS] = [const { AtomicBool::new(false) }; MAXCPUS];
 
+/// Who still waits for whom.
+struct Patience {
+    /// The machine goes down: no answer is worth more than [`PATIENCE`].
+    limited: AtomicBool,
+    /// It was spent once: no answer is waited for.
+    spent: AtomicBool,
+}
+
+impl Patience {
+    const fn new() -> Self {
+        Self {
+            limited: AtomicBool::new(false),
+            spent: AtomicBool::new(false),
+        }
+    }
+
+    /// Until `done`, or, when the machine goes down or has `panicked`, for [`PATIENCE`] by the clock
+    /// `now` and never again: whether it is done.
+    fn wait(
+        &self,
+        panicked: impl Fn() -> bool,
+        now: impl Fn() -> u64,
+        done: impl Fn() -> bool,
+    ) -> bool {
+        let mut since = None;
+        while !done() {
+            if self.spent.load(Ordering::Relaxed) {
+                return false;
+            }
+            if self.limited.load(Ordering::Relaxed) || panicked() {
+                let t = now();
+                if t.wrapping_sub(*since.get_or_insert(t)) > PATIENCE {
+                    self.spent.store(true, Ordering::Relaxed);
+                }
+            }
+            core::hint::spin_loop();
+        }
+        true
+    }
+
+    /// Tells the others to forget a mapping: by `send`, exactly, once `lock` has the words that it
+    /// needs; or else, when no answer is waited for or `lock` gave up, everybody to forget everything.
+    fn shoot(&self, lock: impl FnOnce() -> bool, send: impl FnOnce()) {
+        if !self.spent.load(Ordering::Relaxed) && lock() {
+            send();
+        } else {
+            x86_broadcast_ipi(X86_IPI_FLUSH);
+        }
+    }
+}
+
+/// The machine's.
+static PATIENT: Patience = Patience::new();
+
+/// The machine goes down, and never comes back from it: the word of `boot(9)`, which never returns,
+/// before it stops its devices. A processor that hangs with its interrupts masked, which may be why
+/// somebody asked, is not waited for as long as it takes. What is given up is that a frame is used
+/// again only when every processor has forgotten where it was: `hal::mem::trust` says what that is
+/// worth, as after a panic.
+pub fn going_down() {
+    PATIENT.limited.store(true, Ordering::Relaxed);
+}
+
+/// Until `done`, which the other processors' answers make true, by the clock `now`; whether it is. It
+/// is not only on a machine that goes down, with a processor that does not answer.
+#[cfg_attr(
+    not(target_os = "none"),
+    allow(dead_code, reason = "amd64's shootdown waits")
+)]
+pub(crate) fn answered(now: impl Fn() -> u64, done: impl Fn() -> bool) -> bool {
+    PATIENT.wait(crate::panic::panicking, now, done)
+}
+
+/// Whether a wait for an answer has an end now, so that who has its interrupts masked may wait too.
+#[cfg_attr(
+    not(target_os = "none"),
+    allow(dead_code, reason = "amd64's shootdown asks")
+)]
+pub(crate) fn wait_ends() -> bool {
+    PATIENT.limited.load(Ordering::Relaxed)
+}
+
+/// A shootdown's word to the others: `send`, once `lock` is had, or [`X86_IPI_FLUSH`] to everybody.
+#[cfg_attr(
+    not(target_os = "none"),
+    allow(dead_code, reason = "amd64's shootdown sends by it")
+)]
+pub(crate) fn shoot(lock: impl FnOnce() -> bool, send: impl FnOnce()) {
+    PATIENT.shoot(lock, send);
+}
+
 /// The machine's local APICs are `apic`: commands go by it from now on. Once; whether it was the
 /// first.
 pub fn install(apic: Apic) -> bool {
@@ -306,7 +412,7 @@ fn icr_wait(io: &Mmio<LocalApic>) {
         }
         core::hint::spin_loop();
     }
-    if !crate::panic::past_caring() {
+    if !crate::panic::past_caring() && !wait_ends() {
         crate::assert::hal_panic(format_args!("i82489_icr_wait: busy"));
     }
 }
@@ -477,6 +583,41 @@ mod tests {
         }
     }
 
+    /// A wait ends with the answer, however late, while the machine lives; on one that goes down, or
+    /// that panicked, it ends after [`PATIENCE`] too, and every later one at once, unless its answer is
+    /// there already.
+    #[test]
+    fn a_machine_that_goes_down_waits_once() {
+        let clock = std::cell::Cell::new(u64::MAX - PATIENCE);
+        let tick = || {
+            clock.set(clock.get().wrapping_add(PATIENCE / 4));
+            clock.get()
+        };
+        let looks = std::cell::Cell::new(0u32);
+        let after = |n: u32| {
+            looks.set(0);
+            let looks = &looks;
+            move || {
+                looks.set(looks.get() + 1);
+                looks.get() > n
+            }
+        };
+        let (alive, dead) = (|| false, || true);
+
+        let p = Patience::new();
+        assert!(p.wait(alive, || unreachable!("nobody counts"), after(1000)));
+
+        for (limited, panicked) in [(true, false), (false, true)] {
+            let p = Patience::new();
+            p.limited.store(limited, Ordering::Relaxed);
+            assert!(p.wait(|| panicked, tick, after(4)), "in time");
+            assert!(!p.spent.load(Ordering::Relaxed));
+            assert!(!p.wait(|| panicked, tick, || false), "silent");
+            assert!(!p.wait(|| panicked, || unreachable!("spent"), || false));
+            assert!(p.wait(dead, || unreachable!("spent"), || true), "answered");
+        }
+    }
+
     /// Who gets the interrupt and the reasons: one that answers has both, one that does not has the
     /// reasons alone, a broadcast leaves out the one that sends, and with nobody else there is no
     /// command. The test's one thread is the only one of the crate that installs an APIC.
@@ -508,13 +649,30 @@ mod tests {
         assert_eq!(x2apic_written(), [(0x310, 0), (0x300, 0xc_40e0)]);
 
         assert_eq!(take(), 0, "none of them is for the sender");
+
+        // A shootdown whose lock is had is sent as it is; without the lock, or once no answer is
+        // waited for, whoever answers is still told, to forget everything.
+        let p = Patience::new();
+        let sent = std::cell::Cell::new(0);
+        let send = || sent.set(sent.get() + 1);
+        p.shoot(|| true, send);
+        assert_eq!((sent.get(), x2apic_written().len()), (1, 0));
+        p.shoot(|| false, send);
+        assert_eq!(x2apic_written(), [(0x310, 0), (0x300, 0xc_40e0)]);
+        p.spent.store(true, Ordering::Relaxed);
+        p.shoot(|| unreachable!("a lock that may be shut"), send);
+        assert_eq!(x2apic_written(), [(0x310, 0), (0x300, 0xc_40e0)]);
+        assert_eq!(sent.get(), 1);
         let taken = std::thread::spawn(move || {
             set_current(up);
             let taken = (take(), take());
             offline();
             taken
         });
-        assert_eq!(taken.join().unwrap(), (X86_IPI_DDB | X86_IPI_NOP, 0));
+        assert_eq!(
+            taken.join().unwrap(),
+            (X86_IPI_DDB | X86_IPI_NOP | X86_IPI_FLUSH, 0)
+        );
         assert_eq!(others().count(), 0);
     }
 }

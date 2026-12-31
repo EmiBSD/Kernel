@@ -578,6 +578,8 @@ mod tests {
     #[test]
     fn the_lid_switch_s_sensor_reads_open_whatever_lid_action_says() {
         testutil::install();
+        // `lid_action`'s turn, which the tests of `machdep.lidaction` hold too, before the tree's.
+        let _mem = testutil::memory();
         let _t = install(tree(0xc200, b"gpio-keys\0"));
         let levels = controller();
         let lid = key(b"/keys/lid");

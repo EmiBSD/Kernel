@@ -138,11 +138,13 @@
 //! - The C's `-1` returns (`sd_read_cap*`, `sd_get_parms`) are `Err(EIO)`; every caller only
 //!   tests for non-zero, and `sdopen` turns a failed `sd_get_parms` into `ENXIO` as the C
 //!   does.
-//! - The in-core label is built in a local, as LZ does (a label being read is never the
+//! - The in-core label is built apart, in a block of `malloc(9)` (`M_TEMP`, `M_WAITOK`: over
+//!   1 KB, held while the disk is read; LZ had a local). A label being read is never the
 //!   one `sdstrategy` and `sdstart` check): `sdgetdisklabel` publishes the initialised label
 //!   when no partition is open (what the C's in-core label holds while `readdisklabel` reads
 //!   into it), and `sdopen` and `DIOCRLDINFO` install the result. `DIOCWDINFO` writes a copy
-//!   of the in-core label.
+//!   of the in-core label. (The C's `DIOCRLDINFO` has the same block; its `sdopen` and
+//!   `DIOCWDINFO` work on the softc's label and allocate nothing.)
 //! - `sdopen` has no thread argument (the C never reads it), so `sdsize` opens through it
 //!   directly (LZ's `sdopen_noproc` is gone). `sdread` and `sdwrite` hand physio the current
 //!   thread, which the C's physio takes itself.
@@ -160,9 +162,12 @@
 //!   are comments. `notyet` is not defined: `sd_vpd_thin`'s choice of a delete method
 //!   (`sd_unmap`, `sd_write_same_16`, which the C does not have either) is a comment.
 //!   `SD_DUMP_NOT_TRUSTED` is not defined: `sddump` writes.
-//! - `sddump` is complete and polled, but nothing calls it: `dumpconf` and `dumpsys` are the
-//!   kernel's (`kernel::base::boot`, N7.boot9), and arm64's C writes no memory through
-//!   `d_dump` (the transfer is `#if 0`); no smoke covers it.
+//! - `sddump` is polled, and amd64's crash dump alone calls it (`kernel::base::amd64::dump`): arm64's C
+//!   writes no memory through `d_dump` (the transfer is `#if 0`). The sector number of what it writes
+//!   is whole: a transfer that ends past 2^32 sectors is a WRITE (16) (OPENBSD_BUGS row 1747).
+//! - Once the machine goes down (`rebooting`), `sdsize` answers by the label in core, as `sddump`
+//!   writes by it: it opens nothing, so it waits for no lock and for no command, whoever has the disk.
+//!   A disk that is gone is then the write's to find ("device bad").
 //!
 //! ## Redesign
 //! - The softc is the device's typed softc (`Driver`, N7.6): its link a counted `LinkRef`
@@ -197,8 +202,8 @@
 //!   block major `findblkmajor` names and the character major whose row is [`SdDev`]
 //!   (`chr_major_of`).
 //! - N8.8b: [`SdDev`] is sd(4)'s row in both tables of the device switch, its entries the
-//!   functions below; `d_dump`'s bytes reach [`sddump`] as their address and length, which
-//!   the transfer reads (`XsData::Range`).
+//!   functions below; [`sddump`] is given an address and a length, which the transfer reads
+//!   (`XsData::Range`).
 
 use core::marker::PhantomData;
 use core::mem::{offset_of, size_of};
@@ -216,8 +221,8 @@ use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev};
 use sysdefs::dev::disklabel::{
-    DISKMAGIC, DTYPE_FLOPPY, DTYPE_SCSI, Disklabel, FS_SWAP, MAXPARTITIONS, RAW_PART, disklabeldev,
-    diskminor, diskpart, diskunit, dl_setdsize,
+    DISKLABEL_SIZE, DISKMAGIC, DTYPE_FLOPPY, DTYPE_SCSI, Disklabel, FS_SWAP, MAXPARTITIONS,
+    RAW_PART, disklabeldev, diskminor, diskpart, diskunit, dl_setdsize,
 };
 use sysdefs::dev::dkio::{
     DIOCCACHESYNC, DIOCEJECT, DIOCGCACHE, DIOCGDINFO, DIOCGPART, DIOCGPDINFO, DIOCINQ, DIOCLOCK,
@@ -231,6 +236,7 @@ use sysdefs::proc::reboot::RB_POWERDOWN;
 
 use crate::assert::kpanic;
 use crate::base::prf::{Str, printf, snprintf};
+use crate::base::reboot::rebooting;
 use crate::dev::autoconf::{config_boothowto, device_lookup};
 use crate::dev::conf::{BlockDevice, CharDevice, DevKind};
 use crate::dev::device::{
@@ -239,7 +245,7 @@ use crate::dev::device::{
 };
 use crate::dev::disk::{
     Disk, DiskRef, bounds_check_with_label, disk_attach, disk_busy, disk_closepart, disk_detach,
-    disk_openpart, disk_unbusy, dkcksum, findblkmajor, setdisklabel,
+    disk_openpart, disk_unbusy, dkcksum, findblkmajor, initdisklabel, label_alloc, setdisklabel,
 };
 use crate::dev::disksubr::{readdisklabel, writedisklabel};
 use crate::dev::scsi::scsi_all::{
@@ -828,9 +834,12 @@ fn sdopen_locked<G: ProcGlue>(
         // SC_DEBUG(link, SDEV_DB3, ("Params loaded\n")).
 
         // Load the partition info if not already loaded.
-        let mut lp = Disklabel::zeroed();
+        // (In a block, where the C fills the in-core label: this frame is under the read of
+        // the label.)
+        let mut lp = label_alloc(M_TEMP);
         error = sdgetdisklabel::<G>(dev, sc, &mut lp, false);
         sc.sc_dk.label_store(&lp);
+        drop(lp);
         // SC_DEBUG(link, SDEV_DB3, ("Disklabel loaded\n")).
         !matches!(error, Err(Errno::EIO | Errno::ENXIO))
     };
@@ -1316,16 +1325,16 @@ pub fn sdioctl<G: ProcGlue>(dev: Dev, cmd: u64, addr: &mut [u8], flag: i32) -> R
     // exit: the handle's drop is device_unref.
     match cmd {
         DIOCRLDINFO => {
-            let mut lp = Disklabel::zeroed();
+            let mut lp = label_alloc(M_TEMP);
             let _ = sdgetdisklabel::<G>(dev, sc, &mut lp, false);
             sc.sc_dk.label_store(&lp);
             Ok(())
         }
 
         DIOCGPDINFO => {
-            let mut lp = Disklabel::zeroed();
+            let mut lp = label_alloc(M_TEMP);
             let _ = sdgetdisklabel::<G>(dev, sc, &mut lp, true);
-            ioctl_ret(addr, &lp)
+            ioctl_ret(addr, &*lp)
         }
 
         DIOCGDINFO => {
@@ -1349,8 +1358,10 @@ pub fn sdioctl<G: ProcGlue>(dev: Dev, cmd: u64, addr: &mut [u8], flag: i32) -> R
 
             let _lock = sc.sc_dk.lock()?;
 
-            let mut nlp: Disklabel = ioctl_arg(addr)?;
-            let mut olp = Disklabel::zeroed();
+            let mut nlp = label_alloc(M_TEMP);
+            let arg = addr.get(..DISKLABEL_SIZE).ok_or(Errno::EINVAL)?;
+            bytes_of_mut(core::slice::from_mut(&mut *nlp)).copy_from_slice(arg);
+            let mut olp = label_alloc(M_TEMP);
             sc.sc_dk.label(&mut olp);
             let mut error = setdisklabel(&mut olp, &mut nlp, sc.sc_dk.openmask());
             if error.is_ok() {
@@ -1605,7 +1616,7 @@ pub fn sdgetdisklabel<G: ProcGlue>(
     let link = sc.link();
     let dp = sc.params.get();
 
-    *lp = Disklabel::zeroed();
+    bytes_of_mut(core::slice::from_mut(lp)).fill(0);
 
     lp.d_secsize = dp.secsize;
     lp.d_ntracks = dp.heads;
@@ -1642,15 +1653,23 @@ pub fn sdgetdisklabel<G: ProcGlue>(
 
     // The label sdstrategy checks the reads below against (the module's deviations).
     if sc.sc_dk.openmask() == 0 {
-        let mut incore = *lp;
-        if crate::dev::disk::initdisklabel(&mut incore).is_ok() {
-            sc.sc_dk.label_store(&incore);
-        }
+        sd_incore_label(sc, lp);
     }
 
     // Call the generic disklabel extraction routine.
     let mut io = label_io;
     readdisklabel::<G>(disklabeldev(dev), &mut io, lp, spoofonly)
+}
+
+/// The in-core label for the reads of the disk's own: `lp` as `initdisklabel` leaves it.
+///
+/// Never inlined: its copy is off the stack before the label is read.
+#[inline(never)]
+fn sd_incore_label(sc: &SdSoftc, lp: &Disklabel) {
+    let mut incore = *lp;
+    if initdisklabel(&mut incore).is_ok() {
+        sc.sc_dk.label_store(&incore);
+    }
 }
 
 /// `sd_interpret_sense`: checks errors. Lets the generic code handle everything except a
@@ -1710,6 +1729,9 @@ pub fn sdsize<G: ProcGlue>(dev: Dev) -> Daddr {
     }
 
     let part = diskpart(dev);
+    if rebooting() {
+        return sd_label_size(sc, part);
+    }
     let omask = sc.sc_dk.openmask() & (1u64 << part);
 
     if omask == 0 && sdopen::<G>(dev, 0, S_IFBLK as i32).is_err() {
@@ -1719,11 +1741,10 @@ pub fn sdsize<G: ProcGlue>(dev: Dev) -> Daddr {
     if sc.isset(SDF_DYING) {
         return -1;
     }
-    let g = sc.sc_dk.geom(part);
-    let mut size = if !sc.link().flags_isset(SDEV_MEDIA_LOADED) || g.fstype != FS_SWAP {
-        -1
+    let mut size = if sc.link().flags_isset(SDEV_MEDIA_LOADED) {
+        sd_label_size(sc, part)
     } else {
-        g.sectoblk(g.psize) as Daddr
+        -1
     };
     if omask == 0 && sdclose(dev, 0, S_IFBLK as i32).is_err() {
         size = -1;
@@ -1731,6 +1752,17 @@ pub fn sdsize<G: ProcGlue>(dev: Dev) -> Daddr {
 
     // exit: the handle's drop is device_unref.
     size
+}
+
+/// The size in `DEV_BSIZE` blocks that the label in core gives partition `part`, -1 for one that is
+/// not swap. It takes no lock.
+fn sd_label_size(sc: &SdSoftc, part: u32) -> Daddr {
+    let g = sc.sc_dk.geom(part);
+    if g.fstype == FS_SWAP {
+        g.sectoblk(g.psize) as Daddr
+    } else {
+        -1
+    }
 }
 
 /// `sddump`: dumps memory (`size` bytes at the kernel address `va`) into the partition of
@@ -1746,22 +1778,24 @@ pub fn sddump(dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errn
 
     // Mark as active early.
     SDDOINGADUMP.store(true, Ordering::Relaxed);
-    let rv = sddump_write(dev, blkno as u64, va, size);
+    // Check for acceptable drive number.
+    let rv = i32::try_from(diskunit(dev))
+        .ok()
+        .and_then(|unit| SD_UNITS.get(unit)) // Decompose unit & partition.
+        .ok_or(Errno::ENXIO)
+        .and_then(|dv| sddump_write(softc_of(&dv), diskpart(dev), blkno as u64, va, size));
     SDDOINGADUMP.store(false, Ordering::Relaxed);
     rv
 }
 
 /// The body of [`sddump`] under its recursion flag.
-fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), Errno> {
-    let unit = diskunit(dev); // Decompose unit & partition.
-    let part = diskpart(dev);
-
-    // Check for acceptable drive number.
-    let dv = SD_UNITS
-        .get(i32::try_from(unit).map_err(|_| Errno::ENXIO)?)
-        .ok_or(Errno::ENXIO)?;
-    let sc = softc_of(&dv);
-
+fn sddump_write(
+    sc: &SdSoftc,
+    part: u32,
+    blkno: u64,
+    mut va: usize,
+    size: usize,
+) -> Result<(), Errno> {
     // XXX Can't check that the media was initialized (SDEV_MEDIA_LOADED), since the media
     // might have been marked `invalid' by successful unmounting of all filesystems.
 
@@ -1789,7 +1823,8 @@ fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), 
     blkno += sectoff;
 
     while totwrt > 0 {
-        let nwrt = totwrt.min(u64::from(u32::MAX)) as u32;
+        // The most that a WRITE (10) counts.
+        let nwrt = totwrt.min(u64::from(u16::MAX)) as u32;
         let len = (u64::from(nwrt) * sectorsize) as usize;
 
         let Some(mut xs) = scsi_xs_get(sc.link(), SCSI_NOSLEEP | SCSI_DATA_OUT) else {
@@ -1800,7 +1835,13 @@ fn sddump_write(dev: Dev, blkno: u64, mut va: usize, size: usize) -> Result<(), 
         xs.data = XsData::Range { addr: va, len };
         xs.datalen = len;
 
-        xs.cmdlen = sd_cmd_rw10(&mut xs.cmd, false, blkno, nwrt); // XXX
+        // By where the transfer goes, not by the capacity: a label that says more sectors than the disk
+        // has is the disk's to refuse.
+        xs.cmdlen = if blkno + u64::from(nwrt) > u64::from(u32::MAX) {
+            sd_cmd_rw16(&mut xs.cmd, false, blkno, nwrt)
+        } else {
+            sd_cmd_rw10(&mut xs.cmd, false, blkno, nwrt)
+        };
 
         let (xs, rv) = scsi_xs_sync(xs);
         scsi_xs_put(xs);
@@ -2326,8 +2367,8 @@ impl<G: ProcGlue> BlockDevice<G> for SdDev<G> {
         sdioctl::<G>(dev, cmd, data, fflag)
     }
 
-    fn dump(&self, dev: Dev, blkno: Daddr, data: &[u8]) -> Result<(), Errno> {
-        sddump(dev, blkno, data.as_ptr().expose_provenance(), data.len())
+    fn dump(&self, dev: Dev, blkno: Daddr, va: usize, size: usize) -> Result<(), Errno> {
+        sddump(dev, blkno, va, size)
     }
 
     fn psize(&self, dev: Dev) -> Daddr {
@@ -2950,6 +2991,83 @@ mod tests {
         assert!(bp.isset(B_DONE) && bp.isset(B_ERROR));
         assert_eq!(bp.error(), Some(Errno::ENXIO));
         assert_eq!(st.cmds().len(), n);
+    }
+
+    /// A dump's transfer goes to the sector it was given, whole: below 2^32 by a WRITE (10), and by a
+    /// WRITE (16) from the first one that ends past it, whatever the disk says its capacity is.
+    #[test]
+    fn a_dump_s_sector_number_is_whole() {
+        const LAST: u64 = u32::MAX as u64;
+        let _locked = crate::testutil::kernel_locked();
+        let (st, owner) = fake_sd(b"sdw0", SCSI_REV_2, T_DIRECT);
+        let sc = sd_owner(&owner);
+        let mut lp = Disklabel::zeroed();
+        lp.d_secsize = 512;
+        lp.d_npartitions = 16;
+        // Partition b: 2^33 sectors from sector 64 on.
+        lp.d_partitions[1].p_offset = 64;
+        lp.d_partitions[1].p_sizeh = 2;
+        lp.d_partitions[1].p_fstype = FS_SWAP;
+        sc.disk().label_store(&lp);
+        // Smaller than its label says: what is asked for is not made to fit.
+        sc.params.set_capacity(4096, 512);
+
+        let mem = [0x5au8; 4096];
+        let va = mem.as_ptr().expose_provenance();
+        for (sector, opcode) in [
+            (64, WRITE_10),
+            (LAST - 8, WRITE_10),
+            (LAST - 7, WRITE_16),
+            (LAST, WRITE_16),
+            (LAST + 1, WRITE_16),
+            ((1 << 33) + 56, WRITE_16),
+        ] {
+            let n = st.cmds().len();
+            assert_eq!(sddump_write(sc, 1, sector - 64, va, mem.len()), Ok(()));
+            let cmds = st.cmds();
+            assert_eq!(cmds.len(), n + 1, "{sector}");
+            let c = &cmds[n];
+            assert_eq!(c.cdb[0], opcode, "{sector}");
+            let (to, count) = if opcode == WRITE_10 {
+                let to = u32::from_be_bytes(c.cdb[2..6].try_into().expect("4"));
+                let count = u16::from_be_bytes(c.cdb[7..9].try_into().expect("2"));
+                (u64::from(to), u32::from(count))
+            } else {
+                let to = u64::from_be_bytes(c.cdb[2..10].try_into().expect("8"));
+                let count = u32::from_be_bytes(c.cdb[10..14].try_into().expect("4"));
+                (to, count)
+            };
+            assert_eq!((to, count, c.datalen), (sector, 8, mem.len()));
+            assert_ne!(c.flags & SCSI_NOSLEEP, 0);
+        }
+
+        // Past the partition: nothing is sent; and the disk's refusal ends the dump.
+        let n = st.cmds().len();
+        let past = (1 << 33) - 7;
+        assert_eq!(sddump_write(sc, 1, past, va, mem.len()), Err(Errno::EINVAL));
+        assert_eq!(st.cmds().len(), n);
+        st.error(XS_DRIVER_STUFFUP);
+        assert_eq!(sddump_write(sc, 1, LAST, va, 512), Err(Errno::ENXIO));
+    }
+
+    /// The size a machine that goes down asks for is the label's in core, with the disk's lock in
+    /// somebody's hands: no command, and -1 for what is not swap.
+    #[test]
+    fn the_size_by_the_label_waits_for_nobody() {
+        let _locked = crate::testutil::kernel_locked();
+        let (st, owner) = fake_sd(b"sdz0", SCSI_REV_2, T_DIRECT);
+        let sc = sd_owner(&owner);
+        let mut lp = Disklabel::zeroed();
+        lp.d_secsize = 4096;
+        lp.d_npartitions = 16;
+        lp.d_partitions[0].p_size = 100;
+        lp.d_partitions[1].p_size = 1000;
+        lp.d_partitions[1].p_fstype = FS_SWAP;
+        sc.disk().label_store(&lp);
+        let _held = sc.disk().lock_nointr();
+        assert_eq!(sd_label_size(sc, 0), -1);
+        assert_eq!(sd_label_size(sc, 1), 8000);
+        assert!(st.cmds().is_empty());
     }
 }
 /* </TESTS> */

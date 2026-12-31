@@ -102,9 +102,6 @@ use crate::dev::intr::IntrHandler;
 use crate::dev::ofw::fdt::OF_is_compatible;
 use crate::proc::ProcGlue;
 
-/// `pwr_action`: what the power button does (1: power down; 2: suspend).
-pub const PWR_ACTION: i32 = 1;
-
 /// `#ifdef __arm64__` in `acpi_attach_common`: the Surface Pro X's `ECTC` walk
 /// (`acpisectwo`).
 pub const ACPI_SECTWO: bool = true;

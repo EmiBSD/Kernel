@@ -72,7 +72,7 @@ extern crate std;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::vec::Vec;
 
-use crate::user::RawCopy;
+use crate::user::{DumpCopy, RawCopy};
 use sysdefs::base::errno::Errno;
 use sysdefs::base::param::{PAGE_MASK, PAGE_SIZE};
 use sysdefs::base::types::{Paddr, Vaddr};
@@ -304,6 +304,18 @@ pub(crate) unsafe fn kcopy_out(buf: &[u8], kva: usize) -> Result<(), Errno> {
         done += n;
     }
     Ok(())
+}
+
+/// The machine's `phys_copy` (`arch/amd64/copy.rs`): a crash dump's page to its bounce.
+pub(crate) fn phys_copy(copy: &DumpCopy) {
+    let (from, to, len) = copy.parts();
+    let src = core::ptr::with_exposed_provenance::<u8>(from);
+    let dst = core::ptr::with_exposed_provenance_mut::<u8>(to);
+    // SAFETY: a `DumpCopy` is made by `DumpBounce::fill` alone, which has checked that both ranges
+    // are of the memory that the bounce's maker told of, and that they have no byte in common. Here
+    // the maker is the test of `hal::user`, whose memory is a block of its own that it never frees,
+    // never makes a reference to again and reads by `kcopy_in` alone, on one thread.
+    unsafe { core::ptr::copy_nonoverlapping(src, dst, len) };
 }
 
 /// `copyout`, `copyin` or `kcopy` between raw addresses, as `kind` says (the machine's

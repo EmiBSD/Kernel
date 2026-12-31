@@ -161,7 +161,7 @@ use sysdefs::base::errno::Errno;
 use crate::assert::kpanic;
 use crate::base::extent::{EX_CONFLICTOK, EX_FILLED, EX_NOWAIT, Extent, ExtentHandle};
 use crate::base::prf::{Str, printf, snprintf};
-use crate::base::reboot::COLD;
+use crate::base::reboot::{COLD, LAST_WAIT};
 use crate::base::task::{SYSTQ, Task, task_add, task_del, taskq_barrier};
 use crate::dev::autoconf::{config_activate_children, config_detach_children, config_found};
 use crate::dev::device::{
@@ -824,8 +824,14 @@ pub fn ppbactivate(dev: &DevRef, sc: &Ppb, act: i32) -> Result<(), Errno> {
             let rv = config_activate_children(dev, act);
 
             if PCI_DOPM.load(Ordering::Relaxed) != 0 {
-                // Place the bridge into the lowest possible power state.
-                sc.st.write().saved.pmcsr_state = pci_get_powerstate(pc, tag);
+                // Place the bridge into the lowest possible power state. The state it leaves is for a
+                // resume: a machine that goes down has none, and does without where the lock is this
+                // thread's already (a panic inside an attach or a hot-plug) or stays another's.
+                let st = &sc.st;
+                let held = LAST_WAIT.take_or_wait(st.status(), || st.try_write(), || st.write());
+                if let Some(mut st) = held {
+                    st.saved.pmcsr_state = pci_get_powerstate(pc, tag);
+                }
                 pci_set_powerstate(pc, tag, pci_min_powerstate(pc, tag) as i32);
             }
             rv

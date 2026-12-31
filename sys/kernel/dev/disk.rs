@@ -161,7 +161,8 @@
 //!   `lp != dlp` test is always true for its callers (the raw label sits in a sector buffer),
 //!   so the copy is unconditional.
 //! - `readdoslabel`'s `daddr_t *partoffp` is an `Option<&mut Daddr>`, its `spoofonly` a
-//!   `bool`; the temporary label the C mallocs is a local copy.
+//!   `bool`. The label it reads is checked in a copy with zeros past the sector's end
+//!   (OPENBSD_BUGS 1778).
 //! - `bounds_check_with_label` returns `true` where the C returns 0 (go on with the
 //!   transfer) and `false` for -1 (the buffer is finished: an error or end of partition).
 //! - `disk_readlabel` returns `Err(DiskReadlabelError)`, whose `Display` is the C's message,
@@ -235,6 +236,11 @@
 //!   function pointer compared with `nfs_mountroot`'s address), `bootduid`/`rootduid` one word
 //!   each, `rootdv` a counted `DevRef`; the machine's `nam2blk[]`, `swapdev` and `boothowto
 //!   |= RB_ASKNAME` come through `ConfigGlue`.
+//! - N10.4.14: a label that a function fills from the disk is in a block ([`label_alloc`]) where
+//!   the C `malloc`s it (`readdoslabel`, `disk_attach_callback`, `dk_mountroot`), LZ's locals
+//!   until then: the disk below may be a softraid(4) volume, two drivers deep on one kernel
+//!   stack. `readdoslabel`'s end, which needs a copy, is a function of its own
+//!   (`checksectorlabel`), and `spoofmbr` reads a boot record in the buffer.
 //! - LZ's 22 `unsafe` of `subr_disk.rs` and 7 of `sys/disk.rs` are gone (the module has
 //!   none).
 //! - The label words are read and written through `fs::ufs::ufs::inode`'s word helpers
@@ -279,7 +285,7 @@ use sysdefs::time::time_::Timeval;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE};
 use hal::ds::pinlist::{PinEntry, PinList};
-use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, MArc, MArray};
+use hal::mem::malloc::{M_CANFAIL, M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
 use hal::random::{arc4random_buf, enqueue_randomness};
 use hal::sync::mutex::Mutexed;
@@ -287,6 +293,7 @@ use hal::sync::once::OnceStatic;
 use hal::sync::rwlock::{RW_INTR, RawRwlock, WriteWitness};
 use hal::sync::sleep::tsleep_nsec;
 use hal::sync::slot::ReadMostly;
+use hal::user::bytes_of_mut;
 use libz::check::crc32::crc32;
 
 use crate::assert::kpanic;
@@ -788,11 +795,16 @@ impl<'a> LabelBuf<'a> {
     /// The first `N` bytes at `off` of the buffer, copied out (zeros past its end).
     fn bytes_at<const N: usize>(&self, off: usize) -> [u8; N] {
         let mut out = [0u8; N];
+        self.read_at(off, &mut out);
+        out
+    }
+
+    /// The bytes at `off` of the buffer over the start of `out`, as many as both have.
+    fn read_at(&self, off: usize, out: &mut [u8]) {
         if let Some(src) = self.bytes().get(off..) {
-            let n = src.len().min(N);
+            let n = src.len().min(out.len());
             out[..n].copy_from_slice(&src[..n]);
         }
-        out
     }
 }
 
@@ -1000,10 +1012,12 @@ pub fn readdoslabel(
     spoofonly: bool,
 ) -> Result<(), Errno> {
     readdisksector(bp, lp, DOSBBSECTOR)?;
-    let dosbb: [u8; DEV_BSIZE] = bp.bytes_at(0);
+    let mut dosbb = [0u8; DEV_BSIZE];
+    bp.read_at(0, &mut dosbb);
 
-    let mut nlp = *lp;
-    nlp.d_partitions = [Partition::new(); _];
+    let mut nlp = label_alloc(M_DEVBUF);
+    *nlp = *lp;
+    nlp.d_partitions.fill(Partition::new());
     nlp.d_partitions[RAW_PART as usize] = lp.d_partitions[RAW_PART as usize];
     nlp.d_magic = 0;
 
@@ -1032,7 +1046,8 @@ pub fn readdoslabel(
     }
 
     nlp.d_magic = lp.d_magic;
-    *lp = nlp;
+    *lp = *nlp;
+    drop(nlp);
 
     lp.d_checksum = 0;
     lp.d_checksum = dkcksum(lp);
@@ -1050,11 +1065,32 @@ pub fn readdoslabel(
         };
     }
 
-    let mut rlp = Disklabel::from_bytes(
-        &bp.bytes_at::<DISKLABEL_SIZE>(dl_blkoffset(lp, partoff as u64) as usize),
-    );
+    let off = dl_blkoffset(lp, partoff as u64) as usize;
+    checksectorlabel(bp, off, lp)
+}
+
+/// `readdoslabel`'s end: the label at byte `off` of the sector just read, checked into `lp`.
+/// It is a copy with zeros past the sector's end (OPENBSD_BUGS 1778).
+///
+/// Never inlined: the copy is on the stack once the last sector is read, not before.
+#[inline(never)]
+fn checksectorlabel(bp: &LabelBuf<'_>, off: usize, lp: &mut Disklabel) -> Result<(), Errno> {
+    let mut rlp = Disklabel::zeroed();
+    bp.read_at(off, bytes_of_mut(core::slice::from_mut(&mut rlp)));
     let (bstart, bend) = (dl_getbstart(&rlp), dl_getbend(&rlp));
     checkdisklabel(bp.buf().dev(), &mut rlp, lp, bstart, bend)
+}
+
+/// `malloc(sizeof(struct disklabel), ty, M_WAITOK)`, zeroed: the label that a function fills
+/// from the disk. The structure is over 1 KB, and a disk is read below its caller.
+///
+/// Never inlined: the value moved into the block is off the stack before the disk is read.
+#[inline(never)]
+pub fn label_alloc(ty: i32) -> MBox<Disklabel> {
+    match MBox::new(ty, M_WAITOK, Disklabel::zeroed()) {
+        Some(lp) => lp,
+        None => kpanic(format_args!("label_alloc: malloc(M_WAITOK) failed")),
+    }
 }
 
 /// Return the index into `dp[]` of the EFI GPT (0xEE) partition, or `None` if no such
@@ -1419,13 +1455,16 @@ pub fn spoofmbr(
             if readdisksector(bp, lp, sector).is_err() {
                 break;
             }
-            let ebrbb: [u8; DEV_BSIZE] = bp.bytes_at(0);
+            // A sector is at least DEV_BSIZE bytes (`initdisklabel`).
+            let Some(ebrbb) = bp.bytes().first_chunk::<DEV_BSIZE>() else {
+                break;
+            };
             let sig =
                 u16::from_ne_bytes([ebrbb[DOSMBR_SIGNATURE_OFF], ebrbb[DOSMBR_SIGNATURE_OFF + 1]]);
             if u16::from_le(sig) != DOSMBR_SIGNATURE {
                 break;
             }
-            dp = DosPartition::table(&ebrbb);
+            dp = DosPartition::table(ebrbb);
         }
 
         for d in dp {
@@ -1814,7 +1853,7 @@ fn disk_attach_callback<G: ProcGlue>(a: &AnyArc) {
 
     if dk.flags() & (DKF_OPENED | DKF_NOLABELREAD) == 0 {
         // Read disklabel.
-        let mut dl = Disklabel::zeroed();
+        let mut dl = label_alloc(M_DEVBUF);
         if disk_readlabel::<G>(&mut dl, dk.devno()).is_ok() {
             enqueue_randomness(u32::from(dl.d_checksum));
         }
@@ -2309,7 +2348,7 @@ pub fn dk_mountroot<G: ProcGlue>() -> Result<(), Errno> {
     let part = diskpart(rootdev) as usize;
     let swapdev = config_swapdev();
 
-    let mut dl = Disklabel::zeroed();
+    let mut dl = label_alloc(M_DEVBUF);
     if let Err(error) = disk_readlabel::<G>(&mut dl, rootdev) {
         kpanic(format_args!("{error}"));
     }
@@ -2318,6 +2357,7 @@ pub fn dk_mountroot<G: ProcGlue>() -> Result<(), Errno> {
         kpanic(format_args!("root filesystem has size 0"));
     }
     let fstype = dl.d_partitions[part].p_fstype;
+    drop(dl);
     #[cfg(feature = "ext2fs")]
     if fstype == sysdefs::dev::disklabel::FS_EXT2FS {
         return crate::fs::ufs::ext2fs::ext2fs_vfsops::ext2fs_mountroot::<G>(rootdev, swapdev);
@@ -2919,6 +2959,36 @@ mod tests {
         assert_eq!(read_dos(&mut lp, None, false), Ok(()));
         assert_eq!(dl_getpoffset(&lp.d_partitions[0]), 64);
         assert_eq!(lp.d_partitions[0].p_fstype, FS_BSDFFS);
+    }
+
+    /// The extended partition's own boot record, read into the label's buffer: its partitions
+    /// are spoofed from there, by offsets from its sector.
+    #[test]
+    fn an_extended_boot_record_is_read_in_the_buffer() {
+        let _g = setup(256);
+        mbr(&[(DOSPTYP_FAT32, 1, 15), (DOSPTYP_LINUX, 20, 30)]);
+        let ebr: Vec<u8> = IMG.lock().unwrap_or_else(|e| e.into_inner())[..512].to_vec();
+        poke(64 * 512, &ebr);
+        mbr(&[(DOSPTYP_EXTEND, 64, 128)]);
+
+        let i = usize::from(b'i' - b'a');
+        let spoof = || {
+            let mut lp = spoofed(256);
+            initdisklabel(&mut lp).expect("geometry");
+            assert_eq!(read_dos(&mut lp, None, true), Ok(()));
+            [i, i + 1, i + 2].map(|n| {
+                let p = &lp.d_partitions[n];
+                (p.p_fstype, dl_getpoffset(p), dl_getpsize(p))
+            })
+        };
+        assert_eq!(
+            spoof(),
+            [(FS_MSDOS, 65, 15), (FS_EXT2FS, 84, 30), (FS_UNUSED, 0, 0)]
+        );
+
+        // Without its signature it holds no partition.
+        poke(64 * 512 + 510, &[0, 0]);
+        assert_eq!(spoof(), [(FS_UNUSED, 0, 0); 3]);
     }
 
     #[test]

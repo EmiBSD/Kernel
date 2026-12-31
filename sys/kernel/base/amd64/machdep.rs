@@ -121,7 +121,7 @@
 /* <CODE> */
 //! amd64's `machdep.c`: the machine from the loader's hand-over to a kernel that prints
 //! ([`init_x86_64`]), its consoles ([`consinit`]), its part of `main` ([`cpu_startup`]), its own
-//! part of `sysctl(2)`, `machdep.*` ([`cpu_sysctl`]), and its numbers for the virtual memory
+//! part of `sysctl(2)`, `machdep.*` ([`cpu_sysctl`], whose names are `sysctl.rs`'s), and its numbers for the virtual memory
 //! system ([`VM_MACHINE`]).
 //!
 //! Upstream: sys/arch/amd64/amd64/machdep.c @ 3ce1f3f79392
@@ -145,7 +145,7 @@
 //!   C calls before the console and which is said after it (N10.7.2).
 //! - [`cpu_startup`]'s microcode is N10.7.7's, its
 //!   `cpu_tsx_disable` N10.7.4's, its pages that user mode's page tables share with the kernel, on a CPU with Meltdown
-//!   (`pmap_enter_special`), N10.7's. [`cpu_sysctl`] is a gap (N10.4.14).
+//!   (`pmap_enter_special`), N10.7's.
 //! - `ddb_init` (the symbols that boot(8) loads) is not ported, as on arm64.
 //! - `early_pte_pages`, the three pages that the C keeps at `first_avail` for efifb's first mapping
 //!   of the screen, are not kept: they are free memory. The console on the firmware's screen, which
@@ -198,6 +198,7 @@ use hal::cpu::{hold_all_priorities, intr_enable};
 use hal::ds::pin::pin_static;
 use hal::sync::mutex::Mutexed;
 use hal::sync::once::OnceStatic;
+use hal::user::DumpBounce;
 use hal::vm::param::{atop, ptoa};
 use hal::vm::pmap::{BootstrapParams, growkernel};
 use hal::vm::uvmexp::UVMEXP;
@@ -211,11 +212,14 @@ use sysdefs::dev::biosvar::{
 };
 use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
+use super::sysctl::Machine;
 use crate::assert::kpanic;
-use crate::base::amd64::boot::{DUMPMEM, DumpMem};
+use crate::base::amd64::dump::DUMPMEM;
 use crate::base::bootinfo::{BIOS_DISKS, BootArgs};
 use crate::base::log::{initmsgbuf, keep_msgbuf};
-use crate::base::memmap::{AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX};
+use crate::base::memmap::{
+    AVAIL_START, KERNEL_LAYOUT, KernelLayout, MemMap, VM_PHYSSEG_MAX, mem_clusters,
+};
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::reboot::BOOTHOWTO;
@@ -224,6 +228,7 @@ use crate::base::vers;
 use crate::dev::amd64::clock::{i8254_startclock, startclocks};
 use crate::dev::amd64::intr::intr_default_setup;
 use crate::dev::amd64::rtc::rtcinit;
+use crate::dev::amd64::tsc::{tsc_frequency, tsc_is_invariant};
 use crate::dev::amd64::{bios, cpu};
 use crate::dev::cons::{cn_tab, cninit};
 use crate::dev::disk::{set_bootduid, set_bootmac};
@@ -232,7 +237,7 @@ use crate::dev::pio::{cpu_init_extents, mallocok, port_space_take};
 use crate::dev::softraid::{sr_set_bootkey, sr_set_bootuuid};
 use crate::fs::bio::bufinit;
 use crate::fs::buf::MAXPHYS;
-use crate::kern::PROC0;
+use crate::kern::{Kern, PROC0};
 use crate::sched::{CPUTYP_L, CPUTYP_SMT, SCHED_BLOCKCPU};
 use crate::vm::init::VmMachine;
 use crate::vm::km::{
@@ -283,8 +288,15 @@ pub const VM_MACHINE: VmMachine = VmMachine {
 /// `cpu_sysctl(name, namelen, ...)`: the machine-dependent variables, the names below
 /// `CTL_MACHDEP`. Called by `sysctl(2)`'s dispatcher under `sysctl_vslock`, which has checked
 /// that only the superuser gives a new value.
-pub fn cpu_sysctl(_name: &[i32], _req: &mut SysctlReq<'_>) -> Result<(), Errno> {
-    Err(unported!("amd64 gap N10.4.14: cpu_sysctl, machdep.*"))
+pub fn cpu_sysctl(name: &[i32], req: &mut SysctlReq<'_>) -> Result<(), Errno> {
+    Machine {
+        cpu: cpu::boot_cpu(),
+        tsc_frequency: tsc_frequency(),
+        tsc_is_invariant: tsc_is_invariant(),
+        need_retpoline: cpu::need_retpoline(),
+        disks: &BIOS_DISKS,
+    }
+    .sysctl::<Kern>(name, req)
 }
 
 /// `init_x86_64(first_avail)`: the machine from the loader's hand-over to a kernel with memory:
@@ -506,8 +518,14 @@ fn memory(args: &LoaderArgs) {
                 "init_x86_64: no memory between 0xffffff-0xffffffff"
             ));
         };
-        let size = ptoa(npg);
-        let _ = DUMPMEM.set(DumpMem { paddr, size });
+        let memory = mem_clusters()
+            .iter()
+            .map(|r| r.start as usize..r.end as usize);
+        let bounce = DumpBounce::keep(paddr, ptoa(npg), memory);
+        if bounce.is_none_or(|b| DUMPMEM.set(b).is_err()) {
+            // Whole pages of the memory just mapped, for a slot that nobody closed yet.
+            kpanic(format_args!("init_x86_64: no crash dump through {paddr:?}"));
+        }
     }
 
     growkernel(Vaddr::new(VM_MIN_KERNEL_ADDRESS + 32 * 1024 * 1024));

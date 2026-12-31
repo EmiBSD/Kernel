@@ -159,7 +159,8 @@
 //!   `dofilewritev` are with the read and write paths.
 //! - [`ureadc`]'s store to a `UIO_SYSSPACE` iovec is a one-byte `kcopy` (the C's `*(char *)
 //!   iov->iov_base = c`): an address that is not mapped is `EFAULT` where the C's store panics.
-//! - `PMAP_CHECK_COPYIN` (the `check_copyin` wrappers of `copyin`) is not configured.
+//! - `PMAP_CHECK_COPYIN` (the `check_copyin` wrappers of `copyin`), which arm64 does not define,
+//!   is amd64's N10.7.2.
 //! - The offset of a transfer that passes the greatest `off_t` wraps, as the C's does, in
 //!   every profile (a checked sum would panic in the dev one: the offset is `pread(2)`'s).
 //! - A resid that the iovecs do not cover is `panic(9)` in [`uiomove`]; the C reads the iovec

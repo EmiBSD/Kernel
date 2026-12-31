@@ -770,7 +770,7 @@ pub fn sys_pinsyscalls<G: ProcGlue>(
         pins: Some(table),
     }));
 
-    // PMAP_CHECK_COPYIN: not configured.
+    // PMAP_CHECK_COPYIN: amd64's, N10.7.2.
     Ok(())
 }
 

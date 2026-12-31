@@ -872,3 +872,5 @@ metadata:
 - (N10.4.10) A fake disk that answers a crafted label must do its own offset arithmetic saturating: the overflow that a "any number" test finds first is the test's.
 - (N10.4.13) A test of a driver with a soft interrupt holds `splraise(IPL_TTY)` around what schedules it, or it runs at the guard's drop before the test has looked at what the interrupt left; a second drop then proves the soft half.
 - (N10.4.13) Whether a scheduled soft interrupt runs at a guard's drop depends in the host tests on which test ran first: `hal::cpu::intr::init_smask` sets the levels' masks for the whole process and only the interrupt controllers' tests called it, so a filtered run was green and the whole one red. A fixture of a driver with a soft interrupt calls it itself.
+- (N10.4.14) A test that counts `printf_count_here` calls `testutil::install()` itself: without it the double is there only when another test of the same run came first, so the answer changes with the filter.
+- (N10.4.14) A global that a way down starts (`LAST_WAIT`) is the process's: its tests take `last_wait_test_reset`'s turn after every other lock, and its drop puts it back.

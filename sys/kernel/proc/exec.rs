@@ -138,6 +138,8 @@
 //!   drop), the header, the vmcmds, the interpreter's name, the pin table, the script's
 //!   descriptor. `bad:`, `freehdr:`, `exec_free_package` and `exec_abort`'s frees are those drops.
 //!   `EXEC_HASFD`, `EXEC_HASARGL` and `EXEC_SKIPARG` are an `Option` being there.
+//!   It is on `execve`'s stack as in the C, once: [`ExecPackage::new`] writes it there, and
+//!   its header buffer ([`exec_header`]), which may fail, is made before it.
 //! - `struct execsw` is the trait [`ExecFormat`], and the switch two static calls: the formats
 //!   are the kernel's own and closed (`exec_conf.c`), so there is no table of pointers.
 //! - The argument buffer is a [`KmBuf`] of [`exec_memory`] (`kv_exec`, `kp_pageable`): its
@@ -336,13 +338,14 @@ pub struct ExecPackage<'a, P: ProcGlue> {
 }
 
 impl<'a, P: ProcGlue> ExecPackage<'a, P> {
-    /// The package of an exec of `name`: nothing known of it yet. `ENOMEM` when `malloc(9)`
-    /// has no header buffer.
-    pub fn new(name: &'a [u8]) -> Result<Self, Errno> {
-        let hdr = MArray::new(M_EXEC, M_WAITOK, EXEC_MAXHDRSZ, |_| 0u8);
-        Ok(ExecPackage {
+    /// The package of an exec of `name`, with `hdr` for its file's header ([`exec_header`]):
+    /// nothing known of it yet. Not inlined and no `Result`: it is made where the caller keeps
+    /// it, once, since all of an exec runs above it on the kernel stack.
+    #[inline(never)]
+    pub fn new(name: &'a [u8], hdr: MArray<u8>) -> Self {
+        ExecPackage {
             ep_name: name,
-            ep_hdr: hdr.ok_or(Errno::ENOMEM)?,
+            ep_hdr: hdr,
             ep_hdrvalid: 0,
             ep_vp: None,
             ep_vap: Vattr::new(),
@@ -365,7 +368,7 @@ impl<'a, P: ProcGlue> ExecPackage<'a, P> {
             ep_interp: None,
             ep_pin: PinTable::NONE,
             ep_execpath: 0,
-        })
+        }
     }
 
     /// The file's header, as far as the file has one: `ep_hdr[..ep_hdrvalid]`.
@@ -386,6 +389,12 @@ impl<'a, P: ProcGlue> ExecPackage<'a, P> {
         self.ep_pin = PinTable::NONE;
         self.ep_vp = None;
     }
+}
+
+/// `malloc(exec_maxhdrsz, M_EXEC, M_WAITOK)`: an [`ExecPackage`]'s header buffer. `ENOMEM` when
+/// `malloc(9)` has none.
+pub fn exec_header() -> Result<MArray<u8>, Errno> {
+    MArray::new(M_EXEC, M_WAITOK, EXEC_MAXHDRSZ, |_| 0u8).ok_or(Errno::ENOMEM)
 }
 
 /// The arguments and the environment of an exec, copied in: `argp`, `NCARGS` bytes of the
@@ -762,7 +771,8 @@ fn execve<P: ProcGlue>(
     nid.ni_cnd.cn_rpi = 0;
 
     // initialize the fields of the exec package.
-    let mut pack = ExecPackage::new(pathname)?;
+    let hdr = exec_header()?;
+    let mut pack = ExecPackage::new(pathname, hdr);
 
     let prep = prepare(p, &mut pack, &mut nid, argp, envp)?;
     let done = commit(p, &mut pack, &mut nid, prep);
@@ -1556,7 +1566,7 @@ pub(crate) mod testexec {
         testfs::set_contents(testfs::F, bytes);
         let mut nd = ndinit(LOOKUP, FOLLOW | LOCKLEAF, NiDirp::Sys(b"/f"), p);
         assert_eq!(namei(&mut nd), Ok(()));
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         assert_eq!(read_header(p, &mut pack, nd.ni_vp.unwrap()), Ok(()));
         pack
     }
@@ -1780,7 +1790,7 @@ mod tests {
         assert_eq!(EXEC_MAXHDRSZ, 132);
         assert_eq!(EXEC_MAXHDRSZ, Script::HDRSZ.max(Elf64::HDRSZ));
         let _fx = Fx::new();
-        let pack = ExecPackage::<TestGlue>::new(b"x").unwrap();
+        let pack = ExecPackage::<TestGlue>::new(b"x", exec_header().unwrap());
         assert_eq!(pack.ep_hdr.len(), EXEC_MAXHDRSZ);
         assert!(pack.hdr().is_empty());
     }
@@ -1792,7 +1802,7 @@ mod tests {
         set_contents(F, &static_pie().bytes());
         set_contents(B, &static_pie().bytes());
         for (path, comm) in [(&b"/f"[..], &b"f"[..]), (b"/a/b", b"b"), (b"a/./b", b"b")] {
-            let mut pack = ExecPackage::new(path).unwrap();
+            let mut pack = ExecPackage::new(path, exec_header().unwrap());
             let mut nd = nid(fx.p, path);
             assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
             assert_eq!(nd.ni_cnd.name_rest(), comm);
@@ -1803,7 +1813,7 @@ mod tests {
     fn refused(fx: &Fx, path: &[u8]) -> Errno {
         let (counts, files) = (testfs::usecounts(), fx.nfiles());
         let _ = (testfs::take_ops(), testfs::last_close());
-        let mut pack = ExecPackage::new(path).unwrap();
+        let mut pack = ExecPackage::new(path, exec_header().unwrap());
         let mut nd = nid(fx.p, path);
         let error = check_exec(fx.p, &mut pack, &mut nd).unwrap_err();
         assert!(pack.ep_vp.is_none() && pack.ep_vmcmds.is_empty());
@@ -1839,7 +1849,7 @@ mod tests {
         };
         eio(true);
         let _ = testfs::take_ops();
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         let mut nd = nid(fx.p, b"/f");
         assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Err(Errno::EIO));
         assert!(!testfs::any_locked());
@@ -1881,7 +1891,7 @@ mod tests {
     /// to close).
     fn refused_open(fx: &Fx) -> Errno {
         let counts = testfs::usecounts();
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         let mut nd = nid(fx.p, b"/f");
         let error = check_exec(fx.p, &mut pack, &mut nd).unwrap_err();
         assert_eq!(testfs::last_close(), None);
@@ -1911,7 +1921,7 @@ mod tests {
 
         let counts = testfs::usecounts();
         {
-            let mut pack = ExecPackage::new(b"/f").unwrap();
+            let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/f");
             assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
             let vp = pack.ep_vp.as_ref().map(OpenVnode::vp).unwrap();
@@ -1926,7 +1936,7 @@ mod tests {
         assert_eq!(testfs::usecounts(), counts);
         // a relative path's starts at the current directory's
         {
-            let mut pack = ExecPackage::new(b"./f").unwrap();
+            let mut pack = ExecPackage::new(b"./f", exec_header().unwrap());
             let mut nd = nid(fx.p, b"./f");
             assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
             let rp = nd.ni_cnd.rpbuf().unwrap();
@@ -1937,7 +1947,7 @@ mod tests {
         fx.limit(RLIMIT_DATA, 0x22ff);
         assert_eq!(refused(&fx, b"/f"), Errno::ENOMEM);
         fx.limit(RLIMIT_DATA, 0x2300);
-        let mut pack = ExecPackage::new(b"/f").unwrap();
+        let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
         let mut nd = nid(fx.p, b"/f");
         assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
         drop((pack, nd));
@@ -1960,7 +1970,7 @@ mod tests {
         let mp = testfs::vnode_of(F).and_then(Vnode::mount).unwrap();
         for (flag, bits) in [(0, VSUID | VSGID), (MNT_NOSUID, 0)] {
             mp.flag_set(flag);
-            let mut pack = ExecPackage::new(b"/f").unwrap();
+            let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/f");
             assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
             assert_eq!(pack.ep_vap.va_mode & (VSUID | VSGID), bits);
@@ -2047,7 +2057,7 @@ mod tests {
         ] {
             set_contents(B, line);
             testfs::set_deny_mode(deny);
-            let mut pack = ExecPackage::new(b"/a/b").unwrap();
+            let mut pack = ExecPackage::new(b"/a/b", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/a/b");
             let prep = prepare(fx.p, &mut pack, &mut nd, argv, envp).unwrap();
             assert_eq!(&prep.args.buf[..prep.args.dp], want);
@@ -2151,7 +2161,7 @@ mod tests {
         pr.ps_uvdone.set(true);
 
         let run = |flags: u32| {
-            let mut pack = ExecPackage::new(b"/f").unwrap();
+            let mut pack = ExecPackage::new(b"/f", exec_header().unwrap());
             let mut nd = nid(fx.p, b"/f");
             assert_eq!(check_exec(fx.p, &mut pack, &mut nd), Ok(()));
             pack.ep_flags |= flags;

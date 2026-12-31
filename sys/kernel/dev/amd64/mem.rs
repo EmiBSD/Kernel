@@ -79,8 +79,6 @@
 //! - `option MTRR`: the memory type registers (`mem_range_attach`, `mtrr.c`) are not ported.
 //!   `MEMRANGE_GET` and `MEMRANGE_SET` say so, and fail with `EOPNOTSUPP`, `mem_ioctl`'s answer on a
 //!   processor that has none.
-//! - [`ALLOWAPERTURE`] stays 0, as the C's starts: the variable that sets it, `machdep.allowaperture`,
-//!   is N10.4.14's.
 //!
 //! ## Redesign
 //! - The C's functions are the entries of the row [`MemDev`], over any process glue, as arm64's.

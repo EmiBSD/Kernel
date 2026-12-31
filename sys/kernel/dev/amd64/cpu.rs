@@ -650,6 +650,10 @@ fn replacemeltdown(id: &Identity) {
     if REPLACED.swap(true, Ordering::Relaxed) {
         return;
     }
+    NEED_RETPOLINE.store(
+        protections(id).any(|needed| needed == Protection::Jumps),
+        Ordering::Relaxed,
+    );
     for needed in protections(id) {
         let _ = match needed {
             Protection::Tables => {
@@ -667,6 +671,15 @@ fn replacemeltdown(id: &Identity) {
     // Every processor for now, one with Meltdown too: there is no second page table to change to
     // before N10.7.3. The fences of the ways in stay as they are, since SMAP is off.
     hal::cpu::codepatch::no_cr3_switch();
+}
+
+/// `need_retpoline`: whether the processor may guess where an indirect jump of the kernel's goes. Most
+/// do.
+static NEED_RETPOLINE: AtomicBool = AtomicBool::new(true);
+
+/// `need_retpoline`, as `machdep.retpoline` says it.
+pub fn need_retpoline() -> bool {
+    NEED_RETPOLINE.load(Ordering::Relaxed)
 }
 
 /// `replacemds()`: the processor's buffers, which nobody empties yet.
@@ -711,6 +724,9 @@ fn cpu_fix_msrs(name: &str, id: &Identity, first: &BootCpu) {
 fn cpu_init(id: &Identity, first: bool) {
     let _ = unported!("amd64 gap N10.7.1: SMEP, SMAP and UMIP");
     let _ = unported!("amd64 gap N10.7.2: PKU and the extended states of XSAVE");
+    let _ = unported!(
+        "amd64 gap N10.7.2: PMAP_CHECK_COPYIN, copyin(9)'s own check of a program's text"
+    );
     let _ = unported!("amd64 gap N10.7.3: PCID");
     if !first {
         cpu_init_xstate_ap();

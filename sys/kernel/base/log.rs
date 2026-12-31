@@ -384,7 +384,8 @@ impl<const N: usize> Msgbuf<N> {
                 r = 0;
             }
             self.hdr.msg_bufr = r;
-            self.hdr.msg_bufd += 1;
+            // A header kept from an earlier boot has whatever count was there.
+            self.hdr.msg_bufd = self.hdr.msg_bufd.wrapping_add(1);
         }
     }
 
@@ -1523,6 +1524,11 @@ pub(crate) mod tests {
         kept.append(&early);
         assert_eq!(text(&kept), b"lier\nklmnopklmnopklmnop");
         assert_eq!(kept.hdr.msg_bufd, 3);
+
+        // Whatever count of drops the kept header has, one more is counted.
+        kept.hdr.msg_bufd = i64::MAX;
+        kept.putchar_locked(b'q');
+        assert_eq!(kept.hdr.msg_bufd, i64::MIN);
 
         // Memory that no boot wrote as a buffer: only this boot's.
         let mut kept = Msgbuf::<24>::new();

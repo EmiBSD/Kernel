@@ -605,6 +605,9 @@ pub static ALLOWPOWERDOWN: AtomicI32 = AtomicI32::new(1);
 /// `lid_action` (arm64's `machdep.c`, `machdep.lidaction`): what closing the lid does, read
 /// by gpiokeys(4): 0 blanks the frame buffer, 1 suspends, 2 hibernates; 1 at boot.
 pub static LID_ACTION: AtomicI32 = AtomicI32::new(1);
+/// `pwr_action` (each machine's `machdep.c`; amd64's `machdep.pwraction` sets it): what the power
+/// button does, read by acpi(4): 0 nothing, 1 powers the machine down, 2 suspends; 1 at boot.
+pub static PWR_ACTION: AtomicI32 = AtomicI32::new(1);
 /// `hw_power`: the machine has wall power.
 #[allow(non_upper_case_globals)] // the C's name; `HW_POWER` is the sysctl id
 pub static hw_power: AtomicI32 = AtomicI32::new(1);

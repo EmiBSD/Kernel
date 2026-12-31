@@ -69,6 +69,7 @@
 //!   and what reads nothing. The six take-once tokens, so no other code can hold one; the
 //!   console table, `printf(9)` and the debugger, so a line, a panic or `boot -d` before
 //!   `main()` goes where it goes later.
+//! - [`close_early`], right after it: what only the machine's start may make is not to be had any more.
 //! - [`register_late`], after the early init and just before `main()`: the rest, whose users
 //!   start in `main()` (`uvm_init` is the first that may sleep). The kernel's answer to a
 //!   fault waits on purpose: before the kernel map exists an early fault must end in the
@@ -230,6 +231,13 @@ fn register_early() {
     let _ = hal::cpu::trap::install_debugger(&KernDebugger);
 }
 
+/// What only the machine's start may make, closed after it: hal's memory for the crash dump, where
+/// there is such a thing. Before the first thread runs, so that no other code gets one.
+fn close_early() {
+    #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+    hal::user::DumpBounce::close();
+}
+
 /// The second group (the module docs), once, before `main()`: what `fork` returns in a child is
 /// the ABI's, `child`. A second call changes nothing.
 fn register_late(child: ChildReturn) {
@@ -270,6 +278,7 @@ pub fn start(args: LoaderArgs, abi: &'static AbiInfo) -> ! {
         // and under feature `qemu` on the emulator's error output (`hal::boot::early_write`).
         kpanic(format_args!("{why}"));
     }
+    close_early();
     register_late(abi.child_return);
     printf(format_args!(
         "abi: {} syscalls, {} native\n",
@@ -620,6 +629,14 @@ fn main() -> ! {
     #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
     if crate::selftest::disk_requested() {
         crate::selftest::disk::disk_check();
+    }
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::dump_requested() {
+        crate::selftest::mem::dump_marks(crate::base::memmap::mem_clusters());
+    }
+    #[cfg(all(feature = "qemu", target_os = "none"))]
+    if crate::selftest::acpilock_requested() {
+        crate::selftest::sched::keep_acpi_lock();
     }
 
     // Make debug symbols available in ddb.
@@ -974,6 +991,8 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
+    use sysdefs::base::types::Paddr;
+
     use super::*;
     use crate::proc::exec::testexec::Fx;
     use crate::testutil::USER_BASE;
@@ -1002,6 +1021,10 @@ mod tests {
         assert!(hal::user::WindowKcopyToken::take().is_none());
         assert!(hal::user::XsKcopyToken::take().is_none());
         assert!(hal::user::BufKcopyToken::take().is_none());
+        // Nor is the crash dump's memory to be had after the machine's start, which has none here.
+        close_early();
+        let page = Paddr::new(ptr::from_ref(&KERN_PRINTF).addr() & !(PAGE_SIZE - 1));
+        assert!(hal::user::DumpBounce::keep(page, PAGE_SIZE, []).is_none());
         assert!(hal::bridges::register_console(&crate::dev::cons::CONSOLE).is_err());
         assert!(hal::bridges::register_printf(&KERN_PRINTF).is_err());
         assert!(hal::cpu::trap::install_debugger(&KernDebugger).is_err());

@@ -123,7 +123,7 @@
 //!   (its SCSI transfer in the slot's `XsMap` while the data is loaded) and gives it back
 //!   through `ata_complete` after the port's lock is released, `DONE_BATCH` at a time (the
 //!   C calls `ata_complete` under `splbio`); a polled command, and one that fails before it
-//!   reaches the chip, comes back as `AtaIssued::Done`.
+//!   reaches the chip, stays in its caller's place.
 //! - Costs against the C: an entry takes its port's lock once (the C's `splbio` pair, or
 //!   `ap_ccb_mtx` in `ata_get_xfer` and `ata_put_xfer`); the interrupt takes each pending
 //!   port's lock once where the C runs under the kernel lock alone. A transfer is moved into
@@ -141,7 +141,7 @@ use hal::cpu::intr::{IPL_BIO, splraise};
 use hal::dev::dma::{DmaBuf, DmaReq, DmaSync};
 use hal::mem::malloc::{M_NOWAIT, M_WAITOK, MArc, MArray, MBox};
 use hal::mem::pool::AnyArc;
-use hal::sync::mutex::Mutexed;
+use hal::sync::mutex::{Mutexed, MutexedGuard};
 use hal::sync::once::OnceStatic;
 use hal::sync::slot::ReadMostly;
 use sysdefs::base::errno::Errno;
@@ -157,8 +157,8 @@ use crate::dev::ata::atascsi_host::{
     ASAA_CAP_NCQ, ASAA_CAP_PMP_NCQ, ATA_C_READ_LOG_EXT, ATA_F_GET_RFIS, ATA_F_NCQ, ATA_F_NOWAIT,
     ATA_F_PACKET, ATA_F_PIO, ATA_F_POLL, ATA_F_READ, ATA_F_WRITE, ATA_FIS_CONTROL_SRST,
     ATA_FIS_TYPE_D2H, ATA_FIS_TYPE_H2D, ATA_H2D_FLAGS_CMD, ATA_LOG_10H_TYPE_NOTQUEUED,
-    ATA_LOG_10H_TYPE_TAG_MASK, AtaData, AtaFisD2h, AtaFisH2d, AtaHost, AtaIssued, AtaPortType,
-    AtaState, AtaXfer, AtascsiAttachArgs, SATA_SIGNATURE_ATAPI, SATA_SIGNATURE_PORT_MULTIPLIER,
+    ATA_LOG_10H_TYPE_TAG_MASK, AtaData, AtaFisD2h, AtaFisH2d, AtaHost, AtaPortType, AtaState,
+    AtaXfer, AtascsiAttachArgs, SATA_SIGNATURE_ATAPI, SATA_SIGNATURE_PORT_MULTIPLIER,
 };
 use crate::dev::autoconf::config_activate_children;
 use crate::dev::bus_dma::{Dir, MapReq, XsMap};
@@ -272,16 +272,19 @@ impl Batch {
             st.done &= !(1u32 << slot);
             // A polled transfer left unfinished went back already (`ahci_ata_cmd_locked`).
             if st.slots[slot].xa.is_some() {
-                *cell = Some(ahci_take_xa(st, slot));
+                ahci_take_xa(st, slot, cell);
             }
         }
         st.done != 0
     }
 
     /// `ata_complete` of each, in slot order.
-    fn complete(self) {
-        for xa in self.xa.into_iter().flatten() {
-            ahci_complete(xa);
+    fn complete(&mut self) {
+        for cell in &mut self.xa {
+            if let Some(xa) = cell {
+                ahci_complete(xa);
+            }
+            *cell = None;
         }
     }
 }
@@ -296,24 +299,27 @@ pub(super) fn devname(sc: &Hba) -> Str<'_> {
     Str(&sc.xname[..n])
 }
 
-/// The transfer of a finished slot with what the driver knows of it: its state and its D2H
-/// FIS (`ccb_xa` is the transfer in the C).
-fn ahci_take_xa(st: &mut PortState, slot: usize) -> AtaXfer {
+/// The transfer of a finished slot into `to`, an empty place, with what the driver knows of it: its
+/// state and its D2H FIS (`ccb_xa` is the transfer in the C).
+fn ahci_take_xa(st: &mut PortState, slot: usize, to: &mut Option<AtaXfer>) {
     let s = &mut st.slots[slot];
-    let Some(mut xa) = s.xa.take() else {
+    core::mem::swap(&mut s.xa, to);
+    let Some(xa) = to else {
         kpanic(format_args!(
             "ahci: slot {slot} finished without a transfer"
         ));
     };
     xa.state = s.state;
     xa.rfis = s.rfis;
-    xa
 }
 
 /// `ata_complete(xa)`; in the host tests the transfer goes to the test that issued it.
-fn ahci_complete(xa: AtaXfer) {
+fn ahci_complete(xa: &mut AtaXfer) {
     #[cfg(test)]
-    tests::DONE.with(|d| d.borrow_mut().push(xa));
+    tests::DONE.with(|d| {
+        let husk = AtaXfer::polled(xa.port, xa.pmp_port, xa.tag);
+        d.borrow_mut().push(core::mem::replace(xa, husk));
+    });
     #[cfg(not(test))]
     ata_complete(xa);
 }
@@ -321,29 +327,28 @@ fn ahci_complete(xa: AtaXfer) {
 /// `f` on the port's state under its lock, then the transfers it finished given back after
 /// the lock (as many passes as they take).
 fn ahci_port_run<R>(sc: &Hba, ap: &Port, f: impl FnOnce(&Hba, &Port, &mut PortState) -> R) -> R {
-    let mut b = Batch::new();
-    let (r, more) = {
-        let mut st = ap.st.lock();
-        let r = f(sc, ap, &mut st);
-        let more = b.take(&mut st);
-        (r, more)
-    };
-    b.complete();
-    if more {
-        ahci_run_done(ap);
+    let mut st = ap.st.lock();
+    let r = f(sc, ap, &mut st);
+    if st.done != 0 {
+        ahci_run_done(ap, st);
     }
     r
 }
 
-/// The port's finished transfers given back, `DONE_BATCH` per pass of its lock.
-fn ahci_run_done(ap: &Port) {
+/// The port's finished transfers given back, `DONE_BATCH` per pass of its lock, which comes held.
+/// Not inlined: the batch is on the stack only while there is something to give back, not under
+/// every command and interrupt.
+#[inline(never)]
+fn ahci_run_done<'a>(ap: &'a Port, mut st: MutexedGuard<'a, PortState>) {
+    let mut b = Batch::new();
     loop {
-        let mut b = Batch::new();
-        let more = b.take(&mut ap.st.lock());
+        let more = b.take(&mut st);
+        drop(st);
         b.complete();
         if !more {
             break;
         }
+        st = ap.st.lock();
     }
 }
 
@@ -2428,37 +2433,44 @@ impl AtaHost for AhciHost {
     }
 
     /// `ahci_ata_cmd`.
-    fn ata_cmd(&self, xa: AtaXfer) -> AtaIssued {
-        ahci_ata_cmd(&self.0, xa)
+    fn ata_cmd(&self, xa: &mut Option<AtaXfer>) {
+        ahci_ata_cmd(&self.0, xa);
     }
 }
 
-/// `ahci_ata_cmd`: `xa` issued on its slot; polled to its end with `ATA_F_POLL`. A port in
-/// the fatal state, or data that cannot be loaded, fails it at once (`failcmd`).
-fn ahci_ata_cmd(sc: &Ahci, mut xa: AtaXfer) -> AtaIssued {
+/// `ahci_ata_cmd`: `cmd` issued on its slot, which takes it; polled to its end with `ATA_F_POLL`. A
+/// port in the fatal state, or data that cannot be loaded, fails it at once (`failcmd`). A command
+/// that is over when this returns is back in `cmd`.
+fn ahci_ata_cmd(sc: &Ahci, cmd: &mut Option<AtaXfer>) {
+    let Some(xa) = cmd else {
+        return;
+    };
     let Some(cell) = ahci_port_cell(sc, xa.port) else {
         xa.state = AtaState::Error;
-        return AtaIssued::Done(xa);
+        return;
     };
     let g = cell.read();
     let Some(ap) = g.as_ref() else {
         xa.state = AtaState::Error;
-        return AtaIssued::Done(xa);
+        return;
     };
     ahci_port_run(&sc.hba, ap, |hba, ap, st| {
-        ahci_ata_cmd_locked(hba, ap, st, xa)
-    })
+        ahci_ata_cmd_locked(hba, ap, st, cmd);
+    });
 }
 
 /// [`ahci_ata_cmd`] under the port's lock.
-fn ahci_ata_cmd_locked(sc: &Hba, ap: &Port, st: &mut PortState, mut xa: AtaXfer) -> AtaIssued {
+fn ahci_ata_cmd_locked(sc: &Hba, ap: &Port, st: &mut PortState, cmd: &mut Option<AtaXfer>) {
+    let Some(xa) = cmd else {
+        return;
+    };
     let slot = usize::from(xa.tag);
 
     if st.state == AP_S_FATAL_ERROR {
         // failcmd.
         st.slots[slot].state = AtaState::Error;
         xa.state = AtaState::Error;
-        return AtaIssued::Done(xa);
+        return;
     }
 
     let mut flags = CFL_5 | (u16::from(xa.pmp_port) << AHCI_CMD_LIST_FLAG_PMP_SHIFT);
@@ -2490,13 +2502,14 @@ fn ahci_ata_cmd_locked(sc: &Hba, ap: &Port, st: &mut PortState, mut xa: AtaXfer)
         s.datalen = xa.datalen;
         s.rfis = AtaFisD2h::default();
         s.done = CcbDone::Ata;
-        s.xa = Some(xa);
+        s.xa = None;
+        core::mem::swap(&mut s.xa, cmd);
     }
 
     if ahci_load_prdt(sc, st, slot, src).is_err() {
         // failcmd.
         st.slots[slot].state = AtaState::Error;
-        return AtaIssued::Done(ahci_take_xa(st, slot));
+        return ahci_take_xa(st, slot, cmd);
     }
 
     st.slots[slot].state = AtaState::Pending;
@@ -2507,11 +2520,10 @@ fn ahci_ata_cmd_locked(sc: &Hba, ap: &Port, st: &mut PortState, mut xa: AtaXfer)
         // it in place): a slot the poll left unfinished is unloaded first.
         st.done &= !(1u32 << slot);
         ahci_unload_prdt(st, slot);
-        AtaIssued::Done(ahci_take_xa(st, slot))
+        ahci_take_xa(st, slot, cmd);
     } else {
         let _ = ap.tmo[slot].as_pin().add_msec(u64::from(timeout));
         ahci_start(sc, ap.num, st, slot);
-        AtaIssued::Queued
     }
 }
 
@@ -2821,11 +2833,17 @@ mod tests {
     }
 
     /// A transfer that came back at once.
-    fn over(r: AtaIssued) -> AtaXfer {
-        match r {
-            AtaIssued::Done(xa) => xa,
-            AtaIssued::Queued => panic!("queued"),
-        }
+    fn over(host: &AhciHost, xa: AtaXfer) -> AtaXfer {
+        let mut cmd = Some(xa);
+        host.ata_cmd(&mut cmd);
+        cmd.expect("queued")
+    }
+
+    /// `xa` issued, and the controller's now.
+    fn queued(host: &AhciHost, xa: AtaXfer) {
+        let mut cmd = Some(xa);
+        host.ata_cmd(&mut cmd);
+        assert!(cmd.is_none(), "over already");
     }
 
     #[test]
@@ -2896,7 +2914,7 @@ mod tests {
         let from = m.issued(0, 0).len();
         let xa = m.xfer(ATA_F_POLL | ATA_F_WRITE, 100);
         let tag = xa.tag;
-        let xa = over(m.host().ata_cmd(xa));
+        let xa = over(&m.host(), xa);
         assert_eq!(xa.state, AtaState::Complete);
         assert_eq!(m.issued(0, from), [1u32 << tag]);
         {
@@ -2912,6 +2930,62 @@ mod tests {
         }
         m.host().ata_put_xfer(0, tag);
         assert!(done().is_empty());
+    }
+
+    #[test]
+    fn a_command_for_a_port_that_gave_up_stays_in_its_place() {
+        // The command never reaches the slot: it is its maker's still, as an error, and nobody
+        // completes it a second time.
+        for flags in [ATA_F_READ, ATA_F_READ | ATA_F_POLL] {
+            let m = attached(CAP8, 0);
+            let xa = m.xfer(flags, 100);
+            let slot = usize::from(xa.tag);
+            m.port(0).st.lock().state = AP_S_FATAL_ERROR;
+            let from = m.issued(0, 0).len();
+            let xa = over(&m.host(), xa);
+            assert_eq!((usize::from(xa.tag), xa.state), (slot, AtaState::Error));
+            assert_eq!(m.issued(0, from), [0u32; 0], "{flags:#x}");
+            let ap = m.port(0);
+            let st = ap.st.lock();
+            assert!(st.slots[slot].xa.is_none());
+            assert_eq!(st.slots[slot].state, AtaState::Error);
+            assert_eq!((st.active, st.active_cnt), (0, 0));
+            assert!(st.pending.is_empty());
+            drop(st);
+            assert!(done().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_command_whose_data_cannot_be_loaded_comes_back_once() {
+        // The slot has the command by then, and gives it back to its place.
+        let m = attached(CAP8, 0);
+        let failed = "ahci0: error 22 loading dmamap\n";
+        let n = testutil::printf_count_here(failed);
+        let mut xa = m.xfer(ATA_F_READ, 100);
+        // A transfer's data without the transfer.
+        xa.data = AtaData::Xs;
+        xa.datalen = 512;
+        let slot = usize::from(xa.tag);
+        let from = m.issued(0, 0).len();
+        let xa = over(&m.host(), xa);
+        assert_eq!(testutil::printf_count_here(failed), n + 1);
+        assert_eq!((usize::from(xa.tag), xa.state), (slot, AtaState::Error));
+        assert!(matches!(xa.data, AtaData::Xs) && xa.xs.is_none());
+        assert_eq!(m.issued(0, from), [0u32; 0]);
+        {
+            let ap = m.port(0);
+            let st = ap.st.lock();
+            assert!(st.slots[slot].xa.is_none());
+            assert_eq!(st.slots[slot].state, AtaState::Error);
+            assert_eq!((st.active, st.active_cnt), (0, 0));
+            assert!(st.pending.is_empty());
+        }
+        assert!(done().is_empty());
+        // The slot is good for the next one.
+        m.host().ata_put_xfer(0, slot as u8);
+        let xa = over(&m.host(), m.xfer(ATA_F_POLL, 100));
+        assert_eq!(xa.state, AtaState::Complete);
     }
 
     #[test]
@@ -2939,7 +3013,7 @@ mod tests {
         let m = attached(CAP8, 0);
         let xa = m.xfer(ATA_F_POLL, 100);
         m.hba.ctl().ports[0].mode = FakeMode::Tfes(u32::from(xa.tag));
-        let xa = over(m.host().ata_cmd(xa));
+        let xa = over(&m.host(), xa);
         assert_eq!(xa.state, AtaState::Error);
         let ap = m.port(0);
         let st = ap.st.lock();
@@ -2991,7 +3065,7 @@ mod tests {
             xa.flags = f;
             xa.timeout = 1000;
             xa.fis.command = 0xec;
-            assert!(matches!(m.host().ata_cmd(xa), AtaIssued::Queued));
+            queued(&m.host(), xa);
         }
         {
             let mut c = m.hba.ctl();
@@ -3380,7 +3454,7 @@ mod tests {
             );
             // A later command runs on the port.
             m.hba.ctl().ports[0].r[AHCI_PREG_TFD / 4] = 0x50;
-            let xa = over(m.host().ata_cmd(m.xfer(ATA_F_POLL, 100)));
+            let xa = over(&m.host(), m.xfer(ATA_F_POLL, 100));
             assert_eq!(xa.state, AtaState::Complete, "dropped {dropped}");
             let st = ap.st.lock();
             assert_eq!((st.active, st.active_cnt, st.sactive), (0, 0, 0));
@@ -3397,7 +3471,7 @@ mod tests {
             c.ports[0].mode = FakeMode::Tfes(31);
             c.ports[0].r[AHCI_PREG_CI / 4] = 1 << 31;
         }
-        let xa = over(m.host().ata_cmd(xa));
+        let xa = over(&m.host(), xa);
         assert_eq!(xa.state, AtaState::Error);
         let ap = m.port(0);
         assert_eq!(ap.st.lock().active, 0);
@@ -3406,7 +3480,7 @@ mod tests {
         assert!(c.ports[0].r[AHCI_PREG_CMD / 4] & AHCI_PREG_CMD_ST != 0);
         c.ports[0].mode = FakeMode::Complete;
         drop(c);
-        let xa = over(m.host().ata_cmd(m.xfer(ATA_F_POLL, 100)));
+        let xa = over(&m.host(), m.xfer(ATA_F_POLL, 100));
         assert_eq!(xa.state, AtaState::Complete);
     }
 
@@ -3417,7 +3491,7 @@ mod tests {
         let m = attached(CAP8, AHCI_F_IPMS_PROBE);
         m.hba.ctl().ports[0].mode = FakeMode::Hang;
         let xa = m.xfer(0, 1000);
-        assert!(matches!(m.host().ata_cmd(xa), AtaIssued::Queued));
+        queued(&m.host(), xa);
         let ap = m.port(0);
         {
             let mut c = m.hba.ctl();
@@ -3453,7 +3527,7 @@ mod tests {
             };
             st.err_scratch.write(0, log);
         }
-        let xa = over(m.host().ata_cmd(xa));
+        let xa = over(&m.host(), xa);
         assert_eq!(xa.state, AtaState::Error);
         assert_eq!(m.port(0).st.lock().sactive, 0);
     }
@@ -3470,7 +3544,7 @@ mod tests {
         let n = m.xfer(ATA_F_NCQ, 1000);
         let (ta, tb, tc, tn) = (a.tag, b.tag, c.tag, n.tag);
         for xa in [a, b, c, n] {
-            assert!(matches!(host.ata_cmd(xa), AtaIssued::Queued));
+            queued(&host, xa);
         }
         // Two standard commands on the chip, the third and the NCQ one waiting.
         assert_eq!(m.issued(0, from), [1u32 << ta, 1u32 << tb]);
@@ -3515,7 +3589,7 @@ mod tests {
         for _ in 0..9 {
             let xa = m.xfer(ATA_F_NCQ, 1000);
             tags.push(xa.tag);
-            assert!(matches!(host.ata_cmd(xa), AtaIssued::Queued));
+            queued(&host, xa);
         }
         assert_eq!(m.port(0).st.lock().sactive.count_ones(), 9);
         m.finish(0, true);
@@ -3535,7 +3609,7 @@ mod tests {
         let xs: Vec<AtaXfer> = (0..3).map(|_| m.xfer(0, 1000)).collect();
         let tc = xs[2].tag;
         for xa in xs {
-            assert!(matches!(host.ata_cmd(xa), AtaIssued::Queued));
+            queued(&host, xa);
         }
         let ap = m.port(0);
         ahci_port_run(&m.core().hba, &ap, |hba, ap, st| {
@@ -3554,7 +3628,7 @@ mod tests {
         m.hba.ctl().ports[0].mode = FakeMode::Hang;
         let xa = m.xfer(0, 1000);
         let tag = xa.tag;
-        assert!(matches!(m.host().ata_cmd(xa), AtaIssued::Queued));
+        queued(&m.host(), xa);
         // The reset that aborts it is answered.
         m.hba.ctl().ports[0].mode = FakeMode::Complete;
         let ap = m.port(0);
@@ -3581,7 +3655,7 @@ mod tests {
         m.hba.ctl().ports[0].mode = FakeMode::Hang;
         let xa = m.xfer(0, 1000);
         let tag = xa.tag;
-        assert!(matches!(m.host().ata_cmd(xa), AtaIssued::Queued));
+        queued(&m.host(), xa);
         // Finished without the interrupt: the last poll completes it.
         m.hba.ctl().ports[0].r[AHCI_PREG_CI / 4] = 0;
         let ap = m.port(0);
@@ -3601,7 +3675,7 @@ mod tests {
         assert_eq!(m.hba.ctl().ports[0].r[AHCI_PREG_CMD / 4], 0);
         // A command for a port that is gone fails.
         let xa = AtaXfer::polled(0, 0, 0);
-        assert_eq!(over(m.host().ata_cmd(xa)).state, AtaState::Error);
+        assert_eq!(over(&m.host(), xa).state, AtaState::Error);
         assert!(m.host().ata_get_xfer(0).is_none());
     }
 }
