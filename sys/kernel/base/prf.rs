@@ -114,6 +114,9 @@
 //!   configured).
 //! - A character for `constty` that would wait for that tty (held on this CPU, its state on
 //!   another, or `SCHED_LOCK` held here: `tputchar_try`) goes to the console instead.
+//! - The line of a trap that stops the kernel ([`KernPrintf`]'s `fault`, amd64's `NMI ... going to
+//!   debugger` too) takes no lock and never stops at the end of ddb's page; it is missing from the
+//!   message buffer when `log_mtx` is held.
 //! - The text of a `panic(9)` goes through its CPU's buffer as UTF-8 (`hal::panic`), so a byte
 //!   of a name above 0x7f prints as two there; everywhere else it is the byte, as the C's.
 //!
@@ -145,9 +148,10 @@ pub use hal::prf::{log, printf};
 use hal::sync::klock;
 use hal::sync::mutex::{RawHold, RawMutex};
 
-use crate::base::log::{Buf, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
+use crate::base::log::{
+    Buf, log_open, logwakeup, msgbuf_line_if_free, msgbuf_putchar, msgbufmapped,
+};
 use crate::base::panic;
-use crate::ddb::output::db_printf;
 use crate::ddb::var::ddb;
 use crate::dev::cons::cnputc;
 use crate::proc::{ProcGlue, SessionRef, Thread};
@@ -292,7 +296,7 @@ impl<G: ProcGlue> hal::prf::Printf for KernPrintf<G> {
     }
 
     fn fault(&self, args: fmt::Arguments<'_>) {
-        db_printf(ddb(), format_args!("{args}\n"));
+        trap_line(args);
     }
 
     fn panic(&self, msg: &PanicMsg<'_>) -> ! {
@@ -302,6 +306,21 @@ impl<G: ProcGlue> hal::prf::Printf for KernPrintf<G> {
     fn splassert_fail(&self, wantipl: i32, haveipl: i32, func: &str) -> bool {
         panic::splassert_fail(wantipl, haveipl, func)
     }
+}
+
+/// `db_printf("%s\n")` of a trap that may have come on top of anything, an NMI among them: the message
+/// and the end of its line to the console, and to the message buffer while `db_log` is set. What it
+/// interrupted may have any lock, and another CPU may be in the debugger; so it waits for none
+/// ([`msgbuf_line_if_free`]), and ddb's column, its pages and its keyboard are not its to use.
+fn trap_line(args: fmt::Arguments<'_>) {
+    if ddb().log.load(Ordering::Relaxed) != 0 {
+        msgbuf_line_if_free(format_args!("{args}\n"));
+    }
+    format_to(format_args!("{args}\n"), |c| {
+        if matches!(c, b' '..=b'~' | b'\n' | b'\t' | 0o7) {
+            cnputc(i32::from(c));
+        }
+    });
 }
 
 /// `tablefull`: warn that a system table is full.
@@ -473,7 +492,7 @@ pub fn tprintf_close<G: ProcGlue>(sess: Tpr<G>) {
 }
 
 /// Whether `kputchar`'s `TOLOG` leg keeps the byte `c`: not NUL, CR or DEL.
-const fn logs(c: u8) -> bool {
+pub(crate) const fn logs(c: u8) -> bool {
     c != 0 && c != b'\r' && c != 0o177
 }
 
@@ -519,6 +538,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::base::log::{self, initmsgbuf, logclose, logopen, msgbuf_header, msgbuf_read};
+    use crate::ddb::output::db_printf;
     use crate::dev::cons::tests::{printed, recording_console};
     use crate::file::event::tests::Kg;
     use crate::fs::vnode::Vnode;
@@ -606,6 +626,26 @@ pub(crate) mod tests {
             ("addlog, klog open", &addlog, b" more\n", b""),
         ]);
         logclose::<Kg>(None).unwrap();
+    }
+
+    /// The line of a trap on top of code that has the log's mutex, on this CPU or on another, is on the
+    /// console all the same; the message buffer goes without it, and nothing waits or panics.
+    #[test]
+    fn a_trap_s_line_waits_for_no_lock() {
+        let _w = world(9046);
+        let _b = log::tests::bufs();
+        let _c = recording_console();
+        initmsgbuf();
+        printed();
+
+        let held = log::LOG_MTX.lock();
+        let before = held.header(Buf::Msgbuf).msg_bufx;
+        KG.fault(format_args!("mine {}", 1));
+        assert_eq!(printed(), b"mine 1\n\r");
+        assert_eq!(held.header(Buf::Msgbuf).msg_bufx, before);
+        drop(held);
+        KG.fault(format_args!("tab\tbell\x07del\x7f"));
+        assert_eq!(printed(), b"tab\tbell\x07del\n\r");
     }
 
     /// `constty`: the console's characters go to that terminal instead, one that is held here to

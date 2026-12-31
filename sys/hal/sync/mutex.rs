@@ -315,6 +315,18 @@ impl<T> Mutexed<T> {
         None
     }
 
+    /// The guard when the mutex is free; `None` when anybody holds it, this CPU too: for a line that
+    /// says why the kernel stops, which may have to be printed on top of the holder. It waits for
+    /// nobody and never panics.
+    pub fn lock_if_free(&self) -> Option<MutexedGuard<'_, T>> {
+        let restore = self.raise();
+        if self.swap_in(self_word()) == 0 {
+            return Some(self.held(restore));
+        }
+        intr::restore(restore);
+        None
+    }
+
     /// The data, through the exclusive reference that proves no guard is alive.
     pub fn get_mut(&mut self) -> &mut T {
         self.data.get_mut()
@@ -1350,6 +1362,28 @@ mod tests {
         assert_eq!(M.owner(), mtx_curcpu());
         drop(hold);
         assert_eq!((M.owner(), testutil::spl_level()), (0, base));
+    }
+
+    /// The guard only when nobody holds the mutex, with no panic when it is this CPU that does, and the
+    /// level as it was.
+    #[test]
+    fn a_mutex_taken_if_free_waits_for_nobody() {
+        testutil::install();
+        let base = testutil::spl_level();
+        let m = Mutexed::new(5, 7);
+        {
+            let g = m.lock_if_free().unwrap();
+            assert_eq!(*g, 7);
+            assert!(m.owned());
+            let at = testutil::spl_level();
+            assert!(m.lock_if_free().is_none(), "this CPU's own");
+            assert_eq!(testutil::spl_level(), at);
+            assert!(thread::scope(|s| {
+                s.spawn(|| m.lock_if_free().is_none()).join().unwrap()
+            }));
+        }
+        assert_eq!(testutil::spl_level(), base);
+        assert!(m.lock_if_free().is_some());
     }
 
     /// `__mtx_init` resets the owner and takes the level as given; `__MUTEX_IPL` raises a

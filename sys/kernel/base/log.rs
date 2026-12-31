@@ -190,6 +190,7 @@
 //!   which the header keeps under `_KERNEL`.
 
 use core::ffi::c_void;
+use core::fmt;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering, fence};
@@ -214,7 +215,7 @@ use sysdefs::sig::signal::SIGIO;
 
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 use crate::base::prf::printf;
-use crate::base::prf::snprintf;
+use crate::base::prf::{format_to, logs, snprintf};
 use crate::dev::conf::CharDevice;
 use crate::file::event::{
     FILTEROP_ISFD, FILTEROP_MPSAFE, Filter, Filterops, Klist, Knote, knote_modify, knote_process,
@@ -475,7 +476,7 @@ impl LogBufs {
     }
 
     /// The header of `which`.
-    fn header(&self, which: Buf) -> MsgbufHeader {
+    pub(crate) fn header(&self, which: Buf) -> MsgbufHeader {
         match which {
             Buf::Msgbuf => self.msgbuf().hdr,
             Buf::Consbuf => self.consbuf.hdr,
@@ -640,8 +641,9 @@ pub struct LogRead;
 /// `log_mtx`, or `None` after a panic or inside ddb when another CPU (or this one) holds it
 /// (see the module's deviations).
 fn log_mtx() -> Option<MutexedGuard<'static, LogBufs>> {
-    if hal::cpu::past_caring() && LOG_MTX.is_locked() {
-        return None;
+    if hal::cpu::past_caring() {
+        // Asked and taken at once: a CPU that has it may be stopped with it.
+        return LOG_MTX.lock_if_free();
     }
     Some(LOG_MTX.lock())
 }
@@ -701,6 +703,24 @@ pub fn msgbuf_putchar(which: Buf, c: u8) {
         return;
     }
     g.putchar_locked(which, c);
+}
+
+/// `args`, a line that a trap prints on top of whatever it interrupted, into the message buffer: not at
+/// all when somebody holds `log_mtx`, this CPU too. It waits for nobody.
+pub(crate) fn msgbuf_line_if_free(args: fmt::Arguments<'_>) {
+    if !msgbufmapped() {
+        return;
+    }
+    let Some(mut g) = LOG_MTX.lock_if_free() else {
+        return;
+    };
+    if g.header(Buf::Msgbuf).msg_magic == MSG_MAGIC {
+        format_to(args, |c| {
+            if logs(c) {
+                g.putchar_locked(Buf::Msgbuf, c);
+            }
+        });
+    }
 }
 
 /// The header of `which` (`msgbufp`, `consbufp`) when it holds a buffer (magic
