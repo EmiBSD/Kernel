@@ -962,10 +962,10 @@ smoke-link: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
 # addresses, the keys are RFC 7748's test vectors (A = Alice, B = Bob). Each side pings the
 # other through the tunnel, then `ifconfig wg0` shows the peer's handshake. Then A loads a pf
 # rule on wg0 (M9d): the tunnel's ping is blocked, and passes again after `pfctl -d`.
-smoke-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-wg: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree \
         --both-send-after "login:" --both-send 'root\n' --both-send-after "Password:" --both-send 'emibsd\n' \
         --a-send-after "# " --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\n' \
         --a-send-after "# " --a-send 'ifconfig wg0 create wgport 51820 wgkey dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n' \
@@ -1244,10 +1244,10 @@ smoke-ipsec: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
 # moves a decapsulated packet to enc0, so its inner address on lo1 is not "the wrong
 # interface". Each VM then lists `ipsecctl -sa -v` (the SA counters) and loads a second
 # configuration, an AH tunnel and an ESP tunnel in UDP (N8.0b, `esp2_sa`). Part of `smoke`.
-smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-esp: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree --show-transcripts --timeout 400 \
         {{esp_both}} \
         --a-send-after "# " --a-send 'ifconfig vio1 inet 192.168.77.1/24\n' \
         --a-send-after "# " --a-send 'ifconfig lo1 create; ifconfig lo1 inet 10.77.1.1/32\n' \
@@ -1296,10 +1296,10 @@ smoke-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # B's inet6 rules block port 7060 and pass 7061 (`cn7060-1`, `cn7061-0`); and, through A's
 # nat-to, B's two ICMP errors: a TTL of 1 towards an address B would forward (hop 1 is B)
 # and a DF echo longer than the MTU of 1000 B sets on its vio0.
-smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-pfx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pfx: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree --show-transcripts --timeout 400 \
         {{tcpdump_both}} {{pfx_a}} {{pfx_b}} {{pfx_expect}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
         {{tcpdump_both}} {{pfx_a}} {{pfx_b}} {{pfx_expect}}
@@ -1439,11 +1439,11 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # queues of its tcpbench connections every 5 s, and each churn step's start and time.
 # A run still going 200 s after its churn began prints ps(1). `kernel=<ELF>` (or the path
 # alone) boots another kernel on today's userland: the "before", a bisect, a `diagnostic`
-# image.
-smoke-pfstress kernel="": (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+# image; `EMIBSD_ARCHS` then names that kernel's architecture alone.
+smoke-pfstress kernel="": (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pfstress: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{pfs_reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 600 \
+    {{xtask}} smoke2 {{reject}} {{pfs_reject}} {{smp4}} --arch amd64 {{ if kernel == "" { "--image tree" } else { "--kernel " + quote(trim_start_match(kernel, "kernel=")) + " --root tree" } }} --show-transcripts --timeout 600 \
         {{tcpdump_both}} {{pfs_a}} {{pfs_b}} {{pfs_expect}}
     {{xtask}} smoke2 {{reject}} {{pfs_reject}} {{smp4}} --arch arm64 {{ if kernel == "" { "--image tree" } else { "--kernel " + quote(trim_start_match(kernel, "kernel=")) + " --root tree" } }} --show-transcripts --timeout 600 \
         {{tcpdump_both}} {{pfs_a}} {{pfs_b}} {{pfs_expect}}
@@ -1667,10 +1667,10 @@ pfs_expect := "--both-expect 'bsd: 4 processors' --both-expect 'tcp-gone1-0' --b
 # shell function: a long typed line can lose characters on the busy arm64 VM's serial input.
 # The patterns use `?` for the spaces and `<` so that the typed commands do not match the
 # expected lines. Part of `smoke`.
-smoke-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-pfsync: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --show-transcripts --timeout 400 \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree --show-transcripts --timeout 400 \
         {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{pflow5_a}} {{pflow5_b}} {{syncgone_b}}
     {{xtask}} smoke2 {{reject}} {{smp}} --arch arm64 --image tree --show-transcripts --timeout 400 \
         {{pfsync_both}} {{tdbsync_both}} {{pfsync_a}} {{pfsync_b}} {{pfsync_expect}} {{tdbsync_a}} {{tdbsync_b}} {{pflow5_a}} {{pflow5_b}} {{syncgone_b}}
@@ -1894,10 +1894,10 @@ esp2_expect := "--a-expect 'bytes from 10.78.2.1' --a-expect 'bytes from 10.79.2
 # carry 1000 bytes, above comp_algo_deflate's 90-byte minimum and compressible (ping(8)
 # fills them with a byte ramp). Each VM ends with `ipsecctl -sa`, which lists the IPComp SAs.
 # Part of `smoke`.
-smoke-ipcomp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ipcomp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ipcomp: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd \
+    {{xtask}} smoke2 {{reject}} {{smp}} --arch amd64 --image tree \
         {{esp_both}} {{ipcomp_both}} {{ipcomp_a}} {{ipcomp_b}} \
         --a-expect "bytes from 192.168.77.2" --a-expect "1008 bytes from 10.77.2.1" \
         --a-expect "ipcomp tunnel from 192.168.77.2 to 192.168.77.1 spi 0x00002002 comp deflate" \

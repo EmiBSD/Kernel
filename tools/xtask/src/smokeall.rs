@@ -822,11 +822,11 @@ mod tests {
             "smoke-all: 2 of 2 passed, 0 skipped (decision 44), 1 boot(s) skipped in 0m05s"
         );
         // Boots that wait are counted by their step, in the order of the steps.
-        let steps = BTreeMap::from([("N10.6.10", 1), ("N10.5.3", 2), ("N10.6.4", 1)]);
+        let steps = BTreeMap::from([("N10.6.10", 1), ("N10.6.9", 2), ("N10.6.4", 1)]);
         assert_eq!(
             summary_line(5, 0, &s, 0, &steps, 60, &[]),
             "smoke-all: 4 of 5 passed, 1 skipped, 4 boot(s) skipped in 1m00s; SKIPPED: smoke-x; \
-             boots that wait: N10.5.3 2, N10.6.4 1, N10.6.10 1"
+             boots that wait: N10.6.4 1, N10.6.9 2, N10.6.10 1"
         );
         assert_eq!(
             summary_line(3, 0, &[], 2, &BTreeMap::from([("N10.6.4", 1)]), 5, &[]),
