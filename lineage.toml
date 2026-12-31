@@ -25226,6 +25226,11 @@ native = ["sys/kernel/fs/ufs/ufs/ufs_vfsops.rs::UfsTables"]
 kind = "moved"
 
 [[module.fn]]
+lz = "sys/ufs/ffs/ffs_vfsops.rs::ffs_mountfs"
+native = ["ffs_mountfs", "unclean_warning"]
+kind = "split"
+
+[[module.fn]]
 lz = "sys/ufs/ffs/ffs_vfsops.rs::fs_allocsize"
 native = []
 kind = "dropped"
@@ -25235,7 +25240,7 @@ reason = "the copy in core is the Superblock's words, sized by Superblock::new (
 lz = "sys/ufs/ffs/ffs_vfsops.rs::fs_in_buf"
 native = []
 kind = "dropped"
-reason = "the super-block is read out of its buffer as a copy of the on-disk struct fs (pod_from_bytes), no reference cast over the buffer"
+reason = "the mount reads the on-disk struct fs in its buffer through hal::mem::pod::view, ffs_reload a copy of it (pod_from_bytes): no reference cast over the buffer"
 
 [[module.fn]]
 lz = "sys/ufs/ffs/ffs_vfsops.rs::fs_strlcpy_fsmnt"

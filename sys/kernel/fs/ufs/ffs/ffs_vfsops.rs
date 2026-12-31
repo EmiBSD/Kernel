@@ -152,8 +152,8 @@
 //!   in-core slots. The UFS mount is the counted handle of the mount's typed slot (N5.5b0):
 //!   each operation reached from the mount holds one (`vfstoufs`), each inode one
 //!   (`InodeInit::ump`), and the unmount's `take_node` ends the mount's; the last frees the
-//!   structure with its super-block. The super-block is read out of its buffer as a copy of
-//!   the on-disk `struct fs` (`pod_from_bytes`) for `ffs_validate` and the mount's checks,
+//!   structure with its super-block. The mount checks the super-block where it was read, in
+//!   its buffer (`hal::mem::pod::view`), and [`ffs_reload`] a copy of it (`pod_from_bytes`),
 //!   where LZ cast the buffer (`fs_in_buf`, an `unsafe` reference).
 //! - LZ's `FFS_INO_POOL`, `FFS_DINODE1_POOL`, `FFS_DINODE2_POOL` and `FFS_INIT_DONE` statics
 //!   -> members of the glue's `UfsTables` (`ufs_vfsops.rs`), made once by [`ffs_init`].
@@ -191,6 +191,7 @@ use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
 use hal::cpu::intr::{IPL_BIO, IPL_NONE, splraise};
 use hal::mem::malloc::MArc;
+use hal::mem::pod;
 use hal::mem::pool::{PR_WAITOK, PoolArc};
 use hal::random::arc4random;
 use hal::sync::sleep::INFSLP;
@@ -962,6 +963,23 @@ fn ffs_geometry(fsp: &Fs) -> bool {
     usize::try_from(fsp.fs_cssize).is_ok_and(|n| (need..=most).contains(&n))
 }
 
+/// `ffs_mountfs`'s message for a file system that was not unmounted, whose mount is `denied`
+/// or not.
+///
+/// Never inlined: the name printed is a copy of `MAXMNTLEN` bytes, off the stack before the
+/// mount goes on.
+#[inline(never)]
+fn unclean_warning(fs: &Fs, denied: bool) {
+    let name = fs.fsmnt();
+    if denied {
+        printf(format_args!(
+            "WARNING: R/W mount of {name} denied.  Filesystem is not clean - run fsck\n"
+        ));
+    } else {
+        printf(format_args!("WARNING: {name} was not properly unmounted\n"));
+    }
+}
+
 /// `ffs_mountfs`: common code for mount and mountroot: read and check the super-block on
 /// `devvp`, set up the in-core super-block, its summaries and the `ufsmount` in the mount's
 /// slot, and mark the file system dirty when mounting read-write.
@@ -995,7 +1013,7 @@ pub fn ffs_mountfs<G: ProcGlue>(
         // Try reading the super-block in each of its possible locations.
         let mut i = 0;
         let mut sbloc = 0;
-        let mut found = None;
+        let mut found = false;
         while SBTRY[i] != -1 {
             if let Some(b) = bp.take() {
                 b.buf().set(B_NOCACHE);
@@ -1013,8 +1031,9 @@ pub fn ffs_mountfs<G: ProcGlue>(
             }
 
             // A buffer shorter than a super-block (a memory file system that ends inside
-            // this slot: `mfs_doio` clamps the transfer at its end) holds none.
-            let Some(fs) = pod_from_bytes::<Fs>(b.bytes()) else {
+            // this slot: `mfs_doio` clamps the transfer at its end) holds none. (A buffer's
+            // memory starts on a page, so it is aligned for a super-block.)
+            let Some(fs) = pod::view::<Fs>(b.bytes(), 0) else {
                 i += 1;
                 continue;
             };
@@ -1031,42 +1050,27 @@ pub fn ffs_mountfs<G: ProcGlue>(
             };
             // One that the disk's end cuts is none (row 1046: it is copied to its fs_sbsize).
             let whole = usize::try_from(fs.fs_sbsize).is_ok_and(|n| has_bytes(b, n));
-            if there && whole && ffs_validate(&fs) {
-                found = Some(fs);
+            if there && whole && ffs_validate(fs) {
+                found = true;
                 break; // Super block validated
             }
             i += 1;
         }
 
-        let (Some(mut bfs), Some(b)) = (found, bp.as_mut()) else {
+        let Some(b) = bp.as_mut().filter(|_| found) else {
+            break 'out Errno::EINVAL;
+        };
+        let Some(bfs) = pod::view_mut::<Fs>(b.data(), 0) else {
             break 'out Errno::EINVAL;
         };
 
-        // fs->fs_fmod = 0; fs->fs_flags &= ~FS_UNCLEAN: in the buffer, which the copy in
-        // core is made of, and in the copy read out of it.
+        // In the buffer, which the copy in core is made of.
         bfs.fs_fmod = 0;
         bfs.fs_flags &= !FS_UNCLEAN;
-        put_bytes(
-            b.data(),
-            offset_of!(Fs, fs_fmod),
-            &bfs.fs_fmod.to_ne_bytes(),
-        );
-        put_bytes(
-            b.data(),
-            offset_of!(Fs, fs_flags),
-            &bfs.fs_flags.to_ne_bytes(),
-        );
         if bfs.fs_clean == 0 {
-            if ronly || mp.flag() & MNT_FORCE != 0 {
-                printf(format_args!(
-                    "WARNING: {} was not properly unmounted\n",
-                    bfs.fsmnt()
-                ));
-            } else {
-                printf(format_args!(
-                    "WARNING: R/W mount of {} denied.  Filesystem is not clean - run fsck\n",
-                    bfs.fsmnt()
-                ));
+            let denied = !ronly && mp.flag() & MNT_FORCE == 0;
+            unclean_warning(bfs, denied);
+            if denied {
                 break 'out Errno::EROFS;
             }
         }
@@ -1083,13 +1087,13 @@ pub fn ffs_mountfs<G: ProcGlue>(
         mp.export().clear();
         // ump->um_fs = malloc(fs_sbsize); memcpy(ump->um_fs, bp->b_data, fs_sbsize), and
         // its summary space (`fs.rs`).
-        let sbsize = bfs.fs_sbsize as usize;
+        let (sbsize, magic) = (bfs.fs_sbsize as usize, bfs.fs_magic);
         let fs = match Superblock::new(&b.bytes()[..sbsize]) {
             Ok(fs) => fs,
             Err(e) => break 'out e,
         };
 
-        if bfs.fs_magic == FS_UFS1_MAGIC {
+        if magic == FS_UFS1_MAGIC {
             u.um_fstype.set(UM_UFS1);
         } else {
             #[cfg(feature = "ffs2")]
