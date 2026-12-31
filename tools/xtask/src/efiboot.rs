@@ -1184,6 +1184,9 @@ pub(crate) struct BootTypist {
     echoed: bool,
     /// The character of the line that waits for its answer.
     typing: Option<Typing>,
+    /// Where in the transcript the answer to the last line typed by its echo begins, until
+    /// [`BootTypist::typed`] takes it.
+    typed: Option<usize>,
 }
 
 /// A character typed, and not yet answered.
@@ -1204,7 +1207,23 @@ impl BootTypist {
             from: 0,
             echoed: arch == Arch::Amd64,
             typing: None,
+            typed: None,
         }
+    }
+
+    /// The typist of `line`, a recipe's `--send` after the trigger `after`, when that line has to be
+    /// typed by its echo: at amd64's `boot> `. The prompt is the first one past `from`.
+    pub(crate) fn of_send(arch: Arch, after: &str, line: &str, from: usize) -> Option<BootTypist> {
+        (arch == Arch::Amd64 && after == BOOT_PROMPT).then(|| BootTypist {
+            from,
+            ..BootTypist::new(arch, line)
+        })
+    }
+
+    /// Whether a line has been typed by its echo and answered since the last call: where in the
+    /// transcript the answer begins.
+    pub(crate) fn typed(&mut self) -> Option<usize> {
+        self.typed.take()
     }
 
     /// The line it types.
@@ -1247,6 +1266,7 @@ impl BootTypist {
         };
         if answered && t.at + 1 == self.line.len() {
             self.typing = None;
+            self.typed = Some(t.from);
             None
         } else if answered {
             self.type_character(t.at + 1, transcript.len(), now)
@@ -1523,6 +1543,43 @@ mod tests {
         // The next prompt, a reboot's.
         serial.extend_from_slice(b"boot> ");
         assert_eq!(t.poll(&serial, start + late * 9).as_deref(), Some("b"));
+    }
+
+    /// A recipe's lines at amd64's prompt: each at the prompt after the answer to the one before.
+    #[test]
+    fn a_send_at_amd64_s_prompt_is_typed_by_its_echo() {
+        let of = BootTypist::of_send;
+        assert!(of(Arch::Arm64, "boot> ", "ls /\n", 0).is_none());
+        assert!(of(Arch::Amd64, "login:", "root\n", 0).is_none());
+        let now = Instant::now();
+        // A loader that echoes what it is sent and answers an Enter with a line and a prompt.
+        let mut serial = b">> EmiBSD/amd64 BOOTX64\r\nboot> ".to_vec();
+        let mut from = 0;
+        for (line, answer) in [("ls /\n", "bsd"), ("boot\n", "booting")] {
+            let mut t = of(Arch::Amd64, "boot> ", line, from).unwrap();
+            let mut sent = String::new();
+            from = loop {
+                if let Some(c) = t.poll(&serial, now) {
+                    assert_eq!(c.len(), 1);
+                    sent.push_str(&c);
+                    match c.as_str() {
+                        "\n" => serial.extend(format!("\r\n{answer}\r\nboot> ").bytes()),
+                        c => serial.extend(c.bytes()),
+                    }
+                }
+                if let Some(at) = t.typed() {
+                    break at;
+                }
+                assert!(sent.len() <= line.len());
+            };
+            assert_eq!(sent, line);
+            assert!(t.typed().is_none());
+            // The next trigger is looked for in the answer, whole.
+            assert_eq!(
+                serial[from..],
+                *format!("\r\n{answer}\r\nboot> ").as_bytes()
+            );
+        }
     }
 
     #[test]

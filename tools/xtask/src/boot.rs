@@ -1016,6 +1016,8 @@ fn smoke_once(
     let mut next_send = 0;
     // Where in the transcript the next trigger is looked for: after the previous send.
     let mut search_from = 0;
+    // The typist of the next send, when it is a line at amd64's `boot> `.
+    let mut at_prompt: Option<crate::efiboot::BootTypist> = None;
     let mut heartbeat = Heartbeat::new();
     let exit = loop {
         heartbeat.tick(arch.name(), transcript.lock().map(|t| t.len()).unwrap_or(0));
@@ -1041,7 +1043,34 @@ fn smoke_once(
                 }
             }
         }
-        if let Some((after, text)) = sends.get(next_send).copied() {
+        if let Some((after, text)) = sends.get(next_send)
+            && at_prompt.is_none()
+        {
+            at_prompt = crate::efiboot::BootTypist::of_send(arch, after, text, search_from);
+        }
+        if let Some(line) = at_prompt.as_mut() {
+            let due = transcript
+                .lock()
+                .ok()
+                .and_then(|t| line.poll(&t, Instant::now()));
+            if let (Some(c), Some(stdin)) = (due, stdin.as_mut())
+                && let Err(e) = send_paced(stdin, &c)
+            {
+                unsaid = Some(not_said(&mut child, &format!("{:?}", line.line()), &e));
+                break None;
+            }
+            if let Some(answer) = line.typed() {
+                println!(
+                    "xtask: typed {:?} at {:?} after {:.1}s",
+                    line.line(),
+                    crate::efiboot::BOOT_PROMPT,
+                    started.elapsed().as_secs_f32()
+                );
+                search_from = answer;
+                next_send += 1;
+                at_prompt = None;
+            }
+        } else if let Some((after, text)) = sends.get(next_send).copied() {
             let found = transcript.lock().ok().and_then(|t| {
                 let s = String::from_utf8_lossy(&t[search_from.min(t.len())..]).into_owned();
                 s.find(after).map(|_| t.len())
