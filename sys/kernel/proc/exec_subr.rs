@@ -108,8 +108,8 @@
 //!   C's `round_page` wraps to an empty mapping.
 //! - `mallocarray(M_WAITOK)` and `malloc(M_WAITOK)` that cannot answer (before `malloc(9)`
 //!   is up) are `ENOMEM`; in the C they never fail.
-//! - `PMAP_CHECK_COPYIN`'s `uvm_map_check_copyin_add` is amd64's (N10): arm64 does not define
-//!   it.
+//! - `PMAP_CHECK_COPYIN`'s `uvm_map_check_copyin_add` is amd64's, with the protection
+//!   keys (N10.7.2): arm64 does not define it.
 //!
 //! ## Redesign
 //! - `ev_proc`, a function pointer, and `ev_vp`, a vnode that only two of the five

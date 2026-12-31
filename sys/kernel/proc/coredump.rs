@@ -86,7 +86,7 @@
 //! - A dump under `/var/crash` says in its first note which effective ids the process had
 //!   (row 806; decision 69): the C makes the notes once the thread is root and says 0.
 //! - `SMALL_KERNEL`: not configured. `PMAP_CHECK_COPYIN` (amd64's alone: `check_copyin_count`
-//!   set to 0 so that the text can be read): amd64 is N10's.
+//!   set to 0 so that the text can be read): N10.7.2's.
 //!
 //! ## Redesign
 //! - Where the dump goes is a pure function of three facts ([`core_place`]), and its answer a

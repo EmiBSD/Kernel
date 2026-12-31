@@ -724,6 +724,9 @@ fn cpu_fix_msrs(name: &str, id: &Identity, first: &BootCpu) {
 fn cpu_init(id: &Identity, first: bool) {
     let _ = unported!("amd64 gap N10.7.1: SMEP, SMAP and UMIP");
     let _ = unported!("amd64 gap N10.7.2: PKU and the extended states of XSAVE");
+    let _ = unported!(
+        "amd64 gap N10.7.2: PMAP_CHECK_COPYIN, copyin(9)'s own check of a program's text"
+    );
     let _ = unported!("amd64 gap N10.7.3: PCID");
     if !first {
         cpu_init_xstate_ap();
