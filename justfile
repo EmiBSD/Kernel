@@ -5221,6 +5221,8 @@ interop-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         {{esp2_expect}} {{interop_esp_expect}}
 
 # A wg(4) handshake begun by each end.
+# The second wait looks for `[l]ast handshake`: typed that way it does not hold the line that
+# `last handshake: ` expects, so only ifconfig(8)'s own answer satisfies it.
 interop-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "interop-wg: no ramdisk image; run just userland first"; exit 1; }
@@ -5566,7 +5568,7 @@ interop_wg := "--b-send-after '# ' --b-send 'COLUMNS=250\\n' " + \
     "--a-send-after '# ' --a-send 'tl 192.168.77.2\\n' " + \
     "--b-send-after '# ' --b-send 'hr\\n' " + \
     "--b-send-after '# ' --b-send 'ping -c 5 10.77.0.1\\n' " + \
-    "--a-send-after '# ' --a-send 'until ifconfig wg0 | grep -q \"last handshake: \"; do sleep 1; done; echo wg-resp-$((12+13))\\n'"
+    "--a-send-after '# ' --a-send 'until ifconfig wg0 | grep -q \"[l]ast handshake: \"; do sleep 1; done; echo wg-resp-$((12+13))\\n'"
 interop_wg_expect := "--a-expect 'bytes from 10.77.0.2: icmp_seq=' --a-expect 'wg-resp-25' --b-expect 'bytes from 10.77.0.1: icmp_seq=' --both-expect 'last handshake: '"
 # -- interop-openbsd: end --
 
