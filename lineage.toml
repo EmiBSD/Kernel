@@ -48099,6 +48099,11 @@ lz = "sys/dev/ata/atascsi.rs::atascsi_disk_unmap_task"
 native = ["atascsi_disk_unmap_task", "atascsi_disk_unmap_trim"]
 kind = "split"
 
+[[module.fn]]
+lz = "sys/dev/ata/atascsi.rs::atascsi_disk_cmd"
+native = ["atascsi_disk_cmd", "atascsi_disk_cmd_not_io"]
+kind = "split"
+
 [[module]]
 rust = "sys/kernel/dev/ata/atascsi_host.rs"
 crate = "kernel"

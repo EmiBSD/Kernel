@@ -51,7 +51,7 @@
 //! `atascsi.h` (the ATA commands, the FIS layouts, `struct ata_xfer` and the interface a
 //! controller driver offers, `struct atascsi_methods`) is [`super::atascsi_host`]. The
 //! controller driver implements [`AtaHost`], calls [`atascsi_attach`] with it, and gives
-//! every command it took back through [`ata_complete`] (or as [`AtaIssued::Done`]).
+//! every command it took back through [`ata_complete`] (or in place, from [`AtaHost::ata_cmd`]).
 //!
 //! ## Deviations
 //! - Three paths of the C go on after completing the transfer and complete it a second time
@@ -121,8 +121,12 @@
 //!   frees them.
 //! - N7.7b: `atascsi.h`, which LZ merged into this file, is [`super::atascsi_host`] again
 //!   (the merged file passed the slice's 3,400 lines).
-//! - Cost against the C (named for N12): each command's [`AtaXfer`] (about 150 bytes) moves
-//!   down to the controller and back, where the C writes in place, and its 20-byte FIS is
+//! - An [`AtaXfer`] goes down and comes back in its place, `&mut Option<AtaXfer>` and
+//!   `&mut AtaXfer`, and what a disk answers without a read or a write is in functions that
+//!   are not inlined ([`atascsi_disk_cmd_not_io`]): a layer's own copy of it, or the page of
+//!   an arm not taken, would be on the kernel stack under every read (N10.4.14).
+//! - Cost against the C (named for N12): each command's [`AtaXfer`] (208 bytes) moves into the
+//!   controller's slot and out of it, where the C writes in place, and its 20-byte FIS is
 //!   copied into the command table; an UNMAP allocates its 512-byte range list
 //!   (`DmaBuf::alloc`) where the C takes a `dma_alloc` item; the port lookup is four atomic
 //!   operations where the C makes two loads. No lock or `spl` is added on a command's path.
@@ -158,7 +162,7 @@ use crate::dev::ata::atascsi_host::{
     ATA_ID_P2L_SECT_VALID, ATA_ID_VALIDINFO_ULTRADMA, ATA_IDENTIFY_LOOKAHEAD,
     ATA_IDENTIFY_WRITECACHE, ATA_SATACAP_NCQ, ATA_SF_LOOKAHEAD_EN, ATA_SF_WRITECACHE_EN,
     ATA_SF_XFERMODE, ATA_SF_XFERMODE_UDMA, AtaData, AtaDone, AtaFisH2d, AtaHost, AtaIdentify,
-    AtaIssued, AtaPortType, AtaState, AtaXfer, AtascsiAttachArgs, ata_dsm_trim_desc, ata_qdepth,
+    AtaPortType, AtaState, AtaXfer, AtascsiAttachArgs, ata_dsm_trim_desc, ata_qdepth,
 };
 use crate::dev::ata::pmreg::{SATA_PMP_CONTROL_PORT, SATA_PMP_MAX_PORTS};
 use crate::dev::autoconf::{config_detach, config_found};
@@ -890,23 +894,7 @@ fn atascsi_disk_cmd(sc: &AtascsiRef, ap: &PortInfo, xs: XsBox) {
         // deal with io outside the switch
         WRITE_COMMAND | WRITE_10 | WRITE_12 | WRITE_16 => ATA_F_WRITE,
 
-        WRITE_SAME_16 => return atascsi_disk_write_same_16(sc, ap, xs),
-        UNMAP => return atascsi_disk_unmap(sc, xs),
-
-        SYNCHRONIZE_CACHE => return atascsi_disk_sync(sc, ap, xs),
-        REQUEST_SENSE => return atascsi_disk_sense(xs),
-        INQUIRY => return atascsi_disk_inq(sc, xs),
-        READ_CAPACITY => return atascsi_disk_capacity(sc, xs),
-        READ_CAPACITY_16 => return atascsi_disk_capacity16(sc, xs),
-
-        ATA_PASSTHRU_12 => return atascsi_passthru_12(sc, ap, xs),
-        ATA_PASSTHRU_16 => return atascsi_passthru_16(sc, ap, xs),
-
-        START_STOP => return atascsi_disk_start_stop(sc, ap, xs),
-
-        TEST_UNIT_READY | PREVENT_ALLOW => return atascsi_done(xs, XS_NOERROR),
-
-        _ => return atascsi_done(xs, XS_DRIVER_STUFFUP),
+        _ => return atascsi_disk_cmd_not_io(sc, ap, xs),
     };
 
     let (lba, sector_count) = scsi_cmd_rw_decode(&xs.cmd);
@@ -918,7 +906,8 @@ fn atascsi_disk_cmd(sc: &AtascsiRef, ap: &PortInfo, xs: XsBox) {
     let poll = xs.flags & SCSI_POLL != 0;
     let ncq = ap.features & ATA_PORT_F_NCQ != 0 && i32::from(tag) < ap.ncqdepth && !poll;
 
-    let mut xa = AtaXfer::new(xs_port(&xs), ap.pmp_port, tag, AtaDone::DiskCmd);
+    let mut cmd = None;
+    let xa = AtaXfer::place(&mut cmd, xs_port(&xs), ap.pmp_port, tag, AtaDone::DiskCmd);
     xa.flags = flags;
     if ncq {
         xa.flags |= ATA_F_NCQ;
@@ -940,7 +929,32 @@ fn atascsi_disk_cmd(sc: &AtascsiRef, ap: &PortInfo, xs: XsBox) {
     xa.timeout = xs.timeout.max(0) as u32;
     xa.xs = Some(xs);
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
+}
+
+/// `atascsi_disk_cmd`'s switch but for the reads and the writes. Not inlined: the pages and the
+/// range lists that these build on the stack are not to be under every read and write.
+#[inline(never)]
+fn atascsi_disk_cmd_not_io(sc: &AtascsiRef, ap: &PortInfo, xs: XsBox) {
+    match xs.cmd.opcode {
+        WRITE_SAME_16 => atascsi_disk_write_same_16(sc, ap, xs),
+        UNMAP => atascsi_disk_unmap(sc, xs),
+
+        SYNCHRONIZE_CACHE => atascsi_disk_sync(sc, ap, xs),
+        REQUEST_SENSE => atascsi_disk_sense(xs),
+        INQUIRY => atascsi_disk_inq(sc, xs),
+        READ_CAPACITY => atascsi_disk_capacity(sc, xs),
+        READ_CAPACITY_16 => atascsi_disk_capacity16(sc, xs),
+
+        ATA_PASSTHRU_12 => atascsi_passthru_12(sc, ap, xs),
+        ATA_PASSTHRU_16 => atascsi_passthru_16(sc, ap, xs),
+
+        START_STOP => atascsi_disk_start_stop(sc, ap, xs),
+
+        TEST_UNIT_READY | PREVENT_ALLOW => atascsi_done(xs, XS_NOERROR),
+
+        _ => atascsi_done(xs, XS_DRIVER_STUFFUP),
+    }
 }
 
 /// The `XS_*` of a finished command, and the C's panic on any other state (`what` names the
@@ -959,7 +973,7 @@ fn atascsi_xs_error(state: AtaState, what: &str) -> i32 {
 }
 
 /// `atascsi_disk_cmd_done`.
-fn atascsi_disk_cmd_done(mut xa: AtaXfer) {
+fn atascsi_disk_cmd_done(xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_disk_cmd_done");
 
     xs.error = atascsi_xs_error(xa.state, "atascsi_disk_cmd_done");
@@ -1286,7 +1300,14 @@ fn atascsi_disk_write_same_16(sc: &Atascsi, ap: &PortInfo, mut xs: XsBox) {
     }
 
     let tag = xs_tag(&xs);
-    let mut xa = AtaXfer::new(xs_port(&xs), ap.pmp_port, tag, AtaDone::WriteSame16);
+    let mut cmd = None;
+    let xa = AtaXfer::place(
+        &mut cmd,
+        xs_port(&xs),
+        ap.pmp_port,
+        tag,
+        AtaDone::WriteSame16,
+    );
     xa.data = AtaData::Xs;
     xa.datalen = 512;
     xa.flags = ATA_F_WRITE;
@@ -1299,11 +1320,11 @@ fn atascsi_disk_write_same_16(sc: &Atascsi, ap: &PortInfo, mut xs: XsBox) {
     xa.fis.sector_count = 1;
     xa.xs = Some(xs);
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
 /// `atascsi_disk_write_same_16_done`.
-fn atascsi_disk_write_same_16_done(mut xa: AtaXfer) {
+fn atascsi_disk_write_same_16_done(xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_disk_write_same_16_done");
 
     xs.error = atascsi_xs_error(xa.state, "atascsi_disk_write_same_16_done");
@@ -1402,7 +1423,8 @@ fn atascsi_disk_unmap_trim(sc: &AtascsiRef, xs: XsBox) {
     }
 
     let tag = xs_tag(&xs);
-    let mut xa = AtaXfer::new(xs_port(&xs), ap.pmp_port, tag, AtaDone::Unmap);
+    let mut cmd = None;
+    let xa = AtaXfer::place(&mut cmd, xs_port(&xs), ap.pmp_port, tag, AtaDone::Unmap);
     xa.data = AtaData::Owned(trims);
     xa.datalen = 512;
     xa.flags = ATA_F_WRITE;
@@ -1412,11 +1434,11 @@ fn atascsi_disk_unmap_trim(sc: &AtascsiRef, xs: XsBox) {
     xa.fis.sector_count = 1;
     xa.xs = Some(xs);
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
 /// `atascsi_disk_unmap_done`: the range list goes with the transfer.
-fn atascsi_disk_unmap_done(mut xa: AtaXfer) {
+fn atascsi_disk_unmap_done(xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_disk_unmap_done");
 
     xa.data = AtaData::None;
@@ -1433,7 +1455,8 @@ fn atascsi_disk_sync(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     }
 
     let tag = xs_tag(&xs);
-    let mut xa = AtaXfer::new(xs_port(&xs), ap.pmp_port, tag, AtaDone::Sync);
+    let mut cmd = None;
+    let xa = AtaXfer::place(&mut cmd, xs_port(&xs), ap.pmp_port, tag, AtaDone::Sync);
     xa.datalen = 0;
     xa.flags = ATA_F_READ;
     // Spec says flush cache can take >30 sec, so give it at least 45.
@@ -1445,11 +1468,11 @@ fn atascsi_disk_sync(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     xa.fis.device = 0;
     xa.xs = Some(xs);
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
 /// `atascsi_disk_sync_done`.
-fn atascsi_disk_sync_done(mut xa: AtaXfer) {
+fn atascsi_disk_sync_done(xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_disk_sync_done");
 
     xs.error = match xa.state {
@@ -1651,8 +1674,15 @@ fn atascsi_passthru_map(xs: &ScsiXfer, count_proto: u8) -> Option<u32> {
 }
 
 /// An ATA PASS-THROUGH's transfer: the transfer's data, its flags, its time-out.
-fn atascsi_passthru_xa(ap: &PortInfo, xs: XsBox, flags: u32) -> AtaXfer {
-    let mut xa = AtaXfer::new(xs_port(&xs), ap.pmp_port, xs_tag(&xs), AtaDone::Passthru);
+/// Built in `cmd`.
+fn atascsi_passthru_xa<'a>(
+    cmd: &'a mut Option<AtaXfer>,
+    ap: &PortInfo,
+    xs: XsBox,
+    flags: u32,
+) -> &'a mut AtaXfer {
+    let tag = xs_tag(&xs);
+    let xa = AtaXfer::place(cmd, xs_port(&xs), ap.pmp_port, tag, AtaDone::Passthru);
     xa.data = AtaData::Xs;
     xa.datalen = xs.datalen;
     xa.timeout = xs.timeout.max(0) as u32;
@@ -1674,7 +1704,8 @@ fn atascsi_passthru_12(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
         return atascsi_done(xs, XS_DRIVER_STUFFUP);
     };
 
-    let mut xa = atascsi_passthru_xa(ap, xs, flags);
+    let mut cmd = None;
+    let xa = atascsi_passthru_xa(&mut cmd, ap, xs, flags);
     let fis = &mut xa.fis;
     fis.command = cdb.command;
     fis.features = cdb.features;
@@ -1684,7 +1715,7 @@ fn atascsi_passthru_12(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     fis.device = cdb.device;
     fis.sector_count = cdb.sector_count;
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
 /// `atascsi_passthru_16`: ATA PASS-THROUGH(16).
@@ -1700,7 +1731,8 @@ fn atascsi_passthru_16(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
         return atascsi_done(xs, XS_DRIVER_STUFFUP);
     };
 
-    let mut xa = atascsi_passthru_xa(ap, xs, flags);
+    let mut cmd = None;
+    let xa = atascsi_passthru_xa(&mut cmd, ap, xs, flags);
     let fis = &mut xa.fis;
     fis.command = cdb.command;
     fis.features = cdb.features[1];
@@ -1715,11 +1747,11 @@ fn atascsi_passthru_16(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     fis.sector_count = cdb.sector_count[1];
     fis.sector_count_exp = cdb.sector_count[0];
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
 /// `atascsi_passthru_done`.
-fn atascsi_passthru_done(mut xa: AtaXfer) {
+fn atascsi_passthru_done(xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_passthru_done");
 
     // XXX need to generate sense if cdb wants it
@@ -1790,7 +1822,9 @@ fn atascsi_disk_start_stop(sc: &AtascsiRef, ap: &PortInfo, xs: XsBox) {
     // A SCSI START STOP UNIT command with the START bit set to zero gets translated into an
     // ATA FLUSH CACHE command followed by an ATA STANDBY IMMEDIATE command.
     let tag = xs_tag(&xs);
-    let mut xa = AtaXfer::new(
+    let mut cmd = None;
+    let xa = AtaXfer::place(
+        &mut cmd,
         xs_port(&xs),
         ap.pmp_port,
         tag,
@@ -1807,11 +1841,13 @@ fn atascsi_disk_start_stop(sc: &AtascsiRef, ap: &PortInfo, xs: XsBox) {
     xa.fis.device = 0;
     xa.xs = Some(xs);
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
-/// `atascsi_disk_start_stop_done`: after FLUSH CACHE, STANDBY IMMEDIATE on the same slot.
-fn atascsi_disk_start_stop_done(sc: &Atascsi, mut xa: AtaXfer) {
+/// `atascsi_disk_start_stop_done`: after FLUSH CACHE, STANDBY IMMEDIATE on the same slot. Not
+/// inlined: its `AtaXfer` is not to be under every completion.
+#[inline(never)]
+fn atascsi_disk_start_stop_done(sc: &Atascsi, xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_disk_start_stop_done");
 
     match xa.state {
@@ -1835,7 +1871,8 @@ fn atascsi_disk_start_stop_done(sc: &Atascsi, mut xa: AtaXfer) {
 
     // The FLUSH CACHE command completed successfully; now issue the STANDBY IMMEDIATE
     // command.
-    let mut next = AtaXfer::new(xa.port, xa.pmp_port, xa.tag, AtaDone::DiskCmd);
+    let mut cmd = None;
+    let next = AtaXfer::place(&mut cmd, xa.port, xa.pmp_port, xa.tag, AtaDone::DiskCmd);
     next.datalen = 0;
     next.flags = ATA_F_READ;
     // Spec says flush cache can take >30 sec, so give it at least 45.
@@ -1847,10 +1884,12 @@ fn atascsi_disk_start_stop_done(sc: &Atascsi, mut xa: AtaXfer) {
     next.fis.device = 0;
     next.xs = Some(xs);
 
-    ata_exec(sc, next);
+    ata_exec(sc, &mut cmd);
 }
 
-/// `atascsi_atapi_cmd`: a command for an ATAPI device, sent through PACKET.
+/// `atascsi_atapi_cmd`: a command for an ATAPI device, sent through PACKET. Not inlined: its
+/// `AtaXfer` is not to be under a disk's commands.
+#[inline(never)]
 fn atascsi_atapi_cmd(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     let mut flags = match xs.flags & (SCSI_DATA_IN | SCSI_DATA_OUT) {
         SCSI_DATA_IN => ATA_F_PACKET | ATA_F_READ,
@@ -1863,7 +1902,8 @@ fn atascsi_atapi_cmd(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     }
 
     let tag = xs_tag(&xs);
-    let mut xa = AtaXfer::new(xs_port(&xs), ap.pmp_port, tag, AtaDone::Atapi);
+    let mut cmd = None;
+    let xa = AtaXfer::place(&mut cmd, xs_port(&xs), ap.pmp_port, tag, AtaDone::Atapi);
     xa.flags = flags;
     xa.data = AtaData::Xs;
     xa.datalen = xs.datalen;
@@ -1883,12 +1923,12 @@ fn atascsi_atapi_cmd(sc: &Atascsi, ap: &PortInfo, xs: XsBox) {
     fis.lba_high = 0x20;
 
     // Copy SCSI command into ATAPI packet.
-    let cmd = bytes_of(core::slice::from_ref(&xs.cmd));
-    let len = min(min(xs.cmdlen, cmd.len()), xa.packetcmd.len());
-    xa.packetcmd[..len].copy_from_slice(&cmd[..len]);
+    let cdb = bytes_of(core::slice::from_ref(&xs.cmd));
+    let len = min(min(xs.cmdlen, cdb.len()), xa.packetcmd.len());
+    xa.packetcmd[..len].copy_from_slice(&cdb[..len]);
     xa.xs = Some(xs);
 
-    ata_exec(sc, xa);
+    ata_exec(sc, &mut cmd);
 }
 
 /// The sense data of a failed PACKET command, from the ATA error register.
@@ -1907,7 +1947,7 @@ pub fn atascsi_atapi_sense(sd: &mut ScsiSenseData, error: u8) {
 }
 
 /// `atascsi_atapi_cmd_done`.
-fn atascsi_atapi_cmd_done(mut xa: AtaXfer) {
+fn atascsi_atapi_cmd_done(xa: &mut AtaXfer) {
     let mut xs = xa.take_xs("atascsi_atapi_cmd_done");
 
     xs.error = match xa.state {
@@ -1980,9 +2020,11 @@ fn atascsi_done(mut xs: XsBox, error: i32) {
     scsi_done(xs);
 }
 
-/// `ata_exec`: hands a command to the controller, and completes it if it is over already.
-fn ata_exec(sc: &Atascsi, xa: AtaXfer) {
-    if let AtaIssued::Done(xa) = sc.host.ata_cmd(xa) {
+/// `ata_exec`: hands the command in `cmd` to the controller, and completes it if it is over
+/// already.
+fn ata_exec(sc: &Atascsi, cmd: &mut Option<AtaXfer>) {
+    sc.host.ata_cmd(cmd);
+    if let Some(xa) = cmd {
         ata_complete(xa);
     }
 }
@@ -2057,9 +2099,10 @@ impl ScsiAdapter for AtascsiAdapter {
 /// pool; the transfer's data comes back for its caller. `panic(9)` when the controller did
 /// not finish it (the C's "xa isn't complete").
 fn ata_polled(sc: &Atascsi, hp: &AtascsiHostPort, xa: AtaXfer) -> (Result<(), Errno>, AtaData) {
-    let mut xa = match sc.host.ata_cmd(xa) {
-        AtaIssued::Done(xa) => xa,
-        AtaIssued::Queued => kpanic(format_args!("ata_polled: xa isn't complete")),
+    let mut xa = Some(xa);
+    sc.host.ata_cmd(&mut xa);
+    let Some(mut xa) = xa else {
+        kpanic(format_args!("ata_polled: xa isn't complete"));
     };
     xa.flags |= ATA_F_DONE;
 
@@ -2075,8 +2118,9 @@ fn ata_polled(sc: &Atascsi, hp: &AtascsiHostPort, xa: AtaXfer) -> (Result<(), Er
 }
 
 /// `ata_complete`: what the controller calls when a command it queued is over (and what
-/// this layer calls for one [`AtaIssued::Done`] gave back).
-pub fn ata_complete(mut xa: AtaXfer) {
+/// this layer calls for one that [`AtaHost::ata_cmd`] left in its place). What is left of `xa`
+/// is the caller's to drop.
+pub fn ata_complete(xa: &mut AtaXfer) {
     xa.flags |= ATA_F_DONE;
     match core::mem::replace(&mut xa.done, AtaDone::DiskCmd) {
         AtaDone::DiskCmd => atascsi_disk_cmd_done(xa),
@@ -2224,6 +2268,8 @@ mod tests {
         identify: Mutex<Vec<u8>>,
         /// IDENTIFY commands left to fail.
         identify_fails: AtomicUsize,
+        /// Commands not polled left to fail at once, in their place.
+        refuse: AtomicUsize,
         /// `ata_free`'s calls.
         frees: Mutex<Vec<(usize, usize)>>,
     }
@@ -2251,7 +2297,8 @@ mod tests {
             free[port].push_back(tag);
         }
 
-        fn ata_cmd(&self, mut xa: AtaXfer) -> AtaIssued {
+        fn ata_cmd(&self, place: &mut Option<AtaXfer>) {
+            let mut xa = place.take().expect("a command");
             let mut data = vec![0u8; xa.datalen];
             match (&xa.data, &xa.xs) {
                 (AtaData::Owned(b), _) => b.copy_out(0, &mut data),
@@ -2270,8 +2317,14 @@ mod tests {
                 data,
             });
             if xa.flags & ATA_F_POLL == 0 {
+                if self.0.refuse.load(Ordering::Relaxed) > 0 {
+                    self.0.refuse.fetch_sub(1, Ordering::Relaxed);
+                    xa.state = AtaState::Error;
+                    *place = Some(xa);
+                    return;
+                }
                 lock(&self.0.queued).push_back(xa);
-                return AtaIssued::Queued;
+                return;
             }
             xa.state = AtaState::Complete;
             if matches!(xa.fis.command, ATA_C_IDENTIFY | ATA_C_IDENTIFY_PACKET) {
@@ -2283,7 +2336,7 @@ mod tests {
                     b.copy_in(0, &lock(&self.0.identify));
                 }
             }
-            AtaIssued::Done(xa)
+            *place = Some(xa);
         }
     }
 
@@ -2380,7 +2433,7 @@ mod tests {
                 .pop_front()
                 .expect("a queued command");
             xa.state = state;
-            ata_complete(xa);
+            ata_complete(&mut xa);
         }
 
         fn free_tags(&self, port: usize) -> usize {
@@ -2670,7 +2723,7 @@ mod tests {
         let mut xa = lock(&r.host.queued).pop_front().expect("queued");
         xa.state = AtaState::Error;
         xa.rfis.error = 0x54;
-        ata_complete(xa);
+        ata_complete(&mut xa);
         let xs = done1();
         assert_eq!((xs.error, xs.sense.flags), (XS_SENSE, SKEY_ILLEGAL_REQUEST));
         scsi_xs_put(xs);
@@ -2978,6 +3031,93 @@ mod tests {
         }
         assert!(r.seen().is_empty());
         assert_eq!(r.free_tags(0), 4);
+    }
+
+    #[test]
+    fn a_command_the_controller_fails_at_once_completes_once() {
+        let r = rig(4, 0, &[(0, 0, AtaPortType::Disk)], &disk_identify());
+        let link = r.disk();
+        let tags = r.free_tags(0);
+        let sync = ScsiSynchronizeCache {
+            opcode: SYNCHRONIZE_CACHE,
+            ..Default::default()
+        };
+        let read = ScsiRw10 {
+            opcode: READ_10,
+            length: [0, 1],
+            ..Default::default()
+        };
+        r.host.refuse.store(2, Ordering::Relaxed);
+        for io in [true, false] {
+            // One at a time: the disk has one opening.
+            let xs = if io {
+                xfer(&link, &read, size_of::<ScsiRw10>(), 512, SCSI_DATA_IN)
+            } else {
+                xfer(&link, &sync, size_of::<ScsiSynchronizeCache>(), 0, 0)
+            };
+            link.bus.adapter.scsi_cmd(xs);
+            assert_eq!(r.seen().len(), 1);
+            assert!(lock(&r.host.queued).is_empty());
+            let xs = done1();
+            assert_eq!(xs.error, XS_DRIVER_STUFFUP);
+            scsi_xs_put(xs);
+        }
+        assert_eq!(r.free_tags(0), tags);
+    }
+
+    #[test]
+    fn a_completion_may_issue_on_a_slot_of_its_own_batch() {
+        // ahci_run_done takes the finished commands off their slots and completes them one after
+        // the other: a stop's FLUSH CACHE issues STANDBY IMMEDIATE on its own tag while the read that
+        // finished with it is still to complete.
+        let id = identify(&[
+            (W_ADDRSEC + 1, 2),
+            (W_SATACAP, ATA_SATACAP_NCQ),
+            (W_QDEPTH, 7),
+        ]);
+        let r = rig(32, ASAA_CAP_NCQ, &[(0, 0, AtaPortType::Disk)], &id);
+        let link = r.disk();
+        let tags = r.free_tags(0);
+        let stop = ScsiStartStop {
+            opcode: START_STOP,
+            how: SSS_STOP,
+            ..Default::default()
+        };
+        let read = ScsiRw10 {
+            opcode: READ_10,
+            length: [0, 1],
+            ..Default::default()
+        };
+        assert!(run(&link, &stop, 0, 0).is_none());
+        assert!(run(&link, &read, 512, SCSI_DATA_IN).is_none());
+        let mut batch: Vec<AtaXfer> = lock(&r.host.queued).drain(..).collect();
+        let [flush, read] = &mut batch[..] else {
+            panic!("two commands");
+        };
+        flush.state = AtaState::Complete;
+        read.state = AtaState::Complete;
+        r.seen();
+
+        ata_complete(flush);
+        let s = r.seen();
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].fis.command, s[0].tag),
+            (ATA_C_STANDBY_IMMED, flush.tag)
+        );
+        assert_ne!(s[0].tag, read.tag);
+        assert!(DONE.with(|d| d.borrow().is_empty()), "the stop goes on");
+
+        ata_complete(read);
+        let xs = done1();
+        assert_eq!((xs.error, xs.cmd.opcode), (XS_NOERROR, READ_10));
+        scsi_xs_put(xs);
+        r.finish(AtaState::Complete);
+        let xs = done1();
+        assert_eq!((xs.error, xs.cmd.opcode), (XS_NOERROR, START_STOP));
+        scsi_xs_put(xs);
+        assert!(lock(&r.host.queued).is_empty());
+        assert_eq!(r.free_tags(0), tags);
     }
 
     #[test]

@@ -634,13 +634,14 @@ pub(super) enum AtaDone {
     StartStop(AtascsiRef),
     /// `atascsi_atapi_cmd_done`.
     Atapi,
-    /// `ata_polled_complete`: an internal command, always `ATA_F_POLL`, given back as
-    /// [`AtaIssued::Done`] to the function that issued it.
+    /// `ata_polled_complete`: an internal command, always `ATA_F_POLL`, given back in
+    /// the caller's `Option`, to the function that issued it.
     Polled,
 }
 
 /// `struct ata_xfer`: one ATA command, built by this layer, held by the controller while it
-/// runs, and given back whole ([`ata_complete`](super::atascsi::ata_complete), or [`AtaIssued::Done`]).
+/// runs, and given back whole ([`ata_complete`](super::atascsi::ata_complete), or in place by
+/// [`AtaHost::ata_cmd`]).
 pub struct AtaXfer {
     /// `fis`: the command FIS, which the controller copies into its command table.
     pub fis: AtaFisH2d,
@@ -701,6 +702,19 @@ impl AtaXfer {
         }
     }
 
+    /// [`AtaXfer::new`] in `cmd`, the place on its maker's stack that it is issued from. Not
+    /// inlined: the value is made in this frame, which is gone when the command is issued.
+    #[inline(never)]
+    pub(super) fn place(
+        cmd: &mut Option<AtaXfer>,
+        port: usize,
+        pmp_port: u8,
+        tag: u8,
+        done: AtaDone,
+    ) -> &mut AtaXfer {
+        cmd.insert(Self::new(port, pmp_port, tag, done))
+    }
+
     /// Host tests of a controller driver: an internal, polled transfer of slot `tag` on `port`.
     #[cfg(any(test, feature = "doubles"))]
     pub fn polled(port: usize, pmp_port: u8, tag: u8) -> Self {
@@ -717,16 +731,6 @@ impl AtaXfer {
             None => kpanic(format_args!("{what}: ata_xfer without a scsi_xfer")),
         }
     }
-}
-
-/// What [`AtaHost::ata_cmd`] did with a transfer.
-pub enum AtaIssued {
-    /// The controller holds it; [`ata_complete`](super::atascsi::ata_complete) gives it back when it is over.
-    Queued,
-    /// It is over already, with its `state` set: an `ATA_F_POLL` command, always, or one the
-    /// controller failed before it reached the chip (the C's `failcmd`, which completes in
-    /// `ata_cmd`). The caller completes it.
-    Done(AtaXfer),
 }
 
 /// `struct atascsi_attach_args`.
@@ -763,10 +767,14 @@ pub trait AtaHost: Send + Sync + 'static {
     /// atascsi answered itself, never issued.
     fn ata_put_xfer(&self, port: usize, tag: u8);
 
-    /// `ata_cmd`: issues `xa` on its slot (`xa.port`, `xa.tag`); a command not over when this
-    /// returns comes back through [`ata_complete`](super::atascsi::ata_complete), called after the controller's own locks
-    /// are released (a completion may issue the next command, `ata_cmd` again).
-    fn ata_cmd(&self, xa: AtaXfer) -> AtaIssued;
+    /// `ata_cmd`: issues `xa` on its slot (`xa.port`, `xa.tag`), taking it out of its place: `None`
+    /// after the call is a command that the controller holds, which comes back through
+    /// [`ata_complete`](super::atascsi::ata_complete) when it is over, called after the controller's
+    /// own locks are released (a completion may issue the next command, `ata_cmd` again). One still
+    /// there is over already, with its `state` set, and is the caller's to complete: an `ATA_F_POLL`
+    /// command, always, or one the controller failed before it reached the chip (the C's `failcmd`,
+    /// which completes in `ata_cmd`). In its place and not by value: the drivers' stacks are below.
+    fn ata_cmd(&self, xa: &mut Option<AtaXfer>);
 
     /// `aaa_minphys`: trims `bp`'s count to what the controller moves at once; `true` when it
     /// has one (the C's non-NULL entry), `false` (the default) to leave it to the caller.
