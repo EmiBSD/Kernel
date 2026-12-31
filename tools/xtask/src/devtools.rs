@@ -323,7 +323,7 @@ const ELFOSABI_OPENBSD: u8 = 12;
 const ET_DYN: u16 = 3;
 
 /// `EM_X86_64` or `EM_AARCH64`.
-fn elf_machine(arch: Arch) -> u16 {
+pub(crate) fn elf_machine(arch: Arch) -> u16 {
     match arch {
         Arch::Amd64 => 62,
         Arch::Arm64 => 183,

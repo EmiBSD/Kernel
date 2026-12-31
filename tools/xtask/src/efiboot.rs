@@ -74,6 +74,7 @@ use std::time::{Duration, Instant};
 
 use crate::Result;
 use crate::boot::{self, Arch};
+use crate::devtools::elf_machine;
 use crate::{flag, optional_flag};
 
 /// The bytes of a sector.
@@ -378,8 +379,29 @@ fn root_fstab(fstab: &str, duid: [u8; 8]) -> Result<String> {
     Ok(lines.join("\n") + "\n")
 }
 
-/// Copies the kernel to `to` without its debug sections.
-fn stage_kernel(kernel: &Path, to: &Path) -> Result<()> {
+/// Whether `elf`, a kernel file, is one that `arch` runs, by its ELF header's `e_machine`: `Err`
+/// says which machine it is of, or that it is no ELF file.
+fn check_kernel(elf: &[u8], arch: Arch) -> std::result::Result<(), String> {
+    let machine = match elf.get(..20) {
+        Some(h) if h.starts_with(b"\x7fELF") => u16::from_le_bytes([h[18], h[19]]),
+        _ => return Err("not an ELF file".into()),
+    };
+    if machine == elf_machine(arch) {
+        return Ok(());
+    }
+    let of = [Arch::Amd64, Arch::Arm64]
+        .into_iter()
+        .find(|&a| elf_machine(a) == machine)
+        .map_or_else(|| format!("e_machine {machine}"), |a| a.name().to_string());
+    let want = arch.name();
+    Err(format!("a kernel of {of}, and the image is {want}'s"))
+}
+
+/// Copies the kernel to `to` without its debug sections; one of another machine than `arch` is
+/// refused ([`check_kernel`]).
+fn stage_kernel(kernel: &Path, arch: Arch, to: &Path) -> Result<()> {
+    let elf = fs::read(kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    check_kernel(&elf, arch).map_err(|e| format!("{}: {e}", kernel.display()))?;
     let objcopy = llvm_objcopy()?;
     let st = Command::new(&objcopy)
         .arg("--strip-debug")
@@ -567,7 +589,7 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     }
     fs::create_dir_all(staging.join("etc")).map_err(|e| format!("{}: {e}", staging.display()))?;
     let bsd = staging.join("bsd");
-    stage_kernel(&spec.kernel, &bsd)?;
+    stage_kernel(&spec.kernel, spec.arch, &bsd)?;
     if !spec.selftest.is_empty() || spec.boot_die.is_some() {
         let mut k = fs::read(&bsd).map_err(|e| format!("{}: {e}", bsd.display()))?;
         if !spec.selftest.is_empty() {
@@ -1336,6 +1358,48 @@ mod tests {
         assert_eq!(duid_hex(*b"NVMEROOT"), "4e564d45524f4f54");
         assert!(root_fstab("/dev/sd0a / ffs rw 1 1\n", DUID).is_err());
         assert!(root_fstab("/dev/sd0a /mnt ffs rw 1 2\n", DUID).is_err());
+    }
+
+    #[test]
+    fn a_kernel_of_another_machine_is_refused() {
+        let elf = |machine: u16| {
+            let mut e = b"\x7fELF\x02\x01".to_vec();
+            e.resize(64, 0);
+            e[18..20].copy_from_slice(&machine.to_le_bytes());
+            e
+        };
+        let (amd64, arm64) = (elf(62), elf(183));
+        assert_eq!(check_kernel(&amd64, Arch::Amd64), Ok(()));
+        assert_eq!(check_kernel(&arm64, Arch::Arm64), Ok(()));
+        let no = |e: &[u8], a| check_kernel(e, a).unwrap_err();
+        assert_eq!(
+            no(&arm64, Arch::Amd64),
+            "a kernel of arm64, and the image is amd64's"
+        );
+        assert_eq!(
+            no(&amd64, Arch::Arm64),
+            "a kernel of amd64, and the image is arm64's"
+        );
+        assert_eq!(
+            no(&elf(3), Arch::Amd64),
+            "a kernel of e_machine 3, and the image is amd64's"
+        );
+        assert_eq!(no(&amd64[..19], Arch::Amd64), "not an ELF file");
+        assert_eq!(no(&[0; 64], Arch::Amd64), "not an ELF file");
+
+        // The file's name goes before it, and nothing is written.
+        let dir = std::env::temp_dir().join(format!("emibsd-kernel-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("in"), dir.join("bsd"));
+        fs::write(&from, &arm64).unwrap();
+        let e = stage_kernel(&from, Arch::Amd64, &to).unwrap_err();
+        assert!(e.to_string().starts_with(&from.display().to_string()));
+        assert!(
+            e.to_string()
+                .ends_with("a kernel of arm64, and the image is amd64's")
+        );
+        assert!(!to.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
