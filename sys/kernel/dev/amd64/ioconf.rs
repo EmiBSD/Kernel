@@ -127,7 +127,7 @@ const LN_ISA: i32 = 11;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 31] = [
+static CFDATA: [Cfdata; 32] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -190,6 +190,8 @@ static CFDATA: [Cfdata; 31] = [
     Cfdata::new(&COM_ACPI, 3, FSTATE_NOTFOUND, &[0x2e8], 0, PV_ACPI, LN_ACPI, 0),
     // 30: com* at acpi?
     Cfdata::new(&COM_ACPI, 4, FSTATE_STAR, LOC_ACPI_UNK, 0, PV_ACPI, LN_ACPI, 4),
+    // 31: cpu* at mainbus? (GENERIC.MP)
+    Cfdata::new(&CPU, 1, FSTATE_STAR, &[], 0, PV_MAINBUS, 0, 1),
 ];
 
 /// `locnames[]`: the names of the locators.

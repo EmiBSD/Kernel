@@ -730,6 +730,16 @@ fn main() -> ! {
             ExitStatus::Failure
         });
     }
+    #[cfg(all(feature = "qemu", target_os = "none", target_arch = "x86_64"))]
+    if crate::selftest::tlb_requested() {
+        crate::dev::machine::cpu::cpu_boot_secondary_processors();
+        crate::selftest::sched::cpus_running();
+        exit(if crate::selftest::ipi::tlb_check() {
+            ExitStatus::Success
+        } else {
+            ExitStatus::Failure
+        });
+    }
     // Kernel pages reused under a user pmap.
     #[cfg(feature = "qemu")]
     crate::selftest::mem::pmap_reuse();

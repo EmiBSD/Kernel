@@ -69,7 +69,7 @@ use crate::sync::sleep::Sleep;
     target_arch = "x86_64",
     target_arch = "aarch64"
 ))]
-use crate::vm::pmap::{Random, TlbCpus};
+use crate::vm::pmap::Random;
 
 /// A second registration of a bridge, which keeps the first; names the trait.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,26 +150,8 @@ bridge!(
     printf
 );
 
-// The pmap's two bridges exist where `hal::vm::pmap` does (`lib.rs`: the host, amd64 and arm64);
-// their readers are the backends' (amd64's shootdown, arm64's ASID allocator).
-#[cfg(any(
-    not(target_os = "none"),
-    target_arch = "x86_64",
-    target_arch = "aarch64"
-))]
-bridge!(
-    /// Registers the CPUs as amd64's TLB shootdown needs them (`CPU_INFO_FOREACH`,
-    /// `cpu_is_running`, `ci_proc_pmap`, `x86_fast_ipi`, `wbinvd_on_all_cpus`, `ci_cflushsz` of
-    /// `sys/arch/amd64/amd64/{cpu,ipi}.rs`). Paid by N4 (the CPUs enter hal with their kernel
-    /// owner). arm64 registers none.
-    TLB_CPUS: TlbCpus,
-    register_tlb_cpus,
-    tlb_cpus #[cfg_attr(
-        not(all(target_os = "none", target_arch = "x86_64")),
-        allow(dead_code, reason = "read by amd64's shootdown alone")
-    )]
-);
-
+// The pmap's exists where `hal::vm::pmap` does (`lib.rs`: the host, amd64 and arm64); its reader is
+// arm64's ASID allocator.
 #[cfg(any(
     not(target_os = "none"),
     target_arch = "x86_64",

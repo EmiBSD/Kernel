@@ -67,7 +67,7 @@
 //!   of the boot.
 //!
 //! ## Deviations
-//! - A second CPU's entry writes its own `%gs` before any Rust code runs there (N10.4.15).
+//! - A second CPU's entry writes its own `%gs` before any Rust code runs there (`mptramp.S`).
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -130,7 +130,6 @@ pub(crate) fn set_current(c: &'static CpuCore) {
 }
 
 /// Whether `c` is the core [`set_current`] installed.
-#[expect(dead_code, reason = "hal::cpu::start's question, N10.4.15")]
 pub(crate) fn is_installed(c: &CpuCore) -> bool {
     INSTALLED_CORE.load(Ordering::Acquire) == c.word()
 }
@@ -199,6 +198,11 @@ pub fn idle_hlt() {
 /// instructions; on another they are an invalid opcode: a panic.
 pub fn idle_mwait(word: &AtomicU32, idling: u32) {
     hal_idle_mwait(word, idling);
+}
+
+/// Everything that this CPU's TLB has, dropped, as all before is done (`hal::cpu::ipi::online`).
+pub(crate) fn forget_tlb() {
+    cpufunc::tlbflushg();
 }
 
 /// `mfence`: every load and store before it is done before any after it, those of device

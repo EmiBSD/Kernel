@@ -79,6 +79,7 @@
 use core::sync::atomic::Ordering;
 
 use hal::cpu::intr::{IPL_NONE, spllower};
+use hal::cpu::ipi::online;
 use hal::cpu::take_all_priorities;
 use sysdefs::dev::disklabel::MAXPARTITIONS;
 use sysdefs::proc::reboot::{B_DEVMAGIC, B_MAGICMASK, RB_USERREQ, b_partition, b_type, b_unit};
@@ -108,7 +109,6 @@ use crate::net::mbuf::mbuf_dma_64bit_enable;
 pub fn cpu_configure() {
     // x86_64_proc0_tss_ldt_init(): `hal` made process 0's stack the processor's with its tables.
     let _ = unported!("amd64 gap N10.7: pmap_randomize");
-    let _ = unported!("amd64 gap N10.4.15: map_tramps");
     bus_dma_init();
     #[cfg(feature = "qemu")]
     crate::dev::bus_dma::bus_dma_selftest(&super::bus_dma::MAINBUS_DMA_TAG);
@@ -124,6 +124,8 @@ pub fn cpu_configure() {
     let _ = unported!("amd64 gap N10.7: unmap_startup");
     // lcr8(0)
     take_all_priorities();
+    // From here on this processor answers the others, which `main` lets go later.
+    online();
 
     // spl0(), before `cold` goes, as the C.
     spllower(IPL_NONE);

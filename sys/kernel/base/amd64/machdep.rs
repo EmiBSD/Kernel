@@ -250,8 +250,9 @@ const USRIOSIZE: usize = 300;
 /// `VM_PHYS_SIZE`: the bytes of that map (`phys_map`).
 const VM_PHYS_SIZE: usize = USRIOSIZE * PAGE_SIZE;
 
-/// The page tables of the first 2 MB: one page for each level below the first.
-const LOWMEM_PTPS: u64 = 3 * PAGE_SIZE as u64;
+/// The pages that start the other processors: the page tables of the first 2 MB, one for each level
+/// below the first, and the two that a processor starts at (`hal::cpu::start`).
+const LOWMEM_PTPS: u64 = 5 * PAGE_SIZE as u64;
 
 /// `isa_constraint`: what an ISA device reaches, 16 MB.
 static ISA_CONSTRAINT: UvmConstraintRange = UvmConstraintRange {
@@ -463,7 +464,7 @@ fn memory(args: &LoaderArgs) {
     match low {
         Some(pa) => prealloc_lowmem_ptps(Paddr::new(pa as usize)),
         None => printf(format_args!(
-            "init_x86_64: no memory below 640KB for the other processors' page tables\n"
+            "init_x86_64: no memory below 640KB for the other processors' start\n"
         )),
     }
 

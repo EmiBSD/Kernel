@@ -205,7 +205,11 @@
 //! there says where the kernel goes on and on which stack. So every word of them is written here
 //! alone, from this file's constants, the addresses of `vector.S`'s stubs and those of the stacks
 //! below; nothing outside the module can write a gate, a descriptor or a stack's address, and the
-//! three functions the rest of `hal` calls take none.
+//! functions the rest of `hal` calls take none.
+//!
+//! **Each CPU has its own** but the IDT. The boot CPU's are a static; another one's are the first
+//! pages of the memory it starts with ([`ApArea`]), written by the CPU that starts it before it runs
+//! ([`prepare_ap`]) and loaded by itself ([`load_ap`]). [`mine`] finds the running CPU's by its number.
 //!
 //! **The special stacks.** The double fault, the non-maskable interrupt and the machine check
 //! change to a stack of their own whatever they interrupt, and so does, from ring 3, every trap.
@@ -229,6 +233,8 @@
 //! - The stack where a trap from ring 3 arrives (`cif_tramp_stack`) is as large as the others: the
 //!   protection fault of the `iretq` to a program is taken on it too, and a kernel's fault there
 //!   would run the debugger.
+//! - Another CPU's IDT is loaded with its GDT, as soon as it runs in the kernel's text. The C loads it
+//!   only when the CPU is let go, after it has identified itself.
 //!
 //! ## Redesign
 //! - `struct cpu_info_full` had the TSS, the GDT, the stacks and `struct cpu_info` in one block.
@@ -247,6 +253,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::include::frame::{FRAMESIZE, IretqFrame};
+use super::include::param::USPACE;
 use super::include::segments::{
     GCODE_SEL, GDATA_SEL, GDT_SIZE, GPROC0_SEL, GUCODE_SEL, GUDATA_SEL, GateDescriptor,
     MemSegmentDescriptor, NIDT, NRSVIDT, RegionDescriptor, SDT_MEMERA, SDT_MEMRWA, SDT_SYS386IGT,
@@ -258,7 +265,8 @@ use super::include::vmparam::VM_MAXUSER_ADDRESS;
 use super::pmap::remove_guard;
 use super::start::BOOTSTACK;
 use super::vector::{exception_stub, intr_stub};
-use crate::cpu::CpuCore;
+use crate::cpu::{CpuCore, MAXCPUS, cpu_number};
+use crate::sync::once::OnceStatic;
 use sysdefs::base::param::{PAGE_SHIFT, PAGE_SIZE};
 
 /// The bytes of a special stack: three times what the debug build was seen to use. A session of ddb
@@ -360,8 +368,23 @@ struct CpuTables {
 #[repr(C, align(4096))]
 struct Idt([AtomicU64; 2 * NIDT]);
 
-/// The boot CPU's tables. A second CPU's are allocated (N10.4.15).
+/// What another CPU starts with, its for good: its tables, then the stack it lands on, which it leaves
+/// for its idle thread's.
+#[repr(C, align(4096))]
+struct ApArea {
+    tables: CpuTables,
+    stack: GuardedStack<USPACE>,
+}
+
+/// The bytes of an [`ApArea`]: whole pages.
+pub(super) const AP_AREA: usize = size_of::<ApArea>();
+
+/// The boot CPU's tables.
 static BOOT_TABLES: CpuTables = CpuTables::new();
+
+/// The other CPUs', by number.
+static AP_TABLES: [OnceStatic<&'static CpuTables>; MAXCPUS] =
+    [const { OnceStatic::new() }; MAXCPUS];
 
 /// The IDT of every CPU.
 static IDT: Idt = Idt([const { AtomicU64::new(0) }; 2 * NIDT]);
@@ -428,6 +451,16 @@ impl CpuTables {
         self.gdt[sys + 1].store(d.hi, Ordering::Relaxed);
     }
 
+    /// The CPU's core is `core`: what the stub of a special stack makes `%gs`'s base.
+    fn name(&'static self, core: &'static CpuCore) {
+        // Where the frame of an `iretq` to a program goes: the place of the one that the CPU pushes
+        // when it comes from there.
+        core.set_intr_rsp(self.tramp.top() - size_of::<IretqFrame>() as u64);
+        for stack in self.stacks() {
+            stack.core.store(core.word(), Ordering::Release);
+        }
+    }
+
     /// `gdt_init_cpu`, `lldt(0)` and `cpu_init_idt`: this CPU uses these tables and the IDT from
     /// now on. Its own alone, and once: a TSS is loaded on one CPU.
     fn load(&'static self, idt: &'static Idt) {
@@ -441,13 +474,16 @@ impl CpuTables {
         };
         // SAFETY: the kernel runs in ring 0, where these instructions are allowed. The two
         // operands are locals of the hardware's layout (a limit, then an address) and name `self`
-        // and `idt`, which live for ever and which `fill` and `fill_idt` have written: `new` is
-        // private, and this function's one caller calls both first. `GCODE_SEL` is a present
+        // and `idt`, which live for ever and which `fill` and `fill_idt` have written: tables are only
+        // `BOOT_TABLES`, whose one load is after both (`init_boot_cpu`), and those of `AP_TABLES`,
+        // which `prepare_ap` puts there filled and `load_ap` alone loads, on a CPU that the boot CPU
+        // starts after its own load, so after `fill_idt`. `GCODE_SEL` is a present
         // 64-bit code segment of ring 0 and `GDATA_SEL` a writable data segment of ring 0, both
-        // of base 0: the ones `start.S` runs with, so the far return goes to the next line and
-        // `%rsp` keeps its meaning. `%fs` and `%gs` are not loaded, so their bases stay.
+        // of base 0: such as `start.S` and `mptramp.S` run with, so the far return goes to the next
+        // line and `%rsp` keeps its meaning. `%fs` and `%gs` are not loaded, so their bases stay.
         // The TSS's descriptor is of a TSS that is available, since nothing loaded it before, as
-        // `ltr` asks, and `ltr` marks it busy in a word that is an atomic.
+        // `ltr` asks (`init_boot_cpu` runs once, and a CPU's landing once for its tables, by the claim
+        // that `mptramp.S` takes), and `ltr` marks it busy in a word that is an atomic.
         // Every gate that is present names a stub of `vector.S` that saves and restores what it
         // uses, on the stack it interrupts or on one that the TSS has. The far return uses two
         // words of the stack, as the block says by not having `nostack`.
@@ -514,31 +550,71 @@ pub(super) fn init_boot_cpu() {
     BOOT_TABLES.load(&IDT);
 }
 
-/// This CPU's core is `core`: what the stub of a special stack makes `%gs`'s base. Before the
-/// register names it ([`super::cpu::set_current`]), so that an NMI in between puts back what it
-/// finds and reads a core that lives. The boot CPU's; a second one has its own when it starts
-/// (N10.4.15).
-pub(super) fn name_core(core: &'static CpuCore) {
-    // Where the frame of an `iretq` to a program goes: the place of the one that the CPU pushes when
-    // it comes from there.
-    core.set_intr_rsp(BOOT_TABLES.tramp.top() - size_of::<IretqFrame>() as u64);
-    for stack in BOOT_TABLES.stacks() {
-        stack.core.store(core.word(), Ordering::Release);
+/// Another CPU's tables, for the one whose core is `core`: the first pages of its start's memory, the
+/// [`AP_AREA`] bytes at `area`, written and named; and the pages under its stacks taken out of the
+/// kernel's map. `None`, and nothing done, for a CPU that has some.
+///
+/// The caller gives that memory to the CPU for good (`mptramp.rs`), and nothing else has it.
+pub(super) fn prepare_ap(area: usize, core: &'static CpuCore) -> Option<()> {
+    let slot = &AP_TABLES[core.number()];
+    if slot.is_set() || !area.is_multiple_of(align_of::<ApArea>()) {
+        return None;
+    }
+    // SAFETY: `area` is the exposed address of `AP_AREA` bytes, on a boundary of `ApArea`'s (checked),
+    // of a wired buffer of the kernel's map (`KmBuf`) that `hal::cpu::start` checked to be as large,
+    // zeroed when it was allocated, and moved into the CPU's claim, which keeps it for ever once a
+    // CPU may have been told of it: the caller's one use of a claim that it holds alone. So it is
+    // mapped and written, and nothing else has a reference to it. Every member is an atomic word or
+    // an array of them, for which zeros are a value, and which the CPUs may share.
+    let area: &'static ApArea = unsafe { &*ptr::with_exposed_provenance::<ApArea>(area) };
+    area.tables.fill();
+    area.tables.name(core);
+    // `curcpu()` there reads it, by the `%gs` that `mptramp.S` sets.
+    core.set_this();
+    remove_guard(&area.stack.guard);
+    for stack in area.tables.stacks() {
+        remove_guard(&stack.guard);
+    }
+    slot.set(&area.tables).ok()
+}
+
+/// The running CPU, which is not the boot's, uses its tables from now on: its landing's first act.
+/// Whether it has any.
+pub(super) fn load_ap() -> bool {
+    let Some(tables) = AP_TABLES[cpu_number()].get() else {
+        return false;
+    };
+    tables.load(&IDT);
+    true
+}
+
+/// The running CPU's tables. A CPU's `%gs` is its own when anything asks: the ways in put it there.
+fn mine() -> &'static CpuTables {
+    match AP_TABLES[cpu_number()].get() {
+        Some(tables) => tables,
+        None => &BOOT_TABLES,
     }
 }
 
+/// The boot CPU's core is `core`. Before the register names it ([`super::cpu::set_current`]), so
+/// that an NMI in between puts back what it finds and reads a core that lives.
+pub(super) fn name_core(core: &'static CpuCore) {
+    BOOT_TABLES.name(core);
+}
+
 /// Whether `frame` is where the way in of an NMI, a double fault or a machine check from a program
-/// leaves its trap frame: under the top of that event's stack, of the boot CPU's.
+/// leaves its trap frame: under the top of that event's stack, of this CPU's.
 pub(super) fn is_special_frame(frame: usize) -> bool {
-    [&BOOT_TABLES.dblflt, &BOOT_TABLES.nmi, &BOOT_TABLES.mcheck]
+    let tables = mine();
+    [&tables.dblflt, &tables.nmi, &tables.mcheck]
         .iter()
         .any(|stack| stack.top() as usize - FRAMESIZE == frame)
 }
 
-/// Whether `rsp` is in the NMI's stack of the boot CPU: the interrupted code is the NMI's own, and
+/// Whether `rsp` is in this CPU's NMI's stack: the interrupted code is the NMI's own, and
 /// an `iretq` to it would let the next NMI in, onto the frame of the first.
 pub(super) fn on_nmi_stack(rsp: u64) -> bool {
-    let nmi = &BOOT_TABLES.nmi;
+    let nmi = &mine().nmi;
     (ptr::from_ref(&nmi.stack).addr() as u64..=nmi.top()).contains(&rsp)
 }
 
@@ -548,7 +624,8 @@ pub(super) fn boot_guard() -> u64 {
     ptr::from_ref(&BOOTSTACK.guard).addr() as u64 + PAGE_SIZE as u64 / 2
 }
 
-/// The page under each stack taken out of the kernel's map, once there is a pmap to take it from.
+/// The page under each stack of the boot CPU taken out of the kernel's map, once there is a pmap to
+/// take it from.
 pub(super) fn guard_stacks() {
     remove_guard(&BOOTSTACK.guard);
     for stack in BOOT_TABLES.stacks() {
@@ -563,6 +640,9 @@ const _: () = {
     // of 16.
     assert!(offset_of!(SpecialStack, core).is_multiple_of(16) && FRAMESIZE.is_multiple_of(16));
     assert!(size_of::<SpecialStack>() == PAGE_SIZE + SPECIAL_STACK);
+    // Whole pages, the stack last: `hal::cpu::start` counts its top from the end.
+    assert!(AP_AREA.is_multiple_of(PAGE_SIZE));
+    assert!(offset_of!(ApArea, stack) + PAGE_SIZE + USPACE == AP_AREA);
     // `tss_iobase` is the upper half of the TSS's last word.
     assert!(offset_of!(X86_64Tss, tss_iobase) == offset_of!(X86_64Tss, tss_reserved6) + 2);
 };

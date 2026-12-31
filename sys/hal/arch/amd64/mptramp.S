@@ -1,19 +1,3 @@
-/* <LICENSES> */
-/*
- * Copyright (c) 2026 Emilio Navarrete Lineros <enavarre@outlook.com>
- *
- * Permission to use, copy, modify, and distribute this software for any
- * purpose with or without fee is hereby granted, provided that the above
- * copyright notice and this permission notice appear in all copies.
- *
- * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
- * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
- * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
- * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
- * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
- * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
- * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- */
 
 /*-
  * Copyright (c) 2000 The NetBSD Foundation, Inc.
@@ -77,77 +61,105 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-/* </LICENSES> */
 
-/* <CODE> */
-//! amd64 `<machine/cpuvar.h>`: how a CPU is attached (`struct cpu_attach_args`).
-//!
-//! Upstream: sys/arch/amd64/include/cpuvar.h @ 3ce1f3f79392
-//!
-//! Status: `wip`. The attach arguments, the roles and `struct cpu_functions` are here;
-//! `identifycpu` and `cpu_init` (declared by the header) are `cpu.c`/`identcpu.c` and not
-//! ported; `mp_cpu_funcs`, `x86_ipi` and the TSC synchronisation are `MULTIPROCESSOR`.
-//!
-//! ## Deviations
-//! - `caa_name` is a byte string; it stays the first member (`#[repr(C)]`), which is what
-//!   `mainbus_print` reads from any of mainbus's attach arguments.
+/*
+ * MP startup: where a processor goes from its start, in real mode, to the kernel's own text. See
+ * mptramp.rs, which copies this page below 1 MB, fills the page after it with the words that are read
+ * here, and gives the names written between braces.
+ *
+ * It runs wherever the page is: at %cs:0, and with the page after it as its data.
+ */
 
-use crate::arch::amd64::include::cpu::CpuInfo;
+	.section .rodata,"a",@progbits
+	.balign	{NBPG}
+	.globl	hal_ap_start
+	.type	hal_ap_start,@object
+hal_ap_start:
+	.code16
+	cli
+	cld
+	movw	%cs,%ax
+	addw	$({NBPG} >> 4),%ax
+	movw	%ax,%ds
 
-/// `CPU_ROLE_SP`: the only processor of a uniprocessor machine.
-pub const CPU_ROLE_SP: i32 = 0;
-/// `CPU_ROLE_BP`: the boot processor of a multiprocessor machine.
-pub const CPU_ROLE_BP: i32 = 1;
-/// `CPU_ROLE_AP`: an application processor.
-pub const CPU_ROLE_AP: i32 = 2;
+	/*
+	 * The start is for one processor: whoever finds it taken, or finds nothing here, stops, and has
+	 * touched no stack.
+	 */
+	xorl	%eax,%eax
+	xchgl	%eax,{SD_CLAIM}
+	testl	%eax,%eax
+	jz	hal_ap_halt
 
-/// `struct cpu_functions`: how to start, stop and clean up after a CPU.
-pub struct CpuFunctions {
-    /// `start`.
-    pub start: Option<fn(&CpuInfo) -> i32>,
-    /// `stop`.
-    pub stop: Option<fn(&CpuInfo) -> i32>,
-    /// `cleanup`.
-    pub cleanup: Option<fn(&CpuInfo)>,
-}
+	lgdtl	{SD_GDTR}		# load flat descriptor table
+	xorl	%ebp,%ebp
+	movw	%cs,%bp
+	shll	$4,%ebp			# where this page is
+	movl	%cr0,%eax
+	orl	${CR0_PE},%eax		# enable protected mode
+	movl	%eax,%cr0
+	ljmpl	*{SD_FAR32}
 
-/// `struct cpu_attach_args`: what `mainbus`, `mpbios` and `acpimadt` hand the `cpu` driver.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct CpuAttachArgs {
-    /// `caa_name`: "cpu".
-    pub caa_name: &'static [u8],
-    /// `cpu_apicid`.
-    pub cpu_apicid: i32,
-    /// `cpu_acpi_proc_id`.
-    pub cpu_acpi_proc_id: i32,
-    /// `cpu_role` (`CPU_ROLE_*`).
-    pub cpu_role: i32,
-    /// `cpu_func`.
-    pub cpu_func: Option<&'static CpuFunctions>,
-}
-/* </CODE> */
+hal_ap_halt:
+	hlt
+	jmp	hal_ap_halt
 
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
+	.globl	hal_ap_start32
+hal_ap_start32:
+	.code32
+	movl	${DATA32},%eax		# data segment
+	movw	%ax,%ds
+	movw	%ax,%es
+	movw	%ax,%ss
+	xorl	%eax,%eax
+	movw	%ax,%fs
+	movw	%ax,%gs
+	leal	{NBPG}(%ebp),%esi	# the data
 
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/arch/amd64/include/cpuvar.h");
-        for (name, value) in [
-            ("CPU_ROLE_SP", CPU_ROLE_SP),
-            ("CPU_ROLE_BP", CPU_ROLE_BP),
-            ("CPU_ROLE_AP", CPU_ROLE_AP),
-        ] {
-            assert_eq!(
-                crate::reftest::int(&defs, name),
-                Some(value.into()),
-                "{name}"
-            );
-        }
-    }
-}
-/* </TESTS> */
+	movl	${CR4_DEFAULT},%eax
+	movl	%eax,%cr4
+
+	/* Check if we need to enable NXE */
+	movl	$0x80000001,%eax
+	cpuid
+	andl	${CPUID_NXE},%edx
+	movl	%edx,%edi
+	movl	${MSR_EFER},%ecx
+	rdmsr
+	orl	$({EFER_LME}|{EFER_SCE}),%eax
+	testl	%edi,%edi
+	jz	1f
+	orl	${EFER_NXE},%eax
+1:	wrmsr
+
+	movl	{SD_PDIRPA}(%esi),%eax
+	movl	%eax,%cr3		# load ptd addr into mmu
+
+	/* Whole: a start may leave the caches off (CD, NW). */
+	movl	${CR0_DEFAULT},%eax
+	movl	%eax,%cr0
+	ljmpl	*{SD_FAR64}(%esi)
+
+	.globl	hal_ap_start64
+hal_ap_start64:
+	.code64
+	movl	%esi,%esi		# its upper half is nobody's word yet
+
+	/* %gs is this processor's before any Rust runs. */
+	movq	{SD_CORE}(%rsi),%rdi
+	movl	%edi,%eax
+	movq	%rdi,%rdx
+	shrq	$32,%rdx
+	movl	${MSR_GSBASE},%ecx
+	wrmsr
+
+	movq	{SD_STACK}(%rsi),%rsp
+	movq	{SD_LANDING}(%rsi),%rax
+	xorl	%ebp,%ebp
+	pushq	$0			# nobody called it
+	jmp	*%rax
+
+	.balign	{NBPG}, 0xcc
+	.size	hal_ap_start, . - hal_ap_start
+
+	.text

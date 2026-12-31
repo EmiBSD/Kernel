@@ -119,7 +119,7 @@ const TABLESIZE: usize = (NKL4_KIMG_ENTRIES
 pub(super) const BOOTSTACK_SIZE: usize = 64 * 1024;
 
 /// `CPUID_NXE` (`<machine/specialreg.h>`): leaf `0x80000001`'s bit of the no-execute pages.
-const CPUID_NXE: u32 = 0x0010_0000;
+pub(super) const CPUID_NXE: u32 = 0x0010_0000;
 /// `MSR_PROTO_TERMINATION_REQ` (`<machine/ghcb.h>`): the GHCB MSR protocol's termination
 /// request.
 const MSR_PROTO_TERMINATION_REQ: u32 = 0x100;

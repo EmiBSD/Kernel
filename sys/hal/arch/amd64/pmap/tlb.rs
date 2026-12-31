@@ -121,65 +121,81 @@
 //! that takes the lock is not the one that releases it, and nothing can block the IPI that
 //! releases it. The shooter flushes its own TLB last, in parallel with the others;
 //! `pmap_tlb_shootwait` spins until its count is 0. Page-table pages and pv entries are freed
-//! only after it (`backend.rs`). A failure to send an IPI (only possible at boot) counts the
-//! CPU as done (`pmap_tlb_shootfail`).
+//! only after it (`backend.rs`).
 //!
-//! The five words are `pub static`s of the C's shape, each on its own 64-byte line
-//! ([`TlbShootWord`]): `vector.S` reaches them by symbol (`sym` in `bsd`'s
-//! `sys/arch/amd64/amd64/vector.rs`), so their types and layout never change.
+//! The five words are statics of the C's shape, each on its own 64-byte line
+//! ([`TlbShootWord`]): `vector.S` reaches them by symbol, so their types and layout never change.
+//!
+//! **Who waits for whom.** A shooter waits for the lock, which its holder's targets open, and later
+//! for its own targets. A target answers wherever it is unless its interrupts are masked, at any
+//! level and holding any lock, since the entries take none. So a processor that waits here lets the
+//! shootdowns of the others in, or two that shoot at each other would wait for ever:
+//! `pmap_start_tlb_shoot` and [`pmap_tlb_shootwait`] refuse a caller with its interrupts masked while
+//! there is somebody to wait for.
+//!
+//! **Who is missed.** The entry of a page table is written, with a locked instruction, before
+//! [`shoot_targets`] looks. A processor that is not online then takes its whole TLB afresh when it
+//! comes (`hal::cpu::ipi`); one that is, but has another program's pmap, loads `%cr3` after it has
+//! said that it has this one (`cpuswitch.S`, `Backend::load`), and both are after the entry.
 //!
 //! ## Deviations
 //! - PCID is off (`pmap_use_pcid` is never set: the C requires INVPCID, and nothing probes
 //!   it): the `invpcid` branches and `tlb_shoot_first_pcid` are not there, where LZ kept them
 //!   as `unported!` sites.
 //! - `MP_LOCKDEBUG`'s spin-out into ddb is not configured.
+//! - A caller with its interrupts masked is an assertion under `DIAGNOSTIC`, but for a CPU that has
+//!   panicked or is in ddb, which goes on as the C's does.
 //!
 //! ## Redesign
 //! - LZ walks `CPU_INFO_FOREACH` over `bsd`'s `struct cpu_info` (`ci_proc_pmap`, `ci_cpuid`,
-//!   `cpu_is_running`) and calls `x86_fast_ipi`: `hal` reaches them through the
-//!   [`crate::vm::pmap::TlbCpus`] bridge (bridges.toml; paid by N4). Before it is registered one
-//!   CPU runs and there is nobody to shoot at. `splvm()` is `hal::cpu::intr::splraise(IPL_VM)`,
+//!   `cpu_is_running`) and calls `x86_fast_ipi`: here the cores are the registry's, who answers is
+//!   `hal::cpu::ipi`'s, and so is the command, which cannot fail to be sent: `pmap_tlb_shootfail` is
+//!   no more. `splvm()` is `hal::cpu::intr::splraise(IPL_VM)`,
 //!   `curcpu()->ci_cpuid` is `hal::cpu::cpu_number()`, `CPU_BUSY_CYCLE()` is `spin_loop`.
 //! - `rcr3`, `lcr3`, `invlpg`, `tlbflush`, `mfence`, `clflush` and `wbinvd` are private
 //!   `asm!` here (`cpufunc.h`'s, split from `bsd`'s `include/cpufunc.rs`, which keeps them for
 //!   its other users until N4): `lcr3` takes a pmap, whose root is a PML4 with the kernel
-//!   half, so no caller can load anything else; `wbinvd_on_all_cpus` is the bridge's, or
-//!   this CPU's `wbinvd` while one CPU runs.
-//! - `curcpu()->ci_cflushsz` is the bridge's, as `bsd`'s `identifycpu` recorded it (0 while
-//!   the bridge is not registered, as the C's `cpu_info` before `identifycpu`: the flush is
-//!   then a `wbinvd`, which is always correct). The kernel is always `MULTIPROCESSOR`
-//!   (decision 40): the one CPU's line size that `hal` read by `cpuid` for a kernel built
-//!   without it (`boot_cflushsz`, `layout::cflushsz_of`) is gone, with the uniprocessor
-//!   branches of the shootdowns.
+//!   half, so no caller can load anything else.
+//! - `curcpu()->ci_cflushsz` is what `cpuid` says the first time it is asked for: the processors of
+//!   a machine have lines of one size.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+use super::super::cpufunc::cpuid;
 use super::super::include::vmparam::VM_MIN_KERNEL_ADDRESS;
-use crate::bridges;
+use crate::cpu::ipi::{self, Command, Dest, TlbIpi, X86_IPI_WBINVD};
 use crate::vm::pmap::Pmap;
-use crate::vm::pmap::TlbIpi;
 use sysdefs::base::param::PAGE_SIZE;
 
-/// The CPUs `tlb_shoot_counts[]` has a word for: amd64's `MAXCPUS` (`<machine/cpu.h>`).
-pub const TLB_MAXCPUS: usize = 255;
+/// The CPUs `tlb_shoot_counts[]` has a word for: every one that there can be.
+const TLB_MAXCPUS: usize = crate::cpu::MAXCPUS;
+
+/// `CPUID_CFLUSH` (`<machine/specialreg.h>`): leaf 1's bit of the instruction.
+const CPUID_CFLUSH: u32 = 0x0008_0000;
+/// [`CFLUSHSZ`] before anybody asked.
+const CFLUSHSZ_UNKNOWN: usize = usize::MAX;
 
 /// `struct { volatile int x __attribute__((aligned(64))); }`: a shootdown word on a cache
 /// line of its own, which the IPI stubs of `vector.S` reach by symbol.
 #[repr(C, align(64))]
-pub struct TlbShootWord<T>(pub T);
+pub(crate) struct TlbShootWord<T>(pub(crate) T);
 
 /// `tlb_shoot_lock`: held from `pmap_start_tlb_shoot` until the last target acknowledges
 /// (the IPI stubs release it).
-pub static TLB_SHOOT_LOCK: TlbShootWord<AtomicU32> = TlbShootWord(AtomicU32::new(0));
+pub(crate) static TLB_SHOOT_LOCK: TlbShootWord<AtomicU32> = TlbShootWord(AtomicU32::new(0));
 /// `tlb_shoot_cpu`: the `ci_cpuid` of the CPU holding `tlb_shoot_lock`.
-pub static TLB_SHOOT_CPU: TlbShootWord<AtomicU32> = TlbShootWord(AtomicU32::new(0));
+pub(crate) static TLB_SHOOT_CPU: TlbShootWord<AtomicU32> = TlbShootWord(AtomicU32::new(0));
 /// `tlb_shoot_counts[]`: per shooting CPU, the targets that have not flushed yet.
-pub static TLB_SHOOT_COUNTS: [AtomicU32; TLB_MAXCPUS] = [const { AtomicU32::new(0) }; TLB_MAXCPUS];
+pub(crate) static TLB_SHOOT_COUNTS: [AtomicU32; TLB_MAXCPUS] =
+    [const { AtomicU32::new(0) }; TLB_MAXCPUS];
 /// `tlb_shoot_addr1`: the page, or the start of the range, to flush.
-pub static TLB_SHOOT_ADDR1: TlbShootWord<AtomicUsize> = TlbShootWord(AtomicUsize::new(0));
+pub(crate) static TLB_SHOOT_ADDR1: TlbShootWord<AtomicUsize> = TlbShootWord(AtomicUsize::new(0));
 /// `tlb_shoot_addr2`: the end of the range to flush.
-pub static TLB_SHOOT_ADDR2: TlbShootWord<AtomicUsize> = TlbShootWord(AtomicUsize::new(0));
+pub(crate) static TLB_SHOOT_ADDR2: TlbShootWord<AtomicUsize> = TlbShootWord(AtomicUsize::new(0));
+
+/// `ci_cflushsz`: the bytes of a line that `clflush` takes, 0 for none.
+static CFLUSHSZ: AtomicUsize = AtomicUsize::new(CFLUSHSZ_UNKNOWN);
 
 /// The targets of one shootdown: a bit per `ci_cpuid` (`u_int8_t mask[howmany(MAXCPUS, 8)]`).
 type ShootMask = [u8; TLB_MAXCPUS.div_ceil(8)];
@@ -239,28 +255,34 @@ pub(super) fn clflush(va: usize) {
 }
 
 /// `wbinvd`: writes back and invalidates this CPU's caches.
-fn wbinvd() {
+pub fn wbinvd() {
     // SAFETY: the caches are written back before they are invalidated, so no data is lost and
     // none changes; memory is a clobber.
     unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
 }
 
-/// `wbinvd_on_all_cpus()`: every CPU's caches written back and invalidated (the bridge's IPI;
-/// this CPU's alone while the bridge is not registered: one CPU runs).
+/// `wbinvd_on_all_cpus()`: every CPU's caches written back and invalidated; nobody waits for the
+/// others'.
 pub(super) fn wbinvd_on_all_cpus() {
-    if let Some(b) = bridges::tlb_cpus() {
-        b.wbinvd_all();
-        return;
-    }
+    ipi::x86_broadcast_ipi(X86_IPI_WBINVD);
     wbinvd();
 }
 
 /// `curcpu()->ci_cflushsz`: the `clflush` line size, 0 without `clflush` (then the flush is a
-/// `wbinvd`, which is always correct): the running CPU's as `bsd`'s `identifycpu` recorded
-/// it, through the bridge (0 while it is not registered, as the C's `cpu_info` before
-/// `identifycpu`).
+/// `wbinvd`, which is always correct).
 pub(super) fn cflushsz() -> usize {
-    bridges::tlb_cpus().map_or(0, crate::vm::pmap::TlbCpus::cflushsz)
+    let known = CFLUSHSZ.load(Ordering::Relaxed);
+    if known != CFLUSHSZ_UNKNOWN {
+        return known;
+    }
+    let leaf = cpuid(1, 0);
+    let size = if leaf.edx & CPUID_CFLUSH != 0 {
+        ((leaf.ebx >> 8) & 0xff) as usize * 8
+    } else {
+        0
+    };
+    CFLUSHSZ.store(size, Ordering::Relaxed);
+    size
 }
 
 /// `pmap_update_pg(va)`: drops the TLB entry of one page.
@@ -270,13 +292,19 @@ pub(super) fn pmap_update_pg(va: usize) {
 
 /// `pmap_is_active`: is this pmap loaded into the specified processor's `%cr3`? (`active` is
 /// that CPU's `ci_proc_pmap`.)
-fn pmap_is_active(pm: &Pmap, active: *const Pmap) -> bool {
-    pm.is_kernel() || core::ptr::eq(pm.as_ptr(), active)
+fn pmap_is_active(pm: &Pmap, active: usize) -> bool {
+    pm.is_kernel() || pm.as_ptr().addr() == active
+}
+
+/// Another CPU may shoot at this one while it waits for one: it lets it (the module's docs).
+fn may_wait() {
+    crate::assert::kassert!(!crate::cpu::intr_masked() || crate::panic::past_caring());
 }
 
 /// `pmap_start_tlb_shoot`: obtain the "lock" for TLB shooting, and expect `targets` CPUs to
 /// acknowledge.
 fn pmap_start_tlb_shoot(targets: u32) {
+    may_wait();
     let cpuid = crate::cpu::cpu_number();
     while TLB_SHOOT_LOCK
         .0
@@ -304,50 +332,37 @@ fn shoot_count(cpuid: usize) -> &'static AtomicU32 {
 /// `pmap_tlb_shootwait`: waits until every CPU this CPU shot at has flushed.
 pub fn pmap_tlb_shootwait() {
     let count = shoot_count(crate::cpu::cpu_number());
+    if count.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    may_wait();
     while count.load(Ordering::Acquire) > 0 {
         core::hint::spin_loop();
     }
 }
 
-/// `pmap_tlb_shootfail`: a target could not take the IPI: count it as done.
-fn pmap_tlb_shootfail() {
-    if shoot_count(crate::cpu::cpu_number()).fetch_sub(1, Ordering::AcqRel) == 1 {
-        TLB_SHOOT_LOCK.0.store(0, Ordering::Release);
-    }
-}
-
-/// The CPUs a shootdown of `pm` goes to: running, not this one, and (but for a kernel
+/// The CPUs a shootdown of `pm` goes to: online, not this one, and (but for a kernel
 /// address, `is_kva`) with `pm` active. The mask and the count.
 fn shoot_targets(pm: &Pmap, is_kva: bool) -> (ShootMask, u32) {
     let mut mask: ShootMask = [0; TLB_MAXCPUS.div_ceil(8)];
     let mut targets = 0;
-    if let Some(b) = bridges::tlb_cpus() {
-        b.for_each_other_running(&mut |id, active| {
-            if id >= TLB_MAXCPUS {
-                // Left out, it would keep a stale TLB: the machine broke its own bound.
-                crate::assert::hal_panic(format_args!(
-                    "pmap_tlb_shoot: cpu {id} past tlb_shoot_counts"
-                ));
-            }
-            if !is_kva && !pmap_is_active(pm, active) {
-                return;
-            }
-
+    for core in ipi::others() {
+        if is_kva || pmap_is_active(pm, core.proc_pmap()) {
+            let id = core.number();
             mask[id / 8] |= 1 << (id % 8);
             targets += 1;
-        });
+        }
     }
     (mask, targets)
 }
 
-/// Sends `ipi` to the CPUs of `mask`, counting each one that cannot take it as done.
+/// Sends `ipi` to the CPUs of `mask`. One that stops for good meanwhile leaves its shooter waiting, as
+/// in the C: only a machine that goes down stops one.
 fn shoot_send(mask: &ShootMask, ipi: TlbIpi) {
-    let Some(b) = bridges::tlb_cpus() else {
-        return;
-    };
-    for id in (0..TLB_MAXCPUS).filter(|id| mask[id / 8] & (1 << (id % 8)) != 0) {
-        if !b.send(id, ipi) {
-            pmap_tlb_shootfail();
+    for core in crate::cpu::cores() {
+        let id = core.number();
+        if mask[id / 8] & (1 << (id % 8)) != 0 {
+            ipi::send(Dest::One(core.hwid() as u32), Command::Tlb(ipi));
         }
     }
 }
@@ -401,7 +416,8 @@ pub fn pmap_tlb_shoottlb(pm: &Pmap, shootself: bool) {
 }
 
 const _: () = {
-    assert!(TLB_MAXCPUS <= crate::cpu::MAXCPUS);
+    // The assembly's stride.
+    assert!(size_of::<AtomicU32>() == 4);
     assert!(size_of::<TlbShootWord<AtomicU32>>() == 64);
     assert!(align_of::<TlbShootWord<AtomicUsize>>() == 64);
 };

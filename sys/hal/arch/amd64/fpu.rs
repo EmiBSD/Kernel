@@ -156,7 +156,7 @@
 //! - After a state that the processor refuses, the clean one is in the registers as in the pcb
 //!   (OPENBSD_BUGS 1714).
 //! - `xsetbv_user` is not here: only vmm(4), not ported, calls it. `savectx` neither: its callers
-//!   stop a CPU, and are the other processors' (N10.4.15) and hibernation's.
+//!   stop a CPU and begin it again, for a suspend or for hibernation: neither is ported.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -313,7 +313,7 @@ pub fn mxcsr_mask() -> u32 {
 fn enable_xsave() -> u64 {
     const MASK: u64 = XFEATURE_X87 | XFEATURE_SSE;
     // SAFETY: the instructions are ring 0's, where the kernel runs, on a processor that has XSAVE,
-    // which `cpu_init_xstate` has just asked it. The bit of `%cr4` lets the instructions of XSAVE be
+    // which both callers have just asked it. The bit of `%cr4` lets the instructions of XSAVE be
     // used and shows in `cpuid`; every other bit is written as it was read. `%xcr0` gets the two
     // components that every one of these processors has, the first of them obligatory, so the
     // write is not refused; what the kernel or a program did with the registers they name is as it
@@ -348,8 +348,8 @@ fn check_area(len: u32) {
 /// `cpu_init(ci)`'s part of this, on the boot CPU, before a thread is made: which instruction saves
 /// the state, how much it writes, and [the clean state](self), which every new thread begins with.
 ///
-/// Once: what it chooses and the clean state are every CPU's, and a second CPU's part of `cpu_init`
-/// (N10.4.15) is to turn XSAVE on and then [`fpureset`], not this.
+/// Once: what it chooses and the clean state are every CPU's, and another CPU's part of `cpu_init` is
+/// [`cpu_init_xstate_ap`].
 pub fn cpu_init_xstate(errata: Errata) {
     static DONE: AtomicBool = AtomicBool::new(false);
     if DONE.swap(true, Ordering::Relaxed) {
@@ -404,6 +404,26 @@ pub fn cpu_init_xstate(errata: Errata) {
         hal_fpusave(clean);
         XSAVE_WITH.store(with as u32, Ordering::Relaxed);
     });
+}
+
+/// `cpu_init(ci)`'s part of this, on every other CPU, before a thread runs there: the instructions that
+/// the boot CPU chose turned on, and the clean state in the registers. A panic for a processor that
+/// has not the same states, since a thread moves from one to the other with what it saved.
+pub fn cpu_init_xstate_ap() {
+    if XSAVE_MASK.load(Ordering::Relaxed) != 0 {
+        if cpuid(0, 0).eax < 0xd || cpuid(1, 0).ecx & CPUIDECX_XSAVE == 0 {
+            hal_panic(format_args!("cpu_init: no XSAVE here, and cpu0 has it"));
+        }
+        enable_xsave();
+        let len = cpuid(0xd, 0).ebx as usize;
+        let cpu0 = FPU_SAVE_LEN.load(Ordering::Relaxed);
+        if len != cpu0 {
+            hal_panic(format_args!(
+                "cpu_init: {len} bytes of extended state here, {cpu0} on cpu0"
+            ));
+        }
+    }
+    fpureset();
 }
 
 /// Whether every load resets the x87 pointers first.

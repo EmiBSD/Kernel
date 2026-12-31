@@ -94,12 +94,14 @@ pub(super) const FPU_THREADS: usize = 2;
 const MPSTRESS_FIRST: usize = PINGPONG_THREADS + FPU_THREADS;
 
 /// The start of a kernel thread of the self-tests (`Start::Selftest(n)`): ping (0), pong (1), the
-/// two of the floating point registers, then the stress's.
+/// two of the floating point registers, the stress's, then those that read what is taken away.
 pub(crate) fn thread(n: usize) -> ! {
     match n {
         0..PINGPONG_THREADS => pingpong_thread(n),
         #[cfg(all(target_os = "none", target_arch = "x86_64"))]
         PINGPONG_THREADS..MPSTRESS_FIRST => super::fpu::thread(n - PINGPONG_THREADS),
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        TLB_FIRST.. => super::ipi::thread(n - TLB_FIRST),
         _ => mpstress_thread(n.saturating_sub(MPSTRESS_FIRST)),
     }
 }
@@ -108,6 +110,16 @@ pub(crate) fn thread(n: usize) -> ! {
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub(super) const fn fpu_start(me: usize) -> Start {
     Start::Selftest(PINGPONG_THREADS + me)
+}
+
+/// The first index of the threads of `selftest=tlb`.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+const TLB_FIRST: usize = MPSTRESS_FIRST + MPSTRESS_MAXCPUS;
+
+/// The start of thread `me` of `selftest=tlb`.
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub(super) const fn tlb_start(me: usize) -> Start {
+    Start::Selftest(TLB_FIRST + me)
 }
 
 /// `curcpu()->ci_cpuid`.

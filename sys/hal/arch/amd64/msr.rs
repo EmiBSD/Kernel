@@ -194,9 +194,10 @@
 //!   were (OPENBSD_BUGS 1546).
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::copy::rdmsr_safe;
-use super::cpufunc::cpuid;
+use super::cpufunc::{cpuid, serialize_stores};
 use super::include::psl::{PSL_AC, PSL_C, PSL_D, PSL_I, PSL_NT, PSL_T};
 use super::include::segments::{GCODE_SEL, GUDATA_SEL, SEL_KPL, SEL_UPL, gsel};
 #[allow(clippy::wildcard_imports, reason = "a header of constants")]
@@ -207,6 +208,7 @@ use super::vector::syscall_entry;
 use crate::assert::hal_panic;
 use crate::cpu::CpuCore;
 use crate::cpu::intr::x2apic_may_write;
+use crate::cpu::ipi::{Command, Dest, words};
 
 /// The registers this file reads.
 #[derive(Clone, Copy)]
@@ -236,10 +238,16 @@ pub(super) enum Msr {
     TemperatureTargetMobile = MSR_TEMPERATURE_TARGET_UNDOCUMENTED,
     CentTemperature = MSR_CENT_TMTEMPERATURE,
     IntPenMsg = MSR_INT_PEN_MSG,
+    Pat = MSR_CR_PAT,
 }
 
 /// `MSR_X2APIC_BASE`: the first of the 64 registers that a local APIC answers by when it is an x2APIC.
 const MSR_X2APIC_BASE: u32 = 0x800;
+/// `MSR_X2APIC_ICR`: the command register, both halves in one.
+const MSR_X2APIC_ICR: u32 = MSR_X2APIC_BASE + 0x30;
+
+/// `MSR_X2APIC_EOI`, for the assembly.
+pub(super) const MSR_X2APIC_EOI: u32 = MSR_X2APIC_BASE + 0x0b;
 
 /// One of those 64.
 #[derive(Clone, Copy)]
@@ -265,6 +273,9 @@ impl X2apicReg {
         MSR_X2APIC_BASE + u32::from(self.0 & 0x3f)
     }
 }
+
+/// What [`keep_pat`] found.
+static STARTERS_PAT: AtomicU64 = AtomicU64::new(0);
 
 /// `rdmsr(msr)`.
 pub(super) fn rdmsr(msr: Msr) -> u64 {
@@ -360,6 +371,10 @@ enum Put {
     X2apicOn(u64),
     /// One of them, made by [`X2apicReg::to_write`], and its value.
     X2apic(X2apicReg, u32),
+    /// Its command register, the one of them that is 64 bits: one of the commands that there are.
+    X2apicCommand(Dest, Command),
+    /// The page attribute table of the processor that started this one ([`keep_pat`]).
+    StartersPat,
 }
 
 impl Put {
@@ -409,6 +424,11 @@ impl Put {
             Self::C1eOff(had) => (MSR_INT_PEN_MSG, had & !(IPM_C1E_CMP_HLT | IPM_SMI_CMP_HLT)),
             Self::X2apicOn(had) => (MSR_APICBASE, had | APICBASE_ENABLE_X2APIC),
             Self::X2apic(reg, v) => (reg.msr(), v.into()),
+            Self::X2apicCommand(dest, command) => {
+                let (target, low) = words(dest, command);
+                (MSR_X2APIC_ICR, u64::from(target) << 32 | u64::from(low))
+            }
+            Self::StartersPat => (MSR_CR_PAT, STARTERS_PAT.load(Ordering::Acquire)),
         }
     }
 }
@@ -430,8 +450,12 @@ fn wrmsr(put: &Put) {
     // is ever made of. The local APIC's are what its page's are, which any code of the kernel may
     // write (`hal::dev::mmio`): they say which interrupts come and when, each by a vector whose
     // entry is the kernel's from the start (`gdt.rs`'s table). The one that acts on another
-    // processor, the command register, is not written: `X2apicReg::to_write` makes every register
-    // of a `Put::X2apic`, and stops at that one. Memory accesses stay on their side: no `nomem`.
+    // processor, the command register, is never a `Put::X2apic`: `X2apicReg::to_write` makes every
+    // register of one, and stops at it. A `Put::X2apicCommand` tells it one of `Command`'s, which
+    // `hal` alone makes: an interrupt by one of the vectors that the other's table has, or the stop
+    // and the start of a processor that `mptramp.rs` gave its page, its stack and its core.
+    // `StartersPat` is what another processor's register had, so its eight types are ones that there
+    // are, and it makes the page tables that both use mean the same on both. Memory accesses stay on their side: no `nomem`.
     unsafe {
         asm!(
             "wrmsr",
@@ -467,6 +491,20 @@ pub fn cpu_init_msrs() {
         Put::NoKernelGsBase,
     ] {
         wrmsr(&put);
+    }
+}
+
+/// The starting processor's part of [`take_pat`]: what its own register has.
+pub(super) fn keep_pat() {
+    STARTERS_PAT.store(rdmsr(Msr::Pat), Ordering::Release);
+}
+
+/// `patinit(ci)` of a processor that another one started: the page attribute table that the starter
+/// has, so that the kernel's page tables name the same types on both. After [`keep_pat`], there. What is
+/// cached here is of the pages of `mptramp.rs` and of the kernel's image, which keep their type.
+pub(super) fn take_pat() {
+    if rdmsr(Msr::Pat) != STARTERS_PAT.load(Ordering::Acquire) {
+        wrmsr(&Put::StartersPat);
     }
 }
 
@@ -515,11 +553,18 @@ impl X2apic {
         rdmsr_x2apic(X2apicReg::at(off))
     }
 
-    /// Writes it. The command register, 0x300, is a panic until N10.4.15.
+    /// Writes it. The command register, 0x300, is a panic: `hal::cpu::ipi` writes it.
     #[inline]
     pub fn write(&self, off: usize, v: u32) {
         wrmsr(&Put::X2apic(X2apicReg::to_write(off), v));
     }
+}
+
+/// `x2apic_ipi`: `command` to `dest`, on a machine whose local APICs are x2APICs. The other processor
+/// finds every store that came before.
+pub(crate) fn x2apic_command(dest: Dest, command: Command) {
+    serialize_stores();
+    wrmsr(&Put::X2apicCommand(dest, command));
 }
 
 /// A core that halts keeps its local APIC's timer (`lapic_set_lvt`): AMD's families 0fh and 10h.

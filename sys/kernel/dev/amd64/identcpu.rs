@@ -231,6 +231,10 @@
 //!   the CPU's record keeps and nobody changes: a test has any processor it likes.
 //! - `cpuid_level`, `cpu_vendor`, `cpu_id`, `cpu_feature`, `cpu_ebxfeature` and `cpu_ecxfeature`,
 //!   which the C's `locore0.S` stores one by one, are [`BootCpu`], read once.
+//! - What an application processor prints is where it differs from the one before it, which the C
+//!   finds in seven statics and a pointer to that one's record; here it is one value, [`Said`],
+//!   which each processor is given and leaves its own in. With it goes what all of them have
+//!   (`cpu_feature`, `cpu_ecxfeature`).
 //! - The frequency's count is [`Processor::cycles`]: a tenth of a second by the counter asked for.
 //!   `cpu_freq_ctr`'s own conditions are [`counts_cycles`]'s.
 //! - What `cpu.c` does to a processor by who it is, its registers' fixes and `mwait`'s sizes, is
@@ -238,13 +242,12 @@
 //!   compiles. So is what the kernel does against its guesses ([`protections`]).
 //!
 //! ## Deviations
-//! - The boot processor's half. What an application processor prints, its differences from the one
-//!   before it, and what it takes off the features they share, are N10.4.15's.
 //! - What the C starts from here is not a processor's identity and is its caller's, `cpu.rs`: the
 //!   time stamp counter as a clock, the sensors, the patched instructions, the speed's control and
 //!   vmm(4); the ones that are still to come are said there.
 //! - The line `MELTDOWN` says that the kernel keeps its page tables apart from the program's
-//!   (N10.7.3), so it is not printed until it does.
+//!   (N10.7.3), so it is not printed until it does; nor is `-MELTDOWN`, another processor's that
+//!   would not need it.
 //! - Whether the kernel is a guest with encrypted memory (SEV) is not asked: the start does not run
 //!   as one (`hal`'s `start.rs`), and the line that says so is not here.
 //! - A processor's topology with fewer logical processors than cores has no bits for its threads
@@ -252,7 +255,7 @@
 
 use core::fmt::{self, Write};
 
-use super::cacheinfo::x86_print_cacheinfo;
+use super::cacheinfo::{Caches, x86_print_cacheinfo};
 #[allow(clippy::wildcard_imports, reason = "a header of constants")]
 use super::specialreg::*;
 use super::tsc::{Pace, TscCpu};
@@ -321,7 +324,7 @@ impl Vendor {
     }
 }
 
-/// What the boot processor says of itself first, before there is a console to say it on.
+/// What a processor says of itself first; the boot's, before there is a console to say it on.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BootCpu {
     /// `cpuid_level`: the last leaf it answers.
@@ -518,32 +521,119 @@ fn counts_cycles(const_tsc: bool, eax: u32, edx: u32) -> bool {
     const_tsc && eax & CPUIDEAX_VERID > 1 && cpuidedx_num_fc(edx) > 1
 }
 
-/// A register of a leaf, its value and its bits' names.
-type Flags = (&'static str, u32, &'static [u8]);
+/// What the processors before this one said: `identifycpu`'s own statics, `prevci`'s record and what
+/// they all have. The boot's is told it with `None`, prints all it has and leaves the first.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Said {
+    /// `cpu_feature`: what every processor so far has of leaf 1's `%edx`, and `CPUID_NXE`.
+    pub cpu_feature: u32,
+    /// `cpu_ecxfeature`: the same of its `%ecx`.
+    pub cpu_ecxfeature: u32,
+    /// The flags' words of the last one.
+    words: Words,
+    /// `prevcpu_perf_eax` and `prevcpu_perf_edx`.
+    perf: (u32, u32),
+    /// `prevcpu_arch_capa`.
+    arch_capabilities: u32,
+    /// `prev_cache`.
+    caches: Caches,
+}
 
-/// `pcpu0id3`: what one leaf says, a register each, those that are not zero.
-fn pcpuid(w: &mut dyn Write, name: &str, leaf: &str, registers: &[Flags]) -> fmt::Result {
-    if registers.iter().all(|r| r.1 == 0) {
-        return Ok(());
-    }
-    write!(w, "\n{name}: cpuid {leaf}")?;
-    for &(register, value, bits) in registers {
-        if value != 0 {
-            write!(w, " {register}={}", Bitmask(value.into(), bits))?;
+/// The words of flags that a processor's lines are made of, by the leaf they come from.
+#[derive(Clone, Copy, Debug, Default)]
+struct Words {
+    /// `%edx` and `%ecx` of leaf 1.
+    one: [u32; 2],
+    /// `%eax` and `%ecx` of leaf 6.
+    six: [u32; 2],
+    /// `%ebx`, `%ecx` and `%edx` of leaf 7.
+    seven: [u32; 3],
+    /// `%edx` of leaf 7's second.
+    seven_two: [u32; 1],
+    /// `%eax` of leaf 0xd's first.
+    xsave: [u32; 1],
+    /// `%edx` and `%ecx` of leaf 0x80000001.
+    far_one: [u32; 2],
+    /// `%edx` of leaf 0x80000007.
+    apmi: [u32; 1],
+    /// `%ebx` of leaf 0x80000008.
+    spec: [u32; 1],
+    /// `%eax`, `%ecx` and `%edx` of leaf 0x8000001f.
+    sev: [u32; 3],
+}
+
+/// A register of a leaf, and its bits' names.
+type LeafRegister = (&'static str, &'static [u8]);
+
+/// `%b` of what `value` has not of `before`, after a `-`, and of what it has more, after a `+`
+/// (`pbitdiff`).
+fn pbitdiff(w: &mut dyn Write, value: u32, before: u32, bits: &'static [u8]) -> fmt::Result {
+    for (sign, some) in [("-", before & !value), ("+", value & !before)] {
+        if some != 0 {
+            write!(w, "{sign}{}", Bitmask(some.into(), bits))?;
         }
     }
     Ok(())
 }
 
-/// `print_perf_cpuid`: the performance counters, as leaf 0xa has them.
-fn print_perf_cpuid(w: &mut dyn Write, name: &str, eax: u32, edx: u32) -> fmt::Result {
+/// `pcpuid`, `pcpuid2` and `pcpuid3`: what one leaf says, a register each. Of the first processor,
+/// those that are not zero; of another, those that are not as `before`, the last one's, by their
+/// difference.
+fn pcpuid<const N: usize>(
+    w: &mut dyn Write,
+    name: &str,
+    leaf: &str,
+    registers: [LeafRegister; N],
+    now: [u32; N],
+    before: Option<[u32; N]>,
+) -> fmt::Result {
+    let base = before.unwrap_or([0; N]);
+    if now == base {
+        return Ok(());
+    }
+    write!(w, "\n{name}: cpuid {leaf}")?;
+    for ((register, bits), (value, base)) in registers.into_iter().zip(now.into_iter().zip(base)) {
+        if value == base {
+            continue;
+        }
+        write!(w, " {register}=")?;
+        if before.is_some() {
+            pbitdiff(w, value, base, bits)?;
+        } else {
+            write!(w, "{}", Bitmask(value.into(), bits))?;
+        }
+    }
+    Ok(())
+}
+
+/// `print_perf_cpuid`: the performance counters, as leaf 0xa has them in `%eax` and `%edx`; of
+/// another processor than the first, only when they are not those of the last that printed them,
+/// `last`.
+fn print_perf_cpuid(
+    w: &mut dyn Write,
+    name: &str,
+    (eax, edx): (u32, u32),
+    first: bool,
+    last: &mut (u32, u32),
+) -> fmt::Result {
     let version = eax & CPUIDEAX_VERID;
+    let same = |new: u32, old: u32, bits: u32| (new ^ old) & bits == 0;
+    if first {
+        if version == 0 {
+            return Ok(());
+        }
+    } else if same(eax, last.0, 0x00ff_ffff) && same(edx, last.1, 0x1fff) {
+        // no difference on the bits we care about
+        return Ok(());
+    }
+    *last = (eax, edx);
+    write!(w, "\n{name}: cpuid a vers={version}")?;
     if version == 0 {
         return Ok(());
     }
     write!(
         w,
-        "\n{name}: cpuid a vers={version}, gp={}, gpwidth={}",
+        ", gp={}, gpwidth={}",
         cpuideax_num_gc(eax),
         cpuideax_bit_gc(eax)
     )?;
@@ -567,16 +657,29 @@ fn leaf(cpu: &dyn Processor, last: u32, code: u32, leaf: u32) -> CpuidWords {
     }
 }
 
-/// `identifycpu(ci)` of the boot processor, whose first answers are `boot`, printed on `w` as
-/// `name`, which is processor `unit`. `None`, with nothing more printed, when its firmware keeps
-/// `cpuid` from saying how big the extended states are: the C's panic, its caller's.
+/// `identifycpu(ci)` of the processor it runs on, whose first answers are `boot`, printed on `w` as
+/// `name`, which is processor `unit`; `said` is what the ones before it said, `None` for the boot's,
+/// and what they and this one did after it. `None`, with nothing more printed, when its firmware
+/// keeps `cpuid` from saying how big the extended states are: the C's panic, its caller's.
 pub fn identifycpu(
     w: &mut dyn Write,
     name: &str,
     unit: u32,
     cpu: &dyn Processor,
     boot: &BootCpu,
+    said: &mut Option<Said>,
 ) -> Result<Option<Identity>, fmt::Error> {
+    let first = said.is_none();
+    // Let them be the common bits
+    let mut now = said.unwrap_or(Said {
+        cpu_feature: boot.edx,
+        cpu_ecxfeature: boot.ecx,
+        ..Said::default()
+    });
+    now.cpu_feature &= boot.edx;
+    now.cpu_ecxfeature &= boot.ecx;
+    let guest = now.cpu_ecxfeature & CPUIDECX_HV != 0;
+
     let vendor = boot.vendor;
     let pnfeatset = cpu.cpuid(0x8000_0000, 0).eax;
     let extended = cpu.cpuid(0x8000_0001, 0);
@@ -599,21 +702,24 @@ pub fn identifycpu(
             Vendor::Unknown => false,
         };
 
-    cpu.tsc_identify(&TscCpu {
-        vendor,
-        family,
-        model,
-        level: boot.level,
-        rdtscp: extended.edx & CPUID_RDTSCP != 0,
-        pace: if const_tsc && itsc {
-            Pace::Steady
-        } else if tsc {
-            Pace::Varies
-        } else {
-            Pace::None
-        },
-        guest: boot.is_guest(),
-    });
+    // There is one clock, and the boot processor's is taken for it.
+    if first {
+        cpu.tsc_identify(&TscCpu {
+            vendor,
+            family,
+            model,
+            level: boot.level,
+            rdtscp: extended.edx & CPUID_RDTSCP != 0,
+            pace: if const_tsc && itsc {
+                Pace::Steady
+            } else if tsc {
+                Pace::Varies
+            } else {
+                Pace::None
+            },
+            guest,
+        });
+    }
 
     let perf = leaf(cpu, boot.level, 0xa, 0);
     let unhalted = counts_cycles(const_tsc, perf.eax, perf.edx)
@@ -671,58 +777,113 @@ pub fn identifycpu(
         ", {family:02x}-{model:02x}-{:02x}",
         boot.signature & 0x0f
     )?;
-    if !boot.is_guest() && matches!(vendor, Vendor::Amd | Vendor::Intel) {
+    if !guest && matches!(vendor, Vendor::Amd | Vendor::Intel) {
         let level = cpu.patch_level(vendor);
         if level != 0 {
             write!(w, ", patch {level:08x}")?;
         }
     }
 
-    // xsave subfeatures
-    let xsave_eax = leaf(cpu, boot.level, 0xd, 1).eax;
-    let one: [Flags; 2] = [
-        ("edx", feature_flags, CPUID_EDX_BITS),
-        ("ecx", boot.ecx, CPUID_ECX_BITS),
-    ];
-    let six: [Flags; 2] = [
-        ("eax", id.tpmflags, TPM_EAX_BITS),
-        ("ecx", id.tpm_ecxflags, TPM_ECX_BITS),
-    ];
-    let seven: [Flags; 3] = [
-        ("ebx", id.sefflags_ebx, SEFF0_EBX_BITS),
-        ("ecx", id.sefflags_ecx, SEFF0_ECX_BITS),
-        ("edx", id.sefflags_edx, SEFF0_EDX_BITS),
-    ];
-    let far_one: [Flags; 2] = [
-        ("edx", extended.edx, CPUIDE_EDX_BITS),
-        ("ecx", extended.ecx, CPUIDE_ECX_BITS),
-    ];
-    pcpuid(w, name, "1", &one)?;
-    pcpuid(w, name, "6", &six)?;
-    pcpuid(w, name, "7.0", &seven)?;
-    pcpuid(w, name, "7.2", &[("edx", seff2_edx, SEFF2_EDX_BITS)])?;
-    print_perf_cpuid(w, name, perf.eax, perf.edx)?;
-    pcpuid(w, name, "d.1", &[("eax", xsave_eax, XSAVE_BITS)])?;
-    pcpuid(w, name, "80000001", &far_one)?;
+    now.words = Words {
+        one: [feature_flags, boot.ecx],
+        six: [id.tpmflags, id.tpm_ecxflags],
+        seven: [id.sefflags_ebx, id.sefflags_ecx, id.sefflags_edx],
+        seven_two: [seff2_edx],
+        // xsave subfeatures
+        xsave: [leaf(cpu, boot.level, 0xd, 1).eax],
+        far_one: [extended.edx, extended.ecx],
+        apmi: [apmi_edx],
+        ..Words::default()
+    };
+    let before = said.map(|s| s.words);
+    pcpuid(
+        w,
+        name,
+        "1",
+        [("edx", CPUID_EDX_BITS), ("ecx", CPUID_ECX_BITS)],
+        now.words.one,
+        before.map(|b| b.one),
+    )?;
+    pcpuid(
+        w,
+        name,
+        "6",
+        [("eax", TPM_EAX_BITS), ("ecx", TPM_ECX_BITS)],
+        now.words.six,
+        before.map(|b| b.six),
+    )?;
+    pcpuid(
+        w,
+        name,
+        "7.0",
+        [
+            ("ebx", SEFF0_EBX_BITS),
+            ("ecx", SEFF0_ECX_BITS),
+            ("edx", SEFF0_EDX_BITS),
+        ],
+        now.words.seven,
+        before.map(|b| b.seven),
+    )?;
+    pcpuid(
+        w,
+        name,
+        "7.2",
+        [("edx", SEFF2_EDX_BITS)],
+        now.words.seven_two,
+        before.map(|b| b.seven_two),
+    )?;
+    print_perf_cpuid(w, name, (perf.eax, perf.edx), first, &mut now.perf)?;
+    pcpuid(
+        w,
+        name,
+        "d.1",
+        [("eax", XSAVE_BITS)],
+        now.words.xsave,
+        before.map(|b| b.xsave),
+    )?;
+    pcpuid(
+        w,
+        name,
+        "80000001",
+        [("edx", CPUIDE_EDX_BITS), ("ecx", CPUIDE_ECX_BITS)],
+        now.words.far_one,
+        before.map(|b| b.far_one),
+    )?;
     pcpuid(
         w,
         name,
         "80000007",
-        &[("edx", apmi_edx, CPUID_APMI_EDX_BITS)],
+        [("edx", CPUID_APMI_EDX_BITS)],
+        now.words.apmi,
+        before.map(|b| b.apmi),
     )?;
 
     // speculation control features
     if vendor == Vendor::Amd {
-        let spec_ebx = leaf(cpu, pnfeatset, 0x8000_0008, 0).ebx;
-        id.amdspec_ebx = spec_ebx;
-        let spec: Flags = ("ebx", spec_ebx, CPUID_AMDSPEC_EBX_BITS);
-        pcpuid(w, name, "80000008", &[spec])?;
+        id.amdspec_ebx = leaf(cpu, pnfeatset, 0x8000_0008, 0).ebx;
+        now.words.spec = [id.amdspec_ebx];
+        if pnfeatset >= 0x8000_0008 {
+            pcpuid(
+                w,
+                name,
+                "80000008",
+                [("ebx", CPUID_AMDSPEC_EBX_BITS)],
+                now.words.spec,
+                before.map(|b| b.spec),
+            )?;
+        }
     } else if vendor == Vendor::Intel && id.sefflags_edx & SEFF0EDX_ARCH_CAP != 0 {
         let msr = cpu.arch_capabilities();
-        if msr != 0 {
-            let bits = Bitmask(msr.into(), ARCH_CAP_MSR_BITS);
-            write!(w, "\n{name}: msr {MSR_ARCH_CAPABILITIES:x}={bits}")?;
+        let last = now.arch_capabilities;
+        if msr != last {
+            write!(w, "\n{name}: msr {MSR_ARCH_CAPABILITIES:x}=")?;
+            if first {
+                write!(w, "{}", Bitmask(msr.into(), ARCH_CAP_MSR_BITS))?;
+            } else {
+                pbitdiff(w, msr, last, ARCH_CAP_MSR_BITS)?;
+            }
         }
+        now.arch_capabilities = msr;
         id.meltdown = msr & ARCH_CAP_RDCL_NO == 0;
         id.arch_capabilities = msr;
     }
@@ -730,20 +891,28 @@ pub fn identifycpu(
     // AMD secure memory encryption and encrypted virtualization features
     if vendor == Vendor::Amd && pnfeatset >= CPUID_AMD_SEV_CAP {
         let sev = cpu.cpuid(CPUID_AMD_SEV_CAP, 0);
-        let sev: [Flags; 3] = [
-            ("eax", sev.eax, CPUID_AMDSEV_EAX_BITS),
-            ("ecx", sev.ecx, NO_BITS),
-            ("edx", sev.edx, NO_BITS),
-        ];
-        pcpuid(w, name, "8000001F", &sev)?;
+        now.words.sev = [sev.eax, sev.ecx, sev.edx];
+        pcpuid(
+            w,
+            name,
+            "8000001F",
+            [
+                ("eax", CPUID_AMDSEV_EAX_BITS),
+                ("ecx", NO_BITS),
+                ("edx", NO_BITS),
+            ],
+            now.words.sev,
+            before.map(|b| b.sev),
+        )?;
     }
 
     w.write_str("\n")?;
-    if boot.ecx & CPUIDECX_XSAVE != 0 && boot.level < 0xd {
+    if now.cpu_ecxfeature & CPUIDECX_XSAVE != 0 && boot.level < 0xd {
         return Ok(None);
     }
-    x86_print_cacheinfo(w, name, cpu, &id)?;
+    x86_print_cacheinfo(w, name, cpu, &id, first, &mut now.caches)?;
     id.place = cpu_topology(w, unit, cpu, &id)?;
+    *said = Some(now);
     Ok(Some(id))
 }
 
@@ -1036,8 +1205,20 @@ pub(crate) mod tests {
             self.counted.borrow_mut().clear();
             let mut s = String::new();
             let boot = BootCpu::read(self);
-            let id = identifycpu(&mut s, "cpu0", 0, self, &boot).unwrap();
+            let id = identifycpu(&mut s, "cpu0", 0, self, &boot, &mut None).unwrap();
             (s, id)
+        }
+
+        /// What it prints as `cpu<unit>`, after the ones that `said` is of.
+        fn after(&self, unit: u32, said: &mut Option<Said>) -> String {
+            self.clock.set(None);
+            let mut s = String::new();
+            let name = std::format!("cpu{unit}");
+            let boot = BootCpu::read(self);
+            let id = identifycpu(&mut s, &name, unit, self, &boot, said).unwrap();
+            assert!(id.is_some());
+            assert!(unit == 0 || self.clock.get().is_none(), "the boot's alone");
+            s
         }
     }
 
@@ -1104,6 +1285,75 @@ pub(crate) mod tests {
         assert_eq!((id.family, id.model, id.vendor), (0xf, 0x6b, Vendor::Amd));
         assert_eq!((id.cflushsz, id.mhz()), (64, 1000));
         assert!(!id.const_tsc && !id.invar_tsc && !id.meltdown);
+    }
+
+    /// The other processors of that machine, word for word: what differs, which is their place.
+    #[test]
+    fn the_emulators_other_processors() {
+        let mut said = None;
+        let _ = qemu64().after(0, &mut said);
+        for unit in 1..4 {
+            let mut cpu = qemu64();
+            cpu.tsc = 100_037_600;
+            cpu.leaf(
+                1,
+                0,
+                [0x60fb1, unit << 24 | 0x0800, 0x8000_2001, 0x178b_fbfd],
+            );
+            cpu.leaf(0x8000_0008, 0, [0x3028, 0, 0x2003, 0]);
+            assert_eq!(
+                cpu.after(unit, &mut said),
+                std::format!(
+                    "cpu{unit}: QEMU Virtual CPU version 2.5+, 1000.38 MHz, 0f-6b-01\n\
+                     cpu{unit}: smt 0, core {unit}, package 0, type P\n"
+                )
+            );
+        }
+        let said = said.unwrap();
+        assert_eq!(said.cpu_feature, 0x178b_fbfd | CPUID_NXE);
+        assert_eq!(said.cpu_ecxfeature, 0x8000_2001);
+    }
+
+    /// One that is not as the last: what it lacks after a `-`, what it has more after a `+`, and the
+    /// words that are the same not at all; and the next is held against it, not against the first.
+    #[test]
+    fn a_processor_that_is_not_as_the_last() {
+        let mut said = None;
+        let _ = core().after(0, &mut said);
+        let mut cpu = core();
+        cpu.arch_capabilities = 0x9;
+        cpu.leaf(1, 0, [0x906ed, 0x0f10_0800, 0x0000_2000, 0x0000_0030]);
+        cpu.leaf(6, 0, [0x4, 0, 0, 0]);
+        cpu.leaf(7, 0, [0, 0x0010_0000, 0x10, 0x2000_0400]);
+        cpu.leaf(0xa, 0, [0x0030_0402, 0, 0, 0x603]);
+        cpu.leaf(4, 0, [0x1c00_4121, 0x01c0_003f, 127, 0]);
+        assert_eq!(
+            cpu.after(1, &mut said),
+            "cpu1: Intel(R) Core(TM) i9, 3400.00 MHz, 06-9e-0d, patch 000000f0\n\
+             cpu1: cpuid 1 edx=+20<MSR> ecx=-8<MWAIT>+2000<CX16>\n\
+             cpu1: cpuid 6 ecx=-1<EFFFREQ>\n\
+             cpu1: cpuid 7.0 ebx=-80<SMEP>\n\
+             cpu1: cpuid 7.2 edx=-10<BHI_CTRL>\n\
+             cpu1: cpuid a vers=2, gp=4, gpwidth=48, ff=3, ffwidth=48\n\
+             cpu1: msr 10a=+1\n\
+             cpu1: 64KB 64b/line 8-way D-cache\n\
+             cpu1: smt 1, core 7, package 0, type SP\n"
+        );
+        let common = said.unwrap();
+        assert_eq!((common.cpu_feature, common.cpu_ecxfeature), (0x10, 0));
+        // The same again says nothing of it.
+        let text = cpu.after(2, &mut said);
+        assert_eq!(text.lines().count(), 2, "{text}");
+        // And the first's again, its difference the other way round, but what they all have stays.
+        let text = core().after(3, &mut said);
+        assert!(text.contains("cpu3: cpuid 1 edx=-20<MSR> ecx=-2000<CX16>+8<MWAIT>\n"));
+        assert!(text.contains("cpu3: msr 10a=-1\n"));
+        assert_eq!(said.unwrap().cpu_ecxfeature, 0);
+        // One without the counters says so, once.
+        cpu.leaf(0xa, 0, [0; 4]);
+        let text = cpu.after(4, &mut said);
+        assert!(text.contains("cpu4: cpuid a vers=0\n"));
+        assert!(!cpu.after(5, &mut said).contains("vers="));
     }
 
     /// The brand's spaces: none before, none after, one between.

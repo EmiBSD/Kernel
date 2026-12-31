@@ -55,20 +55,15 @@
 //! ## Deviations
 //! - `ESR`, `LDR`, `DFR`, the arrays of `ISR`, `TMR` and `IRR` and the rest of the x2APIC's registers
 //!   come with their users.
+//! - The command register and its constants are `hal::cpu::ipi`'s, the only one that writes it.
 //!
 //! ## Redesign
 //! - A register is a [`Reg`] of [`LocalApic`], the APIC's page: its offset is checked when the
 //!   kernel is compiled and it is read and written a word at a time. LZ had offsets as numbers. The
 //!   x2APIC finds its register at the sixteenth of the same offset.
 
-use hal::dev::mmio::{Reg, RegBlock};
-
-/// The local APIC's registers: `local_apic`, a page.
-pub struct LocalApic;
-
-impl RegBlock for LocalApic {
-    const SIZE: usize = 0x1000;
-}
+pub use hal::cpu::ipi::LocalApic;
+use hal::dev::mmio::Reg;
 
 /// A register of them.
 type Word = Reg<LocalApic, u32>;
@@ -118,10 +113,7 @@ pub const LAPIC_SVR_FDIS: u32 = 0x0000_0200;
 /// `LAPIC_LVT_CMCI`: Corrected machine chk LVT.
 pub const LAPIC_LVT_CMCI: Word = Reg::new(0x2f0);
 
-/// `LAPIC_ICRLO`: interrupt command, low half (RW). Its place in the page, not a register: what it is
-/// told another processor does, so nothing writes it until N10.4.15's call.
-pub const LAPIC_ICRLO: usize = 0x300;
-/// `LAPIC_DLMODE_MASK`: the delivery mode of an ICR or LVT entry.
+/// `LAPIC_DLMODE_MASK`: the delivery mode of an LVT entry.
 pub const LAPIC_DLMODE_MASK: u32 = 0x0000_0700;
 /// `LAPIC_DLMODE_FIXED`.
 pub const LAPIC_DLMODE_FIXED: u32 = 0x0000_0000;
@@ -133,34 +125,8 @@ pub const LAPIC_DLMODE_SMI: u32 = 0x0000_0200;
 pub const LAPIC_DLMODE_RR: u32 = 0x0000_0300;
 /// `LAPIC_DLMODE_NMI`.
 pub const LAPIC_DLMODE_NMI: u32 = 0x0000_0400;
-/// `LAPIC_DLMODE_INIT`.
-pub const LAPIC_DLMODE_INIT: u32 = 0x0000_0500;
-/// `LAPIC_DLMODE_STARTUP`.
-pub const LAPIC_DLMODE_STARTUP: u32 = 0x0000_0600;
 /// `LAPIC_DLMODE_EXTINT`.
 pub const LAPIC_DLMODE_EXTINT: u32 = 0x0000_0700;
-/// `LAPIC_DSTMODE_LOG`.
-pub const LAPIC_DSTMODE_LOG: u32 = 0x0000_0800;
-/// `LAPIC_DLSTAT_BUSY`.
-pub const LAPIC_DLSTAT_BUSY: u32 = 0x0000_1000;
-/// `LAPIC_LVL_ASSERT`.
-pub const LAPIC_LVL_ASSERT: u32 = 0x0000_4000;
-/// `LAPIC_LVL_DEASSERT`.
-pub const LAPIC_LVL_DEASSERT: u32 = 0x0000_0000;
-/// `LAPIC_LVL_TRIG`.
-pub const LAPIC_LVL_TRIG: u32 = 0x0000_8000;
-/// `LAPIC_DEST_MASK`.
-pub const LAPIC_DEST_MASK: u32 = 0x000c_0000;
-/// `LAPIC_DEST_SELF`.
-pub const LAPIC_DEST_SELF: u32 = 0x0004_0000;
-/// `LAPIC_DEST_ALLINCL`.
-pub const LAPIC_DEST_ALLINCL: u32 = 0x0008_0000;
-/// `LAPIC_DEST_ALLEXCL`.
-pub const LAPIC_DEST_ALLEXCL: u32 = 0x000c_0000;
-
-/// `LAPIC_ICRHI`: interrupt command, high half (RW): the destination. As [`LAPIC_ICRLO`].
-pub const LAPIC_ICRHI: usize = 0x310;
-
 /// `LAPIC_LVTT`: Loc.vec.(timer) RW.
 pub const LAPIC_LVTT: Word = Reg::new(0x320);
 /// `LAPIC_LVTT_VEC_MASK`.
@@ -262,14 +228,6 @@ mod tests {
             ("LAPIC_DCR_TIMER", LAPIC_DCR_TIMER.offset() as i64),
             ("LAPIC_BASE", LAPIC_BASE as i64),
             ("MSR_X2APIC_BASE", i64::from(MSR_X2APIC_BASE)),
-            ("LAPIC_ICRLO", LAPIC_ICRLO as i64),
-            ("LAPIC_ICRHI", LAPIC_ICRHI as i64),
-            ("LAPIC_DLSTAT_BUSY", i64::from(LAPIC_DLSTAT_BUSY)),
-            ("LAPIC_DEST_MASK", i64::from(LAPIC_DEST_MASK)),
-            ("LAPIC_DEST_ALLEXCL", i64::from(LAPIC_DEST_ALLEXCL)),
-            ("LAPIC_DLMODE_INIT", i64::from(LAPIC_DLMODE_INIT)),
-            ("LAPIC_LVL_ASSERT", i64::from(LAPIC_LVL_ASSERT)),
-            ("LAPIC_LVL_TRIG", i64::from(LAPIC_LVL_TRIG)),
         ];
         let defs = crate::reftest::defines("sys/arch/amd64/include/i82489reg.h");
         for (name, value) in want {

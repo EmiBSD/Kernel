@@ -281,6 +281,9 @@ pub(crate) fn cpu_wfi() {
     core::hint::spin_loop();
 }
 
+/// Nothing on the host, where no thread's translations are the tests' to drop.
+pub(crate) fn forget_tlb() {}
+
 /// `hal::cpu::barrier` of the host double: a fence.
 pub(crate) fn barrier() {
     super::start::dsb_sy(false);

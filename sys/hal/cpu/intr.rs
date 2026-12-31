@@ -292,13 +292,14 @@ const fn si_to_irqbit(si: usize) -> u64 {
 /// `panic(9)` when the register that amd64's local APIC has `off` bytes from the start of its page is
 /// its command register, `LAPIC_ICRLO`: by it a processor makes another take an interrupt, forget what
 /// it does or start at an address, so it is no register that anybody writes with any number.
-/// N10.4.15 brings a call of its own. An x2APIC has 64 registers, whatever `off` is.
+/// `hal::cpu::ipi` writes it, with the commands that there are. An x2APIC has 64 registers, whatever
+/// `off` is.
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 #[inline]
 pub(crate) fn x2apic_may_write(off: usize) {
     if off >> 4 & 0x3f == 0x30 {
         crate::assert::hal_panic(format_args!(
-            "amd64 gap N10.4.15: the local APIC's command register"
+            "x2apic: the command register is hal::cpu::ipi's"
         ));
     }
 }

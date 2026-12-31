@@ -191,6 +191,13 @@ const DBF_EXCEPTION: u64 = 4;
 /// Whether a CPU has its running thread's frame borrowed ([`UserFrame::with`]).
 static USER_FRAME_BORROWED: [AtomicBool; MAXCPUS] = [const { AtomicBool::new(false) }; MAXCPUS];
 
+/// A processor writes the line of its NMI ([`say_nmi`]).
+static NMI_LINE: AtomicBool = AtomicBool::new(false);
+/// How often another looks whether it may, before it writes its own anyway. A look is a load and a
+/// `pause`, some tens of cycles or 140: from 10 milliseconds to 200 on a processor of 3 GHz, where a line
+/// at 115,200 bits a second is 2.4.
+const NMI_LINE_TURNS: u32 = 1 << 22;
+
 /// What a [`UserFrame`] is lent as: the frame of a trap or of an interrupt, the same words under two
 /// headers.
 trait FrameView {}
@@ -483,6 +490,26 @@ fn x86_nmi() {
     );
 }
 
+/// The line that an NMI gets, among those of the other processors' NMIs one at a time: a button gives one
+/// to all of them at once. What is written ([`Printf::fault`](crate::prf::Printf::fault)) takes no lock,
+/// whose holder may be what the NMI interrupted, and an NMI does not come in on top of another, so the
+/// processor that writes gets to the end of its line. The wait is bounded all the same: a line among
+/// another's letters is better than none. The turns are these lines' own: the first processor in the
+/// debugger writes its prompt while the others may still say theirs.
+fn say_nmi() {
+    let mine = (0..NMI_LINE_TURNS).any(|_| {
+        let free = !NMI_LINE.load(Ordering::Relaxed) && !NMI_LINE.swap(true, Ordering::Acquire);
+        if !free {
+            core::hint::spin_loop();
+        }
+        free
+    });
+    crate::prf::fault(format_args!("NMI ... going to debugger"));
+    if mine {
+        NMI_LINE.store(false, Ordering::Release);
+    }
+}
+
 /// `kerntrap`'s body: handler for exceptions, faults, and traps from supervisor mode, and for what
 /// came by a special stack from a program.
 fn trap(frame: &mut Trapframe, cr2: u64) {
@@ -499,7 +526,7 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
         },
         T_NMI => {
             // NMI can be hooked up to a pushbutton for debugging
-            crate::prf::fault(format_args!("NMI ... going to debugger"));
+            say_nmi();
             if !debugger(kind, frame) {
                 x86_nmi();
             }
@@ -529,7 +556,7 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
         refused.say(cr2);
     }
     if curcpu().panic_depth() < DEPTH_MAX
-        && unarmed(|| crate::cpu::trap::debugger_fault(kind, frame)) == Some(true)
+        && in_debugger(|| crate::cpu::trap::debugger_fault(kind, frame))
     {
         return;
     }
@@ -541,8 +568,20 @@ fn trap(frame: &mut Trapframe, cr2: u64) {
 }
 
 /// `db_ktrap(kind, code, frame)`, with no recovery armed; `false` without a debugger.
+///
+/// It stops the other processors, by the register that the interrupted code may have half written: a
+/// non-maskable interrupt comes there too.
 fn debugger(kind: i32, frame: &mut Trapframe) -> bool {
-    unarmed(|| crate::cpu::trap::debugger_ktrap(kind, frame)) == Some(true)
+    in_debugger(|| crate::cpu::trap::debugger_ktrap(kind, frame))
+}
+
+/// Whether the debugger, entered by `f`, says that the kernel goes on: the one way there, which gives
+/// the interrupted code its recovery and its command back.
+fn in_debugger(f: impl FnOnce() -> Option<bool>) -> bool {
+    let target = crate::cpu::ipi::target();
+    let served = unarmed(f);
+    crate::cpu::ipi::restore_target(target);
+    served == Some(true)
 }
 
 /// `trap_print`: the fatal trap's description, before the panic. Each line whole, by the way of

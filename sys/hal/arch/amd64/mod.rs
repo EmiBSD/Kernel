@@ -41,6 +41,7 @@ pub(crate) mod gdt;
 pub mod gpr;
 pub mod include;
 // The model specific registers, a function for each thing done with one.
+pub(crate) mod mptramp;
 pub mod msr;
 pub(crate) mod pio;
 pub mod pmap;

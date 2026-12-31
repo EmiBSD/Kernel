@@ -24,8 +24,8 @@
 //! compiled for the host tests).
 //!
 //! What amd64's other machine code names by path: `PG_NX_BIT`, `PG_CRYPT`, `PG_G_KERN`
-//! (`start.S` by symbol, the trap code); `TlbShootWord` and the five `TLB_SHOOT_*` (`vector.S`,
-//! N10.4.15, by symbol); the shootdown functions (`ipi.c`'s self-test); `find_pte`
+//! (`start.S` by symbol, the trap code); the five `TLB_SHOOT_*` (`vector.S`, by symbol); `wbinvd`
+//! (`hal::cpu::ipi`'s users); `find_pte`
 //! (`bus_space`'s ISA hole check); `KernelMapper::prealloc_lowmem_ptps` (machdep after
 //! boot(8), N10.4.2).
 
@@ -36,11 +36,11 @@ pub mod tlb;
 
 pub(crate) use backend::{Backend, PmapMd, PvHead};
 pub use backend::{find_pte, is_text, write_text};
-pub(super) use backend::{remove_guard, remove_text, text_range, text_write};
+pub(super) use backend::{kernel_root, remove_guard, remove_text, text_range, text_write};
 pub use tables::{PG_CRYPT, PG_G_KERN, PG_NX_BIT};
-pub(super) use tlb::mfence;
-pub use tlb::{
-    TLB_SHOOT_ADDR1, TLB_SHOOT_ADDR2, TLB_SHOOT_COUNTS, TLB_SHOOT_CPU, TLB_SHOOT_LOCK, TlbShootWord,
+pub use tlb::wbinvd;
+pub(super) use tlb::{
+    TLB_SHOOT_ADDR1, TLB_SHOOT_ADDR2, TLB_SHOOT_COUNTS, TLB_SHOOT_CPU, TLB_SHOOT_LOCK, mfence,
 };
 pub use tlb::{pmap_tlb_shootpage, pmap_tlb_shootrange, pmap_tlb_shoottlb, pmap_tlb_shootwait};
 /* </CODE> */

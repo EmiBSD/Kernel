@@ -19,9 +19,8 @@
 /* <CODE> */
 //! amd64 machine-dependent sources: OpenBSD `sys/arch/amd64/amd64/*.c` and `*.S`.
 //!
-//! `machdep` (boot, delay, the early init, the descriptor tables), `cpu` (the per-CPU pages
-//! and MSRs), `locore` and `vector` (the assembly glue and the exception stubs), `trap`,
-//! `bus_space` and `autoconf` (`cold`) are partial ports.
+//! `machdep` (boot, delay, the early init, the descriptor tables) is a partial port. The processors'
+//! files (`cpu`, `ipi`, `ipifuncs`, `lapic`, `mptramp`, `tsc`, `vector`) went at N10.4.15.
 //! `locore0` and `qemu` are `hal`'s since N10.4.1 (`sys/hal/arch/amd64/`), `copy` and `gdt` since
 //! N10.4.3, when ddb's half became the kernel's (`sys/kernel/ddb/amd64/`), as `conf` and `mem` did at
 //! N10.4.4 (`sys/kernel/dev/amd64/`).
@@ -29,17 +28,7 @@
 pub mod acpi_machdep;
 pub mod apic;
 pub mod bios;
-pub mod cpu;
 pub mod efifb;
-#[cfg(feature = "multiprocessor")]
-pub mod ipi;
-#[cfg(feature = "multiprocessor")]
-pub mod ipifuncs;
-pub mod lapic;
 pub mod machdep;
 pub mod mainbus;
-#[cfg(feature = "multiprocessor")]
-pub mod mptramp;
-pub mod tsc;
-pub mod vector;
 /* </CODE> */

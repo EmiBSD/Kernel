@@ -49,11 +49,13 @@
 //! ([`cpu_recalibrate_tsc`], which the clocks of ACPI call when they attach).
 //!
 //! ## Deviations
-//! - The test that the processors' counters go together (`tsc_test_sync_bp`, `tsc_test_sync_ap`) is
-//!   N10.4.15's, with the first of them that is not the boot's; the frozen file keeps it. So
-//!   [`tsc_reset_adjust`] has no caller yet: that test calls it on each processor.
+//! - A processor that does not come to the test of its counter in a second, or leaves it, is given up,
+//!   and its caller leaves it out; the C's boot processor waits for it for ever. What the firmware had
+//!   added to a counter is not printed with a failure (`TSC_DEBUG`'s).
+//! - Under feature `qemu` only: a test that passed says so, and so does one that was not run, a line
+//!   for each processor, for the smokes.
 //! - [`tsc_identify`] and [`tsc_timecounter_init`] are the boot processor's alone: what they find is
-//!   every processor's, and N10.4.15 calls neither for the others.
+//!   every processor's.
 //! - `tsc_freq_kvm`, what a hypervisor says of the frequency, needs pvbus(4), which is not ported:
 //!   said on a machine that is one's guest and whose processor does not say it.
 //! - Under feature `qemu` only (the user, 2026-10-04): the counter is taken for constant and invariant
@@ -71,6 +73,11 @@
 //! - `tsc_timecounter`'s two readings and the number that tells a program which to use are two time
 //!   counters, each with its own ([`Counter`]): which one it is, is chosen once ([`tsc_identify`]),
 //!   and a reading asks nothing. What changes of it, its frequency and its quality, is [`Tsc`].
+//! - The test of a processor's counter against the boot's has a [`SyncTest`] of that processor's, not
+//!   one of everybody's: what a processor that was given up may still write, no other reads. So no name
+//!   is left in it, and nobody can find another's there. Each side runs one function
+//!   ([`SyncTest::bp`], [`SyncTest::ap`]) over a counter of its caller's, so that two threads of a host
+//!   test are two processors.
 //! - What `tsc.c` reads of the CPU's record is a [`TscCpu`], which the identification gives it before
 //!   it measures anything, since the counter may be the clock of that measurement.
 //! - The arithmetic is functions of what the registers say ([`tsc_freq_cpuid`], [`tsc_freq_msr`]), and
@@ -78,13 +85,14 @@
 //!   the counter is asked with the counter and the wait at hand ([`Clocks`]): the host has its own.
 //! - `tc_priv` is [`Tsc::reference`].
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use hal::cpu::intr_disable;
 #[cfg(target_arch = "x86_64")]
 use hal::cpu::{TC_TSC_LFENCE, TC_TSC_RDTSCP, msr, rdtsc_lfence, rdtscp};
 use hal::ds::link::Link;
 use hal::sync::once::OnceStatic;
+use hal::sync::percpu::{PerCpu, PerCpuInit};
 
 use crate::base::prf::{printf, unported};
 use crate::dev::amd64::clock::delay_init;
@@ -93,7 +101,7 @@ use crate::dev::amd64::lapic::lapic_rate_is;
 #[cfg(target_arch = "x86_64")]
 use crate::dev::amd64::specialreg::SEFF0EBX_TSC_ADJUST;
 use crate::time::clock::{delay, delay_cycles};
-use crate::time::tc::{TcEntry, Timecounter, tc_init, tc_requalify};
+use crate::time::tc::{TcEntry, Timecounter, tc_init, tc_requalify, tc_reset_quality};
 #[cfg(not(target_arch = "x86_64"))]
 use host::{TC_TSC_LFENCE, TC_TSC_RDTSCP, rdtsc_lfence, rdtscp};
 
@@ -248,10 +256,6 @@ impl Tsc {
         }
         self.report(reference.name(), measured);
         if measured.is_some() {
-            // For the test between processors (N10.4.15): `tc_reset_quality` lowers the registry's quality
-            // and not `self.quality`, which is 2000 by now, so that a later measurement would make a counter
-            // that failed the test the active one again. That test ends the measurements
-            // (`self.recalibrate`) and lowers `self.quality` before it lowers the registry's.
             tc_requalify(tc);
         }
     }
@@ -297,6 +301,19 @@ impl Tsc {
         }
         if self.frequency.load(Ordering::Relaxed) != 0 {
             tc_init(tc);
+        }
+    }
+}
+
+impl Tsc {
+    /// `tsc_is_synchronized = 0; tc_reset_quality(&tsc_timecounter, -1000)`: two processors read
+    /// different times, so nobody is to choose it. No later measurement makes it better: it would take
+    /// `self.quality` to the registry (`tc_requalify`).
+    fn disagrees(&self) {
+        self.recalibrate.store(false, Ordering::Relaxed);
+        self.quality.store(-1000, Ordering::Relaxed);
+        if let Some(&tc) = self.entry.get() {
+            tc_reset_quality(tc, -1000);
         }
     }
 }
@@ -499,6 +516,278 @@ pub fn tsc_reset_adjust(sefflags_ebx: u32) -> i64 {
     } else {
         0
     }
+}
+
+/// `TSC_TEST_MSECS`: a round of the test.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
+const TSC_TEST_MSECS: u64 = 1;
+/// `TSC_TEST_ROUNDS`.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
+const TSC_TEST_ROUNDS: u32 = 2;
+
+/// What one processor writes in a test, away from what the other does.
+#[repr(align(64))]
+struct Line<T>(T);
+
+/// `struct tsc_test_status`: one side of the test.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
+struct Side {
+    /// The last value of its counter that it read. On a line of its own, so that the test measures the
+    /// counters and little else.
+    val: Line<AtomicU64>,
+    /// `lag_count` is not 0: it saw the other's counter ahead of its own, by a value that it had read
+    /// before.
+    lagged: Line<AtomicBool>,
+}
+
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
+impl Side {
+    const fn new() -> Self {
+        Self {
+            val: Line(AtomicU64::new(0)),
+            lagged: Line(AtomicBool::new(false)),
+        }
+    }
+
+    /// `tsc_test_ap()`, `tsc_test_bp()`: this side's round, of `cycles` of its own counter, `tsc`. The
+    /// other's value is read before this one's counter is (`tsc` waits for it), so a lesser one is a
+    /// counter behind the other's.
+    fn round(&self, other: &Self, tsc: &dyn Fn() -> u64, cycles: u64) {
+        let mut mine = tsc();
+        let end = mine.wrapping_add(cycles);
+        while mine < end {
+            let theirs = other.val.0.load(Ordering::Acquire);
+            mine = tsc();
+            self.val.0.store(mine, Ordering::Release);
+            if mine < theirs {
+                self.lagged.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// `memset(tts, 0, sizeof *tts)`, and whether it had lagged.
+    fn clear(&self) -> bool {
+        self.val.0.store(0, Ordering::Relaxed);
+        self.lagged.0.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// The test of one processor's counter against the boot's.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
+struct SyncTest {
+    /// `tsc_bp_status`.
+    bp: Side,
+    /// `tsc_ap_status`.
+    ap: Side,
+    /// `tsc_ingress_barrier`: how many of the two are at the start of a round.
+    ingress: AtomicU32,
+    /// `tsc_egress_barrier`: at its end.
+    egress: AtomicU32,
+    /// `tsc_test_cycles`.
+    cycles: AtomicU64,
+    /// `tsc_test_rounds`: what is left, written between the two barriers.
+    rounds: AtomicU32,
+    /// The boot processor waits for this one no more, whatever it does.
+    given_up: AtomicBool,
+}
+
+impl PerCpuInit for SyncTest {
+    const INIT: Self = Self {
+        bp: Side::new(),
+        ap: Side::new(),
+        ingress: AtomicU32::new(0),
+        egress: AtomicU32::new(0),
+        cycles: AtomicU64::new(0),
+        rounds: AtomicU32::new(0),
+        given_up: AtomicBool::new(false),
+    };
+}
+
+/// How a test ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Synced {
+    /// The two counters go together, as far as a round can tell.
+    Together,
+    /// One was seen behind the other.
+    Apart,
+    /// The other processor did not come.
+    NoAnswer,
+}
+
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor tests")
+)]
+impl SyncTest {
+    /// `tsc_test_sync_bp`'s rounds, each of `cycles`, on the boot processor; it waits for the other at
+    /// most `patience` cycles of its counter, `tsc`, at a time.
+    fn bp(&self, tsc: &dyn Fn() -> u64, cycles: u64, patience: u64) -> Synced {
+        let reached = |barrier: &AtomicU32, count: u32| {
+            let start = tsc();
+            while barrier.load(Ordering::SeqCst) != count {
+                if tsc().wrapping_sub(start) > patience {
+                    self.given_up.store(true, Ordering::SeqCst);
+                    return false;
+                }
+                core::hint::spin_loop();
+            }
+            true
+        };
+
+        self.cycles.store(cycles, Ordering::Relaxed);
+        self.rounds.store(TSC_TEST_ROUNDS, Ordering::Relaxed);
+        loop {
+            // Pass through the ingress barrier, run the test, then wait for the AP to reach the egress
+            // barrier.
+            self.ingress.fetch_add(1, Ordering::SeqCst);
+            if !reached(&self.ingress, 2) {
+                return Synced::NoAnswer;
+            }
+            self.bp.round(&self.ap, tsc, cycles);
+            if !reached(&self.egress, 1) {
+                return Synced::NoAnswer;
+            }
+
+            // Clean up for the next round. The ingress barrier may be reset: the AP is at the other.
+            let apart = self.bp.clear() | self.ap.clear();
+            let left = if apart {
+                0
+            } else {
+                self.rounds.load(Ordering::Relaxed) - 1
+            };
+            self.rounds.store(left, Ordering::Relaxed);
+            self.ingress.store(0, Ordering::SeqCst);
+
+            // Pass through the egress barrier and release the AP, which resets it.
+            self.egress.fetch_add(1, Ordering::SeqCst);
+            match (apart, left) {
+                (true, _) => return Synced::Apart,
+                (_, 0) => return Synced::Together,
+                _ => {}
+            }
+        }
+    }
+
+    /// `tsc_test_sync_ap`'s rounds, on the other processor, whose counter is `tsc`; `false` when the boot
+    /// processor gave this one up.
+    fn ap(&self, tsc: &dyn Fn() -> u64) -> bool {
+        let given_up = || self.given_up.load(Ordering::SeqCst);
+        // Only the test and the reset of the egress barrier are this one's.
+        loop {
+            self.ingress.fetch_add(1, Ordering::SeqCst);
+            while self.ingress.load(Ordering::SeqCst) != 2 {
+                if given_up() {
+                    return false;
+                }
+                core::hint::spin_loop();
+            }
+            let cycles = self.cycles.load(Ordering::Relaxed);
+            self.ap.round(&self.bp, tsc, cycles);
+            self.egress.fetch_add(1, Ordering::SeqCst);
+            while self.egress.load(Ordering::SeqCst) != 2 {
+                if given_up() {
+                    return false;
+                }
+                core::hint::spin_loop();
+            }
+            let left = self.rounds.load(Ordering::Relaxed);
+            // The boot processor waits at the ingress barrier meanwhile, and comes to this one after.
+            self.egress.store(0, Ordering::SeqCst);
+            if left == 0 {
+                return true;
+            }
+        }
+    }
+}
+
+/// Each processor's test, by CPU number.
+static SYNC: PerCpu<SyncTest> = PerCpu::new();
+
+/// `tsc_is_synchronized`: no test has failed.
+static TSC_IS_SYNCHRONIZED: AtomicBool = AtomicBool::new(true);
+
+/// CPU `n`'s test, if there is to be one: the counter is a clock, and no other processor's disagreed.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor asks")
+)]
+fn sync_test(n: usize) -> Option<&'static SyncTest> {
+    (TSC.entry.is_set() && TSC_IS_SYNCHRONIZED.load(Ordering::Acquire))
+        .then(|| SYNC.cpu(n))
+        .flatten()
+}
+
+/// `tsc_test_sync_bp(ci)`, on the boot processor, whose `ci_feature_sefflags_ebx` is `sefflags_ebx`:
+/// whether its counter and that of CPU `n`, `ap` by name, which calls [`tsc_test_sync_ap`], go
+/// together; the time counter is nobody's choice from the first that does not. Whether `ap` answered:
+/// one that did not is given up. Called with the interrupts masked.
+#[cfg(target_arch = "x86_64")]
+pub fn tsc_test_sync_bp(n: usize, ap: &str, sefflags_ebx: u32) -> bool {
+    let Some(test) = sync_test(n) else {
+        if cfg!(feature = "qemu") {
+            let why = if TSC.entry.is_set() {
+                "an earlier CPU failed it"
+            } else {
+                "the TSC is not invariant"
+            };
+            printf(format_args!("tsc: cpu0/{ap}: sync test not run: {why}\n"));
+        }
+        return true;
+    };
+    let _ = tsc_reset_adjust(sefflags_ebx);
+    let frequency = tsc_frequency();
+    let cycles = TSC_TEST_MSECS * frequency / 1000;
+    match test.bp(&tsc_rdtsc, cycles, frequency.max(1_000_000_000)) {
+        Synced::Together => {
+            if cfg!(feature = "qemu") {
+                printf(format_args!("tsc: cpu0/{ap}: sync test passed\n"));
+            }
+            true
+        }
+        Synced::Apart => {
+            sync_failed(ap);
+            true
+        }
+        Synced::NoAnswer => false,
+    }
+}
+
+/// `tsc_report_test_results()` and what follows a failure.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    allow(dead_code, reason = "the start of an amd64 processor calls it")
+)]
+fn sync_failed(ap: &str) {
+    printf(format_args!("tsc: cpu0/{ap}: sync test failed\n"));
+    TSC_IS_SYNCHRONIZED.store(false, Ordering::Release);
+    TSC.disagrees();
+}
+
+/// `tsc_test_sync_ap(ci)`, on CPU `n`, which another one started and whose `ci_feature_sefflags_ebx` is
+/// `sefflags_ebx`: its side of the test. `false` when the boot processor waits for it no more. Called
+/// with the interrupts masked.
+#[cfg(target_arch = "x86_64")]
+pub fn tsc_test_sync_ap(n: usize, sefflags_ebx: u32) -> bool {
+    let Some(test) = sync_test(n) else {
+        return true;
+    };
+    let _ = tsc_reset_adjust(sefflags_ebx);
+    test.ap(&tsc_rdtsc)
 }
 
 /// The host's counter: it goes 1000 cycles at each reading.
@@ -842,6 +1131,12 @@ mod tests {
     /// `good` says. Which counter is active after each of the last two steps, and what is known of the
     /// processor's.
     fn boot(good: [bool; 2]) -> ([&'static str; 2], u64, i32) {
+        boot_with(good, false)
+    }
+
+    /// The same; with `apart`, another processor's counter is found not to go with this one between
+    /// the two clocks.
+    fn boot_with(good: [bool; 2], apart: bool) -> ([&'static str; 2], u64, i32) {
         // What the identification counted, a little off.
         const COUNTED: u64 = STAMP_HZ + 5_000_000;
 
@@ -885,6 +1180,10 @@ mod tests {
         assert_eq!(timecounter().name(), "acpitimer0");
         measuring(good[0], &|c| stamp.known.register(COUNTED, c));
         let first = timecounter().name();
+        if apart {
+            stamp.known.disagrees();
+            assert_eq!(timecounter().name(), "acpitimer0");
+        }
         tc_init(hpet);
         measuring(good[1], &|c| stamp.known.recalibrate_by(hpet, c));
         assert_eq!(tsc.frequency(), stamp.frequency());
@@ -918,6 +1217,79 @@ mod tests {
     fn a_counter_that_was_measured_once_stays_the_active_one() {
         assert_eq!(boot([true, false]), (["tsc", "tsc"], 0, 2000));
         assert_eq!(boot([true, true]), (["tsc", "tsc"], 0, 2000));
+    }
+
+    /// A better clock measures it no more, so nobody chooses it again.
+    #[test]
+    fn a_counter_that_is_not_every_processors_is_nobodys_choice() {
+        for good in [true, false] {
+            let (names, _, quality) = boot_with([good, true], true);
+            assert_eq!(names[1], "acpihpet0");
+            assert_eq!(quality, -1000);
+        }
+    }
+
+    /// Both sides of a test, two threads whose counters are one but for what is added to each. The one
+    /// that is behind sees a value of the other's in every round.
+    fn sync(bp_off: u64, ap_off: u64) -> (Synced, bool) {
+        let test = SyncTest::INIT;
+        let now = AtomicU64::new(1);
+        let tick = || now.fetch_add(1, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            let ap = s.spawn(|| {
+                test.ap(&|| {
+                    while ap_off < bp_off && test.bp.val.0.load(Ordering::SeqCst) == 0 {
+                        std::thread::yield_now();
+                    }
+                    tick() + ap_off
+                })
+            });
+            let bp = test.bp(
+                &|| {
+                    while bp_off < ap_off
+                        && test.ingress.load(Ordering::SeqCst) == 2
+                        && test.ap.val.0.load(Ordering::SeqCst) == 0
+                    {
+                        std::thread::yield_now();
+                    }
+                    tick() + bp_off
+                },
+                2000,
+                u64::MAX,
+            );
+            let ap = ap.join().unwrap();
+            assert_eq!(test.ingress.load(Ordering::SeqCst), 0);
+            assert_eq!(test.egress.load(Ordering::SeqCst), 0);
+            assert!(!test.bp.clear() && !test.ap.clear());
+            (bp, ap)
+        })
+    }
+
+    #[test]
+    fn two_counters_that_go_together() {
+        assert_eq!(sync(0, 0), (Synced::Together, true));
+        assert_eq!(sync(5000, 5000), (Synced::Together, true));
+    }
+
+    #[test]
+    fn a_counter_behind_the_others() {
+        assert_eq!(sync(1_000_000, 0), (Synced::Apart, true));
+        assert_eq!(sync(0, 1_000_000), (Synced::Apart, true));
+    }
+
+    /// One that never comes, one that comes too late and one that stops in the middle.
+    #[test]
+    fn a_processor_that_does_not_answer() {
+        let test = SyncTest::INIT;
+        let now = AtomicU64::new(1);
+        let tick = || now.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(test.bp(&tick, 100, 1000), Synced::NoAnswer);
+        assert!(!test.ap(&tick));
+
+        let test = SyncTest::INIT;
+        test.ingress.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(test.bp(&tick, 100, 1000), Synced::NoAnswer);
+        assert!(test.given_up.load(Ordering::SeqCst));
     }
 
     #[test]

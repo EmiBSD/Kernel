@@ -1311,7 +1311,10 @@ fn fresh(slot: &MachineSlot, what: &str) {
 
 /// The trampoline's machine-independent part (`proc_trampoline_mi`'s first step): the hold of
 /// the lock the switch to this new thread kept, adopted, and the registered start called
-/// with it and the two words; its token when it returns, for the first return to user mode.
+/// with it and the two words; its token when it returns, for the first return to user mode. On amd64
+/// it is a part of its one caller, `trampoline_run`: a call there could be the caller's last jump, and a
+/// new thread's trace would not name where it began.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(crate) fn trampoline(start: usize, arg: usize) -> UserExit {
     let hold = SchedHold::adopt();
     match START.get() {

@@ -153,6 +153,8 @@ pub const fn msr_temperature_target_tjmax(msr: u64) -> u8 {
 pub const MSR_MISC_ENABLE: u32 = 0x1a0;
 /// `MISC_ENABLE_FAST_STRINGS`.
 pub const MISC_ENABLE_FAST_STRINGS: u64 = 1 << 0;
+/// `MSR_CR_PAT`: the page attribute table.
+pub const MSR_CR_PAT: u32 = 0x277;
 /// `MSR_PERF_FIXED_CTR1`: CPU_CLK_Unhalted.Core.
 pub const MSR_PERF_FIXED_CTR1: u32 = 0x30a;
 /// `MSR_PERF_FIXED_CTR_CTRL`.

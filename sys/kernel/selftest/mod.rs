@@ -35,6 +35,7 @@
 //! | `disk` | the first disk read, written and read back, each transfer by its interrupt (amd64) |
 //! | `com` | the serial port's tty, its receive and transmit interrupts, `/dev/cons` (amd64) |
 //! | `fpu` | two threads and what each has in its floating point registers (amd64) |
+//! | `ipi` | what the processors tell one another: an interrupt, a page that they must forget (amd64) |
 //! | `intr` | an interrupt that waits for the level, one that comes in while a handler runs (amd64) |
 //! | `pci` | a device's interrupt by its pin, by MSI and by MSI-X (amd64) |
 //! | [`net`] | the first Ethernet interface configured and pinged through, vio(4)'s interrupts |
@@ -78,6 +79,8 @@ pub mod disk;
 pub mod fpu;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub mod intr;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub mod ipi;
 pub mod mem;
 pub mod net;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
@@ -138,9 +141,11 @@ const DISK: u32 = 1 << 15;
 const COM: u32 = 1 << 16;
 /// `selftest=sysret`: `hal::cpu::qemu::way_out_by_address`, amd64's.
 const SYSRET: u32 = 1 << 17;
+/// `selftest=tlb`: `ipi::tlb_check`, amd64's.
+const TLB: u32 = 1 << 18;
 
 /// The words a preset may hold and the check each one asks for.
-const REQUESTS: [(&[u8], u32); 18] = [
+const REQUESTS: [(&[u8], u32); 19] = [
     (b"selftest=trap", TRAP),
     (b"selftest=uart", UART),
     (b"selftest=clock", CLOCK),
@@ -159,6 +164,7 @@ const REQUESTS: [(&[u8], u32); 18] = [
     (b"selftest=disk", DISK),
     (b"selftest=com", COM),
     (b"selftest=sysret", SYSRET),
+    (b"selftest=tlb", TLB),
 ];
 
 /// The checks this boot was asked for.
@@ -297,6 +303,11 @@ pub fn sysret_requested() -> bool {
     requested(SYSRET)
 }
 
+/// Whether the preset asks for `selftest=tlb` (amd64's).
+pub fn tlb_requested() -> bool {
+    requested(TLB)
+}
+
 /// The numbers of the running CPUs, the boot CPU's first (`CPU_INFO_FOREACH`,
 /// `CPU_IS_RUNNING`).
 fn running_cpus() -> impl Iterator<Item = usize> {
@@ -354,7 +365,7 @@ mod tests {
     #[test]
     fn each_word_asks_for_its_own_check() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let asked: [(&str, fn() -> bool); 18] = [
+        let asked: [(&str, fn() -> bool); 19] = [
             ("trap", trap_requested),
             ("uart", uart_requested),
             ("clock", clock_requested),
@@ -373,6 +384,7 @@ mod tests {
             ("disk", disk_requested),
             ("com", com_requested),
             ("sysret", sysret_requested),
+            ("tlb", tlb_requested),
         ];
         for (word, _) in asked {
             REQUESTED.store(0, Ordering::Relaxed);

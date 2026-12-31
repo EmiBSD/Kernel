@@ -558,8 +558,6 @@ pub fn curcpu() -> &'static CpuCore {
 /// `arch/<machine>/cpu.rs`). Panics for a core `hal::cpu::start` claimed (started, or being
 /// started, on another CPU): a claimed core is never installed.
 pub fn set_current(core: &'static CpuCore) {
-    // amd64 has no `hal::cpu::start`, so no claim, until N10.4.15.
-    #[cfg(any(not(target_os = "none"), target_arch = "aarch64"))]
     if crate::cpu::start::claimed(core) {
         crate::assert::hal_panic(format_args!(
             "hal::cpu::set_current: cpu{}'s core was started on another CPU",
@@ -572,20 +570,12 @@ pub fn set_current(core: &'static CpuCore) {
 /// Whether the running CPU has a core installed (arm64: `set_current` ran on the boot CPU, or
 /// `start.S` wrote this secondary's; the host: always, a thread runs as its own core when
 /// none was installed). `hal::cpu::start` starts nothing from a CPU without one.
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "hal::cpu::start alone asks: N10.4.15")
-)]
 pub(crate) fn installed_here() -> bool {
     machine::current().is_some()
 }
 
 /// Whether `core` runs on a CPU as [`set_current`] installed it (arm64: the boot CPU's core;
 /// the host: a core installed on a live thread). `hal::cpu::start` refuses such a core.
-#[cfg_attr(
-    all(target_os = "none", target_arch = "x86_64"),
-    expect(dead_code, reason = "hal::cpu::start alone asks: N10.4.15")
-)]
 pub(crate) fn is_installed(core: &CpuCore) -> bool {
     machine::is_installed(core)
 }
