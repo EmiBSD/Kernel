@@ -964,6 +964,7 @@ fn smoke_once(
         Some(crate::symbolize::SymbolTable::load(kernel)?)
     };
     let limit = time_limit(timeout.unwrap_or(SMOKE_TIMEOUT));
+    crate::efiboot::BootTypist::check_sends(arch, sends)?;
     // M16e (hwopts.rs): `--tpm`'s swtpm, stopped when this returns, after QEMU.
     let _swtpm = crate::hwopts::start_swtpm()?;
     let mut typist = efiboot

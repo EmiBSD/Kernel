@@ -291,6 +291,11 @@ pub(crate) fn sends_break(sends: &[(&str, &str)]) -> bool {
     sends.iter().any(|(_, text)| text.contains(BREAK))
 }
 
+/// The first placeholder `text` has: what it stands for is not typed as it is written.
+pub(crate) fn placeholder(text: &str) -> Option<&'static str> {
+    [HOST_MS, BREAK, NMI].into_iter().find(|p| text.contains(p))
+}
+
 /// A `--send` text as it goes to the guest: each `{host-ms}` becomes the host's wall clock in
 /// milliseconds since the Epoch, read now, and each `{break}` the multiplexer's `C-a b`.
 pub(crate) fn expand_send(text: &str) -> std::borrow::Cow<'_, str> {

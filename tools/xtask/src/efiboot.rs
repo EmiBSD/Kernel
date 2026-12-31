@@ -1234,6 +1234,23 @@ impl BootTypist {
         })
     }
 
+    /// Refuses `sends` that ask, at amd64's `boot> `, for something that is not a character: there a
+    /// send is typed one by one ([`BootTypist::of_send`]), and would spell the placeholder.
+    pub(crate) fn check_sends(arch: Arch, sends: &[(&str, &str)]) -> Result<()> {
+        for &(after, text) in sends {
+            if let Some(what) = crate::hwopts::placeholder(text)
+                && BootTypist::of_send(arch, after, text, 0).is_some()
+            {
+                return Err(format!(
+                    "--send {text:?}: no {what} at amd64's {BOOT_PROMPT:?}, where a send is typed \
+                     by its echo"
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a line has been typed by its echo and answered since the last call: where in the
     /// transcript the answer begins.
     pub(crate) fn typed(&mut self) -> Option<usize> {
@@ -1607,6 +1624,21 @@ mod tests {
                 *format!("\r\n{answer}\r\nboot> ").as_bytes()
             );
         }
+    }
+
+    #[test]
+    fn a_send_at_amd64_s_prompt_has_no_placeholder() {
+        let check =
+            |arch, after, text| BootTypist::check_sends(arch, &[("# ", "ls\n"), (after, text)]);
+        for text in ["{break}", "{nmi}", "echo {host-ms}\n"] {
+            let e = check(Arch::Amd64, "boot> ", text).unwrap_err().to_string();
+            let what = text.trim_start_matches("echo ").trim_end();
+            assert!(e.contains(&format!("no {what} at amd64's")), "{e}");
+            // Elsewhere, and at arm64's prompt, they are sent as ever.
+            check(Arch::Amd64, "# ", text).unwrap();
+            check(Arch::Arm64, "boot> ", text).unwrap();
+        }
+        check(Arch::Amd64, "boot> ", "boot -s\n").unwrap();
     }
 
     #[test]
