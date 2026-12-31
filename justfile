@@ -611,9 +611,9 @@ smoke-fpu: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
 # nothing may read; the same with devices that have no MSI-X, so that they interrupt by their pin
 # (`--virtio-pin`). A line typed at com0 and one longer than its FIFO, through `/dev/cons` and by its
 # interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4), where a
-# machine without ACPI has it (the root is a ramdisk's: the port is what this boot is for). Part of
-# `smoke`; nothing for arm64.
-smoke-intr: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64 build-bsdrd-amd64
+# machine without ACPI has it, and every device interrupts by the i8259's lines, the disk of the root
+# among them. Part of `smoke`; nothing for arm64.
+smoke-intr: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
         --expect "selftest: intr ok: one waited for the level, a higher one came in"
     EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
@@ -640,11 +640,12 @@ smoke-intr: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd6
         --send-after "selftest: com: type a line" --send 'hello over com0, by its interrupt\n' \
         --expect "selftest: com: this line has more characters than the UART takes at once: hello over com0, by its interrupt" \
         --expect "selftest: com ok:"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/bsdrd/{{amd64}}/debug/bsd --root init-rd --boot-flags -c \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image init --expect-root --boot-flags -c \
         --send-after 'UKC> ' --send 'disable acpi\n' --send-after 'UKC> ' --send 'quit\n' \
         --expect "acpi0 disabled" --reject "acpi0 at bios0" --expect "isa0 at mainbus0" \
         --expect "com0 at isa0 port 0x3f8/8 irq 4: ns16550a, 16 byte fifo" --expect "com0: console" \
-        --expect "root on rd0a swap on rd0b dump on rd0b" --expect "init: hello from user mode"
+        --expect "ahci0 at pci0 dev 31 function 2 vendor 0x8086 product 0x2922 rev 0x02: irq " \
+        --reject "init: FAILED" --expect "init: traps ok" --expect "init: vfs ok" --expect "init exited with status 0 (signal 0)"
 
 # amd64's crash dumps (N10.5.1), of the panic that init's end is where nobody ends QEMU before it
 # (`--dump`), each read back from the image's swap partition: on the virtio disk while the other processor
