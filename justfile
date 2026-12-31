@@ -3872,7 +3872,7 @@ thrsleep_steps := disk_login + " " + \
 smoke-limits: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ if has_amd64 == "true" { "-f target/userland/amd64/root/usr/bin/limits" } else { "" } }}{{both_archs_a}}{{ if has_arm64 == "true" { "-f target/userland/arm64/root/usr/bin/limits" } else { "" } }} || \
         { echo "smoke-limits: no limits in target/userland; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --timeout 400 --expect-root --until-seen {{limits_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --timeout 400 --expect-root --until-seen {{limits_steps_amd64}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --timeout 400 --expect-root --until-seen {{limits_steps}}
 
 # `smoke-limits`'s session.
@@ -3882,6 +3882,9 @@ limits_steps := disk_login + " " + \
     "--expect 'limits: sockets ENOBUFS past half the mbufs ok' " + \
     "--expect 'limits: streams counted for who sends ok' --expect 'limits: ok' " + \
     "--expect 'limits-done-42' --reject 'limits: FAILED'"
+# On amd64 kern.maxclusters too is lowered, from NMBCLUSTERS, 256 K there, to arm64's 64 K: half
+# of the first is 256 MB of the machine's 512, and more than the program's hundred pairs hold.
+limits_steps_amd64 := replace(limits_steps, "kern.maxfiles=1000", "kern.maxfiles=1000 kern.maxclusters=65536")
 
 # M10d: NTFS, read-only, amd64 only (OpenBSD builds ntfs and mount_ntfs(8) for alpha, amd64 and
 # i386). The ramdisk's /root/images/ntfs.img (an NTFS volume made on this machine by
