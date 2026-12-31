@@ -2213,12 +2213,12 @@ vlan_expect := "--a-expect 'bytes from 192.168.78.2: icmp_seq=' --a-expect 'byte
 # the file system clean (by its clean flag, then forced with -f) and the file must read back.
 # fdisk's MBR template (`-f`) is the blank disk's own first sector: amd64's fdisk otherwise
 # reads boot(8)'s /usr/mdec/mbr, which comes with M14. Part of `smoke`.
-smoke-disk: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-disk: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-disk: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
-        --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio1'
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
+        --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio1' {{disk_scsi_amd64}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         {{disk_check}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --disk-fresh {{disk_make}} --expect 'vioblk0 at virtio29' {{disk_scsi_arm64}}
@@ -2244,20 +2244,26 @@ disk_check := disk_login + " " + \
     "--expect '** File system is clean; not checking' --expect 'fsck-rc=0' " + \
     "--expect '** Phase 5 - Check Cyl groups' --expect 'fsck-f-rc=0' --expect 'm10a-persistent-42' " + \
     "--reject 'UNEXPECTED' --reject 'FILE SYSTEM WAS MODIFIED'"
-# N7.4.0 (U105), arm64's first boot only (amd64's is written when N10 boots it): before the
-# scsi midlayer and sd(4) move into the kernel (N7.4), the boot's whole scsibus and sd attach
-# lines are pinned as today's main prints them (sd1's size line is not: it follows the tree
-# image's size), and scsi(8) sends an INQUIRY to sd0 through SCIOCCOMMAND (scsi_ioctl's
-# passthrough, vioblk's emulated reply): scsi(8) prints vendor, product and revision each
+# N7.4.0 (U105), the first boot: the boot's whole scsibus and sd attach lines are pinned (sd1's
+# size line is not: it follows the tree image's size), and scsi(8) sends an INQUIRY to sd0
+# through SCIOCCOMMAND (scsi_ioctl's passthrough, vioblk's emulated reply): scsi(8) prints vendor, product and revision each
 # followed by one blank, so the line ends in two (the revision is empty), as OpenBSD 8.0's does
 # on the same QEMU (`diff-openbsd probe`). `scsibus2 at softraid0` is one below OpenBSD's:
 # vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures vscsi0 and its
-# scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
+# scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4). amd64's boot disk is on the
+# AHCI controller, after the virtio one, and its softraid0 is two below OpenBSD's: amd64's GENERIC
+# has mpath(4) too, which attaches first and moves every scsibus by one.
 disk_scsi_arm64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
     "--expect 'scsibus1 at vioblk1: 1 targets' " + \
     "--expect 'sd1 at scsibus1 targ 0 lun 0: <VirtIO, Block Device, >' " + \
     "--expect 'scsibus2 at softraid0: 256 targets' " + \
-    "--send-after 'disk-written-42' --send 'scsi -f /dev/rsd0c -c \"12 0 0 0 64 0\" -i 0x64 \"s8 z8 z16 z4\"; echo scsi-rc-$?\\n' " + \
+    disk_inquiry
+disk_scsi_amd64 := "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'scsibus1 at ahci0: 32 targets' " + \
+    "--expect 'sd1 at scsibus1 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
+    "--expect 'scsibus2 at softraid0: 256 targets' " + \
+    disk_inquiry
+disk_inquiry := "--send-after 'disk-written-42' --send 'scsi -f /dev/rsd0c -c \"12 0 0 0 64 0\" -i 0x64 \"s8 z8 z16 z4\"; echo scsi-rc-$?\\n' " + \
     "--expect 'VirtIO Block Device  ' --expect 'scsi-rc-0'"
 
 # M10b: the UFS options, on sd0a. Boot 1 (`--disk-fresh`) makes the file system as
@@ -2329,21 +2335,21 @@ ufsopts_dirhash_mfs := disk_login + " " + \
 # rebuild's copy is what is read. Last (N8.3) the RAID 1C volume is unlocked from sd2e, the one
 # chunk left of its two: degraded, and its file still reads. `v LEVEL` prints the sd unit
 # and status of the volume of that level (bioctl's volume line: name and number, status,
-# size, unit, level, then a rebuild's percentage or the cache mode). The volumes' sd units differ per arch
-# (arm64's boot disk is a vioblk too: sd4), so the scripts find them in `hw.disknames`. The
+# size, unit, level, then a rebuild's percentage or the cache mode). The boot disk is the one after
+# the set's (sd4, and sd3 in boot 3), so the scripts find the volumes in `hw.disknames`. The
 # command lines stay short (helper functions): arm64's console drops input past about 128
 # bytes (`pluart0: ... ibuf overflows`). The disks are a set of their own (`--disk-set
 # softraid`): RAID metadata left on the default disk would have softraid assemble volumes, with
 # threads of their own, in every later boot (the kthread self-test counts threads). Part of
 # `smoke`.
-smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-softraid: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --disks 4 --disk-set softraid --disk-fresh {{softraid_make}}
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --disks 4 --disk-set softraid {{softraid_check}}
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --disks 3 --disk-set softraid {{softraid_degraded}}
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image tree --expect-root --until-seen \
         --disks 4 --disk-set softraid --disk-fresh {{softraid_make}}
@@ -2352,9 +2358,9 @@ smoke-softraid: (build-amd64 "--features qemu") (build-arm64 "--features qemu") 
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image tree --expect-root --until-seen \
         --disks 3 --disk-set softraid {{softraid_degraded}}
 
-# `smoke-softraid`'s three boots. `sr_pass` writes the passphrase file (the ramdisk root is
-# rebuilt every boot); `sr_cat` mounts every disk's `a` partition read-only and prints its
-# file (the RAID chunks and arm64's FAT boot disk do not mount, silently); `sr_v` defines
+# `smoke-softraid`'s three boots. `sr_pass` writes the passphrase file (the root is
+# a fresh copy at every boot); `sr_cat` mounts every disk's `a` partition read-only and prints its
+# file (the RAID chunks and the boot disk, which is the root, do not mount, silently); `sr_v` defines
 # `v LEVEL` (above) for boots 2 and 3. `sr_mk` defines
 # `mk name bioctl-args...`: create the volume, label it, newfs, write m10f.txt; `m6` is the
 # same through sr6create, for RAID 6 on the four `d` partitions. `f` zeroes the volume's first
@@ -2546,11 +2552,11 @@ fs_steps := disk_login + " " + \
 # must mount /dev/cd0c (the block device: cdopen, cd_get_parms, the fabricated label, READ(10)
 # through cdstart and vioscsi_scsi_cmd) and read the known file back. `$((40+2))` keeps the
 # echoed command line from matching. Part of `smoke`.
-smoke-cd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-cd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-cd: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
-        --scsi-cd target/userland/amd64/ramdisk-root/root/images/cd.iso {{cd_steps}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
+        --scsi-cd target/userland/amd64/ramdisk-root/root/images/cd.iso {{cd_steps}} {{cd_amd64}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --scsi-cd target/userland/arm64/ramdisk-root/root/images/cd.iso {{cd_steps}} {{cd_arm64}}
 
@@ -2560,16 +2566,14 @@ cd_steps := disk_login + " " + \
     "--expect 'vioscsi0 at virtio' --expect ' at vioscsi0: 255 targets' --expect 'cd0 at scsibus' " + \
     "--expect ' targ 0 lun 0: <QEMU, QEMU CD-ROM' " + \
     "--expect 'm10c-iso-42'"
-# N7.4.0 (U105), arm64 only (amd64's is written when N10 boots it): the boot's whole scsibus,
-# cd and sd attach lines pinned as today's main prints them before N7.4 moves the midlayer,
-# sd(4) and cd(4) into the kernel (sd1's size follows the tree image and is not pinned), and
-# cdio(1) `info` on cd0: GET CONFIGURATION through SCIOCCOMMAND (mmc.c's media check), then
+# N7.4.0 (U105): the boot's whole scsibus, cd and sd attach lines pinned (sd1's size follows the
+# tree image and is not), and cdio(1) `info` on cd0: GET CONFIGURATION through SCIOCCOMMAND (mmc.c's media check), then
 # CDIOREADTOCHEADER and CDIOREADTOCENTRYS. OpenBSD 8.0 on the same QEMU (`diff-openbsd probe
 # --scsi-cd`) prints the same cd0 line and the same table. `scsibus3 at softraid0` is one
 # below OpenBSD's: vscsi(4) is not ported (arm64 conf.rs), while OpenBSD's GENERIC configures
 # vscsi0 and its scsibus first; the pin moves by one when vscsi arrives (PLAN-N7 TD4).
-# N7.4c.0 (U129): vioscsi's own attach line, before vioscsi(4) and vioblk(4) move into the
-# kernel.
+# N7.4c.0 (U129): vioscsi's own attach line. On amd64 PCI attaches by device number: the virtio
+# disk (dev 3), the SCSI adapter (dev 4), then the AHCI controller with the boot disk (dev 31).
 cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
     "--expect 'scsibus0 at vioscsi0: 255 targets' " + \
     "--expect 'cd0 at scsibus0 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
@@ -2579,7 +2583,18 @@ cd_arm64 := "--expect 'vioscsi0 at virtio28: qsize 256' " + \
     "--expect 'scsibus2 at vioblk1: 1 targets' " + \
     "--expect 'sd1 at scsibus2 targ 0 lun 0: <VirtIO, Block Device, >' " + \
     "--expect 'scsibus3 at softraid0: 256 targets' " + \
-    "--send-after 'm10c-iso-42' --send 'cdio -f cd0 info; echo cdio-rc-$?\\n' " + \
+    cd_info
+cd_amd64 := "--expect 'vioscsi0 at virtio2: qsize 256' " + \
+    "--expect 'scsibus0 at vioblk0: 1 targets' " + \
+    "--expect 'sd0 at scsibus0 targ 0 lun 0: <VirtIO, Block Device, >' " + \
+    "--expect 'sd0: 64MB, 512 bytes/sector, 131072 sectors' " + \
+    "--expect 'scsibus1 at vioscsi0: 255 targets' " + \
+    "--expect 'cd0 at scsibus1 targ 0 lun 0: <QEMU, QEMU CD-ROM, 2.5+> removable' " + \
+    "--expect 'scsibus2 at ahci0: 32 targets' " + \
+    "--expect 'sd1 at scsibus2 targ 0 lun 0: <ATA, QEMU HARDDISK, 2.5+>' " + \
+    "--expect 'scsibus3 at softraid0: 256 targets' " + \
+    cd_info
+cd_info := "--send-after 'm10c-iso-42' --send 'cdio -f cd0 info; echo cdio-rc-$?\\n' " + \
     "--expect 'Starting track = 1, ending track = 1, TOC size = 18 bytes' " + \
     "--expect 'track     start  duration   block  length   type' " + \
     "--expect '    1   0:02.00   0:02.23       0     173   data' " + \
