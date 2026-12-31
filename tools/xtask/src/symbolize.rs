@@ -168,8 +168,8 @@ impl SymbolTable {
     }
 
     /// Whether a stack trace in `text` has a frame (`...) at 0x<address>`, as ddb's print) inside
-    /// the function `name`: its last path component (`db_enter`) or its whole demangled path. An
-    /// address anywhere else, as after ddb's `Stopped at`, is no frame.
+    /// the function `name`: its last path component (`db_enter`) or its whole demangled path; or one
+    /// of several, `a|b`. An address anywhere else, as after ddb's `Stopped at`, is no frame.
     pub fn text_names(&self, text: &str, name: &str) -> bool {
         text.split(") at 0x").skip(1).any(|tail| {
             let end = tail
@@ -181,7 +181,8 @@ impl SymbolTable {
                 .and_then(|addr| self.lookup(addr))
                 .is_some_and(|found| {
                     let path = found.split('+').next().unwrap_or(&found);
-                    path == name || path.rsplit("::").next() == Some(name)
+                    name.split('|')
+                        .any(|name| path == name || path.rsplit("::").next() == Some(name))
                 })
         })
     }
@@ -777,6 +778,7 @@ mod tests {
         assert!(t.text_names(trace, "db_enter"));
         assert!(t.text_names(trace, "kernel::ddb::run::db_enter"));
         // Part of a name is not the name, and an argument, with no `0x`, is not a caller.
+        assert!(t.text_names(trace, "main|db_enter") && !t.text_names(trace, "main|enter"));
         assert!(!t.text_names(trace, "enter"));
         assert!(!t.text_names(trace, "main"));
         assert!(!t.text_names("ffffffff80002000(0)", "main"));
