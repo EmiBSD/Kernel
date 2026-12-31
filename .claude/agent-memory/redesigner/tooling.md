@@ -1087,3 +1087,5 @@ metadata:
 - (N10.4.15) `cargo clippy -p entry --target <arch>` lints `hal` and `kernel` for that machine in one run of seconds and needs no lock: run it after each commit, not at the close; what only the other machine calls is dead code in the host's `clippy -p kernel` without `--tests`, which `check --tests` does not show.
 - (N10.4.15) Never `find /`: name the tree; it hung for minutes.
 - (N10.4.15) A function that a trace has to name and that ends in a call loses its frame to a tail call when an unrelated change alters inlining: the frame that `--expect-fn` names is held by `inline` on its callee or by work after the call, not by luck.
+- (N10.4.15) `cargo xtask drivers --check` belongs in the checks before every commit of a driver: a new `hal` name is refused only there, and the list often has one already that does the same.
+- (N10.4.15) The guard hook refuses a command that holds both a redirection and a path under the reference tree, even for a read: set the variable and pipe, in a command of its own.
