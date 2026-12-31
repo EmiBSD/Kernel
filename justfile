@@ -535,8 +535,11 @@ smoke-bootdie-ap2: (build-amd64 "--features qemu") (build-arm64 "--features qemu
 # starts them all eight times (`selftest=storm`, which says how many sessions it has seen, each only after
 # every processor has worked again; in which step of a round one falls is chance). Part of `smoke`; nothing
 # for arm64.
-storm_session := "--send-after 'selftest: storm: <had> of 8' --send '{nmi}' --send-after '}> ' --send 'set $tabstops = <now>\\n' " + \
-    "--send-after '}> ' --send 'continue\\n' "
+# Every processor takes the monitor's NMI, and each says so with a printf that no lock keeps from ddb's
+# own output, as in the C: a prompt may come out as `ddb{3d}eb> ugger`. So what is typed waits for the
+# prompt's brace alone, which nothing can split and no other line has.
+storm_session := "--send-after 'selftest: storm: <had> of 8' --send '{nmi}' --send-after '}' --send 'set $tabstops = <now>\\n' " + \
+    "--send-after '}' --send 'continue\\n' "
 storm_amd64 := replace(replace(storm_session, '<had>', '0'), '<now>', '1') + \
     replace(replace(storm_session, '<had>', '1'), '<now>', '2') + \
     replace(replace(storm_session, '<had>', '2'), '<now>', '3') + \
@@ -560,7 +563,7 @@ smoke-traps: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd
         --expect "NMI ... going to debugger" --expect "Stopped at      0x4" --expect "cs                              0x23" \
         --expect "ss                              0x1b" --expect "Bad user frame pointer: 0x" --expect "init: registers ok" --expect "init: x87 pointers clear" --expect "init: traps ok"
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init \
-        --monitor-after "init: a second of interrupts" --monitor nmi --send-after "ddb{" --send 'machine ddbcpu {{ddbmp_via1}}\n' \
+        --monitor-after "init: a second of interrupts" --monitor nmi --send-after "{" --send 'machine ddbcpu {{ddbmp_via1}}\n' \
         --send-after "{{ddbmp_via1_prompt}}" --send 'machine ddbcpu 1\n' --send-after "ddb{1}> " --send 'machine cpuinfo\n' \
         --send-after "ddb{1}> " --send 'machine ddbcpu 0\n' \
         --send-after "ddb{0}> " --send 'machine startcpu 1\n' --send-after "ddb{0}> " --send 'machine cpuinfo\n' \
