@@ -2372,7 +2372,7 @@ unlike `socket,listen=`/`connect=` neither VM has to start first. No kernel chan
 `vio* at virtio?` already attaches a second device on both archs. One harness detail follows
 from the kernel finding virtio-mmio slots bottom up while QEMU `virt` hands them out top down:
 on arm64 the link NIC is added to QEMU's command line before the user-mode one, so that
-`vio0` is still the user-mode NIC. `just smoke-link` is the first user and is not part of
+`vio0` is still the user-mode NIC. `just smoke-link` is the first user, and is part of
 `smoke`.
 
 QEMU's command line makes EDK2 boot the boot image at once: the boot image's device has

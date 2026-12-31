@@ -741,7 +741,7 @@ mod tests {
         let skip = "smoke: amd64 SKIPPED (decision 44): EMIBSD_ARCHS=unset\n";
         let ok = "smoke arm64: ok in 12.0s (3 expected line(s) seen, exit status 33)\n";
         let ok2 = "smoke2 arm64: ok in 40.0s (x)\n";
-        let wait = "smoke2: amd64 SKIPPED (N10.5.3): that step converts this recipe\n";
+        let wait = "smoke2: amd64 SKIPPED (N10.6.9): that step converts this recipe\n";
         assert_eq!(boot_counts(""), (0, 0, 0));
         assert_eq!(boot_counts(&format!("{skip}xtask: q\n{ok}")), (1, 0, 1));
         assert_eq!(boot_counts(skip), (1, 0, 0));
