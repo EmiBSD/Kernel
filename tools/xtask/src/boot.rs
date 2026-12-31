@@ -843,6 +843,8 @@ pub fn qemu(
 pub struct SmokeOptions<'a> {
     /// Serial lines that must appear.
     pub expects: &'a [&'a str],
+    /// `--expect-any`: for each, one of its texts, which `|` parts, must appear.
+    pub any: &'a [&'a str],
     /// `--expect-fn`: functions of the kernel that a stack trace on the console must name, by an
     /// address inside them (the kernel has no symbol table of its own to print names from).
     pub functions: &'a [&'a str],
@@ -929,6 +931,7 @@ fn smoke_once(
 ) -> Result<()> {
     let SmokeOptions {
         expects,
+        any,
         functions,
         kernel,
         rejects,
@@ -996,6 +999,7 @@ fn smoke_once(
         .collect();
     let mut timed_out = false;
     let mut stopped_when_seen = false;
+    let mut no_nmi = None;
     let mut next_send = 0;
     // Where in the transcript the next trigger is looked for: after the previous send.
     let mut search_from = 0;
@@ -1027,7 +1031,18 @@ fn smoke_once(
                 s.find(after).map(|_| t.len())
             });
             if let Some(len) = found {
-                if let Some(stdin) = stdin.as_mut() {
+                if text == crate::hwopts::NMI {
+                    if let Err(e) = crate::hwopts::send_nmi() {
+                        no_nmi = Some(e);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    println!(
+                        "xtask: NMI after {:.1}s (saw {after:?})",
+                        started.elapsed().as_secs_f32()
+                    );
+                } else if let Some(stdin) = stdin.as_mut() {
                     let text = crate::hwopts::expand_send(text);
                     send_paced(stdin, &text)?;
                     println!(
@@ -1062,7 +1077,7 @@ fn smoke_once(
                 .lock()
                 .map(|t| {
                     let s = String::from_utf8_lossy(&t);
-                    all_expects.iter().all(|e| s.contains(e))
+                    all_expects.iter().all(|e| s.contains(e)) && none_of(&s, any).is_empty()
                 })
                 .unwrap_or(false);
             if all {
@@ -1096,6 +1111,7 @@ fn smoke_once(
         .copied()
         .filter(|e| !serial.contains(e))
         .collect();
+    missing.extend(none_of(&serial, any));
     if let Some(symbols) = &symbols {
         let unnamed = functions.iter().filter(|f| !symbols.text_names(&serial, f));
         missing.extend(unnamed);
@@ -1127,7 +1143,7 @@ fn smoke_once(
         println!(
             "smoke {}: ok in {elapsed:.1}s ({} expected line(s) seen, {})",
             arch.name(),
-            all_expects.len() + functions.len(),
+            all_expects.len() + any.len() + functions.len(),
             if stopped_when_seen {
                 "stopped once all were seen".to_string()
             } else {
@@ -1155,7 +1171,9 @@ fn smoke_once(
     println!("-----");
     // `--screen-expect`: what the screen never showed, and its last text.
     crate::hwopts::screen_report();
-    let why = if timed_out {
+    let why = if let Some(e) = no_nmi {
+        format!("the monitor sent no NMI ({e})")
+    } else if timed_out {
         format!("timed out after {elapsed:.0}s")
     } else {
         format!("qemu exited with status {code:?}")
@@ -1192,6 +1210,14 @@ fn zone_marks(stderr: &str) -> String {
         .unwrap_or("");
     own.chars()
         .take_while(|&c| crate::efiboot::DIE_MARKS.contains(c))
+        .collect()
+}
+
+/// Those of `any` of which no text is in `serial` (`--expect-any 'A|B'`).
+fn none_of<'a>(serial: &str, any: &[&'a str]) -> Vec<&'a str> {
+    any.iter()
+        .copied()
+        .filter(|texts| !texts.split('|').any(|t| serial.contains(t)))
         .collect()
 }
 
@@ -1399,6 +1425,14 @@ mod tests {
         assert!(h.due(s(250), "amd64", 99).is_some());
         assert_eq!(h.due(s(299), "amd64", 99), None);
         assert!(h.due(s(300), "amd64", 99).is_some());
+    }
+
+    #[test]
+    fn one_text_of_an_expect_any_is_enough() {
+        let serial = "selftest: tsc not chosen: Unmeasured\nok\n";
+        let either = "time counter tsc of |tsc not chosen: ";
+        assert!(none_of(serial, &[either, "ok"]).is_empty());
+        assert_eq!(none_of("ok\n", &[either, "ok|no"]), [either]);
     }
 
     #[test]
