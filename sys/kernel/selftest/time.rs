@@ -101,7 +101,8 @@ pub fn clock_check() {
     }
 }
 
-/// Prints which time counter the machine chose, which must be the best of those it has, and waits 20 ms
+/// Prints which time counter the machine chose, which must be the best of those it has, and why it is
+/// not the processor's, whose measurement a busy host spoils: there must be a reason. Then it waits 20 ms
 /// by the clock of `delay(9)` and by the i8254: both clocks of ACPI must have seen as much go by. A wait
 /// may be long on a loaded host, never short but for the hundredth that the measurement of a clock may
 /// be off. Then the date of the battery clock, which the host's gives.
@@ -111,6 +112,7 @@ pub fn clocks_agree() {
     use crate::dev::acpi::acpitimer::ACPI_TIMECOUNTER;
     use crate::dev::clock_subr::{ClockYmdhms, clock_secs_to_ymdhms};
     use crate::dev::machine::clock::i8254_delay;
+    use crate::dev::machine::tsc::{ROUNDS, Unfit, tsc_unfit};
     use crate::time::clock::delay;
     use crate::time::tc::{TcEntry, tc_best, tc_choice, timecounter};
 
@@ -125,6 +127,17 @@ pub fn clocks_agree() {
         tc.frequency(),
         tc.quality()
     ));
+    if tc.name() != "tsc" {
+        match tsc_unfit() {
+            Some(Unfit::Unmeasured(good)) => printf(format_args!(
+                "selftest: tsc not chosen: no measurement had more than {good} good rounds of {ROUNDS}\n"
+            )),
+            Some(why) => printf(format_args!("selftest: tsc not chosen: {why:?}\n")),
+            None => printf(format_args!(
+                "selftest: tsc not chosen FAILED: nothing is against it\n"
+            )),
+        }
+    }
     let rank = |tc: &TcEntry| (tc.quality(), tc.frequency());
     let mut choice = [0; 128];
     let n = tc_choice(&mut choice);

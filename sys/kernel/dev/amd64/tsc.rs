@@ -62,6 +62,9 @@
 //!   when leaf 1 of `cpuid` has it. The emulator's goes with the host's clock on every processor and
 //!   does not say so in the leaf that is asked. And each measurement prints a line, for the smokes:
 //!   `tsc: calibrated against acpihpet0: <N> Hz` or `tsc: calibration against <tc> failed`.
+//! - Under feature `qemu` only: [`tsc_unfit`] tells the clocks' self-test why the counter is not the time
+//!   counter. What it goes by, `Tsc::good_rounds`, one store of a measurement that waits 300 ms, is in every
+//!   kernel, so that the measurement is the same code with the feature and without.
 //! - A reference that starts again during the measurement has gone all of its turn, and a counter
 //!   whose frequency is 0 after all is no time counter (OPENBSD_BUGS 1585).
 //! - A measurement that succeeds after the counter was registered as one that nobody chooses makes it the
@@ -114,6 +117,10 @@ const RECALIBRATE_SMI_THRESHOLD: u64 = 50000;
 const RECALIBRATE_DELAY_THRESHOLD: u64 = 50;
 /// The microseconds of a measurement's wait.
 const DELAY_USEC: u32 = 100_000;
+/// The rounds of a measurement.
+pub const ROUNDS: usize = 3;
+/// How many of them have to be good.
+const GOOD_ROUNDS: usize = 2;
 
 /// How a processor's counter goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +211,9 @@ struct Tsc {
     recalibrate: AtomicBool,
     /// `tsc_timecounter.tc_priv`: the clock that it is measured by.
     reference: Link<TcEntry>,
+    /// Not in the C: the good rounds of the measurement that had the most, -1 before the first
+    /// ([`Tsc::unfit`]).
+    good_rounds: AtomicI32,
 }
 
 /// The counter and the wait that a measurement goes by.
@@ -230,6 +240,7 @@ impl Tsc {
             quality: AtomicI32::new(-1000),
             recalibrate: AtomicBool::new(false),
             reference: Link::new(),
+            good_rounds: AtomicI32::new(-1),
         }
     }
 
@@ -242,14 +253,15 @@ impl Tsc {
         if !self.recalibrate.load(Ordering::Relaxed) {
             return;
         }
-        let measured = Bench {
+        let (good, measured) = Bench {
             clocks,
             count: &|| reference.get_timecount(),
             mask: reference.counter_mask(),
             frequency: reference.frequency(),
         }
-        .measure()
-        .filter(|&f| f != 0);
+        .measure();
+        self.good_rounds.fetch_max(good as i32, Ordering::Relaxed);
+        let measured = measured.filter(|&f| f != 0);
         if let Some(frequency) = measured {
             self.frequency.store(frequency, Ordering::Relaxed);
             self.quality.store(2000, Ordering::Relaxed);
@@ -316,6 +328,39 @@ impl Tsc {
             tc_reset_quality(tc, -1000);
         }
     }
+
+    /// Why it is nobody's choice; `None` if nothing is against it.
+    #[cfg(any(test, feature = "qemu"))]
+    fn unfit(&self) -> Option<Unfit> {
+        if !self.entry.is_set() {
+            return Some(Unfit::NoClock);
+        }
+        if self.quality.load(Ordering::Relaxed) > 0 {
+            return None;
+        }
+        // Without a measurement to come it is the processors' test that took its quality.
+        if !self.recalibrate.load(Ordering::Relaxed) {
+            return Some(Unfit::Apart);
+        }
+        match usize::try_from(self.good_rounds.load(Ordering::Relaxed)) {
+            Err(_) => Some(Unfit::Untried),
+            Ok(good) => (good < GOOD_ROUNDS).then_some(Unfit::Unmeasured(good)),
+        }
+    }
+}
+
+/// Why the processor's counter is not a time counter that anybody chooses.
+#[cfg(any(test, feature = "qemu"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// It is no clock: there is none, or its rate changes.
+    NoClock,
+    /// Two processors read different times.
+    Apart,
+    /// Nothing measured it.
+    Untried,
+    /// No measurement had two good rounds: the most that one had.
+    Unmeasured(usize),
 }
 
 /// The boot processor's, which is every processor's.
@@ -475,17 +520,18 @@ impl Bench<'_> {
         Some(tsc2.wrapping_sub(tsc1).saturating_mul(1_000_000) / usecs)
     }
 
-    /// `measure_tsc_freq(tc)`: the least of three rounds; `None` unless two of them were good.
-    fn measure(&self) -> Option<u64> {
+    /// `measure_tsc_freq(tc)`: how many of the three rounds were good, and the least of them, or `None`
+    /// unless two were.
+    fn measure(&self) -> (usize, Option<u64>) {
         // warmup the timers
         for _ in 0..3 {
             let _ = (self.count)();
             let _ = (self.clocks.tsc)();
         }
-        let good = [(); 3].map(|()| self.round());
-        let mut good = good.into_iter().flatten();
-        let (one, two) = (good.next()?, good.next()?);
-        Some(good.fold(one.min(two), u64::min))
+        let found = [(); ROUNDS].map(|()| self.round());
+        let good = found.iter().flatten().count();
+        let least = found.into_iter().flatten().min();
+        (good, least.filter(|_| good >= GOOD_ROUNDS))
     }
 }
 
@@ -500,6 +546,13 @@ pub fn cpu_recalibrate_tsc(tc: &'static TcEntry) {
 /// identification counted in its tenth of a second.
 pub fn tsc_timecounter_init(cpufreq: u64) {
     TSC.register(cpufreq, CLOCKS);
+}
+
+/// Why the counter is not the time counter, for the self-test that asks: `None` if nothing is against
+/// it, and then it has to be.
+#[cfg(feature = "qemu")]
+pub fn tsc_unfit() -> Option<Unfit> {
+    TSC.unfit()
 }
 
 /// `tsc_delay(usecs)`: `delay(9)` by the counter.
@@ -988,7 +1041,7 @@ mod tests {
             (u128::from(self.now.get()) * u128::from(hz) / 1_000_000_000) as u64
         }
 
-        fn measure(&self) -> Option<u64> {
+        fn measure(&self) -> (usize, Option<u64>) {
             Bench {
                 clocks: Clocks {
                     tsc: &|| {
@@ -1027,22 +1080,24 @@ mod tests {
                 (14_318_179, u32::MAX),
             ] {
                 for (what, rounds, good) in [
-                    ("all three", [GOOD, GOOD, GOOD], true),
-                    ("two", [GOOD, LATE, GOOD], true),
-                    ("off a little", [(40, false), (-40, false), GOOD], true),
-                    ("one", [LATE, GOOD, EARLY], false),
-                    ("none", [LATE, EARLY, LATE], false),
-                    ("taken twice", [TAKEN, TAKEN, GOOD], false),
+                    ("all three", [GOOD, GOOD, GOOD], 3),
+                    ("two", [GOOD, LATE, GOOD], 2),
+                    ("off a little", [(40, false), (-40, false), GOOD], 3),
+                    ("one", [LATE, GOOD, EARLY], 1),
+                    ("none", [LATE, EARLY, LATE], 0),
+                    ("taken at the end", [GOOD, GOOD, TAKEN], 2),
+                    // Still taken when the next one begins.
+                    ("taken twice", [TAKEN, TAKEN, GOOD], 0),
                 ] {
                     // The clock from its start, and about to start again.
                     let turn = (u64::from(mask) + 1) * 1_000_000_000 / tc_hz;
                     for now in [1_000_000, turn - 50_000_000, turn - 150_000_000] {
                         let world = World::new(tsc_hz, tc_hz, mask, &rounds);
                         world.now.set(now);
-                        let got = world.measure();
+                        let (rounds, got) = world.measure();
                         assert_eq!(
-                            got.is_some(),
-                            good,
+                            (rounds, got.is_some()),
+                            (good, good >= 2),
                             "{what} {tsc_hz} {tc_hz} {now}: {got:?}"
                         );
                         assert_eq!(world.waits.get(), 3);
@@ -1058,7 +1113,7 @@ mod tests {
     #[test]
     fn a_clock_that_stands_still_measures_nothing() {
         let world = World::new(1_000_000_000, 0, u32::MAX, &[]);
-        assert_eq!(world.measure(), None);
+        assert_eq!(world.measure(), (0, None));
         let still = Bench {
             clocks: Clocks {
                 tsc: &|| 7,
@@ -1068,7 +1123,7 @@ mod tests {
             mask: u32::MAX,
             frequency: 3_579_545,
         };
-        assert_eq!(still.measure(), None);
+        assert_eq!(still.measure(), (0, None));
     }
 
     /// A clock of `hz` that goes by a time in nanoseconds.
@@ -1166,6 +1221,10 @@ mod tests {
         }));
         let tsc: &'static TcEntry = Box::leak(Box::new(TcEntry::new(stamp)));
         assert!(stamp.known.entry.set(tsc).is_ok());
+        // Known to be measured, with no clock to do it.
+        stamp.known.recalibrate.store(true, Ordering::Relaxed);
+        assert_eq!(stamp.known.unfit(), Some(Unfit::Untried));
+        stamp.known.recalibrate.store(false, Ordering::Relaxed);
 
         // A wait on a busy machine is late.
         let measuring = |good: bool, step: &dyn Fn(Clocks<'_>)| {
@@ -1193,6 +1252,14 @@ mod tests {
         measuring(good[1], &|c| stamp.known.recalibrate_by(hpet, c));
         assert_eq!(tsc.frequency(), stamp.frequency());
         assert_eq!(tsc.quality(), stamp.quality());
+        // It is the active one unless there is a reason, which the self-test of a boot says.
+        let why = match (good, apart) {
+            (_, true) => Some(Unfit::Apart),
+            ([false, false], false) => Some(Unfit::Unmeasured(0)),
+            _ => None,
+        };
+        assert_eq!(stamp.known.unfit(), why);
+        assert_eq!(timecounter().name() == "tsc", why.is_none());
 
         let off = if tsc.frequency() == COUNTED {
             5_000_000
@@ -1323,6 +1390,7 @@ mod tests {
             ..shy
         };
         assert!(!without.is_clock());
+        assert_eq!(Tsc::new().unfit(), Some(Unfit::NoClock));
         assert!(cpu(Vendor::Intel, 6, 0x5e).is_clock());
     }
 }
