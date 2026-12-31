@@ -1107,3 +1107,5 @@ metadata:
 - [git] A series with text corrections moves cleanly in two passes: the corrections put into every tree of the old series with `commit-tree`, then each commit by `git merge-tree --write-tree --merge-base=<c>^ <parent> <c>`; no checkout, so nothing recompiles and a run on the tree goes on (N10.4.14).
 - `git -C reference/emibsd-lz show` is refused in an isolated worktree since 2026-12-31: `cargo xtask lz check` answers whether an LZ item of a `[[module.fn]]` row exists.
 - A `replace` of `    use x;` also matches the deeper `        use x;` of a test's body: anchor it on the newline before.
+- (N10.5.1) The commit hook looks at the tree before the whole Bash command runs: an edit and its `git commit` in one command commit what the hook never saw (unformatted code went in so). Edit first, `just fmt` and `just check-hal`, then `git commit` in a command of its own.
+- (N10.5.1) A justfile string of `"..."` turns `\n` into a newline: a `--send` text in a variable is written `\\n`, or `just --dry-run` shows the command over several lines.
