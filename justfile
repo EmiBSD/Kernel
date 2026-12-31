@@ -5176,6 +5176,9 @@ diff-openbsd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") bu
 # `smokes`: run it at each close and before a commit in pfsync, IPsec or wg.
 interop-openbsd: interop-pfsync interop-esp interop-wg
 
+# The OpenBSD disk of each architecture that `archs` names, as `ramdisks` checks the userland.
+openbsd_disks := (if has_amd64 == "true" { "-f target/openbsd/amd64/installed" } else { "" }) + both_archs_a + (if has_arm64 == "true" { "-f target/openbsd/arm64/installed" } else { "" })
+
 # Each VM in turn owns states and sends them to the other: inserts, the clearing of a state by
 # its owner, bulk updates both ways, the replay counters of SAs both ways, and the peer's
 # discard counters at zero. Two markers are what this kernel does and OpenBSD 8.0 does not
@@ -5183,14 +5186,14 @@ interop-openbsd: interop-pfsync interop-esp interop-wg
 # update (`o-nosync-absent-17`), and B's copy of our SA's replay counter is 16384 ahead
 # (`o-rpl-ahead-19`). Not staged, and left to the host tests: a bulk update cut half way, a
 # race at `down` (rows 742 and 768), 2^32 packets (row 758) and `defer`.
-interop-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+interop-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "interop-pfsync: no ramdisk image; run just userland first"; exit 1; }
-    @test -f target/openbsd/arm64/installed || \
+    @test {{openbsd_disks}} || \
         { echo "interop-pfsync: no OpenBSD disk; run just diff-openbsd first"; exit 1; }
     @mkdir -p "${EMIBSD_RUN_DIR:-target/interop}"
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
-        --arch amd64 --kernel target/{{amd64}}/debug/bsd --b-openbsd --show-transcripts --timeout 600 \
+        --arch amd64 --image tree --b-openbsd --show-transcripts --timeout 600 \
         {{pfsync_both}} {{interop_pfsync}} \
         {{interop_pfsync_expect}}
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
@@ -5202,14 +5205,14 @@ interop-pfsync: (build-amd64 "--features qemu") (build-arm64 "--features qemu") 
 # extended sequence numbers with `difftest pfkey-sa` (our difftest, sent to B over the
 # link). The last SA pair is row 759's: neither end accepts the other's packets
 # (`r759-refused-24`), the accepted cost of decision 67.
-interop-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+interop-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "interop-esp: no ramdisk image; run just userland first"; exit 1; }
-    @test -f target/openbsd/arm64/installed || \
+    @test {{openbsd_disks}} || \
         { echo "interop-esp: no OpenBSD disk; run just diff-openbsd first"; exit 1; }
     @mkdir -p "${EMIBSD_RUN_DIR:-target/interop}"
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
-        --arch amd64 --kernel target/{{amd64}}/debug/bsd --b-openbsd --show-transcripts --timeout 600 \
+        --arch amd64 --image tree --b-openbsd --show-transcripts --timeout 600 \
         {{pfsync_both}} {{interop_esp1}} {{esp2_a}} {{esp2_b}} {{interop_esp3}} \
         {{esp2_expect}} {{interop_esp_expect}}
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
@@ -5218,14 +5221,14 @@ interop-esp: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
         {{esp2_expect}} {{interop_esp_expect}}
 
 # A wg(4) handshake begun by each end.
-interop-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+interop-wg: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "interop-wg: no ramdisk image; run just userland first"; exit 1; }
-    @test -f target/openbsd/arm64/installed || \
+    @test {{openbsd_disks}} || \
         { echo "interop-wg: no OpenBSD disk; run just diff-openbsd first"; exit 1; }
     @mkdir -p "${EMIBSD_RUN_DIR:-target/interop}"
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
-        --arch amd64 --kernel target/{{amd64}}/debug/bsd --b-openbsd --show-transcripts --timeout 600 \
+        --arch amd64 --image tree --b-openbsd --show-transcripts --timeout 600 \
         {{pfsync_both}} {{interop_wg}} \
         {{interop_wg_expect}}
     EMIBSD_RUN_DIR="${EMIBSD_RUN_DIR:-target/interop}" {{xtask}} smoke2 {{reject}} --reject 'panic:' {{smp}} \
