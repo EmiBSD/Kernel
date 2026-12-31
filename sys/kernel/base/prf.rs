@@ -143,7 +143,7 @@ use hal::cpu::intr::{IPL_HIGH, splhigh};
 use hal::panic::PanicMsg;
 pub use hal::prf::{log, printf};
 use hal::sync::klock;
-use hal::sync::mutex::RawMutex;
+use hal::sync::mutex::{RawHold, RawMutex};
 
 use crate::base::log::{Buf, log_open, logwakeup, msgbuf_putchar, msgbufmapped};
 use crate::base::panic;
@@ -319,9 +319,7 @@ pub(crate) fn vlog<G: ProcGlue>(level: Option<i32>, args: fmt::Arguments<'_>) {
         kprintf::<G>(args, TOLOG, None);
     }
     if !log_open::<G>() {
-        KPRINTF_MUTEX.enter();
-        kprintf::<G>(args, TOCONS, None);
-        KPRINTF_MUTEX.leave();
+        kprintf_cons::<G>(args, TOCONS, &KPRINTF_MUTEX.enter());
     }
     logwakeup::<G>(); // wake up anyone waiting for log msgs
 }
@@ -395,9 +393,7 @@ pub(crate) fn log_putchar(c: u8) {
 /// `vprintf`, and [`printf`]'s work: `args` to the console and the message buffer. Returns the
 /// number of characters.
 pub fn vprintf<G: ProcGlue>(args: fmt::Arguments<'_>) -> usize {
-    KPRINTF_MUTEX.enter();
-    let retval = kprintf::<G>(args, TOCONS | TOLOG, None);
-    KPRINTF_MUTEX.leave();
+    let retval = kprintf_cons::<G>(args, TOCONS | TOLOG, &KPRINTF_MUTEX.enter());
     if !hal::cpu::panicking() {
         logwakeup::<G>();
     }
@@ -421,16 +417,14 @@ pub fn snprintf(buf: &mut [u8], args: fmt::Arguments<'_>) -> usize {
     retval
 }
 
-/// `kprintf`: formats `args` and gives each character to [`kputchar`] with `oflags` and `tp`.
-/// The caller holds `kprintf_mutex` for `TOCONS`. Returns the number of characters.
+/// `kprintf` with `TOCONS`, under `kprintf_mutex` (`MUTEX_ASSERT_LOCKED`), whose hold is the proof.
+fn kprintf_cons<G: ProcGlue>(args: fmt::Arguments<'_>, oflags: i32, _held: &RawHold<'_>) -> usize {
+    kprintf::<G>(args, oflags, None)
+}
+
+/// `kprintf`: formats `args` and gives each character to [`kputchar`] with `oflags` and `tp`;
+/// [`kprintf_cons`] is the one with `TOCONS`. Returns the number of characters.
 fn kprintf<G: ProcGlue>(args: fmt::Arguments<'_>, oflags: i32, tp: Option<&Tty<G>>) -> usize {
-    #[cfg(feature = "diagnostic")]
-    if oflags & TOCONS != 0 && !KPRINTF_MUTEX.owned() {
-        crate::assert::kpanic(format_args!(
-            "mutex {:p} not held in kprintf",
-            &raw const KPRINTF_MUTEX
-        ));
-    }
     format_to(args, |c| kputchar::<G>(c, oflags, tp))
 }
 

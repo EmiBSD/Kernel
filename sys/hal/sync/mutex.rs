@@ -132,6 +132,9 @@
 //!   ever under `MULTIPROCESSOR`, or carries on with two owners without it).
 //! - [`DbMutex::leave`] by a CPU that does not own the mutex panics in every configuration
 //!   (the C's check is `DIAGNOSTIC`'s): the interrupt state it restores is its owner's.
+//! - [`RawMutex::enter`] keeps the C's early return after a panic and in ddb, and its hold
+//!   ([`RawHold`]) remembers which it was: what was entered is left and its level restored whoever is
+//!   in ddb by then, and what was not entered is not left (OPENBSD_BUGS 1773).
 //! - `mtx_oldipl` is not kept in the mutex: the guard holds the level to restore, which only
 //!   the owner ever read.
 //!
@@ -605,12 +608,17 @@ impl RawMutex {
     }
 
     /// `mtx_enter(9)`: raises the level, then takes the mutex, spinning a little and then
-    /// parking while another CPU holds it. After a panic or in ddb it returns at once
-    /// without the mutex (the C's: a stopped CPU may hold it).
-    pub fn enter(&self) {
+    /// parking while another CPU holds it; held until the hold is dropped. After a panic or in ddb it
+    /// returns at once without the mutex (the C's: a stopped CPU may hold it), with a hold of nothing.
+    pub fn enter(&self) -> RawHold<'_> {
+        self.enter_in(cpu::past_caring())
+    }
+
+    /// [`enter`](Self::enter), the kernel being past caring or not.
+    fn enter_in(&self, past_caring: bool) -> RawHold<'_> {
         // Avoid deadlocks after panic or in DDB
-        if cpu::past_caring() {
-            return;
+        if past_caring {
+            return RawHold::of(None);
         }
         // WITNESS_CHECKORDER: not configured.
         let wantipl = self.wantipl.load(Ordering::Relaxed);
@@ -639,14 +647,15 @@ impl RawMutex {
         #[cfg(feature = "diagnostic")]
         cpu::mutex_level(1);
         // WITNESS_LOCK: not configured.
+        RawHold::of(Some(self))
     }
 
-    /// `mtx_enter_try(9)`: takes the mutex if it is free; `false` (at the old level)
-    /// otherwise. `true` after a panic or in ddb.
-    pub fn enter_try(&self) -> bool {
+    /// `mtx_enter_try(9)`: takes the mutex if it is free; `None` (at the old level)
+    /// otherwise. A hold of nothing after a panic or in ddb.
+    pub fn enter_try(&self) -> Option<RawHold<'_>> {
         // Avoid deadlocks after panic or in DDB
         if cpu::past_caring() {
-            return true;
+            return Some(RawHold::of(None));
         }
         let wantipl = self.wantipl.load(Ordering::Relaxed);
         let s = if wantipl == IPL_NONE {
@@ -664,7 +673,7 @@ impl RawMutex {
             #[cfg(feature = "diagnostic")]
             cpu::mutex_level(1);
             // WITNESS_LOCK: not configured.
-            return true;
+            return Some(RawHold::of(Some(self)));
         }
         if wantipl != IPL_NONE {
             intr::splx(s);
@@ -676,18 +685,13 @@ impl RawMutex {
                 core::ptr::from_ref(self)
             ));
         }
-        false
+        None
     }
 
-    /// `mtx_leave(9)`: releases the mutex (handing it to a CPU parked on it, if one is),
-    /// then restores the level it was entered at. Nothing after a panic or in ddb. A caller
-    /// that does not hold the mutex is `panic(9)` under `DIAGNOSTIC` and releases it
-    /// otherwise, as the C's.
-    pub fn leave(&self) {
-        // Avoid deadlocks after panic or in DDB
-        if cpu::past_caring() {
-            return;
-        }
+    /// `mtx_leave(9)`, the drop of a hold that has the mutex: releases it (handing it to a CPU parked
+    /// on it, if one is), then restores the level it was entered at; so too when the kernel has
+    /// panicked since or another CPU is in ddb.
+    fn leave(&self) {
         // WITNESS_UNLOCK: not configured.
         #[cfg(feature = "diagnostic")]
         cpu::mutex_level(-1);
@@ -729,6 +733,33 @@ impl RawMutex {
     /// `mtx->mtx_oldipl = ipl`, by the owner (`msleep`'s cold path lowers through it).
     pub fn set_oldipl(&self, ipl: i32) {
         self.oldipl.store(ipl, Ordering::Relaxed);
+    }
+}
+
+/// What [`RawMutex::enter`] gives, whose drop is `mtx_leave(9)`: the mutex, or nothing when the kernel was
+/// past caring. Which of the two is settled when it is entered: the debugger may come and go on
+/// another CPU, or on this one on top of the holder, before it is left.
+#[must_use = "dropping the hold at once leaves the mutex"]
+pub struct RawHold<'a> {
+    mutex: Option<&'a RawMutex>,
+    /// The mutex belongs to the CPU that entered it.
+    _not_send: PhantomData<*const ()>,
+}
+
+impl<'a> RawHold<'a> {
+    fn of(mutex: Option<&'a RawMutex>) -> Self {
+        Self {
+            mutex,
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for RawHold<'_> {
+    fn drop(&mut self) {
+        if let Some(mutex) = self.mutex {
+            mutex.leave();
+        }
     }
 }
 
@@ -811,6 +842,12 @@ impl DbMutex {
     /// The owner's word (0: free), for assertions.
     pub fn owner(&self) -> usize {
         self.owner.load(Ordering::Relaxed)
+    }
+
+    /// Whether this CPU holds it: what a trap that no mask keeps out (amd64's NMI) asks before it
+    /// takes it, since the code it interrupted may be the holder's.
+    pub fn owned(&self) -> bool {
+        self.owner() == self_word()
     }
 }
 
@@ -971,10 +1008,8 @@ fn enter_slow(w: &AtomicUsize, me: usize, mut owner: usize) {
 /// next owner sees every write made under the mutex), and when CPUs were parked on it (the
 /// waiter bit) the first one waiting for this mutex woken. One swap, where the C compares
 /// and swaps with its own word. For a [`Mutexed`] the guard proves the hold, so the old value
-/// is this CPU's word, with or without the bit. A [`RawMutex`] checks its owner under
-/// `DIAGNOSTIC` only, as the C's `mtx_leave`; without it, a CPU that does not hold the mutex
-/// releases it as the C's does (the C's compare fails and its slow path stores NULL): the
-/// legacy mutex guards no data of `hal`'s, so no `hal` invariant rests on its owner.
+/// is this CPU's word, with or without the bit; so does a [`RawMutex`]'s [`RawHold`], and the
+/// owner is checked under `DIAGNOSTIC` too, as the C's `mtx_leave`.
 #[inline]
 fn release(w: &AtomicUsize) {
     if w.swap(0, Ordering::Release) & MTX_WAITERS != 0 {
@@ -1261,17 +1296,17 @@ mod tests {
         static M: RawMutex = RawMutex::new(IPL_NONE);
         assert_eq!(M.wantipl(), IPL_MPFLOOR);
         let base = testutil::spl_level();
-        M.enter();
+        let hold = M.enter();
         assert_eq!(M.owner(), mtx_curcpu());
         assert!(M.owned());
         assert!(testutil::spl_level() >= IPL_MPFLOOR);
         assert_eq!(M.oldipl(), base);
-        assert!(!thread::spawn(|| M.enter_try()).join().unwrap());
-        M.leave();
+        assert!(thread::spawn(|| M.enter_try().is_none()).join().unwrap());
+        drop(hold);
         assert_eq!(M.owner(), 0);
         assert_eq!(testutil::spl_level(), base);
-        assert!(M.enter_try());
-        M.leave();
+        assert!(M.enter_try().is_some());
+        assert_eq!(M.owner(), 0);
 
         static N: RawMutex = RawMutex::new(IPL_NONE);
         static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -1280,17 +1315,41 @@ mod tests {
             for _ in 0..4 {
                 s.spawn(|| {
                     for _ in 0..5000 {
-                        N.enter();
+                        let hold = N.enter();
                         assert_eq!(INSIDE.fetch_add(1, Ordering::Relaxed), 0);
                         COUNT.fetch_add(1, Ordering::Relaxed);
                         INSIDE.fetch_sub(1, Ordering::Relaxed);
-                        N.leave();
+                        drop(hold);
                     }
                 });
             }
         });
         assert_eq!(COUNT.load(Ordering::Relaxed), 20000);
         assert_eq!(N.owner(), 0);
+    }
+
+    /// What was entered is left, whoever is in ddb when it is; what was not, because the kernel was past
+    /// caring, leaves alone the mutex of the code it came on top of, and another CPU's.
+    #[test]
+    fn a_raw_hold_leaves_what_it_entered_and_nothing_else() {
+        testutil::install();
+        static M: RawMutex = RawMutex::new(IPL_NONE);
+        let base = testutil::spl_level();
+        // The debugger on top of the holder prints a line of its own.
+        let outer = M.enter_in(false);
+        drop(M.enter_in(true));
+        assert_eq!(M.owner(), mtx_curcpu(), "still the outer one's");
+        drop(outer);
+        assert_eq!((M.owner(), testutil::spl_level()), (0, base));
+
+        // Entered while another CPU was in ddb, left when a third one has the mutex.
+        let nothing = M.enter_in(true);
+        assert_eq!(M.owner(), 0);
+        let hold = M.enter_in(false);
+        drop(nothing);
+        assert_eq!(M.owner(), mtx_curcpu());
+        drop(hold);
+        assert_eq!((M.owner(), testutil::spl_level()), (0, base));
     }
 
     /// `__mtx_init` resets the owner and takes the level as given; `__MUTEX_IPL` raises a
