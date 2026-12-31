@@ -602,7 +602,12 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
     makefs(&tool, &staging, &owners, size, &work.join("a.ffs"))
 }
 
-/// The FAT system partition holding `EFI/BOOT/<efi_name>`.
+/// The end of the EFI system partition, and so of an image without a swap, that no file takes:
+/// smoke-nvme and smoke-smmu write there raw on the disk that holds their root (the justfile's
+/// `raw_end`).
+const ESP_FREE_END: usize = 512 * 1024;
+
+/// The FAT system partition holding `EFI/BOOT/<efi_name>`, its last [`ESP_FREE_END`] bytes free.
 fn make_esp(arch: Arch, efi: &[u8]) -> Result<Vec<u8>> {
     let mut part = Cursor::new(vec![0u8; (ESP_SECTORS * SECTOR) as usize]);
     fatfs::format_volume(
@@ -617,7 +622,17 @@ fn make_esp(arch: Arch, efi: &[u8]) -> Result<Vec<u8>> {
         }
         fs.unmount()?;
     }
-    Ok(part.into_inner())
+    let part = part.into_inner();
+    if part[part.len() - ESP_FREE_END..].iter().any(|&b| b != 0) {
+        return Err(format!(
+            "{} ({} bytes) reaches the last {ESP_FREE_END} bytes of the EFI system partition, \
+             where smoke-nvme and smoke-smmu write: raise ESP_SECTORS",
+            efi_name(arch),
+            efi.len()
+        )
+        .into());
+    }
+    Ok(part)
 }
 
 /// A part of a disk image as a file of its own: the bytes from `start`, `len` of them.
@@ -1362,6 +1377,19 @@ mod tests {
         assert_eq!(with.len(), disk.len());
         let swap = crate::dumpcheck::swap_of(&with[label..label + 512]);
         assert_eq!(swap, Some((ALIGN + ESP_SECTORS, 4096)));
+    }
+
+    #[test]
+    fn the_end_of_the_system_partition_stays_free() {
+        let whole = (ESP_SECTORS * SECTOR) as usize;
+        for arch in [Arch::Arm64, Arch::Amd64] {
+            // One that fills half of it leaves the end alone; one whose last byte is there does not.
+            let esp = make_esp(arch, &vec![0xa5; whole / 2]).unwrap();
+            assert_eq!(esp.len(), whole);
+            assert!(esp[whole - ESP_FREE_END..].iter().all(|&b| b == 0));
+            let e = make_esp(arch, &vec![0xa5; whole - ESP_FREE_END]).unwrap_err();
+            assert!(e.to_string().contains("raise ESP_SECTORS"), "{e}");
+        }
     }
 
     #[test]

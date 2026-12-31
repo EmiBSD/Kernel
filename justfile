@@ -2747,15 +2747,26 @@ ext2_host := "--cat /m10d-ext2.txt=m10d-ext2-42 --cat /d/sub.txt=m10d-ext2-sub-4
 # (`--root tree --duid`, the fstab's root by that DUID), so efiboot loads /bsd from it and passes
 # its DUID, and setroot mounts the root from the disk whose label has it. The controller interrupts
 # by MSI-X (`: msix`). The session logs in, `mount` shows the root, bioctl(8) asks nvme0 (its bio(4)
-# ioctls), a file is written on the root and read back, raw I/O past the file system reads back what
-# it wrote and `vmstat -i` counts nvme0's interrupts. amd64: q35's slot 3, after the NIC and before
-# the virtio-blk disk, so the namespace is sd0. Its raw writes go to the disk's last 512 KB, the
-# free end of the EFI system partition, whatever the size of the tree (`k`, in blocks of 64 KB, from
-# the label). arm64: the controller is the first device on `virt`'s PCI bus (pciecam, device tree;
-# pci0 dev 1) and interrupts through the GICv2m frame (ampintcmsi); the virtio-mmio disks attach
-# before the PCI bus, so the persistent disk is sd0 and the namespace sd1 (scsibus1). Part of
-# `smoke`.
+# ioctls), a file is written on the root and read back, raw I/O at the disk's free end (`raw_end`)
+# reads back what it wrote and `vmstat -i` counts nvme0's interrupts. amd64: q35's slot 3, after the
+# NIC and before the virtio-blk disk, so the namespace is sd0. arm64: the controller is the first
+# device on `virt`'s PCI bus (pciecam, device tree; pci0 dev 1) and interrupts through the GICv2m
+# frame (ampintcmsi); the virtio-mmio disks attach before the PCI bus, so the persistent disk is sd0
+# and the namespace sd1 (scsibus1). Part of `smoke`.
 nvme_duid := "4e564d45524f4f54"
+
+# Raw I/O on `<disk>`, the disk that holds the mounted root: 512 KB written and 4 MB read, then one
+# sector that names `<mark>` written and read back. It writes only to the disk's last 512 KB, the end
+# of the EFI system partition, which `make_esp` (tools/xtask/src/efiboot.rs) refuses to fill, so
+# whatever the size of the tree none of its files is under it. `k` is where that starts, in blocks of
+# 64 KB, from the label's `total sectors: N`; `s` is the sector.
+raw_end := "--send-after '# ' --send 'disklabel <disk> | while read a b c; do [ \"$b\" = sectors: ] && echo $((c/128-8)) >/tmp/k; done\\n' " + \
+    "--send-after '# ' --send 'k=$(cat /tmp/k); s=$((k*128+9))\\n' " + \
+    "--send-after '# ' --send 'dd if=/dev/zero of=/dev/r<disk>c bs=64k seek=$k count=8 && dd if=/dev/r<disk>c of=/dev/null bs=64k count=64\\n' " + \
+    "--send-after '# ' --send 'echo <mark>-raw-$((40+2)) | dd of=/dev/r<disk>c bs=512 seek=$s conv=sync 2>/dev/null; dd if=/dev/r<disk>c bs=512 skip=$s count=1 2>/dev/null\\n'"
+nvme_raw_amd64 := replace(replace(raw_end, '<disk>', 'sd0'), '<mark>', 'm13a')
+nvme_raw_arm64 := replace(replace(raw_end, '<disk>', 'sd1'), '<mark>', 'm13a')
+smmu_raw := replace(replace(raw_end, '<disk>', 'sd1'), '<mark>', 'm16f')
 
 smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--features qemu") build-init-arm64 efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
@@ -2766,9 +2777,7 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'bioctl nvme0\n' \
         --send-after '# ' --send 'echo m13a-nvme-$((40+2)) >/m13a.txt && cat /m13a.txt\n' \
-        --send-after '# ' --send 'disklabel sd0 | while read a b c; do [ "$b" = sectors: ] && echo $((c/128-8)) >/tmp/k; done; k=$(cat /tmp/k)\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd0c bs=64k seek=$k count=8 && dd if=/dev/rsd0c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13a-raw-$((40+2)) | dd of=/dev/rsd0c bs=512 seek=$((k*128+9)) conv=sync 2>/dev/null; dd if=/dev/rsd0c bs=512 skip=$((k*128+9)) count=1 2>/dev/null\n' \
+        {{nvme_raw_amd64}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "nvme0 at pci0 dev 3 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
         --expect "NVMe 1.4" --expect "nvme0: QEMU NVMe Ctrl, firmware " --expect "serial EMIBSD0001" \
@@ -2787,8 +2796,7 @@ smoke-nvme: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'bioctl nvme0\n' \
         --send-after '# ' --send 'echo m13a-nvme-$((40+2)) >/m13a.txt && cat /m13a.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd1c bs=64k seek=1010 count=8 && dd if=/dev/rsd1c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m13a-raw-$((40+2)) | dd of=/dev/rsd1c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd1c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        {{nvme_raw_arm64}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "nvme0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
         --expect "nvme0: QEMU NVMe Ctrl, firmware " --expect "serial EMIBSD0001" \
@@ -2875,8 +2883,8 @@ smoke-ahci: (build-amd64 "--features qemu") build-init-amd64 (build-arm64 "--fea
 # through it: with the SMMU enabled, DMA that bypasses the stream's domain aborts (checked
 # once by handing the PCI functions their untranslated tags: nvme0 could not even identify
 # and smmu0 printed `smmu0: event 0x800000010 ...` for stream 8), so a root mounted
-# from nvme0, a file written and read back and raw dd through the namespace show the NVMe
-# DMA (queues, PRP lists, data, and the MSI-X doorbell loaded into the function's tag) going
+# from nvme0, a file written and read back and raw dd through the namespace (`raw_end`) show the
+# NVMe DMA (queues, PRP lists, data, and the MSI-X doorbell loaded into the function's tag) going
 # through the SMMU's page tables; `--reject 'smmu0: '` fails the run on any event, global
 # error or command queue error. The second boot is `virt,acpi=on` with the SMMUv3 in the
 # IORT: at the pin smmu_acpi matches only SMMUv2 nodes, so no smmu attaches, the SMMU stays
@@ -2891,8 +2899,7 @@ smoke-smmu: (build-arm64 "--features qemu") build-init-arm64 efiboot-arm64 efibo
         {{disk_login}} \
         --send-after '# ' --send 'mount\n' \
         --send-after '# ' --send 'echo m16f-smmu-$((40+2)) >/m16f.txt && cat /m16f.txt\n' \
-        --send-after '# ' --send 'dd if=/dev/zero of=/dev/rsd1c bs=64k seek=1010 count=8 && dd if=/dev/rsd1c of=/dev/null bs=64k count=64\n' \
-        --send-after '# ' --send 'echo m16f-raw-$((40+2)) | dd of=/dev/rsd1c bs=512 seek=130000 conv=sync 2>/dev/null; dd if=/dev/rsd1c bs=512 skip=130000 count=1 2>/dev/null\n' \
+        {{smmu_raw}} \
         --send-after '# ' --send 'vmstat -i\n' \
         --expect "smmu0 at mainbus0" \
         --expect "nvme0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x0010 rev 0x02: msix, NVMe 1.4" \
