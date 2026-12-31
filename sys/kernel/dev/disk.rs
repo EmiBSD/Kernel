@@ -163,6 +163,8 @@
 //! - `readdoslabel`'s `daddr_t *partoffp` is an `Option<&mut Daddr>`, its `spoofonly` a
 //!   `bool`. The label it reads is checked in a copy with zeros past the sector's end
 //!   (OPENBSD_BUGS 1778).
+//! - `spoofmbr` reads each extended boot record at its link's offset from the extended partition's
+//!   start, so every logical partition is offered (OPENBSD_BUGS 1777).
 //! - `bounds_check_with_label` returns `true` where the C returns 0 (go on with the
 //!   transfer) and `false` for -1 (the buffer is finished: an error or end of partition).
 //! - `disk_readlabel` returns `Err(DiskReadlabelError)`, whose `Display` is the C's message,
@@ -1511,7 +1513,9 @@ pub fn spoofmbr(
                 }
                 DOSPTYP_EFI => continue,
                 DOSPTYP_EXTEND | DOSPTYP_EXTENDL => {
-                    sector = start + u64::from(extoff);
+                    // A link counts from the extended partition, not from its own record
+                    // (OPENBSD_BUGS 1777).
+                    sector = u64::from(extoff) + u64::from(u32::from_le(d.dp_start));
                     if extoff == 0 {
                         extoff = start as u32;
                         sector = 0;
@@ -2989,6 +2993,45 @@ mod tests {
         // Without its signature it holds no partition.
         poke(64 * 512 + 510, &[0, 0]);
         assert_eq!(spoof(), [(FS_UNUSED, 0, 0); 3]);
+    }
+
+    /// Three records in a chain, each with one partition and, but for the last, a link: a
+    /// partition counts from its own record, a link from the extended partition at 64.
+    #[test]
+    fn every_logical_partition_of_an_extended_one_is_offered() {
+        let _g = setup(256);
+        for (at, entries) in [
+            (64, &[(DOSPTYP_FAT32, 1, 15), (DOSPTYP_EXTEND, 40, 21)][..]),
+            (
+                104,
+                &[(DOSPTYP_LINUX, 1, 20), (DOSPTYP_EXTENDL, 80, 31)][..],
+            ),
+            (144, &[(DOSPTYP_NTFS, 1, 30)][..]),
+        ] {
+            mbr(entries);
+            let record: Vec<u8> = IMG.lock().unwrap_or_else(|e| e.into_inner())[..512].to_vec();
+            poke(at * 512, &record);
+        }
+        mbr(&[(DOSPTYP_FAT16B, 32, 32), (DOSPTYP_EXTENDL, 64, 128)]);
+
+        let mut lp = spoofed(256);
+        initdisklabel(&mut lp).expect("geometry");
+        assert_eq!(read_dos(&mut lp, None, true), Ok(()));
+        let i = usize::from(b'i' - b'a');
+        let found: Vec<_> = lp.d_partitions[i..i + 5]
+            .iter()
+            .map(|p| (p.p_fstype, dl_getpoffset(p), dl_getpsize(p)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (FS_MSDOS, 32, 32),
+                (FS_MSDOS, 65, 15),
+                (FS_EXT2FS, 105, 20),
+                (FS_NTFS, 145, 30),
+                (FS_UNUSED, 0, 0)
+            ]
+        );
     }
 
     #[test]
