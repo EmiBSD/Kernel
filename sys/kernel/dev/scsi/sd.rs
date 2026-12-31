@@ -138,11 +138,13 @@
 //! - The C's `-1` returns (`sd_read_cap*`, `sd_get_parms`) are `Err(EIO)`; every caller only
 //!   tests for non-zero, and `sdopen` turns a failed `sd_get_parms` into `ENXIO` as the C
 //!   does.
-//! - The in-core label is built in a local, as LZ does (a label being read is never the
+//! - The in-core label is built apart, in a block of `malloc(9)` (`M_TEMP`, `M_WAITOK`: over
+//!   1 KB, held while the disk is read; LZ had a local). A label being read is never the
 //!   one `sdstrategy` and `sdstart` check): `sdgetdisklabel` publishes the initialised label
 //!   when no partition is open (what the C's in-core label holds while `readdisklabel` reads
 //!   into it), and `sdopen` and `DIOCRLDINFO` install the result. `DIOCWDINFO` writes a copy
-//!   of the in-core label.
+//!   of the in-core label. (The C's `DIOCRLDINFO` has the same block; its `sdopen` and
+//!   `DIOCWDINFO` work on the softc's label and allocate nothing.)
 //! - `sdopen` has no thread argument (the C never reads it), so `sdsize` opens through it
 //!   directly (LZ's `sdopen_noproc` is gone). `sdread` and `sdwrite` hand physio the current
 //!   thread, which the C's physio takes itself.
@@ -219,8 +221,8 @@ use sysdefs::base::malloc::M_TEMP;
 use sysdefs::base::pod::AbiPod;
 use sysdefs::base::types::{Daddr, Dev};
 use sysdefs::dev::disklabel::{
-    DISKMAGIC, DTYPE_FLOPPY, DTYPE_SCSI, Disklabel, FS_SWAP, MAXPARTITIONS, RAW_PART, disklabeldev,
-    diskminor, diskpart, diskunit, dl_setdsize,
+    DISKLABEL_SIZE, DISKMAGIC, DTYPE_FLOPPY, DTYPE_SCSI, Disklabel, FS_SWAP, MAXPARTITIONS,
+    RAW_PART, disklabeldev, diskminor, diskpart, diskunit, dl_setdsize,
 };
 use sysdefs::dev::dkio::{
     DIOCCACHESYNC, DIOCEJECT, DIOCGCACHE, DIOCGDINFO, DIOCGPART, DIOCGPDINFO, DIOCINQ, DIOCLOCK,
@@ -243,7 +245,7 @@ use crate::dev::device::{
 };
 use crate::dev::disk::{
     Disk, DiskRef, bounds_check_with_label, disk_attach, disk_busy, disk_closepart, disk_detach,
-    disk_openpart, disk_unbusy, dkcksum, findblkmajor, setdisklabel,
+    disk_openpart, disk_unbusy, dkcksum, findblkmajor, initdisklabel, label_alloc, setdisklabel,
 };
 use crate::dev::disksubr::{readdisklabel, writedisklabel};
 use crate::dev::scsi::scsi_all::{
@@ -832,9 +834,12 @@ fn sdopen_locked<G: ProcGlue>(
         // SC_DEBUG(link, SDEV_DB3, ("Params loaded\n")).
 
         // Load the partition info if not already loaded.
-        let mut lp = Disklabel::zeroed();
+        // (In a block, where the C fills the in-core label: this frame is under the read of
+        // the label.)
+        let mut lp = label_alloc(M_TEMP);
         error = sdgetdisklabel::<G>(dev, sc, &mut lp, false);
         sc.sc_dk.label_store(&lp);
+        drop(lp);
         // SC_DEBUG(link, SDEV_DB3, ("Disklabel loaded\n")).
         !matches!(error, Err(Errno::EIO | Errno::ENXIO))
     };
@@ -1320,16 +1325,16 @@ pub fn sdioctl<G: ProcGlue>(dev: Dev, cmd: u64, addr: &mut [u8], flag: i32) -> R
     // exit: the handle's drop is device_unref.
     match cmd {
         DIOCRLDINFO => {
-            let mut lp = Disklabel::zeroed();
+            let mut lp = label_alloc(M_TEMP);
             let _ = sdgetdisklabel::<G>(dev, sc, &mut lp, false);
             sc.sc_dk.label_store(&lp);
             Ok(())
         }
 
         DIOCGPDINFO => {
-            let mut lp = Disklabel::zeroed();
+            let mut lp = label_alloc(M_TEMP);
             let _ = sdgetdisklabel::<G>(dev, sc, &mut lp, true);
-            ioctl_ret(addr, &lp)
+            ioctl_ret(addr, &*lp)
         }
 
         DIOCGDINFO => {
@@ -1353,8 +1358,10 @@ pub fn sdioctl<G: ProcGlue>(dev: Dev, cmd: u64, addr: &mut [u8], flag: i32) -> R
 
             let _lock = sc.sc_dk.lock()?;
 
-            let mut nlp: Disklabel = ioctl_arg(addr)?;
-            let mut olp = Disklabel::zeroed();
+            let mut nlp = label_alloc(M_TEMP);
+            let arg = addr.get(..DISKLABEL_SIZE).ok_or(Errno::EINVAL)?;
+            bytes_of_mut(core::slice::from_mut(&mut *nlp)).copy_from_slice(arg);
+            let mut olp = label_alloc(M_TEMP);
             sc.sc_dk.label(&mut olp);
             let mut error = setdisklabel(&mut olp, &mut nlp, sc.sc_dk.openmask());
             if error.is_ok() {
@@ -1609,7 +1616,7 @@ pub fn sdgetdisklabel<G: ProcGlue>(
     let link = sc.link();
     let dp = sc.params.get();
 
-    *lp = Disklabel::zeroed();
+    bytes_of_mut(core::slice::from_mut(lp)).fill(0);
 
     lp.d_secsize = dp.secsize;
     lp.d_ntracks = dp.heads;
@@ -1646,15 +1653,23 @@ pub fn sdgetdisklabel<G: ProcGlue>(
 
     // The label sdstrategy checks the reads below against (the module's deviations).
     if sc.sc_dk.openmask() == 0 {
-        let mut incore = *lp;
-        if crate::dev::disk::initdisklabel(&mut incore).is_ok() {
-            sc.sc_dk.label_store(&incore);
-        }
+        sd_incore_label(sc, lp);
     }
 
     // Call the generic disklabel extraction routine.
     let mut io = label_io;
     readdisklabel::<G>(disklabeldev(dev), &mut io, lp, spoofonly)
+}
+
+/// The in-core label for the reads of the disk's own: `lp` as `initdisklabel` leaves it.
+///
+/// Never inlined: its copy is off the stack before the label is read.
+#[inline(never)]
+fn sd_incore_label(sc: &SdSoftc, lp: &Disklabel) {
+    let mut incore = *lp;
+    if initdisklabel(&mut incore).is_ok() {
+        sc.sc_dk.label_store(&incore);
+    }
 }
 
 /// `sd_interpret_sense`: checks errors. Lets the generic code handle everything except a

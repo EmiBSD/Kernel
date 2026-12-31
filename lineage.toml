@@ -50625,6 +50625,10 @@ native = []
 kind = "dropped"
 reason = "ScsiLink::flags_clr (the kernel's scsiconf)"
 [[module.fn]]
+lz = "sys/scsi/sd.rs::sdgetdisklabel"
+native = ["sdgetdisklabel", "sd_incore_label"]
+kind = "split"
+[[module.fn]]
 lz = "sys/scsi/sd.rs::sdopen_noproc"
 native = ["sdopen"]
 kind = "merged"
