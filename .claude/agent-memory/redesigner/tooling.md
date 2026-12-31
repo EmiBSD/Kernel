@@ -1109,3 +1109,6 @@ metadata:
 - A `replace` of `    use x;` also matches the deeper `        use x;` of a test's body: anchor it on the newline before.
 - (N10.5.1) The commit hook looks at the tree before the whole Bash command runs: an edit and its `git commit` in one command commit what the hook never saw (unformatted code went in so). Edit first, `just fmt` and `just check-hal`, then `git commit` in a command of its own.
 - (N10.5.1) A justfile string of `"..."` turns `\n` into a newline: a `--send` text in a variable is written `\\n`, or `just --dry-run` shows the command over several lines.
+- (N10.5.1) A smoke that passes on arm64 may ask of amd64 more than its C gives: `DFLDSIZ` is 128 MB there and 512 on arm64, `NMBCLUSTERS` 256 K and 64 K. A test program that fills something takes its limit first (`setrlimit`, `sysctl`), and a first red boot on the other machine is read against both `param.h` and `vmparam.h` before the kernel is suspected.
+- (N10.5.1) The console's lines in a smoke's log begin with two spaces and a carriage return: `^ *selftest:` counts none, and a pattern with no anchor counts the command line's own `--expect`.
+- (N10.5.1) After the monitor's `nmi` every processor prints, and ddb's prompt may come out as `ddb{3d}eb> ugger`: a `--send-after` there waits for one character (`}`), never for a text.
