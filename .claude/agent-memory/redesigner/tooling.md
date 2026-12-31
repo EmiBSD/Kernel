@@ -1115,3 +1115,5 @@ metadata:
 - (N10.5.2) A smoke that writes raw at a fixed sector of the disk that holds its root ends up inside the file system when the staged tree grows, and still passes: take the place from the label (`raw_end` in the justfile, the end of the EFI partition, which `make_esp` keeps free).
 - (N10.5.2) To show that a shared recipe leaves the other machine alone, keep `just --dry-run <recipe>` of before (2 and 4 CPUs, both values of `EMIBSD_ARCHS`), take the lines of that `--arch` and `cmp` them after each commit.
 - (N10.5.2) QEMU gives PCI slots in the order of the command line: a controller added before the NIC on q35 moves vio0, and every expectation that names a slot with it.
+- (N10.5.3) A name taken off `waiting.rs`'s `STEPS` can break a test elsewhere that uses it as a sample (`smokeall.rs`'s summary test): grep the step's number over `tools/xtask/src` before the commit.
+- (N10.5.3) An `--expect` whose text an earlier `--send` also holds passes on the terminal's echo alone: compare every expectation with the typed commands before it when a recipe is converted.
