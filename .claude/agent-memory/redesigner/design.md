@@ -822,3 +822,5 @@ metadata:
 - (N10.4.14) A `machdep.*` integer that only answers goes through `int_bounded(req, &AtomicI32::new(v), 1, 0)`, not `rdint`: a write is `EPERM` before the lengths are looked at, as in `sysctl_bounded_arr`.
 - A wait for another CPU's answer that may end must still tell the others: giving up the wait and giving up the message are two decisions, and only the first is needed to reach the reset. (N10.4.14, closing review)
 - INIT is no way to stop a silent CPU: the boot processor starts its firmware again on it. (N10.4.14)
+- (N10.4.14) A frame of a dev build counts a large value two to four times (opt-level 1): `[const { None }; N]` inside a constructor is built and then copied, an associated `const` of the same array is copied once into its place; `MArc::try_new(ty, flags, sd)` behind an `#[inline(never)]` function that takes the value costs 96 bytes, inlined beside the value 3,700.
+- (N10.4.14) `Disklabel::from_bytes(slice)` has one more copy in a release build than `zeroed()` with the bytes read over it: check the release ELF too, a leaf was 2,432 there and 1,248 in dev.

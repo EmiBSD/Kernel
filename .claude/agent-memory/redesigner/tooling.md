@@ -1105,3 +1105,5 @@ metadata:
 - agent-guard refuses a command that has both a `reference/` path and an in-place edit, even of another file: read in one call, edit in the next. (N10.4.14)
 - A series can be folded with no rebase: `git commit-tree` over trees made in an index of its own, and `git diff --stat <new tip> <old tip>` empty at the end. (N10.4.14)
 - [git] A series with text corrections moves cleanly in two passes: the corrections put into every tree of the old series with `commit-tree`, then each commit by `git merge-tree --write-tree --merge-base=<c>^ <parent> <c>`; no checkout, so nothing recompiles and a run on the tree goes on (N10.4.14).
+- `git -C reference/emibsd-lz show` is refused in an isolated worktree since 2026-12-31: `cargo xtask lz check` answers whether an LZ item of a `[[module.fn]]` row exists.
+- A `replace` of `    use x;` also matches the deeper `        use x;` of a test's body: anchor it on the newline before.
