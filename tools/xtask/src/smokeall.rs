@@ -154,6 +154,8 @@ struct Finished {
     skipped: usize,
     /// Boots that wait for the step of N10 that converts the recipe to amd64 (`waiting`).
     waiting: usize,
+    /// Boots of amd64 whose time counter is the TSC, and those that said why it is not.
+    tsc: (usize, usize),
     /// Boots that ran and passed (their `smoke A: ok in` / `smoke2 A: ok in` line).
     ran: usize,
     seconds: f32,
@@ -187,6 +189,23 @@ fn boot_counts(log: &str) -> (usize, usize, usize) {
         }
     }
     (skipped, waiting, ran)
+}
+
+/// The boots in a recipe's `log` whose time counter is amd64's TSC, and those that say why it is not
+/// (`selftest::time::clocks_agree`).
+fn tsc_counts(log: &str) -> (usize, usize) {
+    let boots = |line| log.matches(line).count();
+    (
+        boots("selftest: time counter tsc of "),
+        boots("selftest: tsc not chosen"),
+    )
+}
+
+/// Whether the TSC was measured in none of the boots that tried. A busy host spoils the measurement of a
+/// boot, which passes then (`--expect-any`); one that never works must not. Every boot of the list that
+/// prints either line counts, so a list with one or two of them can fail here by chance on a busy Mac.
+fn never_measured((chosen, not): (usize, usize)) -> bool {
+    chosen == 0 && not > 0
 }
 
 /// Runs `recipes` with `just` (`just_bin`), `jobs` at a time; see the module documentation.
@@ -236,8 +255,10 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
     let mut skipped: Vec<String> = Vec::new();
     let mut boots_skipped = 0;
     let mut steps: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut tsc = (0, 0);
     for done in rx {
         count += 1;
+        tsc = (tsc.0 + done.tsc.0, tsc.1 + done.tsc.1);
         if done.retries > 0 {
             retried.push(format!("{} ({})", done.recipe, done.retries));
         }
@@ -300,6 +321,18 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
             retried.join(" ")
         );
     }
+    if tsc != (0, 0) {
+        println!(
+            "smoke-all: amd64's time counter was the TSC in {} boot(s), and in {} it was not measured{}",
+            tsc.0,
+            tsc.1,
+            if never_measured(tsc) {
+                ": FAILED, none measured it"
+            } else {
+                ""
+            }
+        );
+    }
     let names: Vec<&str> = failed.iter().map(|f| f.recipe.as_str()).collect();
     println!(
         "{}",
@@ -313,7 +346,9 @@ pub fn smoke_all(root: &Path, jobs: usize, just_bin: &str, recipes: &[&str]) -> 
             &names
         )
     );
-    if failed.is_empty() {
+    if failed.is_empty() && never_measured(tsc) {
+        Err("smoke-all: no boot of amd64 measured its TSC".into())
+    } else if failed.is_empty() {
         Ok(())
     } else {
         Err(format!(
@@ -592,6 +627,7 @@ fn run_recipe(
         retries: 0,
         skipped: 0,
         waiting: 0,
+        tsc: (0, 0),
         ran: 0,
         seconds: started.elapsed().as_secs_f32(),
         log: log.clone(),
@@ -664,6 +700,7 @@ fn run_recipe(
     let text = fs::read_to_string(&log).unwrap_or_default();
     done.retries = text.matches(boot::FIRMWARE_RETRY_MARKER).count();
     (done.skipped, done.waiting, done.ran) = boot_counts(&text);
+    done.tsc = tsc_counts(&text);
     if done.ok {
         let _ = fs::write(dir.join("seconds"), format!("{:.1}\n", done.seconds));
         remove_boot_files(&dir);
@@ -719,11 +756,24 @@ mod tests {
             retries: 0,
             skipped,
             waiting,
+            tsc: (0, 0),
             ran,
             seconds: 0.0,
             log: PathBuf::new(),
             why: String::new(),
         }
+    }
+
+    #[test]
+    fn a_tsc_that_no_boot_measures_is_a_failure() {
+        let good = "  selftest: time counter tsc of 1000000000 Hz, quality 2000\n";
+        let bad = "  selftest: time counter acpihpet0 of 100000000 Hz, quality 1000\n\
+                   \x20 selftest: tsc not chosen: no measurement had more than 0 good rounds of 3\n";
+        assert_eq!(tsc_counts(&format!("{good}{bad}{good}")), (2, 1));
+        assert!(never_measured(tsc_counts(bad)));
+        assert!(!never_measured(tsc_counts(&format!("{bad}{bad}{good}"))));
+        // arm64's boots, or none.
+        assert!(!never_measured(tsc_counts("")));
     }
 
     #[test]
