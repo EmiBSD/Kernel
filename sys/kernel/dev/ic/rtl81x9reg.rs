@@ -81,13 +81,15 @@
 //!   whole at the attach and leaked, its rings owned by the locks that guard them. LZ's
 //!   `RlListData`, `RlTxq` and `RlRxsoft` (raw `*mut RlDesc` rings read with `read_volatile`)
 //!   are `RlTx` and `RlRx` there, over `hal`'s `DmaBuf` and the kernel's `MbufMap`.
-//! - The `CSR_*` macros are the methods of [`RlRegs`], the whole BAR as an `Mmio<Untyped>`
-//!   (`read_at`/`write_at`, which check each access's bounds and alignment); LZ's went through
-//!   `bus_space_*` with the softc's tag and handle.
+//! - The `CSR_*` macros are the methods of [`RlRegs`], the whole BAR as a `BusRegs<Untyped>`:
+//!   memory, or the CPU's ports for the I/O BAR of a machine that has them (amd64, N10.5.4). Its
+//!   `read_at`/`write_at` check each access's bounds and, in memory, its alignment; LZ's went
+//!   through `bus_space_*` with the softc's tag and handle.
 //! - [`RlDesc`] is an `abi_pod!` structure, read and written whole through `DmaBuf`.
 //! - No `unsafe` (LZ's file had 8).
 
-use hal::dev::mmio::{Mmio, Untyped};
+use hal::dev::mmio::Untyped;
+use hal::dev::regs::BusRegs;
 use sysdefs::net::mbuf::MCLBYTES;
 use sysdefs::netinet::if_ether::{ETHER_CRC_LEN, ETHER_HDR_LEN, ETHER_VLAN_ENCAP_LEN, ETHERMTU};
 
@@ -1355,17 +1357,17 @@ pub struct RlMiiFrame {
 /// written by the `CSR_*` accessors.
 pub struct RlRegs {
     /// The BAR.
-    m: Mmio<Untyped>,
+    m: BusRegs<Untyped>,
 }
 
 impl RlRegs {
     /// The registers of the BAR `m`.
-    pub fn new(m: Mmio<Untyped>) -> Self {
+    pub fn new(m: BusRegs<Untyped>) -> Self {
         Self { m }
     }
 
     /// The BAR, given back (`bus_space_unmap` is the caller's).
-    pub fn into_mmio(self) -> Mmio<Untyped> {
+    pub fn into_regs(self) -> BusRegs<Untyped> {
         self.m
     }
 

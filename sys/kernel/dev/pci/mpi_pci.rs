@@ -71,7 +71,7 @@
 //! - bio(4)'s entry is [`mpi_pci_bio`], which reads the core from the device's softc: the C
 //!   registers `mpi_ioctl` with the softc as its cookie.
 //! - mpi.c's `mpi_cd` (`"mpi"`, `DV_DULL`) is this driver's identity: the only `cfattach`
-//!   of mpi in the arm64 kernel is this one.
+//!   of mpi in this kernel is this one.
 
 use hal::cpu::intr::{IPL_BIO, IPL_MPSAFE, InIrq};
 use hal::mem::malloc::{M_NOWAIT, MArc, MBox};

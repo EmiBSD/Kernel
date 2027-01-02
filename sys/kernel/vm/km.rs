@@ -415,6 +415,9 @@
 //!   `BUS_DMA_NOWAIT`, each page entered write-back or, for `BUS_DMA_COHERENT` on a
 //!   non-coherent tag or `BUS_DMA_NOCACHE`, uncached; the reverse on free), one segment, the
 //!   buffer owning both halves. `bsd`'s `_dmamem_*` stay for its drivers.
+//! - N10.5.4: [`bus_dma_memory_direct`] is the provider of a machine whose `_dmamem_map` lends one
+//!   segment the direct map's address, amd64's: no space of the kernel map is taken, so a driver
+//!   may ask for it in a soft interrupt (uhci(4)'s descriptors), where `uvm_map` may not run.
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
@@ -1927,6 +1930,9 @@ pub fn unmap_device<R: RegBlock>(m: Mmio<R>) {
 struct KmBusDma {
     /// The tag's `BUS_DMA_COHERENT`.
     coherent: bool,
+    /// Whether a segment that is cached is reached through the direct map (amd64's
+    /// `_bus_dmamem_map`).
+    direct: bool,
 }
 
 impl KmBusDma {
@@ -1938,7 +1944,8 @@ impl KmBusDma {
     /// write-back or uncached as the C chooses (`BUS_DMA_COHERENT` on a tag that is not
     /// coherent, or `BUS_DMA_NOCACHE`: `pmap_kenter_pa`'s `PMAP_NOCACHE`), the pages given back
     /// when there is no space (`ENOMEM`). Without an MMU (the host double) the direct map
-    /// serves, as `km_alloc`'s.
+    /// serves, as `km_alloc`'s; and on a tag that says so, unless the request is for uncached
+    /// memory.
     fn alloc_in(&self, nommu: bool, req: &DmaReq) -> Result<DmaBlock, Errno> {
         let size = round_page(req.size);
         let (low, high) = if let Some((low, high)) = req.range {
@@ -1969,7 +1976,9 @@ impl KmBusDma {
         let Some(first) = pgl.first().map(super::page::VmPage::phys_addr) else {
             kpanic(format_args!("_dmamem_alloc_range: empty page list"));
         };
-        let sva = if nommu {
+        let nocache = (!self.coherent && req.coherent) || req.nocache;
+        let direct = nommu || (self.direct && !nocache);
+        let sva = if direct {
             hal::vm::pmap::direct_map(first)
         } else {
             let kd = if req.nowait { &KD_TRYLOCK } else { &KD_WAITOK };
@@ -1979,13 +1988,12 @@ impl KmBusDma {
             };
             sva
         };
-        let nocache = (!self.coherent && req.coherent) || req.nocache;
         let mut off = 0;
         while let Some(pg) = pgl.pop_head() {
             let pa = pg.phys_addr().as_usize();
             // One segment: the pages are contiguous (`nsegs` 1).
             kassert!(pa == first.as_usize() + off);
-            if !nommu {
+            if !direct {
                 let pa = if nocache { pa | PMAP_NOCACHE } else { pa };
                 token().kenter(
                     Vaddr::new(sva.as_usize() + off),
@@ -2012,11 +2020,11 @@ impl KmBusDma {
     }
 
     /// `_dmamem_unmap` (the mappings removed, `pmap_kremove`, then the space given back,
-    /// `km_free(kv_any, kp_none)`), then `_dmamem_free` (the segment's pages back to the page
-    /// system, `uvm_pglistfree`), on a machine with or without an MMU.
-    fn free_in(nommu: bool, block: &DmaBlock) {
-        if !nommu {
-            let va = Vaddr::new(block.va.as_ptr().addr());
+    /// `km_free(kv_any, kp_none)`; nothing for a block of the direct map), then `_dmamem_free`
+    /// (the segment's pages back to the page system, `uvm_pglistfree`).
+    fn give_back(block: &DmaBlock) {
+        let va = Vaddr::new(block.va.as_ptr().addr());
+        if va != hal::vm::pmap::direct_map(Paddr::new(block.seg.addr as usize)) {
             token().kremove(va, Vsize::new(block.len));
             km_free(va, block.len, &KV_ANY, &KP_NONE);
         }
@@ -2037,12 +2045,22 @@ impl DmaMemory for KmBusDma {
     }
 
     fn free(&self, block: DmaBlock) {
-        Self::free_in(PMAP_NOMMU, &block);
+        Self::give_back(&block);
     }
 }
 
-static KM_BUS_DMA_COHERENT: KmBusDma = KmBusDma { coherent: true };
-static KM_BUS_DMA: KmBusDma = KmBusDma { coherent: false };
+static KM_BUS_DMA_COHERENT: KmBusDma = KmBusDma {
+    coherent: true,
+    direct: false,
+};
+static KM_BUS_DMA: KmBusDma = KmBusDma {
+    coherent: false,
+    direct: false,
+};
+static KM_BUS_DMA_DIRECT: KmBusDma = KmBusDma {
+    coherent: true,
+    direct: true,
+};
 
 /// The DMA memory of a bus with no IOMMU (the bus address is the physical address), for a tag
 /// that keeps DMA coherent (`BUS_DMA_COHERENT` in its `_flags`) or not: what
@@ -2053,6 +2071,13 @@ pub const fn bus_dma_memory(coherent: bool) -> &'static dyn DmaMemory {
     } else {
         &KM_BUS_DMA
     }
+}
+
+/// [`bus_dma_memory`] for a coherent tag whose cached segments are reached through the direct map
+/// (amd64's `_bus_dmamem_map` of one segment): no map of the kernel's is touched, so a request that
+/// may not wait can be made in a soft interrupt.
+pub const fn bus_dma_memory_direct() -> &'static dyn DmaMemory {
+    &KM_BUS_DMA_DIRECT
 }
 
 /// The kernel map's DMA-reachable wired pages as `KmBuf` takes them (`uvm_vslock_device`'s
@@ -3109,7 +3134,10 @@ mod tests {
         // The map path, which the host never takes: kernel_map space, the pages entered.
         let _g = setup();
         let before = avail();
-        let tag = KmBusDma { coherent: false };
+        let tag = KmBusDma {
+            coherent: false,
+            direct: false,
+        };
         let req = DmaReq {
             size: 3 * PAGE_SIZE,
             coherent: true,
@@ -3130,9 +3158,43 @@ mod tests {
             );
         }
         assert_eq!(avail(), before - 3);
-        KmBusDma::free_in(false, &block);
+        KmBusDma::give_back(&block);
         assert!((0..3).all(|i| extract(va + i * PAGE_SIZE).is_none()));
         assert_eq!(entry_at(KvMap::Kernel, Vaddr::new(va)), None);
+        assert_eq!(avail(), before);
+    }
+
+    #[test]
+    fn a_direct_tag_takes_no_space_of_the_map_but_for_uncached_memory() {
+        let _g = setup();
+        let before = avail();
+        let req = DmaReq {
+            size: 2 * PAGE_SIZE,
+            coherent: true,
+            nowait: true,
+            ..DmaReq::default()
+        };
+        let block = KM_BUS_DMA_DIRECT.alloc_in(false, &req).expect("memory");
+        let va = block.va.as_ptr().addr();
+        let first = Paddr::new(block.seg.addr as usize);
+        assert_eq!(va, hal::vm::pmap::direct_map(first).as_usize());
+        assert_eq!(entry_at(KvMap::Kernel, Vaddr::new(va)), None);
+        assert!(block.coherent);
+        assert_eq!(avail(), before - 2);
+        KmBusDma::give_back(&block);
+        assert_eq!(avail(), before);
+
+        let uncached = DmaReq {
+            nocache: true,
+            ..req
+        };
+        let block = KM_BUS_DMA_DIRECT
+            .alloc_in(false, &uncached)
+            .expect("mapped");
+        let va = Vaddr::new(block.va.as_ptr().addr());
+        assert_eq!(entry_at(KvMap::Kernel, va), Some(false));
+        KmBusDma::give_back(&block);
+        assert_eq!(entry_at(KvMap::Kernel, va), None);
         assert_eq!(avail(), before);
     }
 

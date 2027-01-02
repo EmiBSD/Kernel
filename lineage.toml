@@ -6899,7 +6899,7 @@ rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/rtl81x9reg.rs"]
 status = "redesigned"
-notes = "N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
+notes = "N10.5.4: RlRegs is a BusRegs<Untyped>, so that the I/O BAR is ports on amd64; N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
 
 [[module.fn]]
 lz = "sys/dev/ic/rtl81x9reg.rs::RlChainData"
@@ -12309,7 +12309,7 @@ rust = "sys/kernel/dev/pci/if_em_osdep.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/if_em_osdep.rs"]
 status = "redesigned"
-notes = "N7.8b part A: EmOsdep over Mmio<Untyped> (mem, io, EmFlash) with the PCI chipset and tag; EmPciOps's five callbacks are its methods (pci_set_mwi, pci_clear_mwi, read_pci_cfg, write_pci_cfg, read_pcie_cap_reg); the 25 register accessors keep their names and signatures"
+notes = "N10.5.4: the I/O BAR is a BusRegs<Untyped>, ports on amd64; N7.8b part A: EmOsdep over Mmio<Untyped> (mem, io, EmFlash) with the PCI chipset and tag; EmPciOps's five callbacks are its methods (pci_set_mwi, pci_clear_mwi, read_pci_cfg, write_pci_cfg, read_pcie_cap_reg); the 25 register accessors keep their names and signatures"
 
 [[module]]
 rust = "sys/kernel/dev/pci/if_em_soc.rs"
@@ -55511,7 +55511,7 @@ notes = "N10.4.7: isa_intr_establish: the pin of an ioapic that the firmware's t
 [[extra]]
 rust = "sys/kernel/dev/amd64/ioconf.rs"
 crate = "kernel"
-reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10.4 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0, com(4) at acpi and at isa, the locators' names; N10.5.2: softraid0, nvme, vioscsi"
+reason = "N10.4.1: the table config(8) would write for amd64, a row per driver that N10 has brought (N10.4.4: mainbus0 and bios0, nam2blk[]); each step adds its devices' rows from LZ's table, which stays in the frozen tree (sys/frozen/arch/amd64/conf/ioconf.rs) until they are all here, and then this file is that one's module; N10.4.5: cpu0, acpi0, acpimadt0; N10.4.13: isa0, com(4) at acpi and at isa, the locators' names; N10.5.2: softraid0, nvme, vioscsi; N10.6.1: pckbc0, pckbd, pms, wskbd, wsmouse, pcppi0, spkr0; N10.5.4: the USB controllers and what hangs from them, sdhc and sdmmc, mpi, em, re and its PHYs, vmx, azalia, audio, viomb, viornd"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/ipi.rs"

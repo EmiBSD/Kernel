@@ -34,14 +34,13 @@ use crate::{Result, optional_flag};
 /// The steps of N10 to come (`docs/ROADMAP.md`), each with the smokes that it converts, without their
 /// `smoke-`.
 const STEPS: &str = "\
-N10.5.4 mpi sdmmc em igb re vmx audio usb ppb virtio mouse ugen ehci uaudio uhci ohci cdce ucom
 N10.5.6 cd80
 N10.6.4 puc lpt
 N10.6.6 wd
 N10.6.7 siop vmwpvs
 N10.6.8 fxp dc
 N10.6.9 pcn ne
-N10.6.10 eap
+N10.6.10 eap audio
 N10.6.11 iic
 N10.6.12 fd
 N10.6.13 ipmi tpm

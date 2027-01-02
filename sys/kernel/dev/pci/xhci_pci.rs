@@ -78,7 +78,7 @@
 //!   tag and id set once, the interrupt's cookie under a lock; the interrupt handler gets
 //!   the softc's counted handle (`IntrHandler::Shared`) and reads the core from it.
 //! - xhci.c's `xhci_cd` (`"xhci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
-//!   identity: the only `cfattach` of xhci in the arm64 kernel is this one.
+//!   identity: the only `cfattach` of xhci in this kernel is this one.
 
 use hal::cpu::intr::{IPL_MPSAFE, InIrq};
 use hal::mem::malloc::{M_WAITOK, MBox};
