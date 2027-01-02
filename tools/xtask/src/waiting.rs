@@ -20,7 +20,7 @@
 //! The amd64 halves of the smokes that no step has brought to amd64 yet. Their commands are the old
 //! boot loader's: they name a kernel and no efiboot image, which `efiboot::boot_args` refuses. Under
 //! `smoke-all` such a command of a recipe in [`STEPS`] is skipped and says which step converts it
-//! (`smoke: amd64 SKIPPED (N10.5.3): ...`); `smoke-all` counts it apart and never as passed. The same
+//! (`smoke: amd64 SKIPPED (N10.6.18): ...`); `smoke-all` counts it apart and never as passed. The same
 //! command of any other recipe is refused as ever.
 //!
 //! The step that converts a recipe takes its name off [`STEPS`]; the tests hold the two together. The one
@@ -34,8 +34,6 @@ use crate::{Result, optional_flag};
 /// The steps of N10 to come (`docs/ROADMAP.md`), each with the smokes that it converts, without their
 /// `smoke-`.
 const STEPS: &str = "\
-N10.5.3 net route link wg pf ipsec esp pfsync pfx pfstress ipcomp https tcp divert tcpdump vlan \
-    inet6 tcpbench net-mp
 N10.5.4 mpi sdmmc em igb re vmx audio usb ppb virtio mouse ugen ehci uaudio uhci ohci cdce ucom
 N10.5.6 cd80
 N10.6.1 pckbc bell
@@ -176,7 +174,8 @@ mod tests {
     /// The recipe is `smoke-all`'s to say; without it, and on arm64, nothing is skipped.
     #[test]
     fn a_step_is_the_recipes() {
-        assert_eq!(step_of("smoke-wg"), Some("N10.5.3"));
+        assert_eq!(step_of("smoke-ntfs"), Some("N10.6.18"));
+        assert_eq!(step_of("smoke-wg"), None);
         assert_eq!(step_of("smoke-boot"), None);
         assert!(!skip("smoke", &["--arch", "arm64", "--kernel", "k"]).unwrap());
     }

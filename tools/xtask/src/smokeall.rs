@@ -741,7 +741,7 @@ mod tests {
         let skip = "smoke: amd64 SKIPPED (decision 44): EMIBSD_ARCHS=unset\n";
         let ok = "smoke arm64: ok in 12.0s (3 expected line(s) seen, exit status 33)\n";
         let ok2 = "smoke2 arm64: ok in 40.0s (x)\n";
-        let wait = "smoke2: amd64 SKIPPED (N10.5.3): that step converts this recipe\n";
+        let wait = "smoke2: amd64 SKIPPED (N10.6.9): that step converts this recipe\n";
         assert_eq!(boot_counts(""), (0, 0, 0));
         assert_eq!(boot_counts(&format!("{skip}xtask: q\n{ok}")), (1, 0, 1));
         assert_eq!(boot_counts(skip), (1, 0, 0));
@@ -822,11 +822,11 @@ mod tests {
             "smoke-all: 2 of 2 passed, 0 skipped (decision 44), 1 boot(s) skipped in 0m05s"
         );
         // Boots that wait are counted by their step, in the order of the steps.
-        let steps = BTreeMap::from([("N10.6.10", 1), ("N10.5.3", 2), ("N10.6.4", 1)]);
+        let steps = BTreeMap::from([("N10.6.10", 1), ("N10.6.9", 2), ("N10.6.4", 1)]);
         assert_eq!(
             summary_line(5, 0, &s, 0, &steps, 60, &[]),
             "smoke-all: 4 of 5 passed, 1 skipped, 4 boot(s) skipped in 1m00s; SKIPPED: smoke-x; \
-             boots that wait: N10.5.3 2, N10.6.4 1, N10.6.10 1"
+             boots that wait: N10.6.4 1, N10.6.9 2, N10.6.10 1"
         );
         assert_eq!(
             summary_line(3, 0, &[], 2, &BTreeMap::from([("N10.6.4", 1)]), 5, &[]),
