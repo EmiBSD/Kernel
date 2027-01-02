@@ -39,6 +39,7 @@ use crate::dev::amd64::efifb::EfifbDriver;
 use crate::dev::amd64::ioapic::IOAPIC;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
+use crate::dev::ata::wd::WdDriver;
 use crate::dev::audio::Audio;
 use crate::dev::bio::bioattach;
 use crate::dev::device::{
@@ -51,6 +52,7 @@ use crate::dev::isa::lpt_isa::LptIsa;
 use crate::dev::isa::pckbc_isa::PckbcIsa;
 use crate::dev::isa::pcppi::PcppiIsa;
 use crate::dev::isa::spkr::SpkrDriver;
+use crate::dev::isa::wdc_isa::WdcIsa;
 use crate::dev::mii::rgephy::RGEPHY;
 use crate::dev::mii::rlphy::RLPHY;
 use crate::dev::mii::ukphy::UKPHY;
@@ -172,6 +174,10 @@ static UWACOM: Typed<UwacomDriver<Kern>> = Typed::NEW;
 static EFIFB: Typed<EfifbDriver<Kern>> = Typed::NEW;
 /// `wsdisplay_emul_ca`, with the kernel's glue.
 static WSDISPLAY: Typed<WsdisplayDriver<Kern>> = Typed::NEW;
+/// `wdc_isa_ca`.
+static WDC_ISA: Typed<WdcIsa> = Typed::NEW;
+/// `wd_ca`, with the kernel's glue.
+static WD: Typed<WdDriver<Kern>> = Typed::NEW;
 
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
@@ -231,6 +237,9 @@ const PV_AUDIO: &[i16] = &[51, 72];
 const PV_EFIFB: &[i16] = &[76];
 /// `pv[]` for children of `puc*` (`cfdata[79]`).
 const PV_PUC: &[i16] = &[79];
+/// `pv[]` for children of `wdc*`, both of isa's (`cfdata[82]`, `cfdata[83]`). `wd* at pciide?` has the
+/// same locators and flags: pciide(4)'s row joins this list (N10.6.6).
+const PV_WDC: &[i16] = &[82, 83];
 
 /// `loc[]` at `pcibus` with the default `bus = -1`.
 const LOC_PCIBUS_UNK: &[i64] = &[-1];
@@ -261,6 +270,8 @@ const LOC_MII_UNK: &[i64] = &[-1];
 const LOC_WSEMULDISPLAYDEV_UNK: &[i64] = &[-1, -1, 1];
 /// `loc[]` at `puc` with the default `port = -1`.
 const LOC_PUC_UNK: &[i64] = &[-1];
+/// `loc[]` at `wdc` with the defaults `channel = -1, drive = -1`.
+const LOC_WDC_UNK: &[i64] = &[-1, -1];
 
 /// `cf_locnames` at `pcibus`: `bus`.
 const LN_PCIBUS: i32 = 1;
@@ -290,10 +301,12 @@ const LN_MII: i32 = 37;
 const LN_WSEMULDISPLAYDEV: i32 = 39;
 /// `cf_locnames` at `puc`: `port`.
 const LN_PUC: i32 = 43;
+/// `cf_locnames` at `wdc`: `channel`, `drive`.
+const LN_WDC: i32 = 45;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 82] = [
+static CFDATA: [Cfdata; 85] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -458,10 +471,16 @@ static CFDATA: [Cfdata; 82] = [
     Cfdata::new(&COM_PUC, 4, FSTATE_STAR, LOC_PUC_UNK, 0, PV_PUC, LN_PUC, 4),
     // 81: lpt* at puc? (sys/arch/amd64/conf/GENERIC:438)
     Cfdata::new(&LPT_PUC, 1, FSTATE_STAR, LOC_PUC_UNK, 0, PV_PUC, LN_PUC, 1),
+    // 82: wdc0 at isa? disable port 0x1f0 irq 14 flags 0x00 (sys/arch/amd64/conf/GENERIC:498)
+    Cfdata::new(&WDC_ISA, 0, FSTATE_DNOTFOUND, &[0x1f0, 0, -1, 0, 14, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 83: wdc1 at isa? disable port 0x170 irq 15 flags 0x00 (sys/arch/amd64/conf/GENERIC:499)
+    Cfdata::new(&WDC_ISA, 1, FSTATE_DNOTFOUND, &[0x170, 0, -1, 0, 15, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 84: wd* at wdc? flags 0x0000 (sys/arch/amd64/conf/GENERIC:503)
+    Cfdata::new(&WD, 0, FSTATE_STAR, LOC_WDC_UNK, 0, PV_WDC, LN_WDC, 0),
 ];
 
 /// `locnames[]`: the names of the locators.
-static LOCNAMES: [&[u8]; 25] = [
+static LOCNAMES: [&[u8]; 27] = [
     b"bus",
     b"dev",
     b"function",
@@ -487,13 +506,15 @@ static LOCNAMES: [&[u8]; 25] = [
     b"portno",
     b"phy",
     b"primary",
+    b"channel",
+    b"drive",
 ];
 /// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's, isa's, pckbcslot's,
 /// wskbddev's, wsmousedev's, uhub's, uhidbus's, ucombus's, mii's,
-/// wsemuldisplaydev's and puc's, each in the order of a row's.
-static LOCNAMP: [i16; 45] = [
+/// wsemuldisplaydev's, puc's and wdc's, each in the order of a row's.
+static LOCNAMP: [i16; 48] = [
     -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1, 13, -1, 14, 15, -1, 15, -1,
-    6, 16, 17, 18, 19, 20, -1, 21, -1, 22, -1, 23, -1, 14, 24, 15, -1, 6, -1,
+    6, 16, 17, 18, 19, 20, -1, 21, -1, 22, -1, 23, -1, 14, 24, 15, -1, 6, -1, 25, 26, -1,
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

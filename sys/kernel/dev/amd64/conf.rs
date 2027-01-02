@@ -77,6 +77,7 @@ use super::nvram::NvramDev;
 use crate::Kern;
 use crate::base::log::KlogDev;
 use crate::base::prf::unported;
+use crate::dev::ata::wd::WdDev;
 use crate::dev::audio::AudioDev;
 use crate::dev::bio::BioDev;
 use crate::dev::conf::{BlockDevice, CharDevice, NotDef};
@@ -129,7 +130,7 @@ const fn cdevsw<G: ProcGlue>() -> [&'static dyn CharDevice<G>; 102] {
         &CnDev::NEW, // 0: virtual console
         &CttyDev::NEW, // 1: controlling terminal
         &MemDev::NEW, // 2: /dev/{null,mem,kmem,...}
-        &NotDef, // 3: ST506/ESDI/IDE disk (wd: N10.6.5)
+        &WdDev::NEW, // 3: ST506/ESDI/IDE disk
         &NotDef, // 4: was /dev/drum
         &PtsDev::NEW, // 5: pseudo-tty slave
         &PtcDev::NEW, // 6: pseudo-tty master
@@ -235,7 +236,7 @@ const fn cdevsw<G: ProcGlue>() -> [&'static dyn CharDevice<G>; 102] {
 #[rustfmt::skip] // a line per major
 const fn bdevsw<G: ProcGlue>() -> [&'static dyn BlockDevice<G>; 20] {
     [
-        &NotDef, // 0: ST506/ESDI/IDE disk (wd: N10.6.5)
+        &WdDev::NEW, // 0: ST506/ESDI/IDE disk
         &NotDef, // 1: swap pseudo-device (sw)
         &NotDef, // 2: floppy diskette (fd: N10.6.12)
         &NotDef, // 3
@@ -304,7 +305,7 @@ const fn switch<G: ProcGlue>(
 /// device is opened; `false` when a switch is there already. The rows that wait for their step are
 /// said here.
 pub fn conf_init() -> bool {
-    let _ = unported!("amd64 gap N10.6: cdevsw[] and bdevsw[], wd fd midi viocon");
+    let _ = unported!("amd64 gap N10.6: cdevsw[] and bdevsw[], fd midi viocon");
     register_devsw::<Kern>(switch(&CDEVSW, &BDEVSW))
 }
 /* </CODE> */
@@ -340,7 +341,7 @@ mod tests {
         (0, "cn", Some(spec::cdev_is::<TestGlue, CnDev<TestGlue>>)),
         (1, "ctty", Some(spec::cdev_is::<TestGlue, CttyDev<TestGlue>>)),
         (2, "mm", Some(spec::cdev_is::<TestGlue, MemDev<TestGlue>>)),
-        (3, "wd", None),
+        (3, "wd", Some(spec::cdev_is::<TestGlue, WdDev<TestGlue>>)),
         (5, "pts", Some(spec::cdev_is::<TestGlue, PtsDev<TestGlue>>)),
         (6, "ptc", Some(spec::cdev_is::<TestGlue, PtcDev<TestGlue>>)),
         (7, "log", Some(spec::cdev_is::<TestGlue, KlogDev<TestGlue>>)),
@@ -408,7 +409,7 @@ mod tests {
 
     /// `bdevsw[]`'s.
     const DISKS: &[(u32, &str, Option<Is>)] = &[
-        (0, "wd", None),
+        (0, "wd", Some(spec::bdev_is::<TestGlue, WdDev<TestGlue>>)),
         (1, "sw", None),
         (2, "fd", None),
         (4, "sd", Some(spec::bdev_is::<TestGlue, SdDev<TestGlue>>)),

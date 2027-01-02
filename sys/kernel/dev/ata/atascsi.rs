@@ -149,6 +149,10 @@ use crate::assert::kpanic;
 use crate::base::prf::{Str, printf};
 use crate::base::task::{SYSTQ, Task, task_add, task_del};
 use crate::base::vers::OSRELEASE;
+use crate::dev::ata::atareg::{
+    W_ADDRSEC, W_ADDRSECXT, W_CMDSET82, W_CMDSET83, W_FIRMWARE, W_MODEL, W_QDEPTH, W_SATACAP,
+    W_SERIAL, W_ULTRADMA, W_VALIDINFO,
+};
 use crate::dev::ata::atascsi_host::{
     ASAA_CAP_NCQ, ASAA_CAP_NEEDS_RESERVED, ASAA_CAP_PMP_NCQ, ATA_C_DSM, ATA_C_FLUSH_CACHE,
     ATA_C_IDENTIFY, ATA_C_IDENTIFY_PACKET, ATA_C_PACKET, ATA_C_READ_FPDMA, ATA_C_READDMA,
@@ -209,32 +213,13 @@ pub const ATA_PORT_F_TRIM: i32 = 0x2;
 /// ASC 3Ah, MEDIUM NOT PRESENT: the sense of a disk that identifies with no sectors.
 const ASC_MEDIUM_NOT_PRESENT: u8 = 0x3a;
 
-/// The 16-bit words of [`AtaIdentify`] this layer reads (`struct ata_identify`'s members).
-const W_SERIAL: usize = 10;
-/// `firmware`: 4 words.
-const W_FIRMWARE: usize = 23;
-/// `model`: 20 words.
-const W_MODEL: usize = 27;
-/// `validinfo`.
-const W_VALIDINFO: usize = 53;
-/// `addrsec`: 2 words.
-const W_ADDRSEC: usize = 60;
+// The 16-bit words of [`AtaIdentify`] that this layer alone reads (`struct ata_identify`'s members);
+// the others are `atareg`'s.
+
 /// `add_support`.
 const W_ADD_SUPPORT: usize = 69;
-/// `qdepth`.
-const W_QDEPTH: usize = 75;
-/// `satacap`.
-const W_SATACAP: usize = 76;
-/// `cmdset82`.
-const W_CMDSET82: usize = 82;
-/// `cmdset83`.
-const W_CMDSET83: usize = 83;
 /// `features87`.
 const W_FEATURES87: usize = 87;
-/// `ultradma`.
-const W_ULTRADMA: usize = 88;
-/// `addrsecxt`: 4 words.
-const W_ADDRSECXT: usize = 100;
 /// `p2l_sect`.
 const W_P2L_SECT: usize = 106;
 /// `naa_ieee_oui`: the 4 words of the WWN.

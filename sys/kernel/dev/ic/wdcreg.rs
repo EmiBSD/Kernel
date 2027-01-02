@@ -62,7 +62,7 @@
 //! - Every value is a `u8`, the width of the register or command byte it goes into;
 //!   `WDCS_BITS` is the `%b` description as a byte string ([`Bitmask`]).
 //!
-//! [`Bitmask`]: crate::kern::subr_prf::Bitmask
+//! [`Bitmask`]: crate::base::prf::Bitmask
 
 /*
  * Controller register (wdr_ctlr)
@@ -361,7 +361,7 @@ pub const PHASE_ABORTED: u8 = 0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kern::subr_prf::Bitmask;
+    use crate::base::prf::Bitmask;
     use std::string::ToString;
 
     #[test]

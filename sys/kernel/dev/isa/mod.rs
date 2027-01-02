@@ -18,8 +18,8 @@
 
 /* <CODE> */
 //! The ISA bus (N10.4.13): isa(4) itself (`isa`), where the PC's devices are (`isareg`) and
-//! com(4)'s attachment (`com_isa`), pckbc(4)'s (`pckbc_isa`, N10.6.1) and lpt(4)'s (`lpt_isa`,
-//! N10.6.4), amd64's, whose interrupts they ask for; the PC speaker, pcppi(4) (`pcppi`, with its bits of port B, `pcppireg`), and the
+//! the attachments of com(4) (`com_isa`), pckbc(4) (`pckbc_isa`, N10.6.1), lpt(4) (`lpt_isa`,
+//! N10.6.4) and wdc(4) (`wdc_isa`, N10.6.5), amd64's, whose interrupts they ask for; the PC speaker, pcppi(4) (`pcppi`, with its bits of port B, `pcppireg`), and the
 //! device that plays tunes on it, spkr(4) (`spkr`), amd64's and the host tests' (N10.6.1). The rest is
 //! compiled for the host tests too.
 
@@ -37,4 +37,6 @@ pub mod pcppi;
 pub mod pcppireg;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod spkr;
+#[cfg(target_arch = "x86_64")]
+pub mod wdc_isa;
 /* </CODE> */

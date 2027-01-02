@@ -31,7 +31,9 @@
 //! controller, pckbc(4) (`pckbc`), and its registers (`i8042reg`) are here since N10.6.1; its
 //! attachment is `kernel::dev::isa::pckbc_isa`. So are the parallel port's driver, lpt(4) (`lpt`), and
 //! its registers (`lptreg`) since N10.6.4; its attachments are `kernel::dev::isa::lpt_isa` and
-//! `kernel::dev::puc::lpt_puc`. pluart(4) is arm64's: its attachments are.
+//! `kernel::dev::puc::lpt_puc`. An IDE controller's channel (`wdc`), how it reaches its registers
+//! (`wdcvar`), their names (`wdcreg`) and its trace (`wdcevent`) are here since N10.6.5; its
+//! attachment is `kernel::dev::isa::wdc_isa`. pluart(4) is arm64's: its attachments are.
 
 pub mod ahci;
 pub mod ahci_pmp;
@@ -63,4 +65,12 @@ pub mod pckbc;
 pub mod pluart;
 pub mod re;
 pub mod rtl81x9reg;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod wdc;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod wdcevent;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod wdcreg;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod wdcvar;
 /* </CODE> */

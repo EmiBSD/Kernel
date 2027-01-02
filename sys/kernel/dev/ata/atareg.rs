@@ -41,23 +41,25 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The ATA/ATAPI drive parameter block: `struct ataparams`, the 512 bytes an IDENTIFY DEVICE
-//! (or IDENTIFY PACKET DEVICE) command returns, with the bits of its words.
+//! The ATA/ATAPI drive parameter block, the 512 bytes that an IDENTIFY DEVICE (or IDENTIFY PACKET
+//! DEVICE) command returns: the numbers of its words and the bits of each. The block itself is
+//! [`AtaIdentify`](super::atascsi_host::AtaIdentify), read by word number.
 //!
 //! Upstream: sys/dev/ata/atareg.h @ 3ce1f3f79392
+//! LZ: sys/dev/ata/atareg.rs@e8249449d905
 //!
 //! The bit names say who uses them: `WDC_*` are common to ATA and ATAPI, `ATA_*` are ATA
 //! only and `ATAPI_*` ATAPI only.
 //!
 //! ## Deviations
-//! - `struct ataparams` is a `#[repr(C)]` [`Ataparams`] of the same 512-byte layout (checked
-//!   at compile time). The byte pairs the C orders by `BYTE_ORDER` are ordered by
-//!   `target_endian` the same way; both kernel targets are little-endian.
-//! - [`Ataparams::from_bytes`] and [`Ataparams::as_bytes`] stand for the C's `bcopy` of the
-//!   IDENTIFY buffer into the structure and its `bcmp` against another copy.
 //! - `ATAPI_CFG_TYPE(x)` is the `const fn` [`ATAPI_CFG_TYPE`].
-
-use core::mem::size_of;
+//!
+//! ## Redesign
+//! - `struct ataparams`, a `#[repr(C)]` record of 90 members that LZ read out of the bytes with two
+//!   `unsafe` blocks, is the kernel's one IDENTIFY block, which atascsi(4) had already: `struct
+//!   ataparams` and `struct ata_identify` are two C views of the same 512 bytes. A member is its
+//!   word's number here (`W_*`), for both users; where the C names a byte of a word, the word's high
+//!   or low byte is taken where it is read.
 
 /*
  * Drive parameter structure for ATA/ATAPI.
@@ -327,286 +329,101 @@ pub const ATAPI_CFA_MODE1_REQ: u16 = 0x2000;
 /// `ATAPI_CFA_WORD160`: Word 160 supported.
 pub const ATAPI_CFA_WORD160: u16 = 0x8000;
 
+// The numbers of the words that the kernel reads, each by the member of `struct ataparams` (and of
+// atascsi.h's `struct ata_identify` where it has another name).
+
+/// `atap_config`: general configuration.
+pub const W_CONFIG: usize = 0;
+/// `atap_cylinders`: # of non-removable cylinders.
+pub const W_CYLINDERS: usize = 1;
+/// `atap_heads`: # of heads.
+pub const W_HEADS: usize = 3;
+/// `atap_sectors`: # of sectors.
+pub const W_SECTORS: usize = 6;
+/// `atap_serial`: 10 words, serial number.
+pub const W_SERIAL: usize = 10;
+/// `atap_revision` (`firmware`): 4 words, firmware revision.
+pub const W_FIRMWARE: usize = 23;
+/// `atap_model`: 20 words, model number.
+pub const W_MODEL: usize = 27;
+/// `atap_multi`: maximum sectors per irq (ATA).
+pub const W_MULTI: usize = 47;
+/// `atap_capabilities1`: capability flags.
+pub const W_CAPABILITIES1: usize = 49;
+/// The high byte is `atap_oldpiotiming`: old PIO timing mode.
+pub const W_OLDPIOTIMING: usize = 51;
+/// `atap_extensions` (`validinfo`): extensions supported.
+pub const W_VALIDINFO: usize = 53;
+/// `atap_capacity` (`addrsec`): 2 words, total capacity (LBA only).
+pub const W_ADDRSEC: usize = 60;
+/// The low byte is `atap_dmamode_supp`, the multiword DMA modes supported; the high one
+/// `atap_dmamode_act`, the active one.
+pub const W_DMAMODE: usize = 63;
+/// The low byte is `atap_piomode_supp`: PIO modes supported.
+pub const W_PIOMODE: usize = 64;
+/// `atap_queuedepth` (`qdepth`).
+pub const W_QDEPTH: usize = 75;
+/// `atap_sata_caps` (`satacap`): SATA capabilities.
+pub const W_SATACAP: usize = 76;
+/// `atap_ata_major`: Major version number.
+pub const W_ATA_MAJOR: usize = 80;
+/// `atap_cmd_set1` (`cmdset82`): command set supported.
+pub const W_CMDSET82: usize = 82;
+/// `atap_cmd_set2` (`cmdset83`): command set supported.
+pub const W_CMDSET83: usize = 83;
+/// `atap_cmd2_en`: the second command set, what of it is enabled.
+pub const W_CMD2_EN: usize = 86;
+/// The low byte is `atap_udmamode_supp`, the Ultra-DMA modes supported; the high one
+/// `atap_udmamode_act`, the active one (`ultradma`).
+pub const W_ULTRADMA: usize = 88;
+/// `atap_max_lba` (`addrsecxt`): 4 words, Max. user LBA add.
+pub const W_ADDRSECXT: usize = 100;
+
 /// `sizeof(struct ataparams)`: one 512-byte IDENTIFY block.
 pub const ATAPARAMS_LEN: usize = 512;
-
-/// `struct ataparams`: drive parameter structure for ATA/ATAPI. Words 1-9 and 54-62 are
-/// ATA only, 71-72 ATAPI only, 89-92 ATA only.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ataparams {
-    /* drive info */
-    /// `atap_config`, 0: general configuration.
-    pub atap_config: u16,
-    /// `atap_cylinders`, 1: # of non-removable cylinders.
-    pub atap_cylinders: u16,
-    /// `__reserved1`.
-    pub __reserved1: u16,
-    /// `atap_heads`, 3: # of heads.
-    pub atap_heads: u16,
-    /// `__retired1`, 4-5: # of unform. bytes/track.
-    pub __retired1: [u16; 2],
-    /// `atap_sectors`, 6: # of sectors.
-    pub atap_sectors: u16,
-    /// `__retired2`.
-    pub __retired2: [u16; 3],
-
-    /// `atap_serial`, 10-19: serial number.
-    pub atap_serial: [u8; 20],
-    /// `__retired3`.
-    pub __retired3: [u16; 2],
-    /// `__obsolete1`.
-    pub __obsolete1: u16,
-    /// `atap_revision`, 23-26: firmware revision.
-    pub atap_revision: [u8; 8],
-    /// `atap_model`, 27-46: model number.
-    pub atap_model: [u8; 40],
-    /// `atap_multi`, 47: maximum sectors per irq (ATA).
-    pub atap_multi: u16,
-    /// `__reserved2`.
-    pub __reserved2: u16,
-    /// `atap_capabilities1`, 49: capability flags.
-    pub atap_capabilities1: u16,
-    /// `atap_capabilities2`, 50: capability flags (ATA).
-    pub atap_capabilities2: u16,
-    #[cfg(target_endian = "little")]
-    /// `__junk2`.
-    pub __junk2: u8,
-    /// `atap_oldpiotiming`, 51: old PIO timing mode.
-    pub atap_oldpiotiming: u8,
-    #[cfg(target_endian = "big")]
-    /// `__junk2`.
-    pub __junk2: u8,
-    #[cfg(target_endian = "little")]
-    /// `__junk3`.
-    pub __junk3: u8,
-    /// `atap_olddmatiming`, 52: old DMA timing mode (ATA).
-    pub atap_olddmatiming: u8,
-    #[cfg(target_endian = "big")]
-    /// `__junk3`.
-    pub __junk3: u8,
-    /// `atap_extensions`, 53: extensions supported.
-    pub atap_extensions: u16,
-    /// `atap_curcylinders`, 54: current logical cylinders.
-    pub atap_curcylinders: u16,
-    /// `atap_curheads`, 55: current logical heads.
-    pub atap_curheads: u16,
-    /// `atap_cursectors`, 56: current logical sectors/tracks.
-    pub atap_cursectors: u16,
-    /// `atap_curcapacity`, 57-58: current capacity.
-    pub atap_curcapacity: [u16; 2],
-    /// `atap_curmulti`, 59: current multi-sector setting.
-    pub atap_curmulti: u16,
-    /// `atap_capacity`, 60-61: total capacity (LBA only).
-    pub atap_capacity: [u16; 2],
-    /// `__retired4`.
-    pub __retired4: u16,
-    #[cfg(target_endian = "big")]
-    /// `atap_dmamode_act`: multiword DMA mode active.
-    pub atap_dmamode_act: u8,
-    /// `atap_dmamode_supp`, 63: multiword DMA mode supported.
-    pub atap_dmamode_supp: u8,
-    #[cfg(target_endian = "little")]
-    /// `atap_dmamode_act`: multiword DMA mode active.
-    pub atap_dmamode_act: u8,
-    #[cfg(target_endian = "big")]
-    /// `__junk4`.
-    pub __junk4: u8,
-    /// `atap_piomode_supp`, 64: PIO mode supported.
-    pub atap_piomode_supp: u8,
-    #[cfg(target_endian = "little")]
-    /// `__junk4`.
-    pub __junk4: u8,
-    /// `atap_dmatiming_mimi`, 65: minimum DMA cycle time.
-    pub atap_dmatiming_mimi: u16,
-    /// `atap_dmatiming_recom`, 66: recommended DMA cycle time.
-    pub atap_dmatiming_recom: u16,
-    /// `atap_piotiming`, 67: mini PIO cycle time without FC.
-    pub atap_piotiming: u16,
-    /// `atap_piotiming_iordy`, 68: mini PIO cycle time with IORDY FC.
-    pub atap_piotiming_iordy: u16,
-    /// `__reserved3`.
-    pub __reserved3: [u16; 2],
-    /// `atap_pkt_br`, 71: time (ns) to bus release.
-    pub atap_pkt_br: u16,
-    /// `atap_pkt_bsyclr`, 72: time to clear BSY after service.
-    pub atap_pkt_bsyclr: u16,
-    /// `__reserved4`.
-    pub __reserved4: [u16; 2],
-    /// `atap_queuedepth`, 75.
-    pub atap_queuedepth: u16,
-    /// `atap_sata_caps`, 76: SATA capabilities.
-    pub atap_sata_caps: u16,
-    /// `atap_sata_reserved`, 77: reserved.
-    pub atap_sata_reserved: u16,
-    /// `atap_sata_features_supp`, 78: SATA features supported.
-    pub atap_sata_features_supp: u16,
-    /// `atap_sata_features_en`, 79: SATA features enabled.
-    pub atap_sata_features_en: u16,
-    /// `atap_ata_major`, 80: Major version number.
-    pub atap_ata_major: u16,
-    /// `atap_ata_minor`, 81: Minor version number.
-    pub atap_ata_minor: u16,
-    /// `atap_cmd_set1`, 82: command set supported.
-    pub atap_cmd_set1: u16,
-    /// `atap_cmd_set2`, 83: command set supported.
-    pub atap_cmd_set2: u16,
-    /// `atap_cmd_ext`, 84: command/features supp. ext.
-    pub atap_cmd_ext: u16,
-    /// `atap_cmd1_en`, 85: cmd/features enabled (bits as `atap_cmd_set1`).
-    pub atap_cmd1_en: u16,
-    /// `atap_cmd2_en`, 86: cmd/features enabled (bits as `atap_cmd_set2`).
-    pub atap_cmd2_en: u16,
-    /// `atap_cmd_def`, 87: cmd/features default (bits NOT as `atap_cmd_ext`).
-    pub atap_cmd_def: u16,
-    #[cfg(target_endian = "big")]
-    /// `atap_udmamode_act`: Ultra-DMA mode active.
-    pub atap_udmamode_act: u8,
-    /// `atap_udmamode_supp`, 88: Ultra-DMA mode supported.
-    pub atap_udmamode_supp: u8,
-    #[cfg(target_endian = "little")]
-    /// `atap_udmamode_act`: Ultra-DMA mode active.
-    pub atap_udmamode_act: u8,
-    /// `atap_seu_time`, 89: Sec. Erase Unit compl. time.
-    pub atap_seu_time: u16,
-    /// `atap_eseu_time`, 90: Enhanced SEU compl. time.
-    pub atap_eseu_time: u16,
-    /// `atap_apm_val`, 91: current APM value.
-    pub atap_apm_val: u16,
-    /// `atap_mpasswd_rev`, 92: Master Password revision.
-    pub atap_mpasswd_rev: u16,
-    /// `atap_hwreset_res`, 93: Hardware reset value.
-    pub atap_hwreset_res: u16,
-    #[cfg(target_endian = "big")]
-    /// `atap_acoustic_def`: recommended level.
-    pub atap_acoustic_def: u8,
-    /// `atap_acoustic_val`, 94: Current acoustic level.
-    pub atap_acoustic_val: u8,
-    #[cfg(target_endian = "little")]
-    /// `atap_acoustic_def`: recommended level.
-    pub atap_acoustic_def: u8,
-    /// `__reserved6`, 95-99: reserved.
-    pub __reserved6: [u16; 5],
-    /// `atap_max_lba`, 100-103: Max. user LBA add.
-    pub atap_max_lba: [u16; 4],
-    /// `__reserved7`, 104-126: reserved.
-    pub __reserved7: [u16; 23],
-    /// `atap_rmsn_supp`, 127: remov. media status notif.
-    pub atap_rmsn_supp: u16,
-    /// `atap_sec_st`, 128: security status.
-    pub atap_sec_st: u16,
-    /// `__reserved8`, 129-159: vendor specific.
-    pub __reserved8: [u16; 31],
-    /// `atap_cfa_power`, 160: CFA powermode.
-    pub atap_cfa_power: u16,
-    /// `__reserved9`, 161-175: reserved for CFA.
-    pub __reserved9: [u16; 15],
-    /// `atap_media_serial`, 176-205: media serial number.
-    pub atap_media_serial: [u8; 60],
-    /// `__reserved10`, 206-254: reserved.
-    pub __reserved10: [u16; 49],
-    #[cfg(target_endian = "big")]
-    /// `atap_checksum`: Checksum.
-    pub atap_checksum: u8,
-    /// `atap_signature`, 255: Signature.
-    pub atap_signature: u8,
-    #[cfg(target_endian = "little")]
-    /// `atap_checksum`: Checksum.
-    pub atap_checksum: u8,
-}
-
-impl Ataparams {
-    /// All zero (`bzero(prms, sizeof(struct ataparams))`).
-    pub const fn zeroed() -> Self {
-        Self::from_bytes(&[0; ATAPARAMS_LEN])
-    }
-
-    /// `bcopy(tb, prms, sizeof(struct ataparams))`: the structure the 512 bytes of `tb` are.
-    pub const fn from_bytes(tb: &[u8; ATAPARAMS_LEN]) -> Self {
-        // SAFETY: `Ataparams` is `#[repr(C)]` of `u8`/`u16` fields and arrays with no
-        // padding (its size is checked to be 512), so every 512-byte pattern is a valid
-        // value; the read is unaligned because `tb` is a byte array.
-        unsafe { core::ptr::read_unaligned(tb.as_ptr().cast::<Self>()) }
-    }
-
-    /// The structure's 512 bytes (what the C's `bcmp` of two copies compares).
-    pub const fn as_bytes(&self) -> &[u8; ATAPARAMS_LEN] {
-        // SAFETY: `Ataparams` is 512 bytes of plain integers with no padding (checked
-        // below), so every byte is initialised; a byte array has alignment 1.
-        unsafe { &*core::ptr::from_ref(self).cast::<[u8; ATAPARAMS_LEN]>() }
-    }
-}
-
-impl Default for Ataparams {
-    fn default() -> Self {
-        Self::zeroed()
-    }
-}
 
 /// `ATAPI_CFG_TYPE(x)`: the ATAPI device type of `atap_config`.
 #[allow(non_snake_case)] // the C macro's name
 pub const fn ATAPI_CFG_TYPE(x: u16) -> u16 {
     (x & ATAPI_CFG_TYPE_MASK) >> 8
 }
-
-const _: () = {
-    assert!(size_of::<Ataparams>() == ATAPARAMS_LEN);
-    assert!(core::mem::offset_of!(Ataparams, atap_serial) == 10 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_model) == 27 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_multi) == 47 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_capabilities1) == 49 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_extensions) == 53 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_capacity) == 60 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_dmamode_supp) == 63 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_piomode_supp) == 64 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_ata_major) == 80 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_cmd_set1) == 82 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_cmd2_en) == 86 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_udmamode_supp) == 88 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_max_lba) == 100 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_sec_st) == 128 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_cfa_power) == 160 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_media_serial) == 176 * 2);
-    assert!(core::mem::offset_of!(Ataparams, atap_signature) == 255 * 2);
-};
 /* </CODE> */
 
 /* <TESTS> */
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dev::ata::atascsi_host::AtaIdentify;
 
     #[test]
-    fn identify_words_land_on_their_fields() {
+    fn the_words_are_where_the_c_has_them() {
+        // The words as bytes: what the C reads as bytes is a half of its word.
         let mut tb = [0u8; ATAPARAMS_LEN];
-        tb[0..2].copy_from_slice(&0x0040u16.to_le_bytes()); // config: fixed
-        tb[2..4].copy_from_slice(&16383u16.to_le_bytes()); // cylinders
-        tb[2 * 47] = 16; // multi, low byte
-        tb[2 * 51 + 1] = 2; // old PIO timing
-        tb[2 * 63] = 0x07; // multiword DMA supported
-        tb[2 * 63 + 1] = 0x04; // multiword DMA active
-        tb[2 * 64] = 0x03; // PIO 3 and 4
-        tb[2 * 88] = 0x3f; // UDMA supported
-        tb[2 * 88 + 1] = 0x20; // UDMA 5 active
-        tb[2 * 100..2 * 100 + 2].copy_from_slice(&0x0000u16.to_le_bytes());
-        tb[2 * 100 + 2..2 * 100 + 4].copy_from_slice(&0x0002u16.to_le_bytes());
-        tb[510] = 0xa5;
-        tb[511] = 0x5a;
-        let p = Ataparams::from_bytes(&tb);
-        assert_eq!(p.atap_config, ATA_CFG_FIXED);
-        assert_eq!(p.atap_cylinders, 16383);
-        assert_eq!(p.atap_multi & 0xff, 16);
-        assert_eq!(p.atap_oldpiotiming, 2);
-        assert_eq!(p.atap_dmamode_supp, 0x07);
-        assert_eq!(p.atap_dmamode_act, 0x04);
-        assert_eq!(p.atap_piomode_supp, 0x03);
-        assert_eq!(p.atap_udmamode_supp, 0x3f);
-        assert_eq!(p.atap_udmamode_act, 0x20);
-        assert_eq!(p.atap_max_lba, [0, 2, 0, 0]);
-        assert_eq!(p.atap_signature, 0xa5);
-        assert_eq!(p.atap_checksum, 0x5a);
-        assert_eq!(p.as_bytes(), &tb);
-        assert_eq!(Ataparams::zeroed().as_bytes(), &[0; ATAPARAMS_LEN]);
+        for (w, v) in [
+            (W_CONFIG, 0x0040u16),
+            (W_CYLINDERS, 16383),
+            (W_MULTI, 0x8010),
+            (W_OLDPIOTIMING, 0x0200),
+            (W_DMAMODE, 0x0407),
+            (W_PIOMODE, 0x0003),
+            (W_ULTRADMA, 0x203f),
+            (W_ADDRSECXT + 1, 2),
+        ] {
+            tb[2 * w..2 * w + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        let id = AtaIdentify::from_bytes(tb);
+        assert_eq!(id.word(W_CONFIG), ATA_CFG_FIXED);
+        assert_eq!(id.word(W_CYLINDERS), 16383);
+        assert_eq!(tb[2 * 47], 16, "atap_multi, low byte");
+        assert_eq!(tb[2 * 51 + 1], 2, "atap_oldpiotiming");
+        assert_eq!((tb[2 * 63], tb[2 * 63 + 1]), (0x07, 0x04), "multiword DMA");
+        assert_eq!(tb[2 * 64], 0x03, "atap_piomode_supp");
+        assert_eq!((tb[2 * 88], tb[2 * 88 + 1]), (0x3f, 0x20), "Ultra-DMA");
+        assert_eq!(id.word(101), 2, "atap_max_lba[1]");
+        // The strings: 20, 8 and 40 bytes, one after the other but for two words.
+        assert_eq!(W_SERIAL + 10 + 3, W_FIRMWARE);
+        assert_eq!(W_FIRMWARE + 4, W_MODEL);
+        assert_eq!(W_MODEL + 20, W_MULTI);
     }
 
     #[test]
