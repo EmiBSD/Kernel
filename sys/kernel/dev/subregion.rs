@@ -27,12 +27,14 @@
 //! - An access is checked against the whole, as any access of a `BusRegs` is, so no offset of a part
 //!   reaches past what the card decodes.
 //! - The drop of the last part is `bus_space_unmap`, which may sleep for the kernel's map. So a part
-//!   is let go by a thread: a driver whose interrupt reads one keeps it inside a lock, and its detach
-//!   takes it out from there.
+//!   is let go by a thread that holds no mutex, which the drop asserts (`assertwaitok`): a driver
+//!   whose interrupt reads one keeps it inside a lock, its detach takes it out from there, and a part
+//!   that is used beside a lock's guard is declared before it.
 
 use hal::dev::mmio::Untyped;
 use hal::dev::regs::{BusRegs, PortWord};
 use hal::mem::malloc::{M_WAITOK, MArc};
+use hal::sync::sleep::assertwaitok;
 
 use crate::assert::kpanic;
 use crate::dev::device::M_DEVBUF;
@@ -54,6 +56,9 @@ impl Drop for Whole {
     /// `bus_space_unmap(t, h, size)`.
     fn drop(&mut self) {
         if let Some(regs) = self.0.take() {
+            assertwaitok();
+            #[cfg(test)]
+            tests::UNMAPPED.with(|at| at.borrow_mut().push(hal::cpu::curcpu().cpl()));
             pci_mapreg_unmap_regs(regs);
         }
     }
@@ -121,12 +126,28 @@ impl Subregion {
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::RefCell;
+    use std::vec::Vec;
+
+    use hal::cpu::intr::IPL_NONE;
     use hal::dev::pio::{peek, port_test_reset};
 
     use super::*;
     use crate::dev::pio::{map, pio_test_reset};
     use crate::testutil;
+
+    std::thread_local! {
+        /// The interrupt level of each unmapping in this thread.
+        pub(super) static UNMAPPED: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// How many were unmapped since the last question, each by who may sleep.
+    pub(crate) fn unmapped() -> usize {
+        let at = UNMAPPED.take();
+        assert!(at.iter().all(|&l| l == IPL_NONE), "under a lock: {at:?}");
+        at.len()
+    }
 
     #[test]
     fn a_part_begins_where_it_says_and_ends_with_the_whole() {
@@ -158,8 +179,10 @@ mod tests {
         drop(whole);
         drop(second);
         assert!(ports().is_err());
+        assert_eq!(unmapped(), 0);
         drop(third);
         assert!(ports().is_ok());
+        assert_eq!(unmapped(), 1);
     }
 }
 /* </TESTS> */

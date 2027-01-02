@@ -340,6 +340,15 @@ impl Line {
         true
     }
 
+    /// The registers for a write without the interrupt, which asks the printer with the line let go.
+    /// The holder drops them after the line's guard: the last one unmaps the card's.
+    fn polled_regs(&self) -> Option<Subregion> {
+        if self.flags & LPT_NOINTR == 0 {
+            return None;
+        }
+        self.regs.clone()
+    }
+
     /// `sc_state` as the C has it, for the line that prints it.
     fn state_bits(&self) -> u8 {
         let state = match self.state {
@@ -557,14 +566,15 @@ impl Lpt {
     }
 
     /// `lptpushbytes(sc)`: sends what is left of the block, by sleeping while the interrupt does it
-    /// or by asking the printer itself.
+    /// or by asking the printer itself, through `regs`, the caller's [`Line::polled_regs`].
     fn push<'a>(
         &'a self,
         l: MutexedGuard<'a, Line>,
         session: u32,
+        regs: Option<&Subregion>,
     ) -> (MutexedGuard<'a, Line>, Result<(), Errno>) {
         if l.flags & LPT_NOINTR != 0 {
-            return self.push_polled(l, session);
+            return self.push_polled(l, session, regs);
         }
         let mut l = l;
         while l.left() > 0 {
@@ -589,14 +599,15 @@ impl Lpt {
         (l, Ok(()))
     }
 
-    /// The half of `lptpushbytes` for [`LPT_NOINTR`].
+    /// The half of `lptpushbytes` for [`LPT_NOINTR`]: `regs` are the caller's for the whole block,
+    /// since a card that goes takes them out of the line, and outlive its hold of the line.
     fn push_polled<'a>(
         &'a self,
         mut l: MutexedGuard<'a, Line>,
         session: u32,
+        regs: Option<&Subregion>,
     ) -> (MutexedGuard<'a, Line>, Result<(), Errno>) {
-        // Kept for the whole block: a card that goes takes them out of the line.
-        let Some(regs) = l.regs.clone() else {
+        let Some(regs) = regs else {
             return (l, Err(Errno::EIO));
         };
         while l.left() > 0 {
@@ -667,6 +678,8 @@ impl Lpt {
         buf: MArray<u8>,
         n: usize,
     ) -> (MArray<u8>, usize, Result<(), Errno>) {
+        // Before the guard, so dropped after it: with the card gone, this is what unmaps them.
+        let regs;
         let mut l = self.line.lock();
         while l.is(session) && l.block.is_some() {
             l.waiting += 1;
@@ -685,7 +698,8 @@ impl Lpt {
             end: n,
             session,
         });
-        let (mut l, r) = self.push(l, session);
+        regs = l.polled_regs();
+        let (mut l, r) = self.push(l, session, regs.as_ref());
         // Only who put it there takes it away.
         let Some(b) = l.block.take() else {
             kpanic(format_args!("{}: whose block was it?", self.xname));
@@ -728,9 +742,12 @@ impl Lpt {
 
     /// `lptclose`: what a write has left is sent, and the printer is reset.
     fn close(&self) {
+        // Before the guard, as in `send_block`.
+        let regs;
         let l = self.line.lock();
         let session = l.session;
-        let (mut l, _) = self.push(l, session);
+        regs = l.polled_regs();
+        let (mut l, _) = self.push(l, session, regs.as_ref());
         if l.session == session {
             self.closed(&mut l);
         }
@@ -895,6 +912,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::dev::pio::{map, pio_test_reset};
+    use crate::dev::subregion::tests::unmapped;
     use crate::testutil::{self, printf_count_here};
 
     /// What a printer with nothing to complain of says.
@@ -1567,27 +1585,40 @@ pub(crate) mod tests {
         use crate::file::event::tests::Kg;
 
         let b = Bench::new();
-        let before = testutil::malloc_out(M_DEVBUF);
-        let sc = b.lpt("lptx0", 0);
-        assert_eq!(sc.open(0), Ok(()));
-        b.says(READY & !LPS_SELECT);
-        let other = sc.clone();
-        let n = at_sleep(&sc, move |_| other.detach::<Kg>(0));
-        assert_eq!(write(&sc, b"gone"), (4, Err(Errno::EIO)));
-        assert_eq!(n.get(), 1);
-        // No tick, and the registers are the bus's again.
-        assert!(!ticks(&sc));
-        assert!(map::<Untyped>(LPT1.into(), 4).is_ok());
-        b.control();
-        assert_eq!(sc.open(0), Err(Errno::ENXIO));
-        let arg = MArc::erase(sc.clone());
-        assert_eq!(lptintr(&arg, &InIrq::host()), 0);
-        sc.close();
-        assert!(b.control().is_empty());
-        // The port and its tick no longer hold each other.
-        testutil::on_sleep(None);
-        drop((arg, sc, b.made.borrow_mut().pop()));
-        assert_eq!(testutil::malloc_out(M_DEVBUF), before);
+        // The writer that asks the printer itself has the registers too, and is the last.
+        for flags in [0, LPT_NOINTR] {
+            b.says(READY);
+            let before = testutil::malloc_out(M_DEVBUF);
+            let sc = b.lpt("lptx0", 0);
+            assert_eq!(sc.open(flags), Ok(()));
+            b.says(READY & !LPS_SELECT);
+            unmapped();
+            let other = sc.clone();
+            let n = at_sleep(&sc, move |_| {
+                other.detach::<Kg>(0);
+                assert_eq!(unmapped(), usize::from(flags == 0));
+            });
+            assert_eq!(write(&sc, b"gone"), (4, Err(Errno::EIO)));
+            assert_eq!(n.get(), 1);
+            assert_eq!(unmapped(), usize::from(flags != 0));
+            // No tick, and the registers are the bus's again.
+            assert!(!ticks(&sc));
+            assert!(
+                map::<Untyped>(LPT1.into(), 4)
+                    .map(crate::dev::pio::unmap)
+                    .is_ok()
+            );
+            b.control();
+            assert_eq!(sc.open(flags), Err(Errno::ENXIO));
+            let arg = MArc::erase(sc.clone());
+            assert_eq!(lptintr(&arg, &InIrq::host()), 0);
+            sc.close();
+            assert!(b.control().is_empty());
+            // The port and its tick no longer hold each other.
+            testutil::on_sleep(None);
+            drop((arg, sc, b.made.borrow_mut().pop()));
+            assert_eq!(testutil::malloc_out(M_DEVBUF), before);
+        }
     }
 
     #[test]
