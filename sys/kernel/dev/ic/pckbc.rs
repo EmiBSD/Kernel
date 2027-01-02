@@ -75,7 +75,8 @@
 //!   (OPENBSD_BUGS 1843).
 //! - The commands that were queued before a polled one have a second ([`SETTLE_MS`]) to be answered
 //!   when it begins, and are thrown away then, with the line of the timeout. One that is queued
-//!   during it has its second from then on, as always.
+//!   during it has its second from then on, as always. But if one that was there before is never
+//!   answered, what an input handler queued behind it is thrown away with it, as by the timeout.
 //! - A byte that is left when a polled command is over answers no command that was queued meanwhile:
 //!   it is the driver's.
 //! - A controller whose status does not tell its own answers from the keyboard's gives its command
@@ -171,7 +172,9 @@ const SETTLE_MS: u32 = 1000;
 /// How many milliseconds a device has for its answer once it said something else: it owes one 20 after
 /// the byte.
 const ANSWER_MS: u32 = 25;
-/// How many milliseconds a polled command waits for the one that has its slot: longer than any takes.
+/// How many milliseconds a polled command waits for the one that has its slot, before its panic: only
+/// an input handler that polls one inside another finds the slot taken, and it waits for itself
+/// ([`Pckbc::turn`]).
 const TURN_MS: u32 = if cfg!(test) { 100 } else { 60_000 };
 
 /// [`hal::cpu::past_caring`]. A host test says it of its own thread, since the kernel's word is every
@@ -843,7 +846,13 @@ impl Pckbc {
                 let from = self.sender(stat);
                 let said = if stat & KBS_DIB != 0 && (from == slot || !self.polled(from)) {
                     let data = self.ports.take();
-                    Some((!self.sort(&mut q, from, data)).then_some((from, data)))
+                    // What a handler queued since is not sent yet: no byte of `slot`'s answers it.
+                    let told = if from == slot && !behind {
+                        self.active(slot)
+                    } else {
+                        !self.sort(&mut q, from, data)
+                    };
+                    Some(told.then_some((from, data)))
                 } else {
                     None
                 };
@@ -2582,11 +2591,13 @@ mod tests {
         assert!(ears.iter().all(|e| e.heard().is_empty()));
     }
 
-    /// A driver that has a command of its own for each byte.
+    /// A driver that has a command of its own for each byte but an ACK.
     struct Asks(&'static Pckbc, Ear);
     impl PckbcInput for Asks {
         fn input(&self, data: u8) {
-            assert_eq!(self.0.enqueue_cmd(Kbd, &[0xf3, 7], &mut [], false), Ok(()));
+            if data != 0xfa {
+                assert_eq!(self.0.enqueue_cmd(Kbd, &[0xf3, 7], &mut [], false), Ok(()));
+            }
             self.1.input(data);
         }
     }
@@ -2615,6 +2626,32 @@ mod tests {
         assert_eq!(m.kbc().heard(Kbd), [0xed, 2, 0xf3, 7]);
         assert_eq!(ear.heard(), [0x1e, 0x1e]);
         assert_eq!((queued(t, Kbd), free(t, Kbd)), (0, NCMD));
+    }
+
+    #[test]
+    fn an_early_ack_is_not_a_handler_s_command_s() {
+        let m = Machine::new();
+        let t = m.pckbc();
+        let ear = Ear::default();
+        t.set_inputhandler(Kbd, Box::new(Asks(t, ear.clone())));
+        // The queued one is asked for once more by the device.
+        let mut first = true;
+        m.kbc().answer = Box::new(move |_, v| {
+            vec![if v == 0xf3 && core::mem::take(&mut first) {
+                0xfe
+            } else {
+                0xfa
+            }]
+        });
+        let asked = printf_count_here("pckbc: command timeout\n");
+        // The key queues a command, and the ACK behind it came before that was sent.
+        m.kbc().say(Kbd, &[0x3a, 0xfa]);
+        assert_eq!(t.poll_cmd(Kbd, &[0xed, 2], &mut [], false), Ok(()));
+        m.interrupt(t);
+        assert_eq!(m.kbc().heard(Kbd), [0xed, 2, 0xf3, 0xf3, 7]);
+        assert_eq!(ear.heard(), [0x3a, 0xfa]);
+        assert_eq!((queued(t, Kbd), free(t, Kbd)), (0, NCMD));
+        assert_eq!(printf_count_here("pckbc: command timeout\n"), asked);
     }
 
     #[test]
