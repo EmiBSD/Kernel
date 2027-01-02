@@ -29,7 +29,9 @@
 //! are `kernel::dev::isa::com_isa` and `kernel::dev::acpi::com_acpi`. So are the i8253's registers (`i8253reg`), N10.4.5's, and
 //! the mc146818's (`mc146818reg`), N10.4.8's: amd64's `clock` and `rtc` have them. The PC's keyboard
 //! controller, pckbc(4) (`pckbc`), and its registers (`i8042reg`) are here since N10.6.1; its
-//! attachment is `kernel::dev::isa::pckbc_isa`. pluart(4) is arm64's: its attachments are.
+//! attachment is `kernel::dev::isa::pckbc_isa`. So are the parallel port's driver, lpt(4) (`lpt`), and
+//! its registers (`lptreg`) since N10.6.4; its attachments are `kernel::dev::isa::lpt_isa` and
+//! `kernel::dev::puc::lpt_puc`. pluart(4) is arm64's: its attachments are.
 
 pub mod ahci;
 pub mod ahci_pmp;
@@ -45,6 +47,10 @@ pub mod comreg;
 pub mod i8042reg;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod i8253reg;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod lpt;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod lptreg;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod mc146818reg;
 pub mod mpi;

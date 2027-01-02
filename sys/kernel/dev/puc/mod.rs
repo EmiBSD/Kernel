@@ -17,9 +17,11 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! OpenBSD `sys/dev/puc/`: the port drivers of `puc(4)`, the PCI "universal" communication card
-//! driver (`dev/pci/puc.c`). Only `com(4)`'s attachment (`com_puc.c`) is here; `lpt_puc.c` waits
-//! for `lpt(4)`.
+//! The drivers of puc(4)'s ports, OpenBSD's `sys/dev/puc/` (N10.6.4): com(4)'s attachment
+//! (`com_puc`) and lpt(4)'s (`lpt_puc`). The card itself is `kernel::dev::pci::puc`, with its table,
+//! `pucdata`.
 
 pub mod com_puc;
+#[rustfmt::skip] // a notice of the C ends a line with a space
+pub mod lpt_puc;
 /* </CODE> */

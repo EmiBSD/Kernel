@@ -30,6 +30,8 @@
 //! ahci(4)'s (`ahci_pci`) since N7.7b; sdhc(4)'s (`sdhc_pci`) since N7.7d.
 //! `virtio_pcireg` (N7.3d): virtio_pci(4)'s registers and capabilities; `virtio_pci`
 //! (N7.3d): the virtio PCI transport, a native driver of the core's `VirtioTransport`.
+//! puc(4), the cards with serial and parallel ports, with its table (`puc`, `pucdata`, `pucvar`,
+//! N10.6.4).
 
 pub mod ahci_pci;
 pub mod azalia;
@@ -57,6 +59,13 @@ pub mod pcireg;
 pub mod pcivar;
 pub mod ppb;
 pub mod ppbreg;
+// The cards with serial and parallel ports (N10.6.4): amd64's, and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod puc;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod pucdata;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod pucvar;
 pub mod sdhc_pci;
 pub mod uhci_pci;
 pub mod virtio_pci;

@@ -138,7 +138,7 @@
 //! LZ: sys/dev/ic/com.rs@e8249449d905
 //! LZ: sys/dev/ic/comvar.rs@e8249449d905
 //!
-//! An attachment (`com_isa`, `com_acpi`) maps the registers and calls [`Com::new`], then
+//! An attachment (`com_isa`, `com_acpi`, `com_puc`) maps the registers and calls [`Com::new`], then
 //! [`Com::attach_subr`], in the order it needs for its interrupt. What the registers say and what
 //! the driver last wrote to them is one value, [`Line`], under one lock at `IPL_TTY`. The
 //! interrupt ([`Com::intr`]) holds that lock and nothing else: it moves what arrived into a ring,
@@ -159,8 +159,8 @@
 //!   silences the UART until the soft interrupt has run (OPENBSD_BUGS row 1682).
 //! - `DTR` is raised again two seconds after `comclose` lowered it only if somebody still waits for
 //!   the line (OPENBSD_BUGS row 1685).
-//! - A [`Com`] is never given back, only its rings are: the tty, which outlives a detach, names it.
-//!   No attachment here detaches yet.
+//! - A [`Com`] is never given back, only its rings and its registers are: the tty, which outlives a
+//!   detach, names it.
 //! - The time that the user asked for of a modem line (`TIOCSTSTAMP`) is the interrupt's; more than
 //!   [`MODEM_LOG`] changes between two soft interrupts are told as fewer, a carrier or a `CTS` that
 //!   went and came back among them once.
@@ -1146,6 +1146,14 @@ impl<G: ProcGlue> Com<G> {
             (l.rx.take(), l.spare.take())
         };
         drop(rings);
+        self.release();
+    }
+
+    /// Gives the registers back, when they are this line's and not the console's. Of a line that is
+    /// detached, or that an attachment made and could not attach.
+    pub fn release(&self) {
+        let port = core::mem::replace(&mut self.line.lock().port, Port::gone());
+        port.unmap();
     }
 
     /// The part of `comopen` that a line nobody has open needs: the tty's settings, the UART

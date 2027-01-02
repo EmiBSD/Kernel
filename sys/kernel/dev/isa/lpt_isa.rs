@@ -66,96 +66,98 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<dev/ic/lptvar.h>`: lpt(4)'s softc, shared by its bus front ends (`lpt_isa.c`).
+//! lpt(4) at isa(4): a PC's parallel port where it has always been.
 //!
-//! Upstream: sys/dev/ic/lptvar.h @ 3ce1f3f79392
-//!
-//! The functions this header declares (`lptintr`, `lpt_port_test`, `lpt_attach_common`,
-//! `lpt_activate`) live in `dev/ic/lpt.rs`, where the C defines them.
+//! Upstream: sys/dev/isa/lpt_isa.c @ 3ce1f3f79392
+//! LZ: sys/dev/isa/lpt_isa.rs@e8249449d905
 //!
 //! ## Deviations
-//! - The members the C changes through a shared softc are `Cell`s (the softc is reached
-//!   from the interrupt, the timeout and the system calls under `spltty` and the kernel
-//!   lock, as in the C); the bus tag and handle are `Option`s, set by the front end's
-//!   attach.
+//! - None in what is printed or attached. What `DEBUG` prints of a probe that fails is not carried.
+//!
+//! ## Redesign
+//! - `lpt_isa_ca` is the typed driver [`LptIsa`]. The test of the port is the port's own
+//!   ([`lpt_probe`]); the resources that the probe repairs are claimed as a value
+//!   ([`IsaArgs::claim`]), and a port without an interrupt is one that has none there.
 
-use core::cell::Cell;
-use core::ffi::c_void;
+use hal::cpu::intr::IPL_TTY;
+use hal::dev::mmio::Untyped;
+use hal::dev::regs::BusRegs;
+use hal::mem::malloc::MArc;
+use sysdefs::base::errno::Errno;
 
-use hal::mem::malloc::MArray;
+use crate::assert::kpanic;
+use crate::base::prf::printf;
+use crate::dev::device::{DV_TTY, DevRef, Devclass, Driver, Ident, Match, UnitTable};
+use crate::dev::ic::lpt::{LPT_POLLED, LPT_UNITS, Lpt, LptSoftc, lpt_probe, lptintr};
+use crate::dev::ic::lptreg::LPT_NPORTS;
+use crate::dev::intr::IntrHandler;
+use crate::dev::isa::isa::{Isa, IsaArgs, IsaRes};
+use crate::dev::machine::intr::Ist;
+use crate::dev::machine::isa_machdep::{isa_intr_check, isa_intr_establish};
+use crate::dev::pio;
+use crate::dev::subregion::Subregion;
 
-use crate::machine::bus::{BusSpaceHandle, BusSpaceTag};
-use crate::sys::device::{Device, Softc};
-use crate::sys::timeout::Timeout;
+/// `lpt_isa_ca` with `lpt_cd`: lpt(4) at isa(4).
+pub struct LptIsa;
 
-/// `LPT_OPEN`: device is open.
-pub const LPT_OPEN: u8 = 0x01;
-/// `LPT_OBUSY`: printer is busy doing output.
-pub const LPT_OBUSY: u8 = 0x02;
-/// `LPT_INIT`: waiting to initialize for open.
-pub const LPT_INIT: u8 = 0x04;
-
-/// `LPT_POLLED`: configured for polling only.
-pub const LPT_POLLED: u8 = 0x10;
-/// `LPT_AUTOLF`: automatic LF on CR.
-pub const LPT_AUTOLF: u8 = 0x20;
-/// `LPT_NOPRIME`: don't prime on open.
-pub const LPT_NOPRIME: u8 = 0x40;
-/// `LPT_NOINTR`: do not use interrupt.
-pub const LPT_NOINTR: u8 = 0x80;
-
-/// `struct lpt_softc`. Allocated zeroed by autoconf, so every member is valid as zero.
-#[repr(C)]
-pub struct LptSoftc {
-    /// `sc_dev`.
-    pub sc_dev: Device,
-    /// `sc_ih`.
-    pub sc_ih: Cell<*mut c_void>,
-    /// `sc_wakeup_tmo`.
-    pub sc_wakeup_tmo: Timeout,
-
-    /// `sc_count`.
-    pub sc_count: Cell<usize>,
-    /// `sc_inbuf`: the `LPT_BSIZE` bytes `lptopen` allocates.
-    pub sc_inbuf: Cell<*mut u8>,
-    /// The block `sc_inbuf` points into, until `lptclose`.
-    pub sc_block: Cell<Option<MArray<u8>>>,
-    /// `sc_cp`: the next byte of `sc_inbuf` to send.
-    pub sc_cp: Cell<*mut u8>,
-    /// `sc_spinmax`.
-    pub sc_spinmax: Cell<i32>,
-    /// `sc_iot`: bus tag.
-    pub sc_iot: Cell<Option<BusSpaceTag>>,
-    /// `sc_ioh`: handle to the registers.
-    pub sc_ioh: Cell<Option<BusSpaceHandle>>,
-    /// `sc_state`: `LPT_OPEN`, `LPT_OBUSY`, `LPT_INIT`.
-    pub sc_state: Cell<u8>,
-    /// `sc_flags`: `LPT_POLLED`, `LPT_AUTOLF`, `LPT_NOPRIME`, `LPT_NOINTR`.
-    pub sc_flags: Cell<u8>,
-    /// `sc_control`.
-    pub sc_control: Cell<u8>,
-    /// `sc_laststatus`.
-    pub sc_laststatus: Cell<u8>,
+/// The registers of the port that `res` names; `None` without one, or when somebody has them.
+fn regs_of(res: &IsaRes) -> Option<Subregion> {
+    let size = usize::try_from(res.iosize.unwrap_or(LPT_NPORTS as i32)).ok()?;
+    let io = pio::map::<Untyped>(u64::try_from(res.iobase?).ok()?, size).ok()?;
+    // The three registers are there, or the port is nobody's.
+    Subregion::new(BusRegs::Port(io)).part(0, LPT_NPORTS - 1)
 }
 
-// SAFETY: `#[repr(C)]` with the device first; the other members are `Cell`s of integers,
-// pointers and `Option`s of bus handles, `sc_block`, an optional array whose zero bytes are
-// `None` (`hal::mem::malloc`'s compile-time assertion), and the timeout, all valid as zero bits.
-unsafe impl Softc for LptSoftc {}
-/* </CODE> */
+impl Driver for LptIsa {
+    const NAME: &'static [u8] = b"lpt";
+    const CLASS: Devclass = DV_TTY;
+    type Bus = Isa;
+    type Softc = LptSoftc;
 
-/* <TESTS> */
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "needs OPENBSD_SRC (just test-ref)"]
-    fn values_match_the_c_header() {
-        let defs = crate::reftest::defines("sys/dev/ic/lptvar.h");
-        let ours = crate::reftest::assert_defines!(defs;
-            LPT_OPEN, LPT_OBUSY, LPT_INIT, LPT_POLLED, LPT_AUTOLF, LPT_NOPRIME, LPT_NOINTR);
-        crate::reftest::assert_complete(&defs, "LPT_", &ours);
+    fn units() -> &'static UnitTable {
+        &LPT_UNITS
+    }
+    fn softc(_id: &Ident<'_>) -> LptSoftc {
+        LptSoftc::new()
+    }
+    /// `lpt_isa_probe`.
+    fn probe(_parent: Option<&DevRef>, _m: &Match, ia: &IsaArgs) -> i32 {
+        let res = *ia.res();
+        if !regs_of(&res).is_some_and(|regs| lpt_probe(&regs)) {
+            return 0;
+        }
+        ia.claim(IsaRes {
+            iosize: Some(res.iosize.unwrap_or(LPT_NPORTS as i32)),
+            msize: 0,
+            // Check if the specified IRQ is available. If not revert to polled mode.
+            irq: res.irq.filter(|&irq| isa_intr_check(irq)),
+            ..res
+        });
+        1
+    }
+    /// `lpt_isa_attach`.
+    fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &LptSoftc, ia: &IsaArgs) {
+        let Some(regs) = regs_of(ia.res()) else {
+            kpanic(format_args!("lpt_isa_attach: couldn't map I/O ports"));
+        };
+        let irq = ia.res().irq.and_then(|irq| u8::try_from(irq).ok());
+        if irq.is_none() {
+            printf(format_args!(": polled"));
+        }
+        let lpt = Lpt::new(dev, regs, if irq.is_none() { LPT_POLLED } else { 0 });
+        lpt.attach_common();
+        if let Some(irq) = irq {
+            let h = IntrHandler::Shared(lptintr, MArc::erase(lpt.clone()));
+            let _ = isa_intr_establish(irq, Ist::Edge, IPL_TTY, h, lpt.xname());
+        }
+        sc.attached(lpt);
+    }
+    /// `lpt_activate`.
+    fn activate(_dev: &DevRef, sc: &LptSoftc, act: i32) -> Option<Result<(), Errno>> {
+        if let Some(lpt) = sc.port() {
+            lpt.activate(act);
+        }
+        Some(Ok(()))
     }
 }
-/* </TESTS> */
+/* </CODE> */
