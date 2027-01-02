@@ -175,6 +175,7 @@ static struct rg_shared {
 	uint64_t	sysretq, iretq;		/* ways out of a call */
 	uint64_t	hsysretq, hiretq;	/* ways to a handler */
 	uint64_t	traps;			/* iretq: %rcx and %r11 kept */
+	uint64_t	inhandler;		/* signals in one's start */
 	int		stktrap;		/* of a push to no address */
 	uint64_t	nosignal;		/* refused nothing */
 	uint64_t	rounds, ticks, caught, forced, moved, restarted;
@@ -540,8 +541,17 @@ handler_begins(const struct rg_set *h, const struct rg_fp *fx,
 	w.rsp = (uint64_t)sc - 8;	/* the signal page's call */
 	w.seg[0] = w.seg[1] = w.seg[2] = w.seg[3] = UDATA;
 	w.gsw = rg_magic;
-	/* the signal page begins with an endbr64 and that call */
+	/*
+	 * The signal page begins with an endbr64 and that call, and sysretq
+	 * leaves its address in %rcx. So has a handler that came by sysretq
+	 * and is interrupted by this signal: then %r11 is its own too.
+	 */
 	sysretq = h->r[RCX] == ret - 9;
+	if ((uint64_t)sc->sc_rcx == ret - 9) {
+		COUNT(inhandler);
+		if (h->r[R11] == (uint64_t)sc->sc_r11)
+			sysretq = 0;
+	}
 	w.r[RCX] = sysretq ? ret - 9 : (uint64_t)sc->sc_rcx;
 	w.r[R11] = sysretq ? w.rflags : (uint64_t)sc->sc_r11;
 	same_set(where, &w, h);
@@ -1792,9 +1802,11 @@ regs_load(int seconds)
 			waitpid(pid[i], NULL, 0);
 	for (i = 0; i < n; i++)
 		kill(-pid[i], SIGKILL);
-	printf("load: %d processes, %llu rounds, %llu ticks, %llu in a loop\n",
+	printf("load: %d processes, %llu rounds, %llu ticks, %llu in a loop, "
+	    "%llu at a handler's start\n",
 	    n, (unsigned long long)sh->rounds, (unsigned long long)sh->ticks,
-	    (unsigned long long)sh->caught);
+	    (unsigned long long)sh->caught,
+	    (unsigned long long)sh->inhandler);
 	printf("load: back by sysretq %llu, by iretq %llu; to a handler by "
 	    "sysretq %llu, by iretq %llu\n", (unsigned long long)sh->sysretq,
 	    (unsigned long long)sh->iretq, (unsigned long long)sh->hsysretq,
