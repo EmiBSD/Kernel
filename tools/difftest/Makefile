@@ -4,6 +4,7 @@
 # ramdisk) and on a real OpenBSD VM (fetched over HTTP).
 
 PROG=	difftest
+SRCS=	difftest.c regs_amd64.c regs_asm.S
 BINDIR=	/usr/bin
 LDSTATIC=	-static
 NOMAN=	yes

@@ -941,14 +941,22 @@ mod tests {
         );
         // What the tree was doing when it was killed: the sleeping grandchild among it.
         assert!(log.contains("sleep 300"), "{log}");
-        // The sleeping grandchild went with it.
+        // The sleeping grandchild went with it. Killed, it has a pid until launchd, its parent
+        // by then, takes its status: on a loaded machine that is a moment later.
         let child = fs::read_to_string(dir.join("smoke-hang/child")).unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", child.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!alive.success(), "pid {} still alive", child.trim());
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", child.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let end = Instant::now() + Duration::from_secs(10);
+        while alive() {
+            assert!(Instant::now() < end, "pid {} still alive", child.trim());
+            thread::sleep(Duration::from_millis(20));
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
