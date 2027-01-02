@@ -18,8 +18,8 @@
 
 /* <CODE> */
 //! The ISA bus (N10.4.13): isa(4) itself (`isa`), where the PC's devices are (`isareg`) and
-//! com(4)'s attachment (`com_isa`) and pckbc(4)'s (`pckbc_isa`, N10.6.1), amd64's, whose interrupts
-//! they ask for; the PC speaker, pcppi(4) (`pcppi`, with its bits of port B, `pcppireg`), and the
+//! com(4)'s attachment (`com_isa`), pckbc(4)'s (`pckbc_isa`, N10.6.1) and lpt(4)'s (`lpt_isa`,
+//! N10.6.4), amd64's, whose interrupts they ask for; the PC speaker, pcppi(4) (`pcppi`, with its bits of port B, `pcppireg`), and the
 //! device that plays tunes on it, spkr(4) (`spkr`), amd64's and the host tests' (N10.6.1). The rest is
 //! compiled for the host tests too.
 
@@ -28,6 +28,8 @@ pub mod com_isa;
 #[allow(clippy::module_inception)] // OpenBSD's sys/dev/isa/isa.c
 pub mod isa;
 pub mod isareg;
+#[cfg(target_arch = "x86_64")]
+pub mod lpt_isa;
 #[cfg(target_arch = "x86_64")]
 pub mod pckbc_isa;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]

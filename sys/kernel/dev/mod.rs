@@ -97,6 +97,9 @@ pub mod softraid_raid1c;
 pub mod softraid_raid5;
 pub mod softraid_raid6;
 pub mod softraidvar;
+// A part of a card's registers (N10.6.4): amd64's, and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod subregion;
 pub mod usb;
 #[cfg(feature = "boot_config")]
 pub mod userconf;

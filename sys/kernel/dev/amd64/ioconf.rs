@@ -47,6 +47,7 @@ use crate::dev::device::{
 use crate::dev::disk::Nam2blk;
 use crate::dev::isa::com_isa::ComIsa;
 use crate::dev::isa::isa::IsaDriver;
+use crate::dev::isa::lpt_isa::LptIsa;
 use crate::dev::isa::pckbc_isa::PckbcIsa;
 use crate::dev::isa::pcppi::PcppiIsa;
 use crate::dev::isa::spkr::SpkrDriver;
@@ -128,6 +129,8 @@ static ISA: Typed<IsaDriver> = Typed::NEW;
 static COM_ACPI: Typed<ComAcpi<Kern>> = Typed::NEW;
 /// `com_isa_ca`, with the kernel's glue.
 static COM_ISA: Typed<ComIsa<Kern>> = Typed::NEW;
+/// `lpt_isa_ca`.
+static LPT_ISA: Typed<LptIsa> = Typed::NEW;
 /// `pckbc_isa_ca`.
 static PCKBC_ISA: Typed<PckbcIsa> = Typed::NEW;
 /// `pckbd_ca`, with the kernel's glue.
@@ -277,7 +280,7 @@ const LN_WSEMULDISPLAYDEV: i32 = 39;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 78] = [
+static CFDATA: [Cfdata; 79] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -434,6 +437,8 @@ static CFDATA: [Cfdata; 78] = [
     Cfdata::new(&EFIFB, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
     // 77: wsdisplay0 at efifb? (sys/arch/amd64/conf/GENERIC:441)
     Cfdata::new(&WSDISPLAY, 0, FSTATE_NOTFOUND, LOC_WSEMULDISPLAYDEV_UNK, 0, PV_EFIFB, LN_WSEMULDISPLAYDEV, 0),
+    // 78: lpt0 at isa? port 0x378 irq 7 (sys/arch/amd64/conf/GENERIC:435)
+    Cfdata::new(&LPT_ISA, 0, FSTATE_NOTFOUND, &[0x378, 0, -1, 0, 7, -1, -1], 0, PV_ISA, LN_ISA, 0),
 ];
 
 /// `locnames[]`: the names of the locators.
