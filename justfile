@@ -228,7 +228,7 @@ run-arm64: _makefs-arm64 efiboot-images-arm64
 # time, `JOBS=1` one after the other. A new smoke recipe goes into `smokes`; `just <recipe>`
 # alone still builds what it needs and runs in target/.
 jobs := env("JOBS", "4")
-smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route smoke-diag smoke-link " + \
+smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-regs smoke-net smoke-route smoke-diag smoke-link " + \
     "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-pfstress smoke-ipcomp smoke-https smoke-tcp " + \
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
@@ -772,6 +772,51 @@ smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
         --expect "vfork ia equal" --expect "vfork da equal" --expect "vfork ib equal" --expect "vfork db equal" --expect "vfork ga equal" \
         --expect "exec ia new" --expect "exec da new" --expect "exec ib new" --expect "exec db new" --expect "exec ga new" \
         --expect "bad: sig 4 code 1" --expect "move equal" --expect "move cpus 2"
+
+# A program's registers, whole, from every way out of the kernel (N10.5.5). Logs in as
+# `smoke-login` does, then the steps of `difftest` that `just diff-openbsd` compares with OpenBSD's:
+# `syscalls regs` (on amd64 tools/difftest/regs_amd64.c: each kind of system call's end, each trap that
+# a handler survives, the clock, switches, another processor, signals, fork(2) and its kin, execve(2);
+# it says which of sysretq and iretq each case came back by), `syscalls entry` and `syscalls traps`.
+# amd64 then runs `regs-load`: the same in more processes than processors, a timer's signals on top. A
+# register that is not what it was is `WRONG`; a way out never taken is `NEVER`; a load with no forced
+# switch, or none to another processor, is `FAILED`. Part of `smoke`.
+regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expect 'a call that fails: ok, back by sysretq' " + \
+    "--expect 'an unknown call: ok, back by sysretq' --expect 'a call that sleeps: ok, back by sysretq' " + \
+    "--expect 'a call read again: ok, the handler by sysretq, back by sysretq' " + \
+    "--expect 'a call interrupted: ok, the handler by sysretq, back by iretq' " + \
+    "--expect 'a sleep without selectors: ok, back by sysretq' --expect 'a fresh page: ok, back by iretq' " + \
+    "--expect 'a page copied on write: ok, back by iretq' --expect 'interrupts: ok, back by iretq' " + \
+    "--expect 'signals: ok, the handler by iretq, back by iretq' " + \
+    "--expect 'a signal: ok, the handler by sysretq, back by iretq' " + \
+    "--expect 'a signal in a signal: ok, the handler by sysretq, back by iretq' " + \
+    "--expect 'a frame rewritten: ok, the handler by sysretq' --expect 'a child of fork: ok, back by sysretq' " + \
+    "--expect 'a child of vfork: ok, back by sysretq' --expect 'a thread: ok, back by sysretq' " + \
+    "--expect 'forced switches: ok, back by iretq' --expect 'another processor: ok, back by sysretq and iretq' " + \
+    "--expect 'trap: int3: ok, the handler by iretq, back by iretq' --expect 'trap: a step: ok' " + \
+    "--expect 'trap: a division by zero: ok' --expect 'trap: an x87 exception: ok' --expect 'trap: hlt: ok' " + \
+    "--expect 'trap: a read of no address: ok' --expect 'trap: a push to no address: ok' " + \
+    "--expect 'trap: a write of a read-only page: ok' --expect 'trap: a jump to data: ok' " + \
+    "--expect 'trap: a jump to the kernel: ok' --expect 'execve: ok, back by iretq' " + \
+    "--expect 'ways out of a system call: sysretq seen, iretq seen' --expect 'load: whole' "
+smoke-regs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
+    @test {{ramdisks}} || \
+        { echo "smoke-regs: no ramdisk image; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
+        --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
+        --send-after "# " --send 'difftest syscalls regs\n' \
+        --send-after "ways out of a system call:" --send 'difftest syscalls entry; difftest syscalls traps\n' \
+        --send-after "xorps: no signal" --send 'difftest regs-load 10\n' \
+        --reject "WRONG" --reject "NEVER" --reject "load: FAILED" {{regs_cases_amd64}} \
+        --expect "stackpivot: sig 11" --expect "int-syscall: exit 2" --expect "unpinned-svc: sig 6" \
+        --expect "ud2: sig 4 code 5" --expect "int3: sig 5 code 1" --expect "div by 0: sig 8 code 1" \
+        --expect "hlt: sig 11 code 1" --expect "xorps: no signal"
+    {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
+        --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
+        --send-after "# " --send 'difftest syscalls regs; difftest syscalls entry; difftest syscalls traps\n' \
+        --expect "syscall: ok" --expect "fault: ok" --expect "interrupt: ok" --expect "signal: ok" \
+        --expect "stackpivot: sig 11" --expect "int-syscall: sig 6" --expect "unpinned-svc: sig 6" \
+        --expect "udf #0: sig 4" --expect "brk #1: sig 5" --expect "misaligned sp: sig 7" --expect "fmov d0, x0: no signal"
 
 # M9a: the routing socket and the `net.route` sysctl from userland. Logs in as `smoke-login`
 # does, then runs OpenBSD's route(8) (`show`: a routing socket, then NET_RT_DUMP through
