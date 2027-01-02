@@ -236,7 +236,7 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
-    "smoke-pckbc smoke-eap smoke-lpt smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename " + \
+    "smoke-pckbc smoke-pckbc-tty smoke-eap smoke-lpt smoke-spkr smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename " + \
     "smoke-traps smoke-fpu smoke-intr smoke-dump smoke-reset " + \
     "smoke-bootdie-z1 smoke-bootdie-z2 smoke-bootdie-z3 smoke-bootdie-z4 smoke-bootdie-ap0 smoke-bootdie-ap1 smoke-bootdie-ap2"
 
@@ -4145,15 +4145,16 @@ smoke-lpt: (build-amd64 "--features qemu")
         --expect 'lpt0 at isa0 port 0x378/4 irq 7' --expect 'lpt-rc-0'
 
 # M16d: pcppi(4) and spkr(4), amd64 (the only GENERIC with them). QEMU's PC speaker is heard
-# through the `wav` backend (`--pcspk`, devices.rs: `-machine pcspk-audiodev`). First boot: the
+# through the `wav` backend (`--pcspk`, devices.rs: `-machine pcspk-audiodev`). `smoke-bell`: the
 # shell writes BEL to /dev/ttyC0 (ksh's `print`; the ramdisk has no printf(1)); wsdisplay's bell goes to the keyboard on its mux, pckbd(4),
 # whose bell pcppi hooked up (pcppi_kbd_bell): counter 2 of the i8254 at the bell's pitch, gated
 # to the speaker for its period (400 Hz, 100 ms), and `--expect-tone` finds it in the file, as
-# OpenBSD 8.0 does on the same machine (diff-openbsd probe: 8170 loud samples). Second boot:
+# OpenBSD 8.0 does on the same machine (diff-openbsd probe: 8170 loud samples). It needs
+# wsdisplay0, so on amd64 it waits for N10.6.2. `smoke-spkr` needs no display:
 # spkr(4) plays a scale written to /dev/speaker (`cdefgab`), each note pcppi_bell slept through.
 # QEMU's `wav` backend writes through a 16 kB stdio buffer and the smoke kills QEMU once the
 # lines are seen, so the shell rings the bell ten times, 0.2 s apart, to have more than a buffer
-# of it in the file. Part of `smoke`.
+# of it in the file. Both are part of `smoke`.
 bell_session := 'for i in 1 2 3 4 5 6 7 8 9 10; do print -n "\\a" > /dev/ttyC0; sleep 0.2; done; sleep 1; echo bell-$((40+2))\n'
 spkr_session := 'echo cdefgab > /dev/speaker; echo spkr-rc-$?; sleep 1; echo spkr-$((40+2))\n'
 smoke-bell: (build-amd64 "--features qemu")
@@ -4162,9 +4163,13 @@ smoke-bell: (build-amd64 "--features qemu")
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
         --pcspk --expect-tone {{disk_login}} --send-after '# ' --send '{{bell_session}}' \
         --expect 'pcppi0 at isa0 port 0x61' --expect 'spkr0 at pcppi0' --expect 'bell-42'
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+
+smoke-spkr: (build-amd64 "--features qemu") efiboot-images-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "smoke-spkr: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --pcspk --expect-tone {{disk_login}} --send-after '# ' --send '{{spkr_session}}' \
-        --expect 'spkr0 at pcppi0' --expect 'spkr-rc-0' --expect 'spkr-42'
+        --expect 'pcppi0 at isa0 port 0x61' --expect 'spkr0 at pcppi0' --expect 'spkr-rc-0' --expect 'spkr-42'
 
 # `smoke-audio`'s session: the parameters and the mixer, then the tone, then audio(4)'s own
 # mixer entry written (`AUDIO_MIXER_WRITE`, the superuser's `record.enable`, whatever the
@@ -4509,37 +4514,44 @@ smoke-kbd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # M16d: pckbc(4), pckbd(4) and pms(4), amd64 only (arm64's GENERIC has no pckbc). q35 always has the
 # i8042: pckbc0 attaches at isa0 (as on OpenBSD 8.0, which has `pckbc* at acpi?` too but takes
 # the isa line on q35), pckbd0 on its keyboard slot answers the reset, gets XT translation from
-# the controller and offers wskbd0 on mux 1, which connects to wsdisplay0. Without `--usb`
-# QEMU's `sendkey` goes to the PS/2 keyboard: after login the shell reads a line from
-# /dev/ttyC0 while `h`, `i` and Return are typed (pckbcintr, pckbd_input, wskbd_input and the
-# US layout of wskbdmap_mfii.rs bring "hi" to the reader), then dd(1) reads two events from
+# the controller and offers wskbd0 on mux 1. Without `--usb` QEMU's `sendkey` goes to the PS/2
+# keyboard. `smoke-pckbc` needs no display: after login dd(1) reads two events from
 # /dev/wskbd0 while `a` is typed. pms0 on the aux slot finds QEMU's PS/2 mouse an IntelliMouse
 # and offers wsmouse0 on mux 0; dd(1) reads two events from /dev/wsmouse0 while QEMU's monitor
 # moves it (`mouse_move 5 3`: the PS/2 mouse is the machine's only one, #2 in `info mice`).
-# The lines are the ones OpenBSD 8.0 prints on the same machine
+# `smoke-pckbc-tty`: wskbd0 connects to wsdisplay0 and the shell reads a line from /dev/ttyC0
+# while `h`, `i` and Return are typed (pckbcintr, pckbd_input, wskbd_input and the US layout of
+# wskbdmap_mfii.rs bring "hi" to the reader), then an open of /dev/wskbd0 disconnects it; on
+# amd64 it waits for wsdisplay0, N10.6.2's. The lines are the ones OpenBSD 8.0 prints on the same machine
 # (diff-openbsd probe, M16d). The open of /dev/wskbd0 is retried until dd(1) blocks in its
 # read: pckbd_enable sends KBC_ENABLE with pckbc_poll_cmd while the keyboard's interrupt is
 # live, and QEMU answers at once, so when dd runs on the CPU that takes IRQ1 (cpu0) pckbcintr
-# eats the ACK, the poll times out and the open fails with EIO ("pckbd_enable: command
-# error"). That race is OpenBSD's (pckbd.c:499-507, pckbc.c:1041 at the pin), kept as is:
-# OpenBSD 8.0 on the same machine fails 4 of 8 such opens the same way (diff-openbsd probe F,
-# M16d). Up to eight opens are tried. Part of `smoke`.
+# may have the ACK first, and the open is then EIO ("pckbd_enable: command error"). Up to eight
+# opens are tried. Both are part of `smoke`.
 pckbc_ev := 'i=0; while [ $i -lt 8 ]; do rm -f /tmp/ev; (dd if=/dev/wskbd0 bs=24 count=2 2>/dev/null | wc -c >/tmp/ev) & sleep 2; [ -s /tmp/ev ] || break; i=$((i+1)); done; echo ev-open-retries-$i; echo ev-ready-$((40+2)); wait; echo ev-bytes-$(($(cat /tmp/ev)))\n'
 pckbc_mouse := '(sleep 2; echo pms-ready-$((40+2))) & n=$(dd if=/dev/wsmouse0 bs=24 count=2 2>/dev/null | wc -c); echo mouse-bytes-$((n))\n'
-pckbc_check := "--expect-ramdisk --until-seen " + \
+pckbc_devs := "--expect 'pckbc0 at isa0 port 0x60/5 irq 1 irq 12' --expect 'pckbd0 at pckbc0 (kbd slot)' " + \
+    "--expect 'wskbd0 at pckbd0 mux 1' --expect 'pms0 at pckbc0 (aux slot)' " + \
+    "--expect 'wsmouse0 at pms0 mux 0' "
+pckbc_events := "--until-seen --sendkey-after 'ev-ready-42' --sendkeys 'a' " + \
+    disk_login + " --send-after '# ' --send '" + pckbc_ev + "' " + \
+    "--send-after 'ev-bytes-48' --send '" + pckbc_mouse + "' " + \
+    "--monitor-after 'pms-ready-42' --monitor 'mouse_move 5 3' " + pckbc_devs + \
+    "--expect 'ev-bytes-48' --expect 'mouse-bytes-48'"
+pckbc_tty := "--until-seen " + \
     "--sendkey-after 'kbd-ready-42' --sendkeys 'h i ret' --sendkey-after 'ev-ready-42' --sendkeys 'a' " + \
     disk_login + " --send-after '# ' --send '" + kbd_tty + "' --send-after 'kbd-got-[hi]' --send '" + \
-    pckbc_ev + "' --send-after 'ev-bytes-48' --send '" + pckbc_mouse + "' " + \
-    "--monitor-after 'pms-ready-42' --monitor 'mouse_move 5 3' " + \
-    "--expect 'pckbc0 at isa0 port 0x60/5 irq 1 irq 12' --expect 'pckbd0 at pckbc0 (kbd slot)' " + \
-    "--expect 'wskbd0 at pckbd0 mux 1' --expect 'pms0 at pckbc0 (aux slot)' " + \
-    "--expect 'wsmouse0 at pms0 mux 0' --expect 'wskbd0: connecting to wsdisplay0' " + \
-    "--expect 'kbd-got-[hi]' --expect 'wskbd0: disconnecting from wsdisplay0' --expect 'ev-bytes-48' " + \
-    "--expect 'mouse-bytes-48'"
-smoke-pckbc: (build-amd64 "--features qemu")
+    pckbc_ev + "' " + pckbc_devs + "--expect 'wskbd0: connecting to wsdisplay0' " + \
+    "--expect 'kbd-got-[hi]' --expect 'wskbd0: disconnecting from wsdisplay0' --expect 'ev-bytes-48'"
+smoke-pckbc: (build-amd64 "--features qemu") efiboot-images-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "smoke-pckbc: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root {{pckbc_events}}
+
+smoke-pckbc-tty: (build-amd64 "--features qemu")
     @{{no_amd64}}test -f target/userland/amd64/ramdisk.ffs || \
-        { echo "smoke-pckbc: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{pckbc_check}}
+        { echo "smoke-pckbc-tty: no ramdisk image; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk {{pckbc_tty}}
 
 # M16b: USB pointers, both archs. QEMU's `usb-mouse`, `usb-tablet` and `usb-wacom-tablet` on a
 # `qemu-xhci` (`--usb-mouse --usb-tablet --usb-wacom-tablet`, devices.rs): uhidev(4) takes each,
