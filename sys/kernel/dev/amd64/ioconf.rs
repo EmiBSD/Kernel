@@ -45,11 +45,16 @@ use crate::dev::device::{
 use crate::dev::disk::Nam2blk;
 use crate::dev::isa::com_isa::ComIsa;
 use crate::dev::isa::isa::IsaDriver;
+use crate::dev::isa::pckbc_isa::PckbcIsa;
+use crate::dev::isa::pcppi::PcppiIsa;
+use crate::dev::isa::spkr::SpkrDriver;
 use crate::dev::pci::ahci_pci::AHCI_PCI;
 use crate::dev::pci::nvme_pci::NVME_PCI;
 use crate::dev::pci::pci::PCI;
 use crate::dev::pci::ppb::PPB;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI;
+use crate::dev::pckbc::pckbd::PckbdDriver;
+use crate::dev::pckbc::pms::PmsDriver;
 use crate::dev::pv::if_vio::VIO;
 use crate::dev::pv::vioblk::VIOBLK;
 use crate::dev::pv::vioscsi::VIOSCSI;
@@ -59,6 +64,8 @@ use crate::dev::scsi::scsiconf::SCSIBUS;
 use crate::dev::scsi::sd::SdDriver;
 use crate::dev::softraid::SoftraidDriver;
 use crate::dev::vnd::vndattach;
+use crate::dev::wscons::wskbd::WskbdDriver;
+use crate::dev::wscons::wsmouse::WsmouseDriver;
 use crate::dev::wscons::wsmux::wsmuxattach;
 #[cfg(feature = "fuse")]
 use crate::fs::fuse::fuse_device::{NFUSE, fuseattach};
@@ -89,6 +96,20 @@ static ISA: Typed<IsaDriver> = Typed::NEW;
 static COM_ACPI: Typed<ComAcpi<Kern>> = Typed::NEW;
 /// `com_isa_ca`, with the kernel's glue.
 static COM_ISA: Typed<ComIsa<Kern>> = Typed::NEW;
+/// `pckbc_isa_ca`.
+static PCKBC_ISA: Typed<PckbcIsa> = Typed::NEW;
+/// `pckbd_ca`, with the kernel's glue.
+static PCKBD: Typed<PckbdDriver<Kern>> = Typed::NEW;
+/// `pms_ca`, with the kernel's glue.
+static PMS: Typed<PmsDriver<Kern>> = Typed::NEW;
+/// `wskbd_ca`, with the kernel's glue.
+static WSKBD: Typed<WskbdDriver<Kern>> = Typed::NEW;
+/// `wsmouse_ca`, with the kernel's glue.
+static WSMOUSE: Typed<WsmouseDriver<Kern>> = Typed::NEW;
+/// `pcppi_ca`.
+static PCPPI: Typed<PcppiIsa> = Typed::NEW;
+/// `spkr_ca`.
+static SPKR: Typed<SpkrDriver> = Typed::NEW;
 
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
@@ -110,6 +131,14 @@ const PV_ACPI: &[i16] = &[11];
 const PV_PPB: &[i16] = &[19];
 /// `pv[]` for children of `isa0` (`cfdata[21]`).
 const PV_ISA: &[i16] = &[21];
+/// `pv[]` for children of `pckbc0` (`cfdata[35]`).
+const PV_PCKBC: &[i16] = &[35];
+/// `pv[]` for children of `pckbd*` (`cfdata[36]`).
+const PV_PCKBD: &[i16] = &[36];
+/// `pv[]` for children of `pms*` (`cfdata[37]`).
+const PV_PMS: &[i16] = &[37];
+/// `pv[]` for children of `pcppi0` (`cfdata[40]`).
+const PV_PCPPI: &[i16] = &[40];
 
 /// `loc[]` at `pcibus` with the default `bus = -1`.
 const LOC_PCIBUS_UNK: &[i64] = &[-1];
@@ -119,6 +148,14 @@ const LOC_PCI_UNK: &[i64] = &[-1, -1];
 const LOC_SCSIBUS_UNK: &[i64] = &[-1, -1];
 /// `loc[]` at `acpi` with the default `addr = -1`.
 const LOC_ACPI_UNK: &[i64] = &[-1];
+/// `loc[]` at `isa` with every default.
+const LOC_ISA_UNK: &[i64] = &[-1, 0, -1, 0, -1, -1, -1];
+/// `loc[]` at `pckbcslot` with the default `slot = -1`.
+const LOC_PCKBCSLOT_UNK: &[i64] = &[-1];
+/// `loc[]` at `wskbddev` with the default `console = -1`, and `mux 1`.
+const LOC_WSKBDDEV_MUX1: &[i64] = &[-1, 1];
+/// `loc[]` at `wsmousedev`: `mux 0`.
+const LOC_WSMOUSEDEV_MUX0: &[i64] = &[0];
 
 /// `cf_locnames` at `pcibus`: `bus`.
 const LN_PCIBUS: i32 = 1;
@@ -130,10 +167,16 @@ const LN_SCSIBUS: i32 = 6;
 const LN_ACPI: i32 = 9;
 /// `cf_locnames` at `isa`: `port`, `size`, `iomem`, `iosiz`, `irq`, `drq`, `drq2`.
 const LN_ISA: i32 = 11;
+/// `cf_locnames` at `pckbcslot`: `slot`.
+const LN_PCKBCSLOT: i32 = 19;
+/// `cf_locnames` at `wskbddev`: `console`, `mux`.
+const LN_WSKBDDEV: i32 = 21;
+/// `cf_locnames` at `wsmousedev`: `mux`.
+const LN_WSMOUSEDEV: i32 = 24;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 35] = [
+static CFDATA: [Cfdata; 42] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -204,10 +247,24 @@ static CFDATA: [Cfdata; 35] = [
     Cfdata::new(&NVME_PCI, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
     // 34: vioscsi* at virtio? (sys/arch/amd64/conf/GENERIC:728)
     Cfdata::new(&VIOSCSI, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
+    // 35: pckbc0 at isa? flags 0x00
+    Cfdata::new(&PCKBC_ISA, 0, FSTATE_NOTFOUND, LOC_ISA_UNK, 0, PV_ISA, LN_ISA, 0),
+    // 36: pckbd* at pckbc?
+    Cfdata::new(&PCKBD, 0, FSTATE_STAR, LOC_PCKBCSLOT_UNK, 0, PV_PCKBC, LN_PCKBCSLOT, 0),
+    // 37: pms* at pckbc?
+    Cfdata::new(&PMS, 0, FSTATE_STAR, LOC_PCKBCSLOT_UNK, 0, PV_PCKBC, LN_PCKBCSLOT, 0),
+    // 38: wskbd* at pckbd? mux 1
+    Cfdata::new(&WSKBD, 0, FSTATE_STAR, LOC_WSKBDDEV_MUX1, 0, PV_PCKBD, LN_WSKBDDEV, 0),
+    // 39: wsmouse* at pms? mux 0
+    Cfdata::new(&WSMOUSE, 0, FSTATE_STAR, LOC_WSMOUSEDEV_MUX0, 0, PV_PMS, LN_WSMOUSEDEV, 0),
+    // 40: pcppi0 at isa?
+    Cfdata::new(&PCPPI, 0, FSTATE_NOTFOUND, LOC_ISA_UNK, 0, PV_ISA, LN_ISA, 0),
+    // 41: spkr0 at pcppi?
+    Cfdata::new(&SPKR, 0, FSTATE_NOTFOUND, &[], 0, PV_PCPPI, 0, 0),
 ];
 
 /// `locnames[]`: the names of the locators.
-static LOCNAMES: [&[u8]; 13] = [
+static LOCNAMES: [&[u8]; 16] = [
     b"bus",
     b"dev",
     b"function",
@@ -221,11 +278,14 @@ static LOCNAMES: [&[u8]; 13] = [
     b"irq",
     b"drq",
     b"drq2",
+    b"slot",
+    b"console",
+    b"mux",
 ];
-/// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's and isa's, each in the order
-/// of a row's.
-static LOCNAMP: [i16; 19] = [
-    -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1,
+/// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's, isa's, pckbcslot's,
+/// wskbddev's and wsmousedev's, each in the order of a row's.
+static LOCNAMP: [i16; 26] = [
+    -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1, 13, -1, 14, 15, -1, 15, -1,
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

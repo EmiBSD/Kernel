@@ -94,9 +94,6 @@
 //! have their limits at any level.
 //!
 //! ## Deviations
-//! - `machdep.forceukbd` answers as in a kernel without pckbc(4), which has the console keyboard that
-//!   it takes away: `EOPNOTSUPP`, until N10.6.1. So nothing reads [`KBD_RESET`] yet: the key is
-//!   wskbd(4)'s, which arrives then.
 //! - `machdep.vmmode` knows no memory encryption: nothing here asks an AMD guest for it.
 //! - Under feature `qemu`, `machdep.invarianttsc` is 1 and `machdep.tscfreq` the frequency that was
 //!   measured, on a processor that does not say that its counter is invariant (`dev/amd64/tsc.rs`):
@@ -121,8 +118,8 @@ use sysdefs::base::param::NODEV;
 use sysdefs::dev::biosvar::{BIOS_CKSUMLEN, BIOS_DEV, BIOS_DISKINFO};
 use sysdefs::proc::machdep::amd64::{
     CPU_ALLOWAPERTURE, CPU_BIOS, CPU_CHR2BLK, CPU_CONSDEV, CPU_CPUFEATURE, CPU_CPUID,
-    CPU_CPUVENDOR, CPU_HIBERNATEDELAY, CPU_INVARIANTTSC, CPU_KBDRESET, CPU_LIDACTION,
-    CPU_PWRACTION, CPU_RETPOLINE, CPU_TSCFREQ, CPU_VMMODE, CPU_XCRYPT,
+    CPU_CPUVENDOR, CPU_FORCEUKBD, CPU_HIBERNATEDELAY, CPU_INVARIANTTSC, CPU_KBDRESET,
+    CPU_LIDACTION, CPU_PWRACTION, CPU_RETPOLINE, CPU_TSCFREQ, CPU_VMMODE, CPU_XCRYPT,
 };
 use sysdefs::proc::sysctl::SysctlBoundedArgs;
 
@@ -134,11 +131,16 @@ use crate::base::sysctl::{
 use crate::dev::amd64::identcpu::BootCpu;
 use crate::dev::amd64::mem::ALLOWAPERTURE;
 use crate::dev::cons::cn_tab;
+use crate::dev::ic::pckbc::pckbc_release_console;
 use crate::fs::spec::devsw;
 use crate::proc::ProcGlue;
 
-/// `kbd_reset`: what the keyboard's reset combination does; 0 nothing.
+/// `kbd_reset`: what the keyboard's reset combination does (`wskbd(4)`): 1 halts the machine, 2 enters
+/// ddb(4), and 0 is nothing.
 pub static KBD_RESET: AtomicI32 = AtomicI32::new(0);
+
+/// `forceukbd`: whether ukbd(4) was made the console keyboard, which is once.
+static FORCEUKBD: AtomicI32 = AtomicI32::new(0);
 
 /// `hibernate_delay`: the seconds between a suspend and a hibernation; 0 for none.
 static HIBERNATE_DELAY: AtomicI32 = AtomicI32::new(0);
@@ -193,6 +195,16 @@ impl Machine<'_> {
                     int(req, &ALLOWAPERTURE)
                 }
             }
+            CPU_FORCEUKBD => match FORCEUKBD.load(Ordering::Relaxed) {
+                0 => {
+                    let answer = int(req, &FORCEUKBD);
+                    if FORCEUKBD.load(Ordering::Relaxed) != 0 {
+                        pckbc_release_console();
+                    }
+                    answer
+                }
+                forced => rdint(req, forced),
+            },
             CPU_TSCFREQ => rdquad(req, self.tsc_frequency.cast_signed()),
             CPU_VMMODE => rdstring(
                 req,
@@ -505,15 +517,29 @@ mod tests {
         }
     }
 
+    /// The console keyboard is given to USB once: from then on the number is only read.
+    #[test]
+    fn the_usb_keyboard_is_the_console_s_once() {
+        let (_g, _p) = testfs::test_thread();
+        let zero = 0i32.to_ne_bytes().to_vec();
+        assert_eq!(ask(&[CPU_FORCEUKBD], 4, None), (Ok(()), 4, zero.clone()));
+        assert_eq!(ask(&[CPU_FORCEUKBD], 4, Some(0)), (Ok(()), 4, zero));
+        assert_eq!(ask(&[CPU_FORCEUKBD], 0, Some(2)).0, Ok(()));
+        let two = 2i32.to_ne_bytes().to_vec();
+        assert_eq!(ask(&[CPU_FORCEUKBD], 4, None), (Ok(()), 4, two));
+        assert_eq!(ask(&[CPU_FORCEUKBD], 4, Some(0)).0, Err(Errno::EPERM));
+        FORCEUKBD.store(0, Ordering::Relaxed);
+    }
+
     /// The names that this kernel does not have, and the character device's block one.
     #[test]
     fn other_names_are_refused() {
         use sysdefs::base::types::makedev;
-        use sysdefs::proc::machdep::amd64::{CPU_BLK2CHR, CPU_FORCEUKBD};
+        use sysdefs::proc::machdep::amd64::CPU_BLK2CHR;
 
         let (_g, _p) = testfs::test_thread();
         let none = Err(Errno::EOPNOTSUPP);
-        for name in [0, 9, 11, CPU_BLK2CHR, CPU_FORCEUKBD, 21, -1] {
+        for name in [0, 9, 11, CPU_BLK2CHR, 21, -1] {
             assert_eq!(ask(&[name], 0, None).0, none, "machdep {name}");
         }
         assert_eq!(ask(&[], 0, None).0, Err(Errno::ENOTDIR));

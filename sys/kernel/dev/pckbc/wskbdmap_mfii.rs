@@ -58,11 +58,12 @@
 //!
 //! Upstream: sys/dev/pckbc/wskbdmap_mfii.c @ 3ce1f3f79392
 //! Upstream: sys/dev/pckbc/wskbdmap_mfii.h @ 3ce1f3f79392
+//! LZ: sys/dev/pckbc/wskbdmap_mfii.rs@e8249449d905
 //!
 //! The header's one line, `extern const struct wscons_keydesc pckbd_keydesctab[]`, is the
 //! `pub static` [`PCKBD_KEYDESCTAB`] below. This is the file `ukbdmap.c` is generated from
 //! (`makemap.awk` turns the XT scan codes into USB key codes); the Rust is made from the C the
-//! same way as `dev/usb/ukbdmap.rs`, keeping every line of the tables and their comments. A
+//! same way as `kernel::dev::usb::ukbdmap`, keeping every line of the tables and their comments. A
 //! table is a list of entries, each a key code (`KC(n)`, a keysym of group `KS_GROUP_Keycode`),
 //! an optional command keysym (`KS_Cmd_*`) and up to four keysyms (normal, shifted, altgr,
 //! shift-altgr); `pckbd_keydesctab` names each layout's table and the layout it is a delta
@@ -74,11 +75,17 @@
 //!   CTL-Break): the entry is a comment, as the C does not compile it.
 //! - The macro `KC(n)` is the `const fn` [`kc`], `KBD_MAP(name, base, map)` the `const fn`
 //!   `kbd_map`; the tables are `&[KeysymT]` slices (`map_size` is their length) and
-//!   `pckbd_keydesctab` has no `{0, 0, 0, 0}` terminator (`wsksymvar.rs`).
+//!   `pckbd_keydesctab` has no `{0, 0, 0, 0}` terminator (`sysdefs::dev::wscons::ksym`).
 //! - The C's block comments are line comments.
+//!
+//! ## Redesign
+//! - N10.6.1: the tables as LZ has them, over `sysdefs`' keysyms, for the kernel's `pckbd`.
 
-use crate::dev::wscons::wsksymdef::*;
-use crate::dev::wscons::wsksymvar::{KeysymT, WsconsKeydesc};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "wsksymdef.h's keysyms and layouts, named as the C's tables name them"
+)]
+use sysdefs::dev::wscons::ksym::*;
 
 /// `KC(n)`: the keysym of key code `n` (`KS_KEYCODE(n)`).
 const fn kc(n: u32) -> KeysymT {

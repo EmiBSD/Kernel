@@ -17,20 +17,18 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The devices on `pckbc(4)`'s slots: OpenBSD `sys/dev/pckbc/`: the PS/2 keyboard
-//! (`pckbd`, its commands in `pckbdreg`, its console and bell hooks in `pckbdvar`, its
-//! layouts in `wskbdmap_mfii`) and the PS/2 mouse and touchpads (`pms`, their commands and
-//! answers in `pmsreg`).
+//! The devices on the PC's keyboard controller (N10.6.1), OpenBSD's `sys/dev/pckbc/`: the PS/2
+//! keyboard, pckbd(4) (`pckbd`), its commands and answers (`pckbdreg`) and its layouts
+//! (`wskbdmap_mfii`); the PS/2 mouse and the touchpads, pms(4) (`pms`, with `pms_synaptics`,
+//! `pms_alps` and `pms_elantech`), and their commands and answers (`pmsreg`).
 
 pub mod pckbd;
-#[forbid(unsafe_code)]
 pub mod pckbdreg;
-#[forbid(unsafe_code)]
-pub mod pckbdvar;
 pub mod pms;
-#[forbid(unsafe_code)]
+mod pms_alps;
+mod pms_elantech;
+mod pms_synaptics;
 pub mod pmsreg;
 #[rustfmt::skip] // generated from the C, licence block verbatim
-#[forbid(unsafe_code)]
 pub mod wskbdmap_mfii;
 /* </CODE> */

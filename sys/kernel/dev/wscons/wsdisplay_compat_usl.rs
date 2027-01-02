@@ -686,7 +686,7 @@ pub fn wsdisplay_usl_ioctl2<G: ProcGlue>(
 
 /* <TESTS> */
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Host tests of the USL compatibility: the `_IO` argument, the bell and the LEDs, and a
     // `VT_PROCESS` process on wsdisplay's test display (units 12 to 14): a switch released
     // and acquired by its `VT_RELDISP` answers, a release that times out on the wheel and a
@@ -714,7 +714,7 @@ mod tests {
 
     /// A thread of process `pid` on its process's list, where a process signal finds it,
     /// with the signal actions set up.
-    fn process(pid: i32) -> T {
+    pub(crate) fn process(pid: i32) -> T {
         let p = setup(pid);
         crate::sig::test_sigacts(p.process());
         crate::sig::siginit(p.process());
@@ -729,7 +729,7 @@ mod tests {
     }
 
     /// Whether signal `sig` is pending for `p`'s process, taken off when it is.
-    fn take_signal(p: T, sig: i32) -> bool {
+    pub(crate) fn take_signal(p: T, sig: i32) -> bool {
         let m = sigmask(sig);
         let pr = p.process();
         let pending =

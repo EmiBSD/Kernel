@@ -17,15 +17,24 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! `<dev/isa/spkrio.h>`: spkr(4)'s ioctls.
+//! `<dev/isa/spkrio.h>`: the ioctls of spkr(4), the PC speaker: a tone, or a list of them.
 //!
 //! Upstream: sys/dev/isa/spkrio.h @ 3ce1f3f79392
+//! LZ: sys/dev/isa/spkrio.rs@e8249449d905
+//!
+//! ## Redesign
+//! - The data of a system interface, so `sysdefs`' (decision 54), its layout checked by the C's
+//!   compiler (`crate::c_abi!`).
 //!
 //! ## Deviations
 //! - `tone_t` is [`ToneT`].
 
-use crate::machine::copy::AbiPod;
-use crate::sys::ioccom::{_io, _iow};
+use crate::base::ioccom::{_io, _iow};
+
+crate::c_abi! {
+    after "sys/types.h", "sys/ioccom.h";
+    typedef tone_t = ToneT;
+}
 
 /// `tone_t`.
 #[repr(C)]
@@ -33,12 +42,14 @@ use crate::sys::ioccom::{_io, _iow};
 pub struct ToneT {
     /// `frequency`: in hertz.
     pub frequency: i32,
-    /// `duration`: in 1/100ths of a second (the C's comment; spkr(4) takes milliseconds).
+    /// `duration`: in milliseconds (spkr(4)).
     pub duration: i32,
 }
 
-// SAFETY: two `int`s, no padding; any bit pattern is a valid value.
-unsafe impl AbiPod for ToneT {}
+crate::abi_pod!(ToneT {
+    frequency: i32,
+    duration: i32,
+});
 
 /// `SPKRTONE`: emit tone.
 pub const SPKRTONE: u64 = _iow::<ToneT>(b'S', 1);
@@ -57,7 +68,6 @@ mod tests {
         assert_eq!(SPKRTONE, 0x8008_5301);
         // _IO('S', 2): IOC_VOID | ('S' << 8) | 2.
         assert_eq!(SPKRTUNE, 0x2000_5302);
-        assert_eq!(size_of::<ToneT>(), 8);
     }
 }
 /* </TESTS> */

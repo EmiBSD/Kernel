@@ -3216,6 +3216,25 @@ const _: () = {
     }
 };
 
+// dev/spkrio.rs: dev/isa/spkrio.h
+const _: () = {
+    use crate::dev::spkrio::*;
+
+    c_value! {
+        SPKRTONE = 0x80085301;
+        SPKRTUNE = 0x20005302;
+    }
+    // tone_t
+    c_layout! { ToneT: 8, 4 {
+        frequency: 0, 4;
+        duration: 4, 4;
+    } }
+    c_field_sign! {
+        ToneT.frequency: signed;
+        ToneT.duration: signed;
+    }
+};
+
 // dev/termios.rs: sys/termios.h, sys/ttycom.h, sys/ttydefaults.h
 const _: () = {
     use crate::dev::termios::*;

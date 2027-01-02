@@ -875,3 +875,7 @@ metadata:
 - (N10.4.14) A test that counts `printf_count_here` calls `testutil::install()` itself: without it the double is there only when another test of the same run came first, so the answer changes with the filter.
 - (N10.4.14) A global that a way down starts (`LAST_WAIT`) is the process's: its tests take `last_wait_test_reset`'s turn after every other lock, and its drop puts it back.
 - (N10.5.1) `kernel::selftest` exists only under feature `qemu`: `just cargo test -p kernel --features doubles,qemu -- selftest` runs its host tests; with `doubles` alone the filter finds none and says ok. Read the count of tests that ran, not the result.
+- pckbc (N10.6.1): `ic::pckbc::testkbc::Machine` answers at the host's ports (`port_test_device`); `m.pckbc()` once per test (it claims the ports), and `cmdbyte` is kept between cases: put the cases that need a controller that does not translate before the ones that translate.
+- pckbc attaches the keyboard slot with `force` when nothing probes there, so a test machine whose only row is `pms*` attaches it on the keyboard slot too: give the row its slot locator (1).
+- A test's page of user memory: `grep -rnE 'USER_BASE \+ 0x'` the whole tree first; two tests that do not share a lock and a page fail one run in many.
+- `hal::cpu::past_caring()` reads two flags of the whole process: no test opens a ddb session (every other test's locks would stop excluding); give the inner function a `past_caring: bool` and test both.
