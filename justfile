@@ -616,16 +616,21 @@ smoke-fpu: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
 # interrupt (`selftest=com`); and with acpi(4) disabled (`boot -c`) the same port at isa(4), where a
 # machine without ACPI has it, and every device interrupts by the i8259's lines, the disk of the root
 # among them. Part of `smoke`; nothing for arm64.
+#
+# `no_em`: the check of the PCI interrupts has the e1000e to itself, so em(4), which attaches it since
+# N10.5.4, is disabled for that boot (`boot -c`).
+no_em := "--boot-flags -c --send-after 'UKC> ' --send 'disable em\\n' --send-after 'UKC> ' --send 'quit\\n' " + \
+    "--expect 'em* disabled' --reject 'em0 at pci'"
 smoke-intr: (build-amd64 "--features qemu") build-init-amd64 efiboot-images-amd64
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
         --expect "selftest: intr ok: one waited for the level, a higher one came in"
     EMIBSD_CPU=max {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest intr \
         --expect "selftest: intr ok: one waited for the level, a higher one came in"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci --nic e1000e \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci --nic e1000e {{no_em}} \
         --expect "selftest: pci pin ok: one interrupt by apic" --expect "selftest: pci msi ok: one interrupt by msi" \
         --expect "selftest: pci msix ok: one interrupt by msix"
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root init --selftest pci \
-        --nic e1000e --nic-bridge --pci-bridges --reject "not configured by system firmware" \
+        --nic e1000e --nic-bridge --pci-bridges {{no_em}} --reject "not configured by system firmware" \
         --expect "ppb0 at pci0 dev 2 function 0 vendor 0x1b36 product 0x000c rev 0x00: apic 0 int 22" \
         --expect "product 0x10d3 (class network subclass ethernet, rev 0x00) at pci1 dev 0 function 0 not configured" \
         --expect "virtio1 at pci2 dev 0 function 0 vendor 0x1af4 product 0x1042 rev 0x01" --expect "virtio1: msix per-VQ" \
