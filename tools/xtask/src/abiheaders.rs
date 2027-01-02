@@ -145,6 +145,7 @@ const REQUIRED: &[&str] = &[
     "dev/efi/efi.h",
     "dev/ic/nvmeio.h",
     "dev/ipmi.h",
+    "dev/isa/spkrio.h",
     "dev/softraidvar.h",
     "dev/usb/usb.h",
     "dev/usb/usbcdc.h",

@@ -18,10 +18,9 @@
 
 /* <CODE> */
 //! What is left of the ISA bus's devices, OpenBSD `sys/dev/isa/`: the DMA controller (`isadma.c`,
-//! `isadmareg.h`, `isadmavar.h`), the floppy (`fdc.c`, `fd.c`, `fdlink.h`, `fdreg.h`), `lpt(4)`'s
-//! and `vga(4)`'s attachments (`lpt_isa.c`, `vga_isa.c`) and the speaker (`pcppi.c`, `spkr.c`). The
-//! bus itself and `com(4)`'s attachment are in `sys/kernel/dev/isa/` since N10.4.13, `pckbc(4)`'s
-//! since N10.6.1.
+//! `isadmareg.h`, `isadmavar.h`), the floppy (`fdc.c`, `fd.c`, `fdlink.h`, `fdreg.h`) and `lpt(4)`'s
+//! and `vga(4)`'s attachments (`lpt_isa.c`, `vga_isa.c`). The bus itself and `com(4)`'s attachment
+//! are in `sys/kernel/dev/isa/` since N10.4.13, `pckbc(4)`'s and the speaker since N10.6.1.
 
 #[cfg(machine_x86)]
 pub mod fd;
@@ -36,13 +35,6 @@ pub mod isadma;
 pub mod isadmareg;
 pub mod isadmavar;
 pub mod lpt_isa;
-#[cfg(machine_x86)]
-pub mod pcppi;
-#[forbid(unsafe_code)]
-pub mod pcppivar;
-#[cfg(machine_x86)]
-pub mod spkr;
-pub mod spkrio;
 #[cfg(machine_x86)]
 pub mod vga_isa;
 /* </CODE> */

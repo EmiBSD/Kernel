@@ -84,6 +84,7 @@ use crate::dev::cons::CnDev;
 use crate::dev::diskmap::DiskmapDev;
 use crate::dev::ic::com_tty::ComDev;
 use crate::dev::ipmi::IpmiDev;
+use crate::dev::isa::spkr::SpkrDev;
 use crate::dev::rd::RdDev;
 use crate::dev::rnd::RandomDev;
 use crate::dev::scsi::cd::CdDev;
@@ -148,7 +149,7 @@ const fn cdevsw<G: ProcGlue>() -> [&'static dyn CharDevice<G>; 102] {
         &NotDef, // 24
         &NotDef, // 25
         &NotDef, // 26
-        &NotDef, // 27: PC speaker (spkr: N10.6.1)
+        &SpkrDev::NEW, // 27: PC speaker
         &NotDef, // 28: was LKM
         &NotDef, // 29
         &NotDef, // 30: dynamic tracer (dt: not ported)
@@ -299,7 +300,7 @@ const fn switch<G: ProcGlue>(
 /// device is opened; `false` when a switch is there already. The rows that wait for their step are
 /// said here.
 pub fn conf_init() -> bool {
-    let _ = unported!("amd64 gap N10.6: cdevsw[] and bdevsw[], wd fd lpt spkr midi viocon");
+    let _ = unported!("amd64 gap N10.6: cdevsw[] and bdevsw[], wd fd lpt midi viocon");
     register_devsw::<Kern>(switch(&CDEVSW, &BDEVSW))
 }
 /* </CODE> */
@@ -353,7 +354,7 @@ mod tests {
         (20, "uk", None),
         (22, "filedesc", Some(spec::cdev_is::<TestGlue, FiledescDev<TestGlue>>)),
         (23, "bpf", Some(spec::cdev_is::<TestGlue, BpfDev<TestGlue>>)),
-        (27, "spkr", None),
+        (27, "spkr", Some(spec::cdev_is::<TestGlue, SpkrDev<TestGlue>>)),
         (30, "dt", None),
         (38, "cy", None),
         (40, "tun", None),
