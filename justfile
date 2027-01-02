@@ -4210,12 +4210,11 @@ audio_live := disk_login + " " + \
 # the note and checks the 1 MiB file's cksum(1) (made on the host, devices.rs), copies it,
 # remounts and compares the copy. xhci interrupts by MSI-X on both archs (amd64 since M13's
 # acpipci enables MSI on its bus). Part of `smoke`.
-smoke-usb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-usb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-usb: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
-        --usb {{disk_login}} {{replace(usb_session, "SD", "sd2")}} {{usb_check}} \
-        --expect 'xhci0 at pci0 dev 4 function 0 vendor 0x1b36 product 0x000d rev 0x01: msix' \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
+        --usb {{disk_login}} {{usb_raw}} {{replace(usb_session, "SD", "sd2")}} {{usb_check}} {{xhci_amd64}} \
         --expect 'sd2 at scsibus2 targ 1 lun 0: <QEMU, QEMU HARDDISK, 2.5+>'
     {{xtask}} fsck-msdos --arch amd64
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
@@ -4224,8 +4223,8 @@ smoke-usb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
     {{xtask}} fsck-msdos --arch arm64
 
 # N7.10c (P1): the stick's raw device read and written in place before the mount, physio
-# both ways in 64 KB transfers (the data an adapter has only as an address); arm64 only
-# until N10 (decision 44).
+# both ways in 64 KB transfers (the data an adapter has only as an address); on amd64 too
+# since N10.5.4.
 usb_raw := "--send-after '# ' --send 'dd if=/dev/rsd2c of=/dev/rsd2c bs=64k count=16\\n' " + \
     "--expect '16+0 records out'"
 
@@ -4236,10 +4235,12 @@ usb_session := "--send-after '# ' --send 'mount_msdos /dev/SDi /mnt && cat /mnt/
 
 # N7.10a.0 (U115): arm64's whole xhci(4), usb(4) and root uhub(4) attach lines, pinned from
 # today's boots before USB's core moves into the kernel (N7.10a), for every recipe on a
-# `qemu-xhci` (smoke-usb, -ugen, -kbd, -mouse). amd64's follow at N10 (decision 44).
+# `qemu-xhci` (smoke-usb, -ugen, -kbd, -mouse). amd64's are the same, its slot apart (N10.5.4):
+# q35 puts the controller after its host bridge, its display, vio0 and the root disk.
 xhci_arm64 := "--expect 'xhci0 at pci0 dev 1 function 0 vendor 0x1b36 product 0x000d rev 0x01: msix, xHCI 1.0' " + \
     "--expect 'usb0 at xhci0: USB revision 3.0' " + \
     "--expect 'uhub0 at usb0 configuration 1 interface 0 \"vendor 0x1b36 xHCI root hub\" rev 3.00/1.00 addr 1'"
+xhci_amd64 := replace(xhci_arm64, "pci0 dev 1", "pci0 dev 4")
 
 # `smoke-usb`'s expectations, both archs.
 usb_check := "--expect 'usb0 at xhci0: USB revision 3.0' --expect 'uhub0 at usb0' " + \
@@ -4267,10 +4268,10 @@ usb_check := "--expect 'usb0 at xhci0: USB revision 3.0' --expect 'uhub0 at usb0
 #   "panic: uvm_fault failed: ... esr 96000050 far ...028" right after the ehci0 attach line,
 #   as OpenBSD 8.0 does ("generic_space_write_2() at ehci_pci_attach+0x104"). The smoke
 #   asserts that panic as `smoke-diag`'s trap selftest does (`--status 35`).
-smoke-ehci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ehci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ehci: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --usb-hc ehci --reject 'umass0' {{disk_login}} \
         --send-after '# ' --send 'mount_msdos /dev/sd2i /mnt || echo no-stick-$((40+2))\n' \
         --expect 'ehci0 at pci0 dev 4 function 0 vendor 0x8086 product 0x24cd rev 0x10: apic 0 int 23' \
@@ -4290,10 +4291,10 @@ smoke-ehci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
 # root ports run short), and smoke-usb's session (mount, note, BIG.BIN's cksum, copy, remount,
 # cmp). OpenBSD 8.0 attaches and mounts the same way on both archs (`cargo xtask diff-openbsd
 # --arch A probe --usb-hc uhci`). Part of `smoke`.
-smoke-uhci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-uhci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-uhci: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --usb-hc uhci {{disk_login}} {{replace(usb_session, "SD", "sd2")}} {{uhci_check}} \
         --expect 'uhci0 at pci0 dev 4 function 0 vendor 0x8086 product 0x7020 rev 0x01: apic 0 int 23' \
         --expect 'sd2 at scsibus2 targ 1 lun 0: <QEMU, QEMU HARDDISK, 2.5+>'
@@ -4326,10 +4327,10 @@ uhci_check := "--expect 'usb0 at uhci0: USB revision 1.0' " + \
 # first bulk OUT data of cp(1) makes QEMU's OHCI raise UnrecoverableError ("ohci0:
 # unrecoverable error, controller halted", "ohci0: blocking intrs 0x10"), sd2 and umass0
 # detach and cp fails with EIO. Part of `smoke`.
-smoke-ohci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ohci: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ohci: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --usb-hc ohci {{disk_login}} {{ohci_session}} {{ohci_check}} \
         --expect 'ohci0 at pci0 dev 4 function 0 vendor 0x106b product 0x003f rev 0x00: apic 0 int 20, version 1.0'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
@@ -4616,18 +4617,19 @@ ugen_check := "--usb-ccid --expect-ramdisk --until-seen " + disk_login + " --sen
     "--expect 'ugen0 at uhub0 port 5 \"QEMU QEMU USB CCID\" rev 1.10/0.00 addr 2' " + \
     "--expect 'addr 02: 08e6:4433 QEMU, QEMU USB CCID' --expect 'driver: ugen0' " + \
     "--expect 'dd: /dev/ugen0.00: Operation not supported by device' --expect 'ccid-10' --expect 'ugen-42'"
-# N7.10a.0 (U115): `usbdevs -v`'s controller line and root hub entry on arm64's `qemu-xhci`,
-# pinned from today's boot as usbdevs(8) prints them (its indented lines from after their
-# leading tab and space).
-usbdevs_root_arm64 := "--expect 'Controller /dev/usb0:' " + \
+# N7.10a.0 (U115): `usbdevs -v`'s controller line and root hub entry on a `qemu-xhci`, pinned
+# from arm64's boot as usbdevs(8) prints them (its indented lines from after their leading tab
+# and space); amd64's since N10.5.4, the same.
+usbdevs_root := "--expect 'Controller /dev/usb0:' " + \
     "--expect 'addr 01: 1b36:0000 vendor 0x1b36, xHCI root hub' " + \
     "--expect 'super speed, self powered, config 1, rev 1.00' --expect 'driver: uhub0'"
-smoke-ugen: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ugen: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ugen: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{ugen_check}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{replace(ugen_check, "--expect-ramdisk", "--expect-root")}} \
+        {{xhci_amd64}} {{usbdevs_root}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(ugen_check, "--expect-ramdisk", "--expect-root")}} \
-        {{xhci_arm64}} {{usbdevs_root_arm64}}
+        {{xhci_arm64}} {{usbdevs_root}}
 
 # M16b: cdce(4), both archs. QEMU's `usb-net` (`--usb-net`, devices.rs) on a `qemu-xhci`, as the
 # user network's NIC in vio0's place. It offers two configurations, RNDIS first and CDC Ethernet
@@ -4643,10 +4645,10 @@ cdce_check := "--usb-net --expect-ramdisk --until-seen " + disk_login + " " + cd
     "--expect 'cdce0 at uhub0 port 5 configuration 1 interface 0 \"QEMU RNDIS/QEMU USB Network Device\" rev 2.00/0.00 addr 2' " + \
     "--expect 'cdce0: address 52:54:00:12:34:56' --expect 'cdce0: flags=' " + \
     "--expect 'inet 10.0.2.15 netmask 0xffffff00' " + em_ping
-smoke-cdce: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-cdce: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-cdce: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{cdce_check}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{replace(cdce_check, "--expect-ramdisk", "--expect-root")}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(cdce_check, "--expect-ramdisk", "--expect-root")}}
 
 # M16b: uftdi(4) and ucom(4), both archs. QEMU's `usb-serial` (`--usb-serial`, devices.rs), an
@@ -4664,10 +4666,10 @@ ucom_check := "--usb-serial usb-serial.txt --usb-serial-send-after 'ucom-ready-4
     "--expect-ramdisk --until-seen " + disk_login + " --send-after '# ' --send '" + ucom_session + "' " + \
     "--expect 'uftdi0 at uhub0 port 5 configuration 1 interface 0 \"QEMU QEMU USB SERIAL\" rev 2.00/4.00 addr 2' --expect 'ucom0 at uftdi0 portno 1: usb0.0.00005.0' " + \
     "--expect 'ucom-got-host-to-guest' --expect 'ucom-42'"
-smoke-ucom: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-ucom: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-ucom: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{ucom_check}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{replace(ucom_check, "--expect-ramdisk", "--expect-root")}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(ucom_check, "--expect-ramdisk", "--expect-root")}}
 
 # M16b: uaudio(4). QEMU's `usb-audio` (a UAC 1.0 full-speed speaker: a USB-streaming input
@@ -4677,10 +4679,10 @@ smoke-ucom: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
 # below it. Then `smoke-audio`'s session: audioctl(8) and mixerctl(8) on /dev/audioctl0 and
 # aucat(1) playing /root/tone.wav through /dev/audio0, over xhci(4)'s isochronous transfers,
 # with `--expect-tone` checking QEMU's `wav` file holds the tone. Both archs. Part of `smoke`.
-smoke-uaudio: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-uaudio: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-uaudio: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{uaudio_check}}
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{replace(uaudio_check, "--expect-ramdisk", "--expect-root")}}
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(uaudio_check, "--expect-ramdisk", "--expect-root")}}
 
 # `smoke-uaudio`'s expectations, the same on both archs.
