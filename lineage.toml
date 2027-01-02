@@ -6464,12 +6464,6 @@ adapted_by = ["sys/kernel/file/uio.rs", "sys/kernel/base/prf.rs", "sys/hal/mem/k
 notes = "M16d: the whole file: lpt_port_test (bool), lpt_attach_common, lptopen (prime, wait for ready, the C's return of tsleep's 0 kept), lpt_not_ready (log), lptwakeup, lptclose, lptpushbytes (polled with the adaptive spin, or interrupt-driven), lptwrite, lptintr, lpt_activate; lptclose/lptwrite return ENXIO for a unit with no device where the C dereferences cd_devs; LPRINTF (DEBUG && notdef) not carried; cdevsw 16 with NLPT 1 on amd64, 0 on arm64; smoke-lpt: bytes reach QEMU's parallel chardev"
 
 [[module]]
-rust = "sys/frozen/dev/ic/lptreg.rs"
-lz = ["sys/dev/ic/lptreg.rs"]
-status = "inherited"
-notes = "M16d: every define (the register offsets keep their lower-case C names); both notices kept (the second is William Jolitz's 1990 copyright line); reference-backed test"
-
-[[module]]
 rust = "sys/frozen/dev/ic/lptvar.rs"
 lz = ["sys/dev/ic/lptvar.rs"]
 status = "adapted"
@@ -51879,6 +51873,13 @@ rust = "sys/kernel/dev/ic/i8253reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/i8253reg.rs"]
 status = "inherited"
+
+[[module]]
+rust = "sys/kernel/dev/ic/lptreg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/lptreg.rs"]
+status = "inherited"
+notes = "M16d: every define (the register offsets keep their lower-case C names); both notices kept (the second is William Jolitz's 1990 copyright line); reference-backed test"
 
 [[module]]
 rust = "sys/kernel/dev/ic/mc146818reg.rs"
