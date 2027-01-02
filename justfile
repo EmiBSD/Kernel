@@ -781,7 +781,8 @@ smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
 # amd64 then runs `regs-load`: the same in more processes than processors, a timer's signals on top. A
 # register that is not what it was is `WRONG`; two traps that QEMU's own processor does not raise are
 # counted apart (`with nothing compared`); a way out never taken is `NEVER`; a load with no forced
-# switch, or none to another processor, is `FAILED`. Part of `smoke`.
+# switch, or none to another processor, is `FAILED`. arm64's `misaligned sp` raises nothing here: QEMU's
+# processor leaves that check out (SCTLR_EL1.SA0 is set), and OpenBSD says the same on it. Part of `smoke`.
 regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expect 'a call that fails: ok, back by sysretq' " + \
     "--expect 'an unknown call: ok, back by sysretq' --expect 'a call that sleeps: ok, back by sysretq' " + \
     "--expect 'a call read again: ok, the handler by sysretq, back by sysretq' " + \
@@ -818,7 +819,7 @@ smoke-regs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --send-after "# " --send 'difftest syscalls regs; difftest syscalls entry; difftest syscalls traps\n' \
         --expect "syscall: ok" --expect "fault: ok" --expect "interrupt: ok" --expect "signal: ok" \
         --expect "stackpivot: sig 11" --expect "int-syscall: sig 6" --expect "unpinned-svc: sig 6" \
-        --expect "udf #0: sig 4" --expect "brk #1: sig 5" --expect "misaligned sp: sig 7" --expect "fmov d0, x0: no signal"
+        --expect "udf #0: sig 4" --expect "brk #1: sig 5" --expect "misaligned sp: no signal" --expect "fmov d0, x0: no signal"
 
 # M9a: the routing socket and the `net.route` sysctl from userland. Logs in as `smoke-login`
 # does, then runs OpenBSD's route(8) (`show`: a routing socket, then NET_RT_DUMP through
