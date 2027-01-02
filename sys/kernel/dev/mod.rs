@@ -30,7 +30,8 @@
 //! (`softraid_crypto`, `softraid_raid1c`, N8.3); the SATA port multiplier's registers
 //! and atascsi(4), the SCSI to ATA layer of the SATA host controllers (`ata`, N7.7b); ipmi(4)
 //! (`ipmi`, `ipmivar`, N7.12b); loadfirmware(9) (`firmload`, N7.12b); the firmware's SMBIOS tables
-//! (`smbios`, N10.4.4); the ISA bus and com(4)'s place on it (`isa`, N10.4.13).
+//! (`smbios`, N10.4.4); the ISA bus and com(4)'s place on it (`isa`, N10.4.13); the PS/2
+//! keyboard and mouse (`pckbc`, N10.6.1).
 
 pub mod acpi;
 // amd64's (N10): for the host tests, its device switch and mm(4) alone.
@@ -71,6 +72,9 @@ pub mod mm;
 pub mod mulaw;
 pub mod ofw;
 pub mod pci;
+// The PS/2 keyboard and mouse (N10.6.1): amd64's, and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod pckbc;
 // The CPU's I/O ports (N10.3.2): amd64's, and the host tests'.
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod pio;

@@ -6449,13 +6449,6 @@ status = "inherited"
 notes = "M16c: license: kept whole; FxpSoftc, struct fxp_ctrl, the macros as methods; see the file doc for the deviations"
 
 [[module]]
-rust = "sys/frozen/dev/ic/i8042reg.rs"
-lz = ["sys/dev/ic/i8042reg.rs"]
-status = "inherited"
-license = "none"
-notes = "M16d: the whole header (ports, controller commands, command byte, ids); offsets usize, values u8; reference-backed test of every define"
-
-[[module]]
 rust = "sys/frozen/dev/ic/i8237reg.rs"
 lz = ["sys/dev/ic/i8237reg.rs"]
 status = "inherited"
@@ -6709,13 +6702,6 @@ lz = ["sys/dev/isa/pcppi.rs"]
 status = "inherited"
 license = "Carnegie Mellon notice"
 notes = "M16d: the whole file: pcppi_match (port B's bit-0 toggle test), pcppi_attach (maps the i8254 and port B, hooks pcppi_kbd_bell into pckbd and hidkbd, NPCKBD and NHIDKBD > 0, attaches spkr), pcppi_bell (counter 2 square wave, PIT_SPKR, timeout or poll or sleep on pcppi_bell_stop's address), pcppi_bell_stop, pcppi_kbd_bell; IO_PPI added to isareg.rs; pcppi0 at isa? in amd64's ioconf (amd64 GENERIC only); license: Carnegie Mellon notice, kept whole; smoke-bell: the console bell reaches pcspk-audiodev"
-
-[[module]]
-rust = "sys/frozen/dev/isa/pcppireg.rs"
-lz = ["sys/dev/isa/pcppireg.rs"]
-status = "inherited"
-license = "none"
-notes = "M16d: PIT_ENABLETMR2, PIT_SPKRDATA, PIT_SPKR (u8, port B's bits); no licence text in the C; reference-backed test"
 
 [[module]]
 rust = "sys/frozen/dev/isa/pcppivar.rs"
@@ -9503,13 +9489,6 @@ adapted_by = ["sys/frozen/sys/staticcell.rs"]
 notes = "M16d: the whole file but sparc64's: probe (reset, the PC's GETID retry and no-PS/2 check by MACHINE_PC), attach (XT translation or set 2/3 fallback, disabled until wskbd enables it, wskbd child with KB_US|KB_DEFAULT and audiocookie null), enable, set_leds, input with the set 2 tables (pckbd_xtbl2_ext kept as the C has it, 127 entries, one off from its 0x00 row: external bug, unused when the 8042 translates, as QEMU's does), decode (E0/E1, Pause, typematic), ioctl (GTYPE, SETLEDS, GETLEDS, COMPLEXBELL, SETMODE), the bell hook (pckbd_bell, pckbd_hookup_bell for pcppi, a StaticCell), the console path (pckbd_cnattach, cngetc, cnpollc, cnbell: ported, unused, the console is serial); WSDISPLAY_COMPAT_RAWKBD compiled unconditionally as hidkbd.rs; sparc64's pckbd_xtbl3 and DEBUG messages not compiled; host tests of the decoding and a reference-backed test of both tables"
 
 [[module]]
-rust = "sys/frozen/dev/pckbc/pckbdreg.rs"
-lz = ["sys/dev/pckbc/pckbdreg.rs"]
-status = "inherited"
-license = "none"
-notes = "M16d: the whole header (keyboard commands and responses, u8); reference-backed test"
-
-[[module]]
 rust = "sys/frozen/dev/pckbc/pckbdvar.rs"
 lz = ["sys/dev/pckbc/pckbdvar.rs"]
 status = "inherited"
@@ -9522,13 +9501,6 @@ lz = ["sys/dev/pckbc/pms.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/time/timeout.rs", "sys/kernel/dev/acpi/acpi.rs"]
 notes = "M16d: the whole file: probe (reset on the aux slot), attach (input handler, wsmouse child, protocol lookup, disabled until opened), every protocol of pms_protocols[] (standard, IntelliMouse, Synaptics with its pass-through wsmouse, ALPS with the Dualpoint trackpoint, Elantech v1..v4 with the v4 trackpoint), the reset announcement task and timeout, pms_change_state under sc_state_lock, the ioctls, activate; the command helpers return Result<(), Errno> (ENXIO where the C returns -1 for an unaccepted answer), enable bool, sync true when in sync; sub-softcs malloced M_WAITOK|M_ZERO and freed where the C frees; None wsmouse/sub-softc/protocol arms (unreachable once attached) skip instead of dereferencing NULL; mouse_has_softbtn is acpi's flag by MACHINE_PC; DIAGNOSTIC messages follow the diagnostic feature, DEBUG ones not compiled; kept as the C has them: the Elantech v1..v3 read-back loops end on a failed command, the v1 parity table is inverted on every refill (external bugs); no stubs; host tests of the packet sync and decoding, the reset detection, the state counting, the parity table, the ioctls, and reference-backed tests of the defines and alps_models"
-
-[[module]]
-rust = "sys/frozen/dev/pckbc/pmsreg.rs"
-lz = ["sys/dev/pckbc/pmsreg.rs"]
-status = "inherited"
-license = "none"
-notes = "M16d: every define: the mouse commands and packet bits, the knock magics, the Synaptics queries, modes and capability bits, the ALPS and Elantech values and bezels; wire bytes u8, the Synaptics bit masks and limits i32, the ALPS gestures u32; the function-like macros are lower-case const fns; host tests of the macros and a reference-backed test of every define (with a completeness check)"
 
 [[module]]
 rust = "sys/frozen/dev/pckbc/wskbdmap_mfii.rs"
@@ -51974,6 +51946,14 @@ status = "redesigned"
 notes = "N7.7c part A: mpireg.h in the kernel (bsd's copy deleted with bsd's mpi at part B): every constant and the five const fns as LZ's, every one of the 63 structures a wire structure declared abi_pod! (the compile-time no-padding proof) for the driver's DmaBuf writes and configuration page views; its five tests carried"
 
 [[module]]
+rust = "sys/kernel/dev/ic/i8042reg.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/i8042reg.rs"]
+status = "inherited"
+license = "none"
+notes = "M16d: the whole header (ports, controller commands, command byte, ids); offsets usize, values u8; reference-backed test of every define"
+
+[[module]]
 rust = "sys/kernel/dev/ic/i8253reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/i8253reg.rs"]
@@ -56178,6 +56158,30 @@ notes = "N10.4.1: comreg.h and ns16550reg.h whole, one module"
 rust = "sys/entry/arch/trap.rs"
 crate = "entry"
 reason = "N10.4.1: entry_user_trap, the one symbol of a trap from user mode that hal's assembly calls, for every machine: it calls the machine's user_trap (arch/<machine>/trap.rs, where the C's code is) and does nothing else; one file, so that entry's exported items stay two (decision 58)"
+
+[[module]]
+rust = "sys/kernel/dev/isa/pcppireg.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/pcppireg.rs"]
+status = "inherited"
+license = "none"
+notes = "M16d: PIT_ENABLETMR2, PIT_SPKRDATA, PIT_SPKR (u8, port B's bits); no licence text in the C; reference-backed test"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pckbdreg.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pckbdreg.rs"]
+status = "inherited"
+license = "none"
+notes = "M16d: the whole header (keyboard commands and responses, u8); reference-backed test"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pmsreg.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pmsreg.rs"]
+status = "inherited"
+license = "none"
+notes = "M16d: every define: the mouse commands and packet bits, the knock magics, the Synaptics queries, modes and capability bits, the ALPS and Elantech values and bezels; wire bytes u8, the Synaptics bit masks and limits i32, the ALPS gestures u32; the function-like macros are lower-case const fns; host tests of the macros and a reference-backed test of every define (with a completeness check)"
 
 [[module]]
 rust = "sys/kernel/dev/isa/com_isa.rs"
