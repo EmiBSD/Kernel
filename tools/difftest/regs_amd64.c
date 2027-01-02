@@ -54,10 +54,11 @@
  *   the program had. sigreturn(2) puts all of it back, by iretq.
  * - a switch: the data selectors are the kernel's choice again, whatever
  *   the program had in them (cpu_switchto(), amd64/locore.S).
- * - fork(2), vfork(2) and __tfork(2): the child has the maker's registers but %rax and
- *   the carry, both 0 (child_return()), and for __tfork(2) the stack and
- *   the %fs base that it was given (cpu_fork(), amd64/vm_machdep.c). Only
- *   __tfork(2)'s has its maker's memory (sys_vfork(), kern/kern_fork.c).
+ * - fork(2), vfork(2) and __tfork(2): the child has the maker's registers
+ *   but %rax and the carry, both 0 (child_return()), and for __tfork(2)
+ *   the stack and the %fs base that it was given (cpu_fork(),
+ *   amd64/vm_machdep.c). Only __tfork(2)'s has its maker's memory
+ *   (sys_vfork(), kern/kern_fork.c).
  * - execve(2): every register 0 but the address, the stack and the flags,
  *   which are those of a program with none set (setregs()).
  *
@@ -174,6 +175,7 @@ static struct rg_shared {
 	uint64_t	sysretq, iretq;		/* ways out of a call */
 	uint64_t	hsysretq, hiretq;	/* ways to a handler */
 	uint64_t	traps;			/* iretq: %rcx and %r11 kept */
+	int		stktrap;		/* of a push to no address */
 	uint64_t	nosignal;		/* refused nothing */
 	uint64_t	rounds, ticks, caught, forced, moved, restarted;
 	uint64_t	cpus;
@@ -185,6 +187,7 @@ static char	*stk, *stk2, *altstk, *tcbs;
 static void	*libctcb;
 static uint64_t	seed;
 static pid_t	me;
+static uint64_t	rounds;		/* this process's, for what fail() says */
 static int	ticking;	/* a timer's signals come at any time */
 static uint64_t	spin_turns = 1000000;
 
@@ -242,7 +245,7 @@ settled(const char *where)
 {
 	if (differs[0] != '\0')
 		fail("%s: %s (round %llu)", where, differs,
-		    (unsigned long long)sh->rounds);
+		    (unsigned long long)rounds);
 }
 
 static void
@@ -403,6 +406,7 @@ begin(int k)
 	uint64_t *red;
 	int i;
 
+	rounds++;
 	fill_set(&rg_in, k);
 	fill_fp(&rg_fxin, k);
 	red = (uint64_t *)rg_in.rsp;
@@ -640,7 +644,12 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 			differ("its number", hsig, sig);
 		if (hcode != -1 && si->si_code != hcode)
 			differ("its code", hcode, si->si_code);
-		if (htrap != -1 && si->si_trapno != htrap)
+		/* the processor's is T_STKFLT; QEMU's own says T_PROTFLT */
+		if (htrap == T_STKFLT && si->si_trapno == T_PROTFLT)
+			sh->stktrap = T_PROTFLT;
+		else if (htrap == T_STKFLT && si->si_trapno == T_STKFLT)
+			sh->stktrap = T_STKFLT;
+		else if (htrap != -1 && si->si_trapno != htrap)
 			differ("its trap", htrap, si->si_trapno);
 		if (haddr != 0 && (uint64_t)si->si_addr != haddr)
 			differ("its address", haddr, (uint64_t)si->si_addr);
@@ -1499,6 +1508,7 @@ static const struct rcase cases[] = {
 #define NCASES	(int)(sizeof(cases) / sizeof(cases[0]))
 
 static uint64_t	allsysretq, alliretq;
+static int	ncases, nwhole, nnothing;
 
 /* What a case's child said at its end; 0 when all was well. */
 static int
@@ -1535,14 +1545,20 @@ run(const char *name, void (*round)(int), int rounds)
 		__set_tcb(libctcb);
 		_exit(0);
 	}
-	if (ended(name, pid) != 0)
+	ncases++;
+	k = ended(name, pid);
+	kill(-pid, SIGKILL);	/* what a case that failed left running */
+	if (k != 0)
 		return;
 	allsysretq += sh->sysretq;
 	alliretq += sh->iretq;
 	if (sh->nosignal != 0) {
-		printf("%s: no signal\n", name);
+		printf("%s: no signal on this processor: nothing compared\n",
+		    name);
+		nnothing++;
 		return;
 	}
+	nwhole++;
 	printf("%s: ok", name);
 	if (sh->hsysretq != 0 || sh->hiretq != 0)
 		printf(", the handler by %s%s%s", sh->hsysretq ? "sysretq" : "",
@@ -1552,6 +1568,8 @@ run(const char *name, void (*round)(int), int rounds)
 		printf(", back by %s%s%s", sh->sysretq ? "sysretq" : "",
 		    sh->sysretq && (sh->iretq || sh->traps) ? " and " : "",
 		    sh->iretq || sh->traps ? "iretq" : "");
+	if (sh->stktrap != 0)
+		printf(", trap %d", sh->stktrap);
 	printf("\n");
 }
 
@@ -1653,20 +1671,27 @@ regs_amd64(const char *self)
 	    "and gs, x87, mxcsr, xmm0-15, the red zone\n");
 	printf("ymm: %s\n", rg_ymm ? "whole" : "off");
 	for (i = 0; i < NCASES; i++)
-		if (cases[i].round == c_moves && ncpu() == 1)
-			printf("%s: there is none\n", cases[i].name);
-		else
+		if (cases[i].round == c_moves && ncpu() == 1) {
+			printf("%s: there is none: nothing compared\n",
+			    cases[i].name);
+			ncases++;
+			nnothing++;
+		} else
 			run(cases[i].name, cases[i].round, cases[i].rounds);
 	for (trapno = 0; trapno < NTRAPS; trapno++) {
 		snprintf(name, sizeof(name), "trap: %s", traps[trapno].name);
 		run(name, c_trap, 48);
 	}
-	if (make_copy(self) == -1)
-		printf("execve: no copy of this program: errno %d\n", errno);
-	else {
+	if (make_copy(self) == -1) {
+		printf("execve: WRONG: no copy of this program: errno %d\n",
+		    errno);
+		ncases++;
+	} else {
 		run("execve", c_execs, 24);
 		unlink(copy);
 	}
+	printf("cases: %d, %d whole, %d with nothing compared, %d WRONG\n",
+	    ncases, nwhole, nnothing, ncases - nwhole - nnothing);
 	printf("ways out of a system call: sysretq %s, iretq %s\n",
 	    allsysretq ? "seen" : "NEVER", alliretq ? "seen" : "NEVER");
 }
@@ -1759,6 +1784,8 @@ regs_load(int seconds)
 			bad = ended("load", pid[i]);
 		else
 			waitpid(pid[i], NULL, 0);
+	for (i = 0; i < n; i++)
+		kill(-pid[i], SIGKILL);
 	printf("load: %d processes, %llu rounds, %llu ticks, %llu in a loop\n",
 	    n, (unsigned long long)sh->rounds, (unsigned long long)sh->ticks,
 	    (unsigned long long)sh->caught);

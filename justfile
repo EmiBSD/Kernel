@@ -779,7 +779,8 @@ smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
 # a handler survives, the clock, switches, another processor, signals, fork(2) and its kin, execve(2);
 # it says which of sysretq and iretq each case came back by), `syscalls entry` and `syscalls traps`.
 # amd64 then runs `regs-load`: the same in more processes than processors, a timer's signals on top. A
-# register that is not what it was is `WRONG`; a way out never taken is `NEVER`; a load with no forced
+# register that is not what it was is `WRONG`; two traps that QEMU's own processor does not raise are
+# counted apart (`with nothing compared`); a way out never taken is `NEVER`; a load with no forced
 # switch, or none to another processor, is `FAILED`. Part of `smoke`.
 regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expect 'a call that fails: ok, back by sysretq' " + \
     "--expect 'an unknown call: ok, back by sysretq' --expect 'a call that sleeps: ok, back by sysretq' " + \
@@ -798,6 +799,7 @@ regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expe
     "--expect 'trap: a read of no address: ok' --expect 'trap: a push to no address: ok' --expect 'trap: a push to data: ok' " + \
     "--expect 'trap: a write of a read-only page: ok' --expect 'trap: a jump to data: ok' " + \
     "--expect 'trap: a jump to the kernel: ok' --expect 'execve: ok, back by iretq' " + \
+    "--expect 'cases: 42, 40 whole, 2 with nothing compared, 0 WRONG' " + \
     "--expect 'ways out of a system call: sysretq seen, iretq seen' --expect 'load: whole' "
 smoke-regs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
@@ -807,7 +809,7 @@ smoke-regs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efib
         --send-after "# " --send 'difftest syscalls regs\n' \
         --send-after "ways out of a system call:" --send 'difftest syscalls entry; difftest syscalls traps\n' \
         --send-after "xorps: no signal" --send 'difftest regs-load 10\n' \
-        --reject "WRONG" --reject "NEVER" --reject "load: FAILED" {{regs_cases_amd64}} \
+        --reject ": WRONG" --reject "NEVER" --reject "load: FAILED" {{regs_cases_amd64}} \
         --expect "stackpivot: sig 11" --expect "int-syscall: exit 2" --expect "unpinned-svc: sig 6" \
         --expect "ud2: sig 4 code 5" --expect "int3: sig 5 code 1" --expect "div by 0: sig 8 code 1" \
         --expect "hlt: sig 11 code 1" --expect "xorps: no signal"

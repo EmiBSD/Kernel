@@ -163,7 +163,10 @@ LABEL(rg_back)
 	jmp	rg_sysc
 	.size	rg_back, . - rg_back
 
-/* The set over the return address and the red zone to %rdi, the floating point to %rbx. */
+/*
+ * The set over the return address and the red zone to %rdi, the floating
+ * point to %rbx.
+ */
 	.type	rg_store, @function
 rg_store:
 	leaq	(8 + RG_REDZONE)(%rsp), %rsi
