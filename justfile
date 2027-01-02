@@ -4594,11 +4594,11 @@ mouse_mux := "--send-after '# ' --send 'wait; (n=$(dd if=/dev/wsmouse bs=24 coun
 # OpenBSD 8.0 with the same devices (diff-openbsd probe E); arm64 has no PS/2 mouse.
 mouse_amd64 := replace(replace(replace(replace(replace(replace(replace(mouse_check, "MOUSE", "3"), "TABLET", "4"), "WACOM", "5"), "MICELIST", "1 2 3"), "WSMN0", "1"), "WSMN1", "2"), "WSMN2", "3")
 mouse_arm64 := replace(replace(replace(replace(replace(replace(replace(mouse_check, "MOUSE", "1"), "TABLET", "2"), "WACOM", "3"), "MICELIST", "0 1 2"), "WSMN0", "0"), "WSMN1", "1"), "WSMN2", "2")
-smoke-mouse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-mouse: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-mouse: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{mouse_amd64}} {{replace(mouse_mux, "MOUSE", "3")}} \
-        --expect 'wsmouse0 at pms0 mux 0'
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{replace(mouse_amd64, "--expect-ramdisk", "--expect-root")}} {{replace(mouse_mux, "MOUSE", "3")}} \
+        {{xhci_amd64}} --expect 'wsmouse0 at pms0 mux 0'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(mouse_arm64, "--expect-ramdisk", "--expect-root")}} {{replace(mouse_mux, "MOUSE", "1")}} \
         {{xhci_arm64}}
 
