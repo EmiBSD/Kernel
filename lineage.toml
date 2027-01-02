@@ -6904,7 +6904,7 @@ rust = "sys/kernel/dev/ic/rtl81x9reg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/rtl81x9reg.rs"]
 status = "redesigned"
-notes = "N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
+notes = "N10.5.4: RlRegs is a BusRegs<Untyped>, so that the I/O BAR is ports on amd64; N7.8a: the Realtek registers, descriptors and constants re(4) uses; RlRegs, the register window as one Mmio<Untyped> (U295); RlDesc read and written whole through sysdefs::abi_pod!; rl(4)'s softc and chain data left out (rl(4) is not in the tree); RE_ETHER_ALIGN by target; 0 unsafe"
 
 [[module.fn]]
 lz = "sys/dev/ic/rtl81x9reg.rs::RlChainData"
@@ -12314,7 +12314,7 @@ rust = "sys/kernel/dev/pci/if_em_osdep.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/if_em_osdep.rs"]
 status = "redesigned"
-notes = "N7.8b part A: EmOsdep over Mmio<Untyped> (mem, io, EmFlash) with the PCI chipset and tag; EmPciOps's five callbacks are its methods (pci_set_mwi, pci_clear_mwi, read_pci_cfg, write_pci_cfg, read_pcie_cap_reg); the 25 register accessors keep their names and signatures"
+notes = "N10.5.4: the I/O BAR is a BusRegs<Untyped>, ports on amd64; N7.8b part A: EmOsdep over Mmio<Untyped> (mem, io, EmFlash) with the PCI chipset and tag; EmPciOps's five callbacks are its methods (pci_set_mwi, pci_clear_mwi, read_pci_cfg, write_pci_cfg, read_pcie_cap_reg); the 25 register accessors keep their names and signatures"
 
 [[module]]
 rust = "sys/kernel/dev/pci/if_em_soc.rs"

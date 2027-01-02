@@ -93,12 +93,13 @@
 //!   so the answer is the typed mapping (`hal::dev::mmio::Mmio`, whose length is the C's
 //!   `*sizep`) and the BAR's base; the C's `flags` are the mapping's cache attribute
 //!   (`DevCache`: `BUS_SPACE_MAP_PREFETCHABLE` is `Uncached`, 0 `Device`). The caller gives
-//!   the mapping back with `km::unmap_device` (`bus_space_unmap`).
+//!   the mapping back with [`pci_mapreg_unmap`] (`bus_space_unmap`).
 //! - `pci_mapreg_map_regs` (N10.3.2; uhci(4) first) is the same call for a driver whose
 //!   registers may be behind an I/O BAR: the C's tag says at run time whether the handle is
 //!   memory or a port, so the answer here is either (`hal::dev::regs::BusRegs`). An I/O BAR is a
 //!   range of ports where the host says that its I/O space is the CPU's ports
-//!   ([`PciChipset::io_is_ports`], amd64), and a mapping of the host's window everywhere else.
+//!   ([`PciChipset::io_is_ports`], amd64), and a mapping of the host's window everywhere else;
+//!   [`pci_mapreg_unmap_regs`] gives either back.
 //!   [`pci_mapreg_map`] stays for registers that are memory on every machine; of an I/O BAR
 //!   behind ports it is refused, by the host's `translate` (`ENXIO`).
 
@@ -462,6 +463,16 @@ pub fn pci_mapreg_unmap<R: RegBlock>(m: Mmio<R>) {
         pio::iomem_free(pa.as_usize() as u64, m.len() as u64);
     }
     km::unmap_device(m);
+}
+
+/// [`pci_mapreg_unmap`] of registers that [`pci_mapreg_map_regs`] mapped: ports go back to the
+/// extent of the ports.
+pub fn pci_mapreg_unmap_regs<R: RegBlock>(regs: BusRegs<R>) {
+    match regs {
+        BusRegs::Mem(m) => pci_mapreg_unmap(m),
+        #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+        BusRegs::Port(io) => pio::unmap(io),
+    }
 }
 /* </CODE> */
 
@@ -828,10 +839,7 @@ mod tests {
         assert_eq!((peek(0xc05e), peek(0xc05f)), (0x34, 0x12));
         // The ports are one device's until it gives them back.
         assert!(matches!(map(&pa, 0x10), Err(Errno::EAGAIN)));
-        let BusRegs::Port(io) = regs else {
-            panic!("the I/O BAR is not ports");
-        };
-        pio::unmap(io);
+        pci_mapreg_unmap_regs(regs);
         assert!(matches!(map(&pa, 0x10), Ok((r, _)) if r.len() == 0x10));
 
         // Registers longer than the BAR, and a BAR past the last port.
@@ -847,10 +855,10 @@ mod tests {
 
         let mem =
             pci_mapreg_map_regs::<IoRegs>(&pa, 0x14, PCI_MAPREG_TYPE_MEM, DevCache::Device, 0);
-        let Ok((BusRegs::Mem(m), 0xfebd_1000)) = mem else {
+        let Ok((regs @ BusRegs::Mem(_), 0xfebd_1000)) = mem else {
             panic!("the memory BAR is not memory");
         };
-        km::unmap_device(m);
+        pci_mapreg_unmap_regs(regs);
 
         assert!(matches!(
             pci_mapreg_map::<IoRegs>(&pa, 0x10, PCI_MAPREG_TYPE_IO, DevCache::Device, 0),

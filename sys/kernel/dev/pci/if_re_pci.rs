@@ -84,7 +84,7 @@ use crate::dev::ic::rtl81x9reg::{
 };
 use crate::dev::intr::IntrHandler;
 use crate::dev::pci::pci::{pci_get_capability, pci_matchbyid, pci_set_powerstate};
-use crate::dev::pci::pci_map::pci_mapreg_unmap;
+use crate::dev::pci::pci_map::{pci_mapreg_map_regs, pci_mapreg_unmap_regs};
 use crate::dev::pci::pcidevs::{
     PCI_PRODUCT_COREGA_CGLAPCIGT, PCI_PRODUCT_DLINK_DGE528T, PCI_PRODUCT_DLINK_DGE530T_C1,
     PCI_PRODUCT_LINKSYS_EG1032, PCI_PRODUCT_REALTEK_E2500V2, PCI_PRODUCT_REALTEK_E2600,
@@ -227,13 +227,13 @@ fn re_pci_establish(dev: &DevRef, pc: PciChipsetRef, ih: PciIntr) -> Option<PciE
     pc.intr_establish(ih, IPL_NET | IPL_MPSAFE, None, h, re_pci_intrname(dev))
 }
 
-/// The register BAR: the 64-bit memory BAR, else the 32-bit one, else the I/O BAR.
+/// The register BAR: the 64-bit memory BAR, else the 32-bit one, else the I/O BAR (ports on
+/// amd64).
 fn re_pci_map(pa: &PciArgs) -> Result<RlRegs, Errno> {
-    use crate::dev::pci::pci_map::pci_mapreg_map;
     use hal::dev::mmio::DevCache;
 
     let map = |reg: u32, type_: Pcireg| {
-        pci_mapreg_map(pa, reg as i32, type_, DevCache::Device, 0).map(|(m, _)| RlRegs::new(m))
+        pci_mapreg_map_regs(pa, reg as i32, type_, DevCache::Device, 0).map(|(m, _)| RlRegs::new(m))
     };
     map(
         RL_PCI_LOMEM64,
@@ -265,7 +265,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     };
     let Some(dmat) = pa.dmat else {
         printf(format_args!(": no DMA tag\n"));
-        pci_mapreg_unmap(regs.into_mmio());
+        pci_mapreg_unmap_regs(regs.into_regs());
         return;
     };
 
@@ -279,7 +279,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     };
     let Some(ih) = ih else {
         printf(format_args!(": couldn't map interrupt\n"));
-        pci_mapreg_unmap(regs.into_mmio());
+        pci_mapreg_unmap_regs(regs.into_regs());
         return;
     };
     let intrstr = pc.intr_string(ih);
@@ -287,7 +287,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
     let cookie = re_pci_establish(dev, pc, ih);
     let Some(cookie) = cookie else {
         printf(format_args!(": couldn't establish interrupt at {intrstr}"));
-        pci_mapreg_unmap(regs.into_mmio());
+        pci_mapreg_unmap_regs(regs.into_regs());
         return;
     };
     let barrier = Some(cookie.handle());
@@ -333,7 +333,7 @@ pub fn re_pci_attach(dev: &DevRef, psc: &RePci, pa: &PciArgs) {
         }
         Err(regs) => {
             re_pci_disestablish(psc);
-            pci_mapreg_unmap(regs.into_mmio());
+            pci_mapreg_unmap_regs(regs.into_regs());
         }
     }
 }
@@ -415,6 +415,51 @@ mod tests {
         let eg = (PCI_PRODUCT_LINKSYS_EG1032 << 16) | PCI_VENDOR_LINKSYS;
         assert!(re_pci_probe_quirk(eg, 0, RE_LINKSYS_EG1032_SUBID));
         assert!(!re_pci_probe_quirk(eg, 0, 0));
+    }
+
+    // The register BAR: memory where the card has it, else the I/O BAR, which is ports on a
+    // host whose I/O space is the CPU's.
+    #[test]
+    fn a_card_without_a_memory_bar_is_reached_through_its_ports() {
+        use crate::dev::pci::pcivar::{FakeChipset, PciSpace, fake_bus};
+        use crate::testutil;
+        use hal::dev::pio::{peek, port_test_reset};
+        use hal::dev::regs::BusRegs;
+
+        testutil::install();
+        let _mem = testutil::pages_install(4 << 20);
+        testutil::kernel_maps_install();
+        port_test_reset();
+        #[repr(C, align(4096))]
+        struct Page([u8; 4096]);
+        let frame = std::boxed::Box::into_raw(std::boxed::Box::new(Page([0; 4096])));
+
+        let id = (PCI_PRODUCT_REALTEK_RT8169 << 16) | PCI_VENDOR_REALTEK;
+        let mut fake = FakeChipset::new();
+        fake.io_ports = true;
+        let cpu = frame.expose_provenance() as u64;
+        fake.ranges.push((PciSpace::Mem, 0xfebd_0000, cpu, 0x1000));
+        fake.add(0, 3, 0, id, 0x0200_0000)
+            .bar(0, 0x100, PCI_MAPREG_TYPE_IO, 0xc100);
+        fake.add(0, 4, 0, id, 0x0200_0000)
+            .bar(0, 0x100, PCI_MAPREG_TYPE_IO, 0xc200)
+            .bar(1, 0x100, PCI_MAPREG_TYPE_MEM, 0xfebd_0000);
+        let pc: PciChipsetRef = fake.leak();
+        let args = |dev| PciArgs::new(&fake_bus(pc), dev, 0, pc.make_tag(0, dev, 0));
+
+        let Ok(regs) = re_pci_map(&args(3)) else {
+            panic!("the I/O BAR not mapped");
+        };
+        regs.csr_write_1(RL_EECMD, RL_EE_MODE);
+        assert_eq!(u32::from(peek(0xc100 + RL_EECMD as u16)), RL_EE_MODE);
+        assert_eq!(regs.csr_read_1(RL_EECMD), RL_EE_MODE);
+        // Given back, the ports can be mapped again.
+        pci_mapreg_unmap_regs(regs.into_regs());
+        let again = re_pci_map(&args(3)).map(RlRegs::into_regs);
+        assert!(matches!(again, Ok(BusRegs::Port(_))));
+
+        let mem = re_pci_map(&args(4)).map(RlRegs::into_regs);
+        assert!(matches!(mem, Ok(BusRegs::Mem(_))));
     }
 }
 /* </TESTS> */
