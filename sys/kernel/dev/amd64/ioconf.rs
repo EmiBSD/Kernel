@@ -35,6 +35,7 @@ use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::acpipci::ACPIPCI;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
+use crate::dev::amd64::efifb::EfifbDriver;
 use crate::dev::amd64::ioapic::IOAPIC;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
@@ -64,6 +65,7 @@ use crate::dev::scsi::scsiconf::SCSIBUS;
 use crate::dev::scsi::sd::SdDriver;
 use crate::dev::softraid::SoftraidDriver;
 use crate::dev::vnd::vndattach;
+use crate::dev::wscons::wsdisplay::WsdisplayDriver;
 use crate::dev::wscons::wskbd::WskbdDriver;
 use crate::dev::wscons::wsmouse::WsmouseDriver;
 use crate::dev::wscons::wsmux::wsmuxattach;
@@ -111,6 +113,11 @@ static PCPPI: Typed<PcppiIsa> = Typed::NEW;
 /// `spkr_ca`.
 static SPKR: Typed<SpkrDriver> = Typed::NEW;
 
+/// `efifb_ca`, with the kernel's glue.
+static EFIFB: Typed<EfifbDriver<Kern>> = Typed::NEW;
+/// `wsdisplay_emul_ca`, with the kernel's glue.
+static WSDISPLAY: Typed<WsdisplayDriver<Kern>> = Typed::NEW;
+
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
 /// `pv[]` for children of `pci*`, at mainbus0 and at ppb (`cfdata[2]`, `cfdata[20]`).
@@ -139,6 +146,8 @@ const PV_PCKBD: &[i16] = &[36];
 const PV_PMS: &[i16] = &[37];
 /// `pv[]` for children of `pcppi0` (`cfdata[40]`).
 const PV_PCPPI: &[i16] = &[40];
+/// `pv[]` for children of `efifb0` (`cfdata[42]`).
+const PV_EFIFB: &[i16] = &[42];
 
 /// `loc[]` at `pcibus` with the default `bus = -1`.
 const LOC_PCIBUS_UNK: &[i64] = &[-1];
@@ -156,6 +165,8 @@ const LOC_PCKBCSLOT_UNK: &[i64] = &[-1];
 const LOC_WSKBDDEV_MUX1: &[i64] = &[-1, 1];
 /// `loc[]` at `wsmousedev`: `mux 0`.
 const LOC_WSMOUSEDEV_MUX0: &[i64] = &[0];
+/// `loc[]` at `wsemuldisplaydev` with the defaults `console = -1, primary = -1, mux = 1`.
+const LOC_WSEMULDISPLAYDEV_UNK: &[i64] = &[-1, -1, 1];
 
 /// `cf_locnames` at `pcibus`: `bus`.
 const LN_PCIBUS: i32 = 1;
@@ -173,10 +184,12 @@ const LN_PCKBCSLOT: i32 = 19;
 const LN_WSKBDDEV: i32 = 21;
 /// `cf_locnames` at `wsmousedev`: `mux`.
 const LN_WSMOUSEDEV: i32 = 24;
+/// `cf_locnames` at `wsemuldisplaydev`: `console`, `primary`, `mux`.
+const LN_WSEMULDISPLAYDEV: i32 = 26;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 42] = [
+static CFDATA: [Cfdata; 44] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -261,10 +274,14 @@ static CFDATA: [Cfdata; 42] = [
     Cfdata::new(&PCPPI, 0, FSTATE_NOTFOUND, LOC_ISA_UNK, 0, PV_ISA, LN_ISA, 0),
     // 41: spkr0 at pcppi?
     Cfdata::new(&SPKR, 0, FSTATE_NOTFOUND, &[], 0, PV_PCPPI, 0, 0),
+    // 42: efifb0 at mainbus? (sys/arch/amd64/conf/GENERIC:440)
+    Cfdata::new(&EFIFB, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
+    // 43: wsdisplay0 at efifb? (sys/arch/amd64/conf/GENERIC:441)
+    Cfdata::new(&WSDISPLAY, 0, FSTATE_NOTFOUND, LOC_WSEMULDISPLAYDEV_UNK, 0, PV_EFIFB, LN_WSEMULDISPLAYDEV, 0),
 ];
 
 /// `locnames[]`: the names of the locators.
-static LOCNAMES: [&[u8]; 16] = [
+static LOCNAMES: [&[u8]; 17] = [
     b"bus",
     b"dev",
     b"function",
@@ -281,11 +298,13 @@ static LOCNAMES: [&[u8]; 16] = [
     b"slot",
     b"console",
     b"mux",
+    b"primary",
 ];
 /// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's, isa's, pckbcslot's,
-/// wskbddev's and wsmousedev's, each in the order of a row's.
-static LOCNAMP: [i16; 26] = [
+/// wskbddev's, wsmousedev's and wsemuldisplaydev's, each in the order of a row's.
+static LOCNAMP: [i16; 30] = [
     -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1, 13, -1, 14, 15, -1, 15, -1,
+    14, 16, 15, -1,
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.
