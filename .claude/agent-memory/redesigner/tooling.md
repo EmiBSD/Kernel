@@ -1142,3 +1142,6 @@ metadata:
 - A key typed at ddb on amd64 before the keyboard attaches loses its release: pckbd takes the same key's next press for a repeat and drops it, as the C; a smoke presses `shift` first (N10.6.2).
 - To see a guest that has no console: give the smoke one `--sendkey-after`, which makes xtask open `monitor.sock`, and `pmemsave` through it; the message buffer's magic is 0x063061 and `BOOTSTACK`'s unused part is zeros (N10.6.2).
 - A wait on `ps | grep` must not match its own command line: one of mine ran for three hours; wait on a file or on the task's notification instead (N10.6.2).
+- QEMU's TCG makes no stack alignment check on arm64 (SCTLR_EL1.SA0 set or not): a load through a misaligned sp raises nothing, on OpenBSD either; probe the snapshot before writing a smoke's expectation of a trap.
+- `EMIBSD_CPU=max just cargo xtask diff-openbsd --arch amd64 ... probe` boots OpenBSD with AVX on: the only place where a program's ymm path runs before N10.7.2.
+- A test of register contents that infers the way out of the kernel from %rcx must look at the interrupted frame too: a handler interrupted in its first instructions still holds the values sysretq gave it.
