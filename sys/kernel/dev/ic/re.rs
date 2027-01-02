@@ -3090,10 +3090,10 @@ mod tests {
         #[repr(C, align(4096))]
         struct Page([u8; 4096]);
         let p = Box::into_raw(Box::new(Page([0; 4096])));
-        RlRegs::new(
+        RlRegs::new(hal::dev::regs::BusRegs::Mem(
             map_device::<Untyped>(Paddr::new(p.expose_provenance()), 4096, DevCache::Device)
                 .expect("mapped"),
-        )
+        ))
     }
 
     /// What `re_chip` reads of an 8139C+ (QEMU's `rtl8139`), or, with `gige`, of a

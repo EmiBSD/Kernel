@@ -100,8 +100,11 @@ POSSIBILITY OF SUCH DAMAGE.
 //!   constants 16 and 6.
 //! - The BARs stay mapped after a failed attach or a detach, and the core and its
 //!   descriptor rings are leaked (the C unmaps them, frees the rings with `em_dma_free` and
-//!   autoconf frees the softc): nothing on arm64 detaches em(4), and the registers and the
-//!   rings outlive every handle the core lends (N9's device-lifetime work).
+//!   autoconf frees the softc): the registers and the rings outlive every handle the core
+//!   lends, and only ppb(4)'s hot-plug detaches em(4). On amd64 the BARs' ranges stay taken
+//!   in the extents of the ports and of the memory, so there a card that failed to attach or
+//!   was taken out is refused (`EAGAIN` at its first BAR) when the same addresses are
+//!   attached again.
 //!
 //! ## Redesign
 //! - LZ's `#[repr(C)]` softc of `Cell`s, atomics and `UnsafeCell<MaybeUninit<..>>` is two
@@ -213,6 +216,7 @@ use crate::dev::pci::if_em_osdep::{
 };
 use crate::dev::pci::if_em_soc::{em_attach_miibus, em_lookup_gcu};
 use crate::dev::pci::pci::{pci_get_capability, pci_matchbyid};
+use crate::dev::pci::pci_map::pci_mapreg_map_regs;
 #[allow(
     clippy::wildcard_imports,
     reason = "em_devices[] names 197 generated ids"
@@ -2512,7 +2516,9 @@ fn em_allocate_pci_resources(
                 }
             }
 
-            let Some(io) = em_map(pa, rid, PCI_MAPREG_TYPE_IO) else {
+            // A range of ports on amd64, whose I/O space is not memory.
+            let io = pci_mapreg_map_regs(pa, rid, PCI_MAPREG_TYPE_IO, DevCache::Device, 0);
+            let Ok((io, _)) = io else {
                 printf(format_args!(": cannot find i/o space\n"));
                 return Err(Errno::ENXIO);
             };

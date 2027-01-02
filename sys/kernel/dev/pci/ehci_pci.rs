@@ -94,7 +94,7 @@
 //!   `sc_bus.usbrev`, and `ehci_init` overwrites it with `USBREV_2_0` before the bus
 //!   attaches, so the core's bus always says 2.0 (`usb0 at ehci0: USB revision 2.0`).
 //! - ehci.c's `ehci_cd` (`"ehci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
-//!   identity: the only `cfattach` of ehci in the arm64 kernel is this one.
+//!   identity: the only `cfattach` of ehci in this kernel is this one.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

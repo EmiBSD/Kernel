@@ -80,7 +80,8 @@ POSSIBILITY OF SUCH DAMAGE.
 //! - N7.8b part A: written into the kernel beside `bsd`'s copy (which stays until em(4)'s
 //!   switch), with the closed edit list of docs `BRIEF-N7.8` section 5.
 //! - `struct em_osdep`'s three tag-and-handle pairs are [`EmOsdep::mem`], [`EmOsdep::io`]
-//!   (`None` until an I/O BAR is mapped) and [`EmOsdep::flash`], an [`EmFlash`]: no flash
+//!   (`None` until an I/O BAR is mapped; a [`BusRegs`], so that the BAR is ports on a machine
+//!   that has them, N10.5.4) and [`EmOsdep::flash`], an [`EmFlash`]: no flash
 //!   mapping, a BAR of its own, or the ICH/PCH flash registers inside the memory BAR at an
 //!   offset (LZ's `em_flashoffset`, which then also applied to a BAR of its own, always 0).
 //!   `em_pa` (the whole attach arguments) is the chipset and tag the five configuration
@@ -95,6 +96,7 @@ POSSIBILITY OF SUCH DAMAGE.
 //!   calls plain functions and there is one implementation.
 
 use hal::dev::mmio::{Mmio, MmioWord, Untyped};
+use hal::dev::regs::BusRegs;
 
 use crate::assert::kpanic;
 use crate::dev::pci::if_em_hw::{
@@ -126,8 +128,9 @@ pub enum EmFlash {
 pub struct EmOsdep {
     /// `mem_bus_space_tag` and `mem_bus_space_handle`: the register BAR's mapping.
     pub mem: Mmio<Untyped>,
-    /// `io_bus_space_tag` and `io_bus_space_handle`: the I/O BAR's mapping (82544 and later).
-    pub io: Option<Mmio<Untyped>>,
+    /// `io_bus_space_tag` and `io_bus_space_handle`: the I/O BAR's registers (82544 and
+    /// later), the CPU's ports where the host's I/O space is those (amd64).
+    pub io: Option<BusRegs<Untyped>>,
     /// `flash_bus_space_tag`, `flash_bus_space_handle` and `em_flashoffset`.
     pub flash: EmFlash,
     /// `em_pa.pa_pc`: the chipset of the device's bus.
@@ -220,7 +223,7 @@ impl EmOsdep {
     }
 
     /// The I/O BAR, which `em_io_read` and `em_io_write` need.
-    fn io(&self) -> &Mmio<Untyped> {
+    fn io(&self) -> &BusRegs<Untyped> {
         match &self.io {
             Some(io) => io,
             None => kpanic(format_args!("{}: no I/O mapping", self.devname)),

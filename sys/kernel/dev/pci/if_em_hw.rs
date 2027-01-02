@@ -15757,10 +15757,28 @@ mod tests {
         }));
         assert!(r.is_err());
         let mut o = EmOsdep::new(bar(1), hw.osdep().pc, hw.osdep().tag);
-        o.io = Some(bar(1));
+        o.io = Some(hal::dev::regs::BusRegs::Mem(bar(1)));
         hw.osdep = Some(MArc::new(M_DEVBUF, M_WAITOK, o).expect("osdep"));
         em_io_write(&hw, 8, 0xa5a5_5a5a);
         assert_eq!(em_io_read(&hw, 8), 0xa5a5_5a5a);
+    }
+
+    // The I/O BAR of a machine with ports: `em_write_reg_io` (the 82540's reset) writes the
+    // register's offset to the first port and its value to the one four further.
+    #[test]
+    fn an_io_bar_behind_ports_takes_the_offset_and_then_the_value() {
+        use hal::dev::pio::{port_test_reset, written};
+
+        testutil::install();
+        let _g = setup();
+        port_test_reset();
+        let mut hw = hw_for(E1000_DEV_ID_82540EM, 0);
+        let mut o = EmOsdep::new(bar(1), hw.osdep().pc, hw.osdep().tag);
+        let io = crate::dev::pio::map(0xc0c0, 0x40).expect("ports");
+        o.io = Some(hal::dev::regs::BusRegs::Port(io));
+        hw.osdep = Some(MArc::new(M_DEVBUF, M_WAITOK, o).expect("osdep"));
+        em_write_reg_io(&hw, E1000_CTRL, E1000_CTRL_RST);
+        assert_eq!(written(), [(0xc0c0, E1000_CTRL), (0xc0c4, E1000_CTRL_RST)]);
     }
 
     #[test]

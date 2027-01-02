@@ -67,7 +67,7 @@
 //!   reads the controller from it, so an interrupt before the controller exists (the C
 //!   establishes it before `sc_host` is allocated) is "not mine", as the C's walk of no host.
 //! - sdhc.c's `sdhc_cd` (`"sdhc"`, `DV_DULL`) is this driver's identity: the only
-//!   `cfattach` of sdhc in the arm64 kernel is this one.
+//!   `cfattach` of sdhc in this kernel is this one.
 
 use alloc::boxed::Box;
 

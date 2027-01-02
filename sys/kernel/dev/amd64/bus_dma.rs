@@ -188,8 +188,6 @@
 //! - The "dma" kstat of mainbus0 needs `kstat(4)`, which is not ported: said once.
 //! - `_bus_dmamap_load_uio` and `_bus_dmamem_mmap` have no user in the kernel
 //!   (`kernel::dev::bus_dma`'s doc).
-//! - `_bus_dmamem_map`'s one segment has a mapping of its own, `km`'s, where the C lends the direct
-//!   map's address.
 //!
 //! ## Redesign
 //! - The C's `struct bus_dma_tag` is a table of functions that every bus fills with the same ones;
@@ -281,7 +279,7 @@ impl DmaTag for BusDmaTag {
 // that the request means and given back as it came.
 impl DmaMemory for BusDmaTag {
     /// `_bus_dmamem_alloc`, `_bus_dmamem_map`: from `dma_constraint`, or from all of memory for a
-    /// device that reaches it (`BUS_DMA_64BIT`).
+    /// device that reaches it (`BUS_DMA_64BIT`), at the direct map's address.
     fn alloc(&self, req: &DmaReq) -> Result<DmaBlock, Errno> {
         let mut req = *req;
         if req.dma64 && req.range.is_none() {
@@ -291,12 +289,12 @@ impl DmaMemory for BusDmaTag {
                 all.ucr_high.as_usize() as u64,
             ));
         }
-        km::bus_dma_memory(true).alloc(&req)
+        km::bus_dma_memory_direct().alloc(&req)
     }
 
     /// `_bus_dmamem_unmap`, `_bus_dmamem_free`.
     fn free(&self, block: DmaBlock) {
-        km::bus_dma_memory(true).free(block);
+        km::bus_dma_memory_direct().free(block);
     }
 }
 
