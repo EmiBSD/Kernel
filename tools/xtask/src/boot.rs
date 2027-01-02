@@ -970,7 +970,7 @@ fn smoke_once(
     let mut typist = efiboot
         .boot_line
         .as_deref()
-        .map(|line| crate::efiboot::BootTypist::new(arch, line));
+        .map(|line| crate::efiboot::BootTypist::new(arch, line).with_gop(efiboot.gop));
     // A `{break}` in a send needs the serial multiplexer's escape (`hwopts::sends_break`).
     let serial = if crate::hwopts::sends_break(sends) {
         "mon:stdio"
@@ -1029,6 +1029,10 @@ fn smoke_once(
                 .lock()
                 .ok()
                 .and_then(|t| typist.poll(&t, Instant::now()));
+            if let Some(why) = typist.refused() {
+                unsaid = Some(format!("{why}; {}", how_it_was(&mut child, Duration::ZERO)));
+                break None;
+            }
             if let (Some(text), Some(stdin)) = (due, stdin.as_mut()) {
                 if let Err(e) = send_paced(stdin, &text) {
                     unsaid = Some(not_said(&mut child, "the boot line", &e));

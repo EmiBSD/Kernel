@@ -419,7 +419,7 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
                 .boot_line
                 .as_deref()
                 .filter(|_| !openbsd)
-                .map(|line| crate::efiboot::BootTypist::new(arch, line)),
+                .map(|line| crate::efiboot::BootTypist::new(arch, line).with_gop(efiboot.gop)),
         });
     }
 
@@ -456,6 +456,9 @@ fn run(boot: &Boot<'_>, plan: &Plan, ports: (u16, u16), last: bool) -> Result<Ou
                             Some(format!("vm {}: writing to the serial console: {e}", vm.tag));
                     }
                 }
+            }
+            if let Some(why) = vm.typist.as_ref().and_then(|t| t.refused()) {
+                failure = Some(format!("vm {}: {why}", vm.tag));
             }
             if let (Some(text), Some(stdin)) = (vm.script.step(&t), vm.stdin.as_mut()) {
                 let sent = boot::send_paced(stdin, &text);

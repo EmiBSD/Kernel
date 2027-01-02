@@ -1238,65 +1238,72 @@ fn tone_wav() -> Vec<u8> {
     v
 }
 
-/// The C header [`font8x16`] reads its glyphs from, relative to the reference clone.
-const FONT_HEADER: &str = "sys/dev/wsfont/spleen8x16.h";
-
-/// [`font8x16`] of the header in the OpenBSD tree `src` (also `--screen-expect`'s glyphs,
-/// `userland::font8x16_of_reference`).
-pub(super) fn font8x16_of(src: &Path) -> Result<Vec<u8>> {
-    let header = src.join(FONT_HEADER);
-    let text = fs::read_to_string(&header).map_err(|e| format!("{}: {e}", header.display()))?;
-    font8x16(&text)
+/// [`font8x16`] of the header in the OpenBSD tree `src`.
+fn font8x16_of(src: &Path) -> Result<Vec<u8>> {
+    let mut font = vec![0u8; SPLEEN_FIRST * 16];
+    font.extend(spleen_of(src, 8, 16)?);
+    Ok(font)
 }
 
-/// `/root/font8x16.fnt` (N7.9ac0): a raw 8x16 font as wsfontload(8) reads one (no header,
-/// `stride` 1, left-to-right bits, 16 bytes a glyph, glyph `c` at `16 * c`) of 256 glyphs
+/// The first character of a Spleen font, `' '`.
+const SPLEEN_FIRST: usize = 0x20;
+
+/// The glyphs of the kernel's Spleen font of `w` by `h` pixels in the OpenBSD tree `src` ([`spleen`];
+/// also `--screen-expect`'s, `userland::spleen_of_reference`).
+pub(super) fn spleen_of(src: &Path, w: usize, h: usize) -> Result<Vec<u8>> {
+    let header = src.join(format!("sys/dev/wsfont/spleen{w}x{h}.h"));
+    let text = fs::read_to_string(&header).map_err(|e| format!("{}: {e}", header.display()))?;
+    spleen(&text, w, h).map_err(|e| format!("{}: {e}", header.display()).into())
+}
+
+/// The bytes of `spleen<w>x<h>_data` in `text`, OpenBSD's header of that font: 224 glyphs from
+/// character `' '`, each `h` rows of `w` pixels in whole bytes, the leftmost in the most significant
+/// bit.
+///
+/// `/root/font8x16.fnt` (N7.9ac0) is the 8x16 one's as wsfontload(8) reads a raw font (no header,
+/// `stride` 1, left-to-right bits, 16 bytes a glyph, glyph `c` at `16 * c`), of 256 glyphs
 /// from character 0, which is what wsfontload assumes of a file without `-f`/`-n` options
-/// (`firstchar` 0, `numchars` from the file's size). Glyphs 32 to 255 are the bytes of
-/// `spleen8x16_data` in `text` (OpenBSD's `spleen8x16.h`, whose `firstchar` is `' '`), and
-/// 0 to 31 are blank: LDFONT's own check wants `'?'` inside the font, which it is.
-fn font8x16(text: &str) -> Result<Vec<u8>> {
-    const GLYPH: usize = 16;
-    const FIRST: usize = 0x20;
+/// (`firstchar` 0, `numchars` from the file's size): 0 to 31 are blank, and LDFONT's own check wants
+/// `'?'` inside the font, which it is.
+fn spleen(text: &str, w: usize, h: usize) -> Result<Vec<u8>> {
+    let name = format!("spleen{w}x{h}_data");
     let start = text
-        .find("spleen8x16_data[] = {")
-        .ok_or_else(|| format!("{FONT_HEADER}: no `spleen8x16_data[] = {{`"))?;
+        .find(&format!("{name}[] = {{"))
+        .ok_or_else(|| format!("no `{name}[] = {{`"))?;
     let body = &text[start..];
     let open = body.find('{').unwrap_or(0) + 1;
     let close = body
         .find("};")
-        .ok_or_else(|| format!("{FONT_HEADER}: spleen8x16_data has no `}};`"))?;
-    let mut data = vec![0u8; FIRST * GLYPH];
+        .ok_or_else(|| format!("{name} has no `}};`"))?;
+    let mut data = Vec::new();
     let mut rest = &body[open..close];
     while !rest.is_empty() {
-        // Each byte is `0x.., ` followed by a `/* picture */` comment; skip the comments.
+        // Each byte is `0x.., `, and a row ends with a `/* picture */` comment; skip the comments.
         if let Some(after) = rest.strip_prefix("/*") {
-            let end = after
-                .find("*/")
-                .ok_or_else(|| format!("{FONT_HEADER}: an unclosed comment"))?;
+            let end = after.find("*/").ok_or("an unclosed comment")?;
             rest = &after[end + 2..];
         } else if let Some(hex) = rest.strip_prefix("0x") {
             let digits = hex
                 .find(|c: char| !c.is_ascii_hexdigit())
                 .unwrap_or(hex.len());
             let b = u8::from_str_radix(&hex[..digits], 16)
-                .map_err(|e| format!("{FONT_HEADER}: 0x{}: {e}", &hex[..digits]))?;
+                .map_err(|e| format!("0x{}: {e}", &hex[..digits]))?;
             data.push(b);
             rest = &hex[digits..];
         } else {
             let mut chars = rest.chars();
             match chars.next() {
                 Some(c) if c == ',' || c.is_whitespace() => rest = chars.as_str(),
-                Some(c) => return Err(format!("{FONT_HEADER}: unexpected {c:?}").into()),
+                Some(c) => return Err(format!("unexpected {c:?}").into()),
                 None => break,
             }
         }
     }
-    if data.len() != 256 * GLYPH {
+    let expected = (256 - SPLEEN_FIRST) * w.div_ceil(8) * h;
+    if data.len() != expected {
         return Err(format!(
-            "{FONT_HEADER}: {} glyph bytes, expected {} (224 glyphs from ' ')",
-            data.len() - FIRST * GLYPH,
-            (256 - FIRST) * GLYPH
+            "{} glyph bytes, expected {expected} (224 glyphs from ' ')",
+            data.len()
         )
         .into());
     }
@@ -1491,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    fn font8x16_reads_the_header_shape() {
+    fn spleen_reads_the_header_shape() {
         // Two glyphs as spleen8x16.h writes them, then 222 more of one byte value each.
         let mut text = String::from("static u_char spleen8x16_data[] = {\n");
         for b in 0u32..32 {
@@ -1501,22 +1508,31 @@ mod tests {
             text.push_str("\t0xff,\t/* ******** */\n\n");
         }
         text.push_str("};\n");
-        let f = font8x16(&text).expect("parses");
-        assert_eq!(f.len(), 4096);
-        assert!(f[..32 * 16].iter().all(|&b| b == 0), "glyphs 0-31 blank");
-        assert_eq!(f[32 * 16 + 1], 1);
-        assert_eq!(f[33 * 16 + 15], 31);
-        assert_eq!(f[4095], 0xff);
+        let f = spleen(&text, 8, 16).expect("parses");
+        assert_eq!(f.len(), 224 * 16);
+        assert_eq!(f[1], 1);
+        assert_eq!(f[16 + 15], 31);
+        assert_eq!(f[224 * 16 - 1], 0xff);
+        assert!(spleen(&text, 12, 24).is_err(), "another font's name");
         text.insert_str(text.len() - 3, "0x00,");
-        assert!(font8x16(&text).is_err(), "one byte too many");
+        assert!(spleen(&text, 8, 16).is_err(), "one byte too many");
     }
 
     #[test]
     #[ignore = "reads $OPENBSD_SRC (just test-ref)"]
-    fn font8x16_from_the_reference() {
+    fn spleen_from_the_reference() {
         let src = std::env::var("OPENBSD_SRC").expect("OPENBSD_SRC");
-        let text = fs::read_to_string(Path::new(&src).join(FONT_HEADER)).expect("header");
-        let f = font8x16(&text).expect("parses");
+        let src = Path::new(&src);
+        for (w, h) in [(8, 16), (12, 24), (16, 32), (32, 64)] {
+            let f = spleen_of(src, w, h).expect("parses");
+            // ' ' is blank and '!' is not.
+            let glyph = w.div_ceil(8) * h;
+            assert!(f[..glyph].iter().all(|&b| b == 0), "{w}x{h}");
+            assert!(f[glyph..2 * glyph].iter().any(|&b| b != 0), "{w}x{h}");
+        }
+        let f = font8x16_of(src).expect("parses");
+        assert_eq!(f.len(), 4096);
+        assert!(f[..32 * 16].iter().all(|&b| b == 0), "glyphs 0-31 blank");
         // '!' in spleen 8x16: rows 2-8 and 10-11 are `...**...`.
         assert_eq!(&f[0x21 * 16..0x21 * 16 + 4], &[0, 0, 0x18, 0x18]);
     }
