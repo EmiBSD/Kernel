@@ -780,8 +780,9 @@ smoke-pauth: (build-arm64 "--features qemu") efiboot-images-arm64
 # it says which of sysretq and iretq each case came back by), `syscalls entry` and `syscalls traps`.
 # amd64 then runs `regs-load`: the same in more processes than processors, a timer's signals on top. A
 # register that is not what it was is `WRONG`; two traps that QEMU's own processor does not raise are
-# counted apart (`with nothing compared`); a way out never taken is `NEVER`; a load with no forced
-# switch, or none to another processor, is `FAILED`. arm64's `misaligned sp` raises nothing here: QEMU's
+# counted apart (`with nothing compared`); a way out never taken is `NEVER`; a load with few forced
+# switches, or moves to another processor, is `FAILED`. `ymm: off` is what the kernel does until N10.7.2,
+# and then it is `whole`. arm64's `misaligned sp` raises nothing here: QEMU's
 # processor leaves that check out (SCTLR_EL1.SA0 is set), and OpenBSD says the same on it. Part of `smoke`.
 regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expect 'a call that fails: ok, back by sysretq' " + \
     "--expect 'an unknown call: ok, back by sysretq' --expect 'a call that sleeps: ok, back by sysretq' " + \
@@ -790,18 +791,21 @@ regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expe
     "--expect 'a sleep without selectors: ok, back by sysretq' --expect 'a fresh page: ok, back by iretq' " + \
     "--expect 'a page copied on write: ok, back by iretq' --expect 'interrupts: ok, back by iretq' " + \
     "--expect 'signals: ok, the handler by iretq, back by iretq' " + \
-    "--expect 'a signal: ok, the handler by sysretq, back by iretq' " + \
+    "--expect 'one signal: ok, the handler by sysretq, back by iretq' " + \
     "--expect 'a signal in a signal: ok, the handler by sysretq, back by iretq' " + \
     "--expect 'a frame rewritten: ok, the handler by sysretq' --expect 'a child of fork: ok, back by sysretq' " + \
     "--expect 'a child of vfork: ok, back by sysretq' --expect 'a thread: ok, back by sysretq' " + \
     "--expect 'forced switches: ok, back by iretq' --expect 'another processor: ok, back by sysretq and iretq' " + \
     "--expect 'trap: int3: ok, the handler by iretq, back by iretq' --expect 'trap: a step: ok' " + \
-    "--expect 'trap: a division by zero: ok' --expect 'trap: an x87 exception: ok' --expect 'trap: hlt: ok' " + \
-    "--expect 'trap: a read of no address: ok' --expect 'trap: a push to no address: ok' --expect 'trap: a push to data: ok' " + \
+    "--expect 'trap: a division by zero: ok, the handler by iretq, back by iretq, its x87 control new, its mxcsr new' " + \
+    "--expect 'trap: an x87 exception: ok, the handler by iretq, back by iretq, its x87 control kept, its mxcsr new' " + \
+    "--expect 'trap: hlt: ok' " + \
+    "--expect 'trap: a read of no address: ok' --expect 'trap: a push to data: ok' " + \
+    "--expect 'trap: a push to no address: ok, the handler by iretq, back by iretq, trap 4' " + \
     "--expect 'trap: a write of a read-only page: ok' --expect 'trap: a jump to data: ok' " + \
     "--expect 'trap: a jump to the kernel: ok' --expect 'execve: ok, back by iretq' " + \
     "--expect 'cases: 42, 40 whole, 2 with nothing compared, 0 WRONG' " + \
-    "--expect 'ways out of a system call: sysretq seen, iretq seen' --expect 'load: whole' "
+    "--expect 'ways out of a system call: sysretq seen, iretq seen' --expect 'ymm: off' --expect 'load: whole' "
 smoke-regs: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-regs: no ramdisk image; run just userland first"; exit 1; }

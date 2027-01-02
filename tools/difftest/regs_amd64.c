@@ -21,7 +21,7 @@
  * Every register a program owns is loaded with a value of its own, one
  * thing happens (an event), and every register is stored and compared with
  * what OpenBSD's kernel leaves: the fifteen general registers, %rsp, the
- * flags, the four data selectors, the bases of %fs and %gs, x87's control,
+ * flags, the five data selectors, the bases of %fs and %gs, x87's control,
  * status and tag words and its eight registers, %mxcsr, the sixteen %xmm
  * and, where the kernel has turned them on, the upper halves of the %ymm.
  * So are the 128 bytes under the stack pointer. What a signal's handler
@@ -50,8 +50,9 @@
  *   bytes of the instruction, and %rax still has the number.
  * - a signal's delivery (sendsig(), amd64/machdep.c): %rax the handler,
  *   %rdi, %rsi and %rdx its arguments, the trap, direction and alignment
- *   flags clear, the floating point as a new program's; the rest is what
- *   the program had. sigreturn(2) puts all of it back, by iretq.
+ *   flags clear, the floating point as a new program's (at a SIGFPE the
+ *   two control words may be the program's own: the line says which are
+ *   kept, OPENBSD_BUGS 1713); the rest is what the program had. sigreturn(2) puts all of it back, by iretq.
  * - a switch: the data selectors are the kernel's choice again, whatever
  *   the program had in them (cpu_switchto(), amd64/locore.S).
  * - fork(2), vfork(2) and __tfork(2): the child has the maker's registers
@@ -114,6 +115,7 @@ struct rg_set {
 	uint16_t	seg[4];		/* %ds, %es, %fs, %gs */
 	uint64_t	fs0;		/* at %fs:0 */
 	uint64_t	gsw;		/* rg_magic through %gs */
+	uint16_t	ss;
 };
 
 struct rg_fp {
@@ -130,6 +132,7 @@ _Static_assert(offsetof(struct rg_set, seg[0]) == RG_DS, "ds");
 _Static_assert(offsetof(struct rg_set, seg[3]) == RG_GS, "gs");
 _Static_assert(offsetof(struct rg_set, fs0) == RG_FS0, "fs0");
 _Static_assert(offsetof(struct rg_set, gsw) == RG_GSW, "gsw");
+_Static_assert(offsetof(struct rg_set, ss) == RG_SS, "ss");
 _Static_assert(sizeof(struct rg_set) == RG_SETSIZE, "set");
 _Static_assert(offsetof(struct rg_fp, yhi) == RG_YHI, "yhi");
 _Static_assert(sizeof(struct rg_fp) == RG_FPSIZE, "fp");
@@ -144,7 +147,7 @@ HIDDEN void	rg_div(void), rg_fwait(void), rg_divps(void), rg_hlt(void);
 HIDDEN void	rg_int80(void), rg_inb(void), rg_load(void), rg_save(void);
 HIDDEN void	rg_push(void), rg_jump(void);
 HIDDEN extern const char rg_sysc_insn[], rg_sysc_ret[];
-HIDDEN extern const char rg_spin_end[], rg_spinmem_end[];
+HIDDEN extern const char rg_spin_end[], rg_spinmem_end[], rg_step_at[];
 HIDDEN extern const uint64_t rg_magic;
 HIDDEN extern const char __ehdr_start[];
 
@@ -168,6 +171,7 @@ HIDDEN uint64_t	rg_on_signal(struct rg_set *, const struct rg_fp *);
 #define BAD		3	/* the exit status of a child that wrote `why' */
 #define TICK		10000	/* microseconds: the clock's */
 #define PATIENCE	30	/* seconds for what must happen */
+#define LIMIT		60	/* seconds for a case: more says more above */
 
 /* What a case's processes tell their parent. */
 static struct rg_shared {
@@ -177,6 +181,8 @@ static struct rg_shared {
 	uint64_t	traps;			/* iretq: %rcx and %r11 kept */
 	uint64_t	inhandler;		/* signals in one's start */
 	int		stktrap;		/* of a push to no address */
+	uint64_t	newcw, oldcw;		/* x87's at a SIGFPE */
+	uint64_t	newmx, oldmx;		/* %mxcsr there */
 	uint64_t	nosignal;		/* refused nothing */
 	uint64_t	rounds, ticks, caught, forced, moved, restarted;
 	uint64_t	cpus;
@@ -196,9 +202,11 @@ static uint64_t	spin_turns = 1000000;
 static enum { GO_ON, SKIP, NEST, REPLACE } act;
 static int	hsig, hcode, htrap;	/* 0, -1, -1: any */
 static uint64_t	hrip, haddr;		/* 0: any */
+static uint64_t	hrsp, hflags;		/* the frame's, and a flag more */
 static int	hnofp;			/* the frame's is the event's doing */
 static int	hstack;			/* on the alternate one */
 static volatile int nsig, nnested, nticks;
+static volatile int ntold;		/* of the round's ticks, by way */
 static struct rg_set newset;
 static struct rg_fp newfp;
 static void	(*ontick)(const struct sigcontext *);
@@ -296,6 +304,7 @@ fill_set(struct rg_set *s, int k)
 		s->seg[i] = UDATA;
 	s->fs0 = (uint64_t)tcbs + 2048;
 	s->gsw = rg_magic;
+	s->ss = UDATA;
 }
 
 /*
@@ -393,6 +402,8 @@ same_set(const char *where, const struct rg_set *w, const struct rg_set *got)
 	for (i = 0; i < 4; i++)
 		if (got->seg[i] != w->seg[i])
 			differ(segs[i], w->seg[i], got->seg[i]);
+	if (got->ss != w->ss)
+		differ("ss", w->ss, got->ss);
 	if (got->fs0 != w->fs0)
 		differ("the word at %fs:0", w->fs0, got->fs0);
 	if (got->gsw != w->gsw)
@@ -416,11 +427,12 @@ begin(int k)
 	memset(&rg_out, 0, sizeof(rg_out));
 	memset(&rg_fxout, 0, sizeof(rg_fxout));
 	rg_kind = RG_ONE;
-	nsig = nnested = 0;
+	nsig = nnested = ntold = 0;
 	act = GO_ON;
 	hsig = hnofp = 0;
 	hcode = htrap = -1;
-	hrip = haddr = 0;
+	hrip = haddr = hflags = 0;
+	hrsp = rg_in.rsp;
 }
 
 static void
@@ -504,12 +516,37 @@ same_frame(const struct sigcontext *sc, const struct rg_set *w, int skip,
 	for (i = 0; i < NREGS; i++)
 		if (i != skip && (uint64_t)got[i] != w->r[i])
 			differ(names[i], w->r[i], got[i]);
+	if ((uint64_t)sc->sc_rsp != w->rsp)
+		differ("rsp", w->rsp, sc->sc_rsp);
 	/* the processor says in a fault's frame that it is one (RF) */
 	skipflags |= PSL_RF;
 	if ((sc->sc_rflags & ~skipflags) != (w->rflags & ~skipflags))
 		differ("rflags", w->rflags,
 		    sc->sc_rflags);
 	settled("a signal's frame");
+}
+
+/*
+ * The two control words of a SIGFPE's handler: a new program's or those of
+ * the program that was interrupted, and nobody else's.
+ */
+static void
+fpe_words(const char *where, const struct rg_fp *fx)
+{
+	uint64_t cw = fx->fx.fx_fcw, mx = fx->fx.fx_mxcsr;
+
+	if (cw != rg_fxin.fx.fx_fcw) {
+		if (cw != __INITIAL_NPXCW__)
+			wrong(where, "x87 control", __INITIAL_NPXCW__, cw);
+		COUNT(newcw);
+	} else if (cw != __INITIAL_NPXCW__)
+		COUNT(oldcw);
+	if (mx != rg_fxin.fx.fx_mxcsr) {
+		if (mx != __INITIAL_MXCSR__)
+			wrong(where, "mxcsr", __INITIAL_MXCSR__, mx);
+		COUNT(newmx);
+	} else if (mx != __INITIAL_MXCSR__)
+		COUNT(oldmx);
 }
 
 /*
@@ -541,16 +578,17 @@ handler_begins(const struct rg_set *h, const struct rg_fp *fx,
 	w.rsp = (uint64_t)sc - 8;	/* the signal page's call */
 	w.seg[0] = w.seg[1] = w.seg[2] = w.seg[3] = UDATA;
 	w.gsw = rg_magic;
+	w.ss = UDATA;
 	/*
 	 * The signal page begins with an endbr64 and that call, and sysretq
-	 * leaves its address in %rcx. So has a handler that came by sysretq
-	 * and is interrupted by this signal: then %r11 is its own too.
+	 * leaves its address in %rcx. A handler that came so and is interrupted
+	 * by this signal has it too; but syscall writes %rcx, so a frame with
+	 * that address is an interrupt's or a trap's, which iretq ends.
 	 */
 	sysretq = h->r[RCX] == ret - 9;
 	if ((uint64_t)sc->sc_rcx == ret - 9) {
 		COUNT(inhandler);
-		if (h->r[R11] == (uint64_t)sc->sc_r11)
-			sysretq = 0;
+		sysretq = 0;
 	}
 	w.r[RCX] = sysretq ? ret - 9 : (uint64_t)sc->sc_rcx;
 	w.r[R11] = sysretq ? w.rflags : (uint64_t)sc->sc_r11;
@@ -562,11 +600,14 @@ handler_begins(const struct rg_set *h, const struct rg_fp *fx,
 
 	clean.fx.fx_fcw = __INITIAL_NPXCW__;
 	clean.fx.fx_mxcsr = __INITIAL_MXCSR__;
-	/* SIGFPE's control words: OPENBSD_BUGS 1713 */
+	if (sig == SIGFPE)	/* OPENBSD_BUGS 1713 */
+		fpe_words(where, fx);
 	same_fp(where, &clean, fx, sig != SIGFPE);
 
-	if (sc->sc_cs != UCODE || sc->sc_ss != UDATA)
+	if (sc->sc_cs != UCODE)
 		wrong("a signal's frame", "cs", UCODE, sc->sc_cs);
+	if (sc->sc_ss != UDATA)
+		wrong("a signal's frame", "ss", UDATA, sc->sc_ss);
 	if ((sc->sc_ds | sc->sc_es | sc->sc_fs | sc->sc_gs) != 0)
 		wrong("a signal's frame", "a data selector", 0,
 		    sc->sc_ds | sc->sc_es | sc->sc_fs | sc->sc_gs);
@@ -614,8 +655,9 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 	int sig = h->r[RDI];
 	int onalt = h->rsp >= (uint64_t)altstk && h->rsp < (uint64_t)altstk +
 	    STACK;
+	struct rg_set w;
 	struct rg_fp frame;
-	int sysretq, counts = 1;
+	int sysretq, counts = 1, loop = 1;
 
 	sysretq = handler_begins(h, fx, sc, sig);
 	if (si->si_signo != sig)
@@ -636,10 +678,17 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 			    PSL_Z | PSL_N | PSL_V);
 			same_fp("a tick's frame", &rg_fxin, &frame, 1);
 			COUNT(caught);
-		} else	/* between two rounds it may be either */
+		} else {
+			/* between two rounds it may be either */
 			counts = sc->sc_rcx == (long)rg_sysc_ret &&
 			    (sc->sc_rip == (long)rg_sysc_insn ||
 			    sc->sc_rax == EINTR);
+			loop = 0;
+		}
+		if (loop && sysretq)
+			fail("a tick in a loop came to its handler by sysretq");
+		/* one that waited for this handler's end comes by iretq */
+		counts = counts && ntold++ == 0;
 		if (ontick != NULL)
 			ontick(sc);
 	} else if (sig == SIGUSR2) {
@@ -670,7 +719,12 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 			fail("the handler is on the wrong stack");
 		if (sig == SIGUSR1)	/* on the way out of kill(2) */
 			called(&want, &rg_in, 0, 0, IRETQ);
-		same_frame(sc, &want, -1, act == SKIP ? PSL_T : 0);
+		else if (sysretq)
+			fail("a trap came to its handler by sysretq");
+		w = want;
+		w.rsp = hrsp;
+		w.rflags |= hflags;
+		same_frame(sc, &w, -1, 0);
 		if (!hnofp)
 			same_fp("a signal's frame", &rg_fxin, &frame, 1);
 
@@ -1230,7 +1284,7 @@ enum { T_NONE = -1 };
 #define ZERO	4	/* %rcx and %rdx are 0 */
 #define NOFP	8	/* it changes the floating point, or says so there */
 #define AFTER	16	/* the frame is at the next instruction */
-#define ANYRIP	32
+#define STEP	32	/* after its first nop, the red zone jumped over */
 #define JUMPS	64	/* to where %rbx says */
 #define ONALT	128	/* there is no other stack */
 #define ALIGNED	256	/* the alignment check is on */
@@ -1246,7 +1300,7 @@ static const struct trap {
 } traps[] = {
 	{ "int3", rg_int3, SIGTRAP, TRAP_BRKPT, T_NONE, AFTER },
 	{ "int1", rg_icebp, SIGTRAP, TRAP_BRKPT, T_NONE, AFTER },
-	{ "a step", rg_step, SIGTRAP, TRAP_BRKPT, T_NONE, ANYRIP },
+	{ "a step", rg_step, SIGTRAP, TRAP_BRKPT, T_NONE, STEP },
 	{ "ud2", rg_ud2, SIGILL, ILL_PRVOPC, T_PRIVINFLT, 0 },
 	{ "a division by zero", rg_div, SIGFPE, FPE_INTDIV, T_DIVIDE, ZERO },
 	{ "an x87 exception", rg_fwait, SIGFPE, FPE_FLTDIV, T_ARITHTRAP,
@@ -1334,9 +1388,16 @@ c_trap(int k)
 		rg_in.rflags |= PSL_AC;
 	if (t->flags & JUMPS)
 		hrip = at;
-	else if ((t->flags & ANYRIP) == 0)
+	else if (t->flags & STEP)
+		hrip = (uint64_t)rg_step_at;
+	else
 		hrip = (uint64_t)t->event + ENDBR +
 		    ((t->flags & AFTER) != 0);
+	hrsp = rg_in.rsp;
+	if (t->flags & STEP) {
+		hrsp -= RG_REDZONE;
+		hflags = PSL_T;
+	}
 
 	want = rg_in;
 	want.rsp = good;	/* SKIP gives it */
@@ -1461,7 +1522,8 @@ c_forced(int k)
 }
 
 /*
- * Loops, and a sleep now and then, until some ended on another processor.
+ * Loops, and a sleep now and then, until some ended on another processor,
+ * a loop among them. The sleeps have the carry set, which says their way.
  * The others sleep too: a processor with nothing to do takes a thread that
  * waits for another one.
  */
@@ -1469,20 +1531,22 @@ static void
 c_moves(int k)
 {
 	int64_t t = now();
-	int i, from, to, moves = 0;
+	int i, from, to, moves = 0, looping = 0;
 
 	noise_begins(ncpu() + 1, 1);
 	from = cpu();
-	for (i = k; moves < 4; i++) {
+	for (i = k; moves < 4 || looping == 0; i++) {
 		if (now() - t > PATIENCE * 1000000LL)
-			fail("on another processor %d times in %d s, not 4",
-			    moves, PATIENCE);
-		if (i % 4 == 3)
+			fail("on another processor %d times in %d s, %d in a "
+			    "loop, not 4 and 1", moves, PATIENCE, looping);
+		if (i % 4 == 2)
 			c_sleeps(i);
 		else
 			c_spins(i);
 		if ((to = cpu()) != from) {
 			moves++;
+			if (i % 4 != 2)
+				looping++;
 			COUNT(moved);
 		}
 		from = to;
@@ -1512,7 +1576,7 @@ static const struct rcase cases[] = {
 	{ "a page copied on write", c_cow, 24, 1 },
 	{ "the clock's interrupts", c_clock, 12, 1 },
 	{ "a tick's signals", c_ticks, 12, 0 },
-	{ "a signal", c_signal, 1000, 16 },
+	{ "one signal", c_signal, 1000, 16 },
 	{ "a signal in a signal", c_nested, 500, 16 },
 	{ "a frame rewritten", c_replaced, 500, 16 },
 	{ "a child of fork", c_fork, 48, 2 },
@@ -1526,14 +1590,28 @@ static const struct rcase cases[] = {
 static uint64_t	allsysretq, alliretq;
 static int	ncases, nwhole, nnothing;
 
-/* What a case's child said at its end; 0 when all was well. */
+/*
+ * What a case's child said at its end; 0 when all was well. One that is
+ * still there after `seconds' is wrong too: a wait that nothing ends, or a
+ * loop whose count was lost.
+ */
 static int
-ended(const char *name, pid_t pid)
+ended(const char *name, pid_t pid, int seconds)
 {
+	int64_t end = now() + seconds * 1000000LL;
+	pid_t got = -1;
 	int status;
 
-	if (pid == -1 || waitpid(pid, &status, 0) != pid)
-		printf("%s: errno %d\n", name, errno);
+	if (pid != -1)
+		while ((got = waitpid(pid, &status, WNOHANG)) == 0 &&
+		    now() < end)
+			usleep(2000);
+	if (got == 0)
+		printf("%s: WRONG: no end in %d s (round %llu)%s%s\n", name,
+		    seconds, (unsigned long long)sh->rounds,
+		    sh->why[0] != '\0' ? ": " : "", sh->why);
+	else if (got != pid || pid == -1)
+		printf("%s: WRONG: errno %d\n", name, errno);
 	else if (WIFSIGNALED(status))
 		printf("%s: WRONG: killed by signal %d (round %llu)\n", name,
 		    WTERMSIG(status), (unsigned long long)sh->rounds);
@@ -1543,6 +1621,12 @@ ended(const char *name, pid_t pid)
 	else
 		return 0;
 	return 1;
+}
+
+static const char *
+whose(uint64_t new, uint64_t old)
+{
+	return new != 0 && old != 0 ? "either" : new != 0 ? "new" : "kept";
 }
 
 static void
@@ -1562,8 +1646,9 @@ run(const char *name, void (*round)(int), int rounds)
 		_exit(0);
 	}
 	ncases++;
-	k = ended(name, pid);
-	kill(-pid, SIGKILL);	/* what a case that failed left running */
+	k = ended(name, pid, LIMIT);
+	if (pid > 0)	/* what a case that failed left running */
+		kill(-pid, SIGKILL);
 	if (k != 0)
 		return;
 	allsysretq += sh->sysretq;
@@ -1586,6 +1671,9 @@ run(const char *name, void (*round)(int), int rounds)
 		    sh->iretq || sh->traps ? "iretq" : "");
 	if (sh->stktrap != 0)
 		printf(", trap %d", sh->stktrap);
+	if (sh->newcw != 0 || sh->oldcw != 0)
+		printf(", its x87 control %s, its mxcsr %s",
+		    whose(sh->newcw, sh->oldcw), whose(sh->newmx, sh->oldmx));
 	printf("\n");
 }
 
@@ -1683,7 +1771,7 @@ regs_amd64(const char *self)
 
 	if (prepare() == -1)
 		return;
-	printf("registers: rax-r15 rsp rflags ds es fs gs, the bases of fs "
+	printf("registers: rax-r15 rsp rflags ds es ss fs gs, the bases of fs "
 	    "and gs, x87, mxcsr, xmm0-15, the red zone\n");
 	printf("ymm: %s\n", rg_ymm ? "whole" : "off");
 	for (i = 0; i < NCASES; i++)
@@ -1736,6 +1824,7 @@ regs_exec(void)
 		w.rflags = RG_USERSET;
 		w.rsp = rg_first.rsp;
 		w.seg[0] = w.seg[1] = w.seg[2] = w.seg[3] = UDATA;
+		w.ss = UDATA;
 		w.fs0 = w.gsw = rg_magic;
 		same_set("a new program", &w, &rg_first);
 		clean.fx.fx_fcw = __INITIAL_NPXCW__;
@@ -1795,13 +1884,12 @@ regs_load(int seconds)
 		__set_tcb(libctcb);
 		_exit(0);
 	}
+	/* the first to say why says it for all */
+	for (i = 0; i < n && !bad; i++)
+		bad = ended("load", pid[i], seconds + LIMIT);
 	for (i = 0; i < n; i++)
-		if (!bad)	/* the first to say why says it for all */
-			bad = ended("load", pid[i]);
-		else
-			waitpid(pid[i], NULL, 0);
-	for (i = 0; i < n; i++)
-		kill(-pid[i], SIGKILL);
+		if (pid[i] > 0)
+			kill(-pid[i], SIGKILL);
 	printf("load: %d processes, %llu rounds, %llu ticks, %llu in a loop, "
 	    "%llu at a handler's start\n",
 	    n, (unsigned long long)sh->rounds, (unsigned long long)sh->ticks,
@@ -1814,9 +1902,14 @@ regs_load(int seconds)
 	printf("load: %llu forced switches, %llu moves, processors 0x%llx\n",
 	    (unsigned long long)sh->forced, (unsigned long long)sh->moved,
 	    (unsigned long long)sh->cpus);
+	/* a tenth or less of what a busy host does */
+	if (sh->rounds < 200ULL * seconds || sh->forced < 10ULL * seconds ||
+	    (ncpu() > 1 && sh->moved < (uint64_t)seconds)) {
+		printf("load: too few rounds, forced switches or moves\n");
+		bad = 1;
+	}
 	if (sh->sysretq == 0 || sh->iretq == 0 || sh->hsysretq == 0 ||
-	    sh->hiretq == 0 || sh->caught == 0 || sh->forced == 0 ||
-	    (ncpu() > 1 && sh->moved == 0)) {
+	    sh->hiretq == 0 || sh->caught == 0) {
 		printf("load: something of these never happened\n");
 		bad = 1;
 	}

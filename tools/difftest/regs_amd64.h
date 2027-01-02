@@ -46,7 +46,8 @@
 #define RG_GS		142
 #define RG_FS0		144	/* what is at %fs:0 */
 #define RG_GSW		152	/* rg_magic, read with %gs */
-#define RG_SETSIZE	160
+#define RG_SS		160
+#define RG_SETSIZE	168
 
 /* struct rg_fp: the floating point registers */
 #define RG_YHI		512	/* after the 512 bytes of fxsave64 */

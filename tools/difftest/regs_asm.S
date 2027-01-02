@@ -124,6 +124,7 @@ LABEL(rg_back)
 	movw	%es, RG_ES(%rsp)
 	movw	%fs, RG_FS(%rsp)
 	movw	%gs, RG_GS(%rsp)
+	movw	%ss, RG_SS(%rsp)
 	movq	%fs:0, %rbx
 	movq	%rbx, RG_FS0(%rsp)
 	/* the address is right only from a base of 0 */
@@ -264,7 +265,10 @@ LABEL(rg_step)				/* the handler takes the 128 off */
 	pushfq
 	orl	$0x100, (%rsp)
 	popfq
-	nop
+	nop				/* the trap is after this one */
+	.globl	rg_step_at
+	.hidden	rg_step_at
+rg_step_at:
 	nop
 	leaq	RG_REDZONE(%rsp), %rsp
 	jmp	rg_back
@@ -309,6 +313,7 @@ LABEL(rg_jump)
  */
 #define HFP	(RG_FPSIZE + 32)
 LABEL(rg_handler)
+	pushq	$0			/* RG_SS */
 	pushq	rg_magic(%rip)		/* RG_GSW, and the two before it */
 	pushq	%fs:0
 	pushq	$0
@@ -338,6 +343,7 @@ LABEL(rg_handler)
 	movw	%es, RG_ES(%rbx)
 	movw	%fs, RG_FS(%rbx)
 	movw	%gs, RG_GS(%rbx)
+	movw	%ss, RG_SS(%rbx)
 	leaq	rg_magic(%rip), %rax
 	movq	%gs:(%rax), %rax
 	movq	%rax, RG_GSW(%rbx)
@@ -408,14 +414,35 @@ LABEL(rg_entry)
 	movw	%es, (rg_first + RG_ES)(%rip)
 	movw	%fs, (rg_first + RG_FS)(%rip)
 	movw	%gs, (rg_first + RG_GS)(%rip)
+	movw	%ss, (rg_first + RG_SS)(%rip)
 	fxsave64 rg_fxfirst(%rip)
+	/* the upper halves, where the kernel has them on: has_ymm() */
+	movl	$1, %eax
+	xorl	%ecx, %ecx
+	cpuid
+	andl	$(1 << 27 | 1 << 28), %ecx
+	cmpl	$(1 << 27 | 1 << 28), %ecx
+	jne	1f
+	xorl	%ecx, %ecx
+	xgetbv
+	andl	$6, %eax
+	cmpl	$6, %eax
+	jne	1f
+	movl	$1, rg_ymm(%rip)
+	leaq	(rg_fxfirst + RG_YHI)(%rip), %rax
+	.irp	n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+	vextractf128 $1, %ymm\n, (16 * \n)(%rax)
+	.endr
+1:
 	leaq	rg_magic(%rip), %rax
 	movq	%fs:(%rax), %rcx	/* its base is 0 as %gs's is */
 	movq	%rcx, (rg_first + RG_FS0)(%rip)
 	movq	%gs:(%rax), %rcx
 	movq	%rcx, (rg_first + RG_GSW)(%rip)
 	movq	(rg_first + RG_RAX)(%rip), %rax
+	movq	(rg_first + RG_RBX)(%rip), %rbx
 	movq	(rg_first + RG_RCX)(%rip), %rcx
+	movq	(rg_first + RG_RDX)(%rip), %rdx
 	jmp	__start
 	.size	rg_entry, . - rg_entry
 

@@ -571,7 +571,8 @@ says what each event may change and where the C does it. Two things are amd64's 
   had.
 
 `difftest regs-load`, in `smoke-regs` alone, makes all of it in more processes than processors with a
-timer's signals on top, and fails when no switch was forced or no thread changed its processor.
+timer's signals on top, and fails when few switches were forced or few threads changed their
+processor.
 Not in it: ptrace(2), which LZ has not ported, and the upper halves of `%ymm` while the kernel
 leaves AVX off (the program says `ymm: off`; N10.7.2). On OpenBSD with `EMIBSD_CPU=max` the same
 program compares them too and says `ymm: whole`.
