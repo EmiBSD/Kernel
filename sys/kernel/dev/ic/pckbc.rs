@@ -53,10 +53,10 @@
 //! The controller's attachment (`kernel::dev::isa::pckbc_isa`) maps the ports and calls
 //! [`Pckbc::attach`], which asks what is on each slot. A device's driver gets the controller and its
 //! slot as its arguments ([`PckbcAttachArgs`]), and talks with its device in one of two ways: a
-//! command sent with the interrupts out of the way, its answer polled for ([`Pckbc::poll_cmd`],
-//! autoconfiguration's), or one that waits its turn in the slot's queue and is answered from the
-//! interrupt ([`Pckbc::enqueue_cmd`]). What the device says on its own goes to the driver's
-//! [`PckbcInput`].
+//! command whose answer is polled for, wherever the interrupt is ([`Pckbc::poll_cmd`],
+//! autoconfiguration's and an open's), or one that waits its turn in the slot's queue and is
+//! answered from the interrupt ([`Pckbc::enqueue_cmd`]). What the device says on its own goes to
+//! the driver's [`PckbcInput`].
 //!
 //! ## Deviations
 //! - `PCKBC_CANT_TRANSLATE` and the two scan code sets behind it are sparc64's, so
@@ -68,6 +68,13 @@
 //!   (OPENBSD_BUGS 1831).
 //! - A synchronous command whose answer comes as its second runs out has it (OPENBSD_BUGS 1832).
 //! - A command for a slot with no device is `ENXIO`.
+//! - A polled command has its slot to itself until it is over, and so have the questions to the
+//!   controller about its translation and its reset: the interrupt leaves that slot's bytes to it, the
+//!   commands queued before it are answered first, those queued meanwhile go after it, and another
+//!   processor's waits. What either device says on its own meanwhile is its driver's
+//!   (OPENBSD_BUGS 1843).
+//! - A polled command's byte is sent again after something that is no answer only if none follows
+//!   within [`ANSWER_MS`].
 //! - While a slot is polled (the console's, from ddb and the boot's questions) a command for it is run
 //!   at once and polled for, and the queue is left as it is, whoever waits in it. An answer that a
 //!   poll finds is recorded and nobody is woken: whoever waits finds it done when its second is over.
@@ -84,8 +91,9 @@
 //! - The queues and every conversation of more than one access are behind one mutex at `IPL_TTY`, the
 //!   C's `spltty()`: the interrupt takes it for each byte, a polled command for each byte that it
 //!   sends and each look at the status. It is never held over a wait for the device, over a call of a
-//!   driver, or while a command sleeps. So the answer to a polled command that runs with the
-//!   interrupts on may be the interrupt's.
+//!   driver, or while a command sleeps.
+//! - Who has a slot's answers is decided under that mutex: a polled command holds a [`Turn`] of the
+//!   slot, apart from the polling of ddb and the console, which a command neither starts nor ends.
 //! - Whoever polls does not wait for ever for that mutex, whose holder may be a processor that ddb
 //!   stopped: it goes on without it, and without touching the queue.
 //! - A slot's descriptors are an array and its two `TAILQ`s the order of the queued ones and an owner
@@ -151,6 +159,11 @@ const LOST_MAX: u32 = 100;
 /// How often whoever polls asks for the queues' mutex, 10 microseconds apart, before it goes on
 /// without it.
 const TRIES: u32 = 100;
+/// How many milliseconds a polled command waits for what was on its way before it: a command's second.
+const SETTLE_MS: u32 = 1000;
+/// How many milliseconds a device has for its answer once it said something else: it owes one 20 after
+/// the byte.
+const ANSWER_MS: u32 = 25;
 
 /// `pckbc_slot_t`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -512,6 +525,9 @@ struct Slot {
     active: AtomicBool,
     /// `polling`: don't read data port in interrupt handler.
     polling: AtomicBool,
+    /// Whether a polled command has the slot ([`Turn`]): what its device says is that command's.
+    /// Written under the queues' mutex, under which the interrupt asks.
+    commanded: AtomicBool,
     /// `inputhandler[slot]` with its argument.
     handler: OnceStatic<Box<dyn PckbcInput>>,
 }
@@ -522,6 +538,7 @@ impl Slot {
         Self {
             active: AtomicBool::new(false),
             polling: AtomicBool::new(false),
+            commanded: AtomicBool::new(false),
             handler: OnceStatic::new(),
         }
     }
@@ -549,6 +566,33 @@ pub struct Pckbc {
     poll: OnceStatic<MBox<Timeout>>,
     /// The commands on their way.
     queues: Mutexed<Queues>,
+}
+
+/// A slot while a polled command has it: nobody else reads what its device says, whatever processor the
+/// interrupt is on. Dropped, the commands that were queued meanwhile go, and what is left in the
+/// controller is read.
+struct Turn<'a> {
+    t: &'a Pckbc,
+    slot: PckbcSlot,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let Self { t, slot } = *self;
+        let careful = !past_caring();
+        {
+            let q = t.step();
+            t.slot(slot).commanded.store(false, Ordering::Relaxed);
+            if let Some(mut q) = q
+                && careful
+            {
+                t.start(&mut q, slot);
+            }
+        }
+        if t.active(slot) && !t.polling(slot) {
+            t.after_polling(!careful);
+        }
+    }
 }
 
 /// The controller as the argument of its interrupts and its timeouts.
@@ -678,6 +722,11 @@ impl Pckbc {
         self.slot(slot).polling.load(Ordering::Relaxed)
     }
 
+    /// Whether a polled command has `slot`.
+    fn commanded(&self, slot: PckbcSlot) -> bool {
+        self.slot(slot).commanded.load(Ordering::Relaxed)
+    }
+
     /// `t_haveaux`.
     fn haveaux(&self) -> bool {
         self.haveaux.load(Ordering::Relaxed)
@@ -698,6 +747,8 @@ impl Pckbc {
     /// The controller for one step of a conversation that is polled for. `None`, after a
     /// millisecond, when a slot is polled and another processor does not let go: ddb stopped it.
     fn step(&self) -> Option<MutexedGuard<'_, Queues>> {
+        #[cfg(test)]
+        testkbc::between_steps();
         if !(self.polling(PckbcSlot::Kbd) || self.polling(PckbcSlot::Aux)) {
             return Some(self.queues.lock());
         }
@@ -710,20 +761,137 @@ impl Pckbc {
         None
     }
 
-    /// `pckbc_poll_data1`: `slot`'s next byte, polled for about 100 milliseconds. The other slot's
-    /// are lost.
-    fn poll_data1(&self, slot: PckbcSlot, checkaux: bool) -> Option<u8> {
-        for _ in 0..100 {
-            let got = {
+    /// `slot` for a polled command, after another processor's. `None` for a slot that somebody polls
+    /// already, who has all its bytes.
+    fn turn(&self, slot: PckbcSlot) -> Option<Turn<'_>> {
+        if self.polling(slot) {
+            return None;
+        }
+        loop {
+            {
                 let _q = self.step();
-                self.ports.look(slot, checkaux)
+                // The other processor may be one that is stopped.
+                if !self.commanded(slot) || past_caring() {
+                    self.slot(slot).commanded.store(true, Ordering::Relaxed);
+                    return Some(Turn { t: self, slot });
+                }
+            }
+            delay(100);
+        }
+    }
+
+    /// What was on its way when `slot`'s [`Turn`] began: the bytes that are there go where the
+    /// interrupt would send them, and the queued commands are answered. Those that are not within
+    /// their second are thrown away.
+    fn settle(&self, slot: PckbcSlot) {
+        let (mut quiet, mut bytes) = (0, 0);
+        while !past_caring() && quiet < SETTLE_MS && bytes < BURST {
+            let said = {
+                let Some(mut q) = self.step() else {
+                    return;
+                };
+                let stat = self.ports.status();
+                let from = self.sender(stat);
+                if stat & KBS_DIB != 0 && (from == slot || !self.polled(from)) {
+                    let data = self.ports.take();
+                    Some((!self.sort(&mut q, from, data)).then_some((from, data)))
+                } else if q.0[slot as usize].len == 0 {
+                    return;
+                } else {
+                    None
+                }
             };
-            if got.is_some() {
-                return got;
+            if let Some(input) = said {
+                bytes += 1;
+                self.hand(input);
+            } else {
+                quiet += 1;
+                delay(1000);
+            }
+        }
+        let late = self.step().is_some_and(|mut q| {
+            let q = &mut q.0[slot as usize];
+            let late = q.has_async();
+            q.clean();
+            late
+        });
+        if late {
+            printf(format_args!("pckbc: command timeout\n"));
+        }
+    }
+
+    /// Whose the byte is that the status `stat` tells of.
+    fn sender(&self, stat: u8) -> PckbcSlot {
+        if self.haveaux() && stat & KBS_AUXDATA != 0 {
+            PckbcSlot::Aux
+        } else {
+            PckbcSlot::Kbd
+        }
+    }
+
+    /// Whether `slot`'s bytes are those of somebody who polls for them.
+    fn polled(&self, slot: PckbcSlot) -> bool {
+        self.commanded(slot) || self.active(slot) && self.polling(slot)
+    }
+
+    /// The byte `data` of `slot`'s, as the interrupt takes it: dropped when there is no device, or the
+    /// answer to the command on its way. Whether it was one of those: any other is for the driver, by
+    /// [`Self::hand`], once the queues are let go.
+    fn sort(&self, q: &mut Queues, slot: PckbcSlot, data: u8) -> bool {
+        // XXX do something for live insertion?
+        !self.active(slot) || self.cmdresponse(q, slot, data, true)
+    }
+
+    /// A byte for its slot's driver, if it has one.
+    fn hand(&self, input: Option<(PckbcSlot, u8)>) {
+        if let Some((slot, data)) = input
+            && let Some(h) = self.slot(slot).handler.get()
+        {
+            let _s = splraise(IPL_TTY);
+            h.input(data);
+        }
+    }
+
+    /// `pckbc_poll_data1`: `slot`'s next byte, polled for about 100 milliseconds.
+    fn poll_data1(&self, slot: PckbcSlot, checkaux: bool) -> Option<u8> {
+        self.poll_ms(slot, checkaux, 100)
+    }
+
+    /// `slot`'s next byte, polled for about `ms` milliseconds. One of the other slot's goes where the
+    /// interrupt would send it.
+    fn poll_ms(&self, slot: PckbcSlot, checkaux: bool, ms: u32) -> Option<u8> {
+        for _ in 0..ms {
+            match self.look(slot, checkaux) {
+                Ok(c) => return Some(c),
+                Err(other) => self.hand(other),
             }
             delay(1000);
         }
         None
+    }
+
+    /// One look of [`Self::poll_ms`]: `slot`'s byte, or else what the other slot's driver is to be
+    /// told. The other slot's byte stays there for somebody who polls for it. It is lost when the
+    /// status does not tell them apart (`checkaux`), or where its driver cannot be told: before the
+    /// attachment, in ddb, and when it is the console that polls.
+    fn look(&self, slot: PckbcSlot, checkaux: bool) -> Result<u8, Option<(PckbcSlot, u8)>> {
+        let q = self.step();
+        let stat = self.ports.status();
+        if stat & KBS_DIB == 0 {
+            return Err(None);
+        }
+        let from = self.sender(stat);
+        let told = checkaux && self.haveaux() && from != slot && self.poll.is_set();
+        let told = told && !self.polling(slot) && !self.polling(from) && !past_caring();
+        if told && self.commanded(from) {
+            return Err(None);
+        }
+        if !told {
+            return self.ports.look(slot, checkaux).ok_or(None);
+        }
+        let data = self.ports.take();
+        let input = q.is_some_and(|mut q| !self.sort(&mut q, from, data));
+        Err(input.then_some((from, data)))
     }
 
     /// `pckbc_get8042cmd`: get the current command byte.
@@ -777,6 +945,10 @@ impl Pckbc {
             return true;
         }
         self.cmdbyte.fetch_or(KC8_TRANS, Ordering::Relaxed);
+        let turn = self.turn(PckbcSlot::Kbd);
+        if turn.is_some() {
+            self.settle(PckbcSlot::Kbd);
+        }
         // read back to be sure
         self.put8042cmd()
             && self.get8042cmd()
@@ -837,8 +1009,9 @@ impl Pckbc {
         }
     }
 
-    /// `pckbc_poll_cmd1`: pass command to device, poll for ACK and data.
-    fn poll_cmd1(&self, slot: PckbcSlot, cmd: &mut DevCmd, slow: bool) {
+    /// `pckbc_poll_cmd1`: pass command to device, poll for ACK and data. What is no answer is
+    /// `slot`'s driver's if the command has the slot (`turn`), and lost if not.
+    fn poll_cmd1(&self, slot: PckbcSlot, cmd: &mut DevCmd, slow: bool, turn: bool) {
         // One second, or ten.
         let wait = |tries: u32| (0..tries).find_map(|_| self.poll_data1(slot, self.haveaux()));
         let mut lost = 0;
@@ -853,21 +1026,40 @@ impl Pckbc {
                 cmd.status = Err(Errno::EIO);
                 return;
             }
-            match wait(10) {
-                Some(KBC_DEVCMD_ACK) => cmd.cmdidx += 1,
+            let mut got = wait(10);
+            // A key that was on its way comes before the answer, which is still to come: the byte is
+            // sent again only if it does not.
+            let (mut other, mut bat) = (false, false);
+            while let Some(c) = got
+                && !matches!(c, KBC_DEVCMD_ACK | KBC_DEVCMD_RESEND)
+            {
+                if lost >= LOST_MAX {
+                    cmd.status = Err(Errno::EIO);
+                    return;
+                }
+                lost += 1;
+                other = true;
                 // Some legacy free PCs keep returning Basic Assurance Test (BAT) instead of
                 // something usable, so fail gracefully.
-                Some(KBC_DEVCMD_RESEND | KBC_DEVCMD_BAT_DONE | KBC_DEVCMD_BAT_FAIL) => {
+                bat |= matches!(c, KBC_DEVCMD_BAT_DONE | KBC_DEVCMD_BAT_FAIL);
+                if turn && self.active(slot) && !past_caring() {
+                    self.hand(Some((slot, c)));
+                }
+                got = self.poll_ms(slot, self.haveaux(), ANSWER_MS);
+            }
+            match got {
+                Some(KBC_DEVCMD_ACK) => cmd.cmdidx += 1,
+                None if !other => {
+                    cmd.status = Err(Errno::EIO);
+                    return;
+                }
+                None if !bat => {}
+                _ => {
                     if cmd.retries >= 5 {
                         cmd.status = Err(Errno::ENXIO);
                         return;
                     }
                     cmd.retries += 1;
-                }
-                Some(_) if lost < LOST_MAX => lost += 1,
-                _ => {
-                    cmd.status = Err(Errno::EIO);
-                    return;
                 }
             }
         }
@@ -893,18 +1085,25 @@ impl Pckbc {
         slow: bool,
     ) -> Result<(), Errno> {
         let mut nc = DevCmd::new(cmd, resp.len(), Owner::Sync)?;
-        self.poll_cmd1(slot, &mut nc, slow);
+        {
+            let turn = self.turn(slot);
+            if turn.is_some() {
+                self.settle(slot);
+            }
+            self.poll_cmd1(slot, &mut nc, slow, turn.is_some());
+        }
         nc.status?;
         nc.answer(resp);
         Ok(())
     }
 
     /// The hard half of `pckbc_cleanup`: every command thrown away, and what the devices still had to
-    /// say. Clean queues and data port. XXX could be less invasive.
+    /// say, but to a polled command. Clean queues and data port. XXX could be less invasive.
     fn clean(&self, q: &mut Queues) {
         q.0.iter_mut().for_each(SlotQueue::clean);
         for _ in 0..BURST {
-            if self.ports.status() & KBS_DIB == 0 {
+            let stat = self.ports.status();
+            if stat & KBS_DIB == 0 || self.commanded(self.sender(stat)) {
                 break;
             }
             let _ = self.ports.take();
@@ -942,6 +1141,7 @@ impl Pckbc {
     /// `pckbc_reset`: reset the keyboard controller in a violent fashion; normally done after
     /// suspend/resume when we do not trust the machine.
     pub fn reset(&self) {
+        let turn = self.turn(PckbcSlot::Kbd);
         let _ = self.poll_data1(PckbcSlot::Kbd, false);
         // KBC selftest
         let sent = {
@@ -953,6 +1153,7 @@ impl Pckbc {
         }
         let _ = self.poll_data1(PckbcSlot::Kbd, false);
         let _ = self.put8042cmd();
+        drop(turn);
         let _ = self.service();
     }
 
@@ -1021,7 +1222,7 @@ impl Pckbc {
         }
 
         if self.polling(slot) {
-            self.poll_cmd1(slot, &mut nc, false);
+            self.poll_cmd1(slot, &mut nc, false, false);
             if nc.status.is_err() {
                 printf(format_args!("pckbc_start: command error\n"));
             }
@@ -1031,7 +1232,8 @@ impl Pckbc {
 
         let mut q = self.queues.lock();
         let s = slot as usize;
-        let idle = q.0[s].len == 0;
+        // A polled command sends it when it is over.
+        let idle = q.0[s].len == 0 && !self.commanded(slot);
         let i = q.0[s].push(nc)?;
         if idle {
             self.start(&mut q, slot);
@@ -1096,7 +1298,7 @@ impl Pckbc {
 
         let mut served = false;
         for _ in 0..BURST {
-            let (slot, data) = {
+            let input = {
                 let mut q = self.queues.lock();
                 let stat = self.ports.status();
                 if stat & KBS_DIB == 0 {
@@ -1104,25 +1306,14 @@ impl Pckbc {
                 }
                 served = true;
 
-                let slot = if self.haveaux() && stat & KBS_AUXDATA != 0 {
-                    PckbcSlot::Aux
-                } else {
-                    PckbcSlot::Kbd
-                };
-                let active = self.active(slot);
-                if active && self.polling(slot) {
-                    break; // poll_data() will get it
+                let slot = self.sender(stat);
+                if self.polled(slot) {
+                    break; // who polls will get it
                 }
                 let data = self.ports.take();
-                // XXX do something for live insertion?
-                if !active || self.cmdresponse(&mut q, slot, data, true) {
-                    continue;
-                }
-                (slot, data)
+                (!self.sort(&mut q, slot, data)).then_some((slot, data))
             };
-            if let Some(h) = self.slot(slot).handler.get() {
-                h.input(data);
-            }
+            self.hand(input);
         }
         served
     }
@@ -1349,7 +1540,7 @@ pub(crate) fn pckbc_test_reset() {
 /// told at its two ports, and two devices that answer as the test says.
 #[cfg(test)]
 pub(crate) mod testkbc {
-    use core::cell::{RefCell, RefMut};
+    use core::cell::{Cell, RefCell, RefMut};
     use core::sync::atomic::AtomicU16;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -1632,6 +1823,33 @@ pub(crate) mod testkbc {
         }
     }
 
+    std::thread_local! {
+        /// What happens between the steps of whoever polls.
+        static BETWEEN: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    /// The queues are free: what another processor, or the interrupt, does before the next step.
+    pub(crate) fn between_steps() {
+        // Its own steps have nothing between them.
+        let f = BETWEEN.with(|b| b.borrow_mut().take());
+        if let Some(mut f) = f {
+            f();
+            BETWEEN.with(|b| *b.borrow_mut() = Some(f));
+        }
+    }
+
+    /// `f` between any two steps from now on, told how many there were.
+    pub(crate) fn at_steps(mut f: impl FnMut(usize) + 'static) {
+        let n = Cell::new(0);
+        let f: Box<dyn FnMut()> = Box::new(move || f(n.replace(n.get() + 1)));
+        BETWEEN.with(|b| *b.borrow_mut() = Some(f));
+    }
+
+    /// Nothing happens between them any more.
+    pub(crate) fn no_steps() {
+        BETWEEN.with(|b| *b.borrow_mut() = None);
+    }
+
     /// The interrupt, once.
     pub(crate) fn service(t: &'static Pckbc) -> bool {
         t.service()
@@ -1640,6 +1858,7 @@ pub(crate) mod testkbc {
     impl Drop for Machine {
         fn drop(&mut self) {
             testutil::on_sleep(None);
+            no_steps();
             for t in self.made.borrow().iter() {
                 t.stop();
             }
@@ -1658,7 +1877,7 @@ mod tests {
     use std::vec::Vec;
     use std::{assert_eq, vec};
 
-    use super::testkbc::{ADDR, Machine};
+    use super::testkbc::{ADDR, Machine, at_steps, no_steps};
     use super::*;
     use crate::dev::autoconf::tests::{add_row, row_loc};
     use crate::dev::device::{DV_DULL, Devclass, Driver, FSTATE_STAR, Ident, Typed};
@@ -1969,7 +2188,7 @@ mod tests {
         let _ = m.kbc().heard(Kbd);
         assert_eq!(t.poll_cmd(Kbd, &[0xf4], &mut [], false), Err(Errno::EIO));
         assert_eq!(m.kbc().heard(Kbd).len(), LOST_MAX as usize + 1);
-        // The other slot's bytes are lost, and are no answer.
+        // The other slot's bytes, which has no driver, are lost, and are no answer.
         m.kbc().out.clear();
         m.kbc().say(Aux, &[0xfa, 1, 2]);
         m.kbc().answer = Box::new(|_, _| vec![0xfa]);
@@ -1981,6 +2200,289 @@ mod tests {
         let said = printf_count_here("pckbc_cmd: send error\n");
         assert_eq!(t.poll_cmd(Kbd, &[0xf4], &mut [], false), Err(Errno::EIO));
         assert_eq!(printf_count_here("pckbc_cmd: send error\n"), said + 1);
+    }
+
+    /// The machine, its controller and who drives its slots.
+    fn driven() -> (Machine, &'static Pckbc, [Ear; 2]) {
+        let m = Machine::new();
+        let t = m.pckbc();
+        let ears = [Ear::default(), Ear::default()];
+        for (slot, ear) in [Kbd, Aux].into_iter().zip(&ears) {
+            t.set_inputhandler(slot, Box::new(ear.clone()));
+        }
+        m.kbc().answer = Box::new(|_, v| match v {
+            0xf2 => vec![0xfa, 0xab, 0x83],
+            _ => vec![0xfa],
+        });
+        (m, t, ears)
+    }
+
+    /// The commands of the tests: one with an answer, and one with an argument.
+    fn commands(t: &Pckbc, slot: PckbcSlot) {
+        let mut id = [0; 2];
+        assert_eq!(t.poll_cmd(slot, &[0xf2], &mut id, false), Ok(()));
+        assert_eq!(id, [0xab, 0x83]);
+        assert_eq!(t.poll_cmd(slot, &[0xed, 2], &mut [], false), Ok(()));
+    }
+
+    /// More steps than [`commands`] has.
+    const STEPS: usize = 40;
+
+    #[test]
+    fn a_polled_command_has_its_answer_wherever_the_interrupt_comes() {
+        let (m, t, ears) = driven();
+        for slot in [Kbd, Aux] {
+            for at in 0..STEPS {
+                // Once, and from then on.
+                for once in [true, false] {
+                    at_steps(move |n| {
+                        if n == at || !once && n > at {
+                            let _ = t.service();
+                        }
+                    });
+                    commands(t, slot);
+                    no_steps();
+                    assert_eq!(m.kbc().heard(slot), [0xf2, 0xed, 2], "{slot:?} {at}");
+                    assert!(ears.iter().all(|e| e.heard().is_empty()), "{slot:?} {at}");
+                    assert!(!t.commanded(slot));
+                }
+            }
+        }
+        // It is the interrupt's again.
+        m.kbc().say(Kbd, &[0x1e]);
+        assert!(t.service());
+        assert_eq!(ears[0].heard(), [0x1e]);
+    }
+
+    #[test]
+    fn what_either_device_says_during_a_command_is_its_drivers() {
+        let (m, t, ears) = driven();
+        for slot in [Kbd, Aux] {
+            for at in 0..STEPS {
+                for interrupt in [true, false] {
+                    let kbc = m.shared();
+                    let said = Rc::new(core::cell::Cell::new(false));
+                    let now = said.clone();
+                    at_steps(move |n| {
+                        if n == at {
+                            now.set(true);
+                            kbc.borrow_mut().say(Aux, &[0x08, 1, 2]);
+                            kbc.borrow_mut().say(Kbd, &[0x1e, 0x9e]);
+                        }
+                        if interrupt {
+                            let _ = t.service();
+                        }
+                    });
+                    commands(t, slot);
+                    no_steps();
+                    assert_eq!(m.kbc().heard(slot), [0xf2, 0xed, 2], "{slot:?} {at}");
+                    if !said.get() {
+                        // The commands were over before.
+                        assert!(at > 10);
+                        break;
+                    }
+                    assert!(m.kbc().out.is_empty(), "nothing holds up the line");
+                    assert_eq!(ears[0].heard(), [0x1e, 0x9e], "{slot:?} {at}");
+                    assert_eq!(ears[1].heard(), [0x08, 1, 2], "{slot:?} {at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_before_the_answer_does_not_ask_twice() {
+        let (m, t, ears) = driven();
+        // Key codes, one of them the self test's byte, then the answer.
+        m.kbc().answer = Box::new(|_, _| vec![0x1e, 0xaa, 0xfa]);
+        assert_eq!(t.poll_cmd(Kbd, &[0xed, 2], &mut [], false), Ok(()));
+        assert_eq!(m.kbc().heard(Kbd), [0xed, 2]);
+        assert_eq!(ears[0].heard(), [0x1e, 0xaa, 0x1e, 0xaa]);
+        // With no answer behind it, it is asked again.
+        let mut first = true;
+        m.kbc().answer = Box::new(move |_, _| {
+            vec![if core::mem::take(&mut first) {
+                0x1e
+            } else {
+                0xfa
+            }]
+        });
+        assert_eq!(t.poll_cmd(Kbd, &[0xf4], &mut [], false), Ok(()));
+        assert_eq!(m.kbc().heard(Kbd), [0xf4, 0xf4]);
+    }
+
+    #[test]
+    fn a_polled_command_waits_for_the_queued_ones() {
+        let (m, t, ears) = driven();
+        assert_eq!(t.enqueue_cmd(Kbd, &[0xed, 1], &mut [], false), Ok(()));
+        assert_eq!(t.enqueue_cmd(Aux, &[0xe8, 3], &mut [], false), Ok(()));
+        commands(t, Kbd);
+        assert_eq!(m.kbc().heard(Kbd), [0xed, 1, 0xf2, 0xed, 2]);
+        assert_eq!(m.kbc().heard(Aux), [0xe8, 3]);
+        assert_eq!((queued(t, Kbd), queued(t, Aux)), (0, 0));
+        assert!(!cleanup_pending(t));
+
+        // A sleeper's.
+        testutil::on_sleep(Some(Box::new(move || commands(t, Kbd))));
+        let mut id = [0; 2];
+        assert_eq!(t.enqueue_cmd(Kbd, &[0xf2], &mut id, true), Ok(()));
+        assert_eq!(id, [0xab, 0x83]);
+        testutil::on_sleep(None);
+        assert_eq!(m.kbc().heard(Kbd), [0xf2, 0xf2, 0xed, 2]);
+
+        // One that is never answered has its second, and no more.
+        m.kbc().answer = Box::new(|_, v| if v == 0xf3 { vec![] } else { vec![0xfa] });
+        assert_eq!(t.enqueue_cmd(Kbd, &[0xf3], &mut [], false), Ok(()));
+        let said = printf_count_here("pckbc: command timeout\n");
+        assert_eq!(t.poll_cmd(Kbd, &[0xf4], &mut [], false), Ok(()));
+        assert_eq!(printf_count_here("pckbc: command timeout\n"), said + 1);
+        assert_eq!((queued(t, Kbd), free(t, Kbd)), (0, NCMD));
+        assert!(ears.iter().all(|e| e.heard().is_empty()));
+    }
+
+    #[test]
+    fn a_command_queued_during_a_polled_one_goes_after_it() {
+        let (m, t, ears) = driven();
+        for at in 0..STEPS {
+            at_steps(move |n| {
+                if n == at {
+                    assert_eq!(t.enqueue_cmd(Kbd, &[0xf3, 7], &mut [], false), Ok(()));
+                }
+                let _ = t.service();
+            });
+            assert_eq!(t.poll_cmd(Kbd, &[0xed, 2], &mut [], false), Ok(()));
+            no_steps();
+            if queued(t, Kbd) == 0 && !m.kbc().said.contains(&(Kbd, 0xf3)) {
+                let _ = m.kbc().heard(Kbd);
+                continue;
+            }
+            m.interrupt(t);
+            let heard = m.kbc().heard(Kbd);
+            assert!(
+                heard == [0xed, 2, 0xf3, 7] || heard == [0xf3, 7, 0xed, 2],
+                "{at}: {heard:x?}"
+            );
+            assert_eq!((queued(t, Kbd), free(t, Kbd)), (0, NCMD));
+        }
+        assert!(ears.iter().all(|e| e.heard().is_empty()));
+    }
+
+    #[test]
+    fn a_timeout_leaves_a_polled_command_its_answer() {
+        let (m, t, _ears) = driven();
+        for at in 0..STEPS {
+            at_steps(move |n| {
+                if n == at {
+                    // The mouse's, which is silent.
+                    t.queues.lock().0[Aux as usize]
+                        .push(DevCmd::new(&[0xf4], 0, Owner::Async).unwrap())
+                        .unwrap();
+                    t.cleanup();
+                }
+            });
+            commands(t, Kbd);
+            no_steps();
+            let _ = m.kbc().heard(Kbd);
+        }
+    }
+
+    #[test]
+    fn a_slot_that_is_polled_stays_polled() {
+        let (m, t, ears) = driven();
+        t.set_poll(Kbd, true);
+        commands(t, Kbd);
+        commands(t, Aux);
+        assert!(t.polling(Kbd) && !t.commanded(Kbd) && !t.commanded(Aux));
+        m.kbc().say(Kbd, &[0x1e]);
+        assert!(t.service());
+        assert_eq!(t.poll_data(Kbd), Some(0x1e), "the interrupt left it");
+        // And one that the console begins to poll meanwhile.
+        t.set_poll(Kbd, false);
+        at_steps(move |n| {
+            if n == 3 {
+                t.set_poll(Kbd, true);
+            }
+        });
+        commands(t, Kbd);
+        no_steps();
+        assert!(t.polling(Kbd) && !t.commanded(Kbd));
+        assert_eq!(ears[0].heard(), []);
+    }
+
+    #[test]
+    fn polled_commands_take_turns() {
+        let (m, t, ears) = driven();
+        // Another processor's for the keyboard, over after ten steps.
+        let mut other = vec![t.turn(Kbd)];
+        let kbc = m.shared();
+        at_steps(move |n| {
+            if n < 10 {
+                assert!(kbc.borrow().said.is_empty(), "not before it");
+            } else {
+                other.clear();
+            }
+        });
+        commands(t, Kbd);
+        no_steps();
+        assert_eq!(m.kbc().heard(Kbd), [0xf2, 0xed, 2]);
+
+        // One for the mouse does not wait, and leaves the keyboard's answer where it is.
+        let other = t.turn(Kbd);
+        m.kbc().say(Kbd, &[0xfa]);
+        let kbc = m.shared();
+        at_steps(move |n| {
+            if n == 20 {
+                assert_eq!(kbc.borrow().out.front(), Some(&(false, 0xfa)));
+                assert_eq!(t.look(Kbd, true), Ok(0xfa));
+            }
+        });
+        commands(t, Aux);
+        no_steps();
+        drop(other);
+        assert!(ears.iter().all(|e| e.heard().is_empty()));
+    }
+
+    /// A driver that has a command of its own for each byte.
+    struct Asks(&'static Pckbc, Ear);
+    impl PckbcInput for Asks {
+        fn input(&self, data: u8) {
+            commands(self.0, Kbd);
+            self.1.input(data);
+        }
+    }
+
+    #[test]
+    fn a_byte_in_the_interrupt_s_hand_is_no_answer() {
+        let m = Machine::new();
+        let t = m.pckbc();
+        m.kbc().answer = Box::new(|_, v| match v {
+            0xf2 => vec![0xfa, 0xab, 0x83],
+            _ => vec![0xfa],
+        });
+        let ear = Ear::default();
+        t.set_inputhandler(Kbd, Box::new(Asks(t, ear.clone())));
+        m.kbc().say(Kbd, &[0x1e]);
+        assert!(t.service());
+        assert_eq!(ear.heard(), [0x1e]);
+        assert_eq!(m.kbc().heard(Kbd), [0xf2, 0xed, 2]);
+    }
+
+    #[test]
+    fn the_controller_s_own_answers_are_not_keys() {
+        let (m, t, ears) = driven();
+        for at in 0..STEPS {
+            at_steps(move |n| {
+                if n >= at {
+                    let _ = t.service();
+                }
+            });
+            t.cmdbyte.store(KC8_CPU, Ordering::Relaxed);
+            assert!(t.xt_translation(), "{at}");
+            m.kbc().cmdbyte = 0;
+            t.reset();
+            no_steps();
+            assert_eq!(m.kbc().cmdbyte, KC8_CPU | KC8_TRANS);
+            assert!(ears.iter().all(|e| e.heard().is_empty()), "{at}");
+        }
     }
 
     #[test]

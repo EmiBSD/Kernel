@@ -95,9 +95,9 @@
 //!
 //! The keyboard has no bell: a beeper (pcppi(4)) offers its own with [`pckbd_hookup_bell`].
 //!
-//! [`pckbd_enable`] asks for the keyboard's answer by polling with its interrupt on, so on the
-//! processor that takes the interrupt [`pckbcintr`](crate::dev::ic::pckbc::pckbcintr) may have the
-//! answer first, and the open of the keyboard is then `EIO` ("pckbd_enable: command error").
+//! [`pckbd_enable`] asks for the keyboard's answers by polling with its interrupt on. They are the
+//! command's, whatever processor the interrupt is on: an open fails only when the keyboard does not
+//! answer, or refuses ("pckbd_enable: command error").
 //!
 //! ## Deviations
 //! - sparc64's scan code set 3 is not carried, and the parts that are a PC's alone (the second chance
@@ -105,6 +105,8 @@
 //! - `PCKBD_LAYOUT` is no option here: the layout is `KB_US | KB_DEFAULT`.
 //! - An extended key of set 2 that nobody translates is looked up by its code (OPENBSD_BUGS 1833).
 //! - A key that arrives before wskbd is attached is dropped.
+//! - The interrupt leaves the answers of [`pckbd_enable`] and of the search for a scan code set to
+//!   them (OPENBSD_BUGS 1843).
 //!
 //! ## Redesign
 //! - `struct pckbd_internal` is an [`Internal`]: whose keyboard it is, and what the next byte means
@@ -1178,7 +1180,7 @@ mod tests {
     use crate::dev::autoconf::tests::{add_row, row_loc};
     use crate::dev::device::{FSTATE_STAR, Typed};
     use crate::dev::ic::i8042reg::{KC8_CPU, KC8_TRANS};
-    use crate::dev::ic::pckbc::testkbc::{ADDR, Machine};
+    use crate::dev::ic::pckbc::testkbc::{ADDR, Machine, at_steps, no_steps};
     use crate::dev::ic::pckbc::{pckbc_cnattach, pckbc_release_console};
     use crate::dev::wscons::wskbd::{WskbdDriver, wskbd_do_open, wskbd_softc};
     use crate::dev::wscons::wsmouse::tests::read_all;
@@ -1465,6 +1467,43 @@ mod tests {
         assert_eq!(m.kbc().heard(Kbd), [KBC_DISABLE]);
         assert!(!k.enabled.load(Ordering::Relaxed));
         evar.wsevent_fini();
+    }
+
+    #[test]
+    fn a_keyboard_is_turned_on_wherever_the_interrupt_comes() {
+        let m = machine();
+        // It does not translate, so the keyboard is asked for a set and which one it has.
+        m.kbc().translates = false;
+        let (_dev, t) = m.attach();
+        let k = pckbd0().expect("pckbd0");
+        let _ = m.kbc().heard(Kbd);
+        for at in 0..60 {
+            k.enabled.store(false, Ordering::Relaxed);
+            k.id.keys(|k| *k = Keys::default());
+            at_steps(move |n| {
+                if n >= at {
+                    let _ = crate::dev::ic::pckbc::testkbc::service(t);
+                }
+            });
+            assert_eq!(pckbd_enable(&k, true), Ok(()), "{at}");
+            no_steps();
+            assert_eq!(table(&k), (false, 2), "{at}");
+            assert_eq!(m.kbc().heard(Kbd), [KBC_ENABLE, KBC_SETTABLE, 2], "{at}");
+        }
+        // One that does, asked for set 3.
+        m.kbc().translates = true;
+        for at in 0..60 {
+            k.enabled.store(false, Ordering::Relaxed);
+            k.id.keys(|k| k.table = 2);
+            at_steps(move |n| {
+                if n >= at {
+                    let _ = crate::dev::ic::pckbc::testkbc::service(t);
+                }
+            });
+            assert_eq!(pckbd_enable(&k, true), Ok(()), "{at}");
+            no_steps();
+            assert_eq!(table(&k), (true, 3), "{at}");
+        }
     }
 
     #[test]
