@@ -4390,7 +4390,7 @@ smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
     @test {{ramdisks}} || \
         { echo "smoke-fb: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --selftest fb {{replace(fb_check, "--expect-ramdisk", "--expect-root")}} \
-        --expect 'efifb0 at mainbus0: 1280x800, 32bpp' \
+        --expect 'efifb0 at mainbus0: 2048x2048, 32bpp' \
         --expect 'wsdisplay0 at efifb0 mux 1' --expect "selftest: fb drew 'EmiBSD M13' on efifb0"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --selftest fb {{replace(fb_check, "--expect-ramdisk", "--expect-root")}} \
         --expect 'simplefb0 at mainbus0: 800x600, 32bpp' \
@@ -4406,15 +4406,17 @@ smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # loads `/root/font8x16.fnt` (spleen 8x16's glyphs as a raw 256-glyph file, made by
 # `userland/ramdisk.rs`) through /dev/ttyCcfg (WSDISPLAYIO_LDFONT: wsdisplay's bounds, then
 # rasops_load_font's metrics check) and lists the fonts (`-l`, WSDISPLAYIO_LSFONT): the four
-# built-in Spleen fonts and the loaded one, index 4, 256 characters. Part of `smoke`.
+# built-in Spleen fonts and the loaded one, index 4, 256 characters. wsfontload takes a raw file's
+# glyph size from the screen's font, so amd64's screen is set to arm64's size (`--gop`), where that is
+# 8x16. Part of `smoke`.
 wscons_line := 'x=wrote; echo hello wscons > /dev/ttyC0 && echo wscons-$x\n'
 wscons_font := 'wsfontload -N test8x16 /root/font8x16.fnt; echo ldfont-rc-$?; wsfontload -l; echo font-done-$((6*7))\n'
 smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-wscons: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --selftest wscons \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --selftest wscons --gop 800x600 \
         --screenshot-after 'wscons-wrote' --screen-text '0:0:hello wscons' --expect-root --until-seen \
-        --expect 'efifb0 at mainbus0: 1280x800, 32bpp' --expect 'wsdisplay0 at efifb0 mux 1' \
+        --expect 'efifb0 at mainbus0: 800x600, 32bpp' --expect 'wsdisplay0 at efifb0 mux 1' \
         --expect 'wsdisplay0: screen 0-5 added (std, vt100 emulation)' --expect 'selftest: wscons grid' \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
         --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote' \
@@ -4457,17 +4459,23 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # The serial port may say nothing of ddb or of a login (`--reject`): those texts come from the
 # screen, and the keys go to the PS/2 keyboard. `boot -d` stops in ddb at the end of init_x86_64,
 # before any device attaches: what it prints goes through the early mapping, and `c` is read by
-# polling. Single user (`-s`), while the securelevel is 0, `ddb.console` is set; after `exit`, root
-# logs in on ttyC0, by then a screen of efifb0's own mapping, and `ddb.trigger` prints ddb's prompt
-# in the middle of a program's system call; after `c` the shell answers. The screen is 1280 pixels
-# wide, so the font is 12x24. The second boot sets the firmware's mode of 800x600 (`--gop`), where
-# it is 8x16.
+# polling. The keyboard is attached after that, and the release of that Return is lost with it: another
+# key has to be pressed (Shift) before pckbd(4) takes Return again, or it counts as a repeat of the
+# first, as in OpenBSD. In single user (`-s`) dmesg(8) shows again what the boot scrolled past between two
+# pictures, and `ddb.console` is set while the securelevel is 0. After `exit`, root logs in on ttyC0,
+# by then a screen of efifb0's own mapping, and `ddb.trigger` prints ddb's prompt in the middle of a
+# program's system call; after `c` the shell answers. boot(8) takes the largest mode that the firmware
+# has, 2048x2048, which smoke-fb boots with; here it is told one (`--gop`), so that each width's font is
+# read: 12x24 at 1280x800, and 8x16 at 800x600 in the second boot. What is expected of the serial port
+# is the loader's last line, which the firmware puts there too.
 fbcons_sysctl := "s y s c t l spc d d b dot"
+fbcons_dmesg := "d m e s g shift-backslash e g r e p spc apostrophe b d 0 shift-backslash f b 0 shift-backslash y 0 apostrophe semicolon"
 fbcons_amd64 := "--sendkey-after 'ddb{0}>' --sendkeys 'c ret' " + \
-    "--sendkey-after 'RETURN for sh:' --sendkeys 'ret " + fbcons_sysctl + " c o n s o l e equal 1 ret' " + \
+    "--sendkey-after 'RETURN for sh:' --sendkeys 'shift ret' " + \
+    "--sendkey-after '#' --sendkeys '" + fbcons_dmesg + " " + fbcons_sysctl + " c o n s o l e equal 1 ret' " + \
     "--sendkey-after 'ddb.console: 0 -> 1' --sendkeys 'e x i t ret' " + \
     "--sendkey-after 'login:' --sendkeys 'r o o t ret' --sendkey-after 'Password:' --sendkeys 'e m i b s d ret' " + \
-    "--sendkey-after 'Welcome to EmiBSD 8.0' --sendkeys '" + fbcons_sysctl + " t r i g g e r equal 1 ret' " + \
+    "--sendkey-after 'Welcome to EmiBSD 8.0' --sendkeys 'ret ret " + fbcons_sysctl + " t r i g g e r equal 1 ret' " + \
     "--sendkey-after 'ddb{' --sendkeys 'c ret' --sendkey-after 'ddb.trigger: 0 -> 1' --sendkeys '" + fbcons_keys + "'"
 fbcons_silent := "--reject 'bsd: booted' --reject 'ddb{' --reject 'login:' --reject 'Password:'"
 fbcons_keys := "ret e c h o spc f b k b d shift-4 shift-9 shift-9 4 0 shift-equal 2 shift-0 shift-0 ret"
@@ -4476,8 +4484,8 @@ smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --boot-flags -ds --until-seen \
-        {{fbcons_silent}} {{fbcons_amd64}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --gop 1280x800 --boot-flags -ds --until-seen \
+        --expect 'entry point at 0x1000000' {{fbcons_silent}} {{fbcons_amd64}} \
         --screen-expect 'Stopped at' --screen-expect 'ddb{0}>' \
         --screen-expect 'efifb0 at mainbus0: 1280x800, 32bpp' \
         --screen-expect 'wskbd0 at pckbd0: console keyboard' \
@@ -4486,7 +4494,7 @@ smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --screen-expect 'root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b' \
         --screen-expect '(ttyC0)' --screen-expect 'ddb.trigger: 0 -> 1' --screen-expect 'fbkbd42'
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --selftest wscons --gop 800x600 --until-seen \
-        {{fbcons_silent}} \
+        --expect 'entry point at 0x1000000' {{fbcons_silent}} \
         --screen-expect 'efifb0 at mainbus0: 800x600, 32bpp' \
         --screen-expect 'wsdisplay0 at efifb0 mux 1: console (std, vt100 emulation), using wskbd0' \
         --screen-expect 'cw=8 ch=16 cols=100 rows=37 on efifb0' --screen-expect '(ttyC0)' --screen-expect 'login:'
@@ -4508,20 +4516,18 @@ smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --screen-expect 'fbkbd42'
 
 # N10.6.2: a PC without a display (`--no-vga`): the firmware has no screen, so efifb(4) has nothing to
-# attach to. With `set tty com0` the serial port is the console as ever. Without it the kernel has no
-# console at all, as OpenBSD's: com(4) is one only when boot(8) names a port. It comes up all the
-# same, which the getty of tty00 shows, and what it said is in dmesg(8), each line marked here so that
-# it can be from nowhere else. Part of `smoke`.
-noscreen_dmesg := "--send-after '# ' --send 'dmesg | sed s/^/msg:/; echo noscreen-$((40+2))\\n' " + \
-    "--expect 'msg:mainbus0 at root' --expect 'msg:root on sd1a' --expect 'noscreen-42' " + \
-    "--reject 'msg:efifb0 at' --reject 'msg:wsdisplay0 at' --reject 'panic:'"
+# attach to, and the serial port is the console, as `set tty com0` says. What the kernel said is read
+# back from dmesg(8) too, each line marked here. Without that line of boot.conf such a machine has no
+# console: it comes up, and init(8) then waits for a /dev/console that it cannot open (ENXIO), as
+# OpenBSD's, so there is no login for a recipe to see. Part of `smoke`.
+noscreen_dmesg := 'dmesg | sed s/^/msg:/; echo noscreen-$((40+2))\n'
 smoke-noscreen: (build-amd64 "--features qemu") efiboot-images-amd64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
         { echo "smoke-noscreen: no staged root; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --no-vga --until-seen \
-        {{disk_login}} {{noscreen_dmesg}} --expect 'bsd: booted'
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --no-vga --until-seen \
-        {{disk_login}} {{noscreen_dmesg}}
+        {{disk_login}} --send-after '# ' --send '{{noscreen_dmesg}}' \
+        --expect 'bsd: booted' --expect 'msg:mainbus0 at root' --expect 'msg:root on sd1a' --expect 'noscreen-42' \
+        --reject 'efifb0 at' --reject 'wsdisplay0 at' --reject 'panic:'
 
 # M13: vga(4) (vga0 at isa?, vga* at pci?, wsdisplay0 at vga? console 1), amd64 only: arm64
 # GENERIC has no vga. QEMU's q35 brings its std VGA (PCI 1234:1111) by default, and OVMF has set
@@ -4538,7 +4544,7 @@ smoke-vga: (build-amd64 "--features qemu")
         --reject 'vga0 at' --reject 'vga1 at' --reject 'wsdisplay at vga' --reject 'unported: vga_post_init' \
         --expect 'vendor 0x1234 product 0x1111 (class display subclass VGA, rev 0x02) at pci0 dev 1 function 0 not configured' \
         --expect 'isa0 at mainbus0' --expect 'com0 at acpi0 COM1 addr 0x3f8/0x8 irq 4: ns16550a, 16 byte fifo' \
-        --expect 'efifb0 at mainbus0: 1280x800, 32bpp' --expect 'wsdisplay0 at efifb0 mux 1' \
+        --expect 'efifb0 at mainbus0: 2048x2048, 32bpp' --expect 'wsdisplay0 at efifb0 mux 1' \
         --expect 'wsdisplay0: screen 0-5 added (std, vt100 emulation)' --expect 'login:'
 
 # M13: the keyboard half of wscons, both archs. Booted with the frame buffer (`--fb`) and
