@@ -154,10 +154,10 @@
 //!   not compiled, as in the C.
 //! - `KS_Cmd_Sleep` (`SUSPEND`) reports the visible stub `unported!("request_sleep")`:
 //!   `subr_suspend.c` is not ported. The key is still consumed (inherited from LZ).
-//! - `KS_Cmd_KbdReset` has no case: the C compiles it only `#if defined(__i386__) ||
-//!   defined(__amd64__)` (`wskbd.c:1634-1650`), so on arm64 the keysym falls to the end of
-//!   `internal_command` and is not consumed, as the C preprocessed for arm64; N10 adds it
-//!   behind the machine's capability. LZ consumed it (closed here).
+//! - `KS_Cmd_KbdReset` is a command of the machines whose `machdep` has [`KBD_RESET`]: amd64 (the
+//!   C's `#if defined(__i386__) || defined(__amd64__)`, `wskbd.c:1634-1650`). On arm64 the
+//!   keysym falls to the end of `internal_command` and is not consumed, as the C preprocessed for
+//!   it. LZ consumed it there (closed here).
 //! - `change_displayparam` gives up on any error of the parameter's read, where the C goes
 //!   on after any error but `EINVAL` with `dp` uninitialised but for `param`
 //!   (`wskbd.c:1497-1500`: a display whose driver answers -1 then had its stack's garbage
@@ -315,19 +315,21 @@ use sysdefs::dev::wscons::ksym::{
     KS_Cmd_BacklightOff, KS_Cmd_BacklightOn, KS_Cmd_BacklightToggle, KS_Cmd_BrightnessDown,
     KS_Cmd_BrightnessRotate, KS_Cmd_BrightnessUp, KS_Cmd_ContrastDown, KS_Cmd_ContrastRotate,
     KS_Cmd_ContrastUp, KS_Cmd_Debugger, KS_Cmd_KbdBacklightDown, KS_Cmd_KbdBacklightToggle,
-    KS_Cmd_KbdBacklightUp, KS_Cmd_ResetClose, KS_Cmd_ResetEmul, KS_Cmd_Screen0, KS_Cmd_Screen11,
-    KS_Cmd_ScrollBack, KS_Cmd_ScrollFwd, KS_Cmd_Sleep, KS_Cmd1, KS_Cmd2, KS_Control_L,
-    KS_Control_R, KS_Delete, KS_Escape, KS_GROUP_Ascii, KS_GROUP_Dead, KS_GROUP_Function,
-    KS_GROUP_Keypad, KS_GROUP_Mod, KS_Hold_Screen, KS_Mode_Lock, KS_Mode_switch, KS_Multi_key,
-    KS_Num_Lock, KS_Print_Screen, KS_Shift_L, KS_Shift_Lock, KS_Shift_R, KS_at, KS_space,
-    KS_voidSymbol, KS_z, KbdT, KeysymT, WsconsKeydesc, WsconsKeymap, kb_encoding, kb_variant,
-    ks_group, ks_value,
+    KS_Cmd_KbdBacklightUp, KS_Cmd_KbdReset, KS_Cmd_ResetClose, KS_Cmd_ResetEmul, KS_Cmd_Screen0,
+    KS_Cmd_Screen11, KS_Cmd_ScrollBack, KS_Cmd_ScrollFwd, KS_Cmd_Sleep, KS_Cmd1, KS_Cmd2,
+    KS_Control_L, KS_Control_R, KS_Delete, KS_Escape, KS_GROUP_Ascii, KS_GROUP_Dead,
+    KS_GROUP_Function, KS_GROUP_Keypad, KS_GROUP_Mod, KS_Hold_Screen, KS_Mode_Lock, KS_Mode_switch,
+    KS_Multi_key, KS_Num_Lock, KS_Print_Screen, KS_Shift_L, KS_Shift_Lock, KS_Shift_R, KS_at,
+    KS_space, KS_voidSymbol, KS_z, KbdT, KeysymT, WsconsKeydesc, WsconsKeymap, kb_encoding,
+    kb_variant, ks_group, ks_value,
 };
 use sysdefs::file::fcntl::{FREAD, FWRITE};
 use sysdefs::file::filio::{FIOASYNC, FIOGETOWN, FIOSETOWN};
+use sysdefs::sig::signal::SIGUSR1;
 use sysdefs::time::_time::Timespec;
 
 use crate::assert::{kassert, kpanic};
+use crate::base::machine::machdep::KBD_RESET;
 use crate::base::panic::DB_CONSOLE;
 use crate::base::prf::{printf, unported};
 use crate::base::task::{SYSTQ, Task, task_add, taskq_del_barrier};
@@ -359,6 +361,7 @@ use crate::fs::subr::vdevgone;
 use crate::fs::vnode::VCHR;
 use crate::proc::{ProcGlue, Thread, suser};
 use crate::sched::{sleep_finish, sleep_setup, wakeup_all};
+use crate::sig::prsignal;
 use crate::sig::sigio::{sigio_getown, sigio_setown};
 use crate::time::clock::sec_to_nsec;
 use crate::time::tc::nanotime;
@@ -2107,6 +2110,10 @@ fn internal_command<G: ProcGlue>(
             wsdisplay_reset(ds, WsdisplayResetops::WSDISPLAY_RESETCLOSE);
             true
         }
+        KS_Cmd_KbdReset => KBD_RESET.is_some_and(|kbd_reset| {
+            reset_command(sc, kbd_reset, type_);
+            true
+        }),
         KS_Cmd_BacklightOn | KS_Cmd_BacklightOff | KS_Cmd_BacklightToggle => {
             change_displayparam::<G>(
                 d,
@@ -2334,6 +2341,25 @@ pub fn wskbd_translate<G: ProcGlue>(
 
     id.set_symbol(0, res);
     1
+}
+
+/// The reset key, where `machdep.kbdreset`, `kbd_reset`, says what it does: 1 asks init to halt the
+/// machine (`SIGUSR1`), once; 2 enters the debugger, which discards the key as its own does; any other
+/// is nothing.
+fn reset_command<G: ProcGlue>(sc: &WskbdSoftc<G>, kbd_reset: &AtomicI32, type_: &mut u32) {
+    match kbd_reset.load(Ordering::Relaxed) {
+        2 => {
+            wskbd_debugger(sc);
+            *type_ = WSCONS_EVENT_KEY_UP;
+        }
+        1 => {
+            kbd_reset.store(0, Ordering::Relaxed);
+            if let Some(init) = G::tables().initprocess.get() {
+                prsignal::<G>(init, SIGUSR1);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `wskbd_debugger`: the console keyboard's debugger key: its driver's routine, or
@@ -2580,9 +2606,8 @@ pub(crate) mod tests {
     use crate::file::event::tests::Kg;
     use crate::testutil::{self, USER_BASE};
     use sysdefs::dev::wscons::ksym::{
-        KB_APPLE, KB_DE, KB_HU, KB_NODEAD, KB_PT, KB_US, KS_1, KS_A, KS_B, KS_Cmd_KbdReset,
-        KS_Cmd_Screen1, KS_KP_1, KS_KP_End, KS_Return, KS_a, KS_b, KS_eacute, KS_exclam, KS_f1,
-        KS_f2,
+        KB_APPLE, KB_DE, KB_HU, KB_NODEAD, KB_PT, KB_US, KS_1, KS_A, KS_B, KS_Cmd_Screen1, KS_KP_1,
+        KS_KP_End, KS_Return, KS_a, KS_b, KS_eacute, KS_exclam, KS_f1, KS_f2,
     };
 
     type Sc = WskbdSoftc<Kg>;
@@ -3502,7 +3527,7 @@ pub(crate) mod tests {
         let sc = &*k.sc;
         sc.id().modifiers.fetch_or(MOD_COMMAND, Ordering::Relaxed);
         let mut t = WSCONS_EVENT_KEY_DOWN;
-        // `KS_Cmd_KbdReset` is compiled for i386 and amd64 only.
+        // `KS_Cmd_KbdReset` is one of amd64's only, and one of its display's.
         assert!(!internal_command(
             sc,
             None,
@@ -3572,6 +3597,31 @@ pub(crate) mod tests {
             KS_Escape
         ));
         assert_eq!(t, WSCONS_EVENT_KEY_UP);
+    }
+
+    /// `machdep.kbdreset`: 1 tells init, and is 0 after it; 2 is the debugger's key.
+    #[test]
+    #[cfg(feature = "wsdisplay_compat_usl")]
+    fn the_reset_key_does_what_the_machine_says() {
+        use crate::dev::wscons::wsdisplay_compat_usl::tests::{process, take_signal};
+
+        let init = process(1);
+        let k = keyboard(KB_US);
+        let press = |reset: i32| {
+            let knob = AtomicI32::new(reset);
+            let mut t = WSCONS_EVENT_KEY_DOWN;
+            reset_command(&*k.sc, &knob, &mut t);
+            let told = take_signal(init, SIGUSR1);
+            (knob.load(Ordering::Relaxed), t, told)
+        };
+        assert_eq!(press(1), (0, WSCONS_EVENT_KEY_DOWN, false), "no init yet");
+        let tables = Kg::tables();
+        assert!(tables.initprocess.set(init.process_ref().clone()).is_ok());
+        assert_eq!(press(1), (0, WSCONS_EVENT_KEY_DOWN, true));
+        assert_eq!(press(2), (2, WSCONS_EVENT_KEY_UP, false));
+        for other in [0, 3, -1] {
+            assert_eq!(press(other), (other, WSCONS_EVENT_KEY_DOWN, false));
+        }
     }
 
     #[test]

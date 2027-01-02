@@ -824,3 +824,5 @@ metadata:
 - INIT is no way to stop a silent CPU: the boot processor starts its firmware again on it. (N10.4.14)
 - (N10.4.14) A frame of a dev build counts a large value two to four times (opt-level 1): `[const { None }; N]` inside a constructor is built and then copied, an associated `const` of the same array is copied once into its place; `MArc::try_new(ty, flags, sd)` behind an `#[inline(never)]` function that takes the value costs 96 bytes, inlined beside the value 3,700.
 - (N10.4.14) `Disklabel::from_bytes(slice)` has one more copy in a release build than `zeroed()` with the bytes read over it: check the release ELF too, a leaf was 2,432 there and 1,248 in dev.
+- wskbd (2026-12-31): a `const` keysym used as a match pattern and not imported is a new binding that matches everything: rustc only WARNS (`unreachable pattern`, `non_snake_case`); read the warnings of the first check of a file with constant patterns.
+- A value packed in one atomic word that an interrupt changes too (pckbd's `Keys`): a load, a change and a store lose one of the two; write the compare-exchange loop from the start, its closure an `Fn` (it runs again).

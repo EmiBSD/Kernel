@@ -186,7 +186,7 @@
 //! - `kern_end` and `avail_start` are `base::memmap`'s `KERNEL_LAYOUT`, which [`memory`] sets once,
 //!   and `bios_efiinfo` is [`bios_efiinfo`], the record's copy (N10.4.4).
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use hal::arch::current::param::{KERNBASE, KERNTEXTOFF, MACHINE, USPACE};
 use hal::arch::current::pmap::layout::DIRECT_MAP_SIZE;
@@ -284,6 +284,9 @@ pub const VM_MACHINE: VmMachine = VmMachine {
         strat: SegStrat::Bigfirst,
     },
 };
+
+/// `kbd_reset`: what `wskbd(4)`'s reset key does (`machdep.kbdreset`).
+pub const KBD_RESET: Option<&AtomicI32> = Some(&super::sysctl::KBD_RESET);
 
 /// `cpu_sysctl(name, namelen, ...)`: the machine-dependent variables, the names below
 /// `CTL_MACHDEP`. Called by `sysctl(2)`'s dispatcher under `sysctl_vslock`, which has checked

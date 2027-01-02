@@ -285,6 +285,9 @@ pub const VM_MACHINE: VmMachine = VmMachine {
     },
 };
 
+/// `kbd_reset`: this machine has no `machdep.kbdreset`, so the key is no command (`wskbd(4)`).
+pub const KBD_RESET: Option<&AtomicI32> = None;
+
 /// `led_blink`: whether the LEDs blink with the load.
 static LED_BLINK: AtomicI32 = AtomicI32::new(1);
 
