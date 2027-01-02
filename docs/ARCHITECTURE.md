@@ -2321,21 +2321,21 @@ Every file-level deviation is in that file's `//! ## Deviations` list and in `po
   Limine's framebuffer response into `BootInfo::framebuffer` and `sys/stand/fdtfb.rs` built
   the node efiboot adds (decision 57 deleted both, and the `bsd: framebuffer 800x600, 32 bpp`
   line only that entry printed).
-- The frame buffer is a plain display, the serial line the console (M13, wsdisplay). OpenBSD
-  picks the console in `cninit` (amd64: `constab[]` with `wscnprobe` at `CN_MIDPRI` and
-  `comcnprobe` at `CN_HIGHPRI` when boot(8) says `set tty com0`) or in arm64's `consinit`
-  (`simplefb_init_cons` takes the frame buffer only when `/chosen`'s `stdout-path` names it).
-  With a serial console, OpenBSD attaches `wsdisplay0 at efifb0 mux 1` (or `at simplefb0`)
-  without `: console`, makes its six screens (`ttyC0`..`ttyC5`), and the kernel's messages
-  do not appear on it. EmiBSD's console is always the serial line, which every smoke reads,
-  so it behaves as OpenBSD with a serial console: amd64's `consinit` attaches com0 directly
-  (`cninit`, `constab[]` and `wscons_machdep.c` are not ported, so `efifb_cnattach` is never
-  called), arm64's calls `simplefb_init_cons` after `pluart_init_cons` as the C does, and it
-  returns at once because QEMU's `stdout-path` names the PL011. `wsdisplay_cnattach` and the
-  console paths of efifb/simplefb are ported and wait for a frame buffer console. A boot
-  without `--fb` has no frame buffer, so nothing attaches and nothing changes; with `--fb`
-  `just smoke-wscons` writes to `/dev/ttyC0` and checks the screendump (`--screen-text`,
-  with the grid `selftest=wscons` prints).
+- The console is the screen or the serial line, as the loader says (M13, N7.9ac0, N10.6.2), chosen as
+  OpenBSD chooses it. On amd64 `cninit` asks the two entries of `constab[]`: wscons's (`ws_constab`,
+  `base/amd64/wscons_machdep.rs`, `CN_MIDPRI`) and com(4)'s (`com_constab`, `CN_HIGHPRI` when boot(8)
+  says `set tty com0` and the port is there). On arm64 `consinit` takes the frame buffer only when
+  `/chosen`'s `stdout-path` names it (`set tty fb0`). With a serial console, which nearly every smoke
+  has because it reads the line, `wsdisplay0 at efifb0 mux 1` (or `at simplefb0`) attaches without
+  `: console`, makes its six screens (`ttyC0`..`ttyC5`), and the kernel's messages do not appear on
+  it: `just smoke-wscons` writes to `/dev/ttyC0` and checks the screendump (`--screen-text`, with the
+  grid `selftest=wscons` prints). With the screen as the console `just smoke-fbcons`
+  reads the picture (`--screen-expect`) and types on the keyboard, on both machines.
+- The screen is drawn on twice mapped (N10.6.2). amd64 prints its first line before there is a pmap,
+  so `hal`'s `map_early` gives the screen a slot of the top-level page table, which every address
+  space has and nothing takes away; the driver's attach maps it again, and from then on every line
+  goes through the second mapping, `wsdisplay`'s one console configuration. arm64 maps both with
+  `km::map_device`. The two mappings have one memory type: whoever changes it changes both.
 - vga(4) under UEFI (M13). `vga0 at isa?`, `vga* at pci?` and `wsdisplay0 at vga? console 1`
   are in amd64's ioconf, as in GENERIC (arm64's GENERIC has no vga). On the smokes' q35 with
   OVMF the std VGA is in the graphics mode OVMF set for the GOP: its I/O and memory decoding

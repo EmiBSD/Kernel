@@ -82,7 +82,7 @@
 //! cargo xtask smoke|smoke2|qemu ... --kernel K --root bare|init[=FILE]|tree[=DIR]
 //!                   [--owners FILE] [--duid HEX16] [--selftest WORD] [--boot-die MARK]
 //!                   [--boot-flags -FLAGS | --boot-manual] [--expect-root]
-//!                   [--boot-on nvme|virtio]
+//!                   [--boot-on nvme|virtio] [--screen-console]
 //!                                          boot through efiboot (efiboot.rs): a shared
 //!                                          image of `just efiboot-images-A`, or a per-run
 //!                                          one made first (efiboot-image's options), both
@@ -93,7 +93,9 @@
 //!                                          image on an NVMe namespace (EDK2 AArch64 boots
 //!                                          no AHCI disk) or, amd64, on a virtio disk (with
 //!                                          --selftest disk, expects its first blocks'
-//!                                          checksum); every per-run image's /bsd is
+//!                                          checksum); --screen-console, amd64, leaves the
+//!                                          console on the screen and the keyboard, with the
+//!                                          tree's getty on ttyC0; every per-run image's /bsd is
 //!                                          stripped of its debug sections;
 //!                                          image, --cmdline, --init, --ramdisk and
 //!                                          --expect-ramdisk are retired and refused,

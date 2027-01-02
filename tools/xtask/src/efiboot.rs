@@ -106,12 +106,23 @@ pub(crate) const DIE_MARKS: &str = "12345abc678de";
 /// so the prompt comes, and turns the prompt's timeout off so that the smoke types at it.
 /// amd64's first moves the console to the first serial port, as OpenBSD's installer writes it:
 /// efiboot starts on the firmware's console and the kernel takes the console efiboot has.
-/// arm64's kernel finds its serial port in the device tree.
-fn boot_conf(arch: Arch) -> &'static str {
+/// arm64's kernel finds its serial port in the device tree. With `--screen-console` (`screen`)
+/// that line is not there, as on a PC: the console is the firmware's, and then the kernel's own on
+/// the screen.
+fn boot_conf(arch: Arch, screen: bool) -> &'static str {
     match arch {
-        Arch::Amd64 => "set tty com0\nset timeout 0\necho efiboot: boot.conf read\n",
-        Arch::Arm64 => "set timeout 0\necho efiboot: boot.conf read\n",
+        Arch::Amd64 if !screen => "set tty com0\nset timeout 0\necho efiboot: boot.conf read\n",
+        _ => "set timeout 0\necho efiboot: boot.conf read\n",
     }
+}
+
+/// `text`, the staged tree's ttys(5), with its getty on the screen's terminal instead of the serial
+/// port's, as OpenBSD's amd64 has it (`--screen-console`).
+fn screen_ttys(text: &str) -> Result<String> {
+    if !text.contains("\ntty00\t") {
+        return Err("etc/ttys: no tty00 line".into());
+    }
+    Ok(text.replace("\ntty00\t", "\nttyC0\t"))
 }
 
 /// The `.EFI` file name of `arch`'s efiboot.
@@ -241,6 +252,9 @@ pub(crate) struct ImageSpec {
     pub boot_die: Option<char>,
     /// `--dump`: the sectors of the swap partition, `b`, at the end of the disk; 0 for none.
     pub swap: u64,
+    /// `--screen-console` (amd64): the console is the screen and the keyboard ([`boot_conf`]), and the
+    /// tree's getty is there too ([`screen_ttys`]).
+    pub screen: bool,
 }
 
 /// The two images every recipe may boot ([`shared_path`]).
@@ -583,6 +597,12 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
             let text =
                 fs::read_to_string(&fstab).map_err(|e| format!("{}: {e}", fstab.display()))?;
             fs::write(&fstab, root_fstab(&text, spec.duid)?)?;
+            if spec.screen {
+                let ttys = staging.join("etc/ttys");
+                let text =
+                    fs::read_to_string(&ttys).map_err(|e| format!("{}: {e}", ttys.display()))?;
+                fs::write(&ttys, screen_ttys(&text)?)?;
+            }
             owners_text =
                 fs::read_to_string(owners).map_err(|e| format!("{}: {e}", owners.display()))?;
         }
@@ -601,7 +621,7 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
         }
         fs::write(&bsd, k)?;
     }
-    fs::write(staging.join("etc/boot.conf"), boot_conf(arch))?;
+    fs::write(staging.join("etc/boot.conf"), boot_conf(arch, spec.screen))?;
     // A seed boot(8) can read (and marks used, sticky bit, as on a real install).
     let seed: Vec<u8> = (0..256u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
@@ -930,6 +950,7 @@ fn spec_from_args(root: &Path, arch: Arch, args: &[&str]) -> Result<ImageSpec> {
             .map(parse_die)
             .transpose()?,
         swap: dump.map_or(0, dump_swap),
+        screen: args.contains(&"--screen-console"),
     })
 }
 
@@ -967,10 +988,11 @@ pub(crate) fn image_command(root: &Path, args: &[&str]) -> Result<()> {
             if optional_flag(args, "--duid").is_some()
                 || !spec.selftest.is_empty()
                 || spec.boot_die.is_some()
+                || spec.screen
             {
                 return Err(
                     "--shared images carry the default DUID and no preset: no --duid, no \
-                     --selftest, no --boot-die"
+                     --selftest, no --boot-die, no --screen-console"
                         .into(),
                 );
             }
@@ -1000,6 +1022,7 @@ pub(crate) fn tree_image(root: &Path, arch: Arch, kernel: &Path, out: &Path) -> 
             selftest: Vec::new(),
             boot_die: None,
             swap: 0,
+            screen: false,
         },
         out,
     )?;
@@ -1134,6 +1157,13 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
         return Err(
             "--dump: a boot of --arch amd64, whose kernel alone writes a crash dump, from an image \
              of its own (--kernel K --root ...)"
+                .into(),
+        );
+    }
+    if args.contains(&"--screen-console") && (arch != Arch::Amd64 || shared.is_some()) {
+        return Err(
+            "--screen-console: a boot of --arch amd64, whose loader alone chooses between the \
+             screen and the serial port, from an image of its own (--kernel K --root ...)"
                 .into(),
         );
     }
@@ -1565,11 +1595,34 @@ mod tests {
 
     #[test]
     fn amd64s_boot_conf_moves_the_console_to_the_serial_port_first() {
-        assert!(boot_conf(Arch::Amd64).starts_with("set tty com0\n"));
-        assert!(!boot_conf(Arch::Arm64).contains("com0"));
+        assert!(boot_conf(Arch::Amd64, false).starts_with("set tty com0\n"));
+        assert!(!boot_conf(Arch::Arm64, false).contains("com0"));
         for a in [Arch::Amd64, Arch::Arm64] {
-            assert!(boot_conf(a).ends_with("set timeout 0\necho efiboot: boot.conf read\n"));
+            assert!(boot_conf(a, false).ends_with("set timeout 0\necho efiboot: boot.conf read\n"));
         }
+    }
+
+    #[test]
+    fn a_screen_console_has_no_serial_line_in_boot_conf_and_its_getty_on_the_screen() {
+        assert!(!boot_conf(Arch::Amd64, true).contains("set tty"));
+        let ttys = "console\tx\toff secure\ntty00\tx\ton secure\n";
+        assert_eq!(
+            screen_ttys(ttys).unwrap(),
+            "console\tx\toff secure\nttyC0\tx\ton secure\n"
+        );
+        assert!(screen_ttys("console\tx\n").is_err());
+        let refused = |arch, args: &[&str]| {
+            boot_args(Path::new("/nonexistent"), arch, args)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(
+            refused(Arch::Amd64, &["--image", "tree", "--screen-console"])
+                .contains("an image of its own")
+        );
+        assert!(
+            refused(Arch::Arm64, &["--root", "tree", "--screen-console"]).contains("--arch amd64")
+        );
     }
 
     #[test]

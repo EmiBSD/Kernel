@@ -36,7 +36,6 @@ use crate::{Result, optional_flag};
 const STEPS: &str = "\
 N10.5.4 mpi sdmmc em igb re vmx audio usb ppb virtio mouse ugen ehci uaudio uhci ohci cdce ucom
 N10.5.6 cd80
-N10.6.2 fb wscons kbd pckbc-tty bell
 N10.6.4 puc lpt
 N10.6.6 wd
 N10.6.7 siop vmwpvs

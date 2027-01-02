@@ -4150,17 +4150,17 @@ smoke-lpt: (build-amd64 "--features qemu")
 # whose bell pcppi hooked up (pcppi_kbd_bell): counter 2 of the i8254 at the bell's pitch, gated
 # to the speaker for its period (400 Hz, 100 ms), and `--expect-tone` finds it in the file, as
 # OpenBSD 8.0 does on the same machine (diff-openbsd probe: 8170 loud samples). It needs
-# wsdisplay0, so on amd64 it waits for N10.6.2. `smoke-spkr` needs no display:
+# wsdisplay0. `smoke-spkr` needs no display:
 # spkr(4) plays a scale written to /dev/speaker (`cdefgab`), each note pcppi_bell slept through.
 # QEMU's `wav` backend writes through a 16 kB stdio buffer and the smoke kills QEMU once the
 # lines are seen, so the shell rings the bell ten times, 0.2 s apart, to have more than a buffer
 # of it in the file. Both are part of `smoke`.
 bell_session := 'for i in 1 2 3 4 5 6 7 8 9 10; do print -n "\\a" > /dev/ttyC0; sleep 0.2; done; sleep 1; echo bell-$((40+2))\n'
 spkr_session := 'echo cdefgab > /dev/speaker; echo spkr-rc-$?; sleep 1; echo spkr-$((40+2))\n'
-smoke-bell: (build-amd64 "--features qemu")
-    @{{no_amd64}}test -f target/userland/amd64/ramdisk.ffs || \
-        { echo "smoke-bell: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+smoke-bell: (build-amd64 "--features qemu") efiboot-images-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "smoke-bell: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --pcspk --expect-tone {{disk_login}} --send-after '# ' --send '{{bell_session}}' \
         --expect 'pcppi0 at isa0 port 0x61' --expect 'spkr0 at pcppi0' --expect 'bell-42'
 
@@ -4379,11 +4379,11 @@ smoke-puc: (build-amd64 "--features qemu")
 # text's colour and nothing but the background otherwise. Part of `smoke`.
 fb_check := "--screenshot-after 'selftest: fb text at' --expect-ramdisk --until-seen " + \
     "--expect 'selftest: fb text at' --expect 'selftest: fb drew'"
-smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-fb: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "selftest=fb" {{fb_check}} \
-        --expect 'bsd: framebuffer 1280x800, 32 bpp' --expect 'efifb0 at mainbus0: 1280x800, 32bpp' \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --selftest fb {{replace(fb_check, "--expect-ramdisk", "--expect-root")}} \
+        --expect 'efifb0 at mainbus0: 1280x800, 32bpp' \
         --expect 'wsdisplay0 at efifb0 mux 1' --expect "selftest: fb drew 'EmiBSD M13' on efifb0"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --selftest fb {{replace(fb_check, "--expect-ramdisk", "--expect-root")}} \
         --expect 'simplefb0 at mainbus0: 800x600, 32bpp' \
@@ -4399,19 +4399,22 @@ smoke-fb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # loads `/root/font8x16.fnt` (spleen 8x16's glyphs as a raw 256-glyph file, made by
 # `userland/ramdisk.rs`) through /dev/ttyCcfg (WSDISPLAYIO_LDFONT: wsdisplay's bounds, then
 # rasops_load_font's metrics check) and lists the fonts (`-l`, WSDISPLAYIO_LSFONT): the four
-# built-in Spleen fonts and the loaded one, index 4, 256 characters. arm64 only: amd64's step
-# is written when N10 boots it. Part of `smoke`.
+# built-in Spleen fonts and the loaded one, index 4, 256 characters. Part of `smoke`.
 wscons_line := 'x=wrote; echo hello wscons > /dev/ttyC0 && echo wscons-$x\n'
 wscons_font := 'wsfontload -N test8x16 /root/font8x16.fnt; echo ldfont-rc-$?; wsfontload -l; echo font-done-$((6*7))\n'
-smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-wscons: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --cmdline "selftest=wscons" \
-        --screenshot-after 'wscons-wrote' --screen-text '0:0:hello wscons' --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --selftest wscons \
+        --screenshot-after 'wscons-wrote' --screen-text '0:0:hello wscons' --expect-root --until-seen \
         --expect 'efifb0 at mainbus0: 1280x800, 32bpp' --expect 'wsdisplay0 at efifb0 mux 1' \
         --expect 'wsdisplay0: screen 0-5 added (std, vt100 emulation)' --expect 'selftest: wscons grid' \
         --send-after "login:" --send 'root\n' --send-after "Password:" --send 'emibsd\n' \
-        --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote'
+        --send-after "# " --send '{{wscons_line}}' --expect 'wscons-wrote' \
+        --send-after 'wscons-wrote' --send '{{wscons_font}}' --expect 'ldfont-rc-0' \
+        --expect ' # Name                             Encoding  W  H    Chars' \
+        --expect ' 0 Spleen 8x16                           iso  8 16      224' \
+        --expect ' 4 test8x16                              iso  8 16      256' --expect 'font-done-42'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --selftest wscons \
         --screenshot-after 'wscons-wrote' --screen-text '0:0:hello wscons' --expect-root --until-seen \
         --expect 'simplefb0 at mainbus0: 800x600, 32bpp' --expect 'wsdisplay0 at simplefb0 mux 1' \
@@ -4432,8 +4435,7 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # its backing store, so the `root on` line is on the screen before the takeover);
 # simplefb_attach takes the console over with that store, wsdisplay0 attaches as the console
 # with screens 1-5 beside it, and /etc/rc's line comes through /dev/console, the vcons
-# screen. arm64 only: amd64's half (efifb as the console, chosen at its boot(8)) is
-# written when N10 boots it. Part of `smoke`.
+# screen. Part of `smoke`.
 # N7.10b (F5): the second boot types on the console keyboard. With `--usb`, QEMU's `usb-kbd`
 # on `qemu-xhci`; simplefb_init_cons calls ukbd_cnattach, so ukbd0's wskbd0 attaches as the
 # console keyboard (the kernel's hidkbd, ukbd and wskbd since N7.10b; USB attaches before
@@ -4443,10 +4445,32 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # (`--sendkey-after` reads the screen with `--screen-expect`, hwopts.rs), Return and a line
 # for sh(1) are typed with shifted keys (`$`, `(`, `+`, `)`, the US layout), and the shell's
 # answer, which the typed line does not contain, must reach the screen.
+# N10.6.2: amd64's boot is a PC's with no serial console: nothing says `set tty com0`
+# (`--screen-console`), so boot(8) and the kernel use the screen, and the tree's getty is on ttyC0.
+# `boot -d` stops in ddb before the kernel has its own page tables: what it prints goes through the
+# early mapping, and `c` is read from the PS/2 keyboard by polling. Then efifb0 takes the console
+# over, root logs in on ttyC0 with that keyboard, and `sysctl ddb.trigger=1` prints ddb's prompt in
+# the middle of a program's system call; after `c` the shell answers.
+fbcons_sysctl := "s y s c t l spc d d b dot"
+fbcons_login := "--sendkey-after 'login:' --sendkeys 'r o o t ret' --sendkey-after 'Password:' --sendkeys 'e m i b s d ret' " + \
+    "--sendkey-after 'Welcome to EmiBSD 8.0' --sendkeys '" + fbcons_sysctl + " c o n s o l e equal 1 ret' " + \
+    "--sendkey-after 'ddb.console: 0 -> 1' --sendkeys '" + fbcons_sysctl + " t r i g g e r equal 1 ret' " + \
+    "--sendkey-after 'ddb{' --sendkeys 'c ret' --sendkey-after 'ddb.trigger: 0 -> 1' --sendkeys '" + fbcons_keys + "'"
 fbcons_keys := "ret e c h o spc f b k b d shift-4 shift-9 shift-9 4 0 shift-equal 2 shift-0 shift-0 ret"
-smoke-fbcons: (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-images-arm64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --boot-flags -d --until-seen \
+        --reject 'bsd: booted' --sendkey-after 'ddb{0}>' --sendkeys 'c ret' {{fbcons_login}} \
+        --screen-expect 'Stopped at' --screen-expect 'ddb{0}>' \
+        --screen-expect 'efifb0 at mainbus0: 1280x800, 32bpp' \
+        --screen-expect 'wskbd0 at pckbd0: console keyboard' \
+        --screen-expect 'wsdisplay0 at efifb0 mux 1: console (std, vt100 emulation), using wskbd0' \
+        --screen-expect 'wsdisplay0: screen 1-5 added (std, vt100 emulation)' \
+        --screen-expect 'root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b' \
+        --screen-expect '(ttyC0)' --screen-expect 'ddb.trigger: 0 -> 1' --screen-expect 'fbkbd42'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --selftest wscons --boot-manual --until-seen \
         --send-after 'boot> ' --send 'set tty fb0\n' --send-after 'boot> ' --send 'boot\n' \
         --expect 'switching console to fb0' --expect 'booting sd0a:/bsd' --reject 'bsd: booted' \
@@ -4503,10 +4527,10 @@ kbd_check := "--fb --usb --expect-ramdisk --until-seen " + \
     "--expect 'ukbd0 at uhidev0' --expect 'WSKBD at ukbd0 mux 1' " + \
     "--expect 'WSKBD: connecting to wsdisplay0' --expect 'kbd-got-[hi]' " + \
     "--expect 'WSKBD: disconnecting from wsdisplay0' --expect 'ev-bytes-48'"
-smoke-kbd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-kbd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-kbd: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd {{replace(kbd_check, "WSKBD", "wskbd1")}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree {{replace(replace(kbd_check, "WSKBD", "wskbd1"), "--expect-ramdisk", "--expect-root")}} \
         --expect 'wskbd0 at pckbd0 mux 1' --expect 'wsdisplay0 at efifb0 mux 1'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree {{replace(replace(kbd_check, "WSKBD", "wskbd0"), "--expect-ramdisk", "--expect-root")}} \
         --expect 'wsdisplay0 at simplefb0 mux 1' {{xhci_arm64}}
@@ -4521,8 +4545,7 @@ smoke-kbd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # moves it (`mouse_move 5 3`: the PS/2 mouse is the machine's only one, #2 in `info mice`).
 # `smoke-pckbc-tty`: wskbd0 connects to wsdisplay0 and the shell reads a line from /dev/ttyC0
 # while `h`, `i` and Return are typed (pckbcintr, pckbd_input, wskbd_input and the US layout of
-# wskbdmap_mfii.rs bring "hi" to the reader), then an open of /dev/wskbd0 disconnects it; on
-# amd64 it waits for wsdisplay0, N10.6.2's. The lines are the ones OpenBSD 8.0 prints on the same machine
+# wskbdmap_mfii.rs bring "hi" to the reader), then an open of /dev/wskbd0 disconnects it. The lines are the ones OpenBSD 8.0 prints on the same machine
 # (diff-openbsd probe, M16d). The open of /dev/wskbd0 is retried until dd(1) blocks in its
 # read: pckbd_enable sends KBC_ENABLE with pckbc_poll_cmd while the keyboard's interrupt is
 # live, and QEMU answers at once, so when dd runs on the CPU that takes IRQ1 (cpu0) pckbcintr
@@ -4548,10 +4571,10 @@ smoke-pckbc: (build-amd64 "--features qemu") efiboot-images-amd64
         { echo "smoke-pckbc: no staged root; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root {{pckbc_events}}
 
-smoke-pckbc-tty: (build-amd64 "--features qemu")
-    @{{no_amd64}}test -f target/userland/amd64/ramdisk.ffs || \
-        { echo "smoke-pckbc-tty: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk {{pckbc_tty}}
+smoke-pckbc-tty: (build-amd64 "--features qemu") efiboot-images-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "smoke-pckbc-tty: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root {{pckbc_tty}}
 
 # M16b: USB pointers, both archs. QEMU's `usb-mouse`, `usb-tablet` and `usb-wacom-tablet` on a
 # `qemu-xhci` (`--usb-mouse --usb-tablet --usb-wacom-tablet`, devices.rs): uhidev(4) takes each,
