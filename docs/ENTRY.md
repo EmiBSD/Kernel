@@ -577,6 +577,11 @@ Not in it: ptrace(2), which LZ has not ported, and the upper halves of `%ymm` wh
 leaves AVX off (the program says `ymm: off`; N10.7.2). On OpenBSD with `EMIBSD_CPU=max` the same
 program compares them too and says `ymm: whole`.
 
+That it can fail was seen on 2027-01-02, with one loss at a time put in `hal`'s `vector.S` and taken
+out again: `%r12` on the way out by `sysretq` (14 cases wrong), `%r11` by `iretq` (29), a stack pointer
+8 too high in the frame of a protection fault (5), `%r14` in an interrupt's way alone (5), the load each
+time, and the line named the register and its value.
+
 ## 9. The seven gaps the user asked to close
 
 | Gap | State | How | The two rules of 2026-11-27, to the letter |

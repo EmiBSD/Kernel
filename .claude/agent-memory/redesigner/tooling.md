@@ -1145,3 +1145,5 @@ metadata:
 - QEMU's TCG makes no stack alignment check on arm64 (SCTLR_EL1.SA0 set or not): a load through a misaligned sp raises nothing, on OpenBSD either; probe the snapshot before writing a smoke's expectation of a trap.
 - `EMIBSD_CPU=max just cargo xtask diff-openbsd --arch amd64 ... probe` boots OpenBSD with AVX on: the only place where a program's ymm path runs before N10.7.2.
 - A test of register contents that infers the way out of the kernel from %rcx must look at the interrupted frame too: a handler interrupted in its first instructions still holds the values sysretq gave it.
+- A test of the kernel's ways in and out is proved by spoiling them: put the loss in `vector.S` only for a value that the test alone loads (a `cmpl` of its pattern), or init dies before the test runs; `git checkout -- <file>` after, and a green run.
+- A skipped comparison hides its neighbours: `regs` left out the control words of every SIGFPE for one trap's sake; accept the two lawful values and print which, never skip.
