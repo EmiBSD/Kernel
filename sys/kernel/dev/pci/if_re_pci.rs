@@ -60,7 +60,7 @@
 //!   counted handle (`IntrHandler::Shared`) and reads the core from it, so an interrupt
 //!   before the core exists is "not mine" (nvme(4)'s front, OPENBSD_BUGS 323).
 //! - `re_pci_ca` is [`RePciDriver`] (`RE`); re.c's `re_cd` (`"re"`, `DV_IFNET`) is its
-//!   identity, the one `cfattach` of re in the arm64 kernel.
+//!   identity, the one `cfattach` of re in this kernel.
 //! - The flags the front finds (`RL_FLAG_MSI`, `RL_FLAG_PCIE`) and the product id travel to
 //!   `re_attach` in [`RlAttach`] instead of being written into a softc it shares.
 

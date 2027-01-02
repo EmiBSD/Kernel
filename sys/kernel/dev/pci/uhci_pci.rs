@@ -84,7 +84,7 @@
 //!   claims nothing before it. The USB revision read at the attach is passed to `uhci_init`,
 //!   which makes the bus with it.
 //! - uhci.c's `uhci_cd` (`"uhci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
-//!   identity: the only `cfattach` of uhci in the arm64 kernel is this one.
+//!   identity: the only `cfattach` of uhci in this kernel is this one.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

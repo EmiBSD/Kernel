@@ -75,7 +75,7 @@
 //!   half of the attach. Until `ohci_checkrev` made the bus the handler finds none and
 //!   claims nothing, as the C's `sc_bus.dying` would have it.
 //! - ohci.c's `ohci_cd` (`"ohci"`, `DV_DULL`, `CD_SKIPHIBERNATE`) is this driver's
-//!   identity: the only `cfattach` of ohci in the arm64 kernel is this one.
+//!   identity: the only `cfattach` of ohci in this kernel is this one.
 
 use hal::cpu::intr::InIrq;
 use hal::mem::malloc::{M_WAITOK, MBox};
