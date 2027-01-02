@@ -1308,8 +1308,7 @@ pub fn pckbc_release_console() {
 /// console keyboard's, if there is one: `kbd` (`pckbd_cnattach`) says so. `ENXIO` when its ports
 /// cannot be had, `EIO` when it does not listen, `kbd`'s error otherwise.
 ///
-/// Nothing calls it yet: the console is `com0`. Whether it is the screen, and then with which
-/// keyboard, is `wscn_input_init(0)`'s question, N10.6.2's.
+/// amd64's `wscn_input_init(0)` calls it, when the console is the screen.
 pub fn pckbc_cnattach(
     addr: u16,
     cmd_offset: usize,

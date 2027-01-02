@@ -25,12 +25,6 @@ status = "adapted"
 adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/vm/param.rs", "sys/kernel/vm/km.rs"]
 
 [[module]]
-rust = "sys/frozen/arch/amd64/amd64/efifb.rs"
-lz = ["sys/arch/amd64/amd64/efifb.rs"]
-status = "adapted"
-adapted_by = ["sys/hal/vm/pmap.rs", "sys/hal/arch/amd64/pmap/layout.rs"]
-
-[[module]]
 rust = "sys/frozen/arch/amd64/amd64/machdep.rs"
 lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
@@ -1054,12 +1048,6 @@ rust = "sys/frozen/arch/amd64/include/cpufunc.rs"
 lz = ["sys/arch/amd64/include/cpufunc.rs"]
 status = "inherited"
 notes = "read_rflags/write_rflags/intr_enable/intr_disable/intr_restore (M0), rcr3/lcr3/tlbflush/invlpg/rdmsr/wrmsr/wbinvd (M3), rcr2/rdr6/rdr7/lidt/ltr/lldt/breakpoint/lcr8 (M4); the other control registers, invpcid, clflush and the cache helpers come with M4-b2/M5; M8: rcr4, lcr4; TSC: rdtsc, rdtscp, rdtsc_lfence; M11a: lcr0, rcr0; wbinvd_on_all_cpus is cpu.c's with MULTIPROCESSOR (re-exported), the inline wbinvd without; M16e: clflush and mfence (pmap_flush_cache, acpidmar); M16e: monitor, mwait (with the C's return stack buffer stuffing)"
-
-[[module]]
-rust = "sys/hal/arch/amd64/include/efifbvar.rs"
-crate = "hal"
-lz = ["sys/arch/amd64/include/efifbvar.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/hal/arch/amd64/include/frame.rs"
@@ -53207,6 +53195,12 @@ lz = ["sys/arch/amd64/amd64/machdep.rs"]
 status = "redesigned"
 notes = "N10.4.14: what amd64's crash dump holds, from the C (LZ reported dumpsys): cpu_dump's block of headers and the loop of dumpsys over mem_clusters[]; dumpmem_vaddr and dumpmem_sz are hal::user::DumpBounce, which init_x86_64 makes (N10.4.10 found the memory); dumppcb is not kept, since no debugger finds it by its name"
 
+[[extra]]
+rust = "sys/kernel/base/amd64/wscons_machdep.rs"
+crate = "kernel"
+reason = "N10.6.2: wscons_machdep.c, which LZ never ported, written here from the C: constab[]'s first entry (ws_constab), which draws on the EFI or coreboot frame buffer and reads the PS/2 keyboard, or else the first USB one; vga(4) is a visible gap (N10.6.15)"
+upstream = ["sys/arch/amd64/amd64/wscons_machdep.c"]
+
 [[module]]
 rust = "sys/kernel/base/amd64/sysctl.rs"
 crate = "kernel"
@@ -55700,11 +55694,139 @@ native = ["sys/kernel/dev/amd64/ipi.rs::ipi_count_attach"]
 kind = "merged"
 
 [[module]]
+rust = "sys/kernel/dev/amd64/efifb.rs"
+crate = "kernel"
+lz = ["sys/arch/amd64/amd64/efifb.rs", "sys/arch/amd64/include/efifbvar.rs"]
+status = "redesigned"
+notes = "N10.6.2: efifb(4) in the kernel, 0 unsafe, from sys/frozen/ (30) and hal's include/efifbvar.rs: what the firmware says is a value (Efifb, from boot(8)'s bios_efiinfo or from coreboot's tables, which cb_find_fb walks with bounds through a reader that it is given), kept once by efifb_find before the console; the console draws through a mapping that its caller makes (ConsoleMap), on a static info over the store efifb_bs; the attach maps the screen for an info of its own with RI_VCONS that takes store and cursor over; the operations are simplefb's shape with the C's answers (no GVIDEO, offset 0, mmap write combining); efifb_is_console, _is_primary, _detach, _reattach and _stolen wait for a display driver"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::CB_TAG_VERSION"
+native = []
+kind = "dropped"
+reason = "the C defines it and its walk does not read it"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::CbHeader"
+native = ["cb_table"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::CbFramebuffer"
+native = ["Efifb::coreboot"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::CbEntry"
+native = ["cb_record"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::Efifb::new"
+native = []
+kind = "dropped"
+reason = "a frame buffer is a value made whole from what the firmware says (Efifb::efi, Efifb::coreboot); there is no empty one to fill"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::Efifb::clear"
+native = []
+kind = "dropped"
+reason = "the memset of the console's structure before it is filled: the frame buffer is kept once, and the console's info is a static that is set up once"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::Efifb::default"
+native = ["Efifb"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::_"
+native = []
+kind = "dropped"
+reason = "the compile-time check of struct cb_header's size: the header is CB_HEADER bytes, read word by word"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EfifbStatics"
+native = ["FIRMWARE", "IS_CONSOLE", "EFIFB_RI"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EfifbDescrs"
+native = []
+kind = "dropped"
+reason = "the list of the one screen type is a slice that efifb_attach makes"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EFIFB_CA"
+native = ["attach::EfifbDriver"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EFIFB_DESCRS"
+native = []
+kind = "dropped"
+reason = "the list of the one screen type is a slice that efifb_attach makes"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EFIFB_SCREEN_LIST"
+native = []
+kind = "dropped"
+reason = "the list of the one screen type is a slice that efifb_attach makes"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EFIFB_ACCESSOPS"
+native = ["EfifbDisplay"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EFIFB_CD"
+native = ["attach::EfifbDriver", "attach::EFIFB_UNITS"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::EFIFB"
+native = ["FIRMWARE", "IS_CONSOLE", "EFIFB_RI"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_console"
+native = ["console"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::ffs"
+native = ["channel"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_rasops_init"
+native = ["Efifb::efi", "Efifb::coreboot", "Efifb::cfg"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_ioctl"
+native = ["EfifbDisplay::ioctl"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_mmap"
+native = ["EfifbDisplay::mmap"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_alloc_screen"
+native = ["EfifbDisplay::alloc_screen"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_efiinfo_init"
+native = ["Efifb::efi"]
+kind = "merged"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_cnremap"
+native = []
+kind = "dropped"
+reason = "the console's early mapping stays until the attach, which makes its own: no address changes at mainbus's attach"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_in_bars"
+native = ["Efifb::in_bars"]
+kind = "renamed"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_early_map"
+native = ["ConsoleMap", "sys/kernel/base/amd64/wscons_machdep.rs::map_screen", "sys/hal/arch/amd64/pmap/early.rs::map_early"]
+kind = "split"
+[[module.fn]]
+lz = "sys/arch/amd64/amd64/efifb.rs::efifb_early_cleanup"
+native = []
+kind = "dropped"
+reason = "the early mapping stays: nothing is undone"
+[[module.fn]]
+lz = "sys/arch/amd64/include/efifbvar.rs::EfifbAttachArgs"
+native = ["sys/kernel/dev/amd64/mainbus.rs::MainbusArgs"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/amd64/mainbus.rs"
 crate = "kernel"
 lz = ["sys/arch/amd64/amd64/mainbus.rs"]
 status = "redesigned"
-notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 and isa0 (N10.4.13) attach, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
+notes = "N10.4.4: mainbus(4)'s attach in the C's order: bios0 and isa0 (N10.4.13) attach, each other child a visible gap with its step; the frozen file keeps the other children; N10.4.7: an I/O APIC as MainbusArgs::Ioapic; N10.6.2: efifb0, the last child, and mainbus_efifb_reattach; N10.4.5: a processor as MainbusArgs::Cpu, for acpimadt(4) and for the machine without ACPI"
 
 [[module]]
 rust = "sys/kernel/dev/amd64/mem.rs"
@@ -56128,7 +56250,7 @@ rust = "sys/kernel/dev/ic/pckbc.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/pckbc.rs", "sys/dev/ic/pckbcvar.rs"]
 status = "redesigned"
-notes = "N10.6.1: the controller is a Pckbc whose functions are its methods, its queues and every conversation behind one mutex at IPL_TTY, its devices' drivers a PckbcInput each; pckbc_cnattach is not called while the console is com0 (N10.6.2)"
+notes = "N10.6.1: the controller is a Pckbc whose functions are its methods, its queues and every conversation behind one mutex at IPL_TTY, its devices' drivers a PckbcInput each; pckbc_cnattach is called by wscons_machdep when the console is the screen (N10.6.2)"
 [[module.fn]]
 lz = "sys/dev/ic/pckbc.rs::KBC_CMDFLAG_SYNC"
 native = ["Owner"]
@@ -56461,7 +56583,7 @@ rust = "sys/kernel/dev/pckbc/pckbd.rs"
 crate = "kernel"
 lz = ["sys/dev/pckbc/pckbd.rs", "sys/dev/pckbc/pckbdvar.rs"]
 status = "redesigned"
-notes = "N10.6.1: a Driver on pckbc(4)'s keyboard slot whose input is a PckbcInput and whose decoder is a value; pckbd_cnattach is not called while the console is com0 (N10.6.2)"
+notes = "N10.6.1: a Driver on pckbc(4)'s keyboard slot whose input is a PckbcInput and whose decoder is a value; pckbd_cnattach is called by wscons_machdep when the console is the screen (N10.6.2)"
 [[module.fn]]
 lz = "sys/dev/pckbc/pckbd.rs::PckbdInternal"
 native = ["Internal", "Keys"]
