@@ -78,6 +78,9 @@ pub mod pckbc;
 // The CPU's I/O ports (N10.3.2): amd64's, and the host tests'.
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod pio;
+// The ports of puc(4) (N10.6.4): amd64's, and the host tests'.
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod puc;
 pub mod pv;
 pub mod rasops;
 pub mod rd;

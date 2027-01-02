@@ -9081,21 +9081,6 @@ lz = ["sys/dev/pci/ppbreg.rs"]
 status = "redesigned"
 
 [[module]]
-rust = "sys/frozen/dev/pci/puc.rs"
-lz = ["sys/dev/pci/puc.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/frozen/dev/pci/pucdata.rs"
-lz = ["sys/dev/pci/pucdata.rs"]
-status = "inherited"
-
-[[module]]
-rust = "sys/frozen/dev/pci/pucvar.rs"
-lz = ["sys/dev/pci/pucvar.rs"]
-status = "inherited"
-
-[[module]]
 rust = "sys/kernel/dev/pci/sdhc_pci.rs"
 crate = "kernel"
 lz = ["sys/dev/pci/sdhc_pci.rs"]
@@ -9401,11 +9386,6 @@ rust = "sys/frozen/dev/pci/vmwpvs.rs"
 lz = ["sys/dev/pci/vmwpvs.rs"]
 status = "inherited"
 notes = "M16a: vmwpvs(4), whole file, amd64 GENERIC only; QEMU's pvscsi has no VMWPVS_CMD_CONFIG, so attach stops at 'get configuration failed' exactly as OpenBSD 8.0 does on the same QEMU (smoke-vmwpvs); a completion naming no opening panics where the C indexes past sc_ccbs; a CDB over 16 bytes is cut to the request's 16"
-
-[[module]]
-rust = "sys/frozen/dev/puc/com_puc.rs"
-lz = ["sys/dev/puc/com_puc.rs"]
-status = "inherited"
 
 [[module]]
 rust = "sys/frozen/dev/pv/viocon.rs"
@@ -56857,6 +56837,187 @@ kind = "renamed"
 rust = "sys/kernel/dev/subregion.rs"
 crate = "kernel"
 reason = "bus_space_subregion(9) as a counted value: the parts that several drivers have of one card's registers (N10.6.4)"
+
+[[module]]
+rust = "sys/kernel/dev/pci/puc.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/puc.rs"]
+status = "redesigned"
+notes = "N10.6.4: puc(4) at pci(4); a port's driver gets its registers and the card's interrupt as a value, PucArgs; puc_cardbus.c waits for the first CardBus bridge"
+[[module.fn]]
+lz = "sys/dev/pci/puc.rs::PucPciSoftc"
+native = ["Puc", "Exar", "Slot"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/puc.rs::PUC_PCI_CA"
+native = ["PUC", "PucPci"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/puc.rs::PUC_CD"
+native = ["PUC_UNITS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/puc.rs::puc_pci_intr_string"
+native = ["PucArgs::intr_string"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/puc.rs::puc_pci_intr_establish"
+native = ["PucArgs::intr_establish"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/puc.rs::puc_port_type_name"
+native = ["sys/kernel/dev/pci/pucvar.rs::PortKind::name"]
+kind = "moved"
+
+[[module]]
+rust = "sys/kernel/dev/pci/pucdata.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/pucdata.rs"]
+status = "redesigned"
+notes = "N10.6.4: the 218 cards, compared record by record with the C's by just test-ref"
+
+[[module]]
+rust = "sys/kernel/dev/pci/pucvar.rs"
+crate = "kernel"
+lz = ["sys/dev/pci/pucvar.rs"]
+status = "redesigned"
+notes = "N10.6.4: a port's kind is an enum with its clock, a card the ports that it has"
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucPort::new"
+native = ["sys/kernel/dev/pci/pucdata.rs::port"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucDeviceDescription::new"
+native = ["sys/kernel/dev/pci/pucdata.rs::card"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_LPT"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_COM"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_COM_MUL4"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_COM_MUL8"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_COM_MUL10"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_COM_MUL128"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_COM_XR17V35X"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucPortType"
+native = ["PortKind"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PUC_PORT_TYPES"
+native = ["PortKind::freq"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::puc_is_lpt"
+native = ["PortKind::is_lpt"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::puc_is_com"
+native = ["PortKind::is_com"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::puc_port_bar_index"
+native = ["PucPort::bar_index"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucIntrStringFn"
+native = ["sys/kernel/dev/pci/puc.rs::PucArgs::intr_string"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucIntrEstablishFn"
+native = ["sys/kernel/dev/pci/puc.rs::PucArgs::intr_establish"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucAttachArgs"
+native = ["sys/kernel/dev/pci/puc.rs::PucArgs", "sys/kernel/dev/pci/puc.rs::PucRegs"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucBarMapping"
+native = ["sys/kernel/dev/pci/puc.rs::Bar"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucPortState"
+native = ["sys/kernel/dev/pci/puc.rs::Slot"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/pci/pucvar.rs::PucSoftc"
+native = ["sys/kernel/dev/pci/puc.rs::PucSoftc", "sys/kernel/dev/pci/puc.rs::Puc"]
+kind = "split"
+
+[[module]]
+rust = "sys/kernel/dev/puc/com_puc.rs"
+crate = "kernel"
+lz = ["sys/dev/puc/com_puc.rs"]
+status = "redesigned"
+notes = "N10.6.4: com* at puc?, by the calls of com(4)'s other attachments"
+[[module.fn]]
+lz = "sys/dev/puc/com_puc.rs::COM_PUC_CA"
+native = ["ComPuc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/puc/com_puc.rs::com_puc_match"
+native = ["ComPuc::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/puc/com_puc.rs::com_puc_attach"
+native = ["ComPuc::attach"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/puc/com_puc.rs::com_puc_detach"
+native = ["ComPuc::detach"]
+kind = "renamed"
+
+[[extra]]
+rust = "sys/kernel/dev/puc/lpt_puc.rs"
+crate = "kernel"
+reason = "lpt(4) at puc(4), which LZ never ported, written here from the C (N10.6.4)"
+upstream = ["sys/dev/puc/lpt_puc.c"]
 
 [[module]]
 rust = "sys/kernel/dev/isa/spkr.rs"

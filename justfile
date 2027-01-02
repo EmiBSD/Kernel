@@ -4418,10 +4418,10 @@ ohci_check := "--expect 'usb0 at ohci0: USB revision 1.0' " + \
 # `com4` (com0 to com3 are the ISA lines, `/dev/cua04` is in the ramdisk). The session logs
 # in and writes a line to it, and `--expect-pci-serial` checks that the line reached the
 # host file. Part of `smoke`.
-smoke-puc: (build-amd64 "--features qemu")
+smoke-puc: (build-amd64 "--features qemu") efiboot-images-amd64
     @{{no_amd64}}test -f target/userland/amd64/ramdisk.ffs || \
         { echo "smoke-puc: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --pci-serial puc-amd64.txt --expect-pci-serial 'm13-puc-42' {{disk_login}} \
         --send-after '# ' --send 'echo m13-puc-$((40+2)) >/dev/cua04 && echo puc-sent-$((40+2))\n' \
         --expect 'puc0 at pci0 dev 4 function 0 vendor 0x1b36 product 0x0002 rev 0x01: ports: 16 com' \

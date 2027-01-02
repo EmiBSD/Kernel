@@ -30,8 +30,8 @@
 //! the mc146818's (`mc146818reg`), N10.4.8's: amd64's `clock` and `rtc` have them. The PC's keyboard
 //! controller, pckbc(4) (`pckbc`), and its registers (`i8042reg`) are here since N10.6.1; its
 //! attachment is `kernel::dev::isa::pckbc_isa`. So are the parallel port's driver, lpt(4) (`lpt`), and
-//! its registers (`lptreg`) since N10.6.4; its attachment is `kernel::dev::isa::lpt_isa`.
-//! pluart(4) is arm64's: its attachments are.
+//! its registers (`lptreg`) since N10.6.4; its attachments are `kernel::dev::isa::lpt_isa` and
+//! `kernel::dev::puc::lpt_puc`. pluart(4) is arm64's: its attachments are.
 
 pub mod ahci;
 pub mod ahci_pmp;

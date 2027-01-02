@@ -1147,3 +1147,5 @@ metadata:
 - A test of register contents that infers the way out of the kernel from %rcx must look at the interrupted frame too: a handler interrupted in its first instructions still holds the values sysretq gave it.
 - A test of the kernel's ways in and out is proved by spoiling them: put the loss in `vector.S` only for a value that the test alone loads (a `cmpl` of its pattern), or init dies before the test runs; `git checkout -- <file>` after, and a green run.
 - A skipped comparison hides its neighbours: `regs` left out the control words of every SIGFPE for one trap's sake; accept the two lawful values and print which, never skip.
+- An `[[extra]]` with `upstream` whose C notice has a line that ends in a space: `cargo fmt` strips it and `lz check` then refuses the file. `#[rustfmt::skip]` on its `mod` declaration, with a note in the file (precedents: usbdevs_data, lpt_puc); run `lz check` after the last `fmt`, not before.
+- `#[cfg(target_arch = "x86_64")]` on a module (com_isa, lpt_isa) hides it from the host tests and from `cargo check` on this Mac: only `EMIBSD_ARCHS=amd64 just build` and the amd64 clippy read it.

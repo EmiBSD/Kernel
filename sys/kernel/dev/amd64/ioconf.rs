@@ -65,12 +65,15 @@ use crate::dev::pci::nvme_pci::NVME_PCI;
 use crate::dev::pci::ohci_pci::OHCI;
 use crate::dev::pci::pci::PCI;
 use crate::dev::pci::ppb::PPB;
+use crate::dev::pci::puc::PUC;
 use crate::dev::pci::sdhc_pci::SDHC_PCI;
 use crate::dev::pci::uhci_pci::UHCI;
 use crate::dev::pci::virtio_pci::VIRTIO_PCI;
 use crate::dev::pci::xhci_pci::XHCI;
 use crate::dev::pckbc::pckbd::PckbdDriver;
 use crate::dev::pckbc::pms::PmsDriver;
+use crate::dev::puc::com_puc::ComPuc;
+use crate::dev::puc::lpt_puc::LptPuc;
 use crate::dev::pv::if_vio::VIO;
 use crate::dev::pv::vioblk::VIOBLK;
 use crate::dev::pv::viomb::VIOMB;
@@ -131,6 +134,10 @@ static COM_ACPI: Typed<ComAcpi<Kern>> = Typed::NEW;
 static COM_ISA: Typed<ComIsa<Kern>> = Typed::NEW;
 /// `lpt_isa_ca`.
 static LPT_ISA: Typed<LptIsa> = Typed::NEW;
+/// `com_puc_ca`, with the kernel's glue.
+static COM_PUC: Typed<ComPuc<Kern>> = Typed::NEW;
+/// `lpt_puc_ca`, with the kernel's glue.
+static LPT_PUC: Typed<LptPuc<Kern>> = Typed::NEW;
 /// `pckbc_isa_ca`.
 static PCKBC_ISA: Typed<PckbcIsa> = Typed::NEW;
 /// `pckbd_ca`, with the kernel's glue.
@@ -222,6 +229,8 @@ const PV_MII: &[i16] = &[67];
 const PV_AUDIO: &[i16] = &[51, 72];
 /// `pv[]` for children of `efifb0` (`cfdata[76]`).
 const PV_EFIFB: &[i16] = &[76];
+/// `pv[]` for children of `puc*` (`cfdata[79]`).
+const PV_PUC: &[i16] = &[79];
 
 /// `loc[]` at `pcibus` with the default `bus = -1`.
 const LOC_PCIBUS_UNK: &[i64] = &[-1];
@@ -250,6 +259,8 @@ const LOC_UCOMBUS_UNK: &[i64] = &[-1];
 const LOC_MII_UNK: &[i64] = &[-1];
 /// `loc[]` at `wsemuldisplaydev` with the defaults `console = -1, primary = -1, mux = 1`.
 const LOC_WSEMULDISPLAYDEV_UNK: &[i64] = &[-1, -1, 1];
+/// `loc[]` at `puc` with the default `port = -1`.
+const LOC_PUC_UNK: &[i64] = &[-1];
 
 /// `cf_locnames` at `pcibus`: `bus`.
 const LN_PCIBUS: i32 = 1;
@@ -277,10 +288,12 @@ const LN_UCOMBUS: i32 = 35;
 const LN_MII: i32 = 37;
 /// `cf_locnames` at `wsemuldisplaydev`: `console`, `primary`, `mux`.
 const LN_WSEMULDISPLAYDEV: i32 = 39;
+/// `cf_locnames` at `puc`: `port`.
+const LN_PUC: i32 = 43;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 79] = [
+static CFDATA: [Cfdata; 82] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -439,6 +452,12 @@ static CFDATA: [Cfdata; 79] = [
     Cfdata::new(&WSDISPLAY, 0, FSTATE_NOTFOUND, LOC_WSEMULDISPLAYDEV_UNK, 0, PV_EFIFB, LN_WSEMULDISPLAYDEV, 0),
     // 78: lpt0 at isa? port 0x378 irq 7 (sys/arch/amd64/conf/GENERIC:435)
     Cfdata::new(&LPT_ISA, 0, FSTATE_NOTFOUND, &[0x378, 0, -1, 0, 7, -1, -1], 0, PV_ISA, LN_ISA, 0),
+    // 79: puc* at pci? (sys/arch/amd64/conf/GENERIC:373)
+    Cfdata::new(&PUC, 0, FSTATE_STAR, LOC_PCI_UNK, 0, PV_PCI, LN_PCI, 0),
+    // 80: com* at puc? (sys/arch/amd64/conf/GENERIC:429)
+    Cfdata::new(&COM_PUC, 4, FSTATE_STAR, LOC_PUC_UNK, 0, PV_PUC, LN_PUC, 4),
+    // 81: lpt* at puc? (sys/arch/amd64/conf/GENERIC:438)
+    Cfdata::new(&LPT_PUC, 1, FSTATE_STAR, LOC_PUC_UNK, 0, PV_PUC, LN_PUC, 1),
 ];
 
 /// `locnames[]`: the names of the locators.
@@ -470,11 +489,11 @@ static LOCNAMES: [&[u8]; 25] = [
     b"primary",
 ];
 /// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's, isa's, pckbcslot's,
-/// wskbddev's, wsmousedev's, uhub's, uhidbus's, ucombus's, mii's and
-/// wsemuldisplaydev's, each in the order of a row's.
-static LOCNAMP: [i16; 43] = [
+/// wskbddev's, wsmousedev's, uhub's, uhidbus's, ucombus's, mii's,
+/// wsemuldisplaydev's and puc's, each in the order of a row's.
+static LOCNAMP: [i16; 45] = [
     -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1, 13, -1, 14, 15, -1, 15, -1,
-    6, 16, 17, 18, 19, 20, -1, 21, -1, 22, -1, 23, -1, 14, 24, 15, -1,
+    6, 16, 17, 18, 19, 20, -1, 21, -1, 22, -1, 23, -1, 14, 24, 15, -1, 6, -1,
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

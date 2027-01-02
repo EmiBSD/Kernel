@@ -297,7 +297,7 @@ driver's own structures.
 | `dev/efi/` | Extensible Firmware Interface | `efi(4)`: the runtime services the kernel keeps after boot (the real-time clock, variables) |
 | `dev/i2c/` | Inter-Integrated Circuit | the two-wire bus (`iic(4)`): `i2c`, `i2c_exec`, `i2c_io` (`/dev/iic*`), `i2c_scan` (probing for known sensor chips) |
 | `dev/gpio/` | General-Purpose I/O | `gpio(4)`: pins exposed to userland (`gpioctl(8)`) |
-| `dev/puc/` | PCI universal communications | `com_puc`: serial ports on PCI multi-port cards |
+| `dev/puc/` | PCI universal communications | the ports of PCI multi-port cards (`puc(4)`, `dev/pci/puc`): `com_puc` (serial), `lpt_puc` (parallel) |
 | `dev/microcode/` | | firmware the kernel loads into a chip: `fxp` (Intel 8255x), `siop` (the NCR SCRIPTS processor) |
 
 ### The architectures

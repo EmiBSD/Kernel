@@ -191,6 +191,7 @@ use crate::dev::ic::comreg::{
     LSR_RXRDY, LSR_TSRE, LSR_TXRDY, MCR_DTR, MCR_LOOPBACK, MCR_RTS,
 };
 use crate::dev::pio;
+use crate::dev::subregion::Subregion;
 use crate::time::clock::delay;
 use crate::vm::km::{map_device, unmap_device};
 
@@ -366,7 +367,7 @@ pub fn com_map(place: &Place) -> Result<(Port, Option<ComConsole>), Errno> {
 }
 
 /// The console and its registers, when the UART at `place` is that one.
-fn com_console(place: &Place) -> Option<(ComConsole, Port)> {
+pub fn com_console(place: &Place) -> Option<(ComConsole, Port)> {
     console_at(COMCONS.get(), COMCONSIOH.get(), place)
 }
 
@@ -434,6 +435,10 @@ enum Regs {
     Own(BusRegs<Untyped>),
     /// The console's, which prints through them too.
     Console(&'static BusRegs<Untyped>),
+    /// Its part of a card's.
+    Card(Subregion),
+    /// None any more: what the port had is given back.
+    Gone,
     /// A test's UART.
     #[cfg(test)]
     Model(std::sync::Arc<testuart::Model>),
@@ -470,12 +475,33 @@ impl Port {
         })
     }
 
-    /// Gives the registers back; the console's stay the console's.
+    /// The registers of a port that is a part of a card: bytes side by side. `None` when the usual
+    /// ones are not all there.
+    pub fn part(regs: Subregion) -> Option<Self> {
+        (regs.len() >= COM_NPORTS).then(|| Self {
+            aligned: regs.is_aligned(4),
+            regs: Regs::Card(regs),
+            words: false,
+            shift: 0,
+        })
+    }
+
+    /// A port without registers: it reads as an empty bus does, and what is written is lost.
+    pub const fn gone() -> Self {
+        Self {
+            regs: Regs::Gone,
+            words: false,
+            shift: 0,
+            aligned: false,
+        }
+    }
+
+    /// Gives the registers back; the console's stay the console's, a card's its other ports'.
     pub fn unmap(self) {
         match self.regs {
             Regs::Own(BusRegs::Port(io)) => pio::unmap(io),
             Regs::Own(BusRegs::Mem(m)) => unmap_device(m),
-            Regs::Console(_) => {}
+            Regs::Console(_) | Regs::Card(_) | Regs::Gone => {}
             #[cfg(test)]
             Regs::Model(_) => {}
         }
@@ -495,6 +521,8 @@ impl Port {
             regs: match &self.regs {
                 Regs::Own(r) => Regs::Console(r),
                 Regs::Console(r) => Regs::Console(r),
+                Regs::Card(r) => Regs::Card(r.clone()),
+                Regs::Gone => Regs::Gone,
                 #[cfg(test)]
                 Regs::Model(m) => Regs::Model(m.clone()),
             },
@@ -510,6 +538,8 @@ impl Port {
         let regs = match &self.regs {
             Regs::Own(r) => r,
             Regs::Console(r) => r,
+            Regs::Card(r) => return r.read_at(at),
+            Regs::Gone => return !0,
             #[cfg(test)]
             Regs::Model(m) => return m.read(reg),
         };
@@ -527,6 +557,8 @@ impl Port {
         let regs = match &self.regs {
             Regs::Own(r) => r,
             Regs::Console(r) => r,
+            Regs::Card(r) => return r.write_at(at, value),
+            Regs::Gone => return,
             #[cfg(test)]
             Regs::Model(m) => return m.write(reg, value),
         };
@@ -542,6 +574,8 @@ impl Port {
         let len = match &self.regs {
             Regs::Own(r) => r.len(),
             Regs::Console(r) => r.len(),
+            Regs::Card(r) => r.len(),
+            Regs::Gone => 0,
             #[cfg(test)]
             Regs::Model(m) => m.len,
         };
@@ -559,6 +593,8 @@ impl Port {
         match &self.regs {
             Regs::Own(r) => Some(r.read_at(at)),
             Regs::Console(r) => Some(r.read_at(at)),
+            Regs::Card(r) => Some(r.read_at(at)),
+            Regs::Gone => None,
             #[cfg(test)]
             Regs::Model(_) => None,
         }
@@ -941,6 +977,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cards_port_is_its_own_part_of_the_card() {
+        let (_c, _g) = com1();
+        let card = pio::map(COM1.into(), 2 * COM_NPORTS).expect("the card's");
+        let card = Subregion::new(BusRegs::Port(card));
+        let second = card.part(COM_NPORTS, COM_NPORTS).and_then(Port::part);
+        let second = second.expect("the second port");
+        second.write(COM_MCR, 0x5a);
+        assert_eq!(writes(), [(12, 0x5a)]);
+        assert_eq!(second.read(COM_MCR), 0x5a);
+        // It ends with the card.
+        assert!(second.reaches(7) && !second.reaches(8));
+        // Of the second word only the first byte was written: the others are an empty bus's.
+        let words = (second.word(1), second.word(2));
+        assert_eq!(words, (Some(0xffff_ff5a), None));
+        // Seven registers are no port.
+        assert!(card.part(9, 7).and_then(Port::part).is_none());
+
+        // Who lets the last of them go gives them back.
+        drop(card);
+        let whole = || pio::map::<Untyped>(COM1.into(), 2 * COM_NPORTS);
+        assert!(whole().is_err());
+        second.unmap();
+        assert!(whole().is_ok());
+    }
+
+    #[test]
+    fn a_port_that_is_gone_reads_as_an_empty_bus() {
+        let (_c, _g) = com1();
+        let p = Port::gone();
+        p.write(COM_IER, 1);
+        assert_eq!(writes(), []);
+        assert_eq!((p.read(COM_IIR), p.word(0)), (0xff, None));
+        assert_eq!(p.read_past(COM_DATA), None);
+        p.unmap();
+    }
+
+    #[test]
     fn registers_that_are_words_apart() {
         let (c, _g) = com1();
         let c = ComConsole {
@@ -1200,6 +1273,21 @@ pub(crate) mod testuart {
         pub(crate) lost: usize,
         /// How many registers were read or written.
         pub(crate) accesses: usize,
+    }
+
+    /// The UART at the machine's ports from `base` on.
+    pub(crate) struct OnPorts {
+        pub(crate) base: u16,
+        pub(crate) uart: Arc<Model>,
+    }
+
+    impl hal::dev::pio::TestDevice for OnPorts {
+        fn read(&mut self, port: u16) -> u8 {
+            self.uart.read(usize::from(port - self.base))
+        }
+        fn write(&mut self, port: u16, v: u8) {
+            self.uart.write(usize::from(port - self.base), v);
+        }
     }
 
     /// The UART, behind a [`Port`].
