@@ -148,8 +148,10 @@
 //!   (`pmap_enter_special`), N10.7's.
 //! - `ddb_init` (the symbols that boot(8) loads) is not ported, as on arm64.
 //! - `early_pte_pages`, the three pages that the C keeps at `first_avail` for efifb's first mapping
-//!   of the screen, are not kept: they are free memory. The console on the firmware's screen, which
-//!   maps it in `cninit`, before [`memory`], takes its own (N10.6.2).
+//!   of the screen, are not kept: they are free memory. `hal`'s `map_early`, which makes that mapping,
+//!   has its own.
+//! - The frame buffer of coreboot's tables is looked for before the console, by [`getbootinfo`], and
+//!   not by the console: they are in memory that only the boot reads.
 //! - A boot(8) that passes no memory map is a panic. What a map gives is `base::memmap`'s to say.
 //! - The EFI memory map is copied first, before the kernel takes a page of the memory, into a static
 //!   here; the C's copy is after `pmap_bootstrap`, in the pages after its tables. So the copy does
@@ -161,9 +163,6 @@
 //! - The message buffer is a static of `kernel::base::log` until the memory is loaded: what
 //!   `init_x86_64` prints before that is in `dmesg(8)` too.
 //! - A `BOOTARG_BOOTSR` is wiped by its own length, whatever it is.
-//! - wsdisplay(4)'s console, the first of the C's `constab[]`, arrives with its drivers: on a
-//!   machine whose loader chose the screen (`tty pc0`) there is no console yet, and what the
-//!   kernel prints is in the message buffer alone.
 //! - A console whose registers are memory, a serial port that the ACPI tables name, is there from
 //!   [`cpu_startup`], when the kernel's map is: the C maps it before the memory is loaded. What was
 //!   printed before is in the message buffer alone (N10.4.13).
@@ -184,7 +183,8 @@
 //! - `mem_clusters[]` is a value of `base::memmap`, made by [`memory`], which gives the pmap and
 //!   `uvm` their parts of it; LZ and the C keep a global that several functions edit.
 //! - `kern_end` and `avail_start` are `base::memmap`'s `KERNEL_LAYOUT`, which [`memory`] sets once,
-//!   and `bios_efiinfo` is [`bios_efiinfo`], the record's copy (N10.4.4).
+//!   and `bios_efiinfo` is [`bios_efiinfo`], the record's copy (N10.4.4), which [`getbootinfo`] makes,
+//!   before the console, whose screen it names.
 
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -213,6 +213,7 @@ use sysdefs::dev::biosvar::{
 use sysdefs::proc::reboot::{RB_CONFIG, RB_KDB};
 
 use super::sysctl::Machine;
+use super::wscons_machdep::ws_constab;
 use crate::assert::kpanic;
 use crate::base::amd64::dump::DUMPMEM;
 use crate::base::bootinfo::{BIOS_DISKS, BootArgs};
@@ -226,6 +227,7 @@ use crate::base::reboot::BOOTHOWTO;
 use crate::base::sysctl::SysctlReq;
 use crate::base::vers;
 use crate::dev::amd64::clock::{i8254_startclock, startclocks};
+use crate::dev::amd64::efifb::efifb_find;
 use crate::dev::amd64::intr::intr_default_setup;
 use crate::dev::amd64::rtc::rtcinit;
 use crate::dev::amd64::tsc::{tsc_frequency, tsc_is_invariant};
@@ -335,7 +337,6 @@ pub fn init_x86_64(args: LoaderArgs) -> Result<(), &'static str> {
     BOOTHOWTO.store(args.howto().cast_signed(), Ordering::Relaxed);
     let disks_left = getbootinfo(&args);
 
-    // constab[]: wsdisplay(4)'s is first in the C (see the module's deviations).
     // A serial port whose registers are memory waits for cpu_startup, when the kernel can map
     // them; what is printed before is in `dmesg`.
     if !comcons_in_memory() {
@@ -383,6 +384,14 @@ fn getbootinfo(args: &LoaderArgs) -> usize {
     if let Some(c) = list.com_console() {
         comcons_set(c);
     }
+    // BOOTARG_EFIINFO: the last one's, as the C. The console's screen may be there.
+    if let Some(info) = list
+        .last(BOOTARG_EFIINFO)
+        .and_then(|q| list.get::<BiosEfiinfo>(&q))
+    {
+        let _ = BIOS_EFIINFO.set(info);
+    }
+    efifb_find(bios_efiinfo(), &|at, dst| args.read_phys(at, dst).is_ok());
     for q in list.records() {
         match q.ba_type {
             BOOTARG_DDB => {
@@ -408,7 +417,7 @@ fn getbootinfo(args: &LoaderArgs) -> usize {
                     set_bootmac(m.mac);
                 }
             }
-            // BOOTARG_CONSDEV, _DISKINFO and _CKSUMLEN are above; BOOTARG_MEMMAP and _EFIINFO are
+            // BOOTARG_CONSDEV, _DISKINFO, _CKSUMLEN and _EFIINFO are above; BOOTARG_MEMMAP is
             // `memory`'s. BOOTARG_UCODE stays in the list for the step that reads it;
             // BOOTARG_APMINFO and _PCIINFO are i386's.
             _ => {}
@@ -448,13 +457,9 @@ fn memory(args: &LoaderArgs) {
 
     // Relocate the EFI memory map, whose pages may be uvm's soon, and the SMBIOS tables, whose
     // pages may be too.
-    if let Some(info) = list
-        .last(BOOTARG_EFIINFO)
-        .and_then(|q| list.get::<BiosEfiinfo>(&q))
-    {
-        keep_efi_mmap(args, &info);
-        bios::keep_firmware_smbios(&info, &|at, dst| args.read_phys(at, dst).is_ok());
-        let _ = BIOS_EFIINFO.set(info);
+    if let Some(info) = bios_efiinfo() {
+        keep_efi_mmap(args, info);
+        bios::keep_firmware_smbios(info, &|at, dst| args.read_phys(at, dst).is_ok());
     }
 
     // Call pmap initialization to make the kernel's address space: before the pages are loaded
@@ -657,7 +662,7 @@ pub fn cpu_startup() {
 
 /// `cninit()` over this machine's `constab[]`: the console is the kernel's from here on.
 fn console_init() {
-    cninit(&[com_constab()]);
+    cninit(&[ws_constab(), com_constab()]);
     if cn_tab().is_some() {
         // `hal`'s own line to COM1, which is the emulator's: the console has the port now.
         hal::boot::zone(Zone::Console);

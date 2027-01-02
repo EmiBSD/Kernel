@@ -20,8 +20,8 @@
 //! amd64's pmap behind `hal::vm::pmap` (N3.1): `backend` (the `PmapBackend` implementation: pmaps,
 //! pv lists, PTPs, the mapping functions), `tables` (the frame view of the direct map, the
 //! walks, the PTE bits the boot path decides), `tlb` (the shootdown protocol and the MMU's
-//! instructions) and `layout` (the slot layout and the page-table geometry, pure constants, also
-//! compiled for the host tests).
+//! instructions), `early` (the firmware's screen, mapped before the bootstrap) and `layout` (the
+//! slot layout and the page-table geometry, pure constants, also compiled for the host tests).
 //!
 //! What amd64's other machine code names by path: `PG_NX_BIT`, `PG_CRYPT`, `PG_G_KERN`
 //! (`start.S` by symbol, the trap code); the five `TLB_SHOOT_*` (`vector.S`, by symbol); `wbinvd`
@@ -30,6 +30,7 @@
 //! boot(8), N10.4.2).
 
 pub(crate) mod backend;
+pub(crate) mod early;
 pub mod layout;
 pub mod tables;
 pub mod tlb;
@@ -37,6 +38,7 @@ pub mod tlb;
 pub(crate) use backend::{Backend, PmapMd, PvHead};
 pub use backend::{find_pte, is_text, write_text};
 pub(super) use backend::{kernel_root, remove_guard, remove_text, text_range, text_write};
+pub use early::map_early;
 pub use tables::{PG_CRYPT, PG_G_KERN, PG_NX_BIT};
 pub use tlb::wbinvd;
 pub(super) use tlb::{

@@ -299,6 +299,7 @@ fn boot_media(
             selftest: Vec::new(),
             boot_die: None,
             swap: 0,
+            screen: None,
         },
         &out,
     )?;

@@ -61,6 +61,12 @@
 //!   memory fits in, the image is attached without `snapshot=on`, the kernel is asked to mark its
 //!   memory (`selftest=dump`), and once the boot has passed the crash dump that it left there is read
 //!   back (`dumpcheck.rs`).
+//! - `--screen-console` (N10.6.2, amd64, a per-run image) leaves the console on the screen and the
+//!   keyboard: no `set tty com0` in `boot.conf`, and the tree's getty on ttyC0, or still on tty00
+//!   when the machine has no display (`--no-vga`).
+//! - `--gop WxH` (N10.6.2, amd64): before the boot line, xtask types boot(8)'s `machine gop`, looks for
+//!   a mode of that size in the answer and types `machine gop N` ([`BootTypist`]). A firmware with no
+//!   such mode fails the run, with the modes that it has.
 //! - The installer's media (`install.rs`) are [`image`]s of [`Root::Bare`] with `bsd.rd` at
 //!   `/bsd`.
 //! - [`replace_loader`] puts an efiboot of ours on an installed OpenBSD's own disk, for
@@ -106,12 +112,23 @@ pub(crate) const DIE_MARKS: &str = "12345abc678de";
 /// so the prompt comes, and turns the prompt's timeout off so that the smoke types at it.
 /// amd64's first moves the console to the first serial port, as OpenBSD's installer writes it:
 /// efiboot starts on the firmware's console and the kernel takes the console efiboot has.
-/// arm64's kernel finds its serial port in the device tree.
-fn boot_conf(arch: Arch) -> &'static str {
+/// arm64's kernel finds its serial port in the device tree. With `--screen-console` (`screen`)
+/// that line is not there, as on a PC: the console is the firmware's, and then the kernel's own on
+/// the screen.
+fn boot_conf(arch: Arch, screen: bool) -> &'static str {
     match arch {
-        Arch::Amd64 => "set tty com0\nset timeout 0\necho efiboot: boot.conf read\n",
-        Arch::Arm64 => "set timeout 0\necho efiboot: boot.conf read\n",
+        Arch::Amd64 if !screen => "set tty com0\nset timeout 0\necho efiboot: boot.conf read\n",
+        _ => "set timeout 0\necho efiboot: boot.conf read\n",
     }
+}
+
+/// `text`, the staged tree's ttys(5), with its getty on the screen's terminal instead of the serial
+/// port's, as OpenBSD's amd64 has it (`--screen-console`).
+fn screen_ttys(text: &str) -> Result<String> {
+    if !text.contains("\ntty00\t") {
+        return Err("etc/ttys: no tty00 line".into());
+    }
+    Ok(text.replace("\ntty00\t", "\nttyC0\t"))
 }
 
 /// The `.EFI` file name of `arch`'s efiboot.
@@ -241,6 +258,16 @@ pub(crate) struct ImageSpec {
     pub boot_die: Option<char>,
     /// `--dump`: the sectors of the swap partition, `b`, at the end of the disk; 0 for none.
     pub swap: u64,
+    /// `--screen-console` (amd64): the console is the screen and the keyboard ([`boot_conf`]), and the
+    /// tree's getty is there too if the machine has a display ([`screen_ttys`]).
+    pub screen: Option<Display>,
+}
+
+/// Whether the machine of a `--screen-console` boot has a display (`--no-vga`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Display {
+    Yes,
+    No,
 }
 
 /// The two images every recipe may boot ([`shared_path`]).
@@ -583,6 +610,12 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
             let text =
                 fs::read_to_string(&fstab).map_err(|e| format!("{}: {e}", fstab.display()))?;
             fs::write(&fstab, root_fstab(&text, spec.duid)?)?;
+            if spec.screen == Some(Display::Yes) {
+                let ttys = staging.join("etc/ttys");
+                let text =
+                    fs::read_to_string(&ttys).map_err(|e| format!("{}: {e}", ttys.display()))?;
+                fs::write(&ttys, screen_ttys(&text)?)?;
+            }
             owners_text =
                 fs::read_to_string(owners).map_err(|e| format!("{}: {e}", owners.display()))?;
         }
@@ -601,7 +634,10 @@ fn make_ffs(root: &Path, spec: &ImageSpec, work: &Path) -> Result<Vec<u8>> {
         }
         fs::write(&bsd, k)?;
     }
-    fs::write(staging.join("etc/boot.conf"), boot_conf(arch))?;
+    fs::write(
+        staging.join("etc/boot.conf"),
+        boot_conf(arch, spec.screen.is_some()),
+    )?;
     // A seed boot(8) can read (and marks used, sticky bit, as on a real install).
     let seed: Vec<u8> = (0..256u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
@@ -930,6 +966,13 @@ fn spec_from_args(root: &Path, arch: Arch, args: &[&str]) -> Result<ImageSpec> {
             .map(parse_die)
             .transpose()?,
         swap: dump.map_or(0, dump_swap),
+        screen: args.contains(&"--screen-console").then(|| {
+            if args.contains(&"--no-vga") {
+                Display::No
+            } else {
+                Display::Yes
+            }
+        }),
     })
 }
 
@@ -967,10 +1010,11 @@ pub(crate) fn image_command(root: &Path, args: &[&str]) -> Result<()> {
             if optional_flag(args, "--duid").is_some()
                 || !spec.selftest.is_empty()
                 || spec.boot_die.is_some()
+                || spec.screen.is_some()
             {
                 return Err(
                     "--shared images carry the default DUID and no preset: no --duid, no \
-                     --selftest, no --boot-die"
+                     --selftest, no --boot-die, no --screen-console"
                         .into(),
                 );
             }
@@ -1000,6 +1044,7 @@ pub(crate) fn tree_image(root: &Path, arch: Arch, kernel: &Path, out: &Path) -> 
             selftest: Vec::new(),
             boot_die: None,
             swap: 0,
+            screen: None,
         },
         out,
     )?;
@@ -1047,6 +1092,8 @@ pub(crate) struct EfiBoot {
     /// What xtask types at every `boot> ` (`boot`, with `--boot-flags`' flags); `None` with
     /// `--boot-manual`, where the recipe's own sends type there.
     pub boot_line: Option<String>,
+    /// `--gop WxH`: the screen's mode, chosen at the prompt before [`EfiBoot::boot_line`].
+    pub gop: Option<(u32, u32)>,
     /// `--expect-root`: the root line's tail, `(<duid>.a) swap on`: the kernel found its root
     /// by the DUID efiboot passed.
     pub expect_root: Option<String>,
@@ -1128,12 +1175,26 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     } else {
         Some(boot_line(optional_flag(args, "--boot-flags"))?)
     };
+    let gop = optional_flag(args, "--gop").map(parse_gop).transpose()?;
+    if gop.is_some() && (arch != Arch::Amd64 || boot_line.is_none()) {
+        return Err(
+            "--gop: a boot of --arch amd64, whose loader alone sets a mode, without --boot-manual"
+                .into(),
+        );
+    }
     let medium = boot_medium(arch, args)?;
     let dump = dump_memory(args)?;
     if dump.is_some() && (arch != Arch::Amd64 || shared.is_some()) {
         return Err(
             "--dump: a boot of --arch amd64, whose kernel alone writes a crash dump, from an image \
              of its own (--kernel K --root ...)"
+                .into(),
+        );
+    }
+    if args.contains(&"--screen-console") && (arch != Arch::Amd64 || shared.is_some()) {
+        return Err(
+            "--screen-console: a boot of --arch amd64, whose loader alone chooses between the \
+             screen and the serial port, from an image of its own (--kernel K --root ...)"
                 .into(),
         );
     }
@@ -1188,12 +1249,32 @@ pub(crate) fn boot_args(root: &Path, arch: Arch, args: &[&str]) -> Result<EfiBoo
     Ok(EfiBoot {
         image: image_path,
         boot_line,
+        gop,
         expect_root: args
             .contains(&"--expect-root")
             .then(|| format!("({}.a) swap on", duid_hex(duid))),
         expect_disk,
         dump,
     })
+}
+
+/// `--gop`'s `WxH`.
+fn parse_gop(spec: &str) -> Result<(u32, u32)> {
+    spec.split_once('x')
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .ok_or_else(|| format!("--gop {spec:?}: expected WxH").into())
+}
+
+/// The modes that boot(8)'s `machine gop` lists in `answer`: each one's number and size
+/// (`Mode 3: 800 x 600 (stride = 800)`).
+fn gop_modes(answer: &str) -> Vec<(u32, (u32, u32))> {
+    let mode = |line: &str| {
+        let (n, rest) = line.trim().strip_prefix("Mode ")?.split_once(": ")?;
+        let (w, rest) = rest.split_once(" x ")?;
+        let (h, _) = rest.split_once(' ')?;
+        Some((n.parse().ok()?, (w.parse().ok()?, h.parse().ok()?)))
+    };
+    answer.lines().filter_map(mode).collect()
 }
 
 /// How long a typed character may take to come back on the console before it is typed again
@@ -1223,6 +1304,32 @@ pub(crate) struct BootTypist {
     /// Where in the transcript the answer to the last line typed by its echo begins, until
     /// [`BootTypist::typed`] takes it.
     typed: Option<usize>,
+    /// `--gop`.
+    gop: Option<Gop>,
+    /// Why there is nothing more to type.
+    refused: Option<String>,
+}
+
+/// `--gop`'s mode, which takes two lines of its own before the boot line.
+#[derive(Clone, Debug)]
+struct Gop {
+    /// The size asked for.
+    size: (u32, u32),
+    /// The boot line.
+    boot: String,
+    /// What the next prompt gets.
+    next: GopLine,
+}
+
+/// A line of [`Gop`]'s.
+#[derive(Clone, Copy, Debug)]
+enum GopLine {
+    /// `machine gop`, which lists the modes.
+    List,
+    /// `machine gop N`, N from the list, which begins here in the transcript.
+    Set(usize),
+    /// The boot line.
+    Boot,
 }
 
 /// A character typed, and not yet answered.
@@ -1244,7 +1351,48 @@ impl BootTypist {
             echoed: arch == Arch::Amd64,
             typing: None,
             typed: None,
+            gop: None,
+            refused: None,
         }
+    }
+
+    /// The same typist, which first sets the screen's mode to the one of `size`, if that is asked.
+    pub(crate) fn with_gop(mut self, size: Option<(u32, u32)>) -> BootTypist {
+        self.gop = size.map(|size| Gop {
+            size,
+            boot: self.line.clone(),
+            next: GopLine::List,
+        });
+        self
+    }
+
+    /// Why this boot cannot go on: the firmware has no mode of `--gop`'s size.
+    pub(crate) fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// With `--gop`, the line for the prompt that ends at `prompt` of `transcript`.
+    fn take_gop_line(&mut self, transcript: &[u8], prompt: usize) {
+        let Some(gop) = self.gop.as_mut() else {
+            return;
+        };
+        (self.line, gop.next) = match gop.next {
+            GopLine::List => ("machine gop\n".to_string(), GopLine::Set(prompt)),
+            GopLine::Set(from) => {
+                let answer = String::from_utf8_lossy(&transcript[from..prompt]).into_owned();
+                let modes = gop_modes(&answer);
+                let Some((n, _)) = modes.iter().find(|(_, size)| *size == gop.size) else {
+                    let (w, h) = gop.size;
+                    self.refused = Some(format!(
+                        "--gop {w}x{h}: the firmware has no such mode; its modes: {modes:?}"
+                    ));
+                    return;
+                };
+                (format!("machine gop {n}\n"), GopLine::Boot)
+            }
+            // A `--reboot`'s next prompt starts again.
+            GopLine::Boot => (gop.boot.clone(), GopLine::List),
+        };
     }
 
     /// The typist of `line`, a recipe's `--send` after the trigger `after`, when that line has to be
@@ -1301,7 +1449,10 @@ impl BootTypist {
             return None;
         };
         self.from = from + i + prompt.len();
-        if self.echoed {
+        self.take_gop_line(transcript, self.from);
+        if self.refused.is_some() {
+            None
+        } else if self.echoed {
             self.type_character(0, transcript.len(), now)
         } else {
             Some(self.line.clone())
@@ -1565,11 +1716,42 @@ mod tests {
 
     #[test]
     fn amd64s_boot_conf_moves_the_console_to_the_serial_port_first() {
-        assert!(boot_conf(Arch::Amd64).starts_with("set tty com0\n"));
-        assert!(!boot_conf(Arch::Arm64).contains("com0"));
+        assert!(boot_conf(Arch::Amd64, false).starts_with("set tty com0\n"));
+        assert!(!boot_conf(Arch::Arm64, false).contains("com0"));
         for a in [Arch::Amd64, Arch::Arm64] {
-            assert!(boot_conf(a).ends_with("set timeout 0\necho efiboot: boot.conf read\n"));
+            assert!(boot_conf(a, false).ends_with("set timeout 0\necho efiboot: boot.conf read\n"));
         }
+    }
+
+    #[test]
+    fn a_screen_console_has_no_serial_line_in_boot_conf_and_its_getty_on_the_screen() {
+        assert!(!boot_conf(Arch::Amd64, true).contains("set tty"));
+        let ttys = "console\tx\toff secure\ntty00\tx\ton secure\n";
+        assert_eq!(
+            screen_ttys(ttys).unwrap(),
+            "console\tx\toff secure\nttyC0\tx\ton secure\n"
+        );
+        assert!(screen_ttys("console\tx\n").is_err());
+        let refused = |arch, args: &[&str]| {
+            boot_args(Path::new("/nonexistent"), arch, args)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(
+            refused(Arch::Amd64, &["--image", "tree", "--screen-console"])
+                .contains("an image of its own")
+        );
+        assert!(
+            refused(Arch::Arm64, &["--root", "tree", "--screen-console"]).contains("--arch amd64")
+        );
+        assert!(refused(Arch::Arm64, &["--root", "tree", "--gop", "800x600"]).contains("--gop"));
+        assert!(
+            refused(
+                Arch::Amd64,
+                &["--root", "tree", "--boot-manual", "--gop", "800x600"]
+            )
+            .contains("without --boot-manual")
+        );
     }
 
     #[test]
@@ -1651,6 +1833,56 @@ mod tests {
         // The next prompt, a reboot's.
         serial.extend_from_slice(b"boot> ");
         assert_eq!(t.poll(&serial, start + late * 9).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_mode_is_chosen_by_its_size() {
+        assert_eq!(parse_gop("800x600").unwrap(), (800, 600));
+        for bad in ["800", "800x", "x600", "ax1", ""] {
+            assert!(parse_gop(bad).is_err(), "{bad:?}");
+        }
+        let now = Instant::now();
+        // A loader that echoes what it is sent and lists its modes; the line of each Enter.
+        let boot = |size| {
+            let mut t = BootTypist::new(Arch::Amd64, "boot\n").with_gop(Some(size));
+            let mut serial = b"boot> ".to_vec();
+            let (mut lines, mut line) = (Vec::new(), String::new());
+            while lines.last().is_none_or(|l| l != "boot") && t.refused().is_none() {
+                match t.poll(&serial, now).as_deref() {
+                    Some("\n") => {
+                        let answer = match line.as_str() {
+                            "machine gop" => {
+                                "Mode 0: 1280 x 800 (stride = 1280)\r\n\
+                                 Mode 7: 800 x 600 (stride = 832)\r\n\r\nCurrent Mode = 0\r\n"
+                            }
+                            "boot" => "booting hd0a:/bsd\r\n",
+                            _ => "Current Mode = 7\r\n",
+                        };
+                        serial.extend(format!("\r\n{answer}boot> ").bytes());
+                        lines.push(std::mem::take(&mut line));
+                    }
+                    Some(c) => {
+                        line.push_str(c);
+                        serial.extend(c.bytes());
+                    }
+                    None => {}
+                }
+            }
+            (lines, t.refused().map(str::to_string))
+        };
+        assert_eq!(
+            boot((800, 600)),
+            (
+                ["machine gop", "machine gop 7", "boot"]
+                    .map(String::from)
+                    .to_vec(),
+                None
+            )
+        );
+        let (lines, refused) = boot((1024, 768));
+        assert_eq!(lines, ["machine gop"]);
+        let refused = refused.unwrap();
+        assert!(refused.contains("--gop 1024x768") && refused.contains("(7, (800, 600))"));
     }
 
     /// A recipe's lines at amd64's prompt: each at the prompt after the answer to the one before.

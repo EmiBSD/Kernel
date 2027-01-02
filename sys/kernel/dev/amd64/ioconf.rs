@@ -21,7 +21,7 @@
 //! Not an OpenBSD file; arm64's (`kernel::dev::arm64::ioconf`) says how the tables are laid out.
 //!
 //! ## Deviations
-//! - The rows are those of the drivers that N10.4 and N10.5 have brought, each step's in the order in which
+//! - The rows are those of the drivers that N10.4 to N10.6 have brought, each step's in the order in which
 //!   `config(8)` puts GENERIC's. A row comes with its driver; LZ's table, whole, stays in the frozen
 //!   tree until the last one is here.
 
@@ -35,6 +35,7 @@ use crate::dev::amd64::acpi_machdep::AcpiBiosDriver;
 use crate::dev::amd64::acpipci::ACPIPCI;
 use crate::dev::amd64::bios::BIOS;
 use crate::dev::amd64::cpu::CPU;
+use crate::dev::amd64::efifb::EfifbDriver;
 use crate::dev::amd64::ioapic::IOAPIC;
 use crate::dev::amd64::mainbus::MAINBUS;
 use crate::dev::amd64::nvram::nvramattach;
@@ -94,6 +95,7 @@ use crate::dev::usb::ums::UmsDriver;
 use crate::dev::usb::usb::USB;
 use crate::dev::usb::uwacom::UwacomDriver;
 use crate::dev::vnd::vndattach;
+use crate::dev::wscons::wsdisplay::WsdisplayDriver;
 use crate::dev::wscons::wskbd::WskbdDriver;
 use crate::dev::wscons::wsmouse::WsmouseDriver;
 use crate::dev::wscons::wsmux::wsmuxattach;
@@ -156,6 +158,10 @@ static UKBD: Typed<UkbdDriver<Kern>> = Typed::NEW;
 static UMS: Typed<UmsDriver<Kern>> = Typed::NEW;
 /// `uwacom_ca`, with the kernel's glue.
 static UWACOM: Typed<UwacomDriver<Kern>> = Typed::NEW;
+/// `efifb_ca`, with the kernel's glue.
+static EFIFB: Typed<EfifbDriver<Kern>> = Typed::NEW;
+/// `wsdisplay_emul_ca`, with the kernel's glue.
+static WSDISPLAY: Typed<WsdisplayDriver<Kern>> = Typed::NEW;
 
 /// `pv[]` for children of `mainbus0` (`cfdata[0]`).
 const PV_MAINBUS: &[i16] = &[0];
@@ -211,6 +217,8 @@ const PV_MII: &[i16] = &[67];
 /// `pv[]` for children of the `audio` attribute, carried by `uaudio*` (`cfdata[51]`) and by
 /// `azalia*` (`cfdata[72]`): one row of `audio*`, merged as `usb*`'s.
 const PV_AUDIO: &[i16] = &[51, 72];
+/// `pv[]` for children of `efifb0` (`cfdata[76]`).
+const PV_EFIFB: &[i16] = &[76];
 
 /// `loc[]` at `pcibus` with the default `bus = -1`.
 const LOC_PCIBUS_UNK: &[i64] = &[-1];
@@ -237,6 +245,8 @@ const LOC_UHIDBUS_UNK: &[i64] = &[-1];
 const LOC_UCOMBUS_UNK: &[i64] = &[-1];
 /// `loc[]` at `mii` with the default `phy = -1`.
 const LOC_MII_UNK: &[i64] = &[-1];
+/// `loc[]` at `wsemuldisplaydev` with the defaults `console = -1, primary = -1, mux = 1`.
+const LOC_WSEMULDISPLAYDEV_UNK: &[i64] = &[-1, -1, 1];
 
 /// `cf_locnames` at `pcibus`: `bus`.
 const LN_PCIBUS: i32 = 1;
@@ -262,10 +272,12 @@ const LN_UHIDBUS: i32 = 33;
 const LN_UCOMBUS: i32 = 35;
 /// `cf_locnames` at `mii`: `phy`.
 const LN_MII: i32 = 37;
+/// `cf_locnames` at `wsemuldisplaydev`: `console`, `primary`, `mux`.
+const LN_WSEMULDISPLAYDEV: i32 = 39;
 
 /// `cfdata[]`.
 #[rustfmt::skip] // a line per row
-static CFDATA: [Cfdata; 76] = [
+static CFDATA: [Cfdata; 78] = [
     // 0: mainbus0 at root
     Cfdata::new(&MAINBUS, 0, FSTATE_NOTFOUND, &[], 0, &[], 0, 0),
     // 1: cpu0 at mainbus?
@@ -418,10 +430,14 @@ static CFDATA: [Cfdata; 76] = [
     Cfdata::new(&VIOMB, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
     // 75: viornd* at virtio? (sys/arch/amd64/conf/GENERIC:727)
     Cfdata::new(&VIORND, 0, FSTATE_STAR, &[], 0, PV_VIRTIO, 0, 0),
+    // 76: efifb0 at mainbus? (sys/arch/amd64/conf/GENERIC:440)
+    Cfdata::new(&EFIFB, 0, FSTATE_NOTFOUND, &[], 0, PV_MAINBUS, 0, 0),
+    // 77: wsdisplay0 at efifb? (sys/arch/amd64/conf/GENERIC:441)
+    Cfdata::new(&WSDISPLAY, 0, FSTATE_NOTFOUND, LOC_WSEMULDISPLAYDEV_UNK, 0, PV_EFIFB, LN_WSEMULDISPLAYDEV, 0),
 ];
 
 /// `locnames[]`: the names of the locators.
-static LOCNAMES: [&[u8]; 24] = [
+static LOCNAMES: [&[u8]; 25] = [
     b"bus",
     b"dev",
     b"function",
@@ -446,12 +462,14 @@ static LOCNAMES: [&[u8]; 24] = [
     b"reportid",
     b"portno",
     b"phy",
+    b"primary",
 ];
 /// `locnamp[]`: the empty run, then pcibus's, pci's, scsibus's, acpi's, isa's, pckbcslot's,
-/// wskbddev's, wsmousedev's, uhub's, uhidbus's, ucombus's and mii's, each in the order of a row's.
-static LOCNAMP: [i16; 39] = [
+/// wskbddev's, wsmousedev's, uhub's, uhidbus's, ucombus's, mii's and
+/// wsemuldisplaydev's, each in the order of a row's.
+static LOCNAMP: [i16; 43] = [
     -1, 0, -1, 1, 2, -1, 3, 4, -1, 5, -1, 6, 7, 8, 9, 10, 11, 12, -1, 13, -1, 14, 15, -1, 15, -1,
-    6, 16, 17, 18, 19, 20, -1, 21, -1, 22, -1, 23, -1,
+    6, 16, 17, 18, 19, 20, -1, 21, -1, 22, -1, 23, -1, 14, 24, 15, -1,
 ];
 
 /// `nam2blk[]` (autoconf.c:286): the block majors, by the driver's name.

@@ -19,8 +19,8 @@
 /* <CODE> */
 //! The machine itself, amd64: `machdep.c` (`machdep`), boot(9) ([`boot`], which the shared code
 //! reaches as `base::boot`), what its crash dump
-//! holds ([`dump`]), `machdep.*` ([`sysctl`]) and its operation of sysarch(2)
-//! (`sysarch`). Its devices are `kernel::dev::amd64`'s, its half of the debugger
+//! holds ([`dump`]), `machdep.*` ([`sysctl`]), its operation of sysarch(2)
+//! (`sysarch`) and its screen and keyboard as the console (`wscons_machdep`). Its devices are `kernel::dev::amd64`'s, its half of the debugger
 //! `kernel::ddb::amd64`'s. boot(9), the dump and `machdep.*` are the host's too, for their tests.
 
 pub mod boot;
@@ -30,6 +30,8 @@ pub mod machdep;
 #[cfg(target_arch = "x86_64")]
 pub mod sysarch;
 pub mod sysctl;
+#[cfg(target_arch = "x86_64")]
+mod wscons_machdep;
 
 #[cfg(target_arch = "x86_64")]
 pub use machdep::init_x86_64 as machine_init;
