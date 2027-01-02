@@ -55,17 +55,19 @@ $ sh -c 'ulimit -c unlimited; kill -SEGV $$'; echo status $?; ls -1
 ## entry
 # The system call entry's checks (N4.8b), each in a child with no controlling terminal and
 # no core file, its end printed: a call with the stack pointer pivoted off MAP_STACK
-# (stackpivot: SIGSEGV), SYS_getpid with bit 32 set in x8 (int-syscall: the number is an int,
-# the unpinned site SIGABRT), a plain unpinned SYS_getpid (unpinned-svc: SIGABRT). arm64 only
-# (amd64's at N10); it writes no file, so it runs where it is. A set of its own after
-# coredump, so no step id of expected.toml moves; this one is syscalls/entry#1.
+# (stackpivot: SIGSEGV), SYS_getpid with bit 32 set (int-syscall: on arm64 the number is an
+# int and the unpinned site SIGABRT, on amd64 it is the whole register and no call's), a plain
+# unpinned SYS_getpid (unpinned-svc: SIGABRT). It writes no file, so it runs where it is. A
+# set of its own after coredump, so no step id of expected.toml moves; this one is
+# syscalls/entry#1.
 $ difftest syscalls entry
 
 # The trap classes and the identification registers of the user-mode entry (decision 56, E0),
 # recorded before the entry moves: each case in a child, its signal and si_code printed by a
-# SA_SIGINFO handler (traps: udf, brk, a misaligned sp, an FP instruction), then the sixteen ID
+# SA_SIGINFO handler (traps: on arm64 udf, brk, a misaligned sp, an FP instruction; on amd64
+# ud2, int3, a division by 0, hlt, an SSE instruction), then, on arm64 only, the sixteen ID
 # register reads OpenBSD's emulate_msr answers, rt = x30 and xzr, the carry flag kept, and the
-# DFR0 read and an msr that raise SIGILL (idregs; match flags, never a value). arm64 only. Sets
+# DFR0 read and an msr that raise SIGILL (idregs; match flags, never a value). Sets
 # of their own after entry: syscalls/entry#2 and #3.
 $ difftest syscalls traps
 $ difftest syscalls idregs
@@ -76,7 +78,11 @@ $ difftest syscalls idregs
 # an svc the binary pins itself), a resolved page fault, a counted loop that timer interrupts
 # cross, and a brk whose handler clobbers what it may and returns through sigreturn. A fixed
 # header names what each event may change (difftest.c cites the C lines); per case `ok` or the
-# first register that differs, never a value. arm64 only. After idregs: syscalls/entry#4.
+# first register that differs, never a value. That is arm64's. amd64's (regs_amd64.c) makes
+# many more events, and says for each the way back from the kernel, sysretq or iretq, and for a
+# register that is wrong what it has: every system call's end, each trap that a handler can
+# survive, signals, switches, fork(2) and its kin, execve(2). It takes about half a minute.
+# After idregs: syscalls/entry#4.
 $ difftest syscalls regs
 
 # The pointer authentication keys of a process: which of the five sign, a child of fork(2) and

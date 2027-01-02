@@ -27,6 +27,8 @@
  *
  * usage: difftest syscalls [sect]   probes (one section of them) in the
  *                                   current directory
+ *        difftest regs-load [sec]   amd64: the registers of more processes
+ *                                   than CPUs, for some seconds (a smoke's)
  *        difftest syscalls pauth move
  *                                   the pointer authentication keys while
  *                                   processes move between CPUs (a smoke's)
@@ -100,6 +102,15 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __amd64__
+/* regs_amd64.c */
+void	regs_amd64(const char *);
+void	regs_load(int);
+int	regs_exec(void);
+
+static const char *self;		/* argv[0] */
+#endif
 
 static const char *const errnames[] = {
 	[0] = "0",
@@ -2008,16 +2019,68 @@ unpinned_probe(void)
 }
 #endif
 
+#ifdef __amd64__
+/* As arm64's above: the same check, before the same call. */
+static void
+pivot_probe(void)
+{
+	char *stk;
+
+	stk = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	if (stk == MAP_FAILED)
+		_exit(2);
+	__asm volatile(
+	    "movq %%rsp, %%rbx\n"
+	    "movq %0, %%rsp\n"
+	    "movl $20, %%eax\n"		/* SYS_getpid */
+	    "syscall\n"
+	    "movq %%rbx, %%rsp\n"
+	    : : "r"(stk + 65536)
+	    : "rax", "rbx", "rcx", "r11", "memory", "cc");
+}
+
+static void
+getpid_probe(uint64_t number)
+{
+	unsigned char failed;
+
+	__asm volatile(
+	    "syscall\n"
+	    "setc %0\n"			/* the carry flag: an error */
+	    : "=q"(failed), "+a"(number)
+	    : : "rcx", "rdx", "r11", "memory", "cc");
+	_exit(failed ? 2 : 0);
+}
+
+/*
+ * SYS_getpid with bit 32 set. The amd64 entry looks at the whole of %rax,
+ * so this is no call's number: it fails, and the child exits 2.
+ */
+static void
+int_probe(void)
+{
+	getpid_probe(1ULL << 32 | 20);
+}
+
+/* A plain SYS_getpid from a site no pin table names: SIGABRT. */
+static void
+unpinned_probe(void)
+{
+	getpid_probe(20);
+}
+#endif
+
 /*
  * The checks of the system call entry, each in a child: the stack pointer
- * must lie in a MAP_STACK mapping, the number is an int, the call site
- * must be the one pinned for it (arm64; amd64's at N10).
+ * must lie in a MAP_STACK mapping, the number is an int on arm64 and the
+ * whole register on amd64, and the call site must be the one pinned for it.
  */
 static void
 t_entry(void)
 {
 	section("entry");
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__amd64__)
 	entry_probe("stackpivot", pivot_probe);
 	entry_probe("int-syscall", int_probe);
 	entry_probe("unpinned-svc", unpinned_probe);
@@ -2030,9 +2093,10 @@ t_entry(void)
  * for userland. A SA_SIGINFO handler on a MAP_STACK alternate stack prints
  * `name: sig N code C` and ends the child; a case that returns without a
  * signal prints `name: no signal`. Nothing printed depends on the machine.
- * arm64 only (amd64's at N10): elsewhere the steps print one fixed line.
+ * The cases are each architecture's own. What a trap leaves in the
+ * registers is the `regs` section's.
  */
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__amd64__)
 static const char *trap_name;
 
 static void
@@ -2087,7 +2151,43 @@ trap_case(const char *name, void (*probe)(void))
 	else if (WEXITSTATUS(status) != 0)
 		printf("%s: exit %d\n", name, WEXITSTATUS(status));
 }
+#endif
 
+#ifdef __amd64__
+static void
+ud2_probe(void)
+{
+	__asm volatile("ud2" : : : "memory");
+}
+
+static void
+int3_probe(void)
+{
+	__asm volatile("int3" : : : "memory");
+}
+
+static void
+div_probe(void)
+{
+	uint32_t a = 1, d = 0;
+
+	__asm volatile("divl %2" : "+a"(a), "+d"(d) : "r"(0) : "cc");
+}
+
+static void
+hlt_probe(void)
+{
+	__asm volatile("hlt" : : : "memory");
+}
+
+static void
+sse_probe(void)
+{
+	__asm volatile("xorps %%xmm0, %%xmm0" : : : "xmm0");
+}
+#endif
+
+#ifdef __aarch64__
 static void
 udf_probe(void)
 {
@@ -2136,8 +2236,12 @@ t_entry_traps(void)
 	trap_case("brk #1", brk_probe);
 	trap_case("misaligned sp", align_probe);
 	trap_case("fmov d0, x0", fmov_probe);
-#else
-	printf("skipped: arm64 only\n");
+#elif defined(__amd64__)
+	trap_case("ud2", ud2_probe);
+	trap_case("int3", int3_probe);
+	trap_case("div by 0", div_probe);
+	trap_case("hlt", hlt_probe);
+	trap_case("xorps", sse_probe);
 #endif
 }
 
@@ -2360,7 +2464,7 @@ t_entry_idregs(void)
  *   q0-q31 (arm64/locore.S:374-389) but reads fpsr and fpcr back with mrs
  *   instead of writing them (locore.S:390-392), so after sigreturn they
  *   hold the handler's values.
- * arm64 only (amd64's at N10); elsewhere one fixed line.
+ * This is arm64's. amd64's, with more events, is regs_amd64.c.
  */
 #ifdef __aarch64__
 void	__set_tcb(void *);
@@ -2739,8 +2843,8 @@ t_entry_regs(void)
 	rg_case("fault", rg_fault);
 	rg_case("interrupt", rg_interrupt);
 	rg_case("signal", rg_signal);
-#else
-	printf("skipped: arm64 only\n");
+#elif defined(__amd64__)
+	regs_amd64(self);
 #endif
 }
 
@@ -7199,7 +7303,7 @@ dirents(const char *path)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: difftest syscalls [section] | syscalls pauth move | stat path ... | dirents dir |"
+	fprintf(stderr, "usage: difftest syscalls [section] | syscalls pauth move | regs-load [sec] | stat path ... | dirents dir |"
 	    " truncate path len | utimes path sec |\n"
 	    "    pfkey-sa src dst spi replay authfile enckeyfile"
 	    " [tag|- [aalg ealg flags]]\n");
@@ -7226,6 +7330,16 @@ main(int argc, char *argv[])
 			usage();
 		return i;
 	}
+#ifdef __amd64__
+	self = argv[0];
+	/* the image the regs section executes: this program again */
+	if (strcmp(argv[1], "regs-exec") == 0)
+		return regs_exec();
+	if (strcmp(argv[1], "regs-load") == 0 && argc <= 3) {
+		regs_load(argc == 3 ? atoi(argv[2]) : 5);
+		return 0;
+	}
+#endif
 #ifdef __aarch64__
 	pa_self = argv[0];
 	/* the images the pauth section executes: this program again */

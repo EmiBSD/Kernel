@@ -188,7 +188,7 @@ are LandingZone's; this history holds them up to `f5985f1d055a`.
 ## What works today
 
 Everything the port had at `lz-origin`; every smoke here is also LZ's, and a redesign may not
-change what they see. Seven are this repository's own: `smoke-pauth`, `smoke-vlan`, `smoke-fbcons`,
+change what they see. Eight are this repository's own: `smoke-pauth`, `smoke-regs`, `smoke-vlan`, `smoke-fbcons`,
 `smoke-pfx`, `smoke-pfstress`, `smoke-abi` (N2; the ABI linked into the
 kernel image since the N5 close, decision 47) checks the line its registration prints
 (`abi: 331 syscalls, 206 native`, as `smoke-efiboot` checks under boot(8)) and runs a pipeline
@@ -198,7 +198,7 @@ msync(2) against madvise(2) on a shared file mapping, on tmpfs and on FFS, 1,000
 
 Every line below is a recipe of `just smoke`, run on arm64 and, as N10 brings them over, on amd64 (N10.5.1: the boot,
 shell, login, clock and multiprocessor ones; N10.5.2: disks, file systems and encrypted volumes;
-N10.5.3: the network, pf, IPsec and WireGuard; N10.5.4: USB, sound and the shared cards), on the
+N10.5.3: the network, pf, IPsec and WireGuard; N10.5.4: USB, sound and the shared cards; N10.5.5: a program's registers), on the
 `multiprocessor` kernel with two processors (`-smp 2`; four for `smoke-mp`, `smoke-vmx`,
 `smoke-net-mp` and `smoke-softraid`, and for every recipe in `just ci-full`); `smoke-up`
 boots that same kernel with `-smp 1` once per arch (decision 40).
@@ -209,6 +209,8 @@ On one VM, with OpenBSD's own binaries from the ramdisk:
   a stack trace (`smoke`).
 - init(8) and ksh(1) in single-user mode (`smoke-shell`).
 - `/etc/rc`, getty(8), login(1) as root, the clock from the RTC (`smoke-login`).
+- A program's registers, whole from every way out of the kernel: system calls, faults, traps,
+  interrupts, signals, fork(2) and execve(2) (`smoke-regs`).
 - ifconfig(8), ping(8), route(8) over the routing socket (`smoke-net`, `smoke-route`).
 - ps(1), fstat(1), vmstat(8), df(1), mount(8) over sysctl(2) (`smoke-diag`).
 - pfctl(8) loading a ruleset that blocks a ping (`smoke-pf`; NAT, tables, `route-to` and `dup-to`, SYN cookies
