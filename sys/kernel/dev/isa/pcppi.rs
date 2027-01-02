@@ -162,13 +162,11 @@ pub static PCPPI_UNITS: UnitTable = UnitTable::new();
 /// The i8254's ports and port B; `None` when somebody has them.
 fn map() -> Option<(BusRegs<Untyped>, BusRegs<Untyped>)> {
     let timer = pio::map(IO_TIMER1.into(), TIMER_NPORTS).ok()?;
-    match pio::map(IO_PPI.into(), 1) {
-        Ok(ppi) => Some((BusRegs::Port(timer), BusRegs::Port(ppi))),
-        Err(_) => {
-            pio::unmap(timer);
-            None
-        }
-    }
+    let Ok(ppi) = pio::map(IO_PPI.into(), 1) else {
+        pio::unmap(timer);
+        return None;
+    };
+    Some((BusRegs::Port(timer), BusRegs::Port(ppi)))
 }
 
 /// Gives back what [`map`] had.

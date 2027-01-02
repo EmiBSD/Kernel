@@ -56156,7 +56156,7 @@ kind = "renamed"
 
 [[module.fn]]
 lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd::cur_byte"
-native = ["DevCmd::to_send"]
+native = ["DevCmd::next_byte"]
 kind = "renamed"
 
 [[module.fn]]

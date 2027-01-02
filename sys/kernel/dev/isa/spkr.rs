@@ -516,7 +516,7 @@ fn spkrclose(dev: Dev) -> Result<(), Errno> {
 }
 
 /// A tone of an ioctl's: `EINVAL` for a negative one.
-fn play_tone(t: &ToneT) -> Result<(), Errno> {
+fn play_tone(t: ToneT) -> Result<(), Errno> {
     if t.duration < 0 || t.frequency < 0 {
         return Err(Errno::EINVAL);
     }
@@ -535,7 +535,7 @@ fn spkrioctl(dev: Dev, cmd: u64, data: &[u8], flag: i32) -> Result<(), Errno> {
         return Err(Errno::EACCES);
     }
     match cmd {
-        SPKRTONE => play_tone(&pod_from_bytes(data).ok_or(Errno::EINVAL)?),
+        SPKRTONE => play_tone(pod_from_bytes(data).ok_or(Errno::EINVAL)?),
         SPKRTUNE => {
             let mut tp: usize = pod_from_bytes(data).ok_or(Errno::EINVAL)?;
             loop {
@@ -544,7 +544,7 @@ fn spkrioctl(dev: Dev, cmd: u64, data: &[u8], flag: i32) -> Result<(), Errno> {
                 if t.duration == 0 && t.frequency >= 0 {
                     return Ok(());
                 }
-                play_tone(&t)?;
+                play_tone(t)?;
                 tp = tp.wrapping_add(size_of::<ToneT>());
             }
         }

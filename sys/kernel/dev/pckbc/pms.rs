@@ -120,7 +120,12 @@ use crate::dev::ic::pckbc::{Pckbc, PckbcAttachArgs, PckbcBus, PckbcInput, PckbcS
 use crate::dev::pckbc::pms_alps::Alps;
 use crate::dev::pckbc::pms_elantech::{Elantech, Version};
 use crate::dev::pckbc::pms_synaptics::Synaptics;
-use crate::dev::pckbc::pmsreg::*;
+use crate::dev::pckbc::pmsreg::{
+    ELANTECH_MAX_FINGERS, PMS_DEV_DISABLE, PMS_DEV_ENABLE, PMS_INTELLI_ID, PMS_INTELLI_MAGIC1,
+    PMS_INTELLI_MAGIC2, PMS_INTELLI_MAGIC3, PMS_PS2_BUTTONSMASK, PMS_PS2_XNEG, PMS_PS2_YNEG,
+    PMS_RESET, PMS_RSTDONE, PMS_SEND_DEV_ID, PMS_SEND_DEV_STATUS, PMS_SET_RES, PMS_SET_SAMPLE,
+    PMS_SET_SCALE11, PMS_SET_SCALE21,
+};
 use crate::dev::wscons::wsmouse::{
     WSMOUSE_DEFAULT_PRESSURE, WSMOUSE_MT_PRESSURE, WSMOUSE_MT_REL_X, WSMOUSE_MT_REL_Y,
     WSMOUSE_TOUCH_WIDTH, WsMouse, WsMouseArgs, Wsmousehw, wsmouse_configure, wsmouse_frame,
@@ -440,17 +445,17 @@ impl Input {
             Protocol::Standard => *at != 0 || data & 0xc0 == 0,
             Protocol::Intelli => *at != 0 || data & 0x08 != 0,
             Protocol::Synaptics => self.synaptics.is_some_and(|s| s.sync(*at, data)),
-            Protocol::Alps => self.alps.is_some_and(|a| a.sync(at, packet, data)),
+            Protocol::Alps => self.alps.is_some_and(|a| a.sync(at, *packet, data)),
             Protocol::Elantech(_) => self
                 .elantech
                 .as_mut()
-                .is_some_and(|e| e.sync(*at, packet, data)),
+                .is_some_and(|e| e.sync(*at, *packet, data)),
         }
     }
 
     /// `proc`: what the whole packet says; `None` for nothing that a wsmouse is told.
     fn decode(&mut self) -> Option<Report> {
-        let (p, open) = (&self.packet, self.open);
+        let (p, open) = (self.packet, self.open);
         match self.protocol {
             // `pms_proc_mouse`.
             Protocol::Standard | Protocol::Intelli => {
@@ -1029,8 +1034,8 @@ fn pms_ioctl_pad<G: ProcGlue>(sc: &Pms, cmd: u64, data: &mut [u8]) -> Result<boo
             let own = [
                 hw.x_min, hw.y_min, hw.x_max, hw.y_max, 0, hw.h_res, hw.v_res,
             ];
-            for (to, v) in data.chunks_exact_mut(size_of::<i32>()).zip(own) {
-                to.copy_from_slice(&v.to_ne_bytes());
+            for (to, v) in data.as_chunks_mut().0.iter_mut().zip(own) {
+                *to = v.to_ne_bytes();
             }
             Ok(true)
         }
@@ -1100,6 +1105,7 @@ pub(crate) mod tests {
     use crate::dev::autoconf::tests::{add_row, row_loc};
     use crate::dev::device::{FSTATE_STAR, Typed};
     use crate::dev::ic::pckbc::testkbc::{Answer, Machine, service};
+    use crate::dev::pckbc::pmsreg::ELANTECH_PS2_CUSTOM_COMMAND;
     use crate::dev::wscons::wsmouse::tests::read_all;
     use crate::dev::wscons::wsmouse::{WsmouseDriver, WsmouseSoftc, wsmousedoopen};
     use crate::file::event::tests::Kg;

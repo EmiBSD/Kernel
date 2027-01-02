@@ -61,6 +61,10 @@ use sysdefs::dev::wscons::io::WSMOUSE_TYPE_ELANTECH;
 use crate::base::prf::printf;
 use crate::dev::pckbc::pms::{Fingers, Open, Packet, Pms, Report, Who, butmap, button, wanted};
 use crate::dev::pckbc::pms_synaptics::{SYNAPTICS_PRESSURE, synaptics_query};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pmsreg.h's commands, bits and limits of these pads, named as the C names them"
+)]
 use crate::dev::pckbc::pmsreg::*;
 use crate::dev::wscons::wsmouse::{WSMOUSEHW_CLICKPAD, WSMOUSEHW_TOUCHPAD, Wsmousehw};
 use crate::proc::ProcGlue;
@@ -403,7 +407,7 @@ impl Elantech {
     }
 
     /// `sync`: whether `data` can be byte `at` of the packet `p`.
-    pub(super) fn sync(&mut self, at: usize, p: &Packet, data: u8) -> bool {
+    pub(super) fn sync(&mut self, at: usize, p: Packet, data: u8) -> bool {
         match self.version {
             Version::V1 => self.sync_v1(at, data),
             Version::V2 => self.sync_v2(at, data),
@@ -413,7 +417,7 @@ impl Elantech {
     }
 
     /// `proc`.
-    pub(super) fn decode(&mut self, p: &Packet, open: Open) -> Option<Report> {
+    pub(super) fn decode(&mut self, p: Packet, open: Open) -> Option<Report> {
         match self.version {
             Version::V1 => self.decode_v1(p),
             Version::V2 => self.decode_v2(p),
@@ -499,7 +503,7 @@ impl Elantech {
     }
 
     /// `pms_sync_elantech_v4`.
-    fn sync_v4(&self, at: usize, p: &Packet, data: u8) -> bool {
+    fn sync_v4(&self, at: usize, p: Packet, data: u8) -> bool {
         match at {
             0 => data & 0x08 == 0,
             3 => match self.packet_type(data) {
@@ -523,7 +527,7 @@ impl Elantech {
     }
 
     /// `pms_proc_elantech_v1`.
-    fn decode_v1(&mut self, p: &Packet) -> Option<Report> {
+    fn decode_v1(&mut self, p: Packet) -> Option<Report> {
         let mut buttons = butmap(p[0] & 3);
         if self.has(ELANTECH_F_HAS_ROCKER) {
             if p[0] & 0x40 != 0 {
@@ -566,8 +570,8 @@ impl Elantech {
     }
 
     /// `pms_proc_elantech_v2`.
-    fn decode_v2(&self, p: &Packet) -> Option<Report> {
-        if *p == DEBOUNCE_V2 {
+    fn decode_v2(&self, p: Packet) -> Option<Report> {
+        if p == DEBOUNCE_V2 {
             return None;
         }
         let w = p[0] >> 6;
@@ -589,7 +593,7 @@ impl Elantech {
     }
 
     /// `pms_proc_elantech_v3`.
-    fn decode_v3(&mut self, p: &Packet) -> Option<Report> {
+    fn decode_v3(&mut self, p: Packet) -> Option<Report> {
         let w = p[0] >> 6;
         if w == 2 {
             // Two-finger touch causes two packets -- a head packet and a tail packet. We report a single
@@ -597,7 +601,7 @@ impl Elantech {
             let head = if self.has(ELANTECH_F_CRC_ENABLED) {
                 p[3] & 0x09 == 0x08
             } else {
-                *p != DEBOUNCE_V3 && (p[0] & 0x0c == 0x04 || p[3] & 0xcf == 0x02)
+                p != DEBOUNCE_V3 && (p[0] & 0x0c == 0x04 || p[3] & 0xcf == 0x02)
             };
             if !head {
                 return None;
@@ -616,7 +620,7 @@ impl Elantech {
     }
 
     /// `pms_proc_elantech_v4`.
-    fn decode_v4(&mut self, p: &Packet, open: Open) -> Option<Report> {
+    fn decode_v4(&mut self, p: Packet, open: Open) -> Option<Report> {
         // The slot in a byte's three high bits, if it is one.
         let slot = |b: u8| {
             let id = i32::from(b >> 5) - 1;
@@ -670,7 +674,7 @@ impl Elantech {
 }
 
 /// X, Y and the pressure of a packet that has them in full.
-fn position(p: &Packet) -> [i32; 3] {
+fn position(p: Packet) -> [i32; 3] {
     let [_, p1, p2, _, p4, p5] = p.map(i32::from);
     [
         (p1 & 0x0f) << 8 | p2,
@@ -725,23 +729,23 @@ mod tests {
     fn the_parity_of_version_1() {
         // The first byte has the parity bits of the others: an even number of bits has a 1.
         let mut e = pad(Version::V1, 0, 0x20000);
-        assert!(e.sync(0, &NONE, 0x14));
+        assert!(e.sync(0, NONE, 0x14));
         assert_eq!(e.parity, [1, 0, 1]);
         for data in 0..=0xff_u8 {
             let even = data.count_ones() % 2 == 0;
-            assert_eq!(e.sync(1, &NONE, data), even, "{data:#x}");
-            assert_eq!(e.sync(2, &NONE, data), !even, "{data:#x}");
-            assert_eq!(e.sync(3, &NONE, data), even, "{data:#x}");
+            assert_eq!(e.sync(1, NONE, data), even, "{data:#x}");
+            assert_eq!(e.sync(2, NONE, data), !even, "{data:#x}");
+            assert_eq!(e.sync(3, NONE, data), even, "{data:#x}");
         }
-        assert!(!e.sync(4, &NONE, 0));
+        assert!(!e.sync(4, NONE, 0));
         // The older hardware has the first two the other way round.
         let mut old = pad(Version::V1, ELANTECH_F_HW_V1_OLD, 0x10000);
-        assert!(old.sync(0, &NONE, 0x10));
+        assert!(old.sync(0, NONE, 0x10));
         assert_eq!(old.parity, [0, 1, 0]);
         // One firmware's are not looked at.
         let mut e = pad(Version::V1, 0, 0x20022);
-        assert!(e.sync(0, &NONE, 0));
-        assert!((0..=0xff).all(|data| e.sync(1, &NONE, data)));
+        assert!(e.sync(0, NONE, 0));
+        assert!((0..=0xff).all(|data| e.sync(1, NONE, data)));
     }
 
     #[test]
@@ -772,12 +776,12 @@ mod tests {
         ] {
             let p = [p[0], p[1], p[2], p[3], 0xff, 0xff];
             let mut e = pad(Version::V1, flags, 0x20000);
-            assert_eq!(e.decode(&p, Open::BOTH), want, "{flags:#x} {p:x?}");
+            assert_eq!(e.decode(p, Open::BOTH), want, "{flags:#x} {p:x?}");
         }
         // Two firmwares get the first two reports of a finger wrong.
         for fw in [0x20022, 0x20600] {
             let mut e = pad(Version::V1, 0, fw);
-            let mut say = |w: u8| e.decode(&[w << 6, 0, 1, 1, 0, 0], Open::BOTH).is_some();
+            let mut say = |w: u8| e.decode([w << 6, 0, 1, 1, 0, 0], Open::BOTH).is_some();
             assert_eq!([1, 1, 1, 1].map(&mut say), [false, false, true, true]);
             assert_eq!([0, 1, 1, 1].map(&mut say), [true, false, false, true]);
         }
@@ -787,22 +791,22 @@ mod tests {
     fn the_bytes_of_version_2() {
         let mut e = pad(Version::V2, ELANTECH_F_REPORTS_PRESSURE, 0);
         for data in 0..=0xff {
-            assert_eq!(e.sync(0, &NONE, data), data & 0x0c == 0x04, "{data:#x}");
-            assert_eq!(e.sync(3, &NONE, data), data & 0x0f == 0x02, "{data:#x}");
-            assert!([1, 2, 4, 5].iter().all(|&at| e.sync(at, &NONE, data)));
+            assert_eq!(e.sync(0, NONE, data), data & 0x0c == 0x04, "{data:#x}");
+            assert_eq!(e.sync(3, NONE, data), data & 0x0f == 0x02, "{data:#x}");
+            assert!([1, 2, 4, 5].iter().all(|&at| e.sync(at, NONE, data)));
         }
         // Without pressure the first byte says how many fingers, and with it what fits after it.
         let mut e = pad(Version::V2, 0, 0);
         for (first, ok) in [(0x8c, [0xf0, 0x08]), (0x3c, [0x0f, 0x38])] {
-            assert!(e.sync(0, &NONE, first));
+            assert!(e.sync(0, NONE, first));
             assert_eq!(e.has(ELANTECH_F_2FINGER_PACKET), first == 0x8c);
-            assert!(e.sync(1, &NONE, ok[0]) && e.sync(4, &NONE, ok[0]));
-            assert!(e.sync(3, &NONE, ok[1]) && e.sync(2, &NONE, 0xff));
+            assert!(e.sync(1, NONE, ok[0]) && e.sync(4, NONE, ok[0]));
+            assert!(e.sync(3, NONE, ok[1]) && e.sync(2, NONE, 0xff));
         }
-        assert!(!e.sync(1, &NONE, 0xf0) && !e.sync(4, &NONE, 0x10));
-        assert!(!e.sync(3, &NONE, 0x08));
+        assert!(!e.sync(1, NONE, 0xf0) && !e.sync(4, NONE, 0x10));
+        assert!(!e.sync(3, NONE, 0x08));
         // One that does not fit changes nothing.
-        assert!(!e.sync(0, &NONE, 0x80) && !e.sync(0, &NONE, 0x0c));
+        assert!(!e.sync(0, NONE, 0x80) && !e.sync(0, NONE, 0x0c));
         assert!(!e.has(ELANTECH_F_2FINGER_PACKET));
     }
 
@@ -834,7 +838,7 @@ mod tests {
             ),
         ] {
             let mut e = pad(Version::V2, flags, 0);
-            assert_eq!(e.decode(&p, Open::BOTH), want, "{p:x?}");
+            assert_eq!(e.decode(p, Open::BOTH), want, "{p:x?}");
         }
     }
 
@@ -844,11 +848,11 @@ mod tests {
         let mut crc = pad(Version::V3, ELANTECH_F_CRC_ENABLED, 0);
         for data in 0..=0xff {
             let ok = [0x04, 0x0c].contains(&(data & 0x0c));
-            assert_eq!(e.sync(0, &NONE, data), ok, "{data:#x}");
+            assert_eq!(e.sync(0, NONE, data), ok, "{data:#x}");
             let ok = data & 0xcf == 0x02 || data & 0xce == 0x0c;
-            assert_eq!(e.sync(3, &NONE, data), ok, "{data:#x}");
-            assert!(crc.sync(0, &NONE, data) && crc.sync(1, &NONE, data));
-            assert_eq!(crc.sync(3, &NONE, data), data & 0x08 != 0, "{data:#x}");
+            assert_eq!(e.sync(3, NONE, data), ok, "{data:#x}");
+            assert!(crc.sync(0, NONE, data) && crc.sync(1, NONE, data));
+            assert_eq!(crc.sync(3, NONE, data), data & 0x08 != 0, "{data:#x}");
         }
     }
 
@@ -859,7 +863,7 @@ mod tests {
             max: [0x400, 0x500],
             ..pad(Version::V3, press, 0)
         };
-        let mut say = |p: Packet| e.decode(&p, Open::BOTH);
+        let mut say = |p: Packet| e.decode(p, Open::BOTH);
         let one = [0x45, 0x51, 0x23, 0x02, 0x64, 0x56];
         assert_eq!(say(one), some(1, [0x123, 0x456, 0x56], 1));
         // Lifted, or at an edge that it was not at: where it was.
@@ -878,7 +882,7 @@ mod tests {
         let mut e = pad(Version::V3, crc, 0);
         for (b, head) in [(0x08, true), (0x09, false)] {
             let p = [0x80, 0x51, 0x24, b, 0x64, 0x57];
-            assert_eq!(e.decode(&p, Open::BOTH).is_some(), head, "{b:#x}");
+            assert_eq!(e.decode(p, Open::BOTH).is_some(), head, "{b:#x}");
         }
     }
 
@@ -888,22 +892,22 @@ mod tests {
         let mut crc = pad(Version::V4, ELANTECH_F_CRC_ENABLED, 0);
         let mut stick = pad(Version::V4, ELANTECH_F_TRACKPOINT, 0);
         for data in 0..=0xff {
-            assert_eq!(e.sync(0, &NONE, data), data & 0x08 == 0, "{data:#x}");
+            assert_eq!(e.sync(0, NONE, data), data & 0x08 == 0, "{data:#x}");
             let known = data & 3 != 3;
             assert_eq!(
-                e.sync(3, &NONE, data),
+                e.sync(3, NONE, data),
                 known && data & 0x1c == 0x10,
                 "{data:#x}"
             );
             assert_eq!(
-                crc.sync(3, &NONE, data),
+                crc.sync(3, NONE, data),
                 known && data & 0x08 == 0,
                 "{data:#x}"
             );
-            assert!([1, 2, 4, 5].iter().all(|&at| e.sync(at, &NONE, data)));
+            assert!([1, 2, 4, 5].iter().all(|&at| e.sync(at, NONE, data)));
             let known = known && data & 0x0f != 6;
             assert_eq!(
-                stick.sync(3, &NONE, data),
+                stick.sync(3, NONE, data),
                 known && data & 0x1c == 0x10,
                 "{data:#x}"
             );
@@ -919,7 +923,7 @@ mod tests {
                 0,
                 0,
             ];
-            assert!(stick.sync(3, &p, data) && !e.sync(3, &p, data), "{data:#x}");
+            assert!(stick.sync(3, p, data) && !e.sync(3, p, data), "{data:#x}");
             for (at, wrong) in [
                 (0, 0x08),
                 (0, 0x10),
@@ -933,7 +937,7 @@ mod tests {
             ] {
                 let mut p = p;
                 p[at] ^= wrong;
-                assert!(!stick.sync(3, &p, data), "{data:#x} {p:x?}");
+                assert!(!stick.sync(3, p, data), "{data:#x} {p:x?}");
             }
         }
     }
@@ -941,7 +945,7 @@ mod tests {
     #[test]
     fn version_4() {
         let mut e = pad(Version::V4, ELANTECH_F_REPORTS_PRESSURE, 0);
-        let mut say = |p: Packet| match e.decode(&p, Open::BOTH) {
+        let mut say = |p: Packet| match e.decode(p, Open::BOTH) {
             Some(Report::Fingers(f)) => f,
             r => panic!("{r:?}"),
         };
@@ -985,7 +989,7 @@ mod tests {
         );
         // The one type that is none.
         assert_eq!(
-            e.decode(&[0, 0, 0, 0x73, 0, 0], Open::BOTH),
+            e.decode([0, 0, 0, 0x73, 0, 0], Open::BOTH),
             Some(Report::Unknown(0x13))
         );
     }
@@ -1011,8 +1015,8 @@ mod tests {
             ([0x00, 0x80, 0x00, 0x26, 0x85, 0xfb], None),
             ([0x00, 0x80, 0x00, 0x26, 0x05, 0x7b], None),
         ] {
-            assert_eq!(e.decode(&p, Open::BOTH), want, "{p:x?}");
-            assert_eq!(e.decode(&p, Open::only(Who::Primary)), None);
+            assert_eq!(e.decode(p, Open::BOTH), want, "{p:x?}");
+            assert_eq!(e.decode(p, Open::only(Who::Primary)), None);
         }
     }
 

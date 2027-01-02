@@ -155,6 +155,10 @@ use crate::dev::pckbc::wskbdmap_mfii::PCKBD_KEYDESCTAB;
 use crate::dev::wscons::wskbd::{
     WsKbd, WsKbdArgs, WsKbdCons, wskbd_cnattach, wskbd_input, wskbddevprint,
 };
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the X codes of every key, named as wskbdraw.h names them"
+)]
 use crate::dev::wscons::wskbdraw::*;
 use crate::dev::wscons::wskbdutil::Mapdata;
 use crate::proc::ProcGlue;
@@ -700,12 +704,6 @@ impl PckbdCore {
         }
         true
     }
-
-    /// Without raw mode there is none.
-    #[cfg(not(feature = "wsdisplay_compat_rawkbd"))]
-    fn rawinput<G: ProcGlue>(&self, _data: u8, _complete: bool) -> bool {
-        false
-    }
 }
 
 impl<G: ProcGlue> PckbcInput for PckbdHandler<G> {
@@ -720,9 +718,12 @@ impl<G: ProcGlue> PckbcInput for PckbdHandler<G> {
         };
 
         // Pass audio keys to wskbd_input anyway.
+        #[cfg(feature = "wsdisplay_compat_rawkbd")]
         if sc.rawinput::<G>(data, key.is_some()) && !matches!(key, Some((_, 160 | 174 | 176))) {
             return;
         }
+        #[cfg(not(feature = "wsdisplay_compat_rawkbd"))]
+        let _: u8 = data;
         if let (Some((ty, key)), Some(dev)) = (key, sc.wskbddev.get()) {
             wskbd_input::<G>(dev, ty, key);
         }

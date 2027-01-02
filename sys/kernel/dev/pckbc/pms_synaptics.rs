@@ -64,6 +64,10 @@ use core::sync::atomic::Ordering;
 use crate::base::prf::printf;
 use crate::dev::acpi::acpi::MOUSE_HAS_SOFTBTN;
 use crate::dev::pckbc::pms::{Open, Packet, Pms, Report, Who, button, ps2_motion, wanted};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pmsreg.h's commands, bits and limits of these pads, named as the C names them"
+)]
 use crate::dev::pckbc::pmsreg::*;
 use crate::dev::wscons::wsmouse::{WSMOUSEHW_CLICKPAD, WSMOUSEHW_TOUCHPAD, Wsmousehw};
 use crate::proc::ProcGlue;
@@ -361,7 +365,7 @@ impl Synaptics {
     }
 
     /// `pms_proc_synaptics`.
-    pub(super) fn decode(&mut self, p: &Packet, open: Open) -> Option<Report> {
+    pub(super) fn decode(&mut self, p: Packet, open: Open) -> Option<Report> {
         let mut w = i32::from((p[0] & 0x30) >> 2 | (p[0] & 0x04) >> 1 | (p[3] & 0x04) >> 2);
         let mut z = i32::from(p[2]);
 
@@ -428,7 +432,7 @@ impl Synaptics {
     }
 
     /// `synaptics_sec_proc`: a packet of the PS/2 device behind the pad.
-    fn sec_decode(&self, p: &Packet, open: Open) -> Option<Report> {
+    fn sec_decode(&self, p: Packet, open: Open) -> Option<Report> {
         if !self.can(SYNAPTICS_CAP_PASSTHROUGH) || !open.has(Who::Secondary) {
             return None;
         }
@@ -518,11 +522,11 @@ mod tests {
             (0, [0xa4, 0, 9, 0xc0, 2, 3], touch(0, [2, 3, 9], 1, 4)),
             (0, [0x94, 0, 9, 0xc4, 2, 3], touch(0, [2, 3, 0], 0, 0)),
         ] {
-            assert_eq!(pad(cap).decode(&p, Open::BOTH), want, "{cap:#x} {p:x?}");
+            assert_eq!(pad(cap).decode(p, Open::BOTH), want, "{cap:#x} {p:x?}");
         }
         let p = [0x90, 0, 9, 0xc4, 0, 0];
         let sec = Open::only(Who::Secondary);
-        assert_eq!(pad(EXT).decode(&p, sec), None, "the pad is closed");
+        assert_eq!(pad(EXT).decode(p, sec), None, "the pad is closed");
     }
 
     #[test]
@@ -575,7 +579,7 @@ mod tests {
                 ..pad(cap)
             };
             assert_eq!(
-                pad.decode(&p, Open::BOTH),
+                pad.decode(p, Open::BOTH),
                 touch(want, [at, at, 1], 1, 4),
                 "{cap:#x} {ext:#x} {ext_model:#x} {p:x?}"
             );
@@ -594,21 +598,21 @@ mod tests {
             })
         };
         let mut syn = pad(EXT | SYNAPTICS_CAP_PASSTHROUGH);
-        assert_eq!(syn.decode(&p, Open::BOTH), want(1));
-        assert_eq!(syn.decode(&p, Open::only(Who::Primary)), None);
-        assert_eq!(pad(EXT).decode(&p, Open::BOTH), None);
+        assert_eq!(syn.decode(p, Open::BOTH), want(1));
+        assert_eq!(syn.decode(p, Open::only(Who::Primary)), None);
+        assert_eq!(pad(EXT).decode(p, Open::BOTH), None);
 
         // Its buttons, wired to the pad, go with its motion.
         syn.ext_model = 0x2000;
         syn.ext2_capabilities = SYNAPTICS_EXT2_CAP_BUTTONS_STICK;
         let press = [0x90, 0, 1, 0xc2, 0x02, 0x01];
-        assert_eq!(syn.decode(&press, Open::BOTH), Some(Report::Buttons(0b110)));
-        assert_eq!(syn.decode(&p, Open::BOTH), want(0b111));
+        assert_eq!(syn.decode(press, Open::BOTH), Some(Report::Buttons(0b110)));
+        assert_eq!(syn.decode(p, Open::BOTH), want(0b111));
         assert_eq!(
-            syn.decode(&[0x90, 0, 1, 0xc2, 0, 0], Open::BOTH),
+            syn.decode([0x90, 0, 1, 0xc2, 0, 0], Open::BOTH),
             Some(Report::Buttons(0))
         );
-        assert_eq!(syn.decode(&p, Open::BOTH), want(1));
+        assert_eq!(syn.decode(p, Open::BOTH), want(1));
     }
 
     #[test]

@@ -385,7 +385,7 @@ impl DevCmd {
     }
 
     /// The byte of the command that is to be sent; none once the device took them all.
-    fn to_send(&self) -> Option<u8> {
+    fn next_byte(&self) -> Option<u8> {
         let all = &self.cmd[..usize::from(self.cmdlen).min(self.cmd.len())];
         all.get(usize::from(self.cmdidx)).copied()
     }
@@ -405,7 +405,7 @@ impl DevCmd {
 
     /// The first half of `pckbc_cmdresponse`: what `data` means for this command.
     fn answered(&mut self, data: u8) -> Next {
-        if self.to_send().is_some() {
+        if self.next_byte().is_some() {
             match data {
                 KBC_DEVCMD_RESEND if self.retries < 5 => {
                     // try again last command
@@ -415,7 +415,7 @@ impl DevCmd {
                 KBC_DEVCMD_RESEND => self.status = Err(Errno::ENXIO),
                 KBC_DEVCMD_ACK => {
                     self.cmdidx += 1;
-                    if self.to_send().is_some() {
+                    if self.next_byte().is_some() {
                         return Next::Send;
                     }
                     if self.owes() {
@@ -843,7 +843,7 @@ impl Pckbc {
         let wait = |tries: u32| (0..tries).find_map(|_| self.poll_data1(slot, self.haveaux()));
         let mut lost = 0;
 
-        while let Some(byte) = cmd.to_send() {
+        while let Some(byte) = cmd.next_byte() {
             let sent = {
                 let _q = self.step();
                 self.ports.send_devcmd(slot, byte)
@@ -873,13 +873,11 @@ impl Pckbc {
         }
 
         while cmd.owes() {
-            match wait(if slow { 100 } else { 10 }) {
-                Some(c) => cmd.take(c),
-                None => {
-                    cmd.status = Err(Errno::ETIMEDOUT);
-                    return;
-                }
-            }
+            let Some(c) = wait(if slow { 100 } else { 10 }) else {
+                cmd.status = Err(Errno::ETIMEDOUT);
+                return;
+            };
+            cmd.take(c);
         }
     }
 
@@ -962,7 +960,7 @@ impl Pckbc {
     /// during normal operation.
     fn start(&self, q: &mut Queues, slot: PckbcSlot) {
         let q = &q.0[slot as usize];
-        if let Some(byte) = q.first().and_then(|i| q.cmds[i].to_send())
+        if let Some(byte) = q.first().and_then(|i| q.cmds[i].next_byte())
             && !self.ports.send_devcmd(slot, byte)
         {
             printf(format_args!("pckbc_start: send error\n"));
@@ -1705,17 +1703,20 @@ mod tests {
 
         // Two bytes, no answer: KBC_MODEIND and its argument.
         let mut c = new(&[0xed, 0x02], 0);
-        assert_eq!(c.to_send(), Some(0xed));
+        assert_eq!(c.next_byte(), Some(0xed));
         assert_eq!(c.answered(0x1c), Next::NotOurs);
-        assert_eq!((c.answered(ACK), c.to_send()), (Next::Send, Some(0x02)));
-        assert_eq!((c.answered(ACK), c.to_send()), (Next::Done, None));
+        assert_eq!((c.answered(ACK), c.next_byte()), (Next::Send, Some(0x02)));
+        assert_eq!((c.answered(ACK), c.next_byte()), (Next::Done, None));
         assert!(c.done && c.status.is_ok());
         assert_eq!(c.answered(ACK), Next::NotOurs);
 
         // One byte, two of answer, asked for again five times.
         let mut c = new(&[0xf2], 2);
         for _ in 0..5 {
-            assert_eq!((c.answered(RESEND), c.to_send()), (Next::Send, Some(0xf2)));
+            assert_eq!(
+                (c.answered(RESEND), c.next_byte()),
+                (Next::Send, Some(0xf2))
+            );
         }
         assert_eq!(c.answered(ACK), Next::Wait);
         // An answer may be any byte, an ACK's too.

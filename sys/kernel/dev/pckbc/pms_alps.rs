@@ -58,6 +58,10 @@ use sysdefs::dev::wscons::io::{WSMOUSE_TYPE_ALPS, WSMOUSECFG_SMOOTHING, WsmouseP
 
 use crate::base::prf::printf;
 use crate::dev::pckbc::pms::{Open, Packet, Pms, Report, Who, butmap, button, ps2_motion, wanted};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "pmsreg.h's commands, bits and limits of these pads, named as the C names them"
+)]
 use crate::dev::pckbc::pmsreg::*;
 use crate::dev::wscons::wsmouse::{WSMOUSEHW_TOUCHPAD, Wsmousehw};
 use crate::proc::ProcGlue;
@@ -237,7 +241,7 @@ impl Alps {
     }
 
     /// `pms_sync_alps`. A trackpoint's packet of three bytes ends there: `at` goes to its end.
-    pub(super) fn sync(&self, at: &mut usize, p: &Packet, data: u8) -> bool {
+    pub(super) fn sync(&self, at: &mut usize, p: Packet, data: u8) -> bool {
         if self.has(ALPS_DUALPOINT) && p[0] & PMS_ALPS_PS2_MASK == PMS_ALPS_PS2_VALID {
             if *at == 2 {
                 *at += 3;
@@ -253,7 +257,7 @@ impl Alps {
     }
 
     /// `pms_proc_alps`. After an interleaved packet the pad's goes on: `at` is where.
-    pub(super) fn decode(&mut self, p: &Packet, open: Open, at: &mut usize) -> Option<Report> {
+    pub(super) fn decode(&mut self, p: Packet, open: Open, at: &mut usize) -> Option<Report> {
         if self.has(ALPS_DUALPOINT)
             && let Some(sec) = self.sec_packet(p, at)
         {
@@ -316,7 +320,7 @@ impl Alps {
     }
 
     /// The three bytes of `alps_sec_proc`: the trackpoint's, if the packet has them.
-    fn sec_packet(&mut self, p: &Packet, at: &mut usize) -> Option<[u8; 3]> {
+    fn sec_packet(&mut self, p: Packet, at: &mut usize) -> Option<[u8; 3]> {
         if p[0] & PMS_ALPS_PS2_MASK == PMS_ALPS_PS2_VALID {
             // We need to keep buttons states because interleaved packets only signalize x/y movements.
             self.sec_buttons = butmap(p[0] & PMS_PS2_BUTTONSMASK);
@@ -357,7 +361,7 @@ mod tests {
 
     fn sync(a: &Alps, at: usize, first: u8, data: u8) -> (bool, usize) {
         let mut at = at;
-        let ok = a.sync(&mut at, &[first, 0, 0, 0, 0, 0], data);
+        let ok = a.sync(&mut at, [first, 0, 0, 0, 0, 0], data);
         (ok, at)
     }
 
@@ -398,7 +402,7 @@ mod tests {
         let mut a = pad(ALPS_GLIDEPOINT, 0xf8);
         let mut say = |p2: u8, p3: u8, z: u8| {
             a.decode(
-                &[0xf8, 0x7f, p2, p3, 0x75, z],
+                [0xf8, 0x7f, p2, p3, 0x75, z],
                 Open::only(Who::Primary),
                 &mut 0,
             )
@@ -443,17 +447,14 @@ mod tests {
         let mut at = 0;
         // Its own packet, whose button an interleaved one keeps; the pad's goes on after that.
         let own = [0x19, 0x05, 0x02, 0, 0, 0];
-        assert_eq!(a.decode(&own, Open::BOTH, &mut at), motion(1, [-251, 2, 0]));
+        assert_eq!(a.decode(own, Open::BOTH, &mut at), motion(1, [-251, 2, 0]));
         assert_eq!(at, 0);
         let within = [0xff, 0, 0, 0x2f, 0x01, 0xff];
-        assert_eq!(
-            a.decode(&within, Open::BOTH, &mut at),
-            motion(1, [1, -1, 0])
-        );
+        assert_eq!(a.decode(within, Open::BOTH, &mut at), motion(1, [1, -1, 0]));
         assert_eq!(at, 3);
         at = 0;
         let pad_only = Open::only(Who::Primary);
-        assert_eq!(a.decode(&within, pad_only, &mut at), None);
+        assert_eq!(a.decode(within, pad_only, &mut at), None);
         assert_eq!(at, 3, "whoever listens");
 
         // One that is told as a touch of a magic pressure.
@@ -462,14 +463,14 @@ mod tests {
             ([0xf8, 0x05, 0, 0x01, 0x07, 127], motion(1, [5, 7, 0])),
             ([0xf8, 0x7f, 0x28, 0x34, 0x7f, 127], motion(2, [-1, -1, 0])),
         ] {
-            assert_eq!(a.decode(&p, Open::BOTH, &mut 0), want, "{p:x?}");
+            assert_eq!(a.decode(p, Open::BOTH, &mut 0), want, "{p:x?}");
             assert!(matches!(
-                a.decode(&p, pad_only, &mut 0),
+                a.decode(p, pad_only, &mut 0),
                 Some(Report::Touch { .. })
             ));
         }
         let sec = Open::only(Who::Secondary);
-        assert_eq!(a.decode(&[0xf8, 5, 0, 0, 7, 40], sec, &mut 0), None);
+        assert_eq!(a.decode([0xf8, 5, 0, 0, 7, 40], sec, &mut 0), None);
     }
 
     #[test]
