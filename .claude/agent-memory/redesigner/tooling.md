@@ -1117,3 +1117,6 @@ metadata:
 - (N10.5.2) QEMU gives PCI slots in the order of the command line: a controller added before the NIC on q35 moves vio0, and every expectation that names a slot with it.
 - (N10.5.3) A name taken off `waiting.rs`'s `STEPS` can break a test elsewhere that uses it as a sample (`smokeall.rs`'s summary test): grep the step's number over `tools/xtask/src` before the commit.
 - (N10.5.3) An `--expect` whose text an earlier `--send` also holds passes on the terminal's echo alone: compare every expectation with the typed commands before it when a recipe is converted.
+- (N10.5.3) A load smoke of a fixed number of turns runs at the machine's own pace: amd64 did pfstress's twelve turns in 20 s where arm64 takes 46, and the loads had no time for their good runs. Give a turn a least time by the guest's clock (`$SECONDS`), and read the good runs of each load (the margin), not only green or red.
+- (N10.5.3) Before a long list of boots look at `pmset -g batt`: `caffeinate -i` does not hold a Mac whose lid is closed on battery. After a stall `pmset -g log | grep Sleep` gives the second it slept, and no run across it counts.
+- (N10.5.3) To see every line of a recipe's consoles without changing it, run it with `just --set reject " --reject '...' --show-transcripts"`: the value needs its leading space, or just takes it for an option.
