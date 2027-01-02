@@ -9435,13 +9435,6 @@ status = "inherited"
 notes = "M16a: vmwpvs(4), whole file, amd64 GENERIC only; QEMU's pvscsi has no VMWPVS_CMD_CONFIG, so attach stops at 'get configuration failed' exactly as OpenBSD 8.0 does on the same QEMU (smoke-vmwpvs); a completion naming no opening panics where the C indexes past sc_ccbs; a CDB over 16 bytes is cut to the request's 16"
 
 [[module]]
-rust = "sys/frozen/dev/pckbc/pms.rs"
-lz = ["sys/dev/pckbc/pms.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/timeout.rs", "sys/kernel/dev/acpi/acpi.rs"]
-notes = "M16d: the whole file: probe (reset on the aux slot), attach (input handler, wsmouse child, protocol lookup, disabled until opened), every protocol of pms_protocols[] (standard, IntelliMouse, Synaptics with its pass-through wsmouse, ALPS with the Dualpoint trackpoint, Elantech v1..v4 with the v4 trackpoint), the reset announcement task and timeout, pms_change_state under sc_state_lock, the ioctls, activate; the command helpers return Result<(), Errno> (ENXIO where the C returns -1 for an unaccepted answer), enable bool, sync true when in sync; sub-softcs malloced M_WAITOK|M_ZERO and freed where the C frees; None wsmouse/sub-softc/protocol arms (unreachable once attached) skip instead of dereferencing NULL; mouse_has_softbtn is acpi's flag by MACHINE_PC; DIAGNOSTIC messages follow the diagnostic feature, DEBUG ones not compiled; kept as the C has them: the Elantech v1..v3 read-back loops end on a failed command, the v1 parity table is inverted on every refill (external bugs); no stubs; host tests of the packet sync and decoding, the reset detection, the state counting, the parity table, the ioctls, and reference-backed tests of the defines and alps_models"
-
-[[module]]
 rust = "sys/frozen/dev/puc/com_puc.rs"
 lz = ["sys/dev/puc/com_puc.rs"]
 status = "inherited"
@@ -56700,6 +56693,611 @@ kind = "renamed"
 [[module.fn]]
 lz = "sys/dev/isa/spkr.rs::spkrattach"
 native = ["SpkrDriver::attach"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pms.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pms.rs"]
+status = "redesigned"
+notes = "N10.6.1: a Driver on pckbc(4)'s mouse slot; a packet is decoded into a Report under its mutex and told to wsmouse(4) after it; the pads' protocols are pms_synaptics, pms_alps and pms_elantech"
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::wsmouse_button"
+native = ["button"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_STANDARD"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_INTELLI"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_SYNAPTICS"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_ALPS"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_ELANTECH_V1"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_ELANTECH_V2"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_ELANTECH_V3"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_ELANTECH_V4"
+native = ["Protocol"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::SYNAPTICS_SCALE"
+native = []
+kind = "dropped"
+reason = "nothing uses it"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_STATE_DISABLED"
+native = ["State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_STATE_ENABLED"
+native = ["State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_STATE_SUSPENDED"
+native = ["State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_DEV_IGNORE"
+native = []
+kind = "dropped"
+reason = "no wsmouse is None"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_DEV_PRIMARY"
+native = ["Who"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_DEV_SECONDARY"
+native = ["Who"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_RST_COMMENCE"
+native = ["Rst"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_RST_ANNOUNCED"
+native = ["Rst"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsIoctlFn"
+native = []
+kind = "dropped"
+reason = "an ioctl is chosen by the protocol"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsProtocol"
+native = ["Protocol"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::SynapticsSoftc::default"
+native = []
+kind = "dropped"
+reason = "a pad is made by asking it"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::AlpsSoftc::default"
+native = []
+kind = "dropped"
+reason = "a pad is made by asking it"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::ElantechSoftc::default"
+native = []
+kind = "dropped"
+reason = "derived"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::devname"
+native = ["Pms::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::protocol"
+native = ["Input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::synaptics"
+native = ["Input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::alps"
+native = ["Input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::elantech"
+native = ["Input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::wsmousedev"
+native = ["Pms::wsmouse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::sec_wsmousedev"
+native = ["Pms::wsmouse"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PmsSoftc::cookie"
+native = []
+kind = "dropped"
+reason = "the operations hold the device"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::MOUSE_HAS_SOFTBTN"
+native = []
+kind = "dropped"
+reason = "acpi(4) has the one there is"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::BUTMAP"
+native = ["butmap"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_CA"
+native = ["PmsDriver"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_CD"
+native = ["PMS_UNITS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_ACCESSOPS"
+native = ["pms_accessops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::PMS_SEC_ACCESSOPS"
+native = ["pms_sec_accessops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_cookie"
+native = ["core_of"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_cmd"
+native = ["Pms::cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_spec_cmd"
+native = ["Pms::spec_cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_get_devid"
+native = ["Pms::get_devid"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_get_status"
+native = ["Pms::get_status"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_set_rate"
+native = ["Pms::set_rate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_set_resolution"
+native = ["Pms::set_resolution"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_set_scaling"
+native = ["Pms::set_scaling"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_reset"
+native = ["Pms::reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_dev_enable"
+native = ["Pms::dev_enable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_dev_disable"
+native = ["Pms::dev_disable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_protocol_lookup"
+native = ["Pms::protocol_lookup"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_intelli"
+native = ["Pms::enable_intelli"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_change_state"
+native = ["Pms::change_state"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_reset_detect"
+native = ["Input::reset_detect"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_mouse"
+native = ["Input::sync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_ps2_motion"
+native = ["ps2_motion"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_mouse_decode"
+native = ["Input::decode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_mouse"
+native = ["Input::decode", "Pms::report"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pmsactivate"
+native = ["PmsDriver::activate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable"
+native = ["PmsOps::enable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_disable"
+native = ["PmsOps::disable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_ioctl"
+native = ["PmsOps::ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sec_enable"
+native = ["PmsOps::enable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sec_disable"
+native = ["PmsOps::disable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sec_ioctl"
+native = ["PmsOps::ioctl"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_print_packet"
+native = ["out_of_sync"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pmsinput"
+native = ["PmsHandler::input", "Input::byte"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_ioctl_synaptics"
+native = ["pms_ioctl_pad"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_ioctl_alps"
+native = ["pms_ioctl_pad"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_alloc"
+native = []
+kind = "dropped"
+reason = "the pad is part of the device"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_free"
+native = []
+kind = "dropped"
+reason = "the pad is part of the device"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_fill_parity"
+native = []
+kind = "dropped"
+reason = "the parity of a byte is counted"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_ioctl_elantech"
+native = ["pms_ioctl_pad"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pms_synaptics.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pms.rs"]
+status = "redesigned"
+notes = "N10.6.1: the Synaptics half of pms.rs"
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::SynapticsSoftc"
+native = ["Synaptics"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::SynapticsSoftc::new"
+native = ["Synaptics::get_hwinfo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::mouse_has_softbtn"
+native = ["Synaptics::get_hwinfo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::synaptics_get_hwinfo"
+native = ["Synaptics::get_hwinfo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::synaptics_sec_proc"
+native = ["Synaptics::sec_decode"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_synaptics"
+native = ["Synaptics::enable", "Synaptics::first"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_synaptics"
+native = ["Synaptics::sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_synaptics"
+native = ["Synaptics::decode"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_disable_synaptics"
+native = ["Synaptics::disable"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pms_alps.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pms.rs"]
+status = "redesigned"
+notes = "N10.6.1: the ALPS half of pms.rs"
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::AlpsSoftc"
+native = ["Alps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::AlpsSoftc::new"
+native = ["Alps::get_hwinfo"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::AlpsModel"
+native = ["ALPS_MODELS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::alps_sec_proc"
+native = ["Alps::sec_packet"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::alps_get_hwinfo"
+native = ["Alps::get_hwinfo"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_alps"
+native = ["Alps::enable", "Alps::first"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_alps"
+native = ["Alps::sync"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_alps"
+native = ["Alps::decode"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pms_elantech.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pms.rs"]
+status = "redesigned"
+notes = "N10.6.1: the Elantech half of pms.rs"
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::ElantechSoftc"
+native = ["Elantech"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::ElantechSoftc::new"
+native = ["Elantech::get_hwinfo_v1"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_is_clickpad"
+native = ["Elantech::is_clickpad"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_set_absolute_mode_v1"
+native = ["Elantech::set_absolute_mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_get_hwinfo_v1"
+native = ["Elantech::get_hwinfo_v1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_elantech_v1"
+native = ["Elantech::enable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_elantech_v1"
+native = ["Elantech::sync_v1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_elantech_v1"
+native = ["Elantech::decode_v1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_set_absolute_mode_v2"
+native = ["Elantech::set_absolute_mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_get_hwinfo_v2"
+native = ["Elantech::get_hwinfo_v2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_elantech_v2"
+native = ["Elantech::enable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_elantech_v2"
+native = ["Elantech::sync_v2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_elantech_v2"
+native = ["Elantech::decode_v2"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_set_absolute_mode_v3"
+native = ["Elantech::set_absolute_mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_get_hwinfo_v3"
+native = ["Elantech::get_hwinfo_v3"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_elantech_v3"
+native = ["Elantech::enable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_elantech_v3"
+native = ["Elantech::sync_v3"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_elantech_v3"
+native = ["Elantech::decode_v3"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_set_absolute_mode_v4"
+native = ["Elantech::set_absolute_mode"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_get_hwinfo_v4"
+native = ["Elantech::get_hwinfo_v4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_enable_elantech_v4"
+native = ["Elantech::enable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_sync_elantech_v4"
+native = ["Elantech::sync_v4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::pms_proc_elantech_v4"
+native = ["Elantech::decode_v4"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_ps2_cmd"
+native = ["custom", "special"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_configure"
+native = ["Elantech::first"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pms.rs::elantech_packet_type"
+native = ["Elantech::packet_type"]
 kind = "renamed"
 
 [[module]]
