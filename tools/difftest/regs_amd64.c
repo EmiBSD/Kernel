@@ -1225,7 +1225,7 @@ enum { T_NONE = -1 };
 #define ONALT	128	/* there is no other stack */
 #define ALIGNED	256	/* the alignment check is on */
 
-static char	*closed, *readonly, *data;
+static char	*closed, *readonly, *data, *untouched;
 
 static const struct trap {
 	const char	*name;
@@ -1258,7 +1258,7 @@ static const struct trap {
 	{ "a push to a closed page", rg_push, SIGSEGV, SEGV_ACCERR, T_PAGEFLT,
 	    ONALT, 8, &closed },
 	{ "a push to data", rg_push, SIGSEGV, SEGV_ACCERR, 0, ONALT, 8,
-	    &data },
+	    &untouched },
 	{ "a read of page 0", rg_load, SIGSEGV, SEGV_MAPERR, T_PAGEFLT, 0, 8 },
 	{ "a read of the kernel", rg_load, SIGSEGV, SEGV_MAPERR, T_PAGEFLT,
 	    0, 0xffffffff81000000ULL },
@@ -1285,6 +1285,12 @@ c_trap(int k)
 		closed = pages(4096, PROT_NONE, 0);
 		readonly = pages(4096, PROT_READ, 0);
 		data = pages(4096, PROT_READ | PROT_WRITE, 0);
+	}
+	/* a push to a page that is there already is no fault */
+	if (t->atp == &untouched) {
+		if (untouched != NULL)
+			munmap(untouched, 4096);
+		untouched = pages(4096, PROT_READ | PROT_WRITE, 0);
 	}
 	if (t->atp != NULL)
 		at += (uint64_t)*t->atp;
