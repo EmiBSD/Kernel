@@ -125,8 +125,8 @@ struct Exar {
     /// `UART_EXAR_INT0`: a bit for each port that wants something. `None` when the console has the
     /// registers, or once the card is gone.
     int0: Mutexed<Option<Subregion>>,
-    /// `real_intrhand`, `real_intrhand_arg`.
-    handlers: [OnceStatic<PortIntr>; EXAR_PORTS],
+    /// `real_intrhand`, `real_intrhand_arg`, a place for each of [`EXAR_PORTS`].
+    handlers: MArray<OnceStatic<PortIntr>>,
 }
 
 /// `sc_ports[]`: what there is of a port.
@@ -328,7 +328,8 @@ fn map_bar(pa: &PciArgs, reg: i32, type_: Pcireg) -> Bar {
     }
 }
 
-/// The registers of the card, each base address mapped.
+/// The registers of the card, each base address mapped. Never inlined, as [`Puc::new`].
+#[inline(never)]
 fn map_bars(dev: &DevRef, pa: &PciArgs) -> [Bar; PUC_NBARS] {
     let mut bars = [const { Bar::Unmapped }; PUC_NBARS];
     let mut regs = (PCI_MAPREG_START..).step_by(4).zip(&mut bars);
@@ -367,23 +368,41 @@ fn port_regs(bars: &[Bar; PUC_NBARS], port: PucPort) -> Result<PucRegs, NoRegs> 
     }
 }
 
+/// `n` of what `f` makes, in memory of the card's.
+fn places<T>(n: usize, f: fn(usize) -> T) -> MArray<T> {
+    match MArray::new(M_DEVBUF, M_WAITOK, n, f) {
+        Some(places) => places,
+        None => kpanic(format_args!("puc: malloc(M_WAITOK) failed")),
+    }
+}
+
 impl Puc {
-    /// A card with `nports` ports and the interrupt `ih`; `exar` is an Exar's.
-    fn new(pc: PciChipsetRef, ih: PciIntr, nports: usize, exar: Option<Exar>) -> MArc<Self> {
-        let card = MArray::new(M_DEVBUF, M_WAITOK, nports, |_| Slot::default()).and_then(|slots| {
-            let slots = Mutexed::new(IPL_NONE, slots);
-            MArc::new(
-                M_DEVBUF,
-                M_WAITOK,
-                Self {
-                    pc,
-                    ih,
-                    exar,
-                    slots,
-                },
-            )
+    /// The card of `pa`, with `nports` ports, the interrupt `ih` and the registers `first`, which an
+    /// Exar's interrupt reads. Never inlined: the drivers of the ports attach over its caller's frame.
+    #[inline(never)]
+    fn new(pa: &PciArgs, ih: PciIntr, nports: usize, first: &Bar) -> MArc<Self> {
+        let exar = pci_vendor(pa.id) == PCI_VENDOR_EXAR
+            && matches!(
+                pci_product(pa.id),
+                PCI_PRODUCT_EXAR_XR17V352 | PCI_PRODUCT_EXAR_XR17V354
+            );
+        let exar = exar.then(|| {
+            let int0 = match first {
+                Bar::Mapped(all) => all.part(UART_EXAR_INT0, 1),
+                _ => None,
+            };
+            Exar {
+                int0: Mutexed::new(IPL_TTY, int0),
+                handlers: places(EXAR_PORTS, |_| OnceStatic::new()),
+            }
         });
-        match card {
+        let card = Self {
+            pc: pa.pc,
+            ih,
+            exar,
+            slots: Mutexed::new(IPL_NONE, places(nports, |_| Slot::default())),
+        };
+        match MArc::new(M_DEVBUF, M_WAITOK, card) {
             Some(card) => card,
             None => kpanic(format_args!("puc: malloc(M_WAITOK) failed")),
         }
@@ -405,22 +424,7 @@ fn puc_pci_attach(dev: &DevRef, sc: &PucSoftc, pa: &PciArgs) {
         printf(format_args!("{}: couldn't map interrupt\n", dev.xname()));
         return;
     };
-    let exar = pci_vendor(pa.id) == PCI_VENDOR_EXAR
-        && matches!(
-            pci_product(pa.id),
-            PCI_PRODUCT_EXAR_XR17V352 | PCI_PRODUCT_EXAR_XR17V354
-        );
-    let exar = exar.then(|| {
-        let int0 = match &bars[0] {
-            Bar::Mapped(all) => all.part(UART_EXAR_INT0, 1),
-            _ => None,
-        };
-        Exar {
-            int0: Mutexed::new(IPL_TTY, int0),
-            handlers: [const { OnceStatic::new() }; EXAR_PORTS],
-        }
-    });
-    let card = Puc::new(pa.pc, ih, desc.ports.len(), exar);
+    let card = Puc::new(pa, ih, desc.ports.len(), &bars[0]);
     let _ = sc.0.set(card.clone());
 
     puc_common_attach(dev, &card, desc, &bars);
