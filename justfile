@@ -231,7 +231,7 @@ jobs := env("JOBS", "4")
 smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-regs smoke-net smoke-route smoke-diag smoke-link " + \
     "smoke-wg smoke-pf smoke-ipsec smoke-esp smoke-pfsync smoke-pfx smoke-pfstress smoke-ipcomp smoke-https smoke-tcp " + \
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
-    "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
+    "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-wd-isa smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
     "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-limits smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
     "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-noscreen smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
@@ -3071,6 +3071,37 @@ smoke-wd: (build-amd64 "--features qemu")
         --expect "pciide0: channel 1 ignored (disabled)" \
         --expect '/dev/rwd0a: ' --expect "wd-written-42" --expect "m16a-wd-42" --expect "wd-cmp-42" \
         --expect "1048576 bytes transferred"
+
+# N10.6.5: wdc(4) at isa(4) and wd(4), amd64 only, with no DMA: the `pc` machine's IDE controller again, by
+# the ports and the interrupt that the PC/AT gave its first channel, which GENERIC has disabled (`wdc0 at
+# isa? disable port 0x1f0 irq 14`) and a user enables at `boot -c`. The disk gets an MBR, a label and a file
+# system; a file and a copy of /bin/ksh are written, read back once the file system is mounted again and
+# compared; fsck(8) finds it sound, and 1 MiB is read raw. The lines of the attachment are wdc.c's and
+# wd.c's, for a controller that sets no modes. Part of `smoke`.
+smoke-wd-isa: (build-amd64 "--features qemu") efiboot-images-amd64
+    @{{no_amd64}}test -f target/userland/amd64/ramdisk.ffs || \
+        { echo "smoke-wd-isa: no ramdisk image; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --machine pc --image tree --expect-root --until-seen \
+        --ide wd-isa-amd64.img --boot-flags -c \
+        --send-after 'UKC> ' --send 'enable wdc0\n' --send-after 'UKC> ' --send 'quit\n' \
+        {{disk_login}} \
+        --send-after '# ' --send 'sysctl hw.disknames\n' \
+        --send-after '# ' --send 'fdisk -iy -f /dev/rwd0c wd0 && fdisk -f /dev/rwd0c wd0\n' \
+        --send-after '# ' --send 'disklabel -w -A wd0 && disklabel wd0\n' \
+        --send-after '# ' --send 'newfs wd0a\n' \
+        --send-after '# ' --send 'mount /dev/wd0a /mnt && echo n10-wd-$((40+2)) >/mnt/wd.txt && cp /bin/ksh /mnt/ksh && umount /mnt && echo wd-written-$((40+2))\n' \
+        --send-after '# ' --send 'mount -r /dev/wd0a /mnt && cat /mnt/wd.txt && cmp /bin/ksh /mnt/ksh && echo wd-cmp-$((40+2)) && umount /mnt\n' \
+        --send-after '# ' --send 'fsck -fn /dev/wd0a; echo wd-fsck-rc=$?\n' \
+        --send-after '# ' --send 'dd if=/dev/rwd0c of=/dev/null bs=64k count=16\n' \
+        --reject "device timeout" --reject "couldn't map registers" --reject "retrying" --reject "FILE SYSTEM WAS MODIFIED" \
+        --expect "wdc0 enabled" \
+        --expect "wdc0 at isa0 port 0x1f0/8 irq 14" \
+        --expect "wd0 at wdc0 channel 0 drive 0: <QEMU HARDDISK>" \
+        --expect "wd0: 16-sector PIO, LBA48, 64MB, 131072 sectors" \
+        --expect "wd0(wdc0:0:0): using BIOS timings" \
+        --expect "hw.disknames=" --expect "wd0:" \
+        --expect '/dev/rwd0a: ' --expect "wd-written-42" --expect "n10-wd-42" --expect "wd-cmp-42" \
+        --expect "wd-fsck-rc=0" --expect "1048576 bytes transferred"
 
 # M16a: isadma(4), fdc(4) and fd(4) on QEMU's ISA floppy controller (`--floppy`,
 # tools/xtask/src/storage.rs: an `isa-fdc` on q35's LPC bus with a 1.44 MB drive B holding a

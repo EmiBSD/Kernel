@@ -683,6 +683,15 @@ impl Disk {
         g
     }
 
+    /// `d_ntracks` and `d_ncylinders` of the in-core label, for a drive that goes by them.
+    pub fn tracks_cylinders(&self) -> (u32, u32) {
+        let w = &self.dk_label;
+        (
+            words_get(w, LABEL, offset_of!(Disklabel, d_ntracks)),
+            words_get(w, LABEL, offset_of!(Disklabel, d_ncylinders)),
+        )
+    }
+
     /// `d_npartitions` and `d_partitions[part].p_fstype` of the in-core label.
     fn part_exists(&self, part: u32) -> bool {
         let w = &self.dk_label;

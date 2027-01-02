@@ -695,12 +695,13 @@ impl XsKcopyToken {
 /// transfer's `biowait`; `:275` puts the user's address back once the transfer is done and
 /// the buffer no longer goes to a driver) and softraid (`sys/kernel/dev/softraid.rs:827`, its
 /// own DMA buffer for a metadata transfer until its `biowait`; `:2336`, a SCSI transfer's
-/// data, which the transfer's issuer keeps until `scsi_done`); `bsd`'s own callers are gone
-/// (N9.4). The cluster read's `set_data_addr(0)` (`sys/kernel/fs/bio.rs:1454`, a child buffer
-/// over its master's pages) is harmless: the holder refuses a NULL `b_data` (`data_kva`,
-/// `EINVAL`) and copies nothing. Nothing here can check either half. A page that is not mapped
-/// is `EFAULT`. Gone when typed pages give `b_data` a type of its own (`MappedBytes`, STATUS's
-/// blocker).
+/// data, which the transfer's issuer keeps until `scsi_done`) and wd(4)'s crash dump
+/// (`sys/kernel/dev/ata/wd.rs:1100`, the memory that `dumpsys` has mapped, each step polled to its
+/// end before the call returns); `bsd`'s own callers are gone (N9.4). The cluster read's
+/// `set_data_addr(0)` (`sys/kernel/fs/bio.rs:1454`, a child buffer over its master's pages) is
+/// harmless: the holder refuses a NULL `b_data` (`data_kva`, `EINVAL`) and copies nothing.
+/// Nothing here can check either half. A page that is not mapped is `EFAULT`. Gone when typed
+/// pages give `b_data` a type of its own (`MappedBytes`, STATUS's blocker).
 pub struct BufKcopyToken {
     _private: (),
 }

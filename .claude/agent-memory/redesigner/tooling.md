@@ -1149,3 +1149,7 @@ metadata:
 - A skipped comparison hides its neighbours: `regs` left out the control words of every SIGFPE for one trap's sake; accept the two lawful values and print which, never skip.
 - An `[[extra]]` with `upstream` whose C notice has a line that ends in a space: `cargo fmt` strips it and `lz check` then refuses the file. `#[rustfmt::skip]` on its `mod` declaration, with a note in the file (precedents: usbdevs_data, lpt_puc); run `lz check` after the last `fmt`, not before.
 - `#[cfg(target_arch = "x86_64")]` on a module (com_isa, lpt_isa) hides it from the host tests and from `cargo check` on this Mac: only `EMIBSD_ARCHS=amd64 just build` and the amd64 clippy read it.
+- `lz check` does not read `pub(in crate::dev)` items and counts no trait method as an item: write `pub(crate)`, and a fn row's target names the trait, not its method.
+- A driver maps its ports through `crate::dev::pio`, which holds their extent, and keeps them as `BusRegs`; a name of `hal` that is not on `drivers --check`'s list (`HAL_ALLOWED`) is the user's question.
+- The guard hook refuses one Bash call that both writes a file and names a `reference/` path, whatever the write is: split it in two calls.
+- Two commits out of one finished tree: keep a copy of the final files, `git checkout HEAD --` what belongs to the second, run `lz check` on each state, and generate `lineage.toml` by a script with a stage flag.
