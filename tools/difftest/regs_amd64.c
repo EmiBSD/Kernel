@@ -155,8 +155,8 @@ HIDDEN volatile pid_t rg_running;
 HIDDEN int	rg_kind, rg_ymm;
 HIDDEN uint64_t	rg_on_signal(struct rg_set *, const struct rg_fp *);
 
-#define UCODE		0x2b	/* GSEL(GUCODE_SEL, SEL_UPL) */
-#define UDATA		0x23	/* GSEL(GUDATA_SEL, SEL_UPL) */
+#define UCODE		0x23	/* GSEL(GUCODE_SEL, SEL_UPL) */
+#define UDATA		0x1b	/* GSEL(GUDATA_SEL, SEL_UPL) */
 /* every flag that popfq changes for a program, but the trap flag */
 #define FLAGS		(PSL_C | PSL_PF | PSL_AF | PSL_Z | PSL_N | PSL_D | \
 			    PSL_V | PSL_NT | PSL_AC | PSL_ID)
@@ -169,7 +169,7 @@ HIDDEN uint64_t	rg_on_signal(struct rg_set *, const struct rg_fp *);
 
 /* What a case's processes tell their parent. */
 static struct rg_shared {
-	char		why[256];
+	char		why[320];
 	uint64_t	sysretq, iretq;		/* ways out of a call */
 	uint64_t	hsysretq, hiretq;	/* ways to a handler */
 	uint64_t	traps;			/* iretq: %rcx and %r11 kept */
@@ -221,12 +221,34 @@ fail(const char *fmt, ...)
 	_exit(BAD);
 }
 
+/* What differs is gathered, and said together by settled(). */
+static char	differs[200];
+
 static void
-differ(const char *where, const char *reg, uint64_t w, uint64_t got)
+differ(const char *reg, uint64_t w, uint64_t got)
 {
-	fail("%s: %s is 0x%llx, not 0x%llx (round %llu)", where, reg,
-	    (unsigned long long)got, (unsigned long long)w,
-	    (unsigned long long)sh->rounds);
+	size_t n = strlen(differs);
+
+	if (libctcb != NULL)	/* there is no next round */
+		__set_tcb(libctcb);
+	snprintf(differs + n, sizeof(differs) - n, "%s%s is 0x%llx, not 0x%llx",
+	    n != 0 ? "; " : "", reg, (unsigned long long)got,
+	    (unsigned long long)w);
+}
+
+static void
+settled(const char *where)
+{
+	if (differs[0] != '\0')
+		fail("%s: %s (round %llu)", where, differs,
+		    (unsigned long long)sh->rounds);
+}
+
+static void
+wrong(const char *where, const char *what, uint64_t w, uint64_t got)
+{
+	differ(what, w, got);
+	settled(where);
 }
 
 /* splitmix64, from the round's seed. */
@@ -313,23 +335,23 @@ same_fp(const char *where, const struct rg_fp *w, const struct rg_fp *got,
 	int i, j;
 
 	if (control && got->fx.fx_fcw != w->fx.fx_fcw)
-		differ(where, "x87 control", w->fx.fx_fcw, got->fx.fx_fcw);
+		differ("x87 control", w->fx.fx_fcw, got->fx.fx_fcw);
 	if (got->fx.fx_fsw != w->fx.fx_fsw)
-		differ(where, "x87 status", w->fx.fx_fsw, got->fx.fx_fsw);
+		differ("x87 status", w->fx.fx_fsw, got->fx.fx_fsw);
 	if (got->fx.fx_ftw != w->fx.fx_ftw)
-		differ(where, "x87 tags", w->fx.fx_ftw, got->fx.fx_ftw);
+		differ("x87 tags", w->fx.fx_ftw, got->fx.fx_ftw);
 	if (control && got->fx.fx_mxcsr != w->fx.fx_mxcsr)
-		differ(where, "mxcsr", w->fx.fx_mxcsr, got->fx.fx_mxcsr);
+		differ("mxcsr", w->fx.fx_mxcsr, got->fx.fx_mxcsr);
 	for (i = 0; i < 8; i++) {
 		if (got->fx.fx_st[i][0] != w->fx.fx_st[i][0]) {
 			snprintf(reg, sizeof(reg), "st%d", i);
-			differ(where, reg, w->fx.fx_st[i][0],
+			differ(reg, w->fx.fx_st[i][0],
 			    got->fx.fx_st[i][0]);
 		}
 		if ((got->fx.fx_st[i][1] & 0xffff) !=
 		    (w->fx.fx_st[i][1] & 0xffff)) {
 			snprintf(reg, sizeof(reg), "st%d exponent", i);
-			differ(where, reg, w->fx.fx_st[i][1] & 0xffff,
+			differ(reg, w->fx.fx_st[i][1] & 0xffff,
 			    got->fx.fx_st[i][1] & 0xffff);
 		}
 	}
@@ -338,16 +360,17 @@ same_fp(const char *where, const struct rg_fp *w, const struct rg_fp *got,
 			if (got->fx.fx_xmm[i][j] != w->fx.fx_xmm[i][j]) {
 				snprintf(reg, sizeof(reg), "xmm%d %s", i,
 				    halves[j]);
-				differ(where, reg, w->fx.fx_xmm[i][j],
+				differ(reg, w->fx.fx_xmm[i][j],
 				    got->fx.fx_xmm[i][j]);
 			}
 			if (rg_ymm && got->yhi[i][j] != w->yhi[i][j]) {
 				snprintf(reg, sizeof(reg), "ymm%d upper %s", i,
 				    halves[j]);
-				differ(where, reg, w->yhi[i][j],
+				differ(reg, w->yhi[i][j],
 				    got->yhi[i][j]);
 			}
 		}
+	settled(where);
 }
 
 static void
@@ -356,19 +379,20 @@ same_set(const char *where, const struct rg_set *w, const struct rg_set *got)
 	int i;
 
 	if (got->rsp != w->rsp)
-		differ(where, "rsp", w->rsp, got->rsp);
+		differ("rsp", w->rsp, got->rsp);
 	for (i = 0; i < NREGS; i++)
 		if (got->r[i] != w->r[i])
-			differ(where, names[i], w->r[i], got->r[i]);
+			differ(names[i], w->r[i], got->r[i]);
 	if (got->rflags != w->rflags)
-		differ(where, "rflags", w->rflags, got->rflags);
+		differ("rflags", w->rflags, got->rflags);
 	for (i = 0; i < 4; i++)
 		if (got->seg[i] != w->seg[i])
-			differ(where, segs[i], w->seg[i], got->seg[i]);
+			differ(segs[i], w->seg[i], got->seg[i]);
 	if (got->fs0 != w->fs0)
-		differ(where, "the word at %fs:0", w->fs0, got->fs0);
+		differ("the word at %fs:0", w->fs0, got->fs0);
 	if (got->gsw != w->gsw)
-		differ(where, "the word read by %gs", w->gsw, got->gsw);
+		differ("the word read by %gs", w->gsw, got->gsw);
+	settled(where);
 }
 
 /* The values of round k, and nothing expected to change. */
@@ -413,7 +437,7 @@ compare(void)
 	same_fp("after", &fxwant, &rg_fxout, 1);
 	for (i = 1; i <= RG_REDZONE / 8; i++)
 		if (red[-i] != 0x7265640000000000ULL + i)
-			differ("after", "a word of the red zone",
+			wrong("after", "a word of the red zone",
 			    0x7265640000000000ULL + i, red[-i]);
 }
 
@@ -473,12 +497,13 @@ same_frame(const struct sigcontext *sc, const struct rg_set *w, int skip,
 
 	for (i = 0; i < NREGS; i++)
 		if (i != skip && (uint64_t)got[i] != w->r[i])
-			differ("a signal's frame", names[i], w->r[i], got[i]);
+			differ(names[i], w->r[i], got[i]);
 	/* the processor says in a fault's frame that it is one (RF) */
 	skipflags |= PSL_RF;
 	if ((sc->sc_rflags & ~skipflags) != (w->rflags & ~skipflags))
-		differ("a signal's frame", "rflags", w->rflags,
+		differ("rflags", w->rflags,
 		    sc->sc_rflags);
+	settled("a signal's frame");
 }
 
 /*
@@ -517,7 +542,7 @@ handler_begins(const struct rg_set *h, const struct rg_fp *fx,
 	same_set(where, &w, h);
 	if (h->fs0 != (uint64_t)libctcb && h->fs0 != (uint64_t)tcbs + 2048 &&
 	    h->fs0 != (uint64_t)tcbs + 4096 + 2048)
-		differ(where, "the word at %fs:0", (uint64_t)tcbs + 2048,
+		wrong(where, "the word at %fs:0", (uint64_t)tcbs + 2048,
 		    h->fs0);
 
 	clean.fx.fx_fcw = __INITIAL_NPXCW__;
@@ -526,9 +551,9 @@ handler_begins(const struct rg_set *h, const struct rg_fp *fx,
 	same_fp(where, &clean, fx, sig != SIGFPE);
 
 	if (sc->sc_cs != UCODE || sc->sc_ss != UDATA)
-		differ("a signal's frame", "cs", UCODE, sc->sc_cs);
+		wrong("a signal's frame", "cs", UCODE, sc->sc_cs);
 	if ((sc->sc_ds | sc->sc_es | sc->sc_fs | sc->sc_gs) != 0)
-		differ("a signal's frame", "a data selector", 0,
+		wrong("a signal's frame", "a data selector", 0,
 		    sc->sc_ds | sc->sc_es | sc->sc_fs | sc->sc_gs);
 	return sysretq;
 }
@@ -579,7 +604,7 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 
 	sysretq = handler_begins(h, fx, sc, sig);
 	if (si->si_signo != sig)
-		differ("a signal", "its number", sig, si->si_signo);
+		wrong("a signal", "its number", sig, si->si_signo);
 	memset(&frame, 0, sizeof(frame));
 	memcpy(&frame.fx, sc->sc_fpstate, sizeof(frame.fx));
 	memcpy(frame.yhi, rg_fxin.yhi, sizeof(frame.yhi)); /* seen later */
@@ -611,16 +636,16 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 			    si->si_code, si->si_trapno,
 			    (unsigned long long)sc->sc_rip);
 		if (sig != hsig)
-			differ("a signal", "its number", hsig, sig);
+			wrong("a signal", "its number", hsig, sig);
 		if (hcode != -1 && si->si_code != hcode)
-			differ("a signal", "its code", hcode, si->si_code);
+			wrong("a signal", "its code", hcode, si->si_code);
 		if (htrap != -1 && si->si_trapno != htrap)
-			differ("a signal", "its trap", htrap, si->si_trapno);
+			wrong("a signal", "its trap", htrap, si->si_trapno);
 		if (haddr != 0 && (uint64_t)si->si_addr != haddr)
-			differ("a signal", "its address", haddr,
+			wrong("a signal", "its address", haddr,
 			    (uint64_t)si->si_addr);
 		if (hrip != 0 && (uint64_t)sc->sc_rip != hrip)
-			differ("a signal's frame", "rip", hrip, sc->sc_rip);
+			wrong("a signal's frame", "rip", hrip, sc->sc_rip);
 		if (onalt != hstack)
 			fail("the handler is on the wrong stack");
 		if (sig == SIGUSR1)	/* on the way out of kill(2) */
@@ -887,7 +912,7 @@ c_fresh(int k)
 	want.r[RDX] = 0;
 	compare_trap();
 	if (at[1] != rg_in.r[RAX] || at[511] != 0)
-		differ("the fresh page", "its word", rg_in.r[RAX], at[1]);
+		wrong("the fresh page", "its word", rg_in.r[RAX], at[1]);
 	munmap(p, 2 * 4096);
 }
 
