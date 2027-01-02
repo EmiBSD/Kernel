@@ -6537,19 +6537,6 @@ lz = ["sys/dev/ic/pcdisplayvar.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/dev/ic/pckbc.rs"
-lz = ["sys/dev/ic/pckbc.rs"]
-status = "adapted"
-adapted_by = ["sys/kernel/time/timeout.rs"]
-notes = "M16d: the whole file: the 8042 primitives, pckbc_attach (aux echo probe, slot attach with the slot locator submatch, dummy aux handler), the command queues (queue.rs tail queues of 5 descriptors per slot; poll_cmd, enqueue_cmd with tsleep on the descriptor, cmdresponse, start, cleanup timeout), slot enable and the keyboard's 1 s polling timeout, set_poll, xt_translation, pckbcintr, pckbc_reset/stop, pckbc_cnattach (ported, unused: wscons_machdep.c's console path is not ported, the console is serial, so pckbc_console stays 0); send_cmd/xt_translation return bool, poll_data(1) Option<u8>, poll_cmd/enqueue_cmd Result; the i386/amd64 #ifs are machine::cpu::MACHINE_PC; sparc64 #ifdef and PCKBCDEBUG not compiled; pckbc_release_console's wscn_input_init(1) is unported! (unreachable with pckbc_console 0); host tests of the queues"
-
-[[module]]
-rust = "sys/frozen/dev/ic/pckbcvar.rs"
-lz = ["sys/dev/ic/pckbcvar.rs"]
-status = "inherited"
-notes = "M16d: the whole header: PckbcInternal (Cells; tag and handles Option until mapped; t_slotdata/t_sc Option<NonNull>), PckbcSoftc, PckbcAttachArgs, the slot and flag constants; pckbc_tag_t is &'static PckbcInternal; the extern declarations and prototypes are pckbc.rs's"
-
-[[module]]
 rust = "sys/frozen/dev/ic/rtl80x9.rs"
 lz = ["sys/dev/ic/rtl80x9.rs"]
 status = "inherited"
@@ -6689,12 +6676,6 @@ rust = "sys/frozen/dev/isa/lpt_isa.rs"
 lz = ["sys/dev/isa/lpt_isa.rs"]
 status = "inherited"
 notes = "M16d: lpt_isa_probe (data port walking tests, isa_intr_check through the parent isa_softc's chipset tag, polled when the IRQ is refused), lpt_isa_attach; lpt0 at isa? port 0x378 irq 7 in amd64's ioconf (lpt1, lpt2 are commented out in GENERIC; lpt* at puc? waits for lpt_puc.c)"
-
-[[module]]
-rust = "sys/frozen/dev/isa/pckbc_isa.rs"
-lz = ["sys/dev/isa/pckbc_isa.rs"]
-status = "inherited"
-notes = "M16d: the whole file: match (self test at IO_KBD unless console, claims port 0x60/5, irq 1 and 12), activate (suspend/resume), attach (two IST_EDGE IPL_TTY interrupts, the malloc'ed PckbcInternal or the console's, pckbc_attach with cf_flags)"
 
 [[module]]
 rust = "sys/frozen/dev/isa/pcppi.rs"
@@ -56183,6 +56164,365 @@ crate = "kernel"
 lz = ["sys/dev/pckbc/wskbdmap_mfii.rs"]
 status = "redesigned"
 notes = "N10.6.1: LZ's tables as they were (43 tables, 51 layouts), over sysdefs' keysyms; their reference-backed test carried"
+
+[[module]]
+rust = "sys/kernel/dev/ic/pckbc.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/pckbc.rs", "sys/dev/ic/pckbcvar.rs"]
+status = "redesigned"
+notes = "N10.6.1: the controller is a Pckbc whose functions are its methods, its queues and every conversation behind one mutex at IPL_TTY, its devices' drivers a PckbcInput each; pckbc_cnattach is not called while the console is com0 (N10.6.2)"
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::KBC_CMDFLAG_SYNC"
+native = ["Owner"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::KBC_CMDFLAG_SLOW"
+native = []
+kind = "dropped"
+reason = "an argument of Pckbc::poll_cmd1"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::KBC_CMDFLAG_QUEUED"
+native = ["Owner"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd"
+native = ["DevCmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd::new"
+native = []
+kind = "dropped"
+reason = "the array starts as DevCmd::EMPTY"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd::setup"
+native = ["DevCmd::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd::cur_byte"
+native = ["DevCmd::to_send"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd::push_response"
+native = ["DevCmd::take"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcDevcmd::default"
+native = []
+kind = "dropped"
+reason = "no Default is needed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcSlotdata"
+native = ["Slot", "SlotQueue"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcSlotdata::new"
+native = ["Slot::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcSlotdata::cmd_in_queue"
+native = ["SlotQueue::first"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcSlotdata::remove_cmd"
+native = ["SlotQueue::remove"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcSlotdata::free_cmd"
+native = ["SlotQueue::remove"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcSlotdata::default"
+native = []
+kind = "dropped"
+reason = "no Default is needed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PckbcPortcmd"
+native = []
+kind = "dropped"
+reason = "a match in Pckbc::slot_enable"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PCKBC_CONSDATA"
+native = ["PCKBC_CONS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PCKBC_CONS_SLOTDATA"
+native = ["PCKBC_CONS"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PCKBC_SLOT_NAMES"
+native = ["PckbcSlot::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PCKBC_PORTCMD"
+native = ["Pckbc::slot_enable"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::PCKBC_CD"
+native = []
+kind = "dropped"
+reason = "the Driver trait has the name and the class"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::tag_arg"
+native = ["Pckbc::handle"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::kbd_delay"
+native = []
+kind = "dropped"
+reason = "delay(9), written where it waits"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_wait_output"
+native = ["Ports::wait_output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_send_cmd"
+native = ["Ports::send_cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_poll_data1"
+native = ["Pckbc::poll_data1", "Ports::look"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_get8042cmd"
+native = ["Pckbc::get8042cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_put8042cmd"
+native = ["Pckbc::put8042cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_send_devcmd"
+native = ["Ports::send_devcmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_submatch"
+native = ["Pckbc::attach_slot"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_attach_slot"
+native = ["Pckbc::attach_slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_attach"
+native = ["Pckbc::attach", "Pckbc::aux_echo", "Pckbc::make_timeouts"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_init_slotdata"
+native = ["SlotQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_flush"
+native = ["Pckbc::flush"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_poll_data"
+native = ["Pckbc::poll_data"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_xt_translation"
+native = ["Pckbc::xt_translation"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_slot_enable"
+native = ["Pckbc::slot_enable"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_set_poll"
+native = ["Pckbc::set_poll"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_poll_cmd1"
+native = ["Pckbc::poll_cmd1"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_poll_cmd"
+native = ["Pckbc::poll_cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_cleanqueue"
+native = ["SlotQueue::clean"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_cleanqueues"
+native = ["Pckbc::clean"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_stop"
+native = ["Pckbc::stop"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_reset"
+native = ["Pckbc::reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_start"
+native = ["Pckbc::start"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_cmdresponse"
+native = ["Pckbc::cmdresponse", "DevCmd::answered"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_enqueue_cmd"
+native = ["Pckbc::enqueue_cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbc_set_inputhandler"
+native = ["Pckbc::set_inputhandler"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbc.rs::pckbcintr_internal"
+native = ["Pckbc::service"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PCKBC_KBD_SLOT"
+native = ["PckbcSlot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PCKBC_AUX_SLOT"
+native = ["PckbcSlot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PCKBC_FIXED_SET2"
+native = []
+kind = "dropped"
+reason = "sparc64's"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PCKBC_FIXED_SET3"
+native = []
+kind = "dropped"
+reason = "sparc64's"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PCKBC_CANT_TRANSLATE"
+native = []
+kind = "dropped"
+reason = "sparc64's"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcSlotT"
+native = ["PckbcSlot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcTag"
+native = ["Pckbc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInputfcn"
+native = ["PckbcInput"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal"
+native = ["Pckbc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal::new"
+native = ["Pckbc::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal::regs"
+native = ["Ports"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal::slotdata"
+native = ["Pckbc::slot"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal::sc"
+native = []
+kind = "dropped"
+reason = "the controller keeps its device's name alone"
+
+[[module.fn]]
+lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal::default"
+native = []
+kind = "dropped"
+reason = "no Default is needed"
+
+[[module]]
+rust = "sys/kernel/dev/isa/pckbc_isa.rs"
+crate = "kernel"
+lz = ["sys/dev/isa/pckbc_isa.rs"]
+status = "redesigned"
+notes = "N10.6.1: a Driver on isa(4), one per machine; pckbc(4) is attached by it alone (pckbc_acpi.c is not ported)"
+[[module.fn]]
+lz = "sys/dev/isa/pckbc_isa.rs::PCKBC_ISA_CA"
+native = ["PckbcIsa"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/pckbc_isa.rs::pckbc_isa_match"
+native = ["PckbcIsa::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/pckbc_isa.rs::pckbc_isa_activate"
+native = ["PckbcIsa::activate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/isa/pckbc_isa.rs::pckbc_isa_attach"
+native = ["PckbcIsa::attach"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/isa/com_isa.rs"
