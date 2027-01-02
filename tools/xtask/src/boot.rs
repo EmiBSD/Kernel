@@ -1019,6 +1019,9 @@ fn smoke_once(
     let mut search_from = 0;
     // The typist of the next send, when it is a line at amd64's `boot> `.
     let mut at_prompt: Option<crate::efiboot::BootTypist> = None;
+    // Until the boot line is typed the screen is boot(8)'s, which is not in the kernel's font: no
+    // picture is read, so the typist's characters do not wait for one.
+    let mut in_loader = typist.is_some();
     let mut heartbeat = Heartbeat::new();
     let exit = loop {
         heartbeat.tick(arch.name(), transcript.lock().map(|t| t.len()).unwrap_or(0));
@@ -1039,6 +1042,7 @@ fn smoke_once(
                     break None;
                 }
                 if text.ends_with('\n') {
+                    in_loader &= efiboot.boot_line.as_deref() != Some(typist.line());
                     println!(
                         "xtask: typed {:?} at {:?} after {:.1}s",
                         typist.line(),
@@ -1116,7 +1120,7 @@ fn smoke_once(
                 break None;
             }
         }
-        if crate::hwopts::monitor_pending() {
+        if !in_loader && crate::hwopts::monitor_pending() {
             let text = transcript
                 .lock()
                 .map(|t| String::from_utf8_lossy(&t).into_owned())
